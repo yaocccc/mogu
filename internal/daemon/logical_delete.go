@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -14,6 +15,14 @@ import (
 type nativeDeleter interface {
 	OwnsDeletionKey(driver.NativeKey) bool
 	WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(remove func() error) error) error
+}
+
+// Only the trusted deletion owner may opt into physical selection. This
+// conveys no path or file-mutation authority to the daemon.
+type selectedNativeDeleter interface {
+	nativeDeleter
+	DeletionSelection(driver.NativeKey) os.FileInfo
+	WithSelectedDeletion(context.Context, driver.NativeKey, string, driver.DeletionMode, os.FileInfo, func(func() error) error) error
 }
 
 // Bind confirmation to the exact native owner. File stores use their own mutation path.
@@ -70,7 +79,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 		}
 		// Native deletion can succeed even if releasing the process fails.
 		removed := false
-		err := d.WithDeletion(ctx, m.Key, row.CWD, mode, func(remove func() error) error {
+		run := func(remove func() error) error {
 			if check(ctx) != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}
@@ -87,7 +96,13 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 				return driver.ErrDeliveryUnknown
 			}
 			return nil
-		})
+		}
+		var err error
+		if owner, ok := d.(selectedNativeDeleter); ok && commit.fromHandle {
+			err = owner.WithSelectedDeletion(ctx, m.Key, row.CWD, mode, commit.selected, run)
+		} else {
+			err = d.WithDeletion(ctx, m.Key, row.CWD, mode, run)
+		}
 		if removed || errors.Is(err, driver.ErrDeliveryUnknown) {
 			s.changed()
 		}

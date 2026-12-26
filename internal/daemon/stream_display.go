@@ -17,6 +17,7 @@ import (
 // verdicts and the local display-alias flag for one session actor.
 type routeDisplay struct {
 	stream       routeStream
+	earlyUsage   *driver.Event // request update that preceded StartRequest's return
 	live         routeLive
 	presentation presentationCache
 	aliased      bool
@@ -159,13 +160,26 @@ func (h *handle) beginRouteWork(turn string) {
 // Display the effort accepted for this turn, not any client’s next choice.
 func (h *handle) beginWork() {
 	w := h.routes.writer
-	if w == nil || !backend.ProjectionFor(w.Source().Key.Kind).TurnProgress {
+	if w == nil {
+		return
+	}
+	projection := backend.ProjectionFor(w.Source().Key.Kind)
+	if !projection.TurnProgress {
 		return
 	}
 	h.state.Thinking = h.routes.activeThinking
 	h.working.Reset()
 	h.working.Active, h.working.Present = true, true
-	h.working.Started, h.working.Turn = time.Now(), 1
+	h.working.Started = time.Now()
+	if projection.FirstCallKnown {
+		h.working.Turn = 1
+	}
+}
+
+func (h *handle) applyRequestUsage(u *driver.RequestUsage) {
+	if u != nil && h.working.Active {
+		h.working.Input, h.working.Output = float64(u.Input), float64(u.Output)
+	}
 }
 
 func (h *handle) endRouteWork() {
@@ -411,7 +425,7 @@ func (h *handle) streamStats() {
 	s := &h.routes.stream
 	if h.working.Active && backend.ProjectionFor(s.source.Key.Kind).TurnProgress {
 		// Replaying the buffered stream must not count any call twice.
-		h.working.Turn = max(1, s.modelCalls)
+		h.working.Turn = max(h.working.Turn, s.modelCalls)
 		if s.input != nil {
 			h.working.Input = float64(*s.input)
 		}

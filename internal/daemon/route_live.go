@@ -101,6 +101,13 @@ func (h *handle) liveUpdate(e driver.Event) {
 	// Writer metadata can also arrive between runs, e.g. clearing a queue.
 	if e.Live == nil && e.TurnID == "" && !r.unkeyedStarted && owner != liveObserved {
 		if e.Kind == driver.StateUpdated || e.Kind == driver.NameUpdated || e.Kind == driver.IdentityReady {
+			if e.Usage != nil && h.hasDisplayRequest(e.Source, e.OperationID) {
+				if r.sending.dispatch == dispatchAwaitReceipt {
+					r.earlyUsage = new(e)
+				} else {
+					h.applyRequestUsage(e.Usage)
+				}
+			}
 			r.live.update(e.State)
 			if pending := s.live; pending != nil {
 				// Late acceptance must not resurrect an older queue.

@@ -41,6 +41,7 @@ type handle struct {
 	failure                                   string
 	hidden, reconciling                       bool
 	selected                                  os.FileInfo // opened inode, checked again before writing
+	selectionAttempted                        bool
 	subs                                      map[*peer]*transcriptWindow
 	working                                   session.WorkingState
 	interaction                               sessionInteraction
@@ -567,6 +568,13 @@ func (h *handle) refreshSelectedFile() {
 		st, _ = os.Lstat(h.file)
 	} else if d := h.s.fileDeleteOwner(h.nativeRef); d != nil {
 		st = d.HistorySelection(h.nativeRef.Key)
+	} else if h.s.backends != nil && h.nativeRef.Availability == "available" && (!h.selectionAttempted || h.selected != nil) {
+		// Never turn a failed selection at open into authority on close.
+		h.selectionAttempted = true
+		i, _ := h.s.backends.Lookup(h.nativeRef.Instance)
+		if d, ok := deletionStore(i.Driver).(selectedNativeDeleter); ok {
+			st = d.DeletionSelection(h.nativeRef.Key)
+		}
 	}
 	if st != nil && (h.selected == nil || sameOrGrownFile(h.selected, st)) {
 		h.selected = st

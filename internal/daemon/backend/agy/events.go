@@ -39,6 +39,7 @@ type turnProjector struct {
 	toolIdx    map[string]int
 	totalBytes int
 	emitted    bool
+	usage      *promptUsage
 }
 
 func newTurnProjector(op, text string, images []view.Image) turnProjector {
@@ -383,34 +384,7 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 		}
 
 	case "usage_update":
-		var env struct {
-			Update struct {
-				Used *int `json:"used"`
-				Size *int `json:"size"`
-			} `json:"update"`
-		}
-		if json.Unmarshal(ev.Params, &env) != nil || env.Update.Used == nil || env.Update.Size == nil || *env.Update.Used < 0 || *env.Update.Size <= 0 {
-			return
-		}
-		usedVal, sizeVal := *env.Update.Used, *env.Update.Size
-		pct := float64(usedVal) * 100 / float64(sizeVal)
-		b.mu.Lock()
-		op := b.proj.op
-		if op != "" {
-			b.proj.emitted = true
-		}
-		b.mu.Unlock()
-		b.emit(driver.Event{
-			Kind:        driver.StateUpdated,
-			OperationID: op,
-			State: &driver.StateUpdate{
-				Stats: &view.Stats{
-					ContextTokens:  &usedVal,
-					ContextPercent: &pct,
-					ContextWindow:  sizeVal,
-				},
-			},
-		})
+		b.handleUsageUpdate(ev)
 
 	case "session_info_update":
 		var env struct {

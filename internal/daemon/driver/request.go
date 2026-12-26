@@ -25,12 +25,19 @@ func (s RequestState) ImmediateDelivery() Delivery {
 	}
 }
 
+// RequestUsage is a measured cumulative snapshot for one request, not a
+// model-call count, delivery receipt, or delta from the last notification.
+type RequestUsage struct {
+	Input, Output int
+}
+
 // RequestOutcome is the single terminal verdict for one pending request.
 // State == Accepted means the native peer confirmed execution and reported
 // Outcome (TurnCompleted, TurnFailed, TurnInterrupted, or NoTurnEvidence).
 type RequestOutcome struct {
 	State   Delivery
 	Outcome TurnOutcome
+	Usage   *RequestUsage
 	Reason  string
 	Err     error
 }

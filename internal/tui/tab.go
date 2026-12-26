@@ -111,7 +111,7 @@ type tab struct {
 // assistant text or tool block.
 func (t *tab) saveAssistantStats() {
 	wk := t.meta().Working
-	if wk.Active || !wk.Present {
+	if wk.Active || !wk.Present || wk.LineOnly {
 		return
 	}
 	items := t.snapshot.Items

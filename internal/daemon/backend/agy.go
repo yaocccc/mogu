@@ -28,7 +28,7 @@ func init() {
 		configure: configureAgy,
 		storage: func(d driver.Driver) Storage {
 			if a, ok := d.(*agy.Driver); ok && a != nil {
-				return Storage{Root: a.StorageRoot()}
+				return Storage{Root: a.StorageRoot(), Deletion: true}
 			}
 			return Storage{}
 		},

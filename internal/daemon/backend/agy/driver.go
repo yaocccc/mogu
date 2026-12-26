@@ -44,10 +44,6 @@ type Driver struct {
 	modelsFlight   *modelsFlight
 	cachedModels   []driver.RouteModel
 	cachedModelsAt time.Time
-
-	writersMu sync.Mutex
-	writers   map[string]bool
-	fenced    map[string]bool
 }
 
 // New validates configuration and pins the Antigravity CLI native storage root.
@@ -68,8 +64,6 @@ func New(cfg Config) (*Driver, error) {
 		store:       store.New(scope),
 		closeCtx:    closeCtx,
 		closeCancel: closeCancel,
-		writers:     map[string]bool{},
-		fenced:      map[string]bool{},
 	}
 	geminiDir, _ := d.acpStorageArgs()
 	d.toolHookEnabled = detectToolHook(geminiDir)
@@ -131,6 +125,10 @@ func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map
 	if ctx.Err() != nil || len(reqs) == 0 || d.store.Scope().Verify() != nil {
 		return nil
 	}
+	if !d.store.TryUse() {
+		return nil
+	}
+	defer d.store.EndUse()
 	requests := d.store.DedupeTitleRequests(reqs)
 	found := make(map[driver.NativeKey]driver.Title, len(requests))
 	var missing []driver.TitleRequest
@@ -167,29 +165,15 @@ func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
 }
 
 func (d *Driver) acquireWriter(id string) error {
-	d.writersMu.Lock()
-	defer d.writersMu.Unlock()
-	if d.fenced[id] {
-		return driver.ErrUnavailable
-	}
-	if d.writers[id] {
-		return driver.ErrBusy
-	}
-	d.writers[id] = true
-	return nil
+	return d.store.AcquireWriter(id)
 }
 
 func (d *Driver) releaseWriter(id string) {
-	d.writersMu.Lock()
-	delete(d.writers, id)
-	d.writersMu.Unlock()
+	d.store.FinishWriter(id, false)
 }
 
 func (d *Driver) fenceWriter(id string) {
-	d.writersMu.Lock()
-	delete(d.writers, id)
-	d.fenced[id] = true
-	d.writersMu.Unlock()
+	d.store.FinishWriter(id, true)
 }
 
 // commandEnv prepares the subprocess environment. When the configured root uses
@@ -250,17 +234,31 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 	}
 
 	creating := req.Resume == nil
+	// Cover initialization and session/new before a native ID exists.
+	if !d.store.TryUse() {
+		if creating {
+			return nil, errors.Join(driver.ErrCreateNotWritten, driver.ErrBusy)
+		}
+		return nil, driver.ErrBusy
+	}
+	defer d.store.EndUse()
 	var resumeID string
 	var initialName string
 	if !creating {
-		var verifyErr error
-		initialName, verifyErr = d.store.VerifySession(ctx, *req.Resume, req.CWD)
-		if verifyErr != nil {
-			return nil, verifyErr
+		if !d.store.Scope().Owns(*req.Resume) {
+			return nil, store.ErrOwnership
 		}
+		// Verify inside the slot: a concurrent clean must not invalidate
+		// an already verified resume before it acquires its writer.
 		resumeID = req.Resume.ID
 		if err := d.acquireWriter(resumeID); err != nil {
 			return nil, err
+		}
+		var verifyErr error
+		initialName, verifyErr = d.store.VerifySession(ctx, *req.Resume, req.CWD)
+		if verifyErr != nil {
+			d.releaseWriter(resumeID)
+			return nil, verifyErr
 		}
 	}
 
@@ -277,12 +275,13 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 		disabled = strings.Join(req.DisabledTools, ",")
 	}
 	c, err := startClient(ctx, clientConfig{
-		Bin:        d.bin,
-		Dir:        req.CWD,
-		ExtraArgs:  d.args,
-		GeminiDir:  geminiDir,
-		AppDataDir: appDataDir,
-		Env:        setEnvVar(d.commandEnv(), disabledToolsEnv, disabled),
+		Bin:          d.bin,
+		Dir:          req.CWD,
+		ExtraArgs:    d.args,
+		GeminiDir:    geminiDir,
+		AppDataDir:   appDataDir,
+		Env:          setEnvVar(d.commandEnv(), disabledToolsEnv, disabled),
+		TrackProcess: d.store.TrackProcess,
 	})
 	if err != nil {
 		releaseResume()
@@ -326,7 +325,7 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 		}
 		sessionID = created.SessionID
 		if err := d.acquireWriter(sessionID); err != nil {
-			_ = c.Close()
+			closeClient()
 			return nil, err
 		}
 		resumeID = sessionID // track slot for cleanup if initial settings fail

@@ -660,8 +660,16 @@ class FakeACPAgent:
             self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": "internal error"}})
             return
 
-        if text.startswith("hold:"):
-            gate_path = text[len("hold:"):].strip()
+        if text.startswith(("hold:", "usage-hold:")):
+            gate_path = text.split(":", 1)[1].strip()
+            result = {"stopReason": "end_turn"}
+            if text.startswith("usage-hold:"):
+                for used, inp, out in [(10, 10, 5), (25, 30, 10)]:
+                    usage = {"inputTokens": inp, "outputTokens": out, "cachedReadTokens": 0,
+                             "cachedWriteTokens": 0, "thoughtTokens": 0, "totalTokens": inp + out}
+                    self._emit_update(sid, {"sessionUpdate": "usage_update", "used": used, "size": 1048576,
+                                            "_meta": {"antigravity": {"turnUsage": usage}}})
+                result["usage"] = usage
             self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "waiting..."}})
             while not self.cancel_event.is_set() and not (gate_path and os.path.exists(gate_path)):
                 time.sleep(0.01)
@@ -676,7 +684,7 @@ class FakeACPAgent:
                 [(14, 3, make_user_payload(text), None), (15, 3, make_planner_payload(reply), None)],
                 preview=text,
             )
-            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": result})
             return
 
         if (
@@ -1098,7 +1106,13 @@ class FakeACPAgent:
             ],
             preview=text,
         )
-        self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        result = {"stopReason": "end_turn"}
+        if text == "usage-result":
+            result["usage"] = {"inputTokens": 13695, "cachedReadTokens": 8998, "cachedWriteTokens": 0,
+                               "outputTokens": 126, "thoughtTokens": 81, "totalTokens": 22819}
+        elif text == "usage-malformed":
+            result["usage"] = {"inputTokens": -8, "outputTokens": "oops"}
+        self.send({"jsonrpc": "2.0", "id": req_id, "result": result})
 
     def serve(self):
         try:

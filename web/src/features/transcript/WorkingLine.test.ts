@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
+import { narrow } from '@/lib/media'
 import { language } from '@/lib/i18n'
 import { readyTab, snapshot } from '../../../tests/helpers'
 import WorkingLine from './WorkingLine.vue'
@@ -47,6 +48,31 @@ describe('working line across a resubscribe', () => {
     await nextTick()
     expect(w.find('[data-testid="working"]').exists()).toBe(false)
   })
+})
+
+it('shows only settled line-only totals on narrow screens', async () => {
+  const previous = narrow.value
+  narrow.value = true
+  try {
+    const run = {
+      active: false, present: true, lineOnly: true, turn: 2, input: 30, output: 10,
+      started: '2026-01-01T00:00:00Z', ended: '2026-01-01T00:00:03Z',
+    }
+    w = mount(WorkingLine, { props: { tab: readyTab({ working: run }) } })
+    expect(w.get('[data-testid="working"] span[title]').attributes('title')).toBe('↑30 ↓10 · 3s')
+    for (const tab of [
+      readyTab({ working: { ...run, lineOnly: false } }),
+      readyTab({ working: { ...run, active: true } }),
+      readyTab({ working: run, busy: true }),
+      readyTab({ working: run, compacting: true }),
+      { ...readyTab({ working: run }), sending: true },
+    ]) {
+      await w.setProps({ tab })
+      expect(w.find('[data-testid="working"]').exists()).toBe(false)
+    }
+  } finally {
+    narrow.value = previous
+  }
 })
 
 describe('working line read-only state', () => {

@@ -483,6 +483,7 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	// before session/prompt hits stdin so any permission frame read before the
 	// write (ev.FrameSeq <= promptSeq, even if still decoding) or after the
 	// prompt reply clears c.pending can never be attributed to this turn.
+	usage := &promptUsage{replied: make(chan struct{})}
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
 		"prompt":    promptBlocks,
@@ -500,9 +501,12 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		}
 		b.promptID = id
 		b.promptSeq = b.c.frameSeqNow()
+		usage.id = id
+		b.proj.usage = usage
 		return nil
 	})
 	if err != nil {
+		close(usage.replied)
 		rollback()
 		if st == writeNone {
 			return notWritten(err)
@@ -511,18 +515,21 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	}
 
 	done := make(chan driver.RequestOutcome, 1)
-	go b.observeRequest(op, respCh, done)
+	go b.observeRequest(op, usage, respCh, done)
 	return driver.RequestSubmission{State: driver.RequestPending, Done: done}, nil
 }
 
-func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan<- driver.RequestOutcome) {
+func (b *binding) observeRequest(op string, usage *promptUsage, respCh <-chan rpcResponse, done chan<- driver.RequestOutcome) {
 	defer b.turnWG.Done()
 	defer close(done)
 
 	var res rpcResponse
 	select {
 	case res = <-respCh:
+		usage.afterSeq = res.afterSeq
+		close(usage.replied)
 	case <-b.closingCh:
+		close(usage.replied)
 		b.cancelDialogsForOp(op, false)
 		b.finishActiveOp(op)
 		done <- driver.RequestOutcome{
@@ -536,6 +543,7 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 	b.waitHandled(res.afterSeq)
 	b.cancelDialogsForOp(op, true)
 	emitted := b.finishActiveOp(op)
+	latest := usage.latest // no more updates can attach after finishActiveOp
 
 	if res.err != nil {
 		var re *remoteError
@@ -552,6 +560,7 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 			done <- driver.RequestOutcome{
 				State:  driver.Unknown,
 				Reason: "rpc_error",
+				Usage:  latest,
 				Err:    errors.Join(driver.ErrDeliveryUnknown, res.err),
 			}
 			return
@@ -559,25 +568,27 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 		done <- driver.RequestOutcome{
 			State:  driver.Unknown,
 			Reason: "writer_closed",
+			Usage:  latest,
 			Err:    errors.Join(driver.ErrDeliveryUnknown, res.err),
 		}
 		return
 	}
 
 	var body struct {
-		StopReason string `json:"stopReason"`
+		StopReason string          `json:"stopReason"`
+		Usage      json.RawMessage `json:"usage"`
 	}
-	if json.Unmarshal(res.result, &body) != nil {
-		done <- driver.RequestOutcome{
-			State:   driver.Accepted,
-			Outcome: driver.NoTurnEvidence,
+	outcome := driver.NoTurnEvidence
+	if json.Unmarshal(res.result, &body) == nil {
+		outcome = mapStopReason(body.StopReason)
+		if final := parseTurnUsage(body.Usage); final != nil {
+			latest = final
 		}
-		return
 	}
-	outcome := mapStopReason(body.StopReason)
 	done <- driver.RequestOutcome{
 		State:   driver.Accepted,
 		Outcome: outcome,
+		Usage:   latest,
 	}
 }
 

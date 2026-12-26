@@ -101,13 +101,14 @@ type Account struct {
 
 // Working is the live statistics of the current (or last) run of a session.
 type Working struct {
-	Active  bool      `json:"active"`
-	Present bool      `json:"present"`
-	Started time.Time `json:"started"`
-	Ended   time.Time `json:"ended"`
-	Turn    int       `json:"turn"`
-	Input   float64   `json:"input"`
-	Output  float64   `json:"output"`
+	Active   bool      `json:"active"`
+	Present  bool      `json:"present"`
+	LineOnly bool      `json:"lineOnly,omitempty"` // Run metrics cannot be attributed to a transcript item.
+	Started  time.Time `json:"started"`
+	Ended    time.Time `json:"ended"`
+	Turn     int       `json:"turn"` // Zero means the model call count is unknown.
+	Input    float64   `json:"input"`
+	Output   float64   `json:"output"`
 }
 
 // Item is one display block of a transcript. IDs remain stable while

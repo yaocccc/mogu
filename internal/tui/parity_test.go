@@ -256,6 +256,15 @@ func TestAssistantStatsFrozenAfterRun(t *testing.T) {
 	})
 	require.Thatf(t, tb.assistantStats["block"] == "↓6 · 3s", "%+v", tb.assistantStats)
 	mustContain(t, m, "↓6 · 3s", "✓ 1 turn")
+
+	// A new request can settle while the previous reply is still last.
+	tb.snapshot.Meta.Working = view.Working{
+		Present: true, LineOnly: true, Turn: 2, Output: 91,
+		Started: start, Ended: start.Add(4 * time.Second),
+	}
+	tb.saveAssistantStats()
+	require.That(t, tb.assistantStats["block"] == "↓6 · 3s", tb.assistantStats)
+	mustContain(t, m, "✓ 2 turns", "↓91")
 }
 
 // The tooltip's 删除 is muted, then uses the text colour on hover,

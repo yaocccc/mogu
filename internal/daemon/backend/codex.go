@@ -15,7 +15,7 @@ func init() {
 		order:        -1, // Keep the original second choice and two-driver shortcut in mogud init.
 		Tools:        codex.ToolNames(),
 		Capabilities: codex.Capabilities(),
-		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true},
+		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true, FirstCallKnown: true},
 		Index:        driver.IndexPolicy{IdleEvidence: driver.ReceiptEvidence},
 		Detect:       func() (string, bool) { return detectExecutable("codex") },
 		configure:    configureCodex,

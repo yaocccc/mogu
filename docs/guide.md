@@ -57,6 +57,8 @@ Shown on the left. From top to bottom:
 
 If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 
+**Antigravity CLI.** During a run, `Enter` queues a message for the next request. `Alt+Enter` does not send anything: the CLI cannot guarantee that a follow-up will reach only the current turn. The working line shows elapsed time and, when reported, input and output tokens for this request. It omits the model call count rather than assuming `1 turn`.
+
 **Narrow terminals & resizing.** The sidebar hides automatically on narrow screens; click `◫` in the header for a full-screen sidebar. `Tab` does not focus the sidebar by default—bind `mogu.sidebar.focus` for keyboard focus. Drag the divider to resize (≥24 cols sidebar, ≥40 cols chat; session-local, not saved).
 
 ## Worktrees for new sessions
@@ -173,6 +175,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/help` | Show active key bindings and slash commands |
 | `/quit` | Quit the client (daemon and running tasks keep running) |
 
+- **Deleting an Antigravity CLI session.** Stop other clients using the same store before confirming `/delete`. Mogu uses `agy conversations clean` only for a verified, idle, standalone session under `~/.gemini/antigravity-cli`. It refuses a preview that includes subagents. If another session in that store still has a writer, wait for it to close. Preview and deletion are separate CLI commands, so do not reopen the store between them. Use `/archive` to keep the history instead. If the result is unknown, check the native history before doing anything else.
 - **Resume lists & lazy history (`/resume`).** Groups span **Current project**, **All projects**, **Archived**, and per-backend instances (`Tab`/`Shift+Tab` keeps the filter). Lists load 20/page (sidebars show 5 + **Load more**/**Show less**); filters search titles, first message, directory, and IDs across all pages. Archived items restore via `Enter` (and open) or `Ctrl+R` (restore only), or delete via `Delete`/`Ctrl+D`. Chats initially load ≤64 KiB / 100 items, prefetch ≤256 KiB / 256 items near the top, and lazy-load deferred oversized items on scroll (showing a compact card meanwhile; reopen the tab in TUI or click **Retry** in Web on failure).
 - **Plugin commands.** Invoke daemon [Lua plugin](plugins.md) commands via `/<cmd> [args]`, `/<id>.<cmd>`, or the legacy reserved `/plugin:<id>.<cmd>` syntax (also in drafts). Precedence is **built-in > plugin > backend** (ambiguous short names require `/<id>.<cmd>`); unknown `/commands` pass through to Pi unchanged.
 

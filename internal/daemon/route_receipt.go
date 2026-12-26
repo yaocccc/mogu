@@ -78,6 +78,23 @@ func (h *handle) routeNotWritten(j *routeInput, reason string) {
 	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
 }
 
+func (h *handle) beginRequestDisplay(j *routeInput) {
+	h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
+	if j.op.Intent == "next" {
+		h.state.Model = session.ModelInfo{}
+	}
+	h.beginWork()
+	// Request usage can precede the reply, and native history replaces live IDs.
+	if h.working.Active {
+		h.working.LineOnly = true
+	}
+	if early := h.routes.earlyUsage; early != nil && h.hasDisplayRequest(early.Source, early.OperationID) {
+		h.applyRequestUsage(early.Usage)
+	}
+	h.routes.earlyUsage = nil
+	h.replayDisplay()
+}
+
 // handleRequestStarted separates request-terminal submission waiting from
 // long-turn observation. Writing the prompt keeps the ledger at send_attempting
 // until the native terminal response arrives on sub.Done.
@@ -87,12 +104,7 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 	}
 	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
 		j.dispatch = dispatchAwaitRequest
-		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
-		if j.op.Intent == "next" {
-			h.state.Model = session.ModelInfo{}
-		}
-		h.beginWork()
-		h.replayDisplay()
+		h.beginRequestDisplay(j)
 		h.publish()
 		j.respond(statusOf(j.op), nil)
 		h.ops.Go(func() {
@@ -108,16 +120,35 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 		})
 		return
 	}
+	h.routes.earlyUsage = nil
 	h.finishBound(j, w, driver.Receipt{State: sub.State.ImmediateDelivery()}, err)
 }
 
 func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.RequestOutcome) {
-	if h.routes.sending != j || j.dispatch != dispatchAwaitRequest || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
+	beforeStart := j.dispatch == dispatchAwaitReceipt
+	if h.routes.sending != j || (!beforeStart && j.dispatch != dispatchAwaitRequest) || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
 		return
+	}
+	// EOF may have won the mailbox race. Only an accepted verdict can
+	// start a new display here; a failed dispatch leaves the last one alone.
+	useDispatchTime := false
+	if beforeStart {
+		j.dispatch = dispatchAwaitRequest
+		if out.State == driver.Accepted {
+			h.beginRequestDisplay(j)
+			if n := h.routes.notice; h.working.Active && n != nil && n.op == j.op.ID && !n.started.IsZero() {
+				h.working.Started = n.started
+			} else {
+				useDispatchTime = h.working.Active
+			}
+		}
 	}
 	j.endPreflight()
 	h.routes.sending = nil
 	h.routes.queue.releaseHeld(j)
+	// Done can overtake queued display events. Its snapshot covers the
+	// drained notifications and any newer usage in the terminal reply.
+	h.applyRequestUsage(out.Usage)
 	h.endRouteWork()
 	h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.TurnEnded, OperationID: j.op.ID, Outcome: out.Outcome})
 	switch out.State {
@@ -141,6 +172,11 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			}
 			h.routes.paused = true
 		} else {
+			// The accepted row has dispatched_at; the original permit can
+			// still carry registration time, including a wait in the queue.
+			if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
+				h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
+			}
 			h.finishRequestAccepted(j, out.Outcome)
 		}
 	default:
@@ -384,10 +420,10 @@ func (h *handle) interruptRouteOperations() error {
 			if j.dispatch == dispatchAwaitReceipt && out.State == driver.NotWritten {
 				h.finishBound(j, w, driver.Receipt{State: out.State}, out.Err)
 			} else {
-				j.dispatch = dispatchAwaitRequest
 				h.finishRequest(j, w, out)
 			}
 		}
+		h.routes.earlyUsage = nil
 	}
 	h.routes.notice = nil
 	h.routes.settle = nil

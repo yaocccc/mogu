@@ -102,6 +102,7 @@ type Projection struct {
 	EventualHistory bool // metadata reader can lag the writer's stable cursor
 	LiveContext     bool // usage is only available from live token observations
 	TurnProgress    bool // derive work from keyed events rather than native frames
+	FirstCallKnown  bool // accepting a turn implies at least one model call
 }
 
 func ProjectionFor(kind string) Projection {
