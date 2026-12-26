@@ -771,7 +771,8 @@ func (c *Client) kill() {
 			}
 			_ = c.guard.control.Close()
 		} else if c.cmd != nil {
-			if err := procutil.KillGroup(c.cmd); err != nil && c.cmd.Process != nil {
+			_ = procutil.KillGroup(c.cmd)
+			if c.cmd.Process != nil {
 				_ = c.cmd.Process.Kill()
 			}
 		}

@@ -251,6 +251,53 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertTrue(helpers["e2e"]["all"])
 
+    def test_web_dedicated_single_file_e2e_rules(self):
+        cases = (
+            ("web/src/stores/worktrees.ts", ("e2e/worktrees.spec.mjs",)),
+            ("web/src/lib/pairing.ts", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
+            ("web/src/lib/daemonurl.ts", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
+            ("web/src/lib/fileLinks.ts", ("e2e/file-preview.spec.mjs", "e2e/transcript.spec.mjs")),
+            ("web/src/stores/daemons.ts", ("e2e/daemons.spec.mjs",)),
+            ("web/src/stores/daemon.ts", ("e2e/daemons.spec.mjs",)),
+            ("web/src/stores/dashboard.ts", ("e2e/dashboard.spec.mjs",)),
+            ("web/src/stores/pluginWidgets.ts", ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
+            ("web/src/stores/routes.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
+            ("web/src/stores/modelPreviews.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
+            ("web/src/stores/prefs.ts", ("e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
+            ("web/src/stores/active.ts", ("e2e/sidebar.spec.mjs", "e2e/daemons.spec.mjs")),
+            ("web/src/protocol/auth.ts", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
+            ("web/src/protocol/secure.mjs", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
+            ("web/src/lib/markdown.ts", ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
+            ("web/src/lib/viewport.ts", ("e2e/viewport.spec.mjs", "e2e/transcript.spec.mjs", "e2e/mobile-composer.spec.mjs")),
+            ("web/src/lib/images.ts", ("e2e/composer.spec.mjs", "e2e/transcript.spec.mjs")),
+            ("web/src/lib/quota.ts", ("e2e/dashboard.spec.mjs", "e2e/sidebar.spec.mjs")),
+            ("web/src/lib/recent.ts", ("e2e/sidebar.spec.mjs", "e2e/archive.spec.mjs")),
+            ("web/src/lib/toolStatus.ts", ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
+            ("web/src/ui/Markdown.vue", ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
+            ("web/src/ui/ToolFrame.vue", ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
+        )
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_fixture(root)
+            extra_specs = {
+                "web/e2e/daemons.spec.mjs": "",
+                "web/e2e/secure.spec.mjs": "",
+                "web/e2e/composer.spec.mjs": "",
+                "web/e2e/mobile-composer.spec.mjs": "",
+                "web/e2e/viewport.spec.mjs": "",
+                "web/e2e/shell.spec.mjs": "",
+                "web/e2e/thoughts.spec.mjs": "",
+                "web/e2e/summary.spec.mjs": "",
+            }
+            write_files(root, extra_specs | {path: "export {}\n" for path, _ in cases})
+            for path, want_specs in cases:
+                with self.subTest(path=path):
+                    plan = tp.build_plan(root, [{"status": "M", "path": path}], "HEAD", skip_go_list=True)
+                    self.assertTrue(plan["e2e"]["run"])
+                    self.assertFalse(plan["e2e"]["all"], f"{path} unexpectedly expanded to all E2E")
+                    for spec in want_specs:
+                        self.assertIn(spec, plan["e2e"]["specs"], f"{path} missed {spec}: got {plan['e2e']['specs']}")
+
     def test_cross_module_and_conservative_triggers(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

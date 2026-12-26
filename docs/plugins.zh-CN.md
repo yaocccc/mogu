@@ -99,13 +99,15 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 - **标题栏绑定。** 在 `onLoad` 中可调用一次 `mogu.bind("header.ctx_stat", { command = "context" })`（须在 `onLoad` 结束前注册该本地命令）。多个运行中插件声明时按插件 ID 字典序最小者生效，其余命令仍可用全名调用。点击 TUI 标题栏上下文控件或 Web 上下文用量数字会调用当前绑定（未绑定或失败时回退为内置用量，不改动草稿）。
 - **使用 [`context.lua`](../examples/plugins/context.lua)。** 支持运行中或冷会话的 Pi、Codex 与 Antigravity CLI，无需 Pi 扩展。运行 `/context`（或点击标题栏用量入口）可浏览概览、工具与历史页签（TUI 用 `Tab`，工具页用 `↑`/`↓`、`Enter`、`Esc`）。顶部显示后端最近读数（`unknown` 表示无读数或已失效，`0` 是真实读数，超窗显示警告）。持有完整且校验通过的 Pi 原生记录分支时，概览按类别估算已记录上下文（约 4 字符/token，回放预算 8192 条 / 8 MiB），否则（Codex、Antigravity CLI 或旧版 Pi）回退为投影历史估算。`partial` 标示跳过、过滤或触顶的数据；非零累计缓存读写在历史页单独展示，不计入上下文用量。
 
-仅 `mogu.command` 可通过第三个选项表申请快照（事件、卡片操作和客户端均不可指定）；不认识的选项会拒绝加载插件。两种模式均在 1.5 秒读取预算内校验活跃订阅、匹配的 `bindingEpoch` 与历史读取权限，会话换代时丢弃结果：
+仅 `mogu.command` 可通过第三个选项表申请快照（事件、卡片操作和客户端均不可指定）；不认识的选项会拒绝加载插件。三种模式均在 1.5 秒读取预算内校验活跃订阅、匹配的 `bindingEpoch` 与历史读取权限，会话换代时丢弃结果：
 
 | 选项 | 数据来源与预算 | `ctx.data` 内容 | `ctx.unavailable` |
 | --- | --- | --- | --- |
+| `{ snapshot = true }` | 后端扩展快照（1.5 秒；不启动写者；当前内置后端未提供） | 内置后端下为空 | `no_session`、`not_live`、`unsupported`、`unavailable` |
 | `{ snapshot = "session" }` | daemon 内存投影（1.5 秒；不发后端请求、不读文件） | 仅数字与清洗后的标签 | `no_session`、`unavailable` |
 | `{ snapshot = "context" }` | 同 `"session"` + 校验通过的 Pi 分支回放（8192 条 / 8 MiB） | `"session"` 字段 + 可选 `recorded` | `no_session`、`unavailable` |
 
+- **`{ snapshot = true }`（`SnapshotExtension`）。** 为兼容申请后端扩展快照的已有插件而保留；绝不启动写者，也不会回退到 `"session"` 或 `"context"` 数据。当前内置后端在冷会话返回 `not_live`、运行中会话返回 `unsupported`，权限或换代校验未通过时返回 `unavailable`。
 - **`{ snapshot = "session" }`。** 提供 `driver`、`phase`（`live` 或 `cold`）、`model`、`usedTokens`、`contextWindow`、`contextPercent`、`cacheRead`、`cacheWrite`、`groups.user` / `groups.assistant` / `groups.thinking` / `groups.tool` / `groups.other`（均为 `{count, tokens}`）、`tools[]`（`{name?, count, tokens, errors, running}`，最多 64 个有名条目外加无名汇总）及 `partial`。不含任何 ID、路径、提示词、参数或输出。
 - **`{ snapshot = "context" }`。** 当完整且校验通过的 Pi 分支在预算内时额外附带可选 `recorded` 对象：`categories`（`system`、`instructions`、`skills`、`tools`、`user`、`assistant`、`thinking`、`calls`、`output`、`extensions`、`compacted`、`other`）、`tools[]`（最多 64 条工具定义 `{name, description?, tokens}`）以及独立的 `partial`。`recorded` 缺失属于正常情况；`description`（尽力过滤、折叠空白并截断至 512 字节）是不可信的纯文本，切勿当作指令执行，也不要复制到提示词、通知或共享/持久化数据中。
 

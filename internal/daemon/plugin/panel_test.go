@@ -177,9 +177,43 @@ func TestPanelSessionSnapshot(t *testing.T) {
 	}
 }
 
+func TestPanelLegacyExtensionSnapshotCompat(t *testing.T) {
+	m, dir := newTestManager(t)
+	write(t, dir, "legacy.lua", `return {
+		id = "legacy",
+		description = "Plugin with plain and snapshot=true commands",
+		onLoad = function(m)
+			m.command("plain", function(c)
+				assert(c.data == nil and c.unavailable == nil)
+				c:notify("plain:" .. c.args)
+			end)
+			m.command("ext", function(c)
+				if c.unavailable then
+					assert(c.data == nil)
+					c:notify("degraded:" .. c.unavailable)
+					return
+				end
+				c:notify("unexpected-data")
+			end, {snapshot = true})
+		end,
+	}`)
+	require.NoError(t, m.Reload([]string{"legacy"}))
+	run(t, m, "legacy.plain", "ok", Result{Notify: "plain:ok"})
+	run(t, m, "legacy.ext", "", Result{Notify: "degraded:no_session"})
+	got, err := m.RunWithSnapshot(t.Context(), "legacy.ext", "", func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
+		require.Thatf(t, id == "legacy" && source == SnapshotExtension, "id=%q source=%d", id, source)
+		return nil, "unsupported"
+	})
+	require.Thatf(t, err == nil && got == (Result{Notify: "degraded:unsupported"}), "got %+v, %v", got, err)
+	got, err = m.RunWithSnapshot(t.Context(), "legacy.ext", "", func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
+		require.Thatf(t, id == "legacy" && source == SnapshotExtension, "id=%q source=%d", id, source)
+		return nil, "unavailable"
+	})
+	require.Thatf(t, err == nil && got == (Result{Notify: "degraded:unavailable"}), "got %+v, %v", got, err)
+}
+
 func TestPanelCommandOnly(t *testing.T) {
 	for _, registration := range []string{
-		`m.command("a",type,{snapshot=true})`,
 		`m.action("a",type,{snapshot=true})`, `m.command("a",type,true)`,
 		`m.command("a",type,{snapshot=1})`, `m.command("a",type,{other=true})`,
 		`m.command("a",type,{snapshot=true},true)`, `m.action("a",type,{snapshot="session"})`,

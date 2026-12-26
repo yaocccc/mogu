@@ -128,27 +128,43 @@ WEB_ALL_E2E_EXACT = {
     "web/src/features/index.ts",
 }
 
-# Ordered directory-convention mapping from Web source prefixes to browser E2E specs.
-WEB_E2E_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("web/public/", ("e2e/smoke.spec.mjs",)),
-    ("web/src/features/sidebar/", ("e2e/sidebar.spec.mjs", "e2e/archive.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/worktrees.spec.mjs")),
-    ("web/src/features/composer/", ("e2e/composer.spec.mjs", "e2e/context.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs")),
-    ("web/src/features/transcript/", ("e2e/transcript.spec.mjs", "e2e/thoughts.spec.mjs")),
-    ("web/src/features/daemons/", ("e2e/daemons.spec.mjs",)),
-    ("web/src/features/dashboard/", ("e2e/dashboard.spec.mjs", "e2e/worktrees.spec.mjs")),
-    ("web/src/features/dialogs/", ("e2e/dialogs.spec.mjs",)),
-    ("web/src/features/notices/", ("e2e/dialogs.spec.mjs",)),
-    ("web/src/features/plugins/", ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs", "e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
-    ("web/src/features/tools/", ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
-    ("web/src/features/inspector/", ("e2e/tools.spec.mjs", "e2e/file-preview.spec.mjs", "e2e/worker.spec.mjs")),
-    ("web/src/features/settings/", ("e2e/dashboard.spec.mjs", "e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
-    ("web/src/features/fork/", ("e2e/worker.spec.mjs", "e2e/transcript.spec.mjs", "e2e/sidebar.spec.mjs")),
-    ("web/src/features/handoff/", ("e2e/multi-backend.spec.mjs",)),
-    ("web/src/styles/", ("e2e/themes.spec.mjs",)),
-    ("web/src/shell/", ("e2e/shell.spec.mjs", "e2e/viewport.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/archive.spec.mjs")),
-    ("web/src/protocol/", ("e2e/smoke.spec.mjs", "e2e/secure.spec.mjs", "e2e/transcript.spec.mjs", "e2e/journey.spec.mjs")),
-    ("web/src/stores/", ("e2e/smoke.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/transcript.spec.mjs", "e2e/composer.spec.mjs")),
-    ("web/src/", ("e2e/smoke.spec.mjs", "e2e/journey.spec.mjs")),
+# Ordered mapping from Web source exact paths/prefixes to browser E2E specs.
+WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("web/public/",), ("e2e/smoke.spec.mjs",)),
+    (("web/src/features/sidebar/",), ("e2e/sidebar.spec.mjs", "e2e/archive.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/worktrees.spec.mjs")),
+    (("web/src/features/composer/",), ("e2e/composer.spec.mjs", "e2e/context.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs")),
+    (("web/src/features/transcript/",), ("e2e/transcript.spec.mjs", "e2e/thoughts.spec.mjs")),
+    (("web/src/features/daemons/",), ("e2e/daemons.spec.mjs",)),
+    (("web/src/features/dashboard/",), ("e2e/dashboard.spec.mjs", "e2e/worktrees.spec.mjs")),
+    (("web/src/features/dialogs/", "web/src/features/notices/"), ("e2e/dialogs.spec.mjs",)),
+    (("web/src/features/plugins/",), ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs", "e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
+    (("web/src/features/tools/",), ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
+    (("web/src/features/inspector/",), ("e2e/tools.spec.mjs", "e2e/file-preview.spec.mjs", "e2e/worker.spec.mjs")),
+    (("web/src/features/settings/",), ("e2e/dashboard.spec.mjs", "e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
+    (("web/src/features/fork/",), ("e2e/worker.spec.mjs", "e2e/transcript.spec.mjs", "e2e/sidebar.spec.mjs")),
+    (("web/src/features/handoff/",), ("e2e/multi-backend.spec.mjs",)),
+    (("web/src/styles/",), ("e2e/themes.spec.mjs",)),
+    (("web/src/shell/",), ("e2e/shell.spec.mjs", "e2e/viewport.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/archive.spec.mjs")),
+    (("web/src/protocol/secure.", "web/src/protocol/auth.ts"), ("e2e/secure.spec.mjs", "e2e/smoke.spec.mjs", "e2e/daemons.spec.mjs")),
+    (("web/src/protocol/",), ("e2e/smoke.spec.mjs", "e2e/secure.spec.mjs", "e2e/transcript.spec.mjs", "e2e/journey.spec.mjs")),
+    (("web/src/stores/worktrees.ts",), ("e2e/worktrees.spec.mjs",)),
+    (("web/src/stores/daemon.ts", "web/src/stores/daemons.ts"), ("e2e/daemons.spec.mjs", "e2e/smoke.spec.mjs")),
+    (("web/src/stores/dashboard.ts",), ("e2e/dashboard.spec.mjs",)),
+    (("web/src/stores/pluginWidgets.ts",), ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
+    (("web/src/stores/routes.ts", "web/src/stores/modelPreviews.ts"), ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
+    (("web/src/stores/prefs.ts",), ("e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
+    (("web/src/stores/active.ts", "web/src/stores/activeCache.ts"), ("e2e/sidebar.spec.mjs", "e2e/daemons.spec.mjs")),
+    (("web/src/stores/attachments.ts", "web/src/stores/queuedInput.ts"), ("e2e/composer.spec.mjs",)),
+    (("web/src/stores/",), ("e2e/smoke.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/transcript.spec.mjs", "e2e/composer.spec.mjs")),
+    (("web/src/lib/pairing.ts", "web/src/lib/daemonurl.ts"), ("e2e/secure.spec.mjs", "e2e/daemons.spec.mjs")),
+    (("web/src/lib/fileLinks.ts",), ("e2e/file-preview.spec.mjs", "e2e/transcript.spec.mjs")),
+    (("web/src/lib/markdown.ts", "web/src/lib/highlight.ts", "web/src/lib/codemode.ts", "web/src/ui/Markdown.vue"), ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
+    (("web/src/lib/viewport.ts", "web/src/lib/scroll.ts"), ("e2e/viewport.spec.mjs", "e2e/transcript.spec.mjs", "e2e/mobile-composer.spec.mjs")),
+    (("web/src/lib/images.ts",), ("e2e/composer.spec.mjs", "e2e/transcript.spec.mjs")),
+    (("web/src/lib/quota.ts",), ("e2e/dashboard.spec.mjs", "e2e/sidebar.spec.mjs")),
+    (("web/src/lib/recent.ts", "web/src/lib/sweep.ts", "web/src/lib/working.ts"), ("e2e/sidebar.spec.mjs", "e2e/archive.spec.mjs")),
+    (("web/src/lib/toolStatus.ts", "web/src/ui/ToolFrame.vue", "web/src/ui/ToolDetail"), ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
+    (("web/src/",), ("e2e/smoke.spec.mjs", "e2e/journey.spec.mjs")),
 )
 
 # Ordered mapping from non-test Go/plugin paths to affected browser E2E specs.
@@ -245,8 +261,8 @@ def map_web_e2e(path: str) -> tuple[bool, list[str]]:
         return path.endswith(".mjs"), []
     if is_web_test_file(path) or path.startswith("web/tests/"):
         return False, []
-    for prefix, specs in WEB_E2E_RULES:
-        if path.startswith(prefix):
+    for prefixes, specs in WEB_E2E_RULES:
+        if any(path == p or path.startswith(p) for p in prefixes):
             return False, list(specs)
     return False, []
 

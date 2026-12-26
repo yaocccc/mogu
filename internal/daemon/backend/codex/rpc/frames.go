@@ -224,6 +224,9 @@ func (c *Client) frame(line []byte) error {
 			res.err.ThreadNotLoaded = invalidRequest == "thread not loaded: "+call.threadReadID
 		}
 		res.received = c.received
+		if c.testBeforeReply != nil {
+			c.testBeforeReply()
+		}
 		call.reply <- res
 		delete(c.pending, n)
 	}

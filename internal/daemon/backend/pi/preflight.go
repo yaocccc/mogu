@@ -2,10 +2,12 @@ package pi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
@@ -63,6 +65,12 @@ func (b *binding) activityStamp(ctx context.Context) (uint64, error) {
 // Bracket the pre-send reads with the running pump, the sole consumer of
 // Events. As at startup, the deadline bounds retries, not the first read.
 func (b *binding) nextState(ctx context.Context) (runState, error) {
+	return b.nextStateWith(ctx, func(ctx context.Context) (json.RawMessage, error) {
+		return rpcEntries(ctx, b.c)
+	})
+}
+
+func (b *binding) nextStateWith(ctx context.Context, readEntries func(context.Context) (json.RawMessage, error)) (runState, error) {
 	deadline := time.Now().Add(2 * time.Second)
 	metadataOnly := false
 	for remaining := 3; ; remaining-- {
@@ -70,11 +78,13 @@ func (b *binding) nextState(ctx context.Context) (runState, error) {
 		if err != nil {
 			return runState{}, err
 		}
+		var rawEntries json.RawMessage
 		hasEntries := false
 		if !metadataOnly {
-			rawEntries, err := rpcEntries(ctx, b.c)
+			rawEntries, err = readEntries(ctx)
 			switch {
 			case errors.Is(err, rpc.ErrFrameTooLarge):
+				rawEntries = nil
 			case err != nil:
 				return runState{}, err
 			case len(rawEntries) == 0:
@@ -86,6 +96,15 @@ func (b *binding) nextState(ctx context.Context) (runState, error) {
 		actual, err := b.runState(ctx)
 		if err != nil {
 			return runState{}, err
+		}
+		if hasEntries {
+			expectID := b.guard.id
+			if expectID == "" {
+				expectID = actual.SessionID.value
+			}
+			if _, err := session.ExplicitLeaf(rawEntries, expectID); err != nil {
+				return runState{}, err
+			}
 		}
 		if err := actual.canDispatch(); err != nil {
 			return runState{}, err

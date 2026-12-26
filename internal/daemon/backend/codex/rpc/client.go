@@ -58,6 +58,10 @@ type Client struct {
 	pending  map[int64]*pendingCall
 	requests map[string]*Request
 	seen     map[string]struct{}
+
+	// Optional test barriers for deterministic concurrency verification.
+	testBeforeReply  func()
+	testAfterWaitErr func()
 }
 type pendingCall struct {
 	reply        chan response
@@ -72,12 +76,13 @@ type response struct {
 
 func codexConnOpts() stdiorpc.Options {
 	return stdiorpc.Options{
-		MaxFrame:    maxFrame,
-		ErrClosed:   ErrClosed,
-		ErrProtocol: ErrProtocol,
-		ErrLimit:    ErrLimit,
-		ErrUnknown:  ErrUnknown,
-		ErrCleanup:  errors.New("codex process group cleanup uncertain"),
+		MaxFrame:          maxFrame,
+		ErrClosed:         ErrClosed,
+		ErrProtocol:       ErrProtocol,
+		ErrLimit:          ErrLimit,
+		ErrUnknown:        ErrUnknown,
+		ErrCleanup:        errors.New("codex process group cleanup uncertain"),
+		PreferSpecificErr: true,
 	}
 }
 
@@ -231,6 +236,14 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 		err = c.conn.Err()
 	}
 	if err != nil {
+		if c.testAfterWaitErr != nil {
+			c.testAfterWaitErr()
+		}
+		// Synchronize with any in-flight frame() holding c.mu that already
+		// matched c.pending[id] before checking ch or giving up.
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		select {
 		case res = <-ch:
 		default:

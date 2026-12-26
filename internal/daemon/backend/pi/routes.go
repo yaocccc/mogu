@@ -25,6 +25,7 @@ func (m stateModel) info() view.ModelInfo {
 }
 
 type runState struct {
+	SessionID     draftField[string]
 	Model         draftField[stateModel]
 	ThinkingLevel draftField[*string]
 	session.NativeActivity

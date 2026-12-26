@@ -99,6 +99,8 @@ func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[s
 				}
 				switch value {
 				case lua.LFalse:
+				case lua.LTrue:
+					snapshots[name] = SnapshotExtension
 				case lua.LString("session"):
 					snapshots[name] = SnapshotSession
 				case lua.LString("context"):

@@ -111,11 +111,13 @@ func TestPluginSessionContextColdPrefix(t *testing.T) {
 
 func TestPluginSessionContext(t *testing.T) {
 	h, read := pluginContextFixture(t)
+	read(plugin.SnapshotExtension, "not_live", nil)
 	for _, phase := range []proto.Phase{proto.PhaseCold, proto.PhaseLive} {
 		if phase == proto.PhaseLive {
 			h, read = livePluginContextFixture(t)
 			h.installRouteHistory(pluginBranch(t, h.nativeRef.Key, strings.Replace(contextEntries, "Search files", "New search", 1)))
 			h.publish()
+			read(plugin.SnapshotExtension, "unsupported", nil)
 		}
 		raw := read(plugin.SnapshotContext, "", nil)
 		var got sessionStats
