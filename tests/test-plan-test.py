@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -515,6 +516,74 @@ func TestPeer(t *testing.T) { helper() }
             # ui tests depend on model, but the ui library consumed by app does not.
             self.assertEqual([(p["pkg"], p["mode"]) for p in packages],
                              [("./model", "test-race"), ("./ui", "test")])
+
+    def test_testless_pty_consumers_are_compiled_and_vetted(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_fixture(root)
+            screen = "tests/internal/ptyscreen/screen.go"
+            consumer = 'package main\nimport "github.com/yaocccc/mogu/tests/internal/ptyscreen"\nfunc main() { ptyscreen.Text() }\n'
+            write_files(root, {
+                "go.mod": "module github.com/yaocccc/mogu\n\ngo 1.26\n",
+                screen: "package ptyscreen\nfunc Text() {}\n",
+                "tests/ptyshot/main.go": consumer,
+                "tests/multi-backend/terminal/main.go": consumer,
+            })
+            init_git(root)
+            write_files(root, {screen: "package ptyscreen\n"})
+            label, changes, _ = tp.collect_git_changes(root, None, None)
+            plan = tp.build_plan(root, changes, label)
+            expected = ["./internal/archtest", "./tests/internal/ptyscreen", "./tests/multi-backend/terminal", "./tests/ptyshot"]
+            self.assertEqual(plan["go"]["vet_pkgs"], expected)
+            self.assertEqual([(p["pkg"], p["mode"], p["select"]) for p in plan["go"]["packages"]],
+                             [(pkg, "test", []) for pkg in expected])
+            self.assertFalse(plan["e2e"]["run"])
+
+    def test_render_body_obligations(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_fixture(root)
+            sidebar = "internal/tui/render/sidebar.go"
+            sessions = "internal/tui/render/sidebar_sessions.go"
+            markdown = "internal/tui/render/markdown.go"
+            sources = {
+                sidebar: "package render\nfunc LeftDivider() {}\nfunc sidebarDividerLines() {}\n"
+                         "func SidebarHoverText() {}\nfunc Unreviewed() {}\n",
+                sessions: "package render\nfunc cardBackground() {}\n",
+                markdown: "package render\nfunc markdown() {}\n",
+            }
+            write_files(root, {
+                "go.mod": "module github.com/yaocccc/mogu\n\ngo 1.26\n",
+                "cmd/mogu/main.go": 'package main\nimport _ "github.com/yaocccc/mogu/internal/tui"\nfunc main() {}\n',
+                "internal/tui/inspector.go": 'package tui\nimport _ "github.com/yaocccc/mogu/internal/tui/render"\n',
+                "internal/tui/inspector_test.go": "package tui\n",
+                **sources,
+            })
+            init_git(root)
+            inspector = "TestToolInspectorHoverOpenScrollClose"
+            for path, names, required in (
+                (sidebar, ("LeftDivider",), (inspector,)),
+                (sidebar, ("sidebarDividerLines",), ("TestSidebarDividerResizes", inspector)),
+                (sidebar, ("SidebarHoverText",), ()),
+                (sidebar, ("LeftDivider", "Unreviewed"), ()),
+                (sessions, ("cardBackground",), ()),
+                (markdown, ("markdown",), ("TestTranscriptDragCopiesAndHighlights",)),
+            ):
+                with self.subTest(names=names):
+                    src = sources[path]
+                    for name in names:
+                        src = src.replace(name + "() {}", name + "() { return }")
+                    write_files(root, {**sources, path: src})
+                    label, changes, _ = tp.collect_git_changes(root, None, None)
+                    plan = tp.build_plan(root, changes, label)
+                    selected = {p["pkg"]: p["select"] for p in plan["go"]["packages"]}
+                    patterns = selected.pop("./internal/tui")
+                    # The render package, transitive command and architecture guard stay whole.
+                    self.assertEqual(selected, {"./cmd/mogu": [], "./internal/archtest": [], "./internal/tui/render": []})
+                    if not required:
+                        self.assertEqual(patterns, [])  # shared or unknown body: whole consumer
+                    for case in required:
+                        self.assertTrue(any(re.fullmatch(p, case) for p in patterns), (case, patterns))
 
     def test_reviewed_features_and_local_race_scope(self):
         with tempfile.TemporaryDirectory() as d:

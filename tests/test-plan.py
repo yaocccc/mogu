@@ -41,11 +41,33 @@ RACE_PACKAGE_PREFIXES = (
 # Reviewed behaviour boundaries for expensive packages. These are full-match
 # selectors over the binary's top-level tests, NOT filename/caller heuristics.
 # Only an AST-proven body edit is eligible; unlisted consumers still run whole.
+SIDEBAR_TESTS = ("Test.*(Sidebar|Recent|Active|Project|Worktree|Resume|Plugin|Layout|Tooltip|Panel).*",)
+INSPECTOR_DIVIDER_TEST = ("TestToolInspectorHoverOpenScrollClose",)
 GO_FEATURES = {
-    **dict.fromkeys(("internal/tui/render/sidebar.go", "internal/tui/render/sidebar_history.go",
-                     "internal/tui/render/sidebar_sessions.go"), {
-        "internal/tui": "Test.*(Sidebar|Recent|Active|Project|Worktree|Resume|Plugin|Layout|Tooltip|Panel).*",
-    }),
+    # Sidebar files also contain shared popup, quota and transcript helpers.
+    # Only reviewed gofocus names can narrow the TUI consumer.
+    "internal/tui/render/sidebar.go": {
+        "internal/tui": {
+            **dict.fromkeys((
+                "SidebarGeometry", "NewHit", "HomeHit", "DisplayPath", "SidebarContentBounds",
+                "sidebarListScroll", "sidebarScrollMark", "SidebarRowsWithButtons", "cell", "separator",
+                "nav", "project", "padTo", "listWidth", "history", "open", "LayoutPlugins", "pluginRows",
+                "PluginTimerVisible", "plugins", "finish", "SidebarDetailFrame", "Empty", "Contains",
+                "SidebarFooterCellsFor", "footerLayout", "sidebarFooterLine",
+            ), SIDEBAR_TESTS),
+            "LeftDivider": INSPECTOR_DIVIDER_TEST,
+            "sidebarDividerLines": SIDEBAR_TESTS + INSPECTOR_DIVIDER_TEST,
+        },
+    },
+    "internal/tui/render/sidebar_history.go": {
+        "internal/tui": dict.fromkeys(("historyButtons", "HistoryActionAt", "historyActions"), SIDEBAR_TESTS),
+    },
+    "internal/tui/render/sidebar_sessions.go": {
+        "internal/tui": dict.fromkeys((
+            "sessionPalette", "navLabel", "navRow", "historyRow", "workingTitle", "sessionMarker",
+            "sessionCloseLabel", "ActiveSessionCloseStart", "sessionCards", "cardDetail",
+        ), SIDEBAR_TESTS),
+    },
     "internal/tui/render/markdown.go": {
         "internal/tui": "Test.*(Transcript|Markdown|Code|Copy|Fold|Selection|Drag|Link|Tool|MessageTarget|Viewport).*",
     },
@@ -467,7 +489,7 @@ def expand_go_revdeps(root: Path, seed_pkgs: list[str]) -> tuple[dict[str, list[
             "go",
             "list",
             "-f",
-            '{{.ImportPath}}\t{{len .TestGoFiles}} {{len .XTestGoFiles}}\t{{join .Imports " "}}\t{{join .TestImports " "}} {{join .XTestImports " "}}',
+            '{{.ImportPath}}\t{{join .Imports " "}}\t{{join .TestImports " "}} {{join .XTestImports " "}}',
             "./...",
         ],
         cwd=root,
@@ -481,15 +503,13 @@ def expand_go_revdeps(root: Path, seed_pkgs: list[str]) -> tuple[dict[str, list[
     test_users: dict[str, set[str]] = defaultdict(set)
     for line in proc.stdout.splitlines():
         parts = line.split("\t")
-        if len(parts) != 4:
+        if len(parts) != 3:
             return {}, True
-        pkg, counts, imports, test_imports = parts
+        pkg, imports, test_imports = parts
         for dep in imports.split():
             rdeps[dep].add(pkg)
-        # Test imports select the consumer itself, not its reverse dependents.
-        if counts != "0 0":
-            for dep in (imports + " " + test_imports).split():
-                test_users[dep].add(pkg)
+        for dep in test_imports.split():
+            test_users[dep].add(pkg)
 
     reasons: dict[str, list[str]] = defaultdict(list)
     for seed in sorted(seed_pkgs):
@@ -498,7 +518,8 @@ def expand_go_revdeps(root: Path, seed_pkgs: list[str]) -> tuple[dict[str, list[
         q = deque([seed_imp])
         while q:
             cur = q.popleft()
-            for user in sorted(test_users[cur]):
+            # Compile and vet even testless consumers. Only production edges propagate.
+            for user in sorted(rdeps[cur] | test_users[cur]):
                 if user != seed_imp and user.startswith(module + "/"):
                     add_reason(reasons["./" + user[len(module) + 1 :]], seed)
             for nxt in rdeps[cur] - seen:
@@ -547,10 +568,14 @@ def build_plan(
 
     def cover(pkg_dir: str, source: str) -> None:
         names = bodies.get(source, {}).get("names")
+        feature = GO_FEATURES.get(source, {}).get(pkg_dir)
         if names and is_go_test_file(source):
             select[pkg_dir].update(names)
-        elif names and pkg_dir in GO_FEATURES.get(source, {}):
-            select[pkg_dir].add(GO_FEATURES[source][pkg_dir])
+        elif names and isinstance(feature, str):
+            select[pkg_dir].add(feature)
+        elif names and feature and feature.keys() >= set(names):
+            for name in names:
+                select[pkg_dir].update(feature[name])
         else:
             whole.add(pkg_dir)
 
