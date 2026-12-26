@@ -119,12 +119,12 @@ func ackAndWaitForWritable(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
 	ack := callResult[proto.OperationStatus](e.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
 	require.That(t, ack.State == "acknowledged", ack)
-	waitForAcknowledgedRelease(t, e, h)
+	waitForAcknowledgedRelease(t, e, h, false)
 }
-func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string) {
+func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string, reopen bool) {
 	t.Helper()
-	// Repeated acknowledgement can trigger another idle probe if the
-	// previous one raced cleanup. Polling with submit would risk dispatch.
+	// Acknowledgement replay is read-only. When cleanup fenced the original
+	// probe, reopening can request a fresh one without risking a submit.
 	idx, err := catalog.Open(e.cfg.StateDir, backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
@@ -135,6 +135,10 @@ func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string) {
 		if err != nil {
 			ack := callResult[proto.OperationStatus](e.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
 			require.That(t, ack.State == "acknowledged", ack)
+			if reopen {
+				opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logical})
+				require.That(t, opened.Session.Session == h, opened.Session)
+			}
 		}
 		return err == nil
 	})
@@ -192,7 +196,7 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 				require.That(t, op.State == "acknowledged" && op.NativeReceipt == "", op)
 				checkReconcileBlocked(t, e, h)
 				release()
-				waitForAcknowledgedRelease(t, e, h)
+				waitForAcknowledgedRelease(t, e, h, true)
 			} else {
 				require.That(t, op.State == "unknown" && op.NativeReceipt == "", op)
 				checkReconcileBlocked(t, e, h)
