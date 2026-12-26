@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { openSync, closeSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, poll, send, shot } from './helpers.mjs'
+import { browserFixture, observeSubmissions, poll, send, shot } from './helpers.mjs'
 import { observeRPC, waitForReply } from './rpc.mjs'
 
 const site = browserFixture()
@@ -117,6 +117,8 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   assert.equal(counts().filter(x => x.action === 'turn/start').length, 1)
   const prepared = await input.inputValue()
   assert.match(prepared, /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s*$/)
+  // After reload the draft can appear before its target model catalog.
+  await page.getByTestId('model-name').filter({ hasText: 'fixture-model' }).waitFor()
   await send(page, prepared + 'browser pi second')
   await page.locator('[data-role="user"]').filter({hasText:'browser pi second'}).waitFor({timeout:15000})
   const creations = frames.filter(q => q.method === 'session.new')
@@ -135,19 +137,14 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   assert.deepEqual(errors, [])
 })
 
-test('queued next retains its submitted route, can be cancelled, and never reaches native', async t => {
+test('busy Send uses the current Codex turn once, including across reload', async t => {
   const conf = join(process.env.CODEX_HOME,'fixture.json')
   try {
     publishConfig(conf,JSON.stringify({holdTurn:true}))
-    const queued = new Map()
-    const { context, page, errors } = await site.open(undefined,{
-      onSocket: ws => ws.on('framereceived', f => {
-        const {result,data} = JSON.parse(f.payload)
-        for (const op of (result?.meta ?? data?.meta)?.pendingOperations ?? []) {
-          if (op.state === 'queued') queued.set(op.operationId,op.routeId)
-        }
-      })
-    })
+    const actions = () => readFileSync(join(process.env.CODEX_HOME, 'fixture-counts.jsonl'), 'utf8')
+      .split('\n').filter(Boolean).map(JSON.parse).filter(x => x.action.startsWith('turn/'))
+    const { calls, onSocket } = observeSubmissions()
+    const { context, page, errors } = await site.open(undefined, { onSocket })
     t.after(() => context.close())
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
@@ -156,26 +153,30 @@ test('queued next retains its submitted route, can be cancelled, and never reach
     await page.getByTestId('stop').waitFor()
     // Stop can appear before the held turn is accepted by the backend.
     await page.locator('[data-role="user"]').filter({hasText:'hold this turn'}).waitFor({timeout:15000})
-    await page.getByTestId('composer-input').fill('queue then cancel')
-    await page.getByTestId('steer').waitFor({ timeout: 5000 })
+    const start = actions().at(-1)
+    assert.equal(start.action, 'turn/start')
+    const input = page.getByTestId('composer-input')
+    await input.fill('continue this turn')
+    assert.equal(await page.getByTestId('steer').count(), 0)
     await page.getByTestId('send').click()
-    await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
+    const injected = page.locator('[data-role="user"]').filter({ hasText: 'continue this turn' })
+    await injected.waitFor()
+    assert.equal(await input.inputValue(), '')
     await page.getByTestId('model-button').click()
     assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
     await page.keyboard.press('Escape')
-    await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
-    assert.equal(queued.size,1)
-    const original = [...queued.entries()][0]
-    queued.clear()
-    await page.reload() // operation ID and author's unsent text survive; no queue replay
-    await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
-    assert.deepEqual([...queued.entries()],[original])
-    await page.getByRole('button',{name:'Cancel',exact:true}).click()
-    await page.getByRole('button',{name:'Cancel',exact:true}).waitFor({state:'hidden'})
-    assert.equal(await page.getByTestId('composer-input').inputValue(),'queue then cancel')
+    await page.reload()
+    await injected.waitFor()
     await page.getByTestId('stop').click()
-    await page.getByTestId('stop').waitFor({state:'hidden'})
-    assert.equal(await page.locator('[data-role="user"]').filter({hasText:'queue then cancel'}).count(),0)
+    await page.getByTestId('stop').waitFor({ state: 'hidden' })
+    assert.equal(await injected.count(), 1)
+    assert.equal(await input.inputValue(), '')
+    assert.deepEqual(calls.map(p => p.text), ['hold this turn', 'continue this turn'])
+    assert.ok(calls.every(p => !('intent' in p)))
+    assert.equal(calls[1].session, calls[0].session)
+    const native = actions().filter(x => x.thread === start.thread)
+    assert.deepEqual(native.map(x => x.action), ['turn/start', 'turn/steer', 'turn/interrupt'])
+    assert.ok(native.every(x => x.turn === start.turn))
     assert.deepEqual(errors,[])
   } finally { publishConfig(conf,'{}') }
 })
@@ -198,8 +199,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await poll(() => journal().some(x=>x.action==='command-denied' || x.action==='command-accepted'), 5000, 'expected native command approval decision')
     assert.equal(journal().filter(x=>x.action==='command-denied').length,1)
     assert.equal(journal().filter(x=>x.action==='command-accepted').length,0)
-    // A denied turn pauses dependent inputs. Test lost delivery on a new
-    // logical session, rather than implicitly draining that paused queue.
+    // Isolate lost delivery from the previous denied turn.
     await send(page,'/new')
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
@@ -234,7 +234,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await page.getByRole('button',{name:'Keep waiting'}).click()
     assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,0)
     await ack.click()
-    await page.getByText(/does not confirm delivery, unlock native history, resend input or resume the queue/).waitFor()
+    await page.getByText(/does not confirm delivery, unlock native history or resend input/).waitFor()
     publishConfig(conf,'{}') // a new writer can read the exited writer's thread
     const released = waitForReply(finalSocket, f => {
       const { event, data } = JSON.parse(f.payload)
@@ -247,7 +247,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await page.getByRole('button',{name:'Check receipt'}).waitFor({state:'hidden'})
     assert.equal(await page.getByTestId('composer-input').inputValue(),'')
     assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,1)
-    assert.equal(calls.filter(q => ['session.submit','session.resumePending','session.new'].includes(q.method)).length,0)
+    assert.equal(calls.filter(q => ['session.submit','session.new'].includes(q.method)).length,0)
     const response = waitForReply(finalSocket, f => {
       const reply = JSON.parse(f.payload)
       return calls.some(q => q.method === 'session.submit' && q.id === reply.id)

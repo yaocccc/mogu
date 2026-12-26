@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"maps"
-	"slices"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
@@ -12,45 +11,42 @@ import (
 )
 
 func TestPiControllerPendingDialogWire(t *testing.T) {
-	p := piScenarioFixture(t, "Queues", 1)
+	p := piScenarioFixture(t, "BusyDialog", 1)
 	p.hold()
-	op := p.submitNext(p.h, "later", "later")
-	require.That(t, op.State == "queued", op)
-	p.emit(`{"type":"extension_ui_request","id":"queue-approval","method":"confirm","title":"Continue?"}`,
+	run := p.op("run")
+	p.emit(`{"type":"extension_ui_request","id":"approval","method":"confirm","title":"Continue?"}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"pending"}}`)
-	// Answering the dialog must not consume a pending next. Check the
-	// observer's patch replay as well as the submitting peer's snapshots.
+	// A refused send must not disturb the live text or consume the dialog.
 	pendingText := piScenarioText("pending")
-	checkQueue := func(label string) proto.SessionMeta {
-		t.Helper()
-		m := p.check(label, func(s proto.Snapshot) bool {
-			return pendingText(s) && len(s.Meta.Intents) != 0
-		}).Meta
-		require.That(t, slices.Equal(m.Intents, []string{"next"}) && len(m.QueuedPreviews) == 1 && m.QueuedPreviews["later"].Text == "later", m)
-		return m
-	}
-	pending := checkQueue("dialog pending")
-	require.That(t, len(pending.Dialogs) == 1, pending.Dialogs)
+	pending := p.check("dialog pending", pendingText).Meta
+	require.That(t, pending.Busy && len(pending.Dialogs) == 1, pending)
+	checkControllerPending(p, pending, run)
+	in := localInput(pending, p.pi, "later", "adjust")
+	requireSubmitBusy(p.observer, in)
+	p.requirePiInputs(t, "/controller-hold")
 	d := pending.Dialogs[0]
 	require.That(t, d.Method == "confirm" && d.Title == "Continue?" && d.ID != "" &&
-		d.ID != "queue-approval" && d.BindingEpoch != 0 && d.BindingEpoch == pending.BindingEpoch, d)
+		d.ID != "approval" && d.BindingEpoch != 0 && d.BindingEpoch == pending.BindingEpoch, d)
 	yes := true
 	p.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: p.h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Confirmed: &yes}, nil)
-	answered := checkQueue("approval answered")
-	require.That(t, len(answered.Dialogs) == 0, answered.Dialogs)
+	answered := p.check("approval answered", func(s proto.Snapshot) bool {
+		return len(s.Meta.Dialogs) == 0 && pendingText(s)
+	}).Meta
+	require.That(t, answered.Busy && len(answered.Dialogs) == 0, answered)
+	checkControllerPending(p, answered, run)
 
-	p.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: p.h, OperationID: "later"}, nil)
-	p.awaitOp("later", "cancelled")
-	cleared := p.check("cancelled", pendingText).Meta
-	require.That(t, len(cleared.QueuedPreviews) == 0 && cleared.Busy, cleared)
-
+	delivered := p.local(in)
+	require.That(t, delivered.State == "completed", delivered)
+	after := p.check("adjusted", pendingText).Meta
+	require.That(t, after.Busy && len(after.Dialogs) == 0, after)
+	checkControllerPending(p, after, run)
 	p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
 	answers := p.journal("extension_ui_response")
-	want := map[string]any{"type": "extension_ui_response", "id": "queue-approval", "confirmed": true}
+	want := map[string]any{"type": "extension_ui_response", "id": "approval", "confirmed": true}
 	require.That(t, len(answers) == 1 && maps.Equal(answers[0], want), answers)
-	_, prompts := p.piCalls(t)
-	require.That(t, slices.Equal(prompts, []string{"/controller-hold"}), prompts)
+	p.requirePiDelivery(t, []string{"/controller-hold", in.Text}, 1)
+	require.That(t, p.op("later") == delivered, "settlement changed delivery receipt")
 	for _, kind := range []string{"clear_queue", "abort"} {
 		require.That(t, len(p.journal(kind)) == 0, kind)
 	}

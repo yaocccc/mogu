@@ -36,9 +36,10 @@ type binding struct {
 	mu          sync.Mutex
 	closed      bool
 	proj        turnProjector
-	promptID    uint64 // outbound session/prompt RPC id while active and cancel not yet written
-	promptSeq   uint64 // client frameSeq right before session/prompt write
+	overlap     *turnProjector // second prompt written, awaiting the first reply of the pair
+	promptID    uint64         // outbound session/prompt RPC id while active and cancel not yet written
 	opCancelled bool
+	stopTarget  uint64 // nonzero while only this RPC's Stop fences the overlapping pair
 	dialogs     map[string]*pendingDialog
 	nextDialog  uint64
 	handledSeq  uint64
@@ -408,7 +409,8 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	if err := ctx.Err(); err != nil {
 		return notWritten(err)
 	}
-	if in.Intent == "steer" || in.Speed != "" || (strings.TrimSpace(in.Text) == "" && len(in.Images) == 0) {
+	steer := in.Intent == "steer"
+	if (steer && in.ConfirmSettings != nil) || in.Speed != "" || (strings.TrimSpace(in.Text) == "" && len(in.Images) == 0) {
 		return notWritten(driver.ErrUnavailable)
 	}
 	var viewImages []view.Image
@@ -447,43 +449,53 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		b.mu.Unlock()
 		return notWritten(driver.ErrClosed)
 	}
-	if b.proj.op != "" || len(b.dialogs) > 0 {
+	previous := b.promptID
+	if len(b.dialogs) != 0 || b.overlap != nil ||
+		(steer && (previous == 0 || b.opCancelled || b.proj.op == op)) ||
+		(!steer && b.proj.op != "") {
 		b.mu.Unlock()
 		return notWritten(driver.ErrBusy)
 	}
-	b.proj = proj
-	b.promptID = 0
-	b.promptSeq = 0
-	b.opCancelled = false
+	if !steer {
+		b.proj = proj
+	}
 	b.turnWG.Add(1)
 	b.mu.Unlock()
 
+	rpc := promptState{replied: make(chan struct{})}
 	rollback := func() {
-		b.cancelDialogsForOp(op, true)
-		b.finishActiveOp(op)
+		if !steer || rpc.id != 0 {
+			b.cancelDialogsForOp(op, true)
+			b.finishActiveOp(op, &rpc)
+		}
 		b.turnWG.Done()
 	}
 
-	// Always verify model and thinking before writing session/prompt,
-	// including re-confirming after any uncertain prior set_config_option.
-	emitState := in.Model != "" || in.Provider != "" || in.Thinking != ""
-	actualModel, actualThinking, err := b.applySettings(ctx, in.Provider, in.Model, in.Thinking, emitState)
+	// Mid-turn input inherits the active settings. Never run setters or
+	// confirmation callbacks while the native session is executing.
+	var actualModel, actualThinking string
+	var err error
+	if steer {
+		actualModel, _, actualThinking, _, _ = b.config.current()
+		if in.Provider != "" && in.Provider != providerName ||
+			in.Model != "" && in.Model != actualModel ||
+			in.Thinking != "" && in.Thinking != actualThinking {
+			err = driver.ErrSettingsUnconfirmed
+		}
+	} else {
+		emitState := in.Model != "" || in.Provider != "" || in.Thinking != ""
+		actualModel, actualThinking, err = b.applySettings(ctx, in.Provider, in.Model, in.Thinking, emitState)
+		if err == nil && in.ConfirmSettings != nil {
+			err = in.ConfirmSettings(ctx, actualThinking)
+		}
+	}
 	if err != nil {
 		rollback()
 		return notWritten(err)
 	}
-	if in.ConfirmSettings != nil {
-		if err := in.ConfirmSettings(ctx, actualThinking); err != nil {
-			rollback()
-			return notWritten(err)
-		}
-	}
 
-	// Record promptID and the current wire frameSeq inside the write gate right
-	// before session/prompt hits stdin so any permission frame read before the
-	// write (ev.FrameSeq <= promptSeq, even if still decoding) or after the
-	// prompt reply clears c.pending can never be attributed to this turn.
-	usage := &promptUsage{replied: make(chan struct{})}
+	// Fence permission and usage frames at the write gate. For an overlap,
+	// register the pair before either reply can be read out of pending.
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
 		"prompt":    promptBlocks,
@@ -496,17 +508,28 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		if b.closed || b.c.Err() != nil {
 			return driver.ErrClosed
 		}
-		if b.proj.op != op || b.opCancelled {
+		if b.opCancelled {
 			return context.Canceled
 		}
-		b.promptID = id
-		b.promptSeq = b.c.frameSeqNow()
-		usage.id = id
-		b.proj.usage = usage
+		b.c.mu.Lock()
+		defer b.c.mu.Unlock()
+		if steer {
+			if b.promptID != previous || b.c.pending[previous] == nil || b.overlap != nil ||
+				len(b.dialogs) != 0 || len(b.c.requests) != 0 {
+				return driver.ErrBusy
+			}
+			b.c.overlap = [2]uint64{previous, id}
+			proj.rpc = &rpc
+			b.overlap = &proj
+		} else {
+			b.promptID = id
+			b.proj.rpc = &rpc
+		}
+		rpc.id, rpc.frameSeq = id, b.c.frameSeq
 		return nil
 	})
 	if err != nil {
-		close(usage.replied)
+		close(rpc.replied)
 		rollback()
 		if st == writeNone {
 			return notWritten(err)
@@ -515,23 +538,23 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	}
 
 	done := make(chan driver.RequestOutcome, 1)
-	go b.observeRequest(op, usage, respCh, done)
+	go b.observeRequest(op, &rpc, respCh, done)
 	return driver.RequestSubmission{State: driver.RequestPending, Done: done}, nil
 }
 
-func (b *binding) observeRequest(op string, usage *promptUsage, respCh <-chan rpcResponse, done chan<- driver.RequestOutcome) {
+func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcResponse, done chan<- driver.RequestOutcome) {
 	defer b.turnWG.Done()
 	defer close(done)
 
 	var res rpcResponse
 	select {
 	case res = <-respCh:
-		usage.afterSeq = res.afterSeq
-		close(usage.replied)
+		rpc.afterSeq = res.afterSeq
+		close(rpc.replied)
 	case <-b.closingCh:
-		close(usage.replied)
+		close(rpc.replied)
 		b.cancelDialogsForOp(op, false)
-		b.finishActiveOp(op)
+		b.finishActiveOp(op, rpc)
 		done <- driver.RequestOutcome{
 			State:  driver.Unknown,
 			Reason: "writer_closed",
@@ -542,8 +565,8 @@ func (b *binding) observeRequest(op string, usage *promptUsage, respCh <-chan rp
 
 	b.waitHandled(res.afterSeq)
 	b.cancelDialogsForOp(op, true)
-	emitted := b.finishActiveOp(op)
-	latest := usage.latest // no more updates can attach after finishActiveOp
+	emitted := b.finishActiveOp(op, rpc)
+	latest := rpc.latest // no more updates can attach after finishActiveOp
 
 	if res.err != nil {
 		var re *remoteError
@@ -592,17 +615,43 @@ func (b *binding) observeRequest(op string, usage *promptUsage, respCh <-chan rp
 	}
 }
 
-func (b *binding) finishActiveOp(op string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	emitted := b.proj.emitted
-	if b.proj.op == op {
-		b.proj = turnProjector{}
-		b.promptID = 0
-		b.promptSeq = 0
+// Only the first reply changes stream ownership. If the new RPC was
+// rejected first, the original prompt and its dialogs remain active.
+func (b *binding) resolveOverlapLocked(id uint64) {
+	if b.overlap == nil {
+		return
+	}
+	switch id {
+	case b.proj.rpc.id:
+		b.proj.rpc.emitted = b.proj.emitted
+		b.proj = *b.overlap
+		if b.promptID != 0 { // a session/cancel already written covers both
+			b.promptID = b.proj.rpc.id
+		}
+	case b.overlap.rpc.id:
+		// The second RPC settled first; discard only its projector.
+	default:
+		return
+	}
+	b.overlap = nil
+	if b.stopTarget == id {
 		b.opCancelled = false
 	}
-	return emitted
+	b.stopTarget = 0
+}
+
+func (b *binding) finishActiveOp(op string, rpc *promptState) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// A write failure, close or process exit can bypass the ordered marker.
+	b.resolveOverlapLocked(rpc.id)
+	if b.proj.op == op && (b.proj.rpc == rpc || rpc.id == 0) {
+		rpc.emitted = b.proj.emitted
+		b.proj = turnProjector{}
+		b.promptID = 0
+		b.opCancelled = false
+	}
+	return rpc.emitted
 }
 
 func (b *binding) promptActiveLocked(op string, promptID uint64) bool {
@@ -648,9 +697,23 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 		b.mu.Unlock()
 		return driver.ErrClosed
 	}
-	op := b.proj.op
+	op, promptID := b.proj.op, b.promptID
+	var nextID, targetID uint64
+	if b.overlap != nil {
+		nextID = b.overlap.rpc.id
+	}
 	if targeted {
-		if turn != "" || op == "" || (operation != "" && op != operation) {
+		switch {
+		case operation == "": // No operation scope.
+		case operation == op:
+			targetID = promptID
+		case b.overlap != nil && operation == b.overlap.op:
+			targetID = nextID
+		default:
+			b.mu.Unlock()
+			return driver.ErrBusy
+		}
+		if turn != "" || op == "" || (targetID != 0 && !b.c.isPending(targetID)) {
 			b.mu.Unlock()
 			return driver.ErrBusy
 		}
@@ -658,24 +721,44 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 		b.mu.Unlock()
 		return nil
 	}
-	promptID := b.promptID
+	// Block approvals immediately, but don't let a stale Stop release a
+	// concurrent session-wide Stop or one targeting the other prompt.
+	if !b.opCancelled && nextID != 0 {
+		b.stopTarget = targetID
+	} else if b.stopTarget != targetID {
+		b.stopTarget = 0
+	}
 	b.opCancelled = true
 	b.mu.Unlock()
 
 	var err error
-	if promptID != 0 && b.c.isPending(promptID) {
+	if promptID != 0 {
 		_, err = b.c.notifyChecked(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID}, func() error {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			if b.closed || b.c.Err() != nil {
 				return driver.ErrClosed
 			}
-			if b.proj.op != op || b.promptID != promptID || !b.c.isPending(promptID) {
+			// The wire cancel covers the session, but a named target must
+			// still be pending even if the reply marker hasn't been projected.
+			if targetID != 0 && !b.c.isPending(targetID) {
+				if b.stopTarget == targetID {
+					b.opCancelled = false
+					b.stopTarget = 0
+				}
+				return driver.ErrBusy
+			}
+			if b.promptID == 0 || (b.promptID != promptID && b.promptID != nextID) ||
+				(targetID == 0 && !b.c.isPending(promptID) && !b.c.isPending(nextID)) {
 				return errCancelSkipped
 			}
+			b.stopTarget = 0
 			b.promptID = 0
 			return nil
 		})
+		if errors.Is(err, driver.ErrBusy) {
+			return err
+		}
 		if errors.Is(err, errCancelSkipped) {
 			err = nil
 		}

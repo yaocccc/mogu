@@ -139,7 +139,7 @@ Ignore unknown fields and event types; they can be added without bumping `versio
 
 Rules:
 
-- A turn event fires once after the whole turn settles. Individual tool calls, internal model steps, automatic retries and steering never fire on their own. Worker subtasks belong to the main agent's turn and do not notify separately.
+- A turn event fires once after the whole turn settles. Individual tool calls, internal model steps, automatic retries and mid-run input never fire on their own. Worker subtasks belong to the main agent's turn and do not notify separately.
 - When the result cannot be confirmed (for example, the backend exits abnormally), no turn-end event fires.
 - `input.required` and `approval.required` fire once per request that needs a manual answer. Approvals handled automatically under [directory or global trust](protocol.md#5-answer-dialogs), settings dialogs and internal UI interactions do not fire. Multiple clients, reconnects and reopening a session do not repeat events.
 

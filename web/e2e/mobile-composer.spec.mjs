@@ -6,7 +6,7 @@
 // keeps Enter to send, and ↑/↓ in an empty input recall sent messages.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertExpandedInsets, browserFixture, closeSettings, pairPage, send, shot } from './helpers.mjs'
+import { assertExpandedInsets, browserFixture, closeSettings, observeSubmissions, pairPage, poll, send, shot } from './helpers.mjs'
 import { observeRPC } from './rpc.mjs'
 
 const site = browserFixture()
@@ -42,11 +42,8 @@ const userTurns = (page, text) => page.getByText(text, { exact: true }).count()
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
 
 test('touch phone: return adds a line, Send sends, controls fit a thumb', { timeout: 90000 }, async () => {
-  const prompts = []
-  const { context, page, errors } = await phone(390, 'en-US', 844, socket => socket.on('framesent', ({ payload }) => {
-    const f = JSON.parse(payload)
-    if (f.method === 'session.submit') prompts.push(f.params)
-  }))
+  const { calls: prompts, completed, onSocket } = observeSubmissions()
+  const { context, page, errors } = await phone(390, 'en-US', 844, onSocket)
   const shots = []
   const input = page.getByTestId('composer-input')
   assert.equal(await input.evaluate((el) => getComputedStyle(el).fontSize), '16px', 'iOS zooms on focus below 16px')
@@ -99,6 +96,7 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal((await page.getByTestId('attach').locator('svg').boundingBox()).width, 14)
   await page.getByTestId('send').tap()
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   assert.equal(await input.inputValue(), '')
 
   // Send with the editor focused. Stop stays thumb sized while the task runs.
@@ -108,23 +106,23 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(await input.inputValue(), '')
   // Stop can appear during dispatch; wait for native streaming.
   await page.getByTestId('transcript').getByText('slow2').first().waitFor({ timeout: 10000 })
-  // A next-only writer must not offer an unpinned steer on touch.
+  // The same Send button adds input to this turn.
   assert.equal(await input.getAttribute('placeholder'), 'Send a message')
-  await input.fill('next from phone')
+  await input.fill('from phone')
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
   assert.equal(await page.getByTestId('steer').count(), 0)
   await page.getByTestId('send').tap()
-  await page.getByTestId('queued-message').filter({ hasText: 'next from phone' }).waitFor()
+  await poll(() => prompts.some(p => p.text === 'from phone' && completed.has(p.operationId)), 10000, 'busy Send not handled')
   assert.equal(await input.inputValue(), '')
-  const queued = prompts.filter(p => p.text === 'next from phone')
-  assert.equal(queued.length, 1)
-  assert.equal(queued[0].intent, 'next')
-  assert.ok(queued[0].operationId)
+  const direct = prompts.filter(p => p.text === 'from phone')
+  assert.equal(direct.length, 1)
+  assert.ok(!('intent' in direct[0]))
   const running = prompts.find(p => p.text === '/mogu-stream-until-abort')
   assert.ok(running?.routeId)
-  assert.equal(queued[0].routeId, running.routeId)
-  assert.equal(queued[0].thinking, running.thinking)
-  assert.equal(queued[0].speed, undefined)
+  assert.equal(direct[0].session, running.session)
+  assert.equal(direct[0].routeId, running.routeId)
+  assert.equal(direct[0].thinking, running.thinking)
+  assert.equal(direct[0].speed, undefined)
   assert.ok(await page.getByTestId('stop').isVisible(), 'the run goes on')
   // Send kept the editor focused; one tap on the model still opens its panel.
   assert.ok(await input.evaluate(el => el === document.activeElement))
@@ -167,14 +165,14 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await assertTwoRows(page)
   assert.equal((await box(page, 'composer-box')).height, idleHeight, 'Stop fits the second row')
   const stop = await box(page, 'stop')
-  const queuedSend = await box(page, 'send')
+  const busySend = await box(page, 'send')
   assert.equal(stop.width, 40)
   assert.equal(stop.height, 40)
   const modelRect = await model.boundingBox()
   assert.equal(stop.x - modelRect.x - modelRect.width, 0, 'model and stop touch targets meet without overlapping')
-  assert.equal(queuedSend.x - stop.x - stop.width, 0, 'transparent edges give both pairs a 6px visual gap')
-  assert.equal(queuedSend.width, 40)
-  assert.equal(queuedSend.height, 40)
+  assert.equal(busySend.x - stop.x - stop.width, 0, 'transparent edges give both pairs a 6px visual gap')
+  assert.equal(busySend.width, 40)
+  assert.equal(busySend.height, 40)
   assert.equal((await page.getByTestId('stop').locator('span').boundingBox()).width, 10)
   for (const id of ['stop', 'send']) {
     const circle = await page.getByTestId(id).evaluate(el => {
@@ -187,10 +185,8 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await page.getByTestId('stop').tap()
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
 
-  await page.getByTestId('queue-cancel').tap()
-  await page.getByTestId('queued-message').waitFor({ state: 'detached' })
-  assert.equal(await input.inputValue(), 'next from phone')
-  await input.fill('')
+  assert.equal(await input.inputValue(), '')
+  assert.equal(prompts.filter(p => p.text === 'from phone').length, 1)
 
   // Soft keyboard open: the visible viewport shrinks to 420px.
   await page.setViewportSize({ width: 390, height: 420 })
@@ -258,6 +254,7 @@ test('320px phone in Chinese: nothing overflows, controls stay visible', { timeo
   const shotPath = await shot(page, 'mobile-composer-320-zh')
   await page.getByTestId('send').tap()
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   // A fresh fixture draft has no selected effort; the session reports medium.
   assert.equal(await page.getByTestId('model-thinking').innerText(), 'medium')
   await shot(page, 'mobile-composer-320-model')

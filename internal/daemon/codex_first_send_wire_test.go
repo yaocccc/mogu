@@ -48,7 +48,7 @@ func codexFirstSendModelCheck(t *testing.T, cases []firstSendModelCase) {
 			h := opened.Session.Session
 			e.w.snapshot(h)
 			writeJSON(t, path, tc.config)
-			p := proto.SubmitParams{Session: h, OperationID: "first", RouteID: e.cx, Intent: "next", Text: "first"}
+			p := proto.SubmitParams{Session: h, OperationID: "first", RouteID: e.cx, Text: "first"}
 			var op proto.OperationStatus
 			err := e.w.wait(e.w.send("session.submit", p), &op)
 			if tc.reason != "" {

@@ -6,7 +6,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -19,29 +18,37 @@ type routeExecution struct {
 	stopping       bool // transient send fence until StopChecked returns
 	control        routeControl
 	settle         *routeSettlement
-	wasBusy        bool
-	preflightRetry *preflightRetry
 	notice         *turnNotice
 }
 
-// activeRequestOp returns the operation ID of an in-flight request-terminal
-// prompt on w once it has crossed the dispatch permit boundary.
-func (r *routeState) activeRequestOp(w *execution.Session) string {
-	if w == nil || r.writer != w || !w.CanStartRequest() || r.sending == nil {
+// runningInput identifies a native execution that can receive another
+// prompt. Use its root operation ID even for an unkeyed native turn.
+func (r *routeState) runningInput() string {
+	if r.writer == nil || r.settle != nil || r.stopping {
 		return ""
 	}
-	if r.sending.dispatch != dispatchAwaitReceipt && r.sending.dispatch != dispatchAwaitRequest {
-		return ""
+	if len(r.requests) != 0 {
+		return r.requests[0].op.ID
 	}
-	return r.sending.op.ID
+	if len(r.turns) == 1 {
+		for _, ops := range r.turns {
+			if len(ops) != 0 {
+				return ops[0].ID
+			}
+		}
+	}
+	return ""
 }
 
-// Keep native work separate from receipt writes. A finished turn may
-// still have a pending ledger update, and a queue can outlive the writer.
-func (r *routeState) inFlight() bool {
-	return r.stopping || r.control.phase != controlIdle || r.sending != nil || r.opening != "" || len(r.turns) > 0
+func (r *routeState) hasRequest(op string) bool {
+	return op != "" && (r.sending != nil && r.sending.dispatch == dispatchAwaitReceipt && r.sending.op.ID == op ||
+		slices.ContainsFunc(r.requests, func(j *routeInput) bool { return j.op.ID == op }))
 }
-func (r *routeState) hasWork() bool { return r.inFlight() || r.queue.len() > 0 }
+
+// Native work and outstanding receipt writes are separate fences.
+func (r *routeState) inFlight() bool {
+	return r.stopping || r.control.phase != controlIdle || r.sending != nil || r.opening != "" || len(r.turns) > 0 || len(r.requests) > 0
+}
 func (d *routeDelivery) hasDebt() bool {
 	return d.acceptedDebt != nil || d.terminalDebt != nil
 }
@@ -66,7 +73,7 @@ func (r *routeState) ownerBlocked() bool {
 // release or starting a native deletion transaction.
 func (h *handle) mutationBlocked() bool {
 	r := &h.routes
-	return h.retired || r.mutating() || r.writeFenced() || r.hasDebt() || r.hasWork() || h.busy()
+	return h.retired || r.mutating() || r.writeFenced() || r.hasDebt() || r.inFlight() || h.busy()
 }
 
 // routeDisplayBusy derives the user-facing run/compaction busy flags without
@@ -74,86 +81,31 @@ func (h *handle) mutationBlocked() bool {
 func (h *handle) routeDisplayBusy() (routeBusy, compacting bool) {
 	r := &h.routes
 	compacting = r.control.phase == controlCompact
-	return r.stopping || r.sending != nil || len(r.turns) != 0 || compacting || h.observingRun(), compacting
+	return r.stopping || r.sending != nil || len(r.turns) != 0 || len(r.requests) != 0 || compacting || h.observingRun(), compacting
 }
 
 func (h *handle) routeAdmissionBusy() bool {
 	return h.routes.inFlight() || h.dialogOrRunActive()
 }
 
-// nextMustQueue reports whether an incoming ordinary next submission must join
-// the per-session FIFO instead of dispatching immediately.
-func (h *handle) nextMustQueue() bool {
-	return h.routeAdmissionBusy() || h.routes.settle != nil || h.routes.preflightProbes.Load() > 0 || h.routes.queue.len() > 0 || h.inflight > 0
-}
-
-// Steering requires one identified native turn. Never start a writer or
-// reinterpret an unkeyed prompt as an in-turn operation.
-func (h *handle) steerTurn() string {
-	r := &h.routes
-	if r.writer == nil || len(r.turns) != 1 || r.active == "" || r.settle != nil ||
-		r.control.phase != controlIdle || r.stopping || r.writeFenced() || h.observingRun() {
-		return ""
-	}
-	for turn := range r.turns {
-		return turn
-	}
-	return ""
-}
-
-func (h *handle) canSteer() bool {
-	return h.routes.sending == nil && h.routes.queue.len() == 0 && h.steerTurn() != ""
-}
-
-func (h *handle) routePresentation() (string, []string) {
+func (h *handle) routePresentation() string {
 	r := &h.routes
 	if h.logicalID == "" {
-		return "", nil
+		return ""
 	}
-	cache := &r.presentation
 	if r.acceptedDebt != nil || r.hasUnknown() {
-		return "unknown", nil
+		return "unknown"
 	}
-	sw := ""
-	switch {
-	case r.sending != nil:
-		sw = "dispatching"
+	if r.control.phase != controlIdle || r.writeFenced() || r.terminalDebt != nil || r.mutating() || !h.ownerAvailable() || r.presentation.verdict == evidenceBlocked {
+		return "blocked"
+	}
+	if r.sending != nil {
 		if r.sending.op.State != "send_attempting" {
-			sw = "preparing"
+			return "preparing"
 		}
-	case r.paused && r.queue.len() > 0:
-		sw = "blocked"
-	case r.queue.len() > 0:
-		sw = "waiting"
+		return "dispatching"
 	}
-
-	if r.control.phase != controlIdle || r.writeFenced() || r.terminalDebt != nil || r.mutating() || !h.ownerAvailable() {
-		return "blocked", nil
-	}
-	// Until this binding's checks complete, withhold intents without
-	// asserting that a transient lookup is blocked.
-	if cache.verdict == evidenceUnknown {
-		return sw, nil
-	}
-	if cache.verdict == evidenceBlocked {
-		return "blocked", nil
-	}
-	source := h.ownerInstance()
-	if source == "" || h.s.backends == nil {
-		return sw, nil
-	}
-	owner, err := h.s.backends.Writer(source)
-	if err != nil {
-		return "blocked", nil
-	}
-	var intents []string
-	if !h.nextMustQueue() || r.queue.hasRoom() {
-		intents = append(intents, "next")
-	}
-	if owner.Capabilities.Steer && h.canSteer() {
-		intents = append(intents, "steer")
-	}
-	return sw, intents
+	return ""
 }
 
 // Presentation is advisory. Never consult the filesystem or the delivery ledger

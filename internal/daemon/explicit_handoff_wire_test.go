@@ -91,7 +91,6 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 		Session:     h,
 		OperationID: "op-first",
 		RouteID:     routes["src-1"],
-		Intent:      "next",
 		Text:        "initial prompt",
 	})
 	require.That(t, first.State == "accepted", first)
@@ -104,7 +103,6 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 		Session:     h,
 		OperationID: "op-cross",
 		RouteID:     routes["dst-1"],
-		Intent:      "next",
 		Text:        "must not migrate",
 	}), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffRequired, "expected cross-instance submit rejection", err)
@@ -115,43 +113,33 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 		Session:     h,
 		OperationID: "op-same-model-switch",
 		RouteID:     routes["src-2"],
-		Intent:      "next",
 		Text:        "same instance follow-up",
 	})
 	require.That(t, second.LogicalID == snap.Meta.LogicalID && second.State == "accepted", second)
 
-	// Multi-client isolation: while peer 1 has an active turn and a queued same-instance message,
-	// peer 2 attempting cross-instance submission is rejected without affecting peer 1's queue.
-	queued := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:     h,
-		OperationID: "op-queued-same",
-		RouteID:     routes["src-1"],
-		Intent:      "next",
-		Text:        "queued same instance",
-	})
-	require.That(t, queued.State == "queued", queued)
-
+	// This writer cannot inject. Neither peer can register a deferred send.
+	follow := proto.SubmitParams{Session: h, OperationID: "op-follow", RouteID: routes["src-1"], Text: "back to first model"}
+	requireSubmitBusy(w, follow)
 	peer2 := recoveryPeer(t, f)
 	defer peer2.c.CloseNow()
 	err = peer2.wait(peer2.send(proto.MethodSessionSubmit, proto.SubmitParams{
 		Session:     h,
 		OperationID: "op-peer2-cross",
 		RouteID:     routes["dst-1"],
-		Intent:      "next",
 		Text:        "peer2 cross attempt",
 	}), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffRequired, "expected peer2 cross-instance rejection", err)
 	require.That(t, dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, dst.Counts())
 
-	// Finish active turn and verify peer 1's queued same-instance message dispatches cleanly on src.
+	peer2.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-peer2-cross"})
 	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: second.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &second, "op-same-model-switch", 3*time.Second, "same-instance switch completes")
-	waitFor(t, 3*time.Second, "queued same-instance accepted", func() bool {
-		queued = callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-queued-same"})
-		return queued.State == "accepted"
-	})
-	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: queued.NativeReceipt, Outcome: driver.TurnCompleted}))
-	w.waitCompleted(t, &queued, "op-queued-same", 3*time.Second, "queued same-instance completes")
+	w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: follow.OperationID})
+	require.That(t, src.Counts().NativeSends == 2, src.Counts())
+	third := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, follow)
+	require.That(t, third.State == "accepted" && third.RouteID == follow.RouteID && third.LogicalID == second.LogicalID, third)
+	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: third.NativeReceipt, Outcome: driver.TurnCompleted}))
+	w.waitCompleted(t, &third, follow.OperationID, 3*time.Second, "same-instance follow-up completes")
 	require.That(t, src.Counts().NativeSends == 3 && dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, src.Counts(), dst.Counts())
 }
 
@@ -171,7 +159,6 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 		Session:     h,
 		OperationID: "op-secret",
 		RouteID:     routes["src-1"],
-		Intent:      "next",
 		Text:        secretPrompt,
 	})
 	srcBinding := <-src.opened
@@ -237,15 +224,14 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 		Session:     dstOpen.Session.Session,
 		OperationID: "op-dst-explicit",
 		RouteID:     routes["dst-1"],
-		Intent:      "next",
 		Text:        finalText,
 	})
 	require.That(t, sent.State == "accepted" && dst.Counts().NativeSends == 1, sent, dst.Counts())
 	require.That(t, len(dst.Dispatches()) == 1 && dst.Dispatches()[0].Text == finalText, dst.Dispatches())
 }
 
-func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
-	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"first turn", "queued stay"}, nil)
+func TestExplicitHandoffExcludesRejectedInputAfterInterruption(t *testing.T) {
+	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"first turn", "rejected follow-up"}, nil)
 
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
 		Cwd:     cwd,
@@ -254,23 +240,16 @@ func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
 	h := opened.Session.Session
 	snap := w.snapshot(h)
 
-	// Start turn 1 and queue turn 2 behind it.
+	// Only the first input reaches this non-injecting writer.
 	op1 := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session:     h,
 		OperationID: "op-turn1",
 		RouteID:     routes["src-1"],
-		Intent:      "next",
 		Text:        "first turn",
 	})
 	srcBinding := <-src.opened
-	op2 := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:     h,
-		OperationID: "op-queued",
-		RouteID:     routes["src-1"],
-		Intent:      "next",
-		Text:        "queued stay",
-	})
-	require.That(t, op2.State == "queued", op2)
+	follow := proto.SubmitParams{Session: h, OperationID: "op-follow", RouteID: routes["src-1"], Text: "rejected follow-up"}
+	requireSubmitBusy(w, follow)
 
 	// While turn 1 is still busy, session.handoff must be rejected with handoff_busy.
 	err := w.wait(w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{
@@ -279,23 +258,26 @@ func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
 	}), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffBusy, err)
 
-	// Fail turn 1 so the source writer becomes idle while op-queued remains paused on source.
+	// Interruption must not send the refused input or block a read-only handoff.
 	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op1.NativeReceipt, Outcome: driver.TurnInterrupted}))
 	snap = w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.QueuePaused && len(s.Meta.PendingOperations) == 1 && s.Meta.PendingOperations[0].OperationID == "op-queued"
+		return !s.Meta.Busy && len(s.Meta.PendingOperations) == 0 && s.Meta.Actions.Handoff
 	})
 	require.That(t, snap.Meta.Actions.Handoff, snap.Meta.Actions)
 
-	// Preparing a handoff draft succeeds while leaving op-queued untouched on the source session.
+	interrupted := callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: op1.OperationID})
+	require.That(t, interrupted.State == "failed" && interrupted.Reason == "interrupted", interrupted)
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session:       h,
 		TargetBackend: "dst",
 	})
-	require.That(t, strings.Contains(draft.Text, "first turn") && !strings.Contains(draft.Text, "queued stay"), draft.Text)
+	require.That(t, strings.Contains(draft.Text, "first turn") && !strings.Contains(draft.Text, follow.Text), draft.Text)
 	require.That(t, dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, dst.Counts())
 
 	after := w.snapshot(h)
-	require.That(t, after.Meta.QueuePaused && len(after.Meta.PendingOperations) == 1 && after.Meta.PendingOperations[0].OperationID == "op-queued" && after.Meta.PendingOperations[0].State == "queued", after.Meta)
+	require.That(t, !after.Meta.Busy && len(after.Meta.PendingOperations) == 0 && src.Counts().NativeSends == 1, after.Meta, src.Counts())
+	w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: follow.OperationID})
+	require.That(t, callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: op1.OperationID}) == interrupted)
 }
 
 func TestExplicitHandoffRejections(t *testing.T) {
@@ -356,7 +338,6 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			Session:     h,
 			OperationID: "op-b",
 			RouteID:     routes["src-1"],
-			Intent:      "next",
 			Text:        "first task",
 		})
 		srcBinding := <-src.opened
@@ -385,7 +366,6 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			Session:     h,
 			OperationID: "op-cold",
 			RouteID:     routes["src-1"],
-			Intent:      "next",
 			Text:        "cold prompt",
 		})
 		srcBinding := <-src.opened
@@ -613,7 +593,6 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 				Session:     h,
 				OperationID: "op-" + tag,
 				RouteID:     srcRoute,
-				Intent:      "next",
 				Text:        "cold context",
 			})
 			b := <-src.opened

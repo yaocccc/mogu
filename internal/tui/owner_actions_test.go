@@ -65,7 +65,7 @@ func TestColdCommandRevalidation(t *testing.T) {
 			catalog := proto.CommandsResult{Commands: []proto.Command{{Name: "owner-only"}}}
 			d.on(proto.MethodSessionCommands, fixedReply(catalog, nil))
 			patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
-				s.Actions.Commands, s.Source, s.Intents = true, "local", []string{"next"}
+				s.Actions.Commands, s.Source = true, "local"
 			})
 			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
 			patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Phase = proto.PhaseCold })
@@ -83,7 +83,7 @@ func TestColdCommandRevalidation(t *testing.T) {
 				failure = &proto.Error{Code: proto.CodeNotFound}
 			}
 			d.on(proto.MethodSessionCommands, fixedReply(catalog, failure))
-			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
+			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", "", false))
 			cmd := m.update(key(tea.KeyEnter))
 			require.That(t, cmd != nil && cmd() == nil, "Enter did not request a fresh catalog")
 			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
@@ -196,8 +196,7 @@ func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
 	s := snapshot(x.session)
 	s.Meta.LogicalID, s.Meta.ReadOnly = x.logicalID, true
 	s.Meta.Actions = proto.SessionActions{Commands: true, Fork: true, Compact: true, CompactInstructions: true}
-	queueFixture(&s.Meta, "preview")
-	s.Items = []view.Item{{ID: "past", Role: "user"}, {ID: "current", Role: "user"}}
+	s.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "active", State: "accepted"}}
 	d.on(proto.MethodSessionSubscribe, fixedReply(s, nil))
 	cmd := m.subscribe(x)
 	require.That(t, !x.commandsLoaded && !x.ready)
@@ -208,8 +207,7 @@ func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
 	press(t, m, key(tea.KeyEnter), key(tea.KeyUp, tea.ModAlt))
 	drain(t, m, m.openForkPicker())
 	require.That(t, m.top() == nil && x.editor.Value() == "/compact keep")
-	rows := strings.Join(m.queueLines(x, 80), "\n")
-	require.That(t, strings.Contains(rows, "preview") && !strings.Contains(rows, m.keyLabel("app.message.cancelPending")))
+	require.That(t, !m.canReviewReceipts(x), "accepted operation exposed an action")
 	noQueuedRequest(t, d)
 	// A live, writable, file-backed session and history are not grants.
 	patchMeta(t, m, x.session, func(meta *proto.SessionMeta) {
@@ -547,7 +545,7 @@ func TestOwnerFirstSubmitCapabilities(t *testing.T) {
 	r.Speeds = []string{"fast"}
 	m.speedPrefs()[m.thinkingKey(r)] = "fast"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{r}}
-	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "unsupported_thinking"}))
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{NotDelivered: true, Code: proto.CodeUnavailable, Reason: "unsupported_thinking"}))
 	x.images = []view.Image{imgA}
 	x.editor.SetValue("keep [image1]")
 	cmd := m.update(key(tea.KeyEnter))
@@ -569,7 +567,7 @@ func TestOwnerFirstSubmitCapabilities(t *testing.T) {
 	// Creation also schedules the normal history refresh, driven by drain.
 	want := []string{proto.MethodSessionNew, proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodSessionSubscribe, proto.MethodSessionSubmit, proto.MethodModelsPreview}
 	require.That(t, slices.Equal(methods, want), methods)
-	require.That(t, p.Session == x.session && p.OperationID != "" && p.Intent == "next" && p.RouteID == "fixture" && p.Thinking == "high" && p.Speed == "fast", p)
+	require.That(t, p.Session == x.session && p.OperationID != "" && p.RouteID == "fixture" && p.Thinking == "high" && p.Speed == "fast", p)
 	require.That(t, p.Handoff && p.Text == "keep [image1]" && slices.Equal(p.Images, []view.Image{imgA}), p)
 	require.That(t, !x.sending && x.echo == nil && x.handoffDraft && x.editor.Value() == "keep [image1]" && slices.Equal(x.images, []view.Image{imgA}))
 }

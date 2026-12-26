@@ -37,7 +37,7 @@ type tab struct {
 	operations                                    map[string]proto.OperationStatus
 	latest                                        map[string]proto.OperationStatus // ordered receipts, including terminal states
 	unsent                                        map[string]echo                  // local only; discarded on native acceptance
-	uncertain                                     map[string]echo                  // manual recovery only, separate from the active draft
+	uncertain                                     map[string]echo                  // only for receipt reconciliation
 	id                                            int                              // local, stable for the client's lifetime
 	session                                       string                           // daemon handle; "" for a draft or while (re)opening
 	file                                          string                           // session file; a lost handle is reopened by it
@@ -71,7 +71,6 @@ type tab struct {
 	cache                       render.TranscriptCache
 	doc                         render.Document
 	docWidth                    int
-	queueHeight                 int // transient rows after the document, before the inline dialog
 	dashOffset                  int // dashboard scroll (dashboard.go)
 	// scrollbarUntil shows the transcript scrollbar after a manual scroll
 	// (transcript_scrollbar.go).
@@ -131,17 +130,19 @@ func (t *tab) saveAssistantStats() {
 // turnSettings freezes one input independently of later picker or snapshot changes.
 type turnSettings struct {
 	route, backend, thinking, speed string
+	active                          bool
 }
 
 // echo shows a just-sent prompt until the daemon's transcript or response
 // takes over. Only user items at or after from can settle it.
 type echo struct {
 	settings    turnSettings
-	source      string // submitted session, retained for delayed queue cancellations
-	acceptedOp  string // accepted next input waiting for its native user item
+	source      string // submitted session, retained for delayed receipts
+	acceptedOp  string // accepted input waiting for its native user item
 	text, draft string
-	from        int          // absolute transcript end when sent, -1 during setup
-	images      []view.Image // attachments, numbered as in draft
+	images      []view.Image // original draft attachments, before marker compaction
+	wireImages  []view.Image
+	from        int // absolute transcript end when sent, -1 during setup
 	handoff     bool
 }
 
@@ -222,7 +223,7 @@ func (t *tab) items() []view.Item {
 	if t.echo == nil {
 		return t.snapshot.Items
 	}
-	return slices.Concat(t.snapshot.Items, []view.Item{{ID: echoID, Role: "user", Text: t.echo.text, Images: t.echo.images}})
+	return slices.Concat(t.snapshot.Items, []view.Item{{ID: echoID, Role: "user", Text: t.echo.text, Images: t.echo.wireImages}})
 }
 
 // settleEcho drops the echo once the daemon shows the same message.
@@ -247,7 +248,7 @@ func (t *tab) echoDelivered() bool {
 	start := min(max(0, e.from-base), len(t.snapshot.Items))
 	return slices.ContainsFunc(t.snapshot.Items[start:], func(it view.Item) bool {
 		return it.Role == "user" && (e.from == 0 && e.acceptedOp != "" ||
-			it.DeferredBytes == 0 && strings.TrimSpace(it.Text) == e.text && slices.Equal(it.Images, e.images))
+			it.DeferredBytes == 0 && strings.TrimSpace(it.Text) == e.text && slices.Equal(it.Images, e.wireImages))
 	})
 }
 
@@ -269,38 +270,10 @@ func (t *tab) clearHandoffIfEmpty() {
 }
 
 func (t *tab) restoreInput(draft string, images []view.Image, handoff bool) {
-	t.restoreDraft(draft, images)
-	if handoff && strings.TrimSpace(draft) != "" {
-		t.handoffDraft = true
-	}
-}
-
-// restoreDraft puts a failed prompt and its images back without discarding
-// newer typing; the newer text's markers are renumbered after them.
-func (t *tab) restoreDraft(draft string, images []view.Image) {
-	cur := t.editor.Value()
-	switch {
-	case strings.TrimSpace(draft) == "":
-	case cur == draft && len(t.images) == 0:
-		t.images = images
-	case cur == draft && sameImages(cur, t.images, images):
-		// Already restored (or never cleared): nothing to add.
-	case strings.TrimSpace(cur) == "":
-		t.setDraft(draft)
-		t.images = images
-	default:
-		cur = shiftImages(cur, len(t.images), len(images))
-		t.images = append(append([]view.Image(nil), images...), t.images...)
-		t.setDraft(draft + "\n\n" + cur)
-	}
-}
-
-// sameImages reports whether text over current refers to the same images,
-// in order, as the draft's images do.
-func sameImages(text string, current, images []view.Image) bool {
-	_, a := referencedImages(text, current)
-	_, b := referencedImages(text, images)
-	return slices.Equal(a, b)
+	t.clearImages()
+	t.setDraft(draft)
+	t.images = images
+	t.handoffDraft = handoff && strings.TrimSpace(draft) != ""
 }
 
 // history lists this session's sent user messages, newest first, unique.

@@ -72,14 +72,29 @@ func TestControllerPiLiveTurnAfterBindingError(t *testing.T) {
 	}
 
 	turn("first", "/controller-hold", "e1/0", 3) // seed, user, assistant
-	require.That(t, !s.Meta.QueuePaused, "first turn unexpectedly paused")
+	require.That(t, len(s.Meta.PendingOperations) == 0, "first turn left a pending operation")
+	// A binding error must withdraw the pending dialog. This distinguishes
+	// error handling from merely ignoring the malformed event.
+	e.control(t, ref, `{"type":"extension_ui_request","id":"pending","method":"confirm","title":"Approve?"}`)
+	advance(func() bool { return len(s.Meta.Dialogs) == 1 })
+	pending := s.Meta.Dialogs[0]
+	requireSubmitBusy(e.w, localInput(s.Meta, e.pi, "during-dialog", "not an answer"))
 	// The valid name is a FIFO barrier: the malformed event must land after
 	// settlement and before even submitting the next prompt.
 	e.control(t, ref, `{"type":"session_info_changed","name":42}`,
 		`{"type":"fixture_marker","name":"after malformed event"}`)
 	advance(func() bool { return s.Meta.Name == "after malformed event" })
 	checkWriter()
-	require.That(t, !s.Meta.Busy && s.Meta.QueuePaused, "binding error did not pause the idle writer")
+	require.That(t, !s.Meta.Busy && len(s.Meta.Dialogs) == 0 && len(s.Meta.PendingOperations) == 0 && e.op("first").State == "completed", s.Meta)
+	e.w.fails(proto.CodeNotFound, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: m.Session, Dialog: pending.ID, BindingEpoch: &epoch, Confirmed: new(true),
+	})
+	// Revoking the UI grant doesn't settle the native dialog. The writer
+	// must refuse a fresh prompt until native settlement arrives.
+	e.submit(m.Session, e.pi, "withdrawn", "not an answer", "failed")
+	require.That(t, e.op("withdrawn").Reason == "writer_busy")
+	e.control(t, ref, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"dialog settled"}`)
+	advance(func() bool { return s.Meta.Name == "dialog settled" })
 	turn("second", "/fixture-hold", "e3/0", 5)
 	e.requirePiInputs(t, "/controller-hold", "/fixture-hold")
 	require.That(t, starts(t, e.root) == 1 && e.piControlRef(t).NativeID == ref.NativeID, "Pi restarted")

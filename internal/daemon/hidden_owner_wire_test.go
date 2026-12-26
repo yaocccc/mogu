@@ -179,7 +179,7 @@ func TestPiHiddenActions(t *testing.T) {
 				list := p.call(proto.MethodSessionCommands, ref, nil)
 				compact := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: ref.Target, Instructions: "keep exact"}, nil)
 				if m.Hidden {
-					require.That(t, list != nil && compact != nil && slices.Contains(m.Intents, "next"), m, list, compact)
+					require.That(t, list != nil && compact != nil && !m.ReadOnly && m.SwitchState == "", m, list, compact)
 					require.That(t, !a.Commands && !a.Compact && !a.CompactInstructions && !a.Fork, a)
 				} else {
 					require.That(t, list == nil && compact == nil && a.Commands && a.Compact && a.CompactInstructions, a, list, compact)
@@ -198,7 +198,7 @@ func TestPiHiddenActions(t *testing.T) {
 			p.w.call(proto.MethodSessionSubmit, v, nil)
 			p.awaitOp("hidden", "completed")
 			m = p.check("hidden again", func(s proto.Snapshot) bool {
-				return s.Meta.Hidden && !s.Meta.Busy && slices.Contains(s.Meta.Intents, "next")
+				return s.Meta.Hidden && !s.Meta.Busy && !s.Meta.ReadOnly && s.Meta.SwitchState == ""
 			}).Meta
 			_, inputs := p.piCalls(t)
 			require.That(t, slices.Equal(inputs, []string{"warm", "switch", "hidden-next"}), inputs)

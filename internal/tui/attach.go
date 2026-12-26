@@ -276,17 +276,6 @@ func referencedImages(text string, images []view.Image) (string, []view.Image) {
 	return text, selected
 }
 
-// shiftImages renumbers markers that refer to images (1..count) by delta.
-func shiftImages(text string, count, delta int) string {
-	return imageMarker.ReplaceAllStringFunc(text, func(marker string) string {
-		i, err := strconv.Atoi(marker[6 : len(marker)-1])
-		if err != nil || i < 1 || i > count {
-			return marker
-		}
-		return fmt.Sprintf("[image%d]", i+delta)
-	})
-}
-
 // promptTooLarge reports whether a prompt frame would exceed the daemon's
 // read limit.
 func promptTooLarge(p proto.SubmitParams) bool {

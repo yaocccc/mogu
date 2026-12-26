@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // exitFixture is a live handle whose mailbox the test drives by hand, so the
@@ -113,7 +114,7 @@ func (f *exitFixture) exited() {
 // request delivers a request and gives the actor its turn, as its loop does.
 func (f *exitFixture) request(id uint64, size int, lost error, run func()) {
 	f.t.Helper()
-	require.That(f.t, f.h.deliver(f.p, id, size, lost, run), "request not taken", id)
+	require.That(f.t, f.h.deliver(f.p, proto.Frame{ID: id, Params: make([]byte, size)}, lost, run), "request not taken", id)
 	f.arrived()
 }
 
@@ -179,12 +180,13 @@ func TestFailureDuringPiExit(t *testing.T) {
 		h := f.h
 		// Take BindingError, but leave the EOF job pending so the close
 		// owns the one release and its callback observes the failed exit.
+		h.routes.live.state.Working = &view.Working{Active: true, Present: true}
 		control := filepath.Join(h.state.Cwd, "control-"+h.state.ID+".jsonl")
 		require.NoError(t, os.WriteFile(control, []byte(`{"type":"fixture_exit"}`+"\n"), 0600))
-		for !h.routes.paused {
+		for h.routes.live.state.Working.Active {
 			f.event(f.callback())
 		}
-		require.That(t, !h.routes.closing() && h.phase == proto.PhaseLive, "missed the transport failure", h.phase)
+		require.That(t, !h.routes.closing() && h.phase == proto.PhaseLive && !h.snapshot.Meta.Working.Active, "missed the transport failure", h.phase)
 		var results []error
 		mode := releaseGraceful
 		if force {
@@ -218,7 +220,7 @@ func TestKnownWriterCleanupIsolation(t *testing.T) {
 // A positive native answer cannot override new actor work or authorize a
 // different attempt on the same binding.
 func TestPiCloseRechecksIdle(t *testing.T) {
-	for _, change := range []string{"busy", "queued", "retry"} {
+	for _, change := range []string{"busy", "preparing", "retry"} {
 		t.Run(change, func(t *testing.T) {
 			f := newExitFixture(t)
 			h, r := f.h, &f.h.routes
@@ -228,8 +230,8 @@ func TestPiCloseRechecksIdle(t *testing.T) {
 			switch change {
 			case "busy":
 				h.inflight++
-			case "queued":
-				enqueueInputs(t, &r.queue, &routeInput{})
+			case "preparing":
+				r.sending = &routeInput{dispatch: dispatchPreparing}
 			case "retry":
 				require.That(t, r.finishClose(r.close), "missing first probe")
 				_, ok := r.beginCloseProbe()
@@ -272,7 +274,7 @@ func TestPiIdentityFailureDuringClose(t *testing.T) {
 	require.That(t, !h.routes.stopping && got[2] != nil && got[2].Reason == "binding_closing",
 		"late idle result admitted an abort during identity release", got, h.routes.stopping)
 	f.exited()
-	require.That(t, called == 1 && h.failure == "unexpected native session identity" && h.routes.paused && !h.retired,
+	require.That(t, called == 1 && h.failure == "unexpected native session identity" && h.phase == proto.PhaseFailed && h.routes.writer == nil && !h.retired,
 		"identity failure lost", called, h.phase, h.failure)
 }
 
@@ -347,7 +349,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		h.dropParked()
 		got := f.replies()
 		require.That(t, got[1] != nil && got[1].Code == proto.CodeNotFound, "request lost with its actor", got)
-		require.That(t, !h.deliver(f.p, 2, 1, gone, func() { t.Error("request ran after the actor ended") }), "request kept for an actor that ended")
+		require.That(t, !h.deliver(f.p, proto.Frame{ID: 2}, gone, func() { t.Error("request ran after the actor ended") }), "request kept for an actor that ended")
 		f.exited()
 	})
 }
@@ -367,13 +369,13 @@ func TestDeliverDoesNotWaitForTheActor(t *testing.T) {
 	go func() {
 		ok := true
 		for i := range maxParkedCalls {
-			ok = h.deliver(f.p, uint64(i+1), 1, gone, func() {
+			ok = h.deliver(f.p, proto.Frame{ID: uint64(i + 1)}, gone, func() {
 				if order = append(order, i); i == maxParkedCalls-1 {
 					handled <- slices.Clone(order)
 				}
 			}) && ok
 		}
-		taken <- h.deliver(f.p, 99, 1, gone, func() { order = append(order, 99) }) && ok
+		taken <- h.deliver(f.p, proto.Frame{ID: 99, Method: proto.MethodSessionSubmit}, gone, func() { order = append(order, 99) }) && ok
 	}()
 	select {
 	case ok := <-taken:
@@ -383,7 +385,7 @@ func TestDeliverDoesNotWaitForTheActor(t *testing.T) {
 		t.Fatal("delivery waited for the actor")
 	}
 	got := f.replies()
-	require.That(t, len(got) == 1 && got[99] != nil && got[99].Code == proto.CodeBusy, "bound not enforced while the actor was blocked", got)
+	require.That(t, len(got) == 1 && got[99] != nil && got[99].Code == proto.CodeBusy && got[99].NotDelivered, "bound not enforced while the actor was blocked", got)
 
 	// The actor handles them, in order, when it is free again.
 	close(release)
@@ -400,5 +402,5 @@ func TestDeliverDoesNotWaitForTheActor(t *testing.T) {
 
 	require.That(t, h.post(func() { h.retired = true }))
 	<-h.done
-	require.That(t, !h.deliver(f.p, 100, 1, gone, func() {}), "request kept for an actor that ended")
+	require.That(t, !h.deliver(f.p, proto.Frame{ID: 100}, gone, func() {}), "request kept for an actor that ended")
 }

@@ -8,12 +8,15 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestProjectionPreservesPausePreviewUntilPublish(t *testing.T) {
-	h := &handle{s: &Server{}}
-	h.routes.live.pausePreview = true
-	require.That(t, !h.meta().QueuePaused && h.routes.live.pausePreview, "idle metadata consumed the preview")
-	h.publish()
-	require.That(t, !h.routes.live.pausePreview, "idle publication retained the preview")
+func TestProjectionTracksDirectSubmission(t *testing.T) {
+	h := &handle{logicalID: "l", availability: "available"}
+	j := &routeInput{op: catalog.Operation{State: "registered"}}
+	h.routes.sending = j
+	require.That(t, h.routePresentation() == "preparing" && h.routes.sending == j)
+	j.op.State = "send_attempting"
+	require.That(t, h.routePresentation() == "dispatching" && h.routes.sending == j)
+	h.routes.sending = nil
+	require.That(t, h.routePresentation() == "")
 }
 
 func TestProjectionEvidenceOnlyOnPublish(t *testing.T) {
@@ -49,13 +52,13 @@ func TestCreatedDeliveryEvidenceRefresh(t *testing.T) {
 	r, k := &h.routes, presentationKey{id: "l"}
 	r.presentation = presentationCache{key: k, read: evidenceCurrent, verdict: evidenceBlocked}
 
-	sw, _ := h.routePresentation()
+	sw := h.routePresentation()
 	require.That(t, sw == "blocked", "pending create evidence", sw)
 	// Opened recorded while an earlier read is loading.
 	r.presentation.read = evidenceLoading
 	h.invalidateDelivery()
-	sw, intents := h.routePresentation()
-	require.That(t, sw == "" && len(intents) == 0, "stale block or early intents", sw, intents)
+	sw = h.routePresentation()
+	require.That(t, sw == "" && r.presentation.verdict == evidenceUnknown, "stale delivery evidence", sw)
 	r.presentation.loaded(k, true, true, false)
 	c := r.presentation
 	require.That(t, c.verdict == evidenceUnknown && c.read == evidenceDirty, "in-flight result reinstalled", c)
@@ -72,17 +75,17 @@ func TestCreatedDeliveryEvidenceRefresh(t *testing.T) {
 	// The next publication starts a fresh read; mirror that here.
 	r.presentation.read = evidenceLoading
 	r.presentation.loaded(k, true, false, false)
-	sw, _ = h.routePresentation()
+	sw = h.routePresentation()
 	require.That(t, sw == "" && r.presentation.verdict == evidenceAllowed, "fresh evidence", sw)
 	// A real unresolved delivery found by a fresh read still blocks.
 	h.invalidateDelivery()
 	r.presentation.read = evidenceLoading
 	r.presentation.loaded(k, true, true, false)
-	sw, _ = h.routePresentation()
+	sw = h.routePresentation()
 	require.That(t, sw == "blocked", "masked real block", sw)
 	h.invalidateDelivery()
 	r.presentation.read = evidenceLoading
 	r.presentation.loaded(k, false, false, false)
-	sw, _ = h.routePresentation()
+	sw = h.routePresentation()
 	require.That(t, sw == "blocked", "masked directory check", sw)
 }

@@ -42,7 +42,7 @@ for spec in "$@"; do
 	fi
 	args+=("$spec")
 	case ${spec##*/} in
-		worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs|context.spec.mjs|codex-live.spec.mjs|multi-backend.spec.mjs|sidebar.spec.mjs)
+		worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs|context.spec.mjs|agy-live.spec.mjs|codex-live.spec.mjs|multi-backend.spec.mjs|sidebar.spec.mjs)
 			isolate=1
 			files+=("$spec")
 			;;
@@ -100,6 +100,10 @@ run_suite() {
 	printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000,"input":["text","image"]},{"id":"fixture-second","contextWindow":200000,"input":["text","image"]}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
 	if [[ $spec_name == context.spec.mjs ]]; then
 		export MOGU_TEST_CONTEXT=1
+	elif [[ $spec_name == agy-live.spec.mjs ]]; then
+		export FAKE_AGY_TRACE_FILE="$MOGU_E2E/agy.jsonl"
+		printf '{"backends":[{"id":"agy","driver":"agy","enabled":true,"bin":"%s","root":"%s"}]}\n' "$MOGU_SRC/tests/fake_agy_acp.py" "$HOME/.gemini/antigravity-cli" > "$MOGU_STATE_DIR/mogud.json"
+		chmod 600 "$MOGU_STATE_DIR/mogud.json"
 	elif [[ $spec_name == multi-backend.spec.mjs || $spec_name == codex-live.spec.mjs ]]; then
 		mkdir -m 700 "$CODEX_HOME"
 		export PI_BIN="$MOGU_SRC/internal/daemon/testdata/handoff_pi.py"

@@ -23,7 +23,7 @@ func TestEventMatchesFrameEncoding(t *testing.T) {
 		return marshal(proto.Frame{Event: name, Data: data})
 	}
 	big := strings.Repeat("x<&>\u2028\"\\\n", 4<<10)
-	meta := proto.SessionMeta{QueuePaused: true, SwitchState: "waiting"}
+	meta := proto.SessionMeta{Busy: true, SwitchState: "dispatching"}
 	cases := []struct {
 		name string
 		ev   string

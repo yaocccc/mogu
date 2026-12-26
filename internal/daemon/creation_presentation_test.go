@@ -39,7 +39,7 @@ func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
 				return ready
 			})
 			m := e.w.snapshot(h).Meta
-			require.That(t, m.SwitchState != "blocked" && slices.Contains(m.Intents, "next"), m.SwitchState, m.Intents)
+			require.That(t, m.SwitchState != "blocked" && !m.ReadOnly, m)
 		})
 	}
 }
@@ -99,9 +99,9 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 		t.Helper()
 		require.That(t, m.ReadOnly == observer && m.SwitchState != "blocked", m)
 		if observer {
-			require.That(t, len(m.Intents) == 0 && m.Actions == (proto.SessionActions{}), m.Intents, m.Actions)
+			require.That(t, m.Actions == (proto.SessionActions{}), m.Actions)
 		} else {
-			require.That(t, slices.Contains(m.Intents, "next"), m.Intents)
+			require.That(t, m.LogicalID == owner.LogicalID && m.NativeID == owner.NativeID && m.Phase == proto.PhaseLive, m)
 		}
 	}
 	for _, budget := range []int{0, 64 << 10} {
@@ -120,7 +120,7 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 	})
 	b.fails(proto.CodeNotFound, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: createOp})
 	b.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.ReadOnly && slices.Contains(s.Meta.Intents, "next")
+		return !s.Meta.ReadOnly && s.Meta.Availability == "available" && s.Meta.NativeID != ""
 	})
 	bound := patches(b.events[start:])
 	check(bound[len(bound)-1], false)

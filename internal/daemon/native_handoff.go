@@ -66,7 +66,7 @@ func (s *Server) handoffSession(p *peer, f proto.Frame) {
 		}
 	}
 	gone := problem(proto.CodeNotFound, "unknown session")
-	if h == nil || !h.deliver(p, f.ID, len(f.Params), gone, func() {
+	if h == nil || !h.deliver(p, f, gone, func() {
 		if err := h.checkActionTarget(v.Target); err != nil {
 			p.reply(f.ID, nil, err)
 			return
@@ -81,7 +81,7 @@ func (s *Server) handoffSession(p *peer, f proto.Frame) {
 
 // handoffRoute prepares a read-only sanitized Markdown draft for a new
 // independent client tab. It never starts a destination writer, sends a prompt,
-// migrates queued inputs, or modifies the source session.
+// or modifies the source session.
 func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, gone error) error {
 	r, m := &h.routes, h.nativeRef
 	switch {

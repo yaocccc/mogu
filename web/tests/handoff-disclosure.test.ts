@@ -40,5 +40,5 @@ it('offers acknowledgment for durable unknowns, not merely in-flight requests', 
   const check=(state:string,reason?:string)=>canAcknowledge({operationId:'a',logicalId:'b',state,reason})
   expect(['unknown','create_unknown'].every(s=>check(s))).toBe(true)
   expect(check('accepted','terminal_unknown')).toBe(true)
-  expect(['queued','send_attempting','accepted','acknowledged'].some(s=>check(s))).toBe(false)
+  expect(['send_attempting','accepted','acknowledged'].some(s=>check(s))).toBe(false)
 })

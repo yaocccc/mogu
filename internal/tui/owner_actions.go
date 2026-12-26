@@ -92,7 +92,7 @@ func (m *Model) resumeCommand(t *tab, w *commandWake) tea.Cmd {
 		t.nextID() != w.route {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
-	return m.send(false)
+	return m.send()
 }
 
 func (m *Model) syncOwner(t *tab) tea.Cmd {

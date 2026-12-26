@@ -16,9 +16,27 @@ func TestUnexpectedOrConflictingDisposition(t *testing.T) {
 		`{"disposition":"queued","disposition":"handled"}`,
 		`{"disposition":"started","Disposition":"queued"}`,
 	} {
-		if r := rpcPromptReceipt([]byte(raw), "raw-id"); r.State != driver.Unknown || r.AckID != "raw-id" {
+		if r := rpcPromptReceipt([]byte(raw), "raw-id", false); r.State != driver.Unknown || r.AckID != "raw-id" {
 			t.Errorf("ambiguous receipt %+v", r)
 		}
+	}
+}
+
+func TestPiSteerDispositions(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		state driver.Delivery
+		want  driver.Disposition
+	}{
+		{`{"disposition":"queued"}`, driver.Accepted, driver.Handled},
+		{`{"disposition":"handled"}`, driver.Accepted, driver.Handled},
+		{`{"disposition":"started"}`, driver.Accepted, driver.Started},
+		{`{"disposition":"queued","Disposition":"started"}`, driver.Unknown, ""},
+		{`{"disposition":"future"}`, driver.Unknown, ""},
+		{`{}`, driver.Unknown, ""},
+	} {
+		r := rpcPromptReceipt([]byte(tc.raw), "native-id", true)
+		require.That(t, r.State == tc.state && r.Disposition == tc.want && r.AckID == "native-id" && r.TurnID == "", tc.raw, r)
 	}
 }
 
@@ -32,7 +50,7 @@ func TestMultiBackendPromptWire(t *testing.T) {
 		{"hello", nil, `{"type":"prompt","message":"hello"}`},
 		{"", []view.Image{{MimeType: "image/png", Data: "AQ=="}}, `{"type":"prompt","message":"","images":[{"type":"image","data":"AQ==","mimeType":"image/png"}]}`},
 	} {
-		raw, err := json.Marshal(rpcPrompt(tc.text, tc.images).payload)
+		raw, err := json.Marshal(rpcPrompt(tc.text, tc.images, false).payload)
 		require.NoError(t, err)
 		var got, want map[string]any
 		require.NoError(t, json.Unmarshal(raw, &got))

@@ -15,7 +15,7 @@
 ## 验收
 
 - [ ] 两种后端均通过契约测试及架构守卫。核对逐条执行参数；写者打开失败或模型查询失败不得换模派发，也不得重试结果未知的投递。
-- [ ] 用隔离的 `make test` 覆盖 `TestExecutionPolicySnapshot`、[逐条派发测试](../internal/daemon/queue_unified_test.go)、`TestPiDuplicateHistoryIdle`、`TestIdleProbeObservesActivityGeneration`。核对派发次数、顺序与副作用。
+- [ ] 用隔离的 `make test` 覆盖 `TestExecutionPolicySnapshot`、[逐条派发测试](../internal/daemon/direct_admission_test.go)、`TestPiDuplicateHistoryIdle`、`TestIdleProbeObservesActivityGeneration`。核对派发次数、顺序与副作用。
 - [ ] 更新[后端接入指南](../docs/backends.zh-CN.md)及英文镜像，列出改造前后接入新后端所需修改的核心位置。如果无法减少复杂度，保留现有契约并记录反例。
 
 参考：[架构](../docs/architecture.zh-CN.md) · [测试](../docs/testing.zh-CN.md)

@@ -165,7 +165,7 @@ func rejectFirstSend(t *testing.T, m *Model, d *fakeDaemon, info proto.SessionIn
 	m.cur.draftRoute = "A"
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: info}, nil))
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	created := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
 	require.That(t, created.RouteID == "A" && created.Cwd == m.opts.Cwd, created)
 	wantList(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
@@ -190,7 +190,7 @@ func TestRoutedFirstSubscribeFailure(t *testing.T) {
 		p, _ := decode[proto.SubmitParams](f.Params)
 		return proto.OperationStatus{LogicalID: info.LogicalID, OperationID: p.OperationID, State: "accepted"}, nil
 	})
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var p proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)
 	require.That(t, p.Text == "first [image1]" && len(p.Images) == 1 && p.OperationID != "" && x.operations[p.OperationID].State == "accepted" && len(x.unsent) == 0, p)
@@ -234,7 +234,7 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.session, x.logicalID = "h", "L"
-	x.unsent = map[string]echo{"queued": {draft: "input"}}
+	x.unsent = map[string]echo{"registered": {draft: "input"}}
 	other := m.addTab(x.cwd)
 	other.explicit = true
 	drain(t, m, m.activate(other))
@@ -245,7 +245,7 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
-	require.That(t, m.cur == other && m.byID(x.id) == x && x.unsent["queued"].draft == "input" && m.hidden[x.logicalID], "closed or lost another tab")
+	require.That(t, m.cur == other && m.byID(x.id) == x && x.unsent["registered"].draft == "input" && m.hidden[x.logicalID], "closed or lost another tab")
 	m.dropConnection()
 	require.That(t, !m.hidden[x.logicalID], "visibility survived new connection")
 	noQueuedRequest(t, d)
@@ -254,13 +254,13 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 func TestUnsequencedAcknowledgementSupersedesPendingSnapshot(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
-	x.logicalID = "L"
+	x.session, x.logicalID, x.ready = "h", "L", true
 	o := proto.OperationStatus{LogicalID: "L", OperationID: "op", State: "accepted", Reason: "terminal_unknown"}
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{o}
 	o.State = "acknowledged"
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
-	drain(t, m, m.runPendingAction(x))
-	drain(t, m, m.queryOperations(x, true))
+	require.That(t, !m.canReviewReceipts(x), "acknowledged receipt still actionable")
+	press(t, m, key('r', tea.ModAlt))
 	require.That(t, m.top() == nil && !strings.Contains(strings.Join(m.extraLines(x, 80), ""), "结果未知"), "acknowledged still unresolved")
 	noQueuedRequest(t, d)
 }
@@ -278,11 +278,11 @@ func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
 	ack.State, ack.Seq = "acknowledged", 3
 	drain(t, m, event(m, proto.EventSessionOperationChanged, ack))
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
-	drain(t, m, m.runPendingAction(x))
+	press(t, m, key('r', tea.ModAlt))
 	noQueuedRequest(t, d)
 	require.That(t, m.top() == nil && !operationOutstanding(ack) && x.orderedStatus(o).State == "acknowledged" && len(x.operations) == 0, "stale or acknowledgeable state")
 	x.editor.SetValue("manual")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	viewRequest(t, d, proto.MethodSessionSubmit, nil)
 	ack.State, ack.Reason, ack.Seq = "failed", "interrupted", 4
 	drain(t, m, event(m, proto.EventSessionOperationChanged, ack))
@@ -294,18 +294,18 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 	for _, test := range []struct {
 		code, reason string
 		known        bool
-	}{{proto.CodeUnavailable, "reconciliation_required", false}, {proto.CodeUnavailable, "binding_closing", true}, {proto.CodeUnavailable, "identity_pending", true}, {proto.CodeUnavailable, "binding_changed", true}, {proto.CodeUnavailable, "history_unavailable", true}, {proto.CodeNotFound, "", true}, {proto.CodeUnknown, "", false}} {
+	}{{proto.CodeUnavailable, "reconciliation_required", true}, {proto.CodeUnknown, "reconciliation_required", false}, {proto.CodeUnavailable, "binding_closing", true}, {proto.CodeUnavailable, "identity_pending", true}, {proto.CodeUnavailable, "binding_changed", true}, {proto.CodeUnavailable, "history_unavailable", true}, {proto.CodeNotFound, "", true}, {proto.CodeUnknown, "", false}} {
 		t.Run(test.code+test.reason, func(t *testing.T) {
 			m, d, x := boundFixture(t)
 			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
-			d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: test.code, Reason: test.reason}))
+			d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: test.code, Reason: test.reason, NotDelivered: test.known}))
 			info := x.meta()
 			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: info.SessionInfo}, nil))
 			d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: info}, nil))
 			x.editor.SetValue("manual")
 			send := func() string {
 				t.Helper()
-				drain(t, m, m.send(false))
+				drain(t, m, m.send())
 				p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
 				require.That(t, p.OperationID != "" && p.Text == "manual" && p.Session == "h", p)
 				if test.code == proto.CodeNotFound {
@@ -337,7 +337,7 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "cleanup_pending"}))
 	x.editor.SetValue("new")
 	for range 2 {
-		drain(t, m, m.send(false))
+		drain(t, m, m.send())
 		viewRequest(t, d, proto.MethodSessionNew, nil)
 		require.That(t, x.draftOnly() && x.editor.Value() == "new", "creation refusal retained")
 	}
@@ -350,37 +350,37 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	x.nextRouteID, x.snapshot.Meta.Source = "A", "cx"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	x.editor.SetValue("original")
-	cmd := m.send(false)
+	cmd := m.send()
 	require.That(t, cmd != nil, "submit rejected")
 	cmd()
 	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
 	x.editor.SetValue("new typing")
 	m.dropConnection()
-	require.That(t, m.pendingAction(x) == pendingInspect && strings.Contains(m.toast.text, m.keyLabel("mogu.session.pending")), m.toast)
+	require.That(t, !m.canReviewReceipts(x), m.toast)
 	require.That(t, x.editor.Value() == "new typing" && x.uncertain[p.OperationID].draft == "original" && x.operations[p.OperationID].OperationID == p.OperationID, "input or query identity lost")
 	m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"})
-	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "restored twice")
+	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "unknown result restored input")
 	noRequest(t, d)
 }
 
-func TestQueuedCloseRequiresConsent(t *testing.T) {
+func TestPendingCloseRequiresConsent(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID = "L"
 	x.session = "h"
-	o := proto.OperationStatus{LogicalID: "L", OperationID: "q", State: "queued"}
+	o := proto.OperationStatus{LogicalID: "L", OperationID: "q", State: "registered"}
 	x.operations = map[string]proto.OperationStatus{"q": o}
-	x.unsent = map[string]echo{"q": {draft: "queued [image1]", images: []view.Image{{Data: "abc"}}}}
+	x.unsent = map[string]echo{"q": {draft: "original [image1]", images: []view.Image{{Data: "abc"}}}}
 	drain(t, m, m.requestClose(x))
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
 	noQueuedRequest(t, d)
-	o.State = "interrupted_unsent"
+	o.State, o.NotDelivered = "interrupted_unsent", true
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
-	require.That(t, x.editor.Value() == "queued [image1]" && len(x.images) == 1, "queue lost")
+	require.That(t, x.editor.Value() == "original [image1]" && len(x.images) == 1, "rejection lost the original body")
 }
 
-func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
+func TestRouteDefaultsLabelsAndAvailability(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	rows := routeRowsFixture()
@@ -405,14 +405,13 @@ func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
 	require.That(t, opts[0].label != opts[1].label && !strings.Contains(opts[0].label, "\x1b") && strings.Contains(m.routeLabel(x, "B"), "providerB"), opts)
 	x.draftRoute = "B"
 	x.editor.SetValue("unsent")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	noQueuedRequest(t, d)
 	require.That(t, x.editor.Value() == "unsent" && x.draftRoute == "B", "unavailable route lost the draft or changed selection")
 	s := &x.snapshot.Meta
 	s.Busy = true
 	s.ActiveRoute, s.Source = "B", rows[1].BackendID
-	s.Intents = []string{"steer", "next"}
-	require.That(t, !m.canSteer(x), "draft allowed steering")
+	require.That(t, !m.turnSettings(x).active, "draft reused stale active settings")
 	s.SwitchState = "dispatching"
 	require.That(t, strings.Contains(strings.Join(m.extraLines(x, 80), ""), "派发中"), "missing switch state")
 }

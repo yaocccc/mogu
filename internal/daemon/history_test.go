@@ -128,7 +128,7 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 	h.snapshot = proto.Snapshot{Revision: 2, Items: items}
 	h.creation = &sessionCreation{}
 	patch := proto.Patch{Session: "test", Revision: 2,
-		Meta:   &proto.SessionMeta{Intents: []string{"next"}, Dialogs: []proto.Dialog{{ID: "question", BindingEpoch: 1}}},
+		Meta:   &proto.SessionMeta{SwitchState: "blocked", Dialogs: []proto.Dialog{{ID: "question", BindingEpoch: 1}}},
 		Deltas: []proto.ItemDelta{{Index: 0, ID: "stream", Text: "!"}},
 		Items:  &proto.ItemsPatch{Start: 1, Items: items[1:]},
 	}

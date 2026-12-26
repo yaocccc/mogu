@@ -28,7 +28,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	handle := opened.Session.Session
 	w.snapshot(handle)
 	params := func(op, route, body string) map[string]any {
-		return map[string]any{"session": handle, "operationId": op, "intent": "next", "text": body, "routeId": routes[route]}
+		return map[string]any{"session": handle, "operationId": op, "text": body, "routeId": routes[route]}
 	}
 	var op proto.OperationStatus
 	poll := func(id string) {
@@ -79,7 +79,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	}).Session
 	w.snapshot(next.Session)
 	req := proto.SubmitParams{
-		Session: next.Session, OperationID: "first", Intent: "next", Text: draft.Text + "continue",
+		Session: next.Session, OperationID: "first", Text: draft.Text + "continue",
 		RouteID: routes["other"],
 	}
 	w.call(proto.MethodSessionSubmit, req, &op)

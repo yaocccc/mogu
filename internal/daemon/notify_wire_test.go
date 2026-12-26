@@ -168,20 +168,24 @@ func TestNotifyBackgroundPi(t *testing.T) {
 	events.quiet(t)
 }
 
-func TestNotifyPiQueue(t *testing.T) {
+func TestNotifyPiInjectionSharesTurn(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "one", "/fixture-hold", "accepted")
-	e.submit(m.Session, e.pi, "two", "second", "queued")
+	e.submit(m.Session, e.pi, "injected", "continue", "completed")
+	require.That(t, e.op("one").State == "accepted", "injection settled the running prompt")
 	e.control(t, e.piControlRef(t),
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}`,
 		`{"type":"agent_settled"}`)
-	results := map[string]string{}
-	for range 2 {
-		event := events.next(t, "turn.completed")
-		results[event.Turn.Input] = event.Turn.Output
-	}
-	require.That(t, results["/fixture-hold"] == "first answer" && results["second"] == "Fixture prompt completed", results)
+	e.await(t, "one", "completed")
+	e.await(t, "injected", "completed")
+	first := events.next(t, "turn.completed")
+	require.That(t, first.Turn != nil && first.Turn.Input == "/fixture-hold" && first.Turn.Output == "first answer", first)
+	events.quiet(t)
+	e.submitCompleted(t, m.Session, e.pi, "two", "second")
+	second := events.next(t, "turn.completed")
+	require.That(t, second.Turn != nil && second.Turn.Input == "second" && second.Turn.Output == "Fixture prompt completed", second)
+	e.requirePiDelivery(t, []string{"/fixture-hold", "continue", "second"}, 1)
 	events.quiet(t)
 }
 
@@ -231,7 +235,9 @@ func TestNotifyPiTerminalEvidence(t *testing.T) {
 					op := e.op("active")
 					return op.State == "accepted" && op.Reason == "terminal_unknown"
 				})
-				require.That(t, e.w.snapshot(m.Session).Meta.QueuePaused, "queue not paused on unknown terminal")
+				meta := e.w.snapshot(m.Session).Meta
+				require.That(t, meta.SwitchState == "unknown" && len(meta.PendingOperations) == 1 &&
+					meta.PendingOperations[0].OperationID == "active" && meta.PendingOperations[0].Reason == "terminal_unknown", meta)
 				events.quiet(t)
 				return
 			}
@@ -330,7 +336,7 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command", "input"}, "choiceOptions": true})
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: next.Session, RouteID: e.cx,
-		OperationID: "transfer", Text: draft.Text + "public input", Intent: "next", Handoff: true,
+		OperationID: "transfer", Text: draft.Text + "public input", Handoff: true,
 	})
 	require.That(t, op.State == "accepted", op)
 	approval := events.next(t, "approval.required")
@@ -372,7 +378,7 @@ func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 	next := e.newEdgeSession(e.cx, "notify-cx-edited")
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: next.Session, RouteID: e.cx,
-		OperationID: "edited", Text: edited, Intent: "next", Handoff: true,
+		OperationID: "edited", Text: edited, Handoff: true,
 	})
 	require.That(t, op.State == "accepted", op)
 	ev := events.next(t, "turn.completed")
@@ -488,15 +494,13 @@ func (unkeyedEarlyBinding) ConfirmIdle(context.Context) (bool, error) { return t
 
 func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 	cases := []struct {
-		name           string
-		firstOutcome   driver.TurnOutcome
-		secondOutcome  driver.TurnOutcome
-		wantState      string
-		wantReason     string
-		wantNotice     string
-		wantOutput     string
-		wantPaused     bool
-		wantDispatched bool
+		name          string
+		firstOutcome  driver.TurnOutcome
+		secondOutcome driver.TurnOutcome
+		wantState     string
+		wantReason    string
+		wantNotice    string
+		wantOutput    string
 	}{
 		{
 			name:          "failed-then-completed",
@@ -505,7 +509,6 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			wantState:     "failed",
 			wantReason:    "turn_failed",
 			wantNotice:    "turn.failed",
-			wantPaused:    true,
 		},
 		{
 			name:          "unknown-then-completed",
@@ -513,16 +516,14 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			secondOutcome: driver.TurnCompleted,
 			wantState:     "accepted",
 			wantReason:    "terminal_unknown",
-			wantPaused:    true,
 		},
 		{
-			name:           "completed-then-failed",
-			firstOutcome:   driver.TurnCompleted,
-			secondOutcome:  driver.TurnFailed,
-			wantState:      "completed",
-			wantNotice:     "turn.completed",
-			wantOutput:     "first answer",
-			wantDispatched: true,
+			name:          "completed-then-failed",
+			firstOutcome:  driver.TurnCompleted,
+			secondOutcome: driver.TurnFailed,
+			wantState:     "completed",
+			wantNotice:    "turn.completed",
+			wantOutput:    "first answer",
 		},
 	}
 	for _, tc := range cases {
@@ -566,7 +567,7 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			entered := make(chan struct{}, 1)
 			fk.Plan("op-1", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: gate}})
 			reqID := w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-				Session: h, RouteID: route, OperationID: "op-1", Intent: "next", Text: "first prompt",
+				Session: h, RouteID: route, OperationID: "op-1", Text: "first prompt",
 			})
 			select {
 			case <-entered:
@@ -574,11 +575,9 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 				t.Fatal("op-1 not accepted")
 			}
 
-			// Queue a follower while op-1 is awaiting its native ACK.
-			op2 := callResult[proto.OperationStatus](observer, proto.MethodSessionSubmit, proto.SubmitParams{
-				Session: h, RouteID: route, OperationID: "op-2", Intent: "next", Text: "queued follow-up",
-			})
-			require.That(t, op2.State == "queued", op2)
+			// No follower may reserve a delivery while the native ACK is missing.
+			follow := proto.SubmitParams{Session: h, RouteID: route, OperationID: "op-2", Text: "follow-up"}
+			requireSubmitBusy(observer, follow)
 
 			raw := drv.rawBinding()
 			for _, ev := range []driver.Event{
@@ -613,24 +612,18 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			}
 			events.quiet(t)
 
-			if tc.wantDispatched {
-				deadline := time.Now().Add(3 * time.Second)
-				var got2 proto.OperationStatus
-				for time.Now().Before(deadline) {
-					got2 = callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"})
-					if got2.State == "accepted" {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-				require.That(t, got2.State == "accepted" && fk.Counts().NativeSends == 2, got2, observer.snapshot(h).Meta, fk.Counts())
+			meta := observer.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+				return !s.Meta.Busy
+			}).Meta
+			observer.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: follow.OperationID})
+			require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
+			if tc.wantReason == "terminal_unknown" {
+				require.That(t, meta.SwitchState == "unknown" && len(meta.PendingOperations) == 1 &&
+					meta.PendingOperations[0].OperationID == "op-1" && meta.PendingOperations[0].Reason == tc.wantReason, meta)
 			} else {
-				meta := observer.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-					return !s.Meta.Busy && s.Meta.QueuePaused == tc.wantPaused
-				}).Meta
-				require.That(t, meta.QueuePaused == tc.wantPaused, meta)
-				require.That(t, callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"}).State == "queued", "op-2 escaped pause")
-				require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
+				require.That(t, len(meta.PendingOperations) == 0, meta)
+				got2 := callResult[proto.OperationStatus](observer, proto.MethodSessionSubmit, follow)
+				require.That(t, got2.State == "accepted" && fk.Counts().NativeSends == 2, got2, fk.Counts())
 			}
 		})
 	}

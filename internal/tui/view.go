@@ -18,8 +18,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The main pane has a fixed header above the scrolling transcript and
-// queued messages.
+// The main pane has a fixed header above the scrolling transcript.
 // Widgets, completions, the working/status row and the editor follow.
 // Coordinates below are relative to the main pane unless noted.
 
@@ -38,8 +37,7 @@ type layout struct {
 	summaryPin          hitRect
 	compY, compRows     int
 	compFirst           int
-	pending             hitRect // explicit queue or receipt action
-	pendingKind         string
+	pending             hitRect               // receipt review
 	latest              hitRect               // [↓ Latest] on the status row
 	pluginButtons       []render.PluginButton // absolute screen cells, last frame only
 	activityTip         popupGeom
@@ -300,10 +298,8 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	editorTop := h - frameH
 	m.lay.editorTop, m.lay.editorRows = editorTop, contentH
 	extras := m.extraLines(t, w)
-	if action := m.pendingAction(t); action != "" {
-		label := render.Variant(action == pendingResume, m.tr("Resume unsent queue", "继续未发送队列"), m.tr("Review pending input", "处理未决输入"))
-		label = "[" + m.keyLabel("mogu.session.pending") + " · " + label + "]"
-		m.lay.pendingKind = action
+	if m.canReviewReceipts(t) {
+		label := "[" + m.keyLabel("mogu.session.pending") + " · " + m.tr("Review receipts", "核对回执") + "]"
 		m.lay.pending = hitRect{x: 1, w: min(w-1, ansi.StringWidth(label))}
 		extras = append(extras, paint(clip(" "+label, w), m.opts.Theme.Accent))
 	}
@@ -429,9 +425,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	if h <= 0 {
 		return nil
 	}
-	queue := m.queueLines(t, w)
 	card := m.askRows(t, w, h)
-	t.queueHeight, t.askHeight = len(queue), len(card)
+	t.askHeight = len(card)
 	meta := t.meta()
 	// The document under a held selection is frozen (selection.go); while a
 	// divider is dragged the built document is clipped or padded and
@@ -455,10 +450,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	m.adoptRows(selTranscript, t.doc.DocumentRows)
 	t.position(t.doc, t.transcriptLines(), h)
 	if (!t.hasItems() || t.doc.ByteLen() == 0) && t.transcriptLines() <= h {
-		// Keep the welcome/error above the queue if there's room for both.
 		m.lay.ask.y = h - len(card)
-		rows := m.welcome(t, w, m.lay.ask.y-len(queue))
-		rows = append(rows, queue...)
+		rows := m.welcome(t, w, m.lay.ask.y)
 		return append(rows, card...)
 	}
 	docEnd := t.doc.LineCount()
@@ -470,13 +463,8 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 		}
 		rows[i] = m.docHighlight(selTranscript, t.doc.DocumentRows, t.offset+i, rows[i])
 	}
-	// The queue scrolls with the document, but is not part of its cached
-	// rows, selection or message targets. The viewport can start inside it.
-	for i := max(0, t.offset-docEnd); i < len(queue) && len(rows) < h; i++ {
-		rows = append(rows, queue[i])
-	}
 	if len(card) > 0 {
-		m.lay.ask.y = docEnd + len(queue) - t.offset
+		m.lay.ask.y = docEnd - t.offset
 		if t.transcriptLines() < h {
 			m.lay.ask.y = h - len(card)
 		}
@@ -575,43 +563,6 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 	return out
 }
 
-// Prefer the author’s copy, then the subscribed preview for other clients.
-func (m *Model) queueLines(t *tab, w int) []string {
-	meta := t.meta()
-	key := ""
-	if keys := m.opts.Keys.Keys("app.message.cancelPending"); t.writableOwner() && len(keys) > 0 {
-		key = keyName(keys[0])
-	}
-	height := max(4, min(9, m.height/3))
-	var entries []render.QueueEntry
-	hint := ""
-	for _, op := range t.queuedNextOperations() {
-		preview := meta.QueuedPreviews[op.OperationID]
-		text := preview.Text
-		body, own := t.unsent[op.OperationID]
-		if !own {
-			body, own = t.uncertain[op.OperationID]
-		}
-		if own {
-			text = body.draft
-		} else if preview.ImageCount > 0 {
-			text += fmt.Sprintf(m.tr(" [%d image(s)]", " [%d 张图片]"), preview.ImageCount)
-		}
-		if text == "" {
-			text = m.tr("Message preview unavailable", "暂无消息预览")
-		}
-		if hint == "" && key != "" {
-			hint = key + render.Variant(own, m.tr(" · edit first", " · 编辑首条"), m.tr(" · cancel first", " · 撤回首条"))
-		}
-		detail := line(op.Thinking)
-		if _, known := routeByID(m.routeRows(t), op.RouteID); known {
-			detail = m.routeLabel(t, op.RouteID) + " " + detail
-		}
-		entries = append(entries, render.QueueEntry{Text: text, Detail: detail})
-	}
-	return render.QueuedInputs(entries, hint, w, height, m.opts.Theme)
-}
-
 // extraLines are the fixed route hints and extension widgets
 // (at most three widget rows) between the transcript and status.
 func (m *Model) extraLines(t *tab, w int) []string {
@@ -628,11 +579,9 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		widgets[i] = paint(clip(" "+render.Clean(l), w), th.Muted)
 	}
 	var out []string
-	if meta.SwitchState != "" && meta.SwitchState != "preparing" && !(meta.SwitchState == "blocked" && meta.QueuePaused && t.hasQueuedNext()) {
+	if meta.SwitchState != "" && meta.SwitchState != "preparing" {
 		var state string
 		switch meta.SwitchState {
-		case "waiting":
-			state = m.tr("waiting", "等待")
 		case "dispatching":
 			state = m.tr("dispatching", "派发中")
 		case "blocked":
@@ -781,7 +730,7 @@ func (m *Model) workingLine(t *tab) string {
 		switch {
 		case meta.SwitchState == "unknown":
 			status += m.tr(" · check receipt first", " · 请先核对回执")
-		case meta.SwitchState != "blocked" && slices.Contains(meta.Intents, "next"):
+		case meta.SwitchState != "blocked":
 			status += m.tr(" · send a new message to continue", " · 发送新消息以继续")
 		}
 		out = paint(status, th.Error)

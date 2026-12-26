@@ -294,7 +294,7 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 
 func (h *handle) hasDisplayRequest(src driver.Source, op string) bool {
 	r := &h.routes
-	return op != "" && r.writer != nil && r.writer.Source() == src && r.epoch == src.Epoch && r.activeRequestOp(r.writer) == op
+	return op != "" && r.writer != nil && r.writer.Source() == src && r.epoch == src.Epoch && r.writer.CanStartRequest() && r.hasRequest(op)
 }
 
 func (h *handle) hasDisplayTurn(src driver.Source, turn string) bool {

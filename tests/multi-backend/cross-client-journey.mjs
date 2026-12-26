@@ -64,7 +64,7 @@ const hash = value => createHash('sha256').update(JSON.stringify(value)).digest(
 const settled = async (id) => until(async () => {
   const v = await call('operations.get', {operationId: id});
   assert.ok(
-      ['completed', 'registered', 'queued', 'accepted', 'send_attempting'].includes(v.state), v.state);
+      ['completed', 'registered', 'accepted', 'send_attempting'].includes(v.state), v.state);
   return v.state;
 }, v => v === 'completed', 'turn settlement');
 async function submit(session, text, routeId, finish = true) {
@@ -73,8 +73,7 @@ async function submit(session, text, routeId, finish = true) {
     session,
     operationId,
     routeId,
-    text,
-    intent: 'next'
+    text
   });
   if (finish) await settled(operationId);
   return operationId;

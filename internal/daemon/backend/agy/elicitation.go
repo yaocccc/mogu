@@ -768,7 +768,7 @@ func (b *binding) handleElicitationRequest(frameSeq uint64, raw json.RawMessage,
 
 	b.mu.Lock()
 	op, promptID := b.proj.op, b.promptID
-	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.promptSeq || len(b.dialogs) >= maxLiveDialogs {
+	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.proj.rpc.frameSeq || len(b.dialogs) >= maxLiveDialogs {
 		b.mu.Unlock()
 		cancelNow()
 		return

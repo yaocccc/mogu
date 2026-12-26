@@ -9,8 +9,10 @@ import (
 
 // The reply can leave the client's pending map before the event pump drains
 // earlier updates. Its sequence fence distinguishes those from late updates.
-type promptUsage struct {
+type promptState struct {
 	id       uint64
+	frameSeq uint64
+	emitted  bool // preserve execution evidence after the projector is retired
 	replied  chan struct{}
 	afterSeq uint64 // published by closing replied
 	latest   *driver.RequestUsage
@@ -77,17 +79,17 @@ func (b *binding) handleUsageUpdate(ev rpcEvent) {
 	}
 
 	b.mu.Lock()
-	op, p := b.proj.op, b.proj.usage
+	op, p := b.proj.op, b.proj.rpc
 	if state.Stats != nil && op != "" {
 		b.proj.emitted = true // existing context signal, independent of token telemetry
 	}
-	if p == nil || ev.FrameSeq <= b.promptSeq {
+	if p == nil || ev.FrameSeq <= p.frameSeq {
 		usage = nil
 	} else if usage != nil && !b.c.isPending(p.id) {
 		b.mu.Unlock()
 		<-p.replied
 		b.mu.Lock()
-		if b.proj.usage != p || ev.Seq > p.afterSeq {
+		if b.proj.rpc != p || ev.Seq > p.afterSeq {
 			usage = nil
 		}
 	}

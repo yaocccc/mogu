@@ -248,7 +248,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.stopLiveDisplay(ev.Kind == driver.BindingExited)
 					h.dropRouteDialogs(w)
 					h.interruptRouteOperations()
-					h.routes.paused = true
 					h.publish()
 				}
 			}) {
@@ -260,7 +259,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				_ = h.interruptRouteOperations()
-				h.routes.paused = true
 				if policy.EOF == driver.FencedReleaseOnEOF {
 					h.releaseRouteWriter(releaseExited, nil)
 					return
@@ -296,7 +294,6 @@ func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 		}
 		return
 	}
-	r.paused = true
 	r.history.cancelNext()
 	h.stopLiveDisplay(true)
 	h.dropRouteDialogs(w)
@@ -371,7 +368,6 @@ func (h *handle) endRoutes() {
 			}
 		}
 	}
-	h.routes.queue.teardown()
 }
 func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes

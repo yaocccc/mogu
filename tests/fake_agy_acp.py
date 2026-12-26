@@ -5,6 +5,9 @@ Supports:
   - `models`: prints space-aligned ID and display name columns (no disk writes).
   - `acp`: newline-delimited JSON-RPC 2.0 ACP v1 agent writing real SQLite + protobuf
     conversation files under `<root>/conversations/<id>.db` and `<root>/conversation_summaries.db`.
+    Send `overlap:start` to stream and hold the first RPC. The next prompt (e.g.
+    `usage-hold:<gate path>`) ends the first RPC and continues normally; `reject-pre`
+    instead rejects only the new prompt. Create the gate file to finish `usage-hold`.
 """
 
 import base64
@@ -333,6 +336,7 @@ class FakeACPAgent:
         self.pending_rev: dict[str, tuple[threading.Event, dict]] = {}
         self.rev_meta: dict[str, dict] = {}
         self.cancel_event = threading.Event()
+        self.overlap_id = None
         self.trace_path = os.environ.get("FAKE_AGY_TRACE_FILE", "")
         if self.trace_path:
             self._trace({"event": "start", "argv": argv, "root": root})
@@ -481,6 +485,9 @@ class FakeACPAgent:
         if method == "session/cancel":
             self._trace({"event": "session/cancel", "params": params})
             self.cancel_event.set()
+            if self.overlap_id is not None:
+                self.send({"jsonrpc": "2.0", "id": self.overlap_id, "result": {"stopReason": "cancelled"}})
+                self.overlap_id = None
             return
 
         if method == "initialize":
@@ -610,6 +617,22 @@ class FakeACPAgent:
         if method == "session/prompt":
             self._trace({"event": "session/prompt", "params": params})
             self.cancel_event.clear()
+            # Keep the handoff on the reader thread, independent of thread scheduling.
+            blocks = params.get("prompt") or []
+            text = blocks[0].get("text") if blocks else None
+            sid = params.get("sessionId", self.session_id)
+            if self.overlap_id is not None and text != "reject-pre":
+                self.send({"jsonrpc": "2.0", "id": self.overlap_id, "result": {"stopReason": "end_turn"}})
+                self.overlap_id = None
+            if text == "overlap:start":
+                self.overlap_id = req_id
+                reply = "awaiting another prompt"
+                self.store.append_steps(sid, [(14, 3, make_user_payload(text), None),
+                                              (15, 3, make_planner_payload(reply), None)], preview=text)
+                usage = {"inputTokens": 7, "outputTokens": 2, "cachedReadTokens": 0, "totalTokens": 9}
+                self._emit_update(sid, {"sessionUpdate": "usage_update", "_meta": {"antigravity": {"turnUsage": usage}}})
+                self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+                return
             t = threading.Thread(target=self._run_prompt, args=(req_id, params), daemon=True)
             t.start()
             return

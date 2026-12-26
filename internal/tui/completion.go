@@ -320,7 +320,7 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 					return m.acceptCompletion(t), true
 				}
 				t.setDraft(strings.TrimSpace(item.insert))
-				return m.send(false), true
+				return m.send(), true
 			}
 		}
 		return m.acceptCompletion(t), true

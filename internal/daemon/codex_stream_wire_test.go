@@ -67,7 +67,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			var sourceSession string
 			promptText := "on cx"
 			if handoff {
-				w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "one", Text: "source question", RouteID: from, Intent: "next"}, &op)
+				w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "one", Text: "source question", RouteID: from}, &op)
 				b := <-src.opened
 				require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
 				require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
@@ -83,7 +83,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				snap = w.snapshot(h)
 				id = snap.Meta.LogicalID
 			}
-			input := proto.SubmitParams{Session: h, OperationID: "cx-turn", Text: promptText, RouteID: route, Intent: "next"}
+			input := proto.SubmitParams{Session: h, OperationID: "cx-turn", Text: promptText, RouteID: route}
 			if !handoff {
 				input.Images = []view.Image{{Data: journeyPNG, MimeType: "image/png"}}
 			}
@@ -116,6 +116,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				tick()
 				return len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "select" && snap.Meta.Dialogs[0].Questionnaire != nil && slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && userInput(i.Text) })
 			})
+			requireSubmitBusy(w, proto.SubmitParams{Session: h, RouteID: route, OperationID: "during-dialog", Text: "not an answer"})
 			reads := src.Counts().HistoryReads
 			resp := func(v *string, confirm *bool) {
 				q := snap.Meta.Dialogs[0]
@@ -260,7 +261,7 @@ func TestCodexLiveSteerAfterLongOutput(t *testing.T) {
 	snap := e.w.snapshot(h)
 	e.submit(h, e.cx, "start", "begin", "accepted")
 	e.waitCodexProgress(t, &snap, codexProgressCount)
-	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, Text: "continue"})
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", RouteID: e.cx, Text: "continue"})
 	require.That(t, op.State == "accepted", op)
 	final := e.finishCodexSteer(t, h, snap)
 	require.That(t, final.Items[0].Text == "begin" && final.Items[codexProgressCount+1].Text == "continue" && final.Items[codexProgressCount+2].Text == "steer received")
@@ -277,7 +278,7 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 		e := queueEdgeFixture(t)
 		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"liveProgress": count, "liveBurst": "normal", "startAckAfterEnd": "matching"})
 		h := e.codexStreamDraft()
-		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "start", Intent: "next", RouteID: e.cx, Text: "begin"})
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "start", RouteID: e.cx, Text: "begin"})
 		// The actor may already have settled the turn by the time it replies.
 		require.That(t, op.RouteID == e.cx && op.NativeReceipt != "" && (op.State == "accepted" || op.State == "completed"), op)
 		final := e.await(t, "start", "completed")
@@ -292,7 +293,7 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "preAckProgress": count})
 		h := e.codexStreamDraft()
 		e.submit(h, e.cx, "start", "begin", "accepted")
-		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, Text: "continue"})
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", RouteID: e.cx, Text: "continue"})
 		require.That(t, op.State == "accepted", op)
 		snap := e.w.snapshot(h)
 		// Drop the subscription before interrupting: the unpaced burst would
@@ -343,7 +344,7 @@ func TestCodexBurst(t *testing.T) {
 			h := e.codexStreamDraft()
 			e.submit(h, e.cx, "start", "begin", "accepted")
 			hold.Store(true)
-			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, Text: "continue"})
+			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", RouteID: e.cx, Text: "continue"})
 			if mode == "gated" {
 				// Stall the actor in steer admission for the entire burst.
 				func() {

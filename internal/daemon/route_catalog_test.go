@@ -91,12 +91,12 @@ func TestMultiBackendRouteCatalogInstances(t *testing.T) {
 	require.That(t, err != nil, "duplicate route accepted")
 }
 
-func TestResolveEvictedRoute(t *testing.T) {
+func TestResolveRouteIgnoresPendingSubmission(t *testing.T) {
 	var h handle
 	h.routes.sending = &routeInput{route: proto.ModelRoute{RouteID: "r", Model: "registered"}}
 	h.routes.sending.op.Thinking = "high"
 	got, err := h.resolveRoute(t.Context(), "r", "high")
-	require.That(t, err == nil && got.Model == "registered", got, err)
+	require.That(t, err != nil, "used an unverified pending submission as a model directory", got)
 	_, err = h.resolveRoute(t.Context(), "r", "low")
 	require.That(t, err != nil, "reused registered route with different thinking")
 	h.routes.catalog = []proto.ModelRoute{{RouteID: "r", Available: false}}

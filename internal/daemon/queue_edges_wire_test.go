@@ -108,9 +108,32 @@ func (e edgeFixture) newEdgeSession(route, id string) proto.SessionInfo {
 	return callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: route}).Session
 }
 
+func requireSubmitBusy(w *wire, in proto.SubmitParams) {
+	w.t.Helper()
+	err := w.wait(w.send(proto.MethodSessionSubmit, in), nil)
+	require.That(w.t, err != nil && err.Code == proto.CodeBusy && err.NotDelivered, err)
+	w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: in.OperationID})
+}
+
+// Check the exact native order, including which prompts reused an active run.
+func (e edgeFixture) requirePiDelivery(t *testing.T, texts []string, streaming ...int) {
+	t.Helper()
+	prompts := wireCommands(t, e.root, "prompt")
+	require.That(t, len(prompts) == len(texts), prompts, texts)
+	for i, c := range prompts {
+		require.That(t, c["message"] == texts[i], i, c)
+		behavior, present := c["streamingBehavior"]
+		if slices.Contains(streaming, i) {
+			require.That(t, behavior == "steer", i, c)
+		} else {
+			require.That(t, !present, i, c)
+		}
+	}
+}
+
 func (e edgeFixture) submit(h, r, id, text, want string) {
 	e.w.t.Helper()
-	op := callResult[proto.OperationStatus](e.w, "session.submit", proto.SubmitParams{Session: h, RouteID: r, OperationID: id, Text: text, Intent: "next"})
+	op := callResult[proto.OperationStatus](e.w, "session.submit", proto.SubmitParams{Session: h, RouteID: r, OperationID: id, Text: text})
 	require.That(e.w.t, op.State == want && op.RouteID == r, id, op)
 }
 func (e edgeFixture) submitCompleted(t *testing.T, h, route, id, text string) {
@@ -228,7 +251,7 @@ func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
 func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
 	e, m := reopenPiAfterText(t)
 	img := view.Image{MimeType: "image/png", Data: journeyPNG}
-	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "see attached", Images: []view.Image{img}, Intent: "next"})
+	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "see attached", Images: []view.Image{img}})
 	e.await(t, "image", "completed")
 	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return slices.ContainsFunc(s.Items, func(i view.Item) bool {
@@ -240,12 +263,12 @@ func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
 func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
 	e, m := reopenPiAfterText(t)
-	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}, Intent: "next"})
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}})
 	_, prompts := e.piCalls(t)
-	require.That(t, op.State == "failed" && op.Reason == "unsupported_images" && slices.Equal(prompts, []string{"hello"}), op, prompts)
+	require.That(t, op.State == "failed" && op.NotDelivered && op.Reason == "unsupported_images" && e.op("image") == op && slices.Equal(prompts, []string{"hello"}), op, prompts)
 }
 
-func TestMultiBackendQueueRoundTripFIFO(t *testing.T) {
+func TestMultiBackendDirectRoundTrip(t *testing.T) {
 	e := queueEdgeFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	writer := e.connect(t)
@@ -262,33 +285,65 @@ func TestMultiBackendQueueRoundTripFIFO(t *testing.T) {
 	require.That(t, slices.Equal(initial, []string{"prior question", "/fixture-hold"}), initial)
 	e.control(t, e.piControlRef(t), `{"type":"extension_ui_request","id":"approval","method":"confirm","title":"Continue?"}`)
 	s := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
-	firstQueued := writer.submitParams(original, "message one")
-	receipt := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, firstQueued)
-	require.That(t, receipt.OperationID == firstQueued.OperationID && receipt.State == "queued", receipt)
-	e.submit(h, e.pi, "next", "message two", "queued")
-	checkHeld := func() {
-		t.Helper()
-		_, got := e.piCalls(t)
-		require.That(t, slices.Equal(initial, got) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && e.op(firstQueued.OperationID).State == "queued" && e.op("next").State == "queued", "queue escaped active turn", got)
-	}
-	checkHeld()
+	one := writer.submitParams(original, "message one")
+	two := localInput(s.Meta, e.pi, "second", "message two")
+	requireSubmitBusy(writer, one)
+	requireSubmitBusy(e.w, two)
+	e.requirePiInputs(t, initial...)
+	require.That(t, e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0, "dialog started another writer")
 	edgeAnswer(e.w, h, s.Meta.Dialogs[0])
-	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 && len(s.Meta.QueuedPreviews) == 2 })
-	checkHeld()
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
+	e.requirePiInputs(t, initial...)
+	// Rejection did not reserve either ID; both peers can now deliver directly.
+	a := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, one)
+	b := e.local(two)
+	require.That(t, a.OperationID == one.OperationID && a.State == "completed" &&
+		b.OperationID == two.OperationID && b.State == "completed", a, b)
+	require.That(t, e.op(held.OperationID) == held && e.w.snapshot(h).Meta.Busy, "delivery ended the active turn")
+	want := []string{"prior question", "/fixture-hold", one.Text, two.Text}
+	e.requirePiDelivery(t, want, 2, 3)
 	e.settle(t)
-	e.await(t, firstQueued.OperationID, "completed")
-	require.That(t, e.op(held.OperationID).State == "completed", "native run not settled before queued drain")
-	e.await(t, "next", "completed")
-	_, got := e.piCalls(t)
-	require.That(t, slices.Equal(got, []string{"prior question", "/fixture-hold", "message one", "message two"}) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && alive(srcPID) && starts(t, e.root) == 1, "wrong dispatch order or unexpected backend start", got)
-	// A native failure must survive unkeyed agent_settled and pause dependent work.
+	e.await(t, held.OperationID, "completed")
+	require.That(t, e.local(one) == a && e.local(two) == b, "replay changed delivery receipts")
+	require.That(t, alive(srcPID) && starts(t, e.root) == 1, "unexpected backend start")
+
+	// An unkeyed error ends the root turn, not a completed native injection.
 	e.submit(h, e.pi, "resumed", "/fixture-hold", "accepted")
-	e.submit(h, e.pi, "tail", "dependent on active turn", "queued")
+	tail := e.submitNext(h, "tail", "adjust again")
+	require.That(t, tail.State == "completed", tail)
 	e.control(t, e.piControlRef(t), `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`, `{"type":"agent_end"}`, `{"type":"agent_settled"}`)
-	e.await(t, "resumed", "failed")
-	require.That(t, e.op("tail").State == "queued" && e.w.snapshot(h).Meta.QueuePaused, "Pi failed to pause dependent work")
-	e.w.call("session.cancelPending", proto.OperationRef{Session: h, OperationID: "tail"}, nil)
-	require.That(t, e.op("tail").State == "cancelled" && e.cxCount(t, "turn/start") == 0, "writer dispatched after failure")
+	failed := e.await(t, "resumed", "failed")
+	require.That(t, !failed.NotDelivered && failed.Reason == "turn_failed" && e.op("tail") == tail && !e.w.snapshot(h).Meta.Busy, failed)
+	e.requirePiDelivery(t, append(want, "/fixture-hold", "adjust again"), 2, 3, 5)
+	require.That(t, starts(t, e.root) == 1 && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0, "unexpected native dispatch")
+}
+
+func TestCodexDirectDeliveryTargetsActiveTurn(t *testing.T) {
+	e := queueEdgeFixture(t)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true})
+	m := e.w.snapshot(e.newEdgeSession(e.cx, "codex").Session).Meta
+	start := localInput(m, e.cx, "start", "begin")
+	adjust := localInput(m, e.cx, "adjust", "change direction")
+	a := e.local(start)
+	require.That(t, a.State == "accepted" && a.NativeReceipt != "", a)
+	b := e.local(adjust)
+	require.That(t, b.State == "accepted" && b.NativeReceipt == a.NativeReceipt && e.local(adjust) == b, a, b)
+	active := e.w.snapshot(m.Session).Meta
+	require.That(t, active.Busy && slices.Equal(active.PendingOperations, []proto.OperationStatus{a, b}), active)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session, Operation: a.OperationID, BindingEpoch: &active.BindingEpoch}, nil)
+	for _, in := range []proto.SubmitParams{start, adjust} {
+		op := e.await(t, in.OperationID, "failed")
+		require.That(t, op.Reason == "interrupted" && op.NativeReceipt == a.NativeReceipt && e.local(in) == op, op)
+	}
+	var calls []string
+	for _, row := range edgeRows(t, filepath.Join(e.cxHome, "fixture-counts.jsonl")) {
+		if action, _ := row["action"].(string); strings.HasPrefix(action, "turn/") {
+			require.That(t, row["turn"] == a.NativeReceipt && row["thread"] == m.NativeID, row, a)
+			calls = append(calls, action)
+		}
+	}
+	require.That(t, slices.Equal(calls, []string{"turn/start", "turn/steer", "turn/interrupt"}) && e.cxCount(t, "create") == 1, calls)
+	e.requirePiInputs(t)
 }
 
 func TestPiAbortSettledBeforeAck(t *testing.T) {
@@ -305,7 +360,6 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	h := o.Session.Session
 	e.w.snapshot(h)
 	e.submit(h, e.pi, "active", "/fixture-hold", "accepted")
-	e.submit(h, e.pi, "dependent", "must not send", "queued")
 	allow := func(name string) {
 		require.NoError(t, os.WriteFile(filepath.Join(e.root, name), nil, 0600))
 	}
@@ -319,23 +373,26 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 		return daemon.PiProbeRefused(e.s, logical)
 	})
 	require.That(t, e.op("active").State == "accepted", "settled turn while abort was still in flight")
+	requireSubmitBusy(e.w, localInput(e.w.snapshot(h).Meta, e.pi, "during-stop", "must not send"))
 	allow("allow-abort-ack")
 	e.w.mustWait(id, nil)
 	if !earlyIdle {
 		require.That(t, e.op("active").State == "accepted" && e.w.snapshot(h).Meta.Busy, "ACK without independent idle proof settled the turn")
+		requireSubmitBusy(e.w, localInput(e.w.snapshot(h).Meta, e.pi, "during-settle", "must not send"))
 		allow("allow-abort-idle")
 	}
-	e.await(t, "active", "failed")
+	op := e.await(t, "active", "failed")
+	require.That(t, op.Reason == "interrupted", op)
 	m := e.w.snapshot(h).Meta
-	require.That(t, !m.Busy && m.Status == proto.StatusIdle && m.QueuePaused, "aborted turn did not leave an idle, paused session", m)
+	require.That(t, !m.Busy && m.Status == proto.StatusIdle && len(m.PendingOperations) == 0, "aborted turn did not leave an idle session", m)
 	rows := liveList(e.w)
 	require.That(t, len(rows) == 1 && rows[0].Session == h && rows[0].Status == proto.StatusIdle, "sessions.live still working", rows)
 	_, calls := e.piCalls(t)
-	require.That(t, e.op("dependent").State == "queued" && slices.Equal(calls, []string{"/fixture-hold"}) && e.cxCount(t, "turn/start") == 0, "unexpected prompt or dependent dispatch after abort", calls)
+	require.That(t, commands(t, e.root, "abort") == 1 && slices.Equal(calls, []string{"/fixture-hold"}) && e.cxCount(t, "turn/start") == 0, "unexpected native calls after abort", calls)
 	require.That(t, commands(t, e.root, "get_commands") == 0, "abort looked up extension commands")
 }
 
-func TestMultiBackendQueueStopEdges(t *testing.T) {
+func TestMultiBackendDirectStopEdges(t *testing.T) {
 	for _, mode := range []string{"failed", "native_aborted", "settled_aborted", "abort", "force_close"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
@@ -349,7 +406,9 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 			require.That(t, err == nil && strings.Contains(string(prefix), "already confirmed") && strings.Contains(string(prefix), "Fixture prompt completed"), "initial native history not confirmed", err)
 			e.submit(h, e.pi, "active", "/fixture-hold", "accepted")
 			ref := e.piControlRef(t)
-			e.submit(h, e.pi, "dependent", "must not send", "queued")
+			delivered := e.submitNext(h, "adjust", "change direction")
+			require.That(t, delivered.State == "completed" && e.op("active").State == "accepted", delivered)
+			e.requirePiDelivery(t, []string{"already confirmed", "/fixture-hold", "change direction"}, 2)
 			switch mode {
 			case "failed":
 				e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error"}}`, `{"type":"agent_settled"}`)
@@ -363,15 +422,11 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 				e.w.call("session.close", proto.SessionCloseParams{Session: h, Force: true}, nil)
 			}
 			op := e.await(t, "active", "failed")
-			if mode == "force_close" {
-				require.That(t, op.Reason == "interrupted", op)
-			} else {
-				if !e.w.snapshot(h).Meta.QueuePaused || e.op("dependent").State != "queued" {
-					t.Fatal("dependency escaped queue fence", e.op("dependent"))
-				}
-				e.w.call("session.cancelPending", proto.OperationRef{Session: h, OperationID: "dependent"}, nil)
+			reason := "interrupted"
+			if mode == "failed" {
+				reason = "turn_failed"
 			}
-			e.await(t, "dependent", "cancelled")
+			require.That(t, op.Reason == reason && e.op("adjust") == delivered, op, delivered)
 			if mode != "force_close" {
 				e.w.call("session.close", proto.SessionCloseParams{Session: h, Force: true}, nil)
 			}
@@ -380,8 +435,9 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 			require.That(t, len(cold.Items) >= 2 && cold.Items[0].Text == prior[0].Text && cold.Items[1].Text == prior[1].Text && e.op("prior").State == "completed", "confirmed history changed")
 			disk, err := os.ReadFile(o.Session.File)
 			require.That(t, err == nil && strings.HasPrefix(string(disk), string(prefix)), "confirmed native prefix changed", err)
-			_, calls := e.piCalls(t)
-			require.That(t, slices.Equal(calls, []string{"already confirmed", "/fixture-hold"}) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0, "extra native dispatch", calls)
+			require.That(t, e.submitNext(o.Session.Session, "adjust", "change direction") == delivered, "replay changed receipt")
+			e.requirePiDelivery(t, []string{"already confirmed", "/fixture-hold", "change direction"}, 2)
+			require.That(t, e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0, "extra native dispatch")
 		})
 	}
 }

@@ -452,7 +452,13 @@ try:
         typ = c['type']
         data = {}
         if typ == 'prompt' and (BUSY or 'streamingBehavior' in c):
-            emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': False, 'error': 'Expected idle prompt'})
+            if BUSY and c.get('streamingBehavior') == 'steer':
+                # The command log records the full injection. Native acceptance
+                # does not start a new turn or finish the one already running.
+                emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True,
+                      'data': {'disposition': 'queued'}})
+            else:
+                emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': False, 'error': 'Expected idle prompt'})
             continue
         if typ == 'extension_ui_response':
             if pending_prompt and c['id'] == 'fixture-dialog':

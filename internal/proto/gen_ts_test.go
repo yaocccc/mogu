@@ -68,7 +68,6 @@ var tsFieldTypeOverrides = map[string]string{
 	"PluginMeterCard.variant": "'bars' | 'compact'",
 	"PluginMeterCard.popover": "'hover' | 'click' | 'none'",
 	"PluginView.container":    "'modal' | 'inspector'",
-	"SubmitParams.intent":     "'next' | 'steer'",
 	"DisplayBlock.kind":       "'line' | 'field' | 'heading' | 'text' | 'markdown' | 'code' | 'output' | 'list' | 'section' | 'meter' | 'table' | 'tabs' | 'button'",
 	"ItemsPatch.items":        "Item[] | null",
 	"Dialog.method":           "'select' | 'confirm' | 'input' | 'editor' | string",

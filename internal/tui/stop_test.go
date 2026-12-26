@@ -13,31 +13,31 @@ import (
 
 func TestStopRequestFrames(t *testing.T) {
 	for _, tc := range []struct {
-		name, pending, pendingState, pendingReason, local, localState, localIntent, wantOp string
-		epoch                                                                              uint64
+		name, pending, pendingState, pendingReason, local, localState, wantOp string
+		epoch                                                                 uint64
 	}{
-		{"snapshot", "a", "accepted", "", "", "", "", "a", 4},
-		{"receipt", "", "", "", "a", "accepted", "", "a", 0},
-		{"same operation", "a", "accepted", "", "a", "accepted", "", "a", 4},
-		{"ambiguous", "a", "accepted", "", "b", "accepted", "", "", 4},
-		{"snapshot send_attempting", "a", "send_attempting", "", "", "", "", "a", 4},
-		{"local send_attempting", "", "", "", "a", "send_attempting", "", "a", 4},
-		{"same op send_attempting and accepted", "a", "send_attempting", "", "a", "accepted", "", "a", 4},
-		{"ambiguous send_attempting and accepted", "a", "send_attempting", "", "b", "accepted", "", "", 4},
-		{"steer send_attempting preserves accepted target", "a", "accepted", "", "b", "send_attempting", "steer", "a", 4},
-		{"terminal_unknown excluded", "a", "accepted", "terminal_unknown", "", "", "", "", 4},
-		{"terminal_unknown preserved over unordered local", "a", "accepted", "terminal_unknown", "a", "send_attempting", "", "", 4},
+		{"snapshot", "a", "accepted", "", "", "", "a", 4},
+		{"receipt", "", "", "", "a", "accepted", "a", 0},
+		{"same operation", "a", "accepted", "", "a", "accepted", "a", 4},
+		{"ambiguous", "a", "accepted", "", "b", "accepted", "", 4},
+		{"snapshot send_attempting", "a", "send_attempting", "", "", "", "a", 4},
+		{"local send_attempting", "", "", "", "a", "send_attempting", "a", 4},
+		{"same op send_attempting and accepted", "a", "send_attempting", "", "a", "accepted", "a", 4},
+		{"prefer accepted over attempt", "a", "send_attempting", "", "b", "accepted", "b", 4},
+		{"concurrent send_attempting preserves accepted target", "a", "accepted", "", "b", "send_attempting", "a", 4},
+		{"terminal_unknown excluded", "a", "accepted", "terminal_unknown", "", "", "", 4},
+		{"terminal_unknown preserved over unordered local", "a", "accepted", "terminal_unknown", "a", "send_attempting", "", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
 			x := m.cur
 			x.session, x.snapshot.Meta.BindingEpoch = "h", tc.epoch
-			x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", State: "queued"}}
+			x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "registered", State: "registered"}}
 			if tc.pending != "" {
 				x.snapshot.Meta.PendingOperations = append(x.snapshot.Meta.PendingOperations, proto.OperationStatus{OperationID: tc.pending, State: tc.pendingState, Reason: tc.pendingReason})
 			}
 			if tc.local != "" {
-				x.operations = map[string]proto.OperationStatus{tc.local: {OperationID: tc.local, State: tc.localState, Intent: tc.localIntent}}
+				x.operations = map[string]proto.OperationStatus{tc.local: {OperationID: tc.local, State: tc.localState}}
 			}
 			abort, close := m.abort(), m.stopSession("h", true)
 			x.snapshot.Meta.BindingEpoch++ // params belong to the keypress, not the subsequent send.
@@ -69,7 +69,7 @@ func TestStaleStopLeavesInputAlone(t *testing.T) {
 			m, d := modelFixture(t)
 			m.opts.Theme.Language, m.cur.session = lang, "h"
 			m.cur.editor.SetValue("draft")
-			m.cur.operations = map[string]proto.OperationStatus{"q": {State: "queued"}}
+			m.cur.operations = map[string]proto.OperationStatus{"q": {State: "registered"}}
 			d.on(tc.method, func(proto.Frame) (any, *proto.Error) {
 				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: tc.reason}
 			})
@@ -78,7 +78,7 @@ func TestStaleStopLeavesInputAlone(t *testing.T) {
 				cmd = m.stopSession("h", true)
 			}
 			sendStop(t, m, d, cmd, tc.method)
-			require.Thatf(t, m.toast.text == want && m.cur.editor.Value() == "draft" && m.cur.operations["q"].State == "queued", "%s: toast=%q draft=%q operations=%v", tc.reason, m.toast.text, m.cur.editor.Value(), m.cur.operations)
+			require.Thatf(t, m.toast.text == want && m.cur.editor.Value() == "draft" && m.cur.operations["q"].State == "registered", "%s: toast=%q draft=%q operations=%v", tc.reason, m.toast.text, m.cur.editor.Value(), m.cur.operations)
 			noRequest(t, d)
 		}
 	}

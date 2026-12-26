@@ -324,12 +324,12 @@ func TestInlineDialogScrollAndClick(t *testing.T) {
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items[0].Text = strings.Repeat("earlier message\n\n", 100)
-	queueFixture(&tb.snapshot.Meta, "waiting in queue")
+	tb.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "run", State: "accepted"}}
 	tb.dirty = true
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "select", Title: "Choose one", Options: []string{"alpha", "beta"}})
-	mustContain(t, m, "Choose one", "waiting in queue")
+	mustContain(t, m, "Choose one")
 	g := m.lay.ask
-	require.That(t, g.y == m.lay.bodyTop+tb.doc.LineCount()+tb.queueHeight-tb.offset && g.y+tb.askHeight == m.lay.bodyTop+m.lay.bodyHeight, g)
+	require.That(t, g.y == m.lay.bodyTop+tb.doc.LineCount()-tb.offset && g.y+tb.askHeight == m.lay.bodyTop+m.lay.bodyHeight, g)
 	x := m.lay.mainX + g.x + 2
 	y := g.y + g.optionY + 1
 	require.That(t, !m.beginSelection(tea.Mouse{X: x, Y: y}, selTranscript), "card row was selectable as transcript text")
@@ -337,7 +337,7 @@ func TestInlineDialogScrollAndClick(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		m.wheel(tea.Mouse{X: x, Y: 1, Button: tea.MouseWheelUp})
 	}
-	mustNotContain(t, m, "Choose one", "waiting in queue")
+	mustNotContain(t, m, "Choose one")
 	mustContain(t, m, "待答提问", "earlier message")
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "Choose one")

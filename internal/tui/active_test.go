@@ -295,7 +295,7 @@ func TestActiveFirstSend(t *testing.T) {
 	info := proto.SessionInfo{Session: "tmp", LogicalID: "stable", Modified: 18, Phase: proto.PhaseCold, Source: "pi"}
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) { return proto.SessionOpened{Session: info}, nil })
 	m.cur.editor.SetValue("private message")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var submit proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &submit)
 	require.That(t, submit.Session == "tmp" && submit.RouteID == "fixture" && submit.Text == "private message", submit)

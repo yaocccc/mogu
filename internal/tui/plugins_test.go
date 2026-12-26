@@ -155,7 +155,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 	change()
 	for _, input := range []string{"/review private", "/docs.review private", "/code.review private"} {
 		tb.editor.SetValue(input)
-		drain(t, m, m.send(false))
+		drain(t, m, m.send())
 		require.That(t, tb.editor.Value() == input && m.toast.level == levelWarning, input)
 	}
 	noRequest(t, d)
@@ -177,7 +177,7 @@ func TestPluginCommandsRefreshAndNeverFallThrough(t *testing.T) {
 	require.That(t, !m.cur.comp.visible(), m.cur.comp.items)
 	text := prefix + "example.two PRIVATE"
 	m.cur.editor.SetValue(text)
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	require.That(t, m.cur.editor.Value() == text && m.toast.level == levelWarning && !strings.Contains(m.toast.text, "PRIVATE"), m.toast)
 	noRequest(t, d)
 }
@@ -192,7 +192,7 @@ func TestPluginDelayedResultsAndReconnect(t *testing.T) {
 	})
 	run := func() tea.Cmd {
 		origin.editor.SetValue("/plugin:example.review")
-		return m.send(false)
+		return m.send()
 	}
 	cmd := run()
 	origin.editor.SetValue("new user input")
@@ -224,7 +224,7 @@ func TestPluginEditedThenCleared(t *testing.T) {
 			return proto.PluginRunResult{Editor: "replacement"}, failure
 		})
 		m.cur.editor.SetValue("/plugin:example.review secret")
-		cmd := m.send(false)
+		cmd := m.send()
 		press(t, m, key('x'), key(tea.KeyBackspace))
 		require.That(t, m.cur.editor.Value() == "", "expected cleared input")
 		drain(t, m, cmd)
@@ -245,7 +245,7 @@ func TestPluginDisconnectRestoresOnlyUneditedCommand(t *testing.T) {
 	for _, tab := range []*tab{origin, m.addTab("/other")} {
 		m.cur = tab
 		tab.editor.SetValue(command)
-		require.That(t, m.send(false)() == nil, "plugin request failed")
+		require.That(t, m.send()() == nil, "plugin request failed")
 		require.That(t, req(t, d).Method == proto.MethodPluginsRun, "expected plugin request")
 	}
 	late := <-m.conn.Events() // response queued, but not applied before connection loss

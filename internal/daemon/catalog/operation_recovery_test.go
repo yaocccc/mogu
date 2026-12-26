@@ -31,14 +31,14 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 	s := testStore(t, dir)
 	base := submitted(t, s, "task")
 	ops := make(map[string]Operation)
-	for _, stage := range []string{"registered", "queued", "send_attempting", "accepted", "completed", "cancelled", "failed"} {
+	for _, stage := range []string{"registered", "send_attempting", "accepted", "completed", "failed"} {
 		op := base
 		op.ID = stage
 		ops[stage] = op
 		_, fresh, err := s.RegisterOperation(ctx, op, []byte("private"))
 		require.That(t, err == nil && fresh, fresh, err)
 		switch stage {
-		case "queued", "cancelled", "failed":
+		case "failed":
 			advanceTestOperation(t, s, op.ID, "registered", stage, "")
 		case "send_attempting", "accepted", "completed":
 			advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")
@@ -64,12 +64,13 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 		got, fresh, err := s.RegisterOperation(ctx, op, []byte("private"))
 		want := orig
 		switch orig {
-		case "registered", "queued":
+		case "registered":
 			want = "interrupted_unsent"
 		case "send_attempting":
 			want = "unknown"
 		}
 		require.That(t, err == nil && !fresh && got.State == want, orig, got, fresh, err)
+		require.That(t, got.NotDelivered == (orig == "registered" || orig == "failed"), orig, got)
 		require.That(t, orig != "accepted" || (got.Receipt == "turn-accepted" && got.Reason == "terminal_unknown"), got)
 	}
 	pending, err := s.PendingOperations(ctx, base.LogicalID)
@@ -129,18 +130,17 @@ func TestMultiBackendOperationCreateLookup(t *testing.T) {
 	require.That(t, errors.Is(err, ErrConflict), err)
 }
 
-func TestMultiBackendFrozenQueueAndReceipt(t *testing.T) {
+func TestMultiBackendFrozenRouteAndReceipt(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t, "")
 	op := submitted(t, s, "one")
-	op.State = "queued"
 	_, _, err := s.RegisterOperation(ctx, op, []byte("a"))
 	require.NoError(t, err)
 	later := op
 	later.ID, later.Route, later.Thinking = "two", "later", ""
 	_, _, err = s.RegisterOperation(ctx, later, []byte("b"))
 	require.NoError(t, err)
-	dispatched, err := s.AdvanceOperation(ctx, op.ID, "queued", "send_attempting", "", "")
+	dispatched, err := s.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
 	require.That(t, err == nil && dispatched.Route == op.Route && dispatched.Thinking == op.Thinking, dispatched, err)
 	_, err = s.AdvanceOperation(ctx, op.ID, "send_attempting", "accepted", "{\"nativePayload\":true}", "")
 	require.That(t, errors.Is(err, ErrConflict), err)
@@ -154,8 +154,8 @@ func TestMultiBackendFrozenQueueAndReceipt(t *testing.T) {
 	require.That(t, err == nil && pending.Receipt == "turn:1", pending, err)
 	finished, err := s.AdvanceOperation(ctx, op.ID, "accepted", "completed", "", "")
 	require.That(t, err == nil && finished.Receipt == "turn:1", finished, err)
-	queued, err := s.Operation(ctx, later.ID)
-	require.That(t, err == nil && queued.State == "queued" && queued.Route == later.Route && queued.Thinking == "", queued, err)
+	pending, err = s.Operation(ctx, later.ID)
+	require.That(t, err == nil && pending.State == "registered" && pending.Route == later.Route && pending.Thinking == "", pending, err)
 	// Equal low-entropy submissions in independent installations cannot be compared.
 	other := testStore(t, "")
 	require.That(t, !bytes.Equal(s.Digest([]byte("Y")), other.Digest([]byte("Y"))), "shared installation key")

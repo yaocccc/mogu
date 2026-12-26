@@ -117,8 +117,7 @@ func (b *sessionBinding) applyRelease(err error, force, exited, saved bool) (fai
 		b.cleanupFenced = exited || err != nil
 	}
 	if exited && err == driver.ErrUnconfirmedExit && saved {
-		// Reaping releases the runtime fence, not the delivery ledger,
-		// the queue pause or the backend's native mutation fence.
+		// Reaping releases only the runtime fence, not delivery or native mutation fences.
 		b.cleanupFenced = false
 	}
 	return exited || fenceFailure && err != nil

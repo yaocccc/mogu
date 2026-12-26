@@ -24,14 +24,14 @@ func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 	require.NoError(t, err)
 	// Only submit receipts can reach the actor through acknowledge.
 	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{
-		ID: "lost", LogicalID: d.ID, Route: "route", Intent: "next", State: "queued",
+		ID: "lost", LogicalID: d.ID, Route: "route", Intent: "next",
 	}, []byte("lost"))
 	require.NoError(t, err)
-	queued, _, err := idx.RegisterOperation(ctx, catalog.Operation{
-		ID: "later", LogicalID: d.ID, Route: "route", Intent: "next", State: "queued",
+	registered, _, err := idx.RegisterOperation(ctx, catalog.Operation{
+		ID: "later", LogicalID: d.ID, Route: "route", Intent: "next",
 	}, []byte("later"))
 	require.NoError(t, err)
-	_, err = idx.AdvanceOperation(ctx, "lost", "queued", "send_attempting", "", "")
+	_, err = idx.AdvanceOperation(ctx, "lost", "registered", "send_attempting", "", "")
 	require.NoError(t, err)
 	lost, err := idx.AdvanceOperation(ctx, "lost", "send_attempting", "unknown", "", "writer_closed")
 	require.NoError(t, err)
@@ -48,10 +48,10 @@ func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 	h.creation = &sessionCreation{op: intent.OperationID, creator: creator}
 	h.cacheOperation(before)
 	h.cacheOperation(lost)
-	h.cacheOperation(queued)
+	h.cacheOperation(registered)
 	pending := slices.Clone(h.routes.pending)
-	later := &routeInput{op: queued}
-	enqueueInputs(t, &h.routes.queue, later)
+	later := &routeInput{op: registered}
+	h.routes.sending = later
 	s.handles = map[string]*handle{h.id: h}
 
 	for _, reason := range []string{"identity_pending", "binding_changed"} {
@@ -77,6 +77,7 @@ func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 		require.That(t, err == nil && submit == lost, submit, err)
 		after, err := idx.Operation(ctx, intent.OperationID)
 		require.That(t, err == nil && after == before && slices.Equal(h.routes.pending, pending), after, err)
-		require.That(t, !h.routes.paused && h.routes.queue.len() == 1 && h.routes.queue.head() == later && later.op == queued, "changed live queue")
+		row, err := idx.Operation(ctx, registered.ID)
+		require.That(t, err == nil && row == registered && h.routes.sending == later && later.op == registered, "changed registered input", row, err)
 	}
 }

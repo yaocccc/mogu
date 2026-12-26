@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -44,15 +43,16 @@ func TestPiExitRecoveryUnknown(t *testing.T) {
 
 	// Once cleanup finishes, only the unresolved receipt should block a write.
 	s := p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })
-	require.That(t, !slices.Contains(s.Meta.Intents, "next"), s.Meta)
+	require.That(t, s.Meta.SwitchState == "unknown" && len(s.Meta.PendingOperations) == 1 && s.Meta.PendingOperations[0] == op, s.Meta)
 	_, err = p.submit("blocked", "next", "blocked")
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
 	p.requirePiInputs(t, "warm", "/crash-fixture")
 
 	ack := callResult[proto.OperationStatus](p.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
 	require.That(t, ack.State == "acknowledged", ack)
-	waitFor(t, 5*time.Second, "idle proof restores next after acknowledgement", func() bool {
-		return slices.Contains(p.w.snapshot(p.h).Meta.Intents, "next")
+	waitFor(t, 5*time.Second, "idle proof clears the delivery fence after acknowledgement", func() bool {
+		m := p.w.snapshot(p.h).Meta
+		return m.SwitchState == "" && len(m.PendingOperations) == 0 && !m.Busy
 	})
 	p.requirePiInputs(t, "warm", "/crash-fixture")
 	p.submitCompleted(t, p.h, p.pi, "fresh", "fresh")

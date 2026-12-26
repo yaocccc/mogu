@@ -100,9 +100,9 @@ func (w peer) submit(h, routeID, id string) proto.OperationStatus {
 
 func (w peer) submitText(h, routeID, id, text string) proto.OperationStatus {
 	var op proto.OperationStatus
-	w.call("session.submit", proto.SubmitParams{Session: h, RouteID: routeID, OperationID: id, Intent: "next", Text: text}, &op)
+	w.call("session.submit", proto.SubmitParams{Session: h, RouteID: routeID, OperationID: id, Text: text}, &op)
 	for op.State != "completed" {
-		check(slices.Contains([]string{"accepted", "send_attempting", "queued"}, op.State), op)
+		check(slices.Contains([]string{"accepted", "send_attempting"}, op.State), op)
 		time.Sleep(10 * time.Millisecond)
 		w.call("operations.get", args{"operationId": id}, &op)
 	}
@@ -276,7 +276,7 @@ func main() {
 		second.snap(h)
 		submitted := make(chan error, 1)
 		go func() {
-			submitted <- w.Call(ctx, "session.submit", args{"session": h, "operationId": "approval-before-ack", "routeId": rs["cx"], "intent": "next", "text": "demo action"}, nil)
+			submitted <- w.Call(ctx, "session.submit", args{"session": h, "operationId": "approval-before-ack", "routeId": rs["cx"], "text": "demo action"}, nil)
 		}()
 		var d proto.Dialog
 		for {
@@ -360,7 +360,7 @@ func main() {
 				if backend == other {
 					away = first
 				}
-				err := w.Call(ctx, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: fmt.Sprintf("%s-blocked-%d", first, n), RouteID: rs[away], Intent: "next", Text: "wrong owner"}, nil)
+				err := w.Call(ctx, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: fmt.Sprintf("%s-blocked-%d", first, n), RouteID: rs[away], Text: "wrong owner"}, nil)
 				pe, ok := err.(*proto.Error)
 				check(ok && pe.Code == proto.CodeUnavailable && pe.Reason == proto.HandoffRequired, fmt.Sprint("expected handoff_required on submit: ", err))
 				check(slices.Equal(b, writers()), "rejected input started writer")

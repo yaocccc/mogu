@@ -50,11 +50,15 @@ func (h *handle) writerAcceptsTrust(w *execution.Session) bool {
 }
 
 func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
-	r, action := h.interaction.receive(w, ev, h.routes.activeRequestOp(w), h.dialogTrust)
+	var op string
+	if w.CanStartRequest() && h.routes.hasRequest(ev.OperationID) {
+		op = ev.OperationID
+	}
+	r, action := h.interaction.receive(w, ev, op, h.dialogTrust)
 	switch action {
 	case dialogWithdraw:
 		h.publish()
-		h.pumpRoute()
+		h.drainTailHistory()
 	case dialogDecline:
 		h.declineRouteDialog(w, r.key)
 	case dialogApprove:
@@ -217,7 +221,7 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 		}
 		reply(replyErr)
 		if !staleGrant && result == dialogAccepted && pending {
-			h.pumpRoute()
+			h.drainTailHistory()
 		}
 	}, func() { reply(problem(proto.CodeUnknown, "writer closed; answer not retried")) })
 }

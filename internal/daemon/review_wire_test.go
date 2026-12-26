@@ -210,6 +210,6 @@ func TestReviewReadOnlyInstanceAlias(t *testing.T) {
 		require.That(t, r.RouteID != oldRoute, "old route remapped")
 	}
 	var op proto.OperationStatus
-	err := w.wait(w.send("session.submit", proto.SubmitParams{Session: opened.Session.Session, RouteID: oldRoute, OperationID: "stale-route", Text: "must not dispatch", Intent: "next"}), &op)
+	err := w.wait(w.send("session.submit", proto.SubmitParams{Session: opened.Session.Session, RouteID: oldRoute, OperationID: "stale-route", Text: "must not dispatch"}), &op)
 	require.That(t, err != nil || op.State == "failed" || op.State == "rejected", "old route was accepted", op)
 }

@@ -241,11 +241,9 @@ func TestCompactAdmissionMatrix(t *testing.T) {
 			wantReason: "reconciliation_required",
 		},
 		{
-			name: "pending_ordinary_message",
-			setup: func(t *testing.T, h *handle, _ *peer) {
-				q := &routeInput{op: catalog.Operation{ID: "q1"}}
-				require.That(t, h.routes.queue.reserve(q))
-				h.routes.queue.appendReserved(q)
+			name: "preparing_input",
+			setup: func(_ *testing.T, h *handle, _ *peer) {
+				h.routes.sending = &routeInput{op: catalog.Operation{ID: "q1", State: "registered"}}
 			},
 			wantCode: proto.CodeBusy,
 		},

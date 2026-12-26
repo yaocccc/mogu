@@ -247,8 +247,9 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	f := req(t, d)
 	var p proto.SubmitParams
 	require.NoError(t, json.Unmarshal(f.Params, &p))
-	require.That(t, f.Method == proto.MethodSessionSubmit && p.Session == "a" && p.Intent == "next" && p.Text == "use the selected model", f.Method, p)
-	require.That(t, p.RouteID == big.RouteID && p.Thinking == "high", p)
+	require.That(t, f.Method == proto.MethodSessionSubmit && p.Session == "a" && p.Text == "use the selected model", f.Method, p)
+	require.That(t, p.RouteID == "fixture" && p.Thinking == "medium" && p.Speed == "", p)
+	require.That(t, tb.nextRouteID == big.RouteID && tb.nextThinking == "high", "active send consumed next selection")
 
 	// New drafts still show all backends with Tab switching and skip backend headings on Up/Down.
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{extra, fixtureRoute(), big}}, nil))
@@ -466,6 +467,7 @@ func TestHelpUsesEffectiveKeys(t *testing.T) {
 	text := m.helpText()
 	for _, k := range keymap {
 		require.That(t, strings.Contains(text, k.help.zh), "help lacks", k.action)
+		require.That(t, k.action != "app.message.steer" && k.action != "app.message.cancelPending", k.action)
 	}
 	for _, c := range builtins {
 		require.That(t, strings.Contains(text, "/"+c.name) && strings.Contains(text, c.help.zh), "help lacks", c.name)

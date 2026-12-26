@@ -5,12 +5,9 @@ package daemon_test
 import (
 	"database/sql"
 	"path/filepath"
-	"slices"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -22,64 +19,51 @@ func TestRegistrationCommitReadback(t *testing.T) {
 	h := m.Session
 	e.submit(h, e.pi, "held", "/fixture-hold", "accepted")
 	waiting := e.submitNext(h, "waiting", "still here")
-	require.That(t, waiting.State == "queued" && e.op("waiting") == waiting)
+	require.That(t, waiting.State == "failed" && waiting.Reason == "dispatch_fenced" && e.op("waiting") == waiting, waiting)
+	require.That(t, e.submitNext(h, "waiting", "still here") == waiting && e.op("held").State == "accepted")
 	e.settle(t)
 	e.await(t, "held", "completed")
-	meta := e.w.snapshot(h).Meta
-	require.That(t, meta.QueuePaused && meta.QueuedPreviews["waiting"].Text == "still here", meta.QueuedPreviews)
 	require.That(t, e.submitNext(h, "waiting", "still here") == waiting)
-	e.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "waiting"}, nil)
-	require.That(t, e.op("waiting").State == "cancelled" && len(e.w.snapshot(h).Meta.QueuedPreviews) == 0)
 
 	direct := e.submitNext(h, "direct", "no permit")
 	require.That(t, direct.State == "failed" && direct.Reason == "dispatch_fenced", direct)
 	require.That(t, e.submitNext(h, "direct", "no permit") == direct)
-	_, calls := e.piCalls(t)
-	require.That(t, slices.Equal(calls, []string{"first", "/fixture-hold"}), calls)
+	e.requirePiInputs(t, "first", "/fixture-hold")
 }
 
-func TestQueueDispatchWriteFailure(t *testing.T) {
-	for _, action := range []string{"cancel", "resume"} {
-		t.Run(action, func(t *testing.T) {
+func TestDirectDispatchWriteFailure(t *testing.T) {
+	for _, mode := range []string{"idle", "steer"} {
+		t.Run(mode, func(t *testing.T) {
 			e, h := warmRefreshFixture(t)
-			e.submit(h, e.pi, "held", "/fixture-hold", "accepted")
-			head := e.submitNext(h, "head", "second")
-			tail := e.submitNext(h, "tail", "third")
-			require.That(t, head.State == "queued" && tail.State == "queued", head, tail)
+			want := []string{"first"}
+			if mode == "steer" {
+				e.submit(h, e.pi, "held", "/fixture-hold", "accepted")
+				want = append(want, "/fixture-hold")
+			}
 
 			// Roll back the dispatch transaction after admission, before any native write.
 			db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite")+"?mode=rw&_pragma=busy_timeout(2000)")
 			require.NoError(t, err)
 			defer db.Close()
 			_, err = db.Exec(`CREATE TRIGGER reject_permit BEFORE UPDATE OF stage ON operations
-				WHEN OLD.operation_id='head' AND OLD.stage='queued' AND NEW.stage='send_attempting'
+				WHEN OLD.operation_id='head' AND OLD.stage='registered' AND NEW.stage='send_attempting'
 				BEGIN SELECT RAISE(ABORT, 'fixture'); END`)
 			require.NoError(t, err)
-			e.settle(t)
-			meta := e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.QueuePaused }).Meta
-			require.That(t, slices.Equal(meta.PendingOperations, []proto.OperationStatus{head, tail}), meta.PendingOperations)
-			require.That(t, meta.QueuedPreviews["head"].Text == "second" && meta.QueuedPreviews["tail"].Text == "third", meta.QueuedPreviews)
-			require.That(t, e.op("head") == head && e.op("tail") == tail, "durable receipts changed")
+			denied := e.submitNext(h, "head", "second")
+			require.That(t, denied.State == "failed" && denied.Reason == "dispatch_fenced" && e.op("head") == denied, denied)
 			_, err = db.Exec("DROP TRIGGER reject_permit")
 			require.NoError(t, err)
-
-			want := []string{"first", "/fixture-hold"}
-			if action == "cancel" {
-				e.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "head"}, nil)
-				require.That(t, e.op("head").State == "cancelled", "head not cancelled")
+			if mode == "steer" {
+				require.That(t, e.op("held").State == "accepted")
+				e.settle(t)
+				e.await(t, "held", "completed")
 			}
-			_, calls := e.piCalls(t)
-			require.That(t, slices.Equal(calls, want) && e.op("tail") == tail, "sent before resume", calls)
-			e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
-			if action == "resume" {
-				e.await(t, "head", "completed")
-				want = append(want, "second")
-			}
-			e.await(t, "tail", "completed")
-			_, calls = e.piCalls(t)
-			require.That(t, slices.Equal(calls, append(want, "third")), calls)
-			meta = e.w.snapshot(h).Meta
-			require.That(t, !meta.QueuePaused && len(meta.PendingOperations) == 0 && len(meta.QueuedPreviews) == 0, meta)
+			require.That(t, e.submitNext(h, "head", "second") == denied)
+			e.requirePiInputs(t, want...)
+			e.submitNext(h, "fresh", "third")
+			e.await(t, "fresh", "completed")
+			e.requirePiInputs(t, append(want, "third")...)
+			require.That(t, e.op("head") == denied && len(e.w.snapshot(h).Meta.PendingOperations) == 0)
 		})
 	}
 }

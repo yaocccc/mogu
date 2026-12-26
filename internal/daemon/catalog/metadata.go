@@ -10,7 +10,7 @@ import (
 // availableNativeRef requires an outer sessions l bound to this exact key.
 const availableNativeRef = `l.native_key=? AND l.driver=? AND l.availability='available'`
 
-const inFlightSubmitStages = `('registered','queued','send_attempting','accepted','unknown')`
+const inFlightSubmitStages = `('registered','send_attempting','accepted','unknown')`
 
 // mutationSettled requires an outer sessions l without pending submits.
 const mutationSettled = `NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ` + inFlightSubmitStages + `)`

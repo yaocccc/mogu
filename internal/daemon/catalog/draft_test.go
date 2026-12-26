@@ -56,7 +56,7 @@ func TestMultiBackendDraftUnsettled(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	for _, steps := range [][]string{
-		{"registered"}, {"queued"}, {"send_attempting"}, {"send_attempting", "accepted"},
+		{"registered"}, {"send_attempting"}, {"send_attempting", "accepted"},
 		{"send_attempting", "unknown"}, {"send_attempting", "unknown", "acknowledged"},
 	} {
 		t.Run(steps[len(steps)-1], func(t *testing.T) {

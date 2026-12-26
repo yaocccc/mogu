@@ -29,10 +29,10 @@ func boundWithModels(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	return m, d, x
 }
 
-func replyToSubmit(state, reason string) handler {
+func replyToSubmit(state, reason string, notDelivered bool) handler {
 	return func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SubmitParams](f.Params)
-		return proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, RouteID: p.RouteID, State: state, Reason: reason}, nil
+		return proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, RouteID: p.RouteID, State: state, Reason: reason, NotDelivered: notDelivered}, nil
 	}
 }
 
@@ -45,31 +45,29 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 		require.That(t, p.Cwd == x.cwd, p)
 	}
 	noQueuedRequest(t, d)
-	x.snapshot.Meta.Busy, x.snapshot.Meta.SwitchState = true, "dispatching"
-	x.snapshot.Meta.Intents = []string{"next"}
-	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", ""))
+	x.snapshot.Meta.Busy, x.snapshot.Meta.SwitchState, x.snapshot.Meta.ActiveRoute = true, "dispatching", ""
+	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", "", false))
 	// Even plain text needs a confirmed route for the next turn.
 	x.editor.SetValue("next text")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	noQueuedRequest(t, d)
 	require.That(t, !x.sending && x.editor.Value() == "next text" && strings.Contains(m.toast.text, "/model"), m.toast)
 
-	// Explicit steering uses the accepted turn, not the missing catalog.
+	// Active text uses the running turn even without a catalog.
 	meta := &x.snapshot.Meta
-	meta.SwitchState, meta.Intents = "", []string{"next", "steer"}
-	meta.ActiveThinking = "high"
-	drain(t, m, m.send(true))
+	meta.SwitchState, meta.ActiveRoute, meta.ActiveThinking = "", "A", "high"
+	drain(t, m, m.send())
 	var p proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.Session == "h" && p.RouteID == "A" && p.Intent == "steer" && p.Thinking == "high" && p.Speed == "" && p.Text == "next text" && x.editor.Value() == "", p)
+	require.That(t, p.Session == "h" && p.RouteID == "A" && p.Thinking == "high" && p.Speed == "" && p.Text == "next text" && x.editor.Value() == "", p)
 
 	// Missing capabilities cannot authorize an attachment, or pick a route for a new session.
 	x.images = []view.Image{{Data: "AQID", MimeType: "image/png"}}
 	x.editor.SetValue("[image1]")
-	require.That(t, m.send(false) == nil && x.editor.Value() == "[image1]", "image sent without capabilities")
+	require.That(t, m.send() == nil && x.editor.Value() == "[image1]", "image sent without capabilities")
 	drain(t, m, m.newDraft())
 	m.cur.editor.SetValue("new session")
-	require.That(t, m.send(false) == nil && m.cur.editor.Value() == "new session", "created without directory")
+	require.That(t, m.send() == nil && m.cur.editor.Value() == "new session", "created without directory")
 	noQueuedRequest(t, d)
 }
 
@@ -143,14 +141,14 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 
 func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	m, d, x := boundWithModels(t)
-	d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
+	d.on(proto.MethodSessionSubmit, replyToSubmit("send_attempting", "", false))
 	x.editor.SetValue("old body")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var old proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &old)
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 1}))
 	noQueuedRequest(t, d)
-	require.That(t, x.operations[old.OperationID].State == "queued", "transcript-only patch dropped receipt")
+	require.That(t, x.operations[old.OperationID].State == "send_attempting", "transcript-only patch dropped receipt")
 	x.editor.SetValue("new input")
 	d.on(proto.MethodOperationsGet, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound, Message: "missing"}))
 	meta := x.meta()
@@ -158,13 +156,13 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	var ref proto.OperationRef
 	viewRequest(t, d, proto.MethodOperationsGet, &ref)
 	require.That(t, ref.OperationID == old.OperationID && len(x.operations) == 0 && !strings.Contains(strings.Join(m.extraLines(x, 100), ""), "排队") && x.editor.Value() == "new input", ref, x.operations, x.editor.Value())
-	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", ""))
-	drain(t, m, m.send(false))
+	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", "", false))
+	drain(t, m, m.send())
 	var next proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &next)
 	require.That(t, next.OperationID != old.OperationID && next.Text == "new input" && next.Session == "h", next)
 	// The terminal event may follow the meta and the unsuccessful lookup.
-	failed := proto.OperationStatus{LogicalID: "L", OperationID: old.OperationID, State: "failed", Reason: "writer_unavailable"}
+	failed := proto.OperationStatus{LogicalID: "L", OperationID: old.OperationID, State: "failed", NotDelivered: true, Reason: "writer_unavailable"}
 	for range 2 {
 		drain(t, m, event(m, proto.EventSessionOperationChanged, failed))
 	}
@@ -174,9 +172,9 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 
 func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	m, d, x := boundWithModels(t)
-	d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
+	d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", "", false))
 	x.editor.SetValue("first")
-	msg := m.send(false)()
+	msg := m.send()()
 	require.That(t, msg == nil, msg)
 	first := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
 	meta := x.meta()
@@ -185,7 +183,7 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	meta.PendingOperations = nil
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 2, Meta: &meta}))
 	x.editor.SetValue("second")
-	next := m.send(false)
+	next := m.send()
 	require.That(t, next != nil && x.sending && x.sendingOp != first.OperationID, "ended run still owns composer")
 	select {
 	case old := <-m.conn.Events():
@@ -201,28 +199,28 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 }
 
 func TestDeliveredFailuresDoNotRestoreBody(t *testing.T) {
-	checkFailedSubmitDraft(t, "already delivered", "", "interrupted", "turn_failed")
+	checkFailedSubmitDraft(t, "already delivered", "", false, "interrupted", "turn_failed")
 }
 
 func TestSubmitUnwrittenRestoresBody(t *testing.T) {
 	const body = "  body unchanged  "
-	checkFailedSubmitDraft(t, body, body,
+	checkFailedSubmitDraft(t, body, body, true,
 		"not_accepted", "writer_unavailable", "writer_closed", "binding_changed", "route_unavailable",
 		"history_unavailable", "cleanup_pending", "preparation_failed", "writer_busy", "settings_unconfirmed",
 		"unsupported_thinking", "unsupported_speed", "active_route_mismatch", "model_catalog_timeout", "model_catalog_unavailable")
 }
 
-func checkFailedSubmitDraft(t *testing.T, body, want string, reasons ...string) {
+func checkFailedSubmitDraft(t *testing.T, body, want string, notDelivered bool, reasons ...string) {
 	t.Helper()
 	for _, reason := range reasons {
 		t.Run(reason, func(t *testing.T) {
 			m, d, x := boundWithModels(t)
-			d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason))
+			d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason, notDelivered))
 			x.editor.SetValue(body)
-			drain(t, m, m.send(false))
+			drain(t, m, m.send())
 			viewRequest(t, d, proto.MethodSessionSubmit, nil)
 			got := x.editor.Value()
-			require.Thatf(t, got == want && len(x.unsent) == 0 && len(x.operations) == 0, "draft = %q, want %q; unsent = %d; operations = %v", got, want, len(x.unsent), x.operations)
+			require.Thatf(t, got == want && len(x.unsent) == 0 && len(x.uncertain) == 0 && len(x.operations) == 0, "draft = %q, want %q; unsent = %d; operations = %v", got, want, len(x.unsent), x.operations)
 		})
 	}
 }

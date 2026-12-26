@@ -167,7 +167,6 @@ func TestControllerPiSettlement(t *testing.T) {
 	}
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 	pid, _ := e.piCalls(t)
-	e.submit(h, e.pi, "dependent", "queued input", "queued")
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
@@ -177,13 +176,15 @@ func TestControllerPiSettlement(t *testing.T) {
 	})
 	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final reply"}]}}`, `{"type":"agent_settled"}`)
 	waitControllerIdleRefusal(t, e, m.LogicalID)
-	require.That(t, e.op("run").State == "accepted" && e.op("dependent").State == "queued", "advanced without idle")
+	requireSubmitBusy(e.w, localInput(m, e.pi, "dependent", "after settlement"))
+	require.That(t, e.op("run").State == "accepted", "advanced without idle")
+	e.requirePiInputs(t, "/controller-hold")
 	untilPatch(func(rows []view.Item) bool {
 		return slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "/controller-hold" }) && slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "final reply" }) && !slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "visible before settlement" })
 	})
 	require.NoError(t, os.Remove(gate))
 	e.await(t, "run", "completed")
-	e.await(t, "dependent", "completed")
+	e.submitCompleted(t, h, e.pi, "dependent", "after settlement")
 	untilPatch(func(rows []view.Item) bool {
 		return !snapshot.Meta.Busy && snapshot.Meta.Status == proto.StatusIdle &&
 			slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "Fixture prompt completed" })
@@ -191,72 +192,74 @@ func TestControllerPiSettlement(t *testing.T) {
 	fresh := e.w.snapshot(h).Meta
 	require.That(t, !fresh.Busy && fresh.Status == proto.StatusIdle, fresh)
 	_, calls := e.piCalls(t)
-	require.That(t, slices.Equal(calls, []string{"/controller-hold", "queued input"}) && commands(t, e.root, "get_commands") == 0, calls)
+	require.That(t, slices.Equal(calls, []string{"/controller-hold", "after settlement"}) && commands(t, e.root, "get_commands") == 0, calls)
 }
 
-// A new writer can acknowledge the prompt before the binding's asynchronous
-// directory and delivery checks have published its available intents.
 func (e edgeFixture) activePiMeta(h string) proto.SessionMeta {
 	e.w.t.Helper()
-	m := e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Intents) > 0 }).Meta
-	require.That(e.w.t, slices.Equal(m.Intents, []string{"next"}), m.Intents)
-	return m
-}
-
-// This writer has no way to pin a prompt to the running turn. A rejected
-// intent must neither write nor reserve the operation ID for a later next.
-func TestControllerPiNextOnly(t *testing.T) {
-	e, m := controllerPi(t)
-	h := m.Session
-	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
-	meta := e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Busy && len(s.Meta.Intents) > 0
+	return e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
+		m := s.Meta
+		return m.Busy && m.Working.Active && m.BindingEpoch != 0 && m.Availability == "available" &&
+			len(m.PendingOperations) == 1 && m.PendingOperations[0].State == "accepted"
 	}).Meta
-	require.That(t, slices.Equal(meta.Intents, []string{"next"}), meta.Intents)
-	in := proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "later", Text: "same text", Intent: "followUp"}
-	e.w.fails(proto.CodeBadRequest, proto.MethodSessionSubmit, in)
-	e.w.fails(proto.CodeUnknownMethod, "session.dequeue", proto.SessionRef{Session: h})
-	in.Intent = "steer"
-	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, in)
-	in.Intent = "next"
-	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, in)
-	require.That(t, op.State == "queued", op)
-	e.requirePiInputs(t, "/controller-hold")
-	e.settle(t)
-	e.await(t, "run", "completed")
-	e.await(t, "later", "completed")
-	e.requirePiInputs(t, "/controller-hold", in.Text)
 }
 
-func TestControllerPiAbortQueue(t *testing.T) {
+func TestControllerPiDirectDelivery(t *testing.T) {
 	e, m := controllerPi(t)
 	h := m.Session
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 	meta := e.activePiMeta(h)
-	e.submit(h, e.pi, "later", "after", "queued")
-	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &meta.BindingEpoch, Operation: "run"}, nil)
-	e.await(t, "run", "failed")
+	in := localInput(meta, e.pi, "later", "same text")
+	mismatch := in
+	mismatch.Thinking = "high"
+	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, mismatch), nil)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "active_route_mismatch", err)
+	e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: in.OperationID})
+	e.w.fails(proto.CodeUnknownMethod, "session.dequeue", proto.SessionRef{Session: h})
 	e.requirePiInputs(t, "/controller-hold")
-	require.That(t, e.w.snapshot(h).Meta.QueuePaused && e.op("later").State == "queued", "abort did not pause next")
-	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
-	e.await(t, "later", "completed")
-	e.requirePiInputs(t, "/controller-hold", "after")
+	op := e.local(in)
+	require.That(t, op.State == "completed" && op.OperationID == in.OperationID && e.local(in) == op, op)
+	e.w.fails(proto.CodeConflict, proto.MethodSessionSubmit, mismatch)
+	active := e.w.snapshot(h).Meta
+	require.That(t, active.Busy && active.BindingEpoch == meta.BindingEpoch && active.Working.Active &&
+		slices.Equal(active.PendingOperations, meta.PendingOperations) && e.op("run").State == "accepted", active)
+	e.requirePiDelivery(t, []string{"/controller-hold", in.Text}, 1)
+	e.settle(t)
+	e.await(t, "run", "completed")
+	require.That(t, e.local(in) == op && !e.w.snapshot(h).Meta.Busy, "idle replay started a turn")
+	e.requirePiDelivery(t, []string{"/controller-hold", in.Text}, 1)
+}
+
+func TestControllerPiAbortAfterDelivery(t *testing.T) {
+	e, m := controllerPi(t)
+	h := m.Session
+	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
+	meta := e.activePiMeta(h)
+	delivered := e.submitNext(h, "adjust", "adjust")
+	require.That(t, delivered.State == "completed", delivered)
+	stop := proto.SessionRef{Session: h, BindingEpoch: &meta.BindingEpoch, Operation: "adjust"}
+	err := e.w.wait(e.w.send(proto.MethodSessionAbort, stop), nil)
+	require.That(t, err != nil && err.Reason == "stale_operation" && commands(t, e.root, "abort") == 0, err)
+	stop.Operation = "run"
+	e.w.call(proto.MethodSessionAbort, stop, nil)
+	run := e.await(t, "run", "failed")
+	require.That(t, run.Reason == "interrupted" && commands(t, e.root, "abort") == 1 && e.op("adjust") == delivered, run)
+	e.submitCompleted(t, h, e.pi, "later", "after")
+	e.requirePiDelivery(t, []string{"/controller-hold", "adjust", "after"}, 1)
 }
 
 func TestControllerPiStaleAbort(t *testing.T) {
-	for _, paused := range []bool{false, true} {
-		t.Run("paused="+strconv.FormatBool(paused), func(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		t.Run("prior-rejection="+strconv.FormatBool(rejected), func(t *testing.T) {
 			e, m := controllerPi(t)
 			h := m.Session
 			e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 			pid, _ := e.piCalls(t)
-			if paused {
-				// A rejected abort pauses delivery without ending the run.
-				e.submit(h, e.pi, "later", "after", "queued")
+			if rejected {
 				require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
 				er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h}), nil)
 				active := e.w.snapshot(h).Meta
-				require.That(t, er != nil && active.QueuePaused && active.Busy && active.Status == proto.StatusWorking, er, active)
+				require.That(t, er != nil && active.Busy && active.Status == proto.StatusWorking, er, active)
 				require.That(t, commands(t, e.root, "abort") == 1, "abort never reached Pi")
 			}
 			gate := filepath.Join(e.root, "hold-controller-idle")
@@ -267,25 +270,18 @@ func TestControllerPiStaleAbort(t *testing.T) {
 				`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`,
 				`{"type":"agent_settled"}`)
 			waitControllerIdleRefusal(t, e, m.LogicalID)
-			if !paused {
-				// A terminal event alone must not release a newly submitted next.
-				e.submit(h, e.pi, "later", "after", "queued")
-			}
+			requireSubmitBusy(e.w, localInput(m, e.pi, "later", "after"))
 			er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "run", BindingEpoch: &epoch}), nil)
 			require.That(t, er != nil && er.Reason == "stale_operation", er)
 			require.That(t, commands(t, e.root, "abort") == aborts, "stale abort reached Pi")
-			require.That(t, e.op("run").State == "accepted" && e.op("later").State == "queued", "advanced without idle")
+			require.That(t, e.op("run").State == "accepted", "advanced without idle")
 			e.requirePiInputs(t, "/controller-hold")
 			require.NoError(t, os.Remove(gate))
 			e.await(t, "run", "completed")
 			meta := e.w.snapshot(h).Meta
-			require.That(t, meta.QueuePaused == paused, meta)
-			if paused {
-				require.That(t, e.op("later").State == "queued", "lost independent pause")
-				e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
-			}
-			e.await(t, "later", "completed")
-			e.requirePiInputs(t, "/controller-hold", "after")
+			require.That(t, !meta.Busy && len(meta.PendingOperations) == 0, meta)
+			e.submitCompleted(t, h, e.pi, "later", "after")
+			e.requirePiDelivery(t, []string{"/controller-hold", "after"})
 		})
 	}
 }

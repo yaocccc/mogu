@@ -257,9 +257,9 @@ func TestCompletionAfterDraftRestore(t *testing.T) {
 	tb := focusLive(t, m, d, "a")
 	typeText(t, m, "/mo")
 	require.That(t, tb.comp.visible())
-	tb.restoreDraft("unsent", nil)
+	tb.restoreInput("unsent", nil, false)
 	m.acceptCompletion(tb)
-	require.That(t, !tb.comp.visible() && tb.editor.Value() == "unsent\n\n/mo", tb.editor.Value())
+	require.That(t, !tb.comp.visible() && tb.editor.Value() == "unsent", tb.editor.Value())
 }
 
 func TestFileCompletionClearedOnReconnect(t *testing.T) {

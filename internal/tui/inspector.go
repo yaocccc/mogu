@@ -572,5 +572,5 @@ func (m *Model) inspectorBlocksKey(k tea.KeyPressMsg, ch string, match func(stri
 		return false
 	}
 	return k.Text != "" || match("app.clear") || match("app.editor.external") || match("app.clipboard.pasteImage") ||
-		match("app.message.steer") || match("tui.input.submit") || match("tui.input.tab") || m.opts.Keys.EditorAction(ch, true) != ""
+		match("tui.input.submit") || match("tui.input.tab") || m.opts.Keys.EditorAction(ch, true) != ""
 }

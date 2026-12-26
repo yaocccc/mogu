@@ -31,17 +31,19 @@ export class MoguError extends Error {
   readonly code: string
   readonly reason: string
   readonly local: boolean
+  readonly notDelivered: boolean
 
-  constructor(code: string, message: string, opts: { reason?: string; local?: boolean } = {}) {
+  constructor(code: string, message: string, opts: { reason?: string; local?: boolean; notDelivered?: boolean } = {}) {
     super(message)
     this.name = 'MoguError'
     this.code = code
     this.reason = opts.reason ?? ''
     this.local = opts.local ?? false
+    this.notDelivered = opts.notDelivered === true
   }
 
   static fromWire(e: WireError): MoguError {
-    return new MoguError(String(e.code ?? Codes.Internal), String(e.message ?? ''), { reason: e.reason })
+    return new MoguError(String(e.code ?? Codes.Internal), String(e.message ?? ''), { reason: e.reason, notDelivered: e.notDelivered })
   }
 }
 

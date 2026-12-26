@@ -452,10 +452,10 @@ func TestRenamedInstanceReadsAliasWithoutGrantingWrite(t *testing.T) {
 	require.That(t, len(models.Routes) == 1 && models.Routes[0].BackendID == "renamed", models)
 	denied := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
 		OperationID: "try-write",
-		Intent:      "next",
-		Text:        "must not write under renamed alias",
-		Session:     opened.Session.Session,
-		RouteID:     models.Routes[0].RouteID,
+
+		Text:    "must not write under renamed alias",
+		Session: opened.Session.Session,
+		RouteID: models.Routes[0].RouteID,
 	}), nil)
 	require.That(t, denied != nil && denied.Code == proto.CodeUnavailable && denied.Reason == "history_unavailable", denied)
 	c := store.Counts()

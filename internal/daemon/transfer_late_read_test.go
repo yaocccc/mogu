@@ -42,7 +42,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 	h := o.Session.Session
 	meta := w.snapshot(h).Meta
 	srcID := meta.LogicalID
-	op := callResult[proto.OperationStatus](w, "session.submit", proto.SubmitParams{Session: h, OperationID: "source", Text: "source question", RouteID: from, Intent: "next"})
+	op := callResult[proto.OperationStatus](w, "session.submit", proto.SubmitParams{Session: h, OperationID: "source", Text: "source question", RouteID: from})
 	b := <-src.opened
 	require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
 	require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
@@ -51,7 +51,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, RouteID: to})
 	targetID := targetOpen.Session.LogicalID
 	w.snapshot(targetOpen.Session.Session)
-	req := proto.SubmitParams{Session: targetOpen.Session.Session, OperationID: "handoff", Text: draft.Text + "new target question", RouteID: to, Intent: "next"}
+	req := proto.SubmitParams{Session: targetOpen.Session.Session, OperationID: "handoff", Text: draft.Text + "new target question", RouteID: to}
 	op = proto.OperationStatus{}
 	w.call("session.submit", req, &op)
 	if lost {

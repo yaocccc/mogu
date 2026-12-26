@@ -37,7 +37,7 @@ func (s *Server) forkSession(p *peer, f proto.Frame) {
 		}
 	}
 	gone := problem(proto.CodeNotFound, "unknown session")
-	if h == nil || !h.deliver(p, f.ID, len(f.Params), gone, func() {
+	if h == nil || !h.deliver(p, f, gone, func() {
 		if err := h.checkActionTarget(v.Target); err != nil {
 			p.reply(f.ID, nil, err)
 		} else if !h.ownerCapabilities().Fork {
@@ -99,7 +99,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 		return logicalUnavailable("logical_session_required")
 	case r.unresolved() || r.hasDebt():
 		return logicalUnavailable("reconciliation_required")
-	case r.mutating() || r.writeFenced() || r.control.phase != controlIdle || r.sending != nil:
+	case r.mutating() || r.writeFenced() || r.control.phase != controlIdle || r.sending != nil || len(r.requests) != 0:
 		return forkProblem(proto.ForkChanged, "the session is changing; choose the turn again")
 	case h.logicalID == "" || h.state.ID != m.Key.ID || h.source != m.Instance || h.availability != "available" || m.Availability != "available":
 		return logicalUnavailable("unsupported_fork")

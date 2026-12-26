@@ -377,7 +377,6 @@ test('projects, RECENTS threads and the working sweep', async t => {
   // ACTIVE marks are temporary: a running session has a trailing spinner; a run
   // that ends while you look elsewhere gets a green check in the spinner's
   // place until it is viewed.
-  // Abort pauses queued inputs, not a new next on an idle, empty queue.
   const finish = await startStream(t, page)
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'NEW_SESSION_TEXT')

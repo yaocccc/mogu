@@ -14,25 +14,28 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700))
 	t.Setenv("PI_BIN", filepath.Join(t.TempDir(), "absent"))
 	primary := t.TempDir()
+	agyRoot := filepath.Join(t.TempDir(), ".gemini", "antigravity-cli")
+	require.NoError(t, os.MkdirAll(filepath.Join(agyRoot, "conversations"), 0700))
 	cfg := Config{BackendConfigs: []BackendConfig{
 		{ID: "disabled", Driver: "pi"},
 		{ID: "native", Driver: "codex", Enabled: true, Root: t.TempDir(), Bin: bin},
 		{ID: "first", Driver: "pi", Enabled: true, Root: primary, Bin: bin},
 		{ID: "pi", Driver: "pi", Enabled: true, Root: t.TempDir(), Bin: bin},
+		{ID: "agy", Driver: "agy", Enabled: true, Root: agyRoot, Bin: bin},
 	}}
 	r, err := configureBackends(&cfg)
 	require.NoError(t, err)
 	_, disabled := r.Lookup("disabled")
-	require.That(t, !disabled && len(r.Instances()) == 3 && r.Instances()[0].ID == "native" && cfg.fileRoot == primary, "wrong enabled instance order or primary Pi")
+	require.That(t, !disabled && len(r.Instances()) == 4 && r.Instances()[0].ID == "native" && cfg.fileRoot == primary, "wrong enabled instance order or primary Pi")
 
-	controller := driver.Capabilities{SetThinking: true, Images: true}
+	controller := driver.Capabilities{SetThinking: true, Images: true, Steer: true}
 	native := controller
 	controller.RequireVerifiedSettings = true
 	controller.Fork, controller.Compact, controller.CompactInstructions = true, true, true
 	controller.Commands = true
-	native.Steer = true
+	agy := driver.Capabilities{SetThinking: true, Images: true, Steer: true, RemoteModelCatalog: true, RequireVerifiedSettings: true}
 	native.Fork, native.Compact = true, true
-	for id, want := range map[string]driver.Capabilities{"native": native, "first": controller, "pi": controller} {
+	for id, want := range map[string]driver.Capabilities{"native": native, "first": controller, "pi": controller, "agy": agy} {
 		i, err := r.Writer(id)
 		require.NoError(t, err)
 		if i.Capabilities != want {

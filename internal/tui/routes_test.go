@@ -80,7 +80,7 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 
 	m.dismissFooter(x)
 	x.editor.SetValue("unsent")
-	m.send(false)
+	m.send()
 	require.That(t, x.editor.Value() == "unsent" && strings.Contains(m.toast.text, "mogud doctor") && !x.creating, m.toast)
 	noRequest(t, d)
 
@@ -88,7 +88,7 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 	rows[1].Available = false
 	m.previews[x.cwd].Routes = rows
 	x.draftRoute = "B" // A usable alternative must not bypass a stale selection.
-	m.send(false)
+	m.send()
 	require.That(t, strings.Contains(m.toast.text, "选择模型") && !strings.Contains(m.toast.text, "mogud doctor"), m.toast)
 	noRequest(t, d)
 
@@ -371,7 +371,7 @@ func TestRouteThinkingDraft(t *testing.T) {
 	x.draftThinking, x.draftRoute = "", ""
 	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
 	x.editor.SetValue("first")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var p proto.SessionNewParams
 	expect(t, d, proto.MethodSessionNew, &p)
 	require.That(t, p.RouteID == "A" && p.Thinking == "low", p)
@@ -391,17 +391,17 @@ func TestReconnectKeepsSpeedUntilModelsReady(t *testing.T) {
 	require.That(t, x.ready && x.footer.loading, "expected a writable session before the model reply")
 
 	x.editor.SetValue("keep me")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	noQueuedRequest(t, d)
 	require.That(t, !x.sending && x.editor.Value() == "keep me" && strings.Contains(m.toast.text, "稍后重试"), m.toast)
 	drain(t, m, models)
 	viewRequest(t, d, proto.MethodSessionModels, nil)
 	noQueuedRequest(t, d)
 	require.That(t, !x.sending && x.editor.Value() == "keep me", "model reply must not send the draft")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var p proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.Text == "keep me" && p.Intent == "next" && p.RouteID == r.RouteID && p.Thinking == "high" && p.Speed == "fast", p)
+	require.That(t, p.Text == "keep me" && p.RouteID == r.RouteID && p.Thinking == "high" && p.Speed == "fast", p)
 }
 
 func TestClientLocalTurnSettings(t *testing.T) {
@@ -420,21 +420,28 @@ func TestClientLocalTurnSettings(t *testing.T) {
 	drain(t, m, m.setNativeSpeed(x, "fast"))
 	noQueuedRequest(t, d)
 	noQueuedRequest(t, peer)
-	require.That(t, other.turnSettings(y, "next").route == "A" && y.meta().ActiveRoute == x.meta().ActiveRoute && x.meta().Thinking == "high" && x.meta().Speed == "normal", "picker affected session or peer")
-	steer := m.submitStep(x, m.turnSettings(x, "steer"), "steer", "message", "message", nil).p.(proto.SubmitParams)
-	require.That(t, steer.RouteID == "A" && steer.Thinking == "" && steer.Speed == "", steer)
+	require.That(t, other.turnSettings(y).route == "A" && y.meta().ActiveRoute == x.meta().ActiveRoute && x.meta().Thinking == "high" && x.meta().Speed == "normal", "picker affected session or peer")
+	x.snapshot.Meta.Busy = true
+	active := m.turnSettings(x)
+	require.That(t, active.route == "A" && active.thinking == "" && active.speed == "", active)
 	x.snapshot.Meta.ActiveThinking = "low"
-	require.That(t, m.turnSettings(x, "steer").thinking == "low", "observed thinking replaced accepted level")
-	d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
+	require.That(t, m.turnSettings(x).thinking == "low", "observed thinking replaced accepted level")
+	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", "", false))
 	x.editor.SetValue("next")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var p proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.RouteID == "C" && p.Thinking == "low" && p.Speed == "fast" && p.Intent == "next", p)
+	require.That(t, p.RouteID == "A" && p.Thinking == "low" && p.Speed == "", p)
+	x.snapshot.Meta.Busy = false
+	d.on(proto.MethodSessionSubmit, replyToSubmit("send_attempting", "", false))
+	x.editor.SetValue("next turn")
+	drain(t, m, m.send())
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.RouteID == "C" && p.Thinking == "low" && p.Speed == "fast", p)
 	m.chooseRoute(x, "A", "high")
 	m.operationUpdate(x, proto.OperationStatus{OperationID: p.OperationID, LogicalID: x.logicalID, State: "unknown", Seq: 2})
 	held := x.uncertain[p.OperationID]
-	require.That(t, held.settings == (turnSettings{route: "C", backend: "cx", thinking: "low", speed: "fast"}) && held.draft == "next", held)
+	require.That(t, held.settings == (turnSettings{route: "C", backend: "cx", thinking: "low", speed: "fast"}) && held.draft == "next turn", held)
 	noQueuedRequest(t, d)
 }
 
@@ -490,10 +497,10 @@ func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
 	})
 	x.images = []view.Image{{MimeType: "image/png", Data: "AQID"}}
 	x.editor.SetValue("draft [image1]")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var submit proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &submit)
-	require.Thatf(t, submit.Intent == "next" && submit.OperationID != "" && submit.RouteID == "A" && len(submit.Images) == 1 && submit.Images[0].Data == "AQID" && submit.Thinking == "high", "bad submit %+v", submit)
+	require.Thatf(t, submit.OperationID != "" && submit.RouteID == "A" && len(submit.Images) == 1 && submit.Images[0].Data == "AQID" && submit.Thinking == "high", "bad submit %+v", submit)
 	body := x.uncertain[submit.OperationID]
 	require.That(t, x.editor.Value() == "" && len(x.images) == 0 && body.draft == "draft [image1]" && len(body.images) == 1, "unknown lost or resent input")
 	d.on(proto.MethodOperationsGet, fixedReply(proto.OperationStatus{OperationID: submit.OperationID, LogicalID: "logical", State: "unknown"}, nil))
@@ -630,12 +637,12 @@ func TestColdRouteChoiceDoesNotBypassReadOnly(t *testing.T) {
 	require.That(t, x.nextRouteID == "A" && !m.footerBlocked(x), "cannot select initial owner route")
 	x.snapshot.Meta.ReadOnly = true
 	x.editor.SetValue("keep")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	noQueuedRequest(t, d)
 	require.That(t, m.footerBlocked(x) && x.editor.Value() == "keep", "local choice bypassed read-only")
 }
 
-func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
+func TestTUIRouteEpochAndDirectSend(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.ready = true
@@ -647,7 +654,7 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	piSecond := proto.ModelRoute{RouteID: "B2", BackendID: "pi", BackendName: "main", Provider: "p", Model: "second", Available: true, Thinking: []string{"high"}}
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "ID", BindingEpoch: 2, ActiveRoute: "B", Source: "pi", File: "/pi/file"}
 	x.nextRouteID = "B2"
-	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", LogicalID: "ID", State: "queued", RouteID: "B", Thinking: "high"}}
+	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "running", LogicalID: "ID", State: "accepted", RouteID: "B", Thinking: "high"}}
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: append(routeRowsFixture(), piSecond)}
 	m.snapshotChanged(x, true)
 	require.That(t, x.epoch == 2 && !x.commandsLoaded && len(x.commands) == 0, "cache survived epoch change")
@@ -656,14 +663,11 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	x.editor.SetValue("safe")
 	m.receive(client.Message{Frame: proto.Frame{Event: proto.EventSessionEditor, Data: raw(proto.EditorText{Session: "h", Text: "old writer"})}})
 	require.That(t, x.editor.Value() == "safe", "unscoped editor replaced draft")
-	lines := strings.Join(append(m.queueLines(x, 80), m.extraLines(x, 80)...), "\n")
-	for _, s := range []string{"shared", "second", "high", "pi"} {
-		require.That(t, strings.Contains(lines, s), lines)
-	}
-	press(t, m, key(tea.KeyUp, tea.ModAlt))
-	var ref proto.OperationRef
-	expect(t, d, proto.MethodSessionCancelPending, &ref)
-	require.That(t, ref.Session == "h" && ref.OperationID == "queued", ref)
+	lines := strings.Join(m.extraLines(x, 80), "\n")
+	require.That(t, strings.Contains(lines, "下轮") && !strings.Contains(lines, "排队"), lines)
+	press(t, m, tea.KeyPressMsg{Code: tea.KeyUp, Mod: tea.ModAlt})
+	require.That(t, !m.canReviewReceipts(x), "accepted operation exposed a pending action")
+	noQueuedRequest(t, d)
 }
 
 func TestDraftPartialCatalogFallback(t *testing.T) {
@@ -689,7 +693,7 @@ func TestDraftPartialCatalogFallback(t *testing.T) {
 	require.That(t, r.RouteID == "B", "settings or fallback replaced the last model pick")
 	x.setDraft("keep me")
 	pv.Routes = rows[:1]
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	noQueuedRequest(t, d)
 	require.That(t, x.draftRoute == "B" && x.editor.Value() == "keep me", "missing pinned route rerouted the draft")
 }
@@ -704,7 +708,7 @@ func TestCreationInterruptedNotice(t *testing.T) {
 			d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest, Message: "failed"}))
 			a.editor.SetValue("A [image1]")
 			a.images = []view.Image{imgA}
-			send := m.send(false)
+			send := m.send()
 			require.That(t, send != nil && send() == nil, "missing session.new")
 			expect(t, d, proto.MethodSessionNew, nil)
 			if scenario != "disconnect" {
@@ -725,7 +729,7 @@ func TestCreationInterruptedNotice(t *testing.T) {
 				m.dropConnection()
 			}
 			require.That(t, a.editor.Value() == "A [image1]" && slices.Equal(a.images, []view.Image{imgA}), a.editor.Value(), a.images)
-			require.That(t, a.draftRoute == "A" && a.draftThinking == "high" && m.pendingAction(a) == "", a.draftRoute, a.draftThinking)
+			require.That(t, a.draftRoute == "A" && a.draftThinking == "high" && !m.canReviewReceipts(a), a.draftRoute, a.draftThinking)
 			if b != a {
 				require.That(t, m.cur == b && m.toast == before && b.editor.Value() == "B" && len(b.images) == 0, m.toast)
 				drain(t, m, m.activate(a))
@@ -752,7 +756,7 @@ func TestFailedCreationRestoresDraftAndAllowsRetry(t *testing.T) {
 	x.editor.SetValue("hi [image1]")
 	x.images = []view.Image{imgA}
 	queued(d)
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var creates int
 	for _, f := range queued(d) {
 		switch f.Method {
@@ -763,11 +767,11 @@ func TestFailedCreationRestoresDraftAndAllowsRetry(t *testing.T) {
 		}
 	}
 	require.Thatf(t, creates == 1, "got %d session.new; want 1", creates)
-	require.That(t, x.draftOnly() && !x.sending && !x.creating && m.pendingAction(x) == "", x.sending, x.creating)
+	require.That(t, x.draftOnly() && !x.sending && !x.creating && !m.canReviewReceipts(x), x.sending, x.creating)
 	require.That(t, x.editor.Value() == "hi [image1]" && slices.Equal(x.images, []view.Image{imgA}) && len(x.uncertain) == 0, x.editor.Value(), x.images, x.uncertain)
 	require.That(t, m.toast.level == levelError && strings.Contains(m.toast.text, "草稿已恢复"), m.toast)
 	// User can directly retry on the same draft without opening another session.
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	expect(t, d, proto.MethodSessionNew, nil)
 	noQueuedRequest(t, d)
 }
@@ -902,28 +906,26 @@ func TestThinkingDraftRevalidatedAtCreation(t *testing.T) {
 	r.Thinking = nil // known route offering no selectable levels
 	pv.Routes = []proto.ModelRoute{r}
 	x.editor.SetValue("first")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	noQueuedRequest(t, d)
 	require.That(t, x.editor.Value() == "first" && x.draftThinking == "xhigh", "silently substituted withdrawn draft effort")
 }
 
-func TestThinkingRevalidatedBeforeBusySend(t *testing.T) {
+func TestBusySendUsesActiveThinking(t *testing.T) {
 	m, d, x := thinkingFixture(t)
 	x.snapshot.Meta.Busy, x.snapshot.Meta.Thinking, x.snapshot.Meta.ActiveThinking = true, "xhigh", "xhigh"
-	x.snapshot.Meta.Intents = []string{"next", "steer"}
 	x.nextRouteID, x.nextThinking = "A", "xhigh"
 	m.previews[x.cwd].Routes[0].Thinking = []string{"medium"}
 	_, level := m.nextRoute(x)
 	require.That(t, level == "xhigh", "preview overrode a live selection")
 	drain(t, m, m.fetchFooterModels(x))
 	expect(t, d, proto.MethodSessionModels, nil)
-	d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
+	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", "", false))
 	x.editor.SetValue("next")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.Intent == "next" && p.RouteID == "A", p)
-	require.That(t, p.Thinking == "high", p)
+	require.That(t, p.RouteID == "A" && p.Thinking == "xhigh" && p.Speed == "", p)
 	require.That(t, x.snapshot.Meta.ActiveThinking == "xhigh", "changed shared snapshot")
 }
 
@@ -947,14 +949,14 @@ func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
 			press(t, m, key(tea.KeyTab, tea.ModShift))
 			require.That(t, x.nextThinking == "xhigh", "expected the stale choice")
 			if mode == "receipt" {
-				d.on(proto.MethodSessionSubmit, replyToSubmit("failed", "unsupported_thinking"))
+				d.on(proto.MethodSessionSubmit, replyToSubmit("failed", "unsupported_thinking", true))
 			} else {
-				d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "unsupported_thinking"}))
+				d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{NotDelivered: true, Code: proto.CodeUnavailable, Reason: "unsupported_thinking"}))
 			}
 			const draft = "keep [image1]"
 			x.editor.SetValue(draft)
 			x.images = []view.Image{imgA}
-			drain(t, m, m.send(false))
+			drain(t, m, m.send())
 			require.That(t, req(t, d).Method == proto.MethodSessionSubmit && req(t, d).Method == proto.MethodSessionModels, "expected submit then refresh")
 			require.That(t, x.editor.Value() == draft && slices.Equal(x.images, []view.Image{imgA}) && x.echo == nil && !x.sending, "input not restored")
 			require.That(t, strings.Contains(m.toast.text, "草稿已恢复") && strings.Contains(m.toast.text, "/model") && strings.Contains(m.toast.text, "思考档位"), m.toast.text)
@@ -964,8 +966,8 @@ func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
 			noRequest(t, d)
 
 			// Only a new send may use the fallback, never an automatic retry.
-			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
-			drain(t, m, m.send(false))
+			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", "", false))
+			drain(t, m, m.send())
 			var p proto.SubmitParams
 			expect(t, d, proto.MethodSessionSubmit, &p)
 			require.That(t, p.Thinking == "high" && p.Text == draft && slices.Equal(p.Images, []view.Image{imgA}), p)
@@ -978,12 +980,11 @@ func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
 func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 	setup := func(t *testing.T, state string) (*Model, *fakeDaemon, *tab) {
 		m, d, x := boundWithModels(t)
-		x.snapshot.Meta.Intents = []string{"next", "steer"}
 		x.snapshot.ItemBase = 10
 		x.snapshot.Items = []view.Item{{ID: "u0", Role: "user", Text: "hello"}, {ID: "a0", Role: "assistant", Text: "hi"}}
 		d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
 			p, _ := decode[proto.SubmitParams](f.Params)
-			return proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, RouteID: p.RouteID, Intent: p.Intent, State: state}, nil
+			return proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, RouteID: p.RouteID, State: state}, nil
 		})
 		x.editor.SetValue("hello")
 		return m, d, x
@@ -1003,7 +1004,7 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 
 	t.Run("native after ACK, older equal text paged in between", func(t *testing.T) {
 		m, _, x := setup(t, "accepted")
-		drain(t, m, m.send(false))
+		drain(t, m, m.send())
 		require.That(t, x.echo != nil && x.echo.acceptedOp != "" && users(x) == 2, "echo dropped at acceptance")
 		x.snapshot.ItemBase = 9
 		x.snapshot.Items = append([]view.Item{{ID: "u-old", Role: "user", Text: "hello"}}, x.snapshot.Items...)
@@ -1015,7 +1016,7 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 
 	t.Run("native before ACK", func(t *testing.T) {
 		m, _, x := setup(t, "accepted")
-		_ = m.send(false)() // the reply waits in the event queue
+		_ = m.send()() // the reply waits in the event queue
 		native(m, x)
 		require.That(t, x.echo == nil && users(x) == 2, "native-first send duplicated")
 		select {
@@ -1029,7 +1030,7 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 
 	t.Run("operation leaves pending without a native item", func(t *testing.T) {
 		m, _, x := setup(t, "accepted")
-		drain(t, m, m.send(false))
+		drain(t, m, m.send())
 		require.That(t, x.echo != nil, "no echo")
 		m.reconcileOperations(x)
 		require.That(t, x.echo == nil, "echo outlived its operation")
@@ -1037,27 +1038,27 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 
 	t.Run("window moved past the send point", func(t *testing.T) {
 		m, _, x := setup(t, "accepted")
-		drain(t, m, m.send(false))
+		drain(t, m, m.send())
 		x.snapshot.ItemBase, x.snapshot.Items = 13, []view.Item{{ID: "a1", Role: "assistant", Text: "x"}}
 		m.snapshotChanged(x, false)
 		require.That(t, x.echo == nil, "echo kept past its window")
 	})
 
-	for _, state := range []string{"queued", "cancelled"} {
+	for _, state := range []string{"registered", "send_attempting", "unknown", "completed"} {
 		t.Run(state, func(t *testing.T) {
 			m, _, x := setup(t, state)
-			drain(t, m, m.send(false))
+			drain(t, m, m.send())
 			require.That(t, x.echo == nil && users(x) == 1, "echo remained")
 		})
 	}
 
-	t.Run("accepted steer", func(t *testing.T) {
+	t.Run("accepted active input", func(t *testing.T) {
 		m, d, x := setup(t, "accepted")
 		x.snapshot.Meta.Busy = true
-		drain(t, m, m.send(true))
+		drain(t, m, m.send())
 		var p proto.SubmitParams
 		expect(t, d, proto.MethodSessionSubmit, &p)
-		require.That(t, p.Intent == "steer" && x.echo == nil, "steer extended the echo")
+		require.That(t, p.OperationID != "" && x.echo == nil, "active send extended the echo")
 	})
 }
 

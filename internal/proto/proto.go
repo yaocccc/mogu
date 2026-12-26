@@ -33,7 +33,7 @@
 // # State ownership
 //
 // The daemon owns backend processes, session writers, the projected
-// transcript, queues, pending extension dialogs, statuses and run statistics
+// transcript, pending extension dialogs, statuses and run statistics
 // of running sessions, and the project list. Clients own presentation state
 // (scroll position, folds, theme, layout), which sessions they have open,
 // the selected project and unsent drafts. See the method table for details.
@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 10
+	Version       = 11
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v10"
+	RPCSubprotocol = "mogu.rpc.v11"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -75,6 +75,8 @@ type Error struct {
 	// Reason optionally refines Code with a machine-readable cause, so a
 	// client can explain it in its own language (e.g. Fork*).
 	Reason string `json:"reason,omitempty"`
+	// For session.submit, true only when the input was refused before dispatch.
+	NotDelivered bool `json:"notDelivered,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -516,19 +518,11 @@ type SessionActions struct {
 type SessionMeta struct {
 	Actions           SessionActions    `json:"actions,omitzero"`
 	PendingOperations []OperationStatus `json:"pendingOperations,omitempty"`
-	// QueuedPreviews is display-only, keyed by operation ID for next-turn
-	// inputs still in this session's in-memory queue. Never replay a preview.
-	QueuedPreviews map[string]QueuedPreview `json:"queuedPreviews,omitempty"`
-	QueuePaused    bool                     `json:"queuePaused,omitempty"`
 	// SwitchState is the short-lived routing state of the logical session:
-	// "waiting" (a queued input waits for the current turn), "preparing"
-	// (the target binding is being prepared), "dispatching" (an input is
-	// being sent), "blocked" (the queue is paused or writes are refused) or
+	// "preparing" (the target binding is being prepared), "dispatching"
+	// (an input is being sent), "blocked" (writes are refused) or
 	// "unknown" (an operation's outcome is unconfirmed). Empty when none applies.
 	SwitchState string `json:"switchState,omitempty"`
-	// Intents lists available actions. Plain sends always use "next";
-	// only an explicit request may "steer" the active turn.
-	Intents []string `json:"intents,omitempty"`
 	SessionInfo
 	Busy       bool              `json:"busy"`
 	Compacting bool              `json:"compacting"`
@@ -546,11 +540,6 @@ type SessionMeta struct {
 	// session is opened or subscribed to and whenever a run settles.
 	Git          *view.GitStatus `json:"git,omitempty"`
 	MessageCount int             `json:"messageCount"`
-}
-
-type QueuedPreview struct {
-	Text       string `json:"text,omitempty"` // bounded excerpt, may end in an ellipsis
-	ImageCount int    `json:"imageCount,omitempty"`
 }
 
 // Dialog is a pending extension or native UI request. Answers to native

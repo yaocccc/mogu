@@ -110,7 +110,8 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	if input.OperationID == "" || strings.TrimSpace(input.Text) == "" && len(input.Images) == 0 {
 		return notWritten, errors.New("Pi input requires operation ID and content")
 	}
-	if input.Intent != "" && input.Intent != "next" {
+	steer := input.Intent == "steer"
+	if input.Intent != "" && input.Intent != "next" && !steer {
 		return notWritten, errors.New("unsupported input intent")
 	}
 	if input.Speed != "" || b.guard == nil {
@@ -138,12 +139,18 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	for i, im := range input.Images {
 		images[i] = view.Image{Data: im.Data, MimeType: im.MIMEType}
 	}
-	// An abort while idle or compacting need not emit agent_settled.
-	// A new prompt has independently passed the native idle check.
 	b.dialogs.Lock()
-	b.dialogs.interrupted = false
+	if steer {
+		if b.dialogs.interrupted || len(b.dialogs.pending) != 0 || len(b.dialogs.ambiguous) != 0 {
+			b.dialogs.Unlock()
+			return notWritten, driver.ErrBusy
+		}
+	} else {
+		// Only a fresh idle prompt can clear an abort without agent_settled.
+		b.dialogs.interrupted = false
+	}
 	b.dialogs.Unlock()
-	cmd := rpcPrompt(input.Text, images)
+	cmd := rpcPrompt(input.Text, images, steer)
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its
@@ -158,7 +165,7 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 		}
 		return driver.Receipt{State: driver.Unknown}, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
-	r := rpcPromptReceipt(data, id)
+	r := rpcPromptReceipt(data, id, steer)
 	if r.State != driver.Accepted {
 		return r, driver.ErrDeliveryUnknown
 	}
@@ -250,7 +257,12 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	if !emit(driver.Event{Kind: driver.IdentityReady, Text: events.initialName}) {
 		return
 	}
-	questions := questionnaire.Pump{Emit: emit}
+	// A question can be active even when its context has no Done channel.
+	questionOpen := false
+	questions := questionnaire.Pump{Emit: func(e driver.Event) bool {
+		questionOpen = e.Kind == driver.ApprovalRequested
+		return emit(e)
+	}}
 	defer questions.Close()
 	publish := func(e driver.Event, received time.Time, settled bool) bool {
 		if e.Kind == driver.ApprovalRequested {
@@ -346,6 +358,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			return
 		case activity <- readActivity{
 			serial: events.activity, received: events.received, busy: events.active || events.compacting,
+			steerBlocked: events.compacting || questionOpen,
 		}:
 		case settings := <-b.settings:
 			events.window = settings.Model.ContextWindow

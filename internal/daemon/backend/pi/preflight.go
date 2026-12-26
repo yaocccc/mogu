@@ -11,8 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// CheckNext runs before the dispatch permit. Only a known busy writer or
-// overtaken read may return to the queue; no setter has been attempted yet.
+// CheckNext runs before the dispatch permit; no setter has been attempted yet.
 func (b *binding) CheckNext(ctx context.Context) error {
 	if !b.d.cfg.FileAliases {
 		return b.checkIdle(ctx)
@@ -33,11 +32,15 @@ func (b *binding) checkIdle(ctx context.Context) error {
 }
 
 type readActivity struct {
-	serial, received uint64
-	busy             bool
+	serial, received   uint64
+	busy, steerBlocked bool
 }
 
 func (b *binding) activityStamp(ctx context.Context) (uint64, error) {
+	return b.promptStamp(ctx, false)
+}
+
+func (b *binding) promptStamp(ctx context.Context, steer bool) (uint64, error) {
 	// Responses bypass the event queue. The pump may already be offering
 	// a sample computed before the last event preceding our RPC reply.
 	through := b.c.EnqueuedEvents()
@@ -47,8 +50,8 @@ func (b *binding) activityStamp(ctx context.Context) (uint64, error) {
 			if stamp.received < through {
 				continue
 			}
-			// A native start without its matching end vetoes a stale idle read.
-			if stamp.busy {
+			// A native run vetoes idle reads, but not intentional steering.
+			if !steer && stamp.busy || steer && stamp.steerBlocked {
 				return 0, driver.ErrBusy
 			}
 			return stamp.serial, nil

@@ -24,7 +24,7 @@
 3. **设置校验且禁止静默降级。** 写入提示词前必须核验请求的模型、提供方、思考档位、速度档位与图片能力（核验通过后调用 `Input.ConfirmSettings`），绝不静默回退到其他模型或丢弃不支持的思考/压缩参数；不满足时应在写入前拒绝并返回 `NotWritten`。Pi 在调用原生设置器前先持久化 `-1` 围栏，核对回读后才按确切的 `driver.NativeKey` 确认设置。恢复时须核对同一原生身份并检查设置漂移；客户端偏好不能作为证明。
 4. **幂等 `Close()` 与清理围栏。** `Close()` 必须可重复调用，能够中断阻塞中的调用并关闭 `Events()`。若清理失败或无法确认写者退出，daemon 会保持写者槽位处于围栏状态（[binding_close.go](../internal/daemon/binding_close.go) 中的 `cleanupFenced`），在清理成功前阻止新发送和写者替换。
 5. **仅发布带归属的类型化事件与结构化终态。** 每条 `driver.Event` 都携带固定的 `Source`（`{Key, Epoch}`）和单调 `Seq`。轮次结束事件 `driver.TurnEnded` 必须通过结构化 `Event.Outcome`（`driver.TurnCompleted`、`driver.TurnFailed`、`driver.TurnInterrupted` 或证据不足时的 `driver.NoTurnEvidence`）报告终态；`Event.Text` 仅用于展示或诊断说明，绝不承担成功与否的业务判断，缺少终态证据时账本保持 `accepted` / `terminal_unknown` 且不虚构成功。`DisplayUpdate` 只能包含投影后的原生归属字段，绝不透传原始原生协议帧、无归属回显、累加型 Token 增量（Token 必须是原生快照）或图片本地路径（仅允许校验后的内联数据）。`Live` 与 `State` 帧只是展示快照，绝非投递回执。
-6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 中的 `execution.Session.Actions(driver.Capabilities)` 会将工厂声明的 `driver.Capabilities` 上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；只声明标志而未实现接口不会启用操作，反之亦然。 仅当后端能强制核对当前轮次 ID 时才提供 `steer`（Codex 校验 `expectedTurnId`）。Pi 忙时的 `streamingBehavior` 无法保证命中同一轮，因此只支持 `next`。原生忙闲证据用于派发与回收，不作为第二条输入队列。
+6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 中的 `execution.Session.Actions(driver.Capabilities)` 会将工厂声明的 `driver.Capabilities` 上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；只声明标志而未实现接口不会启用操作，反之亦然。Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior: 'steer'`，原生 `queued` 应答表示后端接收，不是 Mogu 队列；agy 在同一会话再发 `session/prompt`，两次 RPC 分别返回结果。不能普遍保证输入命中特定轮次。
 
 ## 可选能力接口
 
@@ -44,7 +44,7 @@
 | `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | 原生写入尝试完成或被排除后关闭 `written`，在收到 ACK 前为后续写入定序。 |
 | `driver.RequestRunner` | `StartRequest` | [request.go](../internal/daemon/driver/request.go) | 面向请求级终态协议（如 ACP `session/prompt`），将提示词提交等待与长任务终态观察解耦，且绝不把写入 stdin 等同于原生接受。 |
 | `driver.IdleChecker` / `driver.BackgroundIdleChecker` | `ConfirmIdle`, `BackgroundIdle` | [execution.go](../internal/daemon/driver/execution.go) | 活跃绑定空闲检查；空闲回收前 `ConfirmRelease` 会同时核验两者，无法确认空闲时保留写者。 |
-| `driver.NextChecker` | `CheckNext` | [execution.go](../internal/daemon/driver/execution.go) | 出队下一条待派发 `next` 操作前的只读预检；返回 `driver.ErrBusy` 时允许重试。 |
+| `driver.NextChecker` | `CheckNext` | [execution.go](../internal/daemon/driver/execution.go) | 启动新轮次前只读预检；忙时拒绝，不自动重试。 |
 | `driver.TargetedStopper` | `StopOperation` | [execution.go](../internal/daemon/driver/execution.go) | 将 `StopChecked` 限定到已准入操作或原生轮次 ID；返回 `driver.ErrBusy` 会被控制器映射为 `execution.ErrStaleOperation`。 |
 | `driver.InitialLeafProvider` / `driver.InitialStateProvider` | `InitialLeaf`, `InitialState` | [execution.go](../internal/daemon/driver/execution.go) | 暴露 `Open` 期间已确认的初始原生叶节点和不可变展示快照，不等待额外后端 I/O。 |
 | `driver.DraftStore` | `InspectDraft`, `InspectDraftLeaf`, `DiscardEmptyDraft` | [driver.go](../internal/daemon/driver/driver.go) | 校验草稿磁盘身份与叶节点及清理空草稿（Pi）。 |
@@ -66,7 +66,7 @@
 | `projectedReader` | `ReadProjectedSpan` | [route_history.go](../internal/daemon/route_history.go) | 提供包含工具输出、推理与图片的展示投影（高于仅含可公开文本的 `Record.Text`）。 |
 | `incrementalDriver`, `metadataProbe`, `identifiedRoot` | `NewMetadataWalk`, `ProbeMetadata`, `DiscoveryFingerprint` | [scanner.go](../internal/daemon/catalog/scanner.go) | 单次遍历目录扫描、缺失项探测与存储根指纹复核（命名空间统一由 `Driver.Namespace` 提供）。 |
 
-> **缺少原生对账能力时的恢复限制：** 未配置 `Factory.Index.IdleEvidence`（`driver.ReceiptEvidence` / `driver.BranchEvidence`）并实现对应 `driver.IdleProver` / `driver.TurnEvidenceReader` 的最小后端，在投递进入 `unknown` 或 `accepted` / `terminal_unknown` 后，冷开与写者退出无法自动解除投递围栏；调用 `operations.acknowledge` 仅结束客户端等待并保留尾部栅栏（`operations.tail_fenced`），该逻辑会话会保持写围栏（后续提交与 `session.resumePending` 返回 `reconciliation_required`）以避免重复投递，需新建会话或通过 `session.handoff` 继续。
+> **缺少原生对账能力时的恢复限制：** 未配置 `Factory.Index.IdleEvidence`（`driver.ReceiptEvidence` / `driver.BranchEvidence`）并实现对应 `driver.IdleProver` / `driver.TurnEvidenceReader` 的最小后端，在投递进入 `unknown` 或 `accepted` / `terminal_unknown` 后，冷开与写者退出无法自动解除投递围栏；调用 `operations.acknowledge` 仅结束客户端等待并保留尾部栅栏（`operations.tail_fenced`），该逻辑会话会保持写围栏（后续提交 返回 `reconciliation_required`）以避免重复投递，需新建会话或通过 `session.handoff` 继续。
 
 ### 会话操作与交互对话
 
@@ -130,7 +130,7 @@
 | 工具开关 | `CustomNames: true`；白名单 `StartupArgs`，合并重复 `--exclude-tools` / `-xt` 与 `OpenRequest.DisabledTools`（[args.go](../internal/daemon/backend/pi/args.go)） | 5 个固定原生开关（`shell_tool`、`request_user_input`、`update_plan`、`view_image`、`web_search`，见 [capabilities.go](../internal/daemon/backend/codex/capabilities.go)） | [可选工具 Hook](configuration.zh-CN.md#antigravity-cli-工具开关) 通过写者环境变量 `MOGU_AGY_DISABLED_TOOLS` 接收精确名称；白名单 `StartupArgs`（`--disable-telemetry`、`--sandbox`，见 [args.go](../internal/daemon/backend/agy/args.go)）；仅放行一次性审批（`allow_once` / `reject_once`，严格校验 `sessionId` 与过滤前原始 `optionId` 唯一性，仅在活跃提示轮次内单一无歧义 `allow_once` 且带 `toolCallId` 时设置 `CanApproveOnce: true`，并通过 `DirectoryTrustScope` 接入全局/`backendTrust.agy` 分级策略与内存级会话信任） |
 | 问卷（`ask_question`） | 临时 `--extension` 脚本 + `0600` 权限 `connection.json`（不经 argv/环境变量传凭据）访问回环 MCP，退出时回收并删除临时目录（[mcp.go](../internal/daemon/backend/pi/mcp.go)） | 原生 `item/tool/requestUserInput`（1–16 题，复用 `questionnaire.Form`，未禁用 `request_user_input` 时按写者启用 `features.default_mode_request_user_input`，见 [questions.go](../internal/daemon/backend/codex/questions.go)）+ 保留通过 stdio 注入临时 `"mogu_<rand>"` MCP 配置（`tool_timeout_sec: 86400`）与 `mcpServer/elicitation/request` 审批围栏（[mcp.go](../internal/daemon/backend/codex/mcp.go)）；内置 `@host` 协作卡片（[card-collab.json](../internal/daemon/backend/tooldefs/codex/card-collab.json)） | 原生 ACP `elicitation/create`（`mode: "form"`，复用 `questionnaire.Form`，固定发送 `mcpServers: []` 且绝不调用 `OpenRequest.IssueMCP`，见 [elicitation.go](../internal/daemon/backend/agy/elicitation.go)） |
 
-**Antigravity CLI 用量。** 1.6.4 的 `usage_update._meta.antigravity.turnUsage` 与 `session/prompt` 响应的 `result.usage` 上报同一请求的累计用量。仅采纳 `cachedWriteTokens` 为零或缺失且满足 `totalTokens = inputTokens + cachedReadTokens + outputTokens` 的快照。不要将 `thoughtTokens` 重复计入输出。`used` 和 `size` 仅用于上下文。再次发送提示时无法原子核对目标轮次，因此保持禁用 `Steer`。
+**Antigravity CLI 用量。** 1.6.4 的 `usage_update._meta.antigravity.turnUsage` 与 `session/prompt` 响应的 `result.usage` 上报同一请求的累计用量。仅采纳 `cachedWriteTokens` 为零或缺失且满足 `totalTokens = inputTokens + cachedReadTokens + outputTokens` 的快照。不要将 `thoughtTokens` 重复计入输出。`used` 和 `size` 仅用于上下文。再次发送提示时无法原子核对目标轮次。
 
 **Antigravity CLI 冷标题。** 启动列表只查内存缓存。未命中时，后台只读核对本机 CLI 会话身份和工作目录。与打开会话时一样，列表优先显示有效的原生标题，其次是首条用户输入。冷读只检查前 32 个步骤中的首条用户输入（载荷不超过 64 KiB）。取不到可用文本时才回退到原生预览，因为预览可能随对话变化。身份无法核实或元数据字段超过 1 MiB 时不返回标题。客户端收到 `sessions.changed` 后刷新列表，不打开会话、不启动写者，也不把标题写进索引。
 

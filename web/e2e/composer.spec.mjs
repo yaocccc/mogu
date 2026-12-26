@@ -1,12 +1,12 @@
-// The input box against the fake Pi: completion, model panel, steering and
+// The input box against the fake Pi: completion, model panel, sending and
 // stopping a run, attachments, phone layout and dark theme, the controls in
 // the box and the state under it (context ring, Git, hints) at every
-// conversation width, read-only, and queued messages in the conversation.
+// conversation width, read-only and mid-turn input.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot, startDraft } from './helpers.mjs'
+import { assertExpandedInsets, browserFixture, env, observeSubmissions, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot, startDraft } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -56,7 +56,7 @@ async function modelIs(page, model, thinking) {
   )
 }
 
-test('completion, model panel, next-only sending and stopping', async () => {
+test('completion, model panel, direct sending and stopping', async () => {
   const { context, page, errors } = await site.open()
   const input = page.getByTestId('composer-input')
   await sendSettled(page, 'hi')
@@ -116,6 +116,7 @@ test('completion, model panel, next-only sending and stopping', async () => {
   assert.deepEqual(await nativeSettings(), initial, 'selection executed a prompt')
   await send(page, 'check the staged model and effort')
   await page.getByText('Fixture prompt completed', { exact: true }).nth(1).waitFor({ timeout: 10000 })
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   const settings = (await nativeSettings()).slice(initial.length)
   assert.equal(settings.length, 1)
   assert.equal(settings[0].model, 'fixture-second')
@@ -135,17 +136,18 @@ test('completion, model panel, next-only sending and stopping', async () => {
   await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await page.getByText('slow2').first().waitFor({ timeout: 10000 })
-  // This writer cannot pin a steer to a turn. Alt+Enter must not fall back
-  // to a second prompt; ordinary Enter enqueues the same draft exactly once.
-  await input.fill('next from keyboard')
+  // A direct send during a held turn is handled without starting a new one.
+  await input.fill('from keyboard')
   assert.equal(await page.getByTestId('steer').count(), 0)
+  assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send (Enter)')
   await input.press('Alt+Enter')
-  assert.equal(await input.inputValue(), 'next from keyboard')
-  assert.equal(await page.getByTestId('queued-message').count(), 0)
+  assert.equal(await input.inputValue(), 'from keyboard')
   await input.press('Enter')
-  await page.getByTestId('queued-message').filter({ hasText: 'next from keyboard' }).waitFor()
+  await poll(async () => (await nativeLog()).slice(from).some(r =>
+    r.command?.message === 'from keyboard' && r.command.streamingBehavior === 'steer'
+  ), 5000, 'busy Enter did not reach the native turn')
   assert.equal(await input.inputValue(), '')
-  assert.equal(await page.getByTestId('queued-message').count(), 1)
+  assert.equal(await page.getByTestId('queued-message').count(), 0)
   // The input box has exactly the width of the message column.
   const edges = await page.evaluate(() => ['transcript-column', 'composer-column'].map((id) => {
     const r = document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect()
@@ -164,12 +166,10 @@ test('completion, model panel, next-only sending and stopping', async () => {
     return rows.some(r => r.event?.type === 'agent_settled' && r.event.aborted) && rows
   }, 5000, 'Escape did not abort the streaming turn')
   const commands = turn.map(r => r.command).filter(c => c?.type === 'prompt' || c?.type === 'abort')
-  assert.deepEqual(commands.map(c => c.streamingBehavior ?? c.type), ['prompt', 'abort'])
+  assert.deepEqual(commands.map(c => c.streamingBehavior ?? c.type), ['prompt', 'steer', 'abort'])
+  assert.equal(commands[1].message, 'from keyboard')
   assert.equal(await page.getByText('SLOW_DONE').count(), 0, 'the run was not stopped')
-  await page.getByTestId('queue-cancel').click()
-  await page.getByTestId('queued-message').waitFor({ state: 'detached' })
-  assert.equal(await input.inputValue(), 'next from keyboard')
-  await input.fill('')
+  assert.equal(await input.inputValue(), '')
 
   // Images: attach a PNG through the file picker, then remove it.
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
@@ -578,63 +578,41 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   await context.close()
 })
 
-const QUEUE = ['turn left at the next step', 'then summarise what changed']
-async function queuePage(viewport, colorScheme) {
-  const resumed = []
-  const opened = await site.open(viewport, { colorScheme, routeRPC: () => ({
-    request(f) {
-      if (f.method === 'session.resumePending') {
-        resumed.push(f.params)
-        return { id: f.id, result: {} }
+test('busy Send reaches the held Pi turn once and leaves no pending input on screen', async () => {
+  const shots = []
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    const { calls, completed, onSocket } = observeSubmissions()
+    const { page, context, errors } = await site.open({ width, height }, { onSocket })
+    try {
+      await send(page, '/controller-hold')
+      const users = page.locator('[data-role="user"]')
+      // The fixture also supplies historical messages before this prompt.
+      await users.filter({ hasText: '/controller-hold' }).waitFor()
+      const before = await users.allTextContents()
+      await page.getByTestId('stop').waitFor()
+      const input = page.getByTestId('composer-input')
+      await input.fill('check this during the run')
+      await page.getByTestId('send').click()
+      await poll(() => calls[1] && completed.has(calls[1].operationId), 10000, 'busy input not handled')
+      assert.deepEqual(calls.map(p => p.text), ['/controller-hold', 'check this during the run'])
+      assert.equal(calls[1].session, calls[0].session)
+      assert.ok(calls.every(p => !('intent' in p)))
+      assert.equal(await input.inputValue(), '')
+      assert.ok(await page.getByTestId('stop').isVisible())
+      assert.equal(await page.getByTestId('queued-message').count(), 0)
+      assert.deepEqual(await users.allTextContents(), before)
+      assert.equal(await page.getByTestId('pending').count(), 0)
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme })
+        const button = await page.getByTestId('send').boundingBox()
+        assert.ok(button.x >= 0 && button.x + button.width <= width)
+        shots.push(await shot(page, 'composer-direct-' + width + '-' + colorScheme))
       }
-    },
-    response(f) {
-      const meta = snapshotOrPatchMeta(f)
-      if (!meta?.logicalId || meta.phase !== 'live' || meta.busy) return
-      meta.queuePaused = true
-      meta.pendingOperations = QUEUE.map((_, i) => ({ logicalId: meta.logicalId, operationId: 'q' + i, state: 'queued', intent: 'next' }))
-      meta.queuedPreviews = Object.fromEntries(QUEUE.map((text, i) => ['q' + i, { text }]))
-      return f
-    },
-  }) })
-  const { page } = opened
-  await sendSettled(page, 'hi queue')
-  await page.getByTestId('queued-message').first().waitFor({ timeout: 10000 })
-  return { ...opened, resumed }
-}
-
-test('queued messages: visible in the conversation with cancel and resume', async () => {
-  const { context, page, errors, resumed } = await queuePage({ width: 1440, height: 900 }, 'light')
-  assert.equal(await page.getByTestId('queue-cancel').count(), 2)
-  assert.deepEqual(await page.getByTestId('queued-message').allInnerTexts(), QUEUE)
-  assert.equal(await page.getByTestId('queued-label').innerText(), 'Queued · 2')
-  const dashed = await page.getByTestId('queued-message').first().evaluate((el) => getComputedStyle(el).borderStyle)
-  assert.notEqual(dashed, 'dashed')
-  // Aligned with your own bubbles on the right.
-  const user = await page.locator('[data-role="user"] > div').last().boundingBox()
-  const q = await page.getByTestId('queued-message').first().boundingBox()
-  assert.ok(Math.abs(user.x + user.width - (q.x + q.width)) <= 1, 'queued bubbles keep the user side')
-  const desktop = await shot(page, 'composer-queued-light')
-
-  await page.getByTestId('queue-resume').click()
-  await poll(() => resumed.length === 1, 5000, 'resume not requested')
-  assert.ok(resumed[0].session)
-  assert.deepEqual(errors, [])
-  await context.close()
-
-  const shots = [desktop]
-  for (const [name, viewport, scheme] of [
-    ['composer-queued-dark', { width: 1440, height: 900 }, 'dark'],
-    ['composer-queued-phone-light', { width: 390, height: 844 }, 'light'],
-    ['composer-queued-phone-dark', { width: 390, height: 844 }, 'dark'],
-  ]) {
-    const p = await queuePage(viewport, scheme)
-    const bubble = await p.page.getByTestId('queued-message').last().boundingBox()
-    assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= viewport.width, name + ': bubble leaves the screen')
-    await p.page.getByTestId('queue-resume').waitFor()
-    shots.push(await shot(p.page, name))
-    assert.deepEqual(p.errors, [])
-    await p.context.close()
+      await page.getByTestId('stop').click()
+      await page.getByTestId('stop').waitFor({ state: 'hidden' })
+      assert.equal(await input.inputValue(), '')
+      assert.deepEqual(errors, [])
+    } finally { await context.close() }
   }
   console.log('screenshots', ...shots)
 })

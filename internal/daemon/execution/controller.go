@@ -6,6 +6,7 @@ package execution
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -65,6 +66,10 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 		return nil, err
 	}
 	s.binding = b
+	if s.CanStartRequest() {
+		s.activeReq = make(map[string]*activeRequest)
+		s.reqOut = make(map[string]driver.RequestOutcome)
+	}
 	var in <-chan driver.Event
 	if err == nil {
 		s.source, in = b.Source(), b.Events()
@@ -115,17 +120,16 @@ type Session struct {
 	closing, released, ended bool
 	sending, stopping        bool
 	writeDone                chan struct{} // admitted Send's write barrier; nil if unsupported
-	activeReq                *activeRequest
-	reqOp                    string
-	reqOut                   driver.RequestOutcome
+	activeReq                map[string]*activeRequest
+	reqOut                   map[string]driver.RequestOutcome // settled, awaiting actor consumption
 	ops                      sync.WaitGroup
 }
 
 // Only installed after StartRequest returns a terminal channel. EOF asks the
 // sole reader to drain a ready verdict, never to wait for the adapter.
 type activeRequest struct {
-	op              string
 	exit, published chan struct{}
+	out             driver.RequestOutcome // immutable once published closes
 }
 
 // EOF and a forced close may coincide. Only the local reader can receive
@@ -136,17 +140,6 @@ func (r *activeRequest) interrupt() {
 		<-r.published
 	case <-r.published:
 	}
-}
-
-func (s *Session) publishRequest(op string, out driver.RequestOutcome) driver.RequestOutcome {
-	out = normalizeRequestOutcome(out)
-	s.mu.Lock()
-	s.reqOp, s.reqOut = op, out
-	s.activeReq = nil
-	// Release the send slot before the caller can observe the result.
-	s.sending, s.writeDone = false, nil
-	s.mu.Unlock()
-	return out
 }
 
 func (s *Session) awaitRequest(req *activeRequest, done <-chan driver.RequestOutcome) driver.RequestOutcome {
@@ -173,26 +166,32 @@ func (s *Session) awaitRequest(req *activeRequest, done <-chan driver.RequestOut
 // the event pump's EOF. An adapter still in StartRequest has no reader to join.
 func (s *Session) InterruptRequest(op string) (driver.RequestOutcome, bool) {
 	s.mu.Lock()
-	req := s.activeReq
+	req := s.activeReq[op]
+	out, ok := s.reqOut[op]
 	s.mu.Unlock()
-	if req != nil && req.op == op {
+	if req != nil {
 		req.interrupt()
+		// A new admission may already have retired this verdict.
+		return req.out, true
 	}
-	return s.RequestOutcome(op)
+	return out, ok
 }
 
 // RequestOutcome reports an already-settled terminal RequestRunner outcome for
 // op without blocking, allowing EOF handling to preserve a delivered verdict.
 func (s *Session) RequestOutcome(op string) (driver.RequestOutcome, bool) {
-	if op == "" {
-		return driver.RequestOutcome{}, false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.reqOp == op {
-		return s.reqOut, true
-	}
-	return driver.RequestOutcome{}, false
+	out, ok := s.reqOut[op]
+	return out, ok
+}
+
+// ReleaseRequestOutcome retires only the verdict consumed by the actor.
+// The other callback may still be queued behind a new steer or EOF.
+func (s *Session) ReleaseRequestOutcome(op string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reqOut, op)
 }
 
 // Reserve an optional operation in the same critical section as the closing
@@ -254,8 +253,7 @@ func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {
 	return callCapability(s, func(b driver.CommandSource) ([]driver.Command, error) { return b.Commands(ctx) })
 }
 
-// CheckNext is a read-only preflight before a next operation may leave
-// the queue. A busy result is retryable only before settings or dispatch.
+// CheckNext is a read-only idle check before settings or dispatch.
 // An open binding without driver.NextChecker treats preflight as a no-op.
 func (s *Session) CheckNext(ctx context.Context) error {
 	b, err := capability[driver.NextChecker](s)
@@ -361,9 +359,9 @@ func (s *Session) Active() bool {
 func (s *Session) markEnded() {
 	s.mu.Lock()
 	s.ended = true
-	req := s.activeReq
+	requests := maps.Clone(s.activeReq)
 	s.mu.Unlock()
-	if req != nil {
+	for _, req := range requests {
 		req.interrupt()
 	}
 }
@@ -402,7 +400,7 @@ func (s *Session) forward(in <-chan driver.Event) {
 
 // Admission order is set under mu. Stop snapshots the admitted Send's gate;
 // a later Send must not race a Stop that is already admitted.
-func (s *Session) begin(ctx context.Context, active *bool, written chan struct{}) (<-chan struct{}, error) {
+func (s *Session) begin(ctx context.Context, active *bool, written chan struct{}, request *driver.Input) (<-chan struct{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closing || s.ended {
@@ -416,8 +414,22 @@ func (s *Session) begin(ctx context.Context, active *bool, written chan struct{}
 	}
 	var wait <-chan struct{}
 	if active == &s.sending {
-		if s.sending {
+		if s.sending || len(s.activeReq) >= 2 {
 			return nil, driver.ErrBusy
+		}
+		// Only a distinct request-terminal steer may overlap a pending prompt.
+		if len(s.activeReq) != 0 && (request == nil || request.Intent != "steer" || s.activeReq[request.OperationID] != nil) {
+			return nil, driver.ErrBusy
+		}
+		if request != nil {
+			// A steer can overlap one actor slot even after its RPC has
+			// settled. The actor releases consumed results before admission;
+			// bound the cache to two slots even for callers that don't.
+			if request.Intent != "steer" || len(s.activeReq)+len(s.reqOut) >= 2 {
+				clear(s.reqOut)
+			} else {
+				delete(s.reqOut, request.OperationID)
+			}
 		}
 		s.writeDone = written
 	} else if s.sending {
@@ -449,10 +461,9 @@ func (s *Session) CanStartRequest() bool {
 	return ok
 }
 
-// StartRequestAdmitted initiates a request-terminal prompt while holding the
-// controller's send slot until the terminal RequestOutcome arrives or Close
-// terminates the binding. ready closes as soon as the write barrier is
-// installed or admission is rejected.
+// StartRequestAdmitted serializes native writes, not the wait for terminal
+// replies. One steer may overlap a pending prompt. ready closes once the
+// write barrier is installed or admission is rejected.
 func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, ready chan<- struct{}) (driver.RequestSubmission, error) {
 	signal := func() {
 		if ready != nil {
@@ -470,38 +481,42 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		return driver.RequestSubmission{State: driver.RequestNotWritten}, driver.ErrUnavailable
 	}
 	written := make(chan struct{})
-	if _, err := s.begin(ctx, &s.sending, written); err != nil {
+	if _, err := s.begin(ctx, &s.sending, written, &in); err != nil {
 		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
 	}
-	defer closeOnce(written)
-	s.mu.Lock()
-	s.reqOp = ""
-	s.mu.Unlock()
 	signal()
 	sub, err := runner.StartRequest(ctx, in, written)
 	// Ensure StopChecked can never deadlock even if an adapter returns
 	// without closing written (on either pending or immediate paths).
 	closeOnce(written)
 	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
-		req := &activeRequest{op: op, exit: make(chan struct{}), published: make(chan struct{})}
+		req := &activeRequest{exit: make(chan struct{}, 1), published: make(chan struct{})}
 		wrapped := make(chan driver.RequestOutcome, 1)
 		s.mu.Lock()
 		if s.ended {
-			close(req.exit)
-		} else {
-			s.activeReq = req
+			req.exit <- struct{}{} // EOF raced StartRequest; still allow InterruptRequest to join.
 		}
+		s.activeReq[op] = req
+		s.sending, s.writeDone = false, nil
 		s.mu.Unlock()
 		go func() {
 			defer s.ops.Done()
-			out := s.awaitRequest(req, sub.Done)
-			wrapped <- s.publishRequest(op, out)
+			req.out = normalizeRequestOutcome(s.awaitRequest(req, sub.Done))
+			s.mu.Lock()
+			delete(s.activeReq, op)
+			s.reqOut[op] = req.out
+			wrapped <- req.out
 			close(wrapped)
 			close(req.published)
+			s.mu.Unlock()
 		}()
 		return driver.RequestSubmission{State: driver.RequestPending, Done: wrapped}, nil
 	}
-	out := s.publishRequest(op, driver.RequestOutcome{State: sub.State.ImmediateDelivery(), Err: err})
+	out := normalizeRequestOutcome(driver.RequestOutcome{State: sub.State.ImmediateDelivery(), Err: err})
+	s.mu.Lock()
+	s.reqOut[op] = out
+	s.sending, s.writeDone = false, nil
+	s.mu.Unlock()
 	s.ops.Done()
 	if out.State == driver.Unknown {
 		sub.State = driver.RequestUnknown
@@ -557,7 +572,7 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	if ok {
 		written = make(chan struct{})
 	}
-	if _, err := s.begin(ctx, &s.sending, written); err != nil {
+	if _, err := s.begin(ctx, &s.sending, written, nil); err != nil {
 		return driver.Receipt{State: driver.NotWritten}, err
 	}
 	signal()
@@ -602,7 +617,7 @@ func (s *Session) Compact(ctx context.Context, instructions string) error {
 	if ok {
 		written = make(chan struct{})
 	}
-	if _, err := s.begin(ctx, &s.sending, written); err != nil {
+	if _, err := s.begin(ctx, &s.sending, written, nil); err != nil {
 		return err
 	}
 	defer s.end(&s.sending)
@@ -636,7 +651,7 @@ type StopTarget struct{ Operation, Turn string }
 // StopChecked excludes subsequent sends while validating the actor's original
 // operation after the admitted send crosses its write barrier.
 func (s *Session) StopChecked(ctx context.Context, check func() (StopTarget, error)) error {
-	wait, err := s.begin(ctx, &s.stopping, nil)
+	wait, err := s.begin(ctx, &s.stopping, nil, nil)
 	if err != nil {
 		return err
 	}

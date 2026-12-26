@@ -11,10 +11,9 @@ import (
 // The stream buffers provisional fragments until acceptance. Only the
 // published view contributes to metadata.
 type routeLive struct {
-	displayTurn  string
-	frame        *driver.LiveFrame
-	state        driver.StateUpdate
-	pausePreview bool
+	displayTurn string
+	frame       *driver.LiveFrame
+	state       driver.StateUpdate
 
 	shown  bool
 	parts  []livePart
@@ -44,7 +43,6 @@ func (l *routeLive) project(m *proto.SessionMeta) {
 	if l.frame != nil {
 		m.MessageCount += l.frame.MessageCount
 	}
-	m.QueuePaused = m.QueuePaused || m.Busy && l.pausePreview
 	s := &l.state
 	if s.Compacting != nil {
 		m.Compacting = m.Compacting || *s.Compacting
@@ -75,7 +73,7 @@ func (h *handle) canObserveStart(e driver.Event) bool {
 	r := &h.routes
 	return e.Kind == driver.TurnStarted && e.TurnID == "" &&
 		h.phase == proto.PhaseLive && !h.retired && !r.writeFenced() &&
-		!r.mutating() && !r.hasWork() && !r.hasDebt() &&
+		!r.mutating() && !r.inFlight() && !r.hasDebt() &&
 		r.settle == nil && len(r.pending) == 0 && (r.stream.live == nil || r.stream.ended() && r.stream.live.shown)
 }
 
@@ -98,11 +96,11 @@ func (h *handle) liveUpdate(e driver.Event) {
 	if !r.unkeyedStarted && (h.observingRun() || h.canObserveStart(e)) {
 		owner = liveObserved
 	}
-	// Writer metadata can also arrive between runs, e.g. clearing a queue.
+	// Writer metadata can also arrive between runs.
 	if e.Live == nil && e.TurnID == "" && !r.unkeyedStarted && owner != liveObserved {
 		if e.Kind == driver.StateUpdated || e.Kind == driver.NameUpdated || e.Kind == driver.IdentityReady {
 			if e.Usage != nil && h.hasDisplayRequest(e.Source, e.OperationID) {
-				if r.sending.dispatch == dispatchAwaitReceipt {
+				if r.sending != nil && r.sending.op.ID == e.OperationID && r.sending.dispatch == dispatchAwaitReceipt {
 					r.earlyUsage = new(e)
 				} else {
 					h.applyRequestUsage(e.Usage)
@@ -110,7 +108,7 @@ func (h *handle) liveUpdate(e driver.Event) {
 			}
 			r.live.update(e.State)
 			if pending := s.live; pending != nil {
-				// Late acceptance must not resurrect an older queue.
+				// Keep metadata current if acceptance arrives late.
 				pending.update(e.State)
 			}
 			h.publish()
@@ -151,13 +149,6 @@ func (h *handle) liveUpdate(e driver.Event) {
 		s.live.setFrame(e.Live, h.state.MessageCount)
 	}
 	s.live.update(e.State)
-	// Diagnostics can be retried. Only a finished reply or turn can preview
-	// a pause; settlement alone decides what happens to waiting inputs.
-	if e.Kind == driver.MessageUpdated && e.Display != nil && e.Display.Finished {
-		s.live.pausePreview = e.Display.Failed
-	} else if e.Kind == driver.TurnEnded {
-		s.live.pausePreview = e.Outcome != driver.TurnCompleted || e.State != nil && e.State.Failed
-	}
 	// finishDisplay publishes the final working line and idle edge together.
 	if owner == liveObserved && e.Kind == driver.TurnEnded {
 		return

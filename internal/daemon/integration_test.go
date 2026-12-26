@@ -226,7 +226,7 @@ func (w *wire) submitParams(i proto.SessionInfo, text string) proto.SubmitParams
 	if w.piRoute == "" {
 		w.piDraft()
 	}
-	return proto.SubmitParams{OperationID: rand.Text(), Intent: "next", Text: text, Session: i.Session, RouteID: w.piRoute}
+	return proto.SubmitParams{OperationID: rand.Text(), Text: text, Session: i.Session, RouteID: w.piRoute}
 }
 
 func (w *wire) turn(i proto.SessionInfo, text string) proto.OperationStatus {
@@ -258,7 +258,7 @@ func (w *wire) secondPiInput(i proto.SessionInfo, text string) proto.SubmitParam
 	for _, r := range models.Routes {
 		if r.Available && r.Model == "fixture-second" {
 			require.That(w.t, slices.Contains(r.Thinking, "high"), r)
-			return proto.SubmitParams{Session: i.Session, RouteID: r.RouteID, Thinking: "high", OperationID: rand.Text(), Text: text, Intent: "next"}
+			return proto.SubmitParams{Session: i.Session, RouteID: r.RouteID, Thinking: "high", OperationID: rand.Text(), Text: text}
 		}
 	}
 	w.t.Fatalf("missing fixture-second: %+v", models.Routes)

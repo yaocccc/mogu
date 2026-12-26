@@ -14,6 +14,7 @@ import (
 // routeModels keeps requested turn identity separate from observed native settings.
 type routeModels struct {
 	active, activeThinking string
+	runModel               proto.ModelRoute // verified before dispatch, independent of picker refreshes
 	catalog                []proto.ModelRoute
 	catalogWriter          *execution.Session
 }
@@ -78,16 +79,11 @@ func (h *handle) resolveRoute(ctx context.Context, id, thinking string) (proto.M
 	if err := ctx.Err(); err != nil {
 		return proto.ModelRoute{}, err
 	}
-	if slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == id }) {
-		return findInRoutes(h.routes.catalog, id, thinking)
+	r := &h.routes
+	if r.runningInput() != "" && r.active == id && r.activeThinking == thinking && r.runModel.RouteID == id {
+		return r.runModel, nil
 	}
-	// A binding change may have evicted picker rows since registration.
-	// At dispatch the input still carries its original model metadata.
-	// The destination binding still has to validate it before the native write.
-	if j := h.routes.sending; j != nil && j.route.RouteID == id && j.op.Thinking == thinking {
-		return j.route, nil
-	}
-	return proto.ModelRoute{}, logicalUnavailable("route_unavailable")
+	return findInRoutes(r.catalog, id, thinking)
 }
 
 // Keep a failed directory read distinct from a missing model on registered

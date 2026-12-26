@@ -30,10 +30,10 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Statuses = map[string]string{"ext": "ACTIVE\x1b[31m red"}
 		meta.Widgets = []proto.Widget{{Key: "w", Lines: []string{"Widget content", "two", "three", "four"}}}
-		queueFixture(meta, "queued message")
+		meta.PendingOperations = []proto.OperationStatus{{OperationID: "run", State: "accepted"}}
 		meta.Working = view.Working{Active: true, Present: true, Started: time.Now().Add(-75 * time.Second), Turn: 3, Input: 12000, Output: 3400}
 	})
-	mustContain(t, m, "ACTIVE", "Widget content", "queued message", "3 turns", "↑12k")
+	mustContain(t, m, "ACTIVE", "Widget content", "3 turns", "↑12k")
 	mustNotContain(t, m, "\x1b[31m")
 	checkSizes()
 	typeText(t, m, "/")
@@ -69,10 +69,10 @@ func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {
 	m, tb := inspectorFixture(t, 88, 28, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 40)})
 	tb.follow = true
 	tb.editor.SetValue("draft")
-	queueFixture(&tb.snapshot.Meta, "queued preview")
+	tb.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "run", State: "accepted"}}
 	before := screen(m)
 	body, editor := m.lay.bodyHeight, m.lay.editorTop
-	require.That(t, strings.Contains(before, "queued preview") && strings.Contains(before, "draft"))
+	require.That(t, !strings.Contains(before, "排队中") && strings.Contains(before, "draft"))
 
 	tb.snapshot.Meta.Extensions = []proto.ExtensionView{{
 		Key: "demo.plan", Renderer: "todos", Revision: 1,

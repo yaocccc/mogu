@@ -2,8 +2,9 @@ package tui
 
 import (
 	"slices"
-	"strings"
+
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -24,32 +25,30 @@ func choosePending(t *testing.T, m *Model, action string) {
 func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 	for _, tc := range []struct{ state, reason string }{
 		{"unknown", "writer_unavailable"}, {"error", "reconciliation_required"}, {"failed", "unrecognized_failure"},
+		{"error", "not_accepted"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			m, d, x := boundWithModels(t)
-			d.on(proto.MethodSessionSubmit, replyToSubmit(tc.state, tc.reason))
+			d.on(proto.MethodSessionSubmit, replyToSubmit(tc.state, tc.reason, false))
 			if tc.state == "error" {
 				d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
-					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: tc.reason}
+					return nil, &proto.Error{Code: proto.CodeUnknown, Reason: tc.reason}
 				})
 			}
 			x.editor.SetValue("  A [image1]  ")
 			x.images = []view.Image{imgA}
-			cmd := m.send(false)
+			cmd := m.send()
 			x.editor.SetValue("B [image1]")
 			x.images = []view.Image{imgB}
 			drain(t, m, cmd)
-			var a, b proto.SubmitParams
+			var a proto.SubmitParams
 			viewRequest(t, d, proto.MethodSessionSubmit, &a)
-			require.That(t, x.editor.Value() == "B [image1]" && slices.Equal(x.images, []view.Image{imgB}) && strings.Contains(m.toast.text, "alt+r"), "unknown delivery changed the editor or lacked a recovery hint", m.toast)
-			choosePending(t, m, "retrieve")
-			require.That(t, x.editor.Value() == "B [image1]" && slices.Equal(x.images, []view.Image{imgB}) && len(x.uncertain) == 1, "recovery overwrote the current draft or lost the held input")
-			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
-			drain(t, m, m.send(false))
-			viewRequest(t, d, proto.MethodSessionSubmit, &b)
-			require.That(t, b.Text == "B [image1]" && slices.Equal(b.Images, []view.Image{imgB}) && b.OperationID != a.OperationID, "old input appeared in next request", b.Text)
-			choosePending(t, m, "retrieve")
-			require.That(t, x.editor.Value() == "  A [image1]  " && slices.Equal(x.images, a.Images) && len(x.uncertain) == 0, "explicit recovery lost the exact draft or attachment")
+			require.That(t, m.canReviewReceipts(x) == (tc.state != "failed"), "unexpected receipt actions", m.toast)
+			require.That(t, x.editor.Value() == "B [image1]" && slices.Equal(x.images, []view.Image{imgB}), "unknown result overwrote fresh input")
+			d.on(proto.MethodSessionSubmit, replyToSubmit("completed", "", false))
+			drain(t, m, m.send())
+			b := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+			require.That(t, b.Text == "B [image1]" && b.OperationID != a.OperationID && slices.Equal(b.Images, []view.Image{imgB}), b)
 			noQueuedRequest(t, d)
 		})
 	}
@@ -58,29 +57,36 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 	for _, tc := range []struct {
 		state, reason string
-		restore       bool
+		notDelivered  bool
+		want          string
 	}{
-		{"failed", "writer_unavailable", true}, {"failed", proto.HandoffRequired, true},
-		{"failed", "turn_failed", false}, {"failed", "interrupted", false}, {"accepted", "terminal_unknown", false},
+		{"failed", "not_accepted", true, "A"},
+		{"failed", "writer_unavailable", true, "A"},
+		{"failed", proto.HandoffRequired, true, "A"},
+		{"failed", "new_refusal", true, "A"},
+		{"failed", "writer_busy", false, "B"},
+		{"interrupted_unsent", "no_proof", false, "B"},
+		{"failed", "turn_failed", false, "B"},
+		{"failed", "interrupted", false, "B"},
+		{"accepted", "terminal_unknown", false, "B"},
+		{"acknowledged", "", false, "B"},
+		{"acknowledged", "conflicting_ack", true, "B"},
+		{"completed", "conflicting_completion", true, "B"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			m, d, x := boundWithModels(t)
-			d.on(proto.MethodSessionSubmit, replyToSubmit("unknown", ""))
+			d.on(proto.MethodSessionSubmit, replyToSubmit("unknown", "", false))
 			x.editor.SetValue("A")
-			cmd := m.send(false)
+			cmd := m.send()
 			x.editor.SetValue("B")
 			drain(t, m, cmd)
 			var p proto.SubmitParams
 			viewRequest(t, d, proto.MethodSessionSubmit, &p)
-			status := proto.OperationStatus{OperationID: p.OperationID, LogicalID: x.logicalID, State: tc.state, Reason: tc.reason}
+			status := proto.OperationStatus{OperationID: p.OperationID, LogicalID: x.logicalID, State: tc.state, Reason: tc.reason, NotDelivered: tc.notDelivered}
 			for range 2 {
 				drain(t, m, event(m, proto.EventSessionOperationChanged, status))
 			}
-			want := "B"
-			if tc.restore {
-				want = "A\n\nB"
-			}
-			if x.editor.Value() != want || len(x.uncertain) != 0 {
+			if x.editor.Value() != tc.want || len(x.uncertain) != 0 {
 				t.Fatal("late or duplicate receipt mishandled", x.editor.Value())
 			}
 			noQueuedRequest(t, d)
@@ -88,25 +94,74 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 	}
 }
 
+func TestRejectedBeforeSubmitReplyReleasesComposer(t *testing.T) {
+	m, d, x := boundWithModels(t)
+	d.on(proto.MethodSessionSubmit, replyToSubmit("send_attempting", "", false))
+	x.setDraft("first")
+	m.send()()
+	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+	x.setDraft("fresh")
+	failed := proto.OperationStatus{LogicalID: x.logicalID, OperationID: p.OperationID, State: "failed", NotDelivered: true, Reason: "not_accepted", Seq: 2}
+	drain(t, m, event(m, proto.EventSessionOperationChanged, failed))
+	require.That(t, x.editor.Value() == "first" && x.echo == nil && !x.sending, "rejection left a pending echo or locked the composer")
+	x.setDraft("after rejection")
+	select {
+	case reply := <-m.conn.Events():
+		drain(t, m, m.receive(reply))
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing submit reply")
+	}
+	require.That(t, x.editor.Value() == "after rejection" && len(x.operations) == 0 && !m.canReviewReceipts(x), "late reply revived rejected submission")
+	noQueuedRequest(t, d)
+}
+
+func TestAsyncNotAcceptedOverwritesOnlyOrigin(t *testing.T) {
+	m, d, x := boundWithModels(t)
+	d.on(proto.MethodSessionSubmit, replyToSubmit("send_attempting", "", false))
+	const draft = "  original [image2]  "
+	x.editor.SetValue(draft)
+	x.images = []view.Image{imgA, imgB}
+	cmd := m.send()
+	require.That(t, x.editor.Value() == "" && len(x.images) == 0, "input did not clear immediately")
+	drain(t, m, cmd)
+	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+	require.That(t, p.Text == "original [image1]" && slices.Equal(p.Images, []view.Image{imgB}), p)
+	x.setDraft("intervening text [image1]")
+	x.images = []view.Image{imgB}
+	other := m.addTab(x.cwd)
+	other.explicit = true
+	other.setDraft("other tab")
+	drain(t, m, m.activate(other))
+	status := proto.OperationStatus{LogicalID: x.logicalID, OperationID: p.OperationID, State: "failed", NotDelivered: true, Reason: "not_accepted", Seq: 2}
+	drain(t, m, event(m, proto.EventSessionOperationChanged, status))
+	require.That(t, m.cur == other && other.editor.Value() == "other tab", "rejection changed the focused tab")
+	require.That(t, x.editor.Value() == draft && slices.Equal(x.images, []view.Image{imgA, imgB}), x.editor.Value(), x.images)
+	require.That(t, len(x.unsent)+len(x.uncertain)+len(x.operations) == 0 && !m.canReviewReceipts(x), "rejection retained a saved copy")
+	x.setDraft("newer")
+	drain(t, m, event(m, proto.EventSessionOperationChanged, status))
+	require.That(t, x.editor.Value() == "newer", "duplicate receipt restored twice")
+	noQueuedRequest(t, d)
+}
+
 func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
-	for _, reason := range []string{"history_checkpoint_unverified", proto.HandoffRequired, "route_unavailable", "unsupported_images", "unsupported_thinking", "dispatch_paused"} {
+	for _, reason := range []string{"new_refusal", "history_checkpoint_unverified", proto.HandoffRequired, "route_unavailable", "unsupported_images", "unsupported_thinking", "writer_busy"} {
 		t.Run(reason, func(t *testing.T) {
 			m, d, x := boundWithModels(t)
-			if reason == "history_checkpoint_unverified" {
+			if reason == "history_checkpoint_unverified" || reason == "new_refusal" {
 				d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
-					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason}
+					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, NotDelivered: true}
 				})
 			} else {
-				d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason))
+				d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason, true))
 			}
 			x.editor.SetValue("A [image1]")
 			x.images = []view.Image{imgA}
-			cmd := m.send(false)
+			cmd := m.send()
 			x.editor.SetValue("B [image1]")
 			x.images = []view.Image{imgB}
 			drain(t, m, cmd)
 			viewRequest(t, d, proto.MethodSessionSubmit, nil)
-			if x.editor.Value() != "A [image1]\n\nB [image2]" || !slices.Equal(x.images, []view.Image{imgA, imgB}) || len(x.operations)+len(x.uncertain)+len(x.unsent) != 0 {
+			if x.editor.Value() != "A [image1]" || !slices.Equal(x.images, []view.Image{imgA}) || len(x.operations)+len(x.uncertain)+len(x.unsent) != 0 {
 				t.Fatal("refusal lost a draft or left a phantom operation", x.editor.Value())
 			}
 		})
@@ -116,7 +171,7 @@ func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
 func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
 	m, d, x := boundWithModels(t)
 	x.editor.SetValue("A")
-	cmd := m.send(false)
+	cmd := m.send()
 	cmd() // receipt not yet consumed
 	var p proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)

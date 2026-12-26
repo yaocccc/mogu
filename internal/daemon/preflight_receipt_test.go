@@ -20,7 +20,7 @@ func (preflightDriver) ExecutionPolicy() driver.ExecutionPolicy {
 
 type preflightBinding struct {
 	driver.Binding
-	retried bool
+	checked bool
 }
 
 func (d preflightDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
@@ -32,14 +32,14 @@ func (d preflightDriver) Open(ctx context.Context, req driver.OpenRequest) (driv
 }
 
 func (b *preflightBinding) CheckNext(context.Context) error {
-	if b.retried {
+	if b.checked {
 		return driver.ErrClosed
 	}
-	b.retried = true
+	b.checked = true
 	return driver.ErrBusy
 }
 
-func TestPiNextRetryClosedReceipt(t *testing.T) {
+func TestPiPreflightClosedReceipt(t *testing.T) {
 	for _, first := range []string{"CheckNext", "EOF"} {
 		t.Run(first, func(t *testing.T) {
 			ctx := t.Context()
@@ -66,31 +66,35 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			logical, _, err := index.Observe(ctx, "worker", driver.Metadata{Key: key, CWD: h.state.Cwd})
 			require.NoError(t, err)
 			h.logicalID = logical.ID
-			input := func(id string) *routeInput {
-				op := catalog.Operation{ID: id, LogicalID: logical.ID, Route: "route", Intent: "next"}
-				return &routeInput{op: op, member: catalog.NativeRef{Key: key, Instance: "worker"}, bytes: int64(len(id))}
+			check := func(id string) {
+				op, fresh, err := h.s.index.RegisterOperation(ctx, catalog.Operation{
+					ID: id, LogicalID: h.logicalID, Route: "route", Intent: "next",
+				}, []byte(id))
+				require.That(t, err == nil && fresh, op, err)
+				r.sending = &routeInput{op: op, member: catalog.NativeRef{Key: key, Instance: "worker"}}
+				h.checkBoundNext(r.sending, w)
 			}
-			head := input("head")
-			head.op, _, err = index.RegisterOperation(ctx, head.op, []byte("head"))
-			require.NoError(t, err)
-			r.sending = head
-			h.checkBoundNext(head, w)
-			nextCodexPost(t, h)() // busy: reserve and queue for retry
-			require.That(t, r.queue.len() == 1 && r.queue.head() == head && head.op.State == "queued", head.op)
-			h.clearPreflightRetry()
-			r.sending = popQueuedInput(&r.queue)
-			h.checkBoundNext(head, w)
-			later := input("later")
-			require.NoError(t, h.registerInput(ctx, later, []byte("later")))
-			require.That(t, later.op.State == "queued", later.op)
-			// Capture both actor jobs before delivering either result.
+			failed := func(id, reason string) {
+				t.Helper()
+				op, err := h.s.index.Operation(ctx, id)
+				require.That(t, err == nil && op.State == "failed" && op.Reason == reason && op.Receipt == "", op, err)
+				require.That(t, r.sending == nil && !r.hasDebt() && d.Counts().NativeSends == 0, d.Counts())
+			}
+			check("busy")
+			nextCodexPost(t, h)()
+			failed("busy", "writer_busy")
+
+			// Race a fresh preflight result against EOF. Neither ordering
+			// can revive the busy submission or authorize a native write.
+			check("closing")
 			closed := nextCodexPost(t, h)
 			require.NoError(t, w.Close())
 			eof := nextCodexPost(t, h)
+			want := "writer_closed"
 			if first == "CheckNext" {
+				want = "writer_unavailable"
 				closed()
-				require.That(t, r.paused && r.sending == nil, "retry not paused before EOF", head.op)
-				h.retryPreflight()
+				failed("closing", want)
 				eof()
 			} else {
 				eof()
@@ -99,16 +103,9 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			for r.releasing(w) {
 				nextCodexPost(t, h)()
 			}
-			h.retryPreflight()
-			h.pumpRoute()
-			require.That(t, r.writer == nil && r.paused && r.sending == nil && d.Counts().NativeSends == 0, h.phase, d.Counts())
-			require.That(t, r.queue.len() == 2 && r.queue.head() == head && r.queue.waiting[1] == later, head.op, later.op)
-			require.That(t, r.queue.bytes == head.bytes+later.bytes && h.s.queueMemory.Load() == r.queue.bytes, r.queue.bytes)
-			for _, j := range r.queue.waiting {
-				op, err := index.Operation(ctx, j.op.ID)
-				require.NoError(t, err)
-				require.That(t, op == j.op && op.State == "queued" && op.Reason == "" && op.Receipt == "", op)
-			}
+			require.That(t, r.writer == nil && len(r.pending) == 0, h.phase, r.pending)
+			failed("busy", "writer_busy")
+			failed("closing", want)
 		})
 	}
 }

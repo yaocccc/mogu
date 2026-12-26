@@ -211,7 +211,7 @@ func TestSessionTrustLifetimeAndConfigHierarchy(t *testing.T) {
 	require.That(t, h2 != h, "expected fresh handle after cold retirement")
 	w.snapshot(h2)
 	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
-	w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h2, OperationID: "reopen-op", RouteID: preview.Routes[0].RouteID, Intent: "next", Text: "hi"})
+	w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h2, OperationID: "reopen-op", RouteID: preview.Routes[0].RouteID, Text: "hi"})
 	resumedWriter := <-fb.opened
 	emitOn(resumedWriter, "after-retire")
 	approved("after-retire")
@@ -224,7 +224,7 @@ func TestSessionTrustLifetimeAndConfigHierarchy(t *testing.T) {
 	hAfterRestart := restarted.Session.Session
 	w.snapshot(hAfterRestart)
 	preview = callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
-	w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: hAfterRestart, OperationID: "restart-op", RouteID: preview.Routes[0].RouteID, Intent: "next", Text: "hi"})
+	w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: hAfterRestart, OperationID: "restart-op", RouteID: preview.Routes[0].RouteID, Text: "hi"})
 	afterRestartWriter := <-fb.opened
 	emitOn(afterRestartWriter, "after-restart")
 	require.That(t, w.singleRouteDialog(hAfterRestart, 2*time.Second).TrustSession, "session trust survived daemon restart")
@@ -524,7 +524,7 @@ func TestSessionTrustRejectsLateGrantAfterFailedForceClose(t *testing.T) {
 	h2 := reopened.Session.Session
 	w2.snapshot(h2)
 	w2.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h2, OperationID: "scene-a-reopen", RouteID: preview.Routes[0].RouteID, Intent: "next", Text: "hi",
+		Session: h2, OperationID: "scene-a-reopen", RouteID: preview.Routes[0].RouteID, Text: "hi",
 	})
 	wNext := <-fb.opened
 	d2 := driver.Dialog{ID: "d2", Title: "d2", Method: "confirm", CanApproveOnce: true}

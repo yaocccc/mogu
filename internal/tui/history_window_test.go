@@ -20,7 +20,7 @@ func TestSubmittedAttachmentConfirmedByChunk(t *testing.T) {
 	images[0].Data = strings.Repeat("AAAA", 18000)
 	item := view.Item{ID: "posted", Role: "user", Text: "look", Images: images}
 	data := raw(item)
-	tb.sending, tb.echo = true, &echo{text: "look", draft: "look", images: images}
+	tb.sending, tb.echo = true, &echo{text: "look", draft: "look", wireImages: images}
 	tb.snapshot.Items = []view.Item{{ID: item.ID, Role: item.Role, DeferredBytes: len(data)}}
 	tb.deferred = &deferredIntent{historyTarget: tb.historyItem(0), revision: tb.snapshot.Revision, pending: true, manual: true, data: data[:32768]}
 	r := request{method: proto.MethodSessionItemChunk, session: tb.session, version: tb.historyVersion}

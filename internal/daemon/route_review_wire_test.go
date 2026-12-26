@@ -36,7 +36,9 @@ func TestCodexSteerCompletionBeforeAck(t *testing.T) {
 	// The fake reads holdTurn after the start ACK. Let the steer itself
 	// complete the held turn before it acknowledges the steer.
 	e.submit(m.Session, e.cx, "held", "held", "accepted")
-	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", Intent: "steer", RouteID: e.cx, Text: "steer"})
+	// A normal send must reach the active backend before the first turn ends.
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", RouteID: e.cx, Text: "steer"})
+	require.That(t, op.State == "accepted" || op.State == "completed", op)
 	e.await(t, "steer", "completed")
 	e.await(t, "held", "completed")
 	writeJSON(t, path, map[string]any{"completeBeforeSteerAck": true})
@@ -53,7 +55,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	h := o.Session
 	e.submit(h, e.cx, "root", "first", "accepted")
 	b := recoveryPeer(t, e.fixture)
-	params := proto.SubmitParams{Session: h, OperationID: "steer", Text: "steer", Intent: "steer", RouteID: e.cx}
+	params := proto.SubmitParams{Session: h, OperationID: "steer", Text: "steer", RouteID: e.cx}
 	r := b.send(proto.MethodSessionSubmit, params)
 	// Wait for durable settlement of the first operation while the steer RPC
 	// is still waiting for its ACK. This isn't dependent on actor scheduling.
@@ -93,7 +95,7 @@ func TestColdHandoffTargetSubmit(t *testing.T) {
 	})
 	require.That(t, o.Session.Phase == proto.PhaseCold && o.Session.ReadOnly, o.Session)
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubscribe, proto.SessionRef{Session: o.Session.Session})
-	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: e.cx, OperationID: "missing", Text: "no", Intent: "next"})
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: e.cx, OperationID: "missing", Text: "no"})
 	require.That(t, e.cxCount(t, "turn/start") == 2, "dispatched to a missing history")
 }
 
@@ -113,7 +115,7 @@ func TestHandledReceiptRetries(t *testing.T) {
 				state = "accepted"
 			}
 			daemon.InstallReviewFault(e.s, "handled", state)
-			params := proto.SubmitParams{Session: m.Session, OperationID: "handled", Intent: "next", RouteID: e.pi, Text: "/fixture-handled"}
+			params := proto.SubmitParams{Session: m.Session, OperationID: "handled", RouteID: e.pi, Text: "/fixture-handled"}
 			_ = e.w.wait(e.w.send(proto.MethodSessionSubmit, params), nil)
 			e.await(t, "handled", "completed")
 			e.w.call(proto.MethodSessionSubmit, params, nil)
@@ -207,7 +209,7 @@ func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 	c.snapshot(h)
 	entered := make(chan struct{}, 1)
 	d.Plan("one", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: make(chan struct{})}})
-	params := proto.SubmitParams{Session: h, RouteID: route, Intent: "next", OperationID: "one", Text: "once"}
+	params := proto.SubmitParams{Session: h, RouteID: route, OperationID: "one", Text: "once"}
 	ack := a.send(proto.MethodSessionSubmit, params)
 	waitRouteSignal(t, entered, 3*time.Second, "no write")
 	closeID := b.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true})

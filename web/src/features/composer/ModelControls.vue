@@ -76,7 +76,7 @@ const selection = computed(() => [
   oneLine(thinking.value), fast.value?.value === 'auto' ? '' : fast.value?.value,
 ].filter(Boolean).join(' · '))
 const details = computed(() => currentLabel.value
-  ? t('Next', '下轮') + ': ' + selection.value + '\n' + t('Current', '当前') + ': ' + currentLabel.value
+  ? t('Selected', '已选择') + ': ' + selection.value + '\n' + t('Current', '当前') + ': ' + currentLabel.value
   : selection.value || t('Select model', '选择模型'))
 const readOnly = computed(() => !!meta.value?.readOnly)
 const open = computed(() => !!props.tab && composer.panelTab === props.tab.id && !readOnly.value)

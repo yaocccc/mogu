@@ -43,6 +43,8 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 	if id == "" {
 		if j := h.routes.sending; j != nil {
 			id = j.op.ID
+		} else if len(h.routes.requests) != 0 {
+			id = h.routes.requests[0].op.ID
 		} else {
 			for _, ops := range h.routes.turns {
 				for _, op := range ops {
@@ -101,11 +103,10 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 	}
 }
 
-// Keep next behind the send/stop barrier even if the turn ends while the
-// guard waits. A stale target releases only this fence, never another pause.
+// Fence new submissions until the stop guard and native abort finish.
 func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	r := &h.routes
-	w, epoch := r.writer, r.epoch
+	w := r.writer
 	var ready <-chan struct{}
 	if r.sending != nil {
 		ready = r.sending.admitted
@@ -114,7 +115,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	r.stopping = true
 	h.publish()
 	// A settled turn does not guarantee an abort ACK. Bound both waits
-	// together; timeout still pauses the queue until explicit recovery.
+	// together without treating timeout as a terminal receipt.
 	h.goWithTimeout(p.ctx, 5*time.Second, func(ctx context.Context) {
 		if ready != nil {
 			select {
@@ -128,10 +129,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		}
 		if !h.post(func() {
 			r.stopping = false
-			if r.matchesWriter(w, epoch) && !errors.Is(e, errStaleOperation) {
-				r.paused = true
-			}
-			h.pumpRoute()
+			h.drainTailHistory()
 			h.publish()
 			p.reply(f.ID, nil, routeError(e))
 		}) {
@@ -140,7 +138,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	})
 }
 
-// Only a forced close can cancel queued submissions or interrupt a turn.
+// Only a forced close can interrupt a turn.
 // Even force must wait for a pending dispatch to reach its delivery boundary.
 func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 	r := &h.routes
@@ -156,15 +154,10 @@ func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 				return err
 			}
 		}
-		if !r.hasWork() {
+		if !r.inFlight() {
 			return nil
 		}
 	} else if r.sending == nil || r.sending.op.State == "send_attempting" {
-		for r.queue.len() > 0 {
-			if _, err := h.cancelRoute(r.queue.head().op.ID); err != nil {
-				return err
-			}
-		}
 		return h.interruptRouteOperations()
 	}
 	return problem(proto.CodeBusy, "pending route operation")
@@ -211,7 +204,7 @@ func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
 	h.publish()
 	closed := func() { p.reply(f.ID, nil, logicalUnavailable("session_closed")) }
 	h.probeRouteIdleLost(p.ctx, nil, func(idle bool) {
-		if idle && !h.busy() && !h.routes.hasWork() {
+		if idle && !h.busy() && !h.routes.inFlight() {
 			h.releaseRouteWriterLost(releaseGraceful, func(err error) { p.reply(f.ID, nil, routeError(err)) }, closed)
 			return
 		}

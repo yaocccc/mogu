@@ -49,6 +49,11 @@ func (a NativeActivity) Valid() bool {
 		a.PendingMessageCount.value != nil && *a.PendingMessageCount.value >= 0
 }
 
+// CanSteer permits more native input during a stream, never during compaction.
+func (a NativeActivity) CanSteer() bool {
+	return a.Valid() && *a.IsStreaming.value && !*a.IsCompacting.value
+}
+
 func (a NativeActivity) Idle() bool {
 	return a.Valid() && !*a.IsStreaming.value && !*a.IsCompacting.value &&
 		*a.PendingMessageCount.value == 0 && !bool(a.Steering.value || a.FollowUp.value)

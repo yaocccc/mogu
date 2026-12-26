@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -25,6 +26,55 @@ func TestTurnUsageValidation(t *testing.T) {
 		`{"inputTokens":9007199254740993,"outputTokens":0,"cachedReadTokens":0,"totalTokens":9007199254740993}`,
 	} {
 		require.That(t, parseTurnUsage([]byte(bad)) == nil, bad)
+	}
+}
+
+func TestOverlapWireBoundary(t *testing.T) {
+	for _, mode := range []string{"reply", "exit", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			c, b, _, _ := newPipeBinding(t, `{"configOptions":[{"id":"model","currentValue":"a"}]}`, false)
+			// Prevent the pump from running until both RPCs have left pending.
+			b.pumpDone = make(chan struct{})
+			defer close(b.closingCh)
+			ctx := t.Context()
+			a, err := b.StartRequest(ctx, driver.Input{OperationID: "a", Intent: "next", Text: "first"}, nil)
+			require.NoError(t, err)
+			bad, err := b.StartRequest(ctx, driver.Input{OperationID: "bad", Intent: "steer", Text: "bad", Model: "other"}, nil)
+			require.That(t, bad.State == driver.RequestNotWritten && errors.Is(err, driver.ErrSettingsUnconfirmed), bad, err)
+			second, err := b.StartRequest(ctx, driver.Input{OperationID: "b", Intent: "steer", Text: "second"}, nil)
+			require.NoError(t, err)
+			third, err := b.StartRequest(ctx, driver.Input{OperationID: "c", Intent: "steer", Text: "third"}, nil)
+			require.That(t, third.State == driver.RequestNotWritten && errors.Is(err, driver.ErrBusy) && c.next == 2, third, err)
+			if mode == "stop" {
+				require.NoError(t, b.StopOperation(ctx, "b", ""))
+			}
+			require.NoError(t, c.handleFrame(sessionUpdateFrame(`{"sessionUpdate":"agent_message_chunk","content":{"text":"before"}}`)))
+			require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`)))
+			require.NoError(t, c.handleFrame(sessionUpdateFrame(`{"sessionUpdate":"agent_message_chunk","content":{"text":"after"}}`)))
+			require.NoError(t, c.handleFrame(sessionUpdateFrame(`{"sessionUpdate":"usage_update","_meta":{"antigravity":{"turnUsage":`+measuredUsage+`}}}`)))
+			if mode == "exit" {
+				c.stop(errClientClosed)
+			} else {
+				require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}`)))
+			}
+			for c.queue.Len() != 0 {
+				ev := c.dequeueLocked()
+				b.handleRPCEvent(ev)
+				b.markHandled(ev.Seq)
+			}
+			one, two := <-a.Done, <-second.Done
+			require.That(t, one.State == driver.Accepted && one.Outcome == driver.TurnCompleted && one.Usage == nil, one)
+			if mode == "exit" {
+				require.That(t, two.State == driver.Unknown && errors.Is(two.Err, driver.ErrDeliveryUnknown), two)
+			} else {
+				require.That(t, two.State == driver.Accepted && two.Outcome == driver.TurnInterrupted, two)
+			}
+			require.That(t, two.Usage != nil && two.Usage.Input == 30 && two.Usage.Output == 10, two)
+			require.That(t, len(b.events) == 3, len(b.events))
+			before, after, usage := <-b.events, <-b.events, <-b.events
+			require.That(t, before.OperationID == "a" && before.Live.Items[1].Text == "before", before)
+			require.That(t, after.OperationID == "b" && after.Live.Items[1].Text == "after" && usage.OperationID == "b", after, usage)
+		})
 	}
 }
 

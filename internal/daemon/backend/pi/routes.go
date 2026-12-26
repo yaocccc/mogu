@@ -144,24 +144,7 @@ func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]
 	return rows, nil
 }
 
-// Fail before the prompt write, even if an earlier setting change succeeded.
-// Setter ACKs alone do not prove Pi actually selected the requested target.
-func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
-	if in.Model == "" || in.Provider == "" {
-		return errors.New("Pi route requires provider and model")
-	}
-	before, err := b.runState(ctx)
-	if err != nil {
-		return err
-	}
-	if err := before.canDispatch(); err != nil {
-		return err
-	}
-	changed := before.Model.value.ID.value != in.Model || before.Model.value.Provider.value != in.Provider
-	rows, err := b.modelRows(ctx, nil)
-	if err != nil {
-		return err
-	}
+func validateModelInput(rows []driver.RouteModel, in driver.Input) error {
 	n := slices.IndexFunc(rows, func(m driver.RouteModel) bool { return in.Model == m.ID && in.Provider == m.Provider })
 	if n < 0 || in.Speed != "" {
 		return driver.ErrUnavailable
@@ -180,6 +163,69 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 				return errors.New("invalid image encoding")
 			}
 		}
+	}
+	return nil
+}
+
+// Steering is read-only: check the live selection, not the ability to set it.
+// Unspecified defaults impose no additional constraint on the running route.
+func (b *binding) prepareSteer(ctx context.Context, in driver.Input) error {
+	var rows []driver.RouteModel
+	if len(in.Images) > 0 {
+		var err error
+		rows, err = b.modelRows(ctx, nil)
+		if err != nil {
+			return err
+		}
+	}
+	actual, err := b.runState(ctx)
+	if err != nil {
+		return err
+	}
+	if !actual.Valid() {
+		return driver.ErrUnavailable
+	}
+	if !actual.CanSteer() {
+		return driver.ErrBusy
+	}
+	model := actual.Model.value.info()
+	if in.Provider != "" && in.Provider != model.Provider || in.Model != "" && in.Model != model.ID ||
+		actual.ThinkingLevel.value == nil || in.Thinking != "" && in.Thinking != *actual.ThinkingLevel.value {
+		return driver.ErrSettingsUnconfirmed
+	}
+	if len(in.Images) > 0 {
+		in.Provider, in.Model = model.Provider, model.ID
+		if err := validateModelInput(rows, in); err != nil {
+			return err
+		}
+	}
+	_, err = b.promptStamp(ctx, true)
+	return err
+}
+
+// Fail before the prompt write, even if an earlier setting change succeeded.
+// Setter ACKs alone do not prove Pi actually selected the requested target.
+func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
+	if in.Intent == "steer" {
+		return b.prepareSteer(ctx, in)
+	}
+	if in.Model == "" || in.Provider == "" {
+		return errors.New("Pi route requires provider and model")
+	}
+	before, err := b.runState(ctx)
+	if err != nil {
+		return err
+	}
+	if err := before.canDispatch(); err != nil {
+		return err
+	}
+	changed := before.Model.value.ID.value != in.Model || before.Model.value.Provider.value != in.Provider
+	rows, err := b.modelRows(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := validateModelInput(rows, in); err != nil {
+		return err
 	}
 	// The catalog reply can overtake a native start even if get_state said idle.
 	if _, err := b.activityStamp(ctx); err != nil {

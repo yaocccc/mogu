@@ -49,9 +49,8 @@ type BackgroundIdleChecker interface {
 }
 
 // NextChecker is an optional Binding capability providing a read-only
-// preflight before a queued "next" operation leaves the daemon queue.
-// Returning ErrBusy leaves the operation retryable before settings or
-// dispatch.
+// preflight before an idle prompt is dispatched. ErrBusy is a definitive
+// refusal before any settings or prompt write.
 type NextChecker interface {
 	CheckNext(context.Context) error
 }

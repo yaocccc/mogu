@@ -10,7 +10,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -197,16 +196,6 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 		require.Thatf(t, cache.Transcript(items, theme, Options{Width: width, AssistantTitle: "M"}).FullText() == doc.FullText(), "%q: cached layout differs", text)
 		checkWidth(t, doc.FullText(), width)
 	}
-}
-
-// style2 queued bubbles share the snug layout and use the freed closing row.
-func TestStyle2QueuedSnug(t *testing.T) {
-	theme := styledTheme(config.MessageStyle2)
-	rows := QueuedInputs([]QueueEntry{{Text: "one"}, {Text: "two"}, {Text: "three"}, {Text: "four"}}, "alt+up · edit first", 60, 6, theme)
-	require.Thatf(t, len(rows) == 6, "rows %d, want 6: %q", len(rows), rows)
-	last := ansi.Strip(rows[len(rows)-1])
-	require.Thatf(t, strings.Contains(last, "alt+up") && strings.HasSuffix(last, " ") && !strings.HasSuffix(last, "  "), "hint row is not the last, single-padded row: %q", last)
-	checkWidth(t, strings.Join(rows, "\n"), 60)
 }
 
 func TestMessageStyleCacheAndColdLayout(t *testing.T) {
@@ -423,10 +412,6 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 			}
 			require.Thatf(t, found, "%s missing %q", style, want)
 		}
-		// Queued messages share the user's margins and marker.
-		for _, row := range strings.Split(ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "later"}}, "alt+up", width, 9, theme), "\n")), "\n") {
-			require.Thatf(t, row == "" || strings.HasPrefix(row, "  ") && (style == config.MessageStyle3) == strings.Contains(row, "▎ ") && !strings.Contains(row, "▕"), "%s queued row %q", style, row)
-		}
 	}
 	// style1 and narrow panes keep the full width.
 	for _, theme := range []config.Theme{styledTheme(config.MessageStyle1), styledTheme("")} {
@@ -626,42 +611,4 @@ func TestStyle1GutterMarkers(t *testing.T) {
 	rows, _ = gutterFrame([]string{strings.Repeat("x", 25), "", "tail"}, 12, theme)
 	want := []string{dim + strings.Repeat("x", 10), dim + strings.Repeat("x", 10), dim + "xxxxx", dim, end + "tail"}
 	require.Thatf(t, slices.Equal(rows, want), "rows %q want %q", rows, want)
-}
-
-func TestQueuedBubble(t *testing.T) {
-	for _, width := range []int{1, 8, 20, 80} {
-		rows := QueuedInputs([]QueueEntry{{Text: "first message"}, {Text: "second message"}}, "alt+up", width, 9, config.Theme{Language: i18n.Chinese})
-		plain := ansi.Strip(strings.Join(rows, "\n"))
-		require.Thatf(t, len(rows) <= 9, "queue exceeded height: %d", len(rows))
-		checkRowsWidth(t, rows, width)
-		if width == 80 {
-			mustHave(t, plain, "你 · 排队中", "first message", "second message", "alt+up")
-			require.That(t, strings.Count(plain, "你 · 排队中") == 1, "messages should share a bubble")
-		}
-	}
-	if rows := QueuedInputs(nil, "alt+up", 80, 9, config.Theme{}); len(rows) != 0 {
-		t.Fatal("empty queue should be hidden")
-	}
-	rows := QueuedInputs([]QueueEntry{{Text: strings.Repeat("line\n", 100)}, {Text: "last"}}, "alt+up", 80, 6, config.Theme{})
-	require.That(t, len(rows) <= 6 && strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "…"), "long queues should be compressed")
-}
-
-func TestQueueEntryLayout(t *testing.T) {
-	entries := []QueueEntry{
-		{Text: "A " + strings.Repeat("长", 1024), Detail: "codex · m"},
-		{Text: "B second", Detail: "codex · m"},
-	}
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
-		for _, w := range []int{1, 8, 20, 50, 80} {
-			for _, limit := range []int{4, 6, 9} {
-				rows := QueuedInputs(entries, "alt+up · edit first", w, limit, styledTheme(style))
-				require.Thatf(t, len(rows) <= limit, "style %s width %d height %d: got %d rows", style, w, limit, len(rows))
-				text := strings.Join(rows, "\n")
-				checkWidth(t, text, w)
-				if limit >= 6 && w >= 50 {
-					mustHave(t, ansi.Strip(text), "A ", "B second", "alt+up")
-				}
-			}
-		}
-	}
 }

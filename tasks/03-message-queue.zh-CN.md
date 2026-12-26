@@ -4,7 +4,7 @@
 
 ## 目标与范围
 
-普通下一轮消息由 daemon 的 [InputQueue](../internal/daemon/input_queue.go) 调度：`next` 在可派发且无积压时直接发送，否则按会话先进先出。用户等待中的输入和原生端已经受理的输入不能混为一类。
+普通下一轮消息由 daemon 的 [InputQueue](https://github.com/yaocccc/mogu/blob/6702124f/internal/daemon/input_queue.go) 调度：`next` 在可派发且无积压时直接发送，否则按会话先进先出。用户等待中的输入和原生端已经受理的输入不能混为一类。
 
 - [ ] 对照 [TUI](../internal/tui/operations.go)、[Web](../web/src/features/composer/actions.ts) 和 [派发入口](../internal/daemon/route_send.go)，列出空闲、忙碌、切换模型时普通发送与显式插话的行为。先用测试固定差异，再合并等价的普通发送路径。
 - [ ] 保留入队时的路由、思考档位、速度、附件和操作标识。追踪入队、撤销、预检退回与释放的顺序和内存占用。正文只放内存，不增加第二份历史。

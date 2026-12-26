@@ -17,7 +17,6 @@ import ImageStrip from './ImageStrip.vue'
 import TurnView from './TurnView.vue'
 import SystemView from './SystemView.vue'
 import OtherView from './OtherView.vue'
-import QueuedMessages from './QueuedMessages.vue'
 
 /**
  * The conversation. Props are frozen (TranscriptProps in src/ext): read-only
@@ -131,7 +130,6 @@ const measureSoon = useHistory(tab, scroller, following)
             <ImageStrip v-if="tab.firstEcho?.images?.length" :images="tab.firstEcho.images" align="right" />
             <div v-if="pending" class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble bg-user px-4 py-2 text-body opacity-70 sm:max-w-[80%]">{{ pending }}</div>
           </div>
-          <QueuedMessages :tab="tab" />
           <InlineDialogs :tab="tab" :session="tab.session" :readonly="false" />
         </template>
         </div>
