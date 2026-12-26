@@ -78,17 +78,17 @@ Check [Node.js and browser requirements](../docs/testing.md#web-tests-and-e2e), 
 
 ```sh
 npm test
-npm run typecheck                  # Types only; skip if running build
+npm run typecheck                  # Incremental vue-tsc (--noEmit, tsBuildInfoFile cached)
 npm run build                      # Type check and build
-npm run e2e                        # All browser specs
+npm run e2e                        # All browser specs (pooled Chromium, parallel sandboxes)
 MOGU_E2E_SHOTS=0 npm run e2e       # Same tests, no PNG screenshots
-npm run e2e -- e2e/smoke.spec.mjs  # Selected files, serially
+npm run e2e -- e2e/smoke.spec.mjs  # Single or selected specs (multi-spec runs concurrently)
 MOGU_E2E_JOBS=1 npm run e2e        # All specs, serially
 bash scripts/e2e.sh --routes       # Only multi-backend browser tests
 ```
 
-- **Sandboxed E2E & isolation:** [`scripts/e2e.sh`](scripts/e2e.sh) runs isolated daemons, browser profiles, and fake backends (no real models, logins, Worker extensions, quota accounts, or remote `wss://`). **Solo-only specs** (`context.spec.mjs`, `codex-live.spec.mjs`, `multi-backend.spec.mjs` / `--routes`) must be run alone because each requires its own sandbox setup. When selecting multiple files, **auto-isolated specs** (`worker.spec.mjs`, `tools.spec.mjs`, `journey.spec.mjs`, `summary.spec.mjs`) trigger `scripts/e2e.sh` to build once and give each selected file its own serial sandbox.
-- **Knobs & workflow:** Set `MOGU_CHROMIUM` if Playwright lacks cached Chromium, `MOGU_CPUS=4`/`all` for CPU budget, `MOGU_E2E_JOBS` (`1–8`) for parallel suites, `MOGU_E2E_SHOTS=0` to skip screenshots, `MOGU_KEEP_E2E=1` to keep passing sandboxes (failures always keep logs and `shots/`), and `MOGU_STRESS=1` for heavy history/archive runs. Iterate with targeted specs or `make test` from the repository root (`PLAN=1` to preview, `E2E=0` to skip browser specs); see [Web tests and E2E](../docs/testing.md#web-tests-and-e2e).
+- **Sandboxed E2E, pooling & isolation:** [`scripts/e2e.sh`](scripts/e2e.sh) builds `mogud`, Vite output, and (when needed) the RPC fixture once — or reuses prebuilt `MOGU_PREBUILT_*` artifacts — launches up to 2 pooled headless Chromium servers ([`e2e/browser-server.mjs`](e2e/browser-server.mjs), or reuses `MOGU_BROWSER_WS`), and runs each suite in an isolated sandbox daemon with fake backends (no real models, logins, Worker extensions, quota accounts, or remote `wss://`). All specs — including `codex-live.spec.mjs`, `multi-backend.spec.mjs` (`--routes`), `context.spec.mjs`, `sidebar.spec.mjs`, `worker.spec.mjs`, `tools.spec.mjs`, `journey.spec.mjs`, `summary.spec.mjs`, and `plugin-actions.spec.mjs` — can be combined freely on the command line: `scripts/e2e.sh` automatically isolates each selected file into its own sandbox and runs them concurrently up to `MOGU_E2E_JOBS` (no solo barrier). Single self-seeding specs (`archive.spec.mjs`, `file-preview.spec.mjs`) skip starting an unused primary `mogud`.
+- **Knobs & workflow:** Set `MOGU_CHROMIUM` if Playwright lacks cached Chromium, `MOGU_CPUS=4`/`all` for CPU budget, `MOGU_E2E_JOBS` (`1–8`, auto max `6`) for parallel suites, `MOGU_E2E_SHOTS=0` to skip screenshots, `MOGU_KEEP_E2E=1` to keep passing sandboxes (failures always keep logs and `shots/`), and `MOGU_STRESS=1` for heavy history/archive runs. Iterate with targeted specs or `make test` from the repository root (single-boot [`scripts/vitest-changed.mjs`](scripts/vitest-changed.mjs), scoped `MOGU_BOUNDARY_FILES`, `PLAN=1` to preview, `E2E=0` to skip browser specs); see [Web tests and E2E](../docs/testing.md#web-tests-and-e2e).
 - **Boundaries & contracts:** Keep feature directories independent, reuse shared UI/i18n helpers, and sanitize agent output before rendering. Update [`src/protocol/types.ts`](src/protocol/types.ts) alongside [public protocol](../docs/protocol.md) changes and keep [`tests/backend-boundary.test.ts`](tests/backend-boundary.test.ts) and [`tests/contract.test.ts`](tests/contract.test.ts) green.
 
 ### Design tokens
@@ -162,10 +162,10 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 ### 开发与验证
 
-先核对 [Node.js 和浏览器要求](../docs/testing.zh-CN.md#web-测试与-e2e)，在 `web/` 执行 `npm ci` 后运行：`npm test`（单测）、`npm run typecheck`（仅类型）、`npm run build`（类型检查并构建）、`npm run e2e`（全套 E2E）、`MOGU_E2E_SHOTS=0 npm run e2e`（关截图）、`npm run e2e -- e2e/smoke.spec.mjs`（串行跑指定文件）、`MOGU_E2E_JOBS=1 npm run e2e`（全套串行）、`bash scripts/e2e.sh --routes`（仅双后端）。
+先核对 [Node.js 和浏览器要求](../docs/testing.zh-CN.md#web-测试与-e2e)，在 `web/` 执行 `npm ci` 后运行：`npm test`（单测）、`npm run typecheck`（增量 `vue-tsc`，复用 `tsBuildInfoFile` 缓存）、`npm run build`（类型检查并构建）、`npm run e2e`（全套并发 E2E）、`MOGU_E2E_SHOTS=0 npm run e2e`（关截图）、`npm run e2e -- e2e/smoke.spec.mjs`（单文件或多文件并发隔离）、`MOGU_E2E_JOBS=1 npm run e2e`（全套串行）、`bash scripts/e2e.sh --routes`（仅双后端）。
 
-- **沙箱与隔离规则：** [`scripts/e2e.sh`](scripts/e2e.sh) 使用独立 daemon、浏览器配置与假后端（不碰真实模型、登录、Worker 扩展、额度账号或远程 `wss://`）。**仅单跑用例**（`context.spec.mjs`、`codex-live.spec.mjs`、`multi-backend.spec.mjs` / `--routes`）必须单独执行，各自需要专用沙箱配置。多文件运行包含**自动隔离用例**（`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`）时，`scripts/e2e.sh` 会构建一次并为每个所选文件分配独立串行沙箱。
-- **常用环境变量与流程：** 无缓存 Chromium 时设 `MOGU_CHROMIUM`；`MOGU_CPUS=4`/`all` 调 CPU 预算；`MOGU_E2E_JOBS`（`1–8`）限并发；`MOGU_E2E_SHOTS=0` 关截图；`MOGU_KEEP_E2E=1` 保留成功沙箱（失败固定保留日志与 `shots/`）；按需加 `MOGU_STRESS=1`。日常用单文件或根目录 `make test`（`PLAN=1` 预览计划，`E2E=0` 跳过浏览器测试），详见 [Web 测试与 E2E](../docs/testing.zh-CN.md#web-测试与-e2e)。
+- **沙箱、浏览器池与隔离规则：** [`scripts/e2e.sh`](scripts/e2e.sh) 只构建一次 `mogud`、Vite 产物与（按需）RPC 夹具——或复用 `MOGU_PREBUILT_*` 预构建产物——并行启动最多 2 个共享无头 Chromium 服务（[`e2e/browser-server.mjs`](e2e/browser-server.mjs)，也可复用 `MOGU_BROWSER_WS`），每个套件均在独立沙箱 daemon 与假后端下运行（不碰真实模型、登录、Worker 扩展、额度账号或远程 `wss://`）。所有套件——包括 `codex-live.spec.mjs`、`multi-backend.spec.mjs`（`--routes`）、`context.spec.mjs`、`sidebar.spec.mjs`、`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs` 与 `plugin-actions.spec.mjs`——均可自由组合传入：`scripts/e2e.sh` 自动将每个所选文件隔离至独立沙箱，按最多 `MOGU_E2E_JOBS` 并发执行（无独占路障）。自建环境的单文件套件（`archive.spec.mjs`、`file-preview.spec.mjs`）会跳过未使用的主 `mogud` 启动。
+- **常用环境变量与流程：** 无缓存 Chromium 时设 `MOGU_CHROMIUM`；`MOGU_CPUS=4`/`all` 调 CPU 预算；`MOGU_E2E_JOBS`（`1–8`，自动上限 `6`）限并发；`MOGU_E2E_SHOTS=0` 关截图；`MOGU_KEEP_E2E=1` 保留成功沙箱（失败固定保留日志与 `shots/`）；按需加 `MOGU_STRESS=1`。日常用单文件或根目录 `make test`（单次启动 [`scripts/vitest-changed.mjs`](scripts/vitest-changed.mjs)、按 `MOGU_BOUNDARY_FILES` 缩小边界扫描、`PLAN=1` 预览计划、`E2E=0` 跳过浏览器测试），详见 [Web 测试与 E2E](../docs/testing.zh-CN.md#web-测试与-e2e)。
 - **边界与契约：** 各功能目录保持独立，复用公共 UI 与翻译工具，渲染前净化 agent 输出。改[公开协议](../docs/protocol.zh-CN.md)时同步更新 [`src/protocol/types.ts`](src/protocol/types.ts)，并确保 [`tests/backend-boundary.test.ts`](tests/backend-boundary.test.ts) 与 [`tests/contract.test.ts`](tests/contract.test.ts) 通过。
 
 #### 设计令牌

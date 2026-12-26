@@ -34,7 +34,7 @@ internal/tui/**     Bubble Tea 终端客户端、渲染、输入、主题、tui.
 internal/archtest   依赖方向与后端边界守卫测试
 examples/           独立协议客户端、Lua 插件与 systemd 用户服务示例
 web/                Vue 3 + Tailwind CSS v4 + TypeScript 单页应用（见 web/README.md）
-tests/              假 Pi/Codex/AGY、e2e-env.sh 沙箱、分片运行器、ptyshot、check-docs.py
+tests/              假 Pi/Codex/AGY、e2e-env.sh 沙箱、Go AST 影响分析与分片运行器、ptyshot、check-docs.py
 docs/               双语使用/配置/插件/协议/架构/后端/测试文档与设计笔记
 ```
 
@@ -65,12 +65,12 @@ make dev            # 用模拟 Pi 启动隔离的回环沙箱体验（无需账
 
 | 场景 | 覆盖范围 | 命令 |
 | --- | --- | --- |
-| 日常开发与 PR | 自动选择受影响的文档、测试设施自测、Go 用例/包（含反向依赖、`archtest`、自动 `-race`）、Web `vitest related` + 类型检查与受影响 E2E | `make test`（多笔提交用 `BASE=main`；`PLAN=1` 预览计划） |
+| 日常开发与 PR | 自动选择受影响的文档、设施自测、AST 聚焦 Go 测试（`tests/internal/goimpact`，含反向依赖裁剪、精确 `archtest`、按包 `-race`、纯包缓存与本地 `gofmt`）、单次启动 Web Vitest（`vitest-changed.mjs`）+ 增量类型检查与并发受影响 E2E | `make test`（多笔提交用 `BASE=main`；`PLAN=1` 预览计划；`NOCACHE=1` 禁用缓存） |
 | 定向调试 | 指定 Go 包/用例（或在 `web/` 跑单文件 Vitest / `e2e/*.spec.mjs`） | `make test PKG=... [RUN=...] [RACE=1]` |
-| 全量验证兜底 | 全量 `gofmt`、`go vet`、文档、测试设施自测、Web 单测与构建、`first-run`、全量 Go `-race` 与全量 E2E | `make verify`（设施改动、发布前、`main`、定时 CI） |
+| 全量验证兜底 | 三阶段全量门禁（`MOGU_CPU_PROFILE=verify`）：并行快门禁与共享构建（`gofmt`、`go vet`、文档、设施自测、`first-run`、Web 单测/类型/构建）、全量 Go `-race` 与全量浏览器 E2E | `make verify`（设施改动、发布前、`main`、定时 CI） |
 | 按需 · 压测 | 大负载、高密度扫描与高频竞态复跑 | `make test-stress` 或 `make test-stress PKG=... RUN=... REPEAT=10` |
 
-沙箱机制（`tests/e2e-env.sh`）、CPU 预算（`MOGU_CPUS`）、CI 复现、Web E2E 隔离规则、PTY/多后端脚本及基准测试详见[测试指南](docs/testing.zh-CN.md)。
+沙箱机制（`tests/e2e-env.sh`）、AI Agent 日常测试规范、CPU 预算（`MOGU_CPUS` / `MOGU_CPU_PROFILE`）、CI 复现、Web E2E 浏览器池与隔离规则、PTY/多后端脚本及基准测试详见[测试指南](docs/testing.zh-CN.md)。
 
 ## 文档规范
 

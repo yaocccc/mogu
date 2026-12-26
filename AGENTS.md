@@ -13,7 +13,7 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 | Lua 插件、工具视图、Worker 与通知 | [Lua 插件](docs/plugins.zh-CN.md)、[工具视图与 Worker](docs/tool-views.zh-CN.md)、[通知](docs/notifications.zh-CN.md)、[插件 UI 设计](docs/design/plugin-ui.zh-CN.md)、[工具视图设计](docs/design/tool-views.zh-CN.md) | `internal/daemon/plugin/`、`internal/daemon/toolview/`、`internal/daemon/backend/tooldefs/`、`examples/plugins/` |
 | 配置、配对、套餐额度与运维 | [配置与运维](docs/configuration.zh-CN.md) | `cmd/mogud/`、`cmd/mogu/`、`internal/daemon/file_config.go`、`internal/daemon/usage.go` |
 | 终端与 Web 客户端 | [使用指南](docs/guide.zh-CN.md)、[Web 开发指南](web/README.md#开发与验证) | `internal/tui/`、`web/src/`、`web/tests/` |
-| 测试沙箱、验证策略与发布 | [测试指南](docs/testing.zh-CN.md)、[贡献指南](CONTRIBUTING.zh-CN.md) | `Makefile`、`tests/`、`web/scripts/e2e.sh`、`.github/workflows/ci.yml` |
+| 测试沙箱、验证策略与发布 | [测试指南](docs/testing.zh-CN.md)、[贡献指南](CONTRIBUTING.zh-CN.md) | `Makefile`、`tests/`（含 `tests/internal/goimpact/`）、`web/scripts/e2e.sh`、`.github/workflows/ci.yml` |
 
 ## 架构与模块边界
 
@@ -43,8 +43,17 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 
 - **严格沙箱隔离：** 测试只用隔离的 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR`、`CODEX_HOME` 与假后端（通过 Make 入口或 `tests/e2e-env.sh`），禁止调用真实模型、读取个人会话/凭据或触碰正在运行的外部 daemon。
 - **测试纪律：** 行为变化先用最小用例复现再修复；断言可观察结果（投递类需核对顺序、次数与副作用）；保留首次失败证据，禁止削弱断言或盲目重试掩盖问题。
-- **按改动精准验证（详见[测试指南](docs/testing.zh-CN.md#验证策略)）：** 核心原则是「改动了什么，就验证什么」，取消逐级扩大与重复验证；已通过且无相关变化的检查不重复执行。
-  - 日常开发与提交 PR：运行 `make test`（多笔提交用 `make test BASE=main`，`PLAN=1` 可先预览测试计划与选择原因）。`tests/test-changed.sh` 调用 `tests/test-plan.py --format shell` 自动根据 Git Diff 选择受影响的文档检查、用例/包级 Go 测试（含反向依赖、架构守卫以及并发/会话生命周期自动 `-race`）、Web `vitest related` + 静态守卫 + 类型检查，以及受影响的浏览器 `e2e/*.spec.mjs`（由 `web/scripts/e2e.sh` 单次构建并按需并发隔离运行）。
-  - 定向调试与覆盖：用 `make test PKG=... RUN=...`（按需加 `RACE=1`）定向跑 Go 用例，或用 `E2E=0` / `RACE=0|1` 临时覆盖自动选择；压力与高频复跑用 `make test-stress`（`REPEAT=N`）。
-  - 全量验证兜底：提交 PR 不强制本地全量验证（PR CI 共用同一套选择逻辑）。仅在改动测试基础设施、发布前、合并到 `main` 后或定时 CI 中运行全量 `make verify`。
+- **按改动精准验证（详见[测试指南](docs/testing.zh-CN.md#验证策略)）：** 核心原则是「改动了什么，就验证什么」，取消逐级扩大与重复验证。
+  - 日常开发与提交 PR：运行 `make test`（多笔提交用 `make test BASE=main`，`PLAN=1` 先预览计划与选择原因）。`tests/test-changed.sh` 调用 `tests/test-plan.py --format shell` 自动选择受影响的文档检查、设施自测、Go AST 影响分析（`tests/internal/goimpact`，支持声明级/RPC 路由聚焦、导出符号反向依赖裁剪、`backend/<kind>.go` 桥接隔离、精确 `archtest` 触发、按包 `-race`、安全纯包缓存及改动文件 `gofmt -l`，`NOCACHE=1` 绕过缓存）、单次启动 Web 增量测试（`web/scripts/vitest-changed.mjs` + `MOGU_BOUNDARY_FILES` 边界守卫 + 增量 `vue-tsc`），以及并发隔离的受影响 `e2e/*.spec.mjs`。
+  - 定向调试与覆盖：用 `make test PKG=... RUN=...`（按需加 `RACE=1`、`JOBS=1`）定向跑 Go 用例，或用 `E2E=0` / `RACE=0|1` / `NOCACHE=1` 临时覆盖自动选择；压力与高频复跑用 `make test-stress`（`REPEAT=N`）。
+  - 全量验证兜底：提交 PR 不强制本地全量验证（PR CI 共用同一套选择逻辑）。仅在改动测试基础设施、发布前、合并到 `main` 后或定时 CI 中运行三阶段零超订的全量 `make verify`（默认 `MOGU_CPU_PROFILE=verify`，按混合核性能排序分配约 3/4 CPU）。
+- **AI Agent 日常测试执行规范（详见[测试指南](docs/testing.zh-CN.md#ai-agent-日常测试执行规范)）：**
+  1. 默认采用最小充分验证范围（优先 `make test`、`make test PLAN=1` 或定向 `PKG`/`RUN`）。
+  2. 已通过且后续改动未影响的检查绝不重复执行。
+  3. 不要求每次改动、每个子任务或每笔提交都运行全量 `make verify`。
+  4. 按改动风险分级选择单测、集成测试、`-race` 与 E2E。
+  5. 多 agent 并行时避免并发执行重复的重型检查或大范围 E2E。
+  6. 必要的全量回归（`make verify`）由负责汇总/协调的主 agent 在合适里程碑统一执行。
+  7. 新增测试前先检查是否已有等价覆盖，优先扩展现有测试而非新建重复套件。
+  8. 避免为显而易见或琐碎实现堆积低价值测试。
 - 汇报时如实说明已通过、失败和未验证的范围。

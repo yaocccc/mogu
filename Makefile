@@ -36,8 +36,8 @@ test: override export PLAN := $(value PLAN)
 test: override export NOCACHE := $(value NOCACHE)
 test-stress: override export REPEAT := $(value REPEAT)
 
-# Smart change-based verification by default (PLAN=1 to preview, BASE=main for branch diff);
-# pass PKG=... or RUN=... for targeted Go tests (with optional RACE=1).
+# Smart change-based verification by default (PLAN=1 to preview, BASE=main for branch diff, NOCACHE=1 to bypass pure-pkg Go cache);
+# pass PKG=... or RUN=... for targeted Go tests (with optional RACE=1, JOBS=N).
 test:
 ifneq ($(or $(value PKG),$(value RUN)),)
 	@$(local_cpu) bash tests/go-test.sh auto
@@ -45,7 +45,7 @@ else
 	@$(local_cpu) bash tests/test-changed.sh
 endif
 
-# Full verification gate: gofmt, vet, docs, infra self-tests, Web unit+build, first-run, Go -race, and all E2E.
+# Full 3-stage verification gate (MOGU_CPU_PROFILE=verify): Stage 1 fast gates & shared builds, Stage 2 Go -race, Stage 3 browser E2E.
 verify:
 	@MOGU_CPU_PROFILE=verify $(local_cpu) python3 -u tests/verify.py
 

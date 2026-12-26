@@ -34,7 +34,7 @@ internal/tui/**     Bubble Tea terminal client, rendering, input, themes, tui.js
 internal/archtest   dependency-direction and backend-boundary guard tests
 examples/           standalone protocol client, Lua plugins, and systemd user unit
 web/                Vue 3 + Tailwind CSS v4 + TypeScript SPA (see web/README.md)
-tests/              fake Pi/Codex/AGY, e2e-env.sh sandbox, sharded runners, ptyshot, check-docs.py
+tests/              fake Pi/Codex/AGY, e2e-env.sh sandbox, Go AST impact planner, sharded runners, ptyshot, check-docs.py
 docs/               bilingual guides, specs, architecture/backend/testing docs, and design notes
 ```
 
@@ -65,12 +65,12 @@ Run checks from the repository root using isolated sandboxes only (`HOME`, `MOGU
 
 | Scenario | Scope | Command |
 | --- | --- | --- |
-| Daily editing & PRs | Automatically selects affected docs, infra self-tests, Go cases/packages (+ reverse deps, `archtest`, auto `-race`), Web `vitest related` + typecheck, and affected E2E | `make test` (`BASE=main` across branch commits; `PLAN=1` to preview) |
+| Daily editing & PRs | Automatically selects affected docs, infra self-tests, AST-focused Go tests (`tests/internal/goimpact`, pruned revdeps, exact `archtest`, per-package `-race`, safe pure-pkg cache, local `gofmt`), single-boot Web Vitest (`vitest-changed.mjs`) + incremental typecheck, and concurrent affected E2E | `make test` (`BASE=main` across branch commits; `PLAN=1` to preview; `NOCACHE=1` to bypass cache) |
 | Targeted debugging | Specific Go packages/tests (or single Vitest / `e2e/*.spec.mjs` under `web/`) | `make test PKG=... [RUN=...] [RACE=1]` |
-| Full safety net | Full `gofmt`, `go vet`, docs, infra self-tests, Web unit + build, `first-run`, full Go `-race`, and all E2E | `make verify` (test-infra changes, releases, `main`, daily CI) |
+| Full safety net | 3-stage full gate (`MOGU_CPU_PROFILE=verify`): parallel fast gates & shared builds (`gofmt`, `go vet`, docs, infra, `first-run`, Web unit/tsc/dist), full Go `-race`, and all browser E2E | `make verify` (test-infra changes, releases, `main`, daily CI) |
 | On-demand · Stress | Large bursts, dense sweeps, high-count repeats | `make test-stress` or `make test-stress PKG=... RUN=... REPEAT=10` |
 
-See the [Testing guide](docs/testing.md) for sandbox details (`tests/e2e-env.sh`), CPU budgets (`MOGU_CPUS`), CI reproduction, Web E2E isolation rules, PTY/multi-backend scripts, and benchmarks.
+See the [Testing guide](docs/testing.md) for sandbox details (`tests/e2e-env.sh`), AI agent daily test guidelines, CPU budgets (`MOGU_CPUS` / `MOGU_CPU_PROFILE`), CI reproduction, Web E2E pooling & isolation rules, PTY/multi-backend scripts, and benchmarks.
 
 ## Documentation
 
