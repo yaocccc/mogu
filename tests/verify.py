@@ -99,13 +99,17 @@ def run(name, command, cpus=budget, needs=(), **env):
 
 
 try:
+    if web:
+        run("web", ["npm", "--prefix", "web", "test"], web_cpus)
+        # On small runners the first timed Vue imports otherwise compete
+        # with cold Go and TypeScript builds. Don't extend test deadlines.
+        if budget <= 4:
+            wait("web")
     # Each consumer gets a path by argument, never an inherited env var.
-    # Vitest and the private production build have separate output trees.
     run("go-build", ["go", "build", "-o", f"{build}/", "./cmd/mogud"] + (["./cmd/mogu"] if go else []), go_cpus)
     if web:
         run("web-build", ["npm", "--prefix", "web", "run", "build", "--",
                           "--outDir", f"{build}/dist", "--emptyOutDir"], web_cpus)
-        run("web", ["npm", "--prefix", "web", "test"], web_cpus)
     if not only:
         run("docs", ["python3", "tests/check-docs.py"])
     if go:

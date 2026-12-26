@@ -107,6 +107,15 @@ class VerifyTest(unittest.TestCase):
                           and line.split()[1] in ("starting", "exit")]
                 self.assertEqual(events, ["starting", "exit"] * len(logs))
 
+    def test_small_runner_compiles_after_vitest(self):
+        # A cold import in a timed unit test must not compete with both
+        # compilers on a four-core runner. A failure still runs other checks.
+        for only in (None, "web"):
+            with self.subTest(only=only):
+                _, output = self.check(4, fail="web", only=only)
+                for gate in ("go-build", "web-build"):
+                    self.assertLess(output.index("web: exit 9"), output.index(f"{gate}: starting"))
+
     def test_only_failed_prerequisites_block_consumers(self):
         self.check(8, fail="go-build")
         self.check(8, fail="web-build")
