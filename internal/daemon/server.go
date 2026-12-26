@@ -45,7 +45,6 @@ type Config struct {
 	BackendOverrides map[string]BackendOverride // explicit CLI options by enabled instance ID
 	AutoBackends     bool                       // detect optional adapters when BackendConfigs is nil
 	fileRoot         string                     // first native file store
-	backendRoots     []string                   // additional private stores: defaults, overrides, resolved aliases
 	HandoffBytes     int                        // explicit byte cap, zero selects the adaptive default
 	autoHandoff      bool
 	IdleTimeout      time.Duration

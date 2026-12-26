@@ -604,7 +604,8 @@ The daemon polls by `(instanceId, provider)`. For example, Pi and native Codex l
 
 Call `fs.preview` only on an explicit click. Send the session subscribed on this connection, its displayed `bindingEpoch` **even when zero**, and the path. The daemon rechecks access, subscription, cwd and binding before replying. It accepts no draft cwd and starts no writer.
 
-- Use a path relative to the session cwd or an absolute path inside it (≤ 4096 bytes). Only single-link regular files owned by the daemon user qualify. No `..`, hidden components or symlinks, including in the cwd; state, agent and enabled backend roots are excluded.
+- Send an absolute path or one relative to the session cwd (≤ 4096 bytes). `..` and hidden components are allowed. The reply’s `path` is normalized relative to the cwd and may start with `../`.
+- The cwd is a base, not an access boundary. Any authenticated client with the required subscription can request supported files the daemon user can read, including those in other projects, the state directory and backend stores. Only regular files with a single hard link qualify. No path component may be a symlink.
 - Extension and content must match. PNG, JPEG, GIF and WebP: ≤ 8 MiB, ≤ 16,384 pixels per side and ≤ 16,777,216 pixels total. UTF-8 HTML and SVG: ≤ 1 MiB. Treat the returned base64 bytes as untrusted, not a URL. Never access the daemon host filesystem directly. Web renders SVG only as an image and isolates sanitized HTML without scripts, network access or related local files.
 - Malformed or incomplete parameters give `bad_request`; missing files, denied paths or access, and stale subscriptions or bindings all give `not_found`. Capacity limits give `busy`. For `unavailable`, check `reason`: `too_large` (byte limit) or `unsupported` (including invalid content or dimensions).
 

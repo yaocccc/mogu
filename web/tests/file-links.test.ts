@@ -58,13 +58,26 @@ describe('opt-in local file references', () => {
     expect(root.querySelector('pre code')?.textContent).toContain('next.html')
   })
 
+  it('keeps parent segments and hidden paths, decoding only Markdown destinations once', () => {
+    const root = render('../foo.png `ok/../file.jpg` [page](/.secret/view.html) .hidden.png ![](./.d/a.svg) ' +
+      '[other](tmp/%2e%2e/x.png) ![](%2ehidden.png) [file](file:///tmp/../x.png) `../../other/.cache/.plot.png` ' +
+      '请打开../图.png，图片在../../out.png。`.cache.dev/plot.png`')
+    expect([...root.querySelectorAll<HTMLButtonElement>(selector)].map(b => b.title)).toEqual([
+      '../foo.png', 'ok/../file.jpg', '/.secret/view.html', '.hidden.png', '.d/a.svg',
+      'tmp/../x.png', '.hidden.png', '/tmp/../x.png', '../../other/.cache/.plot.png',
+      '../图.png', '../../out.png', '.cache.dev/plot.png',
+    ])
+    expect(root.querySelector('[href], [src], img')).toBeNull()
+    expect(render('tmp/%2e%2e/x.png `%2ehidden.png`').querySelector(selector)).toBeNull()
+  })
+
   it('rejects unsafe destinations and does not extract path fragments from them', () => {
     const invalid = [
-      '../foo.png', 'ok/../file.jpg', '/.secret/view.html', '.hidden.png', './.d/a.svg', './/host/test.png',
+      './/host/test.png', '..//host/a.png', '../custom:/foo.png',
       '//host/foo.png', 'ftp://host/foo.png', 'file://host/tmp/x.png', 'file:/tmp/x.png', 'file:////host/x.png',
       'javascript:foo.png', 'data:text/html,foo.png', 'custom:/x.jpg', 'example.com/a.png', 'C:\\a.png',
-      'a.txt', 'foo.png.exe', 'a.png?q=b.png', 'a.html#foo.png', 'tmp/%2e%2e/x.png', '%2f%2fevil/a.png',
-      '%2ehidden.png', 'a%00.html', '%252e%252e/foo.png', '%FF.png', 'file:///tmp/../x.png',
+      'a.txt', 'foo.png.exe', 'a.png?q=b.png', 'a.html#foo.png', '%2f%2fevil/a.png',
+      'a%00.html', '%252e%252e/foo.png', '%FF.png',
       'internal/daemon/handle.go', 'v1.2.3', '100.0%', 'config.json', 'index.sqlite',
     ]
     for (const path of invalid) {

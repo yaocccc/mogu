@@ -65,7 +65,9 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 
 Assistant replies in active, subscribed, ready, non-read-only sessions add preview buttons to Markdown links, image references, inline-code paths, and simple bare paths (user messages, thinking, tool output, and code blocks do not; external links behave normally).
 
-Files are fetched only on click via `fs.preview` (never direct host reads) and must live under the session working directory without `..`, hidden segments, or symlinks. Limits: **8 MiB** for PNG/JPEG/GIF/WebP; **1 MiB** for SVG (rendered as an image) and HTML (`.htm`/`.html`, sandboxed static preview with no scripts, network, or sibling files — inline styles and embed images). See [protocol limits and errors](../docs/protocol.md#assistant-file-previews).
+Web calls `fs.preview` only on click and never reads the host directly. Use an absolute path or a path relative to the session working directory, including `../` and hidden directories. Authenticated clients with a session subscription can preview supported files the daemon user can read in **any directory**, including other projects. Symlinks and files with multiple hard links are not supported.
+
+Limits: **8 MiB** for PNG/JPEG/GIF/WebP; **1 MiB** for SVG (rendered as an image) and HTML (`.htm`/`.html`, sandboxed static preview with no scripts, network, or sibling files — inline styles and embed images). See [protocol limits and errors](../docs/protocol.md#assistant-file-previews).
 
 ### Differences from the terminal client
 
@@ -158,7 +160,9 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 在当前已订阅、就绪且非只读的会话中，助手回复里的 Markdown 链接、图片引用、行内代码路径与简单纯文本路径会自动显示预览按钮（用户消息、思考、工具输出与代码块除外；外链行为不变）。
 
-点击后才经 `fs.preview` 向 daemon 请求（浏览器不直读宿主文件），文件须位于会话工作目录内且不含 `..`、隐藏段或符号链接。上限：PNG/JPEG/GIF/WebP **8 MiB**；SVG（按图片显示）与 HTML（`.htm`/`.html`，沙箱静态预览，禁脚本、联网与邻近文件，建议内联样式并嵌入图片）**1 MiB**。详见[协议限制与错误](../docs/protocol.zh-CN.md#助手回复中的文件预览)。
+点击后 Web 才经 `fs.preview` 向 daemon 请求，浏览器不直接读取宿主文件。可以使用绝对路径或相对于会话工作目录的路径，支持 `../` 和隐藏目录。已认证且订阅了会话的客户端可预览**任意目录**中 daemon 运行用户能读取的受支持文件，包括其他项目中的文件。不支持符号链接或有多个硬链接的文件。
+
+上限：PNG/JPEG/GIF/WebP **8 MiB**；SVG（按图片显示）与 HTML（`.htm`/`.html`，沙箱静态预览，禁脚本、联网与邻近文件，建议内联样式并嵌入图片）**1 MiB**。详见[协议限制与错误](../docs/protocol.zh-CN.md#助手回复中的文件预览)。
 
 #### 与终端客户端的差异
 

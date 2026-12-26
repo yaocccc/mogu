@@ -45,10 +45,17 @@ describe('file preview boundary', () => {
     expect([...doc.querySelectorAll('[src]')].map(el => el.getAttribute('src'))).toEqual(['data:image/png;base64,YQ=='])
   })
 
+  it('accepts normalized cwd-relative replies outside the project', () => {
+    expect(decodePreview({ ...html('ok'), path: '../x.html' }).path).toBe('../x.html')
+    const path = '../../other/.cache/.icon.svg'
+    expect(decodePreview({ ...svg, path }).path).toBe(path)
+  })
+
   it('rejects MIME confusion, malformed bytes, invalid paths and oversize replies', () => {
     const file = html('<p>hi</p>')
     for (const bad of [{ mimeType: 'text/html;charset=utf-8' }, { mimeType: 'application/javascript' },
-      { mimeType: 'image/jpeg' }, { path: '../x.html' }, { path: '/x.html' }, { data: 'Zm9v!' },
+      { mimeType: 'image/jpeg' }, { path: '../a/../x.html' }, { path: '/x.html' },
+      { path: '.././x.html' }, { path: '..//x.html' }, { path: 'https://host/x.html' }, { path: 'data:x.html' }, { data: 'Zm9v!' },
       { data: 'ab==' }, { data: '/w==' }, { data: 'AAAA'.repeat(350000) }]) {
       expect(() => decodePreview({ ...file, ...bad })).toThrow()
     }
@@ -142,7 +149,11 @@ describe('assistant file preview', () => {
     expect(w.find('img').exists()).toBe(false)
     await w.get('[data-testid="file-preview-retry"]').trigger('click')
     await fail('fs.preview', 'not_found')
-    expect(w.text()).toContain('not found')
+    expect(w.text()).toContain('File not found.')
+    language.value = 'zh'
+    await nextTick()
+    expect(w.text()).toContain('找不到文件。')
+    language.value = 'en'
     await w.get('[data-testid="file-preview-retry"]').trigger('click')
     await fail('fs.preview', 'unavailable', 'unsupported')
     expect(w.text()).toContain('Unsupported')

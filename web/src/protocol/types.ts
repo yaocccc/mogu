@@ -130,6 +130,7 @@ interface Calls {
   [Methods.DashboardUnsubscribe]: [undefined]
   [Methods.FSDirs]: [FSDirsParams, FSDirsResult]
   [Methods.FSFiles]: [FSFilesParams, FSFilesResult]
+  // Accepts absolute or cwd-relative paths; the result is cwd-relative and may start with ../.
   [Methods.FSPreview]: [FSPreviewParams, FSPreviewResult]
   [Methods.FSGit]: [FSGitParams, FSGitResult]
   [Methods.SessionNew]: [SessionNewParams, SessionOpened]
