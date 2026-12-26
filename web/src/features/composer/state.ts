@@ -1,5 +1,5 @@
-import { markRaw, reactive, watch } from 'vue'
-import { once } from '@/lib/once'
+import { effectScope, markRaw, reactive, watch } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
 import { discoverCommands, getTab, isDraft, sessionAction, sessions, type Tab } from '@/stores/sessions'
@@ -85,55 +85,78 @@ export async function loadCommands(tab: Tab | null): Promise<void> {
   }
 }
 
+let stopComposerWatches: (() => void) | undefined
+let composerResetHooked = false
+
 /** installComposerState drops per-connection caches and per-tab state of closed tabs. */
-export const installComposerState = once(() => {
+export function installComposerState(): void {
+  if (stopComposerWatches) return
   const drop = () => {
     composer.commands = {}
     composer.panelTab = ''
   }
-  watch(() => sessions.tabs.map(t => sessionAction(t, 'commands')?.key ?? '').join('\0'), joined => {
-    const existing = Object.keys(composer.commands)
-    if (!existing.length) return
-    const active = new Set(joined.split('\0').filter(Boolean))
-    for (const key of existing) if (!active.has(key)) delete composer.commands[key]
-  }, { flush: 'sync' })
-  watch(() => connection.generation, drop)
+  if (!composerResetHooked) {
+    composerResetHooked = true
+    // Another daemon: its session handles and commands are not the old one's.
+    onReset(drop)
+  }
+  const scope = effectScope(true)
+  scope.run(() => {
+    watch(() => sessions.tabs.map(t => sessionAction(t, 'commands')?.key ?? '').join('\0'), joined => {
+      const existing = Object.keys(composer.commands)
+      if (!existing.length) return
+      const active = new Set(joined.split('\0').filter(Boolean))
+      for (const key of existing) if (!active.has(key)) delete composer.commands[key]
+    }, { flush: 'sync' })
+    watch(() => connection.generation, drop)
 
-  // Another daemon: its session handles and commands are not the old one's.
-  onReset(drop)
-  watch(returned, () => {
-    for (const [id, images] of Object.entries(returned)) {
-      const tab = getTab(id)
-      if (tab && images.length) updateImages(tab, [...attachmentsOf(id), ...images.map(i => ({...i, id:localId('img'), name:'image', size:Math.floor(i.data.replace(/=+$/, '').length * 3/4)}))])
-      delete returned[id]
-    }
-  })
-  // Move images before a new draft can claim the old key, even in the same tick.
-  watch(() => sessions.tabs.map(tab => [tab.id, attachmentKey(tab)] as const), (rows, prev) => {
-    const previous = new Map(prev)
-    for (const [id, key] of rows) {
-      const old = previous.get(id)
-      if (!key || old === key) continue
-      const before = composer.attachments[id]
-      if (old && before?.length) {
-        memoryImages.delete(old)
-        memoryImages.set(key, before)
-      } else if (memoryImages.has(key)) composer.attachments[id] = memoryImages.get(key)!
-    }
-  }, { immediate: true, flush: 'sync' })
-  watch(draftImagesReset, () => {
-    for (const tab of sessions.tabs) {
-      if (isDraft(tab) && !tab.file && !tab.creationId) {
-        delete composer.attachments[tab.id]
+    watch(returned, () => {
+      for (const [id, images] of Object.entries(returned)) {
+        const tab = getTab(id)
+        if (tab && images.length) updateImages(tab, [...attachmentsOf(id), ...images.map(i => ({...i, id:localId('img'), name:'image', size:Math.floor(i.data.replace(/=+$/, '').length * 3/4)}))])
+        delete returned[id]
       }
-    }
-  }, { flush: 'sync' })
-  watch(
-    () => sessions.tabs.map((t) => t.id).join(','),
-    () => {
-      const ids = new Set(sessions.tabs.map((t) => t.id))
-      for (const id of Object.keys(composer.attachments)) if (!ids.has(id)) delete composer.attachments[id]
-      if (composer.panelTab && !ids.has(composer.panelTab)) composer.panelTab = ''
-    },
-  )
+    })
+    // Move images before a new draft can claim the old key, even in the same tick.
+    watch(() => sessions.tabs.map(tab => [tab.id, attachmentKey(tab)] as const), (rows, prev) => {
+      const previous = new Map(prev)
+      for (const [id, key] of rows) {
+        const old = previous.get(id)
+        if (!key || old === key) continue
+        const before = composer.attachments[id]
+        if (old && before?.length) {
+          memoryImages.delete(old)
+          memoryImages.set(key, before)
+        } else if (memoryImages.has(key)) composer.attachments[id] = memoryImages.get(key)!
+      }
+    }, { immediate: true, flush: 'sync' })
+    watch(draftImagesReset, () => {
+      for (const tab of sessions.tabs) {
+        if (isDraft(tab) && !tab.file && !tab.creationId) {
+          delete composer.attachments[tab.id]
+        }
+      }
+    }, { flush: 'sync' })
+    watch(
+      () => sessions.tabs.map((t) => t.id).join(','),
+      () => {
+        const ids = new Set(sessions.tabs.map((t) => t.id))
+        for (const id of Object.keys(composer.attachments)) if (!ids.has(id)) delete composer.attachments[id]
+        if (composer.panelTab && !ids.has(composer.panelTab)) composer.panelTab = ''
+      },
+    )
+  })
+  stopComposerWatches = () => scope.stop()
+}
+
+registerTestReset(() => {
+  stopComposerWatches?.()
+  stopComposerWatches = undefined
+}, 'teardown')
+
+registerTestReset(() => {
+  composer.panelTab = ''
+  composer.attachments = {}
+  composer.commands = {}
+  loading.clear()
 })

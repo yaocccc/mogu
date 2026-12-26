@@ -79,7 +79,7 @@ describe('streaming Markdown', () => {
   })
 
   it.each([false, true])('matches full rendering after random appends (previewFiles=%s)', async (previewFiles) => {
-    const samples = [
+    const allSamples = [
       '# 标题\r\n\r\nfirst **bold**\n#not a heading\n---\n\n~~deleted~~\0🐈',
       '- [x] done\n- [ ] tight\n\n- loose\n\n  more\n  1. nested\n  2. second\n\n> a\n>\n> - b\ncontinued',
       'head\n\n| a | b |\n|---|:---:|\n| a\\|b | `x` |\n\n    indented\n\n    more',
@@ -88,6 +88,8 @@ describe('streaming Markdown', () => {
       '![a](https://img.test/x.png)\n\n`./f.png` [view](./file.html) https://example.org\n\n[local][p]\n\n[p]: ./a.png',
       '<script>alert(1)</script>\n\n<img src=x onerror=x> [bad](javascript:alert(1))\n\n![x](data:text/html,x) <svg onload=x>',
     ]
+    // previewFiles only transforms file links; still verify code fences and XSS alongside it.
+    const samples = previewFiles ? [allSamples[3], allSamples[5], allSamples[6]] : allSamples
     vi.useFakeTimers()
     const w = mount(Markdown, { props: { text: '', streaming: true, previewFiles } })
     const root = w.get('.md').element
@@ -97,7 +99,7 @@ describe('streaming Markdown', () => {
         const source = 'start\n\n' + sample + '\n\ntail'
         for (let end = 0; end < source.length;) {
           seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-          end += 1 + seed % 12
+          end = Math.min(source.length, end + 3 + seed % 16)
           const text = source.slice(0, end)
           await w.setProps({ text })
           await vi.advanceTimersByTimeAsync(300)

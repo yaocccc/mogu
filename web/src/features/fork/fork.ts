@@ -6,6 +6,7 @@ import { call, isOpen } from '@/stores/connection'
 import { getTab, openSession, sessionAction, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { messages, t } from '@/lib/i18n'
+import { registerTestReset } from '@/lib/testReset'
 
 /**
  * The daemon copies the conversation up to the end of the chosen turn's
@@ -168,3 +169,7 @@ export function forkChoices(items: Item[]): ForkChoice[] {
   }
   return out.reverse()
 }
+
+registerTestReset(() => {
+  for (const key of Object.keys(forking)) delete forking[key]
+})

@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, pageErrors, pairPage, shot } from './helpers.mjs'
-import { routeRPC } from './rpc.mjs'
+import { browserFixture, shot } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -18,29 +17,32 @@ function viewport(page, height, offsetTop, scale = 1) {
 }
 
 test('phone: scrolling past a long transcript with deferred history never scrolls the shell', async t => {
-  const context = await site.browser.newContext({ viewport: { width: 390, height: 650 }, isMobile: true, hasTouch: true })
+  let armed = false
+  const { context, page, errors } = await site.open({ width: 390, height: 650 }, {
+    isMobile: true,
+    hasTouch: true,
+    routeRPC: () => ({
+      response(f) {
+        if (!armed || !f.result?.meta || !Array.isArray(f.result.items)) return
+        f.result.itemBase = 0
+        f.result.items = [
+          { id: 'before', role: 'user', text: 'Earlier line\n'.repeat(120) },
+          { id: 'pending', role: 'user', deferredBytes: 1234 },
+          { id: 'after', role: 'user', text: 'Later line\n'.repeat(120) },
+        ]
+        return f
+      },
+    }),
+  })
   t.after(() => context.close())
-  const page = await context.newPage()
   page.setDefaultTimeout(10000)
-  await pairPage(page, site.base)
   const input = page.getByTestId('composer-input')
   await input.fill('Viewport history fixture')
   await page.getByTestId('send').tap()
   await page.getByText('Fixture prompt completed').first().waitFor()
 
   // Keep a placeholder well above the visible history, but within the non-lazy tail.
-  await routeRPC(context, site.base, () => ({
-    response(f) {
-      if (!f.result?.meta || !Array.isArray(f.result.items)) return
-      f.result.itemBase = 0
-      f.result.items = [
-        { id: 'before', role: 'user', text: 'Earlier line\n'.repeat(120) },
-        { id: 'pending', role: 'user', deferredBytes: 1234 },
-        { id: 'after', role: 'user', text: 'Later line\n'.repeat(120) },
-      ]
-      return f
-    },
-  }))
+  armed = true
   await page.reload()
   const transcript = page.getByTestId('transcript')
   await transcript.getByTestId('history-deferred').waitFor({ state: 'attached' })
@@ -67,16 +69,14 @@ test('phone: scrolling past a long transcript with deferred history never scroll
     })
     assert.deepEqual(layout, { page: 0, main: 0, overflow: 0, header: top, composer: top + height })
   }
+  assert.deepEqual(errors, [])
 })
 
 test('phone keyboard, visual panning, pinch and safe area: shell, drawer, modal and popover', async t => {
-  const context = await site.browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { isMobile: true, hasTouch: true })
   t.after(() => context.close())
-  const page = await context.newPage()
   page.setDefaultTimeout(5000)
   const cdp = await context.newCDPSession(page)
-  const errors = pageErrors(page)
-  await pairPage(page, site.base)
   const input = page.getByTestId('composer-input')
   await input.tap()
   await input.fill('My draft')

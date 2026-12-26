@@ -1,6 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
+import { registerTestReset } from '@/lib/testReset'
 import { pluginSidebarOf } from '@/stores/daemon'
 import { sidebarVisible, widgetTitle } from '@/stores/pluginWidgets'
 import { loadPref, prefKey, savePref, usePref } from '@/stores/prefs'
@@ -140,3 +141,7 @@ export function moveSection(id: string, target: string) {
   next.splice(to, 0, id)
   save(next)
 }
+
+registerTestReset(() => {
+  saved.value = normalizeOrder(loadPref(key, []))
+})

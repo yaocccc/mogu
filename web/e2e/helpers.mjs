@@ -27,15 +27,28 @@ export async function holdRow(page, row, move = 0) {
   }
 }
 
+function readPrimaryDaemon() {
+  const stateDir = process.env.MOGU_STATE_DIR
+  if (!stateDir) return null
+  try {
+    return JSON.parse(readFileSync(join(stateDir, 'daemon.json'), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+const primaryDaemon = (!process.env.MOGU_URL || !process.env.MOGU_TOKEN || !process.env.MOGU_SOCKET)
+  ? readPrimaryDaemon() : null
+
 export const env = {
-  url: process.env.MOGU_URL ?? '',
-  token: process.env.MOGU_TOKEN ?? '', // the master token: must never reach the browser
-  socket: process.env.MOGU_SOCKET ?? '',
+  url: process.env.MOGU_URL || primaryDaemon?.url || '',
+  token: process.env.MOGU_TOKEN || primaryDaemon?.token || '', // the master token: must never reach the browser
+  socket: process.env.MOGU_SOCKET || primaryDaemon?.socket || '',
   dist: process.env.WEB_DIST ?? '',
   shots: process.env.SHOT_DIR ?? '',
 }
 
-if (!env.url || !env.token || !env.socket || !env.dist) {
+if (!env.dist || (!process.env.MOGU_NO_PRIMARY_DAEMON && (!env.url || !env.token || !env.socket))) {
   throw new Error('run the e2e tests through scripts/e2e.sh')
 }
 
@@ -69,26 +82,29 @@ export async function serve(dir = env.dist) {
   return { base: 'http://127.0.0.1:' + port, close: () => new Promise((r) => server.close(r)) }
 }
 
-/** launch starts headless Chromium from the local Playwright cache (never downloads). */
+/** launch connects to the shared Chromium server when provided, else launches locally. */
 export async function launch() {
+  if (process.env.MOGU_BROWSER_WS) return chromium.connect(process.env.MOGU_BROWSER_WS)
   return chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined })
 }
 
-// Each suite still starts its own server and browser and each open creates a new context.
+// Each suite starts its own HTTP server and connects to the shared Chromium
+// server (or launches one); every open creates a fresh isolated BrowserContext.
 // Pair one real Noise device credential per sandbox daemon so tests that are not
 // exercising the pairing UI skip repeating the interactive PIN/approval round-trip.
 export function browserFixture(prepare) {
   let browser, server, paired
   before(async () => {
-    const [, , { credential, deviceId }] = await Promise.all([
+    const [, , pair] = await Promise.all([
       serve().then(s => (server = s)),
       launch().then(b => (browser = b)),
       (async () => {
         if (prepare) await prepare()
+        if (!env.url || !env.socket) return null
         return pairDevice('e2e')
       })(),
     ])
-    paired = { url: env.url, credential, deviceId }
+    if (pair) paired = { url: env.url, credential: pair.credential, deviceId: pair.deviceId }
   })
   after(async () => {
     try {
@@ -100,6 +116,7 @@ export function browserFixture(prepare) {
   return {
     get browser() { return browser },
     get base() { return server.base },
+    get paired() { return paired },
     open: (viewport, opts) => open(browser, server.base, viewport, opts?.onWire || opts?.pair ? opts : { ...opts, paired: opts?.paired ?? paired }),
   }
 }
@@ -108,7 +125,7 @@ export async function waitBeforeDeadline(fn, ms, what) {
   const end = Date.now() + ms
   while (Date.now() < end) {
     if (await fn()) return
-    await new Promise((r) => setTimeout(r, 100))
+    await new Promise((r) => setTimeout(r, 25))
   }
   throw new Error('timed out waiting for ' + what)
 }
@@ -120,7 +137,26 @@ export async function poll(fn, ms, timeoutMessage) {
     const value = await fn()
     if (value) return value
     if (Date.now() > end) throw new Error(timeoutMessage)
-    await new Promise((r) => setTimeout(r, 50))
+    await new Promise((r) => setTimeout(r, 20))
+  }
+}
+
+/** waitForDrawer waits deterministically for the phone sidebar drawer slide transition to finish. */
+export async function waitForDrawer(page, isOpen = true) {
+  if (isOpen) {
+    await page.getByTestId('new-session').waitFor()
+    await page.waitForFunction(() => {
+      const box = document.querySelector('aside[aria-hidden="false"]')?.getBoundingClientRect()
+      return !!box && box.width > 0 && box.left >= -0.5 && box.right <= innerWidth + 0.5
+    }, null, { timeout: 5000 })
+  } else {
+    await page.waitForFunction(() => {
+      const aside = document.querySelector('aside[aria-hidden]')
+      if (!aside) return true
+      if (aside.getAttribute('aria-hidden') !== 'true') return false
+      const box = aside.getBoundingClientRect()
+      return getComputedStyle(aside).visibility === 'hidden' || box.right <= 1
+    }, null, { timeout: 5000 })
   }
 }
 
@@ -185,7 +221,7 @@ export class RoutedWire extends Wire {
       // Wake the serial sender as soon as the event arrives. Always check the
       // receipt and keep polling if the event raced the previous query.
       await new Promise(resolve => {
-        const timer = setTimeout(resolve, 50)
+        const timer = setTimeout(resolve, 25)
         this.onCompleted = id => {
           if (id !== operationId) return
           clearTimeout(timer)
@@ -347,8 +383,12 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   const page = await context.newPage()
   const errors = opts.errors ?? []
   if (opts.clock) await page.clock.install()
+  if (opts.initScript) {
+    if (Array.isArray(opts.initScript)) await page.addInitScript(...opts.initScript)
+    else await page.addInitScript(opts.initScript)
+  }
   if (opts.routeRPC) await routeRPC(context, base, opts.routeRPC)
-  if (opts.onSocket) await observeRPC(page, base, opts.onSocket)
+  if (opts.onSocket) await observeRPC(page, base, opts.onSocket, opts.socketFilter)
   if (opts.onWire) page.on('websocket', opts.onWire)
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {
@@ -359,7 +399,7 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
   })
   // Nothing is fetched except the app itself, the daemons' WebSockets and
   // their /healthz (asked only after a failed connection).
-  const daemonHosts = new Set([env.url, ...(opts.daemons ?? [])].map((u) => new URL(u).host))
+  const daemonHosts = new Set([env.url, ...(opts.daemons ?? [])].filter(Boolean).map((u) => new URL(u).host))
   page.on('request', (r) => {
     const u = new URL(r.url())
     const local = u.protocol === 'data:' || u.protocol === 'blob:' || r.url().startsWith(base + '/') || r.url() === base
@@ -419,9 +459,9 @@ export async function newLiveSession(page, wire) {
   await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'hi')
   let handle = ''
-  for (let i = 0; i < 50 && !handle; i++) {
+  for (let i = 0; i < 200 && !handle; i++) {
     handle = (await wire.call('sessions.live', {})).sessions.map((s) => s.session).find((s) => !known.has(s)) ?? ''
-    if (!handle) await page.waitForTimeout(100)
+    if (!handle) await page.waitForTimeout(25)
   }
   assert.ok(handle, 'no new session')
   return handle
@@ -434,10 +474,14 @@ export async function installPlugins(ids) {
   assert.equal(process.env.HOME, join(root, 'home'))
   assert.equal(process.env.MOGU_STATE_DIR, join(root, 'state'))
   const dir = join(root, 'state', 'plugins')
-  await mkdir(dir, { mode: 0o700 })
+  await mkdir(dir, { recursive: true, mode: 0o700 })
   for (const id of ids) {
     const code = await readFile(new URL(`../../examples/plugins/${id}.lua`, import.meta.url))
-    await writeFile(join(dir, id + '.lua'), code, { flag: 'wx', mode: 0o600 })
+    try {
+      await writeFile(join(dir, id + '.lua'), code, { flag: 'wx', mode: 0o600 })
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err
+    }
   }
   const wire = new Wire()
   await wire.connect()
@@ -591,7 +635,7 @@ export async function startDaemon(name) {
     } catch {
       /* not yet */
     }
-    await new Promise((r) => setTimeout(r, 100))
+    await new Promise((r) => setTimeout(r, 20))
   }
   if (!found?.url) {
     kill()

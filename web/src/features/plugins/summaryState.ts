@@ -1,5 +1,6 @@
-import { reactive, watch } from 'vue'
+import { effectScope, reactive, watch } from 'vue'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import { remember } from '@/lib/recent'
 import { connection, onReset } from '@/stores/connection'
 import * as sessionModule from '@/stores/sessions'
@@ -21,15 +22,17 @@ const drafts = new WeakMap<Tab, Presentation>()
 const installTransfer = once(() => {
   const store = Object.prototype.hasOwnProperty.call(sessionModule, 'sessions') ? sessionModule.sessions : null
   if (!store?.tabs) return
-  watch(
-    () => store.tabs.map(t => t.logicalId ? `${t.id}\0${t.logicalId}` : '').join('\n'),
-    () => {
-      for (const tab of store.tabs) {
-        if (tab.logicalId && drafts.has(tab)) summaryState(tab)
-      }
-    },
-    { flush: 'sync' },
-  )
+  effectScope(true).run(() => {
+    watch(
+      () => store.tabs.map(t => t.logicalId ? `${t.id}\0${t.logicalId}` : '').join('\n'),
+      () => {
+        for (const tab of store.tabs) {
+          if (tab.logicalId && drafts.has(tab)) summaryState(tab)
+        }
+      },
+      { flush: 'sync' },
+    )
+  })
   onReset(() => sessions.clear())
 })
 
@@ -49,3 +52,7 @@ export function summaryState(tab: Tab | null): Presentation {
   remember(sessions, key, state, MAX_SESSIONS)
   return state
 }
+
+registerTestReset(() => {
+  sessions.clear()
+})

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { Item, Working } from '@/protocol/types'
 import { imageURL, displayImages } from '@/lib/images'

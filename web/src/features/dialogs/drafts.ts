@@ -1,4 +1,5 @@
 import { remember } from '@/lib/recent'
+import { registerTestReset } from '@/lib/testReset'
 
 // Answers held by dialog and slot while the user visits another tab.
 const states = new Map<string, Map<string, unknown>>()
@@ -45,3 +46,8 @@ export function firstShow(key: string): boolean {
   if (seen.size > 256) seen.delete(seen.values().next().value as string)
   return true
 }
+
+registerTestReset(() => {
+  states.clear()
+  seen.clear()
+})

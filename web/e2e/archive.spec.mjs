@@ -4,8 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launch, pairPage, serve, startDaemon, Wire } from './helpers.mjs'
-import { observeRPC } from './rpc.mjs'
+import { launch, open, pairDevice, serve, startDaemon, Wire } from './helpers.mjs'
 
 const stress = process.env.MOGU_STRESS === '1'
 const sampleCount = stress ? 34 : 22
@@ -24,28 +23,34 @@ test(`clear the entire archive of ${sampleCount} native Pi sessions`, async t =>
     writeFileSync(file, `${JSON.stringify(header)}\n${JSON.stringify(entry)}\n`, { flag: 'wx', mode: 0o600 })
     return file
   })
-  const daemon = await startDaemon('archive')
+  const [daemon, server, browser] = await Promise.all([
+    startDaemon('archive'),
+    serve(),
+    launch(),
+  ])
   t.after(() => daemon.stop())
-  const server = await serve()
   t.after(() => server.close())
-  const browser = await launch()
   t.after(() => browser.close())
+  const { credential, deviceId } = await pairDevice('e2e', daemon)
   const archived = new Set()
   const requests = new Map()
   const results = []
-  const page = await browser.newPage({ locale: 'en-US' })
-  await observeRPC(page, server.base, socket => {
-    socket.on('framesent', ({ payload }) => {
-      const { id, method, params } = JSON.parse(payload)
-      if (method === 'sessions.hide') archived.add(params.logicalId)
-      if (method === 'sessions.delete') requests.set(id, params)
-    })
-    socket.on('framereceived', ({ payload }) => {
-      const { id, error } = JSON.parse(payload)
-      if (requests.has(id)) results.push(error?.reason ?? error?.code ?? 'ok')
-    })
+  const { context, page, errors } = await open(browser, server.base, undefined, {
+    paired: { url: daemon.url, credential, deviceId },
+    daemons: [daemon.url],
+    onSocket(socket) {
+      socket.on('framesent', ({ payload }) => {
+        const { id, method, params } = JSON.parse(payload)
+        if (method === 'sessions.hide') archived.add(params.logicalId)
+        if (method === 'sessions.delete') requests.set(id, params)
+      })
+      socket.on('framereceived', ({ payload }) => {
+        const { id, error } = JSON.parse(payload)
+        if (requests.has(id)) results.push(error?.reason ?? error?.code ?? 'ok')
+      })
+    },
   })
-  await pairPage(page, server.base, daemon)
+  t.after(() => context.close())
   await page.getByTestId('open-resume').click()
   await page.getByTestId('resume-all').click()
   const rows = page.getByRole('option').filter({ hasText: 'Archive sample' })
@@ -94,4 +99,5 @@ test(`clear the entire archive of ${sampleCount} native Pi sessions`, async t =>
   assert.equal(requests.size, files.length)
   assert.deepEqual(new Set(requests.values()), new Set([...archived].map(archivedId => ({ archivedId }))))
   assert.ok(files.every(file => !existsSync(file)))
+  assert.deepEqual(errors, [])
 })

@@ -1,5 +1,6 @@
 import { ref, watch, type Ref } from 'vue'
 import { readJSON, storageKey, writeJSON } from '@/lib/storage'
+import { registerTestReset } from '@/lib/testReset'
 import { connection } from './connection'
 
 /**
@@ -26,9 +27,16 @@ export function savePref(key: string, value: unknown, scope: PrefScope = 'global
  * `validate` rejects stored values of the wrong shape.
  */
 export function usePref<T>(key: string, fallback: T, validate?: (v: unknown) => boolean): Ref<T> {
-  let initial = loadPref<T>(key, fallback)
-  if (validate && !validate(initial)) initial = fallback
-  const r = ref(initial) as Ref<T>
-  watch(r, (v) => savePref(key, v), { deep: true })
+  const read = (): T => {
+    const initial = loadPref<T>(key, fallback)
+    return validate && !validate(initial) ? structuredClone(fallback) : initial
+  }
+  const r = ref(read()) as Ref<T>
+  let silent = false
+  watch(r, (v) => { if (!silent) savePref(key, v) }, { deep: true, flush: 'sync' })
+  registerTestReset(() => {
+    silent = true
+    try { r.value = read() } finally { silent = false }
+  })
   return r
 }

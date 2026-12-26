@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import type { Item, Working } from '@/protocol/types'
 import { timeOf, workingText } from '@/lib/working'
 import { onReset } from '@/stores/connection'
@@ -59,3 +60,8 @@ export function recordRun(key: string, w: Working | undefined, items: readonly I
   entry.set(target, workingText(w, timeOf(w.ended), false))
   return true
 }
+
+registerTestReset(() => {
+  runs.clear()
+  recorded.clear()
+})

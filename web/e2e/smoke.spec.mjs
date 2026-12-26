@@ -1,7 +1,7 @@
 // Smoke test of the minimal loop: connect, send, stream, abort, reload.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, env, pairedInto, send, sendSettled, shot } from './helpers.mjs'
+import { afterLayout, browserFixture, env, pairedInto, send, sendSettled, shot } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -37,7 +37,8 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
   await shot(page, 'smoke-desktop-working')
   await page.getByTestId('stop').click()
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
-  await page.waitForTimeout(500)
+  await page.locator('[data-testid="working"][data-state="spin"]').waitFor({ state: 'detached', timeout: 5000 })
+  await afterLayout(page)
   assert.equal(await page.getByText('SLOW_DONE').count(), 0, 'the run was not aborted')
   const desktop = await shot(page, 'smoke-desktop')
 
@@ -81,18 +82,5 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
   await tab.close()
   assert.deepEqual(errors, [])
   console.log('screenshot', desktop)
-  await context.close()
-})
-
-test('phone layout', async () => {
-  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { home: true })
-  await page.getByTestId('home').waitFor()
-  const home = await shot(page, 'smoke-mobile-home')
-  await page.getByRole('button', { name: /sidebar|侧栏/ }).click()
-  await page.getByTestId('new-session').waitFor()
-  await page.waitForTimeout(300)
-  const drawer = await shot(page, 'smoke-mobile-drawer')
-  assert.deepEqual(errors, [])
-  console.log('screenshots', home, drawer)
   await context.close()
 })

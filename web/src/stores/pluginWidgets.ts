@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
+import { registerTestReset } from '@/lib/testReset'
 import type { PluginWidget } from '@/protocol/types'
 import { daemon } from './daemon'
 import { loadPref, savePref } from './prefs'
@@ -51,8 +52,11 @@ export const pluginWidgets = computed(() => registrations.value.widgets)
 export const summaryWidgets = computed(() => registrations.value.summaries)
 
 const SIDEBAR_KEY = 'hiddenPluginSidebar'
-const stored = loadPref<unknown>(SIDEBAR_KEY, [])
-const hiddenSidebar = ref(new Set<string>(Array.isArray(stored) ? stored.filter(s => typeof s === 'string' && cardID.test(s)) : []))
+function readHiddenSidebar(): Set<string> {
+  const stored = loadPref<unknown>(SIDEBAR_KEY, [])
+  return new Set<string>(Array.isArray(stored) ? stored.filter(s => typeof s === 'string' && cardID.test(s)) : [])
+}
+const hiddenSidebar = ref(readHiddenSidebar())
 export const sidebarVisible = (id: string) => !hiddenSidebar.value.has(id)
 
 export function toggleSidebarWidget(id: string): void {
@@ -61,3 +65,7 @@ export function toggleSidebarWidget(id: string): void {
   else hiddenSidebar.value.delete(id)
   savePref(SIDEBAR_KEY, [...hiddenSidebar.value])
 }
+
+registerTestReset(() => {
+  hiddenSidebar.value = readHiddenSidebar()
+})

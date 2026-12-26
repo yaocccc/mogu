@@ -1,12 +1,13 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
-import { flush, loadPageStores, scriptedSockets, startTestDaemon, trackRequests } from './helpers'
+import * as previews from '@/stores/modelPreviews'
+import { flush, info, loadPageStores, resetTestPage, scriptedSockets, startTestDaemon, trackRequests } from './helpers'
 
 async function setup() {
-  vi.resetModules()
+  resetTestPage()
   const env = await loadPageStores()
   const sockets = scriptedSockets(env.connection.setSocketFactory)
-  const previews = await import('@/stores/modelPreviews')
   return { ...env, ...sockets, ...trackRequests(sockets.sock), previews }
 }
 
@@ -63,7 +64,7 @@ describe('model previews', () => {
       await vi.advanceTimersByTimeAsync(1000)
       const s = env.sock()
       s.open()
-      s.reply(s.request(Methods.DaemonInfo)!.id!, (await import('./helpers')).info())
+      s.reply(s.request(Methods.DaemonInfo)!.id!, info())
       await flush()
       expect(env.connection.connection.generation).toBe(generation + 1)
       expect(env.previews.previews.value).toEqual({})

@@ -1,4 +1,5 @@
 import { ref, shallowReactive } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import type { Image } from '@/protocol/types'
 import { connection } from './connection'
 import type { Tab } from './sessions'
@@ -39,3 +40,8 @@ export function forgetSessionImages(target: { logicalId?: string; file?: string 
   if (target.logicalId) memoryImages.delete(imageKey('logical', target.logicalId))
   if (target.file) memoryImages.delete(imageKey('file', target.file))
 }
+
+registerTestReset(() => {
+  memoryImages.clear()
+  draftImagesReset.value = 0
+})

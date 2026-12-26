@@ -1,16 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { installFeatures } from '@/features'
+import * as i18n from '@/lib/i18n'
 import { Codes, Events, Methods } from '@/protocol/types'
 import type { Frame, PluginList } from '@/protocol/types'
-import { flush, info, scriptedSockets } from '../../../tests/helpers'
+import * as connection from '@/stores/connection'
+import * as daemonStore from '@/stores/daemon'
+import { flush, info, resetTestPage, scriptedSockets } from '../../../tests/helpers'
+import * as plugins from './plugins'
+import PluginsSection from './PluginsSection.vue'
+import SettingsModal from './SettingsModal.vue'
 
 async function setup(infoFields: Record<string, unknown> = {}) {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const plugins = await import('./plugins')
-  const i18n = await import('@/lib/i18n')
+  resetTestPage()
   i18n.language.value = 'en'
   daemonStore.installDaemonStore()
   plugins.installPluginSettings()
@@ -39,17 +41,14 @@ async function setup(infoFields: Record<string, unknown> = {}) {
   await open()
   await ready
   const count = (method: string) => sock().sent.filter((f) => f.method === method).length
-  const { mount } = await import('@vue/test-utils')
-  const Section = (await import('./PluginsSection.vue')).default
   const show = async () => {
-    const w = mount(Section)
+    const w = mount(PluginsSection)
     await flush(10)
     return w
   }
   const showSettings = async (section: string) => {
-    const { installFeatures } = await import('@/features')
     installFeatures()
-    const w = mount((await import('./SettingsModal.vue')).default)
+    const w = mount(SettingsModal)
     await w.get(`[data-testid="settings-tab-${section}"]`).trigger('click')
     await flush(10)
     return w
@@ -504,6 +503,72 @@ describe('plugin settings', () => {
     expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, true])
     await rows[2].trigger('change')
     expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, false])
+    expect(count(Methods.PluginsSetEnabled)).toBe(0)
+    w.unmount()
+  })
+
+  it('syncs card and sidebar visibility across Plugins and Dashboard settings tabs and preserves order across reloads', async () => {
+    const pluginWidgets = [
+      { kind: 'card', id: 'todo.tasks', title: 'Todo' },
+      { kind: 'sidebar', id: 'todo.tasks', title: 'Todo' },
+      { kind: 'card', id: 'buildStats.usage', title: 'Build progress' },
+      { kind: 'card', id: 'buildStats.queue', title: 'Build queue' },
+      { kind: 'card', id: 'storage.usage', title: 'Disk usage' },
+    ]
+    const { reply, sock, count } = await setup({ pluginWidgets })
+    const layout = await import('../dashboard/layout')
+    installFeatures()
+    const w = mount(SettingsModal)
+    await w.get('[data-testid="settings-tab-plugins"]').trigger('click')
+    await flush(10)
+    await reply(Methods.PluginsList, list({
+      plugins: [
+        { id: 'todo', name: 'Todo', description: '', enabled: true, active: true, available: true },
+        { id: 'buildStats', name: 'Build', description: '', enabled: true, active: true, available: true },
+        { id: 'storage', name: 'Storage', description: '', enabled: true, active: true, available: true },
+      ],
+    }))
+    const toggle = (id: string) => w.get<HTMLInputElement>(`[data-widget-toggle="${id}"]`)
+    await toggle('card:todo.tasks').setValue(false)
+    await toggle('card:buildStats.queue').setValue(false)
+    await toggle('card:storage.usage').setValue(false)
+    await toggle('sidebar:todo.tasks').setValue(false)
+    expect(layout.enabled('card:todo.tasks')).toBe(false)
+    expect(layout.enabled('card:buildStats.usage')).toBe(true)
+    expect(layout.enabled('card:buildStats.queue')).toBe(false)
+    expect(layout.enabled('card:storage.usage')).toBe(false)
+
+    await w.get('[data-testid="settings-tab-dashboard"]').trigger('click')
+    await flush(10)
+    expect(w.find('[data-widget="plugin-meters"]').exists()).toBe(false)
+    const todoRow = () => w.get('[data-widget="card:todo.tasks"]')
+    expect(todoRow().get<HTMLInputElement>('input').element.checked).toBe(false)
+    await todoRow().get<HTMLInputElement>('input').setValue(true)
+    const up = todoRow().get<HTMLButtonElement>('[data-testid="move-up"]')
+    while (!up.element.disabled) await up.trigger('click')
+    expect(layout.visibleWidgets()[0]).toBe('card:todo.tasks')
+
+    // Disable then re-enable the plugin via plugins.changed: position stays pinned at the top.
+    sock().event(Events.PluginsChanged, { widgets: pluginWidgets.filter(item => !item.id.startsWith('todo.')) })
+    await flush(10)
+    expect(w.find('[data-widget="card:todo.tasks"]').exists()).toBe(false)
+    await w.get('[data-widget="card:buildStats.usage"] input').setValue(false)
+    sock().event(Events.PluginsChanged, { widgets: pluginWidgets })
+    await flush(10)
+    expect(w.find('[data-widget="card:todo.tasks"]').exists()).toBe(true)
+    expect(layout.visibleWidgets()[0]).toBe('card:todo.tasks')
+    expect(layout.enabled('card:buildStats.usage')).toBe(false)
+    await w.get('[data-testid="settings-tab-plugins"]').trigger('click')
+    await flush(10)
+    await reply(Methods.PluginsList, list({
+      plugins: [
+        { id: 'todo', name: 'Todo', description: '', enabled: true, active: true, available: true },
+        { id: 'buildStats', name: 'Build', description: '', enabled: true, active: true, available: true },
+        { id: 'storage', name: 'Storage', description: '', enabled: true, active: true, available: true },
+      ],
+    }))
+    expect(toggle('card:todo.tasks').element.checked).toBe(true)
+    expect(toggle('sidebar:todo.tasks').element.checked).toBe(false)
     expect(count(Methods.PluginsSetEnabled)).toBe(0)
     w.unmount()
   })

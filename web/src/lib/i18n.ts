@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { registerTestReset } from './testReset'
 
 /**
  * Interface language. Mogu's own UI text is bilingual and written inline as
@@ -31,3 +32,7 @@ export function messages(entries: Record<string, [en: string, zh: string]>) {
 export function t(en: string, zh: string): string {
   return language.value === 'zh' ? zh : en
 }
+
+registerTestReset(() => {
+  language.value = detectLanguage()
+})

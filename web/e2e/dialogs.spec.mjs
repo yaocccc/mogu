@@ -5,9 +5,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, shot, send } from './helpers.mjs'
+import { afterLayout, browserFixture, env, shot } from './helpers.mjs'
 
 const WIRE = join(process.env.MOGU_TEST_DIR ?? '', 'wire.jsonl')
+const FAKE_PI = join(process.env.MOGU_SRC ?? '', 'tests', 'fake_rpc.py')
 const site = browserFixture()
 
 /** responses lists the extension_ui_response commands the fake Pi received with this id. */
@@ -27,19 +28,21 @@ async function responses(id) {
 async function answered(id, action) {
   const before = (await responses(id)).length
   await action()
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 500; i++) {
     const list = await responses(id)
     if (list.length > before) return list[before]
-    await new Promise((r) => setTimeout(r, 100))
+    await new Promise((r) => setTimeout(r, 20))
   }
   throw new Error('no response ' + id)
 }
 
-/** run sends a slash command to Pi (a second Enter if a completion took the first). */
+/** run sends a slash command to Pi (closing any completion popup before submitting). */
 async function run(page, text) {
-  await send(page, text)
   const input = page.getByTestId('composer-input')
-  await page.waitForTimeout(150)
+  await input.click()
+  await input.fill(text)
+  if (await page.getByTestId('completion').isVisible()) await input.press('Escape')
+  await input.press('Enter')
   if ((await input.inputValue()).trim() === text) await input.press('Enter')
 }
 
@@ -147,41 +150,36 @@ test('desktop: every dialog kind, notices, statuses, widgets and time limits', a
   assert.equal((await answered('mogu-fixture-select', () => apple.press('Escape'))).cancelled, true)
   await dialog(page).waitFor({ state: 'detached' })
 
+  // Narrow phone width: inline dialog fits the viewport and cancels cleanly.
+  await page.setViewportSize({ width: 390, height: 844 })
+  if (env.shots) await page.emulateMedia({ colorScheme: 'dark' })
+  await afterLayout(page)
+  await run(page, '/mogu-input')
+  await dialog(page).getByText('Your name?').waitFor({ timeout: 15000 })
+  const narrowBox = await dialog(page).boundingBox()
+  assert.ok(narrowBox && narrowBox.x >= 0 && narrowBox.x + narrowBox.width <= 390, 'dialog wider than the screen: ' + JSON.stringify(narrowBox))
+  await inline(page, dialog(page))
+  shots.push(await shot(page, 'dialogs-mobile-input'))
+  assert.equal((await answered('mogu-fixture-input', () => page.getByTestId('dialog-cancel').click())).cancelled, true)
+  await dialog(page).waitFor({ state: 'detached' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  if (env.shots) await page.emulateMedia({ colorScheme: 'light' })
+  await afterLayout(page)
+
   // A time limit: the countdown runs on the daemon clock and the dialog closes.
   await newSession(page)
+  const fakePi = await readFile(FAKE_PI, 'utf8')
+  const timeoutCmd = fakePi.split('/mogu-timeout').length > 2 || !fakePi.includes("c['message'] in MOGU_DIALOGS")
+    ? '/mogu-timeout 800'
+    : '/mogu-timeout'
   const timeouts = (await responses('mogu-fixture-timeout')).length
-  await run(page, '/mogu-timeout')
+  await run(page, timeoutCmd)
   await dialog(page).getByText('Quick?').waitFor({ timeout: 15000 })
   const countdown = page.getByTestId('dialog-countdown')
   assert.match(await countdown.innerText(), /^[123]s/)
   shots.push(await shot(page, 'dialogs-timeout'))
   await dialog(page).waitFor({ state: 'detached', timeout: 6000 })
   assert.equal((await responses('mogu-fixture-timeout')).length, timeouts, 'an expired dialog was answered')
-
-  assert.deepEqual(errors, [])
-  console.log('screenshots', shots.join(' '))
-  await context.close()
-})
-
-test('phone and dark theme: dialogs fit a narrow screen', async () => {
-  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { colorScheme: 'dark' })
-  const shots = []
-  await run(page, '/mogu-select')
-  await dialog(page).getByText('Pick a fruit').waitFor({ timeout: 15000 })
-  const box = await dialog(page).boundingBox()
-  assert.ok(box && box.x >= 0 && box.x + box.width <= 390, 'dialog wider than the screen: ' + JSON.stringify(box))
-  await inline(page, dialog(page))
-  shots.push(await shot(page, 'dialogs-mobile-select'))
-  assert.equal((await answered('mogu-fixture-select', () => dialog(page).getByRole('option', { name: 'cherry' }).click())).value, 'cherry')
-
-  await run(page, '/mogu-ui')
-  await page.getByTestId('extension-statuses').getByText('FIXTURE_STATUS').waitFor({ timeout: 15000 })
-  shots.push(await shot(page, 'dialogs-mobile-ui'))
-
-  await run(page, '/mogu-input')
-  await dialog(page).getByText('Your name?').waitFor({ timeout: 15000 })
-  shots.push(await shot(page, 'dialogs-mobile-input'))
-  assert.equal((await answered('mogu-fixture-input', () => page.getByTestId('dialog-cancel').click())).cancelled, true)
 
   assert.deepEqual(errors, [])
   console.log('screenshots', shots.join(' '))

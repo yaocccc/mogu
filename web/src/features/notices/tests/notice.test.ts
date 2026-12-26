@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { NoticeCodes } from '@/protocol/types'
 import { cleanText, oneLine } from '@/lib/format'

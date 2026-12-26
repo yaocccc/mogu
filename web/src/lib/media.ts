@@ -1,4 +1,5 @@
 import { ref, watch, type Ref } from 'vue'
+import { registerTestReset } from './testReset'
 
 function query(q: string): Ref<boolean> {
   const r = ref(false)
@@ -6,6 +7,9 @@ function query(q: string): Ref<boolean> {
   const m = window.matchMedia(q)
   r.value = m.matches
   m.addEventListener?.('change', (e) => (r.value = e?.matches ?? m.matches))
+  registerTestReset(() => {
+    r.value = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(q).matches : false
+  })
   return r
 }
 

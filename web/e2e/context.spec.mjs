@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, pairPage, send, shot, pageErrors, installPlugins, waitBeforeDeadline, Wire } from './helpers.mjs'
+import { browserFixture, installPlugins, send, shot, waitBeforeDeadline, Wire } from './helpers.mjs'
 
 // Pi itself has no context extension here: tests/fake_rpc.py replays this turn.
 const prompt = 'Review the current project'
@@ -26,15 +26,12 @@ const site = browserFixture(() => installPlugins(['context']))
 for (const mobile of [false, true]) {
   const device = mobile ? 'mobile' : 'desktop'
   test(`/context shows recorded context, tool definitions and history estimates on ${device}`, async t => {
-    const context = await site.browser.newContext({
-      viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
-      isMobile: mobile, hasTouch: mobile, locale: 'en-US',
-    })
+    const { context, page, errors } = await site.open(
+      mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      { isMobile: mobile, hasTouch: mobile, locale: 'en-US' },
+    )
     t.after(() => context.close())
-    const page = await context.newPage()
-    const errors = pageErrors(page)
     page.setDefaultTimeout(10000)
-    await pairPage(page, site.base)
     const activate = locator => mobile ? locator.tap() : locator.click()
     async function submit(text) {
       if (!mobile) return send(page, text)
@@ -74,6 +71,40 @@ for (const mobile of [false, true]) {
     const unavailable = page.getByText(/Select a session to inspect|Session context unavailable/)
     await panel.or(unavailable).first().waitFor()
     if (await unavailable.isVisible()) assert.fail(await unavailable.innerText())
+    if (mobile) {
+      assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth))
+      await shot(page, prefix + '-overview')
+      await activate(panel.getByRole('tab', { name: 'History', exact: true }))
+      assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth))
+      await activate(panel.getByRole('tab', { name: toolsTab }))
+      assert.equal(await items.count(), tools.length)
+      assert.equal(await detail.count(), 0)
+      assert.ok((await items.first().boundingBox()).height >= 44)
+      await shot(page, prefix + '-tools')
+      await activate(items.first())
+      await list.waitFor({ state: 'hidden' })
+      await panel.getByText(`1 / ${tools.length}`, { exact: true }).waitFor()
+      await shows(detail, tools[0].description)
+      assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth))
+      await shot(page, prefix + '-tool-detail')
+      await activate(back)
+      await list.waitFor()
+      assert.ok((await search.boundingBox()).height >= 44)
+      await search.tap()
+      await search.fill('errors: 1')
+      assert.ok((await clear.boundingBox()).height >= 44)
+      assert.equal(await items.count(), 1)
+      await items.first().tap()
+      await list.waitFor({ state: 'hidden' })
+      await panel.getByText('1 / 1', { exact: true }).waitFor()
+      await back.tap()
+      await clear.tap()
+      assert.equal(await items.count(), tools.length)
+      await activate(panel.getByRole('button', { name: 'Close' }))
+      await panel.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+      return
+    }
     const tabs = await panel.getByRole('tab').allInnerTexts()
     assert.deepEqual(tabs.map(s => s.trim()), ['Overview', toolsTab, 'History'])
     await panel.getByRole('tab', { name: 'Overview', selected: true }).waitFor()

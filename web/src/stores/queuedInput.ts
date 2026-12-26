@@ -1,6 +1,7 @@
 // Owned by the author, keyed by daemon and operation (never by matching text).
 // Keep the complete copy in RAM even when browser storage rejects writes.
 import { reactive } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import { connection } from './connection'
 import { loadPref, savePref } from './prefs'
 import { toast } from './ui'
@@ -87,3 +88,8 @@ export function resolveQueued(tab: Tab, op: OperationStatus) {
   }
   forgetQueued(op.operationId)
 }
+
+registerTestReset(() => {
+  memory.clear()
+  for (const key of Object.keys(returned)) delete returned[key]
+})

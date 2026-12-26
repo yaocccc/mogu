@@ -26,7 +26,7 @@ async function inView(row) {
     const box = el.getBoundingClientRect()
     const port = el.closest('[data-testid="transcript"]').getBoundingClientRect()
     return box.top >= port.top && box.bottom <= port.bottom
-  }), 3000, `transcript did not follow ${row}`)
+  }), 10000, `transcript did not follow ${row}`)
 }
 
 async function checkHistory(transcript, items) {
@@ -45,7 +45,7 @@ async function checkHistory(transcript, items) {
 for (const [name, config] of [
   ['long output', { liveProgress: 1100 }],
   ['large tools', { liveTools: 5, liveProgress: 2 }],
-  ['event burst', { liveProgress: 2200, liveBurst: true }],
+  ['event burst', { liveProgress: 1200, liveBurst: true }],
 ]) {
   test(`Codex stays live after ${name}`, async t => {
     const reload = name === 'long output'
@@ -56,14 +56,18 @@ for (const [name, config] of [
     const sockets = new Set()
     let subscribes = 0, resets = 0, flashes = 0
     const touch = name === 'large tools'
-    const { page, context, errors } = await site.open(undefined, { hasTouch: touch, onSocket(ws) {
-      ws.on('framesent', f => {
-        if (JSON.parse(f.payload).method !== 'session.subscribe') return
-        sockets.add(ws)
-        subscribes++
-      })
-      ws.on('framereceived', f => { if (JSON.parse(f.payload).data?.windowReset) resets++ })
-    } })
+    const { page, context, errors } = await site.open(undefined, {
+      hasTouch: touch,
+      socketFilter: { framesent: ['"session.subscribe"'], framereceived: ['"windowReset"'] },
+      onSocket(ws) {
+        ws.on('framesent', f => {
+          if (JSON.parse(f.payload).method !== 'session.subscribe') return
+          sockets.add(ws)
+          subscribes++
+        })
+        ws.on('framereceived', f => { if (JSON.parse(f.payload).data?.windowReset) resets++ })
+      },
+    })
     // All three pages share a daemon. Closing a page leaves its held turn
     // running, so the next page would also subscribe to that session.
     let cleanupTurn

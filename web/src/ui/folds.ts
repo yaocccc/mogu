@@ -1,10 +1,12 @@
 import { computed, inject, reactive } from 'vue'
 import type { ToolCardProps, TranscriptAfterProps } from '@/ext'
 import { remember } from '@/lib/recent'
+import { registerTestReset } from '@/lib/testReset'
 
 /** Explicit choices survive re-renders and tab switches. Each feature has its own budget. */
 export function foldChoices(limit: number) {
   const choices = reactive(new Map<string, boolean>())
+  registerTestReset(() => choices.clear())
   function set(id: string, value: boolean) {
     remember(choices, id, value, limit)
   }

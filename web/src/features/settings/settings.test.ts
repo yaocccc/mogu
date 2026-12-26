@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flush } from '../../../tests/helpers'
+import { mount } from '@vue/test-utils'
+import * as ext from '@/ext'
+import { installFeatures } from '@/features'
+import * as i18n from '@/lib/i18n'
+import * as prefs from '@/stores/prefs'
+import * as ui from '@/stores/ui'
+import { THEMES } from '@/styles/themes'
+import { flush, resetTestPage } from '../../../tests/helpers'
+import SettingsModal from './SettingsModal.vue'
+import ThemePicker from './ThemePicker.vue'
 
 async function setup() {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
-  const i18n = await import('@/lib/i18n')
-  const ui = await import('@/stores/ui')
-  const prefs = await import('@/stores/prefs')
-  const ext = await import('@/ext')
-  const { installFeatures } = await import('@/features')
+  resetTestPage()
   i18n.language.value = 'en'
   ui.loadUIPrefs()
   installFeatures()
@@ -18,9 +20,7 @@ async function setup() {
 
 async function dialog() {
   const env = await setup()
-  const { mount } = await import('@vue/test-utils')
-  const Modal = (await import('./SettingsModal.vue')).default
-  const w = mount(Modal, { attachTo: document.body })
+  const w = mount(SettingsModal, { attachTo: document.body })
   await flush()
   const option = (row: string, label: string) =>
     w.findAll(row + ' [role="radio"]').find((b) => b.text() === label)!
@@ -63,13 +63,11 @@ describe('settings dialog', () => {
 
     // A fresh page load reads the saved values and ignores an obsolete sidebarSide.
     prefs.savePref('sidebarSide', 'right')
-    vi.resetModules()
-    const i18n2 = await import('@/lib/i18n')
-    const ui2 = await import('@/stores/ui')
-    i18n2.language.value = 'en'
-    ui2.loadUIPrefs()
-    expect([i18n2.language.value, ui2.ui.theme, ui2.ui.showThinking, ui2.ui.columnWidth]).toEqual(['zh', 'nord', false, 1200])
-    expect('sidebarSide' in ui2.ui).toBe(false)
+    resetTestPage(true)
+    i18n.language.value = 'en'
+    ui.loadUIPrefs()
+    expect([i18n.language.value, ui.ui.theme, ui.ui.showThinking, ui.ui.columnWidth]).toEqual(['zh', 'nord', false, 1200])
+    expect('sidebarSide' in ui.ui).toBe(false)
   })
 
   it('Esc closes without undoing anything', async () => {
@@ -149,7 +147,6 @@ describe('settings commands', () => {
 
   it('the theme picker switches to any theme', async () => {
     const { ui, w } = await dialog()
-    const { THEMES } = await import('@/styles/themes')
     for (const th of THEMES) {
       await w.find(`[data-theme-option="${th.id}"]`).trigger('click')
       expect(ui.ui.theme).toBe(th.id)
@@ -188,10 +185,9 @@ describe('system theme', () => {
     ui.setSystemThemes('nord', 'solarized-light')
     expect([ui.ui.systemLight, ui.ui.systemDark]).toEqual(['github-light', 'tokyo-night'])
     // The pair is saved at once; a reload reads it.
-    vi.resetModules()
-    const ui2 = await import('@/stores/ui')
-    ui2.loadUIPrefs()
-    expect([ui2.ui.theme, ui2.ui.systemLight, ui2.ui.systemDark]).toEqual(['system', 'github-light', 'tokyo-night'])
+    resetTestPage(true)
+    ui.loadUIPrefs()
+    expect([ui.ui.theme, ui.ui.systemLight, ui.ui.systemDark]).toEqual(['system', 'github-light', 'tokyo-night'])
   })
 
   it('falls back to system for an unknown saved theme', async () => {
@@ -207,8 +203,6 @@ describe('system theme', () => {
   it('does not hijack ArrowDown inside ThemePicker OS selects', async () => {
     const { ui } = await setup()
     ui.setTheme('system')
-    const { mount } = await import('@vue/test-utils')
-    const ThemePicker = (await import('./ThemePicker.vue')).default
     const picker = mount(ThemePicker)
     try {
       await picker.get('[data-testid="system-light"]').trigger('keydown', { key: 'ArrowDown' })

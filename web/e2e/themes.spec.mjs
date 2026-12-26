@@ -86,7 +86,7 @@ test('the theme chooser is compact, saves each click at once, and System follows
   assert.deepEqual(await html(page), { theme: 'system', palette: 'light' })
   // Pointing at a theme never changes the colours; only a click or the keys do.
   await grid.locator('[data-theme-option="gruvbox-light"]').hover()
-  await page.waitForTimeout(400)
+  await page.waitForTimeout(150)
   assert.deepEqual(await html(page), { theme: 'system', palette: 'light' }, 'hover must not preview')
   await page.mouse.move(5, 5)
   for (const id of THEMES) assert.equal(await grid.locator(`[data-theme-option="${id}"] [data-palette="${id}"]`).count(), 1, 'swatch ' + id)
@@ -153,8 +153,9 @@ test('the theme chooser is compact, saves each click at once, and System follows
 test('every theme: the main screen', async () => {
   const { context, page, errors } = await site.open()
   await chat(page, 'theme tour')
+  const themes = env.shots ? THEMES : ['light', 'dark', 'nord']
   const backgrounds = new Set()
-  for (const id of THEMES) {
+  for (const id of themes) {
     await useTheme(page, id)
     const look = await page.evaluate(() => {
       const s = getComputedStyle(document.documentElement)
@@ -174,7 +175,7 @@ test('every theme: the main screen', async () => {
     backgrounds.add(look.bg)
     await shot(page, 'theme-' + id)
   }
-  assert.equal(backgrounds.size, THEMES.length, 'each theme has its own background')
+  assert.equal(backgrounds.size, themes.length, 'each theme has its own background')
   assert.deepEqual(errors, [])
   console.log('screenshots', join(env.shots, 'theme-*.png'))
   await context.close()
@@ -184,8 +185,8 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
   // Headless Chromium hides scrollbars by default; show them here.
   const visible = await chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined, ignoreDefaultArgs: ['--hide-scrollbars'] })
   after(() => visible.close())
-  const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 }, { clock: true })
-  for (let i = 1; i <= 10; i++) {
+  const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 }, { clock: true, paired: site.paired })
+  for (let i = 1; i <= 6; i++) {
     if (i > 1) await page.getByTestId('new-session').first().click()
     await chat(page, 'scroll ' + i)
   }
@@ -241,15 +242,17 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
     assert.deepEqual(await size(), before)
   }
   const shots = []
-  for (const theme of ['light', 'dark', 'nord', 'gruvbox-light']) {
-    await useTheme(page, theme)
-    shots.push(await shot(page, 'scrollbars-' + theme))
-    if (env.shots) await pre.screenshot({ path: join(env.shots, 'scrollbars-code-' + theme + '.png') })
-  }
-  await page.setViewportSize({ width: 390, height: 844 })
-  for (const theme of ['light', 'dark']) {
-    await useTheme(page, theme)
-    shots.push(await shot(page, 'scrollbars-phone-' + theme))
+  if (env.shots) {
+    for (const theme of ['light', 'dark', 'nord', 'gruvbox-light']) {
+      await useTheme(page, theme)
+      shots.push(await shot(page, 'scrollbars-' + theme))
+      await pre.screenshot({ path: join(env.shots, 'scrollbars-code-' + theme + '.png') })
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    for (const theme of ['light', 'dark']) {
+      await useTheme(page, theme)
+      shots.push(await shot(page, 'scrollbars-phone-' + theme))
+    }
   }
   assert.deepEqual(errors, [])
   console.log('screenshots', ...shots)

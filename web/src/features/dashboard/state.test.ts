@@ -1,16 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Codes, Events, Methods } from '@/protocol/types'
-import { flush, info, scriptedSockets, trackRequests } from '../../../tests/helpers'
+import * as connection from '@/stores/connection'
+import * as daemonStore from '@/stores/daemon'
+import { flush, info, resetTestPage, scriptedSockets, trackRequests } from '../../../tests/helpers'
+import * as layout from './layout'
+import * as state from './state'
 
-// Fresh store modules per test: the stores are page singletons.
+// Fresh store state per test without reloading modules.
 async function setup(infoFields = {}) {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const state = await import('./state')
-  const layout = await import('./layout')
+  resetTestPage()
   daemonStore.installDaemonStore()
   layout.loadDashboardPrefs()
   state.installDashboardState()

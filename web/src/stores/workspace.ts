@@ -1,6 +1,7 @@
 import { computed, reactive, shallowReactive, shallowRef, watch } from 'vue'
 import { baseName, oneLine, trimDir } from '@/lib/format'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import type { Project, ProjectRef } from '@/protocol/types'
 import { daemon, initialLive } from './daemon'
 import { loadPref, savePref } from './prefs'
@@ -93,4 +94,10 @@ export const installWorkspaceStore = once(() => {
     },
   )
   onReset(() => { if (!pinned.value) setCwd('') })
+})
+
+registerTestReset(() => {
+  pinned.value = null
+  workspace.project = null
+  workspace.cwd = ''
 })

@@ -1,6 +1,7 @@
 import { computed, reactive, shallowRef } from 'vue'
 import { oneLine } from '@/lib/format'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import { patchDaemonPluginInfo } from '@/protocol/client'
 import { Events, Methods } from '@/protocol/types'
 import type { BackendIdentity, DaemonInfo, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
@@ -200,4 +201,18 @@ export const installDaemonStore = once(() => {
   onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))
   onEvent(Events.SessionsChanged, () => { daemon.historyVersion++ })
+})
+
+registerTestReset(() => {
+  liveVersion = 0
+  projectsVersion = 0
+  previousPluginNames.clear()
+  daemon.info = null
+  daemon.skew = 0
+  daemon.live = []
+  daemon.loadingLive = false
+  initialLive.value = null
+  daemon.projects = []
+  daemon.projectsLoaded = false
+  daemon.historyVersion = 0
 })

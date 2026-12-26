@@ -3,6 +3,7 @@ import { ActiveCache, activity, lookupActive } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
@@ -1887,9 +1888,9 @@ export const installSessionStore = once(() => {
   // Save drafts and the viewed session (debounced) whenever they change, and
   // at once when leaving a daemon (a switch or a disconnect), before its
   // state is reset.
-  let timer: ReturnType<typeof setTimeout> | undefined
   onLeave(() => {
-    clearTimeout(timer)
+    clearTimeout(persistTimer)
+    persistTimer = undefined
     if (connection.url) {
       const cur = freshDraft.value
       if (cur) {
@@ -1910,8 +1911,8 @@ export const installSessionStore = once(() => {
       t.staged.routeId, t.staged.thinking,
     ])],
     () => {
-      clearTimeout(timer)
-      timer = setTimeout(persist, 250)
+      clearTimeout(persistTimer)
+      persistTimer = setTimeout(persist, 250)
     },
   )
   if (typeof window !== 'undefined') {
@@ -1922,8 +1923,33 @@ export const installSessionStore = once(() => {
   }
 })
 
+let persistTimer: ReturnType<typeof setTimeout> | undefined
+
 /** For tests: the patches buffered while a view subscribes. */
 export function _bufferedPatches(id: string): Patch[] {
   const tab = getTab(id)
   return tab ? rt(tab).subToken?.buffer?.slice() ?? [] : []
 }
+
+registerTestReset(() => {
+  clearTimeout(persistTimer)
+  persistTimer = undefined
+  stopSweep()
+}, 'teardown')
+
+registerTestReset(() => {
+  stopSweep()
+  sessions.tabs.splice(0)
+  sessions.activeId = ''
+  sessions.active.splice(0)
+  previousViews = null
+  cache = undefined
+  dismissedWork.clear()
+  runtime.clear()
+  readonlyViewports.clear()
+  stash.drafts = {}
+  memoryFresh.clear()
+  unsavedViews.clear()
+  restoring = false
+  actionVersion = 0
+})

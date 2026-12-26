@@ -1,5 +1,6 @@
 import { shallowReactive } from 'vue'
 import { knownSummaryTitle } from '@/lib/format'
+import { registerTestReset } from '@/lib/testReset'
 import { activity, lookupActive, type ActiveCache, type ActiveLookup } from './activeCache'
 import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo } from '@/protocol/types'
 import { ownerBackendOf, sameDaemonInstance } from './daemon'
@@ -41,6 +42,10 @@ interface ActiveHost {
 
 // Page-only, in first successful connection order, regardless of focus.
 export const activeHosts = shallowReactive(new Map<string, ActiveHost>())
+registerTestReset(() => {
+  for (const host of activeHosts.values()) host.stop?.()
+  activeHosts.clear()
+}, 'teardown')
 export const workKey = (s: { logicalId?: string; file?: string; session: string }) => identity(s) || 'handle:' + s.session
 export function workStatus(s?: { status?: SessionInfo['status']; phase?: string } | null) {
   return s?.phase === Phases.Starting && s.status !== Statuses.Waiting ? Statuses.Working : s?.status

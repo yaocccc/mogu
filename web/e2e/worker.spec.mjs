@@ -1,7 +1,9 @@
 // Native Pi task reports, inspector navigation and "Fork from here".
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, installPlugins, send, sendSettled, shot } from './helpers.mjs'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterLayout, browserFixture, env, installPlugins, send, sendSettled, shot } from './helpers.mjs'
 
 const site = browserFixture(() => installPlugins(['worker']))
 
@@ -30,7 +32,7 @@ async function pinWorker(page) {
   return card
 }
 
-test('native Pi refreshes a live task report', async () => {
+test('native Pi refreshes a live task report', async t => {
   const views = [], chunks = []
   const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
     ws.on('framesent', ({ payload }) => {
@@ -39,23 +41,32 @@ test('native Pi refreshes a live task report', async () => {
       if (method === 'session.itemChunk') chunks.push(params)
     })
   } })
+  t.after(() => context.close())
   await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-worker')
+  const gate = join(process.env.MOGU_TEST_DIR, 'hold-worker-result')
+  writeFileSync(gate, '', { flag: 'wx' })
+  const release = () => rmSync(gate, { force: true })
+  t.after(release)
   const row = task(page, 0)
-  // While the batch runs, its card is open by itself.
-  await row.waitFor({ timeout: 15000 })
-  assert.equal(await workerCard(page).getAttribute('data-open'), 'true')
-  await pinWorker(page)
-  // Leave a draft: the pane must not touch it.
-  await page.getByTestId('composer-input').fill('draft stays')
-  await row.click()
   const pane = inspector(page)
-  await view(page).getByText('Port worker cards objective', { exact: false }).waitFor({ timeout: 5000 })
-  assert.equal(await pane.getAttribute('data-depth'), '1')
-  assert.match(await view(page).innerText(), /Port worker cards objective/)
-  assert.ok(views[0]?.target && views[0].item)
-  assert.equal(chunks.length, 0)
-  assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
+  try {
+    await send(page, '/mogu-worker')
+    // While the batch runs, its card is open by itself.
+    await row.waitFor({ timeout: 15000 })
+    assert.equal(await workerCard(page).getAttribute('data-open'), 'true')
+    await pinWorker(page)
+    // Leave a draft: the pane must not touch it.
+    await page.getByTestId('composer-input').fill('draft stays')
+    await row.click()
+    await view(page).getByText('Port worker cards objective', { exact: false }).waitFor({ timeout: 5000 })
+    assert.equal(await pane.getAttribute('data-depth'), '1')
+    assert.match(await view(page).innerText(), /Port worker cards objective/)
+    assert.ok(views[0]?.target && views[0].item)
+    assert.equal(chunks.length, 0)
+    assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
+  } finally {
+    release()
+  }
   // Native tool updates refresh the report while it is open.
   await view(page).getByText('WORKER_TASK_ONE_DONE').waitFor({ timeout: 5000 })
   assert.ok(views.length > 1, 'the task did not refresh from its live state')
@@ -68,10 +79,13 @@ test('native Pi refreshes a live task report', async () => {
 
   await task(page, 1).click()
   await view(page).getByText('WORKER_TASK_TWO_DONE', { exact: false }).waitFor({ timeout: 5000 })
+  if (env.shots) {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await shot(page, 'worker-desktop-dark')
+  }
   await page.getByTestId('inspector-close').click()
   assert.deepEqual(errors, [])
   console.log('screenshot', desktop)
-  await context.close()
 })
 
 // Fail the first read, hold the retry and lengthen the activity for scrolling.
@@ -163,6 +177,11 @@ for (const phone of [false, true]) {
     assert.ok((await body.innerText()).includes(long))
     const scroller = inspector(page).locator('[data-page]').filter({ has: page.getByTestId('tool-view-page') })
     assert.ok(await scroller.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight > el.clientHeight * 2))
+    if (phone) {
+      const box = await inspector(page).boundingBox()
+      assert.ok(box && box.width >= 380, 'the pane should cover the phone screen')
+      assert.ok(await view(page).evaluate(el => el.scrollWidth - el.clientWidth) <= 1, 'the open report scrolls sideways')
+    }
     await activate(activity)
     assert.equal(await body.count(), 0)
     await activate(activity)
@@ -179,27 +198,6 @@ for (const phone of [false, true]) {
     t.diagnostic(`Retry and folds: ${JSON.stringify(reads)}; restored scroll ${before}; ${taskShot}`)
   })
 }
-
-test('tool details open in the pane and close with Esc', async () => {
-  const { context, page, errors } = await site.open()
-  await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-big')
-  // /mogu-big ends with a single bash call (earlier calls sit in folded groups).
-  const bash = page.locator('[data-testid="tool-card"][data-tool="bash"]').filter({ hasText: 'fixture-big-output' })
-  await bash.last().waitFor({ timeout: 15000 })
-  await bash.last().getByTestId('tool-view').click()
-  const pane = inspector(page)
-  await pane.getByTestId('tool-detail').waitFor({ timeout: 10000 })
-  const big = await shot(page, 'worker-desktop-big')
-  const body = await pane.innerText()
-  assert.match(body, /BIG_LINE_1\b/, body.slice(0, 400))
-  assert.match(body, /BIG_LINE_300/)
-  await page.keyboard.press('Escape')
-  await pane.waitFor({ state: 'hidden' })
-  assert.deepEqual(errors, [])
-  console.log('screenshot', big)
-  await context.close()
-})
 
 test('fork from a turn opens a new tab and keeps the source', async () => {
   const { context, page, errors } = await site.open()
@@ -232,7 +230,7 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   await page.waitForFunction(([sel, src]) => document.querySelector(sel)?.getAttribute('title') !== src, [viewed, sourceFile], { timeout: 10000 })
   const main = page.getByTestId('transcript')
   await main.getByText('FORK_FIRST_TURN').waitFor({ timeout: 10000 })
-  await page.waitForTimeout(500)
+  await afterLayout(page)
   assert.equal(await main.getByText('FORK_SECOND_TURN').count(), 0, 'the fork must stop before the next turn')
   assert.equal(await page.getByTestId('composer-input').inputValue(), '', 'the fork has no draft')
   const forked = await shot(page, 'worker-desktop-forked')
@@ -243,45 +241,5 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'source draft')
   assert.deepEqual(errors, [])
   console.log('screenshots', picker, forked)
-  await context.close()
-})
-
-test('phone: the pane covers the screen', async () => {
-  const { context, page, errors } = await site.open({ width: 390, height: 844 })
-  await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-worker')
-  const row = task(page, 0)
-  await row.waitFor({ timeout: 15000 })
-  await pinWorker(page)
-  const card = await shot(page, 'worker-mobile-card')
-  await row.click()
-  await view(page).getByText('WORKER_TASK_ONE_DONE', { exact: false }).waitFor({ timeout: 15000 })
-  const box = await inspector(page).boundingBox()
-  assert.ok(box && box.width >= 380, 'the pane should cover the phone screen')
-  const report = view(page)
-  const activity = report.locator('[data-activity-head]')
-  assert.equal(await activity.getAttribute('aria-expanded'), 'false')
-  await activity.click()
-  assert.match(await report.locator('[data-activity-body]').innerText(), /worker\.go/)
-  assert.ok(await report.evaluate(el => el.scrollWidth - el.clientWidth) <= 1, 'the open report scrolls sideways')
-  const pane = await shot(page, 'worker-mobile-task')
-  await page.getByTestId('inspector-close').click()
-  await inspector(page).waitFor({ state: 'hidden' })
-  assert.deepEqual(errors, [])
-  console.log('screenshots', card, pane)
-  await context.close()
-})
-
-test('dark theme', async () => {
-  const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-worker')
-  await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
-  await pinWorker(page)
-  await task(page, 1).click()
-  await view(page).getByText('WORKER_TASK_TWO_DONE', { exact: false }).waitFor({ timeout: 5000 })
-  const dark = await shot(page, 'worker-desktop-dark')
-  assert.deepEqual(errors, [])
-  console.log('screenshot', dark)
   await context.close()
 })

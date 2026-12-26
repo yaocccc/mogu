@@ -8,11 +8,21 @@
 // write call and no codemode script, so those are covered by unit tests.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { afterLayout, browserFixture, installPlugins, send, sendSettled, shot, poll, RoutedWire, newLiveSession } from './helpers.mjs'
+import { rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterLayout, browserFixture, env, installPlugins, send, sendSettled, shot, poll, RoutedWire, newLiveSession } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture(() => installPlugins(['worker']))
 const workerCard = '[data-testid="tool-card"][data-tool="worker"]'
+
+function holdWorkerResult(t) {
+  const gate = join(process.env.MOGU_TEST_DIR, 'hold-worker-result')
+  writeFileSync(gate, '', { flag: 'wx' })
+  const release = () => rmSync(gate, { force: true })
+  t.after(release)
+  return release
+}
 
 // A second client of the sandbox daemon, for driving the session directly.
 const gap = (page) => page.getByTestId('transcript').evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
@@ -88,7 +98,8 @@ function markerLayout(row) {
   })
 }
 
-async function runningWorker(page, transcript) {
+async function runningWorker(t, page, transcript) {
+  const release = holdWorkerResult(t)
   await send(page, '/mogu-worker')
   const card = transcript.locator(workerCard).last()
   await card.waitFor({ timeout: 15000 })
@@ -98,7 +109,7 @@ async function runningWorker(page, transcript) {
   // The real worker finishes with the page clock paused.
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1500)))
   assert.equal(await card.getAttribute('data-status'), 'running')
-  return card
+  return { card, release }
 }
 
 async function finishedWorker(page, card) {
@@ -119,7 +130,7 @@ async function autoFold(page, card) {
   assert.ok((await card.boundingBox()).height < expanded, 'folding shrinks the card')
 }
 
-test('cards start folded; a running worker opens, then folds ~3 s after it ends, staying at the end', async () => {
+test('cards start folded; a running worker opens, then folds ~3 s after it ends, staying at the end', async t => {
   const reads = []
   const { context, page, errors } = await site.open(undefined, { clock: true, onSocket(ws) {
     ws.on('framesent', ({ payload }) => {
@@ -127,6 +138,7 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
       if (['session.toolView', 'session.itemChunk'].includes(method)) reads.push(method)
     })
   } })
+  t.after(() => context.close())
   const shots = []
   await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'hi')
@@ -137,31 +149,36 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   for (const card of await group.getByTestId('tool-card').all()) assert.equal(await card.getAttribute('data-open'), 'false')
   await group.getByTestId('tool-group-toggle').click()
 
-  const card = await runningWorker(page, transcript)
-  assert.equal(await card.locator('[data-display-source]').innerText(), 'worker')
-  // The title counts the tasks by mode (both fixture tasks implement); no badge.
-  assert.equal((await card.getByTestId('tool-summary').innerText()).trim(), '2 implement')
-  // Each task is one clickable line: status marker, title, latest activity,
-  // then preset, turns, latest context input ↑, cumulative output ↓, timer and opener.
-  const row = card.locator('button[data-tool-view-key="0"]')
-  assert.equal(await row.getAttribute('data-display-row'), 'line')
-  assert.match(await row.innerText(), /Port worker cards/)
-  await poll(async () => /normal · 2 turns? · ↑2K ↓1K/.test(await row.innerText())
-    && (await row.locator('[data-display-hint]').count()) === 1, 10000, 'timed out: activity, turns and tokens on the running row')
-  // Only a gap, no dot, between the title and the hint.
-  assert.match(await row.locator('[data-display-hint]').innerText(), /^[^·]*cards\.go/)
-  // The first task runs: its marker is the themed, turning spinner, no text.
-  await markerOnly(row, 'running')
-  const running = await markerLayout(row)
-  assert.ok(running.themed && running.turning && running.width >= 14, 'running marker: ' + JSON.stringify(running))
-  assert.ok(!/650|<1K|ctx/.test(await row.innerText()), 'the running row shows raw, cumulative-input or old context tokens')
-  assert.equal(await row.locator('[data-display-title]').getAttribute('title'), 'Port worker cards')
-  const order = await row.evaluate((el) => [...el.querySelectorAll('[data-display-marker], [data-display-title], [data-display-hint], [data-display-meta]')]
-    .map((n) => Object.keys(n.dataset)[0]))
-  assert.deepEqual(order, ['displayMarker', 'displayTitle', 'displayHint', 'displayMeta'])
-  const box = await row.boundingBox()
-  assert.ok(box && box.height < 40, 'a task row is one line: ' + box?.height)
-  shots.push(await shot(page, 'tools-worker-running'))
+  const { card, release } = await runningWorker(t, page, transcript)
+  let running
+  try {
+    assert.equal(await card.locator('[data-display-source]').innerText(), 'worker')
+    // The title counts the tasks by mode (both fixture tasks implement); no badge.
+    assert.equal((await card.getByTestId('tool-summary').innerText()).trim(), '2 implement')
+    // Each task is one clickable line: status marker, title, latest activity,
+    // then preset, turns, latest context input ↑, cumulative output ↓, timer and opener.
+    const row = card.locator('button[data-tool-view-key="0"]')
+    assert.equal(await row.getAttribute('data-display-row'), 'line')
+    assert.match(await row.innerText(), /Port worker cards/)
+    await poll(async () => /normal · 2 turns? · ↑2K ↓1K/.test(await row.innerText())
+      && (await row.locator('[data-display-hint]').count()) === 1, 10000, 'timed out: activity, turns and tokens on the running row')
+    // Only a gap, no dot, between the title and the hint.
+    assert.match(await row.locator('[data-display-hint]').innerText(), /^[^·]*cards\.go/)
+    // The first task runs: its marker is the themed, turning spinner, no text.
+    await markerOnly(row, 'running')
+    running = await markerLayout(row)
+    assert.ok(running.themed && running.turning && running.width >= 14, 'running marker: ' + JSON.stringify(running))
+    assert.ok(!/650|<1K|ctx/.test(await row.innerText()), 'the running row shows raw, cumulative-input or old context tokens')
+    assert.equal(await row.locator('[data-display-title]').getAttribute('title'), 'Port worker cards')
+    const order = await row.evaluate((el) => [...el.querySelectorAll('[data-display-marker], [data-display-title], [data-display-hint], [data-display-meta]')]
+      .map((n) => Object.keys(n.dataset)[0]))
+    assert.deepEqual(order, ['displayMarker', 'displayTitle', 'displayHint', 'displayMeta'])
+    const box = await row.boundingBox()
+    assert.ok(box && box.height < 40, 'a task row is one line: ' + box?.height)
+    shots.push(await shot(page, 'tools-worker-running'))
+  } finally {
+    release()
+  }
 
   await finishedWorker(page, card)
   await autoFold(page, card)
@@ -281,7 +298,6 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   shots.push(await shot(page, 'tools-worker-detail'))
   assert.deepEqual(errors, [])
   console.log('# screenshots', shots.join(' '))
-  await context.close()
 })
 
 test('a narrow grouped Worker aligns its header and task with adjacent tools', async t => {
@@ -321,15 +337,21 @@ test('a narrow grouped Worker aligns its header and task with adjacent tools', a
   assert.equal((await rowLayout(row)).hint, 0)
 })
 
-test('a card folded by hand while it runs stays folded', async () => {
+test('a card folded by hand while it runs stays folded', async t => {
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark', clock: true })
+  t.after(() => context.close())
   await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-worker')
+  const release = holdWorkerResult(t)
   const card = page.getByTestId('transcript').locator(workerCard).last()
-  await card.waitFor({ timeout: 15000 })
-  await poll(async () => (await card.getAttribute('data-open')) === 'true', 10000, 'timed out: opens while running')
-  await card.getByTestId('tool-toggle').click()
-  assert.equal(await card.getAttribute('data-open'), 'false')
+  try {
+    await send(page, '/mogu-worker')
+    await card.waitFor({ timeout: 15000 })
+    await poll(async () => (await card.getAttribute('data-open')) === 'true', 10000, 'timed out: opens while running')
+    await card.getByTestId('tool-toggle').click()
+    assert.equal(await card.getAttribute('data-open'), 'false')
+  } finally {
+    release()
+  }
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await page.clock.runFor(800)
   assert.equal(await card.getAttribute('data-open'), 'false')
@@ -347,7 +369,6 @@ test('a card folded by hand while it runs stays folded', async () => {
   const dark = await shot(page, 'tools-worker-open-dark')
   assert.deepEqual(errors, [])
   console.log('# screenshots', dark)
-  await context.close()
 })
 
 test('folding above the view does not move what is on screen', async (t) => {
@@ -359,11 +380,22 @@ test('folding above the view does not move what is on screen', async (t) => {
   const transcript = page.getByTestId('transcript')
   const handle = await newLiveSession(page, wire)
   await wire.bind(handle)
-  const card = await runningWorker(page, transcript)
+  const { card, release } = await runningWorker(t, page, transcript)
+  release()
   await finishedWorker(page, card)
   // Keep the fold timer paused through all five submissions and positioning.
   for (let i = 1; i <= 5; i++) await wire.submit('FILLER_' + i)
-  await transcript.getByText('FILLER_5', { exact: true }).waitFor({ timeout: 5000 })
+  // Wait for FILLER_5's full turn (user + reply) to render so a late reply cannot
+  // grow the transcript below FILLER_2 during the auto-fold measurement.
+  // Use Node-side poll because page.clock is paused (browser rAF/timers are frozen).
+  await poll(() => page.evaluate(() => {
+    const rows = document.querySelectorAll('[data-testid="transcript"] :is([data-role="user"], [data-role="reply"])')
+    const user = rows[rows.length - 2]
+    const reply = rows[rows.length - 1]
+    return user?.dataset.role === 'user' && user.innerText.split('\n')[0] === 'FILLER_5' &&
+      reply?.dataset.role === 'reply' && reply.checkVisibility() && reply.innerText.trim() === 'Fixture prompt completed' &&
+      !document.querySelector('[data-testid="stop"], [data-testid="working"][data-state="spin"]')
+  }), 10000, 'timed out: FILLER_5 reply')
   assert.equal(await card.getAttribute('data-open'), 'true', 'the card folded before the check could start')
   // Scroll up by hand until the card is just above the view.
   await transcript.hover()
@@ -402,7 +434,7 @@ test('folding above the view does not move what is on screen', async (t) => {
 })
 
 test('phone: folded cards and a short preview', async () => {
-  for (const scheme of ['light', 'dark']) {
+  for (const scheme of env.shots ? ['light', 'dark'] : ['light']) {
     const { context, page, errors } = await site.open({ width: 390, height: 844 }, { colorScheme: scheme })
     await page.getByTestId('empty-session').waitFor()
     await send(page, '/mogu-big')

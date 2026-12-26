@@ -10,6 +10,7 @@ import pkg from './package.json' with { type: 'json' }
 // Only public build identity belongs in the bundle. Source archives and
 // machines without Git still build with the project's package version.
 function webBuild(): string {
+  if (process.env.VITEST || process.env.MOGU_SKIP_GIT_BUILD) return pkg.version
   try {
     const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', ...args], {
       cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
@@ -36,6 +37,7 @@ function testWorkers(): number {
 }
 
 export default defineConfig({
+  ...(process.env.MOGU_VITE_CACHE_DIR ? { cacheDir: process.env.MOGU_VITE_CACHE_DIR } : {}),
   define: { __MOGU_WEB_BUILD__: JSON.stringify(webBuild()) },
   plugins: [
     vue(),

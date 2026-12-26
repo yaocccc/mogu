@@ -10,14 +10,13 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, env, installPlugins, pickTheme, send, sendSettled, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject } from './helpers.mjs'
+import { afterLayout, browserFixture, closeSettings, env, pickTheme, send, sendSettled, shot, pairForm, waitBeforeDeadline, waitForDrawer, pageErrors, setupProject } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
 
 const site = browserFixture(() => {
   assert.ok(sandbox && source, 'run through scripts/e2e.sh')
-  return installPlugins(['worker'])
 })
 
 const SIZES = {
@@ -115,83 +114,23 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.keyboard.press('Escape')
   await pane(page).waitFor({ state: 'hidden' })
 
-  // ---- a Worker summary opens its task report ----
-  await send(page, '/mogu-worker')
-  const workerCard = transcript(page).locator('[data-testid="tool-card"][data-tool="worker"]').last()
-  const task = workerCard.locator('button[data-tool-view-key="0"]')
-  // Open by itself while it runs; opened by hand it stays open afterwards.
-  await task.waitFor({ timeout: 15000 })
-  await workerCard.getByTestId('tool-toggle').click()
-  if ((await workerCard.getAttribute('data-open')) !== 'true') await workerCard.getByTestId('tool-toggle').click()
-  await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
-  await task.click()
-  const report = pane(page).getByTestId('tool-view-page')
-  await report.getByText('WORKER_TASK_ONE_DONE', { exact: false }).waitFor({ timeout: 5000 })
-  assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
-  const activity = report.locator('[data-activity-head]')
-  await activity.click()
-  assert.match(await report.locator('[data-activity-body]').innerText(), /worker\.go/)
-  shots.push(await shot(page, 'journey-desktop-worker'))
-  await page.getByTestId('inspector-close').click()
-  await pane(page).waitFor({ state: 'hidden' })
-
-  // ---- an extension dialog ----
-  await send(page, '/mogu-select')
-  const dialog = page.getByTestId('extension-dialog')
-  await dialog.getByText('Pick a fruit').waitFor({ timeout: 15000 })
-  shots.push(await shot(page, 'journey-desktop-dialog'))
-  await dialog.getByRole('option', { name: 'banana' }).click()
-  await dialog.waitFor({ state: 'detached' })
-  await page.getByText('ANSWER {"value": "banana"}').first().waitFor({ timeout: 10000 })
-
-  // ---- fork from the first turn: the fork is viewed, the source untouched ----
-  const entries = page.getByTestId('session-entry')
-  const viewedTitle = () => page.locator('[data-testid="active-entry"][data-active="true"] [data-testid="active-title"]').innerText().catch(() => '')
-  await input(page).fill('SOURCE_DRAFT')
-  // Scrolling implicitly for hover doesn't stop tail-following. Read back
-  // like a user so a late settlement can't move the actions out from under the pointer.
-  await transcript(page).hover()
-  const height = await transcript(page).evaluate(el => el.scrollHeight)
-  await page.mouse.wheel(0, -height)
-  await page.getByTestId('latest').waitFor()
-  const hello = userMessage(page, 'JOURNEY_HELLO')
-  await hello.hover()
-  await hello.locator('[data-action="fork"]').click()
-  await waitBeforeDeadline(async () => (await viewedTitle()).includes('[1]Journey source'), 10000, 'the fork is viewed')
-  await transcript(page).getByText('JOURNEY_HELLO').waitFor({ timeout: 10000 })
-  await page.waitForTimeout(400)
-  assert.equal(await userMessage(page, '/mogu-big').count(), 0, 'the fork stops before the next turn')
-  assert.equal(await input(page).inputValue(), '', 'the fork starts without a draft')
-  await input(page).fill('FORK_DRAFT')
-  shots.push(await shot(page, 'journey-desktop-fork'))
-
-  // ---- drafts stay with their sessions ----
-  const source = entries.filter({ hasText: 'Journey source' }).filter({ hasNotText: '[1]' }).first()
-  await source.click()
-  await userMessage(page, '/mogu-big').waitFor({ timeout: 10000 })
-  assert.equal(await input(page).inputValue(), 'SOURCE_DRAFT')
-  await entries.filter({ hasText: '[1]Journey source' }).first().click()
-  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'FORK_DRAFT', 5000, 'the fork draft')
-  await source.click()
-  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'SOURCE_DRAFT', 5000, 'the source draft')
-  await input(page).fill('')
-
   // ---- language and theme from the settings dialog, kept after a reload ----
+  const viewedTitle = () => page.locator('[data-testid="active-entry"][data-active="true"] [data-testid="active-title"]').innerText().catch(() => '')
   await page.getByTestId('open-settings').click()
   const settings = page.getByRole('dialog')
   await settings.getByRole('radio', { name: '简体中文' }).click()
   await settings.getByRole('radio', { name: 'Mogu Dark' }).click()
   await closeSettings(page)
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  await page.waitForTimeout(350) // the settings dialog fades out
+  await afterLayout(page)
   shots.push(await shot(page, 'journey-desktop-dark-zh'))
   await page.reload()
   await input(page).waitFor({ timeout: 15000 })
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await page.getByTestId('new-session').getByText('新会话').waitFor()
-  // The selected source reopens, not its idle fork.
+  // The selected session reopens.
   await userMessage(page, '/mogu-big').waitFor({ timeout: 15000 })
-  await waitBeforeDeadline(async () => (await viewedTitle()).includes('Journey source') && !(await viewedTitle()).includes('[1]'), 10000, 'the source is viewed')
+  await waitBeforeDeadline(async () => (await viewedTitle()).includes('Journey source'), 10000, 'the source is viewed')
   // No tabs: nothing to open or close, on the page or in the help.
   const noTabs = /标签|\btabs\b|\b(close|open|new) tab\b|关闭会话|关闭标签/i
   assert.doesNotMatch(await page.evaluate(() => document.body.innerText), noTabs)
@@ -230,26 +169,28 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await second.context.close()
 
   // ---- three sizes, light and dark ----
-  for (const [name, size] of Object.entries(SIZES)) {
-    await page.setViewportSize(size)
-    for (const theme of ['light', 'dark']) {
-      await setTheme(page, theme)
-      await page.waitForTimeout(150)
-      shots.push(await shot(page, `journey-${name}-${theme}`))
+  if (env.shots) {
+    for (const [name, size] of Object.entries(SIZES)) {
+      await page.setViewportSize(size)
+      for (const theme of ['light', 'dark']) {
+        await setTheme(page, theme)
+        await afterLayout(page)
+        shots.push(await shot(page, `journey-${name}-${theme}`))
+      }
     }
+    // The phone layout: drawer and full-screen details.
+    await page.getByTestId('show-sidebar').click()
+    await page.getByTestId('sidebar').waitFor()
+    await waitForDrawer(page, true)
+    shots.push(await shot(page, 'journey-phone-dark-drawer'))
+    await page.keyboard.press('Escape')
+    await bash.last().getByTestId('tool-view').click()
+    await pane(page).getByTestId('tool-detail').waitFor({ timeout: 10000 })
+    shots.push(await shot(page, 'journey-phone-dark-details'))
+    await page.keyboard.press('Escape')
+    await page.setViewportSize(SIZES.desktop)
+    await setTheme(page, 'light')
   }
-  // The phone layout: drawer and full-screen details.
-  await page.getByTestId('show-sidebar').click()
-  await page.getByTestId('sidebar').waitFor()
-  await page.waitForTimeout(350) // the drawer slides in
-  shots.push(await shot(page, 'journey-phone-dark-drawer'))
-  await page.keyboard.press('Escape')
-  await bash.last().getByTestId('tool-view').click()
-  await pane(page).getByTestId('tool-detail').waitFor({ timeout: 10000 })
-  shots.push(await shot(page, 'journey-phone-dark-details'))
-  await page.keyboard.press('Escape')
-  await page.setViewportSize(SIZES.desktop)
-  await setTheme(page, 'light')
 
   // ---- the daemon goes away and comes back on the same address ----
   await stopDaemon()

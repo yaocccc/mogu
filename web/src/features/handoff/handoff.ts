@@ -16,6 +16,7 @@ import { openLayer, toast } from '@/stores/ui'
 import { pinned } from '@/stores/workspace'
 import { ConfirmDialog } from '@/ui'
 import { messages, t } from '@/lib/i18n'
+import { registerTestReset } from '@/lib/testReset'
 
 /** Session views (by local id) with a handoff preparation in flight. */
 export const handoffing = reactive<Record<string, string>>({})
@@ -188,3 +189,7 @@ export async function requestHandoff(
     if (handoffing[id] === grant.key) delete handoffing[id]
   }
 }
+
+registerTestReset(() => {
+  for (const key of Object.keys(handoffing)) delete handoffing[key]
+})

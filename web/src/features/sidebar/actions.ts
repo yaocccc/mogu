@@ -9,6 +9,7 @@ import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
 import { openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
+import { registerTestReset } from '@/lib/testReset'
 import NameForm from './NameForm.vue'
 import ResumeDialog from './ResumeDialog.vue'
 import { ConfirmDialog, type MenuEntry } from '@/ui'
@@ -357,3 +358,7 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
 export function openResume(): void {
   inWorkspace(() => openLayer(ResumeDialog, { cwd: workspace.cwd }))
 }
+
+registerTestReset(() => {
+  sidebar.pickerOpen = false
+})

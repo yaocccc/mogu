@@ -1,5 +1,6 @@
 import { reactive, shallowReactive, watch } from 'vue'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import { finite, obj, str } from '@/lib/values'
 import { patchDaemonPluginInfo, reachable, type ClientState } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
@@ -878,4 +879,22 @@ export const installDaemonsStore = once(() => {
     },
     { immediate: true },
   )
+})
+
+registerTestReset(() => {
+  switchSequence++
+  clearHosts()
+}, 'teardown')
+
+registerTestReset(() => {
+  daemons.profiles = []
+  daemons.current = ''
+  daemons.previous = ''
+  daemons.switching = ''
+  daemons.failure = null
+  daemons.panel = false
+  daemons.pairRequest = { id: '', n: 0 }
+  daemons.pairLink = null
+  restoreOnReady = false
+  switchSequence = 0
 })

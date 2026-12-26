@@ -1,5 +1,6 @@
 import { markRaw, nextTick, watch } from 'vue'
 import { oneLine } from '@/lib/format'
+import { registerTestReset } from '@/lib/testReset'
 import type { PluginRunResult, PluginView } from '@/protocol/types'
 import { bindingKey } from '@/stores/routes'
 import { activeTab } from '@/stores/sessions'
@@ -67,3 +68,5 @@ export function viewRequest(valid: () => boolean, trigger = document.activeEleme
   }
   return { active, present, stop }
 }
+
+registerTestReset(() => { latest = 0 })

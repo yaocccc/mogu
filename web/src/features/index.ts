@@ -30,12 +30,15 @@ import { askArchive, askDelete, askRename, openProjectPicker, openResume, rename
  * client, when the browser lets the page see it; /model and a click on the
  * model name always work. Dialogs and IME composition keep the key.
  */
-const installModelKey = once(() => window.addEventListener('keydown', (e) => {
-  if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.key.toLowerCase() !== 'l') return
-  if (e.defaultPrevented || e.isComposing || ui.layers.length || !activeTab.value) return
-  e.preventDefault()
-  openPanel(activeTab.value)
-}))
+const installModelKey = once(() => {
+  if (typeof window === 'undefined') return
+  window.addEventListener('keydown', (e) => {
+    if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.key.toLowerCase() !== 'l') return
+    if (e.defaultPrevented || e.isComposing || ui.layers.length || !activeTab.value) return
+    e.preventDefault()
+    openPanel(activeTab.value)
+  })
+})
 
 function showNotice(v: Notify | null | undefined): void {
   if (!v) return
@@ -54,8 +57,7 @@ function openSettings(): void {
 /**
  * Installs app-wide state listeners, keyboard hooks and built-in /slash commands.
  */
-export const installFeatures = once(() => {
-  installComposerState()
+const installFeaturesOnce = once(() => {
   installModelKey()
   loadDashboardPrefs()
   installDashboardState()
@@ -134,3 +136,8 @@ export const installFeatures = once(() => {
   registerBuiltin('reload', ['Reload mogud plugins and config for every client (listen and backends need a restart)', '为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）'],
     ({ args }) => reloadDaemon(args), { order: 70 })
 })
+
+export function installFeatures(): void {
+  installComposerState()
+  installFeaturesOnce()
+}

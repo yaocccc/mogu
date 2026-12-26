@@ -1,5 +1,6 @@
 import { watch } from 'vue'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import { Events, Methods, type Dashboard, type GitStatus } from '@/protocol/types'
 import { call, connection, isOpen, onEvent, onReady, onReset } from '@/stores/connection'
 import { dash } from '@/stores/dashboard'
@@ -149,4 +150,17 @@ export const installDashboardState = once((): void => {
   })
   // Showing or hiding every history widget changes whether a subscription is needed.
   watch(needsHistory, () => reconcile())
+})
+
+registerTestReset(() => {
+  visible = 0
+  passiveDenied = false
+  version = 0
+  gen = -1
+  gitVersion = 0
+  forgetDaemon()
+  dash.active = false
+  dash.inflight = false
+  dash.off = ''
+  dash.gitPending = false
 })

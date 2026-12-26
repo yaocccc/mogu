@@ -4,8 +4,11 @@
 // see a stopped daemon as offline, and stay on the last daemon after a reload.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { browserFixture, env, startDraft, pairForm, pairedInto, send, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { join } from 'node:path'
+import { browserFixture, env, startDraft, pairForm, pairedInto, send, setupProject, shot, startDaemon, waitBeforeDeadline, waitForDrawer } from './helpers.mjs'
 
 let b
 const site = browserFixture(async () => {
@@ -134,8 +137,14 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   await message.waitFor()
   assert.equal(await body.count(), 0)
 
+  const dismissErrorToast = async () => {
+    const close = page.getByTestId('toasts').locator('[data-level="error"] button').first()
+    await close.waitFor()
+    await close.click()
+  }
   refuseSync = true
   await page.reload()
+  await dismissErrorToast()
   await page.getByTestId('header-menu').click()
   const retry = page.getByText('Retry sync', { exact: true })
   await retry.waitFor()
@@ -147,6 +156,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   // A refused open while connected ends the skeleton; Retry sync opens it again.
   refuseOpen = true
   await page.reload()
+  await dismissErrorToast()
   await page.getByTestId('header-menu').click()
   await retry.waitFor()
   assert.equal(await body.count(), 0)
@@ -239,11 +249,17 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   assert.notEqual(await input(page).inputValue(), 'UNSENT_ON_A', 'A’s draft does not follow to B')
   await assert.rejects(userMessage(page, 'HELLO_FROM_A').waitFor({ timeout: 500 }))
 
-  // ---- B: a question that waits, and a run that works for a few seconds ----
+  // ---- B: a question that waits, and a gated run that stays live until released ----
   await send(page, '/mogu-select')
   await page.getByTestId('inline-dialogs').waitFor({ timeout: 10000 })
   await page.getByTestId('new-session').click()
-  await send(page, '/mogu-slow')
+  const slowId = randomBytes(16).toString('hex')
+  const slowGate = join(b.root, 'hold-slow-' + slowId)
+  writeFileSync(slowGate, '', { flag: 'wx' })
+  const finishSlow = () => rmSync(slowGate, { force: true })
+  t.after(finishSlow)
+  const slowCmd = '/mogu-gated-slow ' + slowId
+  await send(page, slowCmd)
   await page.getByText('slow0').waitFor({ timeout: 10000 })
   const fileB = await activeFile(page)
 
@@ -290,16 +306,18 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   assert.equal(await row(page, 'localhost').getAttribute('data-current'), 'true')
   await assertListRoom(page)
   shots.push(await shot(page, 'daemons-desktop-light'))
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await page.waitForTimeout(150)
-  shots.push(await shot(page, 'daemons-desktop-dark'))
-  await page.emulateMedia({ colorScheme: 'light' })
+  if (env.shots) {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.waitForTimeout(150)
+    shots.push(await shot(page, 'daemons-desktop-dark'))
+    await page.emulateMedia({ colorScheme: 'light' })
+  }
 
   // ---- to B again: its sessions are in RECENTS ----
   await rowB.locator('[data-daemon-row]').click()
   await connectedTo(page, 'Daemon B')
   assert.equal(await activeFile(page), fileB)
-  await userMessage(page, '/mogu-slow').waitFor({ timeout: 10000 })
+  await userMessage(page, slowCmd).waitFor({ timeout: 10000 })
   await page.getByTestId('history').locator(`[data-testid="session-entry"][title="${fileB}"]`).waitFor({ timeout: 10000 })
 
   // ---- selecting A's chat leaves B's workspace intact ----
@@ -347,10 +365,11 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   assert.match(await rowB.getByTestId('daemon-row-waiting').innerText(), /\? 1/)
   await page.keyboard.press('Escape')
   await activeB.click()
-  await userMessage(page, '/mogu-slow').waitFor({ timeout: 10000 })
+  await userMessage(page, slowCmd).waitFor({ timeout: 10000 })
   await connectedTo(page, 'localhost')
   assert.equal(await activeFile(page), fileB)
   assert.deepEqual(await hosts.allTextContents(), [hostname(), 'Daemon B'])
+  finishSlow()
   await page.getByText('SLOW_DONE').waitFor({ timeout: 15000 })
   await send(page, 'TO_B_FROM_A')
   await userMessage(page, 'TO_B_FROM_A').waitFor({ timeout: 10000 })
@@ -426,14 +445,16 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   // ---- phone: the switcher fills the width above the footer ----
   await page.setViewportSize({ width: 390, height: 844 })
   await page.getByTestId('show-sidebar').click()
-  await page.waitForTimeout(350)
+  await waitForDrawer(page, true)
   await openSwitcher(page)
   const box = await page.getByTestId('daemon-panel').evaluate((el) => el.getBoundingClientRect().width)
   assert.ok(box >= 360, 'phone switcher width ' + box)
   shots.push(await shot(page, 'daemons-phone-light'))
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await page.waitForTimeout(150)
-  shots.push(await shot(page, 'daemons-phone-dark'))
+  if (env.shots) {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.waitForTimeout(150)
+    shots.push(await shot(page, 'daemons-phone-dark'))
+  }
 
   assert.deepEqual(
     errors.filter((e) => !/WebSocket|ERR_CONNECTION_REFUSED|net::/.test(e)),

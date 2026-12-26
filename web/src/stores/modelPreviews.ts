@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import { Methods, type ModelsPreviewResult } from '@/protocol/types'
 import { call, connection, onReady, onReset } from './connection'
 import type { Tab } from './sessions'
@@ -15,6 +16,10 @@ const loading = new Map<string, Promise<ModelsPreviewResult | null>>()
 const evict = () => { previews.value = {} }
 onReady(evict)
 onReset(evict)
+registerTestReset(() => {
+  previews.value = {}
+  loading.clear()
+})
 
 export function previewKey(tab: Tab | null): string {
   // Do not cache a project preview under the session's binding while its

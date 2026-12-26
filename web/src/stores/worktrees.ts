@@ -1,4 +1,5 @@
 import { computed, shallowRef } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import { Methods, type Worktree, type WorktreesListResult } from '@/protocol/types'
 import { call, connection } from './connection'
 import { pinned, workspace } from './workspace'
@@ -35,3 +36,8 @@ export function rememberWorktree(projectCwd: string, tree: Worktree): void {
     result: { ...result, worktrees: [...trees.filter(t => t.cwd !== tree.cwd), tree] },
   }
 }
+
+registerTestReset(() => {
+  snapshot.value = undefined
+  revision = 0
+})

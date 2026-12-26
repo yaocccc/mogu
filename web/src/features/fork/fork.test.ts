@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { MoguError } from '@/protocol/errors'
 import type { Item, SessionForked } from '@/protocol/types'
@@ -55,6 +56,7 @@ function logicalTab() {
 
 beforeAll(installFeatures)
 beforeEach(() => {
+  language.value = 'en'
   connection.state = 'open'
   sessions.tabs.splice(0)
 })

@@ -1,7 +1,12 @@
 import { vi } from 'vitest'
+import { resetAllTestStores } from '@/lib/testReset'
 import type { SocketFactory, SocketLike } from '@/protocol/client'
 import { Methods } from '@/protocol/types'
 import type { Frame, Item, SessionMeta, Snapshot } from '@/protocol/types'
+import * as connection from '@/stores/connection'
+import * as daemonStore from '@/stores/daemon'
+import * as workspace from '@/stores/workspace'
+import * as sessions from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 
 /** A scripted WebSocket: tests answer requests and push events. */
@@ -56,13 +61,22 @@ export class FakeSocket implements SocketLike {
   }
 }
 
-/** Call after vi.resetModules(); the stores are page singletons. */
-export async function loadPageStores() {
-  const connection = await import('@/stores/connection')
-  const daemonStore = await import('@/stores/daemon')
-  const workspace = await import('@/stores/workspace')
-  const sessions = await import('@/stores/sessions')
-  return { connection, daemonStore, workspace, sessions }
+/** Resets all registered module singletons (and optionally clears Web Storage). */
+export function resetTestPage(keepStorage = false) {
+  resetAllTestStores(keepStorage ? undefined : () => {
+    if (typeof localStorage !== 'undefined') localStorage.clear()
+    if (typeof sessionStorage !== 'undefined') sessionStorage.clear()
+  })
+}
+
+/** Returns page store singletons (or fresh isolated module copies after vi.resetModules()). */
+export async function loadPageStores(isolated = false) {
+  if (!isolated) return { connection, daemonStore, workspace, sessions }
+  const conn = await import('@/stores/connection')
+  const daemon = await import('@/stores/daemon')
+  const ws = await import('@/stores/workspace')
+  const sess = await import('@/stores/sessions')
+  return { connection: conn, daemonStore: daemon, workspace: ws, sessions: sess }
 }
 
 export function scriptedSockets(setFactory: (factory: SocketFactory) => void) {
@@ -75,8 +89,8 @@ export function scriptedSockets(setFactory: (factory: SocketFactory) => void) {
   return { sockets, sock: () => sockets[sockets.length - 1] }
 }
 
-export function startTestDaemon(connection: typeof import('@/stores/connection'), sock: () => FakeSocket, over?: Record<string, unknown>, url = 'ws://127.0.0.1:8765/ws') {
-  const ready = connection.connect({ url, credential: 'mogu_dev_testcredential00000000' })
+export function startTestDaemon(conn: typeof import('@/stores/connection'), sock: () => FakeSocket, over?: Record<string, unknown>, url = 'ws://127.0.0.1:8765/ws') {
+  const ready = conn.connect({ url, credential: 'mogu_dev_testcredential00000000' })
   const s = sock()
   s.open()
   s.reply(s.request(Methods.DaemonInfo)!.id!, info(over))
@@ -84,13 +98,17 @@ export function startTestDaemon(connection: typeof import('@/stores/connection')
 }
 
 /** Fresh, installed page stores (daemon, workspace, sessions) on scripted sockets, not yet connected. */
-export async function installTestPage(keepStorage = false) {
-  vi.resetModules()
-  if (!keepStorage) {
-    localStorage.clear()
-    sessionStorage.clear()
+export async function installTestPage(keepStorage = false, { isolated = false }: { isolated?: boolean } = {}) {
+  if (isolated) {
+    vi.resetModules()
+    if (!keepStorage) {
+      if (typeof localStorage !== 'undefined') localStorage.clear()
+      if (typeof sessionStorage !== 'undefined') sessionStorage.clear()
+    }
+  } else {
+    resetTestPage(keepStorage)
   }
-  const stores = await loadPageStores()
+  const stores = await loadPageStores(isolated)
   stores.daemonStore.installDaemonStore()
   stores.workspace.installWorkspaceStore()
   stores.sessions.installSessionStore()
@@ -103,9 +121,9 @@ export async function installTestPage(keepStorage = false) {
  */
 export async function bootTestPage(
   over: Record<string, unknown> = {},
-  { live = [], projects = [], keepStorage = false }: { live?: unknown[] | null; projects?: unknown[]; keepStorage?: boolean } = {},
+  { live = [], projects = [], keepStorage = false, isolated = false }: { live?: unknown[] | null; projects?: unknown[]; keepStorage?: boolean; isolated?: boolean } = {},
 ) {
-  const page = await installTestPage(keepStorage)
+  const page = await installTestPage(keepStorage, { isolated })
   const { sock } = page
   await startTestDaemon(page.connection, sock, over)
   const requests = trackRequests(sock)

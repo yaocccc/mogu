@@ -5,6 +5,7 @@ import { copyText } from '@/lib/clipboard'
 import { language, isLanguage, t, type Language } from '@/lib/i18n'
 import { narrow, phoneKeyboard } from '@/lib/media'
 import { localId } from '@/lib/id'
+import { registerTestReset } from '@/lib/testReset'
 import { isThemeId, themeInfo, type ThemeId } from '@/styles/themes'
 import { loadPref, savePref } from './prefs'
 
@@ -112,6 +113,8 @@ export function resolveTheme(theme: ThemeName = ui.theme): ThemeId {
 }
 
 let followingOS = false
+let osMedia: MediaQueryList | null = null
+const onOSThemeChange = () => applyTheme()
 
 /**
  * applyTheme writes <html data-theme> (the preference) and data-palette (the
@@ -124,7 +127,8 @@ export function applyTheme(): void {
   document.documentElement.dataset.palette = ui.palette
   if (!followingOS && typeof window !== 'undefined' && window.matchMedia) {
     followingOS = true
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => applyTheme())
+    osMedia = window.matchMedia('(prefers-color-scheme: dark)')
+    osMedia.addEventListener?.('change', onOSThemeChange)
   }
 }
 
@@ -286,3 +290,34 @@ export function setPaneWidth(which: 'sidebar' | 'inspector', px: number): void {
   ui[key] = clampPane(which, px)
   savePref(key, ui[key])
 }
+
+registerTestReset(() => {
+  for (const timer of toastTimers.values()) clearTimeout(timer)
+  toastTimers.clear()
+  osMedia?.removeEventListener?.('change', onOSThemeChange)
+  osMedia = null
+  followingOS = false
+}, 'teardown')
+
+registerTestReset(() => {
+  ui.theme = 'system'
+  ui.systemLight = 'light'
+  ui.systemDark = 'dark'
+  ui.palette = 'light'
+  ui.sidebarHidden = false
+  ui.sidebarWidth = PANE.sidebar.default
+  ui.showThinking = true
+  ui.enterNewline = phoneKeyboard.value
+  ui.columnWidth = DEFAULT_COLUMN_WIDTH
+  ui.inspectorWidth = PANE.inspector.default
+  ui.drawerOpen = false
+  ui.toasts.splice(0)
+  ui.layers.splice(0)
+  ui.inspector.splice(0)
+  ui.inputFocus = 0
+  if (typeof document !== 'undefined') {
+    delete document.documentElement.dataset.theme
+    delete document.documentElement.dataset.palette
+    document.documentElement.style.removeProperty('--mg-column')
+  }
+})

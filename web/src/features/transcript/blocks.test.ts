@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import type { Item } from '@/protocol/types'
 import { buildBlocks, groupState, partsOf, type TurnBlock } from './blocks'

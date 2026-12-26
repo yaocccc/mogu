@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { openSync, closeSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, poll, send, shot } from './helpers.mjs'
+import { browserFixture, env, poll, send, shot } from './helpers.mjs'
 import { observeRPC, waitForReply } from './rpc.mjs'
 
 const site = browserFixture()
@@ -66,11 +66,13 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   await shot(page, 'route-filter-all')
   await page.locator('[data-filter="cx"]').click()
   assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
-  await page.emulateMedia({ colorScheme: 'dark' })
   await page.getByTestId('model-panel').getByRole('slider').press('End')
   await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor()
-  await page.waitForTimeout(250) // settle theme transitions before the shot
-  await shot(page, 'route-filter-codex-dark')
+  if (env.shots) {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.waitForTimeout(250) // settle theme transitions before the shot
+    await shot(page, 'route-filter-codex-dark')
+  }
   await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
   await page.getByTestId('model-button').click()
   await page.locator('[data-filter=""][aria-pressed="true"]').waitFor()
@@ -185,7 +187,21 @@ test('native denial before ACK; lost native reply survives reload without anothe
   const journal = () => readFileSync(join(process.env.CODEX_HOME,'fixture-counts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
   try {
     publishConfig(conf,JSON.stringify({approvalBeforeAck:true,requests:['command']}))
-    const { context, page, errors } = await site.open()
+    const calls = []
+    let recording = false
+    let finalSocket
+    const owners = new Map()
+    const { context, page, errors } = await site.open(undefined, {
+      onSocket: ws => {
+        finalSocket = ws
+        ws.on('framesent', f => { if (recording) calls.push(JSON.parse(f.payload)) })
+        ws.on('framereceived', f => {
+          const { result, data } = JSON.parse(f.payload)
+          const meta = result?.meta ?? data?.meta
+          for (const op of meta?.pendingOperations ?? []) owners.set(op.operationId, meta.logicalId)
+        })
+      },
+    })
     t.after(() => context.close())
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
@@ -215,20 +231,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await page.reload()
     await page.getByRole('button',{name:'Check receipt'}).click()
     assert.equal(await page.getByTestId('composer-input').inputValue(),'')
-    const calls = []
-    // Listen on the reconnected socket, not the one closed by the reload.
-    let finalSocket
-    const owners = new Map()
-    await observeRPC(page, site.base, ws => {
-      finalSocket = ws
-      ws.on('framesent', f => calls.push(JSON.parse(f.payload)))
-      ws.on('framereceived', f => {
-        const { result, data } = JSON.parse(f.payload)
-        const meta = result?.meta ?? data?.meta
-        for (const op of meta?.pendingOperations ?? []) owners.set(op.operationId,meta.logicalId)
-      })
-    })
-    await page.reload()
+    recording = true
     const ack = page.getByRole('button',{name:/Acknowledge uncertainty/})
     await ack.click()
     await page.getByRole('button',{name:'Keep waiting'}).click()

@@ -1,5 +1,6 @@
 import { onMounted, ref, shallowRef, watch } from 'vue'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import { Codes, Methods, type Dialog, type DialogResponse } from '@/protocol/types'
 import { errorCode, errorMessage, isUnknownOutcome } from '@/protocol/errors'
 import { call, connection, onReset } from '@/stores/connection'
@@ -97,4 +98,8 @@ export const installAnswers = once(() => {
       if (cur !== answered.value) answered.value = cur
     },
   )
+})
+
+registerTestReset(() => {
+  answered.value = new Set()
 })

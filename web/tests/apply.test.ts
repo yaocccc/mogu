@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { applyPatch } from '@/protocol/apply'
 import type { Patch, Snapshot } from '@/protocol/types'

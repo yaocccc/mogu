@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { once } from '@/lib/once'
+import { registerTestReset } from '@/lib/testReset'
 import { t } from '@/lib/i18n'
 import { errorMessage } from '@/protocol/errors'
 import { Events, Methods } from '@/protocol/types'
@@ -102,4 +103,11 @@ export const installPluginSettings = once(() => {
   })
   onReset(clear)
   onEvent(Events.PluginsChanged, () => void refreshPluginSettings())
+})
+
+registerTestReset(() => {
+  viewers = 0
+  issued = 0
+  applied = 0
+  clear()
 })

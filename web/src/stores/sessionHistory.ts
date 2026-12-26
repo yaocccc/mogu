@@ -4,6 +4,7 @@ import { errorCode } from '@/protocol/errors'
 import { call, connection } from './connection'
 import { activeTab, type Tab } from './sessions'
 import { t } from '@/lib/i18n'
+import { registerTestReset } from '@/lib/testReset'
 import { deferredCard } from '@/lib/toolStatus'
 import { parseJSON } from '@/lib/values'
 
@@ -231,3 +232,19 @@ export function loadToolDetails(tab: Tab | null | undefined, item: Item): Promis
   reads.set(stub, loading)
   return loading
 }
+
+registerTestReset(() => {
+  epoch++
+  stopTimers()
+}, 'teardown')
+
+registerTestReset(() => {
+  epoch++
+  stopTimers()
+  historyRead.value = null
+  nearby = []
+  retry = undefined
+  pageProbes = 0
+  attempts = new Map()
+  failures.clear()
+})

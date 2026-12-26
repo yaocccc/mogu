@@ -1,23 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { mount, type VueWrapper } from '@vue/test-utils'
+import { defineComponent, h, nextTick, ref } from 'vue'
+import { installFeatures } from '@/features'
 import type { Dialog, Frame } from '@/protocol/types'
+import * as ui from '@/stores/ui'
 import { flush, info, installTestPage, snapshot, trackRequests } from '../../../../tests/helpers'
+import * as clock from '../clock'
+import * as drafts from '../drafts'
+import Inline from '../InlineDialogs.vue'
+import Hint from '../PendingHint.vue'
 
 const fruit: Dialog = { id: 'd1', method: 'select', title: 'Pick a fruit', options: ['apple', 'banana', 'cherry'], created: 100 }
 const sure: Dialog = { id: 'd2', method: 'confirm', title: 'Sure?', created: 200 }
+const mounted: VueWrapper[] = []
 
-// The stores are page singletons: fresh modules for every test.
+// Reset page singletons and mounted wrappers between tests.
 async function setup() {
+  while (mounted.length) mounted.pop()!.unmount()
   document.body.innerHTML = ''
   const { connection, sessions: store, sock } = await installTestPage()
-  const ui = await import('@/stores/ui')
-  const { mount } = await import('@vue/test-utils')
-  ;(await import('@/features')).installFeatures()
-  const clock = await import('../clock')
-  const Inline = (await import('../InlineDialogs.vue')).default
-  const Hint = (await import('../PendingHint.vue')).default
-  const drafts = await import('../drafts')
-  const { defineComponent, h } = await import('vue')
+  installFeatures()
   // What TranscriptView renders at the end of the active tab's transcript.
   const Host = defineComponent({
     setup: () => () => {
@@ -25,7 +27,6 @@ async function setup() {
       return h(Inline, { tab, session: tab?.session ?? '', readonly: readonly.value })
     },
   })
-  const { ref } = await import('vue')
   const readonly = ref(false)
   async function boot() {
     sock().open()
@@ -48,6 +49,7 @@ async function setup() {
   await reply('projects.list', { projects: [] })
   const host = mount(Host, { attachTo: document.body })
   const hint = mount(Hint, { attachTo: document.body })
+  mounted.push(host, hint)
   async function open(session: string, dialogs: Dialog[], over: Record<string, unknown> = {}) {
     const tab = store.openSession({ session })!
     await reply('session.subscribe', snapshot(session, 1, [], { dialogs, ...over }))
@@ -63,6 +65,7 @@ async function setup() {
 }
 
 afterEach(() => {
+  while (mounted.length) mounted.pop()!.unmount()
   vi.useRealTimers()
   document.body.innerHTML = ''
 })

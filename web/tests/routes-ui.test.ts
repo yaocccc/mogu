@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { chooseRoute, identity, initialRoute, newOperationId, uncertain, routeLabel } from '@/stores/routes'
 import { mergeRecents, threadRows } from '@/features/sidebar/history'

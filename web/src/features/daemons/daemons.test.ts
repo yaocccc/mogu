@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import * as pairing from '@/lib/pairing'
 import { Events, Methods } from '@/protocol/types'
-import { answerDaemonBootstrap, flush, info, loadPageStores, scriptedSockets, type FakeSocket } from '../../../tests/helpers'
+import { activeHosts, closeParked } from '@/stores/active'
+import * as store from '@/stores/daemons'
+import { answerDaemonBootstrap, flush, info, loadPageStores, resetTestPage, scriptedSockets, type FakeSocket } from '../../../tests/helpers'
+import DaemonPanel from './DaemonPanel.vue'
+import * as probe from './probe'
 
 const A = 'ws://127.0.0.1:8765/ws'
 const B = 'ws://127.0.0.1:9000/ws'
@@ -23,20 +28,14 @@ async function handshake(s: FakeSocket, props: Record<string, unknown>) {
 }
 
 async function setup() {
-  vi.resetModules()
-  localStorage.clear()
-  sessionStorage.clear()
+  resetTestPage()
   document.body.innerHTML = ''
   const { connection, daemonStore, workspace, sessions } = await loadPageStores()
-  const store = await import('@/stores/daemons')
-  const { activeHosts, closeParked } = await import('@/stores/active')
-  const probe = await import('./probe')
   daemonStore.installDaemonStore()
   store.installDaemonsStore()
   workspace.installWorkspaceStore()
   sessions.installSessionStore()
   const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
-  const pairing = await import('@/lib/pairing')
   const { sockets: pairSockets } = scriptedSockets(pairing.setPairSocketFactory)
   async function open(live: unknown[] = [], s = sock(), props = {}) {
     await handshake(s, { hostname: 'alpha', version: '0.9.1', ...props })
@@ -56,7 +55,7 @@ async function setup() {
   ])
   await done
   probe.setChecker((url) => Promise.resolve(url === B ? { status: 'online', working: 1, waiting: 0 } : { status: 'needs-pairing', working: 0, waiting: 0 }))
-  const Panel = (await import('./DaemonPanel.vue')).default
+  const Panel = DaemonPanel
   async function visit(id = b.id) {
     const there = store.switchTo(id)
     await open()

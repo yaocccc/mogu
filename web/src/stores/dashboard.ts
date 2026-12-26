@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import type { Dashboard, GitStatus } from '@/protocol/types'
 
 /** Shared with local widget preferences, independently of the subscription lifecycle. */
@@ -16,4 +17,16 @@ export const dash = reactive({
   gitReady: false,
   gitPending: false,
   gitAt: 0,
+})
+
+registerTestReset(() => {
+  dash.data = null
+  dash.active = false
+  dash.inflight = false
+  dash.off = ''
+  dash.gitCwd = ''
+  dash.git = null
+  dash.gitReady = false
+  dash.gitPending = false
+  dash.gitAt = 0
 })

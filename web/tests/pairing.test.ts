@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PairError, pairDaemon, parsePairLink, readPairLink } from '@/lib/pairing'
 import { isAllowedDaemonURL, pairingURL } from '@/protocol/auth'

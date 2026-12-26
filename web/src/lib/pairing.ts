@@ -117,11 +117,14 @@ export interface PairOptions {
   totalMs?: number
 }
 
+import { registerTestReset } from './testReset'
+
 let testFactory: SocketFactory | undefined
 /** For tests: the socket factory pairDaemon uses when none is passed. */
 export function setPairSocketFactory(f: SocketFactory | undefined): void {
   testFactory = f
 }
+registerTestReset(() => { testFactory = undefined }, 'teardown')
 
 const MAX_LABEL = 64
 const MAX_FRAME = 4096

@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import { connection } from '@/stores/connection'
 import { activeHosts } from '@/stores/active'
 import { chatId, checkDaemon, daemons, profileById, credentialOf, type DaemonCheck } from '@/stores/daemons'
@@ -108,3 +109,10 @@ export function probeNow(id: string): void {
 export function _probing(): { active: boolean; round: number } {
   return { active, round }
 }
+
+registerTestReset(() => {
+  stopProbing()
+  setChecker(null)
+  round = 0
+  for (const key of Object.keys(probes)) delete probes[key]
+}, 'teardown')

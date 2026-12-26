@@ -1,14 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods, type Item, type Working } from '@/protocol/types'
-import { bootTestPage, flush, installTestPage, snapshot, startTestDaemon, trackRequests } from './helpers'
+import * as connection from '@/stores/connection'
+import * as daemonsStore from '@/stores/daemons'
+import * as history from '@/stores/sessionHistory'
+import * as sessionsStore from '@/stores/sessions'
+import { ui } from '@/stores/ui'
+import * as probe from '@/features/daemons/probe'
+import * as answers from '@/features/dialogs/answers'
+import * as stats from '@/features/transcript/stats'
+import { bootTestPage, flush, installTestPage, resetTestPage, snapshot, startTestDaemon, trackRequests } from './helpers'
 
 const CRED = 'mogu_dev_testcredential00000000'
 
 describe('web store stability regressions', () => {
   beforeEach(() => {
-    vi.resetModules()
-    localStorage.clear()
-    sessionStorage.clear()
+    resetTestPage()
   })
 
   afterEach(() => {
@@ -16,8 +22,7 @@ describe('web store stability regressions', () => {
   })
 
   it('unblocks tab B history reads when switching away from an in-flight read on tab A', async () => {
-    const { connection, sessions: sessionsStore, sock, reply, pending } = await bootTestPage()
-    const history = await import('@/stores/sessionHistory')
+    const { sock, reply, pending } = await bootTestPage()
 
     const tabA = sessionsStore.openSession({ session: 'sa', logicalId: 'log-sa', cwd: '/home/u/proj' })!
     await reply(Methods.SessionSubscribe, { ...snapshot('sa', 1, [{ id: 'a2', role: 'user', text: 'a2' }], { logicalId: 'log-sa' }), itemBase: 1 })
@@ -78,8 +83,6 @@ describe('web store stability regressions', () => {
   it('prevents an aborted probe round from underflowing the active round counter', async () => {
     vi.useFakeTimers()
     await installTestPage()
-    const daemonsStore = await import('@/stores/daemons')
-    const probe = await import('@/features/daemons/probe')
     daemonsStore.loadDaemons()
     daemonsStore.addPairedDaemon({ url: 'ws://127.0.0.1:8766/ws', credential: CRED, deviceId: 'd2' })
 
@@ -118,9 +121,7 @@ describe('web store stability regressions', () => {
   })
 
   it('ignores stale answerDialog failures after reconnect or daemon switch', async () => {
-    const { connection, sock, pending } = await bootTestPage()
-    const answers = await import('@/features/dialogs/answers')
-    const { ui } = await import('@/stores/ui')
+    const { sock, pending } = await bootTestPage()
     answers.installAnswers()
 
     const replying = answers.answerDialog('s1', 'd1', { confirmed: true })
@@ -140,10 +141,6 @@ describe('web store stability regressions', () => {
   })
 
   it('bounds readonlyViewports and transcript run stats and clears stats on reset', async () => {
-    const connection = await import('@/stores/connection')
-    const sessionsStore = await import('@/stores/sessions')
-    const stats = await import('@/features/transcript/stats')
-
     const seen = new Set<object>()
     for (let i = 0; i < 90; i++) {
       seen.add(sessionsStore.sessionViewport(null, `ro-${i}`))

@@ -2,6 +2,7 @@ import { computed, reactive } from 'vue'
 import { isDashboardPluginId, pluginWidgets, widgetTitle, type DashboardPluginId } from '@/stores/pluginWidgets'
 import { loadPref, savePref } from '@/stores/prefs'
 import { t } from '@/lib/i18n'
+import { registerTestReset } from '@/lib/testReset'
 
 /**
  * Dashboard preferences of this browser (like the terminal client's
@@ -197,3 +198,8 @@ export function dropIndex(heights: readonly number[], from: number, center: numb
   }
   return to
 }
+
+registerTestReset(() => {
+  dashPrefs.layout = normalizeLayout(null)
+  dashPrefs.welcome = null
+})

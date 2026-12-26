@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs'
+// @vitest-environment node
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NodeTypes, parse, type ElementNode, type ExpressionNode, type TemplateChildNode } from '@vue/compiler-dom'
 import ts from 'typescript'
@@ -90,19 +91,64 @@ function violations(path: string, source: string, files = factoryFiles): string[
   return hits
 }
 
-it('keeps backend and provider names out of production Web sources', () => {
+const SCANNABLE_EXT = /\.(vue|html|svg|css|[cm]?[jt]sx?)$/i
+
+function isProductionWebFile(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!norm || norm.startsWith('..') || norm.startsWith('/')) return false
+  if (norm.startsWith('src/')) {
+    if (norm.endsWith('.test.ts')) return false
+    return SCANNABLE_EXT.test(norm) || /\.json$/i.test(norm)
+  }
+  if (norm.startsWith('public/')) {
+    return SCANNABLE_EXT.test(norm) || /\.json$/i.test(norm)
+  }
+  return !norm.includes('/') && SCANNABLE_EXT.test(norm)
+}
+
+function productionWebFiles(override = process.env.MOGU_BOUNDARY_FILES): string[] {
+  const raw = override?.trim()
+  if (raw) {
+    const out: string[] = []
+    for (const line of raw.split(/\r?\n/)) {
+      const p = line.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+      if (p && isProductionWebFile(p) && existsSync(p)) out.push(p)
+    }
+    return [...new Set(out)]
+  }
   const paths: string[] = []
   for (const dir of ['.', 'src', 'public']) {
     for (const file of readdirSync(dir, { recursive: dir !== '.', withFileTypes: true })) {
       if (!file.isFile() || (dir === 'src' && file.name.endsWith('.test.ts'))) continue
-      if (/\.(vue|html|svg|css|[cm]?[jt]sx?)$/i.test(file.name) || (dir !== '.' && /\.json$/i.test(file.name))) {
+      if (SCANNABLE_EXT.test(file.name) || (dir !== '.' && /\.json$/i.test(file.name))) {
         paths.push(join(file.parentPath, file.name))
       }
     }
   }
-  expect(paths).toContain('index.html')
-  expect(paths).toContain(join('src', 'main.ts'))
+  return paths
+}
+
+it('keeps backend and provider names out of production Web sources', () => {
+  const incremental = !!process.env.MOGU_BOUNDARY_FILES?.trim()
+  const paths = productionWebFiles()
+  if (!incremental) {
+    expect(paths).toContain('index.html')
+    expect(paths).toContain(join('src', 'main.ts'))
+  }
   expect(paths.flatMap(path => violations(path, readFileSync(path, 'utf8')))).toEqual([])
+})
+
+it('filters incremental MOGU_BOUNDARY_FILES to existing production Web files', () => {
+  expect(isProductionWebFile('index.html')).toBe(true)
+  expect(isProductionWebFile('src/main.ts')).toBe(true)
+  expect(isProductionWebFile('src/features/sidebar/Sidebar.vue')).toBe(true)
+  expect(isProductionWebFile('src/features/sidebar/sidebar.test.ts')).toBe(false)
+  expect(isProductionWebFile('tests/backend-boundary.test.ts')).toBe(false)
+  expect(isProductionWebFile('package.json')).toBe(false)
+  expect(productionWebFiles('src/main.ts\nsrc/features/sidebar/sidebar.test.ts\nmissing/file.ts\nindex.html\n')).toEqual([
+    'src/main.ts',
+    'index.html',
+  ])
 })
 
 it('detects regexp word boundaries but not escaped backslashes or substrings', () => {

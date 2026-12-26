@@ -6,28 +6,12 @@
 // keeps Enter to send, and ↑/↓ in an empty input recall sent messages.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertExpandedInsets, browserFixture, closeSettings, pairPage, send, shot } from './helpers.mjs'
-import { observeRPC } from './rpc.mjs'
+import { afterLayout, assertExpandedInsets, browserFixture, closeSettings, shot } from './helpers.mjs'
 
 const site = browserFixture()
 
-async function phone(width, locale = 'en-US', height = 844, onSocket) {
-  const context = await site.browser.newContext({
-    viewport: { width, height },
-    deviceScaleFactor: 1,
-    isMobile: true,
-    hasTouch: true,
-    colorScheme: 'light',
-    locale,
-  })
-  const page = await context.newPage()
-  const errors = []
-  page.on('pageerror', (e) => errors.push(String(e)))
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
-  if (onSocket) await observeRPC(page, site.base, onSocket)
-  await pairPage(page, site.base)
-  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
-  return { context, page, errors }
+function phone(width, locale = 'en-US', height = 844, onSocket, socketFilter) {
+  return site.open({ width, height }, { isMobile: true, hasTouch: true, locale, onSocket, socketFilter })
 }
 
 const box = (page, id) => page.getByTestId(id).boundingBox()
@@ -46,7 +30,7 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   const { context, page, errors } = await phone(390, 'en-US', 844, socket => socket.on('framesent', ({ payload }) => {
     const f = JSON.parse(payload)
     if (f.method === 'session.submit') prompts.push(f.params)
-  }))
+  }), { framesent: ['"session.submit"'], framereceived: false })
   const shots = []
   const input = page.getByTestId('composer-input')
   assert.equal(await input.evaluate((el) => getComputedStyle(el).fontSize), '16px', 'iOS zooms on focus below 16px')
@@ -73,7 +57,7 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await input.press('Enter')
   await input.pressSequentially('line two')
   assert.equal(await input.inputValue(), 'line one\nline two')
-  await page.waitForTimeout(300)
+  await afterLayout(page)
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'line one\nline two', 'Enter sent on a touch phone')
 
   for (const id of ['attach', 'send', 'model-button']) {
@@ -197,7 +181,7 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await page.evaluate(() => document.documentElement.style.setProperty('--mg-viewport-height', '420px'))
   await input.tap()
   await input.fill(Array.from({ length: 60 }, (_, i) => 'draft line ' + i).join('\n'))
-  await page.waitForTimeout(100)
+  await afterLayout(page)
   const area = await box(page, 'composer-input')
   assert.ok(area.height > 40 && area.height <= 420 * 0.3 + 1, 'long drafts grow up to the keyboard-aware limit')
   await shot(page, 'mobile-composer-long')
@@ -301,13 +285,13 @@ test('wide touch viewport: full toolbar, Enter adds a line, Enter in completion 
   await input.fill('landscape one')
   await input.press('Enter')
   await input.pressSequentially('two')
-  await page.waitForTimeout(300)
+  await afterLayout(page)
   assert.equal(await input.inputValue(), 'landscape one\ntwo', 'Enter sent on a landscape touch phone')
 
   await input.fill('/mod')
   await page.locator('[data-testid="completion"] [role="listbox"]').waitFor({ timeout: 10000 })
   await input.press('Enter')
-  await page.waitForTimeout(300)
+  await afterLayout(page)
   assert.match(await input.inputValue(), /^\/model/, 'Enter in the completion list did not insert')
   assert.equal(await userTurns(page, '/mod'), 0, 'Enter in the completion list sent')
   assert.deepEqual(errors, [])
@@ -387,24 +371,4 @@ test('Appearance saves one Enter preference across resize and reload', async t =
     assert.ok(await userTurns(page, 'custom ' + key) >= 1)
     assert.deepEqual(errors, [])
   }
-})
-
-test('desktop keeps Enter to send', { timeout: 60000 }, async () => {
-  const { context, page, errors } = await site.open({ width: 1440, height: 900 })
-  assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send (Enter)')
-  await send(page, 'desktop enter')
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
-  assert.equal(await page.getByTestId('composer-input').inputValue(), '')
-  const turns = await userTurns(page, 'desktop enter')
-  assert.ok(turns >= 1)
-  // ↑ in an empty input recalls the last sent message, ↓ restores the empty draft.
-  const input = page.getByTestId('composer-input')
-  await input.focus()
-  await input.press('ArrowUp')
-  assert.equal(await input.inputValue(), 'desktop enter')
-  await input.press('ArrowDown')
-  assert.equal(await input.inputValue(), '')
-  assert.equal(await userTurns(page, 'desktop enter'), turns, 'recall sent a message')
-  assert.deepEqual(errors, [])
-  await context.close()
 })

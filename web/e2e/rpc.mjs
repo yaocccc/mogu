@@ -5,21 +5,44 @@ import { stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
+const building = new Map()
+
 export async function rpcDist(dist) {
   const outDir = join(dist, '../rpc-dist')
-  if (!await stat(join(outDir, 'index.html')).catch(() => null)) {
-    const { build } = await import('vite')
-    await build({
-      root: fileURLToPath(new URL('../', import.meta.url)),
-      logLevel: 'warn',
-      resolve: { alias: [{
-        find: /^\.\/secure\.mjs$/,
-        replacement: fileURLToPath(new URL('./rpc-socket.mjs', import.meta.url)),
-      }] },
-      build: { outDir, emptyOutDir: false },
-    })
+  if (await stat(join(outDir, 'index.html')).catch(() => null)) return outDir
+  let pending = building.get(outDir)
+  if (!pending) {
+    pending = (async () => {
+      const prevSkipGit = process.env.MOGU_SKIP_GIT_BUILD
+      process.env.MOGU_SKIP_GIT_BUILD = '1'
+      try {
+        const { build } = await import('vite')
+        await build({
+          root: fileURLToPath(new URL('../', import.meta.url)),
+          ...(process.env.MOGU_VITE_CACHE_DIR ? { cacheDir: process.env.MOGU_VITE_CACHE_DIR } : {}),
+          logLevel: 'warn',
+          resolve: { alias: [{
+            find: /^\.\/secure\.mjs$/,
+            replacement: fileURLToPath(new URL('./rpc-socket.mjs', import.meta.url)),
+          }] },
+          build: {
+            outDir,
+            emptyOutDir: false,
+            minify: false,
+            cssMinify: false,
+            reportCompressedSize: false,
+          },
+        })
+      } finally {
+        if (prevSkipGit === undefined) delete process.env.MOGU_SKIP_GIT_BUILD
+        else process.env.MOGU_SKIP_GIT_BUILD = prevSkipGit
+      }
+      return outDir
+    })()
+    building.set(outDir, pending)
+    pending.finally(() => building.delete(outDir))
   }
-  return outDir
+  return pending
 }
 
 // Only opt-in Playwright pages receive this build. No production bundle,
@@ -30,8 +53,14 @@ function install(target, base) {
   }))
 }
 
-export async function observeRPC(page, base, subscribe) {
+export async function observeRPC(page, base, subscribe, filter) {
   await install(page, base)
+  if (filter) {
+    await page.addInitScript(f => { globalThis.__observeRPCFilter = f }, filter)
+    if (page.url() !== 'about:blank') {
+      await page.evaluate(f => { globalThis.__observeRPCFilter = f }, filter).catch(() => {})
+    }
+  }
   const sockets = new Map()
   return page.exposeFunction('__observeRPC', (id, event, payload) => {
     if (!sockets.has(id)) {

@@ -1,24 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { installFeatures } from '@/features'
+import * as i18n from '@/lib/i18n'
 import type { DashboardStats, PluginWidget } from '@/protocol/types'
-import { flush, info } from '../../../tests/helpers'
+import * as daemon from '@/stores/daemon'
+import { pluginWidgets } from '@/stores/pluginWidgets'
+import { flush, info, resetTestPage } from '../../../tests/helpers'
+import EmptyMain from './EmptyMain.vue'
+import * as calendar from './calendar'
+import * as layout from './layout'
+import * as state from './state'
+import * as view from './view'
 
 const DAY = 86_400_000
 const FIXTURE_WEEKS = 36
 
-async function setup(pluginWidgets: PluginWidget[] = []) {
-  vi.resetModules()
-  localStorage.clear()
-  const i18n = await import('@/lib/i18n')
+async function setup(pluginWidgetsList: PluginWidget[] = []) {
+  resetTestPage()
   i18n.language.value = 'en'
-  const daemon = await import('@/stores/daemon')
-  daemon.daemon.info = info({ pluginWidgets })
-  const layout = await import('./layout')
-  const state = await import('./state')
-  const view = await import('./view')
-  const calendar = await import('./calendar')
+  daemon.daemon.info = info({ pluginWidgets: pluginWidgetsList })
   layout.loadDashboardPrefs()
-  const EmptyMain = (await import('./EmptyMain.vue')).default
   return { i18n, daemon, layout, state, view, calendar, EmptyMain }
 }
 
@@ -209,8 +210,7 @@ describe('dashboard view', () => {
       { kind: 'meter', id: 'quota', title: 'Plan' },
       { kind: 'meter', id: 'other', title: 'Other' },
     ])
-    const { pluginWidgets } = await import('@/stores/pluginWidgets')
-    ;(await import('@/features')).installFeatures()
+    installFeatures()
     for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     const w = mount(EmptyMain, { props: { tab: null } })
     const cards = () => w.findAll('[data-testid^="widget-meter:"]')
@@ -235,11 +235,10 @@ describe('dashboard view', () => {
     w.unmount()
 
     // The preference survives a reload.
-    vi.resetModules()
-    const again = await import('./layout')
-    again.loadDashboardPrefs()
-    expect(again.enabled('meter:quota')).toBe(false)
-    expect(again.enabled('meter:other')).toBe(false)
+    resetTestPage(true)
+    layout.loadDashboardPrefs()
+    expect(layout.enabled('meter:quota')).toBe(false)
+    expect(layout.enabled('meter:other')).toBe(false)
   })
 
   it('follows the layout and hides the heading for an empty welcome', async () => {

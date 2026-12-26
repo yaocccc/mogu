@@ -1,14 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { flush } from '../../../tests/helpers'
+import * as ext from '@/ext'
+import { installFeatures } from '@/features'
+import * as i18n from '@/lib/i18n'
+import { daemon } from '@/stores/daemon'
+import * as prefs from '@/stores/prefs'
+import * as ui from '@/stores/ui'
+import { flush, info, resetTestPage } from '../../../tests/helpers'
+import DashboardSection from './DashboardSection.vue'
+import * as layout from './layout'
 
 async function setup() {
-  vi.resetModules()
-  localStorage.clear()
-  const i18n = await import('@/lib/i18n')
+  resetTestPage()
   i18n.language.value = 'en'
-  const prefs = await import('@/stores/prefs')
-  const layout = await import('./layout')
   layout.loadDashboardPrefs()
   return { prefs, layout, i18n }
 }
@@ -45,8 +49,6 @@ describe('dashboard preferences', () => {
 
   it('restores individual meters without reviving hidden items, and keeps dormant positions', async () => {
     const { prefs, layout } = await setup()
-    const { daemon } = await import('@/stores/daemon')
-    const { info } = await import('../../../tests/helpers')
     prefs.savePref('dashboard', [{ id: 'today' }, { id: 'meter:build', hidden: true }, { id: 'meter:demo', hidden: true }, { id: 'activity' }, { id: 'card:other.work', hidden: true }])
     layout.loadDashboardPrefs()
     const pluginWidgets = [
@@ -89,8 +91,6 @@ describe('dashboard preferences', () => {
 
   it('does not inherit a dormant planUsage meter’s position or visibility for native quota', async () => {
     const { layout, prefs } = await setup()
-    const { daemon } = await import('@/stores/daemon')
-    const { info } = await import('../../../tests/helpers')
     prefs.savePref('dashboard', [{ id: 'today' }, { id: 'meter:planUsage', hidden: true }, { id: 'worktree' }])
     layout.loadDashboardPrefs()
     daemon.info = info({ pluginWidgets: [{ kind: 'meter', id: 'quota', title: 'QUOTA' }] })
@@ -105,8 +105,6 @@ describe('dashboard preferences', () => {
 
   it('disambiguates duplicate translated titles and ignores unknown kinds', async () => {
     const { i18n, layout } = await setup()
-    const { daemon } = await import('@/stores/daemon')
-    const { info } = await import('../../../tests/helpers')
     daemon.info = info({ pluginWidgets: [
       { kind: 'meter', id: 'build', title: 'Build status', titleZh: '进度' },
       { kind: 'meter', id: 'storage', title: 'Capacity', titleZh: '进度' },
@@ -125,10 +123,7 @@ describe('dashboard preferences', () => {
 describe('dashboard settings section', () => {
   it('saves each change at once; closing the dialog keeps it', async () => {
     const { layout, prefs } = await setup()
-    const ext = await import('@/ext')
-    const { installFeatures } = await import('@/features')
     installFeatures()
-    const ui = await import('@/stores/ui')
     expect(ext.commands().map((c) => c.name)).not.toContain('dashboard')
     expect(ext.runCommand('/setting', null)).toBe(true)
     const Modal = ui.ui.layers[0].component
@@ -173,8 +168,7 @@ describe('dashboard order', () => {
 
   it('keyboard on the grip: Alt+arrows move, Space picks up, Esc puts back', async () => {
     const { layout } = await setup()
-    const Section = (await import('./DashboardSection.vue')).default
-    const w = mount(Section, { attachTo: document.body })
+    const w = mount(DashboardSection, { attachTo: document.body })
     await flush()
     const ids = () => layout.dashPrefs.layout.map((x) => x.id)
     const grip = (id: string) => w.find(`[data-widget="${id}"] [data-grip]`)

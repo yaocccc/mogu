@@ -1,10 +1,13 @@
+// @vitest-environment node
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import type { Patch, Snapshot } from '@/protocol/types'
 import { applyPatch } from '@/protocol/apply'
+import * as conn from '@/stores/connection'
+import * as store from '@/stores/sessions'
 import recorded from '../../tests/multi-backend/trace/mixed.json'
-import { FakeSocket, flush, info } from './helpers'
+import { FakeSocket, flush, info, resetTestPage } from './helpers'
 
 type Trace = { initial: Snapshot; patches: Patch[]; final: Snapshot }
 function inputTrace(): Trace {
@@ -33,8 +36,7 @@ it('replays the same target approval and native resume revisions as Go', () => {
 })
 
 it('drops a middle frame, subscribes once and ignores old buffered revisions and editor text', async () => {
-  vi.resetModules()
-  const conn = await import('@/stores/connection'), store = await import('@/stores/sessions')
+  resetTestPage()
   store.installSessionStore()
   const sock = new FakeSocket('ws://localhost:8765/ws')
   conn.setSocketFactory(() => sock)

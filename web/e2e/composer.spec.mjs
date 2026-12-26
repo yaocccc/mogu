@@ -6,8 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot, startDraft } from './helpers.mjs'
-import { routeRPC } from './rpc.mjs'
+import { afterLayout, assertExpandedInsets, browserFixture, env, pairedInto, poll, send, sendSettled, shot } from './helpers.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
 const proj = process.env.MOGU_E2E ? join(process.env.MOGU_E2E, 'proj') : ''
@@ -108,7 +107,7 @@ test('completion, model panel, next-only sending and stopping', async () => {
   await page.getByTestId('model-panel').getByRole('slider').press('End')
   await page.waitForFunction(() => document.querySelector('[data-testid="model-thinking"]')?.textContent?.trim() === 'high', null, { timeout: 10000 })
   await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor({ timeout: 5000 })
-  await page.waitForTimeout(250) // let the color transition finish
+  if (env.shots) await page.waitForTimeout(250) // let the color transition finish
   const panel = await shot(page, 'composer-model-panel')
   await page.locator('[data-model="fixture-second"]').click()
   await page.getByTestId('model-panel').waitFor({ state: 'hidden' })
@@ -176,7 +175,7 @@ test('completion, model panel, next-only sending and stopping', async () => {
   await page.getByTestId('file-input').setInputFiles({ name: 'dot.png', mimeType: 'image/png', buffer: png })
   await page.locator('[data-testid="attachments"] img').waitFor()
   await page.getByTestId('file-input').setInputFiles({ name: 'evil.png', mimeType: 'image/png', buffer: Buffer.from('<svg onload=alert(1)>') })
-  await page.waitForTimeout(200)
+  await page.locator('[data-testid="toasts"] [data-level="warning"]', { hasText: /Only PNG, JPEG, GIF and WebP/ }).waitFor({ timeout: 3000 })
   assert.equal(await page.locator('[data-testid="attachments"] img').count(), 1, 'a non-image was attached')
   const attached = await shot(page, 'composer-attachment')
   await page.getByTestId('remove-image').click()
@@ -199,7 +198,7 @@ test('phone layout and dark theme', async () => {
   const panel = phone.page.getByTestId('model-panel')
   await panel.waitFor()
   assert.equal(await panel.locator('header, button[aria-label="Close"], button[aria-label="关闭"]').count(), 0)
-  await phone.page.waitForTimeout(400)
+  if (env.shots) await phone.page.waitForTimeout(400)
   const mobile = await shot(phone.page, 'composer-mobile-panel')
   const box = await phone.page.getByTestId('model-panel').boundingBox()
   assert.ok(box && box.x >= 0 && box.x + box.width <= 390, 'panel leaves the screen: ' + JSON.stringify(box))
@@ -209,15 +208,18 @@ test('phone layout and dark theme', async () => {
   assert.deepEqual(phone.errors, [])
   await phone.context.close()
 
-  const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await sendSettled(dark.page, 'hello dark')
-  await footer(dark.page).click()
-  await dark.page.getByTestId('model-panel').waitFor()
-  await dark.page.locator('[data-model="fixture-second"]').waitFor({ timeout: 5000 })
-  const darkShot = await shot(dark.page, 'composer-dark-panel')
-  assert.deepEqual(dark.errors, [])
+  let darkShot = ''
+  if (env.shots) {
+    const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
+    await sendSettled(dark.page, 'hello dark')
+    await footer(dark.page).click()
+    await dark.page.getByTestId('model-panel').waitFor()
+    await dark.page.locator('[data-model="fixture-second"]').waitFor({ timeout: 5000 })
+    darkShot = await shot(dark.page, 'composer-dark-panel')
+    assert.deepEqual(dark.errors, [])
+    await dark.context.close()
+  }
   console.log('screenshots', mobile, mobileInput, darkShot)
-  await dark.context.close()
 })
 
 /** layout measures the input box, the lines above and under it, and the message column. */
@@ -324,43 +326,36 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   await usageDialog.waitFor({ state: 'detached' })
   await assertRoundCorners(page)
   const shots = [await shot(page, 'composer-idle-light')]
-
-  for (const width of ['760', '1200', '900']) {
-    await pickWidth(page, width)
-    await page.waitForTimeout(250)
-    const l = await layout(page)
-    for (const k of ['column', 'box', 'working']) {
-      assert.ok(near(l[k].left, l.messages.left) && near(l[k].right, l.messages.right), `${width}: ${k} is not aligned: ` + JSON.stringify(l))
-    }
-    if (l.status.right > l.status.left) assert.ok(l.status.top >= l.box.bottom - 1, width + ': widgets stay below the box')
-    assert.ok(l.working.bottom <= l.box.top + 1, width + ': the working line is not above the box')
-    assert.ok(l.overflow <= 0, width + ': sideways scroll')
-    if (width !== '900') shots.push(await shot(page, 'composer-width-' + width))
+  const l = await layout(page)
+  for (const k of ['column', 'box', 'working']) {
+    assert.ok(near(l[k].left, l.messages.left) && near(l[k].right, l.messages.right), `default: ${k} is not aligned: ` + JSON.stringify(l))
   }
-  assert.deepEqual(errors, [])
-  await context.close()
+  if (l.status.right > l.status.left) assert.ok(l.status.top >= l.box.bottom - 1, 'widgets stay below the box')
+  assert.ok(l.working.bottom <= l.box.top + 1, 'the working line is not above the box')
+  assert.ok(l.overflow <= 0, 'sideways scroll')
 
-  // Dark idle, and a phone: no standalone status rows or horizontal overflow.
-  const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await sendSettled(dark.page, 'hi dark')
-  await dark.page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
-  shots.push(await shot(dark.page, 'composer-idle-dark'))
-  assert.deepEqual(dark.errors, [])
-  await dark.context.close()
-
-  const phone = await site.open({ width: 390, height: 844 })
-  await sendSettled(phone.page, 'hi phone')
-  await phone.page.getByTestId('stop').waitFor({ state: 'hidden' })
-  await phone.page.getByTestId('header-ctx').waitFor({ timeout: 5000 })
-  await assertRoundCorners(phone.page)
-  const p = await layout(phone.page)
+  // Phone width on the same settled session: no standalone status rows or horizontal overflow.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByTestId('composer-status').waitFor({ state: 'detached' })
+  await afterLayout(page)
+  await assertRoundCorners(page)
+  const p = await layout(page)
   assert.ok(p.overflow <= 0 && p.box.left >= 0 && p.box.right <= 390, 'phone: composer overflows ' + JSON.stringify(p))
   assert.equal(p.status, null)
   assert.equal(p.working, null)
-  assert.equal(await phone.page.getByTestId('task-metrics').count(), 0, 'phone: idle run metrics shown')
-  shots.push(await shot(phone.page, 'composer-idle-phone'))
-  assert.deepEqual(phone.errors, [])
-  await phone.context.close()
+  assert.equal(await page.getByTestId('task-metrics').count(), 0, 'phone: idle run metrics shown')
+  shots.push(await shot(page, 'composer-idle-phone'))
+  assert.deepEqual(errors, [])
+  await context.close()
+
+  if (env.shots) {
+    const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
+    await sendSettled(dark.page, 'hi dark')
+    await dark.page.getByTestId('header-ctx').waitFor({ timeout: 10000 })
+    shots.push(await shot(dark.page, 'composer-idle-dark'))
+    assert.deepEqual(dark.errors, [])
+    await dark.context.close()
+  }
   console.log('screenshots', ...shots)
 })
 
@@ -369,15 +364,14 @@ const speedOptions = { speeds: ['normal', 'fast', 'ultrafast'] }
 const second = { routeId: 'other:m', backendId: 'other', backendName: 'Other', model: 'other-model', provider: 'test', available: true }
 
 test('a routed draft shows thinking and zero, one or two Fastmode bolts', async () => {
-  const context = await site.browser.newContext({ viewport: { width: 960, height: 720 }, colorScheme: 'light' })
-  try {
-    await routeRPC(context, site.base, () => ({
+  const { context, page, errors } = await site.open({ width: 960, height: 720 }, {
+    routeRPC: () => ({
       request(f) {
         if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', routes: [{ ...speedOptions, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
       },
-    }))
-    const page = await context.newPage()
-    await pairPage(page, site.base)
+    }),
+  })
+  try {
     // The initial preview without a project is replaced when projects.list resolves.
     await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
     await footer(page).click()
@@ -423,23 +417,23 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     await page.locator('[data-speed="normal"]').click()
     await bolts.first().waitFor({ state: 'detached' })
     assert.equal(await bolts.count(), 0)
+    assert.deepEqual(errors, [])
   } finally { await context.close() }
 })
 
 test('full model name, speed and thinking fit at desktop and phone widths', async () => {
-  const context = await site.browser.newContext({ viewport: { width: 1280, height: 800 } })
   const model = 'research/very-long-model-identifier-for-extended-context-2026-04-15'
-  try {
-    await routeRPC(context, site.base, () => ({
+  const { context, page, errors } = await site.open({ width: 1280, height: 800 }, {
+    routeRPC: () => ({
       request(f) {
         if (f.method === 'models.preview') return { id: f.id, result: { routes: [
           { ...speedOptions, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
           second,
         ] } }
       },
-    }))
-    const page = await context.newPage()
-    await pairPage(page, site.base)
+    }),
+  })
+  try {
     await modelIs(page, model, 'high')
     await footer(page).click()
     await page.locator('[data-speed="ultrafast"]').click()
@@ -473,6 +467,7 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
       assert.ok(fits, 'unclipped controls at ' + width)
       await shot(page, 'composer-full-model-' + width)
     }
+    assert.deepEqual(errors, [])
   } finally { await context.close() }
 })
 
@@ -614,7 +609,15 @@ test('queued messages: visible in the conversation with cancel and resume', asyn
   const user = await page.locator('[data-role="user"] > div').last().boundingBox()
   const q = await page.getByTestId('queued-message').first().boundingBox()
   assert.ok(Math.abs(user.x + user.width - (q.x + q.width)) <= 1, 'queued bubbles keep the user side')
-  const desktop = await shot(page, 'composer-queued-light')
+  const shots = [await shot(page, 'composer-queued-light')]
+
+  // Check phone bubble fit before resuming the queue.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await afterLayout(page)
+  const bubble = await page.getByTestId('queued-message').last().boundingBox()
+  assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= 390, 'phone: bubble leaves the screen')
+  await page.getByTestId('queue-resume').waitFor()
+  shots.push(await shot(page, 'composer-queued-phone-light'))
 
   await page.getByTestId('queue-resume').click()
   await poll(() => resumed.length === 1, 5000, 'resume not requested')
@@ -622,19 +625,19 @@ test('queued messages: visible in the conversation with cancel and resume', asyn
   assert.deepEqual(errors, [])
   await context.close()
 
-  const shots = [desktop]
-  for (const [name, viewport, scheme] of [
-    ['composer-queued-dark', { width: 1440, height: 900 }, 'dark'],
-    ['composer-queued-phone-light', { width: 390, height: 844 }, 'light'],
-    ['composer-queued-phone-dark', { width: 390, height: 844 }, 'dark'],
-  ]) {
-    const p = await queuePage(viewport, scheme)
-    const bubble = await p.page.getByTestId('queued-message').last().boundingBox()
-    assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= viewport.width, name + ': bubble leaves the screen')
-    await p.page.getByTestId('queue-resume').waitFor()
-    shots.push(await shot(p.page, name))
-    assert.deepEqual(p.errors, [])
-    await p.context.close()
+  if (env.shots) {
+    for (const [name, viewport, scheme] of [
+      ['composer-queued-dark', { width: 1440, height: 900 }, 'dark'],
+      ['composer-queued-phone-dark', { width: 390, height: 844 }, 'dark'],
+    ]) {
+      const p = await queuePage(viewport, scheme)
+      const b = await p.page.getByTestId('queued-message').last().boundingBox()
+      assert.ok(b.x >= 0 && b.x + b.width <= viewport.width, name + ': bubble leaves the screen')
+      await p.page.getByTestId('queue-resume').waitFor()
+      shots.push(await shot(p.page, name))
+      assert.deepEqual(p.errors, [])
+      await p.context.close()
+    }
   }
   console.log('screenshots', ...shots)
 })

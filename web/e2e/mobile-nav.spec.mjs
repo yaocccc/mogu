@@ -3,7 +3,7 @@
 // in the accessible header description when viewing a different machine.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, env, holdRow, pairDevice, pairForm, send, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { afterLayout, browserFixture, env, holdRow, pairForm, send, setupProject, shot, startDaemon, waitBeforeDeadline, waitForDrawer } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -77,22 +77,18 @@ async function more(page) {
 
 async function openDrawer(page) {
   if (await page.getByTestId('show-sidebar').isVisible()) await page.getByTestId('show-sidebar').click()
-  await page.getByTestId('new-session').waitFor()
-  await page.waitForTimeout(300)
+  await waitForDrawer(page, true)
 }
 
 async function closeDrawer(page) {
   if (await page.getByTestId('hide-sidebar').isVisible()) await page.keyboard.press('Escape')
-  await page.waitForTimeout(300)
+  await waitForDrawer(page, false)
 }
 
 test('phone draft switches projects in a centered dialog without opening the drawer', async t => {
-  const daemon = await startDaemon('mobile-picker')
-  t.after(() => daemon.stop())
-  const { credential, deviceId } = await pairDevice('e2e', daemon)
   const { context, page, errors } = await site.open(
     { width: 320, height: 640 },
-    { hasTouch: true, home: true, paired: { url: daemon.url, credential, deviceId }, daemons: [daemon.url] },
+    { hasTouch: true, home: true },
   )
   t.after(() => context.close())
   await project(page, 'Orchid')
@@ -245,7 +241,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
 
   // At 320px both the title and the menu fit.
   await page.setViewportSize({ width: 320, height: 640 })
-  await page.waitForTimeout(200)
+  await afterLayout(page)
   await headerFits(page, 320)
   await more(page)
   const menu = await box(page.getByRole('menu'))
@@ -260,7 +256,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
 
   // The desktop title still opens session actions without a status dot.
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.waitForTimeout(200)
+  await afterLayout(page)
   assert.equal(await page.getByTestId('header-new-session').count(), 0)
   assert.equal(await page.getByTestId('connection-name').count(), 0)
   assert.equal(await page.getByTestId('connection-status').count(), 0)

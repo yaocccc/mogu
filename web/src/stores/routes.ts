@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { readJSON, storageKey, writeJSON } from '@/lib/storage'
+import { registerTestReset } from '@/lib/testReset'
 import { prefKey } from './prefs'
 import type { ModelRoute, ModelsPreviewResult, OperationStatus, SessionMeta } from '@/protocol/types'
 import { oneLine } from '@/lib/format'
@@ -65,8 +66,12 @@ export function newOperationId() {
 // localStorage is shared by other open browser tabs. Only the tab which
 // submitted the operation may follow a handoff, including after reload.
 const ownerKey = storageKey('routeOwner')
-export const routeOwner = readJSON<string>(ownerKey, '', 'session') || newOperationId()
-writeJSON(ownerKey, routeOwner, 'session')
+function initRouteOwner() {
+  const id = readJSON<string>(ownerKey, '', 'session') || newOperationId()
+  writeJSON(ownerKey, id, 'session')
+  return id
+}
+export let routeOwner = initRouteOwner()
 
 export function matchesSession(op: OperationStatus, id: string) {
   return op.logicalId === id
@@ -193,3 +198,10 @@ export function advances(old: OperationStatus | undefined, op: OperationStatus) 
     default: return false
   }
 }
+
+registerTestReset(() => {
+  lastRoutes.clear()
+  thinkingChoices.clear()
+  speedChoices.clear()
+  routeOwner = initRouteOwner()
+})

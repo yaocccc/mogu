@@ -9,8 +9,7 @@
 // Run with: bash scripts/e2e.sh e2e/shell.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertColumnsAligned, browserFixture, contentColumns, env, pickWidth, sendSettled, shot, poll } from './helpers.mjs'
-import { routeRPC } from './rpc.mjs'
+import { afterLayout, assertColumnsAligned, browserFixture, contentColumns, env, pickWidth, sendSettled, shot, poll, waitForDrawer, waitForPalette } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -61,17 +60,19 @@ const SAMPLE = [
 
 /** A page whose first user turn also shows the Markdown sample (after a reload). */
 async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'light') {
-  const { context, page, errors } = await site.open(viewport, { colorScheme })
   let armed = false
-  await routeRPC(context, site.base, () => ({
-    response(f) {
-      const snap = f.result
-      if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
-        snap.items.push({ id: 'md-user', role: 'user', text: 'MD_SAMPLE' }, { id: 'md-sample', role: 'assistant', text: SAMPLE, messageIndex: 990 })
-        return f
-      }
-    },
-  }))
+  const { context, page, errors } = await site.open(viewport, {
+    colorScheme,
+    routeRPC: () => ({
+      response(f) {
+        const snap = f.result
+        if (armed && Array.isArray(snap?.items) && 'revision' in snap && !snap.meta?.busy && snap.items.some(i => i.role === 'user')) {
+          snap.items.push({ id: 'md-user', role: 'user', text: 'MD_SAMPLE' }, { id: 'md-sample', role: 'assistant', text: SAMPLE, messageIndex: 990 })
+          return f
+        }
+      },
+    }),
+  })
   await sendSettled(page, 'hi shell')
   await page.getByTestId('stop').waitFor({ state: 'hidden' })
   // The phone sidebar stays mounted while hidden. Match by file, not recency.
@@ -133,7 +134,7 @@ test('conversation width: 900 by default, 760 and 1200 from Settings, aligned wi
 
   // A narrow window: no sideways scrolling, still aligned.
   await page.setViewportSize({ width: 900, height: 900 })
-  await page.waitForTimeout(200)
+  await afterLayout(page)
   assertColumnsAligned(await contentColumns(page), 'tablet')
   assert.ok((await pageOverflow(page)) <= 0, 'page scrolls sideways at 900')
   shots.push(await shot(page, 'shell-tablet'))
@@ -144,92 +145,107 @@ test('conversation width: 900 by default, 760 and 1200 from Settings, aligned wi
 
 test('Markdown: 15px / 1.7 reading text, wrapping paths, scrolling code and tables', async () => {
   const shots = []
-  for (const [name, viewport, scheme] of [
-    ['desktop-light', { width: 1440, height: 900 }, 'light'],
-    ['desktop-dark', { width: 1440, height: 900 }, 'dark'],
-    ['phone-light', { width: 390, height: 844 }, 'light'],
-    ['phone-dark', { width: 390, height: 844 }, 'dark'],
-  ]) {
-    const { context, page, errors } = await sample(viewport, scheme)
-    const md = page.locator('[data-testid="markdown"]', { hasText: 'MD_SAMPLE_END' }).first()
-    const m = await md.evaluate((el) => {
-      const p = el.querySelector('p')
-      const s = getComputedStyle(p)
-      const pre = el.querySelector('pre')
-      const table = el.querySelector('table')
-      const col = el.closest('[data-testid="transcript-column"]')
-      return {
-        size: s.fontSize,
-        line: parseFloat(s.lineHeight) / parseFloat(s.fontSize),
-        preScrolls: pre.scrollWidth > pre.clientWidth + 4 && getComputedStyle(pre).overflowX === 'auto',
-        preFont: getComputedStyle(pre).fontSize,
-        tableScrolls: [...el.querySelectorAll('table')].some((t) => t.scrollWidth > t.clientWidth + 4 && getComputedStyle(t).overflowX === 'auto'),
-        narrowestCell: Math.min(...[...table.querySelectorAll('th')].map((c) => c.getBoundingClientRect().width)) / parseFloat(getComputedStyle(table).fontSize),
-        mdOverflow: el.scrollWidth - el.clientWidth,
-        colOverflow: col.scrollWidth - col.clientWidth,
-        tasks: el.querySelectorAll('.md-task').length,
-        done: el.querySelectorAll('.md-task-done').length,
+  const { context, page, errors } = await sample({ width: 1440, height: 900 }, 'light')
+  try {
+    const checkMarkdown = async (name, phone) => {
+      const md = page.locator('[data-testid="markdown"]', { hasText: 'MD_SAMPLE_END' }).first()
+      const m = await md.evaluate((el) => {
+        const p = el.querySelector('p')
+        const s = getComputedStyle(p)
+        const pre = el.querySelector('pre')
+        const table = el.querySelector('table')
+        const col = el.closest('[data-testid="transcript-column"]')
+        return {
+          size: s.fontSize,
+          line: parseFloat(s.lineHeight) / parseFloat(s.fontSize),
+          preScrolls: pre.scrollWidth > pre.clientWidth + 4 && getComputedStyle(pre).overflowX === 'auto',
+          preFont: getComputedStyle(pre).fontSize,
+          tableScrolls: [...el.querySelectorAll('table')].some((t) => t.scrollWidth > t.clientWidth + 4 && getComputedStyle(t).overflowX === 'auto'),
+          narrowestCell: Math.min(...[...table.querySelectorAll('th')].map((c) => c.getBoundingClientRect().width)) / parseFloat(getComputedStyle(table).fontSize),
+          mdOverflow: el.scrollWidth - el.clientWidth,
+          colOverflow: col.scrollWidth - col.clientWidth,
+          tasks: el.querySelectorAll('.md-task').length,
+          done: el.querySelectorAll('.md-task-done').length,
+        }
+      })
+      assert.equal(m.size, '15px', name)
+      assert.ok(Math.abs(m.line - 1.7) < 0.02, name + ' line height ' + m.line)
+      assert.equal(m.preFont, '13px', name)
+      assert.ok(m.preScrolls, name + ': the code block does not scroll inside itself')
+      await page.mouse.move(0, 0)
+      const copy = md.getByTestId('code-copy').first()
+      await copy.scrollIntoViewIfNeeded()
+      const toolbar = await copy.evaluate(button => {
+        const pre = button.closest('pre')
+        const bounds = pre.getBoundingClientRect()
+        const code = pre.querySelector('code').getBoundingClientRect()
+        const label = pre.querySelector('[data-code-bar] > span')
+        const lang = label.getBoundingClientRect()
+        const first = button.getBoundingClientRect()
+        pre.scrollLeft = pre.scrollWidth
+        const last = button.getBoundingClientRect()
+        const shifted = label.getBoundingClientRect()
+        pre.scrollLeft = 0
+        const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        return {
+          fits: visible(button) && first.left >= bounds.left + bounds.width / 2 && first.right <= bounds.right &&
+            first.bottom <= code.top && lang.right <= first.left && lang.bottom <= code.top,
+          aligned: visible(label) && Math.abs(lang.left - code.left) < 1 &&
+            Math.abs(lang.y + lang.height / 2 - first.y - first.height / 2) < 1,
+          pinned: Math.abs(first.x - last.x) < 1 && Math.abs(lang.x - shifted.x) < 1,
+        }
+      })
+      assert.ok(toolbar.fits, name + ': Copy stays visible above long code without hover or focus')
+      assert.ok(toolbar.aligned, name + ': language lines up with the code and the center of Copy')
+      assert.ok(toolbar.pinned, name + ': scrolling code keeps the language and Copy in place')
+      assert.ok(m.narrowestCell >= 5.9, name + ': a squeezed table column ' + m.narrowestCell)
+      if (phone) assert.ok(m.tableScrolls, name + ': the wide table does not scroll inside itself')
+      assert.ok(m.mdOverflow <= 1 && m.colOverflow <= 1, name + ': the text widens the column ' + JSON.stringify(m))
+      assert.deepEqual([m.tasks, m.done], [2, 1], name + ': task markers')
+      assert.ok((await pageOverflow(page)) <= 0, name + ': page scrolls sideways')
+      const glass = await page.getByTestId('main-header').evaluate(header => {
+        const fade = getComputedStyle(header, '::before')
+        const transcript = document.querySelector('[data-testid="transcript"]')
+        return {
+          border: getComputedStyle(header).borderBottomWidth,
+          mask: fade.maskImage, blur: fade.backdropFilter,
+          overlap: header.getBoundingClientRect().bottom - transcript.getBoundingClientRect().top,
+          inset: parseFloat(getComputedStyle(transcript).scrollPaddingTop),
+        }
+      })
+      assert.equal(glass.border, '0px')
+      assert.match(glass.mask, /linear-gradient/)
+      assert.match(glass.blur, /blur\(16px\)/)
+      assert.equal(glass.overlap, phone ? 56 : 60)
+      assert.equal(glass.inset, glass.overlap)
+      if (env.shots) {
+        await md.locator('h1').scrollIntoViewIfNeeded()
+        shots.push(await shot(page, 'shell-markdown-' + name))
+        await md.locator('table').first().scrollIntoViewIfNeeded()
+        shots.push(await shot(page, 'shell-markdown-' + name + '-table'))
       }
-    })
-    assert.equal(m.size, '15px', name)
-    assert.ok(Math.abs(m.line - 1.7) < 0.02, name + ' line height ' + m.line)
-    assert.equal(m.preFont, '13px', name)
-    assert.ok(m.preScrolls, name + ': the code block does not scroll inside itself')
-    await page.mouse.move(0, 0)
-    const copy = md.getByTestId('code-copy').first()
-    await copy.scrollIntoViewIfNeeded()
-    const toolbar = await copy.evaluate(button => {
-      const pre = button.closest('pre')
-      const bounds = pre.getBoundingClientRect()
-      const code = pre.querySelector('code').getBoundingClientRect()
-      const label = pre.querySelector('[data-code-bar] > span')
-      const lang = label.getBoundingClientRect()
-      const first = button.getBoundingClientRect()
-      pre.scrollLeft = pre.scrollWidth
-      const last = button.getBoundingClientRect()
-      const shifted = label.getBoundingClientRect()
-      pre.scrollLeft = 0
-      const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-      return {
-        fits: visible(button) && first.left >= bounds.left + bounds.width / 2 && first.right <= bounds.right &&
-          first.bottom <= code.top && lang.right <= first.left && lang.bottom <= code.top,
-        aligned: visible(label) && Math.abs(lang.left - code.left) < 1 &&
-          Math.abs(lang.y + lang.height / 2 - first.y - first.height / 2) < 1,
-        pinned: Math.abs(first.x - last.x) < 1 && Math.abs(lang.x - shifted.x) < 1,
-      }
-    })
-    assert.ok(toolbar.fits, name + ': Copy stays visible above long code without hover or focus')
-    assert.ok(toolbar.aligned, name + ': language lines up with the code and the center of Copy')
-    assert.ok(toolbar.pinned, name + ': scrolling code keeps the language and Copy in place')
-    // No column is squeezed to a word per line: a table that does not fit
-    // (on a phone) scrolls inside itself instead.
-    assert.ok(m.narrowestCell >= 5.9, name + ': a squeezed table column ' + m.narrowestCell)
-    if (name.startsWith('phone')) assert.ok(m.tableScrolls, name + ': the wide table does not scroll inside itself')
-    assert.ok(m.mdOverflow <= 1 && m.colOverflow <= 1, name + ': the text widens the column ' + JSON.stringify(m))
-    assert.deepEqual([m.tasks, m.done], [2, 1], name + ': task markers')
-    assert.ok((await pageOverflow(page)) <= 0, name + ': page scrolls sideways')
-    const glass = await page.getByTestId('main-header').evaluate(header => {
-      const fade = getComputedStyle(header, '::before')
-      const transcript = document.querySelector('[data-testid="transcript"]')
-      return {
-        border: getComputedStyle(header).borderBottomWidth,
-        mask: fade.maskImage, blur: fade.backdropFilter,
-        overlap: header.getBoundingClientRect().bottom - transcript.getBoundingClientRect().top,
-        inset: parseFloat(getComputedStyle(transcript).scrollPaddingTop),
-      }
-    })
-    assert.equal(glass.border, '0px')
-    assert.match(glass.mask, /linear-gradient/)
-    assert.match(glass.blur, /blur\(16px\)/)
-    assert.equal(glass.overlap, name.startsWith('phone') ? 56 : 60)
-    assert.equal(glass.inset, glass.overlap)
-    await md.locator('h1').scrollIntoViewIfNeeded()
-    shots.push(await shot(page, 'shell-markdown-' + name))
-    await md.locator('table').first().scrollIntoViewIfNeeded()
-    shots.push(await shot(page, 'shell-markdown-' + name + '-table'))
+    }
+    await checkMarkdown('desktop-light', false)
+    if (env.shots) {
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await waitForPalette(page, 'dark')
+      await afterLayout(page)
+      await checkMarkdown('desktop-dark', false)
+      await page.emulateMedia({ colorScheme: 'light' })
+      await waitForPalette(page, 'light')
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.getByTestId('show-sidebar').waitFor()
+    await afterLayout(page)
+    await checkMarkdown('phone-light', true)
+    if (env.shots) {
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await waitForPalette(page, 'dark')
+      await afterLayout(page)
+      await checkMarkdown('phone-dark', true)
+    }
     assert.deepEqual(errors, [])
-    await context.close()
-  }
+  } finally { await context.close() }
   console.log('# screenshots', shots.join(' '))
 })
 
@@ -316,17 +332,21 @@ test('top bar: sidebar toggle, working directory, session menu, connection statu
   await page.keyboard.press('Escape')
 
   // Dark theme and a phone: the bar fits.
-  await page.emulateMedia({ colorScheme: 'dark' })
-  shots.push(await shot(page, 'shell-header-dark'))
+  if (env.shots) {
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await waitForPalette(page, 'dark')
+    shots.push(await shot(page, 'shell-header-dark'))
+  }
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.waitForTimeout(200)
+  await header.getByTestId('show-sidebar').waitFor()
+  await afterLayout(page)
   const fit = await header.evaluate((h) => h.scrollWidth - h.clientWidth)
   assert.ok(fit <= 0, 'header overflows on a phone')
   assert.ok((await pageOverflow(page)) <= 0)
   shots.push(await shot(page, 'shell-header-phone'))
   await header.getByTestId('show-sidebar').click()
   await page.getByTestId('sidebar').waitFor()
-  await page.waitForTimeout(350)
+  await waitForDrawer(page, true)
   shots.push(await shot(page, 'shell-phone-drawer'))
   assert.deepEqual(errors, [])
   console.log('# screenshots', shots.join(' '))

@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { registerTestReset } from '@/lib/testReset'
 import { eventHub, hooks, MoguClient, type CallOptions, type ClientState, type SocketFactory } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage, localError } from '@/protocol/errors'
 import { pageDaemonURL } from '@/protocol/auth'
@@ -203,3 +204,22 @@ export function disconnect(keepState = false): void {
 export function retryNow(): void {
   client?.retryNow()
 }
+
+registerTestReset(() => {
+  const c = client
+  client = null
+  c?.close()
+  connection.state = 'idle'
+  connection.error = ''
+  connection.errorCode = ''
+  connection.generation = 0
+  connection.url = ''
+  connection.retryAt = 0
+  lastInfo = null
+  opened = 0
+  socketFactory = undefined
+}, 'teardown')
+
+registerTestReset(() => {
+  resetHooks.forEach(fn => fn())
+})

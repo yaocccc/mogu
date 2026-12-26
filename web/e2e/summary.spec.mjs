@@ -233,7 +233,20 @@ for (const phone of [false, true]) {
       await header.getByTestId('show-sidebar').waitFor()
       assert.ok(await panel.isVisible())
     }
-    if (phone) await checkDrawer()
+    if (phone) {
+      await checkDrawer()
+      await page.setViewportSize({ width: 320, height: 420 })
+      await input.fill('edit\n'.repeat(6) + 'continue')
+      await checkPanel()
+      await revealPin()
+      await activate(pin)
+      await checkPin('pin')
+      await activate(header.getByTestId('header-menu'))
+      await page.getByRole('menu').waitFor()
+      await panel.waitFor({ state: 'detached' })
+      assert.deepEqual(errors, [])
+      return
+    }
     const menu = header.getByTestId('header-menu')
     await menu.click()
     await page.getByRole('menu').waitFor()

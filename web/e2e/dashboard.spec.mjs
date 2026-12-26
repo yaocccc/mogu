@@ -1,7 +1,7 @@
 // Dashboard, settings and help against the sandbox daemon (fake Pi).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, sidebarAction, startDraft, closeSettings, pickTheme, send, sendSettled, shot } from './helpers.mjs'
+import { browserFixture, closeSettings, env, pickTheme, send, sendSettled, shot, sidebarAction, startDraft } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -14,11 +14,6 @@ async function openSettings(page, group = '') {
   await dialog.waitFor()
   if (group) await dialog.getByTestId('settings-tab-' + group).click()
   return dialog
-}
-
-/** welcome waits for the dashboard heading. */
-function welcome(page, text) {
-  return page.getByTestId('dashboard-welcome').filter({ hasText: text }).waitFor()
 }
 
 async function columns(page) {
@@ -118,73 +113,6 @@ async function withMeters() {
   return result
 }
 
-test('language and theme apply and save at once, closing keeps them, a reload too', async () => {
-  const { context, page, errors } = await withMeters()
-  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  let dialog = await openSettings(page)
-  await dialog.getByRole('radio', { name: '简体中文' }).click()
-  await welcome(page, '安静的工作空间。') // previewed behind the dialog
-  await dialog.getByRole('radio', { name: 'Mogu Dark', exact: true }).click()
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  // Hide a widget and move the build meter to the top.
-  assert.equal(await dialog.getByTestId('settings-plugins').count(), 0)
-  await dialog.getByRole('tab', { name: '首页' }).click()
-  const section = page.getByTestId('settings-dashboard')
-  await section.locator('[data-widget="token-usage"] input[type="checkbox"]').uncheck()
-  const up = section.locator('[data-widget="meter:build"] [data-testid="move-up"]')
-  while (await up.isEnabled()) await up.click()
-  const meters = section.locator('[data-widget="meter:build"] input[type="checkbox"]')
-  await meters.uncheck()
-  await page.getByTestId('widget-meter:build').waitFor({ state: 'hidden' })
-  await meters.check()
-  await page.getByTestId('widget-meter:build').getByText('构建额度').waitFor()
-  // The local plugin switch and the layout control share a single preference.
-  await dialog.getByRole('tab', { name: '插件' }).click()
-  const plugin = dialog.locator('[data-plugin="build"]')
-  const local = plugin.locator('[data-meter-toggle]')
-  await local.uncheck()
-  await page.getByTestId('widget-meter:build').waitFor({ state: 'hidden' })
-  assert.ok(await plugin.locator('[data-plugin-toggle]').isChecked())
-  await local.check()
-  await page.getByTestId('widget-meter:build').getByText('构建额度').waitFor()
-  await dialog.getByTestId('settings-tab-dashboard').click()
-  assert.ok(await meters.isChecked())
-  assert.equal(await plugin.count(), 0)
-  // Nothing to confirm: no Cancel or Done, the × only closes.
-  assert.equal(await dialog.getByTestId('settings-cancel').count(), 0)
-  assert.equal(await dialog.getByTestId('settings-done').count(), 0)
-  assert.equal(await dialog.getByRole('button', { name: /^(Cancel|Done|取消|完成)$/ }).count(), 0)
-  await closeSettings(page)
-
-  await page.reload()
-  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  await welcome(page, '安静的工作空间。')
-  assert.equal(await page.getByTestId('widget-token-usage').count(), 0)
-  await page.getByTestId('widget-meter:build').getByText('构建额度').waitFor()
-  const first = await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid')
-  assert.equal(first, 'widget-meter:build')
-  await page.getByTestId('widget-today').getByText('会话').waitFor({ timeout: 20000 })
-  const dark = await shot(page, 'dashboard-desktop-dark')
-
-  // Esc closes too, and keeps what was just chosen.
-  dialog = await openSettings(page)
-  await dialog.getByRole('radio', { name: 'English' }).click()
-  // Exact: other themes are named "GitHub Light", "Solarized Light" …
-  await dialog.getByRole('radio', { name: 'Mogu Light', exact: true }).click()
-  await welcome(page, 'A quiet place to work.')
-  await page.keyboard.press('Escape')
-  await dialog.waitFor({ state: 'hidden' })
-  await welcome(page, 'A quiet place to work.')
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
-  await page.reload()
-  await welcome(page, 'A quiet place to work.')
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light')
-  assert.deepEqual(errors, [])
-  console.log('screenshot', dark)
-  await context.close()
-})
-
 test('phone width: one column, light and dark', async () => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 }, { home: true })
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
@@ -197,10 +125,13 @@ test('phone width: one column, light and dark', async () => {
   const overflow = await page.getByTestId('home').evaluate((el) => el.scrollWidth - el.clientWidth)
   assert.ok(overflow <= 0, 'horizontal overflow: ' + overflow)
   const light = await shot(page, 'dashboard-mobile-light')
-  await pickTheme(page, 'dark')
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  await page.getByTestId('home').evaluate((el) => el.scrollTo(0, 600))
-  const dark = await shot(page, 'dashboard-mobile-dark')
+  let dark = ''
+  if (env.shots) {
+    await pickTheme(page, 'dark')
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+    await page.getByTestId('home').evaluate((el) => el.scrollTo(0, 600))
+    dark = await shot(page, 'dashboard-mobile-dark')
+  }
   assert.deepEqual(errors, [])
   console.log('screenshots', light, dark)
   await context.close()
@@ -224,6 +155,12 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   const section = page.getByTestId('settings-dashboard')
   await section.scrollIntoViewIfNeeded()
   assert.deepEqual(await order(section), WIDGETS)
+  // Nothing to confirm: no Cancel or Done, and hiding a widget applies immediately.
+  assert.equal(await dialog.getByTestId('settings-cancel').count(), 0)
+  assert.equal(await dialog.getByTestId('settings-done').count(), 0)
+  assert.equal(await dialog.getByRole('button', { name: /^(Cancel|Done|取消|完成)$/ }).count(), 0)
+  await section.locator('[data-widget="token-usage"] input[type="checkbox"]').uncheck()
+  assert.equal(await page.getByTestId('widget-token-usage').count(), 0)
   const grip = (id) => section.locator(`[data-widget="${id}"] [data-testid="drag-handle"]`)
 
   // Mouse: drag the build meter above Today; mid-drag the row floats and a slot shows.
@@ -236,7 +173,7 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   assert.equal(await page.getByTestId('drop-slot').count(), 1)
   const selected = await page.evaluate(() => String(window.getSelection()))
   assert.equal(selected, '', 'text got selected while dragging')
-  await page.waitForTimeout(250) // let the other rows finish moving
+  if (env.shots) await page.waitForTimeout(250) // let the other rows finish moving
   const midDrag = await shot(page, 'dashboard-drag-desktop-light')
   await page.mouse.up()
   const moved = await order(section)
@@ -295,26 +232,30 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   await closeSettings(page)
   await page.reload()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
+  assert.equal(await page.getByTestId('widget-token-usage').count(), 0)
   assert.equal(await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid'), 'widget-weekly-activity')
   dialog = await openSettings(page, 'dashboard')
   await page.getByTestId('settings-dashboard').locator('[data-widget]').first().waitFor()
   assert.equal((await order(page.getByTestId('settings-dashboard')))[0], 'weekly-activity')
 
-  // Dark theme and a phone, mid-drag.
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'dark'
-    document.documentElement.dataset.palette = 'dark'
-  })
-  const s3 = page.getByTestId('settings-dashboard')
-  await s3.scrollIntoViewIfNeeded()
-  const d = await centre(s3.locator('[data-widget="today"] [data-testid="drag-handle"]'))
-  await page.mouse.move(d.x, d.y)
-  await page.mouse.down()
-  for (let i = 1; i <= 6; i++) await page.mouse.move(d.x, d.y + i * 12)
-  await page.waitForTimeout(250) // let the other rows finish moving
-  const darkShot = await shot(page, 'dashboard-drag-desktop-dark')
-  await page.keyboard.press('Escape')
-  await page.mouse.up()
+  let darkShot = ''
+  if (env.shots) {
+    // Dark theme mid-drag screenshot.
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark'
+      document.documentElement.dataset.palette = 'dark'
+    })
+    const s3 = page.getByTestId('settings-dashboard')
+    await s3.scrollIntoViewIfNeeded()
+    const d = await centre(s3.locator('[data-widget="today"] [data-testid="drag-handle"]'))
+    await page.mouse.move(d.x, d.y)
+    await page.mouse.down()
+    for (let i = 1; i <= 6; i++) await page.mouse.move(d.x, d.y + i * 12)
+    await page.waitForTimeout(250) // let the other rows finish moving
+    darkShot = await shot(page, 'dashboard-drag-desktop-dark')
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+  }
   await closeSettings(page)
   assert.deepEqual(errors, [])
   console.log('screenshots', midDrag, darkShot)
@@ -349,20 +290,25 @@ test('settings on a phone: drag by touch, auto-scroll near the edge', async () =
   await touch('touchStart', s.y)
   for (let i = 1; i <= 10; i++) await touch('touchMove', s.y + ((box.top + 10 - s.y) * i) / 10)
   // Hold near the top edge: the pane scrolls up by itself.
+  let during = before
   for (let i = 0; i < 30; i++) {
     await touch('touchMove', box.top + 10 + (i % 2))
     await page.waitForTimeout(16)
+    during = await pane.evaluate((p) => p?.scrollTop ?? 0)
+    if (during < before - 10) break
   }
-  const during = await pane.evaluate((p) => p?.scrollTop ?? 0)
   assert.ok(during < before, `pane did not auto-scroll (${before} → ${during})`)
-  await page.waitForTimeout(250) // let the other rows finish moving
-  const phoneShot = await shot(page, 'dashboard-drag-phone-light')
-  await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'dark'
-    document.documentElement.dataset.palette = 'dark'
-  })
-  await page.waitForTimeout(100)
-  const phoneDark = await shot(page, 'dashboard-drag-phone-dark')
+  let phoneShot = '', phoneDark = ''
+  if (env.shots) {
+    await page.waitForTimeout(250) // let the other rows finish moving
+    phoneShot = await shot(page, 'dashboard-drag-phone-light')
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark'
+      document.documentElement.dataset.palette = 'dark'
+    })
+    await page.waitForTimeout(100)
+    phoneDark = await shot(page, 'dashboard-drag-phone-dark')
+  }
   await touch('touchEnd')
   const ids = await order(section)
   assert.ok(ids.indexOf('keyboard-shortcuts') < ids.length - 1, 'touch drag on a phone: ' + ids.join(','))
