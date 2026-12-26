@@ -38,7 +38,8 @@ func TestDeletionMissingEvidence(t *testing.T) {
 				r.config(t, notLoaded)
 			}
 			ran := false
-			err = r.d.WithDeletion(t.Context(), k, r.cwd, tc.mode, func(remove func() error) error {
+			err = r.d.WithDeletion(t.Context(), k, r.cwd, tc.mode, func(remove func() error, missing bool) error {
+				require.That(t, missing == tc.missing, "unexpected missing flag", missing)
 				ran = true
 				// The thread reappears between preparation and removal.
 				require.NoError(t, os.WriteFile(file, saved, 0600))

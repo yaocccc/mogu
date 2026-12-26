@@ -128,7 +128,7 @@ const (
 	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
 	MethodSessionsDirs   = "sessions.dirs"   // DirsParams -> DirsResult  (recent project directories)
 	MethodSessionsRename = "sessions.rename" // SessionsRenameParams -> - (open or closed session)
-	MethodSessionsDelete = "sessions.delete" // SessionsDeleteParams -> - (open or closed session)
+	MethodSessionsDelete = "sessions.delete" // SessionsDeleteParams -> SessionsDeleteResult if removing a worktree
 
 	// Projects are named directories on the daemon host: the daemon user's
 	// project list (projects.json in its state directory). Every mutation returns the new list
@@ -852,6 +852,14 @@ type SessionsDeleteParams struct {
 	DeleteAll string `json:"deleteAll,omitempty"`
 	// Force cannot bypass idle checks and is invalid with ArchivedID.
 	Force bool `json:"force,omitempty"`
+	// RemoveWorktree echoes the associated cwd explicitly confirmed by the user.
+	RemoveWorktree string `json:"removeWorktree,omitempty"`
+}
+
+// SessionsDeleteResult is only returned when worktree removal was requested.
+// The session deletion succeeded even if the worktree could not be removed.
+type SessionsDeleteResult struct {
+	WorktreeRemoved bool `json:"worktreeRemoved"`
 }
 
 type FSDirsParams struct {

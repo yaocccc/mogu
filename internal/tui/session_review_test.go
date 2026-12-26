@@ -42,8 +42,8 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 			default:
 				mustContain(t, m, "保留原生历史")
 			}
-			press(t, m, key('y'))
 			if row.NativeDelete || row.DeleteAll != "" {
+				drain(t, m, m.update(deleteTimer(t, m, key('y'))))
 				want := proto.SessionsDeleteParams{LogicalID: row.LogicalID, DeleteAll: row.DeleteAll}
 				if row.File != "" {
 					want = proto.SessionsDeleteParams{File: row.File}
@@ -64,6 +64,8 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 					noQueuedRequest(t, d)
 					return
 				}
+				press(t, m, key('y'))
+			} else {
 				press(t, m, key('y'))
 			}
 			wantHide(t, d, row.LogicalID)

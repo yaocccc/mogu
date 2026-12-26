@@ -230,31 +230,60 @@ func (s *Server) checkSessionWorktree(ctx context.Context, project, cwd string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, worktreeReadTimeout)
 	defer cancel()
+	_, err := sessionWorktreeRoot(ctx, project, cwd, false)
+	return err
+}
+
+func (s *Server) removeSessionWorktree(project, cwd string, created int64) bool {
+	select {
+	case s.treeWrite <- struct{}{}:
+		defer func() { <-s.treeWrite }()
+	default:
+		return false
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 60*time.Second)
+	defer cancel()
+	root, err := sessionWorktreeRoot(ctx, project, cwd, true)
+	if err != nil {
+		return false
+	}
+	// A fresh checkout of the same repository at the old path also passes
+	// Git's membership checks. Its gitfile must predate the session.
+	marker, err := os.Lstat(filepath.Join(cwd, ".git"))
+	if err != nil || !marker.Mode().IsRegular() || marker.ModTime().UnixMilli() >= created {
+		return false
+	}
+	_, err = worktreeGit(ctx, root, "worktree", "remove", "--force", "--", cwd)
+	return err == nil
+}
+
+func sessionWorktreeRoot(ctx context.Context, project, cwd string, forRemoval bool) (string, error) {
 	p, root, common, err := resolveWorktreeCandidates(ctx, project)
 	if err != nil {
-		return err
+		return "", err
 	}
 	invalid := problem(proto.CodeBadRequest, "expected a distinct registered project worktree")
-	if len(p.Worktrees) == 0 {
-		return invalid
+	// The project can itself be linked. Only Git's original order identifies main.
+	if len(p.Worktrees) == 0 || forRemoval && cwd == p.registered[0] {
+		return "", invalid
 	}
 	if ok, err := verifyWorktreeMember(ctx, root, root, common, p.registered[0]); err != nil {
-		return err
+		return "", err
 	} else if !ok {
-		return invalid
+		return "", invalid
 	}
 	for _, w := range p.Worktrees[1:] {
 		if w.Cwd != cwd {
 			continue
 		}
 		if ok, err := verifyWorktreeMember(ctx, cwd, root, common, p.registered[0]); err != nil {
-			return err
+			return "", err
 		} else if ok {
-			return nil
+			return root, nil
 		}
 		break
 	}
-	return invalid
+	return "", invalid
 }
 
 func worktreeHash(s string) bool {

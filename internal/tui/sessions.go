@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -411,17 +412,32 @@ func (m *Model) closeCard(s *daemonScope, t *tab) tea.Cmd {
 // target describes a session for rename, archive or deletion, open or not.
 type target struct {
 	session, file, title, logicalID, deleteAll string
+	worktree                                   string
 	nativeDelete, archived                     bool
 	tabID                                      int // tab targeted when delete/hide started
 }
 
+func associatedWorktree(project, cwd string) string {
+	if project == "" || project == cwd {
+		return ""
+	}
+	return cwd
+}
+
 func (t *tab) target() target {
 	meta := t.meta()
-	return target{nativeDelete: meta.NativeDelete, deleteAll: meta.DeleteAll, logicalID: t.logicalID, session: t.session, file: cmp.Or(meta.File, t.file), title: meta.Title}
+	return target{
+		session: t.session, logicalID: t.logicalID, file: cmp.Or(meta.File, t.file), title: meta.Title,
+		archived: t.activeHidden, nativeDelete: meta.NativeDelete, deleteAll: meta.DeleteAll,
+		worktree: associatedWorktree(meta.ProjectCwd, meta.Cwd),
+	}
 }
 
 func summaryTarget(s proto.SessionSummary, session, title string) target {
-	return target{nativeDelete: s.NativeDelete, deleteAll: s.DeleteAll, logicalID: s.LogicalID, session: session, file: s.File, title: title}
+	return target{
+		session: session, logicalID: s.LogicalID, file: s.File, title: title,
+		nativeDelete: s.NativeDelete, deleteAll: s.DeleteAll, worktree: associatedWorktree(s.ProjectCwd, s.Cwd),
+	}
 }
 
 func (m *Model) rename(tg target, name string) tea.Cmd {
@@ -431,22 +447,26 @@ func (m *Model) rename(tg target, name string) tea.Cmd {
 	return m.warn(m.tr("This session is not saved yet; it cannot be renamed", "该会话尚未保存，暂不能重命名"))
 }
 
-func (m *Model) remove(tg target) tea.Cmd {
+func (m *Model) remove(tg target, worktree string) tea.Cmd {
 	if tg.archived {
 		// A concurrent restore must never turn this into a normal deletion.
-		return m.call(request{method: proto.MethodSessionsDelete, action: actArchivedEdit, logicalID: tg.logicalID},
-			proto.SessionsDeleteParams{ArchivedID: tg.logicalID, DeleteAll: tg.deleteAll})
+		return m.call(request{method: proto.MethodSessionsDelete, action: actArchivedEdit, logicalID: tg.logicalID, cwd: worktree},
+			proto.SessionsDeleteParams{ArchivedID: tg.logicalID, DeleteAll: tg.deleteAll, RemoveWorktree: worktree})
 	}
-	params := proto.SessionsDeleteParams{File: tg.file}
-	if tg.deleteAll != "" && tg.logicalID != "" {
-		params = proto.SessionsDeleteParams{LogicalID: tg.logicalID, DeleteAll: tg.deleteAll}
-		tg.file = ""
-	} else if tg.file == "" && tg.nativeDelete && tg.logicalID != "" {
-		params.LogicalID = tg.logicalID
-	} else if tg.file == "" {
+	params := proto.SessionsDeleteParams{RemoveWorktree: worktree}
+	switch {
+	case tg.logicalID != "" && (tg.deleteAll != "" || worktree != "" || tg.file == "" && tg.nativeDelete):
+		// A path alone could identify a different session after the undo window.
+		params.LogicalID, params.DeleteAll = tg.logicalID, tg.deleteAll
+	case tg.file != "":
+		params.File = tg.file
+	default:
 		return m.warn(m.tr("This session is not saved yet, so there is no history to delete; use /close to close it", "该会话尚未保存到磁盘，无可删除的历史；可用 /close 关闭"))
 	}
-	return m.call(request{method: proto.MethodSessionsDelete, deleteAll: params.DeleteAll != "", tab: tg.tabID, logicalID: tg.logicalID, file: tg.file, session: tg.session}, params)
+	return m.call(request{
+		method: proto.MethodSessionsDelete, cwd: worktree, deleteAll: params.DeleteAll != "",
+		tab: tg.tabID, logicalID: tg.logicalID, file: params.File, session: tg.session,
+	}, params)
 }
 
 func (m *Model) askRename(tg target) tea.Cmd {
@@ -494,32 +514,79 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 	if t := m.byLogical(tg.logicalID); t != nil {
 		tg.tabID = t.id
 	}
+	title := m.tr("Delete session", "删除会话")
+	message := m.tr("Permanently delete the history of \"%s\"?", "永久删除「%s」的历史记录？")
 	if tg.logicalID != "" && tg.deleteAll != "" {
-		gen := m.generation
-		message := m.tr("Permanently delete all native histories for “%s”, including all spawned subthreads? This cannot be undone.", "永久删除「%s」的全部原生会话及派生的所有子线程？此操作不可撤销。")
-		m.confirm("", m.tr("Delete all session history", "删除全部会话历史"), fmt.Sprintf(message, line(tg.title)), func(m *Model) tea.Cmd {
-			if gen != m.generation {
-				return nil
-			}
-			return m.remove(tg)
-		})
-		return nil
-	}
-	if tg.logicalID != "" && tg.file == "" && !tg.nativeDelete {
+		title = m.tr("Delete all session history", "删除全部会话历史")
+		message = m.tr("Permanently delete all native histories for “%s”, including all spawned subthreads?", "永久删除「%s」的全部原生会话及派生的所有子线程？")
+	} else if tg.file == "" && !tg.nativeDelete && tg.logicalID != "" {
 		return m.askArchive(tg)
+	} else if tg.file == "" && tg.logicalID == "" {
+		return m.remove(tg, "")
 	}
-	if tg.file == "" && !(tg.logicalID != "" && tg.nativeDelete) {
-		return m.remove(tg)
-	}
-	title := cmp.Or(tg.title, baseName(tg.file))
+	message = fmt.Sprintf(message, line(cmp.Or(tg.title, baseName(tg.file)))) +
+		m.tr(" After 3 seconds this cannot be undone.", "3 秒后此操作不可撤销。")
 	gen := m.generation
-	m.confirm("", m.tr("Delete session", "删除会话"), fmt.Sprintf(m.tr("Permanently delete the history of \"%s\"? This cannot be undone.", "永久删除「%s」的历史记录？此操作不可撤销。"), line(title)), func(m *Model) tea.Cmd {
-		if gen != m.generation {
+	start := func(m *Model, worktree string) tea.Cmd {
+		if gen != m.generation || m.findPopup("undoDelete") != nil {
 			return nil
 		}
-		return m.remove(tg)
-	})
+		d := &pendingDelete{target: tg, gen: gen, removeWorktree: worktree}
+		p := newPopup(kindList, m.tr("Deleting session in 3 seconds", "3 秒后删除会话"))
+		if worktree != "" {
+			p.title = m.tr("Deleting session and worktree in 3 seconds", "3 秒后删除会话和工作树")
+		}
+		p.tag, p.stash = "undoDelete", d
+		p.options = []option{{label: m.tr("Undo", "撤销")}}
+		p.help = m.popupConfirmKey() + " / " + m.keyLabel("tui.select.cancel") + m.tr(" undo", " 撤销")
+		p.choose = func(*Model, option) tea.Cmd { return nil }
+		m.push(p)
+		return tea.Tick(3*time.Second, func(time.Time) tea.Msg { return d })
+	}
+	if tg.worktree == "" {
+		m.confirm("", title, message, func(m *Model) tea.Cmd { return start(m, "") })
+		return nil
+	}
+	p := newPopup(kindList, title)
+	p.tag = "deleteWorktree"
+	p.message = message + "\n" + line("“"+tg.worktree+"”") + "\n" + m.tr(
+		"Removing the worktree discards uncommitted changes and untracked files. The branch is kept.",
+		"删除工作树会丢弃未提交的修改和未跟踪文件，保留分支。")
+	p.options = []option{
+		{label: m.tr("Cancel", "取消")},
+		{label: m.tr("Delete session only", "仅删除会话"), value: "session"},
+		{label: m.tr("Delete session and worktree", "连同工作树删除"), value: "worktree"},
+	}
+	p.choose = func(m *Model, o option) tea.Cmd {
+		switch o.value {
+		case "session":
+			return start(m, "")
+		case "worktree":
+			return start(m, tg.worktree)
+		}
+		return nil
+	}
+	m.push(p)
 	return nil
+}
+
+// The undo popup owns the pending delete. Closing it invalidates its timer.
+type pendingDelete struct {
+	target
+	gen            uint64
+	removeWorktree string
+}
+
+func (m *Model) deleting(logicalID, file string) bool {
+	if p := m.top(); p != nil {
+		if d, ok := p.stash.(*pendingDelete); ok {
+			if logicalID != "" && d.logicalID != "" {
+				return logicalID == d.logicalID
+			}
+			return sameFile(file, d.file)
+		}
+	}
+	return false
 }
 
 // closedByDaemon drops a tab whose handle is gone for good (deleted, or an

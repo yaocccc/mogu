@@ -42,7 +42,7 @@ type popup struct {
 	title               string
 	quest               *questionnaire
 	message             string
-	messageTop          int  // scroll long inline questions independently of the options
+	messageTop          int  // scroll long messages independently of the options
 	messageEnd          bool // the last render included the end of the message
 	options             []option
 	edit                input.Editor
@@ -280,7 +280,7 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return m.closePopup(p)
-	case p.dialog != "" && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
+	case (p.dialog != "" || p.tag == "deleteWorktree") && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
 		p.messageTop = max(0, p.messageTop+render.Variant(ch == "shift+up", -1, 1))
 		return nil
 	case p.quest != nil:
@@ -498,8 +498,11 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 			p.top = min(p.top, len(msg)-msgBudget)
 			p.messageEnd = msgBudget > 0 && p.top+msgBudget == len(msg)
 			msg = msg[p.top : p.top+msgBudget]
-		} else if inline && msgBudget > 0 {
+		} else if (inline || p.tag == "deleteWorktree") && msgBudget > 0 {
 			msg = p.visibleMessage(msg, msgBudget)
+			if p.tag == "deleteWorktree" {
+				help = m.tr("Shift+↑↓ scroll · ", "Shift+↑↓ 滚动 · ") + help
+			}
 		} else if msgBudget > 0 {
 			msg = append(msg[:msgBudget-1], "…")
 		} else {

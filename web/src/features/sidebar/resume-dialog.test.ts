@@ -534,6 +534,7 @@ it.each(['logical_session_required', 'hide_only', 'delete_referenced', 'delete_u
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
   await env.reply(Methods.SessionsList, { sessions: [] })
   await picker.get('[data-testid="resume-archived"]').trigger('click')
+  vi.useFakeTimers()
   const pi = reason === 'logical_session_required'
   const logicalId = 'archived'
   await env.reply(Methods.SessionsList, { sessions: [
@@ -545,10 +546,16 @@ it.each(['logical_session_required', 'hide_only', 'delete_referenced', 'delete_u
   expect(dialog.confirm).toBe(pi ? 'Delete' : 'Delete all')
   closeLayer()
   const done = (dialog.run as () => Promise<void>)()
+  await nextTick()
+  expect(picker.find('[data-testid="resume-more"]').exists()).toBe(false)
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(3000)
   const req = env.pending(Methods.SessionsDelete)!
-  expect(req.params).toEqual(pi ? { logicalId } : { logicalId, deleteAll: 'members' })
+  expect(req.params).toEqual(pi ? { archivedId: logicalId } : { archivedId: logicalId, deleteAll: 'members' })
   env.sock().push({ id: req.id, error: { code: 'unavailable', reason, message: 'refused' } })
   await done
+  await nextTick()
+  expect(picker.find('[data-testid="resume-more"]').exists()).toBe(true)
   expect(ui.layers).toHaveLength(0)
   expect(ui.toasts.at(-1)?.text).toContain(reason === 'delete_unknown' ? 'writes to this session remain blocked' : 'still archived')
   expect(env.sock().methods()).not.toContain(Methods.SessionsHide)
