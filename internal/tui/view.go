@@ -764,7 +764,7 @@ func (m *Model) workingLine(t *tab) string {
 	wk := meta.Working
 	switch {
 	case t.creating || (t.sending && !t.ready):
-		out = render.AnimateWorkingLine("1 turn · 0s", m.frame)
+		out = render.AnimateWorkingLine(m.tr("Starting…", "正在启动…"), m.frame)
 	case t.session == "" || !t.ready:
 	case meta.ReadOnly:
 		status := m.tr("Read-only", "只读")
@@ -790,8 +790,7 @@ func (m *Model) workingLine(t *tab) string {
 	case wk.Active:
 		out = render.AnimateWorkingLine(workingText(wk, time.Now(), true), m.frame)
 	case t.sending || meta.Busy || meta.Phase == proto.PhaseStarting:
-		label := render.Variant(t.sending, "1 turn · 0s", m.tr("working", "运行中"))
-		out = render.AnimateWorkingLine(label, m.frame)
+		out = render.AnimateWorkingLine(m.tr("working", "运行中"), m.frame)
 	case wk.Present:
 		out = paint("✓", th.Success) + " " + paint(workingText(wk, wk.Ended, true), th.Muted)
 	}
@@ -894,7 +893,7 @@ func workingText(v view.Working, end time.Time, detailed bool) string {
 		dur = fmt.Sprintf("%dm%ds", seconds/60, seconds%60)
 	}
 	var parts []string
-	if detailed {
+	if detailed && v.Turn > 0 {
 		turns := "1 turn"
 		if v.Turn > 1 {
 			turns = fmt.Sprintf("%d turns", v.Turn)

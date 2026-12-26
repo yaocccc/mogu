@@ -157,6 +157,8 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 对于 Codex 会话，若所选行或会话元数据带有 `deleteAll`，应先告知用户将永久删除**所有原生会话及 Codex 派生的所有子线程**。用户确认后发送 `sessions.delete {"logicalId":"…","deleteAll":"…"}`，原样回传该行的值。不要传 `file`，也不要从当前路由推断删除范围。缺少确认值时，这类会话仍返回 `unavailable/hide_only`。成员变化后旧值失效（`delete_changed`），需刷新再确认。
 
+Antigravity CLI 也使用上述 `deleteAll` 确认，但仅限选中的原生会话，不授权级联删除。有父会话、子会话或派生关联时可返回 `delete_referenced`；不支持的原生预览格式返回 `hide_only`。daemon 仅在核实原生会话已不存在后才记录删除。
+
 daemon 在删除前核对归属、空闲状态和未决操作，然后再删除。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
 `sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件，也不会撤销当前订阅者尚可回答的审批。答复须带当前对话框 ID 和绑定代次。对已隐藏的 Pi 会话，daemon 必须先核验归属和投递状态、确认写者空闲，才能停机删除。恢复会话后以刷新的操作授权为准。
@@ -267,6 +269,8 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 ### 2. 获取会话句柄
 
 `SessionInfo.session` 是可能被回收的临时句柄。请保留 daemon 标识和 `logicalId` 供重开使用。
+
+在 `meta.working` 中，`turn` 是本次运行的模型调用次数，不是会话历史轮数。零表示未知，客户端应省略该项。可选字段 `lineOnly` 为真时，统计只显示在运行状态行，不附到最近的回复上，因为请求结束时可能没有对应的消息。Antigravity CLI 的 `input`（含缓存读取）和 `output` 是本次请求的累计快照，不是增量或上下文占用量。终态快照替换实时值。用量不代表投递确认。
 
 可选的 `SessionInfo.workingStartedAt` 是当前这轮运行的开始时间（daemon 时钟的 Unix 毫秒）。它随 `sessions.live` 下发，客户端不订阅会话也能显示运行时长；请用 `daemon.info.now` 得到的时钟偏差校正。没有进行中的运行时不出现。daemon 不会为了推进时间而推送更新。
 

@@ -157,6 +157,8 @@ To delete **only if still archived**, send `sessions.delete {"archivedId":"…"}
 
 For a Codex session with `deleteAll` in its summary or metadata, explicitly confirm permanent deletion of **every native history and all Codex-spawned descendant threads**. Then send `sessions.delete {"logicalId":"…","deleteAll":"…"}` with the exact value from the selected row. Omit `file`. The selected route does not determine the scope. Without confirmation these sessions still return `unavailable/hide_only`. If membership changes, refresh and confirm again after `delete_changed`.
 
+For Antigravity CLI, use the same `deleteAll` confirmation for the selected native session. This is not permission to cascade: a parent, child or spawner link can return `delete_referenced`. An unsupported native preview returns `hide_only`. The daemon records deletion only after verifying absence.
+
 The daemon verifies ownership, idleness and pending operations before deleting anything. An older Codex without deletion support returns `hide_only` if nothing was deleted. `delete_referenced` means Codex refused removal because a fork or attached thread still references this history. In both cases, ask separately before hiding. After `delete_partial`, refresh and confirm again to delete the remaining members. After `delete_unknown`, inspect native history and never retry automatically. A partial or uncertain result can close the old handle with `session.closed` reason `history_changed`. Successfully deleted groups disappear from both regular and hidden lists.
 
 `sessions.hide` and `sessions.restore` take `logicalId`; query `sessions.list({"hidden":true})` to find hidden rows. Hiding does not delete native files or revoke a pending approval for a current subscriber. Answer with the current dialog ID and binding epoch. For a hidden Pi session, the daemon must verify ownership and delivery state and confirm the writer is idle before stopping it to delete the history. Use the refreshed action grants after restoring a session.
@@ -267,6 +269,8 @@ Disconnecting does not cancel an admitted create. Failures can leave partial cha
 ### 2. Get a session handle
 
 A `SessionInfo.session` handle can be reclaimed. Keep the daemon identity and `logicalId` for reopening.
+
+In `meta.working`, `turn` counts model calls in this run, not conversation history. Zero means unknown; omit that metric. When the optional `lineOnly` flag is true, show statistics on the working line only: the request can finish without a corresponding transcript item. For Antigravity CLI, `input` (including cache reads) and `output` are cumulative request snapshots, not deltas or context occupancy. A final snapshot replaces the live one. Usage does not acknowledge delivery.
 
 The optional `SessionInfo.workingStartedAt` is the start of the current active run in Unix milliseconds on the daemon clock. It appears in `sessions.live`, so a client can show elapsed time without subscribing; correct it with the offset from `daemon.info.now`. It is absent when no run is active. The daemon does not push updates just to advance the clock.
 

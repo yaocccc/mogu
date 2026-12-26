@@ -303,6 +303,8 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	cwd := filepath.Join(base, "work")
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
 
+	queueTrace := filepath.Join(base, "queue-trace.jsonl")
+	t.Setenv("FAKE_AGY_TRACE_FILE", queueTrace)
 	f1, stop1 := startAgyFixture(t, stateDir, root, cwd)
 	c1 := f1.connect(t)
 
@@ -324,17 +326,49 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	})
 	require.That(t, op1.State == "send_attempting", op1)
 
-	op2 := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "q-op-2", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "queued-second",
-	})
-	require.That(t, op2.State == "queued", op2)
-
 	live := c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "waiting..."
 	})
 	require.That(t, live.Meta.Busy && len(live.Items) == 2 && live.Items[0].Role == "user" &&
 		live.Items[0].Text == "hold:"+gate1 && live.Items[1].Role == "assistant", live.Items)
 
+	require.That(t, !slices.Contains(live.Meta.Intents, "steer"), live.Meta.Intents)
+	steerErr := c1.wait(c1.send(proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "q-steer", RouteID: neon.RouteID, Thinking: "high", Intent: "steer", Text: "must-not-run",
+	}), nil)
+	require.That(t, steerErr != nil && steerErr.Code == proto.CodeUnavailable && steerErr.Reason == "unsupported_intent", steerErr)
+	c1.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "q-steer"})
+
+	op2 := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "q-op-2", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "queued-second",
+	})
+	require.That(t, op2.State == "queued", op2)
+
+	queued := c1.snapshot(h).Meta.QueuedPreviews
+	require.That(t, len(queued) == 1 && queued["q-op-2"].Text == "queued-second", queued)
+
+	checkPrompts := func(want ...string) {
+		t.Helper()
+		raw, err := os.ReadFile(queueTrace)
+		require.NoError(t, err)
+		var got []string
+		for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+			var entry struct {
+				Event  string
+				Params struct {
+					Prompt []struct{ Type, Text string }
+				}
+			}
+			require.NoError(t, json.Unmarshal(line, &entry))
+			if entry.Event == "session/prompt" {
+				blocks := entry.Params.Prompt
+				require.That(t, len(blocks) == 1 && blocks[0].Type == "text", blocks)
+				got = append(got, blocks[0].Text)
+			}
+		}
+		require.That(t, slices.Equal(got, want), got, want)
+	}
+	checkPrompts("hold:" + gate1)
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, gate1), []byte("go"), 0o600))
 	waitOpState(t, c1, "q-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	waitOpState(t, c1, "q-op-2", func(s proto.OperationStatus) bool { return s.State == "completed" })
@@ -344,6 +378,8 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 		}
 		return s.Items[3].Role == "assistant" && s.Items[3].Text == "reply:gemini-4-neon:high:queued-second"
 	})
+
+	checkPrompts("hold:"+gate1, "queued-second")
 
 	// 2. Active abort via session.abort.
 	gate2 := filepath.Join(base, "gate2")

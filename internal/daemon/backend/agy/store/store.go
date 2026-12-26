@@ -52,12 +52,13 @@ type verifiedConv struct {
 // Store reads Antigravity CLI native SQLite conversation files strictly read-only.
 type Store struct {
 	scope Scope
+	gate  *admission
 
 	verifiedMu sync.RWMutex
 	verified   map[string]verifiedConv
 }
 
-func New(scope Scope) *Store  { return &Store{scope: scope} }
+func New(scope Scope) *Store  { return &Store{scope: scope, gate: scope.admission()} }
 func (s *Store) Scope() Scope { return s.scope }
 
 func (s *Store) getVerified(id string) (verifiedConv, bool) {
@@ -167,7 +168,7 @@ func (s *Store) openSummariesReader(ctx context.Context, mode summaryMode) (*sum
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	db, err := openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries", "conversation_parents")
+	db, err := s.openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries", "conversation_parents")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &summariesReader{mode: mode}, nil
@@ -436,7 +437,7 @@ func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (
 }
 
 func (s *Store) checkBackgroundIdleOnce(ctx context.Context, key driver.NativeKey) (bool, error) {
-	db, err := openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries")
+	db, err := s.openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, fmt.Errorf("%w: missing conversation_summaries.db", driver.ErrHistory)
@@ -732,7 +733,7 @@ func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summary
 	if summary.isDesktop {
 		return nil, "", "", false, driver.ErrNotFound
 	}
-	db, err := openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
+	db, err := s.openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, "", "", false, driver.ErrNotFound
@@ -905,7 +906,7 @@ func (wc *walkCache) canReuseSummaries(sumPath string, ids []string) (map[string
 func (s *Store) probeConvFile(ctx context.Context, id string) (blobCWD string, metaWithin1M bool, info os.FileInfo, immutable bool, err error) {
 	for attempt := range 2 {
 		var db *roDB
-		db, err = openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
+		db, err = s.openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
 		if err != nil {
 			return "", false, nil, false, err
 		}
@@ -943,6 +944,12 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache
 	if err := s.scope.Verify(); err != nil {
 		return err
 	}
+	// A cached walk may not need a summaries connection. Never let a
+	// busy per-conversation probe look like a missing conversation.
+	if !s.TryUse() {
+		return driver.ErrBusy
+	}
+	defer s.EndUse()
 	convDir := s.scope.ConversationsDir()
 	if err := checkDirOwned(convDir); err != nil {
 		if os.IsNotExist(err) {

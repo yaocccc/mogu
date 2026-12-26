@@ -54,12 +54,12 @@ const line = computed<Line>(() => {
     const title = status + (detail ? t(': ', '：') + detail : '') + hint
     return { kind: 'error', text: narrow.value ? status + hint : title, title }
   }
-  if (narrow.value) return null
-  if (m.compacting) return { kind: 'spin', text: t('Compacting context…', '正在压缩上下文…') }
   const w = m.working
+  if (narrow.value && (!w?.lineOnly || w.active || isBusy(tab) || tab.sending || m.phase === 'starting')) return null
+  if (m.compacting) return { kind: 'spin', text: t('Compacting context…', '正在压缩上下文…') }
   if (w?.active) return metrics('spin', workingParts(w, now.value, true))
   if (tab.sending || m.busy || m.phase === 'starting') return { kind: 'spin', text: t('Working…', '运行中…') }
-  if (w?.present && timeOf(w.ended)) return metrics('done', workingParts(w, timeOf(w.ended), true))
+  if (w?.present && timeOf(w.ended)) return metrics('done', workingParts(w, timeOf(w.ended), !narrow.value))
   return null
 })
 </script>
@@ -73,8 +73,7 @@ const line = computed<Line>(() => {
       :data-state="line.kind"
       role="status"
     >
-      <!-- No spinner or tick in front: the line starts with "n turns" (a
-           running line sweeps instead). Only an error keeps its icon. -->
+      <!-- The running line sweeps; only an error needs a leading icon. -->
       <Icon v-if="line.kind === 'error'" name="alert" :size="13" class="shrink-0" />
       <span class="min-w-0 truncate font-mono tabular-nums" :class="line.kind === 'spin' && 'mg-sweep'" :title="line.title ?? line.text"
         ><template v-if="line.parts"

@@ -33,7 +33,7 @@ export function workingParts(w: Working, end: number, detailed: boolean): string
   const started = timeOf(w.started)
   const elapsed = started && end > started ? end - started : 0
   const parts: string[] = []
-  if (detailed) parts.push(w.turn > 1 ? w.turn + ' turns' : '1 turn')
+  if (detailed && w.turn > 0) parts.push(w.turn > 1 ? w.turn + ' turns' : '1 turn')
   const usage: string[] = []
   if (w.input > 0) usage.push('↑' + compactNumber(w.input))
   if (w.output > 0) usage.push('↓' + compactNumber(w.output))

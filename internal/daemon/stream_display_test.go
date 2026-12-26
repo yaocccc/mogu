@@ -28,8 +28,13 @@ func (d *streamBenchDriver) Open(ctx context.Context, req driver.OpenRequest) (d
 
 func codexDisplayHandle(t *testing.T) *handle {
 	t.Helper()
-	d := drivertest.New(drivertest.Config{Kind: "codex", Namespace: "test"})
-	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready})
+	return workingDisplayHandle(t, "codex")
+}
+
+func workingDisplayHandle(t *testing.T, kind string) *handle {
+	t.Helper()
+	d := drivertest.New(drivertest.Config{Kind: kind, Namespace: "test"})
+	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: kind, Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	h := &handle{s: &Server{backends: reg}}
 	w, err := h.routes.controller.Open(t.Context(), reg, "cx", driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
@@ -331,6 +336,32 @@ func TestCodexLiveProjection(t *testing.T) {
 	h.endRouteWork()
 	ended := h.working.View()
 	require.That(t, !ended.Active && ended.Present && !ended.Ended.IsZero() && ended.Output == 4, ended)
+}
+
+func TestWorkingCallEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		kind  string
+		floor int
+	}{{"agy", 0}, {"codex", 1}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			h := workingDisplayHandle(t, tc.kind)
+			w := h.routes.writer
+			h.routes.sending = nil
+			for i, turn := range []string{"unknown", "one", "multiple"} {
+				h.routes.turns = map[string][]catalog.Operation{turn: {{ID: turn}}}
+				h.beginRouteWork(turn)
+				require.That(t, h.working.Turn == tc.floor, "initial count", h.working.Turn)
+				out := 12
+				h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: turn, Kind: driver.StatsUpdated,
+					Display: &driver.DisplayUpdate{ModelCalls: i, OutputTokens: &out}})
+				v := h.snapshot.Meta.Working
+				require.That(t, v.Active && v.Turn == max(tc.floor, i) && v.Output == 12, "active", v)
+				h.endRouteWork()
+				done := h.working.View()
+				require.That(t, !done.Active && done.Present && done.Turn == v.Turn && done.Output == 12, "settled", done)
+			}
+		})
+	}
 }
 
 func TestCodexWorkingCallProgress(t *testing.T) {

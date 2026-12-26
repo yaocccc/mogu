@@ -122,8 +122,9 @@ func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m ca
 
 // Commit only while the original actor still holds the admission fence.
 type nativeCommit struct {
-	selected os.FileInfo
-	record   func(func() error) error
+	selected   os.FileInfo
+	fromHandle bool
+	record     func(func() error) error
 }
 
 func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, confirmMissing bool, check func(context.Context) error, mutate func(nativeCommit) error) error {
@@ -192,7 +193,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 			// until the transaction returns without faking a running writer phase.
 			floor := h.selected
 			h.ops.Go(func() {
-				e := mutate(nativeCommit{selected: floor, record: func(record func() error) error {
+				e := mutate(nativeCommit{selected: floor, fromHandle: true, record: func(record func() error) error {
 					err, ok := askActor(context.Background(), h, func() error {
 						if h.retired || !h.routes.matchesWriter(nil, epoch) || h.logicalID != id || !h.routes.mutating() {
 							return logicalUnavailable("stale_binding")

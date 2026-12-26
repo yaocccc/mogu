@@ -194,6 +194,10 @@ type modelsFlight struct {
 }
 
 func (d *Driver) execModels(ctx context.Context) ([]driver.RouteModel, error) {
+	if !d.store.TryUse() {
+		return nil, driver.ErrBusy
+	}
+	defer d.store.EndUse()
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 

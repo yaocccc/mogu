@@ -39,7 +39,7 @@ export function statsTarget(items: readonly Item[]): string {
  * something new was recorded.
  */
 export function recordRun(key: string, w: Working | undefined, items: readonly Item[]): boolean {
-  if (!key || !w || w.active || !w.present) return false
+  if (!key || !w || w.active || !w.present || w.lineOnly) return false
   const id = w.started + '|' + w.ended
   if (recorded.get(key) === id) return false
   const target = statsTarget(items)

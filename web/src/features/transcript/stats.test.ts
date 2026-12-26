@@ -21,7 +21,7 @@ describe('working line', () => {
   it('formats run metrics like the terminal client', () => {
     expect(workingText(w(), timeOf(w().ended), true)).toBe('3 turns · ↑4.1k ↓650 · 54.2 TPS · 12s')
     expect(workingText(w(), timeOf(w().ended), false)).toBe('↑4.1k ↓650 · 12s')
-    expect(workingText(w({ input: 0, output: 0, turn: 0 }), timeOf('2026-01-01T00:01:05Z'), true)).toBe('1 turn · 1m5s')
+    expect(workingText(w({ input: 0, output: 0, turn: 0 }), timeOf('2026-01-01T00:01:05Z'), true)).toBe('1m5s')
   })
 
   it('gives the same metrics as parts, for views that draw their own separators', () => {
@@ -32,6 +32,17 @@ describe('working line', () => {
   it('treats the Go zero time as unknown', () => {
     expect(timeOf('0001-01-01T00:00:00Z')).toBe(0)
     expect(workingText(w({ started: '0001-01-01T00:00:00Z' }), Date.now(), false)).toBe('↑4.1k ↓650 · 0s')
+  })
+
+  it('keeps line-only totals off both previous and late replies', () => {
+    const items: Item[] = [{ id: 'old', role: 'assistant', text: 'previous' }]
+    expect(recordRun('line', w(), items)).toBe(true)
+    const next = w({ lineOnly: true, turn: 2, output: 91, started: w().ended, ended: '2026-01-01T00:00:16Z' })
+    expect(recordRun('line', next, items)).toBe(false)
+    items.push({ id: 'late', role: 'assistant', text: 'late reply' })
+    expect(recordRun('line', next, items)).toBe(false)
+    expect(runStatsFor('line')?.get('old')).toBe('↑4.1k ↓650 · 12s')
+    expect(runStatsFor('line')?.has('late')).toBe(false)
   })
 
   it('records a settled run once, on its last reply', () => {

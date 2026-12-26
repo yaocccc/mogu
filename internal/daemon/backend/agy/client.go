@@ -179,12 +179,13 @@ type rpcResponse struct {
 }
 
 type clientConfig struct {
-	Bin        string
-	Dir        string
-	ExtraArgs  []string
-	GeminiDir  string
-	AppDataDir string
-	Env        []string
+	Bin          string
+	Dir          string
+	ExtraArgs    []string
+	GeminiDir    string
+	AppDataDir   string
+	Env          []string
+	TrackProcess func(<-chan struct{})
 }
 
 type agentCaps struct {
@@ -274,6 +275,9 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 	conn, err := stdiorpc.Start(cmd, c.connOpts())
 	if err != nil {
 		return nil, err
+	}
+	if cfg.TrackProcess != nil {
+		cfg.TrackProcess(conn.Reaped())
 	}
 	c.conn = conn
 

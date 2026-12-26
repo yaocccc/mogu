@@ -244,6 +244,7 @@ type Event struct {
 	// evidence of native acceptance. Nil leaves the snapshot unchanged.
 	Live  *LiveFrame
 	State *StateUpdate
+	Usage *RequestUsage // optional on StateUpdated, scoped by OperationID
 }
 
 // WriteBarrier is an optional Binding capability. SendWritten closes a non-nil

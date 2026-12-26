@@ -1147,6 +1147,7 @@ export interface Account {
 export interface Working {
   active: boolean
   present: boolean
+  lineOnly?: boolean
   started: string
   ended: string
   turn: number
