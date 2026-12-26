@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -17,7 +17,7 @@ func TestPumpCloseReleasesStagedAndActiveCommands(t *testing.T) {
 		p := Pump{Emit: func(driver.Event) bool { return true }}
 		errCh := make(chan error, 1)
 		go func() {
-			_, err := inbox.Ask(t.Context(), "s", []askquestion.Question{{Text: "Pick one?"}})
+			_, err := inbox.Ask(t.Context(), "s", []mcp.Question{{Text: "Pick one?"}})
 			errCh <- err
 		}()
 		cmd := <-inbox
@@ -65,7 +65,7 @@ func TestPumpCloseReleasesStagedAndActiveCommands(t *testing.T) {
 		}}
 		errCh := make(chan error, 1)
 		go func() {
-			_, err := inbox.Ask(context.Background(), "s", []askquestion.Question{{Text: "Ready?"}})
+			_, err := inbox.Ask(context.Background(), "s", []mcp.Question{{Text: "Ready?"}})
 			errCh <- err
 		}()
 		cmd := <-inbox
@@ -98,7 +98,7 @@ func TestPumpFailedEndOnTeardownDoesNotDoubleClose(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := inbox.Ask(t.Context(), "session", []askquestion.Question{{Text: "Pick?"}})
+		_, err := inbox.Ask(t.Context(), "session", []mcp.Question{{Text: "Pick?"}})
 		done <- err
 	}()
 
@@ -125,7 +125,7 @@ func TestPumpFailedRequestAndReplacementUnblockAllCallers(t *testing.T) {
 		}}
 		done := make(chan error, 1)
 		go func() {
-			_, err := inbox.Ask(t.Context(), "s", []askquestion.Question{{Text: "Pick?"}})
+			_, err := inbox.Ask(t.Context(), "s", []mcp.Question{{Text: "Pick?"}})
 			done <- err
 		}()
 		require.That(t, !p.Handle(<-inbox, "turn"))
@@ -158,14 +158,14 @@ func TestPumpFailedRequestAndReplacementUnblockAllCallers(t *testing.T) {
 			}}
 			firstDone := make(chan error, 1)
 			go func() {
-				_, err := inbox.Ask(t.Context(), "s", []askquestion.Question{{Text: "First?"}})
+				_, err := inbox.Ask(t.Context(), "s", []mcp.Question{{Text: "First?"}})
 				firstDone <- err
 			}()
 			require.That(t, p.Handle(<-inbox, "turn-1"))
 
 			secondDone := make(chan error, 1)
 			go func() {
-				_, err := inbox.Ask(t.Context(), "s", []askquestion.Question{{Text: "Second?"}})
+				_, err := inbox.Ask(t.Context(), "s", []mcp.Question{{Text: "Second?"}})
 				secondDone <- err
 			}()
 			require.That(t, !p.Handle(<-inbox, "turn-2"))
@@ -187,7 +187,7 @@ func TestPumpFailedRequestAndReplacementUnblockAllCallers(t *testing.T) {
 }
 
 func TestPumpMultiStepAdvanceAndTeardown(t *testing.T) {
-	askTwo := []askquestion.Question{
+	askTwo := []mcp.Question{
 		{Text: "First?", Options: []string{"A", "B"}},
 		{Text: "Second?", Options: []string{"X", "Y"}},
 	}
@@ -221,7 +221,7 @@ func TestPumpMultiStepAdvanceAndTeardown(t *testing.T) {
 					return true
 				}}
 				type askOut struct {
-					resp askquestion.Response
+					resp mcp.Response
 					err  error
 				}
 				out := make(chan askOut, 1)
@@ -313,7 +313,7 @@ func TestPumpCancelledAskAndWithdrawIdempotence(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := inbox.Ask(ctx, "s", []askquestion.Question{{Text: "Cancel me?"}})
+		_, err := inbox.Ask(ctx, "s", []mcp.Question{{Text: "Cancel me?"}})
 		done <- err
 	}()
 	cmd := <-inbox

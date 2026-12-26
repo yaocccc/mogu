@@ -1,9 +1,6 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { markRaw } from 'vue'
-import { install as tools } from '@/features/tools'
-import { install as inspector } from '@/features/inspector'
-import { install as plugins } from '@/features/plugins'
 import { toolParent } from '@/features/plugins/toolView'
 import ToolGroup from '@/features/transcript/ToolGroup.vue'
 import { Methods, type Item } from '@/protocol/types'
@@ -13,7 +10,6 @@ import { currentTool, historyViewport } from '@/stores/sessionHistory'
 import { closeInspector, ui } from '@/stores/ui'
 import { flush, snapshot } from './helpers'
 
-beforeAll(() => { tools(); plugins(); inspector() })
 afterEach(() => {
   closeInspector()
   sessions.tabs = []

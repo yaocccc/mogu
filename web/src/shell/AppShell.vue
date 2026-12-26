@@ -6,7 +6,16 @@ import { activeTab, isEmptyTab, onHome } from '@/stores/sessions'
 import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } from '@/stores/ui'
 import { compact, narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
-import { Region } from '@/ui'
+import Composer from '@/features/composer/Composer.vue'
+import EmptyMain from '@/features/dashboard/EmptyMain.vue'
+import PendingHint from '@/features/dialogs/PendingHint.vue'
+import InspectorFrame from '@/features/inspector/InspectorFrame.vue'
+import ExtensionStrip from '@/features/notices/ExtensionStrip.vue'
+import Toasts from '@/features/notices/Toasts.vue'
+import EmptySession from '@/features/sidebar/EmptySession.vue'
+import Sidebar from '@/features/sidebar/Sidebar.vue'
+import TranscriptView from '@/features/transcript/TranscriptView.vue'
+import WorkingLine from '@/features/transcript/WorkingLine.vue'
 import { useDrawerSwipe } from './useDrawerSwipe'
 import PaneResizer from './PaneResizer.vue'
 import MainHeader from './MainHeader.vue'
@@ -64,7 +73,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <!-- Sidebar: a column on wide screens, a drawer in narrow windows. -->
     <template v-if="!narrow && !ui.sidebarHidden">
       <aside class="h-full shrink-0 overflow-hidden border-r border-line bg-panel" :style="{ width: ui.sidebarWidth + 'px' }">
-        <Region id="sidebar" single />
+        <Sidebar />
       </aside>
       <PaneResizer
         :width="ui.sidebarWidth"
@@ -91,7 +100,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         :style="progress !== null ? { translate: `${-(1 - progress) * 100}%`, transition: 'none' } : undefined"
         :aria-hidden="!ui.drawerOpen"
       >
-        <Region id="sidebar" single />
+        <Sidebar />
       </aside>
     </template>
 
@@ -108,17 +117,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <button class="underline" @click="retryNow">{{ t('Retry now', '立即重试') }}</button>
         <button class="underline" data-testid="reconnecting-switch" @click="openDaemonPanel">{{ t('Switch daemon', '切换 daemon') }}</button>
       </div>
-      <Region id="main.header" />
+      <PendingHint />
       <div class="mg-message-area relative min-h-0 flex-1">
-        <Region v-if="onHome" id="main.home" single />
+        <EmptyMain v-if="onHome" />
         <TranscriptSkeleton v-else-if="!tab || loading" />
-        <Region v-else-if="empty" id="main.empty" single :tab="tab" />
-        <Region v-else id="transcript" single :items="items" :session="tab?.session ?? ''" :readonly="false" />
+        <EmptySession v-else-if="empty" :tab="tab" />
+        <TranscriptView v-else :items="items" :session="tab?.session ?? ''" :readonly="false" />
       </div>
       <!-- Under the transcript: centred on the same width as the messages. -->
       <div v-if="tab" ref="bottom" class="shrink-0" data-testid="under-transcript">
-        <Region id="composer.above" :tab="tab" />
-        <Region id="composer" single :tab="tab" />
+        <ExtensionStrip :tab="tab" />
+        <WorkingLine :tab="tab" />
+        <Composer :tab="tab" />
       </div>
     </main>
 
@@ -136,16 +146,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           @reset="resetPaneWidth('inspector')"
         />
         <aside class="h-full shrink-0 overflow-hidden border-l border-line bg-surface" :style="{ width: ui.inspectorWidth + 'px' }">
-          <Region id="inspector" single />
+          <InspectorFrame />
         </aside>
       </template>
       <aside v-else class="absolute inset-0 z-40 bg-surface">
-        <Region id="inspector" single />
+        <InspectorFrame />
       </aside>
     </template>
 
-    <Region id="overlay" />
-    <Region id="toasts" single />
+    <Toasts />
     <component :is="layer.component" v-for="layer in ui.layers" :key="layer.id" v-bind="layer.props" @close="closeLayer(layer.id)" />
   </div>
 </template>

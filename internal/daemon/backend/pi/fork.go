@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
@@ -135,7 +134,7 @@ func (d *Driver) prepareFork(ctx context.Context, req driver.ForkRequest, path s
 		if err := b.verify(ctx); err != nil {
 			return nil, safeBindingError(err)
 		}
-		snapshot, err = pirpc.Entries(ctx, b.c)
+		snapshot, err = rpcEntries(ctx, b.c)
 		if err != nil {
 			return nil, safeBindingError(err)
 		}

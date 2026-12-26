@@ -17,7 +17,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -134,7 +134,7 @@ func TestPiDisabledTools(t *testing.T) {
 			require.NoError(t, err)
 			f.d.cfg.Args = slices.Clone(args)
 			issued := 0
-			req := driver.OpenRequest{CWD: f.cwd, Epoch: 1, DisabledTools: tc.disabled, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+			req := driver.OpenRequest{CWD: f.cwd, Epoch: 1, DisabledTools: tc.disabled, IssueMCP: func(mcp.Host) (string, string, func(), error) {
 				issued++
 				return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
 			}}
@@ -236,13 +236,6 @@ func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
 	require.That(t, errors.Is(err, driver.ErrHistory), "symlink accepted", err)
 	_, err = os.Stat(filepath.Join(f.root, "wire.jsonl"))
 	require.That(t, errors.Is(err, os.ErrNotExist), "failed validation started Pi", err)
-}
-func TestPiNativeBindingCapabilities(t *testing.T) {
-	f := setup(t)
-	b := f.resume(t, t.Context())
-	defer b.Close()
-	_, snapshots := b.(driver.PluginSnapshotReader)
-	require.That(t, !snapshots, "private extension capabilities advertised")
 }
 
 func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {
@@ -377,7 +370,7 @@ func TestPiOpenPreCreationWrapsErrCreateNotWritten(t *testing.T) {
 		{"relative-cwd", t.Context(), "", driver.OpenRequest{CWD: "relative", Epoch: 1}, nil},
 		{"missing-cwd", t.Context(), "", driver.OpenRequest{CWD: filepath.Join(f.root, "missing"), Epoch: 1}, os.ErrNotExist},
 		{"invalid-create-path", t.Context(), "", driver.OpenRequest{CWD: f.cwd, CreatePath: "../escape.jsonl", Epoch: 1}, driver.ErrHistory},
-		{"issue-mcp-error", t.Context(), "", driver.OpenRequest{CWD: f.cwd, Epoch: 1, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+		{"issue-mcp-error", t.Context(), "", driver.OpenRequest{CWD: f.cwd, Epoch: 1, IssueMCP: func(mcp.Host) (string, string, func(), error) {
 			return "", "", nil, errors.New("mcp unavailable")
 		}}, driver.ErrUnavailable},
 		{"missing-bin", t.Context(), filepath.Join(f.root, "no-such-pi"), driver.OpenRequest{CWD: f.cwd, Epoch: 1}, driver.ErrUnavailable},

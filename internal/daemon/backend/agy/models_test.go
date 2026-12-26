@@ -118,11 +118,7 @@ func newPipeBinding(t *testing.T, initJSON string, startPump bool) (*client, *bi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
-	c := &client{
-		in: writer, gate: make(chan struct{}, 1), pending: map[uint64]chan rpcResponse{},
-		requests: map[string]*rpcRequest{}, done: make(chan struct{}), discard: make(chan struct{}), wake: make(chan struct{}, 1),
-	}
-	c.gate <- struct{}{}
+	c := newPipeClient(writer, nil, 0)
 	b := newBinding(nil, c, driver.Source{}, "s", []byte(initJSON), 0)
 	if startPump {
 		c.events = make(chan rpcEvent, 8)
@@ -132,7 +128,7 @@ func newPipeBinding(t *testing.T, initJSON string, startPump bool) (*client, *bi
 		t.Cleanup(func() {
 			close(b.closingCh)
 			<-b.pumpDone
-			close(c.discard)
+			c.conn.CloseDiscard()
 			<-pumpDone
 		})
 	}
@@ -152,8 +148,9 @@ func testConfigChangedBeforeWrite(t *testing.T, opts string, apply bool) {
 				t.Fatal(err)
 			}
 			if apply {
-				b.handleRPCEvent(c.queue[0])
-				b.markHandled(c.queue[0].Seq)
+				ev := c.queue.Peek()
+				b.handleRPCEvent(ev)
+				b.markHandled(ev.Seq)
 			}
 			return nil
 		},

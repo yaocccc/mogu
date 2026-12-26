@@ -135,30 +135,10 @@ func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map
 	if ctx.Err() != nil || len(reqs) == 0 || d.store.Scope().Verify() != nil {
 		return nil
 	}
-	scope := d.store.Scope()
-	requests := make(map[driver.NativeKey]driver.TitleRequest, len(reqs))
-	for _, req := range reqs {
-		if !scope.Owns(req.Key) {
-			continue
-		}
-		if req.CWD != "" {
-			req.CWD = filepath.Clean(req.CWD)
-		}
-		if prev, seen := requests[req.Key]; seen {
-			if prev.CWD != req.CWD {
-				requests[req.Key] = driver.TitleRequest{} // ambiguous; never re-add
-			}
-			continue
-		}
-		requests[req.Key] = req
-	}
-
+	requests := d.store.DedupeTitleRequests(reqs)
 	found := make(map[driver.NativeKey]driver.Title, len(requests))
 	var missing []driver.TitleRequest
 	for _, req := range requests {
-		if req.Key.ID == "" {
-			continue
-		}
 		if t, ok := d.titles.Get(req, req.Modified, 0); ok {
 			found[req.Key] = t
 			continue

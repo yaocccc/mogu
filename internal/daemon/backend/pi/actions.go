@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -46,7 +45,7 @@ func (b *binding) Commands(ctx context.Context) ([]driver.Command, error) {
 	if err := b.verifyAction(ctx); err != nil {
 		return nil, err
 	}
-	raw, err := pirpc.Commands().Write(ctx, b.c)
+	raw, err := rpcCommands().Write(ctx, b.c)
 	if check := b.verifyAction(ctx); check != nil {
 		return nil, check
 	}
@@ -78,7 +77,7 @@ func (b *binding) CompactWritten(ctx context.Context, instructions string, writt
 	if err := b.verifyAction(ctx); err != nil {
 		return err
 	}
-	_, _, err = pirpc.Compact(instructions).WriteNotified(ctx, b.c, release)
+	_, _, err = rpcCompact(instructions).WriteNotified(ctx, b.c, release)
 	if check := b.verifyAction(ctx); check != nil {
 		return errors.Join(driver.ErrDeliveryUnknown, check)
 	}

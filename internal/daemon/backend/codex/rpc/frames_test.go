@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/stdiorpc"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -21,7 +22,7 @@ func TestFrameScannerBoundaries(t *testing.T) {
 			const tail = "\n{}\r\nunfinished"
 			data := bytes.Repeat([]byte{'x'}, n+len(tail))
 			copy(data[n:], tail)
-			s := frameScanner(pipeChunks{bytes.NewReader(data)})
+			s := stdiorpc.FrameScanner(pipeChunks{bytes.NewReader(data)}, maxFrame, false, ErrProtocol)
 			require.Thatf(t, s.Scan() && bytes.Equal(s.Bytes(), data[:n]) && s.Scan() && s.Text() == "{}\r", "lost frame at size %d: %v", n, s.Err())
 			require.Thatf(t, !s.Scan() && errors.Is(s.Err(), ErrProtocol), "unterminated frame accepted: %v", s.Err())
 		})

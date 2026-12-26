@@ -27,7 +27,7 @@ func TestDisplayHeaderInspect(t *testing.T) {
 	item := resolvedItem()
 	item.Display.Plugin = item.ToolName
 	item.Display.Timer = &view.DisplayTimer{StartedAt: 1000, FinishedAt: 15000}
-	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		m, d, tb := toolViewSession(t, 160, 40)
 		tb.snapshot.Items = []view.Item{item}
 		m.opts.Theme.MessageStyle, tb.dirty = style, true

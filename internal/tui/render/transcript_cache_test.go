@@ -67,7 +67,7 @@ func TestTranscriptCacheMatchesPresentationChanges(t *testing.T) {
 	opts.MessageCount = 50
 	check()
 	theme.Text = "#ff0000"
-	theme.AssistantBackground = "#001122"
+	theme.CardBackground = "#001122"
 	check()
 	for _, width := range []int{1, 7, 8, 20, 40, 132, 0, 80} {
 		opts.Width = width

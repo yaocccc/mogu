@@ -17,11 +17,27 @@ func (s *State) Apply(raw json.RawMessage) bool {
 }
 
 func (s *State) LoadState(raw json.RawMessage) error {
-	var v stateFields
+	var v struct {
+		SessionID, SessionFile, SessionName, Cwd, ThinkingLevel string
+		Model                                                   ModelInfo
+		IsStreaming, IsCompacting                               bool
+	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
 	}
-	s.applyState(v)
+	if v.SessionID != "" && s.ID != "" && s.ID != v.SessionID {
+		s.historyState = historyState{serial: s.serial}
+		s.runActive = false
+		s.Items = nil
+		s.MessageCount = 0
+	}
+	s.ID, s.File, s.Name = v.SessionID, v.SessionFile, v.SessionName
+	if v.Cwd != "" {
+		s.Cwd = v.Cwd
+	}
+	s.Model, s.Thinking = v.Model, v.ThinkingLevel
+	s.runActive = s.runActive || v.IsStreaming
+	s.Busy, s.Compacting = s.runActive, v.IsCompacting
 	return nil
 }
 

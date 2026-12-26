@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 )
 
@@ -109,4 +110,115 @@ func VisitRegular(open func() (*os.File, error), before os.FileInfo, afterStat f
 		}
 	}
 	return nil
+}
+
+// SessionsWalkOptions configures a root-pinned walk over <Dir>/sessions.
+type SessionsWalkOptions struct {
+	Dir           string
+	MissingDirOK  bool
+	DirLabel      string
+	SessionsLabel string
+	FileLabel     func(relPath string) string
+	CheckDir      func() error
+	Filter        func(sessions *os.Root, relPath string, d fs.DirEntry) (bool, error)
+	Visit         func(relPath string, f *os.File, opened os.FileInfo) error
+}
+
+// WalkSessionsDir walks regular files inside <Dir>/sessions while verifying
+// that neither Dir nor Dir/sessions was replaced during the scan.
+func WalkSessionsDir(ctx context.Context, opts SessionsWalkOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	before, err := os.Lstat(opts.Dir)
+	if opts.MissingDirOK && errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !before.IsDir() {
+		return fmt.Errorf("%s is not a directory", opts.DirLabel)
+	}
+	root, err := os.OpenRoot(opts.Dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(before, opened) {
+		return fmt.Errorf("%s changed while opening", opts.DirLabel)
+	}
+	checkDir := func() error {
+		st, err := os.Lstat(opts.Dir)
+		if err != nil || !os.SameFile(opened, st) {
+			return fmt.Errorf("%s changed during activity scan", opts.DirLabel)
+		}
+		if opts.CheckDir != nil {
+			return opts.CheckDir()
+		}
+		return nil
+	}
+	if opts.CheckDir != nil {
+		if err := opts.CheckDir(); err != nil {
+			return err
+		}
+	}
+	sessionsBefore, err := root.Lstat("sessions")
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !sessionsBefore.IsDir() {
+		return checkDir()
+	}
+	if err != nil {
+		return err
+	}
+	sessionsRoot, err := root.OpenRoot("sessions")
+	if err != nil {
+		return err
+	}
+	defer sessionsRoot.Close()
+	if st, err := sessionsRoot.Stat("."); err != nil || !os.SameFile(sessionsBefore, st) {
+		return fmt.Errorf("%s changed while opening", opts.SessionsLabel)
+	}
+	err = fs.WalkDir(sessionsRoot.FS(), ".", func(name string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !d.Type().IsRegular() {
+			return nil
+		}
+		if opts.Filter != nil {
+			ok, err := opts.Filter(sessionsRoot, name, d)
+			if err != nil || !ok {
+				return err
+			}
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		label := name
+		if opts.FileLabel != nil {
+			label = opts.FileLabel(name)
+		}
+		return VisitRegular(
+			func() (*os.File, error) { return sessionsRoot.OpenFile(name, OpenReadOnlyFlags, 0) },
+			info,
+			func() (os.FileInfo, error) { return sessionsRoot.Lstat(name) },
+			label,
+			func(f *os.File, st os.FileInfo) error { return opts.Visit(name, f, st) },
+		)
+	})
+	if err != nil {
+		return err
+	}
+	if st, err := root.Lstat("sessions"); err != nil || !os.SameFile(sessionsBefore, st) {
+		return fmt.Errorf("%s changed during activity scan", opts.SessionsLabel)
+	}
+	return checkDir()
 }

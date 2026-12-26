@@ -47,8 +47,8 @@ func TestPreviewRejectsInvalidHeadersAndPaths(t *testing.T) {
 		if _, _, err := readPreview(path, "", nil); err == nil {
 			t.Errorf("ReadPreview accepted %q", path)
 		}
-		if _, prepared, err := (SnapshotPreparation{}).PrepareFile(path); err == nil || prepared != nil {
-			t.Errorf("PrepareFile returned a snapshot or no error for %q", path)
+		if _, _, err := PreviewFileMetadata(path); err == nil {
+			t.Errorf("PreviewFileMetadata returned no error for %q", path)
 		}
 	}
 	for name, contents := range map[string]string{

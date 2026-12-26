@@ -37,6 +37,8 @@
 // of running sessions, and the project list. Clients own presentation state
 // (scroll position, folds, theme, layout), which sessions they have open,
 // the selected project and unsent drafts. See the method table for details.
+//go:generate env UPDATE_PROTOCOL_TS=1 go test -run ^TestWebProtocolTypesUpToDate$ .
+
 package proto
 
 import (

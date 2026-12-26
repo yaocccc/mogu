@@ -23,7 +23,7 @@ func TestMultiBackendCodexLateReadback(t *testing.T) {
 	}
 }
 func codexLateReadback(t *testing.T, lost bool) {
-	cfg, cx, d := codexStreamConfig(t, "testdata/late_read_codex.py")
+	cfg, cx, d := codexStreamConfig(t, "../../tests/fake_codex_app_server.py")
 	configure := func(mode string) {
 		writeJSON(t, filepath.Join(cx, "fixture.json"), map[string]any{"readback": mode, "lostTurnAck": lost})
 	}

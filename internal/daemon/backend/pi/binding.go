@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -144,7 +143,7 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	b.dialogs.Lock()
 	b.dialogs.interrupted = false
 	b.dialogs.Unlock()
-	cmd := pirpc.Prompt(input.Text, images)
+	cmd := rpcPrompt(input.Text, images)
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its
@@ -159,7 +158,7 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 		}
 		return driver.Receipt{State: driver.Unknown}, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
-	r := pirpc.PromptReceipt(data, id)
+	r := rpcPromptReceipt(data, id)
 	if r.State != driver.Accepted {
 		return r, driver.ErrDeliveryUnknown
 	}
@@ -189,7 +188,7 @@ func (b *binding) Stop(ctx context.Context) error {
 	for _, end := range ends {
 		b.endedDialog(end)
 	}
-	_, err := pirpc.Abort().Write(ctx, b.c)
+	_, err := rpcAbort().Write(ctx, b.c)
 	if err == nil {
 		s.Lock()
 		for nativeID, id := range aborted {
@@ -465,7 +464,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		Name, Level          *string
 	}
 	if json.Unmarshal(data, &envelope) != nil {
-		if e, valid := pirpc.DecodeEvent(data); valid && !e.UI {
+		if e, valid := DecodeEvent(data); valid && !e.UI {
 			run.activity++
 		}
 		return run.invalidRecord(data)
@@ -480,7 +479,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 			return driver.Event{}, false
 		}
 	case "extension_ui_request":
-		ui := pirpc.DecodeUI(data, time.Now())
+		ui := rpcDecodeUI(data, time.Now())
 		var panel driver.PanelUpdate
 		switch {
 		case ui.Dialog != nil:
@@ -498,7 +497,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		}
 		return driver.Event{Kind: driver.StateUpdated, State: &driver.StateUpdate{Panel: &panel}}, true
 	}
-	native, record, ok := pirpc.DecodeActorEvent(data)
+	native, record, ok := DecodeActorEvent(data)
 	if !ok {
 		return run.invalidRecord(data)
 	}

@@ -37,7 +37,7 @@ afterEach(() => { while (wrappers.length) wrappers.pop()!.unmount() })
 async function header() {
   const { ui } = await import('@/stores/ui')
   const Header = (await import('./MainHeader.vue')).default
-  const w = mount(Header, { global: { stubs: { HeaderMenu: { template: '<div><slot /></div>' }, Region: true } } })
+  const w = mount(Header, { global: { stubs: { HeaderMenu: { template: '<div><slot /></div>' }, HeaderStatus: true } } })
   wrappers.push(w)
   return { w, ui }
 }

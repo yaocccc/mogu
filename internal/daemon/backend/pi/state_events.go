@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
@@ -80,13 +79,13 @@ func (b *binding) refreshState(ctx context.Context, req *stateRead, previous vie
 	ctx, cancel := context.WithTimeout(ctx, statsTimeout)
 	defer cancel()
 	var update driver.StateUpdate
-	raw, err := pirpc.Stats(ctx, b.c)
+	raw, err := rpcStats(ctx, b.c)
 	if err != nil {
 		return update
 	}
 	if req.full {
 		update.Stats = fullStats(raw, req.window)
-	} else if stats := previous; pirpc.ApplyContextStats(&stats, raw) {
+	} else if stats := previous; rpcApplyContextStats(&stats, raw) {
 		// A model turn or compaction updates context only. Session totals
 		// remain those of the last full snapshot until the run settles.
 		update.Stats = &stats

@@ -189,36 +189,8 @@ func (s *State) endRun() {
 	s.streamText = nil
 }
 
-// stateFields contains only metadata that can be applied to the live projection.
-type stateFields struct {
-	SessionID, SessionFile, SessionName, Cwd, ThinkingLevel string
-	Model                                                   ModelInfo
-	IsStreaming, IsCompacting                               bool
-}
-
-func (s *State) applyState(v stateFields) {
-	if s.loadedState && v.SessionID != "" && s.ID != "" && s.ID != v.SessionID {
-		s.historyState = historyState{serial: s.serial}
-		s.runActive = false
-		s.Items = nil
-		s.MessageCount = 0
-	}
-	if s.ID != v.SessionID || s.File != v.SessionFile {
-		s.explicitLeaf = false
-	}
-	s.ID = v.SessionID
-	s.File = v.SessionFile
-	s.Name = v.SessionName
-	s.Cwd = cmp.Or(v.Cwd, s.Cwd)
-	s.Model = v.Model
-	s.Thinking = v.ThinkingLevel
-	// A get_state response can race agent_start; only settled ends an observed run.
-	s.runActive = s.runActive || v.IsStreaming
-	s.Busy = s.runActive
-	s.Compacting = v.IsCompacting
-	s.loadedState = true
-}
-func (s *State) LoadStats(raw json.RawMessage) error {
+// DecodeStats parses a get_session_stats reply into view.Stats.
+func DecodeStats(raw json.RawMessage, contextWindow int) (Stats, error) {
 	var v struct {
 		UserMessages, AssistantMessages       int
 		ToolResults, ToolCalls, TotalMessages int
@@ -231,22 +203,31 @@ func (s *State) LoadStats(raw json.RawMessage) error {
 		}
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return err
+		return Stats{}, err
 	}
-	s.Stats = Stats{
-		Input: v.Tokens.Input, Output: v.Tokens.Output, CacheRead: v.Tokens.CacheRead, CacheWrite: v.Tokens.CacheWrite, Total: v.Tokens.Total, ContextWindow: s.Model.ContextWindow,
+	stats := Stats{
+		Input: v.Tokens.Input, Output: v.Tokens.Output, CacheRead: v.Tokens.CacheRead, CacheWrite: v.Tokens.CacheWrite, Total: v.Tokens.Total, ContextWindow: contextWindow,
 		UserMessages: v.UserMessages, AssistantMessages: v.AssistantMessages, ToolResults: v.ToolResults, ToolCalls: v.ToolCalls, TotalMessages: v.TotalMessages,
 	}
-	s.Stats.Total = cmp.Or(s.Stats.Total, v.Tokens.TotalTokens, s.Stats.Input+s.Stats.Output+s.Stats.CacheRead+s.Stats.CacheWrite)
+	stats.Total = cmp.Or(stats.Total, v.Tokens.TotalTokens, stats.Input+stats.Output+stats.CacheRead+stats.CacheWrite)
 	if v.Cost != nil {
-		s.Stats.Cost = *v.Cost
-		s.Stats.HasCost = true
+		stats.Cost = *v.Cost
+		stats.HasCost = true
 	}
 	if v.ContextUsage != nil {
-		s.Stats.ContextTokens = v.ContextUsage.Tokens
-		s.Stats.ContextPercent = v.ContextUsage.Percent
-		s.Stats.ContextWindow = v.ContextUsage.ContextWindow
+		stats.ContextTokens = v.ContextUsage.Tokens
+		stats.ContextPercent = v.ContextUsage.Percent
+		stats.ContextWindow = v.ContextUsage.ContextWindow
 	}
+	return stats, nil
+}
+
+func (s *State) LoadStats(raw json.RawMessage) error {
+	stats, err := DecodeStats(raw, s.Model.ContextWindow)
+	if err != nil {
+		return err
+	}
+	s.Stats = stats
 	return nil
 }
 
@@ -365,7 +346,6 @@ func (s *State) loadParsedEntries(parsed *parsedBranch) {
 	s.live = remaining
 	s.records, s.persistedTools = next, persistedTools
 	s.leaf = leaf
-	s.explicitLeaf = parsed.explicit && (parsed.id == "" || parsed.id == s.ID)
 	s.project()
 }
 

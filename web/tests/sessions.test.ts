@@ -215,7 +215,6 @@ describe('native owner actions', () => {
     const env = await setup()
     const { mount } = await import('@vue/test-utils')
     const { default: Actions } = await import('@/features/transcript/MessageActions.vue')
-    ;(await import('@/features/fork')).install()
     const tab = env.store.openSession({ session: 'h' })!
     const target = { phase: 'live' as const, bindingEpoch: 2 }
     await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [

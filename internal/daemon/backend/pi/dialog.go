@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
@@ -19,9 +18,9 @@ import (
 // A native reply key is private to the binding. Publish a fresh occurrence.
 func dialogRequest(d *proto.Dialog, turn string) driver.Event {
 	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{
-		ID: rand.Text(), Method: d.Method, Form: d.Method != "confirm", Title: d.Title, Internal: pirpc.InternalDialog(d.Title), Message: d.Message,
+		ID: rand.Text(), Method: d.Method, Form: d.Method != "confirm", Title: d.Title, Internal: rpcInternalDialog(d.Title), Message: d.Message,
 		Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options,
-		TimeoutMS: d.TimeoutMS, Display: pirpc.DialogDisplay(d.Raw),
+		TimeoutMS: d.TimeoutMS, Display: rpcDialogDisplay(d.Raw),
 	}}
 }
 
@@ -176,7 +175,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		}
 		return errors.Join(driver.ErrAnswerNotWritten, err)
 	}
-	reply, err := pirpc.Answer(p.native, proto.DialogResponse{Confirmed: a.Confirmed, Value: a.Value, Cancelled: a.Cancelled})
+	reply, err := rpcAnswer(p.native, proto.DialogResponse{Confirmed: a.Confirmed, Value: a.Value, Cancelled: a.Cancelled})
 	if err != nil {
 		s.Unlock()
 		return errors.Join(driver.ErrAnswerNotWritten, err)

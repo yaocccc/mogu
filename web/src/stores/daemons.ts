@@ -29,10 +29,8 @@ import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
  * Storage (localStorage unless noted):
  *   mogu.web.v1:daemons                 { v: 1, current, profiles: DaemonProfile[] } — never a secret
  *   mogu.web.v1:daemon-credential:<id>  { url, credential }, saved on pairing
- *   sessionStorage, same key             { url, credential } for legacy pairings or storage fallback
+ *   sessionStorage, same key             { url, credential } for storage fallback
  *   mogu.web.v1:daemon:<url>:…          per-daemon preferences (views and drafts, project)
- * Tokens kept by earlier versions (daemon-token:<id>) are deleted unread;
- * their profiles are marked `legacy` until paired again.
  */
 
 export interface DaemonProfile {
@@ -41,7 +39,7 @@ export interface DaemonProfile {
   url: string
   /** The user's name for it; '' = automatic (autoName). */
   name: string
-  /** Whether this profile has a persistent pairing rather than a legacy or fallback tab pairing. */
+  /** Whether this profile has a persistent pairing rather than a tab-only fallback pairing. */
   remember: boolean
   /** Opt in to observing this pairing on the next page load. */
   followAtStartup?: boolean
@@ -52,8 +50,6 @@ export interface DaemonProfile {
   lastUsed: number
   /** The daemon's id for this browser (not a secret), '' before pairing. */
   deviceId: string
-  /** Saved by an earlier version with a token: must be paired again. */
-  legacy: boolean
 }
 
 /**
@@ -94,17 +90,10 @@ export const daemons = reactive({
    * user to confirm it in the pairing form. Memory only; taken by the form.
    */
   pairLink: null as { daemon: string; pin: string } | null,
-  /** The page was opened with an old #url=…&token=… link, which is ignored. */
-  legacyLink: false,
 })
 
 const LIST_KEY = storageKey('daemons')
 const credentialKey = (id: string) => storageKey('daemon-credential', id)
-/** Where earlier versions kept a master token per profile: deleted unread. */
-const OLD_PROFILE_TOKEN = (id: string) => storageKey('daemon-token', id)
-/** The single target of earlier versions (migrated into the list, without its token). */
-const OLD_TARGET = storageKey('target')
-const OLD_TOKEN = storageKey('token')
 
 function newId(): string {
   const r = new Uint32Array(2)
@@ -128,7 +117,6 @@ function makeProfile(url: string, over: Partial<DaemonProfile> = {}): DaemonProf
     version: over.version ?? '',
     lastUsed: over.lastUsed ?? 0,
     deviceId: over.deviceId ?? '',
-    legacy: over.legacy ?? false,
   }
 }
 
@@ -146,7 +134,6 @@ function clean(v: unknown): DaemonProfile | null {
     version: str(o.version),
     lastUsed: finite(o.lastUsed) ?? 0,
     deviceId: str(o.deviceId),
-    legacy: o.legacy === true,
   })
 }
 
@@ -174,26 +161,9 @@ export function credentialOf(id: string): string {
 // A session-only credential (including one left in this tab after a
 // different tab changed the pairing) must not enable background startup.
 export function canFollowAtStartup(p: DaemonProfile): boolean {
-  if (!p.remember || p.legacy || !isAllowedDaemonURL(p.url)) return false
+  if (!p.remember || !isAllowedDaemonURL(p.url)) return false
   const saved = obj(readJSON<unknown>(credentialKey(p.id), null))
   return saved?.url === p.url && isDeviceCredential(saved.credential) && saved.credential === credentialOf(p.id)
-}
-
-// Older remembered credentials and profiles shared localStorage. Bind them
-// once at load, only while the saved pairing still matches. An old tab-only
-// string has no reliable address after edits by another tab; pair again.
-function migrateCredential(p: DaemonProfile): void {
-  const key = credentialKey(p.id)
-  if (isDeviceCredential(readJSON<unknown>(key, null, 'session'))) removeKey(key, 'session')
-  const credential = readJSON<unknown>(key, null)
-  if (!isDeviceCredential(credential) || !p.remember || !p.deviceId) return
-  const profiles = obj(readJSON<unknown>(LIST_KEY, null))?.profiles
-  if (!Array.isArray(profiles)) return
-  const matches = profiles.map(clean).filter(q => q?.id === p.id)
-  const saved = matches[0]
-  if (matches.length === 1 && saved?.remember && saved.url === p.url && saved.deviceId === p.deviceId) {
-    writeJSON(key, { url: p.url, credential })
-  }
 }
 
 /** isPaired: this browser holds a device credential for the profile. */
@@ -252,11 +222,7 @@ export function profileLabel(p: DaemonProfile, all: readonly DaemonProfile[] = d
   return name + ':' + portOf(p.url)
 }
 
-/**
- * loadDaemons reads the list. The single address kept by earlier versions
- * becomes the first profile. Tokens of earlier versions are deleted without
- * being read; those profiles must be paired again.
- */
+/** loadDaemons reads the saved daemon list from storage. */
 export function loadDaemons(): void {
   clearHosts()
   restoreOnReady = true
@@ -272,37 +238,13 @@ export function loadDaemons(): void {
   const cur = str(raw?.current)
   daemons.current = profileById(cur) ? cur : ''
   let changed = false
-  const oldURL = readJSON<unknown>(OLD_TARGET, '')
-  if (!list && typeof oldURL === 'string' && oldURL) {
-    const url = tryNormalizeURL(oldURL)
-    if (url) {
-      const p = makeProfile(url, { lastUsed: Date.now(), legacy: true })
-      daemons.profiles = [p]
-      daemons.current = p.id
-    }
-    changed = true
-  }
   for (const p of daemons.profiles) {
-    migrateCredential(p)
     if (p.followAtStartup && !canFollowAtStartup(p)) {
       p.followAtStartup = false
       changed = true
     }
-    const had = readJSON<unknown>(OLD_PROFILE_TOKEN(p.id), '') || readJSON<unknown>(OLD_PROFILE_TOKEN(p.id), '', 'session')
-    if (had) {
-      removeKey(OLD_PROFILE_TOKEN(p.id))
-      removeKey(OLD_PROFILE_TOKEN(p.id), 'session')
-      if (!isPaired(p.id) && !p.legacy) {
-        p.legacy = true
-        p.remember = false
-        changed = true
-      }
-    }
   }
-  removeKey(OLD_TARGET)
-  removeKey(OLD_TOKEN)
-  removeKey(OLD_TOKEN, 'session')
-  if (changed) save(!list ? daemons.current : undefined)
+  if (changed) save()
 }
 
 export interface ProfileInput {
@@ -379,7 +321,6 @@ export function addPairedDaemon(input: PairedInput): DaemonProfile {
   p.remember = persisted
   if (!persisted) p.followAtStartup = false
   p.deviceId = input.deviceId
-  p.legacy = false
   if (daemons.failure?.id === p.id) daemons.failure = null
   save()
   const profiles = obj(readJSON<unknown>(LIST_KEY, null))?.profiles
@@ -672,12 +613,7 @@ export function statusHelp(s: DaemonStatus, p?: DaemonProfile): string {
     case 'incompatible':
       return t('This daemon speaks another protocol version. Update Mogu Web or mogud.', '此 daemon 的协议版本不同，请更新 Mogu Web 或 mogud。')
     case 'needs-pairing':
-      return p?.legacy
-        ? t(
-            'Tokens are no longer accepted. Run mogud --pair on the daemon host and pair this browser.',
-            '已不再接受 token。请在 daemon 主机上运行 mogud --pair，为此浏览器重新配对。',
-          )
-        : t('Run mogud --pair on the daemon host, then pair this browser with its PIN.', '请在 daemon 主机上运行 mogud --pair，再用显示的 PIN 为此浏览器配对。')
+      return t('Run mogud --pair on the daemon host, then pair this browser with its PIN.', '请在 daemon 主机上运行 mogud --pair，再用显示的 PIN 为此浏览器配对。')
     case 'insecure':
       return insecureHelp(p?.url ?? '')
     default:

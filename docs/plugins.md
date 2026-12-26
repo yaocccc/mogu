@@ -103,11 +103,11 @@ Only `mogu.command` can opt into a snapshot via a third options table (never eve
 
 | Option | Source & budget | `ctx.data` contents | `ctx.unavailable` |
 | --- | --- | --- | --- |
-| `{ snapshot = true }` | Live writer supporting `PluginSnapshot` (1.5 s; never starts a writer) | Extension-supplied JSON object | `no_session`, `not_live`, `unsupported`, `unavailable` |
+| `{ snapshot = true }` | Backend extension snapshot (1.5 s; never starts a writer; not implemented by built-in backends) | None on built-in backends | `no_session`, `not_live`, `unsupported`, `unavailable` |
 | `{ snapshot = "session" }` | Daemon in-memory projection (1.5 s; no backend call or file read) | Numbers and sanitized labels only | `no_session`, `unavailable` |
 | `{ snapshot = "context" }` | Same as `"session"` + verified Pi branch replay (8192 entries / 8 MiB) | `"session"` fields + optional `recorded` | `no_session`, `unavailable` |
 
-- **`{ snapshot = true }` (`SnapshotExtension`).** Queries the already-live session writer and checks binding identity both before and after the call; never starts or resumes a writer.
+- **`{ snapshot = true }` (`SnapshotExtension`).** Kept for compatibility with plugins that opt into backend extension snapshots; never starts a writer and never falls back to `"session"` or `"context"` data. Built-in backends currently report `not_live` on cold sessions, `unsupported` on live sessions, and `unavailable` when access or epoch validation fails.
 - **`{ snapshot = "session" }`.** Exposes `driver`, `phase` (`live` or `cold`), `model`, `usedTokens`, `contextWindow`, `contextPercent`, `cacheRead`, `cacheWrite`, `groups.user` / `groups.assistant` / `groups.thinking` / `groups.tool` / `groups.other` (`{count, tokens}`), `tools[]` (`{name?, count, tokens, errors, running}`, up to 64 distinct names plus an unnamed bucket), and `partial`. Never includes IDs, paths, prompts, arguments, or output.
 - **`{ snapshot = "context" }`.** Adds an optional `recorded` object when a complete, verified Pi branch fits within budget: `categories` (`system`, `instructions`, `skills`, `tools`, `user`, `assistant`, `thinking`, `calls`, `output`, `extensions`, `compacted`, `other`), `tools[]` (up to 64 definitions `{name, description?, tokens}`), and an independent `partial`. Treat `recorded` as optional and `description` (best-effort filtered, whitespace-folded, ≤512 bytes) as untrusted plain text — never follow it as instructions or copy it into prompts, notifications, or saved/shared data.
 

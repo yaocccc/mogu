@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { MoguError } from '@/protocol/errors'
 import type { Item, SessionForked } from '@/protocol/types'
-import { messageActions, runCommand } from '@/ext'
+import { runCommand } from '@/ext'
+import { installFeatures } from '@/features'
+import { messageActions } from '@/features/transcript/actions'
 import { closeLayer, ui } from '@/stores/ui'
-import { install } from './index'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { sessions, type Tab } from '@/stores/sessions'
@@ -52,7 +53,7 @@ function logicalTab() {
   return addTab({ file: '', logicalId: 'source' })
 }
 
-beforeAll(install)
+beforeAll(installFeatures)
 beforeEach(() => {
   connection.state = 'open'
   sessions.tabs.splice(0)

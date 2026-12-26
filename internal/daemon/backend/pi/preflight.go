@@ -2,10 +2,11 @@ package pi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
+	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -16,7 +17,7 @@ func (b *binding) CheckNext(ctx context.Context) error {
 	if !b.d.cfg.FileAliases {
 		return b.checkIdle(ctx)
 	}
-	_, err := b.nextSnapshot(ctx)
+	_, err := b.nextState(ctx)
 	return safeBindingError(err)
 }
 
@@ -61,31 +62,15 @@ func (b *binding) activityStamp(ctx context.Context) (uint64, error) {
 	}
 }
 
-func (b *binding) decodeVerifiedSnapshot(snapshot *session.PreparedSnapshot, err error, markDrift bool) (session.State, error) {
-	var identity *pirpc.IdentityError
-	if errors.As(err, &identity) {
-		if markDrift {
-			b.guard.drift.Store(true)
-		}
-		return session.State{}, driver.ErrHistory
-	}
-	if err != nil {
-		return session.State{}, err
-	}
-	var state session.State
-	state.ApplySnapshot(snapshot)
-	if !validOptionalCWD(state.Cwd, b.cwd) {
-		if markDrift {
-			b.guard.drift.Store(true)
-		}
-		return session.State{}, driver.ErrHistory
-	}
-	return state, nil
+// Bracket the pre-send reads with the running pump, the sole consumer of
+// Events. As at startup, the deadline bounds retries, not the first read.
+func (b *binding) nextState(ctx context.Context) (runState, error) {
+	return b.nextStateWith(ctx, func(ctx context.Context) (json.RawMessage, error) {
+		return rpcEntries(ctx, b.c)
+	})
 }
 
-// Bracket the reads with the running pump, the sole consumer of Events.
-// As at startup, the deadline bounds retries, not the first read.
-func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
+func (b *binding) nextStateWith(ctx context.Context, readEntries func(context.Context) (json.RawMessage, error)) (runState, error) {
 	deadline := time.Now().Add(2 * time.Second)
 	metadataOnly := false
 	for remaining := 3; ; remaining-- {
@@ -93,22 +78,33 @@ func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 		if err != nil {
 			return runState{}, err
 		}
-		snapshot, err := pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, metadataOnly)
-		_, err = b.decodeVerifiedSnapshot(snapshot, err, true)
-		if err != nil {
-			return runState{}, err
+		var rawEntries json.RawMessage
+		hasEntries := false
+		if !metadataOnly {
+			rawEntries, err = readEntries(ctx)
+			switch {
+			case errors.Is(err, rpc.ErrFrameTooLarge):
+				rawEntries = nil
+			case err != nil:
+				return runState{}, err
+			case len(rawEntries) == 0:
+				return runState{}, errors.New("missing Pi get_entries data")
+			default:
+				hasEntries = true
+			}
 		}
-		// Recheck disk identity and require explicit activity fields, including
-		// the pending count that the display snapshot does not preserve.
 		actual, err := b.runState(ctx)
 		if err != nil {
 			return runState{}, err
 		}
-		if !snapshot.Activity().Valid() {
-			return runState{}, driver.ErrUnavailable
-		}
-		if !snapshot.Activity().Idle() {
-			return runState{}, driver.ErrBusy
+		if hasEntries {
+			expectID := b.guard.id
+			if expectID == "" {
+				expectID = actual.SessionID.value
+			}
+			if _, err := session.ExplicitLeaf(rawEntries, expectID); err != nil {
+				return runState{}, err
+			}
 		}
 		if err := actual.canDispatch(); err != nil {
 			return runState{}, err
@@ -117,19 +113,12 @@ func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 		if err != nil {
 			return runState{}, err
 		}
-		provider, id, level, complete := snapshot.LiveSettings()
-		if !complete || provider == "" {
-			return runState{}, driver.ErrUnavailable
-		}
 		if before == after {
-			if provider != actual.Model.value.Provider.value || id != actual.Model.value.ID.value || level != *actual.ThinkingLevel.value {
-				return runState{}, driver.ErrUnavailable
-			}
 			return actual, ctx.Err()
 		}
 		if remaining == 1 || !time.Now().Before(deadline) {
 			return runState{}, driver.ErrBusy
 		}
-		metadataOnly = !snapshot.HasEntries()
+		metadataOnly = !hasEntries
 	}
 }

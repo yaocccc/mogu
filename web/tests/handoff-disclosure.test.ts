@@ -31,7 +31,7 @@ Next task`
   ]
   const view = mount(TranscriptView, { props: { items, readonly: true } })
   try {
-    expect(view.findAll('[data-role="user"]').map(row => row.text())).toEqual([text])
+    expect(view.findAll('[data-role="user"] .rounded-bubble').map(row => row.text())).toEqual([text])
     expect(view.text()).not.toContain('private tool metadata')
   } finally { view.unmount() }
 })

@@ -10,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/mcp"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 )
 
 type writerMCP struct {
@@ -56,7 +55,7 @@ func (b *binding) installMCP(r driver.OpenRequest, config map[string]any) error 
 // The HTTP connection and the stdio notification stream are independent.
 // An ownership read provides an ingress fence even if HTTP overtook the
 // corresponding item/started. Never treat client-supplied _meta as a grant.
-func (b *binding) askMCP(ctx context.Context, session string, questions []askquestion.Question) (askquestion.Response, error) {
+func (b *binding) askMCP(ctx context.Context, session string, questions []mcp.Question) (mcp.Response, error) {
 	meta, raw := mcp.RequestInfo(ctx)
 	// Codex 0.177.1 sends this object inside tools/call _meta, not as
 	// an HTTP header. A call ID can be reused across turns.
@@ -64,25 +63,25 @@ func (b *binding) askMCP(ctx context.Context, session string, questions []askque
 	turn, _ := scope["turn_id"].(string)
 	id, _ := meta["callId"].(string)
 	if !valid(id) || !valid(turn) {
-		return askquestion.Response{}, driver.ErrNotFound
+		return mcp.Response{}, driver.ErrNotFound
 	}
 	b.mu.Lock()
 	live := !b.closed && !b.unknown && (b.sending || b.active == turn) && meta["threadId"] == b.src.Key.ID
 	b.mu.Unlock()
 	if !live {
-		return askquestion.Response{}, driver.ErrNotFound
+		return mcp.Response{}, driver.ErrNotFound
 	}
 	args := decodeMCPQuestions(raw)
 	if args == nil {
-		return askquestion.Response{}, driver.ErrNotFound
+		return mcp.Response{}, driver.ErrNotFound
 	}
 	probe, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	if _, err := b.owned(probe); err != nil {
-		return askquestion.Response{}, err
+		return mcp.Response{}, err
 	}
 	if err := b.drain(probe); err != nil {
-		return askquestion.Response{}, err
+		return mcp.Response{}, err
 	}
 	b.mu.Lock()
 	call := b.mcp.calls[id]
@@ -94,14 +93,14 @@ func (b *binding) askMCP(ctx context.Context, session string, questions []askque
 		select {
 		case <-done:
 		case <-probe.Done():
-			return askquestion.Response{}, probe.Err()
+			return mcp.Response{}, probe.Err()
 		}
 		b.mu.Lock()
 	}
 	if b.closed || b.unknown || b.active != turn || call == nil || b.mcp.calls[id] != call || call.cancel != nil ||
 		call.requested && !call.approved || !reflect.DeepEqual(call.questions, args) {
 		b.mu.Unlock()
-		return askquestion.Response{}, driver.ErrNotFound
+		return mcp.Response{}, driver.ErrNotFound
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	call.cancel = cancel

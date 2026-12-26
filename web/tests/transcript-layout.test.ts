@@ -126,7 +126,7 @@ it('useHistory skips forced scroller layout measurement when no older pages or s
   sessions.activeId = 't-hist'
   const view = mount(TranscriptView, {
     props: { items, session: 's-hist' },
-    global: { stubs: { TurnView: true, UserMessage: true, HistoryControl: true, QueuedMessages: true, Region: true } },
+    global: { stubs: { TurnView: true, UserMessage: true, HistoryControl: true, QueuedMessages: true, InlineDialogs: true } },
   })
   try {
     const scroller = view.get('[data-testid="transcript"]').element as HTMLElement

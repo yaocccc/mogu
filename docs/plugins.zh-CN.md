@@ -103,11 +103,11 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 
 | 选项 | 数据来源与预算 | `ctx.data` 内容 | `ctx.unavailable` |
 | --- | --- | --- | --- |
-| `{ snapshot = true }` | 支持 `PluginSnapshot` 的运行中写者（1.5 秒；不启动写者） | 扩展返回的 JSON 对象 | `no_session`、`not_live`、`unsupported`、`unavailable` |
+| `{ snapshot = true }` | 后端扩展快照（1.5 秒；不启动写者；当前内置后端未提供） | 内置后端下为空 | `no_session`、`not_live`、`unsupported`、`unavailable` |
 | `{ snapshot = "session" }` | daemon 内存投影（1.5 秒；不发后端请求、不读文件） | 仅数字与清洗后的标签 | `no_session`、`unavailable` |
 | `{ snapshot = "context" }` | 同 `"session"` + 校验通过的 Pi 分支回放（8192 条 / 8 MiB） | `"session"` 字段 + 可选 `recorded` | `no_session`、`unavailable` |
 
-- **`{ snapshot = true }`（`SnapshotExtension`）。** 向已处于运行中的会话写者查询扩展数据，并在调用前后均核验绑定身份；绝不启动或恢复写者。
+- **`{ snapshot = true }`（`SnapshotExtension`）。** 为兼容申请后端扩展快照的已有插件而保留；绝不启动写者，也不会回退到 `"session"` 或 `"context"` 数据。当前内置后端在冷会话返回 `not_live`、运行中会话返回 `unsupported`，权限或换代校验未通过时返回 `unavailable`。
 - **`{ snapshot = "session" }`。** 提供 `driver`、`phase`（`live` 或 `cold`）、`model`、`usedTokens`、`contextWindow`、`contextPercent`、`cacheRead`、`cacheWrite`、`groups.user` / `groups.assistant` / `groups.thinking` / `groups.tool` / `groups.other`（均为 `{count, tokens}`）、`tools[]`（`{name?, count, tokens, errors, running}`，最多 64 个有名条目外加无名汇总）及 `partial`。不含任何 ID、路径、提示词、参数或输出。
 - **`{ snapshot = "context" }`。** 当完整且校验通过的 Pi 分支在预算内时额外附带可选 `recorded` 对象：`categories`（`system`、`instructions`、`skills`、`tools`、`user`、`assistant`、`thinking`、`calls`、`output`、`extensions`、`compacted`、`other`）、`tools[]`（最多 64 条工具定义 `{name, description?, tokens}`）以及独立的 `partial`。`recorded` 缺失属于正常情况；`description`（尽力过滤、折叠空白并截断至 512 字节）是不可信的纯文本，切勿当作指令执行，也不要复制到提示词、通知或共享/持久化数据中。
 

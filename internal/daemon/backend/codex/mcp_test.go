@@ -10,19 +10,19 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestCodexMCPAcquisition(t *testing.T) {
 	r := setup(t)
 	var revoked atomic.Int32
-	req := driver.OpenRequest{CWD: r.cwd, Epoch: 1, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+	req := driver.OpenRequest{CWD: r.cwd, Epoch: 1, IssueMCP: func(mcp.Host) (string, string, func(), error) {
 		return "", "", nil, errors.New("issuer unavailable")
 	}}
 	b, err := r.d.Open(t.Context(), req)
 	require.That(t, b == nil && errors.Is(err, driver.ErrCreateNotWritten) && r.count(t, "create") == 0, "grant failure started a thread")
-	req.IssueMCP = func(askquestion.Host) (string, string, func(), error) {
+	req.IssueMCP = func(mcp.Host) (string, string, func(), error) {
 		return "http://127.0.0.1:1/mcp", "fixture", func() { revoked.Add(1) }, nil
 	}
 	r.config(t, `{"unavailable":["thread/start"]}`)
@@ -45,7 +45,7 @@ func TestCodexMCPExitWithStalledConsumer(t *testing.T) {
 	r := setup(t)
 	r.config(t, `{"compactExit":"complete"}`)
 	revoked := make(chan struct{})
-	writer, err := r.d.Open(t.Context(), driver.OpenRequest{CWD: r.cwd, Epoch: 1, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+	writer, err := r.d.Open(t.Context(), driver.OpenRequest{CWD: r.cwd, Epoch: 1, IssueMCP: func(mcp.Host) (string, string, func(), error) {
 		return "http://127.0.0.1:1/mcp", "fixture", func() { close(revoked) }, nil
 	}})
 	require.NoError(t, err)

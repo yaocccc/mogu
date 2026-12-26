@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -52,7 +52,7 @@ func TestPiMCPLaunchFailure(t *testing.T) {
 	var revoked bool
 	b, err := f.d.Open(t.Context(), driver.OpenRequest{
 		CWD: f.cwd, Resume: &f.k, Epoch: 1,
-		IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+		IssueMCP: func(mcp.Host) (string, string, func(), error) {
 			return "http://127.0.0.1:1/mcp", "test-token", func() { revoked = true }, nil
 		},
 	})

@@ -24,8 +24,8 @@ func TestSnapshotChangesAndErrorsAreAtomic(t *testing.T) {
 		"invalid-message": strings.Replace(preparedHistory, `"content":"question"`, `"content":"question","isError":"invalid"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			p, err := (SnapshotPreparation{}).Prepare(nil, json.RawMessage(raw), nil)
-			require.That(t, err != nil && p == nil, "bad history prepared a snapshot")
+			err := s.LoadEntries(json.RawMessage(raw))
+			require.That(t, err != nil, "bad history accepted")
 			require.That(t, len(s.Items) == 2 && s.Items[1].Text == "answer", "failed history changed owner")
 		})
 	}
@@ -40,23 +40,21 @@ func TestSnapshotChangesAndErrorsAreAtomic(t *testing.T) {
 
 func TestSnapshotExplicitLeaf(t *testing.T) {
 	const entries = `{"entries":[{"type":"message","id":"u","message":{"role":"user","content":"question"}}]`
-	var s State
-	for _, tc := range []struct{ suffix, display, selected string }{
-		{`,"leafId":"u"}`, "u", "u"},
-		{`}`, "u", ""},
-		{`,"leafId":null}`, "", ""},
-		{`,"leafId":""}`, "", ""},
-		{`,"leafId":null,"leafId":"u"}`, "u", ""},
-		{`,"leafId":"u","moguIncomplete":true}`, "u", ""},
-		{`,"leafId":"u"}`, "u", "u"},
+	for _, tc := range []struct{ suffix, selected string }{
+		{`,"leafId":"u"}`, "u"},
+		{`}`, ""},
+		{`,"leafId":null}`, ""},
+		{`,"leafId":""}`, ""},
+		{`,"leafId":null,"leafId":"u"}`, ""},
+		{`,"leafId":"u","moguIncomplete":true}`, ""},
+		{`,"leafId":"u"}`, "u"},
 	} {
-		p, err := (SnapshotPreparation{}).Prepare(nil, json.RawMessage(entries+tc.suffix), nil)
+		got, err := ExplicitLeaf(json.RawMessage(entries+tc.suffix), "")
 		require.NoError(t, err)
-		s.ApplySnapshot(p)
-		require.That(t, s.leaf == tc.display && s.ExplicitLeaf() == tc.selected, tc.suffix, s.leaf, s.ExplicitLeaf())
+		require.That(t, got == tc.selected, tc.suffix, got)
 	}
-	require.NoError(t, s.LoadState(json.RawMessage(`{"sessionId":"other","sessionFile":"other.jsonl"}`)))
-	require.That(t, s.ExplicitLeaf() == "", "explicit leaf survived identity change")
+	_, err := ExplicitLeaf(json.RawMessage(`{"entries":[{"type":"session","id":"other"},{"type":"message","id":"u","message":{"role":"user","content":"question"}}],"leafId":"u"}`), "mine")
+	require.That(t, err != nil, "explicit leaf accepted wrong header owner")
 }
 
 func TestSnapshotRejectsMissingOrNullEntries(t *testing.T) {
@@ -70,8 +68,8 @@ func TestSnapshotRejectsMissingOrNullEntries(t *testing.T) {
 		"null":         `null`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if p, err := (SnapshotPreparation{}).Prepare(nil, json.RawMessage(raw), nil); err == nil || p != nil {
-				t.Fatal("response without an entries array prepared a snapshot")
+			if _, err := ExplicitLeaf(json.RawMessage(raw), ""); err == nil {
+				t.Fatal("ExplicitLeaf accepted response without entries array")
 			}
 			if err := s.LoadEntries(json.RawMessage(raw)); err == nil {
 				t.Fatal("response without an entries array was accepted as empty history")

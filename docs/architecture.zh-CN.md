@@ -55,7 +55,7 @@
 | 层级 / 规则 | 强制契约 |
 | --- | --- |
 | 共享契约 | `internal/view` 零模块依赖；`internal/proto` 只导入 `internal/view`；`internal/secure/...` 只导入 `internal/proto` 和 `internal/view`；`internal/endpoint` 只导入 `internal/proto`、`internal/view` 和 `internal/statefile`。 |
-| 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/mcp/...`、`internal/daemon/backend/activity`、`internal/daemon/backend/fsutil`、`internal/daemon/backend/procutil`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 以及 `examples/...` 均零模块依赖。仅有的白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`。 |
+| 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/mcp/...`、`internal/daemon/backend/activity`、`internal/daemon/backend/fsutil`、`internal/daemon/backend/procutil`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 以及 `examples/...` 均零模块依赖。仅有的白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`；`internal/daemon/backend/stdiorpc` -> `internal/daemon/backend/procutil`。 |
 | daemon / 客户端隔离 | `cmd/mogud` 与 `internal/daemon/...` 禁止导入 `internal/client`、`internal/tui` 或 Bubble Tea。`cmd/mogu`、`internal/tui/...` 与 `internal/client` 禁止导入 `internal/daemon`；`internal/client` 同时排除 `internal/tui` 与 Bubble Tea，便于非 Go 客户端镜像其结构。 |
 | 单一归属依赖 | `modernc.org/sqlite` 的直接导入仅限 `internal/daemon/catalog` 与只读的 `internal/daemon/backend/agy/store` 适配包（其自身不得依赖 `catalog`、`execution`、`backend/pi`、`backend/codex` 或 `plugin`；传递依赖仅限 `internal/daemon/catalog/...`、`internal/daemon/backend/agy/...`、`internal/daemon/backend`、`internal/daemon` 与 `cmd/mogud`；其余后端、`driver`、`execution`、`handoff`、`plugin` 及客户端继续禁止）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且只有 `internal/daemon` 可导入 `internal/daemon/plugin/...`。`github.com/modelcontextprotocol/go-sdk` 的直接导入仅限 `internal/daemon/mcp/...`。生产包禁止导入测试辅助包（`internal/require`、`internal/secure/securetest`）。 |
 | 中立 daemon 核心 | `internal/daemon/driver`、`internal/daemon/execution` 与 `internal/daemon/catalog` 不得（含传递依赖）导入 `backend` 或 `session`，并由 AST 检查禁止在中立包中拼装原始 `"type"` 键的 map 线格式信封。 |
@@ -128,7 +128,7 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 ## 本机 MCP 服务（ask_question）
 
-Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/questionnaire/form.go`）供全部原生后端复用，并保留 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`internal/daemon/mcp/httpmcp/service.go`、`internal/daemon/mcp.go`）为写者提供本机 MCP 工具能力（当前含 `ask_question`，供 Pi 与 Codex 接入）。
+Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/questionnaire/form.go`）供全部原生后端复用，并保留 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`internal/daemon/mcp/service.go`、`internal/daemon/mcp.go`）为写者提供本机 MCP 工具能力（当前含 `ask_question`，供 Pi 与 Codex 接入）。
 
 ### 传输与安全
 
@@ -139,7 +139,7 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
 
 ### 问卷契约与处理泵
 
-`internal/daemon/backend/questionnaire/form.go` 统一处理单题直交、多题切页、答案校验与核对页；`internal/daemon/mcp/askquestion/question.go` 在 MCP 侧注册工具 `ask_question`，经由 `internal/daemon/backend/questionnaire/questions.go` 中的 `Inbox` 泵驱动：
+`internal/daemon/backend/questionnaire/form.go` 统一处理单题直交、多题切页、答案校验与核对页；`internal/daemon/mcp/question.go` 在 MCP 侧注册工具 `ask_question`，经由 `internal/daemon/backend/questionnaire/questions.go` 中的 `Inbox` 泵驱动：
 
 | 维度 | 契约 |
 | --- | --- |

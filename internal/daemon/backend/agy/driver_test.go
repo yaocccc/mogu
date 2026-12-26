@@ -14,7 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -158,7 +158,7 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 	b, err := d.Open(ctx, driver.OpenRequest{
 		CWD:   cwd,
 		Epoch: 1,
-		IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+		IssueMCP: func(mcp.Host) (string, string, func(), error) {
 			mcpCalled = true
 			return "", "", func() {}, errors.New("must not be called")
 		},

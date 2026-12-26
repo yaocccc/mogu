@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
@@ -74,7 +73,7 @@ func (p *idleProof) BranchEvidence() (driver.TurnOutcome, int64, int64, error) {
 		return "", 0, 0, driver.ErrHistory
 	}
 	if role == "assistant" {
-		if out := pirpc.AssistantOutcome(stop); out != driver.NoTurnEvidence {
+		if out := rpcAssistantOutcome(stop); out != driver.NoTurnEvidence {
 			return out, stamp, user, nil
 		}
 	}

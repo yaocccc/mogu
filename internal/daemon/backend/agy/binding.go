@@ -770,51 +770,45 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	}
 	b.mu.Unlock()
 
-	consume := func() error { return b.consumeDialog(a, p) }
-
-	var (
-		st  writeStatus
-		err error
-	)
-	if a.Cancelled {
-		st, err = p.req.CancelPermissionChecked(ctx, consume)
-	} else {
-		st, err = p.req.ReplyChecked(ctx, map[string]any{
+	return b.replyDialog(ctx, a, p, func(consume func() error) (writeStatus, error) {
+		if a.Cancelled {
+			return p.req.CancelPermissionChecked(ctx, consume)
+		}
+		return p.req.ReplyChecked(ctx, map[string]any{
 			"outcome": map[string]string{
 				"outcome":  "selected",
 				"optionId": optionID,
 			},
 		}, consume)
-	}
-	return b.finishDialogReply(p, p.token, st, err)
+	})
 }
 
-// consumeDialog removes p atomically inside the transport write check so a
-// pre-write cancellation leaves the pending request retryable, while competing
-// answers, cancellation, turn completion, or withdrawals are excluded before
-// any byte is written.
-func (b *binding) consumeDialog(a driver.Answer, p *pendingDialog) error {
-	if !a.Cancelled && b.d != nil {
-		if err := b.d.store.Scope().Check(b.src.Key); err != nil {
-			return err
+func (b *binding) replyDialog(ctx context.Context, a driver.Answer, p *pendingDialog, send func(consume func() error) (writeStatus, error)) error {
+	// Consume the dialog atomically inside the transport write check so a
+	// pre-write cancellation leaves the exact pending request intact and
+	// retryable, while competing answers, cancellation, turn completion, or
+	// native withdrawals are excluded before any byte is written.
+	consume := func() error {
+		if !a.Cancelled && b.d != nil {
+			if err := b.d.store.Scope().Check(b.src.Key); err != nil {
+				return err
+			}
 		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed || b.c.Err() != nil {
+			return driver.ErrClosed
+		}
+		if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
+			return driver.ErrNotFound
+		}
+		if b.dialogs[a.ID] != p {
+			return driver.ErrNotFound
+		}
+		delete(b.dialogs, a.ID)
+		return nil
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closed || b.c.Err() != nil {
-		return driver.ErrClosed
-	}
-	if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
-		return driver.ErrNotFound
-	}
-	if b.dialogs[a.ID] != p {
-		return driver.ErrNotFound
-	}
-	delete(b.dialogs, a.ID)
-	return nil
-}
-
-func (b *binding) finishDialogReply(p *pendingDialog, dialogID string, st writeStatus, err error) error {
+	st, err := send(consume)
 	if err != nil {
 		if st == writeNone {
 			switch {
@@ -832,7 +826,7 @@ func (b *binding) finishDialogReply(p *pendingDialog, dialogID string, st writeS
 		Kind:        driver.ApprovalEnded,
 		OperationID: p.op,
 		ItemID:      p.itemID,
-		Dialog:      &driver.Dialog{ID: dialogID},
+		Dialog:      &driver.Dialog{ID: a.ID},
 	})
 	return nil
 }

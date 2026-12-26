@@ -1,7 +1,6 @@
-import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { h, markRaw, nextTick } from 'vue'
-import { install as plugins } from '@/features/plugins'
 import { Methods, type Item } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
@@ -23,7 +22,6 @@ function windowOf(revision: number, item: Item, itemBase = 40) {
 }
 
 let wrapper: VueWrapper
-beforeAll(() => plugins())
 afterEach(() => {
   wrapper?.unmount()
   daemon.info = null

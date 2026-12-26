@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
@@ -425,6 +426,23 @@ func AnswerLabel(value string) string {
 		return strconv.Quote(value)
 	}
 	return QuestionText(value)
+}
+
+// ValidText reports whether s is valid UTF-8 within maxBytes and contains no
+// disallowed control or bidi override/embedding/isolate characters.
+func ValidText(s string, maxBytes int, multiline bool) bool {
+	if len(s) > maxBytes || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if multiline && (r == '\n' || r == '\r' || r == '\t') {
+			continue
+		}
+		if unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
+			return false
+		}
+	}
+	return true
 }
 
 // CleanAnswer removes control characters (except newline, CR and tab), bidi

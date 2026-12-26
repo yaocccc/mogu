@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
@@ -175,7 +174,7 @@ func (l *liveRun) frame(parent string) *driver.LiveFrame {
 		if item.MessageIndex > 0 {
 			item.MessageIndex += l.messageBase
 		}
-		if len(item.Details) > pirpc.MaxToolDetails {
+		if len(item.Details) > maxToolDetails {
 			item.Details = nil
 		}
 		if l.title == "" && item.Role == "user" {
@@ -278,7 +277,7 @@ func (r *runEvents) messageDisplay(m *session.LiveEvent, e *driver.Event) bool {
 	case "toolResult":
 		e.Kind, e.ItemID = driver.ToolUpdated, msg.ToolCallID
 	case "assistant", "":
-		outcome := pirpc.AssistantOutcome(msg.StopReason)
+		outcome := rpcAssistantOutcome(msg.StopReason)
 		e.State.Failed = e.State.Failed || outcome == driver.TurnFailed || outcome == driver.TurnInterrupted
 		e.Kind, e.ItemID = driver.MessageUpdated, r.displayItem()
 		e.Display = &driver.DisplayUpdate{Finished: finished, Failed: e.State.Failed}
@@ -298,7 +297,7 @@ func toolDisplay(m *session.LiveEvent) *driver.DisplayUpdate {
 	d := &driver.DisplayUpdate{ToolName: m.ToolName, Command: args.Command, Finished: m.Type == "tool_execution_end", Failed: m.IsError != nil && *m.IsError}
 	if result := m.Result; d.Finished && result != nil {
 		d.Failed = d.Failed || result.IsError != nil && *result.IsError
-		if len(result.Details) <= pirpc.MaxToolDetails {
+		if len(result.Details) <= maxToolDetails {
 			d.Details = result.Details
 		}
 	}

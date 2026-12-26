@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
@@ -198,7 +197,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	recordLease := r.CreatePath != "" && r.RecordLease != nil
 	if recordLease {
 		var leaseErr error
-		c, selected, err = pirpc.StartFresh(ctx, cfg, shared.SingleLink, func(created os.FileInfo) error {
+		c, selected, err = rpcStartFresh(ctx, cfg, shared.SingleLink, func(created os.FileInfo) error {
 			tag := InodeTag(created)
 			if tag == "" {
 				return driver.ErrHistory
@@ -232,7 +231,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	var events runEvents
 	events.live.working.NewExtensions = r.NewToolUsage
 	data, initial, err := startupRead(q, c, &events, nil, nil, func(ctx context.Context) (json.RawMessage, error) {
-		return pirpc.State(ctx, c)
+		return rpcState(ctx, c)
 	})
 	if err != nil {
 		return fail(err)
@@ -320,7 +319,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			// Statistics are optional; failure to read them is not a failed binding.
 			ctx, cancel := context.WithTimeout(ctx, statsTimeout)
 			defer cancel()
-			data, _ := pirpc.Stats(ctx, c)
+			data, _ := rpcStats(ctx, c)
 			return data, nil
 		})
 		if err != nil {

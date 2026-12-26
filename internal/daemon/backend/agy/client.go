@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -17,11 +15,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
+	"github.com/yaocccc/mogu/internal/daemon/backend/stdiorpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 const (
-	maxFrame      = 16 << 20
+	maxFrame      = stdiorpc.DefaultMaxFrame
 	maxPending    = 64
 	maxQueue      = 256
 	maxEventBytes = 32 << 20
@@ -37,12 +36,12 @@ var (
 	errAuthRequired = errors.New("agy authentication required")
 )
 
-type writeStatus uint8
+type writeStatus = stdiorpc.WriteStatus
 
 const (
-	writeNone writeStatus = iota
-	writePartial
-	writeComplete
+	writeNone     = stdiorpc.WriteNone
+	writePartial  = stdiorpc.WritePartial
+	writeComplete = stdiorpc.WriteComplete
 )
 
 type remoteError struct {
@@ -195,15 +194,8 @@ type agentCaps struct {
 }
 
 type client struct {
-	cmd *exec.Cmd
-	in  *os.File
-	out *os.File
-
-	gate    chan struct{}
-	events  chan rpcEvent
-	done    chan struct{}
-	discard chan struct{}
-	reaped  chan struct{}
+	conn   *stdiorpc.Conn
+	events chan rpcEvent
 
 	mu            sync.Mutex
 	next          uint64
@@ -212,21 +204,43 @@ type client struct {
 	configRecvSeq uint64
 	pending       map[uint64]chan rpcResponse
 	requests      map[string]*rpcRequest
-	queue         []rpcEvent
-	queueHead     int
-	queueBytes    int
+	queue         stdiorpc.Queue[rpcEvent]
 	wake          chan struct{}
 	stopped       bool
-	err           error
 
 	caps        agentCaps
 	authMethods []string
 
 	closeOnce  sync.Once
-	stopOnce   sync.Once
-	killOnce   sync.Once
 	cleanupErr error
 	wg         sync.WaitGroup
+}
+
+func (c *client) connOpts() stdiorpc.Options {
+	return stdiorpc.Options{
+		MaxFrame:          maxFrame,
+		WriteTimeout:      writeTimeout,
+		DrainTimeout:      drainTimeout,
+		CloseTimeout:      closeTimeout,
+		ErrClosed:         errClientClosed,
+		ErrProtocol:       errProtocol,
+		ErrLimit:          errLimit,
+		ErrUnknown:        driver.ErrDeliveryUnknown,
+		ErrCleanup:        procutil.ErrCleanup,
+		WrapWriteErr:      true,
+		PreferSpecificErr: true,
+		OnStop: func(finalErr error) {
+			c.mu.Lock()
+			c.stopped = true
+			for id, ch := range c.pending {
+				ch <- rpcResponse{err: finalErr}
+				delete(c.pending, id)
+			}
+			clear(c.requests)
+			c.signalWakeLocked()
+			c.mu.Unlock()
+		},
+	}
 }
 
 func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
@@ -250,49 +264,21 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 	if len(cfg.Env) > 0 {
 		cmd.Env = cfg.Env
 	}
-	if err := procutil.SetGroup(cmd); err != nil {
-		return nil, err
-	}
-	// Use real descriptors: no exec-owned copier goroutine to hang on a descendant.
-	inR, inW, err := os.Pipe()
-	if err != nil {
-		return nil, err
-	}
-	defer inR.Close()
-	outR, outW, err := os.Pipe()
-	if err != nil {
-		_ = inW.Close()
-		return nil, err
-	}
-	defer outW.Close()
-	cmd.Stdin = inR
-	cmd.Stdout = outW // nil Stderr sends native diagnostics directly to the null device.
-	if err := cmd.Start(); err != nil {
-		_ = inW.Close()
-		_ = outR.Close()
-		return nil, err
-	}
-	_ = inR.Close()
-	_ = outW.Close()
 
 	c := &client{
-		cmd:      cmd,
-		in:       inW,
-		out:      outR,
-		gate:     make(chan struct{}, 1),
 		events:   make(chan rpcEvent, 32),
-		done:     make(chan struct{}),
-		discard:  make(chan struct{}),
-		reaped:   make(chan struct{}),
 		pending:  map[uint64]chan rpcResponse{},
 		requests: map[string]*rpcRequest{},
 		wake:     make(chan struct{}, 1),
 	}
-	c.gate <- struct{}{}
+	conn, err := stdiorpc.Start(cmd, c.connOpts())
+	if err != nil {
+		return nil, err
+	}
+	c.conn = conn
 
 	c.wg.Go(c.readLoop)
 	c.wg.Go(c.pumpLoop)
-	go c.reap()
 
 	// Negotiate ACP v1 with strict client capabilities (no host fs/terminal callbacks).
 	var initRes struct {
@@ -353,17 +339,10 @@ func parseAgentCaps(raw json.RawMessage) agentCaps {
 	}
 }
 
-func (c *client) hasAuthMethod(id string) bool {
-	return slices.Contains(c.authMethods, id)
-}
-
-func (c *client) Events() <-chan rpcEvent { return c.events }
-func (c *client) Done() <-chan struct{}   { return c.done }
-func (c *client) Err() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.err
-}
+func (c *client) hasAuthMethod(id string) bool { return slices.Contains(c.authMethods, id) }
+func (c *client) Events() <-chan rpcEvent      { return c.events }
+func (c *client) Done() <-chan struct{}        { return c.conn.Done() }
+func (c *client) Err() error                   { return c.conn.Err() }
 
 func (c *client) configSeq() uint64 {
 	c.mu.Lock()
@@ -380,39 +359,14 @@ func (c *client) frameSeqNow() uint64 {
 func (c *client) isPending(id uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.err != nil {
+	if c.conn.Err() != nil {
 		return false
 	}
 	_, ok := c.pending[id]
 	return ok
 }
 
-func (c *client) stop(err error) {
-	c.stopOnce.Do(func() {
-		c.mu.Lock()
-		if c.err == nil || (c.err == errClientClosed && err != errClientClosed) {
-			c.err = err
-		}
-		c.stopped = true
-		if c.done != nil {
-			close(c.done)
-		}
-		for id, ch := range c.pending {
-			ch <- rpcResponse{err: c.err}
-			delete(c.pending, id)
-		}
-		clear(c.requests)
-		c.signalWakeLocked()
-		c.mu.Unlock()
-		c.kill()
-		if c.in != nil {
-			_ = c.in.Close()
-		}
-		if c.out != nil {
-			_ = c.out.Close()
-		}
-	})
-}
+func (c *client) stop(err error) { c.conn.Stop(err) }
 
 func (c *client) signalWakeLocked() {
 	select {
@@ -421,46 +375,9 @@ func (c *client) signalWakeLocked() {
 	}
 }
 
-func (c *client) kill() {
-	c.killOnce.Do(func() { c.cleanupErr = procutil.KillGroup(c.cmd) })
-}
-
-func (c *client) reap() {
-	if err := procutil.ObserveExit(c.cmd.Process.Pid, c.done); err != nil {
-		c.stop(errClientClosed)
-	}
-	// The unreaped leader still pins the process group ID. Reject new writes and
-	// stop inherited descendants promptly, while letting readLoop drain buffered
-	// tail replies and notifications before done closes.
-	c.mu.Lock()
-	if c.err == nil {
-		c.err = errClientClosed
-	}
-	c.mu.Unlock()
-	_ = c.in.Close()
-	c.kill()
-	select {
-	case <-c.done:
-	case <-time.After(drainTimeout):
-		c.stop(errClientClosed)
-	}
-	_ = c.cmd.Wait()
-	close(c.reaped)
-}
-
 func (c *client) Close() error {
 	c.closeOnce.Do(func() {
-		if c.discard != nil {
-			close(c.discard)
-		}
-		c.stop(errClientClosed)
-		if c.reaped != nil {
-			select {
-			case <-c.reaped:
-			case <-time.After(closeTimeout):
-				c.cleanupErr = errors.Join(c.cleanupErr, procutil.ErrCleanup)
-			}
-		}
+		c.cleanupErr = c.conn.Close()
 		c.wg.Wait()
 	})
 	return c.cleanupErr
@@ -485,8 +402,7 @@ func (c *client) notifyChecked(ctx context.Context, method string, params any, c
 // returns without waiting for the reply.
 func (c *client) startCall(ctx context.Context, method string, params any, check func(uint64) error) (writeStatus, uint64, <-chan rpcResponse, error) {
 	c.mu.Lock()
-	if c.err != nil {
-		err := c.err
+	if err := c.conn.Err(); err != nil {
 		c.mu.Unlock()
 		return writeNone, 0, nil, err
 	}
@@ -541,7 +457,7 @@ func (c *client) CallSeq(ctx context.Context, method string, params, out any) (w
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return writeComplete, 0, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
-	case <-c.done:
+	case <-c.conn.Done():
 		select {
 		case res = <-ch:
 		default:
@@ -564,89 +480,11 @@ func (c *client) CallSeq(ctx context.Context, method string, params, out any) (w
 }
 
 func (c *client) writeChecked(ctx context.Context, msg any, check func() error) (writeStatus, error) {
-	select {
-	case <-ctx.Done():
-		return writeNone, ctx.Err()
-	case <-c.done:
-		return writeNone, c.Err()
-	case <-c.gate:
-	}
-	defer func() { c.gate <- struct{}{} }()
-	if err := ctx.Err(); err != nil {
-		return writeNone, err
-	}
-	if err := c.Err(); err != nil {
-		return writeNone, err
-	}
-	b, err := json.Marshal(msg)
-	if err != nil {
-		return writeNone, errProtocol
-	}
-	if len(b) >= maxFrame {
-		return writeNone, errLimit
-	}
-	b = append(b, '\n')
-	if err := ctx.Err(); err != nil {
-		return writeNone, err
-	}
-	if check != nil {
-		if err := check(); err != nil {
-			return writeNone, err
-		}
-	}
-	end := time.Now().Add(writeTimeout)
-	if d, ok := ctx.Deadline(); ok && d.Before(end) {
-		end = d
-	}
-	if c.in.SetWriteDeadline(end) != nil {
-		return writeNone, errClientClosed
-	}
-	cancelled := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { _ = c.in.SetWriteDeadline(time.Now()); close(cancelled) })
-	n, err := c.in.Write(b)
-	if !stop() {
-		<-cancelled
-	}
-	_ = c.in.SetWriteDeadline(time.Time{})
-	if err != nil || n != len(b) {
-		c.stop(errClientClosed)
-		writeErr := errors.Join(errClientClosed, err, ctx.Err())
-		if n > 0 {
-			if n < len(b) {
-				return writePartial, errors.Join(driver.ErrDeliveryUnknown, writeErr)
-			}
-			return writeComplete, errors.Join(driver.ErrDeliveryUnknown, writeErr)
-		}
-		return writeNone, writeErr
-	}
-	return writeComplete, nil
-}
-
-func frameScanner(r io.Reader) *bufio.Scanner {
-	s := bufio.NewScanner(r)
-	s.Buffer(make([]byte, 4096), maxFrame)
-	scanned := 0
-	s.Split(func(data []byte, eof bool) (int, []byte, error) {
-		if i := bytes.IndexByte(data[scanned:], '\n'); i >= 0 {
-			i += scanned
-			scanned = 0
-			line := data[:i]
-			if len(line) > 0 && line[len(line)-1] == '\r' {
-				line = line[:len(line)-1]
-			}
-			return i + 1, line, nil
-		}
-		if eof && len(data) > 0 {
-			return 0, nil, errProtocol
-		}
-		scanned = len(data)
-		return 0, nil, nil
-	})
-	return s
+	return c.conn.WriteChecked(ctx, msg, check)
 }
 
 func (c *client) readLoop() {
-	s := frameScanner(c.out)
+	s := stdiorpc.FrameScanner(c.conn.Out(), maxFrame, true, errProtocol)
 	for s.Scan() {
 		line := bytes.TrimSpace(s.Bytes())
 		if len(line) == 0 {
@@ -697,7 +535,7 @@ func (c *client) handleFrame(line []byte) error {
 		ev := rpcEvent{FrameSeq: frameSeq, Method: env.Method, Params: bytes.Clone(env.Params)}
 		var req *rpcRequest
 		if len(env.ID) > 0 && string(env.ID) != "null" {
-			k, ok := idKey(env.ID)
+			k, ok := stdiorpc.IDKey(env.ID)
 			if !ok {
 				return errProtocol
 			}
@@ -719,7 +557,7 @@ func (c *client) handleFrame(line []byte) error {
 				return errProtocol
 			}
 		}
-		if c.queueLenLocked() >= maxQueue || c.queueBytes+len(ev.Params) > maxEventBytes {
+		if c.queue.Len() >= maxQueue || c.queue.Bytes()+len(ev.Params) > maxEventBytes {
 			c.mu.Unlock()
 			return errLimit
 		}
@@ -731,8 +569,7 @@ func (c *client) handleFrame(line []byte) error {
 		if cfgUpdate {
 			c.configRecvSeq = ev.Seq
 		}
-		c.queue = append(c.queue, ev)
-		c.queueBytes += len(ev.Params)
+		c.queue.Push(ev, len(ev.Params))
 		c.signalWakeLocked()
 		c.mu.Unlock()
 		return nil
@@ -811,56 +648,38 @@ func parseSessionUpdate(params json.RawMessage) (sessionUpdate, bool) {
 	}, head.Update.SessionUpdate == "config_option_update"
 }
 
-func (c *client) queueLenLocked() int { return len(c.queue) - c.queueHead }
-
 func (c *client) dequeueLocked() rpcEvent {
-	ev := c.queue[c.queueHead]
-	c.queue[c.queueHead] = rpcEvent{}
-	c.queueHead++
-	c.queueBytes -= len(ev.Params)
-	if c.queueHead == len(c.queue) {
-		if cap(c.queue) > 64 {
-			c.queue = nil
-		} else {
-			c.queue = c.queue[:0]
-		}
-		c.queueHead = 0
-	} else if c.queueHead >= cap(c.queue)/2 {
-		n := copy(c.queue, c.queue[c.queueHead:])
-		clear(c.queue[n:])
-		c.queue, c.queueHead = c.queue[:n], 0
-	}
-	return ev
+	ev := c.queue.Peek()
+	return c.queue.Pop(len(ev.Params), 64)
 }
 
 func (c *client) pumpLoop() {
 	defer func() {
 		c.mu.Lock()
-		clear(c.queue)
-		c.queue, c.queueHead, c.queueBytes = nil, 0, 0
+		c.queue.Clear()
 		c.mu.Unlock()
 		close(c.events)
 	}()
 	for {
 		c.mu.Lock()
-		for c.queueLenLocked() == 0 && !c.stopped {
+		for c.queue.Len() == 0 && !c.stopped {
 			c.mu.Unlock()
 			select {
 			case <-c.wake:
-			case <-c.done:
-			case <-c.discard:
+			case <-c.conn.Done():
+			case <-c.conn.Discard():
 				return
 			}
 			c.mu.Lock()
 		}
-		if (c.stopped && c.err != errClientClosed) || c.queueLenLocked() == 0 {
+		if (c.stopped && c.Err() != errClientClosed) || c.queue.Len() == 0 {
 			c.mu.Unlock()
 			return
 		}
 		ev := c.dequeueLocked()
 		var stopCh <-chan struct{}
 		if !c.stopped {
-			stopCh = c.done
+			stopCh = c.conn.Done()
 		}
 		c.mu.Unlock()
 
@@ -868,7 +687,7 @@ func (c *client) pumpLoop() {
 			select {
 			case c.events <- ev:
 				goto next
-			case <-c.discard:
+			case <-c.conn.Discard():
 				return
 			case <-stopCh:
 				if c.Err() != errClientClosed {
@@ -879,22 +698,4 @@ func (c *client) pumpLoop() {
 		}
 	next:
 	}
-}
-
-func idKey(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || len(raw) > 514 || string(raw) == "null" {
-		return "", false
-	}
-	if raw[0] == '"' {
-		var s string
-		if json.Unmarshal(raw, &s) != nil || s == "" {
-			return "", false
-		}
-		return "s:" + s, true
-	}
-	n, err := strconv.ParseInt(string(raw), 10, 64)
-	if err != nil {
-		return "", false
-	}
-	return "i:" + strconv.FormatInt(n, 10), true
 }

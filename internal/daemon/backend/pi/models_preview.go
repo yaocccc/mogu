@@ -313,13 +313,11 @@ func (d *Driver) PreviewCWD(cwd string) proto.ModelsPreviewResult {
 // PreviewFile reads the model and thinking level recorded in a session file
 // and completes them with the display hints. It never starts Pi.
 func (d *Driver) PreviewFile(file string) (proto.ModelsPreviewResult, error) {
-	var st session.State
-	hdr, prepared, err := (session.SnapshotPreparation{}).PrepareFile(file)
+	hdr, meta, err := session.PreviewFileMetadata(file)
 	if err != nil {
 		return proto.ModelsPreviewResult{}, err
 	}
-	st.ApplySnapshot(prepared)
-	st.ID, st.File, st.Cwd = hdr.ID, file, hdr.Cwd
+	st := session.State{ID: hdr.ID, File: file, Cwd: hdr.Cwd, Model: meta.Model, Thinking: meta.Thinking, Stats: meta.Stats}
 	c := ReadPreviewConfig(d.cfg.AgentDir, st.Cwd)
 	c.Apply(&st)
 	return c.Result(&st), nil
