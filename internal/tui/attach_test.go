@@ -146,10 +146,17 @@ func TestPasteUndoRestoresImagePayload(t *testing.T) {
 	require.That(t, p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, p.Text, p.Images)
 }
 
+// largeImage fits alone but two copies exceed both the paste and undo budgets.
+func largeImage() view.Image {
+	const block = "AAAABBBB"
+	return view.Image{Data: strings.Repeat(block, promptFrameLimit/2/len(block)+1), MimeType: "image/png"}
+}
+
 func TestImageUndoBudget(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	large := ClipboardContent{Images: []view.Image{{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}}}
+	img := largeImage()
+	large := ClipboardContent{Images: []view.Image{img}}
 	stubClipboard(m, large, large, large)
 	for range 2 {
 		press(t, m, pasteKey(m))
@@ -157,11 +164,11 @@ func TestImageUndoBudget(t *testing.T) {
 	}
 	press(t, m, pasteKey(m))
 	require.That(t, tb.editor.Value() == "[image3]" && len(tb.images) == 3 &&
-		tb.images[0].Data == "" && tb.images[1].Data != "" && tb.images[2].Data != "", "unbounded image undo")
+		tb.images[0].Data == "" && tb.images[1] == img && tb.images[2] == img, "unbounded image undo")
 	for range 2 {
 		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
 	}
-	require.That(t, tb.editor.Value() == "[image2]", "most recent image lost")
+	require.That(t, tb.editor.Value() == "[image2]" && tb.images[1] == img, "most recent image lost")
 	for range 3 {
 		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
 		require.That(t, tb.editor.Value() != "[image1]", "undo restored an evicted marker")
@@ -288,32 +295,35 @@ func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {
 func TestImagesStayUnderFrameLimit(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	big := view.Image{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}
+	big := largeImage()
 	stubClipboard(m, ClipboardContent{Images: []view.Image{big}}, ClipboardContent{Images: []view.Image{big}})
 	press(t, m, pasteKey(m), pasteKey(m))
 	require.Thatf(t, tb.editor.Value() == "[image1]" && len(tb.images) == 1 && strings.Contains(m.toast.text, "16 MiB"), "%q %d %q", tb.editor.Value(), len(tb.images), m.toast.text)
 	// Deleting the big image's marker frees its budget for another image.
-	other := view.Image{Data: strings.Repeat("B", 9<<20), MimeType: "image/png"}
+	// Shift by one base64 quartet: distinct data, still over half a frame.
+	other := view.Image{Data: big.Data[4:], MimeType: big.MimeType}
 	tb.editor.SetValue("")
 	stubClipboard(m, ClipboardContent{Images: []view.Image{other}})
 	press(t, m, pasteKey(m))
 	v := tb.editor.Value()
-	require.Thatf(t, v == "[image2]", "%q", v)
+	require.Thatf(t, v == "[image2]" && len(tb.images) == 2 && tb.images[0].Data == "" && tb.images[1] == other, "%q", v)
 	text, sent := referencedImages(tb.editor.Value(), tb.images)
-	require.Thatf(t, text == "[image1]" && len(sent) == 1 && sent[0].Data == other.Data, "%q %d", text, len(sent))
-	tb.images = []view.Image{big}
+	require.Thatf(t, text == "[image1]" && len(sent) == 1 && sent[0] == other, "%q %d", text, len(sent))
 	// Markers typed by hand can still exceed the limit: the send is refused.
-	tb.images = append(tb.images, big)
+	tb.images = []view.Image{big, big}
 	tb.editor.SetValue("[image1] [image2]")
 	press(t, m, key(tea.KeyEnter))
 	noRequest(t, d)
-	require.That(t, tb.editor.Value() == "[image1] [image2]" && len(tb.images) == 2 && !tb.sending, "oversized draft not kept")
+	require.That(t, tb.editor.Value() == "[image1] [image2]" && len(tb.images) == 2 && tb.images[0] == big && tb.images[1] == big && !tb.sending, "oversized draft not kept")
+	require.That(t, strings.Contains(m.toast.text, "16 MiB") && strings.Contains(m.toast.text, "[imageN]"), m.toast.text)
 }
 
 func TestTextOnlyPromptTooLargeAndClearedImageSlots(t *testing.T) {
 	// Text-only prompt exceeding 16 MiB must be rejected by promptTooLarge and send().
 	require.That(t, !promptTooLarge(proto.SubmitParams{Session: "a", Text: "short"}))
-	huge := strings.Repeat("x", promptFrameLimit)
+	// encoding/json escapes each '<' as six bytes (\u003c), so the encoded
+	// text alone exceeds the limit with a sixth as many editor runes.
+	huge := strings.Repeat("<", promptFrameLimit/6+1)
 	require.That(t, promptTooLarge(proto.SubmitParams{Session: "a", Text: huge}), "text-only 16 MiB prompt bypassed frame limit")
 
 	m, d := modelFixture(t)

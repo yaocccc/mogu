@@ -219,7 +219,7 @@ func (e edgeFixture) waitCodexProgress(t *testing.T, snap *proto.Snapshot, token
 
 const codexProgressCount = 1100
 
-func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapshot) proto.Snapshot {
+func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapshot, count int) {
 	t.Helper()
 	e.waitCodexProgress(t, &snap, 1)
 	fresh := callResult[proto.Snapshot](recoveryPeer(t, e.fixture), proto.MethodSessionSubscribe, proto.SessionRef{Session: h, MaxBytes: 64 << 10, LazyToolDetails: true})
@@ -227,12 +227,12 @@ func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapsho
 		n := len(s.Items)
 		require.That(t, s.Meta.Working.Active && n >= 3, "missing live tail", name, n)
 		tail := s.Items[n-3:]
-		require.That(t, tail[0].Text == "progress 1099" && tail[1].Role == "user" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
+		require.That(t, tail[0].Text == "progress "+strconv.Itoa(count-1) && tail[1].Role == "user" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
 	}
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
 	var final proto.Snapshot
 	e.w.until(h, 8*time.Second, func(s proto.Snapshot) bool {
-		if s.Meta.Working.Active || len(s.Items) == 0 || s.ItemBase+len(s.Items) != codexProgressCount+4 || s.Items[len(s.Items)-1].Text != "interrupted" {
+		if s.Meta.Working.Active || len(s.Items) == 0 || s.ItemBase+len(s.Items) != count+4 || s.Items[len(s.Items)-1].Text != "interrupted" {
 			return false
 		}
 		for s.ItemBase > 0 {
@@ -248,7 +248,11 @@ func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapsho
 		final = s
 		return true
 	})
-	return final
+	require.That(t, final.Items[0].Text == "begin" && final.Items[count+1].Text == "continue" && final.Items[count+2].Text == "steer received")
+	for i := range count {
+		require.Thatf(t, final.Items[1+i].Text == "progress "+strconv.Itoa(i), "lost native progress %d", i)
+	}
+	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1 && e.cxCount(t, "turn/interrupt") == 1)
 }
 
 // A fresh Web subscription used to stop at row 256 until turn/completed,
@@ -262,12 +266,7 @@ func TestCodexLiveSteerAfterLongOutput(t *testing.T) {
 	e.waitCodexProgress(t, &snap, codexProgressCount)
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, Text: "continue"})
 	require.That(t, op.State == "accepted", op)
-	final := e.finishCodexSteer(t, h, snap)
-	require.That(t, final.Items[0].Text == "begin" && final.Items[codexProgressCount+1].Text == "continue" && final.Items[codexProgressCount+2].Text == "steer received")
-	for i := range codexProgressCount {
-		require.Thatf(t, final.Items[1+i].Text == "progress "+strconv.Itoa(i), "lost native progress %d", i)
-	}
-	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1)
+	e.finishCodexSteer(t, h, snap, codexProgressCount)
 }
 
 func TestCodexBurstBeforeReceipt(t *testing.T) {
@@ -328,8 +327,14 @@ func TestCodexBurst(t *testing.T) {
 	for _, mode := range []string{"normal", "gated"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
-			// Each message produces both a start and a completion, without pacing.
-			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": codexProgressCount, "liveBurst": mode})
+			// Exercise 4400 unpaced native events with the reader active.
+			// The gated case deliberately blocks draining: stay within the
+			// RPC client's 4096-event limit while overflowing the actor queue.
+			count := 2 * codexProgressCount
+			if mode == "gated" {
+				count = codexProgressCount
+			}
+			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": count, "liveBurst": mode})
 			var hold atomic.Bool
 			blocked, release := make(chan struct{}), make(chan struct{})
 			if mode == "gated" {
@@ -362,8 +367,7 @@ func TestCodexBurst(t *testing.T) {
 			require.That(t, op.State == "accepted", op)
 			// Subscribe after the burst to isolate the writer from the peer's
 			// separate patch queue. The turn is still held open.
-			e.finishCodexSteer(t, h, e.w.snapshot(h))
-			require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1 && e.cxCount(t, "turn/interrupt") == 1)
+			e.finishCodexSteer(t, h, e.w.snapshot(h), count)
 		})
 	}
 }

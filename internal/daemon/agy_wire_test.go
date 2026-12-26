@@ -1106,13 +1106,17 @@ func TestAgyWireDeferredHistoricalImagesNoStarvation(t *testing.T) {
 	cwd := filepath.Join(base, "work")
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
 
-	// Seed 20 turns with 20 x 4 MiB PNGs = 80 MiB total (>64 MiB legacy global cap).
+	// The 18 middle PNGs alone exceed the legacy 64 MiB cap. Both ends
+	// cross the 256 KiB deferral threshold and require multiple wire chunks.
 	const turns = 20
-	const imgBytes = 4 << 20
+	imgBytes := 300 << 10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		imgBytes = 4 << 20
+	}
 	seedScript := `
 import json, os, sqlite3, sys, urllib.parse
 root, cwd, turns, img_bytes = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-conv_id = "conv-wire-80m"
+conv_id = "conv-wire-images"
 os.makedirs(os.path.join(root, "conversations"), exist_ok=True)
 up_dir = os.path.join(root, "brain", conv_id, ".user_uploaded")
 os.makedirs(up_dir, exist_ok=True)
@@ -1136,7 +1140,8 @@ uri = "file://" + urllib.parse.quote(cwd)
 conn.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (pb_bytes(1, pb_str(1, uri)),))
 idx = 0
 for turn in range(turns):
-    raw = b"\x89PNG\r\n\x1a\n" + bytes([turn % 251]) * (img_bytes - 8)
+    size = img_bytes if turn in (0, turns-1) else 4 << 20
+    raw = b"\x89PNG\r\n\x1a\n" + bytes([turn % 251]) * (size - 8)
     fpath = os.path.join(up_dir, f"img_{turn:02d}.png")
     with open(fpath, "wb") as f:
         f.write(raw)
@@ -1155,7 +1160,7 @@ sconn.executescript("""
         parent_conversation_id text, not_fully_idle integer, app_data_dir text, raw_summary blob
     );
 """)
-sconn.execute("INSERT INTO conversation_summaries VALUES (?, '80M Images', '', ?, 1700000000000, ?, '17', '', 0, 'antigravity-cli', NULL)", (conv_id, idx, json.dumps([uri])))
+sconn.execute("INSERT INTO conversation_summaries VALUES (?, 'Large Images', '', ?, 1700000000000, ?, '17', '', 0, 'antigravity-cli', NULL)", (conv_id, idx, json.dumps([uri])))
 sconn.commit()
 sconn.close()
 `
@@ -1180,8 +1185,8 @@ sconn.close()
 
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
 	sid := opened.Session.Session
-	snap := callResult[proto.Snapshot](c, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 64 << 10})
-	require.That(t, snap.Meta.Phase == proto.PhaseCold && len(snap.Items) > 0, snap.Meta)
+	snap := callResult[proto.Snapshot](c, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 1 << 10})
+	require.That(t, snap.Meta.Phase == proto.PhaseCold && len(snap.Items) > 0 && snap.ItemBase > 0, snap.Meta, snap.ItemBase)
 
 	fetchDeferred := func(index int, stub view.Item) view.Item {
 		t.Helper()
@@ -1190,7 +1195,8 @@ sconn.close()
 		req := proto.SessionItemChunkParams{Session: sid, Index: index, Revision: snap.Revision}
 		for {
 			part := callResult[proto.SessionItemChunk](c, proto.MethodSessionItemChunk, req)
-			require.That(t, part.Revision == snap.Revision && part.Next == buf.Len()+len(part.Data), part)
+			require.That(t, part.Revision == snap.Revision && len(part.Data) > 0 && part.Next == buf.Len()+len(part.Data), part.Revision, part.Next)
+			require.That(t, !part.Done || req.Offset > 0, "expected multiple chunks")
 			buf.Write(part.Data)
 			req.Offset = part.Next
 			if part.Done {
@@ -1221,14 +1227,9 @@ sconn.close()
 		page := callResult[proto.SessionHistoryPage](c, proto.MethodSessionHistory, proto.SessionHistoryParams{
 			Session: sid, Revision: snap.Revision, Before: before, MaxBytes: 64 << 10,
 		})
-		if page.ItemBase == 0 {
-			oldestStub = page.Items[0]
-			break
-		}
+		require.That(t, len(page.Items) > 0 && page.ItemBase < before, "history did not advance")
+		oldestStub = page.Items[0]
 		before = page.ItemBase
-	}
-	if snap.ItemBase == 0 {
-		oldestStub = snap.Items[0]
 	}
 	require.That(t, oldestStub.ID == "step-0" && oldestStub.DeferredBytes > 0, oldestStub)
 	oldestFull := fetchDeferred(0, oldestStub)
@@ -1241,7 +1242,7 @@ sconn.close()
 	c.fails(proto.CodeBadRequest, proto.MethodSessionItemChunk, proto.SessionItemChunkParams{
 		Session: sid, Revision: snap.Revision, Index: 0, Offset: oldestStub.DeferredBytes,
 	})
-	sidecar0 := filepath.Join(root, "brain", "conv-wire-80m", ".user_uploaded", "img_00.png")
+	sidecar0 := filepath.Join(root, "brain", "conv-wire-images", ".user_uploaded", "img_00.png")
 	require.NoError(t, os.WriteFile(sidecar0, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3}, 0o600))
 	c.fails(proto.CodeUnavailable, proto.MethodSessionItemChunk, proto.SessionItemChunkParams{
 		Session: sid, Revision: snap.Revision, Index: 0, Offset: 0,

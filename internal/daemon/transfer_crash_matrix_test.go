@@ -54,7 +54,10 @@ func journal(t *testing.T, root string) nativeJournal {
 func crashRoot(t *testing.T) string {
 	t.Helper()
 	preflightCrash(t)
-	root, e := os.MkdirTemp("/tmp", "mogu-e2e.crash-")
+	sandbox := os.Getenv("MOGU_E2E")
+	ok, _ := filepath.Match("/tmp/mogu-e2e.??????", sandbox)
+	require.That(t, ok, "run the crash matrix in the test sandbox")
+	root, e := os.MkdirTemp(sandbox, "mogu-e2e.crash-")
 	require.NoError(t, e)
 	t.Cleanup(func() {
 		if err := os.RemoveAll(root); err != nil {

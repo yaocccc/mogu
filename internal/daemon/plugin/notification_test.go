@@ -74,6 +74,18 @@ func (f fakeTelegram) quiet(t *testing.T) {
 	}
 }
 
+// In a synctest bubble the Lua jobs, dispatchers and injected transport
+// all run here, with no delayed sends or external I/O in the delivery path.
+func (f fakeTelegram) quietAfterJobs(t *testing.T) {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case r := <-f:
+		t.Fatalf("unexpected Telegram request: %s", r.raw)
+	default:
+	}
+}
+
 func tgManager(t *testing.T, dir string) (*Manager, fakeTelegram) {
 	t.Helper()
 	tg := make(fakeTelegram, 16)
@@ -99,6 +111,7 @@ func emitNow(m *Manager, event string) {
 }
 
 // The shipped plugin formats every event and selects Telegram's HTML mode.
+// Keep this end-to-end example on real Lua deadlines (see TestTGNotifyHTML).
 func TestTGNotifyExample(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
@@ -226,6 +239,10 @@ func testTGNotifyHTML(t *testing.T) {
 // The script validates its own group; a bad group fails only its onLoad,
 // never leaks the token and never starts delivery.
 func TestTGNotifyConfig(t *testing.T) {
+	synctest.Test(t, testTGNotifyConfig)
+}
+
+func testTGNotifyConfig(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "other.lua", `return {id="other", description="Test", onLoad=function(m) m.command("ping", function(c) c:notify("pong") end) end}`)
@@ -268,7 +285,7 @@ func TestTGNotifyConfig(t *testing.T) {
 	reload(`{"other":{"tg_token":"123:fake","tg_chat":"1"}}`, true)
 	emitNow(m, "turn.failed")
 	require.That(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "another plugin's group enabled delivery")
-	tg.quiet(t)
+	tg.quietAfterJobs(t)
 	// Integer chat IDs keep full precision and are sent as strings.
 	for raw, chat := range map[string]string{
 		`{"tg_token":"123:fake","tg_chat":-1001234567890123}`:      "-1001234567890123",
@@ -295,10 +312,14 @@ func TestTGNotifyConfig(t *testing.T) {
 	require.NoError(t, os.Symlink(write(t, dir, "other.json", tgConfig(tgTarget)), path))
 	require.That(t, m.Reload(ids) != nil && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "accepted a symlinked configuration")
 	emitNow(m, "turn.failed")
-	tg.quiet(t)
+	tg.quietAfterJobs(t)
 }
 
 func TestTGNotifyTransactions(t *testing.T) {
+	synctest.Test(t, testTGNotifyTransactions)
+}
+
+func testTGNotifyTransactions(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "config.json", tgConfig(tgTarget))
@@ -306,15 +327,15 @@ func TestTGNotifyTransactions(t *testing.T) {
 	fail := func() error { return errors.New("not saved") }
 	require.That(t, m.SetEnabled(TGNotifyID, true, fail) != nil && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "failed enable started delivery")
 	emitNow(m, "turn.failed")
-	tg.quiet(t)
-	delivers := func(gen uint64, want bool) {
+	tg.quietAfterJobs(t)
+	delivers := func(gen uint64, wantURL string) {
 		t.Helper()
 		m.EmitNotice(gen, notify.Event{Event: "turn.failed"})
-		if want {
-			tg.next(t)
-		} else {
-			tg.quiet(t)
+		if wantURL != "" {
+			r := tg.next(t)
+			require.That(t, r.url == wantURL && r.body["chat_id"] == "-100123", "wrong delivery target")
 		}
+		tg.quietAfterJobs(t)
 	}
 	enable := func() uint64 {
 		t.Helper()
@@ -324,36 +345,36 @@ func TestTGNotifyTransactions(t *testing.T) {
 		return gen
 	}
 	first := enable()
-	delivers(first, true)
+	delivers(first, tgURL)
 	require.That(t, m.SetEnabled(TGNotifyID, false, fail) != nil && m.NotificationSubscribed(first, "turn.failed"), "failed disable interrupted delivery")
-	delivers(first, true)
+	delivers(first, tgURL)
 
 	// A changed group that fails the script's own check revokes delivery.
 	write(t, dir, "config.json", tgConfig(`{"tg_token":"123:SECRET","tg_chat":"1","x":1}`))
 	err := m.Reload([]string{TGNotifyID})
 	require.That(t, err != nil && !strings.Contains(err.Error(), "SECRET") && !m.NotificationSubscribed(first, ""), "invalid configuration was not safely rejected")
-	delivers(first, false)
+	delivers(first, "")
 	write(t, dir, "config.json", tgConfig(tgTarget))
 	second := enable()
-	delivers(first, false) // a restored target never inherits old turns
-	delivers(second, true)
+	delivers(first, "") // a restored target never inherits old turns
+	delivers(second, tgURL)
 
 	// A broken script with an unchanged group keeps the old VM and delivery.
 	write(t, dir, "tgNotify.lua", `error("broken")`)
 	require.That(t, m.Reload([]string{TGNotifyID}) != nil && m.NotificationSubscribed(second, "turn.failed"), "unchanged configuration lost delivery on a failed reload")
-	delivers(second, true)
+	delivers(second, tgURL)
 	// A broken script with a changed group cannot validate the new target:
 	// the retained VM stops delivering rather than reuse the old token.
 	write(t, dir, "config.json", tgConfig(`{"tg_token":"456:other","tg_chat":"-100123"}`))
 	require.That(t, m.Reload([]string{TGNotifyID}) != nil && !m.NotificationSubscribed(second, "") && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "retained VM kept delivering after its group changed")
-	delivers(second, false)
-	delivers(m.NotificationGeneration(), false)
+	delivers(second, "")
+	delivers(m.NotificationGeneration(), "")
 
 	installTGNotifyAs(t, dir, TGNotifyID)
 	third := enable()
-	delivers(third, true)
+	delivers(third, "https://api.telegram.org/bot456:other/sendMessage")
 	require.That(t, m.SetEnabled(TGNotifyID, false, func() error { return nil }) == nil && !m.NotificationSubscribed(m.NotificationGeneration(), ""), "disabled plugin still delivers")
-	delivers(third, false)
+	delivers(third, "")
 	m.Close()
 	require.That(t, !m.NotificationSubscribed(m.NotificationGeneration(), ""), "delivery survived Close")
 }
@@ -361,6 +382,10 @@ func TestTGNotifyTransactions(t *testing.T) {
 // Nothing in the host depends on the ID: a renamed copy reads its own
 // group and delivers, while the "tgNotify" group is just another group.
 func TestTGNotifyRenamed(t *testing.T) {
+	synctest.Test(t, testTGNotifyRenamed)
+}
+
+func testTGNotifyRenamed(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, "alerts")
 	write(t, dir, "config.json", `{"tgNotify":{"tg_token":"999:x","tg_chat":"5"},"alerts":`+tgTarget+`}`)
@@ -371,5 +396,5 @@ func TestTGNotifyRenamed(t *testing.T) {
 	r := tg.next(t)
 	text, _ := r.body["text"].(string)
 	require.Thatf(t, r.url == tgURL && r.body["chat_id"] == "-100123" && strings.HasPrefix(text, "🔐 <b>等待审批</b> · <code>mogu</code>"), "request %s %s", r.url, r.raw)
-	tg.quiet(t)
+	tg.quietAfterJobs(t)
 }

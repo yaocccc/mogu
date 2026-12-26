@@ -150,29 +150,32 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 	c.conn.CloseDiscard()
 	<-pumpDone
 
-	// Verify maxEventBytes (32 MiB) enforcement independently of maxQueue (256).
+	// No pump runs on c2. Charge a synthetic entry so three real updates
+	// fill the 32 MiB params budget exactly, well below the count limit.
 	c2 := newQueueClient(0)
-	bigFrame, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "method": "session/update",
-		"params": map[string]any{
-			"sessionId": "s",
-			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": strings.Repeat("a", 8<<20)}},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Three ~8 MiB events fit under 32 MiB; the fourth exceeds maxEventBytes.
-	for i := range 3 {
-		if err := c2.handleFrame(bigFrame); err != nil {
+	const params = `{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"a"}}}`
+	const prefix = `{"jsonrpc":"2.0","method":"session/update","params":`
+	const seed = 32<<20 - 3*len(params)
+	c2.queue.Push(rpcEvent{}, seed)
+	frame := []byte(prefix + params + "}")
+	for i := range 2 {
+		if err := c2.handleFrame(frame); err != nil {
 			t.Fatalf("frame %d unexpectedly failed: %v", i, err)
 		}
 	}
-	if err := c2.handleFrame(bigFrame); !errors.Is(err, errLimit) {
-		t.Fatalf("expected errLimit exceeding maxEventBytes, got %v", err)
+	larger := strings.Replace(params, `"a"`, `"aa"`, 1)
+	if err := c2.handleFrame([]byte(prefix + larger + "}")); !errors.Is(err, errLimit) {
+		t.Fatalf("expected errLimit one byte over budget, got %v", err)
 	}
-	// Dequeueing frees the byte budget.
+	if err := c2.handleFrame(frame); err != nil {
+		t.Fatalf("frame at exact budget: %v", err)
+	}
+	if c2.queue.Bytes() != maxEventBytes || c2.queue.Len() != 4 {
+		t.Fatalf("at limit: bytes=%d len=%d", c2.queue.Bytes(), c2.queue.Len())
+	}
+
 	c2.mu.Lock()
+	c2.queue.Pop(seed, 64) // Only the synthetic entry lacks actual params.
 	for range 3 {
 		_ = c2.dequeueLocked()
 	}

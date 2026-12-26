@@ -16,7 +16,7 @@ import (
 func TestPiOrphanPausedDraft(t *testing.T) {
 	for _, scenario := range []string{"disconnect-first", "reject-first", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
-			p := piScenarioFixture(t, "Idle", 0)
+			p := piDraftScenarioFixture(t, "Idle", 0)
 			if scenario == "reject-first" {
 				// A failed cancellation must leave the input for a later probe.
 				daemon.InstallReviewFault(p.s, "second", "cancelled")

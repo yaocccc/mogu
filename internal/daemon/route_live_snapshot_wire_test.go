@@ -27,6 +27,7 @@ func TestPiOpaqueToolDetailsIdle(t *testing.T) {
 	})
 	p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
+	p.allowIdle()
 	p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
 }
 

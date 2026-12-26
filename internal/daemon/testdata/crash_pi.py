@@ -9,7 +9,7 @@ import sys
 import uuid
 
 root = Path(os.environ['MOGU_TEST_DIR']).resolve(strict=True)
-assert root.parent == Path('/tmp') and root.name.startswith('mogu-e2e.crash-')
+assert root.parent.match('/tmp/mogu-e2e.??????') and root.name.startswith('mogu-e2e.crash-')
 assert Path.cwd() == root and Path.home() == root / 'home'
 path = Path(sys.argv[sys.argv.index('--session') + 1]).resolve(strict=True)
 assert path.is_relative_to(root / 'agent' / 'sessions')

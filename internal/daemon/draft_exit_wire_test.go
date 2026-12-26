@@ -19,7 +19,7 @@ import (
 func TestPiStoppedDraftNeedsReadableTail(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := piScenarioFixture(t, "NewSend", i)
+			p := piDraftScenarioFixture(t, "NewSend", i)
 			file := p.writerFile()
 			m := p.w.snapshot(p.h).Meta
 			in, e := p.submit("late", "next", "/controller-late-start")
@@ -47,7 +47,7 @@ func TestPiStoppedDraftNeedsReadableTail(t *testing.T) {
 }
 
 func TestPiFailedDraftAfterRetirement(t *testing.T) {
-	p := piScenarioFixture(t, "NewSend", 0)
+	p := piDraftScenarioFixture(t, "NewSend", 0)
 	file := p.writerFile()
 	header, err := os.ReadFile(file)
 	require.NoError(t, err)
@@ -89,7 +89,7 @@ func TestPiFailedDraftAfterRetirement(t *testing.T) {
 func TestPiStoppedDraftReclaim(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := piScenarioFixture(t, "NewSend", i)
+			p := piDraftScenarioFixture(t, "NewSend", i)
 			m := p.w.snapshot(p.h).Meta
 			file := p.writerFile()
 			header, err := os.ReadFile(file)

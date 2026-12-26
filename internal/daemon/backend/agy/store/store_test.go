@@ -865,28 +865,38 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	makePNG := func(size int, tag byte) []byte {
 		buf := make([]byte, size)
 		copy(buf, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
-		for i := 8; i < size; i++ {
-			buf[i] = byte((i + int(tag)) % 251)
-		}
+		buf[8], buf[size-1] = tag, ^tag
 		return buf
 	}
 
-	// 18 turns x 4 MiB = 72 MiB total (>64 MiB legacy global cap), plus turn 17 has
-	// 2 images (4 MiB + 300 KiB) and turn 0 has a small 100-byte thumbnail alongside 4 MiB.
+	// Turns 1..16 total 63 MiB. Turn 17 fills the eager budget exactly;
+	// turn 0 makes the prefix before turn 17 exceed it by one byte.
 	db := createConvDB(t, root, convID, "/work/bigimg", 17, true)
-	imgPaths := make([]string, 18)
-	imgData := make([][]byte, 18)
+	var firstPath string
+	middlePNG := makePNG(4<<20, 1)
 	extraPNG := makePNG(300<<10, 99)
+	endpoints := map[int][]byte{
+		0:  makePNG(1<<20+1, 0),
+		17: makePNG(1<<20-len(extraPNG), 17),
+	}
 	extraPath := filepath.Join(upDir, "img_extra.png")
 	require.NoError(t, os.WriteFile(extraPath, extraPNG, 0o600))
 
 	idx := 0
 	for turn := range 18 {
-		data := makePNG(4<<20, byte(turn))
 		p := filepath.Join(upDir, fmt.Sprintf("img_%02d.png", turn))
+		if turn == 0 {
+			firstPath = p
+		}
+		data := endpoints[turn]
+		if data == nil {
+			data = middlePNG
+			if turn == 16 {
+				data = data[:3<<20]
+			}
+			data[8] = byte(turn)
+		}
 		require.NoError(t, os.WriteFile(p, data, 0o600))
-		imgPaths[turn] = p
-		imgData[turn] = data
 
 		entries := []pb{makeUserMediaEntry("image/png", p)}
 		if turn == 17 {
@@ -913,16 +923,20 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	// 1. Direct (non-deferred) full read prioritizes newest images over oldest when exceeding 64 MiB.
 	eager, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation())
 	require.NoError(t, err)
-	var firstUser, lastUser session.Item
+	var firstUser, secondUser, lastUser session.Item
 	for _, it := range eager.Items {
 		if it.ID == "step-0" {
 			firstUser = it
+		}
+		if it.ID == "step-3" {
+			secondUser = it
 		}
 		if it.ID == fmt.Sprintf("step-%d", 17*3) {
 			lastUser = it
 		}
 	}
 	require.That(t, len(lastUser.Images) == 2 && !strings.Contains(lastUser.Text, "[image unavailable]"), "newest turn must not be starved", len(lastUser.Images), lastUser.Text)
+	require.That(t, len(secondUser.Images) == 1, "turn 1 must fit at exactly 64 MiB")
 	require.That(t, len(firstUser.Images) == 0 && strings.Contains(firstUser.Text, "[image unavailable]"), "oldest turn should degrade when >64 MiB eager cap", len(firstUser.Images), firstUser.Text)
 
 	// 2. Incremental span after turn 16 loads turn 17's images cleanly even though turns 0..16 exceed 64 MiB.
@@ -935,6 +949,7 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	// identically across full, tail-empty (After == last), After == Through, and mid-span Through reads.
 	lastID := fmt.Sprintf("step-%d-text", 17*3+1)
 	midID := fmt.Sprintf("step-%d-text", 5*3+1)
+	var defSpan session.ProjectedSpan
 	for _, sp := range []driver.Span{
 		{},
 		{After: afterID},
@@ -945,6 +960,9 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	} {
 		proj, perr := st.ReadProjectedSpan(t.Context(), key, sp, session.TimelinePreparation().WithDeferLargeItems(256<<10))
 		require.NoError(t, perr)
+		if sp.After == "" && sp.Through == "" {
+			defSpan = proj
+		}
 		hist, herr := st.ReadHistory(t.Context(), key, sp)
 		require.NoError(t, herr)
 		require.That(t, hist.Through == proj.History.Through && hist.Fingerprint == proj.History.Fingerprint && len(hist.Records) == len(proj.History.Records), sp, hist.Through, proj.History.Through, hist.Fingerprint, proj.History.Fingerprint)
@@ -954,8 +972,6 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	}
 
 	// 4. Deferred mode defers ALL 18 large turns with zero cross-turn 64 MiB starvation and exact ExtraBytes.
-	defSpan, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation().WithDeferLargeItems(256<<10))
-	require.NoError(t, err)
 	require.That(t, len(defSpan.DeferredItems) == 18, len(defSpan.DeferredItems))
 	for _, checkIdx := range []int{0, 17} {
 		stepID := fmt.Sprintf("step-%d", checkIdx*3)
@@ -978,14 +994,14 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 		hydRaw, err := json.Marshal(hydrated)
 		require.NoError(t, err)
 		require.That(t, len(hydRaw) == len(baseRaw)+def.ExtraBytes, "ExtraBytes mismatch", len(hydRaw), len(baseRaw), def.ExtraBytes)
-		require.That(t, hydrated.Images[0].Data == base64.StdEncoding.EncodeToString(imgData[checkIdx]), "decoded image mismatch", checkIdx)
+		require.That(t, hydrated.Images[0].Data == base64.StdEncoding.EncodeToString(endpoints[checkIdx]), "decoded image mismatch", checkIdx)
 		if checkIdx == 17 {
 			require.That(t, len(hydrated.Images) == 2 && hydrated.Images[1].Data == base64.StdEncoding.EncodeToString(extraPNG), len(hydrated.Images))
 		}
 	}
 
 	// 5. Deferred loader fails closed when the underlying file changes or disappears.
-	require.NoError(t, os.WriteFile(imgPaths[0], makePNG(4<<20+16, 7), 0o600))
+	require.NoError(t, os.WriteFile(firstPath, makePNG(len(endpoints[0])+16, 7), 0o600))
 	_, err = defSpan.DeferredItems["step-0"].Load(t.Context(), session.Item{ID: "step-0", Role: "user"})
 	require.That(t, errors.Is(err, driver.ErrHistory), "changed sidecar must fail closed", err)
 }

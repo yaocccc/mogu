@@ -12,15 +12,15 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// Each script owns its daemon, observer and native journal. The shared checks
-// replay patches on the observer and inspect the writer's actual side effects.
+type controllerScenario struct {
+	name    string
+	run     func(*piScenarioRun)
+	prompts []string
+}
+
 func TestPiControllerScenarios(t *testing.T) {
 	hold := []string{"/controller-hold"}
-	for _, tc := range []struct {
-		name    string
-		run     func(*piScenarioRun)
-		prompts []string
-	}{
+	for _, tc := range []controllerScenario{
 		{"NewSend", (*piScenarioRun).newSend, []string{"new session"}},
 		{"Stream", (*piScenarioRun).stream, hold},
 		{"Workers", (*piScenarioRun).workers, hold},
@@ -31,54 +31,70 @@ func TestPiControllerScenarios(t *testing.T) {
 		{"Fork", (*piScenarioRun).forkTurn, []string{"fork this turn"}},
 		{"Commands", (*piScenarioRun).commandsList, nil},
 		{"Model", (*piScenarioRun).model, []string{"check model"}},
-		{"Reopen", (*piScenarioRun).reopen, []string{"before close", "after reopen"}},
-		{"Idle", (*piScenarioRun).idle, []string{"leave this session idle"}},
 		{"Failure", (*piScenarioRun).failure, hold},
 		{"History", (*piScenarioRun).history, []string{strings.Repeat("a", 1500), strings.Repeat("b", 1500)}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for index, name := range []string{"first", "secondary"} {
-				t.Run(name, func(t *testing.T) {
-					p := piScenarioFixture(t, tc.name, index)
-					require.That(t, p.path == "controller" && p.owner.ID == p.cfg.BackendConfigs[index].ID, p.path, p.owner.ID)
-					file, draft := p.writerFile(), p.view.Meta
-					checkControllerDraft(p, index, file)
+		tc.check(t)
+	}
+}
 
-					tc.run(p)
+// Reopen and idle need both native instances, not the unrelated streaming,
+// command and editing cases. Keep them addressable as a lifecycle group.
+func TestPiControllerLifecycle(t *testing.T) {
+	for _, tc := range []controllerScenario{
+		{"Reopen", (*piScenarioRun).reopen, []string{"before close", "after reopen"}},
+		{"Idle", (*piScenarioRun).idle, []string{"leave this session idle"}},
+	} {
+		tc.check(t)
+	}
+}
 
-					starts := 1
-					if tc.name == "Reopen" {
-						starts++
-						if index == 0 {
-							for _, ref := range []proto.SessionOpenParams{{File: file}, {LogicalID: draft.LogicalID}} {
-								opened := callResult[proto.SessionOpened](p.w, proto.MethodSessionOpen, ref).Session
-								require.That(t, opened.Session == p.h && opened.NativeID == draft.NativeID && opened.File == file, opened)
-							}
+// Each script owns its daemon, observer and native journal. The shared checks
+// replay patches on the observer and inspect the writer's actual side effects.
+func (tc controllerScenario) check(t *testing.T) {
+	t.Helper()
+	t.Run(tc.name, func(t *testing.T) {
+		for index, name := range []string{"first", "secondary"} {
+			t.Run(name, func(t *testing.T) {
+				p := piScenarioFixture(t, tc.name, index)
+				require.That(t, p.path == "controller" && p.owner.ID == p.cfg.BackendConfigs[index].ID, p.path, p.owner.ID)
+				file, draft := p.writerFile(), p.view.Meta
+				checkControllerDraft(p, index, file)
+
+				tc.run(p)
+
+				starts := 1
+				if tc.name == "Reopen" {
+					starts++
+					if index == 0 {
+						for _, ref := range []proto.SessionOpenParams{{File: file}, {LogicalID: draft.LogicalID}} {
+							opened := callResult[proto.SessionOpened](p.w, proto.MethodSessionOpen, ref).Session
+							require.That(t, opened.Session == p.h && opened.NativeID == draft.NativeID && opened.File == file, opened)
 						}
 					}
-					require.That(t, len(p.journal("start")) == starts && p.writerFile() == file, "unexpected writer count or target")
-					_, prompts := p.piCalls(t)
-					require.That(t, slices.Equal(prompts, tc.prompts), "native inputs", prompts)
-					if tc.name != "Commands" {
-						require.That(t, len(p.journal("get_commands")) == 0, "unexpected command discovery")
-					}
-					rows := edgeRows(t, file)
-					require.That(t, len(rows) > 0 && rows[0]["type"] == "session" && rows[0]["id"] == draft.NativeID &&
-						rows[0]["cwd"] == p.root, "wrong native session header")
-					if tc.name == "Commands" {
-						require.That(t, len(rows) == 1, "command discovery wrote history")
-						return
-					}
-					m := p.view.Meta
-					require.That(t, m.Session == p.h && m.LogicalID == draft.LogicalID && m.NativeID == draft.NativeID &&
-						m.Cwd == p.root && m.File == draft.File && m.NativeDelete == (index == 1) && m.Source == p.owner.ID &&
-						m.BindingEpoch > 0 && !m.Busy, m.SessionInfo)
-					checkControllerReceipts(p, tc.name)
-					checkControllerEvents(p, tc.name, draft)
-				})
-			}
-		})
-	}
+				}
+				require.That(t, len(p.journal("start")) == starts && p.writerFile() == file, "unexpected writer count or target")
+				_, prompts := p.piCalls(t)
+				require.That(t, slices.Equal(prompts, tc.prompts), "native inputs", prompts)
+				if tc.name != "Commands" {
+					require.That(t, len(p.journal("get_commands")) == 0, "unexpected command discovery")
+				}
+				rows := edgeRows(t, file)
+				require.That(t, len(rows) > 0 && rows[0]["type"] == "session" && rows[0]["id"] == draft.NativeID &&
+					rows[0]["cwd"] == p.root, "wrong native session header")
+				if tc.name == "Commands" {
+					require.That(t, len(rows) == 1, "command discovery wrote history")
+					return
+				}
+				m := p.view.Meta
+				require.That(t, m.Session == p.h && m.LogicalID == draft.LogicalID && m.NativeID == draft.NativeID &&
+					m.Cwd == p.root && m.File == draft.File && m.NativeDelete == (index == 1) && m.Source == p.owner.ID &&
+					m.BindingEpoch > 0 && !m.Busy, m.SessionInfo)
+				checkControllerReceipts(p, tc.name)
+				checkControllerEvents(p, tc.name, draft)
+			})
+		}
+	})
 }
 
 // Inspect the original response or pushed edge, not a later poll which might

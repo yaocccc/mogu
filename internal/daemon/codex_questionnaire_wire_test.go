@@ -180,9 +180,10 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	// 5. User-configured MCP tool display and command approval still work.
 	writeJSON(t, cfgPath, map[string]any{"userMCPTool": true, "requests": []string{"command"}})
 	e.submitCompleted(t, h, e.cx, "q-usermcp", "run with user mcp")
+	// The receipt can settle before verified history replaces the preview.
 	w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(it view.Item) bool {
-			return it.ToolName == "custom_srv/lookup"
+		return !s.Meta.Busy && e.s.SessionRefreshIdle(h) && slices.ContainsFunc(s.Items, func(it view.Item) bool {
+			return it.Role == "tool" && it.ToolName == "custom_srv/lookup" && it.HasResult && !it.Running
 		})
 	})
 	require.That(t, e.cxCount(t, "command-accepted") == 1, "command approval broken")

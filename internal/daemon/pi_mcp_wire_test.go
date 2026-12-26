@@ -316,7 +316,11 @@ func TestPiMCPWithdrawal(t *testing.T) {
 	w.call(proto.MethodSessionAbort, proto.SessionRef{Session: i.Session, BindingEpoch: &a.BindingEpoch, Operation: op.OperationID}, nil)
 	got := waitAsk(t, pending)
 	require.That(t, got.err != nil || got.result.IsError, "interrupt fabricated an answer")
-	w.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
+	// Dialog withdrawal alone does not settle the abort or its native probe.
+	e := edgeFixture{fixture: f, w: w}
+	w.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 && e.op(op.OperationID).State == "failed" && f.s.SessionRefreshIdle(i.Session)
+	})
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	first.cleaned(t)
 	first.unauthorized(t, second.endpoint)
