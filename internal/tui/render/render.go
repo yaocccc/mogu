@@ -578,7 +578,23 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, cache *t
 		labels = rendered.appendLabels(labels, row)
 		offsetMessageTargets(doc.messageTargets, row, cell)
 	case it.Role == "historyMarker":
-		rows = []string{paint(fit(oneLine(it.Text), width), theme.Muted)}
+		status, suffix, _ := strings.Cut(it.Text, "\n")
+		row := oneLine(status)
+		if available := width - ansi.StringWidth(row) - 1; suffix != "" && available > 0 {
+			preview := oneLine(suffix)
+			if cells := ansi.StringWidth(preview); cells > available {
+				for part, n := range sequences(preview) {
+					preview = preview[len(part):]
+					cells -= n
+					if cells < available {
+						break
+					}
+				}
+				preview = "…" + preview
+			}
+			row += " " + preview
+		}
+		rows = []string{paint(fit(row, width), theme.Muted)}
 		it.MessageIndex = 0
 	case it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary":
 		expanded := opts.Expanded[it.ID] // Summaries start folded, like the Web client.

@@ -2,8 +2,43 @@ package session
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 )
+
+// LiveBytesAfter checks a suspected overflow without publishing or charging
+// the event. Reuse the actual snapshot, delta and tool merge rules on a private
+// copy of the live containers. Published record payloads are immutable.
+func (s State) LiveBytesAfter(e *LiveEvent) int {
+	s.live = slices.Clone(s.live)
+	s.aliases = maps.Clone(s.aliases)
+	s.tools = maps.Clone(s.tools)
+	s.toolIDs = slices.Clip(s.toolIDs)
+	s.streamText = nil
+	s.init()
+	event := e.event
+	event.decoded = e.result()
+	s.applyEvent(event)
+	return s.liveBytes("")
+}
+
+// CloseLiveAssistant keeps the admitted partial when its final snapshot is too
+// large. Its original start key must not match the next empty message_start.
+func (s *State) CloseLiveAssistant() {
+	if s.active == "" {
+		return
+	}
+	for i := range s.live {
+		r := &s.live[i]
+		if r.id == s.active {
+			delete(s.aliases, r.key)
+			r.key = ""
+			break
+		}
+	}
+	s.active, s.streamText = "", nil
+	s.project()
+}
 
 // NextLiveWindow prepares a smaller, live-only projection for the next event.
 // Keep the suffix starting at the active record (even an empty message_start),
@@ -64,14 +99,9 @@ func (s *State) NextLiveWindow(e *LiveEvent) (State, int, bool) {
 	next.live = slices.Clone(s.live[start:])
 	next.active = s.active
 	next.init()
-	used := 0
 	for _, r := range next.live {
 		if r.key != "" {
 			next.aliases[r.key] = r.id
-		}
-		// Whole snapshots replace the old payload; tool results may merge.
-		if r.id != replaced {
-			used += r.msg.liveBytes()
 		}
 	}
 	for _, item := range s.Items {
@@ -81,11 +111,24 @@ func (s *State) NextLiveWindow(e *LiveEvent) (State, int, bool) {
 		if t, ok := s.tools[item.ToolID]; ok {
 			next.tools[item.ToolID] = t
 			next.toolIDs = append(next.toolIDs, item.ToolID)
-			used += len(t.ToolID) + len(t.ToolName) + len(t.Text) + len(t.Arguments) + len(t.Details)
 		}
 	}
 	next.project()
-	return next, used, continues
+	return next, next.liveBytes(replaced), continues
+}
+
+func (s *State) liveBytes(replaced string) int {
+	used := 0
+	for _, r := range s.live {
+		// Whole snapshots replace the old payload; tool results may merge.
+		if r.id != replaced {
+			used += r.msg.liveBytes()
+		}
+	}
+	for _, t := range s.tools {
+		used += len(t.ToolID) + len(t.ToolName) + len(t.Text) + len(t.Arguments) + len(t.Details)
+	}
+	return used
 }
 
 // Count retained native payload, including blocks with no visible item.

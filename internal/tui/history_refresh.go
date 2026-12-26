@@ -30,7 +30,7 @@ func (m *Model) checkHistoryTail(t *tab, now time.Time) {
 		return
 	}
 	it := &t.snapshot.Items[i]
-	if !it.Running || it.Error || it.ToolSummary || deferredCard(it) || it.Role != last.item.Role || it.Source != last.item.Source ||
+	if it.DeferredBytes > 0 && it.Text != "" || !it.Running || it.Error || it.ToolSummary || deferredCard(it) || it.Role != last.item.Role || it.Source != last.item.Source ||
 		it.ToolID != "" && it.ToolID != last.item.ToolID ||
 		it.ToolName != "" && it.ToolName != last.item.ToolName {
 		t.historyTail, t.dirty = nil, true

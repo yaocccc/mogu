@@ -114,6 +114,20 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
 		}
 		l.appendItem(f, p, v, p.base-stable)
 	}
+	// A request's prompt and answer share a cumulative frame. If the
+	// answer grows past the remaining budget, shed the live attachment
+	// rather than the entire prompt. Native history retains the image.
+	if p.bytes > liveTailBytes && p.prompt != [32]byte{} && p.rows > 0 {
+		user := &f.Items[len(f.Items)-p.rows]
+		if user.Role == "user" && len(user.Images) > 0 {
+			p.bytes -= liveItemBytes(*user)
+			user.Images = nil
+			if user.Text == "" {
+				user.Text = "[image omitted]"
+			}
+			p.bytes += liveItemBytes(*user)
+		}
+	}
 	l.limit(f)
 }
 

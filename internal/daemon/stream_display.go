@@ -77,6 +77,31 @@ const (
 	streamBytes = 4 << 20
 )
 
+// Reclaim completed output before evicting whole messages. Keep the tool's
+// identity, status and arguments in both the replay buffer and the published
+// tail. Never edit the verified prefix or the incoming replacement itself.
+func (h *handle) shrinkToolOutput(id string, cost int) {
+	s := &h.routes.stream
+	for i := range s.rows {
+		if s.bytes+cost <= streamBytes {
+			break
+		}
+		row := &s.rows[i]
+		if row.ItemID == id || row.Kind != driver.ToolUpdated || !row.Display.Finished || len(row.Text) <= 4096 {
+			continue
+		}
+		text := previewPrefix(previewSource(row.Text), 1024) + "\n[output truncated]"
+		s.bytes -= len(row.Text) - len(text)
+		row.Text = text
+		if h.canDisplay() {
+			if j := h.streamIndex(row.ItemID); j >= 0 && j < len(h.state.Items) && h.state.Items[j].MessageIndex == 0 {
+				h.cloneStreamItems()
+				h.state.Items[j].Text = text
+			}
+		}
+	}
+}
+
 // Make space in the provisional tail. Trim several rows at a time to avoid
 // resetting a paged subscriber on every new item. Prefer keeping user input
 // and tools still running. Native history replaces this window at settlement.
@@ -208,7 +233,10 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 			if size > streamBytes {
 				return
 			}
-			h.trimStream(e.ItemID, cost, i < 0)
+			h.shrinkToolOutput(e.ItemID, cost)
+			if s.bytes+cost > streamBytes || i < 0 && len(s.rows) >= streamRows {
+				h.trimStream(e.ItemID, cost, i < 0)
+			}
 			if i >= 0 {
 				i = slices.IndexFunc(s.rows, matches)
 			}

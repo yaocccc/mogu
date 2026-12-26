@@ -323,7 +323,9 @@ func (l *routeLive) requestCoverage(items []session.Item) (covered int, gaps map
 			continue
 		}
 		if !p.promptSeen {
-			if part[0].Role == "user" {
+			// An image-only prompt can have a display placeholder instead of
+			// the original empty text. Prefer the supplied prompt digest.
+			if part[0].Role == "user" && p.prompt == [32]byte{} {
 				p.prompt = sha256.Sum256([]byte(part[0].Text))
 			}
 			for i < len(items) && (items[i].Role != "user" || sha256.Sum256([]byte(items[i].Text)) != p.prompt) {

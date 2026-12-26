@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -17,6 +18,9 @@ import (
 
 const (
 	maxLiveItemBytes = 512 << 10
+	maxLiveToolBytes = 128 << 10
+	maxLiveArgsBytes = 64 << 10
+	liveTruncated    = "[output truncated]\n"
 	maxLiveTurnBytes = 2 << 20
 	maxLiveItems     = 128
 	maxLiveDialogs   = 16
@@ -27,8 +31,9 @@ type turnProjector struct {
 	prompt     [sha256.Size]byte
 	items      []view.Item
 	outputIdx  int
-	msgIdx     int
+	msgIdx     int // latest assistant, even if tools follow it
 	msgSeq     int
+	toolSeq    int
 	textBuf    strings.Builder
 	thinkBuf   strings.Builder
 	toolIdx    map[string]int
@@ -64,40 +69,46 @@ func (p *turnProjector) frame() *driver.LiveFrame {
 	}
 }
 
+func liveTail(s string, limit int) string {
+	start := max(0, len(s)-limit)
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+func appendLiveText(buf *strings.Builder, add string) string {
+	if buf.Len()+len(add) > maxLiveItemBytes {
+		// Leave room for more deltas instead of copying half a MiB per token.
+		// Reset starts fresh storage: older frames still reference the old string.
+		const room = maxLiveItemBytes - len(liveTruncated)
+		old := buf.String()
+		buf.Reset()
+		buf.WriteString(liveTruncated)
+		if len(add) < room {
+			buf.WriteString(liveTail(old, room-max(len(add), 64<<10)))
+		} else {
+			add = liveTail(add, room)
+		}
+	}
+	buf.WriteString(add)
+	return buf.String()
+}
+
 func (p *turnProjector) appendAssistantText(text string, thinking bool) bool {
 	if text == "" {
 		return false
 	}
 	p.emitted = true
-	rem := maxLiveTurnBytes - p.totalBytes
-	if rem <= 0 {
-		return false
-	}
-	creating := p.msgIdx < 0 || p.msgIdx != len(p.items)-1
-	if creating && len(p.items) >= maxLiveItems {
-		return false
-	}
-	curLen := 0
-	if !creating {
-		if thinking {
-			curLen = p.thinkBuf.Len()
-		} else {
-			curLen = p.textBuf.Len()
-		}
-	}
-	room := min(rem, maxLiveItemBytes-curLen, 64<<10)
-	if room <= 0 {
-		return false
-	}
-	add := store.Sanitize(text, room)
+	// ACP frames are bounded. Sanitize before taking a suffix so escape
+	// sequences and multibyte characters cannot straddle the cut.
+	add := store.Sanitize(text, 0)
 	if add == "" {
 		return false
 	}
-	if creating {
+	if p.msgIdx < 0 || p.msgIdx != len(p.items)-1 {
 		p.msgSeq++
 		p.msgIdx = len(p.items)
-		p.textBuf.Reset()
-		p.thinkBuf.Reset()
 		p.items = append(p.items, view.Item{
 			ID:           fmt.Sprintf("%s:msg-%d", p.op, p.msgSeq),
 			Role:         "assistant",
@@ -105,14 +116,14 @@ func (p *turnProjector) appendAssistantText(text string, thinking bool) bool {
 		})
 	}
 	it := &p.items[p.msgIdx]
+	field, buf := &it.Text, &p.textBuf
 	if thinking {
-		p.thinkBuf.WriteString(add)
-		it.Thinking = p.thinkBuf.String()
-	} else {
-		p.textBuf.WriteString(add)
-		it.Text = p.textBuf.String()
+		field, buf = &it.Thinking, &p.thinkBuf
 	}
-	p.totalBytes += len(add)
+	before := len(*field)
+	*field = appendLiveText(buf, add)
+	p.totalBytes += len(*field) - before
+	p.trim(p.msgIdx)
 	return true
 }
 
@@ -123,84 +134,119 @@ func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.Live
 	return p.frame()
 }
 
+func liveBytes(it *view.Item) int {
+	return len(it.Text) + len(it.Thinking) + len(it.Arguments)
+}
+
+// Roll rows oldest first. For byte pressure, reclaim completed tool payloads
+// before dropping old messages. Running tools are always the last resort.
+func (p *turnProjector) oldest(keep int, dropRow bool) int {
+	fallback := -1
+	for i := range p.items {
+		it := &p.items[i]
+		if i == keep || i == p.msgIdx || it.Role == "user" {
+			continue
+		}
+		if !dropRow && it.Role == "tool" && liveBytes(it) <= len(liveTruncated) {
+			continue // replacing this payload with a marker saves nothing
+		}
+		if !it.Running && (dropRow || it.Role == "tool") {
+			return i
+		}
+		if fallback < 0 || (!it.Running && p.items[fallback].Running) {
+			fallback = i
+		}
+	}
+	return fallback
+}
+
+// The prompt, latest assistant (both fields), current update and even a
+// full window of markers always fit, so an over-budget frame has a victim.
+func (p *turnProjector) trim(keep int) {
+	for len(p.items) > maxLiveItems || p.totalBytes > maxLiveTurnBytes {
+		dropRow := len(p.items) > maxLiveItems
+		victim := p.oldest(keep, dropRow)
+		it := &p.items[victim]
+		p.totalBytes -= liveBytes(it)
+		if !dropRow && it.Role == "tool" {
+			it.Text, it.Arguments = liveTruncated, nil
+			p.totalBytes += len(it.Text)
+			continue
+		}
+		delete(p.toolIdx, it.ToolID)
+		p.items = slices.Delete(p.items, victim, victim+1)
+		if victim < keep {
+			keep--
+		}
+		if victim < p.msgIdx {
+			p.msgIdx--
+		}
+		for i := victim; i < len(p.items); i++ {
+			if id := p.items[i].ToolID; id != "" {
+				p.toolIdx[id] = i
+			}
+		}
+	}
+}
+
 func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output string, status string) *driver.LiveFrame {
 	p.emitted = true
 	id = sanitizeToolID(id)
 	if id == "" {
-		id = fmt.Sprintf("%s:tool-%d", p.op, len(p.items)+1)
-	}
-	name = sanitizeLabel(name, 128)
-	done, failed := classifyToolStatus(status)
-
-	if idx, ok := p.toolIdx[id]; ok {
-		it := &p.items[idx]
-		changed := false
-		if name != "" && name != it.ToolName {
-			it.ToolName = name
-			changed = true
-		}
-		if len(args) > 0 && !bytes.Equal(args, it.Arguments) {
-			p.totalBytes = max(0, p.totalBytes-len(it.Arguments)) + len(args)
-			it.Arguments = args
-			changed = true
-		}
-		if output != "" {
-			oldLen := len(it.Text)
-			rem := maxLiveTurnBytes - max(0, p.totalBytes-oldLen)
-			room := min(rem, maxLiveItemBytes, 128<<10)
-			if room > 0 {
-				clean := store.Sanitize(output, room)
-				if clean != "" && clean != it.Text {
-					it.Text = clean
-					p.totalBytes = max(0, p.totalBytes-oldLen) + len(clean)
-					changed = true
-				}
+		for {
+			p.toolSeq++
+			id = fmt.Sprintf("%s:tool-%d", p.op, p.toolSeq)
+			if _, used := p.toolIdx[id]; !used {
+				break
 			}
 		}
-		if status != "" {
-			running := !done
-			if it.Running != running || it.HasResult != done || it.Error != failed {
-				it.Running = running
-				it.HasResult = done
-				it.Error = failed
-				changed = true
-			}
-		}
-		if !changed {
-			return nil
-		}
-		return p.frame()
+	}
+	idx, exists := p.toolIdx[id]
+	if !exists {
+		idx = len(p.items)
+		id = strings.Clone(id)
+		p.toolIdx[id] = idx
+		p.textBuf.Reset()
+		p.thinkBuf.Reset()
+		p.items = append(p.items, view.Item{
+			ID: id, Role: "tool", ToolID: id, ToolName: "tool",
+			MessageIndex: p.outputIdx, Running: true,
+		})
 	}
 
-	if len(p.items) >= maxLiveItems {
+	it := &p.items[idx]
+	before := liveBytes(it)
+	changed := !exists
+	if name := sanitizeLabel(name, 128); name != "" && name != it.ToolName {
+		it.ToolName = strings.Clone(name)
+		changed = true
+	}
+	if len(args) > 0 && len(args) <= maxLiveArgsBytes && !bytes.Equal(args, it.Arguments) {
+		// extractToolArgs returns an owned buffer; published frames share it read-only.
+		it.Arguments = args
+		changed = true
+	}
+	clean := store.Sanitize(output, 0)
+	if len(clean) > maxLiveToolBytes {
+		clean = liveTruncated + liveTail(clean, maxLiveToolBytes-len(liveTruncated))
+	}
+	if clean != "" && clean != it.Text {
+		it.Text = strings.Clone(clean)
+		changed = true
+	}
+	if status != "" {
+		done, failed := classifyToolStatus(status)
+		running := !done
+		if it.Running != running || it.HasResult != done || it.Error != failed {
+			it.Running, it.HasResult, it.Error = running, done, failed
+			changed = true
+		}
+	}
+	if !changed {
 		return nil
 	}
-	if name == "" {
-		name = "tool"
-	}
-	cleanOut := ""
-	if output != "" {
-		if room := min(maxLiveTurnBytes-p.totalBytes, maxLiveItemBytes, 128<<10); room > 0 {
-			cleanOut = store.Sanitize(output, room)
-		}
-	}
-	p.totalBytes += len(cleanOut) + len(args)
-	p.toolIdx[id] = len(p.items)
-	p.msgIdx = -1
-	p.textBuf.Reset()
-	p.thinkBuf.Reset()
-	p.items = append(p.items, view.Item{
-		ID:           id,
-		Role:         "tool",
-		ToolID:       id,
-		ToolName:     name,
-		Arguments:    args,
-		Text:         cleanOut,
-		MessageIndex: p.outputIdx,
-		Running:      !done,
-		HasResult:    done,
-		Error:        failed,
-	})
+	p.totalBytes += liveBytes(it) - before
+	p.trim(idx)
 	return p.frame()
 }
 
@@ -622,7 +668,7 @@ func isBlankJSON(raw []byte) bool {
 func extractToolArgs(rawInput json.RawMessage, locations []struct {
 	Path string `json:"path"`
 }) json.RawMessage {
-	if clean := store.SanitizeJSON(rawInput, 64<<10); !isBlankJSON(clean) {
+	if clean := store.SanitizeJSON(rawInput, maxLiveArgsBytes); !isBlankJSON(clean) {
 		return clean
 	}
 	if len(locations) > 0 {

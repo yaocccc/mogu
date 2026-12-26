@@ -137,6 +137,7 @@ interface Calls {
   [Methods.SessionSubscribe]: [SessionRef, Snapshot]
   [Methods.SessionSummary]: [SessionSummaryParams, SessionSummaryResult]
   [Methods.SessionHistory]: [SessionHistoryParams, SessionHistoryPage]
+  // An item with deferredBytes may carry a text preview. Read the original from offset zero.
   [Methods.SessionItemChunk]: [SessionItemChunkParams, SessionItemChunk]
   [Methods.SessionUnsubscribe]: [SessionRef]
   [Methods.SessionSubmit]: [SubmitParams, OperationStatus]

@@ -7,6 +7,8 @@ import TurnView from '@/features/transcript/TurnView.vue'
 import { buildBlocks } from '@/features/transcript/blocks'
 import type { Item } from '@/protocol/types'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
+import { connection } from '@/stores/connection'
+import { ui } from '@/stores/ui'
 import { snapshot } from './helpers'
 
 it('matches full layout across streaming, regrouping and window changes', () => {
@@ -89,6 +91,53 @@ it('matches a fresh render as deferred rows move, translate and gain earlier row
   } finally {
     view.unmount()
     language.value = originalLanguage
+  }
+})
+
+it('shows only sanitized plain previews while deferred messages await hydration', async () => {
+  const original = ui.showThinking
+  ui.showThinking = false
+  const items = snapshot('s', 1, [
+    { id: 'u', role: 'user', deferredBytes: 1000, text: '\x1b[31mquestion\u202e' },
+    { id: 'th', role: 'thinking', deferredBytes: 1000, text: 'secret' },
+    { id: 'a', role: 'assistant', deferredBytes: 1000, thinking: 'secret', text: '**reply** <img>' },
+  ]).items
+  const view = mount(TranscriptView, { props: { items, readonly: true } })
+  try {
+    const rows = view.findAll('[data-testid="history-deferred"]')
+    expect(rows[0].text()).toContain('question')
+    expect(rows[2].text()).toContain('**reply** <img>')
+    expect(view.text()).not.toMatch(/secret|\x1b|\u202e/)
+    expect(rows.map(row => row.find('.sr-only').exists())).toEqual([false, true, false])
+    await view.setProps({ items: [{ id: 'u', role: 'user', text: 'complete' }] })
+    expect(view.text()).toContain('complete')
+    expect(view.text()).not.toContain('question')
+  } finally {
+    view.unmount()
+    ui.showThinking = original
+  }
+})
+
+it('prefers the current deferred tool preview to a cached tail and keeps its hydration target', async () => {
+  const state = connection.state
+  connection.state = 'open'
+  const tool = { id: 't', role: 'tool', running: true, toolName: 'shell' }
+  const items = [{ ...tool, text: 'stale' }]
+  sessions.tabs = [{ id: 't', session: 's', phase: 'ready', snapshot: snapshot('s', 1, items) } as Tab]
+  sessions.activeId = 't'
+  const view = mount(TranscriptView, { props: { items, session: 's' } })
+  try {
+    const next = [{ ...tool, deferredBytes: 1000, text: 'current' }]
+    activeTab.value!.snapshot = snapshot('s', 2, next)
+    await view.setProps({ items: next })
+    expect(view.get('.mg-history-stub').attributes('data-history-index')).toBe('0')
+    expect(view.get('[data-testid="history-deferred"]').text()).toContain('current')
+    expect(view.text()).not.toContain('stale')
+  } finally {
+    view.unmount()
+    sessions.tabs = []
+    sessions.activeId = ''
+    connection.state = state
   }
 })
 

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"reflect"
 	"slices"
@@ -133,6 +134,31 @@ func TestRouteLiveTailByteBudget(t *testing.T) {
 	}
 	rows := h.snapshot.Items
 	require.That(t, len(rows) > 0 && len(rows) <= 16 && rows[0].Role == "user" && rows[len(rows)-1].MessageIndex == 24 && h.routes.stableN == 0, len(rows))
+}
+
+func TestRouteLiveTailLargePromptImage(t *testing.T) {
+	image := view.Image{MimeType: "image/png", Data: strings.Repeat("a", liveTailBytes-(256<<10))}
+	for _, prompt := range []string{"inspect this", ""} {
+		var l routeLive
+		l.start(nil, 0, false)
+		rows := tailPair(1)
+		rows[0].Text, rows[0].Images = prompt, []view.Image{image}
+		frame := driver.LiveFrame{Items: rows, MessageCount: 2, PromptDigest: sha256.Sum256([]byte(prompt))}
+		l.setFrame(&frame, 0)
+		require.That(t, len(l.frame.Items) == 2 && len(l.frame.Items[0].Images) == 1, "lost fitting image")
+
+		rows[1].Text = strings.Repeat("x", 320<<10)
+		l.setFrame(&frame, 0)
+		got := l.frame.Items
+		require.That(t, len(got) == 2 && got[0].ID == rows[0].ID && got[0].MessageIndex == 1 && reflect.DeepEqual(got[1], rows[1]), "lost prompt or reply")
+		require.That(t, len(got[0].Images) == 0 && got[0].Text != "" && (prompt == "" || got[0].Text == prompt), "missing prompt text")
+		require.That(t, len(rows[0].Images) == 1 && rows[0].Text == prompt, "changed input frame")
+		require.That(t, l.current().bytes == liveItemBytes(got[0])+liveItemBytes(got[1]) && l.current().bytes <= liveTailBytes)
+		covered, _ := l.requestCoverage(rows[:1])
+		require.That(t, covered == 1, "native prompt did not match")
+		covered, _ = l.requestCoverage(rows[1:])
+		require.That(t, covered == 2, "native reply did not match")
+	}
 }
 
 func TestRouteLiveTailWholeMessage(t *testing.T) {

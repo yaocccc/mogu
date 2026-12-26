@@ -123,6 +123,19 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 	require.That(t, m.previousHistory(tb) == nil, "fetched beyond first page")
 }
 
+func TestHistoryDeferredPreview(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Items = []view.Item{
+		{ID: "hidden", Role: "thinking", DeferredBytes: 90000, Text: "secret"},
+		{ID: "reply", Role: "assistant", DeferredBytes: 90000, Text: strings.Repeat("猫", 100) + "\x1b[2Jlatest"},
+	}
+	tb.dirty = true
+	mustContain(t, m, "latest", "加载中…")
+	mustNotContain(t, m, "secret")
+	require.That(t, !strings.Contains(m.historyDisplayItems(tb)[1].Text, "\x1b"))
+}
+
 func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
 	m, d := modelFixture(t)
 	full := view.Item{ID: "big", Role: "user", Text: strings.Repeat("猫", 25000)}
@@ -131,12 +144,12 @@ func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
 		p, _ := decode[proto.SessionRef](f.Params)
 		s := snapshot(p.Session)
 		s.ItemBase = 8
-		s.Items = []view.Item{{ID: full.ID, Role: full.Role, DeferredBytes: len(data)}, {ID: "tail", Role: "assistant", Text: "later"}}
+		s.Items = []view.Item{{ID: full.ID, Role: full.Role, Text: "猫猫猫", DeferredBytes: len(data)}, {ID: "tail", Role: "assistant", Text: "later"}}
 		return s, nil
 	})
 	tb := focusLive(t, m, d, "a")
 	tb.dirty = true
-	mustContain(t, m, "加载中…")
+	mustContain(t, m, "加载中…", "猫猫猫")
 	mustNotContain(t, m, "重新打开会话以重试")
 	d.on(proto.MethodSessionItemChunk, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "unavailable"}
@@ -145,7 +158,7 @@ func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
 	m.pollDeferred(now)
 	drain(t, m, m.pollDeferred(now.Add(deferredQuiet)))
 	expect(t, d, proto.MethodSessionItemChunk, nil)
-	mustContain(t, m, "加载失败 · 重新打开会话以重试")
+	mustContain(t, m, "加载失败 · 重新打开会话以重试", "猫猫猫")
 	require.That(t, strings.Count(screen(m), "重新打开会话以重试") == 1, "duplicate hint")
 	// A failed item is not retried automatically, even after a quiet period.
 	require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil, "failed item retried without reopening")

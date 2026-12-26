@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -55,11 +59,23 @@ type transcriptWindow struct {
 	// A nonzero end identifies the complete tail last sent in a snapshot or replacement.
 	fullTailEnd int
 	fullTailID  string
-	chunkIndex  int
-	chunk       []byte
+	// Individually fitting tools deferred to fit a multi-item replacement.
+	compactTools map[int]bool
+	chunkIndex   int
+	chunk        []byte
 }
 
 func (w *transcriptWindow) rememberTail(start int, items []view.Item) {
+	for index := range w.compactTools {
+		if index >= start {
+			delete(w.compactTools, index)
+		}
+	}
+	for i, item := range items {
+		if item.Running && item.DeferredBytes > 0 && item.DeferredBytes+2 <= w.budget {
+			maputil.Put(&w.compactTools, start+i, true)
+		}
+	}
 	w.fullTailEnd, w.fullTailID = 0, ""
 	if n := len(items); n > 0 && items[n-1].DeferredBytes == 0 && !items[n-1].ToolSummary {
 		w.fullTailEnd, w.fullTailID = start+n, items[n-1].ID
@@ -147,20 +163,67 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 	return item, n
 }
 
+// Strip before clipping: a cut through an OSC title or link could expose
+// control payload as visible text. The byte-oriented ANSI parser does not
+// recognize Unicode C1 introducers; leave those items for the full renderer.
+func previewSource(text string) string {
+	if strings.IndexByte(text, 0xc2) >= 0 && strings.ContainsAny(text, "\u0090\u0098\u009b\u009d\u009e\u009f") {
+		return ""
+	}
+	if strings.ContainsRune(text, '\x1b') {
+		return ansi.Strip(text)
+	}
+	return text
+}
+
+// A busy transcript may change revision faster than a reader can hydrate a
+// marker. Spend spare bytes on the latest visible text, never at the cost of
+// another row. The marker still addresses the exact original, not this preview.
+func (h *handle) previewDeferred(start int, items []view.Item, room int) {
+	const limit = 1024 - len("…")
+	for i := len(items) - 1; i >= 0 && room > 0; i-- {
+		v := &items[i]
+		if v.DeferredBytes == 0 || v.Display != nil {
+			continue
+		}
+		var text string
+		switch v.Role {
+		case "user":
+			text = previewPrefix(previewSource(h.snapshot.Items[start+i].Text), limit)
+		case "assistant", "tool", "toolResult":
+			text = previewSource(h.snapshot.Items[start+i].Text)
+			if len(text) > limit {
+				j := len(text) - limit
+				for j < len(text) && !utf8.RuneStart(text[j]) {
+					j++
+				}
+				text = "…" + text[j:]
+			}
+		default:
+			continue
+		}
+		if n := len(`,"text":`) + len(marshal(text)); text != "" && n <= room {
+			v.Text = text
+			room -= n
+		}
+	}
+}
+
 func (h *handle) historySlice(before, budget, limit int, w *transcriptWindow) proto.SessionHistoryPage {
 	page := proto.SessionHistoryPage{Revision: h.snapshot.Revision, ItemBase: before, Items: []view.Item{}}
 	used := 1 // JSON closing bracket; each item pays for '[' or a comma.
 	for page.ItemBase > 0 && len(page.Items) < limit {
 		i := page.ItemBase - 1
 		item, n := h.windowItem(i, budget, w)
-		used += 1 + n
-		if used > budget {
+		if used+1+n > budget {
 			break
 		}
+		used += 1 + n
 		page.Items = append(page.Items, item)
 		page.ItemBase = i
 	}
 	slices.Reverse(page.Items)
+	h.previewDeferred(page.ItemBase, page.Items, budget-used)
 	return page
 }
 
@@ -517,7 +580,7 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 			}
 			fits = n+2 <= budget
 		}
-		if fits && !summary && !isDeferred && len(d.Text)+len(d.Thinking) <= budget {
+		if fits && !summary && !isDeferred && !w.compactTools[d.Index] && len(d.Text)+len(d.Thinking) <= budget {
 			if n := len(marshal(d)) + 1; used+n <= budget {
 				used += n
 				continue
@@ -538,21 +601,45 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 		if len(a.Items) > limit {
 			return false
 		}
+		replace := func(i int, item view.Item) {
+			if p.Items == a {
+				p.Items = &proto.ItemsPatch{Start: a.Start, Items: slices.Clone(a.Items)}
+			}
+			p.Items.Items[i] = item
+		}
+		scan := 0
 		for i := range a.Items {
 			item, n := h.windowItem(a.Start+i, budget, w)
 			if item.Display != nil || item.ToolSummary || item.DeferredBytes > 0 {
-				if p.Items == a {
-					p.Items = &proto.ItemsPatch{Start: a.Start, Items: slices.Clone(a.Items)}
-				}
-				p.Items.Items[i] = item
+				replace(i, item)
 			}
 			used += n
 			if i > 0 {
 				used++
 			}
+			// Parallel running tools can each fit while their replacement
+			// suffix does not. Defer the older tool payloads before resetting
+			// a lazy reader and losing its already loaded conversation.
+			for used > budget && w.lazyToolDetails && scan <= i {
+				j := scan
+				scan++
+				v := p.Items.Items[j]
+				if !v.Running || v.DeferredBytes != 0 || (v.Role != "tool" && v.Role != "toolResult") {
+					continue
+				}
+				full := len(marshal(v))
+				marker := deferredItem(v, full, budget)
+				if saved := full - len(marshal(marker)); saved > 0 {
+					replace(j, marker)
+					used -= saved
+				}
+			}
 			if used > budget {
 				return false
 			}
+		}
+		if p.Items != a {
+			h.previewDeferred(a.Start, p.Items.Items, budget-used)
 		}
 	}
 	return true
