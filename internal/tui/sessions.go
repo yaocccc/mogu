@@ -105,6 +105,12 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	}
 	m.cur = t
 	t.home = false
+	if m.toast.tabID != 0 && m.toast.tabID != t.id {
+		m.toast = toast{}
+	}
+	if n := t.draftNotice; n != nil {
+		m.notifyDraft(t, n.level, n.text)
+	}
 	t.unread = false
 	m.sideFocus = false
 	m.syncInspector() // the inspector belongs to the previous tab

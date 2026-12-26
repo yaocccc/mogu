@@ -82,7 +82,7 @@ exit 7
 	require.NoError(t, idxErr)
 	defer idx.Close()
 	pending, idxErr := idx.PendingCreates(t.Context())
-	require.That(t, idxErr == nil && len(pending) == 1 && e.op(pending[0].OperationID).State == "create_unknown", pending, idxErr)
+	require.That(t, idxErr == nil && len(pending) == 1 && creationReceipt(t, idx, pending[0].OperationID).State == "create_unknown", pending, idxErr)
 	_, inputs := e.piCalls(t)
 	require.That(t, starts(t, e.root) == 1 && slices.Equal(inputs, []string{"pi once"}), inputs)
 	require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1)

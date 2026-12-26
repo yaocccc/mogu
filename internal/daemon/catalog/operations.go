@@ -70,6 +70,12 @@ func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
 	return operation(s.rd.QueryRowContext(ctx, operationByID, id))
 }
 
+// SubmitOperation limits public receipt lookups to client submissions.
+// Internal creation records are indistinguishable from missing operations.
+func (s *Store) SubmitOperation(ctx context.Context, id string) (Operation, error) {
+	return operation(s.rd.QueryRowContext(ctx, operationByID+` AND kind IN `+submitKinds, id))
+}
+
 func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
 	return prev.Kind == "submit" && prev.LogicalID == op.LogicalID && prev.Route == op.Route &&
 		prev.Thinking == op.Thinking && prev.Intent == op.Intent && hmac.Equal(sum, digest)

@@ -70,7 +70,7 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 
 func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 	ctx := p.ctx
-	op, err := s.index.Operation(ctx, id)
+	op, err := s.index.SubmitOperation(ctx, id)
 	if err != nil {
 		return op, err
 	}
@@ -84,7 +84,7 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 
 	// A concurrent acknowledgement may have won the reservation. A replay
 	// is a read, not another queue change or reconciliation trigger.
-	current, err := s.index.Operation(ctx, id)
+	current, err := s.index.SubmitOperation(ctx, id)
 	if err != nil || current.State == "acknowledged" {
 		return current, err
 	}
@@ -92,7 +92,7 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 		return catalog.Operation{}, catalog.ErrConflict
 	}
 	if h := s.recoveryHandle(op.LogicalID); h != nil {
-		// Adoption and publication run on this actor. Keep the permission
+		// Publication runs on this actor. Keep the permission
 		// check and the durable transition in the same job, even on disconnect.
 		var ack catalog.Operation
 		err, ok := askActor(context.Background(), h, func() error {
@@ -109,7 +109,7 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 			}
 			h.routes.paused = h.routes.queue.len() > 0
 			h.notifyOperation(ack)
-			if ack.Kind == "submit" && h.creation != nil && h.phase == proto.PhaseCold {
+			if h.creation != nil && h.phase == proto.PhaseCold {
 				h.finishPrivateDraft()
 			}
 			h.reconcileIdleTail()
@@ -125,12 +125,10 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 	if err != nil {
 		return catalog.Operation{}, err
 	}
-	if op.Kind == "submit" {
-		if i, err := s.index.DraftReceipt(ctx, op.LogicalID); err == nil && i.Received != nil {
-			m := driver.Metadata{Key: *i.Received, CWD: i.CWD}
-			if _, err := s.bindDraftTail(ctx, i.OperationID, i.Instance, m); err == nil {
-				s.changed()
-			}
+	if i, err := s.index.DraftReceipt(ctx, op.LogicalID); err == nil && i.Received != nil {
+		m := driver.Metadata{Key: *i.Received, CWD: i.CWD}
+		if _, err := s.bindDraftTail(ctx, i.OperationID, i.Instance, m); err == nil {
+			s.changed()
 		}
 	}
 	s.reconcileOpen(ctx, op.LogicalID, "", nil)

@@ -70,7 +70,9 @@ If the project path is a Git checkout root, you can start a session in another w
 
 By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The checkout goes under `worktrees/` in the daemon’s state directory (normally `~/.config/mogu/worktrees/<name>`). `fs.preview` does not read files in the state directory. To preview local images from the checkout, create the worktree in the TUI and specify an absolute path outside that directory.
 
-Each client has one editable new-session draft per daemon (kept in memory only and cleared on reload or restart). The draft marker appears only when the composer contains text or images—opening a blank page or changing the model or worktree alone shows none. Your input follows project and worktree changes; switching projects resets the target to the new project’s main workspace. Receipts and existing sessions’ input stay with their original targets.
+Each daemon’s New session draft stays in client memory only and is cleared on reload or restart. The draft marker appears only when the composer contains text or images—opening a blank page or changing the model or worktree alone shows none. Your input follows project and worktree changes; switching projects resets the target to the new project’s main workspace. Receipts and existing sessions’ input stay with their original targets.
+
+If session creation fails or the connection drops during creation, the client keeps the text and images with the original project and worktree. It never resends them automatically. Use **Unsent draft** in the Web sidebar to reopen or discard a draft kept separate from New session.
 
 **Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu never automatically merges or deletes it. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
 

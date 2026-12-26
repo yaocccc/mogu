@@ -217,7 +217,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 			owner == "" || owner == "mixed" || owner != r.input.settings.backend {
 			t.restoreInput(r.draft, r.input.images, r.input.handoff)
 			t.sending, t.echo = false, nil
-			m.warn(m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
+			m.notifyDraft(t, levelWarning, m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
 			return cmd, nil
 		}
 		send := m.submitStep(t, r.input.settings, "next", r.input.text, r.draft, r.input.images)
@@ -421,20 +421,24 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		t.echo, t.dirty, t.sending = nil, true, false
 		t.restoreInput(draft, images, handoff)
 	}
+	notify := m.notify
+	if t != nil && r.method != proto.MethodSessionSubmit {
+		notify = func(level, text string) tea.Cmd { return m.notifyDraft(t, level, text) }
+	}
 	en, zh := "Send", "发送"
 	if r.method == proto.MethodSessionNew {
 		en, zh = "Creating the session", "新建会话"
 	}
 	if e.Reason == "unsupported_images" || e.Reason == "unsupported_thinking" {
-		return m.notify(levelWarning, m.unsentWarning(t, e.Reason))
+		return notify(levelWarning, m.unsentWarning(t, e.Reason))
 	}
 	if e.Reason == "reconciliation_required" {
-		return m.notify(levelWarning, m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
+		return notify(levelWarning, m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
 	}
 	if e.Code == proto.CodeUnknown {
-		m.notify(levelError, m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ")+line(e.Message))
+		notify(levelError, m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ")+line(e.Message))
 	} else {
-		m.notify(levelError, m.tr(en+" failed ("+line(e.Code)+"): "+line(e.Message)+" · draft restored", zh+"失败（"+line(e.Code)+"）："+line(e.Message)+" · 草稿已恢复"))
+		notify(levelError, m.tr(en+" failed ("+line(e.Code)+"): "+line(e.Message)+" · draft restored", zh+"失败（"+line(e.Code)+"）："+line(e.Message)+" · 草稿已恢复"))
 	}
 	if lost {
 		return m.lost(t)

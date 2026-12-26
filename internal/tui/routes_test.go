@@ -694,6 +694,55 @@ func TestDraftPartialCatalogFallback(t *testing.T) {
 	require.That(t, x.draftRoute == "B" && x.editor.Value() == "keep me", "missing pinned route rerouted the draft")
 }
 
+func TestCreationInterruptedNotice(t *testing.T) {
+	for _, scenario := range []string{"background failure", "background disconnect", "disconnect"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, d := modelFixture(t)
+			a := m.cur
+			a.draftRoute, a.draftThinking = "A", "high"
+			m.previews[a.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+			d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest, Message: "failed"}))
+			a.editor.SetValue("A [image1]")
+			a.images = []view.Image{imgA}
+			send := m.send(false)
+			require.That(t, send != nil && send() == nil, "missing session.new")
+			expect(t, d, proto.MethodSessionNew, nil)
+			if scenario != "disconnect" {
+				drain(t, m, m.newDraft())
+				require.That(t, m.cur != a)
+				m.cur.editor.SetValue("B")
+				m.notice("B notice")
+			}
+			b, before := m.cur, m.toast
+			if scenario == "background failure" {
+				select {
+				case msg := <-m.conn.Events():
+					drain(t, m, m.receive(msg))
+				case <-time.After(2 * time.Second):
+					t.Fatal("no session.new reply")
+				}
+			} else {
+				m.dropConnection()
+			}
+			require.That(t, a.editor.Value() == "A [image1]" && slices.Equal(a.images, []view.Image{imgA}), a.editor.Value(), a.images)
+			require.That(t, a.draftRoute == "A" && a.draftThinking == "high" && m.pendingAction(a) == "", a.draftRoute, a.draftThinking)
+			if b != a {
+				require.That(t, m.cur == b && m.toast == before && b.editor.Value() == "B" && len(b.images) == 0, m.toast)
+				drain(t, m, m.activate(a))
+			}
+			require.That(t, strings.Contains(m.toast.text, "草稿已恢复") && !strings.Contains(m.toast.text, m.keyLabel("mogu.session.pending")), m.toast)
+			if b != a {
+				drain(t, m, m.activate(b))
+				require.That(t, m.toast.text == "", m.toast)
+				m.notice("ordinary")
+				drain(t, m, m.activate(a))
+				require.That(t, m.toast.text == "ordinary", m.toast)
+			}
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
 func TestFailedCreationRestoresDraftAndAllowsRetry(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur

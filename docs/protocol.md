@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 9):**
+**First connection (protocol 10):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 9 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 10 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 9)
+mogud 0.2.1 on myhost (protocol 10)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 9)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":9,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":10,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -107,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":9,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":10,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `9`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `10`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 9 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v8 and earlier versions; feature negotiation cannot downgrade the protocol.
+Protocol 10 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v9 and earlier versions; feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -182,7 +182,7 @@ Protocol support does not verify login, model availability or permission to perf
 
 Use `models.preview` for drafts and `session.models` for existing sessions to get `routes` (`session.models` returns only routes belonging to the session's owning backend instance). Treat `routeId` as opaque. For a new draft without an explicit selection, TUI and Web each look for the last `routeId` the user selected on this daemon among routes with `available: true`. If there is no match, use the first available route in response order without overwriting the saved choice. For handoffs, restrict both steps to `targetBackend`. Never silently substitute a route for an explicit selection.
 
-To create the session, send `session.new {cwd,routeId,thinking?,projectCwd?}`.
+To create the session, send `session.new {cwd,routeId,thinking?,projectCwd?}`. Creation takes no client operation ID. If creation fails or the reply is lost, keep the original project, worktree, text and images for the user to retry. Never replay `session.new` automatically or submit input without a session identity.
 
 For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. For ordinary sessions omit `projectCwd` or set it equal to `cwd`. Clients need not rediscover worktrees on first send. Before starting a new writer the daemon verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
 
@@ -212,9 +212,11 @@ The daemon keeps queue bodies only in memory. **Keep a local copy until native a
 
 Subscribers may receive `meta.queuedPreviews` for `next` inputs still in memory. Show an excerpt only while its operation ID is `queued` in `pendingOperations`. Each excerpt contains up to 256 characters plus an ellipsis if truncated, and an image count. Previews omit image data and stay out of receipts. Never reconstruct a draft or resend from a preview.
 
+Disconnecting normally leaves the queue intact. For an unpublished private draft, if the creator disconnects while the queue is paused or the queue later pauses, the daemon cancels waiting `next` inputs (`cancelled`) only after delivery outcomes are known and the native writer is confirmed idle. Unsubscribing alone does not cancel inputs.
+
 **Recover a receipt after a disconnect**
 
-After reconnecting, query each outstanding receipt with `operations.get {operationId}` using the **original operation ID**. Reopen sessions by `logicalId`; subscribers may also receive `session.operationChanged`. Identical replays of a submit ID return the existing state; different payloads conflict. Recovery never resends input.
+`operations.get` and `operations.acknowledge` handle only `session.submit` receipts. Internal creation IDs return `not_found`. After reconnecting, query each outstanding receipt with `operations.get {operationId}` using the **original operation ID**. Reopen sessions by `logicalId`; subscribers may also receive `session.operationChanged`. Identical replays of a submit ID return the existing state; different payloads conflict. Recovery never resends input.
 
 - Distinguish `queued`, `accepted`, `completed`, `failed`, `cancelled`, `interrupted_unsent` and `unknown`. An `accepted` send with reason `terminal_unknown` is not confirmed complete.
 - Operation responses, `session.operationChanged` and `meta.pendingOperations` include an optional `seq` (nondecreasing for one operation ID). Ignore a lower sequence; if either value is absent or zero, use the previous status handling.
@@ -653,7 +655,7 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `9` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `10` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |

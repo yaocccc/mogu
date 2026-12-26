@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 9）：**
+**首次接入（协议 10）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 9 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 10 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 9)
+mogud 0.2.1 on myhost (protocol 10)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 9)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":9,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":10,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -107,7 +107,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":9,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":10,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `9`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `10`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 9 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v8 及更早版本，不通过能力协商回退。
+协议 10 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v9 及更早版本，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -182,7 +182,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 草稿从 `models.preview` 读取 `routes`，已有会话从 `session.models` 读取（`session.models` 仅返回当前会话所属后端实例的路由）。把 `routeId` 当作不透明标识。新草稿未明确选模时，TUI 和 Web 各自在 `available: true` 的路由中查找用户在此 daemon 上次手动选中的 `routeId`。没有匹配项时，按返回顺序选第一条可用路由，不覆盖原记录。交接草稿的这两步都限于 `targetBackend`。不得静默替换用户已明确选定的路由。
 
-用 `session.new {cwd,routeId,thinking?,projectCwd?}` 创建会话。
+用 `session.new {cwd,routeId,thinking?,projectCwd?}` 创建会话，无需客户端操作 ID。创建失败或未收到应答时，保留原项目、工作树、文字和图片，等用户决定是否重试。不要自动重放 `session.new`，也不要在缺少会话身份时提交输入。
 
 使用关联的 [Git 工作树](#git-工作树)时，`projectCwd` 传所选项目工作树根目录的绝对路径，`cwd` 传 `worktrees.list` 返回的另一棵工作树的规范路径。普通会话可省略 `projectCwd` 或传与 `cwd` 相同的值。客户端首次发送时无需重新发现工作树。启动新写者前，daemon 会核实 `cwd` 仍是该项目登记的另一棵工作树；不匹配时返回 `bad_request`，不创建会话。此检查不会锁定外部 Git 或文件系统操作。
 
@@ -212,9 +212,11 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 订阅者可能收到 `meta.queuedPreviews`，提供仍在内存中的 `next` 输入预览。只显示 `pendingOperations` 中对应操作 ID 仍为 `queued` 的预览。每条预览含最多 256 个字符的正文节选（超出时追加省略号）及图片数量，不含图片数据，不进操作回执。不要用预览恢复草稿或重发。
 
+断线通常不取消队列。例外是尚未发布的私有草稿：创建者断线后，若队列已暂停、投递结果明确且原生写者已确认空闲，daemon 会将仍在等待派发的 `next` 标为 `cancelled`。仅退订不会触发取消。
+
 **断线后查回执**
 
-重连后，按**原操作 ID** 调用 `operations.get {operationId}` 查询未决回执。用 `logicalId` 重开会话；订阅者还可收到 `session.operationChanged`。相同提交 ID 和相同请求返回已有状态；同 ID 不同内容会冲突。恢复不重发输入。
+`operations.get` 和 `operations.acknowledge` 只处理 `session.submit` 回执，传入内部创建记录的 ID 时返回 `not_found`。重连后，按**原操作 ID** 调用 `operations.get {operationId}` 查询未决回执。用 `logicalId` 重开会话；订阅者还可收到 `session.operationChanged`。相同提交 ID 和相同请求返回已有状态；同 ID 不同内容会冲突。恢复不重发输入。
 
 - 区分 `queued`、`accepted`、`completed`、`failed`、`cancelled`、`interrupted_unsent` 和 `unknown`。`accepted` 且原因为 `terminal_unknown`，不能证明已完成。
 - 操作应答、`session.operationChanged` 与 `meta.pendingOperations` 可带同一操作 ID 单调不减的 `seq`。忽略较小序号；任一方缺省或为零时按原逻辑处理。
@@ -653,7 +655,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `9` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `10` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |

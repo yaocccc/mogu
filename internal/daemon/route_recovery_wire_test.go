@@ -69,8 +69,16 @@ func TestMultiBackendFailedCreateWire(t *testing.T) {
 	defer idx.Close()
 	pending, err := idx.PendingCreates(t.Context())
 	require.That(t, err == nil && len(pending) == 1 && pending[0].LogicalID != "", pending, err)
-	op := callResult[proto.OperationStatus](a, proto.MethodOperationsGet, proto.OperationRef{OperationID: pending[0].OperationID})
-	require.That(t, op.State == "create_unknown" && op.LogicalID == pending[0].LogicalID, op)
+	ref := proto.OperationRef{OperationID: pending[0].OperationID}
+	op, err := idx.Operation(t.Context(), ref.OperationID)
+	require.That(t, err == nil && op.Kind == "create" && op.State == "create_unknown" && op.LogicalID == pending[0].LogicalID, op, err)
+	for _, method := range []string{proto.MethodOperationsGet, proto.MethodOperationsAcknowledge} {
+		if e := a.wait(a.send(method, ref), nil); e == nil || e.Code != proto.CodeNotFound {
+			t.Errorf("%s: got %+v for internal creation, want not_found", method, e)
+		}
+	}
+	after, err := idx.Operation(t.Context(), ref.OperationID)
+	require.That(t, err == nil && after == op, "creation receipt changed", after, err)
 }
 
 func routedFakeConfig(t *testing.T, id, namespace string) (daemon.Config, *drivertest.Fake) {

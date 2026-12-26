@@ -18,8 +18,19 @@ function imageKey(kind: 'logical' | 'file' | 'draft' | 'handle', id: string) {
 export function attachmentKey(tab: Tab) {
   if (tab.logicalId) return imageKey('logical', tab.logicalId)
   if (tab.file) return imageKey('file', tab.file)
-  if (tab.session || tab.summary || tab.isolated) return imageKey('handle', tab.id)
+  // While session.new is pending, a different draft may take the New slot.
+  if (tab.session || tab.summary || tab.isolated || tab.sending) return imageKey('handle', tab.id)
   return imageKey('draft', '')
+}
+// Restore an invalidated session's attachments under a private draft key
+// before the composer's synchronous new-tab watcher runs.
+export function moveToDraft(tab: Tab, id: string): boolean {
+  const key = attachmentKey(tab)
+  const images = memoryImages.get(key)
+  if (!images) return false
+  memoryImages.delete(key)
+  memoryImages.set(imageKey('handle', id), images)
+  return true
 }
 export const draftImagesReset = ref(0)
 export function hasDraftImages() {

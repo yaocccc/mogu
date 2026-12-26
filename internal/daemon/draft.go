@@ -8,6 +8,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // Only the authenticated, persisted branch selected by this writer can
@@ -34,13 +35,23 @@ func (h *handle) probeDraft() {
 	}
 	c.probing = true
 	store, key, cwd := c.store, c.key, c.cwd
+	orphaned, proof := h.canCancelOrphanQueue(), h.routes.idleProof()
 	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
 		m, _, ready, err := liveDraft(ctx, store, w, cwd)
+		// A rejected prompt can leave the native writer busy even though
+		// the actor has dropped its unaccepted turn. Prefer publication.
+		idle := false
+		if err == nil && !ready && orphaned {
+			idle, err = w.ConfirmRelease(ctx)
+		}
 		h.post(func() {
 			if h.creation == nil || h.creation.key != key || h.routes.writer != w {
 				return
 			}
 			h.creation.probing = false
+			if err == nil && idle && h.routes.idleProof() == proof && h.canCancelOrphanQueue() {
+				h.cancelOrphanQueue()
+			}
 			if err == nil && ready && !h.routes.writeFenced() && h.publishCreation(h.s.ctx, m) == nil {
 				// Replay only the latest stable cursor; a new run invalidates it.
 				if backend.ProjectionFor(key.Kind).RecordedContext && w.Source().Key == key {
@@ -50,6 +61,33 @@ func (h *handle) probeDraft() {
 			}
 		})
 	})
+}
+
+// Only the creator can manage a private queue. Once disconnected, a paused
+// queue would block idle release forever. Unsubscription alone changes nothing.
+func (h *handle) canCancelOrphanQueue() bool {
+	c, r := h.creation, &h.routes
+	if !r.paused || r.queue.len() == 0 || c == nil || c.creator == nil || c.creator.ctx.Err() == nil {
+		return false
+	}
+	return h.phase == proto.PhaseLive && !h.retired && h.s.ctx.Err() == nil &&
+		!h.busy() && !r.inFlight() && r.settle == nil && r.preflightProbes.Load() == 0 &&
+		!r.writeFenced() && !r.mutating() && !r.hasDebt() && !r.hasUnknown()
+}
+
+// Withdraw only waiting inputs. A failed ledger write keeps the head and
+// its quota for the next probe. Writer release still requires verified idle.
+func (h *handle) cancelOrphanQueue() {
+	q := &h.routes.queue
+	for q.len() > 0 {
+		op := q.head().op
+		if op.Intent != "next" || op.State != "queued" {
+			return
+		}
+		if _, err := h.cancelRoute(op.ID); err != nil {
+			return
+		}
+	}
 }
 
 // A stopped writer can have an accepted prompt without a saved message.

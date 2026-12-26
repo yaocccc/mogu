@@ -48,6 +48,7 @@ type tab struct {
 	slashInput    bool // temporary Home command editor, never the New composer
 	draftThinking string
 	draftSummary  *summaryPrefs
+	draftNotice   *toast
 	creating      bool // session.new in flight
 	opening       bool // session.open in flight
 	unread        bool // a run finished while unfocused

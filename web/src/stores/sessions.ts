@@ -19,7 +19,7 @@ import { daemon, initialLive, liveByLogicalId, liveSession, ownerBackendOf, plug
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
-import { clearDraftImages, hasDraftImages } from './attachments'
+import { attachmentKey, clearDraftImages, hasDraftImages, memoryImages, moveToDraft } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, selectProject, setCwd, workspace } from './workspace'
 
@@ -409,6 +409,13 @@ export function draftProject(tab: Tab): string {
 
 // The single New session draft slot excludes detached in-flight/recovered drafts.
 const freshDraft = computed(() => sessions.tabs.find(tab => isDraft(tab) && !tab.isolated))
+export const recoveredDrafts = computed(() => sessions.tabs.filter(tab => tab.isolated && isDraft(tab) && editable(tab)))
+
+export function discardRecoveredDraft(tab: Tab): void {
+  if (!recoveredDrafts.value.includes(tab)) return
+  memoryImages.delete(attachmentKey(tab))
+  removeTab(tab.id)
+}
 
 function editable(tab: Tab) {
   return tab.phase === 'draft' && !tab.file && !tab.pending && !tab.sending && !tab.receipt
@@ -424,7 +431,11 @@ export function setDraftWorktree(tab: Tab, cwd: string): boolean {
 }
 
 function targetProject(tab: Tab, cwd: string) {
-  if (!cwd || draftProject(tab) === cwd || !editable(tab)) return
+  if (!cwd || draftProject(tab) === cwd) return
+  // The request and its input still belong to the original checkout even
+  // when New isn't opened until after session.new has failed.
+  if (tab.sending) tab.isolated = true
+  if (!editable(tab)) return
   delete tab.projectCwd
   tab.cwd = cwd
 }
@@ -437,13 +448,6 @@ function ensureDraft(cwd: string): Tab {
       return current
     }
     current.isolated = true
-  }
-  const saved = connection.url ? memoryFresh.get(connection.url) : undefined
-  if (saved) {
-    memoryFresh.delete(connection.url)
-    const tab = addTab(saved)
-    targetProject(tab, cwd)
-    return tab
   }
   return addTab({ cwd })
 }
@@ -629,7 +633,10 @@ function retire(tab: Tab): void {
   const wasActive = sessions.activeId === tab.id
   if (wasActive) sessions.activeId = ''
   removeTab(tab.id)
-  const recovered = text && keepUnsent(cwd, text, handoff)
+  const id = localId('tab')
+  const recovered = moveToDraft(tab, id)
+    ? addTab({ id, cwd, draft: text, handoff, isolated: true })
+    : text && keepUnsent(cwd, text, handoff)
   if (wasActive && recovered && !pinned.value) activate(recovered.id)
   else if (wasActive) fallbackDraft()
 }
@@ -1044,7 +1051,7 @@ function lost(tab: Tab, quiet = false): void {
   tab.sending = false
   retire(tab)
   if (!quiet) {
-    toast('warning', t('The session no longer runs on the daemon and was never saved; its unsent text is in New session', '会话已不在 daemon 上运行且尚未保存；未发送的文字已移到新会话'))
+    toast('warning', t('The unsaved session is gone; unsent input was kept as a draft', '未保存的会话已不存在，未发送的输入已保留为草稿'))
   }
 }
 
@@ -1361,6 +1368,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
 
 async function createSessionForTab(tab: Tab, routeId: string, thinking: string | undefined, check: () => void) {
   const { cwd, projectCwd: project } = tab
+  tab.staged = { routeId, thinking }
   const { session: info } = await call(Methods.SessionNew, {
     cwd, projectCwd: project, routeId, thinking,
   })
@@ -1372,7 +1380,6 @@ async function createSessionForTab(tab: Tab, routeId: string, thinking: string |
   tab.at = activity(info)
   tab.file = info.file || ''
   tab.session = info.session
-  tab.staged = { routeId, thinking }
   delete tab.handoffBackend
   tab.isolated = undefined
   follow(tab)
@@ -1383,6 +1390,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
   { routeId, backendId, thinking, speed }: { routeId: string; backendId?: string; thinking?: string; speed?: string },
   { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
   const gen = connection.generation
+  const staged = tab.staged
   const check = () => {
     if (getTab(tab.id) !== tab || gen !== connection.generation || !isOpen()) throw new Error('connection changed')
   }
@@ -1438,7 +1446,13 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
     persist()
     return admitted
   } catch (e) {
-    if (getTab(tab.id)) {
+    if (getTab(tab.id) === tab) {
+      // Detached drafts keep the exact route; an ordinary rejection must not
+      // turn the default model into a new explicit selection.
+      if (isDraft(tab) && !tab.isolated) {
+        if (!isOpen() || gen !== connection.generation) tab.isolated = true
+        else tab.staged = staged
+      }
       if (tab.firstEcho?.operationId === submitted) tab.firstEcho = undefined
       const rejected = attempting && e instanceof MoguError && admissionRefusal(e, !!submitted)
       if (rejected && (!submitted || !tab.operations?.has(submitted))) {
@@ -1498,17 +1512,31 @@ const stash = {
   drafts: {} as Record<string, SavedDraft>,
 }
 
-/** Per-daemon New session draft kept only in page memory (cleared on reload). */
-type MemoryDraft = Pick<Tab, 'cwd' | 'projectCwd' | 'draft' | 'staged' | 'handoff' | 'handoffBackend'>
-const memoryFresh = shallowReactive(new Map<string, MemoryDraft>())
+/** Per-daemon drafts and their attachment keys live only in this page. */
+type MemoryDraft = Pick<Tab, 'id' | 'cwd' | 'projectCwd' | 'draft' | 'staged' | 'handoff' | 'handoffBackend' | 'isolated'>
+const memoryDrafts = new Map<string, { drafts: MemoryDraft[]; viewed: string }>()
+
+function parkDrafts() {
+  const drafts: MemoryDraft[] = []
+  for (const tab of sessions.tabs) {
+    if (!isDraft(tab) || tab.file || tab.receipt) continue
+    // Only before session.new replies. A real submit belongs to its receipt.
+    const draft = [tab.pending, tab.draft].filter(Boolean).join('\n')
+    if (!draft.trim() && !memoryImages.has(attachmentKey(tab))) continue
+    drafts.push({
+      id: tab.id, cwd: tab.cwd, projectCwd: tab.projectCwd, draft,
+      staged: { ...tab.staged }, handoff: tab.pendingHandoff || tab.handoff, handoffBackend: tab.handoffBackend,
+      isolated: tab.sending || tab.isolated,
+    })
+  }
+  if (drafts.length) memoryDrafts.set(connection.url, { drafts, viewed: sessions.activeId })
+}
 
 // Only actual composer input (non-empty text or images) counts as a draft.
 export const hasWorkspaceDraft = computed(() => {
   if (pinned.value) return pinned.value.hasDraft
   const current = freshDraft.value
-  if (current) return editable(current) && (!!current.draft.trim() || hasDraftImages())
-  const saved = connection.url ? memoryFresh.get(connection.url) : undefined
-  return !!saved?.draft.trim() || hasDraftImages()
+  return !!current && editable(current) && (!!current.draft.trim() || hasDraftImages())
 })
 
 function takeSaved(map: Record<string, SavedDraft>, key: string): SavedDraft | undefined {
@@ -1566,6 +1594,14 @@ function restore(info: DaemonInfo): void {
   try {
     const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
     previousViews = saved
+    const parked = memoryDrafts.get(connection.url)
+    if (parked) {
+      memoryDrafts.delete(connection.url)
+      for (const draft of parked.drafts) {
+        const tab = addTab(draft)
+        if (!pinned.value && tab.id === parked.viewed) sessions.activeId = tab.id
+      }
+    }
     stash.drafts = { ...saved?.drafts }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1709,7 +1745,7 @@ export const installSessionStore = once(() => {
       if (tab.session && !restarted) {
         void resubscribe(tab)
       } else if (tab.session && !identity(tab)) {
-        if (tab.draft.trim() || tab.pending) gone++
+        if (tab.draft.trim() || tab.pending || memoryImages.has(attachmentKey(tab))) gone++
         lost(tab, true)
       } else if (canOpen(tab)) {
         release(tab, true)
@@ -1718,7 +1754,7 @@ export const installSessionStore = once(() => {
     // No viewed session means Home unless this daemon last showed New session.
     if (first && !activeTab.value && previousViews?.draftViewed && !pinned.value) newDraft()
     if (!first) {
-      if (restarted && gone > 0) toast('warning', t('The daemon restarted · sessions that were never saved are gone; their unsent text is in New session', 'daemon 已重启 · 未保存的会话已不存在，未发送的文字已移到新会话'))
+      if (restarted && gone > 0) toast('warning', t('The daemon restarted · unsaved sessions are gone; unsent input was kept as drafts', 'daemon 已重启 · 未保存的会话已不存在，未发送的输入已保留为草稿'))
       else if (restarted) toast('info', t('The daemon restarted · sessions reloaded', 'daemon 已重启 · 已重新加载会话'))
       else toast('success', t('Reconnected to the daemon', '已重新连接 daemon'))
     }
@@ -1769,17 +1805,7 @@ export const installSessionStore = once(() => {
   let timer: ReturnType<typeof setTimeout> | undefined
   onLeave(() => {
     clearTimeout(timer)
-    if (connection.url) {
-      const cur = freshDraft.value
-      if (cur) {
-        if (editable(cur) && (cur.draft.trim() || hasDraftImages())) {
-          memoryFresh.set(connection.url, {
-            cwd: cur.cwd, projectCwd: cur.projectCwd, draft: cur.draft,
-            staged: { ...cur.staged }, handoff: cur.handoff, handoffBackend: cur.handoffBackend,
-          })
-        } else memoryFresh.delete(connection.url)
-      }
-    }
+    if (connection.url) parkDrafts()
     persist()
   })
   watch(

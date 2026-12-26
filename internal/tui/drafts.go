@@ -66,6 +66,9 @@ func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
 // create turns a draft into a session on its first send: session.new (with
 // staged settings), then subscribe and submit in that order (see created).
 func (m *Model) create(t *tab, draft string) tea.Cmd {
+	if m.toast.tabID == t.id {
+		m.toast = toast{}
+	}
 	if !t.explicit {
 		t.order = m.newOrder()
 	}

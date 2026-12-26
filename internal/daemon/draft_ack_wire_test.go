@@ -66,7 +66,7 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 			readWireEvent[proto.OperationStatus](p.observer, proto.EventSessionOperationChanged)
 			turns, err = idx.TurnCandidates(ctx, row.ID)
 			require.That(t, err == nil && len(turns) == 1 && turns[0].ID == "lost" && errors.Is(idx.CheckTail(ctx, row.ID), catalog.ErrUnresolved), turns, err)
-			require.That(t, p.op("later") == queued && p.op(p.createOp).State == "creating")
+			require.That(t, p.op("later") == queued && creationReceipt(t, idx, p.createOp).State == "creating")
 			changes := 0
 			for _, f := range p.observer.events {
 				if f.Event == proto.EventSessionOperationChanged {

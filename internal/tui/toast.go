@@ -21,6 +21,7 @@ type toast struct {
 	text, level string
 	until       time.Time
 	remaining   time.Duration // positive only while hovered
+	tabID       int           // zero for global notifications
 }
 
 func (m *Model) notify(level, text string) tea.Cmd {
@@ -40,8 +41,21 @@ func (m *Model) notice(s string) tea.Cmd { return m.notify(levelInfo, s) }
 func (m *Model) warn(s string) tea.Cmd   { return m.notify(levelWarning, s) }
 func (m *Model) fail(s string) tea.Cmd   { return m.notify(levelError, s) }
 
+// Start a background draft's notice lifetime only when its editor is visible.
+func (m *Model) notifyDraft(t *tab, level, text string) tea.Cmd {
+	if t != m.cur {
+		t.draftNotice = &toast{level: level, text: text}
+		return nil
+	}
+	t.draftNotice = nil
+	m.notify(level, text)
+	m.toast.tabID = t.id
+	return nil
+}
+
 func (m *Model) toastActive(now time.Time) bool {
-	return m.toast.text != "" && (m.toast.remaining > 0 || now.Before(m.toast.until))
+	return m.toast.text != "" && (m.toast.remaining > 0 || now.Before(m.toast.until)) &&
+		(m.toast.tabID == 0 || m.cur != nil && m.cur.id == m.toast.tabID)
 }
 
 func (m *Model) toastAt(x, y int) bool {

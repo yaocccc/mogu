@@ -202,9 +202,8 @@ func TestPrivateDraftCrashReplay(t *testing.T) {
 				require.NoError(t, idxErr)
 				draft, idxErr := idx.DraftReceipt(t.Context(), opened.LogicalID)
 				require.NoError(t, idxErr)
+				before := creationReceipt(t, idx, draft.OperationID)
 				require.NoError(t, idx.Close())
-				create := proto.OperationRef{OperationID: draft.OperationID}
-				before := callResult[proto.OperationStatus](w, proto.MethodOperationsGet, create)
 				if before.State != "creating" || opened.Source != "" || opened.NativeDelete {
 					t.Errorf("empty shell was published before dispatch: %+v %+v", before, opened)
 				}
@@ -222,7 +221,10 @@ func TestPrivateDraftCrashReplay(t *testing.T) {
 					original.receivedID != "" && original.effects == 0, original)
 
 				q, ws := startCrashProcess(t, root, "recovery", controller)
-				status := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, create)
+				idx, idxErr = catalog.Open(filepath.Join(root, "state"), backend.IndexFormat())
+				require.NoError(t, idxErr)
+				defer idx.Close()
+				status := creationReceipt(t, idx, draft.OperationID)
 				require.That(t, status.LogicalID == opened.LogicalID, status)
 				if point == "first_saved_before_events" {
 					require.That(t, status.State == "bound", "lost ownership after first native write", status)
@@ -242,7 +244,7 @@ func TestPrivateDraftCrashReplay(t *testing.T) {
 					// Recover the exact header to check that fence without a writer.
 					ack := callResult[proto.OperationStatus](ws, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: op.OperationID})
 					require.That(t, ack.State == "acknowledged" && ack.NativeReceipt == "", ack)
-					bound := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, create)
+					bound := creationReceipt(t, idx, draft.OperationID)
 					require.That(t, bound.State == "bound" && bound.LogicalID == opened.LogicalID, bound)
 					same := callResult[proto.SessionOpened](ws, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: opened.LogicalID}).Session
 					require.That(t, same.NativeID == opened.NativeID && same.LogicalID == opened.LogicalID && same.Phase == proto.PhaseCold, same)
@@ -268,7 +270,6 @@ func TestPrivateDraftAcceptedCrash(t *testing.T) {
 	draft, idxErr := idx.DraftReceipt(t.Context(), first.LogicalID)
 	require.NoError(t, idxErr)
 	require.NoError(t, idx.Close())
-	createOp := draft.OperationID
 	input := localInput(w.snapshot(first.Session).Meta, v.RouteID, "submitted", "/controller-late-start")
 	w.send(proto.MethodSessionSubmit, input)
 	waitFor(t, 8*time.Second, point, func() bool {
@@ -284,7 +285,10 @@ func TestPrivateDraftAcceptedCrash(t *testing.T) {
 	ref := proto.OperationRef{OperationID: input.OperationID}
 	status := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, ref)
 	require.That(t, status.LogicalID == first.LogicalID && status.State == "accepted" && status.Reason == "terminal_unknown", status)
-	bound := callResult[proto.OperationStatus](ws, proto.MethodOperationsGet, proto.OperationRef{OperationID: createOp})
+	idx, idxErr = catalog.Open(filepath.Join(root, "state"), backend.IndexFormat())
+	require.NoError(t, idxErr)
+	defer idx.Close()
+	bound := creationReceipt(t, idx, draft.OperationID)
 	require.That(t, bound.LogicalID == first.LogicalID && bound.State == "bound", bound)
 	same := callResult[proto.SessionOpened](ws, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: first.LogicalID}).Session
 	require.That(t, same.LogicalID == first.LogicalID && same.NativeID == first.NativeID && same.Phase == proto.PhaseCold, same)

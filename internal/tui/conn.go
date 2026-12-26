@@ -182,6 +182,7 @@ func (m *Model) dropConnection() {
 	m.answered = map[string]bool{}
 	m.namedDisconnected()
 	uncertain, forking, plugin := false, false, false
+	restoredCurrent := false
 	for _, t := range m.tabs {
 		if r := t.pendingPlugin; r != nil && t.finishPlugin(*r) {
 			plugin = true
@@ -193,7 +194,12 @@ func (m *Model) dropConnection() {
 		// Replies of the old connection never arrive: the panel starts over.
 		t.footer = footerPanel{}
 		t.deferred = nil
-		uncertain = uncertain || t.sending
+		if t.sending && t.sendingOp == "" {
+			restoredCurrent = restoredCurrent || t == m.cur
+			m.notifyDraft(t, levelWarning, m.tr("Disconnected before submission · draft restored, review and send manually", "提交前断线 · 草稿已恢复，请确认后手动发送"))
+		} else if t.sending {
+			uncertain = true
+		}
 		t.ready = false
 		m.syncOwner(t)
 		t.subscribing, t.opening = false, false
@@ -207,8 +213,12 @@ func (m *Model) dropConnection() {
 	if m.treeCreate != nil {
 		m.treeCreate = nil
 		m.treeUnknown()
-	} else if uncertain {
-		m.warn(m.tr("Disconnected before receipt · not resent · ", "回执前断线 · 未自动重发 · ") + m.keyLabel("mogu.session.pending"))
+	} else if uncertain && !restoredCurrent {
+		msg := m.tr("Disconnected before receipt · not resent", "回执前断线 · 未自动重发")
+		if m.pendingAction(m.cur) != "" {
+			msg += " · " + m.keyLabel("mogu.session.pending")
+		}
+		m.warn(msg)
 	} else if forking {
 		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))
 	} else if plugin {

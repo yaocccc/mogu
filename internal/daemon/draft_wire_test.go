@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -26,7 +27,7 @@ func TestPiDraftRequiresSavedSelection(t *testing.T) {
 					require.That(t, p.createOp == "" && !info.ReadOnly && info.Source == p.owner.ID, info)
 					return
 				}
-				op := p.op(p.createOp)
+				op := p.creationReceipt()
 				require.That(t, op.LogicalID == info.LogicalID && op.State == "creating" && info.ReadOnly && info.Source == "", op, info)
 				err := p.observer.wait(p.observer.send(proto.MethodSessionSubmit, localInput(info, p.pi, "other", "no")), nil)
 				require.That(t, err != nil && err.Reason == "identity_pending", err)
@@ -77,7 +78,7 @@ func TestPiDraftFSFiles(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)
-			require.That(t, p.op(p.createOp).State == "creating", p.view.Meta)
+			require.That(t, p.creationReceipt().State == "creating", p.view.Meta)
 			q := proto.FSFilesParams{Session: p.h, Query: "wire.jsonl", Limit: 1}
 			err := p.observer.wait(p.observer.send(proto.MethodFSFiles, q), nil)
 			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "identity_pending", err)
@@ -106,9 +107,9 @@ func TestPiStoppedDraftReceipt(t *testing.T) {
 			require.That(t, e == nil && in.State == "accepted" && in.NativeReceipt == "", e, in)
 			// Mere acceptance is not permission for another peer to write.
 			priv := p.observer.snapshot(p.h).Meta
-			require.That(t, priv.ReadOnly && priv.Source == "" && p.op(p.createOp).State == "creating", priv)
+			require.That(t, priv.ReadOnly && priv.Source == "" && p.creationReceipt().State == "creating", priv)
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h, Force: true}, nil)
-			saved := p.op(p.createOp)
+			saved := p.creationReceipt()
 			require.That(t, saved.LogicalID == priv.LogicalID && saved.State == "bound", saved)
 			stopped := p.awaitOp("late", "failed")
 			require.That(t, stopped.Seq > in.Seq && stopped.Reason == "interrupted" && stopped.NativeReceipt == "", stopped)
@@ -166,14 +167,17 @@ func TestPiDiscardEmptyDraft(t *testing.T) {
 				file := p.writerFile()
 				if closeHandle {
 					p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
-					p.await(t, p.createOp, "discarded_empty")
+					waitFor(t, 5*time.Second, "creation discarded", func() bool {
+						return p.creationReceipt().State == "discarded_empty"
+					})
 				}
 				p.stop()
 				_, err := os.Stat(file)
 				require.That(t, errors.Is(err, os.ErrNotExist), "the selected empty shell was not removed", err)
 				f, _ := recoveryDaemon(t, p.cfg)
 				w := recoveryPeer(t, f)
-				saved := callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: p.createOp})
+				w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: p.createOp})
+				saved := p.creationReceipt()
 				require.That(t, saved.State == "discarded_empty" && saved.LogicalID == p.view.Meta.LogicalID, saved)
 				require.That(t, len(p.journal("start")) == 1, "unexpected second writer")
 			})

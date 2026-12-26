@@ -1525,6 +1525,76 @@ describe('routed operation recovery', () => {
       expect(await retry).toBe(false)
     })
 
+    it('keeps the original checkout when the project changes before rejection and New opens afterwards', async () => {
+      const env = await setup({ defaultCwd: '/p' })
+      const state = await import('@/features/composer/state')
+      const { submit } = await import('@/features/composer/actions')
+      state.installComposerState()
+      const original = env.store.newDraft('/p')
+      env.store.setDraftWorktree(original, '/tree')
+      state.updateImages(original, [image])
+      await declareModels(original)
+      const { setCwd } = await import('@/stores/workspace')
+      const sent = submit(original, 'first')
+      setCwd('/q')
+      await flush()
+      await env.fail(Methods.SessionNew, 'bad_request')
+      expect(await sent).toBe(false)
+      const next = env.store.newDraft()
+      expect(next).toMatchObject({ cwd: '/q', draft: '' })
+      expect(state.attachmentsOf(next.id)).toEqual([])
+      expect(original).toMatchObject({ cwd: '/tree', projectCwd: '/p', draft: 'first' })
+      expect(state.attachmentsOf(original.id)).toEqual([image])
+      await declareModels(original)
+      const retry = submit(original, original.draft)
+      expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/tree', projectCwd: '/p' })
+      await env.fail(Methods.SessionNew, 'bad_request')
+      expect(await retry).toBe(false)
+    })
+
+    it.each(['disconnect', 'switch'])('restores interrupted creation privately after a %s without sending its images elsewhere', async mode => {
+      const env = await start()
+      env.tab.draft = 'later'
+      if (mode === 'disconnect') env.connection.disconnect()
+      else {
+        await startTestDaemon(env.connection, env.sock, {}, 'ws://127.0.0.1:8766/ws')
+        expect(env.store.sessions.tabs).toEqual([])
+      }
+      expect(await env.sent).toBe(false)
+      await startTestDaemon(env.connection, env.sock)
+      await flush()
+      expectNoReplay(env.sock())
+      expect(localStorage.getItem(key)).not.toContain('first')
+      const restored = env.store.activeTab.value
+      const blank = env.store.newDraft('/p')
+      await declareModels(blank)
+      const sent = env.submit(blank, 'unrelated')
+      await env.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', cwd: '/p' } })
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routedMeta, cwd: '/p' }))
+      expect(env.pending(Methods.SessionSubmit)?.params).not.toHaveProperty('images')
+      await env.reply(Methods.SessionSubmit, { operationId: blank.receipt!.operationId, logicalId: 'L', state: 'completed' })
+      expect(await sent).toBe(true)
+      expect(restored).toMatchObject({ cwd: '/p', draft: 'first\nlater', sending: false, staged: { routeId: 'r', thinking: 'high' } })
+      expect(env.state.attachmentsOf(restored!.id)).toEqual([image])
+    })
+
+    it('restores a dropped creation in place without replay on automatic reconnect', async () => {
+      const env = await start()
+      env.sock().drop()
+      expect(await env.sent).toBe(false)
+      env.connection.retryNow()
+      env.sock().open()
+      env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info())
+      await flush()
+      expectNoReplay(env.sock())
+      expect(env.store.activeTab.value).toBe(env.tab)
+      const next = env.store.newDraft('/other')
+      expect(next.draft).toBe('')
+      expect(env.state.attachmentsOf(next.id)).toEqual([])
+      expect(env.tab).toMatchObject({ cwd: '/p', draft: 'first' })
+      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
+    })
+
     it('keeps a separate blank and the original images when newDraft is opened during session.new', async () => {
       const env = await start()
       const blank = env.store.newDraft('/p')
@@ -1535,6 +1605,40 @@ describe('routed operation recovery', () => {
       expect(await env.sent).toBe(false)
       expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
       expect(env.store.newDraft('/p')).toBe(blank)
+      const { mount } = await import('@vue/test-utils')
+      const sidebar = mount((await import('@/features/sidebar/Sidebar.vue')).default)
+      try {
+        await sidebar.get('[data-testid="recover-draft"]').trigger('click')
+        expect(env.store.activeTab.value).toBe(env.tab)
+        expect(env.tab.draft).toBe('first')
+        await sidebar.get('[data-testid="discard-draft"]').trigger('click')
+        const confirm = env.ui.ui.layers.at(-1)!
+        expect(env.store.activeTab.value).toBe(env.tab)
+        const discard = confirm.props.run as () => void
+        discard()
+        expect(env.store.getTab(env.tab.id)).toBeUndefined()
+        expect(env.store.activeTab.value).toBe(blank)
+        const { memoryImages } = await import('@/stores/attachments')
+        expect(memoryImages.has(env.state.attachmentKey(env.tab))).toBe(false)
+        expect(env.sock().methods().filter(method => method === Methods.SessionNew)).toHaveLength(1)
+        expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+      } finally { sidebar.unmount() }
+    })
+
+    it('recovers images from an invalidated session without mixing them with New', async () => {
+      const env = await setup({ defaultCwd: '/p' })
+      const state = await import('@/features/composer/state')
+      state.installComposerState()
+      const blank = env.store.newDraft('/p')
+      env.store.setDraftWorktree(blank, '/tree')
+      const lost = env.store.openSession({ logicalId: 'gone', cwd: '/p' })!
+      state.updateImages(lost, [image])
+      await env.fail(Methods.SessionOpen, 'not_found')
+      const [restored] = env.store.recoveredDrafts.value
+      expect(restored).toMatchObject({ cwd: '/p' })
+      expect(state.attachmentsOf(restored.id)).toEqual([image])
+      expect(state.attachmentsOf(blank.id)).toEqual([])
+      expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     })
 
     it('keeps the first submit and its images on their bound session after a project change', async () => {

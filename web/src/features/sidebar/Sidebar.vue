@@ -6,16 +6,16 @@ import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { backendIdentityOf, backendTooltipOf, daemon, liveSession, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
-import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabLive, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, activeTabs, closeSession, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
-import { closeDrawer } from '@/stores/ui'
+import { closeDrawer, openLayer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { baseName, oneLine, relativeTime, knownSummaryTitle, trimDir } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
-import { type MenuEntry, BrandIcon, Icon, IconButton, Spinner, resolveBrandMark } from '@/ui'
+import { type MenuEntry, BrandIcon, ConfirmDialog, Icon, IconButton, Spinner, resolveBrandMark } from '@/ui'
 import DaemonSwitcher from '@/features/daemons/DaemonSwitcher.vue'
 import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
@@ -59,7 +59,15 @@ const entries = computed(() =>
     fresh.value,
   ),
 )
-const draftViewed = computed(() => isDraft(activeTab.value))
+const draftViewed = computed(() => isDraft(activeTab.value) && !activeTab.value?.isolated)
+
+function askDiscard(tab: Tab) {
+  openLayer(ConfirmDialog, {
+    title: t('Discard unsent draft?', '丢弃未发送的草稿？'),
+    message: oneLine(tab.cwd), confirm: t('Discard', '丢弃'),
+    run: () => discardRecoveredDraft(tab),
+  })
+}
 
 // Only changing workspace or daemon process invalidates the displayed list.
 // A guest chat can move the same workspace between foreground and background.
@@ -314,6 +322,20 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
     </nav>
 
     <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 max-md:px-2" data-testid="sidebar-list" data-scroll-indicator="long">
+      <ul v-if="!pinned && recoveredDrafts.length" class="shrink-0">
+        <li v-for="tab in recoveredDrafts" :key="tab.id" class="flex items-center rounded-control hover:bg-hover"
+          :class="tab === activeTab && 'bg-selected'">
+          <button class="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 text-sm max-md:min-h-11"
+            data-testid="recover-draft" :title="oneLine(tab.cwd)" :aria-current="tab === activeTab ? 'page' : undefined"
+            @click="pick(() => activate(tab.id))">
+            <span class="shrink-0">{{ t('Unsent draft', '未发送草稿') }}</span>
+            <bdi class="truncate text-muted">{{ oneLine(baseName(tab.cwd)) }}</bdi>
+          </button>
+          <IconButton icon="trash" :size="16" :label="t('Discard draft', '丢弃草稿')"
+            class="flex size-9 shrink-0 items-center justify-center rounded-control text-muted hover:text-danger max-md:size-11"
+            data-testid="discard-draft" @click="askDiscard(tab)" />
+        </li>
+      </ul>
       <template v-for="{ id: section } in sections" :key="section">
       <!-- ACTIVE: viewed or created sessions plus background work across projects. -->
       <template v-if="section === 'active' && (shownActive.length || activePlaceholders)">

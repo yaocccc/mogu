@@ -97,6 +97,22 @@ func piScenarioFixture(t *testing.T, scenario string, index int) *piScenarioRun 
 	return p
 }
 
+// Creation IDs belong to the catalog, not the public submit receipt APIs.
+func creationReceipt(t *testing.T, idx *catalog.Store, id string) catalog.Operation {
+	t.Helper()
+	op, err := idx.Operation(t.Context(), id)
+	require.That(t, err == nil && op.Kind == "create", id, op, err)
+	return op
+}
+
+func (p *piScenarioRun) creationReceipt() catalog.Operation {
+	p.t.Helper()
+	idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
+	require.NoError(p.t, err)
+	defer idx.Close()
+	return creationReceipt(p.t, idx, p.createOp)
+}
+
 func (p *piScenarioRun) watch(h string) json.RawMessage {
 	p.h = h
 	var raw json.RawMessage

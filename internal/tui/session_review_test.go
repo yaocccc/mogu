@@ -356,6 +356,7 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
 	x.editor.SetValue("new typing")
 	m.dropConnection()
+	require.That(t, m.pendingAction(x) == pendingInspect && strings.Contains(m.toast.text, m.keyLabel("mogu.session.pending")), m.toast)
 	require.That(t, x.editor.Value() == "new typing" && x.uncertain[p.OperationID].draft == "original" && x.operations[p.OperationID].OperationID == p.OperationID, "input or query identity lost")
 	m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"})
 	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "restored twice")

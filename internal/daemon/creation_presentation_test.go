@@ -73,9 +73,10 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 	require.NoError(t, idxErr)
 	draft, idxErr := idx.DraftReceipt(t.Context(), owner.LogicalID)
 	require.NoError(t, idxErr)
-	require.NoError(t, idx.Close())
+	defer idx.Close()
 	createOp := draft.OperationID
-	require.That(t, callResult[proto.OperationStatus](a, proto.MethodOperationsGet, proto.OperationRef{OperationID: createOp}).State == "creating")
+	require.That(t, creationReceipt(t, idx, createOp).State == "creating")
+	a.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: createOp})
 
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, nil)
 	waitFor(t, 3*time.Second, "draft delivery check", func() bool {
@@ -114,7 +115,10 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 	start := len(b.events)
 	e.submit(h, e.pi, "owner-input", "from A", "accepted")
 	e.await(t, "owner-input", "completed")
-	e.await(t, createOp, "bound")
+	waitFor(t, 5*time.Second, "creation bound", func() bool {
+		return creationReceipt(t, idx, createOp).State == "bound"
+	})
+	b.fails(proto.CodeNotFound, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: createOp})
 	b.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.ReadOnly && slices.Contains(s.Meta.Intents, "next")
 	})

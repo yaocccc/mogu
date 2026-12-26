@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`），构建两个程序：
 
-- **`mogud`**：daemon。负责管理 Pi RPC、原生 Codex App Server 与 Antigravity CLI（`agy acp`）进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v9）。
+- **`mogud`**：daemon。负责管理 Pi RPC、原生 Codex App Server 与 Antigravity CLI（`agy acp`）进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v10）。
 - **`mogu`**：终端界面，纯协议客户端。不读 daemon 主机文件，也不启动 agent，本机与远程连接方式一致。
 
 ## 环境要求
@@ -125,7 +125,7 @@ npm run dev
 
 | 方向 | 现状 | 目标 |
 | --- | --- | --- |
-| 更多客户端 | TUI 与 Web 共用[协议 v9](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 并探索 Android 等客户端，与第三方客户端保持同等能力 |
+| 更多客户端 | TUI 与 Web 共用[协议 v10](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 并探索 Android 等客户端，与第三方客户端保持同等能力 |
 | 插件系统 | 试用：显式启用的 Lua 插件支持事件、命令、状态、卡片、摘要与[声明式工具视图](docs/tool-views.zh-CN.md) | 扩展安全的插件集成与界面块能力 |
 | 更多后端 | Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）同级接入 `driver.Driver` | 扩展 Antigravity CLI 可选能力（见[遗留问题与验收条件](docs/testing.zh-CN.md#遗留问题与验收条件)），并在保持协议兼容的前提下评估 Claude Code 等其他后端 |
 | 多机与中继 | 多机活跃列表、启动时关注、私网/SSH/TLS 代理直连 | 丰富的跨 daemon 视图与经认证的中继转发 |

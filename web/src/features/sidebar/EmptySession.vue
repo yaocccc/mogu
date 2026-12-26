@@ -17,18 +17,20 @@ function pick(event: MouseEvent) {
 
 const props = defineProps<{ tab: Tab }>()
 const project = computed(() => isDraft(props.tab) ? draftProject(props.tab) : props.tab.cwd)
+const location = computed(() => props.tab.isolated ? props.tab.cwd : project.value)
 </script>
 
 <template>
   <div class="flex h-full flex-col items-center justify-center gap-2 overflow-hidden px-6 text-center transition-opacity"
     :class="tab.draft && 'opacity-50'" data-testid="empty-session">
-    <button v-if="isDraft(tab)" class="max-w-full truncate rounded-control px-2 text-xl font-semibold hover:bg-hover"
+    <span v-if="tab.isolated" class="text-muted">{{ t('Unsent draft', '未发送草稿') }}</span>
+    <button v-else-if="isDraft(tab)" class="max-w-full truncate rounded-control px-2 text-xl font-semibold hover:bg-hover"
       data-testid="draft-project" aria-haspopup="dialog" @click="pick">
       {{ projectName(project) || t('Choose project', '选择项目') }}
       <Icon name="chevron-down" :size="16" class="inline" aria-hidden="true" />
     </button>
     <span v-else class="text-muted">{{ t('No messages yet', '暂无消息') }}</span>
-    <bdi class="max-w-full truncate text-sm text-muted" :title="oneLine(project)">{{ oneLine(project) }}</bdi>
+    <bdi class="max-w-full truncate text-sm text-muted" :title="oneLine(location)">{{ oneLine(location) }}</bdi>
     <WorktreePicker v-if="isDraft(tab)" :key="tab.id" :tab="tab" />
   </div>
 </template>
