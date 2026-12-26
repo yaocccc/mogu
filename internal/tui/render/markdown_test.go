@@ -13,6 +13,7 @@ import (
 )
 
 func TestMarkdownCodeLayout(t *testing.T) {
+	t.Parallel()
 	const source = "# Hello Markdown 👋\n\n## 示例\n\n行内 `fmt.Println`。\n\n```go extra\nfunc main() {\n\tfmt.Println(\"Hello, Markdown!  你好\")\n\n}\n```\n~~~unknown\n\t尾部"
 	for _, width := range []int{30, 70} {
 		body := markdown(source, width, testTheme(), false)
@@ -28,6 +29,7 @@ func TestMarkdownCodeLayout(t *testing.T) {
 }
 
 func TestMarkdownCodeInsetKeepsTargetsAndSelection(t *testing.T) {
+	t.Parallel()
 	const path = "internal/tui/render/message_targets.go"
 	const source = "```text\n" + path + "\n  keep\n```\n\n    indented"
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
@@ -67,6 +69,7 @@ func TestMarkdownCodeInsetKeepsTargetsAndSelection(t *testing.T) {
 }
 
 func TestMarkdownLabelsNotSelectable(t *testing.T) {
+	t.Parallel()
 	const source = "[id]: https://example.org\n\n```go\n\treturn\n```\n\n[after][id]"
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		for _, role := range []string{"user", "assistant"} {
@@ -98,6 +101,7 @@ func TestMarkdownLabelsNotSelectable(t *testing.T) {
 }
 
 func TestUserMarkdownSpacing(t *testing.T) {
+	t.Parallel()
 	const input = "## 需求\n\n\n**第一行**\n第二行\n\n1. 一\n\n   详情\n\n2. 二\n\n\n3. 三\n\n\n```\n示例\n```\n\n[链接](https://example.org)"
 	const want = "需求\n\n\n第一行\n第二行\n\n1. 一\n\n详情\n\n2. 二\n\n\n3. 三\n\n\n···\n示例\n\n链接 https://example.org"
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
@@ -120,6 +124,7 @@ func TestUserMarkdownSpacing(t *testing.T) {
 }
 
 func TestAssistantCodeSurfacesAndButtons(t *testing.T) {
+	t.Parallel()
 	const code = "\treturn \"很长的一行 example\"  \n\n\t// end"
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "question"},
@@ -161,73 +166,78 @@ func TestAssistantCodeSurfacesAndButtons(t *testing.T) {
 }
 
 func TestCodeFoldTargetsAndCache(t *testing.T) {
+	t.Parallel()
 	preview := strings.Repeat("row\n", 17) + "eighteen"
 	code := preview + "\nnineteen\na.go"
 	block := "```go\n" + code + "\n```\n\n"
 	text := block + "```\n" + preview + "\n```\n\n" + block + "[after](https://example.org)"
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		for _, role := range []string{"assistant", "user", MarkdownRole, "compaction"} {
-			theme := styledTheme(style)
-			theme.Dim = "#123456"
-			items := []view.Item{{ID: "a", Role: role, Text: Variant(role == "compaction", "Branch summary\nintro\n\n", "") + text}}
-			opts := Options{Expanded: map[string]bool{"a": true}}
-			var cache TranscriptCache
-			check := func(width int, open bool) string {
-				t.Helper()
-				opts.Width = width
-				d := cache.Transcript(items, theme, opts)
-				checkWidth(t, d.FullText(), width)
-				require.That(t, equalDocuments(d, Transcript(items, theme, opts)), "cached code layout differs")
-				plain := ansi.Strip(d.FullText())
-				var ids []string
-				var copies, undo int
-				var link bool
-				for _, hit := range d.messageTargets {
-					button := ansi.Cut(ansi.Strip(d.Line(hit.row)), hit.start, hit.end)
-					a, ok := d.MessageTargetAt(hit.row, hit.start)
-					require.That(t, ok, "unreachable button or link")
-					switch {
-					case a.FoldID != "":
-						expanded := opts.Expanded[a.FoldID]
-						if strings.Contains(ansi.Strip(d.Line(hit.row)), "Copy") {
-							require.That(t, expanded && (button == "Collapse" || button == "-"), "unexpected header toggle")
-							undo++
-							require.That(t, strings.Contains(d.Line(hit.row), paint(button, theme.Muted)), "header collapse not muted")
-							continue
+			t.Run(style+"/"+role, func(t *testing.T) {
+				t.Parallel()
+				theme := styledTheme(style)
+				theme.Dim = "#123456"
+				items := []view.Item{{ID: "a", Role: role, Text: Variant(role == "compaction", "Branch summary\nintro\n\n", "") + text}}
+				opts := Options{Expanded: map[string]bool{"a": true}}
+				var cache TranscriptCache
+				check := func(width int, open bool) string {
+					t.Helper()
+					opts.Width = width
+					d := cache.Transcript(items, theme, opts)
+					checkWidth(t, d.FullText(), width)
+					require.That(t, equalDocuments(d, Transcript(items, theme, opts)), "cached code layout differs")
+					plain := ansi.Strip(d.FullText())
+					var ids []string
+					var copies, undo int
+					var link bool
+					for _, hit := range d.messageTargets {
+						button := ansi.Cut(ansi.Strip(d.Line(hit.row)), hit.start, hit.end)
+						a, ok := d.MessageTargetAt(hit.row, hit.start)
+						require.That(t, ok, "unreachable button or link")
+						switch {
+						case a.FoldID != "":
+							expanded := opts.Expanded[a.FoldID]
+							if strings.Contains(ansi.Strip(d.Line(hit.row)), "Copy") {
+								require.That(t, expanded && (button == "Collapse" || button == "-"), "unexpected header toggle")
+								undo++
+								require.That(t, strings.Contains(d.Line(hit.row), paint(button, theme.Muted)), "header collapse not muted")
+								continue
+							}
+							want := Variant(expanded, "Collapse", "Show 2 more lines")
+							short := Variant(expanded, "-", "+2")
+							label := strings.TrimSpace(button)
+							require.Thatf(t, label == want || width == 20 && label == short, "misaligned %s: %q", want, button)
+							require.Thatf(t, strings.HasPrefix(button, " "+label), "missing footer padding: %q", button)
+							require.That(t, strings.Contains(d.Line(hit.row), paint(label, theme.Muted)), "footer not muted")
+							prev := Variant(expanded, "a.go", "eighteen")
+							require.Thatf(t, strings.Contains(ansi.Strip(d.Line(hit.row-1)), prev), "footer not below %s:\n%s", prev, plain)
+							span, _ := d.Span(hit.row)
+							require.That(t, !span.Content, "folding control is selectable")
+							ids = append(ids, a.FoldID)
+						case a.CopyOnly && a.Text == code && button == "Copy":
+							copies++
+						case a.Text == "https://example.org" && button == "after":
+							link = true
 						}
-						want := Variant(expanded, "Collapse", "Show 2 more lines")
-						short := Variant(expanded, "-", "+2")
-						label := strings.TrimSpace(button)
-						require.Thatf(t, label == want || width == 20 && label == short, "misaligned %s: %q", want, button)
-						require.Thatf(t, strings.HasPrefix(button, " "+label), "missing footer padding: %q", button)
-						require.That(t, strings.Contains(d.Line(hit.row), paint(label, theme.Muted)), "footer not muted")
-						prev := Variant(expanded, "a.go", "eighteen")
-						require.Thatf(t, strings.Contains(ansi.Strip(d.Line(hit.row-1)), prev), "footer not below %s:\n%s", prev, plain)
-						span, _ := d.Span(hit.row)
-						require.That(t, !span.Content, "folding control is selectable")
-						ids = append(ids, a.FoldID)
-					case a.CopyOnly && a.Text == code && button == "Copy":
-						copies++
-					case a.Text == "https://example.org" && button == "after":
-						link = true
 					}
+					require.That(t, undo == Variant(open, 1, 0), "missing or unnecessary header undo")
+					require.Thatf(t, copies == 2 && len(ids) == 2 && ids[0] != ids[1] && (link || role == "compaction"), "%s/%s: targets %v, copies=%d, link=%v\n%s", style, role, ids, copies, link, plain)
+					require.Thatf(t, strings.Count(plain, "eighteen") == 3 && strings.Count(plain, "nineteen") == Variant(open, 1, 0), "incorrect preview:\n%s", plain)
+					return ids[1]
 				}
-				require.That(t, undo == Variant(open, 1, 0), "missing or unnecessary header undo")
-				require.Thatf(t, copies == 2 && len(ids) == 2 && ids[0] != ids[1] && (link || role == "compaction"), "%s/%s: targets %v, copies=%d, link=%v\n%s", style, role, ids, copies, link, plain)
-				require.Thatf(t, strings.Count(plain, "eighteen") == 3 && strings.Count(plain, "nineteen") == Variant(open, 1, 0), "incorrect preview:\n%s", plain)
-				return ids[1]
-			}
-			id := check(80, false)
-			opts.Expanded[id] = true
-			check(80, true)
-			check(20, true)
-			delete(opts.Expanded, id)
-			check(20, false)
+				id := check(80, false)
+				opts.Expanded[id] = true
+				check(80, true)
+				check(20, true)
+				delete(opts.Expanded, id)
+				check(20, false)
+			})
 		}
 	}
 }
 
 func TestCodeFooterAlignedWithCode(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "```python\n" + strings.Repeat("    data = json.load(config_file)\n", 40) + "```"}}
 	for _, lang := range []string{"en", "zh"} {
 		theme := testTheme()
@@ -255,6 +265,7 @@ func TestCodeFooterAlignedWithCode(t *testing.T) {
 }
 
 func TestCodeFoldWrappedRowCount(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Language = i18n.Chinese
 	items := []view.Item{{ID: "one", Role: MarkdownRole, Text: "```\n" + strings.Repeat("row\n", 18)}}
@@ -279,6 +290,7 @@ func TestCodeFoldWrappedRowCount(t *testing.T) {
 }
 
 func TestStreamingCodeFoldsByMessage(t *testing.T) {
+	t.Parallel()
 	text := "```go\n" + strings.Repeat("row\n", 18) + "tail"
 	items := []view.Item{{ID: "one", Role: "assistant", Text: text}, {ID: "two", Role: "assistant", Text: text}}
 	var cache TranscriptCache
@@ -302,6 +314,7 @@ func TestStreamingCodeFoldsByMessage(t *testing.T) {
 }
 
 func TestAssistantStatsInTitleAndCache(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "u", Role: "user", Text: "hello"}, {ID: "a", Role: "assistant", Text: "answer"}}
 	opts := Options{Width: 120, AssistantTitle: "Model", AssistantStats: map[string]string{}}
 	var cache TranscriptCache

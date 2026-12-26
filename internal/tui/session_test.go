@@ -15,6 +15,7 @@ import (
 )
 
 func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a", Title: "Alpha"}, {Session: "b", Title: "Beta"}}}))
 	t1 := focusLive(t, m, d, "a")
@@ -41,6 +42,7 @@ func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
 }
 
 func TestTranscriptCoalescedPatches(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tab := focusLive(t, m, d, "a")
 	tab.snapshot.ItemBase = 10
@@ -71,6 +73,7 @@ func TestTranscriptCoalescedPatches(t *testing.T) {
 }
 
 func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Meta.Intents = []string{"next", "steer"}
@@ -94,6 +97,7 @@ func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 }
 
 func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.sending = true
@@ -103,6 +107,7 @@ func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
 }
 
 func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
@@ -113,7 +118,7 @@ func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 	tb.editor.SetValue("newer")
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionSubmit, nil)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.Thatf(t, !tb.sending && tb.echo == nil && tb.editor.Value() == "newer" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
 	mustContain(t, m, "结果未知", "未自动重发")
 	d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
@@ -125,12 +130,13 @@ func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 }
 
 func TestReadOnlyAndFailedSessions(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly = true })
 	tb.editor.SetValue("x")
 	press(t, m, key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, tb.editor.Value() == "x", "read-only send cleared draft")
 	mustContain(t, m, "只读", "草稿已保留")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
@@ -143,13 +149,14 @@ func TestReadOnlyAndFailedSessions(t *testing.T) {
 }
 
 func TestFailedNewSessionShowsError(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	seedDraft(m)
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeBackend, Message: "pi missing"}
 	})
 	drain(t, m, m.newDraft())
-	noRequest(t, d) // a draft is local
+	noQueuedRequest(t, d) // a draft is local
 	typeText(t, m, "hello")
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionNew, nil)
@@ -162,6 +169,7 @@ func TestFailedNewSessionShowsError(t *testing.T) {
 }
 
 func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
@@ -192,20 +200,15 @@ func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
 		drain(t, m, m.update(msg))
 		require.That(t, m.conn != nil, "did not reconnect")
 		seen := map[string]int{}
-		for {
-			select {
-			case f := <-d.requests:
-				if f.Method == proto.MethodSessionOpen {
-					var p proto.SessionOpenParams
-					require.NoError(t, json.Unmarshal(f.Params, &p))
-					require.That(t, p.File == "" && (p.LogicalID == "a" || p.LogicalID == "b"), p)
-				}
-				seen[f.Method]++
-				continue
-			case <-time.After(50 * time.Millisecond):
+		for _, f := range queued(d) {
+			if f.Method == proto.MethodSessionOpen {
+				var p proto.SessionOpenParams
+				require.NoError(t, json.Unmarshal(f.Params, &p))
+				require.That(t, p.File == "" && (p.LogicalID == "a" || p.LogicalID == "b"), p)
 			}
-			return seen
+			seen[f.Method]++
 		}
+		return seen
 	}
 	// Resolve both logical bindings even if the daemon stayed up.
 	seen := reconnect(proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"})
@@ -214,6 +217,7 @@ func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
 	require.That(t, m.sid() == "b" && m.cur.ready && m.cur.editor.Value() == "keep" && slices.Equal(order(), before), "focus, draft or order lost")
 	// A restarted daemon: tabs are reopened by logical ID, in order,
 	// keeping focus and typing; the draft stays a draft.
+	m.retry = time.Millisecond
 	retry = m.update(wireMsg{gen: m.generation, closed: true})
 	seen = reconnect(proto.DaemonInfo{PID: 8, StartedAt: 2, Home: "/home/u"})
 	require.That(t, seen[proto.MethodSessionOpen] == 2 && seen[proto.MethodSessionSubscribe] == 2 && seen[proto.MethodSessionNew] == 0, seen)
@@ -222,6 +226,7 @@ func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
 }
 
 func TestReclaimedHandleIsReopenedByLogicalID(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.editor.SetValue("typing")
@@ -247,6 +252,7 @@ func TestReclaimedHandleIsReopenedByLogicalID(t *testing.T) {
 }
 
 func TestLogicalRecentIgnoresStaleHandle(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	other := focusLive(t, m, d, "stale")
 	drain(t, m, m.openRecent(recentTarget{logicalID: "stable", session: "stale"}))
@@ -258,6 +264,7 @@ func TestLogicalRecentIgnoresStaleHandle(t *testing.T) {
 }
 
 func TestStartupSessionImportsFileOnce(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	const path = "/sessions/selected.jsonl"
 	m.opts.File = path
@@ -285,6 +292,7 @@ func TestStartupSessionImportsFileOnce(t *testing.T) {
 }
 
 func TestFileAloneDoesNotReopenSession(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	const file = "/sessions/handle.jsonl"
 	drain(t, m, m.openRecent(recentTarget{file: file}))
@@ -303,11 +311,12 @@ func TestFileAloneDoesNotReopenSession(t *testing.T) {
 }
 
 func TestCloseTabUnsubscribesAndKeepsBusyTaskRunning(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a") // the fixture snapshot is busy
 	tb.editor.SetValue("unsent")
 	press(t, m, key('d', tea.ModCtrl))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "未发送的草稿")
 	press(t, m, key('y'))
 	var ref proto.SessionRef
@@ -322,6 +331,7 @@ func TestCloseTabUnsubscribesAndKeepsBusyTaskRunning(t *testing.T) {
 
 // The typed command is not a draft, so /close must not ask about one.
 func TestSlashCloseDoesNotTreatItselfAsDraft(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.editor.SetValue("/close")
@@ -332,23 +342,19 @@ func TestSlashCloseDoesNotTreatItselfAsDraft(t *testing.T) {
 }
 
 func TestSessionClosedEventClosesTab(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
 	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "b", Reason: "deleted"}))
 	require.Thatf(t, m.byHandle("b") == nil && m.sid() == "a", "closed tab kept or focus lost: %q", m.sid())
-	for {
-		select {
-		case f := <-d.requests:
-			require.That(t, f.Method != proto.MethodSessionUnsubscribe, "unsubscribed a handle the daemon closed")
-			continue
-		case <-time.After(30 * time.Millisecond):
-		}
-		break
+	for _, f := range queued(d) {
+		require.That(t, f.Method != proto.MethodSessionUnsubscribe, "unsubscribed a handle the daemon closed")
 	}
 }
 
 func TestExtensionEditorTextIsSessionBound(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
@@ -360,6 +366,7 @@ func TestExtensionEditorTextIsSessionBound(t *testing.T) {
 }
 
 func TestInputHistoryRecall(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Items: &proto.ItemsPatch{Start: 1, Items: []view.Item{{ID: "u1", Role: "user", Text: "first"}, {ID: "u2", Role: "user", Text: "second"}}}}))
@@ -372,6 +379,7 @@ func TestInputHistoryRecall(t *testing.T) {
 }
 
 func TestSidebarStatusesAndKeyboard(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	// The assertions below use the English sidebar copy.
 	m.setLanguage(i18n.English)
@@ -396,6 +404,7 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 }
 
 func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"window", "staged", "images"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -431,6 +440,7 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 }
 
 func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	seedDraft(m)
 	tb := m.cur

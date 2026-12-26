@@ -37,6 +37,7 @@ func replyToSubmit(state, reason string) handler {
 }
 
 func TestBoundTextAfterPreviewFailure(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	d.on(proto.MethodModelsPreview, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
 	drain(t, m, m.requestPreview(x.cwd))
@@ -74,6 +75,7 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 }
 
 func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		all, hidden bool
@@ -110,6 +112,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 }
 
 func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	row := proto.SessionSummary{LogicalID: "cold", Source: "codex", Cwd: m.opts.Cwd, Name: "Cold Codex"}
 	listed := fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil)
@@ -135,13 +138,14 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	m.openedLive = true
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
 	live := proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "now-live", LogicalID: row.LogicalID, Cwd: row.Cwd}}}
-	tick := debounced[delayedHistory](t, func() tea.Cmd { return event(m, proto.EventSessionsLive, live) })
+	tick := debounced[delayedHistory](t, m, func() tea.Cmd { return event(m, proto.EventSessionsLive, live) })
 	drain(t, m, m.update(tick))
 	wantRefresh(t, m, d)
 	require.That(t, !m.hidden[row.LogicalID] && visible(), "live visibility lost")
 }
 
 func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundWithModels(t)
 	d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
 	x.editor.SetValue("old body")
@@ -173,6 +177,7 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 }
 
 func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundWithModels(t)
 	d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
 	x.editor.SetValue("first")
@@ -201,10 +206,12 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 }
 
 func TestDeliveredFailuresDoNotRestoreBody(t *testing.T) {
+	t.Parallel()
 	checkFailedSubmitDraft(t, "already delivered", "", "interrupted", "turn_failed")
 }
 
 func TestSubmitUnwrittenRestoresBody(t *testing.T) {
+	t.Parallel()
 	const body = "  body unchanged  "
 	checkFailedSubmitDraft(t, body, body,
 		"not_accepted", "writer_unavailable", "writer_closed", "binding_changed", "route_unavailable",

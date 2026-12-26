@@ -14,8 +14,8 @@ const activeLimit = 200
 
 type activeState map[string]map[string]int64
 
-func readActive() (string, activeState, error) {
-	path, err := clientPath("tui-active.json")
+func (s Store) readActive() (string, activeState, error) {
+	path, err := s.clientPath("tui-active.json")
 	if err != nil {
 		return "", nil, err
 	}
@@ -43,11 +43,13 @@ func trimActive(rows map[string]int64) {
 }
 
 // ActiveSessions reads an atomic snapshot. Keys are canonical DaemonAliasKeys.
-func ActiveSessions(key string) map[string]int64 {
+func ActiveSessions(key string) map[string]int64 { return (Store{}).ActiveSessions(key) }
+
+func (s Store) ActiveSessions(key string) map[string]int64 {
 	if key == "" {
 		return nil
 	}
-	_, state, _ := readActive()
+	_, state, _ := s.readActive()
 	rows := state[key]
 	trimActive(rows)
 	return rows
@@ -56,10 +58,14 @@ func ActiveSessions(key string) map[string]int64 {
 // UpdateActive applies only membership changes under the preferences lock.
 // Never rewrite another TUI's additions or replay our unchanged rows.
 func UpdateActive(key string, add map[string]int64, remove ...string) error {
+	return (Store{}).UpdateActive(key, add, remove...)
+}
+
+func (s Store) UpdateActive(key string, add map[string]int64, remove ...string) error {
 	if key == "" || len(add)+len(remove) == 0 {
 		return nil
 	}
-	return editActive(key, func(rows map[string]int64) {
+	return s.editActive(key, func(rows map[string]int64) {
 		for _, id := range remove {
 			delete(rows, id)
 		}
@@ -70,7 +76,11 @@ func UpdateActive(key string, add map[string]int64, remove ...string) error {
 // ValidateActive handles a sessions.list response that may race a close or reopen in another TUI.
 // Refresh or remove only entries that still match our startup snapshot.
 func ValidateActive(key string, before, verified map[string]int64) error {
-	return editActive(key, func(rows map[string]int64) {
+	return (Store{}).ValidateActive(key, before, verified)
+}
+
+func (s Store) ValidateActive(key string, before, verified map[string]int64) error {
+	return s.editActive(key, func(rows map[string]int64) {
 		for id, at := range before {
 			if current, ok := rows[id]; !ok || current != at {
 				continue
@@ -84,9 +94,9 @@ func ValidateActive(key string, before, verified map[string]int64) error {
 	})
 }
 
-func editActive(key string, edit func(map[string]int64)) error {
-	return editPreferences(func() error {
-		path, state, err := readActive()
+func (s Store) editActive(key string, edit func(map[string]int64)) error {
+	return s.editPreferences(func() error {
+		path, state, err := s.readActive()
 		if err != nil {
 			return err
 		}

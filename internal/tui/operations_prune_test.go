@@ -9,6 +9,7 @@ import (
 )
 
 func TestTabRememberStatusBoundsSettledAndPreservesActive(t *testing.T) {
+	t.Parallel()
 	tb := newTab()
 	tb.logicalID = "logical-1"
 	tb.sendingOp = "sending-op"

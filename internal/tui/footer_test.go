@@ -47,6 +47,7 @@ func openPanel(t *testing.T, m *Model) {
 }
 
 func TestModelPanelMouse(t *testing.T) {
+	t.Parallel()
 	m, d, tb := wideLiveFixture(t)
 	big := bigRoute()
 	big.BackendID = "pi"
@@ -139,6 +140,7 @@ func piCodexRoute() proto.ModelRoute {
 // Ported from internal/extensions/toolrender/cards/codex_test.go (MIT).
 
 func TestModelPanelDropsStaleReplies(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	// A stale directory must not replace current choices or clear an in-flight request.
@@ -159,6 +161,7 @@ func TestModelPanelDropsStaleReplies(t *testing.T) {
 }
 
 func TestModelPanelReadOnly(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.ReadOnly = true })
@@ -172,6 +175,7 @@ func TestModelPanelReadOnly(t *testing.T) {
 }
 
 func TestModelPanelNeverOverflows(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	long := piCodexRoute()

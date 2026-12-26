@@ -15,6 +15,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 }
 
 func TestSidebarKeycapsDoNotOverflowActions(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	name := strings.Repeat("1️⃣", 20)
 	require.That(t, fit(name, 5) == "1️⃣1️⃣…", "keycap clipped by rune")
@@ -34,6 +35,7 @@ func TestSidebarKeycapsDoNotOverflowActions(t *testing.T) {
 }
 
 func TestSidebarSessionCardsPalette(t *testing.T) {
+	t.Parallel()
 	sessions := []SessionRow{{Name: "当前会话", Status: "input +2"}, {Name: "other", Status: "idle"}}
 	rows := sidebarSessionCards(sessions, 28, 5, testTheme(), 0)
 	require.Thatf(t, len(rows) == 4, "expected two complete cards, got %d rows", len(rows))
@@ -50,6 +52,7 @@ func TestSidebarSessionCardsPalette(t *testing.T) {
 }
 
 func TestSidebarThemeColors(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{config.DefaultThemeName, "gradient-amber"} {
 		th, err := config.LoadTheme(name)
 		require.NoError(t, err)
@@ -84,6 +87,7 @@ func TestSidebarThemeColors(t *testing.T) {
 }
 
 func TestSidebarNewAccent(t *testing.T) {
+	t.Parallel()
 	classic, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	classic.Language = zhTheme().Language
@@ -98,6 +102,7 @@ func TestSidebarNewAccent(t *testing.T) {
 }
 
 func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ accent, sgr string }{{"#248259", "\x1b[38;2;36;130;89m"}, {"#e39940", "\x1b[38;2;227;153;64m"}} {
 		theme := testTheme()
 		theme.Accent = tc.accent
@@ -111,6 +116,7 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 }
 
 func TestCardBackgroundFollowsTheme(t *testing.T) {
+	t.Parallel()
 	seen := make(map[string]string)
 	for _, name := range config.ThemeNames() {
 		theme, err := config.LoadTheme(name)
@@ -129,6 +135,7 @@ func TestCardBackgroundFollowsTheme(t *testing.T) {
 }
 
 func TestCardFocus(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	for _, state := range []struct {
 		selected, hovered bool
@@ -148,6 +155,7 @@ func TestCardFocus(t *testing.T) {
 }
 
 func TestSidebarSessionCapacityAndWidth(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 1}, {7, 1}, {8, 1}, {9, 1}, {10, 1}, {11, 1}, {16, 2}, {36, 10}} { // one row for the footer
 		// Measure the viewport without limiting it to existing tabs.
 		got := SidebarGeometry(tc.height, SidebarContext{OpenCount: 10}).OpenCount
@@ -166,12 +174,14 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 }
 
 func TestSelectedSessionCard(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	rows := sidebarSessionCards([]SessionRow{{Name: "会话故障修复", Status: "idle", Selected: true}}, 26, 2, theme, 0)
 	require.Thatf(t, len(rows) == 2 && strings.TrimRight(ansi.Strip(rows[0]), " ") == "▎ 会话故障修复" && strings.HasPrefix(rows[0], cardBackground(theme)) && ansi.StringWidth(rows[0]) == 26 && strings.Contains(rows[0], workbenchStyle("▎", workbenchAccent(theme), false)) && strings.HasPrefix(rows[1], cardBackground(theme)+workbenchStyle("▎ ", workbenchAccent(theme), false)), "wrong selected row: %q", rows)
 }
 
 func TestCardDetailHostProjectBackend(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		host, project, backend string
 		room                   int
@@ -194,6 +204,7 @@ func TestCardDetailHostProjectBackend(t *testing.T) {
 }
 
 func TestSidebarSessionHoverKeepsNameAndStatus(t *testing.T) {
+	t.Parallel()
 	for width := 1; width <= 36; width++ {
 		session := SessionRow{Name: "long session title", Status: "working", Hovered: true}
 		row := sidebarSessionCards([]SessionRow{session}, width, SidebarSessionRows, testTheme(), 0)[0]
@@ -206,6 +217,7 @@ func TestSidebarSessionHoverKeepsNameAndStatus(t *testing.T) {
 }
 
 func TestSidebarActiveHeightFollowsCards(t *testing.T) {
+	t.Parallel()
 	for _, height := range []int{24, 36} {
 		ctx := SidebarContext{ProjectCwd: "/project", History: make([]string, 12)}
 		ctx.History[0] = "recent"
@@ -226,6 +238,7 @@ func TestSidebarActiveHeightFollowsCards(t *testing.T) {
 }
 
 func TestSidebarActiveRecentsGap(t *testing.T) {
+	t.Parallel()
 	for _, height := range []int{20, 30, 36} {
 		for _, count := range []int{2, 3, 6, 15} {
 			ctx := SidebarContext{OpenCount: count, History: []string{"recent"}}
@@ -245,6 +258,7 @@ func TestSidebarActiveRecentsGap(t *testing.T) {
 }
 
 func TestSidebarNewRowActionsMatchHits(t *testing.T) {
+	t.Parallel()
 	for width := 1; width <= 48; width++ {
 		idle := navRow(width, false, false, false, testTheme(), false)
 		plain := ansi.Strip(idle)
@@ -259,6 +273,7 @@ func TestSidebarNewRowActionsMatchHits(t *testing.T) {
 }
 
 func TestSidebarNewRowKeepsLayout(t *testing.T) {
+	t.Parallel()
 	ctx := SidebarContext{History: []string{"recent"}}
 	layout := SidebarGeometry(30, ctx)
 	rows := sidebarRows(nil, testTheme(), 36, 30, ctx)
@@ -293,6 +308,7 @@ func TestSidebarNewRowKeepsLayout(t *testing.T) {
 }
 
 func TestActiveProjectAndStatusColumn(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Dim = "#757575"
 	sessions := []SessionRow{
@@ -322,6 +338,7 @@ func TestActiveProjectAndStatusColumn(t *testing.T) {
 }
 
 func TestActiveBackendAlignment(t *testing.T) {
+	t.Parallel()
 	sessions := []SessionRow{
 		{Project: "agent", Backend: "Pi"},
 		{Project: "很长的项目名称", Backend: "Codex", Elapsed: "12m2s"},
@@ -334,6 +351,7 @@ func TestActiveBackendAlignment(t *testing.T) {
 }
 
 func TestActiveTitleSweepMatchesRecents(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	const title = "修复 👩‍💻 café 登录"
 	for _, width := range []int{1, 7, 12, 36} {

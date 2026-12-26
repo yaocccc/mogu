@@ -14,6 +14,7 @@ import (
 // Plain ws:// to a private IPv4 literal is allowed without any list; the
 // peer is pinned to that IP and port (80 when omitted).
 func TestCheckedAddressPrivateIPv4(t *testing.T) {
+	t.Parallel()
 	for addr, want := range map[string]string{
 		"ws://10.0.0.5:8888/ws":       "10.0.0.5:8888",
 		"ws://10.0.0.5:8888/p/w":      "10.0.0.5:8888",
@@ -64,6 +65,7 @@ func TestCheckedAddressPrivateIPv4(t *testing.T) {
 // The private address pins the resolved peer: a connection anywhere else is
 // refused before any request is sent, and no proxy or redirect is used.
 func TestPrivateAddressPinsPeer(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(srv.Close)
@@ -89,6 +91,7 @@ func TestPrivateAddressPinsPeer(t *testing.T) {
 
 // No device credential is sent during the TCP upgrade, even on HTTP 401.
 func TestDialUnauthorized(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "SECRET body", status)

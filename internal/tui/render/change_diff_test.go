@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -13,7 +14,12 @@ import (
 )
 
 func TestChangeContentWidthAndSingleLine(t *testing.T) {
-	long := strings.Repeat("中文👩‍💻 abc ", 60) + "HIDDEN-END"
+	t.Parallel()
+	repeats := 12
+	if os.Getenv("MOGU_STRESS") == "1" {
+		repeats = 60
+	}
+	long := strings.Repeat("中文👩‍💻 abc ", repeats) + "HIDDEN-END"
 	for _, width := range []int{1, 4, 20, 70, 100, 240} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			t.Parallel()
@@ -21,7 +27,11 @@ func TestChangeContentWidthAndSingleLine(t *testing.T) {
 			require.Thatf(t, len(rows) == 2, "one source line wrapped into %d rows", len(rows))
 			checkWidth(t, strings.Join(rows, "\n"), min(width, 100))
 			require.That(t, !strings.Contains(strings.Join(rows, "\n"), "HIDDEN-END"), "long line tail was not truncated")
-			for _, size := range []int{width, max(width, 72)} {
+			sizes := []int{width}
+			if width < 72 {
+				sizes = append(sizes, 72)
+			}
+			for _, size := range sizes {
 				short := changeGrid("-1 short\n+1 new", "file.go", size, testTheme(), true)
 				longRows := changeGrid("-1 "+long+"\n+1 "+long, "file.go", size, testTheme(), true)
 				require.That(t, len(longRows) == len(short), "diff source lines wrapped")
@@ -42,6 +52,7 @@ func TestChangeContentWidthAndSingleLine(t *testing.T) {
 }
 
 func TestWriteTailFold(t *testing.T) {
+	t.Parallel()
 	var lines []string
 	for i := 1; i <= 15; i++ {
 		lines = append(lines, fmt.Sprintf("unique-line-%02d", i))
@@ -70,6 +81,7 @@ func TestWriteTailFold(t *testing.T) {
 }
 
 func TestChangeGridLayouts(t *testing.T) {
+	t.Parallel()
 	item := visualItem("edit", map[string]any{"path": "file.ts"}, map[string]any{"diff": "@@ -10,2 +10,3 @@\n-old value\n+new value\n+extra value\n context"}, "done")
 	wide := strings.Join(toolDetailRows(item, testTheme(), 100), "\n")
 	mustContainVisual(t, wide, "split", "old", "new", "10 │ old value", "10 │ new value", "11 │ extra value", "12 │ context")
@@ -84,6 +96,7 @@ func TestChangeGridLayouts(t *testing.T) {
 }
 
 func TestWrittenGridWrappingAndSafety(t *testing.T) {
+	t.Parallel()
 	item := visualItem("write", map[string]any{"path": "file.ts", "content": "const value = `中文👩‍💻long value`;\n\x1b[2Jtail\n"}, nil, "done")
 	for _, width := range []int{1, 2, 4, 8, 20, 80} {
 		rows := strings.Join(toolDetailRows(item, testTheme(), width), "\n")
@@ -101,6 +114,7 @@ func TestWrittenGridWrappingAndSafety(t *testing.T) {
 }
 
 func TestChangeCardsShowOnlyRecordedDiff(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"edit", "write"} {
 		item := visualItem(name, map[string]any{"path": "file.go", "content": "not authoritative", "oldText": "before", "newText": "after"}, map[string]any{"diff": "-old\n+new", "firstChangedLine": 1}, "Operation completed")
 		plain := ansi.Strip(strings.Join(toolDetailRows(item, testTheme(), 80), "\n"))
@@ -118,6 +132,7 @@ func TestChangeCardsShowOnlyRecordedDiff(t *testing.T) {
 // The daemon normalizes both Pi's partial JSON and full-message events into
 // ItemsPatch on the wire. The preview must update without stale cache hits.
 func TestWriteStreamingPreview(t *testing.T) {
+	t.Parallel()
 	var state proto.Snapshot
 	var cache TranscriptCache
 	opts := Options{Width: 100, ExpandTools: true}

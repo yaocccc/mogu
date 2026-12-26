@@ -71,7 +71,7 @@ func (m *Model) settingsDashboard(p *popup) tea.Cmd {
 	m.populateDashboardWidgets(d)
 	p.stash = d
 	apply := func(m *Model) tea.Cmd {
-		if err := config.SaveDashboardPrefs(d.layout, d.welcome); err != nil {
+		if err := m.stateStore().SaveDashboardPrefs(d.layout, d.welcome); err != nil {
 			return m.fail(m.tr("Could not save Dashboard: ", "保存 Dashboard 失败：") + err.Error())
 		}
 		m.opts.Dashboard, m.opts.DashboardWelcome = slices.Clone(d.layout), d.welcome

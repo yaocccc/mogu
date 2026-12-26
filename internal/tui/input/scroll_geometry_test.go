@@ -21,7 +21,7 @@ func TestScrollGeometryMatchesTextarea(t *testing.T) {
 	// a wide rune, and exact-width trailing caret rows.
 	rng := rand.New(rand.NewPCG(1, 2))
 	alphabet := []rune("a界♥️👩🏽‍💻🇨🇳e\u0301 \t\n")
-	randomCases := 20
+	randomCases := 8
 	if os.Getenv("MOGU_STRESS") == "1" {
 		randomCases = 60
 	}
@@ -59,6 +59,7 @@ func TestScrollGeometryMatchesTextarea(t *testing.T) {
 }
 
 func TestScrollClampsWrappedViewport(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		width int
 		text  string
@@ -88,6 +89,7 @@ func TestScrollClampsWrappedViewport(t *testing.T) {
 }
 
 func TestScrollPastWideWordAndSpace(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("中𝟙x𝟙♥️x♥️ 🇨🇳🇨🇳\na\nb\nc")
 	e.Resize(10, 1)
@@ -104,6 +106,7 @@ func TestScrollPastWideWordAndSpace(t *testing.T) {
 }
 
 func TestScrollGeometryDoesNotMutateEditor(t *testing.T) {
+	t.Parallel()
 	e := New()
 	e.Area.Focus()
 	e.SetValue(strings.Repeat("界e\u0301 text\n", 20))

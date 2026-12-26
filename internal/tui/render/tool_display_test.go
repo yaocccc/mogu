@@ -18,6 +18,7 @@ func displayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds
 }
 
 func TestDisplayReadOnlyChecklist(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	th.Dim = "#667788"
 	rows := []view.DisplayRow{
@@ -42,6 +43,7 @@ func TestDisplayReadOnlyChecklist(t *testing.T) {
 }
 
 func TestSummaryHeadingColors(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	th.Text, th.Accent, th.Dim = "#abcdef", "#123456", "#667788"
 	bold := func(text, tone string) string {
@@ -74,6 +76,7 @@ func TestSummaryHeadingColors(t *testing.T) {
 }
 
 func TestSummaryTaskStatus(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	th.Dim = "#667788"
 	list := view.DisplayBlock{Kind: "list"}
@@ -95,6 +98,7 @@ func TestSummaryTaskStatus(t *testing.T) {
 }
 
 func TestSummaryRowStats(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	th.Dim = "#667788"
 	now := time.Unix(753, 0)
@@ -131,6 +135,7 @@ func TestSummaryRowStats(t *testing.T) {
 }
 
 func TestSummaryRowWidths(t *testing.T) {
+	t.Parallel()
 	row := view.DisplayRow{
 		Marker: []view.PluginSpan{{Text: "→"}}, Spans: []view.PluginSpan{{Text: "标题 👩‍💻 more text"}},
 		Meta: []view.PluginSpan{{Text: "中文 · details"}}, Timer: &view.DisplayTimer{StartedAt: 1000},
@@ -156,6 +161,7 @@ func TestSummaryRowWidths(t *testing.T) {
 }
 
 func TestSummaryChecklistProgress(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	row := view.DisplayRow{Marker: []view.PluginSpan{{Text: "✓"}}, Spans: []view.PluginSpan{{Text: "done"}}}
 	list := view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{row}}
@@ -190,6 +196,7 @@ func TestSummaryChecklistProgress(t *testing.T) {
 }
 
 func TestDisplayChecklistBoundaries(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	first := view.DisplayRow{Marker: []view.PluginSpan{{Text: "✓"}}, Spans: []view.PluginSpan{{Text: "plain"}}}
 	for _, change := range []func(*view.DisplayRow){
@@ -230,6 +237,7 @@ func displayFixture() view.Item {
 }
 
 func TestDisplayDeclaredRowIntro(t *testing.T) {
+	t.Parallel()
 	blocks := []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{
 		{Collapsed: true, Spans: []view.PluginSpan{{Text: "标题Title"}}, Hint: []view.PluginSpan{{Text: "HINT"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "BODY"}}},
 		{Collapsed: true, Spans: []view.PluginSpan{{Text: "Idle"}}},
@@ -243,6 +251,7 @@ func TestDisplayDeclaredRowIntro(t *testing.T) {
 }
 
 func TestToolDisplayIgnoresLegacyDetail(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	for _, generic := range []bool{true, false} {
 		item.Display.GenericDetail = generic
@@ -252,6 +261,7 @@ func TestToolDisplayIgnoresLegacyDetail(t *testing.T) {
 }
 
 func TestToolCardDoesNotDependOnPluginName(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ID: "p", Role: "toolResult", ToolName: "update_plan", HasResult: true, Text: "Plan updated",
 		Display: &view.ToolDisplay{Plugin: "updatePlan", Expanded: true, Blocks: []view.DisplayBlock{
 			{Kind: "list", Rows: []view.DisplayRow{{Marker: []view.PluginSpan{{Text: "☐"}}, Spans: []view.PluginSpan{{Text: "Next task"}}}}},
@@ -263,6 +273,7 @@ func TestToolCardDoesNotDependOnPluginName(t *testing.T) {
 }
 
 func TestToolDisplayCardLayout(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	for _, style := range []string{"", config.MessageStyle2, config.MessageStyle3} {
 		th := testTheme()
@@ -300,6 +311,7 @@ func TestToolDisplayCardLayout(t *testing.T) {
 }
 
 func TestToolDisplayKeysAndTimer(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	items := []view.Item{item, {Role: "user", ID: "end", Text: "tail"}}
 	var cache TranscriptCache
@@ -319,6 +331,7 @@ func TestToolDisplayKeysAndTimer(t *testing.T) {
 
 // Whole-second timers and flat card styles.
 func TestToolDisplayElapsedBoundaries(t *testing.T) {
+	t.Parallel()
 	l := displayLayout{second: 120}
 	for _, tc := range []struct {
 		timer view.DisplayTimer
@@ -339,6 +352,7 @@ func TestToolDisplayElapsedBoundaries(t *testing.T) {
 }
 
 func TestToolDisplayProvenance(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.ToolName = item.Display.Plugin
 	for _, expanded := range []bool{true, false} {
@@ -350,6 +364,7 @@ func TestToolDisplayProvenance(t *testing.T) {
 }
 
 func TestDisplayHeaderLoading(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.ToolName, item.Display.Badge = "fixture", nil
 	item.Display.Blocks = []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{{
@@ -374,6 +389,7 @@ func TestDisplayHeaderLoading(t *testing.T) {
 }
 
 func TestToolDisplayChecklistParentTarget(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.Display.Blocks = []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{{
 		Spans: []view.PluginSpan{{Text: "Parent"}}, Key: "42", Action: &view.DisplayAction{ID: "id42", Label: "Open"},
@@ -390,6 +406,7 @@ func TestToolDisplayChecklistParentTarget(t *testing.T) {
 }
 
 func TestToolDisplayFlatCardsAndChildTargets(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.EstimatedTokens = 12300
 	item.Display.Blocks = []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{
@@ -422,6 +439,7 @@ func TestToolDisplayFlatCardsAndChildTargets(t *testing.T) {
 }
 
 func TestToolDisplayHostStatusAndPendingRaw(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	for _, tc := range []struct {
 		running, failed, result bool
@@ -437,6 +455,7 @@ func TestToolDisplayHostStatusAndPendingRaw(t *testing.T) {
 }
 
 func TestToolDisplaySafeDetailAndRaw(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.Arguments = []byte(`{"secret":"ARG"}`)
 	item.Details = []byte(`{"data":"NATIVE"}`)
@@ -461,6 +480,7 @@ func TestToolDisplaySafeDetailAndRaw(t *testing.T) {
 }
 
 func TestToolDisplayCompactChildRows(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.Display.Expanded = true
 	meta := []view.PluginSpan{{Text: "✓ completed", Tone: "success"}, {Text: "  normal", Tone: "muted"}}
@@ -511,6 +531,7 @@ func TestToolDisplayCompactChildRows(t *testing.T) {
 }
 
 func TestDisplayLoadingMarker(t *testing.T) {
+	t.Parallel()
 	marker := []view.PluginSpan{{Text: "[load", Tone: "danger"}, {Text: "ing]"}}
 	rows := []view.DisplayRow{
 		{Marker: marker, Spans: []view.PluginSpan{{Text: "compact ⠋ [loading]"}}, Key: "7", Action: &view.DisplayAction{ID: "id7", Label: "Open"}},
@@ -561,6 +582,7 @@ func TestDisplayLoadingMarker(t *testing.T) {
 }
 
 func TestToolDisplayTimedCardTitle(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.ToolName = "工具名"
 	item.Display.Title = []view.PluginSpan{{Text: "3 executor 1 review"}}
@@ -584,6 +606,7 @@ func TestToolDisplayTimedCardTitle(t *testing.T) {
 }
 
 func TestToolDisplayRichCompactRows(t *testing.T) {
+	t.Parallel()
 	item := displayFixture()
 	item.Display.Expanded = true
 	meta := []view.PluginSpan{{Text: "normal · 14 turns · ↑420K ↓68K", Tone: "dim"}}

@@ -18,6 +18,7 @@ func plainDetail(item view.Item, theme config.Theme, width int) string {
 }
 
 func TestDedicatedDispatchAndAliases(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, args, details, text, want string
 	}{
@@ -42,6 +43,7 @@ func TestDedicatedDispatchAndAliases(t *testing.T) {
 }
 
 func TestDetailPlaceholders(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		item          view.Item
 		want, without string
@@ -58,6 +60,7 @@ func TestDetailPlaceholders(t *testing.T) {
 }
 
 func TestSharedFailureAndMetadataFallback(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "write", Error: true, Arguments: json.RawMessage(`{"path":"a.go","content":"not written"}`), Text: "permission denied", Details: json.RawMessage(`["future metadata"]`)}
 	text := plainDetail(item, config.Theme{}, 60)
 	require.That(t, strings.HasPrefix(text, "Tool failed\npermission denied") && !(strings.Contains(text, "not written")) && strings.Contains(text, "future metadata"), text)
@@ -68,6 +71,7 @@ func TestSharedFailureAndMetadataFallback(t *testing.T) {
 }
 
 func TestCommandStatusAndExitColors(t *testing.T) {
+	t.Parallel()
 	theme := config.Theme{Success: "#00ff00", Error: "#ff0000", Muted: "#888888"}
 	for _, tc := range []struct{ exit, color, suffix string }{
 		{"0", theme.Success, "Exit code · 0"},
@@ -89,6 +93,7 @@ func TestCommandStatusAndExitColors(t *testing.T) {
 }
 
 func TestExecutionDetailsWidthAndFullContent(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("中文🙂result ", 25) + "END"
 	for _, name := range []string{"bash", "shell", "powershell", "codemode"} {
 		for _, width := range []int{20, 30, 40, 60} {
@@ -108,6 +113,7 @@ func TestExecutionDetailsWidthAndFullContent(t *testing.T) {
 }
 
 func TestCommandStreamingAndFailure(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "powershell", Running: true, Arguments: json.RawMessage(`{"script":"Get-Location"}`), Text: "partial"}
 	text := plainDetail(item, config.Theme{}, 30)
 	require.That(t, strings.Contains(text, "Running") && !strings.Contains(text, "Finished") && strings.Contains(text, "PS> Command") && strings.Contains(text, "Get-Location"), text)
@@ -118,6 +124,7 @@ func TestCommandStreamingAndFailure(t *testing.T) {
 }
 
 func TestReadDetailContentHierarchy(t *testing.T) {
+	t.Parallel()
 	source := "第一行\n\n末行🙂\n"
 	args, _ := json.Marshal(map[string]any{"path": "目录/文件.go", "offset": 7})
 	details, _ := json.Marshal(map[string]any{"truncation": map[string]any{"content": source, "truncated": true}, "future": "KEEP"})
@@ -141,6 +148,7 @@ func TestReadDetailContentHierarchy(t *testing.T) {
 }
 
 func TestReadDetailImageMatchesTranscript(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"[image]", "Read image file [image/png]"} {
 		text := plainDetail(view.Item{ToolName: "read", Text: source, HasResult: true, Details: json.RawMessage(`{"future":"KEEP"}`)}, config.Theme{}, 40)
 		require.That(t, strings.Contains(text, "Image attachment") && strings.Contains(text, source) && strings.Contains(text, "future: KEEP") && !strings.Contains(text, "1 │"), text)
@@ -148,6 +156,7 @@ func TestReadDetailImageMatchesTranscript(t *testing.T) {
 }
 
 func TestWriteDetailPreviewAndCompletion(t *testing.T) {
+	t.Parallel()
 	content := "中文🙂\n\n" + strings.Repeat("long source ", 20) + "END\n"
 	args, _ := json.Marshal(map[string]any{"path": "长路径/source.go", "content": content})
 	theme := config.Theme{Muted: "#888888", Warning: "#ffaa00", Success: "#00ff00"}
@@ -171,6 +180,7 @@ func TestWriteDetailPreviewAndCompletion(t *testing.T) {
 }
 
 func TestWriteDetailGridWrapsWithoutTranscriptTailLimit(t *testing.T) {
+	t.Parallel()
 	source := strings.Repeat("中文🙂 retained\n", 35) + "LAST"
 	args, _ := json.Marshal(map[string]any{"path": "source.go", "content": source})
 	theme := config.Theme{Warning: "#ffaa00", Success: "#00ff00"}
@@ -207,6 +217,7 @@ func TestWriteDetailGridWrapsWithoutTranscriptTailLimit(t *testing.T) {
 }
 
 func TestEditDetailRecordedAndPreviewHierarchy(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "edit", HasResult: true, Arguments: json.RawMessage(`{"path":"file.go","edits":[{"oldText":"before\n\n","newText":"after\n"},{"oldText":"","newText":"插入🙂"}]}`)}
 	text := plainDetail(item, config.Theme{}, 50)
 	for _, want := range []string{"File · file.go", "Replacement preview · not a recorded diff", "Replacement 1", "− old · 2 source lines", "+ new · 1 source lines", "Replacement 2", "− old · 0 source lines", "插入🙂"} {
@@ -224,6 +235,7 @@ func TestEditDetailRecordedAndPreviewHierarchy(t *testing.T) {
 }
 
 func TestEditDetailUnifiedRailsAndHunkColors(t *testing.T) {
+	t.Parallel()
 	diff := "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n--- removed source\n+++ 中文🙂 added source\n unchanged\n\n\\ No newline at end of file"
 	theme := config.Theme{Text: "#dddddd", Muted: "#888888", Accent: "#5599ff", Success: "#00ff00", Error: "#ff0000"}
 	for _, width := range []int{10, 20, 60} {
@@ -254,6 +266,7 @@ func TestEditDetailUnifiedRailsAndHunkColors(t *testing.T) {
 }
 
 func TestEditDetailPreviewRailsPreserveFullSource(t *testing.T) {
+	t.Parallel()
 	oldSource, newSource := "old\n\n"+strings.Repeat("old tail\n", 30), "中文🙂 new\n"
 	args, _ := json.Marshal(map[string]any{"path": "source.go", "oldText": oldSource, "newText": newSource})
 	text := plainDetail(view.Item{ToolName: "edit", Arguments: args}, config.Theme{}, 50)
@@ -261,6 +274,7 @@ func TestEditDetailPreviewRailsPreserveFullSource(t *testing.T) {
 }
 
 func TestCodemodeCallHierarchyAndUnknownFields(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "codemode", Running: true, Arguments: json.RawMessage(`{"code":"await tools.read({path: '中文.go'})"}`), Details: json.RawMessage(`{"calls":[{"id":9,"name":"read","status":"running","durationMs":12.5,"args":"{\"path\":\"中文.go\",\"offset\":3}","result":{"text":"COMPLETE_RESULT"},"future":{"deep":["retained"]}},{"name":"bash","status":"error","error":"first\nsecond","args":"plain text"}],"other":"kept"}`), Text: "partial\n\n  output"}
 	theme := config.Theme{Warning: "#ffaa00", Error: "#ff0000"}
 	rows := nativeToolRows(item, theme, 60)
@@ -272,6 +286,7 @@ func TestCodemodeCallHierarchyAndUnknownFields(t *testing.T) {
 }
 
 func TestCodemodeEnvelopePreservesOutputAndExactCallMetadata(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "codemode", HasResult: true,
 		Arguments: json.RawMessage(`{"code":"console.log('x')","future":{"full":"kept"}}`),
 		Details:   json.RawMessage(`{"calls":[{"name":"read","status":"ok","cost":0.000000000000123456789,"durationMs":123.456789,"args":"{\"id\":9007199254740993}"}]}`),
@@ -287,6 +302,7 @@ func TestCodemodeEnvelopePreservesOutputAndExactCallMetadata(t *testing.T) {
 }
 
 func TestCodemodePreservesUnexpectedCallValues(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "codemode", HasResult: true, Details: json.RawMessage(`{"calls":[null,{"name":"future","status":{"new":"state"},"durationMs":{"unknown":true},"args":"001","result":"{not json}","error":{"code":99}}]}`)}
 	text := plainDetail(item, config.Theme{}, 60)
 	for _, want := range []string{"Script finished", "—", "new: state", "durationMs", "unknown: yes", "Arguments\n001", "Result\n{not json}", "Error\ncode: 99"} {
@@ -295,6 +311,7 @@ func TestCodemodePreservesUnexpectedCallValues(t *testing.T) {
 }
 
 func TestGenericStructuredResultsAndDetails(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ input, details, want string }{
 		{`42`, `{"extra":"retained"}`, "Result\n42\nDetails\nextra: retained"},
 		{`"hello"`, `{}`, "Result\nhello"},
@@ -313,6 +330,7 @@ func TestGenericStructuredResultsAndDetails(t *testing.T) {
 }
 
 func TestGenericHierarchyAndPrecision(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "future_tool", Running: true,
 		Arguments: json.RawMessage(`{"query":"中文查询","limit":900719925474099312345,"options":[true,null]}`),
 		Text:      `{"count":900719925474099312345,"ratio":1.234567890123456789e-300,"ok":false,"empty":null,"body":"first\n\n  last \n","records":[{"name":"中文😀","unknown":[true,null,{}]}]}`,
@@ -329,6 +347,7 @@ func TestGenericHierarchyAndPrecision(t *testing.T) {
 }
 
 func TestGenericEmptyAndPendingStates(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		item view.Item
 		want string
@@ -358,6 +377,7 @@ func TestGenericEmptyAndPendingStates(t *testing.T) {
 }
 
 func TestGenericWrapsWithoutTruncatingAndCleansANSI(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "plugin", Text: `{"nested":[{"long":"` + strings.Repeat("中文😀", 40) + `END","value":98765432109876543210}],"body":"start\n\n  finish "}`}
 	for _, width := range []int{1, 2, 5, 20, 40, 60} {
 		rows := nativeToolRows(item, config.Theme{}, width)
@@ -376,6 +396,7 @@ func TestGenericWrapsWithoutTruncatingAndCleansANSI(t *testing.T) {
 }
 
 func TestInspectorCopyFollowsThemeLanguage(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ToolName: "bash", Running: true, Arguments: json.RawMessage(`{"command":"echo hi","timeout":5}`)},
 		{ToolName: "read", HasResult: true, Arguments: json.RawMessage(`{"path":"a.go"}`), Text: "package a"},

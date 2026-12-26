@@ -23,6 +23,7 @@ func withDialogs(t *testing.T, m *Model, id string, dialogs ...proto.Dialog) {
 }
 
 func TestExtensionDialogAnswers(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	now := time.Now().UnixMilli()
@@ -62,6 +63,7 @@ func TestExtensionDialogAnswers(t *testing.T) {
 }
 
 func TestDialogTrustClippedScope(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	path := "/work/" + strings.Repeat("long/", 30) + "mogu"
@@ -85,6 +87,7 @@ func TestDialogTrustClippedScope(t *testing.T) {
 }
 
 func TestDialogTrustDirectory(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	now := time.Now().UnixMilli()
@@ -128,6 +131,7 @@ func TestDialogTrustDirectory(t *testing.T) {
 }
 
 func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
@@ -167,6 +171,7 @@ func TestDialogClosesWhenAnsweredElsewhereAndExpires(t *testing.T) {
 }
 
 func TestInputDialogWithJSONPlaceholder(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	const title = "plugin:choose-region:v2"
@@ -182,6 +187,7 @@ func TestInputDialogWithJSONPlaceholder(t *testing.T) {
 }
 
 func TestModelPanelOnRunningSession(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	big := bigRoute()
@@ -269,6 +275,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 }
 
 func TestResumeRenameDelete(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	list := func(f proto.Frame) (any, *proto.Error) {
 		var p proto.SessionsListParams
@@ -332,6 +339,7 @@ func TestResumeRenameDelete(t *testing.T) {
 }
 
 func TestDeleteLogicalRefusal(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"cancel", "confirm", "busy", "noID", "other"} {
 		t.Run(action, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -374,6 +382,7 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 }
 
 func TestRenameAndDeleteCurrentSession(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	typeText(t, m, "/name  Fresh name ")
@@ -409,12 +418,13 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 }
 
 func TestThemePreviewSaveAndRestore(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.setMessageStyle(config.MessageStyle3)
 	orig := m.opts.Theme
 	name := m.opts.ThemeName
-	require.NoError(t, config.SaveTheme(name))
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	require.NoError(t, m.stateStore().SaveTheme(name))
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	disk := func() string {
 		b, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -452,10 +462,11 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
 	candidate, _ := p.chosen()
 	press(t, m, key(tea.KeyEnter))
-	require.That(t, m.top() == p && m.opts.ThemeName == candidate.value && config.ReadPreferences().ThemeName() == candidate.value && disk() != initial && m.opts.Theme.MessageStyle == config.MessageStyle3, "confirmation did not apply and persist selection independently of message style")
+	require.That(t, m.top() == p && m.opts.ThemeName == candidate.value && m.stateStore().ReadPreferences().ThemeName() == candidate.value && disk() != initial && m.opts.Theme.MessageStyle == config.MessageStyle3, "confirmation did not apply and persist selection independently of message style")
 }
 
 func TestHelpUsesEffectiveKeys(t *testing.T) {
+	t.Parallel()
 	m, _, x := ownerFixture(t)
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
 		s.Actions.Fork, s.Actions.Handoff, s.Actions.Compact, s.Actions.CompactInstructions = true, true, true, true
@@ -473,6 +484,7 @@ func TestHelpUsesEffectiveKeys(t *testing.T) {
 }
 
 func TestUntrustedEditorPrefillsSanitized(t *testing.T) {
+	t.Parallel()
 	dirty := "\x1b[31m\x1b]0;evil\a\u202ehello\x07\x1b[0m"
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
@@ -521,6 +533,7 @@ func TestUntrustedEditorPrefillsSanitized(t *testing.T) {
 }
 
 func TestSessionActionsShortTerminalPlacement(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	for _, h := range []int{2, 3, 4, 5} {

@@ -35,6 +35,7 @@ func mustShowUsage(t *testing.T, m *Model, parts ...string) {
 }
 
 func TestUsageSettingsFromTabs(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
@@ -95,6 +96,7 @@ func TestUsageSettingsFromTabs(t *testing.T) {
 }
 
 func TestUsageSettingsSourceDisappears(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
@@ -128,6 +130,7 @@ func TestUsageSettingsSourceDisappears(t *testing.T) {
 }
 
 func TestUsageSettingsNarrowWindows(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Hostname: "box"})
@@ -145,6 +148,7 @@ func TestUsageSettingsNarrowWindows(t *testing.T) {
 }
 
 func TestUsageSettingsTarget(t *testing.T) {
+	t.Parallel()
 	for _, host := range []string{"buildbox", "production-west.example.internal"} {
 		t.Run(host, func(t *testing.T) {
 			m, d := wideFixture(t)
@@ -189,6 +193,7 @@ func TestUsageSettingsTarget(t *testing.T) {
 }
 
 func TestUsageSettingsDashboardDraft(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{}})
 	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}, {ID: "meter:quota", Hidden: true}, {ID: "meter:build"}}.Normalized()
@@ -202,15 +207,16 @@ func TestUsageSettingsDashboardDraft(t *testing.T) {
 	mustShowUsage(t, m, "仅本机 TUI", "▎ 首页显示额度 隐藏")
 	press(t, m, key(tea.KeyEnter))
 	mustShowUsage(t, m, "▎ 首页显示额度 显示")
-	got, _ := config.ReadPreferences().DashboardPrefs()
+	got, _ := m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, got.Enabled("today") && got.Enabled("meter:quota") && got[1].ID == "meter:quota" && got[2].ID == "meter:build", got)
 	press(t, m, key(tea.KeyLeft), key('s', tea.ModCtrl))
-	got, _ = config.ReadPreferences().DashboardPrefs()
+	got, _ = m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, !got.Enabled("today") && got.Enabled("meter:quota") && got.Enabled("meter:build"), got)
 	noQueuedRequest(t, d)
 }
 
 func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	v := proto.UsageSettings{Enabled: true}
@@ -237,12 +243,13 @@ func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
 	mustShowUsage(t, m, "▎ 首页显示额度 显示")
 	press(t, m, key(tea.KeyEnter))
 	mustShowUsage(t, m, "▎ 首页显示额度 隐藏", "仅本机 TUI")
-	got, _ := config.ReadPreferences().DashboardPrefs()
+	got, _ := m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, !got.Enabled("meter:quota"), got)
 	noQueuedRequest(t, d)
 }
 
 func TestUsageSettingsInvalidationAndVisitOwnership(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	v := proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}
@@ -291,6 +298,7 @@ func TestUsageSettingsInvalidationAndVisitOwnership(t *testing.T) {
 }
 
 func TestUsageSettingsSourceIdentity(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
@@ -360,6 +368,7 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 }
 
 func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{Hostname: "box"})
 	v := proto.UsageSettings{Available: true, Enabled: true}
@@ -397,11 +406,12 @@ func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
 }
 
 func TestUsageSettingsLocalPreferences(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	layout := config.DashboardLayout{{ID: "today", Hidden: true}, {ID: "meter:quota"}}.Normalized()
 	welcome := "hello"
 	m.opts.Dashboard, m.opts.DashboardWelcome = layout, &welcome
-	require.NoError(t, config.SaveDashboardPrefs(layout, &welcome))
+	require.NoError(t, m.stateStore().SaveDashboardPrefs(layout, &welcome))
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	drain(t, m, m.openSettings("quota"))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
@@ -411,7 +421,7 @@ func TestUsageSettingsLocalPreferences(t *testing.T) {
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	mustContain(t, m, "仅本机 TUI", "隐藏")
 	require.That(t, !layout[1].Hidden, "previous layout was mutated")
-	got, title := config.ReadPreferences().DashboardPrefs()
+	got, title := m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, !got.Enabled("meter:quota") && !got.Enabled("today") && got[1].ID == "meter:quota", got)
 	require.That(t, title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, got), got, title)
 	press(t, m, key(tea.KeyEscape))

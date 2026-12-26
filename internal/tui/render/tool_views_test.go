@@ -19,6 +19,7 @@ import (
 // ask_question has no dedicated card: its transcript card and details are the
 // generic unknown-tool rendering of the same data under an equal-width name.
 func TestAskQuestionRendersLikeUnknownTool(t *testing.T) {
+	t.Parallel()
 	args := json.RawMessage(`{"questions":[{"question":"Pick one","options":["A","B"],"multiSelect":true}]}`)
 	for _, fixture := range []view.Item{
 		{ID: "q", Role: "tool", Running: true, Arguments: args},
@@ -41,6 +42,7 @@ func TestAskQuestionRendersLikeUnknownTool(t *testing.T) {
 
 // Projection affects the card only. The raw inspector always preserves native fields.
 func TestProjectedDetailsAndRawFallback(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"ask_question", "update_plan", "web_search", "fetch_content", "source_check", "get_search_content", "web_enable", "obs_recall", "review"} {
 		t.Run(name, func(t *testing.T) {
 			item := view.Item{ID: "sample", Role: "tool", ToolName: name, HasResult: true, Text: "native result", Arguments: json.RawMessage(`{"question":"Pick one","options":["A","B"]}`), Details: json.RawMessage(`{"extra":"original"}`)}
@@ -62,6 +64,7 @@ func TestProjectedDetailsAndRawFallback(t *testing.T) {
 // Core views render extension tools generically rather than recognize their
 // names; daemon-projected displays own any specialized presentation.
 func TestCoreToolViewsDoNotRecognizeThirdPartyNames(t *testing.T) {
+	t.Parallel()
 	entries, err := os.ReadDir(".")
 	require.NoError(t, err)
 	names := map[string]bool{

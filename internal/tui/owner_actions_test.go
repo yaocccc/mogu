@@ -12,7 +12,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -39,6 +38,7 @@ func onlyOwnerAction(t *testing.T, d *fakeDaemon, x *tab, method string) proto.F
 }
 
 func TestOwnerCommandsTransition(t *testing.T) {
+	t.Parallel()
 	m, d, x := ownerFixture(t)
 	has := func(label string) bool {
 		return slices.ContainsFunc(x.comp.items, func(c compItem) bool { return c.label == label })
@@ -56,6 +56,7 @@ func TestOwnerCommandsTransition(t *testing.T) {
 }
 
 func TestColdCommandRevalidation(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"present", "gone", "edited", "restored", "error", "revoked", "cold-epoch", "other-route"} {
 		t.Run(outcome, func(t *testing.T) {
 			m, d, x := ownerFixture(t)
@@ -128,6 +129,7 @@ func TestColdCommandRevalidation(t *testing.T) {
 }
 
 func TestRevokedCommandIsNotAPrompt(t *testing.T) {
+	t.Parallel()
 	m, d, x := ownerFixture(t)
 	d.on(proto.MethodSessionCommands, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "owner-only"}}}, nil))
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Commands = true })
@@ -142,6 +144,7 @@ func TestRevokedCommandIsNotAPrompt(t *testing.T) {
 }
 
 func TestHelpRespectsNativeGrants(t *testing.T) {
+	t.Parallel()
 	m, _, x := ownerFixture(t)
 	m.setLanguage("en")
 	check := func(fork, compact, instructions bool) {
@@ -158,6 +161,7 @@ func TestHelpRespectsNativeGrants(t *testing.T) {
 }
 
 func TestOwnerStaleCommandReply(t *testing.T) {
+	t.Parallel()
 	m, d, x := ownerFixture(t)
 	set := func(allow bool) tea.Cmd {
 		s := x.snapshot.Meta
@@ -191,6 +195,7 @@ func TestOwnerStaleCommandReply(t *testing.T) {
 }
 
 func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := focusCommands(t, m, d, "a")
 	s := snapshot(x.session)
@@ -224,6 +229,7 @@ func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
 }
 
 func TestOwnerCompactKey(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		actions proto.SessionActions
 		arg     string
@@ -252,6 +258,7 @@ func TestOwnerCompactKey(t *testing.T) {
 }
 
 func TestOwnerRetiredCompactFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		retire func(t *testing.T, m *Model, x *tab)
@@ -312,6 +319,7 @@ func TestOwnerRetiredCompactFailure(t *testing.T) {
 }
 
 func TestOwnerCompactBusyWarningAndDisplayGuard(t *testing.T) {
+	t.Parallel()
 	m, d, x := ownerFixture(t)
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
 	d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "writer busy"}))
@@ -345,6 +353,7 @@ func TestOwnerCompactBusyWarningAndDisplayGuard(t *testing.T) {
 }
 
 func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
+	t.Parallel()
 	applyPatch := func(t *testing.T, m *Model, x *tab, edit func(*proto.SessionMeta)) {
 		t.Helper()
 		meta := x.snapshot.Meta
@@ -483,10 +492,11 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 }
 
 func TestOwnerForkShortcut(t *testing.T) {
+	t.Parallel()
 	m, d, x := forkFixture(t, i18n.English)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"app.session.fork":"alt+j"}}`), 0600))
-	_, keys, err := config.ReadPreferences().Load()
+	_, keys, err := m.stateStore().ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = keys
 	x.editor.SetValue("keep")
@@ -502,6 +512,7 @@ func TestOwnerForkShortcut(t *testing.T) {
 }
 
 func TestOwnerForkMouseAndPicker(t *testing.T) {
+	t.Parallel()
 	m, d, x := forkFixture(t, i18n.English)
 	x.nextRouteID = "next"
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Busy, s.Actions.Fork = true, true })
@@ -527,6 +538,7 @@ func TestOwnerForkMouseAndPicker(t *testing.T) {
 }
 
 func TestOwnerDraftEffortWithdrawn(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	seedDraft(m)
 	x := m.cur
@@ -539,6 +551,7 @@ func TestOwnerDraftEffortWithdrawn(t *testing.T) {
 }
 
 func TestOwnerFirstSubmitCapabilities(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.newDraft()
 	x := m.cur
@@ -575,6 +588,7 @@ func TestOwnerFirstSubmitCapabilities(t *testing.T) {
 }
 
 func TestOwnerUnsupportedInput(t *testing.T) {
+	t.Parallel()
 	for _, image := range []bool{true, false} {
 		m, d, x := thinkingFixture(t)
 		r := &m.previews[x.cwd].Routes[0]

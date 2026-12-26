@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -82,6 +81,7 @@ func clickProjectFormButton(t *testing.T, m *Model, label string) {
 }
 
 func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/home/u/alpha", LastUsed: 2}, {Name: "project", Cwd: "/project", LastUsed: 1}})
 	d.on(proto.MethodFSDirs, func(f proto.Frame) (any, *proto.Error) {
@@ -157,7 +157,7 @@ func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	press(t, m, key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
 	mustContain(t, m, "删除项目？", "不会删除目录或会话")
 	press(t, m, key(tea.KeyEnter)) // default 取消
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	m.picker.selected = 2
 	press(t, m, key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter), key('y'))
 	var del proto.ProjectRef
@@ -174,6 +174,7 @@ func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 }
 
 func TestStartupAsksToNameTheProject(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	projectDaemon(d, []proto.Project{{Name: "elsewhere", Cwd: "/elsewhere", LastUsed: 3}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
@@ -187,6 +188,7 @@ func TestStartupAsksToNameTheProject(t *testing.T) {
 }
 
 func TestProjectListUnavailable(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodProjectsList, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "project list unavailable"}
@@ -200,6 +202,7 @@ func TestProjectListUnavailable(t *testing.T) {
 }
 
 func TestProjectDropdownAddCentresBesideInspector(t *testing.T) {
+	t.Parallel()
 	m, _ := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
 	m.openProjectForm(false, nil)
@@ -210,6 +213,7 @@ func TestProjectDropdownAddCentresBesideInspector(t *testing.T) {
 }
 
 func TestProjectDropdownFitsSmallScreens(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/a"}, {Name: "project", Cwd: "/project"}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
@@ -233,18 +237,16 @@ func TestProjectDropdownFitsSmallScreens(t *testing.T) {
 
 // methods drains the requests the daemon has seen so far.
 func methods(d *fakeDaemon) []string {
-	var out []string
-	for {
-		select {
-		case f := <-d.requests:
-			out = append(out, f.Method)
-		case <-time.After(60 * time.Millisecond):
-			return out
-		}
+	frames := queued(d)
+	out := make([]string, 0, len(frames))
+	for _, f := range frames {
+		out = append(out, f.Method)
 	}
+	return out
 }
 
 func TestWorkspaceProjectMatching(t *testing.T) {
+	t.Parallel()
 	projects := []proto.Project{
 		{Name: "root", Cwd: "/", LastUsed: 9},
 		{Name: "app", Cwd: "/srv/app/", LastUsed: 1},
@@ -289,6 +291,7 @@ func TestWorkspaceProjectMatching(t *testing.T) {
 
 // Starting in a project's subdirectory selects it for this client only.
 func TestStartupSelectsWorkspaceProjectWithoutUse(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.launchCwd, m.opts.Cwd, m.cur.cwd = "/srv/app/pkg", "/srv/app/pkg", "/srv/app/pkg"
 	projectDaemon(d, []proto.Project{{Name: "other", Cwd: "/other", LastUsed: 9}, {Name: "srv", Cwd: "/srv", LastUsed: 8}, {Name: "app", Cwd: "/srv/app", LastUsed: 1}})
@@ -301,12 +304,13 @@ func TestStartupSelectsWorkspaceProjectWithoutUse(t *testing.T) {
 	// its own selection and says nothing.
 	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{{Name: "other", Cwd: "/other", LastUsed: 10}, {Name: "app", Cwd: "/srv/app", LastUsed: 1}, {Name: "srv", Cwd: "/srv", LastUsed: 8}}}))
 	require.That(t, m.selected.Name == "app" && m.opts.Cwd == "/srv/app", m.selected)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // With a daemon address, the client's own directory is tried first, then
 // the daemon's default directory; an unknown local path is never offered.
 func TestStartupWithAddressPrefersLocalWorkspace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ local, want, cwd string }{
 		{"/home/u/work/x", "work", "/home/u/work"},
 		{"/home/u/elsewhere", "project", "/project"},
@@ -326,6 +330,7 @@ func TestStartupWithAddressPrefersLocalWorkspace(t *testing.T) {
 
 // --continue waits for the first project list: the project may move.
 func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ launch, want string }{{"/project", "workspace"}, {"/project/sub", "workspace"}} {
 		m, d := wideFixture(t)
 		m.opts.Continue = true
@@ -351,6 +356,7 @@ func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
 
 // A reordered or edited list keeps the dropdown on the same rows.
 func TestProjectPickerKeepsRowsAcrossReorder(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	list := projectDaemon(d, []proto.Project{{Name: "project", Cwd: "/project", LastUsed: 3}, {Name: "beta", Cwd: "/b", LastUsed: 2}, {Name: "gamma", Cwd: "/g", LastUsed: 1}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
@@ -394,6 +400,7 @@ func TestProjectPickerKeepsRowsAcrossReorder(t *testing.T) {
 }
 
 func TestProjectFormNoSoftLockOnDisconnectAndBusy(t *testing.T) {
+	t.Parallel()
 	// Submitting while disconnected must warn without setting busy or locking the form.
 	m, _ := wideFixture(t)
 	m.conn = nil

@@ -18,6 +18,7 @@ func footerQuotas() []PlanQuota {
 
 // The rendered cells match the exported ranges at every width.
 func TestSidebarFooterCellsMatchRendering(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	for _, quotas := range [][]PlanQuota{nil, footerQuotas()} {
 		for inner := 0; inner <= 50; inner++ {
@@ -47,6 +48,7 @@ func TestSidebarFooterCellsMatchRendering(t *testing.T) {
 }
 
 func TestSidebarFooterUsageForms(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	quotas := footerQuotas()
 	for _, tc := range []struct {
@@ -71,6 +73,7 @@ func TestSidebarFooterUsageForms(t *testing.T) {
 
 // Compact shares keep the plugin's tone colors; separators are dim.
 func TestSidebarFooterCompactColors(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Error, theme.Warning, theme.Dim = "#ff0000", "#ffaa00", "#555555"
 	quotas := []PlanQuota{{RemainingPercent: 5, Tone: "danger"}, {RemainingPercent: 20, Tone: "warning"}, {RemainingPercent: 90}}
@@ -86,6 +89,7 @@ func TestSidebarFooterCompactColors(t *testing.T) {
 // A named daemon shows "● name ›"; the range covers the whole label, long and
 // wide names are cut by cells, and plans keep room for compact shares.
 func TestSidebarFooterDaemonName(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	for _, tc := range []struct {
 		name   string
@@ -122,6 +126,7 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 }
 
 func TestSidebarFooterSeparatorClusters(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"a\u0600", "x\u0d4e", "\ufe0fa"} {
 		ctx := SidebarContext{DaemonName: name, Usage: []PlanQuota{{RemainingPercent: 50}}}
 		line := sidebarFooterLine(ctx, 27, testTheme())
@@ -135,6 +140,7 @@ func TestSidebarFooterSeparatorClusters(t *testing.T) {
 }
 
 func TestSidebarFooterConnectionColor(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Accent, theme.Muted = "#abcdef", "#555555"
 	require.That(t, strings.Contains(sidebarFooterLine(SidebarContext{SettingsHover: true}, 20, theme), paint("󰒓", theme.Accent)))
@@ -147,6 +153,7 @@ func TestSidebarFooterConnectionColor(t *testing.T) {
 
 // The footer shows without plans and is always the last row.
 func TestSidebarFooterAlwaysPinned(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	for _, height := range []int{4, 5, 12} {
 		ctx := SidebarContext{Connected: true}
@@ -166,6 +173,7 @@ func TestSidebarFooterAlwaysPinned(t *testing.T) {
 // A footer with only hover details shows a neutral entry inside its own range
 // and the frame lists the details after any meters, at every width.
 func TestSidebarFooterDetailsOnly(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	for inner := 0; inner <= 40; inner++ {
 		ctx := SidebarContext{UsageMore: true, Connected: true, DaemonName: "home"}
@@ -203,6 +211,7 @@ func TestSidebarFooterDetailsOnly(t *testing.T) {
 
 // The sidebar detail also uses these rows.
 func TestPlanUsageRows(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Warning, theme.Error = "#d75f00", "#d70000"
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -239,6 +248,7 @@ func TestPlanUsageRows(t *testing.T) {
 }
 
 func TestMeterPresetsAndStyledDetails(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	th.Error = "#d70000"
 	now := time.Unix(12345, 0)
@@ -272,6 +282,7 @@ func TestMeterPresetsAndStyledDetails(t *testing.T) {
 }
 
 func TestSidebarPlanUsageStatusRow(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Warning, theme.Error, theme.Dim = "#d75f00", "#d70000", "#667788"
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

@@ -57,6 +57,7 @@ func userHeader(t *testing.T, m *Model, text string) (int, int) {
 }
 
 func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese} {
 		m, d, src := forkFixture(t, lang)
 		label := lang.Text("[Fork from here]", "[从此轮fork]")
@@ -107,6 +108,7 @@ func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 }
 
 func TestForkImportsNewFileOnce(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.English)
 	const path = "/sessions/reused.jsonl"
 	other := m.addTab(src.cwd)
@@ -126,6 +128,7 @@ func TestForkImportsNewFileOnce(t *testing.T) {
 }
 
 func TestForkFileOpenFailure(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.English)
 	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnknown, Message: "outcome unknown"}))
 	src.editor.SetValue("original")
@@ -170,6 +173,7 @@ func TestForkFileOpenFailure(t *testing.T) {
 }
 
 func TestForkButtonHiddenWhereCovered(t *testing.T) {
+	t.Parallel()
 	m, _, src := forkFixture(t, i18n.Chinese)
 	x, y := userHeader(t, m, "first question")
 	visible := func() bool {
@@ -216,6 +220,7 @@ func TestForkButtonHiddenWhereCovered(t *testing.T) {
 }
 
 func TestForkStaleAndRefusedReplies(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.Chinese)
 	x, y := userHeader(t, m, "first question")
 	m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
@@ -229,7 +234,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 	})
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionFork, nil)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, len(m.tabs) == tabs && firstMatch(m.tabs, func(t *tab) bool { return sameFile(t.file, "/sessions/late.jsonl") }) == nil, "stale reply opened a tab")
 	src.forking = false
 
@@ -262,7 +267,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 			m.toast = toast{}
 			drain(t, m, m.requestFork(src, "u1/0"))
 			expect(t, d, proto.MethodSessionFork, nil)
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 			require.Thatf(t, !src.forking && src.session == "a" && m.cur == src && len(m.tabs) == tabs, "%v: source tab disturbed", c.err)
 			want := lang.Text(c.en, c.zh)
 			require.Thatf(t, strings.Contains(m.toast.text, want), "%s %v: toast %q lacks %q", lang, c.err, m.toast.text, want)
@@ -272,11 +277,12 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 }
 
 func TestForkLocalRefusals(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.English)
 	// The running turn is refused locally without a request.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Busy = true })
 	drain(t, m, m.requestFork(src, "u2/0"))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, !(src.forking) && strings.Contains(m.toast.text, "still running"), m.toast.text)
 	// Disconnecting forgets an in-flight fork and says the result is unknown.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Busy = false })
@@ -286,6 +292,7 @@ func TestForkLocalRefusals(t *testing.T) {
 }
 
 func TestLogicalForkOpensChild(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.English)
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
@@ -316,6 +323,7 @@ func TestLogicalForkOpensChild(t *testing.T) {
 }
 
 func TestLogicalForkMouseDeliveryUnknown(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.English)
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
@@ -330,10 +338,11 @@ func TestLogicalForkMouseDeliveryUnknown(t *testing.T) {
 	var fp proto.SessionForkParams
 	expect(t, d, proto.MethodSessionFork, &fp)
 	require.That(t, fp.Entry == "u1/0" && m.cur == src && !src.forking && strings.Contains(m.toast.text, "history list"), fp)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestLogicalForkRejectsUnexpectedTarget(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.English)
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
@@ -350,10 +359,11 @@ func TestLogicalForkRejectsUnexpectedTarget(t *testing.T) {
 	src.forking, src.logicalID = true, "rebound"
 	drain(t, m, m.forkReady(r, proto.SessionForked{LogicalID: "child", ParentLogicalID: "parent", NativeID: "x", Turn: 1, Cwd: "/project"}))
 	require.That(t, m.cur == src && !src.forking, "opened a stale fork")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestForkCommandListsTurns(t *testing.T) {
+	t.Parallel()
 	m, d, src := forkFixture(t, i18n.Chinese)
 	typeText(t, m, "/fork")
 	press(t, m, key(tea.KeyEnter))

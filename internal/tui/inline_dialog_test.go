@@ -10,12 +10,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestInlineDialogLeavesComposerUsable(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	typeText(t, m, "draft")
@@ -39,10 +39,11 @@ func TestInlineDialogLeavesComposerUsable(t *testing.T) {
 }
 
 func TestInlineDialogShortcutHints(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"tui.input.submit":"alt+enter","tui.select.confirm":[],"tui.select.cancel":"ctrl+u"}}`), 0600))
-	_, keys, err := config.ReadPreferences().Load()
+	_, keys, err := m.stateStore().ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = keys
 	tb := focusLive(t, m, d, "a")
@@ -62,6 +63,7 @@ func TestInlineDialogShortcutHints(t *testing.T) {
 }
 
 func TestInlineQuestionnaire(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	questions := []view.Question{
@@ -116,6 +118,7 @@ func TestInlineQuestionnaire(t *testing.T) {
 }
 
 func TestQuestionnaireInitialSelectionForDefaultsAndSaved(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 
@@ -183,6 +186,7 @@ func TestQuestionnaireInitialSelectionForDefaultsAndSaved(t *testing.T) {
 }
 
 func TestQuestionnaireNavigationAndLiteralInput(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	const literal = `"a\u200d"`
@@ -208,6 +212,7 @@ func TestQuestionnaireNavigationAndLiteralInput(t *testing.T) {
 }
 
 func TestQuestionnaireReadLongReview(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	q := view.Question{Question: "Notes?", Answer: &view.QuestionAnswer{Custom: []string{strings.Repeat("word ", 430) + "FINISH"}}}
@@ -228,6 +233,7 @@ func TestQuestionnaireReadLongReview(t *testing.T) {
 }
 
 func TestInlineDialogReviewScroll(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	withDialogs(t, m, "a", proto.Dialog{ID: "review", Method: "select", Title: "Review", Message: "First answer\n" + strings.Repeat("Another\n", 40) + "Last answer", Options: []string{"Edit", "Send"}})
@@ -249,6 +255,7 @@ func TestInlineDialogReviewScroll(t *testing.T) {
 }
 
 func TestInlineDialogWrappedOptions(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("保留完整的 mixed文字", 8) + "末尾"
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
@@ -277,6 +284,7 @@ func TestInlineDialogWrappedOptions(t *testing.T) {
 }
 
 func TestInputWithSuggestions(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"second", "sec"} {
 		t.Run(value, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -298,6 +306,7 @@ func TestInputWithSuggestions(t *testing.T) {
 }
 
 func TestInlineDialogQueueSurvivesResubscribe(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	first := proto.Dialog{ID: "one", Method: "input", Title: "First", Created: 1}
@@ -321,6 +330,7 @@ func TestInlineDialogQueueSurvivesResubscribe(t *testing.T) {
 }
 
 func TestInlineDialogScrollAndClick(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items[0].Text = strings.Repeat("earlier message\n\n", 100)

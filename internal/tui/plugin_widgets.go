@@ -60,7 +60,7 @@ func (m *Model) togglePluginWidget(w proto.PluginWidget, draft *dashboardPage) e
 		} else {
 			hidden = append(hidden, w.ID)
 		}
-		if err := config.SaveHiddenPluginSidebar(hidden); err != nil {
+		if err := m.stateStore().SaveHiddenPluginSidebar(hidden); err != nil {
 			return err
 		}
 		m.opts.HiddenPluginSidebar = hidden
@@ -80,7 +80,7 @@ func (m *Model) togglePluginWidget(w proto.PluginWidget, draft *dashboardPage) e
 		return out
 	}
 	layout := set(m.opts.Dashboard)
-	if err := config.SaveDashboardLayout(layout); err != nil {
+	if err := m.stateStore().SaveDashboardLayout(layout); err != nil {
 		return err
 	}
 	m.opts.Dashboard = layout

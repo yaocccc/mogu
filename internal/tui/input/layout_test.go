@@ -10,6 +10,7 @@ import (
 )
 
 func TestResizeClearsInitialNewlineScroll(t *testing.T) {
+	t.Parallel()
 	e := New()
 	e.Area.Focus()
 	e.SetValue("first line")
@@ -23,6 +24,7 @@ func TestResizeClearsInitialNewlineScroll(t *testing.T) {
 }
 
 func TestResizeUsesNativeWordWrap(t *testing.T) {
+	t.Parallel()
 	e := New()
 	e.Area.Focus()
 	e.SetValue("123456789012345 123456789012345 123456789012345")
@@ -41,6 +43,7 @@ func TestResizeUsesNativeWordWrap(t *testing.T) {
 }
 
 func TestResizePreservesUnlimitedContentAndCursor(t *testing.T) {
+	t.Parallel()
 	e := New()
 	e.Area.Focus()
 	e.Resize(40, 4)

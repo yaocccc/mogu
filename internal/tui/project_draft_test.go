@@ -11,6 +11,7 @@ import (
 )
 
 func TestDraftProjectHomeCommand(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/alpha"}, {Name: "project", Cwd: "/project"}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
@@ -27,6 +28,7 @@ func TestDraftProjectHomeCommand(t *testing.T) {
 }
 
 func TestDraftProjectPicker(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) {
 		t.Error("draft selection created a backend session")

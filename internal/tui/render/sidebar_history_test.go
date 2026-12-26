@@ -9,6 +9,7 @@ import (
 )
 
 func TestSidebarHistoryHoverPaint(t *testing.T) {
+	t.Parallel()
 	theme, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	// Hover adds the active-session background across the whole content
@@ -66,6 +67,7 @@ func backgroundCells(line, bg string) []bool {
 }
 
 func TestRowHighlightSurvivesResets(t *testing.T) {
+	t.Parallel()
 	line := paint("a", "#ff0000") + "\x1b[38;2;0;0;0mb\x1b[39m" + "\x1b[0mc\x1b[mdz"
 	theme := testTheme()
 	got := rowHighlight(line, 8, theme)
@@ -80,6 +82,7 @@ func TestRowHighlightSurvivesResets(t *testing.T) {
 }
 
 func TestSidebarHistoryAgePadding(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{1, 40} {
 		ctx := SidebarContext{History: make([]string, count), HistoryMeta: []SidebarHistoryMeta{{Age: "12m"}}}
 		ctx.History[0] = strings.Repeat("标题", 20)
@@ -94,6 +97,7 @@ func TestSidebarHistoryAgePadding(t *testing.T) {
 }
 
 func TestSidebarRecentWindow(t *testing.T) {
+	t.Parallel()
 	for _, height := range []int{20, 36, 60} {
 		for _, n := range []int{3, 5, 6, 40} {
 			ctx := SidebarContext{ProjectCwd: "/project", History: make([]string, n), HistoryOffset: 100}
@@ -109,6 +113,7 @@ func TestSidebarRecentWindow(t *testing.T) {
 }
 
 func TestSidebarFiveRecentsWithActiveCards(t *testing.T) {
+	t.Parallel()
 	for _, height := range []int{20, 24, 36} {
 		l := SidebarGeometry(height, SidebarContext{ProjectCwd: "/project", OpenCount: 12, History: make([]string, HistoryPreview)})
 		require.That(t, l.HistoryCount == 5 && l.OpenCount > 0 && l.HistoryStart+5 <= l.UsageRow, l)
@@ -116,6 +121,7 @@ func TestSidebarFiveRecentsWithActiveCards(t *testing.T) {
 }
 
 func TestSidebarEmptyActiveYieldsToRecents(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ height, emptyRows int }{{36, 3}, {15, 3}, {14, 3}, {13, 1}, {12, 1}, {11, 0}, {10, 0}} {
 		ctx := SidebarContext{ProjectCwd: "/project", History: []string{"one", "two", "three", "four", "five"}}
 		l := SidebarGeometry(tc.height, ctx)
@@ -130,6 +136,7 @@ func TestSidebarEmptyActiveYieldsToRecents(t *testing.T) {
 }
 
 func TestSidebarScrollUsesDividerColor(t *testing.T) {
+	t.Parallel()
 	const height = 36
 	for _, name := range []string{config.DefaultThemeName, "gradient-amber", "solid-jade"} {
 		theme, err := config.LoadTheme(name)
@@ -148,6 +155,7 @@ func TestSidebarScrollUsesDividerColor(t *testing.T) {
 }
 
 func TestSidebarHistoryViewport(t *testing.T) {
+	t.Parallel()
 	theme, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: 6}
@@ -175,6 +183,7 @@ func TestSidebarHistoryViewport(t *testing.T) {
 }
 
 func TestSidebarHistoryGeometry(t *testing.T) {
+	t.Parallel()
 	theme, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	for _, height := range []int{1, 12, 17, 20, 24, 36, 38} {
@@ -199,6 +208,7 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 }
 
 func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
+	t.Parallel()
 	colors := sessionPalette(testTheme())
 	const title = "修复 👩‍💻 café 登录"
 	for _, width := range []int{1, 7, 12, 30} {
@@ -218,6 +228,7 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 }
 
 func TestSidebarCheckoutPrefix(t *testing.T) {
+	t.Parallel()
 	colors := sessionPalette(testTheme())
 	meta := SidebarHistoryMeta{Depth: 2, Checkout: "fix-PR2", Status: "working"}
 	for _, frame := range []int{0, 12, 19} {
@@ -231,6 +242,7 @@ func TestSidebarCheckoutPrefix(t *testing.T) {
 }
 
 func TestSidebarThreadIndentationBounded(t *testing.T) {
+	t.Parallel()
 	colors := sessionPalette(testTheme())
 	if got := ansi.Strip(colors.historyRow("child", 30, SidebarHistoryMeta{Depth: 2}, 0)); !strings.Contains(got, "  ↳ child") {
 		t.Fatalf("lost indentation: %q", got)

@@ -9,6 +9,7 @@ import (
 )
 
 func TestToolDetailsCannotPublishHistoryOrActions(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 80, 24)
 	item := resolvedItem()
 	item.Details = raw(map[string]any{

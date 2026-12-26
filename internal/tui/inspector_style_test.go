@@ -16,6 +16,7 @@ import (
 // the framed assistant message but draws results as a gutter; the button ends
 // inside that compact frame, not at the pane edge.
 func TestToolInspectorStyles(t *testing.T) {
+	t.Parallel()
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		for _, w := range []int{160, 70} {
 			checkToolInspectorStyle(t, style, w)
@@ -24,6 +25,7 @@ func TestToolInspectorStyles(t *testing.T) {
 }
 
 func TestDisplayHeaderInspect(t *testing.T) {
+	t.Parallel()
 	item := resolvedItem()
 	item.Display.Plugin = item.ToolName
 	item.Display.Timer = &view.DisplayTimer{StartedAt: 1000, FinishedAt: 15000}

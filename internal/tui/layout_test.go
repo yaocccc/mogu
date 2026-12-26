@@ -16,6 +16,7 @@ import (
 )
 
 func TestLayoutNeverOverflows(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	sizes := [][2]int{{1, 1}, {4, 3}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}
 	checkSizes := func() {
@@ -53,6 +54,7 @@ func TestLayoutNeverOverflows(t *testing.T) {
 }
 
 func TestSidebarNewSessionOpensDraft(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
@@ -61,11 +63,12 @@ func TestSidebarNewSessionOpensDraft(t *testing.T) {
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
 	drain(t, m, m.update(tea.MouseClickMsg{X: 3, Y: layout.NewRow, Button: tea.MouseLeft}))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, m.sid() == "" && m.cur.unlisted() && !m.showDashboard(m.cur), "New session did not open a draft")
 }
 
 func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 88, 28, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 40)})
 	tb.follow = true
 	tb.editor.SetValue("draft")
@@ -89,10 +92,9 @@ func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {
 
 	// An obsolete user binding must not intercept another action on the same key.
 	dir := t.TempDir()
-	t.Setenv(proto.EnvStateDir, dir)
 	prefs := `{"keybindings":{"mogu.todos.toggle":"alt+s"}}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "tui.json"), []byte(prefs), 0600))
-	_, keys, err := config.ReadPreferences().Load()
+	_, keys, err := config.Store{Dir: dir}.ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = keys
 	press(t, m, key('s', tea.ModAlt))
@@ -100,6 +102,7 @@ func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {
 }
 
 func TestIdleClientDoesNotTick(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	if ok, _ := m.needsTick(time.Now()); ok {
 		t.Fatal("idle client ticks")
@@ -111,6 +114,7 @@ func TestIdleClientDoesNotTick(t *testing.T) {
 }
 
 func TestSwitchingSessionsKeepsDialogPending(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.acceptLive(nil)
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a"}, {Session: "b"}}}))
@@ -121,7 +125,7 @@ func TestSwitchingSessionsKeepsDialogPending(t *testing.T) {
 		require.That(t, f.Method == proto.MethodSessionsList || f.Method == proto.MethodSessionsDirs, "unexpected request before switching", f.Method)
 	}
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown, tea.ModCtrl))
-	noRequest(t, d) // no answer was sent
+	noQueuedRequest(t, d) // no answer was sent
 	require.That(t, m.sid() == "b" && m.top() == nil && m.cur.ask == nil, "did not switch away from the dialog")
 	press(t, m, key(tea.KeyUp, tea.ModCtrl))
 	p := m.cur.ask

@@ -66,6 +66,7 @@ func onlyToolView(t *testing.T, d *fakeDaemon, tb *tab, item, target string) {
 }
 
 func TestToolViewReconnect(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"named", "pending"} {
 		t.Run(tc, func(t *testing.T) {
 			m, d, tb := toolViewSession(t, 52, 26)
@@ -155,6 +156,7 @@ func nextToolReply(t *testing.T, m *Model) tea.Cmd {
 }
 
 func TestToolViewInflight(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"success", "changed", "failure"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, tb := toolViewSession(t, 52, 24)
@@ -220,6 +222,7 @@ func showToolSummary(t *testing.T, m *Model, d *fakeDaemon) {
 }
 
 func TestToolViewSummaryFocus(t *testing.T) {
+	t.Parallel()
 	for _, width := range []int{36, 80} {
 		t.Run(itoa(width), func(t *testing.T) {
 			m, d, tb := toolViewSession(t, width, 24)
@@ -247,6 +250,7 @@ func TestToolViewSummaryFocus(t *testing.T) {
 }
 
 func TestToolViewSummaryWideFocus(t *testing.T) {
+	t.Parallel()
 	m, d, _ := toolViewSession(t, 300, 24)
 	showToolSummary(t, m, d)
 	before := rowsOf(m)
@@ -261,6 +265,7 @@ func TestToolViewSummaryWideFocus(t *testing.T) {
 }
 
 func TestToolViewSummaryPartial(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ visible, target string }{
 		{"Check widths", "target-1"},
 		{"continued", "target-0"},
@@ -286,6 +291,7 @@ func TestToolViewSummaryPartial(t *testing.T) {
 }
 
 func TestToolViewFocusExpired(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"gone", "changed", "offscreen", "duplicate", "paste", "logical"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, tb := toolViewSession(t, 160, 24)
@@ -323,8 +329,10 @@ func TestToolViewFocusExpired(t *testing.T) {
 }
 
 func TestToolViewRevalidateBinding(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"epoch", "logical", "handle", "daemon", "plugin", "tool", "parent", "row", "duplicate", "no logical proof", "file alone"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			m, d, tb := toolViewSession(t, 160, 26)
 			if mode == "file alone" {
 				tb.logicalID, tb.snapshot.Meta.LogicalID = "", ""
@@ -377,6 +385,7 @@ func TestToolViewRevalidateBinding(t *testing.T) {
 }
 
 func TestToolViewFoldReadAndBack(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 50, 23)
 	tb.editor.SetValue("draft")
 	answer := func(text string) {
@@ -411,6 +420,7 @@ func TestToolViewFoldReadAndBack(t *testing.T) {
 }
 
 func TestToolViewUnavailable(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"empty", "duplicate", "blank", "missing parent"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, tb := toolViewSession(t, 50, 20)
@@ -464,6 +474,7 @@ func refreshToolPanel(t *testing.T, m *Model, d *fakeDaemon, result proto.ToolVi
 }
 
 func TestToolViewRefreshBrowser(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 52, 21)
 	page := func(keys, version string) proto.ToolViewResult {
 		var rows []view.DisplayRow
@@ -514,6 +525,7 @@ func TestToolViewRefreshBrowser(t *testing.T) {
 }
 
 func TestToolViewRefreshLocalFolds(t *testing.T) {
+	t.Parallel()
 	for _, keys := range []string{"stable", "missing", "duplicate", "became duplicate", "was duplicate"} {
 		t.Run(keys, func(t *testing.T) {
 			m, d, tb := toolViewSession(t, 52, 24)
@@ -555,6 +567,7 @@ func TestToolViewRefreshLocalFolds(t *testing.T) {
 }
 
 func TestToolViewRefreshPreviewIdentity(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"stable", "missing", "duplicate", "removed"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, tb := toolViewSession(t, 52, 24)
@@ -604,6 +617,7 @@ func TestToolViewRefreshPreviewIdentity(t *testing.T) {
 }
 
 func TestToolViewSummaryItem(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 52, 28)
 	item := childTool()
 	item.ToolID = "other-id"
@@ -625,6 +639,7 @@ func TestToolViewSummaryItem(t *testing.T) {
 }
 
 func TestToolViewMalformedReplyDisconnects(t *testing.T) {
+	t.Parallel()
 	m, _, tb := toolViewSession(t, 80, 24)
 	r := request{method: proto.MethodSessionToolView, tab: tb.id, session: tb.session, epoch: tb.epoch}
 	cmd := m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: json.RawMessage(`"not-an-object"`)}})

@@ -12,6 +12,7 @@ import (
 )
 
 func TestBackendToolsRefreshAndRetry(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{Hostname: "box"})
 	empty := proto.BackendTools{Instances: []proto.BackendToolSettings{}}
@@ -55,6 +56,7 @@ func TestBackendToolsRefreshAndRetry(t *testing.T) {
 }
 
 func TestBackendToolsSettings(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
@@ -127,6 +129,7 @@ func TestBackendToolsSettings(t *testing.T) {
 }
 
 func TestBackendToolsSplit(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Hostname: "box"})
@@ -176,6 +179,7 @@ func TestBackendToolsSplit(t *testing.T) {
 }
 
 func TestBackendToolsNavigation(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage(i18n.English)
 	m.setInfo(proto.DaemonInfo{Hostname: "box"})

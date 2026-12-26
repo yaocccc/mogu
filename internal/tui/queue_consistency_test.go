@@ -10,6 +10,7 @@ import (
 )
 
 func TestPlainSendAlwaysNext(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"idle", "busy", "slash prompt", "only steer offered", "thinking mismatch"} {
 		t.Run(tc, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -36,6 +37,7 @@ func TestPlainSendAlwaysNext(t *testing.T) {
 }
 
 func TestExplicitSteerGates(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"new", "idle", "not offered", "route", "thinking", "read only", "syncing", "command", "no active route"} {
 		t.Run(tc, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -75,6 +77,7 @@ func TestExplicitSteerGates(t *testing.T) {
 }
 
 func TestTUIQueueCancelReadOnlyAndSessionScope(t *testing.T) {
+	t.Parallel()
 	m, d, x := ownerFixture(t)
 	x.logicalID = "L"
 	x.snapshot.Meta.LogicalID = "L"
@@ -118,6 +121,7 @@ func TestTUIQueueCancelReadOnlyAndSessionScope(t *testing.T) {
 }
 
 func TestTUIStopWithPendingAndResumeAfterPause(t *testing.T) {
+	t.Parallel()
 	m, d, x := ownerFixture(t)
 	x.logicalID = "L"
 	x.snapshot.Meta.LogicalID = "L"

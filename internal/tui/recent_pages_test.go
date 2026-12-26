@@ -42,6 +42,7 @@ func scrollToRecentEnd(t *testing.T, m *Model) {
 }
 
 func TestRecentActionsKeepFullSidebar(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.sideFocus, m.choice = true, sideHome
@@ -57,6 +58,7 @@ func TestRecentActionsKeepFullSidebar(t *testing.T) {
 }
 
 func TestRecentScrollToActions(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage("en")
 	m.update(tea.WindowSizeMsg{Width: 106, Height: 24})
@@ -91,6 +93,7 @@ func TestRecentScrollToActions(t *testing.T) {
 }
 
 func TestRecentButtons(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage("en")
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, ""), nil))
@@ -143,6 +146,7 @@ func TestRecentButtons(t *testing.T) {
 }
 
 func TestRecentFinalPageWaitingForTitles(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.setLanguage("zh")
 	m.mergeRecent(nil, "", recentPage(0, "last"))
@@ -161,6 +165,7 @@ func TestRecentFinalPageWaitingForTitles(t *testing.T) {
 }
 
 func TestSidebarRecentScroll(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	serve := func(pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
@@ -243,6 +248,7 @@ func TestSidebarRecentScroll(t *testing.T) {
 }
 
 func TestRecentShortRefresh(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.mergeRecent(nil, "", recentPage(0, "second"))
 	m.mergeRecent(nil, "second", recentPage(20, ""))
@@ -257,6 +263,7 @@ func TestRecentShortRefresh(t *testing.T) {
 }
 
 func TestSidebarCtrlRInert(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
 	drain(t, m, m.history())
@@ -270,6 +277,7 @@ func TestSidebarCtrlRInert(t *testing.T) {
 }
 
 func TestSidebarRecentStale(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)

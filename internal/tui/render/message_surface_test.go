@@ -22,6 +22,7 @@ func surfaceRGB(t *testing.T, sgr string) [3]float64 {
 }
 
 func TestMessageBackgroundAdaptsToTheme(t *testing.T) {
+	t.Parallel()
 	for _, bg := range []string{"#1e1e2e", "#fafafa", ""} {
 		theme := config.Theme{MessageStyle: config.MessageStyle2, Background: bg, Text: "#c0c0c0", Accent: "#5fd7ff"}
 		if bg == "#fafafa" {
@@ -50,6 +51,7 @@ func TestMessageBackgroundAdaptsToTheme(t *testing.T) {
 }
 
 func TestMinimalTokenBadgeBesideSummary(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ID: "t", Role: "tool", ToolName: "bash", Arguments: json.RawMessage(`{"command":"ls"}`), HasResult: true, EstimatedTokens: 1200}
 	for _, style := range []string{config.MessageStyle2, config.MessageStyle3} {
 		theme := testTheme()
@@ -68,6 +70,7 @@ func TestMinimalTokenBadgeBesideSummary(t *testing.T) {
 }
 
 func TestMessageFramesTouchWithoutAddedBlankRows(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "u", Role: "user", Text: "你好", MessageIndex: 1}, {ID: "a", Role: "assistant", Text: "Hello", MessageIndex: 2}, {ID: "s", Role: "system", Text: "Context compacted — earlier messages retained\nSummary", MessageIndex: 3}, {ID: "u2", Role: "user", Text: "Next", MessageIndex: 4}}
 	doc := Transcript(items, testTheme(), Options{Width: 80, MessageCount: 4})
 	for _, line := range strings.Split(ansi.Strip(doc.FullText()), "\n") {
@@ -82,6 +85,7 @@ func TestMessageFramesTouchWithoutAddedBlankRows(t *testing.T) {
 	require.That(t, strings.Contains(ansi.Strip(paragraph.FullText()), "first") && strings.Contains(ansi.Strip(paragraph.FullText()), "second"), "source paragraph lost")
 }
 func TestCollapsedToolGroupCarriesLastMessageOrdinal(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "t1", Role: "tool", ToolName: "read", Text: "a", MessageIndex: 2}, {ID: "t2", Role: "tool", ToolName: "read", Text: "b", MessageIndex: 3}, {ID: "a", Role: "assistant", Text: "after", MessageIndex: 4}}
 	closed := Transcript(items, testTheme(), Options{Width: 80, MessageCount: 4})
 	group := blockByID(t, closed, "tool-group:t1")
@@ -91,6 +95,7 @@ func TestCollapsedToolGroupCarriesLastMessageOrdinal(t *testing.T) {
 }
 
 func TestShortBubbleFitsContentAndTitle(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		role, text, title string
 		width             int
@@ -118,6 +123,7 @@ func TestShortBubbleFitsContentAndTitle(t *testing.T) {
 }
 
 func TestBubbleMarkdownPaddingAndCodeIndentation(t *testing.T) {
+	t.Parallel()
 	d := Transcript([]view.Item{{ID: "code", Role: "assistant", Text: "```text\n    alpha  beta\n      gamma\n```"}}, testTheme(), Options{Width: 132})
 	plain := ansi.Strip(d.FullText())
 	require.Thatf(t, strings.Contains(plain, "    alpha  beta") && strings.Contains(plain, "      gamma"), "code spacing lost: %q", plain)
@@ -130,6 +136,7 @@ func TestBubbleMarkdownPaddingAndCodeIndentation(t *testing.T) {
 }
 
 func TestSystemBubbleSynopsisAndBlockOffsets(t *testing.T) {
+	t.Parallel()
 	original := []view.Item{{ID: "u", Role: "user", Text: "你好"}, {ID: "s", Role: "system", Text: "Context compacted — earlier messages retained\n# Summary\nKeep important context.\nHIDDEN_FULL_SUMMARY"}, {ID: "a", Role: "assistant", Text: "A short answer"}, {ID: "t", Role: "tool", ToolName: "bash", Text: "tool output"}}
 	saved := append([]view.Item(nil), original...)
 	d := Transcript(original, testTheme(), Options{Width: 80})
@@ -148,6 +155,7 @@ func TestSystemBubbleSynopsisAndBlockOffsets(t *testing.T) {
 }
 
 func TestCompactBubblesLongTextAndNarrowWidths(t *testing.T) {
+	t.Parallel()
 	for _, width := range []int{1, 8, 16, 60, 132} {
 		for _, role := range []string{"user", "assistant", "system"} {
 			unicodeItem := view.Item{ID: "unicode", Role: role, Text: "你好 é 👩‍💻"}

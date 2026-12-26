@@ -16,7 +16,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/secure/securetest"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -50,8 +49,9 @@ func watchClosed(t *testing.T, v watchMsg, why string) {
 }
 
 func TestActiveParkPendingTitle(t *testing.T) {
-	m, d := activeFixture(t)
-	require.NoError(t, config.UpdateActive("local", map[string]int64{"old": 1}))
+	t.Parallel()
+	m, d := netActiveFixture(t)
+	require.NoError(t, m.stateStore().UpdateActive("local", map[string]int64{"old": 1}))
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "old"}}, Total: 1, TitlesPending: true}, nil
 	})
@@ -63,12 +63,13 @@ func TestActiveParkPendingTitle(t *testing.T) {
 }
 
 func TestActiveFollowedPendingTitles(t *testing.T) {
+	t.Parallel()
 	t.Run("startup", func(t *testing.T) { followedPendingTitles(t, false) })
 	t.Run("reconnect", func(t *testing.T) { followedPendingTitles(t, true) })
 }
 
 func followedPendingTitles(t *testing.T, reconnect bool) {
-	m, _ := activeFixture(t)
+	m, _ := netActiveFixture(t)
 	b := &fakeDaemon{requests: make(chan proto.Frame, 8), handlers: map[string]handler{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := securetest.Accept(w, r, switchCredential)
@@ -94,9 +95,9 @@ func followedPendingTitles(t *testing.T, reconnect bool) {
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 13, StartedAt: 10}}, nil, &targets)
-	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
-	require.NoError(t, config.SetDaemonFollowAtStartup(url, true))
-	require.NoError(t, config.UpdateActive(url, map[string]int64{"remote": 2, "named": 1}))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(url, "Build", switchCredential, true))
+	require.NoError(t, m.stateStore().SetDaemonFollowAtStartup(url, true))
+	require.NoError(t, m.stateStore().UpdateActive(url, map[string]int64{"remote": 2, "named": 1}))
 	b.on(proto.MethodSessionsLive, liveRows())
 	b.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "remote"}, {LogicalID: "named", Name: "Known"}}, Total: 2, TitlesPending: true}, nil
@@ -143,7 +144,8 @@ func followedPendingTitles(t *testing.T, reconnect bool) {
 }
 
 func TestActiveFollowedLateTitles(t *testing.T) {
-	m, _ := activeFixture(t)
+	t.Parallel()
+	m, _ := netActiveFixture(t)
 	s := &daemonScope{cards: make(map[*tab]parkedCard)}
 	var list proto.SessionsListResult
 	requested := map[string]int{}
@@ -179,7 +181,8 @@ func TestActiveFollowedLateTitles(t *testing.T) {
 }
 
 func TestMultiDaemonActive(t *testing.T) {
-	m, a := wideFixture(t)
+	t.Parallel()
+	m, a := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	m.acceptLive(nil)
 	original := focusLive(t, m, a, "a")
@@ -243,7 +246,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	url := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 8, StartedAt: 2, Now: nowB.UnixMilli(), DefaultCwd: "/project"}}, nil, &targets)
-	require.NoError(t, config.AddVerifiedDaemon(url, "Bee", switchCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(url, "Bee", switchCredential, true))
 	m.openDaemonMenu()
 	press(t, m, key(tea.KeyDown))
 	require.That(t, len(targets) == 0)
@@ -270,7 +273,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	require.That(t, m.top() != nil && m.top().session == "")
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.cur == bee && original.editor.Value() == "private draft A")
-	noRequest(t, b)
+	noQueuedRequest(t, b)
 	b.on(proto.MethodSessionsLive, func(f proto.Frame) (any, *proto.Error) { return list, nil })
 	b.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		var q proto.SessionsListParams
@@ -326,7 +329,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	require.That(t, params.Cursor == "more-b" && params.ProjectCwd == "/project" && params.Cwd == "" && params.Indexed && params.Limit == 20, params)
 	ws, layout = sideLayout(m)
 	require.That(t, slices.Contains(ws.History, "Updated B") && slices.Contains(ws.History, "Older B"), ws.History)
-	noRequest(t, a)
+	noQueuedRequest(t, a)
 	choices = m.sideChoices()
 	rows = m.sessionRows(choices, layout)
 	require.That(t, len(rows) == 4 && rows[1].Status == "input" && rows[1].Name == "Approval B" && rows[0].Name == "New work", rows)
@@ -343,8 +346,8 @@ func TestMultiDaemonActive(t *testing.T) {
 	drain(t, m, m.sidebarClick(x+width-2, y))
 	m.handle(update)
 	require.That(t, len(m.sideChoices().open) == 3 && m.cur == original)
-	noRequest(t, a)
-	noRequest(t, b)
+	noQueuedRequest(t, a)
+	noQueuedRequest(t, b)
 	// Completion leaves a readable card. Open it by stable ID even if
 	// the old handle has been reclaimed since the background update.
 	m.handle(watchMsg{watch: first.watch, conn: first.conn, info: first.info})
@@ -385,13 +388,14 @@ func TestMultiDaemonActive(t *testing.T) {
 }
 
 func TestActiveKeepsWorkspace(t *testing.T) {
-	m, a := wideFixture(t)
+	t.Parallel()
+	m, a := netWideFixture(t)
 	keyA := m.daemonKey()
 	b, keyB := newFakeDaemon(t)
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{keyB: {PID: 8, StartedAt: 2, DefaultCwd: "/bee"}}, nil, &targets)
-	require.NoError(t, config.SetDaemonAlias(keyA, "Host A"))
-	require.NoError(t, config.AddVerifiedDaemon(keyB, "Host B", switchCredential, true))
+	require.NoError(t, m.stateStore().SetDaemonAlias(keyA, "Host A"))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(keyB, "Host B", switchCredential, true))
 	for d, cwd := range map[*fakeDaemon]string{a: "/project", b: "/bee"} {
 		d.on(proto.MethodSessionsLive, liveRows())
 		d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
@@ -430,13 +434,13 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 		drain(t, m, m.sidebarKey("enter"))
 		require.That(t, m.cur == bTab && bTab.ready && m.daemonKey() == keyB)
 		flush(b)
-		noRequest(t, a)
+		noQueuedRequest(t, a)
 	}
 	visitB()
 	ctx, layout := sideLayout(m)
 	require.Thatf(t, ctx.ProjectName == before.ProjectName && ctx.ProjectCwd == before.ProjectCwd &&
 		ctx.DaemonName == before.DaemonName && slices.Equal(ctx.History, before.History) && ctx.HistoryOffset == before.HistoryOffset, "chat replaced workspace: %+v", ctx)
-	last, err := config.LastDaemon()
+	last, err := m.stateStore().LastDaemon()
 	require.NoError(t, err)
 	require.That(t, last == keyA)
 	st := m.openDaemonMenuAt(0)
@@ -450,7 +454,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	require.That(t, prompt.Session == "a" && prompt.Text == "only B")
 	drain(t, m, m.abort())
 	expect(t, b, proto.MethodSessionAbort, nil)
-	noRequest(t, a)
+	noQueuedRequest(t, a)
 	flush(b)
 	// Mouse selection from RECENTS still opens the saved row on A.
 	x, _ := m.sideContent()
@@ -463,7 +467,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 		require.That(t, opened.LogicalID == id && opened.File == "", opened, id)
 	}
 	require.That(t, m.cur.logicalID == want && m.cur.ready && m.daemonKey() == keyA && m.workspace == nil)
-	noRequest(t, b)
+	noQueuedRequest(t, b)
 
 	visitB()
 	_, layout = sideLayout(m)
@@ -475,14 +479,14 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	var created proto.SessionNewParams
 	expect(t, a, proto.MethodSessionNew, &created)
 	require.That(t, created.Cwd == "/project")
-	noRequest(t, b)
+	noQueuedRequest(t, b)
 
 	visitB()
 	drain(t, m, m.openProjectPicker())
 	expect(t, a, proto.MethodProjectsList, nil)
 	require.That(t, m.picker != nil && m.projects[0].Name == "Project /project")
 	m.picker = nil
-	noRequest(t, b)
+	noQueuedRequest(t, b)
 
 	visitB()
 	m.sideFocus, m.choice = true, m.sideChoices().recentStart()
@@ -492,7 +496,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	var deleted proto.SessionsDeleteParams
 	expect(t, a, proto.MethodSessionsDelete, &deleted)
 	require.That(t, deleted.File == want)
-	noRequest(t, b)
+	noQueuedRequest(t, b)
 
 	visitB()
 	// Closing the last remote chat must not strand a default draft on B.
@@ -517,7 +521,9 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 }
 
 func TestDaemonWatchLifecycle(t *testing.T) {
-	m, _ := wideFixture(t)
+	t.Parallel()
+	m, _ := netWideFixture(t)
+	m.watchRetryBase = time.Millisecond
 	life, cancel := context.WithCancel(m.ctx)
 	defer cancel()
 	m.ctx = life
@@ -528,7 +534,7 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	switchConnect(m, infos, nil, &targets)
 	b.on(proto.MethodSessionsLive, liveRows(proto.SessionInfo{Session: "s", LogicalID: "id", Status: proto.StatusWorking,
 		WorkingStartedAt: nowB.Add(-time.Minute).UnixMilli()}))
-	require.NoError(t, config.AddVerifiedDaemon(url, "", switchCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(url, "", switchCredential, true))
 	it := daemonItem{key: url, url: url, saved: true, ready: true}
 	require.That(t, m.startWatch(it, 0) == nil)
 	// The re-pair below will restore this parked workspace, including its draft.
@@ -552,11 +558,11 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	require.That(t, m.watches[url] == nil && m.handle(v) == nil)
 	watchClosed(t, v, "stopping the monitor did not close connection")
 	_, rejected := newGuardedDaemon(t)
-	require.NoError(t, config.AddVerifiedDaemon(rejected, "", switchCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(rejected, "", switchCredential, true))
 	m.parked[rejected] = &daemonScope{key: rejected, url: rejected, visited: true}
 	refusal := watchStep(t, m.startWatch(m.parked[rejected].item(), 0))
 	require.That(t, m.handle(refusal) == nil && m.watches[rejected].refused)
-	saved, err := config.SavedDaemonToken(rejected)
+	saved, err := m.stateStore().SavedDaemonToken(rejected)
 	require.That(t, err == nil && saved == switchCredential)
 	v = watchStep(t, m.startWatch(it, 0))
 	m.handle(v)
@@ -577,7 +583,8 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 }
 
 func TestWatchTitlesChunksOver200(t *testing.T) {
-	m, _ := wideFixture(t)
+	t.Parallel()
+	m, _ := netWideFixture(t)
 	life, cancel := context.WithCancel(m.ctx)
 	defer cancel()
 	m.ctx = life

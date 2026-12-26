@@ -24,6 +24,7 @@ func timerCard(start time.Time) view.PluginCard {
 }
 
 func TestPluginTimerClock(t *testing.T) {
+	t.Parallel()
 	for _, surface := range []string{"dashboard", "sidebar", "modal"} {
 		t.Run(surface, func(t *testing.T) {
 			m, d := wideFixture(t)
@@ -64,6 +65,7 @@ func TestPluginTimerClock(t *testing.T) {
 }
 
 func TestPluginTimerNamedInspector(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 52, 21)
 	card := timerCard(time.Date(2000, 1, 1, 0, 0, 25, 0, time.UTC)) // synctest epoch + 25s
 	d.on(proto.MethodSessionToolView, fixedReply(proto.ToolViewResult{Open: view.PluginView{Container: "inspector", Title: "Report", Blocks: card.Blocks}}, nil))
@@ -84,6 +86,7 @@ func TestPluginTimerNamedInspector(t *testing.T) {
 }
 
 func TestPluginTimerBrowser(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	synctest.Test(t, func(t *testing.T) {
 		m.skew = 37 * time.Second
@@ -101,6 +104,7 @@ func TestPluginTimerBrowser(t *testing.T) {
 }
 
 func TestPluginTimerHiddenBranchStops(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
@@ -123,6 +127,7 @@ func TestPluginTimerHiddenBranchStops(t *testing.T) {
 }
 
 func TestPluginTimerFinishedIdle(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})

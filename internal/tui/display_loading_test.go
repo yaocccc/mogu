@@ -8,6 +8,7 @@ import (
 )
 
 func TestDisplayLoadingViewports(t *testing.T) {
+	t.Parallel()
 	m, _, tb := toolViewSession(t, 160, 40)
 	item := resolvedItem()
 	row := &item.Display.Blocks[0].Rows[0]

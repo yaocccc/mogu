@@ -53,14 +53,18 @@ func ValidateDaemonProfile(rawURL, name, token string) (string, error) {
 // no token file is created. Other daemons' names and tokens are unchanged.
 // When tui.json cannot be written the previous tokens are restored.
 func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
+	return (Store{}).AddVerifiedDaemon(rawURL, name, token, remember)
+}
+
+func (s Store) AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 	u, err := ValidateDaemonProfile(rawURL, name, token)
 	if err != nil {
 		return err
 	}
 	name, _ = normalizeDaemonAlias(name)
 	key := DaemonAliasKey(u, false)
-	return editPreferences(func() error {
-		prefs := ReadPreferences()
+	return s.editPreferences(func() error {
+		prefs := s.ReadPreferences()
 		list, err := prefs.DaemonBookmarks()
 		if err != nil {
 			return err
@@ -83,6 +87,6 @@ func AddVerifiedDaemon(rawURL, name, token string, remember bool) error {
 				return err
 			}
 		}
-		return commitWithToken(key, token, updates)
+		return s.commitWithToken(key, token, updates)
 	})
 }

@@ -30,6 +30,7 @@ func sideDivider(m *Model) int {
 }
 
 func TestSidebarDividerResizes(t *testing.T) {
+	t.Parallel()
 	m, _, tb := wideLiveFixture(t)
 	typeText(t, m, "keep this draft")
 	screen(m)
@@ -78,6 +79,7 @@ func TestSidebarDividerResizes(t *testing.T) {
 }
 
 func TestDividerGestureGuards(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	x := sideDivider(m)
@@ -124,6 +126,7 @@ func TestDividerGestureGuards(t *testing.T) {
 }
 
 func TestDetailDividerResizes(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
 	screen(m)
@@ -183,6 +186,7 @@ func TestDetailDividerResizes(t *testing.T) {
 
 // Text in the details pane is still selected by dragging next to the border.
 func TestDetailTextSelectionBesideTheDivider(t *testing.T) {
+	t.Parallel()
 	m, _ := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
 	screen(m)
@@ -196,6 +200,7 @@ func TestDetailTextSelectionBesideTheDivider(t *testing.T) {
 }
 
 func TestTranscriptScrollbar(t *testing.T) {
+	t.Parallel()
 	var long []string
 	for i := range 80 {
 		long = append(long, "row "+itoa(i))
@@ -247,6 +252,7 @@ func TestTranscriptScrollbar(t *testing.T) {
 }
 
 func TestTranscriptThumb(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ total, height, offset, start, size int }{
 		{10, 10, 0, 0, 0},
 		{5, 10, 0, 0, 0},

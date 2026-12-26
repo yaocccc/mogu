@@ -50,7 +50,7 @@ func (m *Model) preferredThinking(r proto.ModelRoute) string {
 	if len(r.Thinking) == 0 {
 		return ""
 	}
-	saved := config.RouteThinking.Values(&m.routeThinking)[m.thinkingKey(r)]
+	saved := m.stateStore().RouteValues(config.RouteThinking, &m.routeThinking)[m.thinkingKey(r)]
 	for _, level := range []string{saved, "high", "medium", "xhigh"} {
 		if level != "" && slices.Contains(r.Thinking, level) {
 			return level
@@ -60,13 +60,13 @@ func (m *Model) preferredThinking(r proto.ModelRoute) string {
 }
 
 func (m *Model) rememberThinking(key, level string) {
-	if err := config.RouteThinking.Save(&m.routeThinking, key, level); err != nil {
+	if err := m.stateStore().SaveRoute(config.RouteThinking, &m.routeThinking, key, level); err != nil {
 		m.warn(m.tr("Could not save thinking preference", "思考档位偏好保存失败"))
 	}
 }
 
 func (m *Model) speedPrefs() map[string]string {
-	return config.RouteSpeed.Values(&m.routeSpeed)
+	return m.stateStore().RouteValues(config.RouteSpeed, &m.routeSpeed)
 }
 
 // preferredSpeed is this client's saved native speed for the route, or ""
@@ -83,7 +83,7 @@ func (m *Model) preferredSpeed(r proto.ModelRoute) string {
 
 // rememberSpeed saves an explicit level; "" (auto) clears the choice.
 func (m *Model) rememberSpeed(r proto.ModelRoute, level string) error {
-	return config.RouteSpeed.Save(&m.routeSpeed, m.thinkingKey(r), level)
+	return m.stateStore().SaveRoute(config.RouteSpeed, &m.routeSpeed, m.thinkingKey(r), level)
 }
 
 // draftDefault is a suggestion, not a staged pick. A partial catalog may
@@ -91,7 +91,7 @@ func (m *Model) rememberSpeed(r proto.ModelRoute, level string) error {
 func (m *Model) draftDefault(rows []proto.ModelRoute, backend string) proto.ModelRoute {
 	var saved string
 	if key := m.daemonKey(); key != "" {
-		saved = config.LastRoute.Values(&m.lastRoute)[key]
+		saved = m.stateStore().RouteValues(config.LastRoute, &m.lastRoute)[key]
 	}
 	var first proto.ModelRoute
 	for _, r := range rows {
@@ -344,7 +344,7 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	if !modelPick {
 		m.rememberThinking(m.thinkingKey(r), level)
 	} else if key := m.daemonKey(); key != "" {
-		if err := config.LastRoute.Save(&m.lastRoute, key, id); err != nil {
+		if err := m.stateStore().SaveRoute(config.LastRoute, &m.lastRoute, key, id); err != nil {
 			return m.warn(m.tr("Could not save model preference", "模型偏好保存失败"))
 		}
 	}

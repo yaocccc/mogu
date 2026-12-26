@@ -61,7 +61,10 @@ func normalizeDaemonAlias(name string) (string, error) {
 
 // DaemonAliases returns canonical names. Malformed values are never overwritten.
 func DaemonAliases() (map[string]string, error) {
-	return ReadPreferences().DaemonAliases()
+	return (Store{}).DaemonAliases()
+}
+func (s Store) DaemonAliases() (map[string]string, error) {
+	return s.ReadPreferences().DaemonAliases()
 }
 func (a Preferences) DaemonAliases() (map[string]string, error) {
 	if a.err != nil {
@@ -86,6 +89,10 @@ func (a Preferences) DaemonAliases() (map[string]string, error) {
 // SetDaemonAlias names the daemon with alias key (or address) key; an empty
 // name clears it. Other tui.json preferences are kept.
 func SetDaemonAlias(key, name string) error {
+	return (Store{}).SetDaemonAlias(key, name)
+}
+
+func (s Store) SetDaemonAlias(key, name string) error {
 	key = canonicalAliasKey(key)
 	if key == "" {
 		return errDaemonURL
@@ -94,8 +101,8 @@ func SetDaemonAlias(key, name string) error {
 	if err != nil {
 		return err
 	}
-	return editPreferences(func() error {
-		aliases, err := DaemonAliases()
+	return s.editPreferences(func() error {
+		aliases, err := s.DaemonAliases()
 		if err != nil {
 			return err
 		}
@@ -104,6 +111,6 @@ func SetDaemonAlias(key, name string) error {
 		} else {
 			aliases[key] = name
 		}
-		return commitPrefs(map[string]any{daemonAliasesKey: aliases})
+		return s.commit(map[string]any{daemonAliasesKey: aliases})
 	})
 }

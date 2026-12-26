@@ -9,6 +9,7 @@ import (
 
 // Compaction summaries start folded and unfold on click, like the Web client.
 func TestCompactionSummaryClickExpands(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = []view.Item{{ID: "c", Role: "system",

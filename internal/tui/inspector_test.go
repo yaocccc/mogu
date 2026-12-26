@@ -91,6 +91,7 @@ func wheelAt(m *Model, x, y int, down bool) {
 func rowsOf(m *Model) []string { return strings.Split(screen(m), "\n") }
 
 func TestToolInspectorHoverOpenScrollClose(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	rect := inspectTarget(t, m, false)
 	require.That(t, !strings.Contains(screen(m), m.toolInspectButton()), "button without hover")
@@ -157,6 +158,7 @@ func TestToolInspectorHoverOpenScrollClose(t *testing.T) {
 // Below 144 columns the open inspector hides the sidebar; below 96 there is
 // none anyway: 80×24 splits 54 + 26.
 func TestToolInspectorSplitSizes(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ w, h, side, main, detail int }{{120, 36, 0, 80, 40}, {80, 24, 0, 54, 26}, {144, 40, 30, 66, 48}} {
 		m, _ := inspectorFixture(t, c.w, c.h, writeTool())
 		clickInspectTarget(t, m, false)
@@ -169,6 +171,7 @@ func TestToolInspectorSplitSizes(t *testing.T) {
 
 // Below 60 columns the details replace the main pane and own the keys.
 func TestToolInspectorFullscreen(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 50, 24, writeTool())
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorFullscreen(), "not full screen")
@@ -193,6 +196,7 @@ func TestToolInspectorFullscreen(t *testing.T) {
 
 // Built-in tools open their full output in the details pane.
 func TestToolInspectorShowsFullBuiltInOutput(t *testing.T) {
+	t.Parallel()
 	var out []string
 	for i := 1; i <= 30; i++ {
 		out = append(out, fmt.Sprintf("BIG_LINE_%d", i))
@@ -214,6 +218,7 @@ func TestToolInspectorShowsFullBuiltInOutput(t *testing.T) {
 
 // No button on folded cards, under a popup or toast, or on short screens.
 func TestToolInspectorButtonHidden(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 72, 36, writeTool())
 	rect := inspectTarget(t, m, false)
 
@@ -249,6 +254,7 @@ func TestToolInspectorButtonHidden(t *testing.T) {
 
 // The parent keeps its own inspector button alongside declared child rows.
 func TestToolInspectorDisplayChild(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 160, 40)
 	s := screen(m)
 	require.Thatf(t, strings.Contains(s, "Port cards") && strings.Contains(s, "Check widths"), "child card not rendered by the tool views:\n%s", s)
@@ -270,6 +276,7 @@ func TestToolInspectorDisplayChild(t *testing.T) {
 
 // The inspector belongs to its tab: switching closes it for good.
 func TestToolInspectorClosesOnTabSwitch(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 160, Height: 40})
 	a := focusLive(t, m, d, "a")

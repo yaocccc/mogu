@@ -12,6 +12,7 @@ import (
 )
 
 func TestPlanUsageFooterPreservesShortRegression(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Warning, theme.Error, theme.Dim = "#d75f00", "#d70000", "#667788"
 	meters := PluginMeters([]view.PluginMeter{
@@ -64,6 +65,7 @@ func TestPlanUsageFooterPreservesShortRegression(t *testing.T) {
 }
 
 func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	sessions := []SessionRow{
 		{Name: "Optimize session loading", Short: "π", Project: "mogu", Status: "working", Elapsed: "2m", Selected: true},
@@ -147,6 +149,7 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 }
 
 func TestSidebarVisualAcceptanceGallery(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Warning, theme.Error, theme.Dim = "#d75f00", "#d70000", "#667788"
 

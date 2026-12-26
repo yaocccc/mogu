@@ -35,6 +35,7 @@ func openRoutedPreview(t *testing.T, m *Model, d *fakeDaemon, rows []proto.Model
 }
 
 func TestRoutePanelRefreshOnOpen(t *testing.T) {
+	t.Parallel()
 	x := &tab{id: 1, cwd: "/project"}
 	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, conn: &client.Client{},
 		previews: map[string]*proto.ModelsPreviewResult{x.cwd: {Routes: routeRowsFixture()}}}
@@ -54,16 +55,18 @@ func TestRoutePanelRefreshOnOpen(t *testing.T) {
 }
 
 func TestModelPanelEmptyPreview(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{}, nil))
 	openPanel(t, m)
 	require.That(t, req(t, d).Method == proto.MethodModelsPreview, "expected a route preview")
 	mustContain(t, m, "mogud doctor")
 	mustNotContain(t, m, "正在加载", "pi 登录")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{}, nil))
 
@@ -82,7 +85,7 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 	x.editor.SetValue("unsent")
 	m.send(false)
 	require.That(t, x.editor.Value() == "unsent" && strings.Contains(m.toast.text, "mogud doctor") && !x.creating, m.toast)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	rows := routeRowsFixture()
 	rows[1].Available = false
@@ -90,7 +93,7 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 	x.draftRoute = "B" // A usable alternative must not bypass a stale selection.
 	m.send(false)
 	require.That(t, strings.Contains(m.toast.text, "选择模型") && !strings.Contains(m.toast.text, "mogud doctor"), m.toast)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	openRoutedPreview(t, m, d, rows)
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 28})
@@ -102,6 +105,7 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 }
 
 func TestRoutePickerBackendFilters(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows = append(rows, proto.ModelRoute{RouteID: "C", BackendID: "pi", BackendName: "main", Model: "unsafe\x1b[31m", Reason: "denied\x1b[31m\nnow"})
@@ -131,9 +135,10 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	mustNotContain(t, m, "tab 后端", " models")
 	box, _, _ := m.footerGeom(x)
 	require.That(t, box.w > 0 && box.header == 0, "single-backend draft should not have a header")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 func TestBackendTabsLayoutAndClicks(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[0].BackendName, rows[1].BackendName = "Pi", "Codex"
@@ -157,10 +162,11 @@ func TestBackendTabsLayoutAndClicks(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 22, Height: 15})
 	mustContain(t, m, "Codex", "Thinking")
 	mustNotContain(t, m, "1 model")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestModelGroupReopensAll(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	m.key(key(tea.KeyTab))
@@ -172,6 +178,7 @@ func TestModelGroupReopensAll(t *testing.T) {
 }
 
 func TestBoundModelTitle(t *testing.T) {
+	t.Parallel()
 	m, x := nativeRouteFixture()
 	m.lay.mainW = 80
 	m.lay.model = hitRect{w: 10, y: 16}
@@ -190,6 +197,7 @@ func TestBoundModelTitle(t *testing.T) {
 }
 
 func TestModelPanelKeyboardSettings(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	m.dismissFooter(x)
@@ -218,10 +226,11 @@ func TestModelPanelKeyboardSettings(t *testing.T) {
 	m.key(key(tea.KeyUp))
 	m.key(key(tea.KeyEscape))
 	require.That(t, !x.footer.pinned && x.draftRoute == "A", "esc applied a model")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestAllRoutesGroupedByBackend(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[0].BackendName, rows[0].Model = "Codex", "alpha"
@@ -244,10 +253,11 @@ func TestAllRoutesGroupedByBackend(t *testing.T) {
 	m.key(key(tea.KeyUp))
 	m.key(key(tea.KeyEnter))
 	require.That(t, x.draftRoute == "C", "model selection changed after grouping")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestRouteCursorUsesSessionBackground(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	rows := routeRowsFixture()
 	rows[0].Model, rows[1].Model = "alpha", "beta"
@@ -274,10 +284,11 @@ func TestRouteCursorUsesSessionBackground(t *testing.T) {
 	for i, name := range map[int]string{first: "alpha", second: "beta"} {
 		require.Thatf(t, strings.Contains(raw[i], paint(name, m.opts.Theme.Text)) && strings.Contains(raw[i], "\x1b[48;2;57;64;66m"), "hover and cursor should preserve normal model text: %q", raw[i])
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestInputFooterBackend(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	x := m.cur
 	rows := routeRowsFixture()
@@ -315,6 +326,7 @@ func TestInputFooterBackend(t *testing.T) {
 }
 
 func TestLastRouteAcrossClients(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[1].RouteID, rows[1].BackendID = "opaque/B:2", rows[0].BackendID
@@ -323,7 +335,7 @@ func TestLastRouteAcrossClients(t *testing.T) {
 	require.That(t, x.draftRoute == rows[1].RouteID, "confirmation did not stage the model")
 	noQueuedRequest(t, d)
 
-	other := &Model{daemonURL: m.daemonURL, previews: map[string]*proto.ModelsPreviewResult{x.cwd: {Routes: rows}}}
+	other := &Model{opts: Options{StateDir: m.opts.StateDir}, daemonURL: m.daemonURL, previews: map[string]*proto.ModelsPreviewResult{x.cwd: {Routes: rows}}}
 	draft := &tab{cwd: x.cwd}
 	r, _ := other.nextRoute(draft)
 	require.Thatf(t, r.RouteID == rows[1].RouteID, "fresh client got %q, want confirmed %q", r.RouteID, rows[1].RouteID)
@@ -336,8 +348,9 @@ func TestLastRouteAcrossClients(t *testing.T) {
 }
 
 func TestLastRouteSaveFailure(t *testing.T) {
+	t.Parallel()
 	m, _, x := routedFixture(t)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	const invalid = `{"lastRoute":false,"theme":"keep"}`
 	require.NoError(t, os.WriteFile(path, []byte(invalid), 0600))
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
@@ -350,6 +363,7 @@ func TestLastRouteSaveFailure(t *testing.T) {
 }
 
 func TestRouteThinkingDraft(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[1].Thinking = []string{"low", "xhigh", "medium"}
@@ -378,6 +392,7 @@ func TestRouteThinkingDraft(t *testing.T) {
 }
 
 func TestReconnectKeepsSpeedUntilModelsReady(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	r := routeRowsFixture()[0]
 	r.Speeds = []string{"normal", "fast"}
@@ -405,6 +420,7 @@ func TestReconnectKeepsSpeedUntilModelsReady(t *testing.T) {
 }
 
 func TestClientLocalTurnSettings(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	other, peer, y := boundFixture(t)
 	r := routeRowsFixture()[0]
@@ -439,6 +455,7 @@ func TestClientLocalTurnSettings(t *testing.T) {
 }
 
 func TestRouteThinkingOnlyRemembersAcceptedSelection(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	x.session, x.ready = "h", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx", ActiveRoute: "A"}
@@ -454,6 +471,7 @@ func TestRouteThinkingOnlyRemembersAcceptedSelection(t *testing.T) {
 }
 
 func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	x := m.cur
 	rows := routeRowsFixture()
@@ -471,6 +489,7 @@ func TestRouteThinkingWithoutPreferredLevel(t *testing.T) {
 }
 
 func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	x.session, x.logicalID, x.ready = "h", "logical", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "logical", Source: "cx", ActiveRoute: "A", BindingEpoch: 4}
@@ -501,7 +520,7 @@ func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodOperationsGet, &ref)
 	require.That(t, ref.OperationID == submit.OperationID, ref)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // Startup is read-only. Neither the first connection nor reconnect should
@@ -519,6 +538,7 @@ func checkStartupRead(t *testing.T, method string) {
 // The public WebSocket contract is exercised on a second connection. The
 // only legal recovery for the original ID is a status read, never submit.
 func TestTUIRouteReconnectQuery(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID = "L"
@@ -558,6 +578,7 @@ func TestTUIRouteReconnectQuery(t *testing.T) {
 }
 
 func TestTUIRouteMouseStagesWithoutWrite(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	x.editor.SetValue("keep")
@@ -569,10 +590,11 @@ func TestTUIRouteMouseStagesWithoutWrite(t *testing.T) {
 	require.That(t, x.footer.cursor == 1 && x.footer.pinned && x.draftRoute == "", "clicking a backend heading must not move or apply the cursor")
 	clickAt(t, m, m.lay.mainX+box.x+3, first+3)
 	require.That(t, x.draftRoute == "B" && x.editor.Value() == "keep", "mouse did not stage exact second route")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestTUILogicalIDsWithoutNegotiation(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsLive, fixedReply(proto.SessionsLive{}, nil))
 	d.on(proto.MethodSessionOpen, func(f proto.Frame) (any, *proto.Error) {
@@ -610,6 +632,7 @@ func TestTUILogicalIDsWithoutNegotiation(t *testing.T) {
 	require.That(t, m.byLogical("a").editor.Value() == "draft:a", "alias scope collision")
 }
 func TestTUIDraftObserverReadOnly(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	x.session, x.logicalID, x.ready = "h", "L", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", ReadOnly: true, Phase: proto.PhaseLive}
@@ -622,6 +645,7 @@ func TestTUIDraftObserverReadOnly(t *testing.T) {
 }
 
 func TestColdRouteChoiceDoesNotBypassReadOnly(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	x.session, x.logicalID, x.ready = "h", "L", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx", Phase: proto.PhaseCold, Availability: "available"}
@@ -636,6 +660,7 @@ func TestColdRouteChoiceDoesNotBypassReadOnly(t *testing.T) {
 }
 
 func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.ready = true
@@ -667,6 +692,7 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 }
 
 func TestDraftPartialCatalogFallback(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[0].Speeds = []string{"normal", "fast"}
@@ -695,6 +721,7 @@ func TestDraftPartialCatalogFallback(t *testing.T) {
 }
 
 func TestDraftReleasedAfterDefinitiveCreationResult(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"not_written", "discarded_empty", "create_unknown"} {
 		x := &tab{id: 1, creationID: "op"}
 		m := &Model{daemonScope: daemonScope{tabs: []*tab{x}}}
@@ -705,6 +732,7 @@ func TestDraftReleasedAfterDefinitiveCreationResult(t *testing.T) {
 }
 
 func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"not_written", "discarded_empty", "create_unknown", "creating", "bound", "acknowledged", "lookup_failed"} {
 		t.Run(state, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -779,6 +807,7 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 }
 
 func TestModelGroupSwitchReturnsFocusToList(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	for _, k := range []tea.KeyPressMsg{key(tea.KeyTab), key(tea.KeyTab, tea.ModShift)} {
@@ -794,6 +823,7 @@ func TestModelGroupSwitchReturnsFocusToList(t *testing.T) {
 }
 
 func TestModelPanelArrowsSwitchGroups(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	x.draftRoute = "B"
 	openRoutedPreview(t, m, d, routeRowsFixture())
@@ -815,11 +845,12 @@ func TestModelPanelArrowsSwitchGroups(t *testing.T) {
 	require.That(t, x.footer.focus == 1, x.footer.focus)
 	m.key(key(tea.KeyRight))
 	require.That(t, x.footer.backend == "cx" && x.footer.focus == 1, "→ on Thinking switched the group")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // A focused setting row only gains a background: same text and columns.
 func TestSettingFocusOnlyBackground(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	x.draftRoute = "A"
 	rows := routeRowsFixture()
@@ -840,6 +871,7 @@ func TestSettingFocusOnlyBackground(t *testing.T) {
 }
 
 func TestModelPanelKeyboardFastmode(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	native := proto.ModelRoute{RouteID: "c", BackendID: "cx", Provider: "codex", Model: "gpt-x", Available: true, Thinking: []string{"low", "high"}, Speeds: []string{"normal", "fast"}}
 	x.draftRoute = "c"
@@ -855,7 +887,7 @@ func TestModelPanelKeyboardFastmode(t *testing.T) {
 	m.key(key(tea.KeyLeft))
 	row, _ = m.fastRow(x)
 	require.That(t, row.value == "auto" && x.draftThinking == thinking && x.draftRoute == "c", "Fastmode keys changed more than the speed")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func thinkingFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
@@ -871,10 +903,11 @@ func thinkingFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 }
 
 func TestLiveThinkingReplacesProjectLevels(t *testing.T) {
+	t.Parallel()
 	m, d, x := thinkingFixture(t)
 	x.snapshot.Meta.Phase = proto.PhaseCold
 	drain(t, m, m.activate(x))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	meta := x.meta()
 	meta.Phase = proto.PhaseLive
 	cmd := event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 1, Meta: &meta})
@@ -885,10 +918,11 @@ func TestLiveThinkingReplacesProjectLevels(t *testing.T) {
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	require.That(t, x.nextThinking == "low", "Shift+Tab used stale levels", x.nextThinking)
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: 2, Meta: &meta}))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestThinkingDraftRevalidatedAtCreation(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	r := proto.ModelRoute{RouteID: "A", BackendID: "pi", Model: "astra", Available: true, Thinking: []string{"xhigh"}}
 	pv := &proto.ModelsPreviewResult{Current: routeModel(r), Thinking: "xhigh", Routes: []proto.ModelRoute{r}}
@@ -914,6 +948,7 @@ func TestThinkingDraftRevalidatedAtCreation(t *testing.T) {
 }
 
 func TestThinkingRevalidatedBeforeBusySend(t *testing.T) {
+	t.Parallel()
 	m, d, x := thinkingFixture(t)
 	x.snapshot.Meta.Busy, x.snapshot.Meta.Thinking, x.snapshot.Meta.ActiveThinking = true, "xhigh", "xhigh"
 	x.snapshot.Meta.Intents = []string{"next", "steer"}
@@ -934,6 +969,7 @@ func TestThinkingRevalidatedBeforeBusySend(t *testing.T) {
 }
 
 func TestLiveThinkingDropsOldModelLookup(t *testing.T) {
+	t.Parallel()
 	m, old := startupSessionModel(t)
 	x := m.cur
 	meta := x.meta()
@@ -946,6 +982,7 @@ func TestLiveThinkingDropsOldModelLookup(t *testing.T) {
 }
 
 func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"refusal", "receipt"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d, x := thinkingFixture(t)
@@ -967,7 +1004,7 @@ func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
 			require.That(t, x.nextRouteID == "A" && x.nextThinking == "xhigh" && !slices.Contains(m.thinkingLevels(x), "xhigh"), "changed choice or kept stale levels")
 			row := m.settingRow(x, false)
 			require.That(t, row.index >= 0 && row.values[row.index] == "high", row)
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 
 			// Only a new send may use the fallback, never an automatic retry.
 			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
@@ -982,6 +1019,7 @@ func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
 // A routed next input into an existing transcript keeps its echo from the
 // ACK until its native user item arrives, without counting older equal text.
 func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
+	t.Parallel()
 	setup := func(t *testing.T, state string) (*Model, *fakeDaemon, *tab) {
 		m, d, x := boundWithModels(t)
 		x.snapshot.Meta.Intents = []string{"next", "steer"}

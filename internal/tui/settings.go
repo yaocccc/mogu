@@ -173,19 +173,19 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 	case "language":
 		next := m.nextLanguage()
 		m.setLanguage(next)
-		if err := config.SaveLanguage(next); err != nil {
+		if err := m.stateStore().SaveLanguage(next); err != nil {
 			m.fail(m.tr("Language switched, but saving failed: ", "语言已切换，但保存失败：") + err.Error())
 		} else {
 			m.notice(m.tr("Language saved: ", "语言已保存：") + languageName(next))
 		}
 	case "links":
 		m.opts.LinkClick = m.nextLinkClick()
-		m.settingSaved(config.SaveLinkClick(m.opts.LinkClick), m.tr("Clicking files and links: ", "点击文件和链接：")+m.linkClickName(m.opts.LinkClick))
+		m.settingSaved(m.stateStore().SaveLinkClick(m.opts.LinkClick), m.tr("Clicking files and links: ", "点击文件和链接：")+m.linkClickName(m.opts.LinkClick))
 	case "messages":
 		styles := config.MessageStyles()
 		next := styles[(slices.Index(styles, m.opts.Theme.MessageStyle)+1)%len(styles)]
 		m.setMessageStyle(next)
-		m.settingSaved(config.SaveMessageStyle(next), m.tr("Message style: ", "消息列表样式：")+m.messageStyleName())
+		m.settingSaved(m.stateStore().SaveMessageStyle(next), m.tr("Message style: ", "消息列表样式：")+m.messageStyleName())
 	default:
 		return nil
 	}

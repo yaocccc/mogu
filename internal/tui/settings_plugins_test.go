@@ -24,6 +24,7 @@ func expectPluginState(t *testing.T, d *fakeDaemon, id string, enabled bool) {
 // Enter opens a plugin without writing. Left returns to the catalog first,
 // then switches groups; right always switches groups. Arrows never write.
 func TestSettingPluginArrowLevels(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Available: true}}}
@@ -59,6 +60,7 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 }
 
 func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	plugin := proto.PluginInfo{ID: "example", Name: "\x1b[31mSample\x1b[0m", Description: "静态\n简介\a", Available: true}
@@ -146,6 +148,7 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 }
 
 func TestSettingPluginColumns(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
 		m, d := wideFixture(t)
 		m.setLanguage(lang)
@@ -221,6 +224,7 @@ func TestSettingPluginColumns(t *testing.T) {
 }
 
 func TestSettingPluginFailureAndLateReplies(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	m.setLanguage(i18n.English)
@@ -268,6 +272,7 @@ func TestSettingPluginFailureAndLateReplies(t *testing.T) {
 }
 
 func TestSettingPluginEmptyAndScrolling(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return proto.PluginList{}, nil })
@@ -308,6 +313,7 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 }
 
 func TestSettingPluginDetailsFollowID(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
 		{Kind: "meter", ID: "deploy", Title: "Deploy"},
@@ -353,6 +359,7 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 }
 
 func TestSettingPluginReload(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{Hostname: "buildbox"})
 	info := proto.PluginInfo{ID: "demo", Name: "Demo", Active: true, Enabled: true, Available: true, Version: "2.0", ActiveVersion: "1.0", SourceChanged: true}

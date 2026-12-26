@@ -50,6 +50,7 @@ func usageRow(t *testing.T, m *Model) (x, y int) {
 // Native plan usage alone never reaches the sidebar footer: only a plugin
 // footer (daemon.info, then plugins.sidebarChanged replacements) does.
 func TestPlanUsageFromProtocol(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	drain(t, m, m.bootstrap())
 	syncDashboard(t, m)
@@ -73,6 +74,7 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 }
 
 func TestPlanUsageHoverDetail(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // the popup title is asserted in English
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
@@ -138,6 +140,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 // Details are hover-only rows: never in the compact row. A footer with only
 // details shows a neutral entry that opens them; removing them drops it.
 func TestPlanUsageHoverOnlyDetails(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
@@ -185,6 +188,7 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 }
 
 func TestMeterFooterPopoverModes(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.setLanguage(i18n.English)
 	f := fixtureFooter()
@@ -228,6 +232,7 @@ func TestMeterFooterPopoverModes(t *testing.T) {
 
 // A detail taller than the room above the footer scrolls instead of vanishing.
 func TestPlanUsageTallDetailScrolls(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 24})
@@ -272,6 +277,7 @@ func TestPlanUsageTallDetailScrolls(t *testing.T) {
 
 // The reset countdown uses the daemon's clock (DaemonInfo.Now offset).
 func TestPlanUsageCountdownUsesDaemonClock(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.skew = 2 * time.Hour
 	setFooter(m, &view.PluginFooter{Title: "Q", Meters: []view.PluginMeter{{Label: "Codex", Percent: 80, ResetAt: time.Now().Add(3 * time.Hour).UnixMilli()}}})
@@ -281,6 +287,7 @@ func TestPlanUsageCountdownUsesDaemonClock(t *testing.T) {
 }
 
 func TestPlanUsageNeverOverflows(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	setFooter(m, &view.PluginFooter{Title: "Plan usage", Meters: []view.PluginMeter{

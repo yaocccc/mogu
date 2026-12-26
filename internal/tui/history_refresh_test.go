@@ -12,6 +12,7 @@ import (
 )
 
 func TestHistoryRefreshChild(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	child := childTool()
@@ -81,6 +82,7 @@ func TestHistoryRefreshChild(t *testing.T) {
 }
 
 func TestHistoryRefreshIsolation(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"first", "preview", "empty ID", "other ID", "other index", "other tool", "other role", "source", "completed", "failed", "binding", "session", "switch", "disconnect", "generation", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			m, _ := modelFixture(t)

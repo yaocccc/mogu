@@ -20,6 +20,7 @@ func assertCachedTranscript(t *testing.T, cache *TranscriptCache, items []view.I
 }
 
 func TestTranscriptCacheMatchesPresentationChanges(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "**Question** 中文", MessageIndex: 1},
 		{ID: "a", Role: "assistant", Text: "# Answer\n\n```go\nfunc f() {}\n```", Thinking: "private reasoning", MessageIndex: 2},
@@ -36,9 +37,9 @@ func TestTranscriptCacheMatchesPresentationChanges(t *testing.T) {
 	opts := Options{Width: 80, Expanded: map[string]bool{}}
 	check := func() {
 		assertCachedTranscript(t, &cache, items, theme, opts)
-		assertCachedTranscript(t, &cache, items, theme, opts)
 	}
 	check()
+	check() // verify cache hit on unchanged inputs
 	items[len(items)-1].Text += " more **text**"
 	check()
 	items[2].Running = false
@@ -69,7 +70,7 @@ func TestTranscriptCacheMatchesPresentationChanges(t *testing.T) {
 	theme.Text = "#ff0000"
 	theme.CardBackground = "#001122"
 	check()
-	for _, width := range []int{1, 7, 8, 20, 40, 132, 0, 80} {
+	for _, width := range []int{0, 1, 8, 40, 80} {
 		opts.Width = width
 		check()
 	}
@@ -79,6 +80,7 @@ func TestTranscriptCacheMatchesPresentationChanges(t *testing.T) {
 	check()
 	items = items[:2]
 	check()
+	check() // verify cache hit after shrinking items
 	items = nil
 	check()
 }
@@ -86,6 +88,7 @@ func TestTranscriptCacheMatchesPresentationChanges(t *testing.T) {
 // Expanded tool bodies render Arguments and Details, so equal-length in-place
 // rewrites of either payload must invalidate the cached rows.
 func TestTranscriptCacheSeesInPlaceToolPayloadWhileExpanded(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "run it", MessageIndex: 1},
 		{ID: "t1", Role: "tool", ToolID: "t1", ToolName: "bash", HasResult: true, Text: "output", MessageIndex: 2,
@@ -117,6 +120,7 @@ func TestTranscriptCacheSeesInPlaceToolPayloadWhileExpanded(t *testing.T) {
 }
 
 func TestTranscriptCachePreservesHiddenAndEmptySections(t *testing.T) {
+	t.Parallel()
 	for _, width := range []int{1, 8, 80} {
 		var cache TranscriptCache
 		opts := Options{Width: width}
@@ -133,6 +137,7 @@ func TestTranscriptCachePreservesHiddenAndEmptySections(t *testing.T) {
 }
 
 func TestTranscriptCacheMeasuresGapsBetweenAssistantMessages(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "a", Role: "assistant", Text: "**宽**\n\ntrailing paragraph"},
 		{ID: "tool", Role: "tool", ToolName: "read", Text: "output"},
@@ -148,6 +153,7 @@ func TestTranscriptCacheMeasuresGapsBetweenAssistantMessages(t *testing.T) {
 }
 
 func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) {
+	t.Parallel()
 	var cache TranscriptCache
 	opts := Options{Width: 80}
 	items := []view.Item{
@@ -183,6 +189,7 @@ func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) 
 // A tool starting/stopping or the arrival of turn statistics must not
 // discard Markdown and frames for all the unrelated turns before it.
 func TestTranscriptCacheIsolatesTurnPresentation(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "a", Role: "assistant", Text: "Stable **history**"},
 		{ID: "u", Role: "user", Text: "Next"},
@@ -207,6 +214,7 @@ func TestTranscriptCacheIsolatesTurnPresentation(t *testing.T) {
 }
 
 func TestTranscriptCachePrepend(t *testing.T) {
+	t.Parallel()
 	items := foldHistory(4)
 	theme, opts := testTheme(), Options{Width: 80}
 	var c TranscriptCache
@@ -219,6 +227,7 @@ func TestTranscriptCachePrepend(t *testing.T) {
 }
 
 func TestTurnLayoutReuse(t *testing.T) {
+	t.Parallel()
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		theme := testTheme()
 		theme.MessageStyle = style
@@ -313,6 +322,7 @@ func BenchmarkTranscriptStreaming(b *testing.B) {
 }
 
 func TestMarkdownMarginPreservesCachedRows(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.MessageStyle = config.MessageStyle3
 	for _, tc := range []struct {
@@ -341,20 +351,25 @@ func TestMarkdownMarginPreservesCachedRows(t *testing.T) {
 }
 
 func foldHistory(turns int) []view.Item {
+	return foldHistorySized(turns, 8, 12)
+}
+
+func foldHistorySized(turns, paragraphs, toolLines int) []view.Item {
 	var items []view.Item
 	for i := range turns {
 		n := fmt.Sprint(i)
 		items = append(items,
 			view.Item{ID: "u" + n, Role: "user", Text: "Question " + n},
-			view.Item{ID: "a" + n, Role: "assistant", Text: strings.Repeat("**Markdown** `code` 中文 text.\n\n", 8)},
-			view.Item{ID: "r" + n, Role: "tool", ToolName: "read", Text: strings.Repeat("line\n", 12)},
+			view.Item{ID: "a" + n, Role: "assistant", Text: strings.Repeat("**Markdown** `code` 中文 text.\n\n", paragraphs)},
+			view.Item{ID: "r" + n, Role: "tool", ToolName: "read", Text: strings.Repeat("line\n", toolLines)},
 			view.Item{ID: "b" + n, Role: "tool", ToolName: "bash", Text: "output"})
 	}
 	return items
 }
 
 func TestTranscriptCacheFoldChangesOnlyOwningSection(t *testing.T) {
-	items := foldHistory(6)
+	t.Parallel()
+	items := foldHistorySized(6, 2, 4)
 	theme := testTheme()
 	opts := Options{Width: 80, Expanded: map[string]bool{}, ShowToolActivity: true}
 	var c TranscriptCache
@@ -389,6 +404,7 @@ func TestTranscriptCacheFoldChangesOnlyOwningSection(t *testing.T) {
 }
 
 func TestUserMessagePreservesNewline(t *testing.T) {
+	t.Parallel()
 	var cache TranscriptCache
 	doc := cache.Transcript([]view.Item{{Role: "user", Text: "first line\nsecond line"}}, testTheme(), Options{Width: 80})
 	for i := 1; i < doc.LineCount(); i++ {

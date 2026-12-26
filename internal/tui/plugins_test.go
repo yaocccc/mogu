@@ -20,6 +20,7 @@ import (
 )
 
 func TestPluginSidebar(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tab := focusLive(t, m, d, "working")
 	_, base := sideLayout(m)
@@ -50,7 +51,7 @@ func TestPluginSidebar(t *testing.T) {
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{}}))
 	_, cleared := sideLayout(m)
 	require.That(t, cleared == base, cleared, base)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	// A new connection starts from its own snapshot.
 	m.setInfo(info)
@@ -61,6 +62,7 @@ func TestPluginSidebar(t *testing.T) {
 }
 
 func TestPluginCommandFromDraft(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginCommands: []string{
 		"devFlow.review", "DevFlow.review", "bad.name\n/quit", strings.Repeat("a", 33) + ".x", "x." + strings.Repeat("b", 33),
@@ -78,10 +80,11 @@ func TestPluginCommandFromDraft(t *testing.T) {
 	require.NoError(t, json.Unmarshal(f.Params, &p))
 	require.That(t, f.Method == proto.MethodPluginsRun && p.Name == "devFlow.review" && p.Args == "args here", f)
 	require.That(t, m.toast.text == "OK" && m.cur.editor.Value() == "/quit\ndraft" && m.cur.session == "", m.toast, m.cur.editor.Value())
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPluginShortNames(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"work.待办", "work.Review-2"}})
 	typeText(t, m, "/待")
@@ -110,10 +113,11 @@ func TestPluginShortNames(t *testing.T) {
 	require.That(t, p.Name == "work.待办" && p.Args == "修文档", p)
 	_, ok := m.slash("/review-2 arg")
 	require.That(t, !ok, "plugin command matching should be case sensitive")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPluginNameConflictsAndUnload(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
 		return proto.CommandsResult{Commands: []proto.Command{{Name: "review", Source: "prompt"}}}, nil
@@ -147,7 +151,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 	typeText(t, m, " private")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, tb.editor.Value() == "/review private", tb.editor.Value())
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	change("docs.review")
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodPluginsRun, &p)
@@ -158,7 +162,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 		drain(t, m, m.send(false))
 		require.That(t, tb.editor.Value() == input && m.toast.level == levelWarning, input)
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	for _, next := range []proto.DaemonInfo{{}, {PluginCommands: []string{"other.command"}}} {
 		m.setInfo(next)
 		_, handled := m.slash("/review pi")
@@ -167,6 +171,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 }
 
 func TestPluginCommandsRefreshAndNeverFallThrough(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	const prefix = "/plugin:"
 	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"example.one"}})
@@ -179,10 +184,11 @@ func TestPluginCommandsRefreshAndNeverFallThrough(t *testing.T) {
 	m.cur.editor.SetValue(text)
 	drain(t, m, m.send(false))
 	require.That(t, m.cur.editor.Value() == text && m.toast.level == levelWarning && !strings.Contains(m.toast.text, "PRIVATE"), m.toast)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPluginDelayedResultsAndReconnect(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	origin := focusLive(t, m, d, "a")
 	info := proto.DaemonInfo{PluginCommands: []string{"example.review"}}
@@ -217,6 +223,7 @@ func TestPluginDelayedResultsAndReconnect(t *testing.T) {
 }
 
 func TestPluginEditedThenCleared(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"example.review"}})
 	for _, failure := range []*proto.Error{nil, {Code: proto.CodeUnavailable}} {
@@ -233,6 +240,7 @@ func TestPluginEditedThenCleared(t *testing.T) {
 }
 
 func TestPluginDisconnectRestoresOnlyUneditedCommand(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	info := m.info
 	info.PluginCommands = []string{"example.review"}
@@ -275,6 +283,7 @@ func expectDashboardMode(t *testing.T, d *fakeDaemon, passive bool) {
 }
 
 func TestPluginCardsWithoutHistory(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "example.stats", Title: "Stats"}}})
 	hideAllDashboardWidgets(m)
@@ -294,6 +303,7 @@ func TestPluginCardsWithoutHistory(t *testing.T) {
 }
 
 func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
 		{Kind: "meter", ID: "build", Title: "Build", TitleZh: "构建"},
@@ -335,10 +345,11 @@ func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
 	mustNotContain(t, m, "Storage", "83%")
 	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 3}))
 	mustNotContain(t, m, "Build", "97%")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPluginDashboardModeChanges(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{})
 	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}}.Normalized()
@@ -362,6 +373,7 @@ func TestPluginDashboardModeChanges(t *testing.T) {
 }
 
 func TestPluginDashboardFallback(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "example.stats", Title: "Stats"}}})
 	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}, {ID: "meter:example", Hidden: true}}
@@ -378,7 +390,7 @@ func TestPluginDashboardFallback(t *testing.T) {
 	expectDashboardMode(t, d, true)
 	mustContain(t, m, "no history needed")
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	m.cur.sending = true
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
@@ -389,13 +401,14 @@ func TestPluginDashboardFallback(t *testing.T) {
 	syncDashboard(t, m)
 	expectDashboardMode(t, d, true)
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	m.generation++
 	syncDashboard(t, m)
 	expectDashboardMode(t, d, false)
 }
 
 func TestReloadCommand(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
 	// A plugin's short name and a Pi command of the same name never take /reload.
@@ -448,10 +461,11 @@ func TestReloadCommand(t *testing.T) {
 	typeText(t, m, "/reload now")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.toast.level == levelWarning && strings.Contains(m.toast.text, "Usage"), m.toast)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPluginWidgetSettingsInEmptyTodoAndLayoutDraft(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	const home, side = "card:todo.tasks", "sidebar:todo.tasks"
 	widgets := []proto.PluginWidget{
@@ -475,18 +489,18 @@ func TestPluginWidgetSettingsInEmptyTodoAndLayoutDraft(t *testing.T) {
 	_, hit := m.renderPopup(p, 100, 24)
 	require.That(t, len(hit.pluginRows) == 4 && hit.pluginRows[3].value == "reload" && hit.pluginRows[1].value == home && hit.pluginRows[2].value == side, hit.pluginRows)
 	drain(t, m, m.popupClick(p, hit, hit.previewLeft+1, hit.optionY+2))
-	hidden, err := config.ReadPreferences().HiddenPluginSidebar()
+	hidden, err := m.stateStore().ReadPreferences().HiddenPluginSidebar()
 	require.That(t, err == nil && slices.Equal(hidden, []string{"todo.tasks"}) && m.opts.Dashboard.Enabled(home), hidden, err)
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
 	mustContain(t, m, "仅本机 TUI", "首页", "侧栏")
 	press(t, m, key(tea.KeyEnter))
-	layout, _ := config.ReadPreferences().DashboardPrefs()
+	layout, _ := m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, !layout.Enabled(home) && layout.Enabled("today") && layout[len(layout)-1].ID == home, layout)
 	drain(t, m, m.switchSettings(p, "dashboard"))
 	p.selectValue(home)
 	require.That(t, p.selected == moved && p.options[p.selected].label == "[ ] Todo", p.options)
 	press(t, m, key(' '), key('s', tea.ModCtrl))
-	layout, _ = config.ReadPreferences().DashboardPrefs()
+	layout, _ = m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, layout.Enabled(home) && !layout.Enabled("today") && layout[moved].ID == home, layout)
 	drain(t, m, m.switchSettings(p, "plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
@@ -503,6 +517,7 @@ func TestPluginWidgetSettingsInEmptyTodoAndLayoutDraft(t *testing.T) {
 }
 
 func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	widgets := []proto.PluginWidget{
 		{Kind: "card", ID: "todo.tasks", Title: "Todo"},
@@ -548,7 +563,7 @@ func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
 	p.selectValue("card:todo.stats")
 	require.That(t, p.options[p.selected].label == "[✓] Renamed", p.options)
 	press(t, m, key(tea.KeyEscape))
-	m.opts.Dashboard, _ = config.ReadPreferences().DashboardPrefs()
+	m.opts.Dashboard, _ = m.stateStore().ReadPreferences().DashboardPrefs()
 	assertOrder()
 	left, right := drawnAction(t, m, "s1"), drawnAction(t, m, "d1")
 	require.NoError(t, m.togglePluginWidget(widgets[4], nil))
@@ -562,8 +577,9 @@ func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
 }
 
 func TestPluginWidgetSaveFailurePreservesVisibility(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte("broken"), 0600))
 	for _, kind := range []string{"card", "sidebar"} {
 		w := proto.PluginWidget{Kind: kind, ID: "todo.tasks"}
@@ -572,6 +588,7 @@ func TestPluginWidgetSaveFailurePreservesVisibility(t *testing.T) {
 }
 
 func TestDashboardWidgetDuplicateTitlesAndUnknownKinds(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
 		{Kind: "meter", ID: "build", Title: "Progress", TitleZh: "进度"},

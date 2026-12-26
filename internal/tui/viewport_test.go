@@ -24,6 +24,7 @@ func readingBlock(t *testing.T, tb *tab, id string) render.Block {
 }
 
 func TestTranscriptFixture(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../../tests/fixtures/transcript.json")
 	if err != nil {
 		t.Fatal(err)
@@ -92,6 +93,7 @@ func TestTranscriptFixture(t *testing.T) {
 }
 
 func TestViewportReflowAndBackground(t *testing.T) {
+	t.Parallel()
 	tb := newTab()
 	tb.session, tb.ready, tb.thinking = "reading", true, true
 	tb.snapshot.Items = []view.Item{
@@ -129,6 +131,7 @@ func TestViewportReflowAndBackground(t *testing.T) {
 }
 
 func TestViewportRemovalAndNavigation(t *testing.T) {
+	t.Parallel()
 	tb := newTab()
 	tb.session, tb.ready = "reading", true
 	tb.snapshot.Items = []view.Item{
@@ -165,6 +168,7 @@ func TestViewportRemovalAndNavigation(t *testing.T) {
 }
 
 func TestViewportJoinedGroups(t *testing.T) {
+	t.Parallel()
 	tb := newTab()
 	tb.session, tb.ready, tb.thinking = "reading", true, true
 	tb.snapshot.Items = []view.Item{{ID: "a", Role: "tool"}, {ID: "think", Role: "thinking", Text: "plan"}, {ID: "b", Role: "tool"}, {ID: "tail", Role: "user", Text: strings.Repeat("later\n", 30)}}
@@ -187,6 +191,7 @@ func TestViewportJoinedGroups(t *testing.T) {
 }
 
 func TestViewportResolvedMarker(t *testing.T) {
+	t.Parallel()
 	for _, summary := range []bool{false, true} {
 		tb := newTab()
 		tb.session, tb.ready = "reading", true

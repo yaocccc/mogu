@@ -12,6 +12,7 @@ import (
 )
 
 func TestDraftPalette(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	data := dashboardFixture(1)
 	m.dash.data = &data
@@ -42,6 +43,7 @@ func TestDraftPalette(t *testing.T) {
 }
 
 func TestDraftMainArea(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.setLanguage("en")
 	m.sideHidden = true

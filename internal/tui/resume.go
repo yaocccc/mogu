@@ -132,7 +132,7 @@ func resumeEdited(m *Model, p *popup) tea.Cmd {
 	p.options = []option{{label: m.tr("Searching…", "搜索中…"), disabled: true}}
 	p.help = m.resumeHint(p)
 	msg := resumeSearch{p.version}
-	return tea.Tick(180*time.Millisecond, func(time.Time) tea.Msg { return msg })
+	return m.tick(180*time.Millisecond, msg)
 }
 
 // resumeAhead is how close to the last loaded row downward navigation

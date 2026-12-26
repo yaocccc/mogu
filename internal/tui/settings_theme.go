@@ -41,7 +41,7 @@ func (m *Model) settingsThemes(p *popup) tea.Cmd {
 	// Switching groups restores any uncommitted preview.
 	p.cancel = func(m *Model) tea.Cmd { return m.switchSettings(p, "appearance") }
 	p.choose = func(m *Model, o option) tea.Cmd {
-		if err := config.SaveTheme(o.value); err != nil {
+		if err := m.stateStore().SaveTheme(o.value); err != nil {
 			m.fail(m.tr("Could not save theme: ", "保存主题失败：") + err.Error())
 			m.push(p)
 			return nil

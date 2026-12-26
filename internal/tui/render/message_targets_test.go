@@ -11,6 +11,7 @@ import (
 )
 
 func TestTranscriptMessageTargets(t *testing.T) {
+	t.Parallel()
 	const site = "https://example.org/guide?q=42"
 	const path = "internal/core/render/render.go:12:3"
 	items := []view.Item{
@@ -49,6 +50,7 @@ func TestTranscriptMessageTargets(t *testing.T) {
 }
 
 func TestMessageTargetsRespectHardBreaks(t *testing.T) {
+	t.Parallel()
 	const first, second = "src/main", "/file.go"
 	const joined = first + second
 	const split = first + "\n" + second
@@ -73,6 +75,7 @@ func TestMessageTargetsRespectHardBreaks(t *testing.T) {
 }
 
 func TestWrappedMessageTargetPrefersCompletePath(t *testing.T) {
+	t.Parallel()
 	const short = "src/main"
 	const long = short + "/文件.go"
 	rows := []string{short, "other.go", "", short, "/文件", ".go", "!", "", short, "/文件.go", "other.go"}
@@ -87,12 +90,14 @@ func TestWrappedMessageTargetPrefersCompletePath(t *testing.T) {
 }
 
 func TestMessageTargetDisallowsTerminalCommands(t *testing.T) {
+	t.Parallel()
 	d := Transcript([]view.Item{{ID: "u", Role: "user", Text: "[no](javascript:alert) or \x1b]8;;https://example.org\aordinary label\x1b]8;;\a"}}, testTheme(), Options{Width: 80})
 	require.That(t, len(d.messageTargets) == 0 && !strings.Contains(d.FullText(), "\x1b]8;"), "unsafe or source-provided OSC link survived")
 }
 
 // Framing must not split rows after block and link offsets are fixed.
 func TestNarrowNoticeRowsKeepHitGeometry(t *testing.T) {
+	t.Parallel()
 	const path = "docs/guide.md"
 	items := []view.Item{
 		{ID: "t", Role: "thinking", Text: "why"},
@@ -124,6 +129,7 @@ func TestNarrowNoticeRowsKeepHitGeometry(t *testing.T) {
 }
 
 func TestTranscriptContentSpansExcludeOnlyOuterFrame(t *testing.T) {
+	t.Parallel()
 	body := []string{"  │ genuine box text │", "", "    界é👩‍💻"}
 	for _, tc := range []struct {
 		kind  string
@@ -147,6 +153,7 @@ func TestTranscriptContentSpansExcludeOnlyOuterFrame(t *testing.T) {
 }
 
 func TestTranscriptCachePreservesContentSpans(t *testing.T) {
+	t.Parallel()
 	var cache TranscriptCache
 	items := []view.Item{{ID: "u", Role: "user", Text: "hello"}, {ID: "a", Role: "assistant", Text: "world"}}
 	opts := Options{Width: 60}

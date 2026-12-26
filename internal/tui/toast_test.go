@@ -23,6 +23,7 @@ func dismissToast(t *testing.T, m *Model) {
 }
 
 func TestToastMessageCenter(t *testing.T) {
+	t.Parallel()
 	m, _, _ := wideLiveFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 301, Height: 30})
 	m.opts.Theme.Text = "#abcdef"
@@ -56,6 +57,7 @@ func TestToastMessageCenter(t *testing.T) {
 }
 
 func TestToastWrap(t *testing.T) {
+	t.Parallel()
 	m, _ := inspectorFixture(t, 90, 24)
 	first := strings.Repeat("a", 67)
 	second := strings.Repeat("界", 34)
@@ -84,6 +86,7 @@ func TestToastWrap(t *testing.T) {
 }
 
 func TestToastSidebar(t *testing.T) {
+	t.Parallel()
 	m, _, tb := wideLiveFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 96, Height: 24})
 	m.sideFocus = true
@@ -107,6 +110,7 @@ func TestToastSidebar(t *testing.T) {
 }
 
 func TestToastHoverLifetime(t *testing.T) {
+	t.Parallel()
 	m, _ := inspectorFixture(t, 55, 24)
 	hideAllDashboardWidgets(m)
 	synctest.Test(t, func(t *testing.T) {
@@ -162,6 +166,7 @@ func TestToastHoverLifetime(t *testing.T) {
 }
 
 func TestToastFullscreenInspector(t *testing.T) {
+	t.Parallel()
 	m, _ := inspectorFixture(t, 55, 24, writeTool())
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorFullscreen())
@@ -177,6 +182,7 @@ func TestToastFullscreenInspector(t *testing.T) {
 }
 
 func TestToastOverSummary(t *testing.T) {
+	t.Parallel()
 	m, d, tb := wideLiveFixture(t)
 	tb.editor.SetValue("draft")
 	m.info.PluginWidgets = summaryWidgets()

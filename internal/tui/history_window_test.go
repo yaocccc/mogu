@@ -14,6 +14,7 @@ import (
 )
 
 func TestSubmittedAttachmentConfirmedByChunk(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	images := []view.Image{imgA}
@@ -33,6 +34,7 @@ func TestSubmittedAttachmentConfirmedByChunk(t *testing.T) {
 }
 
 func TestPrependToolFolds(t *testing.T) {
+	t.Parallel()
 	for _, open := range []bool{true, false} {
 		tb := newTab()
 		tb.session, tb.ready = "h", true
@@ -49,6 +51,7 @@ func TestPrependToolFolds(t *testing.T) {
 }
 
 func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
+	t.Parallel()
 	tb := newTab()
 	tb.session, tb.ready, tb.follow = "h", true, false
 	tb.snapshot = proto.Snapshot{Revision: 7, ItemBase: 256, Items: []view.Item{{ID: "anchor", Role: "user", Text: strings.Repeat("line\n", 50)}}}
@@ -78,6 +81,7 @@ func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
 }
 
 func TestHistoryWindowPageAndAnchor(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	item := view.Item{ID: "last", Role: "user", Text: "latest message"}
 	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
@@ -124,6 +128,7 @@ func TestHistoryWindowPageAndAnchor(t *testing.T) {
 }
 
 func TestHistoryDeferredPreview(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = []view.Item{
@@ -137,6 +142,7 @@ func TestHistoryDeferredPreview(t *testing.T) {
 }
 
 func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	full := view.Item{ID: "big", Role: "user", Text: strings.Repeat("猫", 25000)}
 	data, _ := json.Marshal(full)
@@ -162,7 +168,7 @@ func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
 	require.That(t, strings.Count(screen(m), "重新打开会话以重试") == 1, "duplicate hint")
 	// A failed item is not retried automatically, even after a quiet period.
 	require.That(t, m.pollDeferred(now.Add(time.Hour)) == nil, "failed item retried without reopening")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	d.on(proto.MethodSessionItemChunk, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionItemChunkParams](f.Params)
 		end := min(len(data), p.Offset+32000)
@@ -182,10 +188,11 @@ func TestHistoryWindowReopenRetriesFailedItem(t *testing.T) {
 	}
 	got := tb.snapshot.Items[0]
 	require.That(t, got.Text == full.Text && got.DeferredBytes == 0, "item was not reassembled")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestHistoryWindowRestartsDeferredAtQuietRevision(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"auto tail", "manual older"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -247,6 +254,7 @@ func TestHistoryWindowRestartsDeferredAtQuietRevision(t *testing.T) {
 }
 
 func TestHistoryWindowCancellation(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"switch", "close", "disconnect", "resubscribe", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -278,6 +286,7 @@ func TestHistoryWindowCancellation(t *testing.T) {
 // A non-tail marker above the reading line grows in place. A second (over
 // 4 MiB) marker is eligible too, but only after the reader approaches it.
 func TestHistoryWindowViewportPriorityAndAnchor(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	full := view.Item{ID: "near", Role: "user", Text: strings.Repeat("expanded line\n", 150)}
@@ -319,6 +328,7 @@ func TestHistoryWindowViewportPriorityAndAnchor(t *testing.T) {
 }
 
 func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = []view.Item{{ID: "large", Role: "user", DeferredBytes: 5 << 20}, {ID: "last", Role: "user", Text: strings.Repeat("more\n", 100)}}
@@ -338,10 +348,11 @@ func TestHistoryWindowScrollAwayStopsChunks(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionItemChunk, nil)
 	require.That(t, tb.deferred == nil, "off-screen download continued")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestHistoryWindowAutoPageNearTop(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.ItemBase = 9
@@ -357,6 +368,7 @@ func TestHistoryWindowAutoPageNearTop(t *testing.T) {
 }
 
 func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = []view.Item{{ID: "big", Role: "assistant", DeferredBytes: 100000}}
@@ -380,6 +392,7 @@ func TestHistoryWindowCapsInterruptedAttempts(t *testing.T) {
 }
 
 func TestHistoryWindowIgnoresStaleOrInvalidPage(t *testing.T) {
+	t.Parallel()
 	for _, cause := range []string{"new revision", "tab switch", "resubscribe", "invalid range", "conflict", "disconnect"} {
 		t.Run(cause, func(t *testing.T) {
 			m, d := modelFixture(t)

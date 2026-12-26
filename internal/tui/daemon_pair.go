@@ -505,7 +505,7 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 		}
 		return nil
 	}
-	if err := config.AddVerifiedDaemon(f.address, f.name, v.credential, true); err != nil {
+	if err := m.stateStore().AddVerifiedDaemon(f.address, f.name, v.credential, true); err != nil {
 		f.failed, f.message = true, m.tr("Paired, but the address or credential could not be saved: pair again", "已配对，但无法保存地址或凭据：请重新配对")
 		f.setPIN(p, "")
 		return nil
@@ -513,7 +513,7 @@ func (m *Model) pairDone(v pairEvent) tea.Cmd {
 	key := config.DaemonAliasKey(f.address, false)
 	m.forgetWatch(key)
 	m.pop(p)
-	if aliases, err := config.DaemonAliases(); err == nil {
+	if aliases, err := m.stateStore().DaemonAliases(); err == nil {
 		m.daemonAliases = aliases
 	}
 	// Even if we are viewing a chat on this host, reconnect with the

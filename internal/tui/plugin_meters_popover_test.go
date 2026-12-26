@@ -37,6 +37,7 @@ func meterDashboard(t *testing.T) *Model {
 }
 
 func TestDashboardMeterPopover(t *testing.T) {
+	t.Parallel()
 	m := meterDashboard(t)
 	// Resolve the trigger from painted cells, independently of the hit geometry.
 	x, y := cellOf(t, m, "Tests")
@@ -82,6 +83,7 @@ func TestDashboardMeterPopover(t *testing.T) {
 }
 
 func TestDashboardMeterSwitchAndDefaults(t *testing.T) {
+	t.Parallel()
 	m := meterDashboard(t)
 	x, y := cellOf(t, m, "Jobs")
 	clickAt(t, m, x, y)
@@ -103,6 +105,7 @@ func TestDashboardMeterSwitchAndDefaults(t *testing.T) {
 }
 
 func TestDashboardMeterScrollAndOcclusion(t *testing.T) {
+	t.Parallel()
 	m := meterDashboard(t)
 	m.update(tea.WindowSizeMsg{Width: 52, Height: 22}) // one column and no sidebar
 	cards := m.dash.data.PluginMeters
@@ -155,6 +158,7 @@ func TestDashboardMeterScrollAndOcclusion(t *testing.T) {
 }
 
 func TestPluginMetersHiddenPerPlugin(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
 	m.opts.Dashboard = config.DashboardLayout{{ID: "meter:build"}, {ID: "meter:deploy"}}.Normalized()
@@ -185,7 +189,7 @@ func TestPluginMetersHiddenPerPlugin(t *testing.T) {
 	require.That(t, len(m.dash.data.PluginMeters) == 2 && m.opts.Dashboard[0].ID == "meter:build" && m.opts.Dashboard[1].ID == "meter:deploy", m.dash.data.PluginMeters)
 	// Only the hidden card has a countdown: no timer is scheduled for it.
 	require.That(t, m.dashboardMeterTick() == nil, "hidden meter scheduled a timer")
-	layout, _ := config.ReadPreferences().DashboardPrefs()
+	layout, _ := m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, !layout.Enabled("meter:deploy") && layout.Enabled("meter:build"), layout)
 
 	// The registration keeps the entry discoverable without current meters.
@@ -205,8 +209,8 @@ func TestPluginMetersHiddenPerPlugin(t *testing.T) {
 	m.opts.Dashboard[0].Hidden = false
 	mustContain(t, m, "Build", "Deploy", "41%")
 	require.That(t, m.dashboardMeterTick() != nil, "visible countdown has no timer")
-	layout, _ = config.ReadPreferences().DashboardPrefs()
+	layout, _ = m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, layout.Enabled("meter:deploy") && !layout.Enabled("meter:build"), layout)
 	require.That(t, strings.Index(m.dash.doc.Text(), "Build") < strings.Index(m.dash.doc.Text(), "Deploy"))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }

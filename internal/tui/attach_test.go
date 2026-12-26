@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ func stubClipboard(m *Model, results ...ClipboardContent) {
 }
 
 func TestPasteTextPreservesLineBreaks(t *testing.T) {
+	t.Parallel()
 	const input = "one\r\ntwo\r\rthree\nfour\x1b[31m\x07"
 	const want = "one\ntwo\n\nthree\nfour"
 	for _, source := range []string{"bracketed", "system", "OSC52"} {
@@ -57,12 +59,13 @@ func TestPasteTextPreservesLineBreaks(t *testing.T) {
 			}
 			got := m.cur.editor.Value()
 			require.Thatf(t, got == want, "editor value = %q, want %q", got, want)
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 		})
 	}
 }
 
 func TestHomeClipboard(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"native", "OSC52"} {
 		for _, action := range []string{"command", "navigate", "changed"} {
 			t.Run(source+"/"+action, func(t *testing.T) {
@@ -97,13 +100,14 @@ func TestHomeClipboard(t *testing.T) {
 					want = "changed"
 				}
 				require.That(t, m.showDashboard(m.cur) && draft.editor.Value() == want && draft.pasting == 0)
-				noRequest(t, d)
+				noQueuedRequest(t, d)
 			})
 		}
 	}
 }
 
 func TestPasteImageOnDraftFirstSend(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	seedDraft(m)
 	drain(t, m, m.newDraft())
@@ -114,7 +118,7 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	press(t, m, pasteKey(m))
 	tb := m.cur
 	require.Thatf(t, tb.editor.Value() == "see [image1] and @\"/tmp/my notes.txt\" " && len(tb.images) == 1 && tb.session == "", "%q %d", tb.editor.Value(), len(tb.images))
-	noRequest(t, d) // pasting starts nothing
+	noQueuedRequest(t, d) // pasting starts nothing
 	press(t, m, key(tea.KeyEnter))
 	create := req(t, d)
 	n, err := decode[proto.SessionNewParams](create.Params)
@@ -127,6 +131,7 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 }
 
 func TestPasteUndoRestoresImagePayload(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Meta.Intents = []string{"next", "steer"}
@@ -147,9 +152,16 @@ func TestPasteUndoRestoresImagePayload(t *testing.T) {
 }
 
 func TestImageUndoBudget(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	large := ClipboardContent{Images: []view.Image{{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}}}
+	require.That(t, promptFrameLimit == 16<<20)
+	limit, imgSize := 32<<10, 18<<10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		limit, imgSize = promptFrameLimit, 9<<20
+	}
+	m.promptLimit = limit
+	large := ClipboardContent{Images: []view.Image{{Data: strings.Repeat("A", imgSize), MimeType: "image/png"}}}
 	stubClipboard(m, large, large, large)
 	for range 2 {
 		press(t, m, pasteKey(m))
@@ -169,6 +181,7 @@ func TestImageUndoBudget(t *testing.T) {
 }
 
 func TestPastedImagesFollowMarkers(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a") // busy: Enter queues the next turn
 	tb.snapshot.Meta.Intents = []string{"next", "steer"}
@@ -209,6 +222,7 @@ func rejectedImagePromptFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 }
 
 func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
+	t.Parallel()
 	m, d, tb := rejectedImagePromptFixture(t)
 	typeText(t, m, " old")
 	cmd := m.update(key(tea.KeyEnter))
@@ -228,10 +242,11 @@ func TestPromptFailureRestoresImagesBeforeNewerOnes(t *testing.T) {
 	require.That(t, tb.editor.Value() == "" && len(tb.images) == 0, "unacknowledged prompt in editor")
 	choosePending(t, m, "retrieve")
 	require.Thatf(t, tb.editor.Value() == "[image1] only" && len(tb.images) == 1 && tb.images[0] == imgB, "%q %v", tb.editor.Value(), tb.images)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPromptFailureKeepsBothImageOnlyDrafts(t *testing.T) {
+	t.Parallel()
 	m, d, tb := rejectedImagePromptFixture(t)
 	cmd := m.update(key(tea.KeyEnter))
 	// Same marker text, different image, while the prompt is in flight.
@@ -248,13 +263,14 @@ func TestPromptFailureKeepsBothImageOnlyDrafts(t *testing.T) {
 }
 
 func TestPasteWaitsAndClearDiscards(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
 	read := m.update(pasteKey(m))
 	typeText(t, m, "hi")
 	press(t, m, key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, tb.editor.Value() == "hi" && strings.Contains(m.toast.text, "剪贴板"), tb.editor.Value(), m.toast)
 	// The read lands at the caret of Ctrl+V; the caret stays after newer typing.
 	drain(t, m, read)
@@ -267,6 +283,7 @@ func TestPasteWaitsAndClearDiscards(t *testing.T) {
 }
 
 func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	a := focusLive(t, m, d, "a")
 	m.readClipboard = func(context.Context) (ClipboardContent, error) { return ClipboardContent{}, ErrClipboardUnavailable }
@@ -286,14 +303,21 @@ func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {
 }
 
 func TestImagesStayUnderFrameLimit(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	big := view.Image{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}
+	require.That(t, promptFrameLimit == 16<<20)
+	limit, imgSize := 32<<10, 18<<10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		limit, imgSize = promptFrameLimit, 9<<20
+	}
+	m.promptLimit = limit
+	big := view.Image{Data: strings.Repeat("A", imgSize), MimeType: "image/png"}
 	stubClipboard(m, ClipboardContent{Images: []view.Image{big}}, ClipboardContent{Images: []view.Image{big}})
 	press(t, m, pasteKey(m), pasteKey(m))
 	require.Thatf(t, tb.editor.Value() == "[image1]" && len(tb.images) == 1 && strings.Contains(m.toast.text, "16 MiB"), "%q %d %q", tb.editor.Value(), len(tb.images), m.toast.text)
 	// Deleting the big image's marker frees its budget for another image.
-	other := view.Image{Data: strings.Repeat("B", 9<<20), MimeType: "image/png"}
+	other := view.Image{Data: strings.Repeat("B", imgSize), MimeType: "image/png"}
 	tb.editor.SetValue("")
 	stubClipboard(m, ClipboardContent{Images: []view.Image{other}})
 	press(t, m, pasteKey(m))
@@ -306,17 +330,29 @@ func TestImagesStayUnderFrameLimit(t *testing.T) {
 	tb.images = append(tb.images, big)
 	tb.editor.SetValue("[image1] [image2]")
 	press(t, m, key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, tb.editor.Value() == "[image1] [image2]" && len(tb.images) == 2 && !tb.sending, "oversized draft not kept")
 }
 
 func TestTextOnlyPromptTooLargeAndClearedImageSlots(t *testing.T) {
+	t.Parallel()
 	// Text-only prompt exceeding 16 MiB must be rejected by promptTooLarge and send().
+	require.That(t, promptFrameLimit == 16<<20)
 	require.That(t, !promptTooLarge(proto.SubmitParams{Session: "a", Text: "short"}))
-	huge := strings.Repeat("x", promptFrameLimit)
-	require.That(t, promptTooLarge(proto.SubmitParams{Session: "a", Text: huge}), "text-only 16 MiB prompt bypassed frame limit")
+	limit := 32 << 10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		limit = promptFrameLimit
+	}
+	// Exercise both exact JSON-escaped expansion and direct limit overflow.
+	require.That(t, promptTooLargeLimit(proto.SubmitParams{Session: "a", Text: strings.Repeat(`"`, limit/2)}, limit), "JSON-escaped text bypassed frame limit")
+	huge := strings.Repeat("x", limit)
+	require.That(t, promptTooLargeLimit(proto.SubmitParams{Session: "a", Text: huge}, limit), "text-only prompt bypassed frame limit")
+	if os.Getenv("MOGU_STRESS") == "1" {
+		require.That(t, promptTooLarge(proto.SubmitParams{Session: "a", Text: huge}), "text-only 16 MiB prompt bypassed frame limit")
+	}
 
 	m, d := modelFixture(t)
+	m.promptLimit = limit
 	tb := focusLive(t, m, d, "a")
 	tb.editor.SetValue(huge)
 	drain(t, m, m.send(false))

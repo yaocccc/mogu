@@ -79,6 +79,7 @@ func viewCell(t *testing.T, m *Model, label string) (int, int) {
 }
 
 func TestPluginViewSectionsAndSelection(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage("en")
 	m.cur.editor.SetValue("untouched")
@@ -120,6 +121,7 @@ func TestPluginViewSectionsAndSelection(t *testing.T) {
 }
 
 func TestPluginViewTypedSessionAndNativeUsage(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusCommands(t, m, d, "live")
 	m.setLanguage("en")
@@ -146,6 +148,7 @@ func TestPluginViewTypedSessionAndNativeUsage(t *testing.T) {
 }
 
 func TestPluginViewSidebarReturn(t *testing.T) {
+	t.Parallel()
 	for _, container := range []string{"modal", "inspector"} {
 		t.Run(container, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -168,6 +171,7 @@ func TestPluginViewSidebarReturn(t *testing.T) {
 }
 
 func TestPluginViewHeader(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "live")
 	m.setLanguage("en")
@@ -195,6 +199,7 @@ func TestPluginViewHeader(t *testing.T) {
 }
 
 func TestPluginViewFallbackAndReplacement(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage("en")
 	m.setInfo(viewInfo())
@@ -234,6 +239,7 @@ func TestPluginViewFallbackAndReplacement(t *testing.T) {
 }
 
 func TestPluginViewBindingLostWhileLoading(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"unload", "reload", "missing command", "close", "switch", "epoch", "disconnect"} {
 		t.Run(reason, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -295,6 +301,7 @@ func TestPluginViewBindingLostWhileLoading(t *testing.T) {
 }
 
 func TestPluginViewStaleActivation(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	origin := focusLive(t, m, d, "live")
 	other := m.addTab("/other")
@@ -351,6 +358,7 @@ func TestPluginViewStaleActivation(t *testing.T) {
 }
 
 func TestPluginViewActionLifetime(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	m.setInfo(viewInfo())
@@ -380,6 +388,7 @@ func TestPluginViewActionLifetime(t *testing.T) {
 }
 
 func TestPluginViewCommandAndAction(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setInfo(viewInfo())
 	m.setLanguage("en")

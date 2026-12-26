@@ -13,6 +13,7 @@ import (
 // Two clients see one known daemon fact in their own languages; plain,
 // unknown and older-daemon notices keep the daemon's Message.
 func TestLocalizedNoticePerClient(t *testing.T) {
+	t.Parallel()
 	known := proto.Notify{Level: "info", Message: "Worker 设置保存失败：disk full", Code: view.NoticeWorkerSettingsError, Params: &view.NoticeParams{Message: "disk full"}}
 	if got := localizedNotice(known, i18n.English); got != "Saving Worker settings failed: disk full" {
 		t.Fatalf("english: %q", got)

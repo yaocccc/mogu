@@ -12,6 +12,7 @@ import (
 )
 
 func TestDaemonAliasKey(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"ws://Box:7777":     "ws://box:7777/ws",
 		"ws://box:7777/":    "ws://box:7777/ws",

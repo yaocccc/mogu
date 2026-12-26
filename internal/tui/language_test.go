@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
@@ -24,6 +23,7 @@ func chooseLanguageRow(t *testing.T, m *Model, p *popup) {
 }
 
 func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	background := m.addTab("/elsewhere") // a tab not on screen
 	p := openSetting(t, m)
@@ -44,13 +44,13 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 	press(t, m, key(tea.KeyUp))
 	mustContain(t, m, "Dashboard", "Browse color palettes")
 	press(t, m, key(tea.KeyDown))
-	got := config.LoadLanguage()
+	got := m.stateStore().LoadLanguage()
 	require.That(t, got == i18n.English, "not saved", got)
 	require.Thatf(t, m.toast.level == levelInfo && strings.Contains(m.toast.text, "Language saved: English"), "toast %+v", m.toast)
 
 	// Toggling again returns to Chinese on the same row.
 	press(t, m, key(tea.KeyEnter))
-	require.That(t, m.opts.Theme.Language == i18n.Chinese && config.LoadLanguage() == i18n.Chinese, "not switched back")
+	require.That(t, m.opts.Theme.Language == i18n.Chinese && m.stateStore().LoadLanguage() == i18n.Chinese, "not switched back")
 	if o, _ := p.chosen(); o.value != "language" || o.detail != "简体中文" || p.title != "设置 / 外观" {
 		t.Fatalf("row %+v title %q", o, p.title)
 	}
@@ -58,6 +58,7 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 
 // Previewing, saving or restoring a theme keeps the UI language.
 func TestThemeChangesKeepLanguage(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
 	chooseLanguageRow(t, m, p)
@@ -71,7 +72,7 @@ func TestThemeChangesKeepLanguage(t *testing.T) {
 	require.Thatf(t, o.value == "theme", "returned to row %+v", o)
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, m.opts.ThemeName != original && m.opts.Theme.Language == i18n.English, "saving a theme lost the language")
-	require.That(t, config.LoadLanguage() == i18n.English && strings.HasPrefix(m.toast.text, "Theme saved: "), "theme save dropped the language preference", m.toast.text)
+	require.That(t, m.stateStore().LoadLanguage() == i18n.English && strings.HasPrefix(m.toast.text, "Theme saved: "), "theme save dropped the language preference", m.toast.text)
 	if th, err := config.LoadTheme(m.opts.ThemeName); err != nil || th.Language == i18n.English {
 		t.Fatal("a theme from disk should not carry a language", err)
 	}
@@ -86,6 +87,7 @@ func TestThemeChangesKeepLanguage(t *testing.T) {
 
 // Two clients in one process keep their own language.
 func TestLanguageIsPerModel(t *testing.T) {
+	t.Parallel()
 	a, _ := wideFixture(t)
 	b, _ := wideFixture(t)
 	chooseLanguageRow(t, a, openSetting(t, a))
@@ -95,11 +97,12 @@ func TestLanguageIsPerModel(t *testing.T) {
 
 // A failed save keeps the switch and says so in the new language.
 func TestLanguageSaveFailureIsReported(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
 	file := filepath.Join(t.TempDir(), "not-a-dir")
 	require.NoError(t, os.WriteFile(file, nil, 0600))
-	t.Setenv(proto.EnvStateDir, file)
+	m.opts.StateDir = file
 	chooseLanguageRow(t, m, p)
 	require.Thatf(t, m.opts.Theme.Language == i18n.English && m.toast.level == levelError && strings.Contains(m.toast.text, "Language switched, but saving failed"), "language %s toast %+v", m.opts.Theme.Language, m.toast)
 	require.That(t, m.findPopup("setting") == p, "settings closed after a failed save")
@@ -107,6 +110,7 @@ func TestLanguageSaveFailureIsReported(t *testing.T) {
 
 // An unset language in Options means English, never the zero value.
 func TestNewDefaultsToEnglish(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	require.That(t, m.opts.Theme.Language == i18n.Chinese, "fixture language", m.opts.Theme.Language)
 	m2 := New(m.ctx, nil, m.info, nil, Options{Theme: config.Theme{Language: "fr"}})

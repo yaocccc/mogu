@@ -8,12 +8,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestTUISessionVisualIdentityScopingAndOwnership(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 
@@ -117,6 +117,7 @@ func TestTUISessionVisualIdentityScopingAndOwnership(t *testing.T) {
 }
 
 func TestTUIVisitedRemoteWatchClearsStaleBackendIdentityOnReconnect(t *testing.T) {
+	t.Parallel()
 	m, _ := activeFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 
@@ -125,7 +126,7 @@ func TestTUIVisitedRemoteWatchClearsStaleBackendIdentityOnReconnect(t *testing.T
 		Session: "s-rem", LogicalID: "log-rem", Source: "codex-work",
 		Title: "Remote task", Cwd: "/remote/app", Phase: proto.PhaseLive, Status: proto.StatusWorking,
 	}))
-	require.NoError(t, config.AddVerifiedDaemon(url, "Remote", harnessCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(url, "Remote", harnessCredential, true))
 
 	infos := map[string]proto.DaemonInfo{}
 	var targets []DaemonTarget

@@ -7,6 +7,7 @@ import (
 )
 
 func TestHeaderContextThresholds(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusAstra(t, m, d)
 	th := m.opts.Theme

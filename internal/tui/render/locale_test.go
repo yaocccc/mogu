@@ -29,6 +29,7 @@ func mustHave(t *testing.T, s string, want ...string) {
 }
 
 func TestTranscriptCopyFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "hi"},
 		{ID: "a", Role: "assistant", Text: "hello", Error: true},
@@ -46,6 +47,7 @@ func TestTranscriptCopyFollowsLanguage(t *testing.T) {
 }
 
 func TestTranscriptCacheRebuildsOnLanguageChange(t *testing.T) {
+	t.Parallel()
 	var c TranscriptCache
 	items := []view.Item{{ID: "u", Role: "user", Text: "hi"}}
 	en := ansi.Strip(c.Transcript(items, testTheme(), Options{Width: 40}).FullText())
@@ -54,6 +56,7 @@ func TestTranscriptCacheRebuildsOnLanguageChange(t *testing.T) {
 }
 
 func TestQueuedCopyFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	en := ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "queued text"}}, "alt+up · edit", 60, 9, testTheme()), "\n"))
 	mustHave(t, en, "You · queued", "alt+up · edit", "queued text")
 	require.Thatf(t, !han.MatchString(en), "English queue has Chinese copy:\n%s", en)
@@ -62,6 +65,7 @@ func TestQueuedCopyFollowsLanguage(t *testing.T) {
 }
 
 func TestToolStatusCopyFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	running := view.Item{ID: "g", Role: "tool", ToolName: "custom", Running: true}
 	empty := view.Item{ID: "g", Role: "tool", ToolName: "custom", HasResult: true}
 	failed := view.Item{ID: "g", Role: "tool", ToolName: "custom", HasResult: true, Error: true, Text: "boom"}
@@ -84,6 +88,7 @@ func TestToolStatusCopyFollowsLanguage(t *testing.T) {
 }
 
 func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
+	t.Parallel()
 	const width = 28
 	if en, zh := ActiveSessionCloseStart(width), ActiveSessionCloseStart(width, i18n.Chinese); en != width-6 || zh != width-5 {
 		t.Fatalf("close label start en=%d zh=%d", en, zh)
@@ -116,6 +121,7 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 }
 
 func TestDashboardCopyFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	d.Shortcuts = nil // labels come translated from the caller
 	d.PluginMeters = []view.PluginMeterCard{{ID: "builds", Title: "Builds", TitleZh: "构建", Meters: []view.PluginMeter{{Label: "CI", Percent: 81}}}}
@@ -135,6 +141,7 @@ func TestDashboardCopyFollowsLanguage(t *testing.T) {
 }
 
 func TestWeeklyChartChineseDaysFitNarrowColumns(t *testing.T) {
+	t.Parallel()
 	d := weeklyChartFixture([7]int{1, 2, 3, 4, 5, 6, 7})
 	for w := 1; w <= 40; w++ {
 		checkRowsWidth(t, d.weeklyWidget(w, zhTheme()).rows, w)
@@ -144,6 +151,7 @@ func TestWeeklyChartChineseDaysFitNarrowColumns(t *testing.T) {
 }
 
 func TestDashboardWelcomeDefaultOnlyIsTranslated(t *testing.T) {
+	t.Parallel()
 	require.That(t, DashboardWelcomeText(nil) == DefaultDashboardWelcome && DashboardWelcomeText(nil, i18n.Chinese) == DefaultDashboardWelcomeZh, "default welcome")
 	saved := "Hello there"
 	require.That(t, DashboardWelcomeText(&saved, i18n.Chinese) == saved, "a saved welcome is the user's text")

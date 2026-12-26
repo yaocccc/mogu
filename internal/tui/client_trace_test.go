@@ -14,6 +14,7 @@ import (
 )
 
 func TestMultiBackendTUIClientTrace(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("../../tests/multi-backend/trace/mixed.json")
 	require.NoError(t, err)
 	for _, loss := range []bool{false, true} {

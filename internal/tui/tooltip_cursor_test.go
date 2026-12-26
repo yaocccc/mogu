@@ -10,6 +10,7 @@ import (
 )
 
 func TestHistoryTooltipOccludesOnlyCoveredInputCursor(t *testing.T) {
+	t.Parallel()
 	m, _, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/s/long.jsonl", Name: strings.Repeat("long title ", m.height*3), Modified: 1}}
 	_, layout := sideLayout(m)

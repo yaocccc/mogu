@@ -10,6 +10,7 @@ import (
 // The caret may sit anywhere, including right before an @token ("a |@b"),
 // which used to slice out of range.
 func TestMentionAtEveryCaret(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{"", "@", "@a", "a @b", "a @", "x\n@file y", "中 @文 @", "@@"} {
 		n := len([]rune(text))
 		for cursor := -1; cursor <= n+1; cursor++ {
@@ -26,6 +27,7 @@ func TestMentionAtEveryCaret(t *testing.T) {
 }
 
 func TestHoldingRightAcrossMention(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	typeText(t, m, "see @file now")

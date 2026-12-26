@@ -13,6 +13,7 @@ import (
 )
 
 func TestArchiveCommand(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.NativeDelete, x.snapshot.Meta.DeleteAll = true, "all-members"
 	x.file = "/sessions/active.jsonl"
@@ -29,6 +30,7 @@ func TestArchiveCommand(t *testing.T) {
 }
 
 func TestArchiveUnavailable(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	require.That(t, strings.Contains(m.helpText(), "/archive") && len(m.slashItems(m.cur, "archive")) > 0, "archive command visibility")
 	typeText(t, m, "/archive")
@@ -38,6 +40,7 @@ func TestArchiveUnavailable(t *testing.T) {
 }
 
 func TestArchiveFromRecentTooltip(t *testing.T) {
+	t.Parallel()
 	m, d, current := boundFixture(t)
 	m.resize.sidebar = minSidebar
 	m.setLanguage(i18n.English)
@@ -63,6 +66,7 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 }
 
 func TestRecentTooltipActionsStayAligned(t *testing.T) {
+	t.Parallel()
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
 		m, d, _ := boundFixture(t)
 		m.setLanguage(lang)
@@ -116,6 +120,7 @@ func TestRecentTooltipActionsStayAligned(t *testing.T) {
 }
 
 func TestResumeArchiveTabs(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	typeText(t, m, "draft")
 	press(t, m, key('r', tea.ModCtrl))
@@ -162,6 +167,7 @@ func archivedRow(row proto.SessionSummary) handler {
 }
 
 func TestArchivedPickerActions(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, file, hint string
 		width            int // mouse cases: 0 keeps the full help row
@@ -261,6 +267,7 @@ func TestArchivedPickerActions(t *testing.T) {
 }
 
 func TestArchivedPickerNoSelectionOrStaleConfirmation(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	drain(t, m, m.resumeScope(true, true))
 	wantPages(t, d, proto.SessionsListParams{Hidden: true})
@@ -276,6 +283,7 @@ func TestArchivedPickerNoSelectionOrStaleConfirmation(t *testing.T) {
 }
 
 func TestResumeFixedGeometry(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
 	p := openProjectResume(t, m, d)
@@ -329,7 +337,7 @@ func TestResumeFixedGeometry(t *testing.T) {
 	require.That(t, geom() == loading, "switching scope resized the picker")
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
 	p.edit.SetValue("")
-	msg := debounced[resumeSearch](t, func() tea.Cmd { return m.popupChanged(p) })
+	msg := debounced[resumeSearch](t, m, func() tea.Cmd { return m.popupChanged(p) })
 	drain(t, m, m.update(msg))
 	wantPages(t, d, proto.SessionsListParams{Hidden: true})
 	mustContain(t, m, "No archived sessions")

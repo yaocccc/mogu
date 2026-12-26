@@ -11,6 +11,7 @@ import (
 )
 
 func TestNativeWordPunctuation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ text, want string }{
 		{"foo-bar", "foo-"}, {"foo/bar", "foo/"}, {"foo_bar", ""},
 		{"\"some/path\"", "\"some/path"}, {"foo...!?", "foo"},
@@ -57,6 +58,7 @@ func TestNativeWordPunctuation(t *testing.T) {
 }
 
 func TestWordMultilineAndUnicodeSafety(t *testing.T) {
+	t.Parallel()
 	got := wordBoundary("one\t two", 8, true)
 	require.Thatf(t, got == 5, "tab word boundary: %d", got)
 	e := editor()
@@ -91,6 +93,7 @@ func TestWordMultilineAndUnicodeSafety(t *testing.T) {
 }
 
 func TestDeleteWordKeepsPrependWithBase(t *testing.T) {
+	t.Parallel()
 	for _, direction := range []string{"Backward", "Forward"} {
 		e := editor()
 		e.SetValue("\u06001")
@@ -105,6 +108,7 @@ func TestDeleteWordKeepsPrependWithBase(t *testing.T) {
 }
 
 func TestUnlimitedMultilinePasteUndoYank(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	content := strings.Repeat("line 你好\n", 160) + "last"
 	e.Update("", tea.PasteMsg{Content: content})

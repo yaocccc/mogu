@@ -149,10 +149,18 @@ func (m *Model) terminalClipboard(v tea.ClipboardMsg) tea.Cmd {
 	return m.insertPaste(t, w.anchor, cleanPasteText(v.Content), nil)
 }
 
+func (m *Model) frameLimit() int {
+	if m.promptLimit > 0 {
+		return m.promptLimit
+	}
+	return promptFrameLimit
+}
+
 // insertPaste attaches images (as [imageN] markers) and text at the anchor,
 // keeping the caret where newer typing left it.
 func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []view.Image) tea.Cmd {
-	t.clearUnreferencedImages()
+	limit := m.frameLimit()
+	t.clearUnreferencedImages(limit)
 	if len(images) > 0 {
 		size := 0
 		for _, img := range images {
@@ -162,7 +170,7 @@ func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []vi
 		for _, img := range sent {
 			size += len(img.Data) + len(img.MimeType)
 		}
-		if size+promptFrameSlack > promptFrameLimit {
+		if size+promptFrameSlack > limit {
 			m.warn(fmt.Sprintf(m.tr("Images exceed the %d MiB message limit; not attached", "图片超过单条消息 %d MiB 上限，未附加"), promptFrameLimit>>20))
 			images = nil
 		}
@@ -217,7 +225,7 @@ func (t *tab) cancelPaste() {
 }
 
 // Keep attachments reachable through undo without renumbering other slots.
-func (t *tab) clearUnreferencedImages() {
+func (t *tab) clearUnreferencedImages(limit int) {
 	if len(t.images) == 0 {
 		return
 	}
@@ -241,7 +249,7 @@ func (t *tab) clearUnreferencedImages() {
 		return remaining >= 0
 	}
 	mark(t.editor.Value())
-	remaining = promptFrameLimit
+	remaining = limit
 	t.editor.TrimUndo(mark)
 	if remaining < 0 {
 		for _, i := range added {
@@ -290,9 +298,20 @@ func shiftImages(text string, count, delta int) string {
 // promptTooLarge reports whether a prompt frame would exceed the daemon's
 // read limit.
 func promptTooLarge(p proto.SubmitParams) bool {
-	if len(p.Images) == 0 && len(p.Text) < (promptFrameLimit-promptFrameSlack)/6 {
+	return promptTooLargeLimit(p, promptFrameLimit)
+}
+
+func promptTooLargeLimit(p proto.SubmitParams, limit int) bool {
+	raw := len(p.Text)
+	for _, img := range p.Images {
+		raw += len(img.Data) + len(img.MimeType)
+	}
+	if raw+promptFrameSlack > limit {
+		return true
+	}
+	if len(p.Images) == 0 && len(p.Text) < (limit-promptFrameSlack)/6 {
 		return false
 	}
 	b, err := json.Marshal(p)
-	return err != nil || len(b)+promptFrameSlack > promptFrameLimit
+	return err != nil || len(b)+promptFrameSlack > limit
 }

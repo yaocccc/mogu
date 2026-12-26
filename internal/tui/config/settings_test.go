@@ -35,6 +35,7 @@ func TestClientPreferencesAreLocal(t *testing.T) {
 }
 
 func TestThemeAliases(t *testing.T) {
+	t.Parallel()
 	for _, key := range []string{"", "pi", "claude", "codex"} {
 		_, err := LoadTheme(key)
 		require.That(t, err != nil, "unexpected theme alias", key)

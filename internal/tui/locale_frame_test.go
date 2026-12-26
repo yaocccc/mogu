@@ -15,6 +15,7 @@ import (
 // The main frame follows the UI language; branch, model and status data stay verbatim.
 
 func TestFrameCopyFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusAstra(t, m, d)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
@@ -77,6 +78,7 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 }
 
 func TestDashboardSettingsFollowLanguage(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	p := enterDashboardPage(t, m)
 	require.Thatf(t, p.title == "设置 / 首页" && p.options[0].label == "[✓] 活动" && p.options[len(p.options)-2].label == "恢复默认布局" && p.options[len(p.options)-1].label == "应用并保存", "zh settings %q %+v", p.title, p.options)
@@ -96,6 +98,7 @@ func TestDashboardSettingsFollowLanguage(t *testing.T) {
 // The inspector buttons are measured in the current language: English
 // " Close ×" is a cell wider than " 关闭 ×", and its last cell must close.
 func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
+	t.Parallel()
 	m, _ := inspectorFixture(t, 160, 40, writeTool())
 	m.setLanguage(i18n.English)
 	rect := inspectTarget(t, m, false)
@@ -131,6 +134,7 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 
 // The RECENTS tooltip's delete button is measured in the current language.
 func TestRecentDeleteLabelFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	m.setLanguage(i18n.English)

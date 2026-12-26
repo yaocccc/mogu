@@ -46,6 +46,14 @@ type watchMsg struct {
 	mismatch bool
 }
 
+func (m *Model) nextWatchRetry(prev time.Duration) time.Duration {
+	base := m.watchRetryBase
+	if base <= 0 {
+		base = time.Second
+	}
+	return min(15*base, max(base, 2*prev))
+}
+
 func (m *Model) stopWatch(key string) {
 	if w := m.watches[key]; w != nil {
 		if w.cancel != nil {
@@ -80,6 +88,7 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 	life, cancel := context.WithCancel(m.ctx)
 	w.cancel = cancel
 	restore := !s.openedLive
+	store := m.stateStore()
 	return func() tea.Msg {
 		if delay > 0 {
 			timer := time.NewTimer(delay)
@@ -119,7 +128,7 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 		v := watchNext(w, c, info, true, false)
 		v.skew = skew
 		if restore && v.conn != nil {
-			v.cache = config.ActiveSessions(it.key)
+			v.cache = store.ActiveSessions(it.key)
 			if len(v.cache) > 0 && c.Call(ctx, proto.MethodSessionsList, activeQuery(v.cache), &v.listed) != nil {
 				v.listed = proto.SessionsListResult{}
 			}
@@ -198,7 +207,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		m.watches[key] = &daemonWatch{item: w.item, refused: v.refused, incompatible: v.mismatch}
 		return nil
 	case v.conn == nil:
-		return m.startWatch(w.item, min(15*time.Second, max(time.Second, 2*w.retry)))
+		return m.startWatch(w.item, m.nextWatchRetry(w.retry))
 	}
 	resume := !w.online && s.openedLive
 	if !w.online {
@@ -491,7 +500,7 @@ func (m *Model) followOnStartup() tea.Cmd {
 	if m.conn == nil || m.opts.Connect == nil {
 		return nil
 	}
-	prefs := config.ReadPreferences()
+	prefs := m.stateStore().ReadPreferences()
 	keys, err := prefs.DaemonFollowAtStartup()
 	if err != nil {
 		if m.opts.Notice == "" {

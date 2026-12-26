@@ -20,6 +20,7 @@ func gitProject(d *fakeDaemon) {
 }
 
 func TestWorktreeSidebarLabels(t *testing.T) {
+	t.Parallel()
 	m, _ := treeFixture(t)
 	m.projects = []proto.Project{{Cwd: "/project", Name: "mogu"}}
 	m.recent = []proto.SessionSummary{{LogicalID: "saved", Name: "Saved", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}
@@ -37,6 +38,7 @@ func TestWorktreeSidebarLabels(t *testing.T) {
 }
 
 func TestWorktreeSidebarProjectSources(t *testing.T) {
+	t.Parallel()
 	m, _ := treeFixture(t)
 	const cwd = "/trees/fix-PR2"
 	m.projects = []proto.Project{{Cwd: "/project", Name: "Local"}}
@@ -64,6 +66,7 @@ func TestWorktreeSidebarProjectSources(t *testing.T) {
 }
 
 func TestWorktreeHistoryStartup(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	m.askedSetup = true
 	gitProject(d)
@@ -113,6 +116,7 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 }
 
 func TestWorktreeHistoryResume(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
@@ -143,6 +147,7 @@ func TestWorktreeHistoryResume(t *testing.T) {
 }
 
 func TestWorktreeHistoryIndependentOfPicker(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return recentPage(0, "next"), nil
@@ -160,6 +165,7 @@ func TestWorktreeHistoryIndependentOfPicker(t *testing.T) {
 }
 
 func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
+	t.Parallel()
 	m, guest := treeFixture(t)
 	owner, workspace := treeFixture(t)
 	pickTree(t, owner, workspace)
@@ -188,6 +194,7 @@ func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
 }
 
 func TestWorktreeHistoryContinue(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	m.opts.Continue = true
 	gitProject(d)

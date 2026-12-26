@@ -32,6 +32,7 @@ func nativeRouteFixture() (*Model, *tab) {
 }
 
 func TestRoutePreparationDoesNotFlash(t *testing.T) {
+	t.Parallel()
 	m, x := nativeRouteFixture()
 	x.snapshot.Meta.SwitchState = "preparing"
 	require.That(t, len(m.extraLines(x, 80)) == 0)
@@ -40,8 +41,9 @@ func TestRoutePreparationDoesNotFlash(t *testing.T) {
 }
 
 func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
-	t.Setenv(proto.EnvStateDir, t.TempDir())
+	t.Parallel()
 	m, x := nativeRouteFixture()
+	m.opts.StateDir = t.TempDir()
 	m.opts.DaemonLocal = true
 	rows := m.routeRows(x)
 	require.That(t, len(rows) == 2 && !slices.ContainsFunc(rows, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }), rows)
@@ -70,6 +72,7 @@ func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
 }
 
 func TestExplicitHandoffFlowFillsNewDraftWithOverwriteConfirm(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.Source = "pi"
 	x.snapshot.Meta.ActiveRoute = "B"
@@ -150,6 +153,7 @@ func TestExplicitHandoffFlowFillsNewDraftWithOverwriteConfirm(t *testing.T) {
 }
 
 func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.Source = "pi"
 	x.snapshot.Meta.Actions.Handoff = false
@@ -199,6 +203,7 @@ func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
 }
 
 func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
+	t.Parallel()
 	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\n"
 
 	t.Run("rejects_mismatched_target_backend", func(t *testing.T) {
@@ -326,6 +331,7 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 }
 
 func TestHandoffLateResponseDoesNotStealFocus(t *testing.T) {
+	t.Parallel()
 	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\n"
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.Source = "pi"
@@ -385,6 +391,7 @@ func TestHandoffLateResponseDoesNotStealFocus(t *testing.T) {
 }
 
 func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
+	t.Parallel()
 	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\n"
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.Source = "pi"
@@ -452,6 +459,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 }
 
 func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
+	t.Parallel()
 	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\ncontinue"
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.Source = "pi"

@@ -53,6 +53,7 @@ func clickSummaryPin(t *testing.T, m *Model, title, label string) {
 }
 
 func TestSessionSummaryPin(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	focusLive(t, m, d, "a")
@@ -116,11 +117,12 @@ func TestSessionSummaryPin(t *testing.T) {
 	mustContain(t, m, "Title b")
 	mustNotContain(t, m, "Notes")
 	noQueuedRequest(t, d)
-	_, err := os.Stat(filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json"))
+	_, err := os.Stat(filepath.Join(m.opts.StateDir, "tui.json"))
 	require.That(t, os.IsNotExist(err), "pin and folds must not write preferences", err)
 }
 
 func TestSessionSummaryPinnedTrigger(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More", EmptyText: "Extra detail"})
 	focusLive(t, m, d, "live")
@@ -161,6 +163,7 @@ func TestSessionSummaryPinnedTrigger(t *testing.T) {
 }
 
 func TestSessionSummaryPinnedResubscribe(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	m.info.PluginWidgets[0].EmptyText = "No records"
@@ -183,6 +186,7 @@ func TestSessionSummaryPinnedResubscribe(t *testing.T) {
 }
 
 func TestSessionSummaryReopen(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	live := focusLive(t, m, d, "a")
@@ -202,7 +206,7 @@ func TestSessionSummaryReopen(t *testing.T) {
 	other.on(proto.MethodSessionsLive, liveRows())
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 9, DefaultCwd: "/project", PluginWidgets: summaryWidgets()}}, nil, &targets)
-	require.NoError(t, config.AddVerifiedDaemon(url, "Other", switchCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(url, "Other", switchCredential, true))
 	switchTo := func(key string, daemon *fakeDaemon) {
 		t.Helper()
 		drain(t, m, chooseKey(t, m, key))
@@ -236,6 +240,7 @@ func TestSessionSummaryReopen(t *testing.T) {
 }
 
 func TestSessionSummaryDraft(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	widgets := []proto.PluginWidget{
 		{Kind: "summary", ID: "example.red", Title: "Red", EmptyText: "**nothing**"},
@@ -266,6 +271,7 @@ func TestSessionSummaryDraft(t *testing.T) {
 }
 
 func TestSessionSummaryFirstSend(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	seedDraft(m)
 	m.cur.draftThinking = "medium"
@@ -315,6 +321,7 @@ func TestSessionSummaryFirstSend(t *testing.T) {
 }
 
 func TestSessionSummaryPinnedDraft(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	m.info.PluginWidgets[0].EmptyText = "No records"
@@ -348,6 +355,7 @@ func TestSessionSummaryPinnedDraft(t *testing.T) {
 }
 
 func TestSessionSummaryPinnedDraftReuse(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	m.info.PluginWidgets[0].EmptyText = "No records"
@@ -372,6 +380,7 @@ func TestSessionSummaryPinnedDraftReuse(t *testing.T) {
 }
 
 func TestSessionSummaryMixedCards(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = []proto.PluginWidget{
 		{Kind: "summary", ID: "example.first", Title: "Default", EmptyText: "Missing", CountRows: true},
@@ -418,6 +427,7 @@ func TestSessionSummaryMixedCards(t *testing.T) {
 }
 
 func TestSessionSummaryAvailability(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	open := func() {
 		typeText(t, m, "/summary")
@@ -450,6 +460,7 @@ func TestSessionSummaryAvailability(t *testing.T) {
 }
 
 func TestSessionSummaryRoutes(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginCommands: []string{"code.summary"}})
 	check := func(active bool) {
@@ -494,6 +505,7 @@ func TestSessionSummaryRoutes(t *testing.T) {
 }
 
 func TestSessionSummaryNative(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionCommands, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "summary", Description: "native"}}}, nil))
 	focusCommands(t, m, d, "live")
@@ -515,6 +527,7 @@ func TestSessionSummaryNative(t *testing.T) {
 }
 
 func TestSessionSummaryUnregistered(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "summary", ID: "bad", Title: "Invalid"}}, PluginCommands: []string{"code.summaryExtra"}})
 	focusLive(t, m, d, "live")
@@ -529,8 +542,10 @@ func TestSessionSummaryUnregistered(t *testing.T) {
 }
 
 func TestSessionSummaryLifecycle(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"switch", "epoch", "logical", "disconnect", "resubscribe", "unload", "reopen"} {
 		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
 			m, d := modelFixture(t)
 			m.info.PluginWidgets = summaryWidgets()
 			tb := focusLive(t, m, d, "live")
@@ -590,6 +605,7 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 }
 
 func TestSessionSummaryReload(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	m.info.PluginWidgets[0].EmptyText = "No records"
@@ -646,6 +662,7 @@ func TestSessionSummaryReload(t *testing.T) {
 }
 
 func TestSessionSummaryInput(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	tb := focusAstra(t, m, d)
@@ -699,6 +716,7 @@ func TestSessionSummaryInput(t *testing.T) {
 }
 
 func TestSessionSummaryPaging(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	tb := focusLive(t, m, d, "live")
@@ -731,6 +749,7 @@ func TestSessionSummaryPaging(t *testing.T) {
 }
 
 func TestSessionSummaryChecklist(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More"})
 	tb := focusLive(t, m, d, "live")
@@ -797,6 +816,7 @@ func TestSessionSummaryChecklist(t *testing.T) {
 }
 
 func TestSessionSummaryPointer(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	tb := focusLive(t, m, d, "live")
@@ -856,6 +876,7 @@ func TestSessionSummaryPointer(t *testing.T) {
 }
 
 func TestSessionSummarySeparateFromDashboard(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "live")
 	tb.snapshot.Items, tb.snapshot.Meta.Busy = nil, false
@@ -891,6 +912,7 @@ func TestSessionSummarySeparateFromDashboard(t *testing.T) {
 }
 
 func TestSessionSummaryTimer(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	focusLive(t, m, d, "live")
@@ -915,47 +937,51 @@ func TestSessionSummaryTimer(t *testing.T) {
 }
 
 func TestSessionSummaryStream(t *testing.T) {
-	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: summaryWidgets()})
-	focusLive(t, m, d, "other")
-	tb := focusLive(t, m, d, "live")
-	patch := func() tea.Cmd {
-		return event(m, proto.EventSessionPatch, proto.Patch{Session: "live", Revision: tb.snapshot.Revision + 1})
-	}
-	drain(t, m, patch()) // no background reads
-	long := strings.Repeat("middle\n", 80)
-	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, long+"first tail"), nil))
-	typeText(t, m, "/summary")
-	started := time.Now()
-	cmd := m.update(key(tea.KeyEnter))
-	mustContain(t, m, "加载中")
-	require.That(t, cmd != nil && cmd() == nil)
-	summaryRequest(t, d, "live", 0)
-	for range 10 {
-		require.That(t, patch() == nil, "parallel read")
-	}
-	refresh := nextToolReply(t, m)
-	mustContain(t, m, "Notes", "Status", "active", "middle")
-	mustNotContain(t, m, "first tail")
-	press(t, m, key(tea.KeyEnd))
-	mustContain(t, m, "first tail")
-	for range 10 {
-		require.That(t, patch() == nil && event(m, proto.EventPluginsSummaryChanged, struct{}{}) == nil, "more than one trailing read")
-	}
-	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, long+"second tail"), nil))
-	drain(t, m, refresh)
-	summaryRequest(t, d, "live", 0)
-	require.That(t, time.Since(started) >= 250*time.Millisecond, "trailing request was not throttled")
-	mustContain(t, m, "second tail")
-	mustNotContain(t, m, "first tail")
-	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "other", Revision: 4}))
-	noQueuedRequest(t, d)
-	press(t, m, key(tea.KeyHome))
-	mustContain(t, m, "Notes")
-	refresh = patch()
-	toggleSummary(t, m)
-	drain(t, m, refresh)
-	drain(t, m, patch())
-	mustNotContain(t, m, "会话摘要", "Notes")
-	noQueuedRequest(t, d)
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m, d := modelFixture(t)
+		m.noTickDelay = false
+		m.setInfo(proto.DaemonInfo{PluginWidgets: summaryWidgets()})
+		focusLive(t, m, d, "other")
+		tb := focusLive(t, m, d, "live")
+		patch := func() tea.Cmd {
+			return event(m, proto.EventSessionPatch, proto.Patch{Session: "live", Revision: tb.snapshot.Revision + 1})
+		}
+		drain(t, m, patch()) // no background reads
+		long := strings.Repeat("middle\n", 80)
+		d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, long+"first tail"), nil))
+		typeText(t, m, "/summary")
+		started := time.Now()
+		cmd := m.update(key(tea.KeyEnter))
+		mustContain(t, m, "加载中")
+		require.That(t, cmd != nil && cmd() == nil)
+		summaryRequest(t, d, "live", 0)
+		for range 10 {
+			require.That(t, patch() == nil, "parallel read")
+		}
+		refresh := nextToolReply(t, m)
+		mustContain(t, m, "Notes", "Status", "active", "middle")
+		mustNotContain(t, m, "first tail")
+		press(t, m, key(tea.KeyEnd))
+		mustContain(t, m, "first tail")
+		for range 10 {
+			require.That(t, patch() == nil && event(m, proto.EventPluginsSummaryChanged, struct{}{}) == nil, "more than one trailing read")
+		}
+		d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, long+"second tail"), nil))
+		drain(t, m, refresh)
+		summaryRequest(t, d, "live", 0)
+		require.That(t, time.Since(started) >= 250*time.Millisecond, "trailing request was not throttled")
+		mustContain(t, m, "second tail")
+		mustNotContain(t, m, "first tail")
+		drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "other", Revision: 4}))
+		noQueuedRequest(t, d)
+		press(t, m, key(tea.KeyHome))
+		mustContain(t, m, "Notes")
+		refresh = patch()
+		toggleSummary(t, m)
+		drain(t, m, refresh)
+		drain(t, m, patch())
+		mustNotContain(t, m, "会话摘要", "Notes")
+		noQueuedRequest(t, d)
+	})
 }

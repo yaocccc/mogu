@@ -16,6 +16,7 @@ func titlePage(title string, pending bool) proto.SessionsListResult {
 }
 
 func TestSidebarTitlesWaitForWholePage(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	serve := func(title string, pending bool) {
 		d.on(proto.MethodSessionsList, fixedReply(titlePage(title, pending), nil))
@@ -54,6 +55,7 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 }
 
 func TestParkedWorkspaceWaitsForPageTitles(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	s := &daemonScope{key: "parked", cwd: "/other"}
 	m.workspace = s
@@ -69,6 +71,7 @@ func TestParkedWorkspaceWaitsForPageTitles(t *testing.T) {
 }
 
 func TestResumeTitlesWaitForWholePage(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	serve := func(title string, pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
@@ -119,6 +122,7 @@ func TestResumeTitlesWaitForWholePage(t *testing.T) {
 }
 
 func TestResumeWaitsForAppendedTitles(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	serve := func(pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {

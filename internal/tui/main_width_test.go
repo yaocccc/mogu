@@ -12,6 +12,7 @@ import (
 // A wide main pane centers a responsive column for the
 // transcript and the input box; the rest of the frame keeps its geometry.
 func TestMainColumnCappedAndCentered(t *testing.T) {
+	t.Parallel()
 	m, _, _ := wideLiveFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 220, Height: 36})
 	typeText(t, m, "draft")
@@ -40,6 +41,7 @@ func TestMainColumnCappedAndCentered(t *testing.T) {
 }
 
 func TestMainColumnWidth(t *testing.T) {
+	t.Parallel()
 	for pane, want := range map[int]int{1: 1, 90: 90, 110: 110, 111: 110, 112: 111, 120: 118, 160: 150, 197: 179, 198: 180, 300: 180} {
 		if got := mainColumnWidth(pane); got != want {
 			t.Errorf("mainColumnWidth(%d) = %d, want %d", pane, got, want)
@@ -49,6 +51,7 @@ func TestMainColumnWidth(t *testing.T) {
 
 // Panes no wider than the full-width threshold are unchanged.
 func TestMainColumnNarrowUnchanged(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	screen(m)

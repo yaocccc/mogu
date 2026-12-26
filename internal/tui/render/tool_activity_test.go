@@ -12,6 +12,7 @@ import (
 )
 
 func TestToolActivityCardLifecycleAndCache(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "a", Role: "tool", ToolName: "oldest", HasResult: true, Text: "old result"},
 		{ID: "b", Role: "tool", ToolName: "second", HasResult: true, Text: "short summary"},
@@ -62,6 +63,7 @@ func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 }
 
 func TestLiveGroupHonorsExplicitFold(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "a", Role: "tool", ToolName: "oldest", HasResult: true},
 		{ID: "b", Role: "tool", ToolName: "second", HasResult: true},
@@ -87,6 +89,7 @@ func TestLiveGroupHonorsExplicitFold(t *testing.T) {
 }
 
 func TestToolActivityDefaultsFileChangesOpen(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"write", "edit"} {
 		for _, groupOpen := range []bool{false, true} {
 			items := []view.Item{
@@ -115,6 +118,7 @@ func TestToolActivityDefaultsFileChangesOpen(t *testing.T) {
 }
 
 func TestExpandedActivityMatchesExplicitChildFolds(t *testing.T) {
+	t.Parallel()
 	items := make([]view.Item, 6)
 	for i := range items {
 		items[i] = view.Item{ID: fmt.Sprint(i), Role: "tool", ToolName: "edit", Text: "result"}
@@ -130,6 +134,7 @@ func TestExpandedActivityMatchesExplicitChildFolds(t *testing.T) {
 }
 
 func TestToolActivityUsesAvailableWidth(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"edit", "write", "read"} {
 		item := view.Item{ID: "tool", Role: "tool", ToolName: name, Running: true}
 		for _, width := range []int{1, 20, 80, 120, 180} {
@@ -146,6 +151,7 @@ func TestToolActivityUsesAvailableWidth(t *testing.T) {
 }
 
 func TestEarlierCallsToggleAndPins(t *testing.T) {
+	t.Parallel()
 	items := make([]view.Item, 11)
 	for i := range items {
 		items[i] = view.Item{ID: fmt.Sprintf("t%d", i), Role: "tool", ToolName: fmt.Sprintf("read%d", i), HasResult: true}
@@ -188,6 +194,7 @@ func TestEarlierCallsToggleAndPins(t *testing.T) {
 }
 
 func TestOnlyLastToolUsesAutomaticExpansion(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "write", Role: "tool", ToolName: "write"},
 		{ID: "edit", Role: "tool", ToolName: "edit"},
@@ -212,6 +219,7 @@ func TestOnlyLastToolUsesAutomaticExpansion(t *testing.T) {
 }
 
 func TestToolActivityNarrowGeometry(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "t", Role: "tool", ToolName: "工具", Text: strings.Repeat("界👩‍💻", 30), Running: true}}
 	for _, width := range []int{1, 2, 4, 8, 12, 20, 80, 160} {
 		doc := Transcript(items, testTheme(), Options{Width: width, ShowToolActivity: true})
@@ -220,6 +228,7 @@ func TestToolActivityNarrowGeometry(t *testing.T) {
 }
 
 func TestToolHeadersUseFoldingPaletteAndTokenThresholds(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Dim = "#666666"
 	item := view.Item{ID: "t", Role: "tool", ToolName: "read", HasResult: true, Arguments: json.RawMessage(`{"path":"sample.ts","offset":7}`), Text: "export const answer = 42;", EstimatedTokens: 5000}
@@ -249,6 +258,7 @@ func TestToolHeadersUseFoldingPaletteAndTokenThresholds(t *testing.T) {
 	}
 }
 func TestCompactToolGroupSummary(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ToolName: "edit", HasResult: true, EstimatedTokens: 5000},
 		{ToolName: "edit", HasResult: true, EstimatedTokens: 5000},
@@ -266,6 +276,7 @@ func TestCompactToolGroupSummary(t *testing.T) {
 }
 
 func TestToolGroupSpacingAroundProse(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "before", Role: "assistant", Text: "Before"}, {ID: "a", Role: "tool", ToolName: "read", Text: "source"}, {ID: "b", Role: "tool", ToolName: "bash", Text: "result"}, {ID: "reply", Role: "assistant", Text: "Done"}}
 	for _, expanded := range []bool{false, true} {
 		for _, results := range []bool{false, true} {
@@ -292,6 +303,7 @@ func TestToolGroupSpacingAroundProse(t *testing.T) {
 }
 
 func TestRunningHeadingGradientMovesWithoutLayoutChanges(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	row := paint("│", theme.Border) + " › 3 calls " + paint("│", theme.Border)
 	first := animateToolActivity(row, theme, 0)
@@ -326,6 +338,7 @@ func activityTestColors(row string) [][3]int {
 }
 
 func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	row := paint("› 3 calls", theme.Text) + paint(" · 2edit 1bash", theme.Muted) + paint(" 1❌", theme.Error) + paint(" ≈11.2k", theme.Warning)
 	base := activityTestColors(row)
@@ -351,6 +364,7 @@ func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
 }
 
 func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "t", Role: "tool", ToolName: "read", Running: true}}
 	for _, expanded := range []bool{false, true} {
 		row := toolGroupHeader(items, expanded, testTheme(), 80, true)
@@ -369,6 +383,7 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 }
 
 func TestWorkingSweepReversesRecents(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Text, theme.Muted = "#c8c8cc", "#999ea3" // transcript palette
 	colors := sessionPalette(theme)
@@ -382,6 +397,7 @@ func TestWorkingSweepReversesRecents(t *testing.T) {
 }
 
 func TestRunningToolCallMarkerUsesDim(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Dim = "#667788"
 	item := view.Item{ToolName: "read", Running: true}
@@ -395,6 +411,7 @@ func TestRunningToolCallMarkerUsesDim(t *testing.T) {
 }
 
 func TestActivityHeadingRowsMatchCachedAndUncachedLayout(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "u", Role: "user", Text: "start"}, {ID: "a", Role: "assistant", Text: "Checking"}, {ID: "t", Role: "tool", ToolName: "read", Running: true}}
 	for _, width := range []int{20, 80} {
 		opts := Options{Width: width, ShowToolActivity: true}

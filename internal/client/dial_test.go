@@ -46,6 +46,7 @@ func countingServer(t *testing.T, tls bool) (string, *atomic.Int32, chan string)
 // Anything but a paired device credential (an old master token, a bare or
 // short prefix) is refused before any connection, with a fixed message.
 func TestDialRefusesNonDeviceCredentialWithoutSending(t *testing.T) {
+	t.Parallel()
 	address, hits, _ := countingServer(t, false)
 	for _, tok := range []string{"", "SECRETmasterTOKEN0123456789abcdef", "mogu_dev_", "mogu_dev_SECRET", "mogu_dev_SECRET with space 0000", "Mogu_dev_SECRETcredential000001"} {
 		c, err := Dial(t.Context(), address, tok)
@@ -58,6 +59,7 @@ func TestDialRefusesNonDeviceCredentialWithoutSending(t *testing.T) {
 // addresses with credentials, query or fragment are refused before dialing,
 // without quoting them.
 func TestDialRefusesUnsafeAddressWithoutDialing(t *testing.T) {
+	t.Parallel()
 	for _, a := range []string{
 		"ws://8.8.8.8:8765/ws", "ws://172.32.0.1/ws", "ws://100.64.0.1/ws", "ws://box.lan/ws", "ws://example.com/ws",
 		"ws://u:SECRET@10.0.0.1/ws", "ws://10.0.0.1/ws?token=SECRET", "ws://127.0.0.1.example.com/ws",
@@ -91,6 +93,7 @@ func TestDialAcceptsLoopbackAndTLS(t *testing.T) {
 // Without an HTTP response the error is ErrDaemonUnreachable, or the
 // context's error once it is done.
 func TestDialUnreachable(t *testing.T) {
+	t.Parallel()
 	_, err := Dial(t.Context(), "ws://127.0.0.1:1/ws", dialTestCredential)
 	require.That(t, errors.Is(err, ErrDaemonUnreachable), err)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -101,6 +104,7 @@ func TestDialUnreachable(t *testing.T) {
 
 // A redirect is not followed: the credential never reaches the target.
 func TestDialRefusesRedirect(t *testing.T) {
+	t.Parallel()
 	elsewhere, hits, _ := countingServer(t, false)
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http"+strings.TrimPrefix(elsewhere, "ws"), http.StatusFound)
@@ -113,6 +117,7 @@ func TestDialRefusesRedirect(t *testing.T) {
 // The TCP client ignores proxy settings, so a loopback or tunnel address is
 // never handed to a proxy.
 func TestDialTransportUsesNoProxy(t *testing.T) {
+	t.Parallel()
 	for _, peer := range []peerRule{{}, {loopback: true}, {exact: "192.168.31.141:8888"}} {
 		hc := pairHTTPClient(peer)
 		tr, ok := hc.Transport.(*http.Transport)

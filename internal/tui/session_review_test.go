@@ -11,6 +11,7 @@ import (
 )
 
 func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		row    proto.SessionSummary
@@ -74,6 +75,7 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 }
 
 func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.openedLive = true
 	row := proto.SessionInfo{Session: "live", LogicalID: "hidden-id", Cwd: m.opts.Cwd}
@@ -121,6 +123,7 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 }
 
 func TestResumeCursorAndListChanged(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionsListParams](f.Params)
@@ -176,6 +179,7 @@ func rejectFirstSend(t *testing.T, m *Model, d *fakeDaemon, info proto.SessionIn
 }
 
 func TestRoutedFirstSubscribeFailure(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	info := proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx"}
 	d.on(proto.MethodSessionSubscribe, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
@@ -197,6 +201,7 @@ func TestRoutedFirstSubscribeFailure(t *testing.T) {
 }
 
 func TestFirstSubscribeRejectsChangedOwner(t *testing.T) {
+	t.Parallel()
 	m, d, x := routedFixture(t)
 	info := proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx"}
 	changed := info
@@ -208,6 +213,7 @@ func TestFirstSubscribeRejectsChangedOwner(t *testing.T) {
 }
 
 func TestFirstSubscribeRejectsLostAuthority(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"identity", "read-only", "unavailable"} {
 		t.Run(reason, func(t *testing.T) {
 			m, d, x := routedFixture(t)
@@ -231,6 +237,7 @@ func TestFirstSubscribeRejectsLostAuthority(t *testing.T) {
 }
 
 func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.session, x.logicalID = "h", "L"
@@ -252,6 +259,7 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 }
 
 func TestUnsequencedAcknowledgementSupersedesPendingSnapshot(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID = "L"
@@ -266,6 +274,7 @@ func TestUnsequencedAcknowledgementSupersedesPendingSnapshot(t *testing.T) {
 }
 
 func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.session, x.logicalID, x.ready = "h", "L", true
@@ -291,6 +300,7 @@ func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
 }
 
 func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		code, reason string
 		known        bool
@@ -344,6 +354,7 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 }
 
 func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID, x.session, x.ready = "L", "h", true
@@ -359,10 +370,11 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	require.That(t, x.editor.Value() == "new typing" && x.uncertain[p.OperationID].draft == "original" && x.operations[p.OperationID].OperationID == p.OperationID, "input or query identity lost")
 	m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"})
 	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "restored twice")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestQueuedCloseRequiresConsent(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID = "L"
@@ -380,6 +392,7 @@ func TestQueuedCloseRequiresConsent(t *testing.T) {
 }
 
 func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	rows := routeRowsFixture()
@@ -417,6 +430,7 @@ func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
 }
 
 func TestApprovalKeyboardKeepsDraftAndImage(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := focusLive(t, m, d, "a")
 	x.editor.SetValue("keep [image1]")

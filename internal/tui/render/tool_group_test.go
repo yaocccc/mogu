@@ -11,6 +11,7 @@ import (
 )
 
 func TestToolGroupsIgnoreOnlyInvisibleRecords(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		separator    view.Item
@@ -76,6 +77,7 @@ func equalDocuments(a, b Document) bool {
 }
 
 func TestReadAndGenericToolBoundedPreviews(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"read", "grep", "find", "ls", "mcp.example", "custom"} {
 		t.Run(name, func(t *testing.T) {
 			output := strings.Repeat("retained line\n", 20) + "HIDDEN_TAIL"
@@ -95,6 +97,7 @@ func TestReadAndGenericToolBoundedPreviews(t *testing.T) {
 }
 
 func TestShortReadAndGenericCardsShrink(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"read", "ls", "mcp.example"} {
 		item := visualItem(name, map[string]any{"path": "a.go"}, nil, "hello")
 		rows := toolBody(item, testTheme(), Options{ExpandTools: true}, 120)
@@ -107,6 +110,7 @@ func TestShortReadAndGenericCardsShrink(t *testing.T) {
 }
 
 func TestToolGroupHasNoAutomaticPreviews(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "a", Role: "tool", ToolName: "first", HasResult: true, Text: "short summary\nhidden output"},
 		{ID: "b", Role: "tool", ToolName: "second", HasResult: true, Text: "short summary\nhidden output"},

@@ -20,6 +20,7 @@ func readSummaries(prefix string, count int) []view.Item {
 }
 
 func TestToolGroupEarlierClicks(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Meta.Busy = false
@@ -61,6 +62,7 @@ func TestToolGroupEarlierClicks(t *testing.T) {
 }
 
 func TestToolGroupLiveClickSurvivesAppend(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = readSummaries("first", 5)

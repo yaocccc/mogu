@@ -7,13 +7,13 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
 func TestHelpKeyNames(t *testing.T) {
+	t.Parallel()
 	for chord, want := range map[string]string{
 		"ctrl+n": "^N", "shift+ctrl+p": "shift+^P", "ctrl+alt+]": "alt+^]",
 		"enter": "⏎", "shift+enter": "shift+⏎", "alt+return": "alt+⏎",
@@ -32,6 +32,7 @@ func TestHelpKeyNames(t *testing.T) {
 }
 
 func TestHelpDefaultDirectionLabels(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	for lang, directions := range map[i18n.Language]map[string]string{
 		i18n.Chinese: {"pg↑": "向上", "pg↓": "向下", "^↑": "上一个", "^↓": "下一个"},
@@ -54,14 +55,15 @@ func TestHelpDefaultDirectionLabels(t *testing.T) {
 
 func bindSidebarTab(t *testing.T, m *Model) {
 	t.Helper()
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"mogu.sidebar.focus":"tab"}}`), 0600))
-	_, keys, err := config.ReadPreferences().Load()
+	_, keys, err := m.stateStore().ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = keys
 }
 
 func TestSidebarFocusHelpLabel(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.setLanguage(i18n.English)
 	check := func(want string) {
@@ -80,6 +82,7 @@ func TestSidebarFocusHelpLabel(t *testing.T) {
 }
 
 func TestHelpWrappedColumns(t *testing.T) {
+	t.Parallel()
 	rows := wrapHelp("  /name [名称]  Rename the current session without closing it", 34)
 	require.That(t, len(rows) >= 2 && strings.HasPrefix(rows[0], "  /name [名称]  Rename"), rows)
 	for _, row := range rows[1:] {
@@ -92,10 +95,11 @@ func TestHelpWrappedColumns(t *testing.T) {
 }
 
 func TestHelpEffectiveKeyColumns(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"app.session.new":["ctrl+shift+p","alt++","f9"],"app.model.select":[]}}`), 0600))
-	_, keys, err := config.ReadPreferences().Load()
+	_, keys, err := m.stateStore().ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = keys
 	require.That(t, m.keyLabel("app.session.new") == "shift+^P" && m.compactKey("app.session.new", "alt++") == "alt++" && m.keyLabel("app.model.select") == "—", "first, preferred or unbound key label lost")

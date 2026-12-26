@@ -66,6 +66,7 @@ func stripResultGuides(rows []string, theme config.Theme) []bool {
 }
 
 func TestMinimalStylesDrawNoLines(t *testing.T) {
+	t.Parallel()
 	opts := Options{Width: 70, AssistantTitle: "Claude", AssistantStats: map[string]string{"b": "29.4s"}, Expanded: map[string]bool{"tool-group:t1": true, "t2": true}}
 	for _, style := range []string{config.MessageStyle2, config.MessageStyle3} {
 		theme := styledTheme(style)
@@ -118,6 +119,7 @@ func TestMinimalStylesDrawNoLines(t *testing.T) {
 }
 
 func TestMinimalUserRightAlignedAndAssistantWidthStable(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle2)
 	doc := Transcript([]view.Item{{ID: "u", Role: "user", Text: "hi"}}, theme, Options{Width: 60})
 	rows := strings.Split(doc.FullText(), "\n")
@@ -136,6 +138,7 @@ func TestMinimalUserRightAlignedAndAssistantWidthStable(t *testing.T) {
 // style2 user bubbles: one padding cell each side, no blank closing row,
 // and the gap to the next message stays unpainted.
 func TestStyle2UserBubbleSnug(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle2)
 	bg := messageBackground("user", theme)
 	width := 60
@@ -201,6 +204,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 
 // style2 queued bubbles share the snug layout and use the freed closing row.
 func TestStyle2QueuedSnug(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle2)
 	rows := QueuedInputs([]QueueEntry{{Text: "one"}, {Text: "two"}, {Text: "three"}, {Text: "four"}}, "alt+up · edit first", 60, 6, theme)
 	require.Thatf(t, len(rows) == 6, "rows %d, want 6: %q", len(rows), rows)
@@ -210,6 +214,7 @@ func TestStyle2QueuedSnug(t *testing.T) {
 }
 
 func TestMessageStyleCacheAndColdLayout(t *testing.T) {
+	t.Parallel()
 	items := styleItems()
 	for range 20 { // Enough history to exercise the parallel cold path.
 		items = append(items, view.Item{ID: "x" + string(rune('a'+len(items))), Role: "assistant", Text: "**more** text"})
@@ -231,6 +236,7 @@ func TestMessageStyleCacheAndColdLayout(t *testing.T) {
 func leading(row string) int { return len(row) - len(strings.TrimLeft(row, " ")) }
 
 func TestMinimalToolResultHugsCallRow(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "a", Role: "assistant", Text: "Start"},
 		{ID: "t1", Role: "tool", ToolName: "bash", Arguments: json.RawMessage(`{"command":"ls"}`), Text: "OUT_A\n    OUT_B", HasResult: true},
@@ -294,6 +300,7 @@ func hasPrivateUse(s string) bool {
 }
 
 func TestMinimalHeadingsAndStats(t *testing.T) {
+	t.Parallel()
 	stats := "↑21.4k ↓3.2k · 58.4 TPS · 29.4s"
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "hi"},
@@ -327,12 +334,14 @@ func TestMinimalHeadingsAndStats(t *testing.T) {
 }
 
 func TestMinimalNarrowKeepsDuration(t *testing.T) {
+	t.Parallel()
 	doc := Transcript([]view.Item{{ID: "a", Role: "assistant", Text: "x"}}, styledTheme(config.MessageStyle2), Options{Width: 10, AssistantTitle: "A very long model", AssistantStats: map[string]string{"a": "12.5s"}})
 	require.Thatf(t, strings.Contains(ansi.Strip(doc.FullText()), "12.5s"), "duration lost:\n%s", ansi.Strip(doc.FullText()))
 	checkWidth(t, doc.FullText(), 10)
 }
 
 func TestMinimalToolHeaders(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "a", Role: "assistant", Text: "go"},
 		{ID: "t1", Role: "tool", ToolName: "bash", Arguments: json.RawMessage(`{"command":"ls"}`), Text: "x", HasResult: true, EstimatedTokens: 1200},
@@ -357,6 +366,7 @@ func TestMinimalToolHeaders(t *testing.T) {
 }
 
 func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "see [image1] https://example.com/u", Images: []view.Image{{Data: "x"}}},
 		{ID: "a", Role: "assistant", Text: "reply https://example.com/a\n\n```\n    keep\n```"},
@@ -439,6 +449,7 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 }
 
 func TestStyle3AssistantWithoutBackground(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle3)
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "**first**\n\nlast"}}
 	for _, width := range []int{12, 60} {
@@ -452,6 +463,7 @@ func TestStyle3AssistantWithoutBackground(t *testing.T) {
 }
 
 func TestStyle3SurfacePadding(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle3)
 	const width = 60
 	items := []view.Item{
@@ -489,6 +501,7 @@ func TestStyle3SurfacePadding(t *testing.T) {
 }
 
 func TestStyle3UserMarkerAcrossBlankLines(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle3)
 	rows, spans := minimalFrame([]string{"first", "", "", "last"}, "You", 24, "user", true, 60, theme)
 	require.Thatf(t, len(rows) == 6, "got %d rows; want title, four body rows, gap", len(rows))
@@ -503,6 +516,7 @@ func TestStyle3UserMarkerAcrossBlankLines(t *testing.T) {
 }
 
 func TestMinimalToolPreviewUsesCompactCap(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ID: "t", Role: "tool", ToolName: "bash", Arguments: json.RawMessage(`{"command":"` + strings.Repeat("很长参数", 40) + `"}`), EstimatedTokens: 1200}
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		row := toolCallHeader(item, false, styledTheme(style), 160)
@@ -516,6 +530,7 @@ func TestMinimalToolPreviewUsesCompactCap(t *testing.T) {
 
 // Assistant code shares the selected session background; user code keeps its own.
 func TestAssistantCodeUsesSessionBackground(t *testing.T) {
+	t.Parallel()
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		theme := testTheme()
 		theme.MessageStyle = style
@@ -549,6 +564,7 @@ func style1Items() []view.Item {
 }
 
 func TestStyle1ActivityResultCopyExcludesGutter(t *testing.T) {
+	t.Parallel()
 	items := style1Items()[:3] // turn ending in a tool, with the group itself folded
 	doc := Transcript(items, styledTheme(config.MessageStyle1), Options{Width: 80, ShowToolActivity: true, Expanded: map[string]bool{"t1": true}})
 	for n, row := range doc.Range(0, doc.LineCount()) {
@@ -562,6 +578,7 @@ func TestStyle1ActivityResultCopyExcludesGutter(t *testing.T) {
 }
 
 func TestStyle1ToolResultsUseGutter(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle1)
 	opts := Options{Width: 80, AssistantTitle: "M", Expanded: map[string]bool{"tool-group:t1": true, "t1": true, "c": true}}
 	for _, width := range []int{80, 40} {
@@ -616,6 +633,7 @@ func TestStyle1ToolResultsUseGutter(t *testing.T) {
 }
 
 func TestStyle1GutterMarkers(t *testing.T) {
+	t.Parallel()
 	theme := styledTheme(config.MessageStyle1)
 	dim := paint("│ ", visualDim(theme))
 	end := paint("└ ", visualDim(theme))
@@ -629,6 +647,7 @@ func TestStyle1GutterMarkers(t *testing.T) {
 }
 
 func TestQueuedBubble(t *testing.T) {
+	t.Parallel()
 	for _, width := range []int{1, 8, 20, 80} {
 		rows := QueuedInputs([]QueueEntry{{Text: "first message"}, {Text: "second message"}}, "alt+up", width, 9, config.Theme{Language: i18n.Chinese})
 		plain := ansi.Strip(strings.Join(rows, "\n"))
@@ -647,6 +666,7 @@ func TestQueuedBubble(t *testing.T) {
 }
 
 func TestQueueEntryLayout(t *testing.T) {
+	t.Parallel()
 	entries := []QueueEntry{
 		{Text: "A " + strings.Repeat("长", 1024), Detail: "codex · m"},
 		{Text: "B second", Detail: "codex · m"},

@@ -12,6 +12,7 @@ import (
 )
 
 func TestPluginChecklistStyleAndProgress(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Dim = "#667788"
 	state := &DisplayState{}
@@ -75,6 +76,7 @@ func TestPluginChecklistStyleAndProgress(t *testing.T) {
 }
 
 func TestPluginInlineActionGeometry(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	th.Dim, th.CardBackground = "#112233", "#123456"
 	a := view.DisplayRow{Action: &view.DisplayAction{ID: "task", Label: "Go"}, Spans: []view.PluginSpan{
@@ -114,6 +116,7 @@ func TestPluginInlineActionGeometry(t *testing.T) {
 }
 
 func TestPluginChecklistGreenCheck(t *testing.T) {
+	t.Parallel()
 	for _, name := range config.ThemeNames() {
 		th, err := config.LoadTheme(name)
 		require.NoError(t, err)
@@ -125,6 +128,7 @@ func TestPluginChecklistGreenCheck(t *testing.T) {
 }
 
 func TestPluginChecklistDeleteControl(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	a := view.DisplayRow{Spans: []view.PluginSpan{{Text: "完成项目"}}, Checked: new(true), Actions: []view.DisplayAction{{ID: "remove", Label: "Delete task", Icon: "delete"}}}
 	for w := 1; w <= 52; w++ {
@@ -151,6 +155,7 @@ func TestPluginChecklistDeleteControl(t *testing.T) {
 }
 
 func TestPluginChecklistSidebarPadding(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	card := view.PluginCard{ID: "demo.tasks", Title: "TODO", Text: "✓ 中文", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{
 		{Key: "a", Spans: []view.PluginSpan{{Text: "中文"}}, Action: &view.DisplayAction{ID: "a", Label: "Reopen"}, Checked: new(true)},
@@ -184,6 +189,7 @@ func TestPluginChecklistSidebarPadding(t *testing.T) {
 }
 
 func TestPluginBlockNestedSidebar(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	card := view.PluginCard{ID: "demo.list", Title: "Current", Text: "fallback", Blocks: []view.DisplayBlock{{Kind: "list"}}}
 	ctx := SidebarContext{Plugins: []view.PluginCard{card}, PluginState: &DisplayState{}}
@@ -201,6 +207,7 @@ func TestPluginBlockNestedSidebar(t *testing.T) {
 }
 
 func TestPluginRichActionRow(t *testing.T) {
+	t.Parallel()
 	row := view.DisplayRow{
 		Spans: []view.PluginSpan{{Text: "Build"}}, Hint: []view.PluginSpan{{Text: "CI"}},
 		Marker: []view.PluginSpan{{Text: "◆", Tone: "success"}}, MarkerLabel: "Running",
@@ -230,6 +237,7 @@ func TestPluginRichActionRow(t *testing.T) {
 }
 
 func TestPluginBlockSafeControls(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	now := time.Unix(100000, 0)
 	const esc = "\x1b]0;EVIL\x07"
@@ -257,6 +265,7 @@ func TestPluginBlockSafeControls(t *testing.T) {
 }
 
 func TestPluginInlineThemeAndLiteralText(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	th.CardBackground = "#123456"
 	const literal = "<b>**中**</b> &amp; `x`"
@@ -281,6 +290,7 @@ func TestPluginInlineThemeAndLiteralText(t *testing.T) {
 }
 
 func TestPluginInlineRejectsWholeInvalidProjection(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	long := strings.Repeat("x", 8193)
 	many := make([]view.PluginSpan, 65)
@@ -308,6 +318,7 @@ func TestPluginInlineRejectsWholeInvalidProjection(t *testing.T) {
 }
 
 func TestPluginInlineCardWrapAndReset(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	c := view.PluginCard{Text: "中文测试\n 下行\tend", Spans: []view.PluginSpan{
 		{Text: "中文测试\n", Tone: "success"}, {Text: " 下行\t", Tone: "warning"}, {Text: "end"},

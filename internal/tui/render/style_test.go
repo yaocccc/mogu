@@ -14,6 +14,7 @@ import (
 )
 
 func TestTransparentBackgroundsOutsideCode(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "u", Role: "user", Text: "# Heading\n\nParagraph with `inline code`, **bold**, ~~strike~~ and [link](https://example.com).\n\n> quoted\n\n---\n\n```go\nfunc main() { println(42) }\n```"},
 		{ID: "a", Role: "assistant", Text: "# Answer\n\n```text\ncode output\n```\n\n| Table | Value |\n|---|---|\n| a | b |", Thinking: "thinking"},
@@ -59,6 +60,7 @@ func blockByID(t *testing.T, d Document, id string) Block {
 	return Block{}
 }
 func TestConsecutiveToolGroupsAndEffectiveState(t *testing.T) {
+	t.Parallel()
 	items := toolFixture()
 	id := "tool-group:t1"
 	closed := Transcript(items, testTheme(), Options{Width: 80})
@@ -85,6 +87,7 @@ func TestConsecutiveToolGroupsAndEffectiveState(t *testing.T) {
 	require.That(t, strings.Contains(ansi.Strip(failed.FullText()), "4 calls") && !strings.Contains(ansi.Strip(failed.FullText()), "1 running") && strings.Contains(ansi.Strip(failed.FullText()), "1❌"), "group must hide running count and retain error summary")
 }
 func TestGroupsRespectVisibleBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, sep := range []view.Item{{ID: "a", Role: "assistant", Text: "prose"}, {ID: "u", Role: "user", Text: "prompt"}, {ID: "s", Role: "system", Text: "summary"}, {ID: "th", Role: "thinking", Text: "thought"}} {
 		items := []view.Item{toolFixture()[0], sep, toolFixture()[1]}
 		d := Transcript(items, testTheme(), Options{Width: 60, ShowThinking: true})
@@ -103,6 +106,7 @@ func TestGroupsRespectVisibleBoundaries(t *testing.T) {
 	}
 }
 func TestSummaryOneContentRowPreservesSource(t *testing.T) {
+	t.Parallel()
 	original := view.Item{ID: "c", Role: "system", Text: "Context compacted — earlier messages retained\n# Summary\nKeep the current design.\n" + strings.Repeat("VERY_LONG_FULL_SUMMARY\n", 100)}
 	for _, width := range []int{1, 8, 16, 40, 80, 132} {
 		items := []view.Item{original}

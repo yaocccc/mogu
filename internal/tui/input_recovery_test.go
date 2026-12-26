@@ -22,6 +22,7 @@ func choosePending(t *testing.T, m *Model, action string) {
 }
 
 func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ state, reason string }{
 		{"unknown", "writer_unavailable"}, {"error", "reconciliation_required"}, {"failed", "unrecognized_failure"},
 	} {
@@ -56,6 +57,7 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 }
 
 func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		state, reason string
 		restore       bool
@@ -89,6 +91,7 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 }
 
 func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"history_checkpoint_unverified", proto.HandoffRequired, "route_unavailable", "unsupported_images", "unsupported_thinking", "dispatch_paused"} {
 		t.Run(reason, func(t *testing.T) {
 			m, d, x := boundWithModels(t)
@@ -114,6 +117,7 @@ func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
 }
 
 func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundWithModels(t)
 	x.editor.SetValue("A")
 	cmd := m.send(false)
@@ -123,10 +127,11 @@ func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
 	x.editor.SetValue("B")
 	_ = event(m, proto.EventSessionClosed, proto.SessionClosed{Session: x.session, Reason: "stopped"})
 	require.That(t, x.editor.Value() == "B" && x.uncertain[p.OperationID].draft == "A" && !x.sending, "lost handle mixed the in-flight echo into the draft")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestHideDirtyAndBusyFilelessDelete(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	x.editor.SetValue("unsent [image1]")
 	x.images = []view.Image{imgA}

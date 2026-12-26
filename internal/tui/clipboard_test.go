@@ -47,6 +47,7 @@ func fakeClipboard(t *testing.T, data map[string]string) clipboardReader {
 }
 
 func TestClipboardUnavailable(t *testing.T) {
+	t.Parallel()
 	none := func(string) (string, error) { return "", exec.ErrNotFound }
 	for name, r := range map[string]clipboardReader{
 		"darwin":     {goos: "darwin", getenv: func(string) string { return "x" }, lookPath: none},
@@ -59,6 +60,7 @@ func TestClipboardUnavailable(t *testing.T) {
 }
 
 func TestClipboardXclipFallback(t *testing.T) {
+	t.Parallel()
 	var calls [][]string
 	r := clipboardReader{
 		goos:   "linux",
@@ -83,6 +85,7 @@ func TestClipboardXclipFallback(t *testing.T) {
 }
 
 func TestClipboardFilesPreferredOverImageAndText(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	img := filepath.Join(dir, "shot.dat") // wrong extension: type is sniffed
 	doc := filepath.Join(dir, "my notes.txt")
@@ -101,6 +104,7 @@ func TestClipboardFilesPreferredOverImageAndText(t *testing.T) {
 }
 
 func TestClipboardGnomeCopiedFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	got, err := fakeClipboard(t, map[string]string{
 		"x-special/gnome-copied-files": "copy\nfile://" + dir,
@@ -109,6 +113,7 @@ func TestClipboardGnomeCopiedFiles(t *testing.T) {
 }
 
 func TestClipboardRawImageSniffed(t *testing.T) {
+	t.Parallel()
 	got, err := fakeClipboard(t, map[string]string{"image/jpeg": string(pngHeader)}).read(context.Background())
 	require.Thatf(t, err == nil && len(got.Images) == 1 && got.Images[0].MimeType == "image/png", "got %+v, %v", got, err)
 	_, err = fakeClipboard(t, map[string]string{"image/png": "not an image"}).read(context.Background())
@@ -116,6 +121,7 @@ func TestClipboardRawImageSniffed(t *testing.T) {
 }
 
 func TestClipboardTextVerbatimAndEmpty(t *testing.T) {
+	t.Parallel()
 	text := "  line 1\n@not-a-file \t\n"
 	got, err := fakeClipboard(t, map[string]string{"text/plain;charset=utf-8": text}).read(context.Background())
 	require.Thatf(t, err == nil && got.Text == text, "got %q, %v", got.Text, err)
@@ -124,6 +130,7 @@ func TestClipboardTextVerbatimAndEmpty(t *testing.T) {
 }
 
 func TestClipboardOversizedAndSpecialFilesBecomeReferences(t *testing.T) {
+	t.Parallel()
 	r := fakeClipboard(t, nil)
 	r.readFile = func(string, int) ([]byte, bool, error) { return pngHeader, false, nil }
 	got, err := r.files([]string{"/tmp/big.png"})
@@ -150,6 +157,7 @@ func TestClipboardOversizedAndSpecialFilesBecomeReferences(t *testing.T) {
 }
 
 func TestReadLocalFileLimit(t *testing.T) {
+	t.Parallel()
 	p := filepath.Join(t.TempDir(), "f")
 	require.NoError(t, os.WriteFile(p, make([]byte, 1000), 0o600))
 	data, ok, err := readLocalFile(p, 100)
@@ -159,6 +167,7 @@ func TestReadLocalFileLimit(t *testing.T) {
 }
 
 func TestRunClipboardHelperLimitAndTimeout(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("no sh")
 	}

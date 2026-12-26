@@ -30,6 +30,7 @@ func server(t *testing.T, h func(context.Context, *secure.Conn)) string {
 	return "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath
 }
 func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	address := server(t, func(ctx context.Context, c *secure.Conn) {
@@ -75,6 +76,7 @@ func TestCorrelatedCallsOrderedResponseAndEvents(t *testing.T) {
 	require.That(t, c.Err() != nil && c.Call(ctx, "again", nil, nil) != nil, "call after close")
 }
 func TestOrderedReplyOwnsCancellationAfterPublication(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -106,6 +108,7 @@ func TestOrderedReplyOwnsCancellationAfterPublication(t *testing.T) {
 }
 
 func TestOrderedCancellationDiscardsLateResponse(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	c := &Client{ctx: t.Context(), writes: make(chan outbound), events: make(chan Message, 1), pending: make(map[uint64]pending)}
@@ -122,6 +125,7 @@ func TestOrderedCancellationDiscardsLateResponse(t *testing.T) {
 }
 
 func TestAuthAndCancellation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	received := make(chan struct{})

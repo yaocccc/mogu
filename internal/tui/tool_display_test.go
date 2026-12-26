@@ -21,6 +21,7 @@ func resolvedItem() view.Item {
 }
 
 func TestToolDisplayInspectorAndRaw(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 160, 40)
 	item := resolvedItem()
 	item.Display.Detail = []view.DisplayBlock{{Kind: "text", Text: "LEGACY_DETAIL"}}
@@ -48,6 +49,7 @@ func taskDetailFixture() view.Item {
 }
 
 func TestToolDisplayNestedTaskSublines(t *testing.T) {
+	t.Parallel()
 	item := resolvedItem()
 	row := &item.Display.Blocks[0].Rows[0]
 	row.Blocks = []view.DisplayBlock{
@@ -76,6 +78,7 @@ func TestToolDisplayNestedTaskSublines(t *testing.T) {
 }
 
 func TestToolDisplayCompactPreviewDoesNotFetch(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 160, 40)
 	item := resolvedItem()
 	item.ToolSummary = true
@@ -95,6 +98,7 @@ func TestToolDisplayCompactPreviewDoesNotFetch(t *testing.T) {
 }
 
 func TestToolDisplaySubscriptionAndSettings(t *testing.T) {
+	t.Parallel()
 	ref := windowSubscription("fixture")
 	require.That(t, ref.ToolDisplay && ref.LazyToolDetails && ref.MaxBytes > 0, "subscription did not opt in")
 	m, d := wideFixture(t)

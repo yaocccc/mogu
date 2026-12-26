@@ -9,6 +9,7 @@ import (
 )
 
 func TestSidebarRecentsFooterRule(t *testing.T) {
+	t.Parallel()
 	for _, height := range []int{20, 21, 36} {
 		for _, count := range []int{5, 40} {
 			ctx := SidebarContext{ProjectCwd: "/project", History: make([]string, count), HistoryActions: HistoryLess}
@@ -30,6 +31,7 @@ func TestSidebarRecentsFooterRule(t *testing.T) {
 }
 
 func TestSidebarHistoryScrollsToControls(t *testing.T) {
+	t.Parallel()
 	ctx := SidebarContext{History: make([]string, 40), HistoryActions: HistoryMore | HistoryLess}
 	for i := range ctx.History {
 		ctx.History[i] = "recent"
@@ -47,6 +49,7 @@ func TestSidebarHistoryScrollsToControls(t *testing.T) {
 }
 
 func TestSidebarHistoryOuterGutter(t *testing.T) {
+	t.Parallel()
 	ctx := SidebarContext{History: make([]string, 40), HistoryMeta: make([]SidebarHistoryMeta, 40), HistoryActions: HistoryMore | HistoryLess, HistoryOffset: 100}
 	ctx.History[39], ctx.HistoryMeta[39].Age = "recent", "12m"
 	l := SidebarGeometry(36, ctx)
@@ -69,6 +72,7 @@ func TestSidebarHistoryOuterGutter(t *testing.T) {
 }
 
 func TestSidebarHistoryActionViewport(t *testing.T) {
+	t.Parallel()
 	ctx := SidebarContext{History: make([]string, 40), HistoryActions: HistoryLess, HistoryOffset: 100, OpenCount: 3}
 	for height := 1; height <= 48; height++ {
 		l := SidebarGeometry(height, ctx)
@@ -106,6 +110,7 @@ func TestSidebarHistoryActionViewport(t *testing.T) {
 }
 
 func TestSidebarEmptyActiveYieldsToPreview(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ height, slots int }{{36, 3}, {24, 3}, {22, 3}, {21, 3}, {20, 3}, {17, 3}, {15, 3}, {14, 1}, {13, 1}, {12, 0}, {11, 0}} {
 		ctx := SidebarContext{ProjectCwd: "/project", History: []string{"one", "two", "three", "four", "five"}, HistoryActions: HistoryMore}
 		l := SidebarGeometry(tc.height, ctx)
@@ -124,6 +129,7 @@ func TestSidebarEmptyActiveYieldsToPreview(t *testing.T) {
 }
 
 func TestSidebarHistoryLeftActionStaysAligned(t *testing.T) {
+	t.Parallel()
 	for _, actions := range []HistoryAction{HistoryMore, HistoryMore | HistoryLess, HistoryLess} {
 		ctx := SidebarContext{History: []string{"entry"}, HistoryActions: actions}
 		l := SidebarGeometry(36, ctx)
@@ -134,6 +140,7 @@ func TestSidebarHistoryLeftActionStaysAligned(t *testing.T) {
 }
 
 func TestSidebarHistoryActions(t *testing.T) {
+	t.Parallel()
 	for _, actions := range []HistoryAction{HistoryMore, HistoryLess, HistoryMore | HistoryLess} {
 		ctx := SidebarContext{History: []string{"recent"}, HistoryActions: actions}
 		for _, height := range []int{8, 36} {

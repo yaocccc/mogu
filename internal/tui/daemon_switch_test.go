@@ -80,7 +80,8 @@ func tabIDs(m *Model) []int {
 // order, focus and draft are restored and resubscribed. B's state is parked
 // too: a second visit restores it instead of starting over.
 func TestDaemonSwitchRoundTrip(t *testing.T) {
-	m, dA := wideFixture(t)
+	t.Parallel()
+	m, dA := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	a := focusLive(t, m, dA, "a")
 	focusLive(t, m, dA, "b")
@@ -96,11 +97,11 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	})
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{urlB: {PID: 9, StartedAt: 2, DefaultCwd: "/b", Hostname: "bee-host"}}, nil, &targets)
-	require.NoError(t, config.AddVerifiedDaemon(urlB, "Bee", switchCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(urlB, "Bee", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
 
 	drain(t, m, chooseKey(t, m, keyB))
-	got, err := config.LastDaemon()
+	got, err := m.stateStore().LastDaemon()
 	require.Thatf(t, err == nil && got == keyB, "successful switch not remembered: %q %v", got, err)
 	require.Thatf(t, m.daemonKey() == keyB && m.conn != nil && m.conn != connA && connA.Err() != nil, "not switched: key %q conn %v old err %v", m.daemonKey(), m.conn, connA.Err())
 	require.Thatf(t, len(targets) == 1 && targets[0].URL == urlB && targets[0].Token == switchCredential && !targets[0].Local, "dialed %+v", targets)
@@ -109,7 +110,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	mustContain(t, m, "Bee")
 	mustNotContain(t, m, switchCredential)
 	expect(t, dB, proto.MethodSessionsLive, nil)
-	noRequest(t, dA)
+	noQueuedRequest(t, dA)
 
 	// A's late wire message and failure are stale: no patch, no disconnect.
 	m.update(wireMsg{gen: genA, Message: client.Message{Frame: proto.Frame{Event: proto.EventSessionPatch,
@@ -121,7 +122,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	flush(dB)
 	drain(t, m, m.history())
 	expect(t, dB, proto.MethodSessionsList, nil)
-	noRequest(t, dA)
+	noQueuedRequest(t, dA)
 	flush(dB)
 	m.cur.editor.SetValue("draft B")
 
@@ -133,7 +134,7 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 	expect(t, dA, proto.MethodSessionSubscribe, &ref)
 	require.Thatf(t, ref.Session == "a", "resubscribed %q", ref.Session)
 	require.Thatf(t, strings.Contains(m.toast.text, "Switched to") && m.opts.Cwd == "/project", "toast %q cwd %q", m.toast.text, m.opts.Cwd)
-	noRequest(t, dB)
+	noQueuedRequest(t, dB)
 
 	// B again: its parked draft comes back.
 	drain(t, m, chooseKey(t, m, keyB))
@@ -143,19 +144,20 @@ func TestDaemonSwitchRoundTrip(t *testing.T) {
 // A switch whose daemon cannot be reached keeps retrying and says so once;
 // the menu still switches back, and the old retry is ignored.
 func TestDaemonSwitchFailureAndBack(t *testing.T) {
-	m, dA := wideFixture(t)
+	t.Parallel()
+	m, dA := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	a := focusLive(t, m, dA, "a")
 	keyA := m.daemonKey()
 	const urlB = "ws://127.0.0.1:1/ws" // nothing listens there
 	var targets []DaemonTarget
 	switchConnect(m, nil, nil, &targets)
-	require.NoError(t, config.AddVerifiedDaemon(urlB, "", switchCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(urlB, "", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
-	require.NoError(t, config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal))
+	require.NoError(t, m.stateStore().SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal))
 	cmd := chooseKey(t, m, keyB)
 	retry := m.update(cmd()) // the immediate dial fails
-	got, err := config.LastDaemon()
+	got, err := m.stateStore().LastDaemon()
 	require.Thatf(t, err == nil && got == keyA, "failed switch replaced last daemon: %q %v", got, err)
 	require.Thatf(t, retry != nil && m.conn == nil && m.link.switching && strings.Contains(m.toast.text, "Cannot connect"), "failure not reported: conn %v link %+v toast %q", m.conn, m.link, m.toast.text)
 	mustContain(t, m, "Connecting to")
@@ -175,7 +177,8 @@ func TestDaemonSwitchFailureAndBack(t *testing.T) {
 // Approval saves the credential and enters the new workspace without an
 // intervening menu; a saved address without a credential still needs pairing.
 func TestDaemonSwitchPairedCredential(t *testing.T) {
-	m, dA := wideFixture(t)
+	t.Parallel()
+	m, dA := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, dA, "a")
 	dB, urlB := newGuardedDaemon(t, testCredential)
@@ -191,11 +194,11 @@ func TestDaemonSwitchPairedCredential(t *testing.T) {
 	<-calls
 	require.That(t, m.top() == nil && m.daemonKey() == config.DaemonAliasKey(urlB, false), "pairing did not enter the workspace")
 	require.That(t, m.parked[old] != nil && m.parked[old].cur == cur && cur.editor.Value() == "unsent draft")
-	tok, err := config.SavedDaemonToken(urlB)
+	tok, err := m.stateStore().SavedDaemonToken(urlB)
 	require.Thatf(t, err == nil && tok == testCredential, "credential not saved: %v", err)
-	last, err := config.LastDaemon()
+	last, err := m.stateStore().LastDaemon()
 	require.Thatf(t, err == nil && last == m.daemonKey(), "did not remember workspace: %q %v", last, err)
-	dir := os.Getenv(proto.EnvStateDir)
+	dir := m.opts.StateDir
 	filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
 		if err == nil && !e.IsDir() {
 			if b, _ := os.ReadFile(path); strings.Contains(string(b), testCredential) {
@@ -211,7 +214,7 @@ func TestDaemonSwitchPairedCredential(t *testing.T) {
 	require.That(t, !strings.Contains(screen(m), testCredential) && !strings.Contains(m.toast.text, testCredential), "credential shown")
 
 	// A saved address without a credential: the pairing form, no dial.
-	require.NoError(t, config.AddDaemonBookmark("wss://nocred.example/ws"))
+	require.NoError(t, m.stateStore().AddDaemonBookmark("wss://nocred.example/ws"))
 	m.openDaemonMenu()
 	_, _, rows := daemonBox(t, m)
 	require.Thatf(t, strings.Contains(strings.Join(rows, "\n"), "needs pairing"), "status:\n%s", strings.Join(rows, "\n"))
@@ -224,13 +227,14 @@ func TestDaemonSwitchPairedCredential(t *testing.T) {
 // A refused credential stops the retries and asks to pair again; pairing
 // the current daemon again reconnects it with the new credential.
 func TestDaemonSwitchUnauthorized(t *testing.T) {
-	m, dA := wideFixture(t)
+	t.Parallel()
+	m, dA := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, dA, "a")
 	dB, urlB := newGuardedDaemon(t, testCredential)
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{urlB: {PID: 5, StartedAt: 5, DefaultCwd: "/project"}}, nil, &targets)
-	require.NoError(t, config.AddVerifiedDaemon(urlB, "", switchCredential, true))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(urlB, "", switchCredential, true))
 	keyB := config.DaemonAliasKey(urlB, false)
 	cmd := chooseKey(t, m, keyB)
 	if next := m.update(cmd()); next != nil {
@@ -240,7 +244,7 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 		}
 	}
 	require.Thatf(t, m.conn == nil && m.link.authFailed && strings.Contains(m.toast.text, "pair again") && !strings.Contains(m.toast.text, switchCredential), "link %+v toast %q", m.link, m.toast.text)
-	saved, err := config.SavedDaemonToken(urlB)
+	saved, err := m.stateStore().SavedDaemonToken(urlB)
 	require.That(t, err == nil && saved == switchCredential, "unauthenticated refusal cleared pairing")
 	mustContain(t, m, "pairing was refused")
 	// The current card offers pairing again.
@@ -254,7 +258,7 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	typeText(t, m, "7654321")
 	press(t, m, key(tea.KeyEnter))
 	<-calls
-	saved, err = config.SavedDaemonToken(urlB)
+	saved, err = m.stateStore().SavedDaemonToken(urlB)
 	require.That(t, err == nil && saved == testCredential && m.top() == nil, "did not save replacement or close pairing form")
 	require.Thatf(t, m.conn != nil && m.daemonKey() == keyB && !m.link.authFailed, "not reconnected: %v %+v", m.conn, m.link)
 	expect(t, dB, proto.MethodSessionsLive, nil)
@@ -263,7 +267,8 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 // This machine's daemon is offered when the client started elsewhere and a
 // local daemon is running; a fresh visit uses the client's directory.
 func TestDaemonSwitchLocal(t *testing.T) {
-	m, dA := wideFixture(t)
+	t.Parallel()
+	m, dA := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, dA, "a")
 	m.opts.LocalAddress = func() string { return "" }
@@ -282,8 +287,8 @@ func TestDaemonSwitchLocal(t *testing.T) {
 	m.closeDaemonMenu()
 	drain(t, m, chooseKey(t, m, config.LocalDaemonAliasKey))
 	require.Thatf(t, len(targets) == 1 && targets[0].Local && targets[0].Token == "" && m.daemonKey() == config.LocalDaemonAliasKey && m.launchCwd == "/home/u/work", "targets %+v key %q launch %q", targets, m.daemonKey(), m.launchCwd)
-	got, err := config.LastDaemon()
+	got, err := m.stateStore().LastDaemon()
 	require.Thatf(t, err == nil && got == config.LocalDaemonAliasKey, "local discovery not remembered: %q %v", got, err)
 	expect(t, dL, proto.MethodSessionsLive, nil)
-	noRequest(t, dA)
+	noQueuedRequest(t, dA)
 }

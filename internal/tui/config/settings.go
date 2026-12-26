@@ -15,10 +15,18 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
+// Store reads and writes client preferences, active tabs and remembered daemon
+// tokens under Dir. An empty Dir uses endpoint.StateDir (MOGU_STATE_DIR).
+type Store struct {
+	Dir string
+}
+
 // Decode only the fields a caller needs. A malformed optional preference
 // must not prevent loading unrelated settings.
-func readPrefs(dst any) error {
-	path, err := clientPath("tui.json")
+func readPrefs(dst any) error { return (Store{}).readPrefs(dst) }
+
+func (s Store) readPrefs(dst any) error {
+	path, err := s.clientPath("tui.json")
 	if err != nil {
 		return err
 	}
@@ -78,8 +86,10 @@ type Preferences struct {
 	err error
 }
 
-func ReadPreferences() (a Preferences) {
-	a.err = readPrefs(&a.raw)
+func ReadPreferences() Preferences { return (Store{}).ReadPreferences() }
+
+func (s Store) ReadPreferences() (a Preferences) {
+	a.err = s.readPrefs(&a.raw)
 	return a
 }
 
@@ -100,10 +110,14 @@ func (a Preferences) Load() (Theme, Bindings, error) {
 }
 
 // Client preferences and tokens live in the state directory, never the agent dir.
-func clientPath(name string) (string, error) {
-	dir, err := endpoint.StateDir()
-	if err != nil {
-		return "", err
+func (s Store) clientPath(name string) (string, error) {
+	dir := s.Dir
+	if dir == "" {
+		var err error
+		dir, err = endpoint.StateDir()
+		if err != nil {
+			return "", err
+		}
 	}
 	return filepath.Join(dir, name), nil
 }
@@ -117,17 +131,20 @@ func (a Preferences) ThemeName() string {
 }
 
 // SaveTheme records the theme in tui.json, preserving every other preference.
-func SaveTheme(name string) error {
+func SaveTheme(name string) error { return (Store{}).SaveTheme(name) }
+
+func (s Store) SaveTheme(name string) error {
 	if _, err := LoadTheme(name); err != nil {
 		return err
 	}
-	return savePref("theme", name)
+	return s.savePref("theme", name)
 }
 
 // LoadLanguage returns the "language" preference in tui.json ("en" or "zh").
 // When it is missing or invalid, or the file cannot be read, the client's
 // locale decides (LC_ALL, LC_MESSAGES, LANG); English is the fallback.
-func LoadLanguage() i18n.Language { return ReadPreferences().Language() }
+func LoadLanguage() i18n.Language           { return (Store{}).LoadLanguage() }
+func (s Store) LoadLanguage() i18n.Language { return s.ReadPreferences().Language() }
 
 // Language returns the "language" preference from an existing tui.json read,
 // falling back to the process locale.
@@ -144,11 +161,13 @@ func (a Preferences) language(getenv func(string) string) i18n.Language {
 
 // SaveLanguage records the UI language in tui.json, preserving every other
 // preference.
-func SaveLanguage(l i18n.Language) error {
+func SaveLanguage(l i18n.Language) error { return (Store{}).SaveLanguage(l) }
+
+func (s Store) SaveLanguage(l i18n.Language) error {
 	if !l.Valid() {
 		return fmt.Errorf("language must be \"en\" or \"zh\", not %q", l)
 	}
-	return savePref("language", string(l))
+	return s.savePref("language", string(l))
 }
 
 const (
@@ -171,11 +190,11 @@ var (
 	style = choice{"messageStyle", DefaultMessageStyle, `messageStyle must be "style1", "style2" or "style3", not %q`, []string{MessageStyle1, MessageStyle2, MessageStyle3}}
 )
 
-func (c choice) save(value string) error {
+func (s Store) saveChoice(c choice, value string) error {
 	if !slices.Contains(c.values, value) {
 		return fmt.Errorf(c.message, value)
 	}
-	return savePref(c.key, value)
+	return s.savePref(c.key, value)
 }
 
 // Absent and null use the default. Reads also accept mixed case and padding.
@@ -196,9 +215,11 @@ func (a Preferences) choice(c choice, data preferenceValue[*string]) (string, er
 func (a Preferences) LinkClick() (string, error)    { return a.choice(link, a.raw.LinkClick) }
 func (a Preferences) MessageStyle() (string, error) { return a.choice(style, a.raw.MessageStyle) }
 
-func MessageStyles() []string             { return slices.Clone(style.values) }
-func SaveLinkClick(value string) error    { return link.save(value) }
-func SaveMessageStyle(value string) error { return style.save(value) }
+func MessageStyles() []string                       { return slices.Clone(style.values) }
+func SaveLinkClick(value string) error              { return (Store{}).SaveLinkClick(value) }
+func SaveMessageStyle(value string) error           { return (Store{}).SaveMessageStyle(value) }
+func (s Store) SaveLinkClick(value string) error    { return s.saveChoice(link, value) }
+func (s Store) SaveMessageStyle(value string) error { return s.saveChoice(style, value) }
 
 // Route preferences are independent maps. A malformed map must not
 // prevent reading or saving another preference.
@@ -211,10 +232,14 @@ const (
 )
 
 func (pref RoutePreference) read() (map[string]string, error) {
+	return (Store{}).readRoute(pref)
+}
+
+func (s Store) readRoute(pref RoutePreference) (map[string]string, error) {
 	var raw struct {
 		LastRoute, RouteThinking, RouteSpeed preferenceValue[map[string]string]
 	}
-	err := readPrefs(&raw)
+	err := s.readPrefs(&raw)
 	field := raw.RouteThinking
 	switch pref {
 	case LastRoute:
@@ -231,13 +256,21 @@ func (pref RoutePreference) read() (map[string]string, error) {
 // Values returns a mutable local copy even when the file cannot be loaded.
 // Save re-reads the file before writing and never overwrites malformed data.
 func (pref RoutePreference) Values(local *map[string]string) map[string]string {
+	return (Store{}).RouteValues(pref, local)
+}
+
+func (s Store) RouteValues(pref RoutePreference, local *map[string]string) map[string]string {
 	if *local == nil {
-		*local, _ = pref.read()
+		*local, _ = s.readRoute(pref)
 	}
 	return *local
 }
 
 func (pref RoutePreference) Save(local *map[string]string, key, level string) error {
+	return (Store{}).SaveRoute(pref, local, key, level)
+}
+
+func (s Store) SaveRoute(pref RoutePreference, local *map[string]string, key, level string) error {
 	set := func(levels map[string]string) {
 		if pref == RouteSpeed && level == "" {
 			delete(levels, key)
@@ -246,31 +279,35 @@ func (pref RoutePreference) Save(local *map[string]string, key, level string) er
 		}
 	}
 	// The choice applies to this session even when it cannot be saved.
-	set(pref.Values(local))
-	return editPreferences(func() error {
-		levels, err := pref.read()
+	set(s.RouteValues(pref, local))
+	return s.editPreferences(func() error {
+		levels, err := s.readRoute(pref)
 		if err != nil {
 			return err
 		}
 		set(levels)
-		return commitPrefs(map[string]any{string(pref): levels})
+		return s.commit(map[string]any{string(pref): levels})
 	})
 }
 
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.
 func savePref(key string, value any) error {
-	return savePrefs(map[string]any{key: value})
+	return (Store{}).savePref(key, value)
 }
 
-func savePrefs(values map[string]any) error {
-	return editPreferences(func() error { return commitPrefs(values) })
+func (s Store) savePref(key string, value any) error {
+	return s.savePrefs(map[string]any{key: value})
+}
+
+func (s Store) savePrefs(values map[string]any) error {
+	return s.editPreferences(func() error { return s.commit(values) })
 }
 
 // All tui.json and daemon-tokens.json writers share this sidecar. Acquire
 // it before reading a list or map that will be changed and written back.
-func editPreferences(edit func() error) (err error) {
-	path, err := clientPath("tui.json.lock")
+func (s Store) editPreferences(edit func() error) (err error) {
+	path, err := s.clientPath("tui.json.lock")
 	if err != nil {
 		return err
 	}
@@ -285,12 +322,19 @@ func editPreferences(edit func() error) (err error) {
 	return edit()
 }
 
-// Tests replace commitPrefs to simulate a failed preference write.
-var commitPrefs = writePrefsLocked
+// Tests replace commitPrefs to simulate a failed preference write on the default store.
+var commitPrefs = (Store{}).writePrefsLocked
+
+func (s Store) commit(values map[string]any) error {
+	if s.Dir == "" {
+		return commitPrefs(values)
+	}
+	return s.writePrefsLocked(values)
+}
 
 // An untyped nil removes an obsolete key. A typed nil still encodes as null.
-func writePrefsLocked(values map[string]any) error {
-	path, err := clientPath("tui.json")
+func (s Store) writePrefsLocked(values map[string]any) error {
+	path, err := s.clientPath("tui.json")
 	if err != nil {
 		return err
 	}

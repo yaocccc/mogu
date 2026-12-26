@@ -18,6 +18,7 @@ func testTheme() config.Theme {
 	return config.Theme{Accent: "#b7915f", Border: "#756550", Muted: "#948672", Text: "#e0d4bd", Background: "#25231f", Success: "#a4ad81", Warning: "#d7ae72", Error: "#c77965", Thinking: "#a79b87"}
 }
 func TestShortFrameRowsMatchHardwrap(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"", "a b ", "\n👩‍💻e\u0301\n中文", "\x1b[1m字\x1b[m", "\x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\"} {
 		for w := 1; w <= len(s)+1; w++ {
 			want := lines(ansi.Hardwrap(s, w, true))
@@ -40,6 +41,7 @@ func checkRowsWidth(t *testing.T, rows []string, width int) {
 	}
 }
 func TestTranscriptBubblesMarkdownAndWidths(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "u", Role: "user", Text: "Please render **Markdown** and 中文 👩‍💻."}, {ID: "a", Role: "assistant", Text: "# Heading\n\n- a **strong** answer\n- a [link](https://example.com)\n\n```go\nfunc main() { println(\"a very very very long unbroken code string 中文👩‍💻\") }\n```\n\n| Key | Value |\n|---|---|\n| 中文 | aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa |"}}
 	for _, width := range []int{8, 16, 20, 40, 80, 132} {
 		t.Run(string(rune(width)), func(t *testing.T) {
@@ -53,6 +55,7 @@ func TestTranscriptBubblesMarkdownAndWidths(t *testing.T) {
 	}
 }
 func TestToolsFoldOffsetsAndBashPreview(t *testing.T) {
+	t.Parallel()
 	output := strings.Repeat("line 中文 long output\n", 1200) + "FINAL_RESULT_MARKER"
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "Before tool"}, {ID: "tool1", Role: "tool", ToolName: "bash", Arguments: json.RawMessage(`{"command":"ls -l"}`), Text: output}, {ID: "b", Role: "assistant", Text: "After tool"}}
 	collapsed := Transcript(items, zhTheme(), Options{Width: 70})
@@ -74,6 +77,7 @@ func TestToolsFoldOffsetsAndBashPreview(t *testing.T) {
 	}
 }
 func TestConcurrentMarkdownRendering(t *testing.T) {
+	t.Parallel()
 	for i := 0; i < 8; i++ {
 		t.Run(string(rune('a'+i)), func(t *testing.T) {
 			t.Parallel()
@@ -85,6 +89,7 @@ func TestConcurrentMarkdownRendering(t *testing.T) {
 }
 
 func TestThinkingHiddenWithoutMutation(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "Visible answer", Thinking: "PRIVATE_REASONING_MARKER"}, {ID: "t", Role: "thinking", Text: "SECOND_THOUGHT_MARKER"}}
 	hidden := Transcript(items, testTheme(), Options{Width: 80})
 	require.That(t, !strings.Contains(hidden.FullText(), "REASONING") && !strings.Contains(hidden.FullText(), "SECOND_THOUGHT"), "thinking exposed")
@@ -93,6 +98,7 @@ func TestThinkingHiddenWithoutMutation(t *testing.T) {
 	require.That(t, items[0].Thinking == "PRIVATE_REASONING_MARKER", "input mutated")
 }
 func TestTerminalControlsCannotEscape(t *testing.T) {
+	t.Parallel()
 	hostile := "before\x1b[2J\x1b]52;c;QUJD\aafter\x1b]8;;https://evil.example\x1b\\link\x1b]8;;\x1b\\\r\b\x00\u009b31m\u202e"
 	clean := Clean(hostile)
 	for _, control := range []string{"\x1b", "\a", "\r", "\b", "\x00", "\u009b", "\u202e", "QUJD", "https://evil.example"} {
@@ -104,6 +110,7 @@ func TestTerminalControlsCannotEscape(t *testing.T) {
 	}
 }
 func TestCompleteHistoryAndCompactionBoundary(t *testing.T) {
+	t.Parallel()
 	var items []view.Item
 	for i := 0; i < 120; i++ {
 		items = append(items, view.Item{ID: string(rune(i + 100)), Role: "user", Text: "Original entry"})
@@ -114,6 +121,7 @@ func TestCompleteHistoryAndCompactionBoundary(t *testing.T) {
 }
 
 func TestLocalizedTitlesAndModelName(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "hello"}, {ID: "s", Role: "system", Text: "note"}}
 	doc := Transcript(items, zhTheme(), Options{Width: 80, AssistantTitle: "Model 中文\x1b[2J"})
 	plain := ansi.Strip(doc.FullText())
@@ -123,6 +131,7 @@ func TestLocalizedTitlesAndModelName(t *testing.T) {
 
 // Glamour unescapes HTML entities while rendering, after Clean has run.
 func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
+	t.Parallel()
 	const hostile = "&#x202e;rtl &#x2067;iso &#x9d;0;c1 &#27;[2J &#x1b;]52;c;QUJD&#7; &#27;[8mhide &#8;&#13;&#27;]8;;https://evil.example&#7;label&#27;]8;;&#7; &#155;31m &#27"
 	generated := regexp.MustCompile("\x1b\\[[0-9;:]*m|\x1b\\]8;[^\x00-\x1f\x7f]*\a")
 	check := func(name, out string) {

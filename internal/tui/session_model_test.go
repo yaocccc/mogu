@@ -42,6 +42,7 @@ func startupSessionModel(t *testing.T) (*Model, request) {
 }
 
 func TestStartupSessionModel(t *testing.T) {
+	t.Parallel()
 	m, r := startupSessionModel(t)
 	x := m.cur
 	require.That(t, m.activate(x) == nil, "duplicate lookup while loading")
@@ -53,6 +54,7 @@ func TestStartupSessionModel(t *testing.T) {
 }
 
 func TestStartupSessionModelRebind(t *testing.T) {
+	t.Parallel()
 	m, old := startupSessionModel(t)
 	x := m.cur
 	meta := x.meta()
@@ -64,6 +66,7 @@ func TestStartupSessionModelRebind(t *testing.T) {
 }
 
 func TestStartupSessionModelPreviewFallback(t *testing.T) {
+	t.Parallel()
 	m, r := startupSessionModel(t)
 	x := m.cur
 	require.That(t, m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: routeRowsFixture()})}}) != nil && x.footer.previewing, "incomplete live directory should trigger a project preview")
@@ -74,6 +77,7 @@ func TestStartupSessionModelPreviewFallback(t *testing.T) {
 }
 
 func TestStartupSessionActiveModelChanged(t *testing.T) {
+	t.Parallel()
 	m, old := startupSessionModel(t)
 	x := m.cur
 	meta := x.meta()
@@ -93,6 +97,7 @@ func TestStartupSessionActiveModelChanged(t *testing.T) {
 }
 
 func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	info := proto.SessionInfo{Session: "first", LogicalID: "one", Cwd: "/mogu", Phase: proto.PhaseLive, Status: proto.StatusWorking, Source: "cx", ActiveRoute: "cx", ActiveThinking: "high"}
 	other := info
@@ -115,14 +120,14 @@ func TestLiveStartupRequestsOnlyFocusedModels(t *testing.T) {
 	require.That(t, m.cur.session == "", "startup selected a live session")
 	expect(t, d, proto.MethodSessionSubscribe, nil)
 	expect(t, d, proto.MethodSessionSubscribe, nil)
-	noRequest(t, d) // background tabs subscribe but do not look up models
+	noQueuedRequest(t, d) // background tabs subscribe but do not look up models
 	drain(t, m, m.activate(m.byHandle(info.Session)))
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionModels, &ref)
 	require.That(t, ref.Session == info.Session && !m.cur.footer.pinned && strings.Contains(ansi.Strip(m.inputFooter(m.cur, 100, 20)), "astra high"), "wrong startup model", ref)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	drain(t, m, m.activate(m.byHandle(other.Session)))
 	expect(t, d, proto.MethodSessionModels, &ref)
 	require.That(t, ref.Session == other.Session, "did not load the newly focused tab", ref)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }

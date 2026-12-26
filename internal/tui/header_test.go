@@ -12,6 +12,7 @@ import (
 )
 
 func TestMessageHeaderResponsive(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusAstra(t, m, d)
 	const title = "项目计划 🚀 review"
@@ -61,6 +62,7 @@ func TestMessageHeaderResponsive(t *testing.T) {
 }
 
 func TestHeaderSessionSummary(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusAstra(t, m, d)
 	tb.editor.SetValue("draft")
@@ -120,6 +122,7 @@ func TestHeaderSessionSummary(t *testing.T) {
 }
 
 func TestHeaderSummaryAvailability(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
 	mustContain(t, m, "")
@@ -159,6 +162,7 @@ func TestHeaderSummaryAvailability(t *testing.T) {
 }
 
 func TestHeaderSummaryCompact(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusAstra(t, m, d)
 	tb.snapshot.Meta.Stats.ContextTokens = new(101700)
@@ -194,6 +198,7 @@ func TestHeaderSummaryCompact(t *testing.T) {
 }
 
 func TestHeaderSummaryFullscreenInspector(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = []view.Item{writeTool()}
@@ -211,6 +216,7 @@ func TestHeaderSummaryFullscreenInspector(t *testing.T) {
 }
 
 func TestMessageHeaderActions(t *testing.T) {
+	t.Parallel()
 	m, d, tb := wideLiveFixture(t)
 	tb.editor.SetValue("draft")
 	const label = "Title a /project ›"
@@ -231,11 +237,12 @@ func TestMessageHeaderActions(t *testing.T) {
 		mustContain(t, m, tc.action+"会话")
 		press(t, m, key(tea.KeyEscape))
 		require.That(t, m.top() == nil && m.cur == tb && tb.editor.Value() == "draft")
-		noRequest(t, d)
+		noQueuedRequest(t, d)
 	}
 }
 
 func TestMessageHeaderToggle(t *testing.T) {
+	t.Parallel()
 	m, _, tb := wideLiveFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 300, Height: 36})
 	tb.editor.SetValue("draft")
@@ -261,6 +268,7 @@ func TestMessageHeaderToggle(t *testing.T) {
 }
 
 func TestMessageHeaderStaysAboveScroll(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 80, 24, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 50) + "last"})
 	tb.follow = true
 	for _, height := range []int{24, 23} {

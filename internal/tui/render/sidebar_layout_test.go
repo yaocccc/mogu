@@ -12,6 +12,7 @@ import (
 )
 
 func TestSidebarSections(t *testing.T) {
+	t.Parallel()
 	ctx := SidebarContext{ProjectCwd: "/mogu", OpenCount: 3, History: []string{"recent"}, NewKey: "^N", HomeKey: "^H", ResumeKey: "^R"}
 	sessions := []SessionRow{
 		{Project: "mogu", Status: "working", Elapsed: "1m"},
@@ -57,6 +58,7 @@ func TestSidebarSections(t *testing.T) {
 }
 
 func TestSidebarNavLabelsAlignWithSessions(t *testing.T) {
+	t.Parallel()
 	for _, home := range []bool{true, false} {
 		ctx := SidebarContext{OpenCount: 1, History: []string{"Recent title"}, Draft: true, HomeSelected: home, NewSelected: !home}
 		layout := SidebarGeometry(30, ctx)
@@ -78,6 +80,7 @@ func TestSidebarNavLabelsAlignWithSessions(t *testing.T) {
 }
 
 func TestSidebarNavBackgroundIncludesLeftPadding(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	bg := cardBackground(theme)
 	for _, count := range []int{1, 20} {
@@ -112,6 +115,7 @@ func TestSidebarNavBackgroundIncludesLeftPadding(t *testing.T) {
 }
 
 func TestSidebarViewportRows(t *testing.T) {
+	t.Parallel()
 	sessions := []SessionRow{{Name: "Tab", Project: "agent"}}
 	ctx := SidebarContext{ProjectCwd: "/project", OpenCount: 1, History: []string{"Old"}}
 	for mode := 0; mode < 3; mode++ {
@@ -171,6 +175,7 @@ func TestSidebarViewportRows(t *testing.T) {
 }
 
 func TestSidebarStartsAtProjectSelector(t *testing.T) {
+	t.Parallel()
 	// Context usage and the Codex mode live in the editor footer, plan usage
 	// on the dashboard: nothing precedes the project selector.
 	ctx := SidebarContext{History: []string{"recent"}}
@@ -184,6 +189,7 @@ func TestSidebarStartsAtProjectSelector(t *testing.T) {
 }
 
 func TestSidebarCompactHits(t *testing.T) {
+	t.Parallel()
 	for _, history := range [][]string{nil, {"one", "two", "three", "four", "five"}} {
 		for height := 1; height <= 24; height++ {
 			l := SidebarGeometry(height, SidebarContext{ProjectCwd: "/project", History: history, OpenCount: 8})
@@ -204,6 +210,7 @@ func TestSidebarCompactHits(t *testing.T) {
 }
 
 func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
+	t.Parallel()
 	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth"}, OpenCount: 30, OpenOffset: 22, HistoryOffset: 2}
 	sessions := make([]SessionRow, 30)
 	for i := range sessions {
@@ -222,6 +229,7 @@ func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
 }
 
 func TestSidebarDoesNotDisplayDirectoryOrModel(t *testing.T) {
+	t.Parallel()
 	ctx := SidebarContext{History: []string{"Selected"}}
 	rows := strings.Split(ansi.Strip(sidebarText(nil, testTheme(), 32, 25, ctx)), "\n")
 	require.Thatf(t, !strings.Contains(strings.Join(rows, "\n"), "/very/long/"), "directory handling: %q", rows[:5])

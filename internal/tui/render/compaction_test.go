@@ -11,6 +11,7 @@ import (
 )
 
 func TestCompactionStats(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		before, after int
 		want          string
@@ -30,6 +31,7 @@ func TestCompactionStats(t *testing.T) {
 }
 
 func TestCompactionStatsInvalidateTranscriptCache(t *testing.T) {
+	t.Parallel()
 	var cache TranscriptCache
 	items := []view.Item{{ID: "c", Role: "system", Text: "Context compacted — earlier messages retained\nSummary"}}
 	opts := Options{Width: 80}
@@ -43,6 +45,7 @@ func TestCompactionStatsInvalidateTranscriptCache(t *testing.T) {
 }
 
 func TestCompactionStatsTranscript(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ID: "c", Role: "system", Text: "Context compacted — earlier messages retained\n# Summary\nContinue verification",
 		Compaction: &view.CompactionMetrics{BeforeTokens: 80000, AfterTokens: 24000}}
 	for _, width := range []int{80, 32, 20, 7} {
@@ -61,6 +64,7 @@ func TestCompactionStatsTranscript(t *testing.T) {
 }
 
 func TestContextLabel(t *testing.T) {
+	t.Parallel()
 	percent, tokens := 12.34, 132000
 	for _, tc := range []struct {
 		name  string

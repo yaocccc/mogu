@@ -12,7 +12,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
@@ -20,7 +19,17 @@ const testCredential = "mogu_dev_AAAAAAAAAAAAAAAAAAAAAAAA"
 
 // wideEnglishFixture is a wide English model focused on live session "a".
 func wideEnglishFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
 	m, d := wideFixture(t)
+	m.setLanguage(i18n.English)
+	focusLive(t, m, d, "a")
+	return m, d
+}
+
+// netWideEnglishFixture is a real-Noise wide English model focused on live session "a".
+func netWideEnglishFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
+	m, d := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	focusLive(t, m, d, "a")
 	return m, d
@@ -72,6 +81,7 @@ func nextPair(t *testing.T, m *Model, f *daemonPairForm) {
 func steppedPairing(m *Model) { m.pairWait = func(<-chan pairEvent) tea.Cmd { return nil } }
 
 func TestSplitInvite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ in, addr, pin string }{
 		{"wss://box.example/ws", "wss://box.example/ws", ""},
 		{"  wss://box.example/ws#pin=0012345 ", "wss://box.example/ws", "0012345"},
@@ -97,7 +107,8 @@ func TestSplitInvite(t *testing.T) {
 // check code shows while the host decides; the approved credential is saved
 // with the name, even in a client without a workspace switcher.
 func TestDaemonPairApproved(t *testing.T) {
-	m, d := wideEnglishFixture(t)
+	t.Parallel()
+	m, d := netWideEnglishFixture(t)
 	cur, conn := m.cur, m.conn
 	calls, result := make(chan pairCall, 1), make(chan error, 1)
 	m.pairDaemon = fakePair(calls, "123456", result)
@@ -127,22 +138,23 @@ func TestDaemonPairApproved(t *testing.T) {
 	result <- nil
 	nextPair(t, m, f) // approved
 	require.That(t, m.top() == nil && m.pairing == nil, "pairing reopened the menu")
-	saved, _ := config.ReadPreferences().DaemonBookmarks()
+	saved, _ := m.stateStore().ReadPreferences().DaemonBookmarks()
 	require.Thatf(t, len(saved) == 1 && saved[0] == "wss://box.example/ws", "saved %v", saved)
-	tok, err := config.SavedDaemonToken("wss://box.example/ws")
+	tok, err := m.stateStore().SavedDaemonToken("wss://box.example/ws")
 	require.Thatf(t, err == nil && tok == testCredential, "credential not remembered: %v", err)
-	aliases, _ := config.DaemonAliases()
+	aliases, _ := m.stateStore().DaemonAliases()
 	require.Thatf(t, aliases["wss://box.example/ws"] == "构建机" && m.daemonAliases["wss://box.example/ws"] == "构建机", "name %v", aliases)
 	mustNotContain(t, m, testCredential)
 	require.Thatf(t, !strings.Contains(m.toast.text, testCredential) && strings.Contains(m.toast.text, "not available"), "toast %q", m.toast.text)
 	require.That(t, m.cur == cur && m.conn == conn && c.ctx.Err() != nil, "session changed or attempt context left open")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // Re-pairing the startup address supersedes its dialer and reconnects even
 // when the old chat connection is still healthy.
 func TestDaemonPairCurrentAddress(t *testing.T) {
-	m, d := wideFixture(t)
+	t.Parallel()
+	m, d := netWideFixture(t)
 	m.setLanguage(i18n.English)
 	url, conn, gen := m.daemonURL, m.conn, m.generation
 	var targets []DaemonTarget
@@ -153,7 +165,7 @@ func TestDaemonPairCurrentAddress(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.top() == nil && m.startDial == nil && m.generation > gen && m.conn != nil && m.conn != conn)
 	require.That(t, len(targets) == 1 && targets[0].URL == url && targets[0].Token == testCredential)
-	tok, err := config.SavedDaemonToken(url)
+	tok, err := m.stateStore().SavedDaemonToken(url)
 	require.Thatf(t, err == nil && tok == testCredential, "replacement credential not saved: %v", err)
 	expect(t, d, proto.MethodSessionsLive, nil)
 }
@@ -161,9 +173,10 @@ func TestDaemonPairCurrentAddress(t *testing.T) {
 // Esc cancels the attempt and keeps the form; a late credential is dropped.
 // Closing the form or losing the connection cancels too.
 func TestDaemonPairCancelDropsStaleResult(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"esc", "close", "disconnect"} {
 		t.Run(how, func(t *testing.T) {
-			m, d := wideEnglishFixture(t)
+			m, d := netWideEnglishFixture(t)
 			calls, result := make(chan pairCall, 1), make(chan error, 1)
 			m.pairDaemon = fakePair(calls, "111222", result)
 			submitSteppedPairing(t, m)
@@ -189,10 +202,10 @@ func TestDaemonPairCancelDropsStaleResult(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("no final event")
 			}
-			saved, _ := config.ReadPreferences().DaemonBookmarks()
+			saved, _ := m.stateStore().ReadPreferences().DaemonBookmarks()
 			require.Thatf(t, len(saved) == 0, "stale credential saved: %v", saved)
 			if how == "esc" {
-				noRequest(t, d)
+				noQueuedRequest(t, d)
 			}
 		})
 	}
@@ -209,6 +222,7 @@ func submitSteppedPairing(t *testing.T, m *Model) {
 // Failures show fixed texts; a used PIN is cleared, an unreachable daemon
 // keeps it for another try.
 func TestDaemonPairErrors(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		err     error
 		want    string
@@ -219,7 +233,7 @@ func TestDaemonPairErrors(t *testing.T) {
 		{client.ErrPairUnreachable, "unreachable", true},
 		{client.ErrPairProtocol, "protocol", true},
 	} {
-		m, d := wideEnglishFixture(t)
+		m, d := netWideEnglishFixture(t)
 		calls, result := make(chan pairCall, 1), make(chan error, 1)
 		m.pairDaemon = fakePair(calls, "", result)
 		submitSteppedPairing(t, m)
@@ -229,12 +243,12 @@ func TestDaemonPairErrors(t *testing.T) {
 		nextPair(t, m, f)
 		require.Thatf(t, !f.busy() && f.failed && strings.Contains(f.message, tc.want) && (f.pin != "") == tc.keepPIN, "%v: %+v", tc.err, f)
 		require.That(t, strings.Contains(screen(m), "1234567") == tc.keepPIN, "PIN display disagrees with failed attempt state")
-		saved, _ := config.ReadPreferences().DaemonBookmarks()
+		saved, _ := m.stateStore().ReadPreferences().DaemonBookmarks()
 		require.Thatf(t, len(saved) == 0, "saved after %v", tc.err)
-		noRequest(t, d)
+		noQueuedRequest(t, d)
 	}
 	// A credential without a check code first is never accepted.
-	m, d := wideFixture(t)
+	m, d := netWideFixture(t)
 	focusLive(t, m, d, "a")
 	calls := make(chan pairCall, 1)
 	m.pairDaemon = fakePair(calls, "", nil)
@@ -242,14 +256,15 @@ func TestDaemonPairErrors(t *testing.T) {
 	<-calls
 	f := pairForm(t, m)
 	nextPair(t, m, f)
-	saved, _ := config.ReadPreferences().DaemonBookmarks()
+	saved, _ := m.stateStore().ReadPreferences().DaemonBookmarks()
 	require.That(t, len(saved) == 0 && f.failed, "credential accepted without a check code")
 }
 
 // Local checks: no network for remote ws://, the local daemon, a short
 // PIN or a missing address.
 func TestDaemonPairRefusedLocally(t *testing.T) {
-	m, d := wideEnglishFixture(t)
+	t.Parallel()
+	m, d := netWideEnglishFixture(t)
 	called := false
 	m.pairDaemon = func(context.Context, string, string, string, func(string)) (string, error) {
 		called = true
@@ -270,11 +285,12 @@ func TestDaemonPairRefusedLocally(t *testing.T) {
 		require.Thatf(t, !called && !f.busy() && strings.Contains(f.message, tc.want), "%+v: %q", tc, f.message)
 		press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestDaemonPairFieldRenderingAndCursor(t *testing.T) {
-	m, d := wideEnglishFixture(t)
+	t.Parallel()
+	m, d := netWideEnglishFixture(t)
 	m.openPairForm("", "")
 	f := pairForm(t, m)
 
@@ -341,12 +357,13 @@ func TestDaemonPairFieldRenderingAndCursor(t *testing.T) {
 	m.top().hasEdit = false
 	check(-1, 0, want)
 	mustContain(t, m, "Connecting to the pairing endpoint", "Cancel pairing")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // On a narrow Chinese pane, field and button hits use terminal cells.
 func TestDaemonPairMouseNarrowChinese(t *testing.T) {
-	m, d := wideFixture(t)
+	t.Parallel()
+	m, d := netWideFixture(t)
 	m.setLanguage(i18n.Chinese)
 	focusLive(t, m, d, "a")
 	m.update(tea.WindowSizeMsg{Width: 60, Height: 30})
@@ -378,13 +395,14 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	require.That(t, closeX >= 0, "missing close button")
 	at(ansi.StringWidth(row[:closeX])-x+3, f.buttonRow) // second cell of the last CJK glyph
 	require.That(t, m.findPopup(pairTag) == nil, "close button did not close")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 // A private IPv4 address may be paired over plain ws:// without any list;
 // the form says to keep it on a trusted network.
 func TestDaemonPairPrivateAddress(t *testing.T) {
-	m, d := wideEnglishFixture(t)
+	t.Parallel()
+	m, d := netWideEnglishFixture(t)
 	calls := make(chan pairCall, 2)
 	steppedPairing(m)
 	m.pairDaemon = fakePair(calls, "", make(chan error))
@@ -401,12 +419,13 @@ func TestDaemonPairPrivateAddress(t *testing.T) {
 		t.Fatal("no pairing call")
 	}
 	press(t, m, key(tea.KeyEscape))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestSidebarClickAndProjectPickerHonorModalsAndBusyPairing(t *testing.T) {
+	t.Parallel()
 	// 1. Busy pairing survives sidebar clicks and openProjectPickerAt.
-	m, d := wideEnglishFixture(t)
+	m, d := netWideEnglishFixture(t)
 	m.projectsKnown = true
 	m.projects = []proto.Project{{Name: "project", Cwd: "/project"}}
 	calls := make(chan pairCall, 2)
@@ -457,5 +476,5 @@ func TestSidebarClickAndProjectPickerHonorModalsAndBusyPairing(t *testing.T) {
 	drain(t, m, m.openProjectPickerAt(true))
 	require.That(t, cancelled == 1 && m.top() == nil && m.picker != nil, "openProjectPickerAt skipped p.cancel")
 	expect(t, d, proto.MethodProjectsList, nil)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }

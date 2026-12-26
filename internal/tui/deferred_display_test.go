@@ -24,6 +24,7 @@ func runningCard(role string) (view.Item, view.Item) {
 }
 
 func TestDeferredDisplayLive(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	card, _ := runningCard("toolResult")
@@ -60,8 +61,9 @@ func TestDeferredDisplayLive(t *testing.T) {
 		label := "NEXT" + string(rune('A'+i%3))
 		card.Display.Blocks[0].Rows[0].Spans[0].Text = label
 		patch(card)
-		mustContain(t, m, label)
-		mustNotContain(t, m, "OLD", "加载中…")
+		view := screen(m)
+		require.Thatf(t, strings.Contains(view, label), "screen missing %q:\n%s", label, view)
+		require.Thatf(t, !strings.Contains(view, "OLD") && !strings.Contains(view, "加载中…"), "screen unexpectedly contains stale/loading:\n%s", view)
 		drain(t, m, m.pollDeferred(now.Add(time.Duration(i)*300*time.Millisecond)))
 	}
 	drain(t, m, m.pollDeferred(now.Add(time.Hour)))
@@ -76,6 +78,7 @@ func TestDeferredDisplayLive(t *testing.T) {
 }
 
 func TestDeferredDisplayDetails(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 160, 40)
 	card, full := runningCard("tool")
 	tb.snapshot.Items, tb.dirty = []view.Item{card}, true
@@ -100,6 +103,7 @@ func TestDeferredDisplayDetails(t *testing.T) {
 }
 
 func TestDeferredDisplayNativeDetail(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 160, 40)
 	card, full := runningCard("tool")
 	// The detail budget can be exceeded even when the projection fits.
@@ -121,6 +125,7 @@ func TestDeferredDisplayNativeDetail(t *testing.T) {
 }
 
 func TestDeferredDisplayBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"text", "ended", "detail-only", "empty"} {
 		m, _ := modelFixture(t)
 		tb := m.cur
@@ -142,6 +147,7 @@ func TestDeferredDisplayBoundaries(t *testing.T) {
 }
 
 func TestDeferredDisplayRejectsWrongDetail(t *testing.T) {
+	t.Parallel()
 	for _, mismatch := range []string{"role", "toolID", "ended"} {
 		m, d, tb := toolViewSession(t, 160, 40)
 		card, full := runningCard("tool")
@@ -162,6 +168,7 @@ func TestDeferredDisplayRejectsWrongDetail(t *testing.T) {
 }
 
 func TestDeferredDisplayRetry(t *testing.T) {
+	t.Parallel()
 	m, d, tb := toolViewSession(t, 160, 40)
 	card, full := runningCard("toolResult")
 	tb.snapshot.Items, tb.dirty = []view.Item{card}, true

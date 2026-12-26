@@ -30,6 +30,7 @@ func styledBubble(t *testing.T, m *Model, tb *tab, id string) (x, y int) {
 }
 
 func TestForkButtonStyle2Placement(t *testing.T) {
+	t.Parallel()
 	label := "[Fork from here]"
 	for _, tc := range []struct {
 		name  string

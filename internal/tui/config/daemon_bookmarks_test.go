@@ -38,6 +38,7 @@ func requireMalformedKept(t *testing.T, path string, bodies []string, ops ...fun
 }
 
 func TestNormalizeDaemonURL(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"ws://Host.Example:7777": "ws://host.example:7777",
 		"  WSS://h/mogu/  ":      "wss://h/mogu/",

@@ -13,6 +13,7 @@ import (
 )
 
 func TestRoleFramesRemainCompactAndKeepOffsets(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{{ID: "u", Role: "user", Text: "你好"}, {ID: "a", Role: "assistant", Text: "Hello"}, {ID: "s", Role: "system", Text: "Context compacted — earlier messages retained\nshort summary"}}
 	doc := Transcript(items, zhTheme(), Options{Width: 60})
 	rows := strings.Split(doc.FullText(), "\n")
@@ -31,6 +32,7 @@ func TestRoleFramesRemainCompactAndKeepOffsets(t *testing.T) {
 	}
 }
 func TestGradientToolFrameRetainsCodemodeTokenTitle(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ID: "c", Role: "tool", ToolName: "codemode", HasResult: true, Error: true, EstimatedTokens: 12000, Arguments: json.RawMessage(`{"code":"text(42)"}`), Text: "failed"}
 	rows := toolBody(item, testTheme(), Options{ExpandTools: true}, 60)
 	require.Thatf(t, strings.HasPrefix(rows[1], gradientCorner("codemode", "┌")), "codemode gradient missing: %q", rows[1])
@@ -49,6 +51,7 @@ func gradientCorner(kind, glyph string) string {
 }
 
 func TestFrameGradientPreservesStyledBodyAndUnicodeTitle(t *testing.T) {
+	t.Parallel()
 	body := "\x1b[48;2;82;85;88m\x1b[1m你好 e\u0301 👩‍💻\x1b[22m\x1b[49m"
 	rows, spans := frameContent([]string{body}, "模型 e\u0301 👩‍💻", 32, "assistant", true, 40)
 	require.That(t, strings.Contains(rows[0], "模型 e\u0301 👩‍💻") && strings.Contains(rows[1], body), "gradient damaged a Unicode title or body styling")
@@ -59,6 +62,7 @@ func TestFrameGradientPreservesStyledBodyAndUnicodeTitle(t *testing.T) {
 }
 
 func TestExpandedToolHasSeparateTransparentFrame(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ID: "tool:read-1", Role: "tool", ToolName: "read", Arguments: json.RawMessage(`{"path":"src/main.go"}`), Text: "FIRST_LINE\n第二行 é 👩‍💻\nLAST_LINE"}
 	for _, width := range []int{20, 60, 80, 132} {
 		rows := toolBody(item, testTheme(), Options{Expanded: map[string]bool{item.ID: true}}, width)
@@ -76,6 +80,7 @@ func TestExpandedToolHasSeparateTransparentFrame(t *testing.T) {
 	require.That(t, len(collapsed) == 1 && !strings.ContainsAny(ansi.Strip(collapsed[0]), "╭╮│"), "collapsed tool should remain a single invocation row")
 }
 func TestGroupedExpandedToolFrameHitRange(t *testing.T) {
+	t.Parallel()
 	items := toolFixture()
 	opts := Options{Width: 60, Expanded: map[string]bool{"tool-group:t1": true, "t2": true}}
 	doc := Transcript(items, testTheme(), opts)

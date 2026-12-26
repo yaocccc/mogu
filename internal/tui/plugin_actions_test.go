@@ -44,6 +44,7 @@ func drawnAction(t *testing.T, m *Model, id string) render.PluginButton {
 }
 
 func TestPluginBlocksWithoutActions(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("side", 1)}})
@@ -72,6 +73,7 @@ func TestPluginBlocksWithoutActions(t *testing.T) {
 }
 
 func TestPluginButtons(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
@@ -112,6 +114,7 @@ func TestPluginButtons(t *testing.T) {
 }
 
 func TestPluginActionScrolledAndNarrow(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
 	c := actionCard("dash", 8)
@@ -134,6 +137,7 @@ func TestPluginActionScrolledAndNarrow(t *testing.T) {
 }
 
 func TestPluginActionWorkspace(t *testing.T) {
+	t.Parallel()
 	m, chat := wideFixture(t)
 	remote, url := newFakeDaemon(t)
 	c, err := client.Dial(t.Context(), url, switchCredential)
@@ -165,6 +169,7 @@ func deleteControl(id string) view.DisplayAction {
 }
 
 func TestPluginChecklistSidebar(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	card := checklistCard()
 	m.setInfo(proto.DaemonInfo{PluginSidebar: []view.PluginCard{card}})
@@ -212,6 +217,7 @@ func TestPluginChecklistSidebar(t *testing.T) {
 }
 
 func TestPluginChecklistReopen(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	publish := func(open int) {
@@ -266,6 +272,7 @@ func TestPluginChecklistReopen(t *testing.T) {
 }
 
 func TestPluginChecklistDelete(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	card := func(prefix string) view.PluginCard {
@@ -335,6 +342,7 @@ func TestPluginChecklistDelete(t *testing.T) {
 }
 
 func TestPluginChecklistDashboardAndScroll(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	c := checklistCard()
@@ -383,6 +391,7 @@ func TestPluginChecklistDashboardAndScroll(t *testing.T) {
 }
 
 func TestPluginDeleteInFullscreenSidebar(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	c := checklistCard()
 	c.Blocks[0].Rows[2].Actions = []view.DisplayAction{deleteControl("delete-third")}
@@ -403,6 +412,7 @@ func TestPluginDeleteInFullscreenSidebar(t *testing.T) {
 }
 
 func TestPluginBlockLocalNavigation(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	rows := []view.DisplayRow{
@@ -454,6 +464,7 @@ func TestPluginBlockLocalNavigation(t *testing.T) {
 }
 
 func TestPluginFoldActionClicks(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	row := view.DisplayRow{
@@ -510,6 +521,7 @@ func TestPluginFoldActionClicks(t *testing.T) {
 }
 
 func TestPluginFoldCheckedReadOnly(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	row := view.DisplayRow{
 		Checked: new(false), Collapsed: true, Spans: []view.PluginSpan{{Text: "Read only"}},
@@ -527,6 +539,7 @@ func TestPluginFoldCheckedReadOnly(t *testing.T) {
 }
 
 func TestPluginBlockPublishedActions(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	hideAllDashboardWidgets(m)
 	items := []view.DisplayRow{{

@@ -34,8 +34,8 @@ func checkTokenFile(info fs.FileInfo) error {
 }
 
 // readDaemonTokens returns the remembered tokens; a missing file is empty.
-func readDaemonTokens() (map[string]string, error) {
-	path, err := clientPath(daemonTokensFile)
+func (s Store) readDaemonTokens() (map[string]string, error) {
+	path, err := s.clientPath(daemonTokensFile)
 	if err != nil {
 		return nil, err
 	}
@@ -87,8 +87,8 @@ func readDaemonTokens() (map[string]string, error) {
 
 // writeDaemonTokens atomically replaces the file; an empty map removes it.
 // The state directory is created or tightened to 0700.
-func writeDaemonTokens(tokens map[string]string) error {
-	path, err := clientPath(daemonTokensFile)
+func (s Store) writeDaemonTokens(tokens map[string]string) error {
+	path, err := s.clientPath(daemonTokensFile)
 	if err != nil {
 		return err
 	}
@@ -134,11 +134,15 @@ func writeDaemonTokens(tokens map[string]string) error {
 // SavedDaemonToken returns the token remembered for the endpoint of rawURL,
 // or "" when none is remembered.
 func SavedDaemonToken(rawURL string) (string, error) {
+	return (Store{}).SavedDaemonToken(rawURL)
+}
+
+func (s Store) SavedDaemonToken(rawURL string) (string, error) {
 	key := DaemonAliasKey(rawURL, false)
 	if key == "" {
 		return "", errDaemonURL
 	}
-	tokens, err := readDaemonTokens()
+	tokens, err := s.readDaemonTokens()
 	if err != nil {
 		return "", err
 	}
@@ -147,13 +151,13 @@ func SavedDaemonToken(rawURL string) (string, error) {
 
 // commitWithToken updates just one endpoint (an empty token means forget).
 // Keep the preferences lock through rollback to preserve concurrent edits.
-func commitWithToken(key, token string, prefs map[string]any) error {
-	before, err := readDaemonTokens()
+func (s Store) commitWithToken(key, token string, prefs map[string]any) error {
+	before, err := s.readDaemonTokens()
 	if err != nil {
 		return err
 	}
 	if before[key] == token {
-		return commitPrefs(prefs)
+		return s.commit(prefs)
 	}
 	after := maps.Clone(before)
 	if token == "" {
@@ -161,11 +165,11 @@ func commitWithToken(key, token string, prefs map[string]any) error {
 	} else {
 		after[key] = token
 	}
-	if err := writeDaemonTokens(after); err != nil {
+	if err := s.writeDaemonTokens(after); err != nil {
 		return err
 	}
-	if err := commitPrefs(prefs); err != nil {
-		if restoreErr := writeDaemonTokens(before); restoreErr != nil {
+	if err := s.commit(prefs); err != nil {
+		if restoreErr := s.writeDaemonTokens(before); restoreErr != nil {
 			return errors.Join(err, restoreErr)
 		}
 		return err

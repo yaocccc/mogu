@@ -13,9 +13,11 @@ import (
 )
 
 func TestTranscriptPatchInvalidation(t *testing.T) {
+	t.Parallel()
 	for _, source := range []string{"fold", "thinking", "language", "stats", "binding", "history", "echo", "deferred", "width"} {
 		for _, order := range []string{"patch-first", "patch-last"} {
 			t.Run(source+"/"+order, func(t *testing.T) {
+				t.Parallel()
 				m, d := wideFixture(t)
 				tb := focusLive(t, m, d, "a")
 				tb.snapshot.Items = []view.Item{

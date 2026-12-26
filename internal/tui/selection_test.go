@@ -120,6 +120,7 @@ func selectionFixture(t *testing.T) (*Model, *tab) {
 }
 
 func TestTranscriptDragCopiesAndHighlights(t *testing.T) {
+	t.Parallel()
 	m, tb := selectionFixture(t)
 	typeText(t, m, "my draft")
 	x0, y0 := cellOf(t, m, "beta")
@@ -154,6 +155,7 @@ func TestTranscriptDragCopiesAndHighlights(t *testing.T) {
 }
 
 func TestTranscriptSelectionSnapsGraphemesBackward(t *testing.T) {
+	t.Parallel()
 	m, _ := selectionFixture(t)
 	x, y := cellOf(t, m, "界")
 	ix, _ := cellOf(t, m, "indented")
@@ -167,6 +169,7 @@ func TestTranscriptSelectionSnapsGraphemesBackward(t *testing.T) {
 }
 
 func TestDragNeverFoldsAndClickFoldsOnRelease(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	x, y := cellOf(t, m, "line-30")
 	pressAt(m, x, y)
@@ -184,6 +187,7 @@ func TestDragNeverFoldsAndClickFoldsOnRelease(t *testing.T) {
 }
 
 func TestTranscriptSelectionSurvivesStreaming(t *testing.T) {
+	t.Parallel()
 	m, tb := selectionFixture(t)
 	x0, y0 := cellOf(t, m, "alpha")
 	pressAt(m, x0, y0)
@@ -206,6 +210,7 @@ func TestTranscriptSelectionSurvivesStreaming(t *testing.T) {
 }
 
 func TestEditorDragCopiesDraft(t *testing.T) {
+	t.Parallel()
 	m, tb := selectionFixture(t)
 	draft := "first line with words that should soft wrap around the narrow input box  \n第二行 界é👩‍💻 end  "
 	tb.editor.SetValue(draft)
@@ -239,6 +244,7 @@ func TestEditorDragCopiesDraft(t *testing.T) {
 }
 
 func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
+	t.Parallel()
 	m, tb := selectionFixture(t)
 	tb.editor.SetValue("")
 	screen(m)
@@ -255,6 +261,7 @@ func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
 }
 
 func TestInspectorDragCopiesDetails(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "inspector not open")
@@ -269,6 +276,7 @@ func TestInspectorDragCopiesDetails(t *testing.T) {
 }
 
 func TestTranscriptDragScrollsAtTheEdge(t *testing.T) {
+	t.Parallel()
 	var long []string
 	for i := range 60 {
 		long = append(long, "row "+itoa(i))

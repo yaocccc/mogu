@@ -31,6 +31,7 @@ func samplePluginView() *view.PluginView {
 }
 
 func TestPluginPanelContextBeforeActivity(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	row := reportRow("Activity", "", []view.DisplayBlock{{Kind: "text", Text: "ACTIVITY_BODY"}})
 	doc := &view.PluginView{Container: "inspector", Title: "Task", Blocks: []view.DisplayBlock{
@@ -52,6 +53,7 @@ func TestPluginPanelContextBeforeActivity(t *testing.T) {
 }
 
 func TestPluginPanelRendering(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	doc := samplePluginView()
 	const unsafe = "\x1b]52;c;EVIL\x07\x1b[2J\u202e\x00"
@@ -92,6 +94,7 @@ func TestPluginPanelRendering(t *testing.T) {
 }
 
 func TestPluginPanelInlineStylesAndSearch(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	th := m.opts.Theme
 	doc := samplePluginView()
@@ -112,6 +115,7 @@ func TestPluginPanelInlineStylesAndSearch(t *testing.T) {
 }
 
 func TestPluginPanelSplitNavigation(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	doc := samplePluginView()
 	tab := &doc.Blocks[0].Tabs[1]
@@ -178,6 +182,7 @@ func TestPluginPanelSplitNavigation(t *testing.T) {
 }
 
 func TestPluginPanelPreviewTable(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	doc := samplePluginView()
 	doc.Blocks[0].Tabs[1].Title = "Tools"
@@ -194,6 +199,7 @@ func TestPluginPanelPreviewTable(t *testing.T) {
 }
 
 func TestPluginPanelSearch(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage("en")
 	m.cur.editor.SetValue("keep this draft")
@@ -254,6 +260,7 @@ func TestPluginPanelSearch(t *testing.T) {
 }
 
 func TestPluginPanelSearchNavigation(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage("zh")
 	doc := samplePluginView()
@@ -304,6 +311,7 @@ func TestPluginPanelSearchNavigation(t *testing.T) {
 }
 
 func TestPluginPanelNarrowNavigation(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 58, Height: 30})
 	doc := samplePluginView()
@@ -350,6 +358,7 @@ func TestPluginPanelNarrowNavigation(t *testing.T) {
 }
 
 func TestPluginPanelNarrowScroll(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	doc := samplePluginView()
 	doc.Title = strings.Repeat("报告", 20)
@@ -368,6 +377,7 @@ func TestPluginPanelNarrowScroll(t *testing.T) {
 }
 
 func TestPluginsRunViewSessionBinding(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		live  bool
@@ -416,6 +426,7 @@ func TestPluginsRunViewSessionBinding(t *testing.T) {
 }
 
 func TestPluginsRunPanelOwnership(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	origin := focusLive(t, m, d, "a")
 	other := m.addTab("/other")

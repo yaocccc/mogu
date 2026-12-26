@@ -15,6 +15,7 @@ import (
 )
 
 func TestCreationReceiptTabSwitch(t *testing.T) {
+	t.Parallel()
 	for _, when := range []string{"before lookup", "during lookup"} {
 		t.Run(when, func(t *testing.T) {
 			switchBeforeLookup := when == "before lookup"
@@ -84,6 +85,7 @@ func TestCreationReceiptTabSwitch(t *testing.T) {
 }
 
 func TestCreationReceiptPendingTab(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	a := m.cur
 	a.creationID = "first"
@@ -128,6 +130,7 @@ func TestCreationReceiptPendingTab(t *testing.T) {
 }
 
 func TestCreationReceiptShortcutReopensOnlyOwner(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	a := m.cur
 	a.creationID = "first"
@@ -158,6 +161,7 @@ func TestCreationReceiptShortcutReopensOnlyOwner(t *testing.T) {
 }
 
 func TestCreationReceiptStaleID(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	a := m.cur
 	a.creationID, a.draftRoute = "old", "A"

@@ -74,6 +74,9 @@ type Options struct {
 	// WorkDir is the client's working directory: the project directory on
 	// a local daemon switched to, and a hint on a remote one (LocalCwd).
 	WorkDir string
+	// StateDir overrides the client state directory (tui.json, tui-active.json,
+	// daemon-tokens.json); empty uses endpoint.StateDir (MOGU_STATE_DIR).
+	StateDir string
 }
 
 // Dialer connects (or reconnects) to the daemon.
@@ -179,6 +182,11 @@ type Model struct {
 	lastClear                                time.Time
 	// manualPump: tests feed connection events themselves.
 	manualPump bool
+	// noTickDelay skips real debounce/throttle waits in non-timer tests.
+	noTickDelay bool
+	// watchRetryBase and promptLimit are test hooks; zero uses production defaults.
+	watchRetryBase time.Duration
+	promptLimit    int
 	// readClipboard reads the system clipboard (ReadClipboard; tests stub
 	// it); termPaste waits for an OSC 52 fallback answer (attach.go).
 	readClipboard func(context.Context) (ClipboardContent, error)
@@ -197,7 +205,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.opts.Theme.Language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
 	m.setInfo(info)
 	m.rememberDaemon(c)
-	m.daemonAliases, _ = config.DaemonAliases()
+	m.daemonAliases, _ = m.stateStore().DaemonAliases()
 	m.parked = map[string]*daemonScope{}
 	m.watches = make(map[string]*daemonWatch)
 	m.startDial, m.startKey, m.startURL = dial, m.daemonKey(), m.daemonURL
@@ -230,6 +238,8 @@ func daemonSkew(info proto.DaemonInfo) time.Duration {
 
 // sid is the focused tab's daemon handle, "" for a draft.
 func (m *Model) sid() string { return m.cur.session }
+
+func (m *Model) stateStore() config.Store { return config.Store{Dir: m.opts.StateDir} }
 
 func (m *Model) Init() tea.Cmd {
 	return tea.Batch(m.bootstrap(), m.followOnStartup())
@@ -353,6 +363,13 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.finishResize()
 	}
 	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary(), m.pollDeferred(time.Now()))
+}
+
+func (m *Model) tick(d time.Duration, msg tea.Msg) tea.Cmd {
+	if m.noTickDelay {
+		return func() tea.Msg { return msg }
+	}
+	return tea.Tick(d, func(time.Time) tea.Msg { return msg })
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {

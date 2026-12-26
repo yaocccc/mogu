@@ -297,7 +297,7 @@ func (m *Model) dialerFor(it daemonItem) (dial Dialer, found bool, err error) {
 	target := DaemonTarget{Local: it.local}
 	if !it.local {
 		target.URL = it.url
-		if target.Token, err = config.SavedDaemonToken(it.url); err != nil || !client.ValidDeviceCredential(target.Token) {
+		if target.Token, err = m.stateStore().SavedDaemonToken(it.url); err != nil || !client.ValidDeviceCredential(target.Token) {
 			return nil, false, err
 		}
 	}
@@ -323,7 +323,7 @@ func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 	if m.workspace != nil && it.key == m.daemonKey() {
 		m.promoteChat()
 		if m.conn != nil {
-			if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
+			if err := m.stateStore().SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
 				return m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
 			}
 		}
@@ -372,7 +372,7 @@ func (m *Model) daemonItems(st *daemonMenu, saved []string) []daemonItem {
 			continue
 		}
 		if tokensOK {
-			tok, err := config.SavedDaemonToken(u)
+			tok, err := m.stateStore().SavedDaemonToken(u)
 			if err != nil {
 				tokensOK = false
 			}

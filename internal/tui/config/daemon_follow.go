@@ -37,12 +37,16 @@ func (a Preferences) DaemonFollowAtStartup() ([]string, error) {
 // SetDaemonFollowAtStartup changes one preference without creating a
 // bookmark or saving a credential from the foreground connection.
 func SetDaemonFollowAtStartup(key string, enabled bool) error {
+	return (Store{}).SetDaemonFollowAtStartup(key, enabled)
+}
+
+func (s Store) SetDaemonFollowAtStartup(key string, enabled bool) error {
 	key = canonicalAliasKey(key)
 	if key == "" {
 		return errDaemonURL
 	}
-	return editPreferences(func() error {
-		p := ReadPreferences()
+	return s.editPreferences(func() error {
+		p := s.ReadPreferences()
 		keys, err := p.DaemonFollowAtStartup()
 		if err != nil || slices.Contains(keys, key) == enabled {
 			return err
@@ -55,7 +59,7 @@ func SetDaemonFollowAtStartup(key string, enabled bool) error {
 			if !slices.ContainsFunc(saved, func(u string) bool { return DaemonAliasKey(u, false) == key }) {
 				return errDaemonURL
 			}
-			token, err := SavedDaemonToken(key)
+			token, err := s.SavedDaemonToken(key)
 			if err != nil || token == "" {
 				return errors.New("a remembered device pairing is required")
 			}
@@ -65,7 +69,7 @@ func SetDaemonFollowAtStartup(key string, enabled bool) error {
 		} else {
 			keys = slices.DeleteFunc(keys, func(k string) bool { return k == key })
 		}
-		return commitPrefs(map[string]any{daemonFollowKey: keys})
+		return s.commit(map[string]any{daemonFollowKey: keys})
 	})
 }
 

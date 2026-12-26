@@ -147,13 +147,21 @@ func (a Preferences) DashboardPrefs() (DashboardLayout, *string) {
 // SaveDashboardPrefs commits both draft preferences in one file replacement.
 // A nil welcome keeps the language-dependent default rather than its translation.
 func SaveDashboardPrefs(layout DashboardLayout, welcome *string) error {
-	return savePrefs(map[string]any{"dashboard": layout.Normalized(), "dashboardWelcome": welcome})
+	return (Store{}).SaveDashboardPrefs(layout, welcome)
+}
+
+func (s Store) SaveDashboardPrefs(layout DashboardLayout, welcome *string) error {
+	return s.savePrefs(map[string]any{"dashboard": layout.Normalized(), "dashboardWelcome": welcome})
 }
 
 // SaveDashboardLayout records the layout in tui.json, preserving every other
 // preference. Pass nil to restore the default order with all widgets on.
 func SaveDashboardLayout(layout DashboardLayout) error {
-	return savePref("dashboard", layout.Normalized())
+	return (Store{}).SaveDashboardLayout(layout)
+}
+
+func (s Store) SaveDashboardLayout(layout DashboardLayout) error {
+	return s.savePref("dashboard", layout.Normalized())
 }
 
 // HiddenPluginSidebar holds qualified sidebar card IDs for this client.
@@ -165,7 +173,11 @@ func (a Preferences) HiddenPluginSidebar() ([]string, error) {
 }
 
 func SaveHiddenPluginSidebar(ids []string) error {
-	return savePref("hiddenPluginSidebar", normalizeIDs(ids))
+	return (Store{}).SaveHiddenPluginSidebar(ids)
+}
+
+func (s Store) SaveHiddenPluginSidebar(ids []string) error {
+	return s.savePref("hiddenPluginSidebar", normalizeIDs(ids))
 }
 
 func normalizeIDs(ids []string) []string {

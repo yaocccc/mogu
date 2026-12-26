@@ -11,6 +11,7 @@ import (
 )
 
 func TestVisualWrapWideClustersKeepStyles(t *testing.T) {
+	t.Parallel()
 	color := testTheme().Text
 	for _, text := range []string{"中", "👩🏽‍💻", "1️⃣"} {
 		rows := StyledLines(text, color, 1)
@@ -22,6 +23,7 @@ func TestVisualWrapWideClustersKeepStyles(t *testing.T) {
 }
 
 func TestConversationDrilldownCompleteToolBodies(t *testing.T) {
+	t.Parallel()
 	args, _ := json.Marshal(map[string]any{"path": "large.go", "content": "FIRST_SOURCE\n" + strings.Repeat("var word = \"完整 👩‍💻\"\n", 100) + "LAST_SOURCE"})
 	items := []view.Item{
 		{ID: "w", Role: "tool", ToolName: "write", Arguments: args, HasResult: true},
@@ -42,6 +44,7 @@ func TestConversationDrilldownCompleteToolBodies(t *testing.T) {
 }
 
 func TestToolResultUnabridgedAndSafe(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("a", 130) + "LAST_COLUMN"
 	item := visualItem("write", map[string]any{"path": "file.go", "content": "FIRST_LINE\n" + strings.Repeat("middle\n", 30) + long}, nil, "written successfully")
 	for _, width := range []int{1, 8, 45, 120} {
@@ -55,6 +58,7 @@ func TestToolResultUnabridgedAndSafe(t *testing.T) {
 	require.That(t, !strings.Contains(output, "\x1b]52") && !strings.Contains(output, "\x1b[2J"), "terminal injection")
 }
 func TestToolResultDoesNotWrapSyntheticPadding(t *testing.T) {
+	t.Parallel()
 	// Coloring a multiline block pads shorter lines to the longest line.
 	// At inspector widths those spaces must not become empty output rows.
 	text := "short\n" + strings.Repeat("x", 90) + "\n\n  tail  "
@@ -69,6 +73,7 @@ func TestToolResultDoesNotWrapSyntheticPadding(t *testing.T) {
 }
 
 func TestToolResultPreservesSourceWhitespaceAcrossWidths(t *testing.T) {
+	t.Parallel()
 	source := "短行\n\n  " + strings.Repeat("中文👩‍💻", 12) + "\n\tindented\n \nlast\n"
 	for _, failed := range []bool{false, true} {
 		for _, width := range []int{1, 8, 18, 30, 58} {
@@ -90,6 +95,7 @@ func TestToolResultPreservesSourceWhitespaceAcrossWidths(t *testing.T) {
 }
 
 func TestToolResultDetailsWithoutPaddingRows(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "worker", Details: json.RawMessage(`{"summary":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","count":1}`)}
 	rows := ToolResultRows(item, testTheme(), 30)
 	for _, row := range rows {
@@ -100,6 +106,7 @@ func TestToolResultDetailsWithoutPaddingRows(t *testing.T) {
 }
 
 func TestToolResultEditWorkerAndError(t *testing.T) {
+	t.Parallel()
 	item := visualItem("edit", map[string]any{"path": "x.go", "oldText": "GUESSED", "newText": "GUESS_NEW"}, map[string]any{"diff": "-1 old value\n+1 AUTHORITATIVE"}, "done")
 	text := inspectorText(item, 40)
 	require.That(t, strings.Contains(text, "AUTHORITATIVE") && !strings.Contains(text, "GUESSED"), "ignored actual diff")
@@ -120,6 +127,7 @@ func inspectorText(item view.Item, width int) string {
 }
 
 func TestInspectorSemanticSections(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name          string
 		args, details map[string]any
@@ -160,6 +168,7 @@ func joinInspectorContent(rows []string) string {
 }
 
 func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("x", 300) + "END_MARKER"
 	items := []view.Item{
 		visualItem("read", map[string]any{"path": "a.go"}, nil, long),
@@ -179,6 +188,7 @@ func TestInspectorSectionsWidthSafetyAndFullUnknownValues(t *testing.T) {
 // entry point, rather than the lightweight hooks used by individual renderers.
 
 func TestInspectorFailureAndStreamingSections(t *testing.T) {
+	t.Parallel()
 	item := visualItem("bash", map[string]any{"command": "exit 2"}, map[string]any{"exitCode": 2}, "failure reason")
 	item.Error = true
 	text := inspectorText(item, 80)

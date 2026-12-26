@@ -510,7 +510,7 @@ func (m *Model) send(steer bool) tea.Cmd {
 	draft, images := referencedImages(draft, t.images)
 	text = strings.TrimSpace(draft)
 	params := proto.SubmitParams{Session: t.session, Text: text, Images: images}
-	if promptTooLarge(params) {
+	if promptTooLargeLimit(params, m.frameLimit()) {
 		if len(images) == 0 {
 			return m.warn(fmt.Sprintf(m.tr("The message exceeds the %d MiB limit · draft kept", "消息超过 %d MiB 上限 · 草稿已保留"), promptFrameLimit>>20))
 		}

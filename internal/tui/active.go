@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 // Startup rows have a frozen, client-clock activity time. Later insertions
@@ -37,12 +36,12 @@ func (m *Model) saveTab(t *tab, modified int64) {
 	}
 	old := t.cachedID
 	t.cachedID = t.logicalID
-	_ = config.UpdateActive(m.daemonKey(), map[string]int64{t.logicalID: cmp.Or(modified, time.Now().Add(m.skew).UnixMilli())}, old)
+	_ = m.stateStore().UpdateActive(m.daemonKey(), map[string]int64{t.logicalID: cmp.Or(modified, time.Now().Add(m.skew).UnixMilli())}, old)
 }
 
 func (m *Model) forgetActive(key string, t *tab) {
 	if t.cachedID != "" {
-		_ = config.UpdateActive(key, nil, t.cachedID)
+		_ = m.stateStore().UpdateActive(key, nil, t.cachedID)
 		t.cachedID = ""
 	}
 }
@@ -123,7 +122,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	first := !m.openedLive
 	var cache map[string]int64
 	if first {
-		cache = config.ActiveSessions(m.daemonKey())
+		cache = m.stateStore().ActiveSessions(m.daemonKey())
 	}
 	var cmds []tea.Cmd
 	m.updateSideChoices(func() {
@@ -246,7 +245,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 		}
 		active[t] = status
 	}
-	_ = config.UpdateActive(s.key, add, remove...)
+	_ = m.stateStore().UpdateActive(s.key, add, remove...)
 	s.tabs = slices.DeleteFunc(s.tabs, func(t *tab) bool {
 		if t.summary == nil {
 			return false
@@ -321,5 +320,5 @@ func (m *Model) restoreActive(s *daemonScope, cache map[string]int64, list proto
 			t.pendingTitle = t.summary
 		}
 	}
-	_ = config.ValidateActive(s.key, cache, verified)
+	_ = m.stateStore().ValidateActive(s.key, cache, verified)
 }

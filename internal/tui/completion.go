@@ -149,7 +149,7 @@ func (m *Model) updateCompletion(t *tab) tea.Cmd {
 		c.waiting = true
 		t.comp = c
 		q := fileQuery{gen: m.generation, tab: t.id, session: t.session, cwd: t.cwd, version: t.comp.version, query: query}
-		return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return q })
+		return m.tick(120*time.Millisecond, q)
 	}
 	t.comp = completion{}
 	return nil

@@ -114,7 +114,54 @@ func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
 	return proto.Frame{ID: f.ID, Result: raw(res)}
 }
 
-const harnessCredential = "mogu_dev_tuiHarnessCredential0001"
+const (
+	harnessCredential = "mogu_dev_tuiHarnessCredential0001"
+	pipeDaemonAddress = "ws://127.0.0.1:18765/ws"
+)
+
+// newPipeDaemon serves a fakeDaemon over in-memory client.Pipe connections
+// without TCP sockets, HTTP upgrades, or Noise handshakes.
+func newPipeDaemon(t *testing.T) (*fakeDaemon, Dialer) {
+	t.Helper()
+	d := &fakeDaemon{requests: make(chan proto.Frame, 256), handlers: map[string]handler{}, opened: map[string]proto.SessionInfo{}}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var pipes []*client.Pipe
+	t.Cleanup(func() {
+		mu.Lock()
+		ps := pipes
+		pipes = nil
+		mu.Unlock()
+		for _, p := range ps {
+			_ = p.Close()
+		}
+		wg.Wait()
+	})
+	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, proto.DaemonInfo{}, err
+		}
+		c, p := client.NewPipe(pipeDaemonAddress)
+		mu.Lock()
+		pipes = append(pipes, p)
+		mu.Unlock()
+		wg.Go(func() {
+			defer p.Close()
+			for {
+				f, err := p.ReadFrame(context.Background())
+				if err != nil {
+					return
+				}
+				d.requests <- f
+				if p.WriteFrame(context.Background(), d.reply(f)) != nil {
+					return
+				}
+			}
+		})
+		return c, proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"}, nil
+	}
+	return d, dial
+}
 
 // newFakeDaemon serves a fakeDaemon on loopback and returns its ws:// address.
 func newFakeDaemon(t *testing.T) (*fakeDaemon, string) {
@@ -154,26 +201,37 @@ func seedDraft(m *Model) {
 	m.previews[m.opts.Cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{fixtureRoute()}}
 }
 
-func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
+func newModelFixture(t *testing.T, d *fakeDaemon, dial Dialer) (*Model, *fakeDaemon) {
 	t.Helper()
-	t.Setenv(proto.EnvStateDir, t.TempDir())
-	d, address := newFakeDaemon(t)
 	life, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
-		c, e := client.Dial(ctx, address, harnessCredential)
-		return c, proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"}, e
-	}
 	c, info, e := dial(life)
 	require.NoError(t, e)
 	t.Cleanup(c.Close)
 	theme, _ := config.LoadTheme(config.DefaultThemeName)
 	// Fixtures pin the UI language so assertions do not follow the host locale.
 	theme.Language = i18n.Chinese
-	m := New(life, c, info, dial, Options{Keys: config.DefaultBindings(), Theme: theme, Cwd: "/project"})
+	m := New(life, c, info, dial, Options{Keys: config.DefaultBindings(), Theme: theme, Cwd: "/project", StateDir: t.TempDir()})
 	m.manualPump = true
+	m.noTickDelay = true
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	return m, d
+}
+
+func modelFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
+	d, dial := newPipeDaemon(t)
+	return newModelFixture(t, d, dial)
+}
+
+func netModelFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
+	d, address := newFakeDaemon(t)
+	dial := func(ctx context.Context) (*client.Client, proto.DaemonInfo, error) {
+		c, e := client.Dial(ctx, address, harnessCredential)
+		return c, proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"}, e
+	}
+	return newModelFixture(t, d, dial)
 }
 
 // drain runs cmd, feeds every daemon response back in wire order, and
@@ -252,22 +310,15 @@ func expect(t *testing.T, d *fakeDaemon, method string, params any) proto.Frame 
 	}
 }
 
-// noQueuedRequest is only for synchronous commands after drain (or press).
+// noQueuedRequest is for synchronous commands after drain (or press).
 // The daemon queues each request before sending the reply that unblocks seq.
-// With no background sender, an empty queue is conclusive; otherwise use noRequest.
+// With no background sender, an empty queue is conclusive.
 func noQueuedRequest(t *testing.T, d *fakeDaemon) {
-	t.Helper()
-	if len(d.requests) != 0 {
-		noRequest(t, d)
-	}
-}
-
-func noRequest(t *testing.T, d *fakeDaemon) {
 	t.Helper()
 	select {
 	case f := <-d.requests:
 		t.Fatalf("unexpected request %s %s", f.Method, f.Params)
-	case <-time.After(30 * time.Millisecond):
+	default:
 	}
 }
 

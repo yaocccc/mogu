@@ -11,16 +11,23 @@ import (
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 func activeFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
 	m, d := wideFixture(t)
 	m.opts.DaemonLocal = true
 	return m, d
 }
 
-func activeFile() string { return filepath.Join(os.Getenv(proto.EnvStateDir), "tui-active.json") }
+func netActiveFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
+	m, d := netWideFixture(t)
+	m.opts.DaemonLocal = true
+	return m, d
+}
+
+func activeFile(m *Model) string { return filepath.Join(m.opts.StateDir, "tui-active.json") }
 
 func activeIDs(m *Model) []string {
 	s := m.sideChoices()
@@ -36,9 +43,9 @@ func activeIDs(m *Model) []string {
 	return ids
 }
 
-func cachedIDs(t *testing.T) map[string]int64 {
+func cachedIDs(t *testing.T, m *Model) map[string]int64 {
 	t.Helper()
-	b, err := os.ReadFile(activeFile())
+	b, err := os.ReadFile(activeFile(m))
 	require.NoError(t, err)
 	var buckets map[string]map[string]int64
 	require.NoError(t, json.Unmarshal(b, &buckets))
@@ -52,8 +59,9 @@ func answerActive(d *fakeDaemon, rows ...proto.SessionSummary) {
 }
 
 func TestActiveStartupMerge(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
-	require.NoError(t, os.WriteFile(activeFile(), []byte(`{"local":{"old":40,"busy":3,"deleted":9,"hidden":99}}`), 0600))
+	require.NoError(t, os.WriteFile(activeFile(m), []byte(`{"local":{"old":40,"busy":3,"deleted":9,"hidden":99}}`), 0600))
 	answerActive(d, proto.SessionSummary{LogicalID: "old", Name: "Old", Cwd: "/else"}, proto.SessionSummary{LogicalID: "busy"})
 	draft := m.cur
 	drain(t, m, m.acceptLive([]proto.SessionInfo{
@@ -65,7 +73,7 @@ func TestActiveStartupMerge(t *testing.T) {
 	}))
 	got := activeIDs(m)
 	require.That(t, slices.Equal(got, []string{"other", "old", "starting", "busy"}) && m.cur == draft, got)
-	ids := cachedIDs(t)
+	ids := cachedIDs(t, m)
 	require.That(t, len(ids) == 4 && ids["old"] == 40 && ids["other"] == 50 && ids["busy"] == 20, ids)
 	_, layout := sideLayout(m)
 	rows := m.sessionRows(m.sideChoices(), layout)
@@ -73,8 +81,9 @@ func TestActiveStartupMerge(t *testing.T) {
 }
 
 func TestActiveStartupPendingTitles(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
-	require.NoError(t, os.WriteFile(activeFile(), []byte(`{"local":{"here":40,"away":20}}`), 0600))
+	require.NoError(t, os.WriteFile(activeFile(m), []byte(`{"local":{"here":40,"away":20}}`), 0600))
 	here := proto.SessionSummary{LogicalID: "here", Cwd: m.opts.Cwd}
 	away := proto.SessionSummary{LogicalID: "away", Cwd: "/else"}
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
@@ -102,6 +111,7 @@ func TestActiveStartupPendingTitles(t *testing.T) {
 }
 
 func TestActiveStartupFinalBlankTitle(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
 	info := &proto.SessionInfo{LogicalID: "old", Status: proto.StatusIdle}
 	card := &tab{id: 42, logicalID: "old", cachedID: "old", summary: info, pendingTitle: info}
@@ -118,6 +128,7 @@ func TestActiveStartupFinalBlankTitle(t *testing.T) {
 }
 
 func TestActiveStartupLateTitle(t *testing.T) {
+	t.Parallel()
 	m, _ := activeFixture(t)
 	info := &proto.SessionInfo{LogicalID: "old", Status: proto.StatusIdle}
 	card := &tab{id: 42, logicalID: "old", cachedID: "old", summary: info, pendingTitle: info}
@@ -142,21 +153,22 @@ func TestActiveStartupLateTitle(t *testing.T) {
 }
 
 func TestActivePersistRestore(t *testing.T) {
+	t.Parallel()
 	m, _ := activeFixture(t)
 	drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: "secret-handle", LogicalID: "stable", File: "/secret", Title: "private title", Status: proto.StatusWorking, Modified: 12}}))
-	b, err := os.ReadFile(activeFile())
+	b, err := os.ReadFile(activeFile(m))
 	require.NoError(t, err)
 	require.That(t, string(b) == `{"local":{"stable":12}}`+"\n", string(b))
-	require.That(t, len(cachedIDs(t)) == 1 && cachedIDs(t)["stable"] == 12)
-	dir := os.Getenv(proto.EnvStateDir)
+	require.That(t, len(cachedIDs(t, m)) == 1 && cachedIDs(t, m)["stable"] == 12)
 	next, daemon := activeFixture(t)
-	t.Setenv(proto.EnvStateDir, dir)
+	next.opts.StateDir = m.opts.StateDir
 	answerActive(daemon, proto.SessionSummary{LogicalID: "stable", Name: "Saved"})
 	drain(t, next, next.acceptLive(nil))
 	require.That(t, slices.Equal(activeIDs(next), []string{"stable"}), activeIDs(next))
 }
 
 func TestActiveLateRunStable(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
 	a := proto.SessionInfo{Session: "a", LogicalID: "a", Status: proto.StatusWorking, Modified: 20}
 	b := proto.SessionInfo{Session: "b", LogicalID: "b", Status: proto.StatusWorking, Modified: 10}
@@ -170,8 +182,9 @@ func TestActiveLateRunStable(t *testing.T) {
 	require.That(t, len(queued(d)) == 0)
 }
 func TestActiveBudgetAndSelection(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
-	require.NoError(t, os.WriteFile(activeFile(), []byte(`{"local":{"saved":150,"second":75,"third":1}}`), 0600))
+	require.NoError(t, os.WriteFile(activeFile(m), []byte(`{"local":{"saved":150,"second":75,"third":1}}`), 0600))
 	answerActive(d, proto.SessionSummary{LogicalID: "saved", Name: "Cached"}, proto.SessionSummary{LogicalID: "second"}, proto.SessionSummary{LogicalID: "third"})
 	var live []proto.SessionInfo
 	for i := 1; i <= 100; i++ {
@@ -220,11 +233,12 @@ func TestActiveBudgetAndSelection(t *testing.T) {
 }
 
 func TestActiveCacheUnavailable(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"error", "ignored", "partial", "no-total"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d := activeFixture(t)
 			const saved = `{"local":{"id":7}}`
-			require.NoError(t, os.WriteFile(activeFile(), []byte(saved), 0600))
+			require.NoError(t, os.WriteFile(activeFile(m), []byte(saved), 0600))
 			d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 				switch mode {
 				case "ignored":
@@ -237,7 +251,7 @@ func TestActiveCacheUnavailable(t *testing.T) {
 				return nil, &proto.Error{Code: proto.CodeBadRequest}
 			})
 			drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: "volatile", Status: proto.StatusWorking}}))
-			b, err := os.ReadFile(activeFile())
+			b, err := os.ReadFile(activeFile(m))
 			require.NoError(t, err)
 			require.That(t, string(b) == saved && m.sideChoices().activeCount() == 1 && m.byHandle("volatile") != nil, string(b))
 			frames := queued(d)
@@ -247,50 +261,53 @@ func TestActiveCacheUnavailable(t *testing.T) {
 }
 
 func TestActiveEmptyLookupClearsCache(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
-	require.NoError(t, config.UpdateActive("local", map[string]int64{"gone": 7}))
+	require.NoError(t, m.stateStore().UpdateActive("local", map[string]int64{"gone": 7}))
 	answerActive(d, []proto.SessionSummary{}...)
 	drain(t, m, m.acceptLive(nil))
-	require.That(t, len(cachedIDs(t)) == 0 && len(activeIDs(m)) == 0)
+	require.That(t, len(cachedIDs(t, m)) == 0 && len(activeIDs(m)) == 0)
 }
 
 func TestActiveCloseAndRestart(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
 	a := proto.SessionInfo{Session: "h", LogicalID: "a", Status: proto.StatusWorking, Modified: 3}
 	b := proto.SessionInfo{Session: "j", LogicalID: "b", Status: proto.StatusWorking, Modified: 5}
 	update := func() { drain(t, m, m.acceptLive([]proto.SessionInfo{a, b})) }
 	update()
-	require.That(t, len(cachedIDs(t)) == 2)
+	require.That(t, len(cachedIDs(t, m)) == 2)
 	drain(t, m, m.closeTab(m.byLogical("a")))
 	drain(t, m, m.closeTab(m.byLogical("b")))
 	queued(d)
 	update()
-	require.That(t, len(activeIDs(m)) == 0 && len(cachedIDs(t)) == 0)
+	require.That(t, len(activeIDs(m)) == 0 && len(cachedIDs(t, m)) == 0)
 	b.Status = proto.StatusIdle
 	a.Status = proto.StatusWaiting
 	draft := m.cur
 	update()
-	require.That(t, slices.Equal(activeIDs(m), []string{"a"}) && m.cur == draft && len(cachedIDs(t)) == 0, "a reminder must not restore a closed session to disk")
+	require.That(t, slices.Equal(activeIDs(m), []string{"a"}) && m.cur == draft && len(cachedIDs(t, m)) == 0, "a reminder must not restore a closed session to disk")
 	_, layout := sideLayout(m)
 	x, w := m.sideContent()
 	move(m, x+w-2, layout.OpenStart)
 	drain(t, m, m.sidebarClick(x+w-2, layout.OpenStart))
 	update()
-	require.That(t, len(activeIDs(m)) == 0 && len(cachedIDs(t)) == 0)
+	require.That(t, len(activeIDs(m)) == 0 && len(cachedIDs(t, m)) == 0)
 	require.That(t, len(queued(d)) == 0)
 	next := New(m.ctx, m.conn, m.info, m.dial, m.opts)
 	next.manualPump = true
 	drain(t, next, next.acceptLive([]proto.SessionInfo{a, b}))
-	require.That(t, slices.Equal(activeIDs(next), []string{"a"}) && len(cachedIDs(t)) == 1, activeIDs(next))
+	require.That(t, slices.Equal(activeIDs(next), []string{"a"}) && len(cachedIDs(t, next)) == 1, activeIDs(next))
 	calls := queued(d)
 	require.That(t, len(calls) == 1 && calls[0].Method == proto.MethodSessionSubscribe, calls)
 }
 
 func TestActiveFirstSend(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
 	drain(t, m, m.acceptLive(nil))
 	drain(t, m, m.newDraft())
-	require.That(t, len(config.ActiveSessions(m.daemonKey())) == 0 && len(queued(d)) == 0)
+	require.That(t, len(m.stateStore().ActiveSessions(m.daemonKey())) == 0 && len(queued(d)) == 0)
 	seedDraft(m)
 	info := proto.SessionInfo{Session: "tmp", LogicalID: "stable", Modified: 18, Phase: proto.PhaseCold, Source: "pi"}
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) { return proto.SessionOpened{Session: info}, nil })
@@ -299,10 +316,11 @@ func TestActiveFirstSend(t *testing.T) {
 	var submit proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &submit)
 	require.That(t, submit.Session == "tmp" && submit.RouteID == "fixture" && submit.Text == "private message", submit)
-	require.That(t, cachedIDs(t)["stable"] == 18 && slices.Equal(activeIDs(m), []string{"stable"}))
+	require.That(t, cachedIDs(t, m)["stable"] == 18 && slices.Equal(activeIDs(m), []string{"stable"}))
 }
 
 func TestActiveFullCacheStillListed(t *testing.T) {
+	t.Parallel()
 	m, d := activeFixture(t)
 	cache := map[string]int64{}
 	var rows []proto.SessionSummary
@@ -311,12 +329,12 @@ func TestActiveFullCacheStillListed(t *testing.T) {
 		cache[id] = int64(i)
 		rows = append(rows, proto.SessionSummary{LogicalID: id})
 	}
-	require.NoError(t, config.UpdateActive("local", cache))
+	require.NoError(t, m.stateStore().UpdateActive("local", cache))
 	answerActive(d, rows...)
 	drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: "busy", LogicalID: "busy", Status: proto.StatusWorking, Modified: 201}}))
 	ids := activeIDs(m)
 	require.That(t, len(ids) == 201 && ids[0] == "busy" && ids[200] == "1", len(ids))
-	require.That(t, len(cachedIDs(t)) == 200 && cachedIDs(t)["1"] == 0)
+	require.That(t, len(cachedIDs(t, m)) == 200 && cachedIDs(t, m)["1"] == 0)
 	calls := queued(d)
 	require.That(t, len(calls) == 2 && calls[0].Method == proto.MethodSessionsList && calls[1].Method == proto.MethodSessionSubscribe)
 	var q proto.SessionsListParams
@@ -325,19 +343,20 @@ func TestActiveFullCacheStillListed(t *testing.T) {
 }
 
 func TestActiveHiddenAfterOpen(t *testing.T) {
+	t.Parallel()
 	m, _ := activeFixture(t)
 	row := proto.SessionInfo{Session: "h", LogicalID: "stable", Status: proto.StatusWorking, Modified: 9}
 	drain(t, m, m.acceptLive([]proto.SessionInfo{row}))
 	row.Hidden = true
 	drain(t, m, m.acceptLive([]proto.SessionInfo{row}))
-	require.That(t, len(activeIDs(m)) == 0 && len(cachedIDs(t)) == 0, activeIDs(m))
+	require.That(t, len(activeIDs(m)) == 0 && len(cachedIDs(t, m)) == 0, activeIDs(m))
 }
 
 func TestActiveTwoClients(t *testing.T) {
+	t.Parallel()
 	a, _ := activeFixture(t)
-	dir := os.Getenv(proto.EnvStateDir)
 	b, _ := activeFixture(t)
-	t.Setenv(proto.EnvStateDir, dir)
+	b.opts.StateDir = a.opts.StateDir
 	drain(t, a, a.acceptLive(nil))
 	drain(t, b, b.acceptLive(nil))
 	row := func(id string) proto.SessionInfo {
@@ -345,18 +364,19 @@ func TestActiveTwoClients(t *testing.T) {
 	}
 	drain(t, a, a.acceptLive([]proto.SessionInfo{row("a")}))
 	drain(t, b, b.acceptLive([]proto.SessionInfo{row("b"), row("a")}))
-	require.That(t, len(cachedIDs(t)) == 2)
+	require.That(t, len(cachedIDs(t, a)) == 2)
 	_, layout := sideLayout(a)
 	x, w := a.sideContent()
 	move(a, x+w-2, layout.OpenStart)
 	drain(t, a, a.sidebarClick(x+w-2, layout.OpenStart))
 	drain(t, b, b.acceptLive([]proto.SessionInfo{row("a"), row("b"), row("c")}))
 	drain(t, a, a.acceptLive([]proto.SessionInfo{row("d")}))
-	ids := cachedIDs(t)
+	ids := cachedIDs(t, a)
 	require.That(t, len(ids) == 3 && ids["b"] == 1 && ids["c"] == 1 && ids["d"] == 1, ids)
 }
 
 func TestActiveCacheLimitAndWriteFailure(t *testing.T) {
+	t.Parallel()
 	m, _ := activeFixture(t)
 	drain(t, m, m.acceptLive(nil))
 	var live []proto.SessionInfo
@@ -364,23 +384,24 @@ func TestActiveCacheLimitAndWriteFailure(t *testing.T) {
 		live = append(live, proto.SessionInfo{Session: fmt.Sprint(i), LogicalID: fmt.Sprintf("id%d", i), Status: proto.StatusWorking, Modified: int64(i)})
 	}
 	drain(t, m, m.acceptLive(live))
-	ids := cachedIDs(t)
+	ids := cachedIDs(t, m)
 	require.That(t, len(ids) == 200 && ids["id6"] == 6 && ids["id205"] == 205 && ids["id5"] == 0 && len(activeIDs(m)) == 205)
-	t.Setenv(proto.EnvStateDir, activeFile()) // a file cannot contain the state directory
+	m.opts.StateDir = activeFile(m) // a file cannot contain the state directory
 	drain(t, m, m.acceptLive(append(live, proto.SessionInfo{Session: "new", LogicalID: "new", Status: proto.StatusWaiting})))
 	require.That(t, len(activeIDs(m)) == 206 && activeIDs(m)[0] == "new")
 }
 
 func TestActiveFollowedCache(t *testing.T) {
-	m, _ := activeFixture(t)
+	t.Parallel()
+	m, _ := netActiveFixture(t)
 	b, url := newFakeDaemon(t)
 	var targets []DaemonTarget
 	now := time.Now().UnixMilli()
 	info := proto.DaemonInfo{PID: 13, StartedAt: 10, Hostname: "Build", Now: now + 3600000}
 	switchConnect(m, map[string]proto.DaemonInfo{url: info}, nil, &targets)
-	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
-	require.NoError(t, config.SetDaemonFollowAtStartup(url, true))
-	require.NoError(t, config.UpdateActive(url, map[string]int64{"remote": now + 3500000, "gone": 1}))
+	require.NoError(t, m.stateStore().AddVerifiedDaemon(url, "Build", switchCredential, true))
+	require.NoError(t, m.stateStore().SetDaemonFollowAtStartup(url, true))
+	require.NoError(t, m.stateStore().UpdateActive(url, map[string]int64{"remote": now + 3500000, "gone": 1}))
 	b.on(proto.MethodSessionsLive, liveRows(proto.SessionInfo{Session: "work", LogicalID: "busy", Status: proto.StatusWorking, Modified: now + 3700000}))
 	answerActive(b, proto.SessionSummary{LogicalID: "remote", Name: "Remote idle", Cwd: "/remote"})
 	drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: "here", LogicalID: "here", Status: proto.StatusWorking, Modified: now}}))
@@ -391,8 +412,8 @@ func TestActiveFollowedCache(t *testing.T) {
 	require.That(t, slices.Equal(got, []string{"busy", "here", "remote"}) && m.cur == initial, got)
 	calls := queued(b)
 	require.That(t, len(calls) == 2 && calls[0].Method == proto.MethodSessionsLive && calls[1].Method == proto.MethodSessionsList, calls)
-	ids := config.ActiveSessions(url)
-	require.That(t, len(ids) == 2 && ids["busy"] != 0 && ids["remote"] != 0 && len(cachedIDs(t)) == 1, ids)
+	ids := m.stateStore().ActiveSessions(url)
+	require.That(t, len(ids) == 2 && ids["busy"] != 0 && ids["remote"] != 0 && len(cachedIDs(t, m)) == 1, ids)
 	_, layout := sideLayout(m)
 	rows := m.sessionRows(m.sideChoices(), layout)
 	require.That(t, rows[0].Host == "Build" && rows[2].Name == "Remote idle" && rows[2].Host == "Build", rows)

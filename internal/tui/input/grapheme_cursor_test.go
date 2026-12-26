@@ -26,6 +26,7 @@ func verticalTo(t *testing.T, text, move string) Editor {
 }
 
 func TestVerticalMoveSnapsToGraphemeBoundary(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, text, move string
 		line, col        int
@@ -47,6 +48,7 @@ func TestVerticalMoveSnapsToGraphemeBoundary(t *testing.T) {
 }
 
 func TestEditsAfterVerticalMoveKeepWholeGraphemes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, text, action, typed, want string
 	}{
@@ -71,6 +73,7 @@ func TestEditsAfterVerticalMoveKeepWholeGraphemes(t *testing.T) {
 // A caret placed inside a cluster outside Update (for example by Scroll or a
 // direct textarea call) must still not split the cluster on the next edit.
 func TestEditFromInteriorCaretKeepsWholeGrapheme(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, action, typed, want string
 	}{
@@ -96,6 +99,7 @@ func TestEditFromInteriorCaretKeepsWholeGrapheme(t *testing.T) {
 }
 
 func TestSnapCursorScanWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		text      string
@@ -129,7 +133,7 @@ func TestVerticalMoveMatchesBubblesWithoutClusters(t *testing.T) {
 	t.Parallel()
 	alphabet := []string{"a", "b", " ", "你", "\n", "é"}
 	next := lcgRand(1)
-	rounds := 60
+	rounds := 25
 	if os.Getenv("MOGU_STRESS") == "1" {
 		rounds = 200
 	}
@@ -192,7 +196,7 @@ func TestVerticalMoveAlwaysLandsOnGraphemeBoundary(t *testing.T) {
 	t.Parallel()
 	alphabet := []string{"a", " ", "你", "\n", "e\u0301", "👍🏽", "👨\u200d👩\u200d👧", "🇺🇸"}
 	next := lcgRand(7)
-	rounds := 60
+	rounds := 25
 	if os.Getenv("MOGU_STRESS") == "1" {
 		rounds = 200
 	}
@@ -223,6 +227,7 @@ func TestVerticalMoveAlwaysLandsOnGraphemeBoundary(t *testing.T) {
 // Snapping must not cost the sticky column: it survives several snapped
 // lines in a row and both directions, including an emoji modifier sequence at line end.
 func TestVerticalStickyColumnAcrossSnappedLines(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("abcdefgh\n👍🏽\ne\u0301\nabcdefgh")
 	press(&e, "tui.editor.cursorUp")
@@ -252,6 +257,7 @@ func TestVerticalStickyColumnAcrossSnappedLines(t *testing.T) {
 }
 
 func TestHorizontalMoveAcrossWrappedLines(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	const text = "中文中文中文\n\ne\u0301\nend"
 	e.SetValue(text)
@@ -279,6 +285,7 @@ func TestHorizontalMoveAcrossWrappedLines(t *testing.T) {
 }
 
 func TestSelectionUsesClusterCellWidths(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("文👩🏽‍💻尾")
 	e.Resize(12, 4)
@@ -295,6 +302,7 @@ func TestSelectionUsesClusterCellWidths(t *testing.T) {
 }
 
 func TestSelectionAcrossWrappedUnicodeDraft(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("文e\u0301😁\n👩‍💻尾")
 	e.Resize(4, 8)

@@ -26,6 +26,7 @@ func queueFixture(meta *proto.SessionMeta, texts ...string) {
 }
 
 func TestQueueScrollsWithTranscript(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 88, 28, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 80)})
 	tb.follow = true
 	screen(m)
@@ -61,6 +62,7 @@ func TestQueueScrollsWithTranscript(t *testing.T) {
 }
 
 func TestCancelPendingWhileReadingHistory(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items[0].Text = strings.Repeat("history\n\n", 80)
@@ -87,6 +89,7 @@ func TestCancelPendingWhileReadingHistory(t *testing.T) {
 }
 
 func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
+	t.Parallel()
 	m, tb := inspectorFixture(t, 70, 24)
 	tb.follow = true
 	queueFixture(&tb.snapshot.Meta, "before first message")
@@ -114,6 +117,7 @@ func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
 }
 
 func TestRoutedQueuePreview(t *testing.T) {
+	t.Parallel()
 	m := &Model{height: 36}
 	m.opts.Theme.Language = i18n.Chinese
 	m.opts.Keys = config.DefaultBindings()
@@ -147,6 +151,7 @@ func TestRoutedQueuePreview(t *testing.T) {
 }
 
 func TestPendingActionReplacesCommands(t *testing.T) {
+	t.Parallel()
 	m := &Model{conn: &client.Client{}}
 	m.opts.Keys = config.DefaultBindings()
 	x := newTab()
@@ -173,6 +178,7 @@ func TestPendingActionReplacesCommands(t *testing.T) {
 }
 
 func TestPendingRecoverOfflineByClick(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	m.dropConnection()
@@ -186,10 +192,11 @@ func TestPendingRecoverOfflineByClick(t *testing.T) {
 	require.That(t, p != nil && len(p.options) == 2 && p.options[1].detail == "b", "missing held input")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, x.editor.Value() == "second [image1]" && slices.Equal(x.images, []view.Image{imgA}) && len(x.uncertain) == 1 && x.uncertain["a"].draft == "first", "wrong draft or attachments")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPendingCreationWithoutSession(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	x := m.cur
 	x.creationID, x.creationState = "creation", "create_unknown"
@@ -198,15 +205,16 @@ func TestPendingCreationWithoutSession(t *testing.T) {
 	})
 	choosePending(t, m, "acknowledge")
 	require.That(t, m.top() != nil && m.top().kind == kindConfirm, "missing creation confirmation")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	press(t, m, key('y'))
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodOperationsAcknowledge, &ref)
 	require.That(t, ref.OperationID == "creation" && x.creationID == "", "creation did not settle")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestPendingReceiptExplicitAcknowledgement(t *testing.T) {
+	t.Parallel()
 	m, d, x := boundFixture(t)
 	op := proto.OperationStatus{LogicalID: "L", OperationID: "op", State: "unknown", Seq: 1}
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{op}
@@ -218,11 +226,11 @@ func TestPendingReceiptExplicitAcknowledgement(t *testing.T) {
 	choosePending(t, m, "acknowledge")
 	require.That(t, m.top() != nil && m.top().kind == kindConfirm, "missing confirmation")
 	press(t, m, key(tea.KeyEnter)) // Cancel by default.
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	choosePending(t, m, "acknowledge")
 	x.snapshot.Meta.PendingOperations = nil // settled while the prompt was open
 	press(t, m, key('y'))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{op}
 	d.on(proto.MethodOperationsAcknowledge, func(proto.Frame) (any, *proto.Error) {
 		return proto.OperationStatus{LogicalID: "L", OperationID: "op", State: "acknowledged", Seq: 2}, nil
@@ -231,5 +239,5 @@ func TestPendingReceiptExplicitAcknowledgement(t *testing.T) {
 	press(t, m, key('y'))
 	expect(t, d, proto.MethodOperationsAcknowledge, &ref)
 	require.That(t, ref.OperationID == "op" && m.pendingAction(x) == "", "acknowledgement did not settle")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }

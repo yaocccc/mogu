@@ -18,6 +18,7 @@ import (
 const allTokenFields = tokenInput | tokenOutput | tokenCacheRead
 
 func TestDashboardActivityMatrix(t *testing.T) {
+	t.Parallel()
 	window := NewActivityWindow(time.Date(2026, 4, 30, 0, 0, 0, 0, time.UTC))
 	window.Counts[0], window.Counts[1], window.Counts[window.TodayIndex] = 2, 7, 10
 	for _, tc := range []struct{ width, cols int }{{12, 6}, {24, 11}, {52, 24}, {100, 22}} {
@@ -57,6 +58,7 @@ func TestDashboardActivityMatrix(t *testing.T) {
 // The heatmap's dates are the daemon's calendar: the hovered date is Start
 // plus the day index, whatever the client's time zone.
 func TestWireActivityWindowKeepsDaemonCalendar(t *testing.T) {
+	t.Parallel()
 	wire := &view.ActivityWindow{Start: "2025-11-03", TodayIndex: 178}
 	w, ok := WireActivityWindow(wire)
 	require.That(t, ok && w.Start.Weekday() == time.Monday && w.Today().Format(time.DateOnly) == "2026-04-30", w.Start, w.Today())
@@ -71,6 +73,7 @@ func TestWireActivityWindowKeepsDaemonCalendar(t *testing.T) {
 }
 
 func TestDashboardPulseChangesOnlyLoadingGrid(t *testing.T) {
+	t.Parallel()
 	w := NewActivityWindow(time.Now())
 	doc := (Dashboard{Activity: &w, ActivityLoading: true}).Document(80, 2, testTheme())
 	a := doc.activity
@@ -84,6 +87,7 @@ func TestDashboardPulseChangesOnlyLoadingGrid(t *testing.T) {
 }
 
 func TestActivityPaletteTracksThemeAccent(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	theme.Background = "#202020"
 	theme.Accent = "#66ccff"
@@ -109,6 +113,7 @@ func dashboardFixture() Dashboard {
 }
 
 func TestDashboardWidgetSnapshots(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	d.PluginMeters = []view.PluginMeterCard{{ID: "build", Title: "Build status", Meters: []view.PluginMeter{{Label: "Tests", Percent: 42}}}}
 	doc := d.Document(90, 4, testTheme())
@@ -122,6 +127,7 @@ func TestDashboardWidgetSnapshots(t *testing.T) {
 }
 
 func TestDashboardFourCountsNoPartialDayComparison(t *testing.T) {
+	t.Parallel()
 	rows := dashboardFixture().todayWidget(40, testTheme()).rows
 	require.That(t, len(rows) == 4, rows)
 	for _, row := range rows {
@@ -130,6 +136,7 @@ func TestDashboardFourCountsNoPartialDayComparison(t *testing.T) {
 }
 
 func TestDashboardHeaderScopeRightAligned(t *testing.T) {
+	t.Parallel()
 	for _, widget := range dashboardWidgets {
 		for _, w := range []int{24, 31, 46} {
 			rows := widget.header(w, testTheme())
@@ -142,6 +149,7 @@ func TestDashboardHeaderScopeRightAligned(t *testing.T) {
 }
 
 func TestDashboardModelStackMatchesLegend(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	theme := testTheme()
 	d.Activity.Stats.Models = []view.ActivityCount{{Name: "Z", Count: 44}, {Name: "A", Count: 28}, {Name: "B", Count: 12}, {Name: "C", Count: 10}, {Name: "D", Count: 6}}
@@ -155,6 +163,7 @@ func TestDashboardModelStackMatchesLegend(t *testing.T) {
 }
 
 func TestDashboardConfiguredFlowAndHeatmap(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	d.Layout = config.DashboardLayout{{ID: "today"}, {ID: "worktree", Hidden: true}, {ID: "activity"}}
 	doc := d.Document(124, 45, testTheme())
@@ -175,6 +184,7 @@ func TestDashboardConfiguredFlowAndHeatmap(t *testing.T) {
 }
 
 func TestEmptyWelcomeOmitsOnlyTheGreetingRow(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	original := d.Document(72, 8, testTheme())
 	blank := ""
@@ -184,6 +194,7 @@ func TestEmptyWelcomeOmitsOnlyTheGreetingRow(t *testing.T) {
 }
 
 func TestDashboardWelcomePreservesSafeMultilineText(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	text := "第一行\r\n\r\n\x1b[31mline  two\x1b[0m\r下一行"
 	d.Welcome = &text
@@ -202,6 +213,7 @@ func TestDashboardWelcomePreservesSafeMultilineText(t *testing.T) {
 }
 
 func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	for _, tc := range []struct{ width, cols int }{{32, 1}, {67, 1}, {68, 2}, {74, 2}, {106, 2}, {240, 2}} {
 		doc := d.Document(tc.width, 1, testTheme())
@@ -222,6 +234,7 @@ func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
 }
 
 func TestDashboardUnavailableAndMeasuredZero(t *testing.T) {
+	t.Parallel()
 	d := dashboardFixture()
 	d.Activity = nil
 	d.Git = nil
@@ -244,6 +257,7 @@ func TestDashboardUnavailableAndMeasuredZero(t *testing.T) {
 }
 
 func TestChartProjectScaleAndNumericColumns(t *testing.T) {
+	t.Parallel()
 	items := []view.ActivityCount{{Name: "/src/api", Count: 8}, {Name: "/lab/api", Count: 4}, {Name: "/b/三", Count: 3}, {Name: "/d/tool", Count: 2}, {Name: "/z/f", Count: 1}, {Name: "/x/q", Count: 1}}
 	rows := projectDistribution(items, 46, testTheme()).rows
 	require.That(t, len(rows) == 5, rows)
@@ -271,6 +285,7 @@ func weeklyChartFixture(counts [7]int) Dashboard {
 }
 
 func TestChartWeeklyBaselineAndTodayColor(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	d := weeklyChartFixture([7]int{32, 0, 8, 4, 0, 31, 1})
 	rows := d.weeklyWidget(35, theme).rows
@@ -286,6 +301,7 @@ func TestChartWeeklyBaselineAndTodayColor(t *testing.T) {
 }
 
 func TestDashboardNumberPromotion(t *testing.T) {
+	t.Parallel()
 	for n, want := range map[int64]string{0: "0", 999: "999", 1000: "1K", 1250: "1.3K", 999949: "999.9K", 999950: "1M", 999949999: "999.9M", 999950000: "1B", 1_995_000_000: "2B", 999950000000: "1e+12", math.MaxInt64: "9.22e+18"} {
 		got := dashboardNumber(n)
 		require.Thatf(t, got == want, "%d -> %s, want %s", n, got, want)
@@ -293,6 +309,7 @@ func TestDashboardNumberPromotion(t *testing.T) {
 }
 
 func TestDashboardChineseCacheHitRightAligned(t *testing.T) {
+	t.Parallel()
 	hit := 0.951
 	d := Dashboard{Activity: &ActivityWindow{Stats: &view.DashboardStats{CacheHit: &hit}}}
 	for _, w := range []int{16, 46} { // one-cell rail and a normal two-column dashboard
@@ -303,6 +320,7 @@ func TestDashboardChineseCacheHitRightAligned(t *testing.T) {
 }
 
 func TestDashboardTokenRailAndCoverage(t *testing.T) {
+	t.Parallel()
 	s := view.DashboardStats{Input: 9, CacheWrite: 1, TokenKnown: allTokenFields, UsageRecorded: true}
 	d := Dashboard{Activity: &ActivityWindow{Stats: &s}}
 	for _, tc := range []struct {
@@ -328,6 +346,7 @@ func TestDashboardTokenRailAndCoverage(t *testing.T) {
 }
 
 func TestDashboardKeycapLabels(t *testing.T) {
+	t.Parallel()
 	label := strings.Repeat("1️⃣", 24)
 	quotas := []PlanQuota{{Label: label, RemainingPercent: 45}}
 	theme := testTheme()
@@ -357,6 +376,7 @@ func TestDashboardKeycapLabels(t *testing.T) {
 }
 
 func TestDashboardCacheHitAndMeterRailBounds(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	for _, tc := range []struct {
 		value float64

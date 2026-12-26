@@ -64,6 +64,7 @@ func syncDashboard(t *testing.T, m *Model) {
 }
 
 func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
@@ -81,10 +82,10 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	mustNotContain(t, m, "A quiet place to work.", "TODAY")
 	m.setLanguage(i18n.English)
 	mustContain(t, m, "A quiet place to work.", "TODAY")
-	noRequest(t, d) // plugin meters come with dashboard.subscribe
+	noQueuedRequest(t, d) // plugin meters come with dashboard.subscribe
 	// Already subscribed, worktree fresh: nothing more.
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	// Whole replacements; an older revision never wins.
 	next := dashboardFixture(2)
 	next.Window.Stats.TodayTurns = 42
@@ -101,7 +102,7 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	drain(t, m, event(m, proto.EventDashboardChanged, late))
 	require.That(t, m.dash.data.Revision == 2, "event after unsubscribe was applied")
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	// Only Home resubscribes, showing cached data at once.
 	drain(t, m, m.newDraft())
 	mustNotContain(t, m, "TODAY")
@@ -110,10 +111,11 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
@@ -130,6 +132,7 @@ func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
 }
 
 func TestDashboardWithoutHistoryWidgetsSubscribesPassively(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	layout := config.DashboardLayout(nil).Normalized()
@@ -140,13 +143,14 @@ func TestDashboardWithoutHistoryWidgetsSubscribesPassively(t *testing.T) {
 	onDashboard(d, func() view.Dashboard { return view.Dashboard{Revision: 1} })
 	syncDashboard(t, m)
 	expectDashboardMode(t, d, true)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "SHORTCUTS")
 	mustNotContain(t, m, "Plugin meters", "PLAN USAGE", "No plan usage available")
 	mustNotContain(t, m, "Loading history", "History unavailable")
 }
 
 func TestDashboardUnavailableDegradesQuietly(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	d.on(proto.MethodDashboardSubscribe, func(proto.Frame) (any, *proto.Error) {
@@ -164,12 +168,13 @@ func TestDashboardUnavailableDegradesQuietly(t *testing.T) {
 	syncDashboard(t, m)
 	expectDashboardMode(t, d, true)
 	syncDashboard(t, m)
-	noRequest(t, d) // no retry on this connection
+	noQueuedRequest(t, d) // no retry on this connection
 	ok, _ := m.needsTick(time.Now())
 	require.That(t, !ok, "an unavailable dashboard animates")
 }
 
 func TestDashboardLoadingPulsesUntilData(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	loading := true
@@ -215,6 +220,7 @@ func TestDashboardLoadingPulsesUntilData(t *testing.T) {
 // Without a connection and without data the dashboard says so and does not
 // animate; cached data stays visible.
 func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return view.Dashboard{Revision: 1, Loading: true} })
@@ -229,6 +235,7 @@ func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
 }
 
 func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	// No live sessions: the view stays on Home after reconnecting.
@@ -265,6 +272,7 @@ func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 }
 
 func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
@@ -274,7 +282,7 @@ func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
 	mustContain(t, m, "main · 1 changed file")
 	// Within five seconds nothing is re-read.
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	// Another project: no stale branch, then its own.
 	stale := request{method: proto.MethodFSGit, action: actDashGit, cwd: "/project", version: m.dash.gitVersion}
 	m.cur.cwd = "/other"
@@ -295,6 +303,7 @@ func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
 }
 
 func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
@@ -323,6 +332,7 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 }
 
 func TestDashboardHeatmapHover(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
@@ -372,9 +382,10 @@ func enterDashboardPage(t *testing.T, m *Model) *popup {
 }
 
 func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
-	dir := os.Getenv(proto.EnvStateDir)
+	dir := m.opts.StateDir
 	path := filepath.Join(dir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","linkClick":"copy","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
 	syncDashboard(t, m)
@@ -388,7 +399,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))
 	draft := p.stash.(*dashboardPage)
 	require.Thatf(t, draft.layout[0].ID == "today" && draft.layout[1].ID == "activity" && draft.layout[1].Hidden, "draft layout %+v", draft.layout)
-	layout, welcome := config.ReadPreferences().DashboardPrefs()
+	layout, welcome := m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome == nil && !m.opts.Dashboard.Normalized()[0].Hidden, "layout applied before confirmation")
 	var prefs map[string]json.RawMessage
 	data, _ := os.ReadFile(path)
@@ -401,10 +412,10 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	ed.edit.SetValue("  \n ")
 	press(t, m, key('s', tea.ModCtrl))
 	require.That(t, m.top() == p, "settings list not restored under the editor")
-	_, welcome = config.ReadPreferences().DashboardPrefs()
+	_, welcome = m.stateStore().ReadPreferences().DashboardPrefs()
 	require.That(t, welcome == nil && m.opts.DashboardWelcome == nil && draft.welcome != nil && *draft.welcome == "", "welcome edit did not stay in draft")
 	press(t, m, key('s', tea.ModCtrl))
-	layout, w := config.ReadPreferences().DashboardPrefs()
+	layout, w := m.stateStore().ReadPreferences().DashboardPrefs()
 	require.Thatf(t, w != nil && *w == "" && layout[0].ID == "today" && layout[1].Hidden && m.opts.Dashboard[1].Hidden && m.top() == p && p.stash == draft, "save %+v %v", layout, w)
 	m.modals = nil
 	mustNotContain(t, m, "■ 活动")
@@ -415,7 +426,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	p.selectValue(dashboardApplyID)
 	press(t, m, key(tea.KeyEnter))
-	layout, welcome = config.ReadPreferences().DashboardPrefs()
+	layout, welcome = m.stateStore().ReadPreferences().DashboardPrefs()
 	require.Thatf(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome != nil && *welcome == "", "restore %+v %v", layout, welcome)
 	// Hiding the history widgets switches to passive mode only on apply.
 	p = enterDashboardPage(t, m)
@@ -434,10 +445,11 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 }
 
 func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	syncDashboard(t, m)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	original := []byte(`{"custom":1}`)
 	require.NoError(t, os.WriteFile(path, original, 0600))
 	p := enterDashboardPage(t, m)
@@ -466,12 +478,13 @@ func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
 	require.That(t, string(data) == "broken" && m.top() == p && p.stash.(*dashboardPage).layout[0].Hidden && !m.opts.Dashboard.Normalized()[0].Hidden, "failed save applied or dropped draft")
 	require.NoError(t, os.WriteFile(path, original, 0600))
 	press(t, m, key('s', tea.ModCtrl))
-	layout, w := config.ReadPreferences().DashboardPrefs()
+	layout, w := m.stateStore().ReadPreferences().DashboardPrefs()
 	data, _ = os.ReadFile(path)
 	require.That(t, layout[0].Hidden && w == nil && strings.Contains(string(data), `"custom": 1`), "retry did not preserve default welcome and unrelated prefs")
 }
 
 func TestDashboardLayoutNeverOverflows(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	onDashboard(d, func() view.Dashboard {
 		data := dashboardFixture(1)
@@ -482,11 +495,8 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 	drain(t, m, m.bootstrap())
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "meter", ID: "plugin", Title: "Progress"}}})
 	syncDashboard(t, m)
-	dx, dy := 6, 4
-	if os.Getenv("MOGU_STRESS") == "1" {
-		dx, dy = 2, 3
-	}
 	sizes := [][2]int{{1, 1}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}
+	stress := os.Getenv("MOGU_STRESS") == "1"
 	for _, s := range sizes {
 		checkGeometry(t, m, s[0], s[1])
 		var previous string
@@ -503,12 +513,31 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 				require.Thatf(t, ansi.StringWidth(r) <= s[0], "%v hover at %d,%d: %q", s, x, y, r)
 			}
 		}
-		for y := 0; y < s[1]; y += dy {
-			for x := 0; x < s[0]; x += dx {
-				checkHover(x, y)
+		if stress {
+			for y := 0; y < s[1]; y += 3 {
+				for x := 0; x < s[0]; x += 2 {
+					checkHover(x, y)
+				}
 			}
+			checkHover(s[0]-1, s[1]-1)
+			continue
 		}
-		checkHover(s[0]-1, s[1]-1)
+		// Probe corners, out-of-bounds, and representative card/meter/button centers.
+		probes := [][2]int{
+			{0, 0}, {s[0] - 1, 0}, {0, s[1] - 1}, {s[0] - 1, s[1] - 1},
+			{s[0] / 2, s[1] / 2}, {s[0] / 4, s[1] / 4}, {3 * s[0] / 4, s[1] / 4},
+			{s[0] / 4, 3 * s[1] / 4}, {3 * s[0] / 4, 3 * s[1] / 4},
+			{s[0], s[1]}, {-1, -1},
+		}
+		for _, meter := range m.dash.doc.Meters {
+			probes = append(probes, [2]int{m.lay.mainX + meter.X + meter.Width/2, m.lay.bodyTop + meter.Y + meter.Height/2 - m.cur.dashOffset})
+		}
+		for _, btn := range m.lay.pluginButtons {
+			probes = append(probes, [2]int{btn.X + btn.Width/2, btn.Y})
+		}
+		for _, pt := range probes {
+			checkHover(pt[0], pt[1])
+		}
 	}
 	enterDashboardPage(t, m)
 	for _, s := range sizes {
@@ -518,6 +547,7 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 }
 
 func TestDashboardPulsingAndDocCache(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.dash.active = true
 	checkPulsing := func(label string) {

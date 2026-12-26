@@ -8,7 +8,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 type retryMsg struct {
@@ -128,7 +127,7 @@ func (m *Model) history() tea.Cmd {
 func (m *Model) refreshLater() tea.Cmd {
 	m.historyVersion++
 	g, v := m.generation, m.historyVersion
-	return tea.Tick(140*time.Millisecond, func(time.Time) tea.Msg { return delayedHistory{g, v} })
+	return m.tick(140*time.Millisecond, delayedHistory{g, v})
 }
 
 func (m *Model) reconnect() tea.Cmd {
@@ -276,7 +275,7 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		m.notice(m.tr("Reconnected to the daemon", "已重新连接 daemon"))
 	}
 	if switched && !chatOnly {
-		if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
+		if err := m.stateStore().SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
 			m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
 		}
 	}

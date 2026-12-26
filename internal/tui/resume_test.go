@@ -15,6 +15,7 @@ import (
 )
 
 func TestResumeBackendScopes(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
 		{BackendID: "archived", BackendName: "Pi", RouteID: "one"},
@@ -71,6 +72,7 @@ func TestResumeBackendScopes(t *testing.T) {
 }
 
 func TestResumeBackendOverflow(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{BackendID: "just-one", BackendName: strings.Repeat("长", 60)}, {BackendID: "second", BackendName: "Codex"}}}
 	m.update(tea.WindowSizeMsg{Width: 40, Height: 22})
@@ -94,6 +96,7 @@ func TestResumeBackendOverflow(t *testing.T) {
 }
 
 func TestResumeBackendPagingStops(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
@@ -129,6 +132,7 @@ func TestResumeBackendPagingStops(t *testing.T) {
 // A single backend instance, however many routes or sources name it, adds no
 // filter; a second distinct instance adds both.
 func TestResumeSingleBackend(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
 		{BackendID: "pi", BackendName: "Pi", RouteID: "one"},
@@ -160,6 +164,7 @@ func TestResumeSingleBackend(t *testing.T) {
 }
 
 func TestResumeLayout(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
 		{BackendID: "pi", BackendName: "Pi"}, {BackendID: "codex", BackendName: "Codex"},
@@ -213,6 +218,7 @@ func TestResumeLayout(t *testing.T) {
 }
 
 func TestResumeRowStyle(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.cur.logicalID = "viewing"
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
@@ -299,8 +305,11 @@ func openProjectResume(t *testing.T, m *Model, d *fakeDaemon) *popup {
 
 // Only the timer runs on virtual time. Deliver its message and drain the
 // resulting requests outside the bubble: the fixture uses a loopback socket.
-func debounced[T resumeSearch | delayedHistory](t *testing.T, start func() tea.Cmd) (msg T) {
+func debounced[T resumeSearch | delayedHistory](t *testing.T, m *Model, start func() tea.Cmd) (msg T) {
 	t.Helper()
+	prev := m.noTickDelay
+	m.noTickDelay = false
+	defer func() { m.noTickDelay = prev }()
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now()
 		cmd := start()
@@ -315,7 +324,7 @@ func debounced[T resumeSearch | delayedHistory](t *testing.T, start func() tea.C
 
 func historyTick(t *testing.T, m *Model) delayedHistory {
 	t.Helper()
-	return debounced[delayedHistory](t, func() tea.Cmd { return event(m, proto.EventSessionsChanged, struct{}{}) })
+	return debounced[delayedHistory](t, m, func() tea.Cmd { return event(m, proto.EventSessionsChanged, struct{}{}) })
 }
 
 // The sidebar, directory and picker reads are independent tea.Batch commands.
@@ -344,7 +353,7 @@ func wantRefresh(t *testing.T, m *Model, d *fakeDaemon, pages ...proto.SessionsL
 func resumeInput(t *testing.T, m *Model, inputs ...tea.Msg) {
 	t.Helper()
 	for _, input := range inputs {
-		msg := debounced[resumeSearch](t, func() tea.Cmd { return m.update(input) })
+		msg := debounced[resumeSearch](t, m, func() tea.Cmd { return m.update(input) })
 		drain(t, m, m.update(msg))
 	}
 }
@@ -352,6 +361,7 @@ func resumeInput(t *testing.T, m *Model, inputs ...tea.Msg) {
 // The filter is a search field; times share one right-aligned column before
 // the ✓ column and its padding, however long the title or directory.
 func TestResumeSearchAndTimeColumn(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.cur.logicalID = "viewing"
 	now := time.Now()
@@ -423,6 +433,7 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 }
 
 func TestResumeIndexedSearch(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
@@ -438,7 +449,7 @@ func TestResumeIndexedSearch(t *testing.T) {
 	p := m.top()
 	edit := func(value string) resumeSearch {
 		p.edit.SetValue(value)
-		return debounced[resumeSearch](t, func() tea.Cmd { return m.popupChanged(p) })
+		return debounced[resumeSearch](t, m, func() tea.Cmd { return m.popupChanged(p) })
 	}
 	stale := edit("old")
 	old := request{version: p.version}
@@ -454,6 +465,7 @@ func TestResumeIndexedSearch(t *testing.T) {
 }
 
 func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	first := recentPage(0, "more")
 	first.Total = 601
@@ -494,6 +506,7 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 // Scrolling while a page is in flight neither queues another page nor wraps
 // past the last loaded row; the next scroll after the reply continues.
 func TestResumeScrollLoadsOnePage(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "b"), nil))
 	p := openProjectResume(t, m, d)
@@ -516,6 +529,7 @@ func TestResumeScrollLoadsOnePage(t *testing.T) {
 }
 
 func TestIndexedTitleLookupByID(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	m.cur.logicalID = "outside"
 	drain(t, m, m.requestTabTitles())

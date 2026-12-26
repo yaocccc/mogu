@@ -10,6 +10,7 @@ import (
 )
 
 func TestFrameReferenceEdgePalettes(t *testing.T) {
+	t.Parallel()
 	expected := map[string][]string{
 		"user":      {"68d3ae", "6ed8b4", "79dcbc", "87dec3", "7bd4b8", "6ccdaf", "5fc6a5", "62ccaa"},
 		"assistant": {"78b5ef", "80bff5", "8ac7f6", "91c8ef", "85bbe8", "77afe0", "6ea6dc", "71afe6"},
@@ -29,6 +30,7 @@ func TestFrameReferenceEdgePalettes(t *testing.T) {
 	require.That(t, Border("unknown", "unknown", "│") == Border("tool", "top", "│"), "unsafe fallback palette")
 }
 func TestFrameBoxKeepsContentGeometryAndTransparency(t *testing.T) {
+	t.Parallel()
 	for _, width := range []int{1, 2, 3, 4, 8, 16, 60, 96, 128} {
 		body := []string{"你好 é 👩‍💻", "", "\x1b[38;2;200;200;200mgpt-6-astra · high\x1b[39m"}
 		rows := Box("input", body, width)

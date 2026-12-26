@@ -11,6 +11,7 @@ import (
 )
 
 func TestSidebarDesign(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.setLanguage("en")
 	m.addTab("/work").session = "active"
@@ -46,6 +47,7 @@ func TestSidebarDesign(t *testing.T) {
 }
 
 func TestSidebarDraftTargets(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.newDraft()
 	draft := m.cur
@@ -71,6 +73,7 @@ func TestSidebarDraftTargets(t *testing.T) {
 }
 
 func TestSidebarRecentFocusSurvivesOpenChanges(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.recent = []proto.SessionSummary{{LogicalID: "one"}, {LogicalID: "two"}}
 	m.sideFocus, m.choice = true, m.sideChoices().recentStart()+1

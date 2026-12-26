@@ -14,6 +14,7 @@ import (
 )
 
 func TestSideEntriesOrder(t *testing.T) {
+	t.Parallel()
 	var m Model
 	m.recent = []proto.SessionSummary{
 		{LogicalID: "a", Modified: 3},
@@ -41,6 +42,7 @@ func TestSideEntriesOrder(t *testing.T) {
 }
 
 func TestActiveProjectRows(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.projects = []proto.Project{{Cwd: "/work/a", Name: "agent"}, {Cwd: "/work/b", Name: "mogu"}}
 	add := func(cwd string) *tab {
@@ -82,6 +84,7 @@ func TestActiveProjectRows(t *testing.T) {
 }
 
 func TestActiveCardBackend(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	a, b := m.addTab("/work"), m.addTab("/work")
 	a.session, b.session = "a", "b"
@@ -107,6 +110,7 @@ func TestActiveCardBackend(t *testing.T) {
 }
 
 func TestActiveCardElapsed(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.skew = time.Minute
 	tab := m.addTab("/work")
@@ -129,6 +133,7 @@ func TestActiveCardElapsed(t *testing.T) {
 }
 
 func TestParkedCardElapsed(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.lay.sideW = 32
 	// Park an active snapshot, leaving the foreground idle.
@@ -167,6 +172,7 @@ func TestParkedCardElapsed(t *testing.T) {
 }
 
 func TestLiveWorkUsesSummariesBeyondBackgroundLimit(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	draft := m.cur
 	list := make([]proto.SessionInfo, 100)
@@ -185,6 +191,7 @@ func TestLiveWorkUsesSummariesBeyondBackgroundLimit(t *testing.T) {
 }
 
 func TestInitialLiveTabs(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	cur, cwd := m.cur, m.opts.Cwd
 	m.sideFocus = true
@@ -218,6 +225,7 @@ func TestInitialLiveTabs(t *testing.T) {
 }
 
 func TestActiveHostNames(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.projects = []proto.Project{{Cwd: "/work/a", Name: "agent"}}
 	m.addTab("/work/a").session = "s"
@@ -240,6 +248,7 @@ func TestActiveHostNames(t *testing.T) {
 }
 
 func TestActiveIncomingQuestions(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.acceptLive(nil)
 	draft := m.cur
@@ -274,6 +283,7 @@ func TestActiveIncomingQuestions(t *testing.T) {
 }
 
 func TestClosedWorkNeedsAttention(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.acceptLive(nil)
 	r := proto.SessionInfo{Session: "q", Cwd: "/other", Status: proto.StatusWorking, Phase: proto.PhaseLive}
@@ -289,6 +299,7 @@ func TestClosedWorkNeedsAttention(t *testing.T) {
 }
 
 func TestActiveDismissIncomingQuestion(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.acceptLive(nil)
 	r := proto.SessionInfo{Session: "q", Cwd: "/other", Title: "Incoming", Status: proto.StatusWaiting, Phase: proto.PhaseLive}

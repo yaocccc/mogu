@@ -263,7 +263,7 @@ func (m *Model) refreshSummary(reload bool) tea.Cmd {
 	if wait := time.Until(s.last.Add(250 * time.Millisecond)); wait > 0 {
 		s.timer = true
 		id := summaryRefresh(s.owner.pluginSeq)
-		return tea.Tick(wait, func(time.Time) tea.Msg { return id })
+		return m.tick(wait, id)
 	}
 	return m.readSummary(s)
 }

@@ -49,6 +49,7 @@ func firstSubscribedSubmit(t *testing.T, d *fakeDaemon) proto.SubmitParams {
 }
 
 func TestDraftIsLocalUntilFirstSend(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	// The assertions below use the English sidebar copy.
 	m.setLanguage(i18n.English)
@@ -57,7 +58,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	expect(t, d, proto.MethodModelsPreview, nil)
 	// New session sends nothing: no Pi, no file.
 	press(t, m, key('n', tea.ModCtrl))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	require.That(t, m.sid() == "" && m.cur.unlisted() && len(m.listedTabs()) == 0, "Fresh New must not save a draft")
 	mustContain(t, m, "New session", "m1 high")
 	// Ctrl+N again reuses the empty draft.
@@ -73,7 +74,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	noQueuedRequest(t, d)
 	mustContain(t, m, "▎ m1", "m2", "Thinking", "‹ medium ›", "✓")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "m2 high")
 	mustNotContain(t, m, "m2 medium")
 	require.That(t, slices.Equal(m.thinkingLevels(m.cur), []string{"off", "high"}), "carried m1's level into m2")
@@ -82,7 +83,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	mustContain(t, m, "m2 off")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "m2 high")
 	// The first send creates the session with the staged settings, then
 	// subscribes and submits, in that order. A second Enter meanwhile does
@@ -111,6 +112,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 }
 
 func TestModelSwitchReplacesStagedThinking(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	previewFixture(d)
 	x := m.cur
@@ -122,10 +124,11 @@ func TestModelSwitchReplacesStagedThinking(t *testing.T) {
 	x.draftThinking = "off"
 	m.applyModel(x, footerOption{route: "m1"})
 	require.That(t, x.draftRoute == "m1" && x.draftThinking == "high", x.draftThinking)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestDraftCreateFailureRestoresInput(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	seedDraft(m)
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) {
@@ -135,10 +138,11 @@ func TestDraftCreateFailureRestoresInput(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionNew, nil)
 	require.That(t, m.cur.editor.Value() == "keep me" && m.cur.session == "" && strings.Contains(m.toast.text, "未自动重发"), m.cur.editor.Value(), m.toast)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestColdSessionPickersNeverStartPi(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	previewFixture(d)
 	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
@@ -163,7 +167,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	mustContain(t, m, "m1 low")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "m1 medium")
 	// Slash completion offers built-ins only while Pi is not running.
 	tb.commands = []proto.Command{{Name: "ext-only"}}
@@ -180,6 +184,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 }
 
 func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.acceptLive(nil) // The startup list was empty.
 	focusLive(t, m, d, "a")

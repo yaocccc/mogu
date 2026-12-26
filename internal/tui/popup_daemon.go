@@ -206,7 +206,7 @@ func (m *Model) openDaemonMenuAt(sel int) *daemonMenu {
 		st, _ := p.stash.(*daemonMenu)
 		return st
 	}
-	prefs := config.ReadPreferences()
+	prefs := m.stateStore().ReadPreferences()
 	aliases, namesErr := prefs.DaemonAliases()
 	if namesErr == nil {
 		m.daemonAliases = aliases
@@ -269,7 +269,7 @@ func (m *Model) chooseDaemonAction(st *daemonMenu, a int) tea.Cmd {
 	}
 	if !it.saved || a != 1 {
 		on := !st.followed[it.key]
-		if err := config.SetDaemonFollowAtStartup(it.key, on); err != nil {
+		if err := m.stateStore().SetDaemonFollowAtStartup(it.key, on); err != nil {
 			m.closeDaemonMenu()
 			return m.warn(m.tr("Could not save startup follow setting. Check the pairing and tui.json.",
 				"无法保存启动关注设置，请检查配对和 tui.json。"))
@@ -289,7 +289,7 @@ func (m *Model) chooseDaemonAction(st *daemonMenu, a int) tea.Cmd {
 		message += m.tr(" Its tabs and unsent drafts on this client will be discarded.", " 该主机在本客户端的标签和未发送草稿也会被移除。")
 	}
 	c := m.confirmRemoval("daemon-delete", m.tr("Delete saved daemon?", "删除已保存的 daemon？"), message, func(m *Model) tea.Cmd {
-		if err := config.RemoveDaemonBookmark(u); err != nil {
+		if err := m.stateStore().RemoveDaemonBookmark(u); err != nil {
 			m.warn(m.tr("Not deleted: saved daemon addresses could not be updated (tui.json)", "未删除：无法更新已保存的 daemon 地址（tui.json）"))
 		} else {
 			key := it.key
@@ -319,7 +319,7 @@ func (m *Model) promptDaemonName(key string, sel int) {
 // input. Cancel returns to the menu.
 func (m *Model) promptDaemonNameValue(key, value string, sel int) {
 	p := m.prompt("", m.tr("Name daemon (empty restores the default)", "命名 daemon（留空恢复默认）"), m.tr("Name", "名称"), value, func(m *Model, name string) tea.Cmd {
-		if err := config.SetDaemonAlias(key, name); err != nil {
+		if err := m.stateStore().SetDaemonAlias(key, name); err != nil {
 			m.warn(m.tr("Not saved: names have at most 40 characters, without control or formatting characters",
 				"未保存：名称最多 40 个字符，不能含控制或格式字符"))
 			m.promptDaemonNameValue(key, name, sel)

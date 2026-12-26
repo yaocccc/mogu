@@ -13,6 +13,7 @@ func wantValue(t *testing.T, e *Editor, want string) {
 	require.Thatf(t, e.Value() == want, "value %q, want %q", e.Value(), want)
 }
 func TestTypingUndoPaste(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	for _, s := range []string{"你", "好", "🌍"} {
 		e.Update("", tea.KeyPressMsg{Text: s})
@@ -26,6 +27,7 @@ func TestTypingUndoPaste(t *testing.T) {
 	wantValue(t, &e, "")
 }
 func TestDisabledShortcuts(t *testing.T) {
+	t.Parallel()
 	for _, key := range []tea.KeyPressMsg{{Code: 'h', Mod: tea.ModCtrl}, {Code: 'j', Mod: tea.ModCtrl}, {Code: 'd', Mod: tea.ModCtrl}, {Code: 'w', Mod: tea.ModCtrl}, {Code: 'd', Mod: tea.ModAlt}, {Code: tea.KeyEnter}, {Code: tea.KeyBackspace}} {
 		e := editor()
 		e.SetValue("safe")
@@ -36,6 +38,7 @@ func TestDisabledShortcuts(t *testing.T) {
 	}
 }
 func TestSemanticBindings(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("one two")
 	e.Update("tui.editor.deleteWordBackward", tea.KeyPressMsg{Code: 'q', Text: "q"})
@@ -51,6 +54,7 @@ func TestSemanticBindings(t *testing.T) {
 	}
 }
 func TestUnicodeAndUndoPosition(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("你é👨‍👩‍👧‍👦")
 	press(&e, "tui.editor.deleteCharBackward")
@@ -72,6 +76,7 @@ func TestUnicodeAndUndoPosition(t *testing.T) {
 }
 
 func TestYankRepeatedPrefix(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	const text = "甲乙甲乙甲"
 	e.SetValue(text)
@@ -83,6 +88,7 @@ func TestYankRepeatedPrefix(t *testing.T) {
 }
 
 func TestKillYankPop(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("one")
 	press(&e, "tui.editor.deleteToLineStart")
@@ -96,6 +102,7 @@ func TestKillYankPop(t *testing.T) {
 	wantValue(t, &e, "two")
 }
 func TestJumpAndExternalReplacement(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.SetValue("a b a")
 	press(&e, "tui.editor.cursorLineStart")
@@ -114,6 +121,7 @@ func TestJumpAndExternalReplacement(t *testing.T) {
 	wantValue(t, &e, "external")
 }
 func TestLogicalLineRestore(t *testing.T) {
+	t.Parallel()
 	e := editor()
 	e.Area.SetWidth(8)
 	const text = "long long long\n你好\nlast"
@@ -127,6 +135,7 @@ func TestLogicalLineRestore(t *testing.T) {
 }
 
 func TestCompletionPreservesUnicodeSuffixCursorAndUndo(t *testing.T) {
+	t.Parallel()
 	e := New()
 	e.Area.Focus()
 	e.SetValue("前文 @文 后文")

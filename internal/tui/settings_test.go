@@ -25,6 +25,7 @@ func openSetting(t *testing.T, m *Model) *popup {
 }
 
 func TestSettingShortcutPreservesDraft(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	typeText(t, m, "draft")
 	press(t, m, key('s', tea.ModCtrl))
@@ -37,6 +38,7 @@ func TestSettingShortcutPreservesDraft(t *testing.T) {
 
 // The cursor and the applied check are separate, like in the model picker.
 func TestSettingRowsFollowModelPickerStyle(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
 	press(t, m, key(tea.KeyEnter))
@@ -53,6 +55,7 @@ func TestSettingRowsFollowModelPickerStyle(t *testing.T) {
 }
 
 func TestSettingDirectGroupsAndConnection(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
@@ -86,6 +89,7 @@ func TestSettingDirectGroupsAndConnection(t *testing.T) {
 }
 
 func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	p := openSetting(t, m)
@@ -113,6 +117,7 @@ func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
 }
 
 func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
@@ -160,6 +165,7 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 }
 
 func TestSettingDetailsFollowPreferences(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	m.opts.Dashboard = config.DashboardLayout{{ID: "today", Hidden: true}}
@@ -187,6 +193,7 @@ func TestSettingDetailsFollowPreferences(t *testing.T) {
 // detail page. On a detail page, left goes back first. Arrows never change
 // a setting.
 func TestSettingArrowNavigation(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
@@ -270,14 +277,15 @@ func TestSettingArrowNavigation(t *testing.T) {
 }
 
 func TestSettingHelpUsesRemappedKeys(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	path := filepath.Join(m.opts.StateDir, "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{
 		"tui.select.confirm":"ctrl+n","tui.select.cancel":"f12",
 		"tui.select.up":"ctrl+left","tui.select.down":"shift+right"
 	}}`), 0600))
-	_, bindings, err := config.ReadPreferences().Load()
+	_, bindings, err := m.stateStore().ReadPreferences().Load()
 	require.NoError(t, err)
 	m.opts.Keys = bindings
 	for _, tc := range []struct {
@@ -302,6 +310,7 @@ func TestSettingHelpUsesRemappedKeys(t *testing.T) {
 
 // The top tabs keep the active group visible without shifting the editor.
 func TestSettingSectionsStayInPlace(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
@@ -368,6 +377,7 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 }
 
 func TestSettingPanelActionFollowsFocus(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
 	for _, tc := range []struct{ value, action, hint string }{
@@ -382,6 +392,7 @@ func TestSettingPanelActionFollowsFocus(t *testing.T) {
 }
 
 func TestSettingMenuAndBack(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	p := openSetting(t, m)
 	mustContain(t, m, "外观", "主题", "语言", "首页")
@@ -390,7 +401,7 @@ func TestSettingMenuAndBack(t *testing.T) {
 
 	// The link click row flips and saves in place, keeping the same row.
 	press(t, m, key(tea.KeyEnter))
-	mode, err := config.ReadPreferences().LinkClick()
+	mode, err := m.stateStore().ReadPreferences().LinkClick()
 	require.That(t, m.opts.LinkClick == config.LinkClickCopy && mode == config.LinkClickCopy && err == nil, "link click not saved", mode, err)
 	require.That(t, m.findPopup("setting") == p && len(m.modals) == 1, "settings did not stay open once")
 	o, _ := p.chosen()
@@ -406,7 +417,7 @@ func TestSettingMenuAndBack(t *testing.T) {
 	original, accent := m.opts.ThemeName, m.opts.Theme.Accent
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
 	require.That(t, m.top().tag == "setting" && m.top().title == "设置 / 主题" && m.opts.ThemeName != original && m.opts.Theme.Accent != accent, "theme preview not applied to the client")
-	require.That(t, config.ReadPreferences().ThemeName() != m.opts.ThemeName, "preview saved the theme")
+	require.That(t, m.stateStore().ReadPreferences().ThemeName() != m.opts.ThemeName, "preview saved the theme")
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.opts.ThemeName == original && m.findPopup("setting") != nil && len(m.modals) == 1, "theme esc did not restore and return")
 	// Leaving the page any other way restores the theme too.
@@ -424,6 +435,7 @@ func TestSettingMenuAndBack(t *testing.T) {
 // The message style row cycles style1 → style2 → style3, saves, and survives
 // a theme switch.
 func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.opts.Theme.MessageStyle = config.MessageStyle1
 	p := openSetting(t, m)
@@ -433,7 +445,7 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 			tab.dirty = false
 		}
 		press(t, m, key(tea.KeyEnter))
-		got, err := config.ReadPreferences().MessageStyle()
+		got, err := m.stateStore().ReadPreferences().MessageStyle()
 		require.That(t, m.opts.Theme.MessageStyle == want && got == want && err == nil, want, m.opts.Theme.MessageStyle, got, err)
 		for _, tab := range m.tabs {
 			require.That(t, tab.dirty, "tab not invalidated")
@@ -448,6 +460,7 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 }
 
 func TestSettingsOnlyPreferenceCommand(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	for _, name := range []string{"theme", "dashboard", "sidebar", "terminal", "setting"} {
 		want := name == "setting"

@@ -2,9 +2,11 @@ package tui
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -20,7 +22,15 @@ import (
 // the editor footer and branch lookup.
 
 func wideFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
 	m, d := modelFixture(t)
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	return m, d
+}
+
+func netWideFixture(t *testing.T) (*Model, *fakeDaemon) {
+	t.Helper()
+	m, d := netModelFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	return m, d
 }
@@ -38,6 +48,7 @@ func sideLayout(m *Model) (render.SidebarContext, render.SidebarLayout) {
 }
 
 func TestSidebarIsOnTheLeft(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	rows := strings.Split(screen(m), "\n")
@@ -49,6 +60,7 @@ func TestSidebarIsOnTheLeft(t *testing.T) {
 }
 
 func TestSidebarTargets(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.acceptLive(nil) // These sessions are started after connecting.
 	focusLive(t, m, d, "a")
@@ -124,6 +136,7 @@ func TestSidebarTargets(t *testing.T) {
 }
 
 func TestSidebarWheel(t *testing.T) {
+	t.Parallel()
 	m, _, _ := wideLiveFixture(t)
 	for i := range 30 {
 		m.recent = append(m.recent, proto.SessionSummary{File: "/s/" + itoa(i) + ".jsonl", Name: "talk " + itoa(i), Modified: int64(1000 - i)})
@@ -146,6 +159,7 @@ func hoverRecentDelete(t *testing.T, m *Model) (x, y, width int) {
 }
 
 func TestSidebarDeleteFromTooltip(t *testing.T) {
+	t.Parallel()
 	m, _, _ := wideLiveFixture(t)
 	dx, dy, _ := hoverRecentDelete(t, m)
 	m.update(tea.MouseMotionMsg{X: dx + 1, Y: dy})
@@ -170,6 +184,7 @@ func focusAstra(t *testing.T, m *Model, d *fakeDaemon) *tab {
 }
 
 func TestEditorFooterAndMessageHeader(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusAstra(t, m, d)
 	tokens, percent := 124200, 12.4
@@ -208,6 +223,7 @@ func TestEditorFooterAndMessageHeader(t *testing.T) {
 }
 
 func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
 	d.on(proto.MethodFSGit, func(f proto.Frame) (any, *proto.Error) {
@@ -244,6 +260,7 @@ func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 }
 
 func TestAssistantStatsFrozenAfterRun(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
 	start := time.Now().Add(-3 * time.Second)
@@ -270,6 +287,7 @@ func TestAssistantStatsFrozenAfterRun(t *testing.T) {
 // The tooltip's 删除 is muted, then uses the text colour on hover,
 // never the error colour.
 func TestDeleteLabelIsNotRed(t *testing.T) {
+	t.Parallel()
 	m, _, _ := wideLiveFixture(t)
 	dx, dy, _ := hoverRecentDelete(t, m)
 	th := m.opts.Theme
@@ -298,6 +316,7 @@ func wantShape(t *testing.T, m *Model, x, y int, want, where string) {
 }
 
 func TestPointerOverDeleteButtons(t *testing.T) {
+	t.Parallel()
 	m, d, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
 	_, layout := sideLayout(m)
@@ -333,6 +352,7 @@ func TestPointerOverDeleteButtons(t *testing.T) {
 }
 
 func TestPointerRulesForInteractiveTargets(t *testing.T) {
+	t.Parallel()
 	m, _, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
 	ctx, layout := sideLayout(m)
@@ -368,6 +388,7 @@ func TestPointerRulesForInteractiveTargets(t *testing.T) {
 }
 
 func TestPointerEmitsOSC22OnlyOnChangeAndResetsOnQuit(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	require.That(t, m.updatePointer() == nil, "pointer shape sent before any mouse event")
@@ -390,6 +411,7 @@ func TestPointerEmitsOSC22OnlyOnChangeAndResetsOnQuit(t *testing.T) {
 }
 
 func TestQuitPathsResetThePointer(t *testing.T) {
+	t.Parallel()
 	m, _ := wideFixture(t)
 	m.pointerShape = pointerHand
 	typeText(t, m, "/quit")
@@ -398,6 +420,7 @@ func TestQuitPathsResetThePointer(t *testing.T) {
 }
 
 func TestPointerRecomputedAfterDisconnect(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	m.push(m.confirm("", "删除会话", "永久删除？", func(*Model) tea.Cmd { return nil }))
@@ -412,6 +435,7 @@ func TestPointerRecomputedAfterDisconnect(t *testing.T) {
 }
 
 func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	onGit(d)
 	tab := focusLive(t, m, d, "a")
@@ -424,7 +448,7 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	require.That(t, strings.Contains(header(), "main +12-3"), header())
 	require.That(t, !tab.snapshot.Meta.Git.LinesKnown, "modified session metadata")
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	// A new branch must not borrow totals for the previous checkout.
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "topic", Staged: 1}
@@ -444,10 +468,11 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "other-branch"}
 	require.That(t, !strings.Contains(header(), "+12"), "clean worktree kept old counts", header())
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestBranchLineCountsLayout(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	tab := focusLive(t, m, d, "a")
 	for _, tc := range []struct {
@@ -465,7 +490,14 @@ func TestBranchLineCountsLayout(t *testing.T) {
 		if tc.added == 12 && tc.known {
 			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("-3", m.opts.Theme.Error)), full)
 		}
-		for width := 10; width < 110; width++ {
+		widths := []int{10, 12, 16, 20, 28, 40, 60, 80, 86, 109}
+		if os.Getenv("MOGU_STRESS") == "1" {
+			widths = make([]int, 100)
+			for i := range widths {
+				widths[i] = 10 + i
+			}
+		}
+		for _, width := range widths {
 			header := m.messageHeader(tab, width)
 			require.Thatf(t, ansi.StringWidth(header) == width, "width %d: %q", width, header)
 			footer := m.inputFooter(tab, width, 9)
@@ -477,6 +509,7 @@ func TestBranchLineCountsLayout(t *testing.T) {
 }
 
 func TestBranchLineCountsShareDashboardRead(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	onGit(d)
 	drain(t, m, tea.Batch(m.requestGit(), m.ensureDashboard()))
@@ -487,7 +520,7 @@ func TestBranchLineCountsShareDashboardRead(t *testing.T) {
 	header := ansi.Strip(m.messageHeader(m.cur, 86))
 	require.That(t, strings.Contains(header, "main +12-3"), header)
 	syncDashboard(t, m)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 
 	// The same daemon can change branches while we are disconnected.
 	m.generation++
@@ -499,6 +532,7 @@ func TestBranchLineCountsShareDashboardRead(t *testing.T) {
 }
 
 func TestBranchLineCountsForgetHiddenWorktree(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	onGit(d)
 	syncDashboard(t, m)
@@ -527,43 +561,48 @@ func fire(t *testing.T, cmd tea.Cmd, limit time.Duration) tea.Msg {
 }
 
 func TestBranchLineCountsRefreshAfterShortRun(t *testing.T) {
-	m, d := wideFixture(t)
-	var queries atomic.Int32
-	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
-		g := &view.GitStatus{Branch: "main", Modified: 1, LinesKnown: true, AddedLines: 12, DeletedLines: 3}
-		if queries.Add(1) > 1 {
-			g.AddedLines, g.DeletedLines = 40, 7
-		}
-		return proto.FSGitResult{Git: g}, nil
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m, d := wideFixture(t)
+		var queries atomic.Int32
+		d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
+			g := &view.GitStatus{Branch: "main", Modified: 1, LinesKnown: true, AddedLines: 12, DeletedLines: 3}
+			if queries.Add(1) > 1 {
+				g.AddedLines, g.DeletedLines = 40, 7
+			}
+			return proto.FSGitResult{Git: g}, nil
+		})
+		tab := focusLive(t, m, d, "a")
+		tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", Modified: 1}
+		tab.snapshot.Meta.Busy = true
+		header := func() string { return ansi.Strip(m.messageHeader(tab, 86)) }
+		syncDashboard(t, m)
+		expect(t, d, proto.MethodFSGit, nil)
+		baseline := queries.Load()
+		require.That(t, strings.Contains(header(), "main +12-3"), header())
+
+		// The run ended before the query throttle expired. Only one wake is
+		// needed, even when more changes arrive before the follow-up read.
+		tab.snapshot.Meta.Busy = false
+		m.dash.gitChecked = time.Now().Add(100*time.Millisecond - worktreeEvery)
+		wake := m.ensureDashboard()
+		require.That(t, wake != nil && m.dash.gitWake)
+		tab.snapshot.Meta.Git.Modified++
+		require.That(t, m.ensureDashboard() == nil)
+		noQueuedRequest(t, d)
+
+		started := time.Now()
+		msg := fire(t, wake, 2*time.Second)
+		require.That(t, time.Since(started) >= 100*time.Millisecond, "worktree wake fired early")
+		_, ok := msg.(worktreeWake)
+		require.Thatf(t, ok, "expected worktreeWake, got %T", msg)
+		_, cmd := m.Update(msg)
+		drain(t, m, cmd)
+		require.Thatf(t, queries.Load() == baseline+1, "got %d Git queries, want %d", queries.Load(), baseline+1)
+		got := header()
+		require.That(t, strings.Contains(got, "main +40-7") && !strings.Contains(got, "+12"), got)
+		require.That(t, !m.dash.gitWake && m.ensureDashboard() == nil)
+		syncDashboard(t, m)
+		require.Thatf(t, queries.Load() == baseline+1, "extra Git query after refresh: %d", queries.Load())
 	})
-	tab := focusLive(t, m, d, "a")
-	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", Modified: 1}
-	tab.snapshot.Meta.Busy = true
-	header := func() string { return ansi.Strip(m.messageHeader(tab, 86)) }
-	syncDashboard(t, m)
-	expect(t, d, proto.MethodFSGit, nil)
-	baseline := queries.Load()
-	require.That(t, strings.Contains(header(), "main +12-3"), header())
-
-	// The run ended before the query throttle expired. Only one wake is
-	// needed, even when more changes arrive before the follow-up read.
-	tab.snapshot.Meta.Busy = false
-	m.dash.gitChecked = time.Now().Add(100*time.Millisecond - worktreeEvery)
-	wake := m.ensureDashboard()
-	require.That(t, wake != nil && m.dash.gitWake)
-	tab.snapshot.Meta.Git.Modified++
-	require.That(t, m.ensureDashboard() == nil)
-	noRequest(t, d)
-
-	msg := fire(t, wake, 2*time.Second)
-	_, ok := msg.(worktreeWake)
-	require.Thatf(t, ok, "expected worktreeWake, got %T", msg)
-	_, cmd := m.Update(msg)
-	drain(t, m, cmd)
-	require.Thatf(t, queries.Load() == baseline+1, "got %d Git queries, want %d", queries.Load(), baseline+1)
-	got := header()
-	require.That(t, strings.Contains(got, "main +40-7") && !strings.Contains(got, "+12"), got)
-	require.That(t, !m.dash.gitWake && m.ensureDashboard() == nil)
-	syncDashboard(t, m)
-	require.Thatf(t, queries.Load() == baseline+1, "extra Git query after refresh: %d", queries.Load())
 }

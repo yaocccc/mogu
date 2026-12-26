@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -35,6 +36,7 @@ func mustContainVisual(t *testing.T, text string, parts ...string) {
 	}
 }
 func TestSemanticReadNumberingAndSavedCode(t *testing.T) {
+	t.Parallel()
 	item := visualItem("read", map[string]any{"path": "/does/not/exist/source.go", "offset": 12, "limit": 3}, nil, "package demo\n\tfunc main() { println(42) }\n// saved")
 	before := item.Text
 	rendered := visualText(item, 80)
@@ -58,6 +60,7 @@ func TestSemanticReadNumberingAndSavedCode(t *testing.T) {
 	require.That(t, !strings.Contains(ansi.Strip(rendered), "Read preview"), "error rendered as file contents")
 }
 func TestSemanticEditNativeAndUnifiedDiff(t *testing.T) {
+	t.Parallel()
 	for _, diff := range []string{" 10 before\n-11 old()\n+11 new()\n 12 after", "--- a/a.go\n+++ b/a.go\n@@ -10,3 +10,3 @@\n before\n-old()\n+new()\n after"} {
 		item := visualItem("edit", map[string]any{"path": "a.go", "oldText": "wrong guessed old", "newText": "wrong guessed new"}, map[string]any{"diff": diff, "firstChangedLine": 11}, "Successfully replaced text")
 		text := visualText(item, 100)
@@ -74,6 +77,7 @@ func TestSemanticEditNativeAndUnifiedDiff(t *testing.T) {
 	mustContainVisual(t, visualText(patch, 80), "split", "1 │ old", "1 │ new")
 }
 func TestSemanticMultipleReplacementFallback(t *testing.T) {
+	t.Parallel()
 	item := visualItem("edit", map[string]any{"path": "a.ts", "edits": []any{map[string]any{"oldText": "const a = 1;", "newText": "const a = 2;"}, map[string]any{"oldText": "old\nlast", "newText": "new\nlast"}}}, nil, "Done")
 	text := visualText(item, 120)
 	mustContainVisual(t, text, "Replacement preview · not a recorded diff", "│ const a = 1;", "│ const a = 2;", "│ old", "│ new")
@@ -86,6 +90,7 @@ func TestSemanticMultipleReplacementFallback(t *testing.T) {
 	mustContainVisual(t, visualText(legacy, 120), "Replacement preview · not a recorded diff", "│ old", "│ new")
 }
 func TestSemanticWriteOutcomeAndContent(t *testing.T) {
+	t.Parallel()
 	item := visualItem("write", map[string]any{"path": "file.ts", "content": "const n = 42;\nconsole.log(n);"}, nil, "Successfully wrote to file.ts")
 	mustContainVisual(t, visualText(item, 80), "↳ written file.ts", "1 │ const n = 42;", "2 │ console.log(n);")
 	item.Error = true
@@ -97,6 +102,7 @@ func TestSemanticWriteOutcomeAndContent(t *testing.T) {
 	mustContainVisual(t, visualText(item, 80), "↳ writing file.ts")
 }
 func TestSemanticCommonAndUnknownTools(t *testing.T) {
+	t.Parallel()
 	fixtures := []struct {
 		item   view.Item
 		wanted []string
@@ -118,6 +124,7 @@ func TestSemanticCommonAndUnknownTools(t *testing.T) {
 	}
 }
 func TestSemanticGenericRetainsNestedFieldsAndText(t *testing.T) {
+	t.Parallel()
 	item := visualItem("plugin", map[string]any{"nested": map[string]any{"a": []any{1, false, nil}, "multiline": "line one\nline two"}}, nil, `{"output":"{\"answer\":42}","items":[]}`)
 	text := visualText(item, 80)
 	mustContainVisual(t, text, "Nested", "1: 1", "2: no", "3: —", "line one", "line two", "Answer: 42", "empty list")
@@ -138,6 +145,7 @@ func TestSemanticGenericRetainsNestedFieldsAndText(t *testing.T) {
 	mustContainVisual(t, visualText(doc, 80), `{"enabled":true}`)
 }
 func TestSemanticPreviewNeverDumpsObjectJSON(t *testing.T) {
+	t.Parallel()
 	fixtures := []view.Item{visualItem("read", map[string]any{"path": "a.go", "offset": 14}, nil, "package main"), visualItem("edit", map[string]any{"path": "a.go"}, map[string]any{"diff": "-1 old\n+1 new"}, "done"), visualItem("write", map[string]any{"path": "a.go", "content": "a\nb"}, nil, "done"), visualItem("plugin", nil, nil, `{"result":{"items":[1,2]}}`), visualItem("plugin", nil, nil, `[{"a":1}]`)}
 	for _, item := range fixtures {
 		p := toolPreview(item)
@@ -151,6 +159,7 @@ func TestSemanticPreviewNeverDumpsObjectJSON(t *testing.T) {
 	}
 }
 func TestSemanticWidthsControlSafetyAndTransparency(t *testing.T) {
+	t.Parallel()
 	hostile := "\x1b[41mred\x1b[0m\x1b]52;c;ZXZpbA==\a\x1b[2J\r\t中文 é 👩‍💻\n" + strings.Repeat("wide", 70)
 	fixtures := []view.Item{visualItem("read", map[string]any{"path": "file.go"}, nil, hostile), visualItem("write", map[string]any{"path": "a.ts", "content": hostile}, nil, "done"), visualItem("edit", map[string]any{"path": "a.go"}, map[string]any{"diff": "+1 " + hostile}, "done"), visualItem("plugin", map[string]any{hostile: []string{hostile}}, map[string]any{"extra": hostile}, hostile), visualItem("codemode", map[string]any{"code": hostile}, nil, hostile)}
 	sgr := regexp.MustCompile("\x1b\\[([0-9;:]*)m")
@@ -180,10 +189,16 @@ func TestSemanticWidthsControlSafetyAndTransparency(t *testing.T) {
 	}
 }
 func TestSemanticConcurrentHighlightAndCompleteLargeOutput(t *testing.T) {
-	source := strings.Repeat("const retained = '中文';\n", 12000) + "FINAL_CONTENT_MARKER"
+	t.Parallel()
+	lines := 250
+	if os.Getenv("MOGU_STRESS") == "1" {
+		lines = 12000
+	}
+	source := strings.Repeat("const retained = '中文';\n", lines) + "FINAL_CONTENT_MARKER"
 	item := visualItem("write", map[string]any{"path": "large.ts", "content": source}, nil, "done")
 	text := ansi.Strip(strings.Join(toolBody(item, testTheme(), Options{ExpandTools: true}, 80), "\n"))
-	require.That(t, strings.Count(text, "const retained") == 9 && strings.Contains(text, "FINAL_CONTENT_MARKER") && strings.Contains(text, "11991 earlier lines hidden"), "large saved output tail was not rendered correctly")
+	wantHidden := fmt.Sprintf("%d earlier lines hidden", lines-9)
+	require.That(t, strings.Count(text, "const retained") == 9 && strings.Contains(text, "FINAL_CONTENT_MARKER") && strings.Contains(text, wantHidden), "large saved output tail was not rendered correctly")
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Go(func() {
@@ -199,6 +214,7 @@ func TestSemanticConcurrentHighlightAndCompleteLargeOutput(t *testing.T) {
 }
 
 func TestBashCompactCard(t *testing.T) {
+	t.Parallel()
 	command := "git -C .worker-question-demo status --short"
 	item := visualItem("bash", map[string]any{"command": command, "timeout": 10}, nil, "")
 	for _, width := range []int{80, 160} {
@@ -221,6 +237,7 @@ func TestBashCompactCard(t *testing.T) {
 }
 
 func TestBashOutputHeadLimit(t *testing.T) {
+	t.Parallel()
 	for _, output := range []string{strings.Repeat("line\n", 20) + "HIDDEN_TAIL", strings.Repeat("界", 300) + "HIDDEN_TAIL"} {
 		item := visualItem("bash", map[string]any{"command": "echo test"}, nil, output)
 		rows := bashDetailRows(item, testTheme(), 30)
@@ -243,6 +260,7 @@ func codemodeFixture() view.Item {
 		Text:      "Script completed\nWall time 0.5 seconds\nOutput:\n\nUSER_RETURNED_TEXT"}
 }
 func TestCodemodeScreenshotTraceAndTitle(t *testing.T) {
+	t.Parallel()
 	item := codemodeFixture()
 	theme := testTheme()
 	rows := toolBody(item, theme, Options{ExpandTools: true}, 100)
@@ -261,6 +279,7 @@ func TestCodemodeScreenshotTraceAndTitle(t *testing.T) {
 	require.That(t, strings.Contains(ansi.Strip(strings.Join(toolBody(ordinary, theme, Options{ExpandTools: true}, 100), "\n")), "╭─ read "), "non-codemode frame changed")
 }
 func TestCodemodeErrorsPartialAndReturnedStructures(t *testing.T) {
+	t.Parallel()
 	item := codemodeFixture()
 	item.Running = true
 	item.Error = true
@@ -284,11 +303,19 @@ func TestCodemodeErrorsPartialAndReturnedStructures(t *testing.T) {
 	require.That(t, strings.Contains(plain, "incomplete preview") && strings.Contains(plain, "entry unavailable"), "malformed trace not explained")
 }
 func TestCodemodeWidthsAndTerminalSafety(t *testing.T) {
+	t.Parallel()
 	item := codemodeFixture()
 	source := "const 界 = '👩‍💻';\n\ttext(界);\x1b]52;c;ATTACK\x07"
 	item.Arguments, _ = json.Marshal(map[string]string{"code": source})
 	item.Details, _ = json.Marshal(map[string]any{"calls": []any{map[string]any{"name": "read\x1b[2J", "args": "{\"path\":\"中文.go\"}", "status": "error", "durationMs": 409, "error": "bad\x1b]0;ATTACK\x07"}}})
-	for width := 1; width <= 132; width++ {
+	widths := []int{1, 2, 3, 4, 7, 12, 20, 40, 60, 80, 100, 132}
+	if os.Getenv("MOGU_STRESS") == "1" {
+		widths = make([]int, 132)
+		for i := range widths {
+			widths[i] = i + 1
+		}
+	}
+	for _, width := range widths {
 		body := strings.Join(toolBody(item, testTheme(), Options{ExpandTools: true}, width), "\n")
 		checkWidth(t, body, width)
 		require.Thatf(t, !strings.Contains(body, "ATTACK") && !strings.Contains(body, "\x1b]") && !strings.Contains(body, "\x1b[2J"), "hostile terminal command leaked at width %d", width)
@@ -297,6 +324,7 @@ func TestCodemodeWidthsAndTerminalSafety(t *testing.T) {
 }
 
 func TestFileChangeResults(t *testing.T) {
+	t.Parallel()
 	theme := testTheme()
 	item := view.Item{ID: "f", Role: "tool", ToolName: "fileChange", HasResult: true, Text: "Completed · 3 files", Details: json.RawMessage(`{"status":"completed","summary":true,"future":"kept"}`), Arguments: json.RawMessage(`[
 		{"path":"new.md","kind":{"type":"add"},"diff":"+ real content\n12 words\n"},
@@ -346,6 +374,7 @@ func TestFileChangeResults(t *testing.T) {
 }
 
 func TestResultTablesAndNarrowFallback(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"unknown", "mcp.inventory.list"} {
 		item := visualItem(name, nil, nil, `[{"name":"東京","count":2},{"name":"Paris","count":3}]`)
 		wide := ansi.Strip(visualText(item, 80))
@@ -361,6 +390,7 @@ func TestResultTablesAndNarrowFallback(t *testing.T) {
 }
 
 func TestResultTableLosslessFallbacks(t *testing.T) {
+	t.Parallel()
 	for _, payload := range []string{
 		`[{"a":1,"b":"line\nbreak"},{"a":2,"b":"plain"}]`,
 		`[{"a":1,"b":{"nested":true}},{"a":2,"b":{}}]`,
@@ -378,6 +408,7 @@ func TestResultTableLosslessFallbacks(t *testing.T) {
 }
 
 func TestUsefulResultSynopsis(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		item view.Item
 		want string
@@ -443,18 +474,31 @@ func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
 }
 
 func TestHighlightBuilderPreservesOutput(t *testing.T) {
+	t.Parallel()
+	repeatCount := 80
+	if os.Getenv("MOGU_STRESS") == "1" {
+		repeatCount = 400
+	}
 	for _, tc := range []struct{ source, path, language string }{
 		{"", "empty.go", ""},
 		{"\n\n", "empty.js", ""},
 		{"const x = 1;\n\n// 中文 e\u0301 👩‍💻\nconsole.log(x);\n", "code.js", ""},
 		{"def f(x):\r\n\treturn x + 1\r\n", "", "python"},
-		{strings.Repeat("x+=1;", 400), "code.js", ""},
+		{strings.Repeat("x+=1;", repeatCount), "code.js", ""},
 		{"plain\n\ntext\n", "unknown.extension", ""},
-		{strings.Repeat("a", 256<<10+1), "large.js", ""},
 	} {
 		got := highlightedLines(tc.source, tc.path, tc.language, testTheme())
 		want := concatenatedHighlight(tc.source, tc.path, tc.language, testTheme())
 		require.Thatf(t, reflect.DeepEqual(got, want), "highlight output changed for path=%q language=%q length=%d", tc.path, tc.language, len(tc.source))
+	}
+	// Sources exceeding the 256 KiB highlight ceiling bail out unstyled without lexing.
+	oversize := strings.Repeat("a", 256<<10+1)
+	got := highlightClean(oversize, "large.js", "", testTheme())
+	require.That(t, len(got) == 1 && got[0] == oversize && !strings.Contains(got[0], "\x1b["), "oversize source was not left unstyled")
+	if os.Getenv("MOGU_STRESS") == "1" {
+		gotFull := highlightedLines(oversize, "large.js", "", testTheme())
+		wantFull := concatenatedHighlight(oversize, "large.js", "", testTheme())
+		require.That(t, reflect.DeepEqual(gotFull, wantFull), "oversize highlightedLines mismatch")
 	}
 }
 
@@ -472,6 +516,7 @@ func BenchmarkHighlightSingleLine(b *testing.B) {
 }
 
 func TestCodeTabStopsIgnoreControlSequences(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ source, want string }{
 		{"\x1b[31mA\x1b[0m\tB", "A   B"},
 		{"中\t界\tX\r\n\te\u0301\t", "中  界  X\n    e\u0301   "},
@@ -483,6 +528,7 @@ func TestCodeTabStopsIgnoreControlSequences(t *testing.T) {
 }
 
 func TestWrittenGridBoundedSuffixPreservesCountAndNumbers(t *testing.T) {
+	t.Parallel()
 	var b strings.Builder
 	for i := 1; i <= 500; i++ {
 		fmt.Fprintf(&b, "func line%d() int { return %d }\n", i, i)
@@ -500,6 +546,7 @@ func TestWrittenGridBoundedSuffixPreservesCountAndNumbers(t *testing.T) {
 }
 
 func TestGenericToolRowsRowBudgetBoundary(t *testing.T) {
+	t.Parallel()
 	th := testTheme()
 	// Exact 8 lines: not truncated.
 	eight := strings.Join([]string{"1", "2", "3", "4", "5", "6", "7", "8"}, "\n")

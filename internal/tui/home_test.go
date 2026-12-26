@@ -11,6 +11,7 @@ import (
 )
 
 func TestHomeFirstInput(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	if !m.showDashboard(m.cur) || m.View().Cursor != nil {
 		t.Fatal("fresh Home should not show a composer cursor")
@@ -23,10 +24,11 @@ func TestHomeFirstInput(t *testing.T) {
 	if m.cur.editor.Value() != "Hi" {
 		t.Fatal("lost draft")
 	}
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestTabKeepsHomeAndDraftFocus(t *testing.T) {
+	t.Parallel()
 	for name, width := range map[string]int{"wide": 120, "narrow": 50} {
 		t.Run(name, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -45,12 +47,13 @@ func TestTabKeepsHomeAndDraftFocus(t *testing.T) {
 			typeText(t, m, "/mo")
 			press(t, m, key(tea.KeyTab))
 			require.That(t, !m.sideFocus && draft.editor.Value() == "/model ", draft.editor.Value())
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 		})
 	}
 }
 
 func TestHomeShortcut(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage("en")
 	_, l := sideLayout(m)
@@ -68,10 +71,11 @@ func TestHomeShortcut(t *testing.T) {
 	bindSidebarTab(t, m)
 	press(t, m, key(tea.KeyTab), key('h', tea.ModCtrl))
 	require.That(t, m.showDashboard(m.cur) && !m.sideFocus)
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestHomeNavigationAndDraft(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	m.setLanguage("en")
 	mustContain(t, m, "Type to start", "^R", "/ Commands", "+ New session", "Home")
@@ -111,7 +115,7 @@ func TestHomeNavigationAndDraft(t *testing.T) {
 	typeText(t, m, "/new")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.cur == draft && !m.showDashboard(draft) && draft.editor.Value() == "界🙂\nsecond!")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	_, l = sideLayout(m)
 	clickAt(t, m, x+width-1, l.UsageRow)
 	require.That(t, m.top() != nil && m.top().tag == "setting")
@@ -124,6 +128,7 @@ func TestHomeNavigationAndDraft(t *testing.T) {
 }
 
 func TestHomeKeepsWork(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	typeText(t, m, "saved")
 	draft := m.cur
@@ -136,7 +141,7 @@ func TestHomeKeepsWork(t *testing.T) {
 	require.That(t, m.showDashboard(m.cur) && m.byHandle("live") == live && live.meta().Busy && live.editor.Value() == "unsent")
 	press(t, m, key('n', tea.ModCtrl))
 	require.That(t, m.cur == draft && draft.editor.Value() == "saved")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	drain(t, m, m.goHome())
 	m.setProject("/elsewhere")
 	typeText(t, m, "other")
@@ -146,6 +151,7 @@ func TestHomeKeepsWork(t *testing.T) {
 }
 
 func TestHomeSlashFromLive(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	live := focusLive(t, m, d, "live")
 	typeText(t, m, "/home")
@@ -153,10 +159,11 @@ func TestHomeSlashFromLive(t *testing.T) {
 	require.That(t, m.showDashboard(m.cur) && m.cur.unlisted() && m.byHandle("live") == live && len(m.listedTabs()) == 1)
 	drain(t, m, m.update(tea.PasteMsg{Content: "first paste"}))
 	require.That(t, !m.showDashboard(m.cur) && m.cur.editor.Value() == "first paste" && live.editor.Value() == "")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 }
 
 func TestDraftCompact(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.sideHidden = true
 	press(t, m, key('n', tea.ModCtrl))

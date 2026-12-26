@@ -61,6 +61,7 @@ func pickTree(t *testing.T, m *Model, d *fakeDaemon) {
 }
 
 func TestDraftWorktreeNames(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	m.cur.setDraftTarget(m.opts.Cwd, "/trees/docs-guide")
 	d.on(proto.MethodWorktreesList, fixedReply(proto.WorktreesListResult{Worktrees: []proto.Worktree{
@@ -78,6 +79,7 @@ func TestDraftWorktreeNames(t *testing.T) {
 }
 
 func TestDraftWorktreeClick(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
 	checkGeometry(t, m, 106, 36)
@@ -105,6 +107,7 @@ func TestDraftWorktreeClick(t *testing.T) {
 }
 
 func TestDraftWorktreeGuard(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"live", "pending", "receipt", "args", "offline"} {
 		t.Run(state, func(t *testing.T) {
 			m, d := treeFixture(t)
@@ -130,6 +133,7 @@ func TestDraftWorktreeGuard(t *testing.T) {
 }
 
 func TestDraftWorktreeCompletionKeepsArguments(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	const text = "/worktree x"
 	m.cur.setDraft(text)
@@ -141,6 +145,7 @@ func TestDraftWorktreeCompletionKeepsArguments(t *testing.T) {
 }
 
 func TestDraftWorktreeRouting(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	require.That(t, strings.Contains(m.helpText(), "/worktree"))
 	items := m.slashItems(m.cur, "worktree")
@@ -165,6 +170,7 @@ func TestDraftWorktreeRouting(t *testing.T) {
 }
 
 func TestDraftWorktreePlainProject(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeConflict}))
 	m.cur.setDraft("plain")
@@ -175,6 +181,7 @@ func TestDraftWorktreePlainProject(t *testing.T) {
 }
 
 func TestDraftWorktreeRejected(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{proto.CodeNotFound, proto.CodeBadRequest, proto.CodeConflict} {
 		t.Run(code, func(t *testing.T) {
 			m, d := treeFixture(t)
@@ -200,6 +207,7 @@ func TestDraftWorktreeRejected(t *testing.T) {
 }
 
 func TestDraftWorktreeRejectedWithNewInput(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	x := m.cur
@@ -218,6 +226,7 @@ func TestDraftWorktreeRejectedWithNewInput(t *testing.T) {
 }
 
 func TestDraftWorktreeHomeSlash(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	a := m.cur
@@ -234,6 +243,7 @@ func TestDraftWorktreeHomeSlash(t *testing.T) {
 }
 
 func TestDraftWorktreeDismissedPicker(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	openTrees(t, m, d)
 	m.projectsKnown = true
@@ -245,6 +255,7 @@ func TestDraftWorktreeDismissedPicker(t *testing.T) {
 }
 
 func TestDraftWorktreeNavigation(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	a := m.cur
@@ -276,6 +287,7 @@ func TestDraftWorktreeNavigation(t *testing.T) {
 }
 
 func TestDraftWorktreeSwitchRefresh(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	for _, dir := range []string{"/other", "/project"} {
@@ -303,6 +315,7 @@ func TestDraftWorktreeSwitchRefresh(t *testing.T) {
 }
 
 func TestDraftWorktreeStaleList(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	m.cur.setDraft("/worktree")
 	list := m.send(false)
@@ -314,6 +327,7 @@ func TestDraftWorktreeStaleList(t *testing.T) {
 }
 
 func TestDraftWorktreeCreate(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"cancel", "defaults", "overrides", "unknown", "disconnect", "stale"} {
 		t.Run(mode, func(t *testing.T) {
 			m, d := treeFixture(t)
@@ -385,6 +399,7 @@ func TestDraftWorktreeCreate(t *testing.T) {
 }
 
 func TestDraftWorktreeStalePreview(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	x := m.cur
 	old := m.fetchFooterPreview(x)
@@ -400,6 +415,7 @@ func TestDraftWorktreeStalePreview(t *testing.T) {
 }
 
 func TestDraftWorktreeBehindSession(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	draft := m.cur
@@ -421,6 +437,7 @@ func TestDraftWorktreeBehindSession(t *testing.T) {
 }
 
 func TestDraftWorktreeHeldInput(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"unsent", "uncertain", "receipt"} {
 		t.Run(state, func(t *testing.T) {
 			m, d := treeFixture(t)
@@ -453,6 +470,7 @@ func TestDraftWorktreeHeldInput(t *testing.T) {
 }
 
 func TestDraftWorktreeDeliveryIsolation(t *testing.T) {
+	t.Parallel()
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	origin := m.cur

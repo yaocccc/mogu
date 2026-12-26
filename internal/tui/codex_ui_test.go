@@ -13,11 +13,11 @@ import (
 )
 
 func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
-	t.Setenv(proto.EnvStateDir, t.TempDir())
+	t.Parallel()
 	x := newTab()
 	x.id, x.session, x.logicalID, x.ready = 1, "h", "l", true
 	x.snapshot.Meta.Source, x.snapshot.Meta.ActiveRoute = "cx", "r"
-	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, previews: map[string]*proto.ModelsPreviewResult{"": {Routes: []proto.ModelRoute{{RouteID: "r", BackendID: "cx", Provider: "codex", Available: true, Speeds: []string{"normal", "fast", "ultrafast"}}}}}}
+	m := &Model{opts: Options{StateDir: t.TempDir()}, daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, previews: map[string]*proto.ModelsPreviewResult{"": {Routes: []proto.ModelRoute{{RouteID: "r", BackendID: "cx", Provider: "codex", Available: true, Speeds: []string{"normal", "fast", "ultrafast"}}}}}}
 	row := m.settingRow(x, true)
 	require.That(t, len(row.values) == 4 && row.labels[3] == "ultrafast", row)
 	m.setNativeSpeed(x, "ultrafast")
@@ -35,8 +35,8 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 }
 
 func TestCodexNativeSpeedPersists(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
-	t.Setenv(proto.EnvStateDir, state)
 	fast := proto.ModelRoute{RouteID: "r", BackendID: "cx", Provider: "codex", Model: "m", Available: true, Speeds: []string{"normal", "fast"}}
 	other := proto.ModelRoute{RouteID: "o", BackendID: "cx2", Provider: "codex", Model: "m", Available: true, Speeds: []string{"normal", "fast"}}
 	plain := proto.ModelRoute{RouteID: "p", BackendID: "cx", Provider: "codex", Model: "m2", Available: true}
@@ -45,7 +45,7 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 		x := newTab()
 		x.id, x.cwd, x.session, x.logicalID, x.ready = 1, "/w", "h", "l", true
 		x.snapshot.Meta.Source, x.snapshot.Meta.ActiveRoute = "cx", "r"
-		return &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, previews: preview}, x
+		return &Model{opts: Options{StateDir: state}, daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, previews: preview}, x
 	}
 	m, x := session()
 	if row, ok := m.fastRow(x); !ok || row.value != "auto" {
@@ -88,12 +88,13 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	require.That(t, row.value == "auto" && len(m.speedPrefs()) == 0 && m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", m.routeSpeed)
 
 	// A broken state path must not lose the choice or mask the warning.
-	t.Setenv(proto.EnvStateDir, filepath.Join(state, "tui.json"))
+	m.opts.StateDir = filepath.Join(state, "tui.json")
 	m.setNativeSpeed(x, "fast")
 	require.That(t, m.toast.level == levelWarning && m.preferredSpeed(fast) == "fast", m.toast)
 }
 
 func TestWorkingTurnLabel(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
 	for i, want := range []string{"1 turn ·", "2 turns ·"} {
 		got := workingText(view.Working{Started: start, Turn: i + 1}, start.Add(time.Second), true)
@@ -102,6 +103,7 @@ func TestWorkingTurnLabel(t *testing.T) {
 }
 
 func TestCodexAsyncUIAndStartupTitle(t *testing.T) {
+	t.Parallel()
 	x := newTab()
 	x.session, x.logicalID, x.ready = "h", "opaque", true
 	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, answered: map[string]bool{}}
@@ -115,6 +117,7 @@ func TestCodexAsyncUIAndStartupTitle(t *testing.T) {
 }
 
 func TestCodexHandoffReason(t *testing.T) {
+	t.Parallel()
 	x := newTab()
 	x.logicalID = "logical"
 	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}}
@@ -127,6 +130,7 @@ func TestCodexHandoffReason(t *testing.T) {
 }
 
 func TestCrossProjectTabTitles(t *testing.T) {
+	t.Parallel()
 	m := &Model{conn: &client.Client{}, historyVersion: 2}
 	m.opts.Cwd = "/mogu"
 	a, b := m.addTab("/agent"), m.addTab("/agent")
@@ -143,6 +147,7 @@ func TestCrossProjectTabTitles(t *testing.T) {
 }
 
 func TestImportedModelExactRoute(t *testing.T) {
+	t.Parallel()
 	x := newTab()
 	x.session, x.logicalID, x.ready = "h", "l", true
 	x.snapshot.Meta.Source = "original"
@@ -163,6 +168,7 @@ func TestImportedModelExactRoute(t *testing.T) {
 }
 
 func TestHandoffFailureHints(t *testing.T) {
+	t.Parallel()
 	m := &Model{}
 	require.That(t, failedBeforeWrite("unsupported_images") && strings.Contains(m.unsentReason("unsupported_images"), "accepts images"))
 	require.That(t, failedBeforeWrite(proto.HandoffRequired) && strings.Contains(m.unsentReason(proto.HandoffRequired), "/handoff"))

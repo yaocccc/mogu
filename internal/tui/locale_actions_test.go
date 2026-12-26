@@ -35,6 +35,7 @@ func popupText(p *popup) []string {
 }
 
 func TestCommandAndKeyCopyIsComplete(t *testing.T) {
+	t.Parallel()
 	for _, c := range builtins {
 		require.Thatf(t, c.help.en != "" && c.help.zh != "" && (c.args.en == "") == (c.args.zh == ""), "/%s lacks a translation: %+v %+v", c.name, c.help, c.args)
 		noHan(t, "/"+c.name, c.help.en, c.args.en)
@@ -51,6 +52,7 @@ func TestCommandAndKeyCopyIsComplete(t *testing.T) {
 // The help, the slash completion and the command list follow a language
 // switch at once: they are picked when shown, not when built.
 func TestHelpAndCompletionFollowLanguage(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	zh := m.helpText()
 	require.That(t, strings.Contains(zh, "【斜杠命令】") && strings.Contains(zh, "在当前项目新建会话"), "Chinese help", zh)
@@ -85,6 +87,7 @@ func TestHelpAndCompletionFollowLanguage(t *testing.T) {
 }
 
 func TestToastsFollowLanguage(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.requireSession()
 	require.That(t, strings.Contains(m.toast.text, "请先发送一条消息"), m.toast.text)
@@ -99,6 +102,7 @@ func TestToastsFollowLanguage(t *testing.T) {
 }
 
 func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Name: "会话一", Cwd: "/project", Modified: time.Now().UnixMilli()}}}, nil
@@ -136,6 +140,7 @@ func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 }
 
 func TestExtensionDialogsFollowLanguage(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	now := time.Now().UnixMilli()
@@ -180,6 +185,7 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 }
 
 func TestProjectCopyFollowsLanguage(t *testing.T) {
+	t.Parallel()
 	m, d := wideFixture(t)
 	projectDaemon(d, []proto.Project{{Name: "project", Cwd: "/project", LastUsed: 2}, {Name: "alpha", Cwd: "/home/u/alpha", Pinned: true, LastUsed: 1}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
@@ -235,6 +241,7 @@ func TestProjectCopyFollowsLanguage(t *testing.T) {
 }
 
 func TestRequestFailuresFollowLanguage(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	m.setLanguage(i18n.English)
 	cases := []struct {

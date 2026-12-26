@@ -36,6 +36,7 @@ func clickToolHeader(t *testing.T, m *Model, id string) {
 }
 
 func TestToolSummaryExpandAndCache(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	full := view.Item{ID: "b", Role: "tool", ToolName: "bash", ToolID: "call", Error: true, HasResult: true,
@@ -79,6 +80,7 @@ func TestToolSummaryExpandAndCache(t *testing.T) {
 }
 
 func TestToolSummaryInspectorRetryAndStaleReply(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	full := writeTool()
@@ -124,6 +126,7 @@ func TestToolSummaryInspectorRetryAndStaleReply(t *testing.T) {
 }
 
 func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	full := view.Item{ID: "restored", Role: "tool", ToolName: "bash", Text: strings.Repeat("x", 35000)}
@@ -158,6 +161,7 @@ func TestToolSummaryOmittedIDsAndCancel(t *testing.T) {
 }
 
 func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = []view.Item{
@@ -183,6 +187,7 @@ func TestToolSummaryExpandAllOnlyReadsVisibleCards(t *testing.T) {
 }
 
 func TestToolSummaryChildRestoresTasks(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	full := childTool()

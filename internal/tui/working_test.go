@@ -9,6 +9,7 @@ import (
 )
 
 func TestWorkingCallEvidence(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(100, 0)
 	for turn, prefix := range []string{"", "1 turn · ", "2 turns · "} {
 		w := view.Working{Started: start, Turn: turn, Input: 8, Output: 12}

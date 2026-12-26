@@ -52,19 +52,23 @@ func (a Preferences) DaemonBookmarks() ([]string, error) {
 // (compared in canonical form) is not added twice. A malformed tui.json or
 // list is reported and left untouched.
 func AddDaemonBookmark(raw string) error {
+	return (Store{}).AddDaemonBookmark(raw)
+}
+
+func (s Store) AddDaemonBookmark(raw string) error {
 	u, err := normalizeDaemonURL(raw)
 	if err != nil {
 		return err
 	}
-	return editPreferences(func() error {
-		list, err := ReadPreferences().DaemonBookmarks()
+	return s.editPreferences(func() error {
+		list, err := s.ReadPreferences().DaemonBookmarks()
 		if err != nil {
 			return err
 		}
 		if slices.Contains(list, u) {
 			return nil
 		}
-		return commitPrefs(map[string]any{daemonBookmarksKey: append(list, u)})
+		return s.commit(map[string]any{daemonBookmarksKey: append(list, u)})
 	})
 }
 
@@ -75,12 +79,16 @@ func AddDaemonBookmark(raw string) error {
 // its last address. A missing address leaves the file untouched; the
 // local daemon's name and other daemons are never removed.
 func RemoveDaemonBookmark(raw string) error {
+	return (Store{}).RemoveDaemonBookmark(raw)
+}
+
+func (s Store) RemoveDaemonBookmark(raw string) error {
 	u, err := normalizeDaemonURL(raw)
 	if err != nil {
 		return err
 	}
-	return editPreferences(func() error {
-		prefs := ReadPreferences()
+	return s.editPreferences(func() error {
+		prefs := s.ReadPreferences()
 		list, err := prefs.DaemonBookmarks()
 		if err != nil {
 			return err
@@ -101,11 +109,11 @@ func RemoveDaemonBookmark(raw string) error {
 			updates[daemonAliasesKey] = aliases
 		}
 		if shared {
-			return commitPrefs(updates)
+			return s.commit(updates)
 		}
 		if err := prefs.forgetFollow(key, updates); err != nil {
 			return err
 		}
-		return commitWithToken(key, "", updates)
+		return s.commitWithToken(key, "", updates)
 	})
 }

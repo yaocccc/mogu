@@ -10,6 +10,7 @@ import (
 )
 
 func TestThemeFramePresets(t *testing.T) {
+	t.Parallel()
 	kinds := []string{"user", "assistant", "tool", "input", "system", "sidebar", "popup", "codemode", "error"}
 	seenThemes := map[string]bool{}
 	for _, name := range config.ThemeNames() {
@@ -33,6 +34,7 @@ func TestThemeFramePresets(t *testing.T) {
 }
 
 func TestFrameGradientVariesAcrossBothAxes(t *testing.T) {
+	t.Parallel()
 	colors := regexp.MustCompile(`\x1b\[38;2;[0-9;]+m`)
 	for _, kind := range []string{"user", "assistant", "system", "input", "sidebar"} {
 		t.Run(kind, func(t *testing.T) {

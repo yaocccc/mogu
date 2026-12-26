@@ -12,6 +12,7 @@ import (
 )
 
 func TestStopRequestFrames(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, pending, pendingState, pendingReason, local, localState, localIntent, wantOp string
 		epoch                                                                              uint64
@@ -62,6 +63,7 @@ func TestStopRequestFrames(t *testing.T) {
 }
 
 func TestStaleStopLeavesInputAlone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ method, reason string }{
 		{proto.MethodSessionAbort, "stale_operation"}, {proto.MethodSessionAbort, "stale_binding"}, {proto.MethodSessionClose, "stale_binding"},
 	} {
@@ -79,7 +81,7 @@ func TestStaleStopLeavesInputAlone(t *testing.T) {
 			}
 			sendStop(t, m, d, cmd, tc.method)
 			require.Thatf(t, m.toast.text == want && m.cur.editor.Value() == "draft" && m.cur.operations["q"].State == "queued", "%s: toast=%q draft=%q operations=%v", tc.reason, m.toast.text, m.cur.editor.Value(), m.cur.operations)
-			noRequest(t, d)
+			noQueuedRequest(t, d)
 		}
 	}
 }

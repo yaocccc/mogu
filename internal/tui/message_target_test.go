@@ -33,6 +33,7 @@ func fakeFS(files map[string]bool) func(string) (fs.FileInfo, error) {
 }
 
 func TestResolveMessageTarget(t *testing.T) {
+	t.Parallel()
 	e := targetEnv{stat: fakeFS(map[string]bool{"/p/a.go": true, "/p/dir": false, "/abs/x.md": true})}
 	for _, tc := range []struct {
 		cwd, raw, dest string
@@ -74,6 +75,7 @@ func TestResolveMessageTarget(t *testing.T) {
 }
 
 func TestEditorAndBrowserCommands(t *testing.T) {
+	t.Parallel()
 	bins := map[string]string{"nvim": "/bin/nvim", "code": "/opt/code", "vi": "/bin/vi", "/Apps/My Editor": "/Apps/My Editor", "xdg-open": "/bin/xdg-open", "open": "/usr/bin/open"}
 	look := func(name string) (string, error) {
 		if p, ok := bins[name]; ok {
@@ -213,6 +215,7 @@ printf '%s\000' "${0##*/}" "$#" "$@" >> "${0%/*}/launches"
 }
 
 func TestCodeFoldClick(t *testing.T) {
+	t.Parallel()
 	code := strings.Repeat("preview\n", 17) + "eighteenth\n" + strings.Repeat("extra line\n", 40) + "tail"
 	m, tb := inspectorFixture(t, 110, 34, view.Item{ID: "a", Role: "assistant", Text: "```go\n" + code + "\n```\n\nafter"})
 	plain := screen(m)
@@ -252,6 +255,7 @@ func TestCodeFoldClick(t *testing.T) {
 }
 
 func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
+	t.Parallel()
 	const code = "\tline one  \n\nline two\nhttps://example.com"
 	m, _ := inspectorFixture(t, 100, 30, view.Item{ID: "a", Role: "assistant", Text: "~~~text\n" + code + "\n~~~"})
 	m.opts.LinkClick = config.LinkClickOpen
@@ -321,9 +325,8 @@ func TestLateTargetAnswerIsDropped(t *testing.T) {
 }
 
 func TestCopyModeAndSetting(t *testing.T) {
-	t.Setenv("MOGU_STATE_DIR", t.TempDir())
 	m, _, _, _, check := targetFixture(t)
-	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"), []byte(`{"theme":"x"}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(m.opts.StateDir, "tui.json"), []byte(`{"theme":"x"}`), 0o600))
 	drain(t, m, m.openSettings(""))
 	p := m.findPopup("setting")
 	p.selectValue("links")
@@ -331,10 +334,10 @@ func TestCopyModeAndSetting(t *testing.T) {
 	drain(t, m, m.update(key(tea.KeyEnter)))
 	require.Thatf(t, m.opts.LinkClick == config.LinkClickCopy, "mode %q", m.opts.LinkClick)
 	mustContain(t, m, "复制到剪贴板")
-	if mode, err := config.ReadPreferences().LinkClick(); err != nil || mode != config.LinkClickCopy {
+	if mode, err := m.stateStore().ReadPreferences().LinkClick(); err != nil || mode != config.LinkClickCopy {
 		t.Fatalf("saved %q %v", mode, err)
 	}
-	data, _ := os.ReadFile(filepath.Join(os.Getenv("MOGU_STATE_DIR"), "tui.json"))
+	data, _ := os.ReadFile(filepath.Join(m.opts.StateDir, "tui.json"))
 	require.Thatf(t, strings.Contains(string(data), `"theme": "x"`), "other preferences lost: %s", data)
 	m.update(key(tea.KeyEscape))
 	for _, c := range []struct{ text, want string }{{"the docs", targetURL}, {"notes/plan.md", "notes/plan.md"}} {
@@ -347,7 +350,7 @@ func TestCopyModeAndSetting(t *testing.T) {
 	// Switching back opens again.
 	drain(t, m, m.openSettings("links"))
 	drain(t, m, m.update(key(tea.KeyEnter)))
-	if mode, _ := config.ReadPreferences().LinkClick(); mode != config.LinkClickOpen || m.opts.LinkClick != config.LinkClickOpen {
+	if mode, _ := m.stateStore().ReadPreferences().LinkClick(); mode != config.LinkClickOpen || m.opts.LinkClick != config.LinkClickOpen {
 		t.Fatalf("switch back: %q", mode)
 	}
 }

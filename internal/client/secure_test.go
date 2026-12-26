@@ -19,6 +19,7 @@ import (
 )
 
 func TestRemoteRequiresEncryptedHandshake(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{proto.WSPath, proto.PairPath} {
 		modes := []string{"no-subprotocol", "plaintext", "cancel"}
 		if path == proto.WSPath {
@@ -26,6 +27,7 @@ func TestRemoteRequiresEncryptedHandshake(t *testing.T) {
 		}
 		for _, mode := range modes {
 			t.Run(path+"/"+mode, func(t *testing.T) {
+				t.Parallel()
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
 				var hits atomic.Int32
@@ -98,6 +100,7 @@ func TestRemoteRequiresEncryptedHandshake(t *testing.T) {
 }
 
 func TestEncryptedLargeRPC(t *testing.T) {
+	t.Parallel()
 	addr := server(t, func(ctx context.Context, c *secure.Conn) {
 		var f proto.Frame
 		if securetest.Read(ctx, c, &f) == nil {

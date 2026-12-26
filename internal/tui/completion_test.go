@@ -31,6 +31,7 @@ func focusCommands(t *testing.T, m *Model, d *fakeDaemon, id string) *tab {
 }
 
 func TestSlashCompletionAndDispatch(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionCommands, func(proto.Frame) (any, *proto.Error) {
 		return proto.CommandsResult{Commands: []proto.Command{{Name: "review", Description: "Review code", Source: "prompt"}}}, nil
@@ -62,6 +63,7 @@ func TestSlashCompletionAndDispatch(t *testing.T) {
 }
 
 func TestCommandsNotRequestedForColdSession(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionSubscribe, func(proto.Frame) (any, *proto.Error) {
 		s := snapshot("a")
@@ -70,11 +72,12 @@ func TestCommandsNotRequestedForColdSession(t *testing.T) {
 	})
 	focusLive(t, m, d, "a")
 	typeText(t, m, "/")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "/new", "/resume")
 }
 
 func TestFileCompletionDropsStaleResponses(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	for _, r := range "see @ma" { // no drain: debounce timers stay pending
@@ -100,6 +103,7 @@ func TestFileCompletionDropsStaleResponses(t *testing.T) {
 }
 
 func TestDraftFileCompletionQueriesCwd(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	drain(t, m, m.newDraft())
 	syncDashboard(t, m)
@@ -113,13 +117,14 @@ func TestDraftFileCompletionQueriesCwd(t *testing.T) {
 	var q proto.FSFilesParams
 	expect(t, d, proto.MethodFSFiles, &q)
 	require.That(t, q.Session == "" && q.Cwd == "/work/proj" && q.Query == "ma", q)
-	noRequest(t, d) // no session.new just for completion
+	noQueuedRequest(t, d) // no session.new just for completion
 	m.receive(client.Message{Tag: request{method: proto.MethodFSFiles, tab: tb.id, version: tb.comp.version}, Frame: proto.Frame{Result: raw(proto.FSFilesResult{Files: []string{"main.go"}})}})
 	press(t, m, key(tea.KeyTab))
 	require.Thatf(t, tb.editor.Value() == "see @main.go ", "%q", tb.editor.Value())
 }
 
 func TestFileCompletionNarrowsCachedResults(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	var queries []string
 	files := []string{"aa.go", "ab.go", "AC.go", "ade/", "src/xb.go"}
@@ -163,6 +168,7 @@ func TestFileCompletionNarrowsCachedResults(t *testing.T) {
 }
 
 func TestFileCompletionFuzzy(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	var queries []proto.FSFilesParams
 	files := []string{"internal/gitignore.go", ".gitignore", "go.mod", "src/gitn/", "tig"}
@@ -190,6 +196,7 @@ func TestFileCompletionFuzzy(t *testing.T) {
 }
 
 func TestFileCompletionCacheFollowsScope(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	var queries []proto.FSFilesParams
 	onFiles(t, d, func(p proto.FSFilesParams) proto.FSFilesResult {
@@ -228,6 +235,7 @@ func TestFileCompletionCacheFollowsScope(t *testing.T) {
 }
 
 func TestCompletionArrowKeysMoveSelection(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	d.on(proto.MethodFSFiles, func(proto.Frame) (any, *proto.Error) {
 		return proto.FSFilesResult{Files: []string{"a.go", "b.go", "c.go"}}, nil
@@ -253,6 +261,7 @@ func TestCompletionArrowKeysMoveSelection(t *testing.T) {
 }
 
 func TestCompletionAfterDraftRestore(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	typeText(t, m, "/mo")
@@ -263,6 +272,7 @@ func TestCompletionAfterDraftRestore(t *testing.T) {
 }
 
 func TestFileCompletionClearedOnReconnect(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"waiting", "ready"} {
 		t.Run(state, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -288,6 +298,7 @@ func TestFileCompletionClearedOnReconnect(t *testing.T) {
 }
 
 func TestCompletionReconnectDuringCommandLoad(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusCommands(t, m, d, "a")
 	tb.commandsLoaded = false
@@ -305,6 +316,7 @@ func TestCompletionReconnectDuringCommandLoad(t *testing.T) {
 }
 
 func TestCompletionAtSlashStart(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	for _, text := range []string{"/", "/help", "/帮助 arg"} {
@@ -320,6 +332,7 @@ func TestCompletionAtSlashStart(t *testing.T) {
 }
 
 func TestFileCompletionNeverAcceptsPreviousPageWhileWaiting(t *testing.T) {
+	t.Parallel()
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.editor.SetValue("@a")
@@ -334,13 +347,14 @@ func TestFileCompletionNeverAcceptsPreviousPageWhileWaiting(t *testing.T) {
 	m.acceptCompletion(tb) // mouse over the loading row
 	press(t, m, key(tea.KeyTab), key(tea.KeyEnter))
 	require.That(t, tb.editor.Value() == "@az" && !m.sideFocus && !tb.sending, "pending completion modified or submitted the draft")
-	noRequest(t, d)
+	noQueuedRequest(t, d)
 	r.version = tb.comp.version
 	m.failed(r, tb, &proto.Error{Code: proto.CodeBusy})
 	require.That(t, !tb.comp.visible() && tb.editor.Value() == "@az")
 }
 
 func TestFileCompletionIsBoundToDraftDirectory(t *testing.T) {
+	t.Parallel()
 	m, _ := modelFixture(t)
 	drain(t, m, m.newDraft())
 	tb := m.cur
@@ -358,6 +372,7 @@ func TestFileCompletionIsBoundToDraftDirectory(t *testing.T) {
 }
 
 func TestCompletionHandoffAndNoArgBuiltins(t *testing.T) {
+	t.Parallel()
 	// 1. Disabled /handoff must not be replaced by a fuzzy-matching command on Enter.
 	m, d := modelFixture(t)
 	tb := focusCommands(t, m, d, "a")
