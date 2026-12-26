@@ -85,7 +85,7 @@ func TestScopedDirectoryTrustIsolatedWithinSingleDaemon(t *testing.T) {
 	require.That(t, legacyRoute != "" && scopedRoute != "", preview.Routes)
 
 	openSess := func(routeID, id string, fb *dialogBackend) (string, *dialogWriter) {
-		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: root, CreationID: id, RouteID: routeID})
+		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: root, RouteID: routeID})
 		w.snapshot(o.Session.Session)
 		return o.Session.Session, <-fb.opened
 	}

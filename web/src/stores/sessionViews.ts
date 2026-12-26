@@ -1,7 +1,6 @@
 import type { OperationStatus, SessionNewParams } from '@/protocol/types'
 import { obj, str } from '@/lib/values'
 import { identity, routeOwner, terminal } from './routes'
-import { hasCreationImages } from './attachments'
 
 /** The next model and thinking level for a draft or a native session. */
 const stagedFields = ['routeId', 'thinking'] as const
@@ -17,9 +16,8 @@ export interface SavedDraft {
   at: number
 }
 
-/** Per daemon: persisted session inputs and in-flight creations. */
+/** Per daemon: persisted session inputs and open logical tabs. */
 export interface SavedViews {
-  creations?: {cwd: string; projectCwd?: string; id: string; handoffBackend?: string; released?: boolean; data: SavedDraft}[]
   logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
   viewed?: string
   draftViewed?: boolean
@@ -76,7 +74,6 @@ export function decodeViews(o: unknown): SavedViews | null {
 function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
   const o = obj(raw)
   if (!o || o.v !== 3) return null
-  const creations = Array.isArray(o.creations) ? o.creations : []
   return {
     v: 3,
     logicalTabs: Array.isArray(o.logicalTabs) ? o.logicalTabs
@@ -86,18 +83,6 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
           ? [{ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) }] : []
       })
       .slice(0, MAX_SAVED_DRAFTS) : [],
-    creations: creations.flatMap(rawCreation => {
-      const c = obj(rawCreation)
-      if (!c || typeof c.cwd !== 'string' || typeof c.id !== 'string') return []
-      // Never query another page's creation or expose it as a sendable draft.
-      const owner = obj(c.data)?.owner
-      if (!allOwners && owner && owner !== routeOwner && !c.released) return []
-      const data = draftOf(c.data, allOwners, hasCreationImages(c.id))
-      if (!data) return []
-      const released = c.released === true && !data.receipt
-      if (released && !data.draft.trim() && !hasCreationImages(c.id)) return []
-      return [{ cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, handoffBackend: str(c.handoffBackend) || undefined, data, released }]
-    }),
     viewed: str(o.viewed),
     draftViewed: o.draftViewed === true || undefined,
     drafts: draftsOf(o.drafts, allOwners),
@@ -156,21 +141,11 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
   // A confirmed permanent deletion also removes drafts this page never saw.
   if (removed) for (const key of removed) delete stored.drafts[key]
   const drafts = mergeDrafts(previous?.drafts ?? {}, local.drafts, stored.drafts)
-  const creations = new Map(stored.creations?.map(c => [c.id, c]))
-  const before = new Map(previous?.creations?.map(c => [c.id, c]))
-  for (const row of local.creations ?? []) {
-    const prior = before.get(row.id)
-    if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd || prior.handoffBackend !== row.handoffBackend ||
-        prior.released !== row.released || !same(prior.data, row.data)) creations.set(row.id, row)
-    before.delete(row.id)
-  }
-  for (const id of before.keys()) creations.delete(id)
   const tabs = new Map(local.logicalTabs?.map(tab => [tab.logicalId, tab]))
   for (const tab of stored.logicalTabs ?? []) {
     if (drafts[identity(tab)]?.receipt && !tabs.has(tab.logicalId)) tabs.set(tab.logicalId, tab)
   }
-  return { ...local, drafts,
-    creations: [...creations.values()], logicalTabs: [...tabs.values()] }
+  return { ...local, drafts, logicalTabs: [...tabs.values()] }
 }
 
 function textOf(tab: DraftSource): string {

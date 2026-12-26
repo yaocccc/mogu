@@ -188,7 +188,7 @@ func main() {
 	w.call("models.preview", args{"cwd": root + "/proj"}, &pv)
 	if phase == "disabled" {
 		check(len(pv.Routes) == 0, "routes on empty registry")
-		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj", "creationId": "disabled", "routeId": "missing"}, nil) != nil, "implicit Pi on empty registry")
+		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj", "routeId": "missing"}, nil) != nil, "implicit Pi on empty registry")
 		return
 	}
 	var first proto.ModelRoute
@@ -214,7 +214,7 @@ func main() {
 		}
 		check(first.BackendID == want[0] && first.RouteID == rs[want[0]], "wrong first available route for "+want[0])
 		var o proto.SessionOpened
-		w.call("session.new", args{"cwd": root + "/proj", "creationId": "first-session", "routeId": first.RouteID}, &o)
+		w.call("session.new", args{"cwd": root + "/proj", "routeId": first.RouteID}, &o)
 		s := w.snap(o.Session.Session)
 		h := s.Meta.Session
 		op := w.submit(h, first.RouteID, "first-message")
@@ -233,7 +233,7 @@ func main() {
 		writer := dial()
 		defer writer.Close()
 		var o proto.SessionOpened
-		writer.call("session.new", args{"cwd": root + "/proj", "creationId": "pi-only", "routeId": rs["pi"]}, &o)
+		writer.call("session.new", args{"cwd": root + "/proj", "routeId": rs["pi"]}, &o)
 		h := o.Session.Session
 		m := writer.snap(h).Meta
 		op := writer.submit(h, rs["pi"], "pi-only-request")
@@ -264,9 +264,9 @@ func main() {
 	}
 	if phase == "codex-only" {
 		check(rs["pi"] == "", "implicit Pi catalog")
-		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj", "creationId": "missing-pi", "routeId": "missing"}, nil) != nil, "implicit Pi writer")
+		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj", "routeId": "missing"}, nil) != nil, "implicit Pi writer")
 		var o proto.SessionOpened
-		w.call("session.new", args{"cwd": root + "/proj", "creationId": "cx-only", "routeId": rs["cx"]}, &o)
+		w.call("session.new", args{"cwd": root + "/proj", "routeId": rs["cx"]}, &o)
 		check(o.Session.File == "" && o.Session.LogicalID != "", o.Session)
 		save(root+"/codex/fixture.json", args{"pageSize": 1, "approvalBeforeAck": true, "requests": []string{"command"}})
 		h := o.Session.Session
@@ -344,7 +344,7 @@ func main() {
 			other = "pi"
 		}
 		var o proto.SessionOpened
-		w.call("session.new", args{"cwd": root + "/proj", "creationId": first + "-first", "routeId": rs[first]}, &o)
+		w.call("session.new", args{"cwd": root + "/proj", "routeId": rs[first]}, &o)
 		s := w.snap(o.Session.Session)
 		from := 1
 		for n := 1; n <= 18; n++ {
@@ -374,7 +374,7 @@ func main() {
 				check(slices.Equal(b, writers()), "session.handoff started a writer")
 				check(draft.TargetBackend == backend && strings.HasPrefix(draft.Text, "# Conversation Handoff\n"), "invalid handoff draft")
 				var next proto.SessionOpened
-				w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, CreationID: fmt.Sprintf("%s-handoff-%d", first, n), RouteID: rs[backend]}, &next)
+				w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, RouteID: rs[backend]}, &next)
 				s = w.snap(next.Session.Session)
 				h = s.Meta.Session
 				from = n

@@ -39,7 +39,7 @@ func TestPiDraftOwnerActionsWire(t *testing.T) {
 			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("compact")) == 0)
 			p.ownerCommands(m)
 			_, sent := p.piCalls(t)
-			require.That(t, len(sent) == 0 && p.op("create").State == "creating" && len(p.journal("start")) == 1, sent)
+			require.That(t, len(sent) == 0 && p.op(p.createOp).State == "creating" && len(p.journal("start")) == 1, sent)
 		})
 	}
 }

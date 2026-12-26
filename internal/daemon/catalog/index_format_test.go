@@ -13,28 +13,27 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestIndexFormatV12(t *testing.T) {
+func TestIndexFormatV13(t *testing.T) {
 	// DDL in creation order, joined by newlines, before format injection.
 	sum := sha256.Sum256([]byte(strings.Join(schema(), "\n")))
-	require.That(t, schemaVersion == 12 && base64.StdEncoding.EncodeToString(sum[:]) == "nPRT607waCPnATrmdI68t/HFywvjFtBzvWWr/KB5bKw=", "v12 DDL changed")
+	require.That(t, schemaVersion == 13 && base64.StdEncoding.EncodeToString(sum[:]) == "/2IX/WYYKP8hpL35F820sxNpPu76obin0r17VAlxN3Y=", "v13 DDL changed")
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, state)
 	i, m := draftEvidence()
-	request := []byte("client request")
-	d, err := s.BeginClientCreate(ctx, i, request)
+	d, err := s.BeginCreate(ctx, i)
 	require.NoError(t, err)
 	require.NoError(t, s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.a"))
 	require.NoError(t, s.RecordDraft(ctx, i.OperationID, i.Instance, m))
 	var path, lease, target string
-	var digest, client []byte
-	err = s.db.QueryRowContext(ctx, `SELECT reserved_key,native_receipt,target_native,request_digest,client_digest
-		FROM operations`).Scan(&path, &lease, &target, &digest, &client)
+	var digest []byte
+	err = s.db.QueryRowContext(ctx, `SELECT reserved_key,native_receipt,target_native,request_digest
+		FROM operations`).Scan(&path, &lease, &target, &digest)
 	require.NoError(t, err)
 	require.That(t, path == "pi-path:sub/a:b.jsonl" && lease == "pi-lease:1.a" &&
 		target == `["pi","/store","original","1.a:sub/a:b.jsonl"]`, path, lease, target)
 	raw := `{"OperationID":"draft","LogicalID":"","Instance":"one","Kind":"pi","Namespace":"/store","CWD":"/work","Reserved":null,"ReservedPath":"sub/a:b.jsonl"}`
-	require.That(t, bytes.Equal(s.Digest([]byte(raw)), digest) && bytes.Equal(s.Digest(request), client), "create digest changed")
+	require.That(t, bytes.Equal(s.Digest([]byte(raw)), digest), "create digest changed")
 	require.NoError(t, s.Close())
 
 	// Removing a linked codec is not the same as disabling an instance.
@@ -43,7 +42,7 @@ func TestIndexFormatV12(t *testing.T) {
 		t.Fatal("opened an opaque reservation without its codec")
 	}
 	s = testStore(t, state)
-	replay, err := s.BeginClientCreate(ctx, i, request)
+	replay, err := s.BeginCreate(ctx, i)
 	require.That(t, err == nil && replay.ID == d.ID && replay.ProjectCWD == i.CWD && !replay.Dispatch, replay, err)
 	got, err := s.DraftReceipt(ctx, d.ID)
 	require.That(t, err == nil && got.ProjectCWD == i.CWD && got.Received != nil && *got.Received == m.Key, got, err)

@@ -22,7 +22,7 @@ import (
 
 func reviewHandoff(t *testing.T, e edgeFixture) proto.SessionMeta {
 	m := e.warmPi(t, "warm", "warm")
-	e.await(t, "pi-create", "bound")
+	e.awaitPublished(t, m.Session)
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
 	next := e.newEdgeSession(e.cx, "review-cx")
 	e.submitCompleted(t, next.Session, e.cx, "switch", draft.Text+"switch")
@@ -201,7 +201,7 @@ func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 	a, b, c := recoveryPeer(t, f), recoveryPeer(t, f), recoveryPeer(t, f)
 	pv := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	route := pv.Routes[0].RouteID
-	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, CreationID: "c"})
+	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route})
 	h := o.Session.Session
 	a.snapshot(h)
 	c.snapshot(h)

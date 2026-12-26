@@ -20,7 +20,7 @@ func TestPiDraftMissingLiveLeaf(t *testing.T) {
 			require.That(t, n >= 2 && rows[n-2]["id"] == "settings" && rows[n-1]["id"] == "user" &&
 				rows[n-1]["parentId"] == nil, rows)
 
-			m, op := p.view.Meta, p.op("create")
+			m, op := p.view.Meta, p.op(p.createOp)
 			require.That(t, op.LogicalID == m.LogicalID && op.State == "creating" && m.ReadOnly && m.Source == "", op, m)
 			err := p.observer.wait(p.observer.send(proto.MethodSessionSubmit, localInput(m, p.pi, "other", "no")), nil)
 			require.That(t, err != nil && err.Reason == "identity_pending", err)

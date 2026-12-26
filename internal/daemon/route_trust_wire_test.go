@@ -21,7 +21,7 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 		"requests":        []string{"command", "command", "permissions", "file", "input"},
 		"sessionApproval": "host", "pathPermissions": true, "choiceOptions": true,
 	})
-	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 	h := o.Session.Session
 	e.w.snapshot(h)
 	dialog := func(kind string) proto.Dialog {
@@ -113,7 +113,7 @@ func TestCodexDirectoryTrustAcrossTypes(t *testing.T) {
 		writeJSON(t, filepath.Join(e.root, "state", proto.DaemonConfigFile), map[string]any{})
 		start := requests[0]
 		writeJSON(t, config, map[string]any{"requests": requests, "pathPermissions": true})
-		o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "types-" + start, RouteID: e.cx})
+		o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 		h := o.Session.Session
 		e.w.snapshot(h)
 		e.submit(h, e.cx, "op-"+start, "trust from "+start, "accepted")
@@ -134,7 +134,7 @@ func TestCodexDirectoryTrustAcrossTypes(t *testing.T) {
 
 func (fb *dialogBackend) openTrustSession(w *wire, cwd, id string) (string, *dialogWriter) {
 	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cwd})
-	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: id, RouteID: preview.Routes[0].RouteID})
+	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, RouteID: preview.Routes[0].RouteID})
 	w.snapshot(o.Session.Session)
 	return o.Session.Session, <-fb.opened
 }

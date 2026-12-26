@@ -249,7 +249,7 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 	routeID := pv.Routes[0].RouteID
 
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "create-req-1", Cwd: cwd, RouteID: routeID, Thinking: "high",
+		Cwd: cwd, RouteID: routeID, Thinking: "high",
 	})
 	h := opened.Session.Session
 	c.snapshot(h)
@@ -371,7 +371,7 @@ func TestRequestRunnerWireWriterCrashBecomesUnknownAndDeclinesUnrelatedDialog(t 
 	routeID := pv.Routes[0].RouteID
 
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "create-req-2", Cwd: cwd, RouteID: routeID,
+		Cwd: cwd, RouteID: routeID,
 	})
 	h := opened.Session.Session
 	c.snapshot(h)

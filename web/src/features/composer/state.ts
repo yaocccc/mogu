@@ -123,7 +123,7 @@ export const installComposerState = once(() => {
   }, { immediate: true, flush: 'sync' })
   watch(draftImagesReset, () => {
     for (const tab of sessions.tabs) {
-      if (isDraft(tab) && !tab.file && !tab.creationId) {
+      if (isDraft(tab) && !tab.file && !tab.isolated) {
         delete composer.attachments[tab.id]
       }
     }

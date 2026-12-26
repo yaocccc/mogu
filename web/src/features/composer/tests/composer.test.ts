@@ -462,7 +462,7 @@ describe('composer keys', () => {
     await ta.trigger('keydown', { key: 'Enter' })
     await flush()
     expect(env.sock().methods().filter(m => m === Methods.ModelsPreview)).toHaveLength(1)
-    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId, creationId: expect.any(String) })
+    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId })
   })
 
   it('keeps a separate draft per session, and one New session per daemon', async () => {
@@ -607,7 +607,7 @@ describe('first send and staged settings', () => {
     const sent = env.actions.submit(tab, 'go')
     const session = { session: 'h1', logicalId: 'L', cwd: tab.cwd }
     const f = await env.reply(Methods.SessionNew, { session })
-    expect(f.params).toEqual({ cwd: tab.cwd, routeId: 'r2', creationId: expect.any(String), thinking: 'medium' })
+    expect(f.params).toEqual({ cwd: tab.cwd, routeId: 'r2', thinking: 'medium' })
     await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], session))
     expect(await acceptSubmit(env)).toMatchObject({ session: 'h1', routeId: 'r2', thinking: 'medium', text: 'go', intent: 'next' })
     await expect(sent).resolves.toBe(true)

@@ -164,7 +164,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := e.warmPi(t, "warm", "warm")
-			e.await(t, "pi-create", "bound")
+			e.awaitPublished(t, m.Session)
 			draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
 			next := e.newEdgeSession(e.cx, "handoff-cx")
 			e.submitCompleted(t, next.Session, e.cx, "handoff", draft.Text+"to codex")

@@ -105,7 +105,7 @@ func (ef *edgeFixture) bindEdgeRoutes(routes []proto.ModelRoute) {
 }
 func (e edgeFixture) newEdgeSession(route, id string) proto.SessionInfo {
 	e.w.t.Helper()
-	return callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: route, CreationID: id}).Session
+	return callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: route}).Session
 }
 
 func (e edgeFixture) submit(h, r, id, text, want string) {
@@ -130,6 +130,12 @@ func (e edgeFixture) await(t *testing.T, id, state string) proto.OperationStatus
 		return op.State == state
 	})
 	return op
+}
+func (e edgeFixture) awaitPublished(t *testing.T, session string) proto.SessionMeta {
+	t.Helper()
+	return e.w.until(session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Source != ""
+	}).Meta
 }
 
 func readEdgeFile(path string) ([]byte, error) {
@@ -213,7 +219,7 @@ func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	e := queueEdgeFixture(t)
 	info := e.newEdgeSession(e.pi, "new-pi")
 	e.submitCompleted(t, info.Session, e.pi, "text", "hello")
-	e.await(t, "new-pi", "bound")
+	e.awaitPublished(t, info.Session)
 	e.stop()
 	restartEdge(t, &e)
 	return e, coldEdge(t, e, info.LogicalID)
@@ -295,7 +301,7 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	t.Helper()
 	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
 	e := queueEdgeFixture(t)
-	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.pi})
 	h := o.Session.Session
 	e.w.snapshot(h)
 	e.submit(h, e.pi, "active", "/fixture-hold", "accepted")
@@ -333,7 +339,7 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 	for _, mode := range []string{"failed", "native_aborted", "settled_aborted", "abort", "force_close"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
-			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
+			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.pi})
 			h := o.Session.Session
 			s := e.w.snapshot(h)
 			id := s.Meta.LogicalID

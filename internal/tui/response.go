@@ -140,27 +140,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 	if e != nil {
 		return nil, e
 	}
-	if t == nil || r.op == "" || v.OperationID != r.op || !t.matchesOperation(v) && r.op != t.creationID {
-		return nil, nil
-	}
-	if r.op == t.creationID {
-		if v.Seq != t.orderedStatus(v).Seq {
-			return nil, nil
-		}
-		t.rememberStatus(v)
-		t.creationState = v.State
-		m.creationNotice(t, v)
-		switch v.State {
-		case "acknowledged", "not_written", "discarded_empty":
-			m.releaseCreation(t)
-		case "bound":
-			if v.LogicalID != "" {
-				t.creationID, t.logicalID, t.projectCwd, t.handoffBackend = "", v.LogicalID, "", ""
-				t.draftRoute, t.draftThinking = "", ""
-				m.saveTab(t, 0)
-				return m.reopenFor(t, actCreateCheck), nil
-			}
-		}
+	if t == nil || r.op == "" || v.OperationID != r.op || !t.matchesOperation(v) {
 		return nil, nil
 	}
 	v = t.orderedStatus(v)
@@ -237,7 +217,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 			owner == "" || owner == "mixed" || owner != r.input.settings.backend {
 			t.restoreInput(r.draft, r.input.images, r.input.handoff)
 			t.sending, t.echo = false, nil
-			m.notifyCreation(t, levelWarning, m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
+			m.warn(m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
 			return cmd, nil
 		}
 		send := m.submitStep(t, r.input.settings, "next", r.input.text, r.draft, r.input.images)
@@ -264,9 +244,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	if (r.method == proto.MethodSessionAbort || r.method == proto.MethodSessionClose) && e.Code == proto.CodeUnavailable && (e.Reason == "stale_binding" || e.Reason == "stale_operation") {
 		return m.warn(m.tr("Run changed; nothing was stopped", "运行已变化，未停止任何内容"))
 	}
-	if t != nil && r.method == proto.MethodSessionNew && r.op == t.creationID && (commonAdmissionRefusal(e) || e.Code == proto.CodeUnavailable && e.Reason == "reconciliation_required") {
+	if t != nil && r.method == proto.MethodSessionNew {
 		m.releaseCreation(t)
-		t.creationState = ""
 	}
 	if t != nil && r.method == proto.MethodSessionSubmit && inputRejectedBeforeWrite(e) {
 		delete(t.operations, r.op)
@@ -285,18 +264,12 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodOperationsGet:
 		// A lookup failure says nothing about delivery or permission to
 		// submit new input. Keep held text separate from the current draft.
-		if t != nil && t.creationID == r.op {
-			m.notifyCreation(t, levelWarning, m.tr("Creation receipt unavailable · ", "创建回执查询失败 · ")+m.creationUnconfirmed())
-			break
-		}
 		if t != nil && t.operations[r.op].State == "" {
 			m.holdOperation(t, r.op)
 		}
 		if r.action == actInspectReceipt {
 			m.warn(m.tr("Receipt unavailable · ", "回执不可用 · ") + line(r.op) + ": " + line(e.Message))
 		}
-	case r.method == proto.MethodOperationsAcknowledge && t != nil && t.creationID == r.op:
-		return m.notifyCreation(t, levelError, m.tr("Acknowledgement failed · ", "确认知悉失败 · ")+m.creationUnconfirmed())
 	case r.method == proto.MethodSessionToolView:
 		return m.namedReady(r, proto.ToolViewResult{})
 	case r.method == proto.MethodSessionFork:
@@ -321,12 +294,6 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			return m.lost(t) // a reclaimed cold handle or a restarted daemon
 		}
 	case r.method == proto.MethodSessionOpen:
-		if r.action == actCreateCheck {
-			if t != nil {
-				m.notifyCreation(t, levelWarning, m.tr("Session created · could not reopen · draft kept, not sent", "会话已创建 · 重新打开失败，草稿已保留，未发送"))
-			}
-			return nil
-		}
 		if t != nil && r.logicalID != "" {
 			m.warn(m.tr("Session unavailable · tab and draft retained", "会话不可用 · 已保留标签和草稿"))
 			return nil
@@ -454,29 +421,20 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		t.echo, t.dirty, t.sending = nil, true, false
 		t.restoreInput(draft, images, handoff)
 	}
-	notify := m.notify
-	if t != nil && (r.method == proto.MethodSessionNew || r.action == actCreate) {
-		notify = func(level, text string) tea.Cmd { return m.notifyCreation(t, level, text) }
-	}
 	en, zh := "Send", "发送"
 	if r.method == proto.MethodSessionNew {
 		en, zh = "Creating the session", "新建会话"
 	}
-	if r.method == proto.MethodSessionNew && t != nil && r.op != "" && r.op == t.creationID && e.Code == proto.CodeUnavailable && e.Reason == "creation_unconfirmed" {
-		// Look up the original creation once. Never repeat session.new or submit.
-		notify(levelWarning, m.tr("Draft restored · checking creation receipt…", "草稿已恢复 · 正在查询创建回执…"))
-		return m.queryOperation(t, r.op, true)
-	}
 	if e.Reason == "unsupported_images" || e.Reason == "unsupported_thinking" {
-		return notify(levelWarning, m.unsentWarning(t, e.Reason))
+		return m.notify(levelWarning, m.unsentWarning(t, e.Reason))
 	}
 	if e.Reason == "reconciliation_required" {
-		return notify(levelWarning, m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
+		return m.notify(levelWarning, m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
 	}
 	if e.Code == proto.CodeUnknown {
-		notify(levelError, m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ")+line(e.Message))
+		m.notify(levelError, m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ")+line(e.Message))
 	} else {
-		notify(levelError, m.tr(en+" failed ("+line(e.Code)+"): "+line(e.Message)+" · draft restored", zh+"失败（"+line(e.Code)+"）："+line(e.Message)+" · 草稿已恢复"))
+		m.notify(levelError, m.tr(en+" failed ("+line(e.Code)+"): "+line(e.Message)+" · draft restored", zh+"失败（"+line(e.Code)+"）："+line(e.Message)+" · 草稿已恢复"))
 	}
 	if lost {
 		return m.lost(t)

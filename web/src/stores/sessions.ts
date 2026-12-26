@@ -19,7 +19,7 @@ import { daemon, initialLive, liveByLogicalId, liveSession, ownerBackendOf, plug
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
-import { clearDraftImages, hasCreationImages, hasDraftImages, hasSessionImages } from './attachments'
+import { clearDraftImages, hasDraftImages } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, selectProject, setCwd, workspace } from './workspace'
 
@@ -75,8 +75,8 @@ export interface Tab {
   /** Current membership is distinct from the per-ID receipt high-water marks. */
   pendingIds?: Set<string>
   missingReceipts?: Set<string>
-  creationId?: string
-  creationReleased?: boolean
+  /** In-memory only: detached from the single New session draft slot. */
+  isolated?: boolean
   /** Destination backend pinned by explicit session.handoff before session creation. */
   handoffBackend?: string
   /** True while the unsent composer draft carries an explicit handoff context. */
@@ -161,7 +161,6 @@ interface Runtime {
   recoverAfter?: number
   openToken: number
   submittingId?: string
-  defaultAtCreation?: string
   receiptReads?: Map<string, number>
   commandOwners?: Map<string, string>
 
@@ -346,11 +345,6 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
   return sessions.tabs.at(-1)!
 }
 
-export function emptyReleasedCreation(tab: Tab | null | undefined): boolean {
-  return !!tab && !tab.session && !tab.logicalId && !!tab.creationId && !!tab.creationReleased &&
-    !tab.receipt && !tab.sending && !tab.pending && !tab.draft.trim() && !hasCreationImages(tab.creationId)
-}
-
 /** activate views a session (or a draft); a parked one is reopened by logical ID. */
 export function activate(id: string): void {
   const tab = getTab(id)
@@ -360,10 +354,6 @@ export function activate(id: string): void {
   sessions.activeId = id
   tab.unread = false
   rt(tab).leftAt = 0
-  if (prev && prev.id !== id && emptyReleasedCreation(prev)) {
-    removeTab(prev.id)
-    persist()
-  }
   follow(tab)
   if (tab.phase === 'parked') wake(tab)
   queueSweep()
@@ -417,8 +407,8 @@ export function draftProject(tab: Tab): string {
   return tab.projectCwd || tab.cwd
 }
 
-// Pending creations retain their own immutable destination and recovery key.
-const freshDraft = computed(() => sessions.tabs.find(tab => isDraft(tab) && !tab.creationId))
+// The single New session draft slot excludes detached in-flight/recovered drafts.
+const freshDraft = computed(() => sessions.tabs.find(tab => isDraft(tab) && !tab.isolated))
 
 function editable(tab: Tab) {
   return tab.phase === 'draft' && !tab.file && !tab.pending && !tab.sending && !tab.receipt
@@ -431,23 +421,6 @@ export function setDraftWorktree(tab: Tab, cwd: string): boolean {
   else delete tab.projectCwd
   tab.cwd = cwd
   return true
-}
-
-// Do not let a late refusal replace a newer in-memory New draft.
-function releaseCreation(tab: Tab) {
-  // An explicit directory can differ from the workspace default. Only return
-  // it to New while that workspace is unchanged and no project supersedes it.
-  const cwd = chatCwd()
-  const moved = draftProject(tab) !== cwd && (workspace.project || rt(tab).defaultAtCreation !== cwd)
-  if (moved || freshDraft.value || (connection.url && memoryFresh.has(connection.url)) || hasDraftImages()) tab.creationReleased = true
-  else tab.creationId = undefined
-}
-
-// Isolate an outstanding first send before a new input can claim its images.
-// This local key is neither a receipt nor a request ID.
-function separateDraft(tab: Tab) {
-  tab.creationReleased = true
-  tab.creationId ??= localId('draft')
 }
 
 function targetProject(tab: Tab, cwd: string) {
@@ -463,8 +436,7 @@ function ensureDraft(cwd: string): Tab {
       targetProject(current, cwd)
       return current
     }
-    separateDraft(current)
-    persist()
+    current.isolated = true
   }
   const saved = connection.url ? memoryFresh.get(connection.url) : undefined
   if (saved) {
@@ -488,10 +460,6 @@ export function showHome(): void {
   const tab = activeTab.value
   if (tab) rt(tab).leftAt = Date.now()
   sessions.activeId = ''
-  if (emptyReleasedCreation(tab)) {
-    removeTab(tab!.id)
-    persist()
-  }
   queueSweep()
 }
 
@@ -671,7 +639,7 @@ function keepUnsent(cwd: string, text: string, handoff = false) {
   const d = ensureDraft(chatCwd() || cwd)
   if (d.cwd !== cwd) {
     // A lost session's input must not be appended to a different checkout.
-    return addTab({ cwd, draft: text, ...(handoff && { handoff: true }), creationId: localId('draft'), creationReleased: true })
+    return addTab({ cwd, draft: text, ...(handoff && { handoff: true }), isolated: true })
   }
   d.draft = d.draft ? text + '\n' + d.draft : text
   if (handoff) d.handoff = true
@@ -1005,7 +973,7 @@ export async function resubscribe(tab: Tab): Promise<void> {
   }
 }
 
-async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
+async function reopen(tab: Tab): Promise<void> {
   if (!canOpen(tab) || !isOpen() || getTab(tab.id) !== tab) return
   const key = identity(tab)
   const r = rt(tab)
@@ -1021,15 +989,6 @@ async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
     const handle = v.session.session
     const other = tabBySession(handle)
     if (other && other.id !== cur.id) {
-      // A handle-only view may have appeared while session.open was in flight.
-      if (recoveringCreation) {
-        cur.creationId = recoveringCreation
-        cur.logicalId = undefined
-        cur.phase = 'draft'
-        keepRecoveredDraft(cur)
-        follow(other)
-        return
-      }
       // Another view already shows it: keep one view per session.
       const wasActive = sessions.activeId === cur.id
       if (wasActive) sessions.activeId = ''
@@ -1129,11 +1088,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     }
     tab.file = m.file || ''
   } else if (m?.file) tab.file = m.file
-  // A split draft needs its local key until the session has its own identity.
-  if (tab.creationReleased && identity(tab)) {
-    tab.creationId = undefined
-    tab.creationReleased = undefined
-  }
+  if (tab.isolated && identity(tab)) tab.isolated = undefined
   if (m?.cwd) tab.cwd = m.cwd
   const r = rt(tab)
   const working = !!m?.working?.active
@@ -1209,9 +1164,6 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (pinned.value && isDraft(tab)) return refuse(t('Reconnect to the workspace before starting a session', '请先重新连接工作区再新建会话'))
   if (tab.sending) return refuse(t('The previous message is still being sent', '上一条消息仍在发送'))
   if (isDraft(tab) && !tab.cwd) return refuse(t('Wait for the project directory before sending', '请等待项目目录加载后再发送'))
-  if (!tab.session && tab.creationId && !tab.creationReleased && !tab.receipt) {
-    return refuse(t('Start a separate blank session for a new request', '请另建空白会话以提交新请求'))
-  }
   if (!tab.session && canOpen(tab)) return refuse(t('Opening the session, please wait', '正在打开会话，请稍候'))
   if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
   const meta = tab.snapshot?.meta
@@ -1223,12 +1175,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (owner && sessionAction(tab, 'commands')?.key !== owner) {
     return refuse(t('Command unavailable for this session', '该会话当前不支持此命令'))
   }
-  if (tab.receipt && uncertain(tab.receipt)) {
-    if (!tab.logicalId || !tab.session) {
-      tab.sending = true
-      try { await queryReceipt(tab, tab.receipt.operationId) } finally { tab.sending = false }
-      return false // never chain a send to creation recovery
-    }
+  if (tab.receipt && uncertain(tab.receipt) && tab.logicalId && tab.session) {
     void queryReceipt(tab, tab.receipt.operationId) // independent of the new submit
   }
   // Only text steering can rely on the accepted turn without a catalog.
@@ -1366,36 +1313,6 @@ export async function acknowledgeReceipt(tab: Tab, id: string, generation: numbe
   finally { unpin() }
 }
 
-function keepRecoveredDraft(tab: Tab) {
-  separateDraft(tab)
-  toast('info', t('Your unsent input is in a separate draft.', '原来未发送的内容已保留为独立草稿。'))
-}
-
-// A bound receipt confirms creation only. Another view can already own the
-// target draft. Check before changing the key, which also moves attachments.
-async function recoverCreation(tab: Tab, logicalId: string) {
-  const target = { logicalId, cwd: tab.cwd }
-  const key = identity(target)
-  const existing = tabByLogicalId(logicalId)
-  if (existing || recoverySlotTaken(key) || hasSessionImages(logicalId)) {
-    keepRecoveredDraft(tab)
-    openSession(target, true)
-    return
-  }
-  const { creationId, projectCwd, handoffBackend } = tab
-  tab.logicalId = logicalId
-  delete tab.projectCwd
-  tab.creationId = undefined
-  delete tab.handoffBackend
-  await reopen(tab, creationId)
-  // A handle collision can return this tab to a separate draft.
-  if (!tab.logicalId) {
-    if (projectCwd) tab.projectCwd = projectCwd
-    if (handoffBackend) tab.handoffBackend = handoffBackend
-  }
-  if (getTab(tab.id) === tab) follow(tab)
-}
-
 export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
   const gen = connection.generation
   if (!id) return
@@ -1405,11 +1322,7 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
   try {
     const op = await call(Methods.OperationsGet, { operationId: id })
     if (!match() || op.operationId !== id) return
-    const latest = mergeOperation(tab, op, false) // a lookup settles a body; it is not a pending list
-    if (tab.creationId === id && !tab.creationReleased && !tab.logicalId) {
-      if (latest?.state === 'not_written' || latest?.state === 'discarded_empty') releaseCreation(tab)
-      else if (latest?.state === 'bound' && latest.logicalId) await recoverCreation(tab, latest.logicalId)
-    }
+    mergeOperation(tab, op, false) // a lookup settles a body; it is not a pending list
     persist()
   } catch (e) {
     if (!match()) return
@@ -1436,7 +1349,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   const knownReason = ['reconciliation_required','queue_limit','unsupported_images',
     'unsupported_intent','active_route_mismatch','unsupported_thinking','unsupported_speed','handoff_required',
     'route_unavailable','model_catalog_timeout','model_catalog_unavailable'].includes(e.reason)
-  if (!submit) return e.code === Codes.NotFound || knownReason // unchanged session.new recovery
+  if (!submit) return e.code === Codes.NotFound || knownReason
   if (e.code === Codes.Conflict || e.code === Codes.Busy) return true
   if (e.code === Codes.NotFound) return ['no such session','session closed','unknown session','record not found'].includes(e.message)
   if (e.code === Codes.Backend) return ['unknown backend instance','backend unavailable for execution'].includes(e.message)
@@ -1448,14 +1361,8 @@ function admissionRefusal(e: MoguError, submit: boolean) {
 
 async function createSessionForTab(tab: Tab, routeId: string, thinking: string | undefined, check: () => void) {
   const { cwd, projectCwd: project } = tab
-  rt(tab).defaultAtCreation = !project && !workspace.project ? chatCwd() || undefined : undefined
-  const creationId = newOperationId()
-  tab.creationReleased = false
-  tab.creationId = creationId
-  tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId }
-  persist()
   const { session: info } = await call(Methods.SessionNew, {
-    cwd, projectCwd: project, creationId, routeId, thinking,
+    cwd, projectCwd: project, routeId, thinking,
   })
   check()
   if (!info.logicalId || !info.session) throw new Error('missing creation identity')
@@ -1467,8 +1374,7 @@ async function createSessionForTab(tab: Tab, routeId: string, thinking: string |
   tab.session = info.session
   tab.staged = { routeId, thinking }
   delete tab.handoffBackend
-  tab.creationId = undefined
-  tab.receipt = undefined
+  tab.isolated = undefined
   follow(tab)
   persist()
 }
@@ -1537,7 +1443,6 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
       const rejected = attempting && e instanceof MoguError && admissionRefusal(e, !!submitted)
       if (rejected && (!submitted || !tab.operations?.has(submitted))) {
         tab.receipt = undefined
-        if (!submitted) releaseCreation(tab)
         if (submitted) resolveQueued(tab, {operationId: submitted, logicalId: tab.logicalId!, state:'interrupted_unsent'})
         else restoreDraft(tab, text, handoff)
         tab.sending = false
@@ -1606,16 +1511,6 @@ export const hasWorkspaceDraft = computed(() => {
   return !!saved?.draft.trim() || hasDraftImages()
 })
 
-// Another page may have claimed this logical session during creation.
-function recoverySlotTaken(key: string) {
-  if (stash.drafts[key]) return true
-  const saved = decodeViews(loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
-  if (!saved) return true
-  const data = saved.drafts[key]
-  if (data) stash.drafts[key] = data
-  return !!data
-}
-
 function takeSaved(map: Record<string, SavedDraft>, key: string): SavedDraft | undefined {
   const v = map[key]
   delete map[key]
@@ -1633,21 +1528,9 @@ function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
 
 function persist(removed?: Set<string>): void {
   if (restoring || !connection.url || !daemon.info) return
-  const creations: NonNullable<SavedViews['creations']> = []
   const drafts = { ...stash.drafts }
   for (const tab of sessions.tabs) {
     const key = identity(tab)
-    if (!key && tab.creationId) {
-      const data = savedDraft(tab, previousViews?.creations?.find(c => c.id === tab.creationId)?.data)
-      if (!emptyReleasedCreation(tab) && (hasDraft(data) || hasCreationImages(tab.creationId))) {
-        creations.push({
-          cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId,
-          ...(tab.handoffBackend ? { handoffBackend: tab.handoffBackend } : {}),
-          released: tab.creationReleased, data,
-        })
-      }
-      continue
-    }
     if (key) {
       const data = savedDraft(tab, previousViews?.drafts[key])
       if (hasDraft(data)) drafts[key] = data
@@ -1660,7 +1543,6 @@ function persist(removed?: Set<string>): void {
       .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
     viewed: activeTab.value?.logicalId,
     draftViewed: isDraft(activeTab.value) || undefined,
-    creations,
     drafts: newestDrafts(drafts),
   }
   // Retry all local edits since the last successful write on quota recovery.
@@ -1685,9 +1567,6 @@ function restore(info: DaemonInfo): void {
     const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
-    for (const {cwd, projectCwd, id, handoffBackend, released, data} of saved?.creations ?? []) {
-      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released }, data)
-    }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
     cache = list?.cache ?? new ActiveCache(connection.url)
@@ -1904,8 +1783,8 @@ export const installSessionStore = once(() => {
     persist()
   })
   watch(
-    () => [sessions.activeId, sessions.tabs.filter(t => t.logicalId || t.creationId).map(t => [
-      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoffBackend, t.handoff,
+    () => [sessions.activeId, sessions.tabs.filter(t => t.logicalId).map(t => [
+      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.handoffBackend, t.handoff,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],

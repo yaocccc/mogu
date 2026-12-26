@@ -30,7 +30,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 			e := queueEdgeFixture(t)
 			// A published member is required. Unbound create recovery is separate.
 			h := e.warmPi(t, "warm", "warm")
-			e.await(t, "pi-create", "bound")
+			e.awaitPublished(t, h.Session)
 			previous, err := os.ReadFile(h.File)
 			require.NoError(t, err)
 			msg := "/fixture-hold"

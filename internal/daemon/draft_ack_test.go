@@ -53,7 +53,9 @@ func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 		job := nextCodexPost(t, h)
 		if reason == "identity_pending" {
 			disconnect()
-			h.adoptDraft(&peer{ctx: ctx, device: creator.device})
+			next := *h.creation
+			next.creator = &peer{ctx: ctx, device: creator.device}
+			h.creation = &next
 		} else {
 			s.remove(h)
 		}

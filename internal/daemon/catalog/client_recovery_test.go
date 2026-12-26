@@ -1,62 +1,12 @@
 package catalog
 
 import (
-	"bytes"
 	"errors"
 	"path/filepath"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
-
-func TestMultiBackendClientCreateReservation(t *testing.T) {
-	ctx := t.Context()
-	s := testStore(t, "")
-	v := Intent{OperationID: "draft", Instance: "p", Kind: "pi", Namespace: "/test", CWD: "/project", ReservedPath: "dir/original.jsonl"}
-	request := []byte("canonical client request")
-	first, err := s.BeginClientCreate(ctx, v, request)
-	require.That(t, err == nil && first.Dispatch, first, err)
-	v.ReservedPath = "dir/different.jsonl"
-	replay, err := s.BeginClientCreate(ctx, v, request)
-	require.That(t, err == nil && !replay.Dispatch && replay.ID == first.ID, replay, err)
-	_, err = s.BeginClientCreate(ctx, v, []byte("different client request"))
-	require.That(t, errors.Is(err, ErrConflict), err)
-	for path, want := range map[string]bool{"dir/original.jsonl": true, "dir/different.jsonl": false} {
-		blocked, err := s.ReservedPathPending(ctx, v.Kind, v.Namespace, path)
-		require.That(t, blocked == want && err == nil, path, blocked, err)
-	}
-	var reserveDigest, clientDigest []byte
-	err = s.db.QueryRow(`SELECT request_digest,client_digest FROM operations WHERE operation_id=?`, v.OperationID).Scan(&reserveDigest, &clientDigest)
-	require.That(t, err == nil && !bytes.Equal(reserveDigest, clientDigest) && bytes.Equal(clientDigest, s.Digest(request)), "incorrect digest domains", err)
-}
-
-func TestMultiBackendClientCreateLostSetupResult(t *testing.T) {
-	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "state")
-	s := testStore(t, dir)
-	m := native("scope", "actual", "/project")
-	i := Intent{OperationID: "setup", Instance: "primary", Kind: m.Key.Kind, Namespace: m.Key.Namespace, CWD: m.CWD}
-	req := []byte("original")
-	d, err := s.BeginClientCreate(ctx, i, req)
-	require.That(t, err == nil && d.Dispatch, d, err)
-	_, err = s.CommitCreate(ctx, i.OperationID, i.Instance, m)
-	require.NoError(t, err)
-	// Native creation was proven. Finishing initial route configuration was not.
-	s = recoverTestStore(t, s, dir)
-	for _, state := range []string{"create_unknown", "acknowledged"} {
-		op, err := s.Operation(ctx, i.OperationID)
-		require.That(t, err == nil && op.State == state && op.LogicalID == d.ID, op, err)
-		replay, err := s.BeginClientCreate(ctx, i, req)
-		require.That(t, err == nil && replay.ID == d.ID && !replay.Dispatch && replay.ClientResult == "unconfirmed", replay, err)
-		err = s.CheckTail(ctx, d.ID)
-		require.That(t, errors.Is(err, ErrUnresolved), err)
-		_, err = s.AcknowledgeOperation(ctx, i.OperationID)
-		require.NoError(t, err)
-	}
-	if err := s.FinishClientCreate(ctx, i.OperationID, req, true); err == nil {
-		t.Fatal("late completion overwrote crash uncertainty")
-	}
-}
 
 func TestMultiBackendNativeCreateRecovery(t *testing.T) {
 	ctx := t.Context()
@@ -76,9 +26,6 @@ func TestMultiBackendNativeCreateRecovery(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 	s = testStore(t, dir)
-	if _, err := s.LookupClientCreate(ctx, i.OperationID, []byte("guess")); !errors.Is(err, ErrConflict) {
-		t.Fatal("restart invented client consent", err)
-	}
 	if again, err := s.BeginCreate(ctx, i); err != nil || again.Dispatch || again.ID != d.ID {
 		t.Fatal(again, err)
 	}

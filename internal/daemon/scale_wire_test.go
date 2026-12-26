@@ -30,7 +30,7 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 	require.That(t, len(p.Routes) == 1, p)
 	var created proto.SessionOpened
 	r := p.Routes[0].RouteID
-	a.call("session.new", proto.SessionNewParams{CreationID: "once", RouteID: r}, &created)
+	a.call("session.new", proto.SessionNewParams{RouteID: r}, &created)
 	h := created.Session
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fk.Plan("lost", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release, Err: io.ErrUnexpectedEOF}})

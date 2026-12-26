@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 9
+	Version       = 10
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v9"
+	RPCSubprotocol = "mogu.rpc.v10"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -920,10 +920,8 @@ type FSFilesResult struct {
 }
 
 // SessionNewParams creates a native session. Clients keep a draft locally
-// until the first send. If routed creation has an uncertain outcome, query
-// operations.get with the original CreationID before taking further action.
+// until the first send.
 type SessionNewParams struct {
-	CreationID string `json:"creationId"`
 	RouteID    string `json:"routeId"`
 	Cwd        string `json:"cwd"`                  // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
 	ProjectCwd string `json:"projectCwd,omitempty"` // defaults to cwd; a different cwd must be a linked checkout

@@ -27,30 +27,15 @@ type Intent struct {
 
 type CreateDecision struct {
 	Logical
-	Dispatch     bool
-	Stage        string
-	ClientResult string
+	Dispatch bool
+	Stage    string
 }
 
 // BeginCreate grants Dispatch only to the transaction that first inserted the
 // intent. A replay, including one after process death, must not call Open.
 // BeginCreate is idempotent for identical parameters, even after a successful
 // commit. A provisional logical record does not appear in discovery lists.
-func (s *Store) BeginCreate(ctx context.Context, i Intent) (CreateDecision, error) {
-	return s.beginCreate(ctx, i, nil)
-}
-
-// BeginClientCreate persists both the native reservation and a separate keyed
-// digest of the immutable client request. Never infer this request from the
-// current route or a native reservation, even after the intent is bound.
-func (s *Store) BeginClientCreate(ctx context.Context, i Intent, request []byte) (CreateDecision, error) {
-	if len(request) == 0 {
-		return CreateDecision{}, ErrConflict
-	}
-	return s.beginCreate(ctx, i, s.Digest(request))
-}
-
-func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) (v CreateDecision, err error) {
+func (s *Store) BeginCreate(ctx context.Context, i Intent) (v CreateDecision, err error) {
 	cwd := canon(i.CWD)
 	project := cwd
 	if i.ProjectCWD != "" {
@@ -91,9 +76,6 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 		var id, stage, kind string
 		e := tx.raw.QueryRowContext(ctx, `SELECT logical_id,request_digest,stage,kind FROM operations WHERE operation_id=?`, i.OperationID).Scan(&id, &prev, &stage, &kind)
 		if e == nil {
-			if clientDigest != nil {
-				return checkClientCreate(ctx, tx.raw, i.OperationID, clientDigest, &v)
-			}
 			if kind != "create" || !bytes.Equal(prev, digest) || stage == "not_written" {
 				return ErrConflict
 			}
@@ -117,13 +99,8 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 			return ErrConflict
 		}
 		now := time.Now().UnixMilli()
-		// Bind nil explicitly: a nil []byte may be stored as an empty blob.
-		var client, result any
-		if clientDigest != nil {
-			client, result = clientDigest, "pending"
-		}
-		tx.exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,stage,client_digest,client_result,intent_instance,intent_driver,intent_namespace,intent_cwd,reserved_key,created,updated)
-			VALUES(?,'create',?,?,'creating',?,?,?,?,?,?,?,?,?)`, i.OperationID, id, digest, client, result, i.Instance, i.Kind, i.Namespace, cwd, reserved, now, now)
+		tx.exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,stage,intent_instance,intent_driver,intent_namespace,intent_cwd,reserved_key,created,updated)
+			VALUES(?,'create',?,?,'creating',?,?,?,?,?,?,?)`, i.OperationID, id, digest, i.Instance, i.Kind, i.Namespace, cwd, reserved, now, now)
 		v.Dispatch, v.Stage = true, "creating"
 		return tx.err
 	})

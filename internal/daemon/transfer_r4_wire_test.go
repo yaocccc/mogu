@@ -21,7 +21,7 @@ func TestNativeHandoffStreamReopen(t *testing.T) {
 	f, _ := recoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))
 	w := recoveryPeer(t, f)
 	routes := w.routesByBackend(cwd)
-	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create", RouteID: routes["a"], Cwd: cwd})
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: routes["a"], Cwd: cwd})
 	m := w.snapshot(opened.Session.Session).Meta
 	first := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(m, routes["a"], "first", "first task"))
 	source := <-a.opened
@@ -29,7 +29,7 @@ func TestNativeHandoffStreamReopen(t *testing.T) {
 	require.NoError(t, a.Emit(source, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &first, "first", 3*time.Second, "source complete")
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "b"})
-	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create-b", RouteID: routes["b"], Cwd: draft.Cwd}).Session
+	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: routes["b"], Cwd: draft.Cwd}).Session
 	nm := w.snapshot(next.Session).Meta
 	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(nm, routes["b"], "middle", draft.Text+"middle task"))
 	require.That(t, op.State == "accepted" && op.LogicalID == next.LogicalID && next.LogicalID != m.LogicalID, op)

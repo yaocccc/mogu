@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -58,25 +60,29 @@ exit 7
 		}
 	}
 	require.That(t, routes["pi"] != "" && routes["secondary"] != "" && routes["cx"] != "", preview)
-	create := func(route, id string) (proto.SessionInfo, *proto.Error) {
+	create := func(route string) (proto.SessionInfo, *proto.Error) {
 		var opened proto.SessionOpened
-		err := e.w.wait(e.w.send(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: route, CreationID: id}), &opened)
+		err := e.w.wait(e.w.send(proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: route}), &opened)
 		return opened.Session, err
 	}
-	_, err := create(routes["pi"], "failed")
+	_, err := create(routes["pi"])
 	require.That(t, err != nil && err.Reason == "creation_unconfirmed", err)
-	_, err = create(routes["pi"], "blocked")
+	_, err = create(routes["pi"])
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "cleanup_pending", err)
 
-	pi, piErr := create(routes["secondary"], "other-pi")
-	cx, cxErr := create(routes["cx"], "codex")
+	pi, piErr := create(routes["secondary"])
+	cx, cxErr := create(routes["cx"])
 	require.That(t, piErr == nil && cxErr == nil, "secondary Pi:", piErr, "Codex:", cxErr)
 	e.submitCompleted(t, pi.Session, routes["secondary"], "pi-turn", "pi once")
 	e.submitCompleted(t, cx.Session, routes["cx"], "cx-turn", "cx once")
 
 	failed := edgeRows(t, filepath.Join(e.root, "failed-starts.jsonl"))
 	require.That(t, len(failed) == 1 && failed[0]["type"] == "get_state", failed)
-	require.That(t, e.op("failed").State == "create_unknown")
+	idx, idxErr := catalog.Open(cfg.StateDir, backend.IndexFormat())
+	require.NoError(t, idxErr)
+	defer idx.Close()
+	pending, idxErr := idx.PendingCreates(t.Context())
+	require.That(t, idxErr == nil && len(pending) == 1 && e.op(pending[0].OperationID).State == "create_unknown", pending, idxErr)
 	_, inputs := e.piCalls(t)
 	require.That(t, starts(t, e.root) == 1 && slices.Equal(inputs, []string{"pi once"}), inputs)
 	require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1)

@@ -78,7 +78,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			w := recoveryPeer(t, f)
 			e := edgeFixture{fixture: f, w: w}
 			routes := w.routesByBackend(cwd)
-			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "settlement-new", "routeId": routes["b"], "cwd": cwd})
+			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"routeId": routes["b"], "cwd": cwd})
 			h := o.Session.Session
 			w.snapshot(h)
 			finish := func(d *captureRouteFake, x driver.Binding, op string) {
@@ -128,7 +128,7 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 				Session: h, TargetBackend: dest,
 			})
 			o := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-				CreationID: fmt.Sprintf("immediate-handoff-%d", n), RouteID: routes[dest], Cwd: draft.Cwd,
+				RouteID: routes[dest], Cwd: draft.Cwd,
 			})
 			require.That(t, !slices.Contains(ids, o.Session.LogicalID), o.Session)
 			ids = append(ids, o.Session.LogicalID)

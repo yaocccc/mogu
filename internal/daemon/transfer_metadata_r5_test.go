@@ -24,7 +24,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	w := recoveryPeer(t, f)
 	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": f.root})
 	routes := map[string]string{"pi": routeIDFor(pv, "pi", "fixture-model"), "other": routeIDFor(pv, "other", "fixture-model")}
-	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "cwd": f.root, "routeId": routes["pi"]})
+	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": f.root, "routeId": routes["pi"]})
 	handle := opened.Session.Session
 	w.snapshot(handle)
 	params := func(op, route, body string) map[string]any {
@@ -65,7 +65,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 		!strings.Contains(draft.Text, pw) && strings.Count(draft.Text, "[redacted]") == 4 &&
 		strings.Contains(draft.Text, ordinary), draft)
 	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "handoff-other", Cwd: draft.Cwd, RouteID: routes["other"],
+		Cwd: draft.Cwd, RouteID: routes["other"],
 	}).Session
 	w.snapshot(next.Session)
 	req := proto.SubmitParams{

@@ -23,7 +23,7 @@ func piDraftParams(t *testing.T, e edgeFixture) proto.SessionNewParams {
 	writeJSON(t, filepath.Join(e.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{
 		map[string]any{"id": "fixture-model", "reasoning": true},
 	}}}})
-	return proto.SessionNewParams{CreationID: "pi-draft", RouteID: e.pi, Thinking: "high", Cwd: e.root}
+	return proto.SessionNewParams{RouteID: e.pi, Thinking: "high", Cwd: e.root}
 }
 
 func checkPiDraftCalls(t *testing.T, e edgeFixture, reads int) {
@@ -66,10 +66,8 @@ func TestPiDraftBoundsSettingsRetries(t *testing.T) {
 	t.Setenv("MOGU_TEST_THINKING_EVENTS", "10")
 	e := refreshNoiseFixture(t)
 	v := piDraftParams(t, e)
-	for range 2 { // a replay must not restart the writer or retry the setters
-		err := e.w.wait(e.w.send(proto.MethodSessionNew, v), nil)
-		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "creation_unconfirmed", err)
-	}
+	err := e.w.wait(e.w.send(proto.MethodSessionNew, v), nil)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "creation_unconfirmed", err)
 	checkPiDraftCalls(t, e, 3)
 }
 

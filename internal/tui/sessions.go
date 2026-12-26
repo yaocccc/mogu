@@ -105,12 +105,6 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	}
 	m.cur = t
 	t.home = false
-	if m.toast.creationTab != 0 && m.toast.creationTab != t.id {
-		m.toast = toast{}
-	}
-	if n := t.pendingCreation; n != nil {
-		m.notifyCreation(t, n.level, n.text)
-	}
 	t.unread = false
 	m.sideFocus = false
 	m.syncInspector() // the inspector belongs to the previous tab
@@ -392,7 +386,7 @@ func (m *Model) closeCard(s *daemonScope, t *tab) tea.Cmd {
 		session = "" // a parked handle has no meaning on the current connection
 		close = func(m *Model) tea.Cmd { return m.closeParked(s, t) }
 	}
-	pending := t.sending || len(t.uncertain) > 0 || len(t.unsent) > 0 || t.creationID != ""
+	pending := t.sending || len(t.uncertain) > 0 || len(t.unsent) > 0
 	for _, o := range t.operations {
 		pending = pending || operationOutstanding(o)
 	}

@@ -100,7 +100,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 	r := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil).Routes[0]
-	h := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "new", RouteID: r.RouteID}).Session.Session
+	h := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: r.RouteID}).Session.Session
 	// Intents reflect the owner, not whether this tab has opened the model picker.
 	waitFor(t, 3*time.Second, "delivery evidence", func() bool {
 		ready, _ := daemon.PresentationBurst(f.s, h)
