@@ -15,7 +15,7 @@ mkdir -p tests/internal/gofocus
 cp "$MOGU_SRC/tests/internal/gofocus/main.go" tests/internal/gofocus/
 touch cmd/mogud/main.go \
 	internal/{daemon/plugin,proto,view,tui,daemon/backend/pi,daemon/backend/pi/runtime,daemon/backend/codex,daemon/backend/codex/rpc}/pkg.go \
-	tests/check-docs.py web/e2e/{archive,sidebar,sidebar-history,mobile-nav,worktrees,context,composer,mobile-composer,multi-backend,smoke,themes,transcript,queue}.spec.mjs
+	tests/check-docs.py web/e2e/{archive,sidebar,sidebar-history,mobile-nav,worktrees,context,composer,mobile-composer,multi-backend,smoke,themes,transcript,direct-send,agy-live}.spec.mjs
 printf 'package archtest\nimport "testing"\nfunc TestArch(t *testing.T) {}\n' > internal/archtest/deps_test.go
 printf 'package daemon\nimport "testing"\nfunc TestActions(t *testing.T) {}\n' > internal/daemon/plugin_presentation_wire_test.go
 printf 'package tui\nimport "testing"\nfunc TestViewport(t *testing.T) {}\n' > internal/tui/viewport_test.go
@@ -137,7 +137,7 @@ npm run e2e -- e2e/themes.spec.mjs' web/src/styles/extra.css
 # Fake backends trigger expected Go consumers + first-run + E2E.
 check 'go test ./cmd/mogud ./internal/archtest ./internal/daemon ./internal/daemon/backend/pi ./internal/daemon/backend/pi/runtime
 first-run
-npm run e2e -- e2e/smoke.spec.mjs' tests/fake_rpc.py
+npm run e2e -- e2e/direct-send.spec.mjs e2e/smoke.spec.mjs' tests/fake_rpc.py
 
 # --only and --ci-web-build filter scopes cleanly for CI jobs.
 touch web/src/features/sidebar/ci.ts
