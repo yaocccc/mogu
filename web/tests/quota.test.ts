@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { visibleBars } from '@/features/sidebar/history'
 import type { PluginSpan } from '@/protocol/types'
 import {
   detailPercent,
@@ -10,6 +11,19 @@ import {
 } from '@/lib/quota'
 
 describe('plugin meters', () => {
+  // Inner footer widths, not viewport widths. Chromium checks the actual
+  // insets, target separation and rendered +N at representative sizes.
+  it.each([
+    // Two inline items and three stacked gauges both fit at exactly 210px.
+    [2, 210, 1, 2],
+    [3, 210, 2, 3],
+    // The overflow fixture shows +10 at 279px, then +9 one pixel later.
+    [13, 280, 3, 4],
+  ])('fits %i sources across the %ipx boundary', (count, width, below, at) => {
+    expect(visibleBars(count, width - 1)).toBe(below)
+    expect(visibleBars(count, width)).toBe(at)
+  })
+
   it('counts down on the daemon clock in compact form and is empty when the reset is unknown', () => {
     const now = Date.UTC(2026, 0, 1)
     expect(quotaCountdown(0, now)).toBe('')

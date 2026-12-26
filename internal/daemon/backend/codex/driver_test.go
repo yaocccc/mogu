@@ -38,7 +38,7 @@ type rig struct {
 
 func setup(t testing.TB) *rig {
 	t.Helper()
-	r, e := os.MkdirTemp("/tmp", "mogu-e2e.")
+	r, e := os.MkdirTemp("", "mogu-e2e.")
 	require.NoError(t, e)
 	t.Cleanup(func() { _ = os.RemoveAll(r) })
 	for _, n := range []string{"home", "codex", "work"} {

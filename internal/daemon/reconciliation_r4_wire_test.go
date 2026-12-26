@@ -32,7 +32,10 @@ func TestLogicalDeleteNeverForcesRunningPiSubmit(t *testing.T) {
 	writer := e.connect(t)
 	o := writer.create()
 	warm := writer.turn(o, "warm")
-	writer.until(o.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) > 0 })
+	// The warm receipt and live rows can precede publication of the native reference.
+	writer.until(o.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Items) > 0 && s.Meta.Availability == "available"
+	})
 	writer.waitCompleted(t, &warm, warm.OperationID, 3*time.Second, "warm turn settled")
 	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: o.LogicalID})
 	require.That(t, opened.Session.Session == o.Session && opened.Session.LogicalID != "", opened)

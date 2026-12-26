@@ -1,14 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { browserFixture, poll, send } from './helpers.mjs'
+import { configure, home, journal } from './codex-fixture.mjs'
 
 const site = browserFixture()
-const home = process.env.CODEX_HOME
-assert.match(home, /^\/tmp\/mogu-e2e\.\w+\/codex$/)
-const log = join(home, 'fixture-counts.jsonl')
-const journal = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse) : []
+
+// Keep counting subscriptions per real socket across reloads and reconnects.
+// Do not serialize thousands of unrelated events or MiB of tool output to Node.
+function monitorLive() {
+  window.__observeRPC = (id, event, data) => {
+    const frame = JSON.parse(data)
+    if (event === 'framesent' && frame.method === 'session.subscribe') window.__recordRPC(id, 'subscribe')
+    if (event === 'framereceived' && frame.data?.windowReset) window.__recordRPC(id, 'reset')
+  }
+}
 
 async function watchHeader(page) {
   await page.getByTestId('main-header').evaluate(header => {
@@ -42,27 +49,29 @@ async function checkHistory(transcript, items) {
   items.forEach((item, i) => assert.equal(texts[i], item.text ?? item.content[0].text, `native item ${i}`))
 }
 
+// Cross the 256-row preview and 512-row live tail, not just a short turn.
+// The Go wire tests verify every row at full volume on every run. Stress
+// also renders all 1100 paced and 2200 unpaced items through Chromium.
+const stress = process.env.MOGU_STRESS === '1'
+const pastTail = 512 + 32
 for (const [name, config] of [
-  ['long output', { liveProgress: 1100 }],
+  ['long output', { liveProgress: stress ? 1100 : pastTail }],
   ['large tools', { liveTools: 5, liveProgress: 2 }],
-  ['event burst', { liveProgress: 2200, liveBurst: true }],
+  ['event burst', { liveProgress: stress ? 2200 : pastTail, liveBurst: true }],
 ]) {
   test(`Codex stays live after ${name}`, async t => {
     const reload = name === 'long output'
     const before = journal().length
-    const fixture = join(home, 'fixture.json')
-    writeFileSync(fixture + '.tmp', JSON.stringify({ holdTurn: true, ...config }), { flag: 'wx', mode: 0o600 })
-    renameSync(fixture + '.tmp', fixture)
+    configure({ holdTurn: true, ...config })
     const sockets = new Set()
     let subscribes = 0, resets = 0, flashes = 0
     const touch = name === 'large tools'
-    const { page, context, errors } = await site.open(undefined, { hasTouch: touch, onSocket(ws) {
-      ws.on('framesent', f => {
-        if (JSON.parse(f.payload).method !== 'session.subscribe') return
+    const { page, context, errors } = await site.open(undefined, { hasTouch: touch, initRPC: monitorLive, onSocket(ws) {
+      ws.on('subscribe', () => {
         sockets.add(ws)
         subscribes++
       })
-      ws.on('framereceived', f => { if (JSON.parse(f.payload).data?.windowReset) resets++ })
+      ws.on('reset', () => { resets++ })
     } })
     // All three pages share a daemon. Closing a page leaves its held turn
     // running, so the next page would also subscribe to that session.
@@ -135,7 +144,7 @@ for (const [name, config] of [
       assert.equal(outputs.length, 5)
       for (const item of outputs) assert.equal(item.aggregatedOutput.length, 1 << 20)
     }
-    if (reload) await checkHistory(transcript, turn.items)
+    if (!config.liveTools) await checkHistory(transcript, turn.items)
     assert.doesNotMatch(await transcript.textContent(), /Conversation Handoff|## Current Request/)
     flashes += await page.evaluate(() => window.flashes)
     t.diagnostic(`subscriptions live/total=${live}/${subscribes}, resets=${resets}, sync flashes=${flashes}, native items=${turn.items.length}`)
@@ -146,78 +155,3 @@ for (const [name, config] of [
     assert.deepEqual(errors, [])
   })
 }
-
-test('Codex native questionnaire supports single-question direct submit and multi-question review', async t => {
-  const { page, context, errors } = await site.open()
-  t.after(() => context.close())
-  page.setDefaultTimeout(10000)
-  await page.getByTestId('model-button').click()
-  await page.locator('[data-filter="cx"]').click()
-  await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
-  for (const expectedInput of ['two', 'something else']) {
-    const fixture = join(home, 'fixture.json')
-    writeFileSync(fixture + '.tmp', JSON.stringify({
-      requests: ['input'], choiceOptions: true, isOther: true, expectedInput,
-    }), { flag: 'wx', mode: 0o600 })
-    renameSync(fixture + '.tmp', fixture)
-    const before = journal().length
-    await send(page, 'ask me')
-    const card = page.getByTestId('questionnaire')
-    await card.waitFor()
-    if (expectedInput === 'two') {
-      await card.getByTestId('quest-row-1').click()
-    } else {
-      await card.getByTestId('quest-row-2').click()
-      const field = card.getByTestId('quest-input')
-      await field.waitFor()
-      await field.fill(expectedInput)
-      await field.press('Enter')
-    }
-    await card.waitFor({ state: 'hidden' })
-    await page.getByTestId('stop').waitFor({ state: 'hidden' })
-    assert.equal(journal().slice(before).filter(x => x.action === 'input-accepted').length, 1)
-  }
-
-  // Multi-question questionnaire with option descriptions, strict enum, custom text, and review.
-  const fixture = join(home, 'fixture.json')
-  writeFileSync(fixture + '.tmp', JSON.stringify({
-    requests: ['input'],
-    inputBlocking: false,
-    inputQuestions: [
-      {
-        id: 'db',
-        header: 'Database',
-        question: 'Pick a database',
-        isOther: false,
-        options: [
-          { label: 'Postgres', description: 'Relational SQL' },
-          { label: 'SQLite', description: 'Embedded file' },
-        ],
-      },
-      {
-        id: 'notes',
-        header: 'Notes',
-        question: 'Any constraints?',
-      },
-    ],
-    expectedAnswers: { db: ['Postgres'], notes: ['low latency'] },
-  }), { flag: 'wx', mode: 0o600 })
-  renameSync(fixture + '.tmp', fixture)
-  const beforeMulti = journal().length
-  await send(page, 'ask multi')
-  const card = page.getByTestId('questionnaire')
-  await card.waitFor()
-  await card.getByText('Relational SQL').waitFor()
-  await card.getByTestId('quest-row-0').click()
-  const field = card.getByTestId('quest-input')
-  await field.waitFor()
-  await field.fill('low latency')
-  await field.press('Enter')
-  const submit = card.getByTestId('quest-submit')
-  await submit.waitFor()
-  await submit.click()
-  await card.waitFor({ state: 'hidden' })
-  await page.getByTestId('stop').waitFor({ state: 'hidden' })
-  assert.equal(journal().slice(beforeMulti).filter(x => x.action === 'input-accepted').length, 1)
-  assert.deepEqual(errors, [])
-})

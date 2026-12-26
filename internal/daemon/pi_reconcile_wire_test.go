@@ -27,7 +27,7 @@ func appendNativeFixture(t *testing.T, path, text string) {
 func TestReconcileRoutedPi(t *testing.T) {
 	for _, mode := range []string{"restart", "persisted", "ack_first", "force", "replaced", "partial", "previous_turn_only"} {
 		t.Run(mode, func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			e := piEdgeFixture(t)
 			// A published member is required. Unbound create recovery is separate.
 			h := e.warmPi(t, "warm", "warm")
 			e.awaitPublished(t, h.Session)
@@ -141,7 +141,7 @@ func TestRoutedPiPauseAndSeq(t *testing.T) {
 	for _, name := range []string{"empty", "queued"} {
 		t.Run(name, func(t *testing.T) {
 			queued := name == "queued"
-			e := queueEdgeFixture(t)
+			e := piEdgeFixture(t)
 			h := openEdgePi(e)
 			e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
 			if queued {
@@ -215,7 +215,7 @@ func (e edgeFixture) warmPi(t *testing.T, id, text string) proto.SessionMeta {
 }
 
 func TestRoutedPiHandledPromptCompletes(t *testing.T) {
-	e := queueEdgeFixture(t)
+	e := piEdgeFixture(t)
 	h := openEdgePi(e)
 	e.submit(h.Session, e.pi, "extension", "/fixture-handled", "completed")
 	require.That(t, e.op("extension").State == "completed")
@@ -226,7 +226,7 @@ func TestRoutedPiHandledPromptCompletes(t *testing.T) {
 
 func TestRoutedPiStartedAckOrdering(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_ACK", "started")
-	e := queueEdgeFixture(t)
+	e := piEdgeFixture(t)
 	h := openEdgePi(e)
 	e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
 	e.submit(h.Session, e.pi, "second", "second", "queued")

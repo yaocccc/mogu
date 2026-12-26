@@ -26,7 +26,7 @@ type peer struct {
 
 func sandbox(t *testing.T) *peer {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
+	root, err := os.MkdirTemp("", "mogu-e2e.")
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	for _, dir := range []string{"home", "codex", "proj"} {

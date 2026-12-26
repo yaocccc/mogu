@@ -57,7 +57,9 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 			if last.DeferredBytes > 0 && len(want) > ref.MaxBytes {
 				q := proto.SessionItemChunkParams{Session: i.Session, Index: snap.ItemBase + len(snap.Items) - 1, Revision: snap.Revision}
 				var data []byte
+				chunks := 0
 				for {
+					chunks++
 					part := callResult[proto.SessionItemChunk](fast, proto.MethodSessionItemChunk, q)
 					data = append(data, part.Data...)
 					require.That(t, part.Revision == snap.Revision && part.Next == len(data) && part.Next > q.Offset)
@@ -66,23 +68,26 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 						break
 					}
 				}
-				require.That(t, len(data) == last.DeferredBytes)
+				require.That(t, chunks > 1 && len(data) == last.DeferredBytes)
 				require.NoError(t, json.Unmarshal(data, &last))
+			} else if len(want) > ref.MaxBytes {
+				require.That(t, last.Text != want, "oversized item was not deferred")
 			}
 			if last.Text == want {
 				return
 			}
 		}
 	}
-	// A 1 MiB update alone sends only a deferred marker. Fill the stalled
-	// socket with in-window updates first, then verify the full output.
+	// An over-budget update alone sends only a deferred marker. Fill
+	// the socket first, then verify both full payloads in multiple chunks.
+	oversized := ref.MaxBytes + 64<<10
 	f.control(t, i, `{"type":"agent_start"}`)
-	for _, size := range []int{160 << 10, 192 << 10, 1 << 20} {
+	for _, size := range []int{160 << 10, 192 << 10, oversized} {
 		output := strings.Repeat("x", size)
 		f.control(t, i, `{"type":"tool_execution_update","toolCallId":"t","toolName":"bash","partialResult":{"content":[{"type":"text","text":"`+output+`"}]}}`)
 		waitForTail(output)
 	}
-	final := strings.Repeat("y", 1<<20)
+	final := strings.Repeat("y", oversized)
 	f.control(t, i, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"t","toolName":"bash","content":[{"type":"text","text":"`+final+`"}]}}`)
 	waitForTail(final)
 	select {

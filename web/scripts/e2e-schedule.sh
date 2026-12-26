@@ -1,13 +1,13 @@
-# Sourced by e2e.sh for full runs; uses WEB, jobs and run_suite and exits.
+# Full and selected runs share one pool. Each file owns its daemon and browser.
 # Start the longest suites early, then refill each free slot immediately.
 status=0
 long=()
 rest=()
-for spec in "$WEB"/e2e/*.spec.mjs; do
+for spec in "${files[@]}"; do
 	case ${spec##*/} in
 		codex-live.spec.mjs)
 			# Avoid competing with other browsers during the long-output deadline.
-			run_suite "$spec" &
+			run_suite "${options[@]}" "$spec" &
 			wait "$!" || status=$?
 			;;
 		sidebar.spec.mjs|plugin-actions.spec.mjs) long=("$spec" "${long[@]}") ;;
@@ -23,7 +23,7 @@ for spec in "${long[@]}" "${rest[@]}"; do
 	else
 		(( running += 1 ))
 	fi
-	run_suite "$spec" &
+	run_suite "${options[@]}" "$spec" &
 done
 while (( running > 0 )); do
 	wait -n || status=$?

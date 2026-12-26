@@ -192,20 +192,15 @@ func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
 		drain(t, m, m.update(msg))
 		require.That(t, m.conn != nil, "did not reconnect")
 		seen := map[string]int{}
-		for {
-			select {
-			case f := <-d.requests:
-				if f.Method == proto.MethodSessionOpen {
-					var p proto.SessionOpenParams
-					require.NoError(t, json.Unmarshal(f.Params, &p))
-					require.That(t, p.File == "" && (p.LogicalID == "a" || p.LogicalID == "b"), p)
-				}
-				seen[f.Method]++
-				continue
-			case <-time.After(50 * time.Millisecond):
+		for _, f := range queued(d) {
+			if f.Method == proto.MethodSessionOpen {
+				var p proto.SessionOpenParams
+				require.NoError(t, json.Unmarshal(f.Params, &p))
+				require.That(t, p.File == "" && (p.LogicalID == "a" || p.LogicalID == "b"), p)
 			}
-			return seen
+			seen[f.Method]++
 		}
+		return seen
 	}
 	// Resolve both logical bindings even if the daemon stayed up.
 	seen := reconnect(proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"})
@@ -337,14 +332,8 @@ func TestSessionClosedEventClosesTab(t *testing.T) {
 	focusLive(t, m, d, "b")
 	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "b", Reason: "deleted"}))
 	require.Thatf(t, m.byHandle("b") == nil && m.sid() == "a", "closed tab kept or focus lost: %q", m.sid())
-	for {
-		select {
-		case f := <-d.requests:
-			require.That(t, f.Method != proto.MethodSessionUnsubscribe, "unsubscribed a handle the daemon closed")
-			continue
-		case <-time.After(30 * time.Millisecond):
-		}
-		break
+	for _, f := range queued(d) {
+		require.That(t, f.Method != proto.MethodSessionUnsubscribe, "unsubscribed a handle the daemon closed")
 	}
 }
 

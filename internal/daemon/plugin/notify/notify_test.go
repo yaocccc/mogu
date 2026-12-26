@@ -474,16 +474,29 @@ func TestPostBoundsAndOwnsBody(t *testing.T) {
 
 func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	release := make(chan struct{})
+	started := make(chan struct{})
+	cancelled := make(chan struct{}, workers)
 	var mu sync.Mutex
 	active, peak := 0, 0
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Let the HTTP/1 server observe the client closing the connection.
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			return
+		}
 		mu.Lock()
 		active++
+		if active == workers && peak < workers {
+			close(started)
+		}
 		peak = max(peak, active)
 		mu.Unlock()
 		select {
 		case <-release:
 		case <-r.Context().Done():
+			select {
+			case cancelled <- struct{}{}:
+			case <-release:
+			}
 		}
 		mu.Lock()
 		active--
@@ -502,19 +515,31 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	}
 	require.That(t, accepted >= queueSize && accepted <= queueSize+workers, "unexpected accepted count", accepted)
 	require.That(t, time.Since(start) <= time.Second, "Post blocked")
-	time.Sleep(100 * time.Millisecond)
-	mu.Lock()
-	p := peak
-	mu.Unlock()
-	require.That(t, p <= workers, "concurrency", p)
+	deadline := time.After(5 * time.Second)
+	select {
+	case <-started:
+	case <-deadline:
+		t.Fatal("workers did not reach the TLS handler")
+	}
 	require.That(t, strings.Contains(c.text(), "queue full"), "no drop reported")
 	cancel()
 	done := make(chan struct{})
 	go func() { d.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-deadline:
 		t.Fatal("Wait did not return after cancel")
 	}
+	for range workers {
+		select {
+		case <-cancelled:
+		case <-deadline:
+			t.Fatal("TLS handler did not observe request cancellation")
+		}
+	}
+	mu.Lock()
+	p := peak
+	mu.Unlock()
+	require.That(t, p == workers, "concurrency", p)
 	require.That(t, !d.Post("https://example.com/", []byte(`{}`)), "request accepted after shutdown")
 }

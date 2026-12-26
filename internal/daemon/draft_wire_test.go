@@ -4,6 +4,7 @@ package daemon_test
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"os"
 	"slices"
@@ -16,12 +17,47 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+type piDraftScenarioRun struct {
+	*piScenarioRun
+	createOp string
+}
+
+func piDraftScenarioFixture(t *testing.T, scenario string, index int) *piDraftScenarioRun {
+	t.Helper()
+	p := piScenarioFixture(t, scenario, index)
+	idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	draft, err := idx.DraftReceipt(t.Context(), p.view.Meta.LogicalID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &piDraftScenarioRun{piScenarioRun: p}
+	}
+	require.NoError(t, err)
+	return &piDraftScenarioRun{piScenarioRun: p, createOp: draft.OperationID}
+}
+
+// Creation IDs belong to the catalog, not the public submit receipt APIs.
+func creationReceipt(t *testing.T, idx *catalog.Store, id string) catalog.Operation {
+	t.Helper()
+	op, err := idx.Operation(t.Context(), id)
+	require.That(t, err == nil && op.Kind == "create", id, op, err)
+	return op
+}
+
+func (p *piDraftScenarioRun) creationReceipt() catalog.Operation {
+	p.t.Helper()
+	idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
+	require.NoError(p.t, err)
+	defer idx.Close()
+	return creationReceipt(p.t, idx, p.createOp)
+}
+
 func TestPiDraftRequiresSavedSelection(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		for _, leaf := range []string{"settings", "user", "unsaved"} {
 			t.Run(path+"/"+leaf, func(t *testing.T) {
 				t.Setenv("MOGU_TEST_DRAFT_LEAF", leaf)
-				p := piScenarioFixture(t, "NewSend", i)
+				p := piDraftScenarioFixture(t, "NewSend", i)
 				info := p.view.Meta
 				if leaf == "user" {
 					require.That(t, p.createOp == "" && !info.ReadOnly && info.Source == p.owner.ID, info)
@@ -77,7 +113,7 @@ func TestPiDraftPrivateActions(t *testing.T) {
 func TestPiDraftFSFiles(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := piScenarioFixture(t, "NewSend", i)
+			p := piDraftScenarioFixture(t, "NewSend", i)
 			require.That(t, p.creationReceipt().State == "creating", p.view.Meta)
 			q := proto.FSFilesParams{Session: p.h, Query: "wire.jsonl", Limit: 1}
 			err := p.observer.wait(p.observer.send(proto.MethodFSFiles, q), nil)
@@ -99,7 +135,7 @@ func TestPiDraftFSFiles(t *testing.T) {
 func TestPiStoppedDraftReceipt(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := piScenarioFixture(t, "NewSend", i)
+			p := piDraftScenarioFixture(t, "NewSend", i)
 			file := p.writerFile()
 			header, err := os.ReadFile(file)
 			require.NoError(t, err)
@@ -129,7 +165,7 @@ func TestPiStoppedDraftReceipt(t *testing.T) {
 func TestPiDraftUnconfirmedExit(t *testing.T) {
 	for _, mode := range []string{"shell", "last-write"} {
 		t.Run(mode, func(t *testing.T) {
-			p := piScenarioFixture(t, "NewSend", 0)
+			p := piDraftScenarioFixture(t, "NewSend", 0)
 			file := p.writerFile()
 			p.emit(`{"type":"fixture_exit","mode":"` + mode + `"}`)
 			for {
@@ -163,7 +199,7 @@ func TestPiDiscardEmptyDraft(t *testing.T) {
 			}
 			t.Run(path+"/"+name, func(t *testing.T) {
 				t.Setenv("MOGU_TEST_PI_SETTINGS", "1")
-				p := piScenarioFixture(t, "NewSend", i)
+				p := piDraftScenarioFixture(t, "NewSend", i)
 				file := p.writerFile()
 				if closeHandle {
 					p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)

@@ -1,7 +1,7 @@
 // Native Pi task reports, inspector navigation and "Fork from here".
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, installPlugins, send, sendSettled, shot } from './helpers.mjs'
+import { browserFixture, installPlugins, send, sendSettled, startWorker, shot, waitForPalette } from './helpers.mjs'
 
 const site = browserFixture(() => installPlugins(['worker']))
 
@@ -30,7 +30,7 @@ async function pinWorker(page) {
   return card
 }
 
-test('native Pi refreshes a live task report', async () => {
+test('native Pi refreshes a live task report and renders the second task in dark mode', async t => {
   const views = [], chunks = []
   const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
     ws.on('framesent', ({ payload }) => {
@@ -40,7 +40,7 @@ test('native Pi refreshes a live task report', async () => {
     })
   } })
   await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-worker')
+  const release = await startWorker(t, page)
   const row = task(page, 0)
   // While the batch runs, its card is open by itself.
   await row.waitFor({ timeout: 15000 })
@@ -57,6 +57,8 @@ test('native Pi refreshes a live task report', async () => {
   assert.equal(chunks.length, 0)
   assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
   // Native tool updates refresh the report while it is open.
+  assert.doesNotMatch(await view(page).innerText(), /WORKER_TASK_ONE_DONE/)
+  release()
   await view(page).getByText('WORKER_TASK_ONE_DONE').waitFor({ timeout: 5000 })
   assert.ok(views.length > 1, 'the task did not refresh from its live state')
   assert.equal(chunks.length, 0)
@@ -66,11 +68,18 @@ test('native Pi refreshes a live task report', async () => {
   await expectFocus(row)
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'draft stays')
 
+  // Reuse the completed native batch at the same desktop viewport.
+  await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
+  await page.getByTestId('composer-input').fill('')
   await task(page, 1).click()
   await view(page).getByText('WORKER_TASK_TWO_DONE', { exact: false }).waitFor({ timeout: 5000 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await waitForPalette(page, 'dark')
+  await view(page).getByText('WORKER_TASK_TWO_DONE', { exact: false }).waitFor({ timeout: 5000 })
+  const dark = await shot(page, 'worker-desktop-dark')
   await page.getByTestId('inspector-close').click()
   assert.deepEqual(errors, [])
-  console.log('screenshot', desktop)
+  console.log('screenshots', desktop, dark)
   await context.close()
 })
 
@@ -246,15 +255,16 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   await context.close()
 })
 
-test('phone: the pane covers the screen', async () => {
+test('phone: the pane covers the screen', async t => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-worker')
+  const release = await startWorker(t, page)
   const row = task(page, 0)
   await row.waitFor({ timeout: 15000 })
   await pinWorker(page)
   const card = await shot(page, 'worker-mobile-card')
   await row.click()
+  release()
   await view(page).getByText('WORKER_TASK_ONE_DONE', { exact: false }).waitFor({ timeout: 15000 })
   const box = await inspector(page).boundingBox()
   assert.ok(box && box.width >= 380, 'the pane should cover the phone screen')
@@ -269,19 +279,5 @@ test('phone: the pane covers the screen', async () => {
   await inspector(page).waitFor({ state: 'hidden' })
   assert.deepEqual(errors, [])
   console.log('screenshots', card, pane)
-  await context.close()
-})
-
-test('dark theme', async () => {
-  const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await page.getByTestId('empty-session').waitFor()
-  await send(page, '/mogu-worker')
-  await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
-  await pinWorker(page)
-  await task(page, 1).click()
-  await view(page).getByText('WORKER_TASK_TWO_DONE', { exact: false }).waitFor({ timeout: 5000 })
-  const dark = await shot(page, 'worker-desktop-dark')
-  assert.deepEqual(errors, [])
-  console.log('screenshot', dark)
   await context.close()
 })

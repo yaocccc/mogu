@@ -2,6 +2,8 @@
 # Local builds and tests share the same CPUs, even across concurrent make runs.
 # exec preserves signal handling; affinity and niceness survive sandbox env resets.
 set -euo pipefail
+full=false
+if [[ ${1:-} == --verify ]]; then full=true; shift; fi
 if [[ ${_MOGU_LOCAL_CPUS:-} =~ ^[1-9][0-9]*$ && $_MOGU_LOCAL_CPUS == "${MOGU_CPUS:-}" ]]; then
 	exec "$@"
 fi
@@ -23,7 +25,12 @@ else
 fi
 
 case ${MOGU_CPUS:-} in
-	'') limit=$(( (available + 1) / 2 )) ;;
+	'')
+		# Interactive checks use half. Full verification runs two bounded
+		# lanes and can borrow idle cores while reserving desktop capacity.
+		limit=$(( (available + 1) / 2 ))
+		if $full && (( available > 2 )); then limit=$(( available - (available + 7) / 8 )); fi
+		;;
 	all) limit=$available ;;
 	*)
 		[[ $MOGU_CPUS =~ ^[1-9][0-9]*$ ]] || { echo 'MOGU_CPUS must be a positive integer or all' >&2; exit 2; }
@@ -33,8 +40,12 @@ case ${MOGU_CPUS:-} in
 esac
 export MOGU_CPUS=$limit _MOGU_LOCAL_CPUS=$limit
 if (( ${#cpus[@]} )); then
+	# Full verification already reserves desktop CPUs. Still yield, but
+	# don't starve real-time plugin callbacks behind other CPU-heavy jobs.
+	penalty=10
+	if $full; then penalty=5; fi
 	IFS=,
-	exec nice -n 10 taskset -c "${cpus[*]:0:limit}" "$@"
+	exec nice -n "$penalty" taskset -c "${cpus[*]:0:limit}" "$@"
 fi
 # Without Linux affinity, at least lower priority and limit Go's parallelism.
 export GOMAXPROCS=${GOMAXPROCS:-$limit}

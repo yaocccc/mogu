@@ -12,11 +12,14 @@ import uuid
 
 # Refuse to persist even fixture data in a personal home or real worktree.
 ROOT = next((d for d in Path.home().resolve(strict=True).parents
-             if d.parent == Path('/tmp') and d.name.startswith('mogu-e2e.')), None)
+             if d.name.startswith('mogu-e2e.')), None)
 if ROOT is None:
     sys.exit(2)
 HOME = Path(os.environ['CODEX_HOME']).resolve(strict=True)
-if not (ROOT.parent == Path('/tmp') and re.fullmatch(r'mogu-e2e\.[\w-]+', ROOT.name)
+# Go wire cases use a short, per-case root under their private shard.
+# Require cwd and CODEX_HOME inside that case, not merely the outer sandbox.
+if not ((ROOT.parent == Path('/tmp') or ROOT.parent.match('/tmp/mogu-e2e.??????'))
+        and re.fullmatch(r'mogu-e2e\.[\w-]+', ROOT.name)
         and HOME.is_relative_to(ROOT) and Path.home().resolve().is_relative_to(ROOT)
         and Path.cwd().is_relative_to(ROOT) and sys.argv[1:] == ['app-server']):
     sys.exit(2)

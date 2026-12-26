@@ -7,7 +7,12 @@ cd "$(dirname "$0")/.."
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
 bin="$MOGU_E2E/bin"
 mkdir -m 700 "$bin"
-bash tests/local-cpu.sh go build -o "$bin/" ./cmd/mogud ./cmd/mogu
+if (( $# )); then
+    [[ $# == 1 && $1 == /* && -x $1/mogud && -x $1/mogu ]]
+    ln -s "$1/mogud" "$1/mogu" "$bin/"
+else
+    bash tests/local-cpu.sh go build -o "$bin/" ./cmd/mogud ./cmd/mogu
+fi
 bash tests/local-cpu.sh go build -o "$bin/probe" ./cmd/mogud/testdata/native-wire.go
 ln -s "$MOGU_SRC/internal/daemon/testdata/handoff_pi.py" "$bin/pi"
 ln -s "$MOGU_SRC/tests/fake_codex_app_server.py" "$bin/codex"

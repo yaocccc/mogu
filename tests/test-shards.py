@@ -1,4 +1,5 @@
 """Balance the current -test.list, never decide which tests to run from cache."""
+import re
 import sys
 from pathlib import Path
 
@@ -31,9 +32,11 @@ def schedule(names, slots, cache):
         'TestControllerPiAbortMissingAck': 5.4,
         'TestReconcileRoutedPi': 4.9 if 'race' in cache.name else 3.7,
         'TestHandledReceiptRetries': 3.6,
-        'TestCodexFirstSendModelCheck': 2.5,
+        'TestCodexFirstSendModelCheck': 5.8 if 'race' in cache.name else 2.5,
+        'TestPeerBacklogDropsOnlyStalledSubscriber': 6.0 if 'race' in cache.name else 3.4,
+        'TestSearchListPageOneAtomicUnderConcurrentWrites': 5 if 'race' in cache.name else 0.4,
         'TestDashboardLayoutNeverOverflows': 1.5 if 'race' in cache.name else 0.3,
-        'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 2,
+        'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 0.2,
         'TestCloseReclaimsDescendants': 2,
         'TestSlowPreACKDialog': 1.4,
         'TestPreACKDialogRespectsCallerDeadline': 1.4,
@@ -59,6 +62,18 @@ if __name__ == '__main__':
     names = [line.strip() for line in sys.stdin if line.startswith(('Test', 'Fuzz', 'Example'))]
     if not names:
         sys.exit('No tests discovered')
+    if sys.argv[3:]:
+        # The planner supplies one obligation per changed test or feature.
+        # A stale/empty match widens *before* execution, never after failure.
+        selected = set()
+        for pattern in sys.argv[3:]:
+            matches = [name for name in names if re.fullmatch(pattern, name)]
+            if not matches:
+                print(f'No match for {pattern}; checking whole package', file=sys.stderr)
+                break
+            selected.update(matches)
+        else:
+            names = [name for name in names if name in selected]
     print(len(names))
     for shard in schedule(names, int(sys.argv[1]), Path(sys.argv[2])):
         print('|'.join(shard))

@@ -62,15 +62,18 @@ func TestUndeclaredActions(t *testing.T) {
 		m := e.newEdgeSession(e.pi, "limited")
 		e.submitCompleted(t, m.Session, e.pi, "ask", "first")
 		user := usersUntil(e.w, m.Session, 1, func(s proto.Snapshot) bool {
-			return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available"
+			// Wait for the settled leaf's get_entries proof, not the live user alias.
+			return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available" && userIDs(s.Items)[0] == "e0/0"
 		})[0]
 		p := piScenarioRun{t: t, edgeFixture: e}
-		beforeCompact := len(p.journal("compact"))
-		e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
-		require.That(t, len(p.journal("compact")) == beforeCompact+1, "plain compact on published session was not preserved")
 		before := len(p.journal("get_entries"))
 		err := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{Session: m.Session, Entry: user}), nil)
 		require.That(t, err != nil && err.Reason == "unsupported_fork" && len(p.journal("get_entries")) == before, err, before, len(p.journal("get_entries")))
+
+		// compaction_end starts its own asynchronous get_entries proof.
+		beforeCompact := len(p.journal("compact"))
+		e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
+		require.That(t, len(p.journal("compact")) == beforeCompact+1, "plain compact on published session was not preserved")
 
 		e.submit(m.Session, e.pi, "active", "/controller-hold", "accepted")
 		in := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "later", Intent: "steer", Text: "unavailable"}

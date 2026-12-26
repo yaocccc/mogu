@@ -46,7 +46,7 @@ endif
 
 # Full verification gate: gofmt, vet, docs, infra self-tests, Web unit+build, first-run, Go -race, and all E2E.
 verify:
-	@$(local_cpu) python3 -u tests/verify.py
+	@$(local_cpu) --verify python3 -u tests/verify.py
 
 # On-demand stress, large-payload, and repeat (-count=REPEAT) checks.
 test-stress:

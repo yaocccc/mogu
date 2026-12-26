@@ -1,13 +1,13 @@
 // The input box against the fake Pi: completion, model panel, steering and
 // stopping a run, attachments, phone layout and dark theme, the controls in
 // the box and the state under it (context ring, Git, hints) at every
-// conversation width, read-only, and queued messages in the conversation.
+// conversation width and read-only sessions. See queue.spec.mjs for the queue.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot, startDraft } from './helpers.mjs'
-import { routeRPC } from './rpc.mjs'
+import { routeRPC, snapshotOrPatchMeta } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
 const proj = process.env.MOGU_E2E ? join(process.env.MOGU_E2E, 'proj') : ''
@@ -511,11 +511,6 @@ test('320px: a long backend and speed icons leave room for the model beside Stop
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
 })
 
-function snapshotOrPatchMeta(f) {
-  if (f.result?.meta && 'revision' in f.result) return f.result.meta
-  if (f.event === 'session.patch') return f.data?.meta
-}
-
 test('a read-only session: controls are off, the reason is shown', async () => {
   // The fake Pi never runs under another writer: mark every snapshot read-only.
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { routeRPC: () => ({
@@ -576,65 +571,4 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   assert.deepEqual(errors, [])
   console.log('screenshots', s)
   await context.close()
-})
-
-const QUEUE = ['turn left at the next step', 'then summarise what changed']
-async function queuePage(viewport, colorScheme) {
-  const resumed = []
-  const opened = await site.open(viewport, { colorScheme, routeRPC: () => ({
-    request(f) {
-      if (f.method === 'session.resumePending') {
-        resumed.push(f.params)
-        return { id: f.id, result: {} }
-      }
-    },
-    response(f) {
-      const meta = snapshotOrPatchMeta(f)
-      if (!meta?.logicalId || meta.phase !== 'live' || meta.busy) return
-      meta.queuePaused = true
-      meta.pendingOperations = QUEUE.map((_, i) => ({ logicalId: meta.logicalId, operationId: 'q' + i, state: 'queued', intent: 'next' }))
-      meta.queuedPreviews = Object.fromEntries(QUEUE.map((text, i) => ['q' + i, { text }]))
-      return f
-    },
-  }) })
-  const { page } = opened
-  await sendSettled(page, 'hi queue')
-  await page.getByTestId('queued-message').first().waitFor({ timeout: 10000 })
-  return { ...opened, resumed }
-}
-
-test('queued messages: visible in the conversation with cancel and resume', async () => {
-  const { context, page, errors, resumed } = await queuePage({ width: 1440, height: 900 }, 'light')
-  assert.equal(await page.getByTestId('queue-cancel').count(), 2)
-  assert.deepEqual(await page.getByTestId('queued-message').allInnerTexts(), QUEUE)
-  assert.equal(await page.getByTestId('queued-label').innerText(), 'Queued · 2')
-  const dashed = await page.getByTestId('queued-message').first().evaluate((el) => getComputedStyle(el).borderStyle)
-  assert.notEqual(dashed, 'dashed')
-  // Aligned with your own bubbles on the right.
-  const user = await page.locator('[data-role="user"] > div').last().boundingBox()
-  const q = await page.getByTestId('queued-message').first().boundingBox()
-  assert.ok(Math.abs(user.x + user.width - (q.x + q.width)) <= 1, 'queued bubbles keep the user side')
-  const desktop = await shot(page, 'composer-queued-light')
-
-  await page.getByTestId('queue-resume').click()
-  await poll(() => resumed.length === 1, 5000, 'resume not requested')
-  assert.ok(resumed[0].session)
-  assert.deepEqual(errors, [])
-  await context.close()
-
-  const shots = [desktop]
-  for (const [name, viewport, scheme] of [
-    ['composer-queued-dark', { width: 1440, height: 900 }, 'dark'],
-    ['composer-queued-phone-light', { width: 390, height: 844 }, 'light'],
-    ['composer-queued-phone-dark', { width: 390, height: 844 }, 'dark'],
-  ]) {
-    const p = await queuePage(viewport, scheme)
-    const bubble = await p.page.getByTestId('queued-message').last().boundingBox()
-    assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= viewport.width, name + ': bubble leaves the screen')
-    await p.page.getByTestId('queue-resume').waitFor()
-    shots.push(await shot(p.page, name))
-    assert.deepEqual(p.errors, [])
-    await p.context.close()
-  }
-  console.log('screenshots', ...shots)
 })

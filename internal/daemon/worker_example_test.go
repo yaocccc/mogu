@@ -13,8 +13,6 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// workerUsageServer loads and compiles the real example in an isolated
-// daemon, not a test declaration.
 const workerExampleLive = `{"kind":"worker-ui","batchId":"fixture-batch","status":"running",
   "startedAt":1000,"snapshotAt":3000,"total":2,"completed":0,"tasks":[
     {"index":7,"mode":"implement","title":"Port worker cards","objective":"Port worker cards objective",
@@ -105,8 +103,31 @@ func workerExampleBlock(t *testing.T, task *view.PluginView, label string) view.
 	return view.DisplayBlock{}
 }
 
-func TestWorkerExampleModeHeader(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+// Compile the real example once under its normal onLoad budget. The registry
+// is immutable; each projection gets its own items, handles and action scope.
+// Tests exercising the manager, summaries or reload still own a fresh server.
+type workerViewCases struct{ views *toolview.Registry }
+
+func TestWorkerExampleViews(t *testing.T) {
+	c := workerViewCases{views: workerUsageServer(t).plugins.toolViews()}
+	t.Run("ModeHeader", c.ModeHeader)
+	t.Run("Projection", c.Projection)
+	t.Run("Report", c.Report)
+	t.Run("FoldedOutcomes", c.FoldedOutcomes)
+	t.Run("FinalMetricsAndActivity", c.FinalMetricsAndActivity)
+	t.Run("ActivityPreview", c.ActivityPreview)
+	t.Run("Guards", c.Guards)
+	t.Run("StableTargets", c.StableTargets)
+	t.Run("TwelveTaskActions", c.TwelveTaskActions)
+	t.Run("NoRecordingFailure", c.NoRecordingFailure)
+	t.Run("LongBatch", c.LongBatch)
+	t.Run("DeferredRunningCard", c.DeferredRunningCard)
+	t.Run("BrokenRecordingsFitCardBudget", c.BrokenRecordingsFitCardBudget)
+	t.Run("LeanRunningSnapshot", c.LeanRunningSnapshot)
+}
+
+func (c workerViewCases) ModeHeader(t *testing.T) {
+	r := c.views
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","status":"running",
 		"startedAt":1000,"snapshotAt":42000,"total":4,"completed":1,"tasks":[
 		{"index":0,"mode":"executor","title":"Port","status":"completed","startedAt":1000,"finishedAt":5000},
@@ -177,8 +198,8 @@ func TestWorkerExampleRunningSummary(t *testing.T) {
 	require.That(t, r.Summary(source, "pi", []view.Item{latest}) == nil)
 }
 
-func TestWorkerExampleProjection(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) Projection(t *testing.T) {
+	r := c.views
 	item := view.Item{ID: "worker-result", ToolName: "functions.worker", Role: "tool", Running: true,
 		Arguments: json.RawMessage(`{"tasks":[{"objective":"FROM_ARGS","constraints":"SECRET"}]}`),
 		Text:      `{"summary":["FROM_TEXT"]}`, Details: json.RawMessage(workerExampleLive)}
@@ -220,8 +241,8 @@ func TestWorkerExampleProjection(t *testing.T) {
 	require.That(t, len(live) == 2 && live[0] == want && len(final) == 0, live)
 }
 
-func TestWorkerExampleReport(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) Report(t *testing.T) {
+	r := c.views
 	item := view.Item{ID: "worker-result", ToolName: "worker", Role: "toolResult", Details: json.RawMessage(`{
   "kind":"worker-ui","batchId":"report","startedAt":1000,"finishedAt":6000,"status":"blocked",
   "controlErrors":[{"message":"Cancel was rejected"}],"tasks":[
@@ -288,8 +309,8 @@ func TestWorkerExampleReport(t *testing.T) {
 	}
 }
 
-func TestWorkerExampleFoldedOutcomes(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) FoldedOutcomes(t *testing.T) {
+	r := c.views
 	for _, status := range []string{`"status":"completed",`, `"payload":{"status":"completed"},`, ""} {
 		item := view.Item{ID: "worker-result", ToolName: "worker", HasResult: true, Details: json.RawMessage(`{
 			"kind":"worker-ui",` + status + `
@@ -306,8 +327,8 @@ func TestWorkerExampleFoldedOutcomes(t *testing.T) {
 	}
 }
 
-func TestWorkerExampleFinalMetricsAndActivity(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) FinalMetricsAndActivity(t *testing.T) {
+	r := c.views
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(`{
 		"kind":"worker-ui","status":"completed","startedAt":1000,"snapshotAt":4000,
 		"payload":{"message":"Task interrupted","reason":"Missing permissions"},
@@ -332,8 +353,8 @@ func TestWorkerExampleFinalMetricsAndActivity(t *testing.T) {
 	workerExampleContains(t, item.Details, "Task interrupted", "Missing permissions")
 }
 
-func TestWorkerExampleActivityPreview(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) ActivityPreview(t *testing.T) {
+	r := c.views
 	long := strings.Repeat("界", 120)
 	const latest = `,{"detail":[]},{"detail":0},{"detail":""},{"detail":null},{"type":"notice"}`
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(fmt.Sprintf(`{
@@ -393,8 +414,8 @@ func TestWorkerExampleActivityPreview(t *testing.T) {
 	}
 }
 
-func TestWorkerExampleGuards(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) Guards(t *testing.T) {
+	r := c.views
 	for _, tc := range []struct{ driver, name, details string }{
 		{"codex", "worker", workerExampleLive}, // independent host view, never this plugin
 		{"pi", "not_worker", workerExampleLive},
@@ -428,8 +449,8 @@ func TestWorkerExampleGuards(t *testing.T) {
 	workerExampleMarker(t, rows[0], "[loading]", "accent", "running")
 }
 
-func TestWorkerExampleStableTargets(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) StableTargets(t *testing.T) {
+	r := c.views
 	item := view.Item{ID: "parent", ToolName: "worker", Details: json.RawMessage(workerExampleLive)}
 	row := r.Display("pi", item).Blocks[0].Rows[0]
 	require.That(t, row.Action != nil && row.Key == "7", row)
@@ -454,8 +475,8 @@ func TestWorkerExampleStableTargets(t *testing.T) {
 	}
 }
 
-func TestWorkerExampleTwelveTaskActions(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) TwelveTaskActions(t *testing.T) {
+	r := c.views
 	activities := []struct{ label, detail string }{
 		{"bash", "make test PKG=./internal/daemon RUN='Worker|ToolDisplay|PluginToolView' JOBS=2 MOGU_CPUS=4"},
 		{"thinking", "正在检查任务详情是否能在历史刷新后继续显示实时思考与执行记录，并确认无记录时只回退到当前任务的报告和相关上下文，不影响批次内其他任务。"},
@@ -489,8 +510,8 @@ func TestWorkerExampleTwelveTaskActions(t *testing.T) {
 	}
 }
 
-func TestWorkerExampleNoRecordingFailure(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) NoRecordingFailure(t *testing.T) {
+	r := c.views
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","tasks":[
 		{"index":11,"title":"Verify","status":"failed","error":{"message":"Start rejected"},
 		 "context":{"path":"a.go"},"activities":[{"label":"read","detail":"a.go"}]},
@@ -519,8 +540,8 @@ func TestWorkerExampleNoRecordingFailure(t *testing.T) {
 	require.That(t, !strings.Contains(string(marshal(rows)), "PRIVATE"), rows[2])
 }
 
-func TestWorkerExampleLongBatch(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) LongBatch(t *testing.T) {
+	r := c.views
 	var paths []string
 	for i := range 24 {
 		paths = append(paths, fmt.Sprintf("internal/daemon/extensions/subsession/fixtures/session_%02d_test.go", i))
@@ -567,10 +588,10 @@ func TestWorkerExampleLongBatch(t *testing.T) {
 
 // A running batch can exceed the window and the detail budget while its card
 // still fits. The deferred marker keeps the compact card and tool identity.
-func TestWorkerExampleDeferredRunningCard(t *testing.T) {
+func (c workerViewCases) DeferredRunningCard(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.nativeRef.Key.Kind = "pi"
-	h.displayViews = workerUsageServer(t).plugins.toolViews()
+	h.displayViews = c.views
 	objective := strings.Repeat("Long objective text. ", 1<<10)
 	var tasks []map[string]any
 	for i := range 4 {
@@ -608,8 +629,8 @@ func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 	require.That(t, h.snapshot.Items[0].Display == nil, "native item modified")
 }
 
-func TestWorkerExampleBrokenRecordingsFitCardBudget(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) BrokenRecordingsFitCardBudget(t *testing.T) {
+	r := c.views
 	// Opaque third-party references must not affect the task brief or report.
 	var tasks []string
 	for i, title := range []string{"Missing recording", "Incomplete recording", "No recording", "Invalid recording", "Slow recording"} {
@@ -638,8 +659,8 @@ func TestWorkerExampleBrokenRecordingsFitCardBudget(t *testing.T) {
 // A lean running snapshot drops each task's objective to an empty string,
 // omits results and the payload, and keeps at most the latest activity. Cards
 // and tasks stay intact without inventing a task brief.
-func TestWorkerExampleLeanRunningSnapshot(t *testing.T) {
-	r := workerUsageServer(t).plugins.toolViews()
+func (c workerViewCases) LeanRunningSnapshot(t *testing.T) {
+	r := c.views
 	details := `{"kind":"worker-ui","batchId":"lean","limit":2,"startedAt":1000,"snapshotAt":9000,
 		"total":2,"completed":1,"tasks":[
 		{"index":0,"mode":"executor","title":"Fix parser","objective":"","status":"completed","requestedPreset":"normal",

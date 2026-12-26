@@ -9,7 +9,7 @@
 // Run with: bash scripts/e2e.sh e2e/shell.spec.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertColumnsAligned, browserFixture, contentColumns, env, pickWidth, sendSettled, shot, poll } from './helpers.mjs'
+import { afterLayout, assertColumnsAligned, browserFixture, contentColumns, env, pickWidth, sendSettled, shot, poll, waitForPalette } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 const site = browserFixture()
@@ -144,13 +144,7 @@ test('conversation width: 900 by default, 760 and 1200 from Settings, aligned wi
 
 test('Markdown: 15px / 1.7 reading text, wrapping paths, scrolling code and tables', async () => {
   const shots = []
-  for (const [name, viewport, scheme] of [
-    ['desktop-light', { width: 1440, height: 900 }, 'light'],
-    ['desktop-dark', { width: 1440, height: 900 }, 'dark'],
-    ['phone-light', { width: 390, height: 844 }, 'light'],
-    ['phone-dark', { width: 390, height: 844 }, 'dark'],
-  ]) {
-    const { context, page, errors } = await sample(viewport, scheme)
+  async function checkMarkdown(page, name) {
     const md = page.locator('[data-testid="markdown"]', { hasText: 'MD_SAMPLE_END' }).first()
     const m = await md.evaluate((el) => {
       const p = el.querySelector('p')
@@ -227,6 +221,26 @@ test('Markdown: 15px / 1.7 reading text, wrapping paths, scrolling code and tabl
     shots.push(await shot(page, 'shell-markdown-' + name))
     await md.locator('table').first().scrollIntoViewIfNeeded()
     shots.push(await shot(page, 'shell-markdown-' + name + '-table'))
+  }
+
+  for (const [device, viewport, cold, switched] of [
+    ['desktop', { width: 1440, height: 900 }, 'light', 'dark'],
+    ['phone', { width: 390, height: 844 }, 'dark', 'light'],
+  ]) {
+    const { context, page, errors } = await sample(viewport, cold)
+    const transcript = page.getByTestId('transcript')
+    await waitForPalette(page, cold)
+    await afterLayout(page)
+    const start = await transcript.evaluate(el => el.scrollTop)
+    await checkMarkdown(page, `${device}-${cold}`)
+    assert.deepEqual(errors, [])
+
+    // Start the second toolbar, heading and table scrolls from the same position.
+    await transcript.evaluate((el, top) => { el.scrollTop = top }, start)
+    await page.emulateMedia({ colorScheme: switched })
+    await waitForPalette(page, switched)
+    await afterLayout(page)
+    await checkMarkdown(page, `${device}-${switched}`)
     assert.deepEqual(errors, [])
     await context.close()
   }

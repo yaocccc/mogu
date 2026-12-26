@@ -156,7 +156,8 @@ if SESSION_FILE.exists() and SESSION_FILE.stat().st_size > 0:
     header, *ENTRIES = records
     SESSION_ID = header['id']
 else:
-    SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # The runner owns ROOT and Pi reserves the --session path. A writer
+    # still starting on cancellation must never recreate a deleted sandbox.
     if os.getenv('MOGU_TEST_EMPTY_SESSION') == '1':
         SESSION_ID = str(uuid.uuid4())
     persist({'type': 'session', 'version': 3, 'id': SESSION_ID, 'cwd': os.getcwd(),
@@ -323,7 +324,7 @@ def worker_details(tasks, status, snapshot):
             'startedAt': 1000, 'total': len(tasks), 'completed': done, 'tasks': tasks}
 
 
-def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0):
+def tool_turn(prompt, name, args, updates, final_text, final_details):
     # One synthetic tool round trip: assistant tool call, execution events, a
     # persisted toolResult and a closing assistant reply.
     global BUSY
@@ -337,8 +338,14 @@ def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0)
     for partial in updates:
         emit({'type': 'tool_execution_update', 'toolCallId': call_id, 'toolName': name, 'args': args, 'partialResult': partial})
         time.sleep(.05)
-    if pause:
-        time.sleep(pause)
+    if name == 'worker':
+        # Keep the running report available until its reader has opened it.
+        # Completed-only tests do not need to wait for a simulated task.
+        deadline = time.monotonic() + 15
+        while (ROOT / 'hold-worker-result').exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError('worker report gate was not released')
+            time.sleep(.01)
     result = {'content': [{'type': 'text', 'text': final_text}]}
     if final_details is not None:
         result['details'] = final_details
@@ -370,7 +377,7 @@ def worker_turn(prompt):
                          'validation': [{'command': 'go test ./...', 'result': 'passed', 'details': 'fixture'}]}, 6000, transcript=T_DONE)]
     updates = [{'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(first, 'running', 2000)},
                {'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(second, 'running', 3000)}]
-    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), pause=1.5)
+    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000))
 
 
 def big_turn(prompt):
@@ -731,7 +738,11 @@ try:
             for delta in ('Fixture ', 'prompt ', 'completed'):
                 emit({'type': 'message_update', 'assistantMessageEvent': {
                     'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
-                time.sleep(.03)
+                # The multi-page transcript fixture has its own browser
+                # checkpoints. Keep every native delta without adding ~7s
+                # of typing delay just to populate its history.
+                if not c['message'].startswith('BULK_'):
+                    time.sleep(.03)
             assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop', **extra)
             emit({'type': 'message_end', 'message': assistant['message']})
             BUSY = False
