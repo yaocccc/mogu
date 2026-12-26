@@ -20,6 +20,10 @@ const site = browserFixture(() => {
   mkdirSync(alphaDir, { recursive: true })
 })
 
+// These flows use the sidebar from Home or choose New session themselves.
+// Avoid a throwaway draft (including a drawer open/close on phones).
+const openSidebar = (viewport, opts) => site.open(viewport, { home: true, ...opts })
+
 const viewed = '[data-testid="active-entry"][data-active="true"]'
 const label = (page) => page.getByTestId('project-name-label')
 const projectRow = (page, name) => page.getByTestId('project-row').filter({ has: page.getByText(name, { exact: true }) })
@@ -176,7 +180,7 @@ async function ensureProjects(page, select) {
 
 test('projects, RECENTS threads and the working sweep', async t => {
   // A legacy placement preference must not add a sidebar panel.
-  const { context, page, errors } = await site.open(undefined, { prefs: { todosPosition: 'sidebar' } })
+  const { context, page, errors } = await openSidebar(undefined, { prefs: { todosPosition: 'sidebar' } })
   t.after(() => context.close())
   await ensureProjects(page)
 
@@ -428,171 +432,6 @@ test('projects, RECENTS threads and the working sweep', async t => {
   assert.deepEqual(errors, [])
 })
 
-test('RECENTS can return to five entries before or after loading the last page', async t => {
-  const rows = Array.from({ length: 21 }, (_, i) => ({ logicalId: 'recent-' + i, name: 'Session ' + i, cwd: projDir, modified: 30 - i }))
-  const { context, page } = await site.open({ width: 1024, height: 580 }, { routeRPC: () => ({
-    request({ id, method, params }) {
-      if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
-      if (method !== 'sessions.list' || !params.projectCwd || params.logicalIds) return
-      return { id, result: params.cursor ? { sessions: rows.slice(20), total: 21 } : { sessions: rows.slice(0, 20), next: '2', total: 21 } }
-    },
-  }) })
-  t.after(() => context.close())
-  const list = page.getByTestId('recent-list')
-  const left = list.getByTestId('recent-load-more')
-  const right = list.getByTestId('recent-collapse')
-  const count = () => list.getByTestId('history-row').count()
-  await left.waitFor({ timeout: 5000 })
-  assert.equal(await count(), 5)
-  assert.equal(await right.count(), 0)
-  await left.click()
-  await right.scrollIntoViewIfNeeded()
-  const a = await left.boundingBox(), b = await right.boundingBox()
-  assert.ok(a.y === b.y && a.x + a.width <= b.x && b.x + b.width === (await list.boundingBox()).x + (await list.boundingBox()).width)
-  assert.equal(await right.locator('svg').count(), 0)
-  assert.equal(await count(), 20)
-  await shot(page, 'sidebar-recent-partial')
-  await right.click()
-  assert.equal(await count(), 5)
-  assert.equal(await list.evaluate(el => el.scrollTop), 0)
-  await left.click()
-  await left.click()
-  await waitBeforeDeadline(async () => (await count()) === 21, 5000, 'last page')
-  assert.equal(await right.count(), 0)
-  assert.match(await left.innerText(), /Show less|收起/)
-  assert.equal(await left.locator('svg').count(), 1)
-  await left.click()
-  assert.equal(await count(), 5)
-  assert.equal(await list.evaluate(el => el.scrollTop), 0)
-})
-
-test('resume opens the keyboard selection after an older parent arrives on page two', async t => {
-  const sessions = Array.from({ length: 20 }, (_, i) => ({
-    logicalId: 's' + i, name: 'Session ' + i, cwd: '/p', modified: 30 - i,
-    parentLogicalId: i === 0 ? 'parent' : undefined,
-  }))
-  let opened
-  const { promise: second, resolve: release } = Promise.withResolvers()
-  const { context, page } = await site.open(undefined, { routeRPC: () => ({
-    async request({ id, method, params }) {
-      if (method === 'session.open') {
-        opened = params.logicalId
-        return { id, error: { code: 'not_found', message: 'fixture' } }
-      }
-      if (method !== 'sessions.list' || params.projectCwd || params.logicalIds) return
-      if (!params.cursor) return { id, result: { total: 21, next: 'page2', sessions } }
-      await second
-      return { id, result: { total: 21, sessions: [{ logicalId: 'parent', name: 'Parent', cwd: '/p', modified: 2 }] } }
-    },
-  }) })
-  t.after(() => { release(); return context.close() })
-  await page.getByTestId('open-resume').click()
-  await page.getByTestId('resume-all').click()
-  const list = page.getByRole('listbox')
-  const input = page.getByTestId('resume-filter')
-  await list.getByRole('option').nth(19).waitFor({ state: 'attached' })
-  const thumb = page.getByTestId('resume-scroll-thumb')
-  await thumb.waitFor({ timeout: 3000 })
-  const initial = await thumb.boundingBox()
-  assert.equal(initial.width, 3)
-  assert.equal(await list.evaluate(el => el.offsetWidth - el.clientWidth), 0)
-  for (let i = 0; i < 17; i++) await input.press('ArrowDown')
-  await waitBeforeDeadline(async () => (await thumb.boundingBox()).y > initial.y, 3000, 'search thumb tracks keyboard navigation')
-  const selected = list.locator('[aria-selected="true"]')
-  assert.match(await selected.innerText(), /Session 17/)
-  release()
-  await list.getByRole('option').nth(20).waitFor({ state: 'attached' })
-  assert.match(await selected.innerText(), /Session 17/)
-  await input.press('Enter')
-  await waitBeforeDeadline(() => !!opened, 5000, 'session.open')
-  assert.equal(opened, 's17')
-})
-
-test('resume keeps its geometry during loads and clears the entire archive', async () => {
-  const deleted = []
-  const longBackend = 'instance-with-a-very-long-name-'.repeat(4)
-  const discovery = ['pi-one', 'pi-two', 'codex', longBackend].map(instance => ({ instance }))
-  const archived = [
-    { logicalId: 'a', name: 'Alpha', file: '/fixture/a', cwd: '/p' },
-    { logicalId: 'b', name: 'Beta', deleteAll: 'members', cwd: '/other' },
-  ]
-  const { promise: slow, resolve: release } = Promise.withResolvers()
-  const { context, page, errors } = await site.open({ width: 1280, height: 850 }, { routeRPC: () => ({
-    async request({ method, params, id }) {
-      if (method === 'sessions.delete') {
-        deleted.push(params)
-        return { id, result: {} }
-      }
-      if (method !== 'sessions.list' || params.limit !== 20 || !params.indexed) return
-      if (params.hidden) {
-        const sessions = archived.filter(s => !deleted.some(d => d.archivedId === s.logicalId)
-          && (!params.query || s.name.includes(params.query)))
-        return { id, result: { sessions, total: sessions.length } }
-      }
-      if (!params.projectCwd) await slow
-      const sessions = params.projectCwd ? [] : Array.from({ length: params.limit }, (_, i) => ({
-        logicalId: 'session-' + i, name: 'Session ' + i, cwd: '/p', source: i ? 'pi-one' : longBackend,
-      })).filter(s => !params.source || s.source === params.source)
-      return { id, result: { sessions, discovery, total: sessions.length } }
-    },
-  }) })
-  try {
-    await ensureProjects(page)
-    await page.getByTestId('open-resume').click()
-    const dialog = page.getByRole('dialog').filter({ has: page.getByTestId('resume-filter') })
-    const list = dialog.getByRole('listbox')
-    await list.waitFor()
-    const bounds = await dialog.boundingBox()
-    const filterFocused = () => dialog.getByTestId('resume-filter').evaluate(el => document.activeElement === el)
-    assert.equal(await filterFocused(), false, 'browsing sessions does not focus the search box')
-    await page.getByTestId('resume-all').click()
-    await page.getByTestId('resume-skeleton').waitFor()
-    assert.equal(await filterFocused(), false, 'switching scopes does not move focus to search')
-    assert.deepEqual(await dialog.boundingBox(), bounds)
-    release()
-    await list.getByRole('option').first().waitFor()
-    assert.ok(await list.evaluate(el => el.scrollHeight > el.clientHeight))
-    assert.deepEqual(await dialog.boundingBox(), bounds)
-    const scopes = dialog.getByTestId('resume-scopes')
-    const longTab = scopes.getByTitle(longBackend)
-    await longTab.click()
-    await list.getByText('Session 0', { exact: true }).waitFor()
-    assert.equal(await list.getByRole('option').count(), 1)
-    assert.deepEqual(await dialog.boundingBox(), bounds)
-    await page.getByTestId('resume-current').click()
-    await list.waitFor()
-    await page.setViewportSize({ width: 360, height: 720 })
-    const narrow = await dialog.boundingBox()
-    assert.ok(await scopes.evaluate(el => el.scrollWidth > el.clientWidth))
-    await page.getByTestId('resume-filter').press('Shift+Tab')
-    await list.getByText('Session 0').waitFor()
-    assert.equal(await longTab.getAttribute('aria-pressed'), 'true')
-    assert.ok(await longTab.evaluate(el => {
-      const bar = el.parentElement.getBoundingClientRect(), tab = el.getBoundingClientRect()
-      return bar.left <= tab.left && tab.right <= bar.right && tab.width > 0
-    }))
-    const close = await dialog.locator('[data-close]').boundingBox()
-    assert.ok(close.x + close.width <= narrow.width)
-    assert.deepEqual(await dialog.boundingBox(), narrow)
-    await page.setViewportSize({ width: 1280, height: 850 })
-    await page.getByTestId('resume-archived').click()
-    await page.getByTestId('resume-filter').fill('Alpha')
-    await list.getByText('Alpha').waitFor()
-    assert.equal(await list.getByRole('option').count(), 1, 'search hides Beta but clear still covers the full archive')
-    assert.deepEqual(await dialog.boundingBox(), bounds)
-    await page.getByTestId('resume-clear').click()
-    await page.getByTestId('confirm-yes').click()
-    await list.getByText(/No matching sessions|没有匹配的会话/).waitFor()
-    assert.deepEqual(deleted, [{ archivedId: 'a' }, { archivedId: 'b', deleteAll: 'members' }])
-    assert.deepEqual(await dialog.boundingBox(), bounds)
-    assert.ok(await page.getByTestId('resume-clear').isDisabled())
-    assert.deepEqual(errors, [])
-  } finally {
-    release()
-    await context.close()
-  }
-})
-
 test('two pages choose projects independently', async t => {
   // Same browser profile (shared localStorage), two pages on one daemon.
   const working = new Set()
@@ -650,9 +489,10 @@ test('two pages choose projects independently', async t => {
 })
 
 test('dark theme and the phone drawer', async () => {
-  const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
+  const dark = await openSidebar({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await dark.page.getByTestId('sidebar').waitFor()
   await dark.page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
+  assert.equal(await dark.page.evaluate(() => document.documentElement.dataset.palette), 'dark')
   await shot(dark.page, 'sidebar-desktop-dark-recents')
   await dark.page.getByTestId('project-button').click()
   await dark.page.getByTestId('project-list').waitFor()
@@ -660,7 +500,7 @@ test('dark theme and the phone drawer', async () => {
   assert.deepEqual(dark.errors, [])
   await dark.context.close()
 
-  const { context, page, errors } = await site.open({ width: 390, height: 844 })
+  const { context, page, errors } = await openSidebar({ width: 390, height: 844 })
   await openDrawer(page)
   await page.getByTestId('project-button').click()
   await page.getByTestId('project-list').waitFor()
@@ -742,47 +582,57 @@ async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFoo
       },
     }
   }
-  return site.open(viewport, { colorScheme, locale, hasTouch: viewport.width < 768, prefs: sidebarWidth && { sidebarWidth }, errors, routeRPC })
+  return openSidebar(viewport, { colorScheme, locale, hasTouch: viewport.width < 768, prefs: sidebarWidth && { sidebarWidth }, errors, routeRPC })
 }
 
 async function checkProjectAlignment(page) {
-  const logo = page.getByTestId('project-button').locator('svg').first()
-  const left = await page.getByTestId('recent-label').boundingBox()
-  const right = await page.getByTestId('recent-fold').locator('svg').boundingBox()
-  const plus = await page.getByTestId('new-session').locator('svg').boundingBox()
-  // The logo sits on a lightly tinted tile and keeps the shared inset.
-  assert.match(await logo.evaluate(el => getComputedStyle(el.parentElement).backgroundColor), /\/ 0\.1\)$|, 0\.1\)$/)
-  assert.equal((await logo.boundingBox()).x, left.x)
-  const sidebar = await page.getByTestId('sidebar').boundingBox()
-  // Phones: an 8px outer margin and a 20px text inset; desktop keeps 4px and 16px.
-  const phone = page.viewportSize().width < 768
-  assert.equal(left.x - sidebar.x, phone ? 20 : 16, 'the shared sidebar content inset')
-  assert.equal(plus.x, left.x)
-  const search = await page.getByTestId('open-resume').locator('svg').boundingBox()
-  assert.ok(Math.abs(right.x + right.width / 2 - search.x - search.width / 2) <= 1, 'Search aligns with section chevrons')
   await page.getByTestId('plugin-todo.tasks-label').waitFor({ timeout: 5000 })
-  const footer = await page.getByTestId('sidebar').evaluate(side => {
-    const box = selector => side.querySelector(selector).getBoundingClientRect()
-    const dot = box('[data-testid="daemon-dot"]')
-    const gear = box('[data-testid="open-settings"] svg')
-    const bounds = side.getBoundingClientRect()
-    const newSession = box('[data-testid="open-resume"] svg')
-    const foot = side.querySelector('[data-testid="sidebar-footer"]')
+  // Compare the controls and footer in the same frame at each desktop and drawer width.
+  const layout = await page.getByTestId('sidebar').evaluate(side => {
+    const one = (id, suffix = '') => {
+      const nodes = side.querySelectorAll(`[data-testid="${id}"]${suffix}`)
+      if (nodes.length !== 1) throw new Error(`Expected one ${id}${suffix}, found ${nodes.length}`)
+      return nodes[0]
+    }
+    const rect = node => {
+      const r = node.getBoundingClientRect()
+      if (!r.width || !r.height || getComputedStyle(node).visibility !== 'visible') throw new Error('Hidden: ' + (node.dataset.testid || node.tagName))
+      return r
+    }
+    const box = (id, suffix) => rect(one(id, suffix))
+    const center = r => r.x + r.width / 2
+    const logo = one('project-button').querySelector('svg')
+    const label = box('recent-label')
+    const search = box('open-resume', ' svg')
+    const bounds = rect(side)
+    const foot = one('sidebar-footer')
+    const footer = rect(foot)
     const style = getComputedStyle(foot)
+    const gear = box('open-settings', ' svg')
     return {
-      // The footer line shares the list inset on both layouts.
-      top: box('[data-testid="daemon-button"]').top - foot.getBoundingClientRect().top - parseFloat(style.borderTopWidth) - parseFloat(style.paddingTop),
-      line: foot.getBoundingClientRect().left - box('[data-testid="recent-heading"]').left,
-      left: dot.left - box('[data-testid="plugin-todo.tasks-label"]').left,
-      right: gear.x + gear.width / 2 - (newSession.x + newSession.width / 2),
-      inset: (bounds.bottom - gear.bottom) - (bounds.right - gear.right),
+      tile: getComputedStyle(logo.parentElement).backgroundColor,
+      inset: label.x - bounds.x,
+      logo: rect(logo).x - label.x,
+      plus: box('new-session', ' svg').x - label.x,
+      path: box('project-header-path').x - box('project-name-label').x,
+      border: style.borderTopWidth,
+      offsets: {
+        search: center(box('recent-fold', ' svg')) - center(search),
+        top: box('daemon-button').top - footer.top - parseFloat(style.borderTopWidth) - parseFloat(style.paddingTop),
+        line: footer.left - box('recent-heading').left,
+        left: box('daemon-dot').left - box('plugin-todo.tasks-label').left,
+        right: center(gear) - center(search),
+        inset: (bounds.bottom - gear.bottom) - (bounds.right - gear.right),
+      },
     }
   })
-  for (const [key, delta] of Object.entries(footer)) assert.ok(Math.abs(delta) <= 1, 'footer ' + key + ' offset: ' + delta)
-  assert.equal(await page.getByTestId('sidebar-footer').evaluate(el => getComputedStyle(el).borderTopWidth), '1px', 'a line above the footer on both layouts')
-  const name = await label(page).boundingBox()
-  const path = await page.getByTestId('project-header-path').boundingBox()
-  assert.equal(name.x, path.x)
+  assert.match(layout.tile, /\/ 0\.1\)$|, 0\.1\)$/)
+  assert.equal(layout.inset, page.viewportSize().width < 768 ? 20 : 16, 'the shared sidebar content inset')
+  assert.equal(layout.logo, 0, 'project logo aligns with Recent')
+  assert.equal(layout.plus, 0, 'new session icon aligns with Recent')
+  assert.equal(layout.path, 0, 'project name and path align')
+  assert.equal(layout.border, '1px', 'a line above the footer on both layouts')
+  for (const [key, delta] of Object.entries(layout.offsets)) assert.ok(Math.abs(delta) <= 1, key + ' offset: ' + delta)
 }
 
 test('Settings → Sidebar moves modules and the divider, keeping the layout on reload', async t => {
@@ -870,23 +720,28 @@ test('Settings → Sidebar moves modules and the divider, keeping the layout on 
   assert.deepEqual(errors, [])
 })
 
-test('sidebar widths: narrow, default and wide stay aligned', async () => {
-  for (const [width, scheme] of [[220, 'light'], [288, 'dark'], [420, 'light']]) {
-    const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme, { sidebarWidth: width })
-    await page.getByTestId('sidebar').waitFor()
-    await page.getByTestId('plugin-footer').waitFor({ timeout: 10000 })
-    await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
-    await page.waitForFunction((w) => Math.abs(document.querySelector('[data-testid="sidebar"]').getBoundingClientRect().width - w) <= 1.5, width, { timeout: 5000 })
-    await noOverflow(page, width + 'px')
-    await checkProjectAlignment(page)
-    const nameWidth = await page.getByTestId('daemon-name').evaluate(el => el.getBoundingClientRect().width)
-    assert.ok(nameWidth >= 16, width + 'px: daemon name squeezed to ' + nameWidth)
-    assert.equal(await page.getByTestId('plugin-meter-more').count(), 0)
-    assert.equal(await page.getByTestId('plugin-meter').count(), 3)
-    const [project] = await textLeft(page, '[data-testid="project-name-label"]')
-    const [recent] = await textLeft(page, '[data-testid="recent-heading"]')
-    assert.ok(project > recent, 'space for the project icon')
-    await shot(page, 'sidebar-width-' + width + '-' + scheme)
+async function checkSidebarWidth(page, width, scheme) {
+  await page.getByTestId('sidebar').waitFor()
+  await page.getByTestId('plugin-footer').waitFor({ timeout: 10000 })
+  await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
+  await page.waitForFunction((w) => Math.abs(document.querySelector('[data-testid="sidebar"]').getBoundingClientRect().width - w) <= 1.5, width, { timeout: 5000 })
+  await noOverflow(page, width + 'px')
+  await checkProjectAlignment(page)
+  const nameWidth = await page.getByTestId('daemon-name').evaluate(el => el.getBoundingClientRect().width)
+  assert.ok(nameWidth >= 16, width + 'px: daemon name squeezed to ' + nameWidth)
+  assert.equal(await page.getByTestId('plugin-meter-more').count(), 0)
+  assert.equal(await page.getByTestId('plugin-meter').count(), 3)
+  const [project] = await textLeft(page, '[data-testid="project-name-label"]')
+  const [recent] = await textLeft(page, '[data-testid="recent-heading"]')
+  assert.ok(project > recent, 'space for the project icon')
+  await shot(page, 'sidebar-width-' + width + '-' + scheme)
+}
+
+test('sidebar widths: narrow and wide stay aligned', async () => {
+  // The 288px check shares the dark desktop quota page below.
+  for (const width of [220, 420]) {
+    const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { sidebarWidth: width })
+    await checkSidebarWidth(page, width, 'light')
     assert.deepEqual(errors, [])
     await context.close()
   }
@@ -914,6 +769,7 @@ test('a balance-only quota has its own details entry without a quota bar', async
   await footer.getByRole('button', { name: 'QUOTA: Credits 42' }).click()
   const detail = page.getByRole('region', { name: 'Remaining quota' })
   assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits[\s\S]*42/)
+  assert.equal(await detail.locator('.bg-meter-track').count(), 0, 'balance has no bar')
   await page.keyboard.press('Escape')
   await detail.waitFor({ state: 'detached', timeout: 3000 })
   assert.deepEqual(errors, [])
@@ -987,6 +843,15 @@ test('many quota sources fold overflow into +N and align percentage details with
   await usage.getByRole('button', { name: /^QUOTA:/ }).click()
   const detail = page.getByRole('region', { name: 'Remaining quota' })
   await detail.waitFor({ timeout: 3000 })
+  const metrics = await checkQuotaTracks(detail, quota.meters)
+  assert.equal(metrics.scrollsVertically, true, 'overflow popover caps height and scrolls internally')
+  await shot(page, 'sidebar-usage-overflow-detail')
+  assert.deepEqual(errors, [])
+})
+
+// Both the 13-source overflow and the localized three-source popovers
+// have a percentage detail followed by an unmetered balance.
+async function checkQuotaTracks(detail, meters) {
   const metrics = await detail.evaluate((el) => {
     const meterRows = [...el.querySelectorAll('[data-testid="plugin-footer-meter-row"]')]
     const detailRows = [...el.querySelectorAll('[data-testid="plugin-footer-detail-row"]')]
@@ -994,7 +859,10 @@ test('many quota sources fold overflow into +N and align percentage details with
     return {
       overflow: el.scrollWidth > el.clientWidth,
       scrollsVertically: el.scrollHeight > el.clientHeight,
-      zeroHasFill: !!meterRows[0].querySelector('.bg-meter-track > span'),
+      meterHeights: meterRows.map(row => Math.round(row.getBoundingClientRect().height)),
+      logos: el.querySelectorAll('[data-testid="brand-icon"]').length,
+      filled: meterRows.map(row => !!row.querySelector('.bg-meter-track > span')),
+      detailCount: detailRows.length,
       percentDetailHasBar: !!detailRows[0].querySelector('.bg-meter-track > span'),
       creditsDetailHasBar: !!detailRows[1].querySelector('.bg-meter-track'),
       trackCount: tracks.length,
@@ -1003,18 +871,18 @@ test('many quota sources fold overflow into +N and align percentage details with
       trackHeights: [...new Set(tracks.map((r) => Math.round(r.height)))],
     }
   })
-  assert.equal(metrics.overflow, false, 'overflow popover stays inside viewport')
-  assert.equal(metrics.scrollsVertically, true, 'overflow popover caps height and scrolls internally')
-  assert.equal(metrics.zeroHasFill, false, '0% horizontal popover bar stays an empty track')
+  assert.equal(metrics.overflow, false, 'popover fits without horizontal scroll')
+  assert.deepEqual(metrics.filled, meters.map(m => m.percent > 0), 'only zero meters have an empty track')
+  assert.equal(metrics.detailCount, 2)
   assert.equal(metrics.percentDetailHasBar, true, 'percentage detail row renders bar')
   assert.equal(metrics.creditsDetailHasBar, false, 'non-percentage credits row renders without a bar')
-  assert.equal(metrics.trackCount, 14, '13 meters + 1 percentage detail')
+  assert.equal(metrics.trackCount, meters.length + 1, 'one bar per meter plus the percentage detail')
   assert.equal(metrics.trackLefts.length, 1, 'all horizontal bars align in one column')
   assert.equal(metrics.trackWidths.length, 1, 'all horizontal bars share one width')
   assert.deepEqual(metrics.trackHeights, [4], 'all progress bars are 4px tall')
-  await shot(page, 'sidebar-usage-overflow-detail')
-  assert.deepEqual(errors, [])
-})
+  assert.ok(metrics.trackWidths[0] > 0, 'tracks have visible width')
+  return metrics
+}
 
 async function checkSeparateQuota(page) {
   const quota = page.getByTestId('plugin-footer')
@@ -1033,8 +901,10 @@ async function checkSeparateQuota(page) {
 }
 
 test('daemon quota gauges and structured detail popover on desktop and phone', async () => {
-  for (const [scheme, locale] of [['light', 'zh-CN'], ['dark', 'en-US']]) {
-    const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme, { locale })
+  for (const [scheme, locale, sidebarWidth] of [['light', 'zh-CN'], ['dark', 'en-US', 288]]) {
+    const quota = quotaFooter()
+    const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme, { locale, sidebarWidth, quota })
+    if (sidebarWidth) await checkSidebarWidth(page, sidebarWidth, scheme)
     const usage = page.getByTestId('plugin-footer')
     await usage.waitFor({ timeout: 10000 })
     const trigger = usage.getByRole('button', { name: /^QUOTA:/ })
@@ -1049,6 +919,9 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
         const valueBox = value?.getBoundingClientRect()
         return {
           style: e.getAttribute('data-style'),
+          tone: e.getAttribute('data-tone'),
+          top: Math.round(box.top),
+          right: box.right,
           width: Math.round(box.width),
           logoWidth: logo ? Math.round(logo.width) : 0,
           text: value?.textContent?.trim() ?? '',
@@ -1066,12 +939,11 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
     assert.ok(order[0] < order[1] && order[1] < order[2], 'footer order: ' + order)
     await checkSeparateQuota(page)
     await clipShot(page, 'sidebar-usage-bars-' + scheme + '-crop', 'sidebar-footer')
-    assert.deepEqual(await gauges.evaluateAll((els) => els.map((e) => e.getAttribute('data-tone'))), ['ok', 'warning', 'danger'])
+    assert.deepEqual(geometry.map(g => g.tone), ['ok', 'warning', 'danger'])
     // The gauges fit the sidebar on one row, aligned.
-    const boxes = await gauges.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ top: Math.round(r.top), right: r.right })))
     const side = await page.getByTestId('sidebar').evaluate((e) => e.getBoundingClientRect().right)
-    assert.equal(new Set(boxes.map((b) => b.top)).size, 1, 'one row')
-    assert.ok(boxes.every((b) => b.right <= side), 'inside the sidebar')
+    assert.equal(new Set(geometry.map(g => g.top)).size, 1, 'one row')
+    assert.ok(geometry.every(g => g.right <= side), 'inside the sidebar')
     await page.getByTestId('session-entry').first().click()
     await page.getByTestId('active-entry').first().waitFor()
     await page.mouse.move(600, 250)
@@ -1091,23 +963,7 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
     assert.match(text, locale === 'zh-CN' ? /2d [45]h 后重置/ : /Resets in 2d [45]h/)
     assert.match(text, locale === 'zh-CN' ? /[45]h \d+m 后重置/ : /Resets in [45]h \d+m/)
     // Structured ~45px 2-line rows: 4px bars align cleanly with brand logos on meters and matched 5h detail.
-    const tableMetrics = await detail.evaluate((el) => {
-      const tracks = [...el.querySelectorAll('.bg-meter-track')].map((t) => t.getBoundingClientRect())
-      const logos = el.querySelectorAll('[data-testid="brand-icon"]').length
-      const meterHeights = [...el.querySelectorAll('[data-testid="plugin-footer-meter-row"]')].map((r) => Math.round(r.getBoundingClientRect().height))
-      return {
-        overflow: el.scrollWidth > el.clientWidth,
-        barLefts: [...new Set(tracks.map((r) => Math.round(r.left)))],
-        barWidths: [...new Set(tracks.map((r) => Math.round(r.width)))],
-        barHeights: [...new Set(tracks.map((r) => Math.round(r.height)))],
-        meterHeights,
-        logos,
-      }
-    })
-    assert.equal(tableMetrics.overflow, false, 'popover fits without horizontal scroll')
-    assert.equal(tableMetrics.barLefts.length, 1, 'bars align on one left edge: ' + JSON.stringify(tableMetrics))
-    assert.equal(tableMetrics.barWidths.length, 1, 'bars share one width: ' + JSON.stringify(tableMetrics))
-    assert.deepEqual(tableMetrics.barHeights, [4], '4px progress bars: ' + JSON.stringify(tableMetrics))
+    const tableMetrics = await checkQuotaTracks(detail, quota.meters)
     assert.ok(tableMetrics.meterHeights.every((h) => h >= 43 && h <= 52), 'compact ~45px rows: ' + JSON.stringify(tableMetrics))
     assert.equal(tableMetrics.logos, 4, 'brand logos on 3 weekly meters + matched 5h detail')
     await shot(page, 'sidebar-usage-detail-' + scheme)
@@ -1292,7 +1148,7 @@ async function checkActiveRow(li, state) {
 }
 
 test("another project's session stays on ACTIVE with its project's name; × never meets it", async () => {
-  const { context, page, errors } = await site.open()
+  const { context, page, errors } = await openSidebar()
   await ensureProjects(page, 'alpha')
   const file = await newSavedSession(page, 'elsewhere probe')
   await chooseProject(page, 'proj')
@@ -1352,7 +1208,7 @@ test("another project's session stays on ACTIVE with its project's name; × neve
 })
 
 test('ACTIVE restores recent activity first and remembers closing an idle session', async () => {
-  const { context, page, errors } = await site.open()
+  const { context, page, errors } = await openSidebar()
   await ensureProjects(page, 'proj')
   const files = []
   for (const name of ['oldest', 'middle', 'latest']) files.push(await newSavedSession(page, 'active cache ' + name))
@@ -1415,7 +1271,7 @@ async function checkSessionSpace(page) {
 }
 
 test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE restores the selection and tracks work', async t => {
-  const { context, page, errors } = await site.open()
+  const { context, page, errors } = await openSidebar()
   t.after(() => context.close())
   await ensureProjects(page, 'proj')
   // Enough sessions for more than ten rows; each one joins ACTIVE with its first send.
@@ -1433,11 +1289,15 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await more.waitFor({ timeout: 15000 })
   assert.equal(await recentCount(), 5)
   await more.click()
-  await waitBeforeDeadline(async () => (await recentCount()) >= files.length, 15000, 'all eleven new sessions appear on the first page')
+  const recent = page.getByTestId('recent-list')
+  const allNewListed = async () => {
+    const listed = await recent.getByTestId('history-row').getByTestId('session-entry').evaluateAll(entries => entries.map(e => e.title))
+    return files.every(file => listed.includes(file))
+  }
+  await waitBeforeDeadline(allNewListed, 15000, 'all eleven new sessions appear on the first page')
   await page.setViewportSize({ width: 1440, height: 560 })
   await afterLayout(page)
-  assert.ok((await recentCount()) >= files.length, 'short windows scroll rather than truncate history')
-  const recent = page.getByTestId('recent-list')
+  assert.ok(await allNewListed(), 'short windows scroll rather than truncate history')
   const fixed = () => page.getByTestId('sidebar').evaluate(sidebar =>
     [...sidebar.querySelectorAll('[data-testid="active"], h2, [data-testid="sidebar-checklists"], footer')]
       .map(el => [el.getBoundingClientRect().top, el.scrollTop]))

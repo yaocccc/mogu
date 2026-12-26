@@ -31,9 +31,11 @@ def schedule(names, slots, cache):
         'TestControllerPiAbortMissingAck': 5.4,
         'TestReconcileRoutedPi': 4.9 if 'race' in cache.name else 3.7,
         'TestHandledReceiptRetries': 3.6,
-        'TestCodexFirstSendModelCheck': 2.5,
+        'TestCodexFirstSendModelCheck': 5.8 if 'race' in cache.name else 2.5,
+        'TestPeerBacklogDropsOnlyStalledSubscriber': 6.0 if 'race' in cache.name else 3.4,
+        'TestSearchListPageOneAtomicUnderConcurrentWrites': 5 if 'race' in cache.name else 0.4,
         'TestDashboardLayoutNeverOverflows': 1.5 if 'race' in cache.name else 0.3,
-        'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 2,
+        'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 0.2,
         'TestCloseReclaimsDescendants': 2,
         'TestSlowPreACKDialog': 1.4,
         'TestPreACKDialogRespectsCallerDeadline': 1.4,
@@ -59,6 +61,12 @@ if __name__ == '__main__':
     names = [line.strip() for line in sys.stdin if line.startswith(('Test', 'Fuzz', 'Example'))]
     if not names:
         sys.exit('No tests discovered')
+    selected = set(sys.argv[3:])
+    if selected:
+        if selected.issubset(names):
+            names = [name for name in names if name in selected]
+        else:
+            print('Incomplete selection; checking whole package', file=sys.stderr)
     print(len(names))
     for shard in schedule(names, int(sys.argv[1]), Path(sys.argv[2])):
         print('|'.join(shard))

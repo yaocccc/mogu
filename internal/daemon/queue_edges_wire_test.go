@@ -37,7 +37,7 @@ func queueEdgeFixture(t *testing.T) edgeFixture { return edgeBackendFixture(t) }
 // Keep native peer paths short, including any Unix sockets.
 func wireTestRoot(t *testing.T) string {
 	t.Helper()
-	root, err := os.MkdirTemp("/tmp", "mogu-e2e.")
+	root, err := os.MkdirTemp("", "mogu-e2e.")
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	return root
@@ -80,17 +80,33 @@ func edgeBackendConfig(t *testing.T) daemon.Config {
 func edgeBackendFixture(t *testing.T, configure ...func(*daemon.Config)) edgeFixture {
 	t.Helper()
 	cfg := edgeBackendConfig(t)
-	root, cx := cfg.Cwd, cfg.BackendConfigs[1].Root
+	cx := cfg.BackendConfigs[1].Root
 	for _, setup := range configure {
 		setup(&cfg)
 	}
-	f, stop := recoveryDaemon(t, cfg)
-	w := recoveryPeer(t, f)
-	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
-	ef := edgeFixture{fixture: f, cxHome: cx, w: w, cfg: cfg, stop: stop}
-	ef.bindEdgeRoutes(pv.Routes)
-	require.That(t, ef.pi != "" && ef.cx != "", pv.Routes)
+	ef := edgeFixture{cxHome: cx, cfg: cfg}
+	routes := ef.startWithRoutes(t)
+	require.That(t, ef.pi != "" && ef.cx != "", routes)
 	return ef
+}
+
+// Pi-only receipt tests do not need an unrelated app-server model preview.
+func piEdgeFixture(t *testing.T) edgeFixture {
+	t.Helper()
+	cfg := edgeBackendConfig(t)
+	cfg.BackendConfigs = cfg.BackendConfigs[:1]
+	ef := edgeFixture{cfg: cfg}
+	routes := ef.startWithRoutes(t)
+	require.That(t, ef.pi != "" && ef.cx == "", routes)
+	return ef
+}
+
+func (ef *edgeFixture) startWithRoutes(t *testing.T) []proto.ModelRoute {
+	t.Helper()
+	restartEdge(t, ef)
+	pv := callResult[proto.ModelsPreviewResult](ef.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: ef.root})
+	ef.bindEdgeRoutes(pv.Routes)
+	return pv.Routes
 }
 
 func (ef *edgeFixture) bindEdgeRoutes(routes []proto.ModelRoute) {

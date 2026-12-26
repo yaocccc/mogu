@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/backend"
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -24,7 +22,6 @@ type piScenarioRun struct {
 	edgeFixture
 	t        *testing.T
 	h        string
-	createOp string
 	thinking string
 	second   string
 	owner    daemon.BackendConfig
@@ -33,6 +30,7 @@ type piScenarioRun struct {
 	out      map[string]any
 	changes  []json.RawMessage
 	path     string
+	idleAt   chan time.Time
 }
 
 func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
@@ -57,7 +55,11 @@ func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 		cfg.IdleTimeout = 150 * time.Millisecond
 	}
 	f, stop := recoveryDaemon(t, cfg)
-	p := &piScenarioRun{t: t, edgeFixture: edgeFixture{fixture: f, cfg: cfg, w: f.connect(t), stop: stop}, observer: f.connect(t), out: map[string]any{}}
+	p := &piScenarioRun{t: t, edgeFixture: edgeFixture{fixture: f, cfg: cfg, stop: stop}, out: map[string]any{}}
+	if scenario == "Idle" {
+		p.gateIdle()
+	}
+	p.w, p.observer = f.connect(t), f.connect(t)
 	p.owner = cfg.BackendConfigs[index]
 	owner := p.owner.ID
 	preview := callResult[proto.ModelsPreviewResult](p.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
@@ -88,29 +90,7 @@ func piScenarioFixture(t *testing.T, scenario string, index int) *piScenarioRun 
 	p.watch(i.Session)
 	m := p.view.Meta
 	require.That(t, m.LogicalID != "" && m.LogicalID == i.LogicalID, m)
-	if idx, openErr := catalog.Open(p.cfg.StateDir, backend.IndexFormat()); openErr == nil {
-		if draft, draftErr := idx.DraftReceipt(t.Context(), m.LogicalID); draftErr == nil {
-			p.createOp = draft.OperationID
-		}
-		_ = idx.Close()
-	}
 	return p
-}
-
-// Creation IDs belong to the catalog, not the public submit receipt APIs.
-func creationReceipt(t *testing.T, idx *catalog.Store, id string) catalog.Operation {
-	t.Helper()
-	op, err := idx.Operation(t.Context(), id)
-	require.That(t, err == nil && op.Kind == "create", id, op, err)
-	return op
-}
-
-func (p *piScenarioRun) creationReceipt() catalog.Operation {
-	p.t.Helper()
-	idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
-	require.NoError(p.t, err)
-	defer idx.Close()
-	return creationReceipt(p.t, idx, p.createOp)
 }
 
 func (p *piScenarioRun) watch(h string) json.RawMessage {

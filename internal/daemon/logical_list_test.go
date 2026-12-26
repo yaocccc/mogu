@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -190,59 +192,67 @@ func TestIndexedSessionList(t *testing.T) {
 	require.That(t, d.reads == 1 && len(legacy.Sessions) == 23 && legacy.Total == 23, legacy, d.reads)
 }
 
+// Commit a write from the first batch's title lookup. Both SQLite transactions
+// are live at this point, with no timing window for the test to miss.
+type writingTitleReader struct {
+	benchTitleReader
+	writeOnce func()
+}
+
+func (d *writingTitleReader) CachedTitle(r driver.TitleRequest) (driver.Title, bool) {
+	d.writeOnce()
+	return d.cache.Cached(r)
+}
+
 func TestSearchListPageOneAtomicUnderConcurrentWrites(t *testing.T) {
 	ctx := t.Context()
-	idx, err := catalog.Open("", backend.IndexFormat())
+	state := filepath.Join(t.TempDir(), "state")
+	idx, err := catalog.Open(state, backend.IndexFormat())
 	require.NoError(t, err)
-	d := new(benchTitleReader)
+	require.NoError(t, idx.Close())
+
+	// Seed the real schema offline. With zero activity, logical ID order
+	// puts the only match just beyond the first 1000-row search batch.
+	const boundary = 1000
+	db, err := sql.Open("sqlite", filepath.Join(state, "sessions", "index.sqlite"))
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<?),
+		items(i,id) AS (SELECT i, printf('item-%04d',i) FROM n)
+		INSERT INTO sessions(logical_id,raw_cwd,cwd,state,created,activity,native_key,driver,namespace,native_id,discriminator,instance,availability)
+		SELECT printf('row-%04d',i),'/project','/project','visible',0,0,
+			json_array('fake','test',id,''),'fake','test',id,'','main','available' FROM items`, boundary)
+	require.NoError(t, db.Close())
+	require.NoError(t, err)
+
+	idx, err = catalog.Open(state, backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	d := new(writingTitleReader)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
-	sctx, cancel := context.WithCancel(ctx)
-	s := &Server{ctx: sctx, cancel: cancel, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil)}
-	s.startIndexedTitles()
-	t.Cleanup(func() {
-		cancel()
-		s.wg.Wait()
-		idx.Close()
-	})
-	const n = 2500
-	base := time.Now().Add(time.Hour).UnixMilli()
-	var hotKey driver.NativeKey
-	for i := range n {
+	s := &Server{ctx: ctx, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil)}
+
+	lastID := fmt.Sprintf("row-%04d", boundary)
+	var last driver.TitleRequest
+	for i := 0; i <= boundary; i++ {
 		key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: fmt.Sprintf("item-%04d", i)}
-		_, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: key, CWD: "/project"})
-		require.NoError(t, err)
-		at := base + int64(i)
-		_, err = idx.NoteActivity(ctx, key, at)
-		require.NoError(t, err)
-		msg := "ordinary prompt " + key.ID
-		if i == 0 {
-			msg = "needle prompt"
-		}
-		d.cache.Put(driver.TitleRequest{Key: key, CWD: "/project", Modified: at}, at, 0, driver.Title{FirstMessage: msg})
-		hotKey = key
+		last = driver.TitleRequest{Key: key, CWD: "/project"}
+		d.cache.Put(last, 0, 0, driver.Title{FirstMessage: "ordinary prompt"})
 	}
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		for tick := int64(1); ; tick++ {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			_, _ = idx.NoteActivity(ctx, hotKey, base+n+tick)
-		}
-	}()
-	defer func() {
-		close(stop)
-		wg.Wait()
-	}()
-	for range 30 {
-		r, err := s.logicalList(ctx, proto.SessionsListParams{Query: "needle", Limit: 10})
+	d.cache.Put(last, 0, 0, driver.Title{FirstMessage: "needle prompt"})
+	d.writeOnce = sync.OnceFunc(func() {
+		// Move the match to the front of the *next* snapshot. A reader
+		// re-opening between batches would lose it or return list_changed.
+		changed, err := idx.NoteActivity(ctx, last.Key, 1)
 		require.NoError(t, err)
-		require.That(t, r.Total == 1 && len(r.Sessions) == 1 && r.Sessions[0].NativeID == "item-0000", r)
-	}
+		require.That(t, changed, "activity write did not commit")
+	})
+
+	r, err := s.logicalList(ctx, proto.SessionsListParams{Query: "needle", Limit: 10})
+	require.NoError(t, err)
+	require.That(t, r.Total == 1 && len(r.Sessions) == 1 && r.Sessions[0].NativeID == last.Key.ID &&
+		r.Sessions[0].LogicalID == lastID && r.Sessions[0].Modified == 0 && !r.TitlesPending, r)
+	current, err := idx.Resolve(ctx, last.Key)
+	require.NoError(t, err)
+	require.That(t, current.Activity == 1, "write did not overlap the read snapshot")
 }

@@ -29,7 +29,7 @@ func (p *piScenarioRun) ownerCommands(m proto.SessionMeta) {
 func TestPiDraftOwnerActionsWire(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := piScenarioFixture(t, "Commands", i)
+			p := piDraftScenarioFixture(t, "Commands", i)
 			m := p.w.snapshot(p.h).Meta
 			before := len(p.journal("get_commands"))
 			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})

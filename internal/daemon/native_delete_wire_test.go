@@ -286,6 +286,9 @@ func deleteHandoffSource(t *testing.T, mode string) {
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "pi"})
 	next := e.newEdgeSession(e.pi, "create-pi")
 	e.submitCompleted(t, next.Session, e.pi, "second", draft.Text+"world")
+	// A completed delivery need not have published the target's native
+	// binding yet. session.open by logical ID requires that publication.
+	e.awaitPublished(t, next.Session)
 	target := coldEdge(t, e, next.LogicalID)
 	require.That(t, target.File != "" && target.DeleteAll == "", target)
 	if mode == "restart" {
@@ -363,6 +366,7 @@ func TestDeleteHandoffConfirmationBoundToOwner(t *testing.T) {
 		draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: step.backend})
 		next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, RouteID: step.route}).Session
 		e.submitCompleted(t, next.Session, step.route, step.id, draft.Text+"new user message")
+		e.awaitPublished(t, next.Session)
 		target := coldEdge(t, e, next.LogicalID)
 		targets = append(targets, target)
 		h = target.Session

@@ -60,7 +60,8 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	sameOwner := func() bool {
 		return parent == os.Getenv("CRASH_PARENT") && strconv.Itoa(os.Getppid()) == parent && sameFile("/proc/self/cwd", root) && sameFile("/proc/self/exe", "/proc/"+parent+"/exe")
 	}
-	require.That(t, filepath.Dir(root) == "/tmp" && strings.HasPrefix(filepath.Base(root), "mogu-e2e.crash-") && os.Getenv("HOME") == home && os.Getenv("PI_CODING_AGENT_DIR") == agent && os.Getenv("MOGU_STATE_DIR") == state && sameOwner(), "not an owned crash fixture")
+	sandboxed, _ := filepath.Match("/tmp/mogu-e2e.??????", filepath.Dir(root))
+	require.That(t, sandboxed && strings.HasPrefix(filepath.Base(root), "mogu-e2e.crash-") && os.Getenv("HOME") == home && os.Getenv("PI_CODING_AGENT_DIR") == agent && os.Getenv("MOGU_STATE_DIR") == state && sameOwner(), "not an owned crash fixture")
 	real, e := filepath.EvalSymlinks(root)
 	require.That(t, e == nil && real == root, "unsafe root")
 	st, e := os.Stat(root)

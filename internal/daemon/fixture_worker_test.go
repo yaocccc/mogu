@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -58,11 +60,22 @@ func (w *wire) fixtureToolUpdates(s proto.Snapshot, name string) iter.Seq[view.I
 	}
 }
 
+// Gate only the terminal event. RPC and native tool updates stay live.
+func holdWorkerResult(t *testing.T, f fixture) func() {
+	t.Helper()
+	gate := filepath.Join(f.root, "hold-worker-result")
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
+	t.Cleanup(func() { os.Remove(gate) })
+	return func() { require.NoError(t, os.Remove(gate)) }
+}
+
 // The fake Pi's /mogu-worker batch reaches subscribers over the real
 // WebSocket: first a running worker item whose kind=worker-ui details arrive
 // unchanged, then the finished item carrying the final snapshot.
 func TestFixtureWorkerBatch(t *testing.T) {
-	a := setup(t, 0).connect(t)
+	f := setup(t, 0)
+	a := f.connect(t)
+	release := holdWorkerResult(t, f)
 	i := a.create()
 	s := a.snapshot(i.Session)
 	a.events = nil
@@ -77,6 +90,7 @@ func TestFixtureWorkerBatch(t *testing.T) {
 			running = new(workerDetails)
 			err := json.Unmarshal(it.Details, running)
 			require.Thatf(t, err == nil, "running details: %v %s", err, it.Details)
+			release()
 		}
 		if !it.Running && it.HasResult {
 			break

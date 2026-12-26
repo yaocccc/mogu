@@ -17,7 +17,7 @@ import (
 func TestPiDraftAcknowledgeWire(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
-			p := piScenarioFixture(t, "NewSend", i)
+			p := piDraftScenarioFixture(t, "NewSend", i)
 			m := p.view.Meta
 			require.That(t, m.ReadOnly && m.Phase == proto.PhaseLive, m)
 

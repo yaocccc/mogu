@@ -45,7 +45,8 @@ type fakeControl struct {
 	label    string
 	approved []proto.PairingApprove
 	cancels  []proto.PairingCancel
-	noID     bool // behave like a daemon without window IDs
+	noID     bool               // behave like a daemon without window IDs
+	onOpen   func(*fakeControl) // change the status after returning the original window
 }
 
 func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -56,9 +57,12 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.state, f.window, f.expires = proto.PairOpen, "w1", time.Now().Add(2*time.Minute).UnixMilli()
 		if f.noID {
 			json.NewEncoder(w).Encode(map[string]any{"invite": "0142746", "expiresAt": f.expires})
-			return
+		} else {
+			json.NewEncoder(w).Encode(proto.PairingOpened{Invite: "0142746", ExpiresAt: f.expires, WindowID: f.window})
 		}
-		json.NewEncoder(w).Encode(proto.PairingOpened{Invite: "0142746", ExpiresAt: f.expires, WindowID: f.window})
+		if f.onOpen != nil {
+			f.onOpen(f)
+		}
 	case proto.PairingStatusPath:
 		s := proto.PairingStatus{State: f.state, ExpiresAt: f.expires}
 		if !f.noID {
@@ -90,10 +94,8 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakeControl) set(fn func()) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	fn()
+func pendingDevice(f *fakeControl) {
+	f.state, f.check, f.label = proto.PairPending, "123456", "phone\x1b[2J\u202e"
 }
 
 // pairFixture serves f on dir/daemon.sock and publishes a loopback endpoint.
@@ -110,9 +112,6 @@ func pairFixture(t *testing.T, f *fakeControl) string {
 	if err = endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: []string{"ws://127.0.0.1:8765/ws"}, Token: "MASTER-SECRET"}); err != nil {
 		t.Fatal(err)
 	}
-	old := pairStatusEvery
-	pairStatusEvery = 10 * time.Millisecond
-	t.Cleanup(func() { pairStatusEvery = old })
 	return dir
 }
 
@@ -121,17 +120,45 @@ type waitResult struct {
 	err error
 }
 
-func startWait(t *testing.T, ctx context.Context, dir string, extra ...string) (*os.File, chan waitResult) {
+// Only the waiter touches the buffer. The test can send the next keys
+// once it knows the previous input was processed, not merely written.
+type waitOutput struct {
+	buf    bytes.Buffer
+	marker string
+	seen   chan struct{}
+}
+
+func (o *waitOutput) Write(p []byte) (int, error) {
+	n, err := o.buf.Write(p)
+	if o.marker != "" && bytes.Contains(o.buf.Bytes(), []byte(o.marker)) {
+		o.marker = ""
+		close(o.seen)
+	}
+	return n, err
+}
+
+func startWait(t *testing.T, ctx context.Context, dir, initial, marker string, extra ...string) (*os.File, chan waitResult) {
 	t.Helper()
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	t.Cleanup(func() { r.Close(); w.Close() })
+	_, err = w.WriteString(initial)
+	require.NoError(t, err)
 	done := make(chan waitResult, 1)
+	out := &waitOutput{marker: marker, seen: make(chan struct{})}
 	go func() {
-		var out bytes.Buffer
-		err := runPairWait(ctx, append([]string{"--state-dir", dir}, extra...), r, &out, io.Discard)
-		done <- waitResult{out.String(), err}
+		err := runPairWait(ctx, append([]string{"--state-dir", dir}, extra...), r, out, io.Discard)
+		done <- waitResult{out.buf.String(), err}
 	}()
+	if marker != "" {
+		select {
+		case <-out.seen:
+		case res := <-done:
+			t.Fatalf("waiter finished before %q: %v", marker, res.err)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("waiter did not print %q", marker)
+		}
+	}
 	return w, done
 }
 
@@ -146,32 +173,68 @@ func finish(t *testing.T, done chan waitResult) waitResult {
 	return waitResult{}
 }
 
-func waitFor(t *testing.T, cond func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
-		require.That(t, !time.Now().After(deadline), "condition not reached")
+type pairKeySteps []string
+
+func (s *pairKeySteps) wait(time.Duration) ([]byte, error) {
+	if len(*s) == 0 {
+		return nil, io.EOF
 	}
+	key := (*s)[0]
+	*s = (*s)[1:]
+	return []byte(key), nil
+}
+
+func TestPairWaitIgnoresEarlyDigits(t *testing.T) {
+	// Poll between scripted reads so the request cannot race the early digits.
+	old := pairStatusEvery
+	pairStatusEvery = 0
+	defer func() { pairStatusEvery = old }()
+	keys := pairKeySteps{"999", "123456\r"}
+	var approvals int
+	var out bytes.Buffer
+	approved := false
+	call := func(method, path string, body, result any) error {
+		switch path {
+		case proto.PairingStatusPath:
+			s := result.(*proto.PairingStatus)
+			s.State, s.WindowID = proto.PairOpen, "w1"
+			if len(keys) < 2 {
+				s.State, s.Check = proto.PairPending, "123456"
+			}
+		case proto.PairingApprovePath:
+			approvals++
+			require.That(t, method == http.MethodPost && body == (proto.PairingApprove{Check: "123456", WindowID: "w1"}), "wrong approval")
+		default:
+			t.Fatal("unexpected call", path)
+		}
+		return nil
+	}
+	require.NoError(t, waitPairing(t.Context(), &keys, &out, call, proto.PairingOpened{WindowID: "w1"}, &approved))
+	before, _, prompted := strings.Cut(out.String(), "Check code: 123456")
+	require.That(t, prompted && !strings.Contains(before, "9"), "early digits were echoed before the request")
+	require.That(t, approved && approvals == 1 && len(keys) == 0, "early digits interfered with approval")
 }
 
 func TestPairWaitApprovesTypedCheck(t *testing.T) {
-	f := &fakeControl{state: proto.PairIdle}
+	f := &fakeControl{onOpen: pendingDevice}
 	dir := pairFixture(t, f)
-	in, done := startWait(t, t.Context(), dir)
-	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
-	// Digits typed before a request are ignored.
-	in.WriteString("999")
-	f.set(func() { f.state, f.check, f.label = proto.PairPending, "123456", "phone\x1b[2J\u202e" })
-	time.Sleep(60 * time.Millisecond)
-	in.WriteString("654321\r") // not the check: refused locally, nothing sent
-	time.Sleep(30 * time.Millisecond)
-	in.WriteString("12345")
-	in.WriteString("6\r")
+	const retry = "That is not the check code"
+	in, done := startWait(t, t.Context(), dir, "654321\r", retry)
+	f.mu.Lock()
+	sent := len(f.approved)
+	f.mu.Unlock()
+	require.That(t, sent == 0, "wrong check was sent for approval")
+	_, err := in.WriteString("12345")
+	require.NoError(t, err)
+	_, err = in.WriteString("6\r")
+	require.NoError(t, err)
 	res := finish(t, done)
 	require.That(t, res.err == nil, res.err)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	require.Thatf(t, len(f.approved) == 1 && f.approved[0] == (proto.PairingApprove{Check: "123456", WindowID: "w1"}), "approvals %+v", f.approved)
 	require.Thatf(t, len(f.cancels) == 0, "approved window cancelled: %+v", f.cancels)
+	require.That(t, strings.Count(res.out, retry) == 1 && strings.Contains(res.out, "654321\n"+retry), "wrong check was not refused locally exactly once")
 	for _, want := range []string{"PIN: 0142746", "Link: ws://127.0.0.1:8765/ws#pin=0142746", "Check code: 123456", "Device approved", "loopback"} {
 		require.Thatf(t, strings.Contains(res.out, want), "output lacks %q:\n%s", want, res.out)
 	}
@@ -189,15 +252,12 @@ func TestPairWaitCancels(t *testing.T) {
 		{"eof", func(in *os.File, _ context.CancelFunc) { in.Close() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &fakeControl{state: proto.PairIdle}
+			f := &fakeControl{onOpen: pendingDevice}
 			dir := pairFixture(t, f)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			in, done := startWait(t, ctx, dir)
-			waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
-			// An arrow key is not Esc.
-			in.WriteString("\x1b[A")
-			time.Sleep(30 * time.Millisecond)
+			// The echoed digit proves the arrow did not act as Esc.
+			in, done := startWait(t, ctx, dir, "\x1b[A7", "to approve: 7")
 			tc.stop(in, cancel)
 			res := finish(t, done)
 			f.mu.Lock()
@@ -211,27 +271,32 @@ func TestPairWaitCancels(t *testing.T) {
 // Another waiter's window is never cancelled; a daemon without window IDs
 // is matched on the expiry.
 func TestPairWaitWindowIdentity(t *testing.T) {
-	f := &fakeControl{state: proto.PairIdle}
-	dir := pairFixture(t, f)
-	_, done := startWait(t, t.Context(), dir)
-	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
-	f.set(func() { f.window = "w2" })
-	res := finish(t, done)
-	require.That(t, res.err != nil && strings.Contains(res.err.Error(), "closed"), res.err)
-	f.mu.Lock()
-	require.Thatf(t, len(f.cancels) == 0, "cancelled a window that is not ours: %+v", f.cancels)
-	f.mu.Unlock()
-
-	old := &fakeControl{state: proto.PairIdle, noID: true}
-	dir = pairFixture(t, old)
-	in, done := startWait(t, t.Context(), dir)
-	waitFor(t, func() bool { old.mu.Lock(); defer old.mu.Unlock(); return old.state == proto.PairOpen })
-	in.WriteString("\x1b")
-	res = finish(t, done)
-	require.That(t, res.err == nil, res.err)
-	old.mu.Lock()
-	defer old.mu.Unlock()
-	require.Thatf(t, len(old.cancels) == 1, "cancels %+v", old.cancels)
+	for _, tc := range []struct {
+		name    string
+		noID    bool
+		replace func(*fakeControl)
+	}{
+		{"changed ID", false, func(f *fakeControl) { f.window = "w2" }},
+		{"changed legacy expiry", true, func(f *fakeControl) { f.expires++ }},
+		{"same legacy expiry", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeControl{noID: tc.noID, onOpen: tc.replace}
+			dir := pairFixture(t, f)
+			_, done := startWait(t, t.Context(), dir, "\x1b", "")
+			res := finish(t, done)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			require.That(t, len(f.approved) == 0, "unexpected approval")
+			if tc.replace != nil {
+				require.That(t, res.err != nil && strings.Contains(res.err.Error(), "closed"), res.err)
+				require.Thatf(t, len(f.cancels) == 0, "cancelled a window that is not ours: %+v", f.cancels)
+				return
+			}
+			require.NoError(t, res.err)
+			require.Thatf(t, len(f.cancels) == 1 && f.cancels[0].WindowID == "", "cancels %+v", f.cancels)
+		})
+	}
 }
 
 func TestPairWaitWebLinkAndQR(t *testing.T) {
@@ -293,9 +358,7 @@ func pairShare(t *testing.T, urls []string, config string, args ...string) strin
 	if config != "" {
 		writeConfigFile(t, dir, config)
 	}
-	in, done := startWait(t, t.Context(), dir, args...)
-	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
-	in.WriteString("\x1b")
+	_, done := startWait(t, t.Context(), dir, "\x1b", "", args...)
 	res := finish(t, done)
 	require.That(t, res.err == nil, res.err)
 	return res.out

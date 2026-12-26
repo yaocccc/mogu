@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -231,17 +230,13 @@ func TestProjectDropdownFitsSmallScreens(t *testing.T) {
 	_ = tea.Quit
 }
 
-// methods drains the requests the daemon has seen so far.
+// methods returns requests in arrival order after drain has finished.
 func methods(d *fakeDaemon) []string {
 	var out []string
-	for {
-		select {
-		case f := <-d.requests:
-			out = append(out, f.Method)
-		case <-time.After(60 * time.Millisecond):
-			return out
-		}
+	for _, f := range queued(d) {
+		out = append(out, f.Method)
 	}
+	return out
 }
 
 func TestWorkspaceProjectMatching(t *testing.T) {

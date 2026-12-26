@@ -81,14 +81,7 @@ jobs:
       - name: Full Go verification (format, vet, infra, race suite, first-run)
         if: needs.plan.outputs.mode == 'full'
         shell: bash
-        run: |
-          set -euo pipefail
-          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-          go vet ./...
-          MOGU_CPUS=all make build
-          MOGU_CPUS=all bash tests/test-infra.sh
-          MOGU_CPUS=all make test PKG=./... RACE=1
-          MOGU_CPUS=all bash tests/first-run.sh
+        run: MOGU_CPUS=all bash tests/local-cpu.sh python3 -u tests/verify.py --only go
       - name: Change-based Go verification
         if: needs.plan.outputs.mode == 'changed'
         shell: bash
@@ -121,14 +114,11 @@ jobs:
         run: npm ci
       - name: Full Web verification (unit, build, all browser E2E)
         if: needs.plan.outputs.mode == 'full'
-        working-directory: web
         shell: bash
         run: |
           set -euo pipefail
-          npm test
-          npm run build
-          export MOGU_CHROMIUM="$(command -v google-chrome)" MOGU_E2E_SHOTS=0
-          MOGU_CPUS=all npm run e2e
+          export MOGU_CHROMIUM="$(command -v google-chrome)"
+          MOGU_CPUS=all bash tests/local-cpu.sh python3 -u tests/verify.py --only web
       - name: Change-based Web verification (related unit, build, targeted E2E)
         if: needs.plan.outputs.mode == 'changed'
         shell: bash

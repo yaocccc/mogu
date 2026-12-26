@@ -36,6 +36,7 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 			})
 			require.That(t, (len(s.Items) == 0) == (tc.context == "1"), len(s.Items))
 			require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.BindingEpoch == i.BindingEpoch)
+			release := holdWorkerResult(t, f)
 			in := localInput(s.Meta, draft.RouteID, "run-worker", "/mogu-worker")
 			in.Thinking = draft.Thinking
 			op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, in)
@@ -60,6 +61,7 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 				require.That(t, page.Open.Title == "Port worker cards", page)
 				require.That(t, strings.Contains(body, "Port worker cards objective") && !strings.Contains(body, "Verify inspector"), body)
 				opened = true
+				release()
 			}
 			w.waitCompleted(t, &op, in.OperationID, 5*time.Second, "worker turn completed")
 			_, inputs := (edgeFixture{fixture: f}).piCalls(t)
