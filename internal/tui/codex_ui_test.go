@@ -40,7 +40,7 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	fast := proto.ModelRoute{RouteID: "r", BackendID: "cx", Provider: "codex", Model: "m", Available: true, Speeds: []string{"normal", "fast"}}
 	other := proto.ModelRoute{RouteID: "o", BackendID: "cx2", Provider: "codex", Model: "m", Available: true, Speeds: []string{"normal", "fast"}}
 	plain := proto.ModelRoute{RouteID: "p", BackendID: "cx", Provider: "codex", Model: "m2", Available: true}
-	preview := map[string]*proto.ModelsPreviewResult{"/w": {DefaultRoute: "r", Routes: []proto.ModelRoute{fast, other, plain}}}
+	preview := map[string]*proto.ModelsPreviewResult{"/w": {Routes: []proto.ModelRoute{fast, other, plain}}}
 	session := func() (*Model, *tab) {
 		x := newTab()
 		x.id, x.cwd, x.session, x.logicalID, x.ready = 1, "/w", "h", "l", true
@@ -151,7 +151,7 @@ func TestImportedModelExactRoute(t *testing.T) {
 	match := proto.ModelRoute{BackendID: "original", RouteID: "original-id", Provider: "codex", Model: "same", Available: true, Thinking: []string{"high"}}
 	other := match
 	other.BackendID, other.RouteID = "other", "wrong-id"
-	pv := &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{other, match}, DefaultRoute: other.RouteID, Current: view.ModelInfo{ID: "unrelated"}}
+	pv := &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{other, match}, Current: view.ModelInfo{ID: "unrelated"}}
 	m := &Model{daemonScope: daemonScope{cur: x}, previews: map[string]*proto.ModelsPreviewResult{"": pv}}
 	r, level := m.nextRoute(x)
 	require.That(t, r.RouteID == "original-id" && level == "high", r, level)

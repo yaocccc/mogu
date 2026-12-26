@@ -45,7 +45,6 @@ func startAgyFixture(t *testing.T, stateDir, root, cwd string, extra ...daemon.B
 		Token:          "secret",
 		StateDir:       stateDir,
 		Cwd:            cwd,
-		DefaultBackend: "agy",
 		BackendConfigs: backends,
 		NoPlanUsage:    true,
 	})
@@ -532,8 +531,7 @@ func TestAgyWireMultiBackendIsolationAndDoctor(t *testing.T) {
 
 	// CheckBackends reports healthy CLI root and rejects Desktop store root.
 	desktopRoot := filepath.Join(base, ".gemini", "antigravity")
-	_, checks, err := daemon.CheckBackends(daemon.FileConfig{
-		DefaultBackend: "agy",
+	checks, err := daemon.CheckBackends(daemon.FileConfig{
 		Backends: []daemon.BackendConfig{
 			{ID: "agy", Driver: "agy", Enabled: true, Bin: fakeAgyScript(t), Root: agyRoot},
 			{ID: "agy-desk", Driver: "agy", Enabled: true, Bin: fakeAgyScript(t), Root: desktopRoot},

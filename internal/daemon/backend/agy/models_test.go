@@ -26,25 +26,16 @@ gemini-pro-orchestrator-neon  Orchestrator (Neon)
 gemini-pro-orchestrator       Orchestrator (Carbon)
 claude-opus-5-5-low           Claude Opus 5.5 (Low)
 `
-	rows, err := parseModelsOutput([]byte(output), "Orchestrator (Neon)")
+	rows, err := parseModelsOutput([]byte(output))
 	if err != nil || len(rows) != 4 {
 		t.Fatalf("aligned catalog: %+v, %v", rows, err)
 	}
 	if rows[0].ID != "gemini-4-neon" || rows[0].Name != "Gemini Neon" || !rows[0].Images ||
 		!slices.Equal(rows[0].Thinking, []string{"low", "high", "xhigh"}) ||
-		rows[1].ID != "gemini-pro-orchestrator-neon" || !rows[1].Default || !rows[1].Images || len(rows[1].Thinking) != 0 ||
+		rows[1].ID != "gemini-pro-orchestrator-neon" || !rows[1].Images || len(rows[1].Thinking) != 0 ||
 		rows[2].ID != "gemini-pro-orchestrator" || rows[2].Name != "Orchestrator (Carbon)" || !rows[2].Images ||
 		rows[3].ID != "claude-opus-5-5" || rows[3].Name != "Claude Opus 5.5" || !rows[3].Images {
 		t.Fatalf("incorrect model folding: %+v", rows)
-	}
-}
-
-func TestColdModelsNeedKnownDefault(t *testing.T) {
-	for _, preferred := range []string{"", "missing"} {
-		rows, err := parseModelsOutput([]byte("a\tA\nb\tB\n"), preferred)
-		if err != nil || len(rows) != 2 || rows[0].Default || rows[1].Default {
-			t.Fatalf("preferred=%q: rows=%+v err=%v", preferred, rows, err)
-		}
 	}
 }
 
@@ -77,7 +68,7 @@ func TestIncompleteConfigSnapshot(t *testing.T) {
 		t.Fatalf("partial reply reused the old model: accepted=%t uncertain=%t", accepted, uncertain)
 	}
 	rows, err := cs.liveModels(true)
-	if err != nil || len(rows) != 1 || rows[0].Default || !rows[0].Images || len(rows[0].Thinking) != 1 || rows[0].Thinking[0] != "high" {
+	if err != nil || len(rows) != 1 || !rows[0].Images || len(rows[0].Thinking) != 1 || rows[0].Thinking[0] != "high" {
 		t.Fatalf("partial reply changed the last verified levels: %+v err=%v", rows, err)
 	}
 	noImg, err := cs.liveModels(false)
@@ -290,7 +281,7 @@ func TestModelsCacheDeepCloneCoalesceAndCancel(t *testing.T) {
 	}
 }
 
-func TestModelsSWRSettingsLiveUpdateOverflowAndClose(t *testing.T) {
+func TestModelsSWROverflowAndClose(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, ".gemini", "antigravity-cli")
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -324,28 +315,17 @@ sys.stdout.write(f"gemini-{gen}\tGemini {gen}\ngemini-alt\tGemini Alt\n")
 
 	// 1. Initial cold load populates cache.
 	rows, err := d.Models(t.Context(), "")
-	if err != nil || len(rows) != 2 || rows[0].ID != "gemini-v1" || rows[0].Default || rows[1].Default {
+	if err != nil || len(rows) != 2 || rows[0].ID != "gemini-v1" {
 		t.Fatalf("cold models = %+v err=%v", rows, err)
 	}
 
-	// 2. Editing settings.json updates Default immediately on cache hit without respawning agy models.
-	settingsPath := filepath.Join(root, "settings.json")
-	if err := os.WriteFile(settingsPath, []byte(`{"model":"gemini-alt"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// 2. A fresh cache hit still returns v1 after the native catalog changes.
 	if err := os.WriteFile(genFile, []byte("v2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rows, err = d.Models(t.Context(), "")
-	if err != nil || rows[0].ID != "gemini-v1" || !rows[1].Default {
-		t.Fatalf("settings.json edit not reflected on cache hit: %+v err=%v", rows, err)
-	}
-	if err := os.Remove(settingsPath); err != nil {
-		t.Fatal(err)
-	}
-	rows, err = d.Models(t.Context(), "")
-	if err != nil || rows[0].Default || rows[1].Default {
-		t.Fatalf("settings.json removal not reflected on cache hit: %+v err=%v", rows, err)
+	if err != nil || len(rows) != 2 || rows[0].ID != "gemini-v1" {
+		t.Fatalf("unexpected fresh cache result: %+v err=%v", rows, err)
 	}
 
 	// 3. Stale-While-Revalidate returns cached rows immediately even while background refresh is blocked.

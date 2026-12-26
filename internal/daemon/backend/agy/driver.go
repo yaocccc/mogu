@@ -44,10 +44,6 @@ type Driver struct {
 	modelsFlight   *modelsFlight
 	cachedModels   []driver.RouteModel
 	cachedModelsAt time.Time
-	prefChecked    bool
-	prefMissing    bool
-	prefInfo       os.FileInfo
-	prefModel      string
 
 	writersMu sync.Mutex
 	writers   map[string]bool

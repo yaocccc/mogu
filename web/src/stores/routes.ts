@@ -71,31 +71,30 @@ writeJSON(ownerKey, routeOwner, 'session')
 export function matchesSession(op: OperationStatus, id: string) {
   return op.logicalId === id
 }
+export function sessionBackend(tab: Tab | null | undefined) {
+  if (!tab || (!tab.session && !tab.logicalId)) return
+  const source = tab.snapshot?.meta.source
+  return source && source !== 'mixed' ? source : undefined
+}
 /** Restricts routes on an existing session to its owning backend instance. */
 export function sessionRoutes(tab: Tab | null | undefined, routes?: ModelRoute[]): ModelRoute[] {
   const list = routes ?? []
-  if (!tab || (!tab.session && !tab.logicalId)) return list
-  const source = tab.snapshot?.meta.source
-  if (!source || source === 'mixed') return list
-  return list.filter(r => r.backendId === source)
+  const source = sessionBackend(tab)
+  return source ? list.filter(r => r.backendId === source) : list
 }
+// Keep open drafts in sync even if browser storage is unavailable.
+const lastRoutes = reactive(new Map<string, string>())
+
 export function initialRoute(
   catalog: ModelsPreviewResult,
   tab: Pick<Tab, 'staged'> & Partial<Pick<Tab, 'handoffBackend'>>,
 ): ModelRoute | undefined {
-  const list = catalog.routes ?? []
-  if (tab.staged.routeId) {
-    return list.find(r => r.available && r.routeId === tab.staged.routeId)
-  }
-  if (tab.handoffBackend) {
-    if (catalog.defaultRoute) {
-      const def = list.find(r => r.available && r.routeId === catalog.defaultRoute && r.backendId === tab.handoffBackend)
-      if (def) return def
-    }
-    return list.find(r => r.available && r.backendId === tab.handoffBackend)
-  }
-  const id = catalog.defaultRoute
-  return id ? list.find(r => r.available && r.routeId === id) : undefined
+  const routes = catalog.routes?.filter(r => r.available && (!tab.handoffBackend || r.backendId === tab.handoffBackend))
+  if (!routes?.length) return
+  if (tab.staged.routeId) return routes.find(r => r.routeId === tab.staged.routeId)
+  const key = prefKey('lastRoute', 'daemon')
+  const saved = lastRoutes.get(key) ?? readJSON<string>(key, '')
+  return routes.find(r => r.routeId === saved) ?? routes[0]
 }
 // History can identify a route only on its exact native instance.
 export function historyRoute(meta: SessionMeta, routes?: ModelRoute[]) {
@@ -111,7 +110,6 @@ function routePrefKey(name: 'routeThinking' | 'routeSpeed', route: ModelRoute) {
   return prefKey(name + ':' + JSON.stringify([route.backendId, route.provider, route.model]), 'daemon')
 }
 
-// Keep open drafts in sync even if browser storage is unavailable.
 const thinkingChoices = reactive(new Map<string, string>())
 export function preferredThinking(route: ModelRoute, current?: string) {
   const levels = route.thinking
@@ -140,7 +138,17 @@ export function rememberSpeed(route: ModelRoute, level: string) {
   speedChoices.set(key, level === 'auto' ? '' : level)
 }
 
+// Confirming a model (even the current one) sets the preference. Adjusting
+// effort alone only stages settings for this tab.
 export function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
+  if (!stageRoute(tab, route, thinking)) return false
+  const key = prefKey('lastRoute', 'daemon')
+  writeJSON(key, route.routeId)
+  lastRoutes.set(key, route.routeId)
+  return true
+}
+
+export function stageRoute(tab: Tab, route: ModelRoute, thinking: string) {
   if ((!tab.session && tab.sending) || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
   const key = thinking && routePrefKey('routeThinking', route)
   thinking ||= preferredThinking(route)

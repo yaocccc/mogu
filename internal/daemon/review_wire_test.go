@@ -16,27 +16,31 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestReviewDefaultRouteWire(t *testing.T) {
-	for _, tc := range []string{"second", "unavailable"} {
-		t.Run(tc, func(t *testing.T) {
-			cfg := richJourneyConfig(t, "pi")
-			cfg.DefaultBackend = "cx"
-			if tc == "unavailable" {
-				cfg.BackendConfigs[1].Bin = filepath.Join(cfg.Cwd, "missing-bin")
+func TestReviewPreviewRouteOrderWire(t *testing.T) {
+	for _, tc := range []struct {
+		name, offline, first string
+	}{
+		{"both ready", "", "pi"},
+		{"first unavailable", "pi", "cx"},
+		{"second unavailable", "cx", "pi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := edgeBackendConfig(t)
+			for i, b := range cfg.BackendConfigs {
+				if b.ID == tc.offline {
+					cfg.BackendConfigs[i].Bin = filepath.Join(cfg.Cwd, "missing-bin")
+				}
 			}
 			f, _ := recoveryDaemon(t, cfg)
 			w := recoveryPeer(t, f)
 			pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cfg.Cwd})
-			if tc == "unavailable" {
-				require.That(t, pv.DefaultRoute == "", "unavailable default silently replaced")
-				return
-			}
-			for _, r := range pv.Routes {
-				if r.BackendID == "cx" && r.Available && pv.DefaultRoute == r.RouteID {
-					return
-				}
-			}
-			t.Fatal("models.preview did not return a route from the configured second instance")
+			require.That(t, len(pv.Routes) > 0 && pv.Routes[0].BackendID == "pi", pv.Routes)
+			first := slices.IndexFunc(pv.Routes, func(r proto.ModelRoute) bool { return r.Available })
+			require.That(t, first >= 0 && pv.Routes[first].BackendID == tc.first && pv.Routes[first].RouteID != "", pv.Routes)
+			hasSecond := slices.ContainsFunc(pv.Routes, func(r proto.ModelRoute) bool {
+				return r.BackendID == "cx" && r.Available && r.RouteID != ""
+			})
+			require.That(t, hasSecond == (tc.offline != "cx"), pv.Routes)
 		})
 	}
 }

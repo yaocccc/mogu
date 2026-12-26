@@ -116,18 +116,17 @@ type Model struct {
 	// --token credential which is never saved, drawn or logged).
 	// The chat connection follows the selected Active tab. While viewing a
 	// different host, workspace retains the sidebar's selected daemon.
-	workspace      *daemonScope
-	afterConnect   func() tea.Cmd // single workspace UI action awaiting connection
-	parked         map[string]*daemonScope
-	watches        map[string]*daemonWatch // live lists of visited or explicitly followed daemons
-	startDial      Dialer
-	startKey       string
-	startURL       string
-	link           daemonLink
-	routeThinking  map[string]string
-	routeSpeed     map[string]string // tui.json "routeSpeed": explicit speed
-	modelGroup     *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
-	modelGroupRead bool
+	workspace     *daemonScope
+	afterConnect  func() tea.Cmd // single workspace UI action awaiting connection
+	parked        map[string]*daemonScope
+	watches       map[string]*daemonWatch // live lists of visited or explicitly followed daemons
+	startDial     Dialer
+	startKey      string
+	startURL      string
+	link          daemonLink
+	lastRoute     map[string]string // tui.json "lastRoute": explicit model per daemon
+	routeThinking map[string]string
+	routeSpeed    map[string]string // tui.json "routeSpeed": explicit speed
 
 	picker *cardSelection
 	form   *projectForm

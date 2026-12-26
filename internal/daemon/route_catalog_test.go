@@ -74,10 +74,10 @@ func TestMultiBackendRouteCatalogInstances(t *testing.T) {
 		cfg := Config{BackendConfigs: entries}
 		r, err := configureBackends(&cfg)
 		require.NoError(t, err)
-		require.That(t, cfg.DefaultBackend == "a" && cfg.fileRoot == entries[0].Root, cfg.DefaultBackend, cfg.fileRoot)
+		require.That(t, cfg.fileRoot == entries[0].Root, cfg.fileRoot)
 		dir, err := (&Server{backends: r}).catalogFor(t.Context(), root, "", nil, "")
 		rows := dir.rows
-		require.That(t, err == nil && len(rows) == 2, rows, err)
+		require.That(t, err == nil && len(rows) == 2 && rows[0].BackendID == "a" && rows[1].BackendID == "b", rows, err)
 		require.That(t, rows[0].BackendName != rows[1].BackendName && rows[0].RouteID != rows[1].RouteID && rows[0].Provider == "p" && !rows[0].Available && rows[0].Reason != "" && rows[0].Images && slices.Contains(rows[0].Thinking, "high") && !strings.Contains(rows[0].RouteID, root), rows)
 		pair := []string{rows[0].RouteID, rows[1].RouteID}
 		require.That(t, ids == nil || slices.Equal(pair, ids), "unstable ids")
@@ -108,30 +108,13 @@ func TestResolveEvictedRoute(t *testing.T) {
 	require.That(t, err == context.Canceled, err)
 }
 
-func TestReviewDefaultPreviewRoute(t *testing.T) {
-	s := Server{cfg: Config{DefaultBackend: "second"}}
-	models := []driver.RouteModel{{}, {Default: true}}
-	rows := []proto.ModelRoute{{RouteID: "a"}, {RouteID: "b"}}
-	i := driver.Instance{ID: "second", Health: driver.Ready}
-	dir := routeDirectory{rows: rows, defaultRoute: s.draftDefault(i, models, rows)}
-	var out proto.ModelsPreviewResult
-	dir.applyPreview(&out, "")
-	require.That(t, out.DefaultRoute == "b", out)
-	dir.applyPreview(&out, "history")
-	require.That(t, out.DefaultRoute == "", out)
-	i.Health = driver.Unavailable
-	require.That(t, s.draftDefault(i, models, rows) == "", "unavailable default")
-	i.Health, i.ID = driver.Ready, "first"
-	require.That(t, s.draftDefault(i, models, rows) == "", "substituted another backend")
-}
-
 func TestPiPreviewWithStaleCatalog(t *testing.T) {
 	root, project := t.TempDir(), t.TempDir()
 	bin, err := os.Executable()
 	require.NoError(t, err)
 	cfg := Config{BackendConfigs: []BackendConfig{
 		{ID: "pi", Driver: "pi", Root: root, Enabled: true, Bin: bin},
-	}, DefaultBackend: "pi"}
+	}}
 	registry, err := configureBackends(&cfg)
 	require.NoError(t, err)
 	s := Server{cfg: cfg, backends: registry}
@@ -145,22 +128,22 @@ func TestPiPreviewWithStaleCatalog(t *testing.T) {
 		t.Helper()
 		dir, err := s.catalogFor(t.Context(), project, "", nil, "")
 		require.NoError(t, err)
-		require.Thatf(t, len(dir.rows) == 2 && dir.rows[0].Model == "new" && dir.rows[0].Provider == "p" && dir.rows[0].Name == name && dir.rows[0].Images == images && dir.rows[1].Model == "old" && dir.defaultRoute != "" && dir.defaultRoute == dir.rows[0].RouteID, "unexpected Pi preview: %+v", dir)
-		return dir.defaultRoute
+		require.Thatf(t, len(dir.rows) == 2 && dir.rows[0].Model == "new" && dir.rows[0].Provider == "p" && dir.rows[0].Name == name && dir.rows[0].Images == images && dir.rows[1].Model == "old" && dir.rows[0].RouteID != "", "unexpected Pi preview: %+v", dir)
+		return dir.rows[0].RouteID
 	}
 	id := check("", true)
 	write("models-store.json", `{"p":{"models":[{"id":"old"},{"id":"new","name":"New","input":["image"]}]}}`)
-	require.That(t, check("New", true) == id, "catalog update changed the default route identity")
+	require.That(t, check("New", true) == id, "catalog update changed the route identity")
 }
 
-func TestPreviewUsesProjectModelOnDefaultPiInstance(t *testing.T) {
+func TestPreviewRespectsProjectModelScopeOnSecondInstance(t *testing.T) {
 	root, project := t.TempDir(), t.TempDir()
 	bin, err := os.Executable()
 	require.NoError(t, err)
 	cfg := Config{BackendConfigs: []BackendConfig{
 		{ID: "first", Driver: "pi", Root: t.TempDir(), Enabled: true, Bin: bin},
 		{ID: "second", Driver: "pi", Root: root, Enabled: true, Bin: bin},
-	}, DefaultBackend: "second"}
+	}}
 	registry, err := configureBackends(&cfg)
 	require.NoError(t, err)
 	s := Server{cfg: cfg, backends: registry}
@@ -178,15 +161,14 @@ func TestPreviewUsesProjectModelOnDefaultPiInstance(t *testing.T) {
 		}
 		dir, err := s.catalogFor(t.Context(), project, "", nil, "")
 		require.NoError(t, err)
-		var pv proto.ModelsPreviewResult
-		dir.applyPreview(&pv, "")
-		var want string
-		for _, r := range pv.Routes {
-			if r.BackendID == "second" && r.Model == "z" {
-				want = r.RouteID
+		var models []string
+		for _, r := range dir.rows {
+			if r.BackendID == "second" {
+				require.That(t, r.Available && r.RouteID != "", r)
+				models = append(models, r.Model)
 			}
 		}
-		require.Thatf(t, (want == "") == disabled && pv.DefaultRoute == want, "disabled=%v preview=%+v", disabled, pv)
+		require.Thatf(t, slices.Contains(models, "a") && slices.Contains(models, "z") != disabled, "disabled=%v rows=%+v", disabled, dir.rows)
 	}
 }
 
@@ -198,7 +180,7 @@ func TestMultiBackendConfiguration(t *testing.T) {
 	b := p
 	b.ID = "two"
 	b.Root = alias
-	for _, cfg := range []Config{{BackendConfigs: []BackendConfig{p, p}}, {BackendConfigs: []BackendConfig{p, b}}, {BackendConfigs: []BackendConfig{{ID: "x", Driver: "weird"}}}, {BackendConfigs: []BackendConfig{}, DefaultBackend: "pi"}, {HandoffBytes: -1}, {HandoffBytes: 17 << 20}, {BackendConfigs: []BackendConfig{{ID: "x", Driver: "pi", Bin: "./local"}}}} {
+	for _, cfg := range []Config{{BackendConfigs: []BackendConfig{p, p}}, {BackendConfigs: []BackendConfig{p, b}}, {BackendConfigs: []BackendConfig{{ID: "x", Driver: "weird"}}}, {BackendConfigs: []BackendConfig{}, BackendOverrides: map[string]BackendOverride{"pi": {}}}, {HandoffBytes: -1}, {HandoffBytes: 17 << 20}, {BackendConfigs: []BackendConfig{{ID: "x", Driver: "pi", Bin: "./local"}}}} {
 		_, err := configureBackends(&cfg)
 		require.That(t, err != nil, "accepted invalid config")
 	}
@@ -206,7 +188,7 @@ func TestMultiBackendConfiguration(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(root, "bad"), filepath.Join(root, "bad")))
 	cfg := Config{BackendConfigs: []BackendConfig{{ID: "off", Driver: "pi", Enabled: false}, {ID: "cx", Driver: "codex", Enabled: true, Root: filepath.Join(root, "cx")}}}
 	r, err := configureBackends(&cfg)
-	require.That(t, err == nil && cfg.DefaultBackend == "cx" && cfg.fileRoot == "" && len(r.Instances()) == 1, cfg, err)
+	require.That(t, err == nil && cfg.fileRoot == "" && len(r.Instances()) == 1 && r.Instances()[0].ID == "cx", cfg, err)
 	_, err = r.Writer("cx")
 	require.That(t, err != nil, "missing Codex store must not authorize a writer")
 	_, err = os.Stat(filepath.Join(root, "cx"))

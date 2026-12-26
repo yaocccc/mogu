@@ -567,7 +567,6 @@ export interface ModelPreview extends ModelInfo {
 
 export interface ModelsPreviewResult {
   routes?: ModelRoute[]
-  defaultRoute?: string
   current: ModelInfo
   thinking: string
   models: ModelPreview[]

@@ -224,12 +224,6 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 			return nil, err
 		}
 	}
-	if instances := registry.Instances(); cfg.DefaultBackend == "" && len(instances) != 0 {
-		cfg.DefaultBackend = instances[0].ID
-	}
-	if _, ok := registry.Lookup(cfg.DefaultBackend); cfg.DefaultBackend != "" && !ok {
-		return nil, errors.New("defaultBackend: not an enabled instance")
-	}
 	for id := range cfg.BackendOverrides {
 		if _, ok := registry.Lookup(id); !ok {
 			return nil, errors.New("backend override: not an enabled instance")
@@ -335,13 +329,13 @@ type BackendCheck struct {
 	Reason    string `json:"reason,omitempty"`
 }
 
-// CheckBackends resolves the startup defaults without opening a catalog. The
+// CheckBackends resolves enabled backends without opening a catalog. The
 // adapter constructors only check paths and build in-memory driver values.
-func CheckBackends(file FileConfig) (string, []BackendCheck, error) {
-	cfg := Config{BackendConfigs: file.Backends, DefaultBackend: file.DefaultBackend, AutoBackends: true}
+func CheckBackends(file FileConfig) ([]BackendCheck, error) {
+	cfg := Config{BackendConfigs: file.Backends, AutoBackends: true}
 	registry, err := configureBackends(&cfg)
 	if err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	var checks []BackendCheck
 	for _, i := range registry.Instances() {
@@ -351,7 +345,7 @@ func CheckBackends(file FileConfig) (string, []BackendCheck, error) {
 		}
 		checks = append(checks, b)
 	}
-	return cfg.DefaultBackend, checks, nil
+	return checks, nil
 }
 
 // FileRoot is the primary file store advertised in private discovery.

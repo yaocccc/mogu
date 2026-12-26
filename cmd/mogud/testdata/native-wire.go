@@ -187,43 +187,49 @@ func main() {
 	var pv proto.ModelsPreviewResult
 	w.call("models.preview", args{"cwd": root + "/proj"}, &pv)
 	if phase == "disabled" {
-		check(len(pv.Routes) == 0 && pv.DefaultRoute == "", "routes on empty registry")
+		check(len(pv.Routes) == 0, "routes on empty registry")
 		check(w.Call(ctx, "session.new", args{"cwd": root + "/proj", "creationId": "disabled", "routeId": "missing"}, nil) != nil, "implicit Pi on empty registry")
 		return
 	}
+	var first proto.ModelRoute
 	rs := map[string]string{}
 	for _, r := range pv.Routes {
 		check(r.BackendID != "broken", "failed instance leaked a route")
+		if r.Available && first.RouteID == "" {
+			check(r.RouteID != "", "empty available route ID")
+			first = r
+		}
 		if r.Model == "fixture-model" || r.Model == "codex-fixture" || r.Model == "gemini-4-neon" {
+			check(r.Available && r.RouteID != "", "unusable fixture route for "+r.BackendID)
 			rs[r.BackendID] = r.RouteID
 		}
 	}
 	if phase == "first-run" {
-		want, primary := strings.Split(os.Args[2], ","), os.Args[3]
+		want := strings.Split(os.Args[2], ",")
 		for _, r := range pv.Routes {
 			check(slices.Contains(want, r.BackendID), "unexpected backend "+r.BackendID)
 		}
 		for _, id := range want {
 			check(rs[id] != "", "missing fixture route for "+id)
 		}
-		check(pv.DefaultRoute != "" && pv.DefaultRoute == rs[primary], "wrong default route for "+primary)
+		check(first.BackendID == want[0] && first.RouteID == rs[want[0]], "wrong first available route for "+want[0])
 		var o proto.SessionOpened
-		w.call("session.new", args{"cwd": root + "/proj", "creationId": "first-session", "routeId": pv.DefaultRoute}, &o)
+		w.call("session.new", args{"cwd": root + "/proj", "creationId": "first-session", "routeId": first.RouteID}, &o)
 		s := w.snap(o.Session.Session)
 		h := s.Meta.Session
-		op := w.submit(h, pv.DefaultRoute, "first-message")
-		check(op.LogicalID == s.Meta.LogicalID && op.RouteID == pv.DefaultRoute, "wrong first message receipt")
-		s = w.waitReply(w.snap(h), primary, 1)
+		op := w.submit(h, first.RouteID, "first-message")
+		check(op.LogicalID == s.Meta.LogicalID && op.RouteID == first.RouteID, "wrong first message receipt")
+		s = w.waitReply(w.snap(h), first.BackendID, 1)
 		check(s.Items[0].Text == "first-message", "wrong first message")
-		fmt.Println(primary, "first reply:", s.Items[1].Text)
+		fmt.Println(first.BackendID, "first reply:", s.Items[1].Text)
 		return
 	}
 	if phase == "auto" {
-		check(len(rs) == 2 && rs["pi"] != "" && rs["codex"] != "" && pv.DefaultRoute == rs["pi"], "automatic backend discovery with Pi as default")
+		check(len(rs) == 2 && rs["pi"] != "" && rs["codex"] != "" && first.RouteID == rs["pi"], "automatic backend discovery with Pi first")
 		return
 	}
 	if phase == "pi-only" {
-		check(len(rs) == 1 && rs["pi"] != "", "default Pi routes")
+		check(len(rs) == 1 && rs["pi"] != "", "Pi-only routes")
 		writer := dial()
 		defer writer.Close()
 		var o proto.SessionOpened

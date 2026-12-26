@@ -18,7 +18,7 @@ func treeFixture(t *testing.T) (*Model, *fakeDaemon) {
 	m.setLanguage("en")
 	m.cur.home = false
 	seedDraft(m)
-	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: "m1", Routes: []proto.ModelRoute{{RouteID: "m1", BackendID: "pi", Model: "m1", Available: true, Images: true}}}, nil))
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{RouteID: "m1", BackendID: "pi", Model: "m1", Available: true, Images: true}}}, nil))
 	d.on(proto.MethodWorktreesList, func(proto.Frame) (any, *proto.Error) {
 		return proto.WorktreesListResult{DefaultDir: "/trees", Worktrees: []proto.Worktree{
 			{Cwd: "/canonical", Branch: "main"}, {Cwd: "/trees/one", Branch: "one"},
@@ -376,9 +376,10 @@ func TestDraftWorktreeStalePreview(t *testing.T) {
 	d.on(proto.MethodModelsPreview, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest}))
 	drain(t, m, old)
 	require.That(t, x.footer.previewing && !x.footer.failed)
-	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: "new"}, nil))
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{RouteID: "new", BackendID: "pi", Available: true}}}, nil))
 	drain(t, m, next)
-	require.That(t, !x.footer.previewing && !x.footer.failed && m.previews["/other"].DefaultRoute == "new")
+	r, _ := m.nextRoute(x)
+	require.That(t, !x.footer.previewing && !x.footer.failed && r.RouteID == "new")
 }
 
 func TestDraftWorktreeBehindSession(t *testing.T) {

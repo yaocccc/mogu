@@ -113,13 +113,12 @@ func TestModelPanelMouse(t *testing.T) {
 	noQueuedRequest(t, d)
 
 	// New drafts still show all backends grouped under non-clickable headings.
-	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{foreign, fixtureRoute()}}, nil))
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{foreign, fixtureRoute()}}, nil))
 	drain(t, m, m.newDraft())
 	draft := m.cur
-	m.previews[draft.cwd] = &proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{foreign, fixtureRoute()}}
+	m.previews[draft.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{foreign, fixtureRoute()}}
 	openPanel(t, m)
 	expect(t, d, proto.MethodModelsPreview, nil)
-	press(t, m, key(tea.KeyTab)) // from the active backend to All
 	box, start, count = m.footerGeom(draft)
 	require.Thatf(t, start == 0 && count == 4, "draft panel %+v start %d count %d", box, start, count)
 	first = box.y + 1 + box.header

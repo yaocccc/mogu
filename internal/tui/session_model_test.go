@@ -17,7 +17,7 @@ func startupSessionModel(t *testing.T) (*Model, request) {
 	t.Helper()
 	m := &Model{daemonScope: daemonScope{startup: true}, conn: &client.Client{},
 		opts:     Options{Cwd: "/agent", Keys: config.DefaultBindings()},
-		previews: map[string]*proto.ModelsPreviewResult{"/agent": {DefaultRoute: "A", Routes: routeRowsFixture()}},
+		previews: map[string]*proto.ModelsPreviewResult{"/agent": {Routes: routeRowsFixture()}},
 	}
 	m.opts.Theme.Language = i18n.Chinese
 	m.cur = m.addTab(m.opts.Cwd)
@@ -67,7 +67,7 @@ func TestStartupSessionModelPreviewFallback(t *testing.T) {
 	m, r := startupSessionModel(t)
 	x := m.cur
 	require.That(t, m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.ModelsResult{Routes: routeRowsFixture()})}}) != nil && x.footer.previewing, "incomplete live directory should trigger a project preview")
-	pv := proto.ModelsPreviewResult{DefaultRoute: "A", Routes: append(routeRowsFixture(), proto.ModelRoute{BackendID: "cx", RouteID: "cx", Model: "astra"})}
+	pv := proto.ModelsPreviewResult{Routes: append(routeRowsFixture(), proto.ModelRoute{BackendID: "cx", RouteID: "cx", Model: "astra"})}
 	m.receive(client.Message{Tag: request{method: proto.MethodModelsPreview, tab: x.id, epoch: x.epoch, cwd: x.cwd, action: actFooter}, Frame: proto.Frame{Result: raw(pv)}})
 	model, _ := m.shownSettings(x)
 	require.That(t, model.ID == "astra" && !(x.footer.previewing), model)
@@ -85,7 +85,7 @@ func TestStartupSessionActiveModelChanged(t *testing.T) {
 	next.version, next.model = x.footer.version, meta.ActiveRoute
 	m.receive(client.Message{Tag: next, Frame: proto.Frame{Error: &proto.Error{Code: proto.CodeUnavailable}}})
 	require.That(t, x.footer.previewing && !x.footer.loading, "failed lookup did not fall back to project preview")
-	pv := proto.ModelsPreviewResult{DefaultRoute: "A", Routes: routeRowsFixture()}
+	pv := proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	r := request{method: proto.MethodModelsPreview, tab: x.id, epoch: x.epoch, cwd: x.cwd, action: actFooter}
 	require.That(t, m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: raw(pv)}}) == nil && !x.footer.previewing, "missing route caused repeated requests")
 	got := ansi.Strip(m.inputFooter(x, 100, 20))

@@ -185,7 +185,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		Token: *token, Cwd: *cwd, StateDir: dir, IdleTimeout: *idle,
 		MaxIdleInstances: conf.MaxIdleInstances, MinIdleDuration: time.Duration(conf.MinIdleDuration),
 		BackendConfigs: conf.Backends, BackendOverrides: backend.overrides,
-		AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend,
+		AutoBackends: *autoBackends,
 		HandoffBytes: budget, NoPlanUsage: *noUsage,
 		Plugins: conf.Plugins, PluginHTTPProxy: conf.PluginHTTPProxy,
 	})

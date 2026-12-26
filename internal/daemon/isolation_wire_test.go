@@ -77,7 +77,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	peer := filepath.Join(root, "slow-peer")
 	require.NoError(t, os.WriteFile(peer, []byte(blockedModelPeer), 0700))
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
-	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, NoPlanUsage: true, DefaultBackend: "pi", BackendConfigs: []daemon.BackendConfig{{ID: "slow", Driver: "codex", Root: cx, Bin: peer, Enabled: true}, {ID: "pi", Driver: "pi", Root: agent, Bin: bin, Enabled: true}}})
+	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, NoPlanUsage: true, BackendConfigs: []daemon.BackendConfig{{ID: "slow", Driver: "codex", Root: cx, Bin: peer, Enabled: true}, {ID: "pi", Driver: "pi", Root: agent, Bin: bin, Enabled: true}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	count := func(method string) int {
 		raw, _ := os.ReadFile(filepath.Join(cx, "calls"))

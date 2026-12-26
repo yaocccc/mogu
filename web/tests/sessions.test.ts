@@ -121,7 +121,7 @@ it('never retargets in-flight creation or overwrites the next project’s edits 
   const first = sessions.newDraft()
   sessions.setDraftWorktree(first, '/tree')
   first.draft = 'first'
-  await declareModels(first, [route], 'r')
+  await declareModels(first)
   const sent = sessions.send(first.id, first.draft)
   workspace.setCwd('/next')
   await flush()
@@ -174,14 +174,14 @@ async function setup(over: Record<string, unknown> = {}, keepStorage = false, li
 }
 
 const route = { routeId: 'r', backendId: 'cx', backendName: 'Codex', provider: 'codex', model: 'm', name: 'M', available: true, images: true, thinking: ['low', 'high'], speeds: ['normal', 'fast'] }
-const preview = { current: { id: route.model, provider: route.provider }, models: [], thinking: '', routes: [route], defaultRoute: 'r' }
+const preview = { current: { id: route.model, provider: route.provider }, models: [], thinking: '', routes: [route] }
 const routedMeta = { logicalId: 'L', activeRoute: 'r' }
 
 // These store tests submit against a catalog already loaded by the composer.
-async function declareModels(tab: Tab, routes: ModelRoute[] = [route], defaultRoute?: string) {
+async function declareModels(tab: Tab, routes: ModelRoute[] = [route]) {
   const { previews, previewKey } = await import('@/stores/modelPreviews')
   const current = { id: routes[0]?.model ?? '', provider: routes[0]?.provider }
-  previews.value[previewKey(tab)] = { current, models: [], thinking: '', routes, defaultRoute }
+  previews.value[previewKey(tab)] = { current, models: [], thinking: '', routes }
 }
 
 async function routeSetup(meta: Partial<SessionMeta> = {}, { keepStorage = false, cached = true } = {}) {
@@ -439,8 +439,10 @@ describe('native handoff', () => {
     status.unmount()
   })
 
-  it('blocks send instead of falling back to default backend when handoff target is unavailable', async () => {
+  it('never falls back to the saved source model when the handoff target is unavailable', async () => {
     const env = await ready()
+    expect(env.chooseRoute(env.tab, source)).toBe(true)
+    const { loadPref } = await import('@/stores/prefs')
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\n'
     const drafted = env.store.openHandoffDraft({
       cwd: '/project',
@@ -452,19 +454,17 @@ describe('native handoff', () => {
     expect(drafted.handoffBackend).toBe(target.backendId)
     expect(drafted.handoff).toBe(true)
 
-    // When target backend is unavailable in preview (defaultRoute points to source),
-    // sending must be blocked without creating a session on source.
+    // A missing target must not create a session on the source.
     env.store.activate(drafted.id)
-    await declareModels(drafted, [source], source.routeId)
+    await declareModels(drafted, [source])
     const blocked = env.store.send(drafted.id, handoffText + 'follow up')
     expect(await blocked).toBe(false)
     expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     expect(drafted.draft).toBe(handoffText + 'follow up')
     expect(env.ui.ui.toasts.at(-1)?.text).toMatch(/\/model/)
 
-    // When target backend becomes available again (even while defaultRoute is still source),
-    // sending explicitly creates the session on target backend.
-    await declareModels(drafted, [source, target], source.routeId)
+    // The recovered target wins even though the source model is preferred.
+    await declareModels(drafted, [source, target])
     const sent = env.store.send(drafted.id, handoffText + 'follow up')
     const createdReq = env.pending(Methods.SessionNew)
     expect(createdReq?.params).toMatchObject({ routeId: target.routeId })
@@ -475,6 +475,7 @@ describe('native handoff', () => {
     await env.reply(Methods.SessionSubmit, { operationId: firstSubmit.operationId, logicalId: 'B', state: 'accepted', seq: 5 })
     expect(await sent).toBe(true)
     expect(drafted.handoffBackend).toBeUndefined()
+    expect(loadPref('lastRoute', '', 'daemon')).toBe(source.routeId)
 
     // Second ordinary turn on the created session must not pass handoff=true.
     await declareModels(drafted, [target])
@@ -487,7 +488,7 @@ describe('native handoff', () => {
     // Ordinary New drafts whose text starts with the same Markdown headings are NOT misclassified as handoffs.
     const ordinary = env.store.newDraft('/project')
     env.store.activate(ordinary.id)
-    await declareModels(ordinary, [source], source.routeId)
+    await declareModels(ordinary, [source])
     const ordinarySend = env.store.send(ordinary.id, handoffText + 'ordinary message')
     expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
     expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: source.routeId })
@@ -527,7 +528,7 @@ describe('native handoff', () => {
     })
 
     // 1. A missing target must leave the New draft intact with no creationId.
-    await declareModels(drafted, [source], source.routeId)
+    await declareModels(drafted, [source])
     const blocked = first.store.send(drafted.id, handoffText)
     expect(first.pending(Methods.SessionNew)).toBeUndefined()
     expect(await blocked).toBe(false)
@@ -537,7 +538,7 @@ describe('native handoff', () => {
     expect(drafted.handoff).toBe(true)
 
     // 1b. A pre-write session.new refusal returns to New draft without creationId while preserving handoff metadata.
-    await declareModels(drafted, [source, target], source.routeId)
+    await declareModels(drafted, [source, target])
     const refusedCreate = first.store.send(drafted.id, handoffText)
     // Clearing composer input while session.new is in flight must not wipe handoffBackend.
     first.store.setDraft(drafted.id, '')
@@ -564,13 +565,13 @@ describe('native handoff', () => {
     expect(restored.handoffBackend).toBe(target.backendId)
     expect(restored.handoff).toBe(true)
     expect(restored.draft).toBe(handoffText)
-    await declareModels(restored, [source], source.routeId)
+    await declareModels(restored, [source])
     expect(await midReload.store.send(restored.id, handoffText)).toBe(false)
     expect(midReload.pending(Methods.SessionNew)).toBeUndefined()
 
     // 2. session.new succeeds, then session.subscribe fails before first submit:
     // logical session draft must persist handoff=true across reload.
-    await declareModels(restored, [source, target], source.routeId)
+    await declareModels(restored, [source, target])
     midReload.store.activate(restored.id)
     const subscribeFails = midReload.store.send(restored.id, handoffText)
     await midReload.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
@@ -735,29 +736,29 @@ describe('routed operation recovery', () => {
     expect(await sent).toBe(true)
   })
 
-  it.each([['r',true],['absent',false],[undefined,false]] as const)('uses only an available catalog default in a multi-backend draft (%s)',async (preferred,creates) => {
+  it.each([['r','r'],['absent','a'],[undefined,'a']] as const)('uses the saved model or first available route without staging (%s)',async (preferred,expected) => {
     const env = await setup()
+    const { loadPref, savePref } = await import('@/stores/prefs')
+    if (preferred) savePref('lastRoute', preferred, 'daemon')
     const tab = env.store.newDraft('/p')
-    await declareModels(tab, [{ ...route, backendId: 'pi', backendName: 'Pi', routeId: 'a' }, route], preferred)
+    await declareModels(tab, [{ ...route, backendId: 'pi', backendName: 'Pi', routeId: 'a' }, route])
     const sent = env.store.send(tab.id,'first')
     expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
-    if (creates) {
-      expect(env.pending(Methods.SessionNew)?.params).toMatchObject({routeId:'r',thinking:'high'})
-      await env.fail(Methods.SessionNew,'bad_request')
-    } else {
-      expect(env.pending(Methods.SessionNew)).toBeUndefined()
-      expect(tab.creationId).toBeUndefined()
-      expect(tab.receipt).toBeUndefined()
-    }
+    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({routeId:expected,thinking:'high'})
+    await env.fail(Methods.SessionNew,'bad_request')
+    expect(tab.staged).toEqual({})
+    expect(loadPref('lastRoute', undefined, 'daemon')).toBe(preferred)
     expect(await sent).toBe(false)
     expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
     expect(tab.draft).toBe('first')
   })
 
-  it('keeps the draft when only a non-default backend answered preview', async () => {
+  it.each(['missing', 'unavailable'])('keeps the draft unchanged when a pinned route is %s despite an available alternative', async state => {
     const env = await setup()
     const tab = env.store.newDraft('/p')
-    await declareModels(tab, [{ ...route, backendId: 'pi', backendName: 'Pi', routeId: 'a', provider: 'p' }])
+    tab.staged = { routeId: route.routeId }
+    const other = { ...route, backendId: 'pi', backendName: 'Pi', routeId: 'a', provider: 'p' }
+    await declareModels(tab, state === 'missing' ? [other] : [other, { ...route, available: false }])
     const { watch } = await import('vue')
     const changed = vi.fn()
     tab.draft = 'private draft'
@@ -765,7 +766,12 @@ describe('routed operation recovery', () => {
     const sent = env.store.send(tab.id,'private draft')
     stop()
     expect(changed).not.toHaveBeenCalled()
+    expect(tab.creationId).toBeUndefined()
+    expect(tab.receipt).toBeUndefined()
+    expect(tab.staged.routeId).toBe(route.routeId)
+    expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('private draft')
     const { ui } = await import('@/stores/ui')
@@ -1460,7 +1466,7 @@ describe('routed operation recovery', () => {
       const tab = env.store.newDraft('/p')
       state.updateImages(tab, [image])
       const { submit } = await import('@/features/composer/actions')
-      await declareModels(tab, [route], 'r')
+      await declareModels(tab)
       const sent = submit(tab, text)
       expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
       expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/p', creationId: tab.creationId, routeId: 'r' })
@@ -1474,7 +1480,7 @@ describe('routed operation recovery', () => {
       const first = await bootTestPage({}, { projects })
       const draft = first.sessions.newDraft()
       expect(first.sessions.setDraftWorktree(draft, checkout.cwd)).toBe(true)
-      await declareModels(draft, [route], 'r')
+      await declareModels(draft)
       const sent = first.sessions.send(draft.id, 'for Alpha')
       expect(first.pending(Methods.ModelsPreview)).toBeUndefined()
       expect(first.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
@@ -1499,7 +1505,7 @@ describe('routed operation recovery', () => {
       expect(recovered).toMatchObject({ ...checkout, sending: false, creationReleased: true })
       expect(recovered.receipt).toBeUndefined()
       expect(page.sessions.newDraft()).toMatchObject({ cwd: '/beta', draft: '' })
-      await declareModels(recovered, [route], 'r')
+      await declareModels(recovered)
       const retry = page.sessions.send(recovered.id, recovered.draft)
       expect(page.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
       page.connection.disconnect()
@@ -1548,7 +1554,7 @@ describe('routed operation recovery', () => {
 
       expect(first.draft.draft).toBe(recovered.draft)
       expect(first.sock().methods().filter(m => m === Methods.SessionNew || m === Methods.SessionSubmit)).toEqual([Methods.SessionNew])
-      await declareModels(recovered, [route], 'r')
+      await declareModels(recovered)
       const retry = page.sessions.send(recovered.id, recovered.draft)
       expect(page.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
       page.connection.disconnect()
@@ -1627,7 +1633,7 @@ describe('routed operation recovery', () => {
       expect(pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/tree', routeId: 'r', thinking: 'low' })
       // A later refresh or preference change must not retarget the first input.
       rememberSpeed(route, 'normal')
-      await declareModels(draft, [{ ...route, routeId: 'other', images: false }], 'other')
+      await declareModels(draft, [{ ...route, routeId: 'other', images: false }])
       expect(store.setDraftWorktree(draft, project)).toBe(false)
       await reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', cwd: '/tree' } })
       await reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routedMeta, cwd: '/tree' }))
@@ -1652,7 +1658,7 @@ describe('routed operation recovery', () => {
       const { store, fail } = await setup()
       const first = store.newDraft('/p')
       store.setDraftWorktree(first, '/tree')
-      await declareModels(first, [route], 'r')
+      await declareModels(first)
       const sent = store.send(first.id, 'original')
       store.newDraft('/p').draft = 'replacement'
       await fail(Methods.SessionNew, 'bad_request')
@@ -1689,7 +1695,7 @@ describe('routed operation recovery', () => {
       expect(env.pending(Methods.SessionNew)).toBeUndefined()
       expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
       env.store.setDraft(tab.id, tab.draft + '\nlater edit')
-      await declareModels(tab, [route], 'r')
+      await declareModels(tab)
       const retry = env.store.send(tab.id, tab.draft)
       expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/p', routeId: 'r' })
       await env.fail(Methods.SessionNew, 'bad_request')
@@ -1711,7 +1717,7 @@ describe('routed operation recovery', () => {
       const recovered = page.store.sessions.tabs.find(t => t.draft === 'first')!
       expect(recovered.receipt).toBeUndefined()
       expectNoReplay(page.sock())
-      await declareModels(recovered, [route], 'r')
+      await declareModels(recovered)
       const retry = page.store.send(recovered.id, recovered.draft)
       expect(page.pending(Methods.SessionNew)?.params).not.toMatchObject({ creationId: env.tab.creationId })
       await page.fail(Methods.SessionNew, 'bad_request')
@@ -1743,7 +1749,7 @@ describe('routed operation recovery', () => {
         expect(env.pending(Methods.SessionNew)).toBeUndefined()
         expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
       } else expectNoReplay(env.sock())
-      await declareModels(first, [{ ...route, thinking: [] }], 'r')
+      await declareModels(first, [{ ...route, thinking: [] }])
       const retry = env.submit(first, first.draft)
       expect(env.pending(Methods.SessionNew)?.params).toEqual({ cwd: '/p', routeId: 'r', creationId: expect.any(String) })
       expect(first.creationId).not.toBe(id)
@@ -1946,7 +1952,7 @@ describe('routed operation recovery', () => {
   it.each(['not_written', 'discarded_empty'])('releases a draft after definitive creation result %s', async state => {
     const env = await setup()
     const tab = env.store.newDraft('/p')
-    await declareModels(tab, [route], 'r')
+    await declareModels(tab)
     const sent = env.store.send(tab.id,'first')
     await env.fail(Methods.SessionNew,'unknown')
     await sent
@@ -1963,7 +1969,7 @@ describe('routed operation recovery', () => {
   it('keeps creation recovery separate when a new draft predates a no-write receipt', async () => {
     const env = await setup()
     const first = env.store.newDraft('/p')
-    await declareModels(first, [route], 'r')
+    await declareModels(first)
     const sent = env.store.send(first.id,'first')
     await env.fail(Methods.SessionNew,'unknown')
     await sent
@@ -1976,7 +1982,7 @@ describe('routed operation recovery', () => {
     const page = await setup({},true)
     expect(page.store.newDraft('/p').draft).toBe('')
     const recovered = page.store.sessions.tabs.find(t => t.draft === 'first')!
-    await declareModels(recovered, [route], 'r')
+    await declareModels(recovered)
     const retry = page.store.send(recovered.id,recovered.draft)
     expect(page.pending(Methods.SessionNew)?.params).not.toMatchObject({creationId:id})
     await page.fail(Methods.SessionNew,'bad_request')
@@ -2175,7 +2181,7 @@ describe('routed operation recovery', () => {
     const {store, reply, pending, sock} = await setup()
     const tab = store.newDraft('/p')
     expect(store.isEmptyTab(tab)).toBe(true)
-    await declareModels(tab, [route], 'r')
+    await declareModels(tab)
     const sent = store.send(tab.id, 'hello')
     const check = () => {
       expect(store.isEmptyTab(tab)).toBe(false)
@@ -2482,7 +2488,8 @@ describe('routed operation recovery', () => {
       const { rememberSpeed } = await import('@/stores/routes')
       rememberSpeed(model, 'fast')
       const routes = [{ ...model, backendId:'other', backendName:'Other', routeId:'wrong' }, model]
-      await reply(Methods.SessionModels, { ...preview, current: { provider: 'codex', id: 'native' }, routes, defaultRoute: 'wrong' })
+      ;(await import('@/stores/prefs')).savePref('lastRoute', 'wrong', 'daemon')
+      await reply(Methods.SessionModels, { ...preview, current: { provider: 'codex', id: 'native' }, routes })
       expect(w.get('[data-testid="model-name"]').text()).toBe('native')
       expect(w.get('[data-testid="model-backend"]').text()).toBe('Original')
       expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('Original · native')
@@ -2546,7 +2553,7 @@ describe('routed operation recovery', () => {
   it('keeps uncertain creation separate from a new blank session; reload does not replay either',async () => {
     const env = await setup()
     const first = env.store.newDraft('/p')
-    await declareModels(first, [{ ...route, backendId: 'pi', backendName: 'Pi' }], 'r')
+    await declareModels(first, [{ ...route, backendId: 'pi', backendName: 'Pi' }])
     const sent = env.store.send(first.id,'first')
     await env.fail(Methods.SessionNew,'unknown')
     await sent
@@ -2737,7 +2744,7 @@ describe('session store', () => {
     const tab = store.activeTab.value!
     expect(store.isDraft(tab)).toBe(true)
     store.setDraft(tab.id, 'hello')
-    await declareModels(tab, [route], 'r')
+    await declareModels(tab)
     const order = () => sock().methods().filter(m => m.startsWith('session.') || m === Methods.ModelsPreview)
     expect(order()).toEqual([])
     const sent = store.send(tab.id, 'hello')
@@ -3528,7 +3535,7 @@ describe('background subscriptions (no tabs to close)', () => {
     await view(env, 'h27')
     expect(store.newDraft().id).toBe(draft.id)
     expect(store.activeTab.value!.draft).toBe('plan')
-    await declareModels(draft, [route], 'r')
+    await declareModels(draft)
     const sent = store.send(draft.id, 'plan')
     await flush()
     await reply(Methods.SessionNew, { session: { session: 'h28', logicalId: 'L', cwd: '/home/u/proj' } })
@@ -3554,7 +3561,7 @@ describe('the Active list', () => {
     store.newDraft()
     expect(store.activeTabs.value.map((t) => t.id)).toEqual([b.id, a.id])
     // The New session joins with its first send.
-    await declareModels(draft, [route], 'r')
+    await declareModels(draft)
     const sent = store.send(draft.id, 'hello')
     await flush()
     await reply(Methods.SessionNew, { session: { session: 'h42', logicalId: 'L', cwd: '/home/u/proj' } })

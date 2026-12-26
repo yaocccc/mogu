@@ -16,7 +16,7 @@ import (
 
 func previewFixture(d *fakeDaemon) {
 	d.on(proto.MethodModelsPreview, func(f proto.Frame) (any, *proto.Error) {
-		return proto.ModelsPreviewResult{DefaultRoute: "m1", Routes: []proto.ModelRoute{
+		return proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
 			{RouteID: "m1", BackendID: "pi", Provider: "p", Model: "m1", Available: true, Thinking: []string{"low", "medium", "high"}},
 			{RouteID: "m2", BackendID: "pi", Provider: "p", Model: "m2", Available: true, Thinking: []string{"off", "high"}},
 		}}, nil

@@ -794,14 +794,11 @@ type ModelPreview struct {
 }
 
 type ModelsPreviewResult struct {
-	Routes []ModelRoute `json:"routes,omitempty"`
-	// DefaultRoute is the route a new draft starts with when the user has
-	// not chosen one (from the daemon's defaultBackend); empty when none.
-	DefaultRoute string         `json:"defaultRoute,omitempty"`
-	Current      view.ModelInfo `json:"current"`  // zero when unknown
-	Thinking     string         `json:"thinking"` // empty when unknown
-	Models       []ModelPreview `json:"models"`
-	Available    []ModelPreview `json:"available,omitempty"` // full catalog for the all-models view
+	Routes    []ModelRoute   `json:"routes,omitempty"`
+	Current   view.ModelInfo `json:"current"`  // zero when unknown
+	Thinking  string         `json:"thinking"` // empty when unknown
+	Models    []ModelPreview `json:"models"`
+	Available []ModelPreview `json:"available,omitempty"` // full catalog for the all-models view
 }
 
 // SessionSummary describes a session file on disk.

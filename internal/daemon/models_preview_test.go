@@ -56,6 +56,7 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 	id := a.send(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
 	raw := string(a.readWireReply(id).Result)
 	require.Thatf(t, !strings.Contains(raw, "SECRET") && !strings.Contains(raw, "baseUrl"), "credentials or base URL leaked: %s", raw)
+	require.That(t, !strings.Contains(raw, `"defaultRoute"`), "preview supplied a route selection")
 	var draft proto.ModelsPreviewResult
 	a.mustWait(id, &draft)
 	models := []proto.ModelPreview{
@@ -63,17 +64,16 @@ func TestModelsPreviewWithoutPi(t *testing.T) {
 		{ModelInfo: view.ModelInfo{ID: "other", Name: "Other", Provider: "test", ContextWindow: 2000}, Levels: []string{"off"}},
 		{ModelInfo: view.ModelInfo{ID: "stored", Provider: "test"}, Levels: []string{"high"}},
 	}
-	require.That(t, len(draft.Routes) == len(models) && draft.DefaultRoute != "" && draft.DefaultRoute == draft.Routes[0].RouteID, draft.Routes)
+	require.That(t, len(draft.Routes) == len(models), draft.Routes)
 	for i, route := range draft.Routes {
-		require.That(t, route.Available && route.Provider == models[i].Provider && route.Model == models[i].ID &&
+		require.That(t, route.Available && route.RouteID != "" && route.Provider == models[i].Provider && route.Model == models[i].ID &&
 			reflect.DeepEqual(route.Thinking, models[i].Levels), route)
 	}
 	want := proto.ModelsPreviewResult{
-		Routes:       draft.Routes,
-		DefaultRoute: draft.DefaultRoute,
-		Current:      models[0].ModelInfo,
-		Thinking:     "high",
-		Models:       models,
+		Routes:   draft.Routes,
+		Current:  models[0].ModelInfo,
+		Thinking: "high",
+		Models:   models,
 		// The whole local catalog, for the all-models view.
 		Available: append(models, proto.ModelPreview{ModelInfo: view.ModelInfo{ID: "unscoped", Provider: "other"}}),
 	}

@@ -17,14 +17,13 @@ import (
 var errDoctorIssues = errors.New("local checks failed")
 
 type doctorReport struct {
-	OK             bool                  `json:"ok"`
-	StateDir       string                `json:"stateDir"`
-	Config         string                `json:"config"`
-	DefaultBackend string                `json:"defaultBackend,omitempty"`
-	Backends       []daemon.BackendCheck `json:"backends"`
-	Plugins        []pluginCheck         `json:"plugins,omitempty"`
-	Problem        string                `json:"problem,omitempty"`
-	Scope          string                `json:"scope"`
+	OK       bool                  `json:"ok"`
+	StateDir string                `json:"stateDir"`
+	Config   string                `json:"config"`
+	Backends []daemon.BackendCheck `json:"backends"`
+	Plugins  []pluginCheck         `json:"plugins,omitempty"`
+	Problem  string                `json:"problem,omitempty"`
+	Scope    string                `json:"scope"`
 }
 
 type pluginCheck struct {
@@ -58,9 +57,6 @@ func runDoctor(args []string, out, stderr io.Writer) error {
 		}
 	} else {
 		fmt.Fprintf(out, "State directory: %s\nConfiguration: %s\n", r.StateDir, r.Config)
-		if r.DefaultBackend != "" {
-			fmt.Fprintln(out, "Default backend:", r.DefaultBackend)
-		}
 		for _, b := range r.Backends {
 			status := "available"
 			if !b.Available {
@@ -130,14 +126,14 @@ func (r *doctorReport) check(override string) string {
 			return "Check listen in mogud.json: use loopback or literal private IPv4 addresses with ports."
 		}
 	}
-	id, checks, err := daemon.CheckBackends(conf)
+	checks, err := daemon.CheckBackends(conf)
 	if err != nil {
-		return "Check backends and defaultBackend in mogud.json: use unique IDs and stores, absolute roots and an enabled default."
+		return "Check backends in mogud.json: use unique IDs and stores, and absolute roots."
 	}
 	if len(checks) == 0 {
 		return "No enabled backends. Enable at least one backend in mogud.json."
 	}
-	r.DefaultBackend, r.Backends = id, checks
+	r.Backends = checks
 	for _, b := range checks {
 		if !b.Available {
 			return "Check the daemon user's PATH and native storage directories, or set bin and root for the affected backend in mogud.json."

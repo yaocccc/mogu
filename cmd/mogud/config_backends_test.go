@@ -6,6 +6,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,6 +60,9 @@ func TestMultiBackendConfigStrict(t *testing.T) {
 		}
 	}
 	write(`{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"codex"}],"defaultBackend":"cx"}`)
+	_, err = daemon.LoadConfig(dir)
+	require.That(t, err != nil && strings.Contains(err.Error(), `unknown field "defaultBackend"`), "expected unknown field error", err)
+	write(`{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"codex"}]}`)
 	c, err = daemon.LoadConfig(dir)
-	require.That(t, err == nil && c.DefaultBackend == "cx" && len(c.Backends) == 1 && c.Backends[0].Enabled, c, err)
+	require.That(t, err == nil && len(c.Backends) == 1 && c.Backends[0].ID == "cx" && c.Backends[0].Enabled, c, err)
 }

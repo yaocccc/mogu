@@ -36,7 +36,7 @@ func (s *Server) primaryFileInstance() (driver.Instance, nativeFileStore, bool) 
 	if s.backends == nil {
 		return driver.Instance{}, nil, false
 	}
-	// Aliases follow configuration order, not writer health or the default route.
+	// Aliases follow configuration order, not writer health.
 	for _, i := range s.backends.Instances() {
 		if d := fileStore(i.Driver); d != nil {
 			return i, d, true

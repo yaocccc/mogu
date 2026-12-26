@@ -151,7 +151,7 @@ func fixtureRoute() proto.ModelRoute {
 }
 
 func seedDraft(m *Model) {
-	m.previews[m.opts.Cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{fixtureRoute()}, DefaultRoute: "fixture"}
+	m.previews[m.opts.Cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{fixtureRoute()}}
 }
 
 func modelFixture(t *testing.T) (*Model, *fakeDaemon) {

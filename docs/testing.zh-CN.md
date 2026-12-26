@@ -86,7 +86,7 @@ make test BASE=main
 make verify
 ```
 
-如需单独验证离线首跑（`GOPROXY=off`），在未加载沙箱的独立 shell 中执行 `bash tests/first-run.sh`；脚本只构建一次二进制，然后在各自隔离的沙箱中并行校验 `pi`、`codex`、`agy` 与 `pi,codex --default codex` 四种配置下的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
+如需单独验证离线首跑（`GOPROXY=off`），在未加载沙箱的独立 shell 中执行 `bash tests/first-run.sh`；脚本只构建一次二进制，然后在各自隔离的沙箱中并行校验 `pi`、`codex`、`agy` 与 `codex,pi` 四种配置下的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
 
 ## Web 测试与 E2E
 

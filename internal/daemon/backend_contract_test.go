@@ -124,7 +124,6 @@ func contractModels() []driver.RouteModel {
 	return []driver.RouteModel{
 		{
 			Model:      driver.Model{Provider: "p", ID: "m1", Name: "Model One"},
-			Default:    true,
 			Thinking:   []string{"low", "high"},
 			Images:     false,
 			SpeedTiers: map[string]string{"normal": "standard", "fast": "priority"},
@@ -176,7 +175,7 @@ func TestBackendContractRegistrationAndNamespace(t *testing.T) {
 		drv := &minimalDriver{fake: fk, nsOverride: &empty}
 		_, w, cwd := startContractDaemon(t, driver.Capabilities{}, drv)
 
-		// Empty namespace must not publish selectable or default routes.
+		// Empty namespace must not publish selectable routes.
 		pvErr := w.wait(w.send(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd}), nil)
 		require.That(t, pvErr != nil, "empty namespace published routes")
 
@@ -184,7 +183,7 @@ func TestBackendContractRegistrationAndNamespace(t *testing.T) {
 		// session.new must reject creation with unverified_identity.
 		drv.setNamespace("real")
 		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
-		require.That(t, len(pv.Routes) == 2 && pv.DefaultRoute != "", pv)
+		require.That(t, len(pv.Routes) == 2 && pv.Routes[0].RouteID != "", pv)
 		drv.setNamespace("")
 
 		err := w.wait(w.send(proto.MethodSessionNew, proto.SessionNewParams{
@@ -222,7 +221,7 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 
 		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 		r1 := findRouteByModel(t, pv.Routes, "m1")
-		require.That(t, pv.DefaultRoute == r1.RouteID && slices.Equal(r1.Thinking, []string{"low", "high"}) && slices.Equal(r1.Speeds, []string{"normal", "fast"}), pv)
+		require.That(t, pv.Routes[0].RouteID == r1.RouteID && r1.Available && slices.Equal(r1.Thinking, []string{"low", "high"}) && slices.Equal(r1.Speeds, []string{"normal", "fast"}), pv)
 
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
 			Cwd:        cwd,

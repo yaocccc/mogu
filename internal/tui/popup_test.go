@@ -251,14 +251,16 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	require.That(t, p.RouteID == big.RouteID && p.Thinking == "high", p)
 
 	// New drafts still show all backends with Tab switching and skip backend headings on Up/Down.
-	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{extra, big, fixtureRoute()}}, nil))
-	m.previews[tb.cwd] = &proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{extra, big, fixtureRoute()}}
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{extra, fixtureRoute(), big}}, nil))
+	m.previews[tb.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{extra, fixtureRoute(), big}}
 	drain(t, m, m.newDraft())
 	draft := m.cur
 	press(t, m, key('l', tea.ModCtrl))
 	expect(t, d, proto.MethodModelsPreview, nil)
+	mustContain(t, m, "extra", "fixture", "▎  big")
 	press(t, m, key(tea.KeyTab))
-	mustContain(t, m, "extra", "big", "▎  fixture")
+	mustContain(t, m, "▎ extra")
+	press(t, m, key(tea.KeyTab, tea.ModShift))
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
 	mustContain(t, m, "▎  extra")
 	press(t, m, key(tea.KeyEnter))

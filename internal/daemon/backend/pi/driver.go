@@ -70,17 +70,13 @@ func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.RouteModel, e
 		return nil, errors.New("absolute preview directory required")
 	}
 	cfg := ReadPreviewConfig(d.cfg.AgentDir, cwd)
-	p, models := cfg.routePreview()
+	_, models := cfg.routePreview()
 	var out []driver.RouteModel
 	for _, m := range models {
-		preferred := m.Provider == p.Current.Provider && m.ID == p.Current.ID
-		if p.Current.Provider == "" && p.Current.ID == "" {
-			preferred = len(out) == 0
-		}
 		// The local catalog may omit input or the entire default model. Allow
 		// an image attempt in that case; dispatch still requires live Pi proof.
 		input := cfg.catalog[[2]string{m.Provider, m.ID}].Input
-		out = append(out, driver.RouteModel{Default: preferred, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: input == nil || slices.Contains(input, "image")})
+		out = append(out, driver.RouteModel{Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: input == nil || slices.Contains(input, "image")})
 	}
 	return out, ctx.Err()
 }

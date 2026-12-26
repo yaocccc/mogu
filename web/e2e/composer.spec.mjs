@@ -373,7 +373,7 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
   try {
     await routeRPC(context, site.base, () => ({
       request(f) {
-        if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ ...speedOptions, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
+        if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', routes: [{ ...speedOptions, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
       },
     }))
     const page = await context.newPage()
@@ -432,7 +432,7 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
   try {
     await routeRPC(context, site.base, () => ({
       request(f) {
-        if (f.method === 'models.preview') return { id: f.id, result: { defaultRoute: 'cx:m', routes: [
+        if (f.method === 'models.preview') return { id: f.id, result: { routes: [
           { ...speedOptions, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
           second,
         ] } }

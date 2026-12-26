@@ -20,7 +20,7 @@ mogu_daemon_stop
 [[ ! -e $MOGU_STATE_DIR/mogud.json ]]
 mkdir -m 700 "$MOGU_E2E/broken"
 printf '%s\n' '{"wrongHome":true}' > "$MOGU_E2E/broken/fixture.json"
-printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"},{"id":"broken","driver":"codex","enabled":true,"bin":"%s","root":"%s"}],"defaultBackend":"cx"}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" "$MOGU_SRC/tests/fake_codex_app_server.py" "$MOGU_E2E/broken" > "$MOGU_STATE_DIR/mogud.json"
+printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"},{"id":"broken","driver":"codex","enabled":true,"bin":"%s","root":"%s"}]}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" "$MOGU_SRC/tests/fake_codex_app_server.py" "$MOGU_E2E/broken" > "$MOGU_STATE_DIR/mogud.json"
 chmod 600 "$MOGU_STATE_DIR/mogud.json"
 mogu_daemon_start
 "$MOGU_E2E/client" hot
@@ -41,7 +41,7 @@ printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root
 mogu_daemon_start
 "$MOGU_E2E/client" codex-only
 mogu_daemon_stop
-install -m 600 /dev/stdin "$MOGU_STATE_DIR/mogud.json" <<<'{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true}],"defaultBackend":"pi"}'
+install -m 600 /dev/stdin "$MOGU_STATE_DIR/mogud.json" <<<'{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true}]}'
 mogu_daemon_start
 "$MOGU_E2E/client" pi-only
 mogu_daemon_stop

@@ -36,7 +36,6 @@ type Model struct{ Provider, ID, Name string }
 type RouteModel struct {
 	SpeedTiers map[string]string // public level -> native service tier
 	Model
-	Default  bool // preferred model for new drafts in this instance and cwd
 	Thinking []string
 	Images   bool
 }

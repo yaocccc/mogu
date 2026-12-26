@@ -179,7 +179,7 @@ type model struct {
 	ServiceTiers              []struct{ ID, Name string }
 	AdditionalSpeedTiers      []string
 	Model, DisplayName        string
-	Hidden, IsDefault         bool
+	Hidden                    bool
 	ContextWindow             int
 	InputModalities           []string
 	SupportedReasoningEfforts []struct{ ReasoningEffort string }
@@ -240,7 +240,7 @@ func models(ctx context.Context, c *rpc.Client) ([]driver.RouteModel, error) {
 		if !valid(name) {
 			name = m.Model
 		}
-		r := driver.RouteModel{SpeedTiers: m.speeds(), Default: m.IsDefault, Model: driver.Model{Provider: provider, ID: m.Model, Name: name}, Images: slices.Contains(m.InputModalities, "image")}
+		r := driver.RouteModel{SpeedTiers: m.speeds(), Model: driver.Model{Provider: provider, ID: m.Model, Name: name}, Images: slices.Contains(m.InputModalities, "image")}
 		for _, l := range m.SupportedReasoningEfforts {
 			if !valid(l.ReasoningEffort) {
 				return rpc.ErrProtocol
