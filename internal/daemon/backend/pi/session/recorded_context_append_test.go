@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecordedContextFirstDeclarationAppend(t *testing.T) {
+	t.Parallel()
 	const prefix = `{"type":"model_change","id":"m","provider":"test","modelId":"model"}
 {"type":"message","id":"u","parentId":"m","message":{"role":"user","content":"keep"}}`
 	const body = prefix + `
@@ -40,6 +41,7 @@ func TestRecordedContextFirstDeclarationAppend(t *testing.T) {
 }
 
 func TestRecordedContextLegacyCompactionAppend(t *testing.T) {
+	t.Parallel()
 	const base = `{"type":"message","id":"s","message":{"role":"system","toolsAdded":[{"name":"old"}]}}
 {"type":"message","id":"u","parentId":"s","message":{"role":"user","content":"keep"}}`
 	const compacted = base + `
@@ -76,6 +78,7 @@ func TestRecordedContextLegacyCompactionAppend(t *testing.T) {
 }
 
 func TestRecordedContextPrefixRetry(t *testing.T) {
+	t.Parallel()
 	const prefix = `{"type":"message","id":"s","message":{"role":"system","content":"instructions"}}
 {"type":"message","id":"summary","parentId":"s","message":{"role":"branchSummary","summary":"long summary"}}
 {"type":"message","id":"u","parentId":"summary","message":{"role":"user","content":"keep"}}`

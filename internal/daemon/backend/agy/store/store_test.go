@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -153,6 +154,7 @@ func createSummariesDB(t *testing.T, root string) *sql.DB {
 }
 
 func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -281,6 +283,7 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 }
 
 func TestStoreColdTitles(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -329,6 +332,7 @@ func TestStoreColdTitles(t *testing.T) {
 }
 
 func TestStoreColdTitleMetadata(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -363,6 +367,7 @@ func TestStoreColdTitleMetadata(t *testing.T) {
 }
 
 func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
+	t.Parallel()
 	// Desktop root (~/.gemini/antigravity) must be rejected.
 	_, err := store.NewScope(filepath.Join(t.TempDir(), "antigravity"))
 	require.That(t, errors.Is(err, store.ErrDesktopStore), err)
@@ -442,6 +447,7 @@ func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
 }
 
 func TestStoreBackgroundIdleFailClosed(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -511,6 +517,7 @@ func TestStoreBackgroundIdleFailClosed(t *testing.T) {
 }
 
 func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -631,6 +638,7 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 }
 
 func TestStoreUserImagesAndSidecarSecurity(t *testing.T) {
+	t.Parallel()
 	pngRaw, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 	require.NoError(t, err)
 	gifRaw, err := base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
@@ -748,6 +756,7 @@ func TestStoreUserImagesAndSidecarSecurity(t *testing.T) {
 }
 
 func TestStoreIncrementalWalkCacheInvalidationAndReadTitles(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -853,6 +862,9 @@ func TestStoreIncrementalWalkCacheInvalidationAndReadTitles(t *testing.T) {
 }
 
 func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
+	t.Parallel()
+	require.That(t, store.MaxHistoryImageBytesForTest() == 64<<20, "production eager image budget changed")
+
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -865,24 +877,40 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	makePNG := func(size int, tag byte) []byte {
 		buf := make([]byte, size)
 		copy(buf, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
-		for i := 8; i < size; i++ {
-			buf[i] = byte((i + int(tag)) % 251)
+		var pat [251]byte
+		for i := range pat {
+			pat[i] = byte((i + 8 + int(tag)) % 251)
+		}
+		if size > 8 {
+			rep := bytes.Repeat(pat[:], (size-8)/len(pat)+1)
+			copy(buf[8:], rep[:size-8])
 		}
 		return buf
 	}
 
-	// 18 turns x 4 MiB = 72 MiB total (>64 MiB legacy global cap), plus turn 17 has
-	// 2 images (4 MiB + 300 KiB) and turn 0 has a small 100-byte thumbnail alongside 4 MiB.
+	imgSize := 24 << 10
+	extraSize := 16 << 10
+	deferLimit := 16 << 10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		imgSize = 4 << 20
+		extraSize = 300 << 10
+		deferLimit = 256 << 10
+	} else {
+		st.SetMaxHistoryImageBytesForTest(256 << 10)
+	}
+
+	// 18 turns x imgSize exceeds the eager history budget (18x24 KiB > 256 KiB, or
+	// 18x4 MiB > 64 MiB under MOGU_STRESS=1), plus turn 17 has 2 images.
 	db := createConvDB(t, root, convID, "/work/bigimg", 17, true)
 	imgPaths := make([]string, 18)
 	imgData := make([][]byte, 18)
-	extraPNG := makePNG(300<<10, 99)
+	extraPNG := makePNG(extraSize, 99)
 	extraPath := filepath.Join(upDir, "img_extra.png")
 	require.NoError(t, os.WriteFile(extraPath, extraPNG, 0o600))
 
 	idx := 0
 	for turn := range 18 {
-		data := makePNG(4<<20, byte(turn))
+		data := makePNG(imgSize, byte(turn))
 		p := filepath.Join(upDir, fmt.Sprintf("img_%02d.png", turn))
 		require.NoError(t, os.WriteFile(p, data, 0o600))
 		imgPaths[turn] = p
@@ -943,7 +971,7 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 		{Through: midID},
 		{After: "step-0", Through: midID},
 	} {
-		proj, perr := st.ReadProjectedSpan(t.Context(), key, sp, session.TimelinePreparation().WithDeferLargeItems(256<<10))
+		proj, perr := st.ReadProjectedSpan(t.Context(), key, sp, session.TimelinePreparation().WithDeferLargeItems(deferLimit))
 		require.NoError(t, perr)
 		hist, herr := st.ReadHistory(t.Context(), key, sp)
 		require.NoError(t, herr)
@@ -954,7 +982,7 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	}
 
 	// 4. Deferred mode defers ALL 18 large turns with zero cross-turn 64 MiB starvation and exact ExtraBytes.
-	defSpan, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation().WithDeferLargeItems(256<<10))
+	defSpan, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation().WithDeferLargeItems(deferLimit))
 	require.NoError(t, err)
 	require.That(t, len(defSpan.DeferredItems) == 18, len(defSpan.DeferredItems))
 	for _, checkIdx := range []int{0, 17} {
@@ -985,12 +1013,13 @@ func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
 	}
 
 	// 5. Deferred loader fails closed when the underlying file changes or disappears.
-	require.NoError(t, os.WriteFile(imgPaths[0], makePNG(4<<20+16, 7), 0o600))
+	require.NoError(t, os.WriteFile(imgPaths[0], makePNG(imgSize+16, 7), 0o600))
 	_, err = defSpan.DeferredItems["step-0"].Load(t.Context(), session.Item{ID: "step-0", Role: "user"})
 	require.That(t, errors.Is(err, driver.ErrHistory), "changed sidecar must fail closed", err)
 }
 
 func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
+	t.Parallel()
 	// Clean UTF-8 fast path preserves text and truncates cleanly on multi-byte rune boundary.
 	clean := "hello 世界 🚀"
 	require.That(t, store.Sanitize(clean, 0) == clean)
@@ -1029,6 +1058,7 @@ func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
 }
 
 func TestStoreNullWorkspaceURIsFallsBackToRawSummary(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -1073,6 +1103,7 @@ func TestStoreNullWorkspaceURIsFallsBackToRawSummary(t *testing.T) {
 }
 
 func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -1084,6 +1115,7 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 	// Step 2: another assistant answer
 	// Step 3: completed tool result for "call-1" (status=3, no args repeated)
 	t.Run("completed_tool_spans_through_and_after", func(t *testing.T) {
+		t.Parallel()
 		db := createConvDB(t, root, "conv-xspan-ok", "/proj/x", 17, true)
 		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
 		require.NoError(t, err)
@@ -1133,6 +1165,7 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 
 	// Failed tool result with error_details spanning Through/After.
 	t.Run("failed_tool_spans_through_and_after", func(t *testing.T) {
+		t.Parallel()
 		db := createConvDB(t, root, "conv-xspan-fail", "/proj/x", 17, true)
 		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
 		require.NoError(t, err)
@@ -1166,6 +1199,7 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 
 	// Interleaved multiple tool calls spanning three incremental reads.
 	t.Run("interleaved_tools_across_three_spans", func(t *testing.T) {
+		t.Parallel()
 		db := createConvDB(t, root, "conv-xspan-interleaved", "/proj/x", 17, true)
 		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
 		require.NoError(t, err)
@@ -1219,6 +1253,7 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 	})
 
 	t.Run("late_call_before_next_message", func(t *testing.T) {
+		t.Parallel()
 		db := createConvDB(t, root, "conv-late", "/proj/x", 17, true)
 		defer db.Close()
 		k, err := sc.Key("conv-late")
@@ -1259,6 +1294,7 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 	// then Step 2 and Step 3 are written and Read 2 reads Span{After: "step-1-text"}
 	// carrying the completed tool state in UpdatedItems without duplicating Items.
 	t.Run("live_incremental_growth_emits_updated_items", func(t *testing.T) {
+		t.Parallel()
 		db := createConvDB(t, root, "conv-xspan-live", "/proj/x", 17, true)
 		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
 		require.NoError(t, err)
@@ -1289,6 +1325,7 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 }
 
 func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		ws   any // nil for SQL NULL, or string value
@@ -1361,7 +1398,9 @@ func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
 }
 
 func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
+	t.Parallel()
 	t.Run("parent_updated_during_cached_walk", func(t *testing.T) {
+		t.Parallel()
 		root := filepath.Join(t.TempDir(), "antigravity-cli")
 		sc, err := store.NewScope(root)
 		require.NoError(t, err)
@@ -1408,6 +1447,7 @@ func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
 	})
 
 	t.Run("summaries_wal_appears_during_cached_walk", func(t *testing.T) {
+		t.Parallel()
 		root := filepath.Join(t.TempDir(), "antigravity-cli")
 		sc, err := store.NewScope(root)
 		require.NoError(t, err)
@@ -1450,6 +1490,7 @@ func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
 	})
 
 	t.Run("summaries_disappear_during_cached_walk", func(t *testing.T) {
+		t.Parallel()
 		root := filepath.Join(t.TempDir(), "antigravity-cli")
 		sc, err := store.NewScope(root)
 		require.NoError(t, err)
@@ -1470,6 +1511,7 @@ func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
 	})
 
 	t.Run("missing_summaries_created_during_cached_walk", func(t *testing.T) {
+		t.Parallel()
 		root := filepath.Join(t.TempDir(), "antigravity-cli")
 		sc, err := store.NewScope(root)
 		require.NoError(t, err)
@@ -1498,6 +1540,7 @@ func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
 	})
 
 	t.Run("summaries_replaced_during_cached_walk", func(t *testing.T) {
+		t.Parallel()
 		root := filepath.Join(t.TempDir(), "antigravity-cli")
 		sc, err := store.NewScope(root)
 		require.NoError(t, err)
@@ -1544,6 +1587,7 @@ func makeMultipartUserStep(parts ...string) []byte {
 }
 
 func TestStoreFastPathRecordDetectionEquivalence(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "antigravity-cli")
 	sc, err := store.NewScope(root)
 	require.NoError(t, err)
@@ -1626,6 +1670,7 @@ func TestStoreFastPathRecordDetectionEquivalence(t *testing.T) {
 
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			id := fmt.Sprintf("conv-fp-eq-%d", i)
 			db := createConvDB(t, root, id, "/proj/eq", 17, true)
 			_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("hello"))

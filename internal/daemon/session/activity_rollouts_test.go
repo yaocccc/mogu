@@ -14,6 +14,7 @@ import (
 )
 
 func TestDashboardRolloutCompressed(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	source := session.DashboardSource{Ledger: t.TempDir(), Reader: codexSource(root)}
 	now := codexScanNow

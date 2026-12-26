@@ -14,6 +14,7 @@ import (
 )
 
 func TestIdleProofChecksPinnedScope(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	key, err := r.d.scope.Key("thread")
 	require.NoError(t, err)
@@ -34,6 +35,7 @@ func TestIdleProofChecksPinnedScope(t *testing.T) {
 }
 
 func TestColdTurnEvidence(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	b := r.open(t, nil)
 	key := b.Source().Key

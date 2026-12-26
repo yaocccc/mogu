@@ -93,6 +93,7 @@ func checkForkFile(t *testing.T, f *fixture, result driver.ForkResult, before []
 }
 
 func TestPiForkCold(t *testing.T) {
+	t.Parallel()
 	f, rows, req := forkSeed(t)
 	write(t, f.file, append(rows, rec("later", "a2", "repeat"))...)
 	before := forkRead(t, f.file)
@@ -112,6 +113,7 @@ func TestPiForkCold(t *testing.T) {
 }
 
 func TestPiForkFinalValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"busy", "replace", "header-drift", "prefix-drift", "cancel"} {
 		t.Run(tc, func(t *testing.T) {
 			f, rows, req := forkSeed(t)
@@ -157,6 +159,7 @@ func TestPiForkFinalValidation(t *testing.T) {
 const ambiguousForkReply = `{"type":"message","id":"a2","parentId":"u2","message":{"role":"assistant","content":"answer","stopReason":"aborted","stopReason":"stop"}}`
 
 func TestPiForkLatestIncomplete(t *testing.T) {
+	t.Parallel()
 	for _, stop := range []string{"aborted", ""} {
 		t.Run("stop="+stop, func(t *testing.T) {
 			f, rows, req := forkSeed(t)
@@ -187,6 +190,7 @@ func TestPiForkLatestIncomplete(t *testing.T) {
 }
 
 func TestPiForkRejectsUnprovenSelection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"key", "cwd", "version", "cursor", "not-displayed", "no-leaf", "no-digest", "suffix", "no-actor", "sibling", "changed-metadata", "duplicate", "ambiguous-stop", "aborted", "pending-tool"} {
 		t.Run(tc, func(t *testing.T) {
 			f, rows, req := forkSeed(t)
@@ -244,6 +248,7 @@ func TestPiForkRejectsUnprovenSelection(t *testing.T) {
 }
 
 func TestPiForkLive(t *testing.T) {
+	t.Parallel()
 	f, rows, req := forkSeed(t)
 	// A cold reader would see a different reply. The writer has already
 	// started a later turn, none of which has reached the file yet.
@@ -270,6 +275,7 @@ func TestPiForkLive(t *testing.T) {
 }
 
 func TestPiForkLiveLatest(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"accepted", "closed"} {
 		t.Run(tc, func(t *testing.T) {
 			f, rows, req := forkSeed(t)
@@ -300,6 +306,7 @@ func TestPiForkLiveLatest(t *testing.T) {
 }
 
 func TestPiForkLiveAppend(t *testing.T) {
+	t.Parallel()
 	f, rows, req := forkSeed(t)
 	later := rec("later", "a2", "repeat")
 	write(t, filepath.Join(f.root, "live-tree"), map[string]any{"entries": append(rows[1:], later), "leafId": "later"})
@@ -324,6 +331,7 @@ func TestPiForkLiveAppend(t *testing.T) {
 }
 
 func TestPiForkLiveNeverFallsBack(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"absent", "sibling", "changed", "ambiguous-disk", "unflushed-reply", "identity"} {
 		t.Run(tc, func(t *testing.T) {
 			f, rows, req := forkSeed(t)
@@ -397,6 +405,7 @@ func (c *forkReadbackFault) Err() error {
 }
 
 func TestPiForkUnknownAfterPersistence(t *testing.T) {
+	t.Parallel()
 	for _, marker := range []string{"seed-id", "keep", "[3]Source"} {
 		t.Run(marker, func(t *testing.T) {
 			f, _, req := forkSeed(t)
@@ -434,6 +443,7 @@ func (c *forkPreWriteCancel) Err() error {
 }
 
 func TestPiForkPreWriteFailureNotDeliveryUnknown(t *testing.T) {
+	t.Parallel()
 	t.Run("canceled-during-persist", func(t *testing.T) {
 		f, _, req := forkSeed(t)
 		base, cancel := context.WithCancel(t.Context())

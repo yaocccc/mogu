@@ -22,6 +22,7 @@ func replay(path []Entry) *contextdata.ContextBreakdown {
 }
 
 func TestSystemReplay(t *testing.T) {
+	t.Parallel()
 	const latest = `{"name":"lookup","description":"Search the catalog","parameters":{"private_schema":true}}`
 	got := replay([]Entry{
 		prompt("a", `{"role":"system","content":"1234","sections":{"preamble":"xxxx","project_context":"obsolete","skills":"obsolete","cwd":"/private","private_section":"delete me"},"toolsAdded":[{"name":"lookup","description":"obsolete"},{"name":"gone"},{"name":"again","description":"obsolete"}]}`),
@@ -38,6 +39,7 @@ func TestSystemReplay(t *testing.T) {
 }
 
 func TestCheckpointAndEdits(t *testing.T) {
+	t.Parallel()
 	old := prompt("old", `{"role":"system","toolsAdded":[{"name":"stale"}]}`)
 	checkpoint := Entry{Type: "compaction", ID: "c", Summary: "summary", Fields: Fields{
 		FirstKeptEntryID: json.RawMessage(`"keep"`),
@@ -69,6 +71,7 @@ func TestCheckpointAndEdits(t *testing.T) {
 }
 
 func TestEditedAssistantAndExcludedBash(t *testing.T) {
+	t.Parallel()
 	got := replay([]Entry{
 		prompt("s", `{"role":"system","content":"test"}`),
 		{Type: "message", ID: "a", Role: "assistant", Counts: Counts{thinking: 16, calls: 24}},
@@ -82,6 +85,7 @@ func TestEditedAssistantAndExcludedBash(t *testing.T) {
 }
 
 func TestPublicTools(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"key=abc", "Authorization: Bearer abc", "token: abc", "sk-123456789", "ghp_12345678", "https://example.org", "www.example.com", "go /tmp/file", `C:\Users\home`, "a\u2028b", "a\vb", "a\u0085b", "\x1b[31mred", "\u202eformat", strings.Repeat("文", 300) + "password=abc",
 		"see private/path", "run ./foo", "in '../x'", "'/'etc", "'src/**/*.go'", "**/*.go/x", "read/write/x", "Read\n/tmp/file", "a\tpassword=x", "file:///etc", "//host",
 		"Connect to 10.23.45.67:8443", "host 10.0.0.1", "api.example.com:443", "localhost:3000", "[2001:db8::1]:443", "via fe80::1 only", "bind ::1", "2001:db8:0:0:0:0:0:1",
@@ -133,6 +137,7 @@ func TestPublicTools(t *testing.T) {
 }
 
 func TestOversizedSystemPatch(t *testing.T) {
+	t.Parallel()
 	base := prompt("a", `{"role":"system","content":"x","toolsAdded":[{"name":"stale","description":"Old"}]}`)
 	repeat := func(item string, n int) string { return strings.TrimSuffix(strings.Repeat(item+",", n), ",") }
 	for name, body := range map[string]string{

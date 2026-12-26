@@ -30,6 +30,7 @@ func assertFreshProjection(t *testing.T, s *State) {
 }
 
 func TestAssistantDiagnosticRequiresTerminalEvidence(t *testing.T) {
+	t.Parallel()
 	const failed = `{"role":"assistant","content":"transient","stopReason":"error"}`
 	for _, update := range []string{
 		`{"type":"message_update","assistantMessageEvent":{"type":"error","error":` + failed + `}}`,
@@ -46,6 +47,7 @@ func TestAssistantDiagnosticRequiresTerminalEvidence(t *testing.T) {
 }
 
 func TestAssistantCyberRiskDiagnostic(t *testing.T) {
+	t.Parallel()
 	const failed = `{"role":"assistant","content":"partial","stopReason":"error","errorMessage":"Codex error: This content was flagged for possible cybersecurity risk. Bearer synthetic-pi-key"}`
 	const want = "The model provider blocked this request for possible cybersecurity risk. If you think this was a mistake, contact the provider."
 	check := func(s *State) {
@@ -63,6 +65,7 @@ func TestAssistantCyberRiskDiagnostic(t *testing.T) {
 }
 
 func TestAssistantFailureProjection(t *testing.T) {
+	t.Parallel()
 	var s State
 	loadTestMessages(t, &s,
 		`{"role":"assistant","content":"done","stopReason":"stop","errorMessage":"not failure evidence"}`,
@@ -78,6 +81,7 @@ func TestAssistantFailureProjection(t *testing.T) {
 }
 
 func TestRunningToolTailMatchesFullProjection(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(19, 83))
 	const update = `{"type":"tool_execution_update","toolCallId":"x",`
 	fields := []string{
@@ -114,6 +118,7 @@ func TestRunningToolTailMatchesFullProjection(t *testing.T) {
 }
 
 func TestApplyRecordTailPreservesHistory(t *testing.T) {
+	t.Parallel()
 	var s State
 	loadTestMessages(t, &s, `{"role":"user","content":"question"}`, `{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}`)
 	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
@@ -137,6 +142,7 @@ func TestApplyRecordTailPreservesHistory(t *testing.T) {
 }
 
 func TestStreamAfterThinkingPreservesEarlierItems(t *testing.T) {
+	t.Parallel()
 	var s State
 	streamTestDelta(&s, "thinking_delta", 0, "plan")
 	streamTestDelta(&s, "text_start", 1, "")
@@ -151,6 +157,7 @@ func TestStreamAfterThinkingPreservesEarlierItems(t *testing.T) {
 }
 
 func TestThinkingTailPreservesEarlierProjection(t *testing.T) {
+	t.Parallel()
 	var s State
 	loadTestMessages(t, &s, `{"role":"user","content":"question"}`)
 	streamTestDelta(&s, "thinking_delta", 0, "one")
@@ -163,6 +170,7 @@ func TestThinkingTailPreservesEarlierProjection(t *testing.T) {
 }
 
 func TestProjectionCacheReusesHistoryAndInvalidatesCurrentVersion(t *testing.T) {
+	t.Parallel()
 	var s State
 	loadTestMessages(t, &s,
 		`{"role":"user","content":"history"}`,
@@ -199,6 +207,7 @@ func TestProjectionCacheReusesHistoryAndInvalidatesCurrentVersion(t *testing.T) 
 }
 
 func TestProjectionCacheDynamicFlagsAndHiddenRecords(t *testing.T) {
+	t.Parallel()
 	var s State
 	loadTestMessages(t, &s,
 		`{"role":"custom","display":false,"content":"hidden"}`,
@@ -227,6 +236,7 @@ func TestProjectionCacheDynamicFlagsAndHiddenRecords(t *testing.T) {
 }
 
 func TestProjectionCacheReloadAndBranchRemoval(t *testing.T) {
+	t.Parallel()
 	var s State
 	for _, entries := range []string{
 		`{"entries":[{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"old"}},{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":"remove"}}],"leafId":"b"}`,
@@ -241,6 +251,7 @@ func TestProjectionCacheReloadAndBranchRemoval(t *testing.T) {
 }
 
 func TestProjectionCacheReplacesArgumentEstimate(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"t","toolName":"read","args":{"path":"a"}}`)
 	first := s.Items[0].EstimatedTokens
@@ -252,6 +263,7 @@ func TestProjectionCacheReplacesArgumentEstimate(t *testing.T) {
 }
 
 func TestNativeCustomMessageVisibility(t *testing.T) {
+	t.Parallel()
 	const notice = `{"role":"custom","customType":"fixture","display":false,"content":"fetch completed","timestamp":1}`
 	const other = `{"role":"custom","customType":"fixture","display":true,"content":"fetch failed","timestamp":2}`
 	for _, source := range []string{"entries", "live"} {

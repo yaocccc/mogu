@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,7 +13,17 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func testStreamLimits(t *testing.T) streamLimits {
+	t.Helper()
+	require.That(t, maxStreamItems == 1024 && maxStreamText == 1<<20 && streamBudget == (4<<20)-maxStreamItems*len(truncated), "production stream limits changed")
+	if os.Getenv("MOGU_STRESS") == "1" {
+		return streamLimits{}
+	}
+	return streamLimits{maxItems: 64, maxText: 8 << 10, totalCap: 32 << 10}
+}
+
 func TestStreamControlSaturation(t *testing.T) {
+	t.Parallel()
 	b := binding{events: make(chan driver.Event, 1)}
 	for range 128 {
 		require.That(t, b.publish(driver.Event{Kind: driver.ApprovalRequested}), "premature overflow")
@@ -21,6 +32,7 @@ func TestStreamControlSaturation(t *testing.T) {
 }
 
 func TestStreamPreviewReplacement(t *testing.T) {
+	t.Parallel()
 	var item streamItem
 	e := driver.Event{Text: "a", Display: &driver.DisplayUpdate{Command: "demo"}}
 	item.preview(&e, "文", streamBudget)
@@ -35,22 +47,25 @@ func TestStreamPreviewReplacement(t *testing.T) {
 }
 
 func TestStreamOutputLimits(t *testing.T) {
-	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 1), items: map[string]streamItem{}, files: map[string]*fileScope{}}
+	t.Parallel()
+	lim := testStreamLimits(t)
+	maxText, totalCap := lim.text(), lim.total()
+	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 1), items: map[string]streamItem{}, files: map[string]*fileScope{}, streamLimits: lim}
 	send := func(method, fields string) {
 		t.Helper()
 		body := `{"threadId":"thread","turnId":"turn",` + fields + `}`
 		require.That(t, b.event(rpc.Event{Method: method, Params: json.RawMessage(body)}), "binding stopped", method)
-		require.That(t, b.streamBytes <= 4<<20, "turn budget exceeded", b.streamBytes)
+		require.That(t, b.streamBytes <= totalCap, "turn budget exceeded", b.streamBytes)
 	}
 	read := func(finished, clipped bool) driver.Event {
 		t.Helper()
 		require.That(t, len(b.events) == 1, "missing preview")
 		e := <-b.events
 		require.That(t, e.Display != nil && e.Display.Finished == finished && e.HistoryFingerprint == "" && e.Kind != driver.HistoryStable, "wrong display evidence", e.Kind)
-		require.That(t, len(e.Text) <= 1<<20 && utf8.ValidString(e.Text) && strings.HasSuffix(e.Text, truncated) == clipped, "wrong preview", len(e.Text))
+		require.That(t, len(e.Text) <= maxText && utf8.ValidString(e.Text) && strings.HasSuffix(e.Text, truncated) == clipped, "wrong preview", len(e.Text))
 		return e
 	}
-	full := strings.Repeat("x", 1<<20)
+	full := strings.Repeat("x", maxText)
 	send("item/started", `"item":{"type":"commandExecution","id":"c","command":"demo","status":"inProgress"}`)
 	read(false, false)
 	send("item/commandExecution/outputDelta", `"itemId":"c","delta":"`+full+`"`)
@@ -62,7 +77,7 @@ func TestStreamOutputLimits(t *testing.T) {
 	send("item/completed", `"item":{"type":"commandExecution","id":"c","status":"completed","command":"demo","aggregatedOutput":"final`+full+`"}`)
 	require.That(t, strings.HasPrefix(read(true, true).Text, "final"), "aggregate did not replace clipped preview")
 
-	wide := "x" + strings.Repeat("文", (1<<20)/3+1)
+	wide := "x" + strings.Repeat("文", maxText/3+1)
 	send("item/started", `"item":{"type":"fileChange","id":"f","changes":[],"status":"inProgress"}`)
 	read(false, false)
 	send("item/fileChange/outputDelta", `"itemId":"f","delta":"`+wide+`"`)
@@ -99,13 +114,17 @@ func TestStreamOutputLimits(t *testing.T) {
 	require.That(t, worker.Display.DisplayOnly && worker.Display.ToolName == "worker" && len(worker.Display.Details) == 0, "lost worker identity or exceeded budget")
 	before := b.streamBytes
 	send("item/completed", `"item":{"type":"agentMessage","id":"b","text":"corrected"}`)
-	require.That(t, read(true, false).Text == "corrected" && before-b.streamBytes > 900<<10, "replacement did not release budget")
+	require.That(t, read(true, false).Text == "corrected" && before-b.streamBytes > maxText*9/10, "replacement did not release budget")
 }
 
 func TestStreamAfterLongTurn(t *testing.T) {
+	t.Parallel()
+	lim := testStreamLimits(t)
+	maxItems, maxText, totalCap := lim.items(), lim.text(), lim.total()
 	for _, mode := range []string{"rows", "finished", "tool", "running", "assistant", "parallel", "oversized"} {
 		t.Run(mode, func(t *testing.T) {
-			b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 1), items: map[string]streamItem{}}
+			t.Parallel()
+			b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 1), items: map[string]streamItem{}, streamLimits: lim}
 			send := func(method, fields string) bool {
 				return b.event(rpc.Event{Method: method, Params: json.RawMessage(`{"threadId":"thread","turnId":"turn",` + fields + `}`)})
 			}
@@ -117,27 +136,28 @@ func TestStreamAfterLongTurn(t *testing.T) {
 				for _, item := range b.items {
 					total += item.size
 				}
-				require.That(t, b.streamBytes == total && total <= 4<<20 && len(b.items) <= maxStreamItems, "preview grew past limit")
+				require.That(t, b.streamBytes == total && total <= totalCap && len(b.items) <= maxItems, "preview grew past limit")
 				return <-b.events
 			}
 			switch mode {
 			case "rows":
-				for n := range maxStreamItems + 45 {
+				for n := range maxItems + 45 {
 					require.Thatf(t, send("item/completed", `"item":{"id":"`+strconv.Itoa(n)+`","type":"contextCompaction"}`), "disconnected at %d", n)
 				}
 				require.That(t, len(b.events) == 0)
 			case "finished", "tool", "running", "assistant", "parallel":
+				chunk := strings.Repeat("x", maxText)
 				for n := range 4 {
 					id := strconv.Itoa(n)
 					// Only tools still running may crowd out another tool.
 					var e driver.Event
 					if mode == "parallel" {
-						e = display("item/started", `"item":{"id":"`+id+`","type":"agentMessage","text":"`+strings.Repeat("x", 1<<20)+`"}`)
+						e = display("item/started", `"item":{"id":"`+id+`","type":"agentMessage","text":"`+chunk+`"}`)
 					} else {
 						display("item/started", `"item":{"id":"`+id+`","type":"commandExecution","status":"inProgress","command":"demo"}`)
-						e = display("item/commandExecution/outputDelta", `"itemId":"`+id+`","delta":"`+strings.Repeat("x", 1<<20)+`"`)
+						e = display("item/commandExecution/outputDelta", `"itemId":"`+id+`","delta":"`+chunk+`"`)
 					}
-					require.That(t, (len(e.Text) == 1<<20) != (mode == "running" && n == 3), "wrong preview clipped", n)
+					require.That(t, (len(e.Text) == maxText) != (mode == "running" && n == 3), "wrong preview clipped", n)
 					if mode != "running" && mode != "parallel" {
 						display("item/completed", `"item":{"id":"`+id+`","type":"commandExecution","status":"completed","command":"demo"}`)
 					}
@@ -151,12 +171,12 @@ func TestStreamAfterLongTurn(t *testing.T) {
 			if mode != "assistant" {
 				text := "continue"
 				if mode == "oversized" {
-					text += strings.Repeat("文", maxStreamText/3)
+					text += strings.Repeat("文", maxText/3)
 				}
 				for _, method := range []string{"item/started", "item/completed"} {
 					u := display(method, `"item":{"type":"userMessage","id":"input","content":[{"type":"text","text":"`+text+`"}]}`)
 					if mode == "oversized" {
-						require.That(t, len(u.Text) <= maxStreamText && utf8.ValidString(u.Text) && strings.HasPrefix(u.Text, "continue") && strings.HasSuffix(u.Text, truncated))
+						require.That(t, len(u.Text) <= maxText && utf8.ValidString(u.Text) && strings.HasPrefix(u.Text, "continue") && strings.HasSuffix(u.Text, truncated))
 					} else {
 						require.That(t, u.Text == text && u.Kind == driver.UserUpdated, "missing user input")
 					}

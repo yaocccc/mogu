@@ -27,9 +27,11 @@ func owner(r record) string {
 
 // SpanOptions separates cheap handoff reads from rich display preparation.
 type SpanOptions struct {
-	Rich          bool
-	FallbackModel bool
-	Verify        func(string, []byte) error
+	Rich              bool
+	FallbackModel     bool
+	Verify            func(string, []byte) error
+	maxContextBytes   int
+	maxContextEntries int
 }
 
 func headerDigest(h Header) [sha256.Size]byte {
@@ -81,7 +83,7 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 	// Only the initial whole-owner read can summarize the entire native
 	// file. In particular, a verified suffix is not a new cold snapshot.
 	fullPreview := grant != nil && spans[0].After == "" && spans[0].Through == ""
-	var budget contextBudget
+	budget := contextBudget{maxBytes: opt.maxContextBytes, maxEntries: opt.maxContextEntries}
 	reader := bufio.NewReaderSize(body, 32<<10)
 	var raw []byte
 	var readErr error
@@ -133,7 +135,7 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		}
 		var next State
 		route := grant
-		tree, err := snapshotFromIndex(entries, end, idx, span.After, opt.Rich, route != nil, true, fullPreview)
+		tree, err := snapshotFromIndex(entries, end, idx, span.After, opt.Rich, route != nil, true, fullPreview, opt.maxContextBytes, opt.maxContextEntries)
 		if err != nil {
 			return shared.ProjectedSpan{}, errors.Join(driver.ErrHistory, err)
 		}

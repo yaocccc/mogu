@@ -77,6 +77,7 @@ func connected(t testing.TB, pairing bool, limit int64) (context.Context, *Conn,
 }
 
 func TestRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, pairing := range []bool{false, true} {
 		ctx, c, s := connected(t, pairing, 2*maxPart+1)
 		for _, n := range []int{1, maxPart - 1, maxPart, maxPart + 1, 2 * maxPart, 2*maxPart + 1} {
@@ -99,6 +100,7 @@ func TestRoundTrip(t *testing.T) {
 }
 
 func TestReadDoesNotAliasReusableBuffer(t *testing.T) {
+	t.Parallel()
 	ctx, c, s := connected(t, false, 2*maxPart+1)
 	msgs := [][]byte{
 		bytes.Repeat([]byte("A"), 256),
@@ -131,6 +133,7 @@ func TestReadDoesNotAliasReusableBuffer(t *testing.T) {
 }
 
 func TestInvalidRecordsTerminateConnection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"plain", "tamper", "replay", "out of order", "truncated", "short continuation", "bad flag", "empty", "overflow", "oversize record"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, c, s := connected(t, false, maxPart+1)
@@ -185,6 +188,7 @@ func TestInvalidRecordsTerminateConnection(t *testing.T) {
 }
 
 func TestDeviceHandshakeRefusals(t *testing.T) {
+	t.Parallel()
 	t.Run("wrong credential", func(t *testing.T) {
 		ctx, a, b := sockets(t, proto.WSSubprotocol)
 		done := make(chan error)
@@ -223,6 +227,7 @@ func TestDeviceHandshakeRefusals(t *testing.T) {
 }
 
 func TestDeviceProofRequired(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"bad PSK", "hash only", "long proof"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, a, b := sockets(t, proto.WSSubprotocol)
@@ -255,6 +260,7 @@ func TestDeviceProofRequired(t *testing.T) {
 }
 
 func TestClientWaitsForAuthenticatedServerAndAck(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"fake server", "wrong ack", "oversize ack"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, a, b := sockets(t, proto.WSSubprotocol)
@@ -288,6 +294,7 @@ func TestClientWaitsForAuthenticatedServerAndAck(t *testing.T) {
 }
 
 func TestPairAttemptBudget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"wrong PIN", "invalid element", "no budget", "short", "plaintext"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, a, b := sockets(t, proto.WSSubprotocol)

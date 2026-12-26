@@ -8,6 +8,7 @@ import (
 )
 
 func TestContextFieldsCaptureBudget(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"type":"compaction","id":"c","parentId":"s","firstKeptEntryId":"s","systemMessage":{},"targetId":"s","replacement":null,"content":"text"}`)
 	var checkpoint entry
 	require.NoError(t, json.Unmarshal(raw, &checkpoint))

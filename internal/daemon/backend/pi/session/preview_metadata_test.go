@@ -25,6 +25,7 @@ func readMetadataPreview(t *testing.T, path string) PreviewInfo {
 }
 
 func TestBlankSessionThinkingUsesOnlyMetadataOnCurrentBranch(t *testing.T) {
+	t.Parallel()
 	const first = `{"type":"thinking_level_change","id":"one","parentId":null,"thinkingLevel":"low"}`
 	const next = `{"type":"thinking_level_change","id":"two","parentId":"one","thinkingLevel":"high"}`
 	const message = `{"type":"message","id":"msg","parentId":"two","message":{"role":"user","content":"question"}}`
@@ -44,6 +45,7 @@ func TestBlankSessionThinkingUsesOnlyMetadataOnCurrentBranch(t *testing.T) {
 }
 
 func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
+	t.Parallel()
 	path := metadataPreviewFile(t,
 		`{"type":"model_change","id":"m0","parentId":null,"provider":"old-provider","modelId":"old-model"}`,
 		`{"type":"thinking_level_change","id":"thinking0","parentId":"m0","thinkingLevel":"high"}`,
@@ -71,6 +73,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 }
 
 func TestPreviewModelFallbackAndExplicitChange(t *testing.T) {
+	t.Parallel()
 	answer := `{"type":"message","id":"a","parentId":null,"message":{"role":"assistant","provider":"saved-provider","model":"saved-model","content":"answer"}}`
 	for _, tc := range []struct {
 		name     string
@@ -99,6 +102,7 @@ func TestPreviewModelFallbackAndExplicitChange(t *testing.T) {
 }
 
 func TestPreviewContextRequiresCurrentReliableUsage(t *testing.T) {
+	t.Parallel()
 	answer := `{"type":"message","id":"a","parentId":null,"message":{"role":"assistant","content":"answer","usage":{"input":100,"output":10,"cacheRead":5,"cacheWrite":2,"cost":{"total":0}}}}`
 	compact := `{"type":"compaction","id":"c","parentId":"a","summary":"small context"}`
 	for _, tc := range []struct {
@@ -128,12 +132,14 @@ func TestPreviewContextRequiresCurrentReliableUsage(t *testing.T) {
 }
 
 func TestPreviewMalformedModelDoesNotCountUsage(t *testing.T) {
+	t.Parallel()
 	path := metadataPreviewFile(t, `{"type":"message","id":"x","message":{"role":"assistant","model":42,"content":"readable","usage":{"output":20}}}`)
 	meta := readMetadataPreview(t, path)
 	require.That(t, meta.Stats.TotalMessages == 1 && meta.Stats.AssistantMessages == 0 && meta.Stats.Output == 0, "malformed metadata counted", meta.Stats)
 }
 
 func TestPreviewMetadataAbsentOrMalformedDoesNotLeakOrHideHistory(t *testing.T) {
+	t.Parallel()
 	for _, record := range []string{
 		`{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"readable"}}`,
 		`{"type":"message","id":"a","parentId":null,"message":{"role":"assistant","content":"readable","usage":{"input":"unknown"}}}`,

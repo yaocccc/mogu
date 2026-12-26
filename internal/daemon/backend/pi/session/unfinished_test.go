@@ -23,6 +23,7 @@ func branchFileEvidence(path string) (string, string, error) {
 }
 
 func TestNestedBranchEvidence(t *testing.T) {
+	t.Parallel()
 	const parent = `{"type":"session","id":"s"}
 {"type":"message","id":"u","parentId":null,"timestamp":10,"message":{"role":"user"}}
 {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","stopReason":"toolUse","timestamp":20}}
@@ -49,6 +50,7 @@ func TestNestedBranchEvidence(t *testing.T) {
 }
 
 func TestTimedBranchEvidence(t *testing.T) {
+	t.Parallel()
 	header := "{\"type\":\"session\",\"id\":\"s\"}\n"
 	user := "{\"type\":\"message\",\"id\":\"u\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n"
 	assistant := func(reason string) string {
@@ -95,5 +97,19 @@ func TestTimedBranchEvidence(t *testing.T) {
 	}
 	if _, _, err := branchFileEvidence(filepath.Join(t.TempDir(), "missing")); err == nil {
 		t.Fatal("missing file treated as safe")
+	}
+}
+
+func TestR5TimedTailNearestUserOnActiveBranch(t *testing.T) {
+	t.Parallel()
+	const branch = `{"type":"session","id":"session"}
+{"type":"message","id":"first","message":{"role":"user","timestamp":10}}
+{"type":"message","id":"other","parentId":"first","timestamp":30,"message":{"role":"user"}}
+{"type":"message","id":"latest","parentId":"first","message":{"role":"user"}}
+{"type":"message","id":"stop","parentId":"PARENT","timestamp":40,"message":{"role":"assistant","stopReason":"stop"}}
+{"type":"session_info","id":"info","parentId":"stop"}`
+	for parent, want := range map[string]int64{"first": 10, "latest": 0, "other": 30} {
+		role, stop, terminal, user, err := TimedBranchEvidence(strings.NewReader(strings.Replace(branch, "PARENT", parent, 1)))
+		require.That(t, err == nil && role == "assistant" && stop == "stop" && terminal == 40 && user == want, parent, role, stop, terminal, user, err)
 	}
 }

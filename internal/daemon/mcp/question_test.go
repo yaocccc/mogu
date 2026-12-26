@@ -51,6 +51,7 @@ func checkParts(t *testing.T, got string, parts ...string) {
 }
 
 func TestToolContract(t *testing.T) {
+	t.Parallel()
 	cs := questionClient(t, "active", AskQuestionTool(func(string) Host {
 		return func(context.Context, string, []Question) (Response, error) { return Response{}, nil }
 	}))
@@ -78,6 +79,7 @@ func TestToolContract(t *testing.T) {
 }
 
 func TestMultiSelectResult(t *testing.T) {
+	t.Parallel()
 	cs := questionClient(t, "active", AskQuestionTool(func(string) Host {
 		return func(_ context.Context, _ string, qs []Question) (Response, error) {
 			return Response{Answers: [][]string{{"one"}, {"a, b", "c\x00"}, {"text", "another"}}}, nil
@@ -103,6 +105,7 @@ func singles(values []string) [][]string {
 }
 
 func TestQuestionnaire(t *testing.T) {
+	t.Parallel()
 	const text = "👩‍💻 می\u200cروم soft\u00adhyphen"
 	questions := []Question{{Text: text + "\nColor?", Options: []string{text, "Red"}}, {Text: "Why?"}}
 	answers := []string{"x\x00", "\u202a\xff" + text + "\r\n\t\u2069end"}
@@ -137,6 +140,7 @@ func TestQuestionnaire(t *testing.T) {
 }
 
 func TestFormLimits(t *testing.T) {
+	t.Parallel()
 	cs := questionClient(t, "private-session", AskQuestionTool(func(string) Host {
 		return func(_ context.Context, _ string, qs []Question) (Response, error) {
 			if len(qs) != 16 || len(qs[0].Options) != 16 {
@@ -199,6 +203,7 @@ func TestFormLimits(t *testing.T) {
 }
 
 func TestAnswerLimits(t *testing.T) {
+	t.Parallel()
 	full := "private" + strings.Repeat("b", 8192-len("private"))
 	for _, tc := range []struct {
 		n       int
@@ -234,6 +239,7 @@ func TestAnswerLimits(t *testing.T) {
 }
 
 func TestCancelledBeforePrompt(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	ask := askQuestionHandler(&sync.Map{}, func(context.Context, string, []Question) (Response, error) {
@@ -250,6 +256,7 @@ func TestCancelledBeforePrompt(t *testing.T) {
 }
 
 func TestRebindDuringWithdrawal(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var calls []string
 		var withdrawing bool
@@ -298,6 +305,7 @@ func TestRebindDuringWithdrawal(t *testing.T) {
 }
 
 func TestWaiting(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

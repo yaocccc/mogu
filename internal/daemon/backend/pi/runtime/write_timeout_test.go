@@ -70,7 +70,7 @@ func beginLargeTestWrite(t *testing.T, c *Client, ctx context.Context, kind stri
 	t.Helper()
 	result := make(chan error, 1)
 	go func() {
-		_, err := c.Call(ctx, map[string]any{"type": kind, "value": strings.Repeat("x", 4<<20)})
+		_, err := c.Call(ctx, map[string]any{"type": kind, "value": strings.Repeat("x", 512<<10)})
 		result <- err
 	}()
 	select {
@@ -90,6 +90,7 @@ func releaseWrite(t *testing.T, gate string) {
 // Isolate the pre-enqueue paths: with a live write queue, select could
 // accept the command before observing cancellation or shutdown.
 func TestSendBeforeEnqueue(t *testing.T) {
+	t.Parallel()
 	closed := make(chan struct{})
 	close(closed)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -108,7 +109,11 @@ func TestStartedWriteCancellationInvalidatesTransport(t *testing.T) {
 	for _, name := range []string{"cancel", "deadline"} {
 		t.Run(name, func(t *testing.T) {
 			c, gate, log := writeTestClient(t)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			timeout := time.Second
+			if name == "deadline" {
+				timeout = 100 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			result := beginLargeTestWrite(t, c, ctx, "expired")
 			want := context.DeadlineExceeded

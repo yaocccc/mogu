@@ -40,6 +40,7 @@ func requireTestFence(t *testing.T, s *Store, id string, want bool) {
 // Only an acknowledged submit fence can be discharged without a matching
 // turn. Unknown operations and create fences remain business barriers.
 func TestReconcileIdleTurnFences(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"single", "wrong_key", "unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()

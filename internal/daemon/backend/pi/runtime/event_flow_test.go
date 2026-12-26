@@ -16,11 +16,14 @@ import (
 )
 
 func TestDirectEventQueueAppliesBackpressure(t *testing.T) {
+	t.Parallel()
+	require.That(t, eventQueueBytes == 16*1024*1024, "production eventQueueBytes changed")
 	for _, tc := range []struct {
 		mib   int
 		limit uint64
 	}{{6, 3}, {20, 1}} {
 		t.Run(fmt.Sprint(tc.mib), func(t *testing.T) {
+			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				c := &Client{incoming: make(chan Event), events: make(chan Event), stop: make(chan struct{})}
 				go c.eventLoop()
@@ -63,11 +66,12 @@ func TestLargeNativeBurstProcess(t *testing.T) {
 		var command struct {
 			ID  string
 			MiB int
+			KiB int
 		}
 		if json.Unmarshal(scanner.Bytes(), &command) != nil {
 			os.Exit(3)
 		}
-		text := strings.Repeat("x", command.MiB<<20)
+		text := strings.Repeat("x", command.MiB<<20+command.KiB<<10)
 		for i, prefix := range []string{
 			`{"type":"tool_execution_end","toolCallId":"large","result":{"content":[{"type":"text","text":"`,
 			`{"type":"message_start","message":{"role":"toolResult","toolCallId":"large","content":[{"type":"text","text":"`,
@@ -90,26 +94,45 @@ func largeNativeClient(t *testing.T) *Client {
 	return rpcFixtureClient(t, "TestLargeNativeBurstProcess", Config{NoSession: true})
 }
 func TestDirectLargeNativeBurstSurvivesSlowConsumer(t *testing.T) {
-	sizes := []int{6}
-	if os.Getenv("MOGU_STRESS") == "1" {
-		sizes = append(sizes, 20)
+	require.That(t, eventQueueBytes == 16*1024*1024, "production eventQueueBytes changed")
+	type burstCase struct {
+		name      string
+		mib, kib  int
+		queueCap  int
+		stallWait time.Duration
 	}
-	for _, mib := range sizes {
-		t.Run(fmt.Sprint(mib), func(t *testing.T) {
+	cases := []burstCase{
+		{name: "512KiB", kib: 512, queueCap: 1 << 20, stallWait: 10 * time.Millisecond},
+	}
+	if os.Getenv("MOGU_STRESS") == "1" {
+		cases = []burstCase{
+			{name: "6MiB", mib: 6, stallWait: 50 * time.Millisecond},
+			{name: "20MiB", mib: 20, stallWait: 50 * time.Millisecond},
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			c := largeNativeClient(t)
+			if tc.queueCap > 0 {
+				c.eventQueueBytes.Store(int64(tc.queueCap))
+			}
+			wantBytes := tc.mib<<20 + tc.kib<<10
 			// Generous: the race detector on a small CI runner needs well over
 			// ten seconds for the 20 MiB case. The test is about survival, not speed.
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
 			reply := make(chan error, 1)
-			go func() { _, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": mib}); reply <- err }()
+			go func() {
+				_, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": tc.mib, "KiB": tc.kib})
+				reply <- err
+			}()
 			// A stalled view creates the formerly fatal large-result burst. Calls
 			// and event consumption remain concurrent, as in the real UI.
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(tc.stallWait)
 			for _, kind := range []string{"tool_execution_end", "message_start", "message_end"} {
 				e := readTestEvent(t, ctx, c)
 				var envelope struct{ Type string }
-				require.Thatf(t, json.Unmarshal(e.Data, &envelope) == nil && envelope.Type == kind && len(e.Data) >= mib<<20, "lost/reordered large native %s", kind)
+				require.Thatf(t, json.Unmarshal(e.Data, &envelope) == nil && envelope.Type == kind && len(e.Data) >= wantBytes, "lost/reordered large native %s", kind)
 			}
 			require.NoError(t, <-reply)
 			transportErr := c.Err()
@@ -121,15 +144,17 @@ func TestDirectBackpressureDoesNotBlockClose(t *testing.T) {
 	c := largeNativeClient(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	mib := 8
+	req := map[string]any{"type": "burst", "KiB": 512}
 	if os.Getenv("MOGU_STRESS") == "1" {
-		mib = 20
+		req = map[string]any{"type": "burst", "MiB": 20}
+	} else {
+		c.eventQueueBytes.Store(512 << 10)
 	}
 	reply := make(chan error, 1)
-	go func() { _, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": mib}); reply <- err }()
-	// The second 20 MiB frame cannot fit in the pipe: writing it requires
+	go func() { _, err := c.Call(ctx, req); reply <- err }()
+	// The second large frame cannot fit in the pipe: writing it requires
 	// the reader to have handed off the first, already over the queue limit.
-	tick := time.NewTicker(10 * time.Millisecond)
+	tick := time.NewTicker(5 * time.Millisecond)
 	defer tick.Stop()
 	deadline := time.After(30 * time.Second)
 	for written := false; !written; {

@@ -46,7 +46,7 @@ func TestProcessLiveDuringReap(t *testing.T) {
 func shortExitGrace(t *testing.T) {
 	t.Helper()
 	oldExit, oldDrain := writerExitGrace, stdoutDrainGrace
-	writerExitGrace, stdoutDrainGrace = 200*time.Millisecond, 100*time.Millisecond
+	writerExitGrace, stdoutDrainGrace = 100*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() {
 		writerExitGrace, stdoutDrainGrace = oldExit, oldDrain
 	})
@@ -136,6 +136,8 @@ func TestCloseReclaimsDescendants(t *testing.T) {
 	exe, _ := os.Executable()
 	c, err := Start(Config{NoSession: true, Bin: exe, Args: []string{"-test.run=^TestDescendantHelper$", "--"}})
 	require.NoError(t, err)
+	c.exitGrace = 100 * time.Millisecond
+	c.drainGrace = 100 * time.Millisecond
 	defer c.Close()
 	var pid int
 	select {

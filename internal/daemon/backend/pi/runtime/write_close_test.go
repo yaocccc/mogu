@@ -31,6 +31,7 @@ func (p *gatedStdin) Close() error {
 }
 
 func TestBindingWriteClose(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"complete", "stuck", "short"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -98,6 +99,7 @@ func TestBindingWriteClose(t *testing.T) {
 }
 
 func TestStopWritesIdempotentAndUnblocksSendBeforeClose(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		in := &gatedStdin{release: make(chan struct{}), exit: make(chan struct{})}
 		c := &Client{

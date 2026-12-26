@@ -20,6 +20,7 @@ func panelPlugin(t *testing.T, onLoad string) *Manager {
 }
 
 func TestResultSettersExpireBeforeRender(t *testing.T) {
+	t.Parallel()
 	for _, setter := range []string{"notify", "set_editor"} {
 		t.Run(setter, func(t *testing.T) {
 			m := panelPlugin(t, `
@@ -53,6 +54,7 @@ func TestResultSettersExpireBeforeRender(t *testing.T) {
 }
 
 func TestPanelSnapshotOptIn(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `
 		local function plain(c)
 			assert(c.data == nil and c.unavailable == nil)
@@ -93,6 +95,7 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 }
 
 func TestSnapshotBoundsAndUnavailable(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `m.command("show", function(c)
 		if c.data then assert(c.unavailable == nil); c:notify("ok")
 		else c:notify(c.unavailable) end
@@ -118,6 +121,7 @@ func TestSnapshotBoundsAndUnavailable(t *testing.T) {
 }
 
 func TestSnapshotDeadlineAndReload(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `local n=0
 		m.command("show",function(c) n=n+1 end,{snapshot="session"})
 		m.command("count",function(c) c:notify(tostring(n)) end)`)
@@ -146,6 +150,7 @@ func TestSnapshotDeadlineAndReload(t *testing.T) {
 }
 
 func TestPanelSessionSnapshot(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `
 		local function show(c)
 			if c.unavailable then assert(c.data == nil); c:notify(c.unavailable); return end
@@ -178,6 +183,7 @@ func TestPanelSessionSnapshot(t *testing.T) {
 }
 
 func TestPanelLegacyExtensionSnapshotCompat(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "legacy.lua", `return {
 		id = "legacy",
@@ -213,6 +219,7 @@ func TestPanelLegacyExtensionSnapshotCompat(t *testing.T) {
 }
 
 func TestPanelCommandOnly(t *testing.T) {
+	t.Parallel()
 	for _, registration := range []string{
 		`m.action("a",type,{snapshot=true})`, `m.command("a",type,true)`,
 		`m.command("a",type,{snapshot=1})`, `m.command("a",type,{other=true})`,
@@ -242,6 +249,7 @@ func TestPanelCommandOnly(t *testing.T) {
 }
 
 func TestPluginOpenCannotBeSetDuringRender(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `
 		local saved
 		m.command("show",function(c) saved=c end)
@@ -254,6 +262,7 @@ func TestPluginOpenCannotBeSetDuringRender(t *testing.T) {
 }
 
 func TestPluginOpenValidation(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `m.command("show",function(c)
 		local a=c.args
 		local leaf={kind="text",text="ok"}
@@ -290,6 +299,7 @@ func TestPluginOpenValidation(t *testing.T) {
 }
 
 func TestPluginBindRegistration(t *testing.T) {
+	t.Parallel()
 	for _, spec := range []string{
 		`"unknown",{command="show"}`, `"header.ctx_stat",{command="demo.show"}`,
 		`"header.ctx_stat",{command="missing"}`, `"header.ctx_stat",{command="show",args="x"}`,
@@ -304,6 +314,7 @@ func TestPluginBindRegistration(t *testing.T) {
 }
 
 func TestPluginBindingSnapshotRace(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
 		local n=0

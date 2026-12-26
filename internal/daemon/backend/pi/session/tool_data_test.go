@@ -26,6 +26,7 @@ func loadToolHistory(t *testing.T, s *State, details string) {
 	require.NoError(t, s.LoadEntries([]byte(raw)))
 }
 func TestToolHistoryDetailsAndFallback(t *testing.T) {
+	t.Parallel()
 	var s State
 	loadToolHistory(t, &s, `,"details":{"diff":"-1 a\n+1 b","patch":"@@ -1 +1 @@\n-a\n+b","firstChangedLine":1}`)
 	it := toolItem(t, &s, "edit1")
@@ -39,6 +40,7 @@ func TestToolHistoryDetailsAndFallback(t *testing.T) {
 	require.That(t, string(toolItem(t, &s, "edit1").Details) == "null", "explicit null must clear details")
 }
 func TestToolPartialFinalAndMessageProjection(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"edit1","toolName":"edit","args":{"path":"main.go"}}`)
 	if it := toolItem(t, &s, "edit1"); it.HasResult || !it.Running {
@@ -63,6 +65,7 @@ func TestToolPartialFinalAndMessageProjection(t *testing.T) {
 	require.Thatf(t, it.Text == "saved" && strings.Contains(string(it.Details), "saved diff") && strings.Contains(string(it.Arguments), "edits"), "saved history not authoritative: %#v", it)
 }
 func TestToolMessageOnlyAndMissingFinalFields(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"message_start","message":{"role":"toolResult","toolCallId":"x","content":"starting","details":{"diff":"partial"}}}`)
 	require.That(t, toolItem(t, &s, "x").Running, "message_start incorrectly final")
@@ -78,6 +81,7 @@ func TestToolMessageOnlyAndMissingFinalFields(t *testing.T) {
 	require.Thatf(t, it.Text == "known" && it.Error && strings.Contains(string(it.Details), "known") && !it.Running, "omitted final fields lost: %#v", it)
 }
 func TestHistoricalToolTokenEstimateUTF16AndImages(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"x","args":{"path":"\ud83d\ude00中"}}`)
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"x","result":{"content":[{"type":"text","text":"😀"},{"type":"text","text":"中"},{"type":"image","mimeType":"image/png","data":"AAAA"}],"details":{"huge":"this must not count"}}}`)
@@ -104,6 +108,7 @@ func TestHistoricalToolTokenEstimateUTF16AndImages(t *testing.T) {
 }
 
 func TestNestedToolEventsDoNotLeakIntoLaterTurns(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"parent","toolName":"codemode"}`)
@@ -127,6 +132,7 @@ func TestNestedToolEventsDoNotLeakIntoLaterTurns(t *testing.T) {
 }
 
 func TestRunEndFreezesPartialToolsAndAssistant(t *testing.T) {
+	t.Parallel()
 	var s State
 	for _, ev := range []json.RawMessage{
 		[]byte(`{"type":"agent_start"}`),
@@ -159,6 +165,7 @@ func TestRunEndFreezesPartialToolsAndAssistant(t *testing.T) {
 }
 
 func TestPersistedToolsReleaseOnlyRedundantOverlays(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"first"}`)
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"edit1","toolName":"edit","args":{"path":"live.go"}}`)
@@ -177,6 +184,7 @@ func TestPersistedToolsReleaseOnlyRedundantOverlays(t *testing.T) {
 }
 
 func TestReleasedToolRejectsLateProgress(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"edit1"}`)
 	s.ApplyRecord(ActorRecord{Raw: []byte(`{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"working"}}`)}, nil, time.Time{})
@@ -203,6 +211,7 @@ func TestReleasedToolRejectsLateProgress(t *testing.T) {
 }
 
 func TestStoppedToolsAcceptOnlyFinalResults(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"tool_execution_update","toolCallId":"x","partialResult":{"content":"partial","details":{"line":1}}}`)
@@ -222,6 +231,7 @@ func TestStoppedToolsAcceptOnlyFinalResults(t *testing.T) {
 }
 
 func TestStoppedToolDoesNotRestartAfterPersistence(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"pending","isError":true}}`)
 	apply(&s, `{"type":"agent_settled"}`)
@@ -234,6 +244,7 @@ func TestStoppedToolDoesNotRestartAfterPersistence(t *testing.T) {
 }
 
 func TestApplySnapshotRetainsMissingToolFields(t *testing.T) {
+	t.Parallel()
 	const result = `{"id":"r","parentId":"a","type":"message","message":{"role":"toolResult","toolCallId":"x","content":"saved","isError":false}}`
 	for _, args := range []string{"", `,"arguments":{"path":"file"}`} {
 		var s State

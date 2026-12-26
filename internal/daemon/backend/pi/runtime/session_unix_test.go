@@ -163,6 +163,8 @@ func TestSessionCloseDrainsCleanupOutput(t *testing.T) {
 func TestSessionForcedCloseReportsFailureWithoutBlockingReopen(t *testing.T) {
 	agent, path := sessionFixture(t)
 	c := sessionClient(t, agent, path, "orphan")
+	c.exitGrace = 100 * time.Millisecond
+	c.drainGrace = 100 * time.Millisecond
 	err := c.Close()
 	require.That(t, err != nil && strings.Contains(err.Error(), "forced") && err == c.Close(), "forced shutdown result was lost", err)
 	require.NoError(t, sessionClient(t, agent, path, "plain").Close())

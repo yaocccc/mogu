@@ -12,6 +12,7 @@ import (
 // A change to canonical keys would affect stable aliases, refresh and fork
 // checkpoints. Compare the optimized encoding to the original two stages.
 func TestPreviewCanonicalKeyCompatibility(t *testing.T) {
+	t.Parallel()
 	legacyKey := func(m message) string {
 		var parts []content
 		if m.stream != nil {

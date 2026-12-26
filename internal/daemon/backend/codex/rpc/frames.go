@@ -120,15 +120,33 @@ func object(raw []byte) (map[string]json.RawMessage, error) {
 	return m, nil
 }
 
+func (c *Client) dropEvents() {
+	select {
+	case <-c.conn.Done():
+		return
+	default:
+	}
+	if c.drop != nil {
+		c.dropOnce.Do(func() { close(c.drop) })
+	}
+	if c.pumpDone != nil {
+		<-c.pumpDone
+	}
+}
+
 func (c *Client) read() {
 	s := stdiorpc.FrameScanner(c.conn.Out(), maxFrame, false, ErrProtocol)
 	for s.Scan() {
 		if err := c.frame(s.Bytes()); err != nil {
+			if err != ErrClosed {
+				c.dropEvents()
+			}
 			c.conn.Stop(err)
 			return
 		}
 	}
 	if s.Err() != nil {
+		c.dropEvents()
 		c.conn.Stop(ErrProtocol)
 	} else {
 		c.conn.Stop(ErrClosed)
@@ -280,10 +298,28 @@ func mergeDelta(last *Event, next Event) bool {
 // both retained count and bytes; overflow fails the stream rather than dropping
 // approval/terminal notifications and later claiming a false idle state.
 func (c *Client) pump() {
-	defer close(c.events)
+	defer func() {
+		close(c.events)
+		if c.pumpDone != nil {
+			close(c.pumpDone)
+		}
+	}()
 	var q stdiorpc.Queue[Event]
 	input, stop := c.incoming, c.conn.Done()
 	for input != nil || q.Len() > 0 {
+		select {
+		case <-c.drop:
+			return
+		case <-stop:
+			// The adapter may still be waiting for the last RPC. A natural
+			// disconnect leaves validated events available until explicit Close.
+			if input == nil || c.conn.Err() != ErrClosed {
+				return
+			}
+			input, stop = nil, c.conn.Discard()
+			continue
+		default:
+		}
 		var out chan Event
 		var first Event
 		if q.Len() > 0 {
@@ -291,6 +327,8 @@ func (c *Client) pump() {
 			first = q.Peek()
 		}
 		select {
+		case <-c.drop:
+			return
 		case <-stop:
 			// The adapter may still be waiting for the last RPC. A natural
 			// disconnect leaves validated events available until explicit Close.

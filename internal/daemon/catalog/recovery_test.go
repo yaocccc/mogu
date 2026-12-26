@@ -13,6 +13,7 @@ import (
 )
 
 func TestMultiBackendStoreUnsafePaths(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"state_link", "ancestor_link", "sessions_link", "index_link", "journal_link", "wal_link", "shm_link", "backup_link", "hardlink", "state_public", "dir_public", "db_public", "sidecar_without_db"} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -108,6 +109,7 @@ func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
 		"foreignKey":       mismatch + `PRAGMA foreign_keys=OFF;INSERT INTO operations(operation_id,logical_id,kind,stage,request_digest,created,updated) VALUES('wrong','missing','submit:next','registered',zeroblob(32),0,0)`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			state := filepath.Join(t.TempDir(), "state")
 			s := testStore(t, state)
 			observe(t, s, "a", native("n", "keep", "/project"))
@@ -151,6 +153,7 @@ func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
 }
 
 func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	p := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, p)
@@ -196,6 +199,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 }
 
 func TestMultiBackendStorePermissions(t *testing.T) {
+	t.Parallel()
 	s := testStore(t, "")
 	for _, p := range []string{s.temp, filepath.Join(s.temp, "sessions")} {
 		st, e := os.Stat(p)

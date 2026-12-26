@@ -10,6 +10,7 @@ import (
 )
 
 func TestMultiBackendFakeNativeEvidence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := drivertest.New(drivertest.Config{})
 	b, err := f.Open(ctx, driver.OpenRequest{CWD: "/project", Epoch: 1})

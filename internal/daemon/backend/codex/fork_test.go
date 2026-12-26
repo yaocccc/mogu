@@ -15,6 +15,7 @@ import (
 )
 
 func TestColdFork(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{`{}`, `{"historyMode":"paginated","pageSize":1,"partialTurns":true}`} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := openConfigured(t, mode)
@@ -55,6 +56,7 @@ func TestColdFork(t *testing.T) {
 }
 
 func TestLiveForkDuringLaterTurn(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "native", Kind: "codex", Health: driver.Ready, Driver: r.d})
 	require.NoError(t, err)
@@ -102,6 +104,7 @@ func TestLiveForkDuringLaterTurn(t *testing.T) {
 }
 
 func TestForkRejectsUnverifiedSource(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	b := r.open(t, nil)
 	r.config(t, `{"failTurn":true}`)
@@ -133,6 +136,7 @@ func TestForkRejectsUnverifiedSource(t *testing.T) {
 }
 
 func TestForkVerifiesDisplayedPrefixAndCurrentOwner(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	b := r.open(t, nil)
 	ctx := t.Context()
@@ -159,6 +163,7 @@ func TestForkVerifiesDisplayedPrefixAndCurrentOwner(t *testing.T) {
 }
 
 func TestForkNoReplay(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	b := r.open(t, nil)
 	for range 2 {

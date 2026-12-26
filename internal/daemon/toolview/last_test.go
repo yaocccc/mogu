@@ -10,6 +10,7 @@ import (
 )
 
 func TestToolViewLastMatch(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(compile(t, "tools", `{"driver":["pi"],"tool":"inspect","card":{"badge":"B",
     "title":{"last":"details.activities","where":{"path":".type","eq":"tool"},"select":".label","format":"preview","tone":"accent"},
     "blocks":[{"kind":"line","spans":{"last":"arguments.tags","select":".","bold":true}},
@@ -52,6 +53,7 @@ func TestToolViewLastMatch(t *testing.T) {
 }
 
 func TestToolViewLastBudget(t *testing.T) {
+	t.Parallel()
 	// Each row rescans the whole root list without a match; the work budget must stop it.
 	r := toolview.New(compile(t, "tools", `{"driver":["pi"],"tool":"inspect","card":{"blocks":[{"kind":"list","each":"details.items",
     "row":{"spans":{"last":"details.items","where":{"path":".id","exists":true},"select":".id"}}}]}}`))
@@ -69,6 +71,7 @@ func TestToolViewLastBudget(t *testing.T) {
 }
 
 func TestToolViewLastInvalid(t *testing.T) {
+	t.Parallel()
 	for i, title := range []string{
 		`{"last":"details.a"}`, `{"last":"details.a","select":"details.b"}`, `{"last":"details.a","select":"arguments.b"}`,
 		`{"last":"details.a","select":""}`, `{"last":"details.a","select":7}`, `{"last":"details.a","select":"..x"}`,

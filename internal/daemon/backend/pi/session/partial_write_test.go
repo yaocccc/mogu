@@ -8,6 +8,7 @@ import (
 )
 
 func TestPartialWriteArguments(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ data, want string }{
 		{`{"path":"a.txt","content":"中文`, "中文"},
 		{`{"content":"a\nquote\"tab\t`, "a\nquote\"tab\t"},
@@ -29,6 +30,7 @@ func TestPartialWriteArguments(t *testing.T) {
 }
 
 func TestStreamingWriteArgumentsAndFinalAuthority(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"w","toolName":"write"}}`)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestMultiBackendCodexNativeToolContent(t *testing.T) {
+	t.Parallel()
 	s, k := scopeForTest(t)
 	for _, tc := range []struct {
 		name, row, text string

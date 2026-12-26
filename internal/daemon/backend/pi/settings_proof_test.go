@@ -14,10 +14,12 @@ import (
 )
 
 func TestPiThinkingProof(t *testing.T) {
+	t.Parallel()
 	for _, level := range []string{"omit", "null", "42", `""`} {
 		t.Run(level, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_PI_STATE_THINKING", level)
+			t.Parallel()
 			f := setup(t)
+			f.setEnv("MOGU_TEST_PI_STATE_THINKING", level)
 			bin, err := filepath.Abs("../../testdata/handoff_pi.py")
 			require.NoError(t, err)
 			f.d.cfg.Bin = bin

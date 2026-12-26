@@ -13,6 +13,7 @@ import (
 )
 
 func TestPersistNumberedSkipsFIFOAndUnreadableSiblings(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	root := t.TempDir()
 	const cwd = "/tmp"

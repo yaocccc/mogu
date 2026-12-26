@@ -15,6 +15,7 @@ import (
 // A creation begins after page one has been indexed and before the scan
 // receives its second page. The stale scan must not steal the new native ID.
 func TestMultiBackendDiscoveryRace(t *testing.T) {
+	t.Parallel()
 	st := testStore(t, filepath.Join(t.TempDir(), "state"))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

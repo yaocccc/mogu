@@ -12,6 +12,7 @@ import (
 const measuredUsage = `{"inputTokens":30,"outputTokens":10,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":0,"totalTokens":40}`
 
 func TestTurnUsageValidation(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{
 		`null`, `{}`, `{"inputTokens":30,"outputTokens":10}`,
 		strings.Replace(measuredUsage, `"cachedReadTokens":0`, `"cachedReadTokens":null`, 1),
@@ -29,6 +30,7 @@ func TestTurnUsageValidation(t *testing.T) {
 }
 
 func TestTurnUsageFrameFences(t *testing.T) {
+	t.Parallel()
 	const other = `{"inputTokens":10,"outputTokens":5,"cachedReadTokens":0,"cachedWriteTokens":0,"thoughtTokens":0,"totalTokens":15}`
 	for _, tc := range []struct {
 		result string

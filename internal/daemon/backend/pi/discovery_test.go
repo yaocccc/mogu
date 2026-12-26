@@ -13,6 +13,7 @@ import (
 )
 
 func TestMultiBackendPiIncrementalHeaders(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	dir := filepath.Dir(f.file)
 	outside := filepath.Join(f.root, "not-in-store.jsonl")
@@ -51,6 +52,7 @@ func TestMultiBackendPiIncrementalHeaders(t *testing.T) {
 	require.That(t, e == nil && len(p.Entries) == 2, p, e)
 }
 func TestPiDiscoveryRecognizesSessionsByHeader(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	dir := filepath.Join(filepath.Dir(f.file), "extra", "id", "logs")
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -80,6 +82,7 @@ func TestPiDiscoveryRecognizesSessionsByHeader(t *testing.T) {
 }
 
 func TestMultiBackendPiPartialDiscovery(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(f.file), "a.jsonl"), []byte("bad header\n"), 0600))
 	seen := false
@@ -87,6 +90,7 @@ func TestMultiBackendPiPartialDiscovery(t *testing.T) {
 	require.That(t, errors.Is(e, driver.ErrHistory) && seen, "malformed header concealed other histories or claimed completion", seen, e)
 }
 func TestMultiBackendPiTargetedProbe(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	ctx := t.Context()
 	require.NoError(t, f.d.ProbeMetadata(ctx, f.k))
@@ -101,6 +105,7 @@ func TestMultiBackendPiTargetedProbe(t *testing.T) {
 	require.That(t, !errors.Is(e, driver.ErrNotFound) && e != nil, "offline root presented as missing individual file", e)
 }
 func TestMultiBackendPiDiscoveryCancellation(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

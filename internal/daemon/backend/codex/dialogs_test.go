@@ -49,6 +49,7 @@ func checkACK(t *testing.T, ch <-chan error) {
 }
 
 func TestNativeResponderBeforeACK(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"command", "file", "permissions", "input", "select"} {
 		for _, yes := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/%v", kind, yes), func(t *testing.T) {
@@ -142,6 +143,7 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 // Codex 0.177 local requests: accept once, or deny with the offered cancel,
 // never with a JSON-RPC error.
 func TestLocalCommandDecisionsWire(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"command", "permissions"} {
 		for _, yes := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/%v", kind, yes), func(t *testing.T) {
@@ -165,6 +167,7 @@ func TestLocalCommandDecisionsWire(t *testing.T) {
 }
 
 func TestSessionApprovalWire(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []string{"command", "host"} {
 		for choice, action := range []string{"deny", "once", "session", "cancel", "trusted"} {
 			t.Run(scope+"/"+action, func(t *testing.T) {
@@ -210,6 +213,7 @@ func TestSessionApprovalWire(t *testing.T) {
 }
 
 func TestWriterTrustRejectsChangedFileScope(t *testing.T) {
+	t.Parallel()
 	checkChangedFileScope(t, driver.Answer{ApproveOnce: true})
 }
 
@@ -231,6 +235,7 @@ func checkChangedFileScope(t *testing.T, approval driver.Answer) {
 }
 
 func TestNativeResponderExpiry(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["input"],"answerTimeoutMs":150}`)
 	ev, ack := pending(t, b)
 	require.That(t, ev.Dialog.TimeoutMS <= 150, ev.Dialog)
@@ -242,6 +247,7 @@ func TestNativeResponderExpiry(t *testing.T) {
 	require.That(t, errors.Is(b.Answer(t.Context(), a), driver.ErrNotFound) && r.count(t, "input-accepted") == 0 && r.count(t, "input-denied") == 1 && r.count(t, "invalid-answer") == 0, "expired input was not cancelled exactly once")
 }
 func TestNativeResponderWithdrawalAndEpoch(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"requests":["command"],"serverID":"reused"}`)
 	ev, ack := pending(t, b)
 	checkACK(t, ack)
@@ -280,6 +286,7 @@ func (v heldEncoding) MarshalJSON() ([]byte, error) {
 }
 
 func TestApprovalExpiresWaitingForWriter(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["input"],"answerTimeoutMs":300}`)
 	ev, ack := pending(t, b)
 	gate, release := context.WithCancel(t.Context())
@@ -313,6 +320,7 @@ func TestApprovalExpiresWaitingForWriter(t *testing.T) {
 }
 
 func TestNativeMultiQuestionUserInput(t *testing.T) {
+	t.Parallel()
 	t.Run("submit multi-question nonblocking with descriptions and isOther", func(t *testing.T) {
 		r, b := openConfigured(t, `{
 			"requests": ["input"],

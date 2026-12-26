@@ -15,6 +15,7 @@ import (
 )
 
 func TestDashboardStoreIsolationAndSharedProjects(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 4, 18, 11, 0, 0, 0, time.UTC)
 	store := func(usage string) session.DashboardSource {
 		root := t.TempDir()
@@ -48,6 +49,7 @@ func TestDashboardStoreIsolationAndSharedProjects(t *testing.T) {
 }
 
 func TestDashboardToolProjectionReceiptsAreSourceLocal(t *testing.T) {
+	t.Parallel()
 	now := codexScanNow
 	root := t.TempDir()
 	activityFixture(t, root, "p", "one", "", `{"type":"message","id":"id","timestamp":"`+now.Format(time.RFC3339)+`","message":{"role":"toolResult","toolName":"build","toolCallId":"call","details":{"done":true}}}`)
@@ -84,6 +86,7 @@ func TestDashboardToolProjectionReceiptsAreSourceLocal(t *testing.T) {
 }
 
 func TestDashboardRolloutReceipts(t *testing.T) {
+	t.Parallel()
 	now := codexScanNow
 	tomorrow := now.AddDate(0, 0, 1)
 	root := t.TempDir()
@@ -107,6 +110,7 @@ func TestDashboardRolloutReceipts(t *testing.T) {
 }
 
 func TestDashboardRolloutCopiedTurn(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 5, 12, 11, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name                string
@@ -162,6 +166,7 @@ func TestDashboardRolloutCopiedTurn(t *testing.T) {
 }
 
 func TestDashboardRolloutWalkChecksIdentity(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	home := func(context.Context) (string, error) { return root, nil }
 	file := writeSessionFixture(t, root, "2026/04/18/rollout-a", nil)

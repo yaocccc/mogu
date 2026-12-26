@@ -36,6 +36,7 @@ func ObservedEvents(ctx context.Context, path string, f ActivityFile) ([]observe
 // A shard written before copies were tracked keeps the extra copy's event. It
 // is folded into the parent's event the next time that copy is replayed.
 func TestActivityLedgerFoldsStoredCopyOnReplay(t *testing.T) {
+	t.Parallel()
 	stamp := time.Date(2026, 4, 18, 12, 0, 0, 0, time.UTC)
 	usage := func(input int64, known TokenFields) *ActivityUsage {
 		return &ActivityUsage{Values: [4]int64{input}, Known: known}

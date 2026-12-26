@@ -18,6 +18,7 @@ import (
 // connection's exclusive transaction and in production also for fsync, a read
 // must neither queue behind it nor wait for the lock.
 func TestReadsDoNotWaitForTheWriter(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, state)
@@ -60,6 +61,7 @@ func TestReadsDoNotWaitForTheWriter(t *testing.T) {
 // such as a plugin snapshot's budget on the session actor, must still end
 // the wait for a connection.
 func TestReadDeadlineEndsWaitForConnection(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	row := observe(t, s, "a", native("n", "id", "/cwd"))
@@ -87,6 +89,7 @@ func TestReadDeadlineEndsWaitForConnection(t *testing.T) {
 // crashes in between verifies that pair with readers that ignore a
 // write-ahead log, so the index file alone must then hold what was backed up.
 func TestBackupOfIndexBehindItsLog(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dirs := func(name string) (state, sessions string) {
 		state = filepath.Join(t.TempDir(), name)

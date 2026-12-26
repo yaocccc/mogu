@@ -9,6 +9,7 @@ import (
 )
 
 func TestWeeklyWindowSelectionAndDisplayOptOut(t *testing.T) {
+	t.Parallel()
 	now := time.Unix(1700000000, 0)
 	weekly := func(used any) map[string]any {
 		return map[string]any{"used_percent": used, "reset_at": 1800000000, "limit_window_seconds": 604800}
@@ -60,6 +61,7 @@ func TestWeeklyWindowSelectionAndDisplayOptOut(t *testing.T) {
 }
 
 func TestCreditShapesAndUnknowns(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw       string
 		balance   *float64

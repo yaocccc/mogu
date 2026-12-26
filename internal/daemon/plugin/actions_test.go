@@ -18,6 +18,7 @@ func tasks(t *testing.T, c Card) []row {
 }
 
 func TestTodoLiteralTask(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "todo")
 	empty := m.Cards()[0]
 	blocks := cardBlocks(t, empty)
@@ -56,6 +57,11 @@ func TestTodoLiteralTask(t *testing.T) {
 }
 
 func TestTodoActions(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testTodoActions)
+}
+
+func testTodoActions(t *testing.T) {
 	m := loadExamples(t, "todo")
 	var first string
 	for i := range 8 {
@@ -142,8 +148,9 @@ func TestTodoActions(t *testing.T) {
 }
 
 func TestTodoEscapedLegacyState(t *testing.T) {
+	t.Parallel()
 	// Check escaping and size limits, not speed. TestBoundedCallbacksAndErrors
-	// and TestTodoActions exercise real deadlines.
+	// and TestTodoLiteralTask exercise real deadlines.
 	synctest.Test(t, testTodoEscapedLegacyState)
 }
 
@@ -189,6 +196,7 @@ func testTodoEscapedLegacyState(t *testing.T) {
 }
 
 func TestTodoLegacyStateAndClear(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "todo")
 	require.NoError(t, os.Mkdir(filepath.Join(m.dir, stateDirectory), 0700))
 	state := filepath.Join(m.dir, stateDirectory, "todo.json")
@@ -220,6 +228,7 @@ func TestTodoLegacyStateAndClear(t *testing.T) {
 }
 
 func TestTodoCompletionKeepsOrderUntilExplicitClear(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "todo")
 	for _, text := range []string{"one", "two", "three", "four", "five"} {
 		run(t, m, "todo.todo", text, Result{Notify: "Task added", Editor: "/todo "})
@@ -251,6 +260,7 @@ func TestTodoCompletionKeepsOrderUntilExplicitClear(t *testing.T) {
 }
 
 func TestTodoDeleteOne(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "todo")
 	for _, text := range []string{"same", "same", "last"} {
 		run(t, m, "todo.todo", text, Result{Notify: "Task added", Editor: "/todo "})
@@ -292,6 +302,7 @@ func TestTodoDeleteOne(t *testing.T) {
 }
 
 func TestPluginActionValidation(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	const src = `return {id="a", description="Test", onLoad=function(m)
 		m.command("change",function(c) c:notify("done "..c.args) end)

@@ -23,6 +23,7 @@ func movedMutationFixture(t *testing.T, suffix string) (*MutationFile, json.RawM
 }
 
 func TestNativeSessionRequiresExactSuffix(t *testing.T) {
+	t.Parallel()
 	for _, suffix := range []string{".session", ".JSONL", ".jsonl.bak"} {
 		t.Run(suffix, func(t *testing.T) {
 			file, snapshot := movedMutationFixture(t, suffix)

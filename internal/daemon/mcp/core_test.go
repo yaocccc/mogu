@@ -29,6 +29,7 @@ func coreClient(t *testing.T, server *sdk.Server, version string, opts *sdk.Clie
 }
 
 func TestCoreNegotiation(t *testing.T) {
+	t.Parallel()
 	server := NewServer("one")
 	for _, tt := range []struct{ offer, want string }{
 		{"2026-07-28", "2026-07-28"},
@@ -57,6 +58,7 @@ func TestCoreNegotiation(t *testing.T) {
 }
 
 func TestCoreSessionBinding(t *testing.T) {
+	t.Parallel()
 	type input struct {
 		Value string `json:"value"`
 	}
@@ -109,6 +111,7 @@ func TestCoreSessionBinding(t *testing.T) {
 }
 
 func TestCoreHandlerPanic(t *testing.T) {
+	t.Parallel()
 	type input struct {
 		Fail bool `json:"fail"`
 	}
@@ -137,6 +140,7 @@ func TestCoreHandlerPanic(t *testing.T) {
 }
 
 func TestCoreProgressPanic(t *testing.T) {
+	t.Parallel()
 	tool := NewTool("notify", "Report progress", nil, func(string) Handler[struct{}] {
 		return func(_ context.Context, call Call, _ struct{}) (Result, error) {
 			reported := make(chan error, 1)
@@ -165,6 +169,7 @@ func TestCoreProgressPanic(t *testing.T) {
 }
 
 func TestCoreProgress(t *testing.T) {
+	t.Parallel()
 	tool := NewTool("notify", "Report progress", nil, func(string) Handler[struct{}] {
 		return func(_ context.Context, call Call, _ struct{}) (Result, error) {
 			if call.Progress == nil {

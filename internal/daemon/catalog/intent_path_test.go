@@ -10,6 +10,7 @@ import (
 )
 
 func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "state")
 	s, e := Open(path, testFormat.IndexFormat)
@@ -36,6 +37,7 @@ func TestMultiBackendPiPathFenceRecovery(t *testing.T) {
 }
 
 func TestMultiBackendPiPathFence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, filepath.Join(t.TempDir(), "state"))
 	i := Intent{OperationID: "new", Instance: "pi1", Kind: "pi", Namespace: "/store", CWD: "/work", ReservedPath: "sub/a:b.jsonl"}

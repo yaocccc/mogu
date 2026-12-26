@@ -11,6 +11,7 @@ import (
 )
 
 func TestReadFramesLimitAndResync(t *testing.T) {
+	t.Parallel()
 	const limit = 128 << 10
 	exact := `{"type":"message"}` + strings.Repeat(" ", limit-len(`{"type":"message"}`))
 	// More than one reader fragment beyond the limit. Neither the embedded
@@ -48,6 +49,7 @@ func TestReadFramesLimitAndResync(t *testing.T) {
 }
 
 func TestReadFramesOversizedTail(t *testing.T) {
+	t.Parallel()
 	for _, terminal := range []error{nil, os.ErrClosed} {
 		// Response fields after the bounded prefix cannot identify a call.
 		input := `{"data":"` + strings.Repeat("x", 100<<10) + `","type":"response","id":"one"}`

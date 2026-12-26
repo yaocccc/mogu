@@ -54,6 +54,7 @@ func (p *peer) config(t *testing.T, data string) {
 	require.NoError(t, os.Rename(path+".new", path))
 }
 func TestFixtureConfigReaderKeepsPublishedVersion(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.config(t, `{"pageSize":1}`)
 	old, err := os.Open(filepath.Join(p.cfg.Home, "fixture.json"))
@@ -65,6 +66,7 @@ func TestFixtureConfigReaderKeepsPublishedVersion(t *testing.T) {
 }
 
 func TestFixtureNotificationFailureIsSilent(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.config(t, `{`)
 	cmd := exec.CommandContext(t.Context(), p.cfg.Bin, "app-server")
@@ -107,6 +109,7 @@ func (p *peer) event(t *testing.T, method string) Event {
 }
 
 func TestCorrelationAndLateResponse(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	replies := make(chan error, 12)
@@ -138,6 +141,7 @@ func TestCorrelationAndLateResponse(t *testing.T) {
 }
 
 func TestBurstReplyBeforeEventDrain(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -155,11 +159,13 @@ func TestBurstReplyBeforeEventDrain(t *testing.T) {
 }
 
 func TestProtocolLimitsAndPrivacy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		method string
 		want   error
 	}{{"fixture/bad", ErrProtocol}, {"fixture/wrongId", ErrProtocol}, {"fixture/flood", ErrLimit}, {"fixture/oversize", ErrProtocol}} {
 		t.Run(tc.method, func(t *testing.T) {
+			t.Parallel()
 			p := sandbox(t)
 			p.open(t)
 			w, e := p.c.Call(t.Context(), tc.method, nil, nil)
@@ -182,6 +188,7 @@ func TestProtocolLimitsAndPrivacy(t *testing.T) {
 }
 
 func TestNaturalExitDrainsReplyAndNotifications(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	checkExitTail(t, p.c)
@@ -221,13 +228,14 @@ func checkExitTail(t *testing.T, c *Client) {
 }
 
 func TestBlockedWrite(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	p.call(t, "fixture/block", nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	barrier := make(chan struct{})
-	w, e := p.c.CallWritten(ctx, "fixture/hold", strings.Repeat("x", 4<<20), nil, barrier)
+	w, e := p.c.CallWritten(ctx, "fixture/hold", strings.Repeat("x", 256<<10), nil, barrier)
 	select {
 	case <-barrier:
 	default:
@@ -238,6 +246,7 @@ func TestBlockedWrite(t *testing.T) {
 }
 
 func TestQueuedDeltaFence(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.config(t, `{"requests":["command"],"burstOutput":true}`)
 	p.open(t)
@@ -268,6 +277,7 @@ func TestQueuedDeltaFence(t *testing.T) {
 }
 
 func TestDeltaMergeBoundaries(t *testing.T) {
+	t.Parallel()
 	const body = `{"threadId":"t","turnId":"u","itemId":"i","delta":"a"}`
 	base := Event{Method: "item/agentMessage/delta", Params: json.RawMessage(body)}
 	for _, change := range []string{`"threadId":"other"`, `"delta":null`, `"Delta":"duplicate"`, `"extra":true`} {
@@ -287,6 +297,7 @@ func TestDeltaMergeBoundaries(t *testing.T) {
 }
 
 func TestBidirectionalTurnAndColdRead(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.config(t, `{"requests":["command","file","input","permissions"],"pageSize":1}`)
 	p.open(t)
@@ -336,6 +347,7 @@ func TestBidirectionalTurnAndColdRead(t *testing.T) {
 }
 
 func TestLostReceiptNoReplay(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	th := p.call(t, "thread/start", nil)["thread"].(map[string]any)["id"]

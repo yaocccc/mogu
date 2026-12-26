@@ -14,6 +14,7 @@ import (
 )
 
 func TestCancelOnDisconnectRejectsUnauthenticated(t *testing.T) {
+	t.Parallel()
 	for name, extra := range map[string]*sdk.RequestExtra{
 		"noExtra":    nil,
 		"noToken":    {},
@@ -34,6 +35,7 @@ func TestCancelOnDisconnectRejectsUnauthenticated(t *testing.T) {
 }
 
 func TestServeRejectsUnauthenticated(t *testing.T) {
+	t.Parallel()
 	s := new(Service)
 	for name, info := range map[string]*auth.TokenInfo{
 		"noInfo":   nil,
@@ -72,6 +74,7 @@ func (pipeResponse) WriteHeader(int)       {}
 func (pipeResponse) Flush()                {}
 
 func TestRevokeUnblocksIO(t *testing.T) {
+	t.Parallel()
 	for _, direction := range []string{"read", "write"} {
 		t.Run(direction, func(t *testing.T) {
 			s, err := Listen()

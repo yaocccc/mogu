@@ -12,6 +12,7 @@ import (
 )
 
 func TestMultiBackendPendingRPCReclamation(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	c := p.c

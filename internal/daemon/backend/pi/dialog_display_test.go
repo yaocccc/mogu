@@ -10,6 +10,7 @@ import (
 )
 
 func TestPiNativeNotices(t *testing.T) {
+	t.Parallel()
 	var run runEvents
 	for _, message := range []string{"demo:rpc:v1:private", "plugin:event:v2:{\"sensitive\":true}"} {
 		raw, err := json.Marshal(map[string]string{"type": "extension_ui_request", "method": "notify", "message": message})
@@ -23,6 +24,7 @@ func TestPiNativeNotices(t *testing.T) {
 }
 
 func TestPiDialogDisplay(t *testing.T) {
+	t.Parallel()
 	var run runEvents
 	for _, public := range []string{
 		`{"type":"extension_ui_request","id":"native","method":"confirm","title":"Run?","message":"Once","timeout":1000}`,

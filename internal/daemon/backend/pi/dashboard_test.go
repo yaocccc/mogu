@@ -11,6 +11,7 @@ import (
 )
 
 func TestDashboardSourceOwnership(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "store")
 	require.NoError(t, os.Mkdir(root, 0700))
 	d, err := New(Config{Bin: filepath.Join(root, "absent"), AgentDir: root})

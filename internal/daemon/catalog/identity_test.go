@@ -14,6 +14,7 @@ import (
 var testFormat = indexFormat{backend.IndexFormat()}
 
 func TestUnreadableReservationStopsReopen(t *testing.T) {
+	t.Parallel()
 	for _, statement := range []string{
 		"UPDATE operations SET reserved_key='unsupported:location' WHERE kind='create'",
 		`UPDATE operations SET reserved_key='["pi","/store","original",":sub/a:b.jsonl"]' WHERE kind='create'`,
@@ -36,6 +37,7 @@ func TestUnreadableReservationStopsReopen(t *testing.T) {
 }
 
 func TestLocatorConflictRejectsMalformedMember(t *testing.T) {
+	t.Parallel()
 	s := testStore(t, "")
 	i, m := draftEvidence()
 	m.Key.Discriminator = ":other.jsonl"
@@ -45,6 +47,7 @@ func TestLocatorConflictRejectsMalformedMember(t *testing.T) {
 }
 
 func TestReplacementRequiresPinnedRoot(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, old := draftEvidence()
@@ -66,6 +69,7 @@ func TestReplacementRequiresPinnedRoot(t *testing.T) {
 }
 
 func TestMissingCodecCannotBypassLiveFence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
 	other, err := Open(state, driver.NewIndexFormat(nil))

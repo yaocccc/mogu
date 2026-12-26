@@ -14,6 +14,7 @@ import (
 )
 
 func TestNativeCompact(t *testing.T) {
+	t.Parallel()
 	for _, cfg := range []string{`{}`, `{"completeBeforeCompactAck":true,"staleTerminalOnce":true}`} {
 		t.Run(cfg, func(t *testing.T) {
 			r, b := openConfigured(t, cfg)
@@ -35,6 +36,7 @@ func TestNativeCompact(t *testing.T) {
 }
 
 func TestCompactFailureAndRejection(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	b := r.open(t, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -50,6 +52,7 @@ func TestCompactFailureAndRejection(t *testing.T) {
 }
 
 func TestCompactReceiptAtExit(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"reject", "complete"} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := openConfigured(t, `{"compactExit":"`+mode+`"}`)
@@ -82,6 +85,7 @@ func TestCompactReceiptAtExit(t *testing.T) {
 }
 
 func TestCompactUnknownNoReplay(t *testing.T) {
+	t.Parallel()
 	for _, cfg := range []string{`{"lostTurnAck":true}`, `{"withholdTerminal":true}`} {
 		t.Run(cfg, func(t *testing.T) {
 			r, b := openConfigured(t, cfg)
@@ -102,6 +106,7 @@ func TestCompactUnknownNoReplay(t *testing.T) {
 }
 
 func TestControllerCompactExcludesSendsAndAllowsStop(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	r.config(t, `{"holdTurn":true}`)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "native", Kind: "codex", Health: driver.Ready, Driver: r.d})

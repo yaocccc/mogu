@@ -20,6 +20,7 @@ import (
 )
 
 func TestNaturalExitWithHeldStdout(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/1", p.c.conn.PID()), os.O_WRONLY, 0)
@@ -29,6 +30,7 @@ func TestNaturalExitWithHeldStdout(t *testing.T) {
 }
 
 func TestNaturalExitStopsNewWritesDuringDrain(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	pid := p.c.conn.PID()

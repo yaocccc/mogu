@@ -10,6 +10,7 @@ import (
 )
 
 func TestCanonicalJSONDigestMatchesMarshal(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		`{"b":1,"a":"<tag>&x\n","nested":{"z":true,"y":[1.0,1e2,null]}}`,
 		`[1,2,{"k":"v","a":"b"}]`,
@@ -71,6 +72,7 @@ func TestCanonicalJSONDigestMatchesMarshal(t *testing.T) {
 }
 
 func TestDigestStrings(t *testing.T) {
+	t.Parallel()
 	a := DigestStrings("storage.v1", "/tmp/a")
 	b := DigestStrings("storage.v1", "/tmp/a")
 	c := DigestStrings("storage.v1", "/tmp/b")

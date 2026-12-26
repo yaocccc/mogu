@@ -19,6 +19,7 @@ const mcpApprovalForm = `{
 }`
 
 func TestDecodeMCPApproval(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		mcpApprovalForm,
 		strings.NewReplacer(`"environmentId":null,`, "", `"value":[{"question":"Color?"}]`, `"value":{"other":true}`).Replace(mcpApprovalForm),
@@ -31,6 +32,7 @@ func TestDecodeMCPApproval(t *testing.T) {
 }
 
 func TestDecodeMCPApprovalRejects(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, old, replacement string }{
 		{"other server", `"mogu-1"`, `"MOGU-1"`},
 		{"missing thread", `"threadId":"thread",`, ``},
@@ -70,6 +72,7 @@ func TestDecodeMCPApprovalRejects(t *testing.T) {
 }
 
 func TestDecodeMCPQuestions(t *testing.T) {
+	t.Parallel()
 	raw := `{"questions":[{"question":"Pick","label":"A","options":["x","y"],"multiSelect":true},{"question":"Why?"}]}`
 	want := mcpQuestions{{"question": "Pick", "label": "A", "options": []any{"x", "y"}, "multiSelect": true}, {"question": "Why?"}}
 	if got := decodeMCPQuestions(json.RawMessage(raw)); !reflect.DeepEqual(got, want) {

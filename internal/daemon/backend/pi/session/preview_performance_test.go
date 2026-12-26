@@ -16,6 +16,7 @@ import (
 const previewHeader = `{"type":"session","id":"preview","cwd":"/project"}` + "\n"
 
 func TestPreviewFileMetadataRejectsInvalidHistory(t *testing.T) {
+	t.Parallel()
 	for name, contents := range map[string]string{
 		"malformed-record":   previewHeader + `{"type":"message","id":"x",broken}`,
 		"newline-truncation": previewHeader + `{"type":"message","id":"x"` + "\n",
@@ -39,6 +40,7 @@ func TestPreviewFileMetadataRejectsInvalidHistory(t *testing.T) {
 }
 
 func TestHistoryRecordLimit(t *testing.T) {
+	t.Parallel()
 	require.Thatf(t, recordLimit == 256<<20 && scanRecordLimit == 64<<20, "unexpected history budgets: %d / %d", recordLimit, scanRecordLimit)
 	// Exercise the exact boundary with small fragments, including a newline
 	// arriving in a separate read after the last allowed byte.
@@ -55,6 +57,7 @@ func TestHistoryRecordLimit(t *testing.T) {
 }
 
 func TestPreviewDescriptorRejectsConcurrentChanges(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"append", "replace", "modified"} {
 		t.Run(change, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.jsonl")

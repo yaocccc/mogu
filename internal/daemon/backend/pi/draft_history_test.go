@@ -13,6 +13,7 @@ import (
 )
 
 func TestPiDraftHistoryLeaf(t *testing.T) {
+	t.Parallel()
 	const (
 		root    = `{"type":"thinking_level_change","id":"r","parentId":null,"thinkingLevel":"high"}` + "\n"
 		user    = `{"type":"message","id":"u","parentId":"r","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}` + "\n"

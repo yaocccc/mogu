@@ -10,6 +10,7 @@ import (
 )
 
 func TestReadPreviewValidatesHeaderAndPreservesNativeBranch(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "history.jsonl")
 	contents := `{"type":"session","id":"saved","cwd":"/project"}` + "\n" +
@@ -22,6 +23,7 @@ func TestReadPreviewValidatesHeaderAndPreservesNativeBranch(t *testing.T) {
 }
 
 func TestReadForkSourceChecksSelectedIdentity(t *testing.T) {
+	t.Parallel()
 	path := writeSessionFixture(t, t.TempDir(), "fork-source", []byte(previewHeader))
 	selected, err := os.Lstat(path)
 	require.NoError(t, err)
@@ -41,6 +43,7 @@ func TestReadForkSourceChecksSelectedIdentity(t *testing.T) {
 }
 
 func TestPreviewRejectsInvalidHeadersAndPaths(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	reject := func(t *testing.T, path string) {
 		t.Helper()

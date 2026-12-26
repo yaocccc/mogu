@@ -9,6 +9,7 @@ import (
 )
 
 func TestBindingOutboxCompactionAndCoalescing(t *testing.T) {
+	t.Parallel()
 	b := &binding{
 		events: make(chan driver.Event, 1),
 	}

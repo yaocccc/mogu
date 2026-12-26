@@ -54,6 +54,7 @@ func TestPiLiveStatsRefresh(t *testing.T) {
 
 func checkStatsRefresh(t *testing.T, mode string) {
 	f := setup(t)
+	f.d.statsTimeout = 80 * time.Millisecond
 	f.d.cfg.Bin = filepath.Join(f.root, mode)
 	const peer = `#!/usr/bin/env python3
 import json, sys, os, pathlib
@@ -167,6 +168,7 @@ for line in sys.stdin:
 }
 
 func TestPiInitialDisplayRejectsAmbiguousSettings(t *testing.T) {
+	t.Parallel()
 	u, name := initialDisplay(json.RawMessage(`{"sessionName":"native","steering":["private"],"followUp":["later"]}`))
 	require.That(t, u == nil && name == "native", "native inputs supplied display state")
 	t.Run("valid", func(t *testing.T) {

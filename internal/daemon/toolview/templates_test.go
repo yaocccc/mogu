@@ -101,6 +101,7 @@ const searchView = `{
 }`
 
 func TestToolViewWorker(t *testing.T) {
+	t.Parallel()
 	tpl := compile(t, "tools", workerView)
 	keys := tpl.Keys()
 	if !reflect.DeepEqual(keys, []string{"pi:worker", "codex:worker"}) {
@@ -143,6 +144,7 @@ func TestToolViewWorker(t *testing.T) {
 }
 
 func TestToolViewStepsAndSearch(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(compile(t, "tools", workerView), compile(t, "plans", stepsView), compile(t, "sources", searchView))
 	plan := view.Item{ID: "item", ToolName: "functions.track_steps", Arguments: json.RawMessage(`{"progress":{"verification":["go test"]},"reopen":true}`), Details: json.RawMessage(`{"plan":[{"status":"deleted"},{"goal":"Read","status":"completed"},{"goal":"Patch","status":"next"},{"goal":"Test"}]}`)}
 	search := view.Item{ID: "item", ToolName: "web_search", Arguments: json.RawMessage(`{"queries":["中文", "api"]}`), Details: json.RawMessage(`{"totalResults":5,"queryProviders":[{"query":"中文","providers":["exa","other"]}]}`), Text: "result\nsummary\nmore"}
@@ -169,6 +171,7 @@ func fixtureText(spans []view.PluginSpan) string {
 }
 
 func TestToolViewWorkerSnapshots(t *testing.T) {
+	t.Parallel()
 	// Display fields from tests/fake_rpc.py /mogu-worker. These are relative
 	// timestamps; the final batch has snapshotAt but no finishedAt.
 	const running = `{"kind":"worker-ui","batchId":"fixture-batch","status":"running","startedAt":1000,"snapshotAt":3000,"tasks":[
@@ -224,6 +227,7 @@ func TestToolViewWorkerSnapshots(t *testing.T) {
 }
 
 func TestToolViewWorkerTerminalTimers(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(compile(t, "tools", workerView))
 	for _, status := range []string{"completed", "failed", "blocked", "cancelled"} {
 		item := view.Item{ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","status":"` + status + `","startedAt":1000,"tasks":[{"status":"` + status + `","startedAt":1000}]}`)}
@@ -239,6 +243,7 @@ func TestToolViewWorkerTerminalTimers(t *testing.T) {
 }
 
 func TestToolViewStepsSnapshot(t *testing.T) {
+	t.Parallel()
 	// A plugin view (not a host default): the same plan in arguments and details, no reopen or task_status.
 	plan := json.RawMessage(`{"plan":[
 	  {"id":"p1","goal":"Read the fixture files","status":"completed"},
@@ -266,6 +271,7 @@ func TestToolViewStepsSnapshot(t *testing.T) {
 }
 
 func TestToolViewUsage(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(usage(t, "tools", workerUsage))
 	live, final := r.Usage("pi", "a.worker", "call", json.RawMessage(tasks))
 	want := []toolview.Live{{ID: "batch:7", Input: 700, Output: 200, Turns: 2}, {ID: "batch:9", Turns: 1}, {ID: "batch:0"}}

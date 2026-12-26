@@ -455,13 +455,14 @@ func (b *binding) event(ev rpc.Event) bool {
 		for _, im := range d.Images {
 			images += len(im.Data)
 		}
-		if images > 0 && len(e.Text)+images > maxStreamText {
+		maxText := b.streamLimits.text()
+		if images > 0 && len(e.Text)+images > maxText {
 			// Leave large attachments to the bounded native history reader.
 			d.Images, images = nil, 0
 			e.Text += " [image]"
 		}
-		want := min(len(e.Text)+len(delta), maxStreamText) + images + len(d.Command) + len(d.Arguments) + len(d.Details)
-		size := images + v.preview(&e, delta, b.previewSpace(e.Kind, cursor, v.size, want)-images)
+		want := min(len(e.Text)+len(delta), maxText) + images + len(d.Command) + len(d.Arguments) + len(d.Details)
+		size := images + v.previewWithLimit(&e, delta, b.previewSpace(e.Kind, cursor, v.size, want)-images, maxText)
 		b.streamBytes += size - v.size
 		v.size, v.text = size, e.Text
 		b.items[cursor] = v
@@ -478,10 +479,11 @@ func (b *binding) handleItem(started bool, turn, id, cursor string, compact *com
 		return false, false
 	}
 	if !seen {
-		if len(b.items) >= maxStreamItems {
+		maxItems := b.streamLimits.items()
+		if len(b.items) >= maxItems {
 			b.retireCompleted("")
 		}
-		if len(b.items) >= maxStreamItems || len(b.retired) >= maxTurnIDs {
+		if len(b.items) >= maxItems || len(b.retired) >= maxTurnIDs {
 			return false, false
 		}
 	}
@@ -652,6 +654,37 @@ const (
 	streamBudget = (4 << 20) - maxStreamItems*len(truncated)
 )
 
+type streamLimits struct {
+	maxItems int
+	maxText  int
+	totalCap int
+}
+
+func (l streamLimits) items() int {
+	if l.maxItems > 0 {
+		return l.maxItems
+	}
+	return maxStreamItems
+}
+
+func (l streamLimits) text() int {
+	if l.maxText > 0 {
+		return l.maxText
+	}
+	return maxStreamText
+}
+
+func (l streamLimits) total() int {
+	if l.totalCap > 0 {
+		return l.totalCap
+	}
+	return 4 << 20
+}
+
+func (l streamLimits) budget() int {
+	return l.total() - l.items()*len(truncated)
+}
+
 func (b *binding) retireCompleted(keep string) {
 	for id, item := range b.items {
 		if item.done && id != keep {
@@ -670,7 +703,8 @@ func (b *binding) retireCompleted(keep string) {
 // The actor budgets its own preview window; native history and approval
 // scope are independent of these disposable copies.
 func (b *binding) previewSpace(kind driver.EventKind, cursor string, previous, want int) int {
-	available := func() int { return streamBudget - b.streamBytes + previous }
+	budget := b.streamLimits.budget()
+	available := func() int { return budget - b.streamBytes + previous }
 	if available() >= want {
 		return available()
 	}
@@ -700,9 +734,13 @@ func (v *streamItem) clip() {
 }
 
 func (v *streamItem) preview(e *driver.Event, delta string, remaining int) int {
+	return v.previewWithLimit(e, delta, remaining, maxStreamText)
+}
+
+func (v *streamItem) previewWithLimit(e *driver.Event, delta string, remaining, maxText int) int {
 	d := e.Display
 	meta := len(d.Command) + len(d.Arguments) + len(d.Details)
-	limit := min(maxStreamText, remaining-meta)
+	limit := min(maxText, remaining-meta)
 	if size := len(e.Text) + len(delta); size <= limit {
 		if delta == "" || e.Text == "" {
 			v.buffer = nil // Full replacement or first delta, already a complete string.

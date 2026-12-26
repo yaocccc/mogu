@@ -9,6 +9,7 @@ import (
 )
 
 func TestArchivedDeletionInvalidatesPageOnlyOnMatchingMember(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	first := native("n", "first", "/project")
@@ -34,6 +35,7 @@ func TestArchivedDeletionInvalidatesPageOnlyOnMatchingMember(t *testing.T) {
 }
 
 func TestVisibleDeletionAdvancesListOnce(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	m := native("ns", "one", "/project")

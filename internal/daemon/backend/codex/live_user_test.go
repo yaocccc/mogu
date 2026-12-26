@@ -12,6 +12,7 @@ import (
 )
 
 func TestCodexLiveUserAndUsage(t *testing.T) {
+	t.Parallel()
 	k := driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}
 	b := binding{src: driver.Source{Epoch: 1, Key: k}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
 	send := func(method, body string) {
@@ -38,6 +39,7 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 }
 
 func TestCodexCompletedAnswer(t *testing.T) {
+	t.Parallel()
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
 	for _, phase := range []string{"commentary", "final_answer"} {
 		body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"` + phase + `","text":"answer","phase":"` + phase + `"}}`)
@@ -52,6 +54,7 @@ func TestCodexCompletedAnswer(t *testing.T) {
 }
 
 func TestCodexStandaloneAnswer(t *testing.T) {
+	t.Parallel()
 	k := driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}
 	b := binding{src: driver.Source{Key: k}, active: "turn", events: make(chan driver.Event, 4), items: map[string]streamItem{}}
 	send := func(turn string) bool {
@@ -68,6 +71,7 @@ func TestCodexStandaloneAnswer(t *testing.T) {
 }
 
 func TestCodexRunUsage(t *testing.T) {
+	t.Parallel()
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "a", events: make(chan driver.Event, 8)}
 	send := func(turn, usage string) *driver.DisplayUpdate {
 		t.Helper()
@@ -105,6 +109,7 @@ func TestCodexRunUsage(t *testing.T) {
 }
 
 func TestCodexAsyncItemDoesNotRequestInput(t *testing.T) {
+	t.Parallel()
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
 	body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"Q","delivery":"async","questions":[{"title":"Which?","options":["yes","no"]}]}}`)
 	require.That(t, b.event(rpc.Event{Method: "item/completed", Params: body}), "rejected assistant item")
@@ -112,6 +117,7 @@ func TestCodexAsyncItemDoesNotRequestInput(t *testing.T) {
 }
 
 func TestCodexUnsupportedInput(t *testing.T) {
+	t.Parallel()
 	const method = "item/tool/requestUserInput"
 	for name, body := range map[string]string{
 		"secret":          `"isBlocking":true,"questions":[{"id":"a","question":"Choose","isSecret":true}]`,
@@ -144,6 +150,7 @@ func TestCodexUnsupportedInput(t *testing.T) {
 }
 
 func TestCodexSpeedTiers(t *testing.T) {
+	t.Parallel()
 	var m model
 	require.NoError(t, json.Unmarshal([]byte(`{"serviceTiers":[{"id":"priority","name":"Fast"},{"id":"ultra_fast","name":"Ultra Fast"},{"id":"unrelated"}]}`), &m))
 	tiers := m.speeds()
@@ -154,6 +161,7 @@ func TestCodexSpeedTiers(t *testing.T) {
 }
 
 func TestCodexColdDisplaySettings(t *testing.T) {
+	t.Parallel()
 	var v thread
 	require.NoError(t, json.Unmarshal([]byte(`{"name":"Imported title","model":"gpt-example","modelProvider":"external","reasoningEffort":"high"}`), &v))
 	var p session.ProjectedSpan

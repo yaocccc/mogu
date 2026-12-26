@@ -15,6 +15,7 @@ import (
 )
 
 func TestPluginCatalog(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	check := func(configured []string, want ...Info) {
 		t.Helper()
@@ -45,6 +46,7 @@ func TestPluginCatalog(t *testing.T) {
 }
 
 func TestCamelCaseIDs(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"taskList", "task", "devFlow", "a", "x_Y-9"} {
 		err := ValidateIDs([]string{id})
 		require.Thatf(t, err == nil, "%s: %v", id, err)
@@ -69,6 +71,7 @@ func TestCamelCaseIDs(t *testing.T) {
 }
 
 func TestCatalogDiscoveryBound(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	for i := range maxDiscoveryEntries + 1 {
 		write(t, dir, fmt.Sprintf("p%d.lua", i), fmt.Sprintf(`return {id="p%d", description="Test"}`, i))
@@ -78,6 +81,7 @@ func TestCatalogDiscoveryBound(t *testing.T) {
 }
 
 func TestCatalogMetadataLimits(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	ids := []string{"demo"}
 	bad := []string{"", "  ", "\xff", "a\x1b[31m", "a\tb", "a\nb", "a\u202eb", strings.Repeat("x", 513)}
@@ -105,6 +109,7 @@ func TestCatalogMetadataLimits(t *testing.T) {
 }
 
 func TestCatalogRestrictedTopLevel(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "config.json", `{"demo":{"secret":"SECRET"}}`)
 	for _, expr := range []string{
@@ -121,6 +126,7 @@ func TestCatalogRestrictedTopLevel(t *testing.T) {
 }
 
 func TestCatalogBoundedTopLevel(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	for i := range 64 {
 		write(t, dir, fmt.Sprintf("p%d.lua", i), `while true do end`)
@@ -131,6 +137,7 @@ func TestCatalogBoundedTopLevel(t *testing.T) {
 }
 
 func TestCatalogUnsafePaths(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	plugins := filepath.Join(dir, "plugins")
 	unsafe := write(t, dir, "unsafe.lua", `return {id="unsafe", description="private"}`)
@@ -152,6 +159,7 @@ func TestCatalogUnsafePaths(t *testing.T) {
 }
 
 func TestSetEnabledTransaction(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", sample)
 	require.NoError(t, m.Reload([]string{"demo"}))
@@ -189,6 +197,7 @@ func TestSetEnabledTransaction(t *testing.T) {
 }
 
 func TestSetEnabledLimit(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	for i := range 17 {
 		id := fmt.Sprintf("demo%d", i)
@@ -200,6 +209,7 @@ func TestSetEnabledLimit(t *testing.T) {
 }
 
 func TestPluginRunningAndSourceMetadata(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	ids := []string{"demo", "other"}
 	write(t, dir, "other.lua", strings.Replace(sample, `"demo"`, `"other"`, 1))
@@ -236,6 +246,7 @@ func TestPluginRunningAndSourceMetadata(t *testing.T) {
 }
 
 func TestCatalogReturnTable(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "demo/init.lua", `-- @version 9
 		-- @name wrong

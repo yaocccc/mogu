@@ -474,6 +474,7 @@ func TestPostBoundsAndOwnsBody(t *testing.T) {
 
 func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	release := make(chan struct{})
+	entered := make(chan struct{}, workers)
 	var mu sync.Mutex
 	active, peak := 0, 0
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -481,6 +482,10 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 		active++
 		peak = max(peak, active)
 		mu.Unlock()
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
 		select {
 		case <-release:
 		case <-r.Context().Done():
@@ -502,7 +507,14 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	}
 	require.That(t, accepted >= queueSize && accepted <= queueSize+workers, "unexpected accepted count", accepted)
 	require.That(t, time.Since(start) <= time.Second, "Post blocked")
-	time.Sleep(100 * time.Millisecond)
+	deadline := time.After(5 * time.Second)
+	for range workers {
+		select {
+		case <-entered:
+		case <-deadline:
+			t.Fatal("workers did not reach peak concurrency")
+		}
+	}
 	mu.Lock()
 	p := peak
 	mu.Unlock()

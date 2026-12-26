@@ -13,8 +13,10 @@ import (
 )
 
 func TestInjectionEvidence(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"unsupported", "opaque", "readable", "lostAck"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			p := sandbox(t)
 			p.config(t, `{"injection":"`+mode+`"}`)
 			p.open(t)
@@ -52,6 +54,7 @@ func TestInjectionEvidence(t *testing.T) {
 }
 
 func TestThreadPagesAndFilters(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.open(t)
 	ids := map[string]bool{}

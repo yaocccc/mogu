@@ -9,6 +9,7 @@ import (
 )
 
 func TestExtractionRejectsArgumentPaths(t *testing.T) {
+	t.Parallel()
 	const guard = `"when":{"all":[{"any":[{"path":"details.enabled","eq":"arguments.literal"}]}]}`
 	const usage = `{"driver":["pi"],"tool":"audit",` + guard + `,"each":"details.jobs","index":".slot","batch":["details.batch","details.fallback"],
 		"live":{"input":".input","output":".output","turns":".turns"},
@@ -25,6 +26,7 @@ func TestExtractionRejectsArgumentPaths(t *testing.T) {
 }
 
 func TestExtractionAllowsDisplayArguments(t *testing.T) {
+	t.Parallel()
 	card := strings.Replace(auditCard, `"blocks":[`, `"blocks":[{"kind":"list","each":"arguments.other","row":{"spans":{"path":"."}}},`, 1)
 	card = strings.Replace(card, `{"kind":"text","value":{"path":".report"}}`, `{"kind":"text","value":{"path":"arguments.title"}}`, 1)
 	r := toolview.New(compile(t, "example", card))

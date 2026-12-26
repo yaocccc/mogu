@@ -8,6 +8,7 @@ import (
 )
 
 func TestAwaitReadback(t *testing.T) {
+	t.Parallel()
 	n := 0
 	e := AwaitReadback(t.Context(), func() error {
 		n++

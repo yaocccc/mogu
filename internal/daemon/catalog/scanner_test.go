@@ -42,6 +42,7 @@ func scanRegistry(t *testing.T, ds ...*scanDriver) *driver.Registry {
 }
 
 func TestIncompleteWalkKeepsPositiveObservations(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := testStore(t, "")
 	sc := NewScanner(scanRegistry(t, &scanDriver{}), st, nil)
@@ -59,6 +60,7 @@ func TestIncompleteWalkKeepsPositiveObservations(t *testing.T) {
 }
 
 func TestAliasObservationPrecedesOwnerProbe(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := testStore(t, "")
 	sc := NewScanner(scanRegistry(t, &scanDriver{}, &scanDriver{}), st, nil)
@@ -81,6 +83,7 @@ func TestAliasObservationPrecedesOwnerProbe(t *testing.T) {
 }
 
 func TestWalkParentConflictKeepsIndependentLinks(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := testStore(t, "")
 	sc := NewScanner(scanRegistry(t, &scanDriver{}), st, nil)
@@ -104,6 +107,7 @@ func TestWalkParentConflictKeepsIndependentLinks(t *testing.T) {
 }
 
 func TestMultiBackendScannerEvidence(t *testing.T) {
+	t.Parallel()
 	st := testStore(t, "")
 	a, b := native("ns", "a", "/p"), native("ns", "b", "/q")
 	pass := 0
@@ -156,6 +160,7 @@ func TestMultiBackendScannerEvidence(t *testing.T) {
 }
 
 func TestMultiBackendScannerBoundAndCancel(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{}, 20)
 	var running, peak atomic.Int32
 	d := &scanDriver{page: func(c context.Context, _ string) (driver.Page, error) {
@@ -188,6 +193,7 @@ func TestMultiBackendScannerBoundAndCancel(t *testing.T) {
 }
 
 func TestMultiBackendScannerScheduling(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		// Block pass one until 100 invalidations arrive. One replay suffices;
 		// backend timeouts retry with backoff and quiet successes go back to 60s.
@@ -242,6 +248,7 @@ func TestMultiBackendScannerScheduling(t *testing.T) {
 }
 
 func TestMultiBackendScannerRecovers(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Uint32
 	d := &scanDriver{page: func(context.Context, string) (driver.Page, error) {
 		if calls.Add(1) == 1 {
@@ -278,6 +285,7 @@ type nsScanDriver struct {
 func (d *nsScanDriver) Namespace() string { return d.ns }
 
 func TestScannerRejectsMismatchedOrEmptyNamespace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, driverNS, keyNS string
 		emptyPage             bool
@@ -328,6 +336,7 @@ func TestScannerRejectsMismatchedOrEmptyNamespace(t *testing.T) {
 }
 
 func TestScannerOnlyScansDeclaredNamespace(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := testStore(t, "")
 	oldEntry := native("old-ns", "old-1", "/p")

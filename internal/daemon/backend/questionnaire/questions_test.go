@@ -12,6 +12,7 @@ import (
 )
 
 func TestPumpCloseReleasesStagedAndActiveCommands(t *testing.T) {
+	t.Parallel()
 	t.Run("staged start unblocks Ask", func(t *testing.T) {
 		inbox := make(Inbox)
 		p := Pump{Emit: func(driver.Event) bool { return true }}
@@ -85,6 +86,7 @@ func TestPumpCloseReleasesStagedAndActiveCommands(t *testing.T) {
 }
 
 func TestPumpFailedEndOnTeardownDoesNotDoubleClose(t *testing.T) {
+	t.Parallel()
 	inbox := make(Inbox)
 	p := Pump{
 		Emit: func(e driver.Event) bool {
@@ -114,6 +116,7 @@ func TestPumpFailedEndOnTeardownDoesNotDoubleClose(t *testing.T) {
 }
 
 func TestPumpFailedRequestAndReplacementUnblockAllCallers(t *testing.T) {
+	t.Parallel()
 	t.Run("ApprovalRequested failure unblocks Ask without bogus withdraw", func(t *testing.T) {
 		inbox := make(Inbox)
 		var ended int
@@ -187,6 +190,7 @@ func TestPumpFailedRequestAndReplacementUnblockAllCallers(t *testing.T) {
 }
 
 func TestPumpMultiStepAdvanceAndTeardown(t *testing.T) {
+	t.Parallel()
 	askTwo := []mcp.Question{
 		{Text: "First?", Options: []string{"A", "B"}},
 		{Text: "Second?", Options: []string{"X", "Y"}},
@@ -308,6 +312,7 @@ func TestPumpMultiStepAdvanceAndTeardown(t *testing.T) {
 }
 
 func TestPumpCancelledAskAndWithdrawIdempotence(t *testing.T) {
+	t.Parallel()
 	inbox := make(Inbox)
 	p := Pump{Emit: func(driver.Event) bool { return true }}
 	ctx, cancel := context.WithCancel(t.Context())

@@ -45,6 +45,7 @@ type fakeControl struct {
 	label    string
 	approved []proto.PairingApprove
 	cancels  []proto.PairingCancel
+	polls    int
 	noID     bool // behave like a daemon without window IDs
 }
 
@@ -60,6 +61,7 @@ func (f *fakeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(proto.PairingOpened{Invite: "0142746", ExpiresAt: f.expires, WindowID: f.window})
 	case proto.PairingStatusPath:
+		f.polls++
 		s := proto.PairingStatus{State: f.state, ExpiresAt: f.expires}
 		if !f.noID {
 			s.WindowID = f.window
@@ -96,6 +98,29 @@ func (f *fakeControl) set(fn func()) {
 	fn()
 }
 
+func (f *fakeControl) statusPolls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.polls
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 // pairFixture serves f on dir/daemon.sock and publishes a loopback endpoint.
 func pairFixture(t *testing.T, f *fakeControl) string {
 	t.Helper()
@@ -111,7 +136,7 @@ func pairFixture(t *testing.T, f *fakeControl) string {
 		t.Fatal(err)
 	}
 	old := pairStatusEvery
-	pairStatusEvery = 10 * time.Millisecond
+	pairStatusEvery = 2 * time.Millisecond
 	t.Cleanup(func() { pairStatusEvery = old })
 	return dir
 }
@@ -121,18 +146,18 @@ type waitResult struct {
 	err error
 }
 
-func startWait(t *testing.T, ctx context.Context, dir string, extra ...string) (*os.File, chan waitResult) {
+func startWait(t *testing.T, ctx context.Context, dir string, extra ...string) (*os.File, *syncBuffer, chan waitResult) {
 	t.Helper()
 	r, w, err := os.Pipe()
 	require.NoError(t, err)
 	t.Cleanup(func() { r.Close(); w.Close() })
+	out := &syncBuffer{}
 	done := make(chan waitResult, 1)
 	go func() {
-		var out bytes.Buffer
-		err := runPairWait(ctx, append([]string{"--state-dir", dir}, extra...), r, &out, io.Discard)
+		err := runPairWait(ctx, append([]string{"--state-dir", dir}, extra...), r, out, io.Discard)
 		done <- waitResult{out.String(), err}
 	}()
-	return w, done
+	return w, out, done
 }
 
 func finish(t *testing.T, done chan waitResult) waitResult {
@@ -148,7 +173,7 @@ func finish(t *testing.T, done chan waitResult) waitResult {
 
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); !cond(); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(3 * time.Second); !cond(); time.Sleep(time.Millisecond) {
 		require.That(t, !time.Now().After(deadline), "condition not reached")
 	}
 }
@@ -156,16 +181,22 @@ func waitFor(t *testing.T, cond func() bool) {
 func TestPairWaitApprovesTypedCheck(t *testing.T) {
 	f := &fakeControl{state: proto.PairIdle}
 	dir := pairFixture(t, f)
-	in, done := startWait(t, t.Context(), dir)
-	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
+	in, out, done := startWait(t, t.Context(), dir)
+	waitFor(t, func() bool { return strings.Contains(out.String(), "Waiting for a device") })
 	// Digits typed before a request are ignored.
-	in.WriteString("999")
+	pollsBefore := f.statusPolls()
+	_, err := in.WriteString("999")
+	require.NoError(t, err)
+	waitFor(t, func() bool { return f.statusPolls() >= pollsBefore+2 })
 	f.set(func() { f.state, f.check, f.label = proto.PairPending, "123456", "phone\x1b[2J\u202e" })
-	time.Sleep(60 * time.Millisecond)
-	in.WriteString("654321\r") // not the check: refused locally, nothing sent
-	time.Sleep(30 * time.Millisecond)
-	in.WriteString("12345")
-	in.WriteString("6\r")
+	waitFor(t, func() bool { return strings.Contains(out.String(), "Check code: 123456") })
+	_, err = in.WriteString("654321\r") // not the check: refused locally, nothing sent
+	require.NoError(t, err)
+	waitFor(t, func() bool { return strings.Contains(out.String(), "That is not the check code.") })
+	_, err = in.WriteString("12345")
+	require.NoError(t, err)
+	_, err = in.WriteString("6\r")
+	require.NoError(t, err)
 	res := finish(t, done)
 	require.That(t, res.err == nil, res.err)
 	f.mu.Lock()
@@ -193,11 +224,13 @@ func TestPairWaitCancels(t *testing.T) {
 			dir := pairFixture(t, f)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			in, done := startWait(t, ctx, dir)
-			waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
+			in, out, done := startWait(t, ctx, dir)
+			waitFor(t, func() bool { return strings.Contains(out.String(), "Waiting for a device") })
 			// An arrow key is not Esc.
-			in.WriteString("\x1b[A")
-			time.Sleep(30 * time.Millisecond)
+			pollsBefore := f.statusPolls()
+			_, err := in.WriteString("\x1b[A")
+			require.NoError(t, err)
+			waitFor(t, func() bool { return f.statusPolls() >= pollsBefore+2 })
 			tc.stop(in, cancel)
 			res := finish(t, done)
 			f.mu.Lock()
@@ -213,7 +246,7 @@ func TestPairWaitCancels(t *testing.T) {
 func TestPairWaitWindowIdentity(t *testing.T) {
 	f := &fakeControl{state: proto.PairIdle}
 	dir := pairFixture(t, f)
-	_, done := startWait(t, t.Context(), dir)
+	_, _, done := startWait(t, t.Context(), dir)
 	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
 	f.set(func() { f.window = "w2" })
 	res := finish(t, done)
@@ -224,7 +257,7 @@ func TestPairWaitWindowIdentity(t *testing.T) {
 
 	old := &fakeControl{state: proto.PairIdle, noID: true}
 	dir = pairFixture(t, old)
-	in, done := startWait(t, t.Context(), dir)
+	in, _, done := startWait(t, t.Context(), dir)
 	waitFor(t, func() bool { old.mu.Lock(); defer old.mu.Unlock(); return old.state == proto.PairOpen })
 	in.WriteString("\x1b")
 	res = finish(t, done)
@@ -293,7 +326,7 @@ func pairShare(t *testing.T, urls []string, config string, args ...string) strin
 	if config != "" {
 		writeConfigFile(t, dir, config)
 	}
-	in, done := startWait(t, t.Context(), dir, args...)
+	in, _, done := startWait(t, t.Context(), dir, args...)
 	waitFor(t, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.state == proto.PairOpen })
 	in.WriteString("\x1b")
 	res := finish(t, done)

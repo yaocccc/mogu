@@ -475,7 +475,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	}
 	switch envelope.Type {
 	case "session_info_changed", "thinking_level_changed":
-		if len(data) > maxLiveBytes {
+		if len(data) > run.live.byteLimit() {
 			return driver.Event{}, false
 		}
 	case "extension_ui_request":
@@ -524,7 +524,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.item = 1
 		// Retries start a new display turn. WorkingState resets itself only
 		// after settlement and keeps its extension factory across runs.
-		run.live = liveRun{working: run.live.working}
+		run.live = liveRun{working: run.live.working, maxBytes: run.live.maxBytes, maxRows: run.live.maxRows}
 		e.Kind = driver.TurnStarted
 	case "auto_retry_start":
 		run.failed, run.outcome = false, driver.NoTurnEvidence
@@ -590,7 +590,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	run.apply(record, &e)
 	if e.Kind == driver.TurnEnded {
 		// Idle metadata still carries the last completed usage snapshot.
-		run.live = liveRun{working: run.live.working}
+		run.live = liveRun{working: run.live.working, maxBytes: run.live.maxBytes, maxRows: run.live.maxRows}
 	}
 	return e, true
 }

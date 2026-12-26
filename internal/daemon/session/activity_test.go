@@ -36,6 +36,7 @@ func activityEntry(id, stamp, role, body string) string {
 }
 
 func TestActivityAllProjectsAndInheritedPrompts(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	now := time.Date(2026, 4, 18, 13, 0, 0, 0, time.UTC)
 	stamp := "2026-04-18T01:00:00Z"
@@ -61,6 +62,7 @@ func TestActivityAllProjectsAndInheritedPrompts(t *testing.T) {
 }
 
 func TestActivityStopsAtSecondSessionHeader(t *testing.T) {
+	t.Parallel()
 	root, ledger := t.TempDir(), t.TempDir()
 	now := time.Date(2026, 4, 18, 13, 0, 0, 0, time.UTC)
 	stamp := now.Format(time.RFC3339)
@@ -91,6 +93,7 @@ func TestActivityStopsAtSecondSessionHeader(t *testing.T) {
 }
 
 func TestActivityRefreshAndRollingWindow(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	now := time.Date(2026, 4, 19, 13, 0, 0, 0, time.UTC)
 	file := activityFixture(t, root, "a", "session", "",
@@ -122,6 +125,7 @@ func TestActivityRefreshAndRollingWindow(t *testing.T) {
 }
 
 func TestActivityLocalDaysAcrossDST(t *testing.T) {
+	t.Parallel()
 	zone, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		t.Skipf("timezone data unavailable: %v", err)
@@ -137,6 +141,7 @@ func TestActivityLocalDaysAcrossDST(t *testing.T) {
 }
 
 func TestActivityCancellationAndIOError(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	now := time.Now()
 	_, cached, err := (session.ActivityCache{}).Refresh(context.Background(), piSource(root), now)

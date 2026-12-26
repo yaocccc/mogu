@@ -12,6 +12,7 @@ import (
 )
 
 func TestForkProvenanceRoundTripAndNested(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	preview, err := PreviewFork("selected", snapshot)
 	require.NoError(t, err)
@@ -38,6 +39,7 @@ func TestForkProvenanceRoundTripAndNested(t *testing.T) {
 }
 
 func TestOriginLegacyListAndSafety(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "sessions", "cwd")
 	require.NoError(t, os.MkdirAll(dir, 0700))

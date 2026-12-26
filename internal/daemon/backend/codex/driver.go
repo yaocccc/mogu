@@ -26,6 +26,7 @@ type Driver struct {
 	bin    string
 	scope  native.Scope
 	titles driver.TitleCache
+	env    []string
 }
 
 // ResolveHome resolves the effective CODEX_HOME directory from an explicit
@@ -84,7 +85,7 @@ func (d *Driver) start(ctx context.Context, cwd string) (*rpc.Client, error) {
 	if !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd {
 		return nil, native.ErrOwnership
 	}
-	return rpc.Start(ctx, rpc.Config{Bin: d.bin, Dir: cwd, Home: d.scope.Root()})
+	return rpc.Start(ctx, rpc.Config{Bin: d.bin, Dir: cwd, Home: d.scope.Root(), Env: d.env})
 }
 func meta[T any](ctx context.Context, d *Driver, cwd string, f func(context.Context, *rpc.Client) (T, error)) (v T, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

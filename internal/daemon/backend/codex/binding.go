@@ -45,6 +45,7 @@ type binding struct {
 	retired                      map[string]bool       // completed cursors without their preview payloads
 	usage                        runUsage              // confined to notification pump
 	streamBytes                  int
+	streamLimits                 streamLimits
 	dialogs                      map[string]*pendingDialog
 	dialogQueue                  []driver.Event // pump-published dialog transitions, guarded by mu
 	dialogWake                   chan struct{}

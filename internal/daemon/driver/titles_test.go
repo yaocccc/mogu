@@ -12,6 +12,7 @@ func titleReq(id string, modified int64) TitleRequest {
 }
 
 func TestTitleCacheVersions(t *testing.T) {
+	t.Parallel()
 	var c TitleCache
 	req := titleReq("a", 10)
 	c.Put(req, 100, 5, Title{Name: "old"})
@@ -44,6 +45,7 @@ func TestTitleCacheVersions(t *testing.T) {
 }
 
 func TestTitleCacheEvictsLeastRecentlyUsed(t *testing.T) {
+	t.Parallel()
 	c := TitleCache{limit: 3}
 	for i := range 3 {
 		c.Put(titleReq(fmt.Sprint(i), 1), 1, 1, Title{Name: fmt.Sprint(i)})

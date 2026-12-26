@@ -2,12 +2,14 @@ package store
 
 import (
 	"math/rand/v2"
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
 
 func TestHasNonEmptySanitizedDifferential(t *testing.T) {
+	t.Parallel()
 	tokens := [][]byte{
 		[]byte(" "),
 		[]byte("\t"),
@@ -44,7 +46,11 @@ func TestHasNonEmptySanitizedDifferential(t *testing.T) {
 	// Deterministic random combinations across diverse truncation bounds.
 	rng := rand.New(rand.NewPCG(42, 99))
 	bounds := []int{0, 1, 2, 3, 4, 7, 8, 16, 32, 64}
-	for i := range 2000 {
+	iters := 300
+	if os.Getenv("MOGU_STRESS") == "1" {
+		iters = 2000
+	}
+	for i := range iters {
 		n := rng.IntN(12)
 		var buf []byte
 		for range n {

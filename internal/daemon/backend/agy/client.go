@@ -206,6 +206,7 @@ type client struct {
 	pending       map[uint64]chan rpcResponse
 	requests      map[string]*rpcRequest
 	queue         stdiorpc.Queue[rpcEvent]
+	maxEventBytes int
 	wake          chan struct{}
 	stopped       bool
 
@@ -561,7 +562,11 @@ func (c *client) handleFrame(line []byte) error {
 				return errProtocol
 			}
 		}
-		if c.queue.Len() >= maxQueue || c.queue.Bytes()+len(ev.Params) > maxEventBytes {
+		limitBytes := c.maxEventBytes
+		if limitBytes <= 0 {
+			limitBytes = maxEventBytes
+		}
+		if c.queue.Len() >= maxQueue || c.queue.Bytes()+len(ev.Params) > limitBytes {
 			c.mu.Unlock()
 			return errLimit
 		}

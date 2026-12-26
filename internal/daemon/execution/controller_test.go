@@ -38,6 +38,7 @@ type policyDriver struct {
 func (d *policyDriver) ExecutionPolicy() driver.ExecutionPolicy { return d.policy }
 
 func TestExecutionPolicySnapshot(t *testing.T) {
+	t.Parallel()
 	var c execution.Controller
 	f := drivertest.New(drivertest.Config{})
 	plain := open(t, &c, registry(t, f), 1)
@@ -61,6 +62,7 @@ func TestExecutionPolicySnapshot(t *testing.T) {
 }
 
 func TestMultiBackendControllerRoundTrip(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{IDs: []string{"original", "replacement"}})
 	r := registry(t, f)
 	var c execution.Controller
@@ -106,6 +108,7 @@ func (b *heldFork) Fork(ctx context.Context, req driver.ForkRequest) (driver.For
 }
 
 func TestForkDoesNotReserveSend(t *testing.T) {
+	t.Parallel()
 	b := &heldFork{entered: make(chan struct{}), release: make(chan struct{})}
 	f := drivertest.New(drivertest.Config{})
 	r := registry(t, wrap{f, func(inner driver.Binding) driver.Binding {
@@ -131,6 +134,7 @@ func TestForkDoesNotReserveSend(t *testing.T) {
 }
 
 func TestForkRequiresNativeCapability(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 	s := open(t, &c, registry(t, f), 1)
@@ -145,6 +149,7 @@ func TestForkRequiresNativeCapability(t *testing.T) {
 }
 
 func TestCompactRequiresNativeCapability(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 	s := open(t, &c, registry(t, f), 1)
@@ -155,6 +160,7 @@ func TestCompactRequiresNativeCapability(t *testing.T) {
 }
 
 func TestMultiBackendControllerUnknownDelivery(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	r := registry(t, f)
 	var c execution.Controller
@@ -214,6 +220,7 @@ func (b *probeBinding) Close() error {
 }
 
 func TestMultiBackendControllerLateEvents(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	ch := make(chan driver.Event, 128)
 	r := registry(t, wrap{f, func(b driver.Binding) driver.Binding {
@@ -242,6 +249,7 @@ func TestMultiBackendControllerLateEvents(t *testing.T) {
 }
 
 func TestMultiBackendControllerPartialOpen(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	entered, release := make(chan struct{}), make(chan struct{})
 	failure := errors.New("cleanup incomplete")
@@ -273,6 +281,7 @@ func TestMultiBackendControllerPartialOpen(t *testing.T) {
 }
 
 func TestMultiBackendControllerCloseDuringWrite(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	entered := make(chan struct{})
 	f.Plan("original", drivertest.Script{AfterWrite: drivertest.Gate{Entered: entered, Release: make(chan struct{})}})
@@ -297,6 +306,7 @@ func TestMultiBackendControllerCloseDuringWrite(t *testing.T) {
 }
 
 func TestMultiBackendControllerUnconfirmedRelease(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	failure := errors.New("release not confirmed")
 	r := registry(t, wrap{f, func(b driver.Binding) driver.Binding {
@@ -329,6 +339,7 @@ func (b *nextCheckBinding) CheckNext(context.Context) error {
 }
 
 func TestCheckNextLifecycleAndErrors(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 	plain := open(t, &c, registry(t, f), 1)
@@ -361,6 +372,7 @@ func (compactBinding) CompactWritten(_ context.Context, _ string, written chan<-
 }
 
 func TestActionsIntersectsCompact(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 	ceiling := driver.Capabilities{Compact: true, CompactInstructions: true}
@@ -395,6 +407,7 @@ func (b *backgroundIdleBinding) BackgroundIdle(context.Context) (bool, error) {
 }
 
 func TestConfirmReleaseRequiresBackgroundIdle(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 	bg := &backgroundIdleBinding{fgIdle: false, bgIdle: true}
@@ -434,6 +447,7 @@ func (b *targetedExecutionBinding) StopOperation(_ context.Context, op, turn str
 }
 
 func TestNamedExecutionCapabilities(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 	plain := open(t, &c, registry(t, f), 1)
@@ -475,6 +489,7 @@ type customReceiptIdleBinding struct {
 func (customReceiptIdleBinding) ConfirmIdle(context.Context) (bool, error) { return true, nil }
 
 func TestSendCorrelationContract(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
 

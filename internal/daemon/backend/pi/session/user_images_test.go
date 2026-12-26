@@ -9,6 +9,7 @@ import (
 )
 
 func TestUserImageProjectionOneRecordOneItem(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`[{"type":"text","text":"你照这个图改 [image1]，然后参考这个图 [image2]"},{"type":"image","data":"PRIVATE_FIRST","mimeType":"image/png"},{"type":"image","data":"PRIVATE_SECOND","mimeType":"image/jpeg"}]`)
 	r := record{id: "user", msg: message{Role: "user", Content: raw}}
 	p := r.project()
@@ -29,6 +30,7 @@ func TestUserImageProjectionOneRecordOneItem(t *testing.T) {
 }
 
 func TestLegacyUserImagesKeepInlineOrderAndParagraphs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		content, want string
 		count         int

@@ -13,6 +13,7 @@ import (
 type reviewProbe func(context.Context, driver.NativeKey) error
 
 func TestScanDefersHiddenHistoryProbeUntilRestore(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := &Store{format: testFormat, db: sql.OpenDB(indexConnector(":memory:"))}
 	s.rd = s.db
@@ -38,6 +39,7 @@ func TestScanDefersHiddenHistoryProbeUntilRestore(t *testing.T) {
 
 func (p reviewProbe) ProbeMetadata(ctx context.Context, k driver.NativeKey) error { return p(ctx, k) }
 func TestReviewReplacementRequiresCurrentProof(t *testing.T) {
+	t.Parallel()
 	for _, stale := range []bool{false, true} {
 		s := testStore(t, "")
 		ctx := t.Context()

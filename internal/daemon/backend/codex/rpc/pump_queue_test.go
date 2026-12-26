@@ -10,6 +10,7 @@ import (
 )
 
 func TestClientPumpCompactsQueueAndMergesDeltas(t *testing.T) {
+	t.Parallel()
 	c := &Client{
 		conn:     stdiorpc.NewPipe(nil, nil, codexConnOpts()),
 		events:   make(chan Event, 1),

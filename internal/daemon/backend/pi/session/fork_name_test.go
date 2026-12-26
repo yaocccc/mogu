@@ -13,6 +13,7 @@ import (
 )
 
 func TestNextForkName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		source string
 		names  []string
@@ -33,6 +34,7 @@ func TestNextForkName(t *testing.T) {
 }
 
 func TestCreateNumberedForkProjectScope(t *testing.T) {
+	t.Parallel()
 	for _, outside := range []bool{false, true} {
 		t.Run(fmt.Sprintf("outside=%t", outside), func(t *testing.T) {
 			path, snapshot := forkSource(t)
@@ -62,6 +64,7 @@ func TestCreateNumberedForkProjectScope(t *testing.T) {
 }
 
 func TestCreateNumberedForkRequiresProject(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	if _, err := createNumberedTestFork(t.TempDir(), path, "original", "", "Original", "selected", snapshot); err == nil {
 		t.Fatal("missing project silently fell back to a global scan")
@@ -71,6 +74,7 @@ func TestCreateNumberedForkRequiresProject(t *testing.T) {
 }
 
 func TestCreateNumberedForkObservesRenames(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	root := t.TempDir()
 	first, err := createNumberedTestFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
@@ -85,6 +89,7 @@ func TestCreateNumberedForkObservesRenames(t *testing.T) {
 }
 
 func TestCreateNumberedForkPersistsUniqueNames(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	root := t.TempDir() // Also exercises sessions opened outside the configured root.
 	first, err := createNumberedTestFork(root, path, "original", "/tmp", "Original", "selected", snapshot)
@@ -130,6 +135,7 @@ func (c *cancelOnNthErr) Err() error {
 }
 
 func TestPersistNumberedCanceled(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	root := t.TempDir()
 	writeSessionFixture(t, root, "proj/a", summaryFixture("/tmp", "[1]Original", "", "same project"))

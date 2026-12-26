@@ -12,6 +12,7 @@ import (
 )
 
 func TestParseElicitationPreservesOrderAndTypes(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`{
 		"sessionId": "s1",
 		"toolCallId": "tc1",
@@ -49,6 +50,7 @@ func TestParseElicitationPreservesOrderAndTypes(t *testing.T) {
 }
 
 func TestParseElicitationRejectsUnsupportedSchemas(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		raw  string
@@ -86,6 +88,7 @@ func TestParseElicitationRejectsUnsupportedSchemas(t *testing.T) {
 }
 
 func TestValidateElicitationEnforcesNestedAndEnumLengthConstraints(t *testing.T) {
+	t.Parallel()
 	t.Run("items maxLength and minLength", func(t *testing.T) {
 		spec, err := parseElicitation(json.RawMessage(`{
 			"sessionId":"s1","mode":"form","message":"Tags",
@@ -121,6 +124,7 @@ func TestValidateElicitationEnforcesNestedAndEnumLengthConstraints(t *testing.T)
 }
 
 func TestParseElicitationFiltersUnsatisfiableOptions(t *testing.T) {
+	t.Parallel()
 	t.Run("string enum filters unsatisfiable options", func(t *testing.T) {
 		spec, err := parseElicitation(json.RawMessage(`{
 			"sessionId":"s1","mode":"form","message":"Deploy target",
@@ -236,6 +240,7 @@ func TestParseElicitationFiltersUnsatisfiableOptions(t *testing.T) {
 }
 
 func TestParseElicitationDistinguishesOneOfAndAnyOf(t *testing.T) {
+	t.Parallel()
 	t.Run("rejects ambiguous oneOf with string branch", func(t *testing.T) {
 		cases := []struct {
 			name string
@@ -332,6 +337,7 @@ func TestParseElicitationDistinguishesOneOfAndAnyOf(t *testing.T) {
 }
 
 func TestParseElicitationArrayDefaultDisplayCollision(t *testing.T) {
+	t.Parallel()
 	t.Run("disambiguates preset label colliding with custom default and preserves wire values", func(t *testing.T) {
 		spec, err := parseElicitation(json.RawMessage(`{
 			"sessionId":"s1","mode":"form","message":"Databases",

@@ -13,6 +13,7 @@ import (
 )
 
 func TestHTTPJSONPayload(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	defer L.Close()
 	body := []byte(`{"session":{},"questions":[{"question":"选一个","options":["X","Y"],"multiSelect":false},{"options":[]}],"timestamp":1753222234567}`)
@@ -34,6 +35,7 @@ func TestHTTPJSONPayload(t *testing.T) {
 }
 
 func TestHTTPJSONBounds(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	defer L.Close()
 	reject := func(v lua.LValue) {
@@ -83,6 +85,7 @@ func TestHTTPJSONBounds(t *testing.T) {
 }
 
 func TestHTTPJSONDeterministicOrder(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	defer L.Close()
 	obj := map[string]any{

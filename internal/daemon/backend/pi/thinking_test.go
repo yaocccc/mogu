@@ -10,6 +10,7 @@ import (
 )
 
 func TestPreviewThinkingCapabilities(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "models-store.json"), []byte(`{"p":{"models":[
 		{"id":"plain","reasoning":true},

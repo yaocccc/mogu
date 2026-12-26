@@ -28,6 +28,7 @@ func TestLocatorReplacementEvidence(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"verified", "root-history", "root-not-found", "different-kind", "same-object", "alias", "positive", "removed"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			s := testStore(t, "")
 			i, old := draftEvidence()

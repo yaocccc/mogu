@@ -15,6 +15,7 @@ import (
 )
 
 func TestCodexMCPAcquisition(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	var revoked atomic.Int32
 	req := driver.OpenRequest{CWD: r.cwd, Epoch: 1, IssueMCP: func(mcp.Host) (string, string, func(), error) {
@@ -42,6 +43,7 @@ func TestCodexMCPAcquisition(t *testing.T) {
 }
 
 func TestCodexMCPExitWithStalledConsumer(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	r.config(t, `{"compactExit":"complete"}`)
 	revoked := make(chan struct{})

@@ -20,6 +20,7 @@ func rowDisplay(t *testing.T, row, details string) *view.ToolDisplay {
 }
 
 func TestToolViewCollapsedRow(t *testing.T) {
+	t.Parallel()
 	d := rowDisplay(t, `"collapsed":true,"spans":{"path":".name"},"hint":"note",
 		"blocks":[{"kind":"section","title":"More","blocks":[{"kind":"code","value":{"path":".body"}}]}]`,
 		`{"items":[{"name":"A","body":"full"},{"name":"B"}]}`)
@@ -32,6 +33,7 @@ func TestToolViewCollapsedRow(t *testing.T) {
 }
 
 func TestToolViewLines(t *testing.T) {
+	t.Parallel()
 	d := rowDisplay(t, `"spans":{"path":".","format":"lines"}`, `{"items":[
 		["a\u001b[31mb",null," ",{"ok":true},[1,2],0,false], "plain\ntext", 42, true, {"a":[1]}, [], null, " \t"]}`)
 	want := []string{"• ab\n• {\"ok\":true}\n• [1,2]\n• 0\n• false", "plain\ntext", "42", "true", `{"a":[1]}`, "", "", ""}
@@ -46,6 +48,7 @@ func TestToolViewLines(t *testing.T) {
 }
 
 func TestToolViewRowMarkerHint(t *testing.T) {
+	t.Parallel()
 	row := `"spans":{"path":".name"},
 	  "marker":[{"path":".status","map":{"ok":{"text":"✓","tone":"success","bold":true}}},{"elapsed":{"from":".start"}}],
 	  "markerLabel":[{"path":".status","map":{"ok":"Done"}},{"path":".label"}],
@@ -85,6 +88,7 @@ func TestToolViewRowMarkerHint(t *testing.T) {
 }
 
 func TestToolViewRowMarkerHintRejected(t *testing.T) {
+	t.Parallel()
 	for _, row := range []string{`"collapsed":true`, `"spans":"x","collapsed":1`, `"marker_label":"x"`, `"hints":"x"`, `"marker":{"bad":1}`, `"hint":{"path":"text"}`, `"markerLabel":{"text":"x","tone":"red"}`} {
 		if _, err := toolview.Compile("tools", []byte(fmt.Sprintf(rowView, row))); err == nil {
 			t.Errorf("accepted %s", row)
@@ -93,6 +97,7 @@ func TestToolViewRowMarkerHintRejected(t *testing.T) {
 }
 
 func TestToolViewTokensKAndDimTone(t *testing.T) {
+	t.Parallel()
 	row := `"spans":[{"text":"◇","tone":"dim"},{"path":".n","format":"tokens_k","default":"–"},"|",{"path":".n","format":"tokens"}]`
 	d := rowDisplay(t, row, `{"items":[{"n":0},{"n":1},{"n":499},{"n":500},{"n":650},{"n":2400},{"n":2500},{"n":1234567},{"n":-1},{"n":"x"}]}`)
 	if d == nil {
@@ -119,6 +124,7 @@ func TestToolViewTokensKAndDimTone(t *testing.T) {
 }
 
 func TestToolViewRowMarkerHintBudget(t *testing.T) {
+	t.Parallel()
 	big := `{"items":[{"h":"` + strings.Repeat("x", 9000) + `"}]}`
 	if rowDisplay(t, `"spans":"r","hint":{"path":".h"}`, big) != nil {
 		t.Fatal("oversize hint exceeded card limit")

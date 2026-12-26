@@ -11,6 +11,7 @@ import (
 )
 
 func TestServerAndClientIDSpaces(t *testing.T) {
+	t.Parallel()
 	p := sandbox(t)
 	p.config(t, `{"requests":["file"],"serverID":3}`)
 	p.open(t)                                                             // initialize: 1

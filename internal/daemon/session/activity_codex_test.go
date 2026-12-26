@@ -41,6 +41,7 @@ func codexCounts(t *testing.T, files ...session.ActivityFile) *session.Dashboard
 }
 
 func TestCodexActivityLegacy(t *testing.T) {
+	t.Parallel()
 	now := codexScanNow
 	row := func(kind, payload string) string { return codexLine(now, kind, payload) }
 	raw := row("session_meta", `{"id":"thread","cwd":"/work","base_instructions":{"text":"secret"}}`) +
@@ -68,6 +69,7 @@ func TestCodexActivityLegacy(t *testing.T) {
 }
 
 func TestCodexActivityPaginatedFork(t *testing.T) {
+	t.Parallel()
 	now := codexScanNow
 	row := func(kind, payload string) string { return codexLine(now, kind, payload) }
 	raw := row("session_meta", `{"id":"child","cwd":"/work","forked_from_id":"parent","forked_from_ordinal_exclusive":20}`) +
@@ -84,6 +86,7 @@ func TestCodexActivityPaginatedFork(t *testing.T) {
 }
 
 func TestCodexActivityCopiedTurnAndUnmeteredReply(t *testing.T) {
+	t.Parallel()
 	row := func(kind, payload string) string { return codexLine(codexScanNow, kind, payload) }
 	common := row("turn_context", `{"turn_id":"original","model":"model"}`) +
 		row("event_msg", `{"type":"user_message"}`) +
@@ -99,6 +102,7 @@ func TestCodexActivityCopiedTurnAndUnmeteredReply(t *testing.T) {
 }
 
 func TestCodexActivityChildSettingsBoundary(t *testing.T) {
+	t.Parallel()
 	// The recorder restamps copied events and appends child settings once
 	// the inherited prefix ends. Later settings must not hide local turns.
 	now := codexScanNow
@@ -116,6 +120,7 @@ func TestCodexActivityChildSettingsBoundary(t *testing.T) {
 }
 
 func TestCodexActivityWindowsAndPartialRecords(t *testing.T) {
+	t.Parallel()
 	now := codexScanNow
 	start := session.NewActivityWindow(now).Start
 	old := start.Add(-time.Second)

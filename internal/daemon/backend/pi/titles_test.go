@@ -14,6 +14,7 @@ import (
 )
 
 func TestColdTitleReadsBodyOnlyOnVersionChange(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	req := driver.TitleRequest{Key: f.k, CWD: f.cwd}
 	scans := 0
@@ -38,6 +39,7 @@ func TestColdTitleReadsBodyOnlyOnVersionChange(t *testing.T) {
 // A replacement inode with identical content, size and mtime is a
 // different native key and must not reuse the cached title.
 func TestColdTitleRejectsReplacedInode(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	req := driver.TitleRequest{Key: f.k, CWD: f.cwd}
 	_, ok := f.d.fileTitle(req, session.ReadFileSummary)
@@ -53,6 +55,7 @@ func TestColdTitleRejectsReplacedInode(t *testing.T) {
 }
 
 func TestCachedTitleIsMemoryOnlyAndFollowsDiscovery(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	req := driver.TitleRequest{Key: f.k, CWD: f.cwd, Modified: 42}
 	_, ok := f.d.CachedTitle(req)
@@ -80,6 +83,7 @@ func TestCachedTitleIsMemoryOnlyAndFollowsDiscovery(t *testing.T) {
 // Discovery re-verifies a file whose atime/ctime moved, but an unchanged
 // content version keeps its title. An mtime change still drops it.
 func TestDiscoveryKeepsTitleOnMetadataOnlyChange(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	req := driver.TitleRequest{Key: f.k, CWD: f.cwd, Modified: 42}
 	walk := f.d.NewMetadataWalk()

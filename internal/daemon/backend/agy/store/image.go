@@ -338,10 +338,18 @@ func (s *Store) deferredImageLoader(convID string, media []validatedMedia) func(
 // When deferThreshold > 0, items whose encoded size exceeds deferThreshold (or
 // the inline thumbnail cap) are validated by stat + 12-byte header only and
 // returned as on-demand DeferredItems.
+func (s *Store) historyImageBudget() int {
+	if s != nil && s.maxHistoryImageBytes > 0 {
+		return s.maxHistoryImageBytes
+	}
+	return maxHistoryImageBytes
+}
+
 func (s *Store) resolveUserMedia(ctx context.Context, convID string, pending []pendingUserMedia, items []session.Item, deferThreshold int) map[string]session.DeferredItem {
 	if s == nil || len(pending) == 0 {
 		return nil
 	}
+	historyBudget := s.historyImageBudget()
 	dir := convMediaDir{rootDir: s.scope.Root(), convID: convID}
 	defer dir.close()
 
@@ -360,7 +368,7 @@ func (s *Store) resolveUserMedia(ctx context.Context, convID string, pending []p
 			var images []session.Image
 			unavailable := 0
 			for _, ref := range pm.refs {
-				limit := min(int64(maxRawImageBytes), int64(maxHistoryImageBytes-budgetUsed))
+				limit := min(int64(maxRawImageBytes), int64(historyBudget-budgetUsed))
 				if im, sz, ok := dir.read(ref, limit); ok {
 					images = append(images, im)
 					budgetUsed += int(sz)
@@ -377,7 +385,7 @@ func (s *Store) resolveUserMedia(ctx context.Context, convID string, pending []p
 		var itemRaw int64
 		unavailable := 0
 		for _, ref := range pm.refs {
-			limit := min(int64(maxRawImageBytes), int64(maxHistoryImageBytes)-itemRaw)
+			limit := min(int64(maxRawImageBytes), int64(historyBudget)-itemRaw)
 			if m, ok := dir.inspect(ref, limit); ok {
 				valid = append(valid, m)
 				itemRaw += m.info.Size()

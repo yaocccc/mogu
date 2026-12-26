@@ -19,6 +19,7 @@ func items(ids ...string) []view.Item {
 }
 
 func TestApplyReplacesTailThenAppendsDeltas(t *testing.T) {
+	t.Parallel()
 	s := Snapshot{Revision: 4, Items: items("a", "b", "c")}
 	earlier := s.Items
 	meta := SessionMeta{Busy: true}
@@ -35,12 +36,14 @@ func TestApplyReplacesTailThenAppendsDeltas(t *testing.T) {
 }
 
 func TestApplyTruncates(t *testing.T) {
+	t.Parallel()
 	s := Snapshot{Items: items("a", "b")}
 	require.NoError(t, s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 0}}))
 	require.Thatf(t, len(s.Items) == 0, "items not truncated: %+v", s.Items)
 }
 
 func TestApplyTruncationReleasesRemovedItems(t *testing.T) {
+	t.Parallel()
 	for start := range 2 {
 		payload := new([1 << 16]byte)
 		released := weak.Make(payload)
@@ -58,6 +61,7 @@ func TestApplyTruncationReleasesRemovedItems(t *testing.T) {
 }
 
 func TestApplyTruncationKeepsEarlierCopy(t *testing.T) {
+	t.Parallel()
 	s := Snapshot{Items: items("a", "b", "c")}
 	earlier := s.Items
 	require.NoError(t, s.Apply(Patch{Revision: 1, Items: &ItemsPatch{Start: 1}}))
@@ -67,6 +71,7 @@ func TestApplyTruncationKeepsEarlierCopy(t *testing.T) {
 }
 
 func TestApplyRejectsWithoutMutation(t *testing.T) {
+	t.Parallel()
 	for name, p := range map[string]Patch{
 		"gap":       {Revision: 3},
 		"stale":     {Revision: 1},
@@ -83,6 +88,7 @@ func TestApplyRejectsWithoutMutation(t *testing.T) {
 }
 
 func TestApplyDeltaOnlyPreservesEarlierCopy(t *testing.T) {
+	t.Parallel()
 	s := Snapshot{Revision: 1, Items: items("a", "b")}
 	earlier := s.Items
 	require.NoError(t, s.Apply(Patch{

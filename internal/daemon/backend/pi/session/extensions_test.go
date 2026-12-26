@@ -12,6 +12,7 @@ import (
 )
 
 func TestNativeSessionExcludesExtensionImplementations(t *testing.T) {
+	t.Parallel()
 	files, err := os.ReadDir(".")
 	require.NoError(t, err)
 	for _, entry := range files {
@@ -39,6 +40,7 @@ func TestNativeSessionExcludesExtensionImplementations(t *testing.T) {
 }
 
 func TestExtensionHistoryUsesReconciledResultDetails(t *testing.T) {
+	t.Parallel()
 	var s State
 	const details = `{"note":"live details"}`
 	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"toolResult","toolName":"custom","toolCallId":"live","details":` + details + `}}`))
@@ -49,6 +51,7 @@ func TestExtensionHistoryUsesReconciledResultDetails(t *testing.T) {
 }
 
 func TestInvalidHistoryCannotPartiallyInstallSnapshot(t *testing.T) {
+	t.Parallel()
 	var s State
 	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
 	invalid := `{"type":"message","id":"bad","parentId":"old","message":"not a message object"}`

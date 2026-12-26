@@ -12,6 +12,7 @@ import (
 )
 
 func TestTrustedRootWalksAndOwnedFiles(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	require.NoError(t, os.Chmod(base, 0o700))
 

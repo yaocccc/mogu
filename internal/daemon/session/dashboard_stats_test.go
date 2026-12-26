@@ -15,6 +15,7 @@ func dashboardAssistant(id string, at time.Time, model, usage string) string {
 	return fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"assistant","model":%q,"usage":%s,"content":[{"type":"toolCall","arguments":{"type":"toolCall"}},{"type":"text","text":"toolCall"},{"type":"toolCall"}]}}`, id, at.Format(time.RFC3339), model, usage)
 }
 func TestDashboardRecordedStats(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	ctx := context.Background()
 	now := time.Date(2026, 4, 18, 13, 35, 0, 0, time.UTC)
@@ -41,6 +42,7 @@ func TestDashboardRecordedStats(t *testing.T) {
 	require.Thatf(t, err == nil && rolled.Stats.TodayTools == 0 && rolled.Stats.TodaySessions == 0 && reflect.DeepEqual(rolled.Stats.Models, []session.ActivityCount{{Name: "z", Count: 1}}), "daily/weekly rollover: %+v, %v", rolled, err)
 }
 func TestDashboardTokenFieldCoverage(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, tc := range []struct {
 		label, first, second string
@@ -62,6 +64,7 @@ func TestDashboardTokenFieldCoverage(t *testing.T) {
 	}
 }
 func TestDashboardActivityContributorsMatchVisibleWeeks(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	root := t.TempDir()
 	for _, x := range []struct {
@@ -82,6 +85,7 @@ func TestDashboardActivityContributorsMatchVisibleWeeks(t *testing.T) {
 }
 
 func TestDashboardCacheHitUsesSameResponseCoverage(t *testing.T) {
+	t.Parallel()
 	now, root := time.Now(), t.TempDir()
 	activityFixture(t, root, "p", "s", "", dashboardAssistant("complete", now, "m", `{"input":5,"cacheRead":5,"cacheWrite":0}`),
 		dashboardAssistant("partial", now, "m", `{"input":100,"output":3}`), dashboardAssistant("unmetered", now, "m", "null"))
@@ -89,6 +93,7 @@ func TestDashboardCacheHitUsesSameResponseCoverage(t *testing.T) {
 	require.Thatf(t, e == nil && w.Stats.Input == 105 && w.Stats.Output == 3 && w.Stats.CacheHit != nil && *w.Stats.CacheHit == 0.5, "missing input categories poisoned totals or distorted cache hits: %+v, %v", w.Stats, e)
 }
 func TestDashboardTokensUseLastSevenLocalDays(t *testing.T) {
+	t.Parallel()
 	ctx, root := context.Background(), t.TempDir()
 	zone := time.FixedZone("UTC+8", 8*60*60)
 	now := time.Date(2026, 5, 2, 14, 0, 0, 0, zone)
@@ -111,6 +116,7 @@ func TestDashboardTokensUseLastSevenLocalDays(t *testing.T) {
 }
 
 func TestDashboardUsageDegradationAndDSTFold(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	zone, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)

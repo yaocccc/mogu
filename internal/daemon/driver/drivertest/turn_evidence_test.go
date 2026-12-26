@@ -8,6 +8,7 @@ import (
 )
 
 func TestConfiguredTurnEvidence(t *testing.T) {
+	t.Parallel()
 	f := New(Config{})
 	k := f.Seed("one", "/work", "", nil)
 	for _, v := range []driver.TurnOutcome{driver.NoTurnEvidence, driver.TurnCompleted, driver.TurnFailed, driver.TurnInterrupted} {

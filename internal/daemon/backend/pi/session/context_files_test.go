@@ -9,6 +9,7 @@ import (
 )
 
 func TestRecordedContextFileIntegrity(t *testing.T) {
+	t.Parallel()
 	const first = `{"type":"session","id":"A"}
 {"type":"message","id":"s","message":{"role":"system","toolsAdded":[{"name":"old"}]}}
 {"type":"message","id":"u","parentId":"s","message":{"role":"user","content":"first"}}
@@ -68,6 +69,7 @@ func TestRecordedContextFileIntegrity(t *testing.T) {
 }
 
 func TestRecordedContextRPCHeaderBoundary(t *testing.T) {
+	t.Parallel()
 	const header = `{"type":"session","id":"A"},`
 	const body = `{"type":"message","id":"s","message":{"role":"system","toolsAdded":[{"name":"old"}]}},
 {"type":"message","id":"u","parentId":"s","message":{"role":"user","content":"first"}}`

@@ -9,6 +9,7 @@ import (
 )
 
 func TestInvalidFrameResync(t *testing.T) {
+	t.Parallel()
 	// Put the two bytes of a valid escaped backslash on opposite sides of
 	// the reader boundary, then lose a backslash in the following long line.
 	const start = `{"type":"message_update","detail":"`
@@ -44,6 +45,7 @@ func TestInvalidFrameResync(t *testing.T) {
 }
 
 func TestInvalidFrameNeedsUniqueResponse(t *testing.T) {
+	t.Parallel()
 	for name, line := range map[string]string{
 		"nested":    `{"data":{"type":"response","id":"one"},"bad":`,
 		"event":     `{"id":"one","type":"extension_ui_request","title":"\ "}`,
@@ -69,6 +71,7 @@ func TestInvalidFrameNeedsUniqueResponse(t *testing.T) {
 }
 
 func TestInvalidFrameBurst(t *testing.T) {
+	t.Parallel()
 	ch := make(chan reply, 1)
 	c := &Client{incoming: make(chan Event, 1003), pending: map[string]pendingCall{"one": {ch: ch}}}
 	for range 1000 {

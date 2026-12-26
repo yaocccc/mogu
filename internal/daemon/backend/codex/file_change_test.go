@@ -15,6 +15,7 @@ import (
 )
 
 func TestFileChangeDisplay(t *testing.T) {
+	t.Parallel()
 	s, err := native.NewScope(t.TempDir(), "")
 	require.NoError(t, err)
 	k, err := s.Key("thread")

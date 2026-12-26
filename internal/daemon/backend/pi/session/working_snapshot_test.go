@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 )
 
 func TestWorkingLocalRunAndBoundedLedger(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1700000000, 0)
 	var state WorkingState
 	apply := func(raw string, offset time.Duration) { state.Apply(json.RawMessage(raw), start.Add(offset)) }
@@ -45,7 +47,10 @@ func TestWorkingLocalRunAndBoundedLedger(t *testing.T) {
 // The snapshot counts at most workingPartLimit blocks and must not pay for the
 // rest of a legal frame: allocations follow the limit, not the block count.
 func TestWorkingSnapshotMaterializesBoundedParts(t *testing.T) {
-	const blocks = 50 * workingPartLimit
+	blocks := 12 * workingPartLimit
+	if os.Getenv("MOGU_STRESS") == "1" {
+		blocks = 50 * workingPartLimit
+	}
 	raw := `{"role":"assistant","content":[` + strings.TrimSuffix(strings.Repeat(`{"type":"text","text":"abcd"},`, blocks), ",") + `]}`
 	m, ok := workingDecode(json.RawMessage(raw))
 	require.That(t, ok, "fixture rejected")

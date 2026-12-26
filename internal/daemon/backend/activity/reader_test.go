@@ -9,6 +9,7 @@ import (
 )
 
 func TestReadLineLimitFormatting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		limit int
 		want  string
@@ -32,6 +33,7 @@ func TestReadLineLimitFormatting(t *testing.T) {
 }
 
 func TestReadLineSkipOversizedAndReleaseBuffer(t *testing.T) {
+	t.Parallel()
 	r := bufio.NewReader(strings.NewReader("123456\nok\n"))
 	got, err := ReadLine(r, make([]byte, 0, (1<<20)+1), 4, true)
 	require.That(t, err == nil && len(got) == 0, got, err)

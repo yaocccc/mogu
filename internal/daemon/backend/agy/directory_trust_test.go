@@ -18,6 +18,7 @@ import (
 )
 
 func TestDirectoryTrustRequiresRegisteredOwner(t *testing.T) {
+	t.Parallel()
 	d, _, _ := newTestDriver(t)
 	wrapper := struct{ *agy.Driver }{d}
 	require.That(t, d.DirectoryTrustScope(d) == "agy", "native driver did not opt into agy scope")
@@ -31,6 +32,7 @@ func TestDirectoryTrustRequiresRegisteredOwner(t *testing.T) {
 }
 
 func TestApproveOnceRefusesUntrustedStorageRoot(t *testing.T) {
+	t.Parallel()
 	d, root, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -171,6 +173,7 @@ func TestPermissionLifecycleGatesPrePromptPostCancelAndPostEnd(t *testing.T) {
 }
 
 func TestPermissionStrictIdentityValidation(t *testing.T) {
+	t.Parallel()
 	d, _, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

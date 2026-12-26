@@ -20,6 +20,7 @@ func (v *testToolView) Kind() string   { return v.kind }
 func (v *testToolView) Keys() []string { return []string{"pi:" + v.Name} }
 
 func TestToolViewRegistration(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	reload := func(code string) error {
 		write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m) local add=m.tools.register; `+code+` end}`)
@@ -75,6 +76,7 @@ func TestToolViewRegistration(t *testing.T) {
 }
 
 func TestToolViewConfigSwitch(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	var published []ToolView
 	m.SetToolViewHost(func(_, kind string, raw []byte) (ToolView, error) {

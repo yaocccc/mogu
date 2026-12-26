@@ -111,6 +111,7 @@ func (c *client) initialize(t *testing.T) {
 }
 
 func TestLoopbackAuth(t *testing.T) {
+	t.Parallel()
 	s := listen(t)
 	c := issue(t, s, "opaque")
 	if !strings.HasPrefix(s.URL(), "http://127.0.0.1:") || !strings.HasSuffix(s.URL(), "/mcp") {
@@ -148,6 +149,7 @@ func TestLoopbackAuth(t *testing.T) {
 }
 
 func TestIssueWhileRevoking(t *testing.T) {
+	t.Parallel()
 	started, release := make(chan struct{}), make(chan struct{})
 	binds := 0
 	s := listen(t, mcp.NewTool("test", "Test", nil, func(string) mcp.Handler[struct{}] {
@@ -195,6 +197,7 @@ func TestIssueWhileRevoking(t *testing.T) {
 }
 
 func TestProtocolSessions(t *testing.T) {
+	t.Parallel()
 	tool := mcp.NewTool("test", "Who", nil, func(string) mcp.Handler[struct{}] {
 		return func(_ context.Context, c mcp.Call, _ struct{}) (mcp.Result, error) {
 			return mcp.Result{Text: c.Session}, nil
@@ -222,6 +225,7 @@ func TestProtocolSessions(t *testing.T) {
 }
 
 func TestCancelTool(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"notification", "disconnect", "modern disconnect", "delete", "invalid delete", "revoke", "close"} {
 		t.Run(action, func(t *testing.T) {
 			done := make(chan struct{})

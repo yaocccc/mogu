@@ -14,6 +14,7 @@ import (
 const simple = `{"driver":["pi"],"tool":"inspect","card":{"title":"Title"}}`
 
 func TestToolViewInvalidDeclarations(t *testing.T) {
+	t.Parallel()
 	fields := []string{
 		`"card":{"bad":1}`, `"card":{"title":"bad\u001b[31m"}`, `"expanded":1,"card":{"title":"ok"}`,
 		`"genericDetail":1,"card":{"title":"ok"}`, `"genericDetail":"true","card":{"title":"ok"}`,
@@ -47,6 +48,7 @@ func TestToolViewInvalidDeclarations(t *testing.T) {
 }
 
 func TestCodexMCPExactToolName(t *testing.T) {
+	t.Parallel()
 	const tmpl = `{"driver":["codex"],"tool":"%s","card":{"title":"Match"}}`
 	r := toolview.New(compile(t, "a", fmt.Sprintf(tmpl, "alpha/search")),
 		compile(t, "b", fmt.Sprintf(tmpl, "beta/search")), compile(t, "plain", fmt.Sprintf(tmpl, "search")))
@@ -71,6 +73,7 @@ func TestCodexMCPExactToolName(t *testing.T) {
 }
 
 func TestToolViewRegistryAndFailure(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "ns.sub.inspect", Role: "tool"}
 	for _, r := range []*toolview.Registry{nil, {}, toolview.New(nil)} {
 		if r.Has("pi", item.ToolName) || r.Display("pi", item) != nil {
@@ -104,6 +107,7 @@ func TestToolViewRegistryAndFailure(t *testing.T) {
 }
 
 func TestToolViewSanitizeFormatAndClip(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(compile(t, "tools", `{"driver":["pi"],"tool":"inspect",
     "card":{"title":[{"path":"arguments.title"},{"path":"details.at","format":"time"},{"path":"details.duration","format":"duration"}],
     "blocks":[{"kind":"text","value":[{"text":"one\n","bold":true},{"path":"details.note"},"\nthree"],"max_lines":2},
@@ -120,6 +124,7 @@ func TestToolViewSanitizeFormatAndClip(t *testing.T) {
 }
 
 func TestToolViewPreview(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(compile(t, "a", `{"driver":["pi"],"tool":"inspect","card":{"title":{"path":"details.s","format":"preview","default":"empty"}}}`))
 	for raw, want := range map[string]string{
 		`["preview","private"]`: "preview", `"first\nsecond"`: "first…",
@@ -138,6 +143,7 @@ const reviewView = `{"driver":["pi"],"tool":"inspect","card":{"title":"Review","
  "views":{"report":{"title":"Report","blocks":[{"kind":"output"}]}}}`
 
 func TestToolViewGenericDetail(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(compile(t, "review", reviewView))
 	item := view.Item{ID: "parent", ToolName: "inspect", Text: "body"}
 	for _, summary := range []bool{false, true} {
@@ -164,6 +170,7 @@ func TestToolViewGenericDetail(t *testing.T) {
 }
 
 func TestToolViewGenericDetailCardBudget(t *testing.T) {
+	t.Parallel()
 	// Uniform metadata can share one span. A differently styled hint must not.
 	const raw = `{"driver":["pi"],"tool":"inspect",
 		"card":{"blocks":[{"kind":"list","each":"details.items","row":{
@@ -188,6 +195,7 @@ func TestToolViewGenericDetailCardBudget(t *testing.T) {
 }
 
 func TestOversizedReportKeepsTaskIndex(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(compile(t, "tools", auditCard))
 	for _, report := range []string{strings.Repeat("x", 70<<10), strings.Repeat("<", 12<<10)} {
 		item := view.Item{ID: "parent", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":0,"title":"first","report":"` + report + `"},{"slot":1,"title":"second","report":"ok"}]}`)}
@@ -206,6 +214,7 @@ func TestOversizedReportKeepsTaskIndex(t *testing.T) {
 }
 
 func TestToolViewBoundedWorkAndWireSize(t *testing.T) {
+	t.Parallel()
 	item := view.Item{ToolName: "inspect", Text: strings.Repeat("<", 1500)}
 	r := toolview.New(compile(t, "tools", `{"driver":["pi"],"tool":"inspect","card":{"blocks":[{"kind":"output"}]}}`))
 	if r.Display("pi", item) != nil {

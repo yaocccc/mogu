@@ -52,6 +52,9 @@ type Client struct {
 	conn     *stdiorpc.Conn
 	events   chan Event
 	incoming chan Event
+	drop     chan struct{}
+	dropOnce sync.Once
+	pumpDone chan struct{}
 	mu       sync.Mutex
 	next     int64
 	received uint64 // notifications/requests framed before a correlated reply
@@ -113,6 +116,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	c := &Client{
 		conn: conn, events: make(chan Event), incoming: make(chan Event),
+		drop: make(chan struct{}), pumpDone: make(chan struct{}),
 		pending: make(map[int64]*pendingCall), requests: make(map[string]*Request), seen: make(map[string]struct{}),
 	}
 	go c.pump()

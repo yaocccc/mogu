@@ -19,6 +19,7 @@ func inlineTable(t *testing.T, L *lua.LState, expr string) *lua.LTable {
 }
 
 func TestInlineSources(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	for _, tc := range []struct {
@@ -40,6 +41,7 @@ func TestInlineSources(t *testing.T) {
 }
 
 func TestInlineMarkdown(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		src  string
 		want []Span
@@ -70,6 +72,7 @@ func TestInlineMarkdown(t *testing.T) {
 }
 
 func TestInlineInvalid(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	for _, expr := range []string{
@@ -131,6 +134,7 @@ func TestInlineInvalid(t *testing.T) {
 }
 
 func TestInlineLimits(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	obj := inlineTable(t, L, `{spans={}}`)
@@ -162,6 +166,7 @@ func TestInlineLimits(t *testing.T) {
 }
 
 func TestPluginOpenEncodedBoundary(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	root := inlineTable(t, L, `{kind="inspector", title="Boundary",blocks={
@@ -183,6 +188,7 @@ func TestPluginOpenEncodedBoundary(t *testing.T) {
 }
 
 func TestInlineOpen(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	root := inlineTable(t, L, `{kind="modal",title="Tab",blocks={{kind="text",markdown="**Status**"}}}`)

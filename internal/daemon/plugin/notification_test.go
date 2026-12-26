@@ -100,6 +100,11 @@ func emitNow(m *Manager, event string) {
 
 // The shipped plugin formats every event and selects Telegram's HTML mode.
 func TestTGNotifyExample(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testTGNotifyExample)
+}
+
+func testTGNotifyExample(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
 	m, tg := tgManager(t, dir)
@@ -147,8 +152,9 @@ func TestTGNotifyExample(t *testing.T) {
 }
 
 func TestTGNotifyHTML(t *testing.T) {
+	t.Parallel()
 	// Check escaping and size limits, not speed. TestBoundedCallbacksAndErrors
-	// and TestTGNotifyExample exercise real deadlines.
+	// exercises real deadlines.
 	synctest.Test(t, testTGNotifyHTML)
 }
 
@@ -226,6 +232,11 @@ func testTGNotifyHTML(t *testing.T) {
 // The script validates its own group; a bad group fails only its onLoad,
 // never leaks the token and never starts delivery.
 func TestTGNotifyConfig(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testTGNotifyConfig)
+}
+
+func testTGNotifyConfig(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "other.lua", `return {id="other", description="Test", onLoad=function(m) m.command("ping", function(c) c:notify("pong") end) end}`)
@@ -299,6 +310,11 @@ func TestTGNotifyConfig(t *testing.T) {
 }
 
 func TestTGNotifyTransactions(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testTGNotifyTransactions)
+}
+
+func testTGNotifyTransactions(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, TGNotifyID)
 	write(t, dir, "config.json", tgConfig(tgTarget))
@@ -361,6 +377,11 @@ func TestTGNotifyTransactions(t *testing.T) {
 // Nothing in the host depends on the ID: a renamed copy reads its own
 // group and delivers, while the "tgNotify" group is just another group.
 func TestTGNotifyRenamed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, testTGNotifyRenamed)
+}
+
+func testTGNotifyRenamed(t *testing.T) {
 	dir := t.TempDir()
 	installTGNotifyAs(t, dir, "alerts")
 	write(t, dir, "config.json", `{"tgNotify":{"tg_token":"999:x","tg_chat":"5"},"alerts":`+tgTarget+`}`)

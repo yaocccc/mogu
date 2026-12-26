@@ -12,6 +12,7 @@ import (
 )
 
 func TestNativeDriverContract(t *testing.T) {
+	t.Parallel()
 	drivertest.RunContract(t, func(t *testing.T) drivertest.Fixture {
 		r := setup(t)
 		b := r.open(t, nil)
@@ -37,6 +38,7 @@ func TestNativeDriverContract(t *testing.T) {
 	})
 }
 func TestNativeNoDowngrade(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	_, e := New(Config{Home: r.home, Args: []string{"--unsafe"}})
 	require.That(t, e != nil, "accepted arguments")

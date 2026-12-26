@@ -15,6 +15,7 @@ import (
 )
 
 func TestMultiBackendDriverContract(t *testing.T) {
+	t.Parallel()
 	dt.RunContract(t, func(t *testing.T) dt.Fixture {
 		f := dt.New(dt.Config{})
 		k := f.Seed("seed", "/project", "msg", []driver.Record{{ID: "msg", Role: "user", Text: "hello fixture"}})
@@ -45,6 +46,7 @@ func (b postAckWriteBarrier) SendWritten(ctx context.Context, in driver.Input, w
 }
 
 func TestVerifyWriteBarrierRejectsPostAckClosure(t *testing.T) {
+	t.Parallel()
 	f := dt.New(dt.Config{})
 	k := f.Seed("seed", "/project", "msg", []driver.Record{{ID: "msg", Role: "user", Text: "hello"}})
 	b := open(t, f, driver.OpenRequest{CWD: "/project", Resume: &k, Epoch: 1})
@@ -75,6 +77,7 @@ func history(t *testing.T, f *dt.Fake, key driver.NativeKey, span driver.Span) d
 	return h
 }
 func TestMultiBackendFakeWriterOverlap(t *testing.T) {
+	t.Parallel()
 	g := new(dt.WriterGauge)
 	f1, f2 := dt.New(dt.Config{Namespace: "A", Gauge: g}), dt.New(dt.Config{Namespace: "B", Gauge: g})
 	b1 := open(t, f1, driver.OpenRequest{})
@@ -87,6 +90,7 @@ func TestMultiBackendFakeWriterOverlap(t *testing.T) {
 }
 
 func TestMultiBackendFakeCatalog(t *testing.T) {
+	t.Parallel()
 	models := []driver.Model{{ID: "alpha", Name: "shared"}, {ID: "beta", Name: "shared"}}
 	for _, ns := range []string{"storage:A", "storage:B"} {
 		f := dt.New(dt.Config{Namespace: ns, PageSize: 1, Models: models, IDs: []string{"fixed:id"}})
@@ -109,6 +113,7 @@ func TestMultiBackendFakeCatalog(t *testing.T) {
 	}
 }
 func TestMultiBackendFakeHistory(t *testing.T) {
+	t.Parallel()
 	f := dt.New(dt.Config{})
 	tree := []driver.Record{{ID: "a", Role: "user", Text: "original"}, {ID: "b", Parent: "a", Role: "assistant"}, {ID: "sibling", Parent: "a"}}
 	k := f.Seed("tree", "/project", "b", tree)
@@ -138,6 +143,7 @@ func TestMultiBackendFakeHistory(t *testing.T) {
 	require.That(t, c.HistoryReads == 9 && c.Opened == 0 && c.Writers == 0, c)
 }
 func TestMultiBackendFakeCrashEvidence(t *testing.T) {
+	t.Parallel()
 	crash := errors.New("scripted disconnect")
 	for _, tc := range []struct {
 		name            string
@@ -187,6 +193,7 @@ func receive[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
 	}
 }
 func TestMultiBackendFakeControlledReplies(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	f := dt.New(dt.Config{})
@@ -229,6 +236,7 @@ func TestMultiBackendFakeControlledReplies(t *testing.T) {
 	require.That(t, c.Writers == 1 && c.MaxWriters == 1 && c.Created == 1 && c.Opened == 2 && c.Stops == 1, c)
 }
 func TestMultiBackendFakeBlockedWrite(t *testing.T) {
+	t.Parallel()
 	for _, closeWriter := range []bool{false, true} {
 		t.Run(fmt.Sprintf("close=%t", closeWriter), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

@@ -26,6 +26,7 @@ func recoverTestStore(t *testing.T, s *Store, path string) *Store {
 }
 
 func TestMultiBackendSubmitRecovery(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "private")
 	s := testStore(t, dir)
@@ -96,6 +97,7 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 }
 
 func TestMultiBackendOperationCreateLookup(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)
@@ -130,6 +132,7 @@ func TestMultiBackendOperationCreateLookup(t *testing.T) {
 }
 
 func TestMultiBackendFrozenQueueAndReceipt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	op := submitted(t, s, "one")

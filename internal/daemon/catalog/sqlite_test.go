@@ -12,6 +12,7 @@ import (
 )
 
 func TestCancelledWriteReleasesConnectionBeforeReturn(t *testing.T) {
+	t.Parallel()
 	s := testStore(t, filepath.Join(t.TempDir(), "state"))
 	for range 32 {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -31,6 +32,7 @@ func TestCancelledWriteReleasesConnectionBeforeReturn(t *testing.T) {
 // A caller may cancel and abandon the result without ever calling Next. The
 // pool must recover its sole connection and another Store must be able to write.
 func TestMultiBackendCancelledIndexRead(t *testing.T) {
+	t.Parallel()
 	t.Run("default", func(t *testing.T) { testCancelledIndexRead(t, false) })
 	t.Run("single connection", func(t *testing.T) { testCancelledIndexRead(t, true) })
 }

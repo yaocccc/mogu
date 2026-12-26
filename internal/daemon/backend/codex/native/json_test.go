@@ -10,6 +10,7 @@ import (
 )
 
 func TestUniqueNestedKeys(t *testing.T) {
+	t.Parallel()
 	for _, valid := range []string{
 		`[{"a":0},{"a":1,"b":{"A":2}}]`,
 		`{"text":"[\\\"a\":{}]","\\":"\\","other":[]}`,

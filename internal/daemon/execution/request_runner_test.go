@@ -103,6 +103,7 @@ func (b *stubRequestBinding) Close() error {
 }
 
 func TestRequestRunnerHoldsSlotAllowsStopAndSettles(t *testing.T) {
+	t.Parallel()
 	done := make(chan driver.RequestOutcome, 1)
 	d := &stubRequestDriver{
 		onOpen: func(b *stubRequestBinding) {
@@ -171,6 +172,7 @@ func TestRequestRunnerHoldsSlotAllowsStopAndSettles(t *testing.T) {
 }
 
 func TestRequestRunnerEOF(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"starting", "queued", "queued-closed"} {
 		t.Run(mode, func(t *testing.T) {
 			d := &stubRequestDriver{}
@@ -237,6 +239,7 @@ func TestRequestRunnerEOF(t *testing.T) {
 }
 
 func TestRequestRunnerImmediateFailuresReleaseSlot(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		state     driver.RequestState

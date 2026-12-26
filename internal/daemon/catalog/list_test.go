@@ -16,14 +16,24 @@ func TestMultiBackendStorePageBeforeDirectorySummary(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "") // Seed a long list deterministically, without any native execution or timestamp ties.
-	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2001) INSERT INTO sessions(logical_id,raw_cwd,cwd,state,created,activity,native_key,driver,namespace,native_id,discriminator,instance,availability) SELECT printf('row%d',x),'/proj','/proj','visible',0,x,printf('seed%d',x),'test','seed',printf('%d',x),'','inst','available' FROM n`)
+	// Seed a long list deterministically, without any native execution or timestamp ties.
+	_, err := ParseListWindow(2000, "")
+	require.NoError(t, err)
+	_, err = ParseListWindow(2001, "")
+	require.That(t, errors.Is(err, ErrListCursor), err)
+	pageSize := 250
+	if os.Getenv("MOGU_STRESS") == "1" {
+		pageSize = 2000
+	}
+	seedCount := pageSize + 1
+	_, err = s.db.ExecContext(ctx, fmt.Sprintf(`WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<%d) INSERT INTO sessions(logical_id,raw_cwd,cwd,state,created,activity,native_key,driver,namespace,native_id,discriminator,instance,availability) SELECT printf('row%%d',x),'/proj','/proj','visible',0,x,printf('seed%%d',x),'test','seed',printf('%%d',x),'','inst','available' FROM n`, seedCount))
 	require.NoError(t, err)
 	tail := observe(t, s, "inst", native("n", "early", "/elsewhere"))
 	pg, err := s.ListPage(ctx, "", false, 200, "")
-	require.That(t, err == nil && len(pg.Rows) == 200 && pg.Rows[0].ID == "row2001", len(pg.Rows), err)
-	pg, err = s.ListPage(ctx, "", false, 2000, "")
-	require.That(t, err == nil && len(pg.Rows) == 2000 && pg.Rows[1999].ID == "row2" && pg.Next != "", len(pg.Rows), err)
-	pg, err = s.ListPage(ctx, "", false, 2000, pg.Next)
+	require.That(t, err == nil && len(pg.Rows) == 200 && pg.Rows[0].ID == fmt.Sprintf("row%d", seedCount), len(pg.Rows), err)
+	pg, err = s.ListPage(ctx, "", false, pageSize, "")
+	require.That(t, err == nil && len(pg.Rows) == pageSize && pg.Rows[pageSize-1].ID == "row2" && pg.Next != "", len(pg.Rows), err)
+	pg, err = s.ListPage(ctx, "", false, pageSize, pg.Next)
 	require.That(t, err == nil && len(pg.Rows) == 2 && pg.Rows[1].ID == tail.ID && pg.Next == "", pg, err)
 	dirs, err := s.Dirs(ctx)
 	require.That(t, err == nil && reflect.DeepEqual(dirs, []string{"/elsewhere", "/proj"}), dirs, err)
@@ -40,6 +50,7 @@ func TestMultiBackendStorePageBeforeDirectorySummary(t *testing.T) {
 }
 
 func TestListByIDsAcrossProjects(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := &Store{format: testFormat, db: sql.OpenDB(indexConnector(":memory:"))}
 	s.rd = s.db
@@ -61,6 +72,7 @@ func TestListByIDsAcrossProjects(t *testing.T) {
 }
 
 func TestPageMembersMatchesOrderedLookups(t *testing.T) {
+	t.Parallel()
 	s := testStore(t, "")
 	ctx := t.Context()
 	a := observe(t, s, "one", native("z", "last", "/cwd"))
@@ -133,6 +145,7 @@ func TestLogicalMatchesCWD(t *testing.T) {
 }
 
 func TestWalkFilteredSingleConnSourceAndDraft(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := &Store{format: testFormat, db: sql.OpenDB(indexConnector(":memory:"))}
 	s.rd = s.db

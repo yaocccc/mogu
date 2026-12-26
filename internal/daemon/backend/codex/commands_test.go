@@ -26,6 +26,7 @@ func newCmdBinding() *binding {
 }
 
 func TestCommandsMapBoundedAndCleaned(t *testing.T) {
+	t.Parallel()
 	b := newCmdBinding()
 	send := func(method, threadID, turnID, itemID, status string) {
 		t.Helper()
@@ -55,6 +56,7 @@ func TestCommandsMapBoundedAndCleaned(t *testing.T) {
 }
 
 func TestCommandsClearedOnSessionExit(t *testing.T) {
+	t.Parallel()
 	b := newCmdBinding()
 	b.commands = map[[3]string]bool{{"thread", "turn-1", "orphan"}: true}
 	close(b.done)

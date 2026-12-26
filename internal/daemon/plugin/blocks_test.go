@@ -19,6 +19,7 @@ func cardBlocks(t *testing.T, c Card) []block {
 }
 
 func TestBlockCardTransaction(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "a.lua", `return {id="a",description="Test",onLoad=function(m)
 		m.command("breakit",function(c) m.state.save({bad=true}); c:notify("private") end)
@@ -40,6 +41,7 @@ func TestBlockCardTransaction(t *testing.T) {
 }
 
 func TestBlockPrivateBindingChange(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "a.lua", `return {id="a",description="Test",onLoad=function(m)
 		local arg="private"
@@ -75,6 +77,7 @@ func TestBlockPrivateBindingChange(t *testing.T) {
 }
 
 func TestBlockNestedButtonRowIdentity(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "a.lua", `return {id="a",description="Test",onLoad=function(m)
 		local name, order = "A", "normal"
@@ -132,6 +135,7 @@ func TestBlockNestedButtonRowIdentity(t *testing.T) {
 }
 
 func TestBlockLimits(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	for _, tc := range []struct {
@@ -178,6 +182,7 @@ func TestBlockLimits(t *testing.T) {
 }
 
 func TestBlockCardBudgets(t *testing.T) {
+	t.Parallel()
 	// Private arguments count against the 16/8 KiB input limits even
 	// though they contribute nothing to the encoded card.
 	m, dir := newTestManager(t)
@@ -219,6 +224,7 @@ func TestBlockCardBudgets(t *testing.T) {
 }
 
 func TestBlockSidebarFallback(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	for _, tc := range []struct{ expr, want string }{
@@ -244,6 +250,7 @@ func TestBlockSidebarFallback(t *testing.T) {
 }
 
 func TestBlockReadOnly(t *testing.T) {
+	t.Parallel()
 	L := lua.NewState()
 	defer L.Close()
 	p := blockParser{area: container}
@@ -265,6 +272,7 @@ func TestBlockReadOnly(t *testing.T) {
 }
 
 func TestBlockCardRejectLegacy(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	for _, expr := range []string{`"legacy"`, `{text="legacy"}`, `{text="legacy",checklist=true,actions={}}`} {
 		write(t, dir, "a.lua", `return {id="a",description="Test",onLoad=function(m)

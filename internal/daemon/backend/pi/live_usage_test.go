@@ -19,6 +19,7 @@ func (u *usageProbe) ApplyToolDetails(name, id string, details json.RawMessage) 
 func (u *usageProbe) Totals() (float64, float64) { return 3, 4 }
 
 func TestPiLiveUnnamedToolUsage(t *testing.T) {
+	t.Parallel()
 	var run runEvents
 	var probe usageProbe
 	run.live.working.NewExtensions = func() driver.ToolUsageObserver { return &probe }
@@ -38,6 +39,7 @@ func TestPiLiveUnnamedToolUsage(t *testing.T) {
 }
 
 func TestPiLiveToolUsage(t *testing.T) {
+	t.Parallel()
 	var run runEvents
 	var probe *usageProbe
 	run.live.working.NewExtensions = func() driver.ToolUsageObserver {

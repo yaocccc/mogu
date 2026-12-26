@@ -24,11 +24,24 @@ func (e *entry) needsContextFields() bool {
 // JSONL buffers are reused before the active path is known. Charge the entire
 // candidate line before copying any values, including on sibling branches.
 type contextBudget struct {
-	bytes, entries int
+	bytes, entries       int
+	maxBytes, maxEntries int
+}
+
+func (b *contextBudget) limits() (int, int) {
+	maxBytes, maxEntries := b.maxBytes, b.maxEntries
+	if maxBytes <= 0 {
+		maxBytes = contextByteLimit
+	}
+	if maxEntries <= 0 {
+		maxEntries = contextEntryLimit
+	}
+	return maxBytes, maxEntries
 }
 
 func (b *contextBudget) capture(e *entry, raw []byte) {
-	if !e.needsContextFields() || b.entries >= contextEntryLimit || len(raw) > contextByteLimit-b.bytes {
+	maxBytes, maxEntries := b.limits()
+	if !e.needsContextFields() || b.entries >= maxEntries || len(raw) > maxBytes-b.bytes {
 		return
 	}
 	b.bytes += len(raw)

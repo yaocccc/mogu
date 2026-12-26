@@ -11,6 +11,7 @@ import (
 // callback to a URL it builds itself. Plain subscribers, commands and saved
 // functions cannot post, and each VM gets its own copy of the same event.
 func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write(t, dir, "config.json", `{"alpha":{"url":"https://hooks.example.com"},"beta":{"url":"https://hooks.example.com"},"observer":{}}`)
 	write(t, dir, "alpha.lua", `return {id="alpha", description="Test", onLoad=function(m)
@@ -101,6 +102,7 @@ func TestHTTPPostOnlyFromPayloadCallbacks(t *testing.T) {
 // Changing one subscriber's target pins its old turns out, but an unchanged
 // subscriber of the same event keeps delivering them to its own target.
 func TestReloadRetargetsOnlyChangedSubscriber(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, id := range []string{"keep", "moved"} {
 		write(t, dir, id+".lua", `return {id="`+id+`", description="Test", onLoad=function(m)

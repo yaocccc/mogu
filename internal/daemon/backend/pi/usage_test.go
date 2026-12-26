@@ -23,6 +23,7 @@ type usageTransport func(*http.Request) (*http.Response, error)
 func (f usageTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestAccountsPublicMetadataOnly(t *testing.T) {
+	t.Parallel()
 	agent := t.TempDir()
 	d, err := New(Config{AgentDir: agent, UsageTransport: usageTransport(func(*http.Request) (*http.Response, error) {
 		t.Error("account discovery attempted a network request")
@@ -68,6 +69,7 @@ const usageAuth = `{
 }`
 
 func TestUsagePerLoginFallback(t *testing.T) {
+	t.Parallel()
 	agent, cache := t.TempDir(), t.TempDir()
 	path := filepath.Join(agent, "auth.json")
 	require.NoError(t, os.WriteFile(path, []byte(usageAuth), 0600))
@@ -149,6 +151,7 @@ func TestUsagePerLoginFallback(t *testing.T) {
 }
 
 func TestUsageClaudeSettings(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, settings string
 		requests       int
@@ -195,6 +198,7 @@ func TestUsageClaudeSettings(t *testing.T) {
 // A malformed models.json fails without a request; an explicit unofficial
 // origin is a successful, empty report.
 func TestUsageCodexModelsConfig(t *testing.T) {
+	t.Parallel()
 	agent := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(agent, "auth.json"), []byte(usageAuth), 0600))
 	requests := 0
@@ -224,6 +228,7 @@ func TestUsageCodexModelsConfig(t *testing.T) {
 }
 
 func TestPlanUsagePiCreditsOnly(t *testing.T) {
+	t.Parallel()
 	for _, s := range []quota.CodexSnapshot{
 		{LoggedIn: true, Credits: new(0.0)},
 		{LoggedIn: true, UnlimitedCredits: true},
@@ -235,6 +240,7 @@ func TestPlanUsagePiCreditsOnly(t *testing.T) {
 }
 
 func TestUsageForOnlyRequestedProvider(t *testing.T) {
+	t.Parallel()
 	agent := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(agent, "auth.json"), []byte(usageAuth), 0600))
 	var hosts []string
@@ -261,6 +267,7 @@ func TestUsageForOnlyRequestedProvider(t *testing.T) {
 }
 
 func TestClaudeModelItemsDistinct(t *testing.T) {
+	t.Parallel()
 	cl := quota.ClaudeSnapshot{LoggedIn: true, Models: []quota.ClaudeWindow{
 		{Name: "Fable"}, {Name: "fable"}, {Name: "Claude"}, {Name: "\u001b" + strings.Repeat("a1", 40)},
 	}}
@@ -279,6 +286,7 @@ func TestClaudeModelItemsDistinct(t *testing.T) {
 }
 
 func TestUsageCancellation(t *testing.T) {
+	t.Parallel()
 	agent := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(agent, "auth.json"), []byte(usageAuth), 0600))
 	started := make(chan struct{}, 2)

@@ -9,6 +9,7 @@ import (
 )
 
 func TestMultiBackendPiHandoffDisclosure(t *testing.T) {
+	t.Parallel()
 	d := Driver{root: "fixture"}
 	k := driver.NativeKey{Kind: "pi", Namespace: d.root}
 	for _, tc := range []struct {

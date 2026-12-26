@@ -15,6 +15,7 @@ import (
 )
 
 func TestSummaryWidgets(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
 		m.summary.register("empty", {title="Empty", render=function() return {} end})
@@ -29,6 +30,7 @@ func TestSummaryWidgets(t *testing.T) {
 }
 
 func TestSummaryRender(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m, dir := newTestManager(t)
 		var changes atomic.Int32
@@ -84,6 +86,7 @@ func TestSummaryRender(t *testing.T) {
 }
 
 func TestSummaryReadOnly(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `
 		local function add(id,fn) m.summary.register(id,{title=id,render=fn}) end
 		m.command("run",function() end)
@@ -101,6 +104,7 @@ func TestSummaryReadOnly(t *testing.T) {
 }
 
 func TestSummaryDeadline(t *testing.T) {
+	t.Parallel()
 	m := panelPlugin(t, `
 		m.summary.register("slow",{title="Slow",render=function() while true do end end})
 		m.summary.register("quick",{title="Quick",render=function() return {{kind="text",text="ok"}} end})`)
@@ -115,6 +119,7 @@ func TestSummaryDeadline(t *testing.T) {
 }
 
 func TestSummaryBusyVM(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
 		gate, release := context.WithCancel(t.Context())
@@ -180,6 +185,7 @@ func TestSummaryBusyVM(t *testing.T) {
 }
 
 func TestSummaryInvalidRegistration(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	for _, code := range []string{
 		`add("a",{})`, `add("a",{render=fn})`, `add("bad.id",spec)`, `add("a",spec,1)`,
@@ -201,6 +207,7 @@ func TestSummaryInvalidRegistration(t *testing.T) {
 }
 
 func TestSummarySource(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m, dir := newTestManager(t)
 		view := &testToolView{kind: "summary", Name: "update_plan"}
@@ -266,6 +273,7 @@ func TestSummarySource(t *testing.T) {
 }
 
 func TestSummarySourceToolViews(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	var published []ToolView
 	m.SetToolViewHost(func(_, kind string, _ []byte) (ToolView, error) {
@@ -295,6 +303,7 @@ func TestSummarySourceToolViews(t *testing.T) {
 }
 
 func TestSummaryReload(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		// Pause a normal publication after unlocking to queue a summary read
 		// and replace its source-only contributor before the last VM responds.
@@ -343,6 +352,7 @@ func TestSummaryReload(t *testing.T) {
 }
 
 func TestSummaryTotalBudget(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m, dir := newTestManager(t)
 		ids := []string{"c", "b", "a"}
@@ -366,6 +376,7 @@ func TestSummaryTotalBudget(t *testing.T) {
 }
 
 func TestSummaryCancelOnGenerationChange(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"reload", "close"} {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

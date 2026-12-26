@@ -7,6 +7,7 @@ import (
 )
 
 func TestDisplayNamePrefersExplicitThenFirstUserInput(t *testing.T) {
+	t.Parallel()
 	s := State{Items: []Item{{Role: "system", Text: "summary"}, {Role: "assistant", Text: "answer"}, {Role: "user", Text: "first input\ncontinued"}, {Role: "user", Text: "second input"}}}
 	got := DisplayName(s)
 	require.That(t, got == "first input\ncontinued", got)

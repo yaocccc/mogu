@@ -47,6 +47,10 @@ func hdr(id, cwd string) any { return map[string]string{"type": "session", "id":
 func rec(id, parent, text string) any {
 	return map[string]any{"type": "message", "id": id, "parentId": parent, "message": map[string]string{"role": "user", "content": text}}
 }
+func (f *fixture) setEnv(k, v string) {
+	f.d.env = append(f.d.env, k+"="+v)
+}
+
 func setup(t *testing.T) *fixture {
 	t.Helper()
 	root := t.TempDir()
@@ -56,15 +60,17 @@ func setup(t *testing.T) *fixture {
 	for _, dir := range []string{cwd, filepath.Dir(path)} {
 		require.NoError(t, os.MkdirAll(dir, 0700))
 	}
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
-	t.Setenv("MOGU_TEST_DIR", root)
-	t.Setenv("PI_CODING_AGENT_DIR", agent)
 	bin, err := filepath.Abs("../../../../tests/fake_rpc.py")
 	require.NoError(t, err)
 	write(t, path, hdr("seed-id", cwd), rec("a", "", "native seed"))
 	d, err := New(Config{Bin: bin, AgentDir: agent})
 	require.NoError(t, err)
+	d.env = []string{
+		"HOME=" + root,
+		"XDG_CONFIG_HOME=" + filepath.Join(root, "config"),
+		"MOGU_TEST_DIR=" + root,
+		"PI_CODING_AGENT_DIR=" + agent,
+	}
 	p, err := d.Discover(t.Context(), "")
 	require.Thatf(t, err == nil && len(p.Entries) == 1, "seed discovery: %+v, %v", p, err)
 	return &fixture{root, cwd, path, d, p.Entries[0].Key}
@@ -92,6 +98,7 @@ func (c *replaceBeforeLease) Err() error {
 }
 
 func TestPiFreshReplacementBeforeLease(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	rel, err := f.d.ReserveCreatePath(f.cwd)
 	require.NoError(t, err)
@@ -111,6 +118,7 @@ func TestPiFreshReplacementBeforeLease(t *testing.T) {
 }
 
 func TestPiDisabledTools(t *testing.T) {
+	t.Parallel()
 	const ask = "mcp__mogu__ask_question"
 	for _, tc := range []struct {
 		name     string
@@ -129,6 +137,7 @@ func TestPiDisabledTools(t *testing.T) {
 		{"allowed", []string{"--tools", "mcp__mogu__*", "--name", "--no-mcp"}, nil, "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := setup(t)
 			args, err := StartupArgs(tc.args)
 			require.NoError(t, err)
@@ -163,9 +172,10 @@ func TestPiDisabledTools(t *testing.T) {
 }
 
 func TestMultiBackendPiContract(t *testing.T) {
+	t.Parallel()
 	drivertest.RunContract(t, func(t *testing.T) drivertest.Fixture {
 		f := setup(t)
-		t.Setenv("MOGU_TEST_PI_ACK", "started")
+		f.setEnv("MOGU_TEST_PI_ACK", "started")
 		missing := f.k
 		missing.Discriminator = "0.0:missing.jsonl"
 		return drivertest.Fixture{
@@ -189,6 +199,7 @@ func TestMultiBackendPiContract(t *testing.T) {
 	})
 }
 func TestMultiBackendPiFixedBoundary(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	ctx := t.Context()
 	lines := []any{hdr("seed-id", f.cwd), rec("a", "", "one"), rec("b", "a", "two"), rec("c", "a", "other branch")}
@@ -213,6 +224,7 @@ func TestMultiBackendPiFixedBoundary(t *testing.T) {
 	}
 }
 func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	ctx := t.Context()
 	open := func(k driver.NativeKey) error {
@@ -239,6 +251,7 @@ func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
 }
 
 func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -307,6 +320,7 @@ func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {
 	require.Thatf(t, n == 1, "prompt count %d", n)
 }
 func TestMultiBackendPiColdModelsAndGuardedSend(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	write(t, filepath.Join(f.d.cfg.AgentDir, "models-store.json"), map[string]any{"local": map[string]any{"models": []any{map[string]string{"id": "same", "name": "Local hint"}}}})
 	other := filepath.Join(f.root, "outside")
@@ -332,6 +346,7 @@ func TestMultiBackendPiColdModelsAndGuardedSend(t *testing.T) {
 }
 
 func TestMultiBackendPiMetadataOnlyPagination(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	for i := range pageSize + 1 {
 		file := filepath.Join(filepath.Dir(f.file), fmt.Sprintf("%03d.jsonl", i))
@@ -354,6 +369,7 @@ func TestMultiBackendPiMetadataOnlyPagination(t *testing.T) {
 }
 
 func TestPiOpenPreCreationWrapsErrCreateNotWritten(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()

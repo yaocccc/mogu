@@ -76,7 +76,7 @@ type stateRead struct {
 }
 
 func (b *binding) refreshState(ctx context.Context, req *stateRead, previous view.Stats) driver.StateUpdate {
-	ctx, cancel := context.WithTimeout(ctx, statsTimeout)
+	ctx, cancel := context.WithTimeout(ctx, b.d.statsReadTimeout())
 	defer cancel()
 	var update driver.StateUpdate
 	raw, err := rpcStats(ctx, b.c)

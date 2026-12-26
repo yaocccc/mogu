@@ -7,6 +7,7 @@ import (
 )
 
 func TestEventBacklogFIFOAndBudgetRelease(t *testing.T) {
+	t.Parallel()
 	var q eventBacklog[int]
 	next := 0
 	for round := 0; round < 30; round++ {

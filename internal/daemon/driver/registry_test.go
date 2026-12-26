@@ -10,6 +10,7 @@ import (
 )
 
 func TestMultiBackendRegistry(t *testing.T) {
+	t.Parallel()
 	m := driver.Model{Provider: "p", ID: "same", Name: "shared label"}
 	a := drivertest.New(drivertest.Config{Models: []driver.Model{m}})
 	b := drivertest.New(drivertest.Config{Models: []driver.Model{m}})

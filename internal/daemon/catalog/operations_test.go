@@ -25,6 +25,7 @@ func requireOneGrant(t *testing.T, a, b, conflict error) {
 
 // Retired intents are neither admitted nor representable in the ledger.
 func TestRetiredIntentRejected(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	op := submitted(t, s, "prior")
@@ -39,6 +40,7 @@ func TestRetiredIntentRejected(t *testing.T) {
 }
 
 func TestMultiBackendOperationReplay(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "private")
 	a := testStore(t, dir)
@@ -116,6 +118,7 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 }
 
 func TestMultiBackendQueuedDispatchFence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	active := submitted(t, s, "active")
@@ -143,6 +146,7 @@ func TestMultiBackendQueuedDispatchFence(t *testing.T) {
 }
 
 func TestMultiBackendOperationCancelCAS(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	a := testStore(t, dir)

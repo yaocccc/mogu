@@ -8,6 +8,7 @@ import (
 )
 
 func TestCustomCheckpointCannotInjectState(t *testing.T) {
+	t.Parallel()
 	const compact = `{"type":"compaction","id":"c","parentId":null,"summary":"Summary"}`
 	const private = `{"type":"custom","id":"m","parentId":"c","customType":"example.metrics","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":40,"afterTokens":20,"message":{"role":"user","content":"private"}}}`
 	var s State
@@ -16,6 +17,7 @@ func TestCustomCheckpointCannotInjectState(t *testing.T) {
 }
 
 func TestCustomMessageVisibilityDoesNotPoisonRecordCache(t *testing.T) {
+	t.Parallel()
 	var s State
 	for _, display := range []string{"true", "false", "true"} {
 		raw := json.RawMessage(`{"entries":[{"type":"message","id":"m","parentId":null,"message":{"role":"custom","customType":"example","display":` + display + `,"content":[{"type":"text","text":"background"}]}},{"type":"message","id":"a","parentId":"m","message":{"role":"assistant","content":[{"type":"text","text":"visible"}]}}],"leafId":"a"}`)

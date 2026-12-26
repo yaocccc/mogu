@@ -27,6 +27,7 @@ func streamTestDelta(s *State, kind string, index int, value any) {
 }
 
 func TestStreamedBlocksWireProjectionAndVersionIsolation(t *testing.T) {
+	t.Parallel()
 	var state State
 	apply(&state, `{"type":"message_start","message":{"role":"assistant","timestamp":1,"content":[]}}`)
 	steps := []struct {
@@ -77,6 +78,7 @@ func TestStreamedBlocksWireProjectionAndVersionIsolation(t *testing.T) {
 }
 
 func TestStreamedContentSnapshotAndTerminalReplacement(t *testing.T) {
+	t.Parallel()
 	for _, terminal := range []string{"message_update", "message_end", "done", "error"} {
 		t.Run(terminal, func(t *testing.T) {
 			var state State
@@ -102,6 +104,7 @@ func TestStreamedContentSnapshotAndTerminalReplacement(t *testing.T) {
 }
 
 func TestStreamedContentReconcilesWithNativeHistory(t *testing.T) {
+	t.Parallel()
 	var state State
 	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
 	streamTestDelta(&state, "text_delta", 0, "first")
@@ -119,6 +122,7 @@ func TestStreamedContentReconcilesWithNativeHistory(t *testing.T) {
 }
 
 func TestStreamedToolArgumentsUseAccumulatedDeltas(t *testing.T) {
+	t.Parallel()
 	var state State
 	event := func(fields map[string]any) {
 		raw, _ := json.Marshal(map[string]any{"type": "message_update", "assistantMessageEvent": fields})

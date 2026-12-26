@@ -12,6 +12,7 @@ import (
 )
 
 func TestPiDialogTitles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		native, title string
 		internal      bool
@@ -30,6 +31,7 @@ func TestPiDialogTitles(t *testing.T) {
 }
 
 func TestPiSettleAfterAgentEnd(t *testing.T) {
+	t.Parallel()
 	var run runEvents
 	run.translate([]byte(`{"type":"agent_start"}`))
 	run.translate([]byte(`{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}`))
@@ -41,6 +43,7 @@ func TestPiSettleAfterAgentEnd(t *testing.T) {
 }
 
 func TestPiSettledEvidence(t *testing.T) {
+	t.Parallel()
 	var run runEvents
 	for _, tc := range []struct {
 		messages []string
@@ -66,6 +69,7 @@ func TestPiSettledEvidence(t *testing.T) {
 }
 
 func TestPiTerminalEvidenceIndependentOfDisplay(t *testing.T) {
+	t.Parallel()
 	const failed = `{"type":"message_end","message":{"role":"assistant","stopReason":"error"}}`
 	const completed = `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":"done"}}`
 	const badDisplay = `"assistantMessageEvent":{"contentIndex":"invalid"}`
@@ -97,6 +101,7 @@ func TestPiTerminalEvidenceIndependentOfDisplay(t *testing.T) {
 }
 
 func TestPiAssistantText(t *testing.T) {
+	t.Parallel()
 	got := visible(message{Role: "assistant", Content: json.RawMessage(`[{"type":"thinking","text":"secret"},{"type":"toolCall","text":"args"},{"type":"text","text":"answer"}]`)})
 	require.That(t, got == "answer", got)
 	require.That(t, visible(message{Role: "toolResult", Content: json.RawMessage(`"secret"`)}) == "", "tool output emitted")
@@ -104,6 +109,7 @@ func TestPiAssistantText(t *testing.T) {
 }
 
 func TestLargeFrameIsNotTerminalEvidence(t *testing.T) {
+	t.Parallel()
 	var run runEvents
 	run.translate([]byte(`{"type":"agent_start"}`))
 	for _, loss := range []error{rpc.ErrFrameTooLarge, rpc.ErrInvalidFrame} {

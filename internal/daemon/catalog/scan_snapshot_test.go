@@ -11,6 +11,7 @@ import (
 )
 
 func TestStableScanIsReadOnly(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	d := &rootedTestDriver{scanDriver: &scanDriver{}, fingerprint: "original"}
@@ -74,6 +75,7 @@ func TestStableScanIsReadOnly(t *testing.T) {
 }
 
 func TestScanSnapshotExcludesNewSessionsAndRechecksProbe(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	old, newSession := native("ns", "old", "/project"), native("ns", "new", "/project")
@@ -115,6 +117,7 @@ func TestScanSnapshotExcludesNewSessionsAndRechecksProbe(t *testing.T) {
 }
 
 func TestScanRestartKeepsRootAndOwner(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)

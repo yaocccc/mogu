@@ -9,6 +9,7 @@ import (
 )
 
 func TestQueuePopZeroesBackingSlotsAndCompacts(t *testing.T) {
+	t.Parallel()
 	type item struct{ data []byte }
 	var q Queue[item]
 	for i := range 3 {
@@ -44,6 +45,7 @@ func TestQueuePopZeroesBackingSlotsAndCompacts(t *testing.T) {
 }
 
 func TestFrameScannerAndIDKey(t *testing.T) {
+	t.Parallel()
 	errEOF := errors.New("eof")
 	in := strings.NewReader("{\"a\":1}\r\n{\"b\":2}\n")
 	s := FrameScanner(in, 1024, true, errEOF)

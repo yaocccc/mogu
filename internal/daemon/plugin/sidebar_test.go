@@ -11,6 +11,7 @@ import (
 )
 
 func TestPluginSidebar(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	const src = `return {id="demo", description="Test", onLoad=function(m)
     local text, detail = "", ""
@@ -91,6 +92,7 @@ end}`
 }
 
 func TestSidebarRegistration(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var changes atomic.Int32
 	m := New(dir, func() { changes.Add(1) })

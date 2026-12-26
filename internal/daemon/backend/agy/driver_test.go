@@ -54,6 +54,7 @@ func waitForEvent(t *testing.T, b driver.Binding, timeout time.Duration, pred fu
 }
 
 func TestStartupArgs(t *testing.T) {
+	t.Parallel()
 	got, err := agy.StartupArgs([]string{"--disable-telemetry", "--sandbox"})
 	if err != nil {
 		t.Fatalf("valid args failed: %v", err)
@@ -383,6 +384,7 @@ func TestSettingsVerificationAndNoSilentDowngrade(t *testing.T) {
 }
 
 func TestPermissionsOneTimeOnlyAndReverseRejection(t *testing.T) {
+	t.Parallel()
 	d, _, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -584,6 +586,7 @@ func TestPermissionsOneTimeOnlyAndReverseRejection(t *testing.T) {
 }
 
 func TestAbortCrashUnknownStopReasonAndConcurrency(t *testing.T) {
+	t.Parallel()
 	d, _, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -706,6 +709,7 @@ func TestOptionalAPIKeyAuthNeverInteractive(t *testing.T) {
 }
 
 func TestOpenInitialSettingsFailureDoesNotDeadlockAndOrdersIdentityReady(t *testing.T) {
+	t.Parallel()
 	d, _, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -835,6 +839,7 @@ func TestResumeVerifiesStorageBeforeLaunchingSubprocess(t *testing.T) {
 }
 
 func TestImmediateExitAfterReplyDeliversVerdictBeforeBindingExited(t *testing.T) {
+	t.Parallel()
 	d, _, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -863,6 +868,7 @@ func TestImmediateExitAfterReplyDeliversVerdictBeforeBindingExited(t *testing.T)
 }
 
 func TestDriverReadTitlesUsesCacheAndVerifiesRoot(t *testing.T) {
+	t.Parallel()
 	d, root, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -920,6 +926,7 @@ func TestDriverReadTitlesUsesCacheAndVerifiesRoot(t *testing.T) {
 }
 
 func TestBindingElicitationLifecycle(t *testing.T) {
+	t.Parallel()
 	d, _, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

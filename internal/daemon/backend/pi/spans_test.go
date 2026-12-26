@@ -15,6 +15,7 @@ import (
 )
 
 func TestMultiBackendPiSpans(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	lines := []any{hdr(f.k.ID, f.cwd), rec("a", "", "a"), rec("b", "a", "b"), rec("c", "b", "c"), rec("other", "a", "sibling")}
 	write(t, f.file, lines...)
@@ -42,6 +43,7 @@ func TestMultiBackendPiSpans(t *testing.T) {
 }
 
 func TestMultiBackendPiIdleEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode          string
 		idle, invalid bool
@@ -54,8 +56,9 @@ func TestMultiBackendPiIdleEvidence(t *testing.T) {
 		{"negative", false, true},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
 			f := setup(t)
-			t.Setenv("MOGU_TEST_NATIVE_IDLE", tc.mode)
+			f.setEnv("MOGU_TEST_NATIVE_IDLE", tc.mode)
 			b := f.resume(t, t.Context())
 			defer b.Close()
 			ok, e := b.(driver.IdleChecker).ConfirmIdle(t.Context())
@@ -65,6 +68,7 @@ func TestMultiBackendPiIdleEvidence(t *testing.T) {
 }
 
 func TestPiPublicBranchForHandoff(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	write(t, f.file, hdr(f.k.ID, f.cwd),
 		json.RawMessage(`{"type":"message","id":"u","message":{"role":"user","content":[{"type":"text","text":"question"},{"type":"image","mimeType":"image/png","data":"YWJj"}]}}`),
@@ -85,6 +89,7 @@ func TestPiPublicBranchForHandoff(t *testing.T) {
 }
 
 func TestMultiBackendPiBoundedNativeCompaction(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	write(t, f.file, hdr(f.k.ID, f.cwd), rec("a", "", "before"), json.RawMessage(`{"id":"c","parentId":"a","type":"compaction","summary":"summary"}`), json.RawMessage(`{"id":"m","parentId":"c","type":"custom","customType":"example.metrics","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":80000,"afterTokens":24000}}`))
 	for _, sp := range []driver.Span{{After: "a", Through: "c"}, {After: "a", Through: "m"}} {
@@ -96,6 +101,7 @@ func TestMultiBackendPiBoundedNativeCompaction(t *testing.T) {
 }
 
 func TestPiColdReadProjectedSpanModelFallback(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	write(t, f.d.cfg.AgentDir+"/models.json", map[string]any{
 		"providers": map[string]any{

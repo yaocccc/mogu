@@ -50,6 +50,7 @@ func readSummaryFile(t *testing.T, path, cwd string) Summary {
 }
 
 func TestListSummaryFastPathMetadata(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, record, want string
 	}{
@@ -151,6 +152,7 @@ func CheckScansSkipFileWithOversizedHeader(t *testing.T, source func(string) sha
 }
 
 func TestListSummarySkipsNestedFirstMessage(t *testing.T) {
+	t.Parallel()
 	root, cwd := t.TempDir(), t.TempDir()
 	lines := strings.Join([]string{
 		fmt.Sprintf(`{"type":"session","id":"nested","cwd":%q}`, cwd),

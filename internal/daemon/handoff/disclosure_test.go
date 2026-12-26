@@ -8,6 +8,7 @@ import (
 )
 
 func TestMarkdownAndCredentialBoundaries(t *testing.T) {
+	t.Parallel()
 	task := "Revise the example:\n```go\nprintln(2)\n```\n" + strings.Repeat("one safe requirement\n", 10)
 	t1, a, r, e := ExportText("user", task)
 	require.That(t, t1 == task && a && r && e == nil, "lost user constraints")
@@ -25,6 +26,7 @@ func TestMarkdownAndCredentialBoundaries(t *testing.T) {
 }
 
 func TestCopiedReceiptDoesNotBlockHandoff(t *testing.T) {
+	t.Parallel()
 	const id = "0123456789abcdef0123456789abcdef"
 	text := "待结算 · Codex · gpt-6.3-astra · " + id + " 查询回执\n" +
 		"Pending · Codex · gpt-6.3-astra · " + id + " Check receipt\n" +
@@ -38,6 +40,7 @@ func TestCopiedReceiptDoesNotBlockHandoff(t *testing.T) {
 }
 
 func TestHandoffVerboseTextAndExcludedLogs(t *testing.T) {
+	t.Parallel()
 	for _, tag := range []string{"text", "console", "log"} {
 		block := "```" + tag + "\nSERVICE_TOKEN=do-not-export\n```"
 		text, allowed, required, err := ExportText("assistant", block)
@@ -54,5 +57,40 @@ func TestHandoffVerboseTextAndExcludedLogs(t *testing.T) {
 			text, allowed, required, err := ExportText(role, v)
 			require.That(t, err == nil && allowed && required == (role == "user") && text == want, "verbose credential escaped or public text lost", err)
 		}
+	}
+}
+
+func TestBasicAuthCarriers(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"curl -u one:samplePW host", "curl -uone:samplePW host", "curl --user one:samplePW host", "curl --user=one:samplePW host", "open ftp://one:samplePW@example.test:123/path"} {
+		s, ok, _, err := ExportText("user", v)
+		require.That(t, err == nil && ok && !strings.Contains(s, "samplePW"), "literal carrier escaped")
+	}
+	for _, v := range []string{"curl --user='one:two words'", "curl -u one:$VALUE", "https://one:two@odd@host", "curl -u one:samplePW host; repeat samplePW"} {
+		s, ok, _, err := ExportText("assistant", v)
+		require.That(t, s == "[redacted]" && ok && err == nil, "ambiguous carrier did not fail closed")
+	}
+	for _, v := range []string{"show -u username", "show -u -u", "curl -u 'username' https://example.test", "email user@example.test", "curl --user someone@example.test host"} {
+		s, ok, _, err := ExportText("user", v)
+		require.That(t, s == v && ok && err == nil, "ordinary text changed")
+	}
+}
+
+func TestR5CurlCredentialScope(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{"-su", "-sSu", "-Lu", "-#su", "--user"} {
+		for _, separator := range []string{" ", " \\\n  "} {
+			v := "run /usr/bin/curl " + arg + separator + "name:fixturePW host"
+			got, ok, _, err := ExportText("user", v)
+			require.Thatf(t, err == nil && ok && got == strings.Replace(v, "name:fixturePW", "[redacted]", 1), "missed %s", arg)
+		}
+	}
+	for _, v := range []string{"curl -su 'name:two words' host", "curl -sSuname:$VALUE host", "curl -su $USERPASS", "curl '-Lu' name:words host", "curl -s\"u\" name:words host", "curl -su name:one&two", "curl -su name:first host; echo first"} {
+		s, ok, _, err := ExportText("assistant", v)
+		require.That(t, err == nil && s == "[redacted]" && ok, "ambiguous operand allowed", v)
+	}
+	for _, v := range []string{"git push -u origin main", "git push -u https://example.test/repo main", "git --user demo:value", "sort -u", "curl example.test;git push -u https://example.test/repo main", "curl example.test\nsort -u", "curl -Xuser:fixture-method host"} {
+		s, ok, _, err := ExportText("user", v)
+		require.That(t, err == nil && s == v && ok, "unrelated option changed", v)
 	}
 }

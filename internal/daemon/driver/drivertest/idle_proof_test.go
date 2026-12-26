@@ -9,6 +9,7 @@ import (
 )
 
 func TestIdleProofExcludesBinding(t *testing.T) {
+	t.Parallel()
 	for _, errProof := range []error{nil, driver.ErrBusy} {
 		f := New(Config{IdleProofError: errProof})
 		k := f.Seed("thread", "/cwd", "", nil)

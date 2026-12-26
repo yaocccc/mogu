@@ -12,6 +12,7 @@ import (
 )
 
 func TestQuestionScope(t *testing.T) {
+	t.Parallel()
 	p := params{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/work", Command: "ls -l"}
 	q, e := ask("item/commandExecution/requestApproval", p, "")
 	require.That(t, e == nil && q.message == "/work\nls -l" && q.method == "confirm", q, e)
@@ -40,6 +41,7 @@ func TestQuestionScope(t *testing.T) {
 
 // Codex 0.177 marks local requests and lists the decisions a client may send.
 func TestLocalCommandDecisions(t *testing.T) {
+	t.Parallel()
 	base := params{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: "/work", Command: "ls", EnvironmentID: "local"}
 	for raw, deny := range map[string]string{
 		``:     "decline",
@@ -76,6 +78,7 @@ func TestLocalCommandDecisions(t *testing.T) {
 }
 
 func TestManagedNetworkApprovalScope(t *testing.T) {
+	t.Parallel()
 	const method = "item/commandExecution/requestApproval"
 	const envelope = `{"threadId":"t","turnId":"u","itemId":"i","kind":"command","availableDecisions":["accept","acceptForSession","cancel"],"networkApprovalContext":{"host":"example.org","protocol":"https"}}`
 	offered := func(raw string) bool {
@@ -111,6 +114,7 @@ func TestManagedNetworkApprovalScope(t *testing.T) {
 
 // Path components are checked separately so deep directories are not one long token.
 func TestDeepPathVisible(t *testing.T) {
+	t.Parallel()
 	deep := "/home/developer/workspace/sample-project"
 	p := params{ThreadID: "thread", TurnID: "turn", ItemID: "item", Cwd: deep, Command: "ls"}
 	q, e := ask("item/commandExecution/requestApproval", p, "")
@@ -131,6 +135,7 @@ func TestDeepPathVisible(t *testing.T) {
 // Never advertise or grant unrepresentable scopes. Exercise the complete
 // transport/turn path including a server blocked on an answer BEFORE the ACK.
 func TestUnrepresentedRequestFailsClosed(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"command", "file", "permissions", "input"} {
 		t.Run(kind, func(t *testing.T) {
 			r, b := openConfigured(t, `{"requests":["`+kind+`"],"approvalBeforeAck":true,"unsupportedRequest":true}`)

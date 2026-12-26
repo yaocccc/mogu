@@ -11,6 +11,7 @@ import (
 // A private checkpoint and tool name are not session UI inputs.
 // A tool result must still survive both ordinary history and live replay.
 func TestPlanToolIsOrdinaryTranscriptData(t *testing.T) {
+	t.Parallel()
 	const private = `{"type":"custom","id":"state","parentId":null,"customType":"example.state","data":{"version":1,"plan":[{"id":"p","goal":"private","status":"pending"}]}}`
 	const details = `{"plan":[{"id":"a","goal":"Inspect","status":"completed"}]}`
 	const result = `{"role":"toolResult","toolName":"update_plan","toolCallId":"call","content":[{"type":"text","text":"updated"}],"details":` + details + `}`

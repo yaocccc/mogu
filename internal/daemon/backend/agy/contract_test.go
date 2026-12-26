@@ -27,6 +27,7 @@ func fakeAgyBin(t testing.TB) string {
 }
 
 func TestDriverContract(t *testing.T) {
+	t.Parallel()
 	bin := fakeAgyBin(t)
 	drivertest.RunContract(t, func(t *testing.T) drivertest.Fixture {
 		t.Helper()

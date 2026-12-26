@@ -9,6 +9,7 @@ import (
 )
 
 func TestSnapshotChangesAndErrorsAreAtomic(t *testing.T) {
+	t.Parallel()
 	var s State
 	require.NoError(t, s.LoadState(json.RawMessage(`{"sessionId":"one","sessionFile":"one.jsonl"}`)))
 	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
@@ -39,6 +40,7 @@ func TestSnapshotChangesAndErrorsAreAtomic(t *testing.T) {
 }
 
 func TestSnapshotExplicitLeaf(t *testing.T) {
+	t.Parallel()
 	const entries = `{"entries":[{"type":"message","id":"u","message":{"role":"user","content":"question"}}]`
 	for _, tc := range []struct{ suffix, selected string }{
 		{`,"leafId":"u"}`, "u"},
@@ -58,6 +60,7 @@ func TestSnapshotExplicitLeaf(t *testing.T) {
 }
 
 func TestSnapshotRejectsMissingOrNullEntries(t *testing.T) {
+	t.Parallel()
 	var s State
 	require.NoError(t, s.LoadState(json.RawMessage(`{"sessionId":"one","sessionFile":"one.jsonl"}`)))
 	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))

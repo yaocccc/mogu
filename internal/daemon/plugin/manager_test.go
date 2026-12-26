@@ -50,6 +50,7 @@ func newTestManager(t *testing.T) (*Manager, string) {
 }
 
 func TestPluginLifecycle(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var n atomic.Int32
 	var m *Manager
@@ -96,6 +97,7 @@ func TestPluginLifecycle(t *testing.T) {
 }
 
 func TestPluginOptionalLifecycle(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	for _, hooks := range []string{"", `onUnload=function(m) m.config.done = true end`, `
 		onLoad=function(m) m.config.loaded = m end,
@@ -112,6 +114,7 @@ func TestPluginOptionalLifecycle(t *testing.T) {
 }
 
 func TestPluginSpecErrors(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", sample)
 	require.NoError(t, m.ReloadOne("demo"))
@@ -134,6 +137,7 @@ func TestPluginSpecErrors(t *testing.T) {
 }
 
 func TestInvalidConfigurationAndSource(t *testing.T) {
+	t.Parallel()
 	for _, ids := range [][]string{{""}, {"foo", "foo"}, {"a.b"}, {"../secret"}, {"X"}, {strings.Repeat("x", 33)}, make([]string, 17)} {
 		err := ValidateIDs(ids)
 		require.Thatf(t, err != nil && !strings.Contains(err.Error(), "secret"), "%q: %v", ids, err)
@@ -174,6 +178,7 @@ func TestInvalidConfigurationAndSource(t *testing.T) {
 }
 
 func TestUnicodeCommandNames(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	long := strings.Repeat("待", 32)
 	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
@@ -204,6 +209,7 @@ end}`)
 	require.That(t, m.Reload([]string{"demo"}) != nil, "unicode card name accepted")
 }
 
+// Not parallel: exercises real Lua callback wall-clock budgets.
 func TestBoundedCallbacksAndErrors(t *testing.T) {
 	m, dir := newTestManager(t)
 	write(t, dir, "slow.lua", `return {id="slow", description="Test", onLoad=function() while true do end end}`)
@@ -243,6 +249,7 @@ end, onUnload=function() while true do end end}`)
 }
 
 func TestSparseIntegerKeysUseHash(t *testing.T) {
+	t.Parallel()
 	// Check the cap first: without it the plugin below would allocate ~300 MiB.
 	require.Thatf(t, lua.MaxArrayIndex == maxArrayIndex, "MaxArrayIndex = %d", lua.MaxArrayIndex)
 	m, dir := newTestManager(t)
@@ -265,6 +272,7 @@ end}`)
 }
 
 func TestConcurrentClose(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write(t, dir, "demo.lua", sample)
 	m := New(dir, nil)

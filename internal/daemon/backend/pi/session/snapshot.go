@@ -141,7 +141,7 @@ func snapshotFromEntries(entries []entry, leaf string, presentation, withPreview
 	if err != nil {
 		return nil, err
 	}
-	return snapshotFromIndex(entries, leaf, index, "", presentation, false, false, withPreview)
+	return snapshotFromIndex(entries, leaf, index, "", presentation, false, false, withPreview, 0, 0)
 }
 
 func entryIndex(entries []entry) (map[string]int, error) {
@@ -157,14 +157,20 @@ func entryIndex(entries []entry) (map[string]int, error) {
 	return index, nil
 }
 
-func snapshotFromIndex(entries []entry, leaf string, index map[string]int, after string, presentation, measure, ephemeral, withPreview bool) (*parsedBranch, error) {
+func snapshotFromIndex(entries []entry, leaf string, index map[string]int, after string, presentation, measure, ephemeral, withPreview bool, maxBytes, maxEntries int) (*parsedBranch, error) {
 	c := &parsedBranch{
 		leaf:     leaf,
 		path:     make([]entry, 0, len(entries)),
 		pathIDs:  make(map[string]bool, len(entries)),
 		messages: make(map[string]decodedMessage, len(entries)),
 	}
-	remaining := contextByteLimit
+	if maxBytes <= 0 {
+		maxBytes = contextByteLimit
+	}
+	if maxEntries <= 0 {
+		maxEntries = contextEntryLimit
+	}
+	remaining := maxBytes
 	eligible := measure && presentation
 	include := true
 	for id := c.leaf; id != ""; {
@@ -181,7 +187,7 @@ func snapshotFromIndex(entries []entry, leaf string, index map[string]int, after
 			remaining -= e.contextBytes()
 			// A skipped checkpoint or edit must invalidate the whole replay,
 			// not silently restore an earlier system declaration.
-			eligible = remaining >= 0 && len(c.path) < contextEntryLimit && (!e.needsContextFields() || e.Fields != nil)
+			eligible = remaining >= 0 && len(c.path) < maxEntries && (!e.needsContextFields() || e.Fields != nil)
 		}
 		if id == after {
 			include = false

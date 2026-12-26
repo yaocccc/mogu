@@ -10,6 +10,7 @@ import (
 )
 
 func TestForkPlanOwnsPrefixAndRevalidatesSource(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	var pretty bytes.Buffer
 	require.NoError(t, json.Indent(&pretty, snapshot, "", "  "))

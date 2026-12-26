@@ -26,9 +26,53 @@ const (
 	maxLiveDialogs   = 16
 )
 
+type projectorLimits struct {
+	maxItems     int
+	maxTurnBytes int
+	maxToolBytes int
+	maxItemBytes int
+	maxArgsBytes int
+}
+
+func (l projectorLimits) items() int {
+	if l.maxItems > 0 {
+		return l.maxItems
+	}
+	return maxLiveItems
+}
+
+func (l projectorLimits) turnBytes() int {
+	if l.maxTurnBytes > 0 {
+		return l.maxTurnBytes
+	}
+	return maxLiveTurnBytes
+}
+
+func (l projectorLimits) toolBytes() int {
+	if l.maxToolBytes > 0 {
+		return l.maxToolBytes
+	}
+	return maxLiveToolBytes
+}
+
+func (l projectorLimits) itemBytes() int {
+	if l.maxItemBytes > 0 {
+		return l.maxItemBytes
+	}
+	return maxLiveItemBytes
+}
+
+func (l projectorLimits) argsBytes() int {
+	if l.maxArgsBytes > 0 {
+		return l.maxArgsBytes
+	}
+	return maxLiveArgsBytes
+}
+
 type turnProjector struct {
 	op         string
 	prompt     [sha256.Size]byte
+	limits     projectorLimits
 	items      []view.Item
 	outputIdx  int
 	msgIdx     int // latest assistant, even if tools follow it
@@ -78,16 +122,17 @@ func liveTail(s string, limit int) string {
 	return s[start:]
 }
 
-func appendLiveText(buf *strings.Builder, add string) string {
-	if buf.Len()+len(add) > maxLiveItemBytes {
+func appendLiveText(buf *strings.Builder, add string, maxBytes int) string {
+	if buf.Len()+len(add) > maxBytes {
 		// Leave room for more deltas instead of copying half a MiB per token.
 		// Reset starts fresh storage: older frames still reference the old string.
-		const room = maxLiveItemBytes - len(liveTruncated)
+		room := maxBytes - len(liveTruncated)
 		old := buf.String()
 		buf.Reset()
 		buf.WriteString(liveTruncated)
 		if len(add) < room {
-			buf.WriteString(liveTail(old, room-max(len(add), 64<<10)))
+			headroom := min(64<<10, room/2)
+			buf.WriteString(liveTail(old, room-max(len(add), headroom)))
 		} else {
 			add = liveTail(add, room)
 		}
@@ -122,7 +167,7 @@ func (p *turnProjector) appendAssistantText(text string, thinking bool) bool {
 		field, buf = &it.Thinking, &p.thinkBuf
 	}
 	before := len(*field)
-	*field = appendLiveText(buf, add)
+	*field = appendLiveText(buf, add, p.limits.itemBytes())
 	p.totalBytes += len(*field) - before
 	p.trim(p.msgIdx)
 	return true
@@ -164,8 +209,9 @@ func (p *turnProjector) oldest(keep int, dropRow bool) int {
 // The prompt, latest assistant (both fields), current update and even a
 // full window of markers always fit, so an over-budget frame has a victim.
 func (p *turnProjector) trim(keep int) {
-	for len(p.items) > maxLiveItems || p.totalBytes > maxLiveTurnBytes {
-		dropRow := len(p.items) > maxLiveItems
+	maxItems, maxTurn := p.limits.items(), p.limits.turnBytes()
+	for len(p.items) > maxItems || p.totalBytes > maxTurn {
+		dropRow := len(p.items) > maxItems
 		victim := p.oldest(keep, dropRow)
 		it := &p.items[victim]
 		p.totalBytes -= liveBytes(it)
@@ -222,14 +268,15 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 		it.ToolName = strings.Clone(name)
 		changed = true
 	}
-	if len(args) > 0 && len(args) <= maxLiveArgsBytes && !bytes.Equal(args, it.Arguments) {
+	if len(args) > 0 && len(args) <= p.limits.argsBytes() && !bytes.Equal(args, it.Arguments) {
 		// extractToolArgs returns an owned buffer; published frames share it read-only.
 		it.Arguments = args
 		changed = true
 	}
 	clean := store.Sanitize(output, 0)
-	if len(clean) > maxLiveToolBytes {
-		clean = liveTruncated + liveTail(clean, maxLiveToolBytes-len(liveTruncated))
+	maxTool := p.limits.toolBytes()
+	if len(clean) > maxTool {
+		clean = liveTruncated + liveTail(clean, maxTool-len(liveTruncated))
 	}
 	if clean != "" && clean != it.Text {
 		it.Text = strings.Clone(clean)

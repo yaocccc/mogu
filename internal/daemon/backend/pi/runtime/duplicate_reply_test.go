@@ -6,6 +6,7 @@ import (
 )
 
 func TestConflictingReceiptEnvelope(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`{"type":"response","id":"a","command":"prompt","success":true,"success":false}`,
 		`{"type":"response","id":"a","command":"prompt","success":false,"Success":true}`,

@@ -9,6 +9,7 @@ import (
 )
 
 func TestPiUsageRevision(t *testing.T) {
+	t.Parallel()
 	revision := func(views ...*toolview.Template) string {
 		return toolview.New(views...).UsageRevision("pi")
 	}

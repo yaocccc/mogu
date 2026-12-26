@@ -13,6 +13,7 @@ import (
 )
 
 func TestIdleProofTracksFileVersionAndLiveBinding(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	p, err := f.d.AcquireIdle(t.Context(), f.k)
 	require.NoError(t, err)
@@ -38,6 +39,7 @@ func TestIdleProofTracksFileVersionAndLiveBinding(t *testing.T) {
 }
 
 func TestPiSessionIgnoresInaccessibleLegacyRegistry(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	// A plain file in place of the old directory prevents traversing it even
 	// in privileged test environments. Nothing may replace or remove it.
@@ -58,6 +60,7 @@ func TestPiSessionIgnoresInaccessibleLegacyRegistry(t *testing.T) {
 }
 
 func TestIdleProofDetectsNewAlias(t *testing.T) {
+	t.Parallel()
 	// Create the alias only after the proof has verified the sole native link.
 	f := setup(t)
 	proof, err := f.d.AcquireIdle(t.Context(), f.k)
@@ -71,6 +74,7 @@ func TestIdleProofDetectsNewAlias(t *testing.T) {
 }
 
 func TestIdleProofBranchEvidenceOutcomes(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		stop string
 		want driver.TurnOutcome

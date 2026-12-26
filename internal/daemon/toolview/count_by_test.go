@@ -21,6 +21,7 @@ func countByTitle(t *testing.T, title, tasks string) []view.PluginSpan {
 }
 
 func TestToolViewCountBy(t *testing.T) {
+	t.Parallel()
 	withMissing := `{"countBy":"details.tasks","key":".mode","missing":"task","tone":"muted","bold":true}`
 	plain := `{"countBy":"details.tasks","key":".mode"}`
 	cases := []struct{ title, tasks, want string }{
@@ -55,6 +56,7 @@ func TestToolViewCountBy(t *testing.T) {
 }
 
 func TestToolViewCountByGroupLimit(t *testing.T) {
+	t.Parallel()
 	items := func(n int) string {
 		parts := make([]string, n)
 		for i := range parts {
@@ -78,6 +80,7 @@ func TestToolViewCountByGroupLimit(t *testing.T) {
 }
 
 func TestToolViewCountByRejected(t *testing.T) {
+	t.Parallel()
 	for i, title := range []string{
 		`{"countBy":"details.tasks"}`, `{"countBy":"details.tasks","key":"details.mode"}`,
 		`{"countBy":"details.tasks","key":".mode","missing":""}`, `{"countBy":"details.tasks","key":".mode","missing":"a b"}`,

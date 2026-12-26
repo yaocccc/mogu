@@ -24,6 +24,7 @@ type workerSnapshot struct {
 }
 
 func TestCodexCollabWorkerDisplay(t *testing.T) {
+	t.Parallel()
 	s, err := native.NewScope(t.TempDir(), "")
 	require.NoError(t, err)
 	k, err := s.Key("thread")

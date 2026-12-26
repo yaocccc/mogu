@@ -29,6 +29,22 @@ type liveRun struct {
 	bytes, deltas int
 	messageBase   int
 	reported      map[string]liveReport
+	maxBytes      int
+	maxRows       int
+}
+
+func (l *liveRun) byteLimit() int {
+	if l.maxBytes > 0 {
+		return l.maxBytes
+	}
+	return maxLiveBytes
+}
+
+func (l *liveRun) rowLimit() int {
+	if l.maxRows > 0 {
+		return l.maxRows
+	}
+	return maxLiveRows
 }
 
 type liveReport struct {
@@ -51,7 +67,7 @@ func (r *runEvents) invalidRecord(raw json.RawMessage) (driver.Event, bool) {
 func (r *runEvents) toolOccurrence(record session.ActorRecord) (driver.Event, bool) {
 	m := record.Decoded
 	id := m.ToolCallID
-	if id == "" || len(id) > 4096 || len(record.Raw) > maxLiveBytes {
+	if id == "" || len(id) > 4096 || len(record.Raw) > r.live.byteLimit() {
 		return driver.Event{}, false
 	}
 	start := m.Type == "tool_execution_start"
@@ -80,7 +96,7 @@ func (r *runEvents) toolOccurrence(record session.ActorRecord) (driver.Event, bo
 	} else if m.ToolName != "" && len(m.ToolName) <= 4096 {
 		name = m.ToolName
 	}
-	if retained || len(l.reported) < maxLiveRows {
+	if retained || len(l.reported) < l.rowLimit() {
 		prior.name = name
 		prior.ended = end
 		prior.otherID = end && m.Result != nil && m.Result.ToolCallID != "" && m.Result.ToolCallID != id
@@ -128,16 +144,17 @@ func (r *runEvents) apply(record session.ActorRecord, e *driver.Event) {
 // rather than trimming Items while keeping an unbounded backing history.
 func (l *liveRun) admit(record session.ActorRecord) bool {
 	m := record.Decoded
+	maxBytes, maxRows := l.byteLimit(), l.rowLimit()
 	n, deltas := len(record.Raw), l.deltas
 	if m.Type == "message_update" && (len(m.Message) == 0 || string(m.Message) == "null") {
 		u := m.AssistantMessageEvent
-		if u.ContentIndex < 0 || u.ContentIndex >= maxLiveRows {
+		if u.ContentIndex < 0 || u.ContentIndex >= maxRows {
 			return false
 		}
 		switch u.Type {
 		case "text_delta", "thinking_delta", "toolcall_delta":
 			n = len(u.Delta)
-			if n > maxLiveBytes-deltas {
+			if n > maxBytes-deltas {
 				return false
 			}
 			deltas += n
@@ -146,21 +163,21 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 			return false
 		}
 	}
-	if n > maxLiveBytes {
+	if n > maxBytes {
 		return false
 	}
-	full := max(l.state.MessageCount, len(l.state.Items)) >= maxLiveRows
+	full := max(l.state.MessageCount, len(l.state.Items)) >= maxRows
 	total := l.bytes + n
-	if !full && total > 2*maxLiveBytes {
+	if !full && total > 2*maxBytes {
 		// Repeated progress and whole-message snapshots overwrite payload.
 		// Check what would actually remain before discarding the prefix.
 		total = l.state.LiveBytesAfter(m)
 	}
-	if full || total > 2*maxLiveBytes {
+	if full || total > 2*maxBytes {
 		// Local IDs keep their serial across windows. Offset only the
 		// completed prefix, never the in-flight message or a replay.
 		next, used, continues := l.state.NextLiveWindow(m)
-		if used+n > 2*maxLiveBytes || !continues && max(next.MessageCount, len(next.Items)) >= maxLiveRows {
+		if used+n > 2*maxBytes || !continues && max(next.MessageCount, len(next.Items)) >= maxRows {
 			return false
 		}
 		l.messageBase += l.state.MessageCount - next.MessageCount
@@ -174,7 +191,7 @@ func (l *liveRun) frame(parent string) *driver.LiveFrame {
 	// Publish fresh item headers; strings and the session's immutable payloads
 	// are shared across frames.
 	items := l.state.Items
-	items = items[max(0, len(items)-maxLiveRows):]
+	items = items[max(0, len(items)-l.rowLimit()):]
 	out := make([]view.Item, 0, len(items))
 	for _, item := range items {
 		if item.MessageIndex > 0 {

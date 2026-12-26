@@ -2,6 +2,7 @@ package pi
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -9,8 +10,21 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestPiLiveWindowRows(t *testing.T) {
+func testLiveRun(t *testing.T) runEvents {
+	t.Helper()
+	require.That(t, maxLiveBytes == 4<<20 && maxLiveRows == 512, "production live window constants changed")
 	var r runEvents
+	if os.Getenv("MOGU_STRESS") != "1" {
+		r.live.maxBytes = 72 << 10
+		r.live.maxRows = 32
+	}
+	return r
+}
+
+func TestPiLiveWindowRows(t *testing.T) {
+	t.Parallel()
+	r := testLiveRun(t)
+	maxRows := r.live.rowLimit()
 	translated(t, &r, `{"type":"agent_start"}`)
 	message := func(n int) string {
 		return fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","content":"reply %d"}}`, n)
@@ -18,30 +32,36 @@ func TestPiLiveWindowRows(t *testing.T) {
 	first := translated(t, &r, message(1))
 	require.That(t, first.Live != nil && len(first.Live.Items) == 1 && first.Live.Items[0].ID != "", first.Live)
 	id := first.Live.Items[0].ID
-	for n := 2; n < 512; n++ {
+	for n := 2; n < maxRows; n++ {
 		translated(t, &r, message(n))
 	}
-	full := translated(t, &r, message(512))
-	roll := translated(t, &r, message(513))
-	next := translated(t, &r, message(514))
+	full := translated(t, &r, message(maxRows))
+	roll := translated(t, &r, message(maxRows+1))
+	next := translated(t, &r, message(maxRows+2))
 	require.That(t, full.Live != nil && roll.Live != nil && next.Live != nil, "missing row boundary frame")
-	require.That(t, full.Live.MessageCount == 512 && len(full.Live.Items) == 512 && full.Live.Items[511].MessageIndex == 512, full.Live.MessageCount)
+	require.That(t, full.Live.MessageCount == maxRows && len(full.Live.Items) == maxRows && full.Live.Items[maxRows-1].MessageIndex == maxRows, full.Live.MessageCount)
 	require.That(t, len(roll.Live.Items) == 1 && roll.Live.Items[0].ID != id && roll.TurnID == first.TurnID, id, roll.Live)
-	require.That(t, roll.Live.MessageCount == 513 && roll.Live.Items[0].MessageIndex == 513, roll.Live)
-	require.That(t, next.Live.MessageCount == 514 && len(next.Live.Items) == 2, next.Live)
+	require.That(t, roll.Live.MessageCount == maxRows+1 && roll.Live.Items[0].MessageIndex == maxRows+1, roll.Live)
+	require.That(t, next.Live.MessageCount == maxRows+2 && len(next.Live.Items) == 2, next.Live)
 	a, b := next.Live.Items[0], next.Live.Items[1]
-	require.That(t, a.ID == roll.Live.Items[0].ID && a.MessageIndex == 513 && b.MessageIndex == 514 && b.ID != full.Live.Items[1].ID, a, b)
+	require.That(t, a.ID == roll.Live.Items[0].ID && a.MessageIndex == maxRows+1 && b.MessageIndex == maxRows+2 && b.ID != full.Live.Items[1].ID, a, b)
 	require.That(t, first.Live.MessageCount == 1 && first.Live.Items[0].ID == id && first.Live.Items[0].Text == "reply 1" && first.Live.Items[0].MessageIndex == 1, first.Live)
 }
 
 func TestPiLiveWindowBoundProgress(t *testing.T) {
-	var r runEvents
+	t.Parallel()
+	r := testLiveRun(t)
+	maxBytes := r.live.byteLimit()
 	translated(t, &r, `{"type":"agent_start"}`)
 	translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"prompt"}}`)
 	translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"checking"},{"type":"toolCall","id":"t","name":"bash"}],"usage":{"input":21,"output":7}}}`)
 	start := translated(t, &r, `{"type":"tool_execution_start","toolCallId":"t","toolName":"bash","args":{"command":"build"}}`)
-	padding := strings.Repeat("x", 50<<10)
-	for i := 0; i < 164; i++ {
+	padSize, rounds := 4096, 40
+	if os.Getenv("MOGU_STRESS") == "1" {
+		padSize, rounds = 50<<10, 164
+	}
+	padding := strings.Repeat("x", padSize)
+	for i := 0; i < rounds; i++ {
 		output := fmt.Sprintf("%d:%s", i, padding)
 		e := translated(t, &r, `{"type":"tool_execution_update","toolCallId":"t","toolName":"bash","partialResult":{"content":[{"type":"text","text":"`+output+`"}]}}`)
 		require.That(t, e.Live.MessageCount == 2 && len(e.Live.Items) == 3, i, e.Live.MessageCount, len(e.Live.Items))
@@ -49,7 +69,7 @@ func TestPiLiveWindowBoundProgress(t *testing.T) {
 		require.That(t, user.ID == start.Live.Items[0].ID && user.MessageIndex == 1 && user.Text == "prompt", user)
 		require.That(t, reply.ID == start.Live.Items[1].ID && reply.MessageIndex == 2 && reply.Text == "checking", reply)
 		require.That(t, tool.ID == start.Live.Items[2].ID && tool.MessageIndex == 2 && tool.Running && tool.Text == output, i)
-		require.That(t, r.live.bytes <= 2*maxLiveBytes && e.State.Working.Active && e.State.Working.Output == 7, r.live.bytes, e.State.Working)
+		require.That(t, r.live.bytes <= 2*maxBytes && e.State.Working.Active && e.State.Working.Output == 7, r.live.bytes, e.State.Working)
 	}
 	end := translated(t, &r, `{"type":"tool_execution_end","toolCallId":"t","result":{"content":"done"}}`)
 	require.That(t, len(end.Live.Items) == 3 && end.Live.Items[2].Text == "done" && !end.Live.Items[2].Running, len(end.Live.Items))
@@ -57,12 +77,15 @@ func TestPiLiveWindowBoundProgress(t *testing.T) {
 }
 
 func TestPiLiveWindowOversizedEnd(t *testing.T) {
+	t.Parallel()
 	const start = `{"type":"message_start","message":{"role":"assistant","content":[]}}`
 	const next = `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"next"}}`
-	large := strings.Repeat("x", maxLiveBytes)
+	base := testLiveRun(t)
+	large := strings.Repeat("x", base.live.byteLimit())
 	for _, tc := range []struct{ name, partial string }{{"delta_limit", large}, {"repeated_start", "partial"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			var r runEvents
+			t.Parallel()
+			r := testLiveRun(t)
 			translated(t, &r, `{"type":"agent_start"}`)
 			translated(t, &r, start)
 			first := translated(t, &r, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"`+tc.partial+`"}}`)
@@ -84,19 +107,22 @@ func TestPiLiveWindowOversizedEnd(t *testing.T) {
 // Fill one native event to the per-event cap with retained private payload.
 func fullLiveEvent(t *testing.T, r *runEvents, raw string) driver.Event {
 	t.Helper()
-	raw = strings.Replace(raw, "...", strings.Repeat("x", maxLiveBytes-len(raw)+3), 1)
+	maxBytes := r.live.byteLimit()
+	raw = strings.Replace(raw, "...", strings.Repeat("x", maxBytes-len(raw)+3), 1)
 	e, ok := r.translate([]byte(raw))
-	require.That(t, ok && len(raw) == maxLiveBytes, "rejected full event", len(raw))
+	require.That(t, ok && len(raw) == maxBytes, "rejected full event", len(raw))
 	return e
 }
 
 func TestPiLiveWindowBytes(t *testing.T) {
-	var r runEvents
+	t.Parallel()
+	r := testLiveRun(t)
+	maxBytes := r.live.byteLimit()
 	translated(t, &r, `{"type":"agent_start"}`)
 	first := fullLiveEvent(t, &r, `{"type":"message_end","message":{"role":"assistant","details":"...","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}`)
 	require.That(t, first.Live != nil && first.Live.MessageCount == 1 && len(first.Live.Items) == 2, first.Live)
 	full := fullLiveEvent(t, &r, `{"type":"tool_execution_start","toolCallId":"t","toolName":"worker","args":{"data":"..."}}`)
-	require.That(t, r.live.bytes == 2*maxLiveBytes, r.live.bytes)
+	require.That(t, r.live.bytes == 2*maxBytes, r.live.bytes)
 	require.That(t, full.Live != nil && full.Live.MessageCount == 1 && len(full.Live.Items) == 3, "missing frame at byte limit")
 	// Replacing the arguments fits; adding independent details to them does not.
 	replaced := fullLiveEvent(t, &r, `{"type":"tool_execution_update","toolCallId":"t","toolName":"worker","args":{"updated":"..."}}`)
@@ -119,17 +145,22 @@ func TestPiLiveWindowBytes(t *testing.T) {
 }
 
 func TestPiLiveWindowActive(t *testing.T) {
+	t.Parallel()
+	base := testLiveRun(t)
+	maxRows := base.live.rowLimit()
 	for _, tc := range []struct {
 		name  string
 		count int
 		start bool
 	}{
-		{"rows", maxLiveRows, false},
-		{"empty_start", maxLiveRows, true},
+		{"rows", maxRows, false},
+		{"empty_start", maxRows, true},
 		{"bytes", 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var r runEvents
+			t.Parallel()
+			r := testLiveRun(t)
+			maxBytes, maxRows := r.live.byteLimit(), r.live.rowLimit()
 			translated(t, &r, `{"type":"agent_start"}`)
 			for i := 1; i < tc.count; i++ {
 				translated(t, &r, fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","content":"m%d"}}`, i))
@@ -139,7 +170,7 @@ func TestPiLiveWindowActive(t *testing.T) {
 				require.That(t, start.Live.MessageCount == tc.count, start.Live.MessageCount)
 			}
 			if tc.name == "bytes" {
-				r.live.bytes = 2*maxLiveBytes - 2
+				r.live.bytes = 2*maxBytes - 2
 			}
 			const end = `{"type":"message_end","message":{"role":"assistant","content":"abcd"}}`
 			first := translated(t, &r, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ab"}}`)
@@ -151,12 +182,12 @@ func TestPiLiveWindowActive(t *testing.T) {
 			} {
 				if tc.name == "bytes" && raw == end {
 					// Force a byte check on the final snapshot and its replay.
-					r.live.bytes = 2 * maxLiveBytes
+					r.live.bytes = 2 * maxBytes
 				}
 				e := translated(t, &r, raw)
 				b := e.Live.Items[len(e.Live.Items)-1]
 				require.That(t, e.Live.MessageCount == tc.count && b.MessageIndex == tc.count && b.ID == a.ID && b.Text == "abcd" && b.Running == (raw != end), b)
-				require.That(t, r.live.bytes <= 2*maxLiveBytes && len(e.Live.Items) <= maxLiveRows, r.live.bytes)
+				require.That(t, r.live.bytes <= 2*maxBytes && len(e.Live.Items) <= maxRows, r.live.bytes)
 			}
 			next := translated(t, &r, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"next"}}`)
 			b := next.Live.Items[len(next.Live.Items)-1]
@@ -167,26 +198,29 @@ func TestPiLiveWindowActive(t *testing.T) {
 }
 
 func TestPiLiveWindowToolTail(t *testing.T) {
-	var r runEvents
+	t.Parallel()
+	r := testLiveRun(t)
+	maxBytes := r.live.byteLimit()
 	translated(t, &r, `{"type":"agent_start"}`)
 	fullLiveEvent(t, &r, `{"type":"message_end","message":{"role":"user","content":"prompt","details":"..."}}`)
 	first := fullLiveEvent(t, &r, `{"type":"message_start","message":{"role":"assistant","details":"...","content":[{"type":"toolCall","name":"read","id":"t"},{"type":"text","text":"a"}]}}`)
-	r.live.deltas = maxLiveBytes - 1
+	r.live.deltas = maxBytes - 1
 	start := translated(t, &r, `{"type":"tool_execution_start","toolName":"read","toolCallId":"t","args":{"path":"`+strings.Repeat("p", 1024)+`"}}`)
 	require.That(t, start.Live.MessageCount == 2 && len(start.Live.Items) == 2, len(start.Live.Items))
-	r.live.bytes = 2 * maxLiveBytes
+	r.live.bytes = 2 * maxBytes
 	const delta = `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"b"}}`
 	e := translated(t, &r, delta)
 	require.That(t, e.Live.MessageCount == 2 && len(e.Live.Items) == 2, e.Live)
 	tool, reply := e.Live.Items[0], e.Live.Items[1]
 	require.That(t, tool.ID == first.Live.Items[1].ID && tool.MessageIndex == 2 && tool.Running, tool)
 	require.That(t, reply.ID == first.Live.Items[2].ID && reply.MessageIndex == 2 && reply.Text == "ab", reply)
-	require.That(t, r.live.bytes > maxLiveBytes && r.live.bytes <= 2*maxLiveBytes, r.live.bytes)
+	require.That(t, r.live.bytes > maxBytes && r.live.bytes <= 2*maxBytes, r.live.bytes)
 	_, ok := r.translate([]byte(delta))
 	require.That(t, !ok, "window reset the cumulative delta limit")
 }
 
 func TestPiLiveRetryWorking(t *testing.T) {
+	t.Parallel()
 	var r runEvents
 	var runs int
 	r.live.working.NewExtensions = func() driver.ToolUsageObserver {

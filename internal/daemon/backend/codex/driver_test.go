@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,12 +45,17 @@ func setup(t testing.TB) *rig {
 	for _, n := range []string{"home", "codex", "work"} {
 		require.NoError(t, os.Mkdir(filepath.Join(r, n), 0700))
 	}
-	t.Setenv("HOME", filepath.Join(r, "home"))
-	t.Setenv("CODEX_HOME", filepath.Join(r, "codex"))
 	_, f, _, _ := runtime.Caller(0)
 	bin := filepath.Join(filepath.Dir(f), "../../../../tests/fake_codex_app_server.py")
 	d, e := New(Config{Bin: bin, Home: filepath.Join(r, "codex")})
 	require.NoError(t, e)
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "CODEX_HOME=") {
+			env = append(env, kv)
+		}
+	}
+	d.env = append(env, "HOME="+filepath.Join(r, "home"))
 	return &rig{d, r, filepath.Join(r, "codex"), filepath.Join(r, "work")}
 }
 func openConfigured(t *testing.T, config string) (*rig, *binding) {

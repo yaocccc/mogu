@@ -16,6 +16,7 @@ const notLoaded = `{"readError":{"code":-32600,"message":"thread not loaded: {id
 // A thread confirmed absent may never be deleted natively, and a missing
 // thread is never success outside the explicit missing-confirmation modes.
 func TestDeletionMissingEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		mode    driver.DeletionMode

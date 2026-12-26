@@ -9,6 +9,7 @@ import (
 )
 
 func TestCaptureMutationIdentityUsesOwnerSelectedFormat(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "history.session")
 	require.NoError(t, os.WriteFile(path, []byte("native history"), 0600))
 	info, err := os.Lstat(path)

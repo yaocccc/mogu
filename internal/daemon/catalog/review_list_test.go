@@ -14,6 +14,7 @@ func TestReviewListCursor(t *testing.T) {
 	t.Parallel()
 	for _, change := range []string{"scan", "activity", "hide", "restore", "cwd", "filter", "stable"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			s := testStore(t, "")
 			ctx := t.Context()
 			m := native("n", "first", "/cwd")
@@ -57,8 +58,10 @@ func TestReviewListCursor(t *testing.T) {
 }
 
 func TestReviewRebuildAfterBackupPublication(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"pair", "extra_link", "unknown_name", "unrelated_contents"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			state := filepath.Join(t.TempDir(), "s")
 			dir := filepath.Join(state, "sessions")
 			s := testStore(t, state)

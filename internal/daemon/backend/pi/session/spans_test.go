@@ -25,6 +25,7 @@ var historyLines = []string{
 }
 
 func TestNestedMessageSpans(t *testing.T) {
+	t.Parallel()
 	const body = `{"type":"message","id":"top","message":{"role":"toolResult","toolCallId":"read","toolName":"read","content":"public"}}
 {"type":"message","id":"child","parentId":"top","message":{"role":"toolResult","parentToolCallId":"parent","toolCallId":"read","toolName":"read","content":"private"}}
 {"type":"message","id":"nested","parentId":"child","parentToolCallId":"parent","message":{"role":"assistant","content":"private"}}
@@ -42,6 +43,7 @@ func TestNestedMessageSpans(t *testing.T) {
 }
 
 func TestMultiBackendPiProjectionSpans(t *testing.T) {
+	t.Parallel()
 	header := Header{Type: "session", ID: "fixture", Cwd: "/fixture"}
 	seen := map[string]int{}
 	spans := []driver.Span{{Through: "cut"}, {After: "cut", Through: "compact"}, {After: "compact", Through: "repeat"}}
@@ -77,6 +79,7 @@ func prepareTestFileSpans(t *testing.T, p SnapshotPreparation, path string, span
 }
 
 func TestMultiBackendPiBoundedFileIntegrity(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "fixture.jsonl")
 	const hdr = `{"type":"session","id":"fixture","cwd":"/fixture"}`
 	body := strings.Join(historyLines, "\n")
@@ -115,6 +118,7 @@ func TestMultiBackendPiBoundedFileIntegrity(t *testing.T) {
 }
 
 func TestPiColdDisplaySettings(t *testing.T) {
+	t.Parallel()
 	body := `{"type":"model_change","id":"a","modelId":"native-model","provider":"original"}
 {"type":"model_change","id":"sibling","parentId":"a","modelId":"other-model","provider":"wrong"}
 {"type":"thinking_level_change","id":"b","parentId":"a","thinkingLevel":"high"}
@@ -127,6 +131,7 @@ func TestPiColdDisplaySettings(t *testing.T) {
 }
 
 func TestPiNativeSettingsHistory(t *testing.T) {
+	t.Parallel()
 	header := Header{Type: "session", ID: "pi", Cwd: "/fixture"}
 	project := func(lines ...string) driver.History {
 		t.Helper()

@@ -10,6 +10,7 @@ import (
 )
 
 func TestMultiBackendClientCreateReservation(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	v := Intent{OperationID: "draft", Instance: "p", Kind: "pi", Namespace: "/test", CWD: "/project", ReservedPath: "dir/original.jsonl"}
@@ -31,6 +32,7 @@ func TestMultiBackendClientCreateReservation(t *testing.T) {
 }
 
 func TestMultiBackendClientCreateLostSetupResult(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)
@@ -59,6 +61,7 @@ func TestMultiBackendClientCreateLostSetupResult(t *testing.T) {
 }
 
 func TestMultiBackendNativeCreateRecovery(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)

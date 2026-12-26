@@ -14,6 +14,7 @@ import (
 )
 
 func TestCodexNativeNameUpdated(t *testing.T) {
+	t.Parallel()
 	key := driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}
 	req := driver.TitleRequest{Key: key, CWD: "/cwd", Modified: 1}
 	b := binding{d: &Driver{}, src: driver.Source{Key: key, Epoch: 1}, name: "Old", events: make(chan driver.Event, 4)}
@@ -38,6 +39,7 @@ func TestCodexNativeNameUpdated(t *testing.T) {
 // CachedTitle starts no metadata process (bin is empty here), honors the
 // catalog update time and storage scope, and is cleared by Forget.
 func TestCodexCachedTitleIsMemoryOnly(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "codex")
 	require.NoError(t, os.Mkdir(root, 0700))
 	s, err := native.NewScope(root, "")

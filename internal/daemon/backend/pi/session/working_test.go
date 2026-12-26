@@ -17,6 +17,7 @@ func (p *nestedToolProbe) ApplyToolDetails(name, id string, details json.RawMess
 }
 
 func TestNestedWorkingUsage(t *testing.T) {
+	t.Parallel()
 	const assistant = `"role":"assistant","content":[],"usage":{"input":90,"output":12}`
 	const delta = `"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"child"}`
 	for _, mode := range []string{"live", "replay"} {
@@ -66,6 +67,7 @@ func (overflowingUsage) ApplyToolDetails(string, string, json.RawMessage) {}
 func (overflowingUsage) Totals() (float64, float64)                       { return math.Inf(1), 1e308 }
 
 func TestWorkingUsageOverflowStillEncodes(t *testing.T) {
+	t.Parallel()
 	w := WorkingState{Active: true, Extensions: overflowingUsage{}}
 	w.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"assistant","usage":{"input":42,"output":1e308}}}`), time.Time{})
 	v := w.View()

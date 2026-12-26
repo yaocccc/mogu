@@ -9,6 +9,7 @@ import (
 )
 
 func TestStartupArgs(t *testing.T) {
+	t.Parallel()
 	got, err := StartupArgs([]string{"--name=a=b", "--model", "test/model", "-ne"})
 	require.NoError(t, err)
 	require.That(t, slices.Equal(got, []string{"--name", "a=b", "--model", "test/model", "-ne"}), got)

@@ -127,6 +127,10 @@ func TestClientExplicitCloseDiscardsUnreadTail(t *testing.T) {
 }
 
 func TestClientQueueCompactionAndByteBudget(t *testing.T) {
+	t.Parallel()
+	if maxEventBytes != 32<<20 {
+		t.Fatalf("production maxEventBytes=%d want %d", maxEventBytes, 32<<20)
+	}
 	c := newQueueClient(1)
 	pumpDone := make(chan struct{})
 	go func() { defer close(pumpDone); c.pumpLoop() }()
@@ -150,13 +154,19 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 	c.conn.CloseDiscard()
 	<-pumpDone
 
-	// Verify maxEventBytes (32 MiB) enforcement independently of maxQueue (256).
+	// Verify maxEventBytes enforcement independently of maxQueue (256).
 	c2 := newQueueClient(0)
+	frameSize := 64 << 10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		frameSize = 8 << 20
+	} else {
+		c2.maxEventBytes = 256 << 10
+	}
 	bigFrame, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "method": "session/update",
 		"params": map[string]any{
 			"sessionId": "s",
-			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": strings.Repeat("a", 8<<20)}},
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": strings.Repeat("a", frameSize)}},
 		},
 	})
 	if err != nil {
@@ -185,6 +195,7 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 }
 
 func TestPermissionAsyncRaces(t *testing.T) {
+	t.Parallel()
 	permFrame := func(reqID, toolID string) []byte {
 		b, err := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
@@ -261,6 +272,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 	// set_config_option without blocking) and is processed AFTER prompt starts.
 	// It must be cancelled, never attributed to the new prompt.
 	t.Run("SceneA_PrePromptQueuedBeforePromptWrite", func(t *testing.T) {
+		t.Parallel()
 		c, b, sc, cleanup := setup(t)
 		defer cleanup()
 
@@ -298,6 +310,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 	// by a late permission request BEFORE observeRequest has updated binding state.
 	// The late request must be cancelled, never emitted or auto-approved.
 	t.Run("SceneB_PostEndBeforeObserveRequest", func(t *testing.T) {
+		t.Parallel()
 		c, b, sc, cleanup := setup(t)
 		defer cleanup()
 
@@ -349,6 +362,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 	// Scene C: a stale permission queued after op-1 ended must never attach to op-2,
 	// while a fresh permission arriving after op-2 starts is approved normally.
 	t.Run("SceneC_OldQueuedPermissionCannotAttachToNextTurn", func(t *testing.T) {
+		t.Parallel()
 		c, b, sc, cleanup := setup(t)
 		defer cleanup()
 
@@ -430,6 +444,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 	// from stdout and is mid-JSON-decode when turn 2 writes session/prompt.
 	// The late frame must be cancelled, never attributed to turn 2.
 	t.Run("CrossTurnLargeLatePermissionDuringDecode", func(t *testing.T) {
+		t.Parallel()
 		inR, inW, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
@@ -486,7 +501,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 					"toolCallId": "review-old-perm",
 					"title":      "Late large command",
 					"kind":       "execute",
-					"rawInput":   map[string]string{"payload": strings.Repeat("x", 2<<20)},
+					"rawInput":   map[string]string{"payload": strings.Repeat("x", 512<<10)},
 				},
 				"options": []map[string]string{
 					{"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
@@ -583,6 +598,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 	// gate, approvals must stay blocked immediately, and a subsequent explicit
 	// stop on the still-active turn must still write session/cancel once.
 	t.Run("StopRetryAfterWriteGateTimeout", func(t *testing.T) {
+		t.Parallel()
 		c, b, sc, cleanup := setup(t)
 		defer cleanup()
 
@@ -708,6 +724,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 	// Deterministically verify frameSeq is stamped ahead of UTF-8 validation
 	// and JSON decoding so large late frames are fenced before decode begins.
 	t.Run("FrameSeqStampedBeforeDecode", func(t *testing.T) {
+		t.Parallel()
 		c := newQueueClient(0)
 		if err := c.handleFrame([]byte{0xff}); !errors.Is(err, errProtocol) {
 			t.Fatalf("invalid utf8: got err=%v, want errProtocol", err)
@@ -725,6 +742,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 }
 
 func TestPumpLoopBurstCoalescingPreservesOrderAndBoundaries(t *testing.T) {
+	t.Parallel()
 	const initCfg = `{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`
 	c := newQueueClient(64)
 	b := newBinding(nil, c, driver.Source{Epoch: 1}, "s", []byte(initCfg), 0)
@@ -801,6 +819,7 @@ func TestPumpLoopBurstCoalescingPreservesOrderAndBoundaries(t *testing.T) {
 }
 
 func TestEmptyJSONObjectFallbackPreserved(t *testing.T) {
+	t.Parallel()
 	locs := []struct {
 		Path string `json:"path"`
 	}{{Path: "/work/a"}}

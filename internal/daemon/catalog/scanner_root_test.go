@@ -20,6 +20,7 @@ func (d *rootedTestDriver) DiscoveryFingerprint(context.Context) (string, error)
 	return d.fingerprint, nil
 }
 func TestRootScanOnlyProbesItsDriver(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	owned := native("ns", "first", "/work")
@@ -44,6 +45,7 @@ func TestRootScanOnlyProbesItsDriver(t *testing.T) {
 }
 
 func TestMultiBackendScannerReplacedRoot(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "private-state")
 	m := native("ns", "one", "/cwd")

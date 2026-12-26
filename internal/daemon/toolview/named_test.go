@@ -3,6 +3,7 @@ package toolview_test
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -43,6 +44,7 @@ func inspect(t *testing.T, r *toolview.Registry, driver string, item view.Item, 
 }
 
 func TestNamedIdentity(t *testing.T) {
+	t.Parallel()
 	tpl := compile(t, "card", auditCard)
 	r := toolview.New(tpl)
 	s := toolview.Scope{Session: "s"}
@@ -92,6 +94,7 @@ func TestNamedIdentity(t *testing.T) {
 }
 
 func TestNamedTailLargeAndIndependent(t *testing.T) {
+	t.Parallel()
 	tpl := compile(t, "beta", auditCard)
 	u := usage(t, "c", `{"driver":["pi"],"tool":"audit","each":"details.jobs","index":".slot","live":{"turns":".turns","input":".input","output":".output"}}`)
 	if tpl.Kind() != "card" || u.Kind() != "usage" {
@@ -99,7 +102,11 @@ func TestNamedTailLargeAndIndependent(t *testing.T) {
 	}
 	r := toolview.New(tpl, u)
 	const activity = `[{"id":"old","text":"omit"},{"id":11,"text":"new"},{"id":"same","text":"x"},{"id":"same","text":"y"},{"text":"no key"},{"id":"latest","text":"end"}]`
-	for _, large := range []string{strings.Repeat("界", 200000), strings.Repeat("<&", 5500)} {
+	cjkCount := 30000
+	if os.Getenv("MOGU_STRESS") == "1" {
+		cjkCount = 200000
+	}
+	for _, large := range []string{strings.Repeat("界", cjkCount), strings.Repeat("<&", 5500)} {
 		item := view.Item{ID: "i", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":2,"turns":4,"title":"first","report":"prefix` + large + `","activity":` + activity + `},{"slot":1,"title":"second","report":"ok"}]}`)}
 		for _, summary := range []bool{true, false} {
 			item.ToolSummary = summary
@@ -129,6 +136,7 @@ func TestNamedTailLargeAndIndependent(t *testing.T) {
 }
 
 func TestNamedOnlySelectedWork(t *testing.T) {
+	t.Parallel()
 	// Evaluating the second job exceeds the work budget, not the input budget.
 	card := strings.Replace(auditCard, `"kind":"text","value":{"path":".report"}`, `"kind":"list","each":".items","row":{"spans":{"count":"details.jobs","where":{"path":".slot","exists":true}},"hint":{"count":"details.large","where":{"path":".ok","exists":true}}}`, 1)
 	item := view.Item{ID: "i", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":1,"items":[{}]},{"slot":2,"items":[{}` + strings.Repeat(",{}", 63) + `]}],"large":[{}` + strings.Repeat(",{}", 4999) + `]}`)}
@@ -144,13 +152,18 @@ func TestNamedOnlySelectedWork(t *testing.T) {
 }
 
 func TestNamedWorkerColdAndHot(t *testing.T) {
+	t.Parallel()
 	const raw = `{"driver":["pi"],"tool":"worker","card":{"title":"Worker","blocks":[
  {"kind":"list","each":"details.tasks","max_rows":12,"row":{"key":".index","spans":{"path":".title","format":"preview"},"hint":{"last":".activities","select":".detail","format":"preview"},"meta":{"path":".status"},"on":{"click":{"view":"task","label":"Inspect task"}}}}]},
  "views":{"task":{"each":"details.tasks","key":".index","title":{"path":".title"},"blocks":[
  {"kind":"markdown","value":{"path":".report"}},{"kind":"list","each":".activities","tail":5,"row":{"key":".id","spans":{"path":".detail"},"collapsed":true}}]}}}`
+	reportCount, actCount := 20000, 20
+	if os.Getenv("MOGU_STRESS") == "1" {
+		reportCount, actCount = 100000, 100
+	}
 	var tasks []string
 	for i := 0; i < 12; i++ {
-		tasks = append(tasks, fmt.Sprintf(`{"index":%d,"title":"Worker %d: %s","status":"running","report":"report %d: %s","activities":[%s{"id":"end","detail":"%s"}]}`, i, i, strings.Repeat("界", 100), i, strings.Repeat("<", 100000), strings.Repeat(`{"detail":"waiting"},`, 100), strings.Repeat("&", 120)))
+		tasks = append(tasks, fmt.Sprintf(`{"index":%d,"title":"Worker %d: %s","status":"running","report":"report %d: %s","activities":[%s{"id":"end","detail":"%s"}]}`, i, i, strings.Repeat("界", 100), i, strings.Repeat("<", reportCount), strings.Repeat(`{"detail":"waiting"},`, actCount), strings.Repeat("&", 120)))
 	}
 	item := view.Item{ID: "i", ToolName: "worker", Details: []byte(`{"tasks":[` + strings.Join(tasks, ",") + `]}`)}
 	r := toolview.New(compile(t, "tools", raw))
@@ -178,6 +191,7 @@ func TestNamedWorkerColdAndHot(t *testing.T) {
 }
 
 func TestIndependentWinners(t *testing.T) {
+	t.Parallel()
 	const raw = `{"driver":["pi"],"tool":"audit","each":"details.jobs","index":".slot","live":{"input":".in","output":".out","turns":".turns"}}`
 	u := usage(t, "beta", raw)
 	otherU := usage(t, "z", strings.Replace(raw, ".turns", ".other", 1))
@@ -199,6 +213,7 @@ func TestIndependentWinners(t *testing.T) {
 }
 
 func TestNamedStructuralOverflowKeepsReadableRows(t *testing.T) {
+	t.Parallel()
 	// Metadata alone can exceed the envelope, even with tiny native fields.
 	list := `{"kind":"list","each":"details.rows","row":{"spans":{"path":"."},"blocks":[{"kind":"list","each":"details.rows","row":{"spans":{"path":"."}}}]}}`
 	tpl := compile(t, "review", strings.Replace(reviewView, `{"kind":"output"}`, list, 1))
@@ -211,6 +226,7 @@ func TestNamedStructuralOverflowKeepsReadableRows(t *testing.T) {
 }
 
 func TestStandaloneInvalidProjections(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`"each":"details.items","index":".index","final":{"usage":[".usage"]}`,
 		`"each":"details.items","index":".index","batch":[".batch"],"live":{"input":".i","output":".o","turns":".t"}`,
@@ -223,6 +239,7 @@ func TestStandaloneInvalidProjections(t *testing.T) {
 }
 
 func TestNamedButtonLabel(t *testing.T) {
+	t.Parallel()
 	raw := strings.Replace(reviewView, `,"label":"Read review"`, "", 1)
 	r := toolview.New(compile(t, "review", raw))
 	item := view.Item{ID: "p", ToolName: "inspect", Text: "review"}
@@ -240,6 +257,7 @@ func TestNamedButtonLabel(t *testing.T) {
 }
 
 func TestNamedRejectsLegacyAndInvalidLinks(t *testing.T) {
+	t.Parallel()
 	for _, bad := range []string{
 		`"detail":[{"kind":"output"}]`, `"genericDetail":true`, `"usage":{"each":"details.x"}`,
 	} {

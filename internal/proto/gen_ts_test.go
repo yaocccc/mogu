@@ -19,6 +19,7 @@ import (
 // byte-for-byte in sync with internal/proto/{proto,routes}.go and internal/view/*.go.
 // Regenerate with: go generate ./internal/proto
 func TestWebProtocolTypesUpToDate(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 const preparedHistory = `{"entries":[{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"question"}},{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"text","text":"answer"}],"stopReason":"stop"}}],"leafId":"a"}`
 
 func TestNativeActivityIdle(t *testing.T) {
+	t.Parallel()
 	const base = `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":0`
 	for _, tc := range []struct {
 		fields string

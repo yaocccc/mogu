@@ -8,6 +8,7 @@ import (
 )
 
 func TestMultiBackendPiMutationConfirmation(t *testing.T) {
+	t.Parallel()
 	s := testStore(t, "")
 	ctx := t.Context()
 	a := native("root", "native", "/work")
@@ -24,6 +25,7 @@ func TestMultiBackendPiMutationConfirmation(t *testing.T) {
 }
 
 func TestNativeMutationRequiresKnownCWD(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)
@@ -44,6 +46,7 @@ func TestNativeMutationRequiresKnownCWD(t *testing.T) {
 }
 
 func TestMultiBackendStoreVerifiedNotes(t *testing.T) {
+	t.Parallel()
 	s := testStore(t, "")
 	ctx := t.Context()
 	a, b, c := native("n", "a", "/one"), native("n", "b", "/two"), native("n", "c", "/two")

@@ -20,6 +20,7 @@ func stageTestTurn(t *testing.T, s *Store, op Operation, input, receipt string) 
 }
 
 func TestResolveReceiptedTurn(t *testing.T) {
+	t.Parallel()
 	for _, out := range []driver.TurnOutcome{driver.TurnFailed, driver.TurnInterrupted, driver.TurnCompleted} {
 		t.Run(string(out), func(t *testing.T) {
 			s := testStore(t, "")
@@ -48,6 +49,7 @@ func TestResolveReceiptedTurn(t *testing.T) {
 }
 
 func TestAcceptedTurnWithoutReceipt(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"codex", "pi"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()

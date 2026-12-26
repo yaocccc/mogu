@@ -12,6 +12,7 @@ import (
 )
 
 func TestNestedForkPrefixAndOrdinals(t *testing.T) {
+	t.Parallel()
 	const child = `{"type":"message","id":"r","parentId":"a","parentToolCallId":"p","message":{"role":"toolResult","toolCallId":"tool","details":{"value":1}}}`
 	const snapshot = `{"entries":[
 {"type":"message","id":"a","message":{"role":"user","content":"A"}},
@@ -29,6 +30,7 @@ func TestNestedForkPrefixAndOrdinals(t *testing.T) {
 }
 
 func TestNestedForkTurnEvidence(t *testing.T) {
+	t.Parallel()
 	user := map[string]any{"role": "user", "parentToolCallId": "p"}
 	stop := map[string]any{"role": "assistant", "parentToolCallId": "p", "content": "child", "stopReason": "stop"}
 	reply := map[string]any{"role": "assistant", "content": "parent", "stopReason": "stop"}
@@ -104,6 +106,7 @@ func forkEntries(t *testing.T, fork Fork) json.RawMessage {
 }
 
 func TestForkPreviewMatchesPersistedPrefix(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	for _, selected := range []string{"u1", "selected"} {
 		preview, err := PreviewFork(selected, snapshot)
@@ -123,6 +126,7 @@ func TestForkPreviewMatchesPersistedPrefix(t *testing.T) {
 }
 
 func TestForkPreviewToolsAndInvalidBranches(t *testing.T) {
+	t.Parallel()
 	snapshot := json.RawMessage(`{"entries":[{"id":"u","type":"message","parentId":null,"timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"question"}},{"id":"call","type":"message","parentId":"u","message":{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}},{"id":"result","type":"message","parentId":"call","message":{"role":"toolResult","toolCallId":"t","content":"result"}},{"id":"reply","type":"message","parentId":"result","message":{"role":"assistant","content":"answer"}},{"id":"next","type":"message","parentId":"reply","message":{"role":"user","content":"later"}}],"leafId":"next"}`)
 	p, err := PreviewFork("u", snapshot)
 	require.Thatf(t, err == nil && len(p.Prefix) == 4 && p.LeafID == "reply" && p.Reply == "answer" && p.Timestamp == "2026-01-01T00:00:00Z", "tool round preview: %+v %v", p, err)
@@ -139,6 +143,7 @@ func TestForkPreviewToolsAndInvalidBranches(t *testing.T) {
 }
 
 func TestCreateForkPrefixAndIdentity(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	before, _ := os.ReadFile(path)
 	fork, err := createTestFork(path, "original", "/tmp", "fork from Original", "selected", snapshot)
@@ -170,6 +175,7 @@ func TestCreateForkPrefixAndIdentity(t *testing.T) {
 }
 
 func TestCreateForkFirstMessageAndRejections(t *testing.T) {
+	t.Parallel()
 	path, snapshot := forkSource(t)
 	fork, err := createTestFork(path, "original", "/tmp", "fork from Original", "u1", snapshot)
 	require.NoError(t, err)

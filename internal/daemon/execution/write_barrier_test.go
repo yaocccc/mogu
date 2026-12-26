@@ -15,6 +15,7 @@ import (
 type noWriteBarrier struct{ driver.Binding }
 
 func TestMultiBackendStopWithoutBarrier(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	entered, release := make(chan struct{}), make(chan struct{})
 	f.Plan("send", drivertest.Script{BeforeWrite: drivertest.Gate{Entered: entered, Release: release}})
@@ -32,6 +33,7 @@ func TestMultiBackendStopWithoutBarrier(t *testing.T) {
 }
 
 func TestMultiBackendStopOrdersNativeWrites(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := drivertest.New(drivertest.Config{})
 		entered, write, ack := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -79,6 +81,7 @@ func (b *silentBarrier) SendWritten(ctx context.Context, _ driver.Input, _ chan<
 }
 
 func TestWriteBarrierUnclosedDoesNotDeadlockStop(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := drivertest.New(drivertest.Config{})
 		entered, release := make(chan struct{}), make(chan struct{})

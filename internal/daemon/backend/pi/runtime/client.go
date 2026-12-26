@@ -26,6 +26,7 @@ type Config struct {
 	Bin, Cwd, AgentDir, SessionFile string
 	NoSession                       bool
 	Args                            []string
+	Env                             []string
 	// CreateSession requires exclusive creation at the reserved absolute path.
 	// It receives the open descriptor's identity before launch, instead of resuming.
 	CreateSession func(selected os.FileInfo) error
@@ -67,6 +68,7 @@ type Client struct {
 	guard                *writerGuard
 	exitGrace            time.Duration
 	drainGrace           time.Duration
+	eventQueueBytes      atomic.Int64
 	birth                string // Launcher start identity; its PID alone can be recycled.
 	stdin                io.WriteCloser
 	stdout               io.ReadCloser
@@ -170,7 +172,7 @@ func startDirect(cfg Config) (*Client, error) {
 	}
 	cmd := exec.Command(resolved, args...)
 	cmd.Dir = cfg.Cwd
-	cmd.Env = childEnvironment(cfg.AgentDir)
+	cmd.Env = childEnvironment(cfg.AgentDir, cfg.Env...)
 	_ = procutil.SetGroup(cmd)
 	// Wait may complete before stdout has drained, so keep explicit parent
 	// descriptors independent of cmd.Wait. All pipes must close on startup failure.
@@ -242,10 +244,19 @@ func startDirect(cfg Config) (*Client, error) {
 }
 
 // Runtime-local terminal/session markers must not make a child attach to its parent.
-func childEnvironment(agentDir string) []string {
+func childEnvironment(agentDir string, extra ...string) []string {
+	overrides := make(map[string]struct{}, len(extra))
+	for _, entry := range extra {
+		if key, _, ok := strings.Cut(entry, "="); ok {
+			overrides[key] = struct{}{}
+		}
+	}
 	env := []string{}
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
+		if _, overridden := overrides[key]; overridden {
+			continue
+		}
 		if strings.HasPrefix(key, "PI_WORKBENCH_") || strings.HasPrefix(key, "PI_SURFACE_") || strings.HasPrefix(key, "CMUX_") || strings.HasPrefix(key, "HERDR_") || strings.HasPrefix(key, "KITTY_") || strings.HasPrefix(key, "WEZTERM_") {
 			continue
 		}
@@ -259,6 +270,13 @@ func childEnvironment(agentDir string) []string {
 			if agentDir != "" {
 				continue
 			}
+		}
+		env = append(env, entry)
+	}
+	for _, entry := range extra {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == "PI_CODING_AGENT_DIR" && agentDir != "" {
+			continue
 		}
 		env = append(env, entry)
 	}
@@ -720,7 +738,11 @@ func (c *Client) eventLoop() {
 			next = queue.first()
 		}
 		input := in
-		if queue.count >= eventQueueLimit || queue.bytes >= eventQueueBytes {
+		limitBytes := int(c.eventQueueBytes.Load())
+		if limitBytes <= 0 {
+			limitBytes = eventQueueBytes
+		}
+		if queue.count >= eventQueueLimit || queue.bytes >= limitBytes {
 			input = nil
 		}
 		select {

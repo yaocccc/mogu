@@ -17,6 +17,7 @@ import (
 )
 
 func TestBurstOutputBeforeApproval(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"requests":["command"],"burstOutput":true}`)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -55,8 +56,10 @@ func TestBurstOutputBeforeApproval(t *testing.T) {
 }
 
 func TestStartReceiptAfterTurnEnded(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"matching", "wrong", "reject", "second"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			r, b := openConfigured(t, `{"startAckAfterEnd":"`+mode+`"}`)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -78,6 +81,7 @@ func TestStartReceiptAfterTurnEnded(t *testing.T) {
 }
 
 func TestStartReceiptAfterTurnEndedAtExit(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"startAckAfterEnd":"exit"}`)
 	rec, err := b.Send(t.Context(), input("last turn"))
 	end := waitKind(t, b, driver.TurnEnded)
@@ -86,6 +90,7 @@ func TestStartReceiptAfterTurnEndedAtExit(t *testing.T) {
 }
 
 func TestExitDrainsTurnAfterStaleRequest(t *testing.T) {
+	t.Parallel()
 	_, b := openConfigured(t, `{"liveProgress":40,"requests":["command"],"exitAfterRequest":true}`)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -117,6 +122,7 @@ func TestExitDrainsTurnAfterStaleRequest(t *testing.T) {
 }
 
 func TestCompletedBeforeHistoryVisible(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"staleTerminalOnce":true}`)
 	rec, err := b.Send(t.Context(), input("one turn"))
 	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
@@ -125,6 +131,7 @@ func TestCompletedBeforeHistoryVisible(t *testing.T) {
 }
 
 func TestTurnDiagnosticThenFailedAllowsExplicitSubmit(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"failTurn":true}`)
 	rec, err := b.Send(t.Context(), input("first"))
 	require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
@@ -163,6 +170,7 @@ events:
 }
 
 func TestFilePatchScopeAtApproval(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["file"],"patchBeforeRequest":true}`)
 	ev, ack := pending(t, b)
 	require.That(t, strings.Contains(ev.Dialog.Message, "update: "+r.cwd+"/updated.txt") && !strings.Contains(ev.Dialog.Message, "example.txt"), ev.Dialog.Message)
@@ -176,13 +184,15 @@ func TestFilePatchScopeAtApproval(t *testing.T) {
 }
 
 func TestFilePatchInvalidatesOpenApproval(t *testing.T) {
+	t.Parallel()
 	checkChangedFileScope(t, driver.Answer{Confirmed: new(true)})
 }
 
 func TestPreACKDialogRespectsCallerDeadline(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["command"]}`)
-	b.ackWait = 500 * time.Millisecond
-	const callerBudget = 1800 * time.Millisecond
+	b.ackWait = 80 * time.Millisecond
+	const callerBudget = 320 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), callerBudget)
 	defer cancel()
 	ch := make(chan error, 1)
@@ -201,8 +211,10 @@ func TestPreACKDialogRespectsCallerDeadline(t *testing.T) {
 }
 
 func TestSlowPreACKDialog(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"lateAnswer", "cancel", "withdraw", "withdrawMissingACK"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			r := setup(t)
 			cfg := `{"approvalBeforeAck":true,"requests":["command"],"ackOnWithdrawal":true}`
 			if mode == "withdrawMissingACK" {
@@ -213,7 +225,7 @@ func TestSlowPreACKDialog(t *testing.T) {
 			ev, ack := pending(t, b)
 			// Shorten the watchdog only once the request is actionable so startup
 			// doesn't race it. Keep normal reply grace unless the ACK is withheld.
-			const short = 150 * time.Millisecond
+			const short = 60 * time.Millisecond
 			b.mu.Lock()
 			b.ackBase = time.Now().Add(short)
 			if mode == "withdrawMissingACK" {

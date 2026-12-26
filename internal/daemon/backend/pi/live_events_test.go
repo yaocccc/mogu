@@ -2,6 +2,7 @@ package pi
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ func translated(t *testing.T, r *runEvents, raw string) driver.Event {
 }
 
 func TestPiLiveBlocks(t *testing.T) {
+	t.Parallel()
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)
 	translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"  First question  "}}`)
@@ -34,6 +36,7 @@ func TestPiLiveBlocks(t *testing.T) {
 }
 
 func TestPiLiveParent(t *testing.T) {
+	t.Parallel()
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)
 	const child = `{"type":"tool_execution_end","toolCallId":"c","toolName":"read","parentToolCallId":"p","result":{"content":[{"type":"text","text":"child-only"}]}}`
@@ -56,6 +59,7 @@ func TestPiLiveParent(t *testing.T) {
 }
 
 func TestPiLiveFailure(t *testing.T) {
+	t.Parallel()
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)
 	for _, raw := range []string{
@@ -75,13 +79,18 @@ func TestPiLiveFailure(t *testing.T) {
 }
 
 func TestPiLiveLimits(t *testing.T) {
-	var r runEvents
+	t.Parallel()
+	r := testLiveRun(t)
 	translated(t, &r, `{"type":"agent_start"}`)
 	_, ok := r.translate([]byte(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":100000,"delta":"X"}}`))
 	require.That(t, !ok, "unbounded sparse block")
 	_, ok = r.translate([]byte(`{"type":"message_update","message":null,"assistantMessageEvent":{"type":"text_delta","contentIndex":100000,"delta":"X"}}`))
 	require.That(t, !ok, "null snapshot bypassed block limit")
-	_, ok = r.translate([]byte(`{"type":"queue_update","steering":["` + strings.Repeat("x", 4<<20) + `"]}`))
+	queuePad := 80 << 10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		queuePad = 4 << 20
+	}
+	_, ok = r.translate([]byte(`{"type":"queue_update","steering":["` + strings.Repeat("x", queuePad) + `"]}`))
 	require.That(t, !ok, "oversized queue data retained")
 	large := strings.Repeat("x", (64<<10)+1)
 	e := translated(t, &r, `{"type":"tool_execution_end","toolCallId":"t","toolName":"worker","result":{"details":{"value":"`+large+`"}}}`)
@@ -89,6 +98,7 @@ func TestPiLiveLimits(t *testing.T) {
 }
 
 func TestPiLiveStartupBudget(t *testing.T) {
+	t.Parallel()
 	var r runEvents
 	for _, raw := range []string{
 		`{"type":"agent_start"}`,
@@ -103,6 +113,7 @@ func TestPiLiveStartupBudget(t *testing.T) {
 }
 
 func TestPiLiveState(t *testing.T) {
+	t.Parallel()
 	var r runEvents
 	start := translated(t, &r, `{"type":"agent_start","turnId":"native"}`)
 	require.That(t, start.Kind == driver.TurnStarted && start.TurnID == "native" && start.Display == nil && start.Live == nil && start.State != nil && start.State.Working.Active, start)

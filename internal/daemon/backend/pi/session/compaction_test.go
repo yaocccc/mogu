@@ -7,6 +7,7 @@ import (
 )
 
 func TestNativeCompactionIgnoresCustomMetrics(t *testing.T) {
+	t.Parallel()
 	compact := `{"type":"compaction","id":"c","parentId":null,"summary":"# Summary\nKeep working"}`
 	metrics := `{"type":"custom","id":"m","parentId":"c","customType":"example.metrics","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":80000,"afterTokens":24000}}`
 	var live State

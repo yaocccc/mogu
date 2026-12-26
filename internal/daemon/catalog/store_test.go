@@ -197,6 +197,7 @@ func TestMultiBackendStoreCreateFence(t *testing.T) {
 	require.That(t, errors.Is(err, ErrConflict), err)
 }
 func TestMultiBackendStoreScanEvidence(t *testing.T) {
+	t.Parallel()
 	s := testStore(t, "")
 	ctx := t.Context()
 	m := native("n", "id", "/cwd")
@@ -223,6 +224,7 @@ func TestMultiBackendStoreScanEvidence(t *testing.T) {
 	require.That(t, !ch && e == nil, "positive observation overtaken", ch, e)
 }
 func TestMultiBackendStorePrivateDigest(t *testing.T) {
+	t.Parallel()
 	a, b := testStore(t, ""), testStore(t, "")
 	in := []byte("a short test prompt used only in memory")
 	require.That(t, !bytes.Equal(a.Digest(in), b.Digest(in)), "digest not installation-specific")

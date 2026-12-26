@@ -9,6 +9,7 @@ import (
 )
 
 func TestValidImageData(t *testing.T) {
+	t.Parallel()
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.StdEncoding.Strict()} {
 		for _, n := range []int{0, 1, 3, 4091, 4092, 4095, 4096, 4097, 8192} {
 			prefix := strings.Repeat("A", n)

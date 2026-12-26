@@ -31,6 +31,7 @@ func requireIndices(t *testing.T, s *State, count int, want []int) {
 	}
 }
 func TestMessageOrdinalsFullBranchAndContentBlocks(t *testing.T) {
+	t.Parallel()
 	var s State
 	entries := []map[string]any{
 		{"id": "model", "type": "model_change", "parentId": nil, "modelId": "m"},
@@ -53,6 +54,7 @@ func TestMessageOrdinalsFullBranchAndContentBlocks(t *testing.T) {
 	requireIndices(t, &s, 0, []int{})
 }
 func TestMessageOrdinalsToolsNeedNativeResultRecord(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"call","toolName":"edit","args":{"path":"f","oldText":"a","newText":"b"}}`)
@@ -82,6 +84,7 @@ func TestMessageOrdinalsToolsNeedNativeResultRecord(t *testing.T) {
 	requireIndices(t, &s, 3, []int{1, 2, 2, 3})
 }
 func TestMessageOrdinalsStreamingAndFallback(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"message_start","message":{"role":"assistant","timestamp":1,"content":[]}}`)

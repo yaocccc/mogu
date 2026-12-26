@@ -8,6 +8,7 @@ import (
 )
 
 func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	m := native("scope", "bound", "/project")
@@ -41,6 +42,7 @@ func TestResolvePiTail(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"completed", "turn_failed", "interrupted", "unavailable", "wrong_key"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			s := testStore(t, "")
 			m := native("scope", "pi", "/project")

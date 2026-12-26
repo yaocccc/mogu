@@ -26,6 +26,7 @@ func relayScript(id string) string {
 }
 
 func TestSharedPluginConfig(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write(t, dir, "one.lua", `return {id="one", description="Test", onLoad=function(m)
 		local c = m.config
@@ -82,6 +83,7 @@ func TestSharedPluginConfig(t *testing.T) {
 }
 
 func TestInvalidSharedPluginConfig(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", sample)
 	ids := []string{"demo"}

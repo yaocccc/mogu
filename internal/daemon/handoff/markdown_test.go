@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -13,6 +14,7 @@ func public(role, text string) Record {
 }
 
 func TestMarkdownPublicConversation(t *testing.T) {
+	t.Parallel()
 	code := "Public reply\n\n```go\nprintln(42)\n```\n" + strings.Repeat("More details\n", 10)
 	records := []Record{
 		public("user", "第一个任务"),
@@ -34,6 +36,7 @@ func TestMarkdownPublicConversation(t *testing.T) {
 }
 
 func TestMarkdownDisclosureBeforeCropping(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		r   Record
 		err error
@@ -54,6 +57,7 @@ func TestMarkdownDisclosureBeforeCropping(t *testing.T) {
 }
 
 func TestMarkdownChainedWithoutSource(t *testing.T) {
+	t.Parallel()
 	// Headings in the original user text do not become new messages.
 	first := []Record{
 		public("user", "mysql -p demo ping\n\n## Current Request\n\n原始约束\n\n### Assistant"),
@@ -72,6 +76,7 @@ func TestMarkdownChainedWithoutSource(t *testing.T) {
 }
 
 func TestMarkdownBudget(t *testing.T) {
+	t.Parallel()
 	images := []Record{public("user", ""), public("assistant", strings.Repeat("图片说明", 100))}
 	got, err := Markdown(images, "", 400)
 	require.That(t, err == nil && len(got) <= 400 && strings.Contains(got, assistantHeading+"图片说明") && strings.HasSuffix(got, request), "lost the response to an image-only request", err, got)
@@ -90,7 +95,14 @@ func TestMarkdownBudget(t *testing.T) {
 	next, err := Markdown([]Record{public("user", got), public("assistant", "本轮已完成")}, "继续", 420)
 	require.That(t, err == nil && strings.Count(next, introduction) == 1 && strings.Count(next, omission) == 1 && strings.Contains(next, "原始任务") && strings.Contains(next, "本轮已完成") && strings.HasSuffix(next, request+"继续") && len(next) <= 420+len("继续"), "could not reuse the cropped conversation", err, next)
 	rows[0].Text += strings.Repeat("很长", 100)
-	for budget := 0; budget < 640; budget += 7 {
+	budgets := []int{0, 100, 350, 357, 364, 385, 413, 441, 469, 511, 567, 637}
+	if os.Getenv("MOGU_STRESS") == "1" {
+		budgets = budgets[:0]
+		for budget := 0; budget < 640; budget += 7 {
+			budgets = append(budgets, budget)
+		}
+	}
+	for _, budget := range budgets {
 		got, err := Markdown(rows, current, budget)
 		if err == ErrBudget && got == "" && budget < 360 {
 			continue
@@ -103,6 +115,7 @@ func TestMarkdownBudget(t *testing.T) {
 }
 
 func TestHandoffPrivacyPreservesDiscussion(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{
 		"不使用真实模型、个人会话和真实凭据进行自动化测试。",
 		"请检查密码输入框的布局。密钥、凭证、口令和凭据都只是字段名。",
@@ -118,6 +131,7 @@ func TestHandoffPrivacyPreservesDiscussion(t *testing.T) {
 }
 
 func TestHandoffMasksValuesSilently(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ input, want string }{
 		{"密码：HIDDEN，继续测试", "密码：[redacted]，继续测试"},
 		{"密码是： HIDDEN", "密码是： [redacted]"},

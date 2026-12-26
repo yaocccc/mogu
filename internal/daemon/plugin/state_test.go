@@ -36,6 +36,7 @@ const withState = `return {id="memo", description="Test", onLoad=function(m)
 end}`
 
 func TestPluginStateCommit(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "memo.lua", withState)
 	write(t, dir, "other.lua", strings.Replace(withState, "memo", "other", 1))
@@ -80,6 +81,7 @@ func TestPluginStateCommit(t *testing.T) {
 }
 
 func TestPluginStateLimits(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src := `return {id="memo", description="Test", onLoad=function(m)
 	m.command("bad",function(c)
@@ -111,6 +113,7 @@ end}`
 }
 
 func TestPluginStateUnsafe(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"link", "dir-link", "perms", "dir-perms", "large", "duplicate", "null", "array", "garbage", "empty"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()
@@ -142,6 +145,7 @@ func TestPluginStateUnsafe(t *testing.T) {
 }
 
 func TestPluginStateReloadRace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write(t, dir, "memo.lua", `return {id="memo", description="Test", onLoad=function(m)
 		m.command("add",function(c)
@@ -182,6 +186,7 @@ func TestPluginStateReloadRace(t *testing.T) {
 }
 
 func TestPluginStateRejectedOpen(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write(t, dir, "memo.lua", `return {id="memo", description="Test", onLoad=function(m)
 		m.command("put",function(c)
@@ -232,6 +237,7 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 }
 
 func TestPluginStateCommitDeduplicatesReadSave(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "memo.lua", `return {id="memo",description="Test",onLoad=function(m)
 		m.command("noop",function() m.state.save(m.state.read()) end)

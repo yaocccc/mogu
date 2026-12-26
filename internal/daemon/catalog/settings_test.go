@@ -10,6 +10,7 @@ import (
 )
 
 func TestMultiBackendPiCertificateRestart(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, dir)
@@ -54,6 +55,7 @@ func TestMultiBackendPiCertificateRestart(t *testing.T) {
 }
 
 func TestSettingsVerifiedBoundDraft(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, m := draftEvidence()

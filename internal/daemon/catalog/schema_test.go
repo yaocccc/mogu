@@ -12,6 +12,7 @@ import (
 // The v12 schema states the binding and intent invariants itself, so a
 // faulty write path cannot persist a half-bound session or a partial intent.
 func TestSchemaRejectsInconsistentRows(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	row := observe(t, s, "inst", native("n", "bound", "/project"))
@@ -40,6 +41,7 @@ func TestSchemaRejectsInconsistentRows(t *testing.T) {
 
 // Every query that replaced a dedicated table must keep its index.
 func TestReplacementQueriesUseIndexes(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	plan := func(query string, args ...any) string {
@@ -84,6 +86,7 @@ func TestReplacementQueriesUseIndexes(t *testing.T) {
 // A creation that collected too many candidates keeps discovery incomplete
 // instead of silently dropping one from quarantine.
 func TestUncertainKeysCapFailsClosed(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	_, err := s.BeginCreate(ctx, Intent{OperationID: "draft", Instance: "inst", Kind: "test", Namespace: "n", CWD: "/project"})

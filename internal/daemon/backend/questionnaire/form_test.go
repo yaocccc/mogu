@@ -12,6 +12,7 @@ import (
 )
 
 func TestFormSingleQuestionDirectSubmitAndValidation(t *testing.T) {
+	t.Parallel()
 	items := []Item{{
 		Text:     "Pick engine?",
 		Label:    "Engine",
@@ -57,6 +58,7 @@ func TestFormSingleQuestionDirectSubmitAndValidation(t *testing.T) {
 }
 
 func TestFormMultiQuestionOptionalAndDefaults(t *testing.T) {
+	t.Parallel()
 	items := []Item{
 		{
 			Text:        "Select features?",
@@ -121,6 +123,7 @@ func TestFormMultiQuestionOptionalAndDefaults(t *testing.T) {
 }
 
 func TestFormSingleOptionalSkipAndCancel(t *testing.T) {
+	t.Parallel()
 	f := NewForm([]Item{{Text: "Optional note?", Optional: true}}, nil)
 	_ = f.Prompt("q1", "", "i1", "op1", 0, false)
 	skip := driver.Answer{ID: "q1", Answer: &view.QuestionAnswer{}}

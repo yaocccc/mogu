@@ -11,6 +11,7 @@ import (
 )
 
 func TestPluginRemovedAPIs(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"plan", "backend", "accounts", "dashboard.meters"} {
 		t.Run(name, func(t *testing.T) {
 			m, dir := newTestManager(t)
@@ -23,6 +24,7 @@ func TestPluginRemovedAPIs(t *testing.T) {
 }
 
 func TestProjectPluginOnLoadAPI(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "project.lua", `return {id="project", description="Test", onLoad=function(mogu)
 		local usage, footer = type(mogu.usage), type(mogu.sidebar.footer)
@@ -38,6 +40,7 @@ func TestProjectPluginOnLoadAPI(t *testing.T) {
 }
 
 func TestPresentationCardsAndBindings(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	write(t, dir, "ui.lua", `return {id="ui", description="Test", onLoad=function(m)
 		local tone = "accent"
@@ -85,6 +88,7 @@ func TestPresentationCardsAndBindings(t *testing.T) {
 }
 
 func TestPresentationValidation(t *testing.T) {
+	t.Parallel()
 	m, dir := newTestManager(t)
 	invalid := func(onLoad string) {
 		t.Helper()

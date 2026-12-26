@@ -10,6 +10,7 @@ import (
 )
 
 func TestUsageCounterBounds(t *testing.T) {
+	t.Parallel()
 	r := toolview.New(usage(t, "tools", `{"driver":["pi"],"tool":"audit",
 		"each":"details.rows","index":".id",
 		"live":{"input":".input","output":".output","turns":".turns"},
@@ -32,6 +33,7 @@ func TestUsageCounterBounds(t *testing.T) {
 }
 
 func TestUsageProjectionBudget(t *testing.T) {
+	t.Parallel()
 	// A single root object can be referenced from every row. Charge the
 	// projection, not just the small source document or the distinct values.
 	r := toolview.New(usage(t, "tools", `{"driver":["pi"],"tool":"audit",

@@ -94,8 +94,86 @@ func readTestEvent(t *testing.T, ctx context.Context, c *Client) Event {
 	}
 }
 
+func pipePeerClient(t *testing.T) *Client {
+	t.Helper()
+	inR, inW, err := os.Pipe()
+	require.NoError(t, err)
+	outR, outW, err := os.Pipe()
+	require.NoError(t, err)
+	c := &Client{
+		stdin:      inW,
+		stdout:     outR,
+		writes:     make(chan *writeRequest),
+		events:     make(chan Event),
+		incoming:   make(chan Event),
+		done:       make(chan struct{}),
+		stop:       make(chan struct{}),
+		readDone:   make(chan struct{}),
+		stopWrites: make(chan struct{}),
+		writeDone:  make(chan struct{}),
+		stderrDone: make(chan struct{}),
+		closeDone:  make(chan struct{}),
+		pending:    make(map[string]pendingCall),
+	}
+	close(c.stderrDone)
+	var peerWG sync.WaitGroup
+	peerWG.Go(func() {
+		defer outW.Close()
+		defer inR.Close()
+		scanner := bufio.NewScanner(inR)
+		scanner.Buffer(make([]byte, 4096), 16<<20)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		emit := func(v any) { mu.Lock(); defer mu.Unlock(); _ = json.NewEncoder(outW).Encode(v) }
+		for scanner.Scan() {
+			var cmd map[string]any
+			if json.Unmarshal(scanner.Bytes(), &cmd) != nil {
+				return
+			}
+			wg.Go(func() {
+				switch cmd["type"] {
+				case "flood":
+					for i := 0; i < 700; i++ {
+						emit(map[string]any{"type": "future_event", "index": i, "text": "你好"})
+					}
+				case "native_messages":
+					for _, kind := range []string{"message_start", "message_update", "message_end"} {
+						emit(map[string]any{"type": kind, "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "native message"}}}})
+					}
+				case "failure":
+					emit(map[string]any{"id": cmd["id"], "type": "response", "command": "failure", "success": false, "error": "expected failure"})
+					return
+				}
+				emit(map[string]any{"type": "response", "id": cmd["id"], "success": true, "data": map[string]any{"value": cmd["value"]}})
+			})
+		}
+		wg.Wait()
+	})
+	go func() {
+		peerWG.Wait()
+		close(c.done)
+	}()
+	go c.writeLoop()
+	go c.readLoop()
+	go c.eventLoop()
+	t.Cleanup(func() {
+		c.closing.Store(true)
+		c.closeOnce.Do(func() {
+			close(c.stop)
+			c.stopWritesOnce.Do(func() { close(c.stopWrites) })
+			_ = inW.Close()
+			<-c.done
+			<-c.readDone
+			<-c.writeDone
+			close(c.closeDone)
+		})
+	})
+	return c
+}
+
 func TestConcurrentCallsAndQueuedEvents(t *testing.T) {
-	c := testClient(t, "normal")
+	t.Parallel()
+	c := pipePeerClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -128,7 +206,8 @@ func TestConcurrentCallsAndQueuedEvents(t *testing.T) {
 	require.Thatf(t, err != nil && strings.Contains(err.Error(), "expected failure"), "missing RPC error: %v", err)
 }
 func TestNativeMessageObjectsAreEvents(t *testing.T) {
-	c := testClient(t, "normal")
+	t.Parallel()
+	c := pipePeerClient(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := c.Call(ctx, map[string]any{"type": "native_messages"})
@@ -145,6 +224,7 @@ func TestNativeMessageObjectsAreEvents(t *testing.T) {
 }
 
 func TestNativeUIRequestsAreForwarded(t *testing.T) {
+	t.Parallel()
 	c := &Client{incoming: make(chan Event, 1)}
 	for _, raw := range []string{
 		`{"type":"extension_ui_request","method":"input","id":"a","title":"mogu:plugin-snapshot:v1:context"}`,

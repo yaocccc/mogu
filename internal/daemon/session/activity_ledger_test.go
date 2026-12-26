@@ -16,6 +16,7 @@ import (
 )
 
 func TestActivityLedgerRepairsLegacyUsageWithoutRecounting(t *testing.T) {
+	t.Parallel()
 	root, ledger := t.TempDir(), t.TempDir()
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	activityFixture(t, root, "p", "s", "", dashboardAssistant("a", now, "model", `{"input":3,"output":2,"cacheRead":7,"cacheWrite":0}`), dashboardAssistant("unmetered", now, "model", "null"))
@@ -44,6 +45,7 @@ func TestActivityLedgerRepairsLegacyUsageWithoutRecounting(t *testing.T) {
 }
 
 func TestActivityLedgerBackfillsOlderWeeks(t *testing.T) {
+	t.Parallel()
 	root, ledger := t.TempDir(), t.TempDir()
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	old := now.AddDate(0, 0, -30*7)
@@ -66,6 +68,7 @@ func TestActivityLedgerBackfillsOlderWeeks(t *testing.T) {
 }
 
 func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
+	t.Parallel()
 	ctx, root, ledger := context.Background(), t.TempDir(), t.TempDir()
 	now := time.Date(2026, 4, 18, 12, 0, 0, 0, time.UTC)
 	p := activityEntry("private-id", now.Format(time.RFC3339Nano), "user", "private-body")
@@ -115,6 +118,7 @@ func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
 }
 
 func TestActivityLedgerMigratedForkOfDeletedLegacySession(t *testing.T) {
+	t.Parallel()
 	root, ledger, now := t.TempDir(), t.TempDir(), time.Now().UTC()
 	prompt := activityEntry("", now.Format(time.RFC3339Nano), "user", "private prompt")
 	assistant := dashboardAssistant("", now, "model", `{"input":5,"output":0,"cacheRead":0,"cacheWrite":0}`)
@@ -132,6 +136,7 @@ func TestActivityLedgerMigratedForkOfDeletedLegacySession(t *testing.T) {
 }
 
 func TestActivityLedgerWaitHonorsCancel(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	release, err := session.ActivityLock(context.Background(), filepath.Join(dir, "ledger.lock"))
 	require.NoError(t, err)
@@ -143,6 +148,7 @@ func TestActivityLedgerWaitHonorsCancel(t *testing.T) {
 }
 
 func TestActivityLedgerConcurrentMergeAndCorruption(t *testing.T) {
+	t.Parallel()
 	ledger, now := t.TempDir(), time.Now().UTC()
 	roots := []string{t.TempDir(), t.TempDir()}
 	var wg sync.WaitGroup
@@ -169,6 +175,7 @@ func TestActivityLedgerConcurrentMergeAndCorruption(t *testing.T) {
 }
 
 func TestActivityLedgerCountsOnlyEventsOnLateDiscovery(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	ledger, root := t.TempDir(), t.TempDir()
 	path := filepath.Join(ledger, strconv.Itoa(session.ActivityDay(now)-1)+".json")
@@ -190,6 +197,7 @@ func TestActivityLedgerCountsOnlyEventsOnLateDiscovery(t *testing.T) {
 }
 
 func TestActivityLedgerMergesEveryCopyWhenLegacyParentArrivesLate(t *testing.T) {
+	t.Parallel()
 	root, now := t.TempDir(), time.Date(2026, 4, 18, 12, 0, 0, 0, time.UTC)
 	prompt := activityEntry("", now.Format(time.RFC3339Nano), "user", "private prompt")
 	assistant := dashboardAssistant("", now, "model", `{"input":5,"output":0,"cacheRead":0,"cacheWrite":0}`)
@@ -223,6 +231,7 @@ func TestActivityLedgerMergesEveryCopyWhenLegacyParentArrivesLate(t *testing.T) 
 }
 
 func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
+	t.Parallel()
 	// 23:30 is yesterday for the first scan and today two hours further east.
 	for _, tc := range []struct{ name, first, second string }{
 		{"receipts reused", "Local", "Local"}, // time.Local keeps its name across a system timezone change

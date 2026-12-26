@@ -19,9 +19,11 @@ func draftEvidence() (Intent, driver.Metadata) {
 }
 
 func TestMultiBackendDraftImmutable(t *testing.T) {
-	ctx := t.Context()
+	t.Parallel()
 	for _, action := range []string{"replace", "release"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "state")
 			s := testStore(t, path)
 			i, m := draftEvidence()
@@ -54,12 +56,13 @@ func TestMultiBackendDraftImmutable(t *testing.T) {
 
 func TestMultiBackendDraftUnsettled(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	for _, steps := range [][]string{
 		{"registered"}, {"queued"}, {"send_attempting"}, {"send_attempting", "accepted"},
 		{"send_attempting", "unknown"}, {"send_attempting", "unknown", "acknowledged"},
 	} {
 		t.Run(steps[len(steps)-1], func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
 			s := testStore(t, filepath.Join(t.TempDir(), "state"))
 			i, m := draftEvidence()
 			d, err := s.BeginCreate(ctx, i)
@@ -88,6 +91,7 @@ func TestMultiBackendDraftUnsettled(t *testing.T) {
 }
 
 func TestMultiBackendDraftReceipt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, m := draftEvidence()
@@ -142,9 +146,10 @@ func TestMultiBackendDraftReceipt(t *testing.T) {
 
 func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	for _, tc := range []string{"lease", "unknown", "missing-dispatch", "lost-fence", "terminal", "accepted", "acknowledged"} {
 		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
 			s := testStore(t, "")
 			i, m := draftEvidence()
 			d, err := s.BeginCreate(ctx, i)
@@ -190,6 +195,7 @@ func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
 }
 
 func TestMultiBackendDraftReservationOnly(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, m := draftEvidence()
@@ -209,6 +215,7 @@ func TestMultiBackendDraftReservationOnly(t *testing.T) {
 // Settings entries can make discovery observe the same authenticated
 // file before the user has sent anything. This is not a competing identity.
 func TestMultiBackendDraftObservedShell(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, m := draftEvidence()
@@ -225,6 +232,7 @@ func TestMultiBackendDraftObservedShell(t *testing.T) {
 }
 
 func TestMultiBackendDraftDiscardScan(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, shell := draftEvidence()
@@ -287,6 +295,7 @@ func TestMultiBackendDraftDiscardScan(t *testing.T) {
 }
 
 func TestMultiBackendDraftQuarantine(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, m := draftEvidence()
@@ -309,6 +318,7 @@ func TestMultiBackendDraftQuarantine(t *testing.T) {
 }
 
 func TestMultiBackendDraftMalformed(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, m := draftEvidence()

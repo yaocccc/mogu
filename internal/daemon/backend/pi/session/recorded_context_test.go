@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 )
 
 func TestRecordedContextCheckpointPreview(t *testing.T) {
+	t.Parallel()
 	const lines = `{"type":"message","id":"u","message":{"role":"user","content":"original text"}}
 {"type":"compaction","id":"c","parentId":"u","firstKeptEntryId":"u","summary":"four","systemMessage":{"role":"system","sections":{"skills":"four"},"toolsAdded":[{"name":"read","description":"Open a file"}]}}
 {"type":"context_edit","id":"e","parentId":"c","targetId":"u","replacement":{"content":"new"}}
@@ -33,6 +35,7 @@ func TestRecordedContextCheckpointPreview(t *testing.T) {
 }
 
 func TestRecordedContextWholeRouteSpan(t *testing.T) {
+	t.Parallel()
 	const body = `{"type":"message","id":"s","message":{"role":"system","toolsAdded":[{"name":"find","description":"Search files"}]}}
 {"type":"message","id":"u","parentId":"s","message":{"role":"user","content":"keep"}}
 {"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":"more"}}
@@ -83,13 +86,19 @@ func TestRecordedContextWholeRouteSpan(t *testing.T) {
 }
 
 func TestRecordedContextFallback(t *testing.T) {
+	t.Parallel()
+	require.That(t, contextByteLimit == 8<<20 && contextEntryLimit == 8192)
+	maxBytes, maxEntries := 64<<10, 128
+	if os.Getenv("MOGU_STRESS") == "1" {
+		maxBytes, maxEntries = contextByteLimit, contextEntryLimit
+	}
 	const user = `{"type":"message","id":"u","message":{"role":"user","content":"keep"}}`
 	const system = `,{"type":"message","id":"s","parentId":"u","message":{"role":"system","toolsAdded":[{"name":"old","description":"Stale"}]}}`
 	check := func(entries string) {
 		t.Helper()
 		key := driver.NativeKey{Kind: "pi", ID: "n"}
 		body := strings.ReplaceAll(entries, `,{"type":`, "\n"+`{"type":`)
-		rows, err := (SnapshotPreparation{Request: shared.WholeRoutePreparation(key, nil)}).PrepareSpans(t.Context(), Header{Type: "session", ID: key.ID}, "", strings.NewReader(body), []driver.Span{{}}, SpanOptions{Rich: true})
+		rows, err := (SnapshotPreparation{Request: shared.WholeRoutePreparation(key, nil)}).PrepareSpans(t.Context(), Header{Type: "session", ID: key.ID}, "", strings.NewReader(body), []driver.Span{{}}, SpanOptions{Rich: true, maxContextBytes: maxBytes, maxContextEntries: maxEntries})
 		require.NoError(t, err)
 		row := rows[0]
 		require.That(t, row.Err == nil && row.Items[0].Text == "keep")
@@ -99,11 +108,11 @@ func TestRecordedContextFallback(t *testing.T) {
 	check(user)
 	check(user + system + `,{"type":"message","id":"bad","parentId":"s","message":{"role":"system","toolsRemoved":[{"name":1}]}}`)
 	check(user + system + `,{"type":"compaction","id":"bad","parentId":"s","firstKeptEntryId":false,"systemMessage":[1],"content":false,"replacement":123}`)
-	check(user + system + `,{"type":"context_edit","id":"big","parentId":"s","targetId":"u","replacement":{"content":"` + strings.Repeat("x", 8<<20) + `"}}`)
+	check(user + system + `,{"type":"context_edit","id":"big","parentId":"s","targetId":"u","replacement":{"content":"` + strings.Repeat("x", maxBytes) + `"}}`)
 	var entries strings.Builder
 	entries.WriteString(user + system)
 	parent := "s"
-	for i := range 8191 {
+	for i := range maxEntries - 1 {
 		fmt.Fprintf(&entries, `,{"type":"label","id":"%d","parentId":"%s"}`, i, parent)
 		parent = fmt.Sprint(i)
 	}

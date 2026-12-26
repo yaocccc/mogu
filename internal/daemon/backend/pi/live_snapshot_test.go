@@ -19,6 +19,7 @@ func (u *countedUsage) ApplyToolDetails(name, id string, details json.RawMessage
 }
 
 func TestPiLiveToolCompletion(t *testing.T) {
+	t.Parallel()
 	const call = `"toolCallId":"call","toolName":"inspect"`
 	const start = `{"type":"tool_execution_start",` + call + `}`
 	const second = `{"type":"tool_execution_end",` + call + `,"result":{"content":"second","details":{"count":2}}}`
@@ -59,6 +60,7 @@ func TestPiLiveToolCompletion(t *testing.T) {
 }
 
 func TestPiLiveToolResultReplay(t *testing.T) {
+	t.Parallel()
 	for name, details := range map[string]string{
 		"plain":  `{"count":1}`,
 		"opaque": `{"background":true,"originToolCallId":"call","batchId":"b","revision":1}`,
@@ -82,6 +84,7 @@ func TestPiLiveToolResultReplay(t *testing.T) {
 }
 
 func TestPiLiveToolResultDifferentID(t *testing.T) {
+	t.Parallel()
 	var r runEvents
 	var usage countedUsage
 	r.live.working.NewExtensions = func() driver.ToolUsageObserver { return &usage }
@@ -93,6 +96,7 @@ func TestPiLiveToolResultDifferentID(t *testing.T) {
 }
 
 func TestPiLiveToolInvalidEnd(t *testing.T) {
+	t.Parallel()
 	const call = `"toolCallId":"call","toolName":"inspect"`
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)

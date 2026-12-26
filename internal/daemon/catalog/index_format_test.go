@@ -14,6 +14,7 @@ import (
 )
 
 func TestIndexFormatV12(t *testing.T) {
+	t.Parallel()
 	// DDL in creation order, joined by newlines, before format injection.
 	sum := sha256.Sum256([]byte(strings.Join(schema(), "\n")))
 	require.That(t, schemaVersion == 12 && base64.StdEncoding.EncodeToString(sum[:]) == "nPRT607waCPnATrmdI68t/HFywvjFtBzvWWr/KB5bKw=", "v12 DDL changed")
@@ -50,6 +51,7 @@ func TestIndexFormatV12(t *testing.T) {
 }
 
 func TestExactKeysDoNotImplyAuthority(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, state)

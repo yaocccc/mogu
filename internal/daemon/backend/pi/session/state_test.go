@@ -79,6 +79,7 @@ func texts(s *State) string {
 }
 
 func TestNestedMessageOwnership(t *testing.T) {
+	t.Parallel()
 	const child = `"role":"toolResult","toolName":"read","toolCallId":"child","content":"private"`
 	for _, event := range []string{
 		`{"type":"message_end","message":{"parentToolCallId":"parent",` + child + `}}`,
@@ -96,6 +97,7 @@ func TestNestedMessageOwnership(t *testing.T) {
 }
 
 func TestNestedMessageReconciliation(t *testing.T) {
+	t.Parallel()
 	// The inner message stays in the decode cache across ownership changes.
 	const msg = `{"role":"toolResult","toolName":"read","toolCallId":"call","content":"data"}`
 	var s State
@@ -111,6 +113,7 @@ func TestNestedMessageReconciliation(t *testing.T) {
 }
 
 func TestFullBranchKeepsCompactedMessages(t *testing.T) {
+	t.Parallel()
 	var s State
 	raw := `{"entries":[{"type":"message","id":"a","parentId":null,"message":{"role":"user","content":"old request","timestamp":1}},{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"text","text":"old answer"}],"timestamp":2}},{"type":"message","id":"sibling","parentId":"a","message":{"role":"assistant","content":"WRONG BRANCH"}},{"type":"compaction","id":"c","parentId":"b","summary":"short summary"},{"type":"message","id":"d","parentId":"c","message":{"role":"user","content":"new request","timestamp":3}}],"leafId":"d"}`
 	require.NoError(t, s.LoadEntries([]byte(raw)))
@@ -123,6 +126,7 @@ func TestFullBranchKeepsCompactedMessages(t *testing.T) {
 	require.Thatf(t, len(s.Items) == 0, "null leaf not empty: %+v", s.Items)
 }
 func TestStreamingLifecycleAndAuthoritativeRefresh(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"message_start","message":{"role":"assistant","timestamp":1,"content":[]}}`)
@@ -144,6 +148,7 @@ func TestStreamingLifecycleAndAuthoritativeRefresh(t *testing.T) {
 	require.That(t, apply(&s, `{"type":"agent_settled"}`) && !s.Busy, "settled lifecycle wrong")
 }
 func TestToolsAndState(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"message_end","message":{"role":"assistant","timestamp":1,"content":[{"type":"toolCall","id":"call1","name":"bash","arguments":{"command":"pwd"}}]}}`)
@@ -157,6 +162,7 @@ func TestToolsAndState(t *testing.T) {
 	require.Thatf(t, s.Stats.Total == 30 && s.Stats.HasCost && s.Stats.ContextTokens == nil, "stats: %+v", s.Stats)
 }
 func TestSameTimestampMessagesRemainDistinct(t *testing.T) {
+	t.Parallel()
 	var s State
 	apply(&s, `{"type":"message_end","message":{"role":"user","timestamp":1,"content":"one"}}`)
 	apply(&s, `{"type":"message_end","message":{"role":"user","timestamp":1,"content":"two"}}`)
@@ -166,6 +172,7 @@ func TestSameTimestampMessagesRemainDistinct(t *testing.T) {
 }
 
 func TestRefreshDoesNotEraseLiveTail(t *testing.T) {
+	t.Parallel()
 	var s State
 	base := []byte(`{"entries":[{"type":"message","id":"a","parentId":null,"message":{"role":"user","timestamp":1,"content":"persisted"}}],"leafId":"a"}`)
 	require.NoError(t, s.LoadEntries(base))
@@ -177,12 +184,14 @@ func TestRefreshDoesNotEraseLiveTail(t *testing.T) {
 }
 
 func TestInvalidBranchRejected(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{`{"entries":[],"leafId":"missing"}`, `{"entries":[{"id":"a","parentId":"a"}],"leafId":"a"}`} {
 		var s State
 		require.Thatf(t, s.LoadEntries([]byte(raw)) != nil, "accepted %s", raw)
 	}
 }
 func TestSessionFilesReadOnlyAndIncompleteTail(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	cwd := t.TempDir()
 	dir := filepath.Join(root, "sessions", "encoded")

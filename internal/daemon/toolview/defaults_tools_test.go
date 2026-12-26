@@ -25,6 +25,7 @@ func defaultBlocksText(blocks []view.DisplayBlock) string {
 // or finished, bare or namespaced, keep the generic tool rendering when no
 // plugin declares them. A plugin declaration still applies like any other tool.
 func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
+	t.Parallel()
 	tools := []struct {
 		name, args, details, text string
 	}{
@@ -73,6 +74,7 @@ func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
 // rendering from the unchanged arguments, output and details. A plugin
 // declaration still overrides it like any other tool.
 func TestToolDefaultsPlanIsGeneric(t *testing.T) {
+	t.Parallel()
 	const args = `{"plan":[{"step":"Proposed step","status":"pending"}],"progress":{"verification":["tests passed"]}}`
 	const details = `{"task_status":"active","plan":[{"id":"a","goal":"Inspect","status":"completed"}]}`
 	const text = "<example-plan task_status=\"active\">{}</example-plan>\nAdvice retained"
@@ -100,6 +102,7 @@ func TestToolDefaultsPlanIsGeneric(t *testing.T) {
 }
 
 func TestToolDefaultsCollab(t *testing.T) {
+	t.Parallel()
 	r := toolview.Defaults()
 	// Codex native.CollabFields.CollabDisplay uses the tool action as the
 	// argument title and preserves the last known agent state in task titles.

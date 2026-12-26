@@ -16,6 +16,7 @@ import (
 // An untrusted project is not an untrusted thread ID. Exercise both the
 // public single-page API and the scanner's independent metadata walk.
 func TestUnlocatedNativePage(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	r.config(t, `{"pageSize":1}`)
 	keys := make([]driver.NativeKey, 0, 2)
@@ -55,6 +56,7 @@ func TestUnlocatedNativePage(t *testing.T) {
 }
 
 func TestMetadataScanNeverLoadsThread(t *testing.T) {
+	t.Parallel()
 	r := setup(t)
 	r.config(t, `{"pageSize":1}`)
 	a := r.open(t, nil)

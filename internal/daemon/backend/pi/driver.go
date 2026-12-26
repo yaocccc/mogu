@@ -33,11 +33,20 @@ type Config struct {
 	UsageTransport http.RoundTripper // nil uses each provider's restricted transport
 }
 type Driver struct {
-	active  sync.Map // exact native key -> authenticated binding
-	suspect sync.Map // draft identity drift or unconfirmed writer exit
-	cfg     Config
-	root    string
-	titles  driver.TitleCache
+	active       sync.Map // exact native key -> authenticated binding
+	suspect      sync.Map // draft identity drift or unconfirmed writer exit
+	cfg          Config
+	root         string
+	titles       driver.TitleCache
+	statsTimeout time.Duration
+	env          []string
+}
+
+func (d *Driver) statsReadTimeout() time.Duration {
+	if d != nil && d.statsTimeout > 0 {
+		return d.statsTimeout
+	}
+	return statsTimeout
 }
 
 var _ driver.Driver = (*Driver)(nil)
@@ -176,7 +185,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	var c *rpc.Client
 	args, allowMCP := writerArgs(d.cfg.Args, r.DisabledTools)
-	cfg := rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: args}
+	cfg := rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: args, Env: d.env}
 	var inbox questionnaire.Inbox
 	opened := false
 	if r.IssueMCP != nil && allowMCP {
@@ -313,7 +322,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		var raw json.RawMessage
 		raw, initial, err = startupRead(q, c, &events, initial, nil, func(ctx context.Context) (json.RawMessage, error) {
 			// Statistics are optional; failure to read them is not a failed binding.
-			ctx, cancel := context.WithTimeout(ctx, statsTimeout)
+			ctx, cancel := context.WithTimeout(ctx, d.statsReadTimeout())
 			defer cancel()
 			data, _ := rpcStats(ctx, c)
 			return data, nil

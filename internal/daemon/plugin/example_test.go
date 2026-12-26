@@ -38,6 +38,7 @@ func card(t *testing.T, m *Manager) string {
 }
 
 func TestMigratedExamples(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "devFlow", "todo")
 	if !slices.Equal(m.IDs(), []string{"devFlow", "todo"}) {
 		t.Fatalf("ids %v", m.IDs())
@@ -57,6 +58,7 @@ func TestMigratedExamples(t *testing.T) {
 
 // Every shipped example loads together and registers its documented commands.
 func TestExamplesLoadTogether(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "todo", "devFlow")
 	want := []string{"devFlow.debug", "devFlow.handoff", "devFlow.review",
 		"todo.todo", "todo.todo_clear"}
@@ -72,6 +74,7 @@ func TestExamplesLoadTogether(t *testing.T) {
 }
 
 func TestExampleTodoPlugin(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "todo")
 	run(t, m, "todo.todo_clear", "", Result{Notify: "List is empty"})
 	run(t, m, "todo.todo", "", Result{Notify: "Usage: /todo <task>", Editor: "/todo "})
@@ -92,6 +95,7 @@ func TestExampleTodoPlugin(t *testing.T) {
 }
 
 func TestExampleDevflowPlugin(t *testing.T) {
+	t.Parallel()
 	m := loadExamples(t, "devFlow")
 	run(t, m, "devFlow.debug", "", Result{Notify: "Usage: /debug <symptom, error message or log>"})
 

@@ -9,6 +9,7 @@ import (
 )
 
 func TestIdenticalMessagesKeepStableDisplayIDs(t *testing.T) {
+	t.Parallel()
 	var s State
 	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"same","timestamp":1}}`))
 	selected := s.live[0].id
@@ -21,6 +22,7 @@ func TestIdenticalMessagesKeepStableDisplayIDs(t *testing.T) {
 }
 
 func TestBranchAliasesReserveNativeIDs(t *testing.T) {
+	t.Parallel()
 	const branches = `{"entries":[
 	{"type":"message","id":"first","message":{"role":"user","content":"same","timestamp":1}},
 	{"type":"message","id":"second","parentId":"first","message":{"role":"user","content":"same","timestamp":1}},
@@ -36,6 +38,7 @@ func TestBranchAliasesReserveNativeIDs(t *testing.T) {
 }
 
 func TestLiveIDsDoNotReuseNativeIDs(t *testing.T) {
+	t.Parallel()
 	var s State
 	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[{"type":"message","id":"live-1","message":{"role":"user","content":"original"}}]}`)))
 	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"different"}}`))
@@ -43,6 +46,7 @@ func TestLiveIDsDoNotReuseNativeIDs(t *testing.T) {
 }
 
 func TestNativeIDArrivingDuringStream(t *testing.T) {
+	t.Parallel()
 	var s State
 	s.Apply(json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"hel"}}`))
 	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[{"type":"message","id":"live-1","message":{"role":"user","content":"earlier"}}]}`)))

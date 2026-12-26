@@ -19,6 +19,7 @@ func summarySource(t *testing.T, raw string) *toolview.Template {
 }
 
 func TestSummarySourceValidation(t *testing.T) {
+	t.Parallel()
 	for _, fields := range []string{
 		`"card":{}`, `"card":{"blocks":[]}`, `"card":{"blocks":[{"kind":"output"}],"title":"Plan"}`,
 		`"card":{"blocks":[{"kind":"output"}],"badge":"ok"}`, `"expanded":true,"card":{"blocks":[{"kind":"output"}]}`,
@@ -37,6 +38,7 @@ func TestSummarySourceValidation(t *testing.T) {
 }
 
 func TestSummarySourceLatestOnly(t *testing.T) {
+	t.Parallel()
 	s := summarySource(t, `{"driver":["pi"],"tool":"inspect","when":{"path":"details.skip","ne":true},"card":{"blocks":[{"kind":"text","value":{"path":"arguments.name"}}]}}`)
 	var r *toolview.Registry
 	old := view.Item{Role: "tool", ToolName: "inspect", Arguments: json.RawMessage(`{"name":"old"}`)}
@@ -72,6 +74,7 @@ func TestSummarySourceLatestOnly(t *testing.T) {
 }
 
 func TestSummarySourceIndependent(t *testing.T) {
+	t.Parallel()
 	s := summarySource(t, `{"driver":["codex"],"tool":"alpha/search","card":{"blocks":[{"kind":"text","value":"summary"}]}}`)
 	r := toolview.New(s, compile(t, "inline", simple))
 	item := view.Item{Role: "toolResult", ToolName: "alpha/search", Details: json.RawMessage(`{"ok":true}`)}

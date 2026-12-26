@@ -17,6 +17,7 @@ func mutationFixture(t *testing.T) (string, []byte) {
 	return path, original
 }
 func TestMutationRejectsInvalidReplacedAndSymlinkFiles(t *testing.T) {
+	t.Parallel()
 	for _, content := range []string{"", `{"type":"session","version":3,"id":"test-id"}`, "{}\n", `{"type":"session","version":2,"id":"test-id"}` + "\n", `{"type":"session","version":3,"id":"test-id"}` + "\n" + `{"type":"message","id":"one","parentId":"missing"}` + "\n"} {
 		p := filepath.Join(t.TempDir(), "bad.jsonl")
 		_ = os.WriteFile(p, []byte(content), 0600)
@@ -46,6 +47,7 @@ func TestMutationRejectsInvalidReplacedAndSymlinkFiles(t *testing.T) {
 	}
 }
 func TestMutationRechecksContentAndDeletesOnlySelectedFile(t *testing.T) {
+	t.Parallel()
 	path, _ := mutationFixture(t)
 	file, _ := InspectMutationFile(path, "test-id")
 	handle, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
@@ -69,6 +71,7 @@ func TestMutationRechecksContentAndDeletesOnlySelectedFile(t *testing.T) {
 }
 
 func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
+	t.Parallel()
 	path, original := mutationFixture(t)
 	selected, err := shared.CaptureMutationIdentity(path)
 	require.NoError(t, err)

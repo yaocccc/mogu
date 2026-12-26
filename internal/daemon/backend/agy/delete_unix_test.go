@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,36 +41,126 @@ func deletionSQL(t *testing.T, path, query string, args ...any) {
 	require.NoError(t, db.Close())
 }
 
+type deletionTemplate struct {
+	sum     []byte
+	after   []byte
+	shm     []byte
+	convDel []byte
+	convOth []byte
+}
+
+var (
+	deletionTplOnce sync.Once
+	deletionTpl     deletionTemplate
+	deletionTplErr  error
+)
+
+func getDeletionTemplate(t *testing.T) deletionTemplate {
+	t.Helper()
+	deletionTplOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "mogu-agy-del-tpl-*")
+		if err != nil {
+			deletionTplErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		execSQL := func(path, query string, args ...any) error {
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				return err
+			}
+			_, execErr := db.Exec(query, args...)
+			closeErr := db.Close()
+			if execErr != nil {
+				return execErr
+			}
+			return closeErr
+		}
+		const schema = `PRAGMA journal_mode=WAL; CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, source TEXT,
+			workspace_uris TEXT, parent_conversation_id TEXT, spawner_conversation_id TEXT,
+			non_top_level INTEGER, not_fully_idle INTEGER, app_data_dir TEXT);`
+		sum := filepath.Join(dir, "sum.db")
+		after := filepath.Join(dir, "after.db")
+		for _, file := range []string{sum, after} {
+			if err := execSQL(file, schema); err != nil {
+				deletionTplErr = err
+				return
+			}
+			if err := execSQL(file, insertSummary, otherID); err != nil {
+				deletionTplErr = err
+				return
+			}
+		}
+		if err := execSQL(sum, insertSummary, deleteID); err != nil {
+			deletionTplErr = err
+			return
+		}
+		db, err := sql.Open("sqlite", sum)
+		if err != nil {
+			deletionTplErr = err
+			return
+		}
+		if _, err := db.Exec("SELECT * FROM conversation_summaries"); err != nil {
+			_ = db.Close()
+			deletionTplErr = err
+			return
+		}
+		shm, err := os.ReadFile(sum + "-shm")
+		if cerr := db.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil || len(shm) != 32768 {
+			if err == nil {
+				err = errors.New("unexpected shm size")
+			}
+			deletionTplErr = err
+			return
+		}
+		convDel := filepath.Join(dir, deleteID+".db")
+		convOth := filepath.Join(dir, otherID+".db")
+		for _, pair := range []struct{ path, id string }{{convDel, deleteID}, {convOth, otherID}} {
+			if err := execSQL(pair.path, `CREATE TABLE trajectory_meta (cascade_id TEXT, source INTEGER);
+				CREATE TABLE steps (idx INTEGER); INSERT INTO trajectory_meta VALUES (?, 17)`, pair.id); err != nil {
+				deletionTplErr = err
+				return
+			}
+		}
+		for _, dst := range []struct {
+			out  *[]byte
+			path string
+		}{
+			{&deletionTpl.sum, sum},
+			{&deletionTpl.after, after},
+			{&deletionTpl.convDel, convDel},
+			{&deletionTpl.convOth, convOth},
+		} {
+			b, err := os.ReadFile(dst.path)
+			if err != nil {
+				deletionTplErr = err
+				return
+			}
+			*dst.out = b
+		}
+		deletionTpl.shm = shm
+	})
+	require.NoError(t, deletionTplErr)
+	return deletionTpl
+}
+
 func deletionFixture(t *testing.T) (*Driver, driver.NativeKey, string) {
 	t.Helper()
+	tpl := getDeletionTemplate(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	root := filepath.Join(home, ".gemini", "antigravity-cli")
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "conversations"), 0700))
-	const schema = `PRAGMA journal_mode=WAL; CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, source TEXT,
-		workspace_uris TEXT, parent_conversation_id TEXT, spawner_conversation_id TEXT,
-		non_top_level INTEGER, not_fully_idle INTEGER, app_data_dir TEXT);`
 	sum := filepath.Join(root, "conversation_summaries.db")
 	after := filepath.Join(home, "after.db")
-	for _, file := range []string{sum, after} {
-		deletionSQL(t, file, schema)
-		deletionSQL(t, file, insertSummary, otherID)
-	}
-	deletionSQL(t, sum, insertSummary, deleteID)
-	// Capture a genuine empty WAL index for the fake 1.6.4 dry run.
-	db, err := sql.Open("sqlite", sum)
-	require.NoError(t, err)
-	_, err = db.Exec("SELECT * FROM conversation_summaries")
-	require.NoError(t, err)
-	shm, err := os.ReadFile(sum + "-shm")
-	require.NoError(t, err)
-	require.That(t, len(shm) == 32768, len(shm))
-	require.NoError(t, os.WriteFile(filepath.Join(home, "shm"), shm, 0600))
-	require.NoError(t, db.Close())
-	for _, id := range []string{deleteID, otherID} {
-		deletionSQL(t, filepath.Join(root, "conversations", id+".db"), `CREATE TABLE trajectory_meta (cascade_id TEXT, source INTEGER);
-			CREATE TABLE steps (idx INTEGER); INSERT INTO trajectory_meta VALUES (?, 17)`, id)
-	}
+	require.NoError(t, os.WriteFile(sum, tpl.sum, 0600))
+	require.NoError(t, os.WriteFile(after, tpl.after, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(home, "shm"), tpl.shm, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "conversations", deleteID+".db"), tpl.convDel, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "conversations", otherID+".db"), tpl.convOth, 0600))
 	bin := filepath.Join(home, "fake-clean")
 	const script = `#!/bin/sh
 set -eu
@@ -102,8 +193,6 @@ esac
 `
 	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "preview"), []byte(preview), 0600))
-	t.Setenv("GEMINI_API_KEY", "synthetic")
-	t.Setenv("GEMINI_DIR", t.TempDir())
 	d, err := New(Config{Bin: bin, Root: root})
 	require.NoError(t, err)
 	k, err := d.store.Scope().Key(deleteID)
@@ -112,6 +201,8 @@ esac
 }
 
 func TestAgyDeletion164(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "synthetic")
+	t.Setenv("GEMINI_DIR", t.TempDir())
 	d, k, home := deletionFixture(t)
 	if !d.OwnsDeletionKey(k) {
 		t.Fatal("exact native deletion unavailable")
@@ -197,11 +288,13 @@ func TestAgyDeletionAuthority(t *testing.T) {
 }
 
 func TestAgyDeletionRefusesUnverified(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"idle unknown", "active", "writer", "fenced", "child", "descendant", "parent edge",
 		"spawned", "spawner", "non-top", "unknown level", "other source", "wrong app", "broken edge", "foreign",
 		"blob source", "wrong cwd", "mismatch", "duplicate", "missing db", "missing summary", "missing catalog",
 		"orphan wal", "backup", "link", "prefix", "confirm only", "canceled", "shadow parent", "missing schema"} {
 		t.Run(tc, func(t *testing.T) {
+			t.Parallel()
 			d, k, home := deletionFixture(t)
 			sc := d.store.Scope()
 			sum, db := sc.SummariesPath(), sc.ConversationPath(k.ID)

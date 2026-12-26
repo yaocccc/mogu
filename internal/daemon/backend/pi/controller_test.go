@@ -21,13 +21,14 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func reservedFixture(t *testing.T) (*fixture, *binding, string, context.Context) {
+func reservedFixture(t *testing.T, extraEnv ...string) (*fixture, *binding, string, context.Context) {
 	t.Helper()
 	f := setup(t)
 	bin, e := filepath.Abs("../../testdata/handoff_pi.py")
 	require.NoError(t, e)
 	f.d.cfg.Bin = bin
-	t.Setenv("MOGU_TEST_DEFER_PI_HEADER", "1")
+	f.setEnv("MOGU_TEST_DEFER_PI_HEADER", "1")
+	f.d.env = append(f.d.env, extraEnv...)
 	rel, e := f.d.ReserveCreatePath(f.cwd)
 	require.NoError(t, e)
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -52,6 +53,7 @@ func nextEvent(t *testing.T, ctx context.Context, b driver.Binding) driver.Event
 }
 
 func TestPiMCPVerificationTimeout(t *testing.T) {
+	t.Parallel()
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -85,6 +87,7 @@ func TestPiMCPVerificationTimeout(t *testing.T) {
 }
 
 func TestPiNativeIdleEvidence(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`{}`,
 		`{"isStreaming":false,"isCompacting":null,"pendingMessageCount":0}`,
@@ -100,6 +103,7 @@ func TestPiNativeIdleEvidence(t *testing.T) {
 }
 
 func TestPiRunStateRejectsDuplicateKeys(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","ThinkingLevel":"high","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
 		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
@@ -123,6 +127,7 @@ func TestPiRunStateRejectsDuplicateKeys(t *testing.T) {
 }
 
 func TestPiDecodeStateIdentityRejectsDuplicateKeys(t *testing.T) {
+	t.Parallel()
 	const path, id, cwd = "/tmp/pi/seed.jsonl", "seed-id", "/tmp/project"
 	for _, raw := range []string{
 		`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"other","SessionID":"seed-id"}`,
@@ -143,6 +148,7 @@ func TestPiDecodeStateIdentityRejectsDuplicateKeys(t *testing.T) {
 }
 
 func TestPiStateAmbiguityBlocksDispatch(t *testing.T) {
+	t.Parallel()
 	const secret = "SYNTHETIC_SECRET_TOKEN_98765"
 	quote := func(s string) string {
 		b, err := json.Marshal(s)
@@ -210,8 +216,9 @@ func TestPiStateAmbiguityBlocksDispatch(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+			t.Parallel()
 			f := setup(t)
+			f.setEnv("MOGU_TEST_RPC_OVERRIDES", "1")
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			b := f.resume(t, ctx).(*binding)
@@ -254,14 +261,16 @@ func TestPiStateAmbiguityBlocksDispatch(t *testing.T) {
 }
 
 func TestPiInitialSettingsAndCheckNextRejectAmbiguousState(t *testing.T) {
+	t.Parallel()
 	quote := func(s string) string {
 		b, err := json.Marshal(s)
 		require.NoError(t, err)
 		return string(b)
 	}
 	t.Run("initial-settings-model-conflict", func(t *testing.T) {
-		t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+		t.Parallel()
 		f := setup(t)
+		f.setEnv("MOGU_TEST_RPC_OVERRIDES", "1")
 		require.NoError(t, os.WriteFile(filepath.Join(f.root, "proxy.json"),
 			[]byte(`{"state":{"model":{"provider":"test","id":"fixture-second","ID":"fixture-model"}}}`), 0600))
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -278,8 +287,9 @@ func TestPiInitialSettingsAndCheckNextRejectAmbiguousState(t *testing.T) {
 		require.That(t, b == nil && errors.Is(err, driver.ErrUnavailable) && !errors.Is(err, driver.ErrCreateNotWritten), b, err)
 	})
 	t.Run("check-next-cwd-conflict", func(t *testing.T) {
-		t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+		t.Parallel()
 		f := setup(t)
+		f.setEnv("MOGU_TEST_RPC_OVERRIDES", "1")
 		f.d.cfg.FileAliases = true
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -293,6 +303,7 @@ func TestPiInitialSettingsAndCheckNextRejectAmbiguousState(t *testing.T) {
 }
 
 func TestPiActivityStampRejectsOvertakenSample(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	b := setup(t).resume(t, ctx).(*binding)
@@ -318,6 +329,7 @@ func TestPiActivityStampRejectsOvertakenSample(t *testing.T) {
 }
 
 func TestPiHandledNoEventsThenSubmit(t *testing.T) {
+	t.Parallel()
 	f, b, rel, ctx := reservedFixture(t)
 	r, e := b.Send(ctx, driver.Input{OperationID: "x", Text: "/handled"})
 	require.That(t, e == nil && r.State == driver.Accepted && r.Disposition == driver.Handled && r.AckID != "" && r.TurnID == "" && r.MessageID == "", r, e)
@@ -357,6 +369,7 @@ func sendReservedMarkdown(t *testing.T, f *fixture, b *binding, rel string, ctx 
 }
 
 func TestPiReservedHandoffStreamingAndNativeLeaf(t *testing.T) {
+	t.Parallel()
 	f, b, rel, ctx := reservedFixture(t)
 	userID := sendReservedMarkdown(t, f, b, rel, ctx)
 	var item, turn string
@@ -383,6 +396,7 @@ func TestPiReservedHandoffStreamingAndNativeLeaf(t *testing.T) {
 	}
 }
 func TestPiHandoffDialogBeforeAck(t *testing.T) {
+	t.Parallel()
 	f, b, rel, ctx := reservedFixture(t)
 	sendReservedMarkdown(t, f, b, rel, ctx)
 	for nextEvent(t, ctx, b).Kind != driver.HistoryStable {
@@ -456,8 +470,10 @@ func TestPiHandoffDialogBeforeAck(t *testing.T) {
 	}
 }
 func TestPiDialogEOFAndTimeoutNeverApprove(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"eof", "timeout"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			f, b, rel, ctx := reservedFixture(t)
 			done := make(chan driver.Receipt, 1)
 			go func() { r, _ := b.Send(ctx, driver.Input{OperationID: "ask", Text: "/dialog " + scenario}); done <- r }()
@@ -481,6 +497,7 @@ func TestPiDialogEOFAndTimeoutNeverApprove(t *testing.T) {
 	}
 }
 func TestPiControllerNativeLeafAfterTwoOrdinaryPrompts(t *testing.T) {
+	t.Parallel()
 	_, b, _, ctx := reservedFixture(t)
 	var previous string
 	for _, v := range []string{"first", "second"} {
@@ -498,6 +515,7 @@ func TestPiControllerNativeLeafAfterTwoOrdinaryPrompts(t *testing.T) {
 	}
 }
 func TestPiToolResultDisplay(t *testing.T) {
+	t.Parallel()
 	run := runEvents{active: true}
 	const event = `{"type":"tool_execution_end","toolCallId":"x","toolName":"sample","result":{"details":{"x":1},"isError":true}`
 	ev, ok := run.translate(json.RawMessage(event + `}`))
@@ -507,6 +525,7 @@ func TestPiToolResultDisplay(t *testing.T) {
 }
 
 func TestPiAbortedSettleWithoutAssistant(t *testing.T) {
+	t.Parallel()
 	r := runEvents{}
 	r.translate([]byte(`{"type":"agent_start"}`))
 	e, ok := r.translate([]byte(`{"type":"agent_settled","aborted":true}`))
@@ -514,14 +533,16 @@ func TestPiAbortedSettleWithoutAssistant(t *testing.T) {
 }
 
 func TestPiHandoffWithNativeSettings(t *testing.T) {
+	t.Parallel()
 	for _, reuse := range []bool{false, true} {
 		name := "fresh"
 		if reuse {
 			name = "resume"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := setup(t)
-			t.Setenv("MOGU_TEST_PI_SETTINGS", "1")
+			f.setEnv("MOGU_TEST_PI_SETTINGS", "1")
 			var err error
 			f.d.cfg.Bin, err = filepath.Abs("../../testdata/handoff_pi.py")
 			require.NoError(t, err)
@@ -564,6 +585,7 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 }
 
 func TestPiStagedTurnRevokesDialogAndProbesHistory(t *testing.T) {
+	t.Parallel()
 	// Stage two settled runs with the same native dialog ID before the
 	// identity reply. Only the final selected leaf can still be verified.
 	var events runEvents
@@ -611,8 +633,8 @@ func TestPiStagedTurnRevokesDialogAndProbesHistory(t *testing.T) {
 }
 
 func TestControllerNativeErrorBodyNotPublic(t *testing.T) {
-	t.Setenv("MOGU_TEST_REJECT_ABORT", "1")
-	_, b, _, ctx := reservedFixture(t)
+	t.Parallel()
+	_, b, _, ctx := reservedFixture(t, "MOGU_TEST_REJECT_ABORT=1")
 	err := b.Stop(ctx)
 	require.That(t, err == driver.ErrUnavailable, "native rejection was not mapped to a public classification")
 	var run runEvents

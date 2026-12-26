@@ -14,6 +14,7 @@ import (
 )
 
 func TestPaginatedHistoryChecksFoldedSessionID(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"historyMode":"paginated"}`)
 	key := b.Source().Key
 	require.NoError(t, b.Close())
@@ -29,6 +30,7 @@ func TestPaginatedHistoryChecksFoldedSessionID(t *testing.T) {
 }
 
 func TestPaginatedHistoryRejectsAmbiguousEvidence(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"historyMode":"paginated"}`)
 	key := b.Source().Key
 	require.NoError(t, b.Close())
@@ -67,6 +69,7 @@ func TestPaginatedHistoryRejectsAmbiguousEvidence(t *testing.T) {
 }
 
 func TestPaginatedHistoryIgnoresPageBreaksAndWhitespace(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"historyMode":"paginated"}`)
 	key := b.Source().Key
 	require.NoError(t, b.Close())
@@ -86,6 +89,7 @@ func TestPaginatedHistoryIgnoresPageBreaksAndWhitespace(t *testing.T) {
 }
 
 func TestPaginatedHistoryChargesHydratedItemsOnce(t *testing.T) {
+	t.Parallel()
 	r, b := openConfigured(t, `{"historyMode":"paginated"}`)
 	k := b.Source().Key
 	require.NoError(t, b.Close())

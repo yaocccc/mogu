@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -13,7 +14,12 @@ import (
 
 func checkProjection(t *testing.T, p *turnProjector, f *driver.LiveFrame, prompt string) {
 	t.Helper()
-	if f == nil || len(f.Items) < 2 || len(f.Items) > maxLiveItems || len(f.Items) != len(p.items) {
+	maxItems := p.limits.items()
+	maxTurn := p.limits.turnBytes()
+	maxTool := p.limits.toolBytes()
+	maxItem := p.limits.itemBytes()
+	maxArgs := p.limits.argsBytes()
+	if f == nil || len(f.Items) < 2 || len(f.Items) > maxItems || len(f.Items) != len(p.items) {
 		t.Fatalf("missing or unbounded frame (projector rows=%d)", len(p.items))
 	}
 	if f.MessageCount != 2 || f.PromptDigest != sha256.Sum256([]byte(prompt)) || f.Items[0].Role != "user" || f.Items[0].Text != prompt || f.Items[0].MessageIndex != 1 {
@@ -28,27 +34,29 @@ func checkProjection(t *testing.T, p *turnProjector, f *driver.LiveFrame, prompt
 		seen[it.ID] = true
 		if it.Role == "tool" {
 			tools++
-			if p.toolIdx[it.ToolID] != i || len(it.Text) > 128<<10 || len(it.Arguments) > 64<<10 {
+			if p.toolIdx[it.ToolID] != i || len(it.Text) > maxTool || len(it.Arguments) > maxArgs {
 				t.Fatalf("bad tool index or payload size at row %d", i)
 			}
 		} else if it.Role == "assistant" {
 			lastMsg = i
 		}
 		for _, s := range []string{it.Text, it.Thinking} {
-			if len(s) > maxLiveItemBytes || !utf8.ValidString(s) || strings.ContainsAny(s, "\x1b\x00\u202e") {
+			if len(s) > maxItem || !utf8.ValidString(s) || strings.ContainsAny(s, "\x1b\x00\u202e") {
 				t.Fatalf("invalid live text at row %d (%d bytes)", i, len(s))
 			}
 		}
 		total += len(it.Text) + len(it.Thinking) + len(it.Arguments)
 	}
-	if len(p.toolIdx) != tools || p.msgIdx != lastMsg || total != p.totalBytes || total > maxLiveTurnBytes {
+	if len(p.toolIdx) != tools || p.msgIdx != lastMsg || total != p.totalBytes || total > maxTurn {
 		t.Fatalf("indexes or budget drift: tools=%d/%d assistant=%d/%d bytes=%d/%d", len(p.toolIdx), tools, p.msgIdx, lastMsg, p.totalBytes, total)
 	}
 }
 
 func TestTurnProjectorRollsPastFullTools(t *testing.T) {
+	t.Parallel()
 	for _, budget := range []string{"rows", "bytes"} {
 		t.Run(budget, func(t *testing.T) {
+			t.Parallel()
 			prompt := strings.Repeat("p", 64<<10)
 			p := newTurnProjector("op", "\x1b[31m"+prompt+"\x1b[0m", nil)
 			if p.frame() != nil || p.appendAssistant("\x00", false) != nil {
@@ -89,6 +97,7 @@ func TestTurnProjectorRollsPastFullTools(t *testing.T) {
 }
 
 func TestTurnProjectorArgumentReplacements(t *testing.T) {
+	t.Parallel()
 	p := newTurnProjector("op", "prompt", nil)
 	out := strings.Repeat("a", 128<<10)
 	for i := range 15 {
@@ -110,6 +119,7 @@ func TestTurnProjectorArgumentReplacements(t *testing.T) {
 }
 
 func TestTurnProjectorAlternatingRows(t *testing.T) {
+	t.Parallel()
 	p := newTurnProjector("op", "prompt", nil)
 	// A native ID may already occupy the next synthetic slot.
 	p.upsertTool("op:tool-1", "shell", nil, "waiting", "in_progress")
@@ -129,10 +139,26 @@ func TestTurnProjectorAlternatingRows(t *testing.T) {
 }
 
 func TestTurnProjectorActivePressure(t *testing.T) {
+	t.Parallel()
+	if maxLiveItems != 128 || maxLiveTurnBytes != 2<<20 || maxLiveToolBytes != 128<<10 || maxLiveItemBytes != 512<<10 || maxLiveArgsBytes != 64<<10 {
+		t.Fatal("production live turn limits changed")
+	}
 	p := newTurnProjector("op", "prompt", nil)
+	out := strings.Repeat("界", 200) + "\x1b[33m最新\x1b[0m"
+	if os.Getenv("MOGU_STRESS") == "1" {
+		out = strings.Repeat("界", 48<<10) + "\x1b[33m最新\x1b[0m"
+	} else {
+		p.limits = projectorLimits{
+			maxItems:     12,
+			maxTurnBytes: 4 << 10,
+			maxToolBytes: 512,
+			maxItemBytes: 1 << 10,
+			maxArgsBytes: 256,
+		}
+	}
+	maxItems := p.limits.items()
 	p.appendAssistant("answer", false)
-	out := strings.Repeat("界", 48<<10) + "\x1b[33m最新\x1b[0m"
-	for i := range maxLiveItems + 4 {
+	for i := range maxItems + 4 {
 		f := p.upsertTool(fmt.Sprint(i), "shell", nil, out, "in_progress")
 		checkProjection(t, &p, f, "prompt")
 		last := f.Items[len(f.Items)-1]
@@ -140,17 +166,18 @@ func TestTurnProjectorActivePressure(t *testing.T) {
 			t.Fatalf("lost answer or newest tool tail at %d", i)
 		}
 	}
-	if len(p.toolIdx) != maxLiveItems-2 {
+	if len(p.toolIdx) != maxItems-2 {
 		t.Fatal("discarded active tool rows before exhausting row budget")
 	}
 	f := p.appendAssistant("new answer", false)
 	checkProjection(t, &p, f, "prompt")
-	if f.Items[len(f.Items)-1].Text != "new answer" || len(p.toolIdx) != maxLiveItems-2 {
+	if f.Items[len(f.Items)-1].Text != "new answer" || len(p.toolIdx) != maxItems-2 {
 		t.Fatal("evicted running tool instead of older answer")
 	}
 }
 
 func TestTurnProjectorLongAssistant(t *testing.T) {
+	t.Parallel()
 	p := newTurnProjector("op", "prompt", nil)
 	chunk := strings.Repeat("a", 64<<10)
 	for range maxLiveItemBytes / len(chunk) {

@@ -7,6 +7,7 @@ import (
 )
 
 func TestMultiBackendFakeRoutedWrites(t *testing.T) {
+	t.Parallel()
 	model := driver.RouteModel{Model: driver.Model{Provider: "native", ID: "model"}, Thinking: []string{"low"}, Images: true}
 	f := New(Config{RouteModels: []driver.RouteModel{model}})
 	b, err := f.Open(t.Context(), driver.OpenRequest{CWD: t.TempDir(), Epoch: 1})

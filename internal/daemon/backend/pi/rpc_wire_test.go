@@ -11,6 +11,7 @@ import (
 )
 
 func TestUnexpectedOrConflictingDisposition(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{
 		`{"disposition":"queued"}`,
 		`{"disposition":"queued","disposition":"handled"}`,
@@ -23,6 +24,7 @@ func TestUnexpectedOrConflictingDisposition(t *testing.T) {
 }
 
 func TestMultiBackendPromptWire(t *testing.T) {
+	t.Parallel()
 	// Compare complete RPC objects, including omitted optional fields.
 	for _, tc := range []struct {
 		text   string
@@ -42,6 +44,7 @@ func TestMultiBackendPromptWire(t *testing.T) {
 }
 
 func TestAssistantFailureNotification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ body, want string }{
 		{"Codex error: This content was flagged for possible cybersecurity risk. private", "The model provider blocked this request for possible cybersecurity risk. If you think this was a mistake, contact the provider."},
 		{"You have hit your ChatGPT usage limit (private plan).", "You have reached the model provider's usage limit."},
@@ -59,6 +62,7 @@ func TestAssistantFailureNotification(t *testing.T) {
 }
 
 func TestMultiBackendLegacyEventClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw   string
 		valid bool

@@ -10,6 +10,7 @@ import (
 )
 
 func TestMissingIndexWithBackupRefused(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, root)
 	s.Close()

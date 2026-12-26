@@ -28,6 +28,7 @@ func scopeForTest(t *testing.T) (Scope, driver.NativeKey) {
 	return s, k
 }
 func TestForkPoint(t *testing.T) {
+	t.Parallel()
 	s, k := scopeForTest(t)
 	decode := func(raw string) *Thread {
 		h, err := DecodeRead(t.Context(), s, k, "/work", []byte(raw))
@@ -49,6 +50,7 @@ func TestForkPoint(t *testing.T) {
 }
 
 func TestProjection(t *testing.T) {
+	t.Parallel()
 	s, k := scopeForTest(t)
 	h, e := DecodeRead(t.Context(), s, k, "/work", []byte(mixedRead))
 	require.NoError(t, e)
@@ -93,6 +95,7 @@ func TestProjection(t *testing.T) {
 	require.That(t, again.Items[0].Images[0].Data == "YWJj" && again.Items[2].Arguments[0] == '{', "aliased projection")
 }
 func TestIncompleteRead(t *testing.T) {
+	t.Parallel()
 	s, k := scopeForTest(t)
 	for _, tc := range []struct{ from, to string }{
 		{`"itemsView":"full"`, `"itemsView":"summary"`},
@@ -132,6 +135,7 @@ func TestIncompleteRead(t *testing.T) {
 	require.That(t, errors.Is(e, ErrOwnership), e)
 }
 func TestScopeIdentity(t *testing.T) {
+	t.Parallel()
 	s, k := scopeForTest(t)
 	alias := filepath.Join(t.TempDir(), "alias")
 	require.NoError(t, os.Symlink(s.Root(), alias))
@@ -151,6 +155,7 @@ func TestScopeIdentity(t *testing.T) {
 }
 
 func TestCodexPublicTextForHandoff(t *testing.T) {
+	t.Parallel()
 	const body = `[{"type":"text","text":"question"},{"type":"image","url":"data:image/png;base64,YWJj"},{"type":"localImage","path":"/not-read"},{"type":"unknown","text":"private"}]`
 	w := wireItem{Type: "userMessage", Content: json.RawMessage(body)}
 	_, role, text, err := w.project("user")
@@ -173,6 +178,7 @@ func TestCodexPublicTextForHandoff(t *testing.T) {
 }
 
 func TestOpaqueItemsShowOnlyTypeAndPosition(t *testing.T) {
+	t.Parallel()
 	s, k := scopeForTest(t)
 	const body = `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","turns":[{"id":"t","status":"completed","items":[
 	{"id":"u","type":"userMessage","content":[{"type":"text","text":"public"}]},

@@ -25,6 +25,7 @@ func forkStatusSnapshot(t *testing.T, middle ...map[string]any) json.RawMessage 
 }
 
 func TestForkReplyCompletion(t *testing.T) {
+	t.Parallel()
 	assistant := func(reason string) map[string]any {
 		return map[string]any{"role": "assistant", "content": "answer", "stopReason": reason}
 	}

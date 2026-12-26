@@ -23,6 +23,7 @@ func signatureFile(t testing.TB, data []byte) (*os.File, os.FileInfo) {
 }
 
 func TestSourceSignature(t *testing.T) {
+	t.Parallel()
 	const revision = "adapter-v2"
 	for _, size := range []int{0, 1, 255, 256, 257, 511, 512, 4096} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {

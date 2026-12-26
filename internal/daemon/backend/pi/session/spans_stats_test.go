@@ -10,6 +10,7 @@ import (
 )
 
 func TestWholeRouteColdStats(t *testing.T) {
+	t.Parallel()
 	key := driver.NativeKey{Kind: "pi", ID: "native"}
 	header := Header{Type: "session", ID: key.ID}
 	project := func(p shared.SnapshotPreparation, body string, span driver.Span) shared.ProjectedSpan {

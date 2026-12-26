@@ -9,6 +9,7 @@ import (
 )
 
 func TestNativeDispatchRecovery(t *testing.T) {
+	t.Parallel()
 	for _, stage := range []string{"queued", "send_attempting", "accepted"} {
 		t.Run(stage, func(t *testing.T) {
 			ctx := t.Context()

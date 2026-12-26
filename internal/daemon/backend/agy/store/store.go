@@ -54,6 +54,8 @@ type Store struct {
 	scope Scope
 	gate  *admission
 
+	maxHistoryImageBytes int
+
 	verifiedMu sync.RWMutex
 	verified   map[string]verifiedConv
 }

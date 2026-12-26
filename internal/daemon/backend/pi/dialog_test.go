@@ -99,7 +99,7 @@ func TestPiDialogAbortBeforeReplyAdmission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	// Consume the abort ACK without pumping the settlement yet.
-	c, err := rpc.Start(rpc.Config{Bin: f.d.cfg.Bin, Cwd: f.cwd, AgentDir: f.d.cfg.AgentDir, NoSession: true})
+	c, err := rpc.Start(rpc.Config{Bin: f.d.cfg.Bin, Cwd: f.cwd, AgentDir: f.d.cfg.AgentDir, NoSession: true, Env: f.d.env})
 	require.NoError(t, err)
 	defer c.Close()
 	b := newBinding(c, driver.Source{Epoch: 1}, func(context.Context) error { return nil })

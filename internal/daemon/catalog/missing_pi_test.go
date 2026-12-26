@@ -9,6 +9,7 @@ import (
 )
 
 func TestMissingPiDeletion(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	k := driver.NativeKey{Kind: "pi", Namespace: "/sessions", ID: "a", Discriminator: "1.2:project/a.jsonl"}
@@ -39,6 +40,7 @@ func TestMissingPiDeletion(t *testing.T) {
 }
 
 func TestMissingPiDeleteRechecksOwner(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "")
 	k := driver.NativeKey{Kind: "pi", Namespace: "/sessions", ID: "a", Discriminator: "1.2:a.jsonl"}

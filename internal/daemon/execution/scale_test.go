@@ -13,6 +13,7 @@ import (
 // Reuse the very same native identity. A stale approval and terminal event
 // arrive with larger sequence numbers than a genuine event from the new writer.
 func TestMultiBackendLateEventsReusedWriter(t *testing.T) {
+	t.Parallel()
 	f := drivertest.New(drivertest.Config{})
 	ch := make(chan driver.Event, 8)
 	r := registry(t, wrap{f, func(b driver.Binding) driver.Binding {
