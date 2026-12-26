@@ -410,6 +410,88 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('keeps the newest current-session age across history, live and snapshot refreshes', async () => {
+    vi.useFakeTimers()
+    const env = await boot()
+    const w = await mountSidebar()
+    const ago = (minutes: number) => Date.now() - minutes * 60_000 - 15_000
+    const saved = sum('/saved', { logicalId: 'saved', name: 'Saved', modified: ago(180) })
+    const publish = async (minutes: number) => {
+      env.sock().event('sessions.live', { sessions: [live('h', saved.file, 'idle', { ...saved, modified: ago(minutes) })] })
+      await flush()
+    }
+    const age = () => w.get('[aria-current="page"] [data-testid="history-time"]').text()
+    await env.reply(Methods.SessionsList, { sessions: [saved] })
+    await w.get('[data-testid="session-entry"]').trigger('click')
+    await env.reply(Methods.SessionOpen, { session: { ...saved, session: 'h' } })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], saved))
+    await publish(180)
+    expect(age()).toBe('3h')
+    env.daemonStore.daemon.historyVersion++
+    await vi.advanceTimersByTimeAsync(300)
+    await env.reply(Methods.SessionsList, { sessions: [{ ...saved, modified: ago(45) }] })
+    expect(age()).toBe('45m')
+    env.daemonStore.daemon.historyVersion++
+    await vi.advanceTimersByTimeAsync(300)
+    await env.reply(Methods.SessionsList, { sessions: [saved] })
+    expect(age()).toBe('45m')
+    env.sock().event('session.patch', { session: 'h', revision: 2, meta: snapshot('h', 2, [], { ...saved, modified: ago(28) }).meta })
+    await flush()
+    expect(age()).toBe('28m')
+    await publish(16)
+    expect(age()).toBe('16m')
+    await publish(180)
+    expect(age()).toBe('16m')
+    w.unmount()
+  })
+
+  it('dates a completed reply before indexing, not a start, failed empty run or line-only work', async () => {
+    vi.useFakeTimers()
+    const env = await boot()
+    const w = await mountSidebar()
+    const saved = sum('/saved', { logicalId: 'saved', name: 'Saved', modified: Date.now() - 7_215_000 })
+    const iso = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 15_000).toISOString()
+    const working = { present: true, active: false, started: iso(10), ended: iso(8), turn: 1, input: 0, output: 0 }
+    const age = () => w.get('[aria-current="page"] [data-testid="history-time"]').text()
+    await env.reply(Methods.SessionsList, { sessions: [saved] })
+    await w.get('[data-testid="session-entry"]').trigger('click')
+    await env.reply(Methods.SessionOpen, { session: { ...saved, session: 'h' } })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...saved, working }))
+    expect(age()).toBe('2h')
+    const patch = async (revision: number, run: typeof working & { lineOnly?: boolean }) => {
+      const meta = snapshot('h', revision, [], { ...saved, working: run }).meta
+      const items = [{ id: 'u', role: 'user', text: 'Question' }, { id: 'a', role: 'assistant', text: 'Answer' }]
+      env.sock().event('session.patch', { session: 'h', revision, meta, items: { start: 0, items } })
+      await flush()
+    }
+    await patch(2, { ...working, ended: '' })
+    expect(age()).toBe('2h')
+    await patch(3, working)
+    expect(age()).toBe('8m')
+    await patch(4, { ...working, lineOnly: true, ended: iso(2) })
+    expect(age()).toBe('8m')
+    const failed = snapshot('h', 5, [], { ...saved, status: 'error', working: { ...working, ended: iso(1) } })
+    env.sock().event('session.patch', { session: 'h', revision: 5, meta: failed.meta })
+    await flush()
+    expect(age()).toBe('8m')
+    // A failed final item can still arrive in an idle snapshot after progress text.
+    const settled = snapshot('h', 6, [], { ...saved, working: { ...working, ended: iso(1) } })
+    env.sock().event('session.patch', { session: 'h', revision: 6, meta: settled.meta,
+      items: { start: 2, items: [{ id: 'error', role: 'assistant', error: true, text: 'Failed' }] } })
+    await flush()
+    expect(age()).toBe('8m')
+    const tab = env.sessions.activeTab.value!
+    env.sessions.showHome()
+    env.sessions.sweep(Date.now() + env.sessions.IDLE_KEEP_MS + 1)
+    await nextTick()
+    expect(tab.phase).toBe('parked')
+    await w.get('[data-testid="active-entry"]').trigger('click')
+    await env.reply(Methods.SessionOpen, { session: { ...saved, session: 'reopened' } })
+    await env.reply(Methods.SessionSubscribe, snapshot('reopened', 1, [], saved))
+    expect(age()).toBe('8m')
+    w.unmount()
+  })
+
   it('keeps an idle session’s time without showing a spinner while opening or subscribing', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot()

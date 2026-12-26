@@ -185,9 +185,16 @@ function tabCwd(tab: Tab): string {
 }
 /** Titles survive a background release (which drops the snapshot). */
 const titles = new Map<string, string>()
-watch(() => sessions.tabs.map(t => t.id).join('\0'), () => {
+watch([entries, () => sessions.tabs.map(t => t.id).join('\0')], ([recent]) => {
   for (const id of titles.keys()) if (!getTab(id)) titles.delete(id)
-})
+  // Keep discovery evidence on the matched tab even when its page unloads.
+  for (const { tab: id, row } of recent) {
+    const tab = id && getTab(id)
+    if (tab && row && (!tab.logicalId || !row.summary.logicalId || tab.logicalId === row.summary.logicalId)) {
+      tab.at = activity(row.summary, tab.at)
+    }
+  }
+}, { immediate: true })
 const historyTitles = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, knownSummaryTitle(h)])))
 function viewTitle(tab: Tab): string {
   const known = oneLine(knownTabTitle(tab)) || (!pinned.value && historyTitles.value.get(tab.logicalId || tabFile(tab)))
@@ -277,7 +284,7 @@ function displayRow({ active, recent }: typeof projection.value.idle[number]): S
   return {
     ...source, key: recent?.key ?? 'active:' + active!.key,
     prefix: !!source.host || projectCwd !== trimDir(workspace.cwd),
-    worktree, depth: recent?.depth ?? 0, saved: !!recent?.saved, at: source.at || recent?.at || 0,
+    worktree, depth: recent?.depth ?? 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
     hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
     menu: recent?.menu ?? (tab ? entryMenu(tab, null, source.title) : []), attached: !!active,
   }
