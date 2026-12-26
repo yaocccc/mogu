@@ -1250,3 +1250,250 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 			!stage2.UpdatedItems[0].Running && stage2.UpdatedItems[0].HasResult && stage2.UpdatedItems[0].Text == "/proj/x", stage2.UpdatedItems)
 	})
 }
+
+func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
+	cases := []struct {
+		name string
+		ws   any // nil for SQL NULL, or string value
+	}{
+		{"whitespace_array", "[ ]"},
+		{"json_null", "null"},
+		{"empty_entry_array", `[""]`},
+		{"invalid_json", "{not-json"},
+		{"unsupported_scheme", `["https://example.com/repo"]`},
+		{"sql_null", nil},
+		{"empty_string", ""},
+		{"compact_empty_array", "[]"},
+	}
+
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	rawSummary := pb{}.msg(9, pb{}.str(1, "file:///work/fallback"))
+
+	sdb, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id text PRIMARY KEY, title text, preview text, workspace_uris text,
+		source text, parent_conversation_id text, not_fully_idle integer, raw_summary blob
+	)`)
+	require.NoError(t, err)
+
+	for i, tc := range cases {
+		id := fmt.Sprintf("conv-fb-%d", i)
+		db := createConvDB(t, root, id, "", 17, true)
+		_, err = db.Exec(`DELETE FROM trajectory_metadata_blob`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES (?, ?, ?, '17', '', 0, ?)`,
+			id, tc.name, tc.ws, []byte(rawSummary))
+		require.NoError(t, err)
+	}
+	// Conflict case: blob CWD disagrees with raw_summary fallback under "[ ]".
+	createConvDB(t, root, "conv-fb-conflict", "/work/other", 17, false)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES ('conv-fb-conflict', 'conflict', '[ ]', '17', '', 0, ?)`, []byte(rawSummary))
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	// Discover (summaryWalk) must resolve "/work/fallback" for every case and reject the conflict.
+	page, err := st.Discover(t.Context(), "")
+	require.NoError(t, err)
+	discovered := map[string]string{}
+	for _, m := range page.Entries {
+		discovered[m.Key.ID] = m.CWD
+	}
+	for i, tc := range cases {
+		id := fmt.Sprintf("conv-fb-%d", i)
+		require.Thatf(t, discovered[id] == "/work/fallback", "Discover case %s (%v): got %q want /work/fallback", tc.name, tc.ws, discovered[id])
+		k, err := sc.Key(id)
+		require.NoError(t, err)
+		hist, err := st.ReadHistory(t.Context(), k, driver.Span{})
+		require.NoError(t, err)
+		require.Thatf(t, hist.CWD == "/work/fallback", "ReadHistory case %s (%v): got %q want /work/fallback", tc.name, tc.ws, hist.CWD)
+	}
+	_, hasConflict := discovered["conv-fb-conflict"]
+	require.That(t, !hasConflict, "CWD conflict should be excluded from Discover")
+	kConf, err := sc.Key("conv-fb-conflict")
+	require.NoError(t, err)
+	_, err = st.ReadHistory(t.Context(), kConf, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), "CWD conflict must fail ReadHistory", err)
+}
+
+func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
+	t.Run("parent_updated_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+			('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0)`)
+		require.NoError(t, err)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		// Walk 1 populates cached summaries and conversation metadata.
+		var seen1 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen1 = append(seen1, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen1) == 1 && seen1[0] == "conv-a", seen1)
+
+		// Walk 2 reuses cached summaries; inside visitor callback, mutate parent_conversation_id.
+		mutated := false
+		err = walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			if !mutated {
+				mutated = true
+				db, oerr := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+				require.NoError(t, oerr)
+				_, oerr = db.Exec(`UPDATE conversation_summaries SET parent_conversation_id = 'parent-1' WHERE conversation_id = 'conv-a'`)
+				require.NoError(t, oerr)
+				require.NoError(t, db.Close())
+			}
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject summary mutation during scan, got %v", err)
+
+		// Walk 3 must see fresh summaries (not stale cached state) and hide conv-a.
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, "walk 3 should exclude newly parented conv-a", seen3)
+	})
+
+	t.Run("summaries_wal_appears_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+			('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0)`)
+		require.NoError(t, err)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		var liveDB *sql.DB
+		defer func() {
+			if liveDB != nil {
+				_ = liveDB.Close()
+			}
+		}()
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			if liveDB == nil {
+				var oerr error
+				liveDB, oerr = sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+				require.NoError(t, oerr)
+				_, oerr = liveDB.Exec(`PRAGMA journal_mode=WAL; UPDATE conversation_summaries SET parent_conversation_id = 'p-wal' WHERE conversation_id = 'conv-a'`)
+				require.NoError(t, oerr)
+			}
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject concurrent WAL transition, got %v", err)
+
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, seen3)
+	})
+
+	t.Run("summaries_disappear_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			require.NoError(t, os.Remove(filepath.Join(root, "conversation_summaries.db")))
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject deleted summaries DB, got %v", err)
+	})
+
+	t.Run("missing_summaries_created_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			sdb := createSummariesDB(t, root)
+			_, oerr := sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+				('conv-a', 'Child', '["file:///proj/a"]', '17', 'parent-new', 0)`)
+			require.NoError(t, oerr)
+			require.NoError(t, sdb.Close())
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject newly created summaries DB, got %v", err)
+
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, seen3)
+	})
+
+	t.Run("summaries_replaced_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+			('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0)`)
+		require.NoError(t, err)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		// Replace conversation_summaries.db atomically with a new inode marking conv-a as child.
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			altDir := t.TempDir()
+			altDB := createSummariesDB(t, altDir)
+			_, oerr := altDB.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+				('conv-a', 'Title A', '["file:///proj/a"]', '17', 'parent-rep', 0)`)
+			require.NoError(t, oerr)
+			require.NoError(t, altDB.Close())
+			require.NoError(t, os.Rename(filepath.Join(altDir, "conversation_summaries.db"), filepath.Join(root, "conversation_summaries.db")))
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject atomically replaced summaries DB, got %v", err)
+
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, seen3)
+	})
+}

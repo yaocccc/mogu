@@ -154,12 +154,13 @@ func metadataColumns(titlesOnly bool, columns ...string) string {
 // summariesReader reuses one read-only conversation_summaries.db handle and its
 // inspected schema across multiple bounded IN (...) chunk queries.
 type summariesReader struct {
-	db          *roDB
-	mode        summaryMode
-	hasParents  bool
-	modTimeExpr string
-	fields      string
-	parentField string
+	db            *roDB
+	mode          summaryMode
+	hasParents    bool
+	hasRawSummary bool
+	modTimeExpr   string
+	fields        string
+	parentField   string
 }
 
 func (s *Store) openSummariesReader(ctx context.Context, mode summaryMode) (*summariesReader, error) {
@@ -194,21 +195,20 @@ func (s *Store) openSummariesReader(ctx context.Context, mode summaryMode) (*sum
 	case summaryTitles:
 		fields = metadataColumns(true, "title", "preview", "workspace_uris", "parent_conversation_id", "raw_summary", sourceExpr)
 	case summaryWalk:
-		// Discovery never reads display title or preview, and only falls back to
-		// raw_summary when workspace_uris is absent or empty.
-		rawExpr := "CASE WHEN workspace_uris IS NULL OR workspace_uris = '' OR workspace_uris = '[]' THEN raw_summary ELSE NULL END"
-		fields = "workspace_uris, parent_conversation_id, " + rawExpr + ", " + sourceExpr
+		// Discovery never reads display title or preview, and only fetches
+		// raw_summary via a targeted fallback query when workspaceFromJSON fails.
+		fields = "workspace_uris, parent_conversation_id, " + sourceExpr
 	default:
-		rawExpr := "CASE WHEN workspace_uris IS NULL OR workspace_uris = '' OR workspace_uris = '[]' THEN raw_summary ELSE NULL END"
-		fields = "title, preview, workspace_uris, parent_conversation_id, " + rawExpr + ", " + sourceExpr + ", 0"
+		fields = "title, preview, workspace_uris, parent_conversation_id, " + sourceExpr + ", 0"
 	}
 	return &summariesReader{
-		db:          db,
-		mode:        mode,
-		hasParents:  db.tables["conversation_parents"],
-		modTimeExpr: modTimeExpr,
-		fields:      fields,
-		parentField: metadataColumns(mode == summaryTitles, "parent_id"),
+		db:            db,
+		mode:          mode,
+		hasParents:    db.tables["conversation_parents"],
+		hasRawSummary: cols["raw_summary"],
+		modTimeExpr:   modTimeExpr,
+		fields:        fields,
+		parentField:   metadataColumns(mode == summaryTitles, "parent_id"),
 	}, nil
 }
 
@@ -246,15 +246,19 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 	if err != nil {
 		return fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
+	var needRawIDs []string
 	for rows.Next() {
 		var id, modTime string
 		var title, preview, workspaces, parent, src sql.NullString
 		var raw []byte
 		var tooLarge bool
-		if sr.mode == summaryWalk {
-			err = rows.Scan(&id, &workspaces, &parent, &raw, &src, &modTime)
-		} else {
+		switch sr.mode {
+		case summaryWalk:
+			err = rows.Scan(&id, &workspaces, &parent, &src, &modTime)
+		case summaryTitles:
 			err = rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &src, &tooLarge, &modTime)
+		default:
+			err = rows.Scan(&id, &title, &preview, &workspaces, &parent, &src, &tooLarge, &modTime)
 		}
 		if err != nil {
 			_ = rows.Close()
@@ -264,9 +268,15 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 			continue
 		}
 		cwd := workspaceFromJSON(workspaces.String)
-		if cwd == "" && len(raw) > 0 {
-			if ws, ok := msg(raw).sub(9); ok {
-				cwd = fileURIToPath(ws.text(1))
+		if cwd == "" {
+			if sr.mode == summaryTitles {
+				if len(raw) > 0 {
+					if ws, ok := msg(raw).sub(9); ok {
+						cwd = fileURIToPath(ws.text(1))
+					}
+				}
+			} else if sr.hasRawSummary {
+				needRawIDs = append(needRawIDs, id)
 			}
 		}
 		row := summaryRow{
@@ -287,6 +297,45 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 		return fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
 	_ = rows.Close()
+
+	// Fallback to raw_summary only for rows where workspaceFromJSON did not
+	// resolve a usable workspace path (handles whitespace, JSON null, [""],
+	// invalid JSON, unsupported URI schemes, and SQL NULL identically to baseline).
+	if len(needRawIDs) > 0 {
+		rawArgs := make([]any, len(needRawIDs))
+		rawPh := make([]string, len(needRawIDs))
+		for i, id := range needRawIDs {
+			rawArgs[i], rawPh[i] = id, "?"
+		}
+		rrows, err := sr.db.QueryContext(ctx,
+			`SELECT conversation_id, raw_summary FROM conversation_summaries
+			 WHERE conversation_id IN (`+strings.Join(rawPh, ",")+`) AND raw_summary IS NOT NULL`, rawArgs...)
+		if err != nil {
+			return fmt.Errorf("%w: %v", driver.ErrHistory, err)
+		}
+		for rrows.Next() {
+			var id string
+			var raw sql.RawBytes
+			if err := rrows.Scan(&id, &raw); err != nil {
+				_ = rrows.Close()
+				return fmt.Errorf("%w: %v", driver.ErrHistory, err)
+			}
+			if len(raw) > 0 {
+				if ws, ok := msg(raw).sub(9); ok {
+					if cwd := fileURIToPath(ws.text(1)); cwd != "" {
+						r := out[id]
+						r.cwd = cwd
+						out[id] = r
+					}
+				}
+			}
+		}
+		err = rrows.Err()
+		_ = rrows.Close()
+		if err != nil {
+			return fmt.Errorf("%w: %v", driver.ErrHistory, err)
+		}
+	}
 
 	if sr.hasParents {
 		prows, err := sr.db.QueryContext(ctx,
@@ -766,6 +815,37 @@ type walkCache struct {
 	onChanged  func(driver.NativeKey)
 }
 
+func (wc *walkCache) invalidateSummaries() {
+	if wc == nil {
+		return
+	}
+	wc.sumInfo = nil
+	wc.sumMissing = false
+	wc.sumRows = nil
+	wc.sumCovered = nil
+}
+
+// verifySummarySnapshot revalidates a cached immutable (or missing)
+// conversation_summaries.db snapshot at the end of a walk without opening
+// SQLite. Any creation, deletion, replacement, ownership loss, modification,
+// or WAL transition fails closed.
+func verifySummarySnapshot(sumPath string, expectedInfo os.FileInfo, expectMissing bool) error {
+	if _, err := os.Lstat(sumPath + "-wal"); !os.IsNotExist(err) {
+		return fmt.Errorf("%w: %w: concurrent wal appeared during cached summary walk", driver.ErrHistory, errImmutableRace)
+	}
+	after, err := checkRegularOwned(sumPath)
+	if expectMissing {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("%w: %w: summaries database appeared during walk", driver.ErrHistory, errImmutableRace)
+	}
+	if err != nil || !sameFileVersion(expectedInfo, after) {
+		return fmt.Errorf("%w: %w: summaries database changed during cached walk", driver.ErrHistory, errImmutableRace)
+	}
+	return nil
+}
+
 func (wc *walkCache) canReuseSummaries(sumPath string, ids []string) (map[string]summaryRow, bool) {
 	if wc == nil || len(wc.sumCovered) == 0 && !wc.sumMissing {
 		return nil, false
@@ -880,6 +960,7 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache
 		cachedSummaries, reusedSummaries = cache.canReuseSummaries(s.scope.SummariesPath(), ids)
 	}
 	if !reusedSummaries {
+		cache.invalidateSummaries()
 		sr, err = s.openSummariesReader(ctx, summaryWalk)
 		if err != nil {
 			return err
@@ -922,9 +1003,11 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache
 		} else {
 			summaries = make(map[string]summaryRow, len(chunkIDs))
 			if err := sr.readChunk(ctx, chunkIDs, summaries); err != nil {
+				cache.invalidateSummaries()
 				return err
 			}
 			if err := sr.verify(); err != nil {
+				cache.invalidateSummaries()
 				return err
 			}
 			if nextSumCovered != nil {
@@ -1028,9 +1111,21 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache
 		}
 	}
 
-	if sr != nil {
-		if err := sr.verify(); err != nil {
+	if reusedSummaries {
+		if err := verifySummarySnapshot(s.scope.SummariesPath(), cache.sumInfo, cache.sumMissing); err != nil {
+			cache.invalidateSummaries()
 			return err
+		}
+	} else if sr != nil {
+		if err := sr.verify(); err != nil {
+			cache.invalidateSummaries()
+			return err
+		}
+		if sr.db == nil && sumMissing {
+			if err := verifySummarySnapshot(s.scope.SummariesPath(), nil, true); err != nil {
+				cache.invalidateSummaries()
+				return err
+			}
 		}
 	}
 	if err := s.scope.Verify(); err != nil {
