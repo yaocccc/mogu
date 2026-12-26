@@ -342,11 +342,14 @@ func TestPairWaitRefusedBeforeOpening(t *testing.T) {
 	for _, config := range []string{
 		`{"publicUrl":"ws://8.8.8.8/ws"}`,
 		`{"webUrl":"http://8.8.8.8/"}`,
-		`{"publicUrl":"ws://10.0.0.2/ws","unknown":1}`,
+		`{"publicUrl":null}`,
 		`{`,
 	} {
 		check(nil, config)
 	}
+	writeConfigFile(t, dir, `{"publicUrl":"ws://10.0.0.2/ws","unknown":1,"defaultBackend":"codex"}`)
+	got, err := pairShareTargets(dir, "", "")
+	require.That(t, err == nil && got.daemon == "ws://10.0.0.2/ws", got, err)
 }
 
 func TestShareURLs(t *testing.T) {

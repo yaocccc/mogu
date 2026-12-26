@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
@@ -45,13 +46,18 @@ func TestDirectoryTrustConfig(t *testing.T) {
 	link := filepath.Join(root, "alias")
 	require.NoError(t, os.Symlink(b.path, link))
 	require.That(t, bindTrustDirectory(link).path == "", "symlink offered")
-	set(`{"trustAll":true}`)
-	require.That(t, child.trusted(state) && b.trusted(state), "global switch ignored")
+	set(`{"trustAll":true,"unknown":1,"defaultBackend":"codex"}`)
+	require.That(t, child.trusted(state) && b.trusted(state), "global switch with unknown fields ignored")
+	set(`{"trustedDirectories":[],"defaultBackend":"codex"}`)
+	require.NoError(t, b.save(state))
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.That(t, b.trusted(state) && strings.Contains(string(saved), `"defaultBackend": "codex"`), string(saved))
 	set(`{}`)
 	require.That(t, !b.trusted(state), "revoked grant reused")
 	for _, raw := range []string{
 		`{"truſtAll":true,"trustAll":false}`, `{"trustAll":false,"truſtAll":true}`,
-		`{"trustAll":true,"TrustAll":false}`, `{"trustAll":true,"unknown":1}`,
+		`{"trustAll":true,"TrustAll":false}`,
 		`{"trustAll":"true"}`, `{"trustAll":true,"trustedDirectories":["relative"]}`,
 		`{"trustedDirectories":["/a/../b"]}`, `{"trustedDirectories":null}`, `{"trustAll":true}{}`,
 	} {
@@ -119,12 +125,19 @@ func TestScopedDirectoryTrustConfig(t *testing.T) {
 	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"demo":{"trustAll":false,"trustedDirectories":[]}}}`)
 	require.That(t, !scopedWork.trusted(state), "scoped trust survived revocation")
 
+	// Unknown keys inside backendTrust or at top level are ignored (and do not grant trust).
+	set(`{"backendTrust":{"demo":{"unknown":true}},"defaultBackend":"codex"}`)
+	require.That(t, !scopedWork.trusted(state), "unknown scoped key granted trust")
+	require.NoError(t, scopedWork.save(state))
+	savedScoped, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.That(t, scopedWork.trusted(state) && strings.Contains(string(savedScoped), `"defaultBackend": "codex"`), string(savedScoped))
+
 	// Invalid backendTrust shapes must fail closed without overwriting config.
 	for _, raw := range []string{
 		`{"backendTrust":null}`,
 		`{"backendTrust":{"demo":null}}`,
 		`{"backendTrust":{"DEMO":{"trustAll":true}}}`,
-		`{"backendTrust":{"demo":{"unknown":true}}}`,
 		`{"backendTrust":{"demo":{"trustedDirectories":["relative"]}}}`,
 		`{"backendTrust":{"demo":{"trustedDirectories":null}}}`,
 		`{"backendTrust":{"demo":{"trustAll":true},"DEMO":{"trustAll":false}}}`,

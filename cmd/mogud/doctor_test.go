@@ -97,8 +97,14 @@ func TestDoctorConfiguredBackends(t *testing.T) {
 func TestDoctorProblems(t *testing.T) {
 	dir := doctorHome(t)
 	for _, config := range []string{
-		`{`, `{"DO_NOT_PRINT":true}`, `{"listen":"DO_NOT_PRINT:8765"}`,
-		`{"backends":[]}`, `{"defaultBackend":"DO_NOT_PRINT"}`,
+		`{"DO_NOT_PRINT":true}`, `{"defaultBackend":"DO_NOT_PRINT"}`,
+	} {
+		writeConfigFile(t, dir, config)
+		doctorJSON(t, true)
+	}
+	for _, config := range []string{
+		`{`, `{"plugins":["DO_NOT_PRINT/bad"]}`, `{"listen":"DO_NOT_PRINT:8765"}`,
+		`{"backends":[]}`, `{"backends":null}`,
 		`{"backends":[{"id":"p","driver":"pi","enabled":true,"bin":"DO_NOT_PRINT"}]}`,
 	} {
 		writeConfigFile(t, dir, config)

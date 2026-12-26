@@ -75,7 +75,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ### mogud.json
 
-`mogud` reads the optional `<state-dir>/mogud.json` at startup (CLI flags take precedence). It must be a regular file owned by the daemon user (recommended `0600`), not a symlink, not writable by group or others, and ≤64 KiB. Malformed JSON, unknown keys, duplicate keys, and `null` values prevent startup. If an older `mogud.json` contains the obsolete `defaultBackend` key, remove it before restarting. There is no automatic migration.
+`mogud` reads the optional `<state-dir>/mogud.json` at startup (CLI flags take precedence). It must be a regular file owned by the daemon user (recommended `0600`), not a symlink, not writable by group or others, and ≤64 KiB. Malformed JSON, duplicate keys, and `null` values prevent startup; unknown keys (such as the obsolete `defaultBackend`) are ignored.
 
 ```json
 {

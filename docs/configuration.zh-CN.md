@@ -75,7 +75,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ### mogud.json
 
-`mogud` 启动时读取可选的 `<state-dir>/mogud.json`（命令行参数优先）。须为 daemon 用户所有的普通文件（建议 `0600`），不能是符号链接、组或其他用户不可写且 ≤64 KiB。格式错误、未知键、重复键或 `null` 值都会阻止启动。 若旧版 `mogud.json` 含已废弃的 `defaultBackend`，请在重启前手动删除该键；不会自动迁移。
+`mogud` 启动时读取可选的 `<state-dir>/mogud.json`（命令行参数优先）。须为 daemon 用户所有的普通文件（建议 `0600`），不能是符号链接、组或其他用户不可写且 ≤64 KiB。格式错误、重复键或 `null` 值都会阻止启动；未定义的键（例如旧版已废弃的 `defaultBackend`）会被忽略。
 
 ```json
 {

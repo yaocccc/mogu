@@ -159,7 +159,7 @@ var (
 	errConfigRead = errors.New("invalid or unreadable mogud.json")
 )
 
-func decodeStrictJSON(raw []byte, dst any) error {
+func decodeJSON(raw []byte, dst any, disallowUnknown bool) error {
 	if !utf8.Valid(raw) {
 		return errors.New("invalid UTF-8")
 	}
@@ -167,7 +167,9 @@ func decodeStrictJSON(raw []byte, dst any) error {
 		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
+	if disallowUnknown {
+		dec.DisallowUnknownFields()
+	}
 	if err := dec.Decode(dst); err != nil {
 		return err
 	}
@@ -175,6 +177,10 @@ func decodeStrictJSON(raw []byte, dst any) error {
 		return errors.New("unexpected data after the JSON object")
 	}
 	return nil
+}
+
+func decodeStrictJSON(raw []byte, dst any) error {
+	return decodeJSON(raw, dst, true)
 }
 
 func decodeStrictObject(raw []byte) (map[string]any, error) {
@@ -278,7 +284,9 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 		MaxIdleInstances: 20,
 		MinIdleDuration:  configDuration(time.Hour),
 	}
-	if err := decodeStrictJSON(data, &c); err != nil {
+	// Ignore unknown fields in mogud.json for forward/backward compatibility
+	// across upgrades, while still rejecting null values and duplicate keys.
+	if err := decodeJSON(data, &c, false); err != nil {
 		return FileConfig{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if c.MaxIdleInstances < 0 {
