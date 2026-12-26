@@ -47,6 +47,9 @@ def make_fixture(root: Path) -> None:
         "web/e2e/journey.spec.mjs": "",
         "web/e2e/dashboard.spec.mjs": "",
         "web/e2e/sidebar.spec.mjs": "",
+        "web/e2e/sidebar-history.spec.mjs": "",
+        "web/e2e/queue.spec.mjs": "",
+        "web/e2e/questionnaire.spec.mjs": "",
         "web/e2e/archive.spec.mjs": "",
         "web/e2e/mobile-nav.spec.mjs": "",
         "web/e2e/themes.spec.mjs": "",
@@ -230,7 +233,7 @@ class TestPlanUnit(unittest.TestCase):
             self.assertEqual(ren["web"]["mode"], "all")
             self.assertEqual(
                 ren["e2e"]["specs"],
-                ["e2e/archive.spec.mjs", "e2e/dashboard.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/worktrees.spec.mjs"],
+                ["e2e/archive.spec.mjs", "e2e/dashboard.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/worktrees.spec.mjs"],
             )
 
             del_e2e = tp.build_plan(
@@ -297,6 +300,25 @@ class TestPlanUnit(unittest.TestCase):
                     self.assertFalse(plan["e2e"]["all"], f"{path} unexpectedly expanded to all E2E")
                     for spec in want_specs:
                         self.assertIn(spec, plan["e2e"]["specs"], f"{path} missed {spec}: got {plan['e2e']['specs']}")
+
+    def test_dedicated_browser_boundaries(self):
+        # These components own real keyboard/geometry or native flows, not
+        # every browser scenario in the containing feature directory.
+        for path, spec in (
+            ("features/sidebar/SectionHeading.vue", "sidebar-history"),
+            ("features/sidebar/WorktreeCreate.vue", "worktrees"),
+            ("features/dialogs/QuestionnaireDialog.vue", "questionnaire"),
+            ("features/composer/ContextDialog.vue", "context"),
+            ("features/transcript/QueuedMessages.vue", "queue"),
+            ("stores/queuedInput.ts", "queue"),
+        ):
+            with self.subTest(path=path):
+                source = "web/src/" + path
+                self.assertTrue((REPO_ROOT / source).is_file())
+                plan = tp.build_plan(REPO_ROOT, [{"status": "M", "path": source}], "HEAD")
+                self.assertEqual(plan["e2e"]["specs"], [f"e2e/{spec}.spec.mjs"])
+                self.assertTrue(plan["web"]["typecheck"])
+                self.assertIn("tests/security.test.ts", plan["web"]["test_files"])
 
     def test_cross_module_and_conservative_triggers(self):
         with tempfile.TemporaryDirectory() as d:
@@ -420,11 +442,125 @@ class TestPlanUnit(unittest.TestCase):
             self.assertIn("go=true", gh_out)
             self.assertIn("e2e=false", gh_out)
 
+    def test_go_body_focus_and_conservative_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_fixture(root)
+            path = "internal/daemon/feature_test.go"
+            original = (root / path).read_text() + """
+func helper() { go func(){}() }
+func TestFeature(t *testing.T) {}
+func TestPeer(t *testing.T) { helper() }
+"""
+            write_files(root, {path: original, "go.mod": "module example.invalid/focus\n\ngo 1.26\n"})
+            init_git(root)
+
+            def plan_for(src, **kwargs):
+                write_files(root, {path: src})
+                label, changes, _ = tp.collect_git_changes(root, None, None)
+                return tp.build_plan(root, changes, label, **kwargs)
+
+            edit = original.replace("TestFeature(t *testing.T) {}", "TestFeature(t *testing.T) { t.Log(1) }")
+            focused = plan_for(edit)
+            self.assertEqual([p["pkg"] for p in focused["go"]["packages"]], ["./internal/daemon"])
+            self.assertEqual(focused["go"]["packages"][0]["select"], ["TestFeature"])
+            self.assertIn("TestFeature", tp.format_text(focused))
+            # An unchanged concurrent helper must not turn unrelated cases into a race run.
+            self.assertEqual(focused["go"]["mode"], "test")
+            both = edit.replace("{ helper() }", "{ go helper() }")
+            cases = plan_for(both)["go"]["packages"][0]
+            self.assertEqual(cases["select"], ["TestFeature", "TestPeer"])
+            self.assertEqual(cases["mode"], "test-race")
+            self.assertEqual(plan_for(both, race_opt="0")["go"]["mode"], "test")
+            self.assertEqual(plan_for(edit, race_opt="1")["go"]["mode"], "test-race")
+            for src in (edit.replace("go func", "defer func"), edit.replace("package daemon", "package daemon_test"),
+                        edit + "func TestOther(t *testing.T) {}\n", edit + "invalid"):
+                broad = plan_for(src)
+                self.assertEqual([p["pkg"] for p in broad["go"]["packages"]], ["./internal/archtest", "./internal/daemon"])
+                self.assertFalse(any(p["select"] for p in broad["go"]["packages"]))
+                self.assertIn("whole package", tp.format_text(broad))
+
+            # Compare against the actual merge base, not HEAD. Do not analyse a
+            # dirty checkout in place of the committed endpoint of a CI range.
+            plan_for(edit)
+            subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit", "-qam", "body"], cwd=root, check=True)
+            for base, span in (("HEAD~1", None), (None, "HEAD~1...HEAD")):
+                label, changes, _ = tp.collect_git_changes(root, base, span)
+                selected = tp.build_plan(root, changes, label)["go"]["packages"]
+                self.assertEqual(selected[0]["select"], ["TestFeature"])
+            plan_for(both)
+            label, changes, _ = tp.collect_git_changes(root, None, "HEAD~1...HEAD")
+            self.assertFalse(any(p["select"] for p in tp.build_plan(root, changes, label)["go"]["packages"]))
+            # Extra non-Go obligations dominate case narrowing.
+            label, changes, _ = tp.collect_git_changes(root, None, None)
+            changes.append({"status": "M", "path": "tests/fake_rpc.py"})
+            self.assertFalse(any(p["select"] for p in tp.build_plan(root, changes, label)["go"]["packages"]))
+
+    def test_removed_synchronization_and_test_only_import_edge(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            write_files(root, {
+                "go.mod": "module example.invalid/edges\n\ngo 1.26\n",
+                "model/model.go": 'package model\nimport "sync"\nvar mu sync.Mutex\n',
+                "ui/ui.go": "package ui\n",
+                "ui/ui_test.go": 'package ui\nimport _ "example.invalid/edges/model"\n',
+                "app/app.go": 'package app\nimport _ "example.invalid/edges/ui"\n',
+                "app/app_test.go": "package app\n",
+            })
+            init_git(root)
+            write_files(root, {"model/model.go": "package model\n"})
+            label, changes, _ = tp.collect_git_changes(root, None, None)
+            packages = tp.build_plan(root, changes, label)["go"]["packages"]
+            # ui tests depend on model, but the ui library consumed by app does not.
+            self.assertEqual([(p["pkg"], p["mode"]) for p in packages],
+                             [("./model", "test-race"), ("./ui", "test")])
+
+    def test_reviewed_features_and_local_race_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_fixture(root)
+            paths = ("internal/daemon/idle.go", "internal/tui/render/sidebar.go")
+            write_files(root, {
+                "go.mod": "module example.invalid/scope\n\ngo 1.26\n",
+                paths[0]: "package daemon\nfunc idleAlarm() int { return 1 }\n",
+                paths[1]: "package render\nfunc DisplayPath() int { return 1 }\n",
+                "internal/tui/sidebar_test.go": 'package tui\nimport _ "example.invalid/scope/internal/tui/render"\n',
+            })
+            init_git(root)
+            for path in paths:
+                p = root / path
+                p.write_text(p.read_text().replace("return 1", "return 2"))
+            label, changes, _ = tp.collect_git_changes(root, None, None)
+            selected = {p["pkg"]: p for p in tp.build_plan(root, changes, label)["go"]["packages"]}
+            self.assertEqual(selected["./internal/daemon"]["mode"], "test-race")
+            self.assertIn("Idle", str(selected["./internal/daemon"]["select"]))
+            self.assertIn("Sidebar", str(selected["./internal/tui"]["select"]))
+            # CI routing without module dependency expansion uses the same
+            # reviewed browser boundary as the executing job.
+            for skip in (True, False):
+                self.assertTrue(tp.build_plan(root, changes, label, skip_go_list=skip)["e2e"]["run"])
+            p = root / paths[0]
+            p.write_text(p.read_text().replace("idleAlarm", "finishCheck"))
+            # Structural edits must retain the smoke check.
+            label, changes, _ = tp.collect_git_changes(root, None, None)
+            self.assertTrue(tp.build_plan(root, changes, label)["e2e"]["run"])
+            for pkg in ("./internal/archtest", "./internal/tui", "./internal/tui/render"):
+                self.assertEqual(selected[pkg]["mode"], "test")
+            # A new unreviewed render path needs the whole reverse dependency.
+            write_files(root, {"internal/tui/render/new.go": "package render\n"})
+            label, changes, _ = tp.collect_git_changes(root, None, None)
+            for p in tp.build_plan(root, changes, label)["go"]["packages"]:
+                if p["pkg"] == "./internal/tui":
+                    self.assertFalse(p["select"])
+
     def test_all_repo_e2e_specs_are_mapped(self):
         """Guard against newly added web/e2e/*.spec.mjs files being omitted from feature mappings."""
         all_specs = {f"e2e/{p.name}" for p in (REPO_ROOT / "web/e2e").glob("*.spec.mjs")}
         probes = [
             "web/src/features/sidebar/Sidebar.vue",
+            "web/src/features/dialogs/QuestionnaireDialog.vue",
+            "web/src/stores/queuedInput.ts",
             "web/src/features/composer/Composer.vue",
             "web/src/features/transcript/TranscriptView.vue",
             "web/src/features/daemons/DaemonPanel.vue",

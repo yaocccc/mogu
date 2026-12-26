@@ -3,6 +3,14 @@
 set -euo pipefail
 source "$(dirname "$0")/e2e-env.sh"
 cd "$MOGU_SRC"
+# verify supplies its fresh CLI build. Standalone self-tests must not
+# overwrite bin/mogud (or use one left by another checkout or make).
+if (( $# )); then
+	[[ $# == 1 && $1 == /* && -x $1/mogud ]]
+	ln -s "$1/mogud" "$MOGU_E2E/mogud"
+else
+	go build -o "$MOGU_E2E/mogud" ./cmd/mogud
+fi
 # Exercise EXIT in fresh shells: a child must never remove its parent's sandbox.
 check_exit() {
 	local mode=$1 status=0 root
@@ -10,6 +18,7 @@ check_exit() {
 		. tests/e2e-env.sh
 		echo "$MOGU_E2E"
 		if [[ $1 == term ]]; then
+			ln -s "$2" "$MOGU_E2E/mogud"
 			mogu_daemon_start
 			echo "$_mogu_daemon_pid" > "$MOGU_E2E/child.txt"
 			kill -TERM "$BASHPID"
@@ -20,7 +29,7 @@ check_exit() {
 			keep) MOGU_KEEP_E2E=1 ;;
 			stop_failed) mogu_e2e_stop() { return 1; } ;;
 		esac
-	' bash "$mode") || status=$?
+	' bash "$mode" "$MOGU_E2E/mogud") || status=$?
 	[[ $root == /tmp/mogu-e2e.?????? && $root != "$MOGU_E2E" && -d $MOGU_E2E ]]
 	[[ $status == "$2" ]]
 	if [[ $mode == success ]]; then
@@ -38,8 +47,6 @@ check_exit() {
 	fi
 	rm -rf -- "$root"
 }
-# Same prerequisite as the documented interactive helper: bin/mogud is built.
-[[ -x bin/mogud ]]
 check_exit success 0
 check_exit fail 7
 check_exit term 143

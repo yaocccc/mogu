@@ -109,9 +109,20 @@ if $run_go && want_scope go; then
 	if $go_full; then
 		echo "==> Go ($go_mode): ./..."
 		bash tests/go-test.sh "$go_mode" || status=$?
-	elif ((${#go_whole_pkgs[@]})); then
-		echo "==> Go ($go_mode): ${go_whole_pkgs[*]}"
-		bash tests/go-test.sh "$go_mode" "${go_whole_pkgs[@]}" || status=$?
+	else
+		if ((${#go_whole_pkgs[@]})); then
+			echo "==> Go (test): ${go_whole_pkgs[*]}"
+			bash tests/go-test.sh test "${go_whole_pkgs[@]}" || status=$?
+		fi
+		if ((${#go_race_pkgs[@]})); then
+			echo "==> Go (test-race): ${go_race_pkgs[*]}"
+			bash tests/go-test.sh test-race "${go_race_pkgs[@]}" || status=$?
+		fi
+		for i in "${!go_focus_pkgs[@]}"; do
+			read -ra patterns <<<"${go_focus_patterns[i]}"
+			echo "==> Go (${go_focus_modes[i]}): ${go_focus_pkgs[i]} (selected cases)"
+			bash tests/go-test.sh "${go_focus_modes[i]}" --focus "${go_focus_pkgs[i]}" "${patterns[@]}" || status=$?
+		done
 	fi
 fi
 
@@ -120,16 +131,22 @@ if $run_first_run && want_scope first-run && [[ -f tests/first-run.sh ]]; then
 	bash tests/first-run.sh || status=$?
 fi
 
+e2e_args=()
 if $run_web && want_scope web; then
+	if $ci_web_build && $web_build && $run_e2e && want_scope e2e; then
+		# The selected browser run will serve this invocation's private
+		# production build. No second Vite build or stale web/dist.
+		e2e_args+=(--build)
+	fi
 	if [[ ! -d web/node_modules ]]; then
 		echo 'Web: web/node_modules is missing; run (cd web && npm ci) first.' >&2
 		status=1
 	else
 		(
-			cd web
+			cd web || exit $?
 			if [[ $web_mode == all ]]; then
 				echo '==> Web: npm test'
-				npm test
+				npm test || exit $?
 			elif [[ $web_mode == related ]]; then
 				echo "==> Web (related): vitest related --run ${web_related_files[*]}"
 				out=$(node_modules/.bin/vitest related --run "${web_related_files[@]}" 2>&1) || {
@@ -140,21 +157,23 @@ if $run_web && want_scope web; then
 				printf '%s\n' "$out"
 				if [[ $out == *'No affected test files found'* || $out == *'No test files found'* ]]; then
 					echo '==> Web: no related tests matched; running full npm test'
-					npm test
+					npm test || exit $?
 				elif ((${#web_test_files[@]})); then
 					echo "==> Web (guards/tests): npm test -- ${web_test_files[*]}"
-					npm test -- "${web_test_files[@]}"
+					npm test -- "${web_test_files[@]}" || exit $?
 				fi
 			elif [[ $web_mode == files ]] && ((${#web_test_files[@]})); then
 				echo "==> Web: npm test -- ${web_test_files[*]}"
-				npm test -- "${web_test_files[@]}"
+				npm test -- "${web_test_files[@]}" || exit $?
 			fi
-			if $ci_web_build && $web_build; then
+			if (( ${#e2e_args[@]} )); then
+				echo '==> Web: npm run build in the E2E sandbox'
+			elif $ci_web_build && $web_build; then
 				echo '==> Web: npm run build'
-				npm run build
+				npm run build || exit $?
 			elif $web_typecheck; then
 				echo '==> Web: npm run typecheck'
-				npm run typecheck
+				npm run typecheck || exit $?
 			fi
 		) || status=$?
 	fi
@@ -164,12 +183,14 @@ if $run_e2e && want_scope e2e; then
 	if [[ ! -d web/node_modules ]]; then
 		echo 'Web E2E: web/node_modules is missing; run (cd web && npm ci) first.' >&2
 		status=1
-	elif $e2e_all; then
-		echo '==> Web E2E: all specs'
-		(cd web && MOGU_E2E_SHOTS=0 npm run e2e) || status=$?
-	elif ((${#e2e_specs[@]})); then
-		echo "==> Web E2E: ${e2e_specs[*]}"
-		(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "${e2e_specs[@]}") || status=$?
+	else
+		if $e2e_all; then
+			echo '==> Web E2E: all specs'
+		else
+			echo "==> Web E2E: ${e2e_specs[*]}"
+			e2e_args+=("${e2e_specs[@]}")
+		fi
+		(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "${e2e_args[@]}") || status=$?
 	fi
 fi
 

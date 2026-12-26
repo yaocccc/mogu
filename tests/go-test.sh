@@ -8,12 +8,20 @@ cd -P "$(dirname "$0")/.."
 sandbox() (
 	. tests/e2e-env.sh || exit 1
 	[[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]] || exit 1
-	export GORACE=atexit_sleep_ms=0
+	# t.TempDir and short-lived native homes must also be reclaimed if
+	# SIGTERM prevents the Go test process from running its cleanups.
+	export TMPDIR="$MOGU_E2E" GORACE=atexit_sleep_ms=0
 	"$@"
 )
 
 mode=${1:-auto}
+preview=false
 if [[ $mode == auto ]]; then
+	case ${PLAN:-} in
+		''|0) ;;
+		1) preview=true ;;
+		*) echo 'PLAN must be 1, 0 or empty' >&2; exit 2 ;;
+	esac
 	case ${RACE:-} in
 		''|0) mode=test ;;
 		1) mode=test-race ;;
@@ -30,17 +38,25 @@ if (( $# )); then shift; fi
 jobs=${JOBS:-}
 if [[ -z $jobs ]]; then
 	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 4)
-	# Ordinary wire tests spend much of their time waiting for subprocesses;
-	# race instrumentation is CPU-bound, so leave room for the other packages.
+	# Each daemon shard can also start several native subprocesses. Leave
+	# room for TUI and the other packages, especially under instrumentation.
 	if [[ $mode == test-race ]]; then
 		jobs=$(( (cores * 3 + 3) / 4 ))
 	else
-		jobs=$(( cores + cores / 4 ))
+		jobs=$cores
 	fi
 	if (( jobs > 12 )); then jobs=12; fi
 fi
 [[ $jobs =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || { echo 'JOBS must be 1..32' >&2; exit 2; }
 
+# An automatic selection is checked against the current binary, including
+# when JOBS=1. Manual RUN regexes keep go test's native matching semantics.
+focus=()
+if [[ ${1:-} == --focus ]]; then
+	[[ $# -ge 3 && $2 == ./* && -z ${RUN:-} ]] || { echo 'expected --focus ./package patterns...' >&2; exit 2; }
+	focus=("${@:3}")
+	set -- "$2"
+fi
 # test-changed supplies explicit package directories instead of PKG.
 if (( $# )); then
 	for pkg; do
@@ -64,20 +80,29 @@ if [[ -n ${RUN:-} ]]; then
 		if (( ${#pipes} < 25 )); then jobs=1; fi
 	fi
 fi
+if $preview; then
+	printf 'Targeted Go (explicit PKG/RUN, up to %s jobs): go test %s %s\n' "$jobs" "${flags[*]}" "${*:-./...}"
+	exit
+fi
 # Without a process watchdog keep go test's own timeout protections.
-if (( jobs == 1 )) || ! timeout --foreground --verbose -k 5s 1s true 2>/dev/null; then
+if (( jobs == 1 && ! ${#focus[@]} )) || ! timeout --foreground --verbose -k 5s 1s true 2>/dev/null; then
+	if (( ${#focus[@]} )); then echo 'No watchdog; checking whole package' >&2; fi
 	if (( ! $# )); then set -- ./...; fi
 	sandbox go test "${flags[@]}" "$@"
 	exit
 fi
 # Keep extra shards out of full and multi-package runs.
 focused_slots=0
-if (( $# == 1 )); then
+if (( ${#focus[@]} )); then
+	focused_slots=$jobs
+elif (( $# == 1 )); then
 	case $1 in
 		./internal/daemon/backend/pi/runtime|./internal/daemon/backend/codex) focused_slots=$(( jobs < 3 ? jobs : 3 )) ;;
 	esac
 fi
-if (( ! $# )); then
+# The explicit full selector (including CI) must use the same scheduler.
+if (( ! $# )) || [[ $# == 1 && $1 == ./... ]]; then
+	set --
 	dirs=$(sandbox go list -f '{{.Dir}}' ./...)
 	while IFS= read -r dir; do set -- "$@" ".${dir#"$PWD"}"; done <<<"$dirs"
 fi
@@ -132,14 +157,13 @@ shard() {
 	if [[ -s $bin.err ]]; then awk 1 "$bin.err" >&2; fi
 	if (( status )); then return "$status"; fi
 	list=$(<"$bin.list")
-	# No match (or only benchmarks): preserve go test's package path and
-	# "[no tests to run]" so test-fast can fall back to the whole package.
+	# Preserve go test's package path and no-match diagnostic.
 	if [[ -n ${RUN:-} && ! $list =~ ^(Test|Fuzz|Example) ]]; then
 		sandbox go test "${flags[@]}" "$pkg" &
 		pids+=("$!")
 		return
 	fi
-	plan=$(python3 -I tests/test-shards.py "$slots" "$cache/${pkg##*/}-$mode" <<<"$list")
+	plan=$(python3 -I tests/test-shards.py "$slots" "$cache/${pkg##*/}-$mode" "${focus[@]}" <<<"$list")
 	mapfile -t -s 1 patterns <<<"$plan"
 	echo "$pkg: ${plan%%$'\n'*} top-level tests in ${#patterns[@]} shards"
 	for i in "${!patterns[@]}"; do
@@ -163,12 +187,13 @@ save_times() {
 work=$(mktemp -d /tmp/mogu-test.XXXXXX)
 cleanup() {
 	local pid
-	trap '' INT TERM
+	trap '' HUP INT TERM
 	for pid in $(jobs -pr); do kill -TERM -- "-$pid" 2>/dev/null || :; done
 	wait
 	rm -rf -- "$work"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 set -m
@@ -178,8 +203,10 @@ if (( ${#others[@]} )); then
 	if [[ $mode == test-race ]]; then
 		# Cap package and t.Parallel fan-out while hot -race shards share the
 		# same CPUs; targeted runs without hot packages exit above at full speed.
-		other_p=$(( jobs / 3 ))
-		if (( other_p < 1 )); then other_p=1; fi
+		# Three slots at six daemon shards avoid serializing the backend,
+		# catalog and rendering suites behind each other on an 8-core budget.
+		other_p=$(( 1 + jobs / 3 ))
+		if (( other_p > 4 )); then other_p=4; fi
 		other_flags+=(-p "$other_p" -parallel 2)
 		sandbox env GOMAXPROCS=2 go test "${other_flags[@]}" "${others[@]}" &
 	else
@@ -204,7 +231,7 @@ status=0
 for pid in "${pids[@]}"; do
 	wait "$pid" || status=$?
 done
-if [[ $status == 0 && -z ${RUN:-} ]]; then
+if [[ $status == 0 && -z ${RUN:-} ]] && (( ! ${#focus[@]} )); then
 	for pkg in "${hot[@]}"; do save_times "${pkg##*/}" || :; done
 fi
 exit "$status"

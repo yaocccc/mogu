@@ -1,5 +1,6 @@
-"""Run the full verification gates inside the CPU budget chosen by local-cpu.sh."""
+"""Run the full local gate, or its Go and Web slices on separate CI machines."""
 
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -9,26 +10,35 @@ import tempfile
 import time
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--only", choices=("go", "web"), help="CI slice (docs run in a separate job)")
+only = parser.parse_args().only
+go, web = only != "web", only != "go"
+
 # Command-line make variables also travel in MAKEFLAGS to recursive makes.
 for key in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKEFILES",
-            "PKG", "RUN", "JOBS", "RACE", "BASE", "E2E", "PLAN", "MOGU_E2E_JOBS"):
+            "PKG", "RUN", "JOBS", "RACE", "BASE", "E2E", "PLAN", "MOGU_E2E_JOBS", "MOGU_STRESS"):
     os.environ.pop(key, None)
 
 budget = int(os.environ.get("MOGU_CPUS") or os.cpu_count() or 1)
-cores = sorted(os.sched_getaffinity(0))[:budget] if hasattr(os, "sched_getaffinity") else []
-parallel = len(cores) > 2 and shutil.which("taskset") is not None
+if hasattr(os, "sched_getaffinity"):
+    budget = min(budget, len(os.sched_getaffinity(0)))
+parallel = budget > 2 and shutil.which("taskset") is not None
 if not parallel:
-    print("Insufficient CPUs or no taskset affinity; running all gates serially.")
-# Balance Go (-race) and browser E2E so neither branch dominates the wall clock,
-# without oversubscribing Go -race shards (which run alongside TUI and other packages).
-e2e_count = min(5, max(2, (len(cores) * 2 + 2) // 5)) if parallel else 2
-go_count = len(cores) - e2e_count if parallel else budget
-jobs = max(1, min(12, (go_count * 2 + 1) // 3))
-logs = Path(tempfile.mkdtemp(prefix="mogu-verify-"))
-print(f"Logs: {logs} (Go: {go_count} CPUs, JOBS={jobs}; E2E: {e2e_count} CPUs)")
+    print("Small budget or no taskset; running gates serially.")
+# Budget *workers*, not disjoint CPU masks. Keep local-cpu.sh's inherited
+# affinity: a browser burst or the last slow Go shard can use idle cores.
+split = parallel and not only
+web_cpus = max(2, budget * 3 // 7) if split else budget
+go_cpus = budget - web_cpus if split else budget
+jobs = min(12, (go_cpus * 3 + 3) // 4)
+logs = Path(tempfile.mkdtemp(prefix="mogu-verify-")).resolve()
+build = logs / "build"
+build.mkdir(mode=0o700)
+print(f"Logs: {logs} (budget: {budget} CPUs; Go: {go_cpus}, JOBS={jobs}; Web: {web_cpus})")
 started = time.monotonic()
 active = {}
-failed = False
+results = {}
 interrupted = 0
 
 
@@ -42,28 +52,14 @@ for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, interrupt)
 
 
-def start(name, command, cpus=budget, mask=None, **env):
-    if interrupted:
-        raise SystemExit(128 + interrupted)
-    if mask:
-        command = ["taskset", "-c", ",".join(map(str, mask)), *command]
-    print(f"{name}: starting {' '.join(command)}")
-    env = dict(os.environ, MOGU_CPUS=str(cpus), _MOGU_LOCAL_CPUS=str(cpus), **env)
-    with (logs / f"{name}.log").open("w") as log:
-        try:
-            child = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                     start_new_session=True)
-            active[name] = child, time.monotonic()
-        except OSError as error:
-            print(error, file=log)
-            finish(name, 127, 0)
-
-
 def finish(name, code, elapsed):
-    global failed
-    failed |= code != 0
+    if name == "gofmt" and not code and (logs / "gofmt.log").stat().st_size:
+        code = 1
+    results[name] = code
     (logs / f"{name}.exit").write_text(f"{code}\n")
     print(f"{name}: exit {code} ({elapsed:.1f}s)")
+    if code and os.environ.get("GITHUB_ACTIONS") == "true":
+        print((logs / f"{name}.log").read_text(errors="replace"))
 
 
 def wait(name):
@@ -75,65 +71,61 @@ def wait(name):
                 del active[key]
                 finish(key, child.returncode, time.monotonic() - begin)
         if name in active:
-            time.sleep(0.1)
+            time.sleep(0.05)
 
 
-def check_gofmt():
+def run(name, command, cpus=budget, needs=(), **env):
+    for key in needs:
+        wait(key)
+        if results[key]:
+            # Never substitute stale repo artifacts for a failed producer.
+            (logs / f"{name}.log").write_text(f"blocked by {key}\n")
+            finish(name, 125, 0)
+            return
     if interrupted:
         raise SystemExit(128 + interrupted)
-    begin = time.monotonic()
-    print("gofmt: starting gofmt -l .")
-    env = dict(os.environ, MOGU_CPUS=str(budget), _MOGU_LOCAL_CPUS=str(budget))
-    try:
-        res = subprocess.run(["gofmt", "-l", "."], env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True)
-        out = res.stdout
-        code = res.returncode if res.returncode != 0 else (1 if out.strip() else 0)
-    except OSError as error:
-        out = f"{error}\n"
-        code = 127
-    (logs / "gofmt.log").write_text(out)
-    finish("gofmt", code, time.monotonic() - begin)
+    print(f"{name}: starting {' '.join(command)}")
+    env = dict(os.environ, MOGU_CPUS=str(cpus), _MOGU_LOCAL_CPUS=str(cpus), **env)
+    with (logs / f"{name}.log").open("w") as log:
+        try:
+            child = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+            active[name] = child, time.monotonic()
+        except OSError as error:
+            print(error, file=log, flush=True)
+            finish(name, 127, 0)
+    if not parallel:
+        wait(name)
 
 
 try:
-    check_gofmt()
-    if parallel:
-        # Overlap independent pre-gates (read-only checks and isolated sandboxes);
-        # keep web-build after web so Vite caches never race.
-        start("vet", ["go", "vet", "./..."])
-        start("docs", ["python3", "tests/check-docs.py"])
-        start("infra", ["bash", "tests/test-infra.sh"])
-        start("web", ["npm", "--prefix", "web", "test"])
-        start("first-run", ["bash", "tests/first-run.sh"])
-        wait("web")
-        start("web-build", ["npm", "--prefix", "web", "run", "build"])
-        for gate in ("vet", "docs", "infra", "first-run", "web-build"):
-            wait(gate)
-    else:
-        for gate, cmd in (
-            ("vet", ["go", "vet", "./..."]),
-            ("docs", ["python3", "tests/check-docs.py"]),
-            ("infra", ["bash", "tests/test-infra.sh"]),
-            ("web", ["npm", "--prefix", "web", "test"]),
-            ("web-build", ["npm", "--prefix", "web", "run", "build"]),
-            ("first-run", ["bash", "tests/first-run.sh"]),
-        ):
-            start(gate, cmd)
-            wait(gate)
-    # Keep the CI suite concurrency even on a single inherited CPU. In serial
-    # mode no taskset is applied here, so the caller's affinity never widens.
-    start("e2e", ["npm", "--prefix", "web", "run", "e2e"], e2e_count,
-          cores[go_count:] if parallel else None, MOGU_E2E_SHOTS="0")
-    if not parallel:
-        wait("e2e")
-    # Go -race executes every Go test with race detection (no !race tests exist).
-    start("go-race", ["bash", "tests/go-test.sh", "test-race"], go_count,
-          cores[:go_count] if parallel else None, JOBS=str(jobs))
-    wait("go-race")
-    wait("e2e")
+    # Each consumer gets a path by argument, never an inherited env var.
+    # Vitest and the private production build have separate output trees.
+    run("go-build", ["go", "build", "-o", f"{build}/", "./cmd/mogud"] + (["./cmd/mogu"] if go else []), go_cpus)
+    if web:
+        run("web-build", ["npm", "--prefix", "web", "run", "build", "--",
+                          "--outDir", f"{build}/dist", "--emptyOutDir"], web_cpus)
+        run("web", ["npm", "--prefix", "web", "test"], web_cpus)
+    if not only:
+        run("docs", ["python3", "tests/check-docs.py"])
+    if go:
+        run("gofmt", ["gofmt", "-l", "."], go_cpus)
+        run("vet", ["go", "vet", "./..."], go_cpus)
+        run("first-run", ["bash", "tests/first-run.sh", str(build)], go_cpus, needs=("go-build",))
+        run("infra", ["bash", "tests/test-infra.sh", str(build)], go_cpus, needs=("go-build",))
+        # vue-tsc is on the browser's critical path. Do not contend with it
+        # using all race shards, but still run those tests if the build fails.
+        if split:
+            wait("web-build")
+        run("go-race", ["bash", "tests/go-test.sh", "test-race"], go_cpus, JOBS=str(jobs))
+    if web:
+        run("e2e", ["bash", "web/scripts/e2e.sh", "--artifacts", str(build)], web_cpus,
+            needs=("go-build", "web-build"), MOGU_E2E_SHOTS="0")
+    while active:
+        wait(next(iter(active)))
 finally:
-    # Signal whole groups, including npm/make children. Give sandbox traps time to run.
+    # Each root owns its group. Give shell EXIT hooks time to stop children
+    # in private groups before removing this invocation's shared outputs.
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for child, _ in active.values():
             try:
@@ -144,6 +136,7 @@ finally:
             time.sleep(3)
     for name, (child, begin) in active.items():
         finish(name, child.wait(), time.monotonic() - begin)
+    shutil.rmtree(build)
     print(f"Total: {time.monotonic() - started:.1f}s; logs: {logs}")
 
-raise SystemExit(128 + interrupted if interrupted else int(failed))
+raise SystemExit(128 + interrupted if interrupted else int(any(results.values())))
