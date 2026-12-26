@@ -7,11 +7,12 @@ import { applyProjects, daemon, liveSession } from '@/stores/daemon'
 import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
 import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
-import { plainLines } from '@/lib/format'
+import { displayPath, oneLine, plainLines } from '@/lib/format'
 import { dismissToast, openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import NameForm from './NameForm.vue'
 import ResumeDialog from './ResumeDialog.vue'
+import WorktreeDelete from './WorktreeDelete.vue'
 import { ConfirmDialog, type MenuEntry } from '@/ui'
 import { summaryTitle, type HistoryRow } from './history'
 
@@ -203,7 +204,7 @@ export function askDelete(source: SessionTarget | null): void {
   const target = { ...source }
   const generation = connection.generation
   const { logicalId, file, title, worktree } = target
-  const all = logicalId && target.deleteAll
+  const all = !!(logicalId && target.deleteAll)
   if (!file && logicalId && !target.nativeDelete && !all) {
     if (target.archived) toast('warning', t('Permanent deletion is not supported for this session.', '此会话不支持永久删除。'))
     else askArchive(logicalId)
@@ -213,24 +214,20 @@ export function askDelete(source: SessionTarget | null): void {
     toast('warning', t('This session is not saved yet, so there is no history to delete; close the tab instead', '该会话尚未保存到磁盘，无可删除的历史；可直接关闭标签'))
     return
   }
-  let message = all
-    ? t(`Permanently delete all native histories for “${title}”, including all spawned subthreads?`, `永久删除“${title}”的全部原生会话及派生的所有子线程？`)
-    : t(`“${title}” and its file are deleted permanently.`, `将永久删除“${title}”及其会话文件。`)
   if (worktree) {
-    message += '\n\n' + t('Worktree: ', '工作树：') + plainLines(worktree) + '\n' + t(
-      'Deleting the worktree discards uncommitted changes and untracked files. The branch is kept.',
-      '删除工作树会丢弃未提交的修改和未跟踪文件，保留分支。',
-    )
+    openLayer(WorktreeDelete, {
+      name: oneLine(title), path: plainLines(displayPath(worktree, daemon.info?.home)), all,
+      run: (remove: boolean) => queueDelete(target, generation, remove ? worktree : undefined),
+    })
+    return
   }
   openLayer(ConfirmDialog, {
     title: all ? t('Delete all session history?', '删除全部会话历史？') : t('Delete session?', '删除会话？'),
-    message,
-    confirm: worktree ? t('Delete session only', '仅删除会话') : all ? t('Delete all', '全部删除') : t('Delete', '删除'),
+    message: all
+      ? t(`Permanently delete all native histories for “${title}”, including all spawned subthreads?`, `永久删除“${title}”的全部原生会话及派生的所有子线程？`)
+      : t(`“${title}” and its file are deleted permanently.`, `将永久删除“${title}”及其会话文件。`),
+    confirm: all ? t('Delete all', '全部删除') : t('Delete', '删除'),
     run: () => queueDelete(target, generation),
-    extra: worktree ? {
-      label: t('Delete session and worktree', '连同工作树删除'),
-      run: () => queueDelete(target, generation, worktree),
-    } : undefined,
   })
 }
 

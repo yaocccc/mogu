@@ -182,7 +182,9 @@ it.each([
   } else remove.click()
   const tab = env.sessions.openSession({ logicalId, file, cwd: '/p' })!
   const dialog = ui.layers[0].props
-  expect(dialog.extra).toBeUndefined()
+  const ordinary = mount(ui.layers[0].component, { props: dialog })
+  expect(ordinary.find('[role="switch"]').exists()).toBe(false)
+  ordinary.unmount()
   expect([dialog.title, dialog.message, dialog.confirm]).toEqual(hiding
     ? ['Archive this session?', 'The native history is kept. Restore the session from Archived in the session picker.', 'Archive']
     : ['Delete session?', '“A” and its file are deleted permanently.', 'Delete'])
@@ -199,26 +201,43 @@ it.each([
   sidebar.unmount()
 })
 
+async function mountDeleteDialog() {
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const layer = ui.layers[0]
+  closeLayer()
+  return mount(layer.component, { props: layer.props, attachTo: document.body })
+}
+
 it('hides a linked session during Undo and only deletes the confirmed worktree on explicit choice', async () => {
   vi.useFakeTimers()
   const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }])
-  const { ui, closeLayer } = await import('@/stores/ui')
+  const { ui } = await import('@/stores/ui')
   const sidebar = await mountSidebar()
   const toasts = mount((await import('@/features/notices/Toasts.vue')).default)
-  const cwd = '/trees/linked topic'
+  const cwd = '/home/u/trees/linked topic'
   const logicalId = 'linked'
   await env.reply(Methods.SessionsList, { sessions: [sum('/log', { logicalId, cwd, projectCwd: '/p', name: 'Topic' })] })
   async function confirm() {
     await sidebar.get('[data-testid="history-more"]').trigger('click')
     document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!.click()
-    const layer = ui.layers[0]
-    closeLayer()
-    return mount(layer.component, { props: layer.props })
+    return mountDeleteDialog()
   }
   const first = await confirm()
-  expect(first.text()).toContain(cwd)
-  expect(first.text()).toMatch(/uncommitted.*branch/i)
-  expect(first.get('[data-testid="confirm-yes"]').text()).toBe('Delete session only')
+  expect(first.get('[role="dialog"]').attributes('aria-label')).toContain('Topic')
+  expect(first.text()).toContain('~/trees/linked topic')
+  expect(first.findAll('footer button').map(b => b.text())).toEqual(['Cancel', 'Delete'])
+  expect(document.activeElement).toBe(first.get('[data-testid="confirm-cancel"]').element)
+  expect(first.findAll('[role="switch"]')).toHaveLength(1)
+  const toggle = first.get<HTMLInputElement>('input[type="checkbox"][role="switch"]')
+  expect(toggle.element.checked).toBe(false)
+  expect(toggle.attributes('aria-label') ?? toggle.element.labels?.[0]?.textContent).toContain('Also delete worktree')
+  expect(first.text()).not.toMatch(/uncommitted|untracked/i)
+  await toggle.setValue(true)
+  expect(first.text()).toMatch(/uncommitted.*untracked.*branch/i)
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  await toggle.setValue(false)
+  expect(first.text()).not.toMatch(/uncommitted|untracked/i)
   const tab = env.sessions.openSession({ logicalId, file: '/log', cwd })!
   await first.get('[data-testid="confirm-yes"]').trigger('click')
   first.unmount()
@@ -231,7 +250,8 @@ it('hides a linked session during Undo and only deletes the confirmed worktree o
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   expect(sidebar.find('[data-testid="active-entry"]').exists()).toBe(true)
   const second = await confirm()
-  await second.get('[data-testid="confirm-extra"]').trigger('click')
+  await second.get('[role="switch"]').setValue(true)
+  await second.get('[data-testid="confirm-yes"]').trigger('click')
   second.unmount()
   await vi.advanceTimersByTimeAsync(2999)
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
@@ -249,7 +269,7 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed acros
   const env = await boot()
   const { connection } = await import('@/stores/connection')
   const { askDelete, tabTarget } = await import('./actions')
-  const { ui, closeLayer } = await import('@/stores/ui')
+  const { ui } = await import('@/stores/ui')
   const { language } = await import('@/lib/i18n')
   language.value = 'zh'
   const logicalId = 'old'
@@ -257,26 +277,29 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed acros
   env.daemonStore.daemon.live = [live('h', '/log', 'idle', { logicalId, hidden: true, deleteAll: 'members', projectCwd: '/p', cwd: '/tree' })]
   const target = tabTarget(tab, 'A')!
   askDelete(target)
-  const stale = ui.layers[0].props
-  closeLayer()
-  const run = (stale.extra as { run: () => Promise<void> }).run
-  const canceled = run()
+  const stale = await mountDeleteDialog()
+  await stale.get('[role="switch"]').setValue(true)
+  await stale.get('[data-testid="confirm-yes"]').trigger('click')
+  stale.unmount()
   connection.generation++
   await vi.advanceTimersByTimeAsync(3000)
-  await canceled
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   expect(ui.toasts).toHaveLength(0)
   askDelete(target)
-  const dialog = ui.layers[0].props
-  expect(dialog.confirm).toBe('仅删除会话')
-  expect(dialog.extra).toMatchObject({ label: '连同工作树删除' })
+  const dialog = await mountDeleteDialog()
+  expect(dialog.text()).toContain('同时删除工作树')
+  expect(dialog.text()).toContain('子线程')
+  expect(dialog.get('[data-testid="confirm-yes"]').text()).toBe('全部删除')
+  await dialog.get('[role="switch"]').setValue(true)
+  expect(dialog.text()).toMatch(/未提交.*未跟踪.*保留分支/)
   target.logicalId = 'other'
   target.worktree = '/other'
-  const done = (dialog.extra as { run: () => Promise<void> }).run()
+  await dialog.get('[data-testid="confirm-yes"]').trigger('click')
+  dialog.unmount()
   await vi.advanceTimersByTimeAsync(3000)
   expect(env.pending(Methods.SessionsDelete)?.params).toEqual({ archivedId: logicalId, deleteAll: 'members', removeWorktree: '/tree' })
   await env.reply(Methods.SessionsDelete, { worktreeRemoved: true })
-  await done
+  await flush()
   expect(ui.toasts.at(-1)?.level).toBe('success')
   expect(env.sessions.getTab(tab.id)).toBeUndefined()
 })
@@ -285,23 +308,23 @@ it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers h
   const env = await boot([], { })
   vi.useFakeTimers()
   const { askDelete, tabTarget } = await import('./actions')
-  const { ui, closeLayer } = await import('@/stores/ui')
+  const { ui } = await import('@/stores/ui')
   const { daemon } = await import('@/stores/daemon')
   const logicalId = 'mixed'
   const tab = env.sessions.openSession({ logicalId, file: '', cwd: '/p' })!
   daemon.live = [live('handle', '', 'idle', { logicalId, deleteAll: 'members', projectCwd: '/root' })]
   askDelete(tabTarget(tab, 'A'))
-  const layer = ui.layers[0]
-  expect(layer.props.message).toContain('all native histories')
-  expect(layer.props.message).toContain('subthreads')
+  const dialog = await mountDeleteDialog()
+  expect(dialog.text()).toContain('all native histories')
+  expect(dialog.text()).toContain('subthreads')
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
-  closeLayer()
-  const deleting = (layer.props.run as () => Promise<void>)()
+  await dialog.get('[data-testid="confirm-yes"]').trigger('click')
+  dialog.unmount()
   await vi.advanceTimersByTimeAsync(3000)
   const request = env.pending(Methods.SessionsDelete)!
   expect(request.params).toEqual({ logicalId, deleteAll: 'members' })
   env.sock().push({ id: request.id, error: { code: 'unavailable', reason, message: 'refused' } })
-  await deleting
+  await flush()
   if (reason === 'delete_referenced') expect(ui.layers[0].props.message).toContain('fork')
   expect(ui.layers[0].props.confirm).toBe('Archive')
   expect(env.sock().methods()).not.toContain(Methods.SessionsHide)

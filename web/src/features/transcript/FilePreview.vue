@@ -22,7 +22,7 @@ function message(reason: string) {
   switch (reason) {
     case 'too_large': return t('File too large to preview.', '文件过大，无法预览。')
     case 'unsupported': return t('Unsupported file format.', '不支持预览此文件格式。')
-    case 'not_found': return t('File not found in the working directory.', '在工作目录中找不到文件。')
+    case 'not_found': return t('File not found.', '找不到文件。')
     default: return t('Could not preview this file.', '无法预览此文件。')
   }
 }

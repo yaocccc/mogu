@@ -202,18 +202,14 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 	if cfg.HandoffBytes < 1 || cfg.HandoffBytes > 16<<20 {
 		return nil, errors.New("handoff.maxBytes must be positive and within the protocol frame limit")
 	}
-	cfg.fileRoot, cfg.backendRoots = "", nil
+	cfg.fileRoot = ""
 	registry := cfg.Backends
 	if registry != nil {
 		if cfg.BackendConfigs != nil || len(cfg.BackendOverrides) != 0 {
 			return nil, errors.New("cannot combine injected registry with backends configuration or overrides")
 		}
 		for _, i := range registry.Instances() {
-			s := backend.StorageOf(i.Driver)
-			if s.Root != "" {
-				cfg.backendRoots = append(cfg.backendRoots, s.Root)
-			}
-			if s.Files {
+			if s := backend.StorageOf(i.Driver); s.Files {
 				cfg.fileRoot = cmp.Or(cfg.fileRoot, s.Root)
 			}
 		}
@@ -289,12 +285,6 @@ func assembleBackends(cfg *Config) (*driver.Registry, error) {
 				return nil, fmt.Errorf("%s.root: native store already assigned to %q", loc, prev)
 			}
 			stores[r.Root] = b.ID
-			if r.Root != b.Root {
-				cfg.backendRoots = append(cfg.backendRoots, r.Root)
-			}
-		}
-		if o.Root != "" && o.Root != r.Root && o.Root != b.Root {
-			cfg.backendRoots = append(cfg.backendRoots, o.Root)
 		}
 		shortConfigured := short != ""
 		if !shortConfigured {

@@ -4,9 +4,9 @@ package daemon
 
 import "github.com/yaocccc/mogu/internal/proto"
 
-// No file preview without ownership checks and nonblocking, no-follow opens.
+// No file preview without nonblocking, no-follow opens.
 const previewSupported = false
 
-func readFilePreview(Config, string, string) (proto.FSPreviewResult, error) {
+func readFilePreview(string, string) (proto.FSPreviewResult, error) {
 	return proto.FSPreviewResult{}, previewNotFound()
 }

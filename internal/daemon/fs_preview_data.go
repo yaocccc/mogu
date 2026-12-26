@@ -30,13 +30,14 @@ func previewUnavailable(reason string) error {
 	return &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: "file preview unavailable"}
 }
 
-func readFilePreview(cfg Config, cwd, name string) (proto.FSPreviewResult, error) {
+func readFilePreview(cwd, name string) (proto.FSPreviewResult, error) {
 	var result proto.FSPreviewResult
-	path := previewPath(cwd, name)
-	if path == "" {
+	target := previewPath(cwd, name)
+	path, err := filepath.Rel(cwd, target)
+	if err != nil || target == "" {
 		return result, previewNotFound()
 	}
-	f, st := openPreview(cfg, cwd, path)
+	f, size := openPreview(target)
 	if f == nil {
 		return result, previewNotFound()
 	}
@@ -50,20 +51,20 @@ func readFilePreview(cfg Config, cwd, name string) (proto.FSPreviewResult, error
 	if mime == "text/html" || mime == "image/svg+xml" {
 		limit = 1 << 20
 	}
-	if st.Size() > limit {
+	if size > limit {
 		return result, previewUnavailable("too_large")
 	}
-	if st.Size() <= 0 {
+	if size <= 0 {
 		return result, previewUnavailable("unsupported")
 	}
 	// One allocation, bounded even if the file grows. Reject short reads
 	// and never return the prefix of a file that exceeded the limit.
-	data := make([]byte, st.Size()+1)
+	data := make([]byte, size+1)
 	n, err := io.ReadFull(f, data)
 	if int64(n) > limit {
 		return result, previewUnavailable("too_large")
 	}
-	if err != io.ErrUnexpectedEOF || int64(n) != st.Size() {
+	if err != io.ErrUnexpectedEOF || int64(n) != size {
 		return result, previewNotFound()
 	}
 	data = data[:n]

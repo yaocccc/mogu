@@ -33,7 +33,7 @@ var (
 )
 
 // StorageRoot returns the native scope's pinned path for duplicate detection
-// and preview exclusion, without resolving a configured symlink again.
+// without resolving a configured symlink again.
 func (d *Driver) StorageRoot() string { return d.scope.Root() }
 
 // DirectoryTrustScope opts only this registered adapter into Mogu approval

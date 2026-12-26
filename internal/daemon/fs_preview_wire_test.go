@@ -31,15 +31,21 @@ func TestFSPreviewColdPi(t *testing.T) {
 	w.fails(proto.CodeBadRequest, "fs.preview", map[string]any{"cwd": f.root, "path": name, "bindingEpoch": 0})
 	w.fails(proto.CodeBadRequest, "fs.preview", map[string]any{"session": v.Session, "path": 1, "bindingEpoch": 0})
 	w.fails(proto.CodeNotFound, "fs.preview", map[string]any{"session": v.Session, "path": name, "bindingEpoch": 1})
-	for _, path := range []string{abs, "./" + name} {
+	check := func(path, want string) {
+		t.Helper()
 		v.Path = path
 		r := callResult[map[string]string](w, "fs.preview", v)
-		require.That(t, len(r) == 3 && r["path"] == name && r["mimeType"] == "text/html" && r["data"] == base64.StdEncoding.EncodeToString([]byte(page)))
+		require.That(t, len(r) == 3 && r["path"] == want && r["mimeType"] == "text/html" && r["data"] == base64.StdEncoding.EncodeToString([]byte(page)), path)
 	}
-	for _, dir := range []string{f.agent, filepath.Join(f.root, "state")} {
-		v.Path = filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(v.Path, []byte(page), 0600))
-		w.fails(proto.CodeNotFound, "fs.preview", v)
+	check(abs, name)
+	check("./"+name, name)
+	for _, dir := range []string{t.TempDir(), f.agent, filepath.Join(f.root, "state")} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(page), 0600))
+		rel, err := filepath.Rel(f.root, path)
+		require.NoError(t, err)
+		check(path, rel)
+		check(rel, rel)
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "secret.svg"), []byte(page), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "large.html"), []byte(page), 0600))

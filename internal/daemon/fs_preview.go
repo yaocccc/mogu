@@ -51,7 +51,7 @@ func (h *handle) startPreview(p *peer, id uint64, v proto.FSPreviewParams) {
 	}
 	release := func() { <-h.s.previewSlots }
 	h.ops.Go(func() {
-		result, err := readFilePreview(h.s.cfg, cwd, v.Path)
+		result, err := readFilePreview(cwd, v.Path)
 		msg := replyMessage(id, result, err)
 		if !h.post(func() {
 			if !h.canPreview(p, cwd, epoch) {

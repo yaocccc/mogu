@@ -7,7 +7,8 @@ import { after, test } from 'node:test'
 import { browserFixture, pairDevice, startDaemon } from './helpers.mjs'
 
 const remote = 'https://preview.invalid'
-const reply = `![Chart](chart.png) and \`drawing.svg\` and [Report](report.html)
+const drawing = '../../../proj/.drawing.svg'
+const reply = report => `![Chart](chart.png) and \`${drawing}\` and [Report](${report})
 
 missing.png and denied.png and [External](${remote}/outside.png)
 
@@ -31,18 +32,20 @@ const html = `<!doctype html><html><head>
 function seed(name) {
   assert.ok(process.env.MOGU_E2E, 'run through scripts/e2e.sh')
   const root = join(process.env.MOGU_E2E, 'daemon-' + name)
-  const cwd = join(root, 'proj')
+  const cwd = join(root, 'state', 'worktrees', '.topic')
+  const report = join(root, 'proj', 'report.html')
+  mkdirSync(join(root, 'proj'), { recursive: true })
   const dir = join(root, 'agent', 'sessions', 'preview')
   mkdirSync(cwd, { recursive: true })
   mkdirSync(dir, { recursive: true })
   const entries = [
     { type: 'session', version: 3, id: randomUUID(), cwd },
     { type: 'message', id: 'u1', parentId: null, message: { role: 'user', content: [{ type: 'text', text: 'Preview samples' }] } },
-    { type: 'message', id: 'a1', parentId: 'u1', message: { role: 'assistant', content: [{ type: 'text', text: reply }], stopReason: 'stop' } },
+    { type: 'message', id: 'a1', parentId: 'u1', message: { role: 'assistant', content: [{ type: 'text', text: reply(report) }], stopReason: 'stop' } },
   ]
   writeFileSync(join(dir, 'samples.jsonl'), entries.map(e => JSON.stringify(e)).join('\n') + '\n', { flag: 'wx', mode: 0o600 })
-  writeFileSync(join(cwd, 'drawing.svg'), svg)
-  writeFileSync(join(cwd, 'report.html'), html)
+  writeFileSync(join(cwd, drawing), svg)
+  writeFileSync(report, html)
   symlinkSync('chart.png', join(cwd, 'denied.png'))
   return cwd
 }
@@ -58,7 +61,7 @@ after(() => daemon?.stop())
 
 for (const mobile of [false, true]) {
   const device = mobile ? 'phone' : 'desktop'
-  test(`${device}: assistant files load on demand, render inertly and respect cwd restrictions`, async t => {
+  test(`${device}: assistant files load on demand across projects and render inertly`, async t => {
     const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }
     const activate = locator => mobile ? locator.tap() : locator.click()
     const requests = []
@@ -148,7 +151,7 @@ for (const mobile of [false, true]) {
       }
     }
     const image = page.getByTestId('file-preview-image')
-    for (const [label, size] of [['Chart', [23, 17]], ['drawing.svg', [31, 19]]]) {
+    for (const [label, size] of [['Chart', [23, 17]], [drawing, [31, 19]]]) {
       const assertStable = await watchLoading(label)
       if (!mobile && label === 'Chart') await button(label).press('Enter')
       else await activate(button(label))
@@ -183,11 +186,11 @@ for (const mobile of [false, true]) {
     for (const path of ['missing.png', 'denied.png']) {
       const assertStable = await watchLoading(path)
       await activate(button(path))
-      assert.equal(await page.getByRole('alert').innerText(), 'File not found in the working directory.')
+      assert.equal(await page.getByRole('alert').innerText(), 'File not found.')
       await assertStable()
       await dismiss(!mobile)
     }
-    assert.deepEqual(reads, ['chart.png', 'drawing.svg', 'report.html', 'missing.png', 'denied.png'])
+    assert.deepEqual(reads, ['chart.png', drawing, join(cwd, '../../../proj/report.html'), 'missing.png', 'denied.png'])
     assert.deepEqual(requests, [])
     assert.equal(await page.locator('body').getAttribute('data-preview-ran'), null)
   })

@@ -42,7 +42,7 @@ func TestFilePreviewTypes(t *testing.T) {
 		{"a.svg", "image/svg+xml", []byte(`<?xml version="1.0"?><!-- hi --><svg><image href="relative.png"/></svg>`)},
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(cwd, tc.name), tc.data, 0600))
-		r, err := readFilePreview(Config{}, cwd, tc.name)
+		r, err := readFilePreview(cwd, tc.name)
 		require.NoError(t, err)
 		require.That(t, r.Path == tc.name && r.MIMEType == tc.mime && r.Data == base64.StdEncoding.EncodeToString(tc.data), tc.name)
 	}
@@ -54,7 +54,7 @@ func TestFilePreviewTypes(t *testing.T) {
 		"text.svg": []byte("not svg <svg/>"), "invalid.svg": []byte("<svg/>\xff"),
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(cwd, name), data, 0600))
-		r, err := readFilePreview(Config{}, cwd, name)
+		r, err := readFilePreview(cwd, name)
 		require.That(t, r == (proto.FSPreviewResult{}) && err != nil && wireErr(err).Reason == "unsupported", name)
 	}
 	for _, size := range [][2]uint16{{0, 1}, {16385, 1}, {4097, 4096}} {
@@ -97,23 +97,47 @@ func TestFilePreviewLimits(t *testing.T) {
 		}
 		path := filepath.Join(cwd, name)
 		require.NoError(t, os.WriteFile(path, append(prefix, bytes.Repeat([]byte{' '}, limit-len(prefix))...), 0600))
-		r, err := readFilePreview(Config{}, cwd, name)
+		r, err := readFilePreview(cwd, name)
 		require.NoError(t, err)
 		require.That(t, len(r.Data) == base64.StdEncoding.EncodedLen(limit))
 		require.NoError(t, os.Truncate(path, int64(limit+1)))
-		r, err = readFilePreview(Config{}, cwd, name)
+		r, err = readFilePreview(cwd, name)
 		require.That(t, r == (proto.FSPreviewResult{}) && err != nil && wireErr(err).Reason == "too_large")
+	}
+}
+
+func TestFilePreviewPaths(t *testing.T) {
+	base := t.TempDir()
+	cwd := filepath.Join(base, "work")
+	for _, dir := range []string{cwd + "/sub", cwd + "/.hidden", cwd + "2"} {
+		require.NoError(t, os.MkdirAll(dir, 0700))
+	}
+	for _, name := range []string{"a.html", ".a.html", ".hidden/a.html", "../work2/page.html"} {
+		require.NoError(t, os.WriteFile(filepath.Join(cwd, name), []byte("<p>"+name), 0600))
+	}
+	// Opening a known file requires search, not listing, on its directory.
+	require.NoError(t, os.Chmod(cwd+"2", 0100))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(cwd+"2", 0700)) })
+	for _, tc := range []struct{ path, want string }{
+		{cwd + "2/page.html", "../work2/page.html"}, {"../work2/page.html", "../work2/page.html"},
+		{"../work/a.html", "a.html"}, {"sub/../a.html", "a.html"}, {cwd + "/sub/../a.html", "a.html"},
+		{".hidden/a.html", ".hidden/a.html"}, {".a.html", ".a.html"},
+	} {
+		r, err := readFilePreview(cwd, tc.path)
+		if err != nil || r.Path != tc.want || r.Data != base64.StdEncoding.EncodeToString([]byte("<p>"+tc.want)) {
+			t.Errorf("preview %q: path %q, error %v, want %q and matching data", tc.path, r.Path, err, tc.want)
+		}
 	}
 }
 
 func TestFilePreviewUnsafe(t *testing.T) {
 	base := t.TempDir()
 	cwd := filepath.Join(base, "work")
-	for _, dir := range []string{cwd, cwd + "2", cwd + "/sub", cwd + "/.hidden"} {
+	for _, dir := range []string{cwd, cwd + "2", cwd + "/sub"} {
 		require.NoError(t, os.Mkdir(dir, 0700))
 		require.NoError(t, os.WriteFile(dir+"/a.html", []byte("<p>private"), 0600))
 	}
-	for _, name := range []string{".a.html", "a\n.html", "a\u0085.html", "a\\.html", "a\uFFFD.html", "a\xff.html"} {
+	for _, name := range []string{"a\n.html", "a\u0085.html", "a\\.html", "a\uFFFD.html", "a\xff.html"} {
 		require.NoError(t, os.WriteFile(cwd+"/"+name, []byte("<p>"), 0600))
 	}
 	require.NoError(t, os.Symlink("sub", cwd+"/dir"))
@@ -122,24 +146,23 @@ func TestFilePreviewUnsafe(t *testing.T) {
 	require.NoError(t, os.Symlink(cwd, base+"/alias"))
 	require.NoError(t, os.Link(cwd+"2/a.html", cwd+"/hard.html"))
 	require.NoError(t, syscall.Mkfifo(cwd+"/pipe.html", 0600))
-	for _, name := range []string{"", ".", "sub", "missing.html", cwd + "2/a.html", "../work/a.html", "sub/../a.html", cwd + "/sub/../a.html",
-		".hidden/a.html", ".a.html", "a\n.html", "a\u0085.html", "a\\.html", "a\uFFFD.html", "a\xff.html", "a\x00.html",
-		"dir/a.html", "link.html", "outside/a.html", "hard.html", "pipe.html", "a.html/.", "a.html/", strings.Repeat("./", 2048) + "a.html"} {
-		r, err := readFilePreview(Config{}, cwd, name)
+	for _, name := range []string{"", ".", "sub", "missing.html", cwd + "2/a.html",
+		"a\n.html", "a\u0085.html", "a\\.html", "a\uFFFD.html", "a\xff.html", "a\x00.html",
+		"dir/a.html", "dir/../a.html", "missing/../a.html", "link.html", "outside/a.html", "hard.html", "pipe.html", "a.html/.", "a.html/", strings.Repeat("./", 2048) + "a.html"} {
+		r, err := readFilePreview(cwd, name)
 		require.That(t, r == (proto.FSPreviewResult{}) && err != nil && wireErr(err).Code == proto.CodeNotFound, name)
 	}
-	for _, root := range []string{"", ".", base + "/alias", base + "/alias/sub", cwd + "/.hidden"} {
-		_, err := readFilePreview(Config{}, root, "a.html")
+	for _, root := range []string{"", ".", base + "/alias", base + "/alias/sub"} {
+		_, err := readFilePreview(root, "a.html")
 		require.That(t, err != nil, root)
 	}
-	_, err := readFilePreview(Config{StateDir: base}, cwd, "a.html")
-	require.That(t, err != nil)
 }
 
 // Take the completion off the unbuffered actor queue ourselves so changes
 // between the read and the reply are deterministic, without production hooks.
 func TestFilePreviewDeferred(t *testing.T) {
-	cwd := t.TempDir()
+	cwd := filepath.Join(t.TempDir(), ".config", "mogu", "worktrees", "topic")
+	require.NoError(t, os.MkdirAll(cwd, 0700))
 	page := []byte("<p>private")
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, "page.html"), page, 0600))
 	for _, change := range []string{"disconnect", "unsubscribe", "epoch", "cwd", "membership", "backpressure"} {

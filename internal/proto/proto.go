@@ -886,13 +886,13 @@ type FSGitResult struct {
 type FSPreviewParams struct {
 	Session      string  `json:"session"`
 	BindingEpoch *uint64 `json:"bindingEpoch"` // required as displayed, including zero
-	Path         string  `json:"path"`         // relative to the session cwd or absolute inside it
+	Path         string  `json:"path"`         // absolute or relative to the session cwd; .. is allowed
 }
 
 // FSPreviewResult contains untrusted file bytes, not a URL. Clients must
 // isolate HTML and SVG from their own origin and network resources.
 type FSPreviewResult struct {
-	Path     string `json:"path"` // canonical cwd-relative path
+	Path     string `json:"path"` // canonical cwd-relative path, possibly starting with ../
 	MIMEType string `json:"mimeType"`
 	Data     string `json:"data"` // standard padded base64
 }

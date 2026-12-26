@@ -7,9 +7,9 @@ const HAS_EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|html?)(?![a-z0-9])/i
 export function previewPath(value: string): string {
   if (!EXTENSION.test(value) || value.includes('//') || !/^[\p{L}\p{M}\p{N}._+() &/-]+$/u.test(value)) return ''
   const path = value.replace(/^\.\//, '')
-  if (/^(?:www\.|[^/]+\.[a-z]{2,}\/)/i.test(path)) return ''
+  if (/^(?:www\.|[^./][^/]*\.[a-z]{2,}\/)/i.test(path)) return ''
   for (const part of path.replace(/^\//, '').split('/')) {
-    if (!part || part.startsWith('.') || part.trim() !== part) return ''
+    if (!part || part.trim() !== part) return ''
   }
   return path
 }
@@ -29,7 +29,7 @@ function openButton(escapedPath: string): string {
   return `<button type="button" data-testid="file-preview-link" class="${buttonClass}" title="${escapedPath}">`
 }
 
-// Check whole words rather than searching for a suffix inside a URL or ../path.
+// Check whole words rather than searching for a suffix inside a URL.
 // Only split familiar prose cues: leading Han characters can be part of a path.
 // Match raw text before escaping so paths containing '&' stay intact.
 function bareLinks(raw: string, escape: (s: string) => string): string {
@@ -44,7 +44,7 @@ function bareLinks(raw: string, escape: (s: string) => string): string {
     if (!suffix) {
       out += escape(word)
     } else {
-      const start = /^\(?(?:请?(?:打开|查看)(?=\.?\/|[a-z0-9])|\p{Script=Han}*在(?=\/))?/iu.exec(word)![0]
+      const start = /^\(?(?:请?(?:打开|查看)(?=\.{0,2}\/|[a-z0-9])|\p{Script=Han}*在(?=\.{0,2}\/))?/iu.exec(word)![0]
       const end = suffix[1]
       const label = word.slice(start.length, word.length - end.length)
       const path = previewPath(label)

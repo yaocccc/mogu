@@ -122,22 +122,6 @@ func TestAutoBackendPrivateCodexHome(t *testing.T) {
 	require.That(t, err != nil && !strings.Contains(err.Error(), "DO_NOT_PRINT"), "unsupported arguments accepted or disclosed")
 }
 
-func TestPreviewExcludesImplicitStoreRoot(t *testing.T) {
-	if !previewSupported {
-		t.Skip("file preview unavailable")
-	}
-	root := t.TempDir()
-	t.Setenv("CODEX_HOME", root)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "private.html"), []byte("<p>private"), 0600))
-	_, err := readFilePreview(Config{}, root, "private.html")
-	require.NoError(t, err)
-	cfg := Config{BackendConfigs: []BackendConfig{{ID: "only", Driver: "codex", Enabled: true, Bin: filepath.Join(root, "absent")}}}
-	_, err = configureBackends(&cfg)
-	require.NoError(t, err)
-	_, err = readFilePreview(cfg, root, "private.html")
-	require.That(t, err != nil, "preview exposed the default store of an offline instance")
-}
-
 func TestMultiBackendServerRegistry(t *testing.T) {
 	config := func(t *testing.T) Config {
 		t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())

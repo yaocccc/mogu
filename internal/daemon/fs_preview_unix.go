@@ -6,107 +6,69 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/session"
+	"golang.org/x/sys/unix"
 )
 
 const previewSupported = true
 
+// Keep the requested components intact for the file walk. Only the display
+// path returned to the client is normalized relative to the session cwd.
 func previewPath(cwd, name string) string {
-	if !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || len(name) > 4096 ||
-		strings.HasSuffix(name, "/") || strings.HasSuffix(name, "/.") {
+	if !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || name == "" || len(name) > 4096 {
 		return ""
 	}
-	// Check before cleaning: never normalize away a traversal or a hidden
-	// component. U+FFFD also covers invalid names repaired by encoding/json.
+	// U+FFFD also covers invalid names repaired by encoding/json.
 	for _, path := range []string{cwd, name} {
 		if !utf8.ValidString(path) || strings.ContainsAny(path, "\\\uFFFD") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
 			return ""
 		}
-		for part := range strings.SplitSeq(path, "/") {
-			if strings.HasPrefix(part, ".") && part != "." {
-				return ""
-			}
-		}
 	}
 	if filepath.IsAbs(name) {
-		var err error
-		if name, err = filepath.Rel(cwd, name); err != nil {
-			return ""
-		}
+		return name
 	}
-	name = filepath.Clean(name)
-	if name == "." || !filepath.IsLocal(name) {
-		return ""
-	}
-	return name
+	return cwd + "/" + name
 }
 
-// Pin each component, including the cwd itself. Root alone permits in-tree
-// symlinks; the single-component Lstat and identity check reject those too.
-func openPreview(cfg Config, cwd, path string) (*os.File, os.FileInfo) {
-	// Keep configured paths private as well as resolved defaults and overrides.
-	private := append([]string{cfg.StateDir, cfg.fileRoot}, cfg.backendRoots...)
-	for _, b := range cfg.BackendConfigs {
-		if b.Enabled {
-			private = append(private, b.Root)
-		}
-	}
-	var excluded []os.FileInfo
-	for _, dir := range private {
-		if dir != "" {
-			if st, err := os.Stat(dir); err == nil {
-				excluded = append(excluded, st)
-			} else if !os.IsNotExist(err) {
-				return nil, nil
-			}
-		}
-	}
-	root, err := os.OpenRoot("/")
+// Pin each directory without following symlinks. Walk .. against the open
+// directory instead of cleaning away an unchecked component before it.
+func openPreview(path string) (*os.File, int64) {
+	const flags = unix.O_NOFOLLOW | unix.O_CLOEXEC
+	const dirFlags = previewDirAccess | unix.O_DIRECTORY | flags
+	fd, err := unix.Open("/", dirFlags, 0)
 	if err != nil {
-		return nil, nil
+		return nil, 0
 	}
-	defer func() { root.Close() }()
-	dir := filepath.Dir(filepath.Join(cwd, path))
+	defer func() { unix.Close(fd) }()
+	dir, name := filepath.Split(path)
 	for part := range strings.SplitSeq(dir, "/") {
-		if part == "" {
+		if part == "" || part == "." {
 			continue
 		}
-		before, err := root.Lstat(part)
-		if err != nil || !before.IsDir() {
-			return nil, nil
-		}
-		for _, st := range excluded {
-			if os.SameFile(before, st) {
-				return nil, nil
-			}
-		}
-		next, err := root.OpenRoot(part)
+		next, err := unix.Openat(fd, part, dirFlags, 0)
 		if err != nil {
-			return nil, nil
+			return nil, 0
 		}
-		root.Close()
-		root = next
-		if opened, err := root.Stat("."); err != nil || !os.SameFile(before, opened) {
-			return nil, nil
-		}
+		unix.Close(fd)
+		fd = next
 	}
-	name := filepath.Base(path)
-	st, err := root.Lstat(name)
-	if err != nil || !st.Mode().IsRegular() || !ownedByUser(st) || !session.SingleLink(st) {
-		return nil, nil
+	var before, opened unix.Stat_t
+	if err := unix.Fstatat(fd, name, &before, unix.AT_SYMLINK_NOFOLLOW); err != nil || !previewRegular(&before) {
+		return nil, 0
 	}
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	file, err := unix.Openat(fd, name, flags|unix.O_RDONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, nil
+		return nil, 0
 	}
-	opened, err := f.Stat()
-	if err != nil || !os.SameFile(st, opened) || !opened.Mode().IsRegular() || !ownedByUser(opened) || !session.SingleLink(opened) {
-		f.Close()
-		return nil, nil
+	if err := unix.Fstat(file, &opened); err != nil || !previewRegular(&opened) || before.Dev != opened.Dev || before.Ino != opened.Ino {
+		unix.Close(file)
+		return nil, 0
 	}
-	return f, opened
+	return os.NewFile(uintptr(file), path), opened.Size
+}
+
+func previewRegular(st *unix.Stat_t) bool {
+	return st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink == 1
 }

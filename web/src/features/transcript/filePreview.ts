@@ -12,7 +12,8 @@ export type Preview = { path: string; image: string } | { path: string; html: st
 
 /** Treat the wire result as untrusted too. No MIME parameters, URL-safe base64 or text fallback. */
 export function decodePreview({ path, mimeType, data }: FSPreviewResult): Preview {
-  if (typeof path !== 'string' || /[:\\\x00-\x1f]/.test(path) || path.split('/').some(p => !p || p === '.' || p === '..') ||
+  if (typeof path !== 'string' || /[:\\\x00-\x1f]/.test(path) ||
+      path.replace(/^(?:\.\.\/)+/, '').split('/').some(p => !p || p === '.' || p === '..') ||
       !formats.get(mimeType)?.test(path) || typeof data !== 'string' || !data || data.length % 4) {
     throw new Error('Invalid file preview')
   }
