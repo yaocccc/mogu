@@ -205,6 +205,13 @@ export function askDelete(target: SessionTarget | null): void {
   })
 }
 
+function deletionUnknown() {
+  return t(
+    'Deletion outcome unknown. Check native history before retrying. If writes to this session remain blocked, you may need to restart mogud after active tasks finish.',
+    '删除结果未知，先检查原生历史，勿直接重试。若本会话仍无法写入，可能需在任务结束后重启 mogud。',
+  )
+}
+
 export async function deleteSession(target: SessionTarget, generation = connection.generation): Promise<void> {
   if (generation !== connection.generation) return
   if (target.archived && !target.logicalId) return
@@ -244,7 +251,7 @@ export async function deleteSession(target: SessionTarget, generation = connecti
           toast('error', t('Only part of the history was deleted. Review the remaining sessions.', '仅删除了部分历史，请检查剩余会话。'))
           return
         case 'delete_unknown':
-          toast('error', t('Deletion outcome unknown. Check native history before retrying.', '删除结果未知，请先检查原生历史，勿直接重试。'))
+          toast('error', deletionUnknown())
           return
       }
     }
@@ -310,7 +317,12 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
       await call(Methods.SessionsDelete, { archivedId: target.logicalId, deleteAll: target.deleteAll })
     } catch (e) {
       if (isMoguError(e) && e.local && e.code === LocalCodes.NotConnected) break // not sent
-      if (!isMoguError(e) || e.local || e.code === Codes.Unknown || e.reason === 'delete_unknown') {
+      if (isMoguError(e) && !e.local && e.reason === 'delete_unknown') {
+        unknown++
+        hint = deletionUnknown()
+        break
+      }
+      if (!isMoguError(e) || e.local || e.code === Codes.Unknown) {
         unknown++
         hint = isMoguError(e) && e.local && e.code === Codes.Unknown
           ? t('Timed out or disconnected. Check native history before retrying.', '请求超时或连接中断，请核查原生历史后再试。')

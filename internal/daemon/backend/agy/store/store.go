@@ -52,13 +52,12 @@ type verifiedConv struct {
 // Store reads Antigravity CLI native SQLite conversation files strictly read-only.
 type Store struct {
 	scope Scope
-	gate  *admission
 
 	verifiedMu sync.RWMutex
 	verified   map[string]verifiedConv
 }
 
-func New(scope Scope) *Store  { return &Store{scope: scope, gate: scope.admission()} }
+func New(scope Scope) *Store  { return &Store{scope: scope} }
 func (s *Store) Scope() Scope { return s.scope }
 
 func (s *Store) getVerified(id string) (verifiedConv, bool) {
@@ -82,7 +81,8 @@ func (s *Store) rememberVerified(id string, info os.FileInfo, blobCWD string, me
 	s.verifiedMu.Unlock()
 }
 
-func (s *Store) forgetVerified(id string) {
+// ForgetVerified invalidates cached metadata for a single native conversation.
+func (s *Store) ForgetVerified(id string) {
 	s.verifiedMu.Lock()
 	delete(s.verified, id)
 	s.verifiedMu.Unlock()
@@ -168,7 +168,7 @@ func (s *Store) openSummariesReader(ctx context.Context, mode summaryMode) (*sum
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	db, err := s.openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries", "conversation_parents")
+	db, err := openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries", "conversation_parents")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return &summariesReader{mode: mode}, nil
@@ -437,7 +437,7 @@ func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (
 }
 
 func (s *Store) checkBackgroundIdleOnce(ctx context.Context, key driver.NativeKey) (bool, error) {
-	db, err := s.openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries")
+	db, err := openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return false, fmt.Errorf("%w: missing conversation_summaries.db", driver.ErrHistory)
@@ -733,7 +733,7 @@ func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summary
 	if summary.isDesktop {
 		return nil, "", "", false, driver.ErrNotFound
 	}
-	db, err := s.openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
+	db, err := openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, "", "", false, driver.ErrNotFound
@@ -906,7 +906,7 @@ func (wc *walkCache) canReuseSummaries(sumPath string, ids []string) (map[string
 func (s *Store) probeConvFile(ctx context.Context, id string) (blobCWD string, metaWithin1M bool, info os.FileInfo, immutable bool, err error) {
 	for attempt := range 2 {
 		var db *roDB
-		db, err = s.openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
+		db, err = openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
 		if err != nil {
 			return "", false, nil, false, err
 		}
@@ -929,7 +929,7 @@ func (s *Store) clearWalkCache(cache *walkCache) {
 		return
 	}
 	for id := range cache.conv {
-		s.forgetVerified(id)
+		s.ForgetVerified(id)
 		if cache.onChanged != nil {
 			cache.onChanged(s.scope.keyUnchecked(id))
 		}
@@ -944,12 +944,6 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache
 	if err := s.scope.Verify(); err != nil {
 		return err
 	}
-	// A cached walk may not need a summaries connection. Never let a
-	// busy per-conversation probe look like a missing conversation.
-	if !s.TryUse() {
-		return driver.ErrBusy
-	}
-	defer s.EndUse()
 	convDir := s.scope.ConversationsDir()
 	if err := checkDirOwned(convDir); err != nil {
 		if os.IsNotExist(err) {
@@ -1119,7 +1113,7 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache
 				if res.valid {
 					s.rememberVerified(it.id, res.info, res.blobCWD, res.metaWithin1M)
 				} else {
-					s.forgetVerified(it.id)
+					s.ForgetVerified(it.id)
 				}
 			}
 			if cache != nil && cache.onChanged != nil {
@@ -1178,7 +1172,7 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache
 	if cache != nil && afterCursor == "" && !stopped {
 		for id := range cache.conv {
 			if _, still := nextConv[id]; !still {
-				s.forgetVerified(id)
+				s.ForgetVerified(id)
 				if cache.onChanged != nil {
 					cache.onChanged(s.scope.keyUnchecked(id))
 				}

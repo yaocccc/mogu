@@ -7,13 +7,11 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -21,87 +19,26 @@ import (
 const (
 	deleteID = "ae0c4e29-f0a8-48f7-9870-e748da11e41c"
 	otherID  = "3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41"
-	preview  = `Matched 1 conversation(s) to delete (480.0 KB on disk):
-  ID                                    SIZE      MODIFIED    ROLE  TITLE
-  ` + deleteID + `  480.0 KB  2026-12-26  main  offline-check
-
-Dry run only; no changes made.
-`
-	insertSummary = `INSERT INTO conversation_summaries VALUES (?, '', '["file:///tmp/work"]', '', '', 0, 0, 'antigravity-cli')`
-	createParents = `CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT);`
+	cleanOK  = `/bin/rm "$db"`
 )
 
-func deletionSQL(t *testing.T, path, query string, args ...any) {
-	t.Helper()
-	db, err := sql.Open("sqlite", path)
-	require.NoError(t, err)
-	_, err = db.Exec(query, args...)
-	require.NoError(t, err)
-	require.NoError(t, db.Close())
-}
-
-func deletionFixture(t *testing.T) (*Driver, driver.NativeKey, string) {
+func deletionFixture(t *testing.T, action string) (*Driver, driver.NativeKey, string) {
 	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	root := filepath.Join(home, ".gemini", "antigravity-cli")
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "conversations"), 0700))
-	const schema = `PRAGMA journal_mode=WAL; CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, source TEXT,
-		workspace_uris TEXT, parent_conversation_id TEXT, spawner_conversation_id TEXT,
-		non_top_level INTEGER, not_fully_idle INTEGER, app_data_dir TEXT);`
-	sum := filepath.Join(root, "conversation_summaries.db")
-	after := filepath.Join(home, "after.db")
-	for _, file := range []string{sum, after} {
-		deletionSQL(t, file, schema)
-		deletionSQL(t, file, insertSummary, otherID)
-	}
-	deletionSQL(t, sum, insertSummary, deleteID)
-	// Capture a genuine empty WAL index for the fake 1.6.4 dry run.
-	db, err := sql.Open("sqlite", sum)
-	require.NoError(t, err)
-	_, err = db.Exec("SELECT * FROM conversation_summaries")
-	require.NoError(t, err)
-	shm, err := os.ReadFile(sum + "-shm")
-	require.NoError(t, err)
-	require.That(t, len(shm) == 32768, len(shm))
-	require.NoError(t, os.WriteFile(filepath.Join(home, "shm"), shm, 0600))
-	require.NoError(t, db.Close())
-	for _, id := range []string{deleteID, otherID} {
-		deletionSQL(t, filepath.Join(root, "conversations", id+".db"), `CREATE TABLE trajectory_meta (cascade_id TEXT, source INTEGER);
-			CREATE TABLE steps (idx INTEGER); INSERT INTO trajectory_meta VALUES (?, 17)`, id)
-	}
+	// No summary database, and no SQLite schema Mogu could use for deletion.
+	require.NoError(t, os.WriteFile(filepath.Join(root, "conversations", deleteID+".db"), []byte("opaque"), 0600))
 	bin := filepath.Join(home, "fake-clean")
 	const script = `#!/bin/sh
 set -eu
-cd "${0%/*}"
+printf '%s\n' "$*" >> "$HOME/calls"
 [ "$HOME" = "$PWD" ] && [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] && [ -z "${GEMINI_API_KEY-}${GEMINI_DIR-}" ] || exit 10
-printf '%s\n' "$*" >> calls
-case "$*" in
-  'conversations clean --dry-run ` + deleteID + `')
-    [ ! -e warning ] || echo private-data >&2
-    sum=.gemini/antigravity-cli/conversation_summaries.db
-    if [ -e retry ]; then
-      [ -f "$sum-wal" ] && [ -f "$sum-shm" ] || exit 13
-      [ ! -e replace ] || /bin/mv shm "$sum-shm"
-    else
-      [ ! -e "$sum-wal" ] && [ ! -e "$sum-shm" ] || exit 12
-      : > "$sum-wal"
-      /bin/cp shm "$sum-shm"
-    fi
-    /bin/cat preview ;;
-  'conversations clean --yes ` + deleteID + `')
-    [ ! -e hang ] || exec /bin/sleep 30
-    [ ! -e skipped ] || exit 0
-    [ ! -e refuse ] || { echo private-data >&2; exit 9; }
-    cd .gemini/antigravity-cli
-    [ -e ../../leftovers ] || /bin/rm conversation_summaries.db-wal conversation_summaries.db-shm
-    /bin/rm conversations/` + deleteID + `.db
-    [ -e ../../partial ] || /bin/cp ../../after.db conversation_summaries.db ;;
-  *) exit 11 ;;
-esac
+[ "$#" = 4 ] && [ "$*" = 'conversations clean --yes ` + deleteID + `' ] || exit 11
+db="$HOME/.gemini/antigravity-cli/conversations/$4.db"
 `
-	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(home, "preview"), []byte(preview), 0600))
+	require.NoError(t, os.WriteFile(bin, []byte(script+action+"\n"), 0700))
 	t.Setenv("GEMINI_API_KEY", "synthetic")
 	t.Setenv("GEMINI_DIR", t.TempDir())
 	d, err := New(Config{Bin: bin, Root: root})
@@ -111,69 +48,132 @@ esac
 	return d, k, home
 }
 
-func TestAgyDeletion164(t *testing.T) {
-	d, k, home := deletionFixture(t)
-	if !d.OwnsDeletionKey(k) {
-		t.Fatal("exact native deletion unavailable")
-	}
-	err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, func(remove func() error) error {
-		require.That(t, errors.Is(d.acquireWriter(k.ID), driver.ErrBusy), "unguarded writer")
-		require.NoError(t, remove())
-		require.That(t, remove() != nil, "remove reused")
-		return nil
-	})
-	require.NoError(t, err)
-	calls, err := os.ReadFile(filepath.Join(home, "calls"))
-	require.NoError(t, err)
-	require.That(t, string(calls) == "conversations clean --dry-run "+deleteID+"\nconversations clean --yes "+deleteID+"\n", string(calls))
-	_, err = os.Stat(d.store.Scope().ConversationPath(k.ID))
-	require.That(t, os.IsNotExist(err), err)
-	_, err = os.Stat(d.store.Scope().ConversationPath(otherID))
-	require.NoError(t, err)
-	for _, mode := range []driver.DeletionMode{driver.ConfirmMissingOnly, driver.DeleteOrConfirmMissing, driver.DeleteExisting} {
-		err = d.WithDeletion(t.Context(), k, "/tmp/work", mode, func(remove func() error) error { return remove() })
-		require.That(t, (err != nil) == (mode == driver.DeleteExisting), mode, err)
-	}
-	again, err := os.ReadFile(filepath.Join(home, "calls"))
-	require.NoError(t, err)
-	require.That(t, string(again) == string(calls), "unexpected repeat", string(again))
-}
+func confirmClean(remove func() error) error { return remove() }
 
-func TestAgyDeletionActiveIndex(t *testing.T) {
-	// POSIX locks are per-process. Probe from a separate copy of this test,
-	// while the synthetic connection has a write lock but no WAL frames.
-	if root := os.Getenv("MOGU_TEST_AGY_LOCKED_INDEX"); root != "" {
-		sc, err := store.NewScope(root)
-		require.NoError(t, err)
-		guard, err := store.New(sc).BeginDeletion(deleteID)
-		require.NoError(t, err)
-		defer guard.End()
-		_, err = guard.PreviewSidecars()
-		require.That(t, errors.Is(err, store.ErrOwnership), "active WAL accepted", err)
+func checkCleanCalls(t *testing.T, home string, n int) {
+	t.Helper()
+	calls, err := os.ReadFile(filepath.Join(home, "calls"))
+	if n == 0 {
+		require.That(t, os.IsNotExist(err), "unexpected command", string(calls))
 		return
 	}
-	d, _, _ := deletionFixture(t)
+	require.NoError(t, err)
+	require.That(t, string(calls) == strings.Repeat("conversations clean --yes "+deleteID+"\n", n), "unexpected clean calls", string(calls))
+}
+
+func TestAgyDeletionWithSiblingWriter(t *testing.T) {
+	d, k, home := deletionFixture(t, cleanOK)
+	sc := d.store.Scope()
+	other, err := sc.Key(otherID)
+	require.NoError(t, err)
+	db, err := sql.Open("sqlite", sc.ConversationPath(otherID))
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE trajectory_meta (cascade_id TEXT, source INTEGER);
+		CREATE TABLE steps (idx INTEGER); INSERT INTO trajectory_meta VALUES (?, 17)`, otherID)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.NoError(t, d.acquireWriter(otherID))
+	defer d.releaseWriter(otherID)
+	for _, key := range []driver.NativeKey{k, other} {
+		d.titles.Put(driver.TitleRequest{Key: key}, 0, 0, driver.Title{Name: "cached"})
+	}
+	// Delete while a reader is walking the same store. A second reader
+	// must also be able to open the sibling during the daemon callback.
+	err = d.NewMetadataWalk()(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+		require.That(t, m.Key == other, "unexpected metadata", m)
+		return d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, func(remove func() error) error {
+			require.NoError(t, d.ProbeMetadata(t.Context(), other))
+			return remove()
+		})
+	})
+	require.NoError(t, err)
+	checkCleanCalls(t, home, 1)
+	require.That(t, errors.Is(d.acquireWriter(otherID), driver.ErrBusy), "sibling writer released")
+	require.NoError(t, d.ProbeMetadata(t.Context(), other))
+	_, cached := d.CachedTitle(driver.TitleRequest{Key: k})
+	require.That(t, !cached, "target cache retained")
+	_, cached = d.CachedTitle(driver.TitleRequest{Key: other})
+	require.That(t, cached, "sibling cache lost")
+}
+
+func TestAgyDeletionNativeEffects(t *testing.T) {
+	d, k, home := deletionFixture(t, `
+/bin/rm "$db" "$HOME/.gemini/antigravity-cli/conversations/child.db"
+printf '%80000s\n' 'private title'
+echo 'Deleted 2 conversation(s), reclaimed 24.0 KB.'
+`)
 	sc := d.store.Scope()
 	db, err := sql.Open("sqlite", sc.SummariesPath())
 	require.NoError(t, err)
 	defer db.Close()
-	_, err = db.Exec("BEGIN IMMEDIATE")
+	_, err = db.Exec(`PRAGMA journal_mode=WAL;
+		CREATE TABLE conversation_summaries (conversation_id TEXT, not_fully_idle INTEGER);
+		INSERT INTO conversation_summaries VALUES (?,1); BEGIN IMMEDIATE`, k.ID)
 	require.NoError(t, err)
-	for suffix, size := range map[string]int64{"-wal": 0, "-shm": 32768} {
-		info, err := os.Stat(sc.SummariesPath() + suffix)
-		require.NoError(t, err)
-		require.That(t, info.Size() == size, suffix, info.Size())
+	for _, path := range []string{sc.ConversationPath("child"), sc.ConversationPath(k.ID) + "-wal", sc.ConversationPath("broken")} {
+		require.NoError(t, os.WriteFile(path, []byte("opaque"), 0600))
 	}
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestAgyDeletionActiveIndex$")
-	cmd.Env = append(os.Environ(), "MOGU_TEST_AGY_LOCKED_INDEX="+sc.Root())
-	out, err := cmd.CombinedOutput()
-	require.That(t, err == nil, err, string(out))
+	require.NoError(t, d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean))
+	checkCleanCalls(t, home, 1)
+	for _, id := range []string{k.ID, "child"} {
+		_, err := os.Stat(sc.ConversationPath(id))
+		require.That(t, os.IsNotExist(err), "native deletion did not run", err)
+	}
+}
+
+func TestAgyDeletionFeedback(t *testing.T) {
+	const notFound = `echo "Error: conversation \"$4\" not found" >&2; exit 1`
+	for _, tc := range []struct{ name, action, message string }{
+		{"not found", notFound, "agy conversation not found"},
+		{"permission", `echo 'private title'
+echo 'Deleted 0 conversation(s), reclaimed 0 B.'
+echo "Warning: delete $4: remove $db: permission denied"
+echo 'Error: 1 error(s) occurred during delete' >&2
+exit 1`, "agy conversation deletion failed: permission denied"},
+		{"partial", cleanOK + `; echo 'Deleted 1 conversation(s), reclaimed 24.0 KB.'
+echo 'Warning: update conversation_summaries.db: database is locked'; exit 1`, ""},
+		{"no effect", `echo 'Deleted 1 conversation(s), reclaimed 24.0 KB.'`, ""},
+		{"unverified", cleanOK + `; /bin/ln -s "$HOME/private" "$db"`, ""},
+		{"unknown", `echo "$* $db private title" >&2; exit 1`, ""},
+		{"ambiguous", `echo 'private title'; ` + notFound, ""},
+		{"removed then not found", cleanOK + "; " + notFound, ""},
+		{"commit failed", cleanOK, ""},
+		{"timeout", `exec /bin/sleep 30`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, k, home := deletionFixture(t, tc.action)
+			ctx := t.Context()
+			if tc.name == "timeout" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+				defer cancel()
+			}
+			err := d.WithDeletion(ctx, k, "/tmp/work", driver.DeleteExisting, func(remove func() error) error {
+				if err := remove(); err != nil {
+					return err
+				}
+				if tc.name == "commit failed" {
+					return errors.New("private commit error")
+				}
+				return nil
+			})
+			if tc.message != "" {
+				require.That(t, err != nil && err.Error() == tc.message, err)
+				require.NoError(t, d.acquireWriter(k.ID))
+				d.releaseWriter(k.ID)
+			} else {
+				require.That(t, err == driver.ErrDeliveryUnknown, "not safely classified", err)
+				require.That(t, d.acquireWriter(k.ID) == driver.ErrUnavailable, "unknown not fenced")
+				err = d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteOrConfirmMissing, confirmClean)
+				require.That(t, err == driver.ErrUnavailable, "retry not fenced", err)
+			}
+			checkCleanCalls(t, home, 1)
+		})
+	}
 }
 
 func TestAgyDeletionAuthority(t *testing.T) {
-	d, k, home := deletionFixture(t)
+	d, k, home := deletionFixture(t, cleanOK)
 	for _, id := range []string{"", deleteID[:8], "--yes", "../" + deleteID, strings.ToUpper(deleteID), deleteID + "x"} {
 		wrong := k
 		wrong.ID = id
@@ -194,229 +194,4 @@ func TestAgyDeletionAuthority(t *testing.T) {
 	require.NoError(t, os.Symlink(d.bin, alias))
 	d.bin = alias
 	require.That(t, !d.OwnsDeletionKey(k), "ambiguous executable")
-}
-
-func TestAgyDeletionRefusesUnverified(t *testing.T) {
-	for _, tc := range []string{"idle unknown", "active", "writer", "fenced", "child", "descendant", "parent edge",
-		"spawned", "spawner", "non-top", "unknown level", "other source", "wrong app", "broken edge", "foreign",
-		"blob source", "wrong cwd", "mismatch", "duplicate", "missing db", "missing summary", "missing catalog",
-		"orphan wal", "backup", "link", "prefix", "confirm only", "canceled", "shadow parent", "missing schema"} {
-		t.Run(tc, func(t *testing.T) {
-			d, k, home := deletionFixture(t)
-			sc := d.store.Scope()
-			sum, db := sc.SummariesPath(), sc.ConversationPath(k.ID)
-			mode, cwd := driver.DeleteOrConfirmMissing, "/tmp/work"
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var want error
-			switch tc {
-			case "idle unknown":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET not_fully_idle=NULL")
-			case "active":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET not_fully_idle=1")
-				want = driver.ErrBusy
-			case "writer":
-				require.NoError(t, d.acquireWriter(k.ID))
-				want = driver.ErrBusy
-			case "fenced":
-				d.fenceWriter(k.ID)
-				want = driver.ErrUnavailable
-			case "child":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET parent_conversation_id=? WHERE conversation_id=?", otherID, deleteID)
-				want = driver.ErrThreadReferenced
-			case "descendant":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET parent_conversation_id=? WHERE conversation_id=?", deleteID, otherID)
-				want = driver.ErrThreadReferenced
-			case "spawned":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET spawner_conversation_id=? WHERE conversation_id=?", otherID, deleteID)
-				want = driver.ErrThreadReferenced
-			case "spawner":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET spawner_conversation_id=? WHERE conversation_id=?", deleteID, otherID)
-				want = driver.ErrThreadReferenced
-			case "non-top":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET non_top_level=1")
-				want = driver.ErrThreadReferenced
-			case "unknown level":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET non_top_level=NULL")
-			case "other source":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET source='1'")
-			case "wrong app":
-				deletionSQL(t, sum, "UPDATE conversation_summaries SET app_data_dir='antigravity'")
-			case "blob source":
-				deletionSQL(t, db, "UPDATE trajectory_meta SET source=CAST('17' AS BLOB)")
-			case "parent edge":
-				deletionSQL(t, sum, createParents+"INSERT INTO conversation_parents VALUES (?, ?)", otherID, deleteID)
-				want = driver.ErrThreadReferenced
-			case "broken edge":
-				deletionSQL(t, sum, createParents+"ALTER TABLE conversation_parents DROP COLUMN parent_id")
-			case "foreign":
-				deletionSQL(t, db, "UPDATE trajectory_meta SET source=1")
-			case "wrong cwd":
-				cwd = "/different"
-			case "mismatch":
-				deletionSQL(t, db, "UPDATE trajectory_meta SET cascade_id=?", otherID)
-			case "duplicate":
-				deletionSQL(t, db, "INSERT INTO trajectory_meta SELECT * FROM trajectory_meta")
-			case "missing db":
-				require.NoError(t, os.Remove(db))
-			case "missing summary":
-				deletionSQL(t, sum, "DELETE FROM conversation_summaries WHERE conversation_id=?", deleteID)
-			case "missing catalog":
-				require.NoError(t, os.Remove(db))
-				require.NoError(t, os.Remove(sum))
-			case "shadow parent":
-				deletionSQL(t, sum, "CREATE VIEW conversation_parents AS SELECT conversation_id, '"+deleteID+"' AS parent_id FROM conversation_summaries")
-			case "missing schema":
-				require.NoError(t, os.Remove(db))
-				deletionSQL(t, sum, "DELETE FROM conversation_summaries WHERE conversation_id=?; ALTER TABLE conversation_summaries DROP COLUMN source", deleteID)
-			case "orphan wal":
-				require.NoError(t, os.WriteFile(db+"-wal", nil, 0600))
-			case "backup":
-				require.NoError(t, os.Mkdir(filepath.Join(sc.Root(), "conversations_precompact"), 0700))
-			case "link":
-				require.NoError(t, os.Link(db, filepath.Join(home, "alias")))
-			case "prefix":
-				require.NoError(t, os.WriteFile(sc.ConversationPath(deleteID+"a"), nil, 0600))
-			case "confirm only":
-				mode = driver.ConfirmMissingOnly
-			case "canceled":
-				cancel()
-			}
-			err := d.WithDeletion(ctx, k, cwd, mode, func(func() error) error {
-				t.Fatal("unexpected confirmation")
-				return nil
-			})
-			if err == nil || want != nil && !errors.Is(err, want) {
-				t.Fatalf("unexpected result: %v", err)
-			}
-			_, err = os.Stat(filepath.Join(home, "calls"))
-			require.That(t, os.IsNotExist(err), "unexpected clean invocation", err)
-		})
-	}
-}
-
-func TestAgyDeletionPreviewAndRecheck(t *testing.T) {
-	for name, output := range map[string]string{
-		"empty":        "",
-		"warning":      preview,
-		"tree":         strings.Replace(preview, "1 conversation", "1 main conversation(s) and 1 subagent", 1),
-		"forged title": strings.Replace(strings.Replace(preview, deleteID, otherID, 1), "offline-check", deleteID, 1),
-		"extra row":    strings.Replace(preview, "offline-check", "title\n  "+otherID, 1),
-		"multiple":     strings.Replace(preview, "1 conversation", "2 conversation", 1),
-		"subagent":     strings.Replace(preview, "main", "subagent", 1),
-		"truncated":    strings.Split(preview, "Dry run")[0],
-		"overflow":     preview + strings.Repeat("x", 65536),
-		"new edge":     preview,
-		"changed bin":  preview,
-		"nonempty wal": preview,
-		"orphan wal":   preview,
-		"wrong shm":    preview,
-		"changed shm":  preview,
-		"linked shm":   preview,
-		"linked wal":   preview,
-		"symlink wal":  preview,
-		"writable shm": preview,
-		"replacement":  preview,
-	} {
-		t.Run(name, func(t *testing.T) {
-			d, k, home := deletionFixture(t)
-			sc := d.store.Scope()
-			require.NoError(t, os.WriteFile(filepath.Join(home, "preview"), []byte(output), 0600))
-			if name == "warning" {
-				require.NoError(t, os.WriteFile(filepath.Join(home, "warning"), nil, 0600))
-			}
-			confirmed := false
-			err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, func(remove func() error) error {
-				confirmed = true
-				switch name {
-				case "new edge":
-					deletionSQL(t, sc.SummariesPath(), createParents+"INSERT INTO conversation_parents VALUES (?, ?)", otherID, deleteID)
-				case "nonempty wal":
-					require.NoError(t, os.WriteFile(sc.SummariesPath()+"-wal", []byte("active"), 0600))
-				case "orphan wal":
-					require.NoError(t, os.Remove(sc.SummariesPath()+"-shm"))
-				case "wrong shm":
-					require.NoError(t, os.Truncate(sc.SummariesPath()+"-shm", 1))
-				case "changed shm":
-					path := sc.SummariesPath() + "-shm"
-					require.NoError(t, os.Rename(path, filepath.Join(home, "old")))
-					require.NoError(t, os.Rename(filepath.Join(home, "shm"), path))
-				case "linked shm", "linked wal":
-					require.NoError(t, os.Link(sc.SummariesPath()+"-"+strings.TrimPrefix(name, "linked "), filepath.Join(home, "alias")))
-				case "symlink wal":
-					path := sc.SummariesPath() + "-wal"
-					require.NoError(t, os.Rename(path, filepath.Join(home, "old")))
-					require.NoError(t, os.Symlink(filepath.Join(home, "old"), path))
-				case "writable shm":
-					require.NoError(t, os.Chmod(sc.SummariesPath()+"-shm", 0666))
-				case "changed bin":
-					require.NoError(t, os.WriteFile(d.bin, []byte("#!/bin/sh\nexit 1\n"), 0700))
-				case "replacement":
-					path := sc.ConversationPath(k.ID)
-					data, err := os.ReadFile(path)
-					require.NoError(t, err)
-					require.NoError(t, os.Rename(path, filepath.Join(home, "old")))
-					require.NoError(t, os.WriteFile(path, data, 0600))
-				}
-				return remove()
-			})
-			require.That(t, err != nil && confirmed == (output == preview && name != "warning"), confirmed, err)
-			calls, err := os.ReadFile(filepath.Join(home, "calls"))
-			require.NoError(t, err)
-			require.That(t, string(calls) == "conversations clean --dry-run "+deleteID+"\n", string(calls))
-			_, err = os.Stat(sc.ConversationPath(deleteID))
-			require.NoError(t, err)
-		})
-	}
-}
-
-func TestAgyDeletionMissingReappears(t *testing.T) {
-	d, k, home := deletionFixture(t)
-	sc := d.store.Scope()
-	file := sc.ConversationPath(k.ID)
-	away := filepath.Join(home, "away")
-	require.NoError(t, os.Rename(file, away))
-	deletionSQL(t, sc.SummariesPath(), "DELETE FROM conversation_summaries WHERE conversation_id=?", k.ID)
-	confirmed := false
-	err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteOrConfirmMissing, func(remove func() error) error {
-		confirmed = true
-		require.NoError(t, os.Rename(away, file))
-		deletionSQL(t, sc.SummariesPath(), insertSummary, k.ID)
-		return remove()
-	})
-	require.That(t, confirmed && err != nil, confirmed, err)
-	_, err = os.Stat(filepath.Join(home, "calls"))
-	require.That(t, os.IsNotExist(err), "reappearance became a new deletion", err)
-}
-
-func TestAgyDeletionUnknownFences(t *testing.T) {
-	for _, name := range []string{"partial", "skipped", "refuse", "hang", "leftovers"} {
-		t.Run(name, func(t *testing.T) {
-			d, k, home := deletionFixture(t)
-			require.NoError(t, os.WriteFile(filepath.Join(home, name), nil, 0600))
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			if name == "hang" {
-				go func() {
-					for ctx.Err() == nil {
-						if calls, _ := os.ReadFile(filepath.Join(home, "calls")); strings.Contains(string(calls), "--yes") {
-							cancel()
-							return
-						}
-						time.Sleep(time.Millisecond)
-					}
-				}()
-			}
-			remove := func(remove func() error) error { return remove() }
-			err := d.WithDeletion(ctx, k, "/tmp/work", driver.DeleteOrConfirmMissing, remove)
-			require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && !strings.Contains(err.Error(), "private-data"), err)
-			err = d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteOrConfirmMissing, remove)
-			require.That(t, errors.Is(err, driver.ErrUnavailable), "retry not fenced", err)
-			calls, err := os.ReadFile(filepath.Join(home, "calls"))
-			require.NoError(t, err)
-			require.That(t, strings.Count(string(calls), "--yes") == 1, string(calls))
-			_, err = os.Stat(d.store.Scope().ConversationPath(otherID))
-			require.NoError(t, err)
-		})
-	}
 }

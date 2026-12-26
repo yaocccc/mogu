@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"net"
@@ -45,28 +46,44 @@ func TestAgyDeletionFactory(t *testing.T) {
 }
 
 const agyDeleteID = "ae0c4e29-f0a8-48f7-9870-e748da11e41c"
-const agyCleanOnce = "conversations clean --dry-run " + agyDeleteID + "\nconversations clean --yes " + agyDeleteID + "\n"
+const agyResidentID = "3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41"
+const agyCleanOnce = "conversations clean --yes " + agyDeleteID + "\n"
 
 // Only the synthetic HOME contains this executable and the post-clean DB.
 const fakeAgyClean = `#!/bin/sh
 set -eu
 cd "${0%/*}"
 [ "$PWD" = "$HOME" ] && [ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 10
+if [ "${1-}" = acp ]; then
+  echo acp >> calls
+  exec python3 -c '
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["method"]
+    if method == "initialize":
+        result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}, "close": {}}}}
+    elif method == "session/resume" and req["params"]["sessionId"] == "` + agyResidentID + `":
+        result = {"sessionId": req["params"]["sessionId"]}
+    elif method == "session/close":
+        result = {}
+    else:
+        sys.exit(11)
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}), flush=True)
+'
+fi
 printf '%s\n' "$*" >> calls
-case "$*" in
-  'conversations clean --dry-run ` + agyDeleteID + `')
-    printf '%s\n' 'Matched 1 conversation(s) to delete (480.0 KB on disk):
-  ID                                    SIZE      MODIFIED    ROLE  TITLE
-  ` + agyDeleteID + `  480.0 KB  2026-12-26  main  offline-check
-
-Dry run only; no changes made.' ;;
-  'conversations clean --yes ` + agyDeleteID + `')
-    [ ! -e no-effect ] || exit 0
-    /bin/rm .gemini/antigravity-cli/conversations/` + agyDeleteID + `.db
-    /bin/cp empty.db .gemini/antigravity-cli/conversation_summaries.db
-    [ ! -e lost-reply ] || exit 9 ;;
-  *) exit 11 ;;
-esac
+[ "$#" = 4 ] && [ "$*" = 'conversations clean --yes ` + agyDeleteID + `' ] || exit 11
+if [ -e not-found ]; then
+  printf 'Error: conversation "%s" not found\n' "$4" >&2
+  exit 1
+fi
+if [ ! -e no-effect ]; then
+  /bin/rm .gemini/antigravity-cli/conversations/"$4".db
+  /bin/cp after.db .gemini/antigravity-cli/conversation_summaries.db
+  [ ! -e lost-reply ] || exit 9
+fi
+printf '%s\n' 'Deleted 1 conversation(s), reclaimed 24.0 KB.'
 `
 
 func agyDeleteSQL(t *testing.T, path, query string, args ...any) {
@@ -79,7 +96,7 @@ func agyDeleteSQL(t *testing.T, path, query string, args ...any) {
 }
 
 // Keep the package-private authority check above and inspect the real ledger;
-// exercise all session operations through the same local WS endpoint as wire.
+// exercise deletion through the same local WS endpoint as wire.
 type agyDeleteWire struct {
 	t             *testing.T
 	cfg           Config
@@ -116,10 +133,10 @@ func openAgyDeletion(t *testing.T) *agyDeleteWire {
 		conversation_id TEXT PRIMARY KEY, source TEXT, workspace_uris TEXT, parent_conversation_id TEXT,
 		spawner_conversation_id TEXT, non_top_level INTEGER, not_fully_idle INTEGER, app_data_dir TEXT,
 		title TEXT, preview TEXT, raw_summary BLOB);`
-	for _, path := range []string{w.summary, filepath.Join(home, "empty.db")} {
+	for _, path := range []string{w.summary, filepath.Join(home, "after.db")} {
 		agyDeleteSQL(t, path, schema)
 	}
-	w.seedConversation(agyDeleteID, "")
+	w.seedConversation(agyDeleteID, w.summary)
 	w.start()
 	var list proto.SessionsListResult
 	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
@@ -140,13 +157,15 @@ func openAgyDeletion(t *testing.T) *agyDeleteWire {
 	return w
 }
 
-func (w *agyDeleteWire) seedConversation(id, parent string) {
+func (w *agyDeleteWire) seedConversation(id string, summaries ...string) {
 	w.t.Helper()
 	agyDeleteSQL(w.t, filepath.Join(filepath.Dir(w.file), id+".db"), `CREATE TABLE trajectory_meta (cascade_id TEXT, source INTEGER);
 		CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, error_details BLOB);
 		INSERT INTO trajectory_meta VALUES (?, 17)`, id)
-	agyDeleteSQL(w.t, w.summary, `INSERT INTO conversation_summaries VALUES (?, '', ?, ?, '', 0, 0, 'antigravity-cli', 'offline-check', '', NULL)`,
-		id, string(marshal([]string{"file://" + w.cfg.Cwd})), parent)
+	for _, path := range summaries {
+		agyDeleteSQL(w.t, path, `INSERT INTO conversation_summaries VALUES (?, '', ?, '', '', 0, 0, 'antigravity-cli', 'offline-check', '', NULL)`,
+			id, string(marshal([]string{"file://" + w.cfg.Cwd})))
+	}
 }
 
 func (w *agyDeleteWire) start() {
@@ -200,7 +219,7 @@ func (w *agyDeleteWire) requireCalls(want string) {
 	w.t.Helper()
 	calls, err := os.ReadFile(filepath.Join(w.cfg.Cwd, "calls"))
 	require.NoError(w.t, err)
-	require.Thatf(w.t, string(calls) == want, "clean calls: got %q, want %q", calls, want)
+	require.Thatf(w.t, string(calls) == want, "agy calls: got %q, want %q", calls, want)
 }
 
 func (w *agyDeleteWire) requireLedger(deleted bool) {
@@ -212,27 +231,15 @@ func (w *agyDeleteWire) requireLedger(deleted bool) {
 }
 
 func TestAgyDeletionRefusal(t *testing.T) {
-	for _, tc := range []struct{ name, code, reason string }{
-		{"missing", proto.CodeUnavailable, "hide_only"},
-		{"stale", proto.CodeUnavailable, "delete_changed"},
-		{"referenced", proto.CodeUnavailable, "delete_referenced"},
-		{"busy", proto.CodeReadOnly, ""},
+	for _, tc := range []struct{ name, confirmation, reason string }{
+		{"missing", "", "hide_only"},
+		{"stale", "stale", "delete_changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := openAgyDeletion(t)
 			del := w.del
-			switch tc.name {
-			case "missing":
-				del.DeleteAll = ""
-			case "stale":
-				del.DeleteAll = "stale"
-			case "referenced":
-				w.seedConversation("3c587aa5-f234-4b1e-9d04-3a1f8c2b9e41", agyDeleteID)
-			case "busy":
-				agyDeleteSQL(t, w.summary, `UPDATE conversation_summaries SET not_fully_idle=1`)
-				del.Force = true
-			}
-			failure := w.fails(tc.code, proto.MethodSessionsDelete, del)
+			del.DeleteAll = tc.confirmation
+			failure := w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
 			require.That(t, failure.Reason == tc.reason, failure)
 			w.requireCalls("")
 			w.requireLedger(false)
@@ -240,6 +247,57 @@ func TestAgyDeletionRefusal(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestAgyDeletionNativeNotFound(t *testing.T) {
+	w := openAgyDeletion(t)
+	require.NoError(t, os.WriteFile(filepath.Join(w.cfg.Cwd, "not-found"), nil, 0600))
+	failure := w.fails(proto.CodeBackend, proto.MethodSessionsDelete, w.del)
+	require.That(t, failure.Message == "agy conversation not found" && failure.Reason == "", failure)
+	w.requireCalls(agyCleanOnce)
+	w.requireLedger(false)
+	_, err := os.Stat(w.file)
+	require.NoError(t, err)
+}
+
+func TestAgyDeletionColdTarget(t *testing.T) {
+	w := openAgyDeletion(t)
+	agyDeleteSQL(t, w.summary, `UPDATE conversation_summaries SET not_fully_idle=1`)
+	w.call(proto.MethodSessionsDelete, w.del, nil)
+	w.requireCalls(agyCleanOnce)
+	w.requireLedger(true)
+}
+
+func TestAgyDeletionWithIdleWriter(t *testing.T) {
+	w := openAgyDeletion(t)
+	w.seedConversation(agyResidentID, w.summary, filepath.Join(w.cfg.Cwd, "after.db"))
+	instance, err := w.server.backends.Writer("agy")
+	require.NoError(t, err)
+	key := driver.NativeKey{Kind: instance.Kind, Namespace: instance.Driver.Namespace(), ID: agyResidentID}
+	b, err := instance.Driver.Open(t.Context(), driver.OpenRequest{Resume: &key, CWD: w.cfg.Cwd})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, b.Close()) }()
+	file := filepath.Join(filepath.Dir(w.file), key.ID+".db")
+	before, err := os.ReadFile(file)
+	require.NoError(t, err)
+	checkIdle := func() {
+		t.Helper()
+		idle, err := b.(driver.IdleChecker).ConfirmIdle(t.Context())
+		require.NoError(t, err)
+		require.That(t, idle, "resident writer not foreground idle")
+		idle, err = b.(driver.BackgroundIdleChecker).BackgroundIdle(t.Context())
+		require.NoError(t, err)
+		require.That(t, idle, "resident writer not background idle")
+	}
+	checkIdle()
+	w.requireCalls("acp\n")
+	w.call(proto.MethodSessionsDelete, w.del, nil)
+	w.requireCalls("acp\n" + agyCleanOnce)
+	w.requireLedger(true)
+	checkIdle()
+	after, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.That(t, bytes.Equal(before, after), "resident conversation changed")
 }
 
 func TestAgyDeletionSelection(t *testing.T) {
@@ -281,6 +339,57 @@ func (w *agyDeleteWire) seedReceipt() proto.OperationStatus {
 	w.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: op.ID}, &got)
 	require.That(t, got.OperationID == op.ID && got.State == "completed" && got.LogicalID == op.LogicalID && got.NativeReceipt == "receipt", got)
 	return got
+}
+
+func TestAgyDeletionArchivedMissing(t *testing.T) {
+	for _, residual := range []string{"summary", "upload"} {
+		t.Run(residual, func(t *testing.T) {
+			w := openAgyDeletion(t)
+			before := w.seedReceipt()
+			del := proto.SessionsDeleteParams{ArchivedID: w.del.LogicalID, DeleteAll: w.del.DeleteAll}
+			w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: del.ArchivedID}, nil)
+			require.NoError(t, os.Remove(w.file))
+			uploads := filepath.Join(filepath.Dir(w.summary), "brain", agyDeleteID, ".user_uploaded")
+			if residual == "upload" {
+				agyDeleteSQL(t, w.summary, `DELETE FROM conversation_summaries`)
+				require.NoError(t, os.MkdirAll(uploads, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(uploads, "private.png"), []byte("private"), 0600))
+			}
+
+			// A restarted daemon cannot rely on an old handle or in-memory fence.
+			w.ws.Close()
+			w.stop()
+			w.start()
+			var archived proto.SessionsListResult
+			w.call(proto.MethodSessionsList, proto.SessionsListParams{Hidden: true}, &archived)
+			require.That(t, len(archived.Sessions) == 1 && archived.Sessions[0].LogicalID == del.ArchivedID, archived)
+			del.DeleteAll = archived.Sessions[0].DeleteAll
+			failure := w.fails(proto.CodeBackend, proto.MethodSessionsDelete, del)
+			require.That(t, failure.Reason == "", failure)
+			w.requireCalls("")
+			row, err := w.server.index.GetSession(t.Context(), del.ArchivedID)
+			require.NoError(t, err)
+			require.That(t, row.Logical.Hidden && row.Native.Availability != "deleted", row.Native.Availability)
+			for _, secret := range []string{"/", agyDeleteID, "offline-check", "private", ".user_uploaded", "conversation_summaries"} {
+				require.That(t, !bytes.Contains(marshal(failure), []byte(secret)), "leaked storage details")
+			}
+
+			if residual == "upload" {
+				require.NoError(t, os.RemoveAll(uploads))
+			} else {
+				agyDeleteSQL(t, w.summary, `DELETE FROM conversation_summaries`)
+			}
+			w.call(proto.MethodSessionsDelete, del, nil)
+			w.requireCalls("")
+			w.requireLedger(true)
+			var list proto.SessionsListResult
+			w.call(proto.MethodSessionsList, proto.SessionsListParams{Hidden: true}, &list)
+			require.That(t, len(list.Sessions) == 0, list)
+			var got proto.OperationStatus
+			w.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: before.OperationID}, &got)
+			require.That(t, got == before, got, before)
+		})
+	}
 }
 
 func TestAgyDeletionLedger(t *testing.T) {

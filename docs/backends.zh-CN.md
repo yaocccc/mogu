@@ -91,7 +91,7 @@
 存储写权限必须通过 `Factory.Storage`（[factory.go](../internal/daemon/backend/factory.go)）在装配层显式授予，不凭普通类型断言放行：
 
 - **`Storage.Files` -> `nativeFileStore`**（[logical_alias.go](../internal/daemon/logical_alias.go)）：仅由 [backends.go](../internal/daemon/backends.go) 的 `fileStore` 授予，向 Pi 开放单文件历史与文件变更权限。
-- **`Storage.Deletion` -> `nativeDeleter`**（[logical_delete.go](../internal/daemon/logical_delete.go)）：仅由 [backends.go](../internal/daemon/backends.go) 的 `deletionStore` 授予，允许 Codex 删除线程及其子线程，或由 Antigravity CLI 删除已核验的独立会话。
+- **`Storage.Deletion` -> `nativeDeleter`**（[logical_delete.go](../internal/daemon/logical_delete.go)）：仅由 [backends.go](../internal/daemon/backends.go) 的 `deletionStore` 授予，允许 Codex 删除线程及其子线程，或由 Antigravity CLI 按完整会话 ID 清理会话及原生命令一并删除的子代理会话。
 
 每个工厂的 `storage` 回调都只匹配具体的驱动指针类型（如 `*pi.Driver`、`*codex.Driver`），避免任何外层包装结构体通过方法提升获得原生存储权限。
 
