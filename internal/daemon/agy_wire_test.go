@@ -591,6 +591,25 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	cfgPath := filepath.Join(stateDir, proto.DaemonConfigFile)
 
 	f1, stop1 := startAgyFixture(t, stateDir, root, cwd)
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		// A writer_unavailable receipt does not say how far resume got.
+		// Report only fixture milestones, never request bodies or paths.
+		raw, _ := os.ReadFile(traceFile)
+		var events []string
+		for line := range bytes.Lines(raw) {
+			var row struct{ Event string }
+			if json.Unmarshal(line, &row) == nil {
+				switch row.Event {
+				case "start", "initialize", "session/new", "session/resume", "session/prompt":
+					events = append(events, row.Event)
+				}
+			}
+		}
+		t.Log("ACP lifecycle:", events)
+	})
 	c := f1.connect(t)
 
 	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
