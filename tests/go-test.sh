@@ -5,14 +5,16 @@ cd -P "$(dirname "$0")/.."
 
 # Each process gets fresh locks, state and fake backends. e2e-env clears
 # exported variables, so pass all arguments before entering the sandbox.
-sandbox() (
+# Call in a subshell or with &: the job leader itself must run the sandbox
+# EXIT trap, so waiting for the job also waits for private root cleanup.
+sandbox() {
 	. tests/e2e-env.sh || exit 1
 	[[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]] || exit 1
 	# t.TempDir and short-lived native homes must also be reclaimed if
 	# SIGTERM prevents the Go test process from running its cleanups.
 	export TMPDIR="$MOGU_E2E" GORACE=atexit_sleep_ms=0
 	"$@"
-)
+}
 
 mode=${1:-auto}
 preview=false
@@ -88,7 +90,7 @@ fi
 if (( jobs == 1 && ! ${#focus[@]} )) || ! timeout --foreground --verbose -k 5s 1s true 2>/dev/null; then
 	if (( ${#focus[@]} )); then echo 'No watchdog; checking whole package' >&2; fi
 	if (( ! $# )); then set -- ./...; fi
-	sandbox go test "${flags[@]}" "$@"
+	(sandbox go test "${flags[@]}" "$@")
 	exit
 fi
 # Keep extra shards out of full and multi-package runs.
@@ -117,7 +119,7 @@ for pkg; do
 	esac
 done
 if (( ! ${#hot[@]} )); then
-	sandbox go test "${flags[@]}" "${others[@]}"
+	(sandbox go test "${flags[@]}" "${others[@]}")
 	exit
 fi
 
@@ -188,7 +190,11 @@ work=$(mktemp -d /tmp/mogu-test.XXXXXX)
 cleanup() {
 	local pid
 	trap '' HUP INT TERM
-	for pid in $(jobs -pr); do kill -TERM -- "-$pid" 2>/dev/null || :; done
+	# A stopped member cannot act on TERM until continued.
+	for pid in $(jobs -pr; jobs -ps); do
+		kill -TERM -- "-$pid" 2>/dev/null || continue
+		kill -CONT -- "-$pid" 2>/dev/null || :
+	done
 	wait
 	rm -rf -- "$work"
 }
@@ -214,7 +220,10 @@ if (( ${#others[@]} )); then
 	fi
 	pids+=("$!")
 fi
-sandbox go test "${flags[@]}" -c -o "$work/" "${hot[@]}"
+# Bash defers traps during a foreground compile. Like -test.list, give it
+# its own job and wait interruptibly, failing immediately on build errors.
+sandbox go test "${flags[@]}" -c -o "$work/" "${hot[@]}" &
+wait "$!"
 for pkg in "${hot[@]}"; do
 	if [[ $pkg == ./internal/tui ]]; then
 		slots=$(( (jobs + 2) / 3 ))
