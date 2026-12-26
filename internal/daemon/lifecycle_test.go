@@ -7,16 +7,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 // Missing, invalid or busy native state cannot authorize writer release.
 func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"busy", "compacting", "pending", "malformed", "negative", "idle"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_NATIVE_IDLE", mode)
-			f := setup(t, 40*time.Millisecond)
+			t.Parallel()
+			f := setupWith(t, "", func(c *daemon.Config) {
+				c.IdleTimeout = 40 * time.Millisecond
+				withFixtureEnv(t, c, map[string]string{"MOGU_TEST_NATIVE_IDLE": mode})
+			})
 			a := f.connect(t)
 			i := a.create()
 			defer func() {
@@ -48,6 +53,7 @@ func requireIdleVeto(t *testing.T, f fixture, a *wire, i proto.SessionInfo) {
 }
 
 func TestInterruptedPromptNotRetried(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := a.create()
@@ -63,6 +69,7 @@ func TestInterruptedPromptNotRetried(t *testing.T) {
 }
 
 func TestExtensionUIRemainsAuthoritative(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := a.create()
@@ -104,6 +111,7 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 // every request either runs directly or fails immediately with busy, and only
 // accepted compactions reach Pi.
 func TestConcurrentCompactsDoNotPipeline(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	s := appliedPiSession(t, w)

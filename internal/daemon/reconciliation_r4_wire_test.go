@@ -28,7 +28,8 @@ func coldEdge(t *testing.T, e edgeFixture, id string) proto.SessionMeta {
 }
 
 func TestLogicalDeleteNeverForcesRunningPiSubmit(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	writer := e.connect(t)
 	o := writer.create()
 	warm := writer.turn(o, "warm")
@@ -51,7 +52,8 @@ func TestLogicalDeleteNeverForcesRunningPiSubmit(t *testing.T) {
 }
 
 func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
 	e.submit(m.Session, e.pi, "ordinary", "/fixture-hold", "accepted")
 	e.stop()
@@ -81,6 +83,7 @@ func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 }
 
 func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	e.submitCompleted(t, m.Session, e.pi, "wake", "hello")
 	pid, _ := e.piCalls(t)
@@ -102,8 +105,10 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 }
 
 func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"cold", "ack_cold", "ack_handle", "submit", "resume", "release"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			e, m := controllerPi(t)
 			e.submit(m.Session, e.pi, "old", "/controller-hold", "accepted")
 			if mode == "release" {
@@ -160,8 +165,10 @@ func checkReconcileBlockedSecondary(t *testing.T, e edgeFixture, m proto.Session
 }
 
 func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
+	t.Parallel()
 	for _, target := range []string{"codex", "pi"} {
 		t.Run(target, func(t *testing.T) {
+			t.Parallel()
 			e := queueEdgeFixture(t)
 			m := e.warmPi(t, "warm", "warm")
 			e.await(t, "pi-create", "bound")
@@ -175,6 +182,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 				backDraft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "pi"})
 				back := e.newEdgeSession(e.pi, "handoff-pi")
 				e.submitCompleted(t, back.Session, r, "back", backDraft.Text+"to pi")
+				e.await(t, "handoff-pi", "bound")
 				m = coldEdge(t, e, back.LogicalID)
 			} else {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})

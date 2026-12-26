@@ -4,10 +4,12 @@ package daemon_test
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -15,10 +17,34 @@ import (
 )
 
 func TestFSPreviewColdPi(t *testing.T) {
-	f := setupWith(t, "", func(cfg *daemon.Config) { cfg.StateDir = filepath.Join(cfg.Cwd, "state") })
+	t.Parallel()
+	root := t.TempDir()
+	agent := filepath.Join(root, "agent")
+	state := filepath.Join(root, "state")
+	require.NoError(t, os.MkdirAll(filepath.Join(agent, "sessions", "cold"), 0700))
+	require.NoError(t, os.MkdirAll(state, 0700))
+	coldFile := filepath.Join(agent, "sessions", "cold", "cold.jsonl")
+	body := fmt.Sprintf(`{"type":"session","version":3,"id":"cold-preview","cwd":%q}`+"\n"+
+		`{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"seed"}}`+"\n", root)
+	require.NoError(t, os.WriteFile(coldFile, []byte(body), 0600))
+	f := fixture{root: root, agent: agent}.serve(t, daemon.Config{
+		Token:          "secret",
+		Cwd:            root,
+		StateDir:       state,
+		NoPlanUsage:    true,
+		BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)),
+	})
 	w, other := f.connect(t), f.connect(t)
-	i := saved(t, w)
-	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
+	var logicalID string
+	waitFor(t, 3*time.Second, "discovered cold session", func() bool {
+		list := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Refresh: true})
+		if len(list.Sessions) == 1 {
+			logicalID = list.Sessions[0].LogicalID
+			return true
+		}
+		return false
+	})
+	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
 	s := w.snapshot(o.Session.Session)
 	require.That(t, s.Meta.Phase == proto.PhaseCold && s.Meta.BindingEpoch == 0)
 	const page = "<h1>private!</h1>"
@@ -67,10 +93,12 @@ func TestFSPreviewColdPi(t *testing.T) {
 	w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: v.Session}, nil)
 	w.fails(proto.CodeNotFound, "fs.preview", v)
 	other.call(proto.MethodFSPreview, v, nil)
-	require.That(t, starts(t, f.root) == 1 && len(liveList(other)) == 0)
+	_, err := os.Stat(filepath.Join(f.root, "wire.jsonl"))
+	require.That(t, os.IsNotExist(err) && len(liveList(other)) == 0, err)
 }
 
 func TestFSPreviewPiMembership(t *testing.T) {
+	t.Parallel()
 	f, old, routed, i := workerReaders(t)
 	m := routed.snapshot(i.Session).Meta
 	old.snapshot(i.Session)
@@ -86,6 +114,7 @@ func TestFSPreviewPiMembership(t *testing.T) {
 }
 
 func TestFSPreviewCodexRouted(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	v := proto.FSPreviewParams{Session: m.Session, BindingEpoch: &m.BindingEpoch, Path: "plot.svg"}

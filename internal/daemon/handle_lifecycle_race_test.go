@@ -5,15 +5,25 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func emptyLifecycleRegistry(t *testing.T) *driver.Registry {
+	t.Helper()
+	reg, err := driver.NewRegistry()
+	require.NoError(t, err)
+	return reg
+}
+
 func TestAttachCreationSynchronizesAvailabilityAndLogicalID(t *testing.T) {
-	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), NoPlanUsage: true})
+	t.Parallel()
+	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), Backends: emptyLifecycleRegistry(t), NoPlanUsage: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 
@@ -67,111 +77,135 @@ func TestAttachCreationSynchronizesAvailabilityAndLogicalID(t *testing.T) {
 }
 
 func TestStartHandleRunsOnStartBeforeJobsAndDelivered(t *testing.T) {
-	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), NoPlanUsage: true})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		s := &Server{
+			cfg:       Config{ColdGrace: time.Minute},
+			ctx:       ctx,
+			cancel:    cancel,
+			handles:   map[string]*handle{},
+			files:     map[string]*handle{},
+			byLogical: map[string]*handle{},
+			peers:     map[*peer]bool{},
+		}
+		defer func() {
+			cancel()
+			s.wg.Wait()
+		}()
 
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var mu sync.Mutex
-	var order []string
-	record := func(step string) {
-		mu.Lock()
-		order = append(order, step)
-		mu.Unlock()
-	}
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var mu sync.Mutex
+		var order []string
+		record := func(step string) {
+			mu.Lock()
+			order = append(order, step)
+			mu.Unlock()
+		}
 
-	h := newHandle(s, "", s.cfg.Cwd)
-	h.onStart = func() {
-		close(started)
-		<-release
-		record("onStart")
-	}
-	require.NoError(t, s.startHandle(h))
-	<-started
+		h := newHandle(s, "", "")
+		h.onStart = func() {
+			close(started)
+			<-release
+			record("onStart")
+		}
+		require.NoError(t, s.startHandle(h))
+		<-started
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
+		p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
 
-	// Race both a delivered request (h.arrived) and a posted job (h.jobs)
-	// against onStart before releasing it.
-	deliveredDone := make(chan struct{})
-	h.deliver(p, 1, 64, nil, func() {
-		record("delivered")
-		close(deliveredDone)
-	})
-
-	jobDone := make(chan struct{})
-	go func() {
-		h.post(func() {
-			record("job")
-			close(jobDone)
+		// Race both a delivered request (h.arrived) and a posted job (h.jobs)
+		// against onStart before releasing it.
+		deliveredDone := make(chan struct{})
+		h.deliver(p, 1, 64, nil, func() {
+			record("delivered")
+			close(deliveredDone)
 		})
-	}()
-	time.Sleep(10 * time.Millisecond)
-	close(release)
 
-	select {
-	case <-deliveredDone:
-	case <-time.After(time.Second):
-		t.Fatal("delivered call did not run")
-	}
-	select {
-	case <-jobDone:
-	case <-time.After(time.Second):
-		t.Fatal("posted job did not run")
-	}
+		jobDone := make(chan struct{})
+		go func() {
+			h.post(func() {
+				record("job")
+				close(jobDone)
+			})
+		}()
+		synctest.Wait()
+		close(release)
 
-	mu.Lock()
-	defer mu.Unlock()
-	require.That(t, len(order) == 3 && order[0] == "onStart", order)
+		<-deliveredDone
+		<-jobDone
+
+		mu.Lock()
+		defer mu.Unlock()
+		require.That(t, len(order) == 3 && order[0] == "onStart", order)
+	})
 }
 
 func TestHandleLoopAlarmReuse(t *testing.T) {
-	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: 40 * time.Millisecond, NoPlanUsage: true})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		s := &Server{
+			ctx:       ctx,
+			cancel:    cancel,
+			cfg:       Config{ColdGrace: time.Minute},
+			handles:   map[string]*handle{},
+			files:     map[string]*handle{},
+			byLogical: map[string]*handle{},
+			peers:     map[*peer]bool{},
+		}
+		defer func() {
+			cancel()
+			s.wg.Wait()
+		}()
 
-	h := newHandle(s, "", s.cfg.Cwd)
-	require.NoError(t, s.startHandle(h))
+		h := newHandle(s, "", "")
+		require.NoError(t, s.startHandle(h))
+		synctest.Wait()
 
-	// Interleave actor wakeups that push out ColdGrace via touch(), verifying
-	// the reused timer resets without firing early.
-	for range 5 {
-		time.Sleep(15 * time.Millisecond)
-		retired, ok := askActor(t.Context(), h, func() bool {
+		// Interleave actor wakeups that push out ColdGrace via touch(), verifying
+		// the reused timer resets without firing early.
+		for range 5 {
+			time.Sleep(25 * time.Second)
+			synctest.Wait()
+			retired, ok := askActor(ctx, h, func() bool {
+				h.touch()
+				return h.retired
+			})
+			require.That(t, ok && !retired, "handle retired early while touched")
+		}
+
+		// Disarm the timer by adding a subscriber, wait past ColdGrace, then
+		// remove the subscriber via a raw delete (bypassing lastLeft) so ColdGrace
+		// re-arms the reused timer and expires cleanly.
+		p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 4)}
+		_, ok := askActor(ctx, h, func() bool {
+			h.subs[p] = &transcriptWindow{}
+			return true
+		})
+		require.That(t, ok)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		retired, ok := askActor(ctx, h, func() bool {
+			delete(h.subs, p)
 			h.touch()
 			return h.retired
 		})
-		require.That(t, ok && !retired, "handle retired early while touched")
-	}
+		require.That(t, ok && !retired, "handle retired while subscribed")
 
-	// Disarm the timer by adding a subscriber, wait past ColdGrace, then
-	// remove the subscriber via a raw delete (bypassing lastLeft) so ColdGrace
-	// re-arms the reused timer and expires cleanly.
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 4)}
-	_, ok := askActor(t.Context(), h, func() bool {
-		h.subs[p] = &transcriptWindow{}
-		return true
+		// Now let the re-armed reused timer expire and retire the handle.
+		time.Sleep(time.Minute - time.Nanosecond)
+		synctest.Wait()
+		select {
+		case <-h.done:
+			t.Fatal("handle retired before ColdGrace elapsed")
+		default:
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		<-h.done
 	})
-	require.That(t, ok)
-	time.Sleep(60 * time.Millisecond)
-	retired, ok := askActor(t.Context(), h, func() bool {
-		delete(h.subs, p)
-		h.touch()
-		return h.retired
-	})
-	require.That(t, ok && !retired, "handle retired while subscribed")
-
-	// Now let the re-armed reused timer expire and retire the handle.
-	select {
-	case <-h.done:
-	case <-time.After(time.Second):
-		t.Fatal("handle did not retire after reused ColdGrace timer expired")
-	}
 }
 
 func startBlockedColdMutation(t *testing.T, s *Server) (*handle, func(), <-chan error, <-chan struct{}) {
@@ -218,7 +252,8 @@ func startBlockedColdMutation(t *testing.T, s *Server) (*handle, func(), <-chan 
 }
 
 func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
-	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
+	t.Parallel()
+	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, Backends: emptyLifecycleRegistry(t), NoPlanUsage: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 
@@ -259,13 +294,14 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 }
 
 func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
+	t.Parallel()
 	var mutDone <-chan error
 	var callbackDone <-chan struct{}
 	closed := false
 	t.Run("early_return_unblocks_before_close", func(t *testing.T) {
 		// Use a long ColdGrace so the unwatched handle cannot retire before
 		// withLogicalMutation acquires actor ownership (h.ops.Go).
-		s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
+		s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, Backends: emptyLifecycleRegistry(t), NoPlanUsage: true})
 		require.NoError(t, err)
 		t.Cleanup(func() {
 			_ = s.Close()

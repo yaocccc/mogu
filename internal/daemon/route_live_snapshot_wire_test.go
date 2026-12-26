@@ -15,6 +15,7 @@ import (
 // Tool details are display data, not evidence of process activity. This
 // session has neither a Worker plugin nor a tool named worker.
 func TestPiOpaqueToolDetailsIdle(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "Idle", 1)
 	p.hold()
 	p.emit(
@@ -31,6 +32,7 @@ func TestPiOpaqueToolDetailsIdle(t *testing.T) {
 }
 
 func TestRouteNativeToolResultUsage(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "Workers", 1)
 	p.hold()
 	const receipt = `{"kind":"worker-ui","background":true,"originToolCallId":"parent","batchId":"batch","revision":1,"tasks":[{"index":0,"usage":{"turns":1,"lastInput":4,"output":1}}]}`

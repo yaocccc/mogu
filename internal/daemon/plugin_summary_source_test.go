@@ -15,6 +15,7 @@ import (
 )
 
 func TestPluginUpdatePlanSummarySource(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	example, err := os.ReadFile("../../examples/plugins/updatePlan.lua")
 	require.NoError(t, err)

@@ -27,6 +27,7 @@ func readNamedView(t *testing.T, w *wire, req proto.ToolViewParams) (proto.ToolV
 }
 
 func TestToolViewWorkerOverWire(t *testing.T) {
+	t.Parallel()
 	f, w, other, i := workerReaders(t)
 	op := w.turn(i, "/mogu-worker")
 	w.waitCompleted(t, &op, op.OperationID, 5*time.Second, "worker reports available")
@@ -123,6 +124,7 @@ func coldReview(t *testing.T, w *wire) proto.Snapshot {
 }
 
 func TestToolViewReviewHistoryAndWriterEpoch(t *testing.T) {
+	t.Parallel()
 	script, err := os.ReadFile("testdata/tool_report.lua")
 	require.NoError(t, err)
 	f := extensionFixture(t, "report", script)

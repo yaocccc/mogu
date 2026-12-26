@@ -16,10 +16,9 @@ import (
 )
 
 func TestDashboardSourcesWire(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
-	t.Setenv("HOME", root)
 	now := time.Date(2026, 4, 18, 12, 0, 0, 0, time.Local)
-	t.Cleanup(daemon.SetDashboard(nil, func() time.Time { return now }, time.Hour))
 	backend := func(id, kind, fake string) daemon.BackendConfig {
 		bin := fixtureScript(t, "../../tests/"+fake)
 		return daemon.BackendConfig{ID: id, Driver: kind, Enabled: true, Root: filepath.Join(root, id), Bin: bin}
@@ -52,7 +51,9 @@ func TestDashboardSourcesWire(t *testing.T) {
 	// belong to the configured set, never to the previous combination.
 	scan := func(stores ...daemon.BackendConfig) *view.DashboardStats {
 		t.Helper()
-		f, stop := recoveryDaemon(t, daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), BackendConfigs: stores, NoPlanUsage: true})
+		cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), BackendConfigs: stores, NoPlanUsage: true}
+		daemon.SetConfigDashboard(&cfg, nil, func() time.Time { return now }, time.Hour)
+		f, stop := recoveryDaemon(t, cfg)
 		defer stop()
 		w := f.connect(t)
 		ready := func(d view.Dashboard) bool {

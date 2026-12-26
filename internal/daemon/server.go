@@ -28,6 +28,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
 	"github.com/yaocccc/mogu/internal/version"
@@ -37,8 +38,18 @@ import (
 const Version = version.Version
 
 type Config struct {
-	notificationTransport http.RoundTripper // nil uses the plugin host default
-	Token, Cwd            string
+	homeDir                  string            // empty uses os.UserHomeDir()
+	notificationTransport    http.RoundTripper // nil uses the plugin host default
+	usageTransport           http.RoundTripper // nil uses package default
+	usagePollInterval        time.Duration     // zero uses default usage poll interval
+	dashboardScanner         func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, error)
+	dashboardClock           func() time.Time
+	dashboardInterval        time.Duration
+	modelProbeBudget         time.Duration
+	selectedModelProbeBudget time.Duration
+	routeControlTimeout      time.Duration
+	receiptRetryDelay        time.Duration
+	Token, Cwd               string
 	// An explicit registry or instance list is never augmented.
 	Backends         *driver.Registry
 	BackendConfigs   []BackendConfig
@@ -167,7 +178,10 @@ func New(cfg Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	host, _ := os.Hostname()
-	home, _ := os.UserHomeDir()
+	home := cfg.homeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
 	s := &Server{
 		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
 		info: proto.DaemonInfo{Version: Version, BuildRevision: version.Revision(), Protocol: proto.Version, PID: os.Getpid(), Hostname: host,

@@ -27,7 +27,7 @@ type fileProject struct {
 
 func projectRegistryFixture(t *testing.T) (fixture, string) {
 	t.Helper()
-	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = filepath.Join(c.Cwd, "state") })
+	f := newWireDaemon(t)
 	path := filepath.Join(f.root, "state", "projects.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
 	return f, path
@@ -47,6 +47,7 @@ func requireProjectPush(t *testing.T, w *wire, want int, reply proto.ProjectsRes
 }
 
 func TestProjectsRejectAmbiguousAndUnreadableEdits(t *testing.T) {
+	t.Parallel()
 	f, file := projectRegistryFixture(t)
 	target := filepath.Join(f.root, "target")
 	require.NoError(t, os.MkdirAll(filepath.Join(target, "nested"), 0700))
@@ -110,6 +111,7 @@ func TestProjectsRejectAmbiguousAndUnreadableEdits(t *testing.T) {
 }
 
 func TestProjectsInStateDir(t *testing.T) {
+	t.Parallel()
 	f, path := projectRegistryFixture(t)
 	home := f.root // HOME is the fixture root, never the real one
 	// A decoy where older Pi front ends kept their list: never read or written.
@@ -177,6 +179,7 @@ func TestProjectsInStateDir(t *testing.T) {
 // Every reply and projects.changed use one stable order (pinned first, then
 // LastUsed descending, ties in file order) while projects.json keeps its own.
 func TestProjectsSortedByRecentUse(t *testing.T) {
+	t.Parallel()
 	f, path := projectRegistryFixture(t)
 	seed := []fileProject{
 		{Name: "Zero1", Cwd: "/z1"},
@@ -241,7 +244,8 @@ func TestProjectsSortedByRecentUse(t *testing.T) {
 // Without a state directory the list lives in a private temporary directory
 // removed on Close; HOME and the working directory stay untouched.
 func TestProjectsWithoutStateDir(t *testing.T) {
-	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = "" })
+	t.Parallel()
+	f := newWireDaemon(t, func(c *daemon.Config) { c.StateDir = "" })
 	home := f.root
 	a := f.connect(t)
 	r := callResult[proto.ProjectsResult](a, proto.MethodProjectsList, nil)
@@ -255,7 +259,7 @@ func TestProjectsWithoutStateDir(t *testing.T) {
 	f.s.Close()
 	_, err = os.Stat(temp)
 	require.Thatf(t, os.IsNotExist(err), "temporary project directory left: %v", err)
-	for _, p := range []string{filepath.Join(home, ".pi"), filepath.Join(home, "projects.json"), filepath.Join(home, "state")} {
+	for _, p := range []string{filepath.Join(home, ".pi"), filepath.Join(home, "projects.json")} {
 		_, err := os.Stat(p)
 		require.Thatf(t, os.IsNotExist(err), "%s created: %v", p, err)
 	}

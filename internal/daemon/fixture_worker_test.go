@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -62,10 +64,15 @@ func (w *wire) fixtureToolUpdates(s proto.Snapshot, name string) iter.Seq[view.I
 // WebSocket: first a running worker item whose kind=worker-ui details arrive
 // unchanged, then the finished item carrying the final snapshot.
 func TestFixtureWorkerBatch(t *testing.T) {
-	a := setup(t, 0).connect(t)
+	t.Parallel()
+	f := setup(t, 0)
+	a := f.connect(t)
 	i := a.create()
 	s := a.snapshot(i.Session)
 	a.events = nil
+	hold := filepath.Join(f.root, "hold-worker-result")
+	require.NoError(t, os.WriteFile(hold, nil, 0600))
+	t.Cleanup(func() { _ = os.Remove(hold) })
 	q := a.submitParams(i, "/mogu-worker")
 	id := a.send(proto.MethodSessionSubmit, q)
 
@@ -77,6 +84,7 @@ func TestFixtureWorkerBatch(t *testing.T) {
 			running = new(workerDetails)
 			err := json.Unmarshal(it.Details, running)
 			require.Thatf(t, err == nil, "running details: %v %s", err, it.Details)
+			require.NoError(t, os.Remove(hold))
 		}
 		if !it.Running && it.HasResult {
 			break
@@ -98,6 +106,7 @@ func TestFixtureWorkerBatch(t *testing.T) {
 
 // /mogu-big yields a bash item with every one of its 300 lines.
 func TestFixtureBigToolResult(t *testing.T) {
+	t.Parallel()
 	a := setup(t, 0).connect(t)
 	i := a.create()
 	s := a.snapshot(i.Session)

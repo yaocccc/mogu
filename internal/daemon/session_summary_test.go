@@ -18,6 +18,7 @@ import (
 )
 
 func TestSessionSummaryBusyAndDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := &Server{ctx: t.Context()}
 		s.plugins.manager = plugin.New("", nil)
@@ -41,6 +42,7 @@ func TestSessionSummaryBusyAndDeadline(t *testing.T) {
 }
 
 func TestSessionSummaryCoalescing(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -66,8 +68,10 @@ func TestSessionSummaryCoalescing(t *testing.T) {
 // Stop the actor between capture and publication. The plugin sees a real Pi
 // projection with recorded tool declarations, never a live backend query.
 func TestSessionSummaryPublication(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"stream", "resubscribe", "writer", "permission", "reload", "replaced", "closing"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			h, _ := livePluginContextFixture(t)
 			s := h.s
 			p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}

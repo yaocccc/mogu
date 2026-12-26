@@ -201,6 +201,7 @@ func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 }
 
 func TestPluginPanelContextReadings(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "context.lua"), contextScript(t), 0600))
@@ -282,6 +283,7 @@ func TestPluginPanelContextReadings(t *testing.T) {
 }
 
 func TestPluginPanelInvalidAndLocal(t *testing.T) {
+	t.Parallel()
 	f := extensionFixture(t, "demo", []byte(`return {id="demo", description="Test", onLoad=function(api)
 		api.command("open",function(ctx)
 			local n=(api.state.read().n or 0)+1

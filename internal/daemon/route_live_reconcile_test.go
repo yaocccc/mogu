@@ -18,6 +18,7 @@ func tailRead(h *handle, through string, items ...view.Item) {
 }
 
 func TestRouteLiveTailDelayedRetry(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	tailStart(h, "old", tailPair(0)...)
@@ -38,6 +39,7 @@ func TestRouteLiveTailDelayedRetry(t *testing.T) {
 }
 
 func TestRouteLiveTailTool(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	tool := view.Item{ID: "tool:call", Role: "tool", ToolID: "call", Running: true}
@@ -57,6 +59,7 @@ func TestRouteLiveTailTool(t *testing.T) {
 }
 
 func TestRouteLiveTailRetryTool(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	tool := view.Item{ID: "running", Role: "tool", ToolID: "call", Running: true, Text: "working"}
@@ -74,6 +77,7 @@ func TestRouteLiveTailRetryTool(t *testing.T) {
 }
 
 func TestRouteLiveTailInterruptedRetry(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	pair := tailPair(1)
@@ -93,6 +97,7 @@ func TestRouteLiveTailInterruptedRetry(t *testing.T) {
 }
 
 func TestRouteLiveTailInterrupted(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	pair := tailPair(1)
@@ -107,6 +112,7 @@ func TestRouteLiveTailInterrupted(t *testing.T) {
 }
 
 func TestRouteLiveTailUnrelatedAndNativeCollision(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	ev := tailStart(h, "first", tailPair(1)...)
@@ -119,6 +125,7 @@ func TestRouteLiveTailUnrelatedAndNativeCollision(t *testing.T) {
 }
 
 func TestRouteLiveTailReadBeforeFirstFrame(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	w := h.routes.writer
@@ -130,6 +137,7 @@ func TestRouteLiveTailReadBeforeFirstFrame(t *testing.T) {
 }
 
 func TestRouteLiveTailWindowReplay(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	pair := tailPair(1)

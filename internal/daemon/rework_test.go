@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -66,13 +67,15 @@ func commands(t *testing.T, root, typ string) int {
 func (w *wire) until(session string, d time.Duration, ok func(proto.Snapshot) bool) proto.Snapshot {
 	w.t.Helper()
 	deadline := time.Now().Add(d)
+	delay := time.Millisecond
 	for {
 		s := w.snapshot(session)
 		if ok(s) {
 			return s
 		}
 		require.Thatf(w.t, !(time.Now().After(deadline)), "condition not reached: %+v", s.Meta)
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(delay)
+		delay = min(delay*2, 10*time.Millisecond)
 	}
 }
 
@@ -81,25 +84,29 @@ func (w *wire) until(session string, d time.Duration, ok func(proto.Snapshot) bo
 func TestEventFloodDoesNotStallStartOrRefresh(t *testing.T) {
 	f := setupRPCOverrides(t, 0)
 	a := f.connect(t)
+	floodCount := 400
+	if os.Getenv("MOGU_STRESS") == "1" {
+		floodCount = 3000
+	}
 	checkFloods := func(want int) {
 		t.Helper()
 		got := 0
 		for _, row := range edgeRows(t, filepath.Join(f.root, "wire.jsonl")) {
 			if row["kind"] == "flood" {
-				require.That(t, row["count"] == float64(3000), row)
+				require.That(t, row["count"] == float64(floodCount), row)
 				got++
 			}
 		}
 		require.Thatf(t, got == want, "got %d floods, want %d", got, want)
 	}
-	f.overrideRPC(t, map[string]any{"flood": 3000})
+	f.overrideRPC(t, map[string]any{"flood": floodCount})
 	start := time.Now()
 	i := a.create()
 	d := time.Since(start)
 	require.Thatf(t, d <= 5*time.Second, "start took %v", d)
 	checkFloods(1)
 	a.snapshot(i.Session)
-	f.overrideRPC(t, map[string]any{"flood": 3000})
+	f.overrideRPC(t, map[string]any{"flood": floodCount})
 	start = time.Now()
 	input := a.secondPiInput(i, "refresh under flood")
 	a.call(proto.MethodSessionSubmit, input, nil)
@@ -230,6 +237,7 @@ func gitRun(t *testing.T, dir string, args ...string) string {
 }
 
 func TestGitStatus(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -265,17 +273,17 @@ func TestGitStatus(t *testing.T) {
 		require.Thatf(t, e == nil && g.Git != nil && g.Git.Branch == "main", "%v %+v", e, g.Git)
 	}
 
-	// Meta.Git: filled on open/subscribe, refreshed after a settled run.
+	// Meta.Git: filled on open/subscribe, unchanged status stays silent, and
+	// changed status refreshes after a settled run.
 	draft := a.piDraft()
 	draft.Cwd = repo
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, draft)
-	s := a.until(opened.Session.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Git != nil })
+	s := a.until(opened.Session.Session, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Git != nil && !s.Meta.ReadOnly && s.Meta.Stats.Total > 0 && s.Meta.Actions.Fork && f.s.SessionRefreshIdle(opened.Session.Session)
+	})
 	require.Thatf(t, s.Meta.Git.Branch == "main" && s.Meta.Git.Untracked == 1, "%+v", s.Meta.Git)
-	// An unchanged status publishes nothing.
-	time.Sleep(200 * time.Millisecond)
 	a.snapshot(opened.Session.Session)
 	a.events = nil
-	time.Sleep(300 * time.Millisecond)
 	a.call(proto.MethodSessionsLive, nil, nil)
 	require.That(t, !hasEvent(a.events, proto.EventSessionPatch), "unchanged git status was published")
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "second.txt"), []byte("y"), 0600))
@@ -295,35 +303,53 @@ func TestGitStatus(t *testing.T) {
 }
 
 func TestListParentAndDaemonClock(t *testing.T) {
-	f := setup(t, 0)
+	t.Parallel()
+	root := t.TempDir()
+	agent := filepath.Join(root, "agent")
+	state := filepath.Join(root, "state")
+	dir := filepath.Join(agent, "sessions", "proj")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	require.NoError(t, os.MkdirAll(state, 0700))
+	parentFile := filepath.Join(dir, "parent.jsonl")
+	parentHeader := fmt.Sprintf(`{"type":"session","version":3,"id":"parent-session","cwd":%q}`, root)
+	msgLine := `{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"seed"}}`
+	require.NoError(t, os.WriteFile(parentFile, []byte(parentHeader+"\n"+msgLine+"\n"), 0600))
+	// Native discovery verifies the source ID as well as the path before
+	// exposing the parent as a logical session.
+	childHeader := fmt.Sprintf(`{"type":"session","version":3,"id":"child-session","cwd":%q,"parentSession":%q,"moguFork":{"version":1,"sourceId":"parent-session"}}`, root, parentFile)
+	childFile := filepath.Join(dir, "child.jsonl")
+	require.NoError(t, os.WriteFile(childFile, []byte(childHeader+"\n"+msgLine+"\n"), 0600))
+
+	f := fixture{root: root, agent: agent}.serve(t, daemon.Config{
+		Token:          "secret",
+		Cwd:            root,
+		StateDir:       state,
+		NoPlanUsage:    true,
+		BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)),
+	})
 	a := f.connect(t)
 	before := time.Now().UnixMilli()
 	info := callResult[proto.DaemonInfo](a, proto.MethodDaemonInfo, nil)
 	require.Thatf(t, info.Now >= before && info.Now <= time.Now().UnixMilli(), "now %d", info.Now)
-	i := a.create()
-	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
-	raw, err := os.ReadFile(i.File)
-	require.NoError(t, err)
-	header, rest, _ := strings.Cut(string(raw), "\n")
-	var h map[string]any
-	require.NoError(t, json.Unmarshal([]byte(header), &h))
-	// Native discovery verifies the source ID as well as the path before
-	// exposing the parent as a logical session.
-	h["moguFork"] = map[string]any{"version": 1, "sourceId": h["id"]}
-	h["id"], h["parentSession"] = "child-session", i.File
-	b, _ := json.Marshal(h)
-	child := filepath.Join(filepath.Dir(i.File), "child.jsonl")
-	require.NoError(t, os.WriteFile(child, append(append(b, '\n'), rest...), 0600))
 	a.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	discoveryWait(t, a, func(list proto.SessionsListResult) bool {
+		var parentID string
+		for _, s := range list.Sessions {
+			if s.File == parentFile {
+				parentID = s.LogicalID
+			}
+		}
+		if parentID == "" {
+			return false
+		}
 		var found, parent bool
 		for _, s := range list.Sessions {
-			if s.File == child {
-				found = s.ParentLogicalID == i.LogicalID && s.ParentLogicalID != ""
+			if s.File == childFile {
+				found = s.ParentLogicalID == parentID && s.ParentLogicalID != ""
 			} else if s.ParentLogicalID != "" || s.ParentFile != "" {
 				t.Fatalf("unexpected parent %+v", s)
-			} else if s.LogicalID == i.LogicalID {
-				parent = s.File == i.File
+			} else if s.LogicalID == parentID {
+				parent = s.File == parentFile
 			}
 		}
 		return found && parent
@@ -332,8 +358,10 @@ func TestListParentAndDaemonClock(t *testing.T) {
 
 // F7: a failed session.new leaves no handle, even when two fail at once.
 func TestFailedNewLeavesNoHandle(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"exits", "missing"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			pi := "/bin/false"
 			if name == "missing" {
 				// A missing executable at discovery time has no selectable
@@ -341,7 +369,18 @@ func TestFailedNewLeavesNoHandle(t *testing.T) {
 				pi = filepath.Join(t.TempDir(), "pi")
 				require.NoError(t, os.Symlink(fixtureScript(t, fakeRPCScript), pi))
 			}
-			f := setupPi(t, 0, pi)
+			root := t.TempDir()
+			agent := filepath.Join(root, "agent")
+			state := filepath.Join(root, "state")
+			require.NoError(t, os.MkdirAll(agent, 0700))
+			require.NoError(t, os.MkdirAll(state, 0700))
+			f := fixture{root: root, agent: agent}.serve(t, daemon.Config{
+				Token:          "secret",
+				Cwd:            root,
+				StateDir:       state,
+				NoPlanUsage:    true,
+				BackendConfigs: daemon.FixturePiBackend(agent, pi),
+			})
 			a := f.connect(t)
 			first, second := a.piDraft(), a.piDraft()
 			if name == "missing" {
@@ -361,6 +400,7 @@ func TestFailedNewLeavesNoHandle(t *testing.T) {
 // F1: a mutation targets the history the handle shows; a replacement file at
 // the same path with the same native id is rejected, not changed.
 func TestMutationRejectsReplacedSelection(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := a.create()

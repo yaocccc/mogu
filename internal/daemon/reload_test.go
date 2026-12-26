@@ -16,6 +16,7 @@ import (
 )
 
 func TestReloadConcurrencyAndClose(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "state")
 	s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}, NoPlanUsage: true})
 	require.NoError(t, err)
@@ -80,6 +81,7 @@ func (h heldTelegramRequests) RoundTrip(r *http.Request) (*http.Response, error)
 }
 
 func TestReloadSettingsAndCancelPluginPosts(t *testing.T) {
+	t.Parallel()
 	transport := heldTelegramRequests{make(chan struct{}, 3), make(chan struct{}, 3)}
 	dir := filepath.Join(t.TempDir(), "state")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "plugins"), 0700))
@@ -164,6 +166,7 @@ func relaySource(events ...string) string {
 }
 
 func TestReloadNotificationSubscriptions(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "state")
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "plugins"), 0700))
 	file := filepath.Join(dir, proto.DaemonConfigFile)

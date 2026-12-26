@@ -264,8 +264,12 @@ func assembleBackends(cfg *Config) (*driver.Registry, error) {
 		if !b.Enabled {
 			continue
 		}
+		rt := cfg.usageTransport
+		if rt == nil {
+			rt = usageTransport
+		}
 		o := backend.Options{Bin: b.Bin, Root: b.Root, FileAliases: cfg.fileRoot == "",
-			UsageCacheDir: usageCacheDir, UsageTransport: usageTransport}
+			UsageCacheDir: usageCacheDir, UsageTransport: rt}
 		override, explicit := cfg.BackendOverrides[b.ID]
 		auto := cfg.BackendConfigs == nil && !f.Implicit
 		// Only a healthy, distinct auto-detected store is an override target.

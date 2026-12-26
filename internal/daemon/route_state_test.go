@@ -9,6 +9,7 @@ import (
 )
 
 func TestProjectionPreservesPausePreviewUntilPublish(t *testing.T) {
+	t.Parallel()
 	h := &handle{s: &Server{}}
 	h.routes.live.pausePreview = true
 	require.That(t, !h.meta().QueuePaused && h.routes.live.pausePreview, "idle metadata consumed the preview")
@@ -17,6 +18,7 @@ func TestProjectionPreservesPausePreviewUntilPublish(t *testing.T) {
 }
 
 func TestProjectionEvidenceOnlyOnPublish(t *testing.T) {
+	t.Parallel()
 	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
@@ -45,6 +47,7 @@ func TestProjectionEvidenceOnlyOnPublish(t *testing.T) {
 // recorded result, even if that read is still in flight. A fresh failure must
 // still block.
 func TestCreatedDeliveryEvidenceRefresh(t *testing.T) {
+	t.Parallel()
 	h := &handle{logicalID: "l", availability: "available"}
 	r, k := &h.routes, presentationKey{id: "l"}
 	r.presentation = presentationCache{key: k, read: evidenceCurrent, verdict: evidenceBlocked}

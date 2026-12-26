@@ -359,6 +359,7 @@ func waitOpState(t *testing.T, idx *catalog.Store, id, state string) catalog.Ope
 // Multiple clients submitting ordinary inputs concurrently preserve strict FIFO,
 // multi-client queue consistency, exact memory accounting, and idempotency.
 func TestUnifiedQueueConcurrentClientsFIFO(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	runParams := proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
@@ -445,6 +446,7 @@ func TestUnifiedQueueConcurrentClientsFIFO(t *testing.T) {
 // retried CheckNext, and live catalog check) cancels cleanly with
 // zero native sends and dispatches the next queued item.
 func TestUnifiedQueueCancelHeadDuringPreflight(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		gateNext bool
@@ -566,6 +568,7 @@ func TestUnifiedQueueCancelHeadDuringPreflight(t *testing.T) {
 // Stop (session.abort) racing with queue dispatch pauses and requeues the head
 // without leaking a native write during either preflight step.
 func TestUnifiedQueueStopRacesWithDispatch(t *testing.T) {
+	t.Parallel()
 	for _, gateNext := range []bool{false, true} {
 		name := "live_catalog"
 		if gateNext {
@@ -692,6 +695,7 @@ func TestUnifiedQueueStopRacesWithDispatch(t *testing.T) {
 // Model, thinking, and speed changes while messages are queued preserve each
 // submission's frozen settings independently of later route selections.
 func TestUnifiedQueueModelThinkingSpeedPreserved(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID, Thinking: "low",
@@ -758,6 +762,7 @@ func (l failingRegLedger) RegisterOperation(ctx context.Context, op catalog.Oper
 // Ledger failure during queue registration: uncommitted rollback releases memory,
 // while commit-lost readback preserves the queued input paused without auto-dispatch.
 func TestUnifiedQueueLedgerFailureOnRegistration(t *testing.T) {
+	t.Parallel()
 	t.Run("rollback", func(t *testing.T) {
 		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
@@ -826,6 +831,7 @@ func TestUnifiedQueueLedgerFailureOnRegistration(t *testing.T) {
 // Writer replacement during pending queue recovery preserves queued inputs
 // across writer exit during initial preflight and dispatches them on the new epoch.
 func TestUnifiedQueueWriterReplacementDuringRecovery(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -908,6 +914,7 @@ func TestUnifiedQueueWriterReplacementDuringRecovery(t *testing.T) {
 // Connection loss does not drop or resend queued inputs; a reconnected client
 // reads durable receipts and idempotent submission returns the existing outcome.
 func TestUnifiedQueueConnectionLossAndReceiptLookup(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
@@ -955,6 +962,7 @@ func TestUnifiedQueueConnectionLossAndReceiptLookup(t *testing.T) {
 // Queue memory accounting stays exact across admission limits, preflight headroom
 // protection, failed/succeeded cancellations, and actor teardown.
 func TestUnifiedQueueMemoryAccountingAndPreflightHeadroom(t *testing.T) {
+	t.Parallel()
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })

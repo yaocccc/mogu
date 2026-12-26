@@ -101,6 +101,13 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 	}
 }
 
+func (s *Server) routeControlTimeout() time.Duration {
+	if s == nil || s.cfg.routeControlTimeout <= 0 {
+		return 5 * time.Second
+	}
+	return s.cfg.routeControlTimeout
+}
+
 // Keep next behind the send/stop barrier even if the turn ends while the
 // guard waits. A stale target releases only this fence, never another pause.
 func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
@@ -115,7 +122,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	h.publish()
 	// A settled turn does not guarantee an abort ACK. Bound both waits
 	// together; timeout still pauses the queue until explicit recovery.
-	h.goWithTimeout(p.ctx, 5*time.Second, func(ctx context.Context) {
+	h.goWithTimeout(p.ctx, h.s.routeControlTimeout(), func(ctx context.Context) {
 		if ready != nil {
 			select {
 			case <-ready:
@@ -181,7 +188,7 @@ func (h *handle) probeRouteIdle(parent context.Context, check func(context.Conte
 func (h *handle) probeRouteIdleLost(parent context.Context, check func(context.Context) error, then func(bool), lost func()) {
 	r := &h.routes
 	proof := r.idleProof()
-	h.goWithTimeout(parent, 5*time.Second, func(ctx context.Context) {
+	h.goWithTimeout(parent, h.s.routeControlTimeout(), func(ctx context.Context) {
 		valid := func() bool { return check == nil || check(ctx) == nil }
 		idle := valid()
 		if idle {

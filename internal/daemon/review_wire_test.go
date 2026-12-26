@@ -17,6 +17,7 @@ import (
 )
 
 func TestReviewPreviewRouteOrderWire(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, offline, first string
 	}{
@@ -46,10 +47,11 @@ func TestReviewPreviewRouteOrderWire(t *testing.T) {
 }
 
 func TestReviewHandoffSessionList(t *testing.T) {
+	t.Parallel()
 	cfg := richJourneyConfig(t, "pi")
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
-	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME")}
+	e := edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[1].Root}
 	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
 	var cx string
 	for _, r := range pv.Routes {
@@ -110,6 +112,7 @@ func reviewSecondRow(t *testing.T, w *wire) proto.SessionSummary {
 	return proto.SessionSummary{}
 }
 func TestReviewSecondPiMutation(t *testing.T) {
+	t.Parallel()
 	cfg, files := reviewTwoPi(t)
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
@@ -149,6 +152,7 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	require.That(t, err == nil && bytes.Equal(before, after), "wrong root changed", err)
 }
 func TestReviewPiScanReplacement(t *testing.T) {
+	t.Parallel()
 	cfg, files := reviewTwoPi(t)
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
@@ -179,6 +183,7 @@ func TestReviewPiScanReplacement(t *testing.T) {
 	require.That(t, err == nil && bytes.Equal(raw, again), "replacement was mutated", err)
 }
 func TestReviewReadOnlyInstanceAlias(t *testing.T) {
+	t.Parallel()
 	cfg := richJourneyConfig(t, "cx")
 	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)

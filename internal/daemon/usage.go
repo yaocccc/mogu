@@ -102,10 +102,14 @@ func (s *Server) initUsage() {
 		}
 	}
 	s.savedUsage = nil
-	s.usage = newUsageFeed(s.ctx, len(s.usageGroups), proto.EventUsageChanged,
+	interval := s.cfg.usagePollInterval
+	if interval <= 0 {
+		interval = usagePollInterval
+	}
+	s.usage = newUsageFeed(s.ctx, len(s.usageGroups), interval, proto.EventUsageChanged,
 		func(rows []view.PlanQuota) any { return proto.UsagePlans{Plans: rows} }, s.projectQuotaLocked)
 	s.usage.onRows = s.usageRowsLocked
-	s.accounts = newUsageFeed(s.ctx, len(instances), proto.EventAccountsChanged,
+	s.accounts = newUsageFeed(s.ctx, len(instances), interval, proto.EventAccountsChanged,
 		func(rows []view.Account) any { return proto.Accounts{Accounts: rows} }, nil)
 	for i := range s.usageGroups {
 		s.wg.Go(func() { s.usage.poll(i, s.usageGroups[i].readPlans) })
@@ -263,13 +267,13 @@ type usagePart[T any] struct {
 	rows   []T
 }
 
-func newUsageFeed[T any](ctx context.Context, n int, name string, wrap func([]T) any, notify func([]T)) *usageFeed[T] {
+func newUsageFeed[T any](ctx context.Context, n int, interval time.Duration, name string, wrap func([]T) any, notify func([]T)) *usageFeed[T] {
 	parts := make([]usagePart[T], n)
 	for i := range parts {
 		parts[i].ready = make(chan struct{})
 	}
 	return &usageFeed[T]{
-		ctx: ctx, interval: usagePollInterval, name: name, wrap: wrap, notify: notify,
+		ctx: ctx, interval: interval, name: name, wrap: wrap, notify: notify,
 		peers: make(map[*peer]bool), parts: parts, snapshot: []T{},
 	}
 }

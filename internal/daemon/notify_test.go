@@ -12,6 +12,7 @@ import (
 )
 
 func TestNativePiNotices(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "Notify", 0)
 	p.hold()
 	next := func(message, level, marker string) map[string]json.RawMessage {

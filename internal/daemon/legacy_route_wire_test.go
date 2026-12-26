@@ -39,6 +39,7 @@ func requirePiFenced(w *wire, h string) {
 
 // Hold a native setter response after the effect. A different input cannot replace the in-flight settings.
 func TestMultiBackendPiLateReceipt(t *testing.T) {
+	t.Parallel()
 	fake := fixtureScript(t, fakeRPCScript)
 	bin := filepath.Join(t.TempDir(), "gate")
 	script := fmt.Sprintf(`#!/usr/bin/env python3
@@ -75,6 +76,7 @@ for line in p.stdout:
 }
 
 func TestMultiBackendConfirmedPiSettings(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"model", "thinking"} {
 		t.Run(field, func(t *testing.T) {
 			f := setup(t, 0)
@@ -104,8 +106,10 @@ func TestMultiBackendConfirmedPiSettings(t *testing.T) {
 }
 
 func TestMultiBackendPiAppliedRestart(t *testing.T) {
+	t.Parallel()
 	for _, applied := range []bool{false, true} {
 		t.Run(fmt.Sprint(applied), func(t *testing.T) {
+			t.Parallel()
 			f := setupWith(t, "", func(cfg *daemon.Config) { cfg.StateDir = filepath.Join(cfg.Cwd, "state") })
 			a, b, h, r := piRoutePair(t, f)
 			if applied {
@@ -120,7 +124,14 @@ func TestMultiBackendPiAppliedRestart(t *testing.T) {
 			a.c.CloseNow()
 			b.c.CloseNow()
 			require.NoError(t, f.s.Close())
-			second := f.serve(t, daemon.Config{Token: "secret", Cwd: f.root, StateDir: filepath.Join(f.root, "state"), BackendConfigs: daemon.FixturePiBackend(f.agent, fixtureScript(t, fakeRPCScript))})
+			bin := wrappedFixtureBin(t, f.root, "pi-restart", fixtureScript(t, fakeRPCScript), map[string]string{
+				"HOME":                f.root,
+				"MOGU_TEST_DIR":       f.root,
+				"PI_CODING_AGENT_DIR": f.agent,
+			})
+			cfg := daemon.Config{Token: "secret", Cwd: f.root, StateDir: filepath.Join(f.root, "state"), NoPlanUsage: true, BackendConfigs: daemon.FixturePiBackend(f.agent, bin)}
+			daemon.SetConfigHome(&cfg, f.root)
+			second := f.serve(t, cfg)
 			w := second.connect(t)
 			o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: h.LogicalID})
 			require.That(t, o.Session.LogicalID == h.LogicalID && o.Session.Phase == proto.PhaseCold, o)

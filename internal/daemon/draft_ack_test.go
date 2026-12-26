@@ -15,6 +15,7 @@ import (
 // Hold the actor job after lookup. Neither a former creator nor an unregistered
 // actor can authorize an acknowledgement from that earlier snapshot.
 func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)

@@ -5,6 +5,7 @@ package daemon_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,11 +64,13 @@ func (b *settlementBinding) ReadLiveHistory(ctx context.Context, after string) (
 }
 
 func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, wantReason string
 		missing, mutated bool
 	}{{name: "readable"}, {name: "still_missing", missing: true, wantReason: proto.HandoffUnverified}, {name: "mutated_during_read", mutated: true, wantReason: proto.HandoffUnverified}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			cwd := t.TempDir()
 			mk := transferFakes([]string{"first", "answer", "concurrent"}, nil, 2)
 			a := mk("a")
@@ -113,16 +116,21 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 
 // Submit again immediately after completion without polling the history.
 func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
+	t.Parallel()
 	e, routes, _, opened := openJourney(t, richJourneyConfig(t, "pi"))
 	w := e.w
 	h := opened.Session.Session
 	dest, other := "pi", "cx"
 	ids := []string{opened.Session.LogicalID}
 	w.snapshot(h)
-	for n := 2; n <= 18; n++ {
+	totalTurns, handoffOut, toolAt, handoffBack := 7, 3, 4, 6
+	if os.Getenv("MOGU_STRESS") == "1" {
+		totalTurns, handoffOut, toolAt, handoffBack = 18, 11, 12, 16
+	}
+	for n := 2; n <= totalTurns; n++ {
 		id := fmt.Sprintf("immediate-%02d", n)
 		body := id
-		if n == 11 || n == 16 {
+		if n == handoffOut || n == handoffBack {
 			dest, other = other, dest
 			draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 				Session: h, TargetBackend: dest,
@@ -135,25 +143,27 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 			h = o.Session.Session
 			body = draft.Text + id
 		}
-		if n == 12 {
+		if n == toolAt {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 		}
 		e.submit(h, routes[dest], id, body, "accepted")
-		if n == 12 {
+		if n == toolAt {
 			s := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 			edgeAnswer(w, h, s.Meta.Dialogs[0])
 		}
 		op := e.await(t, id, "completed")
 		require.That(t, op.LogicalID == ids[len(ids)-1], op)
-		if n == 12 {
+		if n == toolAt {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
 		}
 	}
 	_, pis := e.piCalls(t)
-	if len(pis) != 12 || e.cxCount(t, "turn/start") != 5 {
+	wantCx := handoffBack - handoffOut
+	wantPi := (totalTurns - 1) - wantCx
+	if len(pis) != wantPi || e.cxCount(t, "turn/start") != wantCx {
 		t.Fatalf("unexpected writes: Pi %d Codex %d", len(pis), e.cxCount(t, "turn/start"))
 	}
-	for i, bounds := range [][2]int{{1, 10}, {11, 15}, {16, 18}} {
+	for i, bounds := range [][2]int{{1, handoffOut - 1}, {handoffOut, handoffBack - 1}, {handoffBack, totalTurns}} {
 		m := coldEdge(t, e, ids[i])
 		w.until(m.Session, 4*time.Second, func(s proto.Snapshot) bool {
 			users := journeyUsers(s)

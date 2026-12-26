@@ -18,6 +18,7 @@ type executionFake struct {
 func (d *executionFake) ExecutionPolicy() driver.ExecutionPolicy { return d.policy }
 
 func TestExecutionPolicyEOF(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, kind                string
 		eof                       driver.EOFPolicy

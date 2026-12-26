@@ -13,6 +13,7 @@ import (
 )
 
 func TestWorktreesLimit(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	var records strings.Builder
 	add := func(path string) {

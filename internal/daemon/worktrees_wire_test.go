@@ -15,11 +15,11 @@ import (
 )
 
 func TestWorktreesListWire(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	state := filepath.Join(t.TempDir(), "state")
-	a := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state }).connect(t)
+	a := newWireDaemon(t).connect(t)
 	repo := t.TempDir()
 	gitRun(t, repo, "init", "-q", "-b", "main")
 	got := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: repo})
@@ -31,7 +31,8 @@ func worktreeFixture(t *testing.T) (*wire, string) {
 	t.Helper()
 	repo := worktreeRepo(t)
 	state := filepath.Join(filepath.Dir(repo), "state")
-	return setupWith(t, "", func(c *daemon.Config) { c.StateDir = state }).connect(t), repo
+	require.NoError(t, os.MkdirAll(state, 0o700))
+	return newWireDaemon(t, func(c *daemon.Config) { c.StateDir = state }).connect(t), repo
 }
 
 func worktreeRepo(t *testing.T) string {
@@ -49,6 +50,7 @@ func worktreeRepo(t *testing.T) string {
 }
 
 func TestWorktreesSelectionWire(t *testing.T) {
+	t.Parallel()
 	a, repo := worktreeFixture(t)
 	root := filepath.Dir(repo)
 	alias, linked := filepath.Join(root, "alias"), filepath.Join(root, "linked checkout")
@@ -87,6 +89,7 @@ func TestWorktreesSelectionWire(t *testing.T) {
 }
 
 func TestWorktreesReusedRegistrationWire(t *testing.T) {
+	t.Parallel()
 	a, repo := worktreeFixture(t)
 	root := filepath.Dir(repo)
 	linked, stale := filepath.Join(root, "linked"), filepath.Join(root, "stale")
@@ -104,6 +107,7 @@ func TestWorktreesReusedRegistrationWire(t *testing.T) {
 }
 
 func TestWorktreesLockedAliasWire(t *testing.T) {
+	t.Parallel()
 	a, repo := worktreeFixture(t)
 	root := filepath.Dir(repo)
 	stale, linked := filepath.Join(root, "stale"), filepath.Join(root, "linked")
@@ -131,6 +135,7 @@ func TestWorktreesLockedAliasWire(t *testing.T) {
 }
 
 func TestWorktreesCreateWire(t *testing.T) {
+	t.Parallel()
 	a, repo := worktreeFixture(t)
 	root := filepath.Dir(repo)
 	first := gitRun(t, repo, "rev-parse", "HEAD")
@@ -182,8 +187,9 @@ func TestWorktreesCreateWire(t *testing.T) {
 }
 
 func TestWorktreesNoStateWire(t *testing.T) {
+	t.Parallel()
 	repo := worktreeRepo(t)
-	a := setup(t, 0).connect(t)
+	a := newWireDaemon(t, func(c *daemon.Config) { c.StateDir = "" }).connect(t)
 	got := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: repo})
 	require.That(t, len(got.Worktrees) == 1 && got.DefaultDir == "", "unexpected fallback directory")
 	v := proto.WorktreeCreateParams{Cwd: repo, Name: "topic"}
@@ -194,6 +200,7 @@ func TestWorktreesNoStateWire(t *testing.T) {
 }
 
 func TestWorktreesRedirectedParentWire(t *testing.T) {
+	t.Parallel()
 	a, repo := worktreeFixture(t)
 	outside := t.TempDir()
 	require.NoError(t, os.Symlink(outside, filepath.Join(filepath.Dir(repo), "state", "worktrees")))
@@ -230,6 +237,7 @@ exec "$MOGU_TEST_GIT" "$@"
 }
 
 func TestWorktreesRejectedWire(t *testing.T) {
+	t.Parallel()
 	a, repo := worktreeFixture(t)
 	root := filepath.Dir(repo)
 	gitRun(t, repo, "branch", "taken")

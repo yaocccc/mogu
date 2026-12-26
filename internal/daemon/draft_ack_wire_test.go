@@ -16,6 +16,7 @@ import (
 )
 
 func TestPiDraftAcknowledgeWire(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)

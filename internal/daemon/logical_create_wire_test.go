@@ -68,6 +68,7 @@ func delayedFixture(t *testing.T) fixture {
 	return setupWith(t, bin, func(c *daemon.Config) { c.NoPlanUsage = true })
 }
 func TestMultiBackendCreateBeforeNativeReceipt(t *testing.T) {
+	t.Parallel()
 	f := delayedFixture(t)
 	a, b := f.connectLogicalPair(t)
 	gate := filepath.Join(f.root, "gate")
@@ -103,6 +104,7 @@ func TestMultiBackendCreateBeforeNativeReceipt(t *testing.T) {
 }
 
 func TestMultiBackendPartialPiHeader(t *testing.T) {
+	t.Parallel()
 	f := delayedFixture(t)
 	a, b := f.connectLogicalPair(t)
 	gate := filepath.Join(f.root, "partial")
@@ -121,6 +123,7 @@ func TestMultiBackendPartialPiHeader(t *testing.T) {
 }
 
 func TestMultiBackendRenamedPiDraftCannotBind(t *testing.T) {
+	t.Parallel()
 	f := delayedFixture(t)
 	a, b := f.connectLogicalPair(t)
 	i := a.create()
@@ -140,6 +143,7 @@ func TestMultiBackendRenamedPiDraftCannotBind(t *testing.T) {
 }
 
 func TestMultiBackendDelayedPiDoubleDraft(t *testing.T) {
+	t.Parallel()
 	f := delayedFixture(t)
 	a, b, watch := f.connect(t), f.connect(t), f.connect(t)
 	x, y := a.create(), b.create()

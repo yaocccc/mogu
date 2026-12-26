@@ -28,8 +28,10 @@ func codexStreamSource() *captureRouteFake {
 // The native peer withholds assistant/tool deltas from thread/read until the
 // client answers its second request. A terminal-only implementation cannot pass.
 func TestMultiBackendCodexStreamWire(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"single", "handoff"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			handoff := mode == "handoff"
 			cfg, cx, d := codexStreamConfig(t, "../../tests/fake_codex_app_server.py")
 			value := "continue"
@@ -217,22 +219,28 @@ func (e edgeFixture) waitCodexProgress(t *testing.T, snap *proto.Snapshot, token
 	})
 }
 
-const codexProgressCount = 1100
+func codexProgressCount() int {
+	if os.Getenv("MOGU_STRESS") == "1" {
+		return 1100
+	}
+	return 320
+}
 
 func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapshot) proto.Snapshot {
 	t.Helper()
+	progressCount := codexProgressCount()
 	e.waitCodexProgress(t, &snap, 1)
 	fresh := callResult[proto.Snapshot](recoveryPeer(t, e.fixture), proto.MethodSessionSubscribe, proto.SessionRef{Session: h, MaxBytes: 64 << 10, LazyToolDetails: true})
 	for name, s := range map[string]proto.Snapshot{"live": snap, "refreshed": fresh} {
 		n := len(s.Items)
 		require.That(t, s.Meta.Working.Active && n >= 3, "missing live tail", name, n)
 		tail := s.Items[n-3:]
-		require.That(t, tail[0].Text == "progress 1099" && tail[1].Role == "user" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
+		require.That(t, tail[0].Text == "progress "+strconv.Itoa(progressCount-1) && tail[1].Role == "user" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
 	}
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
 	var final proto.Snapshot
 	e.w.until(h, 8*time.Second, func(s proto.Snapshot) bool {
-		if s.Meta.Working.Active || len(s.Items) == 0 || s.ItemBase+len(s.Items) != codexProgressCount+4 || s.Items[len(s.Items)-1].Text != "interrupted" {
+		if s.Meta.Working.Active || len(s.Items) == 0 || s.ItemBase+len(s.Items) != progressCount+4 || s.Items[len(s.Items)-1].Text != "interrupted" {
 			return false
 		}
 		for s.ItemBase > 0 {
@@ -254,23 +262,26 @@ func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapsho
 // A fresh Web subscription used to stop at row 256 until turn/completed,
 // even though token usage kept advancing and the steer was accepted.
 func TestCodexLiveSteerAfterLongOutput(t *testing.T) {
+	t.Parallel()
+	progressCount := codexProgressCount()
 	e := queueEdgeFixture(t)
-	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": codexProgressCount})
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": progressCount})
 	h := e.codexStreamDraft()
 	snap := e.w.snapshot(h)
 	e.submit(h, e.cx, "start", "begin", "accepted")
-	e.waitCodexProgress(t, &snap, codexProgressCount)
+	e.waitCodexProgress(t, &snap, progressCount)
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", Intent: "steer", RouteID: e.cx, Text: "continue"})
 	require.That(t, op.State == "accepted", op)
 	final := e.finishCodexSteer(t, h, snap)
-	require.That(t, final.Items[0].Text == "begin" && final.Items[codexProgressCount+1].Text == "continue" && final.Items[codexProgressCount+2].Text == "steer received")
-	for i := range codexProgressCount {
+	require.That(t, final.Items[0].Text == "begin" && final.Items[progressCount+1].Text == "continue" && final.Items[progressCount+2].Text == "steer received")
+	for i := range progressCount {
 		require.Thatf(t, final.Items[1+i].Text == "progress "+strconv.Itoa(i), "lost native progress %d", i)
 	}
 	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1)
 }
 
 func TestCodexBurstBeforeReceipt(t *testing.T) {
+	t.Parallel()
 	// Each burst is larger than both the binding outbox and controller queue.
 	const count = 100
 	t.Run("start", func(t *testing.T) {
@@ -325,11 +336,12 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 }
 
 func TestCodexBurst(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"normal", "gated"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			// Each message produces both a start and a completion, without pacing.
-			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": codexProgressCount, "liveBurst": mode})
+			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": codexProgressCount(), "liveBurst": mode})
 			var hold atomic.Bool
 			blocked, release := make(chan struct{}), make(chan struct{})
 			if mode == "gated" {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestBoundPiFSFiles(t *testing.T) {
+	t.Parallel()
 	for _, fence := range []string{"hidden", "owner"} {
 		t.Run(fence, func(t *testing.T) {
 			f, _ := recoveryDaemon(t, recoveryPiConfig(t))

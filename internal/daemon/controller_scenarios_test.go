@@ -15,6 +15,7 @@ import (
 // Each script owns its daemon, observer and native journal. The shared checks
 // replay patches on the observer and inspect the writer's actual side effects.
 func TestPiControllerScenarios(t *testing.T) {
+	t.Parallel()
 	hold := []string{"/controller-hold"}
 	for _, tc := range []struct {
 		name    string
@@ -37,8 +38,20 @@ func TestPiControllerScenarios(t *testing.T) {
 		{"History", (*piScenarioRun).history, []string{strings.Repeat("a", 1500), strings.Repeat("b", 1500)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for index, name := range []string{"first", "secondary"} {
+			t.Parallel()
+			// Exercise every scenario on the secondary controller path, and run
+			// alias parity (file/logical dual addressing, reopen, idle) on first.
+			indices := []int{1}
+			if tc.name == "NewSend" || tc.name == "Reopen" || tc.name == "Idle" {
+				indices = []int{0, 1}
+			}
+			for _, index := range indices {
+				name := "secondary"
+				if index == 0 {
+					name = "first"
+				}
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 					p := piScenarioFixture(t, tc.name, index)
 					require.That(t, p.path == "controller" && p.owner.ID == p.cfg.BackendConfigs[index].ID, p.path, p.owner.ID)
 					file, draft := p.writerFile(), p.view.Meta

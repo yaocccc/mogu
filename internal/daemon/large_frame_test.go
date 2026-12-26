@@ -24,6 +24,7 @@ func frameLoss(h *handle, seq uint64, loss error) {
 }
 
 func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
+	t.Parallel()
 	h, p := pluginControllerFixture(t, "")
 	w := h.routes.writer
 	before := h.snapshot
@@ -80,11 +81,13 @@ func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 }
 
 func TestLargeFrameSkippedEventRecovery(t *testing.T) {
+	t.Parallel()
 	tooLarge, _ := piFrameErrors()
 	testSkippedEventRecovery(t, tooLarge)
 }
 
 func TestInvalidFrameSkippedEventRecovery(t *testing.T) {
+	t.Parallel()
 	_, invalid := piFrameErrors()
 	testSkippedEventRecovery(t, invalid)
 }
@@ -142,6 +145,7 @@ func testSessionCall(t testing.TB, f proto.Frame) sessionCall {
 }
 
 func TestSubmitCallSeparatesHandleAndDurableBody(t *testing.T) {
+	t.Parallel()
 	frame := proto.Frame{Method: proto.MethodSessionSubmit, Params: json.RawMessage(`{"session":"h","operationId":"op","images":[{"mimeType":"image/png","data":"YQ=="}],"future":1}`)}
 	c := testSessionCall(t, frame)
 	v := c.submit

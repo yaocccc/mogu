@@ -106,6 +106,7 @@ func workerExampleBlock(t *testing.T, task *view.PluginView, label string) view.
 }
 
 func TestWorkerExampleModeHeader(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","status":"running",
 		"startedAt":1000,"snapshotAt":42000,"total":4,"completed":1,"tasks":[
@@ -134,6 +135,7 @@ func TestWorkerExampleModeHeader(t *testing.T) {
 }
 
 func TestWorkerExampleRunningSummary(t *testing.T) {
+	t.Parallel()
 	s := workerUsageServer(t)
 	widgets := s.widgets()
 	require.That(t, len(widgets) == 1 && widgets[0].EmptyText == "No running worker" && widgets[0].CountRows, widgets)
@@ -178,6 +180,7 @@ func TestWorkerExampleRunningSummary(t *testing.T) {
 }
 
 func TestWorkerExampleProjection(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	item := view.Item{ID: "worker-result", ToolName: "functions.worker", Role: "tool", Running: true,
 		Arguments: json.RawMessage(`{"tasks":[{"objective":"FROM_ARGS","constraints":"SECRET"}]}`),
@@ -221,6 +224,7 @@ func TestWorkerExampleProjection(t *testing.T) {
 }
 
 func TestWorkerExampleReport(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	item := view.Item{ID: "worker-result", ToolName: "worker", Role: "toolResult", Details: json.RawMessage(`{
   "kind":"worker-ui","batchId":"report","startedAt":1000,"finishedAt":6000,"status":"blocked",
@@ -289,6 +293,7 @@ func TestWorkerExampleReport(t *testing.T) {
 }
 
 func TestWorkerExampleFoldedOutcomes(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	for _, status := range []string{`"status":"completed",`, `"payload":{"status":"completed"},`, ""} {
 		item := view.Item{ID: "worker-result", ToolName: "worker", HasResult: true, Details: json.RawMessage(`{
@@ -307,6 +312,7 @@ func TestWorkerExampleFoldedOutcomes(t *testing.T) {
 }
 
 func TestWorkerExampleFinalMetricsAndActivity(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(`{
 		"kind":"worker-ui","status":"completed","startedAt":1000,"snapshotAt":4000,
@@ -333,6 +339,7 @@ func TestWorkerExampleFinalMetricsAndActivity(t *testing.T) {
 }
 
 func TestWorkerExampleActivityPreview(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	long := strings.Repeat("界", 120)
 	const latest = `,{"detail":[]},{"detail":0},{"detail":""},{"detail":null},{"type":"notice"}`
@@ -394,6 +401,7 @@ func TestWorkerExampleActivityPreview(t *testing.T) {
 }
 
 func TestWorkerExampleGuards(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	for _, tc := range []struct{ driver, name, details string }{
 		{"codex", "worker", workerExampleLive}, // independent host view, never this plugin
@@ -429,6 +437,7 @@ func TestWorkerExampleGuards(t *testing.T) {
 }
 
 func TestWorkerExampleStableTargets(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	item := view.Item{ID: "parent", ToolName: "worker", Details: json.RawMessage(workerExampleLive)}
 	row := r.Display("pi", item).Blocks[0].Rows[0]
@@ -455,6 +464,7 @@ func TestWorkerExampleStableTargets(t *testing.T) {
 }
 
 func TestWorkerExampleTwelveTaskActions(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	activities := []struct{ label, detail string }{
 		{"bash", "make test PKG=./internal/daemon RUN='Worker|ToolDisplay|PluginToolView' JOBS=2 MOGU_CPUS=4"},
@@ -490,6 +500,7 @@ func TestWorkerExampleTwelveTaskActions(t *testing.T) {
 }
 
 func TestWorkerExampleNoRecordingFailure(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	item := view.Item{ID: "worker-result", ToolName: "worker", Details: json.RawMessage(`{"kind":"worker-ui","tasks":[
 		{"index":11,"title":"Verify","status":"failed","error":{"message":"Start rejected"},
@@ -520,6 +531,7 @@ func TestWorkerExampleNoRecordingFailure(t *testing.T) {
 }
 
 func TestWorkerExampleLongBatch(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	var paths []string
 	for i := range 24 {
@@ -568,6 +580,7 @@ func TestWorkerExampleLongBatch(t *testing.T) {
 // A running batch can exceed the window and the detail budget while its card
 // still fits. The deferred marker keeps the compact card and tool identity.
 func TestWorkerExampleDeferredRunningCard(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{}, "", "/fixture")
 	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = workerUsageServer(t).plugins.toolViews()
@@ -609,6 +622,7 @@ func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 }
 
 func TestWorkerExampleBrokenRecordingsFitCardBudget(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	// Opaque third-party references must not affect the task brief or report.
 	var tasks []string
@@ -639,6 +653,7 @@ func TestWorkerExampleBrokenRecordingsFitCardBudget(t *testing.T) {
 // omits results and the payload, and keeps at most the latest activity. Cards
 // and tasks stay intact without inventing a task brief.
 func TestWorkerExampleLeanRunningSnapshot(t *testing.T) {
+	t.Parallel()
 	r := workerUsageServer(t).plugins.toolViews()
 	details := `{"kind":"worker-ui","batchId":"lean","limit":2,"startedAt":1000,"snapshotAt":9000,
 		"total":2,"completed":1,"tasks":[

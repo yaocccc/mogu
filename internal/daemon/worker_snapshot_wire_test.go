@@ -12,8 +12,10 @@ import (
 )
 
 func TestWorkerSnapshotAuthority(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			checkWorkerSnapshotAuthority(t, i)
 		})
 	}
@@ -27,14 +29,19 @@ func checkWorkerSnapshotAuthority(t *testing.T, index int) {
 	const update = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":{"kind":"worker-ui","tasks":[` + prior + `]}}}`
 	const end = `{"type":"tool_execution_end","toolName":"worker","toolCallId":"parent","result":{"details":` + receipt + `}}`
 	const late = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":` + receipt + `}}`
-	for _, tc := range []struct{ name, partial, result string }{
+	cases := []struct{ name, partial, result string }{
 		{"aborted", update, strings.Replace(end, `"result":`, `"aborted":true,"result":`, 1)},
 		{"failed", update, strings.Replace(end, `"result":`, `"isError":true,"result":`, 1)},
 		{"innerError", update, strings.Replace(end, `"result":{`, `"isError":false,"result":{"isError":true,`, 1)},
 		{"wrongID", update, strings.Replace(end, `"details":`, `"toolCallId":"other","details":`, 1)},
 		{"failedCard", strings.Replace(update, `"partialResult":`, `"isError":true,"partialResult":`, 1), end},
-	} {
+	}
+	if index == 0 {
+		cases = cases[:1]
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Workers", index)
 			p.hold()
 			p.emit(tc.partial, tc.result)

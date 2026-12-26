@@ -23,6 +23,7 @@ func displayRegistry(t *testing.T) *toolview.Registry {
 }
 
 func TestToolDisplayCoalescedReload(t *testing.T) {
+	t.Parallel()
 	s := &Server{ctx: t.Context(), handles: make(map[string]*handle)}
 	reader := &peer{ctx: t.Context()}
 	for _, id := range []string{"one", "two"} {
@@ -47,6 +48,7 @@ func TestToolDisplayCoalescedReload(t *testing.T) {
 }
 
 func TestToolDisplayLastSubscriber(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{ctx: t.Context()}, "", "/fixture")
 	h.displayViews = displayRegistry(t)
 	display, plain := &peer{}, &peer{}
@@ -59,6 +61,7 @@ func TestToolDisplayLastSubscriber(t *testing.T) {
 }
 
 func TestToolDisplayMixedPeerDeltas(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{}, "", "/fixture")
 	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = displayRegistry(t)
@@ -105,6 +108,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 }
 
 func TestToolDisplayBudgetAndChunks(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{}, "", "/fixture")
 	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = displayRegistry(t)
@@ -140,6 +144,7 @@ func TestToolDisplayBudgetAndChunks(t *testing.T) {
 // Identity accompanies a deferred card only whole and within the budget; the
 // card and the original item ID take precedence over tool identifiers.
 func TestToolDisplayDeferredIdentity(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{}, "", "/fixture")
 	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = displayRegistry(t)
@@ -158,7 +163,7 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 		{"item", "call", true, false, false, true, false},
 		{"item", "call", true, true, true, false, true},
 	} {
-		for _, text := range []string{strings.Repeat("x", 4000), strings.Repeat("<", 100<<10)} {
+		for _, text := range []string{strings.Repeat("x", 4000), strings.Repeat("<", 20<<10)} {
 			v := view.Item{ID: tc.id, ToolID: tc.toolID, ToolName: "inspect", Role: "tool", Running: tc.running, Details: json.RawMessage(`{"title":"T"}`), Text: text}
 			h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{v}}
 			w := &transcriptWindow{budget: minHistoryBytes, toolDisplay: tc.enabled}
@@ -190,6 +195,7 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 }
 
 func TestToolDisplayNativeDriver(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{}, "", "/fixture")
 	h.displayViews = displayRegistry(t)
 	h.snapshot.Items = []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}}

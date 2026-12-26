@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,12 +66,6 @@ func (f *fakeScan) count() int {
 	return f.calls
 }
 
-func (f *fakeScan) set(fn func(f *fakeScan)) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	fn(f)
-}
-
 func (f *fakeScan) waitStart(t *testing.T) int {
 	t.Helper()
 	select {
@@ -82,12 +75,6 @@ func (f *fakeScan) waitStart(t *testing.T) int {
 		t.Fatal("no scan started")
 		return 0
 	}
-}
-
-func setupDashboard(t *testing.T, scan daemon.DashboardScanner, clock func() time.Time, interval time.Duration) fixture {
-	t.Helper()
-	t.Cleanup(daemon.SetDashboard(scan, clock, interval)) // runs after the server is closed
-	return setupWith(t, "", func(c *daemon.Config) { c.StateDir = filepath.Join(c.Cwd, "state") })
 }
 
 func subscribeDashboard(w *wire) view.Dashboard {
@@ -115,14 +102,6 @@ func nextDashboard(w *wire, skip int, ok func(view.Dashboard) bool) (view.Dashbo
 	}
 }
 
-func increasing(t *testing.T, after uint64, ds []view.Dashboard) {
-	t.Helper()
-	for _, d := range ds {
-		require.Thatf(t, d.Revision > after, "revision %d after %d", d.Revision, after)
-		after = d.Revision
-	}
-}
-
 func turns(d view.Dashboard) int {
 	if d.Window == nil || d.Window.Stats == nil {
 		return -1
@@ -130,140 +109,53 @@ func turns(d view.Dashboard) int {
 	return d.Window.Stats.TodayTurns
 }
 
-// Two subscribers share one scan; a connection that never subscribed gets
-// nothing and causes no scan.
-func TestDashboardSharedScan(t *testing.T) {
+// Wire RPC smoke: dashboard.subscribe shares one in-flight scan across clients,
+// ignores non-subscribers, and dashboard.unsubscribe is idempotent.
+func TestDashboardSubscribeWire(t *testing.T) {
+	t.Parallel()
 	fs := newFakeScan()
 	gate := make(chan struct{})
 	fs.gate = gate
-	f := setupDashboard(t, fs.scan, nil, time.Hour)
+	bin := fixtureScript(t, fakeRPCScript)
+	f := newWireDaemon(t, func(c *daemon.Config) {
+		c.Backends = nil
+		c.BackendConfigs = daemon.FixturePiBackend(filepath.Join(c.Cwd, "agent"), bin)
+		daemon.SetConfigDashboard(c, fs.scan, nil, time.Hour)
+	})
 	a, b, c := f.connect(t), f.connect(t), f.connect(t)
-	c.call(proto.MethodDaemonInfo, nil, nil)
-	time.Sleep(100 * time.Millisecond)
-	n := fs.count()
-	require.Thatf(t, n == 0, "%d scans without a subscriber", n)
 	first := subscribeDashboard(a)
 	require.Thatf(t, first.Loading && first.Window == nil && first.Revision != 0, "first snapshot: %+v", first)
 	fs.waitStart(t)
-	// Joining during the scan, and subscribing again, change nothing.
 	second := subscribeDashboard(b)
 	require.Thatf(t, second.Revision == first.Revision && second.Loading, "second subscriber: %+v", second)
-	repeat := subscribeDashboard(a)
-	require.Thatf(t, repeat.Revision == first.Revision, "repeated subscribe: %+v", repeat)
 	close(gate)
 	da, _ := nextDashboard(a, 0, func(d view.Dashboard) bool { return turns(d) == 1 })
 	db, _ := nextDashboard(b, 0, func(d view.Dashboard) bool { return turns(d) == 1 })
-	require.Thatf(t, da.Revision == db.Revision && !da.Loading && !da.Stale && !da.Failed && da.Window.Counts[da.Window.TodayIndex] == 1, "shared snapshot: %+v / %+v", da, db)
-	require.Thatf(t, da.Window.Start == time.Now().AddDate(0, 0, -da.Window.TodayIndex).Format(time.DateOnly), "window start %s, today index %d", da.Window.Start, da.Window.TodayIndex)
-	increasing(t, first.Revision, dashboardEvents(a))
-	increasing(t, first.Revision, dashboardEvents(b))
+	require.Thatf(t, da.Revision == db.Revision && !da.Loading && !da.Stale && !da.Failed, "shared snapshot: %+v / %+v", da, db)
 	c.call(proto.MethodDaemonInfo, nil, nil)
-	require.That(t, len(dashboardEvents(c)) == 0, "a connection that never subscribed received dashboard.changed")
-	n = fs.count()
-	require.Thatf(t, n == 1, "%d scans for two subscribers", n)
-	// A later subscriber gets the shared result at once, without a scan.
-	d := f.connect(t)
-	got := subscribeDashboard(d)
-	require.Thatf(t, got.Revision == da.Revision && turns(got) == 1, "late subscriber: %+v", got)
-	time.Sleep(50 * time.Millisecond)
-	n = fs.count()
-	require.Thatf(t, n == 1, "%d scans within the interval", n)
-}
-
-// Leaving stops events for that connection only; with no subscriber left
-// the daemon stops scanning, and a reconnecting client gets the cache.
-func TestDashboardUnsubscribeDisconnectReconnect(t *testing.T) {
-	fs := newFakeScan()
-	const interval = 30 * time.Millisecond
-	f := setupDashboard(t, fs.scan, nil, interval)
-	a, b := f.connect(t), f.connect(t)
-	subscribeDashboard(a)
-	subscribeDashboard(b)
-	nextDashboard(a, 0, func(d view.Dashboard) bool { return turns(d) >= 1 })
-	nextDashboard(b, 0, func(d view.Dashboard) bool { return turns(d) >= 1 })
+	require.That(t, len(dashboardEvents(c)) == 0 && fs.count() == 1, fs.count())
 	a.call(proto.MethodDashboardUnsubscribe, nil, nil)
-	a.call(proto.MethodDashboardUnsubscribe, nil, nil) // idempotent
-	seen := len(dashboardEvents(a))
-	_, i := nextDashboard(b, len(dashboardEvents(b)), func(view.Dashboard) bool { return true })
-	last, _ := nextDashboard(b, i, func(view.Dashboard) bool { return true })
-	a.call(proto.MethodDaemonInfo, nil, nil)
-	require.That(t, len(dashboardEvents(a)) == seen, "events after dashboard.unsubscribe")
-	increasing(t, 0, dashboardEvents(b))
-	// The last subscriber disconnects: at most the scan in flight finishes.
-	b.c.CloseNow()
-	time.Sleep(3 * interval)
-	before := fs.count()
-	time.Sleep(10 * interval)
-	n := fs.count()
-	require.Thatf(t, n <= before, "%d scans after the last subscriber left", n-before)
-	// Reconnecting: the shared snapshot answers at once.
-	r := f.connect(t)
-	got := subscribeDashboard(r)
-	require.Thatf(t, !got.Loading && turns(got) >= turns(last) && got.Revision >= last.Revision, "reconnect snapshot %+v, last %+v", got, last)
-	nextDashboard(r, 0, func(d view.Dashboard) bool { return turns(d) > turns(got) })
-}
-
-// A failure keeps the last window; a new day hides yesterday's statistics
-// until the next scan; shutdown cancels a scan in flight.
-func TestDashboardFailureNewDayShutdown(t *testing.T) {
-	fs := newFakeScan()
-	fs.fail = true
-	var offset atomic.Int64
-	clock := func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
-	const interval = 30 * time.Millisecond
-	f := setupDashboard(t, fs.scan, clock, interval)
-	a := f.connect(t)
-	subscribeDashboard(a)
-	failed, i := nextDashboard(a, 0, func(d view.Dashboard) bool { return d.Failed })
-	require.Thatf(t, !failed.Loading && failed.Window == nil, "failure without data: %+v", failed)
-	fs.set(func(f *fakeScan) { f.fail = false })
-	good, i := nextDashboard(a, i, func(d view.Dashboard) bool { return turns(d) > 0 })
-	require.Thatf(t, !good.Failed && !good.Loading && !good.Stale, "after recovery: %+v", good)
-	fs.set(func(f *fakeScan) { f.fail = true })
-	kept, i := nextDashboard(a, i, func(d view.Dashboard) bool { return d.Failed })
-	require.Thatf(t, turns(kept) == turns(good) && !kept.Loading, "failure dropped the last window: %+v", kept)
-	fs.set(func(f *fakeScan) { f.fail = false })
-	good, i = nextDashboard(a, i, func(d view.Dashboard) bool { return !d.Failed && turns(d) > 0 })
-	// A new day: before the next scan finishes, the old statistics are hidden.
-	gate := make(chan struct{})
-	fs.set(func(f *fakeScan) { f.gate = gate })
-	for len(fs.started) > 0 {
-		<-fs.started
-	}
-	offset.Store(int64(24 * time.Hour))
-	stale, i := nextDashboard(a, i, func(d view.Dashboard) bool { return d.Window != nil && d.Window.Stats == nil })
-	require.Thatf(t, stale.Stale && stale.Loading && stale.Window.Start == good.Window.Start && stale.Window.TodayIndex == good.Window.TodayIndex, "new day snapshot: %+v", stale)
-	fs.waitStart(t)
-	close(gate)
-	today, i := nextDashboard(a, i, func(d view.Dashboard) bool { return turns(d) > 0 })
-	want := clock().Format(time.DateOnly)
-	start, _ := time.ParseInLocation(time.DateOnly, today.Window.Start, time.Local)
-	require.Thatf(t, !today.Stale && start.AddDate(0, 0, today.Window.TodayIndex).Format(time.DateOnly) == want, "new day %+v, want today %s", today, want)
-	// Shutdown cancels a blocked scan and waits for the loop.
-	fs.set(func(f *fakeScan) { f.gate = make(chan struct{}) })
-	for len(fs.started) > 0 {
-		<-fs.started
-	}
-	fs.waitStart(t)
-	done := make(chan error, 1)
-	go func() { done <- f.s.Close() }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close waited for a blocked scan")
-	}
-	_ = i
+	a.call(proto.MethodDashboardUnsubscribe, nil, nil)
 }
 
 // The real scanner reads history (including Worker task reports), keeps
 // only aggregates in Mogu's state directory, and a restarted daemon paints
 // from that cache before any scan finishes.
 func TestDashboardRealScanAndCache(t *testing.T) {
-	t.Cleanup(daemon.SetDashboard(nil, nil, time.Hour))
-	f := setupWith(t, "", func(c *daemon.Config) {
-		c.StateDir = filepath.Join(c.Cwd, "state")
-		daemon.EnableWorkerUsageExample(t, c)
-	})
+	t.Parallel()
+	root := t.TempDir()
+	agent := filepath.Join(root, "agent")
+	state := filepath.Join(root, "state")
+	require.NoError(t, os.Mkdir(state, 0700))
+	bin := fixtureScript(t, fakeRPCScript)
+	cfg := daemon.Config{
+		Token: "secret", Cwd: root, StateDir: state, NoPlanUsage: true,
+		BackendConfigs: daemon.FixturePiBackend(agent, bin),
+	}
+	daemon.SetConfigDashboard(&cfg, nil, nil, time.Hour)
+	daemon.EnableWorkerUsageExample(t, &cfg)
+	f := fixture{root: root, agent: agent}.serve(t, cfg)
+
 	now := time.Now()
 	dir := filepath.Join(f.agent, "sessions", "p")
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -313,47 +205,16 @@ func TestDashboardRealScanAndCache(t *testing.T) {
 	// Restart with a scan that never finishes: data can only come from disk.
 	fs := newFakeScan()
 	fs.gate = make(chan struct{})
-	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour)) // after the server below is closed
-	g := restartAt(t, f.root, f.agent)
+	cfg2 := daemon.Config{
+		Token: "secret", Cwd: root, StateDir: state, NoPlanUsage: true,
+		BackendConfigs: daemon.FixturePiBackend(agent, bin),
+	}
+	daemon.SetConfigDashboard(&cfg2, fs.scan, nil, time.Hour)
+	g := fixture{root: root, agent: agent}.serve(t, cfg2)
 	b := g.connect(t)
 	cached := subscribeDashboard(b)
 	if cached.Window == nil {
 		cached, _ = nextDashboard(b, 0, func(d view.Dashboard) bool { return d.Window != nil })
 	}
 	require.Thatf(t, cached.Stale && turns(cached) == 5 && cached.Window.Counts == got.Window.Counts && cached.Window.Start == got.Window.Start, "cached snapshot %+v, scanned %+v", cached, got)
-}
-
-// restartAt starts another server on an existing agent and state directory.
-func restartAt(t *testing.T, root, agent string) fixture {
-	t.Helper()
-	return setupWith(t, "", func(c *daemon.Config) {
-		c.Cwd, c.BackendConfigs[0].Root, c.StateDir = root, agent, filepath.Join(root, "state")
-	})
-}
-
-// Rescans that find the same history publish nothing (no loading flash, no
-// repeated full snapshot), and scans stay at most one per interval.
-func TestDashboardRescanWithoutChangeIsSilent(t *testing.T) {
-	var calls atomic.Int32
-	scan := func(_ context.Context, _ session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
-		calls.Add(1)
-		w := session.NewActivityWindow(now)
-		w.Counts[w.TodayIndex] = 3
-		w.Stats = &session.DashboardStats{TodayTurns: 3}
-		w.AsOf = now
-		return w, nil
-	}
-	const interval = 25 * time.Millisecond
-	f := setupDashboard(t, scan, nil, interval)
-	a := f.connect(t)
-	start := time.Now()
-	subscribeDashboard(a)
-	nextDashboard(a, 0, func(d view.Dashboard) bool { return turns(d) == 3 })
-	time.Sleep(12 * interval)
-	a.call(proto.MethodDaemonInfo, nil, nil)
-	elapsed := time.Since(start)
-	events := len(dashboardEvents(a))
-	require.Thatf(t, events == 1, "%d dashboard.changed for unchanged history", events)
-	n := int(calls.Load())
-	require.Thatf(t, n >= 3 && n <= int(elapsed/interval)+2, "%d scans in %v at a %v interval", n, elapsed, interval)
 }

@@ -18,8 +18,12 @@ import (
 // A delayed native history flush is not an ACK. Restarting with either
 // view must preserve the original receipt and must not start a writer.
 func TestMultiBackendCodexLateReadback(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"accepted", "lost-ack"} {
-		t.Run(mode, func(t *testing.T) { codexLateReadback(t, mode == "lost-ack") })
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			codexLateReadback(t, mode == "lost-ack")
+		})
 	}
 }
 func codexLateReadback(t *testing.T, lost bool) {

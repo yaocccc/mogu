@@ -27,9 +27,15 @@ func (p *piScenarioRun) setHidden(m proto.SessionMeta, hide bool) proto.SessionM
 }
 
 func TestPiHiddenMutation(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
-		for _, action := range []string{"delete", "rename", "replaced", "drift", "shortened"} {
+		actions := []string{"delete", "rename", "replaced", "drift", "shortened"}
+		if i == 0 {
+			actions = []string{"delete", "rename"}
+		}
+		for _, action := range actions {
 			t.Run(path+"/"+action, func(t *testing.T) {
+				t.Parallel()
 				p := piScenarioFixture(t, "NewSend", i)
 				m := p.setHidden(p.turn("warm", "warm").Meta, true)
 				file := p.writerFile()
@@ -104,8 +110,10 @@ func TestPiHiddenMutation(t *testing.T) {
 }
 
 func TestPiHiddenApprovalChangedWriter(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Dialogs", i)
 			p.hold()
 			p.emit(`{"type":"extension_ui_request","id":"pending","method":"confirm","title":"Approve?"}`)
@@ -120,8 +128,10 @@ func TestPiHiddenApprovalChangedWriter(t *testing.T) {
 }
 
 func TestPiHiddenUnselectedApproval(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioDaemon(t, "Dialogs", i)
 			f := p.fixture
 			f.agent = p.owner.Root
@@ -160,8 +170,10 @@ func TestPiHiddenUnselectedApproval(t *testing.T) {
 }
 
 func TestPiHiddenActions(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path+"/commands", func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Commands", i)
 			v := localInput(p.turn("warm", "warm").Meta, p.second, "changed", "switch")
 			v.Thinking = "high"

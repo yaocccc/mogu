@@ -67,6 +67,7 @@ func controllerToolReader(t *testing.T, h *handle, kind string) {
 }
 
 func TestToolProjectionRequiresNativeOwner(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	h.displayViews = displayRegistry(t)
 	item := view.Item{Role: "tool", ToolName: "inspect"}
@@ -76,6 +77,7 @@ func TestToolProjectionRequiresNativeOwner(t *testing.T) {
 }
 
 func TestToolViewWorkerSnapshotLimits(t *testing.T) {
+	t.Parallel()
 	h, p := workerViewReader(t)
 	item := view.Item{ID: "parent", Role: "toolResult", ToolName: "worker", ToolID: "call"}
 	window := func(activities string) view.Item {
@@ -125,6 +127,7 @@ func TestToolViewWorkerSnapshotLimits(t *testing.T) {
 }
 
 func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
+	t.Parallel()
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")
 	bindColdPiHistory(t, h)

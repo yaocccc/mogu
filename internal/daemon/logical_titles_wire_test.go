@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -58,8 +59,27 @@ func writeColdPiTitle(t *testing.T, f fixture, id, prompt, name string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(body), 0600))
 }
 
+func coldPiFixture(t *testing.T) (fixture, daemon.Config) {
+	t.Helper()
+	root := t.TempDir()
+	agent := filepath.Join(root, "agent")
+	state := filepath.Join(root, "state")
+	require.NoError(t, os.MkdirAll(agent, 0700))
+	require.NoError(t, os.MkdirAll(state, 0700))
+	cfg := daemon.Config{
+		Token:          "secret",
+		Cwd:            root,
+		StateDir:       state,
+		NoPlanUsage:    true,
+		BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)),
+	}
+	return fixture{root: root, agent: agent}, cfg
+}
+
 func TestIndexedTitlesColdPiSearch(t *testing.T) {
-	f := setup(t, 0)
+	t.Parallel()
+	f, cfg := coldPiFixture(t)
+	f = f.serve(t, cfg)
 	w := f.connect(t)
 	writeColdPiTitle(t, f, "cold", "cold Pi preview", "")
 	q := proto.SessionsListParams{Indexed: true, Cwd: f.root, Query: "PI PREVIEW", Refresh: true}
@@ -76,7 +96,9 @@ func TestIndexedTitlesColdPiSearch(t *testing.T) {
 }
 
 func TestLogicalListColdPiTitles(t *testing.T) {
-	f := setup(t, 0)
+	t.Parallel()
+	f, cfg := coldPiFixture(t)
+	f = f.serve(t, cfg)
 	peer, logical := f.connectLogicalPair(t)
 	writeColdPiTitle(t, f, "named", "initial prompt", "Cold title")
 	writeColdPiTitle(t, f, "unnamed", "initial prompt", "")
@@ -121,7 +143,8 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 }
 
 func TestMultiBackendColdPiRenameWire(t *testing.T) {
-	cfg := recoveryPiConfig(t)
+	t.Parallel()
+	_, cfg := coldPiFixture(t)
 	root, agent := cfg.Cwd, cfg.BackendConfigs[0].Root
 	file := filepath.Join(agent, "sessions", "proj", "original.jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
@@ -133,18 +156,18 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 	w := recoveryPeer(t, f)
 	list := func(id string) proto.SessionSummary {
 		t.Helper()
-		until := time.Now().Add(4 * time.Second)
-		for time.Now().Before(until) {
+		var got proto.SessionSummary
+		waitFor(t, 4*time.Second, "missing indexed fixture", func() bool {
 			r := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: root})
 			for _, s := range r.Sessions {
 				if s.File == file && (id == "" || s.LogicalID == id) {
-					return s
+					got = s
+					return true
 				}
 			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatal("missing indexed fixture")
-		return proto.SessionSummary{}
+			return false
+		})
+		return got
 	}
 	id := list("").LogicalID
 	const name = "Renamed fork"

@@ -58,6 +58,7 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 // Never wait on a catalog miss to turn an ineligible steer into an
 // eligible one. Its target could be gone or replaced by then.
 func TestUnsupportedInputSkipsModelLookup(t *testing.T) {
+	t.Parallel()
 	d := drivertest.New(drivertest.Config{Kind: "pi"})
 	f := newCatalogActor(t, d)
 	f.h.file = ""
@@ -109,6 +110,7 @@ func (b *retryCatalogBinding) Close() error {
 }
 
 func TestPiExitFencesUnsettledDispatch(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}
 	f := newCatalogActor(t, d)
@@ -142,6 +144,7 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 }
 
 func TestPiRetryCatalogAfterResume(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}
 	h := newCatalogActor(t, d).h
@@ -208,6 +211,7 @@ func (d *heldCatalog) Models(ctx context.Context, cwd string) ([]driver.RouteMod
 }
 
 func TestAutomaticReleaseParksRequestsWithoutBackendPolicy(t *testing.T) {
+	t.Parallel()
 	f := newCatalogActor(t, drivertest.New(drivertest.Config{Kind: "pi"}))
 	h := f.h
 	h.confirmNeutralIdle()
@@ -226,6 +230,7 @@ func TestAutomaticReleaseParksRequestsWithoutBackendPolicy(t *testing.T) {
 }
 
 func TestPiCatalogReplyAfterRetirement(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	slow := &heldCatalog{
 		executionFake: &executionFake{

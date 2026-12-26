@@ -65,16 +65,49 @@ func handoffPeerScripts(t *testing.T) (string, string) {
 
 func edgeBackendConfig(t *testing.T) daemon.Config {
 	t.Helper()
-	root, agent, cx := mixedBackendDirs(t, "agent")
-	piBin, cxBin := handoffPeerScripts(t)
+	root := wireTestRoot(t)
+	home := filepath.Join(root, "home")
+	agent := filepath.Join(root, "agent")
+	cx := filepath.Join(root, "cx")
+	for _, p := range []string{home, agent, cx} {
+		require.NoError(t, os.Mkdir(p, 0700))
+	}
+	piTarget, cxTarget := handoffPeerScripts(t)
+	fakeRPC := fixtureScript(t, fakeRPCScript)
+	env := map[string]string{
+		"HOME":                home,
+		"CODEX_HOME":          cx,
+		"MOGU_TEST_DIR":       root,
+		"PI_CODING_AGENT_DIR": agent,
+	}
+	// Avoid booting Python twice (handoff_pi.py -> execv fake_rpc.py) in the
+	// common path; delegate to handoff_pi.py only for reserved-header mode.
+	piBin := filepath.Join(root, "pi-edge")
+	piScript := "#!/bin/sh\n" +
+		"export CODEX_HOME=" + shellQuote(cx) + "\n" +
+		"export HOME=" + shellQuote(home) + "\n" +
+		"export MOGU_TEST_DIR=" + shellQuote(root) + "\n" +
+		"export PI_CODING_AGENT_DIR=" + shellQuote(agent) + "\n" +
+		"case \" $* \" in\n" +
+		"  *\" --fixture-reserved \"*) exec " + shellQuote(piTarget) + " \"$@\" ;;\n" +
+		"esac\n" +
+		"if [ \"$MOGU_TEST_DEFER_PI_HEADER\" = \"1\" ]; then\n" +
+		"  exec " + shellQuote(piTarget) + " \"$@\"\n" +
+		"fi\n" +
+		"export MOGU_TEST_EMPTY_SESSION=1\n" +
+		"exec " + shellQuote(fakeRPC) + " \"$@\"\n"
+	require.NoError(t, os.WriteFile(piBin, []byte(piScript), 0700))
+	cxBin := wrappedFixtureBin(t, root, "cx-edge", cxTarget, env)
 	writeTransferModels(t, agent, 200000)
-	return daemon.Config{
+	cfg := daemon.Config{
 		Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, NoPlanUsage: true,
 		BackendConfigs: []daemon.BackendConfig{
 			{ID: "pi", Driver: "pi", Enabled: true, Root: agent, Bin: piBin},
 			{ID: "cx", Driver: "codex", Enabled: true, Root: cx, Bin: cxBin},
 		},
 	}
+	daemon.SetConfigHome(&cfg, home)
+	return cfg
 }
 
 func edgeBackendFixture(t *testing.T, configure ...func(*daemon.Config)) edgeFixture {
@@ -90,6 +123,25 @@ func edgeBackendFixture(t *testing.T, configure ...func(*daemon.Config)) edgeFix
 	ef := edgeFixture{fixture: f, cxHome: cx, w: w, cfg: cfg, stop: stop}
 	ef.bindEdgeRoutes(pv.Routes)
 	require.That(t, ef.pi != "" && ef.cx != "", pv.Routes)
+	return ef
+}
+
+// piEdgeFixture configures only the Pi backend from edgeBackendConfig so
+// Pi-only tests skip spawning unused Codex app-server metadata processes.
+func piEdgeFixture(t *testing.T, configure ...func(*daemon.Config)) edgeFixture {
+	t.Helper()
+	cfg := edgeBackendConfig(t)
+	cfg.BackendConfigs = cfg.BackendConfigs[:1]
+	root := cfg.Cwd
+	for _, setup := range configure {
+		setup(&cfg)
+	}
+	f, stop := recoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
+	ef := edgeFixture{fixture: f, w: w, cfg: cfg, stop: stop}
+	ef.bindEdgeRoutes(pv.Routes)
+	require.That(t, ef.pi != "", pv.Routes)
 	return ef
 }
 
@@ -208,9 +260,9 @@ func edgeAnswer(w *wire, h string, d proto.Dialog) {
 }
 
 // The Pi preview omits input. Only the live peer can confirm image support.
-func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
+func reopenPiAfterText(t *testing.T, extra ...func(*daemon.Config)) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
-	e := queueEdgeFixture(t)
+	e := piEdgeFixture(t, extra...)
 	info := e.newEdgeSession(e.pi, "new-pi")
 	e.submitCompleted(t, info.Session, e.pi, "text", "hello")
 	e.await(t, "new-pi", "bound")
@@ -220,6 +272,7 @@ func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
 }
 
 func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
+	t.Parallel()
 	e, m := reopenPiAfterText(t)
 	img := view.Image{MimeType: "image/png", Data: journeyPNG}
 	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "see attached", Images: []view.Image{img}, Intent: "next"})
@@ -232,14 +285,17 @@ func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
 }
 
 func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
-	t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
-	e, m := reopenPiAfterText(t)
+	t.Parallel()
+	e, m := reopenPiAfterText(t, func(c *daemon.Config) {
+		withFixtureEnv(t, c, map[string]string{"MOGU_TEST_PI_TEXT_ONLY": "1"})
+	})
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}, Intent: "next"})
 	_, prompts := e.piCalls(t)
 	require.That(t, op.State == "failed" && op.Reason == "unsupported_images" && slices.Equal(prompts, []string{"hello"}), op, prompts)
 }
 
 func TestMultiBackendQueueRoundTripFIFO(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	writer := e.connect(t)
@@ -286,15 +342,20 @@ func TestMultiBackendQueueRoundTripFIFO(t *testing.T) {
 }
 
 func TestPiAbortSettledBeforeAck(t *testing.T) {
+	t.Parallel()
 	for _, earlyIdle := range []bool{true, false} {
-		t.Run("early-idle-"+strconv.FormatBool(earlyIdle), func(t *testing.T) { piAbortBarrier(t, earlyIdle) })
+		t.Run("early-idle-"+strconv.FormatBool(earlyIdle), func(t *testing.T) {
+			t.Parallel()
+			piAbortBarrier(t, earlyIdle)
+		})
 	}
 }
 
 func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	t.Helper()
-	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
-	e := queueEdgeFixture(t)
+	e := piEdgeFixture(t, func(c *daemon.Config) {
+		withFixtureEnv(t, c, map[string]string{"MOGU_TEST_ABORT_BARRIER": "1"})
+	})
 	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
 	h := o.Session.Session
 	e.w.snapshot(h)
@@ -330,6 +391,7 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 }
 
 func TestMultiBackendQueueStopEdges(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"failed", "native_aborted", "settled_aborted", "abort", "force_close"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)

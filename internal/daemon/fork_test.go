@@ -89,6 +89,7 @@ func (w *wire) forkSource(prompts ...string) proto.SessionInfo {
 }
 
 func TestForkLiveAndCold(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a, b := f.connect(t), f.connect(t)
 	i := a.forkSource("FORK_TURN_TWO", "FORK_TURN_THREE")
@@ -169,6 +170,7 @@ func TestForkLiveAndCold(t *testing.T) {
 
 // While a turn streams, earlier turns can be forked; the running one cannot.
 func TestForkWhileRunning(t *testing.T) {
+	t.Parallel()
 	a := setup(t, 0).connect(t)
 	i := a.forkSource("FORK_EARLIER")
 	usersUntil(a, i.Session, 2, func(s proto.Snapshot) bool { return !s.Meta.Busy })
@@ -185,6 +187,7 @@ func TestForkWhileRunning(t *testing.T) {
 
 // A reply that stopped at an unanswered tool call is not a forkable turn.
 func TestForkIncompleteReply(t *testing.T) {
+	t.Parallel()
 	a := setup(t, 0).connect(t)
 	i := a.forkSource("/mogu-incomplete")
 	usersUntil(a, i.Session, 2, func(s proto.Snapshot) bool { return !s.Meta.Busy })
@@ -196,6 +199,7 @@ func TestForkIncompleteReply(t *testing.T) {
 
 // The history shown when choosing must still be the history on disk.
 func TestForkRejectsChangedHistory(t *testing.T) {
+	t.Parallel()
 	a := setup(t, 0).connect(t)
 	i := a.forkSource("FORK_TURN_TWO", "FORK_TURN_THREE")
 	usersUntil(a, i.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })

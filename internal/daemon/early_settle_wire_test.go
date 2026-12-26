@@ -14,6 +14,7 @@ import (
 )
 
 func TestSettleBeforeSubmitReply(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "scope", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	capture := &captureRouteFake{fake, make(chan driver.Binding, 1)}

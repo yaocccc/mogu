@@ -36,11 +36,13 @@ func codexStreamConfig(t *testing.T, script string) (daemon.Config, string, *cod
 	for _, p := range []string{home, cx, cwd} {
 		require.NoError(t, os.Mkdir(p, 0700))
 	}
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", cx)
-	bin := fixtureScript(t, script)
+	bin := wrappedFixtureBin(t, root, "cx-stream", fixtureScript(t, script), map[string]string{
+		"HOME":       home,
+		"CODEX_HOME": cx,
+	})
 	d := newWireCodex(t, cx, bin)
 	cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: cwd, NoPlanUsage: true}
+	daemon.SetConfigHome(&cfg, home)
 	return cfg, cx, d
 }
 

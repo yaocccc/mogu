@@ -50,6 +50,7 @@ func pluginRouteDriver(t *testing.T, h *handle) *contextRouteReader {
 }
 
 func TestPluginSessionContextRouteRetry(t *testing.T) {
+	t.Parallel()
 	d := &contextRouteReader{Driver: drivertest.New(drivertest.Config{Kind: "pi", Namespace: "second"})}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "second", Kind: "pi", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
@@ -147,6 +148,7 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 }
 
 func TestPluginSessionContextRoute(t *testing.T) {
+	t.Parallel()
 	h, p := pluginColdFixture(t, privateStateDir(t))
 	read := pluginContextRead(t, h, p)
 	key := h.nativeRef.Key

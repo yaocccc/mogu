@@ -64,12 +64,14 @@ func waitOpState(t *testing.T, c *wire, opID string, want func(proto.OperationSt
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	var last proto.OperationStatus
+	delay := time.Millisecond
 	for time.Now().Before(deadline) {
 		last = callResult[proto.OperationStatus](c, proto.MethodOperationsGet, proto.OperationRef{OperationID: opID})
 		if want(last) {
 			return last
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(delay)
+		delay = min(delay*2, 10*time.Millisecond)
 	}
 	t.Fatalf("operation %s did not reach expected state; last=%+v", opID, last)
 	return last
@@ -1190,9 +1192,11 @@ func TestAgyWireDeferredHistoricalImagesNoStarvation(t *testing.T) {
 	cwd := filepath.Join(base, "work")
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
 
-	// Seed 20 turns with 20 x 4 MiB PNGs = 80 MiB total (>64 MiB legacy global cap).
-	const turns = 20
-	const imgBytes = 4 << 20
+	// Seed turns with PNGs above the deferred threshold (full 20 x 4 MiB = 80 MiB under MOGU_STRESS=1).
+	turns, imgBytes := 4, 300<<10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		turns, imgBytes = 20, 4<<20
+	}
 	seedScript := `
 import json, os, sqlite3, sys, urllib.parse
 root, cwd, turns, img_bytes = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
@@ -1287,16 +1291,18 @@ sconn.close()
 		return full
 	}
 
-	// 1. Newest user image (turn 19, index 38) is deferred (not starved!) and hydrates cleanly.
-	newestLocal := 38 - snap.ItemBase
+	// 1. Newest user image is deferred (not starved!) and hydrates cleanly.
+	newestTurn := turns - 1
+	newestIdx := newestTurn * 2
+	newestLocal := newestIdx - snap.ItemBase
 	require.That(t, newestLocal >= 0 && newestLocal < len(snap.Items), snap.ItemBase, len(snap.Items))
 	newestStub := snap.Items[newestLocal]
-	require.That(t, newestStub.Role == "user" && newestStub.ID == "step-38", newestStub)
-	newestFull := fetchDeferred(38, newestStub)
-	require.That(t, newestFull.Text == "turn-19" && len(newestFull.Images) == 1 && newestFull.Images[0].MimeType == "image/png", newestFull.Text, len(newestFull.Images))
+	require.That(t, newestStub.Role == "user" && newestStub.ID == fmt.Sprintf("step-%d", newestIdx), newestStub)
+	newestFull := fetchDeferred(newestIdx, newestStub)
+	require.That(t, newestFull.Text == fmt.Sprintf("turn-%d", newestTurn) && len(newestFull.Images) == 1 && newestFull.Images[0].MimeType == "image/png", newestFull.Text, len(newestFull.Images))
 	decodedNewest, err := base64.StdEncoding.DecodeString(newestFull.Images[0].Data)
 	require.NoError(t, err)
-	require.That(t, len(decodedNewest) == imgBytes && decodedNewest[8] == 19, len(decodedNewest), decodedNewest[8])
+	require.That(t, len(decodedNewest) == imgBytes && decodedNewest[8] == byte(newestTurn%251), len(decodedNewest), decodedNewest[8])
 
 	// 2. Scroll back to index 0 (turn 0) via session.history -> oldest image ALSO loads cleanly (no 64 MiB starvation!).
 	before := snap.ItemBase
@@ -1353,6 +1359,6 @@ sconn.close()
 		}
 		return false
 	})
-	// Expect exactly 42 total messages (20 seeded turns + 1 live turn = 42 records; zero duplicate user item).
-	require.That(t, settled.Meta.MessageCount == 42, settled.Meta.MessageCount)
+	// Expect exactly turns*2+2 total messages (seeded turns + 1 live turn; zero duplicate user item).
+	require.That(t, settled.Meta.MessageCount == turns*2+2, settled.Meta.MessageCount)
 }

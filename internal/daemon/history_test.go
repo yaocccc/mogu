@@ -16,6 +16,7 @@ import (
 )
 
 func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
+	t.Parallel()
 	for _, budget := range []int{minHistoryBytes, defaultHistoryBytes, maxHistoryBytes} {
 		limit := maxHistoryItems
 		if budget > defaultHistoryBytes {
@@ -49,6 +50,7 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 }
 
 func TestOlderHistoryPageSize(t *testing.T) {
+	t.Parallel()
 	for _, size := range []int{40, 4096} {
 		var h handle
 		h.snapshot = proto.Snapshot{Revision: 8}
@@ -93,6 +95,7 @@ func (h *handle) publishTestWindow(p proto.Patch, next []view.Item) {
 }
 
 func TestWindowStreamKeepsCompleteTail(t *testing.T) {
+	t.Parallel()
 	h := handle{subs: map[*peer]*transcriptWindow{}}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "old", Text: strings.Repeat("x", defaultHistoryBytes-10)}, {ID: "tail", Role: "assistant", Text: "start"}}}
 	early, complete := h.attachTestWindow(defaultHistoryBytes, false)
@@ -119,6 +122,7 @@ func TestWindowStreamKeepsCompleteTail(t *testing.T) {
 }
 
 func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
+	t.Parallel()
 	items := []view.Item{
 		{ID: "stream", Role: "assistant", Text: strings.Repeat("s", defaultHistoryBytes) + "!"},
 		{ID: "tool", Role: "tool", HasResult: true, Text: strings.Repeat("x", 1<<20)},
@@ -167,6 +171,7 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 }
 
 func TestWindowPatchSizeAndDefaultSubscriber(t *testing.T) {
+	t.Parallel()
 	h := handle{subs: map[*peer]*transcriptWindow{}}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "a", Role: "assistant"}}}
 	w, _ := h.attachTestWindow(minHistoryBytes, false)
@@ -207,6 +212,7 @@ func TestWindowPatchSizeAndDefaultSubscriber(t *testing.T) {
 }
 
 func TestWindowRollingStreamReplacement(t *testing.T) {
+	t.Parallel()
 	var items []view.Item
 	for i := range streamRows {
 		items = append(items, view.Item{ID: fmt.Sprint(i), Role: "assistant", Text: fmt.Sprintf("progress %d", i)})
@@ -226,6 +232,7 @@ func TestWindowRollingStreamReplacement(t *testing.T) {
 }
 
 func TestWindowOversizedRunningToolReplacement(t *testing.T) {
+	t.Parallel()
 	prefix := []view.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "done"}}
 	h := handle{subs: map[*peer]*transcriptWindow{}}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: prefix}
@@ -277,6 +284,7 @@ func TestWindowOversizedRunningToolReplacement(t *testing.T) {
 }
 
 func TestWindowLiveDeferredPreviews(t *testing.T) {
+	t.Parallel()
 	large := strings.Repeat("中文<>&", 10000)
 	var h handle
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{
@@ -304,6 +312,7 @@ func TestWindowLiveDeferredPreviews(t *testing.T) {
 }
 
 func TestWindowDeferredControlStrings(t *testing.T) {
+	t.Parallel()
 	padding := strings.Repeat("x", defaultHistoryBytes)
 	hidden := strings.Repeat("hidden", 200)
 	var h handle
@@ -322,6 +331,7 @@ func TestWindowDeferredControlStrings(t *testing.T) {
 }
 
 func TestWindowParallelToolProgress(t *testing.T) {
+	t.Parallel()
 	var h handle
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{
 		{ID: "u", Role: "user", Text: "prompt"},
@@ -386,6 +396,7 @@ func runningWorkerBatch() view.Item {
 }
 
 func TestWindowWorkerProgressWithFollowingItem(t *testing.T) {
+	t.Parallel()
 	// The worker is larger than the page, and is no longer the last item.
 	worker := runningWorkerBatch()
 	h := handle{subs: map[*peer]*transcriptWindow{}}

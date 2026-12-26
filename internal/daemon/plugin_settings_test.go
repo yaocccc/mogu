@@ -15,6 +15,7 @@ import (
 )
 
 func TestEmptyPluginToolViews(t *testing.T) {
+	t.Parallel()
 	var zero pluginBridge
 	r := zero.toolViews()
 	require.That(t, r != nil && r == (*pluginBridge)(nil).toolViews())
@@ -29,6 +30,7 @@ func TestEmptyPluginToolViews(t *testing.T) {
 }
 
 func TestPluginSettingsQuotaDiscoveryBudget(t *testing.T) {
+	t.Parallel()
 	dir := privateStateDir(t)
 	plugins := filepath.Join(dir, "plugins")
 	require.NoError(t, os.MkdirAll(plugins, 0700))
@@ -77,6 +79,7 @@ func TestPluginSettingsQuotaDiscoveryBudget(t *testing.T) {
 }
 
 func TestUsageSettingsAdmission(t *testing.T) {
+	t.Parallel()
 	dir := privateStateDir(t)
 	s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}})
 	require.NoError(t, err)
@@ -141,6 +144,7 @@ func TestUsageSettingsAdmission(t *testing.T) {
 }
 
 func TestPluginSettingsWaitAndShutdown(t *testing.T) {
+	t.Parallel()
 	s, err := New(Config{Token: "test", StateDir: filepath.Join(t.TempDir(), "state"), BackendConfigs: []BackendConfig{}, NoPlanUsage: true})
 	require.NoError(t, err)
 	p := &peer{s: s, ctx: t.Context(), out: make(chan outgoing, 4)}
@@ -183,6 +187,7 @@ func TestPluginSettingsWaitAndShutdown(t *testing.T) {
 }
 
 func TestPluginsListPendingWaitBounded(t *testing.T) {
+	t.Parallel()
 	dir := privateStateDir(t)
 	s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}, NoPlanUsage: true})
 	require.NoError(t, err)

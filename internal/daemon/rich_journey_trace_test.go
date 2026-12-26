@@ -52,7 +52,7 @@ func openJourney(t *testing.T, cfg daemon.Config) (edgeFixture, map[string]strin
 	t.Helper()
 	f, stop := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
-	e := edgeFixture{fixture: f, w: w, cxHome: os.Getenv("CODEX_HOME"), stop: stop}
+	e := edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[1].Root, stop: stop}
 	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: f.root})
 	routes := map[string]string{}
 	for _, r := range pv.Routes {
@@ -150,8 +150,10 @@ func journeyPersistedItems(t *testing.T, hot proto.Snapshot, seeded bool) []view
 
 // Compare each independent native projection before and after restart.
 func TestMultiBackendRichJourneyTrace(t *testing.T) {
+	t.Parallel()
 	for _, origin := range []string{"pi", "cx"} {
 		t.Run(origin, func(t *testing.T) {
+			t.Parallel()
 			cfg := richJourneyConfig(t, origin)
 			e, routes, id, o := openJourney(t, cfg)
 			w := e.w
@@ -167,14 +169,22 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			if origin == "pi" {
 				users[0] += " [image1]"
 			} // Pi numbers inline attachments in its display text.
-			for n := 2; n <= 18; n++ {
+			// Exercise all distinct journey transitions (seeded origin -> origin
+			// turn -> handoff to other -> tool turn on other -> follow-up on other
+			// -> handoff back to origin -> follow-up on origin). Run the full 17-turn
+			// soak when MOGU_STRESS=1.
+			totalTurns, handoffOut, toolAt, handoffBack := 7, 3, 4, 6
+			if os.Getenv("MOGU_STRESS") == "1" {
+				totalTurns, handoffOut, toolAt, handoffBack = 18, 11, 12, 16
+			}
+			for n := 2; n <= totalTurns; n++ {
 				dest := origin
-				if n >= 11 && n <= 15 {
+				if n >= handoffOut && n < handoffBack {
 					dest = other
 				}
 				text := fmt.Sprintf("turn %02d", n)
 				body := text
-				if n == 11 || n == 16 {
+				if n == handoffOut || n == handoffBack {
 					draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 						Session: h, TargetBackend: dest,
 					})
@@ -188,7 +198,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					users = nil
 					body = draft.Text + text
 				}
-				toolTurn := n == 12
+				toolTurn := n == toolAt
 				if toolTurn {
 					if dest == "pi" {
 						text = "/mogu-big"
@@ -233,7 +243,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				// A Pi draft publishes its owner on the first confirmed native
 				// projection, not necessarily when the operation completes.
 				require.That(t, last.Meta.LogicalID == ids[len(ids)-1] && last.Meta.Source == dest, last.Meta)
-				if n == 10 || n == 15 || n == 18 {
+				if n == handoffOut-1 || n == handoffBack-1 || n == totalTurns {
 					require.That(t, last.Items[len(last.Items)-2].MessageIndex > 0, last.Meta)
 					hot = append(hot, last)
 				}
@@ -269,11 +279,13 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				return [4]int{len(inputs), e.cxCount(t, "turn/start"), starts(t, e.root), e.cxCount(t, "thread/resume") + e.cxCount(t, "create")}
 			}
 			before := counts()
-			wantPi := 5
+			otherTurns := handoffBack - handoffOut
+			originTurns := (totalTurns - 1) - otherTurns
+			wantPi := otherTurns
 			if origin == "pi" {
-				wantPi = 12
+				wantPi = originTurns
 			}
-			require.That(t, before[0] == wantPi && before[1] == 17-wantPi && len(edgeFileSet(t, filepath.Join(cfg.BackendConfigs[0].Root, "sessions"))) == before[2] && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == before[3] && before[2]+before[3] == 3, "extra writer/send", before)
+			require.That(t, before[0] == wantPi && before[1] == (totalTurns-1)-wantPi && len(edgeFileSet(t, filepath.Join(cfg.BackendConfigs[0].Root, "sessions"))) == before[2] && len(edgeFileSet(t, filepath.Join(e.cxHome, "fixture-threads"))) == before[3] && before[2]+before[3] == 3, "extra writer/send", before)
 			e.stop()
 			f, _ := recoveryDaemon(t, cfg)
 			w = recoveryPeer(t, f)

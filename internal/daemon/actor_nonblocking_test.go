@@ -28,7 +28,8 @@ func slowExitPi(t *testing.T, linger time.Duration) string {
 // exit stops taking frames, so the next frame for it used to hold every
 // later frame of the connection, including those for other sessions.
 func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
-	f := setupPi(t, 0, slowExitPi(t, 500*time.Millisecond))
+	t.Parallel()
+	f := setupPi(t, 0, slowExitPi(t, 200*time.Millisecond))
 	w := f.connect(t)
 	a, b := w.create(), w.create()
 	w.snapshot(a.Session)
@@ -63,7 +64,8 @@ func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
 // for a free connection or for the disk, the session actor used to wait with
 // it, and the next frame for that session then held the dispatcher.
 func TestSlowIndexReadKeepsOtherSessionsResponsive(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	hold := daemon.InstallTailGate(e.s)
 	a := e.warmPi(t, "warm", "warm")
 	b := e.newEdgeSession(e.pi, "other")
@@ -107,6 +109,7 @@ func lockIndex(t *testing.T, state string) {
 // another connection, in production on fsync), reads for other sessions used
 // to queue behind it on the same database connection.
 func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "state")
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
 	w := f.connect(t)
@@ -131,6 +134,7 @@ func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
 // it waits the actor takes nothing, so the next frame for that session used
 // to hold the dispatcher, and with it every later frame of the connection.
 func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "state")
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
 	w := f.connect(t)

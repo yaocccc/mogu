@@ -27,6 +27,7 @@ func nextCodexPost(t *testing.T, h *handle) func() {
 }
 
 func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)

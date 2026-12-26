@@ -7,6 +7,7 @@ import (
 )
 
 func TestNativeNameReleasesAlias(t *testing.T) {
+	t.Parallel()
 	h, _ := pluginColdFixture(t, "")
 	for _, name := range []string{"new", "same", ""} {
 		require.NoError(t, h.s.index.Rename(t.Context(), h.logicalID, "same"))

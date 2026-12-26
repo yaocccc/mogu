@@ -16,6 +16,7 @@ import (
 )
 
 func TestCodexCompactColdRejectedAndLiveSucceeds(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	blockOldSessionLocks(t, filepath.Join(e.root, "home"))
 	m := discoveredCodex(t, e)
@@ -53,6 +54,7 @@ func TestCodexCompactColdRejectedAndLiveSucceeds(t *testing.T) {
 }
 
 func TestCodexCompactBusyAndAbort(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live")
@@ -85,6 +87,7 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 }
 
 func TestCodexCompactSurvivesDisconnect(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live")
@@ -104,6 +107,7 @@ func TestCodexCompactSurvivesDisconnect(t *testing.T) {
 }
 
 func TestCodexCompactHandoffTarget(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	m := reviewHandoff(t, e)
 	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
@@ -118,6 +122,7 @@ func TestCodexCompactHandoffTarget(t *testing.T) {
 }
 
 func TestPiCompactInstructions(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := appliedPiSession(t, w)
@@ -131,6 +136,7 @@ func TestPiCompactInstructions(t *testing.T) {
 }
 
 func TestCodexCompactFailure(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"failTurn", "lostTurnAck"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
@@ -155,7 +161,7 @@ import json, os, pathlib, subprocess, sys, time
 root = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 gate = root / 'hold-compact'
 entered = root / 'compact-entered'
-proc = subprocess.Popen([sys.executable, ` + `r"` + base + `"` + `] + sys.argv[1:], stdin=subprocess.PIPE)
+proc = subprocess.Popen([` + `r"` + base + `"` + `] + sys.argv[1:], stdin=subprocess.PIPE)
 try:
     for line in sys.stdin:
         q = json.loads(line)
@@ -178,8 +184,11 @@ finally:
 }
 
 func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
-	e := edgeBackendFixture(t, func(c *daemon.Config) {
-		c.BackendConfigs[0].Bin = heldPiCompactScript(t, c.BackendConfigs[0].Bin)
+	t.Parallel()
+	e := piEdgeFixture(t, func(c *daemon.Config) {
+		c.BackendConfigs[0].Bin = wrappedFixtureBin(t, c.Cwd, "pi-compact-hold", heldPiCompactScript(t, c.BackendConfigs[0].Bin), map[string]string{
+			"MOGU_TEST_DIR": c.Cwd,
+		})
 	})
 	p := piScenarioRun{t: t, edgeFixture: e}
 	readySession := func(name string) proto.SessionMeta {

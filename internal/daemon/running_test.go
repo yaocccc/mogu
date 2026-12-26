@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,9 +14,80 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+type runningFakeDriver struct {
+	*captureRouteFake
+}
+
+type runningFakeBinding struct {
+	driver.Binding
+}
+
+func (runningFakeBinding) Commands(context.Context) ([]driver.Command, error) {
+	return []driver.Command{{Name: "ping", Source: "fake"}}, nil
+}
+
+func (b runningFakeBinding) ConfirmIdle(ctx context.Context) (bool, error) {
+	return b.Binding.(driver.IdleChecker).ConfirmIdle(ctx)
+}
+
+func (b runningFakeBinding) SendWritten(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.Receipt, error) {
+	return b.Binding.(driver.WriteBarrier).SendWritten(ctx, in, written)
+}
+
+func (b runningFakeBinding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
+	return b.Binding.(driver.LiveHistoryReader).ReadLiveHistory(ctx, after)
+}
+
+func (b runningFakeBinding) LiveModels(ctx context.Context, list *driver.ModelList) ([]driver.RouteModel, error) {
+	return b.Binding.(driver.LiveCatalog).LiveModels(ctx, list)
+}
+
+func (*runningFakeDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{RetireUnwatched: true}
+}
+
+func (d *runningFakeDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.captureRouteFake.Open(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return runningFakeBinding{b}, nil
+}
+
+func newRunningFakeDaemonKind(t *testing.T, kind string, edit ...func(*daemon.Config)) (fixture, *runningFakeDriver, string) {
+	t.Helper()
+	fk := drivertest.New(drivertest.Config{
+		Kind:      kind,
+		Namespace: "running",
+		Models:    []driver.Model{{Provider: "p", ID: "m"}},
+	})
+	drv := &runningFakeDriver{&captureRouteFake{Fake: fk, opened: make(chan driver.Binding, 8)}}
+	reg, err := driver.NewRegistry(driver.Instance{
+		ID:           kind,
+		Kind:         kind,
+		Driver:       drv,
+		Health:       driver.Ready,
+		Capabilities: driver.Capabilities{Commands: true},
+	})
+	require.NoError(t, err)
+	opts := append([]func(*daemon.Config){func(c *daemon.Config) { c.Backends = reg }}, edit...)
+	f := newWireDaemon(t, opts...)
+	w := f.connect(t)
+	pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil)
+	require.That(t, len(pv.Routes) == 1, pv)
+	return f, drv, pv.Routes[0].RouteID
+}
+
+func newRunningFakeDaemon(t *testing.T, edit ...func(*daemon.Config)) (fixture, *runningFakeDriver, string) {
+	t.Helper()
+	return newRunningFakeDaemonKind(t, "fake", edit...)
+}
 
 const blankPi = "../../tests/fake_daemon_blank.py"
 
@@ -64,11 +136,13 @@ func saved(t *testing.T, w *wire) proto.SessionInfo {
 func waitFor(t *testing.T, d time.Duration, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(d)
+	delay := time.Millisecond
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out: " + what)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(delay)
+		delay = min(delay*2, 10*time.Millisecond)
 	}
 }
 
@@ -84,11 +158,15 @@ func appliedPiSession(t *testing.T, w *wire) proto.SessionInfo {
 
 // Running sessions are daemon state; a history view is private to its client.
 func TestOnlyRunningSessionsAreListed(t *testing.T) {
-	f := setup(t, 0)
+	t.Parallel()
+	f, drv, route := newRunningFakeDaemon(t)
 	a, b := f.connect(t), f.connect(t)
-	i := appliedPiSession(t, a)
+	i := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "c1", RouteID: route, Cwd: f.root}).Session
+	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, proto.SubmitParams{Session: i.Session, RouteID: route, OperationID: "t1", Intent: "next", Text: "first turn"})
+	bind := <-drv.opened
+	require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
+	a.waitCompleted(t, &op, op.OperationID, 3*time.Second, "turn settled")
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
-	gone(t, pidOf(t, i))
 	b.call(proto.MethodDaemonInfo, nil, nil)
 	b.events = nil
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
@@ -112,88 +190,73 @@ func TestOnlyRunningSessionsAreListed(t *testing.T) {
 	require.That(t, joined.Session.Session == opened.Session.Session, "second client got a separate handle")
 }
 
-// An unwatched view lives only for the grace period, then is gone; opening
-// by logical ID works again. An explicit unsubscribe drops it at once.
+// Wire-level cold view reopen & explicit unsubscribe without starting a writer
+// (ColdGrace timer expiry and reconnect grace are verified in synctest by TestColdViewGraceAndReopenTimers).
 func TestColdViewGraceAndReopen(t *testing.T) {
-	f := setupWith(t, "", func(c *daemon.Config) { c.ColdGrace = 150 * time.Millisecond })
-	a := f.connect(t)
-	i := saved(t, a)
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
-	ref := proto.SessionRef{Session: opened.Session.Session}
-	waitFor(t, 3*time.Second, "unwatched view expired", func() bool {
-		_, present := f.s.SubscriberCount(ref.Session)
-		return !present
+	t.Parallel()
+	f, drv, _ := newRunningFakeDaemon(t)
+	drv.Seed("s1", f.root, "u1", []driver.Record{{ID: "u1", Role: "user", Text: "saved prompt"}})
+	a, b := f.connect(t), f.connect(t)
+	var logicalID string
+	waitFor(t, 3*time.Second, "discovered seeded session", func() bool {
+		list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Refresh: true})
+		if len(list.Sessions) == 1 {
+			logicalID = list.Sessions[0].LogicalID
+			return true
+		}
+		return false
 	})
-	a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
-	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}, &opened)
-	ref = proto.SessionRef{Session: opened.Session.Session}
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+	ref := proto.SessionRef{Session: opened.Session.Session}
 	s := a.snapshot(ref.Session)
 	require.Thatf(t, s.Meta.Phase == proto.PhaseCold && len(s.Items) != 0, "%+v", s.Meta)
-	// Watched: survives the grace period.
-	time.Sleep(400 * time.Millisecond)
-	a.snapshot(ref.Session)
-	// A dropped connection is not an unsubscribe: the view waits for a reconnect...
-	b := f.connect(t)
-	again := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
+	// A second client opening the same cold session joins the same view.
+	again := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
 	require.That(t, again.Session.Session == ref.Session, "re-open while watched created a second view")
+	// Dropping one connection leaves the view present during reconnect grace.
 	a.c.CloseNow()
 	waitFor(t, 3*time.Second, "connection detached during reconnect grace", func() bool {
 		n, present := f.s.SubscriberCount(ref.Session)
 		return present && n == 0
 	})
 	b.snapshot(ref.Session)
-	// ...and goes at once when its last subscriber explicitly leaves.
+	// Explicit unsubscribe drops it at once; reopening by logical ID works again.
 	b.call(proto.MethodSessionUnsubscribe, ref, nil)
 	b.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
-	require.That(t, starts(t, f.root) == 1, "history views started Pi")
+	reopened := callResult[proto.SessionOpened](b, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+	require.That(t, reopened.Session.Phase == proto.PhaseCold && drv.Counts().Opened == 0, "history views started a writer")
 }
 
-// Leaving a session neither bypasses nor starts the writer's idle timeout.
+// Leaving a session neither bypasses nor starts the writer's idle timeout
+// (IdleTimeout busy/settlement timers are verified in synctest by TestUnsubscribeRespectsIdleTimeoutTimers).
 func TestUnsubscribeRespectsIdleTimeout(t *testing.T) {
+	t.Parallel()
 	t.Run("disabled", func(t *testing.T) {
-		f := setup(t, 0)
+		t.Parallel()
+		f, drv, route := newRunningFakeDaemon(t)
 		a := f.connect(t)
-		i := a.create()
+		i := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "c1", RouteID: route, Cwd: f.root}).Session
 		ref := proto.SessionRef{Session: i.Session}
 		a.snapshot(i.Session)
 		a.call(proto.MethodSessionUnsubscribe, ref, nil)
 		require.That(t, f.s.UnwatchedWriterRetained(i.Session), "unsubscribe bypassed disabled idle timeout")
 		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-		gone(t, pidOf(t, i))
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
-		_, err := os.Stat(i.File)
-		require.That(t, err == nil, "saved history removed: ", err)
-	})
-	t.Run("busy", func(t *testing.T) {
-		const idle = 200 * time.Millisecond
-		f := setup(t, idle)
-		a := f.connect(t)
-		i := a.create()
-		ref := proto.SessionRef{Session: i.Session}
-		a.snapshot(i.Session)
-		f.control(t, i, `{"type":"agent_start"}`)
-		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
-		a.call(proto.MethodSessionUnsubscribe, ref, nil)
-		start := time.Now()
-		waitFor(t, 3*time.Second, "busy past one idle interval", func() bool {
-			return time.Since(start) >= idle && len(liveList(a)) == 1
-		})
-		l := liveList(a)
-		require.Thatf(t, len(l) == 1 && l[0].Phase == proto.PhaseLive && l[0].Status == proto.StatusWorking && alive(pidOf(t, i)), "busy session stopped when its last tab closed: %+v", l)
-		settling := time.Now()
-		f.control(t, i, `{"type":"agent_settled"}`)
-		waitFor(t, 3*time.Second, "settled session reclaimed", func() bool { return !alive(pidOf(t, i)) && len(liveList(a)) == 0 })
-		require.That(t, time.Since(settling) >= idle, "busy time counted towards idle timeout")
+		require.That(t, drv.Counts().Writers == 0, drv.Counts())
 	})
 	t.Run("disconnect", func(t *testing.T) {
-		f := setup(t, 0)
+		t.Parallel()
+		f, drv, route := newRunningFakeDaemon(t)
 		a, b := f.connect(t), f.connect(t)
-		i := a.create()
+		i := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "c1", RouteID: route, Cwd: f.root}).Session
 		a.snapshot(i.Session)
 		a.c.CloseNow()
-		time.Sleep(400 * time.Millisecond)
+		waitFor(t, 3*time.Second, "subscriber detached", func() bool {
+			n, present := f.s.SubscriberCount(i.Session)
+			return present && n == 0
+		})
 		l := liveList(b)
-		require.Thatf(t, len(l) == 1 && alive(pidOf(t, i)), "dropped connection stopped the session: %+v", l)
+		require.Thatf(t, len(l) == 1 && drv.Counts().Writers == 1, "dropped connection stopped the session: %+v", l)
 		b.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	})
 }
@@ -201,9 +264,10 @@ func TestUnsubscribeRespectsIdleTimeout(t *testing.T) {
 // sessions.live carries the current run's daemon-clock start, so a client
 // that does not subscribe to the session can still show elapsed time.
 func TestLiveWorkingStartedAt(t *testing.T) {
-	f := setup(t, 0)
+	t.Parallel()
+	f, drv, route := newRunningFakeDaemonKind(t, "codex")
 	a, b := f.connect(t), f.connect(t)
-	i := a.create()
+	i := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "c1", RouteID: route, Cwd: f.root}).Session
 	a.snapshot(i.Session)
 	started := func() int64 {
 		live := liveList(b)
@@ -212,20 +276,21 @@ func TestLiveWorkingStartedAt(t *testing.T) {
 	}
 	v := started()
 	require.Thatf(t, v == 0, "idle session reports a run start: %d", v)
-	f.control(t, i, `{"type":"agent_start"}`)
+	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, proto.SubmitParams{Session: i.Session, RouteID: route, OperationID: "work-1", Intent: "next", Text: "go"})
+	bind := <-drv.opened
+	require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.TurnStarted, TurnID: op.NativeReceipt, Display: &driver.DisplayUpdate{}}))
 	s := a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Active })
 	want := s.Meta.Working.Started.UnixMilli()
 	waitFor(t, 3*time.Second, "live start", func() bool { return started() == want })
 	require.Thatf(t, want > 0 && s.Meta.WorkingStartedAt == want, "snapshot start %d, working %d", s.Meta.WorkingStartedAt, want)
 	// Observe a new streamed reply, not just the unchanged clock.
-	base := len(s.Items)
-	f.control(t, i, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"x"}}`)
+	require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "msg-1", Text: "x"}))
 	s = a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
-		return len(s.Items) == base+1 && s.Items[base].Role == "assistant" && s.Items[base].Text == "x"
+		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Role == "assistant" && s.Items[len(s.Items)-1].Text == "x"
 	})
 	v = started()
 	require.Thatf(t, s.Meta.Working.Active && s.Meta.WorkingStartedAt == want && v == want, "snapshot/live start %d/%d, want %d", s.Meta.WorkingStartedAt, v, want)
-	f.control(t, i, `{"type":"agent_settled"}`)
+	require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 	waitFor(t, 3*time.Second, "start cleared after the run", func() bool { return started() == 0 })
 }
 
@@ -233,14 +298,14 @@ func TestLiveWorkingStartedAt(t *testing.T) {
 // view (covered in TestStreamSharedSnapshotAndDialog); an unwatched one is
 // dropped; an unsaved one is closed for its subscribers and leaves no file.
 func TestCloseOutcomes(t *testing.T) {
+	t.Parallel()
 	t.Run("saved-unwatched", func(t *testing.T) {
-		f := setup(t, 0)
+		f, drv, route := newRunningFakeDaemon(t)
 		a := f.connect(t)
-		i := a.create()
+		i := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "c1", RouteID: route, Cwd: f.root}).Session
 		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
-		_, err := os.Stat(i.File)
-		require.NoError(t, err)
+		require.That(t, drv.Counts().Writers == 0, drv.Counts())
 	})
 	t.Run("unsaved", func(t *testing.T) {
 		f := setupPi(t, 0, blankPi)
@@ -293,7 +358,8 @@ func TestCloseOutcomes(t *testing.T) {
 // A client that created a session but vanished before sending anything
 // leaves neither a process nor an empty file once the idle timeout passes.
 func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
-	f := setupPi(t, 100*time.Millisecond, blankPi)
+	t.Parallel()
+	f := setupPi(t, 30*time.Millisecond, blankPi)
 	a, b := f.connect(t), f.connect(t)
 	i := blankSession(t, a)
 	_, err := os.Stat(i.File)
@@ -310,6 +376,7 @@ func TestAbandonedNewSessionLeavesNoFile(t *testing.T) {
 // Settings chosen on a draft are applied before session.new returns; a
 // setting Pi rejects fails the creation without leaving anything behind.
 func TestNewAppliesDraftSettings(t *testing.T) {
+	t.Parallel()
 	f := setupPi(t, 0, blankPi)
 	a := f.connect(t)
 	draft := blankDraft(t, a, "blank-second")

@@ -69,6 +69,7 @@ func explicitHandoffFakes(t *testing.T, publicSrc []string, mutate func(*daemon.
 }
 
 func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
+	t.Parallel()
 	cwd, src, dst, f, w, routes := explicitHandoffFakes(t, []string{"initial prompt", "same instance follow-up"}, nil)
 
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
@@ -157,6 +158,7 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 }
 
 func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
+	t.Parallel()
 	secretPrompt := "Check config API_KEY=TOPSECRET12345 please"
 	publicReply := "Config checked cleanly."
 	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{secretPrompt, publicReply}, nil)
@@ -248,6 +250,7 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 }
 
 func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
+	t.Parallel()
 	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"first turn", "queued stay"}, nil)
 
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
@@ -303,7 +306,9 @@ func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
 }
 
 func TestExplicitHandoffRejections(t *testing.T) {
+	t.Parallel()
 	t.Run("validation_empty_and_stale_target", func(t *testing.T) {
+		t.Parallel()
 		cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"hello"}, nil)
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
 			CreationID: "create-empty",
@@ -348,6 +353,7 @@ func TestExplicitHandoffRejections(t *testing.T) {
 	})
 
 	t.Run("budget_exceeded", func(t *testing.T) {
+		t.Parallel()
 		cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"first task"}, func(cfg *daemon.Config, _, _ *drivertest.Config) {
 			cfg.HandoffBytes = 64
 		})
@@ -378,6 +384,7 @@ func TestExplicitHandoffRejections(t *testing.T) {
 	})
 
 	t.Run("idle_proof_failure_rejects_cold_handoff", func(t *testing.T) {
+		t.Parallel()
 		cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"cold prompt"}, func(_ *daemon.Config, srcCfg, _ *drivertest.Config) {
 			srcCfg.IdleProofError = errors.New("busy externally")
 		})
@@ -411,6 +418,7 @@ func TestExplicitHandoffRejections(t *testing.T) {
 }
 
 func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
+	t.Parallel()
 	t.Run("codex", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
@@ -532,6 +540,7 @@ func (g *gatedHandoffFake) ReadHistory(ctx context.Context, key driver.NativeKey
 }
 
 func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
+	t.Parallel()
 	t.Run("codex_rejects_concurrent_previews_with_busy", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
@@ -693,7 +702,7 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 		for range 4 {
 			<-entered
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 		require.Thatf(t, src.maxActive.Load() <= 4 && src.active.Load() <= 4, "server handoff concurrency exceeded bound: active=%d maxActive=%d", src.active.Load(), src.maxActive.Load())
 		close(release)
 		for _, id := range multi {

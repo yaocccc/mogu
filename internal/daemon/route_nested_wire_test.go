@@ -12,6 +12,7 @@ import (
 )
 
 func TestNestedMessageWire(t *testing.T) {
+	t.Parallel()
 	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			p := piScenarioFixture(t, "Workers", index)

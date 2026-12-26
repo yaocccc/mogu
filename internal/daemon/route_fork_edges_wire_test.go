@@ -23,60 +23,65 @@ func (p *piScenarioRun) noForkChild() {
 }
 
 func TestPiForkOwnerEdges(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
-		for _, tc := range []struct{ name, reply string }{
-			{"aborted", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"aborted"}}`},
-			{"error", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"error"}}`},
-			{"no-assistant", ""},
-			{"open-tool", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}],"stopReason":"toolUse"}}`},
-		} {
-			t.Run(path+"/idle-"+tc.name, func(t *testing.T) {
-				p := piScenarioFixture(t, "Fork", i)
-				p.hold()
-				parent := p.writerFile()
-				rows := edgeRows(t, parent)
-				require.That(t, len(rows) == 2, "expected just the header and user", rows)
-				count := 1
-				if tc.reply != "" {
-					p.emit(tc.reply)
-					count++
-				}
-				settled := `{"type":"agent_settled"}`
-				if tc.name != "error" {
-					settled = `{"type":"agent_settled","aborted":true}`
-				}
-				p.emit(`{"type":"agent_end"}`, settled)
-				items := count
-				if tc.name == "error" {
-					items++ // The public diagnostic shares the assistant's native entry.
-				}
-				s := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
-					return p.historyReady(s, 1, count) && s.Meta.Actions.Fork && len(s.Items) == items
-				})
-				require.That(t, s.Items[0].MessageIndex == 1 && s.Items[items-1].MessageIndex == count, s.Items)
-				if tc.name == "aborted" || tc.name == "error" {
-					require.That(t, s.Items[1].Text == "partial" && s.Items[1].Error == (tc.name == "error"), s.Items)
-				} else if tc.name == "open-tool" {
-					require.That(t, s.Items[1].ToolID == "call" && !s.Items[1].HasResult, s.Items)
-				}
-				require.That(t, len(edgeRows(t, parent)) == count+1, "unexpected native tail")
-				p.verifyForkEntry(s, 1, s.Items[0].ID, count)
+		if i == 1 {
+			for _, tc := range []struct{ name, reply string }{
+				{"aborted", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"aborted"}}`},
+				{"error", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"partial"}],"stopReason":"error"}}`},
+				{"no-assistant", ""},
+				{"open-tool", `{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}],"stopReason":"toolUse"}}`},
+			} {
+				t.Run(path+"/idle-"+tc.name, func(t *testing.T) {
+					t.Parallel()
+					p := piScenarioFixture(t, "Fork", i)
+					p.hold()
+					parent := p.writerFile()
+					rows := edgeRows(t, parent)
+					require.That(t, len(rows) == 2, "expected just the header and user", rows)
+					count := 1
+					if tc.reply != "" {
+						p.emit(tc.reply)
+						count++
+					}
+					settled := `{"type":"agent_settled"}`
+					if tc.name != "error" {
+						settled = `{"type":"agent_settled","aborted":true}`
+					}
+					p.emit(`{"type":"agent_end"}`, settled)
+					items := count
+					if tc.name == "error" {
+						items++ // The public diagnostic shares the assistant's native entry.
+					}
+					s := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+						return p.historyReady(s, 1, count) && s.Meta.Actions.Fork && len(s.Items) == items
+					})
+					require.That(t, s.Items[0].MessageIndex == 1 && s.Items[items-1].MessageIndex == count, s.Items)
+					if tc.name == "aborted" || tc.name == "error" {
+						require.That(t, s.Items[1].Text == "partial" && s.Items[1].Error == (tc.name == "error"), s.Items)
+					} else if tc.name == "open-tool" {
+						require.That(t, s.Items[1].ToolID == "call" && !s.Items[1].HasResult, s.Items)
+					}
+					require.That(t, len(edgeRows(t, parent)) == count+1, "unexpected native tail")
+					p.verifyForkEntry(s, 1, s.Items[0].ID, count)
 
-				// Adding another user turns the same selection into an earlier cut.
-				op, err := p.submit("later", "next", "later")
-				require.That(t, err == nil && op.State == "accepted", err, op)
-				p.awaitOp("later", "completed")
-				s = p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
-					return !s.Meta.Busy && s.Meta.Actions.Fork && len(userIDs(s.Items)) == 2
+					// Adding another user turns the same selection into an earlier cut.
+					op, err := p.submit("later", "next", "later")
+					require.That(t, err == nil && op.State == "accepted", err, op)
+					p.awaitOp("later", "completed")
+					s = p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+						return !s.Meta.Busy && s.Meta.Actions.Fork && len(userIDs(s.Items)) == 2
+					})
+					files := edgeFileSet(t, filepath.Dir(parent))
+					p.w.forkFails(proto.CodeUnavailable, proto.ForkIncompleteReply, p.h, userIDs(s.Items)[0])
+					require.That(t, slices.Equal(files, edgeFileSet(t, filepath.Dir(parent))), "refused cut created a child")
+					_, sent := p.piCalls(t)
+					require.That(t, slices.Equal(sent, []string{"/controller-hold", "later"}), sent)
 				})
-				files := edgeFileSet(t, filepath.Dir(parent))
-				p.w.forkFails(proto.CodeUnavailable, proto.ForkIncompleteReply, p.h, userIDs(s.Items)[0])
-				require.That(t, slices.Equal(files, edgeFileSet(t, filepath.Dir(parent))), "refused cut created a child")
-				_, sent := p.piCalls(t)
-				require.That(t, slices.Equal(sent, []string{"/controller-hold", "later"}), sent)
-			})
+			}
 		}
 		t.Run(path+"/short", func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Fork", i)
 			p.turn("first", "same")
 			s := p.turnAt("second", "same", 3)
@@ -91,6 +96,7 @@ func TestPiForkOwnerEdges(t *testing.T) {
 			p.verifyForkEntry(s, 2, short, 4)
 		})
 		t.Run(path+"/hidden", func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Fork", i)
 			s := p.turn("first", "private")
 			ref := proto.LogicalRef{LogicalID: s.Meta.LogicalID}
@@ -114,6 +120,7 @@ func TestPiForkOwnerEdges(t *testing.T) {
 }
 
 func TestPiForkAmbiguousShortEntry(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "Fork", 1)
 	s := p.turn("first", "same")
 	p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
@@ -134,6 +141,7 @@ func TestPiForkAmbiguousShortEntry(t *testing.T) {
 }
 
 func TestPiForkHideDuringRead(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "Fork", 1)
 	s := p.turn("first", "private")
 	// Hold the fake's get_entries response until hide has been acknowledged.

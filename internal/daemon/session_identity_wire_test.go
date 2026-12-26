@@ -19,6 +19,7 @@ import (
 )
 
 func TestConcurrentFileAndLogicalOpenKeepsBothSubscribers(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a, b := f.connectLogicalPair(t)
 	i := saved(t, a)
@@ -102,6 +103,7 @@ func TestConcurrentFileAndLogicalOpenKeepsBothSubscribers(t *testing.T) {
 }
 
 func TestReplacedFileBlocksDeleteAndRename(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := saved(t, a)
@@ -135,6 +137,7 @@ func TestReplacedFileBlocksDeleteAndRename(t *testing.T) {
 }
 
 func TestReplacedFileEvictsColdHandleAndProtectsLiveHandle(t *testing.T) {
+	t.Parallel()
 	t.Run("cold_reopen_evicts_old_file_handle", func(t *testing.T) {
 		f := setup(t, 0)
 		a := f.connect(t)
@@ -189,6 +192,7 @@ func TestReplacedFileEvictsColdHandleAndProtectsLiveHandle(t *testing.T) {
 }
 
 func TestReviewSameIDReplacementList(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := saved(t, a)
@@ -250,6 +254,7 @@ func TestReviewSameIDReplacementList(t *testing.T) {
 }
 
 func TestReviewStaleOpenEvictsCurrentReader(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a, b := f.connectLogicalPair(t)
 	i := saved(t, a)

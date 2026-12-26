@@ -14,6 +14,7 @@ import (
 )
 
 func TestToolDisplaySubscriptionOverWire(t *testing.T) {
+	t.Parallel()
 	const script = `return {id='demo', description="Test", onLoad=function(m)
 		m.tools.register{driver={'pi'}, tool='update_plan',
 			card={title='Steps',blocks={{kind='button',key='plan',label='Details',on={click={view='plan'}}}}},

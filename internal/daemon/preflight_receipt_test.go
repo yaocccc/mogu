@@ -40,6 +40,7 @@ func (b *preflightBinding) CheckNext(context.Context) error {
 }
 
 func TestPiNextRetryClosedReceipt(t *testing.T) {
+	t.Parallel()
 	for _, first := range []string{"CheckNext", "EOF"} {
 		t.Run(first, func(t *testing.T) {
 			ctx := t.Context()

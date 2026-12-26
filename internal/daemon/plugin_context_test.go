@@ -77,6 +77,7 @@ func pluginBranch(t *testing.T, key driver.NativeKey, body string) session.Proje
 }
 
 func TestPluginSessionContextColdPrefix(t *testing.T) {
+	t.Parallel()
 	const body = `{"type":"message","id":"u","message":{"role":"user","content":"saved"}}
 `
 	for _, tail := range []string{`{"type":"session","id":"other"}`, `{"type":"message"`, ""} {
@@ -110,6 +111,7 @@ func TestPluginSessionContextColdPrefix(t *testing.T) {
 }
 
 func TestPluginSessionContext(t *testing.T) {
+	t.Parallel()
 	h, read := pluginContextFixture(t)
 	read(plugin.SnapshotExtension, "not_live", nil)
 	for _, phase := range []proto.Phase{proto.PhaseCold, proto.PhaseLive} {
@@ -147,6 +149,7 @@ func pendingPluginHistory(t *testing.T, h *handle, through string) func() {
 }
 
 func TestPluginSessionPiStream(t *testing.T) {
+	t.Parallel()
 	h, read := livePluginContextFixture(t)
 	r := &h.routes
 	w := r.writer
@@ -224,6 +227,7 @@ func TestPluginSessionPiStream(t *testing.T) {
 }
 
 func TestPluginSessionPiHistoryEvents(t *testing.T) {
+	t.Parallel()
 	h, read := livePluginContextFixture(t)
 	w := h.routes.writer
 	src := w.Source()
@@ -308,6 +312,7 @@ func watchPluginContext(t *testing.T) (*handle, *peer, func(driver.Event) func()
 }
 
 func TestPluginSessionPiCompaction(t *testing.T) {
+	t.Parallel()
 	for _, compacting := range []bool{true, false} {
 		t.Run(fmt.Sprintf("compacting=%t", compacting), func(t *testing.T) {
 			testPluginPiCompaction(t, compacting)
@@ -361,6 +366,7 @@ func testPluginPiCompaction(t *testing.T, compacting bool) {
 // captures the reply, but a second get_commands releases it only after the
 // actor has processed both compaction edges. The old prefix stays readable.
 func TestPluginSessionPiCompactionProof(t *testing.T) {
+	t.Parallel()
 	const script = `import json, os, sys
 path = sys.argv[sys.argv.index('--session') + 1]
 assert os.path.commonpath([os.getcwd(), os.path.realpath(path)]) == os.getcwd()
@@ -472,6 +478,7 @@ func pluginLiveFrame(item view.Item) *driver.LiveFrame {
 }
 
 func TestPluginSessionContextPrivateNames(t *testing.T) {
+	t.Parallel()
 	h, read := pluginContextFixture(t)
 	// Names hidden from the declaration list must not reappear as observed
 	// usage or model labels.
@@ -498,6 +505,7 @@ func TestPluginSessionContextPrivateNames(t *testing.T) {
 }
 
 func TestPluginSessionContextFences(t *testing.T) {
+	t.Parallel()
 	h, read := pluginContextFixture(t)
 	// Change only the cached branch, keeping the same writer, key, tail,
 	// revision and epoch. The new branch no longer declares the tool.
@@ -553,6 +561,7 @@ func loadContextLimitTools(t *testing.T, h *handle, clipped bool) []driver.Conte
 }
 
 func TestPluginSessionContextSize(t *testing.T) {
+	t.Parallel()
 	h, read := pluginContextFixture(t)
 	loadContextLimitTools(t, h, true)
 	var items []view.Item
@@ -574,6 +583,7 @@ func TestPluginSessionContextSize(t *testing.T) {
 }
 
 func TestPluginOpenContextLimits(t *testing.T) {
+	t.Parallel()
 	// Exercise both encoders: Lua receives unescaped descriptions, but the
 	// final wire view pays for every HTML escape, including repeated spans.
 	h, read := pluginContextFixture(t)

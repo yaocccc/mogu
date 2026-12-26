@@ -122,12 +122,14 @@ func openAgyDeletion(t *testing.T) *agyDeleteWire {
 	w.seedConversation(agyDeleteID, "")
 	w.start()
 	var list proto.SessionsListResult
+	delay := time.Millisecond
 	for until := time.Now().Add(5 * time.Second); time.Now().Before(until); {
 		w.call(proto.MethodSessionsList, proto.SessionsListParams{}, &list)
 		if len(list.Sessions) > 0 {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(delay)
+		delay = min(delay*2, 10*time.Millisecond)
 	}
 	require.That(t, len(list.Sessions) == 1, list)
 	row := list.Sessions[0]

@@ -135,13 +135,13 @@ func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, 
 	if projectCwd == cwd {
 		projectCwd = ""
 	}
-	epoch, activity := r.epoch, r.activity
+	epoch, activity, handoffActivity := r.epoch, r.activity, r.handoffActivity
 	// p.ctx cancels on requester disconnect and daemon shutdown; endRoutes cancels on handle exit.
 	ctx, cancel := context.WithTimeout(p.ctx, startTimeout)
 	r.handoffCancel = cancel
 	h.ops.Go(func() {
 		defer cancel()
-		text, err := s.runHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
+		text, through, err := s.runHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
 		if !h.post(func() {
 			h.routes.handoffCancel = nil
 			if err != nil {
@@ -152,7 +152,7 @@ func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, 
 				h.source != m.Instance || h.state.Cwd != cwd ||
 				h.routes.writer != w || (w != nil && w.Source().Epoch != epoch) ||
 				(w == nil && h.phase != proto.PhaseCold) ||
-				h.routes.activity != activity || h.busy() || h.routeAdmissionBusy() ||
+				!h.routes.handoffActivityValid(activity, handoffActivity, through) || h.busy() || h.routeAdmissionBusy() ||
 				h.routes.settle != nil || h.routes.ownerBlocked() || h.checkActionTarget(v.Target) != nil {
 				p.reply(id, nil, logicalUnavailable(proto.HandoffUnverified))
 				return
@@ -174,31 +174,31 @@ func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, 
 	return nil
 }
 
-func (s *Server) runHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {
+func (s *Server) runHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, string, error) {
 	if slots := s.handoffSlots; slots != nil {
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		case <-ctx.Done():
-			return "", logicalUnavailable(proto.HandoffUnverified)
+			return "", "", logicalUnavailable(proto.HandoffUnverified)
 		}
 	}
 	return s.prepareHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
 }
 
-func (s *Server) prepareHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {
+func (s *Server) prepareHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, string, error) {
 	if err := s.ledger.CheckTail(ctx, logicalID); err != nil {
-		return "", routeError(err)
+		return "", "", routeError(err)
 	}
 	if !s.visibleHandoffSource(ctx, logicalID, m, cwd) || s.blockedRouteWriter(m.Instance, m.Key) {
-		return "", logicalUnavailable(proto.HandoffUnverified)
+		return "", "", logicalUnavailable(proto.HandoffUnverified)
 	}
 	if file != "" {
 		if _, _, err := s.verifyFileMember(ctx, file, logicalID, m.Key); err != nil {
 			if pe, ok := errors.AsType[*proto.Error](err); ok && pe.Reason == "cwd_changed" {
-				return "", err
+				return "", "", err
 			}
-			return "", logicalUnavailable(proto.HandoffUnverified)
+			return "", "", logicalUnavailable(proto.HandoffUnverified)
 		}
 	}
 	return s.handoffDraftText(ctx, src, export, m.Key, cwd, w)
@@ -216,7 +216,7 @@ func handoffCWDMatches(raw, want string) bool {
 	return filepath.Clean(raw) == filepath.Clean(want)
 }
 
-func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, export driver.PublicHistory, key driver.NativeKey, cwd string, w *execution.Session) (string, error) {
+func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, export driver.PublicHistory, key driver.NativeKey, cwd string, w *execution.Session) (string, string, error) {
 	var hist driver.History
 	var err error
 	if w != nil {
@@ -228,7 +228,7 @@ func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, expo
 		if prover, ok := src.Driver.(driver.IdleProver); ok {
 			proof, e := prover.AcquireIdle(ctx, key)
 			if e != nil || proof == nil {
-				return "", logicalUnavailable(handoffReason(cmp.Or(e, driver.ErrBusy)))
+				return "", "", logicalUnavailable(handoffReason(cmp.Or(e, driver.ErrBusy)))
 			}
 			hist, err = src.Driver.ReadHistory(ctx, key, driver.Span{})
 			if err == nil {
@@ -242,10 +242,10 @@ func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, expo
 		}
 	}
 	if err != nil {
-		return "", logicalUnavailable(handoffReason(err))
+		return "", "", logicalUnavailable(handoffReason(err))
 	}
 	if !handoffCWDMatches(hist.CWD, cwd) {
-		return "", logicalUnavailable("cwd_changed")
+		return "", "", logicalUnavailable("cwd_changed")
 	}
 	var records []handoff.Record
 	for _, r := range hist.Records {
@@ -259,12 +259,12 @@ func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, expo
 		}
 	}
 	if len(records) == 0 {
-		return "", logicalUnavailable(proto.HandoffEmpty)
+		return "", "", logicalUnavailable(proto.HandoffEmpty)
 	}
 	budget := min(s.settings.Load().handoffLimit, ((16<<20)-4096)/6)
 	text, err := handoff.Markdown(records, "", budget)
 	if err != nil {
-		return "", logicalUnavailable(handoffReason(err))
+		return "", "", logicalUnavailable(handoffReason(err))
 	}
-	return text, nil
+	return text, hist.Through, nil
 }

@@ -12,6 +12,7 @@ import (
 )
 
 func TestControllerColdNativeStats(t *testing.T) {
+	t.Parallel()
 	cfg, _ := reviewTwoPi(t)
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)

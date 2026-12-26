@@ -12,6 +12,7 @@ import (
 )
 
 func TestPiExitRecoveryAccepted(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "NewSend", 0)
 	p.turn("warm", "warm")
 	p.hold()
@@ -37,6 +38,7 @@ func TestPiExitRecoveryAccepted(t *testing.T) {
 }
 
 func TestPiExitRecoveryUnknown(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "NewSend", 0)
 	p.turn("warm", "warm")
 	op, err := p.submit("tail", "next", "/crash-fixture")

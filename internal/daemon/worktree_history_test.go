@@ -13,6 +13,7 @@ import (
 )
 
 func TestWorktreeForkAfterDiscovery(t *testing.T) {
+	t.Parallel()
 	s, _ := indexedTitleServer(t)
 	ctx := t.Context()
 	cwd, project := t.TempDir(), t.TempDir()
@@ -52,6 +53,7 @@ func TestWorktreeForkAfterDiscovery(t *testing.T) {
 }
 
 func TestWorktreeHistory(t *testing.T) {
+	t.Parallel()
 	s, _ := indexedTitleServer(t)
 	ctx := t.Context()
 	const tree = "/work'tree_%"
@@ -132,6 +134,7 @@ func TestWorktreeHistory(t *testing.T) {
 }
 
 func TestWorktreeHistoryParams(t *testing.T) {
+	t.Parallel()
 	s, _ := indexedTitleServer(t)
 	p := &peer{ctx: t.Context()}
 	for _, raw := range []string{

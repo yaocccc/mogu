@@ -36,6 +36,7 @@ func projectionHandle(t testing.TB, s *Server) *handle {
 }
 
 func TestDiffItems(t *testing.T) {
+	t.Parallel()
 	old := []session.Item{{ID: "a", Text: "old"}, {ID: "b", Text: "b"}}
 	next := []session.Item{{ID: "a", Text: "new"}, {ID: "b", Text: "b+"}}
 	var p proto.Patch
@@ -48,6 +49,7 @@ func TestDiffItems(t *testing.T) {
 }
 
 func TestMixedDeltaTailAndTruncation(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	h := newHandle(s, "", "/fixture")
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
@@ -69,6 +71,7 @@ func TestMixedDeltaTailAndTruncation(t *testing.T) {
 	}
 }
 func TestBackpressureDisconnectsOnlySlowReader(t *testing.T) {
+	t.Parallel()
 	newPeer := func(n int) *peer {
 		ctx, cancel := context.WithCancel(t.Context())
 		return &peer{ctx: ctx, cancel: cancel, out: make(chan outgoing, n)}
@@ -82,6 +85,7 @@ func TestBackpressureDisconnectsOnlySlowReader(t *testing.T) {
 }
 
 func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
+	t.Parallel()
 	h := projectionHandle(t, &Server{})
 	// The hidden second message still contributes to the native ordinal.
 	h.installRouteHistory(session.ProjectedSpan{MessageCount: 2, Items: []session.Item{

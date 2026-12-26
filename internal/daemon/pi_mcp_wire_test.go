@@ -127,6 +127,7 @@ func reviewQuestion(t *testing.T, w *wire, h string, answers ...string) proto.Di
 }
 
 func TestPiMCPAskQuestion(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a, b := f.connect(t), f.connect(t)
 	i := a.create()
@@ -199,6 +200,7 @@ func TestPiMCPAskQuestion(t *testing.T) {
 }
 
 func TestPiMCPMultiSelect(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -286,6 +288,7 @@ func (w writerMCP) unauthorized(t *testing.T, endpoint string) {
 }
 
 func TestPiMCPWithdrawal(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i, j := w.create(), w.create()
@@ -326,6 +329,7 @@ func TestPiMCPWithdrawal(t *testing.T) {
 }
 
 func TestPiMCPBrokenStreamWithdrawsReview(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -347,6 +351,7 @@ func TestPiMCPBrokenStreamWithdrawsReview(t *testing.T) {
 // A valid suggestion or answer can expand when invisible characters are
 // made visible. Neither the question nor its review may be auto-declined.
 func TestPiMCPEscapedReview(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -379,6 +384,7 @@ func TestPiMCPEscapedReview(t *testing.T) {
 }
 
 func TestPiMCPIncompleteOversizedReview(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -408,6 +414,7 @@ func TestPiMCPIncompleteOversizedReview(t *testing.T) {
 }
 
 func TestPiMCPCorrectOversizedAnswer(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -426,6 +433,7 @@ func TestPiMCPCorrectOversizedAnswer(t *testing.T) {
 }
 
 func TestPiMCPShutdown(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -443,6 +451,7 @@ func TestPiMCPShutdown(t *testing.T) {
 }
 
 func TestPiMCPIdleReplacement(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 350*time.Millisecond)
 	w := f.connect(t)
 	i := w.create()

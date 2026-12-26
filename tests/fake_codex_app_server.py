@@ -26,6 +26,7 @@ DB.mkdir(exist_ok=True)
 assert DB.resolve() == DB
 LOG = HOME / 'fixture-counts.jsonl'
 CONFIG = HOME / 'fixture.json'
+PROGRESS_DELAY_SEC = float(os.getenv('MOGU_FAKE_CODEX_PROGRESS_DELAY_SEC', '0'))
 loaded = set()
 background = {}
 stale_reads = set()
@@ -206,8 +207,8 @@ def live_progress(t, turn, count, burst=False):
     if burst == 'gated':
         wait_for_release('release-burst')
     for n in range(count):
-        if not burst and n % 8 == 0:
-            time.sleep(0.01)  # exercise the display window, not RPC saturation
+        if not burst and PROGRESS_DELAY_SEC > 0 and n % 8 == 0:
+            time.sleep(PROGRESS_DELAY_SEC)  # exercise the display window, not RPC saturation
         msg = dict(id=uid(), type='agentMessage', text='', phase='commentary')
         item_event(t, turn, msg, True)
         msg['text'] = f'progress {n}' if count > 1 else 'steer received'

@@ -36,6 +36,7 @@ func (p *piScenarioRun) retrySucceeds() {
 }
 
 func TestPiRetryQueue(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		for _, tc := range []struct {
 			name string

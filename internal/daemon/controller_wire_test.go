@@ -34,9 +34,18 @@ type piScenarioRun struct {
 
 func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 	t.Helper()
+	return piScenarioDaemonWithEnv(t, scenario, index, nil)
+}
+
+func piScenarioDaemonWithEnv(t *testing.T, scenario string, index int, extraEnv map[string]string) *piScenarioRun {
+	t.Helper()
 	cfg := edgeBackendConfig(t)
-	t.Setenv("MOGU_TEST_NATIVE_EVENTS", "1")
 	first := cfg.BackendConfigs[0]
+	env := map[string]string{"MOGU_TEST_NATIVE_EVENTS": "1"}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
+	first.Bin = wrappedFixtureBin(t, cfg.Cwd, "pi-native-events", first.Bin, env)
 	other := first
 	other.ID, other.Root = "secondary", filepath.Join(cfg.Cwd, "secondary")
 	require.NoError(t, os.Mkdir(other.Root, 0700))
@@ -76,7 +85,12 @@ func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 
 func piScenarioFixture(t *testing.T, scenario string, index int) *piScenarioRun {
 	t.Helper()
-	p := piScenarioDaemon(t, scenario, index)
+	return piScenarioFixtureWithEnv(t, scenario, index, nil)
+}
+
+func piScenarioFixtureWithEnv(t *testing.T, scenario string, index int, extraEnv map[string]string) *piScenarioRun {
+	t.Helper()
+	p := piScenarioDaemonWithEnv(t, scenario, index, extraEnv)
 	var opened proto.SessionOpened
 	err := p.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: p.root, CreationID: "create", RouteID: p.pi}, &opened)
 	require.That(t, err == nil && opened.Session.Session != "", err, opened)

@@ -40,6 +40,7 @@ func (u *toolUsage) Apply(raw json.RawMessage, callID string) {
 }
 
 func TestToolUsageLiveActorAndReplay(t *testing.T) {
+	t.Parallel()
 	apply := checkToolUsageActorAndReplay(t)
 	apply(`{"type":"agent_start"}`, 0, 0)
 	const update = `{"type":"tool_execution_update","toolName":"run","toolCallId":"first","partialResult":{"details":{"group":"g","jobs":[`
@@ -57,6 +58,7 @@ func TestToolUsageLiveActorAndReplay(t *testing.T) {
 }
 
 func TestToolUsageOmittedNames(t *testing.T) {
+	t.Parallel()
 	apply := checkToolUsageActorAndReplay(t)
 	// The resolved name selects the declaration; a familiar payload is not enough.
 	const details = `"details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":70,"output":90}}],"jobs":[{"id":1,"context":7,"produced":9}]}`
@@ -79,6 +81,7 @@ func TestToolUsageOmittedNames(t *testing.T) {
 }
 
 func TestToolUsageFiniteTotals(t *testing.T) {
+	t.Parallel()
 	apply := checkToolUsageActorAndReplay(t)
 	apply(`{"type":"agent_start"}`, 0, 0)
 	apply(`{"type":"tool_execution_end","toolCallId":"a","toolName":"run","result":{"details":{"jobs":[{"id":1,"context":1e308,"produced":1e308},{"id":2,"context":1e308,"produced":1e308},{"id":3,"context":7,"produced":9}]}}}`, 7, 9)
@@ -86,6 +89,7 @@ func TestToolUsageFiniteTotals(t *testing.T) {
 }
 
 func TestToolUsageFactoryPinsNativeKindAtRunStart(t *testing.T) {
+	t.Parallel()
 	var b pluginBridge
 	start := b.newToolUsage("pi")
 	alt, err := toolview.CompileUsage("accounting", []byte(`{"driver":["codex"],"tool":"run",
@@ -112,6 +116,7 @@ func TestToolUsageFactoryPinsNativeKindAtRunStart(t *testing.T) {
 }
 
 func TestToolUsageRequiresDeclaration(t *testing.T) {
+	t.Parallel()
 	const details = `{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":1,"output":7,"lastInput":2}}]}`
 	viewOnly, err := toolview.Compile("custom", []byte(`{"driver":["pi"],"tool":"worker","card":{"title":"Custom"}}`))
 	require.NoError(t, err)
@@ -128,6 +133,7 @@ func TestToolUsageRequiresDeclaration(t *testing.T) {
 }
 
 func TestToolUsageFinalTime(t *testing.T) {
+	t.Parallel()
 	read := activityReader(toolview.New(usageTemplate(t, "run")), "pi")
 	const jobs = `"jobs":[{"id":2,"done":true,"stats":{"turns":3,"input":17}}]`
 	final := read("run", "call", json.RawMessage(`{`+jobs+`}`))
@@ -141,6 +147,7 @@ func TestToolUsageFinalTime(t *testing.T) {
 }
 
 func TestDashboardToolUsageReplaysUnchangedHistory(t *testing.T) {
+	t.Parallel()
 	root, state := t.TempDir(), t.TempDir()
 	dir := filepath.Join(root, "sessions", "project")
 	require.NoError(t, os.MkdirAll(dir, 0700))

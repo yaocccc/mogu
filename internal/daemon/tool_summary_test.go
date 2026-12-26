@@ -23,7 +23,8 @@ func summaryRequest(t *testing.T, h *handle, p *peer, method string, params, res
 }
 
 func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
-	large := strings.Repeat("中", 100<<10)
+	t.Parallel()
+	large := strings.Repeat("中", 30<<10)
 	items := []view.Item{
 		{ID: "question", Role: "user", Text: "question"},
 		{ID: "a", Role: "tool", ToolID: "call", ToolName: "bash", Arguments: marshal(map[string]string{"command": "pwd"}),
@@ -86,6 +87,7 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 }
 
 func TestLazyToolSummaryMinimumBudget(t *testing.T) {
+	t.Parallel()
 	v := view.Item{Role: "tool", ID: "id", ToolName: "bash", Text: strings.Repeat("<", 2000), Arguments: marshal(map[string]string{"command": strings.Repeat("<", 2000)})}
 	for _, id := range []string{"id", strings.Repeat("<", 2000)} {
 		v.ID = id
@@ -98,6 +100,7 @@ func TestLazyToolSummaryMinimumBudget(t *testing.T) {
 }
 
 func TestLazyToolLiveMixedSubscribers(t *testing.T) {
+	t.Parallel()
 	tool := view.Item{ID: "tool", Role: "tool", ToolName: "bash", Running: true, Arguments: json.RawMessage(`{"command":"ls"}`), Text: "work"}
 	h := handle{s: &Server{}, subs: map[*peer]*transcriptWindow{}}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{tool}}

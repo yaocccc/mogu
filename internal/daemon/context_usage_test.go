@@ -12,6 +12,7 @@ import (
 )
 
 func TestContextCacheOnlyRewritesChanges(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	var c contextCache
 	c.remember(driver.NativeKey{Kind: "codex", ID: "one"}, "version", 2, 10)
@@ -27,6 +28,7 @@ func TestContextCacheOnlyRewritesChanges(t *testing.T) {
 }
 
 func TestCodexContextCache(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	k := driver.NativeKey{Kind: "codex", Namespace: "private-store", ID: "private-thread"}
 	var c contextCache

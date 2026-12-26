@@ -131,6 +131,7 @@ func drainControlIdle(t *testing.T, h *handle) {
 }
 
 func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
+	t.Parallel()
 	d := &controlDriver{
 		Fake:     drivertest.New(drivertest.Config{Kind: "pi"}),
 		admitted: make(chan struct{}),
@@ -178,6 +179,7 @@ func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
 }
 
 func TestCompactAdmissionMatrix(t *testing.T) {
+	t.Parallel()
 	on := true
 	for _, tc := range []struct {
 		name       string
@@ -298,6 +300,7 @@ func TestCompactAdmissionMatrix(t *testing.T) {
 }
 
 func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"failure", "abort", "writer_exit"} {
 		t.Run(mode, func(t *testing.T) {
 			d := &controlDriver{
@@ -348,6 +351,7 @@ func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
 }
 
 func TestResumedLiveWriterWithInitialStateCompactingBlocksCompact(t *testing.T) {
+	t.Parallel()
 	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
 	f := newCatalogActor(t, d)
 	h := f.h

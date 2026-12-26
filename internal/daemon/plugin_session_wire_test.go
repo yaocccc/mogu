@@ -16,7 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func sessionContextFixture(t *testing.T) edgeFixture {
+func sessionContextFixture(t *testing.T, extra ...func(*daemon.Config)) edgeFixture {
 	t.Helper()
 	return edgeBackendFixture(t, func(c *daemon.Config) {
 		c.Plugins = []string{"context"}
@@ -24,6 +24,9 @@ func sessionContextFixture(t *testing.T) edgeFixture {
 		require.NoError(t, os.MkdirAll(dir, 0700))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "context.lua"), contextScript(t), 0600))
 		writeJSON(t, filepath.Join(c.StateDir, proto.DaemonConfigFile), map[string][]string{"plugins": c.Plugins})
+		for _, fn := range extra {
+			fn(c)
+		}
 	})
 }
 
@@ -62,6 +65,7 @@ func sessionContextTabs(t *testing.T, e edgeFixture, m proto.SessionMeta, privat
 }
 
 func TestPluginSessionCodexWire(t *testing.T) {
+	t.Parallel()
 	e := sessionContextFixture(t)
 	cold := discoveredCodex(t, e)
 	blocks := sessionContextTabs(t, e, cold, "CLI input")[0].Blocks
@@ -114,12 +118,14 @@ func TestPluginSessionCodexWire(t *testing.T) {
 }
 
 func TestPluginSessionRecordedPiWire(t *testing.T) {
-	t.Setenv("MOGU_TEST_CONTEXT", "1")
-	e := sessionContextFixture(t)
+	t.Parallel()
+	e := sessionContextFixture(t, func(c *daemon.Config) {
+		withFixtureEnv(t, c, map[string]string{"MOGU_TEST_CONTEXT": "1"})
+	})
 	const prompt = "Review the current project"
 	m := e.warmPi(t, "first", prompt)
 	live := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504
+		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504 && e.s.SessionRefreshIdle(m.Session) && contextRefreshReplies(t, e, 1)
 	}).Meta
 	tabs := sessionContextTabs(t, e, live, prompt, "_PRIVATE", "README.md", "search-main", "Fixture prompt")
 	require.That(t, tabs[0].Blocks[1].Label == "43,520 / 128,000 tokens" && tabs[1].Title == "Tools (3)", tabs)
@@ -148,9 +154,11 @@ func contextRefreshReplies(t *testing.T, e edgeFixture, wantEntries int) bool {
 }
 
 func TestPluginSessionSecondaryPiWire(t *testing.T) {
+	t.Parallel()
 	// Persist both holds and start the runs, without a live user block.
-	t.Setenv("MOGU_TEST_SILENT_CONTROLLER_HOLD", "1")
-	e, seed := controllerPi(t)
+	e, seed := controllerPiWithConfig(t, func(c *daemon.Config) {
+		withFixtureEnv(t, c, map[string]string{"MOGU_TEST_SILENT_CONTROLLER_HOLD": "1"})
+	})
 	e.stop()
 	// Only the secondary native file declares this tool, after its first user entry.
 	path := filepath.Join(e.root, "secondary", "sessions", "proj", "existing.jsonl")
@@ -237,6 +245,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 }
 
 func TestPluginSessionRoutedPiWire(t *testing.T) {
+	t.Parallel()
 	e := sessionContextFixture(t)
 	const prompt = "indexed Pi prompt"
 	m := e.warmPi(t, "first", prompt)

@@ -9,6 +9,7 @@ import (
 )
 
 func TestPiControllerDraftMetadataWire(t *testing.T) {
+	t.Parallel()
 	// Inspect exactly the first subscription, without waiting for an event
 	// or a prompt to fill in the writer's effective settings.
 	m := piScenarioFixture(t, "NewSend", 1).view.Meta

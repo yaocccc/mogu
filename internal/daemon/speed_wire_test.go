@@ -12,6 +12,7 @@ import (
 
 // A writer without native speed control must reject a tier before registration.
 func TestPiNativeSpeedUnavailable(t *testing.T) {
+	t.Parallel()
 	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			p := piScenarioFixture(t, "Model", index)

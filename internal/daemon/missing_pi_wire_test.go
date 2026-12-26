@@ -54,6 +54,7 @@ func requirePiGone(t *testing.T, w *wire, id string) {
 }
 
 func TestMissingPiDelete(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"file", "file_after_scan", "logicalId_after_scan", "archivedId"} {
 		t.Run(mode, func(t *testing.T) {
 			w, row := indexedPiForLoss(t)
@@ -88,6 +89,7 @@ func TestMissingPiDelete(t *testing.T) {
 }
 
 func TestMissingPiDeleteOpenColdTab(t *testing.T) {
+	t.Parallel()
 	w, row := indexedPiForLoss(t)
 	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
 	require.That(t, o.Session.Session != "", o)
@@ -103,6 +105,7 @@ func TestMissingPiDeleteOpenColdTab(t *testing.T) {
 }
 
 func TestMissingPiDeleteSecondInstance(t *testing.T) {
+	t.Parallel()
 	// Both files have the same native ID and relative path.
 	cfg, files := reviewTwoPi(t)
 	f, _ := recoveryDaemon(t, cfg)
@@ -126,6 +129,7 @@ func refuseMissingPiDelete(t *testing.T, w *wire, del proto.SessionsDeleteParams
 }
 
 func TestMissingPiDeleteRequiresProof(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"unindexed", "root_offline", "root_replaced", "dangling_parent", "replacement_after_scan"} {
 		t.Run(mode, func(t *testing.T) {
 			w, row := indexedPiForLoss(t)
@@ -172,7 +176,8 @@ func TestMissingPiDeleteRequiresProof(t *testing.T) {
 }
 
 func TestMissingPiDeletePreservesPendingTurn(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
 	e.await(t, "pi-create", "bound")
 	e.submit(m.Session, e.pi, "held", "/fixture-hold", "accepted")

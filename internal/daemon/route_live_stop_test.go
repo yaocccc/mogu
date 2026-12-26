@@ -12,6 +12,7 @@ import (
 )
 
 func TestRouteLiveStopTurn(t *testing.T) {
+	t.Parallel()
 	for _, timing := range []string{"aborted", "before ACK"} {
 		t.Run(timing, func(t *testing.T) {
 			h := liveDisplayHandle(t)
@@ -65,6 +66,7 @@ func (liveStopDriver) ExecutionPolicy() driver.ExecutionPolicy {
 }
 
 func TestRouteLiveStopBinding(t *testing.T) {
+	t.Parallel()
 	for _, reason := range []string{"error", "exited", "EOF", "released", "old epoch"} {
 		t.Run(reason, func(t *testing.T) {
 			d := &streamBenchDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Namespace: "test"})}

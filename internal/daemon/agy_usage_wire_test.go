@@ -110,8 +110,7 @@ func TestNativeAgyPlanUsageDaemonControls(t *testing.T) {
 		w := f.connect(t)
 		got := plans(w)
 		settings := callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil)
-		time.Sleep(100 * time.Millisecond)
-		require.That(t, len(got) == 0 && !settings.Available && countCalls(logDefault) == 0, got, settings, countCalls(logDefault))
+		require.That(t, len(got) == 0 && !settings.Available && f.s.UsageActiveCount() == 0 && countCalls(logDefault) == 0, got, settings, countCalls(logDefault))
 	})
 
 	// 2. Built-in planUsage=true, source toggles, usage.plans sharing, and custom-root isolation.
@@ -207,20 +206,21 @@ func TestNativeAgyPlanUsageDaemonControls(t *testing.T) {
 		subState := filepath.Join(base, "state-sub")
 		require.NoError(t, os.MkdirAll(subState, 0o700))
 
-		t.Cleanup(daemon.SetUsage(nil, 20*time.Millisecond))
-		f2, srv2 := fixture{}.listen(t, daemon.Config{
+		cfg2 := daemon.Config{
 			Token:    "secret",
 			StateDir: subState,
 			Cwd:      cwd,
 			BackendConfigs: []daemon.BackendConfig{
 				{ID: "agy", Driver: "agy", Enabled: true, Bin: subBin, Root: defaultRoot},
 			},
-		})
+		}
+		daemon.SetConfigUsage(&cfg2, nil, 10*time.Millisecond)
+		f2, srv2 := fixture{}.listen(t, cfg2)
 		defer func() { _ = f2.s.Close(); srv2.Close() }()
 
 		w2 := f2.connect(t)
-		time.Sleep(80 * time.Millisecond)
-		require.That(t, countCalls(subLog) == 0, "polled with planUsage=false and no subscriber")
+		callResult[proto.DaemonInfo](w2, proto.MethodDaemonInfo, nil)
+		require.That(t, f2.s.UsageActiveCount() == 0 && countCalls(subLog) == 0, "polled with planUsage=false and no subscriber")
 
 		require.That(t, len(plans(w2)) == 0, "first reply precedes first poll")
 		ev := usageEvents(w2, 1)[0].Plans

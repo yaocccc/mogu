@@ -53,6 +53,7 @@ func (st *titleProbeCounter) Sys() any {
 }
 
 func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
+	t.Parallel()
 	s := &Server{}
 	h := newHandle(s, "", "")
 	bindColdPiHistory(t, h)
@@ -152,6 +153,7 @@ func indexedTitleServer(t *testing.T) (*Server, *delayedTitleReader) {
 }
 
 func TestIndexedTitlesSharedColdSearch(t *testing.T) {
+	t.Parallel()
 	s, d := indexedTitleServer(t)
 	var failed driver.NativeKey
 	for _, id := range []string{"success", "failed"} {
@@ -208,6 +210,7 @@ func TestIndexedTitlesSharedColdSearch(t *testing.T) {
 }
 
 func TestIndexedTitlesBurstLimitAndShutdown(t *testing.T) {
+	t.Parallel()
 	s, d := indexedTitleServer(t)
 	req := []driver.TitleRequest{{Key: driver.NativeKey{ID: "last"}}, {Key: driver.NativeKey{ID: "over"}}}
 	s.titles.mu.Lock()
@@ -235,6 +238,7 @@ func TestIndexedTitlesBurstLimitAndShutdown(t *testing.T) {
 }
 
 func TestIndexedTitlesLargeSearchBatches(t *testing.T) {
+	t.Parallel()
 	s, d := indexedTitleServer(t)
 	requests := make([]driver.TitleRequest, 6000)
 	for i := range requests {
@@ -294,6 +298,7 @@ func (r *staticTitleReader) ReadTitles(_ context.Context, page []driver.TitleReq
 }
 
 func TestFillSummaryTitlesGroupsBySourceAndSkipsNamed(t *testing.T) {
+	t.Parallel()
 	a, b := &staticTitleReader{source: "a"}, &staticTitleReader{source: "b"}
 	reg, err := driver.NewRegistry(
 		driver.Instance{ID: "a", Kind: "fake", Driver: a, Health: driver.Ready},

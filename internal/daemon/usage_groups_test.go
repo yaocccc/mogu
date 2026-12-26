@@ -45,6 +45,7 @@ func startUsageGroups(t *testing.T, m *plugin.Manager, saved []usageItem, instan
 }
 
 func TestUsageGroupCatalog(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		codex := driver.PlanQuota{Provider: "openai-codex", Item: "codex", Label: "Codex"}
 		claude := driver.PlanQuota{Provider: "anthropic", Item: "claude", Label: "Claude"}
@@ -127,6 +128,7 @@ func TestUsageGroupCatalog(t *testing.T) {
 }
 
 func TestUsageGroupDemand(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m := plugin.New("", nil)
 		cx := usageSource{InstanceID: "pi", Provider: "openai-codex", Item: "codex"}
@@ -202,14 +204,14 @@ func TestUsageGroupDemand(t *testing.T) {
 }
 
 func TestUsagePollDemandAndRateLimit(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		snapshots := make(chan []string, 8)
-		feed := newUsageFeed(ctx, 2, "test", func(v []string) any { return v }, func(v []string) {
+		feed := newUsageFeed(ctx, 2, time.Minute, "test", func(v []string) any { return v }, func(v []string) {
 			snapshots <- v
 		})
-		feed.interval = time.Minute
 		var slow, fast atomic.Int32
 		go feed.poll(0, func(ctx context.Context) []string {
 			if slow.Add(1) == 1 {

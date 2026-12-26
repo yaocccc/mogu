@@ -36,6 +36,7 @@ func toolChange(id, name string, disabled bool) proto.BackendSetToolDisabledPara
 }
 
 func TestBackendToolsWire(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	one := driver.Instance{ID: "one", Kind: "pi", Health: driver.Unavailable}
 	two := driver.Instance{ID: "two", Kind: "codex", Label: "Other", Health: driver.Unavailable}
@@ -93,6 +94,7 @@ func TestBackendToolsWire(t *testing.T) {
 }
 
 func TestBackendToolsHookOptIn(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	factory, ok := backend.Lookup("agy")
 	require.That(t, ok)
@@ -138,6 +140,7 @@ func TestBackendToolsHookOptIn(t *testing.T) {
 }
 
 func TestBackendToolsPersistence(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	one := driver.Instance{ID: "one", Kind: "pi", Health: driver.Unavailable}
 	two := driver.Instance{ID: "two", Kind: "pi", Health: driver.Unavailable}
@@ -178,6 +181,7 @@ func TestBackendToolsPersistence(t *testing.T) {
 }
 
 func TestBackendToolsEmptyAndCorrupt(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	a, _, stop := toolPeers(t, cwd)
 	defer stop()
@@ -207,6 +211,7 @@ func (f *toolWriter) Open(ctx context.Context, req driver.OpenRequest) (driver.B
 }
 
 func TestBackendToolsWriterSnapshots(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	factory, _ := backend.Lookup("codex")
 	before, after := factory.Tools[0], factory.Tools[1]

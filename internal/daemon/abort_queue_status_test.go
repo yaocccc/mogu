@@ -11,7 +11,8 @@ import (
 )
 
 func TestAbortQueueStatus(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	h := openEdgePi(e).Session
 	e.submit(h, e.pi, "run", "/fixture-hold", "accepted")
 	e.submit(h, e.pi, "drop", "same text", "queued")

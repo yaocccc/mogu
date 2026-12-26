@@ -14,6 +14,7 @@ import (
 )
 
 func TestDirectoryTrustConfig(t *testing.T) {
+	t.Parallel()
 	state, root := t.TempDir(), t.TempDir()
 	path := filepath.Join(state, proto.DaemonConfigFile)
 	set := func(data string) {
@@ -73,6 +74,7 @@ func TestDirectoryTrustConfig(t *testing.T) {
 }
 
 func TestScopedDirectoryTrustConfig(t *testing.T) {
+	t.Parallel()
 	state, root := t.TempDir(), t.TempDir()
 	path := filepath.Join(state, proto.DaemonConfigFile)
 	set := func(data string) {

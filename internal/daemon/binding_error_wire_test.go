@@ -10,6 +10,7 @@ import (
 )
 
 func TestControllerPiLiveTurnAfterBindingError(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	observer := recoveryPeer(t, e.fixture)
 	s := observer.snapshot(m.Session)

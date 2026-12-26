@@ -13,6 +13,7 @@ import (
 )
 
 func TestPluginOpenBounds(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	const script = `return {id="demo",description="Test",onLoad=function(m)

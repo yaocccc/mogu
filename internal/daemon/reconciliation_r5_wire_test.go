@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -18,6 +19,7 @@ import (
 )
 
 func TestR5PiTailNeedsConsumedUser(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, intent  string
 		old, consumed bool
@@ -30,7 +32,8 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 		{"terminal-precedes-user", "steer", false, true, 199, "failed", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			t.Parallel()
+			e := piEdgeFixture(t)
 			m := e.warmPi(t, "A", "first")
 			e.submit(m.Session, e.pi, "B", "/fixture-hold", "accepted")
 			e.stop()
@@ -79,7 +82,10 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 }
 
 func TestControllerPiNextReceiptDebtR5(t *testing.T) {
-	e, m := controllerPi(t)
+	t.Parallel()
+	e, m := controllerPiWithConfig(t, func(c *daemon.Config) {
+		daemon.SetReceiptRetryDelay(c, 20*time.Millisecond)
+	})
 	daemon.InstallAcceptedWriteFailure(e.s)
 	v := localInput(m, e.pi, "write-failure", "/controller-hold")
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
@@ -93,7 +99,10 @@ func TestControllerPiNextReceiptDebtR5(t *testing.T) {
 }
 
 func TestPiStartAfterAckBeforeReceiptRetry(t *testing.T) {
-	e, m := controllerPi(t)
+	t.Parallel()
+	e, m := controllerPiWithConfig(t, func(c *daemon.Config) {
+		daemon.SetReceiptRetryDelay(c, 20*time.Millisecond)
+	})
 	daemon.InstallAcceptedWriteFailure(e.s)
 	v := localInput(m, e.pi, "write-failure", "/controller-late-start")
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
@@ -112,17 +121,21 @@ func TestPiStartAfterAckBeforeReceiptRetry(t *testing.T) {
 }
 
 func TestR5ColdPiNativeMutation(t *testing.T) {
+	t.Parallel()
 	for _, byFile := range []bool{false, true} {
 		t.Run(fmt.Sprintf("file=%t", byFile), func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			t.Parallel()
+			f, cfg := coldPiFixture(t)
+			f = f.serve(t, cfg)
+			w := f.connect(t)
 			var opened proto.SessionOpened
 			// Mutate an imported cold session without starting a writer.
-			file := filepath.Join(e.agent, "sessions", "p", "native.jsonl")
+			file := filepath.Join(f.agent, "sessions", "p", "native.jsonl")
 			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
-			raw := fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"r5\",\"cwd\":%q}\n", e.root)
+			raw := fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"r5\",\"cwd\":%q}\n", f.root)
 			require.NoError(t, os.WriteFile(file, []byte(raw), 0600))
-			e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: file}, &opened)
-			m := e.w.snapshot(opened.Session.Session).Meta
+			w.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: file}, &opened)
+			m := w.snapshot(opened.Session.Session).Meta
 			rename := proto.SessionsRenameParams{Name: "scoped native"}
 			del := proto.SessionsDeleteParams{}
 			if byFile {
@@ -130,11 +143,11 @@ func TestR5ColdPiNativeMutation(t *testing.T) {
 			} else {
 				rename.LogicalID, del.LogicalID = m.LogicalID, m.LogicalID
 			}
-			e.connect(t).call(proto.MethodSessionsRename, rename, nil)
+			f.connect(t).call(proto.MethodSessionsRename, rename, nil)
 			if data, err := os.ReadFile(file); err != nil || !bytes.Equal(data, []byte(raw)) {
 				t.Fatal(string(data), err)
 			}
-			e.w.call(proto.MethodSessionsDelete, del, nil)
+			w.call(proto.MethodSessionsDelete, del, nil)
 			_, err := os.Stat(file)
 			require.That(t, os.IsNotExist(err), err)
 		})

@@ -11,6 +11,7 @@ import (
 )
 
 func TestControllerPiDisplayACK(t *testing.T) {
+	t.Parallel()
 	for _, result := range []string{"failed", "accepted"} {
 		t.Run(result, func(t *testing.T) {
 			e, m := controllerPi(t)

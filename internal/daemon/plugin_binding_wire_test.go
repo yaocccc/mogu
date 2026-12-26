@@ -15,6 +15,7 @@ import (
 )
 
 func TestPluginBindingOverWire(t *testing.T) {
+	t.Parallel()
 	dir := pluginWireDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	write := func(id, extra string) {
@@ -32,7 +33,7 @@ func TestPluginBindingOverWire(t *testing.T) {
 	write("z", "")
 	write("a", "")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(`{"plugins":["z","a"]}`), 0600))
-	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"z", "a"} })
+	f := newWireDaemon(t, func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"z", "a"} })
 	w, observer := f.connect(t), f.connect(t)
 	registry := func(want string, changed bool) proto.PluginBinding {
 		t.Helper()

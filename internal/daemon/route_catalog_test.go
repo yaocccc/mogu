@@ -27,6 +27,7 @@ func (d delayedCatalog) Models(context.Context, string) ([]driver.RouteModel, er
 }
 
 func TestDraftCatalogDeadlines(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		instance := func(id string, delay time.Duration, remote bool) driver.Instance {
 			return driver.Instance{ID: id, Kind: "fake", Health: driver.Ready,
@@ -58,7 +59,42 @@ func TestDraftCatalogDeadlines(t *testing.T) {
 	})
 }
 
+func TestSelectedModelProbeDefaultBudgets(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		instance := func(id string, delay time.Duration) driver.Instance {
+			return driver.Instance{ID: id, Kind: "fake", Health: driver.Ready,
+				Driver: delayedCatalog{drivertest.New(drivertest.Config{Namespace: id}), delay}}
+		}
+		// Directory probe times out at 2s; selected-instance probe gets 5s.
+		r, err := driver.NewRegistry(instance("slow", 3*time.Second))
+		require.NoError(t, err)
+		s := &Server{backends: r}
+		start := time.Now()
+		dir, err, _ := s.catalogForTracked(t.Context(), "", "", nil, "", false, nil)
+		require.NoError(t, err)
+		require.That(t, time.Since(start) == 2*time.Second && len(dir.rows) == 0, time.Since(start), dir.rows)
+		time.Sleep(time.Second) // drain late reply
+		synctest.Wait()
+
+		start = time.Now()
+		dir, err, _ = s.catalogForTracked(t.Context(), "", "", nil, "slow", false, nil)
+		require.NoError(t, err)
+		require.That(t, time.Since(start) == 3*time.Second && len(dir.rows) == 1, time.Since(start), dir.rows)
+
+		r2, err := driver.NewRegistry(instance("hung", 6*time.Second))
+		require.NoError(t, err)
+		s2 := &Server{backends: r2}
+		start = time.Now()
+		_, err, _ = s2.catalogForTracked(t.Context(), "", "", nil, "hung", false, nil)
+		require.That(t, err != nil && time.Since(start) == 5*time.Second, err, time.Since(start))
+		time.Sleep(time.Second) // drain late reply
+		synctest.Wait()
+	})
+}
+
 func TestMultiBackendRouteCatalogInstances(t *testing.T) {
+	t.Parallel()
 	require.That(t, !driverMatchesKey(driver.Instance{Kind: "fake", Driver: drivertest.New(drivertest.Config{Namespace: "a"})}, driver.NativeKey{Kind: "fake", Namespace: "b"}), "mismatched namespace accepted")
 	require.That(t, !driverMatchesKey(driver.Instance{Kind: "fake", Driver: usageTestDriver{}}, driver.NativeKey{Kind: "fake"}), "empty namespace matched")
 	root := t.TempDir()
@@ -92,6 +128,7 @@ func TestMultiBackendRouteCatalogInstances(t *testing.T) {
 }
 
 func TestResolveEvictedRoute(t *testing.T) {
+	t.Parallel()
 	var h handle
 	h.routes.sending = &routeInput{route: proto.ModelRoute{RouteID: "r", Model: "registered"}}
 	h.routes.sending.op.Thinking = "high"
@@ -109,6 +146,7 @@ func TestResolveEvictedRoute(t *testing.T) {
 }
 
 func TestPiPreviewWithStaleCatalog(t *testing.T) {
+	t.Parallel()
 	root, project := t.TempDir(), t.TempDir()
 	bin, err := os.Executable()
 	require.NoError(t, err)
@@ -137,6 +175,7 @@ func TestPiPreviewWithStaleCatalog(t *testing.T) {
 }
 
 func TestPreviewRespectsProjectModelScopeOnSecondInstance(t *testing.T) {
+	t.Parallel()
 	root, project := t.TempDir(), t.TempDir()
 	bin, err := os.Executable()
 	require.NoError(t, err)

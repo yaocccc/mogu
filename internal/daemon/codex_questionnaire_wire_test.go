@@ -27,6 +27,7 @@ func readCodexFixtureConfig(t *testing.T, e edgeFixture, method string) map[stri
 }
 
 func TestCodexNativeQuestionnaire(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	w := e.w
 	c2 := recoveryPeer(t, e.fixture)
@@ -180,6 +181,9 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	// 5. User-configured MCP tool display and command approval still work.
 	writeJSON(t, cfgPath, map[string]any{"userMCPTool": true, "requests": []string{"command"}})
 	e.submitCompleted(t, h, e.cx, "q-usermcp", "run with user mcp")
+	waitFor(t, 3*time.Second, "history projection settled", func() bool {
+		return e.s.SessionRefreshIdle(h)
+	})
 	snap := w.snapshot(h)
 	require.That(t, slices.ContainsFunc(snap.Items, func(it view.Item) bool {
 		return it.ToolName == "custom_srv/lookup"

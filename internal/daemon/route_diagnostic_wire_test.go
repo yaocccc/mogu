@@ -17,6 +17,7 @@ import (
 const publicFailure = "Assistant response failed. The reply may be incomplete."
 
 func TestPiDiagnosticWire(t *testing.T) {
+	t.Parallel()
 	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			var diagnostics bytes.Buffer

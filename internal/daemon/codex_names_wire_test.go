@@ -13,6 +13,7 @@ import (
 )
 
 func TestCodexSessionNames(t *testing.T) {
+	t.Parallel()
 	// Close the writer before checking the journal so late requests count too.
 	checkCalls := func(t *testing.T, e edgeFixture) {
 		t.Helper()

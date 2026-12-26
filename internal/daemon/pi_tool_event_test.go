@@ -16,6 +16,7 @@ import (
 )
 
 func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
+	t.Parallel()
 	views := workerUsageServer(t).plugins.toolViews()
 	got, live := newPiToolActor(newToolUsage(views, "pi"))
 	want, replay := newPiToolActor(newToolUsage(views, "pi"))
@@ -68,6 +69,7 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 }
 
 func TestPiToolTailPublishesChangesAndPreservesSnapshots(t *testing.T) {
+	t.Parallel()
 	h := projectionHandle(t, &Server{})
 	h.installRouteHistory(session.ProjectedSpan{MessageCount: 1, Items: []session.Item{
 		{ID: "question", Role: "user", Text: "question", MessageIndex: 1},

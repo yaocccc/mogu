@@ -66,6 +66,7 @@ func (p *piScenarioRun) verifyForkEntry(s proto.Snapshot, turn int, entry string
 }
 
 func TestPiDisplayedForkWire(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		for _, live := range []bool{false, true} {
 			mode := "cold"

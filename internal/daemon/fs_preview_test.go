@@ -24,6 +24,7 @@ import (
 )
 
 func TestFilePreviewTypes(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	img := image.NewRGBA(image.Rect(0, 0, 2, 3))
 	var p, j, g bytes.Buffer
@@ -65,6 +66,7 @@ func TestFilePreviewTypes(t *testing.T) {
 }
 
 func TestFilePreviewHTMLOpenings(t *testing.T) {
+	t.Parallel()
 	for _, src := range []string{
 		`<meta charset="utf-8"><title>报告</title><h1>结果</h1>`,
 		"\uFEFF \n<MAIN>正文</MAIN>", "<section\tid='s'>", "<h2>结果</h2>",
@@ -87,6 +89,7 @@ func TestFilePreviewHTMLOpenings(t *testing.T) {
 }
 
 func TestFilePreviewLimits(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	var pngData bytes.Buffer
 	require.NoError(t, png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 1, 1))))
@@ -107,6 +110,7 @@ func TestFilePreviewLimits(t *testing.T) {
 }
 
 func TestFilePreviewUnsafe(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	cwd := filepath.Join(base, "work")
 	for _, dir := range []string{cwd, cwd + "2", cwd + "/sub", cwd + "/.hidden"} {
@@ -139,11 +143,13 @@ func TestFilePreviewUnsafe(t *testing.T) {
 // Take the completion off the unbuffered actor queue ourselves so changes
 // between the read and the reply are deterministic, without production hooks.
 func TestFilePreviewDeferred(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	page := []byte("<p>private")
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, "page.html"), page, 0600))
 	for _, change := range []string{"disconnect", "unsubscribe", "epoch", "cwd", "membership", "backpressure"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			s := &Server{ctx: t.Context(), previewSlots: make(chan struct{}, 1)}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()

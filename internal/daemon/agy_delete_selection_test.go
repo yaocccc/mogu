@@ -13,6 +13,7 @@ import (
 )
 
 func TestAgyDeletionHandleSelection(t *testing.T) {
+	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	root := filepath.Join(home, ".gemini", "antigravity-cli")

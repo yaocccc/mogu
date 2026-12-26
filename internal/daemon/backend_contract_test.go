@@ -169,6 +169,7 @@ func findRouteByModel(t *testing.T, rows []proto.ModelRoute, model string) proto
 }
 
 func TestBackendContractRegistrationAndNamespace(t *testing.T) {
+	t.Parallel()
 	t.Run("empty-namespace-rejected", func(t *testing.T) {
 		empty := ""
 		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "real", RouteModels: contractModels()})
@@ -214,6 +215,7 @@ func TestBackendContractRegistrationAndNamespace(t *testing.T) {
 }
 
 func TestBackendContractColdAndLiveCatalog(t *testing.T) {
+	t.Parallel()
 	t.Run("minimal-without-live-catalog-uses-cold-models", func(t *testing.T) {
 		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-cold", RouteModels: contractModels()})
 		drv := &minimalDriver{fake: fk}
@@ -333,6 +335,7 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 }
 
 func TestBackendContractCreateAndSequentialModelParams(t *testing.T) {
+	t.Parallel()
 	fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-params", RouteModels: contractModels()})
 	drv := &minimalDriver{fake: fk}
 	_, w, cwd := startContractDaemon(t, driver.Capabilities{SetThinking: true, Images: true}, drv)
@@ -409,6 +412,7 @@ func TestBackendContractCreateAndSequentialModelParams(t *testing.T) {
 }
 
 func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name       string
 		outcome    driver.TurnOutcome
@@ -527,6 +531,7 @@ func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
 }
 
 func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
+	t.Parallel()
 	t.Run("minimal-backend-rejects-unsupported-capabilities-and-reopens-cold", func(t *testing.T) {
 		cwd := t.TempDir()
 		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-caps", RouteModels: contractModels()})

@@ -53,6 +53,7 @@ func checkCodexForkCalls(t *testing.T, e edgeFixture, source string, wantTurns, 
 }
 
 func TestCodexForkLive(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	before, p := codexForkSource(t, e)
 	m := before.Meta
@@ -89,6 +90,7 @@ func TestCodexForkLive(t *testing.T) {
 }
 
 func TestCodexForkCold(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	s, p := codexForkSource(t, e)
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.Session}, nil)
@@ -115,6 +117,7 @@ func TestCodexForkCold(t *testing.T) {
 }
 
 func TestCodexForkNoReplay(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	s, p := codexForkSource(t, e)
 	for i, tc := range []struct{ mode, reason string }{
@@ -147,6 +150,7 @@ func routedPiForkSource(t *testing.T) (edgeFixture, string, string) {
 
 // Both clients can fork completed Pi turns without touching the source writer.
 func TestRoutedPiFork(t *testing.T) {
+	t.Parallel()
 	e, h, first := routedPiForkSource(t)
 	before := len(e.w.snapshot(h).Items)
 	got := e.w.forked(h, first)
@@ -165,6 +169,7 @@ func TestRoutedPiFork(t *testing.T) {
 
 // A rejected cross-instance input leaves fork available on the owning session.
 func TestRoutedPiForkAfterRejectedSubmit(t *testing.T) {
+	t.Parallel()
 	e, h, first := routedPiForkSource(t)
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, RouteID: e.cx, OperationID: "wrong-owner", Intent: "next", Text: "not sent",

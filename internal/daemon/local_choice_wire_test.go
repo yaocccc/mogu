@@ -12,6 +12,7 @@ import (
 )
 
 func TestIndependentTurnSettingsAndReplay(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a, b, initial, other := piRoutePair(t, f)
 	first := a.submitParams(initial, "first model")

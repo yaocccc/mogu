@@ -21,6 +21,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -42,6 +43,50 @@ func fixtureScript(t testing.TB, path string) string {
 	bin, err := filepath.Abs(path)
 	require.NoError(t, err)
 	return bin
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// wrappedFixtureBin writes a per-test /bin/sh launcher that exports test-scoped
+// environment variables and execs target in place (preserving PID), avoiding
+// process-global t.Setenv calls so fixture tests can run in parallel.
+func wrappedFixtureBin(t testing.TB, dir, name, target string, env map[string]string) string {
+	t.Helper()
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	for _, k := range keys {
+		b.WriteString("export ")
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(shellQuote(env[k]))
+		b.WriteByte('\n')
+	}
+	b.WriteString("exec ")
+	b.WriteString(shellQuote(target))
+	b.WriteString(" \"$@\"\n")
+	bin := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(bin, []byte(b.String()), 0700))
+	return bin
+}
+
+// withFixtureEnv layers additional environment variables onto every configured
+// backend wrapper without touching process-global environment variables.
+func withFixtureEnv(t testing.TB, c *daemon.Config, env map[string]string) {
+	t.Helper()
+	for i := range c.BackendConfigs {
+		if c.BackendConfigs[i].Bin == "" {
+			continue
+		}
+		name := "wrap-" + strconv.Itoa(i) + "-" + c.BackendConfigs[i].ID
+		c.BackendConfigs[i].Bin = wrappedFixtureBin(t, c.Cwd, name, c.BackendConfigs[i].Bin, env)
+	}
 }
 
 func fakePiHome(t *testing.T) (root, agent string) {
@@ -66,12 +111,51 @@ func setupPi(t *testing.T, idle time.Duration, pi string) fixture {
 
 func setupWith(t *testing.T, pi string, edit func(*daemon.Config)) fixture {
 	t.Helper()
-	root, agent := fakePiHome(t)
-	t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
-	bin := fixtureScript(t, cmp.Or(pi, fakeRPCScript))
-	cfg := daemon.Config{Token: "secret", Cwd: root, BackendConfigs: daemon.FixturePiBackend(agent, bin)}
+	root := t.TempDir()
+	agent := filepath.Join(root, "agent")
+	state := filepath.Join(root, "state")
+	target := fixtureScript(t, cmp.Or(pi, fakeRPCScript))
+	bin := wrappedFixtureBin(t, root, "pi-fixture", target, map[string]string{
+		"HOME":                root,
+		"MOGU_TEST_DIR":       root,
+		"PI_CODING_AGENT_DIR": agent,
+	})
+	cfg := daemon.Config{
+		Token:          "secret",
+		Cwd:            root,
+		StateDir:       state,
+		NoPlanUsage:    true,
+		BackendConfigs: daemon.FixturePiBackend(agent, bin),
+	}
+	daemon.SetConfigHome(&cfg, root)
 	edit(&cfg)
 	return fixture{root: root, agent: agent}.serve(t, cfg)
+}
+
+// newWireDaemon starts an isolated, parallel-safe daemon without t.Setenv or
+// subprocess backends. Callers that need a backend pass cfg.Backends or
+// explicit cfg.BackendConfigs with their own Root.
+func newWireDaemon(t *testing.T, edit ...func(*daemon.Config)) fixture {
+	t.Helper()
+	root := t.TempDir()
+	state := filepath.Join(root, "state")
+	require.NoError(t, os.Mkdir(state, 0700))
+	reg, err := driver.NewRegistry()
+	require.NoError(t, err)
+	cfg := daemon.Config{
+		Token:       "secret",
+		Cwd:         root,
+		StateDir:    state,
+		Backends:    reg,
+		NoPlanUsage: true,
+	}
+	daemon.SetConfigHome(&cfg, root)
+	for _, fn := range edit {
+		if fn != nil {
+			fn(&cfg)
+		}
+	}
+	return fixture{root: root}.serve(t, cfg)
 }
 
 // Callers own the shutdown order and any explicit restart.
@@ -287,6 +371,7 @@ func gone(t *testing.T, pid int) {
 }
 func stringify(v any) string { b, _ := json.Marshal(v); return string(b) }
 func TestAuthAndDispatch(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	_, resp, err := websocket.Dial(t.Context(), f.url+"?token=wrong", &websocket.DialOptions{Subprotocols: []string{proto.RPCSubprotocol}})
 	require.Thatf(t, err != nil && resp.StatusCode == 401, "wrong token accepted: %v", err)
@@ -386,13 +471,11 @@ func blockOldSessionLocks(t *testing.T, home string) {
 }
 
 func TestFileRenameDuringPiStartup(t *testing.T) {
+	t.Parallel()
 	// Hold the resumed Pi before its first reply, without racing a timer.
-	t.Setenv("MOGU_TEST_FAKE_PI", fixtureScript(t, fakeRPCScript))
+	fake := fixtureScript(t, fakeRPCScript)
 	bin := filepath.Join(t.TempDir(), "pi")
-	require.NoError(t, os.WriteFile(bin, []byte(`#!/bin/sh
-while [ -e "$MOGU_TEST_DIR/gate" ]; do sleep .01; done
-exec "$MOGU_TEST_FAKE_PI" "$@"
-`), 0700))
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nwhile [ -e \"$MOGU_TEST_DIR/gate\" ]; do sleep .01; done\nexec "+shellQuote(fake)+" \"$@\"\n"), 0700))
 	f := setupPi(t, 0, bin)
 	a, b := f.connect(t), f.connect(t)
 	// A settled turn verifies the native settings, so commands can resume Pi
@@ -425,6 +508,7 @@ exec "$MOGU_TEST_FAKE_PI" "$@"
 }
 
 func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	blockOldSessionLocks(t, f.root)
 	a := f.connect(t)
@@ -484,6 +568,7 @@ func starts(t *testing.T, root string) int {
 	return strings.Count(string(b), `"kind": "start"`)
 }
 func TestIdleAndShutdown(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 250*time.Millisecond)
 	a, b := f.connect(t), f.connect(t)
 	i := a.create()
@@ -509,6 +594,7 @@ func TestIdleAndShutdown(t *testing.T) {
 	gone(t, pidOf(t, k))
 }
 func TestExpiredDialog(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := a.create()

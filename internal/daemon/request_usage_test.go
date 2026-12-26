@@ -11,6 +11,7 @@ import (
 )
 
 func TestRequestUsageBeforeStartEOF(t *testing.T) {
+	t.Parallel()
 	early := &driver.RequestUsage{Input: 30, Output: 10}
 	final := &driver.RequestUsage{Input: 22, Output: 7}
 	for _, tc := range []struct {

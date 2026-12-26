@@ -11,10 +11,13 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func piDraftFixture(t *testing.T) edgeFixture {
+func piDraftFixture(t *testing.T, extraEnv map[string]string) edgeFixture {
 	t.Helper()
-	enableRPCOverrides(t)
-	return refreshNoiseFixture(t)
+	env := map[string]string{"MOGU_TEST_RPC_OVERRIDES": "1"}
+	for k, v := range extraEnv {
+		env[k] = v
+	}
+	return refreshNoiseFixtureWithEnv(t, env)
 }
 
 func piDraftParams(t *testing.T, e edgeFixture) proto.SessionNewParams {
@@ -48,8 +51,8 @@ func checkPiDraftCalls(t *testing.T, e edgeFixture, reads int) {
 }
 
 func TestPiDraftConfirmsOvertakenSettings(t *testing.T) {
-	t.Setenv("MOGU_TEST_THINKING_EVENTS", "1")
-	e := refreshNoiseFixture(t)
+	t.Parallel()
+	e := refreshNoiseFixtureWithEnv(t, map[string]string{"MOGU_TEST_THINKING_EVENTS": "1"})
 	v := piDraftParams(t, e)
 	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v)
 	checkPiDraftCalls(t, e, 2)
@@ -63,8 +66,8 @@ func TestPiDraftConfirmsOvertakenSettings(t *testing.T) {
 }
 
 func TestPiDraftBoundsSettingsRetries(t *testing.T) {
-	t.Setenv("MOGU_TEST_THINKING_EVENTS", "10")
-	e := refreshNoiseFixture(t)
+	t.Parallel()
+	e := refreshNoiseFixtureWithEnv(t, map[string]string{"MOGU_TEST_THINKING_EVENTS": "10"})
 	v := piDraftParams(t, e)
 	for range 2 { // a replay must not restart the writer or retry the setters
 		err := e.w.wait(e.w.send(proto.MethodSessionNew, v), nil)
@@ -74,6 +77,7 @@ func TestPiDraftBoundsSettingsRetries(t *testing.T) {
 }
 
 func TestPiDraftRejectsUnverifiedSettings(t *testing.T) {
+	t.Parallel()
 	for name, state := range map[string]any{
 		"no_model":  map[string]any{"model": nil},
 		"model":     map[string]any{"model": map[string]string{"provider": "test", "id": "fixture-second"}},
@@ -82,15 +86,17 @@ func TestPiDraftRejectsUnverifiedSettings(t *testing.T) {
 		"missing":   map[string]any{"thinkingLevel": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			reads := 1
+			var env map[string]string
 			if name == "missing" || name == "overtaken" {
-				t.Setenv("MOGU_TEST_THINKING_EVENTS", "1")
+				env = map[string]string{"MOGU_TEST_THINKING_EVENTS": "1"}
 				// Only a complete overtaken read can justify a retry.
 				if name == "overtaken" {
 					reads++
 				}
 			}
-			e := piDraftFixture(t)
+			e := piDraftFixture(t, env)
 			e.overrideRPC(t, map[string]any{"state": state})
 			v := piDraftParams(t, e)
 			failure := e.w.wait(e.w.send(proto.MethodSessionNew, v), nil)
@@ -103,6 +109,7 @@ func TestPiDraftRejectsUnverifiedSettings(t *testing.T) {
 // Even when thinking is not selected, a routed draft needs a complete
 // get_state to certify its model. It must not write a thinking level.
 func TestPiDraftModelOnly(t *testing.T) {
+	t.Parallel()
 	for name, state := range map[string]map[string]any{
 		"confirmed": nil,
 		"different": {"model": map[string]string{"provider": "test", "id": "fixture-second"}},
@@ -110,7 +117,8 @@ func TestPiDraftModelOnly(t *testing.T) {
 		"no_level":  {"thinkingLevel": nil},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e := piDraftFixture(t)
+			t.Parallel()
+			e := piDraftFixture(t, nil)
 			if state != nil {
 				e.overrideRPC(t, map[string]any{"state": state})
 			}

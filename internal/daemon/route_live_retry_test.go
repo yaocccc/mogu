@@ -12,6 +12,7 @@ import (
 )
 
 func TestRouteLiveRetryWire(t *testing.T) {
+	t.Parallel()
 	const transient = `{"type":"message_update","assistantMessageEvent":{"type":"error","error":{"role":"assistant","content":[{"type":"text","text":"transient"}],"stopReason":"error"}}}`
 	for _, tc := range []struct {
 		name, before, after string

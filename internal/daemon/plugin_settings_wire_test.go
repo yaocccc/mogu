@@ -17,14 +17,15 @@ import (
 )
 
 func TestPluginSettingsOverWire(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	t.Parallel()
+	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
 	source := filepath.Join(dir, "plugins", "example.lua")
 	require.NoError(t, os.WriteFile(source, []byte(strings.Replace(pluginExample, `id="example"`, `id="example", name="Review"`, 1)), 0600))
 	path := filepath.Join(dir, proto.DaemonConfigFile)
 	const initial = `{"PLUGINS":["missing"],"trustedDirectories":["/work"],"backends":[],"listen":"127.0.0.1:8765"}`
 	require.NoError(t, os.WriteFile(path, []byte(initial), 0600))
-	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
+	f := newWireDaemon(t, func(c *daemon.Config) { c.StateDir = dir })
 	a, b := f.connect(t), f.connect(t)
 	info := callResult[proto.DaemonInfo](b, proto.MethodDaemonInfo, nil)
 	require.That(t, len(info.PluginCommands) == 0, info)
@@ -89,7 +90,8 @@ func TestPluginSettingsOverWire(t *testing.T) {
 }
 
 func TestPluginWidgetRegistryOverWire(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	t.Parallel()
+	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
 	path := filepath.Join(dir, "plugins", "example.lua")
 	const source = `return {id="example", description="Test", onLoad=function(m)
@@ -98,7 +100,7 @@ func TestPluginWidgetRegistryOverWire(t *testing.T) {
 		m.sidebar.register("one",{title="Sidebar",render=function() return {} end})
 	end}`
 	require.NoError(t, os.WriteFile(path, []byte(source), 0600))
-	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
+	f := newWireDaemon(t, func(c *daemon.Config) { c.StateDir = dir })
 	a, b := f.connect(t), f.connect(t)
 	info := func() []proto.PluginWidget {
 		return callResult[proto.DaemonInfo](b, proto.MethodDaemonInfo, nil).PluginWidgets
@@ -141,11 +143,12 @@ func TestPluginWidgetRegistryOverWire(t *testing.T) {
 }
 
 func TestPluginSettingsRejectInvalidChanges(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	t.Parallel()
+	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "bad.lua"), []byte(`error("SECRET")`), 0600))
 	path := filepath.Join(dir, proto.DaemonConfigFile)
-	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
+	f := newWireDaemon(t, func(c *daemon.Config) { c.StateDir = dir })
 	w := f.connect(t)
 	for _, raw := range []string{
 		`{}`, `{"id":"example"}`, `{"id":"example","enabled":null}`, `{"id":"example","enabled":1}`,
@@ -185,7 +188,8 @@ func TestPluginSettingsRejectInvalidChanges(t *testing.T) {
 }
 
 func TestReloadOnePluginOverWire(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	t.Parallel()
+	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
 	const cfg = `{"plugins":["example"],"backends":[]}`
 	config := filepath.Join(dir, proto.DaemonConfigFile)
@@ -198,7 +202,7 @@ func TestReloadOnePluginOverWire(t *testing.T) {
 	withView := strings.Replace(pluginExample, "local last", `m.tools.register{driver={"pi","codex"},tool="review",card={title="Review"}}
   local last`, 1)
 	install("1.0", withView)
-	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"example"} })
+	f := newWireDaemon(t, func(c *daemon.Config) { c.StateDir, c.Plugins = dir, []string{"example"} })
 	a, b := f.connect(t), f.connect(t)
 	for _, raw := range []string{`{}`, `{"id":"other"}`, `{"id":"../other"}`, `{"id":"example","id":"other"}`, `{"id":"example","source":"x"}`, `{"ID":"example"}`} {
 		a.fails(proto.CodeBadRequest, proto.MethodPluginsReload, json.RawMessage(raw))

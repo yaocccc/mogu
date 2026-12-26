@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestControllerCloseAndTargetedAbort(t *testing.T) {
-	e, m := controllerPiWithIdle(t, time.Second)
+	t.Parallel()
+	e, m := controllerPiWithIdle(t, 150*time.Millisecond)
 	h := m.Session
 	e.submit(h, e.pi, "cmd", "/fixture-handled", "completed")
 	epoch := e.w.snapshot(h).Meta.BindingEpoch
@@ -52,8 +54,11 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	})
 }
 func TestControllerPiAbortMissingAck(t *testing.T) {
-	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
-	e, m := controllerPi(t)
+	t.Parallel()
+	e, m := controllerPiWithConfig(t, func(c *daemon.Config) {
+		withFixtureEnv(t, c, map[string]string{"MOGU_TEST_ABORT_BARRIER": "1"})
+		daemon.SetRouteControlTimeout(c, 150*time.Millisecond)
+	})
 	h := m.Session
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 	e.submit(h, e.pi, "later", "after", "queued")
@@ -70,7 +75,8 @@ func TestControllerPiAbortMissingAck(t *testing.T) {
 }
 
 func TestCompactionEndPumpsNext(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
 	pid, _ := e.piCalls(t)
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}

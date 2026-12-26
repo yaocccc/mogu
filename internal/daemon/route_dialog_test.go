@@ -29,6 +29,7 @@ func (d answeringDriver) Open(ctx context.Context, req driver.OpenRequest) (driv
 func (b answeringBinding) Answer(context.Context, driver.Answer) error { return b.answerErr }
 
 func TestSubmitRouteAnswerCleansUpWhileReleasing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		answerErr  error

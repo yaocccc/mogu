@@ -25,6 +25,7 @@ func checkCardActions(t *testing.T, data json.RawMessage, field string) {
 }
 
 func TestPluginPresentationOverWire(t *testing.T) {
+	t.Parallel()
 	f := extensionFixture(t, "ui", []byte(`return {id="ui", description="Test", onLoad=function(m)
 		m.action("open",function(c)
 			c:notify(c.args)
@@ -87,6 +88,7 @@ func TestPluginPresentationOverWire(t *testing.T) {
 }
 
 func TestPluginTodoActionsOverWire(t *testing.T) {
+	t.Parallel()
 	dir := pluginWireDir(t)
 	code, err := os.ReadFile("../../examples/plugins/todo.lua")
 	require.NoError(t, err)

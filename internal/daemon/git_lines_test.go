@@ -160,6 +160,7 @@ func TestGitLinesUnknownOnConflict(t *testing.T) {
 }
 
 func TestGitNumstatParsing(t *testing.T) {
+	t.Parallel()
 	var a, d int
 	ok := addGitNumstat([]byte("3\t1\tx.go\x00-\t-\tbin\x002\t0\t\x00old\x00new\x00"), &a, &d)
 	require.Thatf(t, ok && a == 5 && d == 1, "%v %d %d", ok, a, d)

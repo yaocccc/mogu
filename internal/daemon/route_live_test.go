@@ -31,6 +31,7 @@ func liveDisplayHandle(t *testing.T) *handle {
 }
 
 func TestRouteLiveAcceptanceAndHistory(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	w := h.routes.writer
 	h.state.Items = []view.Item{{ID: "stable", Role: "assistant", MessageIndex: 3}}
@@ -65,6 +66,7 @@ func TestRouteLiveAcceptanceAndHistory(t *testing.T) {
 }
 
 func TestRouteLiveFastEndAndPatch(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	w := h.routes.writer
 	src := w.Source()
@@ -110,6 +112,7 @@ func TestRouteLiveFastEndAndPatch(t *testing.T) {
 }
 
 func TestRouteLiveFailurePreview(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	w := h.routes.writer
 	e := driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "display",
@@ -130,6 +133,7 @@ func TestRouteLiveFailurePreview(t *testing.T) {
 }
 
 func TestRouteLiveStateSnapshots(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	w := h.routes.writer
 	h.routes.sending = nil

@@ -15,6 +15,7 @@ import (
 )
 
 func TestColdPiInvalidCWDMutationWire(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, original, replacement string }{
 		{"overlong", strings.Repeat("é", 16384) + "x", ""},
 		{"nul", "a\x00b", ""},
@@ -33,7 +34,8 @@ func TestColdPiInvalidCWDMutationWire(t *testing.T) {
 		for _, visibility := range []string{"visible", "hidden"} {
 			for _, action := range []string{"rename", "delete"} {
 				t.Run(tc.name+"/"+visibility+"/"+action, func(t *testing.T) {
-					cfg := recoveryPiConfig(t)
+					t.Parallel()
+					_, cfg := coldPiFixture(t)
 					dir := filepath.Join(cfg.BackendConfigs[0].Root, "sessions", "cold")
 					require.NoError(t, os.MkdirAll(dir, 0700))
 					path := filepath.Join(dir, "native.jsonl")
@@ -74,6 +76,7 @@ func TestColdPiInvalidCWDMutationWire(t *testing.T) {
 }
 
 func TestColdPiNativeMutationWire(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, reason string }{
 		{"empty", ""}, {"relative", ""}, {"absolute", ""},
 		{"boundary", ""}, {"hidden_boundary", ""}, {"hidden_empty", ""}, {"hidden_absolute", ""},
@@ -82,7 +85,8 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 	} {
 		for _, action := range []string{"rename", "delete"} {
 			t.Run(tc.name+"/"+action, func(t *testing.T) {
-				cfg := recoveryPiConfig(t)
+				t.Parallel()
+				_, cfg := coldPiFixture(t)
 				cwd := cfg.Cwd
 				switch tc.name {
 				case "boundary", "hidden_boundary":

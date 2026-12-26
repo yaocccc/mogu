@@ -8,6 +8,7 @@ import (
 )
 
 func TestBindingCloseOwnership(t *testing.T) {
+	t.Parallel()
 	w, other := new(execution.Session), new(execution.Session)
 	r := &sessionBinding{writer: w, epoch: 7}
 	first, ok := r.beginCloseProbe()

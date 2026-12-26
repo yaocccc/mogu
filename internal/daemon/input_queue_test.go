@@ -18,6 +18,7 @@ func enqueueInputs(t testing.TB, q *InputQueue, inputs ...*routeInput) {
 }
 
 func TestInputQueueLimits(t *testing.T) {
+	t.Parallel()
 	var global atomic.Int64
 	q := InputQueue{global: &global}
 	one := &routeInput{bytes: 1}
@@ -44,6 +45,7 @@ func TestInputQueueLimits(t *testing.T) {
 }
 
 func TestInputQueueRegistrationRollback(t *testing.T) {
+	t.Parallel()
 	h, active := codexDisplayAttempt(t, "active")
 	q := &h.routes.queue
 	j := &routeInput{op: active, bytes: 5}
@@ -57,6 +59,7 @@ func TestInputQueueRegistrationRollback(t *testing.T) {
 }
 
 func TestInputQueueReadbackAtLimit(t *testing.T) {
+	t.Parallel()
 	h, active := codexDisplayAttempt(t, "active")
 	q := &h.routes.queue
 	row := catalog.Operation{ID: "head", LogicalID: active.LogicalID, State: "queued"}

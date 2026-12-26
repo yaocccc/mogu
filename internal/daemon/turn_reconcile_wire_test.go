@@ -31,14 +31,35 @@ func discoveredCodex(t *testing.T, e edgeFixture) proto.SessionMeta {
 	require.That(t, m.Phase == proto.PhaseCold && !m.ReadOnly, m)
 	return m
 }
+func codexEdgeFixture(t *testing.T, configure ...func(*daemon.Config)) edgeFixture {
+	t.Helper()
+	cfg := edgeBackendConfig(t)
+	cfg.BackendConfigs = cfg.BackendConfigs[1:2]
+	root, cx := cfg.Cwd, cfg.BackendConfigs[0].Root
+	for _, fn := range configure {
+		fn(&cfg)
+	}
+	f, stop := recoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
+	ef := edgeFixture{fixture: f, cxHome: cx, w: w, cfg: cfg, stop: stop}
+	ef.bindEdgeRoutes(pv.Routes)
+	require.That(t, ef.cx != "", pv.Routes)
+	return ef
+}
+
 func TestColdDiscoveredCodexSubmit(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := codexEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	e.submit(m.Session, e.cx, "first", "from cli", "accepted")
 	e.await(t, "first", "completed")
 }
 func TestAcceptedIndexWriteFence(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := codexEdgeFixture(t, func(c *daemon.Config) {
+		daemon.SetReceiptRetryDelay(c, 20*time.Millisecond)
+	})
 	m := discoveredCodex(t, e)
 	daemon.InstallAcceptedWriteFailure(e.s)
 	v := proto.SubmitParams{Session: m.Session, Intent: "next", Text: "once", RouteID: e.cx, OperationID: "write-failure"}
@@ -51,9 +72,11 @@ func TestAcceptedIndexWriteFence(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/start") == 1, "unexpected send")
 }
 func TestReconcileCodexRestart(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"completed", "missing", "ack_first", "cleanup_pending", "cleanup_pending_submit"} {
 		t.Run(mode, func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			t.Parallel()
+			e := codexEdgeFixture(t)
 			m := discoveredCodex(t, e)
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})
 			e.submit(m.Session, e.cx, "tail", "before", "accepted")
@@ -137,7 +160,8 @@ func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string) {
 	require.That(t, op.State == "acknowledged", op)
 }
 func TestReconcileCodexWriterReleased(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := codexEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "processLocalRun": true})
 	e.submit(m.Session, e.cx, "tail", "before", "accepted")
@@ -148,9 +172,11 @@ func TestReconcileCodexWriterReleased(t *testing.T) {
 }
 
 func TestReconcileCodexAbandonedTurn(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"in_progress", "lost_ack", "lost_ack_unreadable"} {
 		t.Run(mode, func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			t.Parallel()
+			e := codexEdgeFixture(t)
 			m := discoveredCodex(t, e)
 			cfg := filepath.Join(e.cxHome, "fixture.json")
 			writeJSON(t, cfg, map[string]any{"holdTurn": true, "processLocalRun": true, "lostTurnAck": mode != "in_progress"})

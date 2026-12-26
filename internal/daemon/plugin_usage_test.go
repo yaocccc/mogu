@@ -25,6 +25,7 @@ func (pluginUsageDriver) Discover(context.Context, string) (driver.Page, error) 
 }
 
 func TestPluginUsageSettings(t *testing.T) {
+	t.Parallel()
 	dir := privateStateDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	for id, src := range map[string]string{
@@ -222,6 +223,7 @@ func TestPluginUsageSettings(t *testing.T) {
 }
 
 func TestPluginUsageChangeStrict(t *testing.T) {
+	t.Parallel()
 	const prefix = `{"instanceId":"pi","provider":"anthropic","item":"claude"`
 	for _, suffix := range []string{
 		`}`, `,"enabled":null}`, `,"enabled":0}`, `,"Enabled":true}`,
@@ -234,6 +236,7 @@ func TestPluginUsageChangeStrict(t *testing.T) {
 }
 
 func TestPluginUsageStateStrict(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), pluginUsageFile)
 	const item = `{"instanceId":"pi","provider":"anthropic","item":"claude","label":"Claude"}`
 	const valid = `{"disabled":[],"items":[` + item + `]}`
@@ -264,6 +267,7 @@ func TestPluginUsageStateStrict(t *testing.T) {
 }
 
 func TestPluginUsageLabels(t *testing.T) {
+	t.Parallel()
 	var rows []usageItem
 	for _, label := range []string{"Codex 5h", "Codex 7d", "Codex (Spark)", "Codex 5H", "Codex 5h-2"} {
 		rows = append(rows, usageItem{usageSource{InstanceID: "work"}, label})
@@ -275,6 +279,7 @@ func TestPluginUsageLabels(t *testing.T) {
 // A successful empty report replaces its group's saved catalog; a group
 // that is no longer registered keeps its items and its disabled keys.
 func TestPluginUsageSaveEmptyGroup(t *testing.T) {
+	t.Parallel()
 	dir := privateStateDir(t)
 	cl := usageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
 	gone := usageSource{InstanceID: "old", Provider: "anthropic", Item: "claude"}
@@ -303,6 +308,7 @@ func TestPluginUsageSaveEmptyGroup(t *testing.T) {
 }
 
 func TestQuotaFiltersAtStartupAndReload(t *testing.T) {
+	t.Parallel()
 	t.Run("startup", func(t *testing.T) { checkQuotaFilters(t, false) })
 	t.Run("reload", func(t *testing.T) { checkQuotaFilters(t, true) })
 }
@@ -379,6 +385,7 @@ func checkQuotaFilters(t *testing.T, hot bool) {
 }
 
 func TestQuotaFiltersSurviveEdits(t *testing.T) {
+	t.Parallel()
 	for _, edit := range []string{"source", "switch", "plugin"} {
 		t.Run(edit, func(t *testing.T) {
 			dir := privateStateDir(t)
@@ -484,6 +491,7 @@ func TestQuotaFiltersSurviveEdits(t *testing.T) {
 }
 
 func TestQuotaRejectsStaleEdits(t *testing.T) {
+	t.Parallel()
 	for _, edit := range []string{"source", "switch"} {
 		t.Run(edit, func(t *testing.T) {
 			dir := privateStateDir(t)
@@ -564,6 +572,7 @@ func TestQuotaRejectsStaleEdits(t *testing.T) {
 }
 
 func TestPluginSettingsReadOnlyQuota(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"flag", "explicit", "external", "directory"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := privateStateDir(t)
@@ -627,6 +636,7 @@ func TestPluginSettingsReadOnlyQuota(t *testing.T) {
 }
 
 func TestQuotaFiltersIgnoreOtherIDs(t *testing.T) {
+	t.Parallel()
 	source := usageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
 	state := pluginUsageState{Disabled: []disabledUsage{{"planUsage", source}}}
 	require.That(t, len(state.filters()) == 0)

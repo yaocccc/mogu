@@ -15,6 +15,7 @@ import (
 )
 
 func TestRegistrationCommitReadback(t *testing.T) {
+	t.Parallel()
 	e := refreshNoiseFixture(t)
 	daemon.InstallReviewFault(e.s, "direct", "registration_commit")
 	daemon.InstallReviewFault(e.s, "waiting", "registration_commit")
@@ -39,6 +40,7 @@ func TestRegistrationCommitReadback(t *testing.T) {
 }
 
 func TestQueueDispatchWriteFailure(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"cancel", "resume"} {
 		t.Run(action, func(t *testing.T) {
 			e, h := warmRefreshFixture(t)

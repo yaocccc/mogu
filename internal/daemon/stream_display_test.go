@@ -45,6 +45,7 @@ func workingDisplayHandle(t *testing.T, kind string) *handle {
 }
 
 func TestStreamDisplayTurnOwnership(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind    string
 		unkeyed bool
@@ -88,6 +89,7 @@ func TestStreamDisplayTurnOwnership(t *testing.T) {
 }
 
 func TestCodexContextBeforeReply(t *testing.T) {
+	t.Parallel()
 	h := codexDisplayHandle(t)
 	w := h.routes.writer
 	used, window := 90, 100
@@ -140,6 +142,7 @@ func displayAttempt(t *testing.T, h *handle, id string) catalog.Operation {
 }
 
 func TestCodexDisplayReceiptRetry(t *testing.T) {
+	t.Parallel()
 	h, op := codexDisplayAttempt(t, "write-failure")
 	w := h.routes.writer
 	InstallAcceptedWriteFailure(h.s)
@@ -178,6 +181,7 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 }
 
 func TestCodexContextBeforeHistoryReadback(t *testing.T) {
+	t.Parallel()
 	h, op := codexDisplayAttempt(t, "op")
 	w, index, ctx := h.routes.writer, h.s.index, t.Context()
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
@@ -213,6 +217,7 @@ func TestCodexContextBeforeHistoryReadback(t *testing.T) {
 }
 
 func TestCodexContextBeforeReadback(t *testing.T) {
+	t.Parallel()
 	h := codexDisplayHandle(t)
 	w := h.routes.writer
 	used := 321
@@ -244,6 +249,7 @@ func acceptedCodexDisplay(t *testing.T) *handle {
 }
 
 func TestStreamScopedItemBoundaries(t *testing.T) {
+	t.Parallel()
 	h := acceptedCodexDisplay(t)
 	src := h.routes.writer.Source()
 	e := driver.Event{Source: src, TurnID: "t", Kind: driver.ToolUpdated, ItemID: "call", Display: &driver.DisplayUpdate{ToolName: "bash", Command: "ls"}}
@@ -267,6 +273,7 @@ func TestStreamScopedItemBoundaries(t *testing.T) {
 }
 
 func TestCodexWorkerStream(t *testing.T) {
+	t.Parallel()
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
 	for _, status := range []string{"running", "completed"} {
@@ -287,6 +294,7 @@ func TestCodexWorkerStream(t *testing.T) {
 }
 
 func TestCodexWorkerClippedCompletion(t *testing.T) {
+	t.Parallel()
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
 	e := driver.Event{Source: w.Source(), TurnID: "t", ItemID: "call", Kind: driver.ToolUpdated, Display: &driver.DisplayUpdate{ToolName: "worker", DisplayOnly: true, Details: []byte(`{"kind":"worker-ui"}`)}}
@@ -300,6 +308,7 @@ func TestCodexWorkerClippedCompletion(t *testing.T) {
 }
 
 func TestCodexLiveProjection(t *testing.T) {
+	t.Parallel()
 	h := codexDisplayHandle(t)
 	w := h.routes.writer
 	user := driver.Event{Source: w.Source(), TurnID: "t", ItemID: "u", Kind: driver.UserUpdated, Text: "hello", Display: &driver.DisplayUpdate{}}
@@ -339,6 +348,7 @@ func TestCodexLiveProjection(t *testing.T) {
 }
 
 func TestWorkingCallEvidence(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind  string
 		floor int
@@ -365,6 +375,7 @@ func TestWorkingCallEvidence(t *testing.T) {
 }
 
 func TestCodexWorkingCallProgress(t *testing.T) {
+	t.Parallel()
 	h := codexDisplayHandle(t)
 	w := h.routes.writer
 	stats := func(turn string, calls, in, out int) {
@@ -400,6 +411,7 @@ func TestCodexWorkingCallProgress(t *testing.T) {
 }
 
 func TestCodexWorkingThinkingTracksAcceptedTurn(t *testing.T) {
+	t.Parallel()
 	h := codexDisplayHandle(t)
 	h.routes.sending = nil
 	h.routes.active = "r"
@@ -416,6 +428,7 @@ func TestCodexWorkingThinkingTracksAcceptedTurn(t *testing.T) {
 }
 
 func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
+	t.Parallel()
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
 	h.state.Items = []session.Item{{ID: "stable", Role: "assistant", Text: "history", MessageIndex: 1}}
@@ -460,6 +473,7 @@ func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
 }
 
 func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
+	t.Parallel()
 	for _, delayed := range []bool{false, true} {
 		h := codexDisplayHandle(t)
 		w := h.routes.writer
@@ -500,6 +514,7 @@ func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
 }
 
 func TestStreamWindowPreservesMessagesAcrossLargeTools(t *testing.T) {
+	t.Parallel()
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
 	send := func(id string, kind driver.EventKind, text string) {
@@ -533,6 +548,7 @@ func TestStreamWindowPreservesMessagesAcrossLargeTools(t *testing.T) {
 }
 
 func TestStreamWindowReplacesGrowingRowAtByteLimit(t *testing.T) {
+	t.Parallel()
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
 	send := func(id, text string) {

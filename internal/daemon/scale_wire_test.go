@@ -19,6 +19,7 @@ import (
 )
 
 func TestMultiBackendNoReplayFanout(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	fk := drivertest.New(drivertest.Config{Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	reg, err := driver.NewRegistry(driver.Instance{ID: "f", Kind: "fake", Driver: fk, Health: driver.Ready})
@@ -95,7 +96,7 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	}
 	baseFD, baseG := fd(), runtime.NumGoroutine()
 	cfg := recoveryPiConfig(t)
-	cfg.IdleTimeout = time.Second
+	cfg.IdleTimeout = 150 * time.Millisecond
 	root := cfg.Cwd
 	f, stop := recoveryDaemon(t, cfg)
 	// Keep one authenticated control socket (not a subscriber) throughout.

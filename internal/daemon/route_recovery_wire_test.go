@@ -40,11 +40,20 @@ func recoveryDaemon(t testing.TB, cfg daemon.Config) (fixture, func()) {
 
 func recoveryPiConfig(t *testing.T) daemon.Config {
 	t.Helper()
-	root, agent := fakePiHome(t)
-	return daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), BackendConfigs: daemon.FixturePiBackend(agent, fixtureScript(t, fakeRPCScript)), NoPlanUsage: true}
+	root := t.TempDir()
+	agent := filepath.Join(root, "agent")
+	bin := wrappedFixtureBin(t, root, "pi-recovery", fixtureScript(t, fakeRPCScript), map[string]string{
+		"HOME":                root,
+		"MOGU_TEST_DIR":       root,
+		"PI_CODING_AGENT_DIR": agent,
+	})
+	cfg := daemon.Config{Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"), BackendConfigs: daemon.FixturePiBackend(agent, bin), NoPlanUsage: true}
+	daemon.SetConfigHome(&cfg, root)
+	return cfg
 }
 
 func TestMultiBackendPiCreationReplayWire(t *testing.T) {
+	t.Parallel()
 	cfg := recoveryPiConfig(t)
 	root, agent := cfg.Cwd, cfg.BackendConfigs[0].Root
 	f, stop := recoveryDaemon(t, cfg)
@@ -80,6 +89,7 @@ func TestMultiBackendPiCreationReplayWire(t *testing.T) {
 }
 
 func TestMultiBackendFailedCreateReplayWire(t *testing.T) {
+	t.Parallel()
 	f := delayedFixture(t)
 	writeJSON(t, filepath.Join(f.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "m"}}}}})
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
@@ -109,6 +119,7 @@ func routedFakeConfig(t *testing.T, id, namespace string) (daemon.Config, *drive
 }
 
 func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
+	t.Parallel()
 	cfg, fk := routedFakeConfig(t, "local", "live")
 	f, _ := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
@@ -140,6 +151,7 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 }
 
 func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
+	t.Parallel()
 	cfg, fk := routedFakeConfig(t, "native", "store")
 	f, stop := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)

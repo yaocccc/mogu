@@ -12,6 +12,7 @@ import (
 )
 
 func TestDashboardHeatmapCacheRequiresScanTime(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	path := filepath.Join(t.TempDir(), "activity.json")
 	w := session.NewActivityWindow(now)
@@ -29,6 +30,7 @@ func TestDashboardHeatmapCacheRequiresScanTime(t *testing.T) {
 }
 
 func TestDashboardSnapshotsNeverSeedLedgers(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	for _, name := range []string{"single", "multiple"} {
 		t.Run(name, func(t *testing.T) {

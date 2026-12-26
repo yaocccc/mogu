@@ -34,6 +34,7 @@ func writeJSON(t *testing.T, path string, v any) {
 // models.preview and cold views read display hints from settings, the model
 // registry and history. They never start Pi or return credentials.
 func TestModelsPreviewWithoutPi(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{
 		"defaultProvider": "test", "defaultModel": "fixture-model", "defaultThinkingLevel": "low",

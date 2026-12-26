@@ -81,17 +81,55 @@ func (blockedTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("network blocked in daemon tests")
 }
 
+// UsageActiveCount reports how many usage pollers currently have active demand.
+func (s *Server) UsageActiveCount() int {
+	if s.usage == nil {
+		return 0
+	}
+	s.usage.mu.Lock()
+	defer s.usage.mu.Unlock()
+	n := 0
+	for i := range s.usage.parts {
+		if s.usage.parts[i].active != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// SetConfigHome overrides this test daemon's reported home directory without mutating HOME.
+func SetConfigHome(cfg *Config, dir string) {
+	cfg.homeDir = dir
+}
+
 // SetNotificationTransport intercepts this test daemon's plugin HTTP requests.
 func SetNotificationTransport(cfg *Config, rt http.RoundTripper) {
 	cfg.notificationTransport = rt
 }
 
-// SetUsage replaces the quota transport and poll interval for servers created
-// afterwards. Restore after those servers are closed.
-func SetUsage(rt http.RoundTripper, interval time.Duration) (restore func()) {
-	oldRT, oldInterval := usageTransport, usagePollInterval
-	usageTransport, usagePollInterval = rt, interval
-	return func() { usageTransport, usagePollInterval = oldRT, oldInterval }
+// SetConfigUsage overrides this test daemon's quota transport and poll interval.
+func SetConfigUsage(cfg *Config, rt http.RoundTripper, interval time.Duration) {
+	cfg.usageTransport, cfg.usagePollInterval = rt, interval
+}
+
+// SetConfigDashboard overrides this test daemon's dashboard scan, clock and interval.
+func SetConfigDashboard(cfg *Config, scan DashboardScanner, clock func() time.Time, interval time.Duration) {
+	cfg.dashboardScanner, cfg.dashboardClock, cfg.dashboardInterval = scan, clock, interval
+}
+
+// SetConfigModelProbeBudgets overrides this test daemon's route catalog probe deadlines.
+func SetConfigModelProbeBudgets(cfg *Config, probe, selected time.Duration) {
+	cfg.modelProbeBudget, cfg.selectedModelProbeBudget = probe, selected
+}
+
+// SetRouteControlTimeout overrides this test daemon's abort/idle control timeout.
+func SetRouteControlTimeout(cfg *Config, d time.Duration) {
+	cfg.routeControlTimeout = d
+}
+
+// SetReceiptRetryDelay overrides this test daemon's initial ledger receipt retry delay.
+func SetReceiptRetryDelay(cfg *Config, d time.Duration) {
+	cfg.receiptRetryDelay = d
 }
 
 // ProjectsTemp reports the temporary project list directory ("" when none).
@@ -138,25 +176,3 @@ func InstallTailGate(s *Server) func() (waiting <-chan struct{}, release func())
 
 // DashboardScanner replaces the Dashboard's history scan.
 type DashboardScanner = func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, error)
-
-// SetModelProbeBudgets overrides the route catalog probe deadlines for a test.
-func SetModelProbeBudgets(t *testing.T, probe, selected time.Duration) {
-	t.Helper()
-	oldProbe, oldSelected := modelProbeBudget, selectedModelProbeBudget
-	modelProbeBudget, selectedModelProbeBudget = probe, selected
-	t.Cleanup(func() {
-		modelProbeBudget, selectedModelProbeBudget = oldProbe, oldSelected
-	})
-}
-
-// SetDashboard replaces the scan (nil keeps the real one), the clock (nil
-// keeps time.Now) and the rescan interval for servers created afterwards.
-// Restore after those servers are closed.
-func SetDashboard(scan DashboardScanner, clock func() time.Time, interval time.Duration) (restore func()) {
-	oldScan, oldClock, oldInterval := dashboardScanner, dashboardClock, dashboardInterval
-	dashboardScanner, dashboardInterval = scan, interval
-	if clock != nil {
-		dashboardClock = clock
-	}
-	return func() { dashboardScanner, dashboardClock, dashboardInterval = oldScan, oldClock, oldInterval }
-}

@@ -17,7 +17,8 @@ import (
 )
 
 func TestNativeDeleteByOwningPiRoot(t *testing.T) {
-	e, m := controllerPi(t) // primary Pi (file), secondary Pi (logical ID), and Codex
+	t.Parallel()
+	e, m := controllerPiWithCodex(t) // primary Pi (file), secondary Pi (logical ID), and Codex
 	models := callResult[proto.ModelsPreviewResult](e.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root})
 	for _, source := range []string{"secondary", "pi", "cx"} {
 		var info proto.SessionInfo
@@ -77,6 +78,7 @@ func requireMemberDeleted(t *testing.T, path string) {
 }
 
 func TestPiDeletionNotRestorable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"active", "archived"} {
 		t.Run(tc, func(t *testing.T) {
 			f, _ := recoveryDaemon(t, richJourneyConfig(t, "pi"))
@@ -105,6 +107,7 @@ func TestPiDeletionNotRestorable(t *testing.T) {
 }
 
 func TestArchivedDeleteRequiresStillHidden(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"pi", "cx"} {
 		t.Run(backend, func(t *testing.T) {
 			cfg := richJourneyConfig(t, backend)
@@ -151,9 +154,10 @@ func TestArchivedDeleteRequiresStillHidden(t *testing.T) {
 func coldCodexDeleteFixture(t *testing.T) (edgeFixture, proto.SessionSummary) {
 	t.Helper()
 	cfg := richJourneyConfig(t, "cx")
+	cfg.BackendConfigs = cfg.BackendConfigs[1:2]
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
-	return edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[1].Root}, singleDiscoveredRow(t, w)
+	return edgeFixture{fixture: f, w: w, cxHome: cfg.BackendConfigs[0].Root}, singleDiscoveredRow(t, w)
 }
 
 func requireDeleteReason(t *testing.T, w *wire, del proto.SessionsDeleteParams, reason string) {
@@ -163,6 +167,7 @@ func requireDeleteReason(t *testing.T, w *wire, del proto.SessionsDeleteParams, 
 }
 
 func TestDeleteAllCodexCold(t *testing.T) {
+	t.Parallel()
 	e, row := coldCodexDeleteFixture(t)
 	w := e.w
 	require.That(t, row.DeleteAll != "" && !row.NativeDelete && row.File == "", row)
@@ -190,6 +195,7 @@ func TestDeleteAllCodexCold(t *testing.T) {
 }
 
 func TestCodexDeleteRefusal(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, message, reason string
 		code                  int
@@ -200,6 +206,7 @@ func TestCodexDeleteRefusal(t *testing.T) {
 		{"internal", "failed to delete thread state: private", "delete_unknown", -32603},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e, row := coldCodexDeleteFixture(t)
 			w := e.w
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"deleteError": map[string]any{"code": tc.code, "message": tc.message}})
@@ -216,6 +223,7 @@ func TestCodexDeleteRefusal(t *testing.T) {
 // "thread not loaded: <id>". Only that exact refusal, plus a complete native
 // catalog (active and archived) without the ID, may clear an archived member.
 func TestArchivedCodexDeleteNotLoaded(t *testing.T) {
+	t.Parallel()
 	const other = "01903465-128c-7b45-ae75-d6d82ef159bd"
 	for _, tc := range []struct {
 		name, message string
@@ -231,6 +239,7 @@ func TestArchivedCodexDeleteNotLoaded(t *testing.T) {
 		{name: "list fails", message: "thread not loaded: {id}", unavailable: []string{"thread/list"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			e, row := coldCodexDeleteFixture(t)
 			w := e.w
 			require.That(t, row.DeleteAll != "", row)
@@ -269,8 +278,10 @@ func TestArchivedCodexDeleteNotLoaded(t *testing.T) {
 }
 
 func TestDeleteHandoffSource(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"live", "restart", "concurrent_target_append"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			deleteHandoffSource(t, mode)
 		})
 	}
@@ -286,6 +297,7 @@ func deleteHandoffSource(t *testing.T, mode string) {
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "pi"})
 	next := e.newEdgeSession(e.pi, "create-pi")
 	e.submitCompleted(t, next.Session, e.pi, "second", draft.Text+"world")
+	e.await(t, "create-pi", "bound")
 	target := coldEdge(t, e, next.LogicalID)
 	require.That(t, target.File != "" && target.DeleteAll == "", target)
 	if mode == "restart" {
@@ -330,6 +342,7 @@ func deleteHandoffSource(t *testing.T, mode string) {
 }
 
 func TestDeleteAllCodexBusyAndLostReply(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	info := e.newEdgeSession(e.cx, "create-busy")
 	h := info.Session
@@ -349,6 +362,7 @@ func TestDeleteAllCodexBusyAndLostReply(t *testing.T) {
 }
 
 func TestDeleteHandoffConfirmationBoundToOwner(t *testing.T) {
+	t.Parallel()
 	cfg := richJourneyConfig(t, "pi")
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)

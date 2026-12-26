@@ -17,6 +17,7 @@ import (
 )
 
 func TestStaleHandleRemovePreservesNewerRegistration(t *testing.T) {
+	t.Parallel()
 	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
@@ -60,6 +61,7 @@ func TestStaleHandleRemovePreservesNewerRegistration(t *testing.T) {
 }
 
 func TestPrivateDraftAbsentFromByLogicalUntilAttached(t *testing.T) {
+	t.Parallel()
 	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
@@ -120,6 +122,7 @@ func TestPrivateDraftAbsentFromByLogicalUntilAttached(t *testing.T) {
 }
 
 func TestColdHandleReplacedOnReopenWithoutLeakingStaleEntry(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -175,6 +178,7 @@ type scopedFakeDriver struct {
 func (d scopedFakeDriver) Namespace() string { return d.ns }
 
 func TestAliasSharesLogicalSessionWithoutSecondWriter(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	const ns = "ns-shared"
@@ -244,6 +248,7 @@ func TestAliasSharesLogicalSessionWithoutSecondWriter(t *testing.T) {
 }
 
 func TestOpenDuringMidPublicationDraftReturnsBindingChanged(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []proto.Phase{proto.PhaseLive, proto.PhaseCold} {
 		t.Run(string(phase), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -316,6 +321,7 @@ func TestOpenDuringMidPublicationDraftReturnsBindingChanged(t *testing.T) {
 }
 
 func TestMidPublicationDraftGuardsMutationAndAppliesHide(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -365,6 +371,7 @@ func TestMidPublicationDraftGuardsMutationAndAppliesHide(t *testing.T) {
 }
 
 func TestOpenRefusesRetiringColdHandleWithInFlightWork(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		setup func(*handle)
@@ -430,6 +437,7 @@ func TestOpenRefusesRetiringColdHandleWithInFlightWork(t *testing.T) {
 }
 
 func TestOpenDistinguishesPendingMissingAndUnavailable(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 
@@ -512,6 +520,7 @@ func TestOpenDistinguishesPendingMissingAndUnavailable(t *testing.T) {
 }
 
 func TestOverlaySummaryHandlesEnforcesFullIdentityAndDraftException(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "session.jsonl")
 	oldKey := driver.NativeKey{Kind: "pi", Namespace: "ns", ID: "same-id", Discriminator: "inode-1"}
 	newKey := driver.NativeKey{Kind: "pi", Namespace: "ns", ID: "same-id", Discriminator: "inode-2"}
@@ -577,6 +586,7 @@ func TestOverlaySummaryHandlesEnforcesFullIdentityAndDraftException(t *testing.T
 }
 
 func TestRecoveryHandleWithPublishedAndDraftHandles(t *testing.T) {
+	t.Parallel()
 	s := &Server{
 		handles:   make(map[string]*handle, 64),
 		byLogical: make(map[string]*handle, 64),

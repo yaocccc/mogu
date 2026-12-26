@@ -25,9 +25,22 @@ func appendNativeFixture(t *testing.T, path, text string) {
 }
 
 func TestReconcileRoutedPi(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"restart", "persisted", "ack_first", "force", "replaced", "partial", "previous_turn_only"} {
 		t.Run(mode, func(t *testing.T) {
-			e := queueEdgeFixture(t)
+			t.Parallel()
+			var e edgeFixture
+			if mode == "persisted" {
+				e = piEdgeFixture(t, func(c *daemon.Config) {
+					orig := c.BackendConfigs[0].Bin
+					gateBin := filepath.Join(c.Cwd, "pi-gated-ack")
+					script := "#!/bin/sh\nif [ -e " + shellQuote(filepath.Join(c.Cwd, "gate-pi-ack")) + " ]; then export MOGU_TEST_PI_ACK=gated; fi\nexec " + shellQuote(orig) + " \"$@\"\n"
+					require.NoError(t, os.WriteFile(gateBin, []byte(script), 0700))
+					c.BackendConfigs[0].Bin = gateBin
+				})
+			} else {
+				e = piEdgeFixture(t)
+			}
 			// A published member is required. Unbound create recovery is separate.
 			h := e.warmPi(t, "warm", "warm")
 			e.await(t, "pi-create", "bound")
@@ -36,7 +49,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 			msg := "/fixture-hold"
 			if mode == "persisted" {
 				e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session, Force: true}, nil)
-				t.Setenv("MOGU_TEST_PI_ACK", "gated")
+				require.NoError(t, os.WriteFile(filepath.Join(e.root, "gate-pi-ack"), nil, 0600))
 				msg = "persisted reply"
 			}
 			e.submit(h.Session, e.pi, "before", msg, "accepted")
@@ -58,7 +71,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 				}
 				if mode == "persisted" {
 					require.NoError(t, os.Remove(filepath.Join(e.root, "hold-controller-idle")))
-					t.Setenv("MOGU_TEST_PI_ACK", "")
+					require.NoError(t, os.Remove(filepath.Join(e.root, "gate-pi-ack")))
 					// This fixture uses sequence numbers as message timestamps. Give
 					// both consumed input and terminal reply native wall-clock stamps.
 					b, err := os.ReadFile(h.File)
@@ -138,6 +151,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 }
 
 func TestRoutedPiPauseAndSeq(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"empty", "queued"} {
 		t.Run(name, func(t *testing.T) {
 			queued := name == "queued"
@@ -174,9 +188,13 @@ func TestRoutedPiPauseAndSeq(t *testing.T) {
 }
 
 func TestHiddenRoutedLive(t *testing.T) {
-	e := queueEdgeFixture(t)
-	b := recoveryPeer(t, e.fixture)
-	m := e.w.snapshot(e.newEdgeSession(e.cx, "cx-create").Session).Meta
+	t.Parallel()
+	f, _, route := newRunningFakeDaemon(t)
+	w, b := f.connect(t), f.connect(t)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "cx-create", RouteID: route, Cwd: f.root,
+	})
+	m := w.snapshot(opened.Session.Session).Meta
 	require.That(t, m.File == "", m)
 	ref := proto.LogicalRef{LogicalID: m.LogicalID}
 	for _, hide := range []bool{true, false} {
@@ -185,7 +203,7 @@ func TestHiddenRoutedLive(t *testing.T) {
 			method = proto.MethodSessionsHide
 		}
 		b.events = nil
-		e.w.call(method, ref, nil)
+		w.call(method, ref, nil)
 		rows := liveList(b)
 		require.That(t, len(rows) == 1 && rows[0].Hidden == hide && rows[0].LogicalID == ref.LogicalID, rows)
 		changed := hasEvent(b.events, proto.EventSessionsChanged)
@@ -197,7 +215,7 @@ func TestHiddenRoutedLive(t *testing.T) {
 			ls := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{Hidden: hidden})
 			require.That(t, slices.ContainsFunc(ls.Sessions, func(r proto.SessionSummary) bool { return r.LogicalID == ref.LogicalID }) == (hidden == hide), ls)
 		}
-		s := e.w.snapshot(m.Session)
+		s := w.snapshot(m.Session)
 		require.That(t, s.Meta.Hidden == hide && s.Meta.LogicalID == ref.LogicalID, s.Meta)
 	}
 }
@@ -215,7 +233,8 @@ func (e edgeFixture) warmPi(t *testing.T, id, text string) proto.SessionMeta {
 }
 
 func TestRoutedPiHandledPromptCompletes(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	h := openEdgePi(e)
 	e.submit(h.Session, e.pi, "extension", "/fixture-handled", "completed")
 	require.That(t, e.op("extension").State == "completed")
@@ -225,8 +244,10 @@ func TestRoutedPiHandledPromptCompletes(t *testing.T) {
 }
 
 func TestRoutedPiStartedAckOrdering(t *testing.T) {
-	t.Setenv("MOGU_TEST_PI_ACK", "started")
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t, func(c *daemon.Config) {
+		withFixtureEnv(t, c, map[string]string{"MOGU_TEST_PI_ACK": "started"})
+	})
 	h := openEdgePi(e)
 	e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
 	e.submit(h.Session, e.pi, "second", "second", "queued")

@@ -42,6 +42,7 @@ func (s *stubPingConn) Ping(ctx context.Context) error {
 func (s *stubPingConn) CloseNow() error { return nil }
 
 func TestPeerSendByteBudget(t *testing.T) {
+	t.Parallel()
 	t.Run("stalled peer dropped on byte limit before channel full", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -96,6 +97,7 @@ func TestPeerSendByteBudget(t *testing.T) {
 }
 
 func TestPeerWriteLoopNotBlockedByPing(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
@@ -154,6 +156,7 @@ func TestPeerWriteLoopNotBlockedByPing(t *testing.T) {
 }
 
 func TestPeerPingFailureCancelsPeer(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 

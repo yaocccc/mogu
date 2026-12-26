@@ -2,9 +2,12 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,6 +109,7 @@ func BenchmarkIndexedSessionList(b *testing.B) {
 }
 
 func TestIndexedSessionList(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	idx, err := catalog.Open("", backend.IndexFormat())
 	require.NoError(t, err)
@@ -191,10 +195,50 @@ func TestIndexedSessionList(t *testing.T) {
 }
 
 func TestSearchListPageOneAtomicUnderConcurrentWrites(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	idx, err := catalog.Open("", backend.IndexFormat())
+	stateDir := privateStateDir(t)
+	initIdx, err := catalog.Open(stateDir, backend.IndexFormat())
 	require.NoError(t, err)
+	require.NoError(t, initIdx.Close())
+
+	n, iters := 450, 10
+	if os.Getenv("MOGU_STRESS") == "1" {
+		n, iters = 2500, 30
+	}
+	base := time.Now().Add(time.Hour).UnixMilli()
 	d := new(benchTitleReader)
+	var hotKey driver.NativeKey
+
+	// Batch-seed the catalog index in one SQLite transaction so setup does not
+	// spend thousands of single-row WAL commits under -race.
+	db, err := sql.Open("sqlite", filepath.Join(stateDir, "sessions", "index.sqlite"))
+	require.NoError(t, err)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO sessions(logical_id, raw_cwd, cwd, state, created, activity, native_key, driver, namespace, native_id, discriminator, instance, availability) VALUES (?, '/project', '/project', 'visible', ?, ?, ?, 'fake', 'test', ?, '', 'main', 'available')`)
+	require.NoError(t, err)
+	for i := range n {
+		id := fmt.Sprintf("item-%04d", i)
+		key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: id}
+		keyJSON, err := json.Marshal([4]string{key.Kind, key.Namespace, key.ID, key.Discriminator})
+		require.NoError(t, err)
+		at := base + int64(i)
+		_, err = stmt.ExecContext(ctx, fmt.Sprintf("logical-%04d", i), at, at, string(keyJSON), id)
+		require.NoError(t, err)
+		msg := "ordinary prompt " + id
+		if i == 0 {
+			msg = "needle prompt"
+		}
+		d.cache.Put(driver.TitleRequest{Key: key, CWD: "/project", Modified: at}, at, 0, driver.Title{FirstMessage: msg})
+		hotKey = key
+	}
+	require.NoError(t, stmt.Close())
+	require.NoError(t, tx.Commit())
+	require.NoError(t, db.Close())
+
+	idx, err := catalog.Open(stateDir, backend.IndexFormat())
+	require.NoError(t, err)
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	sctx, cancel := context.WithCancel(ctx)
@@ -205,23 +249,6 @@ func TestSearchListPageOneAtomicUnderConcurrentWrites(t *testing.T) {
 		s.wg.Wait()
 		idx.Close()
 	})
-	const n = 2500
-	base := time.Now().Add(time.Hour).UnixMilli()
-	var hotKey driver.NativeKey
-	for i := range n {
-		key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: fmt.Sprintf("item-%04d", i)}
-		_, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: key, CWD: "/project"})
-		require.NoError(t, err)
-		at := base + int64(i)
-		_, err = idx.NoteActivity(ctx, key, at)
-		require.NoError(t, err)
-		msg := "ordinary prompt " + key.ID
-		if i == 0 {
-			msg = "needle prompt"
-		}
-		d.cache.Put(driver.TitleRequest{Key: key, CWD: "/project", Modified: at}, at, 0, driver.Title{FirstMessage: msg})
-		hotKey = key
-	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -233,14 +260,14 @@ func TestSearchListPageOneAtomicUnderConcurrentWrites(t *testing.T) {
 				return
 			default:
 			}
-			_, _ = idx.NoteActivity(ctx, hotKey, base+n+tick)
+			_, _ = idx.NoteActivity(ctx, hotKey, base+int64(n)+tick)
 		}
 	}()
 	defer func() {
 		close(stop)
 		wg.Wait()
 	}()
-	for range 30 {
+	for range iters {
 		r, err := s.logicalList(ctx, proto.SessionsListParams{Query: "needle", Limit: 10})
 		require.NoError(t, err)
 		require.That(t, r.Total == 1 && len(r.Sessions) == 1 && r.Sessions[0].NativeID == "item-0000", r)

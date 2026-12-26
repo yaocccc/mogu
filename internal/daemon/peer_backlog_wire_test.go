@@ -12,19 +12,23 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
-	f := setup(t, 0)
+	t.Parallel()
+	f, drv, route := newRunningFakeDaemon(t)
 	fast := f.connect(t)
-	i := fast.create()
+	i := callResult[proto.SessionOpened](fast, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "backlog", RouteID: route, Cwd: f.root,
+	}).Session
 	ref := proto.SessionRef{Session: i.Session, MaxBytes: 256 << 10}
 	snap := callResult[proto.Snapshot](fast, proto.MethodSessionSubscribe, ref)
 
-	// Limit the slow connection's kernel buffer so the first tool output
-	// stalls its writer even on hosts with generous TCP autotuning.
+	// Limit the slow connection's kernel buffer so the first large updates
+	// stall its writer even on hosts with generous TCP autotuning.
 	detached := make(chan struct{})
 	h := f.s.LocalHandler()
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +48,11 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 	stalled.url = "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath
 	slow := stalled.connect(t)
 	slow.call(proto.MethodSessionSubscribe, ref, nil) // no further reads or requests
+
+	op := callResult[proto.OperationStatus](fast, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: i.Session, RouteID: route, OperationID: "burst-op", Intent: "next", Text: "go",
+	})
+	bind := <-drv.opened
 
 	waitForTail := func(want string) {
 		t.Helper()
@@ -76,14 +85,13 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 	}
 	// A 1 MiB update alone sends only a deferred marker. Fill the stalled
 	// socket with in-window updates first, then verify the full output.
-	f.control(t, i, `{"type":"agent_start"}`)
 	for _, size := range []int{160 << 10, 192 << 10, 1 << 20} {
 		output := strings.Repeat("x", size)
-		f.control(t, i, `{"type":"tool_execution_update","toolCallId":"t","toolName":"bash","partialResult":{"content":[{"type":"text","text":"`+output+`"}]}}`)
+		require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "msg-large", Text: output}))
 		waitForTail(output)
 	}
 	final := strings.Repeat("y", 1<<20)
-	f.control(t, i, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"t","toolName":"bash","content":[{"type":"text","text":"`+final+`"}]}}`)
+	require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "msg-final", Text: final}))
 	waitForTail(final)
 	select {
 	case <-detached:
@@ -91,21 +99,16 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 	default:
 	}
 
-	// Pi can batch many deltas into a single patch. Synchronize only with
-	// the healthy peer to force more than PeerOutCap distinct revisions.
-	var burst []string
-	for range 16 {
-		burst = append(burst, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ok"}}`)
-	}
+	// Synchronize only with the healthy peer to force more than PeerOutCap distinct revisions.
 	var tail string
 	for range daemon.PeerOutCap + 16 {
-		f.control(t, i, burst...)
-		tail += strings.Repeat("ok", len(burst))
+		tail += strings.Repeat("ok", 16)
+		require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.MessageUpdated, TurnID: op.NativeReceipt, ItemID: "msg-tail", Text: tail}))
 		waitForTail(tail)
 	}
 	select {
 	case <-detached:
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("stalled subscriber still attached after queue saturation")
 	}
 

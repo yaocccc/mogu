@@ -50,6 +50,7 @@ func tailPair(i int) []view.Item {
 }
 
 func TestRouteLiveTailStartGate(t *testing.T) {
+	t.Parallel()
 	var early []view.Item
 	for _, order := range []string{"early", "late", "reject"} {
 		h := liveDisplayHandle(t)
@@ -88,6 +89,7 @@ func TestRouteLiveTailStartGate(t *testing.T) {
 }
 
 func TestRouteLiveTailWindow(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	tailStart(h, "1", tailPair(1)...)
@@ -124,6 +126,7 @@ func TestRouteLiveTailWindow(t *testing.T) {
 }
 
 func TestRouteLiveTailByteBudget(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	for i := range 12 {
@@ -137,6 +140,7 @@ func TestRouteLiveTailByteBudget(t *testing.T) {
 }
 
 func TestRouteLiveTailLargePromptImage(t *testing.T) {
+	t.Parallel()
 	image := view.Image{MimeType: "image/png", Data: strings.Repeat("a", liveTailBytes-(256<<10))}
 	for _, prompt := range []string{"inspect this", ""} {
 		var l routeLive
@@ -162,6 +166,7 @@ func TestRouteLiveTailLargePromptImage(t *testing.T) {
 }
 
 func TestRouteLiveTailWholeMessage(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	rows := make([]view.Item, liveTailRows+1)

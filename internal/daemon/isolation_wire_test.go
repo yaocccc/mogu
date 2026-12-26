@@ -49,12 +49,13 @@ func TestAutoBackendSlowModelPreview(t *testing.T) {
 	writeTransferModels(t, agent, 65536)
 
 	// The cold network catalog takes longer than the normal directory budget.
-	daemon.SetModelProbeBudgets(t, 500*time.Millisecond, 5*time.Second)
-	t.Setenv("FAKE_AGY_MODELS_DELAY", "0.7")
-	f := fixture{}.serve(t, daemon.Config{
+	t.Setenv("FAKE_AGY_MODELS_DELAY", "0.25")
+	cfg := daemon.Config{
 		Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"),
 		AutoBackends: true, NoPlanUsage: true,
-	})
+	}
+	daemon.SetConfigModelProbeBudgets(&cfg, 150*time.Millisecond, 5*time.Second)
+	f := fixture{}.serve(t, cfg)
 	pv := callResult[proto.ModelsPreviewResult](f.connect(t), proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: root})
 	findRoute(t, pv.Routes, "pi", "fixture-model")
 	findRoute(t, pv.Routes, "codex", "codex-fixture")
@@ -63,21 +64,28 @@ func TestAutoBackendSlowModelPreview(t *testing.T) {
 }
 
 func TestMultiBackendIsolatedModelListWire(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	agent := filepath.Join(root, "pi")
 	cx := filepath.Join(root, "cx")
 	for _, d := range []string{agent, cx} {
 		require.NoError(t, os.Mkdir(d, 0700))
 	}
-	t.Setenv("HOME", root)
-	t.Setenv("CODEX_HOME", cx)
-	t.Setenv("PI_CODING_AGENT_DIR", agent)
-	t.Setenv("MOGU_TEST_DIR", root)
-	bin := fixtureScript(t, fakeRPCScript)
-	peer := filepath.Join(root, "slow-peer")
-	require.NoError(t, os.WriteFile(peer, []byte(blockedModelPeer), 0700))
+	env := map[string]string{
+		"HOME":                root,
+		"CODEX_HOME":          cx,
+		"PI_CODING_AGENT_DIR": agent,
+		"MOGU_TEST_DIR":       root,
+	}
+	bin := wrappedFixtureBin(t, root, "pi-iso", fixtureScript(t, fakeRPCScript), env)
+	peerTarget := filepath.Join(root, "slow-peer")
+	require.NoError(t, os.WriteFile(peerTarget, []byte(blockedModelPeer), 0700))
+	peer := wrappedFixtureBin(t, root, "cx-iso", peerTarget, env)
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
-	f, _ := recoveryDaemon(t, daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, NoPlanUsage: true, BackendConfigs: []daemon.BackendConfig{{ID: "slow", Driver: "codex", Root: cx, Bin: peer, Enabled: true}, {ID: "pi", Driver: "pi", Root: agent, Bin: bin, Enabled: true}}})
+	cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, NoPlanUsage: true, BackendConfigs: []daemon.BackendConfig{{ID: "slow", Driver: "codex", Root: cx, Bin: peer, Enabled: true}, {ID: "pi", Driver: "pi", Root: agent, Bin: bin, Enabled: true}}}
+	daemon.SetConfigHome(&cfg, root)
+	daemon.SetConfigModelProbeBudgets(&cfg, 300*time.Millisecond, 2*time.Second)
+	f, _ := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	count := func(method string) int {
 		raw, _ := os.ReadFile(filepath.Join(cx, "calls"))

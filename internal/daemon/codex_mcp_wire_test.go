@@ -48,6 +48,7 @@ func codexMCP(t *testing.T, e edgeFixture, method string) (writerMCP, string) {
 }
 
 func TestCodexMCPAskQuestion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, mode string }{
 		{"accepted", "approval"}, {"declined", "approval"}, {"resume", "direct"},
 		{"abort", "direct"}, {"wrong_server", "other"},

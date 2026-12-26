@@ -12,6 +12,7 @@ import (
 
 // SessionMeta.Working includes Worker subtask usage.
 func TestWorkingWorkerUsage(t *testing.T) {
+	t.Parallel()
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")
 	now := time.Unix(1700000000, 0)

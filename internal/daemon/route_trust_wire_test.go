@@ -15,6 +15,7 @@ import (
 )
 
 func TestCodexDirectoryTrustWire(t *testing.T) {
+	t.Parallel()
 	e, events := notifyFixture(t)
 	config := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, config, map[string]any{
@@ -103,6 +104,7 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 // the same writer: file, managed network (one-time only), command and
 // permissions. Ordinary questions are not approvals and stay manual.
 func TestCodexDirectoryTrustAcrossTypes(t *testing.T) {
+	t.Parallel()
 	e, events := notifyFixture(t)
 	config := filepath.Join(e.cxHome, "fixture.json")
 	for i, requests := range [][]string{
@@ -140,6 +142,7 @@ func (fb *dialogBackend) openTrustSession(w *wire, cwd, id string) (string, *dia
 }
 
 func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	child := filepath.Join(root, "child")
 	require.NoError(t, os.Mkdir(child, 0700))
@@ -184,6 +187,7 @@ func TestDirectoryTrustAcrossSessionsAndRestart(t *testing.T) {
 }
 
 func TestPiRejectsDirectoryTrust(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -212,6 +216,7 @@ func TestPiRejectsDirectoryTrust(t *testing.T) {
 // A controlled responder lets native withdrawal and the next request arrive
 // before the explicit reply completes, including a failed trust attempt.
 func TestDirectoryTrustInFlight(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	fb := newDialogBackendKind("test", "codex")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
@@ -284,6 +289,7 @@ func TestDirectoryTrustInFlight(t *testing.T) {
 // but only after the explicit reply succeeds. Questions and claimed replies
 // keep their own answer; nothing is answered twice.
 func TestDirectoryTrustPendingApprovals(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	fb := newDialogBackendKind("test", "codex")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})

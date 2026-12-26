@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -32,8 +33,10 @@ func countTransferPrompt(t *testing.T, root, suffix string) int {
 }
 
 func TestCodexToPiSystemSettingsWire(t *testing.T) {
-	t.Setenv("MOGU_TEST_PI_SYSTEM", "1")
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := edgeBackendFixture(t, func(c *daemon.Config) {
+		withFixtureEnv(t, c, map[string]string{"MOGU_TEST_PI_SYSTEM": "1"})
+	})
 	src := e.newEdgeSession(e.cx, "source")
 	e.submitCompleted(t, src.Session, e.cx, "source-turn", "Codex task")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{

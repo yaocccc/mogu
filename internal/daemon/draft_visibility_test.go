@@ -9,6 +9,7 @@ import (
 )
 
 func TestDraftAdoptionReprojectsSubscribers(t *testing.T) {
+	t.Parallel()
 	reader := func() *peer {
 		return &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 	}

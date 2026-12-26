@@ -168,7 +168,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			outcome := out.Outcome
 			h.routes.acceptedDebt = &acceptedDebt{
 				op: j.op, mode: lostReceipt, requestOutcome: &outcome,
-				retryBackoff: retryBackoff{retry: time.After(time.Second)},
+				retryBackoff: retryBackoff{retry: time.After(h.s.receiptRetryDelay())},
 			}
 			h.routes.paused = true
 		} else {
@@ -288,7 +288,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		h.routes.acceptedDebt = &acceptedDebt{
 			op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
 			lateTurnReceipt: w != nil && w.ExecutionPolicy().LateTurnReceipt,
-			mode:            liveReceipt, receipt: r, retryBackoff: retryBackoff{retry: time.After(time.Second)},
+			mode:            liveReceipt, receipt: r, retryBackoff: retryBackoff{retry: time.After(h.s.receiptRetryDelay())},
 		}
 		e = catalog.ErrUnresolved
 	}
@@ -351,6 +351,13 @@ func (h *handle) clearPreflightRetry() {
 	h.routes.preflightRetry = nil
 }
 
+func (h *handle) preflightRetryDelay() time.Duration {
+	if h != nil && h.s != nil && h.s.cfg.receiptRetryDelay > 0 {
+		return h.s.cfg.receiptRetryDelay
+	}
+	return 100 * time.Millisecond
+}
+
 func (h *handle) retryPreflight() {
 	p := h.routes.preflightRetry
 	if p == nil {
@@ -358,7 +365,8 @@ func (h *handle) retryPreflight() {
 	}
 	p.retry = nil
 	if h.routes.queue.len() > 0 && !h.routes.paused && h.busy() {
-		p.backoff(100*time.Millisecond, 10*time.Second)
+		base := h.preflightRetryDelay()
+		p.backoff(base, 100*base)
 		return
 	}
 	h.clearPreflightRetry()
@@ -400,7 +408,8 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 	if !r.paused && r.preflightRetry == nil {
 		p := &preflightRetry{delay: j.preflightBackoff}
 		r.preflightRetry = p
-		p.backoff(100*time.Millisecond, 10*time.Second)
+		base := h.preflightRetryDelay()
+		p.backoff(base, 100*base)
 		j.preflightBackoff = p.delay
 	}
 	h.publish()

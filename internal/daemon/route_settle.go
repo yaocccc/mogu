@@ -91,6 +91,13 @@ func (d *terminalDebt) retryChan() <-chan time.Time {
 	return d.retry
 }
 
+func (s *Server) receiptRetryDelay() time.Duration {
+	if s == nil || s.cfg.receiptRetryDelay <= 0 {
+		return time.Second
+	}
+	return s.cfg.receiptRetryDelay
+}
+
 func (h *handle) deferReceipt(id string, d terminalWrite) {
 	r := &h.routes
 	if r.terminalDebt == nil {
@@ -98,7 +105,7 @@ func (h *handle) deferReceipt(id string, d terminalWrite) {
 	}
 	r.terminalDebt.writes[id] = d
 	if r.terminalDebt.retry == nil {
-		r.terminalDebt.retry = time.After(time.Second)
+		r.terminalDebt.retry = time.After(h.s.receiptRetryDelay())
 	}
 }
 
@@ -207,7 +214,8 @@ func (h *handle) retryAccepted() {
 				return
 			}
 			if e != nil || row.State != "accepted" || row.Receipt != d.receipt.TurnID {
-				d.backoff(time.Second, 10*time.Second)
+				base := h.s.receiptRetryDelay()
+				d.backoff(base, 10*base)
 				return
 			}
 			j.op = row

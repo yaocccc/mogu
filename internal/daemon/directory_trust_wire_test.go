@@ -34,6 +34,7 @@ func newDialogBackendKind(id, kind string) *trustDialogBackend {
 }
 
 func TestDirectoryTrustRequiresDriverOptIn(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	fb := newDialogBackend("test", "codex")
 	cfg := routeWireConfig(t, root, driver.Instance{
@@ -62,6 +63,7 @@ func TestDirectoryTrustRequiresDriverOptIn(t *testing.T) {
 }
 
 func TestScopedDirectoryTrustIsolatedWithinSingleDaemon(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	legacy := newDialogBackendKind("legacy", "codex")
 	scoped := &scopedTrustDialogBackend{dialogBackend: newDialogBackend("scoped", "agy"), scope: "agy"}

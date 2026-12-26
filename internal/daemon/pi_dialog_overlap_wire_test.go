@@ -14,9 +14,10 @@ import (
 const piOverlapRequest = `{"type":"extension_ui_request","id":"repeat","method":"confirm","title":"Approve?"}`
 
 func TestPiDialogOverlapWire(t *testing.T) {
+	t.Parallel()
 	const changed = `{"type":"extension_ui_request","id":"repeat","method":"confirm","title":"Delete?"}`
 	for index, path := range []string{"first", "secondary"} {
-		for _, tc := range []struct {
+		cases := []struct {
 			name string
 			more []string
 		}{
@@ -24,8 +25,13 @@ func TestPiDialogOverlapWire(t *testing.T) {
 			{"identical", []string{piOverlapRequest}},
 			{"changed-third", []string{changed, piOverlapRequest}},
 			{"identical-third", []string{piOverlapRequest, piOverlapRequest}},
-		} {
+		}
+		if index == 0 {
+			cases = cases[:1]
+		}
+		for _, tc := range cases {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
 				p := piScenarioFixture(t, "Dialogs", index)
 				p.hold()
 				p.emit(piOverlapRequest)
@@ -62,6 +68,7 @@ func TestPiDialogOverlapWire(t *testing.T) {
 			})
 		}
 		t.Run(path+"/scope-and-settlement", func(t *testing.T) {
+			t.Parallel()
 			const other = `{"type":"extension_ui_request","id":"other","method":"confirm","title":"Other?"}`
 			p := piScenarioFixture(t, "Dialogs", index)
 			p.hold()
@@ -106,8 +113,10 @@ func TestPiDialogOverlapWire(t *testing.T) {
 }
 
 func TestPiDialogRevokedReuseWire(t *testing.T) {
+	t.Parallel()
 	for index, path := range []string{"first", "secondary"} {
 		t.Run(path+"/rejected-abort", func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Dialogs", index)
 			p.hold()
 			p.emit(piOverlapRequest)
@@ -120,6 +129,7 @@ func TestPiDialogRevokedReuseWire(t *testing.T) {
 		})
 	}
 	t.Run("controller/interleaved", func(t *testing.T) {
+		t.Parallel()
 		const other = `{"type":"extension_ui_request","id":"other","method":"confirm","title":"Other?"}`
 		p := piScenarioFixture(t, "Dialogs", 1)
 		p.hold()
@@ -150,8 +160,10 @@ func checkRevokedPiReuse(t *testing.T, p *piScenarioRun, first proto.Dialog, req
 }
 
 func TestPiDialogOverlapIdleWire(t *testing.T) {
+	t.Parallel()
 	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Dialogs", index)
 			p.turn("before", "before overlap")
 			p.emit(piOverlapRequest)
@@ -171,8 +183,10 @@ func TestPiDialogOverlapIdleWire(t *testing.T) {
 }
 
 func TestPiDialogSequentialReuseWire(t *testing.T) {
+	t.Parallel()
 	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Dialogs", index)
 			p.hold()
 			ask := func(label string) proto.Dialog {

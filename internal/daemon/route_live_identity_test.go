@@ -48,6 +48,7 @@ func readIdentity(t *testing.T, h *handle, through string) {
 }
 
 func TestRouteLiveIdentityAcrossRuns(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"history-first", "run-first"} {
 		t.Run(order, func(t *testing.T) {
 			h := identityHandle(t)
@@ -82,6 +83,7 @@ func TestRouteLiveIdentityAcrossRuns(t *testing.T) {
 }
 
 func TestRouteLiveIdentityPartialRead(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	w := h.routes.writer
 	ev := identityFrame(h, "one")
@@ -96,6 +98,7 @@ func TestRouteLiveIdentityPartialRead(t *testing.T) {
 }
 
 func TestRouteLiveIdentityBeforeAcceptance(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	h.routes.turns, h.routes.sending = nil, &routeInput{}
 	ev := identityFrame(h, "one")
@@ -111,6 +114,7 @@ func TestRouteLiveIdentityBeforeAcceptance(t *testing.T) {
 }
 
 func TestRouteLiveIdentityFencedRead(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	w := h.routes.writer
 	h.displayUpdate(w, identityFrame(h, "one"))
@@ -136,6 +140,7 @@ func TestRouteLiveIdentityFencedRead(t *testing.T) {
 }
 
 func TestRouteLiveIdentityLateCorrection(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	w := h.routes.writer
 	ev := identityFrame(h, "one")
@@ -153,6 +158,7 @@ func TestRouteLiveIdentityLateCorrection(t *testing.T) {
 }
 
 func TestRouteLiveIdentityNativeDuringStream(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	w := h.routes.writer
 	ev := identityFrame(h, "one")
@@ -167,6 +173,7 @@ func TestRouteLiveIdentityNativeDuringStream(t *testing.T) {
 }
 
 func TestRouteLiveIdentityNativeCursorWins(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	w := h.routes.writer
 	ev := identityFrame(h, "one")
@@ -185,6 +192,7 @@ func TestRouteLiveIdentityNativeCursorWins(t *testing.T) {
 }
 
 func TestRouteLiveIdentityUnboundTool(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	w := h.routes.writer
 	ev := identityFrame(h, "one")
@@ -205,6 +213,7 @@ func TestRouteLiveIdentityUnboundTool(t *testing.T) {
 }
 
 func TestRouteLiveIdentityEmptySuffix(t *testing.T) {
+	t.Parallel()
 	h := identityHandle(t)
 	w := h.routes.writer
 	h.displayUpdate(w, identityFrame(h, "one"))

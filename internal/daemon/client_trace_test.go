@@ -69,6 +69,7 @@ func checkClientTrace(t *testing.T, tr clientTrace) {
 
 // Capture real patches through a target approval, close and native resume.
 func TestMultiBackendClientTrace(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	w := e.w
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
@@ -182,6 +183,7 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 }
 
 func TestMultiBackendRecordedClientTrace(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile("../../tests/multi-backend/trace/mixed.json")
 	require.NoError(t, err)
 	var tr clientTrace

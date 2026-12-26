@@ -79,6 +79,7 @@ func replacePluginWriter(t *testing.T, h *handle) {
 }
 
 func TestPluginSessionPiStart(t *testing.T) {
+	t.Parallel()
 	h, p := pluginControllerFixture(t, "")
 	r := &h.routes
 	h.snapshot.Meta.Busy = true
@@ -109,6 +110,7 @@ func TestPluginSessionPiStart(t *testing.T) {
 }
 
 func TestPluginSessionRecordedKeyedTurn(t *testing.T) {
+	t.Parallel()
 	h, p := pluginControllerFixture(t, "")
 	r := &h.routes
 	before := h.sessionRead(p, r.epoch).stamp
@@ -124,6 +126,7 @@ func TestPluginSessionRecordedKeyedTurn(t *testing.T) {
 }
 
 func TestPluginSessionProjection(t *testing.T) {
+	t.Parallel()
 	var r sessionRead
 	r.stamp.key.Kind = "codex"
 	m := &r.snap.Meta
@@ -173,6 +176,7 @@ func TestPluginSessionProjection(t *testing.T) {
 }
 
 func TestPluginSessionLabels(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"read", "model-1.2:fast", "claude-sonnet-4-5-20250929", "gpt-5.1-codex", "gpt-4.1", "qwen2.5-coder:32b", "llama3.1:8b",
 		"deepseek-v3.1:671b", "gemini-2.5-pro-preview-05-06", "Qwen3-Coder-480B-A35B-Instruct-FP8", "mcp__github__create_pull_request_review", "ask-question", "v1.2.3"} {
 		if sessionLabel(s) != s {
@@ -188,6 +192,7 @@ func TestPluginSessionLabels(t *testing.T) {
 }
 
 func TestPluginSessionLimits(t *testing.T) {
+	t.Parallel()
 	var r sessionRead
 	r.snap.Meta.Phase = proto.PhaseCold
 	check := func(items []view.Item) sessionStats {
@@ -219,6 +224,7 @@ func TestPluginSessionLimits(t *testing.T) {
 }
 
 func TestPluginSessionCanceledWhileQueued(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	h := &handle{s: &Server{ctx: t.Context()}, jobs: make(chan func())}
@@ -227,6 +233,7 @@ func TestPluginSessionCanceledWhileQueued(t *testing.T) {
 }
 
 func TestPluginSessionBinding(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"cold", "live", "unsubscribe", "revision", "epoch", "writer", "transition", "retired", "disconnect"} {
 		t.Run(change, func(t *testing.T) {
 			fixture := pluginControllerFixture
@@ -269,6 +276,7 @@ func TestPluginSessionBinding(t *testing.T) {
 }
 
 func TestPluginSessionTotalBudget(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h, p := pluginColdFixture(t, "")
 		// Consume a second before the first capture, then withhold the
@@ -286,6 +294,7 @@ func TestPluginSessionTotalBudget(t *testing.T) {
 // A catalog write waiting for a lock used to hold the catalog's only
 // connection, and these reads then spent their whole budget on the actor.
 func TestPluginSessionReadsDuringCatalogWrite(t *testing.T) {
+	t.Parallel()
 	root := privateStateDir(t)
 	h, sub := pluginControllerFixture(t, root)
 	index := h.s.index

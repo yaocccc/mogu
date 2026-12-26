@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,9 +19,14 @@ import (
 // or scanner. A cancelled observer must not leave a write lock on the next
 // daemon's connection to the same private index.
 func TestMultiBackendIndexShutdownDuringObservation(t *testing.T) {
+	t.Parallel()
 	root := privateStateDir(t)
 	meta := driver.Metadata{Key: driver.NativeKey{Kind: "fixture", Namespace: "private", ID: "saved"}, CWD: root}
-	for range 30 {
+	iterations := 8
+	if os.Getenv("MOGU_STRESS") == "1" {
+		iterations = 30
+	}
+	for range iterations {
 		st, err := catalog.Open(root, backend.IndexFormat())
 		require.NoError(t, err)
 		row, _, err := st.Observe(t.Context(), "test", meta)
@@ -61,6 +67,7 @@ func TestMultiBackendIndexShutdownDuringObservation(t *testing.T) {
 }
 
 func TestLogicalOpenCancelledWaiter(t *testing.T) {
+	t.Parallel()
 	owner := make(chan struct{})
 	s := &Server{opening: map[string]chan struct{}{"busy": owner}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -70,6 +77,7 @@ func TestLogicalOpenCancelledWaiter(t *testing.T) {
 }
 
 func TestR5ReopenRetirementRefused(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	root := t.TempDir()

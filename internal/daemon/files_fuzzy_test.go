@@ -33,6 +33,7 @@ func searchFiles(t *testing.T, cwd string, v proto.FSFilesParams) proto.FSFilesR
 }
 
 func TestFilesSearchFollowsOnlyRootSymlink(t *testing.T) {
+	t.Parallel()
 	cwd := fuzzyTree(t, "sub/main.go", "node_modules/main.go")
 	other := fuzzyTree(t, "hidden.go")
 	require.NoError(t, os.Symlink(other, filepath.Join(cwd, "child")))
@@ -47,6 +48,7 @@ func TestFilesSearchFollowsOnlyRootSymlink(t *testing.T) {
 }
 
 func TestFileSearchAdmissionAndCancellation(t *testing.T) {
+	t.Parallel()
 	cwd := fuzzyTree(t, "alpha.go", "beta.go")
 	s := &Server{fileSlots: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -114,6 +116,7 @@ func BenchmarkSearchFiles(b *testing.B) {
 }
 
 func TestFilesFuzzy(t *testing.T) {
+	t.Parallel()
 	// Weak matches ("a/...") come before the best one ("b/gitn") in walk order.
 	cwd := fuzzyTree(t, "a/g/i/t/n.txt", "a/gxixtxn.go", "b/gitn", ".gitignore",
 		".git/gitn", "node_modules/gitn", "src/main.go")
@@ -136,6 +139,7 @@ func TestFilesFuzzy(t *testing.T) {
 }
 
 func TestFilesSubstringUnchanged(t *testing.T) {
+	t.Parallel()
 	cwd := fuzzyTree(t, ".gitignore", "b/gitn", "node_modules/gitn")
 	got := searchFiles(t, cwd, proto.FSFilesParams{Query: "gitn"})
 	require.Thatf(t, !got.Fuzzy && slices.Equal(got.Files, []string{"b/gitn"}), "%+v", got)

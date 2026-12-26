@@ -10,10 +10,49 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func summaryFakeFixture(t *testing.T, script string) (fixture, *wire, *drivertest.Fake, proto.SessionMeta) {
+	t.Helper()
+	fk := drivertest.New(drivertest.Config{
+		Kind:      "codex",
+		Namespace: "summary",
+		Models:    []driver.Model{{Provider: "p", ID: "m"}},
+	})
+	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "codex", Driver: fk, Health: driver.Ready})
+	require.NoError(t, err)
+	f := newWireDaemon(t, func(c *daemon.Config) {
+		c.Backends = reg
+		if script != "" {
+			c.Plugins = []string{"demo"}
+			dir := filepath.Join(c.StateDir, "plugins")
+			require.NoError(t, os.MkdirAll(dir, 0700))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "demo.lua"), []byte(`return {id="demo",description="Test",onLoad=function(m)
+`+script+`
+end}`), 0600))
+			writeJSON(t, filepath.Join(c.StateDir, proto.DaemonConfigFile), map[string][]string{"plugins": c.Plugins})
+		}
+	})
+	fk.Seed("cold-cx", f.root, "u1", []driver.Record{{ID: "u1", Role: "user", Text: "seed prompt"}})
+	w := f.connect(t)
+	var logicalID string
+	waitFor(t, 3*time.Second, "discovered summary session", func() bool {
+		list := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Refresh: true})
+		if len(list.Sessions) == 1 {
+			logicalID = list.Sessions[0].LogicalID
+			return true
+		}
+		return false
+	})
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+	meta := w.snapshot(opened.Session.Session).Meta
+	return f, w, fk, meta
+}
 
 func summaryFixture(t *testing.T, script string) edgeFixture {
 	t.Helper()
@@ -29,7 +68,8 @@ end}`), 0600))
 }
 
 func TestSessionSummaryWire(t *testing.T) {
-	e := summaryFixture(t, `
+	t.Parallel()
+	f, w, fk, m := summaryFakeFixture(t, `
 		local suffix=""
 		m.command("save",function() suffix="!" end)
 		m.summary.register("z",{title="State",render=function(c)
@@ -43,20 +83,19 @@ func TestSessionSummaryWire(t *testing.T) {
 		m.summary.register("bad",{title="Invalid",render=function()
 			return {{kind="button",label="Run",on={click={command="save"}}}}
 		end})`)
-	m := discoveredCodex(t, e)
-	snap := e.w.snapshot(m.Session)
+	snap := w.snapshot(m.Session)
 	q := proto.SessionSummaryParams{Session: m.Session, BindingEpoch: &m.BindingEpoch}
 	read := func() proto.SessionSummaryResult {
-		return callResult[proto.SessionSummaryResult](e.w, proto.MethodSessionSummary, q)
+		return callResult[proto.SessionSummaryResult](w, proto.MethodSessionSummary, q)
 	}
-	other := e.connect(t)
+	other := f.connect(t)
 	other.fails(proto.CodeNotFound, proto.MethodSessionSummary, q)
 	got := read()
 	require.That(t, got.Revision == snap.Revision && len(got.Cards) == 2, got)
 	a, z := got.Cards[0], got.Cards[1]
 	require.That(t, a.ID == "demo.a" && a.Title == "Stats" && len(a.Blocks) == 1 && a.Blocks[0].Text == "codex:cold:1" && z.ID == "demo.z" && z.Text == m.LogicalID, got)
-	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "turn/start") == 0)
-	e.w.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "demo.save"}, nil)
+	require.That(t, fk.Counts().Opened == 0 && fk.Counts().NativeSends == 0, fk.Counts())
+	w.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "demo.save"}, nil)
 	raw := readWireEvent[json.RawMessage](other, proto.EventPluginsSummaryChanged)
 	require.That(t, string(raw) == "{}" && !hasEvent(other.events, proto.EventPluginSidebarChanged), other.events)
 	got = read()
@@ -66,17 +105,17 @@ func TestSessionSummaryWire(t *testing.T) {
 }
 
 func TestSessionSummaryRefreshWire(t *testing.T) {
-	e := summaryFixture(t, `m.summary.register("state",{title="State",emptyText="No jobs",countRows=true,render=function() return {} end})`)
-	other := e.connect(t)
+	t.Parallel()
+	f, w, _, m := summaryFakeFixture(t, `m.summary.register("state",{title="State",emptyText="No jobs",countRows=true,render=function() return {} end})`)
+	other := f.connect(t)
 	info := callResult[proto.DaemonInfo](other, proto.MethodDaemonInfo, nil)
 	want := proto.PluginWidget{Kind: "summary", ID: "demo.state", Title: "State", EmptyText: "No jobs", CountRows: true}
 	require.That(t, len(info.PluginWidgets) == 1 && info.PluginWidgets[0] == want && len(info.PluginSidebar) == 0, info.PluginWidgets)
-	m := discoveredCodex(t, e)
 	q := proto.SessionSummaryParams{Session: m.Session, BindingEpoch: &m.BindingEpoch}
-	got := callResult[proto.SessionSummaryResult](e.w, proto.MethodSessionSummary, q)
+	got := callResult[proto.SessionSummaryResult](w, proto.MethodSessionSummary, q)
 	require.That(t, got.Cards != nil && len(got.Cards) == 0, got)
 	for _, enabled := range []bool{false, true} {
-		e.w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "demo", Enabled: enabled}, nil)
+		w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "demo", Enabled: enabled}, nil)
 		changed := readWireEvent[proto.PluginsChanged](other, proto.EventPluginsChanged)
 		if enabled {
 			require.That(t, len(changed.Widgets) == 1 && changed.Widgets[0] == want, changed)
@@ -123,17 +162,17 @@ func TestSessionSummarySourceWire(t *testing.T) {
 }
 
 func TestSessionSummaryAccessWire(t *testing.T) {
-	e := queueEdgeFixture(t)
-	m := discoveredCodex(t, e)
+	t.Parallel()
+	f, w, _, m := summaryFakeFixture(t, "")
 	q := proto.SessionSummaryParams{Session: m.Session, BindingEpoch: &m.BindingEpoch}
 	for _, bad := range []any{nil, proto.SessionRef{Session: m.Session}, proto.SessionSummaryParams{Session: m.Session}, map[string]any{"bindingEpoch": 0}} {
-		e.w.fails(proto.CodeBadRequest, proto.MethodSessionSummary, bad)
+		w.fails(proto.CodeBadRequest, proto.MethodSessionSummary, bad)
 	}
-	other := e.connect(t)
+	other := f.connect(t)
 	other.fails(proto.CodeNotFound, proto.MethodSessionSummary, q)
-	e.w.fails(proto.CodeNotFound, proto.MethodSessionSummary, proto.SessionSummaryParams{Session: m.Session, BindingEpoch: new(m.BindingEpoch + 1)})
-	got := callResult[proto.SessionSummaryResult](e.w, proto.MethodSessionSummary, q)
+	w.fails(proto.CodeNotFound, proto.MethodSessionSummary, proto.SessionSummaryParams{Session: m.Session, BindingEpoch: new(m.BindingEpoch + 1)})
+	got := callResult[proto.SessionSummaryResult](w, proto.MethodSessionSummary, q)
 	require.That(t, got.Revision != 0 && got.Cards != nil && len(got.Cards) == 0, got)
-	e.w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: m.Session}, nil)
-	e.w.fails(proto.CodeNotFound, proto.MethodSessionSummary, q)
+	w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: m.Session}, nil)
+	w.fails(proto.CodeNotFound, proto.MethodSessionSummary, q)
 }

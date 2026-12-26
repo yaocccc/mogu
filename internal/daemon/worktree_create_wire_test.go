@@ -13,6 +13,7 @@ import (
 )
 
 func TestWorktreeSessionRejectWire(t *testing.T) {
+	t.Parallel()
 	repo := worktreeRepo(t)
 	linked := filepath.Join(filepath.Dir(repo), "linked")
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "topic", linked)
@@ -36,6 +37,7 @@ func TestWorktreeSessionRejectWire(t *testing.T) {
 }
 
 func TestWorktreeSessionOrdinaryWire(t *testing.T) {
+	t.Parallel()
 	cfg, fk := routedFakeConfig(t, "local", "store")
 	f, _ := recoveryDaemon(t, cfg)
 	a := f.connect(t)
@@ -52,6 +54,7 @@ func TestWorktreeSessionOrdinaryWire(t *testing.T) {
 }
 
 func TestWorktreeSessionDistinctWire(t *testing.T) {
+	t.Parallel()
 	repo := worktreeRepo(t)
 	root := filepath.Dir(repo)
 	linked, stale := filepath.Join(root, "linked"), filepath.Join(root, "stale")
@@ -84,6 +87,7 @@ func TestWorktreeSessionDistinctWire(t *testing.T) {
 }
 
 func TestWorktreeSessionForkWire(t *testing.T) {
+	t.Parallel()
 	repo := worktreeRepo(t)
 	e := queueEdgeFixture(t)
 	linked := filepath.Join(e.root, "linked")
@@ -102,6 +106,7 @@ func TestWorktreeSessionForkWire(t *testing.T) {
 }
 
 func TestWorktreeSessionHandoffWire(t *testing.T) {
+	t.Parallel()
 	repo := worktreeRepo(t)
 	e := queueEdgeFixture(t)
 	// The destination fixture only accepts execution directories inside its sandbox.
@@ -126,6 +131,7 @@ func TestWorktreeSessionHandoffWire(t *testing.T) {
 }
 
 func TestWorktreeSessionReplayWire(t *testing.T) {
+	t.Parallel()
 	repo := worktreeRepo(t)
 	root := filepath.Dir(repo)
 	project, alias := filepath.Join(root, "project"), filepath.Join(root, "alias")

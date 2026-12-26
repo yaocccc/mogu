@@ -12,6 +12,7 @@ import (
 )
 
 func TestReserveNativePathIsPerPiDraft(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	d, err := newNativePi(t.TempDir(), "")
 	require.NoError(t, err)
@@ -54,6 +55,7 @@ func (d *delayedToolTail) ReadProjectedSpan(_ context.Context, _ driver.NativeKe
 }
 
 func TestStableSpanRetriesTailWithRepeatedToolResult(t *testing.T) {
+	t.Parallel()
 	d := new(delayedToolTail)
 	key := driver.NativeKey{Kind: "agy"}
 	data, err := readPreparedStableSpan(t.Context(), d, key, driver.Span{After: "prompt"}, session.TimelinePreparation())
@@ -62,6 +64,7 @@ func TestStableSpanRetriesTailWithRepeatedToolResult(t *testing.T) {
 }
 
 func TestStableSpanRetriesOnlySameCodexRange(t *testing.T) {
+	t.Parallel()
 	key := driver.NativeKey{Kind: "codex"}
 	span := driver.Span{After: "a", Through: "b"}
 	d := new(delayedRouteReader)

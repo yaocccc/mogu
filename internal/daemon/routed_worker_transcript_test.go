@@ -40,6 +40,7 @@ func reassignPiOwner(t *testing.T, f fixture, logicalID string) {
 }
 
 func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
+	t.Parallel()
 	f, writer, w, i := workerReaders(t)
 	cmd := w.submitParams(i, "/mogu-fork")
 	op := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, cmd)

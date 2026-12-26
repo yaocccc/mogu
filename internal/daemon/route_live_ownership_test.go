@@ -16,6 +16,7 @@ func startObservedRun(h *handle) {
 }
 
 func TestRouteLiveExitAfterSettlement(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	startObservedRun(h)
 	require.That(t, h.snapshot.Meta.Busy, "observed turn did not start")
@@ -33,6 +34,7 @@ func TestRouteLiveExitAfterSettlement(t *testing.T) {
 }
 
 func TestRouteLiveObservedExit(t *testing.T) {
+	t.Parallel()
 	h := liveDisplayHandle(t)
 	w := h.routes.writer
 	startObservedRun(h)

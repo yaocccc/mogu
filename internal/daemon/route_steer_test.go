@@ -13,6 +13,7 @@ import (
 )
 
 func TestSteerRechecksTurnAfterModelLookup(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"active", "unkeyed", "ended", "replaced", "stopping", "changed-level"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

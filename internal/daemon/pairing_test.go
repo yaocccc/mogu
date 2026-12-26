@@ -749,6 +749,7 @@ func TestPairingReservationBudget(t *testing.T) {
 // An attempt that ended can no longer be approved, and an approval handed
 // over but never taken is returned so it can be revoked.
 func TestPairingAbandonRetiresClaim(t *testing.T) {
+	t.Parallel()
 	p, _ := newPairing("")
 	o, _ := p.open()
 	w := p.reserve()

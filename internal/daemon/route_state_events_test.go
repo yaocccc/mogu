@@ -12,6 +12,7 @@ import (
 )
 
 func TestPiControllerPendingDialogWire(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "Queues", 1)
 	p.hold()
 	op := p.submitNext(p.h, "later", "later")
@@ -57,6 +58,7 @@ func TestPiControllerPendingDialogWire(t *testing.T) {
 }
 
 func TestPiControllerLiveStateWire(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "Compact", 1)
 	p.hold()
 	err := p.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: p.view.Meta.LogicalID, Name: "Local alias"}, nil)

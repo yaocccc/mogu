@@ -15,6 +15,7 @@ import (
 // A second subscriber must join the live destination, not replace a
 // provisional delta with cold history or cause a reread of the source.
 func TestNativeHandoffStreamReopen(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	mk := transferFakes([]string{"first task"}, nil, 1)
 	a, b := mk("a"), mk("b")

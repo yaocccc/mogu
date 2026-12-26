@@ -47,9 +47,9 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 		invalid error
 	}
 	ch := make(chan result, len(instances))
-	budget := modelProbeBudget
+	budget := cmp.Or(s.cfg.modelProbeBudget, modelProbeBudget)
 	if only != "" {
-		budget = selectedModelProbeBudget
+		budget = cmp.Or(s.cfg.selectedModelProbeBudget, selectedModelProbeBudget)
 	}
 	probe, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()

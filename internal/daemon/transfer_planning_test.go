@@ -7,6 +7,7 @@ import (
 )
 
 func TestHandoffStatusWhileIdle(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{}, "", "")
 	h.logicalID, h.availability = "l", "available"
 	h.routes.presentation = presentationCache{key: presentationKey{id: "l"}, read: evidenceCurrent}

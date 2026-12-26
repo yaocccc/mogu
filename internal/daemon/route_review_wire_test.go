@@ -29,6 +29,7 @@ func reviewHandoff(t *testing.T, e edgeFixture) proto.SessionMeta {
 	return coldEdge(t, e, next.LogicalID)
 }
 func TestCodexSteerCompletionBeforeAck(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	m := reviewHandoff(t, e)
 	path := filepath.Join(e.cxHome, "fixture.json")
@@ -44,7 +45,10 @@ func TestCodexSteerCompletionBeforeAck(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/start") == 3 && e.cxCount(t, "turn/steer") == 1, "native send count")
 }
 func TestSharedTurnSettlementRetries(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := edgeBackendFixture(t, func(c *daemon.Config) {
+		daemon.SetReceiptRetryDelay(c, 20*time.Millisecond)
+	})
 	daemon.InstallReviewFault(e.s, "root", "completed")
 	daemon.InstallReviewFault(e.s, "steer", "completed")
 	path := filepath.Join(e.cxHome, "fixture.json")
@@ -67,6 +71,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "duplicate send")
 }
 func TestColdHandoffTargetSubmit(t *testing.T) {
+	t.Parallel()
 	e := queueEdgeFixture(t)
 	m := reviewHandoff(t, e)
 	e.stop()
@@ -98,14 +103,16 @@ func TestColdHandoffTargetSubmit(t *testing.T) {
 }
 
 func TestHandledReceiptRetries(t *testing.T) {
+	t.Parallel()
+	fastRetry := func(c *daemon.Config) { daemon.SetReceiptRetryDelay(c, 20*time.Millisecond) }
 	for _, mode := range []string{"pi-accepted", "pi-completed", "controller-completed"} {
 		t.Run(mode, func(t *testing.T) {
 			var e edgeFixture
 			var m proto.SessionMeta
 			if mode == "controller-completed" {
-				e, m = controllerPi(t)
+				e, m = controllerPiWithConfig(t, fastRetry)
 			} else {
-				e = queueEdgeFixture(t)
+				e = edgeBackendFixture(t, fastRetry)
 				m = openEdgePi(e)
 			}
 			state := "completed"
@@ -124,9 +131,11 @@ func TestHandledReceiptRetries(t *testing.T) {
 }
 
 func TestPiStopPreconditions(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	info := e.newEdgeSession(e.pi, "source")
 	e.submitCompleted(t, info.Session, e.pi, "first", "first question")
+	e.await(t, "source", "bound")
 	peer := e.connect(t)
 	m := peer.snapshot(info.Session).Meta
 	require.That(t, m.LogicalID != "" && m.LogicalID == info.LogicalID && !m.ReadOnly, m)
@@ -147,7 +156,8 @@ func TestPiStopPreconditions(t *testing.T) {
 }
 
 func TestPresentationBurstUsesCache(t *testing.T) {
-	e := queueEdgeFixture(t)
+	t.Parallel()
+	e := piEdgeFixture(t)
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "stream", "/fixture-hold", "accepted")
 	waitFor(t, time.Second, "presentation cache", func() bool {
@@ -189,6 +199,7 @@ func (b *reviewCloseBinding) Close() error {
 	return b.Binding.Close()
 }
 func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	d := &reviewCloseDriver{drivertest.New(drivertest.Config{Kind: "fake", Namespace: "scope", Models: []driver.Model{{Provider: "p", ID: "m"}}}), make(chan struct{}, 1), make(chan struct{}), true}
 	f, _ := recoveryDaemon(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: d, Health: driver.Ready}))

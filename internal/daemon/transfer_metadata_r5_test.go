@@ -19,6 +19,7 @@ import (
 // A rename advances the live Pi branch without appending a message.
 // Handing off to a second Pi instance must still export that branch once.
 func TestR5NativeMetadataHandoff(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f, src, dst := setupMetadataHandoff(t)
 	w := recoveryPeer(t, f)

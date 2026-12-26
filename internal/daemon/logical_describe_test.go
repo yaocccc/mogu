@@ -13,6 +13,7 @@ import (
 // owner was renamed or disabled. The recorded owner still wins when it
 // reads that store, and nothing changes who may write.
 func TestDescribeRefDerivesAliasFromStore(t *testing.T) {
+	t.Parallel()
 	ref := catalog.NativeRef{Instance: "old", Availability: "available", Key: driver.NativeKey{Kind: "pi", Namespace: "/store", ID: "a"}}
 	for name, c := range map[string]struct {
 		ids                  []backendIdentity

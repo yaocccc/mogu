@@ -672,7 +672,7 @@ class FakeACPAgent:
                 result["usage"] = usage
             self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "waiting..."}})
             while not self.cancel_event.is_set() and not (gate_path and os.path.exists(gate_path)):
-                time.sleep(0.01)
+                time.sleep(0.002)
             if self.cancel_event.is_set():
                 self.store.append_steps(sid, [(14, 3, make_user_payload(text), None)], preview=text)
                 self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "cancelled"}})
@@ -758,7 +758,7 @@ class FakeACPAgent:
                 # request before replying to session/prompt with stopReason=cancelled.
                 self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "armed"}})
                 while not self.cancel_event.is_set():
-                    time.sleep(0.01)
+                    time.sleep(0.002)
                 late_res = ask_perm("perm-post-cancel", "Run after cancel", standard_options())
                 reply = f"perm-after-cancel:{late_res}"
             elif text == "perm-after-end":

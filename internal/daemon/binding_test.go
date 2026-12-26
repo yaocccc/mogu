@@ -11,6 +11,7 @@ import (
 )
 
 func TestBindingAcquisitionAndCleanup(t *testing.T) {
+	t.Parallel()
 	var b sessionBinding
 	require.That(t, b.reserveCreation("creator") == 1 && b.writerInstance == "creator", "creation lost cleanup owner")
 	w := new(execution.Session) // no policy opting into failed cleanup fencing
@@ -46,6 +47,7 @@ func TestBindingAcquisitionAndCleanup(t *testing.T) {
 }
 
 func TestBindingEventOwnership(t *testing.T) {
+	t.Parallel()
 	h, _ := reviewGuardHandle(t)
 	b := &h.routes.sessionBinding
 	w := b.writer
@@ -60,6 +62,7 @@ func TestBindingEventOwnership(t *testing.T) {
 }
 
 func TestBindingLateIdleProof(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"close attempt", "new period"} {
 		t.Run(change, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

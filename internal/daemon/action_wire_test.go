@@ -33,6 +33,7 @@ func limitedActions(t *testing.T) edgeFixture {
 }
 
 func TestUndeclaredActions(t *testing.T) {
+	t.Parallel()
 	t.Run("draft", func(t *testing.T) {
 		e := limitedActions(t)
 		h := e.newEdgeSession(e.pi, "limited").Session
@@ -92,6 +93,7 @@ func TestUndeclaredActions(t *testing.T) {
 }
 
 func TestActionCeilingIsNotABinding(t *testing.T) {
+	t.Parallel()
 	fake := drivertest.New(drivertest.Config{Kind: "custom", Namespace: "one", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	cfg := routeWireConfig(t, t.TempDir(), driver.Instance{
 		ID: "other", Kind: "custom", Driver: fake, Health: driver.Ready,
@@ -128,6 +130,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 }
 
 func TestAdvertisedOwnerActions(t *testing.T) {
+	t.Parallel()
 	t.Run("private", func(t *testing.T) {
 		p := piScenarioFixture(t, "NewSend", 0)
 		m := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -181,6 +184,7 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 }
 
 func TestStaleNativeActions(t *testing.T) {
+	t.Parallel()
 	// A stale click must not act on a different writer or a cold session.
 	for _, tc := range []struct {
 		method, native, stale, reason string

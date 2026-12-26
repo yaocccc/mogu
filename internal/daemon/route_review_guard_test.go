@@ -13,6 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 type reviewIdleDriver struct {
@@ -68,6 +69,7 @@ func reviewGuardPost(t *testing.T, h *handle) {
 }
 
 func TestPiDuplicateHistoryIdle(t *testing.T) {
+	t.Parallel()
 	for _, leaf := range []string{"current", "new"} {
 		t.Run(leaf, func(t *testing.T) {
 			d := &reviewIdleDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), entered: make(chan struct{}), release: make(chan struct{})}
@@ -101,6 +103,7 @@ func TestPiDuplicateHistoryIdle(t *testing.T) {
 }
 
 func TestPanelUpdatesDuringSettlement(t *testing.T) {
+	t.Parallel()
 	h, d := reviewGuardHandle(t)
 	w := h.routes.writer
 	defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
@@ -135,6 +138,7 @@ func TestPanelUpdatesDuringSettlement(t *testing.T) {
 }
 
 func TestWriterIdleDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h, _ := reviewGuardHandle(t)
 		const idle = 30 * time.Minute
@@ -160,6 +164,7 @@ func TestWriterIdleDeadline(t *testing.T) {
 }
 
 func TestIdleTimeoutRespectsPausedQueueAndDebt(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h, _ := reviewGuardHandle(t)
 		const idle = 30 * time.Minute
@@ -188,6 +193,7 @@ func TestIdleTimeoutRespectsPausedQueueAndDebt(t *testing.T) {
 }
 
 func TestRefreshPresentationDoesNotTriggerLifecycleTransitions(t *testing.T) {
+	t.Parallel()
 	h, d := reviewGuardHandle(t)
 	defer func() {
 		close(h.done)
@@ -216,6 +222,7 @@ func TestRefreshPresentationDoesNotTriggerLifecycleTransitions(t *testing.T) {
 }
 
 func TestIdleProbeObservesActivityGeneration(t *testing.T) {
+	t.Parallel()
 	h, d := reviewGuardHandle(t)
 	h.confirmNeutralIdle()
 	select {
@@ -231,6 +238,7 @@ func TestIdleProbeObservesActivityGeneration(t *testing.T) {
 }
 
 func TestSettlementProbeOverlappingActivity(t *testing.T) {
+	t.Parallel()
 	h, d := reviewGuardHandle(t)
 	r := &h.routes
 	r.turns = map[string][]catalog.Operation{"": {{ID: "first"}}}
@@ -254,6 +262,7 @@ func TestSettlementProbeOverlappingActivity(t *testing.T) {
 }
 
 func TestAbortFenceWhileTurnEnds(t *testing.T) {
+	t.Parallel()
 	h, d := reviewGuardHandle(t)
 	r := &h.routes
 	r.turns = map[string][]catalog.Operation{"one": {{ID: "first"}}}
@@ -272,6 +281,7 @@ func TestAbortFenceWhileTurnEnds(t *testing.T) {
 // Holding a place on the actor does not prove the compaction was admitted
 // by execution. In particular there is no native turn to interrupt yet.
 func TestAbortBeforeCompactAdmission(t *testing.T) {
+	t.Parallel()
 	h, d := reviewGuardHandle(t)
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 	h.routes.control = routeControl{phase: controlCompact, compact: &compactRequest{peer: p, id: 1}}
@@ -286,6 +296,7 @@ func TestAbortBeforeCompactAdmission(t *testing.T) {
 }
 
 func TestAbortAdmissionTimeout(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h, d := reviewGuardHandle(t)
 		r := &h.routes
@@ -309,6 +320,7 @@ func TestAbortAdmissionTimeout(t *testing.T) {
 }
 
 func TestAbortBeforeFirstAckAfterUnkeyedEnd(t *testing.T) {
+	t.Parallel()
 	for _, guarded := range []bool{true, false} {
 		h, d := reviewGuardHandle(t)
 		r := &h.routes
@@ -343,6 +355,7 @@ func TestAbortBeforeFirstAckAfterUnkeyedEnd(t *testing.T) {
 }
 
 func TestAbortRechecksFrozenTurn(t *testing.T) {
+	t.Parallel()
 	h, d := reviewGuardHandle(t)
 	h.routes.turns = map[string][]catalog.Operation{"one": {{ID: "first"}}}
 	check := h.stopGuard(h.routes.writer, proto.SessionRef{BindingEpoch: &h.routes.epoch, Operation: "first"})
@@ -355,4 +368,52 @@ func TestAbortRechecksFrozenTurn(t *testing.T) {
 	if er, ok := e.(*proto.Error); !ok || er.Reason != "stale_operation" || d.Counts().Stops != 0 {
 		t.Fatal(e, d.Counts())
 	}
+}
+
+func TestHandoffActivityGuard(t *testing.T) {
+	t.Parallel()
+	// Stats-only StateUpdated never invalidates idle or handoff activity.
+	var b sessionBinding
+	act, hact := b.activity, b.handoffActivity
+	require.That(t, !b.recordActivity(driver.Event{
+		Kind:  driver.StateUpdated,
+		State: &driver.StateUpdate{Stats: &view.Stats{Total: 100}},
+	}, ""))
+	require.That(t, b.activity == act && b.handoffActivity == hact && b.handoffActivityValid(act, hact, "e1"))
+
+	// A single HistoryStable confirming the exact leaf read by handoff keeps
+	// handoff valid while still incrementing idle activity.
+	require.That(t, b.recordActivity(driver.Event{Kind: driver.HistoryStable, ItemID: "e1"}, ""))
+	require.That(t, b.activity == act+1)
+	require.That(t, b.handoffActivityValid(act, hact, "e1"))
+	require.That(t, !b.handoffActivityValid(act, hact, "e2"))
+	require.That(t, !b.handoffActivityValid(act, hact, ""))
+
+	// Any second event or non-HistoryStable event invalidates the handoff read.
+	require.That(t, b.recordActivity(driver.Event{Kind: driver.TurnStarted}, "e1"))
+	require.That(t, !b.handoffActivityValid(act, hact, "e1"))
+}
+
+func TestReceiptRetryBackoffCurve(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var s Server
+		base := s.receiptRetryDelay()
+		require.That(t, base == time.Second, base)
+		require.That(t, s.routeControlTimeout() == 5*time.Second, s.routeControlTimeout())
+		var b retryBackoff
+		for _, want := range []time.Duration{
+			1 * time.Second,
+			2 * time.Second,
+			4 * time.Second,
+			8 * time.Second,
+			10 * time.Second,
+			10 * time.Second,
+		} {
+			start := time.Now()
+			b.backoff(base, 10*base)
+			<-b.retryChan()
+			require.That(t, time.Since(start) == want, time.Since(start), want)
+		}
+	})
 }

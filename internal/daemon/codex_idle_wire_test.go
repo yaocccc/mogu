@@ -14,9 +14,11 @@ import (
 )
 
 func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"command", "child", "child-command", "child-race", "unknown"} {
 		t.Run(kind, func(t *testing.T) {
-			e := edgeBackendFixture(t)
+			t.Parallel()
+			e := codexEdgeFixture(t)
 			m := discoveredCodex(t, e)
 			config := func(opts map[string]any) { writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), opts) }
 			switch kind {
@@ -57,8 +59,9 @@ func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
 }
 
 func TestCodexSubscribedIdleRelease(t *testing.T) {
-	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
-		cfg.IdleTimeout = 500 * time.Millisecond
+	t.Parallel()
+	e := codexEdgeFixture(t, func(cfg *daemon.Config) {
+		cfg.IdleTimeout = 100 * time.Millisecond
 	})
 	m := discoveredCodex(t, e)
 	h := m.Session

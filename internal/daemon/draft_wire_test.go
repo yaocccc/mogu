@@ -17,11 +17,12 @@ import (
 )
 
 func TestPiDraftRequiresSavedSelection(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		for _, leaf := range []string{"settings", "user", "unsaved"} {
 			t.Run(path+"/"+leaf, func(t *testing.T) {
-				t.Setenv("MOGU_TEST_DRAFT_LEAF", leaf)
-				p := piScenarioFixture(t, "NewSend", i)
+				t.Parallel()
+				p := piScenarioFixtureWithEnv(t, "NewSend", i, map[string]string{"MOGU_TEST_DRAFT_LEAF": leaf})
 				info := p.view.Meta
 				op := p.op("create")
 				require.That(t, op.LogicalID == info.LogicalID, op)
@@ -40,6 +41,7 @@ func TestPiDraftRequiresSavedSelection(t *testing.T) {
 }
 
 func TestPiDraftPrivateActions(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)
@@ -76,6 +78,7 @@ func TestPiDraftPrivateActions(t *testing.T) {
 }
 
 func TestPiDraftFSFiles(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)
@@ -96,6 +99,7 @@ func TestPiDraftFSFiles(t *testing.T) {
 }
 
 func TestPiDraftDisconnect(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)
@@ -123,6 +127,7 @@ func TestPiDraftDisconnect(t *testing.T) {
 // A durably accepted first send can precede both the first stream event
 // and a user entry. Only a verified, stopped writer can settle that tail.
 func TestPiStoppedDraftReceipt(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)
@@ -154,6 +159,7 @@ func TestPiStoppedDraftReceipt(t *testing.T) {
 }
 
 func TestPiDraftUnconfirmedExit(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"shell", "last-write"} {
 		t.Run(mode, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", 0)
@@ -182,6 +188,7 @@ func TestPiDraftUnconfirmedExit(t *testing.T) {
 }
 
 func TestPiDiscardEmptyDraft(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		for _, closeHandle := range []bool{false, true} {
 			name := "shutdown"
@@ -189,8 +196,8 @@ func TestPiDiscardEmptyDraft(t *testing.T) {
 				name = "close"
 			}
 			t.Run(path+"/"+name, func(t *testing.T) {
-				t.Setenv("MOGU_TEST_PI_SETTINGS", "1")
-				p := piScenarioFixture(t, "NewSend", i)
+				t.Parallel()
+				p := piScenarioFixtureWithEnv(t, "NewSend", i, map[string]string{"MOGU_TEST_PI_SETTINGS": "1"})
 				file := p.writerFile()
 				if closeHandle {
 					p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)

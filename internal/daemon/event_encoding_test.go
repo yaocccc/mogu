@@ -15,6 +15,7 @@ import (
 // The single-pass envelope must keep the bytes of the former two-pass
 // encoding: the payload marshaled alone, then wrapped as Frame.Data.
 func TestEventMatchesFrameEncoding(t *testing.T) {
+	t.Parallel()
 	legacy := func(name string, v any) []byte {
 		data := marshal(v)
 		if data == nil {

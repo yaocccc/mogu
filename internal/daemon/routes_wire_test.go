@@ -28,6 +28,7 @@ func routeWireConfig(t *testing.T, cwd string, instances ...driver.Instance) dae
 
 // This checks the subprocess's audit, not a second assertion on the WS reply.
 func TestMultiBackendRoutePiWire(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	writeJSON(t, filepath.Join(f.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{
 		map[string]any{"id": "fixture-model", "reasoning": true, "thinkingLevelMap": map[string]any{"minimal": nil}},
@@ -62,6 +63,7 @@ func TestMultiBackendRoutePiWire(t *testing.T) {
 // Pi re-derives the thinking level on set_model. A route asking for the
 // level the old model already had must still set it after the switch.
 func TestPiRouteSetsSameThinkingAfterModelSwitch(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	writeJSON(t, filepath.Join(f.agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{
 		map[string]any{"id": "fixture-model", "reasoning": true},
@@ -110,6 +112,7 @@ func promptSettings(t *testing.T, root string) (promptSettingsRow, bool) {
 }
 
 func TestMultiBackendRoutedSharedPiBinding(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	creator, routed := f.connect(t), f.connect(t)
 	original := creator.create()
@@ -128,6 +131,7 @@ func TestMultiBackendRoutedSharedPiBinding(t *testing.T) {
 }
 
 func TestMultiBackendRouteRecoveryWire(t *testing.T) {
+	t.Parallel()
 	cfg, fk := routedFakeConfig(t, "native", "store")
 	start := func() (*wire, *wire, func()) {
 		f, closeServer := recoveryDaemon(t, cfg)
@@ -184,6 +188,7 @@ func (f *captureRouteFake) Open(ctx context.Context, req driver.OpenRequest) (dr
 	return b, e
 }
 func TestMultiBackendRouteOperationsWire(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "a"}, {Provider: "p", ID: "b"}}})
 	capture := &captureRouteFake{fake, make(chan driver.Binding, 1)}

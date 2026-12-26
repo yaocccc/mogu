@@ -22,6 +22,7 @@ import (
 // 2. daemon.info must publish per-instance backends presentation metadata.
 // 3. Explicit short overrides terminal Short without changing Logo.
 func TestBackendVisualIdentityConfigAndDaemonInfoRegression(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	require.NoError(t, os.MkdirAll(stateDir, 0o700))
@@ -80,6 +81,7 @@ func TestBackendVisualIdentityConfigAndDaemonInfoRegression(t *testing.T) {
 }
 
 func TestBackendShortValidation(t *testing.T) {
+	t.Parallel()
 	valid := []string{"", "π", "❯", "△", "✦", "✳", "C1", "C12", "dev", "★", "中", "中1", "a-1"}
 	for _, s := range valid {
 		t.Run("valid_"+s, func(t *testing.T) {
@@ -150,6 +152,7 @@ func TestBackendShortValidation(t *testing.T) {
 }
 
 func TestBackendShortPreservedAcrossConfigRewrites(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	require.NoError(t, os.MkdirAll(filepath.Join(stateDir, "plugins"), 0o700))
@@ -234,11 +237,13 @@ func TestAutoDiscoveredBackendsGetDefaultIdentitiesWithoutStartup(t *testing.T) 
 }
 
 func TestQuotaExplicitShortPrecedenceAndLogoIndependence(t *testing.T) {
+	t.Parallel()
 	// Pi WITHOUT explicit short: default backend short ("π") must NOT override
 	// source-specific quota Shorts ("❯" for Codex, "✳" for Claude).
 	t.Run("default_backend_short_does_not_override_quota_short", func(t *testing.T) {
+		t.Parallel()
 		q := newFakeQuota(t)
-		f := setupUsage(t, q, 20*time.Millisecond, nil)
+		f := setupUsage(t, q, 10*time.Millisecond, nil)
 		writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 		w := f.connect(t)
 		plans(w)
@@ -255,6 +260,7 @@ func TestQuotaExplicitShortPrecedenceAndLogoIndependence(t *testing.T) {
 	// Pi WITH explicit short="P1": overrides terminal Short for Pi's quotas while
 	// preserving each source's Logo, stable Item, Label, and WindowMinutes.
 	t.Run("explicit_short_overrides_quota_short_and_preserves_logo", func(t *testing.T) {
+		t.Parallel()
 		q := newFakeQuota(t)
 		dir := t.TempDir()
 		agent := filepath.Join(dir, "pi-agent")
@@ -263,16 +269,17 @@ func TestQuotaExplicitShortPrecedenceAndLogoIndependence(t *testing.T) {
 		require.NoError(t, os.MkdirAll(state, 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(state, proto.DaemonConfigFile), []byte(`{"planUsage":true}`), 0o600))
 		writeAuth(t, agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
-		t.Cleanup(daemon.SetUsage(q, 20*time.Millisecond))
 
-		f, srv := fixture{}.listen(t, daemon.Config{
+		cfg := daemon.Config{
 			Token:    "secret",
 			StateDir: state,
 			Cwd:      dir,
 			BackendConfigs: []daemon.BackendConfig{
 				{ID: "pi-work", Driver: "pi", Name: "Pi Work", Short: "P1", Enabled: true, Root: agent},
 			},
-		})
+		}
+		daemon.SetConfigUsage(&cfg, q, 10*time.Millisecond)
+		f, srv := fixture{}.listen(t, cfg)
 		defer func() { _ = f.s.Close(); srv.Close() }()
 
 		w := f.connect(t)
@@ -319,6 +326,7 @@ func (f fakeQuotaDriver) UsageFor(_ context.Context, p string) ([]driver.PlanQuo
 }
 
 func TestMultiInstanceQuotaDistinctShortsSameLogo(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	state := filepath.Join(dir, "state")
 	require.NoError(t, os.MkdirAll(state, 0o700))
@@ -340,13 +348,14 @@ func TestMultiInstanceQuotaDistinctShortsSameLogo(t *testing.T) {
 		},
 	)
 	require.NoError(t, err)
-	t.Cleanup(daemon.SetUsage(nil, 20*time.Millisecond))
-	f, srv := fixture{}.listen(t, daemon.Config{
+	cfg := daemon.Config{
 		Token:    "secret",
 		StateDir: state,
 		Cwd:      state,
 		Backends: reg,
-	})
+	}
+	daemon.SetConfigUsage(&cfg, nil, 10*time.Millisecond)
+	f, srv := fixture{}.listen(t, cfg)
 	defer func() { _ = f.s.Close(); srv.Close() }()
 
 	w := f.connect(t)

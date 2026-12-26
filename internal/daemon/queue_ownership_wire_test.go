@@ -11,6 +11,7 @@ import (
 )
 
 func TestNextStartsAfterSettlement(t *testing.T) {
+	t.Parallel()
 	for index, path := range []string{"first", "secondary"} {
 		for _, ack := range []string{"before", "after"} {
 			t.Run(path+"/"+ack, func(t *testing.T) {
@@ -49,6 +50,7 @@ func TestNextStartsAfterSettlement(t *testing.T) {
 }
 
 func TestUnexpectedPiQueueAckFencesDelivery(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	in := localInput(m, e.pi, "ambiguous", "/controller-before-ack")
 	peer := recoveryPeer(t, e.fixture)

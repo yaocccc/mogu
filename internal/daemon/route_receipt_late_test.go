@@ -44,6 +44,7 @@ func (b *terminalBinding) StartRequest(ctx context.Context, in driver.Input, wri
 }
 
 func TestRouteRequestInterruption(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"force", "drift", "drift-force"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
@@ -92,6 +93,7 @@ func TestRouteRequestInterruption(t *testing.T) {
 }
 
 func TestTerminalDebtIsNotALiveTurn(t *testing.T) {
+	t.Parallel()
 	h, op := codexDisplayAttempt(t, "write-failure")
 	w := h.routes.writer
 	InstallAcceptedWriteFailure(h.s)
@@ -106,6 +108,7 @@ func TestTerminalDebtIsNotALiveTurn(t *testing.T) {
 }
 
 func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
+	t.Parallel()
 	h, op := codexDisplayAttempt(t, "permit")
 	// SQLite has committed send_attempting, but the caller saw a write error.
 	op.State = "queued"
@@ -119,6 +122,7 @@ func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
 }
 
 func TestCancelledQueueCommitReadback(t *testing.T) {
+	t.Parallel()
 	h, active := codexDisplayAttempt(t, "active")
 	h.routes.sending = nil
 	op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
@@ -149,6 +153,7 @@ func TestCancelledQueueCommitReadback(t *testing.T) {
 }
 
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "unknown_write_failure", "acknowledged", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -295,6 +300,7 @@ func interruptReceiptRead(t *testing.T, h *handle) func() {
 }
 
 func TestPiPreflightQueueCommitLost(t *testing.T) {
+	t.Parallel()
 	for _, delayed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "immediate", true: "delayed"}[delayed], func(t *testing.T) {
 			h, active := codexDisplayAttempt(t, "other")
@@ -331,6 +337,7 @@ func TestPiPreflightQueueCommitLost(t *testing.T) {
 }
 
 func TestTerminalDebtPartialRetry(t *testing.T) {
+	t.Parallel()
 	h, first := codexDisplayAttempt(t, "first")
 	h.routes.sending = nil
 	second, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
@@ -359,6 +366,7 @@ func TestTerminalDebtPartialRetry(t *testing.T) {
 // A delayed requeue read shares the terminal retry timer, not the CAS
 // or its lifetime. Only its resolution or shutdown releases its budget.
 func TestMixedTerminalDebt(t *testing.T) {
+	t.Parallel()
 	for _, end := range []string{"shutdown", "rollback"} {
 		t.Run(end, func(t *testing.T) {
 			h, prior := codexDisplayAttempt(t, "prior")
@@ -401,6 +409,7 @@ func TestMixedTerminalDebt(t *testing.T) {
 }
 
 func TestPermitCommitReadbackUnavailable(t *testing.T) {
+	t.Parallel()
 	for _, state := range []string{"registered", "queued"} {
 		t.Run(state, func(t *testing.T) {
 			h, op := codexDisplayAttempt(t, "permit")

@@ -12,6 +12,7 @@ import (
 )
 
 func TestPiVisibilityAfterDisconnect(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		for _, method := range []string{proto.MethodSessionsHide, proto.MethodSessionsRestore} {
 			t.Run(path+"/"+method, func(t *testing.T) {

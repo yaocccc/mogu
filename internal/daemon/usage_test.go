@@ -106,11 +106,15 @@ func loggedIn(cx, cl string) map[string]any {
 // setupUsage starts a daemon whose quota requests go to q, polling every interval.
 func setupUsage(t *testing.T, q http.RoundTripper, interval time.Duration, edit func(*daemon.Config)) fixture {
 	t.Helper()
-	t.Cleanup(daemon.SetUsage(q, interval)) // runs after the server is closed
-	if edit == nil {
-		edit = func(*daemon.Config) {}
+	root := t.TempDir()
+	agent := filepath.Join(root, "agent")
+	bin := fixtureScript(t, fakeRPCScript)
+	cfg := daemon.Config{Token: "secret", Cwd: root, BackendConfigs: daemon.FixturePiBackend(agent, bin)}
+	daemon.SetConfigUsage(&cfg, q, interval)
+	if edit != nil {
+		edit(&cfg)
 	}
-	return setupWith(t, "", edit)
+	return fixture{root: root, agent: agent}.serve(t, cfg)
 }
 
 func noSecrets(t *testing.T, w *wire) {
@@ -149,9 +153,11 @@ func plans(w *wire) []view.PlanQuota {
 func eventually(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
+	delay := time.Millisecond
 	for !ok() {
 		require.That(t, !time.Now().After(deadline), "condition not reached")
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(delay)
+		delay = min(delay*2, 10*time.Millisecond)
 	}
 }
 
@@ -163,12 +169,13 @@ func float(v *float64) float64 {
 }
 
 func TestPlanUsageBroadcastsOnlyChanges(t *testing.T) {
+	t.Parallel()
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 30*time.Millisecond, nil)
+	f := setupUsage(t, q, 10*time.Millisecond, nil)
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
-	time.Sleep(150 * time.Millisecond)
-	require.That(t, q.total() == 0, "queried without a subscription")
+	w.call(proto.MethodDaemonInfo, nil, nil)
+	require.That(t, f.s.UsageActiveCount() == 0 && q.total() == 0, "queried without a subscription")
 	require.That(t, len(plans(w)) == 0, "first reply should precede the first poll")
 	// Each provider publishes independently, in either arrival order.
 	got := usageEvents(w, 2)[1].Plans
@@ -202,24 +209,26 @@ func TestPlanUsageBroadcastsOnlyChanges(t *testing.T) {
 }
 
 func TestPlanUsageEmptyWhenLoggedOutOrDisabled(t *testing.T) {
-	check := func(t *testing.T, q *fakeQuota, f fixture) {
-		t.Helper()
+	t.Parallel()
+	t.Run("logged out", func(t *testing.T) {
+		t.Parallel()
+		q := newFakeQuota(t)
+		f := setupUsage(t, q, 5*time.Millisecond, nil)
 		w := f.connect(t)
 		plans(w)
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 		p := plans(w)
 		require.Thatf(t, len(p) == 0 && q.total() == 0, "unexpected quota request or plans: %+v", p)
-	}
-	t.Run("logged out", func(t *testing.T) {
-		q := newFakeQuota(t)
-		check(t, q, setupUsage(t, q, 20*time.Millisecond, nil))
 	})
 	t.Run("disabled", func(t *testing.T) {
+		t.Parallel()
 		q := newFakeQuota(t)
 		state := filepath.Join(t.TempDir(), "state")
-		f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.NoPlanUsage, c.StateDir = true, state })
+		f := setupUsage(t, q, 5*time.Millisecond, func(c *daemon.Config) { c.NoPlanUsage, c.StateDir = true, state })
 		writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
-		check(t, q, f)
+		w := f.connect(t)
+		p := plans(w)
+		require.Thatf(t, len(p) == 0 && f.s.UsageActiveCount() == 0 && q.total() == 0, "unexpected quota request or plans: %+v", p)
 		_, err := os.Lstat(filepath.Join(state, "cache"))
 		require.Thatf(t, errors.Is(err, os.ErrNotExist), "disabled plan usage touched the cache: %v", err)
 	})
@@ -239,7 +248,7 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	}
 	state := filepath.Join(t.TempDir(), "state")
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
+	f := setupUsage(t, q, 10*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
 	plans(w)
@@ -255,7 +264,7 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	q2 := newFakeQuota(t)
 	q2.set("chatgpt.com", 503, "FAKE-CX-ACCESS error body")
 	q2.set("api.anthropic.com", 503, "FAKE-CL-ACCESS error body")
-	f2 := setupUsage(t, q2, 20*time.Millisecond, func(c *daemon.Config) { c.BackendConfigs[0].Root, c.StateDir = f.agent, state })
+	f2 := setupUsage(t, q2, 10*time.Millisecond, func(c *daemon.Config) { c.BackendConfigs[0].Root, c.StateDir = f.agent, state })
 	w2 := f2.connect(t)
 	require.That(t, len(plans(w2)) == 0, "read cache before subscription")
 	eventually(t, func() bool { return q2.count("chatgpt.com") > 1 && q2.count("api.anthropic.com") > 1 })
@@ -287,7 +296,7 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 20*time.Millisecond, nil)
+	f := setupUsage(t, q, 10*time.Millisecond, nil)
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
 	plans(w)
@@ -297,7 +306,7 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 	q2 := newFakeQuota(t)
 	q2.set("chatgpt.com", 503, "")
 	q2.set("api.anthropic.com", 503, "")
-	f2 := setupUsage(t, q2, 20*time.Millisecond, func(c *daemon.Config) { c.BackendConfigs[0].Root = f.agent })
+	f2 := setupUsage(t, q2, 10*time.Millisecond, func(c *daemon.Config) { c.BackendConfigs[0].Root = f.agent })
 	w2 := f2.connect(t)
 	plans(w2)
 	eventually(t, func() bool { return q2.count("chatgpt.com") > 1 && q2.count("api.anthropic.com") > 1 })
@@ -317,9 +326,10 @@ func TestPlanUsageWithoutStateDirHasNoDiskCache(t *testing.T) {
 // credits on, a failure hides just that group and the next success brings
 // the row back. No usage.plans subscriber keeps the poll alive.
 func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
+	t.Parallel()
 	state := pluginWireDir(t)
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
+	f := setupUsage(t, q, 10*time.Millisecond, func(c *daemon.Config) { c.StateDir = state })
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 	w := f.connect(t)
 	w.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: true}, nil)
@@ -371,6 +381,7 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 }
 
 func TestPlanUsageCloseCancelsRequests(t *testing.T) {
+	t.Parallel()
 	q := newFakeQuota(t)
 	q.block = true
 	f := setupUsage(t, q, time.Minute, nil)

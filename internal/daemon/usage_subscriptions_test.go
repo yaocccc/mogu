@@ -39,7 +39,7 @@ func setupTwoPi(t *testing.T, edit func(*daemon.Config)) twoPi {
 	writeAuth(t, b, map[string]any{"anthropic": map[string]any{"type": "oauth", "access": "FAKE-CL-OTHER", "expires": future}})
 	bin := fixtureScript(t, fakeRPCScript)
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) {
+	f := setupUsage(t, q, 5*time.Millisecond, func(c *daemon.Config) {
 		c.BackendConfigs = []daemon.BackendConfig{
 			{ID: "a", Driver: "pi", Enabled: true, Root: a, Bin: bin},
 			{ID: "b", Driver: "pi", Enabled: true, Root: b, Bin: bin},
@@ -93,13 +93,14 @@ func eventSince(w *wire, event string, from int) bool {
 	return hasEvent(w.events[from:], event)
 }
 
-// quiet asserts that no quota request starts once in-flight polls settle.
-func quiet(t *testing.T, q *fakeQuota, what string) {
+// quiet asserts that demand drops to zero and no quota request starts afterwards.
+func quiet(t *testing.T, s *daemon.Server, q *fakeQuota, what string) {
 	t.Helper()
-	time.Sleep(100 * time.Millisecond)
+	eventually(t, func() bool { return s.UsageActiveCount() == 0 })
+	time.Sleep(5 * time.Millisecond)
 	n := q.total()
-	time.Sleep(200 * time.Millisecond)
-	require.Thatf(t, q.total() == n, "%s: quota still polled (%d -> %d)", what, n, q.total())
+	time.Sleep(15 * time.Millisecond)
+	require.Thatf(t, s.UsageActiveCount() == 0 && q.total() == n, "%s: quota still polled (%d -> %d)", what, n, q.total())
 }
 
 func polling(t *testing.T, q *fakeQuota) {
@@ -109,6 +110,7 @@ func polling(t *testing.T, q *fakeQuota) {
 }
 
 func TestUsageSubscriptionsAccounts(t *testing.T) {
+	t.Parallel()
 	p := setupTwoPi(t, nil)
 	w, other := p.connect(t), p.connect(t)
 	callResult[proto.DaemonInfo](other, proto.MethodDaemonInfo, nil)
@@ -160,11 +162,11 @@ func TestUsageSubscriptionsAccounts(t *testing.T) {
 }
 
 func TestUsageSubscriptionsPlans(t *testing.T) {
+	t.Parallel()
 	p := setupTwoPi(t, nil)
 	w := p.connect(t)
 	callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	time.Sleep(100 * time.Millisecond)
-	require.Thatf(t, p.q.total() == 0, "a bare connection triggered %d quota requests", p.q.total())
+	require.Thatf(t, p.s.UsageActiveCount() == 0 && p.q.total() == 0, "a bare connection triggered %d quota requests", p.q.total())
 
 	both := func(v proto.UsagePlans) bool {
 		require.That(t, v.Plans != nil, "plans must be a list")
@@ -196,7 +198,7 @@ func TestUsageSubscriptionsPlans(t *testing.T) {
 	// Unsubscribing the only subscriber stops polling; resubscribing restarts
 	// it and answers at once from the cached snapshot.
 	w.call(proto.MethodUsageUnsubscribe, nil, nil)
-	quiet(t, p.q, "after usage.unsubscribe")
+	quiet(t, p.s, p.q, "after usage.unsubscribe")
 	var cached proto.UsagePlans
 	require.NoError(t, json.Unmarshal(p.raw(t, w, proto.MethodUsagePlans), &cached))
 	require.That(t, both(cached), "resubscribe lost the cached snapshot")
@@ -208,10 +210,11 @@ func TestUsageSubscriptionsPlans(t *testing.T) {
 	p.raw(t, d, proto.MethodUsagePlans)
 	polling(t, p.q)
 	d.c.CloseNow()
-	quiet(t, p.q, "after the subscriber disconnected")
+	quiet(t, p.s, p.q, "after the subscriber disconnected")
 }
 
 func TestUsageSubscriptionsNativeQuotaReload(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0700))
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
@@ -224,7 +227,7 @@ func TestUsageSubscriptionsNativeQuotaReload(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, proto.DaemonConfigFile), []byte(config), 0600))
 		require.NoError(t, p.s.Reload())
 	}
-	quiet(t, p.q, "before enabling native quota")
+	quiet(t, p.s, p.q, "before enabling native quota")
 	require.That(t, p.q.total() == 0, "queried plan usage without demand")
 
 	reload(`{"planUsage":true}`)
@@ -237,10 +240,10 @@ func TestUsageSubscriptionsNativeQuotaReload(t *testing.T) {
 	require.That(t, len(plugins) == 1 && plugins[0].ID == "quota" && !plugins[0].Enabled && !plugins[0].Active && plugins[0].LoadError == "", plugins)
 
 	reload(`{"planUsage":false}`)
-	quiet(t, p.q, "after disabling usage")
+	quiet(t, p.s, p.q, "after disabling usage")
 	reload(`{"planUsage":true}`)
 	polling(t, p.q)
 	reload(`{}`)
-	quiet(t, p.q, "after restoring defaults")
+	quiet(t, p.s, p.q, "after restoring defaults")
 	require.That(t, !eventSince(w, proto.EventUsageChanged, 0) && !eventSince(w, proto.EventAccountsChanged, 0), "local quota polling leaked events to a client")
 }

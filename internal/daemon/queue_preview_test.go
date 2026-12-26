@@ -12,6 +12,7 @@ import (
 )
 
 func TestQueuedPreviewsOnlyExposeWaitingExcerpts(t *testing.T) {
+	t.Parallel()
 	h := newHandle(&Server{}, "", "")
 	long := strings.Repeat("排", 256)
 	enqueueInputs(t, &h.routes.queue,

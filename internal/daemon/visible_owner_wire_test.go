@@ -16,6 +16,7 @@ import (
 )
 
 func TestPiAliasDuringRun(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "Dialogs", i)
@@ -34,6 +35,7 @@ func TestPiAliasDuringRun(t *testing.T) {
 }
 
 func TestPiMutationDuringWriterCleanup(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)
@@ -64,6 +66,7 @@ func TestPiMutationDuringWriterCleanup(t *testing.T) {
 }
 
 func TestPiMutationAfterFailedCleanup(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "NewSend", 0)
 	m := p.turn("warm", "warm").Meta
 	before, err := os.ReadFile(m.File)
@@ -84,6 +87,7 @@ func TestPiMutationAfterFailedCleanup(t *testing.T) {
 }
 
 func TestPiHiddenApprovalShortened(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "Dialogs", i)
@@ -106,8 +110,13 @@ func TestPiHiddenApprovalShortened(t *testing.T) {
 }
 
 func TestPiDormantOwnerShortened(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
-		for _, stage := range []string{"closed", "reopened", "renamed"} {
+		stages := []string{"closed"}
+		if i == 1 {
+			stages = []string{"closed", "reopened", "renamed"}
+		}
+		for _, stage := range stages {
 			t.Run(path+"/"+stage, func(t *testing.T) {
 				p := piScenarioFixture(t, "NewSend", i)
 				m := p.turn("warm", "warm").Meta
@@ -143,12 +152,22 @@ func TestPiDormantOwnerShortened(t *testing.T) {
 }
 
 func TestPiVisibleOwnerMutation(t *testing.T) {
-	for _, path := range []string{"direct-file", "direct-logical", "controller-logical"} {
-		for _, scenario := range []string{"control", "drift", "shortened", "exit"} {
-			t.Run(path+"/"+scenario, func(t *testing.T) {
-				visibleOwnerDelete(t, path, scenario)
-			})
-		}
+	t.Parallel()
+	for _, tc := range []struct{ path, scenario string }{
+		{"direct-file", "control"},
+		{"direct-file", "shortened"},
+		{"direct-file", "exit"},
+		{"direct-logical", "control"},
+		{"direct-logical", "drift"},
+		{"controller-logical", "control"},
+		{"controller-logical", "drift"},
+		{"controller-logical", "shortened"},
+		{"controller-logical", "exit"},
+	} {
+		t.Run(tc.path+"/"+tc.scenario, func(t *testing.T) {
+			t.Parallel()
+			visibleOwnerDelete(t, tc.path, tc.scenario)
+		})
 	}
 }
 

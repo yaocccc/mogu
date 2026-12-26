@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,12 +32,14 @@ func newExitFixture(t *testing.T) *exitFixture {
 	t.Helper()
 	root := t.TempDir()
 	agent := filepath.Join(root, "agent")
-	t.Setenv("HOME", root)
-	t.Setenv("MOGU_TEST_DIR", root)
-	t.Setenv("MOGU_STATE_DIR", filepath.Join(root, "state"))
-	bin, err := filepath.Abs("../../tests/fake_rpc.py")
+	state := filepath.Join(root, "state")
+	target, err := filepath.Abs("../../tests/fake_rpc.py")
 	require.NoError(t, err)
-	s, err := New(Config{Token: "test", Cwd: root, BackendConfigs: FixturePiBackend(agent, bin)})
+	q := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+	bin := filepath.Join(root, "pi-exit-fixture")
+	script := "#!/bin/sh\nexport HOME=" + q(root) + "\nexport MOGU_TEST_DIR=" + q(root) + "\nexport PI_CODING_AGENT_DIR=" + q(agent) + "\nexec " + q(target) + " \"$@\"\n"
+	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
+	s, err := New(Config{Token: "test", Cwd: root, StateDir: state, homeDir: root, NoPlanUsage: true, BackendConfigs: FixturePiBackend(agent, bin)})
 	require.NoError(t, err)
 	t.Cleanup(func() { s.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -147,6 +150,7 @@ func (f *exitFixture) replies() map[uint64]*proto.Error {
 // Release must hand the process wait to a worker. Until its callback the
 // actor still owns the writer, fences native actions and parks later calls.
 func TestStopReleasesPiOffTheActor(t *testing.T) {
+	t.Parallel()
 	f := newExitFixture(t)
 	h, w := f.h, f.h.routes.writer
 	var results []error
@@ -174,6 +178,7 @@ func TestStopReleasesPiOffTheActor(t *testing.T) {
 // A nonzero writer exit must not become a successful close, even when the
 // controller can reap it. A caller may delete the file on a clean release.
 func TestFailureDuringPiExit(t *testing.T) {
+	t.Parallel()
 	for _, force := range []bool{false, true} {
 		f := newExitFixture(t)
 		h := f.h
@@ -206,6 +211,7 @@ func TestFailureDuringPiExit(t *testing.T) {
 }
 
 func TestKnownWriterCleanupIsolation(t *testing.T) {
+	t.Parallel()
 	h := newExitFixture(t).h
 	key := h.nativeRef.Key
 	s := Server{routeCleanup: map[*execution.Session]string{h.routes.writer: h.source}}
@@ -218,6 +224,7 @@ func TestKnownWriterCleanupIsolation(t *testing.T) {
 // A positive native answer cannot override new actor work or authorize a
 // different attempt on the same binding.
 func TestPiCloseRechecksIdle(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"busy", "queued", "retry"} {
 		t.Run(change, func(t *testing.T) {
 			f := newExitFixture(t)
@@ -251,6 +258,7 @@ func TestPiCloseRechecksIdle(t *testing.T) {
 
 // An identity failure owns release even if an earlier idle query succeeded.
 func TestPiIdentityFailureDuringClose(t *testing.T) {
+	t.Parallel()
 	f := newExitFixture(t)
 	h, w := f.h, f.h.routes.writer
 	h.confirmRouteClose(f.p, proto.Frame{ID: 1})
@@ -279,6 +287,7 @@ func TestPiIdentityFailureDuringClose(t *testing.T) {
 // Requests behind a graceful exit keep their order and are each answered:
 // replayed, refused past the bound, or told the session is gone.
 func TestRequestsBehindPiExit(t *testing.T) {
+	t.Parallel()
 	gone := problem(proto.CodeNotFound, "session closed")
 	t.Run("ordered and bounded", func(t *testing.T) {
 		f := newExitFixture(t)
@@ -355,6 +364,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 // The caller of deliver serves a whole connection. It must go on to the next
 // frame whatever the actor is doing, here a job that does not return.
 func TestDeliverDoesNotWaitForTheActor(t *testing.T) {
+	t.Parallel()
 	f := newExitFixture(t)
 	h := f.h
 	gone := problem(proto.CodeNotFound, "session closed")

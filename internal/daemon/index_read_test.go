@@ -109,6 +109,7 @@ func (f *readFixture) reply(id uint64) *proto.Error {
 // the session holds the connection. Requests still keep their order, and a
 // result is used only if the actor's state is the one it was read for.
 func TestIndexReadOffTheActor(t *testing.T) {
+	t.Parallel()
 	t.Run("free actor, ordered requests", func(t *testing.T) {
 		f := newReadFixture(t)
 		f.request(1)

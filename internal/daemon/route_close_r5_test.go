@@ -20,6 +20,7 @@ import (
 // Hold real controller callbacks at the mailbox. Force cannot displace a
 // close, either during its idle probe or after the probe begins release.
 func TestPiCloseCompletionOrderR5(t *testing.T) {
+	t.Parallel()
 	for _, order := range []string{"probe-first", "force-first", "command-after-close", "command-after-reopen"} {
 		t.Run(order, func(t *testing.T) {
 			afterReopen := order == "command-after-reopen"
@@ -151,6 +152,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 }
 
 func TestBindingCloseQueueFence(t *testing.T) {
+	t.Parallel()
 	h := newCatalogActor(t, drivertest.New(drivertest.Config{Kind: "pi"})).h
 	r := &h.routes
 	j := &routeInput{op: catalog.Operation{ID: "pending", Route: "model", Intent: "next", State: "queued"},
@@ -176,6 +178,7 @@ func TestBindingCloseQueueFence(t *testing.T) {
 }
 
 func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {
+	t.Parallel()
 	w := new(execution.Session)
 	h := &handle{}
 	check := func(want string) {

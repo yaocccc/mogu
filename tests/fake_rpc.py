@@ -11,6 +11,8 @@ import time
 import uuid
 
 ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
+DELTA_SEC = float(os.getenv('MOGU_FAKE_PI_DELTA_SEC', '0'))
+TOOL_UPDATE_SEC = float(os.getenv('MOGU_FAKE_PI_TOOL_UPDATE_SEC', '0'))
 PID = os.getpid()
 LOCK = threading.Lock()
 STOP = threading.Event()
@@ -203,11 +205,11 @@ def controls():
         while not STOP.is_set():
             chunk = source.readline()
             if not chunk:
-                STOP.wait(.005)
+                STOP.wait(.002)
                 continue
             buf += chunk
             if not buf.endswith('\n'):
-                STOP.wait(.005)
+                STOP.wait(.002)
                 continue
             line, buf = buf, ''
             action = json.loads(line)
@@ -323,7 +325,7 @@ def worker_details(tasks, status, snapshot):
             'startedAt': 1000, 'total': len(tasks), 'completed': done, 'tasks': tasks}
 
 
-def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0):
+def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0, gate=None):
     # One synthetic tool round trip: assistant tool call, execution events, a
     # persisted toolResult and a closing assistant reply.
     global BUSY
@@ -336,8 +338,15 @@ def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0)
     emit({'type': 'tool_execution_start', 'toolCallId': call_id, 'toolName': name, 'args': args})
     for partial in updates:
         emit({'type': 'tool_execution_update', 'toolCallId': call_id, 'toolName': name, 'args': args, 'partialResult': partial})
-        time.sleep(.05)
-    if pause:
+        if TOOL_UPDATE_SEC > 0:
+            time.sleep(TOOL_UPDATE_SEC)
+    if gate is not None:
+        deadline = time.monotonic() + 15
+        while gate.exists() and not STOP.is_set():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'gate was not released: {gate.name}')
+            STOP.wait(.01)
+    elif pause:
         time.sleep(pause)
     result = {'content': [{'type': 'text', 'text': final_text}]}
     if final_details is not None:
@@ -370,7 +379,7 @@ def worker_turn(prompt):
                          'validation': [{'command': 'go test ./...', 'result': 'passed', 'details': 'fixture'}]}, 6000, transcript=T_DONE)]
     updates = [{'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(first, 'running', 2000)},
                {'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(second, 'running', 3000)}]
-    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), pause=1.5)
+    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), gate=ROOT / 'hold-worker-result')
 
 
 def big_turn(prompt):
@@ -505,7 +514,7 @@ try:
             if thinking_events > 0:
                 thinking_events -= 1
                 emit({'type': 'thinking_level_changed', 'level': THINKING})
-                time.sleep(.05)
+                time.sleep(.002)
             # Route tests: a non-UI event overtakes this snapshot query. The
             # file holds a remaining count, "always", or "run" (once: a run
             # starts before this answer); absent means none.
@@ -516,12 +525,12 @@ try:
                     noise.write_text('0')
                     BUSY = True
                     emit({'type': 'agent_start'})
-                    time.sleep(.05)
+                    time.sleep(.002)
                 elif left == 'always' or int(left or 0) > 0:
                     if left != 'always':
                         noise.write_text(str(int(left) - 1))
                     emit({'type': 'fixture_noise'})
-                    time.sleep(.05)
+                    time.sleep(.002)
             with STATE_LOCK:
                 leaf = ENTRIES[-1]['id'] if ENTRIES else None
                 if DRAFT_LEAF in ('user', 'settings'):
@@ -578,10 +587,14 @@ try:
             emit({'type': 'compaction_end'})
         elif typ == 'prompt' and c['message'] == '/crash-fixture':
             os._exit(7)
-        elif typ == 'prompt' and c['message'] in MOGU_DIALOGS:
+        elif typ == 'prompt' and (c['message'] in MOGU_DIALOGS or re.fullmatch(r'/mogu-timeout \d+', c['message'])):
             # Additional TUI fixtures; each waits for one extension_ui_response.
             pending_prompt = c['id']
-            emit(dict(MOGU_DIALOGS[c['message']]))
+            if c['message'] in MOGU_DIALOGS:
+                emit(dict(MOGU_DIALOGS[c['message']]))
+            else:
+                ms = int(c['message'].split(None, 1)[1])
+                emit(dict(MOGU_DIALOGS['/mogu-timeout'], timeout=ms))
             continue
         elif typ == 'prompt' and c['message'] == '/mogu-plan':
             # The held running card can only be shown once the prompt
@@ -731,7 +744,8 @@ try:
             for delta in ('Fixture ', 'prompt ', 'completed'):
                 emit({'type': 'message_update', 'assistantMessageEvent': {
                     'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
-                time.sleep(.03)
+                if DELTA_SEC > 0:
+                    time.sleep(DELTA_SEC)
             assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop', **extra)
             emit({'type': 'message_end', 'message': assistant['message']})
             BUSY = False

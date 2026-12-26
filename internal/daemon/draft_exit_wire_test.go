@@ -17,6 +17,7 @@ import (
 )
 
 func TestPiStoppedDraftNeedsReadableTail(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)
@@ -47,6 +48,7 @@ func TestPiStoppedDraftNeedsReadableTail(t *testing.T) {
 }
 
 func TestPiFailedDraftAfterRetirement(t *testing.T) {
+	t.Parallel()
 	p := piScenarioFixture(t, "NewSend", 0)
 	file := p.writerFile()
 	header, err := os.ReadFile(file)
@@ -87,6 +89,7 @@ func TestPiFailedDraftAfterRetirement(t *testing.T) {
 }
 
 func TestPiStoppedDraftReclaim(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)

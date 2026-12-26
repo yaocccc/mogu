@@ -10,6 +10,7 @@ import (
 )
 
 func TestPiPendingDialogLifetime(t *testing.T) {
+	t.Parallel()
 	for index, path := range []string{"first", "secondary"} {
 		for _, end := range []string{"abort", "settle"} {
 			t.Run(path+"/"+end, func(t *testing.T) {
@@ -49,6 +50,7 @@ func TestPiPendingDialogLifetime(t *testing.T) {
 }
 
 func TestPiHiddenPendingApprovalWire(t *testing.T) {
+	t.Parallel()
 	for index, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "Dialogs", index)
@@ -89,6 +91,7 @@ func TestPiHiddenPendingApprovalWire(t *testing.T) {
 }
 
 func TestPiDialogDisplayWire(t *testing.T) {
+	t.Parallel()
 	for i, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) { testPiDialogDisplay(t, i) })
 	}

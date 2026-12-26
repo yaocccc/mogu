@@ -11,6 +11,7 @@ import (
 )
 
 func TestQuotaDisplayWeekly(t *testing.T) {
+	t.Parallel()
 	plans := []view.PlanQuota{
 		{InstanceID: "work", Label: "Codex", Short: "Cx", WindowMinutes: 10080, RemainingPercent: new(25.1), ResetAt: 4000000000000},
 		{InstanceID: "other", Label: "Unknown", WindowMinutes: 10080},
@@ -32,6 +33,7 @@ func TestQuotaDisplayWeekly(t *testing.T) {
 }
 
 func TestQuotaDisplayDetails(t *testing.T) {
+	t.Parallel()
 	longID := strings.Repeat("x", 128)
 	plans := []view.PlanQuota{
 		{InstanceID: "work", Label: "Codex 5h", WindowMinutes: 300, RemainingPercent: new(9.8), ResetAt: 5000},
@@ -61,6 +63,7 @@ func TestQuotaDisplayDetails(t *testing.T) {
 }
 
 func TestQuotaDisplayOnlyCredits(t *testing.T) {
+	t.Parallel()
 	footer, card := quotaDisplay([]view.PlanQuota{
 		{InstanceID: "work", Label: "Balance", Credits: new(1.25)},
 		{InstanceID: "work", Label: "Extra", Credits: new(1.75), ResetAt: 1234},
@@ -75,6 +78,7 @@ func TestQuotaDisplayOnlyCredits(t *testing.T) {
 }
 
 func TestQuotaDisplayOverflow(t *testing.T) {
+	t.Parallel()
 	var plans []view.PlanQuota
 	for i := 1; i <= 129; i++ {
 		plans = append(plans, view.PlanQuota{InstanceID: "a", Label: "Week " + strconv.Itoa(i), WindowMinutes: 10080, RemainingPercent: new(75.0)})
@@ -101,6 +105,7 @@ func TestQuotaDisplayOverflow(t *testing.T) {
 }
 
 func TestQuotaDisplayInvisible(t *testing.T) {
+	t.Parallel()
 	invalid := []view.PlanQuota{
 		{Label: "Unknown"},
 		{Label: "", UnlimitedCredits: true},
@@ -123,6 +128,7 @@ func TestQuotaDisplayInvisible(t *testing.T) {
 }
 
 func TestQuotaDisplayTextAndResetLimits(t *testing.T) {
+	t.Parallel()
 	label := strings.Repeat("周", 42) + "7d"
 	short := strings.Repeat("周", 5) + "!"
 	footer, card := quotaDisplay([]view.PlanQuota{

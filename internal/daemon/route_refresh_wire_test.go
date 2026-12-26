@@ -20,8 +20,25 @@ import (
 // entries-noise makes it emit a non-UI event before answering get_entries, so
 // the pre-send snapshot is overtaken without anything being written.
 func refreshNoiseFixture(t *testing.T) edgeFixture {
-	bin := fixtureScript(t, fakeRPCScript)
-	return edgeBackendFixture(t, func(c *daemon.Config) { c.BackendConfigs[0].Bin = bin })
+	t.Helper()
+	return refreshNoiseFixtureWithEnv(t, nil)
+}
+
+func refreshNoiseFixtureWithEnv(t *testing.T, extraEnv map[string]string) edgeFixture {
+	t.Helper()
+	target := fixtureScript(t, fakeRPCScript)
+	return piEdgeFixture(t, func(c *daemon.Config) {
+		env := map[string]string{
+			"HOME":                filepath.Join(c.Cwd, "home"),
+			"MOGU_TEST_DIR":       c.Cwd,
+			"PI_CODING_AGENT_DIR": c.BackendConfigs[0].Root,
+		}
+		for k, v := range extraEnv {
+			env[k] = v
+		}
+		c.BackendConfigs[0].Bin = wrappedFixtureBin(t, c.Cwd, "pi-noise", target, env)
+		daemon.SetReceiptRetryDelay(c, 15*time.Millisecond)
+	})
 }
 
 func warmRefreshFixture(t *testing.T) (edgeFixture, string) {
@@ -58,23 +75,24 @@ func (e edgeFixture) submitNext(h, id, text string) proto.OperationStatus {
 // The operation must stay pending (never failed) and nothing may be written.
 func (e edgeFixture) holdsQueued(t *testing.T, id string, inputs []string) {
 	t.Helper()
-	deadline := time.Now().Add(600 * time.Millisecond)
+	deadline := time.Now().Add(100 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		op := e.op(id)
 		require.That(t, op.State == "queued", id, op)
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	e.requirePiInputs(t, inputs...)
 }
 
 func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ events, state string }{
 		{"1", "completed"},
 		{"10", "failed"},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_THINKING_EVENTS", tc.events)
-			e := refreshNoiseFixture(t)
+			t.Parallel()
+			e := refreshNoiseFixtureWithEnv(t, map[string]string{"MOGU_TEST_THINKING_EVENTS": tc.events})
 			m := openEdgePi(e)
 			v := localInput(m, e.pi, "change-thinking", "with high thinking")
 			v.Thinking = "high"
@@ -103,6 +121,7 @@ func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
 }
 
 func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
+	t.Parallel()
 	e, h := warmRefreshFixture(t)
 	ref := e.piControlRef(t)
 	observer := recoveryPeer(t, e.fixture)
@@ -127,10 +146,10 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 	err := e.w.wait(id, &op)
 	require.That(t, err == nil && op.State == "accepted", err, op)
 	// Idle alone cannot complete this ACK while its start is withheld.
-	for deadline := time.Now().Add(600 * time.Millisecond); time.Now().Before(deadline); {
+	for deadline := time.Now().Add(100 * time.Millisecond); time.Now().Before(deadline); {
 		op = e.op("next")
 		require.That(t, op.State == "accepted", op)
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	e.control(t, ref, `{"type":"agent_start"}`, `{"type":"fixture_marker","name":"own start"}`)
 	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "own start" })
@@ -142,6 +161,7 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 }
 
 func TestPiNextSettledBeforePromptACK(t *testing.T) {
+	t.Parallel()
 	e, h := warmRefreshFixture(t)
 	observer := recoveryPeer(t, e.fixture)
 	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "next", Intent: "next", Text: "/controller-before-ack"})
@@ -159,6 +179,7 @@ func TestPiNextSettledBeforePromptACK(t *testing.T) {
 }
 
 func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
+	t.Parallel()
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "2")
 	e.submitCompleted(t, h, e.pi, "next", "second")
@@ -168,6 +189,7 @@ func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
 // Persistent overtaking must not surface as a failure: the same operation
 // waits in the queue and is dispatched, once, after the noise stops.
 func TestPiNextWaitsWhileRefreshKeepsLosing(t *testing.T) {
+	t.Parallel()
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "always")
 	op := e.submitNext(h, "next", "second")
@@ -182,6 +204,7 @@ func TestPiNextWaitsWhileRefreshKeepsLosing(t *testing.T) {
 }
 
 func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
+	t.Parallel()
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "always")
 	e.submitNext(h, "next", "second")
@@ -189,7 +212,7 @@ func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "next"})
 	require.That(t, op.State == "cancelled", op)
 	e.noise(t, "0")
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
 	require.That(t, e.op("next").State == "cancelled", e.op("next"))
 	e.requirePiInputs(t, "first")
 }
@@ -197,6 +220,7 @@ func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
 // A run that starts between admission and the write queues the next input
 // instead of failing it; the settled run dispatches it exactly once.
 func TestPiNextQueuedWhenRunStartsBeforeWrite(t *testing.T) {
+	t.Parallel()
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "run")
 	op := e.submitNext(h, "next", "second")
@@ -210,6 +234,7 @@ func TestPiNextQueuedWhenRunStartsBeforeWrite(t *testing.T) {
 // A queue waiting only for its settlement timer has no wake-up once the
 // writer dies; it must stay recoverable through session.resumePending.
 func TestPiNextWaitingPausesWhenWriterExits(t *testing.T) {
+	t.Parallel()
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "always")
 	op := e.submitNext(h, "next", "second")

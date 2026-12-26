@@ -13,10 +13,11 @@ import (
 // fs.git over the WebSocket: withLines adds the Dashboard line counts; the
 // default stays the cheap status without them.
 func TestGitWithLinesRoute(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	f := setup(t, 0)
+	f := newWireDaemon(t)
 	a := f.connect(t)
 	repo := t.TempDir()
 	gitRun(t, repo, "init", "-q", "-b", "main")

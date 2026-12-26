@@ -56,6 +56,27 @@ func newDashboard(s *Server) *dashboardFeed {
 	return d
 }
 
+func (d *dashboardFeed) now() time.Time {
+	if d.s != nil && d.s.cfg.dashboardClock != nil {
+		return d.s.cfg.dashboardClock()
+	}
+	return dashboardClock()
+}
+
+func (d *dashboardFeed) interval() time.Duration {
+	if d.s != nil && d.s.cfg.dashboardInterval > 0 {
+		return d.s.cfg.dashboardInterval
+	}
+	return dashboardInterval
+}
+
+func (d *dashboardFeed) customScanner() func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
+	if d.s != nil && d.s.cfg.dashboardScanner != nil {
+		return d.s.cfg.dashboardScanner
+	}
+	return dashboardScanner
+}
+
 func (d *dashboardFeed) kick() {
 	select {
 	case d.wake <- struct{}{}:
@@ -68,7 +89,7 @@ func (d *dashboardFeed) kick() {
 // every later dashboard.changed on this connection.
 func (d *dashboardFeed) subscribe(p *peer, id uint64, history bool) {
 	d.mu.Lock()
-	d.publishLocked(dashboardClock()) // e.g. a new day since the last scan
+	d.publishLocked(d.now()) // e.g. a new day since the last scan
 	if p.ctx.Err() == nil {
 		d.subs[p] = history
 	}
@@ -109,11 +130,11 @@ func (d *dashboardFeed) run() {
 	}()
 	ctx := d.s.ctx
 	if d.path != "" { // a warm first paint; never a scan
-		if w := loadActivityWindow(d.path, dashboardClock()); w != nil {
+		if w := loadActivityWindow(d.path, d.now()); w != nil {
 			d.mu.Lock()
 			if d.window == nil {
 				d.window = w
-				d.publishLocked(dashboardClock())
+				d.publishLocked(d.now())
 			}
 			d.mu.Unlock()
 		}
@@ -121,7 +142,7 @@ func (d *dashboardFeed) run() {
 	for ctx.Err() == nil {
 		var tick <-chan time.Time
 		if d.wanted() {
-			now := dashboardClock()
+			now := d.now()
 			wait := d.due(now)
 			if wait <= 0 {
 				d.scan(ctx, now)
@@ -168,7 +189,7 @@ func (d *dashboardFeed) refreshPluginCards() {
 	if len(d.subs) != 0 {
 		cards, meters := d.s.dashboardCards()
 		if !samePluginCards(d.shown, cards, meters) {
-			d.publishWithCardsLocked(dashboardClock(), cards, meters)
+			d.publishWithCardsLocked(d.now(), cards, meters)
 		}
 	}
 }
@@ -179,7 +200,7 @@ func (d *dashboardFeed) due(now time.Time) time.Duration {
 	if d.usageChanged() || d.checked.IsZero() || now.Before(d.checked) || !sameActivityDate(d.checked, now) {
 		return 0
 	}
-	wait := d.checked.Add(dashboardInterval).Sub(now)
+	wait := d.checked.Add(d.interval()).Sub(now)
 	y, m, day := now.Date()
 	return min(wait, time.Date(y, m, day+1, 0, 0, 0, 0, now.Location()).Sub(now))
 }
@@ -211,13 +232,13 @@ func (d *dashboardFeed) scan(ctx context.Context, now time.Time) {
 	} else {
 		d.window, d.fresh, d.failed = &w, true, false
 	}
-	d.publishLocked(dashboardClock())
+	d.publishLocked(d.now())
 }
 
 // refresh merges a scan into the daemon's ledger and first-paint snapshot.
 func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
-	if dashboardScanner != nil {
-		return dashboardScanner(ctx, cache, previous, now)
+	if scan := d.customScanner(); scan != nil {
+		return scan(ctx, cache, previous, now)
 	}
 	if d.path == "" {
 		dir, err := os.MkdirTemp("", "mogu-dashboard-*")
@@ -237,7 +258,7 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 		}
 		// Under the ledger lock, compare with the stored snapshot, not this
 		// daemon's memory; never publish a stale time window.
-		if stored := loadActivityWindow(path, dashboardClock()); stored != nil {
+		if stored := loadActivityWindow(path, d.now()); stored != nil {
 			sameDay := sameActivityDate(stored.AsOf, w.AsOf)
 			if sameDay && sameActivityData(stored, &w) || !sameDay && stored.AsOf.After(w.AsOf) {
 				return nil

@@ -134,19 +134,31 @@ func (events notifications) quiet(t *testing.T) {
 	select {
 	case event := <-events:
 		t.Fatalf("unexpected notification: %+v", event)
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(30 * time.Millisecond):
 	}
+}
+
+func piNotifyFixture(t *testing.T) (edgeFixture, notifications) {
+	t.Helper()
+	events := make(notifications, 16)
+	return piEdgeFixture(t, func(cfg *daemon.Config) {
+		events.install(t, cfg)
+		writeTelegramChat(t, cfg.StateDir, "123")
+		cfg.Plugins = []string{notifierID}
+		writeJSON(t, filepath.Join(cfg.StateDir, proto.DaemonConfigFile), map[string]any{"plugins": cfg.Plugins})
+	}), events
 }
 
 func heldNoticePi(t *testing.T) (edgeFixture, proto.SessionMeta, notifications) {
 	t.Helper()
-	e, events := notifyFixture(t)
+	e, events := piNotifyFixture(t)
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "active", "/fixture-hold", "accepted")
 	return e, m, events
 }
 
 func TestNotifyBackgroundPi(t *testing.T) {
+	t.Parallel()
 	e, _, events := heldNoticePi(t)
 	e.w.c.CloseNow()
 	info := e.piControlRef(t)
@@ -169,6 +181,7 @@ func TestNotifyBackgroundPi(t *testing.T) {
 }
 
 func TestNotifyPiQueue(t *testing.T) {
+	t.Parallel()
 	e, events := notifyFixture(t)
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "one", "/fixture-hold", "accepted")
@@ -187,15 +200,34 @@ func TestNotifyPiQueue(t *testing.T) {
 
 // A configured chat alone is not enough: delivery follows the plugin switch.
 func TestNotifyFollowsPluginSwitch(t *testing.T) {
-	e, events := telegramFixture(t, false)
-	m := openEdgePi(e)
+	t.Parallel()
+	events := make(notifications, 16)
+	f, drv, route := newRunningFakeDaemon(t, func(cfg *daemon.Config) {
+		events.install(t, cfg)
+		writeTelegramChat(t, cfg.StateDir, "123")
+		cfg.Plugins = []string{}
+		writeJSON(t, filepath.Join(cfg.StateDir, proto.DaemonConfigFile), map[string]any{"plugins": cfg.Plugins})
+	})
+	w := f.connect(t)
+	m := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "notify-switch", RouteID: route, Cwd: f.root,
+	}).Session
+	w.snapshot(m.Session)
+	var bind driver.Binding
 	turn := func(id string) {
 		t.Helper()
-		e.submitCompleted(t, m.Session, e.pi, id, id)
+		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: m.Session, RouteID: route, OperationID: id, Intent: "next", Text: id,
+		})
+		if bind == nil {
+			bind = <-drv.opened
+		}
+		require.NoError(t, drv.Emit(bind, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
+		w.waitCompleted(t, &op, id, 3*time.Second, "turn "+id+" completed")
 	}
 	set := func(on bool) {
 		t.Helper()
-		callResult[proto.PluginList](e.w, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: notifierID, Enabled: on})
+		callResult[proto.PluginList](w, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: notifierID, Enabled: on})
 	}
 	turn("off")
 	events.quiet(t)
@@ -209,6 +241,7 @@ func TestNotifyFollowsPluginSwitch(t *testing.T) {
 }
 
 func TestNotifyPiTerminalEvidence(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"failed", "failed-then-late", "cancelled", "unknown"} {
 		t.Run(kind, func(t *testing.T) {
 			e, m, events := heldNoticePi(t)
@@ -243,6 +276,7 @@ func TestNotifyPiTerminalEvidence(t *testing.T) {
 }
 
 func TestNotifyPiDialog(t *testing.T) {
+	t.Parallel()
 	e, m, events := heldNoticePi(t)
 	info := e.piControlRef(t)
 	const ask = `{"type":"extension_ui_request","method":"select","id":"ask","title":"Which?","options":["a","b"],"message":"private details"}`
@@ -260,6 +294,7 @@ func TestNotifyPiDialog(t *testing.T) {
 }
 
 func TestNotifyCodexSecretQuestionRejected(t *testing.T) {
+	t.Parallel()
 	e, events := notifyFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"input"}, "unsupportedRequest": true})
 	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
@@ -271,6 +306,7 @@ func TestNotifyCodexSecretQuestionRejected(t *testing.T) {
 }
 
 func TestNotifyCodexMultipleQuestionsReviewNeverLeaksAnswers(t *testing.T) {
+	t.Parallel()
 	e, events := notifyFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
 		"requests":          []string{"input"},
@@ -309,7 +345,8 @@ func TestNotifyCodexMultipleQuestionsReviewNeverLeaksAnswers(t *testing.T) {
 }
 
 func TestNotifyPiHandledThenRedacted(t *testing.T) {
-	e, events := notifyFixture(t)
+	t.Parallel()
+	e, events := piNotifyFixture(t)
 	m := e.newEdgeSession(e.pi, "pi-create")
 	e.submit(m.Session, e.pi, "handled", "/fixture-handled", "completed")
 	e.submit(m.Session, e.pi, "check", "check token=supersecret", "accepted")
@@ -319,6 +356,7 @@ func TestNotifyPiHandledThenRedacted(t *testing.T) {
 }
 
 func TestNotifyHandoffAndApproval(t *testing.T) {
+	t.Parallel()
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
 	e.await(t, "pi-create", "bound")
@@ -359,6 +397,7 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 }
 
 func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
+	t.Parallel()
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
 	e.await(t, "pi-create", "bound")
@@ -388,6 +427,7 @@ func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 }
 
 func TestNotifyCodexSessionApproval(t *testing.T) {
+	t.Parallel()
 	for _, scope := range []string{"command", "host"} {
 		t.Run(scope, func(t *testing.T) {
 			e, events := notifyFixture(t)
@@ -410,6 +450,7 @@ func TestNotifyCodexSessionApproval(t *testing.T) {
 }
 
 func TestNotifyCodexTerminal(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ option, kind string }{{"failTurn", "turn.failed"}, {"holdTurn", "turn.cancelled"}} {
 		t.Run(test.kind, func(t *testing.T) {
 			e, events := notifyFixture(t)
@@ -487,6 +528,7 @@ func (b unkeyedEarlyBinding) Send(ctx context.Context, in driver.Input) (driver.
 func (unkeyedEarlyBinding) ConfirmIdle(context.Context) (bool, error) { return true, nil }
 
 func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name           string
 		firstOutcome   driver.TurnOutcome
@@ -527,6 +569,7 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			cwd := t.TempDir()
 			state := filepath.Join(cwd, "state")
 			fk := drivertest.New(drivertest.Config{
@@ -614,15 +657,11 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			events.quiet(t)
 
 			if tc.wantDispatched {
-				deadline := time.Now().Add(3 * time.Second)
 				var got2 proto.OperationStatus
-				for time.Now().Before(deadline) {
+				waitFor(t, 3*time.Second, "op-2 accepted", func() bool {
 					got2 = callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"})
-					if got2.State == "accepted" {
-						break
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
+					return got2.State == "accepted"
+				})
 				require.That(t, got2.State == "accepted" && fk.Counts().NativeSends == 2, got2, observer.snapshot(h).Meta, fk.Counts())
 			} else {
 				meta := observer.until(h, 3*time.Second, func(s proto.Snapshot) bool {

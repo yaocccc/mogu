@@ -10,6 +10,7 @@ import (
 )
 
 func TestHandoffReasonOnlyKnownCodes(t *testing.T) {
+	t.Parallel()
 	for _, r := range []handoff.Reason{handoff.UnsafeCredentials, handoff.UnsafeText} {
 		got := handoffReason(errors.Join(errors.New("private"), r))
 		require.That(t, got == string(r), got)

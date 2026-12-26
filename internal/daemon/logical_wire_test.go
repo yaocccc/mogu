@@ -288,6 +288,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 }
 
 func TestLogicalDiscoveryKeepsBothSubscribers(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a, b := f.connectLogicalPair(t)
 	i := a.create()
@@ -322,6 +323,7 @@ func TestLogicalDiscoveryKeepsBothSubscribers(t *testing.T) {
 }
 
 func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	creator, logical := f.connectLogicalPair(t)
 	i := creator.create() // sandbox fake RPC writes the fixture's first turn
@@ -384,6 +386,7 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 }
 
 func TestRenamedInstanceReadsAliasWithoutGrantingWrite(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	cwd := filepath.Join(root, "work")

@@ -234,6 +234,7 @@ func (w *reqRunnerBinding) Close() error {
 }
 
 func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	b := newReqRunnerBackend(cwd)
 	f := dialogFixture(t, cwd, driver.Instance{
@@ -357,6 +358,7 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 }
 
 func TestRequestRunnerWireWriterCrashBecomesUnknownAndDeclinesUnrelatedDialog(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	b := newReqRunnerBackend(cwd)
 	f := dialogFixture(t, cwd, driver.Instance{

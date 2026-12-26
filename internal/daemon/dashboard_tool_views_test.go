@@ -13,11 +13,12 @@ import (
 )
 
 func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
+	t.Parallel()
 	s := workerUsageServer(t)
 	d := &dashboardFeed{s: s, sources: []session.DashboardSource{dashboardTestSource(t.TempDir(), "store.ledger")}}
 	now := time.Now()
 	scans := 0
-	t.Cleanup(SetDashboard(func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
+	s.cfg.dashboardScanner = func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
 		scans++
 		if scans == 1 {
 			require.NoError(t, s.plugins.manager.Reload(nil))
@@ -33,7 +34,8 @@ func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
 			require.That(t, w.Stats.TodayTurns == 3, "scan lost its projection mid-flight")
 		}
 		return w, nil
-	}, nil, time.Hour))
+	}
+	s.cfg.dashboardInterval = time.Hour
 	d.scan(t.Context(), now)
 	require.That(t, d.window == nil && d.due(now) == 0, "superseded window published or rescan delayed")
 	d.scan(t.Context(), now)
@@ -47,6 +49,7 @@ type otherToolStore struct{ session.ActivitySource }
 func (otherToolStore) ToolActivityKind() string { return "codex" }
 
 func TestDashboardToolViewReload(t *testing.T) {
+	t.Parallel()
 	state, root := t.TempDir(), t.TempDir()
 	dir := filepath.Join(root, "sessions", "project")
 	require.NoError(t, os.MkdirAll(dir, 0700))

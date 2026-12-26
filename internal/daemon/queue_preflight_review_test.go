@@ -19,6 +19,7 @@ import (
 )
 
 func TestUnifiedQueuePauseResumePreservesInput(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID, Thinking: "low",
@@ -83,6 +84,7 @@ func TestUnifiedQueuePauseResumePreservesInput(t *testing.T) {
 }
 
 func TestUnifiedQueueCancelBeforeNativeWrite(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
@@ -136,6 +138,7 @@ func TestUnifiedQueueCancelBeforeNativeWrite(t *testing.T) {
 // (r.writer == nil && r.opening != ""), without sending the cancelled input,
 // leaking an unmanaged writer, opening a second writer, or breaking FIFO.
 func TestUnifiedQueueCancelHeadDuringWriterOpen(t *testing.T) {
+	t.Parallel()
 	for _, withFollowers := range []bool{true, false} {
 		name := "with_followers"
 		if !withFollowers {
@@ -259,6 +262,7 @@ func TestUnifiedQueueCancelHeadDuringWriterOpen(t *testing.T) {
 // must NEVER prevent a previously queued head from returning to its queue on
 // Abort, CheckNext ErrBusy, or dispatch permit write failure readback.
 func TestUnifiedQueueGlobalQuotaPreservedAcrossPreflight(t *testing.T) {
+	t.Parallel()
 	for _, trigger := range []string{"abort", "check_next_busy", "permit_readback"} {
 		t.Run(trigger, func(t *testing.T) {
 			entered := make(chan struct{}, 1)
@@ -403,6 +407,7 @@ func TestUnifiedQueueGlobalQuotaPreservedAcrossPreflight(t *testing.T) {
 // probe slots, never prematurely release active slots, never close the shared
 // writer, and never block unrelated model directory calls.
 func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
+	t.Parallel()
 	t.Run("ctx_aware_adapter_10_cancellations", func(t *testing.T) {
 		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
@@ -571,6 +576,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 // or timeout after Stop (CheckNext deadline after Abort) must preserve the queued
 // head on the paused queue, while identity loss remains strictly fail-closed.
 func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) {
+	t.Parallel()
 	t.Run("abort_during_live_models_err_closed", func(t *testing.T) {
 		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
@@ -762,6 +768,7 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 // still exiting must still automatically dispatch a subsequent submission once
 // the old probe finishes (zero lost wakeup).
 func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
@@ -845,6 +852,7 @@ func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
 // captured and invoked synchronously while CheckNext #2 is still blocked (zero
 // scheduling window, zero sleep).
 func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
+	t.Parallel()
 	for _, staleReturnsNil := range []bool{false, true} {
 		name := "old_returns_canceled"
 		if staleReturnsNil {
@@ -1007,6 +1015,7 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 // a force session.close MUST NOT falsely succeed while the Open reservation is
 // still in flight and later attach a live writer.
 func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
@@ -1119,6 +1128,7 @@ func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
 // BEFORE launching background CatalogContext / LiveModels work, and already-cancelled
 // preflight contexts must never acquire model probe slots or invoke LiveModels.
 func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T) {
+	t.Parallel()
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
@@ -1214,6 +1224,7 @@ func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T)
 // context.Canceled) or LiveModels returning context.Canceled must preserve the
 // undispatched queued head in the paused queue, while identity loss fails closed.
 func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
+	t.Parallel()
 	openCases := []struct {
 		name      string
 		err       error
@@ -1406,6 +1417,7 @@ func (l *failingAdvanceLedger) AdvanceOperation(ctx context.Context, id, from, t
 // rather than leaving r.sending wedged after endPreflight() invalidates the old
 // callback.
 func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name         string
 		stage        string // "check_next" or "live_models"
@@ -1634,6 +1646,7 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 // precedence over timeout so the compromised writer fails closed instead of
 // requeuing and reusing the same writer.
 func TestUnifiedQueueAbortLiveModelsIdentityPriority(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name      string
 		err       error

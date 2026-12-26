@@ -13,6 +13,7 @@ import (
 )
 
 func TestSessionInteractionDialogDeadline(t *testing.T) {
+	t.Parallel()
 	h := &handle{s: &Server{}}
 	w := new(execution.Session)
 	h.routes.writer = w
@@ -46,6 +47,7 @@ func TestSessionInteractionDialogDeadline(t *testing.T) {
 }
 
 func TestSessionInteractionDialogRetry(t *testing.T) {
+	t.Parallel()
 	var s sessionInteraction
 	ev := driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", Dialog: &driver.Dialog{
 		ID: "ask", Method: "input", Title: "Name?", TimeoutMS: 60000,
@@ -77,6 +79,7 @@ func TestSessionInteractionDialogRetry(t *testing.T) {
 }
 
 func TestSessionInteractionDialogDeadlineNotBeforeAdapterDeadline(t *testing.T) {
+	t.Parallel()
 	var s sessionInteraction
 	w := new(execution.Session)
 	const timeoutMS = 2000

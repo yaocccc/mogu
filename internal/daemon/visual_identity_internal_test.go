@@ -9,6 +9,7 @@ import (
 )
 
 func TestProjectionUnpublishedBackendIDAndOwnershipIndependentOfModel(t *testing.T) {
+	t.Parallel()
 	// Before native publication (h.source == ""), SessionInfo.BackendID exposes
 	// the reserved creation owner without populating Source prematurely.
 	h := &handle{
@@ -32,6 +33,7 @@ func TestProjectionUnpublishedBackendIDAndOwnershipIndependentOfModel(t *testing
 }
 
 func TestBackendIdentitiesMissingUnavailableAndInvalidLogoSanitization(t *testing.T) {
+	t.Parallel()
 	reg, err := driver.NewRegistry(
 		driver.Instance{ID: "pi", Kind: "pi", Label: "Pi", Health: driver.Unavailable, HealthReason: "offline"},
 		driver.Instance{ID: "custom", Kind: "unknown-driver", Label: "Custom", Short: "bad\x1b[31m", Logo: "<svg>evil</svg>", Health: driver.Unavailable},

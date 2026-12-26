@@ -26,6 +26,7 @@ func waitAfterInvalidFrame(t *testing.T, w *wire, h string) proto.SessionMeta {
 }
 
 func TestPiInvalidFrameWire(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	w := f.connect(t)
 	i := w.create()
@@ -58,6 +59,7 @@ func TestPiInvalidFrameWire(t *testing.T) {
 }
 
 func TestPiOversizedFrameWire(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	h := m.Session
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
@@ -98,6 +100,7 @@ func TestPiOversizedFrameWire(t *testing.T) {
 }
 
 func TestControllerPiInvalidFrameWire(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	e.submit(m.Session, e.pi, "run", "/controller-hold", "accepted")
 	ref := e.piControlRef(t)

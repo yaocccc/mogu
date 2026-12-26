@@ -94,6 +94,7 @@ func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixtu
 }
 
 func TestMultiBackendNativeDialogsWire(t *testing.T) {
+	t.Parallel()
 	cwd := t.TempDir()
 	fb := newDialogBackend("test", "fake")
 	f := dialogFixture(t, cwd, driver.Instance{ID: "test", Kind: "fake", Driver: fb, Health: driver.Ready})

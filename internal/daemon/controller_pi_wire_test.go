@@ -29,6 +29,7 @@ func waitFixtureMarker(t *testing.T, timeout time.Duration, what, dir, marker st
 }
 
 func TestPiStartupCleanupIsolation(t *testing.T) {
+	t.Parallel()
 	cfg := edgeBackendConfig(t)
 	other := cfg.BackendConfigs[0]
 	other.ID, other.Root = "secondary", filepath.Join(cfg.Cwd, "secondary")
@@ -37,11 +38,12 @@ func TestPiStartupCleanupIsolation(t *testing.T) {
 
 	// Exit on the primary writer's first request, before reporting any identity.
 	bin := filepath.Join(cfg.Cwd, "fail-start")
-	require.NoError(t, os.WriteFile(bin, []byte(`#!/bin/sh
+	failedLog := filepath.Join(cfg.Cwd, "failed-starts.jsonl")
+	require.NoError(t, os.WriteFile(bin, []byte(fmt.Sprintf(`#!/bin/sh
 IFS= read -r request
-printf '%s\n' "$request" >> "$MOGU_TEST_DIR/failed-starts.jsonl"
+printf '%%s\n' "$request" >> %s
 exit 7
-`), 0700))
+`, shellQuote(failedLog))), 0700))
 	cfg.BackendConfigs[0].Bin = bin
 	f, srv := fixture{root: cfg.Cwd, agent: cfg.BackendConfigs[0].Root}.listen(t, cfg)
 	t.Cleanup(func() {
@@ -84,28 +86,52 @@ exit 7
 
 func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
-	return controllerPiWithIdle(t, 0)
+	return controllerPiWithConfig(t)
 }
 
 func controllerPiWithIdle(t *testing.T, idle time.Duration) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
-	e := queueEdgeFixture(t)
-	e.stop()
-	e.cfg.IdleTimeout = idle
-	root := filepath.Join(e.root, "secondary")
-	dir := filepath.Join(root, "sessions", "proj")
+	return controllerPiWithConfig(t, func(c *daemon.Config) { c.IdleTimeout = idle })
+}
+
+func controllerPiWithCodex(t *testing.T, configure ...func(*daemon.Config)) (edgeFixture, proto.SessionMeta) {
+	t.Helper()
+	return controllerPiFixture(t, true, configure...)
+}
+
+func controllerPiWithConfig(t *testing.T, configure ...func(*daemon.Config)) (edgeFixture, proto.SessionMeta) {
+	t.Helper()
+	return controllerPiFixture(t, false, configure...)
+}
+
+func controllerPiFixture(t *testing.T, includeCodex bool, configure ...func(*daemon.Config)) (edgeFixture, proto.SessionMeta) {
+	t.Helper()
+	cfg := edgeBackendConfig(t)
+	root, agent, cx := cfg.Cwd, cfg.BackendConfigs[0].Root, cfg.BackendConfigs[1].Root
+	secondaryRoot := filepath.Join(root, "secondary")
+	dir := filepath.Join(secondaryRoot, "sessions", "proj")
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	file := filepath.Join(dir, "existing.jsonl")
 	require.NoError(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"type":"session","id":"seed","version":3,"cwd":%q}
 {"type":"message","id":"seed-u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"seed"}]}}
-`, e.root)), 0600))
-	models, err := os.ReadFile(filepath.Join(e.agent, "models.json"))
+`, root)), 0600))
+	models, err := os.ReadFile(filepath.Join(agent, "models.json"))
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "models.json"), models, 0600))
-	e.cfg.BackendConfigs = append(e.cfg.BackendConfigs, daemon.BackendConfig{ID: "secondary", Driver: "pi", Root: root, Bin: e.cfg.BackendConfigs[0].Bin, Enabled: true})
-	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
-	e.w = recoveryPeer(t, e.fixture)
+	require.NoError(t, os.WriteFile(filepath.Join(secondaryRoot, "models.json"), models, 0600))
+	secondary := daemon.BackendConfig{ID: "secondary", Driver: "pi", Root: secondaryRoot, Bin: cfg.BackendConfigs[0].Bin, Enabled: true}
+	if includeCodex {
+		cfg.BackendConfigs = append(cfg.BackendConfigs, secondary)
+	} else {
+		cfg.BackendConfigs = []daemon.BackendConfig{cfg.BackendConfigs[0], secondary}
+	}
+	for _, fn := range configure {
+		fn(&cfg)
+	}
+	f, stop := recoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+	e := edgeFixture{fixture: f, cxHome: cx, w: w, cfg: cfg, stop: stop}
 	pv := callResult[proto.ModelsPreviewResult](e.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root})
+	e.bindEdgeRoutes(pv.Routes)
 	e.pi = ""
 	for _, r := range pv.Routes {
 		if r.BackendID == "secondary" && r.Model == "fixture-model" {
@@ -140,6 +166,7 @@ func waitControllerIdleRefusal(t *testing.T, e edgeFixture, logical string) {
 }
 
 func TestControllerPiSettlement(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	h := m.Session
 	observer := recoveryPeer(t, e.fixture)
@@ -200,6 +227,7 @@ func (e edgeFixture) activePiMeta(h string) proto.SessionMeta {
 // This writer has no way to pin a prompt to the running turn. A rejected
 // intent must neither write nor reserve the operation ID for a later next.
 func TestControllerPiNextOnly(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	h := m.Session
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
@@ -223,6 +251,7 @@ func TestControllerPiNextOnly(t *testing.T) {
 }
 
 func TestControllerPiAbortQueue(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	h := m.Session
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
@@ -238,6 +267,7 @@ func TestControllerPiAbortQueue(t *testing.T) {
 }
 
 func TestControllerPiStaleAbort(t *testing.T) {
+	t.Parallel()
 	for _, paused := range []bool{false, true} {
 		t.Run("paused="+strconv.FormatBool(paused), func(t *testing.T) {
 			e, m := controllerPi(t)
@@ -285,6 +315,7 @@ func TestControllerPiStaleAbort(t *testing.T) {
 }
 
 func TestControllerPiHandled(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	before := e.w.snapshot(m.Session)
 	e.submit(m.Session, e.pi, "extension", "/fixture-handled", "completed")
@@ -293,6 +324,7 @@ func TestControllerPiHandled(t *testing.T) {
 }
 
 func TestControllerPiPublicErrorsAreBodyFree(t *testing.T) {
+	t.Parallel()
 	e, m := controllerPi(t)
 	observer := recoveryPeer(t, e.fixture)
 	_ = observer.snapshot(m.Session)

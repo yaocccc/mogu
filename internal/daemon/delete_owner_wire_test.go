@@ -14,6 +14,7 @@ import (
 )
 
 func TestPiDeleteRequiresConfirmedIdle(t *testing.T) {
+	t.Parallel()
 	for i, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
 			p := piScenarioFixture(t, "NewSend", i)

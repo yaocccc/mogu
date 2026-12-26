@@ -187,6 +187,7 @@ func (p *crashProcess) stop(t *testing.T, crash bool) {
 // receipt. Recover only the previously authenticated create response; neither
 // the file nor the lease implies admission of the interrupted submission.
 func TestPrivateDraftCrashReplay(t *testing.T) {
+	t.Parallel()
 	for _, controller := range []bool{false, true} {
 		name := "direct"
 		if controller {
@@ -194,6 +195,7 @@ func TestPrivateDraftCrashReplay(t *testing.T) {
 		}
 		for _, point := range []string{"received_before_effect", "first_saved_before_events"} {
 			t.Run(name+"/"+point, func(t *testing.T) {
+				t.Parallel()
 				root := crashRoot(t)
 				p, w := startCrashProcess(t, root, point, controller)
 				route := crashPiRoute(t, w, root)
@@ -254,6 +256,7 @@ func TestPrivateDraftCrashReplay(t *testing.T) {
 }
 
 func TestPrivateDraftAcceptedCrash(t *testing.T) {
+	t.Parallel()
 	root := crashRoot(t)
 	const point = "committed"
 	p, w := startCrashProcess(t, root, point, true)
@@ -286,6 +289,7 @@ func TestPrivateDraftAcceptedCrash(t *testing.T) {
 }
 
 func TestMultiBackendCreationCrashReplay(t *testing.T) {
+	t.Parallel()
 	root := crashRoot(t)
 	const point = "created_before_identity"
 	p, w := startCrashProcess(t, root, point, false)

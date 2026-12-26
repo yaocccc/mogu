@@ -16,6 +16,7 @@ import (
 // Neither the first subscription nor a settled cache should report that
 // transient block, even when no prompt is submitted.
 func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"pi", "codex"} {
 		t.Run(name, func(t *testing.T) {
 			// Unlike fake_rpc.py's demo history, this Pi has no conversation:
@@ -43,7 +44,8 @@ func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
 }
 
 func TestPiDraftObserverWire(t *testing.T) {
-	t.Run("first", func(t *testing.T) { checkDraftObserver(t, queueEdgeFixture(t)) })
+	t.Parallel()
+	t.Run("first", func(t *testing.T) { checkDraftObserver(t, piEdgeFixture(t)) })
 	t.Run("secondary", func(t *testing.T) { checkDraftObserver(t, piScenarioDaemon(t, "NewSend", 1).edgeFixture) })
 }
 

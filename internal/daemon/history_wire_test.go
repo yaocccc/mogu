@@ -16,6 +16,7 @@ import (
 )
 
 func TestWireTranscriptWindow(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	path := filepath.Join(f.agent, "sessions", "--window--", "s.jsonl")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))

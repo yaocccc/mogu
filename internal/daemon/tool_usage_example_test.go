@@ -39,6 +39,7 @@ func workerUsageServer(t *testing.T) *Server {
 
 // Evaluate the actual example through the generic host accounting hooks.
 func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
+	t.Parallel()
 	u := newToolUsage(workerUsageServer(t).plugins.toolViews(), "pi")
 	_, w := newPiToolActor(u)
 	obs := func(s string) { w.Apply(json.RawMessage(s), time.Time{}) }
@@ -61,6 +62,7 @@ func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
 }
 
 func TestToolUsageExampleOnlyReportedFinalTasks(t *testing.T) {
+	t.Parallel()
 	read := activityReader(workerUsageServer(t).plugins.toolViews(), "pi")
 	raw := json.RawMessage(`{"kind":"worker-ui","originToolCallId":"original","finishedAt":1786873893852,"tasks":[
  {"index":0,"status":"running","usage":{"turns":5,"output":300}},
@@ -82,6 +84,7 @@ func TestToolUsageExampleOnlyReportedFinalTasks(t *testing.T) {
 }
 
 func TestToolUsageExampleHistoryBackfillAndReplay(t *testing.T) {
+	t.Parallel()
 	views := workerUsageServer(t).plugins.toolViews()
 	root, ledger := t.TempDir(), t.TempDir()
 	project := "/parent"

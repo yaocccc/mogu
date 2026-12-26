@@ -35,10 +35,17 @@ func (w *wire) checkUsageSettings(enabled bool) {
 		"usage.settings: want available=true enabled=%t, got %s", enabled, raw)
 }
 
-func setupNativeQuota(t *testing.T, q *fakeQuota, interval time.Duration) (fixture, *wire) {
+func setupNativeQuota(t *testing.T, q *fakeQuota, interval time.Duration, edit ...func(*daemon.Config)) (fixture, *wire) {
 	t.Helper()
 	dir := pluginWireDir(t)
-	f := setupUsage(t, q, interval, func(c *daemon.Config) { c.StateDir = dir })
+	f := setupUsage(t, q, interval, func(c *daemon.Config) {
+		c.StateDir = dir
+		for _, fn := range edit {
+			if fn != nil {
+				fn(c)
+			}
+		}
+	})
 	auth := loggedIn("FAKE-CX-ACCESS", "")
 	delete(auth, "anthropic")
 	writeAuth(t, f.agent, auth)
@@ -56,6 +63,7 @@ func codexQuotaFooter() *view.PluginFooter {
 }
 
 func TestNativeQuotaFromCachedPlans(t *testing.T) {
+	t.Parallel()
 	q := newFakeQuota(t)
 	f, w := setupNativeQuota(t, q, time.Hour) // no second poll during this test
 	passive := f.connect(t)
@@ -94,25 +102,22 @@ func nextQuotaMeters(client *wire, after uint64, want *view.PluginFooter) uint64
 }
 
 func TestNativeQuotaOverWire(t *testing.T) {
+	t.Parallel()
 	fs := newFakeScan()
 	fs.gate = make(chan struct{}) // hold the ordinary subscriber's history scan
-	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))
-	const interval = 30 * time.Millisecond
+	const interval = 10 * time.Millisecond
 	q := newFakeQuota(t)
 	q.block = true
-	f, w := setupNativeQuota(t, q, interval)
+	f, w := setupNativeQuota(t, q, interval, func(c *daemon.Config) {
+		daemon.SetConfigDashboard(c, fs.scan, nil, time.Hour)
+	})
 	passive := f.connect(t)
 	first := callResult[view.Dashboard](passive, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
 	require.That(t, len(first.PluginMeters) == 0, first)
-	select {
-	case <-q.entered:
-		t.Fatal("settings or passive Dashboard queried quota while disabled")
-	case <-time.After(3 * interval):
-	}
+	require.That(t, f.s.UsageActiveCount() == 0 && q.total() == 0, "settings or passive Dashboard queried quota while disabled")
 	q.mu.Lock()
 	q.block = false
 	q.mu.Unlock()
-	require.That(t, q.total() == 0, "queried quota before enabling")
 
 	nextSidebar := pluginSidebarUpdates(w)
 	check := func(want *view.PluginFooter) {
@@ -180,6 +185,7 @@ func TestNativeQuotaOverWire(t *testing.T) {
 }
 
 func TestNativeQuotaSettingsStrict(t *testing.T) {
+	t.Parallel()
 	q := newFakeQuota(t)
 	f, w := setupNativeQuota(t, q, time.Hour)
 	other := f.connect(t)
@@ -213,8 +219,10 @@ func TestNativeQuotaSettingsStrict(t *testing.T) {
 }
 
 func TestNativeQuotaUnavailable(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"flag", "invalid", "public", "no-state"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			dir := pluginWireDir(t)
 			path := filepath.Join(dir, proto.DaemonConfigFile)
 			const original = `{"planUsage":true,"backends":[]}`
@@ -229,7 +237,7 @@ func TestNativeQuotaUnavailable(t *testing.T) {
 				dir = ""
 			}
 			q := newFakeQuota(t)
-			f := setupUsage(t, q, 20*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.NoPlanUsage = dir, mode == "flag" })
+			f := setupUsage(t, q, 10*time.Millisecond, func(c *daemon.Config) { c.StateDir, c.NoPlanUsage = dir, mode == "flag" })
 			writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
 			w := f.connect(t)
 			got := callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil)
@@ -237,8 +245,7 @@ func TestNativeQuotaUnavailable(t *testing.T) {
 			w.fails(proto.CodeUnavailable, proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: !got.Enabled})
 			info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 			require.That(t, len(info.PluginWidgets) == 0 && info.PluginFooter == nil, info)
-			time.Sleep(55 * time.Millisecond)
-			require.That(t, q.total() == 0 && !hasEvent(w.events, proto.EventUsageSettingsChanged))
+			require.That(t, f.s.UsageActiveCount() == 0 && q.total() == 0 && !hasEvent(w.events, proto.EventUsageSettingsChanged))
 			b, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.That(t, string(b) == original)
@@ -247,6 +254,7 @@ func TestNativeQuotaUnavailable(t *testing.T) {
 }
 
 func TestNativeQuotaConfigAndWidgets(t *testing.T) {
+	t.Parallel()
 	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
 	const source = `return {id="example", description="Test", onLoad=function(m)
@@ -258,7 +266,7 @@ func TestNativeQuotaConfigAndWidgets(t *testing.T) {
 	const original = `{"PLUGINS":[],"planUsage":true,"backends":[],"listen":"127.0.0.1:8765"}`
 	require.NoError(t, os.WriteFile(path, []byte(original), 0600))
 	q := newFakeQuota(t)
-	f := setupUsage(t, q, 30*time.Millisecond, func(c *daemon.Config) { c.StateDir = dir })
+	f := setupUsage(t, q, 10*time.Millisecond, func(c *daemon.Config) { c.StateDir = dir })
 	auth := loggedIn("FAKE-CX-ACCESS", "")
 	delete(auth, "anthropic")
 	writeAuth(t, f.agent, auth)

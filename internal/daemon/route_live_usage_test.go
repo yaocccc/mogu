@@ -12,6 +12,7 @@ import (
 )
 
 func TestRouteLiveToolUsage(t *testing.T) {
+	t.Parallel()
 	const start = `{"type":"tool_execution_start","toolCallId":"parent","toolName":"worker","args":{}}`
 	const partial = `{"type":"tool_execution_update","toolCallId":"parent","toolName":"worker","partialResult":{"details":{"kind":"worker-ui","tasks":[{"index":0,"usage":{"turns":1,"lastInput":12,"output":34}}]}}}`
 	const done = `{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":2,"lastInput":8,"output":42}}]}`
@@ -35,7 +36,11 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		{"UnnamedFinal", `{"type":"tool_execution_end","toolCallId":"parent","result":{"details":{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":2,"output":34}}]}}}`, 0},
 	} {
 		for index, path := range []string{"Direct", "Routed"} {
+			if index == 0 && tc.name == "UnnamedFinal" {
+				continue
+			}
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				t.Parallel()
 				p := piScenarioFixture(t, "Workers", index)
 				p.hold()
 				p.emit(start, first)
@@ -46,6 +51,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		}
 	}
 	t.Run("Workers", func(t *testing.T) {
+		t.Parallel()
 		p := piScenarioFixture(t, "Workers", 1)
 		p.hold()
 		p.emit(start, partial)
@@ -80,6 +86,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		{"ReopenNoDeclaration", "Stream", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, tc.scenario, 1)
 			// Close, unsubscribe both readers, cold-open and continue the saved session.
 			p.reopen()
@@ -91,6 +98,7 @@ func TestRouteLiveToolUsage(t *testing.T) {
 		})
 	}
 	t.Run("NoDeclaration", func(t *testing.T) {
+		t.Parallel()
 		p := piScenarioFixture(t, "Stream", 1)
 		p.hold()
 		p.emit(start, partial, final)

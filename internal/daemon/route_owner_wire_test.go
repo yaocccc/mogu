@@ -27,6 +27,7 @@ func (p *piScenarioRun) ownerCommands(m proto.SessionMeta) {
 }
 
 func TestPiDraftOwnerActionsWire(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "Commands", i)
@@ -45,6 +46,7 @@ func TestPiDraftOwnerActionsWire(t *testing.T) {
 }
 
 func TestPiCertifiedOwnerActionsWire(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "Commands", i)
@@ -128,6 +130,7 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 
 // session.models also reports the enabledModels subset.
 func TestSessionModelsScoped(t *testing.T) {
+	t.Parallel()
 	f := setup(t, 0)
 	a := f.connect(t)
 	i := a.create()
@@ -139,13 +142,16 @@ func TestSessionModelsScoped(t *testing.T) {
 }
 
 func TestPiRouteInputsWire(t *testing.T) {
+	t.Parallel()
 	for i, path := range []string{"first", "secondary"} {
 		for _, images := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/images=%v", path, images), func(t *testing.T) {
+				t.Parallel()
+				var env map[string]string
 				if !images {
-					t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
+					env = map[string]string{"MOGU_TEST_PI_TEXT_ONLY": "1"}
 				}
-				p := piScenarioFixture(t, "Model", i)
+				p := piScenarioFixtureWithEnv(t, "Model", i, env)
 				m := p.w.snapshot(p.h).Meta
 				rows := callResult[proto.ModelsResult](p.w, proto.MethodSessionModels, proto.SessionRef{Session: p.h}).Routes
 				n := slices.IndexFunc(rows, func(r proto.ModelRoute) bool { return r.RouteID == p.second })

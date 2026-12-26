@@ -14,6 +14,7 @@ import (
 )
 
 func TestPluginToolReport(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	script, err := os.ReadFile("testdata/tool_report.lua")
 	require.NoError(t, err)
