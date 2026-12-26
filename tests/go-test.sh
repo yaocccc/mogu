@@ -41,14 +41,14 @@ case ${NOCACHE:-} in
 	*) echo 'NOCACHE must be 1, 0 or empty' >&2; exit 2 ;;
 esac
 
+cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 4)
 jobs=${JOBS:-}
 if [[ -z $jobs ]]; then
-	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 4)
 	# Ordinary wire tests spend much of their time waiting for subprocesses;
 	# race instrumentation is CPU-bound, so leave room for the other packages.
 	if [[ $mode == test-race ]]; then
-		# Hot shards already run t.Parallel() with GOMAXPROCS=2; size jobs at
-		# ~half of budgeted cores so one shard wave saturates CPUs without thrashing.
+		# Hot shards already run t.Parallel() with bounded GOMAXPROCS; size jobs
+		# at ~half of budgeted cores so one shard wave saturates CPUs cleanly.
 		jobs=$(( (cores + 1) / 2 ))
 		if (( jobs > 6 )); then jobs=6; fi
 	else
@@ -172,9 +172,9 @@ test_binary() {
 
 run_shard() {
 	local dir=$1 bin=$2 label=$3 pattern=$4 start=$SECONDS output="$2.$5.log"
-	# Shards already run concurrently. Avoid a full CPU-sized runtime per
-	# process, but keep multiple threads for concurrency and race checks.
-	export GOMAXPROCS=2
+	# Shards already run concurrently; size GOMAXPROCS to fill budgeted cores
+	# across the active shard wave without oversubscribing.
+	export GOMAXPROCS=${shard_gomax:-2}
 	if test_binary "$dir" "$bin" -test.v -test.timeout=600s -test.run="^($pattern)$" >"$output" 2>&1; then
 		# Only top-level timings, never test logs or subtest names.
 		awk '/^--- PASS: (Test|Fuzz|Example)[[:alnum:]_]* \([0-9.]+s\)$/ {
@@ -216,14 +216,15 @@ set -m
 declare -A other_pids=()
 declare -A shard_pids=()
 
+other_gomax=0
 if (( ${#others[@]} )); then
 	other_flags=("${flags[@]}")
 	if [[ $mode == test-race ]]; then
-		# Let Go's default -parallel=GOMAXPROCS run highly parallel packages
-		# (like internal/tui and internal/tui/render) without artificial caps.
-		other_p=$(( jobs >= 4 ? 3 : 2 ))
-		if (( jobs < 2 )); then other_p=1; fi
-		other_gomax=$(( jobs >= 5 ? 6 : (jobs >= 3 ? 4 : 2) ))
+		# Keep total active Go -race threads near budgeted cores so other
+		# packages and hot shards never thrash caches or starve 100ms Lua loads
+		# on hybrid P/E-core CPUs.
+		other_gomax=$(( cores >= 10 ? 4 : 2 ))
+		other_p=$(( other_gomax >= 4 ? 2 : 1 ))
 		other_flags+=(-p "$other_p")
 		sandbox env GOMAXPROCS="$other_gomax" go test "${other_flags[@]}" "${others[@]}" &
 	else
@@ -294,8 +295,16 @@ for pkg in "${hot[@]}"; do
 	fi
 	if [[ $mode == test-race ]]; then
 		slots=$(( jobs > 6 ? 6 : jobs ))
+		if (( ${#others[@]} && cores > other_gomax )); then
+			fit=$(( (cores - other_gomax) / 2 ))
+			if (( fit < 1 )); then fit=1; fi
+			if (( slots > fit )); then slots=$fit; fi
+		fi
+		shard_gomax=$(( cores / slots ))
+		if (( shard_gomax < 2 )); then shard_gomax=2; elif (( shard_gomax > 3 )); then shard_gomax=3; fi
 	else
 		slots=$(( jobs > 8 ? 8 : jobs ))
+		shard_gomax=2
 	fi
 	cache_file="$cache/$key-$mode"
 	if [[ ! -f $cache_file && -f "$cache/${pkg##*/}-$mode" ]]; then

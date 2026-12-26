@@ -63,7 +63,7 @@ func piScenarioDaemonWithEnv(t *testing.T, scenario string, index int, extraEnv 
 	case "Workers":
 		daemon.EnableWorkerUsageExample(t, &cfg)
 	case "Idle":
-		cfg.IdleTimeout = 150 * time.Millisecond
+		cfg.IdleTimeout = 350 * time.Millisecond
 	}
 	f, stop := recoveryDaemon(t, cfg)
 	p := &piScenarioRun{t: t, edgeFixture: edgeFixture{fixture: f, cfg: cfg, w: f.connect(t), stop: stop}, observer: f.connect(t), out: map[string]any{}}

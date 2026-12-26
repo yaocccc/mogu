@@ -120,10 +120,17 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	require.That(t, starts(t, root) == 1, "subscribe started extra Pi")
 	a.turn(info, "fixture")
 	f.control(t, info, `{"type":"fixture_release_stream"}`)
-	waitFor(t, 3*time.Second, "completed fixture stream", func() bool {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
 		s := a.snapshot(info.Session)
-		return s.Meta.Status == proto.StatusIdle && strings.Contains(stringify(s.Items), "Fixture prompt completed")
-	})
+		if s.Meta.Status == proto.StatusIdle && strings.Contains(stringify(s.Items), "Fixture prompt completed") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out: completed fixture stream")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	for i, w := range peers {
 		want := w.snapshot(info.Session)
 		delta := false

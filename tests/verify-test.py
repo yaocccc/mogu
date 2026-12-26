@@ -108,7 +108,7 @@ class VerifyTest(unittest.TestCase):
                     contents["go-race"],
                     f"bash tests/go-test.sh test-race CPUs={budget} JOBS={go_jobs} VET=off E2E_JOBS= MOGUD= MOGU= PROBE= DIST= RPC=",
                 )
-                # go-race starts at T=0 alongside pre-gates; e2e runs full-budget once build-bins, web-dist, and go-race exit.
+                # Stage 1 pre-gates finish before Stage 2 go-race; Stage 3 e2e starts after go-race.
                 lines = output.splitlines()
                 go_start = next(i for i, l in enumerate(lines) if l.startswith("go-race: starting"))
                 go_exit = next(i for i, l in enumerate(lines) if l.startswith("go-race: exit"))
@@ -116,9 +116,10 @@ class VerifyTest(unittest.TestCase):
                 bins_exit = next(i for i, l in enumerate(lines) if l.startswith("build-bins: exit"))
                 dist_exit = next(i for i, l in enumerate(lines) if l.startswith("web-dist: exit"))
                 infra_start = next(i for i, l in enumerate(lines) if l.startswith("infra: starting"))
-                self.assertLess(go_start, bins_exit)
+                infra_exit = next(i for i, l in enumerate(lines) if l.startswith("infra: exit"))
                 self.assertGreater(infra_start, bins_exit)
-                self.assertGreater(e2e_start, max(bins_exit, dist_exit, go_exit))
+                self.assertGreater(go_start, max(bins_exit, dist_exit, infra_exit))
+                self.assertGreater(e2e_start, go_exit)
 
     def test_serial_fallback_and_web_failure(self):
         output, exits, contents = self.run_verify(2, web_exit=9)

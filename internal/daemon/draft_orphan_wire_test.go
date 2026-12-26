@@ -14,8 +14,10 @@ import (
 )
 
 func TestPiOrphanPausedDraft(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"disconnect-first", "reject-first", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			p := piScenarioFixture(t, "Idle", 0)
 			if scenario == "reject-first" {
 				// A failed cancellation must leave the input for a later probe.

@@ -21,12 +21,13 @@ for key in (
 
 budget = int(os.environ.get("MOGU_CPUS") or os.cpu_count() or 1)
 parallel = budget > 2
-# Two-stage full-throttle schedule on the caller's CPU budget:
-# Stage 1 runs all fast gates (gofmt, docs, vet, build-bins, infra, first-run,
-# web-unit, web-tsc, web-dist) alongside full-budget go-race (parallelized Go
-# packages + single-wave daemon shards). Stage 2 then gives browser E2E 100% of
-# budgeted CPUs with prebuilt binaries/bundles so Chromium frame-rate and burst
-# tests never fight Go -race for CPU.
+# Three-stage zero-oversubscription schedule on the caller's CPU budget:
+# Stage 1 runs all fast gates & shared builds (gofmt, docs, vet, build-bins ->
+# infra + first-run, web-unit, web-tsc, web-dist) in ~5s with full CPU.
+# Stage 2 runs full-budget go-race alone (exact 1:1 thread-to-core fit) so
+# parallelized Go -race suites never starve 100ms Lua budgets or thrash caches.
+# Stage 3 runs browser E2E alone with prebuilt binaries/bundles so Chromium
+# frame-rate and burst tests never fight Go -race for CPU.
 e2e_jobs = min(6, max(2, (budget * 3 + 3) // 4)) if parallel else 2
 go_jobs = max(1, min(6, (budget + 1) // 2)) if parallel else max(1, min(2, budget))
 web_unit_cpus = min(budget, max(2, budget // 2)) if parallel else budget
@@ -165,8 +166,8 @@ def prebuilt_e2e_env():
 
 try:
     if parallel:
-        # T=0: launch every independent gate and shared build artifact simultaneously.
-        # go-race runs with MOGU_GO_VET=off because vet runs as a mandatory sibling gate.
+        # Stage 1 (T=0): run all fast static, unit, infra, first-run, and build
+        # gates in parallel (~5s total) without Go -race CPU contention.
         start("gofmt", ["gofmt", "-l", "."])
         start("docs", ["python3", "tests/check-docs.py"])
         start("vet", ["go", "vet", "./..."])
@@ -174,11 +175,9 @@ try:
         start("web-unit", ["npm", "--prefix", "web", "test"], cpus=web_unit_cpus)
         start("web-tsc", ["npm", "--prefix", "web", "run", "typecheck"])
         start("web-dist", WEB_DIST_CMD, MOGU_VITE_CACHE_DIR=str(vite_cache))
-        start("go-race", GO_RACE_CMD, JOBS=str(go_jobs), MOGU_GO_VET="off")
 
         started_after_bins = False
-        started_e2e = False
-        while active or not started_after_bins or not started_e2e:
+        while active or not started_after_bins:
             if interrupted:
                 raise SystemExit(128 + interrupted)
             poll_active()
@@ -188,11 +187,16 @@ try:
                 infra_env = {"MOGU_PREBUILT_MOGUD": bin_env["MOGU_PREBUILT_MOGUD"]} if bin_env else {}
                 start("infra", ["bash", "tests/test-infra.sh"], **infra_env)
                 start("first-run", ["bash", "tests/first-run.sh"], **bin_env)
-            if not started_e2e and "build-bins" in exit_codes and "web-dist" in exit_codes and "go-race" in exit_codes:
-                started_e2e = True
-                start("e2e", ["npm", "--prefix", "web", "run", "e2e"], **prebuilt_e2e_env())
             if active:
                 time.sleep(0.01)
+
+        # Stage 2: full-budget Go -race alone (vet already completed in Stage 1).
+        start("go-race", GO_RACE_CMD, JOBS=str(go_jobs), MOGU_GO_VET="off")
+        wait("go-race")
+
+        # Stage 3: full-budget browser E2E alone, reusing prebuilt binaries & bundles.
+        start("e2e", ["npm", "--prefix", "web", "run", "e2e"], **prebuilt_e2e_env())
+        wait("e2e")
     else:
         for gate, cmd, extra_env in (
             ("gofmt", ["gofmt", "-l", "."], {}),
