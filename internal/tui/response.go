@@ -461,7 +461,10 @@ func (m *Model) permanentDeleteFailed(r request, e *proto.Error) tea.Cmd {
 	case "delete_partial":
 		m.fail(m.tr("Only part of the history was deleted. Review the remaining sessions.", "仅删除了部分历史，请检查剩余会话。"))
 	case "delete_unknown":
-		m.fail(m.tr("Deletion outcome unknown. Check native history before retrying.", "删除结果未知，请先检查原生历史，勿直接重试。"))
+		m.fail(m.tr(
+			"Deletion outcome unknown. Check native history before retrying. If writes to this session remain blocked, you may need to restart mogud after active tasks finish.",
+			"删除结果未知，先检查原生历史，勿直接重试。若本会话仍无法写入，可能需在任务结束后重启 mogud。",
+		))
 	default:
 		m.fail(m.tr("Delete failed: ", "删除失败：") + line(e.Message))
 	}

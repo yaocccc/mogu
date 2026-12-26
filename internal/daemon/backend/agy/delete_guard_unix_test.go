@@ -4,241 +4,179 @@ package agy
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func confirmClean(remove func() error) error { return remove() }
-
-func TestAgyDeletionPhysicalSelection(t *testing.T) {
-	for _, name := range []string{"replacement", "truncation", "unselected", "growth", "missing"} {
-		t.Run(name, func(t *testing.T) {
-			d, k, home := deletionFixture(t)
-			sc := d.store.Scope()
-			path := sc.ConversationPath(k.ID)
-			data, err := os.ReadFile(path)
-			require.NoError(t, err)
-			if name == "truncation" {
-				require.NoError(t, os.Truncate(path, int64(len(data)+4096)))
-			}
-			selected := d.DeletionSelection(k)
-			require.That(t, selected != nil, "selection failed")
-			switch name {
-			case "replacement":
-				require.NoError(t, os.Rename(path, filepath.Join(home, "old")))
-				require.NoError(t, os.WriteFile(path, data, 0600))
-			case "truncation":
-				require.NoError(t, os.Truncate(path, int64(len(data))))
-			case "unselected":
-				selected = nil
-			case "growth":
-				deletionSQL(t, path, "CREATE TABLE extra (id INTEGER)")
-			case "missing":
-				require.NoError(t, os.Rename(path, filepath.Join(home, "away")))
-				deletionSQL(t, sc.SummariesPath(), "DELETE FROM conversation_summaries WHERE conversation_id=?", k.ID)
-			}
-			err = d.WithSelectedDeletion(t.Context(), k, "/tmp/work", driver.DeleteOrConfirmMissing, selected, confirmClean)
-			if name == "growth" || name == "missing" {
-				require.NoError(t, err)
-			} else {
-				require.That(t, errors.Is(err, store.ErrOwnership), name, err)
-			}
-			if name != "growth" {
-				_, err := os.Stat(filepath.Join(home, "calls"))
-				require.That(t, os.IsNotExist(err), "unexpected preview or clean", err)
-			}
-		})
-	}
-}
-
-func TestAgyDeletionRetryPreview(t *testing.T) {
-	for _, name := range []string{"retry", "replace"} {
-		t.Run(name, func(t *testing.T) {
-			d, k, home := deletionFixture(t)
-			err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, func(func() error) error { return context.Canceled })
-			require.That(t, errors.Is(err, context.Canceled), err)
-			require.NoError(t, os.WriteFile(filepath.Join(home, "retry"), nil, 0600))
-			if name == "replace" {
-				require.NoError(t, os.WriteFile(filepath.Join(home, name), nil, 0600))
-			}
-			err = d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean)
-			if name == "replace" {
-				require.That(t, errors.Is(err, store.ErrOwnership), err)
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
-}
-
-func TestAgyDeletionMedia(t *testing.T) {
-	for _, name := range []string{"missing", "unsafe", "leftover"} {
-		t.Run(name, func(t *testing.T) {
-			d, k, home := deletionFixture(t)
-			sc := d.store.Scope()
-			brain := filepath.Join(sc.Root(), "brain")
-			if name == "unsafe" {
-				require.NoError(t, os.Symlink(home, brain))
-			} else {
-				media := filepath.Join(brain, k.ID, ".user_uploaded")
-				require.NoError(t, os.MkdirAll(media, 0700))
-				require.NoError(t, os.WriteFile(filepath.Join(media, "image"), []byte("synthetic"), 0600))
-			}
-			if name != "leftover" {
-				require.NoError(t, os.Rename(sc.ConversationPath(k.ID), filepath.Join(home, "away")))
-				deletionSQL(t, sc.SummariesPath(), "DELETE FROM conversation_summaries WHERE conversation_id=?", k.ID)
-			}
-			req := driver.TitleRequest{Key: k, Modified: 1}
-			d.titles.Put(req, 1, 0, driver.Title{Name: "old"})
-			err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteOrConfirmMissing, confirmClean)
-			if name == "leftover" {
-				require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
-				_, ok := d.CachedTitle(req)
-				require.That(t, !ok, "stale title")
-				require.That(t, errors.Is(d.acquireWriter(k.ID), driver.ErrUnavailable), "missing unknown fence")
-			} else {
-				require.That(t, errors.Is(err, store.ErrOwnership), err)
-			}
-		})
-	}
-}
-
-func TestAgyDeletionAdmission(t *testing.T) {
-	d, k, home := deletionFixture(t)
+func TestAgyDeletionWriterSlot(t *testing.T) {
+	d, k, home := deletionFixture(t, cleanOK)
 	peer, err := New(Config{Root: d.store.Scope().Root(), Bin: d.bin})
 	require.NoError(t, err)
-	other, err := peer.store.Scope().Key(otherID)
-	require.NoError(t, err)
-	require.NoError(t, peer.acquireWriter(other.ID))
-	err = d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean)
-	require.That(t, errors.Is(err, driver.ErrBusy), "other writer admitted clean", err)
-	peer.releaseWriter(other.ID)
-	err = d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, func(remove func() error) error {
-		require.That(t, errors.Is(peer.acquireWriter(other.ID), driver.ErrBusy), "writer under delete")
-		_, err := peer.Open(t.Context(), driver.OpenRequest{CWD: home})
-		require.That(t, errors.Is(err, driver.ErrBusy) && errors.Is(err, driver.ErrCreateNotWritten), err)
-		require.That(t, errors.Is(peer.WithDeletion(t.Context(), other, "/tmp/work", driver.DeleteExisting, confirmClean), driver.ErrBusy), "nested delete")
-		_, err = d.Discover(t.Context(), "")
-		require.That(t, errors.Is(err, driver.ErrBusy), "reader under delete", err)
-		err = peer.ProbeMetadata(t.Context(), other)
-		require.That(t, errors.Is(err, driver.ErrBusy), "SQLite probe under delete", err)
+	require.NoError(t, peer.acquireWriter(k.ID))
+	err = d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, confirmClean)
+	require.That(t, err == driver.ErrBusy, "writer ignored", err)
+	peer.releaseWriter(k.ID)
+	err = d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, func(remove func() error) error {
+		require.That(t, peer.acquireWriter(k.ID) == driver.ErrBusy, "unguarded writer")
+		require.NoError(t, peer.acquireWriter(otherID))
+		defer peer.releaseWriter(otherID)
 		require.NoError(t, remove())
-		require.That(t, errors.Is(peer.acquireWriter(other.ID), driver.ErrBusy), "released before recording")
+		require.That(t, remove() == driver.ErrDeleteUnsupported, "remove reused")
+		// The target no longer exists. A racing resume must hit the slot
+		// before verifying the DB, even during the daemon's commit.
+		_, err := peer.Open(t.Context(), driver.OpenRequest{Resume: &k, CWD: home})
+		require.That(t, err == driver.ErrBusy, "unguarded resume", err)
 		return nil
 	})
 	require.NoError(t, err)
+	require.NoError(t, peer.acquireWriter(k.ID))
+	peer.releaseWriter(k.ID)
+	checkCleanCalls(t, home, 1)
 }
 
-func TestAgyDeletionWALReader(t *testing.T) {
-	d, k, home := deletionFixture(t)
-	sum := d.store.Scope().SummariesPath()
-	shm, err := os.ReadFile(filepath.Join(home, "shm"))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(sum+"-shm", shm, 0600))
-	require.NoError(t, os.WriteFile(sum+"-wal", nil, 0600))
-	visited := false
-	err = d.NewMetadataWalk()(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
-		visited = true
-		err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean)
-		require.That(t, errors.Is(err, driver.ErrBusy), "delete during SQLite walk", err)
-		return nil
-	})
-	require.NoError(t, err)
-	require.That(t, visited, "no reader")
-}
-
-func TestAgyDeletionDuringCreation(t *testing.T) {
-	d, k, home := deletionFixture(t)
-	bin := filepath.Join(home, "creating")
-	const script = `#!/bin/sh
-read -r init
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
-read -r new
-: > pending
-exec /bin/sleep 30
-`
-	require.NoError(t, os.WriteFile(bin, []byte(script), 0700))
-	peer, err := New(Config{Root: d.store.Scope().Root(), Bin: bin})
-	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	done := make(chan error, 1)
-	go func() {
-		_, err := peer.Open(ctx, driver.OpenRequest{CWD: home})
-		done <- err
-	}()
-	defer cancel()
-	for {
-		if _, err := os.Stat(filepath.Join(home, "pending")); err == nil {
-			break
-		}
-		require.NoError(t, ctx.Err())
-		time.Sleep(time.Millisecond)
-	}
-	err = d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean)
-	cancel()
-	require.That(t, <-done != nil, "unexpected open")
-	require.That(t, errors.Is(err, driver.ErrBusy), "creation admitted clean", err)
-	require.NoError(t, d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean))
-}
-
-func TestAgyDeletionUnconfirmedInitialization(t *testing.T) {
-	d, k, home := deletionFixture(t)
-	bin := filepath.Join(home, "bad-init")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700))
-	peer, err := New(Config{Root: d.store.Scope().Root(), Bin: bin})
-	require.NoError(t, err)
-	_, err = peer.Open(t.Context(), driver.OpenRequest{CWD: home})
-	require.That(t, errors.Is(err, driver.ErrCreateNotWritten), err)
-	require.NoError(t, d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean))
-}
-
-func TestAgyDeletionInitializingProcess(t *testing.T) {
-	d, k, home := deletionFixture(t)
-	bin := filepath.Join(home, "pending-init")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nread -r init\nexec /bin/sleep 30\n"), 0700))
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	tracked := make(chan struct{})
-	done := make(chan error, 1)
-	// Exercise process admission without Open's separate TryUse guard.
-	go func() {
-		_, err := startClient(ctx, clientConfig{
-			Bin: bin, Dir: home,
-			TrackProcess: func(reaped <-chan struct{}) {
-				d.store.TrackProcess(reaped)
-				close(tracked)
-			},
+func TestAgyDeletionPhysicalSelection(t *testing.T) {
+	for _, name := range []string{"replacement", "truncation", "unselected", "growth", "changed in callback", "shrank in callback", "executable", "hardlink", "symlink", "untrusted", "directory"} {
+		t.Run(name, func(t *testing.T) {
+			d, k, home := deletionFixture(t, cleanOK)
+			sc := d.store.Scope()
+			path := sc.ConversationPath(k.ID)
+			selected := d.DeletionSelection(k)
+			require.That(t, selected != nil, "selection failed")
+			replace := func(path string) {
+				require.NoError(t, os.Rename(path, filepath.Join(home, "old")))
+				require.NoError(t, os.WriteFile(path, []byte("replaced"), 0700))
+			}
+			switch name {
+			case "replacement":
+				replace(path)
+			case "truncation":
+				require.NoError(t, os.Truncate(path, 1))
+			case "unselected":
+				selected = nil
+			case "growth", "shrank in callback":
+				require.NoError(t, os.Truncate(path, 100))
+			case "hardlink":
+				require.NoError(t, os.Link(path, filepath.Join(home, "alias")))
+			case "symlink":
+				require.NoError(t, os.Rename(path, filepath.Join(home, "old")))
+				require.NoError(t, os.Symlink(filepath.Join(home, "old"), path))
+			case "untrusted":
+				require.NoError(t, os.Chmod(path, 0666))
+			case "directory":
+				require.NoError(t, os.Rename(sc.ConversationsDir(), filepath.Join(home, "old")))
+				require.NoError(t, os.Symlink(home, sc.ConversationsDir()))
+			}
+			err := d.WithSelectedDeletion(t.Context(), k, home, driver.DeleteOrConfirmMissing, selected, func(remove func() error) error {
+				switch name {
+				case "changed in callback":
+					replace(path)
+				case "shrank in callback":
+					require.NoError(t, os.Truncate(path, 90))
+				case "executable":
+					replace(d.bin)
+				case "growth":
+					require.NoError(t, os.Truncate(path, 200))
+				}
+				return remove()
+			})
+			if name == "growth" {
+				require.NoError(t, err)
+				checkCleanCalls(t, home, 1)
+			} else {
+				require.That(t, errors.Is(err, store.ErrOwnership), name, err)
+				checkCleanCalls(t, home, 0)
+			}
 		})
-		done <- err
-	}()
-	select {
-	case <-tracked:
-	case err := <-done:
-		t.Fatalf("initialization ended before tracking: %v", err)
 	}
-	err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean)
-	cancel()
-	require.That(t, <-done != nil, "unexpected initialization")
-	require.That(t, errors.Is(err, driver.ErrBusy), "initialization admitted clean", err)
-	require.NoError(t, d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean))
 }
 
-func TestAgyDeletionPendingReap(t *testing.T) {
-	d, k, _ := deletionFixture(t)
-	reaped := make(chan struct{})
-	d.store.TrackProcess(reaped)
-	require.NoError(t, d.acquireWriter(otherID))
-	d.fenceWriter(otherID)
-	err := d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean)
-	require.That(t, errors.Is(err, driver.ErrBusy), "cleanup released before reap", err)
-	close(reaped)
-	require.NoError(t, d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, confirmClean))
-	require.That(t, errors.Is(d.acquireWriter(otherID), driver.ErrUnavailable), "reap removed unknown fence")
+func TestAgyDeletionMissing(t *testing.T) {
+	d, k, home := deletionFixture(t, cleanOK)
+	path := d.store.Scope().ConversationPath(k.ID)
+	selected := d.DeletionSelection(k)
+	err := d.WithDeletion(t.Context(), k, home, driver.ConfirmMissingOnly, confirmClean)
+	require.That(t, err == store.ErrOwnership, "existing target confirmed missing", err)
+	require.NoError(t, os.Rename(path, filepath.Join(home, "old")))
+	err = d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, confirmClean)
+	require.That(t, err == store.ErrOwnership, "missing target deleted", err)
+	for _, mode := range []driver.DeletionMode{driver.ConfirmMissingOnly, driver.DeleteOrConfirmMissing} {
+		require.NoError(t, d.WithSelectedDeletion(t.Context(), k, home, mode, selected, confirmClean))
+		err = d.WithDeletion(t.Context(), k, home, mode, func(remove func() error) error {
+			require.NoError(t, os.WriteFile(path, []byte("reappeared"), 0600))
+			return remove()
+		})
+		require.That(t, err == store.ErrOwnership, "reappearance allowed", err)
+		require.NoError(t, os.Remove(path))
+	}
+	require.NoError(t, os.Symlink(filepath.Join(home, "missing"), path))
+	err = d.WithDeletion(t.Context(), k, home, driver.ConfirmMissingOnly, confirmClean)
+	require.That(t, err == store.ErrOwnership, "unverified absence", err)
+	checkCleanCalls(t, home, 0)
+}
+
+func TestAgyDeletionMissingEvidence(t *testing.T) {
+	for _, name := range []string{"unsafe uploads", "missing table", "missing column", "unrelated row"} {
+		t.Run(name, func(t *testing.T) {
+			d, k, home := deletionFixture(t, cleanOK)
+			sc := d.store.Scope()
+			require.NoError(t, os.Remove(sc.ConversationPath(k.ID)))
+			if name == "unsafe uploads" {
+				dir := filepath.Join(sc.Root(), "brain", k.ID)
+				require.NoError(t, os.MkdirAll(dir, 0700))
+				require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(dir, ".user_uploaded")))
+			} else {
+				db, err := sql.Open("sqlite", sc.SummariesPath())
+				require.NoError(t, err)
+				switch name {
+				case "missing table":
+					_, err = db.Exec(`CREATE TABLE unrelated (id TEXT)`)
+				case "missing column":
+					_, err = db.Exec(`CREATE TABLE conversation_summaries (title TEXT)`)
+				case "unrelated row":
+					_, err = db.Exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY);
+						INSERT INTO conversation_summaries VALUES (?)`, otherID)
+				}
+				require.NoError(t, db.Close())
+				require.NoError(t, err)
+			}
+			for _, mode := range []driver.DeletionMode{driver.ConfirmMissingOnly, driver.DeleteOrConfirmMissing} {
+				err := d.WithDeletion(t.Context(), k, home, mode, confirmClean)
+				if name == "unrelated row" {
+					require.NoError(t, err)
+				} else if err == nil || errors.Is(err, driver.ErrDeliveryUnknown) {
+					t.Errorf("mode %v: expected definitive refusal, got %v", mode, err)
+				}
+				require.NoError(t, d.acquireWriter(k.ID))
+				d.releaseWriter(k.ID)
+			}
+			checkCleanCalls(t, home, 0)
+		})
+	}
+}
+
+func TestAgyDeletionNotLaunched(t *testing.T) {
+	d, k, home := deletionFixture(t, cleanOK)
+	var late func() error
+	err := d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, func(remove func() error) error {
+		late = remove
+		return nil
+	})
+	require.That(t, err == driver.ErrDeleteUnsupported && late() == driver.ErrDeleteUnsupported, "unused remove", err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = d.WithDeletion(ctx, k, home, driver.DeleteExisting, confirmClean)
+	require.That(t, err == context.Canceled, err)
+	require.NoError(t, os.WriteFile(d.bin, []byte("invalid executable"), 0700))
+	err = d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, confirmClean)
+	require.That(t, err == driver.ErrUnavailable, "launch failure", err)
+	require.NoError(t, d.acquireWriter(k.ID))
+	d.releaseWriter(k.ID)
+	checkCleanCalls(t, home, 0)
 }

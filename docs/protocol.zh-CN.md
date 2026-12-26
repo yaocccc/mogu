@@ -157,9 +157,9 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 对于 Codex 会话，若所选行或会话元数据带有 `deleteAll`，应先告知用户将永久删除**所有原生会话及 Codex 派生的所有子线程**。用户确认后发送 `sessions.delete {"logicalId":"…","deleteAll":"…"}`，原样回传该行的值。不要传 `file`，也不要从当前路由推断删除范围。缺少确认值时，这类会话仍返回 `unavailable/hide_only`。成员变化后旧值失效（`delete_changed`），需刷新再确认。
 
-Antigravity CLI 也使用上述 `deleteAll` 确认，但仅限选中的原生会话，不授权级联删除。有父会话、子会话或派生关联时可返回 `delete_referenced`；不支持的原生预览格式返回 `hide_only`。daemon 仅在核实原生会话已不存在后才记录删除。
+Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能一并删除派生的子代理会话。daemon 只把所选会话的完整 ID 传给 `agy conversations clean --yes`，不预览，也不要求整个存储空闲。对已存在的会话，只有命令成功且目标数据库已不存在才记录删除。若已归档会话的数据库已缺失，daemon 不执行命令，仅在确认该 ID 的摘要和上传目录也不存在时清除归档项。命令失败时仍可能已移除部分数据。结果无法确认时返回 `delete_unknown`，并阻止该会话写入或再次删除，直到重启 `mogud`。
 
-daemon 在删除前核对归属、空闲状态和未决操作，然后再删除。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
+删除前，daemon 核对会话归属和未决操作。若持有目标会话的写者，必须先确认其空闲并正常释放。没有驻留写者时，Antigravity CLI 由原生命令决定能否清理，daemon 不另查原生空闲标记。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
 `sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件，也不会撤销当前订阅者尚可回答的审批。答复须带当前对话框 ID 和绑定代次。对已隐藏的 Pi 会话，daemon 必须先核验归属和投递状态、确认写者空闲，才能停机删除。恢复会话后以刷新的操作授权为准。
 

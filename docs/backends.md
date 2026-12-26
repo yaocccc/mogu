@@ -91,7 +91,7 @@ Key `driver.ExecutionPolicy` choices for new adapters:
 Storage authority is **assembly-gated** through `Factory.Storage` ([factory.go](../internal/daemon/backend/factory.go)), never inferred from bare type assertions:
 
 - **`Storage.Files` -> `nativeFileStore`** ([logical_alias.go](../internal/daemon/logical_alias.go)): granted only via `fileStore` in [backends.go](../internal/daemon/backends.go), giving Pi single-file history access and file mutation authority.
-- **`Storage.Deletion` -> `nativeDeleter`** ([logical_delete.go](../internal/daemon/logical_delete.go)): granted only via `deletionStore` in [backends.go](../internal/daemon/backends.go), allowing Codex thread and descendant deletion or a verified standalone Antigravity CLI deletion.
+- **`Storage.Deletion` -> `nativeDeleter`** ([logical_delete.go](../internal/daemon/logical_delete.go)): granted only via `deletionStore` in [backends.go](../internal/daemon/backends.go), allowing Codex thread and descendant deletion or Antigravity CLI cleanup by full conversation ID, including any subagents the CLI removes.
 
 Each factory's `storage` callback checks the exact concrete driver pointer (e.g., `*pi.Driver`, `*codex.Driver`), preventing wrapper structs with promoted methods from claiming native storage authority.
 

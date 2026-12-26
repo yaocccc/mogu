@@ -125,10 +125,6 @@ func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map
 	if ctx.Err() != nil || len(reqs) == 0 || d.store.Scope().Verify() != nil {
 		return nil
 	}
-	if !d.store.TryUse() {
-		return nil
-	}
-	defer d.store.EndUse()
 	requests := d.store.DedupeTitleRequests(reqs)
 	found := make(map[driver.NativeKey]driver.Title, len(requests))
 	var missing []driver.TitleRequest
@@ -234,14 +230,6 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 	}
 
 	creating := req.Resume == nil
-	// Cover initialization and session/new before a native ID exists.
-	if !d.store.TryUse() {
-		if creating {
-			return nil, errors.Join(driver.ErrCreateNotWritten, driver.ErrBusy)
-		}
-		return nil, driver.ErrBusy
-	}
-	defer d.store.EndUse()
 	var resumeID string
 	var initialName string
 	if !creating {
@@ -275,13 +263,12 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 		disabled = strings.Join(req.DisabledTools, ",")
 	}
 	c, err := startClient(ctx, clientConfig{
-		Bin:          d.bin,
-		Dir:          req.CWD,
-		ExtraArgs:    d.args,
-		GeminiDir:    geminiDir,
-		AppDataDir:   appDataDir,
-		Env:          setEnvVar(d.commandEnv(), disabledToolsEnv, disabled),
-		TrackProcess: d.store.TrackProcess,
+		Bin:        d.bin,
+		Dir:        req.CWD,
+		ExtraArgs:  d.args,
+		GeminiDir:  geminiDir,
+		AppDataDir: appDataDir,
+		Env:        setEnvVar(d.commandEnv(), disabledToolsEnv, disabled),
 	})
 	if err != nil {
 		releaseResume()
