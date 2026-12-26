@@ -2,11 +2,22 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 )
 
+func put(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRun(t *testing.T) {
+	t.Chdir(t.TempDir())
+	put(t, "b_test.go", `package b; import "testing"; func TestZ(*testing.T){f()}; func Test1(t *testing.T){g()}`)
 	const input = `{
 		"src/a.go":{"before":"package a; func (x X) Run(){go f()}","after":"package a; func (x X) Run(){f()}"},
 		"b_test.go":{"before":"package b; import \"testing\"; func TestZ(*testing.T){}; func Test1(t *testing.T){}","after":"package b; import \"testing\"; func TestZ(*testing.T){f()}; func Test1(t *testing.T){g()}"},
@@ -22,7 +33,42 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestTestUsers(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const header = "package p\nimport \"testing\"\n"
+	const before = "package p; func setup() {}"
+	const after = "package p; func setup() { go work() }"
+	const tests = header + `
+func via() { callback := setup; callback() }
+func TestA(t *testing.T) { t.Cleanup(func(){ via() }) }
+func TestB(t *testing.T) { TestA(t) }
+func TestC(t *testing.T) {}
+`
+	put(t, "setup_test.go", after)
+	put(t, "caller_test.go", tests)
+	check := func(path, old, new string) {
+		t.Helper()
+		got, ok := classify(path, old, new).(focus)
+		if !ok || !slices.Equal(got.Names, []string{"TestA", "TestB"}) || !got.Concurrent {
+			t.Fatalf("unexpected focus: %+v", got)
+		}
+	}
+	check("setup_test.go", before, after)
+	edit := strings.Replace(tests, "via() })", "go via() })", 1)
+	put(t, "caller_test.go", edit)
+	check("caller_test.go", tests, edit)
+	for _, unsupported := range []string{
+		"func init() { setup() }", "var initFn = setup", "func TestMain(m *testing.M) { setup() }",
+		"func (x X) method() { setup() }", "func FuzzX(f *testing.F) { setup() }",
+		"func ExampleA() { setup() }", "func setup() {}", "func broken(",
+	} {
+		put(t, "other_test.go", header+unsupported)
+		checkFallback(t, "setup_test.go", before, after)
+	}
+}
+
 func TestFallback(t *testing.T) {
+	t.Chdir(t.TempDir())
 	const header = "package p\nimport \"testing\"\n"
 	const test = "func TestA(t *testing.T) { f() }\n"
 	const src = header + test
@@ -60,6 +106,7 @@ func TestFallback(t *testing.T) {
 
 func checkFallback(t *testing.T, path, before, after string) {
 	t.Helper()
+	put(t, path, after)
 	if got, ok := classify(path, before, after).(fallback); !ok || got.Reason == "" {
 		t.Errorf("expected fallback for %q -> %q", before, after)
 	}
@@ -75,6 +122,7 @@ func F() {`
 		want bool
 	}{
 		{"go work()", true}, {"spawn(work)", true}, {"mu.RLock()", true}, {"wg.Go(work)", true},
+		{"time.Now().Add(dt)", false}, {"ReadPreferences().Load()", false}, {"cache.Store(x)", false}, {"client.Do(req)", false},
 		{"var m sync.Mutex", true}, {"a.LoadInt64(&v)", true}, {"<-ch", true}, {"ch <- 1", true},
 		{"make(chan int)", true}, {"select {}", true}, {"// go work()\nprintln(\"wg.Go()\")", false},
 		{"\n\tprintln(`}\nfunc fake() { sync.Mutex`)\n", false},

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { isAllowedDaemonURL, isPlainRemoteURL, pageDaemonURL, pairingURL } from '@/protocol/auth'
 import { isBlockedByPage } from '@/lib/daemonurl'

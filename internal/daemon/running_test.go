@@ -280,8 +280,12 @@ func TestCloseOutcomes(t *testing.T) {
 		i := blankSession(t, a)
 		a.snapshot(i.Session)
 		op := a.turn(i, "hello")
-		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return strings.Contains(stringify(s.Items), "Blank reply") })
 		a.waitCompleted(t, &op, op.OperationID, 3*time.Second, "blank reply settled")
+		// The receipt and live reply can precede the final history refresh.
+		// A graceful close needs the writer's idle proof to stay valid.
+		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
+			return !s.Meta.Busy && strings.Contains(stringify(s.Items), "Blank reply") && f.s.SessionRefreshIdle(i.Session)
+		})
 		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 		s := a.snapshot(i.Session)
 		require.Thatf(t, s.Meta.Phase == proto.PhaseCold && strings.Contains(stringify(s.Items), "Blank reply"), "%+v", s.Meta)

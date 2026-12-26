@@ -105,7 +105,15 @@ export async function bootTestPage(
   over: Record<string, unknown> = {},
   { live = [], projects = [], keepStorage = false }: { live?: unknown[] | null; projects?: unknown[]; keepStorage?: boolean } = {},
 ) {
-  const page = await installTestPage(keepStorage)
+  return connectTestPage(await installTestPage(keepStorage), live, over, projects)
+}
+
+export async function connectTestPage(
+  page: Awaited<ReturnType<typeof installTestPage>>,
+  live: unknown[] | null = [],
+  over: Record<string, unknown> = {},
+  projects: unknown[] = [],
+) {
   const { sock } = page
   await startTestDaemon(page.connection, sock, over)
   const requests = trackRequests(sock)

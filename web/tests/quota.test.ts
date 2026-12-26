@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { visibleBars } from '@/features/sidebar/history'
 import type { PluginSpan } from '@/protocol/types'

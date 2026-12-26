@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
@@ -42,27 +41,9 @@ def make_fixture(root: Path) -> None:
         "internal/daemon/server.go": "package daemon\ntype Server struct{}\n",
         "internal/daemon/feature.go": "package daemon\nfunc helperFeature() {}\n",
         "internal/daemon/feature_test.go": "package daemon\nimport \"testing\"\nfunc TestFeatureUnit(t *testing.T) {}\n",
-        "internal/daemon/concurrent.go": "package daemon\nimport \"sync\"\ntype LockBox struct { mu sync.Mutex }\nfunc (b *LockBox) Touch() { b.mu.Lock(); b.mu.Unlock() }\n",
+        "internal/filematch/concurrent.go": "package filematch\nimport \"sync\"\ntype LockBox struct { mu sync.Mutex }\nfunc (b *LockBox) Touch() { b.mu.Lock(); b.mu.Unlock() }\n",
         "internal/archtest/deps_test.go": "package archtest\nimport \"testing\"\nfunc TestArch(t *testing.T) {}\n",
-        "web/e2e/smoke.spec.mjs": "",
-        "web/e2e/journey.spec.mjs": "",
-        "web/e2e/dashboard.spec.mjs": "",
-        "web/e2e/sidebar.spec.mjs": "",
-        "web/e2e/sidebar-history.spec.mjs": "",
-        "web/e2e/queue.spec.mjs": "",
-        "web/e2e/questionnaire.spec.mjs": "",
-        "web/e2e/archive.spec.mjs": "",
-        "web/e2e/mobile-nav.spec.mjs": "",
-        "web/e2e/themes.spec.mjs": "",
-        "web/e2e/worktrees.spec.mjs": "",
-        "web/e2e/context.spec.mjs": "",
-        "web/e2e/worker.spec.mjs": "",
-        "web/e2e/tools.spec.mjs": "",
-        "web/e2e/plugin-actions.spec.mjs": "",
-        "web/e2e/transcript.spec.mjs": "",
-        "web/e2e/codex-live.spec.mjs": "",
-        "web/e2e/multi-backend.spec.mjs": "",
-        "web/e2e/file-preview.spec.mjs": "",
+        **{f"web/e2e/{p.name}": "" for p in (REPO_ROOT / "web/e2e").glob("*.spec.mjs")},
     })
 
 
@@ -86,6 +67,9 @@ class TestPlanUnit(unittest.TestCase):
             make_fixture(root)
             write_files(root, {
                 "internal/daemon/execution/controller.go": "package execution\nfunc Step() {}\n",
+                "internal/daemon/route_state_wire_test.go": "//go:build linux\n\npackage daemon_test\n",
+                "internal/daemon/binding_close_test.go": "package daemon\n",
+                "internal/daemon/logical_shutdown_test.go": "package daemon\n",
                 "internal/daemon/backend/stdiorpc/process.go": "package stdiorpc\nfunc Start() {}\n",
                 "internal/filematch/match.go": "package filematch\nfunc Rank() {}\n",
                 "internal/tui/sidebar.go": "package tui\nfunc Render() {}\n",
@@ -108,13 +92,15 @@ class TestPlanUnit(unittest.TestCase):
 
             # Concurrency primitives in file -> auto race.
             conc = tp.build_plan(
-                root, [{"status": "M", "path": "internal/daemon/concurrent.go"}], "HEAD", skip_go_list=True
+                root, [{"status": "M", "path": "internal/filematch/concurrent.go"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(conc["go"]["mode"], "test-race")
             self.assertTrue(any("concurrency primitives" in r for r in conc["go"]["race_reasons"]))
 
-            # Lifecycle packages -> auto race.
-            for rel in ("internal/daemon/execution/controller.go", "internal/daemon/backend/stdiorpc/process.go"):
+            # Lifecycle packages and daemon lifecycle tests keep race coverage.
+            for rel in ("internal/daemon/execution/controller.go", "internal/daemon/backend/stdiorpc/process.go",
+                        "internal/daemon/route_state_wire_test.go", "internal/daemon/binding_close_test.go",
+                        "internal/daemon/logical_shutdown_test.go"):
                 plan = tp.build_plan(root, [{"status": "M", "path": rel}], "HEAD", skip_go_list=True)
                 self.assertEqual(plan["go"]["mode"], "test-race", rel)
 
@@ -129,7 +115,7 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertEqual(forced_on["go"]["mode"], "test-race")
             forced_off = tp.build_plan(
-                root, [{"status": "M", "path": "internal/daemon/concurrent.go"}], "HEAD", race_opt="0", skip_go_list=True
+                root, [{"status": "M", "path": "internal/filematch/concurrent.go"}], "HEAD", race_opt="0", skip_go_list=True
             )
             self.assertEqual(forced_off["go"]["mode"], "test")
 
@@ -255,6 +241,17 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertTrue(helpers["e2e"]["all"])
 
+            # An unrelated import match must not hide a second source with
+            # no resolvable tests. Likewise a vanished spec cannot just drop out.
+            sources = [{"status": "M", "path": "web/src/features/dashboard/calendar.ts"}]
+            (root / "web/e2e/dashboard.spec.mjs").unlink()
+            self.assertTrue(tp.build_plan(root, sources, "HEAD")["e2e"]["all"])
+            write_files(root, {"web/src/lib/new.ts": ""})
+            sources.append({"status": "A", "path": "web/src/lib/new.ts"})
+            broad = tp.build_plan(root, sources, "HEAD")
+            self.assertEqual(broad["web"]["mode"], "all")
+            self.assertTrue(tp.map_web_e2e("web/src/lib/new.ts")[0])
+
     def test_web_dedicated_single_file_e2e_rules(self):
         cases = (
             ("web/src/stores/worktrees.ts", ("e2e/worktrees.spec.mjs",)),
@@ -303,21 +300,22 @@ class TestPlanUnit(unittest.TestCase):
                         self.assertIn(spec, plan["e2e"]["specs"], f"{path} missed {spec}: got {plan['e2e']['specs']}")
 
     def test_dedicated_browser_boundaries(self):
-        # These components own real keyboard/geometry or native flows, not
-        # every browser scenario in the containing feature directory.
-        for path, spec in (
-            ("features/sidebar/SectionHeading.vue", "sidebar-history"),
-            ("features/sidebar/WorktreeCreate.vue", "worktrees"),
-            ("features/dialogs/QuestionnaireDialog.vue", "questionnaire"),
-            ("features/composer/ContextDialog.vue", "context"),
-            ("features/transcript/QueuedMessages.vue", "queue"),
-            ("stores/queuedInput.ts", "queue"),
+        # Shared UI also has geometry/keyboard assertions outside its primary spec.
+        queue = ("composer", "mobile-composer", "queue")
+        for path, specs in (
+            ("features/sidebar/SectionHeading.vue", ("archive", "mobile-nav", "sidebar-history", "sidebar", "worktrees")),
+            ("features/settings/SidebarSection.vue", ("dashboard", "shell", "sidebar", "themes", "thoughts")),
+            ("features/sidebar/WorktreeCreate.vue", ("worktrees",)),
+            ("features/dialogs/QuestionnaireDialog.vue", ("questionnaire",)),
+            ("features/composer/ContextDialog.vue", ("context",)),
+            ("features/transcript/QueuedMessages.vue", queue),
+            ("stores/queuedInput.ts", queue),
         ):
             with self.subTest(path=path):
                 source = "web/src/" + path
                 self.assertTrue((REPO_ROOT / source).is_file())
                 plan = tp.build_plan(REPO_ROOT, [{"status": "M", "path": source}], "HEAD")
-                self.assertEqual(plan["e2e"]["specs"], [f"e2e/{spec}.spec.mjs"])
+                self.assertEqual(plan["e2e"]["specs"], [f"e2e/{spec}.spec.mjs" for spec in specs])
                 self.assertTrue(plan["web"]["typecheck"])
                 self.assertIn("tests/security.test.ts", plan["web"]["test_files"])
 
@@ -474,7 +472,10 @@ func TestPeer(t *testing.T) { helper() }
             self.assertEqual(cases["mode"], "test-race")
             self.assertEqual(plan_for(both, race_opt="0")["go"]["mode"], "test")
             self.assertEqual(plan_for(edit, race_opt="1")["go"]["mode"], "test-race")
-            for src in (edit.replace("go func", "defer func"), edit.replace("package daemon", "package daemon_test"),
+            helper = plan_for(edit.replace("go func", "defer func"))["go"]["packages"]
+            self.assertEqual(helper[0]["select"], ["TestFeature", "TestPeer"])
+            self.assertEqual(helper[0]["mode"], "test-race")
+            for src in (edit.replace("package daemon", "package daemon_test"),
                         edit + "func TestOther(t *testing.T) {}\n", edit + "invalid"):
                 broad = plan_for(src)
                 self.assertEqual([p["pkg"] for p in broad["go"]["packages"]], ["./internal/archtest", "./internal/daemon"])
@@ -539,119 +540,76 @@ func TestPeer(t *testing.T) { helper() }
                              [(pkg, "test", []) for pkg in expected])
             self.assertFalse(plan["e2e"]["run"])
 
-    def test_render_body_obligations(self):
+    def test_production_body_keeps_whole_consumers_and_local_race_scope(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             make_fixture(root)
-            sidebar = "internal/tui/render/sidebar.go"
-            sessions = "internal/tui/render/sidebar_sessions.go"
-            markdown = "internal/tui/render/markdown.go"
-            sources = {
-                sidebar: "package render\nfunc LeftDivider() {}\nfunc sidebarDividerLines() {}\n"
-                         "func SidebarHoverText() {}\nfunc Unreviewed() {}\n",
-                sessions: "package render\nfunc cardBackground() {}\n",
-                markdown: "package render\nfunc markdown() {}\n",
-            }
-            write_files(root, {
-                "go.mod": "module github.com/yaocccc/mogu\n\ngo 1.26\n",
-                "cmd/mogu/main.go": 'package main\nimport _ "github.com/yaocccc/mogu/internal/tui"\nfunc main() {}\n',
-                "internal/tui/inspector.go": 'package tui\nimport _ "github.com/yaocccc/mogu/internal/tui/render"\n',
-                "internal/tui/inspector_test.go": "package tui\n",
-                **sources,
-            })
-            init_git(root)
-            inspector = "TestToolInspectorHoverOpenScrollClose"
-            for path, names, required in (
-                (sidebar, ("LeftDivider",), (inspector,)),
-                (sidebar, ("sidebarDividerLines",), ("TestSidebarDividerResizes", inspector)),
-                (sidebar, ("SidebarHoverText",), ()),
-                (sidebar, ("LeftDivider", "Unreviewed"), ()),
-                (sessions, ("cardBackground",), ()),
-                (markdown, ("markdown",), ("TestTranscriptDragCopiesAndHighlights",)),
-            ):
-                with self.subTest(names=names):
-                    src = sources[path]
-                    for name in names:
-                        src = src.replace(name + "() {}", name + "() { return }")
-                    write_files(root, {**sources, path: src})
-                    label, changes, _ = tp.collect_git_changes(root, None, None)
-                    plan = tp.build_plan(root, changes, label)
-                    selected = {p["pkg"]: p["select"] for p in plan["go"]["packages"]}
-                    patterns = selected.pop("./internal/tui")
-                    # The render package, transitive command and architecture guard stay whole.
-                    self.assertEqual(selected, {"./cmd/mogu": [], "./internal/archtest": [], "./internal/tui/render": []})
-                    if not required:
-                        self.assertEqual(patterns, [])  # shared or unknown body: whole consumer
-                    for case in required:
-                        self.assertTrue(any(re.fullmatch(p, case) for p in patterns), (case, patterns))
-
-    def test_reviewed_features_and_local_race_scope(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            make_fixture(root)
-            paths = ("internal/daemon/idle.go", "internal/tui/render/sidebar.go")
             write_files(root, {
                 "go.mod": "module example.invalid/scope\n\ngo 1.26\n",
-                paths[0]: "package daemon\nfunc idleAlarm() int { return 1 }\n",
-                paths[1]: "package render\nfunc DisplayPath() int { return 1 }\n",
-                "internal/tui/sidebar_test.go": 'package tui\nimport _ "example.invalid/scope/internal/tui/render"\n',
+                "internal/daemon/idle.go": "package daemon\nfunc finishCheck() bool { return true }\n",
+                "internal/tui/render/sidebar.go": "package render\ntype SidebarLayout struct{}\n"
+                    "func (SidebarLayout) HomeHit() bool { return true }\n",
+                "internal/tui/input.go": 'package tui\nimport _ "example.invalid/scope/internal/tui/render"\n',
+                "cmd/mogu/main.go": 'package main\nimport _ "example.invalid/scope/internal/tui"\nfunc main() {}\n',
             })
             init_git(root)
-            for path in paths:
+            for path in ("internal/daemon/idle.go", "internal/tui/render/sidebar.go"):
                 p = root / path
-                p.write_text(p.read_text().replace("return 1", "return 2"))
+                p.write_text(p.read_text().replace("return true", "return false"))
             label, changes, _ = tp.collect_git_changes(root, None, None)
-            selected = {p["pkg"]: p for p in tp.build_plan(root, changes, label)["go"]["packages"]}
-            self.assertEqual(selected["./internal/daemon"]["mode"], "test-race")
-            self.assertIn("Idle", str(selected["./internal/daemon"]["select"]))
-            self.assertIn("Sidebar", str(selected["./internal/tui"]["select"]))
-            # CI routing without module dependency expansion uses the same
-            # reviewed browser boundary as the executing job.
+            packages = tp.build_plan(root, changes, label)["go"]["packages"]
+            self.assertEqual({p["pkg"]: p["mode"] for p in packages}, {
+                "./internal/daemon": "test-race", "./internal/archtest": "test",
+                "./internal/tui": "test", "./internal/tui/render": "test", "./cmd/mogu": "test",
+            })
+            self.assertFalse(any(p["select"] for p in packages), packages)
             for skip in (True, False):
                 self.assertTrue(tp.build_plan(root, changes, label, skip_go_list=skip)["e2e"]["run"])
-            p = root / paths[0]
-            p.write_text(p.read_text().replace("idleAlarm", "finishCheck"))
-            # Structural edits must retain the smoke check.
+
+    def test_typed_atomic_field_keeps_race_for_production_body(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_fixture(root)
+            path = "internal/filematch/plugins.go"
+            source = ('package filematch\nimport "sync/atomic"\n'
+                      'type bridge struct { enabled atomic.Bool }\n'
+                      'func (b *bridge) ready() bool { return true }\n')
+            write_files(root, {path: source, "go.mod": "module example.invalid/atomic\n\ngo 1.26\n"})
+            init_git(root)
+            write_files(root, {path: source.replace("return true", "return b.enabled.Load()")})
             label, changes, _ = tp.collect_git_changes(root, None, None)
-            self.assertTrue(tp.build_plan(root, changes, label)["e2e"]["run"])
-            for pkg in ("./internal/archtest", "./internal/tui", "./internal/tui/render"):
-                self.assertEqual(selected[pkg]["mode"], "test")
-            # A new unreviewed render path needs the whole reverse dependency.
-            write_files(root, {"internal/tui/render/new.go": "package render\n"})
+            plan = tp.build_plan(root, changes, label)
+            self.assertIn("./internal/filematch", [p["pkg"] for p in plan["go"]["packages"]
+                                                  if p["mode"] == "test-race"])
+
+    def test_cross_file_sync_in_session_owners(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            write_files(root, {
+                "go.mod": "module example.invalid/owners\n\ngo 1.26\n",
+                "internal/daemon/owner.go": 'package daemon\nimport "sync/atomic"\nvar probes atomic.Int32\n',
+                "internal/daemon/draft.go": "package daemon\nfunc idle() bool { return true }\n",
+                "internal/daemon/backend/pi/driver.go": 'package pi\nimport "sync"\nvar suspect sync.Map\n',
+                "internal/daemon/backend/pi/draft.go": "package pi\nfunc fenced() bool { return true }\n",
+                "internal/daemon/backend/codex/owner.go": "package codex\nfunc idle() bool { return true }\n",
+            })
+            init_git(root)
+            write_files(root, {
+                "internal/daemon/draft.go": "package daemon\nfunc idle() bool { return probes.Load() == 0 }\n",
+                "internal/daemon/backend/pi/draft.go": "package pi\nfunc fenced() bool { _, ok := suspect.Load(0); return ok }\n",
+                "internal/daemon/backend/codex/owner.go": "package codex\nfunc idle() bool { return false }\n",
+            })
             label, changes, _ = tp.collect_git_changes(root, None, None)
-            for p in tp.build_plan(root, changes, label)["go"]["packages"]:
-                if p["pkg"] == "./internal/tui":
-                    self.assertFalse(p["select"])
+            packages = tp.build_plan(root, changes, label)["go"]["packages"]
+            self.assertEqual({p["pkg"] for p in packages if p["mode"] == "test-race"}, {
+                "./internal/daemon", "./internal/daemon/backend/pi", "./internal/daemon/backend/codex",
+            })
 
     def test_all_repo_e2e_specs_are_mapped(self):
         """Guard against newly added web/e2e/*.spec.mjs files being omitted from feature mappings."""
         all_specs = {f"e2e/{p.name}" for p in (REPO_ROOT / "web/e2e").glob("*.spec.mjs")}
-        probes = [
-            "web/src/features/sidebar/Sidebar.vue",
-            "web/src/features/dialogs/QuestionnaireDialog.vue",
-            "web/src/stores/queuedInput.ts",
-            "web/src/features/composer/Composer.vue",
-            "web/src/features/transcript/TranscriptView.vue",
-            "web/src/features/daemons/DaemonPanel.vue",
-            "web/src/features/dashboard/EmptyMain.vue",
-            "web/src/features/dialogs/InlineDialogs.vue",
-            "web/src/features/plugins/SessionSummary.vue",
-            "web/src/features/tools/ToolShell.vue",
-            "web/src/features/inspector/InspectorFrame.vue",
-            "web/src/features/settings/AppearanceSection.vue",
-            "web/src/features/fork/ForkPicker.vue",
-            "web/src/shell/AppShell.vue",
-            "web/src/protocol/client.ts",
-            "internal/daemon/backend/codex/driver.go",
-        ]
-        covered: set[str] = set()
-        for probe in probes:
-            if probe.startswith("web/"):
-                _, specs = tp.map_web_e2e(probe)
-                covered.update(specs)
-            else:
-                covered.update(tp.map_go_e2e(probe))
-        self.assertEqual(all_specs - covered, set(), f"unmapped E2E specs: {sorted(all_specs - covered)}")
+        mapped = {spec for _, specs in (*tp.WEB_E2E_RULES, *tp.GO_E2E_RULES) for spec in specs}
+        self.assertEqual(all_specs, mapped)
 
     def test_shell_and_summary_file_formats(self):
         with tempfile.TemporaryDirectory() as d:
@@ -668,12 +626,12 @@ func TestPeer(t *testing.T) { helper() }
             )
             self.assertIn("Selected checks:", proc.stderr)
             eval_proc = subprocess.run(
-                ["bash", "-euo", "pipefail", "-c", proc.stdout + '\nprintf "%s|%s\\n" "$run_go" "${go_whole_pkgs[*]}"'],
+                ["bash", "-euo", "pipefail", "-c", proc.stdout + '\nprintf "%s|%s|%s\\n" "$run_go" "${go_whole_pkgs[*]}" "${go_race_pkgs[*]}"'],
                 capture_output=True,
                 text=True,
                 check=True,
             )
-            self.assertEqual(eval_proc.stdout.strip(), "true|./internal/archtest ./internal/daemon")
+            self.assertEqual(eval_proc.stdout.strip(), "true|./internal/archtest|./internal/daemon")
 
             summary = root / "summary.txt"
             gh = subprocess.run(

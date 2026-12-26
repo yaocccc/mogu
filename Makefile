@@ -35,7 +35,7 @@ test: override export E2E := $(value E2E)
 test: override export PLAN := $(value PLAN)
 test-stress: override export REPEAT := $(value REPEAT)
 
-# Smart change-based verification by default (PLAN=1 to preview, BASE=main for branch diff);
+# Daily Git diff checks (PLAN=1 previews; BASE=main includes branch commits);
 # pass PKG=... or RUN=... for targeted Go tests (with optional RACE=1).
 test:
 ifneq ($(or $(value PKG),$(value RUN)),)
@@ -44,10 +44,10 @@ else
 	@$(local_cpu) bash tests/test-changed.sh
 endif
 
-# Full verification gate: gofmt, vet, docs, infra self-tests, Web unit+build, first-run, Go -race, and all E2E.
+# Full infrastructure/release gate. Share only this run's builds across checks.
 verify:
 	@$(local_cpu) --verify python3 -u tests/verify.py
 
-# On-demand stress, large-payload, and repeat (-count=REPEAT) checks.
+# Full Go and Web stress (requires Web dependencies); REPEAT runs Go only and rejects empty matches.
 test-stress:
 	@$(local_cpu) bash tests/test-stress.sh

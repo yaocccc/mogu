@@ -111,7 +111,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 	}
 }
 
-// Submit again immediately after completion without polling the history.
+// Same-owner submits follow completion immediately, without polling history.
 func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 	e, routes, _, opened := openJourney(t, richJourneyConfig(t, "pi"))
 	w := e.w
@@ -123,6 +123,13 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 		id := fmt.Sprintf("immediate-%02d", n)
 		body := id
 		if n == 11 || n == 16 {
+			if dest == "pi" {
+				// A late Pi leaf proof invalidates an in-flight handoff read.
+				// Wait for the last native user ID, not the transient live row.
+				w.until(h, 4*time.Second, func(s proto.Snapshot) bool {
+					return !s.Meta.Busy && len(journeyUsers(s)) == n-1 && journeyUserRecorded(s.Items, true)
+				})
+			}
 			dest, other = other, dest
 			draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 				Session: h, TargetBackend: dest,

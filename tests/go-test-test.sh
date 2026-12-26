@@ -41,20 +41,24 @@ case $1 in
 	test) ;;
 	*) exit 2 ;;
 esac
-# With a filter, simulate an empty list and successful hot-package fallback.
-if [[ $3 == -run=Test ]]; then
-	[[ ${!#} != ./other ]] || exit 17
-	if [[ $4 == -c ]]; then
-		printf '#!/bin/sh\nexit 0\n' >"$6/daemon.test"
-		chmod +x "$6/daemon.test"
+job=run; work=-; status=17
+while (( $# )); do
+	case $1 in
+		-o) job=compile; work=$2; status=42; break ;;
+		./other) job=sibling ;;
+	esac
+	shift
+done
+# A successful empty hot-package build must not mask a sibling failure.
+if [[ -e sibling-fails ]]; then
+	if [[ $job == compile ]]; then
+		printf '#!/bin/sh\nexit 0\n' >"$work/daemon.test"
+		chmod +x "$work/daemon.test"
+	elif [[ $job == sibling ]]; then
+		exit 17
 	fi
 	exit 0
 fi
-case ${!#} in
-	./internal/daemon) [[ $3 == -c && $4 == -o ]] || exit 2; job=compile; work=$5; status=42 ;;
-	./other) job=sibling; work=-; status=17 ;;
-	*) exit 2 ;;
-esac
 printf '%s %s %s %s\n' "$job" "$MOGU_E2E" "$work" "$$"
 read -r _ <&8
 exit "$status"
@@ -95,6 +99,7 @@ for interrupt in (True, False):
         assert not any(root.exists() for root in roots), roots
 PY
 	status=0
+	touch sibling-fails
 	PATH="$PWD/fake:$PATH" JOBS=2 RUN=Test PKG=./... bash tests/go-test.sh test || status=$?
 	if [[ $status != 17 ]]; then
 		echo "Expected sibling failure 17 after successful build, got $status" >&2
@@ -114,23 +119,50 @@ grep -q 'intentional shard failure' run.log
 grep -q 'fixture/other' run.log
 diff -u <(printf '%s\n' TestA TestAB TestB) <(cut -d' ' -f1 seen | sort)
 if $watchdog; then
-	grep -q '3 top-level tests in 2 shards' run.log
 	[[ $(cut -d' ' -f2 seen | sort -u | wc -l) == 2 ]]
 fi
 while read -r _ home; do [[ $home != "$HOME" && ! -e $home ]]; done <seen
 
-# Exact alternatives are anchored (TestA must not run TestAB). The selector
-# checks the current binary; even a *partial* stale match must widen the run.
-: >seen
-JOBS=1 bash tests/go-test.sh test --focus ./internal/daemon TestA TestB >run.log 2>&1
-diff -u <(printf '%s\n' TestA TestB) <(cut -d' ' -f1 seen | sort)
-for names in 'Missing' 'TestB Missing'; do
+# Observe which tests ran, not the internal schedule or diagnostic format.
+check_focus() {
+	local want=$1 names=$2 status=0
+	shift 2
 	: >seen
-	if JOBS=2 bash tests/go-test.sh test --focus ./internal/daemon $names >run.log 2>&1; then
-		echo 'Unmatched selection missed the failing test' >&2
+	JOBS=${JOBS:-2} bash tests/go-test.sh test --focus ./internal/daemon "$@" >run.log 2>&1 || status=$?
+	if [[ $want == fail ]]; then
+		(( status != 0 ))
+		grep -q 'intentional shard failure' run.log
+	else
+		(( status == 0 ))
+	fi
+	diff -u <(printf '%s\n' "$names") <(cut -d' ' -f1 seen | sort | paste -sd' ')
+}
+check_focus pass TestA TestA
+check_focus fail TestAB TestAB
+JOBS=1 check_focus pass 'TestA TestB' TestA TestB
+# Even a partially stale selection must widen before executing any tests.
+check_focus fail 'TestA TestAB TestB' TestMissing
+check_focus fail 'TestA TestAB TestB' TestB TestMissing
+
+# Exercise the Make filter quoting and Go's actual subtest selection together.
+mkdir -p web/{src,public,tests}
+cp "$MOGU_SRC/Makefile" .
+cp "$MOGU_SRC"/tests/{local-cpu.sh,test-stress.sh} tests/
+printf 'func TestParent(t *testing.T) { t.Run("child", record) }\n' >>internal/daemon/shard_test.go
+: >seen
+make test-stress PKG=./... RUN='^TestParent$/^ch[io]ld$' REPEAT=2
+diff -u <(printf '%s\n' TestParent/child TestParent/child) <(cut -d' ' -f1 seen)
+: >seen
+if make test-stress PKG=./internal/daemon RUN='^TestAB$' REPEAT=1 >run.log 2>&1; then
+	echo 'Failed stress test returned success' >&2
+	exit 1
+fi
+grep -q 'intentional shard failure' run.log
+diff -u <(echo TestAB) <(cut -d' ' -f1 seen)
+for run in '^TestMissing$' '^TestParent$/^missing$'; do
+	if make test-stress PKG=./... RUN="$run" REPEAT=2 >run.log 2>&1; then
+		echo "Empty stress selection returned success: $run" >&2
 		exit 1
 	fi
-	grep -q 'whole package' run.log
-	grep -q 'intentional shard failure' run.log
-	diff -u <(printf '%s\n' TestA TestAB TestB) <(cut -d' ' -f1 seen | sort)
+	grep -F "No stress tests matched PKG=./... RUN=$run" run.log
 done

@@ -83,6 +83,11 @@ func TestConcurrentFileAndLogicalOpenKeepsBothSubscribers(t *testing.T) {
 	require.That(t, starts(t, f.root) == 2, "first write started unexpected number of writers", starts(t, f.root))
 	require.That(t, len(liveList(a)) == 1 && liveList(a)[0].Session == handleID, liveList(a))
 
+	// A pending history read can invalidate the graceful close's idle proof.
+	// Observe settlement without taking a snapshot (which would resubscribe).
+	waitFor(t, 3*time.Second, "verified history before graceful close", func() bool {
+		return f.s.SessionRefreshIdle(handleID)
+	})
 	// Releasing the writer returns the handle to cold without dropping either subscriber.
 	a.events, b.events = nil, nil
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: handleID}, nil)

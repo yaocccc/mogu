@@ -55,7 +55,7 @@ fi
 # when JOBS=1. Manual RUN regexes keep go test's native matching semantics.
 focus=()
 if [[ ${1:-} == --focus ]]; then
-	[[ $# -ge 3 && $2 == ./* && -z ${RUN:-} ]] || { echo 'expected --focus ./package patterns...' >&2; exit 2; }
+	[[ $# -ge 3 && $2 == ./* && -z ${RUN:-} ]] || { echo 'expected --focus ./package TestNames...' >&2; exit 2; }
 	focus=("${@:3}")
 	set -- "$2"
 fi
@@ -70,17 +70,9 @@ elif [[ -n ${PKG:-} ]]; then
 fi
 if [[ -n ${RUN:-} ]]; then
 	flags+=("-run=$RUN")
-	# -test.list matches -run for plain names and grouped exact test lists.
-	# Leave subtests, whitespace rewriting and other regexes to go test.
-	top_level='^\^?([A-Za-z0-9_]+|\([A-Za-z0-9_|]+\))\$?$'
-	exact_list='^\^([A-Za-z0-9_]+|\([A-Za-z0-9_|]+\))\$$'
-	if (( ! $# )) || [[ ! $RUN =~ $top_level ]]; then
-		jobs=1
-	elif [[ $RUN =~ $exact_list ]]; then
-		# Skip multi-sandbox sharding for small exact focused test lists.
-		pipes=${RUN//[^|]/}
-		if (( ${#pipes} < 25 )); then jobs=1; fi
-	fi
+	# Shard only simple substrings. Leave all regular expressions
+	# (including anchored names and subtests) to Go.
+	if (( ! $# )) || [[ ! $RUN =~ ^[A-Za-z0-9_]+$ ]]; then jobs=1; fi
 fi
 if $preview; then
 	printf 'Targeted Go (explicit PKG/RUN, up to %s jobs): go test %s %s\n' "$jobs" "${flags[*]}" "${*:-./...}"
@@ -203,6 +195,23 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 set -m
+
+# A single name needs neither a separate build nor discovery. Go returns
+# success on zero matches, so require an actual test start before accepting
+# success. A failing run must never trigger the stale-name fallback.
+if (( ${#focus[@]} == 1 )); then
+	name=${focus[0]}
+	[[ $name =~ ^[A-Za-z0-9_]+$ ]] || exit 2
+	sandbox go test "${flags[@]}" -v "-run=^$name$" "$1" >"$work/result" &
+	wait "$!" || { status=$?; awk 1 "$work/result" >&2; exit "$status"; }
+	if grep -Eq "^=== RUN[[:space:]]+$name$" "$work/result"; then
+		printf 'ok\t%s\t%s\n' "$1" "$name"
+		exit
+	fi
+	echo "No match for $name; checking whole package" >&2
+	focus=()
+fi
+
 pids=()
 if (( ${#others[@]} )); then
 	other_flags=("${flags[@]}")

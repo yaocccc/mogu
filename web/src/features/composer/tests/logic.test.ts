@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, fuzzyScore, mention, replaceRange, slashItems, slashQuery } from '../completion'
 import { sortLevels } from '../models'

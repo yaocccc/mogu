@@ -38,61 +38,13 @@ RACE_PACKAGE_PREFIXES = (
     "internal/secure",
 )
 
-# Reviewed behaviour boundaries for expensive packages. These are full-match
-# selectors over the binary's top-level tests, NOT filename/caller heuristics.
-# Only an AST-proven body edit is eligible; unlisted consumers still run whole.
-SIDEBAR_TESTS = ("Test.*(Sidebar|Recent|Active|Project|Worktree|Resume|Plugin|Layout|Tooltip|Panel).*",)
-INSPECTOR_DIVIDER_TEST = ("TestToolInspectorHoverOpenScrollClose",)
-GO_FEATURES = {
-    # Sidebar files also contain shared popup, quota and transcript helpers.
-    # Only reviewed gofocus names can narrow the TUI consumer.
-    "internal/tui/render/sidebar.go": {
-        "internal/tui": {
-            **dict.fromkeys((
-                "SidebarGeometry", "NewHit", "HomeHit", "DisplayPath", "SidebarContentBounds",
-                "sidebarListScroll", "sidebarScrollMark", "SidebarRowsWithButtons", "cell", "separator",
-                "nav", "project", "padTo", "listWidth", "history", "open", "LayoutPlugins", "pluginRows",
-                "PluginTimerVisible", "plugins", "finish", "SidebarDetailFrame", "Empty", "Contains",
-                "SidebarFooterCellsFor", "footerLayout", "sidebarFooterLine",
-            ), SIDEBAR_TESTS),
-            "LeftDivider": INSPECTOR_DIVIDER_TEST,
-            "sidebarDividerLines": SIDEBAR_TESTS + INSPECTOR_DIVIDER_TEST,
-        },
-    },
-    "internal/tui/render/sidebar_history.go": {
-        "internal/tui": dict.fromkeys(("historyButtons", "HistoryActionAt", "historyActions"), SIDEBAR_TESTS),
-    },
-    "internal/tui/render/sidebar_sessions.go": {
-        "internal/tui": dict.fromkeys((
-            "sessionPalette", "navLabel", "navRow", "historyRow", "workingTitle", "sessionMarker",
-            "sessionCloseLabel", "ActiveSessionCloseStart", "sessionCards", "cardDetail",
-        ), SIDEBAR_TESTS),
-    },
-    "internal/tui/render/markdown.go": {
-        "internal/tui": "Test.*(Transcript|Markdown|Code|Copy|Fold|Selection|Drag|Link|Tool|MessageTarget|Viewport).*",
-    },
-    "internal/daemon/projects.go": {
-        "internal/daemon": "Test.*(Project([A-Zs]|$)|Worktree|DashboardSources|MultiBackendLogical|MultiBackendDiscovery).*",
-    },
-    "internal/daemon/idle.go": {
-        "internal/daemon": "Test.*(Idle|Release|Lifecycle|Shutdown|Settlement|TwentySubscribers).*",
-    },
-    "internal/daemon/backend/pi/args.go": {
-        "internal/daemon/backend/pi": "Test(StartupArgs|PiDisabledTools|PiMCP.*|MultiBackendPi.*)",
-        "internal/daemon": "Test.*(PiMCP|PiStartup|DisabledTool|BackendConfig|PiDialog|MultiBackendRichJourney).*",
-    },
+# Session owners use synchronization fields declared in other files. Cover
+# production edits in these exact packages, not all tests or subpackages.
+RACE_OWNER_PACKAGES = {
+    "internal/daemon",
+    "internal/daemon/backend/pi",
+    "internal/daemon/backend/codex",
 }
-
-# Session-lifecycle files inside multi-concern packages.
-RACE_FILE_PATTERNS = (
-    re.compile(
-        r"^internal/daemon/(?:server|handle|binding(?:_[^/]+)?|idle|logical(?:_[^/]+)?|"
-        r"route_[^/]+|native_handoff|turn_reconcile|input_queue|"
-        r"interaction|projection|reload|requests)\.go$"
-    ),
-    re.compile(r"^internal/daemon/backend/pi/(?:binding|dialog|driver|idle_proof|live_history|mcp)\.go$"),
-    re.compile(r"^internal/daemon/backend/codex/(?:binding|compact|delete|dialogs|driver|mcp|turn_evidence)\.go$"),
-)
 
 # Concurrency primitives detected in changed Go code (comments/strings stripped).
 CONCURRENCY_RE = re.compile(
@@ -177,11 +129,11 @@ WEB_ALL_E2E_EXACT = {
 # Ordered mapping from Web source exact paths/prefixes to browser E2E specs.
 WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("web/public/",), ("e2e/smoke.spec.mjs",)),
-    (("web/src/features/sidebar/SectionHeading.vue",), ("e2e/sidebar-history.spec.mjs",)),
     (("web/src/features/sidebar/WorktreeCreate.vue",), ("e2e/worktrees.spec.mjs",)),
     (("web/src/features/dialogs/QuestionnaireDialog.vue",), ("e2e/questionnaire.spec.mjs",)),
     (("web/src/features/composer/ContextDialog.vue",), ("e2e/context.spec.mjs",)),
-    (("web/src/features/transcript/QueuedMessages.vue", "web/src/stores/queuedInput.ts"), ("e2e/queue.spec.mjs",)),
+    (("web/src/features/transcript/QueuedMessages.vue", "web/src/stores/queuedInput.ts"),
+     ("e2e/composer.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/queue.spec.mjs")),
     (("web/src/features/sidebar/",), ("e2e/sidebar.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/archive.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/worktrees.spec.mjs")),
     (("web/src/features/composer/",), ("e2e/composer.spec.mjs", "e2e/context.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs", "e2e/queue.spec.mjs")),
     (("web/src/features/transcript/",), ("e2e/transcript.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/queue.spec.mjs")),
@@ -191,7 +143,7 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("web/src/features/plugins/",), ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs", "e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
     (("web/src/features/tools/",), ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
     (("web/src/features/inspector/",), ("e2e/tools.spec.mjs", "e2e/file-preview.spec.mjs", "e2e/worker.spec.mjs")),
-    (("web/src/features/settings/",), ("e2e/dashboard.spec.mjs", "e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
+    (("web/src/features/settings/",), ("e2e/dashboard.spec.mjs", "e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs", "e2e/sidebar.spec.mjs")),
     (("web/src/features/fork/",), ("e2e/worker.spec.mjs", "e2e/transcript.spec.mjs", "e2e/sidebar.spec.mjs")),
     (("web/src/features/handoff/",), ("e2e/multi-backend.spec.mjs",)),
     (("web/src/styles/",), ("e2e/themes.spec.mjs",)),
@@ -206,7 +158,6 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("web/src/stores/prefs.ts",), ("e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
     (("web/src/stores/active.ts", "web/src/stores/activeCache.ts"), ("e2e/sidebar.spec.mjs", "e2e/daemons.spec.mjs")),
     (("web/src/stores/attachments.ts",), ("e2e/composer.spec.mjs", "e2e/queue.spec.mjs")),
-    (("web/src/stores/",), ("e2e/smoke.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/transcript.spec.mjs", "e2e/composer.spec.mjs", "e2e/queue.spec.mjs")),
     (("web/src/lib/pairing.ts", "web/src/lib/daemonurl.ts"), ("e2e/secure.spec.mjs", "e2e/daemons.spec.mjs")),
     (("web/src/lib/fileLinks.ts",), ("e2e/file-preview.spec.mjs", "e2e/transcript.spec.mjs")),
     (("web/src/lib/markdown.ts", "web/src/lib/highlight.ts", "web/src/lib/codemode.ts", "web/src/ui/Markdown.vue"), ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
@@ -215,7 +166,7 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("web/src/lib/quota.ts",), ("e2e/dashboard.spec.mjs", "e2e/sidebar.spec.mjs")),
     (("web/src/lib/recent.ts", "web/src/lib/sweep.ts", "web/src/lib/working.ts"), ("e2e/sidebar.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/archive.spec.mjs")),
     (("web/src/lib/toolStatus.ts", "web/src/ui/ToolFrame.vue", "web/src/ui/ToolDetail"), ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
-    (("web/src/",), ("e2e/smoke.spec.mjs", "e2e/journey.spec.mjs")),
+
 )
 
 # Ordered mapping from non-test Go/plugin paths to affected browser E2E specs.
@@ -288,11 +239,17 @@ def file_triggers_race(root: Path, path: str, exists: bool, body: dict) -> str |
     pkg_dir = os.path.dirname(path)
     if package_matches_race_prefix(pkg_dir):
         return f"concurrency/lifecycle package {pkg_dir} ({path})"
-    for pat in RACE_FILE_PATTERNS:
-        if pat.match(path):
-            return f"session-lifecycle file {path}"
+    if pkg_dir in RACE_OWNER_PACKAGES and not is_go_test_file(path):
+        return f"session owner package {pkg_dir} ({path})"
+    if pkg_dir == "internal/daemon" and os.path.basename(path).startswith(("route_", "binding_", "logical_")):
+        return f"session lifecycle test {path}"
     if body.get("names"):
-        return f"concurrency primitives in edited bodies of {path}" if body["concurrent"] else None
+        if body["concurrent"]:
+            return f"concurrency primitives in edited bodies of {path}"
+        if is_go_test_file(path):
+            return None
+        # A production method can use a typed atomic field without naming
+        # sync/atomic in its body. Keep both file versions as evidence.
     if body.get("before_sync"):
         return f"concurrency primitives in previous version of {path}"
     if exists:
@@ -322,7 +279,7 @@ def map_web_e2e(path: str) -> tuple[bool, list[str]]:
     for prefixes, specs in WEB_E2E_RULES:
         if any(path == p or path.startswith(p) for p in prefixes):
             return False, list(specs)
-    return False, []
+    return path.startswith("web/src/"), []
 
 
 def map_go_e2e(path: str) -> list[str]:
@@ -426,24 +383,20 @@ def parse_raw_diff(data: bytes) -> list[dict[str, str]]:
     return out
 
 
-def inspect_go_changes(root: Path, changes: list[dict[str, str]], routing: bool) -> dict[str, dict]:
+def inspect_go_changes(root: Path, changes: list[dict[str, str]]) -> dict[str, dict]:
     """Inspect both sides. Ask go/parser once; never guess from hunk context."""
     sources, results = {}, {}
     for change in changes:
         if not change.get("before"):
             continue
         path = change.get("old_path", change["path"])
-        # Lightweight CI routing needs only the browser decision. No Go
-        # toolchain is required: failure below keeps the broader mapping.
-        if routing and path not in GO_FEATURES:
-            continue
         info = results[path] = {}
         try:
             before = subprocess.check_output(
                 ["git", "cat-file", "blob", change["before"]], cwd=root, stderr=subprocess.DEVNULL
             ).decode()
             info["before_sync"] = bool(CONCURRENCY_RE.search(GO_STRIP_RE.sub(" ", before)))
-            if change["status"] != "M" or not (is_go_test_file(path) or path in GO_FEATURES):
+            if change["status"] != "M":
                 continue
             if (root / path).is_symlink():
                 continue
@@ -546,12 +499,12 @@ def build_plan(
     full_repo = False
 
     pkg_reasons: dict[str, list[str]] = defaultdict(list)
-    prod_sources: dict[str, set[str]] = defaultdict(set)
+    prod_pkgs: set[str] = set()
     race_pkgs: set[str] = set()
     # Any whole-package obligation wins over focused ones, regardless of order.
     whole: set[str] = set()
     select: dict[str, set[str]] = defaultdict(set)
-    bodies = inspect_go_changes(root, changes, routing=skip_go_list)
+    bodies = {} if skip_go_list else inspect_go_changes(root, changes)
     go_touched = False
     gofmt_files: set[str] = set()
 
@@ -566,24 +519,17 @@ def build_plan(
     e2e_spec_reasons: dict[str, list[str]] = defaultdict(list)
     e2e_deleted_specs: set[str] = set()
 
-    def cover(pkg_dir: str, source: str) -> None:
-        names = bodies.get(source, {}).get("names")
-        feature = GO_FEATURES.get(source, {}).get(pkg_dir)
-        if names and is_go_test_file(source):
-            select[pkg_dir].update(names)
-        elif names and isinstance(feature, str):
-            select[pkg_dir].add(feature)
-        elif names and feature and feature.keys() >= set(names):
-            for name in names:
-                select[pkg_dir].update(feature[name])
-        else:
-            whole.add(pkg_dir)
-
     def add_pkg(pkg_dir: str, reason: str, *, prod: bool = True, source: str = "") -> None:
         add_reason(pkg_reasons[pkg_dir], reason)
-        cover(pkg_dir, source)
         if prod:
-            prod_sources[pkg_dir].add(source)
+            prod_pkgs.add(pkg_dir)
+        # Only private test code can be narrowed. Production behaviour may
+        # reach any test in the package or its transitive consumers.
+        names = bodies.get(source, {}).get("names")
+        if not prod and is_go_test_file(source) and names:
+            select[pkg_dir].update(names)
+        else:
+            whole.add(pkg_dir)
 
     def add_e2e_spec(spec: str, reason: str) -> None:
         add_reason(e2e_spec_reasons[spec], reason)
@@ -749,16 +695,8 @@ def build_plan(
 
         body = bodies.get(path, {})
         changed = set(body.get("names", ()))
-        # These internals are observed precisely by two-client ordered RPC
-        # tests and native idle/release probes. Browser smoke cannot check
-        # the persisted order or force a particular probe generation.
-        wire_only = changed and (
-            (path == "internal/daemon/projects.go" and changed <= {"sortedProjects", "touchProject", "projectName"})
-            or (path == "internal/daemon/idle.go" and changed <= {"beginCheck", "finishCheck", "deferCheck"})
-        )
-        if not wire_only:
-            for spec in map_go_e2e(path):
-                add_e2e_spec(spec, f"changed {path}")
+        for spec in map_go_e2e(path):
+            add_e2e_spec(spec, f"changed {path}")
 
         race_why = file_triggers_race(root, path, exists, body)
         if race_why:
@@ -781,8 +719,6 @@ def build_plan(
                     why += ": " + ", ".join(sorted(changed))
                 elif body.get("reason"):
                     why += ": " + body["reason"]
-                if wire_only:
-                    why += " (Go wire checks, no browser)"
                 add_pkg(cur, why, prod=is_prod, source=path if os.path.dirname(path) == cur else "")
                 return
             if path.endswith(".go") and deleted:
@@ -799,24 +735,16 @@ def build_plan(
         if path == "web/scripts/e2e-schedule.sh":
             add_reason(infra_reasons, f"changed {path}")
 
-        if path.startswith("web/e2e/") or path.startswith("web/scripts/e2e"):
-            if path.endswith(".spec.mjs") and deleted:
-                e2e_deleted_specs.add(rel)
-                return
-            all_e2e, specs = map_web_e2e(path)
-            if all_e2e:
-                add_reason(e2e_all_reasons, f"changed {path}")
-            else:
-                for s in specs:
-                    add_e2e_spec(s, f"changed {path}")
+        if path.startswith("web/e2e/") and path.endswith(".spec.mjs") and deleted:
+            e2e_deleted_specs.add(rel)
             return
-
         all_e2e, specs = map_web_e2e(path)
         if all_e2e:
             add_reason(e2e_all_reasons, f"changed {path}")
-        else:
-            for s in specs:
-                add_e2e_spec(s, f"changed {path}")
+        for spec in specs:
+            add_e2e_spec(spec, f"changed {path}")
+        if path.startswith(("web/e2e/", "web/scripts/e2e")):
+            return
 
         if path in ("web/package.json", "web/package-lock.json", "web/tsconfig.json", "web/vite.config.ts", "web/index.html"):
             web_typecheck = True
@@ -884,9 +812,9 @@ def build_plan(
     if e2e_deleted_specs and not e2e_all_reasons and not e2e_spec_reasons:
         add_e2e_spec("e2e/smoke.spec.mjs", f"deleted E2E spec(s) {', '.join(sorted(e2e_deleted_specs))}")
 
-    for spec in list(e2e_spec_reasons.keys()):
+    for spec in e2e_spec_reasons:
         if not (root / "web" / spec).is_file():
-            del e2e_spec_reasons[spec]
+            add_reason(e2e_all_reasons, f"missing mapped spec {spec}")
 
     go_packages: dict[str, list[str]] = defaultdict(list)
     go_full = bool(full_go_reasons)
@@ -896,8 +824,8 @@ def build_plan(
             for r in pkg_reasons[pkg_dir]:
                 add_reason(go_packages[f"./{pkg_dir}"], r)
 
-        if not skip_go_list and prod_sources:
-            seed_list = sorted(f"./{d}" for d in prod_sources)
+        if not skip_go_list and prod_pkgs:
+            seed_list = sorted(f"./{d}" for d in prod_pkgs)
             rev_reasons, rev_failed = expand_go_revdeps(root, seed_list)
             if rev_failed:
                 mark_full_go("go list failed while expanding reverse dependencies")
@@ -905,17 +833,16 @@ def build_plan(
             else:
                 for rpkg, seeds in sorted(rev_reasons.items()):
                     consumer = rpkg.removeprefix("./")
+                    whole.add(consumer)
                     for seed in seeds:
                         add_reason(go_packages[rpkg], f"reverse dependency of {seed}")
                         origin = seed.removeprefix("./")
-                        for path in prod_sources[origin]:
-                            cover(consumer, path)
                         if origin in race_pkgs and (consumer == "internal/daemon" or package_matches_race_prefix(consumer)):
                             race_pkgs.add(consumer)
 
     # archtest reads test imports only. A proved test-body edit leaves
     # imports and build constraints unchanged; any broader change keeps it.
-    if go_touched and not go_full and (prod_sources or whole or not select) and is_buildable_go_dir(root, "internal/archtest"):
+    if go_touched and not go_full and (whole or not select) and is_buildable_go_dir(root, "internal/archtest"):
         add_reason(go_packages["./internal/archtest"], "architecture & backend-boundary guard")
         whole.add("internal/archtest")
 
@@ -945,6 +872,8 @@ def build_plan(
                          "select": [] if rel in whole else sorted(select[rel])})
     vet_pkgs = ["./..."] if go_full else sorted(go_packages.keys())
 
+    if len(web_related_files) > 1:
+        add_reason(web_all_reasons, "multiple sources; a related match may cover only one")
     if web_all_reasons:
         web_mode, web_run, web_related_out, web_test_out = "all", True, [], []
     elif web_related_files:
@@ -1039,7 +968,7 @@ def format_text(plan: dict[str, Any]) -> str:
             lines.append(f"      ./... (all packages; {'; '.join(go['full_reasons'])})")
         else:
             for p in go["packages"]:
-                scope = "full match: " + ", ".join(p["select"]) if p["select"] else "whole package"
+                scope = "exact tests: " + ", ".join(p["select"]) if p["select"] else "whole package"
                 lines.append(f"      {p['pkg']} [{p['mode']}; {scope}] ({'; '.join(p['reasons'])})")
 
     if plan["first_run"]["run"]:
@@ -1051,9 +980,7 @@ def format_text(plan: dict[str, Any]) -> str:
         if web["mode"] == "all":
             lines.append(f"      npm test (all unit tests; {'; '.join(web['reasons'])})")
         elif web["mode"] == "related":
-            lines.append(f"      vitest related {' '.join(web['related_files'])}")
-            if web["test_files"]:
-                lines.append(f"      vitest run {' '.join(web['test_files'])} (guards/explicit tests)")
+            lines.append(f"      vitest related {' '.join(web['related_files'])} + guards/tests {' '.join(web['test_files'])}")
         elif web["mode"] == "files":
             lines.append(f"      vitest run {' '.join(web['test_files'])} ({'; '.join(web['reasons'])})")
         if web["typecheck"]:

@@ -1,4 +1,5 @@
 // @vitest-environment node
+// @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest'
 import {
   createCipheriv, createDecipheriv, createHash, createHmac, createPublicKey,

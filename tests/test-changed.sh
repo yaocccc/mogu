@@ -148,20 +148,8 @@ if $run_web && want_scope web; then
 				echo '==> Web: npm test'
 				npm test || exit $?
 			elif [[ $web_mode == related ]]; then
-				echo "==> Web (related): vitest related --run ${web_related_files[*]}"
-				out=$(node_modules/.bin/vitest related --run "${web_related_files[@]}" 2>&1) || {
-					rc=$?
-					printf '%s\n' "$out" >&2
-					exit "$rc"
-				}
-				printf '%s\n' "$out"
-				if [[ $out == *'No affected test files found'* || $out == *'No test files found'* ]]; then
-					echo '==> Web: no related tests matched; running full npm test'
-					npm test || exit $?
-				elif ((${#web_test_files[@]})); then
-					echo "==> Web (guards/tests): npm test -- ${web_test_files[*]}"
-					npm test -- "${web_test_files[@]}" || exit $?
-				fi
+				echo "==> Web (related + guards): ${web_related_files[*]} ${web_test_files[*]}"
+				node scripts/vitest-changed.mjs "${web_related_files[@]}" "${web_test_files[@]}" || exit $?
 			elif [[ $web_mode == files ]] && ((${#web_test_files[@]})); then
 				echo "==> Web: npm test -- ${web_test_files[*]}"
 				npm test -- "${web_test_files[@]}" || exit $?
@@ -173,7 +161,13 @@ if $run_web && want_scope web; then
 				npm run build || exit $?
 			elif $web_typecheck; then
 				echo '==> Web: npm run typecheck'
-				npm run typecheck || exit $?
+				# Cache only local type analysis, never a build or its result.
+				# A concurrent checkout user falls back to an uncached check.
+				if command -v flock >/dev/null && exec 9>node_modules/.vue-tsc.lock && flock -n 9; then
+					npm run typecheck -- --incremental --tsBuildInfoFile node_modules/.vue-tsc.tsbuildinfo || exit $?
+				else
+					npm run typecheck || exit $?
+				fi
 			fi
 		) || status=$?
 	fi

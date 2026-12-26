@@ -1,5 +1,4 @@
 """Balance the current -test.list, never decide which tests to run from cache."""
-import re
 import sys
 from pathlib import Path
 
@@ -62,18 +61,12 @@ if __name__ == '__main__':
     names = [line.strip() for line in sys.stdin if line.startswith(('Test', 'Fuzz', 'Example'))]
     if not names:
         sys.exit('No tests discovered')
-    if sys.argv[3:]:
-        # The planner supplies one obligation per changed test or feature.
-        # A stale/empty match widens *before* execution, never after failure.
-        selected = set()
-        for pattern in sys.argv[3:]:
-            matches = [name for name in names if re.fullmatch(pattern, name)]
-            if not matches:
-                print(f'No match for {pattern}; checking whole package', file=sys.stderr)
-                break
-            selected.update(matches)
-        else:
+    selected = set(sys.argv[3:])
+    if selected:
+        if selected.issubset(names):
             names = [name for name in names if name in selected]
+        else:
+            print('Incomplete selection; checking whole package', file=sys.stderr)
     print(len(names))
     for shard in schedule(names, int(sys.argv[1]), Path(sys.argv[2])):
         print('|'.join(shard))
