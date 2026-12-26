@@ -226,11 +226,14 @@ test('transcript rendering, details, following and performance', async (t) => {
   const stress = process.env.MOGU_STRESS === '1'
   const bulkCount = stress ? 150 : 80
   const lastBulk = 'BULK_' + bulkCount
-  const bulkPad = stress ? '' : ' ' + 'history '.repeat(35)
+  const bulkPad = stress ? '' : ' history'.repeat(35)
   t0 = Date.now()
   for (let i = 1; i <= bulkCount; i++) {
     const body = i === 1 || i === bulkCount ? 'BULK_' + i : 'BULK_' + i + bulkPad
     await wire.submit(body)
+    // The sender's receipt is not evidence that the browser kept up.
+    // Check the rendered tail during the burst as well as at its end.
+    if (i % 20 === 0 && i < bulkCount) await waitForTurn(page, body)
   }
   metrics.bulkSendMs = Date.now() - t0
   // While following, the newest message is in view.
@@ -840,7 +843,7 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     assert.equal(reads[0].index, 21, 'nearest to viewport center first')
     await shot(page, 'transcript-history-skeleton')
     await page.emulateMedia({ colorScheme: 'dark' })
-    await page.waitForTimeout(250)
+    await waitForPalette(page, 'dark')
     await shot(page, 'transcript-history-skeleton-dark')
     await anchor.evaluate(align, -2)
     await page.waitForTimeout(500)

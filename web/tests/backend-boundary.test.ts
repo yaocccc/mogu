@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NodeTypes, parse, type ElementNode, type ExpressionNode, type TemplateChildNode } from '@vue/compiler-dom'

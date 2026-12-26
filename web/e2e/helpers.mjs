@@ -3,7 +3,8 @@ import { createServer, request } from 'node:http'
 import { after, before } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, openSync, readFileSync, chmodSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import { closeSync, mkdirSync, openSync, readFileSync, chmodSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -80,7 +81,9 @@ export async function launch() {
 export function browserFixture(prepare) {
   let browser, server, paired
   before(async () => {
-    const [, , { credential, deviceId }] = await Promise.all([
+    // A rejected prepare/pair must not leave a late launch or listener
+    // behind after the suite's after hook has already run.
+    const resources = await Promise.allSettled([
       serve().then(s => (server = s)),
       launch().then(b => (browser = b)),
       (async () => {
@@ -88,6 +91,8 @@ export function browserFixture(prepare) {
         return pairDevice('e2e')
       })(),
     ])
+    for (const result of resources) if (result.status === 'rejected') throw result.reason
+    const { credential, deviceId } = resources[2].value
     paired = { url: env.url, credential, deviceId }
   })
   after(async () => {
@@ -344,11 +349,20 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
     // Seed the first load only: reloading must exercise actual persistence.
     storageState: storage.length ? { cookies: [], origins: [{ origin: base, localStorage: storage }] } : undefined,
   })
+  try {
+    return await openPage(context, base, opts)
+  } catch (error) {
+    await context.close()
+    throw error
+  }
+}
+
+async function openPage(context, base, opts) {
   const page = await context.newPage()
   const errors = opts.errors ?? []
   if (opts.clock) await page.clock.install()
   if (opts.routeRPC) await routeRPC(context, base, opts.routeRPC)
-  if (opts.onSocket) await observeRPC(page, base, opts.onSocket)
+  if (opts.onSocket) await observeRPC(page, base, opts.onSocket, opts.initRPC)
   if (opts.onWire) page.on('websocket', opts.onWire)
   page.on('pageerror', (e) => errors.push(String(e)))
   page.on('console', (m) => {
@@ -404,6 +418,19 @@ export async function send(page, text) {
   await input.click()
   await input.fill(text)
   await input.press('Enter')
+}
+
+/** Keep native Worker updates live until the test has observed the running task. */
+export async function startWorker(t, page) {
+  const root = process.env.MOGU_E2E
+  assert.match(root, /^\/tmp\/mogu-e2e\.\w+$/)
+  assert.equal(process.env.MOGU_TEST_DIR, root)
+  const gate = join(root, 'hold-worker-result')
+  writeFileSync(gate, '', { flag: 'wx', mode: 0o600 })
+  const release = () => rmSync(gate, { force: true })
+  t.after(release)
+  await send(page, '/mogu-worker')
+  return release
 }
 
 /** sendSettled sends a message and waits for the new fixture reply. */
@@ -548,17 +575,27 @@ export async function shot(page, name) {
   return path
 }
 
-/**
- * startDaemon starts another sandbox mogud (its own state, agent, home and
- * project directories under the sandbox, the same fake Pi) on a free port,
- * and returns its address, token and a stop function. Stop it in finally.
- */
+// The child inherits the log descriptors; the test runner need not retain
+// either one, even when opening stderr or spawning fails.
+export function spawnDaemon(log, listen, options) {
+  const fds = []
+  try {
+    for (const suffix of ['.out', '.err']) fds.push(openSync(log + suffix, 'a'))
+    return spawn(join(process.env.MOGU_E2E, 'mogud'), [
+      '--listen', listen, '--backend-bin', `pi=${join(process.env.MOGU_SRC, 'tests/fake_rpc.py')}`, '--no-plan-usage',
+    ], { ...options, stdio: ['ignore', ...fds] })
+  } finally {
+    for (const fd of fds) closeSync(fd)
+  }
+}
+
 function withoutKeys(obj, keys) {
   const out = { ...obj }
   for (const k of keys) delete out[k]
   return out
 }
 
+/** Start another sandbox with its own state, agent, home and project. Stop in finally. */
 export async function startDaemon(name) {
   const sandbox = process.env.MOGU_E2E
   const source = process.env.MOGU_SRC
@@ -568,23 +605,29 @@ export async function startDaemon(name) {
   chmodSync(join(root, 'state'), 0o700)
   // A routed draft must select an advertised native model before starting.
   writeFileSync(join(root,'agent','models.json'), JSON.stringify({providers:{test:{models:[{id:'fixture-model'}, {id:'fixture-second'}]}}}), {mode:0o600})
-  const child = spawn(join(sandbox, 'mogud'), ['--listen', '127.0.0.1:0', '--backend-bin', `pi=${join(source, 'tests/fake_rpc.py')}`, '--no-plan-usage'], {
+  const child = spawnDaemon(join(root, 'daemon'), '127.0.0.1:0', {
     cwd: join(root, 'proj'),
     // Its own token/socket/PID: primary daemon env vars are not passed on.
     env: { ...withoutKeys(process.env, ['MOGU_TOKEN', 'MOGU_URL', 'MOGU_SOCKET', 'MOGU_DAEMON_PID']), HOME: join(root, 'home'), MOGU_STATE_DIR: join(root, 'state'), PI_CODING_AGENT_DIR: join(root, 'agent'), MOGU_TEST_DIR: root },
-    stdio: ['ignore', openSync(join(root, 'daemon.out'), 'a'), openSync(join(root, 'daemon.err'), 'a')],
   })
-  const kill = () => {
+  await once(child, 'spawn')
+  const kill = () => child.kill('SIGTERM')
+  process.once('exit', kill)
+  child.once('exit', () => process.off('exit', kill))
+  async function stop() {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    const exited = once(child, 'exit')
+    const timer = setTimeout(() => child.kill('SIGKILL'), 10000)
     try {
-      child.kill('SIGTERM')
-    } catch {
-      /* gone */
+      kill()
+      await exited // including escalation; do not let the sandbox race the child
+    } finally {
+      clearTimeout(timer)
     }
   }
-  process.once('exit', kill)
   const deadline = Date.now() + 10000
   let found = null
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
     try {
       found = JSON.parse(readFileSync(join(root, 'state', 'daemon.json'), 'utf8'))
       if (found.url && found.socket) break
@@ -593,29 +636,15 @@ export async function startDaemon(name) {
     }
     await new Promise((r) => setTimeout(r, 100))
   }
-  if (!found?.url) {
-    kill()
-    throw new Error('the second mogud did not start: ' + readFileSync(join(root, 'daemon.err'), 'utf8'))
+  if (!found?.url || !found.socket) {
+    await stop()
+    throw new Error('the second mogud did not start; inspect the sandbox daemon.err')
   }
   return {
     url: found.url,
     token: found.token,
     socket: found.socket,
     root,
-    async stop() {
-      if (child.exitCode !== null || child.signalCode !== null) return
-      await new Promise(resolve => {
-        // Escalate to SIGKILL on timeout so a stuck secondary daemon cannot linger.
-        const timer = setTimeout(() => {
-          try { child.kill('SIGKILL') } catch { /* gone */ }
-          resolve()
-        }, 10000)
-        child.once('exit', () => {
-          clearTimeout(timer)
-          resolve()
-        })
-        kill()
-      })
-    },
+    stop,
   }
 }

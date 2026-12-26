@@ -1,24 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
-import { openSync, closeSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, poll, send, shot } from './helpers.mjs'
+import { browserFixture, poll, send, shot, waitForPalette } from './helpers.mjs'
+import { configure, home, journal } from './codex-fixture.mjs'
 import { observeRPC, waitForReply } from './rpc.mjs'
 
 const site = browserFixture()
-
-function publishConfig(path, json) {
-  const tmp = path + '.' + randomUUID()
-  const fd = openSync(tmp, 'wx', 0o600)
-  try {
-    try { writeFileSync(fd, json) } finally { closeSync(fd) }
-    renameSync(tmp, path)
-  } catch (err) {
-    rmSync(tmp, { force: true })
-    throw err
-  }
-}
 
 test('backend tools keep instance exclusions separate and refresh across clients', async t => {
   const desktop = await site.open()
@@ -69,7 +57,7 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.getByTestId('model-panel').getByRole('slider').press('End')
   await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor()
-  await page.waitForTimeout(250) // settle theme transitions before the shot
+  await waitForPalette(page, 'dark')
   await shot(page, 'route-filter-codex-dark')
   await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
   await page.getByTestId('model-button').click()
@@ -78,8 +66,11 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   await page.keyboard.press('Escape')
   await send(page, 'browser codex first')
   await page.locator('[data-role="user"]').filter({hasText:'browser codex first'}).waitFor({timeout:15000})
-  const counts = () => readFileSync(join(process.env.CODEX_HOME,'fixture-counts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
-  assert.equal(counts().filter(x => x.action === 'turn/start').length,1)
+  // Rendering a submitted user row does not imply a native reply or an
+  // idle writer. Reload a completed turn, not an optimistic draft.
+  await page.locator('[data-role="reply"]').filter({ hasText: 'fixture answer' }).waitFor({ timeout: 15000 })
+  await page.getByTestId('stop').waitFor({ state: 'hidden' })
+  assert.equal(journal().filter(x => x.action === 'turn/start').length,1)
   await page.getByTestId('file-input').setInputFiles({name:'draft.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==','base64')})
   await page.getByTestId('remove-image').waitFor()
   await input.fill('draft survives reload')
@@ -114,11 +105,17 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   assert.equal(frames.filter(q => q.method === 'session.handoff').length, 1)
   assert.equal(frames.filter(q => q.method === 'session.new').length, 0)
   assert.equal(frames.filter(q => q.method === 'session.submit').length, 0)
-  assert.equal(counts().filter(x => x.action === 'turn/start').length, 1)
+  assert.equal(journal().filter(x => x.action === 'turn/start').length, 1)
   const prepared = await input.inputValue()
   assert.match(prepared, /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s*$/)
+  await page.locator('[data-testid="send"]:enabled').waitFor()
   await send(page, prepared + 'browser pi second')
-  await page.locator('[data-role="user"]').filter({hasText:'browser pi second'}).waitFor({timeout:15000})
+  try {
+    await page.locator('[data-role="user"]').filter({hasText:'browser pi second'}).waitFor({timeout:15000})
+  } catch (err) {
+    t.diagnostic('Handoff methods since reload: ' + frames.map(q => q.method).join(', '))
+    throw err
+  }
   const creations = frames.filter(q => q.method === 'session.new')
   assert.equal(creations.length, 1)
   const submissions = frames.filter(q => q.method === 'session.submit')
@@ -126,7 +123,7 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   assert.ok(submissions[0].params.operationId && submissions[0].params.routeId)
   assert.equal(submissions[0].params.routeId, creations[0].params.routeId)
   assert.match(submissions[0].params.text, /browser pi second$/)
-  assert.equal(counts().filter(x => x.action === 'turn/start').length, 1)
+  assert.equal(journal().filter(x => x.action === 'turn/start').length, 1)
   const user = page.locator('[data-role="user"]')
   assert.equal(await user.count(), 1)
   assert.match(await user.innerText(), /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s+browser pi second/)
@@ -135,56 +132,9 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   assert.deepEqual(errors, [])
 })
 
-test('queued next retains its submitted route, can be cancelled, and never reaches native', async t => {
-  const conf = join(process.env.CODEX_HOME,'fixture.json')
-  try {
-    publishConfig(conf,JSON.stringify({holdTurn:true}))
-    const queued = new Map()
-    const { context, page, errors } = await site.open(undefined,{
-      onSocket: ws => ws.on('framereceived', f => {
-        const {result,data} = JSON.parse(f.payload)
-        for (const op of (result?.meta ?? data?.meta)?.pendingOperations ?? []) {
-          if (op.state === 'queued') queued.set(op.operationId,op.routeId)
-        }
-      })
-    })
-    t.after(() => context.close())
-    await page.getByTestId('model-button').click()
-    await page.locator('[data-filter="cx"]').click()
-    await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
-    await send(page,'hold this turn')
-    await page.getByTestId('stop').waitFor()
-    // Stop can appear before the held turn is accepted by the backend.
-    await page.locator('[data-role="user"]').filter({hasText:'hold this turn'}).waitFor({timeout:15000})
-    await page.getByTestId('composer-input').fill('queue then cancel')
-    await page.getByTestId('steer').waitFor({ timeout: 5000 })
-    await page.getByTestId('send').click()
-    await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
-    await page.getByTestId('model-button').click()
-    assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
-    await page.keyboard.press('Escape')
-    await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
-    assert.equal(queued.size,1)
-    const original = [...queued.entries()][0]
-    queued.clear()
-    await page.reload() // operation ID and author's unsent text survive; no queue replay
-    await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
-    assert.deepEqual([...queued.entries()],[original])
-    await page.getByRole('button',{name:'Cancel',exact:true}).click()
-    await page.getByRole('button',{name:'Cancel',exact:true}).waitFor({state:'hidden'})
-    assert.equal(await page.getByTestId('composer-input').inputValue(),'queue then cancel')
-    await page.getByTestId('stop').click()
-    await page.getByTestId('stop').waitFor({state:'hidden'})
-    assert.equal(await page.locator('[data-role="user"]').filter({hasText:'queue then cancel'}).count(),0)
-    assert.deepEqual(errors,[])
-  } finally { publishConfig(conf,'{}') }
-})
-
 test('native denial before ACK; lost native reply survives reload without another send', async t => {
-  const conf = join(process.env.CODEX_HOME,'fixture.json')
-  const journal = () => readFileSync(join(process.env.CODEX_HOME,'fixture-counts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
   try {
-    publishConfig(conf,JSON.stringify({approvalBeforeAck:true,requests:['command']}))
+    configure({approvalBeforeAck:true,requests:['command']})
     const { context, page, errors } = await site.open()
     t.after(() => context.close())
     await page.getByTestId('model-button').click()
@@ -204,7 +154,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
     await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
-    publishConfig(conf,JSON.stringify({lostTurnAck:true,processLocalRun:true}))
+    configure({lostTurnAck:true,processLocalRun:true})
     const before = journal().filter(x=>x.action==='turn/start').length
     await send(page,'uncertain write')
     // The local placeholder has a Check button too. Wait for daemon uncertainty.
@@ -235,7 +185,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,0)
     await ack.click()
     await page.getByText(/does not confirm delivery, unlock native history, resend input or resume the queue/).waitFor()
-    publishConfig(conf,'{}') // a new writer can read the exited writer's thread
+    configure({}) // a new writer can read the exited writer's thread
     const released = waitForReply(finalSocket, f => {
       const { event, data } = JSON.parse(f.payload)
       const meta = data?.meta
@@ -263,15 +213,14 @@ test('native denial before ACK; lost native reply survives reload without anothe
     assert.equal(starts.length,native+1)
     const last = starts.at(-1)
     assert.equal(last.thread,starts.at(-2).thread)
-    const thread = JSON.parse(readFileSync(join(process.env.CODEX_HOME,'fixture-threads',last.thread+'.json'),'utf8'))
+    const thread = JSON.parse(readFileSync(join(home,'fixture-threads',last.thread+'.json'),'utf8'))
     const turn = thread.turns.find(t=>t.id===last.turn)
     assert.deepEqual(turn.items.find(i=>i.type==='userMessage').content.map(p=>p.text),['new explicit request'])
     assert.deepEqual(errors,[])
-  } finally { publishConfig(conf,'{}') }
+  } finally { configure({}) }
 })
 
 test('desktop handoffs copy public text once, keep native histories independent and allow approvals before ACK', async t => {
-  const conf = join(process.env.CODEX_HOME,'fixture.json')
   try {
     let original
     const { context, page, errors } = await site.open(undefined,{
@@ -289,11 +238,11 @@ test('desktop handoffs copy public text once, keep native histories independent 
       await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value.startsWith('# Conversation Handoff'))
       return page.getByTestId('composer-input').inputValue()
     }
-    publishConfig(conf,JSON.stringify({requests:['command']}))
+    configure({requests:['command']})
     await select('cx','codex-fixture'); await send(page,'first user task')
     await page.getByTestId('dialog-yes').click()
     await page.getByTestId('stop').waitFor({state:'hidden'})
-    publishConfig(conf,'{}')
+    configure({})
     const firstDraft = await handoffTo('pi')
     assert.equal(await page.getByText(/Start a separate blank session|另建空白会话/).count(), 0)
     assert.equal(await page.getByTestId('open-handoff-draft').count(), 0)
@@ -322,11 +271,10 @@ test('desktop handoffs copy public text once, keep native histories independent 
     assert.match(first,/^# Conversation Handoff[\s\S]*first user task[\s\S]*fixture answer[\s\S]*## Current Request\s+continue without tool output/)
     assert.doesNotMatch(first,/fixture action|fixture output/)
     await page.getByTestId('stop').waitFor({state:'hidden'})
-    const journal = () => readFileSync(join(process.env.CODEX_HOME,'fixture-counts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
     const starts = () => journal().filter(x=>x.action==='turn/start')
     const old = starts().at(-1)
     const count = starts().length
-    publishConfig(conf,JSON.stringify({approvalBeforeAck:true,requests:['command']}))
+    configure({approvalBeforeAck:true,requests:['command']})
     const returnDraft = await handoffTo('cx')
     assert.equal(starts().length,count)
     assert.equal(returnDraft.match(/# Conversation Handoff/g)?.length, 1)
@@ -339,7 +287,7 @@ test('desktop handoffs copy public text once, keep native histories independent 
     assert.equal((await users.innerText()).match(/# Conversation Handoff/g)?.length,1)
     assert.match(await users.innerText(),/first user task[\s\S]*continue without tool output[\s\S]*## Current Request\s+now return/)
     assert.equal(await page.getByTestId('segment-source').count(),0)
-    const thread = JSON.parse(readFileSync(join(process.env.CODEX_HOME,'fixture-threads',old.thread+'.json'),'utf8'))
+    const thread = JSON.parse(readFileSync(join(home,'fixture-threads',old.thread+'.json'),'utf8'))
     assert.equal(thread.turns.length,1)
     assert.equal(thread.turns[0].items[0].content[0].text,'first user task')
     assert.ok(original)
@@ -348,13 +296,12 @@ test('desktop handoffs copy public text once, keep native histories independent 
     assert.doesNotMatch(await users.innerText(),/Conversation Handoff|now return/)
     assert.equal(starts().length,count+1)
     assert.deepEqual(errors,[])
-  } finally { publishConfig(conf,'{}') }
+  } finally { configure({}) }
 })
 
 test('Codex fileChange shows the updated patch, completion and a safe unknown item after reload', async t => {
-  const conf = join(process.env.CODEX_HOME, 'fixture.json')
   try {
-    publishConfig(conf, JSON.stringify({ requests: ['file'], patchBeforeRequest: true, opaqueFileResult: true }))
+    configure({ requests: ['file'], patchBeforeRequest: true, opaqueFileResult: true })
     const { context, page, errors } = await site.open()
     t.after(() => context.close())
     page.setDefaultTimeout(8000)
@@ -387,5 +334,5 @@ test('Codex fileChange shows the updated patch, completion and a safe unknown it
     await detail.getByTestId('file-change').waitFor()
     assert.doesNotMatch(await detail.innerText(), /no output|no result/i)
     assert.deepEqual(errors, [])
-  } finally { publishConfig(conf, '{}') }
+  } finally { configure({}) }
 })

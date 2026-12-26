@@ -30,10 +30,13 @@ function install(target, base) {
   }))
 }
 
-export async function observeRPC(page, base, subscribe) {
+export async function observeRPC(page, base, subscribe, init) {
   await install(page, base)
+  // A high-volume monitor can project events in the page before crossing
+  // Playwright's binding. The application still receives the original data.
+  if (init) await page.addInitScript(init)
   const sockets = new Map()
-  return page.exposeFunction('__observeRPC', (id, event, payload) => {
+  return page.exposeFunction(init ? '__recordRPC' : '__observeRPC', (id, event, payload) => {
     if (!sockets.has(id)) {
       const socket = new EventEmitter()
       sockets.set(id, socket)
@@ -41,6 +44,11 @@ export async function observeRPC(page, base, subscribe) {
     }
     sockets.get(id).emit(event, { payload })
   })
+}
+
+export function snapshotOrPatchMeta(f) {
+  if (f.result?.meta && 'revision' in f.result) return f.result.meta
+  if (f.event === 'session.patch') return f.data?.meta
 }
 
 export async function waitForReply(socket, predicate) {

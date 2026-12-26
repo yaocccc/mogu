@@ -26,10 +26,20 @@ if [[ -z $jobs ]]; then
 	if (( jobs > 6 )); then jobs=6; fi
 fi
 [[ $jobs =~ ^[1-8]$ ]] || { echo 'MOGU_E2E_JOBS must be 1..8' >&2; exit 2; }
-args=()
+# Full gates run the production typecheck + build here so that E2E serves
+# that exact private output, never stale files in web/dist.
+check_build=0
+artifacts=''
+case ${1:-} in
+	--build) check_build=1; shift ;;
+	--artifacts)
+		# Explicit, private output from this invocation of tests/verify.py.
+		[[ $# == 2 && $2 == /* && -x $2/mogud && -s $2/dist/index.html ]]
+		artifacts=$2
+		shift 2 ;;
+esac
 files=()
 options=()
-isolate=0
 for spec in "$@"; do
 	if [[ $spec == --routes ]]; then
 		spec="$WEB/e2e/multi-backend.spec.mjs"
@@ -40,20 +50,12 @@ for spec in "$@"; do
 			spec="$WEB/$spec"
 		fi
 	fi
-	args+=("$spec")
-	case ${spec##*/} in
-		worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs|context.spec.mjs|codex-live.spec.mjs|multi-backend.spec.mjs|sidebar.spec.mjs)
-			isolate=1
-			files+=("$spec")
-			;;
-		*.spec.mjs)
-			files+=("$spec")
-			;;
-		*)
-			options+=("$spec")
-			;;
+	case $spec in
+		*.spec.mjs) files+=("$spec") ;;
+		*) options+=("$spec") ;;
 	esac
 done
+if (( ! ${#files[@]} )); then files=("$WEB"/e2e/*.spec.mjs); fi
 
 # Resolve the browser cache before tests/e2e-env.sh replaces HOME.
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
@@ -62,11 +64,18 @@ export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 . "$ROOT/tests/e2e-env.sh"
 build=$MOGU_E2E
 [[ $build == /tmp/mogu-e2e.?????? && $HOME == "$build/home" ]]
-(cd "$ROOT" && go build -o "$build/mogud" ./cmd/mogud)
-(cd "$WEB" && "$NODE_BIN" node_modules/vite/bin/vite.js build --outDir "$build/dist" --emptyOutDir --logLevel warn)
+if [[ -n $artifacts ]]; then
+	ln -s "$artifacts/mogud" "$artifacts/dist" "$build/"
+else
+	(cd "$ROOT" && go build -o "$build/mogud" ./cmd/mogud)
+	vite=("$NODE_BIN" node_modules/vite/bin/vite.js build)
+	if (( check_build )); then vite=(npm run build --); fi
+	(cd "$WEB" && "${vite[@]}" --outDir "$build/dist" --emptyOutDir --logLevel warn)
+fi
+[[ -s $build/dist/index.html ]]
 # The RPC fixture is normally built lazily beside dist. Finish it before
 # parallel HTTP servers can race to create it. A single-sandbox run stays lazy.
-if (( ( ${#args[@]} == 0 || (isolate && ${#files[@]} > 1) ) && jobs > 1 )); then
+if (( ${#files[@]} > 1 && jobs > 1 )); then
 	(cd "$WEB" && "$NODE_BIN" --input-type=module -e 'import { rpcDist } from "./e2e/rpc.mjs"; await rpcDist(process.argv[1])' "$build/dist")
 fi
 
@@ -100,7 +109,8 @@ run_suite() {
 	printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000,"input":["text","image"]},{"id":"fixture-second","contextWindow":200000,"input":["text","image"]}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
 	if [[ $spec_name == context.spec.mjs ]]; then
 		export MOGU_TEST_CONTEXT=1
-	elif [[ $spec_name == multi-backend.spec.mjs || $spec_name == codex-live.spec.mjs ]]; then
+	elif [[ $spec_name == multi-backend.spec.mjs || $spec_name == codex-live.spec.mjs ||
+			$spec_name == questionnaire.spec.mjs || $spec_name == queue.spec.mjs ]]; then
 		mkdir -m 700 "$CODEX_HOME"
 		export PI_BIN="$MOGU_SRC/internal/daemon/testdata/handoff_pi.py"
 		printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"}]}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
@@ -114,7 +124,8 @@ run_suite() {
 		IFS= read -r -d '' MOGU_SOCKET
 	} < <("$NODE_BIN" -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (!d.url || !d.token) process.exit(1); process.stdout.write(`${d.url}\0${d.token}\0${d.socket || ""}\0`)' "$MOGU_STATE_DIR/daemon.json")
 	export MOGU_URL MOGU_TOKEN MOGU_SOCKET
-	export WEB_DIST="$build/dist" MOGU_DAEMON_PID="$_mogu_daemon_pid"
+	# Include Playwright's temporary profiles in this suite's EXIT cleanup.
+	export TMPDIR="$MOGU_E2E" WEB_DIST="$build/dist" MOGU_DAEMON_PID="$_mogu_daemon_pid"
 	if (( stress )); then
 		export MOGU_STRESS=1
 	fi
@@ -137,7 +148,7 @@ run_suite() {
 }
 
 cancel() {
-	trap '' INT TERM
+	trap '' HUP INT TERM
 	local pid
 	for pid in $(jobs -pr); do kill -TERM "$pid" 2>/dev/null || :; done
 	wait
@@ -146,40 +157,6 @@ cancel() {
 trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
-if (( ${#args[@]} )); then
-	# Suites that need fresh projects, install plugins, restart daemons, or use custom
-	# backend configs must not share state with other selected files. Build once and run
-	# each file in its own sandbox (codex-live solo, others up to MOGU_E2E_JOBS).
-	if (( isolate && ${#files[@]} > 1 )); then
-		status=0
-		concurrent=()
-		for spec in "${files[@]}"; do
-			if [[ ${spec##*/} == codex-live.spec.mjs ]]; then
-				run_suite "${options[@]}" "$spec" &
-				wait "$!" || status=$?
-			else
-				concurrent+=("$spec")
-			fi
-		done
-		running=0
-		for spec in "${concurrent[@]}"; do
-			if (( running == jobs )); then
-				wait -n || status=$?
-			else
-				(( running += 1 ))
-			fi
-			run_suite "${options[@]}" "$spec" &
-		done
-		while (( running > 0 )); do
-			wait -n || status=$?
-			running=$(( running - 1 ))
-		done
-		exit "$status"
-	fi
-	run_suite "${args[@]}" &
-	wait "$!"
-	exit
-fi
 
 # shellcheck source=e2e-schedule.sh
 . "$WEB/scripts/e2e-schedule.sh"
