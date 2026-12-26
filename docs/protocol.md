@@ -161,6 +161,10 @@ For Antigravity CLI, use the same `deleteAll` confirmation and warn that the CLI
 
 Before deletion the daemon verifies ownership and checks for pending operations. It must confirm that any attached writer for the target is idle and release it normally. With no attached writer, the daemon leaves cleanup to Antigravity CLI without checking a separate native idle flag. An older Codex without deletion support returns `hide_only` if nothing was deleted. `delete_referenced` means Codex refused removal because a fork or attached thread still references this history. In both cases, ask separately before hiding. After `delete_partial`, refresh and confirm again to delete the remaining members. After `delete_unknown`, inspect native history and never retry automatically. A partial or uncertain result can close the old handle with `session.closed` reason `history_changed`. Successfully deleted groups disappear from both regular and hidden lists.
 
+For a single `sessions.delete` (including `archivedId`), optionally set `removeWorktree` to the selected session’s exact `cwd` after explicit confirmation. Never substitute the current tab’s directory or set this field when clearing the archive. The TUI and Web allow 3 seconds for undo before sending the request; the daemon does not wait.
+
+Only after actual native history removal and complete session deletion does the daemon verify the path and Git membership against the indexed `projectCwd` and `cwd`, exclude the main worktree and run `git worktree remove --force`. It does not check local changes or other sessions, or delete branches. Success still returns `{}` without this option. With it, the result is `{"worktreeRemoved":true}` or `{"worktreeRemoved":false}`. The latter means session deletion succeeded but removal was skipped or failed (including when history was only confirmed missing). Do not retry session deletion.
+
 `sessions.hide` and `sessions.restore` take `logicalId`; query `sessions.list({"hidden":true})` to find hidden rows. Hiding does not delete native files or revoke a pending approval for a current subscriber. Answer with the current dialog ID and binding epoch. For a hidden Pi session, the daemon must verify ownership and delivery state and confirm the writer is idle before stopping it to delete the history. Use the refreshed action grants after restoring a session.
 
 #### Handoff disclosure
@@ -655,7 +659,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
 | [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
-| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete`, `sessions.hide`, `sessions.restore` |
+| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`removeWorktree`, `worktreeRemoved`), `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
 | [File preview](#assistant-file-previews) | `fs.preview` |

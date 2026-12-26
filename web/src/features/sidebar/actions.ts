@@ -1,5 +1,5 @@
-import { reactive } from 'vue'
-import { Codes, Methods, type Project, type ProjectRef } from '@/protocol/types'
+import { reactive, shallowReactive, watch } from 'vue'
+import { Codes, Methods, type Project, type ProjectRef, type SessionSummary } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from '@/protocol/errors'
 import { inWorkspace } from '@/stores/daemons'
 import { call, connection, isOpen } from '@/stores/connection'
@@ -7,7 +7,8 @@ import { applyProjects, daemon, liveSession } from '@/stores/daemon'
 import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
 import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
-import { openLayer, revealSidebar, toast } from '@/stores/ui'
+import { plainLines } from '@/lib/format'
+import { dismissToast, openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import NameForm from './NameForm.vue'
 import ResumeDialog from './ResumeDialog.vue'
@@ -96,6 +97,7 @@ export function askDeleteProject(p: Project): void {
 // ---- sessions ----
 
 export interface SessionTarget {
+  worktree?: string
   archived?: boolean
   nativeDelete?: boolean
   deleteAll?: string
@@ -105,16 +107,24 @@ export interface SessionTarget {
   title: string
 }
 
-export function tabTarget(tab: Tab | null | undefined, title: string): SessionTarget | null {
+function worktreeOf(info?: { projectCwd?: string; cwd: string }) {
+  return info?.projectCwd && info.cwd && info.projectCwd !== info.cwd ? info.cwd : undefined
+}
+
+export function tabTarget(tab: Tab | null | undefined, title: string, summary?: SessionSummary): SessionTarget | null {
   if (!tab) return null
   const meta = tab.snapshot?.meta
-  const info = (tab.session ? liveSession(tab.session) : undefined) ?? tabLive(tab) ?? meta
-  return { logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete, deleteAll: info?.deleteAll, file: meta?.file || tab.file || info?.file || '', session: tab.session, title }
+  const info = (tab.session ? liveSession(tab.session) : undefined) ?? tabLive(tab) ?? meta ?? tab.summary
+  return {
+    logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete,
+    deleteAll: info?.deleteAll ?? summary?.deleteAll, worktree: worktreeOf(summary ?? info),
+    file: meta?.file || tab.file || info?.file || '', session: tab.session, title,
+  }
 }
 
 export function rowTarget(row: HistoryRow, archived = false): SessionTarget {
   const { logicalId, nativeDelete, deleteAll, file } = row.summary
-  return { logicalId, nativeDelete, deleteAll, file, archived, session: row.session, title: summaryTitle(row.summary) }
+  return { worktree: worktreeOf(row.summary), logicalId, nativeDelete, deleteAll, file, archived, session: row.session, title: summaryTitle(row.summary) }
 }
 
 export function canDelete(target: SessionTarget): boolean {
@@ -124,6 +134,7 @@ export function canDelete(target: SessionTarget): boolean {
 export function sessionMenu(target: SessionTarget, restore?: () => void): MenuEntry[] {
   const { logicalId, file } = target
   if (!file && !logicalId) return []
+  const generation = connection.generation
   const menu: MenuEntry[] = [
     { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => inWorkspace(() => askRename(target)) },
   ]
@@ -134,7 +145,9 @@ export function sessionMenu(target: SessionTarget, restore?: () => void): MenuEn
   menu.push({
     id: 'delete', label: t('Delete…', '删除…'), icon: 'trash',
     disabled: !canDelete(target) ? t('Permanent deletion is not supported for this session.', '此会话不支持永久删除。') : undefined,
-    run: () => inWorkspace(() => askDelete(target)),
+    run: () => {
+      if (generation === connection.generation) inWorkspace(() => askDelete(target))
+    },
   })
   return menu
 }
@@ -175,34 +188,76 @@ export function askArchive(logicalId: string, message = t(
   })
 }
 
-export function askDelete(target: SessionTarget | null): void {
-  if (!target) return
+export function askDelete(source: SessionTarget | null): void {
+  if (!source || deletionPending(source)) return
+  const target = { ...source }
   const generation = connection.generation
-  const logical = target.logicalId
-  if (logical && target.deleteAll) {
-    openLayer(ConfirmDialog, {
-      title: t('Delete all session history?', '删除全部会话历史？'),
-      message: t(`Permanently delete all native histories for “${target.title}”, including all spawned subthreads? This cannot be undone.`, `永久删除“${target.title}”的全部原生会话及派生的所有子线程？此操作不可撤销。`),
-      confirm: t('Delete all', '全部删除'),
-      run: () => deleteSession({ ...target, file: '' }, generation),
-    })
-    return
-  }
-  if (!target.file && logical && !target.nativeDelete) {
+  const { logicalId, file, title, worktree } = target
+  const all = logicalId && target.deleteAll
+  if (!file && logicalId && !target.nativeDelete && !all) {
     if (target.archived) toast('warning', t('Permanent deletion is not supported for this session.', '此会话不支持永久删除。'))
-    else askArchive(logical)
+    else askArchive(logicalId)
     return
   }
-  if (!target.file && !logical) {
+  if (!file && !logicalId) {
     toast('warning', t('This session is not saved yet, so there is no history to delete; close the tab instead', '该会话尚未保存到磁盘，无可删除的历史；可直接关闭标签'))
     return
   }
+  let message = all
+    ? t(`Permanently delete all native histories for “${title}”, including all spawned subthreads?`, `永久删除“${title}”的全部原生会话及派生的所有子线程？`)
+    : t(`“${title}” and its file are deleted permanently.`, `将永久删除“${title}”及其会话文件。`)
+  if (worktree) {
+    message += '\n\n' + t('Worktree: ', '工作树：') + plainLines(worktree) + '\n' + t(
+      'Deleting the worktree discards uncommitted changes and untracked files. The branch is kept.',
+      '删除工作树会丢弃未提交的修改和未跟踪文件，保留分支。',
+    )
+  }
   openLayer(ConfirmDialog, {
-    title: t('Delete session?', '删除会话？'),
-    message: t(`“${target.title}” and its file are deleted permanently.`, `将永久删除“${target.title}”及其会话文件。`),
-    confirm: t('Delete', '删除'),
-    run: () => deleteSession(target, generation),
+    title: all ? t('Delete all session history?', '删除全部会话历史？') : t('Delete session?', '删除会话？'),
+    message,
+    confirm: worktree ? t('Delete session only', '仅删除会话') : all ? t('Delete all', '全部删除') : t('Delete', '删除'),
+    run: () => queueDelete(target, generation),
+    extra: worktree ? {
+      label: t('Delete session and worktree', '连同工作树删除'),
+      run: () => queueDelete(target, generation, worktree),
+    } : undefined,
   })
+}
+
+const pendingDeletes = shallowReactive(new Map<SessionTarget, number>())
+
+export function deletionPending(row: { logicalId?: string; file: string; session?: string }): boolean {
+  for (const [target, generation] of pendingDeletes) {
+    if (generation !== connection.generation) continue
+    if (target.logicalId && row.logicalId) {
+      if (target.logicalId === row.logicalId) return true
+    } else if ((target.file && target.file === row.file) || (target.session && target.session === row.session)) return true
+  }
+  return false
+}
+
+// Hide only the list entries; tabs and drafts survive Undo or a refused RPC.
+async function queueDelete(target: SessionTarget, generation: number, removeWorktree?: string) {
+  if (generation !== connection.generation || !isOpen() || deletionPending(target)) return
+  const ms = 3000
+  pendingDeletes.set(target, generation)
+  try {
+    const send = await new Promise<boolean>(resolve => {
+      const undo = () => finish(false)
+      const stop = watch([() => connection.generation, () => connection.state], undo, { flush: 'sync' })
+      const id = toast('info', t('Deleting in 3 seconds', '将在 3 秒后删除'), { title: target.title, ms, undo })
+      const timer = setTimeout(() => finish(true), ms)
+      function finish(send: boolean) {
+        clearTimeout(timer)
+        stop()
+        dismissToast(id)
+        resolve(send)
+      }
+    })
+    if (send && isOpen()) await deleteSession(target, generation, removeWorktree)
+  } finally {
+    pendingDeletes.delete(target)
+  }
 }
 
 function deletionUnknown() {
@@ -212,13 +267,21 @@ function deletionUnknown() {
   )
 }
 
-export async function deleteSession(target: SessionTarget, generation = connection.generation): Promise<void> {
+export async function deleteSession(target: SessionTarget, generation = connection.generation, removeWorktree?: string): Promise<void> {
   if (generation !== connection.generation) return
   if (target.archived && !target.logicalId) return
+  let removed = false
   try {
-    if (!target.file && !(target.logicalId && (target.nativeDelete || target.deleteAll))) return
-    const address = target.file && !target.archived ? { file: target.file } : { logicalId: target.logicalId, deleteAll: target.deleteAll }
-    await call(Methods.SessionsDelete, address)
+    if (!canDelete(target)) return
+    const { archived, logicalId, deleteAll, file } = target
+    // Bind worktree removal to the confirmed session even if its file path is reused.
+    const address = archived ? { archivedId: logicalId, deleteAll }
+      : logicalId && (removeWorktree || deleteAll || !file) ? { logicalId, deleteAll } : { file }
+    // Worktree removal gets a further minute after the native deletion.
+    const result = removeWorktree
+      ? await call(Methods.SessionsDelete, { ...address, removeWorktree }, { timeout: 105_000 })
+      : await call(Methods.SessionsDelete, address)
+    removed = result?.worktreeRemoved === true
   } catch (e) {
     if (generation !== connection.generation) return
     if (!target.archived && isMoguError(e) && e.reason === 'logical_session_required') {
@@ -270,7 +333,8 @@ export async function deleteSession(target: SessionTarget, generation = connecti
   }
   if (generation !== connection.generation) return
   forgetDeleted(target)
-  toast('success', t('Session deleted', '已删除会话'))
+  if (removeWorktree && !removed) toast('warning', t('Session deleted, worktree not removed', '会话已删除，但工作树未删除'))
+  else toast('success', t('Session deleted', '已删除会话'))
 }
 
 function forgetDeleted(target: SessionTarget) {

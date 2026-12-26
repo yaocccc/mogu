@@ -49,7 +49,7 @@ func (d *Driver) OwnsDeletionKey(k driver.NativeKey) bool { return d.scope.Check
 
 // WithDeletion validates the thread without loading or resuming it. The
 // callback may prepare other members before invoking remove.
-func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(remove func() error) error) (err error) {
+func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run driver.RunDeletion) (err error) {
 	if cwd == "" {
 		return native.ErrOwnership
 	}
@@ -73,7 +73,7 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 		return run(func() error {
 			_, _, err := readThread(ctx, c, k.ID, cwd, false)
 			return d.confirmMissing(ctx, c, k, err)
-		})
+		}, true)
 	}
 	if err != nil {
 		return fmt.Errorf("Codex thread/read before deletion: %w", err)
@@ -119,5 +119,5 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 			return driver.ErrDeliveryUnknown
 		}
 		return fmt.Errorf("Codex thread/delete: %w", err)
-	})
+	}, false)
 }

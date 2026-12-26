@@ -32,6 +32,7 @@ func (s *Server) scanState() []proto.ScanStatus {
 // The caller has already resolved the method. Session mutations and open
 // share the catalog's missing-row mapping; native handlers own deferred replies.
 func (s *Server) changeSession(p *peer, f proto.Frame) {
+	var result any
 	var err error
 	switch f.Method {
 	case proto.MethodSessionOpen:
@@ -99,20 +100,20 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				err = logicalUnavailable("delete_changed")
 				break
 			}
+			var physical bool
 			if v.DeleteAll != "" {
-				err = s.deleteAll(p.ctx, row, ref, v.DeleteAll)
-				break
-			}
-			if backend.IndexPolicy(ref.Key.Kind).NativeMutation {
+				physical, err = s.deleteAll(p.ctx, row, ref, v.DeleteAll)
+			} else if backend.IndexPolicy(ref.Key.Kind).NativeMutation {
 				if file := s.primaryFilePath(ref); file != "" && !row.Hidden {
 					v.File, v.LogicalID = file, row.ID
 					s.deleteFile(p, f.ID, v)
 					return
 				}
-				err = s.deleteLogicalFile(p.ctx, row, ref, nil)
-				break
+				physical, err = s.deleteLogicalFile(p.ctx, row, ref, nil)
+			} else {
+				err = logicalUnavailable("hide_only")
 			}
-			err = logicalUnavailable("hide_only")
+			result = s.finishSessionDelete(v.RemoveWorktree, row, physical)
 		} else {
 			release, e := s.reserveLogicalOpen(p.ctx, v.LogicalID)
 			if e != nil {
@@ -130,7 +131,7 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 	if errors.Is(err, sql.ErrNoRows) {
 		err = problem(proto.CodeNotFound, "unknown logical session")
 	}
-	p.reply(f.ID, nil, err)
+	p.reply(f.ID, result, err)
 }
 
 // boundSession loads a persistent session that already has an attached native

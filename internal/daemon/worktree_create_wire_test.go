@@ -82,6 +82,133 @@ func TestWorktreeSessionDistinctWire(t *testing.T) {
 	require.That(t, len(list.Worktrees) == 0 && list.DefaultDir == "", list)
 }
 
+func TestDeleteSessionWorktreeWire(t *testing.T) {
+	repo := worktreeRepo(t)
+	e := queueEdgeFixture(t)
+	linked := filepath.Join(e.root, "linked checkout")
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "topic", linked)
+	require.NoError(t, os.WriteFile(filepath.Join(linked, "untracked"), []byte("local"), 0o600))
+	v := proto.SessionNewParams{RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
+	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
+	e.submitCompleted(t, h.Session, e.pi, "warm", "worktree task")
+	row := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: repo}).Sessions[0]
+	require.That(t, row.File != "", row)
+	result := callResult[proto.SessionsDeleteResult](e.w, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: row.File, RemoveWorktree: linked})
+	requireMemberDeleted(t, row.File)
+	requireMemberDeleted(t, linked)
+	require.That(t, result.WorktreeRemoved, result)
+	gitRun(t, repo, "show-ref", "--verify", "refs/heads/topic")
+}
+
+func TestDeleteSessionWorktreeOptionsWire(t *testing.T) {
+	for _, name := range []string{"logical", "opt-out", "alias", "wrong checkout", "copied marker", "recreated", "main", "locked", "missing file", "archived", "archived missing"} {
+		t.Run(name, func(t *testing.T) {
+			repo := worktreeRepo(t)
+			linked := filepath.Join(filepath.Dir(repo), "linked")
+			gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+			e := piEdgeFixture(t)
+			v := proto.SessionNewParams{RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
+			if name == "main" {
+				v.ProjectCwd, v.Cwd = linked, repo
+			}
+			h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
+			e.submitCompleted(t, h.Session, e.pi, "warm", "worktree task")
+			row := singleDiscoveredRow(t, e.w)
+			require.That(t, row.File != "" && row.Cwd == v.Cwd, row)
+			del := proto.SessionsDeleteParams{LogicalID: row.LogicalID, RemoveWorktree: row.Cwd}
+			switch name {
+			case "opt-out":
+				del.RemoveWorktree = ""
+			case "alias":
+				del.RemoveWorktree = linked + "/."
+			case "wrong checkout", "copied marker":
+				other := linked + "-other"
+				gitRun(t, repo, "worktree", "add", "-q", "--detach", other)
+				if name == "wrong checkout" {
+					del.RemoveWorktree = other
+				} else {
+					marker, err := os.ReadFile(filepath.Join(other, ".git"))
+					require.NoError(t, err)
+					require.NoError(t, os.WriteFile(filepath.Join(linked, ".git"), marker, 0o600))
+				}
+			case "recreated":
+				gitRun(t, repo, "worktree", "remove", linked)
+				gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+			case "locked":
+				gitRun(t, repo, "worktree", "lock", linked)
+			case "missing file":
+				del.File, del.LogicalID = row.File, ""
+			case "archived", "archived missing":
+				e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: row.LogicalID}, nil)
+				del.ArchivedID, del.LogicalID = row.LogicalID, ""
+			}
+			if name == "missing file" || name == "archived missing" {
+				e.stop()
+				restartEdge(t, &e)
+				require.NoError(t, os.Remove(row.File))
+			}
+			result := callResult[map[string]bool](e.w, proto.MethodSessionsDelete, del)
+			requireMemberDeleted(t, row.File)
+			removed, ok := result["worktreeRemoved"]
+			if name == "opt-out" {
+				require.That(t, len(result) == 0, result)
+			} else {
+				require.That(t, ok && removed == (name == "logical" || name == "archived"), result)
+			}
+			if removed {
+				requireMemberDeleted(t, linked)
+				return
+			}
+			for _, dir := range []string{repo, linked, del.RemoveWorktree} {
+				if dir != "" {
+					_, err := os.Stat(filepath.Join(dir, "file"))
+					require.NoError(t, err)
+				}
+			}
+		})
+	}
+}
+
+func TestDeleteAllWorktreeWire(t *testing.T) {
+	for _, name := range []string{"deleted", "missing", "unknown"} {
+		t.Run(name, func(t *testing.T) {
+			repo := worktreeRepo(t)
+			e := queueEdgeFixture(t)
+			linked := filepath.Join(e.root, "linked")
+			gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+			v := proto.SessionNewParams{RouteID: e.cx, ProjectCwd: repo, Cwd: linked}
+			h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
+			e.submitCompleted(t, h.Session, e.cx, "warm", "worktree task")
+			row := singleDiscoveredRow(t, e.w)
+			require.That(t, row.DeleteAll != "" && row.Availability == "available", row)
+			del := proto.SessionsDeleteParams{LogicalID: row.LogicalID, DeleteAll: row.DeleteAll, RemoveWorktree: linked}
+			config := filepath.Join(e.cxHome, "fixture.json")
+			if name == "unknown" {
+				writeJSON(t, config, map[string]any{"dropDeleteReply": true})
+				requireDeleteReason(t, e.w, del, "delete_unknown")
+			} else {
+				if name == "missing" {
+					e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: row.LogicalID}, nil)
+					del.ArchivedID, del.LogicalID = row.LogicalID, ""
+					// A live writer cannot prove idle once its thread is gone.
+					e.stop()
+					restartEdge(t, &e)
+					require.NoError(t, os.Remove(filepath.Join(e.cxHome, "fixture-threads", row.NativeID+".json")))
+					writeJSON(t, config, map[string]any{"readError": map[string]any{"code": -32600, "message": "thread not loaded: {id}"}})
+				}
+				result := callResult[proto.SessionsDeleteResult](e.w, proto.MethodSessionsDelete, del)
+				require.That(t, result.WorktreeRemoved == (name == "deleted"), result)
+			}
+			if name == "deleted" {
+				requireMemberDeleted(t, linked)
+			} else {
+				_, err := os.Stat(filepath.Join(linked, "file"))
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestWorktreeSessionForkWire(t *testing.T) {
 	repo := worktreeRepo(t)
 	e := queueEdgeFixture(t)

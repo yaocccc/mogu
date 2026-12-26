@@ -123,7 +123,12 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return tea.Batch(m.history(), m.openRecent(recentTarget{logicalID: r.logicalID, cwd: r.cwd})), nil
 	case proto.MethodSessionsDelete:
 		m.dropSummary(r.logicalID)
-		m.notice(m.tr("Session deleted", "已删除会话"))
+		result, err := decode[proto.SessionsDeleteResult](res)
+		if r.cwd != "" && (err != nil || !result.WorktreeRemoved) {
+			m.warn(m.tr("Session deleted, worktree not removed", "会话已删除，工作树未移除"))
+		} else {
+			m.notice(m.tr("Session deleted", "已删除会话"))
+		}
 		if r.action == actArchivedEdit {
 			delete(m.hidden, r.logicalID)
 			m.historyVersion++

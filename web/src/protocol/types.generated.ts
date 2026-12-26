@@ -612,6 +612,11 @@ export interface SessionsDeleteParams {
   file?: string
   deleteAll?: string
   force?: boolean
+  removeWorktree?: string
+}
+
+export interface SessionsDeleteResult {
+  worktreeRemoved: boolean
 }
 
 export interface FSDirsParams {

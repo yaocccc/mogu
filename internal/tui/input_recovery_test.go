@@ -197,7 +197,7 @@ func TestHideDirtyAndBusyFilelessDelete(t *testing.T) {
 	require.That(t, m.byLogical(ref.LogicalID) == x && x.editor.Value() == "unsent [image1]" && slices.Equal(x.images, []view.Image{imgA}), "hide lost the draft")
 	d.on(proto.MethodSessionsDelete, func(proto.Frame) (any, *proto.Error) { return nil, &proto.Error{Code: proto.CodeBusy} })
 	m.askDelete(target{logicalID: x.logicalID, nativeDelete: true})
-	press(t, m, key('y'))
+	drain(t, m, m.update(deleteTimer(t, m, key('y'))))
 	var p proto.SessionsDeleteParams
 	viewRequest(t, d, proto.MethodSessionsDelete, &p)
 	require.That(t, p.LogicalID == ref.LogicalID && p.File == "" && !p.Force && m.top() == nil, "busy logical delete offered force", p)

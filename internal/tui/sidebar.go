@@ -97,7 +97,8 @@ func (m *Model) sideEntries() []sideEntry {
 	}
 	for i, s := range ws.recent {
 		key := historyKey(s.LogicalID, s.File)
-		if key == "" || seen[key] || ws.hidden[s.LogicalID] || running[key].Hidden {
+		if key == "" || seen[key] || ws.hidden[s.LogicalID] || running[key].Hidden ||
+			(ws == &m.daemonScope && m.deleting(s.LogicalID, s.File)) {
 			continue
 		}
 		seen[key] = true
@@ -113,6 +114,7 @@ func (m *Model) sideEntries() []sideEntry {
 	for _, s := range ws.running {
 		key := historyKey(s.LogicalID, s.File)
 		if s.Hidden || ws.hidden[s.LogicalID] || (key != "" && seen[key]) ||
+			(ws == &m.daemonScope && m.deleting(s.LogicalID, s.File)) ||
 			(!sameFile(s.Cwd, ws.cwd) && !sameFile(s.ProjectCwd, ws.cwd)) {
 			continue
 		}
@@ -205,6 +207,9 @@ func (m *Model) sideChoices() sideChoices {
 		}
 	}
 	s.open = append(s.open, m.summaries...)
+	s.open = slices.DeleteFunc(s.open, func(t *tab) bool {
+		return s.remote[t] == nil && m.deleting(t.logicalID, t.file)
+	})
 	slices.SortFunc(s.open, compareActive)
 	return s
 }

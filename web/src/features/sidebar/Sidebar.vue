@@ -25,7 +25,7 @@ import { cachedActiveRows, foldedSections as folded, rememberSidebarShape, secti
 import PluginPanel from './PluginPanel.vue'
 import SidebarRowAction from './SidebarRowAction.vue'
 import { useHoldMenu } from './holdMenu'
-import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
+import { deletionPending, openResume, rowTarget, sessionMenu, tabTarget } from './actions'
 import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleBars, type HistoryRow, type RowState } from './history'
 
 /**
@@ -36,7 +36,9 @@ import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, st
 const expanded = ref(false)
 const { pages, sessions: history, next, waiting, busy, loading, error, reset, detach, attach, refresh, more } = useSessionPages()
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
+const tabFile = (x: Tab) => x.snapshot?.meta?.file || x.file
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta?.hidden
+  && !deletionPending({ logicalId: tab.logicalId, file: tabFile(tab), session: tab.session })
 const now = useClock(30_000)
 
 const rows = computed(() => {
@@ -51,12 +53,11 @@ const rows = computed(() => {
   return threadRows([...history.value, ...active], live)
 })
 const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd))
-const tabFile = (x: Tab) => x.snapshot?.meta?.file || x.file
 const entries = computed(() =>
   mergeRecents(
     pinned.value ? [] : sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),
-    rows.value,
-    fresh.value,
+    pinned.value ? rows.value : rows.value.filter(row => !deletionPending(row.summary)),
+    pinned.value ? fresh.value : fresh.value.filter(live => !deletionPending(live)),
   ),
 )
 const draftViewed = computed(() => isDraft(activeTab.value) && !activeTab.value?.isolated)
@@ -123,7 +124,7 @@ function tabState(tab: Tab): RowState {
 // ---- RECENTS entries ----
 
 function entryMenu(tab: Tab | undefined, row: HistoryRow | null, title: string): MenuEntry[] {
-  let target = tab && tabTarget(tab, tabTitle(tab))
+  let target = tab && tabTarget(tab, tabTitle(tab), row?.summary)
   if (!target?.file && row) {
     target = rowTarget(row)
     if (!target.file && target.logicalId) target.title = title

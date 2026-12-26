@@ -23,7 +23,8 @@ func TestAgyDeletionWriterSlot(t *testing.T) {
 	err = d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, confirmClean)
 	require.That(t, err == driver.ErrBusy, "writer ignored", err)
 	peer.releaseWriter(k.ID)
-	err = d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, func(remove func() error) error {
+	err = d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, func(remove func() error, missing bool) error {
+		require.That(t, !missing, "existing target reported missing")
 		require.That(t, peer.acquireWriter(k.ID) == driver.ErrBusy, "unguarded writer")
 		require.NoError(t, peer.acquireWriter(otherID))
 		defer peer.releaseWriter(otherID)
@@ -73,7 +74,7 @@ func TestAgyDeletionPhysicalSelection(t *testing.T) {
 				require.NoError(t, os.Rename(sc.ConversationsDir(), filepath.Join(home, "old")))
 				require.NoError(t, os.Symlink(home, sc.ConversationsDir()))
 			}
-			err := d.WithSelectedDeletion(t.Context(), k, home, driver.DeleteOrConfirmMissing, selected, func(remove func() error) error {
+			err := d.WithSelectedDeletion(t.Context(), k, home, driver.DeleteOrConfirmMissing, selected, func(remove func() error, _ bool) error {
 				switch name {
 				case "changed in callback":
 					replace(path)
@@ -108,7 +109,8 @@ func TestAgyDeletionMissing(t *testing.T) {
 	require.That(t, err == store.ErrOwnership, "missing target deleted", err)
 	for _, mode := range []driver.DeletionMode{driver.ConfirmMissingOnly, driver.DeleteOrConfirmMissing} {
 		require.NoError(t, d.WithSelectedDeletion(t.Context(), k, home, mode, selected, confirmClean))
-		err = d.WithDeletion(t.Context(), k, home, mode, func(remove func() error) error {
+		err = d.WithDeletion(t.Context(), k, home, mode, func(remove func() error, missing bool) error {
+			require.That(t, missing, "missing target reported present")
 			require.NoError(t, os.WriteFile(path, []byte("reappeared"), 0600))
 			return remove()
 		})
@@ -164,7 +166,7 @@ func TestAgyDeletionMissingEvidence(t *testing.T) {
 func TestAgyDeletionNotLaunched(t *testing.T) {
 	d, k, home := deletionFixture(t, cleanOK)
 	var late func() error
-	err := d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, func(remove func() error) error {
+	err := d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, func(remove func() error, _ bool) error {
 		late = remove
 		return nil
 	})

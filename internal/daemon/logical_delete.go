@@ -14,7 +14,7 @@ import (
 
 type nativeDeleter interface {
 	OwnsDeletionKey(driver.NativeKey) bool
-	WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(remove func() error) error) error
+	WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run driver.RunDeletion) error
 }
 
 // Only the trusted deletion owner may opt into physical selection. This
@@ -22,7 +22,7 @@ type nativeDeleter interface {
 type selectedNativeDeleter interface {
 	nativeDeleter
 	DeletionSelection(driver.NativeKey) os.FileInfo
-	WithSelectedDeletion(context.Context, driver.NativeKey, string, driver.DeletionMode, os.FileInfo, func(func() error) error) error
+	WithSelectedDeletion(context.Context, driver.NativeKey, string, driver.DeletionMode, os.FileInfo, driver.RunDeletion) error
 }
 
 // Bind confirmation to the exact native owner. File stores use their own mutation path.
@@ -50,13 +50,26 @@ func deletionIncomplete(err error) bool {
 	return errors.As(err, &e) && (e.Reason == "delete_partial" || e.Reason == "delete_unknown")
 }
 
-func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.NativeRef, confirmation string) error {
+// Only a completed physical deletion authorizes the optional Git operation.
+func (s *Server) finishSessionDelete(requested string, row catalog.Logical, physical bool) any {
+	if requested == "" {
+		return nil
+	}
+	var result proto.SessionsDeleteResult
+	if physical && requested == row.CWD && row.ProjectCWD != "" && row.ProjectCWD != row.CWD {
+		result.WorktreeRemoved = s.removeSessionWorktree(row.ProjectCWD, row.CWD, row.Created)
+	}
+	return result
+}
+
+func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.NativeRef, confirmation string) (bool, error) {
 	if confirmation == "" || s.deleteAllHint(row.ID, row.Hidden, m) != confirmation {
-		return logicalUnavailable("delete_changed")
+		return false, logicalUnavailable("delete_changed")
 	}
 	check := func(ctx context.Context) error {
 		return s.index.CheckDeleteAll(ctx, row.ID, m)
 	}
+	var physical bool
 	mutate := func(commit nativeCommit) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -78,8 +91,8 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 			}
 		}
 		// Native deletion can succeed even if releasing the process fails.
-		removed := false
-		run := func(remove func() error) error {
+		confirmed := false
+		run := func(remove func() error, missing bool) error {
 			if check(ctx) != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}
@@ -89,7 +102,8 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 			if err := remove(); err != nil {
 				return err
 			}
-			removed = true
+			confirmed = true
+			physical = !missing
 			if err := commit.record(func() error {
 				return s.index.RecordDeletion(s.ctx, row.ID, m.Key)
 			}); err != nil {
@@ -103,7 +117,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 		} else {
 			err = d.WithDeletion(ctx, m.Key, row.CWD, mode, run)
 		}
-		if removed || errors.Is(err, driver.ErrDeliveryUnknown) {
+		if confirmed || errors.Is(err, driver.ErrDeliveryUnknown) {
 			s.changed()
 		}
 		switch {
@@ -111,7 +125,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 			return nil
 		case errors.Is(err, driver.ErrDeliveryUnknown):
 			return logicalUnavailable("delete_unknown")
-		case removed:
+		case confirmed:
 			return logicalUnavailable("delete_partial")
 		case errors.Is(err, driver.ErrThreadReferenced):
 			return logicalUnavailable("delete_referenced")
@@ -123,5 +137,6 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 			return err
 		}
 	}
-	return s.withLogicalMutation(ctx, row, false, check, mutate)
+	err := s.withLogicalMutation(ctx, row, false, check, mutate)
+	return err == nil && physical, err
 }

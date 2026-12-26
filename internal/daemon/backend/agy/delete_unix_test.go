@@ -48,7 +48,7 @@ db="$HOME/.gemini/antigravity-cli/conversations/$4.db"
 	return d, k, home
 }
 
-func confirmClean(remove func() error) error { return remove() }
+func confirmClean(remove func() error, _ bool) error { return remove() }
 
 func checkCleanCalls(t *testing.T, home string, n int) {
 	t.Helper()
@@ -81,7 +81,7 @@ func TestAgyDeletionWithSiblingWriter(t *testing.T) {
 	// must also be able to open the sibling during the daemon callback.
 	err = d.NewMetadataWalk()(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
 		require.That(t, m.Key == other, "unexpected metadata", m)
-		return d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, func(remove func() error) error {
+		return d.WithDeletion(t.Context(), k, "/tmp/work", driver.DeleteExisting, func(remove func() error, _ bool) error {
 			require.NoError(t, d.ProbeMetadata(t.Context(), other))
 			return remove()
 		})
@@ -148,7 +148,7 @@ echo 'Warning: update conversation_summaries.db: database is locked'; exit 1`, "
 				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
 				defer cancel()
 			}
-			err := d.WithDeletion(ctx, k, "/tmp/work", driver.DeleteExisting, func(remove func() error) error {
+			err := d.WithDeletion(ctx, k, "/tmp/work", driver.DeleteExisting, func(remove func() error, _ bool) error {
 				if err := remove(); err != nil {
 					return err
 				}

@@ -38,21 +38,21 @@ func (s *Server) mutationWriterBlocked(m catalog.NativeRef) bool {
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
 // Only the original instance can supply the storage namespace and locator.
-func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m catalog.NativeRef, selected *session.MutationIdentity) error {
+func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m catalog.NativeRef, selected *session.MutationIdentity) (bool, error) {
 	if d := s.missingFileOwner(ctx, m); d != nil {
-		return s.confirmMissingFile(ctx, row, m, d, false)
+		return false, s.confirmMissingFile(ctx, row, m, d, false)
 	}
 	// A writer may flush on close, but must not replace or truncate the
 	// selected history. Keep the file alias's earlier selection if present.
 	d := s.fileDeleteOwner(m)
 	if d == nil {
-		return logicalUnavailable("native_owner_unavailable")
+		return false, logicalUnavailable("native_owner_unavailable")
 	}
 	if selected == nil {
 		rel := d.RelativeFile(m.Key)
 		identity, err := session.CaptureMutationIdentity(filepath.Join(d.Namespace(), rel))
 		if err != nil {
-			return logicalUnavailable("unverified_identity")
+			return false, logicalUnavailable("unverified_identity")
 		}
 		selected = &identity
 	}
@@ -85,7 +85,8 @@ func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m c
 		}
 		return err
 	}
-	return s.withLogicalMutation(ctx, row, false, check, mutate)
+	err := s.withLogicalMutation(ctx, row, false, check, mutate)
+	return err == nil, err
 }
 
 func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.NativeRef, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {

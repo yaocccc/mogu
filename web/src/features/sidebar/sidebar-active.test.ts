@@ -316,7 +316,7 @@ it.each([
   const { ui } = await import('@/stores/ui')
   const logicalId = 'logical-A'
   const sidebar = await mountSidebar()
-  await env.reply(Methods.SessionsList, { sessions: [sum(file, { logicalId, nativeDelete, name: 'A' })] })
+  await env.reply(Methods.SessionsList, { sessions: [sum(file, { logicalId, nativeDelete, name: 'A', projectCwd: '/p' })] })
   await sidebar.get('[data-testid="history-more"]').trigger('click')
   const hiding = method === Methods.SessionsHide
   const remove = document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!
@@ -328,11 +328,16 @@ it.each([
   } else remove.click()
   const tab = env.sessions.openSession({ logicalId, file, cwd: '/p' })!
   const dialog = ui.layers[0].props
+  expect(dialog.extra).toBeUndefined()
   expect([dialog.title, dialog.message, dialog.confirm]).toEqual(hiding
     ? ['Archive this session?', 'The native history is kept. Restore the session from Archived in the session picker.', 'Archive']
     : ['Delete session?', '“A” and its file are deleted permanently.', 'Delete'])
   expect(env.sock().methods()).not.toContain(method)
   const done = (dialog.run as () => Promise<void>)()
+  if (!hiding) {
+    expect(env.pending(method)).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(3000)
+  }
   expect(env.pending(method)?.params).toEqual(file ? { file } : { logicalId })
   await env.reply(method, {})
   await done
@@ -340,14 +345,97 @@ it.each([
   sidebar.unmount()
 })
 
+it('hides a linked session during Undo and only deletes the confirmed worktree on explicit choice', async () => {
+  vi.useFakeTimers()
+  const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }])
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const sidebar = await mountSidebar()
+  const toasts = mount((await import('@/features/notices/Toasts.vue')).default)
+  const cwd = '/trees/linked topic'
+  const logicalId = 'linked'
+  await env.reply(Methods.SessionsList, { sessions: [sum('/log', { logicalId, cwd, projectCwd: '/p', name: 'Topic' })] })
+  async function confirm() {
+    await sidebar.get('[data-testid="history-more"]').trigger('click')
+    document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!.click()
+    const layer = ui.layers[0]
+    closeLayer()
+    return mount(layer.component, { props: layer.props })
+  }
+  const first = await confirm()
+  expect(first.text()).toContain(cwd)
+  expect(first.text()).toMatch(/uncommitted.*branch/i)
+  expect(first.get('[data-testid="confirm-yes"]').text()).toBe('Delete session only')
+  const tab = env.sessions.openSession({ logicalId, file: '/log', cwd })!
+  await first.get('[data-testid="confirm-yes"]').trigger('click')
+  first.unmount()
+  expect(sidebar.find('[data-testid="history-more"]').exists()).toBe(false)
+  expect(sidebar.find('[data-testid="active-entry"]').exists()).toBe(false)
+  await vi.advanceTimersByTimeAsync(2999)
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  await toasts.get('button').trigger('click')
+  await vi.advanceTimersByTimeAsync(1)
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  expect(sidebar.find('[data-testid="active-entry"]').exists()).toBe(true)
+  const second = await confirm()
+  await second.get('[data-testid="confirm-extra"]').trigger('click')
+  second.unmount()
+  await vi.advanceTimersByTimeAsync(2999)
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(env.pending(Methods.SessionsDelete)?.params).toEqual({ logicalId, removeWorktree: cwd })
+  await env.reply(Methods.SessionsDelete, {})
+  expect(env.sessions.getTab(tab.id)).toBeUndefined()
+  expect(ui.toasts.at(-1)).toMatchObject({ level: 'warning', text: 'Session deleted, worktree not removed' })
+  sidebar.unmount()
+  toasts.unmount()
+})
+
+it('cancels on daemon change and keeps the archived deleteAll target fixed across the delay', async () => {
+  vi.useFakeTimers()
+  const env = await boot()
+  const { connection } = await import('@/stores/connection')
+  const { askDelete, tabTarget } = await import('./actions')
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const { language } = await import('@/lib/i18n')
+  language.value = 'zh'
+  const logicalId = 'old'
+  const tab = env.sessions.openSession({ logicalId, file: '/log', cwd: '/tree' })!
+  env.daemonStore.daemon.live = [live('h', '/log', 'idle', { logicalId, hidden: true, deleteAll: 'members', projectCwd: '/p', cwd: '/tree' })]
+  const target = tabTarget(tab, 'A')!
+  askDelete(target)
+  const stale = ui.layers[0].props
+  closeLayer()
+  const run = (stale.extra as { run: () => Promise<void> }).run
+  const canceled = run()
+  connection.generation++
+  await vi.advanceTimersByTimeAsync(3000)
+  await canceled
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  expect(ui.toasts).toHaveLength(0)
+  askDelete(target)
+  const dialog = ui.layers[0].props
+  expect(dialog.confirm).toBe('仅删除会话')
+  expect(dialog.extra).toMatchObject({ label: '连同工作树删除' })
+  target.logicalId = 'other'
+  target.worktree = '/other'
+  const done = (dialog.extra as { run: () => Promise<void> }).run()
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(env.pending(Methods.SessionsDelete)?.params).toEqual({ archivedId: logicalId, deleteAll: 'members', removeWorktree: '/tree' })
+  await env.reply(Methods.SessionsDelete, { worktreeRemoved: true })
+  await done
+  expect(ui.toasts.at(-1)?.level).toBe('success')
+  expect(env.sessions.getTab(tab.id)).toBeUndefined()
+})
+
 it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers hiding separately for %s', async (reason) => {
   const env = await boot([], { })
+  vi.useFakeTimers()
   const { askDelete, tabTarget } = await import('./actions')
   const { ui, closeLayer } = await import('@/stores/ui')
   const { daemon } = await import('@/stores/daemon')
   const logicalId = 'mixed'
   const tab = env.sessions.openSession({ logicalId, file: '', cwd: '/p' })!
-  daemon.live = [live('handle', '', 'idle', { logicalId, deleteAll: 'members' })]
+  daemon.live = [live('handle', '', 'idle', { logicalId, deleteAll: 'members', projectCwd: '/root' })]
   askDelete(tabTarget(tab, 'A'))
   const layer = ui.layers[0]
   expect(layer.props.message).toContain('all native histories')
@@ -355,6 +443,7 @@ it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers h
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   closeLayer()
   const deleting = (layer.props.run as () => Promise<void>)()
+  await vi.advanceTimersByTimeAsync(3000)
   const request = env.pending(Methods.SessionsDelete)!
   expect(request.params).toEqual({ logicalId, deleteAll: 'members' })
   env.sock().push({ id: request.id, error: { code: 'unavailable', reason, message: 'refused' } })

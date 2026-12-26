@@ -308,7 +308,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "running"}))
 	press(t, m, key(tea.KeyDown), key(tea.KeyDelete))
 	mustContain(t, m, "删除会话", "Elsewhere")
-	press(t, m, key('y'))
+	drain(t, m, m.update(deleteTimer(t, m, key('y'))))
 	var dp proto.SessionsDeleteParams
 	viewRequest(t, d, proto.MethodSessionsDelete, &dp)
 	require.That(t, !dp.Force && dp.File == "/sessions/b.jsonl", dp)
@@ -346,7 +346,7 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 				reason := render.Variant(action == "other", "unverified_identity", "logical_session_required")
 				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: reason}
 			})
-			drain(t, m, m.remove(target{file: "/history", logicalID: id}))
+			drain(t, m, m.remove(target{file: "/history", logicalID: id}, ""))
 			f := req(t, d)
 			require.That(t, f.Method == proto.MethodSessionsDelete, f.Method)
 			if action == "noID" {
@@ -403,7 +403,8 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	press(t, m, key('n'))
 	noQueuedRequest(t, d)
 	typeText(t, m, "/delete")
-	press(t, m, key(tea.KeyEnter), key('y'))
+	press(t, m, key(tea.KeyEnter))
+	drain(t, m, m.update(deleteTimer(t, m, key('y'))))
 	var dp proto.SessionsDeleteParams
 	viewRequest(t, d, proto.MethodSessionsDelete, &dp)
 	require.That(t, dp.File == "/sessions/a.jsonl" && !dp.Force, dp)

@@ -14,7 +14,7 @@ import { t } from '@/lib/i18n'
 import { scrollThumb } from '@/lib/scroll'
 import { ActionMenu, BrandIcon, ConfirmDialog, ListBox, Modal, resolveBrandMark } from '@/ui'
 import { listStep } from '@/ui/keys'
-import { canDelete, clearArchive, rowTarget, sessionMenu } from './actions'
+import { canDelete, clearArchive, deletionPending, rowTarget, sessionMenu } from './actions'
 import { keyOf, threadRows, type HistoryRow } from './history'
 
 /** /resume: browse current, cross-project or archived sessions. */
@@ -143,8 +143,9 @@ const serverSearch = computed(() => !!query.value)
 const searching = computed(() => serverSearch.value && pending.value)
 const rows = computed(() => {
   const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
-  if (archived.value && !serverSearch.value) return archiveRows(list, waiting.value)
-  return threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
+  const result = archived.value && !serverSearch.value ? archiveRows(list, waiting.value)
+    : threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
+  return result.filter(row => !deletionPending(row.summary))
 })
 
 // No matches are not proof of an empty archive. Only a successful deletion
@@ -165,7 +166,7 @@ async function askClear() {
     try {
       const sessions = await archiveSnapshot(current)
       if (!sessions || !current()) return
-      snapshot = archiveRows(sessions)
+      snapshot = archiveRows(sessions).filter(row => !deletionPending(row.summary))
     } catch {
       if (current()) toast('error', t('Could not load the complete archive. Try again.', '无法完整加载归档，请重试。'))
       return

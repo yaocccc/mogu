@@ -105,7 +105,7 @@ func (c cleanCommand) run(ctx context.Context, sc store.Scope, k driver.NativeKe
 	return driver.ErrDeliveryUnknown
 }
 
-func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, _ string, mode driver.DeletionMode, run func(func() error) error) error {
+func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, _ string, mode driver.DeletionMode, run driver.RunDeletion) error {
 	return d.withDeletion(ctx, k, mode, nil, false, run)
 }
 
@@ -114,7 +114,7 @@ func (d *Driver) DeletionSelection(k driver.NativeKey) os.FileInfo {
 	return info
 }
 
-func (d *Driver) WithSelectedDeletion(ctx context.Context, k driver.NativeKey, _ string, mode driver.DeletionMode, selected os.FileInfo, run func(func() error) error) error {
+func (d *Driver) WithSelectedDeletion(ctx context.Context, k driver.NativeKey, _ string, mode driver.DeletionMode, selected os.FileInfo, run driver.RunDeletion) error {
 	return d.withDeletion(ctx, k, mode, selected, true, run)
 }
 
@@ -124,7 +124,7 @@ func sameOrGrown(selected, current os.FileInfo) bool {
 
 // Only an open handle supplies an earlier selection. A failed selection
 // on that handle must never authorize a newly appeared file.
-func (d *Driver) withDeletion(ctx context.Context, k driver.NativeKey, mode driver.DeletionMode, selected os.FileInfo, fromHandle bool, run func(func() error) error) error {
+func (d *Driver) withDeletion(ctx context.Context, k driver.NativeKey, mode driver.DeletionMode, selected os.FileInfo, fromHandle bool, run driver.RunDeletion) error {
 	command, ok := d.cleanCommand(k)
 	if !ok || mode > driver.ConfirmMissingOnly {
 		return driver.ErrDeleteUnsupported
@@ -174,7 +174,7 @@ func (d *Driver) withDeletion(ctx context.Context, k driver.NativeKey, mode driv
 		err = command.run(ctx, sc, k, current)
 		cleaned = err == nil
 		return err
-	})
+	}, before == nil)
 	if allowed { // No removal requested: invalidate any retained callback.
 		allowed = false
 		if err == nil {

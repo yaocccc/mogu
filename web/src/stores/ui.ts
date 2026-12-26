@@ -38,6 +38,7 @@ export interface Toast {
   /** Optional title in front of the text (e.g. the session of a notice). */
   title?: string
   until: number
+  undo?: () => void
 }
 
 export interface Layer {
@@ -195,12 +196,17 @@ watch(language, applyLanguage)
 
 const toastTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-export function toast(level: ToastLevel, text: string, opts: { title?: string; ms?: number } = {}): string {
+export function toast(level: ToastLevel, text: string, opts: { title?: string; ms?: number; undo?: () => void } = {}): string {
   const ms = opts.ms ?? (level === 'error' ? 8000 : level === 'warning' ? 6000 : 3500)
   const id = localId('toast')
-  ui.toasts.push({ id, level, text, title: opts.title, until: Date.now() + ms })
-  if (ui.toasts.length > 5) dismissToast(ui.toasts[0].id)
-  toastTimers.set(id, setTimeout(() => dismissToast(id), ms))
+  ui.toasts.push({ id, level, text, title: opts.title, until: Date.now() + ms, undo: opts.undo })
+  if (ui.toasts.length > 5) {
+    // A burst of notices must not evict an available Undo action.
+    const notices = ui.toasts.filter(item => !item.undo)
+    if (notices.length > 5) dismissToast(notices[0].id)
+  }
+  // An undo action has its own deadline; dismiss it together with the action.
+  if (!opts.undo) toastTimers.set(id, setTimeout(() => dismissToast(id), ms))
   return id
 }
 
