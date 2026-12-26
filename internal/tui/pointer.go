@@ -157,5 +157,5 @@ func (m *Model) sidebarPointer(x, y int) string {
 	}
 	open := y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows
 	history := y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows
-	return targetPointer((open || history) && y < m.height-1 || layout.NewHit(y) || layout.HomeHit(y) || y >= 0 && y == layout.HistoryHeader)
+	return targetPointer((open || history) && y < m.height-1 || layout.NewHit(y) || layout.HomeHit(y) || layout.InboxHit(y) || y >= 0 && y == layout.HistoryHeader)
 }

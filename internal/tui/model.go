@@ -348,6 +348,9 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	m.settleThemePreview()
 	m.syncInspector()
 	m.syncSelection()
+	if p := m.top(); p != nil && p.tag == "inbox" {
+		m.syncInbox(p)
+	}
 	m.usageValid()
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()

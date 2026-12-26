@@ -9,6 +9,8 @@ import { t } from '@/lib/i18n'
 import Composer from '@/features/composer/Composer.vue'
 import EmptyMain from '@/features/dashboard/EmptyMain.vue'
 import PendingHint from '@/features/dialogs/PendingHint.vue'
+import Inbox from '@/features/inbox/Inbox.vue'
+import { inboxTitle, onInbox } from '@/features/inbox/navigation'
 import InspectorFrame from '@/features/inspector/InspectorFrame.vue'
 import ExtensionStrip from '@/features/notices/ExtensionStrip.vue'
 import Toasts from '@/features/notices/Toasts.vue'
@@ -106,7 +108,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
     <!-- Main column -->
     <main ref="main" class="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-      <MainHeader />
+      <MainHeader :page-title="onInbox ? inboxTitle : undefined" />
       <div
         v-if="connection.state === 'reconnecting'"
         data-testid="reconnecting"
@@ -117,9 +119,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         <button class="underline" @click="retryNow">{{ t('Retry now', '立即重试') }}</button>
         <button class="underline" data-testid="reconnecting-switch" @click="openDaemonPanel">{{ t('Switch daemon', '切换 daemon') }}</button>
       </div>
-      <PendingHint />
+      <PendingHint v-if="!onInbox" />
       <div class="mg-message-area relative min-h-0 flex-1">
-        <EmptyMain v-if="onHome" />
+        <Inbox v-if="onInbox" />
+        <EmptyMain v-else-if="onHome" />
         <TranscriptSkeleton v-else-if="!tab || loading" />
         <EmptySession v-else-if="empty" :tab="tab" />
         <TranscriptView v-else :items="items" :session="tab?.session ?? ''" :readonly="false" />

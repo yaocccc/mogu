@@ -9,7 +9,7 @@ import { usePref } from '@/stores/prefs'
 import { activeHosts, activity, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { backendIdentityOf, backendTooltipOf, daemon, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
-import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
 import { closeDrawer, openLayer } from '@/stores/ui'
@@ -20,6 +20,7 @@ import { baseName, oneLine, knownSummaryTitle, trimDir } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { type MenuEntry, ConfirmDialog, Icon, IconButton, resolveBrandMark } from '@/ui'
 import DaemonSwitcher from '@/features/daemons/DaemonSwitcher.vue'
+import { inboxEntry, onInbox, showDashboard } from '@/features/inbox/navigation'
 import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
@@ -352,7 +353,8 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
       <button
         v-for="row in [
           { id: 'new-session', icon: 'plus' as const, title: t('New session', '新会话'), selected: draftViewed, run: startDraft },
-          { id: 'open-home', icon: 'home' as const, title: t('Home', '首页'), selected: onHome, run: showHome },
+          { id: 'open-home', icon: 'home' as const, title: t('Home', '首页'), selected: onHome && !onInbox, run: showDashboard },
+          inboxEntry,
         ]" :key="row.id"
         class="flex min-h-9 w-full items-center gap-3 rounded-control px-3 text-control hover:bg-hover max-md:min-h-11"
         :class="row.selected && 'bg-hover'" :aria-current="row.selected ? 'page' : undefined"
@@ -360,6 +362,8 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
       >
         <Icon :name="row.icon" :size="20" aria-hidden="true" />
         <span :data-testid="row.id + '-label'">{{ row.title }}</span>
+        <span v-if="'count' in row && row.count" data-testid="inbox-count" :title="row.hint"
+          class="ml-auto min-w-5 rounded-full bg-accent-soft px-1.5 text-meta font-medium tabular-nums text-accent">{{ row.count }}</span>
         <span v-if="row.id === 'new-session' && hasWorkspaceDraft" data-testid="draft-dot"
           class="size-1.5 shrink-0 rounded-full bg-accent" :title="t('Unsent draft', '有未发送的草稿')">
           <span class="sr-only">{{ t('Unsent draft', '有未发送的草稿') }}</span>

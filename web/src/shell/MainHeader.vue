@@ -18,8 +18,9 @@ import HeaderMenu from './HeaderMenu.vue'
  * The session title opens the menu on both layouts. Git status
  * and sync controls are desktop-only.
  */
+const props = defineProps<{ pageTitle?: string }>()
 const tab = activeTab
-const title = computed(() => tab.value ? tabTitle(tab.value) : t('Home', '首页'))
+const title = computed(() => tab.value ? tabTitle(tab.value) : props.pageTitle || t('Home', '首页'))
 const showSession = computed(() => !narrow.value || !ui.drawerOpen)
 const meta = computed(() => tab.value?.snapshot?.meta)
 const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || (tab.value ? '' : chatCwd()))
@@ -92,7 +93,7 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>
         <span
-          v-if="project"
+          v-if="project && !pageTitle"
           class="max-w-64 shrink-[2] truncate text-meta text-muted max-md:max-w-[40%] max-md:shrink-0"
           :title="cwd"
           data-testid="header-project"

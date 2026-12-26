@@ -4,6 +4,7 @@
  */
 export const icons: Record<string, string[]> = {
   home: ['M5 10.5 12 5l7 5.5V19h-5v-5h-4v5H5z'],
+  inbox: ['M5 13 8 5h8l3 8v6H5z', 'M5 13h4l1.5 2.5h3L15 13h4'],
   plus: ['M12 5v14', 'M5 12h14'],
   x: ['M18 6 6 18', 'M6 6l12 12'],
   menu: ['M3 8h18', 'M3 16h11'],

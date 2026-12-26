@@ -53,6 +53,8 @@ type SidebarContext struct {
 	ProjectCount int
 
 	NewKey, HomeKey, ResumeKey string
+	InboxLabel                 string
+	InboxHover                 bool
 	OpenHover, ResumeHover     bool
 	HistoryActions             HistoryAction
 	HistoryHover               HistoryAction
@@ -91,7 +93,7 @@ type SidebarLayout struct {
 	OpenStart, OpenCount, OpenOffset int
 	// UsageRow is the pinned footer row (daemon selector and plan usage; see
 	// SidebarFooterCellsFor), or -1 when the sidebar is too low.
-	NewRow, HomeRow, UsageRow                                      int
+	NewRow, HomeRow, InboxRow, UsageRow                            int
 	HistoryStart, HistoryCount, HistoryOffset                      int
 	HistoryVisible, HistoryTotal                                   int // Content rows including any gap and actions.
 	PluginRow, PluginStart, PluginCount, PluginOffset, PluginTotal int
@@ -108,6 +110,12 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	if bottom >= 5 {
 		bottom--
 		usageRow = bottom
+	}
+	// Inbox replaces the padding below Home when space permits.
+	activeRows := min(context.OpenCount, 1) * SidebarSessionRows
+	showInbox := context.InboxLabel != "" && bottom > navEnd+activeRows
+	if showInbox {
+		navEnd++
 	}
 	// Keep the plugin budget independent of how the two lists share space.
 	divider := Variant(usageRow >= 0, 1, 0)
@@ -131,7 +139,6 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	}
 	room = max(0, end-navEnd)
 	// Reserve a whole active card before allocating the recent window.
-	activeRows := min(context.OpenCount, 1) * SidebarSessionRows
 	available := max(0, room-activeRows)
 	actions := context.HistoryActions&(HistoryMore|HistoryLess) != 0 && len(context.History) > 0
 	available = max(0, available-Variant(actions, 1, 0))
@@ -161,14 +168,15 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	showOpen := take(1)
 	showHistory := take(1)
 	sectionGap := showHistory && take(1)
-	padded := take(2)
+	padded := take(Variant(showInbox, 1, 2))
 	openGap := context.OpenCount > 0 && take(1)
 	historyGap := showHistory && take(1)
 	actionGap := actions && take(1)
 
 	newRow := projectEnd + Variant(padded, 1, 0)
 	homeRow := newRow + 1
-	openStart := homeRow + 1 + Variant(padded, 1, 0)
+	inboxRow := Variant(showInbox, homeRow+1, -1)
+	openStart := homeRow + 1 + Variant(showInbox || padded, 1, 0)
 	openHeader, historyHeader := -1, -1
 	if showOpen {
 		openHeader = openStart
@@ -205,7 +213,7 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		PluginOffset: min(max(0, context.PluginScroll), pluginTotal-pluginCount),
 		HistoryStart: historyStart, HistoryCount: historyCount,
 		HistoryOffset: offset, HistoryVisible: visible, HistoryTotal: total,
-		NewRow: newRow, HomeRow: homeRow, navPadding: padded,
+		NewRow: newRow, HomeRow: homeRow, InboxRow: inboxRow, navPadding: padded,
 	}
 }
 
@@ -217,8 +225,12 @@ func (l SidebarLayout) NewHit(y int) bool {
 	return y == l.NewRow || l.navPadding && y == l.NewRow-1
 }
 
+func (l SidebarLayout) InboxHit(y int) bool {
+	return l.InboxRow >= 0 && y == l.InboxRow
+}
+
 func (l SidebarLayout) HomeHit(y int) bool {
-	return l.HomeRow >= 0 && (y == l.HomeRow || l.navPadding && y == l.HomeRow+1 && y < l.OpenStart+l.emptyRows/2 && y != l.UsageRow)
+	return l.HomeRow >= 0 && (y == l.HomeRow || l.InboxRow < 0 && l.navPadding && y == l.HomeRow+1 && y < l.OpenStart+l.emptyRows/2 && y != l.UsageRow)
 }
 
 // DisplayPath abbreviates paths inside home (the daemon host's home
@@ -271,6 +283,7 @@ func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, he
 	v.project()
 	v.nav(v.layout.NewRow, ctx.NewKey, ctx.NewSelected, ctx.NewHover)
 	v.nav(v.layout.HomeRow, ctx.HomeKey, ctx.HomeSelected, ctx.HomeHover)
+	v.nav(v.layout.InboxRow, "", false, ctx.InboxHover)
 	v.nav(v.layout.OpenHeader, "", false, ctx.OpenHover)
 	v.open(sessions)
 
@@ -323,6 +336,10 @@ func (v *sidebarView) nav(y int, key string, selected, hover bool) {
 	room := width - keyWidth - Variant(key != "", 2, 0)
 	var line string
 	switch y {
+	case v.layout.InboxRow:
+		color := workbenchColor(v.theme.Text)
+		icon := workbenchStyle("▤", Variant(hover, workbenchAccent(v.theme), color), hover)
+		line = fit(icon+" "+workbenchStyle(oneLine(v.ctx.InboxLabel), color, false), room)
 	case v.layout.OpenHeader:
 		line = workbenchStyle(fit(tr(v.theme, "Active", "活跃会话"), room), v.colors.accent, false)
 	case v.layout.HistoryHeader:

@@ -13,7 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The sidebar shows the project header, New session and Home,
+// The sidebar shows the project header, New session, Home and Inbox,
 // open-session cards, threaded RECENTS for the current project and the
 // workspace's plugin panel. Active includes open tabs, watched hosts and
 // newly reported questions. Glue here maps state onto
@@ -157,7 +157,7 @@ func liveTitle(s proto.SessionInfo) string {
 	return sessionTitle(s.Name, s.Title, s.NativeID, s.LogicalID, s.Session)
 }
 
-// The sidebar keyboard order is project, New session, Home, Active, Recents.
+// The sidebar keyboard order is project, New session, Home, Inbox, Active, Recents.
 type sideChoices struct {
 	draft   *tab // exact tab reached via New in the selected workspace
 	recent  []sideEntry
@@ -218,6 +218,7 @@ const (
 	sideProject = iota
 	sideNew
 	sideHome
+	sideInbox
 	sideOpen
 )
 
@@ -400,6 +401,8 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		return m.newDraft()
 	case i == sideHome && confirm:
 		return m.goHome()
+	case i == sideInbox && confirm:
+		return m.openInbox()
 	case i >= s.recentStart() && i < s.actionStart():
 		e := s.recent[i-s.recentStart()]
 		if confirm {
@@ -453,7 +456,7 @@ func (m *Model) inSideContent(x int) bool {
 // Navigation and section headers include the left cell of the highlight.
 func (m *Model) inSidebarRow(l render.SidebarLayout, x, y int) bool {
 	start, width := m.sideContent()
-	padded := l.NewHit(y) || l.HomeHit(y) || y >= 0 && (y == l.OpenHeader || y == l.HistoryHeader)
+	padded := l.NewHit(y) || l.HomeHit(y) || l.InboxHit(y) || y >= 0 && (y == l.OpenHeader || y == l.HistoryHeader)
 	return width > 0 && x < start+width && (x >= start || x == start-1 && padded)
 }
 
@@ -478,6 +481,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
 		Home:         ws.info.Home,
+		InboxLabel:   m.tr("Inbox", "收件箱"),
 		HomeSelected: m.showDashboard(m.cur),
 		NewKey:       m.keyLabel("app.session.new"),
 		HomeKey:      m.keyLabel("mogu.session.home"),
@@ -548,6 +552,8 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			ctx.FocusRow = layout.ProjectRow + 1
 		case m.choice == sideHome:
 			ctx.FocusRow = max(0, layout.HomeRow+1)
+		case m.choice == sideInbox:
+			ctx.FocusRow = max(0, layout.InboxRow+1)
 		case m.choice == sideNew:
 			ctx.FocusRow = max(0, layout.NewRow+1)
 		case i >= len(entries):
@@ -579,6 +585,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.OpenHover = y >= 0 && y == layout.OpenHeader
 		ctx.ResumeHover = y >= 0 && y == layout.HistoryHeader
 		ctx.HomeHover = layout.HomeHit(y)
+		ctx.InboxHover = layout.InboxHit(y)
 		ctx.NewHover = layout.NewHit(y)
 		if y >= 0 && y == layout.HistoryActionRow {
 			start, width := m.sideContent()
@@ -884,6 +891,8 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 		return m.openResume(false)
 	case layout.HomeHit(y):
 		return m.goHome()
+	case layout.InboxHit(y):
+		return m.openInbox()
 	case layout.NewHit(y):
 		return m.newDraft()
 	}
