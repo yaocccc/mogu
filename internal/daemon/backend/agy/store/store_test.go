@@ -1497,3 +1497,162 @@ func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
 		require.That(t, len(seen3) == 0, seen3)
 	})
 }
+
+func makeMultipartUserStep(parts ...string) []byte {
+	var body pb
+	for _, part := range parts {
+		body = body.msg(3, pb{}.str(1, part))
+	}
+	return pb{}.uint(1, 14).uint(4, 3).msg(19, body)
+}
+
+func TestStoreFastPathRecordDetectionEquivalence(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	const maxToolTextBytes = 256 << 10
+	cases := []struct {
+		name         string
+		step1Payload []byte
+		step1Type    int
+		wantRecords  int // excluding thinking-only step 2
+	}{
+		{
+			name:         "spaces_256KiB_then_X",
+			step1Payload: makeUserStep(strings.Repeat(" ", maxToolTextBytes) + "X"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multipart_split_ansi_escape",
+			step1Payload: makeMultipartUserStep("\x1b[", "31m"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "control_prefix_shifts_X_into_256KiB_window",
+			step1Payload: makeUserStep("\x00" + strings.Repeat(" ", maxToolTextBytes-1) + "X"),
+			step1Type:    14,
+			wantRecords:  2,
+		},
+		{
+			name:         "multipart_spaces_256KiB_then_X",
+			step1Payload: makeMultipartUserStep(strings.Repeat(" ", maxToolTextBytes), "X"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multipart_split_ansi_with_visible_text",
+			step1Payload: makeMultipartUserStep("\x1b[3", "1mvisible\x1b[0m"),
+			step1Type:    14,
+			wantRecords:  2,
+		},
+		{
+			name:         "bidi_and_control_only_user_step",
+			step1Payload: makeUserStep("\u202e\x00\x7f   \t\n"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "ansi_only_planner_answer",
+			step1Payload: makePlannerStep("still thinking", "\x1b[31m\x1b[0m"),
+			step1Type:    15,
+			wantRecords:  1,
+		},
+		{
+			name:         "spaces_only_planner_answer_is_nonempty",
+			step1Payload: makePlannerStep("", "   "),
+			step1Type:    15,
+			wantRecords:  2,
+		},
+		{
+			name:         "invalid_utf8_user_step",
+			step1Payload: pb{}.uint(1, 14).uint(4, 3).msg(19, pb{}.bytes(2, []byte{0xff, 0xfe, 'a'})),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multibyte_utf8_boundary_after_spaces",
+			step1Payload: makeUserStep(strings.Repeat(" ", maxToolTextBytes-2) + "世"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multibyte_utf8_fits_at_exact_boundary",
+			step1Payload: makeUserStep(strings.Repeat(" ", maxToolTextBytes-3) + "世"),
+			step1Type:    14,
+			wantRecords:  2,
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("conv-fp-eq-%d", i)
+			db := createConvDB(t, root, id, "/proj/eq", 17, true)
+			_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("hello"))
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, ?, 3, ?)`, tc.step1Type, tc.step1Payload)
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("pondering", ""))
+			require.NoError(t, err)
+			// Also append a trailing normal user record (step 3) so fixed-span Through checks
+			// both mid-conversation and post-Through fast-path detection.
+			_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 14, 3, ?)`, makeUserStep("tail"))
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+
+			k, err := sc.Key(id)
+			require.NoError(t, err)
+
+			// 1. Full projection vs full ReadHistory must match identically.
+			full, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.Thatf(t, len(full.History.Records) == tc.wantRecords+1, "full records=%d want %d", len(full.History.Records), tc.wantRecords+1)
+
+			histFull, err := st.ReadHistory(t.Context(), k, driver.Span{})
+			require.NoError(t, err)
+			require.Thatf(t, histFull.Through == full.History.Through && histFull.Fingerprint == full.History.Fingerprint && len(histFull.Records) == len(full.History.Records),
+				"ReadHistory mismatch: hist=(%s,%s,%d) full=(%s,%s,%d)",
+				histFull.Through, histFull.Fingerprint, len(histFull.Records),
+				full.History.Through, full.History.Fingerprint, len(full.History.Records))
+
+			// 2. Fixed-span read using returned Through + Fingerprint (both full tip and step-0 prefix).
+			fixedFull, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: full.History.Through, Fingerprint: full.History.Fingerprint}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.That(t, fixedFull.History.Fingerprint == full.History.Fingerprint && len(fixedFull.History.Records) == len(full.History.Records), fixedFull.History)
+
+			fixedHist, err := st.ReadHistory(t.Context(), k, driver.Span{Through: full.History.Through, Fingerprint: full.History.Fingerprint})
+			require.NoError(t, err)
+			require.That(t, fixedHist.Fingerprint == full.History.Fingerprint, fixedHist)
+
+			// 3. Exact review reproduction without trailing step-3 (step-2 thinking-only is last step).
+			idShort := fmt.Sprintf("conv-fp-short-%d", i)
+			db2 := createConvDB(t, root, idShort, "/proj/eq", 17, true)
+			_, err = db2.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("hello"))
+			require.NoError(t, err)
+			_, err = db2.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, ?, 3, ?)`, tc.step1Type, tc.step1Payload)
+			require.NoError(t, err)
+			_, err = db2.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("pondering", ""))
+			require.NoError(t, err)
+			require.NoError(t, db2.Close())
+
+			kShort, err := sc.Key(idShort)
+			require.NoError(t, err)
+			shortFull, err := st.ReadProjectedSpan(t.Context(), kShort, driver.Span{}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.Thatf(t, len(shortFull.History.Records) == tc.wantRecords, "short records=%d want %d", len(shortFull.History.Records), tc.wantRecords)
+
+			shortFixed, err := st.ReadProjectedSpan(t.Context(), kShort, driver.Span{Through: shortFull.History.Through, Fingerprint: shortFull.History.Fingerprint}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.That(t, shortFixed.History.Fingerprint == shortFull.History.Fingerprint && shortFixed.History.Through == shortFull.History.Through, shortFixed.History)
+
+			// 4. Incremental read After step-0 must match full minus step-0.
+			inc, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-0"}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.Thatf(t, len(inc.History.Records) == len(full.History.Records)-1 && inc.History.Fingerprint == full.History.Fingerprint,
+				"inc mismatch: got (%d,%s) want (%d,%s)", len(inc.History.Records), inc.History.Fingerprint, len(full.History.Records)-1, full.History.Fingerprint)
+		})
+	}
+}

@@ -14,34 +14,49 @@ var ansiPattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(
 // PromptText is the same bounded user projection for live and stored input.
 func PromptText(s string) string { return Sanitize(s, maxToolTextBytes) }
 
-// hasNonEmptySanitized reports whether Sanitize(string(b), maxToolTextBytes)
+// hasNonEmptySanitized reports whether Sanitize(string(b), maxBytes)
 // (optionally whitespace-trimmed) is non-empty without allocating a string copy
-// for typical valid UTF-8 payloads. Matches msg.text's utf8.Valid gate.
-func hasNonEmptySanitized(b []byte, trimSpace bool) bool {
+// for typical valid UTF-8 payloads. Matches msg.text's utf8.Valid gate and is
+// semantically identical to Sanitize(string(b), maxBytes).
+func hasNonEmptySanitized(b []byte, maxBytes int, trimSpace bool) bool {
 	if len(b) == 0 || !utf8.Valid(b) {
 		return false
 	}
-	for i := 0; i < len(b); {
+	limit := len(b)
+	if maxBytes > 0 && limit > maxBytes {
+		limit = maxBytes
+	}
+	clean := true
+	for i := 0; i < limit; {
 		c := b[i]
-		if c == '\x1b' {
-			break
-		}
 		if c < utf8.RuneSelf {
 			if (c >= 0x20 && c != 0x7f) || c == '\n' || c == '\t' {
 				if !trimSpace || (c != ' ' && c != '\n' && c != '\t') {
 					return true
 				}
+				i++
+				continue
 			}
-			i++
-			continue
+			clean = false
+			break
 		}
 		r, size := utf8.DecodeRune(b[i:])
-		if !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) && (!trimSpace || !unicode.IsSpace(r)) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			clean = false
+			break
+		}
+		if maxBytes > 0 && i+size > maxBytes {
+			break
+		}
+		if !trimSpace || !unicode.IsSpace(r) {
 			return true
 		}
 		i += size
 	}
-	s := Sanitize(string(b), maxToolTextBytes)
+	if clean {
+		return false
+	}
+	s := Sanitize(string(b), maxBytes)
 	if trimSpace {
 		return strings.TrimSpace(s) != ""
 	}

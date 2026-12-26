@@ -334,12 +334,24 @@ func userStepText(p msg) string {
 
 func hasUserStepText(body msg) bool {
 	if raw, ok := body.bytes(2); ok && len(raw) > 0 && utf8.Valid(raw) {
-		return hasNonEmptySanitized(raw, true)
+		return hasNonEmptySanitized(raw, maxToolTextBytes, true)
 	}
+	var first []byte
+	parts := 0
 	for _, part := range body.subs(3) {
-		if raw, ok := part.bytes(1); ok && len(raw) > 0 && hasNonEmptySanitized(raw, true) {
-			return true
+		if raw, ok := part.bytes(1); ok && len(raw) > 0 && utf8.Valid(raw) {
+			parts++
+			if parts == 1 {
+				first = raw
+			} else {
+				// Multiple parts can split ANSI escapes or output truncation
+				// boundaries; evaluate the exact concatenated projection.
+				return strings.TrimSpace(PromptText(rawUserStepText(body))) != ""
+			}
 		}
+	}
+	if parts == 1 {
+		return hasNonEmptySanitized(first, maxToolTextBytes, true)
 	}
 	return false
 }
@@ -360,7 +372,7 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 	case stepUserInput:
 		body, _ := p.sub(19)
 		if !b.foundAfter || b.foundThrough {
-			_, hasMedia := body.first(9)
+			_, hasMedia := body.sub(9)
 			if !hasMedia && !hasUserStepText(body) {
 				return
 			}
@@ -373,7 +385,7 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			media = extractMediaRefs(b.convID, body)
 			hasMedia = len(media) > 0
 		} else {
-			_, hasMedia = body.first(9)
+			_, hasMedia = body.sub(9)
 		}
 		plainText := PromptText(rawUserStepText(body))
 		if strings.TrimSpace(plainText) == "" && !hasMedia {
@@ -394,7 +406,7 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			hasAns := false
 			if len(rawAns) > 0 {
 				if !b.foundAfter || b.foundThrough {
-					if hasNonEmptySanitized(rawAns, false) {
+					if hasNonEmptySanitized(rawAns, maxToolTextBytes, false) {
 						hasAns = true
 						b.stepIsRecord(fmt.Sprintf("step-%d-text", idx))
 					}
@@ -409,12 +421,12 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			}
 			if b.hasTargetRecord {
 				if !hasAns {
-					if rawThink, ok := body.bytes(3); ok && hasNonEmptySanitized(rawThink, false) {
+					if rawThink, ok := body.bytes(3); ok && hasNonEmptySanitized(rawThink, maxToolTextBytes, false) {
 						b.recordHash()
 					}
 				}
 				for _, call := range body.subs(7) {
-					if rawID, ok := call.bytes(1); ok && hasNonEmptySanitized(rawID, true) {
+					if rawID, ok := call.bytes(1); ok && hasNonEmptySanitized(rawID, 256, true) {
 						b.recordHash()
 						break
 					}
@@ -426,7 +438,7 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 		// Rich mode: outside the emitted span, skip expensive Sanitize/SanitizeJSON
 		// while still tracking record boundaries, hashes, and pre-span tool IDs.
 		if !b.foundAfter {
-			if len(rawAns) > 0 && hasNonEmptySanitized(rawAns, false) {
+			if len(rawAns) > 0 && hasNonEmptySanitized(rawAns, maxToolTextBytes, false) {
 				b.stepIsRecord(fmt.Sprintf("step-%d-text", idx))
 			}
 			for _, call := range body.subs(7) {
@@ -440,8 +452,11 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			return
 		}
 
-		if b.foundThrough && len(rawAns) > 0 && hasNonEmptySanitized(rawAns, false) {
+		if b.foundThrough && len(rawAns) > 0 && hasNonEmptySanitized(rawAns, maxToolTextBytes, false) {
 			b.stepIsRecord(fmt.Sprintf("step-%d-text", idx))
+			if len(b.calls) > 0 {
+				b.applyPastThroughToolUpdate(idx, stepType, status, payload, errBytes)
+			}
 			return
 		}
 
@@ -454,7 +469,7 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			if rawThink := body.text(3); rawThink != "" {
 				thinking = Sanitize(rawThink, maxToolTextBytes)
 			}
-		} else if rawThink, ok := body.bytes(3); ok && hasNonEmptySanitized(rawThink, false) {
+		} else if rawThink, ok := body.bytes(3); ok && hasNonEmptySanitized(rawThink, maxToolTextBytes, false) {
 			// Trailing thinking aux belonging to span.After only updates hash.
 			b.pushAux(session.Item{}, "")
 		}
