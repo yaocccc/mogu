@@ -264,17 +264,12 @@ func (h *handle) readDeferredItemChunk(p *peer, reqID uint64, w *transcriptWindo
 	h.attachDeferredWaiter(flight, p, w, reqID, opts)
 
 	h.ops.Go(func() {
-		released := false
+		defer cancel()
 		release := func() {
-			if !released {
-				released = true
-				cancel()
-				if slots != nil {
-					<-slots
-				}
+			if slots != nil {
+				<-slots
 			}
 		}
-		defer release()
 		hydrated, err := def.Load(loadCtx, base)
 		var chunk []byte
 		if err == nil {
@@ -283,12 +278,13 @@ func (h *handle) readDeferredItemChunk(p *peer, reqID uint64, w *transcriptWindo
 				err = problem(proto.CodeUnavailable, "item payload changed")
 			}
 		}
-		// Release the global slot before posting replies so follow-up requests
-		// triggered by the reply immediately see the freed budget.
-		release()
-		h.post(func() {
+		// Count the encoded payload until the actor accepts it or shuts down.
+		if !h.post(func() {
+			release()
 			h.finishDeferredFlight(flight, chunk, err)
-		})
+		}) {
+			release()
+		}
 	})
 }
 

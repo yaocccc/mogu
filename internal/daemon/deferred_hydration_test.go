@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -153,6 +154,30 @@ func TestDeferredHydrationCoalescesConcurrentRequests(t *testing.T) {
 	}
 
 	require.Thatf(t, loads.Load() == 1, "expected 1 coalesced hydration load, got %d", loads.Load())
+}
+
+func TestDeferredHydrationSlotHeldUntilHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{ctx: t.Context(), deferredSlots: make(chan struct{}, 1)}
+		h := newHandle(s, "", "")
+		defer close(h.done)
+		p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
+		w := &transcriptWindow{}
+		h.subs[p] = w
+		base, full, extra := makeDeferredPayloadItem("image", 4096)
+		h.snapshot.Items = []view.Item{base}
+		h.readDeferredItemChunk(p, 1, w, proto.SessionItemChunkParams{}, session.DeferredItem{
+			ExtraBytes: extra,
+			Load:       func(context.Context, view.Item) (view.Item, error) { return full, nil },
+		})
+
+		// The worker has encoded the item, but the actor is still busy.
+		synctest.Wait()
+		require.That(t, len(s.deferredSlots) == 1, "payload waiting for actor lost its slot")
+		(<-h.jobs)()
+		h.ops.Wait()
+		require.That(t, len(s.deferredSlots) == 0, "slot not released after handoff")
+	})
 }
 
 func TestDeferredHydrationGlobalConcurrencyBound(t *testing.T) {
