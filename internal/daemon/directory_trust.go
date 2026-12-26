@@ -15,9 +15,8 @@ import (
 // resolve a client-provided target. Pin the live writer's directory as well:
 // a replacement or retargeted symlink must not inherit a directory grant.
 type trustDirectory struct {
-	path  string
-	info  os.FileInfo
-	scope string // backend kind scope under backendTrust[scope]
+	path string
+	info os.FileInfo
 }
 
 var trustScopeID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
@@ -39,11 +38,11 @@ type scopedDirectoryTrustDriver interface {
 }
 
 func (s *Server) directoryTrustScope(instanceID string) (string, bool) {
-	if s == nil || s.backends == nil {
+	if s.backends == nil {
 		return "", false
 	}
 	i, ok := s.backends.Lookup(instanceID)
-	if !ok || i.Driver == nil {
+	if !ok {
 		return "", false
 	}
 	d, ok := i.Driver.(scopedDirectoryTrustDriver)
@@ -51,7 +50,7 @@ func (s *Server) directoryTrustScope(instanceID string) (string, bool) {
 		return "", false
 	}
 	scope := d.DirectoryTrustScope(i.Driver)
-	if scope == "" || scope != i.Kind || !validTrustScope(scope) {
+	if scope != i.Kind || !validTrustScope(scope) {
 		return "", false
 	}
 	return scope, true
@@ -62,15 +61,10 @@ func (s *Server) bindTrustDirectory(instanceID, path string) trustDirectory {
 	if s.cfg.StateDir == "" {
 		return trustDirectory{}
 	}
-	scope, ok := s.directoryTrustScope(instanceID)
-	if !ok {
+	if _, ok := s.directoryTrustScope(instanceID); !ok {
 		return trustDirectory{}
 	}
-	d := bindTrustDirectory(path)
-	if d.info != nil {
-		d.scope = scope
-	}
-	return d
+	return bindTrustDirectory(path)
 }
 
 func bindTrustDirectory(path string) trustDirectory {
@@ -89,10 +83,6 @@ func (d trustDirectory) current() bool {
 	return d.info != nil && os.SameFile(d.info, bindTrustDirectory(d.path).info)
 }
 
-func (d trustDirectory) trusted(stateDir string) bool {
-	return d.trustedFor(stateDir, d.scope)
-}
-
 // Precedence:
 //  1. Global trustAll (highest; covers every opted-in backend even without a pinned cwd)
 //  2. Global trustedDirectories (exact canonical cwd; covers every opted-in backend)
@@ -106,16 +96,10 @@ func (d trustDirectory) trustedFor(stateDir, scope string) bool {
 	if err != nil {
 		return false
 	}
-	if cfg.TrustAll {
-		return true
-	}
-	dirCurrent := d.scope == scope && d.path != "" && d.current()
-	if dirCurrent && slices.Contains(cfg.TrustedDirectories, d.path) {
-		return true
-	}
 	bt := cfg.BackendTrust[scope]
-	if bt.TrustAll {
+	if cfg.TrustAll || bt.TrustAll {
 		return true
 	}
-	return dirCurrent && slices.Contains(bt.TrustedDirectories, d.path)
+	listed := slices.Contains(cfg.TrustedDirectories, d.path) || slices.Contains(bt.TrustedDirectories, d.path)
+	return listed && d.current()
 }

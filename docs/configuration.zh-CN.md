@@ -110,7 +110,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `pluginHttpProxy`：可选代理地址（`http`、`https`、`socks5` 或 `socks5h`，须带主机与端口，不支持凭据、路径或查询；无效值阻止启动）。默认不设置——插件的 `mogu.http.post` 直连并忽略环境代理变量。**设置后地址检查保证会改变：**`mogud` 只连代理（可位于回环或私网），由代理解析主机名并拨号目的地，因此 `mogud` 不再校验解析/拨号 IP 是否为公网。不变的是：URL 仍须为 `https://`，仍拒绝字面 `localhost` 或非公网 IP，仍校验目的主机 TLS 证书，主机名须为 ASCII（国际化域名写 `xn--`），超时、队列及不重试/不重定向限制照旧。仅转发隧道的代理可见主机与端口；使用本机信任 CA 解密 TLS 的代理可读取路径与正文。请只填可信代理并按需在代理侧限制目的地。仅作用于插件 HTTP（套餐额度仍直连）；修改需重启，设置期间启动会打印提示。
 - `trustAll`（默认 `false`）：**全局最高优先级开关**。设为 `true` 时**自动批准所有目录、所有支持审批信任的后端（Codex 与 Antigravity CLI）、所有客户端的受支持请求**，优先于各后端的 `backendTrust.<kind>.trustAll: false` 与空目录列表。绝不自动回答普通提问、Codex MCP `ask_question`、多 `allow_once` 歧义请求，也不作用于 Pi。
 - `trustedDirectories`（默认 `[]`）：**全局**精确规范绝对路径列表（不含子目录或符号链接别名），在 `mogud.json` 中手动配置。在全局 `trustAll` 之后求值，对所有支持审批信任的后端（Codex 与 Antigravity CLI）中工作目录完全匹配的会话生效。
-- `backendTrust`：可选的按后端类型配置映射（例如 `backendTrust.codex`、`backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。当全局层未命中时按后端类型求值，**仅**作用于该后端类型（其他后端类型互不继承）。在同一后端作用域内，`trustAll: true` 优先于空的 `trustedDirectories` 列表。所有审批信任设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。均不自动回答普通提问或歧义权限请求。
+- `backendTrust`：可选的按后端类型配置映射（例如 `backendTrust.codex`、`backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。当全局层未命中时按后端类型求值，**仅**作用于该后端类型（其他后端类型互不继承）。在同一后端作用域内，`trustAll: true` 优先于空的 `trustedDirectories` 列表。所有审批信任设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。均不自动回答普通提问或歧义权限请求。**升级影响：** 原有顶层 `trustAll` / `trustedDirectories` 现同时覆盖 Codex 与 Antigravity CLI；若仅希望自动信任 Codex，请将相关配置迁入 `backendTrust.codex`。
 
 **热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要恢复某目录的手动审批，须确认全局顶层 `trustAll`/`trustedDirectories` 以及该后端的 `backendTrust.<kind>` 均未命中；撤销配置不收回已提交答复、原生授权或已生效的内存级会话信任）。其余键（`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
 
@@ -362,7 +362,7 @@ systemctl --user status mogud.service
 | 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
 | 后端（Pi / Codex / Antigravity CLI） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init / `agy acp` initialize），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
-| 客户端 | 匹配**协议 `9`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
+| 客户端 | 匹配**协议 `10`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |
 
 ## 已知限制

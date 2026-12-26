@@ -137,7 +137,7 @@
 编写新适配器时值得复用的关键细节：
 
 - **按写者隔离后代收割。** Pi 为每个写者分配独立 subreaper，而不是把 `mogud` 自身设为 subreaper，防止一个写者误收养或误杀其他绑定的工具进程。Codex 与 Antigravity CLI 共享 `procutil` 的 `waitid(WNOWAIT)` 主进程退出观测，避免继承了 stdout 的后台辅助进程掩盖主进程退出，随后按进程组 `SIGKILL` 彻底清理。
-- **凭据不进 argv、环境变量或持久配置。** Pi 使用临时 `0600` 权限的 `connection.json`；Codex 仅通过私有 stdio 的 `thread/start` / `thread/resume` 配置下发 Bearer token，并在 MCP 审批对话框保持 `CanApproveOnce: false`（防止目录信任自动放行 `ask_question`），同时回复中省略 `_meta` 避免持久化永久批准；Antigravity CLI 直接走原生 ACP 问卷协议，不注入 Mogu MCP 凭据，且目录信任绝不代答任何后端的普通问卷。
+- **凭据不进 argv、环境变量或持久配置。** Pi 使用临时 `0600` 权限的 `connection.json`；Codex 仅通过私有 stdio 的 `thread/start` / `thread/resume` 配置下发 Bearer token，并在 MCP 审批对话框保持 `CanApproveOnce: false`（防止审批信任自动放行 `ask_question`），同时回复中省略 `_meta` 避免持久化永久批准；Antigravity CLI 直接走原生 ACP 问卷协议，不注入 Mogu MCP 凭据，且会话信任、目录信任与 `trustAll` 绝不代答任何后端的普通问卷。
 - **处理滞后回读而不重试 `Send`。** 若原生元数据可能滞后于 ACK（`Projection{EventualHistory: true}`），请用 `driver.AwaitReadback`（[readback.go](../internal/daemon/driver/readback.go)）做只读重试，绝不重放写请求。
 
 ### 共享适配辅助包

@@ -3,9 +3,12 @@
 package daemon_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -432,4 +435,105 @@ func TestSessionTrustPendingApprovals(t *testing.T) {
 	fb.results <- nil
 	require.That(t, w.wait(id, nil) == nil, "answer failed")
 	quiet()
+}
+
+type failCloseTrustBackend struct {
+	*dialogBackend
+	scope     string
+	failClose atomic.Bool
+}
+
+type failCloseDialogWriter struct {
+	*dialogWriter
+	failClose *atomic.Bool
+}
+
+func (f *failCloseTrustBackend) DirectoryTrustScope(owner driver.Driver) string {
+	if owner == f {
+		return f.scope
+	}
+	return ""
+}
+
+func (f *failCloseTrustBackend) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := f.dialogBackend.Open(ctx, req)
+	if err != nil {
+		return b, err
+	}
+	return &failCloseDialogWriter{dialogWriter: b.(*dialogWriter), failClose: &f.failClose}, nil
+}
+
+func (w *failCloseDialogWriter) Close() error {
+	if w.failClose.Swap(false) {
+		return errors.New("cleanup stuck")
+	}
+	return w.dialogWriter.Close()
+}
+
+// Scene A: force-close fails with cleanup_pending (leaving cleanupFenced=true
+// while releasing=false). A late Answer(nil) callback must NOT grant session
+// trust, so after retry-close and reopen the new writer still prompts manually.
+func TestSessionTrustRejectsLateGrantAfterFailedForceClose(t *testing.T) {
+	root := t.TempDir()
+	fb := &failCloseTrustBackend{dialogBackend: newDialogBackend("test", "codex"), scope: "codex"}
+	fb.failClose.Store(true)
+	cfg := routeWireConfig(t, root, driver.Instance{ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready})
+	cfg.ColdGrace = 50 * time.Millisecond
+	f, _ := recoveryDaemon(t, cfg)
+	w := recoveryPeer(t, f)
+
+	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
+	opened := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{
+		Cwd: root, CreationID: "scene-a", RouteID: preview.Routes[0].RouteID,
+	})
+	h, logicalID := opened.Session.Session, opened.Session.LogicalID
+	w.snapshot(h)
+	w1 := <-fb.opened
+
+	// 1. Submit TrustSession and hold the native Answer in flight.
+	d1 := driver.Dialog{ID: "d1", Title: "d1", Method: "confirm", CanApproveOnce: true}
+	require.NoError(t, fb.Emit(w1.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "d1", Dialog: &d1}))
+	shown := w.singleRouteDialog(h, 2*time.Second)
+	require.That(t, shown.TrustSession, shown)
+	grantReq := w.send(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: shown.ID, BindingEpoch: &shown.BindingEpoch, TrustSession: true,
+	})
+	a1 := fb.takeAnswer(t, "in-flight trust answer", "d1")
+	require.That(t, a1.ID == "d1" && a1.ApproveOnce, a1)
+
+	// 2. Another client force-closes the session; Close() fails with cleanup_pending.
+	w2 := recoveryPeer(t, f)
+	closeErr := w2.wait(w2.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true}), nil)
+	require.That(t, closeErr != nil && closeErr.Code == proto.CodeUnavailable && closeErr.Reason == "cleanup_pending", closeErr)
+
+	// 3. The late Answer(nil) completes after releasing=false (cleanupFenced=true):
+	//    must return stale_binding and must NOT establish session trust.
+	fb.results <- nil
+	grantErr := w.wait(grantReq, nil)
+	require.That(t, grantErr != nil && grantErr.Code == proto.CodeUnavailable && grantErr.Reason == "stale_binding", grantErr)
+
+	// 4. Retry force-close succeeds, retire cold handle, reopen same logicalId,
+	//    start a fresh writer, and confirm the next approval prompts manually.
+	w2.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true}, nil)
+	w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: h}, nil)
+	waitFor(t, 3*time.Second, "cold handle retirement", func() bool {
+		re := callResult[proto.SessionOpened](w2, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+		return re.Session.Session != h
+	})
+	reopened := callResult[proto.SessionOpened](w2, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+	h2 := reopened.Session.Session
+	w2.snapshot(h2)
+	w2.send(proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h2, OperationID: "scene-a-reopen", RouteID: preview.Routes[0].RouteID, Intent: "next", Text: "hi",
+	})
+	wNext := <-fb.opened
+	d2 := driver.Dialog{ID: "d2", Title: "d2", Method: "confirm", CanApproveOnce: true}
+	require.NoError(t, fb.Emit(wNext.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t2", ItemID: "d2", Dialog: &d2}))
+	manual := w2.singleRouteDialog(h2, 2*time.Second)
+	require.That(t, manual.Title == "d2" && manual.TrustSession, manual)
+	select {
+	case unexpected := <-fb.answers:
+		t.Fatalf("stale failed force-close leaked session trust to reopened writer: %+v", unexpected)
+	default:
+	}
 }

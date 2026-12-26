@@ -32,7 +32,7 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	c2 := recoveryPeer(t, e.fixture)
 	cfgPath := filepath.Join(e.cxHome, "fixture.json")
 
-	// Enable global Codex trustAll + directory trust to verify questionnaires are NEVER auto-answered.
+	// Enable global trustAll + directory trust to verify questionnaires are NEVER auto-answered.
 	writeJSON(t, filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile), map[string]any{
 		"trustAll":           true,
 		"trustedDirectories": []string{e.cfg.Cwd},

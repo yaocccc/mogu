@@ -350,6 +350,14 @@ func (s *Session) ExecutionPolicy() driver.ExecutionPolicy { return s.policy }
 func (s *Session) Source() driver.Source       { return s.source }
 func (s *Session) Events() <-chan driver.Event { return s.events }
 
+// Active reports whether this writer generation has neither begun closing nor
+// observed native exit.
+func (s *Session) Active() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.closing && !s.ended
+}
+
 func (s *Session) markEnded() {
 	s.mu.Lock()
 	s.ended = true

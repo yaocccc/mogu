@@ -123,9 +123,9 @@ func configShape(d *json.Decoder, depth int) error {
 			if !ok {
 				return errors.New("expected config key")
 			}
-			// Top-level field names are ASCII. Reject Unicode aliases (e.g.
+			// Config field names are ASCII. Reject Unicode aliases (e.g.
 			// long s) that encoding/json folds differently from ToLower.
-			if depth == 0 && len(k) != utf8.RuneCountInString(k) {
+			if len(k) != utf8.RuneCountInString(k) {
 				return errors.New("invalid config key")
 			}
 			k = strings.ToLower(k)

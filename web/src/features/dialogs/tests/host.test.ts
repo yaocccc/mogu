@@ -403,6 +403,8 @@ describe('session trust', () => {
     await open('h1', [approve, ok, plain, sure])
     const all = host.findAll('[data-testid="extension-dialog"]')
     expect(all.map((c) => c.find('[data-testid="dialog-trust"]').exists())).toEqual([true, true, false, false])
+    expect(all[0].findAll('footer button').map((b) => b.attributes('data-testid'))).toEqual(['dialog-cancel', 'dialog-trust'])
+    expect(all[1].findAll('footer button').map((b) => b.attributes('data-testid'))).toEqual(['dialog-no', 'dialog-yes', 'dialog-trust'])
     expect(all[0].find('[data-testid="dialog-trust"]').text()).toMatch(/Trust this session|信任此会话/)
     const note = all[0].find('[data-testid="dialog-trust-note"]').text()
     expect(note).toMatch(/in this session until the daemon restarts|此会话中待处理及后续.*直至 daemon 重启/)

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -771,24 +770,9 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	reopened := callResult[proto.SessionOpened](c2, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
 	h2 := reopened.Session.Session
 	c2.snapshot(h2)
-	// First verify session trust was cleared on restart when config is empty.
-	writeJSON(t, cfgPath, map[string]any{})
-	submit(c2, h2, "trust-op-restart-manual", neon2.RouteID, "high", "perm:run_command")
-	dRestart := c2.singleRouteDialog(h2, 3*time.Second)
-	require.That(t, dRestart.TrustSession, dRestart)
-	c2.call(proto.MethodSessionDialog, proto.DialogResponse{
-		Session: h2, Dialog: dRestart.ID, BindingEpoch: &dRestart.BindingEpoch, Value: &allowOnce,
-	}, nil)
-	waitDone(c2, "trust-op-restart-manual")
-	waitAssistantCount(c2, h2, "perm-result:selected:opt-allow-once", 2)
-
-	// Now enable backendTrust.agy.trustedDirectories for cwd: cwd auto-approves, child stays manual.
-	writeJSON(t, cfgPath, map[string]any{
-		"backendTrust": map[string]any{"agy": map[string]any{"trustedDirectories": []string{cwd}}},
-	})
 	submit(c2, h2, "trust-op-restarted", neon2.RouteID, "high", "perm:run_command")
 	waitDone(c2, "trust-op-restarted")
-	waitAssistantCount(c2, h2, "perm-result:selected:opt-allow-once", 3)
+	waitAssistantCount(c2, h2, "perm-result:selected:opt-allow-once", 2)
 
 	pvChild := callResult[proto.ModelsPreviewResult](c2, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: child})
 	neonChild := findRoute(t, pvChild.Routes, "agy", "gemini-4-neon")
@@ -805,6 +789,17 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	}, nil)
 	waitDone(c2, "trust-op-child-manual")
 	waitAssistantCount(c2, hChild, "perm-result:selected:opt-allow-once", 1)
+
+	// Without the saved rule, even the previously trusted session must prompt.
+	writeJSON(t, cfgPath, map[string]any{})
+	submit(c2, h2, "trust-op-restart-manual", neon2.RouteID, "high", "perm:run_command")
+	dRestart := c2.singleRouteDialog(h2, 3*time.Second)
+	require.That(t, dRestart.TrustSession, dRestart)
+	c2.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h2, Dialog: dRestart.ID, BindingEpoch: &dRestart.BindingEpoch, Value: &allowOnce,
+	}, nil)
+	waitDone(c2, "trust-op-restart-manual")
+	waitAssistantCount(c2, h2, "perm-result:selected:opt-allow-once", 3)
 
 	// 7. Scoped backendTrust.agy.trustAll auto-approves on child dir even when
 	// trustedDirectories is empty, asserting exact opt-allow-once on the wire.
@@ -892,149 +887,6 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	}
 	require.That(t, slices.Equal(permReplies["perm-pre-prompt"], []string{"cancelled:"}), permReplies["perm-pre-prompt"])
 	require.That(t, slices.Equal(permReplies["perm-post-cancel"], []string{"cancelled:"}), permReplies["perm-post-cancel"])
-}
-
-func TestAgyCodexTieredTrustWire(t *testing.T) {
-	base := t.TempDir()
-	stateDir := filepath.Join(base, "state")
-	root := filepath.Join(base, ".gemini", "antigravity-cli")
-	cwd := filepath.Join(base, "work")
-	for _, p := range []string{stateDir, cwd} {
-		require.NoError(t, os.MkdirAll(p, 0o700))
-	}
-	cfgPath := filepath.Join(stateDir, proto.DaemonConfigFile)
-
-	// Start with top-level global trustAll: true while both backend scopes set trustAll: false.
-	writeJSON(t, cfgPath, map[string]any{
-		"trustAll": true,
-		"backendTrust": map[string]any{
-			"codex": map[string]any{"trustAll": false, "trustedDirectories": []string{}},
-			"agy":   map[string]any{"trustAll": false, "trustedDirectories": []string{}},
-		},
-	})
-
-	cx := newDialogBackendKind("codex", "codex")
-	fAgy, stopAgy := startAgyFixture(t, stateDir, root, cwd)
-	defer stopAgy()
-	cxCfg := routeWireConfig(t, base, driver.Instance{ID: "codex", Kind: "codex", Driver: cx, Health: driver.Ready})
-	fCx, stopCx := recoveryDaemon(t, cxCfg)
-	defer stopCx()
-
-	cAgy := fAgy.connect(t)
-	cCx := recoveryPeer(t, fCx)
-
-	pvAgy := callResult[proto.ModelsPreviewResult](cAgy, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
-	neon := findRoute(t, pvAgy.Routes, "agy", "gemini-4-neon")
-	agyOpen := callResult[proto.SessionOpened](cAgy, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "tier-agy-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
-	})
-	hAgy := agyOpen.Session.Session
-	cAgy.snapshot(hAgy)
-
-	hCx, cxWriter := cx.openTrustSession(cCx, cwd, "tier-cx-1")
-
-	waitAgyPermCount := func(want int) {
-		t.Helper()
-		cAgy.until(hAgy, 3*time.Second, func(s proto.Snapshot) bool {
-			if s.Meta.Busy {
-				return false
-			}
-			n := 0
-			for _, it := range s.Items {
-				if it.Role == "assistant" && it.Text == "perm-result:selected:opt-allow-once" {
-					n++
-				}
-			}
-			return n == want
-		})
-	}
-
-	// 1. Global trustAll: true has highest precedence and auto-approves BOTH Codex and AGY
-	//    even when backendTrust.<kind>.trustAll is explicitly false!
-	dCx1 := driver.Dialog{ID: "cx-1", Title: "cx-1", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
-	require.NoError(t, cx.Emit(cxWriter.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "cx-1", Dialog: &dCx1}))
-	aCx1 := cx.takeAnswer(t, "codex global trustAll", "cx-1")
-	require.That(t, aCx1.ID == "cx-1" && aCx1.ApproveOnce, aCx1)
-	cx.results <- nil
-
-	callResult[proto.OperationStatus](cAgy, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: hAgy, OperationID: "tier-agy-global", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
-	})
-	waitOpState(t, cAgy, "tier-agy-global", func(s proto.OperationStatus) bool { return s.State == "completed" })
-	waitAgyPermCount(1)
-
-	// 2. Global trustedDirectories auto-approves BOTH Codex and AGY on exact cwd.
-	writeJSON(t, cfgPath, map[string]any{
-		"trustAll":           false,
-		"trustedDirectories": []string{cwd},
-		"backendTrust": map[string]any{
-			"codex": map[string]any{"trustAll": false, "trustedDirectories": []string{}},
-			"agy":   map[string]any{"trustAll": false, "trustedDirectories": []string{}},
-		},
-	})
-	dCx2 := driver.Dialog{ID: "cx-2", Title: "cx-2", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
-	require.NoError(t, cx.Emit(cxWriter.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "cx-2", Dialog: &dCx2}))
-	aCx2 := cx.takeAnswer(t, "codex global trustedDirectories", "cx-2")
-	require.That(t, aCx2.ID == "cx-2" && aCx2.ApproveOnce, aCx2)
-	cx.results <- nil
-
-	callResult[proto.OperationStatus](cAgy, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: hAgy, OperationID: "tier-agy-gdir", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
-	})
-	waitOpState(t, cAgy, "tier-agy-gdir", func(s proto.OperationStatus) bool { return s.State == "completed" })
-	waitAgyPermCount(2)
-
-	// 3. Backend-level backendTrust.codex.trustAll covers Codex ONLY; AGY prompts manually.
-	writeJSON(t, cfgPath, map[string]any{
-		"trustAll":           false,
-		"trustedDirectories": []string{},
-		"backendTrust": map[string]any{
-			"codex": map[string]any{"trustAll": true, "trustedDirectories": []string{}},
-			"agy":   map[string]any{"trustAll": false, "trustedDirectories": []string{}},
-		},
-	})
-	dCx3 := driver.Dialog{ID: "cx-3", Title: "cx-3", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
-	require.NoError(t, cx.Emit(cxWriter.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "cx-3", Dialog: &dCx3}))
-	aCx3 := cx.takeAnswer(t, "codex backend trustAll", "cx-3")
-	require.That(t, aCx3.ID == "cx-3" && aCx3.ApproveOnce, aCx3)
-	cx.results <- nil
-
-	callResult[proto.OperationStatus](cAgy, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: hAgy, OperationID: "tier-agy-manual", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
-	})
-	dlgAgy := cAgy.singleRouteDialog(hAgy, 3*time.Second)
-	require.That(t, dlgAgy.TrustSession, dlgAgy)
-	cAgy.call(proto.MethodSessionDialog, proto.DialogResponse{
-		Session: hAgy, Dialog: dlgAgy.ID, BindingEpoch: &dlgAgy.BindingEpoch, Cancelled: true,
-	}, nil)
-	waitOpState(t, cAgy, "tier-agy-manual", func(s proto.OperationStatus) bool { return s.State == "completed" })
-
-	// 4. Backend-level backendTrust.agy.trustAll covers AGY ONLY; Codex prompts manually.
-	writeJSON(t, cfgPath, map[string]any{
-		"trustAll":           false,
-		"trustedDirectories": []string{},
-		"backendTrust": map[string]any{
-			"codex": map[string]any{"trustAll": false, "trustedDirectories": []string{}},
-			"agy":   map[string]any{"trustAll": true, "trustedDirectories": []string{}},
-		},
-	})
-	dCx4 := driver.Dialog{ID: "cx-4", Title: "cx-4", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
-	require.NoError(t, cx.Emit(cxWriter.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "cx-4", Dialog: &dCx4}))
-	shownCx := cCx.singleRouteDialog(hCx, 2*time.Second)
-	require.That(t, shownCx.Title == "cx-4" && shownCx.TrustSession, shownCx)
-	no := false
-	cx.results <- nil
-	cCx.call(proto.MethodSessionDialog, proto.DialogResponse{
-		Session: hCx, Dialog: shownCx.ID, BindingEpoch: &shownCx.BindingEpoch, Confirmed: &no,
-	}, nil)
-	aCx4 := cx.takeAnswer(t, "codex manual decline", "cx-4")
-	require.That(t, aCx4.ID == "cx-4" && !aCx4.ApproveOnce && aCx4.Confirmed != nil && !*aCx4.Confirmed, aCx4)
-
-	callResult[proto.OperationStatus](cAgy, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: hAgy, OperationID: "tier-agy-enabled", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
-	})
-	waitOpState(t, cAgy, "tier-agy-enabled", func(s proto.OperationStatus) bool { return s.State == "completed" })
-	waitAgyPermCount(3)
 }
 
 func TestAgyNativeElicitationWire(t *testing.T) {
