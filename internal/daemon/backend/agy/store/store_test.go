@@ -1071,3 +1071,182 @@ func TestStoreNullWorkspaceURIsFallsBackToRawSummary(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, hist.CWD == "/proj/from-raw-summary", hist.CWD)
 }
+
+func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	// Exact review reproduction:
+	// Step 0: user message
+	// Step 1: assistant answer with pending tool call "call-1" (status=2 running)
+	// Step 2: another assistant answer
+	// Step 3: completed tool result for "call-1" (status=3, no args repeated)
+	t.Run("completed_tool_spans_through_and_after", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-ok", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1", makeToolCallMeta("call-1", "run_command", `{"cmd":"ls"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "a2"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 132, 3, ?)`,
+			makeToolStep("call-1", "run_command", "", "ls-output-ok", 3))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		k, err := sc.Key("conv-xspan-ok")
+		require.NoError(t, err)
+
+		full, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+		require.NoError(t, err)
+		part1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		part2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+
+		combined := append(append([]session.Item(nil), part1.Items...), part2.Items...)
+		require.That(t, len(combined) == len(full.Items), len(combined), len(full.Items))
+		require.That(t, part1.MessageCount+part2.MessageCount == full.MessageCount, part1.MessageCount, part2.MessageCount, full.MessageCount)
+		require.That(t, part2.History.Through == full.History.Through && part2.History.Fingerprint == full.History.Fingerprint, part2.History, full.History)
+
+		var fullTool, combinedTool session.Item
+		seen := map[string]int{}
+		for _, it := range full.Items {
+			if it.ID == "call-1" {
+				fullTool = it
+			}
+		}
+		for _, it := range combined {
+			seen[it.ID]++
+			if it.ID == "call-1" {
+				combinedTool = it
+			}
+		}
+		require.That(t, seen["call-1"] == 1, "duplicate or missing call-1", seen)
+		require.That(t, !fullTool.Running && fullTool.HasResult && !fullTool.Error && fullTool.Text == "ls-output-ok", fullTool)
+		require.Thatf(t, !combinedTool.Running && combinedTool.HasResult && !combinedTool.Error && combinedTool.Text == "ls-output-ok" && string(combinedTool.Arguments) == `{"cmd":"ls"}`,
+			"lost tool result across Through/After split: got %+v want %+v", combinedTool, fullTool)
+	})
+
+	// Failed tool result with error_details spanning Through/After.
+	t.Run("failed_tool_spans_through_and_after", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-fail", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1", makeToolCallMeta("call-err", "run_command", `{"cmd":"false"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "a2"))
+		require.NoError(t, err)
+		errProto := pb{}.str(2, "exit status 1")
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload, error_details) VALUES (3, 132, 6, ?, ?)`,
+			makeToolStep("call-err", "run_command", "", "stderr msg", 6), []byte(errProto))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		k, err := sc.Key("conv-xspan-fail")
+		require.NoError(t, err)
+		part1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		part2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		require.That(t, len(part2.Items) == 1 && part2.Items[0].ID == "step-2-text", part2.Items)
+
+		var tool session.Item
+		for _, it := range part1.Items {
+			if it.ID == "call-err" {
+				tool = it
+			}
+		}
+		require.That(t, !tool.Running && tool.HasResult && tool.Error && strings.Contains(tool.Text, "exit status 1") && string(tool.Arguments) == `{"cmd":"false"}`, tool)
+	})
+
+	// Interleaved multiple tool calls spanning three incremental reads.
+	t.Run("interleaved_tools_across_three_spans", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-interleaved", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1",
+				makeToolCallMeta("call-a", "read_file", `{"path":"a.go"}`),
+				makeToolCallMeta("call-b", "read_file", `{"path":"b.go"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 2, ?)`,
+			makePlannerStep("", "a2", makeToolCallMeta("call-c", "run_command", `{"cmd":"go test"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 132, 6, ?)`,
+			makeToolStep("call-b", "read_file", "", "not found", 6))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 14, 3, ?)`, makeUserStep("u2"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (5, 132, 3, ?)`,
+			makeToolStep("call-a", "read_file", "", "contents-a", 3))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (6, 132, 3, ?)`,
+			makeToolStep("call-c", "run_command", "", "PASS", 3))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (7, 15, 3, ?)`, makePlannerStep("", "a3"))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		k, err := sc.Key("conv-xspan-interleaved")
+		require.NoError(t, err)
+
+		full, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+		require.NoError(t, err)
+		s1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		s2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-1-text", Through: "step-2-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		s3, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-2-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+
+		var combined []session.Item
+		combined = append(combined, s1.Items...)
+		combined = append(combined, s2.Items...)
+		combined = append(combined, s3.Items...)
+		require.That(t, len(combined) == len(full.Items), len(combined), len(full.Items))
+		for i := range full.Items {
+			got, want := combined[i], full.Items[i]
+			require.Thatf(t, got.ID == want.ID && got.Role == want.Role && got.Running == want.Running &&
+				got.HasResult == want.HasResult && got.Error == want.Error && got.Text == want.Text &&
+				string(got.Arguments) == string(want.Arguments),
+				"item %d mismatch: got %+v want %+v", i, got, want)
+		}
+	})
+
+	// Live two-stage DB growth: Read 1 occurs while call-1 is still pending,
+	// then Step 2 and Step 3 are written and Read 2 reads Span{After: "step-1-text"}
+	// carrying the completed tool state in UpdatedItems without duplicating Items.
+	t.Run("live_incremental_growth_emits_updated_items", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-live", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1", makeToolCallMeta("call-live", "run_command", `{"cmd":"pwd"}`)))
+		require.NoError(t, err)
+
+		k, err := sc.Key("conv-xspan-live")
+		require.NoError(t, err)
+		stage1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+		require.NoError(t, err)
+		require.That(t, len(stage1.Items) == 3 && stage1.Items[2].ID == "call-live" && stage1.Items[2].Running, stage1.Items)
+
+		// Stage 2: append step-2 answer and step-3 tool completion.
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "a2"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 132, 3, ?)`,
+			makeToolStep("call-live", "run_command", "", "/proj/x", 3))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		stage2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: stage1.History.Through}, session.TimelinePreparation())
+		require.NoError(t, err)
+		require.That(t, len(stage2.Items) == 1 && stage2.Items[0].ID == "step-2-text", stage2.Items)
+		require.That(t, len(stage2.UpdatedItems) == 1 && stage2.UpdatedItems[0].ID == "call-live" &&
+			!stage2.UpdatedItems[0].Running && stage2.UpdatedItems[0].HasResult && stage2.UpdatedItems[0].Text == "/proj/x", stage2.UpdatedItems)
+	})
+}

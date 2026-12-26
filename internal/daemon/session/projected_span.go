@@ -119,6 +119,7 @@ type ProjectedSpan struct {
 	History       driver.History
 	Items         []Item
 	ItemEntries   []string
+	UpdatedItems  []Item // optional in-place updates for items emitted before Span.After (keyed by Item.ID)
 	MessageCount  int
 	RouteContext  *RouteContext           `json:"-"`
 	DeferredItems map[string]DeferredItem `json:"-"`

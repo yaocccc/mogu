@@ -108,7 +108,7 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 func readPreparedStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	data, err := readRouteSpan(ctx, d, key, span, prep)
 	retryable := errors.Is(err, driver.ErrHistory) ||
-		(err == nil && span.Through == "" && data.History.Through == span.After)
+		(err == nil && span.Through == "" && data.History.Through == span.After && len(data.UpdatedItems) == 0)
 	if !retryable || !backend.ProjectionFor(key.Kind).EventualHistory {
 		return data, err
 	}
@@ -210,7 +210,7 @@ func (h *handle) readRouteHistory(through string) {
 			} else if sameOwner {
 				if h.routes.inFlight() {
 					h.routes.history.queue("")
-				} else if e == nil && data.History.Through != "" && data.History.Through != after {
+				} else if e == nil && (data.History.Through != "" && data.History.Through != after || len(data.UpdatedItems) > 0) {
 					h.applyRouteHistory(data, rich)
 				}
 			}
@@ -450,11 +450,26 @@ func (h *handle) reconcileLive(data session.ProjectedSpan, prefix, items []sessi
 func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	n := h.routes.stableN
 	live := h.routes.stream.live != nil || h.routes.live.native != nil
-	if n > len(h.state.Items) || live && data.History.Through != "" && data.History.Through == h.routes.tail {
+	if n > len(h.state.Items) || live && data.History.Through != "" && data.History.Through == h.routes.tail && len(data.UpdatedItems) == 0 {
 		return
 	}
 	items := make([]session.Item, 0, len(h.state.Items)+len(data.Items))
 	items = append(items, h.state.Items[:n]...)
+	for _, upd := range data.UpdatedItems {
+		if upd.ID == "" {
+			continue
+		}
+		for i := range n {
+			if items[i].ID == upd.ID {
+				upd.MessageIndex = items[i].MessageIndex
+				if len(upd.Arguments) == 0 {
+					upd.Arguments = items[i].Arguments
+				}
+				items[i] = upd
+				break
+			}
+		}
+	}
 	confirmed := make(map[string]bool, len(data.Items))
 	for _, v := range data.Items {
 		if v.ID == "" || confirmed[v.ID] {

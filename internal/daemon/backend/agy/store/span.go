@@ -141,6 +141,9 @@ func (s *Store) readSpanOnce(ctx context.Context, key driver.NativeKey, sp drive
 			continue
 		}
 		if b.pastThrough {
+			if rich && len(b.calls) > 0 && (stepType == stepTool || stepType == stepPlanner) {
+				b.applyPastThroughToolUpdate(idx, stepType, status, payload, errDetails)
+			}
 			continue
 		}
 		hashInt64(h, idx)
@@ -193,6 +196,7 @@ func (s *Store) readSpanOnce(ctx context.Context, key driver.NativeKey, sp drive
 		},
 		Items:         b.items,
 		ItemEntries:   b.entries,
+		UpdatedItems:  b.updatedItems,
 		MessageCount:  b.msgIdx,
 		DeferredItems: deferred,
 	}
@@ -223,6 +227,8 @@ type spanBuilder struct {
 	records      []driver.Record
 	items        []session.Item
 	entries      []string
+	updatedItems []session.Item
+	updatedIdx   map[string]int
 	pendingMedia []pendingUserMedia
 	preCalls     map[string]bool
 	calls        map[string]int
@@ -474,7 +480,11 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			}
 			if !b.inSpan {
 				if b.preCalls != nil {
-					b.preCalls[callID] = true
+					if b.preCalls[callID] {
+						b.recordPreCallUpdate(plannerToolItem(callID, call, status))
+					} else {
+						b.preCalls[callID] = true
+					}
 				}
 				if b.hasTargetRecord {
 					b.recordHash()
@@ -482,23 +492,13 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 				continue
 			}
 			if b.preCalls != nil && b.preCalls[callID] {
+				b.recordPreCallUpdate(plannerToolItem(callID, call, status))
 				if b.hasTargetRecord {
 					b.recordHash()
 				}
 				continue
 			}
-			name := cmp.Or(strings.TrimSpace(Sanitize(call.text(2), 128)), "tool")
-			failed := status == 6 || status == 7
-			b.upsertTool(session.Item{
-				ID:        callID,
-				Role:      "tool",
-				ToolID:    callID,
-				ToolName:  name,
-				Arguments: parseToolArgs(call, nil),
-				Running:   !failed && status != 3 && status != 5,
-				HasResult: failed,
-				Error:     failed,
-			}, fmt.Sprintf("step-%d", idx))
+			b.upsertTool(plannerToolItem(callID, call, status), fmt.Sprintf("step-%d", idx))
 		}
 
 	case stepTool:
@@ -513,7 +513,12 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 		callID := cmp.Or(strings.TrimSpace(Sanitize(call.text(1), 256)), fmt.Sprintf("step-%d", idx))
 		if !b.inSpan {
 			if b.preCalls != nil {
-				b.preCalls[callID] = true
+				if b.foundAfter && b.preCalls[callID] {
+					body, _ := p.sub(140)
+					b.recordPreCallUpdate(buildToolItem(status, callID, call, body, errBytes))
+				} else {
+					b.preCalls[callID] = true
+				}
 			}
 			if b.hasTargetRecord {
 				b.recordHash()
@@ -521,17 +526,71 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			return
 		}
 		if b.preCalls != nil && b.preCalls[callID] {
+			body, _ := p.sub(140)
+			b.recordPreCallUpdate(buildToolItem(status, callID, call, body, errBytes))
 			if b.hasTargetRecord {
 				b.recordHash()
 			}
 			return
 		}
 		body, _ := p.sub(140)
-		b.applyTool(idx, status, callID, call, body, errBytes)
+		b.upsertTool(buildToolItem(status, callID, call, body, errBytes), fmt.Sprintf("step-%d", idx))
 	}
 }
 
-func (b *spanBuilder) applyTool(idx, status int64, callID string, call, body msg, errBytes []byte) {
+func (b *spanBuilder) applyPastThroughToolUpdate(idx, stepType, status int64, payload, errBytes []byte) {
+	p := msg(payload)
+	switch stepType {
+	case stepPlanner:
+		body, _ := p.sub(20)
+		for _, call := range body.subs(7) {
+			callID := strings.TrimSpace(Sanitize(call.text(1), 256))
+			if _, ok := b.calls[callID]; ok {
+				b.upsertTool(plannerToolItem(callID, call, status), fmt.Sprintf("step-%d", idx))
+			}
+		}
+	case stepTool:
+		meta, _ := p.sub(5)
+		call, _ := meta.sub(4)
+		callID := cmp.Or(strings.TrimSpace(Sanitize(call.text(1), 256)), fmt.Sprintf("step-%d", idx))
+		if _, ok := b.calls[callID]; ok {
+			body, _ := p.sub(140)
+			b.upsertTool(buildToolItem(status, callID, call, body, errBytes), fmt.Sprintf("step-%d", idx))
+		}
+	}
+}
+
+func (b *spanBuilder) recordPreCallUpdate(it session.Item) {
+	if b.updatedIdx == nil {
+		b.updatedIdx = make(map[string]int)
+	}
+	if pos, ok := b.updatedIdx[it.ID]; ok {
+		if len(it.Arguments) == 0 {
+			it.Arguments = b.updatedItems[pos].Arguments
+		}
+		b.updatedItems[pos] = it
+		return
+	}
+	b.updatedIdx[it.ID] = len(b.updatedItems)
+	b.updatedItems = append(b.updatedItems, it)
+}
+
+func plannerToolItem(callID string, call msg, status int64) session.Item {
+	name := cmp.Or(strings.TrimSpace(Sanitize(call.text(2), 128)), "tool")
+	failed := status == 6 || status == 7
+	return session.Item{
+		ID:        callID,
+		Role:      "tool",
+		ToolID:    callID,
+		ToolName:  name,
+		Arguments: parseToolArgs(call, nil),
+		Running:   !failed && status != 3 && status != 5,
+		HasResult: failed,
+		Error:     failed,
+	}
+}
+
+func buildToolItem(status int64, callID string, call, body msg, errBytes []byte) session.Item {
 	name := cmp.Or(strings.TrimSpace(Sanitize(call.text(2), 128)), "tool")
 
 	result, _ := body.sub(2)
@@ -561,7 +620,7 @@ func (b *spanBuilder) applyTool(idx, status int64, callID string, call, body msg
 	}
 	failed := hasErr || status == 6 || status == 7
 	done := failed || status == 3 || status == 5
-	b.upsertTool(session.Item{
+	return session.Item{
 		ID:        callID,
 		Role:      "tool",
 		ToolID:    callID,
@@ -571,7 +630,7 @@ func (b *spanBuilder) applyTool(idx, status int64, callID string, call, body msg
 		Running:   !done,
 		HasResult: done,
 		Error:     failed,
-	}, fmt.Sprintf("step-%d", idx))
+	}
 }
 
 func (b *spanBuilder) upsertTool(it session.Item, entryID string) {
@@ -581,7 +640,7 @@ func (b *spanBuilder) upsertTool(it session.Item, entryID string) {
 		}
 		b.items[pos] = it
 		b.entries[pos] = entryID
-		if b.hasTargetRecord {
+		if b.hasTargetRecord && !b.pastThrough {
 			b.recordHash()
 		}
 		return
