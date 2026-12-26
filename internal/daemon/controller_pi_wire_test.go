@@ -95,30 +95,35 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 
 func controllerPiWithIdle(t *testing.T, idle time.Duration) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
-	e := queueEdgeFixture(t)
-	e.stop()
-	e.cfg.IdleTimeout = idle
-	root := filepath.Join(e.root, "secondary")
+	// Seed the secondary native history before the first start. A
+	// throwaway boot and model discovery are not part of these scenarios.
+	cfg := edgeBackendConfig(t)
+	cfg.IdleTimeout = idle
+	root := filepath.Join(cfg.Cwd, "secondary")
 	dir := filepath.Join(root, "sessions", "proj")
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	file := filepath.Join(dir, "existing.jsonl")
 	require.NoError(t, os.WriteFile(file, []byte(fmt.Sprintf(`{"type":"session","id":"seed","version":3,"cwd":%q}
 {"type":"message","id":"seed-u","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"seed"}]}}
-`, e.root)), 0600))
-	models, err := os.ReadFile(filepath.Join(e.agent, "models.json"))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(root, "models.json"), models, 0600))
-	e.cfg.BackendConfigs = append(e.cfg.BackendConfigs, daemon.BackendConfig{ID: "secondary", Driver: "pi", Root: root, Bin: e.cfg.BackendConfigs[0].Bin, Enabled: true})
-	e.fixture, e.stop = recoveryDaemon(t, e.cfg)
-	e.w = recoveryPeer(t, e.fixture)
-	pv := callResult[proto.ModelsPreviewResult](e.w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: e.root})
+`, cfg.Cwd)), 0600))
+	writeTransferModels(t, root, 200000)
+	cfg.BackendConfigs = append(cfg.BackendConfigs, daemon.BackendConfig{ID: "secondary", Driver: "pi", Root: root, Bin: cfg.BackendConfigs[0].Bin, Enabled: true})
+	e := edgeFixture{cfg: cfg, cxHome: cfg.BackendConfigs[1].Root}
+	routes := e.startWithRoutes(t)
 	e.pi = ""
-	for _, r := range pv.Routes {
-		if r.BackendID == "secondary" && r.Model == "fixture-model" {
+	var primary string
+	for _, r := range routes {
+		if r.Model != "fixture-model" {
+			continue
+		}
+		switch r.BackendID {
+		case "pi":
+			primary = r.RouteID
+		case "secondary":
 			e.pi = r.RouteID
 		}
 	}
-	require.That(t, e.pi != "", pv)
+	require.That(t, e.pi != "" && e.cx != "" && primary != "" && primary != e.pi, routes)
 	e.w.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
 	var logical string
 	waitFor(t, 5*time.Second, "discover secondary pi", func() bool {

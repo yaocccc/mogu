@@ -4,10 +4,14 @@ package daemon_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -45,8 +49,44 @@ func (p *piScenarioRun) reopen() {
 		after.Items[2].Text == "after reopen" && after.Items[3].Text == "Fixture prompt completed", "resume did not append one turn")
 }
 
+// Even a subscribed, unpublished draft can expire. Keep native idle proof
+// unavailable during fixture setup, but let dispatch and settlement check it.
+func (p *piScenarioRun) gateIdle() {
+	p.idleAt = make(chan time.Time, 1)
+	gate := filepath.Join(p.root, "hold-controller-idle")
+	require.NoError(p.t, os.WriteFile(gate, nil, 0600))
+	// An orphaned draft may register several inputs before the first settles.
+	var first sync.Once
+	daemon.InstallCrashBarrier(p.s, func(stage string) {
+		var err error
+		switch stage {
+		case "registered":
+			first.Do(func() { err = os.Remove(gate) })
+		case "completed":
+			// Protect observer replay and the live-list read from reclamation.
+			err = os.WriteFile(gate, nil, 0600)
+			p.idleAt <- time.Now()
+		}
+		if err != nil {
+			p.t.Errorf("native idle gate at %s: %v", stage, err)
+		}
+	})
+}
+
+func (p *piScenarioRun) allowIdle() time.Time {
+	p.t.Helper()
+	// The durable receipt can be visible just before the barrier runs.
+	select {
+	case start := <-p.idleAt:
+		require.NoError(p.t, os.Remove(filepath.Join(p.root, "hold-controller-idle")))
+		return start
+	case <-time.After(3 * time.Second):
+		p.t.Fatal("missing turn settlement")
+		return time.Time{}
+	}
+}
+
 func (p *piScenarioRun) idle() {
-	start := time.Now()
 	p.turn("active", "leave this session idle")
 	// A third connection observes the live list without subscribing to the session.
 	monitor := p.connect(p.t)
@@ -58,6 +98,7 @@ func (p *piScenarioRun) idle() {
 	p.note("reply:sessions.live", raw)
 
 	// Dropping both sockets must not cut the writer's idle interval short.
+	start := p.allowIdle()
 	p.observer.c.CloseNow()
 	p.w.c.CloseNow()
 	for {

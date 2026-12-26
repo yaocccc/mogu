@@ -211,10 +211,15 @@ func TestSessionTrustLifetimeAndConfigHierarchy(t *testing.T) {
 	require.That(t, h2 != h, "expected fresh handle after cold retirement")
 	w.snapshot(h2)
 	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
-	w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h2, OperationID: "reopen-op", RouteID: preview.Routes[0].RouteID, Text: "hi"})
+	first := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h2, OperationID: "reopen-op", RouteID: preview.Routes[0].RouteID, Text: "hi"})
+	require.That(t, first.State == "accepted" && first.NativeReceipt != "", first)
 	resumedWriter := <-fb.opened
 	emitOn(resumedWriter, "after-retire")
 	approved("after-retire")
+	// Approval alone doesn't end the fake turn. An unresolved operation
+	// would block the next submit on reconciliation, not session trust.
+	require.NoError(t, fb.Emit(resumedWriter.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt, Outcome: driver.TurnCompleted}))
+	w.waitCompleted(t, &first, "reopen-op", 2*time.Second, "after-retire completed")
 
 	// Restarting the daemon resets in-memory session trust.
 	stop()
@@ -224,7 +229,8 @@ func TestSessionTrustLifetimeAndConfigHierarchy(t *testing.T) {
 	hAfterRestart := restarted.Session.Session
 	w.snapshot(hAfterRestart)
 	preview = callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
-	w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: hAfterRestart, OperationID: "restart-op", RouteID: preview.Routes[0].RouteID, Text: "hi"})
+	second := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{Session: hAfterRestart, OperationID: "restart-op", RouteID: preview.Routes[0].RouteID, Text: "hi"})
+	require.That(t, second.State == "accepted", second)
 	afterRestartWriter := <-fb.opened
 	emitOn(afterRestartWriter, "after-restart")
 	require.That(t, w.singleRouteDialog(hAfterRestart, 2*time.Second).TrustSession, "session trust survived daemon restart")

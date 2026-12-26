@@ -1,13 +1,13 @@
 // The input box against the fake Pi: completion, model panel, sending and
 // stopping a run, attachments, phone layout and dark theme, the controls in
 // the box and the state under it (context ring, Git, hints) at every
-// conversation width, read-only and mid-turn input.
+// conversation width and read-only sessions. See direct-send.spec.mjs for mid-turn input.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertExpandedInsets, browserFixture, env, observeSubmissions, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot, startDraft } from './helpers.mjs'
-import { routeRPC } from './rpc.mjs'
+import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot, startDraft } from './helpers.mjs'
+import { routeRPC, snapshotOrPatchMeta } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
 const proj = process.env.MOGU_E2E ? join(process.env.MOGU_E2E, 'proj') : ''
@@ -511,11 +511,6 @@ test('320px: a long backend and speed icons leave room for the model beside Stop
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
 })
 
-function snapshotOrPatchMeta(f) {
-  if (f.result?.meta && 'revision' in f.result) return f.result.meta
-  if (f.event === 'session.patch') return f.data?.meta
-}
-
 test('a read-only session: controls are off, the reason is shown', async () => {
   // The fake Pi never runs under another writer: mark every snapshot read-only.
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { routeRPC: () => ({
@@ -576,43 +571,4 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   assert.deepEqual(errors, [])
   console.log('screenshots', s)
   await context.close()
-})
-
-test('busy Send reaches the held Pi turn once and leaves no pending input on screen', async () => {
-  const shots = []
-  for (const [width, height] of [[1440, 900], [390, 844]]) {
-    const { calls, completed, onSocket } = observeSubmissions()
-    const { page, context, errors } = await site.open({ width, height }, { onSocket })
-    try {
-      await send(page, '/controller-hold')
-      const users = page.locator('[data-role="user"]')
-      // The fixture also supplies historical messages before this prompt.
-      await users.filter({ hasText: '/controller-hold' }).waitFor()
-      const before = await users.allTextContents()
-      await page.getByTestId('stop').waitFor()
-      const input = page.getByTestId('composer-input')
-      await input.fill('check this during the run')
-      await page.getByTestId('send').click()
-      await poll(() => calls[1] && completed.has(calls[1].operationId), 10000, 'busy input not handled')
-      assert.deepEqual(calls.map(p => p.text), ['/controller-hold', 'check this during the run'])
-      assert.equal(calls[1].session, calls[0].session)
-      assert.ok(calls.every(p => !('intent' in p)))
-      assert.equal(await input.inputValue(), '')
-      assert.ok(await page.getByTestId('stop').isVisible())
-      assert.equal(await page.getByTestId('queued-message').count(), 0)
-      assert.deepEqual(await users.allTextContents(), before)
-      assert.equal(await page.getByTestId('pending').count(), 0)
-      for (const colorScheme of ['light', 'dark']) {
-        await page.emulateMedia({ colorScheme })
-        const button = await page.getByTestId('send').boundingBox()
-        assert.ok(button.x >= 0 && button.x + button.width <= width)
-        shots.push(await shot(page, 'composer-direct-' + width + '-' + colorScheme))
-      }
-      await page.getByTestId('stop').click()
-      await page.getByTestId('stop').waitFor({ state: 'hidden' })
-      assert.equal(await input.inputValue(), '')
-      assert.deepEqual(errors, [])
-    } finally { await context.close() }
-  }
-  console.log('screenshots', ...shots)
 })

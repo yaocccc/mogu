@@ -17,7 +17,7 @@ import (
 func TestPiOrphanDirectDraft(t *testing.T) {
 	for _, scenario := range []string{"disconnect-first", "reject-first", "unknown"} {
 		t.Run(scenario, func(t *testing.T) {
-			p := piScenarioFixture(t, "Idle", 0)
+			p := piDraftScenarioFixture(t, "Idle", 0)
 			file := p.writerFile()
 			if scenario == "reject-first" {
 				// Cleanup must wait for the failed receipt to persist.

@@ -78,82 +78,72 @@ func makeDeferredPayloadItem(id string, size int) (view.Item, view.Item, int) {
 }
 
 func TestDeferredHydrationCoalescesConcurrentRequests(t *testing.T) {
-	base, full, extra := makeDeferredPayloadItem("step-0", 4096)
-	var loads atomic.Int32
-	started := make(chan struct{}, 32)
-	release := make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		base, full, extra := makeDeferredPayloadItem("step-0", 4096)
+		var loads atomic.Int32
+		release := make(chan struct{})
 
-	defs := map[string]session.DeferredItem{
-		base.ID: {
-			ExtraBytes: extra,
-			Load: func(ctx context.Context, it view.Item) (view.Item, error) {
-				loads.Add(1)
-				started <- struct{}{}
-				select {
-				case <-release:
-					return full, nil
-				case <-ctx.Done():
-					return view.Item{}, ctx.Err()
-				}
+		defs := map[string]session.DeferredItem{
+			base.ID: {
+				ExtraBytes: extra,
+				Load: func(ctx context.Context, it view.Item) (view.Item, error) {
+					loads.Add(1)
+					select {
+					case <-release:
+						return full, nil
+					case <-ctx.Done():
+						return view.Item{}, ctx.Err()
+					}
+				},
 			},
-		},
-	}
-
-	_, h := startDeferredTestHandle(t, []view.Item{base}, defs)
-	p1 := &peer{ctx: t.Context(), out: make(chan outgoing, 32)}
-	p2 := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
-
-	subDone := make(chan struct{})
-	require.That(t, h.post(func() {
-		h.subscribeTestPeer(p1, proto.SessionRef{MaxBytes: defaultHistoryBytes})
-		h.subscribeTestPeer(p2, proto.SessionRef{MaxBytes: defaultHistoryBytes})
-		close(subDone)
-	}), "subscribe post")
-	<-subDone
-
-	// Issue 16 simultaneous chunk requests for the same subscriber/item/revision
-	// plus 2 from a second subscriber while the first Load is in flight.
-	sent := make(chan struct{})
-	require.That(t, h.post(func() {
-		reqParams, err := json.Marshal(proto.SessionItemChunkParams{Session: h.id, Index: 0, Revision: h.snapshot.Revision, Offset: 0})
-		require.NoError(t, err)
-		for i := range 16 {
-			h.historyRequest(p1, proto.Frame{ID: uint64(i + 1), Method: proto.MethodSessionItemChunk, Params: reqParams})
 		}
-		for i := range 2 {
-			h.historyRequest(p2, proto.Frame{ID: uint64(100 + i), Method: proto.MethodSessionItemChunk, Params: reqParams})
+
+		_, h := startDeferredTestHandle(t, []view.Item{base}, defs)
+		p1 := &peer{ctx: t.Context(), out: make(chan outgoing, 32)}
+		p2 := &peer{ctx: t.Context(), out: make(chan outgoing, 8)}
+
+		require.That(t, h.post(func() {
+			h.subscribeTestPeer(p1, proto.SessionRef{MaxBytes: defaultHistoryBytes})
+			h.subscribeTestPeer(p2, proto.SessionRef{MaxBytes: defaultHistoryBytes})
+		}), "subscribe post")
+
+		// Issue 16 simultaneous chunk requests for the same subscriber/item/revision
+		// plus 2 from a second subscriber while the first Load is in flight.
+		require.That(t, h.post(func() {
+			reqParams, err := json.Marshal(proto.SessionItemChunkParams{Session: h.id, Index: 0, Revision: h.snapshot.Revision, Offset: 0})
+			require.NoError(t, err)
+			for i := range 16 {
+				h.historyRequest(p1, proto.Frame{ID: uint64(i + 1), Method: proto.MethodSessionItemChunk, Params: reqParams})
+			}
+			for i := range 2 {
+				h.historyRequest(p2, proto.Frame{ID: uint64(100 + i), Method: proto.MethodSessionItemChunk, Params: reqParams})
+			}
+		}), "requests post")
+
+		// All requests have been handled and every loader is blocked on release.
+		synctest.Wait()
+		require.That(t, loads.Load() == 1, "expected one active loader", loads.Load())
+		close(release)
+
+		wantChunk := marshal(full)
+		wantFirst := wantChunk[:min(itemChunkBytes, len(wantChunk))]
+		for range 16 {
+			f := readPeerReply(t, p1, 2*time.Second)
+			require.That(t, f.Error == nil, f.Error)
+			var chunk proto.SessionItemChunk
+			require.NoError(t, json.Unmarshal(f.Result, &chunk))
+			require.That(t, bytes.Equal(chunk.Data, wantFirst) && chunk.Next == len(wantFirst), chunk)
 		}
-		close(sent)
-	}), "requests post")
-	<-sent
+		for range 2 {
+			f := readPeerReply(t, p2, 2*time.Second)
+			require.That(t, f.Error == nil, f.Error)
+			var chunk proto.SessionItemChunk
+			require.NoError(t, json.Unmarshal(f.Result, &chunk))
+			require.That(t, bytes.Equal(chunk.Data, wantFirst) && chunk.Next == len(wantFirst), chunk)
+		}
 
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first load did not start")
-	}
-	// Give any erroneously spawned duplicate loaders a moment to enter Load.
-	time.Sleep(30 * time.Millisecond)
-	close(release)
-
-	wantChunk := marshal(full)
-	wantFirst := wantChunk[:min(itemChunkBytes, len(wantChunk))]
-	for range 16 {
-		f := readPeerReply(t, p1, 2*time.Second)
-		require.That(t, f.Error == nil, f.Error)
-		var chunk proto.SessionItemChunk
-		require.NoError(t, json.Unmarshal(f.Result, &chunk))
-		require.That(t, bytes.Equal(chunk.Data, wantFirst) && chunk.Next == len(wantFirst), chunk)
-	}
-	for range 2 {
-		f := readPeerReply(t, p2, 2*time.Second)
-		require.That(t, f.Error == nil, f.Error)
-		var chunk proto.SessionItemChunk
-		require.NoError(t, json.Unmarshal(f.Result, &chunk))
-		require.That(t, bytes.Equal(chunk.Data, wantFirst) && chunk.Next == len(wantFirst), chunk)
-	}
-
-	require.Thatf(t, loads.Load() == 1, "expected 1 coalesced hydration load, got %d", loads.Load())
+		require.Thatf(t, loads.Load() == 1, "expected 1 coalesced hydration load, got %d", loads.Load())
+	})
 }
 
 func TestDeferredHydrationSlotHeldUntilHandoff(t *testing.T) {
@@ -181,92 +171,80 @@ func TestDeferredHydrationSlotHeldUntilHandoff(t *testing.T) {
 }
 
 func TestDeferredHydrationGlobalConcurrencyBound(t *testing.T) {
-	items := make([]view.Item, 6)
-	defs := make(map[string]session.DeferredItem, 6)
-	var active, maxActive atomic.Int32
-	started := make(chan struct{}, 6)
-	release := make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		items := make([]view.Item, 6)
+		defs := make(map[string]session.DeferredItem, 6)
+		var active, maxActive atomic.Int32
+		release := make(chan struct{})
 
-	for i := range 6 {
-		base, full, extra := makeDeferredPayloadItem(fmt.Sprintf("step-%d", i), 2048)
-		items[i] = base
-		fullCopy := full
-		defs[base.ID] = session.DeferredItem{
-			ExtraBytes: extra,
-			Load: func(ctx context.Context, _ view.Item) (view.Item, error) {
-				cur := active.Add(1)
-				for {
-					prev := maxActive.Load()
-					if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
-						break
-					}
-				}
-				defer active.Add(-1)
-				started <- struct{}{}
-				select {
-				case <-release:
-					return fullCopy, nil
-				case <-ctx.Done():
-					return view.Item{}, ctx.Err()
-				}
-			},
-		}
-	}
-
-	_, h := startDeferredTestHandle(t, items, defs)
-	p := &peer{ctx: t.Context(), out: make(chan outgoing, 16)}
-	subDone := make(chan struct{})
-	require.That(t, h.post(func() {
-		h.subscribeTestPeer(p, proto.SessionRef{MaxBytes: defaultHistoryBytes})
-		close(subDone)
-	}), "subscribe")
-	<-subDone
-
-	sent := make(chan struct{})
-	require.That(t, h.post(func() {
 		for i := range 6 {
-			params, _ := json.Marshal(proto.SessionItemChunkParams{Session: h.id, Index: i, Revision: h.snapshot.Revision, Offset: 0})
-			h.historyRequest(p, proto.Frame{ID: uint64(i + 1), Method: proto.MethodSessionItemChunk, Params: params})
+			base, full, extra := makeDeferredPayloadItem(fmt.Sprintf("step-%d", i), 2048)
+			items[i] = base
+			fullCopy := full
+			defs[base.ID] = session.DeferredItem{
+				ExtraBytes: extra,
+				Load: func(ctx context.Context, _ view.Item) (view.Item, error) {
+					cur := active.Add(1)
+					for {
+						prev := maxActive.Load()
+						if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					defer active.Add(-1)
+					select {
+					case <-release:
+						return fullCopy, nil
+					case <-ctx.Done():
+						return view.Item{}, ctx.Err()
+					}
+				},
+			}
 		}
-		close(sent)
-	}), "send 6 distinct")
-	<-sent
 
-	// Wait for the bounded active slots to enter Load.
-	for range 2 {
-		select {
-		case <-started:
-		case <-time.After(2 * time.Second):
-			t.Fatal("expected at least 2 active hydrations")
+		_, h := startDeferredTestHandle(t, items, defs)
+		p := &peer{ctx: t.Context(), out: make(chan outgoing, 16)}
+		require.That(t, h.post(func() {
+			h.subscribeTestPeer(p, proto.SessionRef{MaxBytes: defaultHistoryBytes})
+		}), "subscribe")
+
+		require.That(t, h.post(func() {
+			for i := range 6 {
+				params, _ := json.Marshal(proto.SessionItemChunkParams{Session: h.id, Index: i, Revision: h.snapshot.Revision, Offset: 0})
+				h.historyRequest(p, proto.Frame{ID: uint64(i + 1), Method: proto.MethodSessionItemChunk, Params: params})
+			}
+		}), "send 6 distinct")
+
+		// All requests have been handled and every loader is blocked on release.
+		synctest.Wait()
+		require.That(t, active.Load() == 2, "expected two active hydrations", active.Load())
+		close(release)
+
+		var okCount, busyCount int
+		for range 6 {
+			f := readPeerReply(t, p, 2*time.Second)
+			if f.Error == nil {
+				okCount++
+			} else if f.Error.Code == proto.CodeBusy {
+				busyCount++
+			} else {
+				t.Fatalf("unexpected error: %+v", f.Error)
+			}
 		}
-	}
-	time.Sleep(30 * time.Millisecond)
-	close(release)
+		require.Thatf(t, maxActive.Load() <= 2 && okCount == 2 && busyCount == 4,
+			"expected bounded concurrency <= 2 (2 ok, 4 busy), got maxActive=%d ok=%d busy=%d", maxActive.Load(), okCount, busyCount)
 
-	var okCount, busyCount int
-	for range 6 {
-		f := readPeerReply(t, p, 2*time.Second)
-		if f.Error == nil {
-			okCount++
-		} else if f.Error.Code == proto.CodeBusy {
-			busyCount++
-		} else {
-			t.Fatalf("unexpected error: %+v", f.Error)
-		}
-	}
-	require.Thatf(t, maxActive.Load() <= 2 && okCount == 2 && busyCount == 4,
-		"expected bounded concurrency <= 2 (2 ok, 4 busy), got maxActive=%d ok=%d busy=%d", maxActive.Load(), okCount, busyCount)
-
-	// Once active hydrations complete, global slots are fully released and reused.
-	retryDone := make(chan struct{})
-	require.That(t, h.post(func() {
-		params, _ := json.Marshal(proto.SessionItemChunkParams{Session: h.id, Index: 3, Revision: h.snapshot.Revision, Offset: 0})
-		h.historyRequest(p, proto.Frame{ID: 99, Method: proto.MethodSessionItemChunk, Params: params})
-		close(retryDone)
-	}), "retry after slots released")
-	<-retryDone
-	fRetry := readPeerReply(t, p, 2*time.Second)
-	require.That(t, fRetry.ID == 99 && fRetry.Error == nil, fRetry)
+		// Once active hydrations complete, global slots are fully released and reused.
+		retryDone := make(chan struct{})
+		require.That(t, h.post(func() {
+			params, _ := json.Marshal(proto.SessionItemChunkParams{Session: h.id, Index: 3, Revision: h.snapshot.Revision, Offset: 0})
+			h.historyRequest(p, proto.Frame{ID: 99, Method: proto.MethodSessionItemChunk, Params: params})
+			close(retryDone)
+		}), "retry after slots released")
+		<-retryDone
+		fRetry := readPeerReply(t, p, 2*time.Second)
+		require.That(t, fRetry.ID == 99 && fRetry.Error == nil, fRetry)
+	})
 }
 
 func TestDeferredHydrationWaiterCapBounded(t *testing.T) {

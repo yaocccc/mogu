@@ -7,7 +7,7 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
-import { browserFixture, closeSettings, env, open, pickTheme, send, shot, waitForPalette } from './helpers.mjs'
+import { browserFixture, closeSettings, env, open, pickTheme, RoutedWire, send, shot, waitForPalette } from './helpers.mjs'
 
 const site = browserFixture()
 
@@ -184,12 +184,26 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
   // Headless Chromium hides scrollbars by default; show them here.
   const visible = await chromium.launch({ headless: true, executablePath: process.env.MOGU_CHROMIUM || undefined, ignoreDefaultArgs: ['--hide-scrollbars'] })
   after(() => visible.close())
-  const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 }, { clock: true })
-  for (let i = 1; i <= 10; i++) {
-    if (i > 1) await page.getByTestId('new-session').first().click()
-    await chat(page, 'scroll ' + i)
+  // Seed history before opening the browser, using the fresh draft's default
+  // project and first available route. RoutedWire.submit waits for completion.
+  const wire = new RoutedWire()
+  try {
+    await wire.connect()
+    const { defaultCwd: cwd } = await wire.call('daemon.info', {})
+    const { routes } = await wire.call('models.preview', { cwd })
+    const { routeId } = routes.find(route => route.available)
+    for (let i = 1; i <= 9; i++) {
+      const { session } = await wire.call('session.new', { cwd, routeId })
+      wire.target = { session: session.session, routeId }
+      await wire.submit('scroll ' + i)
+    }
+  } finally {
+    wire.close()
   }
+  const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 }, { clock: true })
+  await chat(page, 'scroll 10')
   await page.getByTestId('recent-load-more').click()
+  await page.getByTestId('history-row').nth(9).waitFor()
   // The fixture conversation has a code block; give it a line too long to
   // fit (DOM only, for the picture) and scroll it a little sideways.
   const pre = page.getByTestId('transcript').locator('.md pre').first()
@@ -211,6 +225,8 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
   })
   assert.deepEqual(sizes, { transcript: 0, sidebar: 0, code: 0 }, 'no scrollbar gutters')
   const indicator = page.getByTestId('scroll-indicators')
+  // Expire only the setup scrolls' hold, before measuring any real scroll.
+  await page.clock.fastForward(3000)
   for (const [scroller, axis] of [
     [page.getByTestId('recent-list'), 'y'],
     [page.getByTestId('transcript'), 'y'],

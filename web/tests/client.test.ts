@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MoguClient } from '@/protocol/client'
 import { Codes, Methods } from '@/protocol/types'

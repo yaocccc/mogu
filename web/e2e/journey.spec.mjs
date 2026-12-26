@@ -7,10 +7,11 @@
 // 1440×900, tablet 900×1100 and phone 390×844, light and dark.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { openSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, env, installPlugins, pickTheme, send, sendSettled, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject } from './helpers.mjs'
+import { browserFixture, closeSettings, env, installPlugins, pickTheme, send, sendSettled, startWorker, shot, pairForm, waitBeforeDeadline, pageErrors, setupProject, spawnDaemon, waitForPalette } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const source = process.env.MOGU_SRC ?? ''
@@ -37,18 +38,19 @@ async function stopDaemon() {
   execFileSync('python3', [join(source, 'tests/e2e-stop.py'), String(pid), sandbox, '-'])
 }
 
-function startDaemon() {
-  const listen = new URL(env.url).host
-  const out = openSync(join(sandbox, 'daemon2.out'), 'a')
-  const err = openSync(join(sandbox, 'daemon2.err'), 'a')
-  const child = spawn(join(sandbox, 'mogud'), ['--listen', listen, '--backend-bin', `pi=${join(source, 'tests/fake_rpc.py')}`, '--no-plan-usage'], {
+async function startDaemon() {
+  const child = spawnDaemon(join(sandbox, 'daemon2'), new URL(env.url).host, {
     cwd: join(sandbox, 'proj'),
     detached: true,
-    stdio: ['ignore', out, err],
   })
-  writeFileSync(join(sandbox, 'restarted.pid'), String(child.pid), { flag: 'wx', mode: 0o600 })
-  child.unref() // later specs still need it; the runner verifies it before stopping
-  return child.pid
+  await once(child, 'spawn')
+  try {
+    writeFileSync(join(sandbox, 'restarted.pid'), String(child.pid), { flag: 'wx', mode: 0o600 })
+  } catch (err) {
+    child.kill('SIGTERM')
+    throw err
+  }
+  child.unref() // the runner verifies its identity before stopping it
 }
 
 /** userMessage is a user bubble by its text. */
@@ -59,7 +61,7 @@ async function setTheme(page, theme) {
   await waitBeforeDeadline(async () => (await page.evaluate(() => document.documentElement.dataset.theme)) === theme, 5000, 'theme ' + theme)
 }
 
-test('a whole session across every feature, at three sizes, through a daemon restart', async () => {
+test('a whole session across every feature, at three sizes, through a daemon restart', async t => {
   const shots = []
   const context = await site.browser.newContext({ viewport: SIZES.desktop, deviceScaleFactor: 1, colorScheme: 'light', locale: 'en-US' })
   const page = await context.newPage()
@@ -116,13 +118,14 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await pane(page).waitFor({ state: 'hidden' })
 
   // ---- a Worker summary opens its task report ----
-  await send(page, '/mogu-worker')
+  const releaseWorker = await startWorker(t, page)
   const workerCard = transcript(page).locator('[data-testid="tool-card"][data-tool="worker"]').last()
   const task = workerCard.locator('button[data-tool-view-key="0"]')
   // Open by itself while it runs; opened by hand it stays open afterwards.
   await task.waitFor({ timeout: 15000 })
   await workerCard.getByTestId('tool-toggle').click()
   if ((await workerCard.getAttribute('data-open')) !== 'true') await workerCard.getByTestId('tool-toggle').click()
+  releaseWorker()
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await task.click()
   const report = pane(page).getByTestId('tool-view-page')
@@ -183,7 +186,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await settings.getByRole('radio', { name: 'Mogu Dark' }).click()
   await closeSettings(page)
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  await page.waitForTimeout(350) // the settings dialog fades out
+  await waitForPalette(page, 'dark')
   shots.push(await shot(page, 'journey-desktop-dark-zh'))
   await page.reload()
   await input(page).waitFor({ timeout: 15000 })
@@ -234,14 +237,18 @@ test('a whole session across every feature, at three sizes, through a daemon res
     await page.setViewportSize(size)
     for (const theme of ['light', 'dark']) {
       await setTheme(page, theme)
-      await page.waitForTimeout(150)
+      await waitForPalette(page, theme)
       shots.push(await shot(page, `journey-${name}-${theme}`))
     }
   }
   // The phone layout: drawer and full-screen details.
   await page.getByTestId('show-sidebar').click()
   await page.getByTestId('sidebar').waitFor()
-  await page.waitForTimeout(350) // the drawer slides in
+  await page.waitForFunction(() => {
+    const drawer = document.querySelector('aside[aria-hidden="false"]')
+    return drawer && drawer.getBoundingClientRect().left === 0 &&
+      !drawer.getAnimations().some(a => a.playState === 'running')
+  }, undefined, { timeout: 5000 })
   shots.push(await shot(page, 'journey-phone-dark-drawer'))
   await page.keyboard.press('Escape')
   await bash.last().getByTestId('tool-view').click()
@@ -255,7 +262,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await stopDaemon()
   await page.getByTestId('reconnecting').waitFor({ timeout: 15000 })
   shots.push(await shot(page, 'journey-desktop-reconnecting'))
-  startDaemon()
+  await startDaemon()
   await page.locator('[data-testid="main-header"][data-state="open"]').waitFor({ timeout: 20000 })
   await page.getByTestId('reconnecting').waitFor({ state: 'detached', timeout: 10000 })
   // The saved session reopens from its file and keeps working.

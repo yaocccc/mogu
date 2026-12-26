@@ -69,6 +69,41 @@ func TestAutoBackendCandidates(t *testing.T) {
 	}
 }
 
+func TestAutoDiscoveredBackendsGetDefaultIdentitiesWithoutStartup(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	binDir := filepath.Join(base, "bin")
+	piDir := filepath.Join(home, ".pi", "agent")
+	codexDir := filepath.Join(home, ".codex")
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	for _, p := range []string{binDir, piDir, codexDir, agyDir} {
+		require.NoError(t, os.MkdirAll(p, 0o700))
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PI_CODING_AGENT_DIR", piDir)
+	t.Setenv("CODEX_HOME", codexDir)
+	t.Setenv("PATH", binDir)
+
+	marker := filepath.Join(base, "started.log")
+	// Inspect the actual discovery and projection functions before starting the
+	// independent history scanner, which legitimately runs a metadata process.
+	// TestBackendVisualIdentityConfigAndDaemonInfoRegression checks daemon.info.
+	script := "#!/bin/sh\necho launched >> " + marker + "\nexit 1\n"
+	for _, name := range []string{"pi", "codex", "agy"} {
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o700))
+	}
+
+	reg, err := configureBackends(&Config{Cwd: base, AutoBackends: true, NoPlanUsage: true})
+	require.NoError(t, err)
+	ids := backendIdentities(reg)
+	require.That(t, len(ids) == 3, ids)
+	require.That(t, ids["pi"].Short == "π" && ids["pi"].Logo == "block-monogram", ids)
+	require.That(t, ids["codex"].Short == "❯" && ids["codex"].Logo == "hex-knot", ids)
+	require.That(t, ids["agy"].Short == "△" && ids["agy"].Logo == "rising-arch", ids)
+	_, statErr := os.Stat(marker)
+	require.That(t, errors.Is(statErr, os.ErrNotExist), "visual identity inspection started a backend process")
+}
+
 func TestAutoBackendPrivateCodexHome(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
