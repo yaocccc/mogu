@@ -1,12 +1,34 @@
 package session
 
-import "github.com/yaocccc/mogu/internal/daemon/driver"
+import (
+	"bytes"
+	"context"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+// DeferredItem describes an item whose large external attachment payload is
+// omitted from the in-memory snapshot and hydrated on demand when requested.
+// ExtraBytes is the exact byte delta that Load adds to the marshaled JSON of
+// the base Item (allowing exact DeferredBytes sizing before loading).
+type DeferredItem struct {
+	ExtraBytes int
+	Load       func(context.Context, Item) (Item, error)
+}
 
 // SnapshotPreparation requests a read-only projection. Its zero value
 // requires every interval to succeed and grants no prior branch access.
 type SnapshotPreparation struct {
-	wholeRoute   *RouteContext // explicit single-route grant, never inferred from a span
-	IntervalGaps bool          // only an explicitly read-only, multi-segment projection may omit a failed interval
+	wholeRoute      *RouteContext // explicit single-route grant, never inferred from a span
+	IntervalGaps    bool          // only an explicitly read-only, multi-segment projection may omit a failed interval
+	DeferLargeItems int           // when > 0, backends may defer external payloads whose encoded item exceeds this size
+}
+
+// WithDeferLargeItems enables backend-neutral on-demand hydration for items
+// whose external attachments would exceed threshold bytes once encoded.
+func (p SnapshotPreparation) WithDeferLargeItems(threshold int) SnapshotPreparation {
+	p.DeferLargeItems = threshold
+	return p
 }
 
 // TimelinePreparation requests per-interval errors. Identity, input scanning,
@@ -90,16 +112,18 @@ func (r *RouteContext) Bind(row *ProjectedSpan, recorded *driver.ContextBreakdow
 // tool is owned by its last result in this interval, not by its array offset.
 type ProjectedSpan struct {
 	// Display metadata for a verified branch tip. Never use as transfer evidence.
-	Name         string
-	Model        ModelInfo
-	Thinking     string
-	Stats        Stats // Only for a full, unbounded read of the native owner.
-	Err          error // non-nil only for an unavailable interval of a TimelinePreparation
-	History      driver.History
-	Items        []Item
-	ItemEntries  []string
-	MessageCount int
-	RouteContext *RouteContext `json:"-"`
+	Name          string
+	Model         ModelInfo
+	Thinking      string
+	Stats         Stats // Only for a full, unbounded read of the native owner.
+	Err           error // non-nil only for an unavailable interval of a TimelinePreparation
+	History       driver.History
+	Items         []Item
+	ItemEntries   []string
+	UpdatedItems  []Item // tools owned by the prefix, possibly first seen after Span.After
+	MessageCount  int
+	RouteContext  *RouteContext           `json:"-"`
+	DeferredItems map[string]DeferredItem `json:"-"`
 
 	// AfterFingerprint identifies a suffix's actual predecessor, not just
 	// its entry ID. A mismatched append must never authorize a fork.
@@ -109,6 +133,23 @@ type ProjectedSpan struct {
 	// beyond the last public record. Never carry this grant in History.
 	nonMessageBase *RouteContext
 	proofOnly      *RouteContext
+}
+
+// ApplyToolUpdate merges another observation of the same call in place.
+// A replayed declaration must not erase a result; a newer result may correct it.
+func ApplyToolUpdate(prev *Item, next Item) bool {
+	if prev.HasResult && !next.HasResult {
+		return false
+	}
+	args := bytes.TrimSpace(next.Arguments)
+	emptyObject := len(args) >= 2 && args[0] == '{' && args[len(args)-1] == '}' &&
+		len(bytes.TrimSpace(args[1:len(args)-1])) == 0
+	if len(args) == 0 || bytes.Equal(args, []byte("null")) || emptyObject {
+		next.Arguments = prev.Arguments
+	}
+	next.MessageIndex = prev.MessageIndex
+	*prev = next
+	return true
 }
 
 // RoutePrefix preserves the authenticated cursor even when the optional

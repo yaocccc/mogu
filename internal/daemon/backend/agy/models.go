@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,10 +23,12 @@ import (
 )
 
 const (
-	providerName        = "antigravity"
-	modelsCacheTTL      = 15 * time.Second
-	modelsWaitDelay     = time.Second
-	maxModelsOutputSize = 4 << 20
+	providerName         = "antigravity"
+	modelsFreshTTL       = 5 * time.Minute
+	modelsStaleTTL       = 30 * time.Minute
+	modelsRefreshTimeout = 10 * time.Second
+	modelsWaitDelay      = time.Second
+	maxModelsOutputSize  = 4 << 20
 )
 
 type limitedBuffer struct {
@@ -155,40 +159,85 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 		return nil, errors.New("agy models returned no models")
 	}
 
-	preferred := strings.TrimSpace(preferredModel)
 	rows := make([]driver.RouteModel, 0, len(order))
 	for _, id := range order {
 		e := byID[id]
-		selected := preferred != "" && (strings.EqualFold(e.id, preferred) || strings.EqualFold(e.name, preferred))
-		if selected {
-			preferred = ""
-		}
 		rows = append(rows, driver.RouteModel{
 			Model: driver.Model{
 				Provider: providerName,
 				ID:       e.id,
 				Name:     e.name,
 			},
-			Default:  selected,
 			Images:   true,
 			Thinking: canonicalThoughtOrder(e.thinking),
 		})
 	}
+	applyPreferredModel(rows, preferredModel)
 	return rows, nil
 }
 
-func readPreferredModel(root string) string {
-	data, _, err := fsutil.ReadRootFile(root, "settings.json", 1<<20, fsutil.RequireOwned)
+func applyPreferredModel(rows []driver.RouteModel, preferredModel string) {
+	preferred := strings.TrimSpace(preferredModel)
+	if preferred == "" {
+		return
+	}
+	for i := range rows {
+		if strings.EqualFold(rows[i].ID, preferred) || strings.EqualFold(rows[i].Name, preferred) {
+			rows[i].Default = true
+			return
+		}
+	}
+}
+
+func sameFileStat(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) &&
+		a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && a.Mode() == b.Mode()
+}
+
+func readPreferredModel(root string) (string, os.FileInfo, error) {
+	data, info, err := fsutil.ReadRootFile(root, "settings.json", 1<<20, fsutil.RequireOwned)
 	if err != nil {
-		return ""
+		return "", nil, err
 	}
 	var cfg struct {
 		Model string `json:"model"`
 	}
 	if json.Unmarshal(data, &cfg) != nil {
+		return "", info, nil
+	}
+	return strings.TrimSpace(store.Sanitize(cfg.Model, 256)), info, nil
+}
+
+func (d *Driver) preferredModel() string {
+	root := d.store.Scope().Root()
+	path := filepath.Join(root, "settings.json")
+	info, err := os.Lstat(path)
+
+	d.modelsMu.Lock()
+	if os.IsNotExist(err) {
+		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = true, true, nil, ""
+		d.modelsMu.Unlock()
 		return ""
 	}
-	return strings.TrimSpace(store.Sanitize(cfg.Model, 256))
+	if err == nil && d.prefChecked && !d.prefMissing && sameFileStat(info, d.prefInfo) {
+		pref := d.prefModel
+		d.modelsMu.Unlock()
+		return pref
+	}
+	d.modelsMu.Unlock()
+
+	pref, readInfo, readErr := readPreferredModel(root)
+	d.modelsMu.Lock()
+	switch {
+	case readErr == nil:
+		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = true, false, readInfo, pref
+	case os.IsNotExist(readErr):
+		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = true, true, nil, ""
+	default:
+		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = false, false, nil, ""
+	}
+	d.modelsMu.Unlock()
+	return pref
 }
 
 func cloneRouteModels(in []driver.RouteModel) []driver.RouteModel {
@@ -203,6 +252,83 @@ func cloneRouteModels(in []driver.RouteModel) []driver.RouteModel {
 	return out
 }
 
+type modelsFlight struct {
+	done       chan struct{}
+	cancel     context.CancelFunc
+	background bool
+	waiters    int
+	rows       []driver.RouteModel
+	err        error
+}
+
+func (d *Driver) execModels(ctx context.Context) ([]driver.RouteModel, error) {
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	cmd := exec.CommandContext(runCtx, d.bin, "models")
+	if err := procutil.SetGroupCancel(cmd, modelsWaitDelay); err != nil {
+		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
+	}
+	cmd.Env = d.commandEnv()
+	stdout := &limitedBuffer{max: maxModelsOutputSize, onOverflow: cancelRun}
+	cmd.Stdout = stdout
+	// Leave Stdin and Stderr nil so os/exec connects them directly to os.DevNull.
+	err := cmd.Run()
+	if d.closeCtx.Err() != nil {
+		return nil, driver.ErrClosed
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if stdout.overflow {
+		return nil, fmt.Errorf("%w: agy models output too large", driver.ErrUnavailable)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: agy models failed", driver.ErrUnavailable)
+	}
+	rows, err := parseModelsOutput(stdout.buf.Bytes(), "")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
+	}
+	return rows, nil
+}
+
+func (d *Driver) startModelsFlightLocked(background bool) *modelsFlight {
+	var runCtx context.Context
+	var cancel context.CancelFunc
+	if background {
+		runCtx, cancel = context.WithTimeout(d.closeCtx, modelsRefreshTimeout)
+	} else {
+		runCtx, cancel = context.WithCancel(d.closeCtx)
+	}
+	f := &modelsFlight{
+		done:       make(chan struct{}),
+		cancel:     cancel,
+		background: background,
+	}
+	d.modelsFlight = f
+	d.bgWG.Add(1)
+	go func() {
+		defer d.bgWG.Done()
+		defer cancel()
+		rows, err := d.execModels(runCtx)
+		d.modelsMu.Lock()
+		if err == nil {
+			d.cachedModels = cloneRouteModels(rows)
+			d.cachedModelsAt = time.Now()
+			f.rows = rows
+		} else {
+			f.err = err
+		}
+		if d.modelsFlight == f {
+			d.modelsFlight = nil
+		}
+		close(f.done)
+		d.modelsMu.Unlock()
+	}()
+	return f
+}
+
 func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -210,40 +336,57 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 	if err := d.store.Scope().Verify(); err != nil {
 		return nil, err
 	}
+
+	d.modelsMu.Lock()
+	if len(d.cachedModels) > 0 {
+		age := time.Since(d.cachedModelsAt)
+		if age < modelsFreshTTL {
+			rows := cloneRouteModels(d.cachedModels)
+			d.modelsMu.Unlock()
+			applyPreferredModel(rows, d.preferredModel())
+			return rows, nil
+		}
+		if age < modelsStaleTTL {
+			rows := cloneRouteModels(d.cachedModels)
+			if !d.modelsClosed && d.modelsFlight == nil {
+				d.startModelsFlightLocked(true)
+			}
+			d.modelsMu.Unlock()
+			applyPreferredModel(rows, d.preferredModel())
+			return rows, nil
+		}
+	}
+	if d.modelsClosed {
+		d.modelsMu.Unlock()
+		return nil, driver.ErrClosed
+	}
+	f := d.modelsFlight
+	if f == nil {
+		f = d.startModelsFlightLocked(false)
+	}
+	f.waiters++
+	d.modelsMu.Unlock()
+
 	select {
-	case d.modelsGate <- struct{}{}:
-		defer func() { <-d.modelsGate }()
+	case <-f.done:
+		if f.err != nil {
+			return nil, f.err
+		}
+		rows := cloneRouteModels(f.rows)
+		applyPreferredModel(rows, d.preferredModel())
+		return rows, nil
 	case <-ctx.Done():
+		d.modelsMu.Lock()
+		f.waiters--
+		if !f.background && f.waiters == 0 {
+			if d.modelsFlight == f {
+				d.modelsFlight = nil
+			}
+			f.cancel()
+		}
+		d.modelsMu.Unlock()
 		return nil, ctx.Err()
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(d.cachedModels) > 0 && time.Since(d.cachedModelsAt) < modelsCacheTTL {
-		return cloneRouteModels(d.cachedModels), nil
-	}
-	cmd := exec.CommandContext(ctx, d.bin, "models")
-	if err := procutil.SetGroupCancel(cmd, modelsWaitDelay); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
-	}
-	cmd.Env = d.commandEnv()
-	stdout := &limitedBuffer{max: maxModelsOutputSize}
-	stderr := &limitedBuffer{max: 64 << 10}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("%w: agy models failed", driver.ErrUnavailable)
-	}
-	rows, err := parseModelsOutput(stdout.buf.Bytes(), readPreferredModel(d.store.Scope().Root()))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
-	}
-	d.cachedModels = cloneRouteModels(rows)
-	d.cachedModelsAt = time.Now()
-	return rows, nil
 }
 
 type configOption struct {
@@ -421,7 +564,7 @@ func (cs *configState) liveModels(images bool) ([]driver.RouteModel, error) {
 			Model: driver.Model{
 				Provider: providerName,
 				ID:       m.value,
-				Name:     store.Sanitize(m.name, 256),
+				Name:     m.name,
 			},
 			Default:  !cs.unconfirmed && m.value == cs.currentModel,
 			Images:   images,

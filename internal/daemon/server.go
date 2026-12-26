@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -77,51 +78,52 @@ type Config struct {
 const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
-	queueMemory  atomic.Int64
-	idle         idleQueue
-	contexts     contextCache
-	routeCleanup map[*execution.Session]string
-	cfg          Config
-	treeReads    chan struct{}
-	treeWrite    chan struct{} // serialize worktree preflight and checkout
-	fileSlots    chan struct{} // concurrent directory walks and rankings
-	previewSlots chan struct{} // bounded through the final socket write
-	handoffSlots chan struct{} // bounded read-only cold/live handoff preparations
-	backends     *driver.Registry
-	mcp          writerMCP
-	index        *catalog.Store // always open before serving, even without a persistent state directory
-	ledger       routeLedger
-	scanner      *catalog.Scanner
-	titles       titleQueue
-	byLogical    map[string]*handle
-	opening      map[string]chan struct{}
-	info         proto.DaemonInfo
-	ctx          context.Context
-	cancel       context.CancelFunc
-	mu           sync.Mutex // serializes membership, published summaries and live broadcasts
-	peers        map[*peer]bool
-	rpcSlots     chan struct{} // bounded unauthenticated TCP handshakes
-	pairSlots    chan struct{} // separate pool; a user may be waiting for approval
-	handles      map[string]*handle
-	files        map[string]*handle
-	live         []proto.SessionInfo
-	disk         sync.Mutex // orders selection, closed-file mutations and creation
-	wg           sync.WaitGroup
-	cleanupErr   error
-	gitMu        sync.Mutex
-	gitFlights   map[string]*gitFlight
-	projectsMu   sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
-	projectsTemp string     // private project list directory when no StateDir is configured (under projectsMu)
-	usage        *usageFeed[view.PlanQuota]
-	usageGroups  []usageGroup     // registry order; items guarded by usage.mu
-	savedUsage   []usageItem      // startup only, consumed by initUsage
-	pluginUsage  pluginUsageState // last committed preferences and directory, under reloadMu
-	accounts     *usageFeed[view.Account]
-	dashboard    *dashboardFeed
-	plugins      pluginBridge
-	pairing      *pairing   // paired devices and the host-opened pairing window
-	reloadMu     sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
-	settings     atomic.Pointer[hotSettings]
+	queueMemory   atomic.Int64
+	idle          idleQueue
+	contexts      contextCache
+	routeCleanup  map[*execution.Session]string
+	cfg           Config
+	treeReads     chan struct{}
+	treeWrite     chan struct{} // serialize worktree preflight and checkout
+	fileSlots     chan struct{} // concurrent directory walks and rankings
+	previewSlots  chan struct{} // bounded through the final socket write
+	handoffSlots  chan struct{} // bounded read-only cold/live handoff preparations
+	deferredSlots chan struct{} // bounded concurrent on-demand deferred item hydrations
+	backends      *driver.Registry
+	mcp           writerMCP
+	index         *catalog.Store // always open before serving, even without a persistent state directory
+	ledger        routeLedger
+	scanner       *catalog.Scanner
+	titles        titleQueue
+	byLogical     map[string]*handle
+	opening       map[string]chan struct{}
+	info          proto.DaemonInfo
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.Mutex // serializes membership, published summaries and live broadcasts
+	peers         map[*peer]bool
+	rpcSlots      chan struct{} // bounded unauthenticated TCP handshakes
+	pairSlots     chan struct{} // separate pool; a user may be waiting for approval
+	handles       map[string]*handle
+	files         map[string]*handle
+	live          []proto.SessionInfo
+	disk          sync.Mutex // orders selection, closed-file mutations and creation
+	wg            sync.WaitGroup
+	cleanupErr    error
+	gitMu         sync.Mutex
+	gitFlights    map[string]*gitFlight
+	projectsMu    sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
+	projectsTemp  string     // private project list directory when no StateDir is configured (under projectsMu)
+	usage         *usageFeed[view.PlanQuota]
+	usageGroups   []usageGroup     // registry order; items guarded by usage.mu
+	savedUsage    []usageItem      // startup only, consumed by initUsage
+	pluginUsage   pluginUsageState // last committed preferences and directory, under reloadMu
+	accounts      *usageFeed[view.Account]
+	dashboard     *dashboardFeed
+	plugins       pluginBridge
+	pairing       *pairing   // paired devices and the host-opened pairing window
+	reloadMu      sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
+	settings      atomic.Pointer[hotSettings]
 
 	backendToolsMu sync.Mutex // orders tool settings edits and writer snapshots
 
@@ -176,7 +178,8 @@ func New(cfg Config) (*Server, error) {
 		live: []proto.SessionInfo{}, pairing: paired,
 		treeReads: make(chan struct{}, 4), treeWrite: make(chan struct{}, 1),
 		fileSlots: make(chan struct{}, 4), handoffSlots: make(chan struct{}, 4),
-		rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
+		deferredSlots: make(chan struct{}, maxDeferredHydrations),
+		rpcSlots:      make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
 	s.index, err = catalog.Open(cfg.StateDir, backend.IndexFormat())
 	if err != nil {
@@ -226,6 +229,16 @@ func (s *Server) Close() error {
 	mcpErr := s.mcp.close()
 	s.wg.Wait()
 	s.scanner.Close()
+	var driversErr error
+	if s.backends != nil {
+		for _, i := range s.backends.Instances() {
+			if c, ok := i.Driver.(io.Closer); ok {
+				if e := c.Close(); e != nil {
+					driversErr = errors.Join(driversErr, e)
+				}
+			}
+		}
+	}
 	var writersErr error
 	for w := range s.routeCleanup {
 		if e := w.Close(); e != nil {
@@ -240,7 +253,7 @@ func (s *Server) Close() error {
 	s.removeProjectsTemp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return errors.Join(indexErr, writersErr, mcpErr, s.cleanupErr)
+	return errors.Join(indexErr, writersErr, driversErr, mcpErr, s.cleanupErr)
 }
 
 // ServeHTTP is the public (TCP) listener: health, paired-device WebSockets

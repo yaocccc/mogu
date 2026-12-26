@@ -1,22 +1,50 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
 // The budget bounds the JSON items array, not session metadata or the envelope.
 const (
-	defaultHistoryBytes = 64 << 10
-	maxHistoryBytes     = 256 << 10
-	minHistoryBytes     = 1 << 10
-	maxHistoryItems     = 100
-	maxOlderItems       = 256 // explicit history reads only, never live patches
-	itemChunkBytes      = 32 << 10
+	defaultHistoryBytes   = 64 << 10
+	maxHistoryBytes       = 256 << 10
+	minHistoryBytes       = 1 << 10
+	maxHistoryItems       = 100
+	maxOlderItems         = 256 // explicit history reads only, never live patches
+	itemChunkBytes        = 32 << 10
+	maxDeferredHydrations = 2  // daemon-wide concurrent large-item hydrations
+	maxDeferredWaiters    = 32 // per-flight coalesced waiter bound
 )
+
+type deferredFlightKey struct {
+	rev         uint64
+	index       int
+	toolDisplay bool
+}
+
+type deferredWaiter struct {
+	p          *peer
+	w          *transcriptWindow
+	reqID      uint64
+	opts       proto.SessionItemChunkParams
+	stopCancel func() bool
+}
+
+// Actor-owned singleflight state for one in-flight deferred item hydration.
+// Only the handle goroutine reads or mutates waiters, finished, or deferredFlights.
+type deferredFlight struct {
+	key      deferredFlightKey
+	itemID   string
+	cancel   context.CancelFunc
+	waiters  []deferredWaiter
+	finished bool
+}
 
 // Owned by the handle goroutine. Keep at most one explicitly requested item
 // encoding per window reader, released on completion, revision change or detach.
@@ -108,6 +136,10 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 		return toolSummary(item, budget)
 	}
 	n := h.itemSize(index) + toolDisplayBytes(item.Display)
+	if def, ok := h.deferredItems[item.ID]; ok {
+		item = deferredItem(item, n+def.ExtraBytes, budget)
+		return item, len(marshal(item))
+	}
 	if n+2 > budget {
 		item = deferredItem(item, n, budget)
 		n = len(marshal(item))
@@ -163,11 +195,221 @@ func (h *handle) historyRequest(p *peer, f proto.Frame) {
 			case opts.Index < 0 || opts.Index >= len(h.snapshot.Items) || opts.Offset < 0:
 				err = problem(proto.CodeBadRequest, "invalid item index or offset")
 			default:
+				if w.chunk == nil || w.chunkIndex != opts.Index {
+					if def, ok := h.deferredItems[h.snapshot.Items[opts.Index].ID]; ok {
+						h.readDeferredItemChunk(p, f.ID, w, opts, def)
+						return
+					}
+				}
 				result, err = h.readItemChunk(w, opts)
 			}
 		}
 	}
 	p.reply(f.ID, result, err)
+}
+
+func (h *handle) readDeferredItemChunk(p *peer, reqID uint64, w *transcriptWindow, opts proto.SessionItemChunkParams, def session.DeferredItem) {
+	if p.ctx.Err() != nil {
+		p.reply(reqID, nil, logicalUnavailable("session_closed"))
+		return
+	}
+	rev := h.snapshot.Revision
+	base := h.snapshot.Items[opts.Index]
+	if w.toolDisplay {
+		base.Display = h.toolDisplay(base)
+	}
+	expectedBytes := len(marshal(base)) + def.ExtraBytes
+	if opts.Offset >= expectedBytes {
+		p.reply(reqID, nil, problem(proto.CodeBadRequest, "invalid item offset"))
+		return
+	}
+
+	key := deferredFlightKey{rev: rev, index: opts.Index, toolDisplay: w.toolDisplay}
+	if flight, ok := h.deferredFlights[key]; ok && !flight.finished {
+		if len(flight.waiters) >= maxDeferredWaiters {
+			p.reply(reqID, nil, problem(proto.CodeBusy, "item hydration busy"))
+			return
+		}
+		h.attachDeferredWaiter(flight, p, w, reqID, opts)
+		return
+	}
+
+	var slots chan struct{}
+	if h.s != nil {
+		slots = h.s.deferredSlots
+	}
+	if slots != nil {
+		select {
+		case slots <- struct{}{}:
+		default:
+			p.reply(reqID, nil, problem(proto.CodeBusy, "item hydration busy"))
+			return
+		}
+	}
+
+	parentCtx := context.Background()
+	if h.s != nil && h.s.ctx != nil {
+		parentCtx = h.s.ctx
+	}
+	loadCtx, cancel := context.WithCancel(parentCtx)
+	flight := &deferredFlight{
+		key:    key,
+		itemID: base.ID,
+		cancel: cancel,
+	}
+	if h.deferredFlights == nil {
+		h.deferredFlights = make(map[deferredFlightKey]*deferredFlight)
+	}
+	h.deferredFlights[key] = flight
+	h.attachDeferredWaiter(flight, p, w, reqID, opts)
+
+	h.ops.Go(func() {
+		defer cancel()
+		release := func() {
+			if slots != nil {
+				<-slots
+			}
+		}
+		hydrated, err := def.Load(loadCtx, base)
+		var chunk []byte
+		if err == nil {
+			chunk, err = json.Marshal(hydrated)
+			if err == nil && len(chunk) != expectedBytes {
+				err = problem(proto.CodeUnavailable, "item payload changed")
+			}
+		}
+		// Count the encoded payload until the actor accepts it or shuts down.
+		if !h.post(func() {
+			release()
+			h.finishDeferredFlight(flight, chunk, err)
+		}) {
+			release()
+		}
+	})
+}
+
+func (h *handle) attachDeferredWaiter(flight *deferredFlight, p *peer, w *transcriptWindow, reqID uint64, opts proto.SessionItemChunkParams) {
+	wt := deferredWaiter{p: p, w: w, reqID: reqID, opts: opts}
+	wt.stopCancel = context.AfterFunc(p.ctx, func() {
+		h.post(func() {
+			h.cancelDeferredWaiter(flight, p, reqID)
+		})
+	})
+	flight.waiters = append(flight.waiters, wt)
+}
+
+func (h *handle) finishDeferredFlight(flight *deferredFlight, chunk []byte, err error) {
+	if flight.finished {
+		return
+	}
+	flight.finished = true
+	if h.deferredFlights[flight.key] == flight {
+		delete(h.deferredFlights, flight.key)
+	}
+	waiters := flight.waiters
+	flight.waiters = nil
+	for _, wt := range waiters {
+		if wt.stopCancel != nil {
+			wt.stopCancel()
+		}
+		switch {
+		case h.retired || h.subs[wt.p] != wt.w:
+			wt.p.reply(wt.reqID, nil, logicalUnavailable("session_closed"))
+		case h.snapshot.Revision != flight.key.rev || wt.opts.Index >= len(h.snapshot.Items) || h.snapshot.Items[wt.opts.Index].ID != flight.itemID:
+			wt.p.reply(wt.reqID, nil, problem(proto.CodeConflict, "transcript revision changed"))
+		case err != nil:
+			wt.p.reply(wt.reqID, nil, problem(proto.CodeUnavailable, "item payload unavailable"))
+		default:
+			wt.w.chunk, wt.w.chunkIndex = chunk, wt.opts.Index
+			res, rerr := h.serveItemChunk(wt.w, wt.opts)
+			wt.p.reply(wt.reqID, res, rerr)
+		}
+	}
+}
+
+func (h *handle) abortDeferredFlight(flight *deferredFlight, replyErr error) {
+	if flight.finished {
+		return
+	}
+	flight.finished = true
+	if h.deferredFlights[flight.key] == flight {
+		delete(h.deferredFlights, flight.key)
+	}
+	waiters := flight.waiters
+	flight.waiters = nil
+	flight.cancel()
+	for _, wt := range waiters {
+		if wt.stopCancel != nil {
+			wt.stopCancel()
+		}
+		wt.p.reply(wt.reqID, nil, replyErr)
+	}
+}
+
+func (h *handle) cancelDeferredWaiter(flight *deferredFlight, p *peer, reqID uint64) {
+	if flight.finished {
+		return
+	}
+	idx := slices.IndexFunc(flight.waiters, func(wt deferredWaiter) bool {
+		return wt.p == p && wt.reqID == reqID
+	})
+	if idx < 0 {
+		return
+	}
+	wt := flight.waiters[idx]
+	flight.waiters = slices.Delete(flight.waiters, idx, idx+1)
+	if wt.stopCancel != nil {
+		wt.stopCancel()
+	}
+	wt.p.reply(wt.reqID, nil, logicalUnavailable("session_closed"))
+	if len(flight.waiters) == 0 {
+		flight.finished = true
+		if h.deferredFlights[flight.key] == flight {
+			delete(h.deferredFlights, flight.key)
+		}
+		flight.cancel()
+	}
+}
+
+func (h *handle) cancelPeerDeferred(p *peer) {
+	for _, flight := range h.deferredFlights {
+		if flight.finished {
+			continue
+		}
+		kept := flight.waiters[:0]
+		for _, wt := range flight.waiters {
+			if wt.p == p {
+				if wt.stopCancel != nil {
+					wt.stopCancel()
+				}
+				wt.p.reply(wt.reqID, nil, logicalUnavailable("session_closed"))
+			} else {
+				kept = append(kept, wt)
+			}
+		}
+		clear(flight.waiters[len(kept):])
+		flight.waiters = kept
+		if len(flight.waiters) == 0 {
+			flight.finished = true
+			delete(h.deferredFlights, flight.key)
+			flight.cancel()
+		}
+	}
+}
+
+func (h *handle) cancelStaleDeferred(rev uint64) {
+	for _, flight := range h.deferredFlights {
+		if flight.key.rev != rev {
+			h.abortDeferredFlight(flight, problem(proto.CodeConflict, "transcript revision changed"))
+		}
+	}
+}
+
+func (h *handle) cancelAllDeferred() {
+	for _, flight := range h.deferredFlights {
+		h.abortDeferredFlight(flight, logicalUnavailable("session_closed"))
+	}
+	clear(h.deferredFlights)
 }
 
 func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkParams) (proto.SessionItemChunk, error) {
@@ -183,6 +425,10 @@ func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkP
 		}
 		w.chunkIndex = opts.Index
 	}
+	return h.serveItemChunk(w, opts)
+}
+
+func (h *handle) serveItemChunk(w *transcriptWindow, opts proto.SessionItemChunkParams) (proto.SessionItemChunk, error) {
 	if opts.Offset >= len(w.chunk) {
 		return proto.SessionItemChunk{}, problem(proto.CodeBadRequest, "invalid item offset")
 	}
@@ -226,6 +472,7 @@ func (h *handle) emitPatch(patch proto.Patch) {
 }
 
 func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
+	h.cancelStaleDeferred(h.snapshot.Revision)
 	var projected bool
 	var withDisplay proto.Patch
 	for peer, w := range h.subs {
@@ -260,16 +507,17 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 	for i, d := range p.Deltas {
 		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
 		item := h.snapshot.Items[d.Index]
+		_, isDeferred := h.deferredItems[item.ID]
 		summary := w.lazyToolDetails && summarizeTool(item)
 		fits := completeTail
-		if !fits && !summary {
+		if !fits && !summary && !isDeferred {
 			n := h.itemSize(d.Index)
 			if w.toolDisplay {
 				n += toolDisplayBytes(h.toolDisplay(item))
 			}
 			fits = n+2 <= budget
 		}
-		if fits && !summary && len(d.Text)+len(d.Thinking) <= budget {
+		if fits && !summary && !isDeferred && len(d.Text)+len(d.Thinking) <= budget {
 			if n := len(marshal(d)) + 1; used+n <= budget {
 				used += n
 				continue

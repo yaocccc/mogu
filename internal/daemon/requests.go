@@ -42,6 +42,9 @@ func (h *handle) request(p *peer, f sessionCall) {
 			if len(h.subs) == 0 {
 				h.displayViews = h.s.plugins.toolViews()
 			}
+			if _, exists := h.subs[p]; exists {
+				h.cancelPeerDeferred(p)
+			}
 			snap := h.snapshot
 			snap.Meta = h.subscriptionMeta(p)
 			h.subs[p] = h.subscribeWindow(&snap, opts)

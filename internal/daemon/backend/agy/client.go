@@ -50,11 +50,48 @@ type remoteError struct {
 
 func (e *remoteError) Error() string { return fmt.Sprintf("agy acp error %d", e.Code) }
 
+type rpcCallMsg struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      uint64 `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type rpcNotifyMsg struct {
+	JSONRPC string `json:"jsonrpc"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type rpcReplyMsg struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result"`
+}
+
+type rpcErrObj struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcErrorMsg struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Error   rpcErrObj       `json:"error"`
+}
+
+type sessionUpdate struct {
+	SessionID string
+	Kind      string
+	Text      string // pre-decoded text for agent_message_chunk / agent_thought_chunk
+}
+
 type rpcEvent struct {
 	Seq      uint64
 	FrameSeq uint64
 	Method   string
 	Params   json.RawMessage
+	Update   sessionUpdate
 	Request  *rpcRequest
 }
 
@@ -65,7 +102,7 @@ type rpcRequest struct {
 }
 
 func (r *rpcRequest) ReplyChecked(ctx context.Context, result any, onWrite func() error) (writeStatus, error) {
-	return r.replyChecked(ctx, map[string]any{"jsonrpc": "2.0", "id": r.id, "result": result}, onWrite)
+	return r.replyChecked(ctx, rpcReplyMsg{JSONRPC: "2.0", ID: r.id, Result: result}, onWrite)
 }
 
 func (r *rpcRequest) CancelPermission(ctx context.Context) error {
@@ -74,7 +111,13 @@ func (r *rpcRequest) CancelPermission(ctx context.Context) error {
 }
 
 func (r *rpcRequest) CancelPermissionChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
-	return r.ReplyChecked(ctx, map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}, onWrite)
+	type outcome struct {
+		Outcome string `json:"outcome"`
+	}
+	type body struct {
+		Outcome outcome `json:"outcome"`
+	}
+	return r.ReplyChecked(ctx, body{Outcome: outcome{Outcome: "cancelled"}}, onWrite)
 }
 
 func (r *rpcRequest) CancelElicitation(ctx context.Context) error {
@@ -83,7 +126,10 @@ func (r *rpcRequest) CancelElicitation(ctx context.Context) error {
 }
 
 func (r *rpcRequest) CancelElicitationChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
-	return r.ReplyChecked(ctx, map[string]any{"action": "cancel"}, onWrite)
+	type body struct {
+		Action string `json:"action"`
+	}
+	return r.ReplyChecked(ctx, body{Action: "cancel"}, onWrite)
 }
 
 func (r *rpcRequest) Reject(ctx context.Context, code int) error {
@@ -94,10 +140,10 @@ func (r *rpcRequest) Reject(ctx context.Context, code int) error {
 	case -32602:
 		msg = "invalid params"
 	}
-	_, err := r.replyChecked(ctx, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      r.id,
-		"error":   map[string]any{"code": code, "message": msg},
+	_, err := r.replyChecked(ctx, rpcErrorMsg{
+		JSONRPC: "2.0",
+		ID:      r.id,
+		Error:   rpcErrObj{Code: code, Message: msg},
 	}, nil)
 	return err
 }
@@ -345,10 +391,10 @@ func (c *client) notifyChecked(ctx context.Context, method string, params any, c
 	if params == nil {
 		params = struct{}{}
 	}
-	return c.writeChecked(ctx, map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-		"params":  params,
+	return c.writeChecked(ctx, rpcNotifyMsg{
+		JSONRPC: "2.0",
+		Method:  method,
+		Params:  params,
 	}, check)
 }
 
@@ -373,11 +419,11 @@ func (c *client) startCall(ctx context.Context, method string, params any, check
 	if params == nil {
 		params = struct{}{}
 	}
-	st, err := c.writeChecked(ctx, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
+	st, err := c.writeChecked(ctx, rpcCallMsg{
+		JSONRPC: "2.0",
+		ID:      id,
+		Method:  method,
+		Params:  params,
 	}, func() error {
 		if err := c.Err(); err != nil || check == nil {
 			return err
@@ -496,7 +542,10 @@ func (c *client) handleFrame(line []byte) error {
 			req = &rpcRequest{c: c, id: bytes.Clone(env.ID), key: k}
 			ev.Request = req
 		}
-		cfgUpdate := req == nil && isConfigUpdate(env.Method, ev.Params)
+		cfgUpdate := false
+		if req == nil && env.Method == "session/update" {
+			ev.Update, cfgUpdate = parseSessionUpdate(ev.Params)
+		}
 		c.mu.Lock()
 		if c.stopped {
 			c.mu.Unlock()
@@ -558,19 +607,45 @@ func (c *client) handleFrame(line []byte) error {
 	return nil
 }
 
-func isConfigUpdate(method string, params json.RawMessage) bool {
-	if method != "session/update" {
-		return false
-	}
+func parseSessionUpdate(params json.RawMessage) (sessionUpdate, bool) {
 	var env struct {
-		Update struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
+			SessionUpdate string `json:"sessionUpdate"`
+			Content       struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"update"`
+	}
+	if json.Unmarshal(params, &env) == nil {
+		kind := env.Update.SessionUpdate
+		su := sessionUpdate{
+			SessionID: env.SessionID,
+			Kind:      kind,
+		}
+		if (kind == "agent_message_chunk" || kind == "agent_thought_chunk") &&
+			(env.Update.Content.Type == "" || env.Update.Content.Type == "text") {
+			su.Text = env.Update.Content.Text
+		}
+		return su, kind == "config_option_update"
+	}
+	// Fallback when update.content is a non-object (e.g. tool_call_update array)
+	// or malformed; fail closed as a possible config update if the envelope itself
+	// cannot be parsed.
+	var head struct {
+		SessionID string `json:"sessionId"`
+		Update    struct {
 			SessionUpdate string `json:"sessionUpdate"`
 		} `json:"update"`
 	}
-	if json.Unmarshal(params, &env) != nil {
-		return true // fail-closed on malformed session/update
+	if json.Unmarshal(params, &head) != nil {
+		return sessionUpdate{}, true
 	}
-	return env.Update.SessionUpdate == "config_option_update"
+	return sessionUpdate{
+		SessionID: head.SessionID,
+		Kind:      head.Update.SessionUpdate,
+	}, head.Update.SessionUpdate == "config_option_update"
 }
 
 func (c *client) dequeueLocked() rpcEvent {

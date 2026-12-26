@@ -33,6 +33,8 @@ type handle struct {
 	jobs                                      chan func()
 	done                                      chan struct{}
 	state                                     session.State
+	deferredItems                             map[string]session.DeferredItem       // actor-owned on-demand external payloads keyed by Item.ID
+	deferredFlights                           map[deferredFlightKey]*deferredFlight // actor-owned in-flight deferred item hydrations
 	routeContext                              *session.RouteContext
 	pendingHistorySeq                         uint64 // start/loss event sequence awaiting verified history
 	phase                                     proto.Phase
@@ -186,6 +188,7 @@ func (h *handle) loop() {
 	defer h.ops.Wait()
 	defer h.endRoutes()
 	defer close(h.done)
+	defer h.cancelAllDeferred()
 	defer h.dropParked()
 	defer h.endIdle()
 	if h.onStart != nil {
@@ -298,6 +301,7 @@ func (h *handle) removeSubscriber(p *peer) bool {
 	if _, ok := h.subs[p]; !ok {
 		return false
 	}
+	h.cancelPeerDeferred(p)
 	delete(h.subs, p)
 	if len(h.subs) == 0 {
 		h.displayViews = nil
@@ -361,6 +365,7 @@ func (h *handle) retire(why string) {
 			return
 		}
 	}
+	h.cancelAllDeferred()
 	h.emit(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: why})
 	h.s.remove(h)
 	h.retired = true

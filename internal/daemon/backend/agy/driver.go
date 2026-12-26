@@ -35,9 +35,19 @@ type Driver struct {
 
 	toolHookEnabled bool
 
-	modelsGate     chan struct{}
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	bgWG        sync.WaitGroup
+
+	modelsMu       sync.Mutex
+	modelsClosed   bool
+	modelsFlight   *modelsFlight
 	cachedModels   []driver.RouteModel
 	cachedModelsAt time.Time
+	prefChecked    bool
+	prefMissing    bool
+	prefInfo       os.FileInfo
+	prefModel      string
 
 	writersMu sync.Mutex
 	writers   map[string]bool
@@ -55,17 +65,34 @@ func New(cfg Config) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	d := &Driver{
-		bin:        cmp.Or(cfg.Bin, "agy"),
-		args:       args,
-		store:      store.New(scope),
-		modelsGate: make(chan struct{}, 1),
-		writers:    map[string]bool{},
-		fenced:     map[string]bool{},
+		bin:         cmp.Or(cfg.Bin, "agy"),
+		args:        args,
+		store:       store.New(scope),
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
+		writers:     map[string]bool{},
+		fenced:      map[string]bool{},
 	}
 	geminiDir, _ := d.acpStorageArgs()
 	d.toolHookEnabled = detectToolHook(geminiDir)
 	return d, nil
+}
+
+// Close stops any in-flight background model refresh and waits for its
+// subprocess group to exit.
+func (d *Driver) Close() error {
+	d.modelsMu.Lock()
+	d.modelsClosed = true
+	if f := d.modelsFlight; f != nil {
+		f.cancel()
+		d.modelsFlight = nil
+	}
+	d.modelsMu.Unlock()
+	d.closeCancel()
+	d.bgWG.Wait()
+	return nil
 }
 
 func (d *Driver) Namespace() string { return d.store.Scope().Namespace() }
@@ -89,7 +116,7 @@ func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, erro
 }
 
 func (d *Driver) NewMetadataWalk() func(context.Context, func(driver.Metadata, int64, *driver.NativeKey) error) error {
-	return d.store.WalkMetadata
+	return d.store.NewMetadataWalk(d.titles.Forget)
 }
 
 func (d *Driver) ProbeMetadata(ctx context.Context, key driver.NativeKey) error {
@@ -174,7 +201,7 @@ func (d *Driver) fenceWriter(id string) {
 // `<home>` so `agy models` (which lacks `--gemini-dir`/`--app-data-dir`) reads
 // the configured instance's root cleanly.
 func (d *Driver) commandEnv() []string {
-	env := os.Environ()
+	env := setEnvVar(os.Environ(), "AGY_CLI_DISABLE_AUTO_UPDATE", "true")
 	root := d.store.Scope().Root()
 	parent := filepath.Dir(root)
 	if filepath.Base(root) == "antigravity-cli" && filepath.Base(parent) == ".gemini" {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
@@ -51,6 +53,7 @@ func (r *historyRead) takeNext() string {
 // Install a verified branch before the actor's first publication.
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Items = span.Items
+	h.deferredItems = span.DeferredItems
 	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 	h.routes.stableN, h.routes.partial = len(span.Items), false
 	h.routes.recordForkCursors(span)
@@ -68,9 +71,9 @@ func (h *handle) wholeRecordedRoute(key driver.NativeKey) bool {
 
 func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparation {
 	if h.wholeRecordedRoute(key) {
-		return session.WholeRoutePreparation(key, h.routeContext)
+		return session.WholeRoutePreparation(key, h.routeContext).WithDeferLargeItems(maxHistoryBytes)
 	}
-	return session.TimelinePreparation()
+	return session.TimelinePreparation().WithDeferLargeItems(maxHistoryBytes)
 }
 
 type projectedReader interface {
@@ -105,6 +108,7 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 // HistoryStable event. Retry the same bounded read, never an unbounded tail.
 func readPreparedStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	data, err := readRouteSpan(ctx, d, key, span, prep)
+	// Replayed tool results do not prove the new reply has been persisted.
 	retryable := errors.Is(err, driver.ErrHistory) ||
 		(err == nil && span.Through == "" && data.History.Through == span.After)
 	if !retryable || !backend.ProjectionFor(key.Kind).EventualHistory {
@@ -208,7 +212,7 @@ func (h *handle) readRouteHistory(through string) {
 			} else if sameOwner {
 				if h.routes.inFlight() {
 					h.routes.history.queue("")
-				} else if e == nil && data.History.Through != "" && data.History.Through != after {
+				} else if e == nil && (data.History.Through != "" && data.History.Through != after || len(data.UpdatedItems) > 0) {
 					h.applyRouteHistory(data, rich)
 				}
 			}
@@ -448,11 +452,29 @@ func (h *handle) reconcileLive(data session.ProjectedSpan, prefix, items []sessi
 func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	n := h.routes.stableN
 	live := h.routes.stream.live != nil || h.routes.live.native != nil
-	if n > len(h.state.Items) || live && data.History.Through != "" && data.History.Through == h.routes.tail {
+	if n > len(h.state.Items) || live && data.History.Through != "" && data.History.Through == h.routes.tail && len(data.UpdatedItems) == 0 {
 		return
 	}
 	items := make([]session.Item, 0, len(h.state.Items)+len(data.Items))
 	items = append(items, h.state.Items[:n]...)
+	var late []session.Item
+	for _, upd := range data.UpdatedItems {
+		if upd.ID == "" || upd.Role != "tool" || upd.ToolID == "" {
+			continue
+		}
+		i := slices.IndexFunc(items, func(it session.Item) bool { return it.ID == upd.ID })
+		if i < 0 {
+			late = append(late, upd)
+		} else if items[i].Role == "tool" && items[i].ToolID == upd.ToolID {
+			session.ApplyToolUpdate(&items[i], upd)
+		}
+	}
+	if len(late) > 0 {
+		// A tool can first appear after the last read but before the next
+		// message. Include it in normal live reconciliation, without a cursor.
+		data.Items = append(late, data.Items...)
+		data.ItemEntries = append(make([]string, len(late)), data.ItemEntries...)
+	}
 	confirmed := make(map[string]bool, len(data.Items))
 	for _, v := range data.Items {
 		if v.ID == "" || confirmed[v.ID] {
@@ -504,6 +526,13 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 		}
 	}
 	h.state.Items = items
+	if len(data.DeferredItems) > 0 {
+		if h.deferredItems == nil {
+			h.deferredItems = maps.Clone(data.DeferredItems)
+		} else {
+			maps.Copy(h.deferredItems, data.DeferredItems)
+		}
+	}
 	h.state.MessageCount += data.MessageCount
 	if h.routes.live.frame != nil {
 		h.replaceLiveTail(false)

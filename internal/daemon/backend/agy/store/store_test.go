@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -743,4 +745,951 @@ func TestStoreUserImagesAndSidecarSecurity(t *testing.T) {
 	require.That(t, len(u3.Images) == 0 && u3.Text == wantDegraded, u3)
 	require.That(t, span.History.Records[4].Text == "security check", span.History.Records[4])
 	require.That(t, !strings.Contains(u3.Text, sc.Root()) && !strings.Contains(u3.Text, ".user_uploaded"), u3.Text)
+}
+
+func TestStoreIncrementalWalkCacheInvalidationAndReadTitles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+	createConvDB(t, root, "conv-b", "/proj/b", 17, false)
+	createConvDB(t, root, "conv-c", "/proj/c", 17, false)
+	// Oversized metadata blob (>1 MiB): valid for discovery, must still be rejected by ReadTitles.
+	dbBig := createConvDB(t, root, "conv-big", "/proj/big", 17, true)
+	_, err = dbBig.Exec(`UPDATE trajectory_metadata_blob SET data = zeroblob(1500000)`)
+	require.NoError(t, err)
+	require.NoError(t, dbBig.Close())
+
+	sdb := createSummariesDB(t, root)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+		('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0),
+		('conv-b', 'Title B', '["file:///proj/b"]', '17', '', 0),
+		('conv-c', 'Title C', '["file:///proj/c"]', '17', '', 0),
+		('conv-big', 'Title Big', '["file:///proj/big"]', '17', '', 0)`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	var forgotten []string
+	walk := st.NewMetadataWalk(func(k driver.NativeKey) { forgotten = append(forgotten, k.ID) })
+	collect := func() map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		err := walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			got[m.Key.ID] = m.CWD
+			return nil
+		})
+		require.NoError(t, err)
+		return got
+	}
+
+	// Pass 1 (cold) & Pass 2 (warm cache hit).
+	got1 := collect()
+	require.That(t, len(got1) == 4 && got1["conv-a"] == "/proj/a" && got1["conv-b"] == "/proj/b" && got1["conv-c"] == "/proj/c" && got1["conv-big"] == "/proj/big", got1)
+	require.That(t, len(forgotten) == 0, forgotten)
+
+	got2 := collect()
+	require.That(t, len(got2) == 4 && got2["conv-a"] == "/proj/a", got2)
+	require.That(t, len(forgotten) == 0, forgotten)
+
+	// ReadTitles reuses verified metadata for conv-a, still rejects conv-big (>1 MiB metadata blob).
+	ka, _ := sc.Key("conv-a")
+	kbig, _ := sc.Key("conv-big")
+	titles := st.ReadTitles(t.Context(), []driver.TitleRequest{
+		{Key: ka, CWD: "/proj/a"},
+		{Key: kbig, CWD: "/proj/big"},
+	})
+	require.That(t, len(titles) == 1 && titles[ka].Name == "Title A", titles)
+
+	// Modify conv-b CWD on disk (and summary) -> cache invalidates and fires onChanged.
+	dbB, err := sql.Open("sqlite", filepath.Join(root, "conversations", "conv-b.db"))
+	require.NoError(t, err)
+	_, err = dbB.Exec(`UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'`, []byte(makeMetaBlob("file:///proj/b-new")))
+	require.NoError(t, err)
+	require.NoError(t, dbB.Close())
+	sdb, err = sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`UPDATE conversation_summaries SET workspace_uris = '["file:///proj/b-new"]' WHERE conversation_id = 'conv-b'`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	got3 := collect()
+	require.That(t, got3["conv-b"] == "/proj/b-new", got3)
+	require.That(t, len(forgotten) == 1 && forgotten[0] == "conv-b", forgotten)
+
+	// Delete conv-c -> removed from walk and fires onChanged.
+	forgotten = nil
+	require.NoError(t, os.Remove(filepath.Join(root, "conversations", "conv-c.db")))
+	got4 := collect()
+	_, hasC := got4["conv-c"]
+	require.That(t, !hasC && len(forgotten) == 1 && forgotten[0] == "conv-c", got4, forgotten)
+
+	// Active WAL conversation is discovered live without closing its writer.
+	wdb := createConvDB(t, root, "conv-live", "/proj/live", 17, true)
+	defer wdb.Close()
+	got5 := collect()
+	require.That(t, got5["conv-live"] == "/proj/live", got5)
+
+	// Summary parent update hides conv-a even when conv-a.db itself is unchanged.
+	sdb, err = sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`UPDATE conversation_summaries SET parent_conversation_id = 'conv-b' WHERE conversation_id = 'conv-a'`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+	got6 := collect()
+	_, hasA := got6["conv-a"]
+	require.That(t, !hasA, got6)
+
+	// Tampered conv-b (mismatched cascade_id) is rejected by ReadTitles despite prior verification.
+	dbB, err = sql.Open("sqlite", filepath.Join(root, "conversations", "conv-b.db"))
+	require.NoError(t, err)
+	_, err = dbB.Exec(`UPDATE trajectory_meta SET cascade_id = 'hijacked'`)
+	require.NoError(t, err)
+	require.NoError(t, dbB.Close())
+	kb, _ := sc.Key("conv-b")
+	tampered := st.ReadTitles(t.Context(), []driver.TitleRequest{{Key: kb, CWD: "/proj/b-new"}})
+	require.That(t, len(tampered) == 0, tampered)
+}
+
+func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	convID := "conv-big-images"
+	upDir := filepath.Join(sc.Root(), "brain", convID, ".user_uploaded")
+	require.NoError(t, os.MkdirAll(upDir, 0o700))
+
+	makePNG := func(size int, tag byte) []byte {
+		buf := make([]byte, size)
+		copy(buf, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+		for i := 8; i < size; i++ {
+			buf[i] = byte((i + int(tag)) % 251)
+		}
+		return buf
+	}
+
+	// 18 turns x 4 MiB = 72 MiB total (>64 MiB legacy global cap), plus turn 17 has
+	// 2 images (4 MiB + 300 KiB) and turn 0 has a small 100-byte thumbnail alongside 4 MiB.
+	db := createConvDB(t, root, convID, "/work/bigimg", 17, true)
+	imgPaths := make([]string, 18)
+	imgData := make([][]byte, 18)
+	extraPNG := makePNG(300<<10, 99)
+	extraPath := filepath.Join(upDir, "img_extra.png")
+	require.NoError(t, os.WriteFile(extraPath, extraPNG, 0o600))
+
+	idx := 0
+	for turn := range 18 {
+		data := makePNG(4<<20, byte(turn))
+		p := filepath.Join(upDir, fmt.Sprintf("img_%02d.png", turn))
+		require.NoError(t, os.WriteFile(p, data, 0o600))
+		imgPaths[turn] = p
+		imgData[turn] = data
+
+		entries := []pb{makeUserMediaEntry("image/png", p)}
+		if turn == 17 {
+			entries = append(entries, makeUserMediaEntry("image/png", extraPath))
+		}
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, 14, 3, ?)`,
+			idx, makeUserMediaStep(fmt.Sprintf("turn %d", turn), entries...))
+		require.NoError(t, err)
+		idx++
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)`,
+			idx, makePlannerStep("think", fmt.Sprintf("reply %d", turn), makeToolCallMeta(fmt.Sprintf("call-%d", turn), "read_file", `{"path":"a.go"}`)))
+		require.NoError(t, err)
+		idx++
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, 132, 3, ?)`,
+			idx, makeToolStep(fmt.Sprintf("call-%d", turn), "read_file", "", fmt.Sprintf("out %d", turn), 3))
+		require.NoError(t, err)
+		idx++
+	}
+	require.NoError(t, db.Close())
+
+	key, err := sc.Key(convID)
+	require.NoError(t, err)
+
+	// 1. Direct (non-deferred) full read prioritizes newest images over oldest when exceeding 64 MiB.
+	eager, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation())
+	require.NoError(t, err)
+	var firstUser, lastUser session.Item
+	for _, it := range eager.Items {
+		if it.ID == "step-0" {
+			firstUser = it
+		}
+		if it.ID == fmt.Sprintf("step-%d", 17*3) {
+			lastUser = it
+		}
+	}
+	require.That(t, len(lastUser.Images) == 2 && !strings.Contains(lastUser.Text, "[image unavailable]"), "newest turn must not be starved", len(lastUser.Images), lastUser.Text)
+	require.That(t, len(firstUser.Images) == 0 && strings.Contains(firstUser.Text, "[image unavailable]"), "oldest turn should degrade when >64 MiB eager cap", len(firstUser.Images), firstUser.Text)
+
+	// 2. Incremental span after turn 16 loads turn 17's images cleanly even though turns 0..16 exceed 64 MiB.
+	afterID := fmt.Sprintf("step-%d-text", 16*3+1)
+	inc, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{After: afterID}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(inc.History.Records) == 2 && len(inc.Items) >= 2 && len(inc.Items[0].Images) == 2, inc)
+
+	// 3. ReadHistory (lightweight, zero image reads) matches ReadProjectedSpan Fingerprint & Through
+	// identically across full, tail-empty (After == last), After == Through, and mid-span Through reads.
+	lastID := fmt.Sprintf("step-%d-text", 17*3+1)
+	midID := fmt.Sprintf("step-%d-text", 5*3+1)
+	for _, sp := range []driver.Span{
+		{},
+		{After: afterID},
+		{After: lastID},
+		{After: midID, Through: midID},
+		{Through: midID},
+		{After: "step-0", Through: midID},
+	} {
+		proj, perr := st.ReadProjectedSpan(t.Context(), key, sp, session.TimelinePreparation().WithDeferLargeItems(256<<10))
+		require.NoError(t, perr)
+		hist, herr := st.ReadHistory(t.Context(), key, sp)
+		require.NoError(t, herr)
+		require.That(t, hist.Through == proj.History.Through && hist.Fingerprint == proj.History.Fingerprint && len(hist.Records) == len(proj.History.Records), sp, hist.Through, proj.History.Through, hist.Fingerprint, proj.History.Fingerprint)
+		if sp.After == lastID && sp.Through == "" {
+			require.That(t, hist.Through == lastID && len(hist.Records) == 0 && len(proj.Items) == 0, hist, proj)
+		}
+	}
+
+	// 4. Deferred mode defers ALL 18 large turns with zero cross-turn 64 MiB starvation and exact ExtraBytes.
+	defSpan, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation().WithDeferLargeItems(256<<10))
+	require.NoError(t, err)
+	require.That(t, len(defSpan.DeferredItems) == 18, len(defSpan.DeferredItems))
+	for _, checkIdx := range []int{0, 17} {
+		stepID := fmt.Sprintf("step-%d", checkIdx*3)
+		def, ok := defSpan.DeferredItems[stepID]
+		require.That(t, ok, "missing deferred entry", stepID)
+		var base session.Item
+		for _, it := range defSpan.Items {
+			if it.ID == stepID {
+				base = it
+				break
+			}
+		}
+		require.That(t, len(base.Images) == 0 && !strings.Contains(base.Text, "[image unavailable]"), base)
+		// Simulate applyRouteHistory offsetting MessageIndex to verify ExtraBytes is invariant.
+		base.MessageIndex += 1234
+		baseRaw, err := json.Marshal(base)
+		require.NoError(t, err)
+		hydrated, err := def.Load(t.Context(), base)
+		require.NoError(t, err)
+		hydRaw, err := json.Marshal(hydrated)
+		require.NoError(t, err)
+		require.That(t, len(hydRaw) == len(baseRaw)+def.ExtraBytes, "ExtraBytes mismatch", len(hydRaw), len(baseRaw), def.ExtraBytes)
+		require.That(t, hydrated.Images[0].Data == base64.StdEncoding.EncodeToString(imgData[checkIdx]), "decoded image mismatch", checkIdx)
+		if checkIdx == 17 {
+			require.That(t, len(hydrated.Images) == 2 && hydrated.Images[1].Data == base64.StdEncoding.EncodeToString(extraPNG), len(hydrated.Images))
+		}
+	}
+
+	// 5. Deferred loader fails closed when the underlying file changes or disappears.
+	require.NoError(t, os.WriteFile(imgPaths[0], makePNG(4<<20+16, 7), 0o600))
+	_, err = defSpan.DeferredItems["step-0"].Load(t.Context(), session.Item{ID: "step-0", Role: "user"})
+	require.That(t, errors.Is(err, driver.ErrHistory), "changed sidecar must fail closed", err)
+}
+
+func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
+	// Clean UTF-8 fast path preserves text and truncates cleanly on multi-byte rune boundary.
+	clean := "hello 世界 🚀"
+	require.That(t, store.Sanitize(clean, 0) == clean)
+	require.That(t, store.Sanitize(clean, 8) == "hello ", store.Sanitize(clean, 8))  // "世" is 3 bytes at offset 6..9 -> stops at 6
+	require.That(t, store.Sanitize(clean, 9) == "hello 世", store.Sanitize(clean, 9)) // fits exact 9 bytes
+
+	// ANSI, control chars, BiDi Cf, and invalid UTF-8 are stripped.
+	dirty := "\x1b[31mred\x1b[0m\r\n\t\x00\x7f\u202ehidden\xffok"
+	got := store.Sanitize(dirty, 0)
+	require.That(t, got == "red\n\thidden\ufffdok", fmt.Sprintf("%q", got))
+
+	// SanitizeJSON fast path for clean ASCII JSON, slow path for escapes / Unicode / long keys / deep nesting.
+	cleanJSON := []byte(`{"path":"/work/a.go","lines":42,"ok":true,"arr":["a\nb\tc","\"quoted\""]}`)
+	require.That(t, string(store.SanitizeJSON(cleanJSON, 4096)) == string(cleanJSON))
+
+	// Escaped ANSI + BiDi in both key and value are sanitized.
+	escJSON := []byte(`{"k\u202e":"v\u001b[32mgreen\u001b[0m\u202e"}`)
+	require.That(t, string(store.SanitizeJSON(escJSON, 4096)) == `{"k":"vgreen"}`, string(store.SanitizeJSON(escJSON, 4096)))
+
+	// Key > 256 bytes is truncated via slow path.
+	longKey := strings.Repeat("a", 300)
+	longKeyJSON := []byte(`{"` + longKey + `":"ok"}`)
+	outLongKey := store.SanitizeJSON(longKeyJSON, 4096)
+	var m map[string]string
+	require.NoError(t, json.Unmarshal(outLongKey, &m))
+	require.That(t, len(m) == 1 && m[strings.Repeat("a", 256)] == "ok", m)
+
+	// Depth > 32 collapses nested value to null via slow path.
+	deep := strings.Repeat("[", 35) + `"x"` + strings.Repeat("]", 35)
+	outDeep := store.SanitizeJSON([]byte(deep), 4096)
+	require.That(t, len(outDeep) > 0 && !strings.Contains(string(outDeep), `"x"`), string(outDeep))
+
+	// Invalid JSON rejected.
+	require.That(t, store.SanitizeJSON([]byte(`{"broken":`), 4096) == nil)
+	require.That(t, store.SanitizeJSON([]byte(`}{`), 4096) == nil)
+}
+
+func TestStoreNullWorkspaceURIsFallsBackToRawSummary(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	// Conversation DB has no trajectory_metadata_blob CWD; summary row has
+	// workspace_uris = NULL and raw_summary containing field 9 -> field 1 URI.
+	db := createConvDB(t, root, "conv-null-ws", "", 17, true)
+	_, err = db.Exec(`DELETE FROM trajectory_metadata_blob`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	rawSummary := pb{}.msg(9, pb{}.str(1, "file:///proj/from-raw-summary"))
+
+	sdb, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id text PRIMARY KEY, title text, preview text, workspace_uris text,
+		source text, parent_conversation_id text, not_fully_idle integer, raw_summary blob
+	)`)
+	require.NoError(t, err)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES
+		('conv-null-ws', 'Null WS', NULL, '17', '', 0, ?)`, []byte(rawSummary))
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	walk := st.NewMetadataWalk(nil)
+	var walkedCWD string
+	require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+		if m.Key.ID == "conv-null-ws" {
+			walkedCWD = m.CWD
+		}
+		return nil
+	}))
+	require.That(t, walkedCWD == "/proj/from-raw-summary", walkedCWD)
+
+	k, err := sc.Key("conv-null-ws")
+	require.NoError(t, err)
+	hist, err := st.ReadHistory(t.Context(), k, driver.Span{})
+	require.NoError(t, err)
+	require.That(t, hist.CWD == "/proj/from-raw-summary", hist.CWD)
+}
+
+func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	// Exact review reproduction:
+	// Step 0: user message
+	// Step 1: assistant answer with pending tool call "call-1" (status=2 running)
+	// Step 2: another assistant answer
+	// Step 3: completed tool result for "call-1" (status=3, no args repeated)
+	t.Run("completed_tool_spans_through_and_after", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-ok", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1", makeToolCallMeta("call-1", "run_command", `{"cmd":"ls"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "a2"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 132, 3, ?)`,
+			makeToolStep("call-1", "run_command", "", "ls-output-ok", 3))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		k, err := sc.Key("conv-xspan-ok")
+		require.NoError(t, err)
+
+		full, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+		require.NoError(t, err)
+		part1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		part2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+
+		combined := append(append([]session.Item(nil), part1.Items...), part2.Items...)
+		require.That(t, len(combined) == len(full.Items), len(combined), len(full.Items))
+		require.That(t, part1.MessageCount+part2.MessageCount == full.MessageCount, part1.MessageCount, part2.MessageCount, full.MessageCount)
+		require.That(t, part2.History.Through == full.History.Through && part2.History.Fingerprint == full.History.Fingerprint, part2.History, full.History)
+
+		var fullTool, combinedTool session.Item
+		seen := map[string]int{}
+		for _, it := range full.Items {
+			if it.ID == "call-1" {
+				fullTool = it
+			}
+		}
+		for _, it := range combined {
+			seen[it.ID]++
+			if it.ID == "call-1" {
+				combinedTool = it
+			}
+		}
+		require.That(t, seen["call-1"] == 1, "duplicate or missing call-1", seen)
+		require.That(t, !fullTool.Running && fullTool.HasResult && !fullTool.Error && fullTool.Text == "ls-output-ok", fullTool)
+		require.Thatf(t, !combinedTool.Running && combinedTool.HasResult && !combinedTool.Error && combinedTool.Text == "ls-output-ok" && string(combinedTool.Arguments) == `{"cmd":"ls"}`,
+			"lost tool result across Through/After split: got %+v want %+v", combinedTool, fullTool)
+	})
+
+	// Failed tool result with error_details spanning Through/After.
+	t.Run("failed_tool_spans_through_and_after", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-fail", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1", makeToolCallMeta("call-err", "run_command", `{"cmd":"false"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "a2"))
+		require.NoError(t, err)
+		errProto := pb{}.str(2, "exit status 1")
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload, error_details) VALUES (3, 132, 6, ?, ?)`,
+			makeToolStep("call-err", "run_command", "", "stderr msg", 6), []byte(errProto))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		k, err := sc.Key("conv-xspan-fail")
+		require.NoError(t, err)
+		part1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		part2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		require.That(t, len(part2.Items) == 1 && part2.Items[0].ID == "step-2-text", part2.Items)
+
+		var tool session.Item
+		for _, it := range part1.Items {
+			if it.ID == "call-err" {
+				tool = it
+			}
+		}
+		require.That(t, !tool.Running && tool.HasResult && tool.Error && strings.Contains(tool.Text, "exit status 1") && string(tool.Arguments) == `{"cmd":"false"}`, tool)
+	})
+
+	// Interleaved multiple tool calls spanning three incremental reads.
+	t.Run("interleaved_tools_across_three_spans", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-interleaved", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1",
+				makeToolCallMeta("call-a", "read_file", `{"path":"a.go"}`),
+				makeToolCallMeta("call-b", "read_file", `{"path":"b.go"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 2, ?)`,
+			makePlannerStep("", "a2", makeToolCallMeta("call-c", "run_command", `{"cmd":"go test"}`)))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 132, 6, ?)`,
+			makeToolStep("call-b", "read_file", "", "not found", 6))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 14, 3, ?)`, makeUserStep("u2"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (5, 132, 3, ?)`,
+			makeToolStep("call-a", "read_file", "", "contents-a", 3))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (6, 132, 3, ?)`,
+			makeToolStep("call-c", "run_command", "", "PASS", 3))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (7, 15, 3, ?)`, makePlannerStep("", "a3"))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		k, err := sc.Key("conv-xspan-interleaved")
+		require.NoError(t, err)
+
+		full, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+		require.NoError(t, err)
+		s1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: "step-1-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		s2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-1-text", Through: "step-2-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+		s3, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-2-text"}, session.TimelinePreparation())
+		require.NoError(t, err)
+
+		var combined []session.Item
+		combined = append(combined, s1.Items...)
+		combined = append(combined, s2.Items...)
+		combined = append(combined, s3.Items...)
+		require.That(t, len(combined) == len(full.Items), len(combined), len(full.Items))
+		for i := range full.Items {
+			got, want := combined[i], full.Items[i]
+			require.Thatf(t, got.ID == want.ID && got.Role == want.Role && got.Running == want.Running &&
+				got.HasResult == want.HasResult && got.Error == want.Error && got.Text == want.Text &&
+				string(got.Arguments) == string(want.Arguments),
+				"item %d mismatch: got %+v want %+v", i, got, want)
+		}
+	})
+
+	t.Run("late_call_before_next_message", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-late", "/proj/x", 17, true)
+		defer db.Close()
+		k, err := sc.Key("conv-late")
+		require.NoError(t, err)
+		add := func(idx, kind, status int, payload []byte) {
+			t.Helper()
+			_, err := db.Exec("INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)", idx, kind, status, payload)
+			require.NoError(t, err)
+		}
+		read := func(after string) session.ProjectedSpan {
+			t.Helper()
+			row, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: after}, session.TimelinePreparation())
+			require.NoError(t, err)
+			return row
+		}
+		add(0, 14, 3, makeUserStep("go"))
+		after := read("").History.Through
+		const args = `{"cmd":"pwd"}`
+		// A native tool ID can also be a public record ID.
+		call := makeToolCallMeta("step-0", "run_command", args)
+		add(1, 15, 2, makePlannerStep("", "", call))
+		first := read("")
+		require.That(t, len(first.Items) == 2 && first.Items[1].ToolID == "step-0" && first.Items[1].ID != first.Items[0].ID, first.Items)
+		pending := read(after)
+		require.That(t, len(pending.Items) == 0 && len(pending.UpdatedItems) == 1 && pending.UpdatedItems[0].Running, pending)
+
+		add(2, 15, 3, makePlannerStep("", "answer"))
+		add(3, 132, 3, makeToolStep("step-0", "run_command", "{ }", "/proj/x", 3))
+		add(4, 15, 2, makePlannerStep("", "", call))
+		tail, full := read(after), read("")
+		require.That(t, len(tail.Items) == 1 && len(tail.UpdatedItems) == 1 && len(full.Items) == 3, tail, full)
+		for _, tool := range []session.Item{tail.UpdatedItems[0], full.Items[1]} {
+			require.That(t, tool.ID == first.Items[1].ID && tool.HasResult && !tool.Running && tool.Text == "/proj/x" && string(tool.Arguments) == args, tool)
+		}
+	})
+
+	// Live two-stage DB growth: Read 1 occurs while call-1 is still pending,
+	// then Step 2 and Step 3 are written and Read 2 reads Span{After: "step-1-text"}
+	// carrying the completed tool state in UpdatedItems without duplicating Items.
+	t.Run("live_incremental_growth_emits_updated_items", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-xspan-live", "/proj/x", 17, true)
+		_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("u1"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 2, ?)`,
+			makePlannerStep("", "a1", makeToolCallMeta("call-live", "run_command", `{"cmd":"pwd"}`)))
+		require.NoError(t, err)
+
+		k, err := sc.Key("conv-xspan-live")
+		require.NoError(t, err)
+		stage1, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+		require.NoError(t, err)
+		require.That(t, len(stage1.Items) == 3 && stage1.Items[2].ID == "call-live" && stage1.Items[2].Running, stage1.Items)
+
+		// Stage 2: append step-2 answer and step-3 tool completion.
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "a2"))
+		require.NoError(t, err)
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 132, 3, ?)`,
+			makeToolStep("call-live", "run_command", "", "/proj/x", 3))
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		stage2, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: stage1.History.Through}, session.TimelinePreparation())
+		require.NoError(t, err)
+		require.That(t, len(stage2.Items) == 1 && stage2.Items[0].ID == "step-2-text", stage2.Items)
+		require.That(t, len(stage2.UpdatedItems) == 1 && stage2.UpdatedItems[0].ID == "call-live" &&
+			!stage2.UpdatedItems[0].Running && stage2.UpdatedItems[0].HasResult && stage2.UpdatedItems[0].Text == "/proj/x", stage2.UpdatedItems)
+	})
+}
+
+func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
+	cases := []struct {
+		name string
+		ws   any // nil for SQL NULL, or string value
+	}{
+		{"whitespace_array", "[ ]"},
+		{"json_null", "null"},
+		{"empty_entry_array", `[""]`},
+		{"invalid_json", "{not-json"},
+		{"unsupported_scheme", `["https://example.com/repo"]`},
+		{"sql_null", nil},
+		{"empty_string", ""},
+		{"compact_empty_array", "[]"},
+	}
+
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	rawSummary := pb{}.msg(9, pb{}.str(1, "file:///work/fallback"))
+
+	sdb, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id text PRIMARY KEY, title text, preview text, workspace_uris text,
+		source text, parent_conversation_id text, not_fully_idle integer, raw_summary blob
+	)`)
+	require.NoError(t, err)
+
+	for i, tc := range cases {
+		id := fmt.Sprintf("conv-fb-%d", i)
+		db := createConvDB(t, root, id, "", 17, true)
+		_, err = db.Exec(`DELETE FROM trajectory_metadata_blob`)
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES (?, ?, ?, '17', '', 0, ?)`,
+			id, tc.name, tc.ws, []byte(rawSummary))
+		require.NoError(t, err)
+	}
+	// Conflict case: blob CWD disagrees with raw_summary fallback under "[ ]".
+	createConvDB(t, root, "conv-fb-conflict", "/work/other", 17, false)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES ('conv-fb-conflict', 'conflict', '[ ]', '17', '', 0, ?)`, []byte(rawSummary))
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	// Discover (summaryWalk) must resolve "/work/fallback" for every case and reject the conflict.
+	page, err := st.Discover(t.Context(), "")
+	require.NoError(t, err)
+	discovered := map[string]string{}
+	for _, m := range page.Entries {
+		discovered[m.Key.ID] = m.CWD
+	}
+	for i, tc := range cases {
+		id := fmt.Sprintf("conv-fb-%d", i)
+		require.Thatf(t, discovered[id] == "/work/fallback", "Discover case %s (%v): got %q want /work/fallback", tc.name, tc.ws, discovered[id])
+		k, err := sc.Key(id)
+		require.NoError(t, err)
+		hist, err := st.ReadHistory(t.Context(), k, driver.Span{})
+		require.NoError(t, err)
+		require.Thatf(t, hist.CWD == "/work/fallback", "ReadHistory case %s (%v): got %q want /work/fallback", tc.name, tc.ws, hist.CWD)
+	}
+	_, hasConflict := discovered["conv-fb-conflict"]
+	require.That(t, !hasConflict, "CWD conflict should be excluded from Discover")
+	kConf, err := sc.Key("conv-fb-conflict")
+	require.NoError(t, err)
+	_, err = st.ReadHistory(t.Context(), kConf, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), "CWD conflict must fail ReadHistory", err)
+}
+
+func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
+	t.Run("parent_updated_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+			('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0)`)
+		require.NoError(t, err)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		// Walk 1 populates cached summaries and conversation metadata.
+		var seen1 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen1 = append(seen1, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen1) == 1 && seen1[0] == "conv-a", seen1)
+
+		// Walk 2 reuses cached summaries; inside visitor callback, mutate parent_conversation_id.
+		mutated := false
+		err = walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			if !mutated {
+				mutated = true
+				db, oerr := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+				require.NoError(t, oerr)
+				_, oerr = db.Exec(`UPDATE conversation_summaries SET parent_conversation_id = 'parent-1' WHERE conversation_id = 'conv-a'`)
+				require.NoError(t, oerr)
+				require.NoError(t, db.Close())
+			}
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject summary mutation during scan, got %v", err)
+
+		// Walk 3 must see fresh summaries (not stale cached state) and hide conv-a.
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, "walk 3 should exclude newly parented conv-a", seen3)
+	})
+
+	t.Run("summaries_wal_appears_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+			('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0)`)
+		require.NoError(t, err)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		var liveDB *sql.DB
+		defer func() {
+			if liveDB != nil {
+				_ = liveDB.Close()
+			}
+		}()
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			if liveDB == nil {
+				var oerr error
+				liveDB, oerr = sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+				require.NoError(t, oerr)
+				_, oerr = liveDB.Exec(`PRAGMA journal_mode=WAL; UPDATE conversation_summaries SET parent_conversation_id = 'p-wal' WHERE conversation_id = 'conv-a'`)
+				require.NoError(t, oerr)
+			}
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject concurrent WAL transition, got %v", err)
+
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, seen3)
+	})
+
+	t.Run("summaries_disappear_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			require.NoError(t, os.Remove(filepath.Join(root, "conversation_summaries.db")))
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject deleted summaries DB, got %v", err)
+	})
+
+	t.Run("missing_summaries_created_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			sdb := createSummariesDB(t, root)
+			_, oerr := sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+				('conv-a', 'Child', '["file:///proj/a"]', '17', 'parent-new', 0)`)
+			require.NoError(t, oerr)
+			require.NoError(t, sdb.Close())
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject newly created summaries DB, got %v", err)
+
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, seen3)
+	})
+
+	t.Run("summaries_replaced_during_cached_walk", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "antigravity-cli")
+		sc, err := store.NewScope(root)
+		require.NoError(t, err)
+		st := store.New(sc)
+
+		createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+		sdb := createSummariesDB(t, root)
+		_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+			('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0)`)
+		require.NoError(t, err)
+		require.NoError(t, sdb.Close())
+
+		walk := st.NewMetadataWalk(nil)
+		require.NoError(t, walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+
+		// Replace conversation_summaries.db atomically with a new inode marking conv-a as child.
+		err = walk(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			altDir := t.TempDir()
+			altDB := createSummariesDB(t, altDir)
+			_, oerr := altDB.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+				('conv-a', 'Title A', '["file:///proj/a"]', '17', 'parent-rep', 0)`)
+			require.NoError(t, oerr)
+			require.NoError(t, altDB.Close())
+			require.NoError(t, os.Rename(filepath.Join(altDir, "conversation_summaries.db"), filepath.Join(root, "conversation_summaries.db")))
+			return nil
+		})
+		require.Thatf(t, errors.Is(err, driver.ErrHistory), "cached walk must reject atomically replaced summaries DB, got %v", err)
+
+		var seen3 []string
+		require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			seen3 = append(seen3, m.Key.ID)
+			return nil
+		}))
+		require.That(t, len(seen3) == 0, seen3)
+	})
+}
+
+func makeMultipartUserStep(parts ...string) []byte {
+	var body pb
+	for _, part := range parts {
+		body = body.msg(3, pb{}.str(1, part))
+	}
+	return pb{}.uint(1, 14).uint(4, 3).msg(19, body)
+}
+
+func TestStoreFastPathRecordDetectionEquivalence(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	const maxToolTextBytes = 256 << 10
+	cases := []struct {
+		name         string
+		step1Payload []byte
+		step1Type    int
+		wantRecords  int // excluding thinking-only step 2
+	}{
+		{
+			name:         "spaces_256KiB_then_X",
+			step1Payload: makeUserStep(strings.Repeat(" ", maxToolTextBytes) + "X"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multipart_split_ansi_escape",
+			step1Payload: makeMultipartUserStep("\x1b[", "31m"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "control_prefix_shifts_X_into_256KiB_window",
+			step1Payload: makeUserStep("\x00" + strings.Repeat(" ", maxToolTextBytes-1) + "X"),
+			step1Type:    14,
+			wantRecords:  2,
+		},
+		{
+			name:         "multipart_spaces_256KiB_then_X",
+			step1Payload: makeMultipartUserStep(strings.Repeat(" ", maxToolTextBytes), "X"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multipart_split_ansi_with_visible_text",
+			step1Payload: makeMultipartUserStep("\x1b[3", "1mvisible\x1b[0m"),
+			step1Type:    14,
+			wantRecords:  2,
+		},
+		{
+			name:         "bidi_and_control_only_user_step",
+			step1Payload: makeUserStep("\u202e\x00\x7f   \t\n"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "ansi_only_planner_answer",
+			step1Payload: makePlannerStep("still thinking", "\x1b[31m\x1b[0m"),
+			step1Type:    15,
+			wantRecords:  1,
+		},
+		{
+			name:         "spaces_only_planner_answer_is_nonempty",
+			step1Payload: makePlannerStep("", "   "),
+			step1Type:    15,
+			wantRecords:  2,
+		},
+		{
+			name:         "invalid_utf8_user_step",
+			step1Payload: pb{}.uint(1, 14).uint(4, 3).msg(19, pb{}.bytes(2, []byte{0xff, 0xfe, 'a'})),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multibyte_utf8_boundary_after_spaces",
+			step1Payload: makeUserStep(strings.Repeat(" ", maxToolTextBytes-2) + "世"),
+			step1Type:    14,
+			wantRecords:  1,
+		},
+		{
+			name:         "multibyte_utf8_fits_at_exact_boundary",
+			step1Payload: makeUserStep(strings.Repeat(" ", maxToolTextBytes-3) + "世"),
+			step1Type:    14,
+			wantRecords:  2,
+		},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("conv-fp-eq-%d", i)
+			db := createConvDB(t, root, id, "/proj/eq", 17, true)
+			_, err := db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("hello"))
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, ?, 3, ?)`, tc.step1Type, tc.step1Payload)
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("pondering", ""))
+			require.NoError(t, err)
+			// Also append a trailing normal user record (step 3) so fixed-span Through checks
+			// both mid-conversation and post-Through fast-path detection.
+			_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 14, 3, ?)`, makeUserStep("tail"))
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+
+			k, err := sc.Key(id)
+			require.NoError(t, err)
+
+			// 1. Full projection vs full ReadHistory must match identically.
+			full, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.Thatf(t, len(full.History.Records) == tc.wantRecords+1, "full records=%d want %d", len(full.History.Records), tc.wantRecords+1)
+
+			histFull, err := st.ReadHistory(t.Context(), k, driver.Span{})
+			require.NoError(t, err)
+			require.Thatf(t, histFull.Through == full.History.Through && histFull.Fingerprint == full.History.Fingerprint && len(histFull.Records) == len(full.History.Records),
+				"ReadHistory mismatch: hist=(%s,%s,%d) full=(%s,%s,%d)",
+				histFull.Through, histFull.Fingerprint, len(histFull.Records),
+				full.History.Through, full.History.Fingerprint, len(full.History.Records))
+
+			// 2. Fixed-span read using returned Through + Fingerprint (both full tip and step-0 prefix).
+			fixedFull, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{Through: full.History.Through, Fingerprint: full.History.Fingerprint}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.That(t, fixedFull.History.Fingerprint == full.History.Fingerprint && len(fixedFull.History.Records) == len(full.History.Records), fixedFull.History)
+
+			fixedHist, err := st.ReadHistory(t.Context(), k, driver.Span{Through: full.History.Through, Fingerprint: full.History.Fingerprint})
+			require.NoError(t, err)
+			require.That(t, fixedHist.Fingerprint == full.History.Fingerprint, fixedHist)
+
+			// 3. Exact review reproduction without trailing step-3 (step-2 thinking-only is last step).
+			idShort := fmt.Sprintf("conv-fp-short-%d", i)
+			db2 := createConvDB(t, root, idShort, "/proj/eq", 17, true)
+			_, err = db2.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("hello"))
+			require.NoError(t, err)
+			_, err = db2.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, ?, 3, ?)`, tc.step1Type, tc.step1Payload)
+			require.NoError(t, err)
+			_, err = db2.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("pondering", ""))
+			require.NoError(t, err)
+			require.NoError(t, db2.Close())
+
+			kShort, err := sc.Key(idShort)
+			require.NoError(t, err)
+			shortFull, err := st.ReadProjectedSpan(t.Context(), kShort, driver.Span{}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.Thatf(t, len(shortFull.History.Records) == tc.wantRecords, "short records=%d want %d", len(shortFull.History.Records), tc.wantRecords)
+
+			shortFixed, err := st.ReadProjectedSpan(t.Context(), kShort, driver.Span{Through: shortFull.History.Through, Fingerprint: shortFull.History.Fingerprint}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.That(t, shortFixed.History.Fingerprint == shortFull.History.Fingerprint && shortFixed.History.Through == shortFull.History.Through, shortFixed.History)
+
+			// 4. Incremental read After step-0 must match full minus step-0.
+			inc, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: "step-0"}, session.TimelinePreparation())
+			require.NoError(t, err)
+			require.Thatf(t, len(inc.History.Records) == len(full.History.Records)-1 && inc.History.Fingerprint == full.History.Fingerprint,
+				"inc mismatch: got (%d,%s) want (%d,%s)", len(inc.History.Records), inc.History.Fingerprint, len(full.History.Records)-1, full.History.Fingerprint)
+		})
+	}
 }

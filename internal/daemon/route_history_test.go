@@ -183,3 +183,62 @@ func TestRouteHistoryDuringRelease(t *testing.T) {
 	require.That(t, !h.routes.history.active() && h.routes.tail == "user" && h.routeContext.RecordedContext(h.nativeRef.Key, "reply") == nil,
 		"release allowed late history to advance the display")
 }
+
+func TestRouteHistoryLateToolUpdates(t *testing.T) {
+	h := liveDisplayHandle(t)
+	user := session.Item{ID: "step-0", Role: "user", Text: "prompt", MessageIndex: 1}
+	h.installRouteHistory(session.ProjectedSpan{
+		History: driver.History{Through: user.ID}, MessageCount: 1, Items: []session.Item{user},
+	})
+	h.publish()
+	apply := func(updates ...session.Item) {
+		h.applyRouteHistory(session.ProjectedSpan{
+			History: driver.History{Through: user.ID}, UpdatedItems: updates,
+		}, true)
+	}
+	tool := session.Item{ID: "call", Role: "tool", ToolID: "call", Text: "first", HasResult: true, Arguments: []byte(`{"cmd":"pwd"}`)}
+	apply(tool)
+	tool.Text, tool.Arguments = "done", []byte(`{ }`)
+	apply(tool)
+	apply(session.Item{ID: tool.ID, Role: "tool", ToolID: tool.ToolID, Running: true})
+	apply(session.Item{ID: user.ID, Role: "tool", ToolID: user.ID, HasResult: true})
+	items := h.snapshot.Items
+	require.That(t, len(items) == 2 && items[0].Role == "user" && items[0].Text == user.Text, items)
+	require.That(t, items[1].HasResult && items[1].Text == "done" && string(items[1].Arguments) == `{"cmd":"pwd"}`, items)
+	require.That(t, h.snapshot.Meta.MessageCount == 1 && h.routes.tail == user.ID, h.snapshot.Meta)
+}
+
+func TestRouteHistoryIncrementalCrossSpanToolUpdate(t *testing.T) {
+	h := liveDisplayHandle(t)
+	h.installRouteHistory(session.ProjectedSpan{
+		History:      driver.History{Through: "step-1-text"},
+		MessageCount: 2,
+		Items: []session.Item{
+			{ID: "step-0", Role: "user", Text: "u1", MessageIndex: 1},
+			{ID: "step-1-text", Role: "assistant", Text: "a1", MessageIndex: 2},
+			{ID: "call-1", Role: "tool", ToolID: "call-1", ToolName: "run_command", Arguments: []byte(`{"cmd":"ls"}`), Running: true},
+		},
+		ItemEntries: []string{"step-0", "step-1-text", "step-1"},
+	})
+	h.publish()
+
+	// Incremental read arrives with step-2-text plus UpdatedItems completing call-1
+	// (with empty Arguments so existing Arguments must be preserved).
+	h.applyRouteHistory(session.ProjectedSpan{
+		History:      driver.History{Through: "step-2-text"},
+		MessageCount: 1,
+		Items: []session.Item{
+			{ID: "step-2-text", Role: "assistant", Text: "a2", MessageIndex: 1},
+		},
+		ItemEntries: []string{"step-2-text"},
+		UpdatedItems: []session.Item{
+			{ID: "call-1", Role: "tool", ToolID: "call-1", ToolName: "run_command", Text: "done-ok", Running: false, HasResult: true},
+		},
+	}, true)
+
+	snap := h.snapshot
+	require.That(t, len(snap.Items) == 4 && snap.Meta.MessageCount == 3 && h.routes.tail == "step-2-text", snap.Items, snap.Meta.MessageCount)
+	tool := snap.Items[2]
+	require.That(t, tool.ID == "call-1" && !tool.Running && tool.HasResult && !tool.Error && tool.Text == "done-ok" && string(tool.Arguments) == `{"cmd":"ls"}`, tool)
+	require.That(t, snap.Items[3].ID == "step-2-text" && snap.Items[3].MessageIndex == 3, snap.Items[3])
+}
