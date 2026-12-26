@@ -262,7 +262,7 @@ func (m *Model) drag(v tea.Mouse) {
 		l := m.lay
 		if v.Y >= l.bodyTop+l.bodyHeight {
 			m.scroll(1)
-		} else if v.Y <= l.bodyTop && s.end.line <= t.offset && t.offset > 0 {
+		} else if v.Y < l.bodyTop && s.end.line <= t.offset && t.offset > 0 {
 			m.scroll(-1)
 		}
 		s.end = m.transcriptPoint(t, v.X, v.Y)
