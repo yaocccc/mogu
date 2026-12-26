@@ -60,6 +60,23 @@ func pickTree(t *testing.T, m *Model, d *fakeDaemon) {
 	mustContain(t, m, "/trees/one")
 }
 
+func TestDraftWorktreeNames(t *testing.T) {
+	m, d := treeFixture(t)
+	m.cur.setDraftTarget(m.opts.Cwd, "/trees/docs-guide")
+	d.on(proto.MethodWorktreesList, fixedReply(proto.WorktreesListResult{Worktrees: []proto.Worktree{
+		{Cwd: "/canonical", Branch: "main"},
+		{Cwd: "/trees/docs-guide", Branch: "docs/guide"},
+		{Cwd: "/trees/review", Head: "abc1234"},
+	}}, nil))
+	drain(t, m, m.openDraftTree(""))
+	p := m.top()
+	require.That(t, p != nil && len(p.options) == 4, "missing worktree picker")
+	for i, want := range []string{"Main workspace", "docs-guide ✓", "review"} {
+		got := p.options[i].displayLabel()
+		require.Thatf(t, got == want, "option %d: got %q, want %q", i, got, want)
+	}
+}
+
 func TestDraftWorktreeClick(t *testing.T) {
 	m, d := treeFixture(t)
 	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
