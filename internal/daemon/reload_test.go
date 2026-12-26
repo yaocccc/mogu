@@ -111,9 +111,9 @@ func TestReloadSettingsAndCancelPluginPosts(t *testing.T) {
 	require.That(t, m.NotificationSubscribed(gen, "turn.completed") && after.handoffLimit == 65536, "delivery restarted or budget mismatch")
 	require.NoError(t, os.WriteFile(file, []byte(`{"handoff":{"maxBytes":-1}}`), 0600))
 	require.That(t, s.Reload() != nil && s.settings.Load() == after && m.NotificationSubscribed(gen, "turn.completed"), "invalid config replaced settings")
-	// The old daemon-level section is gone: it is an unknown key now.
-	require.NoError(t, os.WriteFile(file, marshal(map[string]any{"plugins": plugins, "notify": map[string]any{"webhook": map[string]string{"url": "https://n.example/m"}}}), 0600))
-	require.That(t, s.Reload() != nil && s.settings.Load() == after && m.NotificationSubscribed(gen, "turn.completed"), "legacy notify accepted")
+	// Unknown/obsolete top-level keys (such as legacy notify or defaultBackend) are ignored without failing or restarting delivery.
+	require.NoError(t, os.WriteFile(file, marshal(map[string]any{"plugins": plugins, "handoff": map[string]int{"maxBytes": 65536}, "defaultBackend": "codex", "notify": map[string]any{"webhook": map[string]string{"url": "https://n.example/m"}}}), 0600))
+	require.That(t, s.Reload() == nil && s.settings.Load().handoffLimit == 65536 && m.NotificationSubscribed(gen, "turn.completed"), "unknown keys broke reload or delivery")
 	// Fill both workers and leave a third event queued, then delete the group.
 	for range 3 {
 		m.EmitNotice(gen, notify.Event{Event: "turn.completed"})

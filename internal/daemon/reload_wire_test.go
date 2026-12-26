@@ -41,6 +41,7 @@ func TestDaemonReloadOverWire(t *testing.T) {
 	require.That(t, slices.Equal(info.PluginCommands, []string{"example.review"}) && hasEvent(other.events, proto.EventPluginCommandsChanged), info)
 	path := filepath.Join(dir, "plugins", "example.lua")
 	write(path, strings.Replace(pluginExample, `"ready"`, `"new"`, 1))
+	write(file, `{"plugins":["example"],"defaultBackend":"codex","unknown":{"k":"v"}}`)
 	require.That(t, len(reload(nil, "example")) == 0, "replacement failed")
 	// A failed replacement keeps the previous VM. A new commandless plugin
 	// succeeds and a missing one remains absent from the active list.
@@ -50,7 +51,7 @@ func TestDaemonReloadOverWire(t *testing.T) {
 	errs := reload(nil, "abc", "example")
 	joined := strings.Join(errs, " ")
 	require.That(t, len(errs) == 2 && strings.Contains(joined, "example") && strings.Contains(joined, "missing") && !strings.Contains(joined, "private") && !strings.Contains(joined, dir), errs)
-	write(file, `{"private header":true}`)
+	write(file, `{"plugins":["private/secret"]}`)
 	err := w.wait(w.send(proto.MethodDaemonReload, nil), nil)
 	require.That(t, err != nil && err.Code == proto.CodeBackend && !strings.Contains(err.Message, "private") && !strings.Contains(err.Message, dir), err)
 	params := proto.PluginRunParams{Name: "example.review"}
@@ -120,13 +121,14 @@ func TestDaemonReloadHandoff(t *testing.T) {
 	file := filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile)
 	require.NoError(t, os.WriteFile(file, []byte(`{"handoff":{"maxBytes":1}}`), 0600))
 	e.w.call(proto.MethodDaemonReload, nil, nil)
-	// The removed daemon-level notify section is now an unknown key.
-	require.NoError(t, os.WriteFile(file, []byte(`{"notify":{"webhook":{"url":"https://n.example/m"}}}`), 0600))
+	// An invalid config keeps the previous handoff limit intact.
+	require.NoError(t, os.WriteFile(file, []byte(`{"handoff":{"maxBytes":0}}`), 0600))
 	e.w.fails(proto.CodeBackend, proto.MethodDaemonReload, nil)
 	req := proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"}
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionHandoff, req)
 	require.That(t, e.cxCount(t, "create") == 0, "handoff started destination on budget error")
-	require.NoError(t, os.WriteFile(file, []byte(`{}`), 0600))
+	// Removed/unknown top-level keys (such as notify or defaultBackend) are ignored on reload.
+	require.NoError(t, os.WriteFile(file, []byte(`{"notify":{"webhook":{"url":"https://n.example/m"}},"defaultBackend":"cx"}`), 0600))
 	require.NoError(t, e.s.Reload()) // SIGHUP uses the same code path
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, req)
 	require.That(t, draft.TargetBackend == "cx" && strings.Contains(draft.Text, "original task") && e.cxCount(t, "create") == 0, draft)

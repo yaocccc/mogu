@@ -69,10 +69,18 @@ func TestTieredTrustConfig(t *testing.T) {
 	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"alpha":{"trustAll":false,"trustedDirectories":[]}}}`)
 	require.That(t, !work.trustedFor(state, "alpha") && !other.trustedFor(state, "beta"), "revoked grant reused")
 
+	// Unknown fields neither invalidate known grants nor grant trust by themselves.
+	set(`{"trustAll":true,"unknown":1,"defaultBackend":"codex"}`)
+	require.That(t, child.trustedFor(state, "alpha") && other.trustedFor(state, "beta"), "global switch with unknown fields ignored")
+	set(`{"backendTrust":{"alpha":{"unknown":true}},"defaultBackend":"codex"}`)
+	_, err := LoadConfig(state)
+	require.NoError(t, err)
+	require.That(t, !work.trustedFor(state, "alpha"), "unknown scoped key granted trust")
+
 	// Invalid or unsafe configs must fail closed.
 	for _, raw := range []string{
 		`{"truſtAll":true,"trustAll":false}`, `{"trustAll":false,"truſtAll":true}`,
-		`{"trustAll":true,"TrustAll":false}`, `{"trustAll":true,"unknown":1}`,
+		`{"trustAll":true,"TrustAll":false}`,
 		`{"trustAll":"true"}`, `{"trustAll":true,"trustedDirectories":["relative"]}`,
 		`{"trustedDirectories":["/a/../b"]}`, `{"trustedDirectories":null}`, `{"trustAll":true}{}`,
 		`{"backendTrust":null}`,
@@ -80,7 +88,6 @@ func TestTieredTrustConfig(t *testing.T) {
 		`{"backendTrust":{"ALPHA":{"trustAll":true}}}`,
 		`{"backendTrust":{"alpha":{"truſtAll":true,"trustAll":false}}}`,
 		`{"backendTrust":{"alpha":{"trustAll":false,"truſtAll":true}}}`,
-		`{"backendTrust":{"alpha":{"unknown":true}}}`,
 		`{"backendTrust":{"alpha":{"trustedDirectories":["relative"]}}}`,
 		`{"backendTrust":{"alpha":{"trustedDirectories":null}}}`,
 		`{"backendTrust":{"alpha":{"trustAll":true},"ALPHA":{"trustAll":false}}}`,

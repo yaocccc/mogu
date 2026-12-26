@@ -161,7 +161,7 @@ func TestListenFailureClosesAll(t *testing.T) {
 // mogud.json: listen applies without --listen; --listen wins over it.
 func TestConfigListen(t *testing.T) {
 	state := daemonHome(t)
-	writeConfigFile(t, state, `{"listen": "127.0.0.3:0,127.0.0.4:0"}`)
+	writeConfigFile(t, state, `{"listen": "127.0.0.3:0,127.0.0.4:0", "defaultBackend": "codex"}`)
 	e, _ := startDaemon(t, state)
 	require.Thatf(t, len(e.URLs) == 2 && strings.HasPrefix(e.URLs[0], "ws://127.0.0.3:") && strings.HasPrefix(e.URLs[1], "ws://127.0.0.4:"), "config listen %v", e.URLs)
 
@@ -185,12 +185,14 @@ func TestLoadConfig(t *testing.T) {
 	writeConfigFile(t, dir, `{"listen":["127.0.0.1:1","10.0.0.2:1"],"publicUrl":"ws://10.0.0.2:1/ws","webUrl":"http://10.0.0.2:8080/"}`)
 	c, err := daemon.LoadConfig(dir)
 	require.Thatf(t, err == nil && slices.Equal(c.Listen, []string{"127.0.0.1:1", "10.0.0.2:1"}) && c.PublicURL == "ws://10.0.0.2:1/ws" && c.WebURL == "http://10.0.0.2:8080/", "config %+v %v", c, err)
+	writeConfigFile(t, dir, `{"listen":"127.0.0.1:1","token":"x","defaultBackend":"codex"}`)
+	c, err = daemon.LoadConfig(dir)
+	require.Thatf(t, err == nil && slices.Equal(c.Listen, []string{"127.0.0.1:1"}), "unknown fields ignored: %+v %v", c, err)
 	for name, data := range map[string]string{
-		"unknown field": `{"listen":"127.0.0.1:1","token":"x"}`,
-		"bad listen":    `{"listen":1}`,
-		"trailing":      `{} {}`,
-		"malformed":     `{`,
-		"empty":         ``,
+		"bad listen": `{"listen":1}`,
+		"trailing":   `{} {}`,
+		"malformed":  `{`,
+		"empty":      ``,
 	} {
 		writeConfigFile(t, dir, data)
 		if _, err := daemon.LoadConfig(dir); err == nil || !strings.Contains(err.Error(), proto.DaemonConfigFile) {

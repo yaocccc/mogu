@@ -167,7 +167,7 @@ func TestPluginSettingsRejectInvalidChanges(t *testing.T) {
 	cfg, err := daemon.LoadConfig(dir)
 	require.That(t, err == nil && slices.Equal(cfg.Plugins, []string{"example"}), cfg, err)
 	w.events = nil
-	for _, invalid := range []string{`{"SECRET":true}`, `{"plugins":[],"PLUGINS":["example"]}`, `{"plugins":null}`} {
+	for _, invalid := range []string{`{"plugins":["SECRET/bad"]}`, `{"plugins":[],"PLUGINS":["example"]}`, `{"plugins":null}`} {
 		require.NoError(t, os.WriteFile(path, []byte(invalid), 0600))
 		reject("example", false)
 		got, err := os.ReadFile(path)
@@ -176,6 +176,12 @@ func TestPluginSettingsRejectInvalidChanges(t *testing.T) {
 	}
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 	require.That(t, slices.Equal(info.PluginCommands, []string{"example.review"}) && !hasEvent(w.events, proto.EventPluginsChanged), info, w.events)
+	// Unknown fields in mogud.json do not block plugin toggles and are preserved on write-back.
+	require.NoError(t, os.WriteFile(path, []byte(`{"plugins":["example"],"defaultBackend":"codex"}`), 0600))
+	w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "example", Enabled: false}, nil)
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.That(t, strings.Contains(string(got), `"defaultBackend": "codex"`), string(got))
 }
 
 func TestReloadOnePluginOverWire(t *testing.T) {

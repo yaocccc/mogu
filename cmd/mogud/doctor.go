@@ -109,7 +109,7 @@ func (r *doctorReport) check(override string) string {
 	conf, err := daemon.LoadConfig(dir)
 	if err != nil {
 		r.Config = "invalid or inaccessible"
-		return "Check mogud.json syntax, supported fields, file ownership and permissions (0600)."
+		return "Check mogud.json syntax, field values, file ownership and permissions (0600)."
 	}
 	r.Config = proto.DaemonConfigFile
 	var pluginFailure bool

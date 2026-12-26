@@ -83,7 +83,7 @@ func TestPluginConfigReloadAndUnload(t *testing.T) {
 	params := proto.PluginRunParams{Name: "example.review"}
 	for _, invalid := range []bool{true, false} {
 		if invalid {
-			require.NoError(t, os.WriteFile(config, []byte(`{"private":true}`), 0600))
+			require.NoError(t, os.WriteFile(config, []byte(`{"plugins":["private/bad"]}`), 0600))
 		} else {
 			require.NoError(t, os.WriteFile(config, enabled, 0600))
 			require.NoError(t, os.WriteFile(path, []byte(`error("private")`), 0600))
