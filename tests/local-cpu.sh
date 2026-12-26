@@ -40,8 +40,12 @@ case ${MOGU_CPUS:-} in
 esac
 export MOGU_CPUS=$limit _MOGU_LOCAL_CPUS=$limit
 if (( ${#cpus[@]} )); then
+	# Full verification already reserves desktop CPUs. Still yield, but
+	# don't starve real-time plugin callbacks behind other CPU-heavy jobs.
+	penalty=10
+	if $full; then penalty=5; fi
 	IFS=,
-	exec nice -n 10 taskset -c "${cpus[*]:0:limit}" "$@"
+	exec nice -n "$penalty" taskset -c "${cpus[*]:0:limit}" "$@"
 fi
 # Without Linux affinity, at least lower priority and limit Go's parallelism.
 export GOMAXPROCS=${GOMAXPROCS:-$limit}

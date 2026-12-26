@@ -1,6 +1,8 @@
 """Exercise verify.py with a sparse affinity mask and inert gates on PATH."""
 
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,6 +91,20 @@ class VerifyTest(unittest.TestCase):
                 else:
                     self.assertEqual(output[name].split(" CPUs=")[0], commands[name])
             return output, result.stdout
+
+    @unittest.skipUnless(hasattr(os, "sched_getaffinity") and shutil.which("taskset"), "Linux affinity")
+    def test_local_cpu_limits_and_priority(self):
+        allowed = sorted(os.sched_getaffinity(0))
+        priority = os.getpriority(os.PRIO_PROCESS, 0)
+        env = {k: v for k, v in os.environ.items() if k not in ("MOGU_CPUS", "_MOGU_LOCAL_CPUS")}
+        probe = "import os; print(os.environ['MOGU_CPUS'], os.nice(0), *sorted(os.sched_getaffinity(0)))"
+        n = len(allowed)
+        interactive = (n + 1) // 2
+        full = n - (n + 7) // 8 if n > 2 else interactive
+        for args, count, delta in (([], interactive, 10), (["--verify"], full, 5)):
+            output = subprocess.check_output(["bash", RUNNER.with_name("local-cpu.sh"), *args,
+                                              sys.executable, "-I", "-c", probe], text=True, env=env)
+            self.assertEqual(list(map(int, output.split())), [count, min(priority + delta, 19), *allowed[:count]])
 
     def test_sparse_budget(self):
         # Children share the inherited sparse mask; no child widens it. The
