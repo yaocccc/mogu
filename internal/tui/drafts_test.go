@@ -104,7 +104,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	var n proto.SessionNewParams
 	f := nextOf(t, d, proto.MethodSessionNew)
 	require.NoError(t, json.Unmarshal(f.Params, &n))
-	require.That(t, n.Cwd == "/project" && n.RouteID == "m2" && n.CreationID != "" && n.Thinking == "high", n)
+	require.That(t, n.Cwd == "/project" && n.RouteID == "m2" && n.Thinking == "high", n)
 	p := firstSubscribedSubmit(t, d)
 	require.That(t, p.Session == "n" && p.Text == "hello" && p.RouteID == n.RouteID && p.OperationID != "" && p.Thinking == n.Thinking && p.Speed == "fast", p)
 	require.That(t, m.sid() == "n" && m.cur.draftRoute == "" && m.cur.draftThinking == "" && m.cur.editor.Value() == "again", m.sid(), m.cur.draftRoute, m.cur.draftThinking, m.cur.editor.Value())

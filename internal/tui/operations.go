@@ -25,42 +25,11 @@ func historyKey(id, file string) string {
 	return ""
 }
 
-const (
-	actInspectReceipt = "inspect-receipt"
-	actCreateCheck    = "create-check"
-)
-
-// Acknowledging uncertainty does not prove that creation failed.
-func (m *Model) creationNotice(t *tab, s proto.OperationStatus) {
-	switch {
-	case s.State == "not_written":
-		m.notifyCreation(t, levelWarning, m.tr("Session not created · draft kept, you can send again", "未创建会话 · 草稿已保留，可重新发送"))
-	case s.State == "discarded_empty":
-		m.notifyCreation(t, levelWarning, m.tr("Empty session removed · draft kept, you can send again", "空会话已清理 · 草稿已保留，可重新发送"))
-	case s.State == "bound" && s.LogicalID != "":
-		// Reopening may already be complete by the time the tab is shown.
-		if t == m.cur {
-			m.notifyCreation(t, levelInfo, m.tr("Session created · reopening it without sending the draft", "会话已创建 · 正在重新打开，草稿未发送"))
-		} else {
-			m.notifyCreation(t, levelInfo, m.tr("Session created · draft not sent", "会话已创建 · 草稿未发送"))
-		}
-	case s.State == "acknowledged":
-		m.notifyCreation(t, levelWarning, m.tr("The session may already exist · check before sending again", "会话可能已创建，再次发送前请核对"))
-	default:
-		m.notifyCreation(t, levelWarning, m.creationUnconfirmed())
-	}
-}
-
-func (m *Model) creationUnconfirmed() string {
-	key := m.keyLabel("mogu.session.pending")
-	return m.tr("Creation unconfirmed · draft not sent · "+key+" to check the receipt", "创建结果未确认 · 草稿未发送 · 按 "+key+" 查询回执")
-}
+const actInspectReceipt = "inspect-receipt"
 
 func (m *Model) queryOperation(t *tab, id string, inspect bool) tea.Cmd {
 	r := request{method: proto.MethodOperationsGet, tab: t.id, op: id}
-	if id == t.creationID {
-		r.action = actCreateCheck
-	} else if inspect {
+	if inspect {
 		r.action = actInspectReceipt
 	}
 	return m.call(r, proto.OperationRef{OperationID: id})
@@ -68,9 +37,6 @@ func (m *Model) queryOperation(t *tab, id string, inspect bool) tea.Cmd {
 
 func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
 	ids := map[string]bool{}
-	if t.creationID != "" {
-		ids[t.creationID] = true
-	}
 	for id, op := range t.operations {
 		if !inspect || operationOutstanding(t.pendingStatus(op)) {
 			ids[id] = true
@@ -279,7 +245,7 @@ func (t *tab) pruneLatest(keep string) {
 	}
 	var settled []proto.OperationStatus
 	for id, op := range t.latest {
-		if id == keep || id == t.sendingOp || id == t.creationID || pending[id] {
+		if id == keep || id == t.sendingOp || pending[id] {
 			continue
 		}
 		if _, ok := t.operations[id]; ok {
@@ -449,10 +415,6 @@ func (m *Model) turnSettings(t *tab, intent string) turnSettings {
 }
 
 func (m *Model) checkRouteSend(t *tab, settings turnSettings, intent string, images []view.Image) bool {
-	if t.creationID != "" {
-		m.notifyCreation(t, levelWarning, m.creationUnconfirmed())
-		return false
-	}
 	if t.meta().Availability != "" && t.meta().Availability != "available" {
 		m.warn(m.tr("Session unavailable or unresolved · draft kept", "会话不可用或结果待核实 · 草稿已保留"))
 		return false
@@ -524,9 +486,6 @@ func (m *Model) remotePendingAction(t *tab) string {
 	if m.conn == nil || t == nil {
 		return ""
 	}
-	if t.creationID != "" && !t.creating {
-		return pendingInspect
-	}
 	for _, o := range t.operations {
 		if operationUnknown(t.pendingStatus(o)) {
 			return pendingInspect
@@ -569,9 +528,6 @@ func (m *Model) resumePending(t *tab) tea.Cmd {
 // operations. A newer local reply can supersede the last snapshot.
 func (t *tab) unresolvedIDs() map[string]bool {
 	ids := map[string]bool{}
-	if t.creationID != "" && t.creationState == "create_unknown" {
-		ids[t.creationID] = true
-	}
 	for id := range t.uncertain {
 		if operationUnknown(t.latest[id]) {
 			ids[id] = true
@@ -641,9 +597,6 @@ func (m *Model) reviewPending(t *tab) tea.Cmd {
 					return nil
 				}
 				r := request{method: proto.MethodOperationsAcknowledge, tab: t.id, op: id}
-				if id == t.creationID {
-					r.action = actCreateCheck
-				}
 				return m.call(r, proto.OperationRef{OperationID: id})
 			})
 			confirm.selected = 1 // Default to Cancel.
@@ -680,6 +633,9 @@ func (m *Model) detachInput(t *tab) {
 		// Create/subscription, before building the submit step.
 		if t.echo != nil {
 			t.restoreInput(t.echo.draft, t.echo.images, t.echo.handoff)
+		}
+		if t.creating {
+			m.releaseCreation(t)
 		}
 	}
 	for id := range t.unsent {

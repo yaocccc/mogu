@@ -62,7 +62,7 @@ func TestReviewHandoffSessionList(t *testing.T) {
 	o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
 	h := o.Session.Session
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "cx"})
-	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "list-cx", Cwd: draft.Cwd, RouteID: cx}).Session
+	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, RouteID: cx}).Session
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	e.submit(targetOpen.Session, cx, "list", draft.Text+"native target input", "accepted")
 	target := w.until(targetOpen.Session, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta

@@ -72,9 +72,8 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 	cwd, src, dst, f, w, routes := explicitHandoffFakes(t, []string{"initial prompt", "same instance follow-up"}, nil)
 
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "create-src",
-		Cwd:        cwd,
-		RouteID:    routes["src-1"],
+		Cwd:     cwd,
+		RouteID: routes["src-1"],
 	})
 	h := opened.Session.Session
 	snap := w.snapshot(h)
@@ -162,9 +161,8 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{secretPrompt, publicReply}, nil)
 
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "create-handoff-src",
-		Cwd:        cwd,
-		RouteID:    routes["src-1"],
+		Cwd:     cwd,
+		RouteID: routes["src-1"],
 	})
 	h := opened.Session.Session
 	snap := w.snapshot(h)
@@ -230,9 +228,8 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 
 	// Only explicit user submission on a new independent session creates and sends to dst.
 	dstOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "create-explicit-dst",
-		Cwd:        coldDraft.Cwd,
-		RouteID:    routes["dst-1"],
+		Cwd:     coldDraft.Cwd,
+		RouteID: routes["dst-1"],
 	})
 	w.snapshot(dstOpen.Session.Session)
 	finalText := coldDraft.Text + "Continue fixing the config."
@@ -251,9 +248,8 @@ func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
 	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"first turn", "queued stay"}, nil)
 
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "create-paused-src",
-		Cwd:        cwd,
-		RouteID:    routes["src-1"],
+		Cwd:     cwd,
+		RouteID: routes["src-1"],
 	})
 	h := opened.Session.Session
 	snap := w.snapshot(h)
@@ -306,9 +302,8 @@ func TestExplicitHandoffRejections(t *testing.T) {
 	t.Run("validation_empty_and_stale_target", func(t *testing.T) {
 		cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"hello"}, nil)
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			CreationID: "create-empty",
-			Cwd:        cwd,
-			RouteID:    routes["src-1"],
+			Cwd:     cwd,
+			RouteID: routes["src-1"],
 		})
 		h := opened.Session.Session
 		snap := w.snapshot(h)
@@ -352,9 +347,8 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			cfg.HandoffBytes = 64
 		})
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			CreationID: "create-budget",
-			Cwd:        cwd,
-			RouteID:    routes["src-1"],
+			Cwd:     cwd,
+			RouteID: routes["src-1"],
 		})
 		h := opened.Session.Session
 		w.snapshot(h)
@@ -382,9 +376,8 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			srcCfg.IdleProofError = errors.New("busy externally")
 		})
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			CreationID: "create-cold-fail",
-			Cwd:        cwd,
-			RouteID:    routes["src-1"],
+			Cwd:     cwd,
+			RouteID: routes["src-1"],
 		})
 		h := opened.Session.Session
 		w.snapshot(h)
@@ -414,9 +407,8 @@ func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
 	t.Run("codex", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd:        e.root,
-			CreationID: "create-cx-r4",
-			RouteID:    e.cx,
+			Cwd:     e.root,
+			RouteID: e.cx,
 		}).Session
 		e.submit(s.Session, e.cx, "cx-turn", "codex source task", "accepted")
 		e.await(t, "cx-turn", "completed")
@@ -450,7 +442,7 @@ func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
 	t.Run("pi", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		m := e.warmPi(t, "pi-turn", "pi source task")
-		e.await(t, "pi-create", "bound")
+		e.awaitPublished(t, m.Session)
 		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
 		snap := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
 			return s.Meta.Phase == proto.PhaseCold && s.Meta.File != ""
@@ -535,9 +527,8 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 	t.Run("codex_rejects_concurrent_previews_with_busy", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd:        e.root,
-			CreationID: "create-cx-r5",
-			RouteID:    e.cx,
+			Cwd:     e.root,
+			RouteID: e.cx,
 		}).Session
 		e.submit(s.Session, e.cx, "cx-turn", "codex concurrent handoff", "accepted")
 		e.await(t, "cx-turn", "completed")
@@ -613,9 +604,8 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 
 		makeCold := func(tag string) string {
 			opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-				CreationID: "create-" + tag,
-				Cwd:        cwd,
-				RouteID:    srcRoute,
+				Cwd:     cwd,
+				RouteID: srcRoute,
 			})
 			h := opened.Session.Session
 			w.snapshot(h)

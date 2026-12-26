@@ -182,9 +182,9 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 草稿从 `models.preview` 读取 `routes`，已有会话从 `session.models` 读取（`session.models` 仅返回当前会话所属后端实例的路由）。把 `routeId` 当作不透明标识。新草稿未明确选模时，TUI 和 Web 各自在 `available: true` 的路由中查找用户在此 daemon 上次手动选中的 `routeId`。没有匹配项时，按返回顺序选第一条可用路由，不覆盖原记录。交接草稿的这两步都限于 `targetBackend`。不得静默替换用户已明确选定的路由。
 
-用 `session.new {creationId,cwd,routeId,thinking?,projectCwd?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
+用 `session.new {cwd,routeId,thinking?,projectCwd?}` 创建会话，无需客户端操作 ID。创建失败或未收到应答时，保留原项目、工作树、文字和图片，等用户决定是否重试。不要自动重放 `session.new`，也不要在缺少会话身份时提交输入。
 
-使用关联的 [Git 工作树](#git-工作树)时，`projectCwd` 传所选项目工作树根目录的绝对路径，`cwd` 传 `worktrees.list` 返回的另一棵工作树的规范路径。普通会话可省略 `projectCwd` 或传与 `cwd` 相同的值。客户端首次发送时无需重新发现工作树。该字段参与创建请求指纹。daemon 先查原创建回执；启动新写者前，核实 `cwd` 仍是该项目登记的另一棵工作树。不匹配时返回 `bad_request`，不创建会话。此检查不会锁定外部 Git 或文件系统操作。
+使用关联的 [Git 工作树](#git-工作树)时，`projectCwd` 传所选项目工作树根目录的绝对路径，`cwd` 传 `worktrees.list` 返回的另一棵工作树的规范路径。普通会话可省略 `projectCwd` 或传与 `cwd` 相同的值。客户端首次发送时无需重新发现工作树。启动新写者前，daemon 会核实 `cwd` 仍是该项目登记的另一棵工作树；不匹配时返回 `bad_request`，不创建会话。此检查不会锁定外部 Git 或文件系统操作。
 
 - 模型、思考档位和速度偏好只保存在客户端。每次 `session.submit` 直接指定可用的 `routeId`；可选的 `thinking` 必须来自 `routes[].thinking`，仅当 `routes[].images` 为真时才可附图。客户端之间无需协调选择版本。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
@@ -212,9 +212,11 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 订阅者可能收到 `meta.queuedPreviews`，提供仍在内存中的 `next` 输入预览。只显示 `pendingOperations` 中对应操作 ID 仍为 `queued` 的预览。每条预览含最多 256 个字符的正文节选（超出时追加省略号）及图片数量，不含图片数据，不进操作回执。不要用预览恢复草稿或重发。
 
+断线通常不取消队列。例外是尚未发布的私有草稿：创建者断线后，若队列已暂停、投递结果明确且原生写者已确认空闲，daemon 会将仍在等待派发的 `next` 标为 `cancelled`。仅退订不会触发取消。
+
 **断线后查回执**
 
-重连后，按**原操作 ID** 调用 `operations.get {operationId}` 查询未决回执。用 `logicalId` 重开会话；订阅者还可收到 `session.operationChanged`。相同提交 ID 和相同请求返回已有状态；同 ID 不同内容会冲突。恢复不重发输入。
+`operations.get` 和 `operations.acknowledge` 只处理 `session.submit` 回执，传入内部创建记录的 ID 时返回 `not_found`。重连后，按**原操作 ID** 调用 `operations.get {operationId}` 查询未决回执。用 `logicalId` 重开会话；订阅者还可收到 `session.operationChanged`。相同提交 ID 和相同请求返回已有状态；同 ID 不同内容会冲突。恢复不重发输入。
 
 - 区分 `queued`、`accepted`、`completed`、`failed`、`cancelled`、`interrupted_unsent` 和 `unknown`。`accepted` 且原因为 `terminal_unknown`，不能证明已完成。
 - 操作应答、`session.operationChanged` 与 `meta.pendingOperations` 可带同一操作 ID 单调不减的 `seq`。忽略较小序号；任一方缺省或为零时按原逻辑处理。
@@ -240,7 +242,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 | 帧的 `id` | 在本连接内匹配一次请求和响应。 |
 | `logicalId` | 重连同一 daemon 后重开原会话。 |
 | `session` | 临时句柄，用于订阅和操作当前会话。 |
-| `creationId` 或 `operationId` | 丢失响应后查询原创建或提交的回执。 |
+| `operationId` | 丢失响应后查询原提交的回执。 |
 | `bindingEpoch` | 保护针对特定写者代次的操作。 |
 
 ### 1. 发现
@@ -276,7 +278,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 可选的 `daemon.info.backends` 映射（`map[string]view.BackendIdentity`，按该 daemon 上的后端实例 ID 索引）发布仅供展示的视觉标识元数据（`name`、`short`、`logo`），不含凭据、存储根目录或原始配置；查找时务必限定在对应源 daemon 的 `daemon.info` 内。在原生历史尚未发布、尚未填充 `SessionInfo.source` 的运行中会话上，可选的 `SessionInfo.backendId` 标明所属后端实例，以便客户端无需按模型推断也不会误将其视为已保存会话。
 
-- 新建路由会话时，先把草稿保存在本地。首次发送时通过 `models.preview` 选择可用路由，按[路由提交](#路由提交)用 `creationId`、`cwd` 和 `routeId` 调用 `session.new`。
+- 新建路由会话时，先把草稿保存在本地。首次发送时通过 `models.preview` 选择可用路由，按[路由提交](#路由提交)用 `cwd` 和 `routeId` 调用 `session.new`。
 - 打开历史时，用 `{"logicalId":"…"}` 调用 `session.open`。
 
 `session.new` 和 `session.open` 都返回 `{"session":{...SessionInfo...}}`。冷开不启动写者。如果现有句柄已持有写者，重开时直接加入该句柄的实时视图，不重读原生历史。刚结束的一轮可能随后通过 `Patch` 到达。

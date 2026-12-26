@@ -19,7 +19,7 @@ Standard test suites use simulated Pi, Codex, and Antigravity CLI processes with
 ```text
 cmd/mogud           daemon entry point (started manually, never by clients)
 cmd/mogu            terminal UI (pure protocol client)
-internal/proto      public WebSocket protocol: methods, events, wire DTOs
+internal/proto      public WebSocket protocol v10: methods, events, wire DTOs
 internal/view       display models produced by the daemon and rendered by clients
 internal/endpoint   state directory paths and local discovery record (daemon.json)
 internal/secure     Noise NNpsk0 + CPace encrypted transport and record framing

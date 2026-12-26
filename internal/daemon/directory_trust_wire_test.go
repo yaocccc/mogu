@@ -90,7 +90,7 @@ func TestTieredTrustAndSessionIsolationWithinSingleDaemon(t *testing.T) {
 	require.That(t, cxRoute != "" && agRoute != "", preview.Routes)
 
 	openSess := func(routeID, cwd, id string, fb *dialogBackend) (string, *dialogWriter) {
-		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: id, RouteID: routeID})
+		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, RouteID: routeID})
 		w.snapshot(o.Session.Session)
 		return o.Session.Session, <-fb.opened
 	}

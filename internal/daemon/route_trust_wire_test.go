@@ -24,7 +24,7 @@ func TestCodexSessionTrustWire(t *testing.T) {
 		"requests":        []string{"command", "command", "permissions", "file", "input"},
 		"sessionApproval": "host", "pathPermissions": true, "choiceOptions": true,
 	})
-	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 	h := o.Session.Session
 	e.w.snapshot(h)
 	dialog := func(kind string) proto.Dialog {
@@ -103,7 +103,7 @@ func TestCodexSessionTrustWire(t *testing.T) {
 	require.That(t, e.cxCount(t, "command-accepted") == 4 && e.cxCount(t, "unexpected-answer") == 0, "session trust did not survive writer reopen")
 
 	// Another session in the exact same directory still prompts manually.
-	other := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "sibling", RouteID: e.cx})
+	other := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 	hOther := other.Session.Session
 	e.w.snapshot(hOther)
 	e.submit(hOther, e.cx, "four", "sibling manual", "accepted")
@@ -130,7 +130,7 @@ func TestCodexSessionTrustAcrossTypes(t *testing.T) {
 	} {
 		start := requests[0]
 		writeJSON(t, config, map[string]any{"requests": requests, "pathPermissions": true})
-		o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "types-" + start, RouteID: e.cx})
+		o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 		h := o.Session.Session
 		e.w.snapshot(h)
 		e.submit(h, e.cx, "op-"+start, "trust from "+start, "accepted")
@@ -151,7 +151,7 @@ func TestCodexSessionTrustAcrossTypes(t *testing.T) {
 
 func (fb *dialogBackend) openTrustSession(w *wire, cwd, id string) (string, *dialogWriter) {
 	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cwd})
-	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: id, RouteID: preview.Routes[0].RouteID})
+	o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, RouteID: preview.Routes[0].RouteID})
 	w.snapshot(o.Session.Session)
 	return o.Session.Session, <-fb.opened
 }
@@ -170,7 +170,7 @@ func TestSessionTrustLifetimeAndConfigHierarchy(t *testing.T) {
 	openNew := func(cwd, id string) (string, string, *dialogWriter) {
 		t.Helper()
 		preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: cwd})
-		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, CreationID: id, RouteID: preview.Routes[0].RouteID})
+		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, RouteID: preview.Routes[0].RouteID})
 		w.snapshot(o.Session.Session)
 		return o.Session.Session, o.Session.LogicalID, <-fb.opened
 	}
@@ -484,7 +484,7 @@ func TestSessionTrustRejectsLateGrantAfterFailedForceClose(t *testing.T) {
 
 	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
 	opened := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{
-		Cwd: root, CreationID: "scene-a", RouteID: preview.Routes[0].RouteID,
+		Cwd: root, RouteID: preview.Routes[0].RouteID,
 	})
 	h, logicalID := opened.Session.Session, opened.Session.LogicalID
 	w.snapshot(h)

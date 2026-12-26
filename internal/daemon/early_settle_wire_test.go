@@ -23,7 +23,7 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	pv := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	route := pv.Routes[0].RouteID
-	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, CreationID: "create"})
+	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route})
 	h := a.snapshot(o.Session.Session).Meta
 	b.snapshot(h.Session)
 	gate := make(chan struct{})

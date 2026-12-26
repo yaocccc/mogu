@@ -92,8 +92,8 @@ For send eligibility across executing/queued/unsettled states, async actor epoch
 
 Native backends own conversation transcripts; `mogud` never writes transcript bodies into its own database or splices histories together.
 
-- `sessions/index.sqlite` (schema v12, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, client create result, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
-- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v11) are backed up atomically before rebuilding a clean empty v12 index from native history.
+- `sessions/index.sqlite` (schema v13, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
+- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v12) are backed up atomically before rebuilding a clean empty v13 index from native history.
 
 ### Delivery ledger and crash recovery
 

@@ -314,7 +314,7 @@ class TestPlanUnit(unittest.TestCase):
                 "tests/fixtures/transcript.json": "{}",
                 "tests/fake_agy_acp.py": "",
                 "web/e2e/secure.spec.mjs": "",
-                "web/src/protocol/types.generated.ts": "export const PROTOCOL_VERSION = 9\n",
+                "web/src/protocol/types.generated.ts": "export const PROTOCOL_VERSION = 10\n",
             })
 
             proto = tp.build_plan(root, [{"status": "M", "path": "internal/proto/routes.go"}], "HEAD", skip_go_list=True)

@@ -22,17 +22,16 @@ func TestWorktreeSessionRejectWire(t *testing.T) {
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	list := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: repo})
 	require.That(t, len(list.Worktrees) == 2 && list.Worktrees[1].Cwd == linked, list)
-	reject := func(id, cwd string) {
+	reject := func(cwd string) {
 		t.Helper()
-		v := proto.SessionNewParams{CreationID: id, RouteID: models.Routes[0].RouteID, ProjectCwd: repo, Cwd: cwd}
+		v := proto.SessionNewParams{RouteID: models.Routes[0].RouteID, ProjectCwd: repo, Cwd: cwd}
 		e := a.wait(a.send(proto.MethodSessionNew, v), nil)
 		counts, live := fk.Counts(), liveList(a)
 		require.That(t, e != nil && e.Code == proto.CodeBadRequest && counts.Opened == 0 && counts.NativeSends == 0 && len(live) == 0, e, counts, live)
-		a.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: id})
 	}
 	gitRun(t, repo, "worktree", "remove", linked)
 	gitRun(t, repo, "init", "-q", "-b", "independent", linked)
-	reject("replaced", list.Worktrees[1].Cwd)
+	reject(list.Worktrees[1].Cwd)
 }
 
 func TestWorktreeSessionOrdinaryWire(t *testing.T) {
@@ -41,7 +40,7 @@ func TestWorktreeSessionOrdinaryWire(t *testing.T) {
 	a := f.connect(t)
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	for _, id := range []string{"default", "explicit"} {
-		v := proto.SessionNewParams{CreationID: id, RouteID: models.Routes[0].RouteID}
+		v := proto.SessionNewParams{RouteID: models.Routes[0].RouteID}
 		if id == "explicit" {
 			v.Cwd, v.ProjectCwd = cfg.Cwd, cfg.Cwd+"/."
 		}
@@ -69,12 +68,12 @@ func TestWorktreeSessionDistinctWire(t *testing.T) {
 	f, _ := recoveryDaemon(t, cfg)
 	a := f.connect(t)
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
-	v := proto.SessionNewParams{CreationID: "copied", RouteID: models.Routes[0].RouteID, ProjectCwd: linked, Cwd: stale}
+	v := proto.SessionNewParams{RouteID: models.Routes[0].RouteID, ProjectCwd: linked, Cwd: stale}
 	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, v)
-	v.CreationID, v.Cwd = "implicit", ""
+	v.Cwd = ""
 	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, v)
 	// The stale registration is not valid from a third checkout either.
-	v.CreationID, v.ProjectCwd, v.Cwd = "sibling", repo, stale
+	v.ProjectCwd, v.Cwd = repo, stale
 	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, v)
 	require.That(t, fk.Counts().Opened == 0 && len(liveList(a)) == 0, fk.Counts())
 	list := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: repo})
@@ -88,7 +87,7 @@ func TestWorktreeSessionForkWire(t *testing.T) {
 	e := queueEdgeFixture(t)
 	linked := filepath.Join(e.root, "linked")
 	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
-	v := proto.SessionNewParams{CreationID: "linked", RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
+	v := proto.SessionNewParams{RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
 	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
 	e.submitCompleted(t, h.Session, e.pi, "warm", "original task")
 	users := usersUntil(e.w, h.Session, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy })
@@ -107,7 +106,7 @@ func TestWorktreeSessionHandoffWire(t *testing.T) {
 	// The destination fixture only accepts execution directories inside its sandbox.
 	linked := filepath.Join(e.root, "linked")
 	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
-	v := proto.SessionNewParams{CreationID: "linked", RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
+	v := proto.SessionNewParams{RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
 	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
 	require.That(t, e.w.snapshot(h.Session).Meta.ProjectCwd == repo, h)
 	e.submitCompleted(t, h.Session, e.pi, "warm", "original task")
@@ -118,14 +117,14 @@ func TestWorktreeSessionHandoffWire(t *testing.T) {
 	})
 	require.That(t, draft.Cwd == linked && draft.ProjectCwd == repo && draft.TargetBackend == "cx", draft)
 	dst := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "linked-handoff", RouteID: e.cx, ProjectCwd: draft.ProjectCwd, Cwd: draft.Cwd,
+		RouteID: e.cx, ProjectCwd: draft.ProjectCwd, Cwd: draft.Cwd,
 	}).Session
 	e.submitCompleted(t, dst.Session, e.cx, "next", draft.Text+"continue")
 	reopened := coldEdge(t, e, dst.LogicalID)
 	require.That(t, reopened.Cwd == linked && reopened.ProjectCwd == repo && reopened.LogicalID != h.LogicalID, reopened)
 }
 
-func TestWorktreeSessionReplayWire(t *testing.T) {
+func TestWorktreeSessionRestartPersistenceWire(t *testing.T) {
 	repo := worktreeRepo(t)
 	root := filepath.Dir(repo)
 	project, alias := filepath.Join(root, "project"), filepath.Join(root, "alias")
@@ -137,8 +136,8 @@ func TestWorktreeSessionReplayWire(t *testing.T) {
 	f, stop := recoveryDaemon(t, cfg)
 	a, b := f.connect(t), f.connect(t)
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
-	v := proto.SessionNewParams{CreationID: "lost", RouteID: models.Routes[0].RouteID, ProjectCwd: alias + "/.", Cwd: linked + "/."}
-	a.send(proto.MethodSessionNew, v) // lose the reply; observe publication from another connection
+	v := proto.SessionNewParams{RouteID: models.Routes[0].RouteID, ProjectCwd: alias + "/.", Cwd: linked + "/."}
+	got := callResult[proto.SessionOpened](a, proto.MethodSessionNew, v).Session
 	var live []proto.SessionInfo
 	waitFor(t, 5*time.Second, "linked session", func() bool {
 		live = liveList(b)
@@ -147,16 +146,9 @@ func TestWorktreeSessionReplayWire(t *testing.T) {
 	a.c.CloseNow()
 	events := decodedWireEvents[proto.SessionsLive](t, b.events, proto.EventSessionsLive)
 	require.That(t, len(events) > 0 && len(events[len(events)-1].Sessions) == 1 && events[len(events)-1].Sessions[0].ProjectCwd == alias, events)
-	require.That(t, live[0].Cwd == linked && live[0].ProjectCwd == alias && live[0].LogicalID != "", live)
+	require.That(t, live[0].Cwd == linked && live[0].ProjectCwd == alias && live[0].LogicalID == got.LogicalID, live)
 	gitRun(t, repo, "worktree", "remove", linked)
 	require.NoError(t, os.Remove(alias))
-	v.ProjectCwd, v.Cwd = alias, linked
-	got := callResult[proto.SessionOpened](b, proto.MethodSessionNew, v).Session
-	require.That(t, got.Session == live[0].Session && got.LogicalID == live[0].LogicalID && got.ProjectCwd == alias, got, live)
-	for _, changed := range []string{repo, ""} {
-		v.ProjectCwd = changed
-		b.fails(proto.CodeConflict, proto.MethodSessionNew, v)
-	}
 	counts := fk.Counts()
 	require.That(t, counts.Opened == 1 && counts.NativeSends == 0 && len(liveList(b)) == 1, counts)
 

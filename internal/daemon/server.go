@@ -855,7 +855,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		if f.Method == proto.MethodOperationsAcknowledge {
 			op, err = s.acknowledge(p, v.OperationID)
 		} else {
-			op, err = s.index.Operation(p.ctx, v.OperationID)
+			op, err = s.index.SubmitOperation(p.ctx, v.OperationID)
 		}
 		result, err = statusOf(op), routeError(err)
 	default:

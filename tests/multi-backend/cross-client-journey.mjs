@@ -82,7 +82,7 @@ async function submit(session, text, routeId, finish = true) {
 async function explicitHandoff(sourceSession, targetBackend, routeId, nextText) {
   const draft = await call('session.handoff', {session: sourceSession, targetBackend});
   assert.ok(draft.text.startsWith('# Conversation Handoff\n'));
-  const openedSession = await call('session.new', {cwd: draft.cwd, creationId: randomUUID(), routeId});
+  const openedSession = await call('session.new', {cwd: draft.cwd, routeId});
   const nextSession = openedSession.session.session;
   await submit(nextSession, draft.text + nextText, routeId);
   return {logicalId: openedSession.session.logicalId, session: nextSession};

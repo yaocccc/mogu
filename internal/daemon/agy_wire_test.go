@@ -107,10 +107,9 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 
 	// 2. Create a new AGY session.
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-create-1",
-		Cwd:        cwd,
-		RouteID:    neon.RouteID,
-		Thinking:   "high",
+		Cwd:      cwd,
+		RouteID:  neon.RouteID,
+		Thinking: "high",
 	})
 	h := opened.Session.Session
 	require.That(t, opened.Session.Phase == proto.PhaseLive && opened.Session.Source == "agy", opened.Session)
@@ -311,7 +310,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
 
 	opened := callResult[proto.SessionOpened](c1, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-create-q", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
 	h := opened.Session.Session
 	logicalID := opened.Session.LogicalID
@@ -478,7 +477,7 @@ func TestAgyWireEOFAndBrokenDBDoNotCorruptSettledOutcome(t *testing.T) {
 	// 1. Subprocess exits immediately after sending end_turn: EOF must NOT
 	// overwrite the settled completed outcome with unknown/writer_closed.
 	opened1 := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-eof-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
 	h1 := opened1.Session.Session
 	c.snapshot(h1)
@@ -493,7 +492,7 @@ func TestAgyWireEOFAndBrokenDBDoNotCorruptSettledOutcome(t *testing.T) {
 	// 2. Native SQLite DB corrupted right before end_turn: settlement must still
 	// succeed independently of history refresh.
 	opened2 := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-corrupt-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
 	h2 := opened2.Session.Session
 	c.snapshot(h2)
@@ -540,7 +539,7 @@ func TestAgyWireMultiBackendIsolationAndDoctor(t *testing.T) {
 	require.That(t, piRoute.RouteID != "", pv.Routes)
 
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "iso-create", Cwd: cwd, RouteID: agyRoute.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: agyRoute.RouteID, Thinking: "high",
 	})
 	h := opened.Session.Session
 	c.snapshot(h)
@@ -598,7 +597,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
 	flash := findRoute(t, pv.Routes, "agy", "gemini-4-flash")
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-trust-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
 	h := opened.Session.Session
 	logicalID := opened.Session.LogicalID
@@ -707,7 +706,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	})
 	t.Setenv("FAKE_AGY_PERM_DURING_SET_CONFIG", "nonblocking")
 	preOpened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-trust-pre", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
 	hPre := preOpened.Session.Session
 	c.snapshot(hPre)
@@ -741,7 +740,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 		"backendTrust": map[string]any{"agy": map[string]any{"trustedDirectories": []string{}}},
 	})
 	siblingOpened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-trust-sibling", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
 	hSibling := siblingOpened.Session.Session
 	c.snapshot(hSibling)
@@ -777,7 +776,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	pvChild := callResult[proto.ModelsPreviewResult](c2, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: child})
 	neonChild := findRoute(t, pvChild.Routes, "agy", "gemini-4-neon")
 	childOpened := callResult[proto.SessionOpened](c2, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-trust-child", Cwd: child, RouteID: neonChild.RouteID, Thinking: "high",
+		Cwd: child, RouteID: neonChild.RouteID, Thinking: "high",
 	})
 	hChild := childOpened.Session.Session
 	c2.snapshot(hChild)
@@ -913,7 +912,7 @@ func TestAgyNativeElicitationWire(t *testing.T) {
 	pv := callResult[proto.ModelsPreviewResult](c1, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
 	opened := callResult[proto.SessionOpened](c1, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "agy-elicit-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
 	h := opened.Session.Session
 	c1.snapshot(h)

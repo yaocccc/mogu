@@ -28,7 +28,7 @@ func blankDraft(t *testing.T, w *wire, model string) proto.SessionNewParams {
 	preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil)
 	for _, r := range preview.Routes {
 		if r.Model == model && r.Available {
-			return proto.SessionNewParams{RouteID: r.RouteID, CreationID: "create-" + model}
+			return proto.SessionNewParams{RouteID: r.RouteID}
 		}
 	}
 	t.Fatalf("missing draft model %q: %+v", model, preview)
@@ -317,7 +317,7 @@ func TestNewAppliesDraftSettings(t *testing.T) {
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, draft)
 	s := a.snapshot(opened.Session.Session)
 	require.Thatf(t, s.Meta.Model.ID == "blank-second" && s.Meta.Thinking == "high" && opened.Session.Phase == proto.PhaseLive, "draft settings not in effect: %+v", s.Meta)
-	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "no-route"})
+	a.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{})
 	before := len(liveList(a))
 	rejected := blankDraft(t, a, "missing")
 	e := a.wait(a.send(proto.MethodSessionNew, rejected), nil)
