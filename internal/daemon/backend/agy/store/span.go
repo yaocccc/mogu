@@ -493,26 +493,6 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			if callID == "" {
 				continue
 			}
-			if !b.inSpan {
-				if b.preCalls != nil {
-					if b.preCalls[callID] {
-						b.recordPreCallUpdate(plannerToolItem(callID, call, status))
-					} else {
-						b.preCalls[callID] = true
-					}
-				}
-				if b.hasTargetRecord {
-					b.recordHash()
-				}
-				continue
-			}
-			if b.preCalls != nil && b.preCalls[callID] {
-				b.recordPreCallUpdate(plannerToolItem(callID, call, status))
-				if b.hasTargetRecord {
-					b.recordHash()
-				}
-				continue
-			}
 			b.upsertTool(plannerToolItem(callID, call, status), fmt.Sprintf("step-%d", idx))
 		}
 
@@ -526,26 +506,8 @@ func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 		meta, _ := p.sub(5)
 		call, _ := meta.sub(4)
 		callID := cmp.Or(strings.TrimSpace(Sanitize(call.text(1), 256)), fmt.Sprintf("step-%d", idx))
-		if !b.inSpan {
-			if b.preCalls != nil {
-				if b.foundAfter && b.preCalls[callID] {
-					body, _ := p.sub(140)
-					b.recordPreCallUpdate(buildToolItem(status, callID, call, body, errBytes))
-				} else {
-					b.preCalls[callID] = true
-				}
-			}
-			if b.hasTargetRecord {
-				b.recordHash()
-			}
-			return
-		}
-		if b.preCalls != nil && b.preCalls[callID] {
-			body, _ := p.sub(140)
-			b.recordPreCallUpdate(buildToolItem(status, callID, call, body, errBytes))
-			if b.hasTargetRecord {
-				b.recordHash()
-			}
+		if !b.foundAfter {
+			b.preCalls[callID] = true
 			return
 		}
 		body, _ := p.sub(140)
@@ -579,14 +541,11 @@ func (b *spanBuilder) recordPreCallUpdate(it session.Item) {
 	if b.updatedIdx == nil {
 		b.updatedIdx = make(map[string]int)
 	}
-	if pos, ok := b.updatedIdx[it.ID]; ok {
-		if len(it.Arguments) == 0 {
-			it.Arguments = b.updatedItems[pos].Arguments
-		}
-		b.updatedItems[pos] = it
+	if pos, ok := b.updatedIdx[it.ToolID]; ok {
+		session.ApplyToolUpdate(&b.updatedItems[pos], it)
 		return
 	}
-	b.updatedIdx[it.ID] = len(b.updatedItems)
+	b.updatedIdx[it.ToolID] = len(b.updatedItems)
 	b.updatedItems = append(b.updatedItems, it)
 }
 
@@ -649,18 +608,31 @@ func buildToolItem(status int64, callID string, call, body msg, errBytes []byte)
 }
 
 func (b *spanBuilder) upsertTool(it session.Item, entryID string) {
-	if pos, ok := b.calls[it.ID]; ok {
-		if len(it.Arguments) == 0 {
-			it.Arguments = b.items[pos].Arguments
+	// Public messages use step-* IDs. Keep their namespace separate without
+	// changing the native ToolID used to correlate calls and results.
+	if strings.HasPrefix(it.ID, "step-") {
+		it.ID = "step-tool-" + it.ID
+	}
+	// Tools before the first new public record belong to the prefix, even
+	// when the call itself was appended since the last read.
+	if !b.inSpan || b.preCalls[it.ToolID] {
+		b.preCalls[it.ToolID] = true
+		b.recordPreCallUpdate(it)
+		if b.hasTargetRecord {
+			b.recordHash()
 		}
-		b.items[pos] = it
-		b.entries[pos] = entryID
+		return
+	}
+	if pos, ok := b.calls[it.ToolID]; ok {
+		if session.ApplyToolUpdate(&b.items[pos], it) {
+			b.entries[pos] = entryID
+		}
 		if b.hasTargetRecord && !b.pastThrough {
 			b.recordHash()
 		}
 		return
 	}
-	b.calls[it.ID] = len(b.items)
+	b.calls[it.ToolID] = len(b.items)
 	b.pushAux(it, entryID)
 }
 

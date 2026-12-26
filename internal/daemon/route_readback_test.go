@@ -37,6 +37,30 @@ func (d *delayedRouteReader) ReadHistory(_ context.Context, _ driver.NativeKey, 
 	return driver.History{Through: span.Through, Records: []driver.Record{{ID: span.Through}}}, nil
 }
 
+type delayedToolTail struct {
+	driver.Driver
+	reads int
+}
+
+func (d *delayedToolTail) ReadProjectedSpan(_ context.Context, _ driver.NativeKey, span driver.Span, _ session.SnapshotPreparation) (session.ProjectedSpan, error) {
+	d.reads++
+	if d.reads == 1 {
+		return session.ProjectedSpan{
+			History:      driver.History{Through: span.After, Fingerprint: "old"},
+			UpdatedItems: []session.Item{{Role: "tool", ID: "call", ToolID: "call", HasResult: true}},
+		}, nil
+	}
+	return session.ProjectedSpan{History: driver.History{Through: "reply", Fingerprint: "new"}}, nil
+}
+
+func TestStableSpanRetriesTailWithRepeatedToolResult(t *testing.T) {
+	d := new(delayedToolTail)
+	key := driver.NativeKey{Kind: "agy"}
+	data, err := readPreparedStableSpan(t.Context(), d, key, driver.Span{After: "prompt"}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, d.reads == 2 && data.History.Through == "reply", d.reads, data.History)
+}
+
 func TestStableSpanRetriesOnlySameCodexRange(t *testing.T) {
 	key := driver.NativeKey{Kind: "codex"}
 	span := driver.Span{After: "a", Through: "b"}

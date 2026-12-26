@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
@@ -107,8 +108,9 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 // HistoryStable event. Retry the same bounded read, never an unbounded tail.
 func readPreparedStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	data, err := readRouteSpan(ctx, d, key, span, prep)
+	// Replayed tool results do not prove the new reply has been persisted.
 	retryable := errors.Is(err, driver.ErrHistory) ||
-		(err == nil && span.Through == "" && data.History.Through == span.After && len(data.UpdatedItems) == 0)
+		(err == nil && span.Through == "" && data.History.Through == span.After)
 	if !retryable || !backend.ProjectionFor(key.Kind).EventualHistory {
 		return data, err
 	}
@@ -455,20 +457,23 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	}
 	items := make([]session.Item, 0, len(h.state.Items)+len(data.Items))
 	items = append(items, h.state.Items[:n]...)
+	var late []session.Item
 	for _, upd := range data.UpdatedItems {
-		if upd.ID == "" {
+		if upd.ID == "" || upd.Role != "tool" || upd.ToolID == "" {
 			continue
 		}
-		for i := range n {
-			if items[i].ID == upd.ID {
-				upd.MessageIndex = items[i].MessageIndex
-				if len(upd.Arguments) == 0 {
-					upd.Arguments = items[i].Arguments
-				}
-				items[i] = upd
-				break
-			}
+		i := slices.IndexFunc(items, func(it session.Item) bool { return it.ID == upd.ID })
+		if i < 0 {
+			late = append(late, upd)
+		} else if items[i].Role == "tool" && items[i].ToolID == upd.ToolID {
+			session.ApplyToolUpdate(&items[i], upd)
 		}
+	}
+	if len(late) > 0 {
+		// A tool can first appear after the last read but before the next
+		// message. Include it in normal live reconciliation, without a cursor.
+		data.Items = append(late, data.Items...)
+		data.ItemEntries = append(make([]string, len(late)), data.ItemEntries...)
 	}
 	confirmed := make(map[string]bool, len(data.Items))
 	for _, v := range data.Items {

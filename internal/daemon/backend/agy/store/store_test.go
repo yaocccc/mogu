@@ -1218,6 +1218,43 @@ func TestStoreCrossSpanToolResultsPreserved(t *testing.T) {
 		}
 	})
 
+	t.Run("late_call_before_next_message", func(t *testing.T) {
+		db := createConvDB(t, root, "conv-late", "/proj/x", 17, true)
+		defer db.Close()
+		k, err := sc.Key("conv-late")
+		require.NoError(t, err)
+		add := func(idx, kind, status int, payload []byte) {
+			t.Helper()
+			_, err := db.Exec("INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)", idx, kind, status, payload)
+			require.NoError(t, err)
+		}
+		read := func(after string) session.ProjectedSpan {
+			t.Helper()
+			row, err := st.ReadProjectedSpan(t.Context(), k, driver.Span{After: after}, session.TimelinePreparation())
+			require.NoError(t, err)
+			return row
+		}
+		add(0, 14, 3, makeUserStep("go"))
+		after := read("").History.Through
+		const args = `{"cmd":"pwd"}`
+		// A native tool ID can also be a public record ID.
+		call := makeToolCallMeta("step-0", "run_command", args)
+		add(1, 15, 2, makePlannerStep("", "", call))
+		first := read("")
+		require.That(t, len(first.Items) == 2 && first.Items[1].ToolID == "step-0" && first.Items[1].ID != first.Items[0].ID, first.Items)
+		pending := read(after)
+		require.That(t, len(pending.Items) == 0 && len(pending.UpdatedItems) == 1 && pending.UpdatedItems[0].Running, pending)
+
+		add(2, 15, 3, makePlannerStep("", "answer"))
+		add(3, 132, 3, makeToolStep("step-0", "run_command", "{ }", "/proj/x", 3))
+		add(4, 15, 2, makePlannerStep("", "", call))
+		tail, full := read(after), read("")
+		require.That(t, len(tail.Items) == 1 && len(tail.UpdatedItems) == 1 && len(full.Items) == 3, tail, full)
+		for _, tool := range []session.Item{tail.UpdatedItems[0], full.Items[1]} {
+			require.That(t, tool.ID == first.Items[1].ID && tool.HasResult && !tool.Running && tool.Text == "/proj/x" && string(tool.Arguments) == args, tool)
+		}
+	})
+
 	// Live two-stage DB growth: Read 1 occurs while call-1 is still pending,
 	// then Step 2 and Step 3 are written and Read 2 reads Span{After: "step-1-text"}
 	// carrying the completed tool state in UpdatedItems without duplicating Items.

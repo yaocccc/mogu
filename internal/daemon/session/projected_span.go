@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -119,7 +120,7 @@ type ProjectedSpan struct {
 	History       driver.History
 	Items         []Item
 	ItemEntries   []string
-	UpdatedItems  []Item // optional in-place updates for items emitted before Span.After (keyed by Item.ID)
+	UpdatedItems  []Item // tools owned by the prefix, possibly first seen after Span.After
 	MessageCount  int
 	RouteContext  *RouteContext           `json:"-"`
 	DeferredItems map[string]DeferredItem `json:"-"`
@@ -132,6 +133,23 @@ type ProjectedSpan struct {
 	// beyond the last public record. Never carry this grant in History.
 	nonMessageBase *RouteContext
 	proofOnly      *RouteContext
+}
+
+// ApplyToolUpdate merges another observation of the same call in place.
+// A replayed declaration must not erase a result; a newer result may correct it.
+func ApplyToolUpdate(prev *Item, next Item) bool {
+	if prev.HasResult && !next.HasResult {
+		return false
+	}
+	args := bytes.TrimSpace(next.Arguments)
+	emptyObject := len(args) >= 2 && args[0] == '{' && args[len(args)-1] == '}' &&
+		len(bytes.TrimSpace(args[1:len(args)-1])) == 0
+	if len(args) == 0 || bytes.Equal(args, []byte("null")) || emptyObject {
+		next.Arguments = prev.Arguments
+	}
+	next.MessageIndex = prev.MessageIndex
+	*prev = next
+	return true
 }
 
 // RoutePrefix preserves the authenticated cursor even when the optional
