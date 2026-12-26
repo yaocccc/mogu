@@ -39,7 +39,7 @@ func TestPluginSidebar(t *testing.T) {
 	m.sidebarWheel(l.PluginStart, 5)
 	_, moved := sideLayout(m)
 	require.That(t, moved.PluginOffset == 1 && moved.HistoryOffset == l.HistoryOffset &&
-		moved.OpenOffset == l.OpenOffset, moved)
+		moved.HistoryTotal == l.HistoryTotal, moved)
 	mustContain(t, m, "last line")
 	m.sidebarWheel(l.PluginStart, -5)
 	mustNotContain(t, m, "last line")

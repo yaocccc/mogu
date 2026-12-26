@@ -51,6 +51,8 @@ type Options struct {
 	DashboardWelcome *string
 	// HiddenPluginSidebar holds this client's hidden sidebar card IDs.
 	HiddenPluginSidebar []string
+	SidebarByProject    bool
+	ExpandedProjects    []string
 	// LocalCwd is the client's own working directory when it talks to a
 	// daemon by address without --cwd. It is only a hint: a registered
 	// project containing it is selected; it is never used as a directory

@@ -75,35 +75,22 @@ func TestToolStatusCopyFollowsLanguage(t *testing.T) {
 	}
 }
 
-func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
+func TestSidebarCopyFollowsLanguage(t *testing.T) {
 	const width = 28
-	if en, zh := ActiveSessionCloseStart(width), ActiveSessionCloseStart(width, i18n.Chinese); en != width-6 || zh != width-5 {
-		t.Fatalf("close label start en=%d zh=%d", en, zh)
-	}
-	require.That(t, ActiveSessionCloseStart(width, i18n.English) == ActiveSessionCloseStart(width), "omitted language must match English")
-	session := SessionRow{Name: "My title", Status: "waiting 2", Hovered: true}
-	for _, tc := range []struct {
-		lang         i18n.Language
-		close, state string
-	}{{"", "Close", "? My title 2"}, {i18n.Chinese, "关闭", "? My title 2"}} {
-		theme := testTheme()
-		theme.Language = tc.lang
-		rows := sidebarSessionCards([]SessionRow{session}, width, 2, theme, 0)
-		header := ansi.Strip(rows[0])
-		require.Thatf(t, strings.HasSuffix(header, tc.close+" ") && strings.Contains(header, tc.state) && ansi.StringWidth(header) == width, "%q header %q", tc.lang, header)
-		// The close label starts exactly where the hit test says.
-		got := ansi.Cut(header, ActiveSessionCloseStart(width, tc.lang), width-1)
-		require.Thatf(t, got == tc.close, "%q close at the wrong cell: %q", tc.lang, got)
-		require.That(t, len(rows) == SidebarSessionRows, "expected one complete session card")
+	session := SessionRow{Name: "My title", Status: "input", Hovered: true}
+	for _, theme := range []config.Theme{testTheme(), zhTheme()} {
+		row := ansi.Strip(compactSessionRows([]SessionRow{session}, width, theme, 0)[0])
+		require.That(t, strings.HasSuffix(row, "● ") && strings.Contains(row, "My title") && ansi.StringWidth(row) == width, row)
+		require.That(t, !strings.Contains(row, "Close") && !strings.Contains(row, "关闭"), row)
 	}
 	got := ansi.Strip(navRow(width, false, false, false, zhTheme(), false))
 	require.That(t, strings.Contains(got, "+ 新会话"), got)
 	got = ansi.Strip(navRow(width, false, false, false, testTheme(), false))
 	require.That(t, strings.Contains(got, "+ New session"), got)
 	zh := ansi.Strip(sidebarText(nil, zhTheme(), 40, 30, SidebarContext{}))
-	mustHave(t, zh, "选择…", "+ 新会话")
+	mustHave(t, zh, "设置", "+ 新会话", "⌂ 首页")
 	en := ansi.Strip(sidebarText(nil, testTheme(), 40, 30, SidebarContext{}))
-	mustHave(t, en, "Select…", "+ New session")
+	mustHave(t, en, "Settings", "+ New session", "⌂ Home")
 	require.Thatf(t, !han.MatchString(en), "English sidebar has Chinese copy:\n%s", en)
 }
 

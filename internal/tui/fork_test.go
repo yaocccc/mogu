@@ -360,7 +360,7 @@ func TestForkCommandListsTurns(t *testing.T) {
 	p := m.top()
 	require.Thatf(t, p != nil && p.tag == "fork" && len(p.options) == 2, "popup %+v", p)
 	require.Thatf(t, p.options[0].label == "第 2 轮 · second question" && p.options[0].detail == "回复：second answer" && p.options[1].value == "u1/0", "%+v", p.options)
-	mustContain(t, m, "从某一轮分叉", "第 1 轮 · first question")
+	mustContain(t, m, "从某一轮分叉", "第 1 轮 · first question", "分叉为新会话")
 	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionForked{File: "/sessions/f2.jsonl", Cwd: "/project", Turn: 2}, nil
 	})

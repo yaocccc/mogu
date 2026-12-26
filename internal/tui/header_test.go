@@ -23,13 +23,14 @@ func TestMessageHeaderResponsive(t *testing.T) {
 		meta.Git = &view.GitStatus{Branch: "main"}
 	})
 	for _, tc := range []struct {
-		width           int
-		path, fullTitle bool
+		width              int
+		project, fullTitle bool
 	}{
 		{80, true, true},
 		{51, true, true},
 		{44, true, true},
-		{42, false, true},
+		{42, true, true},
+		{41, false, true},
 		{30, false, false},
 	} {
 		m.update(tea.WindowSizeMsg{Width: tc.width, Height: 24})
@@ -37,10 +38,10 @@ func TestMessageHeaderResponsive(t *testing.T) {
 		rows := rowsOf(m)
 		header := rows[0]
 		require.That(t, strings.HasPrefix(strings.TrimSpace(header), "◫") && strings.Contains(header, "项目") && strings.HasSuffix(strings.TrimSpace(header), " 10.2%   main"), header)
-		require.That(t, strings.Contains(header, "/p") == tc.path && !strings.Contains(header, "101.7K") && strings.Contains(header, title) == tc.fullTitle, header)
+		require.That(t, strings.Contains(header, " p ›") == tc.project && !strings.Contains(header, "101.7K") && strings.Contains(header, title) == tc.fullTitle, header)
 		require.That(t, strings.TrimSpace(rows[1]) == "" && strings.TrimSpace(rows[2]) != "", rows[:3])
-		if tc.path {
-			require.That(t, strings.Contains(header, title+" /p ›"), header)
+		if tc.project {
+			require.That(t, strings.Contains(header, title+" p ›"), header)
 		}
 		x, y := cellOf(t, m, "›")
 		require.That(t, y == 0, header)
@@ -210,14 +211,23 @@ func TestHeaderSummaryFullscreenInspector(t *testing.T) {
 	mustContain(t, m, "")
 }
 
+func TestMessageHeaderNoActions(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.cur.explicit = true
+	m.cur.editor.SetValue("draft")
+	rowsFit(t, m)
+	m.openSessionActions(m.cur)
+	require.That(t, m.lay.sessionActions == (hitRect{}) && m.top() == nil)
+}
+
 func TestMessageHeaderActions(t *testing.T) {
 	m, d, tb := wideLiveFixture(t)
 	tb.editor.SetValue("draft")
-	const label = "Title a /project ›"
+	const label = "Title a project ›"
 	for _, tc := range []struct {
 		offset int
 		action string
-	}{{0, "重命名"}, {7, "关闭"}, {10, "归档"}, {17, "删除"}} {
+	}{{0, "重命名"}, {10, "归档"}, {16, "删除"}} {
 		x, y := cellOf(t, m, label)
 		require.That(t, y == 0)
 		for col := range ansi.StringWidth(label) {
@@ -225,7 +235,8 @@ func TestMessageHeaderActions(t *testing.T) {
 		}
 		wantShape(t, m, x+ansi.StringWidth(label), y, pointerText, "header gap")
 		clickAt(t, m, x+tc.offset, y)
-		mustContain(t, m, "重命名", "关闭", "归档", "删除")
+		mustContain(t, m, "重命名", "归档", "删除")
+		require.That(t, len(m.top().options) == 3)
 		x, y = cellFrom(t, m, tc.action, 1)
 		clickAt(t, m, x, y)
 		mustContain(t, m, tc.action+"会话")

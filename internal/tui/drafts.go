@@ -95,7 +95,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	if info.Source == "" {
 		t.unpublishedID = info.LogicalID
 	}
-	m.saveTab(t, info.Modified)
+	m.absorbSummary(t)
 	t.draftRoute, t.handoffBackend, t.projectCwd = "", "", ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
 	input := t.setupInput()

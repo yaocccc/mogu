@@ -23,16 +23,16 @@ func TestWorktreeSidebarLabels(t *testing.T) {
 	m, _ := treeFixture(t)
 	m.projects = []proto.Project{{Cwd: "/project", Name: "mogu"}}
 	m.recent = []proto.SessionSummary{{LogicalID: "saved", Name: "Saved", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}
-	m.summaries = []*tab{{summary: &proto.SessionInfo{Name: "Live", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}}
+	m.summaries = []*tab{{session: "live", summary: &proto.SessionInfo{Status: proto.StatusWorking, Name: "Live", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}}
 	ctx, choices := m.sidebarContext(40)
-	cards := m.sessionRows(choices, render.SidebarGeometry(40, ctx))
+	cards := choices.rows()
 	rows, _ := render.SidebarRowsWithButtons(cards, m.opts.Theme, 30, 40, ctx)
 	text := ansi.Strip(strings.Join(rows, "\n"))
 	if !strings.Contains(text, "mogu/fix-PR2") {
 		t.Errorf("active project missing: %+v", cards)
 	}
 	if !strings.Contains(text, "fix-PR2/Saved") {
-		t.Errorf("recent prefix missing: %v", ctx.History)
+		t.Errorf("recent prefix missing: %v", cards)
 	}
 }
 
@@ -44,12 +44,11 @@ func TestWorktreeSidebarProjectSources(t *testing.T) {
 	m.recent = []proto.SessionSummary{{LogicalID: "saved", ProjectCwd: "/project"}}
 	opened := &tab{cwd: cwd, logicalID: "opened"}
 	opened.snapshot.Meta.ProjectCwd = "/project"
-	require.That(t, m.cardProject(opened, cwd) == "Local/fix-PR2")
-	require.That(t, m.cardProject(&tab{session: "live"}, cwd) == "Local/fix-PR2")
-	require.That(t, m.cardProject(&tab{logicalID: "saved"}, cwd) == "Local/fix-PR2")
-	require.That(t, m.cardProject(&tab{projectCwd: "/repo"}, cwd) == "repo/fix-PR2")
-	require.That(t, m.cardProject(&tab{}, cwd) == "fix-PR2")
-	require.That(t, m.cardProject(&tab{}, "/project") == "Local")
+	require.That(t, m.cardProjectCwd(opened) == "/project")
+	require.That(t, m.cardProjectCwd(&tab{session: "live"}) == "/project")
+	require.That(t, m.cardProjectCwd(&tab{logicalID: "saved"}) == "/project")
+	require.That(t, m.cardProjectCwd(&tab{projectCwd: "/repo"}) == "/repo")
+	require.That(t, m.cardProjectCwd(&tab{}) == "")
 
 	remote := &tab{cwd: cwd, session: "live"}
 	host := &daemonScope{
@@ -58,9 +57,9 @@ func TestWorktreeSidebarProjectSources(t *testing.T) {
 		running:  []proto.SessionInfo{{Session: "live", ProjectCwd: "/project"}},
 		cards:    map[*tab]parkedCard{remote: {title: "Parked"}},
 	}
-	choices := sideChoices{open: []*tab{remote}, remote: map[*tab]*daemonScope{remote: host}}
-	rows := m.sessionRows(choices, render.SidebarLayout{})
-	require.That(t, rows[0].Project == "Remote/fix-PR2" && remote.cwd == cwd, rows)
+	m.parked[host.key] = host
+	rows := sessionLines(m)
+	require.That(t, rows[1].Project == "Remote" && rows[1].Checkout == "fix-PR2" && remote.cwd == cwd, rows)
 }
 
 func TestWorktreeHistoryStartup(t *testing.T) {
@@ -72,7 +71,7 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 		{LogicalID: "saved", Name: "Saved", Cwd: "/trees/one", ProjectCwd: "/project"},
 	}, Next: "next"}, nil))
 	drain(t, m, m.liveReady(proto.SessionsLive{}))
-	q := proto.SessionsListParams{ProjectCwd: "/project"}
+	q := proto.SessionsListParams{}
 	var pages int
 	for _, f := range queued(d) {
 		require.That(t, f.Method != proto.MethodWorktreesList)
@@ -80,29 +79,30 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 			pages++
 			got, err := decode[proto.SessionsListParams](f.Params)
 			require.NoError(t, err)
-			require.That(t, got.ProjectCwd == "/project" && got.Cwd == "" && got.Indexed && got.Limit == sessionPageSize && got.Cursor == "", got)
+			require.That(t, got.ProjectCwd == "" && got.Cwd == "" && got.Indexed && got.Limit == sessionPageSize && got.Cursor == "", got)
 		}
 	}
 	require.That(t, pages == 1)
 	m.running = []proto.SessionInfo{
-		{Session: "live", LogicalID: "live", Cwd: liveDir, ProjectCwd: "/project", Name: "Live"},
-		{Session: "other", Cwd: "/trees/one/sub", ProjectCwd: "/elsewhere", Name: "Excluded"},
+		{Status: proto.StatusWorking, Session: "live", LogicalID: "live", Cwd: liveDir, ProjectCwd: "/project", Name: "Live"},
+		{Status: proto.StatusWorking, Session: "other", Cwd: "/trees/one/sub", ProjectCwd: "/elsewhere", Name: "Other"},
 	}
-	ctx, _ := sideLayout(m)
-	require.That(t, len(ctx.History) == 2 && len(ctx.HistoryMeta) == 2)
+	rows := sessionLines(m)
+	require.That(t, len(rows) == 3)
 	labels := map[string]string{}
-	for i, title := range ctx.History {
-		labels[title] = ctx.HistoryMeta[i].Checkout
+	for _, row := range rows {
+		labels[row.Name] = row.Checkout
 	}
+	require.That(t, labels["Other"] == "sub", labels)
 	require.That(t, labels["Saved"] == "one" && labels["Live"] == "zed", labels)
 	drain(t, m, m.moreRecent())
 	q.Cursor = "next"
 	wantPages(t, d, q)
-	m.running = append(m.running, proto.SessionInfo{Session: "exact", Name: "Exact", Cwd: "/project", ProjectCwd: "/elsewhere"})
-	require.That(t, len(m.sideEntries()) == 3)
-	for _, e := range m.sideEntries() {
-		if e.sum.LogicalID == "saved" {
-			drain(t, m, m.selectEntry(e))
+	m.running = append(m.running, proto.SessionInfo{Status: proto.StatusWaiting, Session: "exact", Name: "Exact", Cwd: "/project", ProjectCwd: "/elsewhere"})
+	require.That(t, len(sessionEntries(m)) == 4)
+	for _, e := range m.sidebarSessions() {
+		if e.entry.sum.LogicalID == "saved" {
+			drain(t, m, m.selectSide(e))
 			var open proto.SessionOpenParams
 			expect(t, d, proto.MethodSessionOpen, &open)
 			require.That(t, open.LogicalID == "saved" && open.File == "" && m.opts.Cwd == "/project", open)
@@ -154,9 +154,9 @@ func TestWorktreeHistoryIndependentOfPicker(t *testing.T) {
 	require.That(t, !slices.Contains(methods(d), proto.MethodWorktreesList))
 	pickTree(t, m, d)
 	drain(t, m, m.update(historyTick(t, m)))
-	wantRefresh(t, m, d)
+	wantRefresh(t, d)
 	drain(t, m, m.moreRecent())
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: "/project", Cursor: "next"})
+	wantPages(t, d, proto.SessionsListParams{Cursor: "next"})
 }
 
 func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
@@ -171,19 +171,19 @@ func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
 		return proto.SessionsListResult{Next: "next"}, nil
 	})
 	s.running = []proto.SessionInfo{
-		{Session: "two", Cwd: "/trees/two", ProjectCwd: "/project", Name: "Owner"},
-		{Session: "one", Cwd: "/trees/one", Name: "Old"},
+		{Status: proto.StatusWorking, Session: "two", Cwd: "/trees/two", ProjectCwd: "/project", Name: "Owner"},
+		{Status: proto.StatusWorking, Session: "one", Cwd: "/trees/one", Name: "Old"},
 	}
-	drain(t, m, m.loadRecent(s, ""))
-	q := proto.SessionsListParams{ProjectCwd: "/project"}
+	drain(t, m, m.refreshHistory(s))
+	q := proto.SessionsListParams{}
 	wantPages(t, workspace, q)
-	require.That(t, len(m.sideEntries()) == 1 && m.sideEntries()[0].session == "two")
+	require.That(t, len(sessionEntries(m)) == 2 && sessionEntries(m)[0].session == "two" && sessionEntries(m)[1].session == "one")
 	drain(t, m, m.moreRecent())
 	q.Cursor = "next"
 	wantPages(t, workspace, q)
 	noQueuedRequest(t, guest)
 	drain(t, m, m.history())
-	wantPages(t, guest, proto.SessionsListParams{ProjectCwd: "/project"})
+	wantPages(t, guest, proto.SessionsListParams{})
 	noQueuedRequest(t, workspace)
 }
 
@@ -194,14 +194,15 @@ func TestWorktreeHistoryContinue(t *testing.T) {
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		s := proto.SessionSummary{Cwd: "/project", LogicalID: "project", Name: "Project"}
-		if q.ProjectCwd == "/project" && q.Cwd == "" {
-			s.Cwd, s.LogicalID, s.ProjectCwd = "/trees/one", "other", q.ProjectCwd
+		if q.ProjectCwd == "" && q.Cwd == "" && len(q.LogicalIDs) == 0 {
+			s.Cwd, s.LogicalID, s.ProjectCwd = "/trees/one", "other", "/elsewhere"
 		} else if len(q.LogicalIDs) == 0 && (q.Cwd != "/project" || q.ProjectCwd != "") {
 			t.Errorf("unexpected continue scope: %+v", q)
 		}
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{s}}, nil
 	})
 	drain(t, m, m.liveReady(proto.SessionsLive{}))
+	wantList(t, d, proto.SessionsListParams{Cwd: "/project"})
 	require.That(t, m.startup && !slices.Contains(methods(d), proto.MethodSessionOpen))
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	var open proto.SessionOpenParams

@@ -12,12 +12,12 @@ import (
 func TestHistoryTooltipOccludesOnlyCoveredInputCursor(t *testing.T) {
 	m, _, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/s/long.jsonl", Name: strings.Repeat("long title ", m.height*3), Modified: 1}}
-	_, layout := sideLayout(m)
+
 	// Choose a screen cell near the sidebar. The same
 	// cursor should reappear when the overlay is dismissed.
 	before := m.View().Cursor
 	require.That(t, before != nil, "expected visible editor cursor before hover")
-	hover := tea.MouseMotionMsg{X: 3, Y: layout.HistoryStart}
+	hover := tea.MouseMotionMsg{X: 3, Y: historyY(m, "/s/long.jsonl")}
 	m.update(hover)
 	box, ok := m.sidebarTooltipBox()
 	require.Thatf(t, ok && box.contains(before.X, before.Y), "fixture did not cover cursor %v; box (%d,%d) %dx%d", before, box.x, box.y, box.width, box.height)

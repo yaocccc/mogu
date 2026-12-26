@@ -33,9 +33,9 @@ var keymap = []keyHelp{
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
 	{text{"Sessions", "会话"}, "mogu.session.home", text{"Return to Home (/home)", "返回首页（/home）"}},
 	{text{"Sessions", "会话"}, "app.session.resume", text{"Open the session picker from the input (/resume)", "从输入框打开会话列表（/resume）"}},
-	{text{"Sessions", "会话"}, "app.session.previous", text{"Switch to the previous open session", "切换到上一个已打开会话"}},
-	{text{"Sessions", "会话"}, "app.session.next", text{"Switch to the next open session", "切换到下一个已打开会话"}},
-	{text{"Sessions", "会话"}, "app.exit", text{"Close the current tab (tasks continue in the background); quit when only an empty draft is left", "关闭当前标签（任务在后台继续）；只剩空草稿时退出客户端"}},
+	{text{"Sessions", "会话"}, "app.session.previous", text{"Switch to the previous sidebar session", "切换到侧栏上一个会话"}},
+	{text{"Sessions", "会话"}, "app.session.next", text{"Switch to the next sidebar session", "切换到侧栏下一个会话"}},
+	{text{"Sessions", "会话"}, "app.exit", text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}},
 	{text{"Sessions", "会话"}, "app.session.fork", text{"Fork from a turn (same as /fork; also hover a message of yours)", "从某一轮分叉（同 /fork；也可悬停自己的消息）"}},
 	{text{"Sessions", "会话"}, "mogu.session.rename", text{"Rename the current session or the sidebar selection", "重命名当前会话或侧栏选中项"}},
 	{text{"Model", "模型"}, "app.model.select", text{"Open the model panel: ↑↓ move, past the list to Thinking and Fastmode · space apply and stay · ⏎ apply and close · tab or ←→ on the list: backend group or enabled/all models · ←→ on Thinking / Fastmode adjust it · alt+←→ / ^←→ Fastmode · esc close", "打开模型面板：↑↓ 移动，越过列表可到思考与 Fastmode · 空格应用不关闭 · ⏎ 应用并关闭 · tab 或列表中 ←→ 切换后端分组或启用/全部模型 · 在思考 / Fastmode 行上 ←→ 调整该行 · alt+←→ / ^←→ Fastmode · esc 关闭"}},
@@ -109,12 +109,14 @@ func (m *Model) helpText() string {
 	}
 	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /todo), even in a draft; use /<id>.<command> (e.g. /todo.todo) for conflicts. Other /commands (extensions, prompt templates, skills) go to the backend unchanged.\n"+
 		"@ references files in the current session directory on the daemon host.\n"+
-		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover for actions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
+		"Sidebar: ^1–9 select sessions. On headings: g group, n add, → manage project. On the pager: ← less, → more.\n"+
+		"Mouse: click the sidebar (daemon, search, new, home, sessions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
 		"Project list: ↑↓ select · ⏎ switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
 		"Home (/home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (⏎/space toggle · [ ] move) and edits the greeting.",
 		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /todo.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给后端。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
-			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停显示操作按钮）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+
+			"侧栏：^1–9 切换会话；分组标题：g 分组、n 新建、→ 管理项目；分页：← 收起、→ 更多。\n"+
+			"鼠标：点击侧栏（daemon、搜索、新建、首页、会话）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+
 			"项目列表：↑↓ 选择 · ⏎ 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
 			"首页（/home）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（⏎/space 开关 · [ ] 移动）并编辑欢迎语。"))
 	return b.String()
@@ -186,6 +188,14 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	// Scroll shortcuts act on a tool display inspector under the pointer.
 	if !m.sideFocus && m.inspectorToggle(match) {
+		return nil
+	}
+	// Number shortcuts count the same visible session rows as cycling.
+	if k.Mod == tea.ModCtrl && k.Code >= '1' && k.Code <= '9' {
+		rows := m.sidebarSessions()
+		if n := int(k.Code - '1'); n < len(rows) {
+			return m.selectSide(rows[n])
+		}
 		return nil
 	}
 	// Global keys work from the sidebar and the editor.
@@ -263,10 +273,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	switch step := selectionStep(match); {
 	case match("app.exit"):
-		if len(m.tabs) == 1 && t.empty() {
-			return m.quit()
-		}
-		return m.requestClose(t)
+		return m.requestExit()
 	case match("app.clear"):
 		if !m.showDashboard(t) && (t.editor.Value() != "" || t.pasting > 0) {
 			t.setDraft("")

@@ -432,7 +432,7 @@ func TestDraftWorktreeHeldInput(t *testing.T) {
 			drain(t, m, m.newDraft())
 			require.That(t, m.cur != old && m.cur.cwd == "/other" && m.cur.editor.Value() == "")
 			require.That(t, old.cwd == "/trees/one" && old.projectCwd == "/project" && old.editor.Value() == "later")
-			require.That(t, len(m.sideChoices().open) == 1 && m.sideChoices().open[0] == old)
+			require.That(t, len(sessionTabs(m)) == 1 && sessionTabs(m)[0] == old)
 			require.That(t, len(old.unsent)+len(old.uncertain) == 1 && held["op"].draft == "held [image1]")
 		})
 	}
@@ -461,6 +461,6 @@ func TestDraftWorktreeDeliveryIsolation(t *testing.T) {
 	require.That(t, origin.editor.Value() == "first [image1]" && len(origin.images) == 1 && origin.images[0] == imgA)
 	drain(t, m, m.newDraft())
 	require.That(t, m.cur == next && next.editor.Value() == "later" && len(next.images) == 0)
-	require.That(t, len(m.sideChoices().open) == 1 && m.sideChoices().open[0] == origin)
+	require.That(t, len(sessionTabs(m)) == 1 && sessionTabs(m)[0] == origin)
 	noQueuedRequest(t, d)
 }

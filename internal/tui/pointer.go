@@ -72,7 +72,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	l := m.lay
 	if m.top() != nil {
 		if l.popup.screen {
-			return targetPointer(l.popup.contains(x, y) || m.footerTarget(x, y) == footerDaemon)
+			return targetPointer(l.popup.contains(x, y) || m.daemonHit(x, y))
 		}
 		return targetPointer(l.popup.contains(x-l.mainX, y))
 	}
@@ -138,24 +138,16 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	return targetPointer(fold)
 }
 
-// sidebarPointer shows a hand over the project selector, open
-// session cards (including their close button), history rows and "+ New session".
+func (m *Model) daemonHit(x, y int) bool {
+	start, inner := m.sideContent()
+	return y == 0 && x >= start && x < start+render.SidebarSearchStart(inner)
+}
+
 func (m *Model) sidebarPointer(x, y int) string {
-	ctx, _, layout := m.sidebarLayout(m.height)
-	if !m.inSidebarRow(layout, x, y) {
-		return pointerText
+	ctx, s, l := m.sidebarLayout(m.height)
+	if y == l.UsageRow {
+		return targetPointer(m.footerTargetIn(ctx, l, x, y) != "")
 	}
-	if y == layout.UsageRow {
-		return targetPointer(m.pointerInteractive() && m.footerTargetIn(ctx, layout, x, y) != "")
-	}
-	if y >= 0 && y == layout.HistoryActionRow {
-		start, width := m.sideContent()
-		return targetPointer(render.HistoryActionAt(ctx, width, x-start) != 0)
-	}
-	if y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != "") {
-		return pointerHand
-	}
-	open := y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows
-	history := y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows
-	return targetPointer((open || history) && y < m.height-1 || layout.NewHit(y) || layout.HomeHit(y) || y >= 0 && y == layout.HistoryHeader)
+	choice, _ := m.sideHit(s, l, x, y)
+	return targetPointer(choice >= 0)
 }

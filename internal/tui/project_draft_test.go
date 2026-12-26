@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestDraftProjectPicker(t *testing.T) {
 	saved.editor.SetValue("saved")
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	expect(t, d, proto.MethodProjectsUse, nil)
-	expect(t, d, proto.MethodSessionsList, nil)
+	require.That(t, !slices.Contains(methods(d), proto.MethodSessionsList), "project switch reloaded all-project history")
 	require.That(t, m.picker == nil && m.cur == saved && saved.editor.Value() == "saved" && saved.cwd == "/alpha" && m.View().Cursor != nil)
 	require.That(t, m.pointerShapeAt(x, y) != pointerHand)
 	clickAt(t, m, x, y)

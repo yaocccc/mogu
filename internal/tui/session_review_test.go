@@ -70,7 +70,7 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 			}
 			wantHide(t, d, row.LogicalID)
 			page := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
-			wantPages(t, d, page, page)
+			wantPages(t, d, proto.SessionsListParams{}, page)
 		})
 	}
 }
@@ -82,10 +82,10 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	x := m.cur
 	x.session, x.logicalID, x.ready = row.Session, row.LogicalID, true
 	m.acceptLive([]proto.SessionInfo{row})
-	require.That(t, len(m.sideEntries()) == 1, "missing ordinary live row")
+	require.That(t, len(sessionEntries(m)) == 1, "missing ordinary live row")
 	row.Hidden = true
 	m.acceptLive([]proto.SessionInfo{row})
-	require.That(t, len(m.sideEntries()) == 0, "live hidden flag ignored")
+	require.That(t, len(sessionEntries(m)) == 0, "live hidden flag ignored")
 	row.Hidden = false
 	m.acceptLive([]proto.SessionInfo{row})
 	m.recent = nil
@@ -100,13 +100,13 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionUnsubscribe)
 	require.That(t, sub.Session == row.Session, sub)
 	project := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
-	wantPages(t, d, project, project)
+	wantPages(t, d, proto.SessionsListParams{}, project)
 	require.Thatf(t, p.version != old && m.top() == p && strings.Contains(m.toast.text, "已归档，原生历史保留") && m.byID(x.id) == nil, "hide result: %v %v", m.top(), m.toast)
-	require.That(t, len(m.sideEntries()) == 0 && m.hidden[row.LogicalID], "missing hide overlay while awaiting live refresh")
+	require.That(t, len(sessionEntries(m)) == 0 && m.hidden[row.LogicalID], "missing hide overlay while awaiting live refresh")
 	hidden := row
 	hidden.Hidden = true
 	m.acceptLive([]proto.SessionInfo{hidden})
-	require.That(t, len(m.sideEntries()) == 0 && !m.hidden[row.LogicalID], "authoritative hidden row did not replace the overlay")
+	require.That(t, len(sessionEntries(m)) == 0 && !m.hidden[row.LogicalID], "authoritative hidden row did not replace the overlay")
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
 	wantPages(t, d, proto.SessionsListParams{}, proto.SessionsListParams{Hidden: true})
 	require.That(t, p.hidden && p.scopeAll, "archive group not selected")
@@ -115,11 +115,11 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	ref := nextParams[proto.LogicalRef](t, d, proto.MethodSessionsRestore)
 	require.That(t, ref.LogicalID == row.LogicalID, ref)
-	wantList(t, d, project)
+	wantList(t, d, proto.SessionsListParams{})
 	opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen)
 	wantList(t, d, proto.SessionsListParams{LogicalIDs: []string{row.LogicalID}})
 	wantSubscription(t, d, row.Session)
-	require.That(t, opened.LogicalID == row.LogicalID && opened.File == "" && len(m.sideEntries()) == 1 && m.cur.logicalID == row.LogicalID, "restore/open mismatch")
+	require.That(t, opened.LogicalID == row.LogicalID && opened.File == "" && len(sessionEntries(m)) == 1 && m.cur.logicalID == row.LogicalID, "restore/open mismatch")
 }
 
 func TestResumeCursorAndListChanged(t *testing.T) {
@@ -170,7 +170,7 @@ func rejectFirstSend(t *testing.T, m *Model, d *fakeDaemon, info proto.SessionIn
 	drain(t, m, m.send())
 	created := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
 	require.That(t, created.RouteID == "A" && created.Cwd == m.opts.Cwd, created)
-	wantList(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
+	wantList(t, d, proto.SessionsListParams{})
 	nextParams[proto.DirsParams](t, d, proto.MethodSessionsDirs)
 	var sub proto.SessionRef
 	viewRequest(t, d, proto.MethodSessionSubscribe, &sub)
@@ -244,7 +244,7 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 	noQueuedRequest(t, d)
 	press(t, m, key('y'))
 	wantHide(t, d, "L")
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{})
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
 	require.That(t, m.cur == other && m.byID(x.id) == x && x.unsent["registered"].draft == "input" && m.hidden[x.logicalID], "closed or lost another tab")
@@ -365,7 +365,7 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	noRequest(t, d)
 }
 
-func TestPendingCloseRequiresConsent(t *testing.T) {
+func TestPendingExitRequiresConsent(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID = "L"
@@ -373,7 +373,7 @@ func TestPendingCloseRequiresConsent(t *testing.T) {
 	o := proto.OperationStatus{LogicalID: "L", OperationID: "q", State: "registered"}
 	x.operations = map[string]proto.OperationStatus{"q": o}
 	x.unsent = map[string]echo{"q": {draft: "original [image1]", images: []view.Image{{Data: "abc"}}}}
-	drain(t, m, m.requestClose(x))
+	press(t, m, key('d', tea.ModCtrl))
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
 	noQueuedRequest(t, d)

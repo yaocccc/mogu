@@ -64,10 +64,14 @@ func projectDaemon(d *fakeDaemon, projects []proto.Project) *[]proto.Project {
 
 func mustProjectHeading(t *testing.T, m *Model, name string) {
 	t.Helper()
-	first, _, _ := strings.Cut(screen(m), "\n")
-	start, w := m.sideContent()
-	row := ansi.Cut(first, start, start+w)
-	require.Thatf(t, strings.HasPrefix(row, name+" ") && strings.HasSuffix(row, " ⌄"), "expected project selector for %q, got %q", name, row)
+	require.That(t, m.selected.Name == name, m.selected, name)
+	prev := m.opts.SidebarByProject
+	m.opts.SidebarByProject = true
+	defer func() { m.opts.SidebarByProject = prev }()
+	screen(m)
+	_, choices, l := m.sidebarLayout(m.height)
+	at := slices.IndexFunc(choices.items, func(i sideItem) bool { return i.row.Kind == "project" && i.row.Name == name })
+	require.That(t, at >= 0 && strings.Contains(rowsOf(m)[l.HistoryStart+at], name), name)
 }
 
 func clickProjectFormButton(t *testing.T, m *Model, label string) {
@@ -88,11 +92,10 @@ func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	expect(t, d, proto.MethodProjectsList, nil)
-	// The launch directory's project is selected; the header shows its name
-	// and the number of projects.
+	// Saved projects appear as separate headings.
 	require.Thatf(t, m.selected.Name == "project" && m.form == nil, "launch project not selected: %+v", m.selected)
 	mustProjectHeading(t, m, "project")
-	mustContain(t, m, "2 ⌄")
+	require.That(t, len(m.sidebarGroups()) == 3, "expected two projects plus unassigned")
 	// /project opens the dropdown under the sidebar header, not centred.
 	typeText(t, m, "/project")
 	press(t, m, key(tea.KeyEnter))
@@ -100,13 +103,12 @@ func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	b := m.pickerBox()
 	require.Thatf(t, m.picker != nil && b.x >= 0 && b.x+b.width <= m.lay.sideW, "dropdown not in the sidebar: %+v", b)
 	mustContain(t, m, "alpha", "~/alpha", "+ 添加项目…")
-	// Switch: RECENTS, branch and drafts follow; the project becomes recent.
+	// The branch and draft follow the selection; workspace history stays put.
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	var use proto.ProjectRef
 	expect(t, d, proto.MethodProjectsUse, &use)
-	var list proto.SessionsListParams
-	expect(t, d, proto.MethodSessionsList, &list)
-	require.That(t, use.Name == "alpha" && m.opts.Cwd == "/home/u/alpha" && list.ProjectCwd == "/home/u/alpha" && list.Cwd == "" && m.cur.cwd == "/home/u/alpha" && m.picker == nil, use, m.opts.Cwd, list)
+	require.That(t, use.Name == "alpha" && m.opts.Cwd == "/home/u/alpha" && m.cur.cwd == "/home/u/alpha" && m.picker == nil, use, m.opts.Cwd)
+	require.That(t, !slices.Contains(methods(d), proto.MethodSessionsList), "selection reloaded workspace history")
 	mustProjectHeading(t, m, "alpha")
 	// Add Project: Name + Path with fs.dirs completion (hidden folders skipped).
 	drain(t, m, m.openProjectPicker())
@@ -192,8 +194,7 @@ func TestProjectListUnavailable(t *testing.T) {
 	})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	require.That(t, !m.projectsKnown && m.form == nil && m.toast.level != levelError, "failed to settle startup after project list error")
-	mustProjectHeading(t, m, "project")
-	mustContain(t, m, "/project")
+	require.That(t, m.opts.Cwd == "/project" && m.sidebarScope().cwd == "/project")
 	drain(t, m, m.openProjectPicker())
 	require.That(t, m.picker == nil && strings.Contains(m.toast.text, "项目列表暂不可用"), "dropdown opened without a project list")
 }

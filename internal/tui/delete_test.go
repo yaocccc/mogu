@@ -34,11 +34,11 @@ func TestDeleteUndo(t *testing.T) {
 	m.askDelete(x.target())
 	old := deleteTimer(t, m, key('y'))
 	mustContain(t, m, "撤销")
-	s := m.sideChoices()
-	require.That(t, !slices.Contains(s.open, x) && len(s.recent) == 1 && s.recent[0].sum.LogicalID == "b", "pending delete visible")
+	s := m.sidebarSessions()
+	require.That(t, !slices.Contains(sessionTabs(m), x) && len(s) == 1 && s[0].entry.sum.LogicalID == "b", "pending delete visible")
 	press(t, m, key(tea.KeyEsc))
-	s = m.sideChoices()
-	require.That(t, slices.Contains(s.open, x) && len(s.recent) == 2, "undo did not restore sidebar")
+	s = m.sidebarSessions()
+	require.That(t, slices.Contains(sessionTabs(m), x) && len(s) == 2, "undo did not restore sidebar")
 	m.askDelete(x.target())
 	next := deleteTimer(t, m, key('y'))
 	drain(t, m, m.update(old))
@@ -46,7 +46,7 @@ func TestDeleteUndo(t *testing.T) {
 	m.generation++
 	drain(t, m, m.update(next))
 	noQueuedRequest(t, d)
-	require.That(t, m.top() == nil && len(m.sideEntries()) == 2, "stale deletion remained pending")
+	require.That(t, m.top() == nil && len(sessionEntries(m)) == 2, "stale deletion remained pending")
 }
 
 func TestDeleteWorktree(t *testing.T) {

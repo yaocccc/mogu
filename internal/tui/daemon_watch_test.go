@@ -50,16 +50,19 @@ func watchClosed(t *testing.T, v watchMsg, why string) {
 }
 
 func TestActiveParkPendingTitle(t *testing.T) {
-	m, d := activeFixture(t)
-	require.NoError(t, config.UpdateActive("local", map[string]int64{"old": 1}))
-	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "old"}}, Total: 1, TitlesPending: true}, nil
-	})
+	m, _ := activeFixture(t)
+	live := make([]proto.SessionInfo, maxBackground+1)
+	for i := range live {
+		id := fmt.Sprint(i)
+		live[i] = proto.SessionInfo{Session: "h" + id, LogicalID: id, Status: proto.StatusWorking, Modified: int64(i + 1)}
+	}
+	drain(t, m, m.acceptLive(live))
+	require.That(t, len(m.summaries) == 1 && m.summaries[0].logicalID == "0")
 	drain(t, m, m.acceptLive(nil))
 	s := m.parkScope()
 	require.That(t, s.openedLive && len(m.summaries) == 1)
 	w := &daemonWatch{item: s.item(), conn: m.conn}
-	require.That(t, m.watchTitles(s, w) != nil, "new watch lost pending startup title after parking")
+	require.That(t, m.watchTitles(s, w) != nil, "new watch lost pending overflow title after parking")
 }
 
 func TestActiveFollowedPendingTitles(t *testing.T) {
@@ -96,13 +99,22 @@ func followedPendingTitles(t *testing.T, reconnect bool) {
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 13, StartedAt: 10}}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
 	require.NoError(t, config.SetDaemonFollowAtStartup(url, true))
-	require.NoError(t, config.UpdateActive(url, map[string]int64{"remote": 2, "named": 1}))
-	b.on(proto.MethodSessionsLive, liveRows())
+	b.on(proto.MethodSessionsLive, liveRows(
+		proto.SessionInfo{Session: "h", LogicalID: "remote", Status: proto.StatusWorking},
+		proto.SessionInfo{Session: "n", LogicalID: "named", Title: "Known", Status: proto.StatusWorking},
+	))
 	b.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "remote"}, {LogicalID: "named", Name: "Known"}}, Total: 2, TitlesPending: true}, nil
 	})
 	first := watchStep(t, m.followOnStartup())
-	next := m.receiveWatch(first)
+	m.receiveWatch(first)
+	first.live = nil
+	b.on(proto.MethodSessionsLive, liveRows())
+	initial, ok := m.receiveWatch(first)().(tea.BatchMsg)
+	require.That(t, ok && len(initial) == 2, "expected a title lookup when work finishes")
+	early := watchStep(t, initial[0])
+	require.That(t, early.listed.TitlesPending && m.receiveWatch(early) == nil)
+	next := initial[1]
 	require.That(t, len(queued(b)) == 2)
 	s := m.parked[url]
 	card := s.tabs[0]
@@ -126,7 +138,7 @@ func followedPendingTitles(t *testing.T, reconnect bool) {
 	}
 	answerActive(b, proto.SessionSummary{LogicalID: "remote", FirstMessage: "Remote task"})
 	local := &proto.SessionInfo{LogicalID: "remote", Status: proto.StatusIdle}
-	m.summaries = []*tab{{logicalID: "remote", cachedID: "remote", summary: local}}
+	m.summaries = []*tab{{logicalID: "remote", summary: local}}
 	changed := watchStep(t, next)
 	batch, ok := m.receiveWatch(changed)().(tea.BatchMsg)
 	require.That(t, ok && len(batch) == 2, "expected a title lookup alongside the watch")
@@ -147,9 +159,8 @@ func TestActiveFollowedLateTitles(t *testing.T) {
 	s := &daemonScope{cards: make(map[*tab]parkedCard)}
 	var list proto.SessionsListResult
 	requested := map[string]int{}
-	for _, id := range []string{"live", "hidden", "closed", "dismissed", "replaced", "blank"} {
+	for _, id := range []string{"live", "hidden", "removed", "replaced", "blank"} {
 		card := m.addSummary(s, proto.SessionInfo{LogicalID: id, Status: proto.StatusIdle}, 1)
-		card.cachedID = id
 		card.pendingTitle = card.summary
 		requested[id] = card.id
 		row := proto.SessionSummary{LogicalID: id, FirstMessage: "Late"}
@@ -158,9 +169,7 @@ func TestActiveFollowedLateTitles(t *testing.T) {
 			card.summary.Session = "running"
 		case "hidden":
 			s.hidden = map[string]bool{id: true}
-		case "closed":
-			s.closedLive = map[string]string{historyKey(id, ""): "working"}
-		case "dismissed":
+		case "removed":
 			delete(s.cards, card)
 		case "replaced":
 			copy := *card.summary
@@ -172,7 +181,7 @@ func TestActiveFollowedLateTitles(t *testing.T) {
 	}
 	list.Total = len(list.Sessions)
 	s.updateTitles(s.tabs, requested, list)
-	require.That(t, len(s.cards) == 5)
+	require.That(t, len(s.cards) == 4)
 	for _, card := range s.tabs {
 		require.That(t, card.pendingTitle == nil && card.summary.Title == "" && s.cards[card].title != "Late", card.logicalID)
 	}
@@ -184,7 +193,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	m.acceptLive(nil)
 	original := focusLive(t, m, a, "a")
 	original.editor.SetValue("private draft A")
-	focusLive(t, m, a, "other")
+	focusLive(t, m, a, "other").unread = true
 	keyA := m.daemonKey()
 	b := &fakeDaemon{requests: make(chan proto.Frame, 64), handlers: map[string]handler{}, opened: map[string]proto.SessionInfo{}}
 	sidebar := func(text string) proto.Frame {
@@ -253,21 +262,21 @@ func TestMultiDaemonActive(t *testing.T) {
 	require.That(t, m.daemonKey() == url)
 	bee := focusLive(t, m, b, "a")
 	require.That(t, bee != original && bee.logicalID == row.LogicalID)
-	_, layout := sideLayout(m)
-	choices := m.sideChoices()
-	rows := m.sessionRows(choices, layout)
-	require.That(t, len(rows) == 3 && choices.open[2] == original && choices.open[0] == bee, rows)
-	require.That(t, rows[2].Name == "Title a" && rows[0].Name == "Build B" && rows[0].Host == "Bee" && rows[2].Host != "" && rows[2].Host != rows[0].Host)
+	rows := sessionLines(m)
+	require.That(t, len(rows) == 3 && sessionTabs(m)[0] == bee, rows)
+	originalIndex := slices.Index(sessionTabs(m), original)
+	require.That(t, originalIndex >= 1 && rows[originalIndex].Name == "Title a" && rows[0].Name == "Build B" && rows[0].Host == "Bee" && rows[originalIndex].Host != "" && rows[originalIndex].Host != rows[0].Host)
 	flush(b)
 	// An item from A must not target B's identically named handle for
-	// rename, delete, or a close with unsent typing.
-	m.sideFocus, m.choice = true, choices.openStart()+2
+	// rename or delete. Exiting must also protect the parked draft.
+	m.sideFocus, m.choice = true, sessionChoice(m, originalIndex)
 	for _, ch := range []string{"f2", "delete"} {
 		drain(t, m, m.sidebarKey(ch))
 		require.That(t, m.top() == nil && m.cur == bee)
 	}
-	m.closeCard(choices.remote[original], original)
-	require.That(t, m.top() != nil && m.top().session == "")
+	m.sideFocus = false
+	press(t, m, key('d', tea.ModCtrl))
+	require.That(t, m.top() != nil && m.top().session == "" && !m.quitting)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.cur == bee && original.editor.Value() == "private draft A")
 	noRequest(t, b)
@@ -282,7 +291,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	})
 	// Select A by keyboard without first choosing the daemon. Run the
 	// actual switch command, then drive each socket's pump independently.
-	m.sideFocus, m.choice = true, choices.openStart()+2
+	m.sideFocus, m.choice = true, sessionChoice(m, originalIndex)
 	m.manualPump = false
 	batch := m.sidebarKey("enter")().(tea.BatchMsg)
 	m.manualPump = true
@@ -301,12 +310,12 @@ func TestMultiDaemonActive(t *testing.T) {
 	require.Thatf(t, len(meters) == 1 && meters[0].RemainingPercent == 77 && m.info.PluginFooter == nil, "workspace footer %+v, foreground %+v", meters, m.info.PluginFooter)
 	require.That(t, m.cur == original && m.cur.editor.Value() == "private draft A" && m.daemonKey() == keyA)
 	require.That(t, req(t, b).Method == proto.MethodSessionsLive)
-	require.That(t, m.parked[url].cards[bee].status == "working" && len(m.sideChoices().open) == 3)
+	require.That(t, m.parked[url].cards[bee].status == "working" && len(sessionTabs(m)) == 3)
 	m.skew = time.Hour
 	original.snapshot.Meta.Working.Active = true
 	original.snapshot.Meta.Working.Started = time.Now().Add(m.skew - 44*time.Second)
-	rows = m.sessionRows(m.sideChoices(), layout)
-	require.That(t, rows[2].Elapsed == "44s" && rows[0].Elapsed == "2m12s", rows)
+	rows = sessionLines(m)
+	require.That(t, rows[0].Status == "working" && rows[0].Age == "" && rows[originalIndex].Age == "", rows)
 	skewB := m.parked[url].skew
 	update := watchStep(t, next)
 	// The selected workspace keeps receiving its own changes over the
@@ -317,39 +326,32 @@ func TestMultiDaemonActive(t *testing.T) {
 	drain(t, m, refresh[0])
 	var params proto.SessionsListParams
 	expect(t, b, proto.MethodSessionsList, &params)
-	ws, layout := sideLayout(m)
+	ws, _ := sideLayout(m)
 	require.That(t, params.Indexed && params.Limit == 20, params)
 	mustNotContain(t, m, "1/2", "^R more")
-	require.Thatf(t, params.ProjectCwd == "/project" && params.Cwd == "" && ws.ProjectName == "Renamed B" && slices.Contains(ws.History, "Updated B") && ws.Connected && ws.DaemonName == "Bee", "workspace was not updated: %+v", ws)
+	require.Thatf(t, params.ProjectCwd == "" && params.Cwd == "" && m.sidebarScope().projects[0].Name == "Renamed B" && slices.Contains(sessionNames(m), "Updated B") && ws.Connected && ws.DaemonName == "Bee", "workspace was not updated: %+v", ws)
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	expect(t, b, proto.MethodSessionsList, &params)
-	require.That(t, params.Cursor == "more-b" && params.ProjectCwd == "/project" && params.Cwd == "" && params.Indexed && params.Limit == 20, params)
-	ws, layout = sideLayout(m)
-	require.That(t, slices.Contains(ws.History, "Updated B") && slices.Contains(ws.History, "Older B"), ws.History)
+	require.That(t, params.Cursor == "more-b" && params.ProjectCwd == "" && params.Cwd == "" && params.Indexed && params.Limit == 20, params)
+	require.That(t, slices.Contains(sessionNames(m), "Updated B") && slices.Contains(sessionNames(m), "Older B"), sessionNames(m))
 	noRequest(t, a)
-	choices = m.sideChoices()
-	rows = m.sessionRows(choices, layout)
-	require.That(t, len(rows) == 4 && rows[1].Status == "input" && rows[1].Name == "Approval B" && rows[0].Name == "New work", rows)
-	require.That(t, m.parked[url].skew == skewB && rows[1].Elapsed == "2m12s" && rows[0].Elapsed == "9s", rows)
+	rows = sessionLines(m)
+	require.That(t, len(rows) == 6 && rows[1].Status == "input" && rows[1].Name == "Approval B" && rows[0].Name == "New work", rows)
+	require.That(t, m.parked[url].skew == skewB && rows[1].Age == "" && rows[0].Age == "", rows)
 	require.That(t, m.byHandle("a") == original && original.meta().Title != "Approval B" && m.daemonKey() == keyA)
 	drain(t, m, m.history())
 	expect(t, a, proto.MethodSessionsList, nil)
 	flush(a)
-	// Close only B's new row; no foreground RPC, no remote stop. The
-	// still-running row stays closed even on the next live refresh.
-	x, width := m.sideContent()
-	y := layout.OpenStart
-	move(m, x+width-2, y+1)
-	drain(t, m, m.sidebarClick(x+width-2, y))
+	// Repeated monitor updates keep the new row without stealing focus.
 	m.handle(update)
-	require.That(t, len(m.sideChoices().open) == 3 && m.cur == original)
+	require.That(t, len(sessionTabs(m)) == 4 && m.cur == original)
 	noRequest(t, a)
 	noRequest(t, b)
 	// Completion leaves a readable card. Open it by stable ID even if
 	// the old handle has been reclaimed since the background update.
 	m.handle(watchMsg{watch: first.watch, conn: first.conn, info: first.info})
-	require.That(t, len(m.sideChoices().open) == 3 && m.parked[url].cards[bee].status == "done")
-	require.That(t, m.sessionRows(m.sideChoices(), layout)[0].Elapsed == "")
+	require.That(t, len(sessionTabs(m)) == 4 && m.parked[url].cards[bee].status == "done")
+	require.That(t, m.parked[url].cards[bee].started.IsZero())
 	// The replacement daemon has the same endpoint and a new process
 	// identity. Returning to the workspace still resolves by logical ID.
 	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 12, StartedAt: 3, DefaultCwd: "/project"}}, nil, &targets)
@@ -359,14 +361,14 @@ func TestMultiDaemonActive(t *testing.T) {
 		s.Session = "fresh"
 		return proto.SessionOpened{Session: s}, nil
 	})
-	_, layout = sideLayout(m)
-	drain(t, m, m.sidebarClick(x, layout.OpenStart+1))
+	x, _ := m.sideContent()
+	drain(t, m, m.sidebarClick(x, sessionY(m, slices.IndexFunc(m.sidebarSessions(), func(i sideItem) bool { return i.tab == bee }))))
 	var opened proto.SessionOpenParams
 	expect(t, b, proto.MethodSessionOpen, &opened)
 	var ref proto.SessionRef
 	expect(t, b, proto.MethodSessionSubscribe, &ref)
 	require.That(t, opened.LogicalID == "shared" && ref.Session == "fresh" && m.cur == bee && bee.ready && m.daemonKey() == url && m.form == nil)
-	require.That(t, original.editor.Value() == "private draft A" && m.cur.editor.Value() == "" && m.sideChoices().open[2] == original)
+	require.That(t, original.editor.Value() == "private draft A" && m.cur.editor.Value() == "" && slices.Contains(sessionTabs(m), original))
 	watchClosed(t, first, "watch still connected after foreground attach")
 	require.That(t, m.handle(update) == nil && m.cur.session == "fresh")
 	// On the next visit, deleting a bookmark releases the parked feed.
@@ -380,7 +382,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	require.That(t, resumed.conn != nil && m.watches[url] == resumed.watch && m.cur == original && m.cur.editor.Value() == "private draft A")
 	m.openDaemonMenu()
 	press(t, m, key(tea.KeyDown), key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter), key('y'))
-	require.That(t, m.watches[url] == nil && m.parked[url] == nil && m.handle(resumed) == nil && len(m.sideChoices().open) == 2)
+	require.That(t, m.watches[url] == nil && m.parked[url] == nil && m.handle(resumed) == nil && len(sessionTabs(m)) == 2)
 	watchClosed(t, resumed, "deleting the daemon did not stop its watch")
 }
 
@@ -420,13 +422,16 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	m.side.historyOffset = 3
 	before, _ := sideLayout(m)
-	require.Thatf(t, before.ProjectName == "Project /project" && before.DaemonName == "Host A" && len(before.History) == 30 && before.HistoryOffset == 3, "workspace fixture: %+v", before)
+	beforeNames := sessionNames(m)
+	require.Thatf(t, m.sidebarScope().projects[0].Name == "Project /project" && before.DaemonName == "Host A" && len(beforeNames) >= 30 && before.HistoryOffset == 3, "workspace fixture: %+v", before)
 	visitB := func() {
 		t.Helper()
 		flush(a)
 		flush(b)
-		s := m.sideChoices()
-		m.sideFocus, m.choice = true, s.openStart()+slices.Index(s.open, bTab)
+		bTab.unread = true // a viewed idle tab outside loaded history is intentionally absent
+		at := slices.IndexFunc(m.sideChoices().items, func(i sideItem) bool { return i.tab == bTab })
+		require.That(t, at >= 0, "unread B not reachable")
+		m.sideFocus, m.choice = true, sideList+at
 		drain(t, m, m.sidebarKey("enter"))
 		require.That(t, m.cur == bTab && bTab.ready && m.daemonKey() == keyB)
 		flush(b)
@@ -434,8 +439,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	}
 	visitB()
 	ctx, layout := sideLayout(m)
-	require.Thatf(t, ctx.ProjectName == before.ProjectName && ctx.ProjectCwd == before.ProjectCwd &&
-		ctx.DaemonName == before.DaemonName && slices.Equal(ctx.History, before.History) && ctx.HistoryOffset == before.HistoryOffset, "chat replaced workspace: %+v", ctx)
+	require.Thatf(t, m.sidebarScope().projects[0].Name == "Project /project" && m.sidebarScope().cwd == "/project" && ctx.DaemonName == before.DaemonName && slices.Equal(sessionNames(m)[:30], beforeNames[:30]) && ctx.HistoryOffset == before.HistoryOffset, "chat replaced workspace: %+v", ctx)
 	last, err := config.LastDaemon()
 	require.NoError(t, err)
 	require.That(t, last == keyA)
@@ -454,8 +458,9 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	flush(b)
 	// Mouse selection from RECENTS still opens the saved row on A.
 	x, _ := m.sideContent()
-	want := m.sideEntries()[layout.HistoryOffset].sum.LogicalID
-	drain(t, m, m.sidebarClick(x, layout.HistoryStart))
+	_, layout = sideLayout(m)
+	want := "history-1"
+	drain(t, m, m.sidebarClick(x, historyY(m, want)))
 	// Reconnecting A also resolves its existing tab by logical ID.
 	for _, id := range []string{aTab.logicalID, want} {
 		var opened proto.SessionOpenParams
@@ -485,8 +490,8 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	noRequest(t, b)
 
 	visitB()
-	m.sideFocus, m.choice = true, m.sideChoices().recentStart()
-	want = m.sideEntries()[0].sum.File
+	m.sideFocus, m.choice = true, sideList+slices.IndexFunc(m.sideChoices().items, func(i sideItem) bool { return i.entry.sum.File != "" && i.scope == m.workspace })
+	want = m.sideChoices().items[m.choice-sideList].entry.sum.File
 	drain(t, m, m.sidebarKey("delete"))
 	drain(t, m, m.update(deleteTimer(t, m, key('y'))))
 	var deleted proto.SessionsDeleteParams
@@ -495,8 +500,8 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	noRequest(t, b)
 
 	visitB()
-	// Closing the last remote chat must not strand a default draft on B.
-	drain(t, m, m.requestClose(bTab))
+	// Retiring the last remote chat must not strand a default draft on B.
+	drain(t, m, m.requestRemoval(bTab))
 	expect(t, b, proto.MethodSessionUnsubscribe, nil)
 	require.That(t, m.workspace == nil && m.daemonKey() == keyA)
 	drain(t, m, chooseKey(t, m, keyB))
@@ -509,11 +514,11 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	// workspace too, without disrupting the focused conversation.
 	drain(t, m, chooseKey(t, m, keyB))
 	ctx, _ = sideLayout(m)
-	require.That(t, ctx.DaemonName == "Host B" && ctx.ProjectCwd == "/bee" && m.cur == bTab && m.workspace == nil)
-	s := m.sideChoices()
-	drain(t, m, m.activateCard(s, aTab))
+	require.That(t, ctx.DaemonName == "Host B" && m.sidebarScope().cwd == "/bee" && m.cur == bTab && m.workspace == nil)
+	aTab.unread = true
+	drain(t, m, m.selectSide(m.sidebarSessions()[slices.IndexFunc(m.sidebarSessions(), func(i sideItem) bool { return i.tab == aTab })]))
 	ctx, _ = sideLayout(m)
-	require.That(t, m.cur == aTab && ctx.ProjectCwd == "/bee" && ctx.DaemonName == "Host B")
+	require.That(t, m.cur == aTab && m.sidebarScope().cwd == "/bee" && ctx.DaemonName == "Host B")
 }
 
 func TestDaemonWatchLifecycle(t *testing.T) {
@@ -539,15 +544,18 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	m.loadScope(original)
 	v := watchStep(t, m.startWatch(it, 0))
 	next := m.handle(v)
-	elapsed := func() string { return m.sessionRows(m.sideChoices(), render.SidebarLayout{})[0].Elapsed }
-	require.That(t, elapsed() == "1m0s")
+	elapsed := func() time.Duration {
+		item := m.sidebarSessions()[0]
+		return time.Now().Add(item.scope.skew).Sub(item.scope.cards[item.tab].started).Truncate(time.Second)
+	}
+	require.That(t, elapsed() == time.Minute && sessionLines(m)[0].Status == "working" && sessionLines(m)[0].Age == "")
 	v.conn.Close()
 	retry := m.handle(watchStep(t, next))
 	require.That(t, m.watches[url].retry > 0 && !m.watches[url].online)
 	infos[url] = proto.DaemonInfo{Now: nowB.Add(10 * time.Second).UnixMilli()}
 	v = watchStep(t, retry)
 	m.handle(v)
-	require.That(t, m.watches[url].online && elapsed() == "1m10s", "reconnect should remeasure skew without restarting the run")
+	require.That(t, m.watches[url].online && elapsed() == 70*time.Second && sessionLines(m)[0].Status == "working" && sessionLines(m)[0].Age == "", "reconnect should remeasure skew without restarting the run")
 	m.stopWatch(it.key)
 	require.That(t, m.watches[url] == nil && m.handle(v) == nil)
 	watchClosed(t, v, "stopping the monitor did not close connection")
@@ -606,7 +614,7 @@ func TestWatchTitlesChunksOver200(t *testing.T) {
 		for i := range n {
 			id := fmt.Sprintf("log-%03d", i)
 			info := &proto.SessionInfo{LogicalID: id, Status: proto.StatusIdle}
-			tb := &tab{id: i + 1, logicalID: id, cachedID: id, pendingTitle: info, summary: info}
+			tb := &tab{id: i + 1, logicalID: id, pendingTitle: info, summary: info}
 			s.tabs = append(s.tabs, tb)
 			s.cards[tb] = parkedCard{title: "Untitled"}
 		}

@@ -22,10 +22,6 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:
 		return receiveJSON(res, func(l proto.SessionsListResult) tea.Cmd {
-			if r.activeCache != nil {
-				m.updateSideChoices(func() { m.restoreActive(nil, r.activeCache, l) })
-				return nil
-			}
 			if r.titleTabs != nil {
 				m.acceptTabTitles(r, l)
 				return nil
@@ -103,7 +99,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		}
 		var close tea.Cmd
 		if t != nil && t.logicalID == r.logicalID {
-			close = m.requestClose(t)
+			close = m.requestRemoval(t)
 		}
 		m.notice(m.tr("Archived · native history retained", "已归档，原生历史保留"))
 		m.historyVersion++
@@ -176,14 +172,14 @@ func (m *Model) openReply(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 	if other := m.byHandle(v.Session.Session); other != nil {
 		// Another tab already shows it: keep one tab per session.
 		focused := m.cur == t
-		cmd := m.requestClose(t)
+		cmd := m.requestRemoval(t)
 		if focused && m.byID(t.id) == nil {
 			cmd = tea.Batch(cmd, m.activate(other))
 		}
 		return cmd, nil
 	}
 	t.session, t.logicalID = v.Session.Session, v.Session.LogicalID
-	m.saveTab(t, v.Session.Modified)
+	m.absorbSummary(t)
 	t.cwd = cmp.Or(v.Session.Cwd, t.cwd)
 	return m.subscribe(t), nil
 }
@@ -202,6 +198,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	if liveModelChanged(&t.snapshot.Meta, &s.Meta) {
 		t.footer.invalidateModels()
 	}
+	defer m.restoreSideFocus()()
 	t.snapshot, t.ready, t.dirty = s, true, true
 	cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
 	if r.action == actCreate && r.input != nil && r.input == t.setupInput() && t.sending && t.sendingOp == "" {
@@ -358,8 +355,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			m.warn(m.tr("Could not load sessions: ", "无法加载会话：") + line(e.Message))
 		}
 	case r.action == "" && r.method == proto.MethodSessionsList:
-		if r.activeCache == nil && r.titleTabs == nil && m.currentRecent(r) {
-			return m.recentFailed(nil, r.cursor, e)
+		if r.titleTabs == nil && m.currentRecent(nil, r) {
+			return m.recentFailed(nil, r, e)
 		}
 	case r.action == "" && r.method == proto.MethodSessionsDirs:
 		// Background reads are best effort.

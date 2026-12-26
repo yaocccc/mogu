@@ -14,6 +14,11 @@ import (
 // The foreground and a parked workspace each own their own cursor chain.
 // Only Load more extends it; change hints refresh already loaded pages.
 type recentPager struct {
+	// Group chains keep raw pages here; status still uses daemonScope.recent.
+	rows     []proto.SessionSummary
+	root     string
+	id       uint64
+	skip     int
 	pages    []sessionPage
 	next     string
 	expanded bool
@@ -59,6 +64,21 @@ func (p *recentPager) waitingStart() int {
 
 func (p *recentPager) cancel() {
 	p.busy, p.more, p.refresh = false, false, false
+	p.skip = 0
+}
+
+func (s *daemonScope) cancelRecent() {
+	s.recentPages.cancel()
+	for _, p := range s.groupPages {
+		p.cancel()
+	}
+}
+
+func (s *daemonScope) pager(group string) *recentPager {
+	if group == "" {
+		return &s.recentPages
+	}
+	return s.groupPages[group]
 }
 
 func (m *Model) sidebarRecent() (*recentPager, *[]proto.SessionSummary) {
@@ -71,85 +91,111 @@ func (m *Model) moreRecent() tea.Cmd {
 	if p.busy || p.next == "" || p.waitingStart() >= 0 {
 		return nil
 	}
-	return m.loadRecent(m.workspace, p.next)
+	return m.loadRecent(m.workspace, "", p.next)
 }
 
-// A membership change can replace an in-flight page without invalidating
-// unrelated title reads or the debounced history refresh.
-func (m *Model) currentRecent(r request) bool {
-	return r.version == m.recentID && r.cwd == m.opts.Cwd && m.recentPages.version == m.historyVersion
+// A request ID belongs to one cursor chain. A different group's load must
+// neither supersede it nor accept its reply after a collapse and reopen.
+func (m *Model) currentRecent(s *daemonScope, r request) bool {
+	p := cmp.Or(s, &m.daemonScope).pager(r.group)
+	return p != nil && p.busy && p.id == r.version && p.cursor == r.cursor &&
+		(s != nil || p.version == m.historyVersion && (r.cwd == "" || r.cwd == m.opts.Cwd))
+}
+
+func (m *Model) refreshHistory(s *daemonScope) tea.Cmd {
+	return tea.Batch(m.loadRecent(s, "", ""), m.refreshGroups(s))
+}
+
+func (m *Model) refreshGroups(s *daemonScope) tea.Cmd {
+	scope := cmp.Or(s, &m.daemonScope)
+	var cmds []tea.Cmd
+	if scope == m.sidebarScope() && m.opts.SidebarByProject {
+		for key, p := range scope.groupPages {
+			if p.root == "" {
+				// No project borrows this refresh's workspace head. Fence
+				// the old reply now, not when that head finally arrives.
+				p.more = p.more || p.busy && p.cursor == p.next
+				p.busy = false
+			} else if p.busy || len(p.pages) > 0 {
+				cmds = append(cmds, m.loadRecent(s, key, ""))
+			}
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // A nil scope means the foreground connection (even when a different
 // daemon owns the sidebar). Watch requests never use that connection.
-func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
-	p, cwd := &m.recentPages, m.opts.Cwd
+func (m *Model) loadRecent(s *daemonScope, group, cursor string) tea.Cmd {
+	p := cmp.Or(s, &m.daemonScope).pager(group)
 	var w *daemonWatch
 	if s != nil {
 		w = m.watches[s.key]
 		if w == nil || w.conn == nil {
 			return nil
 		}
-		p, cwd = &s.recentPages, s.cwd
 	} else if m.conn == nil {
 		return nil
 	}
 	if p.busy {
+		// Preserve an explicit continuation until the refreshed head
+		// authenticates its cursor. Coalesce watch hints on the same socket.
+		p.more = p.more || p.cursor != "" && p.cursor == p.next
 		if s != nil || p.version == m.historyVersion {
 			p.refresh = true
 			return nil
 		}
-		// A newer refresh invalidated the in-flight reply. Preserve the
-		// user's Load more request until the first page validates its cursor.
-		p.more = p.more || p.cursor != "" && p.cursor == p.next
 		p.refresh = false
 	}
-	p.busy, p.cursor, p.version = true, cursor, m.historyVersion
-	q := proto.SessionsListParams{ProjectCwd: cwd, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
+	m.recentID++
+	p.busy, p.cursor, p.version, p.id = true, cursor, m.historyVersion, m.recentID
+	q := proto.SessionsListParams{ProjectCwd: p.root, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
+	r := request{method: proto.MethodSessionsList, version: p.id, group: group, cursor: cursor}
 	if s == nil {
-		if m.startup && m.opts.Continue {
-			q.Cwd, q.ProjectCwd = cwd, ""
+		if group == "" && m.startup && m.opts.Continue {
+			q.Cwd, r.cwd = m.opts.Cwd, m.opts.Cwd
 		}
-		m.recentID++
-		return m.call(request{method: proto.MethodSessionsList, version: m.recentID, cwd: cwd, cursor: cursor}, q)
+		return m.call(r, q)
 	}
 	life, c := m.ctx, w.conn
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 10*time.Second)
 		defer cancel()
-		v := watchRecentMsg{watch: w, cursor: cursor, cwd: cwd}
+		v := watchRecentMsg{watch: w, req: r}
 		v.err = c.Call(ctx, proto.MethodSessionsList, q, &v.list)
 		return v
 	}
 }
 
 type watchRecentMsg struct {
-	watch  *daemonWatch
-	cursor string
-	cwd    string
-	list   proto.SessionsListResult
-	err    error
+	watch *daemonWatch
+	req   request
+	list  proto.SessionsListResult
+	err   error
 }
 
 func (m *Model) watchRecentReady(v watchRecentMsg) tea.Cmd {
 	s := m.parked[v.watch.item.key]
-	// Drop replies superseded by a reconnect, a project change or a cancel.
-	if s == nil || m.watches[s.key] != v.watch || s.cwd != v.cwd || !s.recentPages.busy || s.recentPages.cursor != v.cursor {
+	if s == nil || m.watches[s.key] != v.watch || !m.currentRecent(s, v.req) {
 		return nil
 	}
 	if v.err != nil {
-		return m.recentFailed(s, v.cursor, v.err)
+		return m.recentFailed(s, v.req, v.err)
 	}
-	return m.mergeRecent(s, v.cursor, v.list)
+	return m.mergeRecent(s, v.req, v.list)
 }
 
-func (m *Model) recentFailed(s *daemonScope, cursor string, err error) tea.Cmd {
-	p := &cmp.Or(s, &m.daemonScope).recentPages
+func (m *Model) recentFailed(s *daemonScope, r request, err error) tea.Cmd {
+	p := cmp.Or(s, &m.daemonScope).pager(r.group)
+	if p.refresh {
+		p.busy, p.refresh = false, false
+		return m.loadRecent(s, r.group, "")
+	}
 	p.cancel()
 	var e *proto.Error
-	if cursor != "" && errors.As(err, &e) && e.Reason == "list_changed" {
+	if r.cursor != "" && errors.As(err, &e) && e.Reason == "list_changed" {
 		p.next = "" // keep the current view until the replacement head arrives
-		return m.loadRecent(s, "")
+		return m.loadRecent(s, r.group, "")
 	}
 	return nil
 }
@@ -177,11 +223,34 @@ func mergeSessionPage[T any](pages *[]sessionPage, items *[]T, at int, cursor, n
 	return at, true
 }
 
-func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListResult) tea.Cmd {
+func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResult) tea.Cmd {
 	scope := cmp.Or(s, &m.daemonScope)
-	p, rows := &scope.recentPages, &scope.recent
+	p, cursor := scope.pager(r.group), r.cursor
+	rows := &scope.recent
+	if r.group != "" {
+		rows = &p.rows
+	}
 	p.busy = false
+	if p.refresh {
+		p.refresh = false
+		return m.loadRecent(s, r.group, "")
+	}
+	if s == nil {
+		m.listedVisible(l.Sessions)
+	}
 	at := slices.IndexFunc(p.pages, func(page sessionPage) bool { return page.cursor == cursor })
+	appending := at < 0 && cursor != ""
+	// A continuation may point into an existing suffix on refresh, but
+	// never back into its own prefix.
+	if l.Next != "" {
+		prefix := p.pages
+		if at >= 0 {
+			prefix = prefix[:at]
+		}
+		if l.Next == cursor || slices.ContainsFunc(prefix, func(page sessionPage) bool { return page.cursor == l.Next }) {
+			l.Next = ""
+		}
+	}
 	m.updateSideChoices(func() {
 		if at >= 0 && l.TitlesPending {
 			if start, end := p.pages[at].start, p.pages[at].start+len(l.Sessions); end <= len(*rows) {
@@ -201,20 +270,34 @@ func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListR
 		}
 	})
 	m.choice = min(m.choice, m.sideChoices().last())
-	if p.refresh {
-		p.refresh = false
-		return m.loadRecent(s, "")
+	if appending && p.skip > 0 && !slices.ContainsFunc(l.Sessions, func(row proto.SessionSummary) bool {
+		return scope.groupRoot(row) == p.root
+	}) {
+		p.skip--
+		p.more = true
 	}
-	for _, page := range p.pages[at+1:] {
+	return m.resumeRecent(s, r.group, at+1)
+}
+
+// A head refresh authenticates the remaining cursors. Only pending titles
+// and an explicit continuation require further reads.
+func (m *Model) resumeRecent(s *daemonScope, group string, from int) tea.Cmd {
+	scope := cmp.Or(s, &m.daemonScope)
+	p := scope.pager(group)
+	for _, page := range p.pages[from:] {
 		if page.pending {
-			return m.loadRecent(s, page.cursor)
+			return m.loadRecent(s, group, page.cursor)
 		}
 	}
 	if p.more {
 		p.more = false
 		if p.next != "" && p.waitingStart() < 0 {
-			return m.loadRecent(s, p.next)
+			return m.loadRecent(s, group, p.next)
 		}
+	}
+	p.skip = 0
+	if group == "" && scope == m.sidebarScope() {
+		return m.startGroups(true)
 	}
 	return nil
 }
