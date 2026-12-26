@@ -276,6 +276,107 @@ func TestWindowOversizedRunningToolReplacement(t *testing.T) {
 	}
 }
 
+func TestWindowLiveDeferredPreviews(t *testing.T) {
+	large := strings.Repeat("中文<>&", 10000)
+	var h handle
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{
+		{ID: "u", Role: "user", Text: "my request" + large},
+		{ID: "t", Role: "thinking", Text: large, Thinking: large},
+		{ID: "a", Role: "assistant", Text: large + "initial"},
+	}}
+	peer, snap := h.attachTestWindow(defaultHistoryBytes, true)
+	require.That(t, len(snap.Items) == 3 && strings.HasPrefix(snap.Items[0].Text, "my request") && strings.HasSuffix(snap.Items[2].Text, "initial"), "subscription omitted preview")
+	require.That(t, snap.Items[1].Text == "" && snap.Items[1].Thinking == "", "preview exposed thinking")
+	for _, text := range []string{"more", "corrected", "latest"} {
+		next := slices.Clone(h.snapshot.Items)
+		if text == "corrected" {
+			next[2].Text = large
+		}
+		next[2].Text += text
+		patch := proto.Patch{Revision: h.snapshot.Revision + 1}
+		diffItems(&patch, h.snapshot.Items, next)
+		h.publishTestWindow(patch, next)
+		p := receiveWindowPatch(t, peer)
+		require.That(t, proto.ApplyPatch(&snap, p) && len(p.Deltas) == 0 && len(marshal(p.Items.Items)) <= defaultHistoryBytes)
+		it := snap.Items[2]
+		require.That(t, it.DeferredBytes == h.itemSize(2) && strings.HasSuffix(it.Text, text) && !strings.Contains(it.Text, "�") && len(it.Text) <= 1024, "stale or broken preview")
+	}
+}
+
+func TestWindowDeferredControlStrings(t *testing.T) {
+	padding := strings.Repeat("x", defaultHistoryBytes)
+	hidden := strings.Repeat("hidden", 200)
+	var h handle
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{
+		{ID: "a", Role: "assistant", Text: padding + "\x1b]0;" + hidden + "\aok"},
+		{ID: "u", Role: "user", Text: "question\x1b]0;" + hidden + "\a" + padding},
+		{ID: "t", Role: "tool", Running: true, Text: padding + "\u009d0;" + hidden + "\u009cok"},
+	}}
+	_, snap := h.attachTestWindow(defaultHistoryBytes, true)
+	require.That(t, len(snap.Items) == 3)
+	for i, it := range snap.Items {
+		require.That(t, !strings.Contains(it.Text, "hidden") && !strings.ContainsAny(it.Text, "\x1b\a\u009c\u009d"), "control string exposed", it.ID)
+		require.That(t, strings.Contains(h.snapshot.Items[i].Text, hidden) && it.DeferredBytes == h.itemSize(i), "changed original")
+	}
+	require.That(t, strings.HasSuffix(snap.Items[0].Text, "ok") && strings.HasPrefix(snap.Items[1].Text, "question"))
+}
+
+func TestWindowParallelToolProgress(t *testing.T) {
+	var h handle
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{
+		{ID: "u", Role: "user", Text: "prompt"},
+		{ID: "a", Role: "assistant", Text: "checking"},
+		{ID: "job", Role: "tool", Running: true, Text: "starting"},
+		{ID: "b", Role: "assistant", Text: "in between"},
+		{ID: "other", Role: "tool", Running: true, Text: strings.Repeat("x", 35<<10)},
+	}}
+	peers := map[*peer]proto.Snapshot{}
+	for _, size := range []int{defaultHistoryBytes, defaultHistoryBytes, maxHistoryBytes} {
+		p, snap := h.attachTestWindow(size, true)
+		peers[p] = snap
+	}
+	for step := range 4 {
+		next := slices.Clone(h.snapshot.Items)
+		switch step {
+		case 0:
+			next[2].Text = strings.Repeat("p", 35<<10)
+		case 1:
+			next[2].Text += "!"
+		case 2:
+			next[2].Text = "done"
+			next[2].Running, next[2].HasResult = false, true
+		case 3:
+			next = append(next, view.Item{ID: "c", Role: "assistant", Text: "latest"})
+		}
+		patch := proto.Patch{Revision: h.snapshot.Revision + 1}
+		diffItems(&patch, h.snapshot.Items, next)
+		h.publishTestWindow(patch, next)
+		for peer, snap := range peers {
+			got := receiveWindowPatch(t, peer)
+			w := h.subs[peer]
+			require.Thatf(t, !got.WindowReset && proto.ApplyPatch(&snap, got), "step %d lost the loaded window (%d bytes)", step, w.budget)
+			require.That(t, len(snap.Items) == len(next) && snap.Items[0].Text == "prompt" && snap.Items[1].Text == "checking" && snap.Items[3].Text == "in between" && snap.Items[4].Text == next[4].Text)
+			if got.Items != nil {
+				require.That(t, len(marshal(got.Items.Items)) <= w.budget)
+			}
+			job := snap.Items[2]
+			switch {
+			case step >= 2:
+				require.That(t, job.ToolSummary && job.Text == "done" && !job.Running)
+			case w.budget == defaultHistoryBytes:
+				require.That(t, job.Running && job.ID == "job" && job.DeferredBytes == h.itemSize(2), "stale marker")
+				require.That(t, job.Text != "" && strings.HasSuffix(next[2].Text, strings.TrimPrefix(job.Text, "…")), "missing tool progress")
+			default:
+				require.That(t, job.Text == next[2].Text && job.DeferredBytes == 0, "compacted a fitting window")
+			}
+			if step == 3 {
+				require.That(t, snap.Items[5].Text == "latest")
+			}
+			peers[peer] = snap
+		}
+	}
+}
+
 func runningWorkerBatch() view.Item {
 	tasks := make([]map[string]any, 11)
 	for i := range tasks {

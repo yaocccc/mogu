@@ -67,6 +67,15 @@ func (m *Model) historyDisplayItems(t *tab) []view.Item {
 			if t.historyFailed[target] {
 				text = m.tr("Load failed · reopen the session to retry", "加载失败 · 重新打开会话以重试")
 			}
+			if it.Text != "" && !it.ToolSummary {
+				switch {
+				case it.Role == "user":
+					text += " " + render.OneLine(it.Text)
+				case it.Role == "assistant" || render.IsTool(it.Role):
+					// Keep the suffix separate so the renderer can clip from the left.
+					text += "\n" + render.OneLine(it.Text)
+				}
+			}
 			it = view.Item{ID: markerID(target.index), Role: "historyMarker", MessageIndex: it.MessageIndex, Text: text}
 		}
 		replace(i, it)

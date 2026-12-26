@@ -149,7 +149,14 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 	if n > maxLiveBytes {
 		return false
 	}
-	if l.bytes+n > 2*maxLiveBytes || l.state.MessageCount >= maxLiveRows || len(l.state.Items) >= maxLiveRows {
+	full := max(l.state.MessageCount, len(l.state.Items)) >= maxLiveRows
+	total := l.bytes + n
+	if !full && total > 2*maxLiveBytes {
+		// Repeated progress and whole-message snapshots overwrite payload.
+		// Check what would actually remain before discarding the prefix.
+		total = l.state.LiveBytesAfter(m)
+	}
+	if full || total > 2*maxLiveBytes {
 		// Local IDs keep their serial across windows. Offset only the
 		// completed prefix, never the in-flight message or a replay.
 		next, used, continues := l.state.NextLiveWindow(m)
@@ -157,10 +164,9 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 			return false
 		}
 		l.messageBase += l.state.MessageCount - next.MessageCount
-		l.state, l.bytes = next, used
+		l.state, total = next, used+n
 	}
-	l.deltas = deltas
-	l.bytes += n
+	l.bytes, l.deltas = total, deltas
 	return true
 }
 
@@ -222,6 +228,12 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 		return driver.Event{}, false
 	}
 	if m.ParentToolCallID == "" && !r.live.admit(record) {
+		if e.Kind == driver.MessageUpdated && e.Display.Finished {
+			// A rejected body still ends the stream and reports usage.
+			r.live.deltas = 0
+			r.live.state.CloseLiveAssistant()
+			r.live.working.Apply(record.Raw, time.Now())
+		}
 		if e.State.Failed {
 			e.State.Working = new(r.live.working.View())
 			return driver.Event{Kind: driver.StateUpdated, State: e.State}, true

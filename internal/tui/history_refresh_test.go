@@ -81,7 +81,7 @@ func TestHistoryRefreshChild(t *testing.T) {
 }
 
 func TestHistoryRefreshIsolation(t *testing.T) {
-	for _, mode := range []string{"first", "empty ID", "other ID", "other index", "other tool", "other role", "source", "completed", "failed", "binding", "session", "switch", "disconnect", "generation", "timeout"} {
+	for _, mode := range []string{"first", "preview", "empty ID", "other ID", "other index", "other tool", "other role", "source", "completed", "failed", "binding", "session", "switch", "disconnect", "generation", "timeout"} {
 		t.Run(mode, func(t *testing.T) {
 			m, _ := modelFixture(t)
 			tb := m.cur
@@ -98,6 +98,10 @@ func TestHistoryRefreshIsolation(t *testing.T) {
 			*stub = view.Item{ID: it.ID, Role: it.Role, Running: true, DeferredBytes: 90000}
 			tb.dirty = true
 			switch mode {
+			case "preview":
+				stub.Text = "fresh output"
+				mustContain(t, m, "fresh output")
+				require.That(t, len(tb.historyMarkers) == 1)
 			case "empty ID":
 				stub.ID = ""
 			case "other ID":

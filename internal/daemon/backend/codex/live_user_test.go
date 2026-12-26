@@ -51,6 +51,22 @@ func TestCodexCompletedAnswer(t *testing.T) {
 	}
 }
 
+func TestCodexStandaloneAnswer(t *testing.T) {
+	k := driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}
+	b := binding{src: driver.Source{Key: k}, active: "turn", events: make(chan driver.Event, 4), items: map[string]streamItem{}}
+	send := func(turn string) bool {
+		body := json.RawMessage(`{"threadId":"thread","turnId":"` + turn + `","item":{"type":"agentMessage","id":"m","text":"checking","phase":"commentary"}}`)
+		return b.event(rpc.Event{Method: "item/completed", Params: body})
+	}
+	require.That(t, send("previous") && len(b.events) == 0, "stale completion escaped")
+	require.That(t, send("turn") && len(b.events) == 1, "lost self-contained commentary")
+	e := <-b.events
+	id, err := native.Cursor(k, "turn", "m")
+	require.NoError(t, err)
+	require.That(t, e.Kind == driver.MessageUpdated && e.ItemID == id && e.Text == "checking" && e.Display != nil && !e.Display.Finished, e)
+	require.That(t, !send("turn") && len(b.events) == 0, "accepted a duplicate completion")
+}
+
 func TestCodexRunUsage(t *testing.T) {
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "a", events: make(chan driver.Event, 8)}
 	send := func(turn, usage string) *driver.DisplayUpdate {

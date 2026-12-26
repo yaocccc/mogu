@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, shallowRef, watch, type Ref } from 'vue'
+import { plainLines } from '@/lib/format'
 import { deferredCard } from '@/lib/toolStatus'
 import type { Item } from '@/protocol/types'
 import { connection } from '@/stores/connection'
@@ -47,6 +48,12 @@ export function useHistory(tab: Ref<Tab | null>, scroller: Ref<HTMLElement | nul
   return measureSoon
 }
 
+export function deferredPreview(item: Item): string {
+  if (item.role !== 'user' && item.role !== 'assistant' && !isToolItem(item)) return ''
+  const text = plainLines(item.text)
+  return text.trim() ? text : ''
+}
+
 export function useLiveTail(tab: Ref<Tab | null>, transcript: Ref<{ items: readonly Item[]; itemBase: number }>) {
   // A large running tool can alternate between a full item and a deferred
   // marker on each window reset. Hold just its last render, never its data in
@@ -66,7 +73,7 @@ export function useLiveTail(tab: Ref<Tab | null>, transcript: Ref<{ items: reado
     const index = itemBase + items.length - 1
     const last = liveTail.value
     if (!item.deferredBytes || deferredCard(item)) liveTail.value = { item, index }
-    else if (!last || last.index !== index || last.item.id !== item.id || last.item.role !== item.role ||
+    else if (deferredPreview(item) || !last || last.index !== index || last.item.id !== item.id || last.item.role !== item.role ||
              last.item.source !== item.source ||
              (item.toolId && item.toolId !== last.item.toolId) || (item.toolName && item.toolName !== last.item.toolName)) {
       liveTail.value = undefined

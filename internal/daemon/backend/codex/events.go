@@ -516,7 +516,9 @@ func (b *binding) handleItem(started bool, turn, id, cursor string, compact *com
 			e.Display.Images = append(e.Display.Images, driver.Image{MIMEType: im.MimeType, Data: im.Data})
 		}
 	case "agentMessage":
-		if !started && !seen {
+		// A completion can be the first notification for this item. Its
+		// text is a full snapshot, unlike a delta or a question-only item.
+		if !started && !seen && p.Item.Text == "" {
 			return false, true
 		}
 		e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{

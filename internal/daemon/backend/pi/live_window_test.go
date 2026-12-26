@@ -2,6 +2,7 @@ package pi
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -33,28 +34,85 @@ func TestPiLiveWindowRows(t *testing.T) {
 	require.That(t, first.Live.MessageCount == 1 && first.Live.Items[0].ID == id && first.Live.Items[0].Text == "reply 1" && first.Live.Items[0].MessageIndex == 1, first.Live)
 }
 
+func TestPiLiveWindowBoundProgress(t *testing.T) {
+	var r runEvents
+	translated(t, &r, `{"type":"agent_start"}`)
+	translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"prompt"}}`)
+	translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"checking"},{"type":"toolCall","id":"t","name":"bash"}],"usage":{"input":21,"output":7}}}`)
+	start := translated(t, &r, `{"type":"tool_execution_start","toolCallId":"t","toolName":"bash","args":{"command":"build"}}`)
+	padding := strings.Repeat("x", 50<<10)
+	for i := 0; i < 164; i++ {
+		output := fmt.Sprintf("%d:%s", i, padding)
+		e := translated(t, &r, `{"type":"tool_execution_update","toolCallId":"t","toolName":"bash","partialResult":{"content":[{"type":"text","text":"`+output+`"}]}}`)
+		require.That(t, e.Live.MessageCount == 2 && len(e.Live.Items) == 3, i, e.Live.MessageCount, len(e.Live.Items))
+		user, reply, tool := e.Live.Items[0], e.Live.Items[1], e.Live.Items[2]
+		require.That(t, user.ID == start.Live.Items[0].ID && user.MessageIndex == 1 && user.Text == "prompt", user)
+		require.That(t, reply.ID == start.Live.Items[1].ID && reply.MessageIndex == 2 && reply.Text == "checking", reply)
+		require.That(t, tool.ID == start.Live.Items[2].ID && tool.MessageIndex == 2 && tool.Running && tool.Text == output, i)
+		require.That(t, r.live.bytes <= 2*maxLiveBytes && e.State.Working.Active && e.State.Working.Output == 7, r.live.bytes, e.State.Working)
+	}
+	end := translated(t, &r, `{"type":"tool_execution_end","toolCallId":"t","result":{"content":"done"}}`)
+	require.That(t, len(end.Live.Items) == 3 && end.Live.Items[2].Text == "done" && !end.Live.Items[2].Running, len(end.Live.Items))
+	require.That(t, start.Live.Items[2].Running && start.Live.Items[2].Text == "", "mutated start frame")
+}
+
+func TestPiLiveWindowOversizedEnd(t *testing.T) {
+	const start = `{"type":"message_start","message":{"role":"assistant","content":[]}}`
+	const next = `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"next"}}`
+	large := strings.Repeat("x", maxLiveBytes)
+	for _, tc := range []struct{ name, partial string }{{"delta_limit", large}, {"repeated_start", "partial"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r runEvents
+			translated(t, &r, `{"type":"agent_start"}`)
+			translated(t, &r, start)
+			first := translated(t, &r, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"`+tc.partial+`"}}`)
+			_, ok := r.translate([]byte(`{"type":"message_end","message":{"role":"assistant","content":"` + large + `","usage":{"input":11,"output":9}}}`))
+			require.That(t, !ok, "oversized final was admitted")
+			if tc.name == "repeated_start" {
+				translated(t, &r, start)
+			}
+			e := translated(t, &r, next)
+			require.That(t, e.Live.MessageCount == 2 && len(e.Live.Items) == 2, e.Live.MessageCount, len(e.Live.Items))
+			a, b := e.Live.Items[0], e.Live.Items[1]
+			require.That(t, !a.Running && a.Text == tc.partial && a.ID == first.Live.Items[0].ID && first.Live.Items[0].Running, "lost or mutated partial")
+			require.That(t, b.ID != a.ID && b.MessageIndex == 2 && b.Running && b.Text == "next" && e.Text == "next", b.ID, b.MessageIndex)
+			require.That(t, e.State.Working.Turn == 2 && e.State.Working.Input == 11 && e.State.Working.Output == 10, e.State.Working)
+		})
+	}
+}
+
+// Fill one native event to the per-event cap with retained private payload.
+func fullLiveEvent(t *testing.T, r *runEvents, raw string) driver.Event {
+	t.Helper()
+	raw = strings.Replace(raw, "...", strings.Repeat("x", maxLiveBytes-len(raw)+3), 1)
+	e, ok := r.translate([]byte(raw))
+	require.That(t, ok && len(raw) == maxLiveBytes, "rejected full event", len(raw))
+	return e
+}
+
 func TestPiLiveWindowBytes(t *testing.T) {
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)
-	first := translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}`)
+	first := fullLiveEvent(t, &r, `{"type":"message_end","message":{"role":"assistant","details":"...","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}`)
 	require.That(t, first.Live != nil && first.Live.MessageCount == 1 && len(first.Live.Items) == 2, first.Live)
-	// Reach the exact byte limit without allocating a multi-megabyte fixture.
-	const start = `{"type":"tool_execution_start","toolCallId":"t","toolName":"worker"}`
-	r.live.bytes = 2*maxLiveBytes - len(start)
-	full := translated(t, &r, start)
-	require.That(t, full.Live != nil && full.Live.MessageCount == 1 && len(full.Live.Items) == 3, full.Live)
-	progress := translated(t, &r, `{"type":"tool_execution_update","toolCallId":"t","toolName":"worker","partialResult":{"content":"progress"}}`)
-	require.That(t, progress.Live != nil && progress.Live.MessageCount == 1 && len(progress.Live.Items) == 1, progress.Live)
+	full := fullLiveEvent(t, &r, `{"type":"tool_execution_start","toolCallId":"t","toolName":"worker","args":{"data":"..."}}`)
+	require.That(t, r.live.bytes == 2*maxLiveBytes, r.live.bytes)
+	require.That(t, full.Live != nil && full.Live.MessageCount == 1 && len(full.Live.Items) == 3, "missing frame at byte limit")
+	// Replacing the arguments fits; adding independent details to them does not.
+	replaced := fullLiveEvent(t, &r, `{"type":"tool_execution_update","toolCallId":"t","toolName":"worker","args":{"updated":"..."}}`)
+	require.That(t, len(replaced.Live.Items) == 3 && replaced.Live.Items[0].ID == first.Live.Items[0].ID, len(replaced.Live.Items))
+	progress := fullLiveEvent(t, &r, `{"type":"tool_execution_update","toolCallId":"t","toolName":"worker","partialResult":{"content":"progress","details":"..."}}`)
+	require.That(t, progress.Live != nil && progress.Live.MessageCount == 1 && len(progress.Live.Items) == 1, "missing byte rollover")
 	tool := progress.Live.Items[0]
-	require.That(t, progress.ItemID == "t" && tool.Running && tool.ToolID == "t" && tool.ID == full.Live.Items[2].ID && tool.MessageIndex == 0, tool)
-	next := translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"c"},{"type":"text","text":"d"}]}}`)
+	require.That(t, progress.ItemID == "t" && tool.Running && tool.ToolID == "t" && tool.ID == full.Live.Items[2].ID && tool.MessageIndex == 0, tool.ID, tool.MessageIndex)
+	require.That(t, len(tool.Details) == 0 && tool.Text == "progress", "private details escaped or progress lost")
+	next := fullLiveEvent(t, &r, `{"type":"message_end","message":{"role":"assistant","details":"...","content":[{"type":"text","text":"c"},{"type":"text","text":"d"}]}}`)
 	require.That(t, next.Live != nil && next.Live.MessageCount == 2 && len(next.Live.Items) == 3, next.Live)
 	for i, item := range next.Live.Items[:2] {
 		require.That(t, item.MessageIndex == 2 && item.ID != first.Live.Items[i].ID, item)
 	}
 	require.That(t, next.Live.Items[2].MessageIndex == 0 && next.Live.Items[2].ID == tool.ID, next.Live)
-	r.live.bytes = 2 * maxLiveBytes
-	last := translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":"e"}}`)
+	last := translated(t, &r, `{"type":"message_end","message":{"role":"assistant","content":"e","details":"`+strings.Repeat("y", 1024)+`"}}`)
 	require.That(t, last.Live != nil && len(last.Live.Items) == 1, last.Live)
 	item := last.Live.Items[0]
 	require.That(t, last.Live.MessageCount == 3 && item.MessageIndex == 3 && item.ID != first.Live.Items[0].ID && item.ID != next.Live.Items[0].ID, last.Live)
@@ -92,7 +150,7 @@ func TestPiLiveWindowActive(t *testing.T) {
 				end, end,
 			} {
 				if tc.name == "bytes" && raw == end {
-					// Both the final snapshot and its replay trigger a rollover.
+					// Force a byte check on the final snapshot and its replay.
 					r.live.bytes = 2 * maxLiveBytes
 				}
 				e := translated(t, &r, raw)
@@ -111,19 +169,19 @@ func TestPiLiveWindowActive(t *testing.T) {
 func TestPiLiveWindowToolTail(t *testing.T) {
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)
-	translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"prompt"}}`)
-	first := translated(t, &r, `{"type":"message_start","message":{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"t"},{"type":"text","text":"a"}]}}`)
-	r.live.bytes = 2 * maxLiveBytes
-	translated(t, &r, `{"type":"tool_execution_start","toolName":"read","toolCallId":"t"}`)
-	r.live.bytes = 2 * maxLiveBytes
+	fullLiveEvent(t, &r, `{"type":"message_end","message":{"role":"user","content":"prompt","details":"..."}}`)
+	first := fullLiveEvent(t, &r, `{"type":"message_start","message":{"role":"assistant","details":"...","content":[{"type":"toolCall","name":"read","id":"t"},{"type":"text","text":"a"}]}}`)
 	r.live.deltas = maxLiveBytes - 1
+	start := translated(t, &r, `{"type":"tool_execution_start","toolName":"read","toolCallId":"t","args":{"path":"`+strings.Repeat("p", 1024)+`"}}`)
+	require.That(t, start.Live.MessageCount == 2 && len(start.Live.Items) == 2, len(start.Live.Items))
+	r.live.bytes = 2 * maxLiveBytes
 	const delta = `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"b"}}`
 	e := translated(t, &r, delta)
 	require.That(t, e.Live.MessageCount == 2 && len(e.Live.Items) == 2, e.Live)
 	tool, reply := e.Live.Items[0], e.Live.Items[1]
 	require.That(t, tool.ID == first.Live.Items[1].ID && tool.MessageIndex == 2 && tool.Running, tool)
 	require.That(t, reply.ID == first.Live.Items[2].ID && reply.MessageIndex == 2 && reply.Text == "ab", reply)
-	require.That(t, r.live.bytes > len("b") && r.live.bytes <= 2*maxLiveBytes, r.live.bytes)
+	require.That(t, r.live.bytes > maxLiveBytes && r.live.bytes <= 2*maxLiveBytes, r.live.bytes)
 	_, ok := r.translate([]byte(delta))
 	require.That(t, !ok, "window reset the cumulative delta limit")
 }

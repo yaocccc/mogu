@@ -468,6 +468,39 @@ func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
 	}
 }
 
+func TestStreamWindowPreservesMessagesAcrossLargeTools(t *testing.T) {
+	h := acceptedCodexDisplay(t)
+	w := h.routes.writer
+	send := func(id string, kind driver.EventKind, text string) {
+		d := &driver.DisplayUpdate{Finished: true}
+		if kind == driver.ToolUpdated {
+			d.ToolName, d.Command = "bash", "build"
+		}
+		h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "t", Kind: kind, ItemID: id, Text: text, Display: d})
+	}
+	send("u", driver.UserUpdated, "prompt")
+	send("a", driver.MessageUpdated, "checking")
+	output := strings.Repeat("界", (1<<20)/3)
+	for i := range 4 {
+		send(strconv.Itoa(i), driver.ToolUpdated, output)
+	}
+	send("z", driver.MessageUpdated, "reply")
+	for range 2 {
+		items := h.state.Items
+		require.That(t, len(items) == 7 && items[0].Text == "prompt" && items[1].Text == "checking" && items[6].Text == "reply", "lost conversation around large tools", len(items))
+		for i, tool := range items[2:6] {
+			require.That(t, tool.ID == strconv.Itoa(i) && tool.HasResult && !tool.Running && string(tool.Arguments) == `{"command":"build"}`, "lost tool", i)
+		}
+		require.That(t, strings.HasPrefix(items[2].Text, "界") && strings.HasSuffix(items[2].Text, "[output truncated]") && items[5].Text == output, "wrong preview reclaimed")
+		total := 0
+		for _, row := range h.routes.stream.rows {
+			total += displayBytes(row)
+		}
+		require.That(t, total == h.routes.stream.bytes && total <= streamBytes, total)
+		h.replayDisplay()
+	}
+}
+
 func TestStreamWindowReplacesGrowingRowAtByteLimit(t *testing.T) {
 	h := acceptedCodexDisplay(t)
 	w := h.routes.writer
