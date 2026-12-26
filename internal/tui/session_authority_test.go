@@ -191,7 +191,7 @@ func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("missing first submit reply")
 	}
-	require.That(t, x.sending && x.echo != nil && x.echo.text == "second" && len(x.operations) == 1, "late receipt replaced new input", x.operations)
+	require.That(t, x.sending && len(x.echoes) == 1 && x.echoes[0].text == "second" && len(x.operations) == 1, "late receipt replaced new input", x.operations)
 	drain(t, m, next)
 	var p proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)

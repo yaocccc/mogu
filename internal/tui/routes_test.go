@@ -958,7 +958,7 @@ func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
 			x.images = []view.Image{imgA}
 			drain(t, m, m.send())
 			require.That(t, req(t, d).Method == proto.MethodSessionSubmit && req(t, d).Method == proto.MethodSessionModels, "expected submit then refresh")
-			require.That(t, x.editor.Value() == draft && slices.Equal(x.images, []view.Image{imgA}) && x.echo == nil && !x.sending, "input not restored")
+			require.That(t, x.editor.Value() == draft && slices.Equal(x.images, []view.Image{imgA}) && len(x.echoes) == 0 && !x.sending, "input not restored")
 			require.That(t, strings.Contains(m.toast.text, "草稿已恢复") && strings.Contains(m.toast.text, "/model") && strings.Contains(m.toast.text, "思考档位"), m.toast.text)
 			require.That(t, x.nextRouteID == "A" && x.nextThinking == "xhigh" && !slices.Contains(m.thinkingLevels(x), "xhigh"), "changed choice or kept stale levels")
 			row := m.settingRow(x, false)
@@ -1005,35 +1005,35 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 	t.Run("native after ACK, older equal text paged in between", func(t *testing.T) {
 		m, _, x := setup(t, "accepted")
 		drain(t, m, m.send())
-		require.That(t, x.echo != nil && x.echo.acceptedOp != "" && users(x) == 2, "echo dropped at acceptance")
+		require.That(t, len(x.echoes) == 1 && x.echoes[0].accepted && users(x) == 2, "echo dropped at acceptance")
 		x.snapshot.ItemBase = 9
 		x.snapshot.Items = append([]view.Item{{ID: "u-old", Role: "user", Text: "hello"}}, x.snapshot.Items...)
 		m.snapshotChanged(x, false)
-		require.That(t, x.echo != nil && users(x) == 3, "older history settled the echo")
+		require.That(t, len(x.echoes) == 1 && users(x) == 3, "older history settled the echo")
 		native(m, x)
-		require.That(t, x.echo == nil && users(x) == 3, "duplicated or missing user item")
+		require.That(t, len(x.echoes) == 0 && users(x) == 3, "duplicated or missing user item")
 	})
 
 	t.Run("native before ACK", func(t *testing.T) {
 		m, _, x := setup(t, "accepted")
 		_ = m.send()() // the reply waits in the event queue
 		native(m, x)
-		require.That(t, x.echo == nil && users(x) == 2, "native-first send duplicated")
+		require.That(t, len(x.echoes) == 0 && users(x) == 2, "native-first send duplicated")
 		select {
 		case msg := <-m.conn.Events():
 			drain(t, m, m.receive(msg))
 		case <-time.After(2 * time.Second):
 			t.Fatal("no submit reply")
 		}
-		require.That(t, x.echo == nil && users(x) == 2, "late ACK revived the echo")
+		require.That(t, len(x.echoes) == 0 && users(x) == 2, "late ACK revived the echo")
 	})
 
 	t.Run("operation leaves pending without a native item", func(t *testing.T) {
 		m, _, x := setup(t, "accepted")
 		drain(t, m, m.send())
-		require.That(t, x.echo != nil, "no echo")
+		require.That(t, len(x.echoes) == 1, "no echo")
 		m.reconcileOperations(x)
-		require.That(t, x.echo == nil, "echo outlived its operation")
+		require.That(t, len(x.echoes) == 0, "echo outlived its operation")
 	})
 
 	t.Run("window moved past the send point", func(t *testing.T) {
@@ -1041,14 +1041,20 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 		drain(t, m, m.send())
 		x.snapshot.ItemBase, x.snapshot.Items = 13, []view.Item{{ID: "a1", Role: "assistant", Text: "x"}}
 		m.snapshotChanged(x, false)
-		require.That(t, x.echo == nil, "echo kept past its window")
+		require.That(t, len(x.echoes) == 0, "echo kept past its window")
 	})
 
 	for _, state := range []string{"registered", "send_attempting", "unknown", "completed"} {
 		t.Run(state, func(t *testing.T) {
 			m, _, x := setup(t, state)
 			drain(t, m, m.send())
-			require.That(t, x.echo == nil && users(x) == 1, "echo remained")
+			if state == "registered" || state == "send_attempting" {
+				require.That(t, len(x.echoes) == 1 && users(x) == 2, "dropped before acceptance")
+				native(m, x)
+				require.That(t, len(x.echoes) == 0 && users(x) == 2, "native message duplicated")
+			} else {
+				require.That(t, len(x.echoes) == 0 && users(x) == 1, "echo remained")
+			}
 		})
 	}
 
@@ -1058,7 +1064,9 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 		drain(t, m, m.send())
 		var p proto.SubmitParams
 		expect(t, d, proto.MethodSessionSubmit, &p)
-		require.That(t, p.OperationID != "" && x.echo == nil, "active send extended the echo")
+		require.That(t, p.OperationID != "" && users(x) == 2, "active send disappeared before the native message")
+		native(m, x)
+		require.That(t, len(x.echoes) == 0 && users(x) == 2, "active send duplicated")
 	})
 }
 

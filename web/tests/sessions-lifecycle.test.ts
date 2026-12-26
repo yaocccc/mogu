@@ -727,7 +727,7 @@ describe('session store', () => {
     const page = loadOlder(tab)
     await reply(Methods.SessionHistory, { revision: 1, itemBase: 0, items: [{ id: 'old', role: 'user', text: 'my text' }] })
     expect(await page).toBe(true)
-    expect(tab.firstEcho?.text).toBe('my text')
+    expect(store.displayEchoes(tab)).toMatchObject([{ text: 'my text' }])
     sock().event('session.patch', { session: 'h', revision: 2, items: { start: 2, items: [
       { id: 'u', role: 'user', text: 'someone else' },
       { id: 'stub', role: 'user', deferredBytes: 100, text: 'my text' },
@@ -805,11 +805,11 @@ describe('session store', () => {
     await declareModels(tab)
     const sent = store.send(tab.id, 'new')
     await flush()
-    expect(store.getTab(tab.id)!.firstEcho?.text).toBe('new')
+    expect(store.displayEchoes(store.getTab(tab.id)!)).toMatchObject([{ text: 'new' }])
     sock().event('session.patch', { session: 'h11', revision: 2, items: { start: 1, items: [{ id: 'u1', role: 'user', text: 'new' }] } })
     await flush()
     const t = store.getTab(tab.id)!
-    expect(t.firstEcho).toBeUndefined()
+    expect(t.echoes.size).toBe(0)
     expect(t.pending).toBe('')
     expect(t.sending).toBe(true) // still waiting for the reply
     await reply(Methods.SessionSubmit, { operationId: tab.receipt!.operationId, logicalId: 'L', state: 'completed' })

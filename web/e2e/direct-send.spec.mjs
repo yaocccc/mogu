@@ -47,7 +47,7 @@ test('busy Send uses the current Codex turn once, including across reload', asyn
   } finally { configure({}) }
 })
 
-test('busy Send reaches the held Pi turn once and leaves no pending input on screen', async () => {
+test('busy Send stays visible after the Pi receipt while the held turn has no native item yet', async () => {
   const shots = []
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     const { calls, completed, onSocket } = observeSubmissions()
@@ -71,7 +71,10 @@ test('busy Send reaches the held Pi turn once and leaves no pending input on scr
       assert.ok(await page.getByTestId('stop').isVisible())
       assert.equal(await page.getByTestId('queued-message').count(), 0)
       assert.deepEqual(await users.allTextContents(), before)
-      assert.equal(await page.getByTestId('pending').count(), 0)
+      const echo = page.getByText('check this during the run', { exact: true })
+      assert.equal(await echo.count(), 1, 'the accepted injection disappeared before native history arrived')
+      assert.ok(await echo.isVisible())
+      assert.equal(await page.getByTestId('pending').getByRole('status').count(), 0)
       for (const colorScheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme })
         await waitForPalette(page, colorScheme)
@@ -79,8 +82,14 @@ test('busy Send reaches the held Pi turn once and leaves no pending input on scr
         assert.ok(button.x >= 0 && button.x + button.width <= width)
         shots.push(await shot(page, 'composer-direct-' + width + '-' + colorScheme))
       }
+      await send(page, 'second injection')
+      await poll(() => calls[2] && completed.has(calls[2].operationId), 10000, 'second injection not handled')
+      assert.deepEqual(await page.getByTestId('pending').allTextContents(), ['check this during the run', 'second injection'])
       await page.getByTestId('stop').click()
       await page.getByTestId('stop').waitFor({ state: 'hidden' })
+      // The fixture never records injected prompts. Do not invent history after Stop.
+      assert.equal(await page.getByTestId('pending').count(), 0)
+      assert.equal(await echo.count(), 0)
       assert.equal(await input.inputValue(), '')
       assert.deepEqual(errors, [])
     } finally { await context.close() }

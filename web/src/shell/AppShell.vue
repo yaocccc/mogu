@@ -27,7 +27,7 @@ const empty = computed(() => isEmptyTab(tab.value))
 // Never cover a usable snapshot (including during reconnect), or an optimistic first turn.
 const loading = computed(() => {
   const view = tab.value
-  return view && !view.snapshot && !view.pending && !view.firstEcho &&
+  return view && !view.snapshot && !view.pending && !view.echoes?.size &&
     (view.phase === 'opening' || view.phase === 'subscribing')
 })
 const items = computed(() => tab.value?.snapshot?.items ?? [])

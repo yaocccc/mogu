@@ -30,7 +30,7 @@ func TestTranscriptPatchInvalidation(t *testing.T) {
 					tb.snapshot.Items[0] = view.Item{ID: "q", Role: "user", DeferredBytes: 1024}
 				}
 				if source == "echo" {
-					tb.echo = &echo{text: "pending"}
+					tb.echoes = []*echo{{text: "pending"}}
 				}
 				tb.dirty = true
 				screen(m)
@@ -71,9 +71,9 @@ func TestTranscriptPatchInvalidation(t *testing.T) {
 					require.That(t, tb.hasHistoryMarkers)
 					m.sel = mouseSelection{area: selTranscript, tab: tb.id, dragging: true, doc: tb.doc.DocumentRows}
 				case "echo":
-					tb.echo.acceptedOp = "accepted"
+					tb.echoes[0].accepted = true
 					tb.settleEcho()
-					require.That(t, tb.echo == nil)
+					require.That(t, len(tb.echoes) == 0)
 				}
 				if order == "patch-last" {
 					patch()

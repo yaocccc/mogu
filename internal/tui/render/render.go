@@ -510,6 +510,9 @@ func userBubbleWidth(width int) int {
 	return Variant(width >= 20, width*4/5, width)
 }
 
+// SendingRole is the client's temporary user bubble, not a history record.
+const SendingRole = "sending"
+
 // MarkdownRole displays a standalone Markdown section without a chat bubble.
 const MarkdownRole = "markdown"
 
@@ -556,8 +559,11 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, cache *t
 			rows = slices.Clone(rows)
 			doc.decorateCode(rows, labels, 0, margin, width, surfaceSGR(surfaceColor("code", theme)), false, theme)
 		}
-	case it.Role == "user":
+	case it.Role == "user" || it.Role == SendingRole:
 		owner = "user"
+		if it.Role == SendingRole {
+			theme.Text, theme.Accent, theme.Success = theme.Muted, theme.Muted, theme.Muted
+		}
 		bubbleWidth := userBubbleWidth(width)
 		inner := userBodyWidth(bubbleWidth, theme)
 		rendered := markdown(it.Text, inner, theme, true).withTargets(it.Text).foldCode(it.ID, opts.Expanded)
@@ -570,6 +576,9 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, cache *t
 		row, cell := 0, margin
 		if width >= 8 {
 			title := Variant(minimalStyle(theme), "", " ") + tr(theme, "You", "你")
+			if it.Role == SendingRole {
+				title = tr(theme, "Sending…", "正在发送…")
+			}
 			rows, bubbleWidth = messageBubble(rows, title, bubbleWidth, theme)
 			rows, spans = frameContent(rows, title, bubbleWidth, "user", true, width, theme)
 			row, cell = 1, cell+spans[1].Start

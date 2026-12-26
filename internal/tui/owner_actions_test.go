@@ -569,7 +569,7 @@ func TestOwnerFirstSubmitCapabilities(t *testing.T) {
 	require.That(t, slices.Equal(methods, want), methods)
 	require.That(t, p.Session == x.session && p.OperationID != "" && p.RouteID == "fixture" && p.Thinking == "high" && p.Speed == "fast", p)
 	require.That(t, p.Handoff && p.Text == "keep [image1]" && slices.Equal(p.Images, []view.Image{imgA}), p)
-	require.That(t, !x.sending && x.echo == nil && x.handoffDraft && x.editor.Value() == "keep [image1]" && slices.Equal(x.images, []view.Image{imgA}))
+	require.That(t, !x.sending && len(x.echoes) == 0 && x.handoffDraft && x.editor.Value() == "keep [image1]" && slices.Equal(x.images, []view.Image{imgA}))
 }
 
 func TestOwnerUnsupportedInput(t *testing.T) {
@@ -587,6 +587,6 @@ func TestOwnerUnsupportedInput(t *testing.T) {
 		x.editor.SetValue(draft)
 		press(t, m, key(tea.KeyEnter))
 		noQueuedRequest(t, d)
-		require.That(t, !x.sending && x.echo == nil && x.editor.Value() == draft && (!image || slices.Equal(x.images, []view.Image{imgA})))
+		require.That(t, !x.sending && len(x.echoes) == 0 && x.editor.Value() == draft && (!image || slices.Equal(x.images, []view.Image{imgA})))
 	}
 }

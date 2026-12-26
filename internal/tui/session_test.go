@@ -75,14 +75,14 @@ func TestSendClearsAtOnceEchoesAndSendsWhileBusy(t *testing.T) {
 	tb := focusLive(t, m, d, "a")
 	tb.editor.SetValue("urgent")
 	cmd := m.update(key(tea.KeyEnter))
-	require.That(t, tb.editor.Value() == "" && tb.echo != nil, "editor not cleared or no echo")
+	require.That(t, tb.editor.Value() == "" && len(tb.echoes) == 1, "editor not cleared or no echo")
 	mustContain(t, m, "urgent")
 	require.That(t, tb.sending, "not marked as sending")
 	tb.editor.SetValue("edited while sending")
 	drain(t, m, cmd)
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.Thatf(t, p.OperationID != "" && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
+	require.Thatf(t, p.OperationID != "" && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && len(tb.echoes) == 0, "%+v %q", p, tb.editor.Value())
 	first := p.OperationID
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionSubmit, &p)
@@ -95,9 +95,9 @@ func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.sending = true
-	tb.echo = &echo{text: "hi", draft: "hi"}
+	tb.echoes = []*echo{{text: "hi", draft: "hi"}}
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Items: &proto.ItemsPatch{Start: 1, Items: []view.Item{{ID: "u", Role: "user", Text: "hi"}}}}))
-	require.That(t, tb.echo == nil, "echo not settled by transcript")
+	require.That(t, len(tb.echoes) == 0, "echo not settled by transcript")
 }
 
 func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
@@ -112,7 +112,7 @@ func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionSubmit, nil)
 	noRequest(t, d)
-	require.Thatf(t, !tb.sending && tb.echo == nil && tb.editor.Value() == "newer" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
+	require.Thatf(t, !tb.sending && len(tb.echoes) == 0 && tb.editor.Value() == "newer" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
 	mustContain(t, m, "结果未知", "未自动重发")
 	require.That(t, m.canReviewReceipts(tb) && tb.editor.Value() == "newer", "unconfirmed input bypassed receipt review")
 	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}))
@@ -153,7 +153,7 @@ func TestFailedNewSessionShowsError(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionNew, nil)
 	require.Thatf(t, m.sid() == "" && m.toast.level == levelError && strings.Contains(m.toast.text, "pi missing"), "no error toast or bound something: %q %+v", m.sid(), m.toast)
-	require.Thatf(t, m.cur.editor.Value() == "hello" && !m.cur.sending && !m.cur.creating && m.cur.echo == nil, "draft not restored: %q", m.cur.editor.Value())
+	require.Thatf(t, m.cur.editor.Value() == "hello" && !m.cur.sending && !m.cur.creating && len(m.cur.echoes) == 0, "draft not restored: %q", m.cur.editor.Value())
 	m.acceptLive(nil) // The initial list was empty.
 	// A failed handle broadcast later (another client's) never becomes a tab.
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "x", Cwd: "/project", Phase: proto.PhaseFailed, Status: proto.StatusError}}}))
@@ -422,16 +422,17 @@ func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
 	tb := m.cur
 	tb.setDraft("hello")
 	_ = m.send()
-	require.That(t, tb.creating && tb.echo != nil && tb.echo.from < 0)
+	require.That(t, tb.creating && len(tb.echoes) == 1 && tb.echoes[0].from < 0)
+	mustContain(t, m, "hello", "正在发送…")
 	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
 	tb.settleEcho()
-	require.That(t, tb.echo != nil, "a setup-time message retired the prompt")
+	require.That(t, len(tb.echoes) == 1, "a setup-time message retired the prompt")
 	tb.session, tb.logicalID = "n", "n"
-	m.submitStep(tb, tb.echo)
+	m.submitStep(tb, tb.echoes[0])
 	tb.settleEcho()
-	require.That(t, tb.echo != nil, "a subscription-time message retired the prompt")
+	require.That(t, len(tb.echoes) == 1, "a subscription-time message retired the prompt")
 	noQueuedRequest(t, d)
 	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
 	tb.settleEcho()
-	require.That(t, tb.echo == nil, "the prompt did not settle after setup")
+	require.That(t, len(tb.echoes) == 0, "the prompt did not settle after setup")
 }

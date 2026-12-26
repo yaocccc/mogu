@@ -136,6 +136,7 @@ func (h *handle) liveUpdate(e driver.Event) {
 			l = s.live.routeLive
 		}
 		l.start(h.state.Items[:r.stableN], h.state.MessageCount, !visible && l.shown)
+		l.current().request = reqOp != ""
 		*s = routeStream{source: e.Source, turn: turn, op: reqOp, live: &liveProjection{routeLive: l, owner: owner}}
 	}
 	if s.ended() || s.live.owner != owner {

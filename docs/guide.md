@@ -57,7 +57,7 @@ Shown on the left. From top to bottom:
 
 If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 
-**Sending.** Press `Enter` to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer. If submission definitely fails, the original text and images overwrite the input in the same tab without prompting, even if you started a new draft. If delivery is uncertain, check the original receipt; there is no automatic retry.
+**Sending.** Press `Enter` to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer and shows a dimmed copy of your message marked “Sending…” in the transcript. The message returns to normal brightness when accepted. Each message stays visible until it appears in the transcript or the run ends. If submission definitely fails, the original text and images overwrite the input in the same tab without prompting, even if you started a new draft. If delivery is uncertain, check the original receipt; there is no automatic retry.
 
 **Antigravity CLI.** Sending during a run starts another request in the same session, without pinning it to a particular turn. The working line shows elapsed time and, when reported, input and output tokens for this request. It omits the model call count rather than assuming `1 turn`.
 

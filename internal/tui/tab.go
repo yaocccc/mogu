@@ -79,8 +79,8 @@ type tab struct {
 	folds              map[string]bool
 	dirty              bool
 
-	echo        *echo // local copy of a prompt awaiting the daemon
-	recall      int   // input-history position; -1 when not browsing
+	echoes      []*echo // local display only, in submission order
+	recall      int     // input-history position; -1 when not browsing
 	recallDraft string
 
 	comp            completion
@@ -138,7 +138,9 @@ type turnSettings struct {
 type echo struct {
 	settings    turnSettings
 	source      string // submitted session, retained for delayed receipts
-	acceptedOp  string // accepted input waiting for its native user item
+	op          string // identity for receipts, even after the submit reply
+	run         string // originating turn for a mid-turn injection
+	accepted    bool   // waiting for the native user item
 	text, draft string
 	images      []view.Image // original draft attachments, before marker compaction
 	wireImages  []view.Image
@@ -147,6 +149,14 @@ type echo struct {
 }
 
 const echoID = "mogu:local-echo"
+
+// Only a new session's first input waits for subscription before submit.
+func (t *tab) setupInput() *echo {
+	if len(t.echoes) > 0 && t.echoes[0].from < 0 {
+		return t.echoes[0]
+	}
+	return nil
+}
 
 func newTab() *tab {
 	t := &tab{editor: input.New(), Viewport: Viewport{follow: true}, folds: map[string]bool{}, dirty: true, recall: -1}
@@ -185,7 +195,7 @@ func (t *tab) draftOnly() bool {
 // A delivery or receipt stays with its original tab, even if the handle
 // is gone. Neither New nor the checkout picker may adopt it.
 func (t *tab) freeDraft() bool {
-	return t.draftOnly() && !t.sending && t.sendingOp == "" && t.echo == nil &&
+	return t.draftOnly() && !t.sending && t.sendingOp == "" && len(t.echoes) == 0 &&
 		len(t.unsent)+len(t.uncertain)+len(t.operations) == 0
 }
 
@@ -216,40 +226,68 @@ func (t *tab) offline() bool {
 	return p == proto.PhaseCold || p == proto.PhaseFailed
 }
 
-func (t *tab) hasItems() bool { return t.echo != nil || len(t.snapshot.Items) > 0 }
+func (t *tab) hasItems() bool { return len(t.echoes) > 0 || len(t.snapshot.Items) > 0 }
 
-// items returns the transcript plus the pending local echo.
+// Keep local rows out of native history, including its backing array.
 func (t *tab) items() []view.Item {
-	if t.echo == nil {
-		return t.snapshot.Items
+	items := slices.Clip(t.snapshot.Items)
+	for _, e := range t.echoes {
+		items = append(items, view.Item{ID: echoID + ":" + e.op, Role: "user", Text: e.text, Images: e.wireImages})
 	}
-	return slices.Concat(t.snapshot.Items, []view.Item{{ID: echoID, Role: "user", Text: t.echo.text, Images: t.echo.wireImages}})
+	return items
 }
 
-// settleEcho drops the echo once the daemon shows the same message.
-func (t *tab) settleEcho() {
-	if t.echo != nil && t.echoDelivered() {
-		t.echo = nil
+func (t *tab) removeEchoes(drop func(*echo) bool) {
+	n := len(t.echoes)
+	t.echoes = slices.DeleteFunc(t.echoes, drop)
+	if len(t.echoes) != n {
 		t.dirty = true
 	}
 }
 
-func (t *tab) echoDelivered() bool {
-	e, base := t.echo, t.snapshot.ItemBase
-	if e.from < 0 {
+func (t *tab) removeEcho(op string) {
+	t.removeEchoes(func(e *echo) bool { return e.op == op })
+}
+
+func (e *echo) matches(it view.Item) bool {
+	if it.Role != "user" || it.DeferredBytes != 0 {
 		return false
 	}
-	// A window reset alone cannot confirm an unacknowledged prompt.
-	if base > e.from && e.acceptedOp != "" {
+	// An idle first message may be reformatted by the backend.
+	if e.run == "" && e.accepted && e.from == 0 {
 		return true
 	}
-	// Older pages and resubscriptions keep absolute indices below from. An
-	// accepted first message settles on any user item, as the backend may reformat it.
-	start := min(max(0, e.from-base), len(t.snapshot.Items))
-	return slices.ContainsFunc(t.snapshot.Items[start:], func(it view.Item) bool {
-		return it.Role == "user" && (e.from == 0 && e.acceptedOp != "" ||
-			it.DeferredBytes == 0 && strings.TrimSpace(it.Text) == e.text && slices.Equal(it.Images, e.wireImages))
-	})
+	return strings.TrimSpace(it.Text) == e.text && slices.Equal(it.Images, e.wireImages)
+}
+
+// Match in submission order. Advance later identical prompts past each
+// consumed row, even if the same window is replayed or older history loads.
+func (t *tab) settleEcho() {
+	base, items := t.snapshot.ItemBase, t.snapshot.Items
+	for i := 0; i < len(t.echoes); {
+		e := t.echoes[i]
+		if e.from < 0 { // creation, before submit
+			i++
+			continue
+		}
+		start := min(max(0, e.from-base), len(items))
+		j := slices.IndexFunc(items[start:], e.matches)
+		// Only an accepted idle prompt can settle on a window reset.
+		if j < 0 && (!e.accepted || e.run != "" || base <= e.from) {
+			i++
+			continue
+		}
+		if j >= 0 {
+			row := start + j
+			for _, later := range t.echoes[i+1:] {
+				if later.matches(items[row]) {
+					later.from = max(later.from, base+row+1)
+				}
+			}
+		}
+		t.echoes = slices.Delete(t.echoes, i, i+1)
+		t.dirty = true
+	}
 }
 
 // A completion range belongs to the exact draft that produced it.

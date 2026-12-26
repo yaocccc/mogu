@@ -269,6 +269,7 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 // Forget presentation data tied to a previous binding. syncOwner retires
 // the corresponding actions once the new snapshot and readiness are set.
 func (m *Model) resetBinding(t *tab) {
+	t.removeEchoes(func(e *echo) bool { return e.run != "" })
 	m.clearSummary(t)
 	m.dismissPluginPanel(t)
 	t.historyTail = nil

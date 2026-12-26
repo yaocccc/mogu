@@ -46,7 +46,7 @@ describe('routed operation recovery', () => {
     const { watch } = await import('vue')
     const changed = vi.fn()
     tab.draft = 'private draft'
-    const stop = watch(() => [tab.sending, tab.pending, tab.firstEcho, tab.draft], changed, { flush: 'sync' })
+    const stop = watch(() => [tab.sending, tab.pending, tab.echoes.size, tab.draft], changed, { flush: 'sync' })
     const sent = env.store.send(tab.id,'private draft')
     stop()
     expect(changed).not.toHaveBeenCalled()
@@ -1252,7 +1252,7 @@ describe('routed operation recovery', () => {
     const sent = store.send(tab.id, 'hello')
     const check = () => {
       expect(store.isEmptyTab(tab)).toBe(false)
-      expect(tab.firstEcho?.text).toBe('hello')
+      expect(store.displayEchoes(tab)).toMatchObject([{ text: 'hello' }])
     }
     check()
     expect(pending(Methods.SessionNew)).toBeDefined()
@@ -1266,12 +1266,12 @@ describe('routed operation recovery', () => {
     check()
     sock().event('session.patch',{session:'h',revision:2,items:{start:0,items:[{id:'u',role:'user',text:'hello'}]}})
     await flush()
-    expect(tab.firstEcho).toBeUndefined()
+    expect(tab.echoes.size).toBe(0)
     expect(tab.snapshot?.items).toHaveLength(1)
     expect(store.isEmptyTab(tab)).toBe(false)
   })
 
-  describe('later idle routed sends keep a user echo until the native item', () => {
+  describe('local echoes while sending in an existing session', () => {
     const history = [{id:'a',role:'assistant',text:'a'},{id:'u0',role:'user',text:'hello'},{id:'b',role:'assistant',text:'b'}]
     async function ready() {
       const env = await setup()
@@ -1286,10 +1286,10 @@ describe('routed operation recovery', () => {
       const {store, tab, reply, sock, user, submitId} = await ready()
       const images = [{data:'x',mimeType:'image/png'}]
       const sent = store.send(tab.id, 'hello', {images})
-      expect(tab.firstEcho).toMatchObject({text:'hello', images, from:13})
+      expect(store.displayEchoes(tab)).toMatchObject([{text:'hello', images, from:13}])
       await flush()
       const id = submitId()
-      expect(tab.firstEcho?.operationId).toBe(id)
+      expect(store.displayEchoes(tab)).toMatchObject([{ operationId: id }])
       // A real older page with the same text, then a later patch, does not settle it.
       const { loadOlder } = await import('@/stores/sessionHistory')
       const page = loadOlder(tab)
@@ -1299,20 +1299,20 @@ describe('routed operation recovery', () => {
       sock().event('session.patch',{session:'h',revision:2,deltas:[{index:12,id:'b',text:'!'}]})
       await flush()
       expect(tab.snapshot?.items.at(-1)?.text).toBe('b!')
-      expect(tab.firstEcho?.text).toBe('hello')
+      expect(store.displayEchoes(tab)).toMatchObject([{ text: 'hello' }])
       if (nativeFirst) {
         user(3)
         await flush()
-        expect(tab.firstEcho).toBeUndefined()
+        expect(tab.echoes.size).toBe(0)
       }
       await reply(Methods.SessionSubmit,{operationId:id,logicalId:'L',state:'accepted',seq:5})
       await sent
       if (!nativeFirst) {
-        expect(tab.firstEcho?.text).toBe('hello')
+        expect(store.displayEchoes(tab)).toMatchObject([{ text: 'hello' }])
         user(3)
         await flush()
       }
-      expect(tab.firstEcho).toBeUndefined()
+      expect(tab.echoes.size).toBe(0)
       expect(tab.snapshot?.items.filter(it => it.role === 'user' && it.text === 'hello')).toHaveLength(3)
     })
 
@@ -1326,23 +1326,23 @@ describe('routed operation recovery', () => {
       await sent
       meta([first], 2)
       await flush()
-      expect(tab.firstEcho).toMatchObject({operationId:first.operationId, text:'hello'})
+      expect(store.displayEchoes(tab)).toMatchObject([{operationId:first.operationId, text:'hello'}])
       const again = store.send(tab.id, 'again')
-      expect(tab.firstEcho).toMatchObject({text:'again', from:13})
+      expect(store.displayEchoes(tab)).toMatchObject([{text:'again', from:13}])
       await flush()
       const second = {operationId:submitId(),logicalId:'L',state:'accepted',seq:5}
       // A meta frame published while the submit is in flight does not clear it.
       meta([first], 3)
       await flush()
-      expect(tab.firstEcho?.text).toBe('again')
+      expect(store.displayEchoes(tab)).toMatchObject([{ text: 'again' }])
       await reply(Methods.SessionSubmit,second)
       await again
       meta([second], 4)
       await flush()
-      expect(tab.firstEcho?.operationId).toBe(second.operationId)
+      expect(store.displayEchoes(tab)).toMatchObject([{ operationId: second.operationId }])
       meta([], 5)
       await flush()
-      expect(tab.firstEcho).toBeUndefined()
+      expect(tab.echoes.size).toBe(0)
     })
 
     it('drops the echo when the input is not sent or unconfirmed', async () => {
@@ -1351,20 +1351,251 @@ describe('routed operation recovery', () => {
       await flush()
       await fail(Methods.SessionSubmit,'unavailable','reconciliation_required', undefined, true)
       await sent
-      expect(tab.firstEcho).toBeUndefined()
+      expect(tab.echoes.size).toBe(0)
       const unknown = store.send(tab.id, 'again')
       await flush()
-      expect(tab.firstEcho?.text).toBe('again')
+      expect(store.displayEchoes(tab)).toMatchObject([{ text: 'again' }])
       await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'unknown',seq:1})
       await unknown
-      expect(tab.firstEcho).toBeUndefined()
+      expect(tab.echoes.size).toBe(0)
     })
 
-    it('shows no echo for a busy send', async () => {
-      const {store, tab} = await ready()
+    const bubble = '[data-testid="pending"]'
+    const images = [{ data: 'eA==', mimeType: 'image/png' }]
+    async function transcript(busy: boolean) {
+      const env = await ready()
+      env.tab.snapshot!.meta.busy = busy
+      const { mount } = await import('@vue/test-utils')
+      const { default: TranscriptView } = await import('@/features/transcript/TranscriptView.vue')
+      const view = mount(TranscriptView, { props: { session: 'h', items: env.tab.snapshot!.items } })
+      return { ...env, view }
+    }
+
+    it.each([false, true])('dims the submitted text and images only while sending (busy=%s)', async busy => {
+      const { store, tab, reply, sock, submitId, view } = await transcript(busy)
+      const sent = store.send(tab.id, 'sending now', { images })
+      await flush()
+      const echo = view.get(bubble)
+      expect(echo.get('.bg-user').text()).toBe('sending now')
+      expect(echo.get('.bg-user').classes()).toContain('opacity-60')
+      expect(echo.get('[data-testid="images"]').classes()).toContain('opacity-60')
+      expect(echo.get('[role="status"]').text()).toMatch(/Sending…|正在发送…/)
+      expect(tab.draft).toBe('')
+      const accepted = { operationId: submitId(), logicalId:'L', state:'accepted', seq:2 }
+      sock().event('session.operationChanged', accepted)
+      await flush()
+      expect(view.find(bubble + ' [role="status"]').exists()).toBe(false)
+      expect(view.get(bubble).get('.bg-user').text()).toBe('sending now')
+      expect(view.find(bubble + ' .opacity-60').exists()).toBe(false)
+      await reply(Methods.SessionSubmit, accepted)
+      await sent
+      const item = { id:'new', role:'user', text:'sending now', images }
+      sock().event('session.patch',{session:'h',revision:2,items:{start:13,items:[item]}})
+      await flush()
+      await view.setProps({ items: tab.snapshot!.items })
+      expect(view.find(bubble).exists()).toBe(false)
+      expect(view.text().match(/sending now/g)).toHaveLength(1)
+      view.unmount()
+    })
+
+    it('keeps an image-only send dimmed through a provisional reply and unrelated history', async () => {
+      const { store, tab, reply, sock, submitId, view } = await transcript(true)
+      const sent = store.send(tab.id, '', { images })
+      const op = { operationId: submitId(), logicalId: 'L', state: 'send_attempting', seq: 1 }
+      await reply(Methods.SessionSubmit, op)
+      await sent
+      expect(view.get(bubble).get('[data-testid="images"]').classes()).toContain('opacity-60')
+      expect(view.get(bubble).find('.bg-user').exists()).toBe(false)
+      sock().event('session.patch',{session:'h',revision:2,items:{start:13,items:[{id:'other',role:'user',text:'earlier send'}]}})
+      await flush()
+      expect(view.get(bubble).get('[role="status"]').text()).toMatch(/Sending…|正在发送…/)
+      sock().event('session.operationChanged', { ...op, state:'unknown', seq:2 })
+      await flush()
+      expect(view.find(bubble).exists()).toBe(false)
+      expect((await import('@/stores/attachments')).editorImages[tab.id] ?? []).toHaveLength(0)
+      expect(sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
+      view.unmount()
+    })
+
+    it('clears an idle completed command without a native item', async () => {
+      const { store, tab, reply, submitId } = await ready()
+      const sent = store.send(tab.id, '/help')
+      await flush()
+      await reply(Methods.SessionSubmit, { operationId:submitId(), logicalId:'L', state:'completed' })
+      expect(await sent).toBe(true)
+      expect(tab.echoes.size).toBe(0)
+    })
+
+    async function injecting() {
+      const env = await transcript(true)
+      const { store, tab, reply, sock, submitId, view } = env
+      const run = { operationId:'run', logicalId:'L', state:'accepted', seq:1 }
+      sock().event('session.patch', { session:'h', revision:2, meta:{ ...tab.snapshot!.meta, pendingOperations:[run] } })
+      await flush()
+      const complete = async (text: string) => {
+        const sent = store.send(tab.id, text)
+        await reply(Methods.SessionSubmit, { operationId:submitId(), logicalId:'L', state:'completed' })
+        expect(await sent).toBe(true)
+      }
+      const bubbles = () => view.findAll(bubble).map(row => row.get('.bg-user').text())
+      return { ...env, complete, bubbles }
+    }
+
+    it.each([true, false])('keeps a completed injection while sending another (accepted=%s)', async accepted => {
+      const { store, tab, reply, submitId, view, complete, bubbles } = await injecting()
+      await complete('first')
+      expect(bubbles()).toEqual(['first'])
+      const sent = store.send(tab.id, 'second')
+      await flush()
+      expect(bubbles()).toEqual(['first', 'second'])
+      expect(view.findAll(bubble + ' .opacity-60').map(el => el.text())).toEqual(['second'])
+      expect(view.findAll(bubble + ' [role="status"]')).toHaveLength(1)
+      await reply(Methods.SessionSubmit, { operationId:submitId(), logicalId:'L',
+        ...(accepted ? { state:'accepted' } : { state:'failed', reason:'not_accepted', notDelivered:true }) })
+      expect(await sent).toBe(accepted)
+      expect(bubbles()).toEqual(accepted ? ['first', 'second'] : ['first'])
+      expect(view.find(bubble + ' .opacity-60').exists()).toBe(false)
+      expect(view.find(bubble + ' [role="status"]').exists()).toBe(false)
+      expect(tab.draft).toBe(accepted ? '' : 'second')
+      await view.setProps({ readonly:true })
+      expect(bubbles()).toEqual([])
+      view.unmount()
+    })
+
+    it('retires identical injections once per native row across patches', async () => {
+      const { tab, sock, view, complete, bubbles } = await injecting()
+      await complete('again')
+      await complete('again')
+      expect(bubbles()).toEqual(['again', 'again'])
+      const item = { id:'first', role:'user', text:' again ' }
+      sock().event('session.patch', { session:'h', revision:3, items:{ start:13, items:[item] } })
+      await flush()
+      expect(bubbles()).toEqual(['again'])
+      sock().event('session.patch', { session:'h', revision:4, meta:tab.snapshot!.meta, items:{ start:13, items:[item] } })
+      await flush()
+      expect(bubbles()).toEqual(['again'])
+      sock().event('session.patch', { session:'h', revision:5, items:{ start:14, items:[{ ...item, id:'second' }] } })
+      await flush()
+      expect(bubbles()).toEqual([])
+      view.unmount()
+    })
+
+    it('keeps an injection across a window jump until its row is loaded', async () => {
+      const { tab, reply, sock, view, complete, bubbles } = await injecting()
+      const { loadOlder } = await import('@/stores/sessionHistory')
+      await complete('target')
+      sock().event('session.patch', { session:'h', revision:3, windowReset:true })
+      await reply(Methods.SessionSubscribe, { ...tab.snapshot!, revision:3, itemBase:14, items:[] })
+      expect(bubbles()).toEqual(['target'])
+      const read = loadOlder(tab)
+      await reply(Methods.SessionHistory, { revision:3, itemBase:13, items:[{ id:'new', role:'user', text:'target' }] })
+      expect(await read).toBe(true)
+      expect(bubbles()).toEqual([])
+      view.unmount()
+    })
+
+    it('waits for matching hydrated user content, not oversized placeholders', async () => {
+      const { tab, reply, sock, view, complete, bubbles } = await injecting()
+      const { loadDeferred } = await import('@/stores/sessionHistory')
+      await complete('target')
+      const rows = ['other', 'target'].map(text => ({ id:text, role:'user', text }))
+      const stubs = rows.map(({ id, role }, i) => ({ id, role, deferredBytes:JSON.stringify(rows[i]).length }))
+      sock().event('session.patch', { session:'h', revision:3, items:{ start:13, items:stubs } })
+      await flush()
+      expect(bubbles()).toEqual(['target'])
+      for (const [index, row] of rows.entries()) {
+        const json = JSON.stringify(row)
+        const read = loadDeferred(tab, 13 + index)
+        await reply(Methods.SessionItemChunk, { revision:3, data:btoa(json), next:json.length, done:true })
+        expect(await read).toBe(true)
+        await flush()
+        expect(bubbles()).toEqual(index === 0 ? ['target'] : [])
+      }
+      view.unmount()
+    })
+
+    it.each(['native', 'stop', 'binding', 'run removal'])('bridges injection completion until %s', async end => {
+      const { store, tab, reply, sock, submitId, view } = await transcript(true)
+      const run = { operationId:'run', logicalId:'L', state:'accepted', seq:1 }
+      let revision = 1
+      const continuation = async (bindingEpoch = tab.snapshot!.meta.bindingEpoch) => {
+        sock().event('session.patch', { session:'h', revision:++revision,
+          meta:{ ...tab.snapshot!.meta, bindingEpoch, busy:true, pendingOperations:[run] } })
+        await flush()
+      }
+      await continuation()
+      const sent = store.send(tab.id, 'urgent', { images })
+      await flush()
+      const op = { operationId:submitId(), logicalId:'L' }
+      const completed = { ...op, state:'completed', seq:3 }
+      if (end === 'native') {
+        await reply(Methods.SessionSubmit, { ...op, state:'accepted', seq:2 })
+        await sent
+        await continuation()
+        expect(store.displayEchoes(tab)).toMatchObject([{ text:'urgent', images }])
+        sock().event('session.operationChanged', completed)
+      } else {
+        await reply(Methods.SessionSubmit, completed)
+        await sent
+      }
+      await continuation()
+      expect(store.displayEchoes(tab)).toMatchObject([{ text:'urgent', images }])
+      expect(view.get(bubble).get('.bg-user').text()).toBe('urgent')
+      expect(view.get(bubble).get('[data-testid="images"]').classes()).not.toContain('opacity-60')
+      expect(view.get(bubble).find('[role="status"]').exists()).toBe(false)
+      if (end === 'native') {
+        sock().event('session.patch', { session:'h', revision:++revision,
+          items:{ start:13, items:[{ id:'new', role:'user', text:'urgent', images }] } })
+      } else if (end === 'stop') {
+        sock().event('session.operationChanged', { ...run, state:'failed', reason:'interrupted', seq:2 })
+      } else if (end === 'binding') {
+        await continuation(2)
+      } else {
+        sock().event('session.patch', { session:'h', revision:++revision,
+          meta:{ ...tab.snapshot!.meta, busy:false, pendingOperations:[] } })
+      }
+      await flush()
+      expect(view.find(bubble).exists()).toBe(false)
+      view.unmount()
+    })
+
+    it.each([true, false])('keeps the new prompt when the earlier request ends first (event=%s)', async event => {
+      const { store, tab, reply, sock, submitId, view } = await transcript(true)
+      const run = { operationId:'run', logicalId:'L', state:'send_attempting', seq:1 }
+      sock().event('session.patch', { session:'h', revision:2, meta:{ ...tab.snapshot!.meta, pendingOperations:[run] } })
+      await flush()
+      const sent = store.send(tab.id, 'still waiting')
+      const own = { ...run, operationId:submitId() }
+      await reply(Methods.SessionSubmit, own)
+      await sent
+      // Membership alone cannot confirm whether the new input reached the backend.
+      sock().event('session.patch', { session:'h', revision:3, meta:tab.snapshot!.meta })
+      await flush()
+      expect(view.get(bubble).find('[role="status"]').exists()).toBe(true)
+      if (event) sock().event('session.operationChanged', { ...run, state:'completed', seq:2 })
+      sock().event('session.patch', { session:'h', revision:4, meta:{ ...tab.snapshot!.meta, pendingOperations:[own] } })
+      await flush()
+      expect(view.get(bubble).get('.bg-user').text()).toBe('still waiting')
+      expect(view.get(bubble).get('[role="status"]').text()).toMatch(/Sending…|正在发送…/)
+      sock().event('session.patch', { session:'h', revision:5,
+        items:{ start:13, items:[{ id:'native', role:'user', text:'still waiting' }] } })
+      await flush()
+      expect(view.find(bubble).exists()).toBe(false)
+      view.unmount()
+    })
+
+    it('removes a busy echo on rejection and restores the original draft and images', async () => {
+      const {store, tab, reply, submitId} = await ready()
       tab.snapshot!.meta.busy = true
-      void store.send(tab.id, 'hello')
-      expect(tab.firstEcho).toBeUndefined()
+      const sent = store.send(tab.id, 'urgent', { images })
+      await flush()
+      expect(store.displayEchoes(tab)).toMatchObject([{ text:'urgent', images }])
+      store.setDraft(tab.id, 'newer')
+      await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'failed',reason:'not_accepted',notDelivered:true})
+      expect(await sent).toBe(false)
+      expect(tab.echoes.size).toBe(0)
+      expect(tab.draft).toBe('urgent')
+      expect((await import('@/stores/attachments')).editorImages[tab.id]).toMatchObject(images)
     })
   })
 

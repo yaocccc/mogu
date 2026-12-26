@@ -136,6 +136,42 @@ func TestRouteLiveTailByteBudget(t *testing.T) {
 	require.That(t, len(rows) > 0 && len(rows) <= 16 && rows[0].Role == "user" && rows[len(rows)-1].MessageIndex == 24 && h.routes.stableN == 0, len(rows))
 }
 
+func TestRouteLiveTailRequestTool(t *testing.T) {
+	var l routeLive
+	l.start(nil, 0, false)
+	l.current().request = true
+	first := tailPair(1)
+	call := view.Item{ID: "call", Role: "tool", ToolID: "x", ToolName: "run", Arguments: []byte(`{"cmd":"sleep"}`), MessageIndex: 2, Running: true}
+	first[1] = call
+	l.setFrame(&driver.LiveFrame{Items: first, MessageCount: 2}, 0)
+
+	l.start(nil, 0, false)
+	l.current().request = true
+	second := tailPair(2)
+	second[0].ID = "injected"
+	second[1] = view.Item{ID: "update", Role: "tool", ToolID: "x", MessageIndex: 2, Running: true, Text: "progress"}
+	other := call
+	other.ID, other.ToolID = "other", "y" // Same arguments, independent call.
+	frame := driver.LiveFrame{Items: append(second, other), MessageCount: 2}
+	check := func(want view.Item) {
+		t.Helper()
+		l.setFrame(&frame, 0)
+		rows := l.frame.Items
+		require.That(t, len(rows) == 4 && reflect.DeepEqual(rows[1], want) && rows[2].Text == second[0].Text && rows[3].ToolID == "y", rows)
+		require.That(t, l.parts[0].rows == 2 && l.parts[0].bytes == liveItemBytes(rows[0])+liveItemBytes(want), l.parts[0])
+	}
+	call.Text = "progress"
+	check(call)
+	frame.Items[1].Running, frame.Items[1].HasResult, frame.Items[1].Text = false, true, "done"
+	call.Running, call.HasResult, call.Text = false, true, "done"
+	// A supplied name is data, even if it happens to match the UI fallback.
+	frame.Items[1].ToolName, call.ToolName = "tool", "tool"
+	check(call)
+	frame.Items[1] = second[1] // A replayed declaration cannot undo the result.
+	check(call)
+	require.That(t, first[1].Running && first[1].Text == "" && frame.Items[1].ID == "update")
+}
+
 func TestRouteLiveTailLargePromptImage(t *testing.T) {
 	image := view.Image{MimeType: "image/png", Data: strings.Repeat("a", liveTailBytes-(256<<10))}
 	for _, prompt := range []string{"inspect this", ""} {

@@ -65,7 +65,7 @@ func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
 
 // create turns a draft into a session on its first send: session.new (with
 // staged settings), then subscribe and submit in that order (see created).
-func (m *Model) create(t *tab, draft string) tea.Cmd {
+func (m *Model) create(t *tab, input *echo) tea.Cmd {
 	if m.toast.tabID == t.id {
 		m.toast = toast{}
 	}
@@ -73,9 +73,9 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 		t.order = m.newOrder()
 	}
 	t.creating, t.explicit = true, true
-	settings := t.echo.settings
+	settings := input.settings
 	t.nextBackend, t.nextRouteID, t.nextThinking = settings.backend, settings.route, settings.thinking
-	return m.call(request{method: proto.MethodSessionNew, tab: t.id, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, ProjectCwd: t.projectCwd, Thinking: settings.thinking, RouteID: settings.route})
+	return m.call(request{method: proto.MethodSessionNew, tab: t.id, cwd: t.cwd, draft: input.draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, ProjectCwd: t.projectCwd, Thinking: settings.thinking, RouteID: settings.route})
 }
 
 // Once failed, the original editor can return to New.
@@ -98,10 +98,11 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	m.saveTab(t, info.Modified)
 	t.draftRoute, t.handoffBackend, t.projectCwd = "", "", ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
-	if t.echo == nil || !t.sending {
+	input := t.setupInput()
+	if input == nil || !t.sending {
 		// Disconnected and reconnected meanwhile: just attach.
 		return m.subscribe(t)
 	}
 	t.ready, t.subscribing = false, true
-	return tea.Batch(m.refreshLater(), m.call(request{method: proto.MethodSessionSubscribe, session: t.session, logicalID: info.LogicalID, tab: t.id, action: actCreate, draft: r.draft, input: t.echo}, windowSubscription(t.session)))
+	return tea.Batch(m.refreshLater(), m.call(request{method: proto.MethodSessionSubscribe, session: t.session, logicalID: info.LogicalID, tab: t.id, action: actCreate, draft: r.draft, input: input}, windowSubscription(t.session)))
 }

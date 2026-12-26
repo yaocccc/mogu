@@ -103,7 +103,7 @@ func TestRejectedBeforeSubmitReplyReleasesComposer(t *testing.T) {
 	x.setDraft("fresh")
 	failed := proto.OperationStatus{LogicalID: x.logicalID, OperationID: p.OperationID, State: "failed", NotDelivered: true, Reason: "not_accepted", Seq: 2}
 	drain(t, m, event(m, proto.EventSessionOperationChanged, failed))
-	require.That(t, x.editor.Value() == "first" && x.echo == nil && !x.sending, "rejection left a pending echo or locked the composer")
+	require.That(t, x.editor.Value() == "first" && len(x.echoes) == 0 && !x.sending, "rejection left a pending echo or locked the composer")
 	x.setDraft("after rejection")
 	select {
 	case reply := <-m.conn.Events():

@@ -225,7 +225,7 @@ func TestFirstSubscribeRejectsLostAuthority(t *testing.T) {
 			x.editor.SetValue("keep")
 			rejectFirstSend(t, m, d, info)
 			noQueuedRequest(t, d)
-			require.That(t, x.editor.Value() == "keep" && !x.sending && x.echo == nil && len(x.operations) == 0)
+			require.That(t, x.editor.Value() == "keep" && !x.sending && len(x.echoes) == 0 && len(x.operations) == 0)
 		})
 	}
 }

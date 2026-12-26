@@ -210,7 +210,7 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 		p.textBuf.Reset()
 		p.thinkBuf.Reset()
 		p.items = append(p.items, view.Item{
-			ID: id, Role: "tool", ToolID: id, ToolName: "tool",
+			ID: id, Role: "tool", ToolID: id,
 			MessageIndex: p.outputIdx, Running: true,
 		})
 	}

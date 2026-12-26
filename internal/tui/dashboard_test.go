@@ -316,7 +316,7 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	typeText(t, m, "draft text")
 	mustNotContain(t, m, "TODAY")
 	// A pending echo (just sent) replaces the blank draft.
-	tb.echo = &echo{text: "hello"}
+	tb.echoes = []*echo{{text: "hello"}}
 	tb.dirty = true
 	mustNotContain(t, m, "TODAY")
 	mustContain(t, m, "hello")

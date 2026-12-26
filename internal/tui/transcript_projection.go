@@ -13,6 +13,11 @@ import (
 func (m *Model) historyDisplayItems(t *tab) []view.Item {
 	m.rememberHistoryTail(t)
 	items := t.items()
+	for i, e := range t.echoes {
+		if !e.accepted {
+			items[len(t.snapshot.Items)+i].Role = render.SendingRole
+		}
+	}
 	base := t.snapshot.ItemBase
 	retry := base > 0 && t.historyFailed[historyTarget{index: -base}]
 	t.hasHistoryMarkers = false

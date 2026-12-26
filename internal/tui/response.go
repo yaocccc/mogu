@@ -155,16 +155,6 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 	if !m.receiptNotice(v) && (r.method == proto.MethodOperationsAcknowledge || r.method == proto.MethodOperationsGet) {
 		m.notice(line(v.State) + " · " + line(v.Reason) + " · " + line(v.OperationID))
 	}
-	if r.method == proto.MethodSessionSubmit {
-		if t.echo != nil && v.State == "accepted" && !t.echo.settings.active {
-			// Acceptance of a new turn may precede its native user item.
-			t.echo.acceptedOp = r.op
-			t.settleEcho()
-		} else {
-			t.echo = nil
-		}
-		t.dirty = true
-	}
 	return nil, nil
 }
 
@@ -209,14 +199,14 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	}
 	t.snapshot, t.ready, t.dirty = s, true, true
 	cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
-	if r.action == actCreate && r.input != nil && r.input == t.echo && t.sending && t.sendingOp == "" {
+	if r.action == actCreate && r.input != nil && r.input == t.setupInput() && t.sending && t.sendingOp == "" {
 		// The click froze the input and route. Only recheck session authority.
 		owner := t.routeOwner()
 		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || !t.writableOwner() ||
 			s.Meta.Availability != "" && s.Meta.Availability != "available" ||
 			owner == "" || owner == "mixed" || owner != r.input.settings.backend {
 			t.restoreInput(r.draft, r.input.images, r.input.handoff)
-			t.sending, t.echo = false, nil
+			t.sending, t.echoes = false, nil
 			m.notifyDraft(t, levelWarning, m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
 			return cmd, nil
 		}
@@ -384,6 +374,7 @@ func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 	// A second submit can still be awaiting admission when the first
 	// one moves this tab. Restore only the rejected input by operation ID.
 	if body, held := t.unsent[op]; held {
+		t.removeEcho(op)
 		if e.NotDelivered {
 			t.restoreInput(body.draft, body.images, body.handoff)
 			delete(t.unsent, op)
@@ -401,7 +392,7 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 	if r.method == proto.MethodSessionSubmit && !e.NotDelivered {
 		if t != nil {
 			m.holdOperation(t, r.op)
-			t.echo, t.dirty = nil, true
+			t.removeEcho(r.op)
 		}
 		return m.warn(m.tr("Input outcome unknown · not resent · ", "输入结果未知 · 未自动重发 · ") + m.keyLabel("mogu.session.pending") + " · " + line(e.Reason+" "+e.Message))
 	}
@@ -414,15 +405,16 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 			// An earlier receipt may already have consumed this body.
 			held, ok := t.unsent[r.op]
 			if !ok {
-				t.echo, t.dirty, t.sending = nil, true, false
+				t.sending = false
 				return nil
 			}
 			draft, images, handoff = held.draft, held.images, held.handoff
 			delete(t.unsent, r.op)
-		} else if t.echo != nil {
-			draft, images, handoff = t.echo.draft, t.echo.images, t.echo.handoff
+		} else if input := t.setupInput(); input != nil {
+			draft, images, handoff = input.draft, input.images, input.handoff
 		}
-		t.echo, t.dirty, t.sending = nil, true, false
+		t.removeEcho(r.op)
+		t.sending = false
 		t.restoreInput(draft, images, handoff)
 	}
 	notify := m.notify

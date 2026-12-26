@@ -111,10 +111,10 @@ export interface Tab {
   actionVersions?: Partial<Record<keyof SessionActions, number>> | null
   /** Composer text. */
   draft: string
-  /** Text being sent, shown until the transcript has it. */
+  /** Editor text held until the submission is registered for recovery. */
   pending: string
   /** Display only. Never saved as a draft or used to recover a send. */
-  firstEcho?: { operationId: string; text: string; images?: Image[]; from: number }
+  echoes: Map<string, { text: string; images?: Image[]; from?: number; runId?: string }>
   sending: boolean
   /** Finished, or began waiting for an answer, while viewed elsewhere. */
   unread: boolean
@@ -242,7 +242,7 @@ export function isDraft(tab: Tab | null | undefined): boolean {
 export function isEmptyTab(tab: Tab | null | undefined): boolean {
   if (!tab) return false
   // First-turn approval can precede both the ACK and any transcript item.
-  if (tab.pending || tab.firstEcho || tab.snapshot?.meta?.dialogs?.length || tab.snapshot?.meta?.busy) return false
+  if (tab.pending || tab.echoes?.size || tab.snapshot?.meta?.dialogs?.length || tab.snapshot?.meta?.busy) return false
   if (isDraft(tab)) return true
   return tab.phase === 'ready' && transcriptEnd(tab.snapshot) === 0 &&
     !pendingOperations(tab).some(op => op.state === 'send_attempting')
@@ -253,7 +253,7 @@ function directTabTitle(tab: Tab): string {
   const name = liveTitle(tab.snapshot?.meta) || liveTitle(live || tab.summary)
   if (name) return name
   const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
-  return (first || tab.firstEcho?.text || tab.pending || '').slice(0, 80)
+  return (first || tab.echoes?.values().next().value?.text || tab.pending || '').slice(0, 80)
 }
 
 export function knownTabTitle(tab: Tab): string {
@@ -325,6 +325,7 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
     draft: saved?.draft ?? '',
     handoff: saved?.handoff || undefined,
     pending: '',
+    echoes: new Map(),
     sending: false,
     unread: false,
     staged: saved?.staged ?? {},
@@ -782,7 +783,7 @@ function release(tab: Tab, quiet = false): void {
   r.calmSince = 0
   tab.session = ''
   tab.snapshot = null
-  tab.firstEcho = undefined
+  tab.echoes.clear()
   tab.phase = 'parked'
   if (!quiet) unsubscribe(handle)
 }
@@ -1041,12 +1042,66 @@ function lost(tab: Tab, quiet = false): void {
   }
 }
 
-function hasUserSince(snap: Snapshot, index: number): boolean {
-  for (let i = Math.max(0, index - (snap.itemBase ?? 0)); i < snap.items.length; i++) {
-    const item = snap.items[i]
-    if (item.role === 'user') return true
+// A submit reply or a change of editor ownership is not native acceptance.
+export function displayEchoes(tab: Tab | null) {
+  if (!tab?.echoes) return []
+  return Array.from(tab.echoes, ([operationId, echo]) => {
+    const state = tab.operations?.get(operationId)?.state ??
+      (tab.receipt?.operationId === operationId ? tab.receipt.state : undefined)
+    const sending = echo.from === undefined || state === 'registered' || state === 'send_attempting'
+    return { ...echo, operationId, sending }
+  })
+}
+
+// An injection can complete or leave pending before its native item arrives.
+// Its original run bridges that gap; if the run ends first, the new request
+// can still be waiting for its own verdict.
+function reconcileEchoes(tab: Tab, previous?: Snapshot['meta']) {
+  for (const [id, echo] of tab.echoes) {
+    if (echo.from === undefined) continue // still creating the session
+    const run = echo.runId
+    if (run && previous && previous.bindingEpoch !== tab.snapshot?.meta.bindingEpoch) {
+      tab.echoes.delete(id)
+      continue
+    }
+    if (run && (!tab.snapshot?.meta.busy || !tab.pendingIds?.has(run) || tab.operations?.get(run)?.state === 'unknown')) {
+      echo.runId = undefined
+    }
+    const own = tab.operations?.get(id)
+    if (own && (terminal(own) || own.state === 'unknown')) {
+      if (!echo.runId || own.state !== 'completed') tab.echoes.delete(id)
+    } else if (previous && !echo.runId && !tab.pendingIds?.has(id) && tab.receipt?.operationId !== id) {
+      // Only replacement metadata can settle an operation by omission.
+      tab.echoes.delete(id)
+    }
   }
-  return false
+}
+
+export function reconcileNativeEchoes(tab: Tab, snap: Snapshot) {
+  if (!tab.echoes?.size) return
+  const base = snap.itemBase ?? 0
+  let start = snap.items.length
+  for (const { from } of tab.echoes.values()) {
+    if (from !== undefined) start = Math.min(start, from - base)
+  }
+  for (let i = Math.max(0, start); i < snap.items.length && tab.echoes.size; i++) {
+    const item = snap.items[i]
+    if (item.role !== 'user' || item.deferredBytes || item.toolSummary) continue
+    let consumed = false
+    for (const [id, echo] of tab.echoes) {
+      if (echo.from === undefined || echo.from > base + i) continue
+      if ((item.text ?? '').trim() !== echo.text.trim()) continue
+      if ((item.images?.length ?? 0) !== (echo.images?.length ?? 0)) continue
+      if (echo.images?.some((image, j) => item.images?.[j]?.data !== image.data)) continue
+      // Only the oldest match consumes this row, even if the next patch
+      // repeats it. Unrelated echoes can still match earlier hydrated rows.
+      if (consumed) echo.from = base + i + 1
+      else {
+        tab.echoes.delete(id)
+        consumed = true
+      }
+    }
+  }
 }
 
 function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
@@ -1062,11 +1117,8 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
       if (m.actions[name] && !(sameTarget && previous?.actions?.[name])) tab.actionVersions[name] = ++actionVersion
     }
   }
+  if (tab.snapshot?.items !== snap.items) reconcileNativeEchoes(tab, snap)
   tab.snapshot = markRaw(snap)
-  // The echo ends at the first user item at or after the transcript end seen
-  // at send time, so older identical text and prepended pages do not settle it.
-  const echo = tab.firstEcho, base = snap.itemBase ?? 0
-  if (echo && (base > echo.from || hasUserSince(snap, echo.from))) tab.firstEcho = undefined
   if (m?.logicalId) {
     identify(tab, m.logicalId)
     if (!patch || patch.meta) {
@@ -1074,9 +1126,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
       tab.pendingIds = new Set(rows.map(op => op.operationId))
       for (const op of rows) mergeOperation(tab, op, false)
       if (tab.receipt && !tab.pendingIds.has(tab.receipt.operationId) && rt(tab).submittingId !== tab.receipt.operationId) tab.receipt = undefined
-      // A settled operation no longer waits for its native user item.
-      const op = tab.firstEcho?.operationId
-      if (op && !tab.pendingIds.has(op) && rt(tab).submittingId !== op) tab.firstEcho = undefined
+      reconcileEchoes(tab, previous)
       pruneOperations(tab)
     }
     tab.file = m.file || ''
@@ -1235,7 +1285,6 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   const previous = seen ?? (own && (tab.receipt?.state !== 'send_attempting' || tab.receipt.seq) ? tab.receipt : undefined)
   const newer = advances(previous, op)
   const current = newer ? op : previous!
-  if (tab.firstEcho?.operationId === op.operationId && (terminal(current) || current.state === 'unknown')) tab.firstEcho = undefined
   if (terminal(current)) tab.pendingIds?.delete(op.operationId)
   // A duplicate event is not evidence for re-adding an ID omitted by a snapshot.
   else if (newer && updateMembership && (!seen || seen.state !== op.state || (op.seq && seen.seq !== op.seq) || seen.reason !== op.reason)) {
@@ -1245,6 +1294,7 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (!op.seq && previous?.seq) op = {...op, seq:previous.seq}
   known.set(op.operationId, op)
   if (own) tab.receipt = terminal(op) ? undefined : op
+  if (terminal(op) || op.state === 'unknown') reconcileEchoes(tab)
   resolveSubmission(tab, op)
   pruneOperations(tab, op.operationId)
   if (op.state === 'failed') toast('warning', failureMessage(op.reason))
@@ -1324,6 +1374,7 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
       // A read may finish before the in-flight submit even registers.
       if (rt(tab).submittingId === id || before !== tab.operations?.get(id)) return
       if (tab.receipt?.operationId === id) tab.receipt = undefined
+      tab.echoes.delete(id)
       tab.pendingIds?.delete(id)
       // A lookup miss proves neither delivery nor rejection.
       if (tab.logicalId && submissionIds(tab.logicalId).includes(id)) {
@@ -1365,7 +1416,6 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
   { routeId, backendId, thinking, speed }: { routeId: string; backendId?: string; thinking?: string; speed?: string },
   originals?: Image[], commandOwner?: string): Promise<boolean> {
   const images = originals?.map(({ data, mimeType }) => ({ data, mimeType }))
-  if (!tab.snapshot?.meta?.busy) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
   const gen = connection.generation
   const staged = tab.staged
   const check = () => {
@@ -1373,8 +1423,11 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
   }
   let attempting = false
   let submitted = ''
+  let operationId = ''
   try {
+    operationId = newOperationId()
     if (!tab.session) {
+      tab.echoes.set(operationId, { text, images })
       if (!isDraft(tab) || tab.receipt) throw new Error(t('Session changed before sending', '发送前会话已改变'))
       await createSessionForTab(tab, routeId, thinking, check)
       await subscribeTab(tab)
@@ -1389,11 +1442,13 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
     if (m.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
       throw new Error(t('Session permissions changed before sending', '发送前会话权限已改变'))
     }
-    const operationId = newOperationId()
+    const runId = m.busy ? activeOperationId(tab) : undefined
     tab.receipt = { operationId, logicalId: m.logicalId, routeId, thinking, state: 'send_attempting' }
     submitted = operationId
     rt(tab).submittingId = operationId
-    if (tab.firstEcho?.operationId === '') tab.firstEcho.operationId = operationId
+    // Idle submits supersede the previous prompt. Injections share a live turn.
+    if (!m.busy) tab.echoes.clear()
+    tab.echoes.set(operationId, { text, images, from: transcriptEnd(tab.snapshot), runId })
     keepSubmission(tab.receipt, text, originals, handoff)
     delete rt(tab).creatingImages
     tab.pending = ''
@@ -1421,7 +1476,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
         if (!isOpen() || gen !== connection.generation) tab.isolated = true
         else tab.staged = staged
       }
-      if (tab.firstEcho?.operationId === submitted) tab.firstEcho = undefined
+      tab.echoes.delete(operationId)
       const rejected = attempting && e instanceof MoguError &&
         (e.local ? e.code === LocalCodes.NotConnected : e.notDelivered === true)
       if (rejected && !tab.operations?.has(submitted)) {
@@ -1449,6 +1504,16 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
   }
 }
 
+function activeOperationId(tab: Tab) {
+  const all = pendingOperations(tab)
+  const hasAccepted = all.some(op => op.state === 'accepted')
+  const active = all.filter(
+    op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId) && !hasAccepted),
+  )
+  const op = active.length === 1 ? active[0] : undefined
+  return op?.operationId && (op.state === 'send_attempting' || !uncertain(op)) ? op.operationId : undefined
+}
+
 /** Stop the run shown at invocation; never retry against a newer binding. */
 export async function abort(id: string): Promise<void> {
   const tab = getTab(id)
@@ -1456,13 +1521,7 @@ export async function abort(id: string): Promise<void> {
   const epoch = tab.snapshot?.meta.bindingEpoch
   const ref = { session: tab.session, ...(epoch !== undefined && { bindingEpoch: epoch }) }
   try {
-    const all = pendingOperations(tab)
-    const hasAccepted = all.some(op => op.state === 'accepted')
-    const active = all.filter(
-      op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId) && !hasAccepted),
-    )
-    const op = active.length === 1 ? active[0] : undefined
-    const target = op?.operationId && (op.state === 'send_attempting' || !uncertain(op)) ? op.operationId : undefined
+    const target = activeOperationId(tab)
     await call(Methods.SessionAbort, { ...ref, ...(target && { operation: target }) })
   } catch (e) {
     if (e instanceof MoguError && e.code === Codes.Unavailable && (e.reason === 'stale_binding' || e.reason === 'stale_operation')) {

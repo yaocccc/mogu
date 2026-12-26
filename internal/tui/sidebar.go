@@ -779,8 +779,8 @@ func (m *Model) openTitle(t *tab) string {
 			}
 		}
 	}
-	if t.echo != nil && len(t.snapshot.Items) == 0 {
-		return t.echo.text // the first message, while the session is created
+	if len(t.echoes) > 0 && len(t.snapshot.Items) == 0 {
+		return t.echoes[0].text // the first message, while the session is created
 	}
 	return ""
 }

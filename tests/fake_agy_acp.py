@@ -624,6 +624,15 @@ class FakeACPAgent:
             if self.overlap_id is not None and text != "reject-pre":
                 self.send({"jsonrpc": "2.0", "id": self.overlap_id, "result": {"stopReason": "end_turn"}})
                 self.overlap_id = None
+            if text == "overlap:tool":
+                self.overlap_id = req_id
+                args = {"command": "echo ok"}
+                calls = [("X", "run_command", json.dumps(args))]
+                self.store.append_steps(sid, [(14, 3, make_user_payload(text), None),
+                                              (15, 3, make_planner_payload("", "", calls), None)], preview=text)
+                self._emit_update(sid, {"sessionUpdate": "tool_call", "toolCallId": "X", "title": "run_command",
+                                        "kind": "execute", "status": "in_progress", "rawInput": args})
+                return
             if text == "overlap:start":
                 self.overlap_id = req_id
                 reply = "awaiting another prompt"
@@ -681,6 +690,23 @@ class FakeACPAgent:
         if text == "error-mid":
             self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "started"}})
             self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": "internal error"}})
+            return
+
+        if text.startswith("overlap:finish:"):
+            gate = text.split(":", 2)[2]
+            update = {"sessionUpdate": "tool_call_update", "toolCallId": "X"}
+            self._emit_update(sid, {**update, "status": "in_progress"})
+            output = "tool-output-ok"
+            self._emit_update(sid, {**update, "status": "completed", "content": [
+                {"type": "content", "content": {"type": "text", "text": output}}]})
+            while not self.cancel_event.is_set() and not os.path.exists(gate):
+                time.sleep(0.01)
+            reply = "done-tool:X"
+            self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+            result = make_tool_payload("X", "run_command", json.dumps({"command": "echo ok"}), output)
+            self.store.append_steps(sid, [(14, 3, make_user_payload(text), None), (132, 3, result, None),
+                                          (15, 3, make_planner_payload(reply), None)], preview=text)
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             return
 
         if text.startswith(("hold:", "usage-hold:")):

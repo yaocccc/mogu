@@ -69,9 +69,12 @@ func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
 func (m *Model) submitStep(t *tab, input *echo) step {
 	input.from = t.snapshot.ItemBase + len(t.snapshot.Items)
 	input.source = t.logicalID
+	if t.meta().Busy {
+		input.run = t.runningOperation()
+	}
 	settings := input.settings
 	op := operationID()
-	t.sendingOp = op
+	t.sendingOp, input.op = op, op
 	maputil.Put(&t.unsent, op, *input)
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: settings.route, Thinking: settings.thinking, State: "submitting"})
 	p := proto.SubmitParams{Speed: settings.speed, Session: t.session, RouteID: settings.route, Thinking: settings.thinking, OperationID: op, Text: input.text, Images: input.wireImages, Handoff: input.handoff}
@@ -243,16 +246,13 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 	if id := t.sendingOp; id != "" && !pending[id] && t.operations[id].State != "submitting" {
 		// This input was observed by the daemon and is no longer pending.
 		// Its late reply must not own the editor for another operation.
-		t.sending, t.sendingOp, t.echo = false, "", nil
+		t.sending, t.sendingOp, t.dirty = false, "", true
 	}
 	for id := range t.operations {
 		if pending[id] || id == t.sendingOp {
 			continue
 		}
 		delete(t.operations, id)
-		if t.echo != nil && t.echo.acceptedOp == id {
-			t.echo, t.dirty = nil, true
-		}
 		// Absence settles the pending UI, not the delivery outcome. A
 		// delayed terminal receipt can still return a held draft once.
 		_, held := t.unsent[id]
@@ -261,7 +261,20 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 			cmds = append(cmds, m.queryOperation(t, id, false))
 		}
 	}
+	t.removeEchoes(func(e *echo) bool {
+		if e.run != "" && (!pending[e.run] || !t.meta().Busy) {
+			return t.endEchoRun(e)
+		}
+		return e.run == "" && e.op != "" && t.operations[e.op].State == ""
+	})
 	return tea.Batch(cmds...)
+}
+
+// An injection can complete ahead of its native row. When its run ends,
+// retire it, but let a still-outstanding prompt continue on its own.
+func (t *tab) endEchoRun(e *echo) bool {
+	e.run = ""
+	return t.operations[e.op].State == ""
 }
 
 var unsentReasons = map[string]text{
@@ -302,8 +315,23 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 		return nil
 	}
 	t.rememberStatus(s)
-	if t.echo != nil && t.echo.acceptedOp != "" && t.echo.acceptedOp == s.OperationID && s.State != "accepted" {
-		t.echo, t.dirty = nil, true
+	t.removeEchoes(func(e *echo) bool {
+		if e.run == s.OperationID && !isActiveRunState(s.State) {
+			return t.endEchoRun(e)
+		}
+		if e.op != s.OperationID || s.State == "registered" || s.State == "send_attempting" {
+			return false
+		}
+		if s.State == "accepted" || s.State == "completed" && e.run != "" {
+			if !e.accepted {
+				e.accepted, t.dirty = true, true
+			}
+			return false
+		}
+		return true
+	})
+	if s.State == "accepted" {
+		t.settleEcho()
 	}
 	_, tracked := t.operations[s.OperationID]
 	body, held := t.unsent[s.OperationID]
@@ -315,9 +343,8 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 	case "failed", "interrupted_unsent", "completed", "acknowledged":
 		delete(t.operations, s.OperationID)
 		if t.sendingOp == s.OperationID {
-			// A terminal event can precede the submit reply. Retire only its
-			// own echo, so the late reply cannot capture a newer send.
-			t.sending, t.sendingOp, t.echo, t.dirty = false, "", nil, true
+			// Retire editor ownership independently of the transcript echo.
+			t.sending, t.sendingOp, t.dirty = false, "", true
 		}
 		if s.NotDelivered && (s.State == "failed" || s.State == "interrupted_unsent") && (held || uncertain) {
 			if uncertain {
@@ -517,8 +544,8 @@ func (m *Model) detachInput(t *tab) {
 		m.holdOperation(t, t.sendingOp)
 	case t.creating || t.sending:
 		// Create/subscription, before building the submit step.
-		if t.echo != nil {
-			t.restoreInput(t.echo.draft, t.echo.images, t.echo.handoff)
+		if e := t.setupInput(); e != nil {
+			t.restoreInput(e.draft, e.images, e.handoff)
 		}
 		if t.creating {
 			m.releaseCreation(t)
@@ -529,5 +556,5 @@ func (m *Model) detachInput(t *tab) {
 			m.holdOperation(t, id)
 		}
 	}
-	t.sending, t.creating, t.sendingOp, t.echo = false, false, "", nil
+	t.sending, t.creating, t.sendingOp, t.echoes = false, false, "", nil
 }

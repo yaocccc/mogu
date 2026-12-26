@@ -289,6 +289,63 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 	require.That(t, errCompact != nil, "compact must be rejected")
 }
 
+func TestAgyWireOverlapTool(t *testing.T) {
+	base := t.TempDir()
+	state, root, cwd := filepath.Join(base, "state"), filepath.Join(base, ".gemini", "antigravity-cli"), filepath.Join(base, "work")
+	require.NoError(t, os.MkdirAll(cwd, 0o700))
+	f, stop := startAgyFixture(t, state, root, cwd)
+	c := f.connect(t)
+	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+	route := findRoute(t, pv.Routes, "agy", "gemini-4-neon").RouteID
+	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, Thinking: "high"})
+	h := opened.Session.Session
+	c.snapshot(h)
+
+	gate := filepath.Join(base, "gate")
+	first, second := "overlap:tool", "overlap:finish:"+gate
+	submit := func(id, text string) {
+		callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: h, OperationID: id, RouteID: route, Thinking: "high", Text: text,
+		})
+	}
+	submit("tool-a", first)
+	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && len(s.Items) == 2 && s.Items[1].ToolID == "X" && s.Items[1].Running && !s.Items[1].HasResult
+	})
+	submit("tool-b", second)
+	completed := func(it view.Item) bool {
+		return it.Role == "tool" && it.HasResult && strings.Contains(it.Text, "tool-output-ok")
+	}
+	check := func(stage string, s proto.Snapshot, size int) {
+		items := s.Items
+		var args map[string]string
+		if len(items) != size || items[0].Role != "user" || items[0].Text != first ||
+			!completed(items[1]) || items[1].Running || items[1].Error || items[1].ToolID != "X" || items[1].ToolName != "run_command" ||
+			json.Unmarshal(items[1].Arguments, &args) != nil || args["command"] != "echo ok" ||
+			items[2].Role != "user" || items[2].Text != second ||
+			(size == 4 && (items[3].Role != "assistant" || items[3].Text != "done-tool:X")) {
+			t.Errorf("%s: want user A, completed tool X, user B and any final reply; got %+v", stage, items)
+		}
+	}
+	live := c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && slices.ContainsFunc(s.Items, completed)
+	})
+	check("live", live, 3)
+	require.NoError(t, os.WriteFile(gate, nil, 0o600))
+	stable := c.until(h, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && slices.ContainsFunc(s.Items, completed)
+	})
+	check("stable", stable, 4)
+	_ = c.c.CloseNow()
+	stop()
+
+	cold, _ := startAgyFixture(t, state, root, cwd)
+	cc := cold.connect(t)
+	reopened := callResult[proto.SessionOpened](cc, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: opened.Session.LogicalID})
+	require.That(t, reopened.Session.Phase == proto.PhaseCold, reopened.Session)
+	check("cold", cc.snapshot(reopened.Session.Session), 4)
+}
+
 func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")

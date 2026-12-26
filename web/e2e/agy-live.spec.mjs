@@ -2,7 +2,8 @@
 // prompt arrives on the same session. Waiting for idle would deadlock here.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { browserFixture, observeSubmissions, send } from './helpers.mjs'
 
 const site = browserFixture()
@@ -31,5 +32,31 @@ test('busy Enter overlaps an agy prompt without cancelling or starting another s
   assert.deepEqual(prompts.map(p => p.prompt[0].text), ['overlap:start', 'continue now'])
   assert.equal(prompts[0].sessionId, prompts[1].sessionId)
   assert.ok(!trace.some(row => row.event === 'session/cancel'))
+  assert.deepEqual(errors, [])
+})
+
+test('a tool finishing across an injected prompt updates one card above it', async t => {
+  const { page, context, errors } = await site.open()
+  t.after(() => context.close())
+  await page.getByTestId('model-button').click()
+  await page.locator('[data-backend="agy"][data-model="gemini-4-neon"]').click()
+  await send(page, 'overlap:tool')
+  const transcript = page.getByTestId('transcript')
+  const card = transcript.getByTestId('tool-card')
+  await transcript.locator('[data-tool="run_command"][data-status="running"]').waitFor()
+  const gate = join(process.env.MOGU_E2E, 'finish-tool')
+  await send(page, `overlap:finish:${gate}`)
+  await transcript.locator('[data-tool="run_command"][data-status="done"]').waitFor()
+  assert.equal(await card.count(), 1)
+  const prompt = transcript.getByText(`overlap:finish:${gate}`, { exact: true })
+  await prompt.waitFor()
+  assert.ok((await card.boundingBox()).y < (await prompt.boundingBox()).y)
+  const open = await card.getAttribute('data-open')
+  await card.getByTestId('tool-toggle').click()
+  assert.equal(await card.getAttribute('data-open'), String(open !== 'true'))
+  writeFileSync(gate, '', { flag: 'wx', mode: 0o600 })
+  await transcript.getByText('done-tool:X').waitFor()
+  await page.getByTestId('stop').waitFor({ state: 'hidden' })
+  assert.equal(await card.count(), 1)
   assert.deepEqual(errors, [])
 })

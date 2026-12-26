@@ -398,8 +398,8 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 			}
 		}
 		t.snapshot.Items[i] = item
-		t.settleEcho()
 	}
+	t.settleEcho()
 	t.deferred, t.dirty = nil, true
 	return nil
 }

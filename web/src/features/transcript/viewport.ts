@@ -81,7 +81,7 @@ function resolve(content: HTMLElement, blocks: Block[], anchor: Anchor) {
 /** Follow and reading position belong to the viewport, not to history
  * requests. The same scrollport can serve several sessions and recordings. */
 export function useViewport(
-  viewport: Ref<SessionViewport>, blocks: Ref<Block[]>, pending: Ref<string>, tail: Ref<readonly unknown[]>,
+  viewport: Ref<SessionViewport>, blocks: Ref<Block[]>, submitting: Ref<boolean>, tail: Ref<readonly unknown[]>,
   measureSoon: () => void,
 ) {
   const scroller = useTemplateRef<HTMLElement>('scroller')
@@ -244,10 +244,10 @@ export function useViewport(
   })
   watch([viewport, blocks, tail], ([next], [old]) => render(next !== old), { flush: 'post' })
 
-  // A routed send can move into the operation ledger in the same tick.
+  // Follow each new send, even an image-only message or a repeated prompt.
   // A background send becoming visible on a tab switch isn't a new send.
-  watch([viewport, pending], ([session, text], [oldSession, old]) => {
-    if (session !== oldSession || !text || old) return
+  watch([viewport, submitting], ([session, started], [oldSession, old]) => {
+    if (session !== oldSession || !started || old) return
     nextTick(() => { if (viewport.value === session) toBottom() })
   }, { flush: 'sync' })
 

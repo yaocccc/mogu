@@ -504,16 +504,17 @@ func (m *Model) send() tea.Cmd {
 	}
 	t.pendingPlugin = nil // a later submission supersedes pending plugin results
 	t.sending = true
-	t.echo = &echo{settings: settings, text: text, draft: draft, from: -1, images: t.images, wireImages: images, handoff: t.handoffDraft}
+	input := &echo{settings: settings, text: text, draft: draft, from: -1, images: t.images, wireImages: images, handoff: t.handoffDraft}
+	t.echoes = append(t.echoes, input)
 	t.setDraft("")
 	t.images = nil
 	t.recall = -1
 	t.follow = true
 	t.dirty = true
 	if t.session == "" {
-		return m.create(t, draft)
+		return m.create(t, input)
 	}
 
-	send := m.submitStep(t, t.echo)
+	send := m.submitStep(t, input)
 	return m.call(send.r, send.p)
 }

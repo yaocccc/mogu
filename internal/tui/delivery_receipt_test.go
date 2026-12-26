@@ -21,10 +21,22 @@ func TestDirectReceiptsDoNotRenderExtraMessages(t *testing.T) {
 		op.Seq++
 		x.snapshot.Meta.PendingOperations = []proto.OperationStatus{op}
 		drain(t, m, m.reconcileOperations(x))
-		require.That(t, !m.canReviewReceipts(x) && x.echo == nil, state)
+		require.That(t, !m.canReviewReceipts(x), state)
+		if state == "completed" {
+			require.That(t, len(x.echoes) == 0, state)
+			mustNotContain(t, m, "private pending")
+		} else {
+			require.That(t, len(x.items()) == 1 && x.items()[0].Text == "private pending message", state)
+			mustContain(t, m, "private pending")
+		}
+		if state == "send_attempting" {
+			mustContain(t, m, "正在发送…")
+		} else {
+			mustNotContain(t, m, "正在发送…")
+		}
 		for _, w := range []int{32, 90} {
 			m.update(tea.WindowSizeMsg{Width: w, Height: 16})
-			mustNotContain(t, m, "private pending", "排队中", "继续未发送", "alt+up")
+			mustNotContain(t, m, "排队中", "继续未发送", "alt+up")
 		}
 	}
 	noQueuedRequest(t, d)

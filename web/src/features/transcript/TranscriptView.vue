@@ -3,12 +3,12 @@ import { buildBlocks, type Block, type BlockLayout } from './blocks'
 import { narrow } from '@/lib/media'
 import { computed, watch } from 'vue'
 import { COLUMN_CLASS, type TranscriptProps } from '@/ext'
-import { activeTab, sessionViewport, tabBySession } from '@/stores/sessions'
+import { activeTab, displayEchoes, sessionViewport, tabBySession } from '@/stores/sessions'
 import { useHistory, useLiveTail } from './history'
 import { useViewport } from './viewport'
 import HistoryControl from './HistoryControl.vue'
 import { t } from '@/lib/i18n'
-import { Icon } from '@/ui'
+import { Icon, Spinner } from '@/ui'
 import InlineDialogs from '@/features/dialogs/InlineDialogs.vue'
 import { ui } from '@/stores/ui'
 import { recordRun, runStatsFor } from './stats'
@@ -32,7 +32,8 @@ const props = withDefaults(defineProps<TranscriptProps>(), { readonly: false, se
 
 const tab = computed(() => (props.readonly ? null : (tabBySession(props.session) ?? (props.session ? null : activeTab.value))))
 const meta = computed(() => tab.value?.snapshot?.meta)
-const pending = computed(() => tab.value?.firstEcho?.text ?? tab.value?.pending ?? '')
+const echoes = computed(() => displayEchoes(tab.value))
+const submitting = computed(() => !!tab.value?.sending)
 
 // ---- layout ----
 
@@ -51,7 +52,6 @@ const blocks = computed(() => layout.value.blocks)
 function isBoundary(block?: Block) {
   return block?.kind === 'user' || block?.kind === 'system'
 }
-const hasPending = computed(() => !!(pending.value || tab.value?.firstEcho?.images?.length))
 
 // ---- run stats ----
 
@@ -80,10 +80,10 @@ const viewport = computed(() => {
 const tail = computed(() => {
   const { items, itemBase } = transcript.value
   const last = items[items.length - 1]
-  return [itemBase + items.length, last?.id, last?.text?.length ?? 0, pending.value.length, meta.value?.busy] as const
+  return [itemBase + items.length, last?.id, last?.text?.length ?? 0, echoes.value.length, echoes.value.at(-1)?.operationId, meta.value?.busy] as const
 })
 const { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey, onCodeFold } =
-  useViewport(viewport, blocks, pending, tail, () => measureSoon())
+  useViewport(viewport, blocks, submitting, tail, () => measureSoon())
 const measureSoon = useHistory(tab, scroller, following)
 </script>
 
@@ -117,7 +117,7 @@ const measureSoon = useHistory(tab, scroller, following)
           <UserMessage v-else-if="block.kind === 'user'" :block="block" :tab="tab" :session="session" :readonly="readonly" />
           <TurnView
             v-else-if="block.kind === 'turn'" :block="block" :tab="tab" :session="session" :readonly="readonly" :run-stats="runStats"
-            :before-boundary="isBoundary(blocks[i + 1]) || (i === blocks.length - 1 && hasPending)"
+            :before-boundary="isBoundary(blocks[i + 1]) || (i === blocks.length - 1 && echoes.length > 0)"
             :class="isBoundary(blocks[i - 1]) && '[&>*:first-child]:mt-0'"
           />
           <SystemView v-else-if="block.kind === 'system'" :key="tab?.id || session" :block="block" :scope="systemScope" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
@@ -126,9 +126,12 @@ const measureSoon = useHistory(tab, scroller, following)
         <!-- Keep the refresh in the normal viewport-driven chunk queue without a visible skeleton. -->
         <div v-if="refreshing" class="mg-history-stub" :data-history-index="refreshing.index" aria-busy="true" />
         <template v-if="tab && !readonly">
-          <div v-if="hasPending" class="mb-6 flex flex-col items-end gap-1.5" data-testid="pending">
-            <ImageStrip v-if="tab.firstEcho?.images?.length" :images="tab.firstEcho.images" align="right" />
-            <div v-if="pending" class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble bg-user px-4 py-2 text-body opacity-70 sm:max-w-[80%]">{{ pending }}</div>
+          <div v-for="echo in echoes" :key="echo.operationId" class="mb-6 flex flex-col items-end gap-1.5" data-testid="pending">
+            <ImageStrip v-if="echo.images?.length" :images="echo.images" align="right" :class="echo.sending && 'opacity-60'" />
+            <div v-if="echo.text" class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble bg-user px-4 py-2 text-body sm:max-w-[80%]" :class="echo.sending && 'opacity-60'">{{ echo.text }}</div>
+            <span v-if="echo.sending" role="status" class="flex items-center gap-1.5 text-caption text-muted">
+              <Spinner /> {{ t('Sending…', '正在发送…') }}
+            </span>
           </div>
           <InlineDialogs :tab="tab" :session="tab.session" :readonly="false" />
         </template>

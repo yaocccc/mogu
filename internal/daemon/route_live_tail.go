@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 
@@ -14,14 +15,15 @@ const (
 	liveTailBytes = 8 << 20
 )
 
-// parts indexes one actor-owned buffer. All but the last range are sealed;
-// only its final cumulative frame is rewritten on a delta. base is the
-// absolute message count before the frame, even after window eviction.
+// parts indexes one actor-owned buffer. A delta rewrites the last range,
+// but can update a tool declared in an earlier request. base is the absolute
+// message count before the frame, even after window eviction.
 type livePart struct {
 	base, rows, bytes int
 	turn, title       string
 	through           string   // verified terminal handoff, never set by a retry start
 	prompt            [32]byte // ephemeral request prompt match, not delivery evidence
+	request           bool
 	promptSeen        bool
 	interrupted       bool
 	scoped            bool
@@ -109,8 +111,8 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
 		if p.scoped && p.turn != "" && v.ID != "" && v.ToolID == "" && v.Role != "tool" {
 			v.ID = p.turn + ":" + v.ID
 		}
-		if v.ToolID != "" && v.HasResult {
-			l.removeRunningTool(f, v.ToolID)
+		if v.ToolID != "" && (p.request || v.HasResult) && l.updateEarlierTool(f, v) {
+			continue
 		}
 		l.appendItem(f, p, v, p.base-stable)
 	}
@@ -131,16 +133,30 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
 	l.limit(f)
 }
 
-// A result can arrive in a different retry fragment from its running
-// overlay. Compact only the actor-owned rows of this unsettled execution.
-func (l *routeLive) removeRunningTool(f *driver.LiveFrame, id string) {
-	end := len(f.Items) - l.current().rows
+// Overlapping requests can split a call and its updates across prompts.
+// Keep the original card even if the first request already stopped running.
+// Ordinary retries instead replace running overlays at the result position.
+func (l *routeLive) updateEarlierTool(f *driver.LiveFrame, next session.Item) bool {
+	current := l.current()
+	end := len(f.Items) - current.rows
 	for i := len(l.parts) - 2; i >= 0 && l.parts[i].through == ""; i-- {
 		p := &l.parts[i]
 		start := end - p.rows
 		for j := end - 1; j >= start; j-- {
 			v := f.Items[j]
-			if v.Running && v.ToolID == id {
+			if v.ToolID != next.ToolID {
+				continue
+			}
+			if current.request && p.request {
+				next.ID = v.ID
+				next.ToolName = cmp.Or(next.ToolName, v.ToolName)
+				next.Text = cmp.Or(next.Text, v.Text)
+				if session.ApplyToolUpdate(&f.Items[j], next) {
+					p.bytes += liveItemBytes(f.Items[j]) - liveItemBytes(v)
+				}
+				return true
+			}
+			if v.Running && next.HasResult {
 				p.rows--
 				p.bytes -= liveItemBytes(v)
 				f.Items = slices.Delete(f.Items, j, j+1)
@@ -148,6 +164,7 @@ func (l *routeLive) removeRunningTool(f *driver.LiveFrame, id string) {
 		}
 		end = start
 	}
+	return false
 }
 
 // Both a cumulative replay and a history handoff must honor the same tool
