@@ -226,6 +226,26 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
+  it('lets only keyed sections keep their expansion across card updates', async () => {
+    const env = await setup()
+    const { dash } = await import('../dashboard/state')
+    function publish(revision: number) {
+      dash.data = { revision, pluginCards: [{ ...card, blocks: [
+        { kind: 'section', label: 'Item ' + revision, collapsed: true },
+        { kind: 'section', key: 'stable', label: 'More', collapsed: true },
+      ] }] }
+    }
+    publish(2)
+    const w = mount(env.dashboard, { props: { tab: env.tab } })
+    const sections = () => w.get('[data-testid="widget-card:example.items"]').findAll('details')
+    for (const section of sections()) section.element.open = true
+    publish(3)
+    await nextTick()
+    expect(sections()[0].text()).toContain('Item 3')
+    expect(sections().map(section => section.element.open)).toEqual([false, true])
+    w.unmount()
+  })
+
   it('does not retarget a leaf click when an opaque ID changes during an update', async () => {
     const env = await setup()
     const { dash } = await import('../dashboard/state')
