@@ -99,12 +99,17 @@ test('transcript rendering, details, following and performance', async (t) => {
   // are never part of a text selection.
   const turn = transcript.locator('[data-role="assistant"]', { has: page.getByTestId('message-actions') }).first()
   const actions = turn.getByTestId('message-actions')
+  // hover() can scroll a partially visible reply into view. Finish that
+  // scroll before measuring absolute coordinates, not during the assertion.
+  const hoverReply = turn.locator('[data-role="reply"]').first()
+  await hoverReply.scrollIntoViewIfNeeded()
+  await afterLayout(page)
   await page.mouse.move(2, 2)
   await poll(async () => (await actions.evaluate(el => getComputedStyle(el).opacity)) === '0', 2000, 'timed out: actions hidden')
   const restBox = await actions.boundingBox()
   const rest = await actions.evaluate((el) => ({ opacity: getComputedStyle(el).opacity, select: getComputedStyle(el).userSelect, events: getComputedStyle(el).pointerEvents }))
   assert.deepEqual(rest, { opacity: '0', select: 'none', events: 'none' }, 'actions are hidden until hovered')
-  await turn.locator('[data-role="reply"]').first().hover()
+  await hoverReply.hover()
   await poll(async () => (await actions.evaluate((el) => getComputedStyle(el).opacity)) === '1', 2000, 'timed out: hover shows the actions')
   const hoverBox = await actions.boundingBox()
   assert.deepEqual([hoverBox.x, hoverBox.y], [restBox.x, restBox.y], 'showing the actions moves nothing')
