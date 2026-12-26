@@ -43,8 +43,18 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	idx, err := catalog.Open(f.root+"/state", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
-	m, err := idx.NativeRef(ctx, meta.LogicalID)
-	require.NoError(t, err)
+	waitNative := func(id string) catalog.NativeRef {
+		t.Helper()
+		var ref catalog.NativeRef
+		waitFor(t, 5*time.Second, "native binding for "+id, func() bool {
+			var err error
+			ref, err = idx.NativeRef(ctx, id)
+			require.NoError(t, err)
+			return ref != (catalog.NativeRef{})
+		})
+		return ref
+	}
+	m := waitNative(meta.LogicalID)
 	history, err := src.ReadHistory(ctx, m.Key, driver.Span{})
 	require.NoError(t, err)
 	// Simulate the native writer recording a name, not a local Mogu alias.
@@ -76,8 +86,8 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	require.That(t, op.State == "accepted" && op.LogicalID == next.LogicalID && next.LogicalID != meta.LogicalID, op)
 	poll("first")
 	require.That(t, callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, req) == op, "replay changed receipt")
-	member, err := idx.NativeRef(ctx, next.LogicalID)
-	require.That(t, err == nil && member.Instance == "other" && member.Key != m.Key, err, member)
+	member := waitNative(next.LogicalID)
+	require.That(t, member.Instance == "other" && member.Key != m.Key, member)
 	target, err := dst.ReadHistory(ctx, member.Key, driver.Span{})
 	require.NoError(t, err)
 	require.That(t, len(target.Records) == 2, "duplicate or missing target prompt")
