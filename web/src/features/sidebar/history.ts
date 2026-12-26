@@ -43,24 +43,22 @@ export const keyOf = (s: { logicalId?: string; file: string }) => s.logicalId ? 
 export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, hidden = false): HistoryRow[] {
   const hiddenKeys = new Set(live?.filter(x => x.hidden).map(keyOf))
   if (!hidden && hiddenKeys.size) list = list.filter(x => !hiddenKeys.has(keyOf(x)))
-  const byFile = new Map(list.map((s) => [keyOf(s), s]))
+  const remaining = new Set(list.map(keyOf))
   const liveByFile = new Map((live ?? []).filter(keyOf).map((l) => [keyOf(l), l]))
   const children = new Map<string, SessionSummary[]>()
   const roots: SessionSummary[] = []
   for (const s of list) {
     const parent = s.parentLogicalId ? 'id:' + s.parentLogicalId : s.parentFile
-    if (parent && parent !== keyOf(s) && byFile.has(parent)) {
+    if (parent && parent !== keyOf(s) && remaining.has(parent)) {
       const arr = children.get(parent) ?? []
       arr.push(s)
       children.set(parent, arr)
     } else roots.push(s)
   }
   const out: HistoryRow[] = []
-  const seen = new Set<string>()
   const walk = (s: SessionSummary, depth: number) => {
     const key = keyOf(s)
-    if (seen.has(key)) return
-    seen.add(key)
+    if (!remaining.delete(key)) return
     const l = liveByFile.get(key)
     out.push({
       summary: s,
