@@ -46,10 +46,11 @@ func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 // StorageRoot returns the pinned canonical native storage directory.
 func (d *Driver) StorageRoot() string { return d.store.Scope().Root() }
 
-// DirectoryTrustScope opts only this registered adapter into isolated
-// per-backend directory trust under mogud.json's backendTrust.agy. The binding
-// marks unambiguous one-time permission requests with CanApproveOnce and
-// rechecks them on Answer without ever sending allow_always.
+// DirectoryTrustScope opts only this registered adapter into Mogu approval
+// trust (global trustAll/trustedDirectories first, then backendTrust.agy,
+// plus in-memory per-session trust). The binding marks unambiguous one-time
+// permission requests with CanApproveOnce and rechecks them on Answer without
+// ever sending allow_always.
 func (d *Driver) DirectoryTrustScope(owner driver.Driver) string {
 	if d != nil && owner == d {
 		return store.Kind

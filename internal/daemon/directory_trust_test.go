@@ -5,14 +5,13 @@ package daemon
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestDirectoryTrustConfig(t *testing.T) {
+func TestTieredTrustConfig(t *testing.T) {
 	state, root := t.TempDir(), t.TempDir()
 	path := filepath.Join(state, proto.DaemonConfigFile)
 	set := func(data string) {
@@ -22,117 +21,76 @@ func TestDirectoryTrustConfig(t *testing.T) {
 	mkdir := func(name string) trustDirectory {
 		t.Helper()
 		dir := filepath.Join(root, name)
-		require.NoError(t, os.Mkdir(dir, 0700))
+		require.NoError(t, os.MkdirAll(dir, 0700))
 		return bindTrustDirectory(dir)
 	}
-	a, b, child := mkdir("work"), mkdir("work-2"), mkdir("work/child")
-	require.That(t, !a.trusted(state), "missing config granted trust")
-	set(`{"backends":[],"listen":"127.0.0.1:8765","trustAll":false,"TrustedDirectories":[]}`)
-	errs := make(chan error, 3)
-	for _, d := range []trustDirectory{a, b, a} {
-		go func() { errs <- d.save(state) }()
-	}
-	for range 3 {
-		require.NoError(t, <-errs)
-	}
-	cfg, err := LoadConfig(state)
-	require.NoError(t, err)
-	require.That(t, !cfg.TrustAll && cfg.Backends != nil && len(cfg.Backends) == 0 && len(cfg.TrustedDirectories) == 2 && slices.Equal([]string(cfg.Listen), []string{"127.0.0.1:8765"}), cfg)
-	require.That(t, a.trusted(state) && b.trusted(state) && !child.trusted(state) && !bindTrustDirectory(root).trusted(state), cfg)
-	require.NoError(t, os.Rename(a.path, a.path+".old"))
-	mkdir("work")
-	require.That(t, !a.current() && !a.trusted(state) && a.save(state) != nil, "replacement inherited live writer")
+
+	work := mkdir("work")
+	child := mkdir("work/child")
+	other := mkdir("work-2")
+
+	// Missing config grants nothing.
+	require.That(t, !work.trustedFor(state, "alpha") && !work.trustedFor(state, "beta"), "missing config granted trust")
+
+	// 1. Global trustAll has highest precedence: covers ALL opted-in backends
+	//    even when backendTrust explicitly sets trustAll: false and even without a pinned path.
+	set(`{"trustAll":true,"trustedDirectories":[],"backendTrust":{"alpha":{"trustAll":false,"trustedDirectories":[]},"beta":{"trustAll":false,"trustedDirectories":[]}}}`)
+	require.That(t, work.trustedFor(state, "alpha") && child.trustedFor(state, "alpha") && work.trustedFor(state, "beta") && other.trustedFor(state, "beta"), "global trustAll did not override backend config")
+	require.That(t, (trustDirectory{}).trustedFor(state, "alpha") && (trustDirectory{}).trustedFor(state, "beta"), "global trustAll ignored unpinned dir")
+	require.That(t, !(trustDirectory{}).trustedFor(state, ""), "empty scope must never match")
+
+	// 2. Global trustedDirectories applies to ALL opted-in backends for exact canonical paths only.
+	set(`{"trustAll":false,"trustedDirectories":["` + work.path + `"],"backendTrust":{"alpha":{"trustAll":false},"beta":{"trustAll":false}}}`)
+	require.That(t, work.trustedFor(state, "alpha") && work.trustedFor(state, "beta"), "global trustedDirectories did not cover all backends")
+	require.That(t, !child.trustedFor(state, "alpha") && !other.trustedFor(state, "beta"), "global trustedDirectories leaked to child or other dir")
 	link := filepath.Join(root, "alias")
-	require.NoError(t, os.Symlink(b.path, link))
-	require.That(t, bindTrustDirectory(link).path == "", "symlink offered")
-	set(`{"trustAll":true}`)
-	require.That(t, child.trusted(state) && b.trusted(state), "global switch ignored")
-	set(`{}`)
-	require.That(t, !b.trusted(state), "revoked grant reused")
+	require.NoError(t, os.Symlink(work.path, link))
+	require.That(t, bindTrustDirectory(link).path == "", "symlink bound as canonical trust directory")
+
+	// 3. Backend-level backendTrust.<scope>.trustAll applies ONLY to that scope (even unpinned).
+	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"alpha":{"trustAll":true,"trustedDirectories":[]},"beta":{"trustAll":false,"trustedDirectories":[]}}}`)
+	require.That(t, work.trustedFor(state, "alpha") && child.trustedFor(state, "alpha") && (trustDirectory{}).trustedFor(state, "alpha"), "backend trustAll ignored")
+	require.That(t, !work.trustedFor(state, "beta") && !other.trustedFor(state, "beta") && !(trustDirectory{}).trustedFor(state, "beta"), "other backend inherited alpha trustAll")
+
+	// 4. Backend-level backendTrust.<scope>.trustedDirectories applies ONLY to that scope and exact dir.
+	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"alpha":{"trustedDirectories":["` + work.path + `"]},"beta":{"trustedDirectories":["` + other.path + `"]}}}`)
+	require.That(t, work.trustedFor(state, "alpha") && !child.trustedFor(state, "alpha"), "alpha backend dir trust broken")
+	require.That(t, !work.trustedFor(state, "beta") && other.trustedFor(state, "beta"), "beta backend dir trust broken")
+
+	// Replaced directory invalidates live writer's pinned trustDirectory.
+	replaced := mkdir("ephemeral")
+	set(`{"trustedDirectories":["` + replaced.path + `"]}`)
+	require.That(t, replaced.trustedFor(state, "alpha"), "fresh dir not trusted")
+	require.NoError(t, os.Rename(replaced.path, replaced.path+".old"))
+	require.NoError(t, os.Mkdir(replaced.path, 0700))
+	require.That(t, !replaced.current() && !replaced.trustedFor(state, "alpha"), "replacement inherited live writer directory trust")
+
+	// Disabling all config switches restores manual approval immediately.
+	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"alpha":{"trustAll":false,"trustedDirectories":[]}}}`)
+	require.That(t, !work.trustedFor(state, "alpha") && !other.trustedFor(state, "beta"), "revoked grant reused")
+
+	// Invalid or unsafe configs must fail closed.
 	for _, raw := range []string{
 		`{"truſtAll":true,"trustAll":false}`, `{"trustAll":false,"truſtAll":true}`,
 		`{"trustAll":true,"TrustAll":false}`, `{"trustAll":true,"unknown":1}`,
 		`{"trustAll":"true"}`, `{"trustAll":true,"trustedDirectories":["relative"]}`,
 		`{"trustedDirectories":["/a/../b"]}`, `{"trustedDirectories":null}`, `{"trustAll":true}{}`,
+		`{"backendTrust":null}`,
+		`{"backendTrust":{"alpha":null}}`,
+		`{"backendTrust":{"ALPHA":{"trustAll":true}}}`,
+		`{"backendTrust":{"alpha":{"truſtAll":true,"trustAll":false}}}`,
+		`{"backendTrust":{"alpha":{"trustAll":false,"truſtAll":true}}}`,
+		`{"backendTrust":{"alpha":{"unknown":true}}}`,
+		`{"backendTrust":{"alpha":{"trustedDirectories":["relative"]}}}`,
+		`{"backendTrust":{"alpha":{"trustedDirectories":null}}}`,
+		`{"backendTrust":{"alpha":{"trustAll":true},"ALPHA":{"trustAll":false}}}`,
 	} {
 		set(raw)
-		require.That(t, !b.trusted(state) && b.save(state) != nil, raw)
-		got, err := os.ReadFile(path)
-		require.NoError(t, err)
-		require.That(t, string(got) == raw, "invalid configuration overwritten")
+		_, err := LoadConfig(state)
+		require.That(t, err != nil, raw)
+		require.That(t, !work.trustedFor(state, "alpha") && !(trustDirectory{}).trustedFor(state, "alpha"), raw)
 	}
 	set(`{"trustAll":true}`)
 	require.NoError(t, os.Chmod(path, 0666))
-	require.That(t, !b.trusted(state) && b.save(state) != nil, "unsafe config accepted")
-}
-
-func TestScopedDirectoryTrustConfig(t *testing.T) {
-	state, root := t.TempDir(), t.TempDir()
-	path := filepath.Join(state, proto.DaemonConfigFile)
-	set := func(data string) {
-		t.Helper()
-		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
-	}
-	mkdir := func(name, scope string) trustDirectory {
-		t.Helper()
-		dir := filepath.Join(root, name)
-		require.NoError(t, os.MkdirAll(dir, 0700))
-		d := bindTrustDirectory(dir)
-		d.scope = scope
-		return d
-	}
-	topWork := mkdir("work", "")
-	scopedWork := mkdir("work", "demo")
-	scopedWork2 := mkdir("work-2", "demo")
-	otherScope := mkdir("work", "other")
-
-	// Top-level trustAll + trustedDirectories must NEVER grant scoped trust.
-	set(`{"trustAll":true,"trustedDirectories":["` + topWork.path + `"],"backendTrust":{"other":{"trustAll":true}}}`)
-	require.That(t, topWork.trusted(state), "top-level trust broken")
-	require.That(t, otherScope.trusted(state), "other scoped trust broken")
-	require.That(t, !scopedWork.trusted(state), "scoped backend inherited top-level trust")
-	require.That(t, !(trustDirectory{}).trustedFor(state, "demo"), "unpinned scoped dir inherited top-level trustAll")
-
-	// Concurrent scoped saves must preserve top-level fields and other scopes.
-	errs := make(chan error, 3)
-	for _, d := range []trustDirectory{scopedWork, scopedWork2, scopedWork} {
-		go func() { errs <- d.save(state) }()
-	}
-	for range 3 {
-		require.NoError(t, <-errs)
-	}
-	cfg, err := LoadConfig(state)
-	require.NoError(t, err)
-	require.That(t, cfg.TrustAll && slices.Equal(cfg.TrustedDirectories, []string{topWork.path}), cfg)
-	require.That(t, cfg.BackendTrust["other"].TrustAll, cfg.BackendTrust)
-	require.That(t, !cfg.BackendTrust["demo"].TrustAll && len(cfg.BackendTrust["demo"].TrustedDirectories) == 2, cfg.BackendTrust["demo"])
-	require.That(t, scopedWork.trusted(state) && scopedWork2.trusted(state), "scoped saves did not activate")
-
-	// Scoped trustAll works without a pinned path and stays isolated from top-level.
-	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"demo":{"trustAll":true,"trustedDirectories":["` + scopedWork.path + `"]}}}`)
-	require.That(t, !topWork.trusted(state), "top-level inherited scoped trust")
-	require.That(t, (trustDirectory{}).trustedFor(state, "demo"), "scoped trustAll ignored unpinned dir")
-	// Removing directory while scoped trustAll is true still leaves global trust active.
-	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"demo":{"trustAll":true,"trustedDirectories":[]}}}`)
-	require.That(t, scopedWork.trusted(state), "scoped trustAll should override empty dir list")
-	// Disabling both restores manual approval immediately.
-	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"demo":{"trustAll":false,"trustedDirectories":[]}}}`)
-	require.That(t, !scopedWork.trusted(state), "scoped trust survived revocation")
-
-	// Invalid backendTrust shapes must fail closed without overwriting config.
-	for _, raw := range []string{
-		`{"backendTrust":null}`,
-		`{"backendTrust":{"demo":null}}`,
-		`{"backendTrust":{"DEMO":{"trustAll":true}}}`,
-		`{"backendTrust":{"demo":{"unknown":true}}}`,
-		`{"backendTrust":{"demo":{"trustedDirectories":["relative"]}}}`,
-		`{"backendTrust":{"demo":{"trustedDirectories":null}}}`,
-		`{"backendTrust":{"demo":{"trustAll":true},"DEMO":{"trustAll":false}}}`,
-	} {
-		set(raw)
-		require.That(t, !scopedWork.trusted(state) && scopedWork.save(state) != nil, raw)
-		got, err := os.ReadFile(path)
-		require.NoError(t, err)
-		require.That(t, string(got) == raw, "invalid scoped config overwritten")
-	}
+	require.That(t, !work.trustedFor(state, "alpha"), "unsafe config accepted")
 }

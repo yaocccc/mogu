@@ -21,7 +21,7 @@ func TestSessionInteractionDialogDeadline(t *testing.T) {
 		ID: "wait", Method: "confirm", Title: "Allow?", CanApproveOnce: true, TimeoutMS: 2000,
 	}}
 	before := time.Now().Add(2000 * time.Millisecond)
-	waiting, _ := s.receive(w, ev, "", func() dialogTrust { return dialogTrust{path: "/work", pending: true} })
+	waiting, _ := s.receive(w, ev, "", func() dialogTrust { return dialogTrust{offer: true, pending: true} })
 	after := time.Now().Add(2000 * time.Millisecond)
 	at := waiting.deadline()
 	require.That(t, !at.Before(before) && !at.After(after))
@@ -56,7 +56,7 @@ func TestSessionInteractionDialogRetry(t *testing.T) {
 	first, deadline := r.view.ID, s.nextDeadline()
 	answer := "Ada"
 	v := proto.DialogResponse{Dialog: first, Value: &answer}
-	_, err := s.claimReply(r, v, trustDirectory{})
+	_, err := s.claimReply(r, v)
 	require.NoError(t, err)
 	require.That(t, s.nextDeadline().IsZero())
 	s.resolve(r, first, true, driver.ErrAnswerNotWritten, deadline.Add(-time.Millisecond))
@@ -66,7 +66,7 @@ func TestSessionInteractionDialogRetry(t *testing.T) {
 	require.That(t, s.lookup(first) == nil && retry.Status == proto.StatusWaiting)
 
 	v.Dialog = retry.Dialogs[0].ID
-	_, err = s.claimReply(r, v, trustDirectory{})
+	_, err = s.claimReply(r, v)
 	require.NoError(t, err)
 	// The same native occurrence is claimed again. A stale result for the
 	// first public token cannot clear it or cause a second cancellation.

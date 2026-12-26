@@ -3,7 +3,7 @@
 
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 9
+export const PROTOCOL_VERSION = 10
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -373,7 +373,7 @@ export interface QueuedPreview {
 }
 
 export interface Dialog {
-  trustDirectory?: string
+  trustSession?: boolean
   bindingEpoch?: number
   id: string
   method: 'select' | 'confirm' | 'input' | 'editor' | string
@@ -770,7 +770,7 @@ export interface CommandsResult {
 }
 
 export interface DialogResponse {
-  trustDirectory?: boolean
+  trustSession?: boolean
   bindingEpoch?: number
   session: string
   dialog: string

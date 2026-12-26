@@ -14,8 +14,8 @@
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (设备配对认证)  |
-          | mogu.rpc.v9            | mogu.noise.v1,         |
-          |                        | mogu.rpc.v9            |
+          | mogu.rpc.v10           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v10           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@
         +---------------+         +-------------------------------+
 ```
 
-- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v9 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
+- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v10 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
 - **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token` 与 `paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。在 Linux 上，每个 Pi 会话写者拥有独立的 child subreaper（通过 `/proc/self/exe` 启动），确保脱离进程组的子工具全部回收后才允许写者交接；无会话探测则直接执行。
 - **同级后端设计。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
 
@@ -40,8 +40,8 @@
 
 | 传输方式 | 端点与子协议 | 认证与安全不变量 |
 | --- | --- | --- |
-| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v9` | 本机 TUI 使用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v9`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
+| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v10` | 本机 TUI 使用主 token 认证，无需配对。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v10`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
 
 | 归属方 | 状态与职责 |
 | --- | --- |
@@ -146,7 +146,7 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
 | 题目结构 | 每次调用 1–16 题；`question` ≤ 4 KiB；可选 `label` ≤ 128 B；可选 1–16 个 `options`（每项 ≤ 1 KiB）与 `optionDescriptions`；可选 `multiSelect`（最多 64 个答案）、`noCustom` 与 `optional`。 |
 | 体积与并发 | MCP 原始工具入参 ≤ 16 KiB；清洗后回答载荷 ≤ 64 KiB；拒绝同一会话上的并发 `ask_question` 调用。 |
 | 超时与保活 | MCP 问卷等待人工回答无内置超时，只要调用方携带 `progressToken` 每 20s 推送一次 `notifications/progress`；Codex 原生请求沿用 5 分钟超时与 `serverRequest/resolved` 撤回。 |
-| 确认与隐私 | 单题问卷回答后直接提交（校验失败原地提示 `problem`）；多题问卷以内部的 `"Review answers"` 确认步骤收尾；问卷答案绝不发往通知插件，目录信任与 `trustAll` 绝不代答普通问卷。 |
+| 确认与隐私 | 单题问卷回答后直接提交（校验失败原地提示 `problem`）；多题问卷以内部的 `"Review answers"` 确认步骤收尾；问卷答案绝不发往通知插件，会话信任、目录信任与 `trustAll` 绝不代答普通问卷。 |
 
 ### 各后端问卷接入方式
 
@@ -155,7 +155,7 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
   - 注册隐藏服务 `"mogu"` 并直接暴露 `ask_question`，触发时经 `questionnaire.Inbox` 与 `questionnaire.Form` 直接弹出问卷，无需额外审批。
 - **Codex**（`internal/daemon/backend/codex/questions.go`、`internal/daemon/backend/codex/dialogs.go`、`internal/daemon/backend/codex/mcp.go`、`internal/daemon/backend/codex/mcp_approval.go`）：
   - **原生问卷：** 只要实例未在后端工具设置中禁用 `request_user_input`，即在 `thread/start` 与 `thread/resume` 时通过写者级 `config` 启用 `features.default_mode_request_user_input = true`，将原生 `item/tool/requestUserInput`（支持 1–16 题、阻塞或非阻塞模式、选项说明与自由输入；严格拒绝 `isSecret: true`）转换为共享 `questionnaire.Form` 通用问卷，并将答案按原始问题 ID 编码回原生 `answers` 结构。
-  - **本机 MCP 注入：** 保留按写者通过 `config.mcp_servers` 注入临时随机服务名 `"mogu_<rand>"`（`tool_timeout_sec: 86400`），通过 `_meta`（`threadId`、`turn_id`、`callId`）与参数深度匹配关联活跃 `mcpCall`，并将 `mcpServer/elicitation/request` 转为一次性 5 分钟确认框（`CanApproveOnce: false`，目录信任不自动放行，回复省略 `_meta` 避免持久化永久授权）。
+  - **本机 MCP 注入：** 保留按写者通过 `config.mcp_servers` 注入临时随机服务名 `"mogu_<rand>"`（`tool_timeout_sec: 86400`），通过 `_meta`（`threadId`、`turn_id`、`callId`）与参数深度匹配关联活跃 `mcpCall`，并将 `mcpServer/elicitation/request` 转为一次性 5 分钟确认框（`CanApproveOnce: false`，审批信任不自动放行，回复省略 `_meta` 避免持久化永久授权）。
 - **Antigravity CLI**（`internal/daemon/backend/agy/elicitation.go`）：
   - 固定发送 `mcpServers: []` 且绝不调用 `OpenRequest.IssueMCP`（MCP 仍待[关口 M](design/agy-implementation.zh-CN.md#发布边界) 评估）。
   - 在 ACP `initialize` 声明 `clientCapabilities.elicitation.form: {}`（不声明 `url`），将原生 `elicitation/create`（`mode: "form"`，支持单选、多选、文本、布尔与可选/默认值）经共享 `questionnaire.Form` 转为通用问卷并按原始 Schema 类型回传 `accept` / `decline` / `cancel`；不支持的 URL 模式、密码字段或复杂嵌套 Schema 直接返回 `-32602`。
