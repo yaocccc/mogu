@@ -37,7 +37,7 @@ func refreshNoiseFixtureWithEnv(t *testing.T, extraEnv map[string]string) edgeFi
 			env[k] = v
 		}
 		c.BackendConfigs[0].Bin = wrappedFixtureBin(t, c.Cwd, "pi-noise", target, env)
-		daemon.SetReceiptRetryDelay(c, 15*time.Millisecond)
+		daemon.SetReceiptRetryDelay(c, 100*time.Millisecond)
 	})
 }
 

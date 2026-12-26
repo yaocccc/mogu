@@ -21,12 +21,12 @@ async function watchHeader(page) {
 
 // Playwright visibility alone would also accept rows far below the scrollport.
 async function inView(row) {
-  await row.waitFor()
+  await row.waitFor({ timeout: 15000 })
   await poll(() => row.evaluate(el => {
     const box = el.getBoundingClientRect()
     const port = el.closest('[data-testid="transcript"]').getBoundingClientRect()
     return box.top >= port.top && box.bottom <= port.bottom
-  }), 10000, `transcript did not follow ${row}`)
+  }), 15000, `transcript did not follow ${row}`)
 }
 
 async function checkHistory(transcript, items) {

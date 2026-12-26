@@ -43,7 +43,7 @@ func workerViewReader(t *testing.T) (*handle, *peer) {
 	t.Helper()
 	// Copy only the compiled example. No Lua manager or running writer.
 	s := &Server{}
-	s.plugins.views.Store(workerUsageServer(t).plugins.toolViews())
+	s.plugins.views.Store(workerExampleViews(t))
 	h := newHandle(s, "", "/fixture")
 	bindColdPiHistory(t, h)
 	h.displayViews = s.plugins.toolViews()
@@ -128,7 +128,8 @@ func TestToolViewWorkerSnapshotLimits(t *testing.T) {
 
 func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	t.Parallel()
-	s := workerUsageServer(t)
+	s := &Server{ctx: t.Context(), cfg: Config{StateDir: t.TempDir()}}
+	s.plugins.views.Store(workerExampleViews(t))
 	h := newHandle(s, "", "/fixture")
 	bindColdPiHistory(t, h)
 	s.handles = map[string]*handle{h.id: h}

@@ -122,7 +122,10 @@ func (h *handle) liveUpdate(e driver.Event) {
 		turn = "" // Display IDs never identify unkeyed operations.
 	}
 	reqOp := ""
-	if e.OperationID != "" && h.hasDisplayRequest(e.Source, e.OperationID) {
+	if e.OperationID != "" {
+		if !h.hasDisplayRequest(e.Source, e.OperationID) {
+			return
+		}
 		reqOp = e.OperationID
 		owner = liveCorrelated
 	}

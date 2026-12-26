@@ -733,9 +733,9 @@ try:
             BUSY = True
             if stream_release is not None:
                 # Only stream after the submitter has observed acceptance over the wire.
-                stream_release.clear()
                 emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True, 'data': {'disposition': 'started'}})
                 stream_release.wait()
+                stream_release.clear()
             content = [{'type': 'text', 'text': c['message']}] + c.get('images', [])
             user = entry('user', content)
             emit({'type': 'agent_start'})

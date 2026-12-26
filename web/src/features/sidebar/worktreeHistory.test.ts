@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { Events, Methods } from '@/protocol/types'
+import AppShell from '@/shell/AppShell.vue'
+import { ui } from '@/stores/ui'
 import { bootTestPage } from '../../../tests/helpers'
+import Sidebar from './Sidebar.vue'
 
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.useRealTimers() })
@@ -13,9 +16,8 @@ const linked = { cwd: '/trees/linked', projectCwd: '/p' }
 async function boot() {
   vi.useFakeTimers()
   const env = await bootTestPage({}, { projects: [project] })
-  const { ui } = await import('@/stores/ui')
   ui.sidebarHidden = true
-  mount((await import('@/shell/AppShell.vue')).default, { shallow: true })
+  mount(AppShell, { shallow: true })
   return env
 }
 
@@ -23,7 +25,7 @@ it('renders project history and unpublished activity by recorded ownership witho
   const env = await boot()
   expect(env.pending(Methods.WorktreesList)).toBeUndefined()
   const cwd = '/trees/\x1b[31mfeature\x1b[0m\u202e'
-  const w = mount((await import('./Sidebar.vue')).default)
+  const w = mount(Sidebar)
   await vi.advanceTimersByTimeAsync(200)
   expect(env.pending(Methods.SessionsList)?.params).toEqual(plain)
   const live = { cwd, projectCwd: '/p', status: 'working', phase: 'live', file: '', nativeId: '', modified: 1 }
@@ -49,7 +51,7 @@ it('renders project history and unpublished activity by recorded ownership witho
 
 it('retains the project cursor on refresh and drops replies after a project change', async () => {
   const env = await boot()
-  const w = mount((await import('./Sidebar.vue')).default)
+  const w = mount(Sidebar)
   await vi.advanceTimersByTimeAsync(200)
   expect(env.pending(Methods.SessionsList)?.params).toEqual(plain)
   const row = { ...linked, logicalId: 'a', file: '', name: 'Old', modified: 1 }
@@ -70,7 +72,7 @@ it('retains the project cursor on refresh and drops replies after a project chan
 
 it('shows linked activity while titles are pending', async () => {
   const env = await boot()
-  const w = mount((await import('./Sidebar.vue')).default)
+  const w = mount(Sidebar)
   await vi.advanceTimersByTimeAsync(200)
   const running = { ...linked, logicalId: 'run', file: '', nativeId: '', availability: 'available', modified: 1 }
   env.sock().event(Events.SessionsLive, { sessions: [
@@ -88,7 +90,7 @@ it('uses only the pinned socket for history, ignoring guest reconnects', async (
   connection.url = 'ws://guest/ws'
   const background = vi.fn().mockResolvedValue({ sessions: [] })
   env.workspace.pinned.value!.call = background
-  const w = mount((await import('./Sidebar.vue')).default)
+  const w = mount(Sidebar)
   await vi.advanceTimersByTimeAsync(200)
   connection.generation++
   await vi.advanceTimersByTimeAsync(200)

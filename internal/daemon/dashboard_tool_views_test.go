@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -14,32 +15,34 @@ import (
 
 func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
 	t.Parallel()
-	s := workerUsageServer(t)
-	d := &dashboardFeed{s: s, sources: []session.DashboardSource{dashboardTestSource(t.TempDir(), "store.ledger")}}
-	now := time.Now()
-	scans := 0
-	s.cfg.dashboardScanner = func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
-		scans++
-		if scans == 1 {
-			require.NoError(t, s.plugins.manager.Reload(nil))
+	synctest.Test(t, func(t *testing.T) {
+		s := workerUsageServer(t)
+		d := &dashboardFeed{s: s, sources: []session.DashboardSource{dashboardTestSource(t.TempDir(), "store.ledger")}}
+		now := time.Now()
+		scans := 0
+		s.cfg.dashboardScanner = func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
+			scans++
+			if scans == 1 {
+				require.NoError(t, s.plugins.manager.Reload(nil))
+			}
+			// A scan uses one immutable projection, even after a reload.
+			rows := cache.ToolActivity("pi").Read("worker", "call", []byte(`{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":3}}]}`))
+			w := session.NewActivityWindow(now)
+			w.Stats = &session.DashboardStats{}
+			for _, row := range rows {
+				w.Stats.TodayTurns += row.Turns
+			}
+			if scans == 1 {
+				require.That(t, w.Stats.TodayTurns == 3, "scan lost its projection mid-flight")
+			}
+			return w, nil
 		}
-		// A scan uses one immutable projection, even after a reload.
-		rows := cache.ToolActivity("pi").Read("worker", "call", []byte(`{"kind":"worker-ui","tasks":[{"index":0,"status":"completed","usage":{"turns":3}}]}`))
-		w := session.NewActivityWindow(now)
-		w.Stats = &session.DashboardStats{}
-		for _, row := range rows {
-			w.Stats.TodayTurns += row.Turns
-		}
-		if scans == 1 {
-			require.That(t, w.Stats.TodayTurns == 3, "scan lost its projection mid-flight")
-		}
-		return w, nil
-	}
-	s.cfg.dashboardInterval = time.Hour
-	d.scan(t.Context(), now)
-	require.That(t, d.window == nil && d.due(now) == 0, "superseded window published or rescan delayed")
-	d.scan(t.Context(), now)
-	require.That(t, scans == 2 && d.fresh && d.window.Stats.TodayTurns == 0 && d.due(now) > 0)
+		s.cfg.dashboardInterval = time.Hour
+		d.scan(t.Context(), now)
+		require.That(t, d.window == nil && d.due(now) == 0, "superseded window published or rescan delayed")
+		d.scan(t.Context(), now)
+		require.That(t, scans == 2 && d.fresh && d.window.Stats.TodayTurns == 0 && d.due(now) > 0)
+	})
 }
 
 // The second store can decode the same fixture but opts into a different

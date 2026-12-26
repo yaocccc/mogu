@@ -1,13 +1,14 @@
 import { mount } from '@vue/test-utils'
 import { expect, it } from 'vitest'
+import { installFeatures } from '@/features'
+import { updateImages } from '@/features/composer/state'
 import { Methods } from '@/protocol/types'
+import AppShell from '@/shell/AppShell.vue'
 import { bootTestPage, flush, snapshot } from './helpers'
 
 it('keeps Home, the shared New session and even a zero-message conversation distinct', async () => {
   const projects = [{ name: 'Orchid', cwd: '/a' }, { name: 'Iris', cwd: '/b' }]
   const { sessions, workspace, sock, reply } = await bootTestPage({}, { projects })
-  const { installFeatures } = await import('@/features')
-  const AppShell = (await import('@/shell/AppShell.vue')).default
   installFeatures()
   const w = mount(AppShell, { attachTo: document.body })
   const find = (id: string) => w.find(`[data-testid="${id}"]`)
@@ -35,7 +36,6 @@ it('keeps Home, the shared New session and even a zero-message conversation dist
     await flush()
     await find('composer-input').setValue('')
     expect(dot()).toBe(false)
-    const { updateImages } = await import('@/features/composer/state')
     const draft = sessions.activeTab.value!
     updateImages(draft, [{ id: 'a', name: 'a.png', mimeType: 'image/png', data: 'QQ==', size: 1 }])
     await flush()

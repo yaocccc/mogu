@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
@@ -189,7 +190,7 @@ func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 	w.snapshot(i.Session)
 	w.turn(i, "Check grants")
 	m := w.until(i.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504
+		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504 && f.s.SessionRefreshIdle(i.Session)
 	}).Meta
 	before := panelCommands(t, f.root)
 	for name, want := range map[string]string{"probe.stats": "stats", "probe.full": "recorded"} {
@@ -202,6 +203,10 @@ func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 
 func TestPluginPanelContextReadings(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testPluginPanelContextReadings)
+}
+
+func testPluginPanelContextReadings(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "context.lua"), contextScript(t), 0600))

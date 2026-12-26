@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import * as ext from '@/ext'
+import { installFeatures } from '@/features'
 import { Methods } from '@/protocol/types'
 import { flush, info, snapshot } from '../../../tests/helpers'
 import { boot, live, mountSidebar, sum } from '../../../tests/sidebar-helpers'
@@ -645,9 +647,7 @@ describe('Sidebar history loading', () => {
 })
 
 describe('commands', () => {
-  it('registers project, resume, name and delete', async () => {
-    const ext = await import('@/ext')
-    const { installFeatures } = await import('@/features')
+  it('registers project, resume, name and delete', () => {
     installFeatures()
     const names = ext.commands().map((c) => c.name)
     for (const n of ['project', 'resume', 'name', 'delete']) expect(names).toContain(n)

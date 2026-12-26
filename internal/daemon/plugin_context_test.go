@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -600,17 +601,21 @@ func TestPluginOpenContextLimits(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "context.lua"), script, 0600))
-	m := plugin.New(dir, nil)
-	t.Cleanup(m.Close)
-	require.NoError(t, m.Reload([]string{"context"}))
-	result, err := m.RunWithSnapshot(t.Context(), "context.context", "", func(_ context.Context, _ string, source plugin.SnapshotSource) (json.RawMessage, string) {
-		require.That(t, source == plugin.SnapshotContext)
-		return raw, ""
+	var openJSON string
+	synctest.Test(t, func(t *testing.T) {
+		m := plugin.New(dir, nil)
+		t.Cleanup(m.Close)
+		require.NoError(t, m.Reload([]string{"context"}))
+		result, err := m.RunWithSnapshot(t.Context(), "context.context", "", func(_ context.Context, _ string, source plugin.SnapshotSource) (json.RawMessage, string) {
+			require.That(t, source == plugin.SnapshotContext)
+			return raw, ""
+		})
+		require.NoError(t, err)
+		openJSON = result.Open
 	})
-	require.NoError(t, err)
 	var open view.PluginView
-	require.NoError(t, json.Unmarshal([]byte(result.Open), &open))
-	require.That(t, len(result.Open) <= 256<<10, len(result.Open))
+	require.NoError(t, json.Unmarshal([]byte(openJSON), &open))
+	require.That(t, len(openJSON) <= 256<<10, len(openJSON))
 	var items []view.DisplayRow
 	for _, b := range open.Blocks[0].Tabs[1].Blocks {
 		items = append(items, b.Rows...)

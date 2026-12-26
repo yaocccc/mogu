@@ -21,8 +21,8 @@ type firstSendModelCase struct {
 func TestCodexFirstSendModelCheck(t *testing.T) {
 	t.Parallel()
 	codexFirstSendModelCheck(t, []firstSendModelCase{
-		{"slow directory", map[string]any{"modelListDelay": 0.30}, ""},
-		{"directory timeout", map[string]any{"modelListDelay": 0.70}, "model_catalog_timeout"},
+		{"slow directory", map[string]any{"modelListDelay": 0.60}, ""},
+		{"directory timeout", map[string]any{"modelListDelay": 1.40}, "model_catalog_timeout"},
 		{"directory error", map[string]any{"unavailable": []string{"model/list"}}, "model_catalog_unavailable"},
 		{"model removed", map[string]any{"removedModel": "codex-fixture"}, "route_unavailable"},
 	})
@@ -33,7 +33,7 @@ func codexFirstSendModelCheck(t *testing.T, cases []firstSendModelCase) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			e := codexEdgeFixture(t, func(c *daemon.Config) {
-				daemon.SetConfigModelProbeBudgets(c, 250*time.Millisecond, 600*time.Millisecond)
+				daemon.SetConfigModelProbeBudgets(c, 500*time.Millisecond, 1200*time.Millisecond)
 			}) // client has negotiated and seen the available Codex model
 			path := filepath.Join(e.cxHome, "fixture.json")
 			create := proto.SessionNewParams{Cwd: e.root, CreationID: "draft", RouteID: e.cx}

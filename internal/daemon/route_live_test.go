@@ -156,3 +156,25 @@ func TestRouteLiveStateSnapshots(t *testing.T) {
 	h.publish()
 	require.That(t, !h.snapshot.Meta.QueuePaused, "failure preview outlived the actual pause")
 }
+
+func TestRouteLiveIgnoresStaleOperationID(t *testing.T) {
+	t.Parallel()
+	h := liveDisplayHandle(t)
+	h.routes.unkeyedStarted = false
+	w := h.routes.writer
+	h.routes.sending = &routeInput{op: catalog.Operation{ID: "op-2"}, dispatch: dispatchAwaitReceipt}
+	stale := driver.Event{
+		Source:      w.Source(),
+		Kind:        driver.MessageUpdated,
+		OperationID: "op-1",
+		Live: &driver.LiveFrame{
+			MessageCount: 2,
+			Items: []view.Item{
+				{ID: "u1", Role: "user", Text: "first", MessageIndex: 1},
+				{ID: "a1", Role: "assistant", Text: "reply", MessageIndex: 2},
+			},
+		},
+	}
+	h.liveUpdate(stale)
+	require.That(t, h.routes.stream.live == nil && h.routes.live.frame == nil, "stale operation live frame polluted active send")
+}

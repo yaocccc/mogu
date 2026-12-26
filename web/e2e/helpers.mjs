@@ -146,8 +146,12 @@ export async function waitForDrawer(page, isOpen = true) {
   if (isOpen) {
     await page.getByTestId('new-session').waitFor()
     await page.waitForFunction(() => {
-      const box = document.querySelector('aside[aria-hidden="false"]')?.getBoundingClientRect()
-      return !!box && box.width > 0 && box.left >= -0.5 && box.right <= innerWidth + 0.5
+      const aside = document.querySelector('aside[aria-hidden="false"]')
+      if (!aside) return false
+      const box = aside.getBoundingClientRect()
+      const anims = typeof aside.getAnimations === 'function' ? aside.getAnimations() : []
+      return box.width > 0 && Math.abs(box.left) < 0.01 && box.right <= innerWidth + 0.5 &&
+        anims.every(a => a.playState !== 'running')
     }, null, { timeout: 5000 })
   } else {
     await page.waitForFunction(() => {
@@ -155,7 +159,9 @@ export async function waitForDrawer(page, isOpen = true) {
       if (!aside) return true
       if (aside.getAttribute('aria-hidden') !== 'true') return false
       const box = aside.getBoundingClientRect()
-      return getComputedStyle(aside).visibility === 'hidden' || box.right <= 1
+      const anims = typeof aside.getAnimations === 'function' ? aside.getAnimations() : []
+      return (getComputedStyle(aside).visibility === 'hidden' || box.right <= 1) &&
+        anims.every(a => a.playState !== 'running')
     }, null, { timeout: 5000 })
   }
 }

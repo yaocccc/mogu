@@ -101,7 +101,7 @@ func TestControllerPiNextReceiptDebtR5(t *testing.T) {
 func TestPiStartAfterAckBeforeReceiptRetry(t *testing.T) {
 	t.Parallel()
 	e, m := controllerPiWithConfig(t, func(c *daemon.Config) {
-		daemon.SetReceiptRetryDelay(c, 20*time.Millisecond)
+		daemon.SetReceiptRetryDelay(c, 150*time.Millisecond)
 	})
 	daemon.InstallAcceptedWriteFailure(e.s)
 	v := localInput(m, e.pi, "write-failure", "/controller-late-start")

@@ -58,7 +58,7 @@ func TestColdDiscoveredCodexSubmit(t *testing.T) {
 func TestAcceptedIndexWriteFence(t *testing.T) {
 	t.Parallel()
 	e := codexEdgeFixture(t, func(c *daemon.Config) {
-		daemon.SetReceiptRetryDelay(c, 20*time.Millisecond)
+		daemon.SetReceiptRetryDelay(c, 250*time.Millisecond)
 	})
 	m := discoveredCodex(t, e)
 	daemon.InstallAcceptedWriteFailure(e.s)

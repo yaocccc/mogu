@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -37,10 +38,19 @@ func workerUsageServer(t *testing.T) *Server {
 	return s
 }
 
+func workerExampleViews(t *testing.T) *toolview.Registry {
+	t.Helper()
+	var views *toolview.Registry
+	synctest.Test(t, func(t *testing.T) {
+		views = workerUsageServer(t).plugins.toolViews()
+	})
+	return views
+}
+
 // Evaluate the actual example through the generic host accounting hooks.
 func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
 	t.Parallel()
-	u := newToolUsage(workerUsageServer(t).plugins.toolViews(), "pi")
+	u := newToolUsage(workerExampleViews(t), "pi")
 	_, w := newPiToolActor(u)
 	obs := func(s string) { w.Apply(json.RawMessage(s), time.Time{}) }
 	// Batch id falls back to the origin call, then the result's and event's call id.
@@ -63,7 +73,7 @@ func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
 
 func TestToolUsageExampleOnlyReportedFinalTasks(t *testing.T) {
 	t.Parallel()
-	read := activityReader(workerUsageServer(t).plugins.toolViews(), "pi")
+	read := activityReader(workerExampleViews(t), "pi")
 	raw := json.RawMessage(`{"kind":"worker-ui","originToolCallId":"original","finishedAt":1786873893852,"tasks":[
  {"index":0,"status":"running","usage":{"turns":5,"output":300}},
  {"index":1,"status":"failed","modelId":"provider/family/model","usage":{"turns":2,"input":10}},
@@ -85,7 +95,7 @@ func TestToolUsageExampleOnlyReportedFinalTasks(t *testing.T) {
 
 func TestToolUsageExampleHistoryBackfillAndReplay(t *testing.T) {
 	t.Parallel()
-	views := workerUsageServer(t).plugins.toolViews()
+	views := workerExampleViews(t)
 	root, ledger := t.TempDir(), t.TempDir()
 	project := "/parent"
 	dir := filepath.Join(root, "sessions", "p")

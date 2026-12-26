@@ -95,7 +95,9 @@ func TestWorktreeSessionForkWire(t *testing.T) {
 	v := proto.SessionNewParams{CreationID: "linked", RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
 	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
 	e.submitCompleted(t, h.Session, e.pi, "warm", "original task")
-	users := usersUntil(e.w, h.Session, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy })
+	users := usersUntil(e.w, h.Session, 1, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && s.Meta.Actions.Fork && e.s.SessionRefreshIdle(h.Session)
+	})
 	fork := e.w.forked(h.Session, users[0])
 	page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: repo})
 	require.That(t, page.Total == 2 && len(page.Sessions) == 2, page)

@@ -78,7 +78,7 @@ class VerifyTest(unittest.TestCase):
             return result.stdout, exits, contents
 
     def test_parallel_dag_and_prebuilt_handoff(self):
-        for budget, go_jobs, e2e_jobs, web_cpus in [(8, 6, 3, 4), (12, 9, 5, 6), (16, 12, 6, 8)]:
+        for budget, go_jobs, e2e_jobs, web_cpus in [(8, 4, 6, 4), (12, 6, 6, 6), (16, 6, 6, 8)]:
             with self.subTest(budget=budget):
                 output, exits, contents = self.run_verify(budget)
                 self.assertEqual(exits, {
@@ -108,16 +108,17 @@ class VerifyTest(unittest.TestCase):
                     contents["go-race"],
                     f"bash tests/go-test.sh test-race CPUs={budget} JOBS={go_jobs} VET=off E2E_JOBS= MOGUD= MOGU= PROBE= DIST= RPC=",
                 )
-                # go-race starts at T=0 alongside pre-gates, while e2e waits for build-bins + web-dist.
+                # go-race starts at T=0 alongside pre-gates; e2e runs full-budget once build-bins, web-dist, and go-race exit.
                 lines = output.splitlines()
                 go_start = next(i for i, l in enumerate(lines) if l.startswith("go-race: starting"))
+                go_exit = next(i for i, l in enumerate(lines) if l.startswith("go-race: exit"))
                 e2e_start = next(i for i, l in enumerate(lines) if l.startswith("e2e: starting"))
                 bins_exit = next(i for i, l in enumerate(lines) if l.startswith("build-bins: exit"))
                 dist_exit = next(i for i, l in enumerate(lines) if l.startswith("web-dist: exit"))
                 infra_start = next(i for i, l in enumerate(lines) if l.startswith("infra: starting"))
                 self.assertLess(go_start, bins_exit)
                 self.assertGreater(infra_start, bins_exit)
-                self.assertGreater(e2e_start, max(bins_exit, dist_exit))
+                self.assertGreater(e2e_start, max(bins_exit, dist_exit, go_exit))
 
     def test_serial_fallback_and_web_failure(self):
         output, exits, contents = self.run_verify(2, web_exit=9)

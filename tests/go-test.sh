@@ -47,11 +47,14 @@ if [[ -z $jobs ]]; then
 	# Ordinary wire tests spend much of their time waiting for subprocesses;
 	# race instrumentation is CPU-bound, so leave room for the other packages.
 	if [[ $mode == test-race ]]; then
-		jobs=$(( (cores * 3 + 3) / 4 ))
+		# Hot shards already run t.Parallel() with GOMAXPROCS=2; size jobs at
+		# ~half of budgeted cores so one shard wave saturates CPUs without thrashing.
+		jobs=$(( (cores + 1) / 2 ))
+		if (( jobs > 6 )); then jobs=6; fi
 	else
-		jobs=$(( cores + cores / 4 ))
+		jobs=$(( (cores * 3 + 3) / 4 ))
+		if (( jobs > 8 )); then jobs=8; fi
 	fi
-	if (( jobs > 12 )); then jobs=12; fi
 fi
 [[ $jobs =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || { echo 'JOBS must be 1..32' >&2; exit 2; }
 
@@ -134,24 +137,16 @@ if (( ! $# || has_wildcard )); then
 	done <<<"$dirs"
 fi
 
-# Keep extra shards out of full and multi-package runs.
-focused_slots=0
-if (( $# == 1 )); then
-	case $1 in
-		./internal/daemon/backend/pi/runtime|./internal/daemon/backend/codex|./internal/daemon/backend/pi|./internal/daemon/backend/agy)
-			focused_slots=$(( jobs < 4 ? jobs : 4 ))
-			;;
-	esac
-fi
-
+# Only internal/daemon still benefits from process-level sharding (its 65
+# sequential t.Setenv tests split cleanly across shards while 709 t.Parallel()
+# tests fill GOMAXPROCS inside each shard). internal/tui and backend packages
+# now run fast unsharded via t.Parallel().
 hot=()
 others=()
 for pkg; do
 	case $pkg in
-		./internal/daemon|./internal/tui) hot+=("$pkg") ;;
-		*)
-			if (( focused_slots )); then hot+=("$pkg"); else others+=("$pkg"); fi
-			;;
+		./internal/daemon) hot+=("$pkg") ;;
+		*) others+=("$pkg") ;;
 	esac
 done
 if (( ! ${#hot[@]} )); then
@@ -224,13 +219,12 @@ declare -A shard_pids=()
 if (( ${#others[@]} )); then
 	other_flags=("${flags[@]}")
 	if [[ $mode == test-race ]]; then
-		# Scale package concurrency sensibly while sharing CPUs with hot shards;
-		# never force -p 1 serial execution when jobs >= 3.
-		other_p=$(( (jobs + 1) / 3 ))
-		if (( jobs >= 3 && other_p < 2 )); then other_p=2; elif (( other_p < 1 )); then other_p=1; fi
-		other_par=$(( jobs >= 8 ? 3 : 2 ))
-		other_gomax=$(( other_p * 2 ))
-		other_flags+=(-p "$other_p" -parallel "$other_par")
+		# Let Go's default -parallel=GOMAXPROCS run highly parallel packages
+		# (like internal/tui and internal/tui/render) without artificial caps.
+		other_p=$(( jobs >= 4 ? 3 : 2 ))
+		if (( jobs < 2 )); then other_p=1; fi
+		other_gomax=$(( jobs >= 5 ? 6 : (jobs >= 3 ? 4 : 2) ))
+		other_flags+=(-p "$other_p")
 		sandbox env GOMAXPROCS="$other_gomax" go test "${other_flags[@]}" "${others[@]}" &
 	else
 		other_p=$(( (jobs + 1) / 2 ))
@@ -298,15 +292,10 @@ for pkg in "${hot[@]}"; do
 		other_pids[$!]=1
 		continue
 	fi
-	if [[ $pkg == ./internal/tui ]]; then
-		slots=$(( (jobs + 2) / 3 ))
-		if (( jobs >= 3 && slots < 2 )); then slots=2; fi
-		if (( slots > 6 )); then slots=6; fi
-	elif (( focused_slots )); then
-		slots=$focused_slots
+	if [[ $mode == test-race ]]; then
+		slots=$(( jobs > 6 ? 6 : jobs ))
 	else
-		slots=$(( jobs < 2 ? 1 : (jobs * 3 + 1) / 2 ))
-		if (( slots > 16 )); then slots=16; fi
+		slots=$(( jobs > 8 ? 8 : jobs ))
 	fi
 	cache_file="$cache/$key-$mode"
 	if [[ ! -f $cache_file && -f "$cache/${pkg##*/}-$mode" ]]; then

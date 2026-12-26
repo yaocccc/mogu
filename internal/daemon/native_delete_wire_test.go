@@ -377,6 +377,7 @@ func TestDeleteHandoffConfirmationBoundToOwner(t *testing.T) {
 		draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: step.backend})
 		next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create-" + step.id, Cwd: draft.Cwd, RouteID: step.route}).Session
 		e.submitCompleted(t, next.Session, step.route, step.id, draft.Text+"new user message")
+		e.await(t, "create-"+step.id, "bound")
 		target := coldEdge(t, e, next.LogicalID)
 		targets = append(targets, target)
 		h = target.Session

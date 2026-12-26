@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -13,6 +14,10 @@ import (
 // SessionMeta.Working includes Worker subtask usage.
 func TestWorkingWorkerUsage(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, testWorkingWorkerUsage)
+}
+
+func testWorkingWorkerUsage(t *testing.T) {
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")
 	now := time.Unix(1700000000, 0)

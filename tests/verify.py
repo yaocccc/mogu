@@ -21,13 +21,15 @@ for key in (
 
 budget = int(os.environ.get("MOGU_CPUS") or os.cpu_count() or 1)
 parallel = budget > 2
-# Share the caller's affinity pool across all gates with nice priority separation:
-# E2E stays at nice +0 to protect browser deadlines while Go -race runs at nice +2
-# and expands across 100% of budgeted cores whenever E2E waits or finishes.
-e2e_jobs = min(6, max(2, (budget * 5 + 5) // 12)) if parallel else 2
-go_jobs = max(1, min(12, (budget * 3) // 4)) if parallel else max(1, min(2, budget))
+# Two-stage full-throttle schedule on the caller's CPU budget:
+# Stage 1 runs all fast gates (gofmt, docs, vet, build-bins, infra, first-run,
+# web-unit, web-tsc, web-dist) alongside full-budget go-race (parallelized Go
+# packages + single-wave daemon shards). Stage 2 then gives browser E2E 100% of
+# budgeted CPUs with prebuilt binaries/bundles so Chromium frame-rate and burst
+# tests never fight Go -race for CPU.
+e2e_jobs = min(6, max(2, (budget * 3 + 3) // 4)) if parallel else 2
+go_jobs = max(1, min(6, (budget + 1) // 2)) if parallel else max(1, min(2, budget))
 web_unit_cpus = min(budget, max(2, budget // 2)) if parallel else budget
-has_nice = shutil.which("nice") is not None
 
 logs = Path(tempfile.mkdtemp(prefix="mogu-verify-"))
 artifacts = logs / "artifacts"
@@ -42,7 +44,7 @@ vite_cache = artifacts / "vite-cache"
 if not parallel:
     print("Insufficient CPUs for parallel verify; running all gates serially.")
 print(
-    f"Logs: {logs} (budget: {budget} CPUs; shared pool: "
+    f"Logs: {logs} (budget: {budget} CPUs; staged full-budget: "
     f"Go JOBS={go_jobs}, E2E JOBS={e2e_jobs})"
 )
 
@@ -127,18 +129,18 @@ BUILD_BINS_CMD = [
 WEB_DIST_CMD = [
     "bash", "-euo", "pipefail", "-c",
     (
-        'cd web && '
-        'node node_modules/vite/bin/vite.js build --outDir "$1" --emptyOutDir --logLevel warn && '
+        'cd web; '
+        'MOGU_SKIP_GIT_BUILD=1 MOGU_VITE_CACHE_DIR="$2/prod" '
+        'node node_modules/vite/bin/vite.js build --outDir "$1" --emptyOutDir --logLevel warn & p1=$!; '
+        'MOGU_SKIP_GIT_BUILD=1 MOGU_VITE_CACHE_DIR="$2/rpc" '
         'node --input-type=module -e '
-        '\'import { rpcDist } from "./e2e/rpc.mjs"; await rpcDist(process.argv[1])\' "$1"'
+        '\'import { rpcDist } from "./e2e/rpc.mjs"; await rpcDist(process.argv[1])\' "$1" & p2=$!; '
+        's=0; wait "$p1" || s=$?; wait "$p2" || s=$?; exit "$s"'
     ),
-    "web-dist", str(web_dist),
+    "web-dist", str(web_dist), str(vite_cache),
 ]
 
-GO_RACE_CMD = (
-    (["nice", "-n", "2"] if parallel and has_nice else [])
-    + ["bash", "tests/go-test.sh", "test-race"]
-)
+GO_RACE_CMD = ["bash", "tests/go-test.sh", "test-race"]
 
 
 def prebuilt_bin_env():
@@ -186,7 +188,7 @@ try:
                 infra_env = {"MOGU_PREBUILT_MOGUD": bin_env["MOGU_PREBUILT_MOGUD"]} if bin_env else {}
                 start("infra", ["bash", "tests/test-infra.sh"], **infra_env)
                 start("first-run", ["bash", "tests/first-run.sh"], **bin_env)
-            if not started_e2e and "build-bins" in exit_codes and "web-dist" in exit_codes:
+            if not started_e2e and "build-bins" in exit_codes and "web-dist" in exit_codes and "go-race" in exit_codes:
                 started_e2e = True
                 start("e2e", ["npm", "--prefix", "web", "run", "e2e"], **prebuilt_e2e_env())
             if active:

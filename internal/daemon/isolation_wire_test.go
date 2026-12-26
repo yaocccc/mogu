@@ -84,7 +84,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	writeJSON(t, filepath.Join(agent, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{map[string]any{"id": "fixture-model"}, map[string]any{"id": "fixture-second"}}}}})
 	cfg := daemon.Config{Token: "secret", StateDir: filepath.Join(root, "state"), Cwd: root, NoPlanUsage: true, BackendConfigs: []daemon.BackendConfig{{ID: "slow", Driver: "codex", Root: cx, Bin: peer, Enabled: true}, {ID: "pi", Driver: "pi", Root: agent, Bin: bin, Enabled: true}}}
 	daemon.SetConfigHome(&cfg, root)
-	daemon.SetConfigModelProbeBudgets(&cfg, 300*time.Millisecond, 2*time.Second)
+	daemon.SetConfigModelProbeBudgets(&cfg, 1500*time.Millisecond, 2*time.Second)
 	f, _ := recoveryDaemon(t, cfg)
 	a, b := recoveryPeer(t, f), recoveryPeer(t, f)
 	count := func(method string) int {

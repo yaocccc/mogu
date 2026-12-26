@@ -17,7 +17,7 @@ import (
 
 func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	t.Parallel()
-	views := workerUsageServer(t).plugins.toolViews()
+	views := workerExampleViews(t)
 	got, live := newPiToolActor(newToolUsage(views, "pi"))
 	want, replay := newPiToolActor(newToolUsage(views, "pi"))
 	now := time.Unix(42, 0)

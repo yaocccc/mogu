@@ -1,7 +1,10 @@
 import { afterEach, expect, it } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, mount } from '@vue/test-utils'
+import { installFeatures } from '@/features'
 import { Codes, Methods, type WorktreesListResult } from '@/protocol/types'
+import AppShell from '@/shell/AppShell.vue'
 import { bootTestPage, flush } from '../../../tests/helpers'
+import WorktreePicker from './WorktreePicker.vue'
 
 enableAutoUnmount(afterEach)
 
@@ -15,9 +18,8 @@ const choices = () => page.findAll('[role="menuitemradio"]')
 
 async function boot(result: WorktreesListResult = discovery) {
   const env = await bootTestPage({}, { projects: [project] })
-  const { installFeatures } = await import('@/features')
   installFeatures()
-  mount((await import('@/shell/AppShell.vue')).default, { attachTo: document.body })
+  mount(AppShell, { attachTo: document.body })
   await find('new-session').trigger('click')
   await flush()
   expect(find('draft-worktree').exists()).toBe(false)
@@ -76,7 +78,7 @@ it('discovers a worktree checkout on entry even when projects arrive after the d
   tab.draft = 'in memory'
   expect(env.pending(Methods.WorktreesList)).toBeUndefined()
   env.workspace.setCwd('')
-  const picker = mount((await import('./WorktreePicker.vue')).default, { props: { tab }, attachTo: document.body })
+  const picker = mount(WorktreePicker, { props: { tab }, attachTo: document.body })
   expect(env.pending(Methods.WorktreesList)).toBeUndefined()
   env.workspace.selectProject(project)
   await flush()
