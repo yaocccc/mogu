@@ -806,7 +806,7 @@ describe('session store', () => {
     const sent = store.send(tab.id, 'new')
     await flush()
     expect(store.displayEchoes(store.getTab(tab.id)!)).toMatchObject([{ text: 'new' }])
-    sock().event('session.patch', { session: 'h11', revision: 2, items: { start: 1, items: [{ id: 'u1', role: 'user', text: 'new' }] } })
+    sock().event('session.patch', { session: 'h11', revision: 2, items: { start: 1, items: [{ id: 'u1', role: 'user', operationId: tab.receipt!.operationId, text: 'new' }] } })
     await flush()
     const t = store.getTab(tab.id)!
     expect(t.echoes.size).toBe(0)
@@ -823,7 +823,7 @@ describe('session store', () => {
     await declareModels(tab)
     void store.send(tab.id, 'once')
     await flush()
-    sock().event('session.patch', { session: 'h12', revision: 2, items: { start: 0, items: [{ id: 'u1', role: 'user', text: 'once' }] } })
+    sock().event('session.patch', { session: 'h12', revision: 2, items: { start: 0, items: [{ id: 'u1', role: 'user', operationId: tab.receipt!.operationId, text: 'once' }] } })
     sock().event('session.operationChanged', { operationId: tab.receipt!.operationId, logicalId: 'L', state: 'accepted' })
     await flush()
     expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([])

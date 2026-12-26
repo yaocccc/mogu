@@ -149,7 +149,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			var userID string
 			for _, it := range snap.Items {
 				if it.Role == "user" && userInput(it.Text) {
-					require.That(t, userID == "" && reflect.DeepEqual(it.Images, input.Images), "duplicate user message or lost live attachment")
+					require.That(t, userID == "" && it.OperationID == input.OperationID && reflect.DeepEqual(it.Images, input.Images), "duplicate user message or lost live attachment")
 					userID = it.ID
 				}
 			}
@@ -195,8 +195,12 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			cold := w.snapshot(o.Session.Session)
 			checkContext(cold.Meta.Stats)
 			require.That(t, writers() == before, "cold open launched a writer or dispatched")
-			if stringify(cold.Items) != stringify(final) {
-				t.Fatalf("cold items differ: %s / %s", stringify(cold.Items), stringify(final))
+			// The writer's echo hint is not part of native history.
+			want := slices.Clone(final)
+			require.That(t, want[0].ID == userID && want[0].OperationID == input.OperationID, want[0])
+			want[0].OperationID = ""
+			if stringify(cold.Items) != stringify(want) {
+				t.Fatalf("cold items differ: %s / %s", stringify(cold.Items), stringify(want))
 			}
 		})
 	}
@@ -228,7 +232,7 @@ func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapsho
 		n := len(s.Items)
 		require.That(t, s.Meta.Working.Active && n >= 3, "missing live tail", name, n)
 		tail := s.Items[n-3:]
-		require.That(t, tail[0].Text == "progress "+strconv.Itoa(count-1) && tail[1].Role == "user" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
+		require.That(t, tail[0].Text == "progress "+strconv.Itoa(count-1) && tail[1].Role == "user" && tail[1].OperationID == "steer" && tail[1].Text == "continue" && tail[2].Text == "steer received", name, tail)
 	}
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &snap.Meta.BindingEpoch}, nil)
 	var final proto.Snapshot
@@ -249,6 +253,7 @@ func (e edgeFixture) finishCodexSteer(t *testing.T, h string, snap proto.Snapsho
 		final = s
 		return true
 	})
+	require.That(t, final.Items[0].OperationID == "start" && final.Items[count+1].OperationID == "steer")
 	require.That(t, final.Items[0].Text == "begin" && final.Items[count+1].Text == "continue" && final.Items[count+2].Text == "steer received")
 	for i := range count {
 		require.Thatf(t, final.Items[1+i].Text == "progress "+strconv.Itoa(i), "lost native progress %d", i)

@@ -380,6 +380,7 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	}
 	j.endPreflight()
 	j.dispatch, j.admitted = dispatchAwaitReceipt, make(chan struct{})
+	h.routes.users.dispatch(w, j.op, h.routes.stableN)
 	h.beginRouteNotice(j)
 	h.publish()
 	if w.CanStartRequest() {

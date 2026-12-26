@@ -264,6 +264,15 @@ func (b *binding) completedTail(turn, status string) driver.Span {
 		}
 		if s.projection.LastTurn() == turn && string(s.projection.Outcome(turn)) == status {
 			if tail := s.projection.Tip(); tail.Through != "" {
+				// A steer may be persisted without any live item notification.
+				// Publish the verified order before HistoryStable can be observed.
+				users := s.projection.UserCursors(turn)
+				if len(users) > maxTurnIDs {
+					users = nil
+				}
+				b.mu.Lock()
+				b.userTurn, b.userCursors = turn, users
+				b.mu.Unlock()
 				return tail
 			}
 		}
@@ -507,6 +516,18 @@ func (b *binding) handleItem(started bool, turn, id, cursor string, compact *com
 		}
 		return false, true
 	case "userMessage":
+		// Started and completed share a cursor. Reserve its position even
+		// when the display whitelist suppresses this particular payload.
+		if !seen {
+			b.mu.Lock()
+			if turn != b.userTurn {
+				b.userTurn, b.userCursors = turn, nil
+			}
+			if len(b.userCursors) < maxTurnIDs {
+				b.userCursors = append(b.userCursors, cursor)
+			}
+			b.mu.Unlock()
+		}
 		v, err := native.LiveUser(p.Item.Content)
 		if err != nil {
 			return false, true

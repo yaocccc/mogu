@@ -35,6 +35,7 @@ type message struct {
 	Content                  json.RawMessage `json:"content"`
 	Details                  json.RawMessage `json:"details,omitempty"`
 	partial                  bool
+	userOperation            string          // live only, never decoded from backend data
 	Timestamp                json.RawMessage `json:"timestamp"`
 	ToolCallID               string          `json:"toolCallId"`
 	ParentToolCallID         string          `json:"parentToolCallId,omitempty"`
@@ -93,7 +94,13 @@ func (m message) topLevelResult() bool {
 	return m.Role == "toolResult" && m.ParentToolCallID == ""
 }
 
-func keyOf(m message) string { return m.key(m.contentBlocks()) }
+func keyOf(m message) string {
+	if m.userOperation != "" {
+		// Repeated steers can have identical timestamps and payloads.
+		return "steer:" + m.userOperation
+	}
+	return m.key(m.contentBlocks())
+}
 
 func (m message) key(parts []content) string {
 	// Several messages can share Date.now(). Include canonical content,
@@ -382,6 +389,7 @@ func (u assistantUpdate) delta() bool {
 }
 
 type event struct {
+	UserOperation              string `json:"-"`
 	Type, ToolName, ToolCallID string
 	Result                     json.RawMessage
 	IsError                    *bool
@@ -477,6 +485,7 @@ func (s *State) applyEvent(e event) (dirty, refresh bool) {
 		if len(e.Message) > 0 && string(e.Message) != "null" {
 			var m message
 			if json.Unmarshal(e.Message, &m) == nil && (m.Role != "" || e.Type == "message_update") {
+				m.userOperation = e.UserOperation
 				m.partial = m.Role == "assistant" && e.Type != "message_end"
 				return s.upsert(m, e.Type == "message_end"), false
 			}

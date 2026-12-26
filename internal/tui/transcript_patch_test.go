@@ -30,7 +30,7 @@ func TestTranscriptPatchInvalidation(t *testing.T) {
 					tb.snapshot.Items[0] = view.Item{ID: "q", Role: "user", DeferredBytes: 1024}
 				}
 				if source == "echo" {
-					tb.echoes = []*echo{{text: "pending"}}
+					tb.echoes = []*echo{{op: "submit", text: "pending"}}
 				}
 				tb.dirty = true
 				screen(m)
@@ -71,6 +71,7 @@ func TestTranscriptPatchInvalidation(t *testing.T) {
 					require.That(t, tb.hasHistoryMarkers)
 					m.sel = mouseSelection{area: selTranscript, tab: tb.id, dragging: true, doc: tb.doc.DocumentRows}
 				case "echo":
+					tb.snapshot.Items[3].OperationID = "submit"
 					tb.echoes[0].accepted = true
 					tb.settleEcho()
 					require.That(t, len(tb.echoes) == 0)

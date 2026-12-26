@@ -264,7 +264,8 @@ func (l *routeLive) livePrefix(data session.ProjectedSpan, stable int) (int, boo
 }
 
 func sameLiveBlock(v, item session.Item) bool {
-	v.ID, v.Running = item.ID, item.Running
+	// Presentation hints, like live aliases, are not part of native history.
+	v.ID, v.Running, v.OperationID = item.ID, item.Running, item.OperationID
 	return v.Text == item.Text && v.Thinking == item.Thinking && sameNonText(&v, &item)
 }
 
@@ -495,6 +496,9 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 		h.routes.live = s.live.routeLive
 	}
 	for i, v := range data.Items {
+		if v.Role == "user" {
+			v.OperationID = h.routes.users.byID[v.ID]
+		}
 		if gap := gaps[i]; len(gap) != 0 {
 			h.routes.partial = true
 			for _, stopped := range gap {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,7 @@ func TestProjection(t *testing.T) {
 	one, _ := Cursor(k, "a", "1")
 	other, _ := Cursor(k, "b", "1")
 	require.That(t, one != other && one == full.Items[0].ID && other == full.Items[4].ID, "turn/item id collapsed")
+	require.That(t, slices.Equal(h.UserCursors("a"), []string{one}) && slices.Equal(h.UserCursors("b"), []string{other}) && len(h.UserCursors("missing")) == 0, "user cursors crossed turns")
 	id, _ := Cursor(k, "a", "4")
 	first, e := h.Project(driver.Span{Through: id})
 	require.That(t, e == nil && !first.History.Compacted && first.History.Fingerprint != h.RootFingerprint(), e)

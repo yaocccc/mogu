@@ -378,7 +378,7 @@ func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 		return len(s.Items) == 2 && s.Items[1].Text == "awaiting another prompt"
 	})
 	require.That(t, live.Meta.Busy && live.Meta.Working.Active && live.Items[0].Role == "user" &&
-		live.Items[0].Text == first.Text && live.Items[1].Role == "assistant", live)
+		live.Items[0].Text == first.Text && live.Items[0].OperationID == first.OperationID && live.Items[1].Role == "assistant", live)
 	mismatch := second
 	mismatch.OperationID, mismatch.Thinking = "wrong-thinking", "low"
 	errMismatch := c1.wait(c1.send(proto.MethodSessionSubmit, mismatch), nil)
@@ -427,7 +427,8 @@ func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 			len(s.Items) >= 2 && s.Items[len(s.Items)-1].Text == "waiting..."
 	})
 	require.That(t, held.Meta.Busy && held.Meta.Working.Active && held.Meta.Working.Started.Equal(live.Meta.Working.Started) &&
-		held.Items[len(held.Items)-2].Text == second.Text && slices.Equal(held.Meta.PendingOperations, []proto.OperationStatus{op2}), held)
+		held.Items[len(held.Items)-2].Text == second.Text && held.Items[len(held.Items)-2].OperationID == second.OperationID &&
+		slices.Equal(held.Meta.PendingOperations, []proto.OperationStatus{op2}), held)
 	epoch := held.Meta.BindingEpoch
 	stale := c1.wait(c1.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch, Operation: first.OperationID}), nil)
 	require.That(t, stale != nil && stale.Reason == "stale_operation", stale)

@@ -109,13 +109,13 @@ func journeyUserRecorded(items []view.Item, seeded bool) bool {
 	return false
 }
 
-func journeyPersistedItems(t *testing.T, hot proto.Snapshot, seeded bool) []view.Item {
+func journeyPersistedItems(t *testing.T, hot proto.Snapshot, firstTurn int) []view.Item {
 	t.Helper()
 	want := slices.Clone(hot.Items)
 	// The Pi seed has six entries but only five indexed messages (p5 is
 	// metrics). The controller preserves fake_rpc entry IDs after settlement.
 	entries, messages := 0, 0
-	if seeded {
+	if firstTurn == 1 {
 		entries, messages = 6, 5
 	}
 	seen, persisted := map[string]bool{}, map[string]bool{}
@@ -123,6 +123,15 @@ func journeyPersistedItems(t *testing.T, hot proto.Snapshot, seeded bool) []view
 	for i, it := range want {
 		require.That(t, it.ID != "" && !seen[it.ID], "missing or duplicate hot ID", i, it.ID)
 		seen[it.ID] = true
+		if hot.Meta.Source == "cx" && it.Role == "user" {
+			// The imported first turn has no local submission. Each later
+			// writer hint must identify the exact operation and disappear cold.
+			if firstTurn > 1 {
+				require.That(t, it.OperationID == fmt.Sprintf("rich-%d", firstTurn), "wrong user operation", firstTurn, it.OperationID)
+				want[i].OperationID = ""
+			}
+			firstTurn++
+		}
 		if hot.Meta.Source == "pi" && it.MessageIndex > messages && (it.Role == "user" || it.Role == "assistant") {
 			n := it.MessageIndex - messages
 			persistedID := fmt.Sprintf("e%d/0", entries+n-1)
@@ -281,7 +290,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				w.call("session.open", proto.SessionOpenParams{LogicalID: logicalID}, &o)
 				cold := journeySnapshot(w, o.Session.Session)
 				require.That(t, counts() == before, "cold reopen acquired a writer", i)
-				want := journeyPersistedItems(t, hot[i], i == 0)
+				want := journeyPersistedItems(t, hot[i], []int{1, 11, 16}[i])
 				require.That(t, stringify(cold.Items) == stringify(want), "cold reopen differs", i)
 			}
 		})

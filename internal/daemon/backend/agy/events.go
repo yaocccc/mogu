@@ -52,7 +52,7 @@ func newTurnProjector(op, text string, images []view.Image) turnProjector {
 	// ACP streams only output. Publish the prompt with the first output,
 	// using a separate ordinal so prompt-only history can retire it alone.
 	if strings.TrimSpace(text) != "" || len(imgs) > 0 {
-		p.items = []view.Item{{ID: op + ":user", Role: "user", Text: text, Images: imgs, MessageIndex: 1}}
+		p.items = []view.Item{{ID: op + ":user", Role: "user", OperationID: op, Text: text, Images: imgs, MessageIndex: 1}}
 		p.totalBytes = len(text)
 		p.outputIdx = 2
 	}

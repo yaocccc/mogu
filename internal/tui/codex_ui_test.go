@@ -29,7 +29,7 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	require.That(t, step.p.(proto.SubmitParams).Speed == "ultrafast", step.p)
 	_, err := m.response(client.Message{Tag: step.r, Frame: proto.Frame{Result: raw(proto.OperationStatus{OperationID: step.r.op, LogicalID: "l", State: "accepted", Seq: 5})}})
 	require.That(t, err == nil && !m.showDashboard(x) && len(x.items()) == 1 && x.items()[0].Text == "hello", err, x.items())
-	x.snapshot.Items = []view.Item{{ID: "native", Role: "user", Text: "hello"}}
+	x.snapshot.Items = []view.Item{{ID: "native", OperationID: x.echoes[0].op, Role: "user", Text: "hello"}}
 	x.settleEcho()
 	require.That(t, len(x.echoes) == 0 && len(x.items()) == 1, "duplicated user item")
 	x.snapshot.Meta.Busy = true

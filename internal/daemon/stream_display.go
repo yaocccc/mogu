@@ -17,6 +17,7 @@ import (
 // verdicts and the local display-alias flag for one session actor.
 type routeDisplay struct {
 	stream       routeStream
+	users        turnUsers
 	earlyUsage   *driver.Event // request update that preceded StartRequest's return
 	live         routeLive
 	presentation presentationCache
@@ -482,6 +483,7 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 	v := session.Item{ID: e.ItemID, Role: "assistant", Text: e.Text}
 	if e.Kind == driver.UserUpdated {
 		v.Role = "user"
+		v.OperationID = h.routes.users.byID[e.ItemID]
 		for _, im := range e.Display.Images {
 			v.Images = append(v.Images, session.Image{MimeType: im.MIMEType, Data: im.Data})
 		}

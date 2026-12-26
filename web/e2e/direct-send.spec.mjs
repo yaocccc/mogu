@@ -5,6 +5,56 @@ import { configure, journal } from './codex-fixture.mjs'
 
 const site = browserFixture()
 
+test('Pi native image resize replaces the pending echo on first and busy Send', async t => {
+  const { calls, completed, onSocket } = observeSubmissions()
+  const { page, context, errors } = await site.open(undefined, { onSocket })
+  t.after(() => context.close())
+  await page.getByTestId('model-button').click()
+  await page.locator('[data-backend="pi"][data-model="fixture-model"]').click()
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 2448
+    canvas.height = 1848
+    canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL().split(',')[1]
+  })
+  const prompts = ['/fixture-resize-hold', '/fixture-resize-steer']
+  const suffix = '\n\n[Image: original 2448x1848, displayed at 2000x1510. Multiply coordinates by 1.22 to map to original image.] [image1]'
+  // Scope counts to these prompts: binding a fresh session can reveal seeded history.
+  const users = page.locator('[data-role="user"]').filter({ hasText: '/fixture-resize-' })
+  const stop = page.getByTestId('stop')
+  const pending = []
+  for (const [i, prompt] of prompts.entries()) {
+    await page.getByTestId('file-input').setInputFiles({ name: 'black.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') })
+    await page.getByTestId('attachments').locator('img').waitFor()
+    await send(page, prompt)
+    // The first operation remains accepted, not completed, until Stop.
+    await poll(() => calls[i] && (!i || completed.has(calls[i].operationId)), 10000, `${prompt} not handled`)
+    assert.deepEqual(calls.map(p => p.text), prompts.slice(0, i + 1))
+    assert.equal(calls[i].images.length, 1)
+    assert.ok(calls[i].images[0].data === data, 'expected original canvas bytes')
+    await stop.waitFor()
+    const row = users.filter({ hasText: prompt })
+    await row.getByText(prompt + suffix, { exact: true }).waitFor()
+    const thumb = row.getByTestId('image-thumb').locator('img')
+    await thumb.waitFor()
+    assert.deepEqual(await thumb.evaluate(async img => {
+      await img.decode()
+      return [img.naturalWidth, img.naturalHeight]
+    }), [2000, 1510])
+    assert.equal(await users.count(), i + 1)
+    assert.equal(await users.getByTestId('image-thumb').count(), i + 1)
+    pending.push(await page.getByTestId('pending').count())
+    assert.ok(await stop.isVisible())
+  }
+  assert.equal(calls[1].session, calls[0].session)
+  assert.deepEqual(pending, [0, 0], 'local echoes remaining during the held turn after first and busy Send')
+  await stop.click()
+  await stop.waitFor({ state: 'hidden' })
+  assert.deepEqual(calls.map(p => p.text), prompts)
+  assert.deepEqual(errors, [])
+})
+
 test('busy Send uses the current Codex turn once, including across reload', async t => {
   try {
     configure({ holdTurn: true })
@@ -27,6 +77,7 @@ test('busy Send uses the current Codex turn once, including across reload', asyn
     await page.getByTestId('send').click()
     const injected = page.locator('[data-role="user"]').filter({ hasText: 'continue this turn' })
     await injected.waitFor()
+    await page.getByTestId('pending').waitFor({ state: 'detached' })
     assert.equal(await input.inputValue(), '')
     await page.getByTestId('model-button').click()
     assert.equal(await page.locator('[data-backend="pi"]').count(), 0)

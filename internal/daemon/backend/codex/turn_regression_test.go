@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,32 @@ func TestExitDrainsTurnAfterStaleRequest(t *testing.T) {
 			t.Fatal("stream did not drain")
 		}
 	}
+}
+
+func TestCodexHistoryUserCursors(t *testing.T) {
+	r, b := openConfigured(t, `{"holdTurn":true,"completeBeforeSteerAck":true}`)
+	ctx := t.Context()
+	first, err := b.Send(ctx, input("same"))
+	require.NoError(t, err)
+	live := waitKind(t, b, driver.UserUpdated)
+	require.That(t, slices.Equal(b.UserCursors(first.TurnID), []string{live.ItemID}), "missing live cursor")
+	// The steer is persisted without a user notification.
+	in := input("same")
+	in.Intent, in.OperationID = "steer", "second"
+	steer, err := b.Send(ctx, in)
+	require.NoError(t, err)
+	stable := waitKind(t, b, driver.HistoryStable)
+	require.That(t, first.TurnID == steer.TurnID && stable.TurnID == first.TurnID, stable)
+	got := b.UserCursors(stable.TurnID)
+	span, err := r.d.ReadProjectedSpan(ctx, b.src.Key, driver.Span{Through: stable.ItemID}, session.TimelinePreparation())
+	require.NoError(t, err)
+	var want []string
+	for _, row := range span.Items {
+		if row.Role == "user" {
+			want = append(want, row.ID)
+		}
+	}
+	require.That(t, len(want) == 2 && want[0] == live.ItemID && want[0] != want[1] && slices.Equal(got, want), got, want)
 }
 
 func TestCompletedBeforeHistoryVisible(t *testing.T) {

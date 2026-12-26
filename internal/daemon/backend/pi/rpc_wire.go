@@ -18,9 +18,12 @@ import (
 )
 
 // rpcCommand encodes a Pi RPC request without exposing wire shapes outside pi.
-type rpcCommand struct{ payload map[string]any }
+type rpcCommand struct {
+	payload map[string]any
+	steer   string // local operation ID only
+}
 
-func rpcSimple(typ string) rpcCommand { return rpcCommand{map[string]any{"type": typ}} }
+func rpcSimple(typ string) rpcCommand { return rpcCommand{payload: map[string]any{"type": typ}} }
 
 func (c rpcCommand) Write(ctx context.Context, client *rpc.Client) (json.RawMessage, error) {
 	return client.Call(ctx, c.payload)
@@ -29,7 +32,7 @@ func (c rpcCommand) Write(ctx context.Context, client *rpc.Client) (json.RawMess
 // WriteNotified releases controller admission after the write attempt,
 // retaining the RPC correlation ID until the response arrives.
 func (c rpcCommand) WriteNotified(ctx context.Context, client *rpc.Client, notify func()) (json.RawMessage, string, error) {
-	return client.CallNotified(ctx, c.payload, notify)
+	return client.CallNotified(ctx, c.payload, notify, c.steer)
 }
 
 // Only an intentional injection opts into native queuing.
@@ -56,19 +59,13 @@ func rpcPrompt(text string, images []view.Image, steer bool) rpcCommand {
 // rpcPromptReceipt decodes a correlated success. An unknown disposition
 // cannot establish acceptance or authorize a retry.
 func rpcPromptReceipt(raw json.RawMessage, id string, steer bool) driver.Receipt {
-	var ack struct {
-		Disposition rpc.ReplyScalar[driver.Disposition]
+	disposition := driver.Disposition(rpc.PromptDisposition(raw))
+	if steer && disposition == "queued" {
+		// Steering acknowledges delivery without starting another unkeyed turn.
+		disposition = driver.Handled
 	}
-	if json.Unmarshal(raw, &ack) == nil {
-		switch disposition := ack.Disposition.Value; disposition {
-		case "queued":
-			// Native steering acknowledges delivery without starting another unkeyed turn.
-			if steer {
-				return driver.Receipt{State: driver.Accepted, Disposition: driver.Handled, AckID: id}
-			}
-		case driver.Started, driver.Handled:
-			return driver.Receipt{State: driver.Accepted, Disposition: disposition, AckID: id}
-		}
+	if disposition == driver.Started || disposition == driver.Handled {
+		return driver.Receipt{State: driver.Accepted, Disposition: disposition, AckID: id}
 	}
 	return driver.Receipt{State: driver.Unknown, AckID: id}
 }
@@ -86,13 +83,13 @@ func rpcCompact(instructions string) rpcCommand {
 func rpcModels() rpcCommand { return rpcSimple("get_available_models") }
 
 func rpcSetModel(provider, id string) rpcCommand {
-	return rpcCommand{map[string]any{"type": "set_model", "provider": provider, "modelId": id}}
+	return rpcCommand{payload: map[string]any{"type": "set_model", "provider": provider, "modelId": id}}
 }
 
 func rpcThinkingLevels() rpcCommand { return rpcSimple("get_available_thinking_levels") }
 
 func rpcSetThinking(level string) rpcCommand {
-	return rpcCommand{map[string]any{"type": "set_thinking_level", "level": level}}
+	return rpcCommand{payload: map[string]any{"type": "set_thinking_level", "level": level}}
 }
 
 func rpcCommands() rpcCommand { return rpcSimple("get_commands") }

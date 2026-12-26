@@ -67,7 +67,6 @@ func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
 }
 
 func (m *Model) submitStep(t *tab, input *echo) step {
-	input.from = t.snapshot.ItemBase + len(t.snapshot.Items)
 	input.source = t.logicalID
 	if t.meta().Busy {
 		input.run = t.runningOperation()

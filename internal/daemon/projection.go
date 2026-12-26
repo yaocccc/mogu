@@ -100,7 +100,7 @@ func (h *handle) meta() proto.SessionMeta {
 func sameNonText(a, b *view.Item) bool {
 	return a.DeferredBytes == b.DeferredBytes && a.ToolSummary == b.ToolSummary && a.ToolHint == b.ToolHint &&
 		reflect.DeepEqual(a.Display, b.Display) &&
-		a.Source == b.Source && a.ID == b.ID && a.Role == b.Role && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
+		a.Source == b.Source && a.ID == b.ID && a.Role == b.Role && a.OperationID == b.OperationID && a.ToolID == b.ToolID && a.ToolName == b.ToolName &&
 		a.MessageIndex == b.MessageIndex && a.EstimatedTokens == b.EstimatedTokens &&
 		a.Running == b.Running && a.HasResult == b.HasResult && a.Error == b.Error &&
 		bytes.Equal(a.Arguments, b.Arguments) && bytes.Equal(a.Details, b.Details) && slices.Equal(a.Images, b.Images) &&

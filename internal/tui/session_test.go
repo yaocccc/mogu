@@ -95,8 +95,8 @@ func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.sending = true
-	tb.echoes = []*echo{{text: "hi", draft: "hi"}}
-	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Items: &proto.ItemsPatch{Start: 1, Items: []view.Item{{ID: "u", Role: "user", Text: "hi"}}}}))
+	tb.echoes = []*echo{{op: "submit", text: "hi", draft: "hi"}}
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 4, Items: &proto.ItemsPatch{Start: 1, Items: []view.Item{{ID: "u", OperationID: "submit", Role: "user", Text: "hi"}}}}))
 	require.That(t, len(tb.echoes) == 0, "echo not settled by transcript")
 }
 
@@ -422,7 +422,7 @@ func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
 	tb := m.cur
 	tb.setDraft("hello")
 	_ = m.send()
-	require.That(t, tb.creating && len(tb.echoes) == 1 && tb.echoes[0].from < 0)
+	require.That(t, tb.creating && len(tb.echoes) == 1 && tb.echoes[0].op == "")
 	mustContain(t, m, "hello", "正在发送…")
 	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
 	tb.settleEcho()
@@ -432,7 +432,7 @@ func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
 	tb.settleEcho()
 	require.That(t, len(tb.echoes) == 1, "a subscription-time message retired the prompt")
 	noQueuedRequest(t, d)
-	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
+	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", OperationID: tb.sendingOp, Text: "hello"})
 	tb.settleEcho()
 	require.That(t, len(tb.echoes) == 0, "the prompt did not settle after setup")
 }

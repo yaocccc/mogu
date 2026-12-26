@@ -114,7 +114,7 @@ export interface Tab {
   /** Editor text held until the submission is registered for recovery. */
   pending: string
   /** Display only. Never saved as a draft or used to recover a send. */
-  echoes: Map<string, { text: string; images?: Image[]; from?: number; runId?: string }>
+  echoes: Map<string, { text: string; images?: Image[]; submitted: boolean; runId?: string }>
   sending: boolean
   /** Finished, or began waiting for an answer, while viewed elsewhere. */
   unread: boolean
@@ -1048,7 +1048,7 @@ export function displayEchoes(tab: Tab | null) {
   return Array.from(tab.echoes, ([operationId, echo]) => {
     const state = tab.operations?.get(operationId)?.state ??
       (tab.receipt?.operationId === operationId ? tab.receipt.state : undefined)
-    const sending = echo.from === undefined || state === 'registered' || state === 'send_attempting'
+    const sending = !echo.submitted || state === 'registered' || state === 'send_attempting'
     return { ...echo, operationId, sending }
   })
 }
@@ -1058,7 +1058,7 @@ export function displayEchoes(tab: Tab | null) {
 // can still be waiting for its own verdict.
 function reconcileEchoes(tab: Tab, previous?: Snapshot['meta']) {
   for (const [id, echo] of tab.echoes) {
-    if (echo.from === undefined) continue // still creating the session
+    if (!echo.submitted) continue // still creating the session
     const run = echo.runId
     if (run && previous && previous.bindingEpoch !== tab.snapshot?.meta.bindingEpoch) {
       tab.echoes.delete(id)
@@ -1077,44 +1077,12 @@ function reconcileEchoes(tab: Tab, previous?: Snapshot['meta']) {
   }
 }
 
-// Native history may append references for attachments not mentioned inline.
-function withImageReferences(text: string, count: number): string {
-  let result = text
-  for (let n = 1; n <= count; n++) {
-    const marker = `[image${n}]`
-    if (text.includes(marker)) continue
-    if (result && !/\s$/.test(result)) result += ' '
-    result += marker
-  }
-  return result.trim()
-}
-
 export function reconcileNativeEchoes(tab: Tab, snap: Snapshot) {
   if (!tab.echoes?.size) return
-  const base = snap.itemBase ?? 0
-  let start = snap.items.length
-  for (const { from } of tab.echoes.values()) {
-    if (from !== undefined) start = Math.min(start, from - base)
-  }
-  for (let i = Math.max(0, start); i < snap.items.length && tab.echoes.size; i++) {
-    const item = snap.items[i]
+  for (const item of snap.items) {
     if (item.role !== 'user' || item.deferredBytes || item.toolSummary) continue
-    const text = (item.text ?? '').trim()
-    const imageCount = item.images?.length ?? 0
-    let consumed = false
-    for (const [id, echo] of tab.echoes) {
-      if (echo.from === undefined || echo.from > base + i) continue
-      if (imageCount !== (echo.images?.length ?? 0)) continue
-      if (text !== echo.text.trim() && (!imageCount || text !== withImageReferences(echo.text, imageCount))) continue
-      if (echo.images?.some((image, j) => item.images?.[j]?.data !== image.data)) continue
-      // Only the oldest match consumes this row, even if the next patch
-      // repeats it. Unrelated echoes can still match earlier hydrated rows.
-      if (consumed) echo.from = base + i + 1
-      else {
-        tab.echoes.delete(id)
-        consumed = true
-      }
-    }
+    const id = item.operationId
+    if (id && tab.echoes.get(id)?.submitted) tab.echoes.delete(id)
   }
 }
 
@@ -1441,7 +1409,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
   try {
     operationId = newOperationId()
     if (!tab.session) {
-      tab.echoes.set(operationId, { text, images })
+      tab.echoes.set(operationId, { text, images, submitted: false })
       if (!isDraft(tab) || tab.receipt) throw new Error(t('Session changed before sending', '发送前会话已改变'))
       await createSessionForTab(tab, routeId, thinking, check)
       await subscribeTab(tab)
@@ -1462,7 +1430,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
     rt(tab).submittingId = operationId
     // Idle submits supersede the previous prompt. Injections share a live turn.
     if (!m.busy) tab.echoes.clear()
-    tab.echoes.set(operationId, { text, images, from: transcriptEnd(tab.snapshot), runId })
+    tab.echoes.set(operationId, { text, images, submitted: true, runId })
     keepSubmission(tab.receipt, text, originals, handoff)
     delete rt(tab).creatingImages
     tab.pending = ''

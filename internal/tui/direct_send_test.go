@@ -13,6 +13,26 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestEchoOperationIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		item view.Item
+		want int
+	}{
+		{"wrong ID", view.Item{Role: "user", OperationID: "other", Text: "caption", Images: []view.Image{imgA}}, 1},
+		{"missing ID", view.Item{Role: "user", Text: "caption", Images: []view.Image{imgA}}, 1},
+		{"assistant", view.Item{Role: "assistant", OperationID: "mine"}, 1},
+		{"resized", view.Item{Role: "user", OperationID: "mine", Text: "rewritten", Images: []view.Image{imgB}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := &tab{echoes: []*echo{{op: "mine", run: "run", text: "caption", wireImages: []view.Image{imgA}}}}
+			x.snapshot.Items = []view.Item{tc.item}
+			x.settleEcho()
+			require.That(t, len(x.echoes) == tc.want, "remaining echoes", len(x.echoes))
+		})
+	}
+}
+
 func TestSuccessiveInjections(t *testing.T) {
 	for _, second := range []string{"B", "A"} {
 		t.Run(second, func(t *testing.T) {
@@ -28,7 +48,8 @@ func TestSuccessiveInjections(t *testing.T) {
 			update := func(id, state string) {
 				m.operationUpdate(x, proto.OperationStatus{LogicalID: x.logicalID, OperationID: id, State: state, NotDelivered: state == "failed"})
 			}
-			update(send("A"), "completed")
+			a := send("A")
+			update(a, "completed")
 			b := send(second)
 			items := m.historyDisplayItems(x)
 			require.That(t, len(items) == 2 && items[0].Text == "A" && items[0].Role == "user" &&
@@ -48,7 +69,7 @@ func TestSuccessiveInjections(t *testing.T) {
 			got := m.historyDisplayItems(x)
 			require.That(t, len(got) == 2 && got[1].Role == "user", got)
 			update(b, "completed")
-			x.snapshot.Items = []view.Item{{ID: "first", Role: "user", Text: " A ", DeferredBytes: 100}}
+			x.snapshot.Items = []view.Item{{ID: "first", OperationID: a, Role: "user", Text: " A ", DeferredBytes: 100}}
 			x.settleEcho()
 			require.That(t, len(x.items()) == 3, "placeholder consumed an echo")
 			x.snapshot.Items[0].DeferredBytes = 0
@@ -62,7 +83,7 @@ func TestSuccessiveInjections(t *testing.T) {
 			x.snapshot.Items = append([]view.Item{{ID: "older", Role: "user", Text: "A"}}, x.snapshot.Items...)
 			x.settleEcho()
 			require.That(t, len(x.items()) == 3, "prepend reused a native row")
-			x.snapshot.Items = append(x.snapshot.Items, view.Item{ID: "second", Role: "user", Text: "A"})
+			x.snapshot.Items = append(x.snapshot.Items, view.Item{ID: "second", OperationID: b, Role: "user", Text: "A"})
 			x.settleEcho()
 			require.That(t, len(x.items()) == 3 && x.items()[2].ID == "second", x.items())
 		})
@@ -100,7 +121,7 @@ func TestDirectSendingEcho(t *testing.T) {
 			p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
 			require.That(t, p.Text == body && slices.Equal(p.Images, it.Images))
 			require.That(t, !strings.Contains(screen(m), label))
-			it.ID = "native"
+			it.ID, it.OperationID = "native", p.OperationID
 			x.snapshot.Items = append(x.snapshot.Items, it)
 			x.dirty = true
 			m.snapshotChanged(x, false)
@@ -124,7 +145,7 @@ func TestInjectedEchoUntilNativeOrRunEnd(t *testing.T) {
 			x.images = []view.Image{imgA}
 			cmd := m.send()
 			it := x.items()[0]
-			it.ID = "native"
+			it.ID, it.OperationID = "native", x.sendingOp
 			native := func() {
 				x.snapshot.Items = append(x.snapshot.Items, it)
 				m.snapshotChanged(x, false)
@@ -196,7 +217,7 @@ func TestInjectedEchoOutlivesEarlierRequest(t *testing.T) {
 		} else {
 			mustNotContain(t, m, "正在发送…")
 		}
-		x.snapshot.Items = append(x.snapshot.Items, view.Item{ID: "native", Role: "user", Text: p.Text})
+		x.snapshot.Items = append(x.snapshot.Items, view.Item{ID: "native", OperationID: p.OperationID, Role: "user", Text: p.Text})
 		m.snapshotChanged(x, false)
 		require.That(t, len(x.echoes) == 0 && len(x.items()) == 1)
 	}

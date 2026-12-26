@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Deterministic pi JSONL fixture. No imports/calls to pi, models or tools."""
+import base64
 import fcntl
 import json
 import os
@@ -9,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+import zlib
 
 ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 PID = os.getpid()
@@ -407,6 +409,26 @@ def stop_started():
         started_thread = None
 
 
+def resized_user(command):
+    # The browser sends a solid black canvas. Encode its resized grayscale PNG
+    # without an image library; the native projection supplies the image marker.
+    def chunk(kind, payload):
+        return len(payload).to_bytes(4, 'big') + kind + payload + zlib.crc32(kind + payload).to_bytes(4, 'big')
+
+    header = (2000).to_bytes(4, 'big') + (1510).to_bytes(4, 'big') + bytes([8, 0, 0, 0, 0])
+    # Keep even this solid image larger than the initial history page so the
+    # browser has to hydrate the native item before retiring its echo.
+    encoder = zlib.compressobj(strategy=zlib.Z_HUFFMAN_ONLY)
+    pixels = encoder.compress(bytes(2001 * 1510)) + encoder.flush()
+    png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) +
+           chunk(b'IDAT', pixels) + chunk(b'IEND', b''))
+    image, = command['images']
+    note = ('\n\n[Image: original 2448x1848, displayed at 2000x1510. '
+            'Multiply coordinates by 1.22 to map to original image.]')
+    return entry('user', [{'type': 'text', 'text': command['message'] + note},
+                          dict(image, data=base64.b64encode(png).decode('ascii'))])
+
+
 def run_started(message, images, cancel):
     global BUSY
     emit({'type': 'agent_start'})
@@ -462,8 +484,16 @@ try:
             if BUSY and c.get('streamingBehavior') == 'steer':
                 # The command log records the full injection. Native acceptance
                 # does not start a new turn or finish the one already running.
+                resize = c['message'] == '/fixture-resize-steer' and c.get('images')
+                if resize:
+                    emit({'type': 'queue_update', 'steering': [c['message']], 'followUp': []})
                 emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True,
                       'data': {'disposition': 'queued'}})
+                if resize:
+                    emit({'type': 'queue_update', 'steering': [], 'followUp': []})
+                    user = resized_user(c)
+                    emit({'type': 'message_start', 'message': user['message']})
+                    emit({'type': 'message_end', 'message': user['message']})
             else:
                 emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': False, 'error': 'Expected idle prompt'})
             continue
@@ -667,9 +697,12 @@ try:
         elif typ == 'prompt' and c['message'] == '/controller-late-start':
             # The test releases agent_start and agent_settled after observing the ACK.
             data = {'disposition': 'started'}
-        elif typ == 'prompt' and c['message'] in ('/fixture-hold', '/controller-hold'):
+        elif typ == 'prompt' and c['message'] in ('/fixture-hold', '/controller-hold', '/fixture-resize-hold'):
             BUSY = True
-            user = entry('user', [{'type': 'text', 'text': c['message']}])
+            if c['message'] == '/fixture-resize-hold':
+                user = resized_user(c)
+            else:
+                user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
             if c['message'] != '/controller-hold' or os.getenv('MOGU_TEST_SILENT_CONTROLLER_HOLD') != '1':
                 emit({'type': 'message_end', 'message': user['message']})

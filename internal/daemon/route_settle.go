@@ -238,6 +238,9 @@ func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
 	r := &h.routes
 	maputil.Put(&r.turns, turn, append(r.turns[turn], op))
 	h.beginRouteWork(turn)
+	if turn != "" && r.writer != nil {
+		h.acceptTurnUser(op, turn)
+	}
 	h.replayDisplay()
 	outcome, seen := r.earlyEnd[turn]
 	if seen {

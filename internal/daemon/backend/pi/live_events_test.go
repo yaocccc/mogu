@@ -33,6 +33,52 @@ func TestPiLiveBlocks(t *testing.T) {
 	require.That(t, first.Live.Items[1].Text == "A" && first.Live.Items[1].Running && first.State.Working.Output == 1 && final.State.Working.Output == 3, first, final)
 }
 
+func TestPiSteerSlotEvidence(t *testing.T) {
+	const (
+		start = `{"type":"agent_start"}`
+		one   = `{"type":"queue_update","steering":["private"]}`
+		two   = `{"type":"queue_update","steering":["private","private"]}`
+		empty = `{"type":"queue_update","steering":[]}`
+		user  = `{"type":"message_start","userOperation":"fake","message":{"role":"user","content":"private"}}`
+	)
+	for _, tc := range []struct {
+		name, afterACK, between string
+	}{
+		{"still queued", one, ""},
+		{"two removed", two, empty},
+		{"new run", start, empty},
+		{"retry", `{"type":"auto_retry_start"}`, empty},
+		{"malformed", `{"type":"queue_update","steering":null}`, empty},
+		{"bad slot", `{"type":"queue_update","steering":[null]}`, empty},
+		{"unrelated", empty, `{"type":"turn_start"}`},
+		{"nested", empty, `{"type":"message_start","parentToolCallId":"child","message":{"role":"user","content":"private"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r runEvents
+			translated(t, &r, start)
+			r.translate([]byte(one))
+			_, _, err := r.translateFrame(rpc.Event{QueuedOperation: "A", Data: []byte(tc.afterACK)})
+			require.NoError(t, err)
+			if tc.between != "" {
+				r.translate([]byte(tc.between))
+			}
+			e := translated(t, &r, user)
+			require.That(t, e.Live.Items[0].OperationID == "", e.Live.Items)
+		})
+	}
+	// Anonymous slots keep their position without taking a later steer ID.
+	var r runEvents
+	translated(t, &r, start)
+	r.translate([]byte(one))
+	r.translate([]byte(two))
+	_, _, err := r.translateFrame(rpc.Event{QueuedOperation: "B", Data: []byte(one)})
+	require.NoError(t, err)
+	first := translated(t, &r, user)
+	r.translate([]byte(empty))
+	second := translated(t, &r, user)
+	require.That(t, first.Live.Items[0].OperationID == "" && len(second.Live.Items) == 2 && second.Live.Items[1].OperationID == "B", second.Live.Items)
+}
+
 func TestPiLiveParent(t *testing.T) {
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)

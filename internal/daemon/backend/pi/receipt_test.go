@@ -25,12 +25,26 @@ root = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 path = sys.argv[sys.argv.index('--session') + 1]
 assert pathlib.Path(path).is_relative_to(root) and os.environ['HOME'] == str(root)
 held = None
+steering = []
 for line in sys.stdin:
     q = json.loads(line); typ = q['type']
     r = dict(type='response', id=q['id'], command=typ, success=True)
     if typ == 'get_state': r['data'] = dict(sessionFile=path, sessionId='seed-id', isStreaming=False, isCompacting=False, pendingMessageCount=0)
     if typ == 'get_state' and (root/'activity').exists():
         r['data'].update(json.loads((root/'activity').read_text()))
+    if typ == 'prompt' and q.get('streamingBehavior') == 'steer':
+        assert set(q) == {'type','id','message','streamingBehavior'}
+        if not steering: print(json.dumps(dict(type='agent_start')))
+        steering.append(q['message'])
+        print(json.dumps(dict(type='queue_update', steering=steering, followUp=[])))
+        print(json.dumps(dict(r, data=dict(disposition='queued'))), flush=True)
+        if len(steering) == 2:
+            while steering:
+                steering.pop(0)
+                print(json.dumps(dict(type='queue_update', steering=steering, followUp=[])))
+                for event in ('message_start', 'message_end'):
+                    print(json.dumps(dict(type=event, message=dict(role='user', timestamp=1, content='transformed'))), flush=True)
+        continue
     if typ == 'prompt':
         assert 'streamingBehavior' not in q
         msg = q['message']
@@ -60,6 +74,34 @@ for line in sys.stdin:
 	bin := filepath.Join(f.root, "receipt-peer")
 	require.NoError(t, os.WriteFile(bin, []byte(peer), 0700))
 	f.d.cfg.Bin = bin
+}
+
+func TestPiQueuedUserIdentity(t *testing.T) {
+	f := setup(t)
+	receiptPeer(t, f)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	b := f.resume(t, ctx)
+	defer b.Close()
+	write(t, filepath.Join(f.root, "activity"), map[string]any{
+		"isStreaming": true, "thinkingLevel": "medium", "model": map[string]string{"id": "fixture-model", "provider": "test"},
+	})
+	for _, op := range []string{"A", "B"} {
+		r, err := b.Send(ctx, driver.Input{OperationID: op, Intent: "steer", Text: "same"})
+		require.That(t, err == nil && r.Disposition == driver.Handled, r, err)
+	}
+	// Both starts and ends repeat the exact same native payload and timestamp.
+	for _, want := range []string{"A", "A", "B", "B"} {
+		e := nextEvent(t, ctx, b)
+		for e.Kind != driver.UserUpdated {
+			e = nextEvent(t, ctx, b)
+		}
+		rows := e.Live.Items
+		require.That(t, rows[0].OperationID == "A" && rows[len(rows)-1].OperationID == want, rows)
+		if want == "B" {
+			require.That(t, len(rows) == 2 && rows[0].ID != rows[1].ID, rows)
+		}
+	}
 }
 
 func TestMultiBackendPiCorrelatedReceipt(t *testing.T) {

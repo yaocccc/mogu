@@ -342,6 +342,14 @@ func (s *Session) InitialState() *driver.StateUpdate {
 	return nil
 }
 
+// UserCursors is an optional presentation-only view into one native turn.
+func (s *Session) UserCursors(turn string) []string {
+	if b, ok := s.binding.(driver.TurnUserProvider); ok {
+		return b.UserCursors(turn)
+	}
+	return nil
+}
+
 // ExecutionPolicy returns a copy of this generation's declaration.
 func (s *Session) ExecutionPolicy() driver.ExecutionPolicy { return s.policy }
 

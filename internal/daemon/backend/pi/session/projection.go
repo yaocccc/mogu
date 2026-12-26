@@ -76,7 +76,7 @@ func (r *record) projectBlocks(parts []content) *recordProjection {
 	if m.Role == "user" {
 		text, images := userBlocks(parts)
 		if text != "" {
-			add(Item{ID: r.id + "/0", Role: "user", Text: text, Images: images, Error: m.StopReason == "error"}, false, false)
+			add(Item{ID: r.id + "/0", Role: "user", OperationID: m.userOperation, Text: text, Images: images, Error: m.StopReason == "error"}, false, false)
 		}
 		return p
 	}

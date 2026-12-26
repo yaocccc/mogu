@@ -8,6 +8,13 @@ type ModelList struct {
 	Models, Scoped []view.ModelInfo
 }
 
+// TurnUserProvider snapshots the native user cursors of one turn in
+// prompt order, including slots with no displayable preview. A binding
+// without that ordering guarantee must not implement it.
+type TurnUserProvider interface {
+	UserCursors(turn string) []string
+}
+
 // LiveFrame is an immutable, bounded, cumulative tail of the displayed run.
 // Items follow message and block order. MessageIndex is 1-based within this
 // tail of MessageCount messages, or zero for as yet unattributed output.

@@ -300,6 +300,8 @@ The optional `daemon.info.backends` map (`map[string]view.BackendIdentity`, keye
 
 `meta` is the session state (`SessionMeta`: status, model, `pendingOperations`, pending dialogs, Git status and more). `items` is the transcript as display items (`view.Item`).
 
+A `user` item may carry `operationId` (string) when the current writer can associate it with a submission. Replace only the matching local echo once the item is displayed, including after deferred loading. Do not match by text or attachments: the backend may rewrite both. This hint may be absent, including on history reload. It is not a receipt, delivery evidence or a fork cursor.
+
 **Validate each `session.patch` in full before changing local state.** Match it to the subscribed handle. If any check below fails, leave the snapshot unchanged and **resubscribe** to replace it.
 
 1. Require `windowReset` to be absent or false, a nonnegative `itemBase` (default 0) and `revision` exactly one greater than the current revision.
@@ -664,7 +666,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
 | [File preview](#assistant-file-previews) | `fs.preview` |
 | [Session handles](#2-get-a-session-handle) | `session.new` (`projectCwd`), `session.open` |
-| [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` |
+| [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` (optional `view.Item.operationId`) |
 | [Tool views](#declarative-tool-views) | `session.toolView` |
 | [Routing & recovery](#routed-submissions) | `session.submit`, [`session.handoff`](#handoff-disclosure), `operations.get`, `operations.acknowledge` |
 | [Session actions](#4-act) | `session.abort`, `session.compact`, `session.models`, `session.commands` |

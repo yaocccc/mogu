@@ -24,9 +24,9 @@ type Thread struct {
 	order     []string
 }
 type turnEvidence struct {
-	status  driver.TurnOutcome
-	errored bool
-	end     int // exclusive row boundary, including synthetic outcome
+	status     driver.TurnOutcome
+	errored    bool
+	start, end int // half-open row range, including synthetic outcome
 }
 type entry struct {
 	record      driver.Record
@@ -99,7 +99,7 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 		if !ValidToken(turn.ID) || h.turns[turn.ID].status != "" || turn.Items == nil {
 			return nil, driver.ErrHistory
 		}
-		evidence := turnEvidence{status: driver.TurnOutcome(turn.Status)}
+		evidence := turnEvidence{status: driver.TurnOutcome(turn.Status), start: len(h.rows)}
 		switch turn.Status {
 		case "completed", "failed", "interrupted", "inProgress":
 		default:
@@ -169,6 +169,19 @@ func isKnownWireItemType(typ string) bool {
 }
 
 func (h *Thread) Outcome(turn string) driver.TurnOutcome { return h.turns[turn].status }
+
+// UserCursors identifies the user messages of this turn in native item order.
+func (h *Thread) UserCursors(turn string) []string {
+	t := h.turns[turn]
+	var cursors []string
+	for _, row := range h.rows[t.start:t.end] {
+		if row.record.Role == "user" {
+			cursors = append(cursors, row.record.ID)
+		}
+	}
+	return cursors
+}
+
 func (h *Thread) LastTurn() string {
 	if len(h.order) == 0 {
 		return ""

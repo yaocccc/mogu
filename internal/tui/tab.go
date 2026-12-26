@@ -134,17 +134,16 @@ type turnSettings struct {
 }
 
 // echo shows a just-sent prompt until the daemon's transcript or response
-// takes over. Only user items at or after from can settle it.
+// takes over.
 type echo struct {
 	settings    turnSettings
 	source      string // submitted session, retained for delayed receipts
-	op          string // identity for receipts, even after the submit reply
+	op          string // empty during setup, then identifies receipts and transcript rows
 	run         string // originating turn for a mid-turn injection
 	accepted    bool   // waiting for the native user item
 	text, draft string
 	images      []view.Image // original draft attachments, before marker compaction
 	wireImages  []view.Image
-	from        int // absolute transcript end when sent, -1 during setup
 	handoff     bool
 }
 
@@ -152,7 +151,7 @@ const echoID = "mogu:local-echo"
 
 // Only a new session's first input waits for subscription before submit.
 func (t *tab) setupInput() *echo {
-	if len(t.echoes) > 0 && t.echoes[0].from < 0 {
+	if len(t.echoes) > 0 && t.echoes[0].op == "" {
 		return t.echoes[0]
 	}
 	return nil
@@ -249,45 +248,12 @@ func (t *tab) removeEcho(op string) {
 	t.removeEchoes(func(e *echo) bool { return e.op == op })
 }
 
-func (e *echo) matches(it view.Item) bool {
-	if it.Role != "user" || it.DeferredBytes != 0 {
-		return false
-	}
-	// An idle first message may be reformatted by the backend.
-	if e.run == "" && e.accepted && e.from == 0 {
-		return true
-	}
-	return strings.TrimSpace(it.Text) == e.text && slices.Equal(it.Images, e.wireImages)
-}
-
-// Match in submission order. Advance later identical prompts past each
-// consumed row, even if the same window is replayed or older history loads.
 func (t *tab) settleEcho() {
-	base, items := t.snapshot.ItemBase, t.snapshot.Items
-	for i := 0; i < len(t.echoes); {
-		e := t.echoes[i]
-		if e.from < 0 { // creation, before submit
-			i++
-			continue
-		}
-		start := min(max(0, e.from-base), len(items))
-		j := slices.IndexFunc(items[start:], e.matches)
-		// Only an accepted idle prompt can settle on a window reset.
-		if j < 0 && (!e.accepted || e.run != "" || base <= e.from) {
-			i++
-			continue
-		}
-		if j >= 0 {
-			row := start + j
-			for _, later := range t.echoes[i+1:] {
-				if later.matches(items[row]) {
-					later.from = max(later.from, base+row+1)
-				}
-			}
-		}
-		t.echoes = slices.Delete(t.echoes, i, i+1)
-		t.dirty = true
-	}
+	t.removeEchoes(func(e *echo) bool {
+		return e.op != "" && slices.ContainsFunc(t.snapshot.Items, func(it view.Item) bool {
+			return it.Role == "user" && it.DeferredBytes == 0 && it.OperationID == e.op
+		})
+	})
 }
 
 // A completion range belongs to the exact draft that produced it.

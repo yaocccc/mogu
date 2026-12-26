@@ -25,6 +25,41 @@ func TestBusySubmitSkipsDeferredDiscovery(t *testing.T) {
 	require.That(t, len(sends) == 2 && sends[1].Intent == "steer" && sends[1].Model == sends[0].Model && f.d.models.Load() == 1, sends)
 }
 
+type turnCursors []string
+
+func (c turnCursors) UserCursors(string) []string { return c }
+
+func TestTurnUserOwnership(t *testing.T) {
+	u := turnUsers{turn: "run", ops: []string{"first"}}
+	u.refresh(turnCursors{"one"}, "other", false)
+	require.That(t, len(u.byID) == 0)
+	u.refresh(turnCursors{"one"}, "run", false)
+	u.refresh(turnCursors{"one"}, "run", false)
+	require.That(t, len(u.byID) == 1 && u.byID["one"] == "first")
+	// A native user already visible before dispatch cannot belong to this
+	// steer, even if the row count would otherwise match after its ACK.
+	foreign := turnCursors{"one", "extra"}
+	u.dispatch(foreign, catalog.Operation{Intent: "steer", ID: "second"}, 1)
+	u.ops = append(u.ops, "second")
+	u.refresh(foreign, "run", true)
+	require.That(t, len(u.byID) == 1 && u.byID["one"] == "first")
+	u.dispatch(foreign, catalog.Operation{Intent: "next", ID: "third"}, 2)
+	require.That(t, len(u.byID) == 0 && u.initial == "third")
+}
+
+func TestTurnUserMissingLivePrefix(t *testing.T) {
+	u := turnUsers{turn: "run", ops: []string{"first"}}
+	u.dispatch(turnCursors{}, catalog.Operation{Intent: "steer", ID: "second"}, 0)
+	// The first notification is missing. The next user appears before its ACK.
+	u.refresh(turnCursors{"two"}, "run", false)
+	require.That(t, len(u.byID) == 0, "second user borrowed the first operation", u.byID)
+	u.ops = append(u.ops, "second")
+	u.refresh(turnCursors{"two", "one"}, "run", false)
+	require.That(t, len(u.byID) == 0, "late notification order is not native order", u.byID)
+	u.refresh(turnCursors{"one", "two"}, "run", true)
+	require.That(t, u.byID["one"] == "first" && u.byID["two"] == "second", u.byID)
+}
+
 func TestDirectSteerSharesTurnAndReceipt(t *testing.T) {
 	for _, unkeyed := range []bool{false, true} {
 		name := "keyed"

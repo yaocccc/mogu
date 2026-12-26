@@ -32,6 +32,8 @@ type binding struct {
 	candidate                    string // observed start, retained through completion until the ACK
 	operation, endedBeforeSend   string // scope a targeted stop before the native ACK
 	wake                         chan struct{}
+	userTurn                     string
+	userCursors                  []string // native user slots for userTurn, guarded by mu
 	processed                    uint64
 	commands                     map[[3]string]bool // (thread, turn, item) outlives turn completion; guarded by mu
 	commandsOverflow             bool               // fail-closed latch when active commands exceed maxTrackedCommands
@@ -158,6 +160,18 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	go b.pump()
 	return b, nil
 }
+
+// UserCursors snapshots one turn's user item IDs in native order. These are
+// presentation anchors only, not evidence of submission or delivery.
+func (b *binding) UserCursors(turn string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if turn != b.userTurn {
+		return nil
+	}
+	return slices.Clone(b.userCursors)
+}
+
 func (b *binding) Source() driver.Source       { return b.src }
 func (b *binding) Events() <-chan driver.Event { return b.events }
 func (b *binding) signal()                     { close(b.wake); b.wake = make(chan struct{}) }

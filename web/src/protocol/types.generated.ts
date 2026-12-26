@@ -1154,6 +1154,7 @@ export interface Item {
   deferredBytes?: number
   id: string
   role: 'user' | 'assistant' | 'thinking' | 'tool' | 'bash' | 'compaction' | 'custom' | string
+  operationId?: string
   text?: string
   thinking?: string
   toolId?: string

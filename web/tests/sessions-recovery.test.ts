@@ -1244,6 +1244,11 @@ describe('routed operation recovery', () => {
     } finally {spy.mockRestore()}
   })
 
+  const resized = {
+    text: '[Image: original 2448x1848, displayed at 2000x1510. Multiply coordinates by 1.22 to map to original image.] [image1]',
+    images: [{ data:'Yg==', mimeType:'image/png' }],
+  }
+
   it.each([false, true])('keeps one first user echo through creation and delayed history (image=%s)', async withImage => {
     const {store, reply, pending, sock} = await setup()
     const tab = store.newDraft('/p')
@@ -1265,7 +1270,7 @@ describe('routed operation recovery', () => {
     await reply(Methods.SessionSubmit,{operationId,logicalId:'L',state:'accepted',seq:5})
     await sent
     check()
-    const item = { id:'u', role:'user', text:withImage ? 'hello [image1]' : 'hello', images }
+    const item = { id:'u', role:'user', operationId, ...(withImage ? resized : { text:'hello' }) }
     sock().event('session.patch',{session:'h',revision:2,items:{start:0,items:[item]}})
     await flush()
     expect(tab.echoes.size).toBe(0)
@@ -1280,7 +1285,7 @@ describe('routed operation recovery', () => {
       const tab = env.store.openSession({session:'h',logicalId:'L',cwd:'/p'})!
       await env.reply(Methods.SessionSubscribe,{...snapshot('h',1,history,{logicalId:'L',activeRoute:'r'}),itemBase:10})
       await declareModels(tab)
-      const user = (rev: number) => env.sock().event('session.patch',{session:'h',revision:rev,items:{start:13,items:[{id:'u1',role:'user',text:'hello',images:[{data:'x',mimeType:'image/png'}]}]}})
+      const user = (rev: number, operationId: string) => env.sock().event('session.patch',{session:'h',revision:rev,items:{start:13,items:[{id:'u1',role:'user',operationId,text:'hello',images:[{data:'x',mimeType:'image/png'}]}]}})
       return {...env, tab, user, submitId: () => (env.pending(Methods.SessionSubmit)?.params as {operationId:string}).operationId}
     }
 
@@ -1295,10 +1300,14 @@ describe('routed operation recovery', () => {
       const images = ['YQ==','Yg=='].slice(0,count).map(data => ({data, mimeType:'image/png'}))
       const sent = store.send(tab.id, text, {images})
       await flush()
-      await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted',seq:5})
+      const operationId = submitId()
+      await reply(Methods.SessionSubmit,{operationId,logicalId:'L',state:'accepted',seq:5})
       await sent
       const row = {id:'match',role:'user',text:native,images}
       const unrelated = [
+        {...row,id:'no-id',text},
+        {...row,id:'other-id',text,operationId:'other'},
+        {...row,id:'assistant',role:'assistant',operationId},
         {...row,id:'extra',text:`${native} [image3]`},
         {...row,id:'different',text:`other ${native}`},
         {...row,id:'missing',images:images.slice(1)},
@@ -1307,7 +1316,21 @@ describe('routed operation recovery', () => {
       sock().event('session.patch',{session:'h',revision:2,items:{start:13,items:unrelated}})
       await flush()
       expect(store.displayEchoes(tab)).toMatchObject([{text,images}])
-      sock().event('session.patch',{session:'h',revision:3,items:{start:13+unrelated.length,items:[row]}})
+      sock().event('session.patch',{session:'h',revision:3,items:{start:13+unrelated.length,items:[{...row,operationId}]}})
+      await flush()
+      expect(tab.snapshot?.items.at(-1)).toMatchObject(row)
+      expect(tab.echoes.size).toBe(0)
+    })
+
+    it('retires a resized screenshot even when earlier rows shrink', async () => {
+      const { store, tab, reply, sock, submitId } = await ready()
+      const sent = store.send(tab.id, '', { images:[{ data:'YQ==', mimeType:'image/png' }] })
+      await flush()
+      const operationId = submitId()
+      await reply(Methods.SessionSubmit, { operationId, logicalId:'L', state:'accepted', seq:5 })
+      await sent
+      const row = { id:'shot', role:'user', operationId, ...resized }
+      sock().event('session.patch', { session:'h', revision:2, items:{ start:11, items:[row] } })
       await flush()
       expect(tab.snapshot?.items.at(-1)).toMatchObject(row)
       expect(tab.echoes.size).toBe(0)
@@ -1317,7 +1340,7 @@ describe('routed operation recovery', () => {
       const {store, tab, reply, sock, user, submitId} = await ready()
       const images = [{data:'x',mimeType:'image/png'}]
       const sent = store.send(tab.id, 'hello', {images})
-      expect(store.displayEchoes(tab)).toMatchObject([{text:'hello', images, from:13}])
+      expect(store.displayEchoes(tab)).toMatchObject([{text:'hello', images, submitted:true}])
       await flush()
       const id = submitId()
       expect(store.displayEchoes(tab)).toMatchObject([{ operationId: id }])
@@ -1332,7 +1355,7 @@ describe('routed operation recovery', () => {
       expect(tab.snapshot?.items.at(-1)?.text).toBe('b!')
       expect(store.displayEchoes(tab)).toMatchObject([{ text: 'hello' }])
       if (nativeFirst) {
-        user(3)
+        user(3, id)
         await flush()
         expect(tab.echoes.size).toBe(0)
       }
@@ -1340,7 +1363,7 @@ describe('routed operation recovery', () => {
       await sent
       if (!nativeFirst) {
         expect(store.displayEchoes(tab)).toMatchObject([{ text: 'hello' }])
-        user(3)
+        user(3, id)
         await flush()
       }
       expect(tab.echoes.size).toBe(0)
@@ -1359,7 +1382,7 @@ describe('routed operation recovery', () => {
       await flush()
       expect(store.displayEchoes(tab)).toMatchObject([{operationId:first.operationId, text:'hello'}])
       const again = store.send(tab.id, 'again')
-      expect(store.displayEchoes(tab)).toMatchObject([{text:'again', from:13}])
+      expect(store.displayEchoes(tab)).toMatchObject([{text:'again', submitted:true}])
       await flush()
       const second = {operationId:submitId(),logicalId:'L',state:'accepted',seq:5}
       // A meta frame published while the submit is in flight does not clear it.
@@ -1420,7 +1443,7 @@ describe('routed operation recovery', () => {
       expect(view.find(bubble + ' .opacity-60').exists()).toBe(false)
       await reply(Methods.SessionSubmit, accepted)
       await sent
-      const item = { id:'new', role:'user', text:'sending now', images }
+      const item = { id:'new', role:'user', operationId:accepted.operationId, text:'sending now', images }
       sock().event('session.patch',{session:'h',revision:2,items:{start:13,items:[item]}})
       await flush()
       await view.setProps({ items: tab.snapshot!.items })
@@ -1465,8 +1488,10 @@ describe('routed operation recovery', () => {
       await flush()
       const complete = async (text: string) => {
         const sent = store.send(tab.id, text)
-        await reply(Methods.SessionSubmit, { operationId:submitId(), logicalId:'L', state:'completed' })
+        const operationId = submitId()
+        await reply(Methods.SessionSubmit, { operationId, logicalId:'L', state:'completed' })
         expect(await sent).toBe(true)
+        return operationId
       }
       const bubbles = () => view.findAll(bubble).map(row => row.get('.bg-user').text())
       return { ...env, complete, bubbles }
@@ -1495,17 +1520,18 @@ describe('routed operation recovery', () => {
 
     it('retires identical injections once per native row across patches', async () => {
       const { tab, sock, view, complete, bubbles } = await injecting()
-      await complete('again')
-      await complete('again')
+      const first = await complete('again')
+      const second = await complete('again')
       expect(bubbles()).toEqual(['again', 'again'])
-      const item = { id:'first', role:'user', text:' again ' }
+      const item = { id:'second', role:'user', operationId:second, text:' again ' }
       sock().event('session.patch', { session:'h', revision:3, items:{ start:13, items:[item] } })
       await flush()
       expect(bubbles()).toEqual(['again'])
+      expect([...tab.echoes.keys()]).toEqual([first])
       sock().event('session.patch', { session:'h', revision:4, meta:tab.snapshot!.meta, items:{ start:13, items:[item] } })
       await flush()
       expect(bubbles()).toEqual(['again'])
-      sock().event('session.patch', { session:'h', revision:5, items:{ start:14, items:[{ ...item, id:'second' }] } })
+      sock().event('session.patch', { session:'h', revision:5, items:{ start:14, items:[{ ...item, id:'first', operationId:first }] } })
       await flush()
       expect(bubbles()).toEqual([])
       view.unmount()
@@ -1514,23 +1540,23 @@ describe('routed operation recovery', () => {
     it('keeps an injection across a window jump until its row is loaded', async () => {
       const { tab, reply, sock, view, complete, bubbles } = await injecting()
       const { loadOlder } = await import('@/stores/sessionHistory')
-      await complete('target')
+      const operationId = await complete('target')
       sock().event('session.patch', { session:'h', revision:3, windowReset:true })
       await reply(Methods.SessionSubscribe, { ...tab.snapshot!, revision:3, itemBase:14, items:[] })
       expect(bubbles()).toEqual(['target'])
       const read = loadOlder(tab)
-      await reply(Methods.SessionHistory, { revision:3, itemBase:13, items:[{ id:'new', role:'user', text:'target' }] })
+      await reply(Methods.SessionHistory, { revision:3, itemBase:13, items:[{ id:'new', role:'user', operationId, text:'target' }] })
       expect(await read).toBe(true)
       expect(bubbles()).toEqual([])
       view.unmount()
     })
 
-    it('waits for matching hydrated user content, not oversized placeholders', async () => {
+    it('waits for the identified user row to hydrate, not just its placeholder', async () => {
       const { tab, reply, sock, view, complete, bubbles } = await injecting()
       const { loadDeferred } = await import('@/stores/sessionHistory')
-      await complete('target')
-      const rows = ['other', 'target'].map(text => ({ id:text, role:'user', text }))
-      const stubs = rows.map(({ id, role }, i) => ({ id, role, deferredBytes:JSON.stringify(rows[i]).length }))
+      const operationId = await complete('target')
+      const rows = ['other', 'target'].map(text => ({ id:text, role:'user', text, operationId:text === 'target' ? operationId : 'other' }))
+      const stubs = rows.map(({ id, role, operationId }, i) => ({ id, role, operationId, deferredBytes:JSON.stringify(rows[i]).length }))
       sock().event('session.patch', { session:'h', revision:3, items:{ start:13, items:stubs } })
       await flush()
       expect(bubbles()).toEqual(['target'])
@@ -1576,7 +1602,7 @@ describe('routed operation recovery', () => {
       expect(view.get(bubble).find('[role="status"]').exists()).toBe(false)
       if (end === 'native') {
         sock().event('session.patch', { session:'h', revision:++revision,
-          items:{ start:13, items:[{ id:'new', role:'user', text:'urgent', images }] } })
+          items:{ start:13, items:[{ id:'new', role:'user', operationId:op.operationId, text:'urgent', images }] } })
       } else if (end === 'stop') {
         sock().event('session.operationChanged', { ...run, state:'failed', reason:'interrupted', seq:2 })
       } else if (end === 'binding') {
@@ -1609,7 +1635,7 @@ describe('routed operation recovery', () => {
       expect(view.get(bubble).get('.bg-user').text()).toBe('still waiting')
       expect(view.get(bubble).get('[role="status"]').text()).toMatch(/Sending…|正在发送…/)
       sock().event('session.patch', { session:'h', revision:5,
-        items:{ start:13, items:[{ id:'native', role:'user', text:'still waiting' }] } })
+        items:{ start:13, items:[{ id:'native', role:'user', operationId:own.operationId, text:'still waiting' }] } })
       await flush()
       expect(view.find(bubble).exists()).toBe(false)
       view.unmount()

@@ -998,7 +998,7 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 		return
 	}
 	native := func(m *Model, x *tab) {
-		x.snapshot.Items = append(x.snapshot.Items, view.Item{ID: "u1", Role: "user", Text: "hello"})
+		x.snapshot.Items = append(x.snapshot.Items, view.Item{ID: "u1", OperationID: x.echoes[0].op, Role: "user", Text: "hello"})
 		m.snapshotChanged(x, false)
 	}
 
@@ -1041,7 +1041,10 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 		drain(t, m, m.send())
 		x.snapshot.ItemBase, x.snapshot.Items = 13, []view.Item{{ID: "a1", Role: "assistant", Text: "x"}}
 		m.snapshotChanged(x, false)
-		require.That(t, len(x.echoes) == 0, "echo kept past its window")
+		require.That(t, len(x.echoes) == 1, "window movement settled the echo")
+		x.snapshot.ItemBase, x.snapshot.Items = 0, nil
+		native(m, x)
+		require.That(t, len(x.echoes) == 0 && users(x) == 1, "matching row in shorter history ignored")
 	})
 
 	for _, state := range []string{"registered", "send_attempting", "unknown", "completed"} {

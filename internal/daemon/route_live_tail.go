@@ -21,6 +21,7 @@ const (
 type livePart struct {
 	base, rows, bytes int
 	turn, title       string
+	initialUser       string   // only the first start, not a retry or observed run
 	through           string   // verified terminal handoff, never set by a retry start
 	prompt            [32]byte // ephemeral request prompt match, not delivery evidence
 	request           bool
@@ -65,7 +66,7 @@ func (l *routeLive) start(prefix []session.Item, stable int, private bool) {
 }
 
 func liveItemBytes(v session.Item) int {
-	n := len(v.Source) + len(v.ID) + len(v.Role) + len(v.Text) + len(v.Thinking) +
+	n := len(v.Source) + len(v.ID) + len(v.Role) + len(v.OperationID) + len(v.Text) + len(v.Thinking) +
 		len(v.ToolID) + len(v.ToolName) + len(v.ToolHint) + len(v.Arguments) + len(v.Details)
 	if v.Display != nil {
 		n += len(marshal(v.Display))
@@ -108,6 +109,9 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
 	p.prompt = in.PromptDigest
 	p.bytes = len(p.title) + len(p.turn)
 	for _, v := range in.Items {
+		if v.Role == "user" && v.MessageIndex == 1 && v.OperationID == "" {
+			v.OperationID = p.initialUser
+		}
 		if p.scoped && p.turn != "" && v.ID != "" && v.ToolID == "" && v.Role != "tool" {
 			v.ID = p.turn + ":" + v.ID
 		}

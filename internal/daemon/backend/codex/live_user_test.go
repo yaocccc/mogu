@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
@@ -35,6 +36,19 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 	require.That(t, e.Kind == driver.StatsUpdated && d != nil && d.InputTokens != nil && *d.InputTokens == 30 && d.OutputTokens != nil && *d.OutputTokens == 7, e)
 	send("item/completed", `{"threadId":"thread","turnId":"different","item":{"id":"other","type":"userMessage","content":[{"type":"text","text":"wrong turn"}]}}`)
 	require.That(t, len(b.events) == 0, "leaked unrelated turn")
+
+	// Even a suppressed malformed user item occupies one native slot.
+	send("item/started", `{"threadId":"thread","turnId":"turn","item":{"id":"bad","type":"userMessage","content":null}}`)
+	require.That(t, len(b.events) == 0, "malformed item projected")
+	send("item/completed", `{"threadId":"thread","turnId":"turn","item":{"id":"u2","type":"userMessage","content":[{"type":"text","text":"hello"}]}}`)
+	bad, err := native.Cursor(k, "turn", "bad")
+	require.NoError(t, err)
+	require.That(t, len(b.events) == 1, "missing completed-only user item")
+	want := []string{cursor, bad, (<-b.events).ItemID}
+	got := b.UserCursors("turn")
+	require.That(t, slices.Equal(got, want) && len(b.UserCursors("different")) == 0, got)
+	got[0] = ""
+	require.That(t, slices.Equal(b.UserCursors("turn"), want), "caller mutated cursor snapshot")
 }
 
 func TestCodexCompletedAnswer(t *testing.T) {

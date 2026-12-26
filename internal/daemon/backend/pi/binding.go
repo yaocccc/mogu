@@ -151,6 +151,9 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	}
 	b.dialogs.Unlock()
 	cmd := rpcPrompt(input.Text, images, steer)
+	if steer {
+		cmd.steer = input.OperationID
+	}
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its
@@ -444,6 +447,13 @@ func (r *runEvents) displayItem() string { return fmt.Sprintf("%s:%d", r.display
 // A skipped frame is not evidence of a turn boundary or a dead binding.
 func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) {
 	run.received++
+	if raw.Err != nil {
+		run.live.steers = steerSlots{}
+	}
+	if raw.QueuedOperation != "" && run.live.steers.added {
+		slots := run.live.steers.slots
+		slots[len(slots)-1] = raw.QueuedOperation
+	}
 	if diagnostic := raw.FrameDiagnostic(); diagnostic != "" {
 		return driver.Event{Kind: driver.TurnDiagnostic, Text: diagnostic, State: &driver.StateUpdate{Panel: &driver.PanelUpdate{
 			Kind: "notice", Level: "warning", Text: diagnostic + "; skipped a frame, displayed history may be incomplete",
@@ -472,6 +482,10 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 }
 
 func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
+	slots := &run.live.steers
+	slots.added = false
+	next := slots.next
+	slots.next = ""
 	var envelope struct {
 		Type, TurnID, ItemID string
 		Name, Level          *string
@@ -487,6 +501,11 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.activity++
 	}
 	switch envelope.Type {
+	case "queue_update":
+		if run.active {
+			slots.update(data)
+		}
+		return driver.Event{}, false
 	case "session_info_changed", "thinking_level_changed":
 		if len(data) > maxLiveBytes {
 			return driver.Event{}, false
@@ -540,11 +559,13 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.live = liveRun{working: run.live.working}
 		e.Kind = driver.TurnStarted
 	case "auto_retry_start":
+		run.live.steers = steerSlots{}
 		run.failed, run.outcome = false, driver.NoTurnEvidence
 		return driver.Event{}, false
 	// agent_end may precede retries. Only settlement closes
 	// the run, and the actor still verifies idle separately.
 	case "agent_settled":
+		run.live.steers = steerSlots{}
 		e.Kind, e.Outcome = driver.TurnEnded, run.outcome
 		if native.RunFailed {
 			e.Outcome = driver.TurnInterrupted
@@ -589,7 +610,13 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if strings.HasPrefix(envelope.Type, "tool_execution_") && record.Decoded.ParentToolCallID == "" {
 			return run.toolOccurrence(record)
 		}
+		if envelope.Type == "message_start" {
+			slots.current = next
+		}
 		event, ok := run.displayEvent(record)
+		if envelope.Type == "message_end" || envelope.Type == "message_start" && event.Kind != driver.UserUpdated {
+			slots.current = ""
+		}
 		if ok && native.ErrorMessage != "" {
 			if event.State == nil {
 				event.State = &driver.StateUpdate{}

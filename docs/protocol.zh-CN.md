@@ -300,6 +300,8 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 `meta` 是会话状态（`SessionMeta`：状态、模型、`pendingOperations`、待答对话框、Git 状态等），`items` 是以展示条目（`view.Item`）表示的对话记录。
 
+当前写者能将 `user` 条目关联到一次提交时，可在条目上附带 `operationId`（字符串）。客户端在条目实际显示后（包括延后加载完成后）只替换同一操作的本地回显。不要按正文或附件匹配，后端可能同时改写两者。此提示可能缺失，例如重读历史时；它不是回执、投递证据或分叉游标。
+
 **先完整校验 `session.patch`，再改本地状态。** 按订阅句柄找到对应的快照。以下任一检查失败，保留快照原样，**重新订阅**以获取新快照。
 
 1. `windowReset` 必须缺省或为 false，`itemBase` 非负（默认 0），`revision` 恰好等于当前修订号加一。
@@ -664,7 +666,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |
 | [会话句柄](#2-获取会话句柄) | `session.new`（`projectCwd`）、`session.open` |
-| [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |
+| [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk`（可选 `view.Item.operationId`） |
 | [工具视图](#声明式工具视图) | `session.toolView` |
 | [路由与恢复](#路由提交) | `session.submit`、[`session.handoff`](#交接摘要)、`operations.get`、`operations.acknowledge` |
 | [会话操作](#4-操作) | `session.abort`、`session.compact`、`session.models`、`session.commands` |

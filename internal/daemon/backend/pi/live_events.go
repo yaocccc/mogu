@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -23,12 +24,52 @@ const (
 // delivery state or permissions. Working spans the whole run, even when the
 // transcript exceeds the display window.
 type liveRun struct {
+	steers        steerSlots
 	state         session.State
 	working       session.WorkingState
 	title         string
 	bytes, deltas int
 	messageBase   int
 	reported      map[string]liveReport
+}
+
+// Pi appends one steering slot before replying "queued", then removes
+// one before the corresponding top-level user start. Keep unknown slots
+// anonymous: neither queue contents nor user payloads identify a submission.
+type steerSlots struct {
+	slots         []string
+	added         bool
+	next, current string
+}
+
+// Count the array without allocating or retaining the private strings.
+type steerSlot struct{}
+
+func (*steerSlot) UnmarshalJSON(raw []byte) error {
+	if len(raw) < 2 || raw[0] != '"' {
+		return errors.New("invalid steering slot")
+	}
+	return nil
+}
+
+func (q *steerSlots) update(data []byte) {
+	var update struct{ Steering draftField[[]steerSlot] }
+	if len(data) > maxLiveBytes || json.Unmarshal(data, &update) != nil || update.Steering.value == nil || len(update.Steering.value) > maxLiveRows {
+		*q = steerSlots{}
+		return
+	}
+	n := len(update.Steering.value)
+	switch n - len(q.slots) {
+	case 1:
+		q.slots = append(q.slots, "")
+		q.added = true
+	case -1:
+		q.next, q.slots = q.slots[0], q.slots[1:]
+	case 0:
+		// Follow-up queue change; no steering delivery.
+	default:
+		q.slots = make([]string, n)
+	}
 }
 
 type liveReport struct {
@@ -285,6 +326,7 @@ func (r *runEvents) messageDisplay(m *session.LiveEvent, e *driver.Event) bool {
 	finished := m.Type == "message_end"
 	switch msg.Role {
 	case "user":
+		m.UserOperation = r.live.steers.current
 		e.Kind, e.Text = driver.UserUpdated, visible(msg.message)
 	case "toolResult":
 		e.Kind, e.ItemID = driver.ToolUpdated, msg.ToolCallID

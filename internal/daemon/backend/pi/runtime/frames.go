@@ -80,10 +80,8 @@ func (c *Client) readFrames(limit int) error {
 
 func (c *Client) lostFrame(raw []byte, reason error) {
 	if id, command := responseHeader(raw[:min(len(raw), frameFragmentSize)]); id != "" {
-		c.mu.Lock()
-		call, ok := c.pending[id]
-		c.mu.Unlock()
-		if ok && (command == "" || command == call.command) && tryReply(call.ch, reply{err: reason}) {
+		if call, ok := c.takePending(id, command); ok {
+			call.ch <- reply{err: reason}
 			return
 		}
 	}

@@ -122,6 +122,7 @@ type Item struct {
 	DeferredBytes int          `json:"deferredBytes,omitempty"` // size of original JSON when a paged transcript omits the payload
 	ID            string       `json:"id"`
 	Role          string       `json:"role"`
+	OperationID   string       `json:"operationId,omitempty"` // transient user echo hint, never a delivery receipt
 	Text          string       `json:"text,omitempty"`
 	Thinking      string       `json:"thinking,omitempty"`
 	ToolID        string       `json:"toolId,omitempty"`

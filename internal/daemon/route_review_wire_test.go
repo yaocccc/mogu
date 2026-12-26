@@ -53,7 +53,7 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true, "holdSteerAck": true})
 	o := e.newEdgeSession(e.cx, "create")
 	h := o.Session
-	e.submit(h, e.cx, "root", "first", "accepted")
+	e.submit(h, e.cx, "root", "steer", "accepted")
 	b := recoveryPeer(t, e.fixture)
 	params := proto.SubmitParams{Session: h, OperationID: "steer", Text: "steer", RouteID: e.cx}
 	r := b.send(proto.MethodSessionSubmit, params)
@@ -63,6 +63,17 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-steer-ack"), nil, 0600))
 	b.mustWait(r, nil)
 	e.await(t, "steer", "completed")
+	// The native history can win the race without a live steer item. Both
+	// identical prompts still belong to their own receipts, in native order.
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		var ids []string
+		for _, item := range s.Items {
+			if item.Role == "user" {
+				ids = append(ids, item.OperationID)
+			}
+		}
+		return slices.Equal(ids, []string{"root", "steer"})
+	})
 	b.call(proto.MethodSessionSubmit, params, nil)
 	writeJSON(t, path, map[string]any{})
 	e.submitCompleted(t, h, e.cx, "after", "after")

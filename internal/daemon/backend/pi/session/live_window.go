@@ -60,6 +60,7 @@ func (s *State) NextLiveWindow(e *LiveEvent) (State, int, bool) {
 	}
 	var key string
 	if len(raw) != 0 && json.Unmarshal(raw, &snapshot) == nil {
+		snapshot.userOperation = e.UserOperation
 		key = keyOf(snapshot)
 	}
 
@@ -133,7 +134,7 @@ func (s *State) liveBytes(replaced string) int {
 
 // Count retained native payload, including blocks with no visible item.
 func (m message) liveBytes() int {
-	n := len(m.Role) + len(m.CustomType) + len(m.Content) + len(m.Details) + len(m.Timestamp) +
+	n := len(m.Role) + len(m.CustomType) + len(m.Content) + len(m.Details) + len(m.Timestamp) + len(m.userOperation) +
 		len(m.ToolCallID) + len(m.ToolName) + len(m.ErrorMessage) + len(m.StopReason) +
 		len(m.Command) + len(m.Output) + len(m.Summary)
 	for _, b := range m.stream {

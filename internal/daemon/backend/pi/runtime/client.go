@@ -37,6 +37,9 @@ type Config struct {
 type Event struct {
 	Data json.RawMessage
 	Err  error
+	// QueuedOperation ties the previous event to a local steer whose queued
+	// reply followed it. Never placed on the wire or used as delivery proof.
+	QueuedOperation string
 }
 type reply struct {
 	data json.RawMessage
@@ -46,6 +49,8 @@ type reply struct {
 type pendingCall struct {
 	command string
 	ch      chan reply
+	steer   string
+	after   uint64
 }
 
 type writeRequest struct {
@@ -82,7 +87,8 @@ type Client struct {
 	enqueued             atomic.Uint64
 	events               chan Event
 	incoming             chan Event
-	invalidBurst         bool // stdout reader only
+	invalidBurst         bool   // stdout reader only
+	queued               string // stdout reader only
 	done, stop, readDone chan struct{}
 	stopWrites           chan struct{}
 	writeDone            chan struct{}
@@ -97,16 +103,6 @@ type Client struct {
 	readOnce             sync.Once
 	stopWritesOnce       sync.Once
 	closeDone            chan struct{}
-}
-
-// Never block the stdout reader on a late or duplicate reply.
-func tryReply(ch chan<- reply, r reply) bool {
-	select {
-	case ch <- r:
-		return true
-	default:
-		return false
-	}
 }
 
 // Start selects a fixed native session and launches Pi. A non-nil client
@@ -321,27 +317,27 @@ func (c *Client) failure() error {
 
 // Call returns response.data, not the outer response record. The caller owns its deadline.
 func (c *Client) Call(ctx context.Context, command map[string]any) (json.RawMessage, error) {
-	data, _, err := c.CallNotified(ctx, command, nil)
+	data, _, err := c.CallNotified(ctx, command, nil, "")
 	return data, err
 }
 
 // CallNotified invokes notify synchronously once after the write attempt,
 // before awaiting the correlated response. This lets a binding release
 // admission without retaining a goroutine for the entire native turn.
-func (c *Client) CallNotified(ctx context.Context, command map[string]any, notify func()) (json.RawMessage, string, error) {
+func (c *Client) CallNotified(ctx context.Context, command map[string]any, notify func(), steer string) (json.RawMessage, string, error) {
 	id := fmt.Sprintf("mogu-%d", c.next.Add(1))
-	data, err := c.callWritten(ctx, id, command, notify)
+	data, err := c.callWritten(ctx, id, command, notify, steer)
 	return data, id, err
 }
 
-func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, notify func()) (json.RawMessage, error) {
+func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, notify func(), steer string) (json.RawMessage, error) {
 	request := make(map[string]any, len(command)+1)
 	maps.Copy(request, command)
 	request["id"] = id
 	ch := make(chan reply, 1)
 	c.mu.Lock()
 	typ, _ := command["type"].(string)
-	c.pending[id] = pendingCall{command: typ, ch: ch}
+	c.pending[id] = pendingCall{command: typ, ch: ch, steer: steer, after: c.EnqueuedEvents()}
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	err := c.Send(ctx, request)
@@ -586,6 +582,28 @@ func decodeReply(raw []byte, expected string) reply {
 	return reply{data: v.Data.RawMessage}
 }
 
+// PromptDisposition uses the same validation for receipts and display hints.
+func PromptDisposition(raw json.RawMessage) string {
+	var ack struct{ Disposition ReplyScalar[string] }
+	if json.Unmarshal(raw, &ack) != nil {
+		return ""
+	}
+	return ack.Disposition.Value
+}
+
+// Claim the one buffered reply slot before sending. Late or duplicate replies
+// cannot block stdout or associate another queue update with this prompt.
+func (c *Client) takePending(id, command string) (pendingCall, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	call, ok := c.pending[id]
+	if !ok || command != "" && command != call.command {
+		return pendingCall{}, false
+	}
+	delete(c.pending, id)
+	return call, true
+}
+
 func (c *Client) handleFrame(raw []byte) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return
@@ -600,11 +618,13 @@ func (c *Client) handleFrame(raw []byte) {
 	}
 	c.invalidBurst = false
 	if envelope.Type == "response" && envelope.ID != "" {
-		c.mu.Lock()
-		call, ok := c.pending[envelope.ID]
-		c.mu.Unlock()
-		if ok {
-			tryReply(call.ch, decodeReply(raw, call.command))
+		if call, ok := c.takePending(envelope.ID, ""); ok {
+			r := decodeReply(raw, call.command)
+			// Replies bypass the event queue. Carry this edge on the next frame.
+			if call.steer != "" && c.EnqueuedEvents() > call.after && PromptDisposition(r.data) == "queued" {
+				c.queued = call.steer
+			}
+			call.ch <- r
 		}
 		return
 	}
@@ -695,6 +715,7 @@ func (c *Client) finishProcessRead() {
 func (c *Client) EnqueuedEvents() uint64 { return c.enqueued.Load() }
 
 func (c *Client) emit(e Event) {
+	e.QueuedOperation, c.queued = c.queued, ""
 	select {
 	case c.incoming <- e:
 		c.enqueued.Add(1)
