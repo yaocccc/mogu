@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick, reactive } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item } from '@/protocol/types'
-import { registerToolCard, type ToolCardProps, type Unregister } from '@/ext'
+import type { ToolCardProps, Unregister } from '@/ext'
+import { overrideToolCard } from '@/features/tools/resolve'
 import { language } from '@/lib/i18n'
 import { _languagesSettled } from '@/lib/highlight'
 import * as uiStore from '@/stores/ui'
@@ -29,7 +30,7 @@ let undo: Unregister[] = []
 let wrapper: VueWrapper | undefined
 beforeEach(() => {
   language.value = 'en'
-  undo.push(registerToolCard('*', { card: Stub }))
+  undo.push(overrideToolCard('*', { card: Stub }))
 })
 afterEach(() => {
   wrapper?.unmount()

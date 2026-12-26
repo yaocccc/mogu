@@ -1848,33 +1848,25 @@ describe('Sidebar component', () => {
 
   it('keeps composer rows free of todos extension views', async () => {
     const env = await boot()
-    const { install } = await import('./index')
-    install()
     const { loadPref, savePref } = await import('@/stores/prefs')
     const { loadUIPrefs } = await import('@/stores/ui')
     savePref('todosPosition', 'sidebar')
     loadUIPrefs()
 
-    const { registerRegion } = await import('@/ext')
-    const { h } = await import('vue')
-    const rows = [['notice', 60], ['handoff', 190], ['working', 200]] as const
-    const stubs = rows.map(([id, order]) =>
-      registerRegion('composer.above', { render: () => h('div', id) }, { order }))
-    const Region = (await import('@/ui/Region.vue')).default
+    const ExtensionStrip = (await import('@/features/notices/ExtensionStrip.vue')).default
     const tab = env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })!
     const steps = [{ id: '1', goal: 'Hidden task', status: 'in_progress' }]
     await env.reply(Methods.SessionSubscribe, snapshot('a', 1, []))
-    const bottom = mount(Region, { props: { id: 'composer.above' } })
-    expect(bottom.text()).toBe('noticehandoffworking')
+    const strip = mount(ExtensionStrip, { props: { tab } })
+    expect(strip.text()).toBe('')
 
     tab.snapshot = snapshot('a', 2, [], {
       extensions: [{ key: 'tasks', renderer: 'todos', revision: 1, data: { steps } }],
     })
     await nextTick()
-    expect(bottom.text()).toBe('noticehandoffworking')
+    expect(strip.text()).toBe('')
     expect(loadPref('todosPosition', '')).toBe('sidebar')
-    bottom.unmount()
-    stubs.forEach(off => off())
+    strip.unmount()
   })
 
   it('appends new sidebar registrations after the divider and keeps offline positions', async () => {
@@ -2077,8 +2069,8 @@ describe('commands', () => {
   it('registers project, resume, name and delete', async () => {
     vi.resetModules()
     const ext = await import('@/ext')
-    const { install } = await import('./index')
-    install()
+    const { installFeatures } = await import('@/features')
+    installFeatures()
     const names = ext.commands().map((c) => c.name)
     for (const n of ['project', 'resume', 'name', 'delete']) expect(names).toContain(n)
     expect(names).not.toContain('sidebar')

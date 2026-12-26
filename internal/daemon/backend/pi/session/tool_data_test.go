@@ -239,9 +239,7 @@ func TestApplySnapshotRetainsMissingToolFields(t *testing.T) {
 		var s State
 		apply(&s, `{"type":"tool_execution_end","toolCallId":"x","toolName":"read","args":{"path":"file"},"result":{"content":"live","details":{"line":1},"isError":true}}`)
 		raw := `{"entries":[{"id":"a","parentId":null,"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read"` + args + `}]}},` + result + `]}`
-		p, err := (SnapshotPreparation{}).Prepare(nil, []byte(raw), nil)
-		require.NoError(t, err)
-		s.ApplySnapshot(p)
+		require.NoError(t, s.LoadEntries([]byte(raw)))
 		it := s.Items[0]
 		require.Thatf(t, it.Text == "saved" && !it.Error && string(it.Arguments) == `{"path":"file"}` && string(it.Details) == `{"line":1}` && (len(s.tools) == 0) == (args != ""), "incorrect tool reconciliation: %+v, overlays=%d", it, len(s.tools))
 	}

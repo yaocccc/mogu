@@ -752,16 +752,14 @@ describe('the daemon switcher', () => {
     expect(activeHosts.has(b.id)).toBe(false)
   })
 
-  it('upgrades old remembered pairings but never assigns an unbound tab credential to a new address', async () => {
+  it('never assigns an unbound string credential to a profile', async () => {
     const { store, b } = await setup()
     const key = `mogu.web.v1:daemon-credential:${b.id}`
     store.addPairedDaemon({ url: B, deviceId: 'b', credential: CB })
     localStorage.setItem(key, JSON.stringify(CB))
     sessionStorage.setItem(key, JSON.stringify(CA))
     store.loadDaemons()
-    expect(store.credentialOf(b.id)).toBe(CB)
-    expect(JSON.parse(localStorage.getItem(key)!).url).toBe(B)
-    expect(sessionStorage.getItem(key)).toBeNull()
+    expect(store.credentialOf(b.id)).toBe('')
     expect(localStorage.getItem('mogu.web.v1:daemons')).not.toContain('mogu_dev_')
   })
 

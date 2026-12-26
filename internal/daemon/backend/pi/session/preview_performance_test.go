@@ -2,12 +2,10 @@ package session
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,67 +15,7 @@ import (
 
 const previewHeader = `{"type":"session","id":"preview","cwd":"/project"}` + "\n"
 
-func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
-	cases := map[string]string{
-		"empty": "",
-		"branch-and-metadata": strings.Join([]string{
-			`{"type":"session_info","id":"name","name":"Saved name","parentId":null}`,
-			`{"type":"message","id":"u","parentId":"name","message":{"role":"user","content":[{"type":"text","text":"before\n\nafter <tag>"},{"type":"image","data":"YWJj","mimeType":"image/png"}]}}`,
-			`{"type":"message","id":"unused","parentId":"u","message":{"role":"assistant","content":"wrong branch"}}`,
-			`{"type":"message","id":"call","parentId":"u","message":{"role":"assistant","content":[{"type":"thinking","thinking":"reason"},{"type":"toolCall","id":"t","name":"read","arguments":{"path":"x"}}]}}`,
-			`{"type":"message","id":"result","parentId":"call","message":{"role":"toolResult","toolCallId":"t","toolName":"read","content":[{"type":"text","text":"result\n\nend"}],"details": { "unknown": [1, {"preserved":true}] }}}`,
-			`{"type":"custom","id":"metadata","parentId":"result","customType":"future-extension","data": { "nested": ["kept"] }}`,
-			`{"type":"compaction","id":"compact","parentId":"metadata","summary":"summary"}`,
-			`{"type":"branch_summary","id":"branch","parentId":"compact","summary":"branch summary"}`,
-			`{"type":"session","id":"ignored-header","parentId":42}`,
-		}, "\n") + "\n",
-		"truncated-tail":      `{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"saved"}}` + "\n" + `{"type":"message","id":"unfinished"`,
-		"complete-no-newline": `{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"saved"}}`,
-		"whitespace":          "\n \t\nnull\n",
-	}
-	for name, records := range cases {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "history.jsonl")
-			contents := []byte(previewHeader + records)
-			require.NoError(t, os.WriteFile(path, contents, 0600))
-			base := State{File: path, ID: "existing", Busy: true}
-			header, raw, err := readPreview(path, "", nil)
-			require.NoError(t, err)
-			old, err := (SnapshotPreparation{}).Prepare(nil, raw, nil)
-			require.NoError(t, err)
-			gotHeader, got, err := (SnapshotPreparation{}).PrepareFile(path)
-			require.NoError(t, err)
-			require.That(t, reflect.DeepEqual(gotHeader, header), "header changed")
-			oldState, newState := base, base
-			oldState.ApplySnapshot(old)
-			newState.ApplySnapshot(got)
-			// Native previews now derive persisted usage; the old history-only
-			// envelope has no stats endpoint. History and live fields must still
-			// match exactly. Metadata totals are covered by preview_metadata_test.
-			oldState.Stats = newState.Stats
-			a, _ := json.Marshal(oldState)
-			b, _ := json.Marshal(newState)
-			require.Thatf(t, string(a) == string(b), "projected state differs:\nold=%s\nnew=%s", a, b)
-			a, _ = json.Marshal(old.parsed.path)
-			b, _ = json.Marshal(got.parsed.path)
-			require.That(t, string(a) == string(b) && oldState.leaf == newState.leaf && reflect.DeepEqual(oldState.pathIDs, newState.pathIDs), "active branch or metadata changed")
-			require.That(t, len(oldState.records) == len(newState.records), "record count changed")
-			for i, r := range oldState.records {
-				require.That(t, r.key == newState.records[i].key, "stable message key changed")
-			}
-			after, err := os.ReadFile(path)
-			require.That(t, err == nil && string(after) == string(contents), "preview changed file")
-			// Applying the reusable prepared result must detach mutable owner state.
-			newState.aliases["local"] = "local"
-			newState.pathIDs["local"] = true
-			var other State
-			other.ApplySnapshot(got)
-			require.That(t, other.aliases["local"] == "" && !other.pathIDs["local"], "prepared result leaked owner mutations")
-		})
-	}
-}
-
-func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
+func TestPreviewFileMetadataRejectsInvalidHistory(t *testing.T) {
 	for name, contents := range map[string]string{
 		"malformed-record":   previewHeader + `{"type":"message","id":"x",broken}`,
 		"newline-truncation": previewHeader + `{"type":"message","id":"x"` + "\n",
@@ -90,8 +28,8 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.jsonl")
 			require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
-			if _, prepared, err := (SnapshotPreparation{}).PrepareFile(path); err == nil || prepared != nil {
-				t.Fatal("invalid file yielded a snapshot")
+			if _, _, err := PreviewFileMetadata(path); err == nil {
+				t.Fatal("invalid file yielded metadata")
 			}
 			if _, err := BlankSessionThinking(path); err == nil {
 				t.Fatal("invalid file accepted at startup")

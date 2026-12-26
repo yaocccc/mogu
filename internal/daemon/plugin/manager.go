@@ -449,8 +449,7 @@ func (m *Manager) Run(ctx context.Context, name, args string) (Result, error) {
 type SnapshotSource uint8
 
 const (
-	SnapshotExtension SnapshotSource = iota + 1
-	SnapshotSession
+	SnapshotSession SnapshotSource = iota + 1
 	// SnapshotContext is a separate opt-in for session stats that may include
 	// sanitized native tool descriptions; SnapshotSession stays numbers-only.
 	SnapshotContext

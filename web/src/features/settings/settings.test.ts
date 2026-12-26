@@ -9,10 +9,10 @@ async function setup() {
   const ui = await import('@/stores/ui')
   const prefs = await import('@/stores/prefs')
   const ext = await import('@/ext')
-  const settings = await import('./index')
+  const { installFeatures } = await import('@/features')
   i18n.language.value = 'en'
   ui.loadUIPrefs()
-  settings.install()
+  installFeatures()
   return { i18n, ui, prefs, ext }
 }
 
@@ -83,12 +83,11 @@ describe('settings dialog', () => {
   })
 
   it('shows one group at a time and switches using tabs', async () => {
-    const { ext, w } = await dialog()
-    const ids = ext.settingsSections().map((s) => s.id)
+    const { w } = await dialog()
+    const tabs = w.findAll('[role="tab"]')
+    const ids = tabs.map((b) => b.attributes('data-testid')!.replace('settings-tab-', ''))
     expect(ids.slice(0, 1)).toEqual(['appearance'])
     expect(ids).toContain('connection')
-
-    const tabs = w.findAll('[role="tab"]')
     expect(tabs.map((b) => b.attributes('data-testid'))).toEqual(ids.map((id) => 'settings-tab-' + id))
     const shown = () => w.findAll('[data-section]').map((s) => s.attributes('data-section'))
     expect(shown()).toEqual(['appearance'])

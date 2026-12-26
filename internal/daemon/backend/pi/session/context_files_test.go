@@ -20,7 +20,7 @@ func TestRecordedContextFileIntegrity(t *testing.T) {
 `
 	const cut = `{"type":"message","id":"change","parentId":"u","message":{"role":"system","toolsRemoved":[{"name":"old"}`
 	const complete = cut + `],"toolsAdded":[{"name":"new"}]}}`
-	for _, mode := range []string{"LoadEntries", "ReadPreview", "PrepareFile"} {
+	for _, mode := range []string{"LoadEntries", "ReadPreview"} {
 		for name, tail := range map[string]string{"cut": cut, "second": second} {
 			t.Run(mode+"/"+name, func(t *testing.T) {
 				root := t.TempDir()
@@ -42,16 +42,9 @@ func TestRecordedContextFileIntegrity(t *testing.T) {
 						h, raw, err := readPreview(path, "", nil)
 						require.NoError(t, err)
 						require.That(t, h.ID == "A" && !strings.Contains(string(raw), "only_in_B"), "foreign declaration in preview envelope")
-						p, err := (SnapshotPreparation{}).Prepare(nil, raw, nil)
+						parsed, err = parsedSnapshot(raw, s.ID)
 						require.NoError(t, err)
-						parsed = p.parsed
-						s.ApplySnapshot(p)
-					case "PrepareFile":
-						h, p, err := (SnapshotPreparation{}).PrepareFile(path)
-						require.NoError(t, err)
-						require.That(t, h.ID == "A")
-						parsed = p.parsed
-						s.ApplySnapshot(p)
+						s.loadParsedEntries(parsed)
 					}
 					s.ID, s.File = "A", path
 					return parsed
@@ -91,10 +84,10 @@ func TestRecordedContextRPCHeaderBoundary(t *testing.T) {
 		s.loadParsedEntries(parsed)
 		require.That(t, !parsed.gap && s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first")
 		for _, leaf := range []string{"v", "u"} {
-			p, err := (SnapshotPreparation{}).Prepare(nil, raw(body+other, leaf), nil)
+			parsed, err := parsedSnapshot(raw(body+other, leaf), s.ID)
 			require.NoError(t, err)
-			require.That(t, p.HasEntries() && p.parsed.gap)
-			s.ApplySnapshot(p)
+			require.That(t, parsed.gap)
+			s.loadParsedEntries(parsed)
 			require.That(t, s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first")
 		}
 	}

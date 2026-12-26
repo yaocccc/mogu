@@ -8,7 +8,8 @@ import { useHistory, useLiveTail } from './history'
 import { useViewport } from './viewport'
 import HistoryControl from './HistoryControl.vue'
 import { t } from '@/lib/i18n'
-import { Icon, Region } from '@/ui'
+import { Icon } from '@/ui'
+import InlineDialogs from '@/features/dialogs/InlineDialogs.vue'
 import { ui } from '@/stores/ui'
 import { recordRun, runStatsFor } from './stats'
 import UserMessage from './UserMessage.vue'
@@ -131,12 +132,11 @@ const measureSoon = useHistory(tab, scroller, following)
             <div v-if="pending" class="max-w-[85%] whitespace-pre-wrap break-words rounded-bubble bg-user px-4 py-2 text-body opacity-70 sm:max-w-[80%]">{{ pending }}</div>
           </div>
           <QueuedMessages :tab="tab" />
-          <Region id="transcript.after" :tab="tab" :session="tab.session" :readonly="false" />
+          <InlineDialogs :tab="tab" :session="tab.session" :readonly="false" />
         </template>
         </div>
       </div>
     </div>
-    <Region v-if="tab && tab === activeTab && !readonly" :key="tab.id" id="transcript.overlay" />
     <Transition enter-from-class="opacity-0 translate-y-1" leave-to-class="opacity-0 translate-y-1" enter-active-class="transition" leave-active-class="transition">
       <button
         v-if="!following"

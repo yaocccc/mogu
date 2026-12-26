@@ -3,7 +3,6 @@ package activity
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -54,84 +53,36 @@ func (Source) Read(ctx context.Context, name string, r io.Reader, period session
 // Only visit ordinary rollouts below the adapter's pinned sessions tree.
 // Archive, logs, indexes and paths reported in thread metadata are not inputs.
 func (s Source) Walk(ctx context.Context, visit func(string, *os.File, os.FileInfo) error) error {
-	name, err := s.Home(ctx)
+	home, err := s.Home(ctx)
 	if err != nil {
 		return err
 	}
-	root, err := os.OpenRoot(name)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	identity, err := root.Stat(".")
-	if err != nil {
-		return err
-	}
-	check := func() error {
-		st, err := os.Lstat(name)
-		if err != nil || !os.SameFile(identity, st) {
-			return fmt.Errorf("Codex store changed during activity scan")
-		}
-		_, err = s.Home(ctx)
-		return err
-	}
-	if err := check(); err != nil {
-		return err
-	}
-	dir, err := root.Lstat("sessions")
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !dir.IsDir() {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	sessions, err := root.OpenRoot("sessions")
-	if err != nil {
-		return err
-	}
-	defer sessions.Close()
-	if st, err := sessions.Stat("."); err != nil || !os.SameFile(dir, st) {
-		return fmt.Errorf("Codex sessions directory changed while opening")
-	}
-	err = fs.WalkDir(sessions.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-		if err != nil {
+	return scan.WalkSessionsDir(ctx, scan.SessionsWalkOptions{
+		Dir:           home,
+		DirLabel:      "Codex store",
+		SessionsLabel: "Codex sessions directory",
+		FileLabel:     func(string) string { return "rollout" },
+		CheckDir: func() error {
+			_, err := s.Home(ctx)
 			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		plain := strings.TrimSuffix(name, ".zst")
-		if !d.Type().IsRegular() || !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(plain, ".jsonl") {
-			return nil
-		}
-		if plain != name {
-			// Codex can leave both versions during compression or resume.
-			if st, err := sessions.Lstat(plain); err == nil {
-				if st.Mode().IsRegular() {
-					return nil
-				}
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
+		},
+		Filter: func(sessions *os.Root, name string, d fs.DirEntry) (bool, error) {
+			plain := strings.TrimSuffix(name, ".zst")
+			if !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(plain, ".jsonl") {
+				return false, nil
 			}
-		}
-		before, err := d.Info()
-		if err != nil {
-			return err
-		}
-		// A FIFO substituted after Info must not stall the shared scan.
-		return scan.VisitRegular(
-			func() (*os.File, error) { return sessions.OpenFile(name, scan.OpenReadOnlyFlags, 0) },
-			before,
-			func() (os.FileInfo, error) { return sessions.Lstat(name) },
-			"rollout",
-			func(f *os.File, opened os.FileInfo) error { return visit(name, f, opened) },
-		)
+			if plain != name {
+				// Codex can leave both versions during compression or resume.
+				if st, err := sessions.Lstat(plain); err == nil {
+					if st.Mode().IsRegular() {
+						return false, nil
+					}
+				} else if !errors.Is(err, fs.ErrNotExist) {
+					return false, err
+				}
+			}
+			return true, nil
+		},
+		Visit: visit,
 	})
-	if err != nil {
-		return err
-	}
-	if st, err := root.Lstat("sessions"); err != nil || !os.SameFile(dir, st) {
-		return fmt.Errorf("Codex sessions directory changed during activity scan")
-	}
-	return check()
 }

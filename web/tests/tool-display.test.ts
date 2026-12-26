@@ -1,12 +1,10 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { markRaw } from 'vue'
 import { mount } from '@vue/test-utils'
-import { registerToolCard, resolveToolCard } from '@/ext'
-import { install as nativeInspector } from '@/features/inspector'
 import InspectorFrame from '@/features/inspector/InspectorFrame.vue'
 import { toolRowKey } from '@/ui/ToolFrame.vue'
-import { install as plugins } from '@/features/plugins'
-import { install as tools } from '@/features/tools'
+import FileCard from '@/features/tools/FileCard.vue'
+import { resolveToolCard } from '@/features/tools/resolve'
 import { language } from '@/lib/i18n'
 import DisplayBlocks from '@/features/plugins/DisplayBlocks.vue'
 import DisplayCard from '@/features/plugins/DisplayCard.vue'
@@ -20,11 +18,6 @@ import * as uiStore from '@/stores/ui'
 import { closeInspector, ui } from '@/stores/ui'
 import { flush, info, snapshot } from './helpers'
 
-beforeAll(() => {
-  tools()
-  nativeInspector()
-  plugins()
-})
 afterEach(() => {
   closeInspector()
   sessions.tabs = []
@@ -82,15 +75,11 @@ function inspector() {
 
 describe('resolved tool displays', () => {
   it('overrides even a named card for tool items only; missing display and approvals keep their own renderer', () => {
-    const old = { template: '<b>legacy</b>' }
-    const undo = registerToolCard('arbitrary', { card: old })
-    const base = { id: 'i', role: 'tool', toolName: 'arbitrary' }
-    try {
-      expect(resolveToolCard(base)?.card).toBe(old)
-      expect(resolveToolCard({ ...base, display: { plugin } })?.card).toBe(DisplayCard)
-      expect(resolveToolCard({ ...base, role: 'toolResult', display: { plugin } })?.card).toBe(DisplayCard)
-      expect(resolveToolCard({ ...base, role: 'approval', display: { plugin } })?.card).toBe(old)
-    } finally { undo() }
+    const base = { id: 'i', role: 'tool', toolName: 'read' }
+    expect(resolveToolCard(base).card).toBe(FileCard)
+    expect(resolveToolCard({ ...base, display: { plugin } }).card).toBe(DisplayCard)
+    expect(resolveToolCard({ ...base, role: 'toolResult', display: { plugin } }).card).toBe(DisplayCard)
+    expect(resolveToolCard({ ...base, role: 'approval', display: { plugin } }).card).toBe(FileCard)
   })
 
   it('renders safe rich blocks and row metadata, respects folds and stops finished timers', async () => {

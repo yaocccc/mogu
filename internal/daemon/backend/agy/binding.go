@@ -708,6 +708,20 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	}
 	b.mu.Unlock()
 
+	return b.replyDialog(ctx, a, p, func(consume func() error) (writeStatus, error) {
+		if a.Cancelled {
+			return p.req.CancelPermissionChecked(ctx, consume)
+		}
+		return p.req.ReplyChecked(ctx, map[string]any{
+			"outcome": map[string]string{
+				"outcome":  "selected",
+				"optionId": optionID,
+			},
+		}, consume)
+	})
+}
+
+func (b *binding) replyDialog(ctx context.Context, a driver.Answer, p *pendingDialog, send func(consume func() error) (writeStatus, error)) error {
 	// Consume the dialog atomically inside the transport write check so a
 	// pre-write cancellation leaves the exact pending request intact and
 	// retryable, while competing answers, cancellation, turn completion, or
@@ -732,21 +746,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		delete(b.dialogs, a.ID)
 		return nil
 	}
-
-	var (
-		st  writeStatus
-		err error
-	)
-	if a.Cancelled {
-		st, err = p.req.CancelPermissionChecked(ctx, consume)
-	} else {
-		st, err = p.req.ReplyChecked(ctx, map[string]any{
-			"outcome": map[string]string{
-				"outcome":  "selected",
-				"optionId": optionID,
-			},
-		}, consume)
-	}
+	st, err := send(consume)
 	if err != nil {
 		if st == writeNone {
 			switch {
@@ -764,7 +764,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		Kind:        driver.ApprovalEnded,
 		OperationID: p.op,
 		ItemID:      p.itemID,
-		Dialog:      &driver.Dialog{ID: p.token},
+		Dialog:      &driver.Dialog{ID: a.ID},
 	})
 	return nil
 }

@@ -22,7 +22,7 @@ import (
 func TestNaturalExitWithHeldStdout(t *testing.T) {
 	p := sandbox(t)
 	p.open(t)
-	held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/1", p.c.cmd.Process.Pid), os.O_WRONLY, 0)
+	held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/1", p.c.conn.PID()), os.O_WRONLY, 0)
 	require.NoError(t, err)
 	defer held.Close()
 	checkExitTail(t, p.c)
@@ -31,7 +31,7 @@ func TestNaturalExitWithHeldStdout(t *testing.T) {
 func TestNaturalExitStopsNewWritesDuringDrain(t *testing.T) {
 	p := sandbox(t)
 	p.open(t)
-	pid := p.c.cmd.Process.Pid
+	pid := p.c.conn.PID()
 	// A helper can inherit both sides. A successful new write would then
 	// reach it after the actual server exited.
 	for fd, flag := range []int{os.O_RDONLY, os.O_WRONLY} {
@@ -40,7 +40,7 @@ func TestNaturalExitStopsNewWritesDuringDrain(t *testing.T) {
 		defer held.Close()
 	}
 	p.call(t, "fixture/final", nil)
-	require.NoError(t, procutil.ObserveExit(p.c.cmd.Process.Pid, p.c.done))
+	require.NoError(t, procutil.ObserveExit(p.c.conn.PID(), p.c.conn.Done()))
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for p.c.Err() == nil && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)

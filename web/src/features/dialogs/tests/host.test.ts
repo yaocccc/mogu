@@ -12,7 +12,7 @@ async function setup() {
   const { connection, sessions: store, sock } = await installTestPage()
   const ui = await import('@/stores/ui')
   const { mount } = await import('@vue/test-utils')
-  ;(await import('../index')).install()
+  ;(await import('@/features')).installFeatures()
   const clock = await import('../clock')
   const Inline = (await import('../InlineDialogs.vue')).default
   const Hint = (await import('../PendingHint.vue')).default

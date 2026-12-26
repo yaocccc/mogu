@@ -16,7 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -55,10 +55,10 @@ func TestPiMCPVerificationTimeout(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	var ask askquestion.Host
+	var ask mcp.Host
 	writer, err := f.d.Open(ctx, driver.OpenRequest{
 		CWD: f.cwd, Resume: &f.k, Epoch: 1,
-		IssueMCP: func(host askquestion.Host) (string, string, func(), error) {
+		IssueMCP: func(host mcp.Host) (string, string, func(), error) {
 			ask = host
 			return "http://127.0.0.1:1/mcp", "test-token", func() {}, nil
 		},
@@ -69,7 +69,7 @@ func TestPiMCPVerificationTimeout(t *testing.T) {
 	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
 	done := make(chan error, 1)
 	go func() {
-		_, err := ask(ctx, "", []askquestion.Question{{Text: "Notes?"}})
+		_, err := ask(ctx, "", []mcp.Question{{Text: "Notes?"}})
 		done <- err
 	}()
 	d := nextEvent(t, ctx, b)

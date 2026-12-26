@@ -7,24 +7,20 @@ REAL_PYTHON=$(command -v python3)
 cd "$HOME"
 git init -q
 mkdir -p tests/multi-backend/trace tests/fixtures examples/plugins cmd/mogud/assets \
-	internal/{daemon/plugin,daemon/backend/native,daemon/backend/pi/pirpc,daemon/backend/pi/runtime,daemon/backend/codex/rpc,proto,view,tui,archtest} \
+	internal/{daemon/plugin,daemon/backend/native,daemon/backend/pi/runtime,daemon/backend/codex/rpc,proto,view,tui,archtest} \
 	web/{node_modules/.bin,src/features/sidebar,src/features/composer,src/styles,tests,e2e,scripts}
 cp "$MOGU_SRC/tests/test-changed.sh" "$MOGU_SRC/tests/test-plan.py" tests/
 touch cmd/mogud/main.go \
-	internal/{daemon/plugin,proto,view,tui,daemon/backend/pi,daemon/backend/pi/pirpc,daemon/backend/pi/runtime,daemon/backend/codex,daemon/backend/codex/rpc}/pkg.go \
-	tests/check-docs.py web/e2e/{sidebar,mobile-nav,context,composer,smoke,themes,transcript}.spec.mjs
+	internal/{daemon/plugin,proto,view,tui,daemon/backend/pi,daemon/backend/pi/runtime,daemon/backend/codex,daemon/backend/codex/rpc}/pkg.go \
+	tests/check-docs.py web/e2e/{archive,sidebar,mobile-nav,worktrees,context,composer,mobile-composer,multi-backend,smoke,themes,transcript}.spec.mjs
 printf 'package archtest\nimport "testing"\nfunc TestArch(t *testing.T) {}\n' > internal/archtest/deps_test.go
 printf 'package daemon\nimport "testing"\nfunc TestActions(t *testing.T) {}\n' > internal/daemon/plugin_presentation_wire_test.go
-printf 'package daemon\nimport "testing"\nfunc TestUsage(t *testing.T) {}\n' > internal/daemon/tool_usage_example_test.go
 printf 'package tui\nimport "testing"\nfunc TestViewport(t *testing.T) {}\n' > internal/tui/viewport_test.go
-printf 'package daemon\nimport "testing"\nfunc TestTrace(t *testing.T) {}\n' > internal/daemon/client_trace_test.go
-printf 'package tui\nimport "testing"\nfunc TestTrace(t *testing.T) {}\n' > internal/tui/client_trace_test.go
 export MOGU_PLAN_PYTHON="$REAL_PYTHON"
 export PATH="$HOME:$PATH" calls="$MOGU_E2E/calls"
 cat > tests/go-test.sh <<'EOF'
 #!/usr/bin/env bash
 echo "go $*${RUN:+ $RUN}" >> "$calls"
-if [[ -n ${go_stdout:-} ]]; then printf '%s\n' "$go_stdout"; fi
 exit "${go_exit:-0}"
 EOF
 chmod +x tests/go-test.sh
@@ -77,16 +73,14 @@ fi
 check 'python3 tests/check-docs.py' README.md
 check 'infra' tests/verify.py
 
-# Example plugin: docs + focused daemon plugin tests + plugin package + E2E.
+# Example plugin: docs + daemon & plugin packages + E2E.
 check 'python3 tests/check-docs.py
-go test ./internal/daemon ^(TestActions|TestUsage)$
-go test ./internal/archtest ./internal/daemon/plugin
+go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin
 npm run e2e -- e2e/context.spec.mjs' examples/plugins/context.lua
 
 # E2E=0 skips browser E2E cleanly.
 E2E=0 check 'python3 tests/check-docs.py
-go test ./internal/daemon ^(TestActions|TestUsage)$
-go test ./internal/archtest ./internal/daemon/plugin' examples/plugins/context.lua
+go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin' examples/plugins/context.lua
 
 # Protocol routes -> docs, Go, Web contract, E2E.
 E2E=0 check 'python3 tests/check-docs.py
@@ -98,14 +92,11 @@ check 'go test ./internal/archtest ./internal/daemon/backend
 npm test -- tests/backend-boundary.test.ts
 npm run e2e -- e2e/smoke.spec.mjs' internal/daemon/backend/fixture.go
 
-# Fixtures -> targeted Go + targeted Web + E2E.
-check 'go test ./internal/daemon ^(TestTrace)$
-go test ./internal/tui ^(TestTrace)$
-go test ./internal/archtest
+# Fixtures -> targeted Go packages + targeted Web + E2E.
+check 'go test ./internal/archtest ./internal/daemon ./internal/tui
 npm test -- tests/client-trace.test.ts' tests/multi-backend/trace/mixed.json
 
-check 'go test ./internal/tui ^(TestViewport)$
-go test ./internal/archtest
+check 'go test ./internal/archtest ./internal/tui
 npm test -- tests/transcript-contract.test.ts
 npm run e2e -- e2e/transcript.spec.mjs' tests/fixtures/transcript.json
 
@@ -117,7 +108,7 @@ npm run typecheck' web/src/guard.test.ts
 check 'vitest related --run src/features/sidebar/new.ts
 npm test -- tests/backend-boundary.test.ts tests/security.test.ts tests/themes.test.ts
 npm run typecheck
-npm run e2e -- e2e/mobile-nav.spec.mjs e2e/sidebar.spec.mjs' web/src/features/sidebar/new.ts
+npm run e2e -- e2e/archive.spec.mjs e2e/mobile-nav.spec.mjs e2e/sidebar.spec.mjs e2e/worktrees.spec.mjs' web/src/features/sidebar/new.ts
 
 # Empty vitest related falls back conservatively to full npm test.
 related='No affected test files found' E2E=0 check 'vitest related --run src/new.ts
@@ -131,14 +122,14 @@ result=7 E2E=0 check 'vitest related --run src/bad.ts' web/src/bad.ts
 check 'npm test -- tests/backend-boundary.test.ts tests/themes.test.ts
 npm run e2e -- e2e/themes.spec.mjs' web/src/styles/extra.css
 
-# Isolated E2E specs (context.spec.mjs) are passed in one e2e invocation; e2e.sh builds once and isolates sandboxes.
+# Composer edit maps directory E2E specs in one invocation.
 check 'vitest related --run src/features/composer/ContextDialog.vue
 npm test -- tests/backend-boundary.test.ts tests/security.test.ts tests/themes.test.ts
 npm run typecheck
-npm run e2e -- e2e/composer.spec.mjs e2e/context.spec.mjs' web/src/features/composer/ContextDialog.vue
+npm run e2e -- e2e/composer.spec.mjs e2e/context.spec.mjs e2e/mobile-composer.spec.mjs e2e/multi-backend.spec.mjs' web/src/features/composer/ContextDialog.vue
 
 # Fake backends trigger expected Go consumers + first-run + E2E.
-check 'go test ./cmd/mogud ./internal/archtest ./internal/daemon ./internal/daemon/backend/pi ./internal/daemon/backend/pi/pirpc ./internal/daemon/backend/pi/runtime
+check 'go test ./cmd/mogud ./internal/archtest ./internal/daemon ./internal/daemon/backend/pi ./internal/daemon/backend/pi/runtime
 first-run
 npm run e2e -- e2e/smoke.spec.mjs' tests/fake_rpc.py
 
@@ -153,21 +144,6 @@ if ! diff -u <(printf '%s\n' \
 	'npm run build') "$calls"; then
 	echo "--only web --ci-web-build failed" >&2
 	cat "$MOGU_E2E/ci.log" >&2
-	fail=1
-fi
-
-# Focused Go "[no tests to run]" falls back to running the whole package.
-touch internal/daemon/empty_match_test.go
-printf 'package daemon\nimport "testing"\nfunc TestEmpty(t *testing.T) {}\n' > internal/daemon/empty_match_test.go
-: > "$calls"
-go_stdout='ok  	example.invalid/mogu/internal/daemon	0.001s [no tests to run]' \
-	bash tests/test-changed.sh > "$MOGU_E2E/fallback.log" 2>&1 || fail=1
-rm internal/daemon/empty_match_test.go
-if ! diff -u <(printf '%s\n' \
-	'go test ./internal/daemon ^(TestEmpty)$' \
-	'go test ./internal/archtest ./internal/daemon') "$calls"; then
-	echo "no-tests-to-run fallback failed" >&2
-	cat "$MOGU_E2E/fallback.log" >&2
 	fail=1
 fi
 

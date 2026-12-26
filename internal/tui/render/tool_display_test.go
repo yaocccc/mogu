@@ -264,7 +264,7 @@ func TestToolCardDoesNotDependOnPluginName(t *testing.T) {
 
 func TestToolDisplayCardLayout(t *testing.T) {
 	item := displayFixture()
-	for _, style := range []string{"", config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{"", config.MessageStyle2, config.MessageStyle3} {
 		th := testTheme()
 		th.MessageStyle = style
 		opts := Options{ToolViews: true, Width: 94, Expanded: map[string]bool{"tool-group:abc": true}, displaySecond: 18}
@@ -396,7 +396,7 @@ func TestToolDisplayFlatCardsAndChildTargets(t *testing.T) {
 		{Spans: []view.PluginSpan{{Text: "First task"}}, Key: "42", Action: &view.DisplayAction{ID: "id42", Label: "Open"}},
 		{Spans: []view.PluginSpan{{Text: "Second task"}}, Key: "17", Action: &view.DisplayAction{ID: "id17", Label: "Open"}},
 	}}}
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		th := testTheme()
 		th.MessageStyle = style
 		lines, blocks := displayCard(item, th, Options{ToolViews: true}, 80)
@@ -470,7 +470,7 @@ func TestToolDisplayCompactChildRows(t *testing.T) {
 		{Spans: []view.PluginSpan{{Text: "Short\x1b[2J"}}, Meta: meta, Key: "4", Action: &view.DisplayAction{ID: "id4", Label: "Open"}},
 		{Spans: []view.PluginSpan{{Text: "Nested"}}, Meta: meta, Key: "5", Action: &view.DisplayAction{ID: "id5", Label: "Open"}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "child"}}},
 	}}}
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		th := testTheme()
 		th.MessageStyle = style
 		for _, width := range []int{1, 6, 12, 20, 32, 80} {
@@ -526,7 +526,7 @@ func TestDisplayLoadingMarker(t *testing.T) {
 		{ID: "tool", Role: "tool", ToolName: "other"},
 		item,
 	}
-	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		th := testTheme()
 		th.MessageStyle, th.Accent = style, "#123456"
 		var cache TranscriptCache
@@ -595,7 +595,7 @@ func TestToolDisplayRichCompactRows(t *testing.T) {
 		{Marker: []view.PluginSpan{{Text: "\x1b[2J✗", Tone: "danger"}}, Spans: []view.PluginSpan{{Text: long}}, Meta: meta, Timer: timer, Key: "2", Action: &view.DisplayAction{ID: "id2", Label: "Open"}},
 		{Spans: []view.PluginSpan{{Text: "Legacy"}}, Meta: meta, Key: "3", Action: &view.DisplayAction{ID: "id3", Label: "Open"}},
 	}}}
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		th := testTheme()
 		th.MessageStyle = style
 		th.Dim = "#224466"

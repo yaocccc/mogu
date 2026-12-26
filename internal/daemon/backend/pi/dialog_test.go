@@ -15,7 +15,7 @@ import (
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -182,7 +182,7 @@ func TestPiPumpRejectsCancelledQueuedQuestion(t *testing.T) {
 	askDone := make(chan struct{})
 	go func() {
 		defer close(askDone)
-		_, err := b.questions.Ask(qctx, "", []askquestion.Question{{Text: "Should not appear?"}})
+		_, err := b.questions.Ask(qctx, "", []mcp.Question{{Text: "Should not appear?"}})
 		askErr.Store(&err)
 	}()
 	waitUntil(t, 2*time.Second, "Ask did not enqueue command", func() bool { return len(b.questions) > 0 })

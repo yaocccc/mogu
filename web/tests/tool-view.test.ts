@@ -1,9 +1,7 @@
-import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { markRaw, nextTick } from 'vue'
 import InspectorFrame from '@/features/inspector/InspectorFrame.vue'
-import { install as plugins } from '@/features/plugins'
-import { install as tools } from '@/features/tools'
 import ToolRow from '@/features/transcript/ToolRow.vue'
 import { Methods, type DisplayBlock, type Item, type ToolViewResult } from '@/protocol/types'
 import * as transport from '@/stores/connection'
@@ -12,7 +10,6 @@ import { sessions, type Tab } from '@/stores/sessions'
 import { closeInspector, ui } from '@/stores/ui'
 import { info, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from './helpers'
 
-beforeAll(() => { tools(); plugins() })
 afterEach(() => {
   closeInspector()
   sessions.tabs = []

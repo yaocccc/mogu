@@ -7,11 +7,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/stdiorpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
@@ -45,13 +47,16 @@ for line in sys.stdin:
 }
 
 func newQueueClient(eventBuf int) *client {
+	return newPipeClient(nil, nil, eventBuf)
+}
+
+func newPipeClient(in, out *os.File, eventBuf int) *client {
 	c := &client{
-		done:     make(chan struct{}),
-		discard:  make(chan struct{}),
 		wake:     make(chan struct{}, 1),
 		pending:  map[uint64]chan rpcResponse{},
 		requests: map[string]*rpcRequest{},
 	}
+	c.conn = stdiorpc.NewPipe(in, out, c.connOpts())
 	if eventBuf > 0 {
 		c.events = make(chan rpcEvent, eventBuf)
 	}
@@ -72,7 +77,7 @@ func TestClientNaturalExitDrainsTailReplyAndEvents(t *testing.T) {
 		t.Fatalf("CallSeq(burst/exit): st=%v seq=%d res=%+v err=%v", st, afterSeq, res, err)
 	}
 	select {
-	case <-c.reaped:
+	case <-c.conn.Reaped():
 	case <-time.After(4 * time.Second):
 		t.Fatal("child process was not reaped promptly while tail events were pending")
 	}
@@ -104,7 +109,7 @@ func TestClientExplicitCloseDiscardsUnreadTail(t *testing.T) {
 		t.Fatalf("Call(burst/exit): %v", err)
 	}
 	select {
-	case <-c.reaped:
+	case <-c.conn.Reaped():
 	case <-time.After(4 * time.Second):
 		t.Fatal("child was not reaped")
 	}
@@ -137,12 +142,12 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 		}
 	}
 	c.mu.Lock()
-	qLen, qHead, qBytes, qCap := len(c.queue), c.queueHead, c.queueBytes, cap(c.queue)
+	qLen, qBytes, qCap := c.queue.Len(), c.queue.Bytes(), c.queue.Cap()
 	c.mu.Unlock()
-	if qLen != 0 || qHead != 0 || qBytes != 0 || qCap > 64 {
-		t.Fatalf("queue did not reset cleanly: len=%d head=%d bytes=%d cap=%d", qLen, qHead, qBytes, qCap)
+	if qLen != 0 || qBytes != 0 || qCap > 64 {
+		t.Fatalf("queue did not reset cleanly: len=%d bytes=%d cap=%d", qLen, qBytes, qCap)
 	}
-	close(c.discard)
+	c.conn.CloseDiscard()
 	<-pumpDone
 
 	// Verify maxEventBytes (32 MiB) enforcement independently of maxQueue (256).
@@ -166,17 +171,16 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 	if err := c2.handleFrame(bigFrame); !errors.Is(err, errLimit) {
 		t.Fatalf("expected errLimit exceeding maxEventBytes, got %v", err)
 	}
-	// Dequeueing frees the byte budget and zeroes backing-array slots.
+	// Dequeueing frees the byte budget.
 	c2.mu.Lock()
-	backing := c2.queue[:cap(c2.queue)]
 	for range 3 {
 		_ = c2.dequeueLocked()
 	}
-	remBytes := c2.queueBytes
-	zeroed := backing[0].Params == nil && backing[1].Params == nil && backing[2].Params == nil
+	remBytes := c2.queue.Bytes()
+	remLen := c2.queue.Len()
 	c2.mu.Unlock()
-	if remBytes != 0 || !zeroed {
-		t.Fatalf("dequeue did not release budget or zero slots: remBytes=%d zeroed=%v", remBytes, zeroed)
+	if remBytes != 0 || remLen != 0 {
+		t.Fatalf("dequeue did not release budget: remBytes=%d remLen=%d", remBytes, remLen)
 	}
 }
 
@@ -211,10 +215,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := newQueueClient(0)
-		c.in = inW
-		c.gate = make(chan struct{}, 1)
-		c.gate <- struct{}{}
+		c := newPipeClient(inW, nil, 0)
 		rawSess := json.RawMessage(`{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`)
 		b := newBinding(nil, c, driver.Source{Epoch: 1}, "sess-race", rawSess, 0)
 		cleanup := func() {
@@ -439,11 +440,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 			_ = inW.Close()
 			t.Fatal(err)
 		}
-		c := newQueueClient(32)
-		c.in = inW
-		c.out = outR
-		c.gate = make(chan struct{}, 1)
-		c.gate <- struct{}{}
+		c := newPipeClient(inW, outR, 32)
 		c.wg.Go(c.readLoop)
 		c.wg.Go(c.pumpLoop)
 
@@ -505,10 +502,20 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		if _, err := outW.Write(largePerm); err != nil {
 			t.Fatal(err)
 		}
-		waitPipeDrained(t, outR, c, prevFrame)
+		// Wait for readLoop to finish framing the 2 MiB line and stamp frameSeq
+		// before starting turn 2; frameSeq advances ahead of UTF-8/JSON decode,
+		// so StartRequest still races mid-decode without flaking on the window
+		// between kernel pipe drain and readLoop returning from syscall.Read.
+		deadline := time.Now().Add(5 * time.Second)
+		for c.frameSeqNow() <= prevFrame {
+			if time.Now().After(deadline) {
+				t.Fatal("timed out waiting for frameSeq advance")
+			}
+			runtime.Gosched()
+		}
 
-		// Start turn 2 immediately once the 2 MiB frame is drained from the
-		// pipe (while readLoop is mid-JSON-decode).
+		// Start turn 2 immediately once the 2 MiB frame is stamped (while
+		// readLoop is mid-JSON-decode).
 		sub2, err := b.StartRequest(context.Background(), driver.Input{OperationID: "op-new", Text: "review-new"}, nil)
 		if err != nil || sub2.State != driver.RequestPending {
 			t.Fatalf("StartRequest(op-new): state=%v err=%v", sub2.State, err)
@@ -587,15 +594,15 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		p1ID := uint64(p1["id"].(float64))
 
 		// Occupy write gate so the first StopOperation times out before writing.
-		<-c.gate
+		c.conn.AcquireGate()
 		shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		err1 := b.StopOperation(shortCtx, "op-stop", "")
 		cancelShort()
 		if !errors.Is(err1, context.DeadlineExceeded) {
-			c.gate <- struct{}{}
+			c.conn.ReleaseGate()
 			t.Fatalf("expected first StopOperation to time out on write gate, got %v", err1)
 		}
-		c.gate <- struct{}{}
+		c.conn.ReleaseGate()
 
 		// Even before session/cancel is written, new permissions for op-stop
 		// must already be blocked (cancelled immediately, never emitted).
@@ -656,7 +663,7 @@ func TestPermissionAsyncRaces(t *testing.T) {
 
 		// If op-next ends on its own while a Stop waits on the write gate, the
 		// waiting Stop must NOT write a stale session/cancel after op-next ends.
-		<-c.gate
+		c.conn.AcquireGate()
 		stopDone := make(chan error, 1)
 		go func() { stopDone <- b.Stop(context.Background()) }()
 		// Wait until Stop has marked opCancelled and is queued behind c.gate.
@@ -672,11 +679,11 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		}
 		end2 := `{"jsonrpc":"2.0","id":` + strconv.FormatUint(p2ID, 10) + `,"result":{"stopReason":"end_turn"}}`
 		if err := c.handleFrame([]byte(end2)); err != nil {
-			c.gate <- struct{}{}
+			c.conn.ReleaseGate()
 			t.Fatal(err)
 		}
 		<-sub2.Done
-		c.gate <- struct{}{}
+		c.conn.ReleaseGate()
 		if err := <-stopDone; err != nil {
 			t.Fatalf("Stop after natural completion returned error: %v", err)
 		}
@@ -696,5 +703,23 @@ func TestPermissionAsyncRaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		<-sub3.Done
+	})
+
+	// Deterministically verify frameSeq is stamped ahead of UTF-8 validation
+	// and JSON decoding so large late frames are fenced before decode begins.
+	t.Run("FrameSeqStampedBeforeDecode", func(t *testing.T) {
+		c := newQueueClient(0)
+		if err := c.handleFrame([]byte{0xff}); !errors.Is(err, errProtocol) {
+			t.Fatalf("invalid utf8: got err=%v, want errProtocol", err)
+		}
+		if got := c.frameSeqNow(); got != 1 {
+			t.Fatalf("frameSeq after invalid utf8 = %d, want 1", got)
+		}
+		if err := c.handleFrame([]byte("{")); !errors.Is(err, errProtocol) {
+			t.Fatalf("invalid json: got err=%v, want errProtocol", err)
+		}
+		if got := c.frameSeqNow(); got != 2 {
+			t.Fatalf("frameSeq after invalid json = %d, want 2", got)
+		}
 	})
 }

@@ -404,14 +404,11 @@ func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (
 	return notIdle.Valid && notIdle.Int64 == 0, nil
 }
 
-// ReadTitles returns read-only display titles for the requested keys using
-// targeted conversation_id IN (...) queries.
-func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {
-	if ctx.Err() != nil || s.scope.Verify() != nil || len(reqs) == 0 {
-		return nil
-	}
-	ids := make([]string, 0, len(reqs))
-	requests := make(map[string]driver.TitleRequest, len(reqs))
+// DedupeTitleRequests filters requests owned by s, cleans CWD, and blanks
+// keys that appear with conflicting CWDs so callers never misattribute titles.
+func (s *Store) DedupeTitleRequests(reqs []driver.TitleRequest) []driver.TitleRequest {
+	byID := make(map[string]driver.TitleRequest, len(reqs))
+	order := make([]string, 0, len(reqs))
 	for _, r := range reqs {
 		if !s.scope.Owns(r.Key) {
 			continue
@@ -419,26 +416,49 @@ func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[
 		if r.CWD != "" {
 			r.CWD = filepath.Clean(r.CWD)
 		}
-		if prev, seen := requests[r.Key.ID]; seen {
+		if prev, seen := byID[r.Key.ID]; seen {
 			if prev.CWD != r.CWD {
-				requests[r.Key.ID] = driver.TitleRequest{} // ambiguous; never re-add
+				byID[r.Key.ID] = driver.TitleRequest{} // ambiguous; never re-add
 			}
 			continue
 		}
-		requests[r.Key.ID] = r
-		ids = append(ids, r.Key.ID)
+		byID[r.Key.ID] = r
+		order = append(order, r.Key.ID)
+	}
+	out := make([]driver.TitleRequest, 0, len(order))
+	for _, id := range order {
+		if r := byID[id]; r.Key.ID != "" {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ReadTitles returns read-only display titles for the requested keys using
+// targeted conversation_id IN (...) queries.
+func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {
+	if ctx.Err() != nil || s.scope.Verify() != nil || len(reqs) == 0 {
+		return nil
+	}
+	deduped := s.DedupeTitleRequests(reqs)
+	if len(deduped) == 0 {
+		return nil
+	}
+	ids := make([]string, len(deduped))
+	for i, r := range deduped {
+		ids[i] = r.Key.ID
 	}
 	summaries, err := s.readSummariesByIDs(ctx, ids, true)
 	if err != nil || s.scope.Verify() != nil || checkDirOwned(s.scope.ConversationsDir()) != nil {
 		return nil
 	}
 	out := make(map[driver.NativeKey]driver.Title, len(ids))
-	for _, r := range requests {
+	for _, r := range deduped {
 		if ctx.Err() != nil {
 			break
 		}
 		row := summaries[r.Key.ID]
-		if r.Key.ID == "" || row.parentID != "" || row.oversized {
+		if row.parentID != "" || row.oversized {
 			continue
 		}
 		if title := s.verifiedTitle(ctx, r, row); title != (driver.Title{}) {

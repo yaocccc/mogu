@@ -12,7 +12,7 @@ async function setup(keepLocal = false, plugins?: string[]) {
   sessionStorage.clear()
   const { connection, daemonStore, workspace, sessions: store } = await loadPageStores()
   const ext = await import('@/ext')
-  const feature = await import('../index')
+  const { installFeatures } = await import('@/features')
   const state = await import('../state')
   const actions = await import('../actions')
   const Composer = (await import('../Composer.vue')).default
@@ -21,7 +21,7 @@ async function setup(keepLocal = false, plugins?: string[]) {
   daemonStore.installDaemonStore()
   workspace.installWorkspaceStore()
   store.installSessionStore()
-  feature.install()
+  installFeatures()
   const { sock } = scriptedSockets(connection.setSocketFactory)
   await startTestDaemon(connection, sock, plugins && { pluginCommands: plugins })
   await flush()
@@ -226,9 +226,7 @@ describe('owner actions', () => {
 
   it('rejects /handoff with arguments or multiline input and preserves editor on cancel', async () => {
     const env = await setup()
-    const { install: installHandoff } = await import('@/features/handoff')
     const uiStore = await import('@/stores/ui')
-    installHandoff()
     const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { handoff: true } })
     const w = mountComposer(env, tab)
     await env.reply(Methods.SessionModels, catalog)

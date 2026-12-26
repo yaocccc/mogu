@@ -46,7 +46,7 @@ describe('pairing links', () => {
     const loc = (hash: string) => ({ hash, pathname: '/app/', search: '' }) as Location
     expect(readPairLink(loc('#daemon=' + encodeURIComponent('wss://h.example/ws') + '&pin=' + PIN), hist)).toEqual({ daemon: 'wss://h.example/ws', pin: PIN })
     expect(replace).toHaveBeenLastCalledWith(null, '', '/app/')
-    expect(readPairLink(loc('#url=ws%3A%2F%2Fh%2Fws&token=secret'), hist)).toEqual({ daemon: '', pin: '', legacy: true })
+    expect(readPairLink(loc('#url=ws%3A%2F%2Fh%2Fws&token=secret'), hist)).toBeNull()
     expect(replace).toHaveBeenCalledTimes(2)
     expect(readPairLink(loc('#section'), hist)).toBeNull()
     expect(replace).toHaveBeenCalledTimes(2)

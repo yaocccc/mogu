@@ -111,7 +111,6 @@ func TestPluginSessionContextColdPrefix(t *testing.T) {
 
 func TestPluginSessionContext(t *testing.T) {
 	h, read := pluginContextFixture(t)
-	read(plugin.SnapshotExtension, "not_live", nil)
 	for _, phase := range []proto.Phase{proto.PhaseCold, proto.PhaseLive} {
 		if phase == proto.PhaseLive {
 			h, read = livePluginContextFixture(t)

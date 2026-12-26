@@ -52,7 +52,7 @@ func toolGutterMarker(theme config.Theme, last bool) string {
 
 // minimalStyle reports the borderless layouts. Empty and style1 keep borders.
 func minimalStyle(theme config.Theme) bool {
-	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3 || theme.MessageStyle == config.MessageStylePane
+	return theme.MessageStyle == config.MessageStyle2 || theme.MessageStyle == config.MessageStyle3
 }
 
 // messageMargins returns the blank columns left and right of the message

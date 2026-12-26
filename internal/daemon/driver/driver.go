@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 )
 
 var (
@@ -47,12 +47,6 @@ type RouteModel struct {
 // Driver.Models on failure. When omitted, live checks fall back to Driver.Models.
 type LiveCatalog interface {
 	LiveModels(context.Context, *ModelList) ([]RouteModel, error)
-}
-
-// PluginSnapshotReader is an optional read on an already-owned binding.
-// The provider's JSON is opaque to the driver and execution controller.
-type PluginSnapshotReader interface {
-	PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error)
 }
 
 type Metadata struct {
@@ -138,7 +132,7 @@ type OpenRequest struct {
 	NewToolUsage func() ToolUsageObserver
 	// IssueMCP optionally authorizes a writer's question host. The adapter
 	// must revoke on launch failure, exit and close, never reuse a grant.
-	IssueMCP func(askquestion.Host) (endpoint, token string, revoke func(), err error)
+	IssueMCP func(mcp.Host) (endpoint, token string, revoke func(), err error)
 }
 
 // ToolUsageObserver consumes named tool details, not native event envelopes.

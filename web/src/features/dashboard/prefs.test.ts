@@ -126,8 +126,8 @@ describe('dashboard settings section', () => {
   it('saves each change at once; closing the dialog keeps it', async () => {
     const { layout, prefs } = await setup()
     const ext = await import('@/ext')
-    ;(await import('../settings/index')).install()
-    ;(await import('./index')).install()
+    const { installFeatures } = await import('@/features')
+    installFeatures()
     const ui = await import('@/stores/ui')
     expect(ext.commands().map((c) => c.name)).not.toContain('dashboard')
     expect(ext.runCommand('/setting', null)).toBe(true)

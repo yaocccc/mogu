@@ -210,7 +210,7 @@ describe('dashboard view', () => {
       { kind: 'meter', id: 'other', title: 'Other' },
     ])
     const { pluginWidgets } = await import('@/stores/pluginWidgets')
-    ;(await import('./index')).install()
+    ;(await import('@/features')).installFeatures()
     for (const id of layout.WIDGET_IDS) layout.toggleWidget(id)
     const w = mount(EmptyMain, { props: { tab: null } })
     const cards = () => w.findAll('[data-testid^="widget-meter:"]')

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { resolveToolCard, type ToolCardProps } from '@/ext'
+import type { ToolCardProps } from '@/ext'
+import { resolveToolCard } from '@/features/tools/resolve'
 import { currentTool } from '@/stores/sessionHistory'
 
 // A lazy read can add a display, and a refreshed snapshot can remove it.

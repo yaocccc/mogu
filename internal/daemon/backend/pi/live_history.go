@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -73,7 +72,7 @@ func (g *identityGuard) state(ctx context.Context) (json.RawMessage, error) {
 	}
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	raw, err := pirpc.State(q, g.client)
+	raw, err := rpcState(q, g.client)
 	if err != nil {
 		return nil, safeBindingError(err)
 	}
@@ -237,7 +236,7 @@ func (b *binding) proveLeaves(ctx context.Context, requests <-chan leafProbe, re
 
 func (d *Driver) readOwnedBranch(q context.Context, c *rpc.Client, k driver.NativeKey, after string, empty func() (driver.History, error)) (driver.History, error) {
 	var zero driver.History
-	raw, err := pirpc.Entries(q, c)
+	raw, err := rpcEntries(q, c)
 	if err != nil {
 		return zero, err
 	}

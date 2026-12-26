@@ -66,13 +66,13 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 			c:notify(c.data.title)
 			c:set_editor(c.args)
 			c:open({kind="modal",title=c.data.title,blocks={{kind="text",text="Body"}}})
-		end, {snapshot=true})`)
+		end, {snapshot="session"})`)
 	run(t, m, "demo.old", "legacy", Result{Notify: "legacy"})
 	run(t, m, "demo.show", "", Result{Notify: "no_session"})
 	calls := 0
 	read := func(ctx context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
 		calls++
-		require.Thatf(t, id == "demo" && source == SnapshotExtension, "reader received %q, %d", id, source)
+		require.Thatf(t, id == "demo" && source == SnapshotSession, "reader received %q, %d", id, source)
 		return json.RawMessage(`{"title":"标题","rows":[{"ok":true,"n":2.5}],"empty":[]}`), ""
 	}
 	for _, name := range []string{"demo.old", "demo.off"} {
@@ -96,7 +96,7 @@ func TestSnapshotBoundsAndUnavailable(t *testing.T) {
 	m := panelPlugin(t, `m.command("show", function(c)
 		if c.data then assert(c.unavailable == nil); c:notify("ok")
 		else c:notify(c.unavailable) end
-	end, {snapshot=true})`)
+	end, {snapshot="session"})`)
 	check := func(raw, code, want string) {
 		t.Helper()
 		got, err := m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
@@ -119,7 +119,7 @@ func TestSnapshotBoundsAndUnavailable(t *testing.T) {
 
 func TestSnapshotDeadlineAndReload(t *testing.T) {
 	m := panelPlugin(t, `local n=0
-		m.command("show",function(c) n=n+1 end,{snapshot=true})
+		m.command("show",function(c) n=n+1 end,{snapshot="session"})
 		m.command("count",function(c) c:notify(tostring(n)) end)`)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
@@ -154,8 +154,7 @@ func TestPanelSessionSnapshot(t *testing.T) {
 			c.data.kind = "changed"
 		end
 		m.command("local", show, {snapshot="session"})
-		m.command("context", show, {snapshot="context"})
-		m.command("remote", show, {snapshot=true})`)
+		m.command("context", show, {snapshot="context"})`)
 	run(t, m, "demo.local", "", Result{Notify: "no_session"})
 	run(t, m, "demo.context", "", Result{Notify: "no_session"})
 	read := func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
@@ -165,14 +164,12 @@ func TestPanelSessionSnapshot(t *testing.T) {
 			return json.RawMessage(`{"kind":"session"}`), ""
 		case SnapshotContext:
 			return json.RawMessage(`{"kind":"context"}`), ""
-		case SnapshotExtension:
-			return json.RawMessage(`{"kind":"extension"}`), ""
 		}
 		t.Fatalf("source %d", source)
 		return nil, ""
 	}
 	for _, tc := range []struct{ command, want string }{
-		{"local", "session"}, {"context", "context"}, {"remote", "extension"},
+		{"local", "session"}, {"context", "context"},
 		{"local", "session"}, {"context", "context"},
 	} {
 		got, err := m.RunWithSnapshot(t.Context(), "demo."+tc.command, "", read)
@@ -182,6 +179,7 @@ func TestPanelSessionSnapshot(t *testing.T) {
 
 func TestPanelCommandOnly(t *testing.T) {
 	for _, registration := range []string{
+		`m.command("a",type,{snapshot=true})`,
 		`m.action("a",type,{snapshot=true})`, `m.command("a",type,true)`,
 		`m.command("a",type,{snapshot=1})`, `m.command("a",type,{other=true})`,
 		`m.command("a",type,{snapshot=true},true)`, `m.action("a",type,{snapshot="session"})`,
@@ -196,7 +194,7 @@ func TestPanelCommandOnly(t *testing.T) {
 	m := panelPlugin(t, `
 		local function click(c) assert(not c.panel and c.open and not c.data and not c.unavailable) end
 		m.action("a",click)
-		m.command("cmd",click,{snapshot=true})
+		m.command("cmd",click,{snapshot="session"})
 		m.dashboard.register("card",{title="Card",render=function()
 			return {{kind="button",label="a",on={click={action="a"}}},{kind="button",label="c",on={click={command="cmd"}}}}
 		end})`)
@@ -275,7 +273,7 @@ func TestPluginBindingSnapshotRace(t *testing.T) {
 	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
 		local n=0
-		m.command("show",function(c) n=n+1 end,{snapshot=true})
+		m.command("show",function(c) n=n+1 end,{snapshot="session"})
 		m.command("count",function(c) c:notify(tostring(n)) end)
 		m.bind("header.ctx_stat",{command="show"})
 	end}`)

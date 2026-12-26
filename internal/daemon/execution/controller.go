@@ -5,7 +5,6 @@ package execution
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 
@@ -311,16 +310,6 @@ func (s *Session) CanLiveModels() bool {
 // LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
 func (s *Session) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	return callCapability(s, func(c driver.LiveCatalog) ([]driver.RouteModel, error) { return c.LiveModels(ctx, display) })
-}
-
-func (s *Session) CanReadPluginSnapshot() bool {
-	_, ok := s.binding.(driver.PluginSnapshotReader)
-	return ok
-}
-
-// PluginSnapshot reads only this generation's already-owned binding.
-func (s *Session) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
-	return callCapability(s, func(r driver.PluginSnapshotReader) (json.RawMessage, error) { return r.PluginSnapshot(ctx, pluginID) })
 }
 
 // Answer is generation-scoped but deliberately independent of Send's ACK

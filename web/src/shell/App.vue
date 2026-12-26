@@ -24,8 +24,7 @@ const connected = computed(() => connection.state === 'open' || connection.state
 onMounted(async () => {
   const link = readPairLink()
   loadDaemons()
-  if (link?.legacy) daemons.legacyLink = true
-  if (link && !link.legacy) {
+  if (link) {
     daemons.pairLink = { daemon: link.daemon, pin: link.pin }
     requestPairing()
   }

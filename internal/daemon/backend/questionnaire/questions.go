@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 )
 
 // The binding pump serializes questions, answers and withdrawals with writer
@@ -37,10 +37,10 @@ func (c Command) Reject() {
 type mcpRequest struct {
 	ctx    context.Context
 	form   *Form
-	result chan askquestion.Response
+	result chan mcp.Response
 }
 
-func (in Inbox) Ask(ctx context.Context, _ string, items []askquestion.Question) (askquestion.Response, error) {
+func (in Inbox) Ask(ctx context.Context, _ string, items []mcp.Question) (mcp.Response, error) {
 	formItems := make([]Item, len(items))
 	for i, item := range items {
 		opts := make([]Option, len(item.Options))
@@ -55,22 +55,22 @@ func (in Inbox) Ask(ctx context.Context, _ string, items []askquestion.Question)
 		}
 	}
 	form := NewForm(formItems, func(answers [][]string) error {
-		return (askquestion.Response{Answers: answers}).Validate(items)
+		return (mcp.Response{Answers: answers}).Validate(items)
 	})
-	q := &mcpRequest{ctx: ctx, form: form, result: make(chan askquestion.Response, 1)}
+	q := &mcpRequest{ctx: ctx, form: form, result: make(chan mcp.Response, 1)}
 	select {
 	case in <- Command{start: q}:
 	case <-ctx.Done():
-		return askquestion.Response{}, ctx.Err()
+		return mcp.Response{}, ctx.Err()
 	}
 	select {
 	case r, ok := <-q.result:
 		if !ok {
-			return askquestion.Response{}, driver.ErrClosed
+			return mcp.Response{}, driver.ErrClosed
 		}
 		return r, nil
 	case <-ctx.Done():
-		return askquestion.Response{}, ctx.Err()
+		return mcp.Response{}, ctx.Err()
 	}
 }
 
@@ -175,9 +175,9 @@ func (p *Pump) Handle(cmd Command, turn string) bool {
 		case StepFreeText:
 			next, input, turn = q, true, q.form.Current().TurnID
 		case StepSubmit:
-			q.result <- askquestion.Response{Answers: answers}
+			q.result <- mcp.Response{Answers: answers}
 		case StepCancel:
-			q.result <- askquestion.Response{Cancelled: true}
+			q.result <- mcp.Response{Cancelled: true}
 		}
 	}
 	if cmd.ack != nil {

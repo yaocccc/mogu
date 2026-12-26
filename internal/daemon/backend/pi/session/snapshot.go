@@ -63,16 +63,24 @@ func (l *snapshotLeaf) UnmarshalJSON(raw []byte) error {
 	return l.raw.UnmarshalJSON(raw)
 }
 
-// ExplicitLeaf returns the selection from the last loaded entries response.
-// Callers must also check freshness: metadata-only updates retain history.
-func (s *State) ExplicitLeaf() string {
-	if !s.explicitLeaf {
-		return ""
+// ExplicitLeaf validates a get_entries response without projecting display
+// items and returns the explicitly selected leaf ID when unique and complete.
+func ExplicitLeaf(raw json.RawMessage, expectID string) (string, error) {
+	parsed, err := parseEntriesEnvelope(raw, expectID, false)
+	if err != nil {
+		return "", err
 	}
-	return s.leaf
+	if !parsed.explicit || (parsed.id != "" && expectID != "" && parsed.id != expectID) {
+		return "", nil
+	}
+	return parsed.leaf, nil
 }
 
 func parsedSnapshot(raw json.RawMessage, expectID string) (*parsedBranch, error) {
+	return parseEntriesEnvelope(raw, expectID, true)
+}
+
+func parseEntriesEnvelope(raw json.RawMessage, expectID string, presentation bool) (*parsedBranch, error) {
 	var v struct {
 		Entries    *[]entry     `json:"entries"`
 		LeafID     snapshotLeaf `json:"leafId"`
@@ -118,7 +126,7 @@ func parsedSnapshot(raw json.RawMessage, expectID string) (*parsedBranch, error)
 	if len(v.LeafID.raw) == 0 {
 		leaf = last
 	}
-	c, err := snapshotFromEntries(entries, leaf, true, false)
+	c, err := snapshotFromEntries(entries, leaf, presentation, false)
 	if err == nil {
 		c.explicit = selected && !v.LeafID.repeated && !v.Incomplete
 		c.id, c.gap = owner, v.Incomplete
@@ -203,32 +211,42 @@ func snapshotFromIndex(entries []entry, leaf string, index map[string]int, after
 func decodeMessage(e entry, presentation, measure, ephemeral, withPreview bool) (decodedMessage, *previewMessage, error) {
 	var msg decodedMessage
 	preview, err := e.decodeMessage(&msg.message, withPreview)
-	if err == nil && presentation {
-		parts, parseErr := parseBlocks(msg.message.Content)
-		if measure {
-			msg.counts = native.Measure(parts, parseErr)
-		}
+	if err != nil {
+		return msg, nil, err
+	}
+	if !presentation {
 		if preview != nil {
-			if parseErr == nil {
-				preview.Role, preview.StopReason, preview.ParentToolCallID = msg.message.Role, msg.message.StopReason, msg.message.ParentToolCallID
-				for _, part := range parts {
-					if part.Type == "toolCall" {
-						preview.Content++
-					}
-				}
-			} else {
+			preview.Role, preview.StopReason, preview.ParentToolCallID = msg.message.Role, msg.message.StopReason, msg.message.ParentToolCallID
+			if preview.Content.UnmarshalJSON(msg.message.Content) != nil {
 				preview = nil
 			}
 		}
-		if ephemeral {
-			if e.ParentToolCallID == "" && msg.message.ParentToolCallID == "" && (msg.message.Role == "user" || msg.message.Role == "assistant") {
-				msg.plainText = plainTextBlocks(parts)
+		return msg, preview, nil
+	}
+	parts, parseErr := parseBlocks(msg.message.Content)
+	if measure {
+		msg.counts = native.Measure(parts, parseErr)
+	}
+	if preview != nil {
+		if parseErr == nil {
+			preview.Role, preview.StopReason, preview.ParentToolCallID = msg.message.Role, msg.message.StopReason, msg.message.ParentToolCallID
+			for _, part := range parts {
+				if part.Type == "toolCall" {
+					preview.Content++
+				}
 			}
 		} else {
-			msg.key = msg.message.key(parts)
+			preview = nil
 		}
-		r := record{id: e.ID, msg: msg.message}
-		msg.projection = r.projectBlocks(parts)
 	}
-	return msg, preview, err
+	if ephemeral {
+		if e.ParentToolCallID == "" && msg.message.ParentToolCallID == "" && (msg.message.Role == "user" || msg.message.Role == "assistant") {
+			msg.plainText = plainTextBlocks(parts)
+		}
+	} else {
+		msg.key = msg.message.key(parts)
+	}
+	r := record{id: e.ID, msg: msg.message}
+	msg.projection = r.projectBlocks(parts)
+	return msg, preview, nil
 }

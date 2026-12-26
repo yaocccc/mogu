@@ -18,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
 )
 
 type Config struct {
@@ -169,7 +171,7 @@ func startDirect(cfg Config) (*Client, error) {
 	cmd := exec.Command(resolved, args...)
 	cmd.Dir = cfg.Cwd
 	cmd.Env = childEnvironment(cfg.AgentDir)
-	configureProcess(cmd)
+	_ = procutil.SetGroup(cmd)
 	// Wait may complete before stdout has drained, so keep explicit parent
 	// descriptors independent of cmd.Wait. All pipes must close on startup failure.
 	type pipePair struct{ r, w *os.File }
@@ -769,7 +771,9 @@ func (c *Client) kill() {
 			}
 			_ = c.guard.control.Close()
 		} else if c.cmd != nil {
-			killProcessGroup(c.cmd)
+			if err := procutil.KillGroup(c.cmd); err != nil && c.cmd.Process != nil {
+				_ = c.cmd.Process.Kill()
+			}
 		}
 	})
 }

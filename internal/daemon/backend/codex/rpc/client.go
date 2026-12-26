@@ -7,18 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
+	"github.com/yaocccc/mogu/internal/daemon/backend/stdiorpc"
 )
 
 const (
-	maxFrame   = 16 << 20
+	maxFrame   = stdiorpc.DefaultMaxFrame
 	maxPending = 64
 	// Absorb bursts of small notifications without increasing the byte budget.
 	maxEvents     = 4096
@@ -50,22 +49,15 @@ type Config struct {
 }
 
 type Client struct {
-	cmd                *exec.Cmd
-	in, out            *os.File
-	done, reaped       chan struct{}
-	discard            chan struct{}
-	events             chan Event
-	incoming           chan Event
-	gate               chan struct{}
-	mu                 sync.Mutex
-	next               int64
-	received           uint64 // notifications/requests framed before a correlated reply
-	pending            map[int64]*pendingCall
-	requests           map[string]*Request
-	seen               map[string]struct{}
-	err, cleanupErr    error
-	stopOnce, killOnce sync.Once
-	discardOnce        sync.Once
+	conn     *stdiorpc.Conn
+	events   chan Event
+	incoming chan Event
+	mu       sync.Mutex
+	next     int64
+	received uint64 // notifications/requests framed before a correlated reply
+	pending  map[int64]*pendingCall
+	requests map[string]*Request
+	seen     map[string]struct{}
 }
 type pendingCall struct {
 	reply        chan response
@@ -78,6 +70,17 @@ type response struct {
 	received uint64
 }
 
+func codexConnOpts() stdiorpc.Options {
+	return stdiorpc.Options{
+		MaxFrame:    maxFrame,
+		ErrClosed:   ErrClosed,
+		ErrProtocol: ErrProtocol,
+		ErrLimit:    ErrLimit,
+		ErrUnknown:  ErrUnknown,
+		ErrCleanup:  errors.New("codex process group cleanup uncertain"),
+	}
+}
+
 // Start checks initialize.codexHome against the configured home. The
 // startup context is not the lifetime of the returned connection; Close is.
 func Start(ctx context.Context, cfg Config) (*Client, error) {
@@ -88,9 +91,6 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 	cmd := exec.Command(cfg.Bin, "app-server")
-	if err := procutil.SetGroup(cmd); err != nil {
-		return nil, err
-	}
 	cmd.Dir = cfg.Dir
 	env := cfg.Env
 	if env == nil {
@@ -102,37 +102,16 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}
 	cmd.Env = append(cmd.Env, "CODEX_HOME="+cfg.Home)
-	// Use real descriptors: no exec-owned copier goroutine to hang on a descendant.
-	r, w, err := os.Pipe()
+	conn, err := stdiorpc.Start(cmd, codexConnOpts())
 	if err != nil {
-		return nil, errors.New("cannot create codex pipes")
-	}
-	defer r.Close()
-	out, ow, err := os.Pipe()
-	if err != nil {
-		w.Close()
-		return nil, errors.New("cannot create codex pipes")
-	}
-	defer ow.Close()
-	cmd.Stdin = r
-	cmd.Stdout = ow // nil Stderr sends native diagnostics directly to the null device.
-	if err = cmd.Start(); err != nil {
-		out.Close()
-		w.Close()
 		return nil, errors.New("cannot start codex app-server")
 	}
-	_ = r.Close()
-	_ = ow.Close()
 	c := &Client{
-		cmd: cmd, in: w, out: out,
-		done: make(chan struct{}), reaped: make(chan struct{}), gate: make(chan struct{}, 1),
-		events: make(chan Event), incoming: make(chan Event), discard: make(chan struct{}), pending: make(map[int64]*pendingCall),
-		requests: make(map[string]*Request), seen: make(map[string]struct{}),
+		conn: conn, events: make(chan Event), incoming: make(chan Event),
+		pending: make(map[int64]*pendingCall), requests: make(map[string]*Request), seen: make(map[string]struct{}),
 	}
-	c.gate <- struct{}{}
 	go c.pump()
 	go c.read()
-	go c.reap()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var init struct{ UserAgent, CodexHome string }
@@ -153,52 +132,9 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) kill() { c.killOnce.Do(func() { c.cleanupErr = procutil.KillGroup(c.cmd) }) }
-func (c *Client) stop(err error) {
-	c.stopOnce.Do(func() {
-		c.mu.Lock()
-		c.err = err
-		close(c.done)
-		c.mu.Unlock()
-		c.kill()
-		_ = c.in.Close()
-		_ = c.out.Close()
-	})
-}
-func (c *Client) reap() {
-	if err := procutil.ObserveExit(c.cmd.Process.Pid, c.done); err != nil {
-		c.stop(ErrClosed)
-	}
-	// The unreaped leader still pins the group ID. Stop inherited writers
-	// promptly but let read deliver the final responses before closing done.
-	c.mu.Lock()
-	if c.err == nil {
-		c.err = ErrClosed
-	}
-	c.mu.Unlock()
-	_ = c.in.Close()
-	c.kill()
-	select {
-	case <-c.done:
-	case <-time.After(time.Second):
-		// A detached helper can keep the other end open indefinitely.
-		c.stop(ErrClosed)
-	}
-	_ = c.cmd.Wait()
-	close(c.reaped)
-}
-func (c *Client) Close() error {
-	c.discardOnce.Do(func() { close(c.discard) })
-	c.stop(ErrClosed)
-	select {
-	case <-c.reaped:
-		return c.cleanupErr
-	case <-time.After(5 * time.Second):
-		return errors.New("codex process group cleanup uncertain")
-	}
-}
-func (c *Client) Done() <-chan struct{} { return c.done }
-func (c *Client) Err() error            { c.mu.Lock(); defer c.mu.Unlock(); return c.err }
+func (c *Client) Close() error          { return c.conn.Close() }
+func (c *Client) Done() <-chan struct{} { return c.conn.Done() }
+func (c *Client) Err() error            { return c.conn.Err() }
 func (c *Client) Events() <-chan Event  { return c.events }
 
 // Received is a fence for events framed before a correlated metadata reply.
@@ -209,7 +145,7 @@ func (c *Client) Received() uint64 { c.mu.Lock(); defer c.mu.Unlock(); return c.
 func (c *Client) Drained(processed uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.err == nil && c.received == processed && len(c.requests) == 0
+	return c.conn.Err() == nil && c.received == processed && len(c.requests) == 0
 }
 
 // Call returns written=true only for a complete frame written to stdin. This
@@ -251,8 +187,7 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	}
 	defer signal()
 	c.mu.Lock()
-	if c.err != nil {
-		err = c.err
+	if err = c.conn.Err(); err != nil {
 		c.mu.Unlock()
 		return false, err
 	}
@@ -277,8 +212,8 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	written, err = c.writeChecked(ctx, map[string]any{"id": id, "method": method, "params": params}, func() error {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.err != nil {
-			return c.err
+		if err := c.conn.Err(); err != nil {
+			return err
 		}
 		call.writing = true
 		return nil
@@ -292,8 +227,8 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	case res = <-ch:
 	case <-ctx.Done():
 		err = ctx.Err()
-	case <-c.done:
-		err = c.Err()
+	case <-c.conn.Done():
+		err = c.conn.Err()
 	}
 	if err != nil {
 		select {
@@ -321,56 +256,6 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 }
 
 func (c *Client) writeChecked(ctx context.Context, msg any, check func() error) (bool, error) {
-	select {
-	case <-ctx.Done():
-		return false, ctx.Err()
-	case <-c.done:
-		return false, c.Err()
-	case <-c.gate:
-	}
-	defer func() { c.gate <- struct{}{} }()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if err := c.Err(); err != nil {
-		return false, err
-	}
-	b, err := json.Marshal(msg)
-	if err != nil {
-		return false, ErrProtocol
-	}
-	if len(b) >= maxFrame {
-		return false, ErrLimit
-	}
-	b = append(b, '\n')
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if check != nil {
-		if err := check(); err != nil {
-			return false, err
-		}
-	}
-	end := time.Now().Add(15 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(end) {
-		end = d
-	}
-	if c.in.SetWriteDeadline(end) != nil {
-		return false, ErrClosed
-	}
-	cancelled := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { _ = c.in.SetWriteDeadline(time.Now()); close(cancelled) })
-	n, err := c.in.Write(b)
-	if !stop() {
-		<-cancelled
-	}
-	_ = c.in.SetWriteDeadline(time.Time{})
-	if err != nil || n != len(b) {
-		c.stop(ErrClosed)
-		if n > 0 {
-			return n == len(b), errors.Join(ErrUnknown, ErrClosed)
-		}
-		return false, ErrClosed
-	}
-	return true, nil
+	st, err := c.conn.WriteChecked(ctx, msg, check)
+	return st == stdiorpc.WriteComplete, err
 }
