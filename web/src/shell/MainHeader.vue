@@ -1,33 +1,30 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { activeTab, resubscribe, tabTitle } from '@/stores/sessions'
+import { activeTab, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { chatCwd, projectName } from '@/stores/workspace'
 import { daemon } from '@/stores/daemon'
 import { chatId, currentProfile, daemons, profileById, profileLabel } from '@/stores/daemons'
 import { toggleSidebar, ui } from '@/stores/ui'
 import { narrow } from '@/lib/media'
-import { displayPath } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
-import { Icon, IconButton, Spinner } from '@/ui'
+import { Icon, IconButton } from '@/ui'
 import HeaderStatus from '@/features/composer/HeaderStatus.vue'
 import SessionSummary from '@/features/plugins/SessionSummary.vue'
 import HeaderMenu from './HeaderMenu.vue'
 
 /**
- * The session title opens the menu on both layouts. The directory, Git
- * status and sync controls are desktop-only.
+ * The session title opens the menu on both layouts. Git status
+ * and sync controls are desktop-only.
  */
 const tab = activeTab
 const title = computed(() => tab.value ? tabTitle(tab.value) : t('Home', '首页'))
 const showSession = computed(() => !narrow.value || !ui.drawerOpen)
 const meta = computed(() => tab.value?.snapshot?.meta)
 const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || (tab.value ? '' : chatCwd()))
-const project = computed(() => projectName(cwd.value))
-const where = computed(() => displayPath(cwd.value, daemon.info?.home))
-const opening = computed(() => tab.value?.phase === 'opening')
-const state = computed(() => opening.value ? t('Opening…', '正在打开…') : meta.value?.readOnly ? t('Read-only', '只读') : '')
+const project = computed(() => projectName(tab.value ? tabProjectCwd(tab.value) : cwd.value))
+const state = computed(() => meta.value?.readOnly ? t('Read-only', '只读') : '')
 
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))
 const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏'))
@@ -95,8 +92,8 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>
         <span
-          v-if="narrow && project"
-          class="max-w-[40%] shrink-0 truncate text-meta text-muted"
+          v-if="project"
+          class="max-w-64 shrink-[2] truncate text-meta text-muted max-md:max-w-[40%] max-md:shrink-0"
           :title="cwd"
           data-testid="header-project"
         ><bdi>{{ project }}</bdi></span>
@@ -106,20 +103,11 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
           :title="hostTitle"
           data-testid="header-host"
         ><bdi>{{ hostTag }}</bdi></span>
-        <span
-          v-if="!narrow && where"
-          class="min-w-0 max-w-64 shrink-[2] truncate text-left font-mono text-meta text-dim [direction:rtl]"
-          :title="cwd"
-          data-testid="header-cwd"
-        ><bdi>{{ where }}</bdi></span>
         <Icon name="chevron-down" :size="14" class="shrink-0 text-muted" />
       </HeaderMenu>
     </h1>
     <button v-if="!narrow && retry && tab" class="text-meta underline" @click="resubscribe(tab)">{{ t('Retry sync', '重新同步') }}</button>
-    <span v-else-if="!narrow && state" class="flex shrink-0 items-center gap-1.5 text-meta text-muted" :title="state" data-testid="tab-state">
-      <Spinner v-if="opening" />
-      {{ state }}
-    </span>
+    <span v-else-if="!narrow && state" class="shrink-0 text-meta text-muted" :title="state" data-testid="tab-state">{{ state }}</span>
     <HeaderStatus v-if="showSession" :tab="tab" />
     <SessionSummary :obscured="!showSession" />
   </header>

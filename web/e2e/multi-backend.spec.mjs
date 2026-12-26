@@ -251,8 +251,9 @@ test('desktop handoffs copy public text once, keep native histories independent 
     assert.doesNotMatch(firstDraft, /fixture action|fixture output/)
 
     // Returning to the source session while New session has unsent text must prompt before overwriting.
-    await page.getByTestId('session-entry').and(page.locator(`[title="${original}"]`)).click()
-    await page.getByTestId('session-entry').and(page.locator(`[title="${original}"]`)).waitFor()
+    const originalEntry = page.getByTestId('active-entry').and(page.locator(`[title="${original}"]`))
+    await originalEntry.click()
+    await originalEntry.and(page.locator('[aria-current="page"]')).waitFor()
     await send(page, '/handoff')
     await page.locator('[data-testid="handoff-choice"][data-backend="pi"]').click()
     await page.getByTestId('confirm-cancel').waitFor()
@@ -292,7 +293,7 @@ test('desktop handoffs copy public text once, keep native histories independent 
     assert.equal(thread.turns.length,1)
     assert.equal(thread.turns[0].items[0].content[0].text,'first user task')
     assert.ok(original)
-    await page.getByTestId('session-entry').and(page.locator(`[title="${original}"]`)).click()
+    await originalEntry.click()
     await users.getByText('first user task',{exact:true}).waitFor()
     assert.doesNotMatch(await users.innerText(),/Conversation Handoff|now return/)
     assert.equal(starts().length,count+1)

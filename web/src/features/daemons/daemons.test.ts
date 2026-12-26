@@ -29,7 +29,7 @@ async function setup() {
   document.body.innerHTML = ''
   const { connection, daemonStore, workspace, sessions } = await loadPageStores()
   const store = await import('@/stores/daemons')
-  const { activeHosts, closeParked } = await import('@/stores/active')
+  const { activeHosts } = await import('@/stores/active')
   const probe = await import('./probe')
   daemonStore.installDaemonStore()
   store.installDaemonsStore()
@@ -67,7 +67,7 @@ async function setup() {
     await back
     return observer
   }
-  return { store, probe, sockets, sock, open, a, b, c, Panel, connection, pairing, pairSockets, daemonStore, sessions, visit, activeHosts, closeParked }
+  return { store, probe, sockets, sock, open, a, b, c, Panel, connection, pairing, pairSockets, daemonStore, sessions, visit, activeHosts }
 }
 
 afterEach(() => {
@@ -105,7 +105,7 @@ describe('the daemon switcher', () => {
     expect(saved()).toBe('')
   })
 
-  it('opts a remembered daemon into startup Active without switching or sending, and stops on removal', async () => {
+  it('opts a remembered daemon into startup work tracking without switching or sending, and stops on removal', async () => {
     const { store, Panel, a, b, sockets, sock, open, activeHosts, connection } = await setup()
     // A tab-only pairing created by an earlier release must not be promoted.
     const key = 'mogu.web.v1:daemon-credential:' + b.id
@@ -147,140 +147,135 @@ describe('the daemon switcher', () => {
     expect(activeHosts.has(b.id)).toBe(false)
   })
 
-  it('merges startup Active per daemon, preserves group order and never subscribes on observers', async () => {
-    const { store, a, b, open, sock, activeHosts, sessions, closeParked } = await setup()
+  it('observes each daemon’s live work independently without restoring old memberships', async () => {
+    const { store, a, b, open, sock, activeHosts, sessions } = await setup()
     store.updateProfile(b.id, { url: B, followAtStartup: true })
     store.disconnectDaemon()
     store.loadDaemons()
     const key = (url: string) => 'mogu.web.v1:daemon:' + url + ':active'
-    for (const url of [A, B]) localStorage.setItem(key(url), JSON.stringify([{ logicalId: 'same', at: 10 }]))
+    const stale = JSON.stringify([{ logicalId: 'stale', at: 10 }])
+    for (const url of [A, B]) localStorage.setItem(key(url), stale)
     const ready = store.switchTo(a.id)
     const front = sock()
     const task = { session: 'h', logicalId: 'run', status: 'working', modified: 20 }
-    await open([task], front, {})
+    await open([{ ...task, name: 'Local' }], front)
     await ready
     const other = sock()
-    await open([task], other, {})
-    for (const [s, name, modified] of [[other, 'B', 30], [front, 'A', 10]] as const) {
-      const query = s.request(Methods.SessionsList)!
-      expect(query.params).toEqual({ logicalIds: ['same'], indexed: true })
-      s.reply(query.id!, { titlesPending: s === other, sessions: [{ logicalId: 'same', name: s === front ? name : '', modified }] })
-      await flush()
-    }
+    await open([{ ...task, name: 'Remote' }], other)
     expect([...activeHosts.keys()]).toEqual([a.id, b.id])
-    expect(sessions.activeTabs.value.map(t => t.logicalId)).toEqual(['run', 'same'])
-    expect(sessions.activeTabs.value[1].listTitle).toBe('A')
+    expect(sessions.sessions.tabs.map(t => t.logicalId)).toEqual(['run'])
     const list = activeHosts.get(b.id)!.list!
-    expect(list.rows.map(r => r.logicalId)).toEqual(['same', 'run'])
-    expect(list.rows[0].title).toBe('')
-    const lookups = () => other.sent.filter(f => f.method === Methods.SessionsList)
+    expect(list.rows.map(r => r.title)).toEqual(['Remote'])
     front.event(Events.SessionsChanged, {})
-    await flush()
-    expect(lookups()).toHaveLength(1)
     other.event(Events.SessionsChanged, {})
+    other.event(Events.SessionsLive, { sessions: [
+      { ...task, status: 'waiting', name: 'Question', modified: 40 },
+      { session: 'new', logicalId: 'new', status: 'working' },
+    ] })
     await flush()
-    expect(lookups()).toHaveLength(2)
-    expect(lookups()[1].params).toEqual({ logicalIds: ['same'], indexed: true })
-    other.reply(lookups()[1].id!, { titlesPending: true, sessions: [{ logicalId: 'same', firstMessage: 'B', modified: 1 }] })
-    await flush()
-    expect(list.rows[0]).toMatchObject({ title: 'B', at: 30 })
-    expect(sessions.activeTabs.value[1].listTitle).toBe('A')
-    other.event(Events.SessionsChanged, {})
-    await flush()
-    expect(lookups()).toHaveLength(2)
-    other.event(Events.SessionsLive, { sessions: [{ ...task, modified: 40 }, { session: 'new', logicalId: 'new', status: 'waiting' }] })
-    expect(list.rows.map(r => r.logicalId)).toEqual(['new', 'same', 'run'])
-    closeParked(list, list.rows[1])
-    expect(localStorage.getItem(key(A))).toContain('same')
-    expect(localStorage.getItem(key(B))).not.toContain('same')
+    expect(list.rows.find(row => row.logicalId === 'run')).toMatchObject({ status: 'waiting', title: 'Question', at: 40 })
+    expect(list.rows.map(row => row.logicalId).sort()).toEqual(['new', 'run'])
+    expect(sessions.tabLive(sessions.tabByLogicalId('run')!)).toMatchObject({ name: 'Local', status: 'working' })
+    expect(front.methods()).not.toContain(Methods.SessionsList)
+    expect(other.methods()).not.toContain(Methods.SessionsList)
     expect(other.methods()).not.toContain(Methods.SessionOpen)
     expect(other.methods()).not.toContain(Methods.SessionSubscribe)
+    for (const url of [A, B]) expect(localStorage.getItem(key(url))).toBe(stale)
   })
 
-  it('keeps pending startup titles eligible when the foreground host becomes an observer', async () => {
-    const { store, a, b, open, sock, sockets, activeHosts } = await setup()
-    store.updateProfile(a.id, { url: A, followAtStartup: true })
+  it('groups followed work by that host’s saved projects without opening the conversation', async () => {
+    const { store, a, b, open, sock } = await setup()
+    store.updateProfile(b.id, { url: B, followAtStartup: true })
     store.disconnectDaemon()
     store.loadDaemons()
-    const restored = [{ logicalId: 'idle', at: 10 }, { logicalId: 'early', at: 9 }]
-    localStorage.setItem('mogu.web.v1:daemon:' + A + ':active', JSON.stringify(restored))
     const ready = store.switchTo(a.id)
-    const front = sock()
     await open()
     await ready
-    front.reply(front.request(Methods.SessionsList)!.id!, { titlesPending: true, sessions: restored })
+    const other = sock()
+    await open([{ session: 'run', status: 'working', cwd: '/trees/topic', projectCwd: '/p', name: 'Remote task' }], other)
+    expect(other.methods()).not.toContain(Methods.ProjectsList)
+    const { savePref } = await import('@/stores/prefs')
+    savePref('sidebar.groupBy', 'project')
+    const sidebar = mount((await import('@/features/sidebar/Sidebar.vue')).default)
     await flush()
-    const there = store.switchTo(b.id)
-    const observer = sockets.at(-2)!
-    await open()
-    await there
-    await handshake(observer, { hostname: 'alpha', version: '0.9.1' })
-    expect(observer.methods()).not.toContain(Methods.SessionsList)
-    // The first title completed while neither connection was listening.
-    answerDaemonBootstrap(observer, [])
+    const heading = () => sidebar.get('[data-testid="project-toggle"]').text()
+    const query = other.request(Methods.ProjectsList)
+    expect(query).toBeDefined()
+    other.reply(query!.id!, { projects: [{ cwd: '/p', name: 'Remote root' }] })
     await flush()
+    expect(heading()).toContain('Remote root')
+    expect(sidebar.find('[data-testid="project-actions"]').exists()).toBe(false)
+    other.event(Events.ProjectsChanged, { projects: [] })
+    await flush()
+    expect(heading()).toContain('No project')
+    expect(other.methods().filter(m => m === Methods.ProjectsList)).toHaveLength(1)
+    expect(other.methods()).not.toContain(Methods.SessionSubscribe)
+    expect(other.methods()).not.toContain(Methods.SessionOpen)
+    sidebar.unmount()
+  })
+
+  it('refreshes only unresolved unread titles and ignores live and hidden rows during lookup', async () => {
+    const { visit, b, open, activeHosts } = await setup()
+    const observer = await visit()
+    const live = ['named', 'hidden', 'live', 'idle'].map(logicalId => ({
+      session: 'h-' + logicalId, logicalId, status: 'working', name: logicalId === 'named' ? 'Known' : '',
+    }))
+    await open(live, observer)
+    observer.event(Events.SessionsLive, { sessions: [] })
     const queries = () => observer.sent.filter(f => f.method === Methods.SessionsList)
-    expect(queries()).toHaveLength(1)
-    expect(queries()[0].params).toEqual({ indexed: true, logicalIds: ['idle', 'early'] })
-    observer.reply(queries()[0].id!, { titlesPending: true, sessions: [restored[0], { ...restored[1], name: 'Early' }] })
-    await flush()
-    const titles = () => activeHosts.get(a.id)!.list!.rows.map(row => row.title)
-    expect(titles()).toEqual(['', 'Early'])
-    expect(queries()).toHaveLength(1)
+    const list = activeHosts.get(b.id)!.list!
+    expect(list.rows.every(row => row.unread)).toBe(true)
     observer.event(Events.SessionsChanged, {})
     await flush()
-    expect(queries()).toHaveLength(2)
+    expect(queries()[0].params).toEqual({ indexed: true, logicalIds: ['hidden', 'live', 'idle'] })
+    observer.event(Events.SessionsLive, { sessions: [
+      { ...live[1], hidden: true }, { ...live[2], name: 'Working' },
+    ] })
+    observer.reply(queries()[0].id!, { titlesPending: true, sessions: [
+      { logicalId: 'hidden', name: 'Stale' }, { logicalId: 'live', name: 'Stale' }, { logicalId: 'idle' },
+    ] })
+    await flush()
+    expect(list.rows.map(r => [r.logicalId, r.title])).toEqual([
+      ['live', 'Working'], ['named', 'Known'], ['idle', ''],
+    ])
+    observer.event(Events.SessionsChanged, {})
+    await flush()
     expect(queries()[1].params).toEqual({ indexed: true, logicalIds: ['idle'] })
-    observer.reply(queries()[1].id!, { total: 2, sessions: [restored[0]] })
+    observer.reply(queries()[1].id!, { total: 2, sessions: [{ logicalId: 'idle' }] })
     await flush()
     observer.event(Events.SessionsChanged, {})
     await flush()
-    expect(queries()).toHaveLength(3)
     expect(queries()[2].params).toEqual({ indexed: true, logicalIds: ['idle'] })
     observer.reply(queries()[2].id!, { sessions: [{ logicalId: 'idle', name: 'Resolved' }] })
     await flush()
-    expect(titles()).toEqual(['Resolved', 'Early'])
+    expect(list.rows.find(row => row.logicalId === 'idle')?.title).toBe('Resolved')
+    observer.event(Events.SessionsChanged, {})
+    await flush()
+    expect(queries()).toHaveLength(3)
     expect(observer.methods()).not.toContain(Methods.SessionOpen)
     expect(observer.methods()).not.toContain(Methods.SessionSubscribe)
   })
 
-  it('rechecks only unresolved observer cards and ignores closed, hidden and live rows during lookup', async () => {
-    const { store, a, b, open, sock, activeHosts, closeParked } = await setup()
-    store.updateProfile(b.id, { url: B, followAtStartup: true })
-    store.disconnectDaemon()
-    store.loadDaemons()
-    const ids = ['known', 'closed', 'hidden', 'live', 'idle']
-    localStorage.setItem('mogu.web.v1:daemon:' + B + ':active',
-      JSON.stringify(ids.map((logicalId, i) => ({ logicalId, at: 10 - i }))))
-    const ready = store.switchTo(a.id)
-    await open([], sock(), {})
-    await ready
-    const other = sock()
-    await open([], other, {})
+  it('refreshes titles and ownership for live observer rows and drops hidden work', async () => {
+    const { visit, b, open, activeHosts } = await setup()
+    const observer = await visit()
+    const task = { session: 'h', logicalId: 'remote', status: 'working', cwd: '/tree', projectCwd: '/repo' }
+    await open([task, { ...task, session: 'second', logicalId: 'hidden' }], observer)
     const list = activeHosts.get(b.id)!.list!
-    const lookups = () => other.sent.filter(f => f.method === Methods.SessionsList)
-    other.reply(lookups()[0].id!, { titlesPending: true, sessions: ids.map(logicalId => ({
-      logicalId, name: logicalId === 'known' ? 'Already named' : '',
-    })) })
-    await flush()
-    other.event(Events.SessionsChanged, {})
-    await flush()
-    expect(lookups()[1].params).toEqual({ indexed: true, logicalIds: ids.slice(1) })
-    closeParked(list, list.rows[1])
-    other.event(Events.SessionsLive, { sessions: [
-      { logicalId: 'hidden', session: 'h', hidden: true },
-      { logicalId: 'live', session: 'l', status: 'working', name: 'Working' },
+    expect(list.rows).toHaveLength(2)
+    observer.event(Events.SessionsChanged, {})
+    observer.event(Events.SessionsLive, { sessions: [
+      { ...task, name: 'Ready', projectCwd: '/updated' },
+      { ...task, session: 'second', logicalId: 'hidden', hidden: true },
     ] })
-    other.reply(lookups()[1].id!, { sessions: ids.slice(1).map(logicalId => ({
-      logicalId, name: logicalId === 'idle' ? '' : 'Stale',
-    })) })
     await flush()
-    expect(list.rows.map(r => [r.logicalId, r.title])).toEqual([
-      ['known', 'Already named'], ['live', 'Working'], ['idle', ''],
-    ])
-    other.event(Events.SessionsChanged, {})
+    expect(list.rows).toMatchObject([{ logicalId: 'remote', title: 'Ready', projectCwd: '/updated' }])
+    observer.event(Events.SessionsLive, { sessions: [] })
     await flush()
-    expect(lookups()).toHaveLength(2)
+    expect(list.rows).toMatchObject([{ title: 'Ready', projectCwd: '/updated', unread: true }])
+    expect(observer.methods()).not.toContain(Methods.SessionsList)
+    expect(observer.methods()).not.toContain(Methods.SessionOpen)
+    expect(observer.methods()).not.toContain(Methods.SessionSubscribe)
   })
 
   it('restores only opted-in pairings, isolates background failures and respects disconnect and opt-out', async () => {
@@ -408,7 +403,7 @@ describe('the daemon switcher', () => {
     expect(sock().request(Methods.SessionSubscribe)).toBeUndefined()
   })
 
-  it.each(['close', 'lost'])('fails closed when the last guest chat is gone (%s) and A is offline', async (reason) => {
+  it.each(['close', 'lost'])('returns to the workspace, not another guest view, when the selected guest disappears (%s) and A is offline', async (reason) => {
     const { store, a, b, visit, activeHosts, open, sock, sessions, sockets } = await setup()
     const observer = await visit()
     sessions.newDraft().draft = 'workspace text'
@@ -419,10 +414,9 @@ describe('the daemon switcher', () => {
     await open(work, chat, { defaultCwd: '/beta' })
     await jump
     await open([], sock())
-    sessions.closeSession(sessions.activeTab.value!.id)
-    await flush()
-    expect(sessions.activeTab.value?.session).toBe('two') // keep the other guest chat
     const tab = sessions.activeTab.value!
+    expect(tab.session).toBe('one')
+    expect(sessions.sessions.tabs.some(row => row.session === 'two')).toBe(true)
     tab.draft = 'B only'
     if (reason === 'close') sessions.closeSession(tab.id)
     else chat.event(Events.SessionClosed, { session: tab.session })
@@ -558,14 +552,13 @@ describe('the daemon switcher', () => {
     await open(work, chat)
     await jump
     expect(sessions.activeTab.value?.session).toBe(list.rows[0].session)
-    expect(sessions.activeTabs.value).toHaveLength(20)
+    expect(sessions.sessions.tabs.filter(t => !sessions.isDraft(t))).toHaveLength(20)
     expect(chat.methods().filter(m => m === Methods.SessionSubscribe)).toHaveLength(9) // selected + eight
   })
 
-  it('retains idle and completed sessions, reopens by logical ID after restart and respects remote close', async () => {
-    const { store, a, b, sessions, sock, sockets, open, activeHosts, closeParked } = await setup()
-    const one = sessions.openSession({ session: '10', logicalId: 'one', file: '/one.jsonl' })!
-    one.draft = 'from A'
+  it('retains the last viewed chat, unread completions and questions, not every idle visit', async () => {
+    const { store, a, b, sessions, sock, sockets, open, activeHosts } = await setup()
+    sessions.openSession({ session: '10', logicalId: 'one', file: '/one.jsonl' })!.draft = 'from A'
     sessions.openSession({ session: '11', logicalId: 'two', file: '/two.jsonl' })
     sessions.openSession({ session: '12', logicalId: 'three', file: '/three.jsonl' })
     const there = store.switchTo(b.id)
@@ -573,32 +566,32 @@ describe('the daemon switcher', () => {
     await open()
     await there
     await open([{ session: '13', status: 'working' }], observer)
+    const lookup = observer.request(Methods.SessionsList)!
+    expect(lookup.params).toEqual({ indexed: true, logicalIds: ['three'] })
+    observer.reply(lookup.id!, { sessions: [{ logicalId: 'three', name: 'Last viewed' }] })
+    await flush()
     observer.event(Events.SessionsLive, { sessions: [{ session: '13', logicalId: 'done', file: '/done.jsonl', status: 'idle' }] })
     observer.event(Events.SessionsLive, { sessions: [] })
     const list = activeHosts.get(a.id)!.list!
-    expect(list.rows.map(r => r.file)).toEqual(['/done.jsonl', '/three.jsonl', '/two.jsonl', '/one.jsonl'])
-    expect(list.rows[0].unread).toBe(true)
+    expect(list.rows.map(r => r.logicalId).sort()).toEqual(['done', 'three'])
+    expect(list.rows.find(row => row.logicalId === 'three')?.title).toBe('Last viewed')
+    expect(list.rows.find(row => row.logicalId === 'done')?.unread).toBe(true)
     const work = { session: '14', status: 'working' }
     observer.event(Events.SessionsLive, { sessions: [work] })
-    closeParked(list, list.rows[0]!)
     observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q' }] })
-    expect(list.rows).toHaveLength(4)
     observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q', status: 'waiting' }] })
-    expect(list.rows[0]?.status).toBe('waiting')
-    closeParked(list, list.rows[0]!)
-    observer.event(Events.SessionsLive, { sessions: [{ ...work, logicalId: 'q', status: 'waiting' }] })
-    expect(list.rows).toHaveLength(4)
-    // Remove the previously viewed session, then jump to another idle one.
-    closeParked(list, list.rows[1])
-    expect(observer.methods()).toEqual([Methods.DaemonInfo, Methods.SessionsLive])
-    const jump = store.switchTo(a.id, list.rows[2])
+    expect(list.rows.filter(row => row.logicalId === 'q')).toMatchObject([{ status: 'waiting' }])
+    expect(list.rows).toHaveLength(3)
+    expect(observer.methods()).toEqual([Methods.DaemonInfo, Methods.SessionsLive, Methods.SessionsList])
+    const jump = store.switchTo(a.id, list.rows.find(row => row.logicalId === 'three')!)
     const chat = sock()
     await open([], chat, { pid: 123, startedAt: 2000 })
     await jump
-    expect(sessions.activeTabs.value.map(t => t.file)).toEqual(['/done.jsonl', '/two.jsonl', '/one.jsonl'])
-    expect(sessions.activeTab.value?.draft).toBe('from A')
-    expect(chat.request(Methods.SessionOpen)?.params).toEqual({ logicalId: 'one' })
+    expect(sessions.activeTab.value?.logicalId).toBe('three')
+    expect(chat.request(Methods.SessionOpen)?.params).toEqual({ logicalId: 'three' })
     expect(chat.request(Methods.SessionSubscribe)).toBeUndefined()
+    expect(sessions.tabByLogicalId('two')).toBeUndefined()
+    expect(sessions.openSession({ logicalId: 'one' })!.draft).toBe('from A')
   })
 
   it('keeps the same logical ID and draft isolated across hosts when a handle is reused', async () => {
@@ -624,7 +617,7 @@ describe('the daemon switcher', () => {
     expect(chat.request(Methods.SessionOpen)?.params).toEqual({ logicalId: 'shared' })
     expect(chat.request(Methods.SessionSubscribe)).toBeUndefined()
     expect(sessions.activeTab.value?.draft).toBe('draft B')
-    expect(sessions.activeTabs.value).toHaveLength(1)
+    expect(sessions.sessions.tabs.filter(t => !sessions.isDraft(t))).toHaveLength(1)
   })
 
   it('drops an obsolete jump and closes all background connections on disconnect', async () => {

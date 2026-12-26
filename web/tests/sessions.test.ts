@@ -742,30 +742,30 @@ describe('background subscriptions (no tabs to close)', () => {
   })
 })
 
-describe('the Active list', () => {
-  it('lists each viewed or created session once, newest first; New session drafts are not listed', async () => {
+describe('session views', () => {
+  it('reuses a single view per session and turns the draft into its own view on first send', async () => {
     const env = await setup()
     const { store, reply } = env
     const draft = store.activeTab.value!
-    expect(store.activeTabs.value).toEqual([])
+    const views = () => store.sessions.tabs.filter(t => !store.isDraft(t))
+    expect(views()).toEqual([])
     const a = await view(env, 'h40')
     const b = await view(env, 'h41')
     store.openSession({ session: 'h40' }) // viewed again: not moved, not repeated
     store.newDraft()
-    expect(store.activeTabs.value.map((t) => t.id)).toEqual([b.id, a.id])
-    // The New session joins with its first send.
+    expect(views().map(t => t.id).sort()).toEqual([a.id, b.id].sort())
     await declareModels(draft)
     const sent = store.send(draft.id, 'hello')
     await flush()
     await reply(Methods.SessionNew, { session: { session: 'h42', logicalId: 'L', cwd: '/home/u/proj' } })
-    expect(store.activeTabs.value.map((t) => t.id)).toEqual([draft.id, b.id, a.id])
+    expect(views().map(t => t.id).sort()).toEqual([a.id, b.id, draft.id].sort())
     await reply(Methods.SessionSubscribe, snapshot('h42', 1, [], routedMeta))
     await reply(Methods.SessionSubmit, { operationId: draft.receipt!.operationId, logicalId: 'L', state: 'completed' })
     expect(await sent).toBe(true)
-    expect(store.activeTabs.value.map((t) => t.session)).toEqual(['h42', 'h41', 'h40'])
+    expect(views().map(t => t.session).sort()).toEqual(['h40', 'h41', 'h42'])
   })
 
-  it('closing unsubscribes only, keeps the draft by logical ID, and shows the next, the previous, then Home', async () => {
+  it('removing a view preserves drafts and returns Home without jumping to a neighbor', async () => {
     const env = await setup()
     const { store, sock } = env
     const a = await view(env, 'h43')
@@ -774,14 +774,14 @@ describe('the Active list', () => {
     store.setDraft(b.id, 'keep me')
     store.activate(b.id)
     store.closeSession(b.id)
-    expect(store.activeTab.value!.id).toBe(a.id) // the next one
+    expect(store.onHome.value).toBe(true)
     expect(store.getTab(b.id)).toBeUndefined()
     expect(unsubscribed(sock())).toEqual(['h44'])
     store.closeSession(a.id)
-    expect(store.activeTab.value!.id).toBe(c.id) // no next: the previous one
+    expect(store.onHome.value).toBe(true)
     store.closeSession(c.id)
-    expect(store.activeTab.value).toBeNull() // the list is empty
-    expect(store.activeTabs.value).toEqual([])
+    expect(store.activeTab.value).toBeNull()
+    expect(store.sessions.tabs.filter(t => !store.isDraft(t))).toEqual([])
     expect(unsubscribed(sock())).toEqual(['h44', 'h43', 'h45'])
     expect(sock().methods()).not.toContain(Methods.SessionClose)
     // Closing a background one leaves the viewed session alone.
@@ -794,7 +794,7 @@ describe('the Active list', () => {
     expect(again.draft).toBe('keep me')
   })
 
-  it('a session released in the background stays on the list until closed', async () => {
+  it('removing a parked view does not issue another unsubscribe', async () => {
     const env = await setup()
     const { store, sock } = env
     const tab = await view(env, 'h48')
@@ -802,9 +802,8 @@ describe('the Active list', () => {
     await vi.advanceTimersByTimeAsync(store.IDLE_KEEP_MS + 10_000)
     expect(unsubscribed(sock())).toEqual(['h48'])
     expect(store.getTab(tab.id)!.phase).toBe('parked')
-    expect(store.activeTabs.value.map((t) => t.id)).toEqual([tab.id])
     store.closeSession(tab.id)
-    expect(store.activeTabs.value).toEqual([])
+    expect(store.getTab(tab.id)).toBeUndefined()
     expect(unsubscribed(sock())).toEqual(['h48']) // nothing more to release
   })
 })
@@ -875,7 +874,7 @@ describe('saved views and drafts', () => {
     expect(storage.getItem(key)).toContain('keep another session')
   })
 
-  it('a reload starts on the New session with an empty Active list and restores only session drafts', async () => {
+  it('a reload on New session restores drafts on demand without looking up visited sessions', async () => {
     const env = await setup()
     const { store } = env
     const a = await view(env, 'h30')
@@ -884,13 +883,14 @@ describe('saved views and drafts', () => {
     store.setDraft(store.activeTab.value!.id, 'for the project')
     const b = await view(env, 'h31')
     store.setDraft(b.id, 'for h31')
-    expect(store.activeTabs.value.map((t) => t.id)).toEqual([b.id, a.id])
+    expect(store.activeTab.value).toBe(b)
     store.newDraft()
     await vi.advanceTimersByTimeAsync(300)
     // Reload: a new page on the same daemon (same pid and start time).
     const env2 = await setup({}, true)
     await flush(10)
-    expect(env2.store.activeTabs.value).toEqual([])
+    expect(env2.sock().methods()).not.toContain(Methods.SessionsList)
+    expect(localStorage.getItem(storageKey('daemon', URL, 'active'))).toBeNull()
     const viewed = env2.store.activeTab.value!
     expect(env2.store.isDraft(viewed)).toBe(true)
     expect(viewed.draft).toBe('')

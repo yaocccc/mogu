@@ -9,12 +9,12 @@ const projDir = join(process.env.MOGU_E2E, 'proj')
 const site = browserFixture()
 const openSidebar = (viewport, opts) => site.open(viewport, { home: true, ...opts })
 
-test('RECENTS can return to five entries before or after loading the last page', async t => {
+test('Idle history can return to five entries before or after loading the last page', async t => {
   const rows = Array.from({ length: 21 }, (_, i) => ({ logicalId: 'recent-' + i, name: 'Session ' + i, cwd: projDir, modified: 30 - i }))
   const { context, page, errors } = await openSidebar({ width: 1024, height: 580 }, { routeRPC: () => ({
     request({ id, method, params }) {
       if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
-      if (method !== 'sessions.list' || !params.projectCwd || params.logicalIds) return
+      if (method !== 'sessions.list' || params.projectCwd || params.logicalIds || params.hidden) return
       return { id, result: params.cursor ? { sessions: rows.slice(20), total: 21 } : { sessions: rows.slice(0, 20), next: '2', total: 21 } }
     },
   }) })
@@ -65,6 +65,82 @@ test('RECENTS can return to five entries before or after loading the last page',
   assert.equal(await list.evaluate(el => el.scrollTop), 0)
   assert.deepEqual(errors, [])
 })
+
+for (const grouping of ['status', 'project']) {
+  test(`By ${grouping}: opening older saved history keeps it in place`, async t => {
+    const sessions = Array.from({ length: 8 }, (_, i) => ({
+      logicalId: `saved-${i}`, file: `/fixture/${i}`, name: `Saved ${i}`, cwd: projDir, modified: 30 - i,
+    }))
+    const unassigned = { logicalId: 'unassigned', file: '/fixture/other', name: 'Unassigned', cwd: '/other', modified: 10 }
+    const workspace = grouping === 'project' ? [...sessions, unassigned] : sessions
+    const older = sessions[6]
+    const session = { ...older, session: 'opened' }
+    const { context, page, errors } = await openSidebar(undefined, { routeRPC: () => ({
+      request({ id, method, params }) {
+        if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
+        if (method === 'sessions.list' && !params.hidden) {
+          const source = params.projectCwd ? sessions : workspace
+          const rows = source.filter(s => !params.logicalIds || params.logicalIds.includes(s.logicalId))
+          return { id, result: { sessions: rows, total: rows.length } }
+        }
+        if (method === 'session.open' && params.logicalId === older.logicalId) return { id, result: { session } }
+        if (method === 'session.subscribe' && params.session === session.session) {
+          return { id, result: { revision: 1, meta: session, items: [{ id: 'msg', role: 'user', text: 'Older transcript' }] } }
+        }
+      },
+    }) })
+    t.after(() => context.close())
+    if (grouping === 'project') {
+      await page.getByTestId('project-button').click()
+      await page.getByTestId('group-project').click()
+      await page.getByTestId('projects-heading').waitFor()
+      const toggles = page.getByTestId('project-toggle')
+      const proj = toggles.and(page.getByTitle(projDir, { exact: true }))
+      const other = toggles.filter({ hasText: 'No project' })
+      const row = name => page.getByTestId('history-title').filter({ hasText: name })
+      async function checkGroups(projectOpen, otherOpen) {
+        await other.waitFor()
+        assert.equal(await proj.getAttribute('aria-expanded'), String(projectOpen))
+        assert.equal(await other.getAttribute('aria-expanded'), String(otherOpen))
+        await row(sessions[0].name).waitFor({ state: projectOpen ? 'visible' : 'hidden' })
+        await row(unassigned.name).waitFor({ state: otherOpen ? 'visible' : 'hidden' })
+      }
+      await checkGroups(false, false)
+      await proj.click()
+      await checkGroups(true, false)
+      await other.click()
+      await checkGroups(true, true)
+      await page.reload()
+      await checkGroups(true, true)
+      await other.click()
+      await checkGroups(true, false)
+      await page.reload()
+      await checkGroups(true, false)
+    }
+    await page.getByTestId('recent-load-more').click({ timeout: 5000 })
+    const sidebar = page.getByTestId('sidebar')
+    const titles = sidebar.locator('[data-testid="history-title"]:visible, [data-testid="active-title"]:visible')
+    const saved = sidebar.getByTestId('history-row').filter({ hasText: older.name })
+    await saved.waitFor({ timeout: 5000 })
+    const expected = sessions.map(s => s.name)
+    assert.deepEqual(await titles.allInnerTexts(), expected)
+    await saved.getByTestId('session-entry').click()
+    await page.getByText('Older transcript', { exact: true }).waitFor({ timeout: 5000 })
+    const opened = sidebar.getByTestId('active-row').filter({ hasText: older.name })
+    assert.equal(await opened.getByTestId('active-entry').getAttribute('aria-current', { timeout: 5000 }), 'page')
+    await opened.hover()
+    assert.equal(await opened.getByTestId('active-close').count(), 0)
+    assert.ok(await opened.getByTestId('history-more').isVisible())
+    assert.deepEqual(await titles.allInnerTexts(), expected)
+    // Collapsing preserves the current chat past the five-row preview, not the visit.
+    await page.getByTestId('recent-load-more').click()
+    assert.deepEqual(await titles.allInnerTexts(), [...expected.slice(0, 5), older.name])
+    await page.getByTestId('open-home').click()
+    await page.getByTestId('home').waitFor()
+    assert.deepEqual(await titles.allInnerTexts(), expected.slice(0, 5))
+    assert.deepEqual(errors, [])
+  })
+}
 
 test('resume opens the keyboard selection after an older parent arrives on page two', async t => {
   const sessions = Array.from({ length: 20 }, (_, i) => ({

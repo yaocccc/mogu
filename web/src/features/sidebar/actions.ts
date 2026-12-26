@@ -26,7 +26,6 @@ export const sidebar = reactive({
 
 export function openProjectPicker(): void {
   inWorkspace(() => {
-
     revealSidebar()
     sidebar.pickerOpen = true
   })
@@ -92,6 +91,17 @@ export function askDeleteProject(p: Project): void {
     confirm: t('Delete', '删除'),
     run: () => changeProject(p, 'remove'),
   })
+}
+
+export function projectMenu(p: Project, onPin?: () => void): MenuEntry[] {
+  return [
+    { id: 'pin', label: p.pinned ? t('Unpin', '取消置顶') : t('Pin to top', '置顶'), icon: 'pin', run: () => inWorkspace(() => {
+      onPin?.()
+      void pinProject(p)
+    }) },
+    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => inWorkspace(() => openProjectForm({ rename: p })) },
+    { id: 'delete', label: t('Remove from list…', '从列表移除…'), icon: 'trash', run: () => inWorkspace(() => askDeleteProject(p)) },
+  ]
 }
 
 // ---- sessions ----

@@ -197,8 +197,7 @@ export const GAUGE_GAP = 10
 export const GAUGE_MAX = 8
 
 /**
- * Computes how many footer quota items fit beside the daemon switcher and
- * settings button, reserving space for "+N" only when overflowing.
+ * Computes how many footer quota items fit beside the settings button, reserving space for "+N" only when overflowing.
  */
 export function visibleBars(count: number, footerWidth: number): number {
   if (count <= 0) return 0

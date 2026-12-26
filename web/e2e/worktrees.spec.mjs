@@ -52,17 +52,25 @@ function prompts() {
 async function addProject(page, cwd, name) {
   const setup = page.getByTestId('project-setup')
   const picker = page.getByTestId('project-button')
-  await setup.or(picker).waitFor()
-  if (await setup.isVisible()) await setup.click()
+  await picker.waitFor()
+  const initial = await setup.isVisible()
+  if (initial) await setup.click()
   else {
     await picker.click()
-    await page.getByTestId('project-add').click()
+    await page.getByTestId('group-project').click()
+    await page.getByTestId('projects-label').hover()
+    await page.getByTestId('projects-add').click()
   }
   await page.getByTestId('project-path').fill(cwd)
   await page.getByTestId('project-name').fill(name)
   await page.getByTestId('project-save').click()
   await page.getByTestId('project-form').waitFor({ state: 'detached' })
-  await page.getByTestId('project-name-label').filter({ hasText: name }).waitFor()
+  await page.waitForFunction(n => document.querySelector('[data-testid="project-button"]')?.dataset.project === n, name)
+  if (!initial) {
+    await picker.click()
+    await page.getByTestId('group-status').click()
+    await page.getByTestId('group-menu').waitFor({ state: 'hidden' })
+  }
 }
 
 // Include clipping by scroll containers without scrolling the target into view.
@@ -84,15 +92,17 @@ async function checkLayout(page, id, name) {
   await shot(page, `worktrees-${name}`)
 }
 
-test('linked checkouts belong to one project; only Send starts a session, and Recents reopens each checkout', async t => {
+test('linked checkouts belong to one project; only Send starts a session, and Idle reopens each checkout', async t => {
   const sessions = []
   const worktreeRequests = []
+  const historyScopes = []
   let discoveredPlain = false
   function onSocket(socket) {
     let discovery
     socket.on('framesent', ({ payload }) => {
       const { method, id, params } = JSON.parse(payload)
       if (method === 'session.new') sessions.push([params.cwd, params.projectCwd])
+      if (method === 'sessions.list') historyScopes.push(params?.projectCwd)
       if (method === 'worktrees.list') worktreeRequests.push(params.cwd)
       if (method === 'worktrees.list' && params.cwd === plain) discovery = id
     })
@@ -116,10 +126,16 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   assert.equal(await input.isEditable(), true)
 
   async function checkProject() {
-    assert.equal(await byId('project-name-label').innerText(), 'Orchard Web')
-    assert.equal(await byId('project-header-path').getAttribute('title'), project)
+    assert.equal(await byId('project-button').getAttribute('data-project'), 'Orchard Web')
+    assert.equal(await byId('project-button').getAttribute('data-cwd'), project)
+  }
+  async function checkHeader(cwd) {
+    const label = byId('header-project')
+    assert.equal(await label.innerText(), 'Orchard Web')
+    assert.equal(await label.getAttribute('title'), cwd)
   }
   async function checkDraft(cwd) {
+    await checkHeader(cwd)
     await picker.waitFor()
     assert.equal((await picker.innerText()).trim(), cwd === project ? 'Main workspace' : basename(cwd))
     assert.equal((await byId('draft-project').innerText()).trim(), 'Orchard Web')
@@ -128,13 +144,13 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     assert.deepEqual(sessions, expected.map(([dir]) => [dir, project]), 'no session creation before Send')
   }
   async function recent(cwd) {
-    const row = byId('history-row').filter({ has: byId('recent-worktree').filter({ hasText: basename(cwd) }) })
+    const row = byId('history-row').or(byId('active-row')).filter({ has: byId('recent-worktree').filter({ hasText: basename(cwd) }) })
     const tag = row.getByTestId('recent-worktree')
     await tag.waitFor({ timeout: 15000 })
     assert.equal((await tag.innerText()).trim(), basename(cwd))
     assert.equal(await tag.getAttribute('title'), cwd)
     const prefix = await tag.boundingBox()
-    const title = await row.getByTestId('history-title').boundingBox()
+    const title = await row.locator('[data-testid="history-title"], [data-testid="active-title"]').boundingBox()
     assert.ok(prefix.y === title.y && prefix.x + prefix.width <= title.x, 'worktree precedes the title on the same line')
     return tag
   }
@@ -147,7 +163,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     assert.equal(worktreeRequests.length, discoveries, 'first send does not preflight checkout membership')
     expected.push([cwd, message])
     assert.deepEqual(prompts(), expected)
-    assert.equal(await byId('header-cwd').getAttribute('title'), cwd)
+    await checkHeader(cwd)
     await recent(cwd)
     await checkProject()
     await startDraft(page)
@@ -193,7 +209,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   await firstSend(existing, 'Review the current change')
 
   await page.setViewportSize({ width: 390, height: 844 })
-  await byId('header-project').waitFor()
+  await byId('show-sidebar').waitFor()
   await input.fill('Fix the login form')
   await picker.click()
   await name.fill(basename(created))
@@ -202,21 +218,49 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   await name.waitFor({ state: 'detached' })
   assert.equal((await picker.innerText()).trim(), basename(created))
   assert.equal(git(created, ['branch', '--show-current']), basename(created))
+  await checkHeader(created)
   await checkLayout(page, 'draft-worktree', 'mobile-selected')
   await page.setViewportSize(desktop)
   // The narrow layout keeps a hidden copy of the sidebar until Vue handles the resize.
-  await byId('header-cwd').waitFor()
+  await byId('hide-sidebar').waitFor()
   await firstSend(created, 'Fix the login form')
 
-  // Reload away from both sessions so a restored transcript cannot satisfy a Recents click.
+  // Reload away from both sessions so a restored transcript cannot satisfy an Idle click.
   await page.reload()
   await checkDraft(project)
+  await recent(existing)
+  await recent(created)
+
+  const discoveries = worktreeRequests.length
+  await byId('project-button').click()
+  const start = historyScopes.length
+  await byId('group-project').click()
+  await byId('group-menu').waitFor({ state: 'hidden' })
+  await waitBeforeDeadline(() => [plain, project].every(cwd => historyScopes.includes(cwd, start)), 10000, 'history for both projects')
+  const headings = byId('project-toggle')
+  const section = name => page.locator('section').filter({ has: headings.filter({ hasText: name }) })
+  await section('Notes').getByTestId('project-toggle').click()
+  const orchard = headings.filter({ hasText: 'Orchard Web' })
+  assert.equal(await orchard.getAttribute('aria-expanded'), 'false')
+  await orchard.click()
+  const tags = section('Orchard Web').getByTestId('recent-worktree')
+  for (const cwd of [existing, created]) {
+    await tags.filter({ hasText: basename(cwd) }).waitFor()
+    assert.ok(!historyScopes.includes(cwd, start), 'history never scopes to a checkout')
+  }
+  assert.equal(await byId('recent-worktree').count(), 2)
+  assert.equal(await headings.count(), 2, 'no checkout headings')
+  assert.equal(worktreeRequests.length, discoveries, 'grouping needs no Git discovery')
+  await byId('project-button').click()
+  await byId('group-status').click()
+  await byId('group-menu').waitFor({ state: 'hidden' })
+
   for (const [cwd, message] of expected) {
     const tag = await recent(cwd)
     await tag.click()
     await byId('transcript').getByText(message, { exact: true }).waitFor()
     await byId('transcript').getByText('Fixture prompt completed').waitFor()
-    assert.equal(await byId('header-cwd').getAttribute('title'), cwd)
+    await checkHeader(cwd)
     await checkProject()
   }
   await checkLayout(page, 'recent-list', 'desktop-reopened')

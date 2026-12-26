@@ -1,5 +1,5 @@
-// The shell and the shared layout: the top bar (sidebar toggle, working
-// directory, session menu, connection status), the conversation width
+// The shell and the shared layout: the top bar (sidebar toggle, project
+// name, session menu, connection status), the conversation width
 // (760, 900 or 1200 in Settings), Markdown typography and overflow, and resizing the
 // sidebar and details panes (drag, double click, keys).
 //
@@ -77,7 +77,7 @@ async function sample(viewport = { width: 1440, height: 900 }, colorScheme = 'li
   // The phone sidebar stays mounted while hidden. Match by file, not recency.
   const current = page.locator('[data-testid="active-entry"][aria-current="page"][title$=".jsonl"]')
   const file = await current.getAttribute('title')
-  const entry = page.getByTestId('history-row').locator(`[data-testid="session-entry"][title="${file}"]`)
+  const entry = page.locator(`:is([data-testid="active-entry"], [data-testid="session-entry"])[title="${file}"]`)
   await entry.waitFor({ state: 'attached' })
   armed = true
   await page.reload()
@@ -119,7 +119,7 @@ test('conversation width: 900 by default, 760 and 1200 from Settings, aligned wi
   // Saved: a reload keeps 1200.
   await page.reload()
   await page.getByTestId('composer-input').waitFor()
-  await page.getByTestId('history-row').first().getByTestId('session-entry').click()
+  await page.locator('[data-testid="history"] .mg-sidebar-entry').first().click()
   await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
   assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--mg-column').trim()), '1200px')
 
@@ -247,30 +247,28 @@ test('Markdown: 15px / 1.7 reading text, wrapping paths, scrolling code and tabl
   console.log('# screenshots', shots.join(' '))
 })
 
-test('top bar: sidebar toggle, working directory, session menu, connection status', async () => {
+test('top bar: sidebar toggle, project name, session menu, connection status', async () => {
   const { context, page, errors } = await site.open()
   const shots = []
   await sendSettled(page, 'hi header')
   const header = page.getByTestId('main-header')
-  // The sidebar has its own two-line project header.
-  const heights = await page.evaluate(() => [document.querySelector('[data-testid="main-header"]').getBoundingClientRect().height, document.querySelector('[data-testid="project-button"],[data-testid="project-setup"]').parentElement.getBoundingClientRect().height])
-  assert.deepEqual(heights, [60, 60], 'conversation and project headers share a height')
-  const centers = await page.evaluate(() => [
-    '[data-testid="project-button"] svg, [data-testid="project-setup"] svg',
-    '[data-testid="project-header-path"]',
-    '[data-testid="open-resume"] svg',
-    '[data-testid="hide-sidebar"] svg',
-  ].map(selector => {
-    const el = document.querySelector(selector)
-    const box = (el.matches('[data-testid="project-header-path"]') ? el.parentElement : el).getBoundingClientRect()
+  const toolbar = page.getByTestId('sidebar-top')
+  const heights = await Promise.all([header, toolbar].map(el => el.evaluate(node => node.getBoundingClientRect().height)))
+  assert.deepEqual(heights, [60, 60], 'conversation and daemon headers share a height')
+  const centers = await Promise.all([
+    toolbar.getByTestId('daemon-button'), header.getByTestId('hide-sidebar'),
+    toolbar.getByTestId('open-resume'), header.getByTestId('header-menu'),
+  ].map(el => el.evaluate(node => {
+    const box = node.getBoundingClientRect()
     return box.top + box.height / 2
-  }))
+  })))
   assert.ok(centers.every(y => y === centers[0]), 'header centers: ' + centers)
 
-  // Working directory: the project's folder, full path on hover.
-  const cwd = header.getByTestId('header-cwd')
-  assert.match(await cwd.innerText(), /proj$/)
-  assert.match(await cwd.getAttribute('title'), /\/proj$/)
+  // Only the project name is visible; hover reveals the execution directory.
+  const project = header.getByTestId('header-project')
+  assert.equal(await project.innerText(), 'proj')
+  assert.match(await project.getAttribute('title'), /\/proj$/)
+  assert.equal(await header.getByTestId('header-cwd').count(), 0)
 
   // Connection status: says what it means, never the token.
   const title = await header.getAttribute('aria-description')
@@ -279,26 +277,27 @@ test('top bar: sidebar toggle, working directory, session menu, connection statu
   assert.equal(await header.getAttribute('data-state'), 'open')
   assert.equal(await header.getByTestId('connection-dot').count(), 0)
 
-  // The title and directory share the only desktop session trigger.
+  // The title and project share the only desktop session trigger.
   const trigger = header.getByTestId('header-menu')
   assert.equal(await trigger.count(), 1)
-  // A nested worktree path can be much wider than the session title.
-  await cwd.locator('bdi').evaluate(el => { el.textContent = '~/workspace/mogu-worktrees/fix-web/proj' })
-  const [toggle, button, name, path, arrow] = await Promise.all([
+  // A project name can be much wider than the session title.
+  await project.locator('bdi').evaluate(el => { el.textContent = 'Mogu Workspace and Web Development Tools' })
+  const [toggle, button, name, label, arrow] = await Promise.all([
     header.getByTestId('hide-sidebar'), trigger, trigger.getByTestId('tab-title'),
-    trigger.getByTestId('header-cwd'), trigger.locator('svg'),
+    trigger.getByTestId('header-project'), trigger.locator('svg'),
   ].map(el => el.boundingBox()))
   assert.ok(button.x >= toggle.x + toggle.width, 'the title and sidebar button do not overlap')
   assert.ok(name.x - (toggle.x + toggle.width) <= 10, 'title sits close to the sidebar button')
-  assert.ok(button.x <= name.x && name.x + name.width <= path.x && path.x + path.width <= arrow.x)
+  assert.ok(button.x <= name.x && name.x + name.width <= label.x && label.x + label.width <= arrow.x)
   assert.ok(arrow.x + arrow.width <= button.x + button.width)
   const trailing = button.x + button.width - (arrow.x + arrow.width)
   assert.ok(Math.abs(trailing - (name.x - button.x)) <= 1, `uneven session button padding: ${trailing}px right`)
-  await cwd.click()
+  await project.click()
   const menu = page.getByRole('menu')
   await menu.waitFor()
   const ids = await menu.locator('[role="menuitem"]').evaluateAll((els) => els.map((e) => e.dataset.testid))
-  for (const id of ['daemon', 'rename', 'fork', 'copy-cwd', 'copy-file', 'close', 'delete']) assert.ok(ids.includes('header-menu-' + id), 'menu lacks ' + id + ': ' + ids)
+  for (const id of ['daemon', 'rename', 'fork', 'copy-cwd', 'copy-file', 'delete']) assert.ok(ids.includes('header-menu-' + id), 'menu lacks ' + id + ': ' + ids)
+  assert.ok(!ids.includes('header-menu-close'))
   const panel = await menu.locator('..').boundingBox()
   assert.ok(Math.abs(panel.x - button.x) <= 1 && panel.y >= button.y + button.height)
   assert.equal(await trigger.getAttribute('aria-expanded'), 'true')
@@ -323,7 +322,7 @@ test('top bar: sidebar toggle, working directory, session menu, connection statu
   await header.getByTestId('show-sidebar').click()
   await page.getByTestId('sidebar').waitFor()
 
-  // The daemon switcher is in More instead of a separate status dot.
+  // The session menu also opens the daemon switcher.
   await header.getByTestId('header-menu').click()
   await page.getByTestId('header-menu-daemon').click()
   await page.getByTestId('daemon-panel').waitFor()

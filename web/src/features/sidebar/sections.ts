@@ -24,7 +24,7 @@ export const sidebarCards = computed(() => {
 
 const labels = computed(() => {
   const names = new Map([
-    ['active', t('Active', '活跃会话')], ['recent', t('Recent', '最近会话')],
+    ['active', t('In progress', '进行中')], ['recent', t('Idle', '空闲')],
     ['divider', t('Top and bottom divider', '上下分隔线')],
   ])
   const widgets = browsing.value.info?.pluginWidgets
@@ -114,7 +114,6 @@ export function skeletonSections() {
   for (const id of saved.value) {
     if (id === 'divider') rows.push({ id, kind: 'divider', rows: 0 })
     else if (id === 'recent' || id === 'active') {
-      if (id === 'active' && !shape.active) continue
       rows.push({ id, kind: id, rows: foldedSections.value[id] ? 0 : id === 'recent' ? RECENT_PREVIEW + 1 : shape.active })
     } else {
       const card = shape.cards.find(c => 'sidebar:' + c.id === id)

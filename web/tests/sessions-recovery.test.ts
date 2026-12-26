@@ -246,10 +246,51 @@ describe('routed operation recovery', () => {
     } finally {w.unmount()}
   })
 
-  it('does not seed hidden live rows into ordinary Active or Recents',async () => {
+  it.each([false, true])('keeps an archived unread completion out of the sidebar after its writer leaves (receipt=%s)', async unresolved => {
+    const { live, mountSidebar } = await import('./sidebar-helpers')
+    const row = live('h', '/p/log', 'idle', { logicalId: 'L', name: 'Archived' })
+    const { store, sock, reply, pending } = await setup({}, false, [{ ...row, phase: 'starting' }])
+    const tab = store.tabByLogicalId('L')!
+    store.setDraft(tab.id, 'unsent')
+    const receipt = { logicalId: 'L', operationId: 'send', state: 'unknown' }
+    if (unresolved) tab.receipt = receipt
+    const sidebar = await mountSidebar()
+    try {
+      await reply(Methods.SessionsList, { sessions: [] })
+      const listed = () => sidebar.find('[title="/p/log"]').exists()
+      sock().event('sessions.live', { sessions: [row] })
+      await flush()
+      expect(tab.unread).toBe(true)
+      expect(listed()).toBe(true)
+      sock().event('sessions.live', { sessions: [{ ...row, hidden: true }] })
+      await flush()
+      expect(listed()).toBe(false)
+      sock().event('sessions.live', { sessions: [] })
+      await flush()
+      expect(listed()).toBe(false)
+      expect(sock().methods()).not.toContain(Methods.SessionClose)
+      expect(sock().methods()).not.toContain(Methods.SessionAbort)
+
+      // Simulate the picker opening the logical session after a restore.
+      const restored = store.openSession({ logicalId: 'L' })!
+      expect(pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'L' })
+      if (unresolved) expect(restored.receipt).toEqual(receipt)
+      await reply(Methods.SessionOpen, { session: { ...row, session: 'fresh' } })
+      await reply(Methods.SessionSubscribe, snapshot('fresh', 1, [], {
+        logicalId: 'L', file: row.file, pendingOperations: unresolved ? [receipt] : [],
+      }))
+      expect(listed()).toBe(true)
+      expect(restored.phase).toBe('ready')
+      expect(restored.draft).toBe('unsent')
+      if (unresolved) expect(restored.receipt).toEqual(receipt)
+      expect(store.activeTab.value).toBe(restored)
+    } finally { sidebar.unmount() }
+  })
+
+  it('does not create a view or history entry for a hidden live session',async () => {
     const row = {session:'h',logicalId:'hidden-L',file:'',cwd:'/p',hidden:true}
     const {store} = await setup({},false,[row])
-    expect(store.activeTabs.value).toEqual([])
+    expect(store.tabByLogicalId('hidden-L')).toBeUndefined()
     const {threadRows,unsavedLive} = await import('@/features/sidebar/history')
     const {daemon} = await import('@/stores/daemon')
     expect(unsavedLive(daemon.live,'/p')).toEqual([])
@@ -988,11 +1029,12 @@ describe('routed operation recovery', () => {
       const info = { session: 'h', cwd: '/p', status: 'idle', phase: 'starting' }
       env.sock().event('sessions.live', { sessions: [info] })
       await flush()
-      expect(env.store.activeTabs.value).toHaveLength(1)
+      expect(env.store.sessions.tabs.filter(t => t.summary?.session === 'h')).toHaveLength(1)
       expect(localStorage.getItem(key)).toBeNull()
       await env.reply(Methods.SessionNew, { session: { ...info, logicalId: 'L', modified: 80 } })
-      expect(env.store.activeTabs.value.map(t => t.id)).toEqual([env.tab.id])
-      expect(JSON.parse(localStorage.getItem(key)!)).toEqual([{ logicalId: 'L', at: 80 }])
+      expect(env.store.sessions.tabs.filter(t => !env.store.isDraft(t))).toEqual([env.tab])
+      expect(env.store.tabByLogicalId('L')).toBe(env.tab)
+      expect(localStorage.getItem(key)).toBeNull()
       expect(env.sock().methods().filter(m => m === Methods.SessionSubscribe)).toHaveLength(1)
       env.store.closeSession(env.tab.id)
       await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L' }))
@@ -1676,7 +1718,7 @@ describe('routed operation recovery', () => {
       { logicalId: 'live', session: 'b', status: 'waiting' },
     ])
     expect(store.activeTab.value?.logicalId).toBe('L')
-    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['L', 'live'])
+    expect(store.sessions.tabs.map(tab => tab.logicalId).sort()).toEqual(['L', 'live'])
     expect(store.tabByLogicalId('idle')).toBeUndefined()
     expect(pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'L' })
     await reply(Methods.SessionOpen, { session: { logicalId: 'L', session: 'h' } })
@@ -1696,7 +1738,8 @@ describe('routed operation recovery', () => {
     const { store, reply, pending } = await setup({}, true)
     expect(pending(Methods.OperationsGet)?.params).toEqual({operationId: 'op'})
     await reply(Methods.OperationsGet, {...receipt, state: 'completed'})
-    expect(store.activeTabs.value).toEqual([])
+    expect(store.activeTab.value).toBeNull()
+    expect(store.tabByLogicalId('gone')).toBeUndefined()
     expect(store.tabByLogicalId('pending')?.draft).toBe('later')
     expect(pending(Methods.SessionOpen)).toBeUndefined()
     expect(pending(Methods.SessionSubmit)).toBeUndefined()
@@ -1712,7 +1755,7 @@ describe('routed operation recovery', () => {
     env.store.newDraft()
     await flush()
     env.store.sweep(Date.now() + env.store.IDLE_KEEP_MS + 1)
-    expect(env.store.activeTabs.value.map(tab => tab.phase)).toEqual(ids.map(() => 'parked'))
+    expect(env.store.sessions.tabs.filter(tab => !env.store.isDraft(tab)).map(tab => tab.phase)).toEqual(ids.map(() => 'parked'))
     return env
   }
 
@@ -1722,7 +1765,7 @@ describe('routed operation recovery', () => {
     store.tabByLogicalId('pending')!.receipt = { operationId: 'op', logicalId: 'pending', state: 'send_attempting' }
     await vi.advanceTimersByTimeAsync(160)
     await reply(Methods.SessionsList, { sessions: [{ logicalId: 'untitled' }] })
-    expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['pending','untitled'])
+    expect(store.sessions.tabs.filter(t => !store.isDraft(t)).map(t => t.logicalId).sort()).toEqual(['pending','untitled'])
     await vi.advanceTimersByTimeAsync(260)
     const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views:v3'))!)
     expect(saved.drafts['logical:gone'].draft).toBe('unsent')
@@ -1737,11 +1780,11 @@ describe('routed operation recovery', () => {
       sock().event('sessions.changed', {})
       await vi.advanceTimersByTimeAsync(160)
       await reply(Methods.SessionsList, result)
-      expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['a'])
+      expect(store.tabByLogicalId('a')?.phase).toBe('parked')
     }
     sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(160)
-    store.activate(store.activeTabs.value[0].id)
+    store.activate(store.tabByLogicalId('a')!.id)
     await reply(Methods.SessionsList, { sessions: [] })
     expect(store.activeTab.value?.logicalId).toBe('a')
   })
@@ -1766,7 +1809,7 @@ describe('routed operation recovery', () => {
     }))
     const { store, fail } = await setup({}, true)
     await fail(Methods.SessionOpen, 'not_found')
-    expect(store.activeTabs.value).toEqual([])
+    expect(store.sessions.tabs.every(t => store.isDraft(t))).toBe(true)
     expect(store.isDraft(store.activeTab.value)).toBe(true)
     expect(store.activeTab.value?.draft).toBe('unsent')
   })
@@ -1796,12 +1839,13 @@ describe('routed operation recovery', () => {
   it('looks up parked titles from another project without reopening or mixing sessions', async () => {
     const { store, pending, reply } = await parkTitles(['a','b'])
     await vi.advanceTimersByTimeAsync(160)
-    expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['b','a'], indexed: true })
+    expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['a','b'], indexed: true })
     await reply(Methods.SessionsList, { sessions: [
       { logicalId: 'b', firstMessage: 'Second task' }, { logicalId: 'a', name: 'First task' },
       { logicalId: 'unrelated', name: 'Do not use this' },
     ] })
-    expect(store.activeTabs.value.map(store.tabTitle)).toEqual(['Second task','First task'])
+    expect(store.tabTitle(store.tabByLogicalId('a')!)).toBe('First task')
+    expect(store.tabTitle(store.tabByLogicalId('b')!)).toBe('Second task')
     expect(pending(Methods.SessionOpen)).toBeUndefined()
     expect(pending(Methods.SessionSubscribe)).toBeUndefined()
   })
@@ -1873,7 +1917,7 @@ describe('routed operation recovery', () => {
   it('uses the live title while a logical session is opening instead of exposing its ID', async () => {
     const {store} = await setup({},false,[{logicalId:'opaque',session:'h',status:'working',title:'A real title',file:'',cwd:'/p'}])
     const {summaryTitle} = await import('@/features/sidebar/history')
-    const tab = store.activeTabs.value[0]
+    const tab = store.tabByLogicalId('opaque')!
     expect(store.tabTitle(tab)).toBe('A real title')
     expect(summaryTitle({logicalId:'opaque',file:'',nativeId:'native',cwd:'/p',modified:0})).not.toMatch(/opaque|native/)
   })

@@ -7,12 +7,12 @@ enableAutoUnmount(afterEach)
 afterEach(() => { vi.useRealTimers() })
 
 const project = { name: 'P', cwd: '/p' }
-const plain = { projectCwd: '/p', indexed: true, limit: 20 }
+const plain = { cwd: '', indexed: true, limit: 20 }
 const linked = { cwd: '/trees/linked', projectCwd: '/p' }
 
-async function boot() {
+async function boot(projects = [project]) {
   vi.useFakeTimers()
-  const env = await bootTestPage({}, { projects: [project] })
+  const env = await bootTestPage({}, { projects })
   const { ui } = await import('@/stores/ui')
   ui.sidebarHidden = true
   mount((await import('@/shell/AppShell.vue')).default, { shallow: true })
@@ -37,17 +37,17 @@ it('renders project history and unpublished activity by recorded ownership witho
   await env.reply(Methods.SessionsList, {
     sessions: [{ ...saved, cwd: '/p', name: 'Root', logicalId: 'project-id' }, saved], next: 'more',
   })
-  const entries = w.get('[data-testid="history"]').findAll('[data-testid="session-entry"]')
-  expect(entries.map(e => e.get('[data-testid$="-title"]').text())).toEqual(['Unpublished', 'Root', 'Saved', 'Later page'])
-  expect(entries[1].find('[data-testid="recent-worktree"]').exists()).toBe(false)
+  const entries = w.findAll('.mg-sidebar-entry')
+  expect(entries.map(e => e.get('[data-testid$="-title"]').text())).toEqual(['Unpublished', 'Later page', 'Nested', 'Root', 'Saved'])
+  expect(entries[3].find('[data-testid="recent-worktree"]').exists()).toBe(false)
   const tags = w.findAll('[data-testid="recent-worktree"]')
-  expect(tags.map(t => [t.text(), t.attributes('title')])).toEqual(Array(3).fill(['feature', '/trees/feature']))
-  await entries[2].trigger('click')
+  expect(tags.map(t => [t.text(), t.attributes('title')])).toEqual(Array(4).fill(['feature', '/trees/feature']))
+  await entries[4].trigger('click')
   expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'linked-id' })
   expect(env.workspace.workspace.cwd).toBe('/p')
 })
 
-it('retains the project cursor on refresh and drops replies after a project change', async () => {
+it('retains the workspace cursor on refresh and accepts pages across draft target changes', async () => {
   const env = await boot()
   const w = mount((await import('./Sidebar.vue')).default)
   await vi.advanceTimersByTimeAsync(200)
@@ -62,10 +62,151 @@ it('retains the project cursor on refresh and drops replies after a project chan
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...plain, cursor: 'second' })
   env.workspace.selectProject({ name: 'Next', cwd: '/next' })
   await vi.advanceTimersByTimeAsync(200)
-  await env.reply(Methods.SessionsList, { sessions: [{ ...row, logicalId: 'b' }] })
-  expect(w.get('[data-testid="history"]').text()).not.toContain('Old')
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...plain, projectCwd: '/next' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...plain, cursor: 'second' })
+  await env.reply(Methods.SessionsList, { sessions: [{ ...row, cwd: '/next', projectCwd: '/next', logicalId: 'b', name: 'Next page' }] })
+  expect(w.findAll('[data-testid="history-title"]').map(el => el.text())).toEqual(['Old', 'Next page'])
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
   expect(env.sock().methods()).not.toContain(Methods.WorktreesList)
+})
+
+function saved(name: string, cwd: string, projectCwd?: string) {
+  return { name, logicalId: 'id-' + name, cwd, projectCwd, modified: 1, file: '', nativeId: '' }
+}
+
+it('remembers only open project groups and drops removed projects on the next toggle', async () => {
+  const q = { name: 'Q', cwd: '/q' }
+  const env = await boot([project, q])
+  const { loadPref, savePref } = await import('@/stores/prefs')
+  savePref('sidebar.groupBy', 'project')
+  const w = mount((await import('./Sidebar.vue')).default)
+  const toggles = () => w.findAll('[data-testid="project-toggle"]')
+  const open = () => toggles().filter(t => t.attributes('aria-expanded') === 'true').map(t => t.text())
+  const cached = () => loadPref<string[]>('sidebar.openProjects', [])
+  expect(open()).toEqual([])
+  await toggles()[0].trigger('click')
+  expect(open()).toEqual(['P'])
+  expect(cached()).toHaveLength(1)
+  const [removed] = cached()
+  env.sock().event(Events.ProjectsChanged, { projects: [q, { name: 'Alias', cwd: project.cwd }] })
+  await vi.advanceTimersByTimeAsync(200)
+  expect(toggles().map(t => t.text())).toEqual(['Q', 'Alias'])
+  expect(open()).toEqual([])
+  await toggles()[0].trigger('click')
+  expect(open()).toEqual(['Q'])
+  expect(cached()).toHaveLength(1)
+  expect(cached()).not.toContain(removed)
+  await toggles()[0].trigger('click')
+  expect(cached()).toEqual([])
+})
+
+async function grouped(global: ReturnType<typeof saved>[], roots: Record<string, ReturnType<typeof saved>[]>) {
+  const env = await boot(Object.keys(roots).map(cwd => ({ cwd, name: cwd.slice(1).toUpperCase() })))
+  const w = mount((await import('./Sidebar.vue')).default)
+  const requests = () => env.sock().sent.filter(f => f.method === Methods.SessionsList).map(f => f.params)
+  await vi.advanceTimersByTimeAsync(200)
+  expect(requests()).toEqual([plain])
+  await env.reply(Methods.SessionsList, { sessions: global, next: 'global-next' })
+  await w.get('[data-testid="project-button"]').trigger('click')
+  document.querySelector<HTMLButtonElement>('[data-testid="group-project"]')!.click()
+  await vi.advanceTimersByTimeAsync(200)
+  for (const _ of Object.keys(roots)) {
+    const params = env.pending(Methods.SessionsList)?.params as { projectCwd?: string } | undefined
+    if (!params?.projectCwd) break
+    await env.reply(Methods.SessionsList, { sessions: roots[params.projectCwd], next: params.projectCwd + '-next' })
+  }
+  for (const toggle of w.findAll('[data-testid="project-toggle"]')) await toggle.trigger('click')
+  const section = (name: string) => w.findAll('section').find(s => s.find('[data-testid="project-toggle"]').text() === name)!
+  const titles = (name: string) => section(name).findAll('[data-testid="history-title"]').map(el => el.text())
+  const more = async (name: string) => {
+    await section(name).get('[data-testid="recent-load-more"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(200)
+  }
+  return { env, w, requests, section, titles, more }
+}
+
+it('previews and pages each project independently even when absent from global page one', async () => {
+  const rows = (root: string) => Array.from({ length: 6 }, (_, i) => saved(root + i, root, root))
+  const p = rows('/p'), q = rows('/q')
+  const { env, requests, titles, more } = await grouped(p, { '/p': p, '/q': q })
+  expect(titles('Q')).toHaveLength(5)
+  expect(titles('P')).toHaveLength(5)
+  const scope = (projectCwd: string) => ({ projectCwd, indexed: true, limit: 20 })
+  expect(requests().slice(1)).toHaveLength(2)
+  expect(requests()).toEqual(expect.arrayContaining([scope('/p'), scope('/q')]))
+  await more('Q')
+  expect(titles('Q').sort()).toEqual(q.map(row => row.name))
+  expect(titles('P')).toHaveLength(5)
+  expect(requests()).toHaveLength(3)
+  await more('Q')
+  expect(requests().slice(3)).toEqual([{ ...scope('/q'), cursor: '/q-next' }])
+  await env.reply(Methods.SessionsList, { sessions: [saved('Older Q', '/q', '/q')] })
+  expect(titles('Q')).toContain('Older Q')
+  expect(titles('P')).not.toContain('Older Q')
+})
+
+it('keeps legacy worktrees in one actionless No project section across global pages', async () => {
+  const child = saved('Linked', linked.cwd, linked.projectCwd)
+  const loose = [saved('Old', '/trees/old'), saved('Self', '/trees/self', '/trees/self')]
+  const { env, w, section, titles, more, requests } = await grouped([child, ...loose], { '/p': [child] })
+  const check = (names: string[]) => {
+    expect(w.findAll('[data-testid="project-toggle"]').map(el => el.text()).sort()).toEqual(['No project', 'P'])
+    expect(titles('P')).toEqual(['Linked'])
+    expect(titles('No project').sort()).toEqual(names)
+    expect(section('No project').find('[data-testid="project-actions"]').exists()).toBe(false)
+    expect(section('No project').find('[data-testid="project-new-session"]').exists()).toBe(false)
+    expect(env.sock().methods()).not.toContain(Methods.WorktreesList)
+  }
+  check(['Old', 'Self'])
+  expect(requests()).toHaveLength(2)
+  await more('No project')
+  expect(requests().slice(2)).toEqual([{ ...plain, cursor: 'global-next' }])
+  await env.reply(Methods.SessionsList, { sessions: [saved('Older', '/trees/older', '/trees/older')] })
+  check(['Old', 'Older', 'Self'])
+})
+
+it('looks past registered-only pages for No project without advancing the status list', async () => {
+  const first = saved('Recent', '/p')
+  const { env, w, titles, more } = await grouped([first], { '/p': [first] })
+  await more('No project')
+  await env.reply(Methods.SessionsList, { sessions: [saved('Another', '/p')], next: 'older' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...plain, cursor: 'older' })
+  await env.reply(Methods.SessionsList, { sessions: [saved('Legacy', '/trees/topic')] })
+  expect(titles('No project')).toEqual(['Legacy'])
+  expect(titles('P')).toEqual(['Recent'])
+  await w.get('[data-testid="project-button"]').trigger('click')
+  document.querySelector<HTMLButtonElement>('[data-testid="group-status"]')!.click()
+  await vi.advanceTimersByTimeAsync(200)
+  expect(w.findAll('[data-testid="history-title"]').map(el => el.text())).toEqual(['Recent'])
+  await w.get('[data-testid="recent-load-more"]').trigger('click')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...plain, cursor: 'global-next' })
+})
+
+it('uses recorded ownership when a saved checkout also matches the project query', async () => {
+  const child = saved('Child', '/tree', '/p')
+  const { env, titles, requests } = await grouped([child], { '/p': [child], '/tree': [child, saved('Root', '/tree')] })
+  expect(titles('P')).toEqual(['Child'])
+  expect(titles('TREE')).toEqual(['Root'])
+  env.sock().event(Events.ProjectsChanged, { projects: [{ name: 'TREE', cwd: '/tree' }] })
+  await vi.advanceTimersByTimeAsync(200)
+  expect(titles('No project')).toEqual(['Child'])
+  expect(titles('TREE')).toEqual(['Root'])
+  expect(requests()).toHaveLength(3)
+})
+
+it('keeps separate controls for aliases of one saved directory without duplicating history', async () => {
+  const row = saved('Only once', '/p')
+  const { env, w, section, titles, requests } = await grouped([row], { '/p': [row] })
+  env.sock().event(Events.ProjectsChanged, { projects: [project, { name: 'Alias', cwd: '/p' }] })
+  await vi.advanceTimersByTimeAsync(200)
+  expect(titles('P')).toEqual(['Only once'])
+  const alias = section('Alias').get('[data-testid="project-toggle"]')
+  expect(alias.attributes('aria-expanded')).toBe('false')
+  await alias.trigger('click')
+  expect(titles('Alias')).toEqual([])
+  expect(w.findAll('[data-testid="project-actions"]')).toHaveLength(2)
+  expect(requests()).toHaveLength(2)
+  await section('Alias').get('[data-testid="project-new-session"]').trigger('click')
+  expect(env.pending(Methods.ProjectsUse)?.params).toEqual({ name: 'Alias', cwd: '/p' })
 })
 
 it('shows linked activity while titles are pending', async () => {
@@ -77,8 +218,62 @@ it('shows linked activity while titles are pending', async () => {
     { ...running, session: 'a', status: 'working', phase: 'live', name: 'In progress' },
   ] })
   await env.reply(Methods.SessionsList, { titlesPending: true, sessions: [running] })
-  expect(w.get('[data-testid="history-title"]').text()).toBe('In progress')
+  expect(w.get('[data-testid="active-title"]').text()).toBe('In progress')
   expect(w.get('[data-testid="recent-worktree"]').text()).toBe('linked')
+})
+
+it('refreshes an idle parked title from the workspace, not a guest with the same ID', async () => {
+  const env = await boot()
+  const { daemon } = await import('@/stores/daemon')
+  const { activeHosts } = await import('@/stores/active')
+  const { daemons, chatId } = await import('@/stores/daemons')
+  const { connection } = env.connection
+  daemons.current = 'workspace'
+  env.workspace.pinWorkspace(connection.url, false)
+  connection.url = 'ws://guest/ws'
+  const row = saved('Old', '/p')
+  const host = { url: connection.url, status: 'online' as const, working: 0, waiting: 0 }
+  activeHosts.set(chatId(), host)
+  const list = { info: daemon.info!, projects: [project], viewed: 'logical:' + row.logicalId,
+    rows: [{ ...row, title: 'Old', session: '', unread: false }] }
+  activeHosts.set(daemons.current, { ...host, list })
+  activeHosts.set('other', { ...host, list: { ...list, rows: [{ ...list.rows[0], title: 'Other' }] } })
+  const pinned = env.workspace.pinned.value!
+  const background = vi.fn().mockResolvedValue({ sessions: [row] })
+  pinned.call = background
+  const w = mount((await import('./Sidebar.vue')).default)
+  const titles = () => w.findAll('[data-testid="active-title"]').map(title => title.text())
+  await vi.advanceTimersByTimeAsync(200)
+  expect(titles()).toEqual(['Old', 'Other'])
+  background.mockResolvedValue({ sessions: [{ ...row, name: 'Renamed' }] })
+  pinned.historyVersion++
+  await vi.advanceTimersByTimeAsync(200)
+  expect(titles()).toEqual(['Renamed', 'Other'])
+})
+
+it('keeps a remote group expanded when its daemon becomes the workspace, without remote actions', async () => {
+  const env = await boot()
+  const { daemon } = await import('@/stores/daemon')
+  const { activeHosts } = await import('@/stores/active')
+  const { daemons, chatId } = await import('@/stores/daemons')
+  const { savePref } = await import('@/stores/prefs')
+  savePref('sidebar.groupBy', 'project')
+  const host = { status: 'online' as const, working: 0, waiting: 0 }
+  activeHosts.set(chatId(), { ...host, url: env.connection.connection.url })
+  activeHosts.set('remote', { ...host, url: 'ws://remote/ws', list: {
+    info: daemon.info!, projects: [project], viewed: 'logical:remote-session',
+    rows: [{ logicalId: 'remote-session', title: 'Remote', session: '', file: '', cwd: '/p', unread: false }],
+  } })
+  const w = mount((await import('./Sidebar.vue')).default)
+  const headings = () => w.findAll('[data-testid="project-heading"]')
+  const remote = headings()[1]
+  expect(remote.find('[data-testid="project-actions"]').exists()).toBe(false)
+  await remote.get('[data-testid="project-toggle"]').trigger('click')
+  expect(remote.get('[data-testid="project-toggle"]').attributes('aria-expanded')).toBe('true')
+  expect(headings()[0].get('[data-testid="project-toggle"]').attributes('aria-expanded')).toBe('false')
+  daemons.current = 'remote'
+  await vi.advanceTimersByTimeAsync(200)
+  expect(headings()[0].get('[data-testid="project-toggle"]').attributes('aria-expanded')).toBe('true')
 })
 
 it('uses only the pinned socket for history, ignoring guest reconnects', async () => {

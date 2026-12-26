@@ -379,7 +379,7 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     const page = await context.newPage()
     await pairPage(page, site.base)
     // The initial preview without a project is replaced when projects.list resolves.
-    await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
+    await page.getByTestId('header-project').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
     await footer(page).click()
     await page.locator('[data-speed="fast"]').click()
     await page.keyboard.press('Escape')

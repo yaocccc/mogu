@@ -101,10 +101,9 @@ describe('unified backend visual identity (web)', () => {
     expect(activeByTitle.get('Personal prototype')!.find('[data-testid="waiting-mark"]').exists()).toBe(true)
     // Unpublished running session resolves ownership via backendId.
     expect(activeByTitle.get('Fresh agy turn')!.find('[data-testid="brand-icon"]').attributes('data-logo')).toBe('rising-arch')
-    // Identity never leaks into title text or close button aria-label.
+    // Identity stays in the tooltip, not the session title.
     expect(activeByTitle.get('Fix Web rendering')!.find('[data-testid="active-title"]').text()).toBe('Fix Web rendering')
-    expect(activeByTitle.get('Fix Web rendering')!.find('[data-testid="active-close"]').attributes('aria-label')).toContain('Fix Web rendering')
-    expect(activeByTitle.get('Fix Web rendering')!.find('[data-testid="active-close"]').attributes('aria-label')).not.toContain('C1')
+    expect(w.find('[data-testid="active-close"]').exists()).toBe(false)
 
     // Recent rows: known backends render SVG logos; unknown ownership omits logo (no guessed logo).
     const recentRows = w.findAll('[data-testid="history-row"]')
@@ -174,13 +173,11 @@ describe('unified backend visual identity (web)', () => {
     )
 
     const { activeHosts } = await import('@/stores/active')
-    const { ActiveCache } = await import('@/stores/activeCache')
     const { daemon } = await import('@/stores/daemon')
     const { chatId } = await import('@/stores/daemons')
 
     // Seed activeHosts with both foreground and a remote daemon that defines "shared" as Antigravity.
     const remoteList = shallowReactive({
-      cache: new ActiveCache('ws://10.0.0.8:8765/ws'),
       info: {
         ...daemon.info!,
         hostname: 'remote-box',
@@ -194,7 +191,6 @@ describe('unified backend visual identity (web)', () => {
         cwd: '/remote/app', title: 'Remote shared task', status: 'working' as const, unread: false,
       }],
       viewed: '',
-      dismissed: new Map(),
     })
     activeHosts.set(chatId(), reactive({ url: 'ws://localhost:8765/ws', status: 'online' as const, working: 1, waiting: 0 }))
     activeHosts.set('remote', reactive({ url: 'ws://10.0.0.8:8765/ws', list: remoteList, status: 'online' as const, working: 1, waiting: 0 }))

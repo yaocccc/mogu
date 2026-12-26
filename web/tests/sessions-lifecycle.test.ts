@@ -67,30 +67,32 @@ describe('session store', () => {
     return { ...env, ...history, tab, patch }
   }
 
-  it('follows only visible work and waits, respecting a closed view on reconnect but not a daemon switch', async () => {
+  it('follows only visible work and waits, reusing views on reconnect but not across daemons', async () => {
     const remote = { session: 'a', logicalId: 'A', file: '/x/a', cwd: '/x', status: 'waiting' }
     const local = { session: 'b', logicalId: 'B', cwd: '/p', status: 'working' }
     const { store, connection, sock } = await setup({}, false, [remote, { ...remote, session: 'alias' }, local,
       { session: 'i', status: 'idle' }, { session: 'hidden', status: 'working', hidden: true }])
-    const handles = () => store.activeTabs.value.map(t => t.session)
+    const handles = () => store.sessions.tabs.filter(t => !store.isDraft(t)).map(t => t.session)
     expect(handles()).toEqual(['a', 'b'])
-    expect(store.activeTabs.value[0].cwd).toBe('/x')
+    const waiting = store.tabByLogicalId('A')!
+    expect(waiting.cwd).toBe('/x')
     expect(sock().sent.filter(f => f.method === Methods.SessionSubscribe).map(f => f.params)).toEqual([
       { session: 'a', maxBytes: 65536, lazyToolDetails: true, toolDisplay: true }, { session: 'b', maxBytes: 65536, lazyToolDetails: true, toolDisplay: true },
     ])
     const draft = store.activeTab.value!
     expect(store.isDraft(draft)).toBe(true)
-    store.closeSession(store.activeTabs.value[0].id)
     const reconnect = async (url: string) => {
       await startTestDaemon(connection, sock, {}, url)
       sock().event('sessions.live', { sessions: [remote] })
       await flush()
     }
     await reconnect('ws://127.0.0.1:8765/ws')
-    expect(handles()).toEqual(['b'])
+    expect(handles()).toEqual(['a', 'b'])
+    expect(store.tabByLogicalId('A')).toBe(waiting)
     expect(store.activeTab.value!.id).toBe(draft.id)
     await reconnect('ws://127.0.0.1:8766/ws')
     expect(handles()).toEqual(['a'])
+    expect(store.tabByLogicalId('A')).not.toBe(waiting)
     expect(store.activeTab.value).toBeNull()
   })
 
@@ -108,7 +110,7 @@ describe('session store', () => {
     expect(sock().request(Methods.SessionSubscribe)?.params).toMatchObject({ session: 'fresh' })
   })
 
-  it('reminds on a new question after closing a running view, without stealing focus', async () => {
+  it('follows new questions without duplicating subscriptions or stealing focus', async () => {
     const {store, sock, reply} = await setup()
     const draft = store.activeTab.value!
     const live = async (status: string, hidden = false) => {
@@ -125,22 +127,16 @@ describe('session store', () => {
     const tab = store.tabByLogicalId('L')!
     await reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', status: 'working', busy: true }))
     await live('working')
-    store.closeSession(tab.id)
-    await live('working')
-    expect(count()).toBe(1)
     await live('waiting')
+    expect(store.tabLive(tab)?.status).toBe('waiting')
+    await live('waiting')
+    expect(store.sessions.tabs.filter(t => t.logicalId === 'L')).toEqual([tab])
     expect(count()).toBe(1)
     expect(store.activeTab.value).toBe(draft)
-    expect(store.activeTabs.value.map(t => t.summary)).toMatchObject([{ logicalId: 'L', status: 'waiting' }])
-    store.closeSession(store.activeTabs.value[0].id)
-    await live('waiting')
-    expect(store.activeTabs.value).toEqual([])
-    await live('working')
-    expect(store.activeTabs.value).toEqual([])
-    expect(count()).toBe(1)
     await live('idle')
     await live('working')
-    expect(count()).toBe(2)
+    expect(store.tabLive(tab)?.status).toBe('working')
+    expect(count()).toBe(1)
     expect(store.activeTab.value).toBe(draft)
   })
 
@@ -160,7 +156,7 @@ describe('session store', () => {
     expect(pending(Methods.SessionOpen)).toBeUndefined()
     expect(pending(Methods.SessionSubscribe)?.params).toMatchObject({ session: 'fresh' })
     await reply(Methods.SessionSubscribe,snapshot('fresh',1,[],{ logicalId:'L', status:'working', busy:true }))
-    expect(store.activeTabs.value).toEqual([tab])
+    expect(store.sessions.tabs.filter(t => !store.isDraft(t))).toEqual([tab])
     expect(store.activeTab.value).toBe(draft)
     expect(tab.draft).toBe('later')
     expect(tab.phase).toBe('ready')

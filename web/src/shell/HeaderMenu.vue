@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { findCommand, runCommand } from '@/ext'
 import { savedLive } from '@/features/sidebar/history'
-import { activeTab, closeSession, isDraft, startDraft, resubscribe, sessionAction, sessions } from '@/stores/sessions'
+import { activeTab, isDraft, startDraft, resubscribe, sessionAction } from '@/stores/sessions'
 import { liveByLogicalId } from '@/stores/daemon'
 import { copy } from '@/stores/ui'
 import { inWorkspace } from '@/stores/daemons'
@@ -47,7 +47,6 @@ const entries = computed<MenuEntry[]>(() => {
   if (tab.cwd) out.push({ id: 'copy-cwd', label: t('Copy directory', '复制工作目录'), icon: 'folder', run: () => copy(tab.cwd, t('directory', '工作目录')) })
   if (file) out.push({ id: 'copy-file', label: t('Copy session file path', '复制会话文件路径'), icon: 'copy', run: () => copy(file, t('session file path', '会话文件路径')) })
   else if (saved && logicalId && info && savedLive(info)) out.push({ id: 'copy-id', label: t('Copy session ID', '复制会话 ID'), icon: 'copy', run: () => copy(logicalId, t('session ID', '会话 ID')) })
-  if (sessions.active.includes(tab.id) && !isDraft(tab)) out.push({ id: 'close', label: t('Close', '关闭'), icon: 'x', run: () => closeSession(tab.id) })
   if (saved && cmd('archive')) out.push({ id: 'archive', divider: !narrow.value, label: t('Archive…', '归档…'), icon: 'archive', run: () => runCommand('/archive', tab) })
   const canDelete = file || (tab.logicalId && (info?.nativeDelete || info?.deleteAll))
   if (saved && canDelete && cmd('delete')) out.push({ id: 'delete', danger: !narrow.value, label: t('Delete…', '删除…'), icon: 'trash', run: () => runCommand('/delete', tab) })
