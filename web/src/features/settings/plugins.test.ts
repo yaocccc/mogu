@@ -47,8 +47,8 @@ async function setup(infoFields: Record<string, unknown> = {}) {
     return w
   }
   const showSettings = async (section: string) => {
-    const settings = await import('./index')
-    settings.install()
+    const { installFeatures } = await import('@/features')
+    installFeatures()
     const w = mount((await import('./SettingsModal.vue')).default)
     await w.get(`[data-testid="settings-tab-${section}"]`).trigger('click')
     await flush(10)

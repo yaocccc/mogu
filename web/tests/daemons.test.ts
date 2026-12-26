@@ -34,40 +34,6 @@ afterEach(() => {
 })
 
 describe('saved daemons', () => {
-  it('migrates the address of earlier versions but never their token', async () => {
-    const { store } = await setup()
-    localStorage.setItem(`${NS}:target`, JSON.stringify('127.0.0.1:8765'))
-    localStorage.setItem(`${NS}:token`, JSON.stringify('local-secret'))
-    sessionStorage.setItem(`${NS}:token`, JSON.stringify('tab-secret'))
-    store.loadDaemons()
-    expect(store.daemons.profiles).toHaveLength(1)
-    const p = store.daemons.profiles[0]
-    expect(p.url).toBe(A)
-    expect(p.remember).toBe(false)
-    expect(p.legacy).toBe(true)
-    expect(store.daemons.current).toBe(p.id)
-    expect(store.isPaired(p.id)).toBe(false)
-    expect(secretIn(localStorage, 'secret')).toBe(false)
-    expect(secretIn(sessionStorage, 'secret')).toBe(false)
-    expect(store.statusHelp('needs-pairing', p)).toMatch(/mogud --pair/)
-    store.loadDaemons()
-    expect(store.daemons.profiles.map((q) => q.id)).toEqual([p.id])
-  })
-
-  it('deletes per-daemon tokens of earlier versions unread and asks to pair again', async () => {
-    const { store } = await setup()
-    localStorage.setItem(`${NS}:daemons`, JSON.stringify({ v: 1, current: 'd1', profiles: [{ id: 'd1', url: A, name: '', remember: true }] }))
-    localStorage.setItem(`${NS}:daemon-token:d1`, JSON.stringify('master-secret'))
-    sessionStorage.setItem(`${NS}:daemon-token:d1`, JSON.stringify('master-secret'))
-    store.loadDaemons()
-    const p = store.profileById('d1')!
-    expect(p.legacy).toBe(true)
-    expect(p.remember).toBe(false)
-    expect(store.isPaired('d1')).toBe(false)
-    expect(secretIn(localStorage, 'master-secret')).toBe(false)
-    expect(secretIn(sessionStorage, 'master-secret')).toBe(false)
-  })
-
   it('persists each paired device credential automatically and replaces it on re-pairing', async () => {
     const { store } = await setup()
     store.loadDaemons()

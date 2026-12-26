@@ -13,7 +13,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/activity"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	pisession "github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -101,8 +100,8 @@ func applyPiRaw(s *pisession.State, raw json.RawMessage, w *pisession.WorkingSta
 	return s.ApplyRecord(pisession.ActorRecord{Raw: raw}, w, now)
 }
 
-func decodePiActorEvent(data string) (pirpc.Event, pisession.ActorRecord, bool) {
-	return pirpc.DecodeActorEvent([]byte(data))
+func decodePiActorEvent(data string) (pi.RPCEvent, pisession.ActorRecord, bool) {
+	return pi.DecodeActorEvent([]byte(data))
 }
 
 func decodePiToolBatch(t *testing.T, batch []string) ([]pisession.ActorRecord, []json.RawMessage) {
@@ -111,7 +110,7 @@ func decodePiToolBatch(t *testing.T, batch []string) ([]pisession.ActorRecord, [
 	var raw []json.RawMessage
 	for _, data := range batch {
 		e, record, ok := decodePiActorEvent(data)
-		ref, valid := pirpc.DecodeEvent([]byte(data))
+		ref, valid := pi.DecodeEvent([]byte(data))
 		require.Thatf(t, valid == ok && reflect.DeepEqual(e, ref), "classification differs for %s: %+v vs %+v", data, e, ref)
 		if ok {
 			records = append(records, record)

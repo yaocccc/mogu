@@ -13,8 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/claude"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/codex"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -225,7 +224,7 @@ func TestUsageCodexModelsConfig(t *testing.T) {
 }
 
 func TestPlanUsagePiCreditsOnly(t *testing.T) {
-	for _, s := range []codex.Snapshot{
+	for _, s := range []quota.CodexSnapshot{
 		{LoggedIn: true, Credits: new(0.0)},
 		{LoggedIn: true, UnlimitedCredits: true},
 	} {
@@ -262,7 +261,7 @@ func TestUsageForOnlyRequestedProvider(t *testing.T) {
 }
 
 func TestClaudeModelItemsDistinct(t *testing.T) {
-	cl := claude.Snapshot{LoggedIn: true, Models: []claude.Window{
+	cl := quota.ClaudeSnapshot{LoggedIn: true, Models: []quota.ClaudeWindow{
 		{Name: "Fable"}, {Name: "fable"}, {Name: "Claude"}, {Name: "\u001b" + strings.Repeat("a1", 40)},
 	}}
 	got := claudeQuotas(cl)
@@ -276,7 +275,7 @@ func TestClaudeModelItemsDistinct(t *testing.T) {
 	for _, it := range items {
 		require.That(t, len(it) <= 96 && regexp.MustCompile(`^[a-zA-Z0-9._-]+$`).MatchString(it), it)
 	}
-	require.That(t, len(codexQuotas(codex.Snapshot{})) == 0 && len(claudeQuotas(claude.Snapshot{})) == 0, "logged out rows")
+	require.That(t, len(codexQuotas(quota.CodexSnapshot{})) == 0 && len(claudeQuotas(quota.ClaudeSnapshot{})) == 0, "logged out rows")
 }
 
 func TestUsageCancellation(t *testing.T) {

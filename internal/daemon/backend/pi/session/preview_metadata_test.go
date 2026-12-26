@@ -17,12 +17,11 @@ func metadataPreviewFile(t *testing.T, records ...string) string {
 	return path
 }
 
-func applyMetadataPreview(t *testing.T, path string, base State) (State, *PreparedSnapshot) {
+func readMetadataPreview(t *testing.T, path string) PreviewInfo {
 	t.Helper()
-	_, prepared, err := (SnapshotPreparation{}).PrepareFile(path)
+	_, meta, err := PreviewFileMetadata(path)
 	require.NoError(t, err)
-	base.ApplySnapshot(prepared)
-	return base, prepared
+	return meta
 }
 
 func TestBlankSessionThinkingUsesOnlyMetadataOnCurrentBranch(t *testing.T) {
@@ -60,13 +59,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 		`{"type":"branch_summary","id":"branch","parentId":"compact","summary":"branched","usage":{"input":13,"output":8,"cacheRead":6,"cacheWrite":3,"cost":{"total":0.5}}}`,
 		`{"type":"message","id":"answer","parentId":"branch","message":{"role":"assistant","provider":"openai-codex","model":"saved-model","content":"saved answer","stopReason":"stop","usage":{"input":200,"output":20,"cacheRead":40,"cacheWrite":10,"totalTokens":271,"cost":{"total":1}}}}`,
 	)
-	staleTokens, stalePercent := 99999, 99.0
-	base := State{
-		Model:    ModelInfo{ID: "unrelated", Provider: "unrelated", Name: "old name", ContextWindow: 999999},
-		Thinking: "xhigh", Stats: Stats{Input: 999999, ContextTokens: &staleTokens, ContextPercent: &stalePercent, ContextWindow: 999999},
-		Busy: true,
-	}
-	cold, _ := applyMetadataPreview(t, path, base)
+	cold := readMetadataPreview(t, path)
 	require.Thatf(t, cold.Model == (ModelInfo{Provider: "openai-codex", ID: "saved-model"}) && cold.Thinking == "off", "wrong branch/model/thinking or stale model limits: %+v %q", cold.Model, cold.Thinking)
 	wantTokens := 271
 	wantStats := Stats{
@@ -74,17 +67,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 		Input: 1334, Output: 150, CacheRead: 273, CacheWrite: 71, Total: 1828,
 		Cost: 6.5, HasCost: true, ContextTokens: &wantTokens,
 	}
-	require.Thatf(t, reflect.DeepEqual(cold.Stats, wantStats) && cold.MessageCount == 6, "wrong native totals or branch record count: stats=%+v count=%d", cold.Stats, cold.MessageCount)
-	require.That(t, cold.Busy, "disk metadata changed backend activity")
-
-	_, preloaded := applyMetadataPreview(t, path, State{})
-	warm := base
-	warm.ApplySnapshot(preloaded)
-	require.That(t, reflect.DeepEqual(cold.Model, warm.Model) && cold.Thinking == warm.Thinking && reflect.DeepEqual(cold.Stats, warm.Stats), "cold and preloaded metadata differ")
-	*warm.Stats.ContextTokens = 1
-	var another State
-	another.ApplySnapshot(preloaded)
-	require.That(t, another.Stats.ContextTokens != nil && *another.Stats.ContextTokens == 271, "reusable preview leaked mutable token pointers between owners")
+	require.Thatf(t, reflect.DeepEqual(cold.Stats, wantStats), "wrong native totals: stats=%+v", cold.Stats)
 }
 
 func TestPreviewModelFallbackAndExplicitChange(t *testing.T) {
@@ -109,7 +92,7 @@ func TestPreviewModelFallbackAndExplicitChange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := metadataPreviewFile(t, append([]string{answer}, tc.extra...)...)
-			got, _ := applyMetadataPreview(t, path, State{Model: ModelInfo{Provider: "stale", ID: "stale", ContextWindow: 999}, Thinking: "stale"})
+			got := readMetadataPreview(t, path)
 			require.Thatf(t, got.Model == tc.model && got.Thinking == tc.thinking, "got model=%+v thinking=%q", got.Model, got.Thinking)
 		})
 	}
@@ -136,21 +119,18 @@ func TestPreviewContextRequiresCurrentReliableUsage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := metadataPreviewFile(t, append([]string{answer}, tc.extra...)...)
-			state, _ := applyMetadataPreview(t, path, State{})
-			got := state.Stats.ContextTokens
+			meta := readMetadataPreview(t, path)
+			got := meta.Stats.ContextTokens
 			require.Thatf(t, (tc.tokens >= 0 || got == nil) && (tc.tokens < 0 || (got != nil && *got == tc.tokens)), "context=%v, want %d", got, tc.tokens)
-			require.That(t, state.Stats.ContextWindow == 0 && state.Stats.ContextPercent == nil, "preview fabricated model limits or context percentage")
+			require.That(t, meta.Stats.ContextWindow == 0 && meta.Stats.ContextPercent == nil, "preview fabricated model limits or context percentage")
 		})
 	}
 }
 
 func TestPreviewMalformedModelDoesNotCountUsage(t *testing.T) {
 	path := metadataPreviewFile(t, `{"type":"message","id":"x","message":{"role":"assistant","model":42,"content":"readable","usage":{"output":20}}}`)
-	var s State
-	for range 2 { // decode and cache hit
-		s, _ = applyMetadataPreview(t, path, s)
-		require.That(t, strings.Contains(texts(&s), "readable") && s.Stats.TotalMessages == 1 && s.Stats.AssistantMessages == 0 && s.Stats.Output == 0, "malformed metadata counted or readable text hidden", s.Stats)
-	}
+	meta := readMetadataPreview(t, path)
+	require.That(t, meta.Stats.TotalMessages == 1 && meta.Stats.AssistantMessages == 0 && meta.Stats.Output == 0, "malformed metadata counted", meta.Stats)
 }
 
 func TestPreviewMetadataAbsentOrMalformedDoesNotLeakOrHideHistory(t *testing.T) {
@@ -159,30 +139,7 @@ func TestPreviewMetadataAbsentOrMalformedDoesNotLeakOrHideHistory(t *testing.T) 
 		`{"type":"message","id":"a","parentId":null,"message":{"role":"assistant","content":"readable","usage":{"input":"unknown"}}}`,
 	} {
 		path := metadataPreviewFile(t, record)
-		tokens, percent := 50, 25.0
-		state, _ := applyMetadataPreview(t, path, State{Model: ModelInfo{ID: "old", Provider: "old", ContextWindow: 200}, Thinking: "high", Stats: Stats{ContextTokens: &tokens, ContextPercent: &percent, ContextWindow: 200}})
-		require.Thatf(t, state.Model == (ModelInfo{}) && state.Thinking == "" && state.Stats.ContextTokens == nil && state.Stats.ContextPercent == nil && state.Stats.ContextWindow == 0 && strings.Contains(texts(&state), "readable"), "unknown metadata leaked prior state or hid history: %+v", state)
+		meta := readMetadataPreview(t, path)
+		require.Thatf(t, meta.Model == (ModelInfo{}) && meta.Thinking == "" && meta.Stats.ContextTokens == nil && meta.Stats.ContextPercent == nil && meta.Stats.ContextWindow == 0, "unknown metadata leaked: %+v", meta)
 	}
-}
-
-func TestPreviewMetadataDoesNotOverrideRPC(t *testing.T) {
-	path := metadataPreviewFile(t,
-		`{"type":"model_change","id":"m","parentId":null,"provider":"historical","modelId":"historical"}`,
-		`{"type":"thinking_level_change","id":"t","parentId":"m","thinkingLevel":"off"}`,
-		`{"type":"message","id":"a","parentId":"t","message":{"role":"assistant","content":"answer","usage":{"input":10,"output":2}}}`,
-	)
-	state, _ := applyMetadataPreview(t, path, State{})
-	_, entries, err := readPreview(path, "", nil)
-	require.NoError(t, err)
-	rawState := []byte(`{"sessionId":"preview","model":{"id":"live","provider":"live","contextWindow":1000},"thinkingLevel":"high"}`)
-	rawStats := []byte(`{"tokens":{"input":50,"output":5},"cost":1.5,"totalMessages":7,"assistantMessages":4,"contextUsage":{"tokens":90,"contextWindow":1000,"percent":9}}`)
-	prepared, err := (SnapshotPreparation{}).Prepare(rawState, entries, rawStats)
-	require.NoError(t, err)
-	state.ApplySnapshot(prepared)
-	require.Thatf(t, state.Model.ID == "live" && state.Thinking == "high" && state.Stats.Input == 50 && state.Stats.ContextTokens != nil && *state.Stats.ContextTokens == 90 && state.Stats.TotalMessages == 7 && state.Stats.AssistantMessages == 4, "historical metadata overrode RPC: %+v", state)
-	model, thinking, stats := state.Model, state.Thinking, state.Stats
-	prepared, err = (SnapshotPreparation{}).Prepare(nil, entries, nil)
-	require.NoError(t, err)
-	state.ApplySnapshot(prepared)
-	require.That(t, state.Model == model && state.Thinking == thinking && reflect.DeepEqual(state.Stats, stats), "history-only RPC refresh replaced authoritative metadata")
 }

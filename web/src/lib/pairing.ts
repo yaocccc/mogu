@@ -64,11 +64,9 @@ const SECRET_KEYS = ['pin', 'daemon', 'token', 'url']
 
 /**
  * readPairLink takes a Web UI pairing link (#daemon=…&pin=…) from the page
- * address and removes the fragment at once, so the PIN is not kept in
- * history. Old "#url=…&token=…" links are removed too and reported as
- * `legacy`: their master token is never used.
+ * address and removes the fragment at once, so the PIN is not kept in history.
  */
-export function readPairLink(loc: Location = window.location, history: History = window.history): (PairTarget & { legacy?: boolean }) | null {
+export function readPairLink(loc: Location = window.location, history: History = window.history): PairTarget | null {
   const hash = loc.hash.replace(/^#/, '')
   if (!hash) return null
   const p = new URLSearchParams(hash)
@@ -78,7 +76,7 @@ export function readPairLink(loc: Location = window.location, history: History =
   } catch {
     /* ignore */
   }
-  if (p.has('token') || (p.has('url') && !p.has('daemon'))) return { daemon: '', pin: '', legacy: true }
+  if (p.has('token') || (p.has('url') && !p.has('daemon'))) return null
   return parsePairLink('https://x/#' + hash) ?? { daemon: '', pin: '' }
 }
 

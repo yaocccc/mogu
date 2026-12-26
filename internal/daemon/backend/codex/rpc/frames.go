@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +9,8 @@ import (
 	"strconv"
 	"time"
 	"unicode/utf8"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/stdiorpc"
 )
 
 // Event is a server notification, or a request requiring a method-specific
@@ -34,13 +35,13 @@ type Request struct {
 
 func (r *Request) ReceivedAt() time.Time { return r.received }
 func (r *Request) MatchesID(raw json.RawMessage) bool {
-	k, ok := idKey(raw)
+	k, ok := stdiorpc.IDKey(raw)
 	return ok && k == r.key
 }
 func (r *Request) Pending() bool {
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
-	return r.c.err == nil && r.c.requests[r.key] == r
+	return r.c.conn.Err() == nil && r.c.requests[r.key] == r
 }
 
 func (r *Request) ID() json.RawMessage { return bytes.Clone(r.id) }
@@ -88,20 +89,6 @@ func (r *Request) reply(ctx context.Context, msg any, check func() error, fence 
 	})
 	return err
 }
-func idKey(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 || len(raw) > 514 {
-		return "", false
-	}
-	if raw[0] == '"' {
-		var s string
-		if json.Unmarshal(raw, &s) != nil || s == "" {
-			return "", false
-		}
-		return "s:" + s, true
-	}
-	n, err := strconv.ParseInt(string(raw), 10, 64)
-	return "i:" + strconv.FormatInt(n, 10), err == nil
-}
 
 // Reject duplicate top-level keys: encoding/json's last-key-wins behavior is
 // inappropriate for a correlation or approval envelope.
@@ -133,39 +120,18 @@ func object(raw []byte) (map[string]json.RawMessage, error) {
 	return m, nil
 }
 
-func frameScanner(r io.Reader) *bufio.Scanner {
-	s := bufio.NewScanner(r)
-	s.Buffer(make([]byte, 4096), maxFrame)
-	// A zero advance keeps the same frame prefix across reads and buffer
-	// growth. Search each byte just once, resetting at the next frame.
-	scanned := 0
-	s.Split(func(data []byte, eof bool) (int, []byte, error) {
-		if i := bytes.IndexByte(data[scanned:], '\n'); i >= 0 {
-			i += scanned
-			scanned = 0
-			return i + 1, data[:i], nil
-		}
-		if eof && len(data) > 0 {
-			return 0, nil, ErrProtocol
-		}
-		scanned = len(data)
-		return 0, nil, nil
-	})
-	return s
-}
-
 func (c *Client) read() {
-	s := frameScanner(c.out)
+	s := stdiorpc.FrameScanner(c.conn.Out(), maxFrame, false, ErrProtocol)
 	for s.Scan() {
 		if err := c.frame(s.Bytes()); err != nil {
-			c.stop(err)
+			c.conn.Stop(err)
 			return
 		}
 	}
 	if s.Err() != nil {
-		c.stop(ErrProtocol)
+		c.conn.Stop(ErrProtocol)
 	} else {
-		c.stop(ErrClosed)
+		c.conn.Stop(ErrClosed)
 	}
 }
 func (c *Client) frame(line []byte) error {
@@ -181,7 +147,7 @@ func (c *Client) frame(line []byte) error {
 		}
 		ev := Event{Method: name, Params: m["params"]}
 		if id != nil {
-			key, ok := idKey(id)
+			key, ok := stdiorpc.IDKey(id)
 			if !ok {
 				return ErrProtocol
 			}
@@ -201,7 +167,7 @@ func (c *Client) frame(line []byte) error {
 			if json.Unmarshal(ev.Params, &p) != nil {
 				return ErrProtocol
 			}
-			k, ok := idKey(p.RequestID)
+			k, ok := stdiorpc.IDKey(p.RequestID)
 			if !ok {
 				return ErrProtocol
 			}
@@ -215,7 +181,7 @@ func (c *Client) frame(line []byte) error {
 		select {
 		case c.incoming <- ev:
 			return nil
-		case <-c.done:
+		case <-c.conn.Done():
 			return ErrClosed
 		}
 	}
@@ -258,6 +224,9 @@ func (c *Client) frame(line []byte) error {
 			res.err.ThreadNotLoaded = invalidRequest == "thread not loaded: "+call.threadReadID
 		}
 		res.received = c.received
+		if c.testBeforeReply != nil {
+			c.testBeforeReply()
+		}
 		call.reply <- res
 		delete(c.pending, n)
 	}
@@ -312,55 +281,42 @@ func mergeDelta(last *Event, next Event) bool {
 // approval/terminal notifications and later claiming a false idle state.
 func (c *Client) pump() {
 	defer close(c.events)
-	var q []Event
-	head := 0
-	size := 0
-	input, stop := c.incoming, c.done
-	for input != nil || head < len(q) {
+	var q stdiorpc.Queue[Event]
+	input, stop := c.incoming, c.conn.Done()
+	for input != nil || q.Len() > 0 {
 		var out chan Event
 		var first Event
-		if head < len(q) {
+		if q.Len() > 0 {
 			out = c.events
-			first = q[head]
+			first = q.Peek()
 		}
 		select {
 		case <-stop:
 			// The adapter may still be waiting for the last RPC. A natural
 			// disconnect leaves validated events available until explicit Close.
-			if input == nil || c.Err() != ErrClosed {
+			if input == nil || c.conn.Err() != ErrClosed {
 				return
 			}
-			input, stop = nil, c.discard
+			input, stop = nil, c.conn.Discard()
 		case ev := <-input:
-			if n := len(q); n > head {
-				last := q[n-1]
+			if last, ok := q.PeekLast(); ok {
+				oldSize := len(last.Params)
 				if mergeDelta(&last, ev) {
-					size -= len(q[n-1].Params)
-					q, ev = q[:n-1], last
+					if q.Bytes()-oldSize+len(last.Params) > maxEventBytes {
+						c.conn.Stop(ErrLimit)
+						return
+					}
+					q.ReplaceLast(last, oldSize, len(last.Params))
+					continue
 				}
 			}
-			size += len(ev.Params)
-			if len(q)-head >= maxEvents || size > maxEventBytes {
-				c.stop(ErrLimit)
+			if q.Len() >= maxEvents || q.Bytes()+len(ev.Params) > maxEventBytes {
+				c.conn.Stop(ErrLimit)
 				return
 			}
-			q = append(q, ev)
+			q.Push(ev, len(ev.Params))
 		case out <- first:
-			size -= len(first.Params)
-			q[head] = Event{}
-			head++
-			if head == len(q) {
-				if cap(q) > 128 {
-					q = nil
-				} else {
-					q = q[:0]
-				}
-				head = 0
-			} else if head >= cap(q)/2 {
-				n := copy(q, q[head:])
-				clear(q[n:])
-				q, head = q[:n], 0
-			}
+			q.Pop(len(first.Params), 128)
 		}
 	}
 }

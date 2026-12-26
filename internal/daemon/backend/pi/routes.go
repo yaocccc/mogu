@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
@@ -26,6 +25,7 @@ func (m stateModel) info() view.ModelInfo {
 }
 
 type runState struct {
+	SessionID     draftField[string]
 	Model         draftField[stateModel]
 	ThinkingLevel draftField[*string]
 	session.NativeActivity
@@ -56,7 +56,7 @@ func (b *binding) runState(ctx context.Context) (runState, error) {
 	return st, nil
 }
 func (b *binding) levels(ctx context.Context) ([]string, error) {
-	raw, err := pirpc.ThinkingLevels().Write(ctx, b.c)
+	raw, err := rpcThinkingLevels().Write(ctx, b.c)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +68,7 @@ func (b *binding) levels(ctx context.Context) ([]string, error) {
 }
 
 func (b *binding) modelRows(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
-	raw, err := pirpc.Models().Write(ctx, b.c)
+	raw, err := rpcModels().Write(ctx, b.c)
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +186,7 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 		return err
 	}
 	if changed {
-		if _, err = pirpc.SetModel(in.Provider, in.Model).Write(ctx, b.c); err != nil {
+		if _, err = rpcSetModel(in.Provider, in.Model).Write(ctx, b.c); err != nil {
 			return err
 		}
 		before, err = b.runState(ctx)
@@ -210,15 +210,15 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 		}
 		if *before.ThinkingLevel.value != in.Thinking {
 			changed = true
-			if _, err = pirpc.SetThinking(in.Thinking).Write(ctx, b.c); err != nil {
+			if _, err = rpcSetThinking(in.Thinking).Write(ctx, b.c); err != nil {
 				return err
 			}
 		}
 	}
 	var actual runState
-	// Only routed settings certification needs a full post-setter snapshot.
+	// Only routed settings certification needs a bracketed post-setter read.
 	if changed && in.ConfirmSettings != nil && b.d.cfg.FileAliases {
-		actual, err = b.nextSnapshot(ctx)
+		actual, err = b.nextState(ctx)
 		if errors.Is(err, driver.ErrHistory) || errors.Is(err, driver.ErrNotFound) {
 			return err
 		}

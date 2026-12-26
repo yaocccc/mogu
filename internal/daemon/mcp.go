@@ -5,34 +5,33 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/httpmcp"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 )
 
 // Writers share one daemon listener until the last grant is released.
 // A session here is one acquisition, not a native ID or a client handle.
 type writerMCP struct {
 	mu      sync.Mutex
-	service *httpmcp.Service
+	service *mcp.Service
 	closed  bool
-	binding map[string]askquestion.Host
+	binding map[string]mcp.Host
 }
 
-func (m *writerMCP) issue(host askquestion.Host) (string, string, func(), error) {
+func (m *writerMCP) issue(host mcp.Host) (string, string, func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return "", "", nil, http.ErrServerClosed
 	}
 	if m.service == nil {
-		service, err := httpmcp.Listen(askquestion.Tool(func(id string) askquestion.Host {
+		service, err := mcp.Listen(mcp.AskQuestionTool(func(id string) mcp.Host {
 			return m.binding[id]
 		}))
 		if err != nil {
 			return "", "", nil, err
 		}
 		m.service = service
-		m.binding = make(map[string]askquestion.Host)
+		m.binding = make(map[string]mcp.Host)
 	}
 	// Issue binds the host synchronously under mu.
 	id := rand.Text()

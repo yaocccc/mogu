@@ -73,11 +73,10 @@ func LoadTheme(name string) (Theme, error) {
 		t := Theme{
 			FramePreset: name, Accent: p[0], Border: p[1], Muted: p[2], Dim: p[3], Text: p[4],
 			Background: p[5], CardBackground: themes[i].cardBackground,
-			UserBackground: p[6], AssistantBackground: p[5], ToolBackground: p[6],
 			Success: p[7], Error: p[8], Warning: p[9], Thinking: p[2],
 		}
 		if name == DefaultThemeName {
-			t.FramePreset, t.ToolBackground = "", "#1d1b24"
+			t.FramePreset = ""
 		}
 		return t, nil
 	}

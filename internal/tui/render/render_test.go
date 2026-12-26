@@ -15,7 +15,7 @@ import (
 )
 
 func testTheme() config.Theme {
-	return config.Theme{Accent: "#b7915f", Border: "#756550", Muted: "#948672", Text: "#e0d4bd", Background: "#25231f", UserBackground: "#30342b", AssistantBackground: "#292720", ToolBackground: "#292720", Success: "#a4ad81", Warning: "#d7ae72", Error: "#c77965", Thinking: "#a79b87"}
+	return config.Theme{Accent: "#b7915f", Border: "#756550", Muted: "#948672", Text: "#e0d4bd", Background: "#25231f", Success: "#a4ad81", Warning: "#d7ae72", Error: "#c77965", Thinking: "#a79b87"}
 }
 func TestShortFrameRowsMatchHardwrap(t *testing.T) {
 	for _, s := range []string{"", "a b ", "\n👩‍💻e\u0301\n中文", "\x1b[1m字\x1b[m", "\x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\"} {

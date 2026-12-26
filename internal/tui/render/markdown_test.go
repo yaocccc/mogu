@@ -30,7 +30,7 @@ func TestMarkdownCodeLayout(t *testing.T) {
 func TestMarkdownCodeInsetKeepsTargetsAndSelection(t *testing.T) {
 	const path = "internal/tui/render/message_targets.go"
 	const source = "```text\n" + path + "\n  keep\n```\n\n    indented"
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		for _, role := range []string{"assistant", "user", MarkdownRole, "compaction"} {
 			items := []view.Item{{ID: "a", Role: role, Text: source}}
 			var cache TranscriptCache
@@ -165,7 +165,7 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 	code := preview + "\nnineteen\na.go"
 	block := "```go\n" + code + "\n```\n\n"
 	text := block + "```\n" + preview + "\n```\n\n" + block + "[after](https://example.org)"
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		for _, role := range []string{"assistant", "user", MarkdownRole, "compaction"} {
 			theme := styledTheme(style)
 			theme.Dim = "#123456"

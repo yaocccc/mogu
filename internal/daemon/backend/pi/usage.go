@@ -14,8 +14,7 @@ import (
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/brand"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/claude"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/codex"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
@@ -135,7 +134,7 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 	var plans []driver.PlanQuota
 	switch provider {
 	case "openai-codex":
-		c := codex.New(d.cfg.AgentDir, d.cfg.UsageCacheDir)
+		c := quota.NewCodex(d.cfg.AgentDir, d.cfg.UsageCacheDir)
 		defer c.Close()
 		if d.cfg.UsageTransport != nil {
 			c.SetTransport(d.cfg.UsageTransport)
@@ -146,11 +145,11 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 		if err != nil {
 			return nil, driver.ErrUnavailable
 		}
-		var cx codex.Snapshot
+		var cx quota.CodexSnapshot
 		if ok {
 			cx, err = fetchOrCached(ctx,
-				func() (codex.Snapshot, error) { return c.FetchContext(ctx, id) },
-				func() (codex.Snapshot, bool) { return c.LoadCached(id) },
+				func() (quota.CodexSnapshot, error) { return c.FetchContext(ctx, id) },
+				func() (quota.CodexSnapshot, bool) { return c.LoadCached(id) },
 			)
 			if err != nil {
 				return nil, err
@@ -158,13 +157,13 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 		}
 		plans = codexQuotas(cx)
 	case "anthropic":
-		c := claude.New(d.cfg.AgentDir, d.cfg.UsageCacheDir)
+		c := quota.NewClaude(d.cfg.AgentDir, d.cfg.UsageCacheDir)
 		defer c.Close()
 		if d.cfg.UsageTransport != nil {
 			c.SetTransport(d.cfg.UsageTransport)
 		}
 		cl, err := fetchOrCached(ctx,
-			func() (claude.Snapshot, error) { return c.FetchContext(ctx) },
+			func() (quota.ClaudeSnapshot, error) { return c.FetchContext(ctx) },
 			c.LoadCached,
 		)
 		if err != nil {
@@ -182,7 +181,7 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 
 // codexQuotas and claudeQuotas use Unix-millisecond reset times and a
 // stable Item per row.
-func codexQuotas(cx codex.Snapshot) []driver.PlanQuota {
+func codexQuotas(cx quota.CodexSnapshot) []driver.PlanQuota {
 	if !cx.LoggedIn {
 		return nil
 	}
@@ -199,7 +198,7 @@ func codexQuotas(cx codex.Snapshot) []driver.PlanQuota {
 	return plans
 }
 
-func claudeQuotas(cl claude.Snapshot) []driver.PlanQuota {
+func claudeQuotas(cl quota.ClaudeSnapshot) []driver.PlanQuota {
 	if !cl.LoggedIn {
 		return nil
 	}

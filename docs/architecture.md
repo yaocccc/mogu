@@ -55,7 +55,7 @@ Dependency direction and backend neutrality are verified automatically by `inter
 | Layer / rule | Enforced contract |
 | --- | --- |
 | Shared contracts | `internal/view` has zero module dependencies. `internal/proto` imports only `internal/view`. `internal/secure/...` imports only `internal/proto` and `internal/view`. `internal/endpoint` imports only `internal/proto`, `internal/view`, and `internal/statefile`. |
-| Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/mcp/...`, `internal/daemon/backend/activity`, `internal/daemon/backend/fsutil`, `internal/daemon/backend/procutil`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Narrow allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`. |
+| Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/mcp/...`, `internal/daemon/backend/activity`, `internal/daemon/backend/fsutil`, `internal/daemon/backend/procutil`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Narrow allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`; `internal/daemon/backend/stdiorpc` -> `internal/daemon/backend/procutil`. |
 | Daemon / client isolation | `cmd/mogud` and `internal/daemon/...` never import `internal/client`, `internal/tui`, or Bubble Tea. `cmd/mogu`, `internal/tui/...`, and `internal/client` never import `internal/daemon`; `internal/client` also excludes `internal/tui` and Bubble Tea so non-Go clients can mirror it. |
 | Single-home dependencies | Direct imports of `modernc.org/sqlite` are confined to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` adapter package (which itself cannot depend on `catalog`, `execution`, `backend/pi`, `backend/codex`, or `plugin`; transitive closure limited to `internal/daemon/catalog/...`, `internal/daemon/backend/agy/...`, `internal/daemon/backend`, `internal/daemon`, and `cmd/mogud`; sibling backends, `driver`, `execution`, `handoff`, `plugin`, and clients remain forbidden). `gopher-lua` is confined to `internal/daemon/plugin/...`, and only `internal/daemon` may import `internal/daemon/plugin/...`. Direct imports of `github.com/modelcontextprotocol/go-sdk` are confined to `internal/daemon/mcp/...`. Test helpers (`internal/require`, `internal/secure/securetest`) are forbidden in production packages. |
 | Neutral daemon core | `internal/daemon/driver`, `internal/daemon/execution`, and `internal/daemon/catalog` cannot import `backend` or `session` (even transitively), and an AST check forbids constructing raw `"type"` map wire envelopes in neutral packages. |
@@ -128,7 +128,7 @@ Writer lifetime is completely decoupled from client subscriptions: unsubscribing
 
 ## Local MCP server (ask_question)
 
-Mogu provides a shared backend-agnostic questionnaire state machine (`internal/daemon/backend/questionnaire/form.go`) reused across all native backends, and keeps a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/httpmcp/service.go`, `internal/daemon/mcp.go`) supplying local MCP tools to writers (currently `ask_question`, wired on Pi and Codex).
+Mogu provides a shared backend-agnostic questionnaire state machine (`internal/daemon/backend/questionnaire/form.go`) reused across all native backends, and keeps a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/service.go`, `internal/daemon/mcp.go`) supplying local MCP tools to writers (currently `ask_question`, wired on Pi and Codex).
 
 ### Transport and security
 
@@ -139,7 +139,7 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 
 ### Question contract and pump
 
-`internal/daemon/backend/questionnaire/form.go` unifies single-question direct submission, multi-question page switching, answer validation, and review; on the MCP side, `internal/daemon/mcp/askquestion/question.go` registers `ask_question`, driven through the `Inbox` pump in `internal/daemon/backend/questionnaire/questions.go`:
+`internal/daemon/backend/questionnaire/form.go` unifies single-question direct submission, multi-question page switching, answer validation, and review; on the MCP side, `internal/daemon/mcp/question.go` registers `ask_question`, driven through the `Inbox` pump in `internal/daemon/backend/questionnaire/questions.go`:
 
 | Aspect | Contract |
 | --- | --- |

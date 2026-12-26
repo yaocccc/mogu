@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { t } from '@/lib/i18n'
-import { Logo, Region } from '@/ui'
+import { Logo } from '@/ui'
+import DaemonConnect from '@/features/daemons/DaemonConnect.vue'
 
 /**
  * Shown while no daemon is connected: the saved daemons and why the last
@@ -17,7 +18,7 @@ import { Logo, Region } from '@/ui'
         <h1 class="text-2xl font-semibold tracking-tight">Mogu</h1>
         <p class="text-sm text-muted">{{ t('Connect to a running mogud.', '连接到正在运行的 mogud。') }}</p>
       </div>
-      <Region id="connect" single />
+      <DaemonConnect />
       <p class="mt-5 text-center text-xs leading-relaxed text-dim">
         {{
           t(

@@ -2,7 +2,8 @@
 import { computed } from 'vue'
 import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
-import { messageActions, type MessageAction } from '@/ext'
+import type { MessageAction } from '@/ext'
+import { messageActions } from './actions'
 import { Icon } from '@/ui'
 
 /** Hover actions of a message (Copy, Fork from here, … registered by features). */

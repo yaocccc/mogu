@@ -35,8 +35,7 @@ type State struct {
 	MessageCount     int
 	Busy, Compacting bool
 	historyState
-	runActive   bool
-	loadedState bool
+	runActive bool
 }
 
 // Native history and its transient overlays are adopted together. The
@@ -52,7 +51,6 @@ type historyState struct {
 	pathIDs      map[string]bool
 	serial       uint64
 	active       string
-	explicitLeaf bool
 
 	persistedTools map[string]bool // immutable for the lifetime of records
 

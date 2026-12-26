@@ -10,7 +10,8 @@ import { narrow } from '@/lib/media'
 import { displayPath } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { t } from '@/lib/i18n'
-import { Icon, IconButton, Region, Spinner } from '@/ui'
+import { Icon, IconButton, Spinner } from '@/ui'
+import HeaderStatus from '@/features/composer/HeaderStatus.vue'
 import SessionSummary from '@/features/plugins/SessionSummary.vue'
 import HeaderMenu from './HeaderMenu.vue'
 
@@ -119,7 +120,7 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       <Spinner v-if="opening" />
       {{ state }}
     </span>
-    <Region v-if="showSession" id="header.context" single :tab="tab" />
+    <HeaderStatus v-if="showSession" :tab="tab" />
     <SessionSummary :obscured="!showSession" />
   </header>
 </template>

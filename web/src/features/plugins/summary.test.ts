@@ -46,7 +46,7 @@ async function setup(pluginWidgets: unknown = [widget]) {
   await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, items('first')))
   const Header = (await import('@/shell/MainHeader.vue')).default
   const mountHeader = () => header = mount(Header, { attachTo: document.body, global: {
-    stubs: { HeaderMenu: { template: '<div><slot /></div>' }, Region: true },
+    stubs: { HeaderMenu: { template: '<div><slot /></div>' }, HeaderStatus: true },
   } })
   const w = mountHeader()
   const socket = env.sock()

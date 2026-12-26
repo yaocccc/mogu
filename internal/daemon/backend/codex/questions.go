@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
@@ -98,18 +97,7 @@ func visible(s string) bool {
 }
 
 func validQuestionText(s string, limit int, multiline bool) bool {
-	if len(s) > limit || !utf8.ValidString(s) {
-		return false
-	}
-	for _, r := range s {
-		if multiline && (r == '\n' || r == '\r' || r == '\t') {
-			continue
-		}
-		if unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
-			return false
-		}
-	}
-	return true
+	return questionnaire.ValidText(s, limit, multiline)
 }
 func safePath(s string) bool { return visiblePath(s) && filepath.IsAbs(s) && filepath.Clean(s) == s }
 

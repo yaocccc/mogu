@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"slices"
 
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
@@ -12,27 +11,6 @@ import (
 // SnapshotPreparation carries route-level options for off-loop history reads.
 type SnapshotPreparation struct {
 	Request shared.SnapshotPreparation
-}
-
-// PreparedSnapshot is a single snapshot result, not a cache. Its internals are
-// private so callers cannot mutate records while another goroutine applies it.
-type PreparedSnapshot struct {
-	parsed          *parsedBranch
-	stateData       *stateFields
-	statsData       json.RawMessage
-	provider, model string
-	thinking        *string
-	activity        NativeActivity
-	preview         *previewMetadata
-}
-
-// LiveSettings reads only fields explicitly supplied by get_state, never
-// inherited metadata from the previous projection or a disk preview.
-func (p *PreparedSnapshot) LiveSettings() (provider, model, thinking string, ok bool) {
-	if p.model == "" || p.thinking == nil {
-		return "", "", "", false
-	}
-	return p.provider, p.model, *p.thinking, true
 }
 
 type uniqueField[T any] struct {
@@ -76,96 +54,32 @@ func (a NativeActivity) Idle() bool {
 		*a.PendingMessageCount.value == 0 && !bool(a.Steering.value || a.FollowUp.value)
 }
 
-func (p *PreparedSnapshot) Activity() NativeActivity { return p.activity }
-
-func (p *PreparedSnapshot) readEvidence(raw json.RawMessage) {
-	if json.Unmarshal(raw, &p.activity) != nil {
-		p.activity = NativeActivity{}
-	}
-	var v struct {
-		Model uniqueField[struct {
-			Provider, ID uniqueField[string]
-		}]
-		ThinkingLevel uniqueField[*string]
-	}
-	if json.Unmarshal(raw, &v) == nil {
-		p.provider, p.model, p.thinking = v.Model.value.Provider.value, v.Model.value.ID.value, v.ThinkingLevel.value
-	}
+// PreviewInfo is read-only metadata extracted from a Pi JSONL session file
+// without building display items.
+type PreviewInfo struct {
+	Model    ModelInfo
+	Thinking string
+	Stats    Stats
+	Gap      bool
 }
 
-func (p *PreparedSnapshot) HasEntries() bool { return p.parsed != nil }
-
-// Prepare parses and constructs record-local presentation off the event loop.
-// A stats error can accompany a valid result; an invalid state/history cannot.
-func (p SnapshotPreparation) Prepare(state, entries, stats json.RawMessage) (*PreparedSnapshot, error) {
-	var next State
-	out := &PreparedSnapshot{statsData: slices.Clone(stats)}
-	if len(state) > 0 {
-		out.stateData = new(stateFields)
-		if err := json.Unmarshal(state, out.stateData); err != nil {
-			return nil, err
-		}
-		next.applyState(*out.stateData)
-		out.readEvidence(state)
-	}
-	if len(entries) > 0 {
-		parsed, err := parsedSnapshot(entries, next.ID)
-		if err != nil {
-			return nil, err
-		}
-		out.parsed = parsed
-	}
-	var err error
-	if len(stats) > 0 {
-		err = next.LoadStats(stats)
-	}
-	return out, err
-}
-
-// PrepareFile prepares a read-only native history preview without encoding and
-// reparsing a get_entries envelope. It provides no backend authority;
-// callers must still validate the captured owner and revision before applying.
-func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot, error) {
+// PreviewFileMetadata validates a Pi session file's active branch and extracts
+// recorded model, thinking level and usage stats without projecting items.
+func PreviewFileMetadata(path string) (Header, PreviewInfo, error) {
 	header, history, err := readPreviewHistory(path)
 	if err != nil {
-		return header, nil, err
+		return header, PreviewInfo{}, err
 	}
-	// Let branch decoding supply the preview fields without a second pass
-	// over active message bodies. Other branches need only the cheap summary.
 	entries := history.entries
-	parsed, err := snapshotFromEntries(entries, history.leaf, true, true)
+	parsed, err := snapshotFromEntries(entries, history.leaf, false, true)
 	if err != nil {
-		return header, nil, err
+		return header, PreviewInfo{}, err
 	}
-	parsed.gap = history.incomplete
-	out := &PreparedSnapshot{parsed: parsed, preview: preparePreviewMetadata(entries, parsed)}
-	return header, out, nil
-}
-
-// ApplySnapshot adopts prepared history and refreshes owner metadata.
-func (s *State) ApplySnapshot(p *PreparedSnapshot) {
-	if p == nil {
-		return
-	}
-	// Adopt only history fields from the prepared snapshot. Small metadata is
-	// applied to the current owner, preserving fields omitted by endpoints.
-	next := *s
-	if p.stateData != nil {
-		next.applyState(*p.stateData)
-	}
-	if len(p.statsData) > 0 {
-		_ = next.LoadStats(p.statsData)
-	}
-	if p.preview != nil {
-		// Only PrepareFile supplies historical metadata. RPC snapshots retain
-		// get_state/get_session_stats authority, even with older model entries.
-		next.Model, next.Thinking, next.Stats = p.preview.model, p.preview.thinking, p.preview.stats
-		if tokens := next.Stats.ContextTokens; tokens != nil {
-			next.Stats.ContextTokens = new(*tokens)
-		}
-	}
-	if p.parsed != nil {
-		next.loadParsedEntries(p.parsed)
-	}
-	*s = next
+	meta := preparePreviewMetadata(entries, parsed)
+	return header, PreviewInfo{
+		Model:    meta.model,
+		Thinking: meta.thinking,
+		Stats:    meta.stats,
+		Gap:      history.incomplete,
+	}, nil
 }

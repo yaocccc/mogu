@@ -26,15 +26,15 @@ Mogu 采用「改动了什么，就验证什么」的统一策略，取消人工
 
 | 场景 | 执行命令 | 覆盖范围与触发规则 |
 | --- | --- | --- |
-| 日常开发与 PR | `make test`（多笔提交用 `make test BASE=main`） | 由 [`tests/test-changed.sh`](../tests/test-changed.sh) 调用 [`tests/test-plan.py`](../tests/test-plan.py)（使用 `--format shell`，同时支持 `--format text`、`json`、`github-output`）分析 Git Diff（含新增、删除、重命名与未跟踪文件）自动决定：文档改动跑 `tests/check-docs.py`；测试设施改动跑 `tests/test-infra.sh`；Go 按文件/符号映射聚焦至用例级或包级并扩展传递反向依赖与 `internal/archtest`；并发与会话生命周期相关改动自动开启 `-race`；Web 跑 `vitest related` + 静态守卫 + `npm run typecheck`；仅运行受影响的 `e2e/*.spec.mjs`。无法确定影响范围时保守扩大至整包或全量。 |
+| 日常开发与 PR | `make test`（多笔提交用 `make test BASE=main`） | 由 [`tests/test-changed.sh`](../tests/test-changed.sh) 调用 [`tests/test-plan.py`](../tests/test-plan.py)（使用 `--format shell`，同时支持 `--format text`、`json`、`github-output`）分析 Git Diff（含新增、删除、重命名与未跟踪文件）自动决定：文档改动跑 `tests/check-docs.py`；测试设施改动跑 `tests/test-infra.sh`；Go 按包级扩展传递反向依赖与 `internal/archtest`；并发与会话生命周期相关改动自动开启 `-race`；Web 跑 `vitest related` + 静态守卫 + `npm run typecheck`；仅运行受影响的 `e2e/*.spec.mjs`。无法确定影响范围时保守扩大至全量。 |
 | 预览测试计划 | `make test PLAN=1`（可配 `BASE=main`） | 仅打印测试计划、所选检查与原因，不执行任何测试。 |
 | 定向调试 | `make test PKG=... [RUN=...] [RACE=1]` | 直接调用 [`tests/go-test.sh`](../tests/go-test.sh) 在隔离沙箱中运行指定 Go 包或用例；Web 可直接在 `web/` 跑单文件 Vitest 或 `e2e/*.spec.mjs`。 |
 | 全量验证兜底 | `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全套门禁：`gofmt -l .`、在具备 >2 核且有 `taskset` 时并行重叠前置门禁（`go vet ./...`、`tests/check-docs.py`、`tests/test-infra.sh`、Web `npm test` → `npm run build`、`tests/first-run.sh`），以及拆分 CPU 并行执行的全量 `MOGU_E2E_SHOTS=0 npm run e2e` + 全量 Go `-race`。用于测试基础设施改动、发布前、主分支 `push` 与每日定时 CI。提交普通 PR 不强制本地执行。 |
 | 压力与复跑 | `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（开启 `MOGU_STRESS=1` 运行 Go 大突发/超大扫描/高密度布局 `-race` 用例及重型 Web E2E），或 `make test-stress PKG=... RUN=... REPEAT=10` 定向高频 `-race` 复跑。 |
 
 - **智能选择与保守兜底：**
-  - **Go 用例级与依赖选择：** 仅修改 `*_test.go` 且不涉及共享辅助/初始化时，只运行对应顶层用例且不扩展反向依赖；修改大型包（`internal/daemon`、`internal/tui`、`internal/daemon/backend/codex`、`internal/daemon/backend/pi`）中的局部生产文件时，结合文件名族、符号引用与协议常量引用聚焦至受影响用例；核心共享文件、删除文件或包被整体删除时保守扩大至整包或全量 `./...`。任何 Go 改动均附带 `./internal/archtest`。
-  - **自动 `-race` 判定：** 修改并发/生命周期核心包（如 `execution`、`session`、`catalog`、`handoff`、`mcp`、`driver`、`plugin`、`quota`、`pi/runtime`、`pi/pirpc`、`codex/rpc`、`agy`、`agy/store`、`client`、`secure`）、`internal/daemon` 会话生命周期文件，或改动 Go 文件包含 `sync.*`、`sync/atomic`、`go` 协程、`make(chan`、`.wg.Go(`、`.ops.Go(`、`.Lock(` 时自动开启 `-race`；其余纯渲染/解析/配置改动跑标准测试。可用 `RACE=1` 或 `RACE=0` 显式覆盖。
+  - **Go 包级与依赖选择：** 仅修改 `*_test.go` 时只运行对应包且不扩展反向依赖；修改生产 Go 文件时通过 `go list` 扩展传递反向依赖；包被整体删除或共享测试基础设施变动时保守扩大至全量 `./...`。任何 Go 改动均附带 `./internal/archtest`。
+  - **自动 `-race` 判定：** 修改并发/生命周期核心包（如 `execution`、`session`、`catalog`、`handoff`、`mcp`、`driver`、`plugin`、`quota`、`pi/runtime`、`codex/rpc`、`stdiorpc`、`agy`、`agy/store`、`client`、`secure`）、`internal/daemon` 会话生命周期文件，或改动 Go 文件包含 `sync.*`、`sync/atomic`、`go` 协程、`make(chan`、`.wg.Go(`、`.ops.Go(`、`.Lock(` 时自动开启 `-race`；其余纯渲染/解析/配置改动跑标准测试。可用 `RACE=1` 或 `RACE=0` 显式覆盖。
   - **Web 与跨模块映射：** Web 源码走 `vitest related`（无匹配时保守回退全量 `npm test`）并附带静态守卫（`security.test.ts`、`backend-boundary.test.ts`、`themes.test.ts`）与 `npm run typecheck`；纯 CSS/单测跳过无关类型检查或 E2E；改 `internal/proto`、`internal/view`、`internal/daemon/backend/*.go`、`examples/plugins/*.lua` 或共享夹具时自动联动文档、契约/边界测试及受影响 E2E。删除或重命名文件时同时按旧路径与新路径评估影响并保守扩大。
 
 ## Make 入口与 CPU 预算

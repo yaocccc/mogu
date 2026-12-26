@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -15,8 +16,9 @@ func TestUniqueNestedKeys(t *testing.T) {
 		`{"\u0061":1,"b":2}`,
 		strings.Repeat("[", 256) + "0" + strings.Repeat("]", 256),
 	} {
-		if err := uniqueObjects(t.Context(), []byte(valid)); err != nil {
-			t.Errorf("unexpected rejection: %q", valid)
+		var dst any
+		if err := DecodeUnique(t.Context(), json.RawMessage(valid), &dst); err != nil {
+			t.Errorf("unexpected rejection: %q: %v", valid, err)
 		}
 	}
 	for _, invalid := range []string{
@@ -26,7 +28,8 @@ func TestUniqueNestedKeys(t *testing.T) {
 		"{\"a\":\"\xff\"}",
 		strings.Repeat("[", 257) + "0" + strings.Repeat("]", 257),
 	} {
-		if err := uniqueObjects(t.Context(), []byte(invalid)); !errors.Is(err, driver.ErrHistory) {
+		var dst any
+		if err := DecodeUnique(t.Context(), json.RawMessage(invalid), &dst); !errors.Is(err, driver.ErrHistory) {
 			t.Errorf("accepted %q: %v", invalid, err)
 		}
 	}

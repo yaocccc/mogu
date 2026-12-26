@@ -196,7 +196,7 @@ func checkExitTail(t *testing.T, c *Client) {
 	}
 	// A consumer can be busy waiting for the reply until after native exit.
 	select {
-	case <-c.reaped:
+	case <-c.conn.Reaped():
 	case <-time.After(4 * time.Second):
 		t.Fatal("pending events delayed process cleanup")
 	}

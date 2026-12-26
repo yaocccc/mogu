@@ -109,38 +109,9 @@ if $run_go && want_scope go; then
 	if $go_full; then
 		echo "==> Go ($go_mode): ./..."
 		bash tests/go-test.sh "$go_mode" || status=$?
-	else
-		fallback_pkgs=()
-		for i in "${!go_focused_pkgs[@]}"; do
-			pkg=${go_focused_pkgs[i]}
-			pat=${go_focused_pats[i]}
-			echo "==> Go ($go_mode, focused): $pkg -run '$pat'"
-			markers=''
-			if RUN=$pat bash tests/go-test.sh "$go_mode" "$pkg" |
-				while IFS= read -r line || [[ -n $line ]]; do
-					printf '%s\n' "$line"
-					if [[ $line == *'[no test'* ]]; then markers+="$line"$'\n'; fi
-				done; then
-				while read -r result _ details; do
-					if [[ $result == '?' && $details == '[no test files]' ]]; then
-						echo "Go: no buildable tests in $pkg; check build constraints." >&2
-						status=1
-					elif [[ $result == ok && $details == *'[no tests to run]'* ]]; then
-						echo "Go: no matching tests in $pkg; running the whole package."
-						fallback_pkgs+=("$pkg")
-					fi
-				done <<<"$markers"
-			else
-				status=$?
-			fi
-		done
-		if ((${#fallback_pkgs[@]})); then
-			go_whole_pkgs+=("${fallback_pkgs[@]}")
-		fi
-		if ((${#go_whole_pkgs[@]})); then
-			echo "==> Go ($go_mode): ${go_whole_pkgs[*]}"
-			bash tests/go-test.sh "$go_mode" "${go_whole_pkgs[@]}" || status=$?
-		fi
+	elif ((${#go_whole_pkgs[@]})); then
+		echo "==> Go ($go_mode): ${go_whole_pkgs[*]}"
+		bash tests/go-test.sh "$go_mode" "${go_whole_pkgs[@]}" || status=$?
 	fi
 fi
 

@@ -220,9 +220,6 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
 
     <!-- the form -->
     <template v-else>
-      <div v-if="daemons.legacyLink" class="rounded-lg bg-warning-soft px-3 py-2 text-[13px] text-warning" data-testid="pair-legacy-link">
-        {{ t('Links with a token are no longer accepted; it was not used. Pair with mogud --pair instead.', '已不再接受带 token 的链接，其中的 token 未被使用。请改用 mogud --pair 配对。') }}
-      </div>
       <DaemonField ref="first" v-model="address" mono name="url" data-testid="connect-url"
         :label="t('Address or pairing link', '地址或配对链接')" :readonly="!!props.id"
         class="read-only:text-muted" :placeholder="DEFAULT_URL" />

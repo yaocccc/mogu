@@ -8,7 +8,8 @@ import { COLUMN_CLASS } from '@/ext'
 import { narrow } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
-import { Icon, Region } from '@/ui'
+import { Icon } from '@/ui'
+import TaskMetrics from '@/features/composer/TaskMetrics.vue'
 import { timeOf, workingParts } from '@/lib/working'
 
 /**
@@ -87,7 +88,7 @@ const line = computed<Line>(() => {
   </div>
   <div v-else-if="narrow && isBusy(tab)" class="min-w-0 shrink-0" :class="COLUMN_CLASS" data-testid="task-row">
     <div class="px-1 py-0.5">
-      <Region id="composer.metrics" single :tab="tab" />
+      <TaskMetrics :tab="tab" />
     </div>
   </div>
 </template>

@@ -2,8 +2,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 import { MoguError } from '@/protocol/errors'
 import { Codes, HandoffReasons, Methods, type ModelRoute, type SessionHandoffResult } from '@/protocol/types'
 import { findCommand, runCommand } from '@/ext'
+import { installFeatures } from '@/features'
 import { closeLayer, ui } from '@/stores/ui'
-import { install } from './index'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { sessions, type Tab } from '@/stores/sessions'
@@ -90,7 +90,7 @@ function deps(result: () => Promise<SessionHandoffResult>, over: Partial<Handoff
   return d as typeof d & HandoffDeps
 }
 
-beforeAll(install)
+beforeAll(installFeatures)
 beforeEach(() => {
   connection.state = 'open'
   language.value = 'en'

@@ -15,7 +15,7 @@ func TestMultiBackendPendingRPCReclamation(t *testing.T) {
 	p := sandbox(t)
 	p.open(t)
 	c := p.c
-	pid := c.cmd.Process.Pid
+	pid := c.conn.PID()
 	type outcome struct {
 		written bool
 		err     error

@@ -43,7 +43,7 @@ func TestMessageBackgroundAdaptsToTheme(t *testing.T) {
 			}
 		}
 	}
-	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle3, config.MessageStylePane} {
+	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle3} {
 		theme := config.Theme{MessageStyle: style, Text: "#ffffff"}
 		require.Thatf(t, messageBackground("user", theme) == "" && messageBackground("tool", theme) == "", "%q painted", style)
 	}

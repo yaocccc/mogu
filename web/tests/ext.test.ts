@@ -3,67 +3,46 @@ import { defineComponent } from 'vue'
 import {
   COLUMN_CLASS,
   commands,
-  messageActions,
   parseCommand,
-  regionComponents,
   registerCommand,
-  registerMessageAction,
-  registerRegion,
-  registerSettingsSection,
-  registerToolCard,
-  resolveToolCard,
   runCommand,
-  settingsSections,
   type Unregister,
 } from '@/ext'
+import DisplayCard from '@/features/plugins/DisplayCard.vue'
+import FileCard from '@/features/tools/FileCard.vue'
+import OutputCard from '@/features/tools/OutputCard.vue'
+import { overrideToolCard, resolveToolCard } from '@/features/tools/resolve'
+import { messageActions } from '@/features/transcript/actions'
 import type { Item } from '@/protocol/types'
 
-const A = defineComponent({ name: 'A', render: () => null })
-const B = defineComponent({ name: 'B', render: () => null })
-const C = defineComponent({ name: 'C', render: () => null })
+const Custom = defineComponent({ name: 'Custom', render: () => null })
 let undo: Unregister[] = []
 afterEach(() => {
   undo.forEach((u) => u())
   undo = []
 })
-const tool = (name: string, details?: unknown): Item => ({ id: 't', role: 'tool', toolName: name, details })
+const tool = (name: string, extra: Partial<Item> = {}): Item => ({ id: 't', role: 'tool', toolName: name, ...extra })
 
-describe('extension registries', () => {
-  it('resolves tool cards by matcher, name, then fallback', () => {
-    undo.push(registerToolCard('*', { card: A }))
-    undo.push(registerToolCard('example', { card: B }))
-    undo.push(registerToolCard('example', { card: C, match: (i) => (i.details as { kind?: string })?.kind === 'example-ui' }))
-    expect(resolveToolCard(tool('bash'))?.card).toBe(A)
-    expect(resolveToolCard(tool('example'))?.card).toBe(B)
-    expect(resolveToolCard(tool('example', { kind: 'example-ui' }))?.card).toBe(C)
+describe('extension points', () => {
+  it('resolves built-in tool cards, plugin displays, and test overrides', () => {
+    expect(resolveToolCard(tool('bash')).card).toBe(OutputCard)
+    expect(resolveToolCard(tool('read')).card).toBe(FileCard)
+    expect(resolveToolCard(tool('edit')).card).toBe(FileCard)
+    expect(resolveToolCard(tool('read', { display: { plugin: 'demo' } })).card).toBe(DisplayCard)
+    undo.push(overrideToolCard('bash', { card: Custom }))
+    expect(resolveToolCard(tool('bash')).card).toBe(Custom)
     undo.pop()!()
-    expect(resolveToolCard(tool('example', { kind: 'example-ui' }))?.card).toBe(B)
+    expect(resolveToolCard(tool('bash')).card).toBe(OutputCard)
   })
 
-  it('orders message actions and applies when()', () => {
-    undo.push(registerMessageAction('user', { id: 'b', label: () => 'B', order: 2, run: () => {} }))
-    undo.push(registerMessageAction('*', { id: 'a', label: () => 'A', order: 1, run: () => {} }))
-    undo.push(registerMessageAction('user', { id: 'x', label: () => 'X', when: () => false, run: () => {} }))
-    const ctx = { item: { id: '1', role: 'user' }, index: 0, tab: null, session: 's', readonly: false }
-    expect(messageActions(ctx).map((a) => a.id)).toEqual(['a', 'b'])
-    expect(messageActions({ ...ctx, item: { id: '2', role: 'assistant' } }).map((a) => a.id)).toEqual(['a'])
+  it('lists applicable message actions in order', () => {
+    const base = { index: 0, tab: null, session: 's', readonly: false }
+    expect(messageActions({ ...base, item: { id: '1', role: 'user', text: 'hi' } }).map((a) => a.id)).toEqual(['copy'])
+    expect(messageActions({ ...base, item: { id: '2', role: 'assistant', text: 'ok' } }).map((a) => a.id)).toEqual(['copy'])
+    expect(messageActions({ ...base, item: { id: '3', role: 'tool', text: 'out' } })).toEqual([])
   })
 
-  it('lists region components in order and honours when()', () => {
-    let show = false
-    undo.push(registerRegion('overlay', B, { order: 2 }))
-    undo.push(registerRegion('overlay', A, { order: 1 }))
-    undo.push(registerRegion('overlay', C, { when: () => show }))
-    expect(regionComponents('overlay')).toEqual([A, B])
-    show = true
-    expect(regionComponents('overlay')).toEqual([C, A, B])
-  })
-
-  it('lists everything registered for transcript.after, in order', () => {
-    undo.push(registerRegion('transcript.after', B, { order: 5 }))
-    undo.push(registerRegion('transcript.after', A))
-    expect(regionComponents('transcript.after')).toEqual([A, B])
-    // The shared column is part of the contract.
+  it('keeps the shared column width contract', () => {
     expect(COLUMN_CLASS).toContain('var(--mg-column')
   })
 
@@ -77,12 +56,5 @@ describe('extension registries', () => {
     expect(runCommand('/new  a b ', null)).toBe(true)
     expect(ran).toEqual(['later'])
     expect(runCommand('/compact', null)).toBe(false)
-  })
-
-  it('keeps one settings section per id', () => {
-    undo.push(registerSettingsSection({ id: 's', title: () => 'one', component: A, order: 1 }))
-    undo.push(registerSettingsSection({ id: 's', title: () => 'two', component: B, order: 1 }))
-    undo.push(registerSettingsSection({ id: 'r', title: () => 'r', component: C, order: 0 }))
-    expect(settingsSections().map((s) => s.title())).toEqual(['r', 'two'])
   })
 })

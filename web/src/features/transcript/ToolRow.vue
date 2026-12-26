@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, provide } from 'vue'
-import { resolveToolCard, type ToolCardProps } from '@/ext'
+import type { ToolCardProps } from '@/ext'
+import { resolveToolCard } from '@/features/tools/resolve'
 import { seconds } from '@/lib/codemode'
 import { tokenBadge, toolPreview } from '@/lib/format'
 import { finite, obj } from '@/lib/values'

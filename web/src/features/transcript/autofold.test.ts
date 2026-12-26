@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, inject, nextTick } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import type { Item } from '@/protocol/types'
-import { registerToolCard, type ToolCardProps, type Unregister } from '@/ext'
+import type { ToolCardProps, Unregister } from '@/ext'
+import { overrideToolCard } from '@/features/tools/resolve'
 import { language } from '@/lib/i18n'
 import { connection } from '@/stores/connection'
 import ToolFrame from '@/ui/ToolFrame.vue'
@@ -26,7 +27,7 @@ beforeEach(() => {
   vi.useFakeTimers()
   language.value = 'en'
   connection.state = 'open'
-  undo.push(registerToolCard('*', { card: Probe }))
+  undo.push(overrideToolCard('*', { card: Probe }))
 })
 afterEach(() => {
   w?.unmount()
@@ -74,7 +75,7 @@ describe('long tool groups', () => {
         return () => h(ToolFrame, { name: p.item.id, status: 'done', icon: 'tool', open: fold.open.value, onToggle: fold.toggle })
       },
     })
-    undo.push(registerToolCard('read', { card: Card }))
+    undo.push(overrideToolCard('read', { card: Card }))
     const first = { ...calls[0], details: { durationMs: 2300 }, estimatedTokens: 1000 }
     const g = group([first, ...calls.slice(1, 4)])
     await g.get('[data-testid="tool-group-toggle"]').trigger('click')

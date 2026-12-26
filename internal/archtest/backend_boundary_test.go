@@ -18,7 +18,7 @@ import (
 // Only these test entry points assemble native fixtures. Match exact packages,
 // not trees: new backend subpackages are private to the backend layer by default.
 var fixtureImports = map[string][]string{
-	"internal/daemon/native_assembly_test.go":           {"pi", "pi/activity", "pi/pirpc", "pi/runtime", "pi/session"},
+	"internal/daemon/native_assembly_test.go":           {"pi", "pi/activity", "pi/runtime", "pi/session"},
 	"internal/daemon/wire_assembly_test.go":             {"pi", "codex"},
 	"internal/daemon/session/activity_assembly_test.go": {"pi/activity", "codex/activity"},
 }

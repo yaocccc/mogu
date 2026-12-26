@@ -5,16 +5,15 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/stdiorpc"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestClientPumpCompactsQueueAndMergesDeltas(t *testing.T) {
 	c := &Client{
+		conn:     stdiorpc.NewPipe(nil, nil, codexConnOpts()),
 		events:   make(chan Event, 1),
 		incoming: make(chan Event),
-		done:     make(chan struct{}),
-		discard:  make(chan struct{}),
-		err:      ErrClosed,
 	}
 	pumpDone := make(chan struct{})
 	go func() {
@@ -35,7 +34,7 @@ func TestClientPumpCompactsQueueAndMergesDeltas(t *testing.T) {
 	c.incoming <- Event{Method: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"t","turnId":"u","itemId":"m","delta":"hello "}`)}
 	c.incoming <- Event{Method: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"t","turnId":"u","itemId":"m","delta":"world"}`)}
 	c.incoming <- Event{Method: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"t","turnId":"u","itemId":"m","delta":"!"}`)}
-	close(c.done)
+	c.conn.Stop(ErrClosed)
 
 	var combined string
 	for ev := range c.events {

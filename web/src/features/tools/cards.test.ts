@@ -1,20 +1,17 @@
 // @vitest-environment jsdom
 // jsdom: highlighted code goes through DOMPurify (see tests/markdown.test.ts).
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h, provide, reactive, type Component } from 'vue'
 import type { Item } from '@/protocol/types'
-import { resolveToolCard } from '@/ext'
+import { resolveToolCard } from './resolve'
 import { toolRowKey } from '@/ui/ToolFrame.vue'
 import { language } from '@/lib/i18n'
 import { closeInspector, ui } from '@/stores/ui'
-import { install } from './index'
 import GenericToolDetail from './GenericToolDetail.vue'
 import OutputView from './OutputView.vue'
 import { _languagesSettled, languageVersion } from '@/lib/highlight'
 
-// The cards register through the shared registries, once for this file.
-beforeAll(() => install())
 beforeEach(() => {
   language.value = 'en'
 })

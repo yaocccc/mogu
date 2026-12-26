@@ -66,6 +66,7 @@ var rules = []rule{
 	{From: daemonPath + "backend/activity", Allow: []string{}, Reason: "shared JSONL activity readers are independent of adapters and daemon state"},
 	{From: daemonPath + "backend/fsutil", Allow: []string{}, Reason: "shared root-safe file and digest helpers are independent of adapters and daemon state"},
 	{From: daemonPath + "backend/procutil", Allow: []string{}, Reason: "shared process-group lifecycle helpers are independent of adapters and daemon state"},
+	{From: daemonPath + "backend/stdiorpc", Allow: []string{daemonPath + "backend/procutil"}, Reason: "shared stdio RPC transport depends only on procutil"},
 	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
 		Reason: "handoff selection and prefix verification are independent of adapters and storage"},
 	{From: "github.com/yaocccc/mogu/examples/...", Allow: []string{},
@@ -250,108 +251,5 @@ func TestDependencyDirection(t *testing.T) {
 				t.Errorf("%s must not depend on %s\n  rule: %s", root, v, r.Reason)
 			}
 		}
-	}
-}
-
-func TestDriverRejectsStorageThroughWrapper(t *testing.T) {
-	root := module + "/internal/daemon/driver/drivertest"
-	for _, dep := range []string{module + "/internal/daemon/catalog", "modernc.org/sqlite"} {
-		g := graph{root: {"wrapper"}, "wrapper": {dep}}
-		got := violations(g, root, driverRule)
-		if !matches(driverRule.From, root) || len(got) != 1 || !strings.HasSuffix(got[0], root+" -> wrapper -> "+dep) {
-			t.Errorf("driver closure should reject %s via wrapper; got %q", dep, got)
-		}
-	}
-}
-
-func TestPluginImportBoundary(t *testing.T) {
-	for _, c := range []struct {
-		pkg, imp string
-		ok       bool
-	}{
-		{pluginPath, luaPath, true},
-		{pluginPath + "/sub", luaPath + "/parse", true},
-		{module + "/internal/daemon", pluginPath, true},
-		{pluginPath + "/sub", pluginPath, true},
-		{module + "/internal/daemon", luaPath, false},
-		{module + "/internal/daemon/session", pluginPath, false},
-		{module + "/cmd/mogud", pluginPath, false},
-		{module + "/internal/daemon/pluginx", luaPath, false},
-	} {
-		if got := directImportViolation(c.pkg, c.imp) == ""; got != c.ok {
-			t.Errorf("%s -> %s allowed=%v, want %v", c.pkg, c.imp, got, c.ok)
-		}
-	}
-	r := rules[slices.IndexFunc(rules, func(r rule) bool { return r.From == pluginPath+"/..." })]
-	g := graph{pluginPath: {"wrapper"}, "wrapper": {module + "/internal/proto"}}
-	if got := violations(g, pluginPath, r); len(got) != 1 {
-		t.Errorf("plugin closure should reject mogu packages via wrapper; got %q", got)
-	}
-}
-
-func TestSQLiteImportBoundary(t *testing.T) {
-	for _, c := range []struct {
-		pkg, imp string
-		ok       bool
-	}{
-		{catalogPath, sqlitePath, true},
-		{agyStorePath, sqlitePath, true},
-		{module + "/internal/daemon/backend/agy", sqlitePath, false},
-		{module + "/internal/daemon/backend/pi", sqlitePath, false},
-		{module + "/internal/daemon/backend/codex", sqlitePath, false},
-		{module + "/internal/daemon", sqlitePath, false},
-		{module + "/internal/daemon/driver", sqlitePath, false},
-		{mcpPath + "/httpmcp", mcpSDKPath + "/mcp", true},
-		{module + "/internal/daemon", mcpSDKPath + "/mcp", false},
-		{module + "/internal/daemon/backend/pi", mcpSDKPath + "/mcp", false},
-	} {
-		if got := directImportViolation(c.pkg, c.imp) == ""; got != c.ok {
-			t.Errorf("%s -> %s allowed=%v, want %v", c.pkg, c.imp, got, c.ok)
-		}
-	}
-}
-
-// TestViolationsDetected proves the checker reports forbidden packages,
-// including transitive ones, with the chain that starts at the root.
-func TestViolationsDetected(t *testing.T) {
-	g := graph{
-		"github.com/yaocccc/mogu/cmd/mogud":                     {"github.com/yaocccc/mogu/internal/daemon", "fmt"},
-		"github.com/yaocccc/mogu/internal/daemon":               {"github.com/yaocccc/mogu/internal/daemon/runtime", "github.com/yaocccc/mogu/internal/proto"},
-		"github.com/yaocccc/mogu/internal/daemon/runtime":       {"github.com/yaocccc/mogu/internal/client"},
-		"github.com/yaocccc/mogu/internal/client":               {"github.com/yaocccc/mogu/internal/proto"},
-		"github.com/yaocccc/mogu/internal/proto":                {"github.com/yaocccc/mogu/internal/view", "github.com/yaocccc/mogu/internal/endpoint"},
-		"github.com/yaocccc/mogu/internal/view":                 {},
-		"github.com/yaocccc/mogu/internal/endpoint":             {},
-		"github.com/yaocccc/mogu/internal/tuix":                 {},
-		"charm.land/bubbletea/v2":                               {},
-		"github.com/yaocccc/mogu/internal/daemon/session":       {"charm.land/bubbletea/v2"},
-		"github.com/yaocccc/mogu/internal/daemon/runtime/extra": {},
-	}
-	g["github.com/yaocccc/mogu/internal/daemon"] = append(g["github.com/yaocccc/mogu/internal/daemon"], "github.com/yaocccc/mogu/internal/daemon/session", "github.com/yaocccc/mogu/internal/tuix")
-
-	got := violations(g, "github.com/yaocccc/mogu/cmd/mogud", rules[2])
-	want := []string{
-		"github.com/yaocccc/mogu/internal/client (denied github.com/yaocccc/mogu/internal/client) via github.com/yaocccc/mogu/cmd/mogud -> github.com/yaocccc/mogu/internal/daemon -> github.com/yaocccc/mogu/internal/daemon/runtime -> github.com/yaocccc/mogu/internal/client",
-		"charm.land/bubbletea/v2 (denied charm.land/bubbletea) via github.com/yaocccc/mogu/cmd/mogud -> github.com/yaocccc/mogu/internal/daemon -> github.com/yaocccc/mogu/internal/daemon/session -> charm.land/bubbletea/v2",
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("violations:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-
-	// Allow-list: proto may reach view but not endpoint.
-	var proto rule
-	for _, r := range rules {
-		if r.From == "github.com/yaocccc/mogu/internal/proto" {
-			proto = r
-		}
-	}
-	got = violations(g, "github.com/yaocccc/mogu/internal/proto", proto)
-	if len(got) != 1 || !strings.HasPrefix(got[0], "github.com/yaocccc/mogu/internal/endpoint (not in allow-list") {
-		t.Fatalf("allow-list violations = %q", got)
-	}
-
-	// Prefixes are path components: internal/tuix is not internal/tui.
-	if covers("github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/tuix") || !covers("github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/tui/render") {
-		t.Fatal("covers must match whole path components")
 	}
 }

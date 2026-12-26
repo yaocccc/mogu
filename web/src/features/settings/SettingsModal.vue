@@ -1,17 +1,39 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
-import { settingsSections } from '@/ext'
+import { computed, nextTick, onMounted, ref, type Component } from 'vue'
 import { t } from '@/lib/i18n'
 import { Modal } from '@/ui'
+import DashboardSection from '@/features/dashboard/DashboardSection.vue'
+import AppearanceSection from './AppearanceSection.vue'
+import BackendToolsSection from './BackendToolsSection.vue'
+import ConnectionSection from './ConnectionSection.vue'
+import PluginsSection from './PluginsSection.vue'
+import SidebarSection from './SidebarSection.vue'
+import UsageSection from './UsageSection.vue'
+
+interface SettingsSection {
+  id: string
+  title: () => string
+  component: Component
+}
+
+const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+  { id: 'appearance', title: () => t('Appearance', '外观'), component: AppearanceSection },
+  { id: 'sidebar', title: () => t('Sidebar', '侧栏'), component: SidebarSection },
+  { id: 'dashboard', title: () => t('Dashboard', '首页'), component: DashboardSection },
+  { id: 'usage', title: () => t('Plan quota', '套餐额度'), component: UsageSection },
+  { id: 'backend-tools', title: () => t('Backend tools', '后端工具'), component: BackendToolsSection },
+  { id: 'plugins', title: () => t('Plugins', '插件'), component: PluginsSection },
+  { id: 'connection', title: () => t('Connection', '连接'), component: ConnectionSection },
+]
 
 /**
- * /setting: the registered settings sections as groups, one shown at a time
+ * /setting: settings sections as groups, one shown at a time
  * (a side list on wide screens, a scrolling tab row on phones). There is
  * nothing to confirm: each choice applies and is saved the moment it is
  * made, so closing (the ×, Esc or the backdrop) just closes.
  */
 const emit = defineEmits<{ close: [] }>()
-const sections = computed(() => settingsSections())
+const sections = computed(() => SETTINGS_SECTIONS)
 const picked = ref('')
 const current = computed(() => sections.value.find((s) => s.id === picked.value) ?? sections.value[0])
 const tabs = ref<HTMLElement | null>(null)

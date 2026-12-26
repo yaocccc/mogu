@@ -8,6 +8,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 
 ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 PID = os.getpid()
@@ -117,8 +118,14 @@ def entry(role, content, **extra):
     with STATE_LOCK:
         # Pi 1.10 persists the initial patch before the first user turn. It
         # belongs to get_entries and the file, not the stream of visible blocks.
-        if CONTEXT and role == 'user' and not any(e['type'] == 'message' for e in ENTRIES):
-            entry(**CONTEXT['system'])
+        if role == 'user' and not any(e['type'] == 'message' for e in ENTRIES):
+            if CONTEXT:
+                entry(**CONTEXT['system'])
+            elif (system := os.getenv('MOGU_TEST_PI_SYSTEM')) in ('1', 'unverified'):
+                # Nonempty system content is not a settings patch: the turn
+                # completes but cannot prove FirstUserAt.
+                body = 'unexpected content' if system == 'unverified' else ''
+                entry('system', body, sections={'identity': 'Fixture agent'})
         used = {item['id'] for item in ENTRIES}
         index = len(ENTRIES)
         while f'e{index}' in used:
@@ -150,9 +157,11 @@ if SESSION_FILE.exists() and SESSION_FILE.stat().st_size > 0:
     SESSION_ID = header['id']
 else:
     SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if os.getenv('MOGU_TEST_EMPTY_SESSION') == '1':
+        SESSION_ID = str(uuid.uuid4())
     persist({'type': 'session', 'version': 3, 'id': SESSION_ID, 'cwd': os.getcwd(),
              'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())})
-    if not CONTEXT:
+    if not CONTEXT and os.getenv('MOGU_TEST_EMPTY_SESSION') != '1':
         initial_history()
 
 
@@ -222,9 +231,8 @@ def controls():
                 continue
             if action.get('type') == 'fixture_invalid_frame':
                 with LOCK:
-                    # Bypass handoff_pi's JSON-aware stdout wrapper for this line only.
                     print(r'{"type":"extension_ui_request","id":"bad","method":"confirm","title":"demo-token\ invalid"}',
-                          file=sys.__stdout__, flush=True)
+                          flush=True)
                 continue
             if stream_release is not None and action.get('type') == 'fixture_release_stream':
                 stream_release.set()
@@ -481,6 +489,14 @@ try:
                 if not (ROOT / 'allow-abort-idle').exists():
                     data['isStreaming'] = True
                 (ROOT / 'abort-idle-probed').touch()
+            if (ROOT / 'change-writer').exists():
+                data['sessionId'] = 'different-session'
+            if 'MOGU_TEST_PI_STATE_THINKING' in os.environ:
+                level = os.environ['MOGU_TEST_PI_STATE_THINKING']
+                if level == 'omit':
+                    data.pop('thinkingLevel', None)
+                else:
+                    data['thinkingLevel'] = json.loads(level)
             if RPC_OVERRIDES:
                 override_state(data)
         elif typ == 'get_entries':
@@ -520,7 +536,10 @@ try:
         elif typ == 'get_commands':
             data = {'commands': [{'name': 'fixture-command', 'source': 'extension'}]}
         elif typ == 'get_available_models':
-            data = {'models': MODELS}
+            if os.getenv('MOGU_TEST_PI_TEXT_ONLY') == '1':
+                data = {'models': [dict(m, input=['text']) for m in MODELS]}
+            else:
+                data = {'models': MODELS}
         elif typ == 'get_available_thinking_levels':
             data = {'levels': model_levels(MODEL)}
         elif typ == 'set_thinking_level':
@@ -770,4 +789,10 @@ finally:
     if stream_cancel is not None:
         stream_cancel.set()
         stream.join()
+    if (ROOT / 'shorten-on-exit').exists() and SESSION_FILE.exists():
+        # Preserve a valid header and user on the same inode, lose the reply.
+        with SESSION_FILE.open('r+b') as stream:
+            stream.readline()
+            stream.readline()
+            stream.truncate(stream.tell())
     log('exit')

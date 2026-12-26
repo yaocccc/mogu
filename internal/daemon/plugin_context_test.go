@@ -117,6 +117,7 @@ func TestPluginSessionContext(t *testing.T) {
 			h, read = livePluginContextFixture(t)
 			h.installRouteHistory(pluginBranch(t, h.nativeRef.Key, strings.Replace(contextEntries, "Search files", "New search", 1)))
 			h.publish()
+			read(plugin.SnapshotExtension, "unsupported", nil)
 		}
 		raw := read(plugin.SnapshotContext, "", nil)
 		var got sessionStats

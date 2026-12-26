@@ -15,7 +15,8 @@ import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { baseName, oneLine, relativeTime, knownSummaryTitle, trimDir } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
-import { type MenuEntry, BrandIcon, Icon, IconButton, Region, Spinner, resolveBrandMark } from '@/ui'
+import { type MenuEntry, BrandIcon, Icon, IconButton, Spinner, resolveBrandMark } from '@/ui'
+import DaemonSwitcher from '@/features/daemons/DaemonSwitcher.vue'
 import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
@@ -489,7 +490,7 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
     </div>
 
     <footer ref="footer" class="@container mx-1 mt-1 flex shrink-0 items-center gap-1 border-t border-line py-1 max-md:mx-2 max-md:pb-2" data-testid="sidebar-footer">
-      <Region id="sidebar.daemon" single />
+      <DaemonSwitcher />
       <PluginFooter :max="barMax" class="mr-1" />
       <IconButton
         v-if="canSettings" icon="settings" :size="19" :label="t('Settings', '设置')"
