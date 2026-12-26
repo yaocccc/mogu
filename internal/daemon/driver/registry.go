@@ -29,7 +29,7 @@ const (
 // or binding can perform an operation. An unreported feature is unsupported.
 type Capabilities struct {
 	SetThinking, Images                          bool
-	Steer                                        bool // can pin an explicit input to the current native turn
+	Steer                                        bool // supports mid-turn input, not necessarily pinned to a turn ID
 	Compact, CompactInstructions, Fork, Commands bool
 	// Some owners require verified settings for commands and compaction.
 	RequireVerifiedSettings bool

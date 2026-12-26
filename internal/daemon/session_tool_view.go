@@ -18,7 +18,7 @@ func (s *Server) sessionToolView(p *peer, f proto.Frame) error {
 		return problem(proto.CodeBadRequest, "invalid tool view parameters")
 	}
 	h := s.lookupHandle(v.Session)
-	if h == nil || !h.deliver(p, f.ID, len(f.Params), toolViewNotFound(), func() {
+	if h == nil || !h.deliver(p, f, toolViewNotFound(), func() {
 		result, err := h.readToolView(p, v)
 		p.reply(f.ID, result, err)
 	}) {

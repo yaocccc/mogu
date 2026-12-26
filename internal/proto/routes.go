@@ -7,8 +7,6 @@ const (
 	MethodSessionHandoff         = "session.handoff"
 	MethodOperationsGet          = "operations.get"
 	MethodOperationsAcknowledge  = "operations.acknowledge"
-	MethodSessionCancelPending   = "session.cancelPending"
-	MethodSessionResumePending   = "session.resumePending"
 	EventSessionOperationChanged = "session.operationChanged"
 )
 
@@ -37,7 +35,6 @@ type SubmitParams struct {
 	Session     string       `json:"session"`
 	RouteID     string       `json:"routeId"`
 	OperationID string       `json:"operationId"`
-	Intent      string       `json:"intent"`
 	Text        string       `json:"text"`
 	Images      []view.Image `json:"images,omitempty"`
 }
@@ -50,7 +47,6 @@ type OperationStatus struct {
 	// operation advances. A receiver keeps the status with the larger Seq and
 	// ignores an older reply or event; 0 means the sender does not report it.
 	Seq           uint64 `json:"seq,omitempty"`
-	Intent        string `json:"intent,omitempty"`
 	NativeReceipt string `json:"nativeReceipt,omitempty"`
 	OperationID   string `json:"operationId"`
 	LogicalID     string `json:"logicalId"`
@@ -58,11 +54,13 @@ type OperationStatus struct {
 	RouteID       string `json:"routeId,omitempty"`
 	Thinking      string `json:"thinking,omitempty"`
 	Reason        string `json:"reason,omitempty"`
+	// Only affirmative proof of non-delivery permits restoring the input.
+	NotDelivered bool `json:"notDelivered,omitempty"`
 }
 
 // SessionHandoffParams prepares a read-only sanitized Markdown draft targeting
 // another backend instance. It never starts a destination writer, sends a
-// prompt, migrates queued inputs, or mutates the source session.
+// prompt, or mutates the source session.
 type SessionHandoffParams struct {
 	Session       string        `json:"session"`
 	TargetBackend string        `json:"targetBackend"`

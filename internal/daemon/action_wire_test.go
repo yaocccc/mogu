@@ -76,10 +76,8 @@ func TestUndeclaredActions(t *testing.T) {
 		require.That(t, len(p.journal("compact")) == beforeCompact+1, "plain compact on published session was not preserved")
 
 		e.submit(m.Session, e.pi, "active", "/controller-hold", "accepted")
-		in := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "later", Intent: "steer", Text: "unavailable"}
-		err = e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
-		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "unsupported_intent", err)
-		e.submit(m.Session, e.pi, "later", "after", "queued")
+		in := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "later", Text: "unavailable"}
+		requireSubmitBusy(e.w, in)
 		_, inputs := e.piCalls(t)
 		require.That(t, slices.Equal(inputs, []string{"first", "/controller-hold"}), inputs)
 	})
@@ -104,7 +102,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	w := recoveryPeer(t, f)
 	r := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil).Routes[0]
 	h := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: r.RouteID}).Session.Session
-	// Intents reflect the owner, not whether this tab has opened the model picker.
+	// Opening the model picker must not change the owner’s write eligibility.
 	waitFor(t, 3*time.Second, "delivery evidence", func() bool {
 		ready, _ := daemon.PresentationBurst(f.s, h)
 		return ready
@@ -112,16 +110,16 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	before := w.snapshot(h)
 	w.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, nil)
 	m := w.snapshot(h).Meta
-	require.That(t, slices.Equal(before.Meta.Intents, []string{"next"}) && slices.Equal(m.Intents, before.Meta.Intents),
-		"fetching the directory changed the owner’s allowed intents", before.Meta.Intents, m.Intents)
+	require.That(t, !before.Meta.ReadOnly && before.Meta.SwitchState == "" && m.SwitchState == before.Meta.SwitchState,
+		"fetching the directory changed write eligibility", before.Meta, m)
 	updates := decodedWireEvents[proto.Patch](t, w.events, proto.EventSessionPatch)
 	for _, p := range updates {
 		if p.Session == h && p.Revision > before.Revision {
 			require.NoError(t, before.Apply(p))
 		}
 	}
-	require.That(t, len(before.Meta.Intents) == 1 && before.Meta.Intents[0] == "next" &&
-		before.Meta.Actions == (proto.SessionActions{}), "missing or stale permission patch", before.Meta.Actions, before.Meta.Intents)
+	require.That(t, !before.Meta.ReadOnly && before.Meta.SwitchState == "" &&
+		before.Meta.Actions == (proto.SessionActions{}), "missing or stale permission patch", before.Meta)
 	require.That(t, m.Phase == proto.PhaseLive && !m.ReadOnly && m.Actions == (proto.SessionActions{}), m.Actions)
 	for _, method := range []string{proto.MethodSessionCompact, proto.MethodSessionCommands} {
 		w.fails(proto.CodeUnavailable, method, proto.SessionRef{Session: h})

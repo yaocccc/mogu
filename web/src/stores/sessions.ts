@@ -5,8 +5,8 @@ export { liveTitle } from './active'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
-import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, identity, matchesSession, newOperationId, nextRoute, noUsableModels, routeOwner, uncertain } from './routes'
+import { forgetSubmission, keepSubmission, submissionIds, resolveSubmission, restoreInput } from './submissions'
+import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, identity, matchesSession, newOperationId, noUsableModels, routeOwner, submissionRoute, uncertain } from './routes'
 import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
@@ -19,7 +19,7 @@ import { daemon, initialLive, liveByLogicalId, liveSession, ownerBackendOf, plug
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
-import { attachmentKey, clearDraftImages, hasDraftImages, memoryImages, moveToDraft } from './attachments'
+import { attachmentKey, clearDraftImages, hasDraftImages, memoryImages, moveToDraft, updateImages } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, selectProject, setCwd, workspace } from './workspace'
 
@@ -122,8 +122,6 @@ export interface Tab {
 }
 
 export interface SendOptions {
-  onSubmit?: () => void
-  behavior?: 'steer'
   images?: Image[]
 }
 
@@ -160,6 +158,7 @@ interface Runtime {
   inFlight?: Promise<Snapshot>
   recoverAfter?: number
   openToken: number
+  creatingImages?: Image[]
   submittingId?: string
   receiptReads?: Map<string, number>
   commandOwners?: Map<string, string>
@@ -231,14 +230,6 @@ export function isBusy(tab: Tab | null | undefined): boolean {
   return !!m && (m.busy || m.compacting)
 }
 
-export function canSteer(tab: Tab | null, next = nextRoute(tab)) {
-  const meta = tab?.snapshot?.meta
-  if (!tab?.session || tab.phase !== 'ready' || !isOpen() || tab.handoff || meta?.readOnly ||
-      meta?.session !== tab.session || !meta.logicalId || meta.logicalId !== tab.logicalId ||
-      !meta.busy || !meta.activeRoute || !meta.intents?.includes('steer')) return false
-  return next.routeId === meta.activeRoute && (next.thinking || '') === (meta.activeThinking || '')
-}
-
 function canOpen(tab: Tab): boolean {
   return !!tab.logicalId || !!tab.importingFile
 }
@@ -253,9 +244,8 @@ export function isEmptyTab(tab: Tab | null | undefined): boolean {
   // First-turn approval can precede both the ACK and any transcript item.
   if (tab.pending || tab.firstEcho || tab.snapshot?.meta?.dialogs?.length || tab.snapshot?.meta?.busy) return false
   if (isDraft(tab)) return true
-  // A queued next turn can arrive before the first native history item.
   return tab.phase === 'ready' && transcriptEnd(tab.snapshot) === 0 &&
-    !pendingOperations(tab).some(op => op.state === 'queued')
+    !pendingOperations(tab).some(op => op.state === 'send_attempting')
 }
 
 function directTabTitle(tab: Tab): string {
@@ -272,7 +262,7 @@ export function knownTabTitle(tab: Tab): string {
 
 function hasUnresolvedInput(tab: Tab): boolean {
   return !!(tab.sending || tab.pending || tab.receipt || tab.pendingIds?.size ||
-    (tab.logicalId && queuedIds(tab.logicalId).length))
+    (tab.logicalId && submissionIds(tab.logicalId).length))
 }
 
 const queryActive = (logicalIds: string[]) => call(Methods.SessionsList, { indexed: true, logicalIds })
@@ -385,6 +375,7 @@ export function closeSession(id: string): void {
     sessions.activeId = ''
     if (next && getTab(next)) activate(next)
   }
+  preserveCreatingImages(tab)
   const key = identity(tab)
   if (key) {
     const data = savedDraft(tab, previousViews?.drafts[key])
@@ -627,6 +618,7 @@ function removeTab(id: string): void {
  * which is viewed instead when the session was.
  */
 function retire(tab: Tab): void {
+  preserveCreatingImages(tab)
   const text = [tab.pending, tab.draft].filter((x) => x.trim()).join('\n')
   const cwd = tab.cwd || chatCwd()
   const handoff = !!(tab.pendingHandoff || tab.handoff)
@@ -663,7 +655,7 @@ export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
     if (ref.file) removed.add(ref.file)
     if (ref.logicalId && !removed.has(identity(ref))) {
       removed.add(identity(ref))
-      for (const id of queuedIds(ref.logicalId)) forgetQueued(id)
+      for (const id of submissionIds(ref.logicalId)) forgetSubmission(id)
     }
   }
   forget(target)
@@ -770,7 +762,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
 /** held: a view that must stay subscribed while it is in the background. */
 function held(tab: Tab): boolean {
   if (tab.id === sessions.activeId || tab.sending || tab.pending || !identity(tab)) return true
-  if (pendingOperations(tab).some(op => op.state === 'queued' || op.state === 'send_attempting')) return true
+  if (pendingOperations(tab).some(op => op.state === 'send_attempting')) return true
   const m = tab.snapshot?.meta
   if (m && (m.busy || m.compacting || m.working?.active || (m.dialogs?.length ?? 0) > 0)) return true
   return isLiveWork(liveSession(tab.session))
@@ -953,13 +945,7 @@ function replay(snap: Snapshot, buffered?: Patch[]) {
 function installSubscription(cur: Tab, snap: Snapshot) {
   setSnapshot(cur, snap)
   cur.phase = 'ready'
-  if (cur.logicalId) {
-    const ids = new Set(queuedIds(cur.logicalId))
-    for (const op of cur.operations?.values() ?? []) {
-      if (op.state === 'queued' && !matchesSession(op, cur.logicalId)) ids.add(op.operationId)
-    }
-    for (const id of ids) void queryReceipt(cur, id)
-  }
+  if (cur.logicalId) for (const id of submissionIds(cur.logicalId)) void queryReceipt(cur, id)
   queueSweep()
 }
 
@@ -1133,19 +1119,21 @@ function onPatch(p: Patch): void {
 
 // ---- sending ----
 
-function restoreDraft(tab: Tab, text: string, handoff = false): void {
+function restoreDraft(tab: Tab, text: string, images?: Image[], handoff?: boolean): void {
   tab.pending = ''
   delete tab.pendingHandoff
   tab.sending = false
-  if (!text) return
-  tab.draft = [text, tab.draft].filter(Boolean).join('\n')
-  if (handoff) tab.handoff = true
+  restoreInput(tab, text, images, handoff)
 }
 
-function sendFailed(tab: Tab, text: string, e: unknown, handoff = false): void {
-  restoreDraft(tab, text, handoff)
-  if (errorCode(e) === Codes.Unknown) {
-    toast('error', t('Send result unknown; not retried. Draft restored, check before sending again · ', '发送结果未知，未自动重发；草稿已恢复，请确认后再发送 · ') + errorMessage(e))
+function sendFailed(tab: Tab, text: string, e: unknown, images?: Image[], handoff?: boolean): void {
+  restoreDraft(tab, text, images, handoff)
+  if (e instanceof MoguError && (e.code !== Codes.Unknown || e.notDelivered)) {
+    toast('warning', e.reason === 'reconciliation_required'
+      ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
+      : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
+  } else if (errorCode(e) === Codes.Unknown) {
+    toast('error', t('Session creation unconfirmed · input not submitted, draft restored · ', '创建会话结果未知 · 输入未提交，草稿已恢复 · ') + errorMessage(e))
   } else {
     const code = errorCode(e)
     const prefix = code ? t(`Send failed (${code}): `, `发送失败（${code}）：`) : t('Send failed: ', '发送失败：')
@@ -1156,7 +1144,6 @@ function sendFailed(tab: Tab, text: string, e: unknown, handoff = false): void {
 /**
  * send sends the text as a prompt. A draft becomes a session first
  * (session.new → session.subscribe → session.submit, strictly in order).
- * Only an explicit steer targets the running turn.
  */
 export async function send(id: string, text: string, opts: SendOptions = {}): Promise<boolean> {
   const tab = getTab(id)
@@ -1175,8 +1162,6 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
   const meta = tab.snapshot?.meta
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
-  const next = nextRoute(tab)
-  if (opts.behavior && !canSteer(tab, next)) return false
   const name = /^\/(\S+)/.exec(text.trimStart())?.[1]
   const owner = name && rt(tab).commandOwners?.get(name)
   if (owner && sessionAction(tab, 'commands')?.key !== owner) {
@@ -1185,9 +1170,8 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (tab.receipt && uncertain(tab.receipt) && tab.logicalId && tab.session) {
     void queryReceipt(tab, tab.receipt.operationId) // independent of the new submit
   }
-  // Only text steering can rely on the accepted turn without a catalog.
-  const { catalog, route, routeId, thinking, speed } = next
-  const usable = (opts.behavior === 'steer' && !images) || (route?.available && (!images || route.images))
+  const { catalog, route, routeId, thinking, speed, active } = submissionRoute(tab)
+  const usable = (active && !images) || (route?.available && (!images || route.images))
   if (!routeId || !usable) {
     tab.draft = text
     if (!catalog) return refuse(t('Load models in /model and retry · draft kept', '请在 /model 加载模型后重试 · 草稿已保留'))
@@ -1197,16 +1181,18 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     return refuse(chooseModel())
   }
   // Freeze before creation: a catalog refresh must never change this send.
-  const settings = { routeId, backendId: route?.backendId, thinking: thinking || undefined, speed: opts.behavior ? undefined : speed }
+  const settings = { routeId, backendId: route?.backendId, thinking: thinking || undefined, speed }
   const handoff = !!tab.handoff
   tab.sending = true
   tab.pending = text
   tab.pendingHandoff = handoff || undefined
   tab.draft = ''
   delete tab.handoff
-  // An idle next send shows its input until the native user item arrives.
-  if (!meta?.busy && !opts.behavior) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
-  return submitOperation(tab, text, handoff, settings, { ...opts, images }, owner)
+  if (images) {
+    if (!tab.session) rt(tab).creatingImages = images
+    updateImages(tab, [])
+  }
+  return submitOperation(tab, text, handoff, settings, images, owner)
 }
 
 // Keep recent high-water marks, but never evict a live or uncertain operation.
@@ -1244,12 +1230,12 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   tab.missingReceipts?.delete(op.operationId)
   const known = tab.operations ??= new Map()
   const own = tab.receipt?.operationId === op.operationId
-  // A local placeholder precedes registration; queued is a valid first reply.
+  // A local placeholder precedes registration and isn't a daemon receipt.
   const seen = known.get(op.operationId)
   const previous = seen ?? (own && (tab.receipt?.state !== 'send_attempting' || tab.receipt.seq) ? tab.receipt : undefined)
   const newer = advances(previous, op)
   const current = newer ? op : previous!
-  if (tab.firstEcho?.operationId === op.operationId && (terminal(current) || current.state === 'queued' || current.state === 'unknown')) tab.firstEcho = undefined
+  if (tab.firstEcho?.operationId === op.operationId && (terminal(current) || current.state === 'unknown')) tab.firstEcho = undefined
   if (terminal(current)) tab.pendingIds?.delete(op.operationId)
   // A duplicate event is not evidence for re-adding an ID omitted by a snapshot.
   else if (newer && updateMembership && (!seen || seen.state !== op.state || (op.seq && seen.seq !== op.seq) || seen.reason !== op.reason)) {
@@ -1259,18 +1245,19 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (!op.seq && previous?.seq) op = {...op, seq:previous.seq}
   known.set(op.operationId, op)
   if (own) tab.receipt = terminal(op) ? undefined : op
-  resolveQueued(tab, op)
+  resolveSubmission(tab, op)
   pruneOperations(tab, op.operationId)
   if (op.state === 'failed') toast('warning', failureMessage(op.reason))
   return op
 }
 
 const failureLabel = messages({
+  not_accepted: ['Input was not accepted.', '输入未被接受。'],
   interrupted: ['Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）'],
   turn_failed: ['Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）'],
   unsupported_images: ['Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。'],
   unsupported_speed: ['This model no longer supports the chosen speed.', '当前模型已不支持所选速度。'],
-  active_route_mismatch: ['The active turn changed before steering.', '发送引导前，当前轮次已改变。'],
+  active_route_mismatch: ['The active turn changed before sending.', '发送前，当前轮次已改变。'],
   handoff_required: [
     'Cannot switch backends in an existing session. Use /handoff to prepare a draft on another backend.',
     '已有会话不能直接切换后端。请使用 /handoff 为其他后端准备交接草稿。',
@@ -1303,7 +1290,7 @@ export function unlistedReceipt(tab: Tab) {
 }
 
 // Only the explicitly confirmed ID on the same connection may be acknowledged.
-// No send, queue resume or creation is chained to this administrative receipt.
+// No send or creation is chained to this administrative receipt.
 export async function acknowledgeReceipt(tab: Tab, id: string, generation: number) {
   const match = () => generation === connection.generation && getTab(tab.id) === tab && isOpen()
   if (!match() || (tab.receipt?.operationId === id && tab.receipt.state === 'acknowledged')) return
@@ -1338,32 +1325,13 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
       if (rt(tab).submittingId === id || before !== tab.operations?.get(id)) return
       if (tab.receipt?.operationId === id) tab.receipt = undefined
       tab.pendingIds?.delete(id)
-      // A lookup miss proves neither delivery nor rejection. Retain the
-      // author's copy separately until a receipt or explicit retrieval.
-      if (tab.logicalId && queuedIds(tab.logicalId).includes(id)) {
+      // A lookup miss proves neither delivery nor rejection.
+      if (tab.logicalId && submissionIds(tab.logicalId).includes(id)) {
         (tab.missingReceipts ??= new Set()).add(id)
       }
       persist()
     } else toast('warning', t('Receipt unavailable: ', '回执不可用：') + routeLabel(errorMessage(e)))
   } finally { unpin() }
-}
-
-// Only a definite admission error on this RPC proves the new body was not written.
-// In particular a lookup miss, opaque backend error, or lost reply does not.
-function admissionRefusal(e: MoguError, submit: boolean) {
-  if (e.local) return e.code === LocalCodes.NotConnected
-  if ([Codes.BadRequest, Codes.ReadOnly, Codes.UnknownMethod].some(code => code === e.code)) return true
-  const knownReason = ['reconciliation_required','queue_limit','unsupported_images',
-    'unsupported_intent','active_route_mismatch','unsupported_thinking','unsupported_speed','handoff_required',
-    'route_unavailable','model_catalog_timeout','model_catalog_unavailable'].includes(e.reason)
-  if (!submit) return e.code === Codes.NotFound || knownReason
-  if (e.code === Codes.Conflict || e.code === Codes.Busy) return true
-  if (e.code === Codes.NotFound) return ['no such session','session closed','unknown session','record not found'].includes(e.message)
-  if (e.code === Codes.Backend) return ['unknown backend instance','backend unavailable for execution'].includes(e.message)
-  return e.code === Codes.Unavailable && (knownReason || [
-    'binding_closing','settings_pending','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
-    'history_unavailable','history_checkpoint_unverified','not_primary_store','unverified_identity','cwd_changed',
-  ].includes(e.reason))
 }
 
 async function createSessionForTab(tab: Tab, routeId: string, thinking: string | undefined, check: () => void) {
@@ -1386,9 +1354,18 @@ async function createSessionForTab(tab: Tab, routeId: string, thinking: string |
   persist()
 }
 
+// If the editor goes away during creation or subscription, the input has
+// not been submitted. Preserve its attachments under the same key as its text.
+function preserveCreatingImages(tab: Tab) {
+  const images = rt(tab).creatingImages
+  if (images) updateImages(tab, images)
+}
+
 async function submitOperation(tab: Tab, text: string, handoff: boolean,
   { routeId, backendId, thinking, speed }: { routeId: string; backendId?: string; thinking?: string; speed?: string },
-  { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
+  originals?: Image[], commandOwner?: string): Promise<boolean> {
+  const images = originals?.map(({ data, mimeType }) => ({ data, mimeType }))
+  if (!tab.snapshot?.meta?.busy) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
   const gen = connection.generation
   const staged = tab.staged
   const check = () => {
@@ -1397,12 +1374,9 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
   let attempting = false
   let submitted = ''
   try {
-    const intent = behavior ?? 'next'
     if (!tab.session) {
       if (!isDraft(tab) || tab.receipt) throw new Error(t('Session changed before sending', '发送前会话已改变'))
-      attempting = true
       await createSessionForTab(tab, routeId, thinking, check)
-      attempting = false
       await subscribeTab(tab)
       check()
       const owner = tab.snapshot?.meta?.source
@@ -1420,26 +1394,20 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
     submitted = operationId
     rt(tab).submittingId = operationId
     if (tab.firstEcho?.operationId === '') tab.firstEcho.operationId = operationId
-    // An idle send may be queued by the daemon while the backend briefly settles;
-    // capture before merging, since a queued receipt clears firstEcho.
-    const idleSend = tab.firstEcho?.operationId === operationId
-    keepQueued(tab.receipt, text, images, handoff)
+    keepSubmission(tab.receipt, text, originals, handoff)
+    delete rt(tab).creatingImages
     tab.pending = ''
     delete tab.pendingHandoff
-    onSubmit?.()
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, ...(handoff ? { handoff: true } : {}), thinking: thinking || undefined, session: tab.session, intent, text, images })
+    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, ...(handoff ? { handoff: true } : {}), thinking: thinking || undefined, session: tab.session, text, images })
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
     const latest = mergeOperation(tab, op, membership === tab.pendingIds)
-    const admitted = !!latest && ['accepted','completed','settled','queued','send_attempting'].includes(latest.state)
-    if (latest?.state === 'queued') {
-      if (!idleSend) toast('info', t('Queued for the next turn', '已排入下轮队列'))
-      void queryReceipt(tab, operationId)
-    } else if (latest && latest.state !== 'send_attempting' && uncertain(latest)) toast('warning', t('Outcome unconfirmed · not retried', '结果未确认 · 未重发'))
+    const admitted = !!latest && ['accepted','completed','send_attempting'].includes(latest.state)
+    if (latest && latest.state !== 'send_attempting' && uncertain(latest)) toast('warning', t('Outcome unconfirmed · not retried', '结果未确认 · 未重发'))
     tab.pending = ''
     delete tab.pendingHandoff
     tab.sending = false
@@ -1454,15 +1422,12 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
         else tab.staged = staged
       }
       if (tab.firstEcho?.operationId === submitted) tab.firstEcho = undefined
-      const rejected = attempting && e instanceof MoguError && admissionRefusal(e, !!submitted)
-      if (rejected && (!submitted || !tab.operations?.has(submitted))) {
+      const rejected = attempting && e instanceof MoguError &&
+        (e.local ? e.code === LocalCodes.NotConnected : e.notDelivered === true)
+      if (rejected && !tab.operations?.has(submitted)) {
         tab.receipt = undefined
-        if (submitted) resolveQueued(tab, {operationId: submitted, logicalId: tab.logicalId!, state:'interrupted_unsent'})
-        else restoreDraft(tab, text, handoff)
-        tab.sending = false
-        toast('warning', e.reason === 'reconciliation_required'
-          ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
-          : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
+        forgetSubmission(submitted)
+        sendFailed(tab, text, e, originals, handoff)
       } else if (submitted) {
         tab.pending = ''
         delete tab.pendingHandoff
@@ -1471,13 +1436,16 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
           toast('warning', t('Submit reply unavailable · input held for receipt check, not retried', '未收到提交应答 · 输入待核对回执，未重发'))
       } else {
-        sendFailed(tab, text, e, handoff)
+        sendFailed(tab, text, e, originals, handoff)
       }
       persist()
     }
     return false
   } finally {
-    if (submitted && getTab(tab.id) === tab && rt(tab).submittingId === submitted) rt(tab).submittingId = undefined
+    if (getTab(tab.id) === tab) {
+      delete rt(tab).creatingImages
+      if (submitted && rt(tab).submittingId === submitted) rt(tab).submittingId = undefined
+    }
   }
 }
 
@@ -1491,7 +1459,7 @@ export async function abort(id: string): Promise<void> {
     const all = pendingOperations(tab)
     const hasAccepted = all.some(op => op.state === 'accepted')
     const active = all.filter(
-      op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId) && !(hasAccepted && op.intent === 'steer')),
+      op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId) && !hasAccepted),
     )
     const op = active.length === 1 ? active[0] : undefined
     const target = op?.operationId && (op.state === 'send_attempting' || !uncertain(op)) ? op.operationId : undefined
@@ -1805,7 +1773,10 @@ export const installSessionStore = once(() => {
   let timer: ReturnType<typeof setTimeout> | undefined
   onLeave(() => {
     clearTimeout(timer)
-    if (connection.url) parkDrafts()
+    if (connection.url) {
+      for (const tab of sessions.tabs) preserveCreatingImages(tab)
+      parkDrafts()
+    }
     persist()
   })
   watch(

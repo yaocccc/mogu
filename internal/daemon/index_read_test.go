@@ -63,7 +63,7 @@ func (f *readFixture) deliver(id uint64) bool {
 			f.answer <- struct{}{}
 		}
 	}
-	return f.h.deliver(f.p, id, 1, f.gone, run)
+	return f.h.deliver(f.p, proto.Frame{ID: id}, f.gone, run)
 }
 
 func (f *readFixture) reading() { f.await("no read of the index began", f.entered) }
@@ -155,7 +155,7 @@ func TestIndexReadOffTheActor(t *testing.T) {
 				return -1
 			})
 		}
-		f.h.deliver(f.p, 1, 1, f.gone, first)
+		f.h.deliver(f.p, proto.Frame{ID: 1}, f.gone, first)
 		f.arrived()
 		f.reading()
 		f.request(1)

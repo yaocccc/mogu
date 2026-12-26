@@ -238,10 +238,10 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 			Session:     h,
 			RouteID:     r1.RouteID,
 			OperationID: "op-cold",
-			Intent:      "next",
-			Text:        "hello minimal",
-			Thinking:    "low",
-			Speed:       "fast",
+
+			Text:     "hello minimal",
+			Thinking: "low",
+			Speed:    "fast",
 		})
 		require.That(t, op.State == "accepted", op)
 		require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
@@ -283,8 +283,8 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 			Session:     h,
 			RouteID:     r1.RouteID,
 			OperationID: "op-blocked",
-			Intent:      "next",
-			Text:        "must not send",
+
+			Text: "must not send",
 		}), nil)
 		require.That(t, submitErr != nil && submitErr.Code == proto.CodeUnavailable && submitErr.Reason == "model_catalog_unavailable", submitErr)
 		require.That(t, liveCalls.Load() >= 2 && fk.Counts().NativeSends == 0, liveCalls.Load(), fk.Counts())
@@ -320,8 +320,8 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 			Session:     h,
 			RouteID:     r2.RouteID,
 			OperationID: "op-narrow-reject",
-			Intent:      "next",
-			Text:        "disallowed by live catalog",
+
+			Text: "disallowed by live catalog",
 		}), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "route_unavailable", err)
 		require.That(t, fk.Counts().NativeSends == 0, fk.Counts())
@@ -356,10 +356,10 @@ func TestBackendContractCreateAndSequentialModelParams(t *testing.T) {
 		Session:     h,
 		RouteID:     r1.RouteID,
 		OperationID: "seq-1",
-		Intent:      "next",
-		Text:        "first",
-		Thinking:    "low",
-		Speed:       "fast",
+
+		Text:     "first",
+		Thinking: "low",
+		Speed:    "fast",
 	})
 	require.That(t, op1.State == "accepted", op1)
 	require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.TurnEnded, TurnID: op1.NativeReceipt, Outcome: driver.TurnCompleted}))
@@ -367,17 +367,17 @@ func TestBackendContractCreateAndSequentialModelParams(t *testing.T) {
 
 	// Reject unsupported thinking, speed, and images with zero extra native sends.
 	badThinking := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, RouteID: r1.RouteID, OperationID: "bad-think", Intent: "next", Text: "x", Thinking: "medium",
+		Session: h, RouteID: r1.RouteID, OperationID: "bad-think", Text: "x", Thinking: "medium",
 	}), nil)
 	require.That(t, badThinking != nil && badThinking.Reason == "unsupported_thinking", badThinking)
 
 	badSpeed := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, RouteID: r2.RouteID, OperationID: "bad-speed", Intent: "next", Text: "x", Speed: "fast",
+		Session: h, RouteID: r2.RouteID, OperationID: "bad-speed", Text: "x", Speed: "fast",
 	}), nil)
 	require.That(t, badSpeed != nil && badSpeed.Code == proto.CodeBadRequest, badSpeed)
 
 	badImg := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, RouteID: r1.RouteID, OperationID: "bad-img", Intent: "next", Text: "x",
+		Session: h, RouteID: r1.RouteID, OperationID: "bad-img", Text: "x",
 		Images: []view.Image{{MimeType: "image/png", Data: "AQID"}},
 	}), nil)
 	require.That(t, badImg != nil && badImg.Reason == "unsupported_images", badImg)
@@ -388,10 +388,10 @@ func TestBackendContractCreateAndSequentialModelParams(t *testing.T) {
 		Session:     h,
 		RouteID:     r2.RouteID,
 		OperationID: "seq-2",
-		Intent:      "next",
-		Text:        "second",
-		Thinking:    "medium",
-		Images:      []view.Image{{MimeType: "image/png", Data: "AQID"}},
+
+		Text:     "second",
+		Thinking: "medium",
+		Images:   []view.Image{{MimeType: "image/png", Data: "AQID"}},
 	})
 	require.That(t, op2.State == "accepted", op2)
 	require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.TurnEnded, TurnID: op2.NativeReceipt, Outcome: driver.TurnCompleted}))
@@ -403,21 +403,19 @@ func TestBackendContractCreateAndSequentialModelParams(t *testing.T) {
 	require.That(t, dispatches[1].Model == "m2" && dispatches[1].Provider == "p" && dispatches[1].Thinking == "medium" && dispatches[1].Speed == "" && len(dispatches[1].Images) == 1, dispatches[1])
 }
 
-func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
+func TestBackendContractTurnOutcomesAndDirectAdmission(t *testing.T) {
 	cases := []struct {
 		name       string
 		outcome    driver.TurnOutcome
 		text       string
 		wantState  string
 		wantReason string
-		wantPaused bool
-		resumable  bool
 	}{
-		{name: "completed-with-text", outcome: driver.TurnCompleted, text: "diagnostic note", wantState: "completed", wantReason: "", wantPaused: false},
-		{name: "failed-empty-text", outcome: driver.TurnFailed, text: "", wantState: "failed", wantReason: "turn_failed", wantPaused: true, resumable: true},
-		{name: "interrupted-empty-text", outcome: driver.TurnInterrupted, text: "", wantState: "failed", wantReason: "interrupted", wantPaused: true, resumable: true},
-		{name: "no-evidence", outcome: driver.NoTurnEvidence, text: "", wantState: "accepted", wantReason: "terminal_unknown", wantPaused: true, resumable: false},
-		{name: "in-progress-not-terminal", outcome: driver.TurnInProgress, text: "", wantState: "accepted", wantReason: "terminal_unknown", wantPaused: true, resumable: false},
+		{name: "completed-with-text", outcome: driver.TurnCompleted, text: "diagnostic note", wantState: "completed", wantReason: ""},
+		{name: "failed-empty-text", outcome: driver.TurnFailed, text: "", wantState: "failed", wantReason: "turn_failed"},
+		{name: "interrupted-empty-text", outcome: driver.TurnInterrupted, text: "", wantState: "failed", wantReason: "interrupted"},
+		{name: "no-evidence", outcome: driver.NoTurnEvidence, text: "", wantState: "accepted", wantReason: "terminal_unknown"},
+		{name: "in-progress-not-terminal", outcome: driver.TurnInProgress, text: "", wantState: "accepted", wantReason: "terminal_unknown"},
 	}
 
 	for _, timing := range []string{"normal", "early-before-ack"} {
@@ -443,7 +441,7 @@ func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
 					entered := make(chan struct{}, 1)
 					fk.Plan("op-1", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: gate}})
 					reqID := w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-						Session: h, RouteID: route, OperationID: "op-1", Intent: "next", Text: "first",
+						Session: h, RouteID: route, OperationID: "op-1", Text: "first",
 					})
 					select {
 					case <-entered:
@@ -464,15 +462,12 @@ func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
 					require.That(t, err == nil, err)
 				} else {
 					op1 = callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-						Session: h, RouteID: route, OperationID: "op-1", Intent: "next", Text: "first",
+						Session: h, RouteID: route, OperationID: "op-1", Text: "first",
 					})
 					require.That(t, op1.State == "accepted", op1)
-					// Queue a follower while op-1 is active to verify error/unknown
-					// outcomes never dispatch subsequent queued messages.
-					op2 := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-						Session: h, RouteID: route, OperationID: "op-2", Intent: "next", Text: "queued",
-					})
-					require.That(t, op2.State == "queued", op2)
+					// This backend cannot inject input into an active turn.
+					busy := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: route, OperationID: "op-2", Text: "second"}), nil)
+					require.That(t, busy != nil && busy.Code == proto.CodeBusy && fk.Counts().NativeSends == 1, busy, fk.Counts())
 					require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{
 						Kind: driver.TurnEnded, TurnID: op1.NativeReceipt, Outcome: tc.outcome, Text: tc.text,
 					}))
@@ -483,38 +478,23 @@ func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
 					return got.State == tc.wantState && got.Reason == tc.wantReason
 				})
 
-				if timing == "normal" && tc.outcome == driver.TurnCompleted {
-					waitFor(t, 3*time.Second, "op-2 auto-dispatched", func() bool {
-						return callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"}).State == "accepted"
-					})
-					require.That(t, !observer.snapshot(h).Meta.QueuePaused && fk.Counts().NativeSends == 2, fk.Counts())
-					return
-				}
-
-				meta := observer.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-					return !s.Meta.Busy && s.Meta.QueuePaused == tc.wantPaused
-				}).Meta
-				require.That(t, meta.QueuePaused == tc.wantPaused, meta)
-
-				if timing != "normal" {
-					require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
-					return
-				}
-
-				// Non-completed outcome must hold op-2 queued and never auto-dispatch.
-				require.That(t, callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"}).State == "queued", "op-2 escaped pause")
+				unknown := tc.wantReason == "terminal_unknown"
+				observer.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+					return !s.Meta.Busy && (s.Meta.SwitchState == "unknown") == unknown
+				})
 				require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
-
-				if tc.resumable {
-					w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
-					waitFor(t, 3*time.Second, "op-2 resumed", func() bool {
-						return callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"}).State == "accepted"
-					})
-					require.That(t, fk.Counts().NativeSends == 2, fk.Counts())
-				} else {
-					resumeErr := w.wait(w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
-					require.That(t, resumeErr != nil && resumeErr.Code == proto.CodeUnavailable && resumeErr.Reason == "reconciliation_required", resumeErr)
+				if timing != "normal" {
+					return
+				}
+				// A rejected submission may be retried explicitly after settlement.
+				// Unknown terminal evidence must still fence the writer.
+				var op2 proto.OperationStatus
+				err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: route, OperationID: "op-2", Text: "second"}), &op2)
+				if unknown {
+					require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
 					require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
+				} else {
+					require.That(t, err == nil && op2.State == "accepted" && fk.Counts().NativeSends == 2, err, op2, fk.Counts())
 				}
 			})
 		}
@@ -566,7 +546,7 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 
 		// First submit opens writer epoch 1.
 		op1 := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, RouteID: route, OperationID: "op-1", Intent: "next", Text: "wake writer",
+			Session: h, RouteID: route, OperationID: "op-1", Text: "wake writer",
 		})
 		require.That(t, op1.State == "accepted", op1)
 		epoch1 := w.snapshot(h).Meta.BindingEpoch
@@ -574,9 +554,9 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 
 		// Unsupported steer while turn is active -> explicit rejection, 0 extra sends.
 		steerErr := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, RouteID: route, OperationID: "steer-bad", Intent: "steer", Text: "no steer",
+			Session: h, RouteID: route, OperationID: "steer-bad", Text: "no steer",
 		}), nil)
-		require.That(t, steerErr != nil && steerErr.Code == proto.CodeUnavailable && steerErr.Reason == "unsupported_intent", steerErr)
+		require.That(t, steerErr != nil && steerErr.Code == proto.CodeBusy, steerErr)
 		require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
 
 		// Complete op-1.
@@ -604,7 +584,7 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 
 		// Re-submitting on the same cold handle opens a new generation with higher epoch.
 		op2 := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, RouteID: route, OperationID: "op-2", Intent: "next", Text: "second open",
+			Session: h, RouteID: route, OperationID: "op-2", Text: "second open",
 		})
 		require.That(t, op2.State == "accepted", op2)
 		epoch2 := w.snapshot(h).Meta.BindingEpoch
@@ -623,7 +603,7 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		require.That(t, snap2.Meta.Phase == proto.PhaseCold && fk.Counts().Opened == 2 && fk.Counts().Writers == 0, snap2.Meta, fk.Counts())
 
 		op3 := callResult[proto.OperationStatus](peer2, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h2, RouteID: route, OperationID: "op-3", Intent: "next", Text: "reopened open",
+			Session: h2, RouteID: route, OperationID: "op-3", Text: "reopened open",
 		})
 		require.That(t, op3.State == "accepted" && fk.Counts().Opened == 3, op3, fk.Counts())
 		require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.TurnEnded, TurnID: op3.NativeReceipt, Outcome: driver.TurnCompleted}))
@@ -654,7 +634,7 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		require.That(t, fk.Counts().Writers == 0, fk.Counts())
 	})
 
-	t.Run("queue-pumps-without-idle-checker-after-dialog", func(t *testing.T) {
+	t.Run("direct-submit-without-idle-checker-after-dialog", func(t *testing.T) {
 		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-no-idle", RouteModels: contractModels()})
 		drv := &minimalDriver{fake: fk}
 		_, w, cwd := startContractDaemon(t, driver.Capabilities{}, drv)
@@ -666,22 +646,20 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		h := opened.Session.Session
 		w.snapshot(h)
 
-		// An active dialog makes h.busy() true without an active turn; queuing a
-		// next input and ending the dialog exercises reconcileLifecycle() on a
-		// binding without IdleChecker, which must pump rather than wedge.
+		// A dialog alone blocks submission, even without an IdleChecker.
 		dlg := &driver.Dialog{ID: "d1", Method: "confirm", Title: "Wait"}
 		require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.ApprovalRequested, TurnID: "ext-1", Dialog: dlg}))
 		w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 && s.Meta.Status == proto.StatusWaiting })
 
-		queued := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, RouteID: route, OperationID: "after-dialog", Intent: "next", Text: "dispatch me",
-		})
-		require.That(t, queued.State == "queued" && fk.Counts().NativeSends == 0, queued, fk.Counts())
+		input := proto.SubmitParams{Session: h, RouteID: route, OperationID: "after-dialog", Text: "dispatch me"}
+		busy := w.wait(w.send(proto.MethodSessionSubmit, input), nil)
+		require.That(t, busy != nil && busy.Code == proto.CodeBusy && fk.Counts().NativeSends == 0, busy, fk.Counts())
 
 		require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.ApprovalEnded, TurnID: "ext-1", Dialog: dlg}))
-		waitFor(t, 3*time.Second, "queued input dispatched without IdleChecker", func() bool {
-			return callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: "after-dialog"}).State == "accepted"
-		})
+		w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
+		require.That(t, fk.Counts().NativeSends == 0, fk.Counts())
+		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, input)
+		require.That(t, op.State == "accepted", op)
 		require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
 	})
 
@@ -703,14 +681,14 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		w.snapshot(h)
 
 		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, RouteID: route, OperationID: "missing-turn", Intent: "next", Text: "hello",
+			Session: h, RouteID: route, OperationID: "missing-turn", Text: "hello",
 		})
 		require.That(t, op.State == "unknown", op)
-		require.That(t, w.snapshot(h).Meta.QueuePaused, "queue not paused on missing TurnID")
+		require.That(t, w.snapshot(h).Meta.SwitchState == "unknown", "missing TurnID not projected as unknown")
 
 		// Subsequent submit is fenced with reconciliation_required rather than wedged.
 		err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, RouteID: route, OperationID: "after-missing-turn", Intent: "next", Text: "blocked",
+			Session: h, RouteID: route, OperationID: "after-missing-turn", Text: "blocked",
 		}), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
 		require.That(t, fk.Counts().NativeSends == 1, fk.Counts())

@@ -24,8 +24,8 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 		terminal      int
 		wantA, wantB  string
 	}{
-		{"legacy-queued-next", "next", true, false, 300, "completed", "failed"},
-		{"queued-steer", "steer", false, false, 300, "completed", "failed"},
+		{"legacy-unconsumed-next", "next", true, false, 300, "completed", "failed"},
+		{"unconsumed-steer", "steer", false, false, 300, "completed", "failed"},
 		{"consumed-steer", "steer", false, true, 200, "completed", "completed"},
 		{"terminal-precedes-user", "steer", false, true, 199, "failed", "failed"},
 	} {
@@ -73,7 +73,7 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 				op := e.op(id)
 				require.Thatf(t, op.State == want && (want != "failed" || op.Reason == "interrupted"), "%s: %+v, want %s", id, op, want)
 			}
-			require.That(t, !m.QueuePaused && len(m.PendingOperations) == 0, m)
+			require.That(t, m.SwitchState == "" && len(m.PendingOperations) == 0, m)
 		})
 	}
 }
@@ -83,7 +83,7 @@ func TestControllerPiNextReceiptDebtR5(t *testing.T) {
 	daemon.InstallAcceptedWriteFailure(e.s)
 	v := localInput(m, e.pi, "write-failure", "/controller-hold")
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
-	require.That(t, err != nil && err.Reason == "reconciliation_required", "expected accepted write debt", err)
+	require.That(t, err != nil && err.Code == proto.CodeUnknown && !err.NotDelivered && err.Reason == "reconciliation_required", "expected accepted write debt", err)
 	// Recover the receipt without starting another turn or inventing a terminal.
 	e.await(t, v.OperationID, "accepted")
 	require.That(t, e.w.snapshot(m.Session).Meta.Busy && e.local(v).State == "accepted", "lost running turn")
@@ -97,7 +97,7 @@ func TestPiStartAfterAckBeforeReceiptRetry(t *testing.T) {
 	daemon.InstallAcceptedWriteFailure(e.s)
 	v := localInput(m, e.pi, "write-failure", "/controller-late-start")
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
-	require.That(t, err != nil && err.Reason == "reconciliation_required", "expected unrecorded acceptance", err)
+	require.That(t, err != nil && err.Code == proto.CodeUnknown && !err.NotDelivered && err.Reason == "reconciliation_required", "expected unrecorded acceptance", err)
 	pid, _ := e.piCalls(t)
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
 		`{"type":"agent_start"}`,

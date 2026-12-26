@@ -63,7 +63,6 @@ func stoppedLiveFrame(f *driver.LiveFrame) *driver.LiveFrame {
 }
 
 func (l *routeLive) clearWriterActivity() {
-	l.pausePreview = false
 	l.state.Compacting = nil
 	l.stopWorking()
 }

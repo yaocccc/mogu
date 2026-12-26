@@ -46,7 +46,7 @@ const line = computed<Line>(() => {
   if (m.phase === 'failed') {
     let hint = ''
     if (m.switchState === 'unknown') hint = t(' · check receipt first', ' · 请先核对回执')
-    else if (m.switchState !== 'blocked' && m.intents?.includes('next')) {
+    else if (!m.switchState) {
       hint = narrow.value ? t(' · send a new message', ' · 发送新消息') : t(' · send a new message to continue', ' · 发送新消息以继续')
     }
     const status = t('Backend exited', '后端已退出')

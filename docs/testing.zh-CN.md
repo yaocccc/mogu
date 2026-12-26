@@ -172,5 +172,5 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkMu
 - **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记。保持 `mcpServers` 为空。只有满足[验收门槛 M](design/agy-implementation.zh-CN.md#发布边界)，并验证写者退出后授权失效，才能启用；原生 `ask_question` 不能证明 Mogu MCP 可用。
 - **模型列表与侧栏标题（待实机验收）。** 核对已登录测试环境中 `agy models` 的结果和耗时，确认新草稿在 6 秒预算内显示可选模型。用无名称、预览已变化的多轮短文本会话，核对重启后未打开、打开和重连时均显示首条输入；列表查询不得启动写者。
 - **[工具开关](configuration.zh-CN.md#antigravity-cli-工具开关)（待端到端验收）。** 1.6.4 已离线验证五个精确工具名。还需在 TUI 和 Web 核对未启用时只读、启用后设置按实例隔离、仅新建或恢复的写者应用变更。`PreToolUse` 不保证拦截失败时拒绝执行。
-- **Pi 的 `/context` 偶发失败（已修复）。** `TestPluginSessionSecondaryPiWire` 的竞态（异步 `readPresentation` 的 `Actions`/`Intents` 修订号递增与失败证明后 `pendingHistorySeq` 非零）已修复，并在 `GOMAXPROCS=2`、`-race -count=40` 下 40/40 全数通过，同时保留 `Partial` 断言。
+- **Pi 的 `/context` 偶发失败（已修复）。** `TestPluginSessionSecondaryPiWire` 的竞态（异步 `readPresentation` 的 `Actions` 修订号递增与失败证明后 `pendingHistorySeq` 非零）已修复，并在 `GOMAXPROCS=2`、`-race -count=40` 下 40/40 全数通过，同时保留 `Partial` 断言。
 - **本地架构检查（环境影响）。** `TestBackendBoundaries` 会扫描 `bin/` 下被 Git 忽略的临时 Go 源文件。已在干净副本验证通过；若仅原工作区失败，应核对报错路径并将生成步骤移到仓库外，不要放宽守卫。

@@ -117,7 +117,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 
 	// 3. Streaming turn: thinking + text + usage + fallback title + SQLite settlement.
 	op1 := callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-op-1", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "stream",
+		Session: h, OperationID: "agy-op-1", RouteID: neon.RouteID, Thinking: "high", Text: "stream",
 	})
 	require.That(t, op1.State == "send_attempting", op1)
 	st1 := waitOpState(t, c, "agy-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
@@ -137,7 +137,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 
 	// 4. Tool call turn + SQLite tool item projection (must also preserve Turn 2 user message).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-op-2", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "tool:run_command",
+		Session: h, OperationID: "agy-op-2", RouteID: neon.RouteID, Thinking: "high", Text: "tool:run_command",
 	})
 	waitOpState(t, c, "agy-op-2", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -158,7 +158,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 
 	// 5. Switch model + thinking level to gemini-4-flash / low (must also preserve Turn 3 user message).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-op-3", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "switched",
+		Session: h, OperationID: "agy-op-3", RouteID: flash.RouteID, Thinking: "low", Text: "switched",
 	})
 	waitOpState(t, c, "agy-op-3", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -176,7 +176,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 
 	// A sanitized prompt in native history must still cover its own preview.
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-normalized", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "line\r\nbreak",
+		Session: h, OperationID: "agy-normalized", RouteID: flash.RouteID, Thinking: "low", Text: "line\r\nbreak",
 	})
 	waitOpState(t, c, "agy-normalized", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -194,7 +194,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 
 	// 6. Safe one-time permission approval (allow_always stripped, offers TrustSession, manual by default).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-op-4", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "perm:run_command",
+		Session: h, OperationID: "agy-op-4", RouteID: flash.RouteID, Thinking: "low", Text: "perm:run_command",
 	})
 	dlg := c.singleRouteDialog(h, 3*time.Second)
 	require.That(t, dlg.Method == "select" && dlg.TrustSession, dlg)
@@ -219,7 +219,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 	const wirePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 	wantImg := []view.Image{{MimeType: "image/png", Data: wirePNG}}
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-op-img-1", RouteID: flash.RouteID, Thinking: "low", Intent: "next",
+		Session: h, OperationID: "agy-op-img-1", RouteID: flash.RouteID, Thinking: "low",
 		Text: "describe screenshot", Images: wantImg,
 	})
 	waitOpState(t, c, "agy-op-img-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
@@ -238,7 +238,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 
 	// Image-only turn (empty text) must also settle and reconcile live preview without dropping the user message.
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-op-img-only", RouteID: flash.RouteID, Thinking: "low", Intent: "next",
+		Session: h, OperationID: "agy-op-img-only", RouteID: flash.RouteID, Thinking: "low",
 		Images: wantImg,
 	})
 	waitOpState(t, c, "agy-op-img-only", func(s proto.OperationStatus) bool { return s.State == "completed" })
@@ -264,7 +264,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 		{"agy-bad-img-svg", view.Image{MimeType: "image/svg+xml", Data: "PHN2Zy8+"}},
 	} {
 		callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, OperationID: bad.op, RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "nope",
+			Session: h, OperationID: bad.op, RouteID: flash.RouteID, Thinking: "low", Text: "nope",
 			Images: []view.Image{bad.img},
 		})
 		stBadImg := waitOpState(t, c, bad.op, func(s proto.OperationStatus) bool { return s.State == "failed" })
@@ -285,24 +285,19 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 	}
 	require.That(t, coldImgUsers == 2, coldSnap.Items)
 
-	errSteer := c.wait(c.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-bad-steer", RouteID: flash.RouteID, Thinking: "low", Intent: "steer", Text: "nope",
-	}), nil)
-	require.That(t, errSteer != nil, "steer must be rejected")
-
 	errCompact := c.wait(c.send(proto.MethodSessionCompact, proto.CompactParams{Session: h}), nil)
 	require.That(t, errCompact != nil, "compact must be rejected")
 }
 
-func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
+func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")
 	root := filepath.Join(base, ".gemini", "antigravity-cli")
 	cwd := filepath.Join(base, "work")
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
 
-	queueTrace := filepath.Join(base, "queue-trace.jsonl")
-	t.Setenv("FAKE_AGY_TRACE_FILE", queueTrace)
+	promptTrace := filepath.Join(base, "prompt-trace.jsonl")
+	t.Setenv("FAKE_AGY_TRACE_FILE", promptTrace)
 	f1, stop1 := startAgyFixture(t, stateDir, root, cwd)
 	c1 := f1.connect(t)
 
@@ -316,79 +311,110 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	logicalID := opened.Session.LogicalID
 	c1.snapshot(h)
 
-	// 1. Daemon FIFO queueing: hold turn 1 while queueing turn 2, release gate -> both complete in order.
-	// Keep the first input short regardless of the test directory's length.
-	const gate1 = "gate1"
-	op1 := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "q-op-1", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "hold:" + gate1,
-	})
+	// 1. The second prompt releases the first RPC, but its own verdict stays gated.
+	first := proto.SubmitParams{Session: h, OperationID: "q-op-1", RouteID: neon.RouteID, Thinking: "high", Text: "overlap:start"}
+	gate := filepath.Join(base, "gate")
+	second := proto.SubmitParams{Session: h, OperationID: "q-op-2", RouteID: neon.RouteID, Thinking: "high", Text: "usage-hold:" + gate}
+	op1 := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, first)
 	require.That(t, op1.State == "send_attempting", op1)
-
 	live := c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "waiting..."
+		return len(s.Items) == 2 && s.Items[1].Text == "awaiting another prompt"
 	})
-	require.That(t, live.Meta.Busy && len(live.Items) == 2 && live.Items[0].Role == "user" &&
-		live.Items[0].Text == "hold:"+gate1 && live.Items[1].Role == "assistant", live.Items)
+	require.That(t, live.Meta.Busy && live.Meta.Working.Active && live.Items[0].Role == "user" &&
+		live.Items[0].Text == first.Text && live.Items[1].Role == "assistant", live)
+	mismatch := second
+	mismatch.OperationID, mismatch.Thinking = "wrong-thinking", "low"
+	errMismatch := c1.wait(c1.send(proto.MethodSessionSubmit, mismatch), nil)
+	require.That(t, errMismatch != nil && errMismatch.Code == proto.CodeUnavailable && errMismatch.Reason == "active_route_mismatch", errMismatch)
+	c1.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: mismatch.OperationID})
 
-	require.That(t, !slices.Contains(live.Meta.Intents, "steer"), live.Meta.Intents)
-	steerErr := c1.wait(c1.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "q-steer", RouteID: neon.RouteID, Thinking: "high", Intent: "steer", Text: "must-not-run",
-	}), nil)
-	require.That(t, steerErr != nil && steerErr.Code == proto.CodeUnavailable && steerErr.Reason == "unsupported_intent", steerErr)
-	c1.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "q-steer"})
-
-	op2 := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "q-op-2", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "queued-second",
-	})
-	require.That(t, op2.State == "queued", op2)
-
-	queued := c1.snapshot(h).Meta.QueuedPreviews
-	require.That(t, len(queued) == 1 && queued["q-op-2"].Text == "queued-second", queued)
-
-	checkPrompts := func(want ...string) {
+	checkPrompts := func(cancels int, want ...string) {
 		t.Helper()
-		raw, err := os.ReadFile(queueTrace)
+		raw, err := os.ReadFile(promptTrace)
 		require.NoError(t, err)
 		var got []string
+		var sid string
+		var stops int
 		for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
 			var entry struct {
 				Event  string
 				Params struct {
-					Prompt []struct{ Type, Text string }
+					SessionID string
+					Prompt    []struct{ Type, Text string }
 				}
 			}
 			require.NoError(t, json.Unmarshal(line, &entry))
+			if entry.Event == "session/cancel" {
+				require.That(t, sid != "" && entry.Params.SessionID == sid, entry)
+				stops++
+			}
 			if entry.Event == "session/prompt" {
+				if sid == "" {
+					sid = entry.Params.SessionID
+				}
+				require.That(t, sid != "" && entry.Params.SessionID == sid, entry)
 				blocks := entry.Params.Prompt
 				require.That(t, len(blocks) == 1 && blocks[0].Type == "text", blocks)
 				got = append(got, blocks[0].Text)
 			}
 		}
-		require.That(t, slices.Equal(got, want), got, want)
+		require.That(t, slices.Equal(got, want) && stops == cancels, got, want, stops, cancels)
 	}
-	checkPrompts("hold:" + gate1)
-	require.NoError(t, os.WriteFile(filepath.Join(cwd, gate1), []byte("go"), 0o600))
-	waitOpState(t, c1, "q-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
-	waitOpState(t, c1, "q-op-2", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	checkPrompts(0, first.Text)
+	op2 := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, second)
+	require.That(t, op2.State == "send_attempting", op2)
+	done := waitOpState(t, c1, first.OperationID, func(s proto.OperationStatus) bool { return s.State == "completed" })
+	require.That(t, done.Seq > op1.Seq, done)
+	held := c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Working.Input == 30 && s.Meta.Working.Output == 10 &&
+			len(s.Items) >= 2 && s.Items[len(s.Items)-1].Text == "waiting..."
+	})
+	require.That(t, held.Meta.Busy && held.Meta.Working.Active && held.Meta.Working.Started.Equal(live.Meta.Working.Started) &&
+		held.Items[len(held.Items)-2].Text == second.Text && slices.Equal(held.Meta.PendingOperations, []proto.OperationStatus{op2}), held)
+	epoch := held.Meta.BindingEpoch
+	stale := c1.wait(c1.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch, Operation: first.OperationID}), nil)
+	require.That(t, stale != nil && stale.Reason == "stale_operation", stale)
+	require.That(t, callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, first) == done)
+	require.That(t, callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, second) == op2)
+	checkPrompts(0, first.Text, second.Text)
+	require.NoError(t, os.WriteFile(gate, []byte("go"), 0o600))
+	done2 := waitOpState(t, c1, second.OperationID, func(s proto.OperationStatus) bool { return s.State == "completed" })
+	require.That(t, done2.Seq > op2.Seq && callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, second) == done2, done2)
+	final := c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Items) == 4 && s.Meta.MessageCount == 4 && s.Items[3].Text == "released:gemini-4-neon:high"
+	})
+	require.That(t, final.Items[0].Text == first.Text && final.Items[1].Text == "awaiting another prompt" &&
+		final.Items[2].Role == "user" && final.Items[2].Text == second.Text && final.Items[3].Role == "assistant", final.Items)
+	require.That(t, !final.Meta.Working.Active && final.Meta.Working.Input == 30 && final.Meta.Working.Output == 10 &&
+		len(final.Meta.PendingOperations) == 0, final.Meta)
+
+	// 2. A rejected injection must leave the active request live and stoppable.
+	// Use a distinct prompt so the latest native preview differs from the title.
+	active := first
+	active.OperationID, active.Text = "q-op-abort", "hold:"+filepath.Join(base, "abort-gate")
+	start := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, active)
+	require.That(t, start.State == "send_attempting", start)
 	c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		if s.Meta.Busy || len(s.Items) != 4 || s.Meta.MessageCount != 4 {
-			return false
-		}
-		return s.Items[3].Role == "assistant" && s.Items[3].Text == "reply:gemini-4-neon:high:queued-second"
+		n := len(s.Items)
+		return n >= 2 && s.Items[n-2].Text == active.Text && s.Items[n-1].Text == "waiting..."
 	})
-
-	checkPrompts("hold:"+gate1, "queued-second")
-
-	// 2. Active abort via session.abort.
-	gate2 := filepath.Join(base, "gate2")
-	callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "q-op-abort", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "hold:" + gate2,
+	rejected := second
+	rejected.OperationID, rejected.Text = "rejected", "reject-pre"
+	attempt := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, rejected)
+	require.That(t, attempt.State == "send_attempting", attempt)
+	failed := waitOpState(t, c1, rejected.OperationID, func(s proto.OperationStatus) bool { return s.State == "failed" })
+	require.That(t, failed.NotDelivered && failed.Reason == "not_accepted" && failed.Seq > attempt.Seq, failed)
+	require.That(t, callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, rejected) == failed)
+	snapBusy := c1.snapshot(h)
+	require.That(t, snapBusy.Meta.Busy && snapBusy.Meta.Working.Active &&
+		slices.Equal(snapBusy.Meta.PendingOperations, []proto.OperationStatus{start}), snapBusy.Meta)
+	c1.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch, Operation: active.OperationID}, nil)
+	stAbort := waitOpState(t, c1, active.OperationID, func(s proto.OperationStatus) bool { return s.State == "failed" })
+	require.That(t, stAbort.Reason == "interrupted" && stAbort.Seq > start.Seq, stAbort)
+	c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && !s.Meta.Working.Active && len(s.Meta.PendingOperations) == 0
 	})
-	snapBusy := c1.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
-	epoch := snapBusy.Meta.BindingEpoch
-	c1.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch}, nil)
-	stAbort := waitOpState(t, c1, "q-op-abort", func(s proto.OperationStatus) bool { return s.State == "failed" })
-	require.That(t, stAbort.Reason == "interrupted", stAbort)
+	checkPrompts(1, first.Text, second.Text, active.Text, rejected.Text)
 
 	// 3. Shutdown Server #1 and start Server #2 -> cold discovery, cold history read, then live resume!
 	_ = c1.c.CloseNow()
@@ -411,7 +437,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 		c2.events = nil
 		page = callResult[proto.SessionsListResult](c2, proto.MethodSessionsList, query)
 	}
-	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].Session == "" && page.Sessions[0].Name == "" && page.Sessions[0].FirstMessage == "hold:"+gate1, page)
+	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].Session == "" && page.Sessions[0].Name == "" && page.Sessions[0].FirstMessage == first.Text, page)
 	_, err := os.Stat(trace)
 	require.That(t, os.IsNotExist(err), "title hydration launched a writer", err)
 
@@ -432,7 +458,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	require.That(t, snapCold.Meta.Title == page.Sessions[0].FirstMessage, snapCold.Meta.Title, page.Sessions[0])
 	var hasPrior bool
 	for _, it := range snapCold.Items {
-		if it.Role == "assistant" && it.Text == "reply:gemini-4-neon:high:queued-second" {
+		if it.Role == "assistant" && it.Text == "released:gemini-4-neon:high" {
 			hasPrior = true
 		}
 	}
@@ -442,7 +468,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	pv2 := callResult[proto.ModelsPreviewResult](c2, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 	neon2 := findRoute(t, pv2.Routes, "agy", "gemini-4-neon")
 	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h2, OperationID: "q-op-resumed", RouteID: neon2.RouteID, Thinking: "high", Intent: "next", Text: "after-reopen",
+		Session: h2, OperationID: "q-op-resumed", RouteID: neon2.RouteID, Thinking: "high", Text: "after-reopen",
 	})
 	waitOpState(t, c2, "q-op-resumed", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c2.until(h2, 3*time.Second, func(s proto.Snapshot) bool {
@@ -456,7 +482,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 
 	// 4. Mid-turn crash -> operation becomes unknown (never auto-resent).
 	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h2, OperationID: "q-op-crash", RouteID: neon2.RouteID, Thinking: "high", Intent: "next", Text: "crash",
+		Session: h2, OperationID: "q-op-crash", RouteID: neon2.RouteID, Thinking: "high", Text: "crash",
 	})
 	stCrash := waitOpState(t, c2, "q-op-crash", func(s proto.OperationStatus) bool { return s.State == "unknown" })
 	require.That(t, stCrash.State == "unknown", stCrash)
@@ -482,7 +508,7 @@ func TestAgyWireEOFAndBrokenDBDoNotCorruptSettledOutcome(t *testing.T) {
 	h1 := opened1.Session.Session
 	c.snapshot(h1)
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h1, OperationID: "op-eof-after-reply", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "exit-after-reply",
+		Session: h1, OperationID: "op-eof-after-reply", RouteID: neon.RouteID, Thinking: "high", Text: "exit-after-reply",
 	})
 	st1 := waitOpState(t, c, "op-eof-after-reply", func(s proto.OperationStatus) bool {
 		return s.State == "completed" || s.State == "unknown" || s.State == "failed"
@@ -497,7 +523,7 @@ func TestAgyWireEOFAndBrokenDBDoNotCorruptSettledOutcome(t *testing.T) {
 	h2 := opened2.Session.Session
 	c.snapshot(h2)
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h2, OperationID: "op-broken-db", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "corrupt-db-after-reply",
+		Session: h2, OperationID: "op-broken-db", RouteID: neon.RouteID, Thinking: "high", Text: "corrupt-db-after-reply",
 	})
 	st2 := waitOpState(t, c, "op-broken-db", func(s proto.OperationStatus) bool {
 		return s.State == "completed" || s.State == "unknown" || s.State == "failed"
@@ -544,14 +570,14 @@ func TestAgyWireMultiBackendIsolationAndDoctor(t *testing.T) {
 	h := opened.Session.Session
 	c.snapshot(h)
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "iso-op-1", RouteID: agyRoute.RouteID, Thinking: "high", Intent: "next", Text: "hello-iso",
+		Session: h, OperationID: "iso-op-1", RouteID: agyRoute.RouteID, Thinking: "high", Text: "hello-iso",
 		Images: []view.Image{{MimeType: "image/png", Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}},
 	})
 	waitOpState(t, c, "iso-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
 
 	// Cross-backend submit to AGY session using Pi route must be rejected with handoff_required.
 	errCross := c.wait(c.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "iso-cross", RouteID: piRoute.RouteID, Intent: "next", Text: "cross",
+		Session: h, OperationID: "iso-cross", RouteID: piRoute.RouteID, Text: "cross",
 	}), nil)
 	require.That(t, errCross != nil && strings.Contains(errCross.Error(), proto.HandoffRequired), errCross)
 
@@ -625,7 +651,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	submit := func(w *wire, sess, op, route, thinking, text string) {
 		t.Helper()
 		callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: sess, OperationID: op, RouteID: route, Thinking: thinking, Intent: "next", Text: text,
+			Session: sess, OperationID: op, RouteID: route, Thinking: thinking, Text: text,
 		})
 	}
 	waitDone := func(w *wire, op string) {
@@ -940,7 +966,7 @@ func TestAgyNativeElicitationWire(t *testing.T) {
 	submit := func(op, text string) {
 		t.Helper()
 		callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, OperationID: op, RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: text,
+			Session: h, OperationID: op, RouteID: neon.RouteID, Thinking: "high", Text: text,
 		})
 	}
 	waitDone := func(op string) proto.OperationStatus {
@@ -962,6 +988,8 @@ func TestAgyNativeElicitationWire(t *testing.T) {
 	submit("op-s1", "elicit:single-select")
 	d1 := c1.singleRouteDialog(h, 3*time.Second)
 	d2 := c2.singleRouteDialog(h, 3*time.Second)
+	c2.fails(proto.CodeBusy, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "during-question", RouteID: neon.RouteID, Thinking: "high", Text: "not an answer"})
+	c2.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "during-question"})
 	require.That(t, d1.ID == d2.ID && !d1.TrustSession && d1.Questionnaire != nil && len(d1.Questionnaire.Questions) == 1, d1)
 	require.That(t, d1.Questionnaire.Questions[0].NoCustom && slices.Equal(d1.Questionnaire.Questions[0].OptionDescriptions, []string{"Relational SQL server", "Embedded file store"}), d1.Questionnaire.Questions[0])
 	c1.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{
@@ -1274,7 +1302,7 @@ sconn.close()
 	copy(bigLivePNG, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
 	liveB64 := base64.StdEncoding.EncodeToString(bigLivePNG)
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: sid, OperationID: "op-big-live-img", RouteID: flash.RouteID, Thinking: "low", Intent: "next",
+		Session: sid, OperationID: "op-big-live-img", RouteID: flash.RouteID, Thinking: "low",
 		Text: "large-live-shot", Images: []view.Image{{MimeType: "image/png", Data: liveB64}},
 	})
 	waitOpState(t, c, "op-big-live-img", func(s proto.OperationStatus) bool { return s.State == "completed" })

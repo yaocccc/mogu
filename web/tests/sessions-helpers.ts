@@ -13,10 +13,9 @@ export const URL = 'ws://127.0.0.1:8765/ws'
 
 // Fresh store modules per test: the stores are page singletons.
 export async function setup(over: Record<string, unknown> = {}, keepStorage = false, live: unknown[] = []) {
-  const { connection, sessions: store, sockets, sock, pending, reply, fail: failRequest } = await bootTestPage(over, { live, keepStorage })
+  const { connection, sessions: store, sockets, sock, pending, reply, fail } = await bootTestPage(over, { live, keepStorage })
   if (!keepStorage && !store.activeTab.value) store.newDraft()
   const ui = await import('@/stores/ui')
-  const fail = (method: string, code: string, reason = '', message = code) => failRequest(method, code, reason, message)
   return { connection, store, ui, sockets, sock, reply, fail, pending }
 }
 

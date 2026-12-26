@@ -89,9 +89,14 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 	wrong = op
 	wrong.Route = "another"
 	conflict(wrong, body)
-	wrong = op
-	wrong.Intent = "steer"
-	conflict(wrong, body)
+	retry := op
+	retry.Intent = ""
+	replay, e = b.LookupSubmission(ctx, retry, body)
+	require.That(t, e == nil && replay == got && replay.Intent == "next", replay, e)
+	retry.Intent = "steer"
+	replay, fresh, e = a.RegisterOperation(ctx, retry, body)
+	require.That(t, e == nil && !fresh && replay == got, replay, fresh, e)
+	conflict(retry, []byte("different fingerprint"))
 	wrong = op
 	wrong.LogicalID = "other"
 	conflict(wrong, body)
@@ -115,49 +120,53 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 	}
 }
 
-func TestMultiBackendQueuedDispatchFence(t *testing.T) {
+func TestMultiBackendDirectDispatchFence(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t, "")
 	active := submitted(t, s, "active")
 	active.Intent = "steer"
 	next := active
-	next.ID, next.Intent, next.State = "later", "next", "queued"
+	next.ID, next.Intent = "later", "next"
 	for _, op := range []Operation{active, next} {
 		_, fresh, err := s.RegisterOperation(ctx, op, []byte("private"))
 		require.That(t, err == nil && fresh, fresh, err)
 	}
-	_, err := s.AdvanceOperation(ctx, active.ID, "registered", "cancelled", "", "")
-	require.That(t, errors.Is(err, ErrConflict), "steer is not a cancellable Mogu next", err)
+	for _, retired := range []string{"queued", "cancelled"} {
+		for _, op := range []Operation{active, next} {
+			_, err := s.AdvanceOperation(ctx, op.ID, "registered", retired, "", "")
+			require.That(t, errors.Is(err, ErrConflict), op.Intent, retired, err)
+		}
+	}
 	for _, transition := range [][2]string{{"registered", "send_attempting"}, {"send_attempting", "unknown"}, {"unknown", "accepted"}} {
 		advanceTestOperation(t, s, active.ID, transition[0], transition[1], "")
 		if transition[1] != "send_attempting" {
-			_, err := s.AdvanceOperation(ctx, next.ID, "queued", "send_attempting", "", "")
+			_, err := s.AdvanceOperation(ctx, next.ID, "registered", "send_attempting", "", "")
 			require.That(t, errors.Is(err, ErrUnresolved), "unresolved predecessor allowed dispatch", err)
 		}
 	}
-	_, err = s.AdvanceOperation(ctx, active.ID, "accepted", "acknowledged", "fake-receipt", "")
+	_, err := s.AdvanceOperation(ctx, active.ID, "accepted", "acknowledged", "fake-receipt", "")
 	require.That(t, errors.Is(err, ErrConflict), "acknowledge must not invent native evidence", err)
 	advanceTestOperation(t, s, active.ID, "accepted", "acknowledged", "")
 	pending, err := s.Operation(ctx, next.ID)
-	require.That(t, err == nil && pending.State == "queued", "acknowledgement must not run a successor", pending, err)
+	require.That(t, err == nil && pending.State == "registered", "acknowledgement must not run a successor", pending, err)
 }
 
-func TestMultiBackendOperationCancelCAS(t *testing.T) {
+func TestMultiBackendOperationPermitCAS(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	a := testStore(t, dir)
 	b := testStore(t, dir)
-	op := submitted(t, a, "queued")
-	op.State = "queued"
+	op := submitted(t, a, "direct")
 	_, _, e := a.RegisterOperation(ctx, op, []byte("message"))
 	require.NoError(t, e)
 	ch := make(chan error, 2)
-	go func() { _, e := a.AdvanceOperation(ctx, op.ID, "queued", "cancelled", "", ""); ch <- e }()
-	go func() { _, e := b.AdvanceOperation(ctx, op.ID, "queued", "send_attempting", "", ""); ch <- e }()
+	go func() { _, e := a.AdvanceOperation(ctx, op.ID, "registered", "failed", "", ""); ch <- e }()
+	go func() { _, e := b.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", ""); ch <- e }()
 	requireOneGrant(t, <-ch, <-ch, ErrConflict)
 	saved, e := a.Operation(ctx, op.ID)
 	require.NoError(t, e)
-	for _, to := range []string{"queued", "cancelled", "send_attempting"} {
+	require.That(t, saved.State == "failed" || saved.State == "send_attempting", saved)
+	for _, to := range []string{"registered", "queued", "cancelled", "send_attempting"} {
 		_, e := a.AdvanceOperation(ctx, op.ID, saved.State, to, "", "")
 		require.That(t, errors.Is(e, ErrConflict), saved, to, e)
 	}

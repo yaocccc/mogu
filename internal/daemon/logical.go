@@ -708,9 +708,6 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	}
 	for _, op := range pending {
 		h.cacheOperation(op)
-		if op.State == "unknown" || op.Reason == "terminal_unknown" {
-			h.routes.paused = true
-		}
 	}
 	current, err := s.index.GetSession(p.ctx, row.ID)
 	if err != nil {

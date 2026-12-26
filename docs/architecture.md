@@ -14,8 +14,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (device auth)  |
-          | mogu.rpc.v10           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v10           |
+          | mogu.rpc.v11           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v11           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
         +---------------+         +-------------------------------+
 ```
 
-- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v10 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
+- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v11 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
 - **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`, and credentials or auth hashes never enter logs or errors. On Linux, each Pi session writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
 - **Peer backends.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
 
@@ -40,8 +40,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 
 | Transport | Endpoint & subprotocol | Authentication & invariants |
 | --- | --- | --- |
-| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v10` | Master token for local TUI; no pairing required. |
-| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v10`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
+| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v11` | Master token for local TUI; no pairing required. |
+| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v11`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
 
 | Owner | State and responsibilities |
 | --- | --- |
@@ -86,7 +86,7 @@ Mogu separates three concepts that have different lifetimes:
 - **Handle (`session`).** Temporary client-facing binding that routes RPCs and event subscriptions; handles can outlive a writer and reattach on the next write. Runtime lookup indexes (`handles`, `byLogical`, and `files` managed in [`handle_registry.go`](../internal/daemon/handle_registry.go)) are kept separate from display projections (`live`, `listed`); unpublished private drafts stay out of `byLogical` and remain reachable only through `recoveryHandle` or `files` for recovery and conflict guards.
 - **Native writer (`execution.Session`).** Live backend process attached with a monotonically increasing `bindingEpoch`. Within `mogud`, each native session permits at most one writer, and cold reads never start or revive a writer. Mogu assumes a single daemon per state directory and holds no cross-process session lock.
 
-For send eligibility across executing/queued/unsettled states, async actor epochs, and dispatch/stop races, see [the session state machine design note](design/session-state-machine.zh-CN.md).
+For send eligibility across executing/unsettled states, async actor epochs, and dispatch/stop races, see [the session state machine design note](design/session-state-machine.zh-CN.md).
 
 ### Storage ownership and catalog
 
@@ -103,28 +103,28 @@ A timeout or writer crash never proves that user input was not delivered:
 - If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` paired with `terminal_unknown`), fencing further writes on that session.
 - Unblocking requires either cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement combined with native idle proof. `mogud` never auto-resends ambiguous prompts.
 
-### Ordinary input queue and native interventions
+### Direct submission and native injection
 
-`mogud` is the authoritative owner of ordinary pending `next` inputs through the backend-neutral in-memory `InputQueue` (capped at 8 entries and 16 MiB per session, 64 MiB globally; message bodies and attachments are never persisted to SQLite):
+`session.submit` is the only send action. The daemon has no waiting input queue, and `session.abort` never saves input for later dispatch.
 
-- Ordinary submissions run immediately only when the session has no active turn, unsettled probe, in-flight dispatch, or earlier queued entry; otherwise they append to the per-session FIFO with submission-time route, thinking, speed, images and operation ID frozen. Each `session.submit` supplies `routeId`, optional `thinking` and, only for `next`, optional `speed`. The daemon maintains no shared selection.
-- While the queue head prepares (writer opening, model validation, or preflight), `mogud` retains its session and global queue quota so concurrent submissions across sessions cannot steal its capacity, allows `session.cancelPending` before `send_attempting` without dispatching a native prompt (terminating unneeded preflight probes), returns the head to the front of a paused queue if `session.abort` or read-only writer closure intervenes before the native write begins.
-- Explicit `steer` requires a verified writer pinned to the running turn ID and an exact match for the requested `activeRoute` and `activeThinking`. It carries no speed, never queues and cannot become `next`. Only the daemon FIFO supports `session.cancelPending` and `session.resumePending`.
-- Business-level queuing applies only to ordinary `next` inputs (`InputQueue`). Control operations (such as `session.compact`, cold `session.commands` opening, and `session.fork`) do not form waiting pipelines: manual compaction runs only on an existing live, idle, published writer (rejecting cold sessions and unpublished drafts as `unavailable` without starting a writer), a session allows at most one active compaction, and duplicate or incompatible concurrent control requests fail immediately with `busy` (except `session.fork`, which preserves its `unavailable` / `fork_changed` error contract so callers re-select the turn after compaction or writer opening).
+- An idle session starts a turn with the requested `routeId`, optional `thinking` and optional `speed`. During a run, only native injection matching `activeRoute` and `activeThinking` is allowed, without speed or settings changes. Reject mismatches and non-injectable busy states before writing.
+- Codex uses `turn/steer` with `expectedTurnId`. Pi uses `streamingBehavior: 'steer'`; its native `queued` acknowledgement means backend acceptance, not a Mogu queue. agy sends a second `session/prompt` in the same session, with an independent result for each RPC. There is no general guarantee of targeting a particular turn.
+- `pendingOperations` tracks receipts, not scheduling. On uncertain delivery, look up the original `operationId`; never resend automatically.
+- Control operations (such as `session.compact`, cold `session.commands` opening, and `session.fork`) do not form waiting pipelines: manual compaction runs only on an existing live, idle, published writer (rejecting cold sessions and unpublished drafts as `unavailable` without starting a writer), a session allows at most one active compaction, and duplicate or incompatible concurrent control requests fail immediately with `busy` (except `session.fork`, which preserves its `unavailable` / `fork_changed` error contract so callers re-select the turn after compaction or writer opening).
 
 ### Cross-instance handoff
 
 A logical session permanently belongs to one backend instance; cross-instance `session.submit` calls are rejected with `unavailable/handoff_required`. Explicit handoff draft preparation is implemented in `internal/daemon/handoff` and `internal/daemon/native_handoff.go` via read-only `session.handoff`:
 
 - Preparing a handoff only reads a verified, consistent snapshot of the source history and returns a bounded, sanitized Markdown draft (default `32 KiB`, configured via `handoff.maxBytes`) to the client, which fills the New session draft (prompting before overwriting existing unsent input) for explicit user review and submission.
-- `session.handoff` never starts a destination writer, sends a prompt, migrates queued inputs, or mutates the source session. Credentials are redacted, and ambiguous messages are replaced with `[redacted]`. See [Handoff disclosure](protocol.md#handoff-disclosure).
+- `session.handoff` never starts a destination writer, sends a prompt, or mutates the source session. Credentials are redacted, and ambiguous messages are replaced with `[redacted]`. See [Handoff disclosure](protocol.md#handoff-disclosure).
 
 ### Idle writer release
 
 Writer lifetime is completely decoupled from client subscriptions: unsubscribing never cancels an active turn, and holding a subscription never keeps an idle writer alive.
 
 - Writers become eligible for release after a `2h` default idle timeout, or earlier under FIFO pressure eviction when more than `20` idle writers are open (respecting `minIdleDuration = 1h`).
-- Release is fail-closed: before shutting down a writer, `mogud` re-verifies queues, pending dialogs, unsettled receipts, and native idle state (`ConfirmIdle`, plus `BackgroundIdle` on Codex and Antigravity CLI). If native idle cannot be confirmed, the writer is retained.
+- Release is fail-closed: before shutting down a writer, `mogud` re-verifies pending dialogs, unsettled receipts, and native idle state (`ConfirmIdle`, plus `BackgroundIdle` on Codex and Antigravity CLI). If native idle cannot be confirmed, the writer is retained.
 
 ## Local MCP server (ask_question)
 
@@ -174,7 +174,7 @@ In-depth design notes live in `docs/design/`:
 
 - [`design/agy-backend.md`](design/agy-backend.md) ([简体中文](design/agy-backend.zh-CN.md)) — research baseline, capability matrix, MCP security findings, and architecture decisions for the Antigravity CLI (`agy acp`) adapter.
 - [`design/agy-implementation.md`](design/agy-implementation.md) ([简体中文](design/agy-implementation.zh-CN.md)) — phased implementation plan, release gates (A–D, M), and fault matrix for the Antigravity CLI adapter.
-- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) (Simplified Chinese) — send eligibility across executing/queued/unsettled states, async actor epochs, dispatch/stop races, and idle writer release.
+- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) (Simplified Chinese) — send eligibility across executing/unsettled states, async actor epochs, dispatch/stop races, and idle writer release.
 - [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) (Simplified Chinese) — why declarative views decouple tool results from client rendering and usage accounting.
 - [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) (Simplified Chinese) — summary-first UI, on-demand details, and context staleness checks across refreshes and reconnects.
 - [`design/device-auth.zh-CN.md`](design/device-auth.zh-CN.md) (Simplified Chinese) — unimplemented evaluation RFC comparing current `NNpsk0` + `CPace` device auth against per-device static keys (`Noise_XK`).

@@ -196,10 +196,10 @@ func (p *piScenarioRun) call(method string, params, result any) *proto.Error {
 	return err
 }
 
-func (p *piScenarioRun) submit(id, intent, text string) (proto.OperationStatus, *proto.Error) {
+func (p *piScenarioRun) submit(id, _, text string) (proto.OperationStatus, *proto.Error) {
 	var op proto.OperationStatus
 	err := p.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: p.h, RouteID: p.pi,
-		OperationID: id, Intent: intent, Text: text}, &op)
+		OperationID: id, Text: text}, &op)
 	return op, err
 }
 
@@ -226,7 +226,7 @@ func (p *piScenarioRun) hold() {
 	// published identity rather than racing the draft's background probe.
 	p.emit(`{"type":"entry_appended"}`)
 	p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Availability == "available" && s.Meta.Busy && slices.Equal(s.Meta.Intents, []string{"next"})
+		return s.Meta.Availability == "available" && s.Meta.Busy && slices.Contains(s.Meta.PendingOperations, op)
 	})
 }
 
@@ -260,7 +260,7 @@ func (p *piScenarioRun) turnAt(id, text string, user int) proto.Snapshot {
 	p.t.Helper()
 	var op proto.OperationStatus
 	err := p.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: p.h, RouteID: p.pi,
-		Thinking: p.thinking, OperationID: id, Intent: "next", Text: text}, &op)
+		Thinking: p.thinking, OperationID: id, Text: text}, &op)
 	require.That(p.t, err == nil && op.State == "accepted", err, op)
 	p.awaitOp(id, "completed")
 	s := p.check(id, func(s proto.Snapshot) bool {

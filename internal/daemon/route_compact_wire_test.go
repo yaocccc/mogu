@@ -70,16 +70,21 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 	for method, params := range map[string]any{
 		proto.MethodSessionCompact: p,
 		proto.MethodSessionClose:   proto.SessionCloseParams{Session: m.Session},
-		proto.MethodSessionSubmit:  proto.SubmitParams{Session: m.Session, OperationID: "overlap", Intent: "next", RouteID: e.cx, Text: "overlap"},
+		proto.MethodSessionSubmit:  proto.SubmitParams{Session: m.Session, OperationID: "overlap", RouteID: e.cx, Text: "overlap"},
 	} {
 		e.w.fails(proto.CodeBusy, method, params)
 	}
+	e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "overlap"})
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session, BindingEpoch: &meta.BindingEpoch}, nil)
 	require.That(t, e.w.wait(id, nil) != nil, "interruption reported success")
 	require.That(t, !e.w.snapshot(m.Session).Meta.Compacting && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "thread/compact/start") == 1, "overlap or stale status")
 
 	e.submit(m.Session, e.cx, "active", "active", "accepted")
-	e.submit(m.Session, e.cx, "queued", "queued", "queued")
+	e.submit(m.Session, e.cx, "injected", "continue", "accepted")
+	active, injected := e.op("active"), e.op("injected")
+	require.That(t, active.NativeReceipt != "" && injected.NativeReceipt == active.NativeReceipt, active, injected)
+	e.submit(m.Session, e.cx, "injected", "continue", "accepted")
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "expected exactly one injection")
 	err := e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
 	require.That(t, err != nil && err.Code == proto.CodeBusy && e.cxCount(t, "thread/compact/start") == 1, err)
 }
@@ -235,12 +240,13 @@ func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 		proto.MethodSessionCommands: proto.SessionRef{Session: a.Session},
 		proto.MethodSessionClose:    proto.SessionCloseParams{Session: a.Session},
 		proto.MethodSessionSubmit: proto.SubmitParams{
-			Session: a.Session, OperationID: "overlap", Intent: "next",
+			Session: a.Session, OperationID: "overlap",
 			RouteID: e.pi, Text: "overlap",
 		},
 	} {
 		e.w.fails(proto.CodeBusy, method, params)
 	}
+	e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "overlap"})
 	e.w.fails(proto.CodeBusy, proto.MethodSessionCompact, proto.CompactParams{Session: a.Session})
 	obsDuring := observer.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Compacting && !s.Meta.Actions.Compact && !s.Meta.Actions.Fork

@@ -18,6 +18,7 @@ var ErrUnresolved = errors.New("operation requires reconciliation")
 // kind column; creation records have their own stages.
 type Operation struct {
 	ID, LogicalID, Kind, Route, Thinking, Intent, State, Receipt, Reason string
+	NotDelivered                                                         bool
 	EvidenceAfter                                                        int64 // Native terminal evidence must postdate dispatch; registration until dispatched.
 }
 
@@ -48,6 +49,12 @@ func scanOperation(r row) (Operation, []byte, error) {
 			return Operation{}, nil, ErrConflict
 		}
 		op.Kind, op.Intent = k, i
+		switch op.State {
+		case "not_delivered":
+			op.State, op.NotDelivered = "failed", true
+		case "interrupted_unsent":
+			op.NotDelivered = true
+		}
 	}
 	return op, digest, nil
 }
@@ -78,7 +85,7 @@ func (s *Store) SubmitOperation(ctx context.Context, id string) (Operation, erro
 
 func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
 	return prev.Kind == "submit" && prev.LogicalID == op.LogicalID && prev.Route == op.Route &&
-		prev.Thinking == op.Thinking && prev.Intent == op.Intent && hmac.Equal(sum, digest)
+		prev.Thinking == op.Thinking && hmac.Equal(sum, digest)
 }
 
 // LookupSubmission authenticates a replay without opening a write transaction.
@@ -99,9 +106,8 @@ func (s *Store) LookupSubmission(ctx context.Context, op Operation, fingerprint 
 func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint []byte) (Operation, bool, error) {
 	op.State = cmp.Or(op.State, "registered")
 	op.Kind = cmp.Or(op.Kind, "submit")
-	canRegister := op.State == "registered" || op.State == "queued" && op.Intent == "next"
-	if !canRegister || op.Kind != "submit" || !isIntent(op.Intent) || len(fingerprint) == 0 ||
-		op.Receipt != "" || op.Reason != "" || op.ID == "" || !metadataToken(op.ID, 256) ||
+	if op.State != "registered" || op.Kind != "submit" || !isIntent(op.Intent) || len(fingerprint) == 0 ||
+		op.NotDelivered || op.Receipt != "" || op.Reason != "" || op.ID == "" || !metadataToken(op.ID, 256) ||
 		op.LogicalID == "" || !valid(op.LogicalID, 256) || op.Route == "" ||
 		!metadataToken(op.Route, 8192) || !metadataToken(op.Thinking, 256) {
 		return Operation{}, false, ErrConflict
@@ -150,8 +156,8 @@ func validTransition(o Operation, to, reason string) bool {
 		return false
 	}
 	switch o.State {
-	case "registered", "queued":
-		return to == "send_attempting" || to == "failed" || o.Intent == "next" && (to == "cancelled" || to == "queued" && o.State == "registered")
+	case "registered":
+		return to == "send_attempting" || to == "failed"
 	case "send_attempting":
 		return to == "accepted" || to == "unknown" || to == "failed"
 	case "accepted":
@@ -201,7 +207,7 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 		}
 		if receipt != "" {
 			// No native receipt can be minted before dispatch or by a human acknowledgement.
-			if from == "registered" || from == "queued" || to == "acknowledged" || o.Receipt != "" && o.Receipt != receipt {
+			if from == "registered" || to == "acknowledged" || o.Receipt != "" && o.Receipt != receipt {
 				return ErrConflict
 			}
 			o.Receipt = receipt
@@ -215,6 +221,12 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 		}
 		saved = o
 		saved.State = to
+		// Before acceptance, only a definitive rejection can fail a send.
+		// Persist that distinction even when two failures share a reason.
+		if to == "failed" && (from == "registered" || from == "send_attempting") {
+			saved.NotDelivered = true
+			to = "not_delivered"
+		}
 		return tx.saveOp(o, to, o.Receipt, o.Reason)
 	})
 	return committedValue(saved, err)
@@ -230,7 +242,7 @@ func (tx *writeTx) saveOp(o Operation, to, receipt, reason string) error {
 // missing terminal event is not proof of native success or non-delivery.
 func (s *Store) RecoverOperations(ctx context.Context) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.exec(`UPDATE operations SET stage=CASE stage WHEN 'send_attempting' THEN 'unknown' WHEN 'accepted' THEN 'accepted' ELSE 'interrupted_unsent' END,error_category=CASE stage WHEN 'accepted' THEN 'terminal_unknown' ELSE 'daemon_restarted' END,updated=? WHERE kind IN `+submitKinds+` AND (stage IN ('registered','queued','send_attempting') OR (stage='accepted' AND error_category<>'terminal_unknown'))`, time.Now().UnixMilli())
+		tx.exec(`UPDATE operations SET stage=CASE stage WHEN 'send_attempting' THEN 'unknown' WHEN 'accepted' THEN 'accepted' ELSE 'interrupted_unsent' END,error_category=CASE stage WHEN 'accepted' THEN 'terminal_unknown' ELSE 'daemon_restarted' END,updated=? WHERE kind IN `+submitKinds+` AND (stage IN ('registered','send_attempting') OR (stage='accepted' AND error_category<>'terminal_unknown'))`, time.Now().UnixMilli())
 		return tx.err
 	})
 }

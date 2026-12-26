@@ -16,7 +16,7 @@ import (
 func (h *handle) cacheOperation(o catalog.Operation) {
 	h.routes.presentation.refresh()
 	switch o.State {
-	case "creating", "create_unknown", "registered", "queued", "send_attempting", "accepted", "unknown":
+	case "creating", "create_unknown", "registered", "send_attempting", "accepted", "unknown":
 		out := slices.Clone(h.routes.pending)
 		if n := slices.IndexFunc(out, func(v proto.OperationStatus) bool { return v.OperationID == o.ID }); n >= 0 {
 			out[n] = statusOf(o)
@@ -55,21 +55,9 @@ func (h *handle) notifyOperation(o catalog.Operation) {
 }
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
 	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason)
-	// A lost commit result must not leave a cancelled input in the queue.
-	// Readback can confirm a cancellation, never grant a send permit.
-	if e != nil && to == "cancelled" {
-		if row, err := h.s.index.Operation(h.s.ctx, j.op.ID); err == nil && row.LogicalID == j.op.LogicalID && row.State == to {
-			o, e = row, nil
-		}
-	}
 	if e == nil {
 		j.op = o
 		h.notifyOperation(o)
-		if o.State == "cancelled" && j.sender != nil {
-			if _, subscribed := h.subs[j.sender]; !subscribed {
-				j.sender.send(event(proto.EventSessionOperationChanged, statusOf(o)))
-			}
-		}
 	}
 	return e
 }
@@ -83,7 +71,9 @@ func (h *handle) beginRequestDisplay(j *routeInput) {
 	if j.op.Intent == "next" {
 		h.state.Model = session.ModelInfo{}
 	}
-	h.beginWork()
+	if !h.working.Active {
+		h.beginWork()
+	}
 	// Request usage can precede the reply, and native history replaces live IDs.
 	if h.working.Active {
 		h.working.LineOnly = true
@@ -104,15 +94,15 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 	}
 	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
 		j.dispatch = dispatchAwaitRequest
+		j.v = proto.SubmitParams{} // Only native receipt metadata is needed after the write.
+		h.routes.sending = nil
+		h.routes.requests = append(h.routes.requests, j)
 		h.beginRequestDisplay(j)
 		h.publish()
 		j.respond(statusOf(j.op), nil)
 		h.ops.Go(func() {
 			select {
-			case out, ok := <-sub.Done:
-				if !ok {
-					out = driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
-				}
+			case out := <-sub.Done: // execution.Session publishes exactly one normalized verdict.
 				h.post(func() { h.finishRequest(j, w, out) })
 			case <-h.done:
 			case <-h.s.ctx.Done():
@@ -126,14 +116,17 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 
 func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.RequestOutcome) {
 	beforeStart := j.dispatch == dispatchAwaitReceipt
-	if h.routes.sending != j || (!beforeStart && j.dispatch != dispatchAwaitRequest) || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
+	r := &h.routes
+	idx := slices.Index(r.requests, j)
+	if r.writer != w || r.epoch != w.Source().Epoch || (beforeStart && r.sending != j) || (!beforeStart && idx < 0) {
 		return
 	}
+	w.ReleaseRequestOutcome(j.op.ID)
 	// EOF may have won the mailbox race. Only an accepted verdict can
 	// start a new display here; a failed dispatch leaves the last one alone.
 	useDispatchTime := false
 	if beforeStart {
-		j.dispatch = dispatchAwaitRequest
+		// Keep the dispatch visible to hasDisplayRequest until early usage is applied.
 		if out.State == driver.Accepted {
 			h.beginRequestDisplay(j)
 			if n := h.routes.notice; h.working.Active && n != nil && n.op == j.op.ID && !n.started.IsZero() {
@@ -144,18 +137,26 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 		}
 	}
 	j.endPreflight()
-	h.routes.sending = nil
-	h.routes.queue.releaseHeld(j)
-	// Done can overtake queued display events. Its snapshot covers the
-	// drained notifications and any newer usage in the terminal reply.
-	h.applyRequestUsage(out.Usage)
-	h.endRouteWork()
+	if beforeStart {
+		r.sending = nil
+	} else {
+		r.requests = slices.Delete(r.requests, idx, idx+1)
+	}
+	// A steer still being dispatched may never start. Keep the last
+	// RPC's usage, but share its clock until the dispatch resolves.
+	if len(r.requests) == 0 {
+		if !beforeStart || out.State == driver.Accepted {
+			h.applyRequestUsage(out.Usage)
+		}
+		if r.sending == nil {
+			h.endRouteWork()
+		}
+	}
 	h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.TurnEnded, OperationID: j.op.ID, Outcome: out.Outcome})
 	switch out.State {
 	case driver.NotWritten, driver.Rejected:
 		h.routes.discardUnacceptedDisplay()
 		h.dropNotice(j.op.ID)
-		h.routes.paused = true
 		_ = h.writeTerminal(j, "failed", "", cmp.Or(out.Reason, "not_accepted"))
 	case driver.Accepted:
 		if h.file != "" {
@@ -163,58 +164,49 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
-		if err := h.advance(j, "accepted", "", ""); err != nil {
-			// Only persistence is pending. There is no running turn to attach.
-			outcome := out.Outcome
-			h.routes.acceptedDebt = &acceptedDebt{
-				op: j.op, mode: lostReceipt, requestOutcome: &outcome,
-				retryBackoff: retryBackoff{retry: time.After(time.Second)},
-			}
-			h.routes.paused = true
-		} else {
-			// The accepted row has dispatched_at; the original permit can
-			// still carry registration time, including a wait in the queue.
-			if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
-				h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
-			}
-			h.finishRequestAccepted(j, out.Outcome)
+		h.recordRequestOutcome(j, out.Outcome)
+		if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
+			h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
 		}
 	default:
 		h.routes.discardUnacceptedDisplay()
 		h.dropNotice(j.op.ID)
-		h.routes.paused = true
 		_ = h.writeTerminal(j, "unknown", "", cmp.Or(out.Reason, "delivery_unknown"))
 	}
 	j.respond(statusOf(j.op), nil)
 	h.publish()
-	h.pumpRoute()
+	h.drainTailHistory()
 }
 
-func terminalOutcome(outcome driver.TurnOutcome) (to, reason string, pause bool) {
+func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 	switch outcome {
 	case driver.TurnCompleted:
-		return "completed", "", false
+		return "completed", ""
 	case driver.TurnFailed:
-		return "failed", "turn_failed", true
+		return "failed", "turn_failed"
 	case driver.TurnInterrupted:
-		return "failed", "interrupted", true
+		return "failed", "interrupted"
 	default:
-		return "accepted", "terminal_unknown", true
+		return "accepted", "terminal_unknown"
 	}
 }
 
-func (h *handle) finishRequestAccepted(j *routeInput, outcome driver.TurnOutcome) {
+// Terminal requests can overlap. Preserve independent verdicts on receipt
+// commit failure rather than overwriting a single writer-level ACK.
+func (h *handle) recordRequestOutcome(j *routeInput, outcome driver.TurnOutcome) {
+	if h.writeTerminal(j, "accepted", "", "") != nil {
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome})
+		return
+	}
+	if j.op.State != "accepted" {
+		return
+	}
 	if n := h.routes.notice; n != nil && n.op == j.op.ID {
 		n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
 	}
 	h.finishNotice(j.op.ID, "", outcome)
-	to, reason, pause := terminalOutcome(outcome)
-	if pause {
-		h.routes.paused = true
-	}
-	if h.writeTerminal(j, to, "", reason) != nil {
-		h.routes.paused = true
-	}
+	to, reason := terminalOutcome(outcome)
+	_ = h.writeTerminal(j, to, "", reason)
 }
 
 // A closed writer's callback can only supply evidence for its own send.
@@ -262,7 +254,13 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	}
 	j.endPreflight()
 	h.routes.sending = nil
-	h.routes.queue.releaseHeld(j)
+	if w := h.routes.writer; w != nil && w.CanStartRequest() {
+		w.ReleaseRequestOutcome(j.op.ID)
+		// Immediate failure and pre-write rejection have no Done callback.
+		if len(h.routes.requests) == 0 {
+			h.endRouteWork()
+		}
+	}
 	handled := r.State == driver.Accepted && r.Disposition == driver.Handled
 	if r.State != driver.Accepted || handled {
 		h.routes.discardUnacceptedDisplay()
@@ -292,16 +290,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		}
 		e = catalog.ErrUnresolved
 	}
-	if e != nil || state != "accepted" {
-		h.routes.paused = true
-	} else if handled {
+	if e == nil && handled {
 		e = h.writeTerminal(j, "completed", "", "")
-		if e == nil {
-			h.pumpRoute()
-		} else {
-			h.routes.paused = true
-		}
-	} else {
+	} else if e == nil && state == "accepted" {
 		if j.op.Intent == "next" {
 			// A turn ACK does not attest the effective model. A reroute
 			// reported for the previous turn cannot label this one.
@@ -329,98 +320,47 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	if len(h.routes.turns) == 0 {
 		h.endRouteWork()
 	}
-	to, reason, pause := terminalOutcome(outcome)
-	if pause {
-		h.routes.paused = true
-	}
+	to, reason := terminalOutcome(outcome)
 	for _, o := range ops {
-		h.finishNotice(o.ID, turn, outcome)
-		if e := h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason); e != nil {
-			h.routes.paused = true
+		// An unkeyed start during injection can be a new run after the old
+		// one settled. Its ACK proves acceptance but not a shared outcome.
+		// Native handled acknowledgements never join turns.
+		if turn == "" && o.Intent == "steer" {
+			_ = h.writeTerminal(&routeInput{op: o}, "accepted", "", "terminal_unknown")
+			continue
 		}
+		h.finishNotice(o.ID, turn, outcome)
+		_ = h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason)
 	}
 	h.publish()
-	h.pumpRoute()
-}
-
-// preflightRetry backs off a requeued next input. It never proves idle:
-// the writer must check again before dispatch.
-type preflightRetry = retryBackoff
-
-func (h *handle) clearPreflightRetry() {
-	h.routes.preflightRetry = nil
-}
-
-func (h *handle) retryPreflight() {
-	p := h.routes.preflightRetry
-	if p == nil {
-		return
-	}
-	p.retry = nil
-	if h.routes.queue.len() > 0 && !h.routes.paused && h.busy() {
-		p.backoff(100*time.Millisecond, 10*time.Second)
-		return
-	}
-	h.clearPreflightRetry()
-	h.pumpRoute()
-}
-
-// A next input can lose its idle slot while the preflight read is in
-// progress. Keep the original operation ahead of later inputs. This is only
-// safe before any setter or prompt has been attempted.
-func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
-	r := &h.routes
-	if !r.preparing(j) {
-		return
-	}
-	if j.op.Intent != "next" || j.op.State != "registered" && j.op.State != "queued" ||
-		r.mutating() || h.creation != nil || j.member.Key.ID == "" {
-		h.routeNotWritten(j, reason)
-		return
-	}
-	held := r.queue.isHeld(j)
-	if !held && !r.queue.reserve(j) {
-		h.routeNotWritten(j, reason) // a known not-written reason clients restore
-		return
-	}
-	if j.op.State == "registered" && h.advance(j, "queued", "", "") != nil {
-		// Keep the reservation until readback or shutdown.
-		h.readFailedTransition(j, readRequeue, reason)
-		return
-	}
-	j.endPreflight()
-	r.sending = nil
-	if held {
-		r.queue.restoreHeld(j)
-	} else {
-		r.queue.restoreReserved(j)
-	}
-	// The timer is only a wakeup. A head can run early or be replaced;
-	// another input's timer does not give this one retry eligibility.
-	if !r.paused && r.preflightRetry == nil {
-		p := &preflightRetry{delay: j.preflightBackoff}
-		r.preflightRetry = p
-		p.backoff(100*time.Millisecond, 10*time.Second)
-		j.preflightBackoff = p.delay
-	}
-	h.publish()
-	j.respond(statusOf(j.op), nil)
+	h.drainTailHistory()
 }
 
 // Losing a binding after the dispatch boundary is never a negative receipt.
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	defer h.routes.discardUnacceptedDisplay()
-	// Preserve an already-delivered RequestRunner terminal verdict (even if EOF
-	// beat handleRequestStarted into the actor mailbox) before clearing notices.
-	if j, w := h.routes.sending, h.routes.writer; j != nil && w != nil && w.CanStartRequest() &&
-		(j.dispatch == dispatchAwaitRequest || j.dispatch == dispatchAwaitReceipt) {
-		if out, ok := w.InterruptRequest(j.op.ID); ok && out.State != driver.Unknown {
-			h.routes.paused = true
-			if j.dispatch == dispatchAwaitReceipt && out.State == driver.NotWritten {
-				h.finishBound(j, w, driver.Receipt{State: out.State}, out.Err)
-			} else {
-				h.finishRequest(j, w, out)
+	// EOF can overtake either terminal callback. Correlate each RPC result
+	// independently before dropping the binding.
+	if w := h.routes.writer; w != nil && w.CanStartRequest() {
+		for len(h.routes.requests) != 0 {
+			j := h.routes.requests[0]
+			out, ok := w.InterruptRequest(j.op.ID)
+			if !ok {
+				out = driver.RequestOutcome{State: driver.Unknown, Reason: "writer_closed"}
+			}
+			h.finishRequest(j, w, out)
+		}
+		if j := h.routes.sending; j != nil && j.dispatch == dispatchAwaitReceipt {
+			if out, ok := w.InterruptRequest(j.op.ID); ok {
+				switch out.State {
+				case driver.Unknown:
+					w.ReleaseRequestOutcome(j.op.ID)
+				case driver.NotWritten:
+					h.finishBound(j, w, driver.Receipt{State: out.State}, out.Err)
+				default:
+					h.finishRequest(j, w, out)
+				}
 			}
 		}
 		h.routes.earlyUsage = nil
@@ -434,19 +374,11 @@ func (h *handle) interruptRouteOperations() error {
 			return catalog.ErrUnresolved
 		}
 	}
-	if h.routes.inFlight() {
-		h.routes.paused = true
-	}
 	for turn, ops := range h.routes.turns {
 		for _, op := range ops {
 			_ = h.writeTerminal(&routeInput{op: op}, "accepted", "", "terminal_unknown")
 		}
 		delete(h.routes.turns, turn)
-	}
-	if h.routes.queuedHeadPreparing() {
-		// The lost writer was only reading. Preserve the paused head.
-		h.requeueBeforeDispatch(h.routes.sending, "writer_closed")
-		return nil
 	}
 	// Only the send handed to the writer can still supply a turn receipt.
 	// Fence reconciliation without retaining the input.
@@ -475,7 +407,6 @@ func (h *handle) interruptRouteOperations() error {
 			// to writeTerminal so the actor never wedges with a dead sending.
 			e := h.writeTerminal(j, "failed", "", "writer_closed")
 			h.routes.sending = nil
-			h.routes.queue.releaseHeld(j)
 			j.respond(statusOf(j.op), e)
 			return e
 		}
@@ -485,7 +416,6 @@ func (h *handle) interruptRouteOperations() error {
 			return e
 		}
 		h.routes.sending = nil
-		h.routes.queue.releaseHeld(j)
 	}
 	return nil
 }

@@ -16,7 +16,7 @@ import (
 
 func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bool) (tea.Cmd, error) {
 	switch r.method {
-	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit, proto.MethodSessionCancelPending:
+	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit:
 		return m.operationReply(r, t, res, staleSubmit)
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
@@ -156,8 +156,8 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		m.notice(line(v.State) + " · " + line(v.Reason) + " · " + line(v.OperationID))
 	}
 	if r.method == proto.MethodSessionSubmit {
-		if t.echo != nil && v.State == "accepted" && v.Intent != "steer" {
-			// Acceptance of a next input may precede its native user item.
+		if t.echo != nil && v.State == "accepted" && !t.echo.settings.active {
+			// Acceptance of a new turn may precede its native user item.
 			t.echo.acceptedOp = r.op
 			t.settleEcho()
 		} else {
@@ -220,7 +220,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 			m.notifyDraft(t, levelWarning, m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
 			return cmd, nil
 		}
-		send := m.submitStep(t, r.input.settings, "next", r.input.text, r.draft, r.input.images)
+		send := m.submitStep(t, r.input)
 		return tea.Batch(cmd, m.call(send.r, send.p)), nil
 	}
 	return cmd, nil
@@ -247,7 +247,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	if t != nil && r.method == proto.MethodSessionNew {
 		m.releaseCreation(t)
 	}
-	if t != nil && r.method == proto.MethodSessionSubmit && inputRejectedBeforeWrite(e) {
+	if t != nil && r.method == proto.MethodSessionSubmit && e.NotDelivered {
 		delete(t.operations, r.op)
 	}
 	lost := t != nil && e.Code == proto.CodeNotFound && r.session != "" && t.session == r.session
@@ -384,7 +384,7 @@ func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 	// A second submit can still be awaiting admission when the first
 	// one moves this tab. Restore only the rejected input by operation ID.
 	if body, held := t.unsent[op]; held {
-		if inputRejectedBeforeWrite(e) {
+		if e.NotDelivered {
 			t.restoreInput(body.draft, body.images, body.handoff)
 			delete(t.unsent, op)
 			delete(t.operations, op)
@@ -398,7 +398,7 @@ func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd {
 	// A setup failure precedes submit. Once submitted, consult its receipt.
 	// An error on the input request itself need not be a refusal.
-	if r.method == proto.MethodSessionSubmit && !inputRejectedBeforeWrite(e) {
+	if r.method == proto.MethodSessionSubmit && !e.NotDelivered {
 		if t != nil {
 			m.holdOperation(t, r.op)
 			t.echo, t.dirty = nil, true
@@ -412,7 +412,11 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		}
 		if r.method == proto.MethodSessionSubmit {
 			// An earlier receipt may already have consumed this body.
-			held := t.unsent[r.op]
+			held, ok := t.unsent[r.op]
+			if !ok {
+				t.echo, t.dirty, t.sending = nil, true, false
+				return nil
+			}
 			draft, images, handoff = held.draft, held.images, held.handoff
 			delete(t.unsent, r.op)
 		} else if t.echo != nil {

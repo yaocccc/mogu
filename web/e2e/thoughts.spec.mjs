@@ -33,9 +33,7 @@ async function wrappedLabels(page) {
       group: '[data-testid="tool-group-toggle"] > span',
       tool: '[data-testid="tool-toggle"] > span',
       working: '[data-testid="working"] span',
-      // No failure or queued send is required for this run.
       failed: '[data-testid="tool-failed"]',
-      queued: '[data-testid="queued-label"]',
     }
     const checked = {}
     const bad = []

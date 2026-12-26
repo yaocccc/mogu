@@ -215,7 +215,7 @@ func (m *Model) dropConnection() {
 		m.treeUnknown()
 	} else if uncertain && !restoredCurrent {
 		msg := m.tr("Disconnected before receipt · not resent", "回执前断线 · 未自动重发")
-		if m.pendingAction(m.cur) != "" {
+		if m.canReviewReceipts(m.cur) {
 			msg += " · " + m.keyLabel("mogu.session.pending")
 		}
 		m.warn(msg)

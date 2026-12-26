@@ -48,11 +48,12 @@ func TestPiDiagnosticWire(t *testing.T) {
 				}
 				return s
 			}
-			if check("update", piScenarioText("Partial reply")).Meta.QueuePaused {
-				t.Error("update paused queue before terminal evidence")
-			}
-			p.emit(`{"type":"message_end","message":` + failed + `}`)
-			check("failed", func(s proto.Snapshot) bool { return s.Meta.QueuePaused })
+			update := check("update", piScenarioText("Partial reply"))
+			require.That(t, update.Meta.Busy, "diagnostic settled the active turn")
+			// The final diagnostic can be identical to the partial projection.
+			p.emit(`{"type":"message_end","message":`+failed+`}`,
+				`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"failed"}`)
+			check("failed", func(s proto.Snapshot) bool { return s.Meta.Statuses["fence"] == "failed" && s.Meta.Busy })
 			file := p.writerFile()
 			before, err := os.ReadFile(file)
 			require.NoError(t, err)

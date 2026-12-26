@@ -34,7 +34,7 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 	h := created.Session
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fk.Plan("lost", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release, Err: io.ErrUnexpectedEOF}})
-	v := proto.SubmitParams{Session: h.Session, OperationID: "lost", RouteID: r, Intent: "next", Text: "once"}
+	v := proto.SubmitParams{Session: h.Session, OperationID: "lost", RouteID: r, Text: "once"}
 	first := a.send("session.submit", v)
 	select {
 	case <-entered:
@@ -49,24 +49,16 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 		peers = append(peers, w)
 		ids = append(ids, w.send("session.submit", v))
 	}
-	// A stalled native ACK must not turn waiting clients into an unbounded
-	// queue. The duplicate submit IDs above use no new slots.
-	queued := v
+	// While duplicates share the outstanding receipt, distinct inputs must
+	// be rejected immediately, even across subscribers.
 	var op proto.OperationStatus
-	for i := range 9 {
-		queued.OperationID = fmt.Sprintf("next-%d", i)
-		w := peers[i]
-		err := w.wait(w.send("session.submit", queued), &op)
-		if i == 8 {
-			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "queue_limit", "did not enforce queue limit", err)
-		} else if err != nil || op.State != "queued" {
-			t.Fatal(op, err)
-		}
+	for i, w := range peers {
+		other := v
+		other.OperationID = fmt.Sprintf("other-%d", i)
+		err := w.wait(w.send("session.submit", other), nil)
+		require.That(t, err != nil && err.Code == proto.CodeBusy, err)
 	}
-	for i := range 8 {
-		peers[i].call("session.cancelPending", proto.OperationRef{Session: h.Session, OperationID: fmt.Sprintf("next-%d", i)}, &op)
-		require.That(t, op.State == "cancelled", op)
-	}
+	require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
 	close(release)
 	firstErr := a.wait(first, &op)
 	require.That(t, firstErr == nil && op.State == "unknown", op, firstErr)

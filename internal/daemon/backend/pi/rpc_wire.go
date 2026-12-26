@@ -32,9 +32,12 @@ func (c rpcCommand) WriteNotified(ctx context.Context, client *rpc.Client, notif
 	return client.CallNotified(ctx, c.payload, notify)
 }
 
-// rpcPrompt never opts into native queuing when a run races the idle check.
-func rpcPrompt(text string, images []view.Image) rpcCommand {
+// Only an intentional injection opts into native queuing.
+func rpcPrompt(text string, images []view.Image, steer bool) rpcCommand {
 	c := rpcSimple("prompt")
+	if steer {
+		c.payload["streamingBehavior"] = "steer"
+	}
 	c.payload["message"] = text
 	if len(images) > 0 {
 		type attachment struct {
@@ -52,12 +55,17 @@ func rpcPrompt(text string, images []view.Image) rpcCommand {
 
 // rpcPromptReceipt decodes a correlated success. An unknown disposition
 // cannot establish acceptance or authorize a retry.
-func rpcPromptReceipt(raw json.RawMessage, id string) driver.Receipt {
+func rpcPromptReceipt(raw json.RawMessage, id string, steer bool) driver.Receipt {
 	var ack struct {
 		Disposition rpc.ReplyScalar[driver.Disposition]
 	}
 	if json.Unmarshal(raw, &ack) == nil {
 		switch disposition := ack.Disposition.Value; disposition {
+		case "queued":
+			// Native steering acknowledges delivery without starting another unkeyed turn.
+			if steer {
+				return driver.Receipt{State: driver.Accepted, Disposition: driver.Handled, AckID: id}
+			}
 		case driver.Started, driver.Handled:
 			return driver.Receipt{State: driver.Accepted, Disposition: disposition, AckID: id}
 		}

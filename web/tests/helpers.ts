@@ -141,9 +141,9 @@ export function trackRequests(sock: () => FakeSocket) {
       await flush(10)
       return f
     },
-    async fail(method: string, code: string, reason?: string, message = code) {
+    async fail(method: string, code: string, reason?: string, message = code, notDelivered?: boolean) {
       const { s, f } = take(method)
-      s.push({ id: f.id!, error: { code, reason, message } })
+      s.push({ id: f.id!, error: { code, reason, message, notDelivered } })
       await flush(10)
       return f
     },

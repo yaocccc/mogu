@@ -399,7 +399,7 @@ func (m *Model) closeCard(s *daemonScope, t *tab) tea.Cmd {
 	if t.editor.Value() != "" || len(t.images) > 0 || pending {
 		message := m.tr("The input has an unsent draft that will be lost. Close anyway?", "输入框中有未发送的草稿，关闭后草稿会丢失。确定关闭？")
 		if pending {
-			message = m.tr("Closing discards local copies of pending input and drafts; it does not cancel queued sends. Close anyway?", "关闭将丢弃待决输入和草稿的本地副本，不会取消排队发送。确定关闭？")
+			message = m.tr("Closing discards local copies of pending input and drafts; it does not stop delivery. Close anyway?", "关闭将丢弃待决输入和草稿的本地副本，不会停止发送。确定关闭？")
 		}
 		m.confirm(session, m.tr("Close session", "关闭会话"), message, close)
 		return nil

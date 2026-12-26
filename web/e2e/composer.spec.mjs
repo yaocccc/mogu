@@ -1,7 +1,7 @@
-// The input box against the fake Pi: completion, model panel, steering and
+// The input box against the fake Pi: completion, model panel, sending and
 // stopping a run, attachments, phone layout and dark theme, the controls in
 // the box and the state under it (context ring, Git, hints) at every
-// conversation width and read-only sessions. See queue.spec.mjs for the queue.
+// conversation width and read-only sessions. See direct-send.spec.mjs for mid-turn input.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -56,7 +56,7 @@ async function modelIs(page, model, thinking) {
   )
 }
 
-test('completion, model panel, next-only sending and stopping', async () => {
+test('completion, model panel, direct sending and stopping', async () => {
   const { context, page, errors } = await site.open()
   const input = page.getByTestId('composer-input')
   await sendSettled(page, 'hi')
@@ -116,6 +116,7 @@ test('completion, model panel, next-only sending and stopping', async () => {
   assert.deepEqual(await nativeSettings(), initial, 'selection executed a prompt')
   await send(page, 'check the staged model and effort')
   await page.getByText('Fixture prompt completed', { exact: true }).nth(1).waitFor({ timeout: 10000 })
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   const settings = (await nativeSettings()).slice(initial.length)
   assert.equal(settings.length, 1)
   assert.equal(settings[0].model, 'fixture-second')
@@ -135,17 +136,18 @@ test('completion, model panel, next-only sending and stopping', async () => {
   await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await page.getByText('slow2').first().waitFor({ timeout: 10000 })
-  // This writer cannot pin a steer to a turn. Alt+Enter must not fall back
-  // to a second prompt; ordinary Enter enqueues the same draft exactly once.
-  await input.fill('next from keyboard')
+  // A direct send during a held turn is handled without starting a new one.
+  await input.fill('from keyboard')
   assert.equal(await page.getByTestId('steer').count(), 0)
+  assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send (Enter)')
   await input.press('Alt+Enter')
-  assert.equal(await input.inputValue(), 'next from keyboard')
-  assert.equal(await page.getByTestId('queued-message').count(), 0)
+  assert.equal(await input.inputValue(), 'from keyboard')
   await input.press('Enter')
-  await page.getByTestId('queued-message').filter({ hasText: 'next from keyboard' }).waitFor()
+  await poll(async () => (await nativeLog()).slice(from).some(r =>
+    r.command?.message === 'from keyboard' && r.command.streamingBehavior === 'steer'
+  ), 5000, 'busy Enter did not reach the native turn')
   assert.equal(await input.inputValue(), '')
-  assert.equal(await page.getByTestId('queued-message').count(), 1)
+  assert.equal(await page.getByTestId('queued-message').count(), 0)
   // The input box has exactly the width of the message column.
   const edges = await page.evaluate(() => ['transcript-column', 'composer-column'].map((id) => {
     const r = document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect()
@@ -164,12 +166,10 @@ test('completion, model panel, next-only sending and stopping', async () => {
     return rows.some(r => r.event?.type === 'agent_settled' && r.event.aborted) && rows
   }, 5000, 'Escape did not abort the streaming turn')
   const commands = turn.map(r => r.command).filter(c => c?.type === 'prompt' || c?.type === 'abort')
-  assert.deepEqual(commands.map(c => c.streamingBehavior ?? c.type), ['prompt', 'abort'])
+  assert.deepEqual(commands.map(c => c.streamingBehavior ?? c.type), ['prompt', 'steer', 'abort'])
+  assert.equal(commands[1].message, 'from keyboard')
   assert.equal(await page.getByText('SLOW_DONE').count(), 0, 'the run was not stopped')
-  await page.getByTestId('queue-cancel').click()
-  await page.getByTestId('queued-message').waitFor({ state: 'detached' })
-  assert.equal(await input.inputValue(), 'next from keyboard')
-  await input.fill('')
+  assert.equal(await input.inputValue(), '')
 
   // Images: attach a PNG through the file picker, then remove it.
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')

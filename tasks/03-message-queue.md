@@ -4,7 +4,7 @@
 
 ## Goal and scope
 
-Use the daemon's [InputQueue](../internal/daemon/input_queue.go) for ordinary next-turn messages. Dispatch `next` immediately only when eligible with no backlog; otherwise preserve per-session FIFO order. Distinguish waiting input from input already accepted by the native backend.
+Use the daemon's [InputQueue](https://github.com/yaocccc/mogu/blob/6702124f/internal/daemon/input_queue.go) for ordinary next-turn messages. Dispatch `next` immediately only when eligible with no backlog; otherwise preserve per-session FIFO order. Distinguish waiting input from input already accepted by the native backend.
 
 - [ ] Compare ordinary send and explicit steering in the [TUI](../internal/tui/operations.go), [Web](../web/src/features/composer/actions.ts) and [dispatcher](../internal/daemon/route_send.go) when idle, busy or switching models. Capture differences in tests before consolidating equivalent paths.
 - [ ] Freeze route, thinking, speed, attachments and operation identity at enqueue time. Track ordering and memory across enqueue, cancellation, preflight requeue and release. Keep bodies in memory, not in another history store.

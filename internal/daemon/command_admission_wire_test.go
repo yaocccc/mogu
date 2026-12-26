@@ -32,8 +32,8 @@ func (d *commandOpenGate) Open(ctx context.Context, req driver.OpenRequest) (dri
 }
 
 // A cold explicit command query may fail to resume its writer. There is no
-// running turn that could ever wake a submission queued behind that query.
-func TestNoInputQueuedBehindCommandOpen(t *testing.T) {
+// running turn; input must be refused while the query owns the writer slot.
+func TestRejectInputDuringCommandOpen(t *testing.T) {
 	cwd := t.TempDir()
 	d := &commandOpenGate{drivertest.New(drivertest.Config{Kind: "test", Namespace: "commands", Models: []driver.Model{{Provider: "p", ID: "m"}}}),
 		make(chan struct{}), make(chan struct{})}

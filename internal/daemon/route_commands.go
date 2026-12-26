@@ -118,7 +118,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 		})
 	}
 	if r.writer == nil {
-		if r.hasWork() {
+		if r.inFlight() {
 			return driver.ErrBusy
 		}
 		r.control = routeControl{phase: controlOpening}

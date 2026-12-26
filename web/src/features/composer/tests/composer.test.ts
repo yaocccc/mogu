@@ -249,30 +249,30 @@ describe('owner actions', () => {
     expect(env.state.attachmentsOf(tab.id)).toEqual([image])
   })
 
-  it('targets the accepted input on explicit steer', async () => {
+  it('targets the accepted input on a busy send', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, busy: true, intents: ['steer'], activeThinking: 'medium', thinking: 'off' })
+    const tab = await liveTab(env, 'h', { ...routed, busy: true, activeThinking: 'medium', thinking: 'off' })
     const loading = env.state.loadPreview(tab)
     await env.reply(Methods.SessionModels, catalog)
     await loading
-    const sent = env.store.send(tab.id, 'continue', { behavior: 'steer' })
+    const sent = env.store.send(tab.id, 'continue')
     const request = await acceptSubmit(env)
-    expect(request).toMatchObject({ intent: 'steer', routeId: firstRoute.routeId, thinking: 'medium' })
+    expect(request).toMatchObject({ routeId: firstRoute.routeId, thinking: 'medium' })
     expect(request).not.toHaveProperty('speed')
     expect(await sent).toBe(true)
   })
 
-  it('steers immediately on the first turn without a lookup or resubmitting on its replacement', async () => {
+  it('sends immediately on the first turn without a lookup or resubmitting on its replacement', async () => {
     const env = await setup()
     const running = (operationId: string): Partial<SessionMeta> => ({
-      ...routed, bindingEpoch: 3, busy: true, intents: ['steer'], activeThinking: 'medium',
-      pendingOperations: [{ operationId, logicalId: 'L', intent: 'next', state: 'accepted' }],
+      ...routed, bindingEpoch: 3, busy: true, activeThinking: 'medium',
+      pendingOperations: [{ operationId, logicalId: 'L', state: 'accepted' }],
     })
     const tab = await liveTab(env, 'h', running('first'))
     expect(tab.snapshot?.meta.pendingOperations?.[0]?.operationId).toBe('first')
-    const sent = env.store.send(tab.id, 'for first', { behavior: 'steer' })
+    const sent = env.store.send(tab.id, 'for first')
     const request = env.pending(Methods.SessionSubmit)!.params
-    expect(request).toMatchObject({ text: 'for first', intent: 'steer', routeId: firstRoute.routeId, thinking: 'medium' })
+    expect(request).toMatchObject({ text: 'for first', routeId: firstRoute.routeId, thinking: 'medium' })
     expect(request).not.toHaveProperty('speed')
     env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', running('second')) })
     await flush()
@@ -300,17 +300,17 @@ describe('owner actions', () => {
     expect(await retry).toBe(true)
   })
 
-  it.each(['next', 'steer'] as const)('sends active thinking unchanged on %s and restores the draft on refusal', async intent => {
+  it.each([false, true])('sends active thinking unchanged (busy=%s) and restores the draft on refusal', async busy => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, busy: intent === 'steer', intents: ['steer'], activeThinking: 'unsupported' })
+    const tab = await liveTab(env, 'h', { ...routed, busy, activeThinking: 'unsupported' })
     const loading = env.state.loadPreview(tab)
     await env.reply(Methods.SessionModels, catalog)
     await loading
-    const sent = env.store.send(tab.id, 'draft', { behavior: intent === 'steer' ? 'steer' : undefined })
+    const sent = env.store.send(tab.id, 'draft')
     expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({
-      text: 'draft', intent, routeId: firstRoute.routeId, thinking: 'unsupported',
+      text: 'draft', routeId: firstRoute.routeId, thinking: 'unsupported',
     })
-    await env.fail(Methods.SessionSubmit, 'bad_request', 'unsupported_thinking')
+    await env.fail(Methods.SessionSubmit, 'bad_request', 'unsupported_thinking', undefined, true)
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('draft')
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
@@ -333,9 +333,9 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
   })
 
-  it.each(['ordinary', 'staged', 'steer'] as const)('checks %s image capability before submitting and keeps the rejected draft', async mode => {
+  it.each(['ordinary', 'staged', 'busy'] as const)('checks %s image capability before submitting and keeps the rejected draft', async mode => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, busy: mode === 'steer', intents: ['steer', 'next'] })
+    const tab = await liveTab(env, 'h', { ...routed, busy: mode === 'busy' })
     if (mode === 'staged') tab.staged = { routeId: 'r2' }
     const image = { mimeType: 'image/png', data: 'AAAA', name: 'example', size: 3, id: 'img' }
     env.state.updateImages(tab, [image])
@@ -343,7 +343,7 @@ describe('owner actions', () => {
     const loading = env.state.loadPreview(tab)
     await env.reply(Methods.SessionModels, { routes: catalog.routes.map(r => ({ ...r, images: r.routeId === (mode === 'staged' ? 'r1' : 'r2') })) })
     await loading
-    const sent = env.actions.submit(tab, 'keep me', mode === 'steer' ? 'steer' : undefined)
+    const sent = env.actions.submit(tab, 'keep me')
     expect(await sent).toBe(false)
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     expect(tab.draft).toBe('keep me')
@@ -383,7 +383,7 @@ describe('daemon plugins', () => {
 
   it('prefers builtins over plugins and plugins over Pi, including Alt+Enter while busy', async () => {
     const env = await setup(false, ['tools.new', 'tools.review'])
-    const tab = await liveTab(env, 'h-plugins', { actions: { commands: true }, busy: true, intents: ['steer', 'next'] })
+    const tab = await liveTab(env, 'h-plugins', { actions: { commands: true }, busy: true })
     const w = mountComposer(env, tab)
     await type(w, '/')
     await env.reply(Methods.SessionCommands, { commands: [

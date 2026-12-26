@@ -34,13 +34,13 @@ func routeError(err error) error {
 // Order successive receipts even if a late response races an event.
 // Terminal states sort last. Uncertain completion follows acceptance.
 var operationSequence = map[string]uint64{
-	"registered": 1, "creating": 1, "queued": 2, "send_attempting": 3,
+	"registered": 1, "creating": 1, "send_attempting": 3,
 	"unknown": 4, "create_unknown": 4, "accepted": 5, "acknowledged": 7,
 }
 
 func statusOf(o catalog.Operation) proto.OperationStatus {
 	v := proto.OperationStatus{
-		Seq: cmp.Or(operationSequence[o.State], 8), Intent: o.Intent,
+		Seq:         cmp.Or(operationSequence[o.State], 8),
 		OperationID: o.ID, LogicalID: o.LogicalID, State: o.State, RouteID: o.Route, Thinking: o.Thinking, Reason: o.Reason,
 	}
 	if o.State == "accepted" && o.Reason == "terminal_unknown" {
@@ -48,6 +48,7 @@ func statusOf(o catalog.Operation) proto.OperationStatus {
 	}
 	if o.Kind == "submit" {
 		v.NativeReceipt = o.Receipt
+		v.NotDelivered = o.NotDelivered
 	}
 	return v
 }
@@ -284,10 +285,15 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	if h.logicalID == "" || h.creation != nil && h.creation.creator != p {
 		return false
 	}
+	// Busy admission must run now, not after discovery (when Stop or a
+	// different run may have overtaken it). submitInput still checks replay
+	// first and can use the current run's verified model without a scan.
+	r := &h.routes
+	if r.inFlight() || r.settle != nil || r.live.compacting() || h.busy() || r.hasDebt() || r.mutating() {
+		return false
+	}
 	v := f.submit
-	// A steer must refer to an already admitted turn. Don't wait for
-	// discovery and then accidentally admit it against a different run.
-	if v == nil || v.Intent != "next" || v.RouteID == "" || v.OperationID == "" {
+	if v == nil || v.RouteID == "" || v.OperationID == "" {
 		return false
 	}
 	if h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
@@ -343,7 +349,7 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 				e = logicalUnavailable(proto.HandoffRequired)
 			}
 			if e != nil {
-				p.reply(f.ID, nil, routeError(e))
+				p.reply(f.ID, nil, admissionError(f.Method, routeError(e)))
 				return
 			}
 			h.rememberModelDirectory(out.Routes)
@@ -364,14 +370,11 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	case h.routes.control.phase == controlOpening && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
 		return
-	case h.routes.writeFenced() && f.Method == proto.MethodSessionResumePending:
-		p.reply(f.ID, nil, logicalUnavailable("binding_closing"))
-		return
 	case h.creation != nil && h.creation.creator != p:
-		p.reply(f.ID, nil, logicalUnavailable("identity_pending"))
+		p.reply(f.ID, nil, admissionError(f.Method, logicalUnavailable("identity_pending")))
 		return
 	case h.logicalID == "":
-		p.reply(f.ID, nil, logicalUnavailable("logical_session_required"))
+		p.reply(f.ID, nil, admissionError(f.Method, logicalUnavailable("logical_session_required")))
 		return
 	}
 	var err error
@@ -415,20 +418,20 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			break
 		}
 		id := f.ID
-		err = h.submitInput(p, f, func(a any, e error) { p.reply(id, a, routeError(e)) })
+		err = h.submitInput(p, f, func(a any, e error) {
+			// After registration an error may be a lost receipt for a native
+			// write. Never label it as a pre-dispatch refusal.
+			if e != nil {
+				e = &proto.Error{Code: proto.CodeUnknown, Reason: "reconciliation_required", Message: "submit receipt unavailable"}
+			}
+			p.reply(id, a, e)
+		})
 		if errors.Is(err, catalog.ErrUnresolved) {
 			h.reconcileIdleTail()
 		}
 		if err == nil {
 			return
 		}
-	case proto.MethodSessionCancelPending:
-		var v proto.OperationRef
-		if err = decode(f.Params, &v); err == nil {
-			result, err = h.cancelRoute(v.OperationID)
-		}
-	case proto.MethodSessionResumePending:
-		err = h.resumeQueue(tail)
 	case proto.MethodSessionAbort:
 		if err = h.checkStopTarget(f.ref); err != nil {
 			break
@@ -446,8 +449,6 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			h.abortRouteWriter(p, f)
 			return
 		}
-		h.routes.paused = true
-		h.publish()
 		if pending {
 			err = logicalUnavailable("dispatch_pending")
 			break
@@ -482,7 +483,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	if err == errReadPending {
 		return
 	}
-	p.reply(f.ID, result, routeError(err))
+	p.reply(f.ID, result, admissionError(f.Method, routeError(err)))
 }
 
 var errReadPending = errors.New("index read pending")
@@ -497,28 +498,6 @@ func (h *handle) checkTail(p *peer, f sessionCall, again func()) error {
 		return errReadPending
 	}
 	return err
-}
-
-func (h *handle) resumeQueue(tail func() error) error {
-	switch {
-	case h.routes.hasDebt():
-		return catalog.ErrUnresolved
-	case h.routes.inFlight():
-		return logicalUnavailable("writer_busy")
-	}
-	if err := tail(); err != nil {
-		if errors.Is(err, catalog.ErrUnresolved) {
-			h.reconcileIdleTail()
-		}
-		return err
-	}
-	if h.routes.unresolved() {
-		return logicalUnavailable("reconciliation_required")
-	}
-	h.routes.paused = false
-	h.pumpRoute()
-	h.publish()
-	return nil
 }
 
 func validExecutionCWD(cwd string) bool {

@@ -2,7 +2,6 @@
 import { computed, ref } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import { acknowledgeReceipt, queryReceipt, pendingOperations, unlistedReceipt } from '@/stores/sessions'
-import { recoverMissingInput } from '@/stores/queuedInput'
 import { connection } from '@/stores/connection'
 import { canAcknowledge, uncertain, routeLabel } from '@/stores/routes'
 import { t } from '@/lib/i18n'
@@ -10,7 +9,7 @@ import { composer, previewKey } from './state'
 const props = defineProps<{tab: Tab}>()
 const meta = computed(() => props.tab.snapshot?.meta)
 // Normal sends and accepted turns already have a working line. Keep the
-// operation ledger intact for stop, reconnect, cancellation and recovery.
+// operation ledger intact for stop, reconnect and recovery.
 const pending = computed(() => pendingOperations(props.tab).filter(op => {
   if (canAcknowledge(op)) return true
   if (op.state === 'creating') return false
@@ -41,11 +40,10 @@ function name(id?: string) { const r = composer.previews[previewKey(props.tab)]?
     <div v-for="id in tab.missingReceipts" :key="id">
       {{ t('Receipt missing · delivery unknown', '未查到回执 · 送达情况未知') }} · {{ routeLabel(id) }}
       <button type="button" class="underline" @click="queryReceipt(tab, id)">{{ t('Check receipt', '查询回执') }}</button>
-      <button type="button" class="underline" @click="recoverMissingInput(tab, id)">{{ t('Retrieve input without sending', '取回输入，不发送') }}</button>
     </div>
     <div v-for="id in candidates" :key="key(id)">
       <template v-if="armed === key(id)">
-        <p>{{ t('End waiting for this receipt? This does not confirm delivery, unlock native history, resend input or resume the queue.', '结束等待此回执？这不会确认送达、解锁原生历史、重发输入或继续队列。') }} <code>{{ routeLabel(id) }}</code></p>
+        <p>{{ t('End waiting for this receipt? This does not confirm delivery, unlock native history or resend input.', '结束等待此回执？这不会确认送达、解锁原生历史或重发输入。') }} <code>{{ routeLabel(id) }}</code></p>
         <button type="button" class="underline" @click="confirm(id)">{{ t('Confirm end of waiting', '确认结束等待') }}</button> · <button type="button" class="underline" @click="armed = ''">{{ t('Keep waiting', '继续等待') }}</button>
       </template>
       <button v-else type="button" class="underline" :disabled="saving" @click="armed = key(id)">{{ t('Acknowledge uncertainty', '确认知悉不确定结果') }} · {{ routeLabel(id) }}</button>

@@ -16,15 +16,15 @@ func TestTabRememberStatusBoundsSettledAndPreservesActive(t *testing.T) {
 		"tracked-op": {OperationID: "tracked-op", State: "accepted", Seq: 1},
 	}
 	tb.snapshot.Meta.PendingOperations = []proto.OperationStatus{
-		{OperationID: "pending-op", State: "queued", Seq: 2},
+		{OperationID: "pending-op", State: "registered", Seq: 2},
 	}
 	tb.unsent = map[string]echo{"unsent-op": {draft: "hello"}}
 	tb.uncertain = map[string]echo{"uncertain-op": {draft: "maybe"}}
 
 	tb.rememberStatus(proto.OperationStatus{OperationID: "tracked-op", State: "accepted", Seq: 1})
-	tb.rememberStatus(proto.OperationStatus{OperationID: "pending-op", State: "queued", Seq: 2})
+	tb.rememberStatus(proto.OperationStatus{OperationID: "pending-op", State: "registered", Seq: 2})
 	tb.rememberStatus(proto.OperationStatus{OperationID: "sending-op", State: "send_attempting", Seq: 3})
-	tb.rememberStatus(proto.OperationStatus{OperationID: "unsent-op", State: "queued", Seq: 4})
+	tb.rememberStatus(proto.OperationStatus{OperationID: "unsent-op", State: "registered", Seq: 4})
 	tb.rememberStatus(proto.OperationStatus{OperationID: "uncertain-op", State: "unknown", Seq: 5})
 	tb.rememberStatus(proto.OperationStatus{OperationID: "unknown-op", State: "unknown", Seq: 6})
 

@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 10）：**
+**首次接入（协议 11）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 10 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 11 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 10)
+mogud 0.2.1 on myhost (protocol 11)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 10)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":10,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":11,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -65,9 +65,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 10`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v10`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 11`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v11`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v10`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v11`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备）**
 
@@ -107,7 +107,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":10,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":11,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `10`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `11`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 10 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v9 及更早版本，不通过能力协商回退。
+协议 11 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v9 及更早版本，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -169,7 +169,7 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 当 `meta.actions.handoff` 为 `true` 时，客户端可调用 `session.handoff {"session","targetBackend","target"?}` 显式准备跨后端草稿。daemon 读取源会话经核验一致的历史快照，返回 `{"targetBackend","cwd","projectCwd"?,"text"}`，其中 `text` 为以 `## Current Request` 结尾、受容量上限约束的 Markdown 摘要：
 
-1. `session.handoff` 严格只读：不启动目标写者、不创建会话、不提交 prompt、不迁移排队消息，也不修改源会话。每个会话同时最多执行一个 `session.handoff` 请求（并发请求直接返回 `unavailable/handoff_busy`），受服务端有界并发约束，并在请求方断开或会话退出时及时取消。
+1. `session.handoff` 严格只读：不启动目标写者、不创建会话、不提交 prompt，也不修改源会话。每个会话同时最多执行一个 `session.handoff` 请求（并发请求直接返回 `unavailable/handoff_busy`），受服务端有界并发约束，并在请求方断开或会话退出时及时取消。
 2. 客户端须核验返回的 `targetBackend` 与请求一致，并将 `text` 填入可编辑的「新会话」草稿（若已有未发送草稿应先提醒确认取消或覆盖），同时固定 `targetBackend`（及 `cwd` / `projectCwd`），目标不可用时不得回退到其他后端的模型。仅在用户核对并显式提交后，客户端才在目标后端调用 `session.new` 和 `session.submit`（带上 `handoff:true`）；最终发出的首条消息按普通用户消息渲染即可。
 3. 复制的历史会静默遮住常见凭据值并保留普通词语；遇到续行或转义导致凭据边界不明确时，将该条历史消息替换为 `[redacted]`。被拒时返回 `unavailable`，可能的原因包括 `handoff_unsupported`、`handoff_target_unavailable`、`handoff_busy`、`handoff_empty`、`handoff_budget`、`handoff_credential_material`、`handoff_unextractable_text`、`handoff_unverified` 或 `cwd_changed`。
 
@@ -188,37 +188,30 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 - 模型、思考档位和速度偏好只保存在客户端。每次 `session.submit` 直接指定可用的 `routeId`；可选的 `thinking` 必须来自 `routes[].thinking`，仅当 `routes[].images` 为真时才可附图。客户端之间无需协调选择版本。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
-- 可选的 `routes[].speeds` 列出模型支持的速度档位。只有 `intent=next` 可指定 `session.submit.speed`，其值必须来自该路由的列表。省略时继承后端设置，`normal` 显式请求标准速度。队列保留提交时的选择，发送前重新核验模型能力。实时的 `SessionMeta.model` 与 `SessionMeta.thinking` 描述后端状态，而非客户端偏好。`SessionMeta.speed` 仅在核实实时速度后提供。
+- 可选的 `routes[].speeds` 列出模型支持的速度档位。只有启动新轮次时可指定 `session.submit.speed`，其值必须来自该路由的列表。省略时继承后端设置，`normal` 显式请求标准速度。发送前重新核验模型能力。实时的 `SessionMeta.model` 与 `SessionMeta.thinking` 描述后端状态，而非客户端偏好。`SessionMeta.speed` 仅在核实实时速度后提供。
 
 **提交输入**
 
-`session.submit {session,operationId,routeId,intent,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上支持 `next` 或 `steer`（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，通知据此省略 `turn.input`，无需解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
+`session.submit {session,operationId,routeId,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上直接发送（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，通知据此省略 `turn.input`，无需解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
-- `switchState` 描述路由状态（`waiting`、`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
-- `intents` 列出可用操作。普通发送始终用 `next`。仅在列表包含 `steer` 且路由和思考档位与本轮请求的 `activeRoute`、`activeThinking` 完全一致（包括未指定档位）时提供显式插话，不按偏好或实时读数推断。插话须能锁定当前轮次 ID，不带 `speed`，不排队也不转为 `next`。
+- `switchState` 描述路由状态（`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
+- `activeRoute`、`activeThinking` 表示运行中请求的路由和思考档位。运行中发送必须完全匹配（包括未指定档位），不得带 `speed`。路由或档位不符、忙且不能注入时，daemon 在写入前拒绝，不更改设置。
 
-`next` 可派发且无积压时立即发送，否则按会话 FIFO 排队，登记时固定 `operationId`、路由、思考档位、速度及图片。队首预检期间仍计入限额（单会话 8 条、16 MiB，全局 64 MiB）。停止会暂停待派发队列。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。跨实例延续工作使用显式 [`session.handoff`](#交接摘要)，不再迁移队列或改写操作回执。
+空闲时启动新轮次；运行中由后端原生注入，不保证命中特定轮次。daemon 不保存等待发送的输入，中止也不会建立队列。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。跨实例延续工作使用显式 [`session.handoff`](#交接摘要)，不再改写操作回执。
 
-**处理队列**
+**发送与恢复输入**
 
-daemon 只在内存中保存队列正文。**确认原生后端接受前，保留本地副本。** 如果无法确认预检重新入队或发送许可是否写入 SQLite，daemon 会暂停并重试读取。确认仍为排队状态的输入回到队首。回读到发送许可也不会触发发送。失败、中止或结果未知后，先核对原操作回执和最新订阅状态。
+按 `Enter` 或点击发送后清空输入框。若在尝试 `session.submit` 前失败（如 `session.new` 失败），直接在本地恢复输入。恢复时用原文和图片覆盖原标签页中的新草稿，不提示冲突。
 
-| 当前状态 | 客户端处理 |
-| --- | --- |
-| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条本地输入（含尚未进入 `send_attempting` 的写者打开或预检队头；撤销保证不发送原生 prompt）；待会话空闲且无未决回执后，用 `session.resumePending {session}` 继续暂停队列。新 `next` 追加到队尾。 |
-| 未收到撤销应答 | 查询原操作 ID。回执为 `cancelled` 才能确认撤销，不能凭预览消失判断是否送达。 |
-| `failed`，原因为 `dispatch_fenced` | 尚未向原生后端发送。可将保存的输入归还草稿，不自动重发。 |
-| 空闲、可写且队列为空 | 新 `next` 可直接派发，无需先继续队列。 |
+尝试提交后，只有 `session.submit` 拒绝时的 `Error` 或终态为 `failed`、`interrupted_unsent` 的 `OperationStatus` 明确带有 `notDelivered:true`，才恢复输入。该字段为可选的 `boolean`，不能凭原因名、传输错误文本或状态推断未投递。投递后轮次失败、`unknown` 或 `acknowledged` 均不恢复。结果不明时用原 `operationId` 查回执，不自动重发。
 
-订阅者可能收到 `meta.queuedPreviews`，提供仍在内存中的 `next` 输入预览。只显示 `pendingOperations` 中对应操作 ID 仍为 `queued` 的预览。每条预览含最多 256 个字符的正文节选（超出时追加省略号）及图片数量，不含图片数据，不进操作回执。不要用预览恢复草稿或重发。
-
-断线通常不取消队列。例外是尚未发布的私有草稿：创建者断线后，若队列已暂停、投递结果明确且原生写者已确认空闲，daemon 会将仍在等待派发的 `next` 标为 `cancelled`。仅退订不会触发取消。
+Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior: 'steer'`，原生 `queued` 应答表示后端接收，不是 Mogu 队列。忙时追加若收到无轮次 ID 的 `started` 应答，不沿用前一轮的结果，可能保留为 `accepted/terminal_unknown`。agy 在同一会话再发 `session/prompt`，两次 RPC 分别返回结果。不能普遍保证输入命中特定轮次。
 
 **断线后查回执**
 
 `operations.get` 和 `operations.acknowledge` 只处理 `session.submit` 回执，传入内部创建记录的 ID 时返回 `not_found`。重连后，按**原操作 ID** 调用 `operations.get {operationId}` 查询未决回执。用 `logicalId` 重开会话；订阅者还可收到 `session.operationChanged`。相同提交 ID 和相同请求返回已有状态；同 ID 不同内容会冲突。恢复不重发输入。
 
-- 区分 `queued`、`accepted`、`completed`、`failed`、`cancelled`、`interrupted_unsent` 和 `unknown`。`accepted` 且原因为 `terminal_unknown`，不能证明已完成。
+- 区分 `accepted`、`completed`、`failed`、`interrupted_unsent` 和 `unknown`。`accepted` 且原因为 `terminal_unknown`，不能证明已完成。
 - 操作应答、`session.operationChanged` 与 `meta.pendingOperations` 可带同一操作 ID 单调不减的 `seq`。忽略较小序号；任一方缺省或为零时按原逻辑处理。
 - `operations.acknowledge {operationId}` 只记录用户已知悉不确定结果，不重发输入，也不解除独立的尾部围栏或授予下一次写入许可。
 
@@ -226,7 +219,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 **判断写入为何被阻止**
 
-- `unavailable/reconciliation_required`：原生已接受但状态未能入库，或缺少必要原生证据。`session.submit` 和 `session.resumePending` 都不会重发输入。
+- 对 `session.submit`，`unavailable/reconciliation_required` 表示派发前已拒绝。若为 `unknown/reconciliation_required`，则登记操作后无法确认回执，原生后端可能已接受。按原操作查询，不自动恢复或重发。
 
 恢复时按实际派发的原生会话检查回执，持有空闲证明至提交。
 
@@ -301,7 +294,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 }}
 ```
 
-`meta` 是会话状态（`SessionMeta`：状态、模型、队列、待答对话框、Git 状态等），`items` 是以展示条目（`view.Item`）表示的对话记录。
+`meta` 是会话状态（`SessionMeta`：状态、模型、`pendingOperations`、待答对话框、Git 状态等），`items` 是以展示条目（`view.Item`）表示的对话记录。
 
 **先完整校验 `session.patch`，再改本地状态。** 按订阅句柄找到对应的快照。以下任一检查失败，保留快照原样，**重新订阅**以获取新快照。
 
@@ -420,7 +413,7 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 
 - `session.unsubscribe` `{"session"}`：本客户端不再订阅该会话。退订和断线都不会停止正在执行的任务，也不会重置写者的空闲计时。
 - `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。强制关闭后等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。有序退出（包括空闲回收）期间，发给该会话的请求在进程退出后按顺序应答；最多等待 32 个请求（参数合计 16 MiB），超出的返回 `unavailable/binding_closing`。其他会话的请求不受延迟。某个请求等待 daemon 读取会话索引时，以及会话正忙、尚未处理已收到的请求时，适用同样的上限，发给该会话的超出部分返回 `busy`。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
-- 即使仍有订阅者，daemon 也会尝试回收前台持续空闲的写者。默认空闲满 `2h` 回收；全局空闲写者超过 `20` 个时，优先回收最早空闲且已满 `1h` 的写者。`--idle-timeout=0` 禁用两种自动回收。订阅和读取历史不延长时限。daemon 复查前台运行、队列、待答对话框和未结算操作，无法确认前台空闲时保留写者。普通关闭和自动回收还检查 Codex 原生命令生命周期和已加载线程。命令尚无匹配的完成事件、子线程忙或检查结果不确定时保留写者，不阻塞前台结算。Pi RPC 没有通用后台任务清单。检查不解析工具输出，原生协议不可见的后台任务仍可能被中断。该会话从 `sessions.live` 消失；已保存会话的订阅者保留原句柄，状态转为 `cold`。下次写入时重新启动写者。
+- 即使仍有订阅者，daemon 也会尝试回收前台持续空闲的写者。默认空闲满 `2h` 回收；全局空闲写者超过 `20` 个时，优先回收最早空闲且已满 `1h` 的写者。`--idle-timeout=0` 禁用两种自动回收。订阅和读取历史不延长时限。daemon 复查前台运行、待答对话框和未结算操作，无法确认前台空闲时保留写者。普通关闭和自动回收还检查 Codex 原生命令生命周期和已加载线程。命令尚无匹配的完成事件、子线程忙或检查结果不确定时保留写者，不阻塞前台结算。Pi RPC 没有通用后台任务清单。检查不解析工具输出，原生协议不可见的后台任务仍可能被中断。该会话从 `sessions.live` 消失；已保存会话的订阅者保留原句柄，状态转为 `cold`。下次写入时重新启动写者。
 - `session.closed` 表示句柄已失效（例如会话被删除，或无对话的会话已停止）。后续请求若返回 `not_found`，丢弃旧句柄。
 - `daemon.shutdown` 请求关闭整个 daemon，影响所有客户端。仅在用户明确要求停服时调用。
 
@@ -655,7 +648,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `10` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `11` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |
@@ -669,7 +662,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [会话句柄](#2-获取会话句柄) | `session.new`（`projectCwd`）、`session.open` |
 | [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |
 | [工具视图](#声明式工具视图) | `session.toolView` |
-| [路由与恢复](#路由提交) | `session.submit`、[`session.handoff`](#交接摘要)、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge` |
+| [路由与恢复](#路由提交) | `session.submit`、[`session.handoff`](#交接摘要)、`operations.get`、`operations.acknowledge` |
 | [会话操作](#4-操作) | `session.abort`、`session.compact`、`session.models`、`session.commands` |
 | [对话框与问卷](#5-回答对话框) | `session.dialog` |
 | [离开](#6-离开) | `session.unsubscribe`、`session.close` |

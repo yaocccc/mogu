@@ -39,7 +39,7 @@ type turnProjector struct {
 	toolIdx    map[string]int
 	totalBytes int
 	emitted    bool
-	usage      *promptUsage
+	rpc        *promptState
 }
 
 func newTurnProjector(op, text string, images []view.Image) turnProjector {
@@ -307,6 +307,12 @@ func (b *binding) emitChunkBatch(chunks []chunkPiece) {
 }
 
 func (b *binding) handleRPCEvent(ev rpcEvent) {
+	if ev.promptReply != 0 {
+		b.mu.Lock()
+		b.resolveOverlapLocked(ev.promptReply)
+		b.mu.Unlock()
+		return
+	}
 	if ev.Request != nil {
 		b.handleReverseRequest(ev.FrameSeq, ev.Method, ev.Params, ev.Request)
 		return
@@ -568,7 +574,7 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 
 	b.mu.Lock()
 	op, promptID := b.proj.op, b.promptID
-	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.promptSeq || len(b.dialogs) >= maxLiveDialogs {
+	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.proj.rpc.frameSeq || len(b.dialogs) >= maxLiveDialogs {
 		b.mu.Unlock()
 		cancelNow()
 		return

@@ -521,7 +521,7 @@ func (h *handle) metaVisibility(p *peer) metaVisibility {
 func (h *handle) projectMeta(m proto.SessionMeta, v metaVisibility) proto.SessionMeta {
 	if v == readOnlyDraft {
 		// Missing intents alone would still let the client default to next.
-		m.ReadOnly, m.Intents, m.Actions = true, nil, proto.SessionActions{}
+		m.ReadOnly, m.Actions = true, proto.SessionActions{}
 	}
 	return m
 }

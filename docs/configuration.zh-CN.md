@@ -9,7 +9,7 @@
 - **自动发现。** 当 `mogud.json` 省略 `backends` 时，`--auto-backends=true`（默认）启用 Pi，并在启动时从 daemon 的 `PATH` 查找 `codex` 和 `agy`。两者分别判断：可执行文件须解析为绝对路径，且存储目录已存在并通过归属检查。Codex 使用 `CODEX_HOME`（默认 `~/.codex`），Antigravity CLI 使用 `~/.gemini/antigravity-cli`。`mogud` 会扫描已启用实例的历史供已配对客户端浏览。自动发现不创建目录、不写配置、不代为登录。配置好 CLI 后需重启 `mogud`。传 `--auto-backends=false` 可关闭。
 - **显式实例。** 先在 daemon 主机上配置各原生 CLI（Pi 用 `PI_CODING_AGENT_DIR`；Codex 用已有的私有 `CODEX_HOME` 或 `~/.codex`；Antigravity CLI 先完成 `agy login` 或配置 `GEMINI_API_KEY`，默认数据目录为 `~/.gemini/antigravity-cli`）。Antigravity CLI（`driver: "agy"`）仅支持 CLI 存储（将 `root` 指向桌面版目录 `~/.gemini/antigravity` 会被拒绝）。Mogu 不复制凭据、不代为登录，也不修改原生沙箱。显式配置 `backends` 会关闭自动发现，空数组 `[]` 禁用全部实例。可用 [`mogud init --dry-run`](#mogud-init) 预览配置，先备份 `<state-dir>/mogud.json` 再合并并重启 `mogud`。实例可选的 `root`（绝对目录）与 `bin`（命令名或可信绝对路径）用于覆盖默认位置；不要让项目文件或网页决定这些设置，不要将凭据写入 JSON，也不要让不同实例指向同一原生库。
 - **新草稿选模。** 自动发现只启用实例，不指定草稿的实例或模型。TUI 与 Web 各自按 daemon 记住上次明确选择的模型。新草稿尚未选模时，若原实例上的同一模型仍可用，就预选它；否则按目录顺序预选首个可用模型。交接草稿只在目标实例内应用此规则。已有选模和会话绑定不变。
-- **显式跨实例交接与隐私。** 逻辑会话永久归属单一后端实例。已有会话中的 `/model` 仅在所属实例内调整模型和思考档位且只在当前标签生效（新建草稿在首次发送前仍可任选就绪实例，目标不可用时绝不静默改投）。需要换到其他后端实例继续时，运行 `/handoff`（Web 亦可用顶栏菜单「交接到其他后端…」）：`mogud` 读取一致的历史快照，在客户端「新会话」草稿中填入受 `handoff.maxBytes`（默认 32 KiB，优先保留原任务、约束条件与近期对话）约束的 Markdown 节选（若已有未发送草稿会提醒选择取消或覆盖），期间不启动目标写者、不迁移排队消息也不改动源会话（用户显式提交后，`Pi A → Codex B → Pi C` 留下三个独立会话，重开 A 仍可继续原任务）。[交接摘要](protocol.zh-CN.md#交接摘要)会自动遮盖复制历史中的常见凭据（替换值，或在无法安全分离时以 `[redacted]` 遮盖整条历史消息），不改动源历史；但规则无法识别所有秘密，提交前请审阅草稿并确认目标允许接收代码与敏感数据。历史图片、推理过程、工具调用与结果不会复制，后续交接会展开已有交接文本而不读取原会话，删除任一侧均不影响另一侧。
+- **显式跨实例交接与隐私。** 逻辑会话永久归属单一后端实例。已有会话中的 `/model` 仅在所属实例内调整模型和思考档位且只在当前标签生效（新建草稿在首次发送前仍可任选就绪实例，目标不可用时绝不静默改投）。需要换到其他后端实例继续时，运行 `/handoff`（Web 亦可用顶栏菜单「交接到其他后端…」）：`mogud` 读取一致的历史快照，在客户端「新会话」草稿中填入受 `handoff.maxBytes`（默认 32 KiB，优先保留原任务、约束条件与近期对话）约束的 Markdown 节选（若已有未发送草稿会提醒选择取消或覆盖），期间不启动目标写者也不改动源会话（用户显式提交后，`Pi A → Codex B → Pi C` 留下三个独立会话，重开 A 仍可继续原任务）。[交接摘要](protocol.zh-CN.md#交接摘要)会自动遮盖复制历史中的常见凭据（替换值，或在无法安全分离时以 `[redacted]` 遮盖整条历史消息），不改动源历史；但规则无法识别所有秘密，提交前请审阅草稿并确认目标允许接收代码与敏感数据。历史图片、推理过程、工具调用与结果不会复制，后续交接会展开已有交接文本而不读取原会话，删除任一侧均不影响另一侧。
 - **归档与永久删除。** 归档保留原生历史（浏览器中仍按会话 ID 保留未发送草稿）；永久删除会不可逆地清除原生历史（同时清除草稿和内存附件）。历史文件已丢失的 Pi 会话仍可照常删除，无需重建文件。Codex 会话的一次确认涵盖所有原生成员及 Codex 派生的子线程（若旧版不支持删除或仍有分支/附属线程引用历史，可另行确认归档）。删除不会强停忙碌写者，请先停止再重试。Web「已归档」中的**清空**会无视搜索筛选，永久删除所有项目的已归档会话。
 - **Codex 上下文占用。** TUI 标题栏仅显示 Codex 最近一次上报的上下文占用百分比（未知时显示「上下文」，点击可看详情）。`mogud` 正常退出时将最近 512 个线程的读数缓存到 `<state-dir>/context-v1.json`（仅含身份/历史指纹哈希与用量数值），仅当线程身份与历史版本均匹配时才恢复显示。
 
@@ -102,7 +102,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
-- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（接入全局 `trustAll`/`trustedDirectories`、后端级 `backendTrust.agy` 分级自动放行及内存级会话信任，自动放行时仍仅回传原生一次性 `allow_once`）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
+- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（接入全局 `trustAll`/`trustedDirectories`、后端级 `backendTrust.agy` 分级自动放行及内存级会话信任，自动放行时仍仅回传原生一次性 `allow_once`）、主动中止、运行中直接发送、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
@@ -269,7 +269,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
 - **无跨进程会话锁。** `daemon.lock` 只防两个 daemon 共用同一状态目录；切勿用其他 daemon 或独立原生 CLI 并发写同一会话。
-- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v10`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":10,"auth":2}`。
+- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v11`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":11,"auth":2}`。
 
 ## 套餐额度与账号
 
@@ -330,8 +330,8 @@ systemctl --user status mogud.service
 ## 故障恢复
 
 - **写入受阻与投递不确定。** **结果不明时绝不重发，也不要换新 ID 重试。** ACK 不等于任务完成，待决提示消失也不代表已安全可写。
-  - 按会话 ID 重开，在同一 daemon 查询原操作 ID（TUI 按 `Alt+R`；Web 中「确认知悉不确定结果 → 确认结束等待」只结束等待，不证明未送达，也不解锁写入或恢复队列）。核对原生历史后再决定是否重发；可在 TUI 空输入框按 `Alt+R` 选「取回输入，不发送」，或在 Web 点「取回输入，不发送」取回副本（内存图片仅保留到标签关闭）。
-  - **队列暂停与创建失败。** 恢复暂停队列前先核对队首消息，需跳过则先撤回并确认取消（见[路由提交](protocol.zh-CN.md#路由提交)）。`session.new` 失败时 TUI 与 Web 都会恢复草稿供显式重试；已有会话上遇到 `unknown`、确认接受前断线或 `reconciliation_required` 会将输入按 ID 单独保留在标签内存中。
+  - 按会话 ID 重开，在同一 daemon 查询原操作 ID（TUI 按 `Alt+R`；Web 中「确认知悉不确定结果 → 确认结束等待」只结束等待，不证明未送达，也不解锁写入）。核对原生历史后再决定是否重发。
+  - **[发送失败](protocol.zh-CN.md#路由提交)。** 发送时清空输入框。提交明确失败时，原文和图片直接覆盖原标签页的输入，即使已有新草稿也不会询问。结果不明时先查原操作回执，不自动重发。
   - **冷对账与崩溃后核查。** 写者退出后，`mogud` 在会话空闲时重读原生历史：Pi 核对活动分支末条用户消息与终态回复的时间关系；Codex 核对已记录 turn ID，且分页历史须两次完整读取一致；不具备原生对账能力的后端（如 Antigravity CLI）对未知或未结算操作保留写围栏（`reconciliation_required`）。历史不可读（恢复校验时 Pi 文件超 512 MiB 或单条 JSONL 记录超 256 MiB）、身份变化、未决交接或创建围栏仍会阻止写入。**`mogud` 崩溃后，再次发送前须确认上次的 Pi、Codex 与 Antigravity CLI 进程已退出**（PID 可能被复用，`mogud` 无法检测遗留写者）。
 - **Pi 会话过大或历史不完整。** Pi 会话文件可超过 256 MiB，严格读取限制的是**单条 JSONL 记录**（256 MiB），列表与活动扫描可能跳过超 64 MiB 的行。Pi stdout 单行上限 272 MiB，`mogud` 会跳过超限或畸形行继续读取下一行（`invalid Pi stdout frame` 指向运行中 Pi 的输出，不代表磁盘文件损坏或进程退出；丢 ACK 时先查操作状态）。识别出超限的 `get_entries` 响应时，`mogud` 保留当前视图与后续实时事件（历史可能不全），当前 Pi 进程不再请求全量刷新直至重启。分叉与解锁写入仍需完整证据；磁盘单条记录超 256 MiB 时请保留原文件（**切勿截断 JSONL**），另开会话并手动带入摘要。
 
@@ -362,7 +362,7 @@ systemctl --user status mogud.service
 | 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
 | 后端（Pi / Codex / Antigravity CLI） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init / `agy acp` initialize），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
-| 客户端 | 匹配**协议 `10`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
+| 客户端 | 匹配**协议 `11`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |
 
 ## 已知限制

@@ -103,11 +103,10 @@ func TestReconcileRoutedPi(t *testing.T) {
 					appendNativeFixture(t, h.File, `{"type":"message"`)
 				}
 				if negative {
-					submit := proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: "after", Intent: "next", Text: "blocked"}
-					for _, method := range []string{proto.MethodSessionSubmit, proto.MethodSessionResumePending} {
-						er := e.w.wait(e.w.send(method, submit), nil)
-						require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", method, er)
-					}
+					submit := proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: "after", Text: "blocked"}
+					er := e.w.wait(e.w.send(proto.MethodSessionSubmit, submit), nil)
+					require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.NotDelivered && er.Reason == "reconciliation_required", er)
+					e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: submit.OperationID})
 					op = e.op("before")
 					require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 					e.requirePiInputs(t, "warm", msg)
@@ -130,45 +129,45 @@ func TestReconcileRoutedPi(t *testing.T) {
 				h = coldEdge(t, e, h.LogicalID)
 			}
 			m := e.w.snapshot(h.Session).Meta
-			require.That(t, !m.QueuePaused && len(m.PendingOperations) == 0, m)
+			require.That(t, m.SwitchState != "unknown" && len(m.PendingOperations) == 0, m)
 			e.submitCompleted(t, h.Session, e.pi, "after", "new")
 			e.requirePiInputs(t, "warm", msg, "new")
 		})
 	}
 }
 
-func TestRoutedPiPauseAndSeq(t *testing.T) {
-	for _, name := range []string{"empty", "queued"} {
+func TestRoutedPiDeliveryAndSeq(t *testing.T) {
+	for _, name := range []string{"idle", "active"} {
 		t.Run(name, func(t *testing.T) {
-			queued := name == "queued"
 			e := piEdgeFixture(t)
 			h := openEdgePi(e)
 			e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
-			if queued {
-				e.submit(h.Session, e.pi, "second", "second", "queued")
+			in := localInput(h, e.pi, "second", "second")
+			var streaming []int
+			if name == "active" {
+				op := e.local(in)
+				require.That(t, op.State == "completed" && op.Seq == 8, op)
+				m := e.w.snapshot(h.Session).Meta
+				require.That(t, m.Busy && len(m.PendingOperations) == 1 && m.PendingOperations[0] == e.op("first"), m)
+				streaming = []int{1}
 			}
 			e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h.Session}, nil)
-			e.await(t, "first", "failed")
-			if !queued {
-				e.submit(h.Session, e.pi, "second", "second", "accepted")
-			} else {
-				e.submit(h.Session, e.pi, "third", "third", "queued")
-				m := e.w.snapshot(h.Session).Meta
-				require.That(t, m.QueuePaused && len(m.PendingOperations) == 2 && m.PendingOperations[0].Seq == 2 && m.PendingOperations[1].Seq == 2, m)
-				e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h.Session}, nil)
+			first := e.await(t, "first", "failed")
+			require.That(t, first.Reason == "interrupted" && first.Seq == 8, first)
+			if name == "idle" {
+				e.submit(h.Session, e.pi, "second", in.Text, "accepted")
 			}
 			op := e.await(t, "second", "completed")
-			require.That(t, op.Seq == 8, op)
-			if queued {
-				e.await(t, "third", "completed")
-				var seq []uint64
-				for _, op := range decodedWireEvents[proto.OperationStatus](t, e.w.events, proto.EventSessionOperationChanged) {
-					if op.OperationID == "second" {
-						seq = append(seq, op.Seq)
-					}
+			require.That(t, op.Seq == 8 && e.local(in) == op, op)
+			e.submitCompleted(t, h.Session, e.pi, "third", "third")
+			var seq []uint64
+			for _, event := range decodedWireEvents[proto.OperationStatus](t, e.w.events, proto.EventSessionOperationChanged) {
+				if event.OperationID == in.OperationID {
+					seq = append(seq, event.Seq)
 				}
-				require.That(t, slices.Equal(seq, []uint64{2, 3, 5, 8}), seq)
 			}
+			require.That(t, slices.Equal(seq, []uint64{3, 5, 8}), seq)
+			e.requirePiDelivery(t, []string{"/fixture-hold", in.Text, "third"}, streaming...)
 		})
 	}
 }
@@ -221,7 +220,7 @@ func TestRoutedPiHandledPromptCompletes(t *testing.T) {
 	require.That(t, e.op("extension").State == "completed")
 	e.submitCompleted(t, h.Session, e.pi, "normal", "plain")
 	m := e.w.snapshot(h.Session).Meta
-	require.That(t, !m.Busy && !m.QueuePaused && len(m.PendingOperations) == 0, m)
+	require.That(t, !m.Busy && m.SwitchState != "unknown" && len(m.PendingOperations) == 0, m)
 }
 
 func TestRoutedPiStartedAckOrdering(t *testing.T) {
@@ -229,19 +228,16 @@ func TestRoutedPiStartedAckOrdering(t *testing.T) {
 	e := piEdgeFixture(t)
 	h := openEdgePi(e)
 	e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
-	e.submit(h.Session, e.pi, "second", "second", "queued")
-	e.submit(h.Session, e.pi, "third", "third", "queued")
-	e.requirePiInputs(t, "/fixture-hold")
+	e.submit(h.Session, e.pi, "second", "second", "completed")
+	e.submit(h.Session, e.pi, "third", "third", "completed")
+	e.requirePiDelivery(t, []string{"/fixture-hold", "second", "third"}, 1, 2)
+	require.That(t, e.op("first").State == "accepted" && e.w.snapshot(h.Session).Meta.Busy, "injection settled root turn")
 	e.settle(t)
 	for _, id := range []string{"first", "second", "third"} {
 		e.await(t, id, "completed")
 	}
 	e.submitCompleted(t, h.Session, e.pi, "again", "again")
-	e.requirePiInputs(t, "/fixture-hold", "second", "third", "again")
-	for _, cmd := range wireCommands(t, e.root, "prompt") {
-		_, present := cmd["streamingBehavior"]
-		require.That(t, !present, cmd)
-	}
+	e.requirePiDelivery(t, []string{"/fixture-hold", "second", "third", "again"}, 1, 2)
 	m := e.w.snapshot(h.Session).Meta
 	require.That(t, len(m.PendingOperations) == 0, m)
 }

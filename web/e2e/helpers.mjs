@@ -178,13 +178,13 @@ export class RoutedWire extends Wire {
   }
   async submit(text, images) {
     const operationId = crypto.randomUUID()
-    const op = await this.call('session.submit', { ...this.target, operationId, intent: 'next', text, images })
+    const op = await this.call('session.submit', { ...this.target, operationId, text, images })
     assert.equal(op.operationId, operationId)
-    // Don't fill the bounded next queue: a native ACK is not a terminal event.
+    // Keep fixture turns serial: a native ACK is not a terminal event.
     const deadline = Date.now() + 10000
     for (;;) {
       const saved = await this.call('operations.get', { operationId })
-      assert.ok(['registered','queued','send_attempting','accepted','completed'].includes(saved.state), saved.state)
+      assert.ok(['registered','send_attempting','accepted','completed'].includes(saved.state), saved.state)
       if (saved.state === 'completed') return
       assert.ok(Date.now() < deadline, 'timed out: settlement of ' + operationId)
       // Wake the serial sender as soon as the event arrives. Always check the
@@ -412,6 +412,25 @@ export async function assertExpandedInsets(page, textInset, controlInset) {
   assert.deepEqual(layout.send, [controlInset, controlInset], 'matching right and bottom Send insets')
 }
 
+// Track the browser's submissions and their terminal receipts, regardless of
+// whether a completion event arrives before or after the submit reply.
+export function observeSubmissions() {
+  const calls = []
+  const completed = new Set()
+  function onSocket(socket) {
+    socket.on('framesent', ({ payload }) => {
+      const { method, params } = JSON.parse(payload)
+      if (method === 'session.submit') calls.push(params)
+    })
+    socket.on('framereceived', ({ payload }) => {
+      const { event, data, result } = JSON.parse(payload)
+      const op = event === 'session.operationChanged' ? data : result
+      if (op?.state === 'completed') completed.add(op.operationId)
+    })
+  }
+  return { calls, completed, onSocket }
+}
+
 /** send types a message into the composer and presses Enter. */
 export async function send(page, text) {
   const input = page.getByTestId('composer-input')
@@ -438,6 +457,8 @@ export async function sendSettled(page, text) {
   const before = await page.getByText('Fixture prompt completed').count()
   await send(page, text)
   await page.getByText('Fixture prompt completed').nth(before).waitFor({ timeout: 15000 })
+  // A new fixture turn must not become input to the previous one.
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
 }
 
 /** newLiveSession sends a first turn in a new session and returns its handle, as seen by the wire client. */

@@ -38,11 +38,9 @@ func TestControllerPiDisplayACK(t *testing.T) {
 			if result == "accepted" {
 				observer.until(h, 2*time.Second, piScenarioText("draft"))
 				e.activePiMeta(h)
-				steer := localInput(m, e.pi, "steer", "must not send")
-				steer.Intent = "steer"
-				er := e.w.wait(e.w.send(proto.MethodSessionSubmit, steer), nil)
-				require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "unsupported_intent", er)
-				e.requirePiInputs(t, "/controller-before-ack")
+				e.submit(h, e.pi, "steer", "continue", "completed")
+				e.requirePiDelivery(t, []string{"/controller-before-ack", "continue"}, 1)
+				require.That(t, e.op("early") == op, "native steer ended the original turn")
 				e.control(t, ref, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" continued"}}`)
 				observer.until(h, 2*time.Second, piScenarioText("draft continued"))
 				return
@@ -50,10 +48,13 @@ func TestControllerPiDisplayACK(t *testing.T) {
 
 			// Rejection is not an idle certificate: the observed start still
 			// needs its terminal event, even if get_state already reports idle.
-			e.submit(h, e.pi, "next", "/controller-late-start", "queued")
+			blocked := e.submitNext(h, "blocked", "/controller-late-start")
+			require.That(t, blocked.State == "failed" && blocked.Reason == "writer_busy", blocked)
 			e.requirePiInputs(t, "/controller-before-ack")
-			e.control(t, ref, `{"type":"agent_settled"}`)
-			e.await(t, "next", "accepted")
+			e.control(t, ref, `{"type":"agent_settled"}`, `{"type":"session_info_changed","name":"settled"}`)
+			noDraft("settled")
+			require.That(t, e.submitNext(h, "blocked", "/controller-late-start") == blocked)
+			e.submit(h, e.pi, "next", "/controller-late-start", "accepted")
 			e.requirePiInputs(t, "/controller-before-ack", "/controller-late-start")
 			e.control(t, ref,
 				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" late text"}}`,

@@ -97,7 +97,7 @@ func TestStartHandleRunsOnStartBeforeJobsAndDelivered(t *testing.T) {
 	// Race both a delivered request (h.arrived) and a posted job (h.jobs)
 	// against onStart before releasing it.
 	deliveredDone := make(chan struct{})
-	h.deliver(p, 1, 64, nil, func() {
+	h.deliver(p, proto.Frame{ID: 1, Params: make([]byte, 64)}, nil, func() {
 		record("delivered")
 		close(deliveredDone)
 	})

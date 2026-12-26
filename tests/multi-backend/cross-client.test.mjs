@@ -48,7 +48,7 @@ const seed = 'cross-seed',
   forward = 'cross-browser',
   reverse = 'cross-terminal'
 
-test('PTY and browser isolate inputs, approve, queue and reopen three native sessions', async () => {
+test('PTY and browser isolate inputs, approve, send mid-turn and reopen three native sessions', async () => {
   const server = await serve()
   let tui, browser
   const frames = [], creations = []
@@ -128,38 +128,45 @@ test('PTY and browser isolate inputs, approve, queue and reopen three native ses
     assert.doesNotMatch(await user.innerText(),/cross-terminal/)
     assert.equal(await page.getByTestId('segment-source').count(),0)
     assert.deepEqual(calls(), { cx: 1, pi: 2, approvals: 1 })
+    const actions = () => rows(join(root, 'codex/fixture-counts.jsonl')).filter(o => o.action.startsWith('turn/'))
+    const prior = actions().length
     config({ holdTurn:true })
     await send(page,'cross-hold')
     await page.getByTestId('stop').waitFor()
     await tui.resume(codex)
     await tui.wait(/cross-hold/)
-    await page.getByTestId('composer-input').fill('cross-never-sent')
-    await page.getByTestId('composer-input').press('Enter')
-    const queued = page.getByTestId('queued-message').filter({hasText:'cross-never-sent'})
-    await queued.waitFor()
-    const submitted = frames.filter(f => f.method === 'session.submit' && f.params.text === 'cross-never-sent')
+    const input = page.getByTestId('composer-input')
+    await input.fill('cross-followup')
+    await input.press('Enter')
+    await text(page,'cross-followup')
+    const submitted = frames.filter(f => f.method === 'session.submit' && f.params.text === 'cross-followup')
     assert.equal(submitted.length, 1)
-    assert.equal(submitted[0].params.intent, 'next')
-    await tui.wait(/cross-never-sent/)
+    assert.equal(Object.hasOwn(submitted[0].params, 'intent'), false)
+    await tui.wait(/cross-hold[\s\S]+cross-followup/)
     await page.getByTestId('model-button').click()
     assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
     await page.keyboard.press('Escape')
-    await queued.waitFor()
-    await tui.wait(/cross-never-sent/)
-    await tui.save('04-queue')
-    await shot(page,'04-queue')
-    await page.getByTestId('queue-cancel').click()
+    await text(page,'cross-followup')
+    await tui.wait(/cross-followup/)
+    await tui.save('04-direct')
+    await shot(page,'04-direct')
     await page.getByTestId('stop').click()
     await page.getByTestId('stop').waitFor({state:'hidden'})
-    await until(tui.screen,s=>!s.includes('cross-never-sent'),'PTY saw cancellation')
+    await tui.wait(/cross-followup[\s\S]+interrupted/)
+    const native = actions().slice(prior)
+    assert.deepEqual(native.map(o => o.action), ['turn/start','turn/steer','turn/interrupt'])
+    const { thread, turn } = native[0]
+    assert.ok(thread && turn && native.every(o => o.thread === thread && o.turn === turn))
     const before = calls()
     assert.deepEqual(before, { cx: 2, pi: 2, approvals: 1 })
     const boundary = frames.length
     await page.reload()
     await text(page,forward)
     await text(page,'cross-hold')
-    assert.equal(await user.count(),2)
-    assert.doesNotMatch((await user.allTextContents()).join('\n'),/cross-terminal|cross-never-sent/)
+    await text(page,'cross-followup')
+    assert.equal(await user.count(),3)
+    assert.deepEqual((await user.locator(':scope > div:first-child').allTextContents()).slice(1),['cross-hold','cross-followup'])
+    assert.doesNotMatch((await user.allTextContents()).join('\n'),/cross-terminal/)
     assert.ok(frames.slice(boundary).some(q => q.method === 'session.open' && q.params.logicalId === codex))
     assert.ok(!frames.slice(boundary).some(q => q.method === 'session.submit'))
     assert.deepEqual(calls(),before)
@@ -168,15 +175,18 @@ test('PTY and browser isolate inputs, approve, queue and reopen three native ses
     // Read-only inspection of sandbox evidence. No test-side WS writes.
     const ledger = JSON.parse(execFileSync('python3', ['-c', `import sys, json, sqlite3
 db=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
-print(json.dumps(db.execute("select logical_id,route,thinking,stage from operations where kind like 'submit:%' order by rowid").fetchall()))`, join(root,'state/sessions/index.sqlite')], {encoding:'utf8'}))
+print(json.dumps(db.execute("select logical_id,route,thinking,stage,native_receipt from operations where kind like 'submit:%' order by rowid").fetchall()))`, join(root,'state/sessions/index.sqlite')], {encoding:'utf8'}))
     assert.equal(ledger.length,5)
     assert.equal(new Set(ledger.map(v=>v[0])).size,3)
-    assert.deepEqual(ledger[1],[codex,op.routeId,op.thinking ?? '','completed'])
+    assert.deepEqual(ledger[1].slice(0,4),[codex,op.routeId,op.thinking ?? '','completed'])
     assert.equal(ledger[0][3],'completed')
     assert.equal(ledger[2][3],'completed')
     assert.equal(ledger[2][1],ledger[0][1])
-    assert.deepEqual(ledger[4].slice(0,2),[codex,op.routeId])
-    assert.equal(ledger[4][3],'cancelled')
+    // Both accepted inputs share the receipt and the interrupted turn's outcome.
+    for (const row of ledger.slice(3)) {
+      assert.deepEqual(row.slice(0,2),[codex,op.routeId])
+      assert.deepEqual(row.slice(3),['failed',turn])
+    }
     await tui.close()
     tui = terminal()
     await tui.wait(/cross-seed|Conversation Handoff/)
@@ -184,6 +194,7 @@ print(json.dumps(db.execute("select logical_id,route,thinking,stage from operati
     await tui.wait(/cross-terminal/)
     await tui.save('05-reopen')
     await shot(page,'05-reopen')
+    assert.deepEqual(actions().slice(prior),native)
     assert.deepEqual(calls(),before)
     writeFileSync(join(root,'evidence.json'),JSON.stringify({ledger,calls:before},null,2))
   } finally {

@@ -1,5 +1,6 @@
-import { ref, shallowReactive } from 'vue'
+import { markRaw, reactive, ref, shallowReactive } from 'vue'
 import type { Image } from '@/protocol/types'
+import { localId } from '@/lib/id'
 import { connection } from './connection'
 import type { Tab } from './sessions'
 
@@ -12,6 +13,20 @@ export interface Attachment extends Image {
 
 // Images survive closing or hiding a tab in this page. Nothing goes to disk.
 export const memoryImages = shallowReactive(new Map<string, Attachment[]>())
+export const editorImages = reactive<Record<string, Attachment[]>>({})
+
+export function updateImages(tab: Tab, list: (Image | Attachment)[]) {
+  const raw = list.map((image): Attachment => {
+    if ('id' in image) return markRaw(image)
+    return markRaw({ ...image, id: localId('img'), name: 'image', size: Math.floor(image.data.replace(/=+$/, '').length * 3/4) })
+  })
+  editorImages[tab.id] = raw
+  const key = attachmentKey(tab)
+  if (!key) return
+  if (raw.length) memoryImages.set(key, raw)
+  else memoryImages.delete(key)
+}
+
 function imageKey(kind: 'logical' | 'file' | 'draft' | 'handle', id: string) {
   return connection.url && JSON.stringify([connection.url, kind, id])
 }

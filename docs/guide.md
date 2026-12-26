@@ -2,7 +2,7 @@
 
 [简体中文](guide.zh-CN.md) · [Documentation](../README.md#documentation) · [Configuration](configuration.md) · [Web client](../web/README.md#use) · [Plugins](plugins.md)
 
-`mogud` runs [Pi](https://pi.dev/), native Codex App Server, or Antigravity CLI (`agy acp`) on the backend host, managing writers, session state, queued input, extension dialogs, and native history reads.
+`mogud` runs [Pi](https://pi.dev/), native Codex App Server, or Antigravity CLI (`agy acp`) on the backend host, managing writers, session state, operation receipts, extension dialogs, and native history reads.
 
 `mogu` (Bubble Tea TUI) and [Mogu Web](../web/README.md#use) are pure WebSocket protocol clients: neither starts backends nor accesses daemon host files directly, and both can run on another machine.
 
@@ -57,7 +57,9 @@ Shown on the left. From top to bottom:
 
 If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 
-**Antigravity CLI.** During a run, `Enter` queues a message for the next request. `Alt+Enter` does not send anything: the CLI cannot guarantee that a follow-up will reach only the current turn. The working line shows elapsed time and, when reported, input and output tokens for this request. It omits the model call count rather than assuming `1 turn`.
+**Sending.** Press `Enter` to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer. If submission definitely fails, the original text and images overwrite the input in the same tab without prompting, even if you started a new draft. If delivery is uncertain, check the original receipt; there is no automatic retry.
+
+**Antigravity CLI.** Sending during a run starts another request in the same session, without pinning it to a particular turn. The working line shows elapsed time and, when reported, input and output tokens for this request. It omits the model call count rather than assuming `1 turn`.
 
 **Narrow terminals & resizing.** The sidebar hides automatically on narrow screens; click `◫` in the header for a full-screen sidebar. `Tab` does not focus the sidebar by default—bind `mogu.sidebar.focus` for keyboard focus. Drag the divider to resize (≥24 cols sidebar, ≥40 cols chat; session-local, not saved).
 
@@ -83,7 +85,7 @@ At session creation the daemon validates linked worktree ownership; clients do n
 - **Open & filter.** Open with `Ctrl+L` (in Web, subject to browser shortcuts), footer model click, or `/model`. When multiple backends are available, the picker always opens on **All**, with models grouped under non-selectable backend headings. Use `Tab`/`Shift+Tab` (or `←`/`→` inside the list) to cycle between **All** and individual backends. `Space` applies and stays open; `Enter` applies and closes; `Esc` closes without reverting applied choices.
 - **New drafts.** TUI and Web each remember the last model you explicitly selected for this daemon, even in an existing session. An unselected draft uses that exact model if available, otherwise the first available model in the list. This fallback does not replace your saved choice. **All** only changes which models you see.
 - **Thinking & Fastmode.** `↑`/`↓` reach `Thinking` and `Fastmode` rows when available (`←`/`→` adjusts; TUI also supports `Alt+←`/`Alt+→` for Fastmode, clicking for a dropdown, or scroll wheel; Web uses a stepped slider and option buttons).
-- **Client-local persistence.** Thinking level and Codex speed persist per daemon, instance, provider, and model (`routeThinking` / `routeSpeed` in `tui.json`; browser local storage in Web; if the TUI cannot write the file, it warns and keeps the choice until exit). When switching models or starting a draft without a saved thinking level (or if unsupported), the client falls back through `high` → `medium` → `xhigh`, else unset. For native Codex speed (when advertised by the model), `normal` saves explicit standard speed and `auto` clears the saved override to inherit thread speed; speed applies to `next` turns only, not steering. Each send fixes its own parameters. Changing a preference does not alter running or queued inputs or confirm a change in live backend settings.
+- **Client-local persistence.** Thinking level and Codex speed persist per daemon, instance, provider, and model (`routeThinking` / `routeSpeed` in `tui.json`; browser local storage in Web; if the TUI cannot write the file, it warns and keeps the choice until exit). When switching models or starting a draft without a saved thinking level (or if unsupported), the client falls back through `high` → `medium` → `xhigh`, else unset. For native Codex speed (when advertised by the model), `normal` saves explicit standard speed and `auto` clears the saved override to inherit thread speed; speed applies to new turns only. Each send fixes its own parameters. Changing a preference does not alter running inputs or confirm a change in live backend settings.
 - **Cold preview & history matching.** Reopen `/model` after changing Pi or Antigravity CLI settings to refresh. Before Pi starts, Mogu previews local `models-store.json` + `models.json` plus any explicit `defaultProvider`/`defaultModel` filtered by `enabledModels`; a running Pi confirms live availability. For Antigravity CLI, new drafts query `agy models` within a 6-second budget; a failure or timeout omits its models until refreshed. Reopened history displays its recorded route and reuses it on first send only on a unique match.
 - **Same-instance vs cross-instance.** On a new draft, `/model` shows all ready backends; once a session is bound to a backend, the picker lists only that instance’s models under the `Model` heading. Ordinary sends continue the same native session. To move a conversation to another backend, run `/handoff` (or **Handoff to backend…** in Web) to prepare a redacted Markdown draft in the New session composer (prompting before overwriting any existing draft) for explicit review and submission (see [Choosing backends](configuration.md#choosing-backends)).
 
@@ -116,16 +118,14 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 
 | Scope | Key | Action |
 | --- | --- | --- |
-| Input | `Enter` | Send `next` immediately if eligible, otherwise queue in order |
-| | `Alt+Enter` | `app.message.steer`: explicitly `steer` only when offered and route and thinking match the active request; otherwise send nothing |
+| Input | `Enter` | Send directly |
 | | `Ctrl+J`, `Shift+Enter` | New line |
 | | `Ctrl+G` | Edit draft locally in `$EDITOR`, `$VISUAL`, or `vi` (e.g. `EDITOR='code --wait'`); keeps draft on failure |
 | | `Esc` | Close completion/overlays first, otherwise abort the run |
 | | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from system clipboard (`[imageN]`, `@path`, or text) |
 | | `Ctrl+C` | Clear input; press twice on empty input to quit |
 | | `Ctrl+C`, `Ctrl+X` (with selection) | Re-copy active mouse selection (before clearing/quitting) |
-| | `Alt+↑` | `app.message.cancelPending`: cancel an undispatched local queue entry |
-| | `Alt+R` | Check receipts, retrieve held input, acknowledge uncertainty, or resume a paused queue |
+| | `Alt+R` | Check receipts or acknowledge uncertainty |
 | | `↑` (empty input) | Recall sent messages |
 | | `Tab` | Accept active completion |
 | Session | `Ctrl+N` | Open the new-session draft |

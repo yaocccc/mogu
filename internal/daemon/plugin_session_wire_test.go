@@ -189,20 +189,19 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	// The failed receipt precedes the asynchronous restoration of Pi actions.
 	// Wait for that revision before the plugin captures its snapshot twice.
 	rejected := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.QueuePaused && !s.Meta.Busy && s.Meta.Actions.Commands && s.Meta.Actions.Compact
+		return len(s.Meta.PendingOperations) == 0 && !s.Meta.Busy && s.Meta.Actions.Commands && s.Meta.Actions.Compact
 	}).Meta
 	check(rejected, proto.PhaseLive, "4")
-	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: live.Session}, nil)
 
 	// The native run started, but no display delta or history proof exists yet.
 	// writeBound invalidates delivery evidence before fencing Pi settings, so
 	// wait for both agent_start (Working.Active) and the async presentation
-	// reload (Actions.Fork + next intent) to publish before /context captures
+	// reload (Actions.Fork + active receipt) to publish before /context captures
 	// the snapshot twice.
 	e.submit(live.Session, e.pi, "held", "/controller-hold", "accepted")
 	held := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Busy && s.Meta.Working.Active && s.Meta.MessageCount == live.MessageCount &&
-			s.Meta.Actions.Fork && slices.Contains(s.Meta.Intents, "next")
+			s.Meta.Actions.Fork && len(s.Meta.PendingOperations) == 1 && s.Meta.PendingOperations[0].OperationID == "held" && s.Meta.PendingOperations[0].State == "accepted"
 	}).Meta
 	tabs := sessionContextTabs(t, e, held, "secondary_list", "Recorded context estimates")
 	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Spans[0].Text, "Partial"), tabs)
@@ -227,7 +226,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	// pendingHistorySeq stays non-zero (keeping /context Partial). Wait for
 	// settlement, async presentation restoration, and both proof replies.
 	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && !s.Meta.Working.Active && s.Meta.QueuePaused &&
+		return !s.Meta.Busy && !s.Meta.Working.Active && len(s.Meta.PendingOperations) == 0 &&
 			s.Meta.Actions.Commands && s.Meta.Actions.Compact &&
 			contextRefreshReplies(t, e, 2)
 	}).Meta

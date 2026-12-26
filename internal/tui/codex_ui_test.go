@@ -24,14 +24,18 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	require.That(t, m.preferredSpeed(m.previews[""].Routes[0]) == "ultrafast", m.routeSpeed)
 	x.echo = &echo{text: "hello", draft: "hello"}
 	x.sending = true
-	step := m.submitStep(x, m.turnSettings(x, "next"), "next", "hello", "hello", nil)
+	x.echo.settings = m.turnSettings(x)
+	step := m.submitStep(x, x.echo)
 	require.That(t, step.p.(proto.SubmitParams).Speed == "ultrafast", step.p)
 	_, err := m.response(client.Message{Tag: step.r, Frame: proto.Frame{Result: raw(proto.OperationStatus{OperationID: step.r.op, LogicalID: "l", State: "accepted", Seq: 5})}})
 	require.That(t, err == nil && !m.showDashboard(x) && len(x.items()) == 1 && x.items()[0].Text == "hello", err, x.items())
 	x.snapshot.Items = []view.Item{{ID: "native", Role: "user", Text: "hello"}}
 	x.settleEcho()
 	require.That(t, x.echo == nil && len(x.items()) == 1, "duplicated user item")
-	require.That(t, m.submitStep(x, m.turnSettings(x, "steer"), "steer", "other", "other", nil).p.(proto.SubmitParams).Speed == "", "speed on steer")
+	x.snapshot.Meta.Busy = true
+	require.That(t, m.turnSettings(x).speed == "", "active send changed speed")
+	x.snapshot.Meta.Busy = false
+	require.That(t, m.turnSettings(x).speed == "ultrafast", "next preference lost")
 }
 
 func TestCodexNativeSpeedPersists(t *testing.T) {
@@ -56,8 +60,10 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	// A restarted client reads tui.json: existing sessions and new drafts.
 	m, x = session()
 	row, _ := m.fastRow(x)
-	require.That(t, row.value == "fast" && m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", row)
-	require.That(t, m.submitStep(x, m.turnSettings(x, "steer"), "steer", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "speed on steer")
+	require.That(t, row.value == "fast" && m.submitStep(x, &echo{settings: m.turnSettings(x), text: "a", draft: "a"}).p.(proto.SubmitParams).Speed == "fast", row)
+	x.snapshot.Meta.Busy = true
+	require.That(t, m.turnSettings(x).speed == "", "speed on active turn")
+	x.snapshot.Meta.Busy = false
 	draft := newTab()
 	draft.id, draft.cwd = 2, "/w"
 	row, _ = m.fastRow(draft)
@@ -65,27 +71,27 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	// First send of a new session: no session catalog yet, only the preview.
 	draft.session, draft.logicalID, draft.ready = "h2", "l2", true
 	draft.snapshot.Meta.Source, draft.nextRouteID = "cx", "r"
-	require.That(t, m.submitStep(draft, m.turnSettings(draft, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", "first turn")
+	require.That(t, m.submitStep(draft, &echo{settings: m.turnSettings(draft), text: "a", draft: "a"}).p.(proto.SubmitParams).Speed == "fast", "first turn")
 	// Once loaded, the live catalog takes precedence over an older preview.
 	draft.footer.modelsFor, draft.footer.models.Routes = draft.session, []proto.ModelRoute{other}
-	require.That(t, m.turnSettings(draft, "next").speed == "", "route missing from live catalog")
+	require.That(t, m.turnSettings(draft).speed == "", "route missing from live catalog")
 
 	// Other instance and a model without tiers are unaffected.
 	require.That(t, m.preferredSpeed(other) == "", "other instance")
 	require.That(t, m.preferredSpeed(plain) == "", "no speed tier")
 	// A saved level the model no longer offers is ignored.
 	m.speedPrefs()[m.thinkingKey(fast)] = "ultrafast"
-	require.That(t, m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "unsupported level")
+	require.That(t, m.submitStep(x, &echo{settings: m.turnSettings(x), text: "a", draft: "a"}).p.(proto.SubmitParams).Speed == "", "unsupported level")
 
 	// Choosing auto clears the saved choice on disk.
 	m, x = session()
 	m.setNativeSpeed(x, "normal")
 	m, x = session()
-	require.That(t, m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "normal", "explicit normal")
+	require.That(t, m.submitStep(x, &echo{settings: m.turnSettings(x), text: "a", draft: "a"}).p.(proto.SubmitParams).Speed == "normal", "explicit normal")
 	m.setNativeSpeed(x, "auto")
 	m, x = session()
 	row, _ = m.fastRow(x)
-	require.That(t, row.value == "auto" && len(m.speedPrefs()) == 0 && m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", m.routeSpeed)
+	require.That(t, row.value == "auto" && len(m.speedPrefs()) == 0 && m.submitStep(x, &echo{settings: m.turnSettings(x), text: "a", draft: "a"}).p.(proto.SubmitParams).Speed == "", m.routeSpeed)
 
 	// A broken state path must not lose the choice or mask the warning.
 	t.Setenv(proto.EnvStateDir, filepath.Join(state, "tui.json"))
@@ -118,10 +124,10 @@ func TestCodexHandoffReason(t *testing.T) {
 	x := newTab()
 	x.logicalID = "logical"
 	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}}
-	step := m.submitStep(x, turnSettings{route: "pi"}, "next", "continue", "continue", nil)
+	step := m.submitStep(x, &echo{settings: turnSettings{route: "pi"}, text: "continue", draft: "continue"})
 	m.operationUpdate(x, proto.OperationStatus{
 		OperationID: step.r.op, LogicalID: x.logicalID, State: "failed",
-		Reason: proto.HandoffRequired, Seq: 7,
+		Reason: proto.HandoffRequired, NotDelivered: true, Seq: 7,
 	})
 	require.That(t, x.editor.Value() == "continue" && strings.Contains(m.toast.text, "/handoff") && !strings.Contains(m.toast.text, "handoff_"), "cross-backend refusal did not explain /handoff", m.toast.text)
 }
@@ -164,8 +170,8 @@ func TestImportedModelExactRoute(t *testing.T) {
 
 func TestHandoffFailureHints(t *testing.T) {
 	m := &Model{}
-	require.That(t, failedBeforeWrite("unsupported_images") && strings.Contains(m.unsentReason("unsupported_images"), "accepts images"))
-	require.That(t, failedBeforeWrite(proto.HandoffRequired) && strings.Contains(m.unsentReason(proto.HandoffRequired), "/handoff"))
+	require.That(t, strings.Contains(m.unsentReason("unsupported_images"), "accepts images"))
+	require.That(t, strings.Contains(m.unsentReason(proto.HandoffRequired), "/handoff"))
 	for reason, hint := range map[string]string{
 		proto.HandoffCredentialMaterial: "sensitive data",
 		proto.HandoffBudget:             "handoff limit",

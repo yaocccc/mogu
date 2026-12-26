@@ -58,7 +58,7 @@ func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 // Capabilities reports the same instance ceiling for either execution path.
 func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
-		SetThinking: true, Images: true,
+		SetThinking: true, Images: true, Steer: true,
 		Fork: true, Compact: true, CompactInstructions: true,
 		Commands: true,
 

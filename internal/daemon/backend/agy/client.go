@@ -93,6 +93,8 @@ type rpcEvent struct {
 	Params   json.RawMessage
 	Update   sessionUpdate
 	Request  *rpcRequest
+
+	promptReply uint64 // ordered handoff between overlapping session/prompt calls
 }
 
 type rpcRequest struct {
@@ -203,6 +205,7 @@ type client struct {
 	recvSeq       uint64
 	configRecvSeq uint64
 	pending       map[uint64]chan rpcResponse
+	overlap       [2]uint64
 	requests      map[string]*rpcRequest
 	queue         stdiorpc.Queue[rpcEvent]
 	wake          chan struct{}
@@ -233,7 +236,7 @@ func (c *client) connOpts() stdiorpc.Options {
 			c.mu.Lock()
 			c.stopped = true
 			for id, ch := range c.pending {
-				ch <- rpcResponse{err: finalErr}
+				ch <- rpcResponse{err: finalErr, afterSeq: c.recvSeq}
 				delete(c.pending, id)
 			}
 			clear(c.requests)
@@ -433,6 +436,9 @@ func (c *client) startCall(ctx context.Context, method string, params any, check
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
+		if c.overlap[1] == id {
+			c.overlap = [2]uint64{}
+		}
 		c.mu.Unlock()
 		return st, 0, nil, err
 	}
@@ -595,11 +601,24 @@ func (c *client) handleFrame(line []byte) error {
 		return errProtocol
 	}
 	c.mu.Lock()
-	resp.afterSeq = c.recvSeq
 	ch, ok := c.pending[id]
 	if ok {
+		// A prompt reply splits the otherwise unkeyed stream. Put the first
+		// reply of the pair in wire order with chunks, usage and reverse RPCs.
+		// Both observers wait past this boundary, even for back-to-back replies.
+		if id == c.overlap[0] || id == c.overlap[1] {
+			if c.queue.Len() >= maxQueue {
+				c.mu.Unlock()
+				return errLimit
+			}
+			c.overlap = [2]uint64{}
+			c.recvSeq++
+			c.queue.Push(rpcEvent{Seq: c.recvSeq, promptReply: id}, 0)
+			c.signalWakeLocked()
+		}
 		delete(c.pending, id)
 	}
+	resp.afterSeq = c.recvSeq
 	c.mu.Unlock()
 	if ok {
 		ch <- resp

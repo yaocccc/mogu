@@ -25,8 +25,8 @@ func TestPiControllerScenarios(t *testing.T) {
 		{"Stream", (*piScenarioRun).stream, hold},
 		{"Workers", (*piScenarioRun).workers, hold},
 		{"Dialogs", (*piScenarioRun).dialogs, hold},
-		{"Queues", (*piScenarioRun).queues, []string{"/controller-hold"}},
-		{"Abort", (*piScenarioRun).abort, hold},
+		{"BusyDialog", (*piScenarioRun).busyDialog, hold},
+		{"Abort", (*piScenarioRun).abort, []string{"/controller-hold", "adjust course"}},
 		{"Compact", (*piScenarioRun).compact, []string{"to compact", "/controller-hold"}},
 		{"Fork", (*piScenarioRun).forkTurn, []string{"fork this turn"}},
 		{"Commands", (*piScenarioRun).commandsList, nil},
@@ -126,9 +126,9 @@ func checkControllerDraft(p *piScenarioRun, index int, file string) {
 		opened.BindingEpoch == draft.BindingEpoch && draft.BindingEpoch > 0, opened, draft.SessionInfo)
 }
 
-func checkControllerAck(p *piScenarioRun, ack proto.OperationStatus, intent, state string) {
+func checkControllerAck(p *piScenarioRun, ack proto.OperationStatus, state string) {
 	p.t.Helper()
-	require.That(p.t, ack.State == state && ack.Seq > 0 && ack.OperationID != "" && ack.Intent == intent &&
+	require.That(p.t, ack.State == state && ack.Seq > 0 && ack.OperationID != "" &&
 		ack.LogicalID == p.view.Meta.LogicalID && ack.RouteID == p.pi &&
 		ack.Reason == "" && ack.NativeReceipt == "", ack)
 }
@@ -142,8 +142,7 @@ func checkControllerEnd(p *piScenarioRun, ack, end proto.OperationStatus, state,
 
 func checkControllerReceipts(p *piScenarioRun, scenario string) {
 	p.t.Helper()
-	// Only these scripts deliver a second next turn. The
-	// cancelled or paused next inputs are checked separately by queues/abort.
+	// Check each turn-start ACK separately from mid-turn delivery receipts.
 	methods := []string{proto.MethodSessionSubmit}
 	switch scenario {
 	case "Compact", "Reopen", "History":
@@ -152,7 +151,7 @@ func checkControllerReceipts(p *piScenarioRun, scenario string) {
 	previous := ""
 	for _, method := range methods {
 		ack := controllerReply[proto.OperationStatus](p, method)
-		checkControllerAck(p, ack, "next", "accepted")
+		checkControllerAck(p, ack, "accepted")
 		require.That(p.t, ack.OperationID != previous, ack)
 		previous = ack.OperationID
 		end := controllerNote[proto.OperationStatus](p, "reply:operations.get/"+ack.OperationID)
@@ -204,9 +203,9 @@ func checkControllerEvents(p *piScenarioRun, scenario string, draft proto.Sessio
 		confirm := dialog("approval pending", "confirm removed", "confirm", "Continue?")
 		input := dialog("input pending", "input removed", "input", "Your name?")
 		require.That(t, confirm.Message == "Approve this step" && input.Placeholder == "type here" && confirm.ID != input.ID, confirm, input)
-	case "Queues":
-		dialog("queues submitted", "approval removed", "confirm", "Keep working?")
-		require.That(t, len(controllerNote[[]transition](p, "patch:cancel next")) == 0, "cancelling next disturbed approval")
+	case "BusyDialog":
+		dialog("approval shown", "approval removed", "confirm", "Keep working?")
+		require.That(t, len(controllerNote[[]transition](p, "patch:submit rejected")) == 0, "busy rejection disturbed approval")
 	case "Compact":
 		start, end := edge("compressing").Compacting, edge("compressed").Compacting
 		require.That(t, start != nil && *start && end != nil && !*end, "wrong compaction edges")

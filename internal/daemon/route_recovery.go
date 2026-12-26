@@ -83,12 +83,12 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 	defer release()
 
 	// A concurrent acknowledgement may have won the reservation. A replay
-	// is a read, not another queue change or reconciliation trigger.
+	// is a read, not another reconciliation trigger.
 	current, err := s.index.SubmitOperation(ctx, id)
 	if err != nil || current.State == "acknowledged" {
 		return current, err
 	}
-	if current.LogicalID != op.LogicalID || current.State == "registered" || current.State == "queued" {
+	if current.LogicalID != op.LogicalID || current.State == "registered" {
 		return catalog.Operation{}, catalog.ErrConflict
 	}
 	if h := s.recoveryHandle(op.LogicalID); h != nil {
@@ -107,7 +107,6 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 			if err != nil {
 				return err
 			}
-			h.routes.paused = h.routes.queue.len() > 0
 			h.notifyOperation(ack)
 			if h.creation != nil && h.phase == proto.PhaseCold {
 				h.finishPrivateDraft()

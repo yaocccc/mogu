@@ -108,6 +108,8 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   assert.equal(journal().filter(x => x.action === 'turn/start').length, 1)
   const prepared = await input.inputValue()
   assert.match(prepared, /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s*$/)
+  // After reload the draft can appear before its target model catalog.
+  await page.getByTestId('model-name').filter({ hasText: 'fixture-model' }).waitFor()
   await page.locator('[data-testid="send"]:enabled').waitFor()
   await send(page, prepared + 'browser pi second')
   try {
@@ -148,8 +150,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await poll(() => journal().some(x=>x.action==='command-denied' || x.action==='command-accepted'), 5000, 'expected native command approval decision')
     assert.equal(journal().filter(x=>x.action==='command-denied').length,1)
     assert.equal(journal().filter(x=>x.action==='command-accepted').length,0)
-    // A denied turn pauses dependent inputs. Test lost delivery on a new
-    // logical session, rather than implicitly draining that paused queue.
+    // Isolate lost delivery from the previous denied turn.
     await send(page,'/new')
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
@@ -184,7 +185,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await page.getByRole('button',{name:'Keep waiting'}).click()
     assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,0)
     await ack.click()
-    await page.getByText(/does not confirm delivery, unlock native history, resend input or resume the queue/).waitFor()
+    await page.getByText(/does not confirm delivery, unlock native history or resend input/).waitFor()
     configure({}) // a new writer can read the exited writer's thread
     const released = waitForReply(finalSocket, f => {
       const { event, data } = JSON.parse(f.payload)
@@ -197,7 +198,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await page.getByRole('button',{name:'Check receipt'}).waitFor({state:'hidden'})
     assert.equal(await page.getByTestId('composer-input').inputValue(),'')
     assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,1)
-    assert.equal(calls.filter(q => ['session.submit','session.resumePending','session.new'].includes(q.method)).length,0)
+    assert.equal(calls.filter(q => ['session.submit','session.new'].includes(q.method)).length,0)
     const response = waitForReply(finalSocket, f => {
       const reply = JSON.parse(f.payload)
       return calls.some(q => q.method === 'session.submit' && q.id === reply.id)

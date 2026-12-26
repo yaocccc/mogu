@@ -5,25 +5,25 @@ import { setup, route, routedMeta, declareModels, routeSetup } from './sessions-
 
 describe('guarded session stop', () => {
   const running = { logicalId: 'L', operationId: 'run', state: 'accepted' }
-  const queued = { ...running, operationId: 'later', state: 'queued' }
+  const unknown = { ...running, operationId: 'other', state: 'unknown' }
   it('sends the observed epoch and unique accepted or send_attempting operation only on routed abort', async () => {
-    const {store, tab, pending, reply} = await routeSetup({bindingEpoch: 0, pendingOperations: [running, queued]})
+    const {store, tab, pending, reply} = await routeSetup({bindingEpoch: 0, pendingOperations: [running, unknown]})
     tab.receipt = running // duplicate evidence for the same run
     const abort = store.abort(tab.id)
     expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 0, operation: 'run'})
     await reply(Methods.SessionAbort, {}); await abort
 
     const attempting = { logicalId: 'L', operationId: 'req-run', state: 'send_attempting' }
-    const req = await routeSetup({bindingEpoch: 3, pendingOperations: [attempting, queued]})
+    const req = await routeSetup({bindingEpoch: 3, pendingOperations: [attempting, unknown]})
     const abortReq = req.store.abort(req.tab.id)
     expect(req.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 3, operation: 'req-run'})
     await req.reply(Methods.SessionAbort, {}); await abortReq
 
-    const steer = { logicalId: 'L', operationId: 'steer-1', state: 'send_attempting', intent: 'steer' }
-    const st = await routeSetup({bindingEpoch: 4, pendingOperations: [running, steer]})
-    const abortSteer = st.store.abort(st.tab.id)
+    const activeSend = { logicalId: 'L', operationId: 'activeSend-1', state: 'send_attempting' }
+    const st = await routeSetup({bindingEpoch: 4, pendingOperations: [running, activeSend]})
+    const stop = st.store.abort(st.tab.id)
     expect(st.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 4, operation: 'run'})
-    await st.reply(Methods.SessionAbort, {}); await abortSteer
+    await st.reply(Methods.SessionAbort, {}); await stop
   })
   it('chooses an abort target only from current daemon evidence', async () => {
     const {store, tab, pending, reply, sock} = await routeSetup()
@@ -43,8 +43,8 @@ describe('guarded session stop', () => {
     expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 2})
     await reply(Methods.SessionAbort, {}); await abort
   })
-  it.each(['stale_operation', 'stale_binding'])('handles an abort refused as %s without retry or draft/queue changes', async (reason) => {
-    const {store, tab, sock, fail, ui} = await routeSetup({bindingEpoch: 2, pendingOperations: [running, queued]})
+  it.each(['stale_operation', 'stale_binding'])('handles an abort refused as %s without retry or draft/receipt changes', async (reason) => {
+    const {store, tab, sock, fail, ui} = await routeSetup({bindingEpoch: 2, pendingOperations: [running, unknown]})
     store.setDraft(tab.id, 'unsent')
     const before = store.pendingOperations(tab)
     const done = store.abort(tab.id)
@@ -572,7 +572,7 @@ describe('session store', () => {
     const t = store.getTab(tab.id)!
     expect(await sent).toBe(false)
     expect(t.draft).toBe('')
-    expect((await import('@/stores/queuedInput')).queuedIds('L')).toEqual([operationId])
+    expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([operationId])
     expect(t.pending).toBe('')
     expect(t.sending).toBe(false)
     // Reconcile by operation ID and reopen the viewed logical session.
@@ -584,7 +584,7 @@ describe('session store', () => {
     await flush(10)
     expect(s2.request(Methods.OperationsGet)?.params).toEqual({ operationId })
     expect(s2.request(Methods.SessionOpen)?.params).toEqual({ logicalId: 'L' })
-    await reply(Methods.OperationsGet, { operationId, logicalId: 'L', state: 'interrupted_unsent' })
+    await reply(Methods.OperationsGet, { operationId, logicalId: 'L', notDelivered: true, state: 'interrupted_unsent' })
     expect(t.draft).toBe('do it')
     await reply(Methods.SessionOpen, { session: { session: 'h4', logicalId: 'L' } })
     expect(s2.request(Methods.SessionSubscribe)?.params).toMatchObject({ session: 'h4' })
@@ -690,7 +690,7 @@ describe('session store', () => {
     const sent = store.send(tab.id, 'go')
     await flush()
     expect(pending(Methods.SessionSubmit)?.params).toEqual({
-      session: 'h', operationId: submitId(), intent: 'next', text: 'go',
+      session: 'h', operationId: submitId(), text: 'go',
       routeId: 'other', thinking: 'high',
     })
     await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'completed' })
@@ -732,24 +732,25 @@ describe('session store', () => {
       { id: 'u', role: 'user', text: 'someone else' },
       { id: 'stub', role: 'user', deferredBytes: 100, text: 'my text' },
     ] } })
-    const { queuedIds } = await import('@/stores/queuedInput')
+    const { submissionIds } = await import('@/stores/submissions')
     const operationId = tab.receipt!.operationId
-    expect(queuedIds('L')).toEqual([operationId])
+    expect(submissionIds('L')).toEqual([operationId])
     expect(tab.draft).toBe('new edits')
-    sock().event('session.operationChanged', { operationId, logicalId: 'L', state: 'interrupted_unsent' })
+    sock().event('session.operationChanged', { operationId, logicalId: 'L', notDelivered: true, state: 'interrupted_unsent' })
     sock().drop()
     expect(await sent).toBe(false)
-    expect(tab.draft).toBe('my text\nnew edits')
+    expect(tab.draft).toBe('my text')
     expect(sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
   })
 
   it.each([true, false])('settles a chunked attachment by receipt, not caption or content (match: %s)', async match => {
     const { store, tab, sock, reply, submitId } = await routeSetup()
     const { loadDeferred } = await import('@/stores/sessionHistory')
-    const { queuedIds, returned } = await import('@/stores/queuedInput')
+    const { submissionIds } = await import('@/stores/submissions')
+    const { editorImages } = await import('@/stores/attachments')
     const image = { mimeType: 'image/png', data: 'AAAA'.repeat(18000) }
-    const onSubmit = vi.fn()
-    const sent = store.send(tab.id, 'look', { images: [image], onSubmit })
+    const sent = store.send(tab.id, 'look', { images: [image] })
+    expect(editorImages[tab.id]).toEqual([])
     store.setDraft(tab.id, 'new edits')
     const json = JSON.stringify({ id: 'u', role: 'user', text: 'look [image1]', images: [match ? image : { ...image, data: 'BBBB' + image.data }] })
     sock().event('session.patch', { session: 'h', revision: 2, items: { start: 0, items: [
@@ -758,25 +759,24 @@ describe('session store', () => {
     const read = loadDeferred(tab, 0)
     await reply(Methods.SessionItemChunk, { revision: 2, data: btoa(json.slice(0, 32768)), next: 32768, done: false })
     const operationId = submitId()
-    expect(queuedIds('L')).toEqual([operationId])
+    expect(submissionIds('L')).toEqual([operationId])
     expect(tab.draft).toBe('new edits')
     await reply(Methods.SessionItemChunk, { revision: 2, data: btoa(json.slice(32768)), next: json.length, done: true })
     expect(await read).toBe(true)
     expect(tab.snapshot!.items[0].images).toEqual(JSON.parse(json).images)
-    expect(queuedIds('L')).toEqual([operationId])
-    sock().event('session.operationChanged', { operationId, logicalId: 'L', state: match ? 'completed' : 'interrupted_unsent' })
-    expect(queuedIds('L')).toEqual([])
+    expect(submissionIds('L')).toEqual([operationId])
+    sock().event('session.operationChanged', { operationId, logicalId: 'L', notDelivered: !match, state: match ? 'completed' : 'interrupted_unsent' })
+    expect(submissionIds('L')).toEqual([])
     sock().drop()
     expect(await sent).toBe(false)
-    expect(tab.draft).toBe(match ? 'new edits' : 'look\nnew edits')
-    expect(returned[tab.id]).toEqual(match ? undefined : [image])
-    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(tab.draft).toBe(match ? 'new edits' : 'look')
+    expect(editorImages[tab.id]).toMatchObject(match ? [] : [image])
     expect(sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
   })
 
   it('keeps Pi image markers and identical captions separate from the submitted operation', async () => {
     const { store, tab, sock, submitId } = await routeSetup()
-    const { queuedIds } = await import('@/stores/queuedInput')
+    const { submissionIds } = await import('@/stores/submissions')
     const img = { mimeType: 'image/png', data: 'AAAA' }
     const sent = store.send(tab.id, '  look  ', { images: [img] })
     const post = (start: number, data: string) => sock().event('session.patch', {
@@ -787,12 +787,12 @@ describe('session store', () => {
     post(0, 'BBBB')
     sock().event('session.operationChanged', { operationId: 'other', logicalId: 'L', state: 'completed' })
     const operationId = submitId()
-    expect(queuedIds('L')).toEqual([operationId])
+    expect(submissionIds('L')).toEqual([operationId])
     expect(sock().request(Methods.SessionSubmit)?.params).toMatchObject({ text: '  look  ', images: [img] })
     post(1, img.data)
-    expect(queuedIds('L')).toEqual([operationId])
+    expect(submissionIds('L')).toEqual([operationId])
     sock().event('session.operationChanged', { operationId, logicalId: 'L', state: 'completed' })
-    expect(queuedIds('L')).toEqual([])
+    expect(submissionIds('L')).toEqual([])
     sock().drop()
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('')
@@ -826,7 +826,7 @@ describe('session store', () => {
     sock().event('session.patch', { session: 'h12', revision: 2, items: { start: 0, items: [{ id: 'u1', role: 'user', text: 'once' }] } })
     sock().event('session.operationChanged', { operationId: tab.receipt!.operationId, logicalId: 'L', state: 'accepted' })
     await flush()
-    expect((await import('@/stores/queuedInput')).queuedIds('L')).toEqual([])
+    expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([])
     sock().drop()
     await flush(10)
     const t = store.getTab(tab.id)!

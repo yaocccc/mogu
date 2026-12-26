@@ -142,8 +142,6 @@ interface Calls {
   [Methods.SessionUnsubscribe]: [SessionRef]
   [Methods.SessionSubmit]: [SubmitParams, OperationStatus]
   [Methods.SessionHandoff]: [SessionHandoffParams, SessionHandoffResult]
-  [Methods.SessionCancelPending]: [SessionRef & { operationId: string }, OperationStatus]
-  [Methods.SessionResumePending]: [SessionRef]
   [Methods.OperationsGet]: [OperationRef, OperationStatus]
   [Methods.OperationsAcknowledge]: [OperationRef, OperationStatus]
 

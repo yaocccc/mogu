@@ -167,7 +167,7 @@ func TestRoutedPiFork(t *testing.T) {
 func TestRoutedPiForkAfterRejectedSubmit(t *testing.T) {
 	e, h, first := routedPiForkSource(t)
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, RouteID: e.cx, OperationID: "wrong-owner", Intent: "next", Text: "not sent",
+		Session: h, RouteID: e.cx, OperationID: "wrong-owner", Text: "not sent",
 	})
 	got := e.w.forked(h, first)
 	require.That(t, got.File != "" && got.Turn == 1, got)

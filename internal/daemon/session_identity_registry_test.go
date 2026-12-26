@@ -374,13 +374,9 @@ func TestOpenRefusesRetiringColdHandleWithInFlightWork(t *testing.T) {
 			setup: func(h *handle) { h.routes.opening = "inst" },
 		},
 		{
-			name: "queued_input",
+			name: "preparing_input",
 			setup: func(h *handle) {
-				j := &routeInput{op: catalog.Operation{ID: "queued-1"}, bytes: 16}
-				if !h.routes.queue.reserve(j) {
-					panic("queue reserve failed")
-				}
-				h.routes.queue.appendReserved(j)
+				h.routes.sending = &routeInput{op: catalog.Operation{ID: "preparing-1", State: "registered"}}
 			},
 		},
 		{
@@ -406,7 +402,7 @@ func TestOpenRefusesRetiringColdHandleWithInFlightWork(t *testing.T) {
 			require.NoError(t, err)
 
 			// Cold handle whose cached availability mismatches current catalog,
-			// but which holds pending open / queued input / cleanup fence.
+			// but which holds pending open / preparing input / cleanup fence.
 			h := newHandle(s, "", root)
 			h.logicalID = row.ID
 			h.phase = proto.PhaseCold

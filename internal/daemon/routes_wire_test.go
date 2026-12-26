@@ -39,7 +39,7 @@ func TestMultiBackendRoutePiWire(t *testing.T) {
 	a, b := preview.Routes[0], preview.Routes[1]
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, Cwd: f.root})
 	m := w.snapshot(opened.Session.Session).Meta
-	v := proto.SubmitParams{OperationID: "pi-once", RouteID: b.RouteID, Thinking: "low", Session: m.Session, Intent: "next", Text: "fixture input"}
+	v := proto.SubmitParams{OperationID: "pi-once", RouteID: b.RouteID, Thinking: "low", Session: m.Session, Text: "fixture input"}
 	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, v)
 	require.That(t, op.State == "accepted", op)
 	w.call(proto.MethodSessionSubmit, v, &op)
@@ -76,7 +76,7 @@ func TestPiRouteSetsSameThinkingAfterModelSwitch(t *testing.T) {
 	m := w.snapshot(opened.Session.Session).Meta
 	// fixture_rpc starts at medium; switching to the second model resets it.
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "model-thinking"), []byte(`{"fixture-second":"low"}`), 0600))
-	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{OperationID: "same-level", RouteID: b.RouteID, Thinking: "medium", Session: m.Session, Intent: "next", Text: "fixture input"})
+	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{OperationID: "same-level", RouteID: b.RouteID, Thinking: "medium", Session: m.Session, Text: "fixture input"})
 	require.That(t, op.State == "accepted", op)
 	var row promptSettingsRow
 	waitFor(t, 5*time.Second, "prompt never reached Pi", func() bool {
@@ -119,7 +119,7 @@ func TestMultiBackendRoutedSharedPiBinding(t *testing.T) {
 	require.That(t, len(models.Routes) == 2 && len(models.Models) == 2 && models.Current.ID != "", models)
 	r := models.Routes[1]
 	require.That(t, slices.Equal(r.Thinking, []string{"off", "low", "medium", "high"}), r)
-	op := callResult[proto.OperationStatus](routed, proto.MethodSessionSubmit, proto.SubmitParams{Session: original.Session, RouteID: r.RouteID, OperationID: "adopt", Intent: "next", Text: "routed"})
+	op := callResult[proto.OperationStatus](routed, proto.MethodSessionSubmit, proto.SubmitParams{Session: original.Session, RouteID: r.RouteID, OperationID: "adopt", Text: "routed"})
 	if op.State != "accepted" || starts(t, f.root) != 1 {
 		t.Fatal(op, starts(t, f.root))
 	}
@@ -151,22 +151,19 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	fk.Plan("uncertain", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
-	v := proto.SubmitParams{Session: h.Session, RouteID: r, OperationID: "uncertain", Intent: "next", Text: "must not repeat"}
+	v := proto.SubmitParams{Session: h.Session, RouteID: r, OperationID: "uncertain", Text: "must not repeat"}
 	a.send(proto.MethodSessionSubmit, v)
 	waitRouteSignal(t, entered, 2*time.Second, "fake never accepted")
 	v.OperationID = "unsent"
-	op := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v)
-	require.That(t, op.State == "queued", op)
+	requireSubmitBusy(b, v)
 	b.call(proto.MethodSessionAbort, proto.SessionRef{Session: h.Session}, nil)
 	require.That(t, fk.Counts().Stops == 1, "abort waited for prompt ACK")
 	stop()
 	stop = nil
 	a, _, stop = start()
-	for id, state := range map[string]string{"uncertain": "unknown", "unsent": "interrupted_unsent"} {
-		op = proto.OperationStatus{}
-		a.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: id}, &op)
-		require.That(t, op.State == state && op.LogicalID == h.LogicalID, id, op)
-	}
+	op := callResult[proto.OperationStatus](a, proto.MethodOperationsGet, proto.OperationRef{OperationID: "uncertain"})
+	require.That(t, op.State == "unknown" && op.LogicalID == h.LogicalID, op)
+	a.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "unsent"})
 	count := fk.Counts()
 	require.That(t, count.NativeSends == 1 && count.AcceptedTurns == 1 && count.Writers == 0, count)
 }
@@ -201,48 +198,36 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	meta := a.snapshot(h).Meta
 	require.That(t, h != "" && meta.LogicalID != "" && meta.File == "", meta)
 	require.That(t, fake.Counts().NativeSends == 0, fake.Counts())
-	sub := map[string]any{"session": h, "routeId": r, "intent": "next", "text": "once", "operationId": "op-a"}
-	op := callResult[proto.OperationStatus](a, "session.submit", sub)
-	b.call("session.submit", sub, &op)
-	if op.State != "accepted" || len(fake.Dispatches()) != 1 {
-		t.Fatal(op, fake.Dispatches())
-	}
-	sub["operationId"] = "op-b"
-	a.call("session.submit", sub, &op)
-	require.That(t, op.State == "queued" && len(fake.Dispatches()) == 1, op)
-	b.call("session.cancelPending", map[string]any{"session": h, "operationId": "op-b"}, &op)
-	require.That(t, op.State == "cancelled", op)
-	b.call("operations.get", map[string]string{"operationId": "op-a"}, &op)
-	require.That(t, op.State == "accepted", op)
-	// A different model cannot steer this turn. A changed input cannot reuse a receipt.
-	sub["operationId"], sub["intent"], sub["routeId"] = "wrong-steer", "steer", preview.Routes[1].RouteID
-	b.fails(proto.CodeUnavailable, "session.submit", sub)
-	sub["intent"], sub["routeId"] = "next", r
-	sub["operationId"] = "op-a"
-	sub["text"] = "changed"
-	b.fails(proto.CodeConflict, "session.submit", sub)
-	if len(fake.Dispatches()) != 1 {
-		t.Fatal(fake.Dispatches())
-	}
-	sub["text"] = "once"
-	sub["operationId"] = "steer"
-	sub["intent"] = "steer"
-	b.call("session.submit", sub, &op)
-	require.That(t, op.State == "accepted" && fake.Dispatches()[1].Intent == "steer", op)
-	// A second input may use a different model without changing the active turn.
-	sub["operationId"], sub["intent"], sub["routeId"] = "frozen", "next", preview.Routes[1].RouteID
-	b.call("session.submit", sub, &op)
-	require.That(t, op.State == "queued" && op.RouteID == preview.Routes[1].RouteID, op)
-	require.That(t, fake.Counts().NativeSends == 2, fake.Counts())
+	first := proto.SubmitParams{Session: h, RouteID: r, Text: "once", OperationID: "op-a"}
+	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, first)
+	require.That(t, op.State == "accepted" && op.NativeReceipt != "", op)
+	require.That(t, callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, first) == op && len(fake.Dispatches()) == 1, fake.Dispatches())
+	// A different model cannot inject. A changed input cannot reuse a receipt.
+	next := proto.SubmitParams{Session: h, RouteID: preview.Routes[1].RouteID, OperationID: "op-b", Text: "other model"}
+	err := b.wait(b.send(proto.MethodSessionSubmit, next), nil)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "active_route_mismatch", err)
+	b.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: next.OperationID})
+	changed := first
+	changed.Text = "changed"
+	b.fails(proto.CodeConflict, proto.MethodSessionSubmit, changed)
+	require.That(t, len(fake.Dispatches()) == 1, fake.Dispatches())
+
+	inject := proto.SubmitParams{Session: h, RouteID: r, OperationID: "inject", Text: "continue"}
+	steer := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, inject)
+	require.That(t, steer.State == "accepted" && steer.NativeReceipt == op.NativeReceipt, steer)
+	require.That(t, callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, inject) == steer)
+	require.That(t, callResult[proto.OperationStatus](b, proto.MethodOperationsGet, proto.OperationRef{OperationID: first.OperationID}) == op)
+	require.That(t, fake.Counts().NativeSends == 2 && fake.Counts().AcceptedTurns == 1, fake.Counts())
 	binding := <-capture.opened
-	require.That(t, fake.Counts().AcceptedTurns == 1, fake.Counts())
-	require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: "turn-1", Outcome: driver.TurnCompleted}))
-	deadline := time.Now().Add(3 * time.Second)
-	for op.State != "accepted" {
-		require.That(t, !time.Now().After(deadline), "queued turn did not dispatch", op)
-		b.call("operations.get", map[string]string{"operationId": "frozen"}, &op)
-		require.That(t, op.State == "queued" || op.State == "send_attempting" || op.State == "accepted", op)
-	}
+	require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
+	a.waitCompleted(t, &op, first.OperationID, 3*time.Second, "first receipt")
+	b.waitCompleted(t, &steer, inject.OperationID, 3*time.Second, "injected receipt")
+	require.That(t, callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, inject) == steer)
+	b.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: next.OperationID})
+	// Only a new explicit submission can start the other model.
+	switched := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, next)
+	require.That(t, switched.State == "accepted" && switched.RouteID == next.RouteID && switched.NativeReceipt != op.NativeReceipt, switched)
 	calls := fake.Dispatches()
-	require.That(t, len(calls) == 3 && calls[2].Model == preview.Routes[1].Model && calls[2].Intent == "next", calls)
+	require.That(t, len(calls) == 3 && calls[0].Text == first.Text && calls[0].Intent == "next" &&
+		calls[1].Text == inject.Text && calls[1].Intent == "steer" && calls[2].Text == next.Text && calls[2].Model == preview.Routes[1].Model && calls[2].Intent == "next", calls)
 }

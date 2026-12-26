@@ -7,7 +7,7 @@ import { setup, firstRoute, secondRoute, catalog, routed, acceptSubmit, liveTab,
 describe('session.editor and the model panel', () => {
   it('stages a local model on the owning backend and hides foreign backends', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'pi-a', { logicalId: 'A', source: 'pi', activeRoute: 'pi', busy: true, intents: ['steer', 'next'], actions: { handoff: true } })
+    const tab = await liveTab(env, 'pi-a', { logicalId: 'A', source: 'pi', activeRoute: 'pi', busy: true, actions: { handoff: true } })
     const w = mountComposer(env, tab)
     const model = { routeId: 'pi', model: 'm', backendId: 'pi', backendName: 'Pi', available: true, thinking: ['low', 'high'] }
     const second = { ...model, routeId: 'pi-2', model: 'm2' }
@@ -35,12 +35,13 @@ describe('session.editor and the model panel', () => {
     await flush()
     expect(w.get('[data-testid=model-thinking]').text()).toBe('low')
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    tab.snapshot!.meta.busy = false
     await type(w, 'next request')
     await w.get('[data-testid=send]').trigger('click')
     expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({
-      session: 'pi-a', text: 'next request', routeId: 'pi-2', thinking: 'low', intent: 'next',
+      session: 'pi-a', text: 'next request', routeId: 'pi-2', thinking: 'low',
     })
-    await env.fail(Methods.SessionSubmit, 'bad_request')
+    await env.fail(Methods.SessionSubmit, 'bad_request', undefined, undefined, true)
     expect(tab.draft).toBe('next request')
   })
 
@@ -100,7 +101,7 @@ describe('session.editor and the model panel', () => {
     expect(w.get('[data-testid="model-name"]').text()).toBe('fixture-second')
     expect(env.state.composer.panelTab).toBe('')
     const sent = env.actions.submit(tab, 'go')
-    expect(await acceptSubmit(env)).toMatchObject({ session: 'h9', routeId: 'r2', thinking: 'high', intent: 'next' })
+    expect(await acceptSubmit(env)).toMatchObject({ session: 'h9', routeId: 'r2', thinking: 'high' })
     await expect(sent).resolves.toBe(true)
   })
 
@@ -243,12 +244,14 @@ describe('route panel', () => {
     await submit('L', 'fast')
     expect(await second).toBe(true)
     tab.snapshot!.meta.busy = true
-    tab.snapshot!.meta.intents = ['steer']
-    const steering = env.store.send(tab.id, 'continue', { behavior: 'steer' })
-    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ intent: 'steer', routeId: 'r' })
+    const active = env.store.send(tab.id, 'continue')
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ routeId: 'r' })
     await submit('L')
-    expect(await steering).toBe(true)
+    expect(await active).toBe(true)
     tab.snapshot!.meta.busy = false
+    const next = env.store.send(tab.id, 'next')
+    await submit('L', 'fast')
+    expect(await next).toBe(true)
     env.state.nativeSpeedRow(tab)!.chooseNative!('normal')
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
     const standard = env.store.send(tab.id, 'standard')
@@ -384,7 +387,7 @@ describe('route panel', () => {
     await env.reply(Methods.SessionModels, { routes: [{ ...firstRoute, thinking: ['off'] }] })
     await loading
     expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
-    await env.fail(Methods.SessionSubmit, 'bad_request', 'unsupported_speed')
+    await env.fail(Methods.SessionSubmit, 'bad_request', 'unsupported_speed', undefined, true)
     expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('next')

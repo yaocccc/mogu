@@ -233,7 +233,7 @@ func (w *reqRunnerBinding) Close() error {
 	return nil
 }
 
-func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
+func TestRequestRunnerWireLifecycleStreamingDialogAndAbort(t *testing.T) {
 	cwd := t.TempDir()
 	b := newReqRunnerBackend(cwd)
 	f := dialogFixture(t, cwd, driver.Instance{
@@ -241,7 +241,7 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 		Kind:         "reqwire",
 		Driver:       b,
 		Health:       driver.Ready,
-		Capabilities: driver.Capabilities{SetThinking: true, RequireVerifiedSettings: true},
+		Capabilities: driver.Capabilities{SetThinking: true, RequireVerifiedSettings: true, Steer: true},
 	})
 	c := f.connect(t)
 	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
@@ -257,7 +257,7 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 
 	// 1. Submit first message: must return send_attempting immediately without waiting for turn end.
 	op1 := callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "op-1", RouteID: routeID, Thinking: "high", Intent: "next", Text: "first prompt",
+		Session: h, OperationID: "op-1", RouteID: routeID, Thinking: "high", Text: "first prompt",
 	})
 	require.That(t, op1.State == "send_attempting", op1)
 	att1 := <-w.started
@@ -298,6 +298,8 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 	})
 	dlg := c.singleRouteDialog(h, 2*time.Second)
 	require.That(t, dlg.Title == "Allow command?", dlg)
+	c.fails(proto.CodeBusy, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "during-dialog", RouteID: routeID, Thinking: "high", Text: "not an answer"})
+	c.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "during-dialog"})
 	allow := "Allow once"
 	epoch := dlg.BindingEpoch
 	c.call(proto.MethodSessionDialog, proto.DialogResponse{
@@ -307,13 +309,14 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 	require.That(t, ans.ID == "perm-1" && ans.OperationID == "op-1" && ans.Value != nil && *ans.Value == "Allow once", ans)
 	w.emit(driver.Event{Kind: driver.ApprovalEnded, OperationID: "op-1", ItemID: "tool-1", Dialog: &driver.Dialog{ID: "perm-1"}})
 
-	// 4. Queue a second message while op-1 is running (FIFO queue).
-	op2 := callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "op-2", RouteID: routeID, Thinking: "low", Intent: "next", Text: "second prompt",
-	})
-	require.That(t, op2.State == "queued", op2)
+	// A settings change cannot be injected or saved for later.
+	c.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
+	second := proto.SubmitParams{Session: h, OperationID: "op-2", RouteID: routeID, Thinking: "low", Text: "second prompt"}
+	mismatch := c.wait(c.send(proto.MethodSessionSubmit, second), nil)
+	require.That(t, mismatch != nil && mismatch.Code == proto.CodeUnavailable && mismatch.Reason == "active_route_mismatch", mismatch)
+	c.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"})
 
-	// 5. Complete op-1 -> ledger settles send_attempting -> accepted -> completed, history reads back, op-2 auto-dispatches!
+	// Complete op-1 and verify history before explicitly sending op-2.
 	b.appendRecords(w.src.Key.ID,
 		driver.Record{ID: "step-0", Role: "user", Text: "first prompt"},
 		driver.Record{ID: "step-1", Role: "assistant", Text: "done first"},
@@ -321,16 +324,21 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 	w.clearActive()
 	att1.done <- driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted}
 
-	// op-2 should now dispatch automatically!
+	c.until(h, 2*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Items) == 2 && s.Items[1].Text == "done first"
+	})
+	c.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"})
+	op2 := callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, second)
+	require.That(t, op2.State == "send_attempting", op2)
 	att2 := <-w.started
 	require.That(t, att2.in.OperationID == "op-2" && att2.in.Text == "second prompt" && att2.in.Thinking == "low", att2.in)
 	status1 = callResult[proto.OperationStatus](c, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-1"})
 	require.That(t, status1.State == "completed", status1)
 
-	// 6. Stale abort targeting op-1 while op-2 runs on the same bindingEpoch
+	// Stale abort targeting op-1 while op-2 runs on the same bindingEpoch
 	// must fail with stale_operation and leave op-2 untouched.
 	errStale := c.wait(c.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch, Operation: "op-1"}), nil)
-	require.That(t, errStale != nil, "stale abort for op-1 must be rejected")
+	require.That(t, errStale != nil && errStale.Reason == "stale_operation", errStale)
 	select {
 	case badStop := <-w.stops:
 		t.Fatalf("stale abort interrupted active op-2: %q", badStop)
@@ -352,7 +360,7 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 
 	// Verify exact send counts (no duplicate resends!).
 	b.mu.Lock()
-	require.That(t, b.sends["op-1"] == 1 && b.sends["op-2"] == 1, b.sends)
+	require.That(t, len(b.sends) == 2 && b.sends["op-1"] == 1 && b.sends["op-2"] == 1, b.sends)
 	b.mu.Unlock()
 }
 
@@ -388,7 +396,7 @@ func TestRequestRunnerWireWriterCrashBecomesUnknownAndDeclinesUnrelatedDialog(t 
 
 	// Start a request, then simulate writer exit before reply -> must become unknown/writer_closed.
 	op := callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "op-crash", RouteID: routeID, Intent: "next", Text: "crash me",
+		Session: h, OperationID: "op-crash", RouteID: routeID, Text: "crash me",
 	})
 	require.That(t, op.State == "send_attempting", op)
 	<-w.started

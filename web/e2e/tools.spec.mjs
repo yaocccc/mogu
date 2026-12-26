@@ -363,6 +363,9 @@ test('folding above the view does not move what is on screen', async (t) => {
   await wire.bind(handle)
   const { card, release } = await runningWorker(t, page, transcript)
   await finishedWorker(page, card, release)
+  // The final worker text can render before the writer settles. The first
+  // filler must start a new turn, not race settlement or join the worker.
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
   // Keep the fold timer paused through all five submissions and positioning.
   for (let i = 1; i <= 5; i++) await wire.submit('FILLER_' + i)
   await transcript.getByText('FILLER_5', { exact: true }).waitFor({ timeout: 5000 })

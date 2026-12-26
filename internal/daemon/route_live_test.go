@@ -109,7 +109,7 @@ func TestRouteLiveFastEndAndPatch(t *testing.T) {
 	require.That(t, patch.Items == nil && len(patch.Deltas) == 1 && patch.Deltas[0].Text == "!" && client.Meta.Working.Output == 5, patch)
 }
 
-func TestRouteLiveFailurePreview(t *testing.T) {
+func TestRouteLiveFailureDoesNotSettleTurn(t *testing.T) {
 	h := liveDisplayHandle(t)
 	w := h.routes.writer
 	e := driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "display",
@@ -117,16 +117,20 @@ func TestRouteLiveFailurePreview(t *testing.T) {
 	h.displayUpdate(w, e)
 	h.routes.sending = nil
 	h.trackAccepted(catalog.Operation{ID: "one"}, "")
+	stillActive := func() {
+		t.Helper()
+		require.That(t, h.snapshot.Meta.Busy && len(h.routes.turns[""]) == 1 && h.routes.turns[""][0].ID == "one", "display event settled accepted input")
+	}
 	h.publish()
-	require.That(t, !h.routes.paused && !h.snapshot.Meta.QueuePaused, "ACK replay promoted a diagnostic to a pause")
+	stillActive()
 
 	h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.StateUpdated, State: &driver.StateUpdate{Failed: true}})
-	require.That(t, !h.routes.paused && !h.snapshot.Meta.QueuePaused, "state snapshot paused delivery")
+	stillActive()
 	e.Display = &driver.DisplayUpdate{Finished: true, Failed: true}
 	h.displayUpdate(w, e)
-	require.That(t, h.snapshot.Meta.QueuePaused && !h.routes.paused, "confirmed message failure should preview the pause only")
+	stillActive()
 	h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.TurnStarted, State: &driver.StateUpdate{}})
-	require.That(t, !h.snapshot.Meta.QueuePaused && !h.routes.paused, "retry inherited the failure preview")
+	stillActive()
 }
 
 func TestRouteLiveStateSnapshots(t *testing.T) {
@@ -144,11 +148,7 @@ func TestRouteLiveStateSnapshots(t *testing.T) {
 	e.Kind, e.State = driver.TurnEnded, &driver.StateUpdate{Compacting: new(false), Failed: true, Working: &view.Working{Present: true}}
 	h.displayUpdate(w, e)
 	m = h.snapshot.Meta
-	require.That(t, !m.Compacting && !m.Working.Active && m.Working.Present && m.QueuePaused && m.Stats.Output == 4 && len(h.routes.turns[""]) == 1, m)
-	require.That(t, !h.routes.paused, "display must leave failure handling to settlement")
-	h.routes.paused = true
+	require.That(t, !m.Compacting && !m.Working.Active && m.Working.Present && m.Stats.Output == 4 && len(h.routes.turns[""]) == 1, m)
 	h.publish()
-	h.routes.paused = false
-	h.publish()
-	require.That(t, !h.snapshot.Meta.QueuePaused, "failure preview outlived the actual pause")
+	require.That(t, len(h.routes.turns[""]) == 1 && !h.snapshot.Meta.Working.Active, "publication changed settlement or working state")
 }

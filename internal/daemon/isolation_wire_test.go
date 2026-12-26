@@ -113,7 +113,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	require.NoError(t, os.WriteFile(hold, nil, 0600))
 	picker := a.send(proto.MethodModelsPreview, preview)
 	waitFor(t, time.Second, "native model/list entered", func() bool { return count("model/list") == 2 })
-	submit := a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: second, Intent: "next", OperationID: "ask-on-pi", Text: "/ask"})
+	submit := a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: second, OperationID: "ask-on-pi", Text: "/ask"})
 	waitFor(t, time.Second, "Pi approval before hanging catalog returns", func() bool { return len(b.snapshot(h).Meta.Dialogs) == 1 })
 	yes := true
 	dialog := b.snapshot(h).Meta.Dialogs[0]
@@ -129,7 +129,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	require.That(t, e == nil && len(partial.Routes) == 2 && !slices.ContainsFunc(partial.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }),
 		e, partial.Routes)
 	// Cross-instance submission and session.models never consult the slow foreign instance.
-	a.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: slow, Intent: "next", OperationID: "wrong-owner", Text: "blocked"})
+	a.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: slow, OperationID: "wrong-owner", Text: "blocked"})
 	var sessionModels proto.ModelsResult
 	b.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, &sessionModels)
 	require.That(t, len(sessionModels.Routes) == 2 && !slices.ContainsFunc(sessionModels.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }), sessionModels.Routes)
@@ -156,7 +156,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	require.That(t, o.Session.Cwd == "" && o.Session.ReadOnly && o.Session.LogicalID != located.LogicalID, o)
 	before := count("model/list")
 	a.fails(proto.CodeUnavailable, proto.MethodSessionModels, proto.SessionRef{Session: o.Session.Session})
-	a.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: pi, Intent: "next", OperationID: "unlocated", Text: "blocked"})
+	a.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: pi, OperationID: "unlocated", Text: "blocked"})
 	require.That(t, before == count("model/list") && count("thread/start") == 0 && count("thread/resume") == 0 && count("turn/start") == 0,
 		"unlocated row acquired a writer")
 }

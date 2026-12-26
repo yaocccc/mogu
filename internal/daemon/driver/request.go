@@ -55,7 +55,9 @@ type RequestSubmission struct {
 // prompt RPC does not return an early acceptance reply or native turn ID and
 // instead only replies when the turn ends. StartRequest must close written (if
 // non-nil) once the write attempt completes or is ruled out, and return
-// RequestPending without equating the write to native acceptance.
+// RequestPending without equating the write to native acceptance. With Steer,
+// a second prompt may be submitted while the first is pending. Writes remain
+// serialized and each Done reports only its own request's verdict.
 type RequestRunner interface {
 	StartRequest(ctx context.Context, in Input, written chan<- struct{}) (RequestSubmission, error)
 }

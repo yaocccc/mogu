@@ -67,7 +67,7 @@ type dashState struct {
 }
 
 func (m *Model) showDashboard(t *tab) bool {
-	if t == nil || !t.home || !t.draftOnly() || t.hasItems() || t.sending || len(t.uncertain) != 0 || t.hasQueuedNext() {
+	if t == nil || !t.home || !t.draftOnly() || t.hasItems() || t.sending || len(t.uncertain) != 0 {
 		return false
 	}
 	meta := t.meta()

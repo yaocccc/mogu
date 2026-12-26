@@ -51,7 +51,7 @@ func (l *routeLive) start(prefix []session.Item, stable int, private bool) {
 	if l.frame != nil {
 		base += l.frame.MessageCount
 	}
-	l.displayTurn, l.shown, l.pausePreview = "", false, false
+	l.displayTurn, l.shown = "", false
 	l.parts = append(l.parts, livePart{base: base, scoped: len(l.parts) > 0})
 	if len(l.parts) > liveTailParts {
 		f := driver.LiveFrame{}

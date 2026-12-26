@@ -26,14 +26,15 @@ type terminalKind uint8
 const (
 	persistTerminal terminalKind = iota
 	readPermit                   // failed send_attempting CAS with uncertain outcome
-	readRequeue                  // failed queued CAS; still owns a queue reservation
+	persistRequest               // acceptance preceding a known terminal request verdict
 )
 
 // Terminal evidence is independent of the native writer. Only retry the CAS,
 // never the input, and keep each failed operation even if its turn is gone.
 type terminalWrite struct {
 	kind                   terminalKind
-	op                     catalog.Operation // persistTerminal only; readbacks use routes.sending
+	op                     catalog.Operation
+	outcome                driver.TurnOutcome
 	state, receipt, reason string
 }
 
@@ -81,7 +82,7 @@ func (d *terminalDebt) reading(id string) bool {
 		return false
 	}
 	w, ok := d.writes[id]
-	return ok && w.kind != persistTerminal
+	return ok && w.kind == readPermit
 }
 
 func (d *terminalDebt) retryChan() <-chan time.Time {
@@ -117,10 +118,13 @@ func (h *handle) retryTerminal() {
 	batch.retry = nil
 	for id, d := range batch.writes {
 		switch d.kind {
-		case readPermit, readRequeue:
+		case persistRequest:
+			h.routes.removeTerminal(id)
+			h.recordRequestOutcome(&routeInput{op: d.op}, d.outcome)
+		case readPermit:
 			h.routes.removeTerminal(id)
 			if j := h.routes.sending; j != nil && j.op.ID == id {
-				h.readFailedTransition(j, d.kind, d.reason)
+				h.readFailedTransition(j)
 			}
 		case persistTerminal:
 			if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
@@ -129,11 +133,11 @@ func (h *handle) retryTerminal() {
 		}
 	}
 	h.publish()
-	h.pumpRoute()
+	h.drainTailHistory()
 }
 
 func terminalOperation(state string) bool {
-	return state == "completed" || state == "failed" || state == "cancelled" || state == "acknowledged"
+	return state == "completed" || state == "failed" || state == "acknowledged"
 }
 
 type receiptMode uint8
@@ -151,8 +155,7 @@ type acceptedDebt struct {
 	writer          *execution.Session
 	epoch           uint64
 	receipt         driver.Receipt
-	requestOutcome  *driver.TurnOutcome // settled terminal verdict for a RequestRunner op
-	lateTurnReceipt bool                // survives writer detachment before a receipt retry
+	lateTurnReceipt bool // survives writer detachment before a receipt retry
 	mode            receiptMode
 	retryBackoff
 }
@@ -216,10 +219,7 @@ func (h *handle) retryAccepted() {
 	}
 	// A saved early end can now check idle immediately.
 	h.routes.acceptedDebt = nil
-	if d.requestOutcome != nil {
-		h.finishRequestAccepted(&j, *d.requestOutcome)
-		h.pumpRoute()
-	} else if d.receipt.Disposition == driver.Handled {
+	if d.receipt.Disposition == driver.Handled {
 		_ = h.writeTerminal(&j, "completed", "", "")
 	} else if d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
 		if j.op.Reason != "terminal_unknown" {
@@ -259,6 +259,9 @@ func (h *handle) currentRouteOperation(id string) bool {
 	if j := h.routes.sending; j != nil && j.op.ID == id {
 		return true
 	}
+	if h.routes.hasRequest(id) {
+		return true
+	}
 	_, found := h.operationTurn(id)
 	return found
 }
@@ -282,8 +285,7 @@ func (h *handle) settleRouteTurn(w *execution.Session, turn string, outcome driv
 	h.finishRouteOps(turn, outcome)
 }
 
-// An unkeyed writer admits only next. Its one accepted input, or an
-// observed run without an input, fences the FIFO until this idle proof.
+// An unkeyed run requires independent idle proof before settlement.
 type routeSettlement struct {
 	w            *execution.Session
 	epoch        uint64
@@ -351,8 +353,8 @@ func (h *handle) probeRouteSettlement() {
 			}
 			h.routes.settle = nil
 			if p.operation == "" {
-				h.pumpRoute()
-			} else if ops := h.routes.turns[""]; len(ops) == 1 && ops[0].ID == p.operation {
+				h.drainTailHistory()
+			} else if ops := h.routes.turns[""]; len(ops) > 0 && ops[0].ID == p.operation {
 				h.finishRouteOps("", p.outcome)
 			}
 		})

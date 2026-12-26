@@ -87,7 +87,7 @@ func TestRouteLiveStopBinding(t *testing.T) {
 			frame := &driver.LiveFrame{MessageCount: 1, Items: []view.Item{{ID: "partial", Text: "body", Running: true}}}
 			h.routes.live = routeLive{frame: frame, state: state}
 			h.replaceLiveTail(true)
-			h.routes.live.pausePreview = true
+
 			pending := liveProjection{routeLive: h.routes.live, owner: liveCorrelated}
 			h.routes.stream.live = &pending
 			old := h.snapshot
@@ -107,7 +107,7 @@ func TestRouteLiveStopBinding(t *testing.T) {
 				late := nextCodexPost(t, h)
 				h.releaseRouteWriter(releaseGraceful, nil)
 				late()
-				require.That(t, !h.routes.paused && h.snapshot.Items[0].Running, "late event interrupted release")
+				require.That(t, h.snapshot.Items[0].Running, "late event interrupted release")
 			}
 			(<-h.jobs)()
 			for h.routes.releasing(w) {
@@ -118,9 +118,9 @@ func TestRouteLiveStopBinding(t *testing.T) {
 				return
 			}
 			m, items := h.snapshot.Meta, h.snapshot.Items
-			require.That(t, !m.Working.Active && !m.Compacting && !h.routes.live.pausePreview, m)
+			require.That(t, !m.Working.Active && !m.Compacting, m)
 			require.That(t, m.Working.Output == 11 && m.Stats.Output == 23 && len(items) == 1 && !items[0].Running && items[0].Text == "body", items)
-			require.That(t, !pending.frame.Items[0].Running && !pending.pausePreview && !pending.state.Working.Active, "pending frame still active")
+			require.That(t, !pending.frame.Items[0].Running && !pending.state.Working.Active, "pending frame still active")
 			require.That(t, old.Items[0].Running && old.Meta.Working.Active && old.Meta.Compacting, old)
 			require.That(t, frame.Items[0].Running && state.Working.Active && *state.Compacting, "mutated driver inputs")
 		})

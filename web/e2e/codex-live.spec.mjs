@@ -104,16 +104,16 @@ for (const [name, config] of [
     await inView(latest)
     if (config.liveTools) await transcript.getByTestId('tool-group').first().waitFor()
     await stop.waitFor()
-    const steer = async text => {
+    const sendDuringTurn = async text => {
       const input = page.getByTestId('composer-input')
       await input.fill(text)
-      const button = page.getByTestId('steer')
-      await button.waitFor()
+      assert.equal(await page.getByTestId('steer').count(), 0)
+      const button = page.getByTestId('send')
       if (touch) await button.tap()
-      else if (reload) await input.press('Alt+Enter')
+      else if (reload) await input.press('Enter')
       else await button.click()
     }
-    await steer('keep going')
+    await sendDuringTurn('keep going')
     await checkSteer('keep going', 0)
     if (reload) {
       flashes += await page.evaluate(() => window.flashes)
@@ -121,7 +121,7 @@ for (const [name, config] of [
       await watchHeader(page)
       await inView(latest)
       await checkSteer('keep going', 0)
-      await steer('after refresh')
+      await sendDuringTurn('after refresh')
       await checkSteer('after refresh', 1)
     }
 

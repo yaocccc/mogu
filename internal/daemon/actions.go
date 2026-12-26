@@ -38,10 +38,10 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	}
 	caps := h.ownerCapabilities()
 	// A cached certificate may predate a hide.
-	settings := draft || !caps.RequireVerifiedSettings || !h.hidden && c.applied && !r.hasWork()
+	settings := draft || !caps.RequireVerifiedSettings || !h.hidden && c.applied && !r.inFlight()
 	compact := live && !draft && r.writer != nil && caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
-		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && r.control.phase == controlIdle,
+		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && len(r.requests) == 0 && r.control.phase == controlIdle,
 		Commands:            caps.Commands && settings && r.control.phase == controlIdle,
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
@@ -51,7 +51,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 
 func (h *handle) compactBusy() bool {
 	r := &h.routes
-	return r.hasWork() || r.settle != nil || r.mutating() || h.busy() || r.live.compacting()
+	return r.inFlight() || r.settle != nil || r.mutating() || h.busy() || r.live.compacting()
 }
 
 func checkCompact(c driver.Capabilities, instructions string) error {

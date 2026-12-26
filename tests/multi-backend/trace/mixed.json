@@ -47,9 +47,6 @@
       "cwd": "/fixture",
       "deleteAll": "ref-007",
       "file": "",
-      "intents": [
-        "next"
-      ],
       "logicalId": "ref-008",
       "messageCount": 0,
       "model": {
@@ -134,10 +131,6 @@
         }
       ],
       "file": "",
-      "intents": [
-        "next",
-        "steer"
-      ],
       "logicalId": "ref-008",
       "messageCount": 0,
       "model": {
@@ -148,7 +141,6 @@
       "nativeId": "ref-009",
       "pendingOperations": [
         {
-          "intent": "next",
           "logicalId": "ref-008",
           "nativeReceipt": "ref-012",
           "operationId": "trace-b",
@@ -206,10 +198,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next",
-          "steer"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -220,7 +208,6 @@
         "nativeId": "ref-009",
         "pendingOperations": [
           {
-            "intent": "next",
             "logicalId": "ref-008",
             "nativeReceipt": "ref-012",
             "operationId": "trace-b",
@@ -329,10 +316,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next",
-          "steer"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -343,7 +326,6 @@
         "nativeId": "ref-009",
         "pendingOperations": [
           {
-            "intent": "next",
             "logicalId": "ref-008",
             "nativeReceipt": "ref-012",
             "operationId": "trace-b",
@@ -408,10 +390,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next",
-          "steer"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -422,7 +400,6 @@
         "nativeId": "ref-009",
         "pendingOperations": [
           {
-            "intent": "next",
             "logicalId": "ref-008",
             "nativeReceipt": "ref-012",
             "operationId": "trace-b",
@@ -482,9 +459,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -651,9 +625,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -707,9 +678,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -774,7 +742,6 @@
         "nativeId": "ref-009",
         "pendingOperations": [
           {
-            "intent": "next",
             "logicalId": "ref-008",
             "operationId": "trace-c",
             "routeId": "ref-006",
@@ -828,9 +795,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -841,7 +805,6 @@
         "nativeId": "ref-009",
         "pendingOperations": [
           {
-            "intent": "next",
             "logicalId": "ref-008",
             "operationId": "trace-c",
             "routeId": "ref-006",
@@ -898,10 +861,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next",
-          "steer"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -912,7 +871,6 @@
         "nativeId": "ref-009",
         "pendingOperations": [
           {
-            "intent": "next",
             "logicalId": "ref-008",
             "nativeReceipt": "ref-013",
             "operationId": "trace-c",
@@ -1004,10 +962,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next",
-          "steer"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {
@@ -1018,7 +972,6 @@
         "nativeId": "ref-009",
         "pendingOperations": [
           {
-            "intent": "next",
             "logicalId": "ref-008",
             "nativeReceipt": "ref-013",
             "operationId": "trace-c",
@@ -1078,9 +1031,6 @@
         "cwd": "/fixture",
         "deleteAll": "ref-007",
         "file": "",
-        "intents": [
-          "next"
-        ],
         "logicalId": "ref-008",
         "messageCount": 0,
         "model": {

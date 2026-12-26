@@ -21,7 +21,7 @@ import (
 func TestMultiBackendNativeRoutePreflight(t *testing.T) {
 	f := setup(t)
 	policy := f.d.ExecutionPolicy()
-	require.That(t, !Capabilities().Steer && policy.WaitForAbort && policy.UnkeyedTurns, Capabilities(), policy)
+	require.That(t, Capabilities().Steer && policy.WaitForAbort && policy.UnkeyedTurns, Capabilities(), policy)
 	bin := filepath.Join(f.root, "routes-peer")
 	const peer = `#!/usr/bin/env python3
 import json,sys,os,pathlib
@@ -79,7 +79,7 @@ for line in sys.stdin:
 		t.Helper()
 		before, err := os.Stat(filepath.Join(f.root, "log"))
 		require.NoError(t, err)
-		for _, intent := range []string{"steer", "followUp", "other"} {
+		for _, intent := range []string{"followUp", "other"} {
 			unsupported := in
 			unsupported.Intent = intent
 			send(unsupported, false)
@@ -117,7 +117,7 @@ for line in sys.stdin:
 		t.Fatal(ctx.Err())
 	}
 	// A held ACK does not own the write slot. Native activity still blocks
-	// another prompt, even with exactly the same route or no explicit intent.
+	// another ordinary prompt, even with exactly the same route or no explicit intent.
 	send(in, false)
 	rejectUnsupported()
 	implicit := in

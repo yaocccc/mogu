@@ -10,7 +10,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -107,7 +107,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 3, Method: proto.MethodSessionModels, Params: marshal(proto.SessionRef{Session: h.id})}))
 			var models proto.ModelsResult
 			require.NoError(t, json.Unmarshal(reply(3, ""), &models))
-			q := proto.SubmitParams{Session: h.id, OperationID: "reopen", Intent: "next", Text: "r5-reopened"}
+			q := proto.SubmitParams{Session: h.id, OperationID: "reopen", Text: "r5-reopened"}
 			for _, route := range models.Routes {
 				if route.Available && route.Model == "fixture-model" {
 					q.RouteID = route.RouteID
@@ -150,16 +150,21 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 	}
 }
 
-func TestBindingCloseQueueFence(t *testing.T) {
-	h := newCatalogActor(t, drivertest.New(drivertest.Config{Kind: "pi"})).h
-	r := &h.routes
-	j := &routeInput{op: catalog.Operation{ID: "pending", Route: "model", Intent: "next", State: "queued"},
-		member: h.nativeRef, route: proto.ModelRoute{RouteID: "model", BackendID: h.source, Available: true}}
-	enqueueInputs(t, &r.queue, j)
+func TestBindingCloseDispatchFence(t *testing.T) {
+	d := drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})
+	f := newCatalogActor(t, d)
+	h, r := f.h, &f.h.routes
+	h.file = "" // Fake logical owner, not a file-backed Pi session.
+	dir, err := h.s.catalogFor(t.Context(), h.state.Cwd, h.source, r.writer, h.source)
+	require.NoError(t, err)
+	require.That(t, len(dir.rows) > 0, "missing fake model")
+	h.rememberModelDirectory(dir.rows)
+	input := sessionCall{submit: &proto.SubmitParams{OperationID: "pending", RouteID: dir.rows[0].RouteID, Text: "once"}}
 	blocked := func(stage string) {
 		t.Helper()
-		h.pumpRoute()
-		require.That(t, r.sending == nil && r.queue.len() == 1 && r.queue.head() == j, "dequeued during", stage)
+		err := h.submitInput(f.p, input, nil)
+		require.That(t, err != nil && wireErr(err).Reason == "binding_closing", stage, err)
+		require.That(t, r.sending == nil && d.Counts().NativeSends == 0, "sent during", stage)
 	}
 	_, ok := r.beginCloseProbe()
 	require.That(t, ok, "probe not admitted")
@@ -171,8 +176,8 @@ func TestBindingCloseQueueFence(t *testing.T) {
 	r.cleanupFenced = true
 	blocked("cleanup")
 	r.cleanupFenced = false
-	h.pumpRoute()
-	require.That(t, r.sending == j && r.queue.len() == 0, "queue not dispatchable without the fence")
+	require.NoError(t, h.submitInput(f.p, input, nil))
+	require.That(t, r.sending != nil && r.sending.op.ID == "pending", "not dispatchable without the fence")
 }
 
 func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {

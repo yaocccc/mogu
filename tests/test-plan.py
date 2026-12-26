@@ -132,11 +132,11 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("web/src/features/sidebar/WorktreeCreate.vue",), ("e2e/worktrees.spec.mjs",)),
     (("web/src/features/dialogs/QuestionnaireDialog.vue",), ("e2e/questionnaire.spec.mjs",)),
     (("web/src/features/composer/ContextDialog.vue",), ("e2e/context.spec.mjs",)),
-    (("web/src/features/transcript/QueuedMessages.vue", "web/src/stores/queuedInput.ts"),
-     ("e2e/composer.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/queue.spec.mjs")),
+    (("web/src/stores/submissions.ts",),
+     ("e2e/agy-live.spec.mjs", "e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs")),
     (("web/src/features/sidebar/",), ("e2e/sidebar.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/archive.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/worktrees.spec.mjs")),
-    (("web/src/features/composer/",), ("e2e/composer.spec.mjs", "e2e/context.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs", "e2e/queue.spec.mjs")),
-    (("web/src/features/transcript/",), ("e2e/transcript.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/queue.spec.mjs")),
+    (("web/src/features/composer/",), ("e2e/composer.spec.mjs", "e2e/context.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs")),
+    (("web/src/features/transcript/",), ("e2e/transcript.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/direct-send.spec.mjs")),
     (("web/src/features/daemons/",), ("e2e/daemons.spec.mjs",)),
     (("web/src/features/dashboard/",), ("e2e/dashboard.spec.mjs", "e2e/worktrees.spec.mjs")),
     (("web/src/features/dialogs/", "web/src/features/notices/"), ("e2e/dialogs.spec.mjs", "e2e/questionnaire.spec.mjs")),
@@ -154,10 +154,10 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("web/src/stores/daemon.ts", "web/src/stores/daemons.ts"), ("e2e/daemons.spec.mjs", "e2e/smoke.spec.mjs")),
     (("web/src/stores/dashboard.ts",), ("e2e/dashboard.spec.mjs",)),
     (("web/src/stores/pluginWidgets.ts",), ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
-    (("web/src/stores/routes.ts", "web/src/stores/modelPreviews.ts"), ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
+    (("web/src/stores/routes.ts", "web/src/stores/modelPreviews.ts"), ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs")),
     (("web/src/stores/prefs.ts",), ("e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
     (("web/src/stores/active.ts", "web/src/stores/activeCache.ts"), ("e2e/sidebar.spec.mjs", "e2e/daemons.spec.mjs")),
-    (("web/src/stores/attachments.ts",), ("e2e/composer.spec.mjs", "e2e/queue.spec.mjs")),
+    (("web/src/stores/attachments.ts",), ("e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs")),
     (("web/src/lib/pairing.ts", "web/src/lib/daemonurl.ts"), ("e2e/secure.spec.mjs", "e2e/daemons.spec.mjs")),
     (("web/src/lib/fileLinks.ts",), ("e2e/file-preview.spec.mjs", "e2e/transcript.spec.mjs")),
     (("web/src/lib/markdown.ts", "web/src/lib/highlight.ts", "web/src/lib/codemode.ts", "web/src/ui/Markdown.vue"), ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
@@ -184,13 +184,16 @@ GO_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("internal/daemon/plugin", "internal/daemon/plugins.go"), ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
     (("internal/daemon/toolview/", "internal/daemon/backend/tooldefs/", "internal/daemon/session_tool_view.go", "internal/daemon/tool_"), ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
     (("internal/daemon/logical_delete.go",), ("e2e/archive.spec.mjs", "e2e/sidebar.spec.mjs")),
-    (("internal/daemon/backend/codex/",), ("e2e/codex-live.spec.mjs", "e2e/multi-backend.spec.mjs", "e2e/questionnaire.spec.mjs", "e2e/queue.spec.mjs")),
+    (("internal/daemon/backend/codex/",), ("e2e/codex-live.spec.mjs", "e2e/multi-backend.spec.mjs", "e2e/questionnaire.spec.mjs", "e2e/direct-send.spec.mjs")),
+    (("internal/daemon/backend/agy/",), ("e2e/smoke.spec.mjs", "e2e/agy-live.spec.mjs")),
+    (("internal/daemon/backend/pi/",), ("e2e/smoke.spec.mjs", "e2e/direct-send.spec.mjs")),
     (("internal/daemon/backend/questionnaire/",), ("e2e/questionnaire.spec.mjs",)),
     (("internal/daemon/handoff/", "internal/daemon/native_handoff.go", "internal/daemon/route_models.go"), ("e2e/multi-backend.spec.mjs",)),
     (("internal/daemon/route_dialog.go", "internal/daemon/interaction.go", "internal/daemon/directory_trust.go", "internal/daemon/notification.go"), ("e2e/dialogs.spec.mjs", "e2e/questionnaire.spec.mjs")),
     (("internal/daemon/route_fork.go",), ("e2e/worker.spec.mjs", "e2e/transcript.spec.mjs")),
     (("internal/daemon/route_history.go", "internal/daemon/history.go", "internal/daemon/projection.go", "internal/daemon/stream_display.go"), ("e2e/transcript.spec.mjs",)),
-    (("internal/daemon/route_send.go", "internal/daemon/input_queue.go", "internal/daemon/route_state.go", "internal/daemon/route_commands.go", "internal/daemon/route_compact.go", "internal/daemon/files.go"), ("e2e/composer.spec.mjs", "e2e/queue.spec.mjs")),
+    (("internal/daemon/route_send.go", "internal/daemon/route_state.go", "internal/daemon/route_receipt.go", "internal/daemon/execution/controller.go"), ("e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs")),
+    (("internal/daemon/route_commands.go", "internal/daemon/route_compact.go", "internal/daemon/files.go"), ("e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs")),
     (("internal/daemon/projects.go", "internal/daemon/indexed_titles.go", "internal/daemon/route_catalog.go", "internal/daemon/route_rename.go"), ("e2e/sidebar.spec.mjs", "e2e/sidebar-history.spec.mjs")),
     (("internal/daemon/usage", "internal/daemon/quota/"), ("e2e/dashboard.spec.mjs", "e2e/sidebar.spec.mjs")),
     (("internal/proto/", "internal/view/", "cmd/mogud/", "internal/daemon/server.go", "internal/daemon/handle.go"), ("e2e/smoke.spec.mjs", "e2e/journey.spec.mjs")),
@@ -583,7 +586,8 @@ def build_plan(
                     add_pkg(d, f"fake Pi fixture {path}", prod=False)
             if path == "tests/fake_rpc.py":
                 add_reason(first_run_reasons, f"changed {path}")
-                add_e2e_spec("e2e/smoke.spec.mjs", f"changed {path}")
+                for spec in map_go_e2e("internal/daemon/backend/pi/"):
+                    add_e2e_spec(spec, f"changed {path}")
             return
 
         if path == "tests/fake_codex_app_server.py":
@@ -602,6 +606,7 @@ def build_plan(
                 if is_buildable_go_dir(root, d):
                     add_pkg(d, f"fake AGY fixture {path}", prod=False)
             add_reason(first_run_reasons, f"changed {path}")
+            add_e2e_spec("e2e/agy-live.spec.mjs", f"changed {path}")
             return
 
         if path == "internal/daemon/testdata/handoff_pi.py":

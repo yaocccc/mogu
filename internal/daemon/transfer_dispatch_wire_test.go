@@ -43,7 +43,7 @@ func (w *wire) waitCompleted(t *testing.T, op *proto.OperationStatus, id string,
 }
 
 func localInput(m proto.SessionMeta, route, id, text string) proto.SubmitParams {
-	return proto.SubmitParams{Session: m.Session, RouteID: route, OperationID: id, Intent: "next", Text: text}
+	return proto.SubmitParams{Session: m.Session, RouteID: route, OperationID: id, Text: text}
 }
 
 func (e edgeFixture) local(v proto.SubmitParams) proto.OperationStatus {

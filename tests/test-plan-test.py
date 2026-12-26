@@ -301,15 +301,13 @@ class TestPlanUnit(unittest.TestCase):
 
     def test_dedicated_browser_boundaries(self):
         # Shared UI also has geometry/keyboard assertions outside its primary spec.
-        queue = ("composer", "mobile-composer", "queue")
         for path, specs in (
             ("features/sidebar/SectionHeading.vue", ("archive", "mobile-nav", "sidebar-history", "sidebar", "worktrees")),
             ("features/settings/SidebarSection.vue", ("dashboard", "shell", "sidebar", "themes", "thoughts")),
             ("features/sidebar/WorktreeCreate.vue", ("worktrees",)),
             ("features/dialogs/QuestionnaireDialog.vue", ("questionnaire",)),
             ("features/composer/ContextDialog.vue", ("context",)),
-            ("features/transcript/QueuedMessages.vue", queue),
-            ("stores/queuedInput.ts", queue),
+            ("stores/submissions.ts", ("agy-live", "composer", "direct-send", "mobile-composer", "multi-backend")),
         ):
             with self.subTest(path=path):
                 source = "web/src/" + path
@@ -335,7 +333,7 @@ class TestPlanUnit(unittest.TestCase):
                 "tests/fixtures/transcript.json": "{}",
                 "tests/fake_agy_acp.py": "",
                 "web/e2e/secure.spec.mjs": "",
-                "web/src/protocol/types.generated.ts": "export const PROTOCOL_VERSION = 10\n",
+                "web/src/protocol/types.generated.ts": "export const PROTOCOL_VERSION = 11\n",
             })
 
             proto = tp.build_plan(root, [{"status": "M", "path": "internal/proto/routes.go"}], "HEAD", skip_go_list=True)
@@ -361,6 +359,7 @@ class TestPlanUnit(unittest.TestCase):
             fake_agy = tp.build_plan(root, [{"status": "M", "path": "tests/fake_agy_acp.py"}], "HEAD", skip_go_list=True)
             self.assertFalse(fake_agy["go"]["full"])
             self.assertTrue(fake_agy["first_run"]["run"])
+            self.assertIn("e2e/agy-live.spec.mjs", fake_agy["e2e"]["specs"])
             self.assertIn("./internal/daemon/backend/agy/store", [p["pkg"] for p in fake_agy["go"]["packages"]])
 
             backend = tp.build_plan(

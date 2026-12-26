@@ -39,8 +39,16 @@ export function disambiguateLabels(entries: Iterable<[string, string | undefined
   return names
 }
 
-// Keep the subscribed metadata intact. Only the next submission uses the
-// choice made in this view, even as other clients change the active model.
+// An active send belongs to the running turn. Staged model, effort and speed
+// still describe the next start; don't change them when sending mid-turn.
+export function submissionRoute(tab: Tab | null) {
+  const meta = tab?.snapshot?.meta
+  if (!tab?.session || !meta?.busy || !meta.activeRoute) return { ...nextRoute(tab), active: false }
+  const catalog = previews.value[previewKey(tab)]
+  const route = sessionRoutes(tab, catalog?.routes).find(r => r.routeId === meta.activeRoute)
+  return { catalog, route, routeId: meta.activeRoute, thinking: meta.activeThinking, speed: undefined, active: true }
+}
+
 export function nextRoute(tab: Tab | null) {
   const meta = tab?.snapshot?.meta
   const catalog = tab ? previews.value[previewKey(tab)] : undefined
@@ -175,7 +183,7 @@ export function uncertain(s: OperationStatus) {
   return ['unknown','send_attempting','creating','create_unknown','terminal_unknown'].includes(s.state) || s.reason === 'terminal_unknown'
 }
 export function terminal(s: OperationStatus) {
-  return ['bound','not_written','discarded_empty','settled','completed','failed','acknowledged','interrupted_unsent','cancelled'].includes(s.state)
+  return ['bound','not_written','discarded_empty','completed','failed','acknowledged','interrupted_unsent'].includes(s.state)
 }
 
 // Never roll back a final or natively accepted state.
@@ -187,7 +195,6 @@ export function advances(old: OperationStatus | undefined, op: OperationStatus) 
   if (old.state === op.state) return old.reason !== 'terminal_unknown' || op.reason === 'terminal_unknown'
   switch (old.state) {
     case 'creating': return op.state === 'create_unknown'
-    case 'queued': return ['send_attempting','unknown','accepted'].includes(op.state)
     case 'send_attempting': return op.state === 'unknown' || op.state === 'accepted'
     case 'unknown': return op.state === 'accepted'
     default: return false

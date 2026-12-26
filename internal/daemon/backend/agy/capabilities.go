@@ -25,9 +25,10 @@ var (
 )
 
 // Capabilities reports the explicit ceiling for the Antigravity CLI adapter.
-// Unsupported capabilities (steer, fork, compact, commands) stay false.
+// Unsupported capabilities (fork, compact, commands) stay false.
 func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
+		Steer:                   true,
 		SetThinking:             true,
 		Images:                  true,
 		RemoteModelCatalog:      true,

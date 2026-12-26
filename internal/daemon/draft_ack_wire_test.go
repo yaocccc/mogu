@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"errors"
-	"maps"
 	"slices"
 	"testing"
 
@@ -21,7 +20,7 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 			m := p.view.Meta
 			require.That(t, m.ReadOnly && m.Phase == proto.PhaseLive, m)
 
-			// Seed a lost reply and a queued successor without appending a
+			// Seed a lost reply and an independent registration without appending a
 			// native turn (which could publish the draft before the request).
 			ctx := t.Context()
 			idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
@@ -31,19 +30,19 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 			require.NoError(t, err)
 			for _, id := range []string{"lost", "later"} {
 				_, fresh, err := idx.RegisterOperation(ctx, catalog.Operation{
-					ID: id, LogicalID: row.ID, Route: p.pi, Intent: "next", State: "queued",
+					ID: id, LogicalID: row.ID, Route: p.pi, Intent: "next",
 				}, []byte(id))
 				require.That(t, err == nil && fresh, id, err)
 			}
-			_, err = idx.AdvanceOperation(ctx, "lost", "queued", "send_attempting", "", "")
+			_, err = idx.AdvanceOperation(ctx, "lost", "registered", "send_attempting", "", "")
 			require.NoError(t, err)
 			_, err = idx.AdvanceOperation(ctx, "lost", "send_attempting", "unknown", "", "writer_closed")
 			require.NoError(t, err)
 
 			ref := proto.OperationRef{OperationID: "lost"}
 			before := callResult[proto.OperationStatus](p.observer, proto.MethodOperationsGet, ref)
-			queued := p.op("later")
-			require.That(t, before.State == "unknown" && before.Seq == 4 && queued.State == "queued", before, queued)
+			registered := p.op("later")
+			require.That(t, before.State == "unknown" && before.Seq == 4 && registered.State == "registered", before, registered)
 			require.That(t, errors.Is(idx.CheckTail(ctx, row.ID), catalog.ErrUnresolved))
 			var reply proto.OperationStatus
 			e := p.observer.wait(p.observer.send(proto.MethodOperationsAcknowledge, ref), &reply)
@@ -52,8 +51,7 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 				t.Fatalf("read-only acknowledgement: error=%v reply=%+v before=%+v after=%+v", e, reply, before, after)
 			}
 			current := p.observer.snapshot(p.h).Meta
-			require.That(t, current.ReadOnly && current.QueuePaused == m.QueuePaused && maps.Equal(current.QueuedPreviews, m.QueuedPreviews) &&
-				slices.Equal(current.PendingOperations, m.PendingOperations) && p.op("later") == queued, current)
+			require.That(t, current.ReadOnly && slices.Equal(current.PendingOperations, m.PendingOperations) && p.op("later") == registered, current)
 			turns, err := idx.TurnCandidates(ctx, row.ID)
 			require.That(t, err == nil && len(turns) == 0 && errors.Is(idx.CheckTail(ctx, row.ID), catalog.ErrUnresolved), turns, err)
 
@@ -66,7 +64,7 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 			readWireEvent[proto.OperationStatus](p.observer, proto.EventSessionOperationChanged)
 			turns, err = idx.TurnCandidates(ctx, row.ID)
 			require.That(t, err == nil && len(turns) == 1 && turns[0].ID == "lost" && errors.Is(idx.CheckTail(ctx, row.ID), catalog.ErrUnresolved), turns, err)
-			require.That(t, p.op("later") == queued && creationReceipt(t, idx, p.createOp).State == "creating")
+			require.That(t, p.op("later") == registered && creationReceipt(t, idx, p.createOp).State == "creating")
 			changes := 0
 			for _, f := range p.observer.events {
 				if f.Event == proto.EventSessionOperationChanged {

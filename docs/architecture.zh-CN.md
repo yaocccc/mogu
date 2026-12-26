@@ -14,8 +14,8 @@
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (设备配对认证)  |
-          | mogu.rpc.v10           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v10           |
+          | mogu.rpc.v11           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v11           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@
         +---------------+         +-------------------------------+
 ```
 
-- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v10 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
+- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v11 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
 - **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token` 与 `paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。在 Linux 上，每个 Pi 会话写者拥有独立的 child subreaper（通过 `/proc/self/exe` 启动），确保脱离进程组的子工具全部回收后才允许写者交接；无会话探测则直接执行。
 - **同级后端设计。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
 
@@ -40,8 +40,8 @@
 
 | 传输方式 | 端点与子协议 | 认证与安全不变量 |
 | --- | --- | --- |
-| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v10` | 本机 TUI 使用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v10`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
+| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v11` | 本机 TUI 使用主 token 认证，无需配对。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v11`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
 
 | 归属方 | 状态与职责 |
 | --- | --- |
@@ -86,7 +86,7 @@ Mogu 将三种寿命不同的对象严格拆开：
 - **句柄（`session`）。** 面向客户端的临时绑定，承接 RPC 与事件订阅；句柄寿命可长于写者，在下次写入时重新挂载写者。运行时查找索引（[`handle_registry.go`](../internal/daemon/handle_registry.go) 管理的 `handles`、`byLogical`、`files`）与展示投影（`live`、`listed`）严格分离；未发布的私有草稿保持在 `byLogical` 之外，仅通过 `recoveryHandle` 或 `files` 参与恢复与冲突保护。
 - **原生写者（`execution.Session`）。** 附带单调递增 `bindingEpoch`（绑定代次）的活跃后端进程。同一 daemon 内每个原生会话最多一个写者，冷读绝不启动或恢复写者。Mogu 只假定单 daemon，不加跨进程会话锁。
 
-执行中/排队中/待结算下的发送资格、异步代次校验以及派发与停止竞态，详见[会话状态机设计笔记](design/session-state-machine.zh-CN.md)。
+执行中/待结算下的发送资格、异步代次校验以及派发与停止竞态，详见[会话状态机设计笔记](design/session-state-machine.zh-CN.md)。
 
 ### 存储归属与索引库
 
@@ -103,28 +103,28 @@ Mogu 将三种寿命不同的对象严格拆开：
 - 进入 `send_attempting` 后若写者退出或超时，回执会落为 `unknown`（或 `accepted` 叠加 `terminal_unknown`），并阻塞该会话后续写入。
 - 解除阻塞只能依赖冷读历史核对（Pi 使用 `driver.BranchEvidence`，Codex 使用 `driver.ReceiptEvidence`），或显式人工确认叠加原生空闲证明。`mogud` 绝不自动重发结果不明的输入。
 
-### 普通输入队列与原生干预
+### 直接发送与原生注入
 
-`mogud` 通过后端中立的内存 `InputQueue` 独占管理普通待派发（`next`）输入（单会话上限 8 条 / 16 MiB，全局上限 64 MiB；消息正文与附件绝不持久化到 SQLite）：
+`session.submit` 只有一种发送方式。daemon 不维护等待派发的队列，`session.abort` 也不会把输入留到以后发送。
 
-- 普通提交仅在会话无活跃轮次、无未完成结算探针、无在途派发且队列为空时立即执行；否则按 FIFO 追加至会话队列，并在登记时冻结路由、思考档位、速度、图片和操作 ID。每条 `session.submit` 自带 `routeId`、可选 `thinking` 和仅限 `next` 的可选 `speed`；daemon 不维护共享选模。
-- 队头处于预检阶段（写者打开、模型核验或原生 preflight）时，`mogud` 持续保留其单会话与全局队列容量，避免同会话或跨会话提交抢占额度；在进入 `send_attempting` 之前支持 `session.cancelPending` 本地撤销（确保不向原生后端发送 prompt，同时取消不再需要的预检查询）；若在原生写入开始前触发 `session.abort` 或只读预检阶段写者关闭，队头保序退回暂停队列且不泄漏原生发送。
-- 显式 `steer` 须由已核验的写者锁定运行中的轮次 ID，并完全匹配该轮请求的 `activeRoute` 和 `activeThinking`。插话不带速度，不排队也不转为 `next`。`session.cancelPending` 和 `session.resumePending` 仅操作 daemon 的 FIFO。
-- 业务级排队仅适用于普通 `next` 输入（`InputQueue`）。控制操作（如 `session.compact`、冷写者打开阶段的 `session.commands` 与 `session.fork`）不形成等待队列：手动压缩仅在现有活跃、空闲且已发布的写者上立即执行（冷会话与未发布草稿直接返回 `unavailable` 且不启动写者），单会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发控制请求一律立即返回 `busy`（`session.fork` 作为例外沿用 `unavailable` / `fork_changed` 错误契约，提示调用方在压缩或写者打开完成后重新选择轮次）。
+- 空闲时，按本次请求的 `routeId`、可选 `thinking` 和 `speed` 启动轮次。运行中只允许匹配 `activeRoute` 和 `activeThinking` 的原生注入，不带速度也不改设置。不匹配或忙且无法注入时，在写入前拒绝。
+- Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior: 'steer'`，原生 `queued` 应答表示后端接收，不是 Mogu 队列；agy 在同一会话再发 `session/prompt`，两次 RPC 分别返回结果。不能普遍保证输入命中特定轮次。
+- `pendingOperations` 跟踪回执，不用于调度。投递不明时用原 `operationId` 查询，绝不自动重发。
+- 控制操作（如 `session.compact`、冷写者打开阶段的 `session.commands` 与 `session.fork`）不形成等待队列：手动压缩仅在现有活跃、空闲且已发布的写者上立即执行（冷会话与未发布草稿直接返回 `unavailable` 且不启动写者），单会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发控制请求一律立即返回 `busy`（`session.fork` 作为例外沿用 `unavailable` / `fork_changed` 错误契约，提示调用方在压缩或写者打开完成后重新选择轮次）。
 
 ### 跨实例交接
 
 逻辑会话永久归属单一后端实例；跨实例的 `session.submit` 一律返回 `unavailable/handoff_required`。显式交接草稿由 `internal/daemon/handoff` 与 `internal/daemon/native_handoff.go` 通过只读 `session.handoff` 实现：
 
 - 准备交接仅读取源会话经核验一致的历史快照，向客户端返回长度受限且经净化的 Markdown 草稿（默认 `32 KiB`，可通过 `handoff.maxBytes` 配置），由客户端填入「新会话」草稿（已有未发送草稿时提醒确认取消或覆盖）待用户核对后显式提交。
-- `session.handoff` 绝不启动目标写者、不提交 prompt、不迁移排队输入，也不修改源会话。自动脱敏凭据并将存在歧义的消息替换为 `[redacted]`。详见[交接摘要](protocol.zh-CN.md#交接摘要)。
+- `session.handoff` 绝不启动目标写者、不提交 prompt，也不修改源会话。自动脱敏凭据并将存在歧义的消息替换为 `[redacted]`。详见[交接摘要](protocol.zh-CN.md#交接摘要)。
 
 ### 空闲写者回收
 
 写者寿命与客户端订阅完全解耦：退订不会停止正在执行的轮次，保持订阅也不会保活空闲写者。
 
 - 写者默认在空闲 `2h` 后进入可回收状态；当空闲写者数量超过 `20` 个时按 FIFO 提前施压回收（至少满足 `minIdleDuration = 1h`）。
-- 回收采用失败封闭策略：关闭写者前复查队列、待答对话框、未结算回执以及原生空闲状态（`ConfirmIdle`，Codex 与 Antigravity CLI 额外核查 `BackgroundIdle`）；只要无法确认空闲，就保留写者。
+- 回收采用失败封闭策略：关闭写者前复查待答对话框、未结算回执以及原生空闲状态（`ConfirmIdle`，Codex 与 Antigravity CLI 额外核查 `BackgroundIdle`）；只要无法确认空闲，就保留写者。
 
 ## 本机 MCP 服务（ask_question）
 
@@ -174,7 +174,7 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
 
 - [`design/agy-backend.zh-CN.md`](design/agy-backend.zh-CN.md)（[English](design/agy-backend.md)）— Antigravity CLI（`agy acp`）适配器的调研基线、能力矩阵、MCP 安全结论与架构决策。
 - [`design/agy-implementation.zh-CN.md`](design/agy-implementation.zh-CN.md)（[English](design/agy-implementation.md)）— Antigravity CLI 适配器的分阶段实施计划、发布关口（A–D、M）与故障矩阵。
-- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) — 执行中/排队中/待结算下的发送资格、异步代次校验、派发与停止竞态、空闲写者回收。
+- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) — 执行中/待结算下的发送资格、异步代次校验、派发与停止竞态、空闲写者回收。
 - [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) — 声明式工具视图如何将工具结果与客户端渲染及用量统计解耦。
 - [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) — 默认看摘要、按需取详情的交互模型，以及刷新与重连时的上下文过期核对。
 - [`design/device-auth.zh-CN.md`](design/device-auth.zh-CN.md) — 未实施的评估稿，对比当前 `NNpsk0` + `CPace` 与每设备静态密钥（`Noise_XK`）方案。

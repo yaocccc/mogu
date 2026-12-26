@@ -1,10 +1,11 @@
 package daemon
 
 import (
-	"context"
+	"errors"
+	"strconv"
 	"testing"
+	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
@@ -12,71 +13,152 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestSteerRechecksTurnAfterModelLookup(t *testing.T) {
-	for _, mode := range []string{"active", "unkeyed", "ended", "replaced", "stopping", "changed-level"} {
-		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			idx, err := catalog.Open("", backend.IndexFormat())
+func TestBusySubmitSkipsDeferredDiscovery(t *testing.T) {
+	f := newAdmissionFixture(t)
+	f.finish(f.start(f.p1, f.input("root")), "accepted")
+	// A live picker refresh can evict a row even while its turn is active.
+	f.h.routes.catalog, f.h.routes.catalogWriter = nil, nil
+	v := f.input("injection")
+	require.That(t, !f.h.deferRouteLookup(f.p2, sessionCall{submit: &v}), "busy input deferred to a later turn")
+	f.finish(f.start(f.p2, v), "accepted")
+	sends := f.d.Dispatches()
+	require.That(t, len(sends) == 2 && sends[1].Intent == "steer" && sends[1].Model == sends[0].Model && f.d.models.Load() == 1, sends)
+}
+
+func TestDirectSteerSharesTurnAndReceipt(t *testing.T) {
+	for _, unkeyed := range []bool{false, true} {
+		name := "keyed"
+		if unkeyed {
+			name = "unkeyed"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newConfiguredAdmissionFixture(t, driver.Capabilities{Steer: true, RequireVerifiedSettings: true}, unkeyed)
+			h := f.h
+			w := h.routes.writer
+			root := f.finish(f.start(f.p1, f.input("root")), "accepted")
+			require.That(t, (root.NativeReceipt == "") == unkeyed && f.d.checks.Load() == 1 && f.d.models.Load() == 1, root)
+			v := f.input("steer")
+			v.Speed = "fast"
+			h.subs[f.p1] = &transcriptWindow{}
+			reply := f.start(f.p1, v)
+			require.That(t, !reply.done && h.routes.sending != nil && h.routes.sending.dispatch == dispatchAwaitReceipt && f.operation("steer").State == "send_attempting", reply)
+			f.p1.cancel()
+			h.removeSubscriber(f.p1)
+			require.That(t, errors.Is(f.rejected(f.input("overlap")), driver.ErrBusy))
+			got := f.finish(reply, "accepted")
+			ops := h.routes.turns[root.NativeReceipt]
+			require.That(t, len(h.routes.turns) == 1 && len(ops) == 2 && ops[0].ID == "root" && ops[1].ID == "steer", ops)
+			require.That(t, got.NativeReceipt == root.NativeReceipt && h.routes.writer == w && h.routes.epoch == 1, got, root)
+			sends := f.d.Dispatches()
+			require.That(t, len(sends) == 2 && sends[0].Intent == "next" && sends[0].Speed == "normal" && sends[0].ConfirmSettings != nil, sends)
+			require.That(t, sends[1].Intent == "steer" && sends[1].OperationID == "steer" && sends[1].Text == v.Text &&
+				sends[1].Speed == "" && sends[1].ConfirmSettings == nil, sends[1])
+			route, thinking, err := h.s.index.AppliedSettings(t.Context(), h.logicalID, h.nativeRef.Key)
 			require.NoError(t, err)
-			defer idx.Close()
-			model := driver.Model{Provider: "p", ID: "m"}
-			f := drivertest.New(drivertest.Config{Kind: "fake", Models: []driver.Model{model}})
-			cwd := t.TempDir()
-			key := f.Seed("thread", cwd, "", nil)
-			inst := driver.Instance{ID: "local", Kind: "fake", Driver: f, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true}}
-			reg, err := driver.NewRegistry(inst)
-			require.NoError(t, err)
-			rows, err := instanceRoutes(inst, []driver.RouteModel{{Model: model}})
-			require.NoError(t, err)
-			route := rows[0]
-			l, _, err := idx.Observe(ctx, inst.ID, driver.Metadata{Key: key, CWD: cwd})
-			require.NoError(t, err)
-			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "steer", LogicalID: l.ID, Route: route.RouteID, Intent: "steer"}, []byte("once"))
-			require.NoError(t, err)
-			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
-			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, source: inst.ID}
-			h.state.Cwd = cwd
-			r := &h.routes
-			r.presentation.read = evidenceLoading // no unrelated callbacks on the test mailbox
-			w, err := r.controller.Open(ctx, reg, inst.ID, driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
-			require.NoError(t, err)
-			defer w.Close()
-			r.writer, r.epoch, r.active = w, 1, route.RouteID
-			run, err := w.Send(ctx, driver.Input{OperationID: "original", Model: "m", Provider: "p", Intent: "next", Text: "first"})
-			require.NoError(t, err)
-			turn := run.TurnID
-			if mode == "unkeyed" {
-				turn = ""
+			require.That(t, route == v.RouteID && thinking == v.Thinking, route, thinking)
+			require.That(t, f.d.Counts().AcceptedTurns == 1 && f.d.Counts().Opened == 1 && f.d.models.Load() == 1 && f.d.checks.Load() == 1, f.d.Counts())
+			require.That(t, f.finish(f.start(f.p2, v), "accepted") == got)
+			if unkeyed {
+				h.finishRouteOps("", driver.TurnCompleted)
+				require.That(t, f.operation("root").State == "completed")
+				op := f.operation("steer")
+				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", "unkeyed start borrowed the previous outcome", op)
+				return
 			}
-			r.turns = map[string][]catalog.Operation{turn: {{ID: "original"}}}
-			j := &routeInput{op: op, member: catalog.NativeRef{Instance: inst.ID, Key: key}, route: route, v: proto.SubmitParams{Text: "once", Intent: "steer"}}
-			r.sending = j
-			h.dispatchBound(j)
-			// The actor has not consumed the model result yet. Same writer,
-			// epoch, route and settings, but not necessarily the same run.
-			switch mode {
-			case "stopping":
-				r.stopping = true
-			case "changed-level":
-				r.activeThinking = "changed"
-			case "ended":
-				delete(r.turns, turn)
-			case "replaced":
-				delete(r.turns, turn)
-				r.turns["other"] = []catalog.Operation{{ID: "replacement"}}
-			}
-			reviewGuardPost(t, h)
-			if r.sending != nil {
-				reviewGuardPost(t, h) // native receipt
-			}
-			got, err := idx.Operation(ctx, op.ID)
-			require.NoError(t, err)
-			if mode == "active" {
-				require.That(t, got.State == "accepted" && got.Receipt == run.TurnID && f.Counts().NativeSends == 2, got, f.Counts())
-			} else {
-				require.That(t, got.State == "failed" && got.Reason == "active_route_mismatch" && f.Counts().NativeSends == 1, got, f.Counts())
-			}
+			f.settle("root")
+			completed := f.operation("steer")
+			require.That(t, completed.State == "completed" && completed.Receipt == root.NativeReceipt && completed.Intent == "steer", completed)
+			require.That(t, f.finish(f.start(f.p2, v), "completed") == statusOf(completed))
+			v.Text = "mutated payload"
+			conflict := f.start(f.p2, v)
+			require.That(t, conflict.done && errors.Is(conflict.err, catalog.ErrConflict) && f.d.Counts().NativeSends == 2, conflict, f.d.Counts())
 		})
 	}
+}
+
+// Losing the target before the write must not start a fresh turn. After
+// acceptance, even an end that overtakes the steer ACK covers both inputs.
+func TestDirectSteerCompletionRace(t *testing.T) {
+	for _, stage := range []string{"before_write", "before_ack"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newAdmissionFixture(t)
+			f.finish(f.start(f.p1, f.input("root")), "accepted")
+			entered, release := make(chan struct{}), make(chan struct{})
+			gate := drivertest.Gate{Entered: entered, Release: release}
+			script := drivertest.Script{BeforeWrite: gate}
+			state, sends := "failed", 1
+			if stage == "before_ack" {
+				script = drivertest.Script{AfterAccept: gate}
+				state, sends = "completed", 2
+			}
+			f.d.Plan("steer", script)
+			v := f.input("steer")
+			reply := f.start(f.p2, v)
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("steer did not reach native gate")
+			}
+			f.settle("root")
+			require.That(t, !reply.done && f.operation("steer").State == "send_attempting")
+			require.That(t, errors.Is(f.rejected(f.input("overlap")), driver.ErrBusy))
+			close(release)
+			got := f.finish(reply, state)
+			require.That(t, f.finish(f.start(f.p1, v), state) == got && !f.h.routes.inFlight(), got)
+			require.That(t, f.d.Counts().NativeSends == sends && f.d.Counts().AcceptedTurns == 1 && f.d.models.Load() == 1, f.d.Counts())
+		})
+	}
+}
+
+func TestDirectActiveAdmission(t *testing.T) {
+	for _, mode := range []string{"unsupported", "route", "thinking", "stopping", "dialog", "settling", "multiple_turns"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newConfiguredAdmissionFixture(t, driver.Capabilities{Steer: mode != "unsupported"}, false)
+			f.finish(f.start(f.p1, f.input("root")), "accepted")
+			r := &f.h.routes
+			v := f.input("overlap")
+			switch mode {
+			case "route":
+				v.RouteID = f.routes["model-b"].RouteID
+			case "thinking":
+				v.Thinking = "high"
+			case "stopping":
+				r.stopping = true
+			case "dialog":
+				f.h.interaction.dialogs = map[string]*routeDialog{"waiting": {writer: r.writer}}
+			case "settling":
+				r.settle = &routeSettlement{w: r.writer, epoch: r.epoch, operation: "root"}
+			case "multiple_turns":
+				r.turns["other"] = []catalog.Operation{{ID: "second"}}
+			}
+			err := f.rejected(v)
+			if mode == "route" || mode == "thinking" {
+				require.That(t, wireErr(err).Reason == "active_route_mismatch", err)
+			} else {
+				require.That(t, errors.Is(err, driver.ErrBusy), err)
+			}
+			require.That(t, r.sending == nil && f.d.Counts().NativeSends == 1 && f.d.models.Load() == 1 && f.d.checks.Load() == 1, f.d.Counts())
+		})
+	}
+}
+
+func TestDirectIdleSettings(t *testing.T) {
+	f := newAdmissionFixture(t)
+	for i, want := range []struct{ model, thinking, speed string }{
+		{"model-a", "low", "normal"},
+		{"model-b", "high", "fast"},
+		{"model-c", "medium", "ultrafast"},
+		{"model-a", "low", "normal"},
+	} {
+		v := proto.SubmitParams{OperationID: "turn-" + strconv.Itoa(i), RouteID: f.routes[want.model].RouteID, Thinking: want.thinking, Speed: want.speed, Text: "next turn"}
+		if i > 0 {
+			require.That(t, wireErr(f.rejected(v)).Reason == "active_route_mismatch")
+			f.settle(f.d.Dispatches()[i-1].OperationID)
+			require.That(t, f.d.Counts().NativeSends == i, f.d.Counts())
+		}
+		f.finish(f.start(f.p2, v), "accepted")
+		got := f.d.Dispatches()[i]
+		require.That(t, got.OperationID == v.OperationID && got.Intent == "next" && got.Model == want.model && got.Thinking == want.thinking && got.Speed == want.speed, got, want)
+	}
+	require.That(t, f.d.Counts().AcceptedTurns == 4 && f.d.models.Load() == 4 && f.d.checks.Load() == 4, f.d.Counts())
 }

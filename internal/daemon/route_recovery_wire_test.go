@@ -98,22 +98,21 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	h := opened.Session
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fk.Plan("lost", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release, Err: io.ErrUnexpectedEOF}})
-	v := proto.SubmitParams{OperationID: "lost", Session: h.Session, RouteID: r, Intent: "next", Text: "one"}
+	v := proto.SubmitParams{OperationID: "lost", Session: h.Session, RouteID: r, Text: "one"}
 	id := a.send(proto.MethodSessionSubmit, v)
 	waitRouteSignal(t, entered, 2*time.Second, "not accepted")
 	v.OperationID, v.Text = "later", "two"
-	op := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v)
-	require.That(t, op.State == "queued", op)
+	requireSubmitBusy(b, v)
+	var op proto.OperationStatus
 	close(release)
 	e := a.wait(id, &op)
 	require.That(t, e == nil && op.State == "unknown", op, e)
 	b.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "lost"}, &op)
 	require.That(t, op.State == "acknowledged", op)
-	b.fails(proto.CodeUnavailable, proto.MethodSessionResumePending, proto.SessionRef{Session: h.Session})
-	b.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: "later"}, &op)
-	require.That(t, op.State == "queued", op)
-	b.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h.Session, OperationID: "later"}, &op)
-	require.That(t, op.State == "cancelled", op)
+	b.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, v)
+	b.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "later"})
+	v.OperationID, v.Text = "lost", "one"
+	require.That(t, callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v) == op, "replay changed acknowledged receipt")
 	b.fails(proto.CodeUnavailable, proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session})
 	c := fk.Counts()
 	require.That(t, c.NativeSends == 1 && c.AcceptedTurns == 1 && c.Writers == 1 && c.Stops == 0, "ack changed writer or input", c)
@@ -132,7 +131,7 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	fk.Plan("uncertain", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: make(chan struct{})}})
 	h := opened.Session
-	send := proto.SubmitParams{Session: h.Session, RouteID: v.RouteID, OperationID: "uncertain", Intent: "next", Text: "never repeat"}
+	send := proto.SubmitParams{Session: h.Session, RouteID: v.RouteID, OperationID: "uncertain", Text: "never repeat"}
 	a.send(proto.MethodSessionSubmit, send)
 	waitRouteSignal(t, entered, 2*time.Second, "native did not accept")
 	stop()
@@ -156,7 +155,6 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	require.That(t, len(meta.PendingOperations) == 0, "acknowledged operation is still business-pending", meta.PendingOperations)
 	b.call(proto.MethodSessionSubmit, send, &op)
 	require.That(t, op.State == "acknowledged", op)
-	b.fails(proto.CodeUnavailable, proto.MethodSessionResumePending, proto.SessionRef{Session: send.Session})
 	send.OperationID = "fresh"
 	b.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, send)
 	b.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "fresh"})

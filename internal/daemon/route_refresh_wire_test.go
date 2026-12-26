@@ -28,6 +28,8 @@ func warmRefreshFixture(t *testing.T) (edgeFixture, string) {
 	t.Helper()
 	e := refreshNoiseFixture(t)
 	m := e.warmPi(t, "warm", "first")
+	// The noise marker belongs to preflight, not the prior turn's history read.
+	waitFor(t, 3*time.Second, "warm history drained", func() bool { return e.s.SessionRefreshIdle(m.Session) })
 	return e, m.Session
 }
 
@@ -52,19 +54,17 @@ func (e edgeFixture) requirePiInputs(t *testing.T, want ...string) {
 }
 
 func (e edgeFixture) submitNext(h, id, text string) proto.OperationStatus {
-	return callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: id, Intent: "next", Text: text})
+	return callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: id, Text: text})
 }
 
-// The operation must stay pending (never failed) and nothing may be written.
-func (e edgeFixture) holdsQueued(t *testing.T, id string, inputs []string) {
+// Preflight already registered this ID. Later idle evidence may authorize a
+// fresh submission, never another attempt at this failed one.
+func (e edgeFixture) requireWriterBusy(t *testing.T, h string) proto.OperationStatus {
 	t.Helper()
-	deadline := time.Now().Add(600 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		op := e.op(id)
-		require.That(t, op.State == "queued", id, op)
-		time.Sleep(50 * time.Millisecond)
-	}
-	e.requirePiInputs(t, inputs...)
+	op := e.submitNext(h, "next", "second")
+	require.That(t, op.State == "failed" && op.Reason == "writer_busy" && op.Seq == 8 && e.op("next") == op, op)
+	e.requirePiInputs(t, "first")
+	return op
 }
 
 func TestPiNextConfirmsThinkingAfterOvertakenRefresh(t *testing.T) {
@@ -110,7 +110,7 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 	// Unlink the FIFO so the retried snapshot can read idle normally.
 	path := filepath.Join(e.root, "entries-noise")
 	require.NoError(t, syscall.Mkfifo(path, 0600))
-	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "next", Intent: "next", Text: "/controller-late-start"})
+	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "next", Text: "/controller-late-start"})
 	var gate *os.File
 	waitFor(t, 3*time.Second, "preflight get_entries", func() bool {
 		gate, _ = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
@@ -122,6 +122,9 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "other settled" })
 	op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
 	require.That(t, op.State == "registered", op)
+	requireSubmitBusy(observer, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "overlap", Text: "not during preflight"})
+	abort := observer.wait(observer.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "next"}), nil)
+	require.That(t, abort != nil && abort.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, abort)
 	e.requirePiInputs(t, "first")
 	require.NoError(t, gate.Close())
 	err := e.w.wait(id, &op)
@@ -144,13 +147,14 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 func TestPiNextSettledBeforePromptACK(t *testing.T) {
 	e, h := warmRefreshFixture(t)
 	observer := recoveryPeer(t, e.fixture)
-	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "next", Intent: "next", Text: "/controller-before-ack"})
+	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "next", Text: "/controller-before-ack"})
 	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
 	ref := e.piControlRef(t)
 	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"own settlement"}`)
 	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "own settlement" })
 	op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
 	require.That(t, op.State == "send_attempting", op)
+	requireSubmitBusy(observer, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "overlap", Text: "not before ACK"})
 	e.control(t, ref, `{"type":"fixture_prompt_response","success":true,"data":{"disposition":"started"}}`)
 	err := e.w.wait(id, &op)
 	require.That(t, err == nil && op.State == "accepted", err, op)
@@ -165,63 +169,56 @@ func TestPiNextSurvivesOvertakenRefresh(t *testing.T) {
 	e.requirePiInputs(t, "first", "second")
 }
 
-// Persistent overtaking must not surface as a failure: the same operation
-// waits in the queue and is dispatched, once, after the noise stops.
-func TestPiNextWaitsWhileRefreshKeepsLosing(t *testing.T) {
+func TestPiNextRefusesPersistentRefreshNoise(t *testing.T) {
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "always")
-	op := e.submitNext(h, "next", "second")
-	require.That(t, op.State == "queued", op)
-	e.holdsQueued(t, "next", []string{"first"})
-	op = e.submitNext(h, "later", "third")
-	require.That(t, op.State == "queued", op)
+	op := e.requireWriterBusy(t, h)
 	e.noise(t, "0")
-	e.await(t, "next", "completed")
-	e.await(t, "later", "completed")
-	e.requirePiInputs(t, "first", "second", "third")
+	require.That(t, e.submitNext(h, "next", "second") == op, "idle replay retried failed preflight")
+	e.submitCompleted(t, h, e.pi, "later", "third")
+	require.That(t, e.op("next") == op, "fresh submit changed failed receipt")
+	e.requirePiDelivery(t, []string{"first", "third"})
 }
 
-func TestPiNextWaitingForRefreshCanBeCancelled(t *testing.T) {
+func TestPiNextRefusesNativeBusyWithoutObservedRun(t *testing.T) {
 	e, h := warmRefreshFixture(t)
-	e.noise(t, "always")
-	e.submitNext(h, "next", "second")
-	waitFor(t, 5*time.Second, "next queued", func() bool { return e.op("next").State == "queued" })
-	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "next"})
-	require.That(t, op.State == "cancelled", op)
-	e.noise(t, "0")
-	time.Sleep(300 * time.Millisecond)
-	require.That(t, e.op("next").State == "cancelled", e.op("next"))
+	gate := filepath.Join(e.root, "hold-controller-idle")
+	require.NoError(t, os.WriteFile(gate, nil, 0600))
+	op := e.requireWriterBusy(t, h)
+	waitFixtureMarker(t, 2*time.Second, "writer idle check", e.root, "controller-idle-probed")
+	require.NoError(t, os.Remove(gate))
+	m := e.w.snapshot(h).Meta
+	require.That(t, !m.Busy && len(m.PendingOperations) == 0, m)
+	e.w.fails(proto.CodeConflict, proto.MethodSessionSubmit, localInput(m, e.pi, "next", "changed"))
+	require.That(t, e.submitNext(h, "next", "second") == op, "conflict changed failed receipt")
 	e.requirePiInputs(t, "first")
 }
 
-// A run that starts between admission and the write queues the next input
-// instead of failing it; the settled run dispatches it exactly once.
-func TestPiNextQueuedWhenRunStartsBeforeWrite(t *testing.T) {
+// An unrelated run can start during the read, after admission. Its settlement
+// cannot restart a failed submission or grant ownership of that run.
+func TestPiNextRefusesRunStartingBeforeWrite(t *testing.T) {
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "run")
-	op := e.submitNext(h, "next", "second")
-	require.That(t, op.State == "queued", op)
-	e.holdsQueued(t, "next", []string{"first"})
-	e.settle(t)
-	e.await(t, "next", "completed")
-	e.requirePiInputs(t, "first", "second")
+	op := e.requireWriterBusy(t, h)
+	e.control(t, e.piControlRef(t), `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"unrelated run settled"}`)
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && s.Meta.Name == "unrelated run settled"
+	})
+	require.That(t, e.submitNext(h, "next", "second") == op, "unrelated settlement changed receipt")
+	e.submitCompleted(t, h, e.pi, "fresh", "second")
+	e.requirePiDelivery(t, []string{"first", "second"})
 }
 
-// A queue waiting only for its settlement timer has no wake-up once the
-// writer dies; it must stay recoverable through session.resumePending.
-func TestPiNextWaitingPausesWhenWriterExits(t *testing.T) {
+func TestPiNextFailedPreflightSurvivesWriterExit(t *testing.T) {
 	e, h := warmRefreshFixture(t)
 	e.noise(t, "always")
-	op := e.submitNext(h, "next", "second")
-	require.That(t, op.State == "queued", op)
-	pid, _ := e.piCalls(t)
-	require.That(t, pid > 1, "missing fake Pi PID", pid)
-	require.NoError(t, syscall.Kill(pid, syscall.SIGKILL)) // the fixture's own process
-	e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.QueuePaused })
-	require.That(t, e.op("next").State == "queued", e.op("next"))
-	e.requirePiInputs(t, "first")
+	op := e.requireWriterBusy(t, h)
+	e.control(t, e.piControlRef(t), `{"type":"fixture_exit"}`)
+	e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })
 	e.noise(t, "0")
-	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
-	e.await(t, "next", "completed")
-	e.requirePiInputs(t, "first", "second")
+	require.That(t, e.submitNext(h, "next", "second") == op && starts(t, e.root) == 1, "replay reopened writer")
+	e.requirePiInputs(t, "first")
+	e.submitCompleted(t, h, e.pi, "fresh", "second")
+	require.That(t, starts(t, e.root) == 2 && e.op("next") == op, "wrong writer count or prior receipt")
+	e.requirePiDelivery(t, []string{"first", "second"})
 }

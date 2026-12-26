@@ -74,7 +74,7 @@ func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 	require.NoError(t, db.Close())
 	restartEdge(t, &e)
 	m = coldEdge(t, e, m.LogicalID)
-	require.That(t, len(m.PendingOperations) == 0 && !m.QueuePaused && e.op("ordinary").Reason == "interrupted", m, e.op("ordinary"))
+	require.That(t, len(m.PendingOperations) == 0 && m.SwitchState == "" && e.op("ordinary").Reason == "interrupted", m, e.op("ordinary"))
 	for _, intent := range intents {
 		op := e.op("old-" + intent)
 		require.That(t, op.State == "acknowledged", op)
@@ -105,7 +105,7 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 }
 
 func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
-	for _, mode := range []string{"cold", "ack_cold", "ack_handle", "submit", "resume", "release"} {
+	for _, mode := range []string{"cold", "ack_cold", "ack_handle", "submit", "release"} {
 		t.Run(mode, func(t *testing.T) {
 			e, m := controllerPi(t)
 			e.submit(m.Session, e.pi, "old", "/controller-hold", "accepted")
@@ -118,7 +118,7 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 					e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "old"}, nil)
 				}
 				var release func()
-				if mode == "ack_handle" || mode == "submit" || mode == "resume" {
+				if mode == "ack_handle" || mode == "submit" {
 					release = daemon.HoldWriterCleanup(t, e.s, "secondary")
 				}
 				m = coldEdge(t, e, m.LogicalID)
@@ -131,8 +131,6 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 						e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "old"}, nil)
 					case "submit":
 						checkReconcileBlockedSecondary(t, e, m)
-					case "resume":
-						require.That(t, e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: m.Session}), nil) != nil, "missing refusal")
 					}
 				}
 			}
@@ -148,7 +146,7 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 			// Acknowledgement is not a dispatch permit. On an existing
 			// handle the independent idle proof is published asynchronously.
 			e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-				return !s.Meta.ReadOnly && slices.Contains(s.Meta.Intents, "next")
+				return !s.Meta.ReadOnly && s.Meta.SwitchState == ""
 			})
 			e.submitCompleted(t, m.Session, e.pi, "new", "fresh")
 			e.requirePiInputs(t, "/controller-hold", "fresh")
@@ -157,9 +155,10 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 }
 func checkReconcileBlockedSecondary(t *testing.T, e edgeFixture, m proto.SessionMeta) {
 	t.Helper()
-	v := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "must-not-send", Intent: "next", Text: "blocked"}
+	v := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "must-not-send", Text: "blocked"}
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
 	require.That(t, err != nil && err.Reason == "reconciliation_required", err)
+	e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.OperationID})
 }
 
 func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
@@ -204,7 +203,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 			restartEdge(t, &e)
 			m = coldEdge(t, e, m.LogicalID)
 			op := e.await(t, "in-flight", want)
-			require.That(t, (target != "pi" || op.Reason == "interrupted") && len(m.PendingOperations) == 0 && !m.QueuePaused && !m.ReadOnly, m, op)
+			require.That(t, (target != "pi" || op.Reason == "interrupted") && len(m.PendingOperations) == 0 && m.SwitchState == "" && !m.ReadOnly, m, op)
 			_, after := e.piCalls(t)
 			require.That(t, slices.Equal(after, inputs) && e.cxCount(t, "turn/start") == cx, "replayed on reopen")
 			e.submitCompleted(t, m.Session, r, "new", "fresh")

@@ -3,7 +3,7 @@
 
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 10
+export const PROTOCOL_VERSION = 11
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -68,8 +68,6 @@ export const Methods = {
   SessionHandoff: 'session.handoff',
   OperationsGet: 'operations.get',
   OperationsAcknowledge: 'operations.acknowledge',
-  SessionCancelPending: 'session.cancelPending',
-  SessionResumePending: 'session.resumePending',
 } as const
 export type Method = (typeof Methods)[keyof typeof Methods]
 
@@ -171,6 +169,7 @@ export interface Error {
   code: string
   message: string
   reason?: string
+  notDelivered?: boolean
 }
 
 export interface ReloadResult {
@@ -348,10 +347,7 @@ export interface SessionActions {
 export interface SessionMeta extends SessionInfo {
   actions?: SessionActions
   pendingOperations?: OperationStatus[]
-  queuedPreviews?: Record<string, QueuedPreview>
-  queuePaused?: boolean
   switchState?: string
-  intents?: string[]
   busy: boolean
   compacting: boolean
   model: ModelInfo
@@ -365,11 +361,6 @@ export interface SessionMeta extends SessionInfo {
   extensions?: ExtensionView[]
   git?: GitStatus
   messageCount: number
-}
-
-export interface QueuedPreview {
-  text?: string
-  imageCount?: number
 }
 
 export interface Dialog {
@@ -829,7 +820,6 @@ export interface SubmitParams {
   session: string
   routeId: string
   operationId: string
-  intent: 'next' | 'steer'
   text: string
   images?: Image[]
 }
@@ -841,7 +831,6 @@ export interface OperationRef {
 
 export interface OperationStatus {
   seq?: number
-  intent?: string
   nativeReceipt?: string
   operationId: string
   logicalId: string
@@ -849,6 +838,7 @@ export interface OperationStatus {
   routeId?: string
   thinking?: string
   reason?: string
+  notDelivered?: boolean
 }
 
 export interface SessionHandoffParams {

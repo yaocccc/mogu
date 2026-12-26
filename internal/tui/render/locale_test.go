@@ -53,14 +53,6 @@ func TestTranscriptCacheRebuildsOnLanguageChange(t *testing.T) {
 	require.Thatf(t, strings.Contains(en, " You ") && strings.Contains(zh, " 你 "), "cache reused rows across languages:\n%s\n%s", en, zh)
 }
 
-func TestQueuedCopyFollowsLanguage(t *testing.T) {
-	en := ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "queued text"}}, "alt+up · edit", 60, 9, testTheme()), "\n"))
-	mustHave(t, en, "You · queued", "alt+up · edit", "queued text")
-	require.Thatf(t, !han.MatchString(en), "English queue has Chinese copy:\n%s", en)
-	zh := ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "queued text"}}, "alt+up · 编辑", 60, 9, zhTheme()), "\n"))
-	mustHave(t, zh, "你 · 排队中", "alt+up · 编辑", "queued text")
-}
-
 func TestToolStatusCopyFollowsLanguage(t *testing.T) {
 	running := view.Item{ID: "g", Role: "tool", ToolName: "custom", Running: true}
 	empty := view.Item{ID: "g", Role: "tool", ToolName: "custom", HasResult: true}

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/stdiorpc"
@@ -581,6 +582,66 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		}
 		<-sub2.Done
 	})
+
+	for _, target := range []string{"first", "second"} {
+		t.Run("TargetEndsBeforeStopGate/"+target, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, b, sc, cleanup := setup(t)
+				defer cleanup()
+				start := func(op, intent string) (driver.RequestSubmission, string) {
+					t.Helper()
+					sub, err := b.StartRequest(t.Context(), driver.Input{OperationID: op, Intent: intent, Text: op}, nil)
+					if err != nil || sub.State != driver.RequestPending {
+						t.Fatalf("start %s: state=%v err=%v", op, sub.State, err)
+					}
+					msg := readWire(t, sc)
+					if msg["method"] != "session/prompt" {
+						t.Fatalf("expected prompt for %s, got %v", op, msg)
+					}
+					return sub, strconv.FormatUint(uint64(msg["id"].(float64)), 10)
+				}
+				sub, id := start("first", "next")
+				second, secondID := start("second", "steer")
+				var approval driver.Event
+				if target == "second" {
+					sub, id = second, secondID
+					if err := c.handleFrame(permFrame("srv-first", "first-tool")); err != nil {
+						t.Fatal(err)
+					}
+					c.mu.Lock()
+					ev := c.dequeueLocked()
+					c.mu.Unlock()
+					b.handleRPCEvent(ev)
+					approval = <-b.Events()
+					if approval.Kind != driver.ApprovalRequested || approval.OperationID != "first" {
+						t.Fatalf("expected first prompt's approval, got %+v", approval)
+					}
+				}
+
+				c.conn.AcquireGate()
+				stopped := make(chan error, 1)
+				go func() { stopped <- b.StopOperation(t.Context(), target, "") }()
+				synctest.Wait() // Stop is blocked at the native write gate.
+				if err := c.handleFrame([]byte(`{"jsonrpc":"2.0","id":` + id + `,"result":{"stopReason":"end_turn"}}`)); err != nil {
+					t.Fatal(err)
+				}
+				<-sub.Done
+				c.conn.ReleaseGate()
+				if err := <-stopped; !errors.Is(err, driver.ErrBusy) {
+					t.Fatalf("expected stale stop for %s, got %v", target, err)
+				}
+				if target == "second" {
+					if err := b.Answer(t.Context(), driver.Answer{Source: b.Source(), OperationID: "first", ID: approval.Dialog.ID, ItemID: approval.ItemID, ApproveOnce: true}); err != nil {
+						t.Fatalf("surviving approval: %v", err)
+					}
+					if msg := readWire(t, sc); msg["id"] != "srv-first" {
+						t.Fatalf("expected permission reply without cancel, got %v", msg)
+					}
+				}
+				start("third", "steer") // No stale cancel ahead of the next prompt.
+			})
+		})
+	}
 
 	// Stop retry regression: if the first stop fails while waiting on the write
 	// gate, approvals must stay blocked immediately, and a subsequent explicit

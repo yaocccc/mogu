@@ -4,7 +4,7 @@ import type { SessionMeta } from '@/protocol/types'
 import { type FakeSocket, bootTestPage, flush, items, snapshot } from './helpers'
 import { storageKey } from '@/lib/storage'
 import type { Tab } from '@/stores/sessions'
-import { URL, setup, routedMeta, declareModels, routeSetup, mountRouteStatus } from './sessions-helpers'
+import { URL, setup, routedMeta, declareModels, mountRouteStatus } from './sessions-helpers'
 
 it('starts on Home without creating a tab', async () => {
   const { sessions } = await bootTestPage()
@@ -190,24 +190,6 @@ describe('native owner actions', () => {
       expect(tab.staged).toEqual({ routeId: 'different' })
     } finally { w.unmount() }
   })
-
-  it('cancels a paused queue entry without resuming the queue', async () => {
-    const op = { logicalId: 'L', operationId: 'op', state: 'queued' }
-    const { tab, pending, reply } = await routeSetup({
-      queuePaused: true, pendingOperations: [op], queuedPreviews: { op: { text: 'pending' } },
-    })
-    const { mount } = await import('@vue/test-utils')
-    const { default: Queue } = await import('@/features/transcript/QueuedMessages.vue')
-    const w = mount(Queue, { props: { tab } })
-    try {
-      expect(w.findAll('[data-testid="queued-message"]').map(b => b.text())).toEqual(['pending'])
-      expect(w.find('[data-testid="queue-resume"]').exists()).toBe(true)
-      await w.get('[data-testid="queue-cancel"]').trigger('click')
-      expect((await reply(Methods.SessionCancelPending, { ...op, state: 'cancelled' })).params)
-        .toEqual({ session: 'h', operationId: 'op' })
-      expect(pending(Methods.SessionResumePending)).toBeUndefined()
-    } finally { w.unmount() }
-  })
 })
 
 describe('native handoff', () => {
@@ -228,8 +210,8 @@ describe('native handoff', () => {
     return {...env, tab, chooseRoute, submit}
   }
 
-  it('shows failed writer guidance on the working line only for the current receipt and intents', async () => {
-    const { tab } = await ready({ phase:'failed', error:'writer exited', switchState:'unknown', intents:['next'] })
+  it('shows failed writer guidance on the working line only for the current switch state', async () => {
+    const { tab } = await ready({ phase:'failed', error:'writer exited', switchState:'unknown' })
     const { mount } = await import('@vue/test-utils')
     const { default: WorkingLine } = await import('@/features/transcript/WorkingLine.vue')
     const { narrow } = await import('@/lib/media')
@@ -251,10 +233,10 @@ describe('native handoff', () => {
       tab.snapshot = snapshot('a', 2, [], { ...meta, switchState:'blocked' })
       await flush()
       expect(status()).toBe('Backend exited: writer exited')
-      tab.snapshot = snapshot('a', 3, [], { ...meta, switchState:'', intents:['steer'] })
+      tab.snapshot = snapshot('a', 3, [], { ...meta, switchState:'preparing' })
       await flush()
       expect(status()).toBe('Backend exited: writer exited')
-      tab.snapshot = snapshot('a', 4, [], { ...meta, switchState:'', intents:['next'] })
+      tab.snapshot = snapshot('a', 4, [], { ...meta, switchState:'' })
       await flush()
       expect(status()).toBe('Backend exited: writer exited · send a new message to continue')
     } finally {
@@ -265,7 +247,7 @@ describe('native handoff', () => {
   })
 
   it('rejects foreign backend routes on an existing session while allowing same-instance model switching', async () => {
-    const { store, tab, chooseRoute, sock, pending, reply, submit } = await ready({ busy: true, intents: ['steer', 'next'] })
+    const { store, tab, chooseRoute, sock, pending, reply, submit } = await ready()
     const { submit: send } = await import('@/features/composer/actions')
     const controls = await import('@/features/composer/state')
     controls.composer.previews[controls.previewKey(tab)] = { current: { id: 'm' }, models: [], thinking: '', routes: [source, sourceSecond, target] }
@@ -276,21 +258,21 @@ describe('native handoff', () => {
     expect(tab.staged).toEqual({})
     expect(controls.nextRoute(tab).route?.routeId).toBe(source.routeId)
 
-    // Same-instance model switching remains local to this tab and queues a next turn while busy.
+    // Same-instance model switching remains local to this tab and submits directly.
     expect(chooseRoute(tab, sourceSecond, 'low')).toBe(true)
     expect(controls.nextRoute(tab).route?.routeId).toBe(sourceSecond.routeId)
     expect(sock().sent.length).toBe(n)
     expect(tab.snapshot?.meta.activeRoute).toBe('pi:m')
 
     const sent = send(tab, 'same instance switch')
-    const q = { operationId: submit().operationId, logicalId: 'A', routeId: sourceSecond.routeId, state: 'queued', seq: 2 }
+    const op = { operationId: submit().operationId, logicalId: 'A', routeId: sourceSecond.routeId, state: 'send_attempting', seq: 2 }
     expect(pending(Methods.SessionSubmit)?.params).toMatchObject({
-      session: 'a', routeId: sourceSecond.routeId, thinking: 'low', intent: 'next',
+      session: 'a', routeId: sourceSecond.routeId, thinking: 'low',
     })
-    await reply(Methods.SessionSubmit, q)
+    await reply(Methods.SessionSubmit, op)
     expect(await sent).toBe(true)
     expect(tab.logicalId).toBe('A')
-    expect(store.pendingOperations(tab)).toEqual([q])
+    expect(store.pendingOperations(tab)).toEqual([op])
 
     // Switching back to the active route before sending continues on the original handle.
     expect(chooseRoute(tab, source)).toBe(true)
@@ -301,7 +283,7 @@ describe('native handoff', () => {
   it('restores draft and explains /handoff when the daemon rejects cross-instance submit with handoff_required', async () => {
     const { store, tab, reply, submit, ui } = await ready()
     const sending = store.send(tab.id, 'cross attempt')
-    const op = { operationId: submit().operationId, logicalId: 'A', state: 'failed', reason: 'handoff_required', seq: 4 }
+    const op = { operationId: submit().operationId, logicalId: 'A', notDelivered: true, state: 'failed', reason: 'handoff_required', seq: 4 }
     await reply(Methods.SessionSubmit, op)
     expect(await sending).toBe(false)
     expect(tab.draft).toBe('cross attempt')
@@ -435,7 +417,7 @@ describe('native handoff', () => {
     expect(tab.logicalId).toBe('A')
   })
 
-  it('preserves handoff target and metadata across a blocked send, session.new failure, post-create failure, reload, and queuedInput recovery', async () => {
+  it('preserves handoff target and metadata across a blocked send, session.new failure, post-create failure, reload, and receipt reconciliation', async () => {
     const first = await setup({}, true)
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\ncontinue'
     const drafted = first.store.openHandoffDraft({
@@ -494,8 +476,7 @@ describe('native handoff', () => {
     expect(reopened.draft).toBe(handoffText)
     expect(reopened.handoff).toBe(true)
 
-    // 3a. First submit fails with unknown outcome -> held in queuedInput with handoff=true, composer handoff cleared;
-    // receipt proving interrupted_unsent restores body + handoff=true via resolveQueued/restoreBody.
+    // Only a receipt proving non-delivery restores the handoff.
     await declareModels(reopened, [target])
     const lostSend = afterReload.store.send(reopened.id, handoffText)
     const submit1 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
@@ -507,13 +488,12 @@ describe('native handoff', () => {
     expect(reopened.handoff).toBeUndefined()
 
     const checkUnsent = afterReload.store.queryReceipt(reopened, submit1.operationId)
-    await afterReload.reply(Methods.OperationsGet, { operationId: submit1.operationId, logicalId: 'B', state: 'interrupted_unsent', seq: 2 })
+    await afterReload.reply(Methods.OperationsGet, { operationId: submit1.operationId, logicalId: 'B', notDelivered: true, state: 'interrupted_unsent', seq: 2 })
     await checkUnsent
     expect(reopened.draft).toBe(handoffText)
     expect(reopened.handoff).toBe(true)
 
-    // 3b. Next submit loses receipt completely -> recoverMissingInput restores body + handoff=true;
-    // explicit resend still carries handoff=true, and subsequent ordinary turn omits it.
+    // A lookup miss is not evidence of non-delivery.
     const missingSend = afterReload.store.send(reopened.id, handoffText)
     const submit2 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
     expect(submit2.handoff).toBe(true)
@@ -523,8 +503,11 @@ describe('native handoff', () => {
     const checkMissing = afterReload.store.queryReceipt(reopened, submit2.operationId)
     await afterReload.fail(Methods.OperationsGet, 'not_found')
     await checkMissing
-    const { recoverMissingInput } = await import('@/stores/queuedInput')
-    recoverMissingInput(reopened, submit2.operationId)
+    expect(reopened.draft).toBe('')
+    expect(reopened.handoff).toBeUndefined()
+    const checkAgain = afterReload.store.queryReceipt(reopened, submit2.operationId)
+    await afterReload.reply(Methods.OperationsGet, { operationId: submit2.operationId, logicalId: 'B', notDelivered: true, state: 'failed', reason: 'not_accepted' })
+    await checkAgain
     expect(reopened.draft).toBe(handoffText)
     expect(reopened.handoff).toBe(true)
 
@@ -566,14 +549,14 @@ describe('native handoff', () => {
   it('keeps a recovered handoff separate from an in-flight ordinary send', async () => {
     const env = await ready()
     const handoffText = '# Conversation Handoff\n\n## Current Request\n\nretry me'
-    // Queue the earlier handoff before sending another input.
+    // Start the handoff before sending another input.
     env.tab.draft = handoffText
     env.tab.handoff = true
     const firstSend = env.store.send(env.tab.id, handoffText)
     const firstReq = env.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
     expect(firstReq.handoff).toBe(true)
     expect(env.tab.handoff).toBeUndefined()
-    await env.reply(Methods.SessionSubmit, { operationId: firstReq.operationId, logicalId: 'A', state: 'queued', seq: 2 })
+    await env.reply(Methods.SessionSubmit, { operationId: firstReq.operationId, logicalId: 'A', state: 'send_attempting', seq: 2 })
     expect(await firstSend).toBe(true)
 
     // The ordinary image submit is in flight when the earlier input is recovered.
@@ -581,8 +564,8 @@ describe('native handoff', () => {
     expect(env.pending(Methods.SessionModels)).toBeUndefined()
     expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ images: [{ mimeType: 'image/png', data: 'AAAA' }] })
 
-    // Cancelling the earlier operation restores its handoff while the image submit is pending.
-    await env.reply(Methods.OperationsGet, { operationId: firstReq.operationId, logicalId: 'A', state: 'cancelled', seq: 3 })
+    // Rejection restores the first body without affecting the in-flight RPC.
+    env.sock().event('session.operationChanged', { operationId: firstReq.operationId, logicalId: 'A', notDelivered: true, state: 'failed', reason: 'not_accepted', seq: 3 })
     expect(env.tab.draft).toBe(handoffText)
     expect(env.tab.handoff).toBe(true)
 
@@ -608,7 +591,7 @@ describe('native handoff', () => {
     const first = await ready()
     first.chooseRoute(first.tab, sourceSecond)
     const sending = first.store.send(first.tab.id, 'first browser only')
-    const op = { operationId: first.submit().operationId, logicalId: 'A', state: 'queued', seq: 2 }
+    const op = { operationId: first.submit().operationId, logicalId: 'A', state: 'send_attempting', seq: 2 }
     await first.reply(Methods.SessionSubmit, op)
     await sending
     sessionStorage.clear()

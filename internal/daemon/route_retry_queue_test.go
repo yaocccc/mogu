@@ -3,7 +3,7 @@
 package daemon_test
 
 import (
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -14,17 +14,17 @@ import (
 func (p *piScenarioRun) retryAfterUpdateError() {
 	p.t.Helper()
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"error","error":{"role":"assistant","content":[{"type":"text","text":"Partial reply"}],"stopReason":"error","errorMessage":"temporary"}}}`)
-	if p.check("temporary error", piScenarioText("Partial reply")).Meta.QueuePaused {
-		p.t.Error("nested error paused the queue before retry")
-	}
+	s := p.check("temporary error", piScenarioText("Partial reply"))
+	require.That(p.t, s.Meta.Busy && p.op("run").State == "accepted", "nested diagnostic ended the turn")
+	require.That(p.t, !strings.Contains(stringify(s.Items), "temporary"), "private diagnostic exposed")
 }
 
 func (p *piScenarioRun) retryAfterFailedEnd() {
 	p.t.Helper()
 	p.emit(`{"type":"message_end","message":{"role":"assistant","content":"Partial reply","stopReason":"error","errorMessage":{"details":"private"}}}`)
-	if !p.check("temporarily failed", piScenarioText("Partial reply")).Meta.QueuePaused {
-		p.t.Error("failed run did not pause the queue before retry")
-	}
+	s := p.check("temporarily failed", piScenarioText("Partial reply"))
+	require.That(p.t, s.Meta.Busy && p.op("run").State == "accepted" && s.Items[len(s.Items)-1].Error,
+		"failed message must remain visible without settling the turn")
 }
 
 func (p *piScenarioRun) retrySucceeds() {
@@ -35,7 +35,7 @@ func (p *piScenarioRun) retrySucceeds() {
 	p.awaitOp("run", "completed")
 }
 
-func TestPiRetryQueue(t *testing.T) {
+func TestPiRetryPreservesDirectDelivery(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		for _, tc := range []struct {
 			name string
@@ -45,17 +45,19 @@ func TestPiRetryQueue(t *testing.T) {
 			{"failed-end", (*piScenarioRun).retryAfterFailedEnd},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
-				p := piScenarioFixture(t, "RetryQueue", i)
+				p := piScenarioFixture(t, "Retry", i)
 				p.hold()
-				next, err := p.submit("later", "next", "waiting after retry")
-				require.That(t, err == nil && next.State == "queued", err, next)
+				in := localInput(p.view.Meta, p.pi, "adjust", "before retry")
+				op := p.local(in)
+				require.That(t, op.State == "completed", op)
 				tc.emit(p)
+				require.That(t, p.op(in.OperationID) == op, "diagnostic changed prior receipt")
 				p.retrySucceeds()
 				s, _ := p.snapshot(p.w)
-				require.That(t, !s.Meta.QueuePaused, "successful retry left queue paused", s.Meta.PendingOperations)
-				p.awaitOp("later", "completed")
-				_, prompts := p.piCalls(t)
-				require.That(t, slices.Equal(prompts, []string{"/controller-hold", "waiting after retry"}), prompts)
+				require.That(t, !s.Meta.Busy && len(s.Meta.PendingOperations) == 0, s.Meta)
+				require.That(t, p.local(in) == op, "retry changed prior receipt")
+				p.submitCompleted(t, p.h, p.pi, "later", "after retry")
+				p.requirePiDelivery(t, []string{"/controller-hold", in.Text, "after retry"}, 1)
 			})
 		}
 	}

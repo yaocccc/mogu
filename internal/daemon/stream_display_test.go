@@ -124,7 +124,7 @@ func displayAttempt(t *testing.T, h *handle, id string) catalog.Operation {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = index.Close() })
 	h.s.index, h.s.ledger, h.s.ctx = index, index, ctx
-	h.routes.queue = InputQueue{global: &h.s.queueMemory}
+
 	h.routes.presentation.read = evidenceLoading // keep unrelated presentation reads off the mailbox
 	key := w.Source().Key
 	logical, _, err := index.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: "/fixture"})

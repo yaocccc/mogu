@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -84,23 +83,6 @@ func (h *handle) reconcileLifecycle() {
 	if h.routes.idle.wake != nil && !h.neutralIdleCandidate() {
 		h.endIdle()
 	}
-	busy := h.busy()
-	wasBusy := h.routes.wasBusy
-	h.routes.wasBusy = busy
-	if wasBusy && !busy && !h.routes.paused && !h.routes.inFlight() && h.routes.queue.len() > 0 {
-		if h.routes.writer != nil && h.routes.settle == nil {
-			if h.routes.writer.ExecutionPolicy().UnkeyedTurns || h.routes.writer.CanConfirmIdle() {
-				h.beginRouteSettlement(h.routes.writer, driver.NoTurnEvidence)
-			} else {
-				h.pumpRoute()
-			}
-		}
-	}
-	// Once settlement takes over, a later resume must not revive the preview.
-	routeBusy, _ := h.routeDisplayBusy()
-	if h.routes.paused || !routeBusy {
-		h.routes.live.pausePreview = false
-	}
 }
 
 // Derive presentation from current actor facts, commit the projection, update
@@ -123,7 +105,6 @@ func (h *handle) refreshPresentation() {
 
 func newHandle(s *Server, file, cwd string) *handle {
 	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]*transcriptWindow{}, last: time.Now(), modified: time.Now().UnixMilli()}
-	h.routes.queue = InputQueue{global: &s.queueMemory}
 	h.toolViewWake, h.arrived = make(chan struct{}, 1), make(chan struct{}, 1)
 	h.notificationGeneration = s.plugins.notificationGeneration()
 	h.snapshot.Items = []view.Item{}
@@ -240,8 +221,6 @@ func (h *handle) loop() {
 			h.retryAccepted()
 		case <-h.routes.settle.retryChan():
 			h.probeRouteSettlement()
-		case <-h.routes.preflightRetry.retryChan():
-			h.retryPreflight()
 		case <-tick:
 			h.expire()
 		}
@@ -286,15 +265,15 @@ func (h *handle) nextAlarm() time.Time {
 // outlives its last subscriber only by ColdGrace (open-to-subscribe gap,
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
-	return !h.routes.hasDebt() && !h.routes.mutating() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
+	return !h.routes.hasDebt() && !h.routes.mutating() && h.routes.writer == nil && !h.routes.inFlight() && !running(h.phase) && len(h.subs) == 0
 }
 
 // coldReopenable reports whether a handle owns no live writer, pending open,
-// queued or in-flight work, unsettled debt, cleanup fence, mutation barrier, or
+// in-flight work, unsettled debt, cleanup fence, mutation barrier, or
 // unpublished draft, so openLogical may safely retire and reopen it.
 func (h *handle) coldReopenable() bool {
 	r := &h.routes
-	return !running(h.phase) && r.writer == nil && r.opening == "" && !r.hasWork() && !r.hasDebt() && !r.writeFenced() && !r.mutating() && h.creation == nil
+	return !running(h.phase) && r.writer == nil && r.opening == "" && !r.inFlight() && !r.hasDebt() && !r.writeFenced() && !r.mutating() && h.creation == nil
 }
 
 // Drop the projection cache when the last reader leaves, including forced closes.
@@ -399,7 +378,8 @@ func (h *handle) holding() bool {
 // the process or the index either, but requests keep their order behind both
 // and see the outcome. A request past the bound is refused here. False
 // means the actor is gone, as for a job it never took.
-func (h *handle) deliver(p *peer, id uint64, size int, lost error, run func()) bool {
+func (h *handle) deliver(p *peer, f proto.Frame, lost error, run func()) bool {
+	id, size := f.ID, len(f.Params)
 	h.parkMu.Lock()
 	gone := h.parkClosed
 	full := len(h.parked) >= maxParkedCalls || h.parkedBytes+size > rpcReadLimit
@@ -416,7 +396,7 @@ func (h *handle) deliver(p *peer, id uint64, size int, lost error, run func()) b
 		if h.gracefulExit.Load() {
 			err = logicalUnavailable("binding_closing")
 		}
-		p.reply(id, nil, err)
+		p.reply(id, nil, admissionError(f.Method, err))
 	default:
 		select {
 		case h.arrived <- struct{}{}:

@@ -55,7 +55,7 @@ func TestExecutionPolicyEOF(t *testing.T) {
 			}
 			require.NoError(t, w.Close())
 			reviewGuardPost(t, h) // EOF
-			require.That(t, r.paused && r.releasing(w) == tc.released && r.cleanupFenced == tc.fenced, h.phase, r.cleanupFenced)
+			require.That(t, r.sending == nil && r.releasing(w) == tc.released && r.cleanupFenced == tc.fenced, h.phase, r.cleanupFenced)
 			if tc.released {
 				reviewGuardPost(t, h)
 			}

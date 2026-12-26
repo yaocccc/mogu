@@ -5,7 +5,7 @@ import { getTab, send, sessionAction } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { attachmentsOf, updateImages } from './state'
+import { attachmentsOf } from './state'
 
 import { MAX_IMAGE_BYTES, totalBytes } from './images'
 
@@ -13,26 +13,20 @@ export function warnImageLimit() {
   toast('warning', t('Images are limited to 8 MiB in total', '图片总大小不能超过 8 MiB'))
 }
 
-export async function submit(tab: Tab, text: string, behavior?: 'steer'): Promise<boolean> {
+export async function submit(tab: Tab, text: string): Promise<boolean> {
   if (getTab(tab.id) !== tab) return false
   const id = tab.id
   const attachments = attachmentsOf(id)
-  // Returned inputs must stay recoverable even when the combined draft is too large.
   if (totalBytes(attachments) > MAX_IMAGE_BYTES) {
     warnImageLimit()
     return false
   }
-  const images = attachments.map(({ data, mimeType }) => ({ data, mimeType }))
-  if (!text.trim() && !images.length) return false
+  if (!text.trim() && !attachments.length) return false
   if (tab.sending) {
     toast('warning', t('The previous message is still being sent', '上一条消息仍在发送'))
     return false
   }
-  // Remove only these attachments, not later edits or returned queue entries.
-  const detach = () => {
-    if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))
-  }
-  return send(id, text, { images: images.length ? images : undefined, behavior, onSubmit: detach })
+  return send(id, text, { images: attachments })
 }
 
 function compactGrant(tab: Tab | null, instructions: string) {

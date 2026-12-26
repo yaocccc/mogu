@@ -23,7 +23,7 @@ func TestAgyTurnUsageWire(t *testing.T) {
 	c.snapshot(h)
 	submit := func(op, text string) {
 		st := callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: h, OperationID: op, RouteID: route.RouteID, Thinking: "high", Intent: "next", Text: text,
+			Session: h, OperationID: op, RouteID: route.RouteID, Thinking: "high", Text: text,
 		})
 		require.That(t, st.State == "send_attempting", st)
 	}

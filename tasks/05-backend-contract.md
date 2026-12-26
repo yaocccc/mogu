@@ -15,7 +15,7 @@ Adapters interpret native behavior. The daemon uses that evidence to decide admi
 ## Acceptance
 
 - [ ] Both backends pass contract tests and architecture guards. Verify per-input settings. Writer or catalog failures must not dispatch an input on a different model or retry an uncertain delivery.
-- [ ] Use isolated `make test` checks covering `TestExecutionPolicySnapshot`, [per-input dispatch tests](../internal/daemon/queue_unified_test.go), `TestPiDuplicateHistoryIdle` and `TestIdleProbeObservesActivityGeneration`. Verify dispatch counts, order and side effects.
+- [ ] Use isolated `make test` checks covering `TestExecutionPolicySnapshot`, [per-input dispatch tests](../internal/daemon/direct_admission_test.go), `TestPiDuplicateHistoryIdle` and `TestIdleProbeObservesActivityGeneration`. Verify dispatch counts, order and side effects.
 - [ ] Update the [backend guide](../docs/backends.md) and its Chinese mirror. Compare the core changes needed to add a backend before and after. If complexity does not decrease, keep the contract and document the counterexample.
 
 References: [Architecture](../docs/architecture.md) · [Testing](../docs/testing.md)

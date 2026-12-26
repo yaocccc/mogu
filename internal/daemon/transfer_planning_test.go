@@ -10,28 +10,19 @@ func TestHandoffStatusWhileIdle(t *testing.T) {
 	h := newHandle(&Server{}, "", "")
 	h.logicalID, h.availability = "l", "available"
 	h.routes.presentation = presentationCache{key: presentationKey{id: "l"}, read: evidenceCurrent}
-	h.routes.paused = true
-	sw, intents := h.routePresentation()
-	require.That(t, sw == "" && len(intents) == 0, "initial check", sw, intents)
+	require.That(t, h.routePresentation() == "", "initial check", h.routePresentation())
 	h.routes.presentation.verdict = evidenceAllowed
-	if sw, _ := h.routePresentation(); sw != "" {
-		t.Fatal("empty paused queue looked blocked", sw)
-	}
-	enqueueInputs(t, &h.routes.queue, &routeInput{})
-	if sw, _ := h.routePresentation(); sw != "blocked" {
-		t.Fatal("paused queue", sw)
-	}
-	h.routes.paused = false
-	if sw, _ := h.routePresentation(); sw != "waiting" {
-		t.Fatal("waiting queue", sw)
-	}
+	require.That(t, h.routePresentation() == "", "idle owner looked blocked")
+	h.routes.sending = &routeInput{}
+	require.That(t, h.routePresentation() == "preparing", h.routePresentation())
+	h.routes.sending.op.State = "send_attempting"
+	require.That(t, h.routePresentation() == "dispatching", h.routePresentation())
+	h.routes.sending = nil
 	h.availability = "missing"
-	if sw, intents := h.routePresentation(); sw != "blocked" || len(intents) != 0 {
-		t.Fatal("missing owner", sw, intents)
-	}
+	require.That(t, h.routePresentation() == "blocked", "missing owner")
 	h.availability = "available"
 	h.routes.presentation.verdict = evidenceBlocked
-	if sw, _ := h.routePresentation(); sw != "blocked" {
+	if sw := h.routePresentation(); sw != "blocked" {
 		t.Fatal("lost actual block", sw)
 	}
 }

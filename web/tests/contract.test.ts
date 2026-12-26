@@ -45,6 +45,24 @@ describe('wire contract with the Go definitions', () => {
     expect(wire.NoticeCodes).toEqual(goConsts(go, 'Notice'))
   })
 
+  it('excludes daemon input queues from RPC v11', () => {
+    expect(wire.PROTOCOL_VERSION).toBe(11)
+    expect(Object.values(wire.Methods)).not.toContain('session.cancelPending')
+    expect(Object.values(wire.Methods)).not.toContain('session.resumePending')
+    expectTypeOf<Extract<keyof wire.SubmitParams | keyof wire.OperationStatus, 'intent'>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<keyof wire.SessionMeta, 'intents' | 'queuePaused' | 'queuedPreviews'>>().toEqualTypeOf<never>()
+  })
+
+  it('exposes optional non-delivery proof on errors and receipts', () => {
+    type Proof = { notDelivered?: boolean }
+    expectTypeOf<Pick<wire.Error, 'notDelivered'>>().toEqualTypeOf<Proof>()
+    expectTypeOf<Pick<wire.OperationStatus, 'notDelivered'>>().toEqualTypeOf<Proof>()
+    for (const name of ['Error', 'OperationStatus']) {
+      const fields = go.split(`type ${name} struct {`)[1]?.split('\n}')[0]
+      expect(fields).toMatch(/\bNotDelivered\s+bool\s+`json:"notDelivered,omitempty"`/)
+    }
+  })
+
   it('maps session.submit and session.handoff RPC types', () => {
     expectTypeOf<wire.MethodParams['session.submit']>().toEqualTypeOf<wire.SubmitParams>()
     expectTypeOf<wire.MethodResults['session.submit']>().toEqualTypeOf<wire.OperationStatus>()
@@ -53,10 +71,10 @@ describe('wire contract with the Go definitions', () => {
     expectTypeOf<keyof wire.EventPayloads>().toEqualTypeOf<wire.EventName>()
 
     const input = {
-      session: 'live', routeId: 'opaque', operationId: 'attempt', intent: 'next', text: 'example',
+      session: 'live', routeId: 'opaque', operationId: 'attempt', text: 'example',
     } satisfies wire.MethodParams['session.submit']
     const result = {
-      operationId: input.operationId, logicalId: 'logical', state: 'queued', seq: 2, routeId: input.routeId,
+      operationId: input.operationId, logicalId: 'logical', state: 'accepted', seq: 2, routeId: input.routeId,
     } satisfies wire.MethodResults['session.submit']
     void result
   })

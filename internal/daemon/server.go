@@ -77,7 +77,6 @@ type Config struct {
 const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
-	queueMemory     atomic.Int64
 	idle            idleQueue
 	contexts        contextCache
 	routeCleanup    map[*execution.Session]string
@@ -447,7 +446,7 @@ func (s *Server) serveWS(c *websocket.Conn, wire messageConn, device string) {
 		}
 		var f proto.Frame
 		if kind != websocket.MessageText || json.Unmarshal(data, &f) != nil || f.ID == 0 || f.Method == "" {
-			p.reply(f.ID, nil, problem(proto.CodeBadRequest, "invalid request frame"))
+			p.reply(f.ID, nil, admissionError(f.Method, problem(proto.CodeBadRequest, "invalid request frame")))
 			continue
 		}
 		select {
@@ -584,6 +583,18 @@ func wireErr(err error) *proto.Error {
 	}
 	return &proto.Error{Code: proto.CodeBackend, Message: err.Error()}
 }
+
+// admissionError is only for refusals before a submission is handed off.
+// A missing receipt after registration is never proof of non-delivery.
+func admissionError(method string, err error) error {
+	if method != proto.MethodSessionSubmit || err == nil {
+		return err
+	}
+	e := *wireErr(err)
+	e.NotDelivered = true
+	return &e
+}
+
 func (p *peer) reply(id uint64, v any, err error) {
 	p.send(replyMessage(id, v, err))
 }
@@ -862,6 +873,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		if err = s.dispatchSession(p, f); err == nil {
 			return
 		}
+		err = admissionError(f.Method, err)
 	}
 	p.reply(f.ID, result, err)
 }
@@ -907,7 +919,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		return s.sessionToolView(p, f)
 	case proto.MethodSessionSummary:
 		return s.sessionSummary(p, f)
-	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSubmit,
+	case proto.MethodSessionSubmit,
 		proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
 		routed = true
 	case proto.MethodSessionCompact, proto.MethodSessionFork, proto.MethodSessionHandoff, proto.MethodSessionCommands:
@@ -948,8 +960,8 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	if routed {
 		gone = problem(proto.CodeNotFound, "session closed")
 	}
-	call.gone = gone
-	if h != nil && h.deliver(p, call.ID, len(call.Params), gone, func() {
+	call.gone = admissionError(f.Method, gone)
+	if h != nil && h.deliver(p, call.Frame, call.gone, func() {
 		if checkTail {
 			if err := h.checkActionTarget(call.ref.Target); err != nil {
 				p.reply(call.ID, nil, err)

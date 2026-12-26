@@ -55,22 +55,21 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 	return f
 }
 
-// Never wait on a catalog miss to turn an ineligible steer into an
-// eligible one. Its target could be gone or replaced by then.
-func TestUnsupportedInputSkipsModelLookup(t *testing.T) {
+func TestIneligibleDirectInputSkipsModelResolution(t *testing.T) {
 	d := drivertest.New(drivertest.Config{Kind: "pi"})
 	f := newCatalogActor(t, d)
-	f.h.file = ""
-	for _, tc := range []struct{ intent, code string }{
-		{"steer", proto.CodeUnavailable},
-		{"followUp", proto.CodeBadRequest},
-	} {
-		v := &proto.SubmitParams{OperationID: "fresh", RouteID: "uncached", Intent: tc.intent, Text: "no write"}
-		f.h.routeRequest(f.p, sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionSubmit}, submit: v})
-		got := f.replies()[1]
-		require.That(t, got != nil && got.Code == tc.code, tc.intent, got)
-	}
-	require.That(t, d.Counts().NativeSends == 0 && f.h.routes.queue.len() == 0, d.Counts())
+	h := f.h
+	h.file = ""
+	h.routes.turns = map[string][]catalog.Operation{"turn": {{ID: "active"}}}
+	v := &proto.SubmitParams{OperationID: "fresh", RouteID: "uncached", Text: "no write"}
+	// An incapable active writer rejects even an uncached target as busy.
+	err := h.submitInput(f.p, sessionCall{submit: v}, nil)
+	require.That(t, err == driver.ErrBusy, err)
+	h.routes.turns = nil
+	v.Text = ""
+	err = h.submitInput(f.p, sessionCall{submit: v}, nil)
+	require.That(t, err != nil && wireErr(err).Code == proto.CodeBadRequest, err)
+	require.That(t, d.Counts().NativeSends == 0 && h.routes.sending == nil, d.Counts())
 }
 
 type retryCatalogDriver struct {
@@ -120,7 +119,7 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 		ID: "sent", LogicalID: h.logicalID, Route: dir.rows[0].RouteID, Intent: "next",
 	}, []byte("once"))
 	require.NoError(t, err)
-	j := &routeInput{op: op, member: h.nativeRef, route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}}
+	j := &routeInput{op: op, member: h.nativeRef, route: dir.rows[0], v: proto.SubmitParams{Text: "once"}}
 	r.sending = j
 	d.Plan(op.ID, drivertest.Script{AfterWrite: drivertest.Gate{Err: driver.ErrClosed}})
 	h.writeBound(j, r.writer)
@@ -135,13 +134,13 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, r.writer == nil && r.sending == j && saved.State == "send_attempting", saved)
 	err = h.submitInput(f.p, sessionCall{submit: &proto.SubmitParams{
-		OperationID: "fresh", Intent: "next", Text: "fresh", RouteID: dir.rows[0].RouteID,
+		OperationID: "fresh", Text: "fresh", RouteID: dir.rows[0].RouteID,
 	}}, nil)
-	require.That(t, err != nil && wireErr(err).Reason == "binding_closing", err, r.queue.len())
-	require.That(t, r.cleanupFenced && r.queue.len() == 0 && d.Counts().NativeSends == 1, d.Counts())
+	require.That(t, err != nil && wireErr(err).Reason == "binding_closing", err)
+	require.That(t, r.cleanupFenced && r.sending == j && d.Counts().NativeSends == 1, d.Counts())
 }
 
-func TestPiRetryCatalogAfterResume(t *testing.T) {
+func TestPiFreshSubmissionAfterBusyAndWriterExit(t *testing.T) {
 	ctx := t.Context()
 	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}
 	h := newCatalogActor(t, d).h
@@ -149,34 +148,39 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 	dir, err := h.s.catalogFor(ctx, h.state.Cwd, h.source, r.writer, h.source)
 	require.NoError(t, err)
 	require.That(t, len(dir.rows) == 1, dir.rows)
-	j := &routeInput{op: catalog.Operation{ID: "retry", LogicalID: h.logicalID, Route: dir.rows[0].RouteID, Intent: "next"},
-		member: h.nativeRef, route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}, bytes: 4}
+	newInput := func(id string) *routeInput {
+		route := dir.rows[0]
+		return &routeInput{
+			op:     catalog.Operation{ID: id, LogicalID: h.logicalID, Route: route.RouteID, Intent: "next"},
+			member: h.nativeRef, route: route, v: proto.SubmitParams{Text: "once"},
+		}
+	}
+	j := newInput("busy")
 	require.NoError(t, h.registerInput(ctx, j, []byte("once")))
-	require.That(t, r.preparing(j) && j.preflightBackoff == 0 && !r.queuedHeadPreparing(), j.op)
+	require.That(t, r.preparing(j), j.op)
 	nextCodexPost(t, h)() // initial model check
 	nextCodexPost(t, h)() // busy preflight
-	require.That(t, r.queue.len() == 1 && r.queue.head() == j && j.preflightBackoff > 0, j.op)
-	// Another actor event can wake the head before its timer fires. A
-	// second busy reply must neither replace that timer nor lose the head.
-	wake := r.preflightRetry
-	h.pumpRoute()
-	require.That(t, wake != nil && r.queuedHeadPreparing() && r.sending == j)
-	nextCodexPost(t, h)() // live directory
-	nextCodexPost(t, h)() // still busy
-	require.That(t, r.preflightRetry == wake && r.queue.len() == 1 && r.queue.head() == j)
-	h.retryPreflight()
-	old := nextCodexPost(t, h) // retry's directory, not yet delivered
-	require.That(t, r.queuedHeadPreparing(), j.op)
+	failed, err := idx.Operation(ctx, j.op.ID)
+	require.NoError(t, err)
+	require.That(t, r.sending == nil && failed.State == "failed" && failed.Reason == "writer_busy", failed)
+
+	// Hold a fresh submission's directory result until after writer replacement.
+	stale := newInput("stale")
+	require.NoError(t, h.registerInput(ctx, stale, []byte("once")))
+	old := nextCodexPost(t, h)
+	require.That(t, r.preparing(stale), stale.op)
 	require.NoError(t, d.first.Close())
 	nextCodexPost(t, h)() // EOF
 	nextCodexPost(t, h)() // release confirmed after ErrUnconfirmedExit
-	require.That(t, r.writer == nil && !r.cleanupFenced && r.paused && r.queue.len() == 1 && r.queue.head() == j, j.op)
-	h.retryPreflight()
-	require.That(t, d.Counts().NativeSends == 0, d.Counts())
+	require.That(t, r.writer == nil && !r.cleanupFenced && r.sending == nil && d.Counts().NativeSends == 0, d.Counts())
+	interrupted, err := idx.Operation(ctx, stale.op.ID)
+	require.NoError(t, err)
+	require.That(t, interrupted.State == "failed" && interrupted.Reason == "writer_closed", interrupted)
+	j = newInput("replacement")
 	accepted, ack := make(chan struct{}, 1), make(chan struct{})
 	d.Plan(j.op.ID, drivertest.Script{AfterAccept: drivertest.Gate{Entered: accepted, Release: ack}})
-	require.NoError(t, h.resumeQueue(func() error { return idx.CheckTail(ctx, h.logicalID) }))
-	for r.sending == j && j.op.State == "queued" {
+	require.NoError(t, h.registerInput(ctx, j, []byte("once")))
+	for r.preparing(j) {
 		nextCodexPost(t, h)()
 	}
 	require.That(t, r.epoch == 2 && r.sending == j && j.dispatch == dispatchAwaitReceipt && j.op.State == "send_attempting", j.op)

@@ -70,10 +70,9 @@ func TestTranscriptCoalescedPatches(t *testing.T) {
 	require.That(t, tab.snapshot.Items[3].Source == "source-label")
 }
 
-func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
+func TestSendClearsAtOnceEchoesAndSendsWhileBusy(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	tb.snapshot.Meta.Intents = []string{"next", "steer"}
 	tb.editor.SetValue("urgent")
 	cmd := m.update(key(tea.KeyEnter))
 	require.That(t, tb.editor.Value() == "" && tb.echo != nil, "editor not cleared or no echo")
@@ -83,12 +82,11 @@ func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 	drain(t, m, cmd)
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.Thatf(t, p.Intent == "next" && p.OperationID != "" && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
+	require.Thatf(t, p.OperationID != "" && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
 	first := p.OperationID
-	tb.snapshot.Meta.Intents = []string{"steer"}
-	press(t, m, key(tea.KeyEnter, tea.ModAlt))
+	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.Intent == "steer" && p.OperationID != "" && p.OperationID != first && p.RouteID == tb.snapshot.Meta.ActiveRoute && p.Thinking == tb.snapshot.Meta.ActiveThinking && p.Speed == "" && tb.editor.Value() == "", p)
+	require.That(t, p.OperationID != "" && p.OperationID != first && p.RouteID == tb.snapshot.Meta.ActiveRoute && p.Thinking == tb.snapshot.Meta.ActiveThinking && p.Speed == "" && tb.editor.Value() == "", p)
 	press(t, m, key(tea.KeyEscape))
 	expect(t, d, proto.MethodSessionAbort, nil)
 }
@@ -116,11 +114,12 @@ func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 	noRequest(t, d)
 	require.Thatf(t, !tb.sending && tb.echo == nil && tb.editor.Value() == "newer" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
 	mustContain(t, m, "结果未知", "未自动重发")
-	d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}
-	})
+	require.That(t, m.canReviewReceipts(tb) && tb.editor.Value() == "newer", "unconfirmed input bypassed receipt review")
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}))
 	tb.editor.SetValue("again")
 	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionSubmit, nil)
+	noRequest(t, d)
 	require.That(t, tb.editor.Value() == "" && len(tb.uncertain) == 2, "ambiguous backend error must not insert or overwrite uncertain input")
 }
 
@@ -320,7 +319,7 @@ func TestSlashCloseDoesNotTreatItselfAsDraft(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.editor.SetValue("/close")
-	drain(t, m, m.send(false))
+	drain(t, m, m.send())
 	var ref proto.SessionRef
 	expect(t, d, proto.MethodSessionUnsubscribe, &ref)
 	require.That(t, ref.Session == "a" && m.byHandle("a") == nil, ref, len(m.tabs))
@@ -395,7 +394,7 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 			if scenario == "staged" {
 				m.routeLevel(tb, "low")
 			}
-			_ = m.send(false) // no prompt can have reached the daemon yet
+			_ = m.send() // no prompt can have reached the daemon yet
 			other := view.Item{ID: "other", Role: "user", Text: draft, Images: []view.Image{imgA}}
 			switch scenario {
 			case "staged":
@@ -411,10 +410,8 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 			tb.settleEcho()
 			m.dropConnection()
 			require.That(t, len(tb.uncertain) == 1, "lost the unconfirmed prompt")
-			for id := range tb.uncertain {
-				m.recoverInput(tb, id)
-			}
-			require.That(t, tb.editor.Value() == draft && slices.Equal(tb.images, []view.Image{imgA}))
+			require.That(t, !m.canReviewReceipts(tb), "offered offline recovery")
+			require.That(t, tb.editor.Value() == "" && len(tb.images) == 0)
 		})
 	}
 }
@@ -424,13 +421,13 @@ func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
 	seedDraft(m)
 	tb := m.cur
 	tb.setDraft("hello")
-	_ = m.send(false)
+	_ = m.send()
 	require.That(t, tb.creating && tb.echo != nil && tb.echo.from < 0)
 	tb.snapshot.Items = append(tb.snapshot.Items, view.Item{Role: "user", Text: "hello"})
 	tb.settleEcho()
 	require.That(t, tb.echo != nil, "a setup-time message retired the prompt")
 	tb.session, tb.logicalID = "n", "n"
-	m.submitStep(tb, turnSettings{route: "fixture"}, "next", "hello", "hello", nil)
+	m.submitStep(tb, tb.echo)
 	tb.settleEcho()
 	require.That(t, tb.echo != nil, "a subscription-time message retired the prompt")
 	noQueuedRequest(t, d)

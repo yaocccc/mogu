@@ -72,7 +72,7 @@ func TestCodexSessionNames(t *testing.T) {
 		s := e.newEdgeSession(e.cx, "create-cx-handoff")
 		edited := strings.Replace(draft.Text, "# Conversation Handoff", "Context summary", 1) + "Continue on Codex"
 		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: s.Session, RouteID: e.cx, OperationID: "first-handoff", Text: edited, Intent: "next", Handoff: true,
+			Session: s.Session, RouteID: e.cx, OperationID: "first-handoff", Text: edited, Handoff: true,
 		})
 		require.That(t, op.State == "accepted", op)
 		e.await(t, "first-handoff", "completed")

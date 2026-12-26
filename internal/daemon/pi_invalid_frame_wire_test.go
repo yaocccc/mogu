@@ -18,7 +18,7 @@ const afterInvalidPiEvent = `{"type":"message_update","assistantMessageEvent":{"
 func waitAfterInvalidFrame(t *testing.T, w *wire, h string) proto.SessionMeta {
 	t.Helper()
 	s := w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		require.That(t, s.Meta.Phase == proto.PhaseLive && !s.Meta.QueuePaused && len(s.Meta.Dialogs) == 0, s.Meta.Phase, s.Meta.Error)
+		require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.SwitchState != "unknown" && s.Meta.SwitchState != "blocked" && len(s.Meta.Dialogs) == 0, s.Meta.Phase, s.Meta.Error)
 		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "after invalid frame"
 	})
 	require.That(t, s.Meta.Busy, "malformed event settled the turn")
@@ -46,6 +46,7 @@ func TestPiInvalidFrameWire(t *testing.T) {
 		}
 	}
 	require.That(t, warnings == 1, "missing or repeated frame warning", warnings)
+	requireSubmitBusy(w, w.submitParams(i, "not our turn"))
 	f.control(t, i, `{"type":"agent_settled"}`)
 	w.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	q := w.submitParams(i, "after invalid frame")
@@ -91,7 +92,7 @@ func TestPiOversizedFrameWire(t *testing.T) {
 		return op.State == "accepted" && op.Reason == "terminal_unknown"
 	})
 	after := e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.QueuePaused && e.s.SessionRefreshIdle(h) && len(s.Items) == 3 && s.Items[2].Text == "recovered"
+		return !s.Meta.Busy && s.Meta.SwitchState == "unknown" && e.s.SessionRefreshIdle(h) && len(s.Items) == 3 && s.Items[2].Text == "recovered"
 	})
 	require.That(t, after.Meta.BindingEpoch == before.Meta.BindingEpoch && after.Meta.MessageCount == 3 &&
 		after.Items[0].Text == "seed" && after.Items[1].Text == "/controller-hold" && after.Items[2].Role == "assistant", "history did not recover in place")

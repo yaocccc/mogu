@@ -165,8 +165,8 @@ func TestForkFileOpenFailure(t *testing.T) {
 	noQueuedRequest(t, d)
 	require.That(t, !child.draftOnly() && child.editor.Value() == "child draft")
 	// A late receipt must still restore only the source's unsent input.
-	drain(t, m, event(m, proto.EventSessionOperationChanged, proto.OperationStatus{LogicalID: "a", OperationID: input.OperationID, State: "cancelled"}))
-	require.That(t, src.editor.Value() == "original\n\nsource draft" && child.editor.Value() == "child draft" && m.cur == child)
+	drain(t, m, event(m, proto.EventSessionOperationChanged, proto.OperationStatus{LogicalID: "a", OperationID: input.OperationID, State: "failed", NotDelivered: true, Reason: "not_accepted"}))
+	require.That(t, src.editor.Value() == "original" && child.editor.Value() == "child draft" && m.cur == child)
 }
 
 func TestForkButtonHiddenWhereCovered(t *testing.T) {

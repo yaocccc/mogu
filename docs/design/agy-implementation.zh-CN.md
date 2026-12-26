@@ -42,7 +42,7 @@
 | 落点 | 实施内容及原因 |
 | --- | --- |
 | `backend/agy/driver.go`、`history.go` | `driver.Driver` 的 `Namespace`、`Models`、`Discover`、`ReadHistory`、`Open`；稳定 `NativeKey` 和存储作用域，严格区分不可用、鉴权失败和确实缺失。冷读与写者分别实现，防止历史页创建进程 |
-| `backend/agy/client.go`、`binding.go` | `driver.Binding`、`WriteBarrier`、按需 `ExecutionPolicyProvider`；单会话、单写者、单在途。分开等待写屏障、原生回执、结算及进程释放，清理失败保留围栏 |
+| `backend/agy/client.go`、`binding.go` | `driver.Binding`、`WriteBarrier`、按需 `ExecutionPolicyProvider`；每个会话一个写者，按 RPC ID 区分重叠提示。分开等待写屏障、原生回执、结算及进程释放，清理失败保留围栏 |
 | `backend/agy/models.go` | 仅在有依据时实现 `Driver.Models` 与可选 `LiveCatalog`。冻结选路，先模型后思考并二次验证；要求 `RequireVerifiedSettings` 和 `Input.ConfirmSettings` 的路径有测试。切换后不沿用旧档位、额度或能力 |
 | `backend/agy/events.go`、`dialog.go` | 把更新变成有归属的 `driver.Event`，区分增量、快照、回放；验证工具、终态和反向请求。只有可靠关联、可无损表达的交互才实现 `Responder`；其余拒绝或取消 |
 | `backend/agy/contract_test.go` | 用独立种子存储运行未修改的 [drivertest.RunContract](../../internal/daemon/driver/drivertest/contract.go)，补充失败、并发、取消、读回和证据丢失测试。必须覆盖冷读种子、精确恢复、接收和停止、独立新建、重复关闭、关闭后未写、确实不存在 |
@@ -57,7 +57,7 @@
 
 1. 在隔离环境中用假驱动和假进程覆盖 D。确认基础证据和契约后，以独立可审查的变更新增 `internal/daemon/backend/agy.go` 和 `internal/daemon/backend/tooldefs/agy/tools.json`。只注册显式工厂，不设 `Implicit` 或 `Detect`；`Check`、参数白名单和 `storage` 只做授权范围内的本地检查，`IndexPolicy` 仅开放已验证权限。未证明的工具不放进 `Tools`，不置 `CustomNames`。空工具展示声明不等于可禁用工具。
 2. 验证 `mogud.json` 的 `backends`、`--backend-bin`、`--backend-root`、`--backend-arg`、`mogud doctor` 及缺程序、错误版本、未认证和不兼容配置。无安全根目录映射时明确拒绝覆盖，不改真实 HOME。工厂按标识排序，新项可能改变 `cmd/mogud/init.go` 中的位置；检查 `TestInitInteractive` 和 `TestFactoryFiles`，保留既有默认值与可选组合，不用名称特判修复序号。
-3. 优先只增加通用端到端测试。核对 `internal/tui/operations.go`、`owner_actions.go`、`web/src/features/composer/actions.ts` 和 `web/src/stores/sessions.ts` 的空意图、只读、切换实例和断线行为。只有现有能力字段被客户端误用时才改共享展示逻辑。无需改变 RPC v8；若发现新公共语义，另提方案，不附带实施。
+3. 优先只增加通用端到端测试。核对 `internal/tui/operations.go`、`owner_actions.go`、`web/src/features/composer/actions.ts` 和 `web/src/stores/sessions.ts` 的直接发送、只读、切换实例和断线行为。只有现有能力字段被客户端误用时才改共享展示逻辑。无需改变 RPC v11；若发现新公共语义，另提方案，不附带实施。
 4. 首次启用须有维护者提供的、经允许取得的版本化验收证据，至少涵盖真实普通轮次、长任务、拒答、取消、权限暂停、错误、重开及历史一致性。自动测试只用夹具。通过后更新双语接入、配置、使用与限制文档，列出已验证版本和不可用能力；安装新版本后先复核证据。已有 Pi、Codex 配置不变的运行结果应不变。
 
 **出口：** A–D 有可复核的通过记录。任一回归先停止新建和新投递，不强杀未知写者，不删除原生库、索引或投递围栏。若已有真实会话，保留可读取其身份和账本的版本，不把移除工厂或回滚到不认识新身份的二进制当成无损回退。
@@ -69,7 +69,7 @@
 | 审批、表单、MCP | 原生一次性选项可精确匹配，撤销与抢答只有一次结果，持久选项和无法表达的表单不放行；问答注入还需 M。测试回环 Host、Origin、写者隔离、启动失败撤销、关闭后拒绝 |
 | 富内容和工具 | 文本与公开思考不串流；媒体类型、大小、模型能力和历史读回一致；工具参数、结果、Diff、父子关联可验证。未证明的子任务只展示、不提供控制；工具禁用需原生生效证据 |
 | 用量和命令 | 分别验证上下文、单轮统计、费用、账户额度和 Dashboard 来源；不可跨实例复用。命令逐个审查副作用。压缩须有独立开始/结束和历史校验，不能拿磁盘维护命令替代 |
-| 高级会话 | 逐项验证引导的当轮归属、分叉点及独立冷开、原生改名事件和删除授权。跨实例交接分别验证来源公开记录、目标预算、脱敏、`handoff.maxBytes` 与失败不重发 |
+| 高级会话 | 逐项验证重叠提示的独立 RPC 结果、分叉点及独立冷开、原生改名事件和删除授权。跨实例交接分别验证来源公开记录、目标预算、脱敏、`handoff.maxBytes` 与失败不重发 |
 
 ## 故障矩阵与验证命令
 
@@ -81,7 +81,7 @@
 | 已写新建但回复丢失；新建后设置失败 | 身份不明时保留 `create_unknown` 与创建围栏，不猜绑定；只有确定从未尝试创建才报 `ErrCreateNotWritten` |
 | 切模型重置思考、更新乱序、设置确认失败、未支持媒体或命令 | 未确认前零次提示；版本变化不误确认新选择。用冻结的选项完成设置和确认之后才写入提示 |
 | 同 `operationId` 双提交；短写、超时、EOF；接收后落账失败 | 最多一次提示。确未写 `NotWritten`，明确拒收 `Rejected`，可能送达则 `Unknown` 和 `ErrDeliveryUnknown`；有接收证据只重试落账，不重新投递 |
-| 结束早于回执、无开始的结束、旧代事件、原生运行失败、超过两分钟的任务 | 不串轮，不把运行失败当未接收；有证据才结算一次，缺证据不放行队尾。长轮次不依赖无限延长提交超时 |
+| 结束早于回执、无开始的结束、旧代事件、原生运行失败、超过两分钟的任务 | 不串轮，不把运行失败当未接收；有证据才结算一次，缺证据不放行后续写入。长轮次不依赖无限延长提交超时 |
 | 写屏障前后停止、待审批时取消、旧取消晚到、后台仍忙、清理失败 | 取消不抢先于提示写入，不命中下一轮；待决请求不挂死。不确定不回收，未确认退出时保留 `cleanupFenced`，不出现第二写者 |
 | 进程/daemon 在各持久化边界退出，重启后两端查询和确认 | 核对 `interrupted_unsent`、`unknown`、`accepted` 加 `terminal_unknown` 三类，零自动重发。无独立证明时人工确认也不能清除尾部栅栏（`operations.tail_fenced`） |
 | 两实例同库、不同库同 ID；Pi、Codex、第三实例切换；两个客户端同时操作 | 同一存储中的同一原生会话仅有一个写者，旧代无效。活动所有者不随下次选择改变；订阅不保活、退订不停任务、抢答恰一次。跨实例未经授权时零次目标创建 |
@@ -112,9 +112,9 @@ Start with P0. Use only isolated HOME, MOGU_STATE_DIR, PI_CODING_AGENT_DIR, CODE
 
 Work autonomously through authorized, unblocked phases in order. For P1 first reproduce a minimal failure, then build a bounded bidirectional stdio fixture and transport tests, with no linked factory. Record the first failure. If any of A–C lacks proof, finish only authorized independent fixture work and report the exact missing contract, counterexample and smallest next evidence; do not ship a simulated driver. Do not read vendor SQLite through catalog, start a writer to read history, create hidden model sessions, fake turn IDs or acceptance, patch around tests, or automatically resend. If only terminal prompt results exist, submit the neutral interface proposal for separate approval before changing shared contracts.
 
-When gates pass, implement P2 within internal/daemon/backend/agy/ and run the unchanged drivertest.RunContract. Keep one writer per verified native identity and one ordinary prompt at a time. Keep cold history separate, validate model then thinking and confirm settings before the prompt, correlate source/epoch/sequence and release the write barrier before waiting. Preserve creation and operation fences, unknown delivery and independent idle/release evidence. Close idempotently and fail closed on uncertain cleanup. Default unsupported actions off, including by omission of optional interfaces. Never enable steering, cross-instance handoff, native mutation or question injection merely because a method exists.
+When gates pass, implement P2 within internal/daemon/backend/agy/ and run the unchanged drivertest.RunContract. Keep one writer per verified native identity and correlate overlapping prompts independently. Keep cold history separate, validate model then thinking before starting a turn, avoid settings changes during injection, correlate source/epoch/sequence and release the write barrier before waiting. Preserve creation and operation fences, unknown delivery and independent idle/release evidence. Close idempotently and fail closed on uncertain cleanup. Default unsupported actions off, including by omission of optional interfaces. Never enable cross-instance handoff, native mutation or question injection merely because a method exists.
 
-For P3 prove client behavior with fixtures, then register only an explicit factory in internal/daemon/backend/agy.go and supply internal/daemon/backend/tooldefs/agy/tools.json when eligible. Preserve defaults, Pi and Codex histories and behavior, RPC v8, and capability-driven TUI/Web. No backend/provider literals outside the adapter boundary. No public protocol change or P4 feature without separate scope and evidence. Verify fault ordering, counts, side effects, client reconnects and three-backend isolation. Use the repository's targeted make test workflow, race and boundary checks, and bilingual documentation validation. Never weaken assertions or replace a failed run with a silent retry.
+For P3 prove client behavior with fixtures, then register only an explicit factory in internal/daemon/backend/agy.go and supply internal/daemon/backend/tooldefs/agy/tools.json when eligible. Preserve defaults, Pi and Codex histories and behavior, RPC v11, and capability-driven TUI/Web. No backend/provider literals outside the adapter boundary. No public protocol change or P4 feature without separate scope and evidence. Verify fault ordering, counts, side effects, client reconnects and three-backend isolation. Use the repository's targeted make test workflow, race and boundary checks, and bilingual documentation validation. Never weaken assertions or replace a failed run with a silent retry.
 
 Report changed files, evidence and remaining gaps per gate, first failures, exact tests and outcomes, untested scenarios, release decision and safe rollback. Do not claim live support from fixtures. Do not commit, deploy or enable anything without explicit authorization.
 ```

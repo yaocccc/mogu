@@ -1,11 +1,9 @@
-import { markRaw, reactive, watch } from 'vue'
+import { reactive, watch } from 'vue'
 import { once } from '@/lib/once'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
-import { discoverCommands, getTab, isDraft, sessionAction, sessions, type Tab } from '@/stores/sessions'
-import { attachmentKey, draftImagesReset, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
-import { returned } from '@/stores/queuedInput'
-import { localId } from '@/lib/id'
+import { discoverCommands, isDraft, sessionAction, sessions, type Tab } from '@/stores/sessions'
+import { attachmentKey, draftImagesReset, editorImages, forgetSessionImages, memoryImages, updateImages, type Attachment } from '@/stores/attachments'
 import { nativeSpeeds, nextRoute, rememberSpeed } from '@/stores/routes'
 import { loadPreview, previewKey, previews } from '@/stores/modelPreviews'
 import type { FastRow } from './models'
@@ -16,8 +14,7 @@ import { t } from '@/lib/i18n'
 export const composer = reactive({
   /** Tab whose model panel is open, or "". */
   panelTab: '',
-  /** Image attachments per tab id (kept until a send succeeds). */
-  attachments: {} as Record<string, Attachment[]>,
+  attachments: editorImages,
   /** Only the current live owner's explicit discovery result. */
   commands: {} as Record<string, Command[]>,
   previews,
@@ -29,16 +26,7 @@ export function attachmentsOf(id: string | undefined): Attachment[] {
   return (id && composer.attachments[id]) || []
 }
 
-export { attachmentKey, forgetSessionImages, loadPreview, previewKey, nextRoute }
-
-export function updateImages(tab: Tab, list: Attachment[]) {
-  const raw = list.map(a => markRaw(a))
-  composer.attachments[tab.id] = raw
-  const key = attachmentKey(tab)
-  if (!key) return
-  if (raw.length) memoryImages.set(key, raw)
-  else memoryImages.delete(key)
-}
+export { attachmentKey, forgetSessionImages, loadPreview, previewKey, nextRoute, updateImages }
 
 export function nativeSpeedRow(tab: Tab | null, { route, speed } = nextRoute(tab)): FastRow | null {
   if (!tab || !route?.speeds?.length) return null
@@ -101,13 +89,6 @@ export const installComposerState = once(() => {
 
   // Another daemon: its session handles and commands are not the old one's.
   onReset(drop)
-  watch(returned, () => {
-    for (const [id, images] of Object.entries(returned)) {
-      const tab = getTab(id)
-      if (tab && images.length) updateImages(tab, [...attachmentsOf(id), ...images.map(i => ({...i, id:localId('img'), name:'image', size:Math.floor(i.data.replace(/=+$/, '').length * 3/4)}))])
-      delete returned[id]
-    }
-  })
   // Move images before a new draft can claim the old key, even in the same tick.
   watch(() => sessions.tabs.map(tab => [tab.id, attachmentKey(tab)] as const), (rows, prev) => {
     const previous = new Map(prev)

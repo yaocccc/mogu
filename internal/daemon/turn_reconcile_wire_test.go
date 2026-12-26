@@ -4,12 +4,15 @@ package daemon_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -41,17 +44,15 @@ func TestAcceptedIndexWriteFence(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	daemon.InstallAcceptedWriteFailure(e.s)
-	v := proto.SubmitParams{Session: m.Session, Intent: "next", Text: "once", RouteID: e.cx, OperationID: "write-failure"}
-	for _, method := range []string{proto.MethodSessionSubmit, proto.MethodSessionResumePending, proto.MethodSessionSubmit} {
-		er := e.w.wait(e.w.send(method, v), nil)
-		require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", method, er)
-		v.OperationID = "new"
-	}
+	v := proto.SubmitParams{Session: m.Session, Text: "once", RouteID: e.cx, OperationID: "write-failure"}
+	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
+	require.That(t, er != nil && er.Code == proto.CodeUnknown && er.Reason == "reconciliation_required", er)
+	checkReconcileBlocked(t, e, m.Session)
 	e.await(t, "write-failure", "completed")
 	require.That(t, e.cxCount(t, "turn/start") == 1, "unexpected send")
 }
 func TestReconcileCodexRestart(t *testing.T) {
-	for _, mode := range []string{"completed", "missing", "ack_first", "cleanup_pending", "cleanup_pending_submit"} {
+	for _, mode := range []string{"completed", "missing", "ack_first", "cleanup_pending_submit"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := discoveredCodex(t, e)
@@ -81,7 +82,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 				e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"}, nil)
 			}
 			var release func()
-			if mode == "cleanup_pending" || mode == "cleanup_pending_submit" {
+			if mode == "cleanup_pending_submit" {
 				release = daemon.HoldWriterCleanup(t, e.s, "cx")
 			}
 			o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
@@ -90,18 +91,11 @@ func TestReconcileCodexRestart(t *testing.T) {
 			if release != nil {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 				release()
-				if mode == "cleanup_pending_submit" {
-					checkReconcileBlocked(t, e, h)
-				} else {
-					er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
-					require.That(t, er != nil && er.Reason == "reconciliation_required", er)
-				}
+				checkReconcileBlocked(t, e, h)
 				e.await(t, "tail", "completed")
 			}
 			if mode == "missing" {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
-				er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
-				require.That(t, er != nil && er.Reason == "reconciliation_required", er)
 				checkReconcileBlocked(t, e, h)
 				ackAndWaitForWritable(t, e, h)
 			}
@@ -116,9 +110,10 @@ func TestReconcileCodexRestart(t *testing.T) {
 
 func checkReconcileBlocked(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
-	p := proto.SubmitParams{Session: h, RouteID: e.cx, OperationID: "blocked", Intent: "next", Text: "blocked"}
+	p := proto.SubmitParams{Session: h, RouteID: e.cx, OperationID: "blocked", Text: "blocked"}
 	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, p), nil)
 	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", er)
+	e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: p.OperationID})
 }
 func ackAndWaitForWritable(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
@@ -128,10 +123,20 @@ func ackAndWaitForWritable(t *testing.T, e edgeFixture, h string) {
 }
 func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
+	// Repeated acknowledgement can trigger another idle probe if the
+	// previous one raced cleanup. Polling with submit would risk dispatch.
+	idx, err := catalog.Open(e.cfg.StateDir, backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	logical := e.w.snapshot(h).Meta.LogicalID
 	waitFor(t, 5*time.Second, "idle proof releases acknowledged submit", func() bool {
-		er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
-		require.That(t, er == nil || er.Reason == "reconciliation_required", er)
-		return er == nil
+		err := idx.CheckTail(t.Context(), logical)
+		require.That(t, err == nil || errors.Is(err, catalog.ErrUnresolved), err)
+		if err != nil {
+			ack := callResult[proto.OperationStatus](e.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
+			require.That(t, ack.State == "acknowledged", ack)
+		}
+		return err == nil
 	})
 	op := e.op("tail")
 	require.That(t, op.State == "acknowledged", op)
