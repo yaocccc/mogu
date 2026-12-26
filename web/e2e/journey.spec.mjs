@@ -103,7 +103,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   // The last text can arrive before settlement. Rename requires an idle writer.
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   await send(page, '/name Journey source')
-  await page.getByTestId('history-row').filter({ hasText: 'Journey source' }).waitFor({ timeout: 10000 })
+  await page.getByTestId('active-row').filter({ hasText: 'Journey source' }).waitFor({ timeout: 10000 })
   await send(page, '/mogu-big')
   const bash = page.locator('[data-testid="tool-card"][data-tool="bash"]').filter({ hasText: 'fixture-big-output' })
   await bash.last().waitFor({ timeout: 15000 })
@@ -148,7 +148,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.getByText('ANSWER {"value": "banana"}').first().waitFor({ timeout: 10000 })
 
   // ---- fork from the first turn: the fork is viewed, the source untouched ----
-  const entries = page.getByTestId('session-entry')
+  const entries = page.getByTestId('active-entry')
   const viewedTitle = () => page.locator('[data-testid="active-entry"][data-active="true"] [data-testid="active-title"]').innerText().catch(() => '')
   await input(page).fill('SOURCE_DRAFT')
   // Scrolling implicitly for hover doesn't stop tail-following. Read back
@@ -217,7 +217,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
 
   // ---- a second page on the same session sees the same conversation ----
   const second = await site.open()
-  await second.page.getByTestId('history-row').filter({ hasText: 'Journey source' }).first().click()
+  await second.page.locator('.mg-sidebar-entry').filter({ hasText: 'Journey source', hasNotText: '[1]' }).first().click()
   await userMessage(second.page, '/mogu-big').waitFor({ timeout: 15000 })
   await send(page, 'FROM_PAGE_ONE')
   await second.page.getByText('FROM_PAGE_ONE').first().waitFor({ timeout: 15000 })

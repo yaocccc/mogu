@@ -10,7 +10,7 @@ defineProps<{
 </script>
 
 <template>
-  <!-- In the drawer only the direct close button occupies the end of the row. -->
+  <!-- On touch, menu triggers are reached by long press; direct plugin actions stay tappable. -->
   <span
     class="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-1 opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 has-[[aria-expanded=true]]:pointer-events-auto has-[[aria-expanded=true]]:opacity-100 max-md:pointer-events-auto max-md:opacity-100"
     :class="menu && 'max-md:pointer-events-none!'"

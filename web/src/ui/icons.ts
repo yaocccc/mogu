@@ -18,6 +18,7 @@ export const icons: Record<string, string[]> = {
   'chevron-down': ['M6 9l6 6 6-6'],
   'chevron-right': ['M9 6l6 6-6 6'],
   message: ['M8 18l-5 3 1.5-5A7 7 0 0 1 3 12V9a6 6 0 0 1 6-6h6a6 6 0 0 1 6 6v3a6 6 0 0 1-6 6z'],
+  'folder-plus': ['M12 19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v3', 'M18 14v8M14 18h8'],
   folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
   settings: [
     'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
@@ -39,6 +40,7 @@ export const icons: Record<string, string[]> = {
   trash: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6'],
   edit: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z'],
   fork: ['M6 3v6a6 6 0 0 0 6 6h6', 'M15 12l3 3-3 3', 'M6 21v-6'],
+  sliders: ['M3 6h18M3 12h18M3 18h18', 'M9 3v6M15 9v6M7 15v6'],
   search: ['M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M21 21l-4.3-4.3'],
   dots: ['M5 12h.01', 'M12 12h.01', 'M19 12h.01'],
   back: ['M19 12H5', 'M11 18l-6-6 6-6'],

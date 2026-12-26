@@ -158,19 +158,16 @@ test('every theme: the main screen', async () => {
     await useTheme(page, id)
     const look = await page.evaluate(() => {
       const s = getComputedStyle(document.documentElement)
-      const logo = document.querySelector('[data-testid="project-button"] svg use, [data-testid="project-setup"] svg use')
-      const accent = document.createElement('span').style
-      accent.color = s.getPropertyValue('--mg-accent').trim()
+      const toggle = document.querySelector('[data-testid="project-button"] svg, [data-testid="project-setup"] svg')
       const icon = document.querySelector('link[rel="icon"]').href
       return {
         bg: getComputedStyle(document.body).backgroundColor, hl: s.getPropertyValue('--mg-hl-keyword').trim(),
-        scroll: s.getPropertyValue('--mg-scroll').trim(), logo: getComputedStyle(logo).fill, accent: accent.color,
-        drawn: logo.getBBox().width > 0, favicon: decodeURIComponent(icon).includes(s.getPropertyValue('--mg-accent').trim()),
+        scroll: s.getPropertyValue('--mg-scroll').trim(), drawn: toggle.getBBox().width > 0,
+        favicon: decodeURIComponent(icon).includes(s.getPropertyValue('--mg-accent').trim()),
       }
     })
     assert.ok(look.hl && look.scroll, id + ' tokens')
-    assert.ok(look.drawn && look.favicon, id + ' project mark and tinted favicon')
-    assert.equal(look.logo, look.accent, id + ' project logo follows the palette')
+    assert.ok(look.drawn && look.favicon, id + ' grouping icon and tinted favicon')
     backgrounds.add(look.bg)
     await shot(page, 'theme-' + id)
   }
@@ -203,7 +200,7 @@ test('thin scrollbars: transcript, sidebar and a code block, light and dark, pho
   const { context, page, errors } = await open(visible, site.base, { width: 1280, height: 480 }, { clock: true })
   await chat(page, 'scroll 10')
   await page.getByTestId('recent-load-more').click()
-  await page.getByTestId('history-row').nth(9).waitFor()
+  await page.getByTestId('history').locator('li').nth(9).waitFor()
   // The fixture conversation has a code block; give it a line too long to
   // fit (DOM only, for the picture) and scroll it a little sideways.
   const pre = page.getByTestId('transcript').locator('.md pre').first()

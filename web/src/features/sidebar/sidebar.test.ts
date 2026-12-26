@@ -39,6 +39,37 @@ describe('project selection', () => {
 })
 
 describe('Sidebar component', () => {
+  it('shows one row per session and exposes new drafts even in empty projects', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'Tools', cwd: '/p' }, { name: 'Docs', cwd: '/docs' }])
+    const w = await mountSidebar()
+    env.sock().event('sessions.live', { sessions: [live('h', '/ask', 'waiting', { logicalId: 'ask', title: 'Question' })] })
+    await env.reply(Methods.SessionsList, { sessions: [sum('/ask', { logicalId: 'ask', name: 'Question' }), sum('/old', { name: 'Earlier' })] })
+    await nextTick()
+    const top = w.get('[data-testid="sidebar-top"]')
+    expect(top.find('[data-testid="daemon-button"]').exists()).toBe(true)
+    expect(top.find('[data-testid="hide-sidebar"]').exists()).toBe(false)
+    expect(top.get('[data-testid="open-resume"]').attributes('aria-label')).toBe('Resume a session')
+    expect(w.findAll('.mg-sidebar-entry')).toHaveLength(2)
+    expect(w.get('[data-testid="active"]').text()).toContain('Question')
+    expect(w.get('[data-testid="active-row"]').find('[data-testid="history-more"]').exists()).toBe(true)
+    expect(w.get('[data-testid="recent-list"]').text()).toContain('Earlier')
+    await w.get('[data-testid="project-button"]').trigger('click')
+    document.querySelector<HTMLButtonElement>('[data-testid="group-project"]')!.click()
+    await nextTick()
+    const { loadPref } = await import('@/stores/prefs')
+    expect(loadPref('sidebar.groupBy', '')).toBe('project')
+    expect(w.findAll('[data-testid="project-toggle"]').map(el => el.text())).toEqual(['Tools', 'Docs'])
+    expect(w.find('[data-testid="projects-add"]').exists()).toBe(true)
+    env.sessions.startDraft()
+    env.sessions.activeTab.value!.draft = 'keep this'
+    await w.findAll('[data-testid="project-new-session"]')[1].trigger('click')
+    expect(env.sessions.activeTab.value).toMatchObject({ cwd: '/docs', draft: 'keep this' })
+    expect(w.findAll('[data-testid="project-toggle"]').filter(t => t.attributes('aria-expanded') === 'true')
+      .map(t => t.text())).toEqual(['Docs'])
+    w.unmount()
+  })
+
   it('publishes whole recent pages, retaining known titles through a pending refresh', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
@@ -59,11 +90,12 @@ describe('Sidebar component', () => {
       live('h2', '/active', 'working', { title: 'In progress' }),
     ] })
     await flush()
-    expect(titles()).toEqual(['In progress'])
+    expect(titles()).toEqual([])
+    expect(w.get('[data-testid="active"]').text()).toContain('In progress')
     env.sock().event('sessions.live', { sessions: [] })
     const warm = { ...cold, titlesPending: false, sessions: [cold.sessions[0], { ...cold.sessions[1], firstMessage: 'Resolved' }] }
     await refresh()
-    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ projectCwd: '/p' })
+    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cwd: '' })
     await env.reply(Methods.SessionsList, warm)
     expect(titles()).toEqual(['Known', 'Resolved'])
     await refresh()
@@ -156,11 +188,10 @@ describe('Sidebar component', () => {
     expect(count()).toBe(22)
     env.workspace.setCwd('/other')
     await nextTick()
-    expect(count()).toBe(0)
+    expect(count()).toBe(22)
     await vi.advanceTimersByTimeAsync(200)
-    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ projectCwd: '/other' })
-    await env.reply(Methods.SessionsList, first)
-    expect(count()).toBe(5)
+    expect(env.pending(Methods.SessionsList)).toBeUndefined()
+    expect(count()).toBe(22)
     w.unmount()
   })
 
@@ -174,7 +205,7 @@ describe('Sidebar component', () => {
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
     const w = await mountSidebar()
     const { ui, closeLayer } = await import('@/stores/ui')
-    const params = { projectCwd: '/p', indexed: true, limit: 20 }
+    const params = { cwd: '', indexed: true, limit: 20 }
     expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
     const owner = { source: status === 'waiting' ? 'other' : undefined, availability: 'available', nativeDelete }
     const running = sum(file, { ...owner, logicalId, name: status === 'waiting' ? '' : 'In progress' })
@@ -201,9 +232,9 @@ describe('Sidebar component', () => {
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     await button.trigger('click')
     const assertRunning = async () => {
-      const matches = history.findAll('li').filter(li => li.text().includes('In progress'))
+      const matches = w.findAll('[data-testid="active-row"], [data-testid="history-row"]').filter(li => li.text().includes('In progress'))
       expect(matches).toHaveLength(1)
-      expect(matches[0].get('[data-testid="session-entry"]').attributes('title')).toBe(file || running.logicalId)
+      expect(matches[0].get('[data-testid="active-entry"]').attributes('title')).toBe(file || logicalId || running.cwd)
       expect(matches[0].attributes('data-state')).toBe(status)
       const more = matches[0].find('[data-testid="history-more"]')
       expect(more.exists()).toBe(true)
@@ -214,7 +245,7 @@ describe('Sidebar component', () => {
       closeLayer()
     }
     await assertRunning()
-    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(21)
+    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(20)
     expect(button.text()).toBe('Load more')
     const collapse = '[data-testid="recent-collapse"]'
     expect(w.get(collapse).text()).toBe('Show less')
@@ -233,7 +264,7 @@ describe('Sidebar component', () => {
     await env.reply(Methods.SessionsList, { sessions: [running, idle], total: 22 })
     await assertRunning()
     expect(history.text()).toContain('Later idle')
-    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(22)
+    expect(w.findAll('[data-testid="history-row"]')).toHaveLength(21)
     expect(w.find(collapse).exists()).toBe(false)
     expect(button.text()).toBe('Show less')
     expect(button.get('svg').classes()).toContain('rotate-180')
@@ -265,7 +296,8 @@ describe('Sidebar component', () => {
     await nextTick()
     const waiting = () => w.findAll('[data-testid="active-row"][data-state="waiting"]')
     expect(waiting().map(row => row.get('[data-testid="active-title"]').text())).toEqual(['First question', 'Second approval'])
-    expect(waiting().map(row => row.get('[data-testid="active-title"] + [data-testid="waiting-mark"]').text())).toEqual(['?', '?'])
+    expect(waiting().every(row => !row.find('[data-testid="history-time"]').exists())).toBe(true)
+    expect(waiting().map(row => row.get('span + [data-testid="row-status"] [data-testid="waiting-mark"]').attributes('title'))).toEqual(['Waiting for an answer', 'Waiting for an answer'])
     env.sock().event('sessions.live', { sessions: [first, { ...second, status: 'idle' }, hidden] })
     await nextTick()
     expect(waiting()).toHaveLength(1)
@@ -279,7 +311,7 @@ describe('Sidebar component', () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
     const w = await mountSidebar()
     const list = env.pending(Methods.SessionsList)!
-    expect(list.params).toMatchObject({ projectCwd: '/home/u/proj' })
+    expect(list.params).toMatchObject({ cwd: '' })
     env.sock().event('sessions.live', {
       sessions: [live('h1', '/s/child.jsonl', 'working'), live('h2', '/s/root.jsonl', 'waiting'), live('h3', '', 'working', { cwd: '/home/u/proj', title: 'Fresh run' })],
     })
@@ -287,20 +319,22 @@ describe('Sidebar component', () => {
       sessions: [sum('/s/child.jsonl', { parentFile: '/s/root.jsonl', name: 'Child' }), sum('/s/root.jsonl', { name: 'Root' }), sum('/s/idle.jsonl', { name: 'Idle' })],
     })
     await nextTick()
-    const rows = w.findAll('[data-testid="history-row"]')
-    expect(rows.map((r) => [r.find('[data-testid="history-title"]').text(), r.attributes('data-depth'), r.attributes('data-state')])).toEqual([
-      ['Root', '0', 'waiting'],
+    const rows = w.findAll('[data-testid="active-row"]')
+    expect(rows.map(r => [r.get('[data-testid="active-title"]').text(), r.attributes('data-depth'), r.attributes('data-state')])).toEqual([
       ['Child', '1', 'working'],
-      ['Idle', '0', ''],
+      ['Root', '0', 'waiting'],
+      ['Fresh run', '0', 'working'],
     ])
-    expect(rows[0].text()).toContain('?')
-    expect(rows[1].find('.mg-sweep').exists()).toBe(true)
-    expect(rows[2].find('.mg-sweep').exists()).toBe(false)
-    expect(rows[2].text()).not.toContain('?')
-    expect(w.find('[data-testid="history-live"]').text()).toContain('Fresh run')
+    expect(rows[1].get('[data-testid="waiting-mark"]').attributes('title')).toBe('Waiting for an answer')
+    expect(rows[0].find('[data-testid="active-spinner"]').exists()).toBe(true)
+    const idle = w.get('[data-testid="history-row"]')
+    expect(idle.get('[data-testid="history-title"]').text()).toBe('Idle')
+    expect(idle.attributes('data-depth')).toBe('0')
+    expect(idle.find('.mg-sweep').exists()).toBe(false)
+    expect(idle.find('[data-testid="active-spinner"], [data-testid="waiting-mark"]').exists()).toBe(false)
     // Live work joins ACTIVE in the background, without a separate "Open" group.
     expect(w.text()).not.toMatch(/\bOpen\b|已打开/)
-    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Active', 'Recent'])
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['In progress', 'Idle'])
     expect(w.findAll('[data-testid="active-row"]').map(r => r.attributes('data-state'))).toEqual(['working', 'waiting', 'working'])
     // RECENTS is paged: its heading shows no count.
     expect(w.find('[data-testid="recent-count"]').exists()).toBe(false)
@@ -313,10 +347,10 @@ describe('Sidebar component', () => {
     env.sessions.openSession({ session: 'h2', file: '/s/root.jsonl', cwd: '/home/u/proj' })
     await nextTick()
     const merged = w.findAll('[data-testid="history-row"]')
-    expect(merged).toHaveLength(3)
+    expect(merged).toHaveLength(1)
     expect(merged.some((r) => r.classes().includes('bg-selected'))).toBe(false)
     expect(w.get('[data-testid="history"]').find('[aria-current]').exists()).toBe(false)
-    expect(merged[0].attributes('data-state')).toBe('waiting')
+    expect(merged[0].attributes('data-state')).toBe('')
     const active = w.findAll('[data-testid="active-row"]')
     expect(active.map(r => r.classes().includes('bg-selected'))).toEqual([false, true, false])
     const selected = active[1].get('[data-testid="active-entry"]')
@@ -336,6 +370,24 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('does not promote an older running session when its view is reopened', async () => {
+    const env = await boot()
+    vi.useFakeTimers()
+    const w = await mountSidebar()
+    const sessions = ['Newer', 'Older'].map(name => live(name + '-handle', '/' + name, 'working', { name }))
+    env.sock().event('sessions.live', { sessions })
+    await env.reply(Methods.SessionsList, { sessions: sessions.map(s => sum(s.file, { name: s.name })) })
+    const order = () => w.findAll('[data-testid="active"] .mg-sidebar-entry').map(el => el.attributes('title'))
+    expect(order()).toEqual(['/Newer', '/Older'])
+    for (const index of [1, 0, 1]) {
+      await w.findAll('[data-testid="active"] .mg-sidebar-entry')[index].trigger('click')
+      expect(order()).toEqual(['/Newer', '/Older'])
+    }
+    expect(w.get('[data-testid="active"] [aria-current="page"]').attributes('title')).toBe('/Older')
+    expect(order()).toEqual(['/Newer', '/Older'])
+    w.unmount()
+  })
+
   it('follows many live sessions with bounded subscriptions and opens an overflow question on demand', async () => {
     const env = await boot()
     vi.useFakeTimers()
@@ -349,12 +401,59 @@ describe('Sidebar component', () => {
     expect(rows()).toHaveLength(100)
     sessions[99].status = 'waiting'
     await publish()
-    expect(env.sessions.activeTabs.value.at(-1)?.summary?.status).toBe('waiting')
+    expect(rows().at(-1)!.find('[data-testid="waiting-mark"]').exists()).toBe(true)
     expect(count()).toBe(env.sessions.MAX_BACKGROUND)
     await rows().at(-1)!.get('[data-testid="active-entry"]').trigger('click')
     expect(env.sessions.activeTab.value?.session).toBe('work99')
     expect(count()).toBe(env.sessions.MAX_BACKGROUND + 1)
     expect(rows()).toHaveLength(100)
+    w.unmount()
+  })
+
+  it('keeps an idle session’s time without showing a spinner while opening or subscribing', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot()
+    const w = await mountSidebar()
+    const header = mount((await import('@/shell/MainHeader.vue')).default)
+    const saved = sum('/saved', { name: 'Saved', logicalId: 'saved' })
+    await env.reply(Methods.SessionsList, { sessions: [saved] })
+    const time = w.get('[data-testid="history-time"]').text()
+    await w.get('[data-testid="session-entry"]').trigger('click')
+    const checkIdle = () => {
+      const row = w.get('[data-testid="active-entry"][aria-current="page"]')
+      expect(row.find('[data-testid="active-spinner"]').exists()).toBe(false)
+      expect(row.get('[data-testid="history-time"]').text()).toBe(time)
+      expect(header.find('[data-testid="tab-state"]').exists()).toBe(false)
+    }
+    expect(env.pending(Methods.SessionOpen)).toBeDefined()
+    checkIdle()
+    await env.reply(Methods.SessionOpen, { session: { ...saved, session: 'h' } })
+    expect(env.pending(Methods.SessionSubscribe)).toBeDefined()
+    checkIdle()
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...saved, readOnly: true }))
+    expect(header.get('[data-testid="tab-state"]').text()).toBe('Read-only')
+    header.unmount()
+    w.unmount()
+  })
+
+  it('keeps five idle previews after visits, with no close control or saved membership', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot()
+    const w = await mountSidebar()
+    const saved = Array.from({ length: 8 }, (_, i) => sum('/s/' + i, { name: 'Visit ' + i, logicalId: 'visit' + i }))
+    await env.reply(Methods.SessionsList, { sessions: saved })
+    const entries = () => w.get('[data-testid="history"]').findAll('.mg-sidebar-entry')
+    for (const s of saved) {
+      env.sessions.openSession(s)
+      await nextTick()
+      expect.soft(w.find('[data-testid="active-close"]').exists()).toBe(false)
+    }
+    expect(entries().map(e => e.text().match(/Visit \d/)?.[0])).toEqual(['Visit 0', 'Visit 1', 'Visit 2', 'Visit 3', 'Visit 4', 'Visit 7'])
+    env.sessions.showHome()
+    await nextTick()
+    expect(entries()).toHaveLength(5)
+    const { prefKey } = await import('@/stores/prefs')
+    expect(localStorage.getItem(prefKey('active', 'daemon'))).toBeNull()
     w.unmount()
   })
 
@@ -370,51 +469,56 @@ describe('Sidebar component', () => {
     expect(titles()).toEqual(names.slice(0, 5))
     const button = w.get('[data-testid="recent-load-more"]')
     await button.trigger('click')
-    expect(titles()).toEqual(names)
+    expect(titles()).toEqual(names.filter(n => n !== 'S13'))
     expect(button.text()).toBe('Show less')
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     // Viewing one adds no second RECENTS row: it is in ACTIVE.
     env.sessions.openSession({ session: '', logicalId: 'id-S12', file: '/s/S12.jsonl', cwd: '/home/u/proj' })
     expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'id-S12' })
     await nextTick()
-    expect(titles()).toEqual(names)
+    expect(titles()).toEqual(names.filter(n => n !== 'S12' && n !== 'S13'))
+    expect(w.get('[data-testid="history"]').get('[data-testid="active-title"]').text()).toBe('S12')
+    expect(w.findAll('.mg-sidebar-entry')).toHaveLength(names.length)
     // Each section folds from its heading and remembers it.
     await w.get('[data-testid="recent-fold"]').trigger('click')
     expect(w.find('[data-testid="history"]').exists()).toBe(false)
     expect(w.get('[data-testid="recent-fold"]').attributes('aria-expanded')).toBe('false')
-    expect(w.findAll('[data-testid="active-row"]')).toHaveLength(2)
+    expect(w.findAll('[data-testid="active-row"]')).toHaveLength(1)
     await w.get('[data-testid="active-fold"]').trigger('click')
     expect(w.find('[data-testid="active"]').exists()).toBe(false)
-    expect(w.get('[data-testid="active-fold"]').text()).toContain('2') // the count while folded
+    expect(w.get('[data-testid="active-fold"]').text()).toContain('1') // the count while folded
     await w.get('[data-testid="active-fold"]').trigger('click')
     await w.get('[data-testid="recent-fold"]').trigger('click')
-    expect(titles()).toEqual(names)
+    expect(titles()).toEqual(names.filter(n => n !== 'S12' && n !== 'S13'))
     // A refresh replaces the loaded rows.
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(400)
     // The active tab still opening also looks up its title by logical ID.
     expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, logicalIds: ['id-S12'] })
     await env.reply(Methods.SessionsList, { sessions: [sum('/s/S12.jsonl', { name: 'S12', logicalId: 'id-S12' })] })
-    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, projectCwd: '/home/u/proj', limit: 20 })
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, cwd: '', limit: 20 })
     await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { name: n, logicalId: 'id-' + n })) })
     await nextTick()
     expect(w.findAll('[data-testid="session-entry"]')).toHaveLength(10)
     // Both the background run and the viewed session stay in ACTIVE after leaving history.
-    expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['S12', 'S13'])
+    expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['S13', 'S12'])
     w.unmount()
     vi.useRealTimers()
   })
 
-  it('ACTIVE lists viewed sessions above RECENTS with temporary marks and project prefixes; × closes at once', async () => {
+  it('groups sessions by status with temporary marks and project prefixes, without manual close', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([
       { name: 'P', cwd: '/home/u/proj', lastUsed: 2 },
       { name: 'alpha', cwd: '/home/u/alpha', lastUsed: 1 },
     ], { hostname: 'devbox' })
     const w = await mountSidebar()
-    expect(w.find('[data-testid="active"]').exists()).toBe(false) // empty: no section
+    expect(w.find('[data-testid="active"]').exists()).toBe(false) // empty: no rows
     env.sock().event('sessions.live', { sessions: [live('h1', '/s/run.jsonl', 'working', { cwd: '/home/u/proj' }), live('h2', '/a/idle.jsonl', 'idle', { cwd: '/home/u/alpha' })] })
-    await env.reply(Methods.SessionsList, { sessions: [sum('/s/run.jsonl', { name: 'Run', cwd: '/home/u/proj' })] })
+    await env.reply(Methods.SessionsList, { sessions: [
+      sum('/s/run.jsonl', { name: 'Run', cwd: '/home/u/proj' }),
+      sum('/a/idle.jsonl', { name: 'Elsewhere', cwd: '/home/u/alpha' }),
+    ] })
     await nextTick()
     expect(w.findAll('[data-testid="active-row"]')).toHaveLength(1)
     expect(w.get('[data-testid="active-row"]').attributes('data-state')).toBe('working')
@@ -425,28 +529,31 @@ describe('Sidebar component', () => {
     env.sessions.openSession({ session: 'h2' })
     await env.reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { file: '/a/idle.jsonl', cwd: '/home/u/alpha', name: 'Elsewhere' }))
     await nextTick()
-    // ACTIVE comes first and shows the number of sessions.
-    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['Active', 'Recent'])
-    expect(w.get('[data-testid="active-count"]').text()).toBe('2')
+    // Status headings omit counts by default.
+    expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['In progress', 'Idle'])
+    expect(w.find('[data-testid="active-count"]').exists()).toBe(false)
     const rows = w.findAll('[data-testid="active-row"]')
-    expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Elsewhere', 'Run'])
+    expect(rows.map((r) => r.get('[data-testid="active-title"]').text())).toEqual(['Run', 'Elsewhere'])
     expect(w.findAll('[data-testid="row-daemon"]')).toHaveLength(0)
-    expect(rows.map((r) => r.get('[data-testid="active-row-label"]').attributes('title'))).toEqual(['alpha/Elsewhere', 'P/Run'])
-    const [elsewhere, run] = rows
-    // Only the running row has a spinner after its title.
+    expect(rows.map((r) => r.get('[data-testid="active-row-label"]').attributes('title'))).toEqual(['P/Run', 'alpha/Elsewhere'])
+    let [run, elsewhere] = rows
+    // Only the running row has a spinner, on the right instead of a timestamp.
     expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
-    expect(run.get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')
-    expect(run.find('[data-testid="active-title"] + [data-testid="active-spinner"]').exists()).toBe(true)
-    expect(elsewhere.find('[data-testid="active-spinner"]').exists()).toBe(false)
+    expect(run.get('[data-testid="active-title"]').classes()).toContain('mg-sweep')
+    expect(run.find('[data-testid="active-row-label"] + [data-testid="row-status"] [data-testid="active-spinner"]').exists()).toBe(true)
+    expect(run.find('[data-testid="history-time"]').exists()).toBe(false)
+    expect(elsewhere.find('[data-testid="row-status"]').exists()).toBe(false)
     expect(elsewhere.get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')
     // A run that ends while another session is viewed gets a green check where
     // the spinner was, until it is viewed.
     env.sock().event('session.patch', { session: 'h1', revision: 2, meta: { ...snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run' }).meta, busy: false, status: 'idle', working: { active: false, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } } })
     await nextTick()
     await nextTick()
+    run = w.findAll('[data-testid="active-row"]').find(r => r.text().includes('Run'))!
     expect(run.find('[data-testid="active-spinner"]').exists()).toBe(false)
     expect(run.find('[data-testid="state-dot"]').attributes('data-dot')).toBe('done')
-    expect(run.find('[data-testid="active-title"] + [data-testid="state-dot"]').exists()).toBe(true)
+    expect(run.find('[data-testid="row-status"] [data-testid="state-dot"]').exists()).toBe(true)
+    expect(run.get('[data-testid="row-meta"] [data-testid="history-time"]').text()).not.toBe('')
     expect(run.find('[data-testid="state-dot"]').classes()).toContain('text-status-done')
     expect(run.find('[data-testid="state-dot"] svg').exists()).toBe(true)
     expect(elsewhere.find('[data-testid="state-dot"]').exists()).toBe(false)
@@ -455,27 +562,18 @@ describe('Sidebar component', () => {
     expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
     await elsewhere.get('[data-testid="active-entry"]').trigger('click')
     await nextTick()
-    expect(run.get('[data-testid="row-project"]').text()).toBe('P')
+    expect(run.find('[data-testid="row-project"]').exists()).toBe(false)
     expect(elsewhere.get('[data-testid="row-project"]').text()).toBe('alpha')
     expect(elsewhere.get('[data-testid="active-entry"]').attributes('data-active')).toBe('true')
-    expect(elsewhere.get('[data-testid="active-title"]').classes()).toContain('text-selected-fg')
+    expect(elsewhere.get('[data-testid="active-title"]').classes()).toEqual(expect.arrayContaining(['text-fg', 'font-medium']))
     expect(elsewhere.get('[data-testid="active-title"]').classes()).not.toContain('font-semibold')
-    // RECENTS has no dots and no other project's session.
-    const recent = w.get('[data-testid="history"]')
-    expect(recent.findAll('[data-testid="state-dot"]')).toHaveLength(0)
-    expect(recent.text()).not.toContain('Elsewhere')
-    // × closes at once: no dialog, only an unsubscribe.
-    await elsewhere.get('[data-testid="active-close"]').trigger('click')
-    await nextTick()
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(w.findAll('[data-testid="active-title"]').map((x) => x.text())).toEqual(['Run'])
-    // Only this project's sessions are left: no repeated project prefix.
-    expect(w.findAll('[data-testid="row-project"]')).toHaveLength(0)
-    expect(w.get('[data-testid="active-row-label"]').attributes('title')).toBe('P/Run')
-    const sent = env.sock().sent.map((f) => f.method)
-    expect(sent).toContain(Methods.SessionUnsubscribe)
-    expect(sent).not.toContain(Methods.SessionClose)
-    expect(env.sessions.activeTab.value!.session).toBe('h1') // the closed one was viewed: its neighbor now
+    expect(w.findAll('.mg-sidebar-entry')).toHaveLength(2)
+    expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
+    expect(w.find('[data-testid="active-close"]').exists()).toBe(false)
+    expect(elsewhere.find('[data-testid="history-more"]').exists()).toBe(true)
+    expect(env.sock().methods()).not.toContain(Methods.SessionUnsubscribe)
+    expect(env.sock().methods()).not.toContain(Methods.SessionClose)
+    expect(env.sessions.activeTab.value!.session).toBe('h2')
     w.unmount()
   })
 
@@ -824,7 +922,8 @@ describe('Sidebar history loading', () => {
     expect(env.w.find(active).exists()).toBe(true)
     if (success) await env.reply(Methods.SessionsLive, { sessions: [] })
     else await env.fail(Methods.SessionsLive, 'unavailable')
-    expect(env.w.find('[data-testid="active-heading"]').exists()).toBe(false)
+    expect(env.w.find(active).exists()).toBe(false)
+    expect(env.w.get('[data-testid="active-heading"]').find('[data-testid="project-button"], [data-testid="project-setup"]').exists()).toBe(true)
     env.w.unmount()
   })
 

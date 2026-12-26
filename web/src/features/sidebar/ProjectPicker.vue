@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { type Project, type ProjectRef } from '@/protocol/types'
+import { type ProjectRef } from '@/protocol/types'
 import { inWorkspace } from '@/stores/daemons'
 import { browsing, projectRef, workspace } from '@/stores/workspace'
 import { baseName, displayPath } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
 import { useHoldMenu } from './holdMenu'
-import { ActionMenu, type MenuEntry, Icon, Logo } from '@/ui'
-import { askDeleteProject, chooseProject, openProjectForm, pinProject, sidebar } from './actions'
+import { ActionMenu, Icon, IconButton, Popover } from '@/ui'
+import { chooseProject, openProjectForm, projectMenu, sidebar } from './actions'
 import { keepHighlight, projectIndex } from './history'
 
-/**
- * The list opens under the project header inside the sidebar. Selection
- * belongs to this page; choosing a project also marks it most recently used.
- */
+// The sliders only switch grouping. The separate /project command uses the same anchor.
+const groupBy = defineModel<'status' | 'project'>({ required: true })
+const grouping = ref(false)
+const open = computed(() => grouping.value || sidebar.pickerOpen)
+const panel = ref<HTMLElement | null>(null)
 const holdMenu = useHoldMenu()
 const trigger = ref<HTMLElement | null>(null)
 const list = ref<HTMLElement | null>(null)
@@ -23,7 +24,28 @@ const projects = computed(() => browsing.value.projects)
 const needsSetup = computed(() => browsing.value.projectsLoaded && projects.value.length === 0)
 
 const name = computed(() => workspace.project?.name || (workspace.cwd ? baseName(workspace.cwd) : t('No project', '无项目')))
-const path = computed(() => displayPath(workspace.cwd, home.value))
+const label = computed(() => t('Group sessions', '会话分组'))
+
+function close() {
+  grouping.value = false
+  sidebar.pickerOpen = false
+  trigger.value?.focus()
+}
+
+async function toggle() {
+  if (open.value) return close()
+  grouping.value = true
+  await nextTick()
+  panel.value?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true })
+}
+
+function moveFocus(event: KeyboardEvent) {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  event.stopPropagation()
+  // With two choices, both directions wrap to the other button.
+  panel.value?.querySelector<HTMLElement>('button:not(:focus)')?.focus()
+}
 
 // ---- highlight, kept by identity when the list changes ----
 const cursor = ref(0) // index; projects.length is the "Add project" row
@@ -43,112 +65,89 @@ watch(
   () => sidebar.pickerOpen,
   async (open, _, cleanup) => {
     if (!open) return
+    grouping.value = false
     document.addEventListener('mousedown', onDown, true)
-    cleanup(() => document.removeEventListener('mousedown', onDown, true))
+    document.addEventListener('touchstart', onDown, true)
+    cleanup(() => {
+      document.removeEventListener('mousedown', onDown, true)
+      document.removeEventListener('touchstart', onDown, true)
+    })
 
     const i = projectIndex(projects.value, workspace.project)
     setCursor(i >= 0 ? i : 0)
     await nextTick()
-    list.value?.focus({ preventScroll: true })
-  },
+    focusList()
+  }, { immediate: true },
 )
 
-function toggle() {
-  if (needsSetup.value) return inWorkspace(() => openProjectForm({ setup: true }))
-  sidebar.pickerOpen = !sidebar.pickerOpen
+// Pinning leaves the list open but removes the focused, teleported menu item.
+function focusList() {
+  list.value?.focus({ preventScroll: true })
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.isComposing) return
+  if (e.isComposing || e.target !== list.value) return
   const n = projects.value.length + 1
   if (e.key === 'ArrowDown') setCursor((cursor.value + 1) % Math.max(1, n))
   else if (e.key === 'ArrowUp') setCursor((cursor.value - 1 + Math.max(1, n)) % Math.max(1, n))
   else if (e.key === 'Enter') activate(cursor.value)
-  else if (e.key === 'Escape') {
-    sidebar.pickerOpen = false
-    e.stopPropagation()
-  } else return
+  else return
   e.preventDefault()
   list.value?.querySelector(`[data-index="${cursor.value}"]`)?.scrollIntoView({ block: 'nearest' })
 }
 
 function activate(i: number) {
-
   const p = projects.value[i]
   inWorkspace(() => p ? void chooseProject(p) : openProjectForm())
-}
-
-function menu(p: Project): MenuEntry[] {
-  return [
-    { id: 'pin', label: p.pinned ? t('Unpin', '取消置顶') : t('Pin to top', '置顶'), icon: 'pin', run: () => inWorkspace(() => void pinProject(p)) },
-    { id: 'rename', label: t('Rename…', '重命名…'), icon: 'edit', run: () => inWorkspace(() => openProjectForm({ rename: p })) },
-    { id: 'delete', label: t('Remove from list…', '从列表移除…'), icon: 'trash', run: () => inWorkspace(() => askDeleteProject(p)) },
-  ]
 }
 
 // Outside clicks close the list (but not clicks in a row's ⋯ menu).
 function onDown(e: Event) {
   const n = e.target as Element
-  if (trigger.value?.contains(n) || list.value?.contains(n) || n.closest?.('[role="menu"],[role="dialog"]')) return
+  if (trigger.value?.contains(n) || panel.value?.contains(n) || n.closest?.('[role="menu"],[role="dialog"]')) return
   sidebar.pickerOpen = false
 }
-
-
 </script>
 
 <template>
-  <!-- The list floats over the sidebar below the header: opening it never
-       pushes the sessions down. -->
-  <div class="relative">
-    <div class="mx-1 flex h-bar items-center gap-1 max-md:mx-2 max-md:h-16">
-      <div
-        v-if="!browsing.projectsLoaded && !workspace.cwd"
-        class="min-w-0 flex-1 space-y-2 pl-3 pr-2 motion-safe:animate-pulse" aria-hidden="true" data-testid="project-skeleton"
-      >
-        <div class="h-3 w-1/2 rounded bg-line" />
-        <div class="h-2 w-4/5 rounded bg-line" />
-      </div>
+  <IconButton v-if="needsSetup && groupBy === 'status'" icon="plus" :size="16" :label="t('Set up a project', '设置项目')"
+    class="flex size-8 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:size-10"
+    data-testid="project-setup" @click="inWorkspace(() => openProjectForm({ setup: true }))" />
+  <!-- /project handles outside presses separately because nested menus teleport to body. -->
+  <Popover :open="open" :escape="false" align="end" :width="grouping ? '10rem' : '18rem'" class="shrink-0"
+    @update:open="grouping = $event">
+    <template #trigger>
+      <div v-if="!browsing.projectsLoaded && !workspace.cwd" class="size-8 rounded-control bg-line motion-safe:animate-pulse max-md:size-10" data-testid="project-skeleton" aria-hidden="true" />
       <button
-        v-else
-        ref="trigger"
-        class="flex min-w-0 flex-1 items-center gap-2 rounded-control py-1 pl-1 pr-1 text-left hover:bg-hover"
-        :class="sidebar.pickerOpen && 'bg-hover'"
-        :aria-expanded="needsSetup ? undefined : sidebar.pickerOpen"
-        :aria-controls="needsSetup ? undefined : 'mg-project-list'"
-        :data-testid="needsSetup ? 'project-setup' : 'project-button'"
-        @click="toggle()"
+        v-else ref="trigger" :aria-label="label" :title="label"
+        class="flex size-8 items-center justify-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:size-10"
+        :class="open && 'bg-hover'"
+        :aria-expanded="open"
+        :aria-controls="open ? 'mg-project-panel' : undefined"
+        data-testid="project-button"
+        :data-project="name" :data-cwd="workspace.cwd"
+        @click="toggle"
       >
-        <span class="grid size-9 shrink-0 place-items-center rounded-card bg-accent/10">
-          <Logo :size="20" class="opacity-85" />
-        </span>
-        <span class="min-w-0 flex-1">
-          <span class="flex items-center gap-1">
-            <span v-if="needsSetup" class="truncate text-control font-semibold leading-5">{{ t('Set up a project', '设置项目') }}</span>
-            <span v-else class="truncate text-base font-semibold leading-5" data-testid="project-name-label">{{ name }}</span>
-            <Icon :name="needsSetup ? 'plus' : 'chevron-down'" :size="15" class="shrink-0" :class="sidebar.pickerOpen && 'rotate-180'" />
-          </span>
-          <!-- Long paths lose their start, keeping the project's own folder visible. -->
-          <span class="block truncate text-left font-mono text-meta leading-5 text-muted [direction:rtl]" :title="workspace.cwd" data-testid="project-header-path"
-            ><bdi>{{ path }}</bdi></span
-          >
-        </span>
+        <Icon name="sliders" :size="16" />
       </button>
-      <!-- Header actions (search, new session) share the project row. -->
-      <slot />
-    </div>
-
-    <div
-      v-if="sidebar.pickerOpen"
-      id="mg-project-list"
-      ref="list"
-      tabindex="-1"
-      role="listbox"
-      :aria-label="t('Projects', '项目')"
-      class="absolute inset-x-2 top-full z-30 mt-1 max-h-[55vh] overflow-y-auto rounded-xl border border-line bg-elevated py-1 shadow-pop outline-none"
-      data-testid="project-list"
-      @keydown="onKey"
-    >
-
+    </template>
+    <div id="mg-project-panel" ref="panel" class="py-1" @keydown.esc.stop.prevent="close">
+      <div v-if="grouping" role="group" :aria-label="label" data-testid="group-menu" class="px-1" @keydown="moveFocus">
+        <button
+          v-for="mode in (['status', 'project'] as const)" :key="mode"
+          class="flex min-h-9 w-full items-center justify-between gap-3 rounded-control px-3 text-ui hover:bg-hover focus-visible:bg-hover max-md:min-h-11 pointer-coarse:min-h-11"
+          :aria-pressed="groupBy === mode" :data-testid="'group-' + mode"
+          @click="groupBy = mode; close()"
+        >
+          {{ mode === 'status' ? t('By status', '按状态') : t('By project', '按项目') }}
+          <Icon v-if="groupBy === mode" name="check" :size="16" class="text-accent" />
+        </button>
+      </div>
+      <div
+        v-else ref="list" tabindex="0" role="listbox" :aria-label="t('Projects', '项目')"
+        class="max-h-[50vh] overflow-y-auto overscroll-contain outline-none"
+        data-testid="project-list" @keydown="onKey"
+      >
         <div
           v-for="(p, i) in projects"
           :key="p.name + '\u0000' + p.cwd"
@@ -172,7 +171,7 @@ function onDown(e: Event) {
             </span>
             <span class="block truncate text-left font-mono text-caption text-dim [direction:rtl]" :title="p.cwd"><bdi>{{ displayPath(p.cwd, home) }}</bdi></span>
           </span>
-          <ActionMenu class="max-md:absolute! max-md:right-1 max-md:[&>button]:flex max-md:[&>button]:h-10 max-md:[&>button]:w-10 max-md:[&>button]:items-center max-md:[&>button]:justify-center" :entries="menu(p)" :label="t('Project actions', '项目操作')" testid="project-more" />
+          <ActionMenu class="max-md:absolute! max-md:right-1 max-md:[&>button]:flex max-md:[&>button]:h-10 max-md:[&>button]:w-10 max-md:[&>button]:items-center max-md:[&>button]:justify-center" :entries="projectMenu(p, focusList)" :label="t('Project actions', '项目操作')" testid="project-more" />
         </div>
         <div
           role="option"
@@ -187,7 +186,7 @@ function onDown(e: Event) {
           <span class="absolute inset-y-0 left-0 flex w-4 items-center justify-center"><Icon name="plus" :size="13" /></span>
           {{ t('Add project…', '添加项目…') }}
         </div>
-
+      </div>
     </div>
-  </div>
+  </Popover>
 </template>

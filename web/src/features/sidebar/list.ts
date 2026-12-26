@@ -39,9 +39,16 @@ function retainTitles(page: SessionsListResult, previous?: SessionsListResult) {
   return { ...page, sessions }
 }
 
-/** One cursor chain per scope. Refresh the head and only already loaded pages
- * awaiting titles. An unchanged cursor authenticates the remaining pages. */
 export function useSessionPages() {
+  const pages = createSessionPages()
+  onScopeDispose(pages.reset)
+  return pages
+}
+
+/** One cursor chain per scope. Dynamic owners must reset it on removal.
+ * Refresh the head and only already loaded pages awaiting titles. An
+ * unchanged cursor authenticates the remaining pages. */
+export function createSessionPages() {
   const pages = shallowRef<SessionsListResult[]>([])
   // Keep incomplete pages in the cursor chain so sessions.changed can retry
   // them, but publish only whole pages. Search can be pending for off-page rows.
@@ -76,7 +83,6 @@ export function useSessionPages() {
     detach()
     pages.value = []
   }
-  onScopeDispose(reset)
 
   function start(scope: SessionsListParams) {
     reset()

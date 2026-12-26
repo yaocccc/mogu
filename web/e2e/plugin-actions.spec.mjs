@@ -612,7 +612,7 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
     assert.equal(await list.getByTestId('sidebar-checklists').getByRole('meter').count(), 0)
     const tasks = await list.getByTestId('sidebar-checklists').boundingBox()
     const footer = await client.getByTestId('sidebar-footer').boundingBox()
-    assert.equal(footer.y - (tasks.y + tasks.height), 4, 'short checklists leave only the divider gap')
+    assert.equal(footer.y - (tasks.y + tasks.height), 0, 'short checklists meet the footer without a divider gap')
     const rows = list.getByTestId('plugin-check')
     const top = await rows.first().boundingBox()
     const next = await rows.nth(1).boundingBox()

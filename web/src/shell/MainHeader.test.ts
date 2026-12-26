@@ -13,7 +13,8 @@ vi.mock('@/lib/media', async (importOriginal) => {
 vi.mock('@/stores/sessions', async () => {
   const { ref } = await import('vue')
   return {
-    activeTab: ref({ id: 't', cwd: '/p', phase: 'ready' }),
+    activeTab: ref({ id: 't', cwd: '/checkout/topic', projectCwd: '/p', phase: 'ready' }),
+    tabProjectCwd: (tab: { projectCwd: string }) => tab.projectCwd,
     resubscribe: vi.fn(),
     tabTitle: () => 'Same title',
   }
@@ -32,7 +33,10 @@ vi.mock('@/stores/daemons', async () => {
 })
 
 const wrappers: VueWrapper[] = []
-afterEach(() => { while (wrappers.length) wrappers.pop()!.unmount() })
+afterEach(() => {
+  while (wrappers.length) wrappers.pop()!.unmount()
+  h.narrow.value = true
+})
 
 async function header() {
   const { ui } = await import('@/stores/ui')
@@ -41,6 +45,45 @@ async function header() {
   wrappers.push(w)
   return { w, ui }
 }
+
+it.each([false, true])('shows the owning project after the title and keeps the checkout on hover (narrow: %s)', async narrow => {
+  const { daemon } = await import('@/stores/daemon')
+  const previous = daemon.projects
+  try {
+    daemon.projects = [{ cwd: '/p', name: 'Design Tools' }]
+    h.chat = 'a'
+    const { w, ui } = await header()
+    h.narrow.value = narrow
+    ui.drawerOpen = false
+    await w.vm.$nextTick()
+    const project = w.get('[data-testid="tab-title"] + [data-testid="header-project"]')
+    expect(project.text()).toBe('Design Tools')
+    expect(project.attributes('title')).toBe('/checkout/topic')
+    expect(w.get('h1').text()).not.toContain('/checkout/topic')
+    expect(w.find('[data-testid="header-cwd"]').exists()).toBe(false)
+  } finally {
+    daemon.projects = previous
+  }
+})
+
+it('keeps the sidebar toggle in the header on desktop and mobile', async () => {
+  const { w, ui } = await header()
+  h.narrow.value = false
+  ui.sidebarHidden = false
+  await w.vm.$nextTick()
+  expect(w.get('[data-testid="hide-sidebar"]').attributes('aria-pressed')).toBe('true')
+  ui.sidebarHidden = true
+  await w.vm.$nextTick()
+  expect(w.get('[data-testid="show-sidebar"]').attributes('aria-pressed')).toBe('false')
+  ui.sidebarHidden = false
+  h.narrow.value = true
+  ui.drawerOpen = true
+  await w.vm.$nextTick()
+  expect(w.get('[data-testid="hide-sidebar"]').attributes('aria-pressed')).toBe('true')
+  ui.drawerOpen = false
+  await w.vm.$nextTick()
+  expect(w.get('[data-testid="show-sidebar"]').attributes('aria-pressed')).toBe('false')
+})
 
 describe('MainHeader host tag', () => {
   it('names another daemon only on a narrow window with the drawer closed', async () => {

@@ -136,7 +136,7 @@ describe('switching', () => {
     expect(sockB.methods()).not.toContain(Methods.SessionSubscribe)
     expect(sessions.sessions.tabs).toEqual([])
     expect(sessions.newDraft().draft).toBe('')
-    expect(sessions.activeTabs.value).toEqual([]) // the Active list belongs to A's visit
+    expect(sessions.sessions.tabs.every(tab => sessions.isDraft(tab))).toBe(true) // no views from A
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on B')
     void pending
 

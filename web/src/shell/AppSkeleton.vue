@@ -25,14 +25,15 @@ const groups = computed(skeletonSections)
     >
       <div class="flex h-full flex-col pb-10 motion-safe:animate-pulse max-md:pb-11">
         <div class="mx-1 flex h-bar shrink-0 items-center gap-2 pl-1">
-          <div class="mx-2 size-5 rounded bg-line" />
-          <div class="flex-1 space-y-2">
-            <div class="h-3 w-1/2 rounded bg-line" />
-            <div class="h-2 w-4/5 rounded bg-line" />
-          </div>
-          <div v-for="i in 2" :key="i" class="mx-1.5 size-4 rounded bg-line last:mr-2.5" />
+          <div class="ml-2 size-2 rounded-full bg-line" />
+          <div class="mr-auto h-3 w-1/3 rounded bg-line" />
+          <div class="mr-2.5 size-4 rounded bg-line" />
         </div>
-        <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-1">
+        <div v-for="i in 2" :key="i" class="flex h-9 shrink-0 items-center gap-2 px-4">
+          <div class="size-4 rounded bg-line" />
+          <div class="h-3 w-20 rounded bg-line" />
+        </div>
+        <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-1 pt-2">
           <template v-for="group in groups" :key="group.id">
             <div v-if="group.kind === 'divider'" class="mt-auto" data-sidebar-skeleton="divider" />
             <div

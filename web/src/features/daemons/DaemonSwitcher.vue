@@ -10,19 +10,14 @@ import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
 import DaemonPanel from './DaemonPanel.vue'
 
-/**
- * The daemon this page talks to, at the left of the sidebar footer: a
- * connection dot and its name ("localhost" for a loopback address). A
- * click opens the switcher above it (nearly the full width on phones);
- * hovering shows a short summary.
- */
+// The top-left switcher always describes the workspace daemon, even during a guest chat.
 const state = computed(workspaceState)
 const name = computed(() => {
   const p = daemons.current ? currentProfile() : undefined
   return p ? profileLabel(p) : autoName(connection.url, browsing.value.info?.hostname)
 })
 const statusText = computed(() => connectionLabel())
-/** The footer shows the name while connected, else what is happening. */
+/** The button shows the name while connected, else what is happening. */
 const label = computed(() => (state.value === 'open' || pinned.value ? name.value || statusText.value : statusText.value))
 const dot = computed(() => statusDot(state.value))
 const brief = computed(() =>
@@ -38,10 +33,10 @@ const open = computed({
 
 <template>
   <div class="min-w-0 flex-1" data-testid="daemon-info">
-    <Popover v-model:open="open" placement="top" :width="narrow ? 'calc(100vw - 16px)' : ui.sidebarWidth - 16 + 'px'" :escape="false" panel-class="!p-0" class="block min-w-0">
+    <Popover v-model:open="open" placement="bottom" :width="narrow ? 'calc(100vw - 16px)' : ui.sidebarWidth - 16 + 'px'" :escape="false" panel-class="!p-0" class="block min-w-0">
       <template #trigger>
         <button
-          class="group flex h-9 max-w-full shrink-0 items-center gap-1 rounded-full pl-3 text-left text-ui font-medium max-md:h-10 max-md:min-w-10"
+          class="group flex h-8 max-w-full items-center gap-1.5 rounded-control pl-3 pr-1.5 hover:bg-hover text-left text-ui font-medium max-md:h-10 max-md:min-w-10"
           :aria-expanded="open"
           aria-haspopup="listbox"
           :aria-label="t('Daemon', '守护进程') + ': ' + label + ' · ' + t('switch or add', '切换或添加')"
@@ -52,7 +47,7 @@ const open = computed({
         >
           <span class="mr-0.5 size-2 shrink-0 rounded-full" :class="dot" data-testid="daemon-dot" aria-hidden="true" />
           <span class="min-w-0 truncate" :class="state === 'open' ? 'text-fg' : 'text-warning'" data-testid="daemon-name">{{ label }}</span>
-          <Icon name="chevron-down" :size="13" class="shrink-0 text-muted transition-transform group-hover:text-fg @max-[218px]:hidden" :class="open ? '' : 'rotate-180'" aria-hidden="true" />
+          <Icon name="chevron-down" :size="13" class="shrink-0 text-muted transition-transform group-hover:text-fg" :class="open && 'rotate-180'" aria-hidden="true" />
         </button>
       </template>
       <DaemonPanel @close="open = false" />

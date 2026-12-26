@@ -199,7 +199,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   for (const id of ['header-ctx', 'header-menu']) assert.equal(await page.getByTestId(id).isVisible(), false)
   shots.push(await shot(page, 'mobile-nav-drawer'))
 
-  // PHONE_FIRST is both active and saved in Recent, with actions in both lists.
+  // PHONE_FIRST has a single saved row with a long-press menu.
   async function drawerControl(id) {
     const controls = page.getByTestId(id)
     assert.ok(await controls.count() > 0, id + ' missing from drawer')
@@ -207,33 +207,38 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   }
 
   // Drawer controls are touch-sized and visible without hover.
-  for (const id of ['new-session', 'open-resume', 'project-button', 'active-close', 'recent-fold', 'open-settings']) {
+  for (const id of ['new-session', 'open-resume', 'project-button', 'recent-fold', 'open-settings']) {
     const el = await drawerControl(id)
     const b = await box(el)
     assert.ok(b.height >= TOUCH, `${id} is ${b.height}px tall`)
     if (id !== 'project-button' && id !== 'recent-fold') assert.ok(b.width >= TOUCH, `${id} is ${b.width}px wide`)
     assert.ok(await el.isVisible(), id + ' hidden')
   }
-  for (const id of ['active-actions', 'row-actions']) {
-    const el = await drawerControl(id)
-    assert.equal(await el.evaluate((e) => getComputedStyle(e).opacity), '1', id + ' needs hover')
-  }
-  for (const id of ['active-entry', 'session-entry']) {
-    const el = await drawerControl(id)
-    assert.equal((await box(el)).height, 40, id + ' should match the drawer controls')
-  }
+  // The full row remains the touch target, without a separate close control.
+  assert.equal(await page.getByTestId('active-close').count(), 0)
+  assert.equal((await box(entry)).height, 40, 'session row should match the drawer controls')
+  assert.equal(await page.getByTestId('active-row').filter({ has: entry }).getByTestId('history-more').count(), 1)
+  assert.equal(await page.locator(`[data-testid="session-entry"][title="${file}"]`).count(), 0)
 
   await entry.first().click()
   await userMessage(page, 'PHONE_FIRST').waitFor({ timeout: 10000 })
   assert.equal(await page.getByTestId('show-sidebar').isVisible(), true, 'the drawer closes after picking')
-  await startNew(page)
-  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'PHONE_DRAFT', 5000, 'the kept draft')
-  shots.push(await shot(page, 'mobile-nav-header-390'))
 
-  // Project list rows are touch-sized too.
+  // Grouping controls and project list rows are touch-sized too.
   await openDrawer(page)
   await page.getByTestId('project-button').click()
+  const groups = page.getByTestId('group-menu')
+  await groups.waitFor()
+  assert.equal(await page.getByTestId('project-list').count(), 0)
+  for (const id of ['group-status', 'group-project']) {
+    assert.ok((await box(groups.getByTestId(id))).height >= TOUCH, id)
+  }
+  await groups.getByTestId('group-status').click()
+  await groups.waitFor({ state: 'hidden' })
+  await closeDrawer(page)
+  await send(page, '/project')
   await page.getByTestId('project-list').waitFor()
+  assert.equal(await groups.count(), 0)
   assert.ok((await box(page.getByTestId('project-row').first())).height >= 44, 'project row')
   assert.equal(await page.getByTestId('project-more').first().evaluate(e => getComputedStyle(e).opacity), '0')
   await holdRow(page, page.getByTestId('project-row').first())
@@ -242,6 +247,10 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   assert.ok((await box(page.getByTestId('project-add'))).height >= 44, 'project add')
   await page.keyboard.press('Escape')
   await closeDrawer(page)
+
+  await startNew(page)
+  await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'PHONE_DRAFT', 5000, 'the kept draft')
+  shots.push(await shot(page, 'mobile-nav-header-390'))
 
   // At 320px both the title and the menu fit.
   await page.setViewportSize({ width: 320, height: 640 })

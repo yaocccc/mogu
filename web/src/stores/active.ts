@@ -1,7 +1,6 @@
 import { shallowReactive } from 'vue'
 import { knownSummaryTitle } from '@/lib/format'
-import { activity, lookupActive, type ActiveCache, type ActiveLookup } from './activeCache'
-import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo } from '@/protocol/types'
+import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo, type SessionsListResult } from '@/protocol/types'
 import { ownerBackendOf, sameDaemonInstance } from './daemon'
 import { identity } from './routes'
 import type { DaemonStatus } from './daemons'
@@ -15,6 +14,7 @@ export interface ParkedRow {
   session: string
   file: string
   cwd: string
+  projectCwd?: string
   title: string
   titlePending?: boolean
   status?: SessionInfo['status']
@@ -22,12 +22,10 @@ export interface ParkedRow {
 }
 
 export interface ParkedList {
-  cache: ActiveCache
   info: DaemonInfo
   projects: ProjectRef[]
   rows: ParkedRow[]
   viewed: string
-  dismissed: Map<string, SessionInfo['status']>
 }
 
 interface ActiveHost {
@@ -37,6 +35,7 @@ interface ActiveHost {
   working: number
   waiting: number
   stop?: () => void
+  loadProjects?: () => void
 }
 
 // Page-only, in first successful connection order, regardless of focus.
@@ -52,13 +51,8 @@ export function liveTitle(s?: SessionInfo | null): string {
   return [s?.name, s?.title].find(text => text && text !== 'New session' && text !== s?.logicalId && text !== s?.nativeId && text !== s?.session) || ''
 }
 
-export function closeParked(list: ParkedList, row: ParkedRow) {
-  if (!list.rows.includes(row)) return
-  const key = workKey(row)
-  if (list.viewed === key) list.viewed = ''
-  if (isLiveWork(row)) list.dismissed.set(key, row.status!)
-  list.rows = list.rows.filter(item => item !== row)
-  list.cache.sync(list.rows.filter(r => !list.dismissed.has(workKey(r))))
+export function activity(s?: { modified?: number; workingStartedAt?: number } | null) {
+  return s?.modified || s?.workingStartedAt || 0
 }
 
 export function checkInstance(list: ParkedList, info: DaemonInfo) {
@@ -69,91 +63,81 @@ export function checkInstance(list: ParkedList, info: DaemonInfo) {
   // Never resolve an old handle against a restarted daemon.
   list.info = info
   list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined }))
-  list.dismissed.clear()
   if (list.viewed.startsWith('handle:')) list.viewed = ''
 }
 
-// Suppress repeated updates, not a new request for input. A live handle
-// can acquire a durable identity between closing and the next update.
-export function pruneDismissed(dismissed: ParkedList['dismissed'], live: SessionInfo[]) {
-  if (!dismissed.size) return
-  const next = new Map<string, SessionInfo['status']>()
-  for (const s of live) {
-    const key = workKey(s)
-    const last = dismissed.get(key) ?? dismissed.get('handle:' + s.session)
-    if (last && isLiveWork(s)) next.set(key, s.status === Statuses.Waiting ? last : Statuses.Working)
+type TitleLookup = (logicalIds: string[]) => Promise<SessionsListResult>
+
+// Return matching requested rows plus whether the reply is complete and scoped;
+// only a complete reply may prune missing parked rows.
+export async function lookupSummaries(query: TitleLookup, ids: string[]) {
+  if (!ids.length) return
+  let result: SessionsListResult
+  try { result = await query(ids) } catch { return }
+  if (!Array.isArray(result?.sessions)) return
+  const requested = new Set(ids)
+  const found = new Map<string, SessionsListResult['sessions'][number]>()
+  let scoped = true
+  for (const s of result.sessions) {
+    if (!s?.logicalId || !requested.has(s.logicalId)) scoped = false
+    else if (!found.has(s.logicalId)) found.set(s.logicalId, s)
   }
-  dismissed.clear()
-  for (const [key, status] of next) dismissed.set(key, status)
+  const complete = scoped && !result.next && (result.total == null || result.total <= result.sessions.length)
+  return { found, complete, titlesPending: result.titlesPending }
 }
 
-// Show a new question as a summary, without resubscribing a closed tab.
-// Closing the question itself suppresses it until the next working phase.
-export function showWork(s: SessionInfo, dismissed: ParkedList['dismissed']) {
-  const last = dismissed.get(workKey(s))
-  return isLiveWork(s) && (!last || (s.status === Statuses.Waiting && last === Statuses.Working))
-}
-
-/** Only cold startup rows retain this flag across unrelated live snapshots. */
-export async function refreshParkedTitles(list: ParkedList, query: ActiveLookup, currentHost: () => boolean) {
+/** Resolve titles for parked views without opening a conversation on an observer. */
+export async function refreshParkedTitles(list: ParkedList, query: TitleLookup, currentHost: () => boolean) {
   const ids = list.rows.flatMap(r => r.titlePending && r.logicalId ? [r.logicalId] : [])
-  const result = await lookupActive(query, ids)
-  if (!result || !currentHost()) return
-  list.rows = list.rows.map(row => {
-    if (!row.titlePending || !row.logicalId || row.title || row.session) return row
-    const summary = result.found.get(row.logicalId)
-    const title = summary ? knownSummaryTitle(summary) : ''
-    return { ...row, source: summary?.source || row.source, title, titlePending: !title && (!result.complete || result.titlesPending) }
-  })
-}
-
-/** Follow new work just as in the foreground. Keep saved sessions in place
- * after completion, even if the daemon has released their temporary handle. */
-export function updateParked(list: ParkedList, live: SessionInfo[], query: ActiveLookup, currentHost: () => boolean) {
-  const current = new Map(live.map(s => [workKey(s), s]))
-  // A brand-new handle may gain a file or logical ID during its first turn.
-  // Only match by handle if the old row had no durable identity yet.
-  const saved = new Map(live.filter(identity).map(s => ['handle:' + s.session, workKey(s)]))
-  const existing = new Set(list.rows.map(workKey))
-  const reminders = new Set(list.dismissed.keys())
-  pruneDismissed(list.dismissed, live)
-  const rows: ParkedRow[] = []
-  function append(s?: SessionInfo, row?: ParkedRow) {
-    if (s?.hidden || (!s && (!row || !identity(row)))) return
-    rows.push({
-      logicalId: s?.logicalId || row?.logicalId, file: s?.file || row?.file || '',
-      source: ownerBackendOf(s) || row?.source || undefined,
-      session: s?.session || '', cwd: s?.cwd || row?.cwd || '',
-      title: liveTitle(s) || row?.title || '', status: workStatus(s),
-      titlePending: !s && row?.titlePending,
-      at: activity(s) || row?.at || list.cache.time(s?.logicalId),
-      live: s && !identity(s) ? s : undefined,
-      unread: !!row?.unread || (isLiveWork(row) && !isLiveWork(s)),
+  for (let i = 0; i < ids.length && currentHost(); i += 200) {
+    const result = await lookupSummaries(query, ids.slice(i, i + 200))
+    if (!currentHost()) return
+    if (!result) continue
+    list.rows = list.rows.map(row => {
+      if (!row.titlePending || !row.logicalId || row.title || isLiveWork(row)) return row
+      const summary = result.found.get(row.logicalId)
+      if (!summary) return row
+      const title = knownSummaryTitle(summary)
+      return { ...row, source: summary.source || row.source, projectCwd: summary.projectCwd || row.projectCwd,
+        at: activity(summary) || row.at, title, titlePending: !title && (!result.complete || result.titlesPending) }
     })
   }
-  for (const row of list.rows) {
-    const old = workKey(row)
-    const key = saved.get(old) ?? old
-    if (old === list.viewed) list.viewed = key
-    if (old !== key && existing.has(key)) continue
-    const s = current.get(key)
-    if (!reminders.has(old) || (s && showWork(s, list.dismissed))) append(s, row)
-    current.delete(key)
-  }
-  const kept = rows.length
-  for (const s of current.values()) if (showWork(s, list.dismissed)) append(s)
-  list.rows = [...rows.slice(kept), ...rows.slice(0, kept)]
-  const cache = list.cache
-  cache.sync(list.rows.filter(r => !list.dismissed.has(workKey(r))), live.flatMap(s => s.hidden && s.logicalId ? [s.logicalId] : []))
-  if (cache.started) return
-  cache.started = true
-  list.rows.sort((a, b) => (b.at || 0) - (a.at || 0))
+}
 
-  const initial = new Map(list.rows.map(r => [workKey(r), r.at || 0]))
-  void cache.restore(query, currentHost).then(saved => {
-    if (!currentHost() || !saved.length) return
-    for (const r of saved) initial.set(workKey(r), r.at || 0)
-    list.rows = [...list.rows, ...saved].sort((a, b) =>
-      (initial.get(workKey(b)) ?? Infinity) - (initial.get(workKey(a)) ?? Infinity))
-  })
+/** Follow the host's live order. Only the last selection and unread completions
+ * need to survive when a saved session leaves the feed. */
+export function updateParked(list: ParkedList, live: SessionInfo[]) {
+  const previous = new Map(list.rows.map(row => [workKey(row), row]))
+  const rows: ParkedRow[] = []
+  const current = new Map(live.map(s => [workKey(s), s]))
+  for (const [key, s] of current) {
+    // The first turn can promote a provisional handle to a logical ID.
+    const handle = 'handle:' + s.session
+    const row = previous.get(key) ?? previous.get(handle)
+    if (list.viewed === handle) list.viewed = key
+    previous.delete(handle)
+    previous.delete(key)
+    if (s.hidden) continue
+    const working = isLiveWork(s)
+    const unread = !!row?.unread || (isLiveWork(row) && !working)
+    if (!working && !unread && key !== list.viewed) continue
+    const title = liveTitle(s) || row?.title || ''
+    rows.push({
+      logicalId: s.logicalId, file: s.file || row?.file || '',
+      source: ownerBackendOf(s) || row?.source || undefined,
+      session: s.session, cwd: s.cwd || row?.cwd || '', projectCwd: s.projectCwd || row?.projectCwd,
+      title, status: workStatus(s), at: activity(s) || row?.at,
+      titlePending: working ? undefined : !title && !!s.logicalId && (row?.titlePending ?? true),
+      live: !identity(s) || working ? s : undefined, unread,
+    })
+  }
+  for (const [key, row] of previous) {
+    if (!identity(row)) continue
+    const unread = row.unread || isLiveWork(row)
+    if (!unread && key !== list.viewed) continue
+    rows.push({ ...row, session: '', status: undefined, live: undefined, unread,
+      titlePending: !row.title && (row.titlePending ?? true) })
+  }
+  list.rows = rows
+  if (list.viewed && !rows.some(row => workKey(row) === list.viewed)) list.viewed = ''
 }

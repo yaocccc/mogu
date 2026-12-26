@@ -247,7 +247,7 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   const forked = await shot(page, 'worker-desktop-forked')
 
   // The source session is unchanged: its turns and its draft.
-  await page.locator(`[data-testid="session-entry"][title="${sourceFile}"]`).click()
+  await page.locator(`[data-testid="active-entry"][title="${sourceFile}"]`).click()
   await main.getByText('FORK_SECOND_TURN').waitFor({ timeout: 10000 })
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'source draft')
   assert.deepEqual(errors, [])

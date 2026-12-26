@@ -12,7 +12,6 @@ import { attachClient, connect, connection, disconnect, newClient, normalizeURL,
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, hasWorkspaceDraft, showHome, parkActive } from './sessions'
-import { ActiveCache } from './activeCache'
 import { activeHosts, checkInstance, refreshParkedTitles, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
@@ -73,7 +72,7 @@ export interface DaemonCheck {
 
 export const daemons = reactive({
   profiles: [] as DaemonProfile[],
-  /** The user's workspace; Active can show a chat from another daemon. */
+  /** The user's workspace may differ from the current chat host. */
   current: '',
   /** The profile before the last switch, for "back". */
   previous: '',
@@ -385,6 +384,7 @@ function observe(id: string, startup = false) {
     clearTimeout(timer)
     if (pinned.value?.url === url) pinned.value.call = undefined
     feed.stop = undefined
+    feed.loadProjects = undefined
     feed.working = feed.waiting = 0
     client?.close()
   }
@@ -414,7 +414,7 @@ function observe(id: string, startup = false) {
         sidebar.loaded = true
       }
       const list = feed.list
-      if (list) updateParked(list, sessions, lookup, () => owns(list))
+      if (list) updateParked(list, sessions)
       Object.assign(feed, liveCounts(sessions.filter(s => !s.hidden)))
     }
     c.on(Events.SessionsLive, data => {
@@ -427,7 +427,13 @@ function observe(id: string, startup = false) {
       const list = feed.list
       if (list && owns(list)) void refreshParkedTitles(list, lookup, () => owns(list))
     })
+    let projectsPushed = false
     c.on(Events.ProjectsChanged, data => {
+      const list = feed.list
+      if (!list || !owns(list)) return
+      projectsPushed = true
+      feed.loadProjects = undefined
+      list.projects = data.projects ?? []
       if (browsing() && sidebar) sidebar.projects = data.projects ?? []
     })
     c.on(Events.PluginSidebarChanged, data => {
@@ -443,6 +449,7 @@ function observe(id: string, startup = false) {
       clearTimeout(timer)
       feed.working = feed.waiting = 0
       feed.status = 'offline'
+      feed.loadProjects = undefined
       // Redial as a fresh client so a revoked credential is classified,
       // rather than retried indefinitely as a dropped connection.
       client = undefined
@@ -456,14 +463,14 @@ function observe(id: string, startup = false) {
       clearTimeout(timer)
       const carried = feed.list
       if (carried) checkInstance(carried, info)
-      else feed.list = shallowReactive<ParkedList>({ info, cache: new ActiveCache(url), projects: [], rows: [], viewed: '', dismissed: new Map() })
+      else feed.list = shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '' })
       known = info
       authenticated = true
       const snapshot = await c.call(Methods.SessionsLive)
       if (!current() || c.state !== 'open') return
       if (!pushed) accept(snapshot.sessions ?? [])
       // A title may have finished between connections. Recheck only carried
-      // startup cards that are still idle after merging the live snapshot.
+      // views that are still idle after merging the live snapshot.
       if (carried && owns(carried)) void refreshParkedTitles(carried, lookup, () => owns(carried))
       if (browsing() && sidebar) {
         sidebar.info = known
@@ -471,6 +478,18 @@ function observe(id: string, startup = false) {
         sidebar.skew = info.now ? info.now - Date.now() : 0
         sidebar.call = c.call.bind(c)
         sidebar.historyVersion++
+      }
+      // Observers need project metadata only for the grouped sidebar. A
+      // newer full-list push always wins over a delayed initial snapshot.
+      const list = feed.list!
+      if (!projectsPushed) feed.loadProjects = () => {
+        feed.loadProjects = undefined
+        if (!owns(list)) return
+        void c.call(Methods.ProjectsList).then(data => {
+          if (projectsPushed || !owns(list)) return
+          list.projects = data.projects ?? []
+          if (browsing() && sidebar) sidebar.projects = data.projects ?? []
+        }, () => {}) // An unavailable project list must not drop live work.
       }
       feed.status = 'online'
       delay = 500
@@ -843,7 +862,7 @@ const installReadyHook = once(() => {
   })
 })
 
-/** The page owns Active and its background sockets. Loading or editing the
+/** The page owns live observations and their background sockets. Loading or editing the
  * saved profile list alone must not opt a caller into background traffic. */
 export const installDaemonsStore = once(() => {
   if (typeof document === 'undefined') return
