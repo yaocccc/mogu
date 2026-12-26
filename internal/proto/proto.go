@@ -556,8 +556,9 @@ type QueuedPreview struct {
 // Dialog is a pending extension or native UI request. Answers to native
 // requests must echo the epoch and opaque id. The first valid answer wins.
 type Dialog struct {
-	// TrustDirectory is the exact daemon-side session cwd offered for persistent trust.
-	TrustDirectory string `json:"trustDirectory,omitempty"`
+	// TrustSession reports that this approval can grant in-memory trust for the
+	// rest of this logical session in the running daemon.
+	TrustSession bool `json:"trustSession,omitempty"`
 
 	BindingEpoch  uint64              `json:"bindingEpoch,omitempty"`
 	ID            string              `json:"id"`
@@ -1057,16 +1058,17 @@ type CommandsResult struct {
 // select/input/editor use Value, confirm uses Confirmed. Questionnaire forms
 // also accept Answer or Page. Cancelled discards the whole form.
 type DialogResponse struct {
-	// TrustDirectory accepts the offered directory, never a client-provided path.
-	TrustDirectory bool                 `json:"trustDirectory,omitempty"`
-	BindingEpoch   *uint64              `json:"bindingEpoch,omitempty"`
-	Session        string               `json:"session"`
-	Dialog         string               `json:"dialog"` // opaque occurrence ID from this subscription, never a native RPC ID
-	Value          *string              `json:"value,omitempty"`
-	Answer         *view.QuestionAnswer `json:"answer,omitempty"` // save the active question, never final submission
-	Page           *int                 `json:"page,omitempty"`   // navigate to a zero-based question or the review page
-	Confirmed      *bool                `json:"confirmed,omitempty"`
-	Cancelled      bool                 `json:"cancelled,omitempty"`
+	// TrustSession approves once and trusts the rest of this logical session in
+	// memory (not persisted to disk).
+	TrustSession bool                 `json:"trustSession,omitempty"`
+	BindingEpoch *uint64              `json:"bindingEpoch,omitempty"`
+	Session      string               `json:"session"`
+	Dialog       string               `json:"dialog"` // opaque occurrence ID from this subscription, never a native RPC ID
+	Value        *string              `json:"value,omitempty"`
+	Answer       *view.QuestionAnswer `json:"answer,omitempty"` // save the active question, never final submission
+	Page         *int                 `json:"page,omitempty"`   // navigate to a zero-based question or the review page
+	Confirmed    *bool                `json:"confirmed,omitempty"`
+	Cancelled    bool                 `json:"cancelled,omitempty"`
 }
 
 type Notify struct {

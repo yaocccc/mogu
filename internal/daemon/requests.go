@@ -70,8 +70,8 @@ func (h *handle) request(p *peer, f sessionCall) {
 		if !ok {
 			return
 		}
-		if v.TrustDirectory && !validTrustReply(f.Params) {
-			p.reply(f.ID, nil, problem(proto.CodeBadRequest, "invalid directory trust response"))
+		if v.TrustSession && !validTrustReply(f.Params) {
+			p.reply(f.ID, nil, problem(proto.CodeBadRequest, "invalid session trust response"))
 			return
 		}
 		h.answer(p, f.ID, v)
@@ -86,7 +86,7 @@ func validTrustReply(raw json.RawMessage) bool {
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return false
 	}
-	want := map[string]bool{"session": true, "dialog": true, "bindingEpoch": true, "trustDirectory": true}
+	want := map[string]bool{"session": true, "dialog": true, "bindingEpoch": true, "trustSession": true}
 	for d.More() {
 		tok, err := d.Token()
 		key, ok := tok.(string)

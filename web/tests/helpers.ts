@@ -1,6 +1,6 @@
 import { vi } from 'vitest'
 import type { SocketFactory, SocketLike } from '@/protocol/client'
-import { Methods } from '@/protocol/types'
+import { Methods, PROTOCOL_VERSION } from '@/protocol/types'
 import type { Frame, Item, SessionMeta, Snapshot } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
 
@@ -156,7 +156,7 @@ export function answerDaemonBootstrap(s: FakeSocket, live: unknown[]) {
 export function info(over: Record<string, unknown> = {}) {
   return {
     version: '0.1.0',
-    protocol: 10,
+    protocol: PROTOCOL_VERSION,
     features: [],
     pid: 100,
     hostname: 'host',

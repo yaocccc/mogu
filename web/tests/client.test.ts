@@ -127,7 +127,7 @@ describe('MoguClient', () => {
     await expect(p).rejects.toMatchObject({ code: 'unavailable', reason: 'fork_busy_turn' })
   })
 
-  it.each([1, 3, 6, 8])('rejects protocol version %i', async protocol => {
+  it.each([1, 3, 6, 8, 9])('rejects protocol version %i', async protocol => {
     const c = client()
     const ready = c.connect()
     await opened(c, sockets[0], { protocol })

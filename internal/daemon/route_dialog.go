@@ -6,15 +6,47 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// routeTrust owns directory-trust state and bounded approval/decline counters
-// for one session actor.
+// routeTrust owns directory-trust binding and bounded approval/decline counters
+// for one session actor. In-memory session trust is keyed by logicalID on Server.
 type routeTrust struct {
 	trustDir     trustDirectory
-	trustPending int // explicit approvals still in flight
+	trustPending int // explicit session-trust approvals still in flight on current writer
 	declining    int // bounded fallback native cancellations
+}
+
+func (s *Server) sessionTrusted(logicalID string) bool {
+	if logicalID == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.trustedSessions[logicalID]
+}
+
+func (s *Server) trustSession(logicalID string) {
+	if logicalID == "" {
+		return
+	}
+	s.mu.Lock()
+	maputil.Put(&s.trustedSessions, logicalID, true)
+	s.mu.Unlock()
+}
+
+func (s *Server) forgetSessionTrust(logicalID string) {
+	if logicalID == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.trustedSessions, logicalID)
+	s.mu.Unlock()
+}
+
+func (h *handle) writerAcceptsTrust(w *execution.Session) bool {
+	return w != nil && h.routes.writer == w && !h.routes.releasing(w) && !h.routes.cleanupFenced && w.Active()
 }
 
 func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
@@ -33,18 +65,14 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 }
 
 func (h *handle) dialogTrust() dialogTrust {
-	// TrustAll can apply without a pinned path, so check the active
-	// writer's opt-in and scope even when there is no directory to offer.
+	// Global trustAll, backend trustAll, and in-memory session trust apply even
+	// without a pinned directory, so check the active writer's opt-in and scope.
 	scope, ok := h.s.directoryTrustScope(h.routes.writerInstance)
 	if !ok {
 		return dialogTrust{}
 	}
-	dir := h.routes.trustDir
-	var path string
-	if dir.current() && dir.scope == scope {
-		path = dir.path
-	}
-	return dialogTrust{path: path, trusted: dir.trustedFor(h.s.cfg.StateDir, scope), pending: h.routes.trustPending > 0}
+	trusted := h.s.sessionTrusted(h.logicalID) || h.routes.trustDir.trustedFor(h.s.cfg.StateDir, scope)
+	return dialogTrust{offer: h.logicalID != "", trusted: trusted, pending: h.routes.trustPending > 0}
 }
 
 func (h *handle) approveRouteDialog(r *routeDialog) {
@@ -61,46 +89,15 @@ func (h *handle) promptRouteDialog(r *routeDialog) {
 	}
 }
 
-// A native resolution may precede the responder callback. Only a successful
-// answer on the original writer authorizes the separate, durable change.
-func (h *handle) saveRouteTrust(r *routeDialog, reply func(error)) {
-	dir := h.routes.trustDir
-	h.ops.Go(func() {
-		err := dir.save(h.s.cfg.StateDir)
-		if !h.post(func() {
-			if h.routes.writer == r.writer && h.routes.trustDir.scope == dir.scope && h.routes.trustDir.path == dir.path && h.routes.trustPending > 0 {
-				h.routes.trustPending--
-				h.recheckTrust(dir.scope, dir.path)
-			}
-			if err != nil {
-				reply(problem(proto.CodeUnknown, "approved once; directory trust not saved"))
-			} else {
-				reply(nil)
-			}
-		}) {
-			reply(problem(proto.CodeUnknown, "writer closed; check mogud.json before retrying"))
-		}
-		if err == nil {
-			// Already displayed approvals on other sessions sharing this scope
-			// and cwd are eligible too. Never wait for another actor from an actor.
-			h.s.mu.Lock()
-			handles := h.s.handlesLocked()
-			h.s.mu.Unlock()
-			for _, other := range handles {
-				if other != h {
-					other.post(func() { other.recheckTrust(dir.scope, dir.path) })
-				}
-			}
-		}
-	})
-}
-
-func (h *handle) recheckTrust(scope, path string) {
-	if path == "" || h.routes.trustDir.scope != scope || h.routes.trustDir.path != path || h.routes.writer == nil || h.routes.releasing(h.routes.writer) || !h.interaction.active() {
+func (h *handle) recheckSessionTrust() {
+	if !h.writerAcceptsTrust(h.routes.writer) {
 		return
 	}
 	h.expireRouteDialogs(time.Now())
-	trust := dialogTrust{path: path, trusted: h.routes.trustDir.trustedFor(h.s.cfg.StateDir, scope), pending: h.routes.trustPending > 0}
+	if !h.interaction.active() {
+		return
+	}
+	trust := h.dialogTrust()
 	hidden := false
 	for r, wasVisible := range h.interaction.recheckTrust(h.routes.writer, trust) {
 		if trust.trusted {
@@ -160,7 +157,7 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 		reply(logicalUnavailable("stale_binding"))
 		return
 	}
-	a, err := h.interaction.claimReply(r, v, h.routes.trustDir)
+	a, err := h.interaction.claimReply(r, v)
 	if err != nil {
 		if err == errDialogNotPending {
 			h.expireRouteDialogs(time.Now())
@@ -176,69 +173,51 @@ func (h *handle) answerRouteDialog(p *peer, id uint64, v proto.DialogResponse, r
 // A nil reply marks an automatic answer with no client RPC to complete.
 func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(error)) {
 	id := r.view.ID
-	automatic := reply == nil
-	grant := !automatic && a.ApproveOnce
-	if automatic {
+	grant := reply != nil && a.ApproveOnce
+	if reply == nil {
 		reply = func(error) {}
 	} else if grant {
 		h.routes.trustPending++
 	}
 	h.invokeRouteAnswer(r.writer, a, func(err error) {
+		current := h.routes.writer == r.writer
+		staleGrant := grant && !h.writerAcceptsTrust(r.writer)
+		result, pending := h.interaction.resolve(r, id, current, err, time.Now())
 		if grant {
-			if h.routes.writer != r.writer || h.routes.releasing(r.writer) || h.routes.trustDir.path != r.view.TrustDirectory {
-				if h.routes.writer == r.writer && h.routes.trustDir.path == r.view.TrustDirectory && h.routes.trustPending > 0 {
-					h.routes.trustPending--
-					h.recheckTrust(h.routes.trustDir.scope, r.view.TrustDirectory)
-				}
-				result, pending := h.interaction.resolve(r, id, h.routes.writer == r.writer, err, time.Now())
-				if pending {
-					switch result {
-					case dialogRetry:
-						h.promptRouteDialog(r)
-					case dialogExpired:
-						h.declineRouteDialog(r.writer, r.key)
-					case dialogAccepted:
-						h.publish()
-						h.pumpRoute()
-					case dialogEnded:
-						h.publish()
-					}
-				}
-				reply(logicalUnavailable("stale_binding"))
-				return
-			}
-			if err == nil {
-				h.saveRouteTrust(r, reply)
-			} else if h.routes.trustPending > 0 {
+			if current && h.routes.trustPending > 0 {
 				h.routes.trustPending--
-				h.recheckTrust(h.routes.trustDir.scope, r.view.TrustDirectory)
+			}
+			if !staleGrant && err == nil {
+				h.s.trustSession(h.logicalID)
+			}
+			if !staleGrant && (err == nil || h.routes.trustPending == 0) {
+				h.recheckSessionTrust()
 			}
 		}
-		result, pending := h.interaction.resolve(r, id, h.routes.writer == r.writer, err, time.Now())
+		var replyErr error
 		switch result {
 		case dialogRetry:
 			h.promptRouteDialog(r)
-			reply(logicalUnavailable("answer_not_written"))
-		case dialogAccepted:
+			replyErr = logicalUnavailable("answer_not_written")
+		case dialogAccepted, dialogEnded:
 			if pending {
 				h.publish()
 			}
-			if !grant {
-				reply(nil)
+			if result == dialogEnded {
+				replyErr = errDialogNotPending
 			}
-			if pending {
-				h.pumpRoute()
-			}
-		case dialogEnded:
-			if pending {
-				h.publish()
-			}
-			reply(errDialogNotPending)
 		case dialogExpired:
 			h.declineRouteDialog(r.writer, r.key)
-			reply(errDialogNotPending)
+			replyErr = errDialogNotPending
 		default:
-			reply(problem(proto.CodeUnknown, "answer outcome uncertain; not retried"))
+			replyErr = problem(proto.CodeUnknown, "answer outcome uncertain; not retried")
+		}
+		if staleGrant {
+			replyErr = logicalUnavailable("stale_binding")
+		}
+		reply(replyErr)
+		if !staleGrant && result == dialogAccepted && pending {
+			h.pumpRoute()
 		}
 	}, func() { reply(problem(proto.CodeUnknown, "writer closed; answer not retried")) })
 }

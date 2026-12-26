@@ -373,7 +373,7 @@ export interface QueuedPreview {
 }
 
 export interface Dialog {
-  trustDirectory?: string
+  trustSession?: boolean
   bindingEpoch?: number
   id: string
   method: 'select' | 'confirm' | 'input' | 'editor' | string
@@ -769,7 +769,7 @@ export interface CommandsResult {
 }
 
 export interface DialogResponse {
-  trustDirectory?: boolean
+  trustSession?: boolean
   bindingEpoch?: number
   session: string
   dialog: string
