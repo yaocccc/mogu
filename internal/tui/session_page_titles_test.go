@@ -27,9 +27,9 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	mustContain(t, m, "加载标题中")
 	mustNotContain(t, m, "未命名会话", "Already named", "cold.jsonl")
 	_, layout := sideLayout(m)
-	require.That(t, len(sessionEntries(m)) == 0 && layout.HistoryCount == 3 && m.recent[0].LogicalID == "cold", layout)
-	move(m, 3, layout.HistoryStart+2)
-	drain(t, m, m.sidebarClick(3, layout.HistoryStart+2))
+	require.That(t, len(sessionEntries(m)) == 0 && layout.HistoryCount == 4 && m.recent[0].LogicalID == "cold", layout)
+	move(m, 3, layout.HistoryStart+3)
+	drain(t, m, m.sidebarClick(3, layout.HistoryStart+3))
 	noQueuedRequest(t, d)
 
 	// An open tab may use this same page for its own title. Don't replace

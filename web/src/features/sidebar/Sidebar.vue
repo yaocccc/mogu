@@ -11,12 +11,12 @@ import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo }
 import { backendIdentityOf, backendTooltipOf, daemon, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
 import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
-import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
+import { browsing, pinned, projectName } from '@/stores/workspace'
 import { closeDrawer, openLayer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
-import { baseName, oneLine, knownSummaryTitle, trimDir } from '@/lib/format'
+import { baseName, oneLine, knownSummaryTitle } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { type MenuEntry, ConfirmDialog, Icon, IconButton, resolveBrandMark } from '@/ui'
 import DaemonSwitcher from '@/features/daemons/DaemonSwitcher.vue'
@@ -226,13 +226,15 @@ const runtimeViews = computed(() => {
     const state = tabState(tab)
     const cwd = tabCwd(tab)
     const projectCwd = tabProjectCwd(tab)
+    // A restored tab initially knows only its cwd, which may be a checkout.
+    const pendingOwner = tab.phase === 'opening' && !tab.sessionProjectCwd && projectCwd === cwd
     const { logo, brandTooltip } = rowBrand(daemon.info, tabBackend(tab))
     return {
       key: tab.id, current, state, unread: tab.unread && !current && !state,
       hostId: front, session, logicalId: tab.logicalId, at: tabTime(tab), projectCwd,
       delegatedBy: tab.snapshot?.meta?.delegatedBy || tab.summary?.delegatedBy || tabLive(tab)?.delegatedBy,
       liveIndex: localOrder.get(session),
-      file: tabFile(tab), cwd, project: projectName(projectCwd), title: viewTitle(tab), host: hostName(front),
+      file: tabFile(tab), cwd, project: pendingOwner ? '' : projectName(projectCwd), title: viewTitle(tab), host: hostName(front),
       lastViewed: false,
       logo, brandTooltip,
       open: () => { cancelChatSwitch(); activate(tab.id) },
@@ -280,12 +282,10 @@ const projection = computed(() => projectSessions(runtimeViews.value, recentShow
 function displayRow({ active, recent, depth }: typeof projection.value.idle[number]): SessionRow {
   const source = active ?? recent!
   const tab = !recent && active?.hostId === daemons.current && !pinned.value ? getTab(active.key) : undefined
-  const projectCwd = trimDir(source.projectCwd)
-  const worktree = source.cwd && trimDir(source.cwd) !== projectCwd ? oneLine(source.cwd) : ''
   return {
     ...source, key: recent?.key ?? 'active:' + active!.key,
-    prefix: !!source.host || projectCwd !== trimDir(workspace.cwd),
-    worktree, depth: depth ?? recent?.depth ?? 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
+    project: active?.project || recent?.project || '',
+    depth: depth ?? recent?.depth ?? 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
     hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
     menu: recent?.menu ?? (tab ? entryMenu(tab, null, source.title) : []), attached: !!active,
   }
@@ -398,6 +398,7 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
             :label="groupBy === 'project' ? t('Projects', '项目') : section === 'active' ? t('In progress', '进行中') : t('Idle', '空闲')"
             :count="groupBy === 'status' && section === 'active' && folded.active ? working.length : undefined"
             :folded="groupBy === 'project' ? projectsFolded : folded[section]"
+            :hide-chevron="groupBy === 'status'"
             @toggle="groupBy === 'project' ? projectsFolded = !projectsFolded : fold(section)"
           >
             <IconButton v-if="groupBy === 'project'" icon="folder-plus" :size="17" :label="t('Add project', '添加项目')"

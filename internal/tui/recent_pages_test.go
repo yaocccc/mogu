@@ -65,7 +65,7 @@ func TestRecentActionsKeepFullSidebar(t *testing.T) {
 	scrollToRecentEnd(t, m)
 	drain(t, m, recentButton(t, m, render.HistoryLess))
 	_, l = sideLayout(m)
-	require.That(t, m.lay.fullSide && m.sideFocus && l.HistoryOffset == 0 && l.HistoryCount == 8, l)
+	require.That(t, m.lay.fullSide && m.sideFocus && l.HistoryOffset == 0 && l.HistoryCount == 9, l)
 	noQueuedRequest(t, d)
 }
 
@@ -112,7 +112,7 @@ func TestRecentButtons(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m.mergeRecent(nil, request{}, first)
 	_, l := sideLayout(m)
-	require.That(t, len(sessionNames(m)) == 5 && l.HistoryCount == 8 && pagerLine(m).Pager == render.HistoryMore, sessionNames(m))
+	require.That(t, len(sessionNames(m)) == 5 && l.HistoryCount == 9 && pagerLine(m).Pager == render.HistoryMore, sessionNames(m))
 	mustContain(t, m, "↓ Load more")
 	mustNotContain(t, m, "Sixth title", "Show less")
 	drain(t, m, recentButton(t, m, render.HistoryMore))

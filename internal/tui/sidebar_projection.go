@@ -209,17 +209,18 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 	if i.hidden || s.hidden[h.LogicalID] || s == &m.daemonScope && m.deleting(h.LogicalID, h.File) {
 		return sideItem{}, false
 	}
-	root := cmp.Or(h.ProjectCwd, h.Cwd)
-	project := baseName(root)
-	if host == "" && sameFile(h.Cwd, s.cwd) && sameFile(root, h.Cwd) {
-		project = ""
-	} else if j := workspaceProject(s.projects, root); j >= 0 {
-		project = cmp.Or(s.projects[j].Name, project)
+	var project string
+	if !m.opts.SidebarByProject {
+		root := cmp.Or(h.ProjectCwd, h.Cwd)
+		project = baseName(root)
+		if j := workspaceProject(s.projects, root); j >= 0 {
+			project = cmp.Or(s.projects[j].Name, project)
+		}
 	}
 	e.name = cmp.Or(e.name, m.summaryTitle(h))
 	i.row = render.SessionRow{
 		Name: e.name, Selected: i.row.Selected, Status: e.status, Short: s.backendShort(e.backend),
-		Host: host, Project: project, Checkout: checkoutLabel(root, h.Cwd), Indented: m.opts.SidebarByProject,
+		Host: host, Project: project, Indented: m.opts.SidebarByProject,
 	}
 	if w := m.watches[s.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
 		i.row.Status = "error"
@@ -351,9 +352,6 @@ func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
 	ordinary, hidden := 0, false
 	for _, i := range rows {
 		i.group = g
-		if g.root != "" {
-			i.row.Project = ""
-		}
 		if i.listed && !i.active() {
 			ordinary++
 			if ordinary > render.HistoryPreview && !p.expanded && !i.keep() {
@@ -381,7 +379,7 @@ func (m *Model) sideChoices() sideChoices {
 	s := sideChoices{draft: ws.newEditor()}
 	heading := func(section, name string, grouping bool) bool {
 		open := !m.side.folded[section]
-		s.items = append(s.items, sideItem{section: section, row: render.SessionRow{Kind: "heading", Name: name, Expanded: open, Grouping: grouping, Add: section == "projects"}})
+		s.items = append(s.items, sideItem{section: section, row: render.SessionRow{Kind: "heading", Name: name, Expanded: open, Grouping: grouping, Add: section == "projects", HostHeading: strings.HasPrefix(section, "host:")}})
 		return open
 	}
 	var parked []*daemonScope
@@ -484,6 +482,7 @@ func (m *Model) sideChoices() sideChoices {
 	if heading("working", m.tr("In progress", "进行中"), true) {
 		s.items = append(s.items, working...)
 	}
+	s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "spacer"}})
 	if heading("idle", m.tr("Idle", "空闲"), false) {
 		s.list(idle, ws, sidebarGroup{})
 		if ws.recentPages.waitingStart() == 0 {
