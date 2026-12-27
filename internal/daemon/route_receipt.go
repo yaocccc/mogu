@@ -453,7 +453,7 @@ func (h *handle) interruptRouteOperations() error {
 	}
 	for turn, ops := range h.routes.turns {
 		for _, op := range ops {
-			_ = h.writeTerminal(&routeInput{op: op}, "accepted", "", "terminal_unknown")
+			_ = h.writeTerminal(&routeInput{op: op}, "accepted", op.Receipt, "terminal_unknown")
 		}
 		delete(h.routes.turns, turn)
 	}
@@ -463,7 +463,7 @@ func (h *handle) interruptRouteOperations() error {
 	if j != nil && j.dispatch == dispatchAwaitReceipt &&
 		w != nil && w.ExecutionPolicy().LateTurnReceipt && w.Source().Epoch == h.routes.epoch {
 		h.routes.sending = nil
-		e := h.advance(j, "unknown", "", "writer_closed")
+		e := h.tryTerminal(j, "unknown", "", "writer_closed")
 		r.acceptedDebt = &acceptedDebt{
 			op: j.op, key: j.member.Key, writer: w, epoch: r.epoch,
 			lateTurnReceipt: true, mode: awaitLateReceipt,

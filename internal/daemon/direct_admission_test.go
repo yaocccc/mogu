@@ -531,13 +531,13 @@ func TestDirectPermitConflict(t *testing.T) {
 // back, not mistaken for permission to start another native operation.
 type admissionFault struct {
 	routeLedger
-	to         string
+	id, to     string
 	commitLost bool
 	attempts   int
 }
 
 func (l *admissionFault) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
-	if id == "interrupted" && to == l.to {
+	if id == l.id && to == l.to {
 		l.attempts++
 		if l.attempts == 1 {
 			if l.commitLost {
@@ -566,7 +566,7 @@ func TestDirectPreflightLedgerRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAdmissionFixture(t)
 			h := f.h
-			l := &admissionFault{routeLedger: h.s.index, to: tc.to, commitLost: tc.committed}
+			l := &admissionFault{routeLedger: h.s.index, id: "interrupted", to: tc.to, commitLost: tc.committed}
 			h.s.ledger = l
 			v := f.input("interrupted")
 			r := f.start(f.p1, v)

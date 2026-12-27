@@ -132,7 +132,9 @@ func TestTerminalReadbackRequiresMatchingTurn(t *testing.T) {
 	saved, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "original", "")
 	require.NoError(t, err)
 	j := &routeInput{op: op}
-	require.That(t, h.tryTerminal(j, "accepted", "other", "") != nil && j.op == op, j.op)
+	for _, turn := range []string{"other", ""} {
+		require.That(t, h.tryTerminal(j, "accepted", turn, "") != nil && j.op == op, j.op)
+	}
 	require.NoError(t, h.tryTerminal(j, "accepted", "original", ""))
 	require.That(t, j.op == saved, j.op)
 }
@@ -176,7 +178,7 @@ func TestPreflightFailureRollback(t *testing.T) {
 }
 
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
-	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "acknowledged", "replacement"} {
+	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "unknown_committed", "unknown_unreadable", "acknowledged", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			idx, err := catalog.Open("", backend.IndexFormat())
@@ -234,11 +236,21 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				wantAccepted = 0
 			}
 			require.That(t, f.Counts().AcceptedTurns == wantAccepted && read().State == "send_attempting", f.Counts())
-			if mode == "unknown_write_failure" {
+			var restore func()
+			switch mode {
+			case "unknown_write_failure":
 				InstallReviewFault(s, op.ID, "unknown")
+			case "unknown_committed", "unknown_unreadable":
+				s.ledger = &admissionFault{routeLedger: idx, id: op.ID, to: "unknown", commitLost: true}
+				if mode == "unknown_unreadable" {
+					restore = interruptReceiptRead(t, h)
+				}
 			}
 			err = h.interruptRouteOperations()
-			if mode == "unknown_write_failure" {
+			if restore != nil {
+				restore()
+			}
+			if mode == "unknown_write_failure" || mode == "unknown_unreadable" {
 				require.That(t, err != nil, err)
 			} else {
 				row := read()
@@ -309,6 +321,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				require.That(t, row.State == "acknowledged" && row.Receipt == "", row)
 			default:
 				require.That(t, row.State == "accepted" && row.Reason == "terminal_unknown" && row.Receipt == "turn-1", row)
+				require.That(t, len(h.routes.pending) == 1 && h.routes.pending[0] == statusOf(row), "stale pending receipt", h.routes.pending, row)
 				require.That(t, h.lastUserAt == row.EvidenceAfter && h.lastUserAt > 0, "late receipt lost dispatch time")
 				require.That(t, len(p.out) == 1, "missing history refresh on late acceptance")
 				var msg proto.Frame
@@ -373,7 +386,7 @@ func (*lateReceiptDriver) ExecutionPolicy() driver.ExecutionPolicy {
 }
 
 func TestDelegateEndBeforeExitAndLateACK(t *testing.T) {
-	for _, mode := range []string{"matching", "accepted", "completed", "both", "other-turn", "no-verdict", "acknowledged", "already-reported"} {
+	for _, mode := range []string{"matching", "accepted", "completed", "both", "accepted_committed", "other-turn", "no-verdict", "acknowledged", "already-reported"} {
 		t.Run(mode, func(t *testing.T) { testDelegateLateACK(t, mode) })
 	}
 }
@@ -463,6 +476,8 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	case "acknowledged":
 		_, err = s.index.AcknowledgeOperation(ctx, op.ID)
 		require.NoError(t, err)
+	case "accepted_committed":
+		s.ledger = &admissionFault{routeLedger: s.ledger, id: op.ID, to: "accepted", commitLost: true}
 	case "both":
 		InstallReviewFault(s, op.ID, "accepted")
 		InstallReviewFault(s, op.ID, "completed")

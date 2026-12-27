@@ -55,13 +55,27 @@ func (h *handle) tryTerminal(j *routeInput, state, receipt, reason string) error
 		return nil
 	}
 	row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
-	if e == nil && (terminalOperation(row.State) ||
-		row.State == state && row.Reason == reason && (receipt == "" || row.Receipt == receipt)) {
-		j.op = row
-		h.notifyOperation(row)
-		return nil
+	if e != nil {
+		return err
 	}
-	return err
+	match := row.State == state && row.Reason == reason && row.Receipt == receipt
+	if state == "accepted" && j.op.State != "accepted" {
+		// The writer_closed commit and its first readback may both have lost
+		// their replies. Continue from the persisted state, never resend.
+		if j.op.State == "send_attempting" && row.State == "unknown" && row.Reason == "writer_closed" {
+			j.op = row
+			return h.advance(j, state, receipt, reason)
+		}
+		// A live ACK may have committed before detach, while unknown →
+		// accepted always carries terminal_unknown. Both require the exact turn.
+		match = row.State == state && row.Receipt == receipt && (row.Reason == "" || row.Reason == "terminal_unknown")
+	}
+	if !match && !terminalOperation(row.State) {
+		return err
+	}
+	j.op = row
+	h.notifyOperation(row)
+	return nil
 }
 
 type retryBackoff struct {
@@ -201,39 +215,25 @@ func (h *handle) retryAccepted() {
 		return
 	}
 	j := routeInput{op: d.op}
-	if j.op.State != "accepted" {
-		reason := ""
-		if d.mode == lostReceipt && d.lateTurnReceipt {
-			reason = "terminal_unknown"
-		}
-		if err := h.advance(&j, "accepted", d.receipt.TurnID, reason); err != nil {
-			row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
-			if e == nil && terminalOperation(row.State) {
-				h.notifyOperation(row)
-				h.routes.acceptedDebt = nil
-				h.reconcileIdleTail()
-				h.publish()
-				return
-			}
-			if e != nil || row.State != "accepted" || row.Receipt != d.receipt.TurnID {
-				d.backoff(time.Second, 10*time.Second)
-				return
-			}
-			// A committed ACK recovered by readback bypassed notifyOperation.
-			h.recordUserSend(row.EvidenceAfter)
-			j.op = row
-		}
-		d.op = j.op
+	reason := ""
+	if d.mode == lostReceipt && d.lateTurnReceipt {
+		reason = "terminal_unknown"
+	}
+	if err := h.tryTerminal(&j, "accepted", d.receipt.TurnID, reason); err != nil {
+		d.backoff(time.Second, 10*time.Second)
+		return
 	}
 	// A saved early end can now check idle immediately.
 	h.routes.acceptedDebt = nil
-	if d.receipt.Disposition == driver.Handled {
+	switch {
+	case j.op.State != "accepted": // Readback found a terminal operation.
+	case d.receipt.Disposition == driver.Handled:
 		_ = h.writeTerminal(&j, "completed", "", "")
-	} else if d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
+	case d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key:
 		if j.op.Reason != "terminal_unknown" {
-			_ = h.writeTerminal(&j, "accepted", "", "terminal_unknown")
+			_ = h.writeTerminal(&j, "accepted", j.op.Receipt, "terminal_unknown")
 		}
-	} else {
+	default:
 		h.trackAccepted(j.op, d.receipt.TurnID)
 	}
 	h.reconcileIdleTail()
