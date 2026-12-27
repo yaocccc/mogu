@@ -392,7 +392,7 @@ func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnO
 func (h *handle) settleEarlyEnd(d *acceptedDebt, turn string) bool {
 	r := &h.routes
 	outcome := r.earlyEnd[turn]
-	if state, _ := terminalOutcome(outcome); d.op.Intent != "next" || turn == "" || !terminalOperation(state) {
+	if state, _ := terminalOutcome(outcome); turn == "" || !terminalOperation(state) {
 		return false
 	}
 	delete(r.earlyEnd, turn)

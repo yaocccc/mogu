@@ -397,7 +397,10 @@ func (*lateReceiptDriver) ExecutionPolicy() driver.ExecutionPolicy {
 }
 
 func TestDelegateEndBeforeExitAndLateACK(t *testing.T) {
-	for _, mode := range []string{"matching", "accepted", "completed", "both", "accepted_committed", "completed_committed", "other-turn", "no-verdict", "acknowledged", "acknowledged_retry", "failed_retry", "already-reported"} {
+	for _, mode := range []string{
+		"matching", "accepted", "completed", "both", "accepted_committed", "completed_committed",
+		"other-turn", "no-verdict", "acknowledged", "acknowledged_retry", "failed_retry", "already-reported", "steer",
+	} {
 		t.Run(mode, func(t *testing.T) { testDelegateLateACK(t, mode) })
 	}
 }
@@ -452,6 +455,26 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	nextCodexPost(t, h)() // TurnStarted
 	close(release)
 	ack := nextCodexPost(t, h) // hold the successful send callback
+	wantSends := 1
+	if mode == "steer" {
+		ack() // The primary is accepted. Only the steer's ACK arrives after EOF.
+		require.That(t, read().State == "accepted" && replies == 1)
+		for h.routes.history.active() {
+			nextCodexPost(t, h)() // Primary ACK also reads through the user message.
+		}
+		op, _, err = s.index.RegisterOperation(ctx, catalog.Operation{
+			ID: "steer", LogicalID: child.ID, Intent: "steer", Route: "route", Delegated: true,
+		}, []byte("follow-up"))
+		require.NoError(t, err)
+		j = &routeInput{op: op, member: h.nativeRef, route: j.route,
+			v: proto.SubmitParams{Text: "follow-up"}, reply: func(any, error) { replies++ }}
+		h.routes.sending = j
+		h.writeBound(j, w)
+		ack = nextCodexPost(t, h)
+		wantSends = 2
+		require.That(t, f.Counts().NativeSends == wantSends, f.Counts())
+	}
+	n := h.routes.notice
 	turn, outcome := "turn-1", driver.TurnCompleted
 	if mode == "other-turn" {
 		turn = "other"
@@ -462,8 +485,7 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	require.NoError(t, f.Emit(f.binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: outcome}))
 	nextCodexPost(t, h)()
 	nextCodexPost(t, h)()
-	n := h.routes.notice
-	require.That(t, n != nil && n.output == "result" && n.ended && h.routes.earlyEnd[turn] == outcome && read().State == "send_attempting")
+	require.That(t, n != nil && n.op == "dispatch" && n.output == "result" && n.ended && h.routes.earlyEnd[turn] == outcome && read().State == "send_attempting")
 	if mode == "already-reported" {
 		digest := reportDigest("result")
 		n.lastReport = &digest
@@ -474,7 +496,7 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	nextCodexPost(t, h)() // release
 	// Duplicate exit cannot discard the evidence.
 	require.NoError(t, h.interruptRouteOperations())
-	require.That(t, h.routes.writer == nil && replies == 1 && read().State == "unknown" && read().ResultDigest == "", read())
+	require.That(t, h.routes.writer == nil && replies == wantSends && read().State == "unknown" && read().ResultDigest == "", read())
 	switch mode {
 	case "matching":
 		// Neither an unrelated operation nor a stale epoch can take the verdict.
@@ -530,6 +552,12 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	row := read()
 	wantReports := 0
 	switch mode {
+	case "steer":
+		wantReports = 1
+		primary, err := s.index.LastDelegation(ctx, child.ID)
+		require.NoError(t, err)
+		require.That(t, primary.ID == "dispatch" && primary.State == "completed" && primary.Receipt == turn && primary.ResultDigest == string(s.index.Digest([]byte("result"))))
+		require.That(t, row.Intent == "steer" && row.State == "completed" && row.Receipt == turn && row.ResultDigest == "", row)
 	case "other-turn", "no-verdict":
 		require.That(t, row.State == "accepted" && row.Receipt == "turn-1" && row.Reason == "terminal_unknown" && row.ResultDigest == "", row)
 	case "acknowledged", "acknowledged_retry":
@@ -542,7 +570,8 @@ func testDelegateLateACK(t *testing.T, mode string) {
 		}
 		require.That(t, row.State == "completed" && row.Receipt == "turn-1" && row.ResultDigest == string(s.index.Digest([]byte("result"))), row.State, row.Reason, row.Receipt, row.ResultDigest)
 	}
-	require.That(t, replies == 1 && f.Counts().NativeSends == 1 && h.routes.writer == nil && !h.routes.inFlight() && !h.routes.hasDebt() && h.routes.notice == nil)
+	require.That(t, replies == wantSends && f.Counts().NativeSends == wantSends && f.Counts().AcceptedTurns == 1, replies, f.Counts())
+	require.That(t, h.routes.writer == nil && !h.routes.inFlight() && !h.routes.hasDebt() && h.routes.notice == nil)
 
 	// Count actual submissions to the parent's mailbox without dispatching them.
 	done := make(chan struct{})
