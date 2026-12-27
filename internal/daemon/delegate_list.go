@@ -60,10 +60,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return subagentList{}, err
 		}
-		ref, err := s.index.NativeRef(ctx, child.ID)
-		if err != nil {
-			return subagentList{}, err
-		}
+		ref := child.Native
 		row := subagentInfo{LogicalID: child.ID, Title: child.Name, Cwd: child.CWD, Status: proto.StatusIdle, Backend: ref.Instance}
 		if op.ID != "" {
 			row.LastDispatch = &delegateDispatch{OperationID: op.ID, State: op.State, Reason: op.Reason}

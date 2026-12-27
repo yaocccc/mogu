@@ -26,6 +26,11 @@ func TestSubagentOwnership(t *testing.T) {
 	}
 	children, err := s.Subagents(ctx, parent.ID)
 	require.That(t, err == nil && len(children) == 1 && children[0].ID == child.ID, children, err)
+	require.That(t, !children[0].Native.Present(), children)
+	has, err := s.HasSubagents(ctx, parent.ID)
+	require.That(t, err == nil && has, has, err)
+	has, err = s.HasSubagents(ctx, child.ID)
+	require.That(t, err == nil && !has, has, err)
 	_, err = s.db.Exec(`UPDATE sessions SET delegated_by='missing' WHERE logical_id=?`, child.ID)
 	require.That(t, err != nil, "dangling delegate parent accepted")
 	p := native("one", "p", "/project")
@@ -44,12 +49,17 @@ func TestSubagentOwnership(t *testing.T) {
 	require.NoError(t, s.Hide(ctx, row.ID, true))
 	rows, err := s.Subagents(ctx, parent.ID)
 	require.That(t, err == nil && len(rows) == 1 && rows[0].ID == row.ID && rows[0].Hidden && rows[0].DelegatedBy == parent.ID, rows, err)
+	require.That(t, rows[0].Native == (NativeRef{Instance: "b", Key: m.Key, Availability: "available"}), rows)
+	has, err = s.HasSubagents(ctx, parent.ID)
+	require.That(t, err == nil && has, has, err)
 	in.DelegatedBy = ""
 	_, err = s.BeginCreate(ctx, in)
 	require.That(t, errors.Is(err, ErrConflict), err)
 	require.NoError(t, s.RecordDeletion(ctx, row.ID, m.Key))
 	rows, err = s.Subagents(ctx, parent.ID)
 	require.That(t, err == nil && len(rows) == 0, rows, err)
+	has, err = s.HasSubagents(ctx, parent.ID)
+	require.That(t, err == nil && !has, has, err)
 }
 
 func TestDelegatedOperation(t *testing.T) {

@@ -328,9 +328,19 @@ func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return ge
 const delegationSession = restorable + ` AND (state='visible' OR EXISTS(
 	SELECT 1 FROM operations WHERE logical_id=sessions.logical_id AND ` + pendingCreate + `))`
 
+const subagentWhere = `delegated_by=? AND ` + delegationSession
+
 // Subagents includes archived children, but not forks or permanently deleted sessions.
-func (s *Store) Subagents(ctx context.Context, parent string) ([]Logical, error) {
-	return selectLogicalRows(ctx, s.rd, 0, `delegated_by=? AND `+delegationSession, parent, -1, 0)
+func (s *Store) Subagents(ctx context.Context, parent string) ([]Session, error) {
+	return collect(ctx, s.rd, []Session{}, func(r row) (v Session, err error) {
+		err = r.Scan(append(logicalDest(&v.Logical), nativeRefDest(&v.Native)...)...)
+		return
+	}, `SELECT `+logicalFields+`,`+nativeRefFields+` FROM sessions WHERE `+subagentWhere+` ORDER BY activity DESC, logical_id`, parent)
+}
+
+// HasSubagents reports whether Subagents would return any rows.
+func (s *Store) HasSubagents(ctx context.Context, parent string) (bool, error) {
+	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE `+subagentWhere+`)`, parent))
 }
 
 // A late rejection can also be stored as failed. Only terminal turn outcomes

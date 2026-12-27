@@ -62,7 +62,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		if !resume {
 			return nil
 		}
-		if children, _ := s.index.Subagents(s.ctx, id); len(children) == 0 {
+		if has, err := s.index.HasSubagents(s.ctx, id); err != nil || !has {
 			return nil
 		}
 	} else {
