@@ -300,7 +300,7 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	// different run may have overtaken it). submitInput still checks replay
 	// first and can use the current run's verified model without a scan.
 	r := &h.routes
-	if r.inFlight() || r.settle != nil || r.live.compacting() || h.dialogOrRunActive() || r.hasDebt() || r.mutating() {
+	if h.inputBusy() || r.inFlight() || r.hasDebt() || r.mutating() {
 		return false
 	}
 	v := f.submit
