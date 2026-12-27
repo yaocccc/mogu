@@ -152,6 +152,29 @@ func stopActor(t *testing.T, stopErr error, debt bool) (*exitFixture, *controlDr
 	return f, d
 }
 
+func TestDelegateInterruptDuringRequestWrite(t *testing.T) {
+	h, d := reviewGuardHandle(t)
+	r := &h.routes
+	r.requests = []*routeInput{{op: catalog.Operation{ID: "delegated", State: "send_attempting"}}}
+	r.sending = &routeInput{
+		op:       catalog.Operation{ID: "user", State: "send_attempting", Intent: "steer"},
+		dispatch: dispatchAwaitReceipt, admitted: make(chan struct{}),
+	}
+	call := sessionCall{ref: proto.SessionRef{Operation: "delegated"}}
+	parent := h.s.localPeer(t.Context(), "parent")
+	h.abortRouteWriter(parent, call)
+	require.That(t, !r.stopping && r.stopOperation == "", "parent reserved a session-wide Stop")
+	_, err := parent.awaitLocal()
+	require.That(t, routeReason(err, "") == "writer_busy", err)
+
+	// A user Stop with the same target still crosses the write barrier.
+	h.abortRouteWriter(&peer{ctx: t.Context(), out: make(chan outgoing, 1)}, call)
+	close(r.sending.admitted)
+	drainControlIdle(t, h)
+	h.ops.Wait()
+	require.That(t, d.Counts().Stops == 1, d.Counts())
+}
+
 func TestStopInterruptedEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

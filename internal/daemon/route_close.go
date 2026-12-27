@@ -125,6 +125,12 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 // Fence new submissions until the stop guard and native abort finish.
 func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	r := &h.routes
+	// A parent may stop only its own dispatch. Native Stop can cancel all
+	// requests, including a second write still crossing the admission barrier.
+	if p.delegateParent != "" && len(r.requests) != 0 && (len(r.requests) > 1 || r.sending != nil) {
+		p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
+		return
+	}
 	w := r.writer
 	var ready <-chan struct{}
 	if r.sending != nil {
