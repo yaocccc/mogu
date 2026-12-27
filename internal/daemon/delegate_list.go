@@ -28,10 +28,11 @@ type subagentInfo struct {
 }
 
 type delegateDispatch struct {
-	OperationID string `json:"operationId"`
-	State       string `json:"state"`
-	Reason      string `json:"reason,omitempty"`
-	Summary     string `json:"summary,omitempty"`
+	OperationID  string `json:"operationId"`
+	State        string `json:"state"`
+	Reason       string `json:"reason,omitempty"`
+	NotDelivered bool   `json:"notDelivered,omitempty"`
+	Summary      string `json:"summary,omitempty"`
 }
 
 func delegateSummary(text string) string {
@@ -59,7 +60,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 		row := &out.Subagents[n]
 		*row = subagentInfo{LogicalID: child.ID, Title: child.Name, Cwd: child.CWD, Status: proto.StatusIdle, Backend: ref.Instance}
 		if op.ID != "" {
-			row.LastDispatch = &delegateDispatch{OperationID: op.ID, State: op.State, Reason: op.Reason}
+			row.LastDispatch = &delegateDispatch{OperationID: op.ID, State: op.State, Reason: op.Reason, NotDelivered: op.NotDelivered}
 		}
 		s.mu.Lock()
 		h := s.recoveryHandleLocked(child.ID)

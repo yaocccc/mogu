@@ -73,6 +73,7 @@ func TestDelegateListCold(t *testing.T) {
 		require.That(t, row.LogicalID == child.ID && row.Title == "review" && row.Model == "model" && row.Status == proto.StatusIdle && row.Backend == "main", row)
 		last := row.LastDispatch
 		require.That(t, last != nil && last.OperationID == "dispatch" && last.State == "completed" && last.Summary == want, last)
+		require.That(t, !strings.Contains(string(marshal(last)), `"notDelivered"`), last)
 		d.items[0].Role = "user"
 	}
 	d.model = ""
@@ -116,6 +117,18 @@ func TestDelegateListCold(t *testing.T) {
 		require.That(t, row.Title == "native review" && row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
 		require.That(t, d.reads == tc.reads, "history reads", d.reads, row)
 	}
+
+	s.byLogical = nil
+	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "refused", LogicalID: child.ID, Delegated: true, Intent: "next", Route: "user"}, []byte("refused"))
+	require.NoError(t, err)
+	_, err = idx.AdvanceOperation(ctx, "refused", "registered", "failed", "", "busy")
+	require.NoError(t, err)
+	list, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+	last := list.Subagents[0].LastDispatch
+	require.That(t, last != nil && last.OperationID == "refused" && last.State == "failed" && last.Reason == "busy", last)
+	got := string(marshal(last))
+	require.That(t, strings.Contains(got, `"notDelivered":true`), got)
 }
 
 func TestDelegateListColdPi(t *testing.T) {
