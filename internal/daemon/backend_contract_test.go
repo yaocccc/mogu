@@ -486,16 +486,10 @@ func TestBackendContractTurnOutcomesAndDirectAdmission(t *testing.T) {
 				if timing != "normal" {
 					return
 				}
-				// A rejected submission may be retried explicitly after settlement.
-				// Unknown terminal evidence must still fence the writer.
+				// An observed end allows a new input even when its outcome is unclear.
 				var op2 proto.OperationStatus
 				err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: route, OperationID: "op-2", Text: "second"}), &op2)
-				if unknown {
-					require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
-					require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
-				} else {
-					require.That(t, err == nil && op2.State == "accepted" && fk.Counts().NativeSends == 2, err, op2, fk.Counts())
-				}
+				require.That(t, err == nil && op2.State == "accepted" && fk.Counts().NativeSends == 2, err, op2, fk.Counts())
 			})
 		}
 	}
@@ -686,11 +680,11 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		require.That(t, op.State == "unknown", op)
 		require.That(t, w.snapshot(h).Meta.SwitchState == "unknown", "missing TurnID not projected as unknown")
 
-		// Subsequent submit is fenced with reconciliation_required rather than wedged.
-		err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+		// This minimal writer cannot confirm idle after a missing turn ID.
+		next := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
 			Session: h, RouteID: route, OperationID: "after-missing-turn", Text: "blocked",
-		}), nil)
-		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
+		})
+		require.That(t, next.State == "failed" && next.NotDelivered && next.Reason == "writer_unavailable", next)
 		require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
 	})
 }

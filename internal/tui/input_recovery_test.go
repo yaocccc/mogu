@@ -6,21 +6,10 @@ import (
 	"testing"
 	"time"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
-
-func choosePending(t *testing.T, m *Model, action string) {
-	t.Helper()
-	press(t, m, key('r', tea.ModAlt))
-	p := m.top()
-	require.That(t, p != nil && p.kind == kindList, "missing pending actions")
-	p.selectValue(action)
-	require.Thatf(t, p.options[p.selected].value == action, "no %s in pending actions", action)
-	press(t, m, key(tea.KeyEnter))
-}
 
 func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 	for _, tc := range []struct{ state, reason string }{
@@ -44,7 +33,13 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 			var a proto.SubmitParams
 			viewRequest(t, d, proto.MethodSessionSubmit, &a)
 			require.That(t, m.canReviewReceipts(x) == (tc.state != "failed"), "unexpected receipt actions", m.toast)
-			require.That(t, x.editor.Value() == "B [image1]" && slices.Equal(x.images, []view.Image{imgB}), "unknown result overwrote fresh input")
+			if tc.state == "failed" {
+				require.That(t, x.editor.Value() == "B [image1]" && slices.Equal(x.images, []view.Image{imgB}), "turn failure overwrote fresh input")
+			} else {
+				require.That(t, x.editor.Value() == "  A [image1]  " && slices.Equal(x.images, []view.Image{imgA}), "original draft or image lost")
+				x.setDraft("B [image1]")
+				x.images = []view.Image{imgB}
+			}
 			d.on(proto.MethodSessionSubmit, replyToSubmit("completed", "", false))
 			drain(t, m, m.send())
 			b := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
@@ -54,7 +49,7 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 	}
 }
 
-func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
+func TestUnknownDeliveryOnlyProvenUnsentRestoresAgain(t *testing.T) {
 	for _, tc := range []struct {
 		state, reason string
 		notDelivered  bool
@@ -77,9 +72,9 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 			m, d, x := boundWithModels(t)
 			d.on(proto.MethodSessionSubmit, replyToSubmit("unknown", "", false))
 			x.editor.SetValue("A")
-			cmd := m.send()
+			drain(t, m, m.send())
+			require.That(t, x.editor.Value() == "A", x.editor.Value())
 			x.editor.SetValue("B")
-			drain(t, m, cmd)
 			var p proto.SubmitParams
 			viewRequest(t, d, proto.MethodSessionSubmit, &p)
 			status := proto.OperationStatus{OperationID: p.OperationID, LogicalID: x.logicalID, State: tc.state, Reason: tc.reason, NotDelivered: tc.notDelivered}
@@ -161,6 +156,9 @@ func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
 			x.images = []view.Image{imgB}
 			drain(t, m, cmd)
 			viewRequest(t, d, proto.MethodSessionSubmit, nil)
+			if reason == "new_refusal" {
+				mustContain(t, m, "草稿已恢复", reason)
+			}
 			if x.editor.Value() != "A [image1]" || !slices.Equal(x.images, []view.Image{imgA}) || len(x.operations)+len(x.uncertain)+len(x.unsent) != 0 {
 				t.Fatal("refusal lost a draft or left a phantom operation", x.editor.Value())
 			}
@@ -168,7 +166,18 @@ func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
 	}
 }
 
-func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
+func TestDeleteDuringSubmitKeepsDeliveryWarning(t *testing.T) {
+	m, d, x := boundWithModels(t)
+	x.setDraft("original")
+	m.send()()
+	nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+	_ = event(m, proto.EventSessionClosed, proto.SessionClosed{Session: x.session, Reason: "deleted"})
+	require.That(t, x.editor.Value() == "original" && x.session == "", x.editor.Value())
+	mustContain(t, m, "送达情况未知", "草稿已恢复")
+	noRequest(t, d)
+}
+
+func TestCloseEventDuringSubmitRestoresDraft(t *testing.T) {
 	m, d, x := boundWithModels(t)
 	x.editor.SetValue("A")
 	cmd := m.send()
@@ -177,7 +186,7 @@ func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)
 	x.editor.SetValue("B")
 	_ = event(m, proto.EventSessionClosed, proto.SessionClosed{Session: x.session, Reason: "stopped"})
-	require.That(t, x.editor.Value() == "B" && x.uncertain[p.OperationID].draft == "A" && !x.sending, "lost handle mixed the in-flight echo into the draft")
+	require.That(t, x.editor.Value() == "A" && x.uncertain[p.OperationID].draft == "A" && !x.sending, "lost handle did not restore the draft")
 	noRequest(t, d)
 }
 

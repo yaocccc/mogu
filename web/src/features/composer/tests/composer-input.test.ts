@@ -453,7 +453,7 @@ describe('running sessions', () => {
   })
 
   it.each([
-    ['not_accepted', true], ['unknown', false], ['turn_failed', false], ['interrupted', false],
+    ['not_accepted', true], ['unknown', true], ['turn_failed', false], ['interrupted', false],
   ] as const)('reconciles async %s only in the sending editor', async (reason, restore) => {
     const env = await setup()
     const tab = await liveTab(env, 'original', { ...routed, busy: true })
@@ -477,7 +477,7 @@ describe('running sessions', () => {
     const other = env.store.newDraft('/other')
     env.store.setDraft(other.id, 'different session')
     const state = reason === 'unknown' ? 'unknown' : 'failed'
-    env.sock().event('session.operationChanged', { ...op, state, reason, notDelivered: restore, seq: 2 })
+    env.sock().event('session.operationChanged', { ...op, state, reason, notDelivered: reason === 'not_accepted', seq: 2 })
     await flush()
     expect(tab.draft).toBe(restore ? text : 'later')
     expect(env.state.attachmentsOf(tab.id)).toEqual([restore ? original : newer])
@@ -486,7 +486,7 @@ describe('running sessions', () => {
     expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
   })
 
-  it('does not reattach an image already present in history when the submit reply is lost', async () => {
+  it('restores the original image on a lost reply despite an identical uncorrelated history item', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'image-only', routed)
     const image = { mimeType: 'image/png', data: 'AAAA' }
@@ -508,8 +508,9 @@ describe('running sessions', () => {
     expect(tab.snapshot?.items[0].images).toEqual([image])
     env.sock().drop()
     expect(await result).toBe(false)
-    expect(env.state.attachmentsOf(tab.id)).toEqual([later])
-    expect(tab.draft).toBe('new text')
+    expect(env.state.attachmentsOf(tab.id)).toEqual([first])
+    expect(tab.draft).toBe('')
+    expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
   })
 
   function delayedPick(w: VueWrapper) {

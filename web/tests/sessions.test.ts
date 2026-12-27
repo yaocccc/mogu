@@ -223,12 +223,12 @@ describe('native handoff', () => {
       narrow.value = true
       await flush()
       const status = () => w.get('[data-testid="working"]').text()
-      expect(status()).toBe('后端已退出 · 请先核对回执')
+      expect(status()).toBe('后端已退出')
       expect(w.get('span[title]').attributes('title')).toContain('writer exited')
       narrow.value = false
       language.value = 'en'
       await flush()
-      expect(status()).toBe('Backend exited: writer exited · check receipt first')
+      expect(status()).toBe('Backend exited: writer exited')
       const meta = tab.snapshot!.meta
       tab.snapshot = snapshot('a', 2, [], { ...meta, switchState:'blocked' })
       await flush()
@@ -476,7 +476,7 @@ describe('native handoff', () => {
     expect(reopened.draft).toBe(handoffText)
     expect(reopened.handoff).toBe(true)
 
-    // Only a receipt proving non-delivery restores the handoff.
+    // Unknown delivery restores the handoff without waiting for a refusal.
     await declareModels(reopened, [target])
     const lostSend = afterReload.store.send(reopened.id, handoffText)
     const submit1 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
@@ -484,8 +484,9 @@ describe('native handoff', () => {
     expect(reopened.handoff).toBeUndefined()
     await afterReload.fail(Methods.SessionSubmit, 'unknown')
     expect(await lostSend).toBe(false)
-    expect(reopened.draft).toBe('')
-    expect(reopened.handoff).toBeUndefined()
+    expect(reopened.draft).toBe(handoffText)
+    expect(reopened.handoff).toBe(true)
+    afterReload.store.setDraft(reopened.id, '')
 
     const checkUnsent = afterReload.store.queryReceipt(reopened, submit1.operationId)
     await afterReload.reply(Methods.OperationsGet, { operationId: submit1.operationId, logicalId: 'B', notDelivered: true, state: 'interrupted_unsent', seq: 2 })
@@ -499,6 +500,9 @@ describe('native handoff', () => {
     expect(submit2.handoff).toBe(true)
     await afterReload.fail(Methods.SessionSubmit, 'unknown')
     expect(await missingSend).toBe(false)
+    expect(reopened.draft).toBe(handoffText)
+    expect(reopened.handoff).toBe(true)
+    afterReload.store.setDraft(reopened.id, '')
 
     const checkMissing = afterReload.store.queryReceipt(reopened, submit2.operationId)
     await afterReload.fail(Methods.OperationsGet, 'not_found')

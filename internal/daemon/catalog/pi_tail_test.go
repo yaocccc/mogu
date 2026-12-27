@@ -37,6 +37,27 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	_, fresh, err = s.RegisterOperation(ctx, op, []byte("two"))
 	require.That(t, err == nil && fresh, fresh, err)
 }
+
+func TestBranchTailCannotSettleEarlierOperation(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, "")
+	m := native("scope", "bound", "/project")
+	m.Key.Kind = "pi"
+	l := observe(t, s, "p", m)
+	op := Operation{ID: "first", LogicalID: l.ID, Kind: "submit", Route: "route", Intent: "next"}
+	stageTestTurn(t, s, op, "first", "opaque")
+	require.NoError(t, s.RecoverOperations(ctx))
+	old, err := s.Operation(ctx, op.ID)
+	require.NoError(t, err)
+	op.ID = "second"
+	stageTestTurn(t, s, op, "second", "opaque")
+	advanceTestOperation(t, s, op.ID, "accepted", "completed", "")
+	_, err = s.ResolveTurn(ctx, m.Key, old, driver.TurnCompleted)
+	require.That(t, errors.Is(err, ErrConflict), "later dispatch settled earlier operation", err)
+	saved, err := s.Operation(ctx, old.ID)
+	require.That(t, err == nil && saved == old, saved, err)
+}
+
 func TestResolvePiTail(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"completed", "turn_failed", "interrupted", "unavailable", "wrong_key"} {
@@ -46,7 +67,7 @@ func TestResolvePiTail(t *testing.T) {
 			m := native("scope", "pi", "/project")
 			m.Key.Kind = "pi"
 			l, _ := recoverTestFences(t, s, m, "p", "submit", []testTurn{
-				{"tail", "opaque"}, {"ack", "opaque"}, {"unknown", ""},
+				{"ack", "opaque"}, {"unknown", ""}, {"tail", "opaque"},
 			})
 			key := m.Key
 			terminal, reason, out := "completed", "", driver.TurnCompleted

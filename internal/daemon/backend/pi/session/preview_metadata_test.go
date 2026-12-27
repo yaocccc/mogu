@@ -24,6 +24,14 @@ func readMetadataPreview(t *testing.T, path string) PreviewInfo {
 	return meta
 }
 
+func TestBlankSessionThinkingRefusesIncompleteResume(t *testing.T) {
+	path := metadataPreviewFile(t)
+	require.NoError(t, os.WriteFile(path, []byte(previewHeader+`{"type":"message"`), 0600))
+	readMetadataPreview(t, path) // the saved prefix is still displayable
+	_, err := BlankSessionThinking(path)
+	require.That(t, err != nil, "allowed writer startup on a partial record")
+}
+
 func TestBlankSessionThinkingUsesOnlyMetadataOnCurrentBranch(t *testing.T) {
 	const first = `{"type":"thinking_level_change","id":"one","parentId":null,"thinkingLevel":"low"}`
 	const next = `{"type":"thinking_level_change","id":"two","parentId":"one","thinkingLevel":"high"}`

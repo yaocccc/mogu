@@ -60,6 +60,18 @@ func TestTurnUserMissingLivePrefix(t *testing.T) {
 	require.That(t, u.byID["one"] == "first" && u.byID["two"] == "second", u.byID)
 }
 
+func TestAmbiguousSteerRequiresIdleBeforeNextWrite(t *testing.T) {
+	f := newAdmissionFixture(t)
+	f.finish(f.start(f.p1, f.input("root")), "accepted")
+	f.d.Plan("lost", drivertest.Script{AfterAccept: drivertest.Gate{Err: errors.New("lost receipt")}})
+	lost := f.finish(f.start(f.p1, f.input("lost")), "unknown")
+	require.That(t, errors.Is(f.rejected(f.input("blocked")), driver.ErrBusy))
+	require.That(t, f.d.Counts().NativeSends == 2, f.d.Counts())
+	f.settle("root")
+	f.finish(f.start(f.p1, f.input("fresh")), "accepted")
+	require.That(t, f.d.Counts().NativeSends == 3 && statusOf(f.operation("lost")) == lost)
+}
+
 func TestDirectSteerSharesTurnAndReceipt(t *testing.T) {
 	for _, unkeyed := range []bool{false, true} {
 		name := "keyed"

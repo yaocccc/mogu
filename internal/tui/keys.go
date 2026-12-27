@@ -303,7 +303,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case match("mogu.session.pending") && m.canReviewReceipts(t):
-		return m.reviewPending(t)
+		return m.queryOperations(t, true)
 	case match("app.model.cycleForward"):
 		return m.cycleRoute(t, 1)
 	case match("app.model.cycleBackward"):
@@ -458,7 +458,7 @@ func (m *Model) scroll(delta int) {
 }
 
 // send submits the draft. The editor clears at once and a local echo shows
-// the message until the daemon confirms; only definite rejection restores it.
+// the message until the daemon confirms. Uncertain delivery or refusal restores it.
 func (m *Model) send() tea.Cmd {
 	t := m.cur
 	if m.tree != nil && m.tree.tab == t || m.treeCreate != nil && m.treeCreate.tab == t {
@@ -486,8 +486,8 @@ func (m *Model) send() tea.Cmd {
 		return m.warn(m.tr("Reading the clipboard, send again in a moment", "正在读取剪贴板，请稍后再发送"))
 	case t.sending || t.creating:
 		return m.warn(m.tr("The previous message is still being sent", "上一条消息仍在发送中"))
-	case t.draftOnly() && !t.freeDraft():
-		return m.warn(m.tr("Resolve pending input before sending · draft kept", "请先处理待决输入 · 草稿已保留"))
+	case t.draftOnly() && (t.pendingInput() || len(t.echoes) > 0):
+		return m.warn(m.tr("Cannot send while input is pending · draft kept", "仍有待决输入，暂时无法发送 · 草稿已保留"))
 	case t.session == "" && (t.opening || t.file != "" || t.logicalID != ""):
 		return m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
 	case t.session != "" && !t.ready:

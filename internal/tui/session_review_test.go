@@ -289,6 +289,9 @@ func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
 	ack.State, ack.Reason, ack.Seq = "failed", "interrupted", 4
 	drain(t, m, event(m, proto.EventSessionOperationChanged, ack))
 	require.That(t, strings.Contains(m.toast.text, "轮次被中断（输入已送达，未重发）"), m.toast)
+	m.toast = toast{}
+	drain(t, m, event(m, proto.EventSessionOperationChanged, ack))
+	require.That(t, m.toast.text == "", "repeated interruption warning", m.toast)
 	noQueuedRequest(t, d)
 }
 
@@ -321,7 +324,7 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 			id := send()
 			_, tracked := x.operations[id]
 			held, uncertain := x.uncertain[id]
-			require.That(t, tracked != test.known && uncertain != test.known && (!test.known || x.editor.Value() == "manual") && (test.known || x.editor.Value() == "" && held.draft == "manual"), tracked, x.editor.Value())
+			require.That(t, tracked != test.known && uncertain != test.known && x.editor.Value() == "manual" && (test.known || held.draft == "manual"), tracked, x.editor.Value())
 			if test.known {
 				retry := send()
 				require.That(t, retry != id, "reused operation")
@@ -345,7 +348,7 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 	}
 }
 
-func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
+func TestDisconnectedSubmitRestoresEditorOnce(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID, x.session, x.ready = "L", "h", true
@@ -359,9 +362,11 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	x.editor.SetValue("new typing")
 	m.dropConnection()
 	require.That(t, !m.canReviewReceipts(x), m.toast)
-	require.That(t, x.editor.Value() == "new typing" && x.uncertain[p.OperationID].draft == "original" && x.operations[p.OperationID].OperationID == p.OperationID, "input or query identity lost")
+	require.That(t, x.editor.Value() == "original" && x.uncertain[p.OperationID].draft == "original" && x.operations[p.OperationID].OperationID == p.OperationID, "input or query identity lost")
+	mustContain(t, m, "送达情况未知", "草稿已恢复")
+	x.setDraft("new typing")
 	m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"})
-	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "unknown result restored input")
+	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "duplicate unknown result overwrote edits")
 	noRequest(t, d)
 }
 
@@ -377,6 +382,18 @@ func TestPendingExitRequiresConsent(t *testing.T) {
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
 	noQueuedRequest(t, d)
+
+	o.State = "unknown"
+	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
+	x.setDraft("")
+	require.That(t, !x.pendingInput(), "a retained copy must not block another send")
+	drain(t, m, m.requestRemoval(x))
+	mustContain(t, m, "待决输入")
+	press(t, m, key('n'))
+	press(t, m, key('d', tea.ModCtrl))
+	mustContain(t, m, "待决输入")
+	press(t, m, key('n'))
+
 	o.State, o.NotDelivered = "interrupted_unsent", true
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
 	require.That(t, x.editor.Value() == "original [image1]" && len(x.images) == 1, "rejection lost the original body")

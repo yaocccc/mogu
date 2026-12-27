@@ -70,7 +70,7 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 
 If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 
-**Sending.** Press `Enter` to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer and shows a dimmed copy of your message marked “Sending…” in the transcript. The message returns to normal brightness when accepted. Each message stays visible until it appears in the transcript or the run ends. If submission definitely fails, the original text and images overwrite the input in the original composer without prompting, even if you started a new draft. If delivery is uncertain, check the original receipt; there is no automatic retry.
+**Sending.** Press `Enter` to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer and shows a dimmed copy of your message marked “Sending…” in the transcript. The message returns to normal brightness when accepted. Each message stays visible until it appears in the transcript or the run ends. If delivery of your message is uncertain, Web and TUI warn once and restore the original text, images and any handoff draft. If non-delivery is confirmed, they restore the input and show the reason once, even after an earlier warning. Restoration replaces any new draft in the original composer without prompting. Duplicate receipts leave later edits intact. If the backend accepted the message but the outcome is unknown, you get one warning without restoration. Neither client shows a notice just because a lookup found no receipt, requires confirmation or retries automatically.
 
 **Antigravity CLI.** Sending during a run starts another request in the same session, without pinning it to a particular turn. The working line shows elapsed time and, when reported, input and output tokens for this request. It omits the model call count rather than assuming `1 turn`.
 
@@ -138,7 +138,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from system clipboard (`[imageN]`, `@path`, or text) |
 | | `Ctrl+C` | Clear input; press twice on empty input to quit |
 | | `Ctrl+C`, `Ctrl+X` (with selection) | Re-copy active mouse selection (before clearing/quitting) |
-| | `Alt+R` | Check receipts or acknowledge uncertainty |
+| | `Alt+R` | View receipts (read-only) |
 | | `↑` (empty input) | Recall sent messages |
 | | `Tab` | Accept active completion |
 | Session | `Ctrl+N` | Open the new-session draft |

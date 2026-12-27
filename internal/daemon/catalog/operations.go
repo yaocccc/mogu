@@ -128,7 +128,7 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 			return err
 		}
 		tx.require(true, sql.ErrNoRows, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=?)`, op.LogicalID)
-		tx.requireResolved(op.LogicalID)
+		tx.requireKnownCreation(op.LogicalID)
 		now := time.Now().UnixMilli()
 		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.State, digest, now, now)
 		op.EvidenceAfter = now
@@ -139,6 +139,12 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 		return Operation{}, false, err
 	}
 	return saved, fresh, nil
+}
+
+// A new operation needs a known owner, not a verdict on past submissions.
+// Destructive mutations still require the stronger tail check below.
+func (tx *writeTx) requireKnownCreation(id string) {
+	tx.require(false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND kind='create' AND (stage='create_unknown' OR tail_fenced=1))`, id)
 }
 
 func (tx *writeTx) requireResolved(id string) {
@@ -201,7 +207,7 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 			tx.fenceTail(o)
 		}
 		if to == "send_attempting" {
-			tx.requireResolved(o.LogicalID)
+			tx.requireKnownCreation(o.LogicalID)
 			now := time.Now().UnixMilli()
 			tx.update(`UPDATE operations SET dispatched_at=? WHERE operation_id=?`, now, o.ID)
 		}

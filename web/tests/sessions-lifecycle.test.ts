@@ -7,14 +7,15 @@ describe('guarded session stop', () => {
   const running = { logicalId: 'L', operationId: 'run', state: 'accepted' }
   const unknown = { ...running, operationId: 'other', state: 'unknown' }
   it('sends the observed epoch and unique accepted or send_attempting operation only on routed abort', async () => {
-    const {store, tab, pending, reply} = await routeSetup({bindingEpoch: 0, pendingOperations: [running, unknown]})
+    const previous = {...running, operationId: 'old', reason: 'terminal_unknown'}
+    const {store, tab, pending, reply} = await routeSetup({bindingEpoch: 0, pendingOperations: [running, unknown, previous]})
     tab.receipt = running // duplicate evidence for the same run
     const abort = store.abort(tab.id)
     expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 0, operation: 'run'})
     await reply(Methods.SessionAbort, {}); await abort
 
     const attempting = { logicalId: 'L', operationId: 'req-run', state: 'send_attempting' }
-    const req = await routeSetup({bindingEpoch: 3, pendingOperations: [attempting, unknown]})
+    const req = await routeSetup({bindingEpoch: 3, pendingOperations: [attempting, unknown, previous]})
     const abortReq = req.store.abort(req.tab.id)
     expect(req.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 3, operation: 'req-run'})
     await req.reply(Methods.SessionAbort, {}); await abortReq
@@ -557,8 +558,8 @@ describe('session store', () => {
     expect(store.getTab(tab.id)!.snapshot!.revision).toBe(2) // unchanged until the new snapshot
   })
 
-  it('holds the draft until an unsent receipt after disconnect and never resends', async () => {
-    const { store, sock, reply, sockets, tab, submitId } = await routeSetup()
+  it('restores on disconnect and again on a definitive refusal without resending', async () => {
+    const { store, sock, reply, sockets, tab, submitId, ui } = await routeSetup()
     const sent = store.send(tab.id, 'do it')
     await flush()
     const operationId = submitId()
@@ -567,7 +568,9 @@ describe('session store', () => {
     await flush(10)
     const t = store.getTab(tab.id)!
     expect(await sent).toBe(false)
-    expect(t.draft).toBe('')
+    expect(t.draft).toBe('do it')
+    expect(ui.ui.toasts.filter(n => /Delivery unknown|送达情况未知/.test(n.text))).toHaveLength(1)
+    store.setDraft(t.id, 'edited while offline')
     expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([operationId])
     expect(t.pending).toBe('')
     expect(t.sending).toBe(false)

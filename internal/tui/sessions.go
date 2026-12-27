@@ -367,11 +367,12 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 }
 
 func (t *tab) pendingInput() bool {
-	if t.sending || len(t.uncertain) > 0 || len(t.unsent) > 0 {
+	// A retained copy for late non-delivery is not an in-flight send.
+	if t.sending || t.sendingOp != "" || len(t.unsent) > 0 {
 		return true
 	}
-	for _, o := range t.operations {
-		if operationOutstanding(o) {
+	for id, o := range t.operations {
+		if _, held := t.uncertain[id]; !held && operationOutstanding(o) && !operationUnknown(o) {
 			return true
 		}
 	}
@@ -379,7 +380,7 @@ func (t *tab) pendingInput() bool {
 }
 
 func (t *tab) hasLocalInput() bool {
-	return t.summary == nil && (t.editor.Value() != "" || len(t.images) > 0 || t.pendingInput())
+	return t.summary == nil && (t.editor.Value() != "" || len(t.images) > 0 || t.pendingInput() || len(t.uncertain) > 0)
 }
 
 // An archive or duplicate open may retire a tab while input is still pending.
@@ -388,7 +389,7 @@ func (m *Model) requestRemoval(t *tab) tea.Cmd {
 		return m.closeTab(t)
 	}
 	message := m.tr("Discard the unsent draft?", "确定丢弃未发送的草稿？")
-	if t.pendingInput() {
+	if t.pendingInput() || len(t.uncertain) > 0 {
 		message = m.tr("Discard local copies of pending input and drafts? This does not stop delivery.", "确定丢弃待决输入和草稿的本地副本？这不会停止发送。")
 	}
 	m.confirm(t.session, m.tr("Discard input", "丢弃输入"), message, func(m *Model) tea.Cmd { return m.closeTab(t) })
@@ -593,6 +594,7 @@ func (m *Model) deleting(logicalID, file string) bool {
 // closedByDaemon drops a tab whose handle is gone for good (deleted, or an
 // unsaved session stopped). Unsent typing is kept in a draft.
 func (m *Model) closedByDaemon(t *tab) tea.Cmd {
+	before := m.toast
 	m.detachInput(t)
 	for id := range t.unsent {
 		m.holdOperation(t, id)
@@ -603,6 +605,9 @@ func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 		t.snapshot = proto.Snapshot{}
 		m.syncOwner(t)
 		t.dirty = true
+		if m.toast != before {
+			return nil // keep the delivery warning from detachInput
+		}
 		return m.warn(m.tr("The session was closed · the unsent draft is kept", "会话已关闭 · 未发送的草稿已保留"))
 	}
 	t.session = "" // gone: nothing to unsubscribe

@@ -19,6 +19,7 @@ type sessionBinding struct {
 	activity       uint64 // invalidates idle evidence and handoff history reads
 	close          bindingClose
 	cleanupFenced  bool
+	verifyIdle     bool // this writer may have started work without a usable receipt
 	idle           bindingIdle
 	nativeMutation atomic.Bool // also read off-actor during file/open conflict checks
 }
@@ -56,7 +57,7 @@ func (b *sessionBinding) attachWriter(w *execution.Session) {
 
 // Detach only the runtime. Its last instance, epoch, and any independent
 // cleanup fence still matter to the cold handle.
-func (b *sessionBinding) detachWriter() { b.writer = nil }
+func (b *sessionBinding) detachWriter() { b.writer, b.verifyIdle = nil, false }
 
 func (b *sessionBinding) matchesWriter(w *execution.Session, epoch uint64) bool {
 	return b.writer == w && b.epoch == epoch

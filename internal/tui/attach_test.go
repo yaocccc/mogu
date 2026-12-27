@@ -229,7 +229,8 @@ func TestPromptFailureOverwritesNewerImages(t *testing.T) {
 	cmd() // peer received it, but the client hasn't processed its reply
 	expect(t, d, proto.MethodSessionSubmit, nil)
 	m.disconnected()
-	require.That(t, tb.editor.Value() == "" && len(tb.images) == 0, "unacknowledged prompt in editor")
+	require.That(t, tb.editor.Value() == "[image1] only" && len(tb.images) == 1 && tb.images[0] == imgA, "lost unacknowledged text or image")
+	mustContain(t, m, "送达情况未知", "草稿已恢复")
 	require.That(t, !m.canReviewReceipts(tb) && len(tb.uncertain) == 1, "unknown delivery should await reconciliation")
 	noRequest(t, d)
 }

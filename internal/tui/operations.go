@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/hex"
-	"maps"
 	"path/filepath"
 	"slices"
 
@@ -75,22 +74,32 @@ func (m *Model) submitStep(t *tab, input *echo) step {
 	op := operationID()
 	t.sendingOp, input.op = op, op
 	maputil.Put(&t.unsent, op, *input)
+	maputil.Put(&t.awaitingOutcome, op, true)
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: settings.route, Thinking: settings.thinking, State: "submitting"})
 	p := proto.SubmitParams{Speed: settings.speed, Session: t.session, RouteID: settings.route, Thinking: settings.thinking, OperationID: op, Text: input.text, Images: input.wireImages, Handoff: input.handoff}
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: input.draft, op: op}, p}
 }
 
-func (m *Model) receiptNotice(s proto.OperationStatus) bool {
-	switch {
-	case s.State == "acknowledged":
-		m.notice(m.tr("Uncertainty acknowledged · waiting ended, not resent", "已知悉不确定结果 · 等待已结束，未重发"))
-	case s.State == "failed" && s.Reason == "interrupted":
-		m.warn(m.tr("Turn interrupted (input delivered, not resent)", "轮次被中断（输入已送达，未重发）"))
-	default:
-		return false
+// Only a live send can announce uncertainty. An acceptance may later
+// lose its turn result; neither reading a receipt nor reopening arms it.
+func (m *Model) unknownInput(t *tab, id string, delivered bool) {
+	if !t.awaitingOutcome[id] {
+		return
 	}
-	return true
+	delete(t.awaitingOutcome, id)
+	body, held := t.unsent[id]
+	if !held {
+		body, held = t.uncertain[id]
+	}
+	if held && !delivered {
+		// Keep the receipt copy independent of edits to the restored draft.
+		t.restoreInput(body.draft, slices.Clone(body.images), body.handoff)
+		m.warn(m.tr("Delivery unknown · draft restored · not resent", "送达情况未知 · 草稿已恢复 · 未自动重发"))
+		return
+	}
+	m.warn(m.tr("Turn outcome unknown · not resent", "轮次结果未知 · 未自动重发"))
 }
+
 func operationUnknown(s proto.OperationStatus) bool {
 	return s.State == "unknown" || s.State == "accepted" && s.Reason == "terminal_unknown"
 }
@@ -105,7 +114,7 @@ func (t *tab) orderedStatus(s proto.OperationStatus) proto.OperationStatus {
 	return s
 }
 
-// PendingOperations belongs to the last meta frame. An acknowledge reply
+// PendingOperations belongs to the last meta frame. An acknowledgement
 // can arrive before that snapshot is replaced, even on a peer without seq.
 func (t *tab) pendingStatus(s proto.OperationStatus) proto.OperationStatus {
 	if prev := t.latest[s.OperationID]; prev.State == "acknowledged" && (s.Seq == 0 || prev.Seq == 0) {
@@ -149,7 +158,7 @@ func (t *tab) runningOperation() string {
 	}
 	hasAccepted := false
 	for _, s := range states {
-		if (s.LogicalID == "" || s.LogicalID == t.logicalID) && s.State == "accepted" {
+		if (s.LogicalID == "" || s.LogicalID == t.logicalID) && s.State == "accepted" && !operationUnknown(s) {
 			hasAccepted = true
 			break
 		}
@@ -159,7 +168,7 @@ func (t *tab) runningOperation() string {
 		if s.LogicalID != "" && s.LogicalID != t.logicalID {
 			continue
 		}
-		if s.State == "send_attempting" && hasAccepted {
+		if operationUnknown(s) || s.State == "send_attempting" && hasAccepted {
 			continue
 		}
 		if isActiveRunState(s.State) {
@@ -170,16 +179,15 @@ func (t *tab) runningOperation() string {
 			running.OperationID = id
 		}
 	}
-	if running.State == "accepted" && running.Reason == "terminal_unknown" {
-		return ""
-	}
 	return running.OperationID
 }
 
 const maxLatestOperations = 128
 
 func (t *tab) rememberStatus(s proto.OperationStatus) {
-	if s.Seq != 0 || s.State == "acknowledged" {
+	// Keep live acceptances until a terminal event or normal receipt eviction:
+	// replacement meta can drop membership before the turn result arrives.
+	if s.Seq != 0 || s.State == "acknowledged" || s.State == "accepted" && t.awaitingOutcome[s.OperationID] {
 		maputil.Put(&t.latest, s.OperationID, s)
 		t.pruneLatest(s.OperationID)
 	} else {
@@ -225,6 +233,7 @@ func (t *tab) pruneLatest(keep string) {
 	drop := len(t.latest) - maxLatestOperations/2
 	for _, op := range settled[:min(drop, len(settled))] {
 		delete(t.latest, op.OperationID)
+		delete(t.awaitingOutcome, op.OperationID)
 	}
 }
 
@@ -277,12 +286,17 @@ func (t *tab) endEchoRun(e *echo) bool {
 }
 
 var unsentReasons = map[string]text{
-	"settings_unconfirmed":  {"Could not confirm the model or thinking level. Check your selection and send again.", "无法确认模型或思考档位，请核对后重新发送。"},
-	"unsupported_thinking":  {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
-	"unsupported_speed":     {"This model no longer supports the chosen speed.", "当前模型已不支持所选速度。"},
-	"active_route_mismatch": {"The active turn changed before delivery.", "送达前，当前轮次已改变。"},
-	"unsupported_images":    {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
-	"handoff_required":      {"This session belongs to another backend. Use /handoff to prepare a new draft on another backend.", "该会话归属其他后端。请使用 /handoff 为其他后端准备新草稿。"},
+	"not_accepted":            {"Input was not accepted.", "输入未被接受。"},
+	"writer_busy":             {"The backend is busy.", "后端正忙。"},
+	"writer_unavailable":      {"The backend is unavailable.", "后端不可用。"},
+	"daemon_restarted":        {"The daemon restarted.", "服务已重启。"},
+	"reconciliation_required": {"The write could not be verified.", "尚无法核验写入状态。"},
+	"settings_unconfirmed":    {"Could not confirm the model or thinking level. Check your selection and send again.", "无法确认模型或思考档位，请核对后重新发送。"},
+	"unsupported_thinking":    {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
+	"unsupported_speed":       {"This model no longer supports the chosen speed.", "当前模型已不支持所选速度。"},
+	"active_route_mismatch":   {"The active turn changed before delivery.", "送达前，当前轮次已改变。"},
+	"unsupported_images":      {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
+	"handoff_required":        {"This session belongs to another backend. Use /handoff to prepare a new draft on another backend.", "该会话归属其他后端。请使用 /handoff 为其他后端准备新草稿。"},
 }
 
 func (m *Model) unsentWarning(t *tab, reason string) string {
@@ -297,7 +311,7 @@ func (m *Model) unsentReason(reason string) string {
 	if message, ok := unsentReasons[reason]; ok {
 		return m.say(message)
 	}
-	return line(reason)
+	return cmp.Or(line(reason), m.tr("No reason provided.", "未提供失败原因。"))
 }
 
 // A delayed receipt belongs to the submitting tab even after a rebind.
@@ -312,6 +326,9 @@ func (t *tab) matchesOperation(s proto.OperationStatus) bool {
 func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 	if t == nil || s.OperationID == "" || !t.matchesOperation(s) || t.orderedStatus(s).Seq != s.Seq {
 		return nil
+	}
+	if s.State == "failed" && s.Reason == "interrupted" && !s.NotDelivered && t.latest[s.OperationID].State != "failed" {
+		m.warn(m.tr("Turn interrupted (input delivered, not resent)", "轮次被中断（输入已送达，未重发）"))
 	}
 	t.rememberStatus(s)
 	t.removeEchoes(func(e *echo) bool {
@@ -335,11 +352,17 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 	_, tracked := t.operations[s.OperationID]
 	body, held := t.unsent[s.OperationID]
 	saved, uncertain := t.uncertain[s.OperationID]
-	if !tracked && !held && !uncertain {
+	if !tracked && !held && !uncertain && !t.awaitingOutcome[s.OperationID] {
 		return nil
+	}
+	// A lookup can be the first evidence after a missing event. Only a
+	// locally submitted operation arms a notice, regardless of the source.
+	if operationUnknown(s) || s.State == "acknowledged" {
+		m.unknownInput(t, s.OperationID, s.State == "accepted" || s.Reason == "terminal_unknown")
 	}
 	switch s.State {
 	case "failed", "interrupted_unsent", "completed", "acknowledged":
+		delete(t.awaitingOutcome, s.OperationID)
 		delete(t.operations, s.OperationID)
 		if t.sendingOp == s.OperationID {
 			// Retire editor ownership independently of the transcript echo.
@@ -357,7 +380,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			t.operations[s.OperationID] = s
 		}
 		if s.State == "unknown" {
-			m.holdOperation(t, s.OperationID)
+			t.holdReceipt(s.OperationID)
 		}
 		if s.State != "accepted" {
 			return nil
@@ -426,8 +449,6 @@ func (m *Model) checkRouteSend(t *tab, settings turnSettings, images []view.Imag
 	return true
 }
 
-const pendingInspect = "inspect"
-
 func (t *tab) needsReceipt(id string) bool {
 	o, ok := t.latest[id]
 	if !ok {
@@ -460,76 +481,18 @@ func (m *Model) canReviewReceipts(t *tab) bool {
 	return false
 }
 
-// Include unresolved receipts from other clients as well as this tab's own
-// operations. A newer local reply can supersede the last snapshot.
-func (t *tab) unresolvedIDs() map[string]bool {
-	ids := map[string]bool{}
-	for id := range t.uncertain {
-		if operationUnknown(t.latest[id]) {
-			ids[id] = true
-		}
-	}
-	for _, o := range t.meta().PendingOperations {
-		if operationUnknown(t.pendingStatus(o)) {
-			ids[o.OperationID] = true
-		}
-	}
-	for id, o := range t.operations {
-		if operationUnknown(t.pendingStatus(o)) {
-			ids[id] = true
-		} else {
-			delete(ids, id)
-		}
-	}
-	return ids
-}
-
-func (m *Model) reviewPending(t *tab) tea.Cmd {
-	p := newPopup(kindList, m.tr("Review receipts", "核对回执"))
-	p.session = t.session
-	p.options = append(p.options, option{value: pendingInspect, label: m.tr("Check unconfirmed receipts", "查询未决回执")})
-	for _, id := range slices.Sorted(maps.Keys(t.unresolvedIDs())) {
-		p.options = append(p.options, option{value: "acknowledge", data: id, label: m.tr("Acknowledge uncertainty…", "确认知悉不确定结果…"), detail: line(id)})
-	}
-	if len(p.options) == 1 {
-		return m.queryOperations(t, true)
-	}
-	gen := m.generation
-	current := func() bool { return m.cur == t && t.session == p.session && m.generation == gen }
-	p.choose = func(m *Model, o option) tea.Cmd {
-		if !current() || !m.canReviewReceipts(t) {
-			return nil
-		}
-		switch o.value {
-		case pendingInspect:
-			return m.queryOperations(t, true)
-		case "acknowledge":
-			id := o.data.(string)
-			if !t.unresolvedIDs()[id] {
-				return nil
-			}
-			message := line(id) + "\n" + m.tr("No resend. Writing resumes after the native history tail is verified.", "不会重发；写入在原生历史尾部通过核验后恢复。")
-			confirm := m.confirm(t.session, m.tr("Acknowledge uncertainty", "确认知悉不确定结果"), message, func(m *Model) tea.Cmd {
-				if !current() || !m.canReviewReceipts(t) || !t.unresolvedIDs()[id] {
-					return nil
-				}
-				r := request{method: proto.MethodOperationsAcknowledge, tab: t.id, op: id}
-				return m.call(r, proto.OperationRef{OperationID: id})
-			})
-			confirm.selected = 1 // Default to Cancel.
-		}
-		return nil
-	}
-	m.push(p)
-	return nil
-}
-
-// Retain the body only for reconciliation, never for manual retrieval.
-func (m *Model) holdOperation(t *tab, id string) {
-	if body, ok := t.unsent[id]; ok {
+// Keep the original for a possible late refusal, even after draft recovery.
+func (t *tab) holdReceipt(id string) {
+	if body, fresh := t.unsent[id]; fresh {
 		delete(t.unsent, id)
 		maputil.Put(&t.uncertain, id, body)
-		m.warn(m.tr("Input outcome unknown · not resent · ", "输入结果未知 · 未自动重发 · ") + m.keyLabel("mogu.session.pending") + " · " + line(id))
+	}
+}
+
+func (m *Model) holdOperation(t *tab, id string) {
+	t.holdReceipt(id)
+	if _, held := t.uncertain[id]; held {
+		m.unknownInput(t, id, false)
 	}
 }
 

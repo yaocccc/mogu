@@ -185,6 +185,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 	default:
 		h.routes.discardUnacceptedDisplay()
 		h.dropNotice(j.op.ID)
+		r.verifyIdle = true
 		_ = h.writeTerminal(j, "unknown", "", cmp.Or(out.Reason, "delivery_unknown"))
 	}
 	j.respond(statusOf(j.op), nil)
@@ -288,6 +289,8 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	case driver.Accepted:
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
+	default:
+		h.routes.verifyIdle = true
 	}
 	var e error
 	if state == "accepted" {

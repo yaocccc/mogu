@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { browserFixture, poll, send, shot, waitForPalette } from './helpers.mjs'
 import { configure, home, journal } from './codex-fixture.mjs'
-import { observeRPC, waitForReply } from './rpc.mjs'
+import { observeRPC } from './rpc.mjs'
 
 const site = browserFixture()
 
@@ -134,7 +134,7 @@ test('mobile browser creates directly on Codex, reopens by ID and switches to Pi
   assert.deepEqual(errors, [])
 })
 
-test('native denial before ACK; lost native reply survives reload without another send', async t => {
+test('native denial before ACK; lost native reply warns once without replay on reload', async t => {
   try {
     configure({approvalBeforeAck:true,requests:['command']})
     const { context, page, errors } = await site.open()
@@ -150,73 +150,55 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await poll(() => journal().some(x=>x.action==='command-denied' || x.action==='command-accepted'), 5000, 'expected native command approval decision')
     assert.equal(journal().filter(x=>x.action==='command-denied').length,1)
     assert.equal(journal().filter(x=>x.action==='command-accepted').length,0)
+    // Observe both the original send and recovery on the next connection.
+    const calls = []
+    const subscriptions = new Set()
+    const unknown = new Map()
+    await observeRPC(page, site.base, ws => {
+      ws.on('framesent', f => calls.push(JSON.parse(f.payload)))
+      ws.on('framereceived', f => {
+        const { id, result, data } = JSON.parse(f.payload)
+        if (result?.meta && calls.some(q => q.method === 'session.subscribe' && q.id === id)) subscriptions.add(result.meta.logicalId)
+        const meta = result?.meta ?? data?.meta
+        for (const op of [result, data, ...(meta?.pendingOperations ?? [])]) {
+          if (op?.operationId && (op.state === 'unknown' || op.state === 'acknowledged' || op.reason === 'terminal_unknown')) {
+            unknown.set(op.operationId, op.logicalId)
+          }
+        }
+      })
+    })
+    await page.reload()
     // Isolate lost delivery from the previous denied turn.
     await send(page,'/new')
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
     await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
-    configure({lostTurnAck:true,processLocalRun:true})
+    configure({lostTurnAck:true})
     const before = journal().filter(x=>x.action==='turn/start').length
     await send(page,'uncertain write')
-    // The local placeholder has a Check button too. Wait for daemon uncertainty.
-    await page.getByRole('button',{name:/Acknowledge uncertainty/}).waitFor()
-    await page.getByRole('button',{name:'Check receipt'}).waitFor()
+    const submit = () => calls.find(q => q.method === 'session.submit')
+    await poll(() => unknown.has(submit()?.params.operationId), 15000, 'expected an unknown send')
+    const warning = page.getByTestId('toasts').getByText('Delivery unknown · draft restored · not retried')
+    const controls = page.getByRole('button',{name:/Check receipt|Acknowledge uncertainty|Confirm end of waiting|Keep waiting/})
+    await warning.waitFor()
+    assert.equal(await warning.count(),1)
+    assert.equal(await controls.count(),0)
+    assert.equal(await page.getByTestId('composer-input').inputValue(),'uncertain write')
+    await warning.waitFor({state:'hidden'})
+    assert.equal(await page.getByText('Delivery unknown · draft restored · not retried').count(),0)
+    const beforeReload = calls.length
+    const logicalId = unknown.get(submit().params.operationId)
+    assert.ok(logicalId)
+    subscriptions.clear()
+    await page.reload()
+    await poll(() => subscriptions.has(logicalId), 15000, 'expected the session to reopen')
+    assert.equal(await page.getByTestId('composer-input').inputValue(),'uncertain write')
+    assert.equal(await page.getByText('Delivery unknown · draft restored · not retried').count(),0)
+    assert.equal(await controls.count(),0)
+    assert.equal(calls.filter(q => q.method === 'operations.acknowledge').length,0)
+    assert.deepEqual(calls.filter(q => q.method === 'session.submit').map(q => q.params.text),['uncertain write'])
+    assert.equal(calls.slice(beforeReload).filter(q => q.method === 'session.new').length,0)
     assert.equal(journal().filter(x=>x.action==='turn/start').length,before+1)
-    const native = journal().filter(x=>x.action==='turn/start').length
-    await page.reload()
-    await page.getByRole('button',{name:'Check receipt'}).click()
-    assert.equal(await page.getByTestId('composer-input').inputValue(),'')
-    const calls = []
-    // Listen on the reconnected socket, not the one closed by the reload.
-    let finalSocket
-    const owners = new Map()
-    await observeRPC(page, site.base, ws => {
-      finalSocket = ws
-      ws.on('framesent', f => calls.push(JSON.parse(f.payload)))
-      ws.on('framereceived', f => {
-        const { result, data } = JSON.parse(f.payload)
-        const meta = result?.meta ?? data?.meta
-        for (const op of meta?.pendingOperations ?? []) owners.set(op.operationId,meta.logicalId)
-      })
-    })
-    await page.reload()
-    const ack = page.getByRole('button',{name:/Acknowledge uncertainty/})
-    await ack.click()
-    await page.getByRole('button',{name:'Keep waiting'}).click()
-    assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,0)
-    await ack.click()
-    await page.getByText(/does not confirm delivery, unlock native history or resend input/).waitFor()
-    configure({}) // a new writer can read the exited writer's thread
-    const released = waitForReply(finalSocket, f => {
-      const { event, data } = JSON.parse(f.payload)
-      const meta = data?.meta
-      const ackId = calls.find(q=>q.method==='operations.acknowledge')?.params.operationId
-      return event === 'session.patch' && meta?.logicalId && meta.logicalId === owners.get(ackId) && !meta.switchState && !meta.pendingOperations?.length
-    })
-    await page.getByRole('button',{name:'Confirm end of waiting'}).click()
-    await released
-    await page.getByRole('button',{name:'Check receipt'}).waitFor({state:'hidden'})
-    assert.equal(await page.getByTestId('composer-input').inputValue(),'')
-    assert.equal(calls.filter(q => q.method==='operations.acknowledge').length,1)
-    assert.equal(calls.filter(q => ['session.submit','session.new'].includes(q.method)).length,0)
-    const response = waitForReply(finalSocket, f => {
-      const reply = JSON.parse(f.payload)
-      return calls.some(q => q.method === 'session.submit' && q.id === reply.id)
-    })
-    await send(page,'new explicit request')
-    const { result, error } = JSON.parse((await response).payload)
-    assert.equal(error, undefined)
-    assert.ok(['accepted','completed'].includes(result.state),result.state)
-    await page.getByRole('button',{name:'Check receipt'}).waitFor({state:'hidden'})
-    assert.equal(await page.getByTestId('composer-input').inputValue(),'')
-    assert.deepEqual(calls.filter(q=>q.method==='session.submit').map(q=>q.params.text),['new explicit request'])
-    const starts = journal().filter(x=>x.action==='turn/start')
-    assert.equal(starts.length,native+1)
-    const last = starts.at(-1)
-    assert.equal(last.thread,starts.at(-2).thread)
-    const thread = JSON.parse(readFileSync(join(home,'fixture-threads',last.thread+'.json'),'utf8'))
-    const turn = thread.turns.find(t=>t.id===last.turn)
-    assert.deepEqual(turn.items.find(i=>i.type==='userMessage').content.map(p=>p.text),['new explicit request'])
     assert.deepEqual(errors,[])
   } finally { configure({}) }
 })

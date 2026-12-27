@@ -3,6 +3,7 @@ package session
 import (
 	"cmp"
 	"encoding/json"
+	"io"
 	"os"
 )
 
@@ -114,6 +115,10 @@ func BlankSessionThinking(path string) (string, error) {
 	_, history, err := readPreviewHistory(path)
 	if err != nil {
 		return "", err
+	}
+	// A displayable prefix isn't safe to append to.
+	if history.incomplete {
+		return "", io.ErrUnexpectedEOF
 	}
 	// Validate the entire branch without building display items or measuring tokens.
 	branch, err := snapshotFromEntries(history.entries, history.leaf, false, false)

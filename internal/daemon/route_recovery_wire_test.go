@@ -109,8 +109,9 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	require.That(t, e == nil && op.State == "unknown", op, e)
 	b.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "lost"}, &op)
 	require.That(t, op.State == "acknowledged", op)
-	b.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, v)
-	b.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "later"})
+	refused := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v)
+	require.That(t, refused.State == "failed" && refused.NotDelivered && refused.Reason == "writer_busy", refused)
+	require.That(t, callResult[proto.OperationStatus](b, proto.MethodOperationsGet, proto.OperationRef{OperationID: "later"}) == refused)
 	v.OperationID, v.Text = "lost", "one"
 	require.That(t, callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, v) == op, "replay changed acknowledged receipt")
 	b.fails(proto.CodeUnavailable, proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session})
@@ -118,7 +119,7 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	require.That(t, c.NativeSends == 1 && c.AcceptedTurns == 1 && c.Writers == 1 && c.Stops == 0, "ack changed writer or input", c)
 }
 
-func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
+func TestMultiBackendNewSendAfterAmbiguousReceiptWire(t *testing.T) {
 	cfg, fk := routedFakeConfig(t, "native", "store")
 	f, stop := recoveryDaemon(t, cfg)
 	a := recoveryPeer(t, f)
@@ -155,9 +156,11 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	require.That(t, len(meta.PendingOperations) == 0, "acknowledged operation is still business-pending", meta.PendingOperations)
 	b.call(proto.MethodSessionSubmit, send, &op)
 	require.That(t, op.State == "acknowledged", op)
-	send.OperationID = "fresh"
-	b.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, send)
-	b.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "fresh"})
-	c := fk.Counts()
-	require.That(t, c.Opened == 1 && c.Writers == 0 && c.NativeSends == 1 && c.AcceptedTurns == 1, "acknowledgement reused, unlocked or resent", c)
+	send.OperationID, send.Text = "fresh", "new input"
+	next := callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, send)
+	require.That(t, next.State == "accepted" && next.OperationID == "fresh", next)
+	require.That(t, callResult[proto.OperationStatus](b, proto.MethodSessionSubmit, send) == next)
+	require.That(t, callResult[proto.OperationStatus](b, proto.MethodOperationsGet, ref) == op)
+	sent := fk.Dispatches()
+	require.That(t, len(sent) == 2 && sent[0].Text == "never repeat" && sent[1].Text == "new input", sent)
 }
