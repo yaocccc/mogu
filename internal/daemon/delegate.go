@@ -214,6 +214,29 @@ func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentI
 	return in, nil
 }
 
+func (h *handle) agentSettings(ctx context.Context) (string, string, error) {
+	if h.routes.active != "" {
+		return h.routes.active, h.routes.activeThinking, nil
+	}
+	route, thinking, err := h.s.index.AppliedSettings(ctx, h.logicalID, h.nativeRef.Key)
+	if errors.Is(err, sql.ErrNoRows) {
+		route, thinking, err = h.s.index.LastSubmitSettings(ctx, h.logicalID)
+	}
+	if !errors.Is(err, sql.ErrNoRows) || h.delegatedBy == "" {
+		return route, thinking, err
+	}
+	// A rejected first dispatch records the child's initial selection, not
+	// applied settings. Reuse only that selection for the parent's new input.
+	op, err := h.s.index.LastDelegation(ctx, h.logicalID)
+	if err != nil {
+		return "", "", err
+	}
+	if !op.NotDelivered {
+		return "", "", sql.ErrNoRows
+	}
+	return op.Route, op.Thinking, nil
+}
+
 // Route selection and abort admission run on the recipient's actor. Never
 // resubmit on a lost receipt, nor reapply the original profile on reuse.
 func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
@@ -224,21 +247,11 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 			return
 		}
 		if v := f.submit; v != nil && v.RouteID == "" {
-			v.RouteID, v.Thinking = h.routes.active, h.routes.activeThinking
-			// A first rejection leaves the draft on its original opening settings.
-			if c := h.creation; c != nil && v.RouteID == "" {
-				v.RouteID, v.Thinking = c.route, c.thinking
-			}
-			if v.RouteID == "" {
-				var err error
-				v.RouteID, v.Thinking, err = h.s.index.AppliedSettings(p.ctx, h.logicalID, h.nativeRef.Key)
-				if errors.Is(err, sql.ErrNoRows) {
-					v.RouteID, v.Thinking, err = h.s.index.LastSubmitSettings(p.ctx, h.logicalID)
-				}
-				if err != nil {
-					p.reply(f.ID, nil, err)
-					return
-				}
+			var err error
+			v.RouteID, v.Thinking, err = h.agentSettings(p.ctx)
+			if err != nil {
+				p.reply(f.ID, nil, err)
+				return
 			}
 		}
 		h.routeRequest(p, f)

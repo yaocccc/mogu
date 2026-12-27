@@ -29,6 +29,7 @@ func newDelegateControl(t *testing.T, initRepo bool) delegateControl {
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.Delegates = map[string]daemon.DelegateProfile{
 			"review":  {Backend: "cx", Model: "codex-fixture", Description: "Review changes"},
+			"retry":   {Backend: "cx", Model: "codex-fixture-mini", Thinking: "high", Description: "Retry a task"},
 			"worker":  {Backend: "pi", Model: "fixture-model", Description: "Run a task"},
 			"missing": {Backend: "cx", Model: "not-a-model", Description: "Invalid route"},
 		}
@@ -249,6 +250,65 @@ func (e delegateControl) dispatch(t *testing.T, name string, args map[string]str
 	var op proto.OperationStatus
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
 	return op
+}
+
+func TestDelegateCodexRejectedRetry(t *testing.T) {
+	for _, mode := range []string{"live", "restart", "user-interrupted-restart"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newDelegateControl(t, false)
+			parent := e.awaitPublished(t, e.parent).LogicalID
+			cfg := filepath.Join(e.cxHome, "fixture.json")
+			writeJSON(t, cfg, map[string]any{"unavailable": []string{"turn/start"}, "expectStart": "first"})
+			first := e.dispatch(t, "create_subagent", map[string]string{"profile": "retry", "title": "Review", "prompt": "first"})
+			require.That(t, first.State == "failed" && first.NotDelivered && first.NativeReceipt == "" && first.RouteID != "" && first.Thinking == "high", first)
+			checkStarts := func(attempts int, model, effort string) {
+				t.Helper()
+				require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == attempts-1 && e.cxCount(t, "turn/steer") == 0)
+				var thread string
+				var starts []map[string]any
+				for _, row := range edgeRows(t, filepath.Join(e.cxHome, "fixture-counts.jsonl")) {
+					switch row["action"] {
+					case "create":
+						thread = row["thread"].(string)
+					case "startAttempt":
+						require.That(t, thread != "" && row["thread"] == thread && row["matches"] == true, row)
+						starts = append(starts, row)
+					}
+				}
+				require.That(t, len(starts) == attempts, starts)
+				last := starts[len(starts)-1]
+				require.That(t, last["model"] == model && last["effort"] == effort, last)
+			}
+			checkStarts(1, "codex-fixture-mini", "high")
+
+			want, model, attempts := first, "codex-fixture-mini", 1
+			if mode == "user-interrupted-restart" {
+				writeJSON(t, cfg, map[string]any{"holdTurn": true, "expectStart": "direct"})
+				child := coldEdge(t, e.edgeFixture, first.LogicalID)
+				want = callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
+					Session: child.Session, OperationID: "manual", RouteID: e.cx, Thinking: "low", Text: "direct",
+				})
+				require.That(t, want.State == "accepted" && want.RouteID != first.RouteID && want.Thinking == "low", want)
+				e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: child.Session}, nil)
+				stopped := e.await(t, "manual", "failed")
+				require.That(t, stopped.Reason == "interrupted" && !stopped.NotDelivered, stopped)
+				model, attempts = "codex-fixture", 2
+				checkStarts(attempts, model, want.Thinking)
+			}
+			writeJSON(t, cfg, map[string]any{"holdTurn": true, "expectStart": "replacement"})
+			if mode != "live" {
+				e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+				e.await(t, "initial", "failed")
+				e.restartParent(t, parent)
+			}
+			require.That(t, e.op(first.OperationID) == first && e.cxCount(t, "startAttempt") == attempts, first)
+			next := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "replacement"})
+			require.That(t, next.State == "accepted" && next.OperationID != first.OperationID && next.LogicalID == first.LogicalID &&
+				next.RouteID == want.RouteID && next.Thinking == want.Thinking && next.NativeReceipt != "", next)
+			require.That(t, e.op(first.OperationID) == first && e.op(next.OperationID) == next)
+			checkStarts(attempts+1, model, want.Thinking)
+		})
+	}
 }
 
 func TestDelegatePrivateDraft(t *testing.T) {

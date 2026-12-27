@@ -189,7 +189,6 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 			}
 			if e == nil && !ready {
 				h.creation = &sessionCreation{op: opID, instance: i.ID, cwd: v.Cwd, creator: p,
-					route: v.RouteID, thinking: v.Thinking,
 					store: store, key: key, nextProbe: time.Now().Add(time.Second)}
 			}
 		}

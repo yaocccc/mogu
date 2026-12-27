@@ -511,6 +511,10 @@ def handle(frame):
         count('unexpected-mcp-config')
     if m in ('model/list', 'thread/list', 'thread/loaded/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
         count(m)
+    if m == 'turn/start' and 'expectStart' in conf:
+        parts = p.get('input') or []
+        count('startAttempt', p.get('threadId'), model=p.get('model'), effort=p.get('effort'),
+              matches=len(parts) == 1 and parts[0].get('text') == conf['expectStart'])
     if m in conf.get('unavailable', []):
         return reject(i, -32601)
     if m == 'thread/loaded/list':
