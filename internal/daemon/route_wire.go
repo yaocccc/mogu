@@ -58,7 +58,15 @@ func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto
 	if s.scanner != nil {
 		only = s.scanner.RouteInstance(id)
 	}
-	dir, e := s.catalogFor(ctx, cwd, "", nil, only)
+	var match func([]proto.ModelRoute) bool
+	if only == "" {
+		// Route IDs include the instance, so no peer can refine a match.
+		match = func(rows []proto.ModelRoute) bool {
+			_, err := findInRoutes(rows, id, thinking)
+			return err == nil
+		}
+	}
+	dir, e, _ := s.probeCatalog(ctx, cwd, "", nil, only, false, nil, match)
 	if e != nil {
 		return proto.ModelRoute{}, e
 	}

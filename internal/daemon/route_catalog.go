@@ -37,6 +37,12 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 // has been transferred to a spawned probe goroutine's defer (after releasing
 // its scanner slot). Callers must invoke doneProbe if handedOff is false.
 func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, draft bool, doneProbe func()) (routeDirectory, error, bool) {
+	return s.probeCatalog(ctx, cwd, liveID, live, only, draft, doneProbe, nil)
+}
+
+// Only an exact cold lookup may finish on one validated instance. Directory
+// callers need all replies, even if a preferred route is already available.
+func (s *Server) probeCatalog(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, draft bool, doneProbe func(), match func([]proto.ModelRoute) bool) (routeDirectory, error, bool) {
 	if err := ctx.Err(); err != nil {
 		return routeDirectory{}, err, false
 	}
@@ -158,6 +164,10 @@ wait:
 		select {
 		case r := <-ch:
 			collect(r)
+			if match != nil && r.invalid == nil && match(r.rows) {
+				// Each probe can still send once and release its own slot.
+				break wait
+			}
 		case <-deadline.Done():
 			// Keep healthy responses already delivered to the mailbox even if
 			// the collector and its deadline are scheduled at the same time.
