@@ -261,12 +261,8 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 // Only the live primary dispatch reaches this settlement boundary. A steer
 // shares that execution. Neither the steer nor a history read reports again.
 func (h *handle) reportDelegation(n *turnNotice, outcome driver.TurnOutcome) {
-	state, reason := terminalOutcome(outcome)
-	if state != "completed" && state != "failed" {
-		return
-	}
+	state, summary := terminalOutcome(outcome)
 	s, child, parent := h.s, h.logicalID, h.delegatedBy
-	summary := reason
 	if state == "completed" {
 		summary = delegateSummary(n.output)
 		if summary != "" {

@@ -107,9 +107,6 @@ func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
 	if !n.ended || turn != n.turn {
 		return
 	}
-	if n.delegatedAt != 0 {
-		h.reportDelegation(n, outcome)
-	}
 	var e notify.Event
 	switch outcome {
 	case driver.TurnCompleted:
@@ -122,6 +119,9 @@ func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
 		e.Error = &notify.Error{Type: "turn_failed", Message: "The backend reported a failed turn."}
 	default:
 		return
+	}
+	if n.delegatedAt != 0 {
+		h.reportDelegation(n, outcome)
 	}
 	h.sendNotice(e)
 }
