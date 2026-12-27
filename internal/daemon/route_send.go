@@ -71,7 +71,8 @@ type preflightAttempt struct {
 
 type routeInput struct {
 	dispatch               dispatchPhase
-	admitted               chan struct{} // Stop barrier, not evidence of acceptance
+	result                 *driver.RequestOutcome // terminal callback ahead of writer events
+	admitted               chan struct{}          // Stop barrier, not evidence of acceptance
 	op                     catalog.Operation
 	member                 catalog.NativeRef
 	route                  proto.ModelRoute

@@ -117,7 +117,16 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 		h.ops.Go(func() {
 			select {
 			case out := <-sub.Done: // execution.Session publishes exactly one normalized verdict.
-				h.post(func() { h.finishRequest(j, w, out) })
+				h.post(func() {
+					// Events and Done post independently. Keep the existing slot
+					// and cached verdict until the actor has applied that prefix.
+					r := &h.routes
+					if out.AfterEventSeq > r.requestSeq && r.matchesWriter(w, w.Source().Epoch) && slices.Contains(r.requests, j) {
+						j.result = &out
+						return
+					}
+					h.finishRequest(j, w, out)
+				})
 			case <-h.done:
 			case <-h.s.ctx.Done():
 			}
@@ -126,6 +135,27 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 	}
 	h.routes.earlyUsage = nil
 	h.finishBound(j, w, driver.Receipt{State: sub.State.ImmediateDelivery()}, err)
+}
+
+// Include metadata and dialog events even when their handlers return early.
+// Never wait in the actor: interruption can consume the retained verdict
+// directly if the stream is abandoned before reaching the fence.
+func (h *handle) appliedRequestEvent(w *execution.Session, seq uint64) {
+	r := &h.routes
+	if !r.matchesWriter(w, w.Source().Epoch) {
+		return
+	}
+	r.requestSeq = seq
+	for i := 0; i < len(r.requests); {
+		j := r.requests[i]
+		if j.result == nil || j.result.AfterEventSeq > seq {
+			i++
+			continue
+		}
+		out := j.result
+		j.result = nil
+		h.finishRequest(j, w, *out) // removes this slot
+	}
 }
 
 func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.RequestOutcome) {
@@ -180,7 +210,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
-		// Request settlement can overtake the writer's queued display events.
+		// Interruption can abandon display events; retain the native final text.
 		if n := r.notice; n != nil && n.op == j.op.ID && n.captureOutput && out.FinalText != "" {
 			n.setOutput(out.FinalText)
 		}

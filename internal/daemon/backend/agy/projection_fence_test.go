@@ -55,6 +55,7 @@ func TestProjectionFenceBatch(t *testing.T) {
 	require.That(t, len(b.events) == 2, len(b.events)) // one live frame, then exit
 	ev := <-b.events
 	require.That(t, ev.Kind == driver.MessageUpdated && len(ev.Live.Items) == 2, ev)
+	require.That(t, ev.Seq == 1 && out.AfterEventSeq == ev.Seq, out.AfterEventSeq, ev.Seq)
 	item := ev.Live.Items[1]
 	require.That(t, item.Text == "answer" && item.Thinking == "private", item)
 }

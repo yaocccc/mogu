@@ -218,6 +218,7 @@ func TestOverlapCloseDrain(t *testing.T) {
 				require.That(t, primary.State == driver.Accepted && primary.Outcome == driver.TurnCompleted && primary.Err == nil, primary)
 				require.That(t, steer.State == driver.Accepted && steer.Outcome == driver.TurnInterrupted && steer.Err == nil, steer)
 				require.That(t, primary.FinalText == wantA && steer.FinalText == wantS, primary, steer, b.handledSeq)
+				require.That(t, primary.AfterEventSeq == 0 && steer.AfterEventSeq == 0, "detached events must not delay the actor", primary, steer)
 				_, moreA := <-a.Done
 				_, moreS := <-s.Done
 				require.That(t, !moreA && !moreS && len(b.events) == 0 && b.handledSeq >= end, "unexpected delivery", b.handledSeq)

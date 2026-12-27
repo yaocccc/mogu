@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
@@ -28,7 +29,7 @@ type binding struct {
 
 	events        chan driver.Event
 	emitMu        sync.Mutex
-	seq           uint64
+	seq           atomic.Uint64 // last event successfully sent, not the ACP receive sequence
 	detached      chan struct{} // stop actor delivery before draining matched replies
 	closingCh     chan struct{}
 	eventsDrained chan struct{}
@@ -232,11 +233,11 @@ func (b *binding) emit(ev driver.Event) bool {
 		return false
 	default:
 	}
-	b.seq++
 	ev.Source = b.src
-	ev.Seq = b.seq
+	ev.Seq = b.seq.Load() + 1
 	select {
 	case b.events <- ev:
+		b.seq.Store(ev.Seq)
 		return true
 	case <-b.detached:
 		return false
@@ -625,10 +626,11 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 		}
 	}
 	done <- driver.RequestOutcome{
-		State:     driver.Accepted,
-		Outcome:   outcome,
-		Usage:     latest,
-		FinalText: rpc.finalText,
+		AfterEventSeq: b.seq.Load(),
+		State:         driver.Accepted,
+		Outcome:       outcome,
+		Usage:         latest,
+		FinalText:     rpc.finalText,
 	}
 }
 

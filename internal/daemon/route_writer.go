@@ -145,6 +145,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.unkeyedStarted = false
 	h.routes.beforePrompt = false
 	h.routes.turnSeq = 0
+	h.routes.requestSeq = 0
 	h.routes.stream = routeStream{}
 	h.routes.users = turnUsers{}
 	if h.routes.live.frame != nil {
@@ -175,6 +176,9 @@ func (h *handle) watchRoute(w *execution.Session) {
 			if !h.post(func() {
 				if !h.routes.acceptsEvent(w, ev.Source) {
 					return
+				}
+				if w.CanStartRequest() {
+					defer h.appliedRequestEvent(w, ev.Seq)
 				}
 				// A name or settings update can also carry the foreign run's
 				// working snapshot. Keep the metadata, not its progress.
