@@ -90,7 +90,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		if remote.isPlugins() {
 			right = m.pluginSettingRows(editor, entry, &detail, width, height)
 		} else {
-			right = m.settingEditor(editor, &detail, w, width, height)
+			right = m.settingEditor(editor, &detail, width, height)
 		}
 		if detail.active {
 			g = detail
@@ -105,7 +105,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		}
 		g = p.settingsWindow(bw, 3, room)
 		g.optionLeft = 3
-		right = m.settingEditor(p, &g, w, inner, height)
+		right = m.settingEditor(p, &g, inner, height)
 	}
 	g.settingTabs = tabs
 	// The frame's top border replaces rows[0], so the tabs are its first row.
@@ -150,7 +150,7 @@ func (m *Model) settingRows(p *popup, g popupGeom, width int, inline bool) []str
 }
 
 // A preview, when present, is outside the editor's mouse target.
-func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []string {
+func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []string {
 	t := m.opts.Theme
 	listW := width
 	var preview []string
@@ -196,11 +196,6 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 			listW = max(20, width/2)
 			preview = m.themeSample()
 		}
-	case *dashboardPage:
-		if width >= 36 {
-			listW = min(26, max(21, width/2))
-			preview = m.dashboardSample(page, w, width-listW-3, height)
-		}
 	}
 	g.optionRight = g.optionLeft + listW
 	rows := m.settingRows(p, *g, listW, false)
@@ -242,10 +237,6 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 			}
 		}
 		help += " · " + cancel + render.Variant(settingDetail(p), m.tr(" back", " 返回"), m.tr(" close", " 关闭"))
-	case *dashboardPage:
-		if ansi.StringWidth(tabPrefix+help) > width {
-			help = m.tr("^S save · ", "^S 保存 · ") + cancel + m.tr(" close", " 关闭")
-		}
 	case nil:
 		act := m.tr("switch", "切换")
 		if value == "theme" || value == "daemon" {
@@ -254,7 +245,7 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 		help = m.keyLabel("tui.select.confirm") + " " + act + " · " + cancel + m.tr(" close", " 关闭")
 	}
 	// Keep group navigation discoverable even when the full action list
-	// cannot fit beside it. The first action includes ^S on Dashboard.
+	// cannot fit beside it.
 	if ansi.StringWidth(tabPrefix+help) > width {
 		help, _, _ = strings.Cut(help, " · ")
 		if ansi.StringWidth(tabPrefix+help) > width {

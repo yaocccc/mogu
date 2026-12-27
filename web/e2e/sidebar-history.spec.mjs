@@ -7,11 +7,10 @@ import { browserFixture, setupProject, shot, waitBeforeDeadline } from './helper
 
 const projDir = join(process.env.MOGU_E2E, 'proj')
 const site = browserFixture()
-const openSidebar = (viewport, opts) => site.open(viewport, { home: true, ...opts })
 
 test('Idle history can return to five entries before or after loading the last page', async t => {
   const rows = Array.from({ length: 21 }, (_, i) => ({ logicalId: 'recent-' + i, name: 'Session ' + i, cwd: projDir, modified: 30 - i }))
-  const { context, page, errors } = await openSidebar({ width: 1024, height: 580 }, { routeRPC: () => ({
+  const { context, page, errors } = await site.open({ width: 1024, height: 580 }, { routeRPC: () => ({
     request({ id, method, params }) {
       if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
       if (method !== 'sessions.list' || params.projectCwd || params.logicalIds || params.hidden) return
@@ -78,7 +77,7 @@ for (const grouping of ['status', 'project']) {
     const workspace = grouping === 'project' ? [...sessions, unassigned] : sessions
     const older = sessions[6]
     const session = { ...older, session: 'opened' }
-    const { context, page, errors } = await openSidebar(undefined, { routeRPC: () => ({
+    const { context, page, errors } = await site.open(undefined, { routeRPC: () => ({
       request({ id, method, params }) {
         if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
         if (method === 'sessions.list' && !params.hidden) {
@@ -138,8 +137,8 @@ for (const grouping of ['status', 'project']) {
     // Collapsing preserves the current chat past the five-row preview, not the visit.
     await page.getByTestId('recent-load-more').click()
     assert.deepEqual(await titles.allInnerTexts(), [...expected.slice(0, 5), older.name])
-    await page.getByTestId('open-home').click()
-    await page.getByTestId('home').waitFor()
+    await page.getByTestId('new-session').click()
+    await page.getByTestId('empty-session').waitFor()
     assert.deepEqual(await titles.allInnerTexts(), expected.slice(0, 5))
     assert.deepEqual(errors, [])
   })
@@ -152,7 +151,7 @@ test('resume opens the keyboard selection after an older parent arrives on page 
   }))
   let opened
   const { promise: second, resolve: release } = Promise.withResolvers()
-  const { context, page, errors } = await openSidebar(undefined, { routeRPC: () => ({
+  const { context, page, errors } = await site.open(undefined, { routeRPC: () => ({
     async request({ id, method, params }) {
       if (method === 'session.open') {
         opened = params.logicalId
@@ -197,7 +196,7 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
     { logicalId: 'b', name: 'Beta', deleteAll: 'members', cwd: '/other' },
   ]
   const { promise: slow, resolve: release } = Promise.withResolvers()
-  const { context, page, errors } = await openSidebar({ width: 1280, height: 850 }, { routeRPC: () => ({
+  const { context, page, errors } = await site.open({ width: 1280, height: 850 }, { routeRPC: () => ({
     async request({ method, params, id }) {
       if (method === 'sessions.delete') {
         deleted.push(params)

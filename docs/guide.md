@@ -8,7 +8,7 @@
 
 **Never write concurrently to the same native session** from another daemon or standalone CLI (`pi`, `codex`, or `agy`); Mogu enforces at most one writer per session within a single daemon and takes no cross-process lock.
 
-- **Daily use** · [First-run recap](#first-run-recap) · [Dashboard](#dashboard-home) · [Sidebar](#sidebar) · [Worktrees](#worktrees-for-new-sessions) · [Model picker](#model-picker) · [Tool results](#tool-results-and-views) · [Fork](#fork-from-a-turn) · [Questionnaires](#questionnaires-and-dialogs)
+- **Daily use** · [First-run recap](#first-run-recap) · [Sidebar](#sidebar) · [Worktrees](#worktrees-for-new-sessions) · [Model picker](#model-picker) · [Tool results](#tool-results-and-views) · [Fork](#fork-from-a-turn) · [Questionnaires](#questionnaires-and-dialogs)
 - **TUI reference** · [Key bindings](#key-bindings) · [Slash commands](#slash-commands) · [Client settings](#client-settings) · [`tui.json`](#client-configuration-tuijson) · **Other guides:** [Configuration](configuration.md) · [Protocol](protocol.md#protocol-index)
 
 ## First-run recap
@@ -25,35 +25,24 @@ Drop `bin/` if installed on `PATH`.
 - **`--check` vs interactive launch.** Without `--url` or `MOGU_URL`, `--check` probes the local daemon, prints `daemon.info` JSON, and exits `0` without reading or updating saved daemon state; interactive `mogu` may reconnect to the last used daemon (`lastDaemon`).
 - **`mogu` never starts `mogud`.** If local discovery finds no running daemon, `mogu` prompts you to start `mogud` and exits `1`.
 - **Projects and `--cwd`.** Launch in another directory with `--cwd`. The client matches the deepest parent project in `projects.json` (by whole path components), or opens **Set up a project** to register the directory on the daemon host.
-- **First-send session creation.** New sessions start as local drafts (`Ctrl+N` / `/new`); the daemon creates the session only on the first send, applying the staged model and thinking route.
+- **New-session draft.** By default, the client opens a local draft with project and worktree selectors in the center and the editor at the bottom. `Ctrl+N` and `/new` open the same draft. Only the first send creates a backend session and applies the staged model and thinking route.
 
 For backend setup, CLI flags, pairing, remote access, state security, backups, and troubleshooting, see [Configuration](configuration.md).
-
-## Dashboard (Home)
-
-The TUI opens on Home unless you launch directly into a session. Switching between Home and drafts preserves unsent input and never stops running tasks.
-
-- **Home vs drafts.** Press `Ctrl+N` to open the new-session draft, `Ctrl+H` to return to Home, or `Ctrl+R` to search history. A dot beside **New session** marks an unsent draft; click the centered project name on New session to switch projects in place (keeping your input and focusing the composer). Typing or pasting on Home edits the draft; `/` opens commands.
-- **Overview.** One full-width card shows today’s sessions, turns, active projects, and tool calls. Below them, the activity heatmap and 7-day token usage (including cache hit rate) sit side by side on wide screens and stack on narrow screens. Hover over a day for its date and turn count. Session and project totals cover the weeks shown.
-- **Other widgets.** Home also shows shortcuts, built-in [plan quota](configuration.md#plan-usage-and-accounts) (when enabled), and [plugin cards](plugins.md) (hidden when returning no blocks). Widgets do not appear in drafts or empty sessions.
-- **History scope & caching.** History statistics aggregate **all enabled Pi and native Codex instances** on the daemon (Antigravity CLI does not contribute to Dashboard history statistics yet; dates use daemon local calendar days, and identical working directories merge into one project while sessions remain separated by store). All Dashboard viewers share one cached background scan refreshed at most about once a minute; viewing never launches Pi, Codex, or Antigravity CLI or calls a model. Switching to a chat or disconnecting unsubscribes. Hiding Overview keeps a passive subscription (no scan) so plugin cards and built-in quota still update.
-- **Codex scan limits.** Scans `rollout-*.jsonl` and `.jsonl.zst` under each `CODEX_HOME/sessions/` (excluding archived directories; archiving or deleting later does not erase counted activity), skipping damaged archives and files needing >8 MiB decompression window or expanding beyond 512 MiB.
-- **Layout editing.** In TUI `/setting dashboard`, press `Enter`/`Space` to toggle a widget and `[`/`]` to reorder (each plugin card moves independently by title). In the welcome editor, `Ctrl+S` stages the text (`""` hides the heading); **Restore default layout** resets widget order/visibility while keeping the welcome draft. Choose **Apply and save** (`Ctrl+S`) to commit together, or `Esc` to discard. In Web, drag widgets to reorder and changes save immediately.
 
 ## Sidebar
 
 **Web sidebar**
 
-- **Navigation.** The daemon switcher and search (`/resume`) are at the top left. Toggle the sidebar from the chat header. **New session** and **Home** are below. **Settings** and any enabled quota appear at the bottom.
+- **Navigation.** The daemon switcher and search (`/resume`) are at the top left. Toggle the sidebar from the chat header. **New session** is below. **Settings** and any enabled quota appear at the bottom.
 - **Grouping.** The sliders button on the first session heading lists **By status** and **By project** on separate lines. A check marks the current choice, which is remembered. Selecting a project in the draft doesn't filter history. In either grouping, opening a saved session highlights it in place rather than moving it to the top.
 - **By status.** **In progress** lists sessions waiting for input or running. **Idle** includes recent history across the workspace daemon’s projects. Each session appears once, with its backend’s brand on the left. Hover over the logo for the instance name and `short`. On the right, a dot (waiting) or spinner (running) replaces the time. If work finishes while you’re away, a check appears beside the time. Opening the session clears the check.
-- **History.** Each list previews five idle sessions. The current session, unread completions, and running or waiting sessions stay visible even outside that preview. Visiting other sessions doesn’t add extra rows. Use **Load more** to expand the list and **Show less** to return to the preview. Reload restores Home, the new draft, or the current chat, not a list of past visits.
+- **History.** Each list previews five idle sessions. The current session, unread completions, and running or waiting sessions stay visible even outside that preview. Visiting other sessions doesn’t add extra rows. Use **Load more** to expand the list and **Show less** to return to the preview. Reload restores the new draft or the current chat, not a list of past visits.
 - **By project.** Groups start collapsed. Each time you expand or collapse a group, the browser saves only the groups still open and restores them on reload. Each saved project loads its own history. **Load more** shows more sessions in that group only. Worktree sessions appear under their recorded project. If no project was recorded, only an exact match between the working directory and a saved project counts. Unmatched sessions appear together under **No project**.
 - **Project controls.** Hover over **Projects** to add a project, or over a saved project for **Project actions** and **+**. **+** opens a draft in that project’s root, keeping typed text without sending it. Keyboard focus and touch also expose these controls. The chat header shows the session name followed by the project name; hover over the project for the actual working directory.
 
 **TUI sidebar**
 
-- **Navigation.** The top-left daemon menu switches workspaces. Use it to manage bookmarks, aliases (`daemonAliases`), [pairing](configuration.md#pairing-and-remote-access) and [follow on startup](configuration.md#follow-on-startup). Search beside it opens `/resume` on **All projects**. Below, choose **New session** or **Home**. Removing the last bookmark for a daemon clears its alias, credential and follow setting.
+- **Navigation.** The top-left daemon menu switches workspaces. Use it to manage bookmarks, aliases (`daemonAliases`), [pairing](configuration.md#pairing-and-remote-access) and [follow on startup](configuration.md#follow-on-startup). Search beside it opens `/resume` on **All projects**. Below, choose **New session**. Removing the last bookmark for a daemon clears its alias, credential and follow setting.
 - **Group by.** Use the grouping control on **In progress** or **Projects** (`g` with that heading focused). Click a heading or press `Enter` to collapse or expand it.
 - **By status** (default). **In progress** shows running and waiting sessions. **Idle** includes recent history across the workspace daemon’s projects. Live updates and history share one row per session. Opening a followed daemon’s session switches the chat, not the workspace.
 - **By project.** Expand a saved project to load its history. Worktrees follow their recorded project. Without one, only an exact directory match counts. Unmatched sessions go under **No project**. Other daemons’ live sessions appear under separate host headings.
@@ -64,7 +53,7 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 - **Top bar.** When space allows, the project name appears beside the title. Hover over the project to see the actual working directory, including a linked worktree. Click the session title marked `›` for available actions.
 - **Projects.** Use `/project` to switch or manage projects. Projects live in daemon `projects.json`, while the active selection is client-local. On startup, the client selects the project matching the launch directory or its deepest parent (with a remote address and no `--cwd`, tries local cwd first and daemon default second without auto-registering local paths; otherwise opens **Set up a project**, and `--continue` waits for it).
 - **Footer.** The gear (`󰒓`) on the left opens `/setting`. Quota appears to the right when available.
-- **QUOTA.** When [plan quota](configuration.md#plan-usage-and-accounts) is enabled, displays up to 8 remaining weekly percentages (exact 10,080-minute windows; Dashboard shows up to 64), colored warning at ≤25% and danger at ≤10%. Unlike session lists, quota entries identify the actual **quota source**: Pi → Codex (`⌘` / OpenAI), Pi → Claude (`✳` / Claude), native Codex (`⌘` / OpenAI), Antigravity Gemini (`✦` / Gemini), and Antigravity shared third-party or unknown pools (`△` / Antigravity). Web renders compact quota readouts (~16px neutral SVG logo beside ~12px remaining percentage for 1–2 items, or stacked icon above percentage for 3+ items, with no background or border, folding overflow into `+N`) in the sidebar footer, and a structured popover titled **Remaining quota** with ~45px two-line rows (icon, bold model name, muted cycle, rounded backend badge, bold percentage on line 1; 4px progress bar and reset countdown on line 2; separated bottom Credits balance with thousand separators; neutral ≥15%, warning <15%, danger at 0%). TUI renders compact identifiable entries such as `⌘ 0% | ✦ 94% | ✳ 62%` or `C1 32% | C2 96% | △ 94%` (explicit `backends[].short` overrides the terminal symbol while preserving Web logos; overflowing whole items collapse to ` | …`, and ultra-narrow terminals drop optional symbols before hiding the first percentage). Hover (tap on mobile; wheel-scroll in TUI) for popover details, bars, reset countdowns, and up to 64 detail rows.
+- **QUOTA.** When [plan quota](configuration.md#plan-usage-and-accounts) is enabled, displays up to 8 remaining weekly percentages (exact 10,080-minute windows), colored warning at ≤25% and danger at ≤10%. Unlike session lists, quota entries identify the actual **quota source**: Pi → Codex (`⌘` / OpenAI), Pi → Claude (`✳` / Claude), native Codex (`⌘` / OpenAI), Antigravity Gemini (`✦` / Gemini), and Antigravity shared third-party or unknown pools (`△` / Antigravity). Web renders compact quota readouts (~16px neutral SVG logo beside ~12px remaining percentage for 1–2 items, or stacked icon above percentage for 3+ items, with no background or border, folding overflow into `+N`) in the sidebar footer, and a structured popover titled **Remaining quota** with ~45px two-line rows (icon, bold model name, muted cycle, rounded backend badge, bold percentage on line 1; 4px progress bar and reset countdown on line 2; separated bottom Credits balance with thousand separators; neutral ≥15%, warning <15%, danger at 0%). TUI renders compact identifiable entries such as `⌘ 0% | ✦ 94% | ✳ 62%` or `C1 32% | C2 96% | △ 94%` (explicit `backends[].short` overrides the terminal symbol while preserving Web logos; overflowing whole items collapse to ` | …`, and ultra-narrow terminals drop optional symbols before hiding the first percentage). Hover (tap on mobile; wheel-scroll in TUI) for popover details, bars, reset countdowns, and up to 64 detail rows.
 
 **Session names.** Renaming a session sets a Mogu alias, even during a run. It does not change the name in the native client. A [native rename event](protocol.md#renaming-deleting-and-hiding-sessions) from the bound writer replaces the alias; reconnecting does not pick up offline renames.
 
@@ -155,7 +144,6 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | | `↑` (empty input) | Recall sent messages |
 | | `Tab` | Accept active completion |
 | Session | `Ctrl+N` | Open the new-session draft |
-| | `Ctrl+H` | Return to Home without discarding drafts or stopping tasks |
 | | `Ctrl+R` | Search `/resume` without clearing the draft: **Current project** from the input, **All projects** from the sidebar |
 | | `Ctrl+↑` / `Ctrl+↓` | Cycle through sidebar session rows in order, skipping controls and collapsed groups |
 | | `Ctrl+1`–`Ctrl+9` | Select the first nine session rows in that same order |
@@ -186,7 +174,6 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | --- | --- |
 | `/new` | Open the new-session draft |
 | `/worktree` | Choose or create a Git worktree for a new session |
-| `/home` | Return to the Dashboard |
 | `/project` | Choose, add, pin, rename, or delete projects |
 | `/summary` | Show read-only plugin summaries for the current session |
 | `/resume` | Browse, search, restore, and resume sessions (see pagination and loading notes below) |
@@ -198,7 +185,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/delete` | Confirm permanent deletion of all native histories and Codex subthreads |
 | `/compact [instructions]` | Compact context on an active idle published session (Pi accepts optional instructions; Codex takes no arguments; unsupported on Antigravity CLI v1; resume cold sessions first) |
 | `/abort` | Abort the current run |
-| `/setting [group]` | Open client settings (`appearance`, `dashboard`, `quota`, `plugins`, `connection`, `backend-tools`) |
+| `/setting [group]` | Open client settings (`appearance`, `quota`, `plugins`, `connection`, `backend-tools`) |
 | `/reload` | Reload plugins and hot settings on the chat's daemon (see [Reload](plugins.md#reload)) |
 | `/help` | Show active key bindings and slash commands |
 | `/quit` | Quit the client (daemon and running tasks keep running) |
@@ -215,8 +202,8 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 
 Open settings via `/setting [group]` (`Ctrl+S` in TUI) or the footer gear (`󰒓`); Web provides tabbed settings dialogs (including drag reordering for sidebar sections).
 
-- **TUI navigation.** Groups: `appearance`, `dashboard`, `quota`, `plugins`, `connection`, `backend-tools`. Switch tabs with `←`/`→` or `Shift+Tab`/`Tab`, press `Enter` to toggle or drill in, and `Esc` to return or close. Browsing themes previews live (`Enter` saves, `Esc` restores); Dashboard changes stage in draft until `Ctrl+S`.
-- **Client-local vs daemon-wide.** `appearance`, `dashboard`, `connection` bookmarks/aliases/follow, and per-client plugin card/sidebar visibility save locally (`tui.json` in TUI, browser storage in Web). Enabling/disabling plugins (`plugins`), built-in [plan quota](configuration.md#plan-usage-and-accounts) master/sources (`quota`), and disabled backend tools (`backend-tools`) save on the daemon (`mogud.json`, `plugin-usage.json`, and `backend-tools.json`) and apply to all clients on that daemon.
+- **TUI navigation.** Groups: `appearance`, `quota`, `plugins`, `connection`, `backend-tools`. Switch tabs with `←`/`→` or `Shift+Tab`/`Tab`, press `Enter` to toggle or drill in, and `Esc` to return or close. Browsing themes previews live (`Enter` saves, `Esc` restores).
+- **Client-local vs daemon-wide.** `appearance`, `connection` bookmarks/aliases/follow, and per-client plugin sidebar card visibility save locally (`tui.json` in TUI, browser storage in Web). Enabling/disabling plugins (`plugins`), built-in [plan quota](configuration.md#plan-usage-and-accounts) master/sources (`quota`), and disabled backend tools (`backend-tools`) save on the daemon (`mogud.json`, `plugin-usage.json`, and `backend-tools.json`) and apply to all clients on that daemon.
 - **Backend tools (`backend-tools`).** Disable tools per instance (wide TUI splits instances left and tools right; narrow opens separately); changes apply on the **next writer start** (including reopening a reclaimed session, not to a running writer). Pi accepts suggestions or exact case-sensitive tool names (e.g. `mcp__mogu__ask_question`, no wildcards; undoing does not override Pi CLI args); Codex exposes its 5 native switches (`web_search`, `update_plan`, `request_user_input`, `view_image`, `shell_tool` covering `exec_command` and `write_stdin`). Antigravity CLI is read-only until you [enable the hook](configuration.md#antigravity-cli-tool-switches). It blocks execution without hiding tools from the model. This is a tool filter, not a security sandbox.
 
 ## Client configuration (tui.json)
@@ -226,8 +213,6 @@ Stored in the client host's state directory (`~/.config/mogu/tui.json` by defaul
 ```json
 {
   "theme": "gradient-classic",
-  "dashboard": [{"id": "overview"}, {"id": "keyboard-shortcuts", "hidden": true}],
-  "dashboardWelcome": "",
   "hiddenPluginSidebar": ["todo.tasks"],
   "language": "en",
   "linkClick": "open",
@@ -245,8 +230,6 @@ Stored in the client host's state directory (`~/.config/mogu/tui.json` by defaul
 | Key | Default / values | Description |
 | --- | --- | --- |
 | `theme` | `"gradient-classic"` | 20 built-in palettes plus `"random"` (picked once per launch); legacy theme aliases accepted. |
-| `dashboard` | Built-in order | Array of `{"id", "hidden"}` entries; supports built-in widget IDs, `card:<plugin>.<card>`, and `meter:quota`. |
-| `dashboardWelcome` | `null` (default text) | Custom Dashboard greeting; `""` hides the heading. |
 | `hiddenPluginSidebar` | `[]` | Array of qualified plugin sidebar IDs hidden locally (e.g. `["todo.tasks"]`). |
 | `language` | `"en"` / `"zh"` | Client UI language only; when omitted/invalid, falls back to first non-empty `LC_ALL`, `LC_MESSAGES`, `LANG` (`zh*` → Chinese, else English). |
 | `linkClick` | `"open"` / `"copy"` | Action when clicking links or file paths in conversation messages. |

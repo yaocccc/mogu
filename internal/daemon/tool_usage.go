@@ -2,10 +2,8 @@ package daemon
 
 import (
 	"encoding/json"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
@@ -33,8 +31,7 @@ func newToolUsage(views *toolview.Registry, kind string) *toolUsage {
 }
 
 func (u *toolUsage) ApplyToolDetails(name, callID string, details json.RawMessage) {
-	live, _ := u.views.Usage(u.kind, name, callID, details)
-	for _, v := range live {
+	for _, v := range u.views.Usage(u.kind, name, callID, details) {
 		key := toolUsageKey{name, v.ID}
 		old := u.live[key]
 		if v.Turns < old.Turns {
@@ -54,25 +51,4 @@ func (u *toolUsage) Totals() (float64, float64) {
 		output += v.Output
 	}
 	return input, output
-}
-
-func toolActivity(views *toolview.Registry) func(string) session.ToolProjection {
-	return func(kind string) session.ToolProjection {
-		return session.ToolProjection{Read: activityReader(views, kind), Revision: views.UsageRevision(kind)}
-	}
-}
-
-func activityReader(views *toolview.Registry, kind string) session.ToolActivityReader {
-	return func(name, callID string, details json.RawMessage) []session.ToolActivity {
-		_, final := views.Usage(kind, name, callID, details)
-		var activity []session.ToolActivity
-		for _, v := range final {
-			task := session.ToolActivity{ID: v.ID, Model: v.Model, Turns: v.Turns, Usage: v.Usage}
-			if v.At > 0 {
-				task.At = time.UnixMilli(v.At).UTC()
-			}
-			activity = append(activity, task)
-		}
-		return activity
-	}
 }

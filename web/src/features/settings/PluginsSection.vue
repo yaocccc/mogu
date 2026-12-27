@@ -6,7 +6,6 @@ import type { PluginInfo } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { type ConfigurableWidget, pluginWidgets, sidebarVisible, toggleSidebarWidget, widgetTitle } from '@/stores/pluginWidgets'
-import { enabled, toggleWidget } from '../dashboard/layout'
 import {
   pluginKey, pluginSettings, refreshPluginSettings, reloadPlugin, setPluginEnabled, setPluginSettingsVisible,
 } from './plugins'
@@ -14,7 +13,7 @@ import {
 /**
  * Plugin state changes are daemon-wide (saved in
  * the daemon's mogud.json), so they affect every client of that daemon.
- * Widget switches are local. Dashboard switches share the layout setting.
+ * Widget switches are local.
  */
 onMounted(() => setPluginSettingsVisible(true))
 onBeforeUnmount(() => setPluginSettingsVisible(false))
@@ -68,10 +67,9 @@ const widgetControls = computed(() => {
 })
 
 function widgetLabel(plugin: string, widget: ConfigurableWidget) {
-  const side = widget.kind === 'sidebar'
-  const label = side ? t('Show in sidebar', '在侧栏显示') : t('Show on Dashboard', '在首页显示')
-  const rows = (widgetControls.value.get(plugin) ?? []).filter(w => (w.kind === 'sidebar') === side)
-  if (rows.length <= 1 && widget.kind !== 'meter') return label
+  const label = t('Show in sidebar', '在侧栏显示')
+  const rows = widgetControls.value.get(plugin) ?? []
+  if (rows.length <= 1) return label
   const title = widgetTitle(widget)
   const clash = rows.some(w => w.id !== widget.id && widgetTitle(w) === title)
   return [label, clash ? widget.id : '', title].filter(Boolean).join(' · ')
@@ -91,8 +89,8 @@ function togglePlugin(e: Event, p: PluginInfo) {
     <div v-else class="flex items-start gap-3">
       <div class="min-w-0 flex-1 space-y-1 text-[12px] text-warning [overflow-wrap:anywhere]">
         <p data-testid="plugins-scope">
-          {{ t('Plugin switches affect all clients of ' + (host || 'this daemon') + '. Dashboard and sidebar visibility settings only affect this browser.',
-               '插件开关会影响连接到 ' + (host || '此 daemon') + ' 的所有客户端。首页和侧栏的显示设置只影响本浏览器。') }}
+          {{ t('Plugin switches affect all clients of ' + (host || 'this daemon') + '. Sidebar visibility settings only affect this browser.',
+               '插件开关会影响连接到 ' + (host || '此 daemon') + ' 的所有客户端。侧栏的显示设置只影响本浏览器。') }}
         </p>
         <p v-if="pluginSettings.error" data-testid="plugins-error">{{ oneLine(pluginSettings.error) }}</p>
       </div>
@@ -134,9 +132,8 @@ function togglePlugin(e: Event, p: PluginInfo) {
           <label v-for="w in widgetControls.get(p.id)" :key="w.kind + ':' + w.id"
             class="ml-6 flex min-h-8 cursor-pointer items-center gap-2 text-[13px] max-md:min-h-11" :title="w.id">
             <input type="checkbox" class="size-4 shrink-0 accent-accent"
-              :data-widget-toggle="w.kind + ':' + w.id" :data-meter-toggle="w.kind === 'meter' ? '' : undefined"
-              :checked="w.kind === 'sidebar' ? sidebarVisible(w.id) : enabled(`${w.kind}:${w.id}`)"
-              @change="w.kind === 'sidebar' ? toggleSidebarWidget(w.id) : toggleWidget(`${w.kind}:${w.id}`)" />
+              :data-widget-toggle="w.kind + ':' + w.id"
+              :checked="sidebarVisible(w.id)" @change="toggleSidebarWidget(w.id)" />
             <span class="[overflow-wrap:anywhere]">{{ widgetLabel(p.id, w) }}</span>
           </label>
         </li>

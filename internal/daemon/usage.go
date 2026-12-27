@@ -198,7 +198,7 @@ func (s *Server) wantsUsageLocked(index int) bool {
 }
 
 // reloadMu precedes usage.mu. Publish an immutable filter to the pollers;
-// they never take reloadMu or enter the dashboard while holding usage.mu.
+// they never take reloadMu while holding usage.mu.
 func (s *Server) refreshQuota() {
 	var off map[usageSource]bool
 	if s.quotaAvailable && s.quotaEnabled {
@@ -228,17 +228,17 @@ func (s *Server) projectQuotaLocked(rows []view.PlanQuota) {
 			}
 		}
 	}
-	s.quotaFooter, s.quotaCard = quotaDisplay(visible)
+	s.quotaFooter = quotaDisplay(visible)
 	s.plugins.wakeCards()
 }
 
-func (s *Server) quotaSnapshot() (*view.PluginFooter, *view.PluginMeterCard) {
+func (s *Server) quotaSnapshot() *view.PluginFooter {
 	if s.usage == nil {
-		return nil, nil
+		return nil
 	}
 	s.usage.mu.Lock()
 	defer s.usage.mu.Unlock()
-	return s.quotaFooter, s.quotaCard
+	return s.quotaFooter
 }
 
 type usageFeed[T any] struct {

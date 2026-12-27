@@ -7,7 +7,7 @@
 | 声明接口 | 用途 |
 | --- | --- |
 | `mogu.tools.register` | 为 Pi、Codex 或 Antigravity CLI（`agy`）工具调用提供摘要卡片和可选的[命名视图](#卡片与命名视图)（每次调用传一张表）。 |
-| `mogu.tools.usage` | 从 Pi 快照提取[运行中和首页统计](#用量投影)，不依赖展示（每次调用传一张表）。 |
+| `mogu.tools.usage` | 从 Pi 快照提取[运行中统计](#用量投影)，不依赖展示（每次调用传一张表）。 |
 | `mogu.summary.register`（`source`） | 只读的[会话摘要来源](#优先级与摘要来源)，直接从最近一次匹配的工具调用求值，无需 Lua 回调。 |
 
 ## Worker 与内置模板
@@ -17,10 +17,10 @@ Mogu 只内置一份工具视图模板：原生 Codex 协作（`codex:worker`）
 | 工具 / 键 | 内置模板 | 来源 | 提供的能力 | 是否需要插件 |
 | --- | --- | --- | --- | --- |
 | 原生 Codex 协作（`codex:worker`） | 有（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)） | `@host`（保留值） | 在实时和重开的会话中展示摘要卡片（最多 6 个任务、状态徽章、完成计数）与内置 `task` 详情页；不含用量投影，也没有单独记录。 | 否 |
-| Pi Worker（`pi:worker`） | 无 | `worker` 插件（[`worker.lua`](../examples/plugins/worker.lua)） | 批次卡片、按需加载的 `task` 详情页、**WORKERS** 会话摘要，以及实时 + 最终用量统计。 | 是（按需启用） |
+| Pi Worker（`pi:worker`） | 无 | `worker` 插件（[`worker.lua`](../examples/plugins/worker.lua)） | 批次卡片、按需加载的 `task` 详情页、**WORKERS** 会话摘要，以及实时用量统计。 | 是（按需启用） |
 | 其他所有工具 | 无 | 可选用户插件 | 编辑、diff、图片与终端输出使用客户端原生专门视图；其余工具（包括 `ask_question`、`web_search`、`fetch_content`、`get_search_content`、`source_check`、`web_enable`、`obs_recall` 和 `update_plan`）使用通用卡片与详情。 | 可选 |
 
-- **未启用 `worker.lua` 时。** Mogu 绝不自动安装或启用 `worker.lua`。没有 `worker.lua`（或等效声明）时，Pi `worker` 调用显示为通用工具卡片，其任务的 token 用量既不计入运行中统计，也不计入首页统计。
+- **未启用 `worker.lua` 时。** Mogu 绝不自动安装或启用 `worker.lua`。没有 `worker.lua`（或等效声明）时，Pi `worker` 调用显示为通用工具卡片，其任务的 token 用量不计入运行中统计。
 - **Codemode 嵌套调用。** Codemode 卡片仍按普通嵌套调用展示 `worker` 及其原始参数，不受 `worker.lua` 影响。
 - **不支持视图的客户端。** 未协商声明式工具视图的客户端收不到任何 `display` 字段（包括 `@host`），所有调用均按原生方式渲染。见[工具结果与视图](guide.zh-CN.md#工具结果与视图)和[协议](protocol.zh-CN.md#声明式工具视图)。
 
@@ -48,7 +48,7 @@ Mogu 只内置一份工具视图模板：原生 Codex 协作（`codex:worker`）
 1. **批次卡片。** 默认展开，按 `.mode` 统计任务数（续接快照带 `Collected ` 前缀），在原调用上显示 `details.controlErrors`，并列出最多 12 个任务。每行展示状态标记、标题和最后一条活动预览，以及预设、轮次、最新输入（`↑`，`.usage.lastInput`）、累计输出（`↓`）和耗时。预览可能是结果或其他活动，不一定是参数；计时优先使用保存的结束时间或快照时间。
 2. **任务详情页（`task` 视图）。** 点击任务行按任务保存的 `.index` 打开只读 Inspector（不依赖它在 `details.tasks` 中的数组位置）。按快照已有内容显示目标、状态、模型、思考级别、用量、可折叠的上下文与约束、活动统计、最近五条活动（用 `.id` 标识，可在本地展开详情）及白名单报告字段。该页面读取工具保存的快照，而非实时执行记录；后台任务回执不会更新旧卡片。
 3. **`WORKERS` 会话摘要。** 显示最新批次中正在运行的任务，最多 12 项。每项占两行：第一行显示加载图标和任务标题，第二行用淡色在左侧显示预设和角色，有计时数据时在右侧显示耗时。没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。
-4. **用量统计。** 独立将实时快照计入运行中统计；`completed`、`failed`、`blocked` 和 `cancelled` 任务可计入首页历史。
+4. **用量统计。** 独立将实时快照计入运行中统计。
 
 若想保留插件但去掉卡片、摘要来源和用量规则，可在 `<state-dir>/plugins/config.json` 中设置 `{"worker":{"toolViews":false}}` 并执行 `/reload`；若要彻底移除，请在 `/setting plugins` 或 Web「设置 → 插件」中关闭 **Worker**。两种情况下 Pi `worker` 调用都会恢复为通用卡片，并不再统计任务用量。
 
@@ -98,10 +98,6 @@ return {
       driver = driver, tool = "audit", when = match,
       each = jobs, index = ".index", batch = "details.batchId",
       live = { input = ".stats.lastInput", output = ".stats.output", turns = ".stats.turns" },
-      final = {
-        when = { path = ".status", eq = "completed" },
-        usage = ".stats", at = ".finishedAt", model = ".engine",
-      },
     }
   end,
 }
@@ -172,13 +168,11 @@ return {
 
 ## 用量投影
 
-`mogu.tools.usage` 映射**快照，不是增量**。统计用量请用 `driver = { "pi" }`。所有提取路径和条件都只能使用 `details` 或其行。即使无人打开卡片，`mogud` 也会统计 Pi 事件和历史。这既不订阅套餐额度，也不改变原生 Codex 统计。
+`mogu.tools.usage` 映射**快照，不是增量**。统计用量请用 `driver = { "pi" }`。所有提取路径和条件都只能使用 `details` 或其行。即使无人打开卡片，`mogud` 也会根据 Pi 快照更新运行中统计。这既不订阅套餐额度，也不改变原生 Codex 统计。
 
-- **任务标识。** 必填 `each`、`index`，并至少提供 `live` 或 `final` 之一。任务编号应为稳定、唯一的非负整数。标识由工具名、首个非空 `batch` 字符串（否则取工具调用 ID）和任务编号组成；两种 ID 都缺失时不统计。ID 必须安全且不超过 4,096 字节。只有实时统计在编号缺失时默认用 `0`；无效编号会被跳过。
+- **任务标识。** 必填 `each`、`index` 和 `live`。可选的 `batch` 可用单一路径或有序路径数组。任务编号应为稳定、唯一的非负整数。标识由工具名、首个非空 `batch` 字符串（否则取工具调用 ID）和任务编号组成；两种 ID 都缺失时不统计。ID 必须安全且不超过 4,096 字节。编号缺失时默认用 `0`；无效编号会被跳过。
 - **`live`。** 必填 `input`、`output`、`turns` 三个路径。运行中的工作统计取最新 `input`（可减少）和最高累计 `output`，忽略轮数倒退的快照。计数器要求非负整数，缺失或无效按 `0` 处理。观察器在运行重置时选定声明。
-- **`final`。** 必须提供行条件 `when` 和指向原生用量对象的 `usage` 路径，按实际数据提供非负整数 `turns`、`input`、`output`、`cacheRead`、`cacheWrite`。可选 `model` 会去掉提供方前缀。`at` 是正整数 Unix 毫秒时间戳（最大 `253402300799999`）：`batch` ID 非空时必填，否则缺失时用所在历史条目的时间。
-- **回退与去重。** `batch`、`final.model`、`final.at` 和 `final.usage` 可用单一路径或有序路径数组。对于 `final.usage`，首个存在的用量对象必须有效；若后备对象轮数为零且没有正的 token 计数，则忽略它。首页历史按工具、任务标识和时间戳去重。声明变更后可重新扫描未修改的 Pi 历史；停用插件不会清除已经记入的活动。
-- **上限。** 每个 token 计数上限为 1,000,000,000（10 亿），轮数上限为 1,000,000（100 万）。单次投影的实时和历史记录合计最多 256 条，模型名最多 256 字节，原始投影和 JSON 编码后的投影各限 64 KiB。超过投影预算时整批舍弃，不计入部分结果。
+- **上限。** 每个 token 计数上限为 1,000,000,000（10 亿），轮数上限为 1,000,000（100 万）。单次投影最多 256 条实时记录，原始投影和 JSON 编码后的投影各限 64 KiB。超过投影预算时整批舍弃，不计入部分结果。
 
 ## 限制与排错
 
@@ -190,7 +184,7 @@ return {
 | 求值工作预算 | 65,536 步和 4 MiB 处理量。 |
 | 编码后展示输出 | 每张卡片 **8 KiB**（工具卡片或会话摘要来源）；每次 Inspector 命名视图结果 **64 KiB**。 |
 | 摘要来源扫描窗口 | 最近 **8,192** 项中最新一次匹配调用。 |
-| 用量投影 | 实时 + 最终共 256 条记录、原始和编码后 JSON 各 64 KiB、模型名 256 B、单 token 计数 10 亿、轮数 100 万。 |
+| 用量投影 | 256 条实时记录、原始和编码后 JSON 各 64 KiB、单 token 计数 10 亿、轮数 100 万。 |
 
 - **注册失败。** 未知字段、不支持的类型、不安全的控制字符和无效分支都会导致注册失败，即使分支被 `when` 条件隐藏也一样。未捕获的注册错误显示为 `onLoad` 失败。请在 `/setting plugins`（或 Web「设置 → 插件」）检查插件状态并[重载](plugins.zh-CN.md#重载)。重载失败保留原来可用的插件；首次加载失败则没有视图。
 - **展示回退。** 尽早限制行数（`max_rows` / `tail`）和文本行（`max_lines`）。`mogud` 可合并重复样式、截短文字或省略行以满足 8 KiB 卡片或 64 KiB Inspector 上限。卡片仍超限、为空或不匹配时，客户端沿用原生渲染。视图读取失败不会改变原始工具结果。

@@ -50,7 +50,6 @@
   /* Derived (see the shared block below). */
   --color-selected-fg: var(--mg-selected-fg);
   --color-focus: var(--mg-focus);
-  --color-activity: light-dark(#1268dc, #78b8ff);
   --color-meter: var(--mg-meter);
   --color-meter-track: var(--mg-meter-track);
   --color-log: var(--mg-log);

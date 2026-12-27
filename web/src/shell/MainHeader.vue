@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { activeTab, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
+import { activeTab, isDraft, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
-import { chatCwd, projectName } from '@/stores/workspace'
+import { projectName } from '@/stores/workspace'
 import { daemon } from '@/stores/daemon'
 import { chatId, currentProfile, daemons, profileById, profileLabel } from '@/stores/daemons'
 import { toggleSidebar, ui } from '@/stores/ui'
@@ -20,11 +20,11 @@ import HeaderMenu from './HeaderMenu.vue'
  * and sync controls are desktop-only.
  */
 const tab = activeTab
-const title = computed(() => tab.value ? tabTitle(tab.value) : t('Home', '首页'))
+const title = computed(() => tab.value ? tabTitle(tab.value) : t('Loading…', '加载中…'))
 const showSession = computed(() => !narrow.value || !ui.drawerOpen)
 const meta = computed(() => tab.value?.snapshot?.meta)
-const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || (tab.value ? '' : chatCwd()))
-const project = computed(() => projectName(tab.value ? tabProjectCwd(tab.value) : cwd.value))
+const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || '')
+const project = computed(() => tab.value && !isDraft(tab.value) ? projectName(tabProjectCwd(tab.value)) : '')
 const state = computed(() => meta.value?.readOnly ? t('Read-only', '只读') : '')
 
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))

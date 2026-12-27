@@ -3,7 +3,6 @@
  * attributes, never as HTML.
  */
 export const icons: Record<string, string[]> = {
-  home: ['M5 10.5 12 5l7 5.5V19h-5v-5h-4v5H5z'],
   plus: ['M12 5v14', 'M5 12h14'],
   x: ['M18 6 6 18', 'M6 6l12 12'],
   menu: ['M3 8h18', 'M3 16h11'],
@@ -17,7 +16,6 @@ export const icons: Record<string, string[]> = {
   bolt: ['M14 2 3.5 14H11l-1 8 10.5-12H13z'],
   'chevron-down': ['M6 9l6 6 6-6'],
   'chevron-right': ['M9 6l6 6-6 6'],
-  message: ['M8 18l-5 3 1.5-5A7 7 0 0 1 3 12V9a6 6 0 0 1 6-6h6a6 6 0 0 1 6 6v3a6 6 0 0 1-6 6z'],
   'folder-plus': ['M12 19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v3', 'M18 14v8M14 18h8'],
   folder: ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'],
   settings: [
@@ -48,12 +46,6 @@ export const icons: Record<string, string[]> = {
   history: ['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5', 'M12 7v5l3 2'],
   pin: ['M12 17v5', 'M9 3h6l-1 6 3 3v2H7v-2l3-3z'],
   clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
-  calendar: ['M4 6h16v15H4z', 'M4 10h16', 'M8 3v4', 'M16 3v4'],
-  pulse: ['M2 12h5l3-9 5 18 3-9h4'],
-  repeat: ['M4 11V8a2 2 0 0 1 2-2h14l-3-3m3 3-3 3', 'M20 13v3a2 2 0 0 1-2 2H4l3 3m-3-3 3-3'],
-  input: ['M12 4h7v16h-7', 'M3 12h12l-5-5m5 5-5 5'],
-  output: ['M12 4H5v16h7', 'M9 12h12l-5-5m5 5-5 5'],
-  keyboard: ['M3 6h18v12H3z', 'M7 10h.01', 'M11 10h.01', 'M15 10h.01', 'M7 14h10'],
   gauge: ['M4 18a8 8 0 1 1 16 0', 'M12 18l4-6', 'M12 18h.01'],
   cpu: ['M7 7h10v10H7z', 'M10 10h4v4h-4z', 'M9 3v4', 'M15 3v4', 'M9 17v4', 'M15 17v4', 'M3 9h4', 'M3 15h4', 'M17 9h4', 'M17 15h4'],
   coins: ['M9 11a6 3 0 1 0 0-6 6 3 0 0 0 0 6z', 'M3 8v4c0 1.7 2.7 3 6 3s6-1.3 6-3V8', 'M9 15c0 1.7 2.7 3 6 3s6-1.3 6-3v-4', 'M15 12c3.3 0 6-1.3 6-3'],

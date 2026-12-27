@@ -26,7 +26,7 @@ const interactive = computed(() => items.value.some(item => item.content?.action
         :folded="folded.includes(c.id)" @toggle="toggle(c.id)"
       />
       <div v-show="!folded.includes(c.id)">
-        <PluginCardBody :card="c.card" sidebar />
+        <PluginCardBody :card="c.card" />
       </div>
     </section>
   </div>
@@ -41,7 +41,7 @@ const interactive = computed(() => items.value.some(item => item.content?.action
       <h2 class="flex h-6 min-w-0 items-center pl-3 pr-2.5 text-caption font-semibold uppercase tracking-wider text-dim">
         <span class="min-w-0 flex-1 truncate" :title="c.title" data-testid="plugin-sidebar-title">{{ c.title }}</span>
       </h2>
-      <PluginCardBody :card="c.card" sidebar>
+      <PluginCardBody :card="c.card">
         <p class="pl-3 pr-2.5 text-meta text-muted" data-testid="plugin-sidebar-text">
           <span v-for="(l, i) in c.lines" :key="i" class="block truncate whitespace-pre" :title="l">{{ l || '\u00a0' }}</span>
         </p>

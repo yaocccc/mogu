@@ -352,8 +352,7 @@ func checkQuotaFilters(t *testing.T, hot bool) {
 			}}
 			s.usage.mu.Unlock()
 			require.NoError(t, s.Reload())
-			_, cards := s.dashboardCards()
-			require.That(t, len(cards) == 0, "disabled cached quota leaked on reload")
+			require.That(t, s.quotaSnapshot() == nil, "disabled cached quota leaked on reload")
 		}
 		s.reloadMu.Lock()
 		defer s.reloadMu.Unlock()

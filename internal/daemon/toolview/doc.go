@@ -26,8 +26,7 @@
 // Cards fit 8 KiB; the Inspector fits 64 KiB.
 // Each native JSON input is capped at 2 MiB/65536 nodes.
 //
-// CompileUsage takes each, index, batch, live {input,output,turns}, final
-// {when,usage,model,at}; batch, usage, model and at accept a path or ordered
-// fallback paths. Usage only receives details, so its guards and paths cannot
-// rely on arguments.
+// CompileUsage requires each, index and live {input,output,turns}. Optional
+// batch accepts a path or ordered fallback paths. Usage only receives details,
+// so its guards and paths cannot rely on arguments.
 package toolview

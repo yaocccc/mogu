@@ -103,7 +103,6 @@
   "mogu.session.pending": "alt+r",
   "app.clipboard.pasteImage": "ctrl+v",
   "app.session.new": "ctrl+n",
-  "mogu.session.home": "ctrl+h",
   "app.session.previous": "ctrl+up",
   "app.session.next": "ctrl+down",
   "app.session.tree": [],

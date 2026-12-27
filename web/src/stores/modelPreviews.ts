@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { Methods, type ModelsPreviewResult } from '@/protocol/types'
 import { call, connection, onReady, onReset } from './connection'
 import type { Tab } from './sessions'
+import { pinned } from './workspace'
 
 
 export function bindingKey(tab: Tab | null) {
@@ -20,6 +21,7 @@ export function previewKey(tab: Tab | null): string {
   // Do not cache a project preview under the session's binding while its
   // subscription is being refreshed (the handle and epoch can be reused).
   if (!tab || (tab.phase !== 'ready' && tab.phase !== 'draft')) return ''
+  if (tab.phase === 'draft' && (pinned.value || !tab.cwd)) return ''
   return bindingKey(tab) + ':' + (tab.logicalId || tab.cwd)
 }
 

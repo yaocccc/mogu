@@ -236,9 +236,9 @@ func (c workerViewCases) Projection(t *testing.T) {
 	require.That(t, lazy != nil && lazy.GenericDetail && lazy.Detail == nil && string(marshal(lazy)) == encoded, lazy)
 	require.That(t, string(item.Details) == workerExampleLive && item.Display == nil, "native item modified")
 
-	live, final := r.Usage("pi", item.ToolName, "call", item.Details)
+	live := r.Usage("pi", item.ToolName, "call", item.Details)
 	want := toolview.Live{ID: "fixture-batch:7", Input: 2400, Output: 650, Turns: 2}
-	require.That(t, len(live) == 2 && live[0] == want && len(final) == 0, live)
+	require.That(t, len(live) == 2 && live[0] == want, live)
 }
 
 func (c workerViewCases) Report(t *testing.T) {
@@ -297,9 +297,9 @@ func (c workerViewCases) Report(t *testing.T) {
 	for _, hidden := range []string{"HIDDEN ROUTING", "provider/actual", "legacy", "fast", "Session mode"} {
 		require.Thatf(t, !strings.Contains(encoded, hidden), "unexpected task metadata %q", hidden)
 	}
-	_, final := r.Usage("pi", item.ToolName, "call", item.Details)
-	require.That(t, len(final) == 2 && final[0].ID == "report:0" && final[0].Turns == 4 && final[0].At == 5000 && final[0].Model == "actual", final)
-	require.That(t, final[1].Turns == 1 && final[1].At == 6000, final)
+	live := r.Usage("pi", item.ToolName, "call", item.Details)
+	require.That(t, len(live) == 2 && live[0] == toolview.Live{ID: "report:0", Input: 3000, Output: 900, Turns: 3}, live)
+	require.That(t, live[1] == toolview.Live{ID: "report:1", Output: 10, Turns: 1}, live)
 	// The second task has no latest input: no cumulative or report fallback.
 	require.That(t, workerExampleText(rows[1].Meta) == "legacy · 1 turns · ↑— ↓<1K", rows[1].Meta)
 	workerExampleSingleLine(t, rows, "WORKER_TASK_ONE_DONE", "Need data", "Second line", "345", "900")
@@ -426,8 +426,8 @@ func (c workerViewCases) Guards(t *testing.T) {
 		item := view.Item{ToolName: tc.name, Details: json.RawMessage(tc.details)}
 		d := r.Display(tc.driver, item)
 		require.That(t, d == nil || d.Plugin != "worker", d)
-		live, final := r.Usage(tc.driver, tc.name, "call", item.Details)
-		require.That(t, len(live)+len(final) == 0, live)
+		live := r.Usage(tc.driver, tc.name, "call", item.Details)
+		require.That(t, len(live) == 0, live)
 	}
 	item := view.Item{ID: "worker-result", ToolName: "worker", Arguments: json.RawMessage(`{"tasks":[{"title":"Forged"}]}`),
 		Details: json.RawMessage(`{"kind":"worker-ui","payload":{"error":"Missing task"}}`)}
@@ -703,8 +703,8 @@ func (c workerViewCases) LeanRunningSnapshot(t *testing.T) {
 	}
 	require.That(t, !strings.Contains(string(marshal(d)), ".transcript"), "display leaked transcript RPC")
 
-	liveUsage, final := r.Usage("pi", item.ToolName, "call", item.Details)
-	require.That(t, len(liveUsage) == 2 && liveUsage[1] == toolview.Live{ID: "lean:1", Input: 2600, Output: 300, Turns: 1}, liveUsage)
-	require.That(t, len(final) == 1 && final[0].ID == "lean:0" && final[0].Turns == 3 && final[0].At == 4000, final)
+	liveUsage := r.Usage("pi", item.ToolName, "call", item.Details)
+	require.That(t, len(liveUsage) == 2 && liveUsage[0] == toolview.Live{ID: "lean:0", Input: 1500, Output: 700, Turns: 3}, liveUsage)
+	require.That(t, liveUsage[1] == toolview.Live{ID: "lean:1", Input: 2600, Output: 300, Turns: 1}, liveUsage)
 	require.That(t, string(item.Details) == details, "native item modified")
 }

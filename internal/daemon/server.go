@@ -58,10 +58,8 @@ type Config struct {
 	// NoPlanUsage disables quota reads and requests for all instances;
 	// usage.plans stays empty. Explicit account subscriptions are independent.
 	NoPlanUsage bool
-	// StateDir is Mogu's private state directory. The Dashboard keeps its
-	// aggregate cache and history ledger in StateDir/dashboard; when empty
-	// they live in a temporary directory removed on Close. Plan usage keeps
-	// its fallback cache in StateDir/cache; when empty it has no disk cache.
+	// StateDir is Mogu's private state directory. Plan usage keeps its
+	// fallback cache in StateDir/cache; when empty it has no disk cache.
 	// The project list is StateDir/projects.json; when empty it lives in a
 	// temporary directory removed on Close.
 	StateDir string
@@ -119,7 +117,6 @@ type Server struct {
 	savedUsage      []usageItem      // startup only, consumed by initUsage
 	pluginUsage     pluginUsageState // last committed preferences and directory, under reloadMu
 	accounts        *usageFeed[view.Account]
-	dashboard       *dashboardFeed
 	plugins         pluginBridge
 	pairing         *pairing   // paired devices and the host-opened pairing window
 	reloadMu        sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
@@ -130,7 +127,6 @@ type Server struct {
 	quotaEnabled, quotaAvailable bool                 // under reloadMu
 	quotaOff                     map[usageSource]bool // nil when inactive; guarded by usage.mu
 	quotaFooter                  *view.PluginFooter   // immutable snapshots, guarded by usage.mu
-	quotaCard                    *view.PluginMeterCard
 }
 
 func New(cfg Config) (*Server, error) {
@@ -212,8 +208,7 @@ func New(cfg Config) (*Server, error) {
 	s.restorePluginUsage()
 	s.initPlugins()
 	s.applySettings(cfg.HandoffBytes, cfg.autoHandoff)
-	s.initUsage() // A warm dashboard cache can publish quota cards immediately.
-	s.dashboard = newDashboard(s)
+	s.initUsage()
 	s.wg.Go(s.watchPluginCards)
 	s.wg.Go(s.watchPluginSummaries)
 	return s, nil
@@ -625,7 +620,6 @@ func (s *Server) detach(p *peer) {
 	s.accounts.leave(p)
 	s.mu.Lock()
 	delete(s.peers, p)
-	s.dashboard.leave(p)
 	hs := s.handlesLocked()
 	s.mu.Unlock()
 	for _, h := range hs {
@@ -842,20 +836,6 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodAccountsUnsubscribe:
 		s.accounts.leave(p)
-	case proto.MethodDashboardSubscribe:
-		// Lenient: this method used to ignore its parameters entirely, so a
-		// missing or malformed value stays a full subscription.
-		var v proto.DashboardSubscribeParams
-		_ = json.Unmarshal(f.Params, &v)
-		if !v.Passive && len(s.dashboard.sources) == 0 {
-			err = logicalUnavailable("no_history_store")
-			break
-		}
-		s.dashboard.subscribe(p, f.ID, !v.Passive)
-		return
-	case proto.MethodDashboardUnsubscribe:
-		s.dashboard.unsubscribe(p, f.ID)
-		return
 	case proto.MethodSessionNew:
 		v, ok := requestParams[proto.SessionNewParams](p, f)
 		if !ok {

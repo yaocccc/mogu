@@ -3,7 +3,7 @@
 
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 11
+export const PROTOCOL_VERSION = 12
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -43,8 +43,6 @@ export const Methods = {
   UsageSetSource: 'usage.setSource',
   AccountsList: 'accounts.list',
   AccountsUnsubscribe: 'accounts.unsubscribe',
-  DashboardSubscribe: 'dashboard.subscribe',
-  DashboardUnsubscribe: 'dashboard.unsubscribe',
   FSDirs: 'fs.dirs',
   FSFiles: 'fs.files',
   FSPreview: 'fs.preview',
@@ -82,7 +80,6 @@ export const Events = {
   BackendToolsChanged: 'backend.toolsChanged',
   UsageSettingsChanged: 'usage.settingsChanged',
   AccountsChanged: 'accounts.changed',
-  DashboardChanged: 'dashboard.changed',
   SessionsChanged: 'sessions.changed',
   SessionPatch: 'session.patch',
   SessionNotify: 'session.notify',
@@ -188,7 +185,7 @@ export interface PluginCommands {
 }
 
 export interface PluginWidget {
-  kind: 'card' | 'meter' | 'sidebar' | 'summary'
+  kind: 'sidebar' | 'summary'
   id: string
   title: string
   titleZh?: string
@@ -261,10 +258,6 @@ export interface PluginRunResult {
   open?: PluginView
   notify?: string
   editor?: string
-}
-
-export interface DashboardSubscribeParams {
-  passive?: boolean
 }
 
 export interface ClientFeatures {
@@ -864,14 +857,15 @@ export interface SessionHandoffResult {
   text: string
 }
 
-export interface Dashboard {
-  revision: number
-  window?: ActivityWindow
-  loading?: boolean
-  failed?: boolean
-  stale?: boolean
-  pluginCards?: PluginCard[]
-  pluginMeters?: PluginMeterCard[]
+export interface NoticeParams {
+  path?: string
+  reason?: string
+  message?: string
+  level?: string
+  durationMs?: number
+  generationMs?: number
+  beforeTokens?: number
+  afterTokens?: number
 }
 
 export interface PluginSpan {
@@ -890,16 +884,6 @@ export interface PluginCard {
   title: string
   text: string
   spans?: PluginSpan[]
-}
-
-export interface PluginMeterCard {
-  id: string
-  title: string
-  titleZh?: string
-  variant?: 'bars' | 'compact'
-  popover?: 'hover' | 'click' | 'none'
-  meters: PluginMeter[]
-  details?: PluginFooterDetail[]
 }
 
 export interface PluginFooter {
@@ -926,54 +910,6 @@ export interface PluginMeter {
   percent: number
   tone?: string
   resetAt?: number
-}
-
-export interface ActivityWindow {
-  start: string
-  todayIndex: number
-  counts: number[]
-  asOf: number
-  zone: string
-  stats?: DashboardStats
-}
-
-export interface DashboardStats {
-  activityTotals?: ActivityTotals
-  byWeeks?: ActivityTotals[]
-  todaySessions: number
-  todayTurns: number
-  todayProjects: number
-  todayTools: number
-  models?: ActivityCount[]
-  projects?: ActivityCount[]
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
-  usageRecorded: boolean
-  tokenKnown: number
-  cacheHit?: number
-}
-
-export interface ActivityTotals {
-  sessions: number
-  projects: number
-}
-
-export interface ActivityCount {
-  name: string
-  count: number
-}
-
-export interface NoticeParams {
-  path?: string
-  reason?: string
-  message?: string
-  level?: string
-  durationMs?: number
-  generationMs?: number
-  beforeTokens?: number
-  afterTokens?: number
 }
 
 export interface Questionnaire {

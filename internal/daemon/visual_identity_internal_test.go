@@ -44,11 +44,11 @@ func TestBackendIdentitiesMissingUnavailableAndInvalidLogoSanitization(t *testin
 	require.That(t, got["custom"].Name == "Custom" && got["custom"].Short == "" && got["custom"].Logo == "", got["custom"])
 
 	// quotaDisplay strips invalid/malicious Logo references while keeping valid ones.
-	footer, card := quotaDisplay([]view.PlanQuota{
+	footer := quotaDisplay([]view.PlanQuota{
 		{InstanceID: "a", Label: "Valid", Short: "⌘", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: new(80.0)},
 		{InstanceID: "a", Label: "Evil", Short: "E1", Logo: "../evil.svg", WindowMinutes: 10080, RemainingPercent: new(40.0)},
 	})
-	require.That(t, footer != nil && card != nil && len(footer.Meters) == 2, footer)
+	require.That(t, footer != nil && len(footer.Meters) == 2, footer)
 	require.That(t, footer.Meters[0].Logo == "hex-knot" && footer.Meters[0].Short == "⌘", footer.Meters[0])
 	require.That(t, footer.Meters[1].Logo == "" && footer.Meters[1].Short == "E1", footer.Meters[1])
 }

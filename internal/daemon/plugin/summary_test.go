@@ -25,7 +25,7 @@ func TestSummaryWidgets(t *testing.T) {
 		{Kind: "summary", ID: "demo.busy", Title: "Busy"},
 		{Kind: "summary", ID: "demo.empty", Title: "Empty"},
 	}), m.Widgets())
-	require.That(t, len(m.Cards())+len(m.Sidebar()) == 0, "summaries published as ordinary cards")
+	require.That(t, len(m.Sidebar()) == 0, "summaries published as ordinary cards")
 }
 
 func TestSummaryRender(t *testing.T) {
@@ -45,7 +45,7 @@ func TestSummaryRender(t *testing.T) {
 			m.command("fail",function() error("private") end)
 			m.action("inc",function() m.state.save({n=m.state.read().n+1}) end)
 			m.on("turn.completed",function(e) backend=e.backend end)
-			m.dashboard.register("a",{title="Dashboard",render=function()
+			m.sidebar.register("a",{title="Sidebar",render=function()
 				renders=renders+1
 				return {{kind="button",label="Go",on={click={action="inc"}}}}
 			end})
@@ -63,7 +63,7 @@ func TestSummaryRender(t *testing.T) {
 		close(gate)
 		_, err := m.Run(t.Context(), "demo.fail", "")
 		require.That(t, err != nil)
-		card := m.Cards()[0]
+		card := m.Sidebar()[0]
 		check := func(id, want string, count int32) {
 			t.Helper()
 			got, err := m.Summaries(t.Context(), id, json.RawMessage(`{"stats":{"n":3}}`))
@@ -72,7 +72,7 @@ func TestSummaryRender(t *testing.T) {
 				got[0].Source == nil && got[0].Text == want && got[1].ID == "demo.z" && got[1].Text == id, got)
 			require.That(t, cardBlocks(t, got[0].Card)[0].Kind == "field")
 			synctest.Wait()
-			require.That(t, changes.Load() == count && slices.Equal(m.Cards(), []Card{card}), changes.Load(), m.Cards())
+			require.That(t, changes.Load() == count && slices.Equal(m.Sidebar(), []Card{card}), changes.Load(), m.Sidebar())
 		}
 		check("session1", "cfg: none:7:3:2", 1)
 		check("session2", "cfg: none:7:3:2", 1)
@@ -131,7 +131,7 @@ func TestSummaryBusyVM(t *testing.T) {
 		write(t, dir, "busy.lua", `return {id="busy",description="Test",onLoad=function(m)
 			local value, renders="before",0
 			m.on("turn.completed",function() value="after" end)
-			m.dashboard.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
+			m.sidebar.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
 			m.summary.register("b",{title="B",render=function()
 				renders=renders+1
 				return {{kind="text",text=value..renders}}
@@ -146,7 +146,7 @@ func TestSummaryBusyVM(t *testing.T) {
 		require.NoError(t, m.Reload([]string{"busy", "quick", "src"}))
 		pause.Store(true)
 		m.emit("turn.completed", nil, nil)
-		synctest.Wait() // busy is blocked publishing its dashboard, before the summary job.
+		synctest.Wait() // busy is blocked publishing its sidebar, before the summary job.
 		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 		defer cancel()
 		got, err := m.Summaries(ctx, "one", json.RawMessage(`{}`))
@@ -316,7 +316,7 @@ func TestSummaryReload(t *testing.T) {
 		write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
 			local value="before"
 			m.command("change",function() value="after" end)
-			m.dashboard.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
+			m.sidebar.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
 			m.summary.register("b",{title="B",render=function() return {{kind="text",text=value}} end})
 		end}`)
 		write(t, dir, "src.lua", `return {id="src",description="Test",onLoad=function(m)
@@ -385,7 +385,7 @@ func TestSummaryCancelOnGenerationChange(t *testing.T) {
 				write(t, dir, "busy.lua", `return {id="busy",description="Test",onLoad=function(m)
 					local value="before"
 					m.on("turn.completed",function() value="after" end)
-					m.dashboard.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
+					m.sidebar.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
 					m.summary.register("b",{title="B",render=function() return {{kind="text",text=value}} end})
 				end}`)
 				write(t, dir, "other.lua", `return {id="other",description="Test"}`)

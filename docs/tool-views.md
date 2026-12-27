@@ -7,7 +7,7 @@ A declarative tool view describes an **existing tool call**. It does not install
 | Declaration API | Purpose |
 | --- | --- |
 | `mogu.tools.register` | Summary card and optional [named views](#cards-and-named-views) for Pi, Codex, or Antigravity CLI (`agy`) tool calls (one table per call). |
-| `mogu.tools.usage` | [Working and Dashboard totals](#usage-projection) projected from Pi snapshots, independent of display (one table per call). |
+| `mogu.tools.usage` | [Working totals](#usage-projection) projected from Pi snapshots, independent of display (one table per call). |
 | `mogu.summary.register` (`source`) | Read-only [session summary source](#priority-and-summary-sources) evaluated from the latest matching tool call without a Lua callback. |
 
 ## Worker and built-in templates
@@ -17,10 +17,10 @@ Mogu ships only one built-in tool-view template: native Codex collaboration (`co
 | Tool / key | Built-in template | Source | What it provides | Plugin required |
 | --- | --- | --- | --- | --- |
 | Native Codex collaboration (`codex:worker`) | Yes ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)) | `@host` (reserved) | Summary card (up to 6 tasks, status badges, completion count) and built-in `task` Inspector page in live and reopened sessions. No usage projection and no separate recordings. | No |
-| Pi Worker (`pi:worker`) | None | `worker` plugin ([`worker.lua`](../examples/plugins/worker.lua)) | Batch card, on-demand `task` Inspector page, **WORKERS** session summary, and live + final usage accounting. | Yes (opt-in) |
+| Pi Worker (`pi:worker`) | None | `worker` plugin ([`worker.lua`](../examples/plugins/worker.lua)) | Batch card, on-demand `task` Inspector page, **WORKERS** session summary, and live usage accounting. | Yes (opt-in) |
 | All other tools | None | Optional user plugin | Dedicated native client views for edits, diffs, images, and shell output; generic cards/details for everything else (including `ask_question`, `web_search`, `fetch_content`, `get_search_content`, `source_check`, `web_enable`, `obs_recall`, and `update_plan`). | Optional |
 
-- **Without `worker.lua`.** Mogu never installs or enables `worker.lua` automatically. Without `worker.lua` (or equivalent declarations), Pi `worker` calls render as generic tool cards, and their tasks' token usage is excluded from both working totals and Dashboard statistics.
+- **Without `worker.lua`.** Mogu never installs or enables `worker.lua` automatically. Without `worker.lua` (or equivalent declarations), Pi `worker` calls render as generic tool cards, and their tasks' token usage is excluded from working totals.
 - **Codemode nested calls.** Codemode cards continue to list nested `worker` calls with their original arguments, unaffected by `worker.lua`.
 - **Clients without view support.** Clients that do not negotiate declarative tool views receive no `display` payload at all (not even `@host`) and render every call natively. See [Tool results and views](guide.md#tool-results-and-views) and [Protocol](protocol.md#declarative-tool-views).
 
@@ -48,7 +48,7 @@ Once enabled, `worker.lua` provides four pieces:
 1. **Batch card.** Starts expanded, counts tasks by `.mode` (prefixed with `Collected ` for continuation snapshots), shows `details.controlErrors` on the original call, and lists up to 12 tasks. Each row displays the status marker, title, and last activity preview beside preset, turns, latest input (`↑`, `.usage.lastInput`), cumulative output (`↓`), and elapsed time. The preview may reflect a result or other activity rather than arguments, and timers prefer saved finish or snapshot timestamps.
 2. **Task Inspector (`task` view).** Selecting a task row opens a read-only Inspector addressed by the task's saved `.index` (never its array position in `details.tasks`). It shows the objective, status, model, thinking level, usage, collapsible context and constraints, activity counts, the last five activities (identified by `.id`, expandable locally), and allowlisted report fields as available. The page reads the saved tool snapshot rather than a live recording; background task receipts do not update earlier cards.
 3. **`WORKERS` session summary.** Lists up to 12 running tasks from the latest batch. Each task occupies two lines: a loading indicator and title, followed by a dim line with preset and role on the left and elapsed time on the right when available. When no tasks are running, it shows **WORKERS 0** and `No running worker`.
-4. **Usage accounting.** Independently maps live snapshots into working totals, while `completed`, `failed`, `blocked`, and `cancelled` tasks contribute to Dashboard history.
+4. **Usage accounting.** Independently maps live snapshots into working totals.
 
 To keep the plugin loaded while dropping its card, summary source, and usage rules, add `{"worker":{"toolViews":false}}` to `<state-dir>/plugins/config.json` and run `/reload`. To remove it completely, turn off **Worker** in `/setting plugins` or Web **Settings → Plugins**. Either way, Pi `worker` calls return to the generic card without task usage.
 
@@ -98,10 +98,6 @@ return {
       driver = driver, tool = "audit", when = match,
       each = jobs, index = ".index", batch = "details.batchId",
       live = { input = ".stats.lastInput", output = ".stats.output", turns = ".stats.turns" },
-      final = {
-        when = { path = ".status", eq = "completed" },
-        usage = ".stats", at = ".finishedAt", model = ".engine",
-      },
     }
   end,
 }
@@ -172,13 +168,11 @@ Lists filter by `row.when` first. `max_rows` takes the first matches (default 64
 
 ## Usage projection
 
-`mogu.tools.usage` maps **snapshots, not deltas**. Use `driver = { "pi" }` for accounting. All paths and conditions must address `details` or its rows. `mogud` accounts for Pi events and history even if no client opens a card. This neither subscribes to plan quotas nor alters native Codex statistics.
+`mogu.tools.usage` maps **snapshots, not deltas**. Use `driver = { "pi" }` for accounting. All paths and conditions must address `details` or its rows. `mogud` updates working totals from Pi snapshots even if no client opens a card. This neither subscribes to plan quotas nor alters native Codex statistics.
 
-- **Identity.** Require `each`, `index`, and at least one of `live` or `final`. Use stable, unique nonnegative integer indices. The task key combines tool name, first nonempty `batch` string (falling back to the tool call ID), and index; without either ID nothing counts. IDs must be safe and at most 4,096 bytes. Missing indices default to `0` for live data only; invalid indices are skipped.
+- **Identity.** Require `each`, `index`, and `live`. Optional `batch` accepts a single path or an ordered array of paths. Use stable, unique nonnegative integer indices. The task key combines tool name, first nonempty `batch` string (falling back to the tool call ID), and index; without either ID nothing counts. IDs must be safe and at most 4,096 bytes. Missing indices default to `0`; invalid indices are skipped.
 - **`live`.** Requires `input`, `output`, and `turns` paths. During a run, working totals track the latest `input` (may shrink), highest cumulative `output`, and ignore snapshots whose turn count decreases. Counters must be nonnegative integers; missing or invalid values read as `0`. The observer uses the declarations selected at run reset.
-- **`final`.** Requires a row condition `when` and a `usage` path pointing to a native usage object with nonnegative integer `turns`, `input`, `output`, `cacheRead`, and `cacheWrite` as available. Optional `model` strips any provider prefix. `at` is a positive integer Unix timestamp in milliseconds (up to `253402300799999`): required when the `batch` ID is nonempty, otherwise falls back to the containing history entry timestamp.
-- **Fallbacks and deduplication.** `batch`, `final.model`, `final.at`, and `final.usage` accept a single path or an ordered path array. For `final.usage`, the first present object must be valid; a fallback object with zero turns and no positive token counters is ignored. Dashboard history deduplicates by tool, task identity, and timestamp. Changing declarations can rescan unchanged Pi history; disabling a plugin does not erase already-recorded activity.
-- **Bounds.** Each token counter is capped at 1,000,000,000 (1 billion) and turns at 1,000,000 (1 million). One projection allows up to 256 live and final records combined, 256 bytes per model name, and 64 KiB each for raw projection data and encoded JSON. Exceeding the projection budget drops the entire batch rather than keeping a partial tail.
+- **Bounds.** Each token counter is capped at 1,000,000,000 (1 billion) and turns at 1,000,000 (1 million). One projection allows up to 256 live records and 64 KiB each for raw projection data and encoded JSON. Exceeding the projection budget drops the entire batch rather than keeping a partial tail.
 
 ## Limits and troubleshooting
 
@@ -190,7 +184,7 @@ Lists filter by `row.when` first. `max_rows` takes the first matches (default 64
 | Evaluation work budget | 65,536 steps and 4 MiB work bytes. |
 | Encoded display output | **8 KiB** per card (tool card or session summary source); **64 KiB** per Inspector named view result. |
 | Summary source scan window | Newest matching call within the last **8,192** items. |
-| Usage projection | 256 live + final records, 64 KiB raw and 64 KiB encoded JSON, 256 B model name, 1B per token counter, 1M turns. |
+| Usage projection | 256 live records, 64 KiB raw and 64 KiB encoded JSON, 1B per token counter, 1M turns. |
 
 - **Registration failures.** Unknown fields, unsupported types, unsafe control characters, and invalid branches fail registration even when hidden behind a false `when` condition. An uncaught registration error appears as an `onLoad` failure. Inspect plugin status in `/setting plugins` (or Web **Settings → Plugins**) and [reload](plugins.md#reload). A failed reload keeps the previous working plugin; a failed first load provides no view.
 - **Display fallback.** Limit rows (`max_rows` / `tail`) and lines (`max_lines`) early. `mogud` may compact repeated styles, shorten text, or omit rows to stay within the 8 KiB card or 64 KiB Inspector cap. If a card still does not fit, renders empty, or fails to match, the client keeps native rendering. A failed view read never changes the original tool result.

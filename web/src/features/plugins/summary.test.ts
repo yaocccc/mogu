@@ -60,10 +60,10 @@ async function setup(pluginWidgets: unknown = [widget]) {
 }
 
 describe('session Summary', () => {
-  it('requires only a valid registered summary, including on drafts and empty dashboards', async () => {
+  it('requires only a valid registered summary, including on drafts and empty sessions', async () => {
     const { w, socket, count, sessions, tab, invalidate, toggle } = await setup(null)
     expect(w.find(button).exists()).toBe(false)
-    socket.event(Events.PluginsChanged, { widgets: [null, { ...widget, kind: 'card' },
+    socket.event(Events.PluginsChanged, { widgets: [null, { ...widget, kind: 'unknown' },
       { ...widget, id: 'bad' }, { ...widget, id: 'a.Bad' }, { ...widget, title: ' ' }] })
     invalidate()
     await flush()

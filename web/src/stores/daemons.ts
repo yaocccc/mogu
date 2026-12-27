@@ -12,7 +12,7 @@ import { t } from '@/lib/i18n'
 import { attachClient, connect, connection, disconnect, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
-import { activeTab, hasWorkspaceDraft, showHome, parkActive } from './sessions'
+import { activeTab, hasWorkspaceDraft, newDraft, parkActive, restoreWorkspaceDrafts } from './sessions'
 import { activeHosts, checkInstance, refreshParkedTitles, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
@@ -724,6 +724,7 @@ async function focusChat(id: string, url: string, credential: string, target?: P
 
       daemon.projectsLoaded = pinned.value!.projectsLoaded
       pinned.value = null
+      restoreWorkspaceDrafts()
     }
     observe(previous)
     return connection.generation
@@ -784,6 +785,7 @@ export async function switchTo(id: string, target?: ParkedRow, freshPairing = fa
     if (daemon.projectsLoaded) reconcileWorkspace()
     p.lastUsed = Date.now()
     if (!freshPairing) {
+      restoreWorkspaceDrafts()
       save(id)
       return
     }
@@ -881,7 +883,7 @@ export const installDaemonsStore = once(() => {
   // Header, sidebar, delete and lost-session events all leave the same
   // empty guest view. A failed handshake leaves it disabled; New retries.
   watch(() => !!pinned.value && !activeTab.value && connection.state === 'open', empty => {
-    if (empty) inWorkspace(showHome)
+    if (empty) inWorkspace(newDraft)
   })
   window.addEventListener('pagehide', e => { if (!e.persisted) clearHosts() })
   watch(

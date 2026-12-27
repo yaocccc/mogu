@@ -33,11 +33,11 @@ func TestResultSettersExpireBeforeRender(t *testing.T) {
 				m.action("click",start)
 				m.command("next",function(c) local old=saved; saved=nil; old:`+setter+`("late") end)
 				m.command("ok",function(c) saved=nil; c:notify("fresh") end)
-				m.dashboard.register("card",{title="Card",render=function()
+				m.sidebar.register("card",{title="Card",render=function()
 					if saved then saved:`+setter+`("render") end
 					return {{kind="button",label="Run",on={click={action="click"}}}}
 				end})`)
-			card := m.Cards()[0]
+			card := m.Sidebar()[0]
 			if got, err := m.Run(t.Context(), "demo.start", ""); err == nil || got != (Result{}) {
 				t.Errorf("retained command write: %+v, %v", got, err)
 			}
@@ -229,10 +229,10 @@ func TestPanelCommandOnly(t *testing.T) {
 		local function click(c) assert(not c.panel and c.open and not c.data and not c.unavailable) end
 		m.action("a",click)
 		m.command("cmd",click,{snapshot="session"})
-		m.dashboard.register("card",{title="Card",render=function()
+		m.sidebar.register("card",{title="Card",render=function()
 			return {{kind="button",label="a",on={click={action="a"}}},{kind="button",label="c",on={click={command="cmd"}}}}
 		end})`)
-	c := m.Cards()[0]
+	c := m.Sidebar()[0]
 	buttons := cardBlocks(t, c)
 	require.That(t, len(buttons) == 2)
 	for _, b := range buttons {
@@ -245,7 +245,7 @@ func TestPluginOpenCannotBeSetDuringRender(t *testing.T) {
 	m := panelPlugin(t, `
 		local saved
 		m.command("show",function(c) saved=c end)
-		m.dashboard.register("card",{title="Card",render=function()
+		m.sidebar.register("card",{title="Card",render=function()
 			if saved then saved:open({kind="modal",title="late",blocks={{kind="line",text="late"}}}) end
 			return {{kind="text",text="ok"}}
 		end})`)

@@ -111,7 +111,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
       if (discovery !== undefined && id === discovery && result?.worktrees?.length === 0) discoveredPlain = true
     })
   }
-  const { page, context, errors } = await site.open(desktop, { home: true, onSocket })
+  const { page, context, errors } = await site.open(desktop, { onSocket })
   t.after(() => context.close())
   const byId = id => page.getByTestId(id)
   const picker = byId('draft-worktree')
@@ -119,7 +119,6 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
   const expected = []
 
   await addProject(page, plain, 'Notes')
-  await startDraft(page)
   await waitBeforeDeadline(() => discoveredPlain, 10000, 'non-Git worktree discovery')
   await afterLayout(page)
   assert.equal(await picker.count(), 0)
@@ -135,11 +134,19 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
     assert.equal(await label.getAttribute('title'), cwd)
   }
   async function checkDraft(cwd) {
-    await checkHeader(cwd)
     await picker.waitFor()
+    assert.equal(await byId('header-project').count(), 0)
     assert.equal((await picker.innerText()).trim(), cwd === project ? 'Main workspace' : basename(cwd))
     assert.equal((await byId('draft-project').innerText()).trim(), 'Orchard Web')
-    await byId('empty-session').getByText(project, { exact: true }).waitFor()
+    const empty = byId('empty-session')
+    await empty.getByText(project, { exact: true }).waitFor()
+    const area = await empty.boundingBox()
+    for (const control of [picker, byId('draft-project')]) {
+      assert.ok(await control.evaluate(el => !!el.closest('[data-testid="empty-session"]')))
+      const box = await control.boundingBox()
+      assert.ok(Math.abs(box.x + box.width / 2 - area.x - area.width / 2) <= 1, 'centered draft picker')
+      assert.ok(box.y + box.height <= (await input.boundingBox()).y, 'picker above composer')
+    }
     await checkProject()
     assert.deepEqual(sessions, expected.map(([dir]) => [dir, project]), 'no session creation before Send')
   }
@@ -216,7 +223,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
   await name.waitFor({ state: 'detached' })
   assert.equal((await picker.innerText()).trim(), basename(created))
   assert.equal(git(created, ['branch', '--show-current']), basename(created))
-  await checkHeader(created)
+  await checkDraft(created)
   await checkLayout(page, 'draft-worktree', 'mobile-selected')
   await page.setViewportSize(desktop)
   // The narrow layout keeps a hidden copy of the sidebar until Vue handles the resize.

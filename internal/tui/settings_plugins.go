@@ -42,7 +42,7 @@ func (m *Model) togglePluginSwitch(p *popup, d *daemonSettingsPage, o option) te
 }
 
 func (m *Model) toggleSettingWidget(p *popup, o option, w proto.PluginWidget) tea.Cmd {
-	if err := m.togglePluginWidget(w, p.settings.dashboard); err != nil {
+	if err := m.togglePluginWidget(w); err != nil {
 		return m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
 	}
 	detail := m.widgetSettingName(w)

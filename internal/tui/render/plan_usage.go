@@ -12,8 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Plan usage appears in the sidebar's compact row (planUsageLine),
-// hover detail (PlanUsageFrameIn) and dashboard body (meterRows).
+// Plan usage appears in the sidebar's compact row and hover detail.
 // The daemon supplies titles, labels, values and alert colors.
 
 // PlanQuota contains presentation data only. The caller supplies Now (the
@@ -39,7 +38,7 @@ func toneColor(tone string, t config.Theme) string {
 	return ""
 }
 
-// PluginMeters adapts both sidebar and Dashboard meters for the same renderer.
+// PluginMeters converts sidebar and display-block meters to presentation data.
 func PluginMeters(meters []view.PluginMeter, now time.Time) []PlanQuota {
 	out := make([]PlanQuota, 0, len(meters))
 	for _, v := range meters {
@@ -215,25 +214,6 @@ func planUsageRows(quotas []PlanQuota, inner int, t config.Theme, details []Plan
 	return content
 }
 
-// Compact cards keep one line per meter. Give up the countdown before
-// cutting a percentage on narrow screens.
-func compactMeterRows(quotas []PlanQuota, w int, t config.Theme) []string {
-	rows := make([]string, len(quotas))
-	for i, q := range quotas {
-		share := quotaPercent(q.RemainingPercent)
-		value := paint(fit(share, w), cmp.Or(toneColor(q.Tone, t), t.Text))
-		if reset := quotaCountdown(&q); reset != "" && len(share)+len(reset)+3 <= w {
-			value += " " + paint(reset, t.Muted)
-		}
-		if room := w - ansi.StringWidth(value); room >= 2 {
-			label := fit(q.Label, room-1)
-			value = paint(label, t.Text) + strings.Repeat(" ", room-ansi.StringWidth(label)) + value
-		}
-		rows[i] = value
-	}
-	return rows
-}
-
 // meterRows uses shared columns for the name, rail, share and reset countdown.
 func meterRows(quotas []PlanQuota, w int, t config.Theme) []string {
 	w = max(1, w)
@@ -312,10 +292,6 @@ func widgetLines(s string, width int, color string) []string {
 		raw[i] = paint(fit(line, width), color)
 	}
 	return raw
-}
-
-func tokenRow(label, value string, w int, t config.Theme) []string {
-	return valueRow(label, value, w, t, Variant(value == "—", t.Muted, t.Text))
 }
 
 func meterRail(filled, total int, accent, border string) string {

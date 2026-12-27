@@ -17,25 +17,13 @@ const card: PluginCard = {
   blocks: [list([{ key: '3', spans: [{ text: '#3 中文 <img>\x1b[31m' }], action: { id: 'item3', label: 'Done' } }])],
 }
 
-async function setupHome() {
+async function setup() {
   const env = await bootTestPage({
     pluginSidebar: [card],
-    pluginWidgets: [
-      { kind: 'sidebar', id: card.id, title: card.title },
-      { kind: 'card', id: card.id, title: card.title },
-      { kind: 'meter', id: 'quota', title: 'Quota' },
-    ],
+    pluginWidgets: [{ kind: 'sidebar', id: card.id, title: card.title }],
   })
   const panel = (await import('../sidebar/PluginPanel.vue')).default
-  const dashboard = (await import('../dashboard/EmptyMain.vue')).default
-  const { dash } = await import('../dashboard/state')
-  dash.data = { revision: 1, pluginCards: [card] }
-  return { ...env, panel, dashboard }
-}
-
-async function setup() {
-  const env = await setupHome()
-  return { ...env, tab: env.sessions.newDraft() }
+  return { ...env, panel, tab: env.sessions.activeTab.value! }
 }
 
 const action = '[data-testid="plugin-action"]'
@@ -43,13 +31,13 @@ const action = '[data-testid="plugin-action"]'
 describe('plugin actions', () => {
   const details = { title: 'Details', container: 'modal', blocks: [{ kind: 'text', text: 'Info' }] }
 
-  it('opens only a local project draft for an editor result on Home', async () => {
-    const env = await setupHome()
+  it('uses the same local project draft for an editor result', async () => {
+    const env = await setup()
     const { ui } = await import('@/stores/ui')
     const w = mount(env.panel)
     const before = env.sock().methods().length
     await w.get(action).trigger('click')
-    expect(env.sessions.onHome.value).toBe(true)
+    expect(env.sessions.sharedDraft.value).toBe(env.tab)
     await env.reply(Methods.PluginsAct, { editor: '\x1b[31mfresh', open: details })
     expect(ui.layers).toHaveLength(1)
     expect(env.sessions.activeTab.value).toMatchObject({ cwd: env.workspace.workspace.cwd, draft: 'fresh' })
@@ -57,23 +45,35 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
-  it('keeps an existing Home draft intact without losing the notification or view', async () => {
+  it('keeps the existing draft intact without losing the notification or view', async () => {
     const env = await setup()
     const { ui } = await import('@/stores/ui')
     env.sessions.setDraft(env.tab.id, 'keep')
-    env.sessions.showHome()
     const w = mount(env.panel)
     await w.get(action).trigger('click')
     await env.reply(Methods.PluginsAct, { editor: 'extra', notify: 'Done', open: details })
     expect(env.tab.draft).toBe('keep')
-    expect(env.sessions.onHome.value).toBe(true)
+    expect(env.sessions.sharedDraft.value).toBe(env.tab)
     expect(ui.toasts.map(t => t.text)).toContain('Done')
     expect(ui.layers).toHaveLength(1)
     w.unmount()
   })
 
-  it.each(['project', 'tab'])('rejects a Home editor after navigating away and back via %s', async via => {
-    const env = await setupHome()
+  it('can still open sidebar details while viewing an isolated unsent draft', async () => {
+    const env = await setup()
+    const { ui } = await import('@/stores/ui')
+    Object.assign(env.tab, { isolated: true, draft: 'recovered' })
+    expect(env.sessions.recoveredDrafts.value).toEqual([env.tab])
+    const w = mount(env.panel)
+    await w.get(action).trigger('click')
+    await env.reply(Methods.PluginsAct, { editor: 'extra', open: details })
+    expect(env.tab.draft).toBe('recovered')
+    expect(ui.layers).toHaveLength(1)
+    w.unmount()
+  })
+
+  it.each(['project', 'tab'])('rejects a draft editor after navigating away and back via %s', async via => {
+    const env = await setup()
     const w = mount(env.panel)
     await w.get(action).trigger('click')
     if (via === 'project') {
@@ -81,14 +81,14 @@ describe('plugin actions', () => {
       env.workspace.selectProject({ name: 'other', cwd: '/other' })
       env.workspace.selectProject(project)
     } else {
-      env.sessions.newDraft('/other')
-      env.sessions.showHome()
+      env.sessions.openSession({ session: 'elsewhere', cwd: '/other' })
+      env.sessions.newDraft()
     }
     const { ui } = await import('@/stores/ui')
     await env.reply(Methods.PluginsAct, { editor: 'stale', open: details, notify: 'Done' })
     expect(ui.layers).toHaveLength(0)
     expect(ui.toasts.map(t => t.text)).toContain('Done')
-    expect(env.sessions.onHome.value).toBe(true)
+    expect(env.sessions.sharedDraft.value).toBe(env.tab)
     expect(env.sessions.sessions.tabs.every(tab => !tab.draft)).toBe(true)
     w.unmount()
   })
@@ -122,28 +122,23 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
-  it('rejects queued clicks when both surfaces publish rows without actions', async () => {
+  it('rejects queued clicks when the sidebar publishes rows without actions', async () => {
     const env = await setup()
-    const { dash } = await import('../dashboard/state')
-    const side = mount(env.panel)
-    const dashboard = mount(env.dashboard, { props: { tab: env.tab } })
-    const buttons = [side, dashboard].map(w => w.get(action).element as HTMLElement)
+    const w = mount(env.panel)
+    const button = w.get(action).element as HTMLElement
     const before = env.sock().methods()
     const row = { ...card.blocks![0].rows![0], action: undefined }
     const readOnly = { ...card, blocks: [list([row])] }
     env.sock().event(Events.PluginSidebarChanged, { items: [readOnly] })
-    dash.data = { revision: 2, pluginCards: [readOnly] }
-    for (const button of buttons) button.click()
+    button.click()
     await nextTick()
-    for (const w of [side, dashboard]) {
-      const item = w.findAll('li').find(li => li.text().includes('#3 中文 <img>'))!
-      expect(item.text()).toContain('#3 中文 <img>')
-      expect(item.find('button').exists()).toBe(false)
-      expect(w.find(action).exists()).toBe(false)
-      await item.trigger('click')
-      expect(env.sock().methods()).toEqual(before)
-      w.unmount()
-    }
+    const item = w.findAll('li').find(li => li.text().includes('#3 中文 <img>'))!
+    expect(item.text()).toContain('#3 中文 <img>')
+    expect(item.find('button').exists()).toBe(false)
+    expect(w.find(action).exists()).toBe(false)
+    await item.trigger('click')
+    expect(env.sock().methods()).toEqual(before)
+    w.unmount()
     expect(env.sock().methods()).not.toContain(Methods.PluginsAct)
   })
 
@@ -173,26 +168,20 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
-  it('decorates literal fallback cards on both surfaces and preserves sidebar line boundaries', async () => {
+  it('decorates literal fallback cards and preserves sidebar line boundaries', async () => {
     const env = await setup()
-    const { dash } = await import('../dashboard/state')
     const multi: PluginCard = {
       ...card, blocks: undefined, text: 'A<img>\n\n**three**\nfour\nfive',
       spans: [{ text: 'A', tone: 'success' }, { text: '<img>\n\n**three**', code: true }, { text: '\nfour\nfive', bold: true }],
     }
     env.sock().event(Events.PluginSidebarChanged, { items: [multi] })
-    dash.data = { revision: 2, pluginCards: [multi] }
     const sidebar = mount(env.panel)
-    const dashboard = mount(env.dashboard, { props: { tab: env.tab } })
     const lines = sidebar.findAll('[data-testid="plugin-sidebar-text"] > span')
     expect(lines.map(l => l.attributes('title'))).toEqual(['A<img>', '', '**three**', 'four'])
     expect(lines[0].get('.text-success').text()).toBe('A')
     expect(lines[2].get('code').text()).toBe('**three**')
     expect(lines[3].get('.font-bold').text()).toBe('four')
-    const body = dashboard.get('[data-testid="widget-card:example.items"] p')
-    expect(body.element.textContent).toBe(multi.text)
-    expect(body.get('code').text()).toBe('<img>\n\n**three**')
-    expect(body.find('img,strong').exists()).toBe(false)
+    expect(sidebar.find('img,strong').exists()).toBe(false)
     const row = { action: { id: 'go', label: 'Act' }, spans: [{ text: 'Run it', italic: true }] }
     env.sock().event(Events.PluginSidebarChanged, { items: [{ ...card, blocks: [list([row])] }] })
     await nextTick()
@@ -200,7 +189,6 @@ describe('plugin actions', () => {
     expect(sidebar.get(action).text()).toBe('Act')
     expect(sidebar.get(action).attributes('aria-label')).toBe('Act · Run it')
     sidebar.unmount()
-    dashboard.unmount()
   })
 
   it('uses only the current snapshot even before Vue patches reused rows and detached controls', async () => {
@@ -228,16 +216,15 @@ describe('plugin actions', () => {
 
   it('lets only keyed sections keep their expansion across card updates', async () => {
     const env = await setup()
-    const { dash } = await import('../dashboard/state')
     function publish(revision: number) {
-      dash.data = { revision, pluginCards: [{ ...card, blocks: [
+      env.sock().event(Events.PluginSidebarChanged, { items: [{ ...card, blocks: [
         { kind: 'section', label: 'Item ' + revision, collapsed: true },
         { kind: 'section', key: 'stable', label: 'More', collapsed: true },
-      ] }] }
+      ] }] })
     }
     publish(2)
-    const w = mount(env.dashboard, { props: { tab: env.tab } })
-    const sections = () => w.get('[data-testid="widget-card:example.items"]').findAll('details')
+    const w = mount(env.panel)
+    const sections = () => w.findAll('details')
     for (const section of sections()) section.element.open = true
     publish(3)
     await nextTick()
@@ -248,13 +235,12 @@ describe('plugin actions', () => {
 
   it('does not retarget a leaf click when an opaque ID changes during an update', async () => {
     const env = await setup()
-    const { dash } = await import('../dashboard/state')
-    dash.data = { revision: 2, pluginCards: [{ ...card, blocks: [
+    env.sock().event(Events.PluginSidebarChanged, { items: [{ ...card, blocks: [
       { kind: 'line', text: 'Details', action: { id: 'old', label: 'Inspect details' } },
-    ] }] }
-    const w = mount(env.dashboard, { props: { tab: env.tab } })
+    ] }] })
+    const w = mount(env.panel)
     const old = w.get('[aria-label="Inspect details"]').element as HTMLElement
-    dash.data.pluginCards![0].blocks![0].action!.id = 'replacement'
+    env.daemonStore.daemon.info!.pluginSidebar![0].blocks![0].action!.id = 'replacement'
     old.click()
     await nextTick()
     old.click()
@@ -395,9 +381,8 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
-  it('renders keyed tabs, folds, a literal table and an actionable zero meter independently per surface', async () => {
+  it('renders keyed tabs, folds, a literal table and an actionable zero meter', async () => {
     const env = await setup()
-    const { dash } = await import('../dashboard/state')
     const meter: DisplayBlock = { kind: 'meter', label: 'Budget', percent: 0, resetAt: 0, tone: 'danger', action: { id: 'zero', label: 'Inspect' } }
     const tabs: DisplayBlock = { kind: 'tabs', key: 'main', tabs: [
       { key: 'a', title: 'Summary', blocks: [{ kind: 'field', label: 'Count', text: '42' }] },
@@ -410,56 +395,48 @@ describe('plugin actions', () => {
     ] }
     const data = { ...card, blocks: [tabs] }
     env.sock().event(Events.PluginSidebarChanged, { items: [data] })
-    dash.data = { revision: 2, pluginCards: [data] }
     const sidebar = mount(env.panel)
-    const dashboard = mount(env.dashboard, { props: { tab: env.tab } })
-    const widget = () => dashboard.get('[data-testid="widget-card:example.items"]')
-    expect(widget().text()).toContain('Count')
-    await widget().findAll('[role=tab]')[1].trigger('click')
-    expect(sidebar.get('[aria-selected=true]').text()).toBe('Summary')
-    expect(widget().get('th').text()).toBe('Name')
-    expect(widget().get('td').text()).toBe('<img>')
-    expect(widget().findAll('td')[1].text()).toBe('100\nsecond line')
-    expect(widget().find('img').exists()).toBe(false)
-    const bar = widget().get('[role=meter]')
+    expect(sidebar.text()).toContain('Count')
+    await sidebar.findAll('[role=tab]')[1].trigger('click')
+    expect(sidebar.get('th').text()).toBe('Name')
+    expect(sidebar.get('td').text()).toBe('<img>')
+    expect(sidebar.findAll('td')[1].text()).toBe('100\nsecond line')
+    expect(sidebar.find('img').exists()).toBe(false)
+    const bar = sidebar.get('[role=meter]')
     expect(bar.attributes('aria-valuenow')).toBe('0')
     expect(bar.attributes('aria-label')).toBe('Budget')
-    expect(widget().get('.text-danger').text()).toContain('0%')
-    expect(widget().get('time').attributes('datetime')).toBe(new Date(0).toISOString())
-    await widget().get('[aria-label="Inspect"]').trigger('click')
+    expect(sidebar.get('.text-danger').text()).toContain('0%')
+    expect(sidebar.get('time').attributes('datetime')).toBe(new Date(0).toISOString())
+    await sidebar.get('[aria-label="Inspect"]').trigger('click')
     expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId: 'zero' })
-    const fold = widget().get('details').element as HTMLDetailsElement
+    const fold = sidebar.get('details').element as HTMLDetailsElement
     expect(fold.open).toBe(false)
     fold.open = true
-    dash.data = { revision: 3, pluginCards: [{ ...data, blocks: [{ kind: 'line', text: 'New' }, { ...tabs, tabs: [...tabs.tabs!].reverse() }] }] }
+    env.sock().event(Events.PluginSidebarChanged, { items: [{
+      ...data, blocks: [{ kind: 'line', text: 'New' }, { ...tabs, tabs: [...tabs.tabs!].reverse() }],
+    }] })
     await nextTick()
-    expect(widget().get('[aria-selected=true]').text()).toBe('Usage')
-    expect((widget().get('details').element as HTMLDetailsElement).open).toBe(true)
-    await widget().get('details button').trigger('click')
+    expect(sidebar.get('[aria-selected=true]').text()).toBe('Usage')
+    expect((sidebar.get('details').element as HTMLDetailsElement).open).toBe(true)
+    await sidebar.get('details button').trigger('click')
     expect(env.pending(Methods.PluginsAct)?.params).toEqual({ cardId: card.id, actionId: 'child' })
     expect(env.sock().methods().filter(m => m === Methods.PluginsAct)).toHaveLength(2)
     sidebar.unmount()
-    dashboard.unmount()
   })
 
   it('keeps native quota popovers separate from block actions', async () => {
     const env = await setup()
-    const { dash } = await import('../dashboard/state')
     const Footer = (await import('../sidebar/PluginFooter.vue')).default
     const quota = { title: 'Usage', popover: 'click' as const, meters: [{ label: 'Plan', percent: 50 }] }
     env.sock().event(Events.PluginSidebarChanged, { items: [card], footer: quota })
-    dash.data = { revision: 2, pluginCards: [card], pluginMeters: [{ id: 'quota', ...quota }] }
     const footer = mount(Footer, { props: { max: 1 }, attachTo: document.body })
-    const dashboard = mount(env.dashboard, { props: { tab: env.tab }, attachTo: document.body })
-    expect(dashboard.get('[data-testid="widget-card:example.items"]').get(action).text()).toBe('Done')
-    await dashboard.get('[data-testid="widget-meter:quota"] button').trigger('click')
-    await flush()
-    expect(document.querySelector('[data-testid=plugin-meter-detail]')?.textContent).toContain('50%')
+    const panel = mount(env.panel)
+    expect(panel.get(action).text()).toBe('Done')
     await footer.get('button').trigger('click')
     await flush()
     expect(document.querySelector('[data-testid=plugin-footer-detail]')?.textContent).toContain('50%')
     expect(env.pending(Methods.PluginsAct)).toBeUndefined()
-    dashboard.unmount()
+    panel.unmount()
     footer.unmount()
   })
 
@@ -657,47 +634,10 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
-  it('counts checklist blocks, keeping checked rows and no export or numbering', async () => {
-    const env = await setup()
-    const { dash } = await import('../dashboard/state')
-    const w = mount(env.dashboard, { props: { tab: env.tab } })
-    const widget = () => w.get('[data-testid="widget-card:example.items"]')
-    const empty: DisplayBlock = { kind: 'text', spans: [{ text: 'No tasks. ', bold: true }, { text: '/add <img>', code: true }] }
-    const home = { ...card, title: 'TODO', blocks: [empty, list([])] }
-    dash.data = { revision: 2, pluginCards: [home] }
-    await nextTick()
-    expect(widget().get('header').text()).toBe('☑TODO0/0')
-    expect(widget().get('.font-bold').text()).toBe('No tasks.')
-    expect(widget().get('code').text()).toBe('/add <img>')
-    expect(widget().find('img').exists()).toBe(false)
-    const rows = ['在首页显示', '在侧栏显示', '手动管理跨会话共享的任务清单'].map((text, i) =>
-      task(String(i), text, i < 2, 't' + i))
-    dash.data = { revision: 3, pluginCards: [{ ...home, blocks: [list(rows)] }] }
-    await nextTick()
-    expect(widget().get('header').text()).toBe('☑TODO2/3')
-    expect(widget().findAll('.text-dim.line-through').map(el => el.text())).toEqual(['在首页显示', '在侧栏显示'])
-    expect(widget().text()).not.toMatch(/#\d|Export|Markdown|Done/)
-    expect(widget().find(action).exists()).toBe(false)
-    const last = widget().get('[aria-checked="false"]')
-    await last.get('[aria-hidden]').trigger('click')
-    const f = await env.reply(Methods.PluginsAct, {})
-    expect(f.params).toEqual({ cardId: card.id, actionId: 't2' })
-    dash.data = { revision: 4, pluginCards: [{ ...home, blocks: [list(rows.map(r => ({ ...r, checked: true, action: undefined })))] }] }
-    await nextTick()
-    expect(widget().get('header').text()).toBe('☑TODO3/3')
-    expect(widget().findAll('[role="checkbox"]:disabled')).toHaveLength(3)
-    dash.data = { revision: 5, pluginCards: [{ ...home, blocks: undefined }] }
-    await nextTick()
-    expect(widget().get('header').text()).toBe('TODO')
-    expect(widget().text()).toContain('Plain list')
-    expect(widget().find('button').exists()).toBe(false)
-    w.unmount()
-  })
-
   it('inserts into an unchanged editor only and never retries failed actions', async () => {
     const env = await setup()
-    const w = mount(env.dashboard, { props: { tab: env.tab } })
-    const button = w.get('[data-testid="widget-card:example.items"] button')
+    const w = mount(env.panel)
+    const button = w.get(action)
     await button.trigger('click')
     await env.reply(Methods.PluginsAct, { editor: '\x1b[31mdraft' })
     expect(env.tab.draft).toBe('draft')

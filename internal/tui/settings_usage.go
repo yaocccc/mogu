@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
@@ -79,8 +78,6 @@ func (m *Model) openDaemonSettings(p *popup, d *daemonSettingsPage) tea.Cmd {
 			return nil
 		case backendToolRow:
 			return m.chooseBackendTool(p, d, v)
-		case proto.PluginWidget:
-			return m.toggleSettingWidget(p, o, v)
 		case bool:
 			return m.daemonSettingsCall(p, d, proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: !v})
 		case proto.UsageSource:
@@ -219,11 +216,8 @@ func (m *Model) showUsageSettings(p *popup, v proto.UsageSettings) {
 	} else if v.Enabled && len(v.Sources) == 0 {
 		hint = m.tr("No sources yet. New sources appear automatically.", "暂无额度来源，发现新来源后会自动显示。")
 	}
-	w := proto.PluginWidget{Kind: "meter", ID: config.QuotaPluginID}
 	p.options = []option{
 		{value: "enabled", label: m.tr("Track quota", "额度跟踪"), detail: state(v.Enabled), hint: hint, disabled: !v.Available, data: v.Enabled},
-		{value: widgetKey(w), label: m.tr("Show on Dashboard", "首页显示额度"), detail: m.widgetSettingName(w), data: w,
-			hint: m.tr("Hiding this card does not affect the sidebar or other clients.", "隐藏首页卡片不会影响侧栏或其他客户端。")},
 	}
 	for _, s := range v.Sources {
 		key := fmt.Sprintf("source/%q/%q/%q", s.InstanceID, s.Provider, s.Item)
@@ -247,9 +241,6 @@ func (m *Model) showUsageSettings(p *popup, v proto.UsageSettings) {
 func (m *Model) usageScope(o option, width int) string {
 	if o.disabled && o.data != nil {
 		return m.tr("Unavailable · read-only", "不可用 · 只读")
-	}
-	if _, local := o.data.(proto.PluginWidget); local {
-		return m.tr("This TUI only", "仅本机 TUI")
 	}
 	title := m.tr("All clients", "所有客户端")
 	if _, source := o.data.(proto.UsageSource); source {

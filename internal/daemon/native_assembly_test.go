@@ -12,7 +12,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/activity"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	pisession "github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -80,10 +79,6 @@ func (d observedPiProof) AcquireIdle(ctx context.Context, k driver.NativeKey) (d
 
 func piFrameErrors() (tooLarge, invalid error) {
 	return rpc.ErrFrameTooLarge, rpc.ErrInvalidFrame
-}
-
-func dashboardTestSource(root, ledger string) session.DashboardSource {
-	return session.DashboardSource{Reader: activity.Source{AgentDir: root}, Ledger: ledger}
 }
 
 func preparePiSpans(ctx context.Context, id, body string, spans []driver.Span, p session.SnapshotPreparation) ([]session.ProjectedSpan, error) {

@@ -49,12 +49,6 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 				m.gitReady(r, v)
 			}
 		})
-	case proto.MethodDashboardSubscribe:
-		return updateJSON(res, func(v view.Dashboard) {
-			if r.version == m.dash.version {
-				m.dashboardData(v)
-			}
-		})
 	case proto.MethodFSFiles:
 		return updateJSON(res, func(v proto.FSFilesResult) { m.filesReady(r, v) })
 	case proto.MethodProjectsList, proto.MethodProjectsAdd, proto.MethodProjectsUse,
@@ -304,8 +298,6 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.warn(m.tr("Session busy. Wait for it to finish or stop it separately, then retry deletion.", "会话忙碌。请等待任务完成或单独停止会话，再重试删除。"))
 	case r.method == proto.MethodSessionCompact && e.Code == proto.CodeBusy:
 		return m.warn(m.tr("Session busy · wait for the current operation to finish before compacting", "会话正忙 · 请等待当前操作完成后再压缩"))
-	case r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe:
-		// Settled above; the overview reports unavailable history.
 	case r.method == proto.MethodFSGit:
 		if r.action == actHeaderGit {
 			m.worktreeReady(r, nil)

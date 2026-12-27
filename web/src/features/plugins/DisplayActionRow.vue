@@ -23,7 +23,7 @@ const checkbox = computed(() => props.row.checked !== undefined)
 const completed = computed(() => props.checklist ? displayText(props.row.marker) === '✓' : props.row.checked)
 const busy = computed(() => [props.row.action, ...(props.row.actions ?? [])].some(a => a && props.controls?.pending.has(a.id)))
 const disabled = computed(() => !props.controls || props.controls.disabled || busy.value)
-const sidebar = computed(() => props.controls?.sidebar && checkbox.value)
+const sidebar = computed(() => !!props.controls && checkbox.value)
 const menu = computed(() => sidebar.value && !!props.row.actions?.length &&
   (narrow.value || props.row.actions.length > 1 || props.row.actions[0].icon !== 'delete'))
 
@@ -43,7 +43,6 @@ function clickBody(event: MouseEvent) {
   <div
     v-bind="menu && narrow ? holdMenu : {}" class="min-w-0 rounded-control"
     :class="[sidebar || checklist ? 'group relative' : 'group/row flex flex-wrap items-center gap-1',
-      checkbox && controls && !controls.sidebar && row.actions?.some(a => a.icon === 'delete') && 'md:pr-1 max-md:-mr-3.5',
       checkbox && !disabled && 'hover:bg-hover']"
   >
     <component

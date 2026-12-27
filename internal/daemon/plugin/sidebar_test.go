@@ -13,11 +13,10 @@ import (
 func TestPluginSidebar(t *testing.T) {
 	dir := t.TempDir()
 	const src = `return {id="demo", description="Test", onLoad=function(m)
-    local text, detail = "", ""
-    m.dashboard.register("status", {title="Dashboard", render=function() return detail=="" and {} or {{kind="text",text=detail}} end})
+    local text = ""
     m.sidebar.register("status", {title="Side", render=function() return text=="" and {} or {{kind="text",text=text}} end})
     m.sidebar.register("fixed", {title="Fixed", render=function() return {{kind="text",text="one"}} end})
-    m.command("set", function(ctx) text=ctx.args; detail=ctx.args; ctx:notify("updated") end)
+    m.command("set", function(ctx) text=ctx.args; ctx:notify("updated") end)
     m.command("sync", function() end)
     m.on("turn.completed", function(e) text=e.backend end)
 end}`
@@ -36,7 +35,7 @@ end}`
 		return Card{ID: id, Title: title, Text: text, Blocks: string(b)}
 	}
 	fixed := expected("demo.fixed", "Fixed", "one")
-	check := func(text, detail string, count int32) {
+	check := func(text string, count int32) {
 		t.Helper()
 		want := []Card{fixed}
 		if text != "" {
@@ -44,27 +43,21 @@ end}`
 		}
 		got := m.Sidebar()
 		require.Thatf(t, slices.Equal(got, want), "sidebar: %+v, want %+v", got, want)
-		got = m.Cards()
-		want = nil
-		if detail != "" {
-			want = []Card{expected("demo.status", "Dashboard", detail)}
-		}
-		require.Thatf(t, slices.Equal(got, want), "dashboard: %+v", got)
 		if got := changes.Load(); got != count {
 			t.Fatalf("changes: %d, want %d", got, count)
 		}
 	}
 	reload(ids)
 	m.Sidebar()[0].Text = "not cached"
-	check("", "", 1)
-	reload(ids) // No change to either snapshot.
-	check("", "", 1)
+	check("", 1)
+	reload(ids) // No change to the snapshot.
+	check("", 1)
 	set := func(text string, count int32) {
 		t.Helper()
 		if _, err := m.Run(t.Context(), "demo.set", text); err != nil {
 			t.Fatal(err)
 		}
-		check(text, text, count)
+		check(text, count)
 	}
 	limit := strings.Repeat("中", 169) + "\n\n\nOK"
 	set(limit, 2)
@@ -74,20 +67,20 @@ end}`
 	m.emit("turn.completed", map[string]string{"backend": "pi"}, nil)
 	_, err := m.Run(t.Context(), "demo.sync", "")
 	require.NoError(t, err)
-	check("pi", "", 4)
-	// Failure in the second area must not publish the first or return a command result.
+	check("pi", 4)
+	// A failed render must not replace the previous snapshot or return a command result.
 	for _, text := range []string{limit + "!", "secret\n2\n3\n4\n5"} {
 		if r, err := m.Run(t.Context(), "demo.set", text); err == nil || r != (Result{}) || strings.Contains(err.Error(), "secret") {
 			t.Fatalf("bad render: %+v %v", r, err)
 		}
-		check("pi", "", 4)
+		check("pi", 4)
 	}
 	write(t, dir, "demo.lua", strings.Replace(src, `return {{kind="text",text="one"}}`, `error("secret")`, 1))
 	err = m.Reload(ids)
 	require.That(t, err != nil && !strings.Contains(err.Error(), "secret"), "expected safe reload error", err)
-	check("pi", "", 4)
+	check("pi", 4)
 	reload(nil)
-	require.That(t, len(m.Cards())+len(m.Sidebar()) == 0 && changes.Load() == 5, "unload did not clear both areas")
+	require.That(t, len(m.Sidebar()) == 0 && changes.Load() == 5, "unload did not clear the sidebar")
 }
 
 func TestSidebarRegistration(t *testing.T) {
@@ -105,7 +98,7 @@ func TestSidebarRegistration(t *testing.T) {
 	}
 	for _, body := range []string{
 		`add("a","A","first"); add("a","A","second")`,
-		`add("a","A",""); add("b","B",""); add("c","C","")`,
+		`add("a","A","x"); add("b","B","x"); add("c","C","x")`,
 		`add("bad.name","Title","x")`, `add("a","","x")`,
 		`add("a","` + strings.Repeat("x", 65) + `","x")`,
 		`add("a","bad\ntitle","x")`, `add("a","bad\ttitle","x")`,
@@ -118,5 +111,5 @@ func TestSidebarRegistration(t *testing.T) {
 	require.NoError(t, load(`add("a","`+strings.Repeat("x", 64)+`","ok"); m.command("late",function() add("b","B","no") end)`))
 	_, err := m.Run(t.Context(), "demo.late", "")
 	require.That(t, err != nil, "late registration")
-	require.That(t, len(m.Cards()) == 0 && len(m.Sidebar()) == 1 && changes.Load() == 1, "expected exactly one sidebar-only notification")
+	require.That(t, len(m.Sidebar()) == 1 && changes.Load() == 1, "expected exactly one sidebar-only notification")
 }

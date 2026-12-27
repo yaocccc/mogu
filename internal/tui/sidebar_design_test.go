@@ -18,10 +18,10 @@ func TestSidebarDesign(t *testing.T) {
 	m.recent = []proto.SessionSummary{{LogicalID: "session1", Name: "past", Modified: time.Now().Add(-12 * time.Minute).UnixMilli()}}
 	ctx, l := sideLayout(m)
 	rows, _ := render.SidebarRowsWithButtons(m.sideChoices().rows(), m.opts.Theme, m.lay.sideW, m.height, ctx)
-	if !(l.DaemonRow < l.NewRow && l.NewRow < l.HomeRow && l.HomeRow < l.HistoryStart) {
+	if !(l.DaemonRow < l.NewRow && l.NewRow < l.HistoryStart) {
 		t.Fatal(l)
 	}
-	for y, label := range map[int]string{l.NewRow: "+ New session", l.HomeRow: "⌂ Home", l.HistoryStart: "In progress", l.HistoryStart + 2: "Idle", sessionY(m, 0): "past"} {
+	for y, label := range map[int]string{l.NewRow: "+ New session", l.HistoryStart: "In progress", l.HistoryStart + 2: "Idle", sessionY(m, 0): "past"} {
 		if !strings.Contains(ansi.Strip(rows[y]), label) {
 			t.Errorf("row %d: %q", y, ansi.Strip(rows[y]))
 		}
@@ -112,11 +112,10 @@ func TestSidebarDraftTargets(t *testing.T) {
 		t.Fatal("fresh New showed a draft marker or duplicate card")
 	}
 	typeText(t, m, "unsent")
-	m.goHome()
 	ctx, l := sideLayout(m)
 	rows, _ := render.SidebarRowsWithButtons(nil, m.opts.Theme, m.lay.sideW, m.height, ctx)
-	if !strings.Contains(ansi.Strip(rows[l.NewRow]), "●") || len(m.sidebarSessions()) != 0 || !ctx.HomeSelected {
-		t.Fatal("Home should show the unsent draft only on New")
+	if !strings.Contains(ansi.Strip(rows[l.NewRow]), "●") || len(m.sidebarSessions()) != 0 || !ctx.NewSelected {
+		t.Fatal("Sidebar should show the unsent draft only on New")
 	}
 	m.setDraftCwd("/other")
 	ctx, l = sideLayout(m)
@@ -124,7 +123,7 @@ func TestSidebarDraftTargets(t *testing.T) {
 		t.Fatal("project change split the New draft")
 	}
 	m.sidebarClick(3, l.NewRow)
-	if m.cur != draft || draft.cwd != "/other" || draft.editor.Value() != "unsent" || m.showDashboard(draft) || m.activeChoice() != sideNew {
+	if m.cur != draft || draft.cwd != "/other" || draft.editor.Value() != "unsent" || !draft.unlisted() || m.activeChoice() != sideNew {
 		t.Fatal("New did not return to the shared input")
 	}
 }

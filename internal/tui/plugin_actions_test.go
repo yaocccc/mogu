@@ -11,7 +11,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -45,37 +44,27 @@ func drawnAction(t *testing.T, m *Model, id string) render.PluginButton {
 
 func TestPluginBlocksWithoutActions(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("side", 1)}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("dash", 1)}}
-	dash, side := drawnAction(t, m, "dash1"), drawnAction(t, m, "side1")
+	m.info.PluginSidebar = []view.PluginCard{actionCard("side", 1)}
+	b := drawnAction(t, m, "side1")
 	// A new snapshot can withdraw controls before the old hit targets are repainted.
-	card := actionCard("dash", 1)
+	card := actionCard("side", 1)
 	card.Blocks[0].Rows[0].Action = nil
 	card.Blocks = append(card.Blocks, view.DisplayBlock{Kind: "text", Text: "Read report"})
-	m.dash.active = true
-	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 1, PluginCards: []view.PluginCard{card}}))
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{card}}))
-	for _, b := range []render.PluginButton{dash, side} {
-		drain(t, m, pressAt(m, b.X+1, b.Y))
-		drain(t, m, releaseAt(m, b.X+1, b.Y))
-	}
+	drain(t, m, pressAt(m, b.X+1, b.Y))
+	drain(t, m, releaseAt(m, b.X+1, b.Y))
 	noQueuedRequest(t, d)
 	mustContain(t, m, "#1 中文 <task>", "Read report")
 	mustNotContain(t, m, "[Done]", "[Read report]")
 	require.That(t, len(m.lay.pluginButtons) == 0)
-	drain(t, m, event(m, proto.EventDashboardChanged, view.Dashboard{Revision: 2, PluginCards: []view.PluginCard{actionCard("dash", 1)}}))
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{actionCard("side", 1)}}))
-	drawnAction(t, m, "dash1")
 	drawnAction(t, m, "side1")
 	noQueuedRequest(t, d)
 }
 
 func TestPluginButtons(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
 	mustContain(t, m, "#1 中文 <task>", "[Done]")
 	mustNotContain(t, m, "plain list")
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) {
@@ -92,14 +81,14 @@ func TestPluginButtons(t *testing.T) {
 		require.That(t, q.ActionID == id && q.CardID == "todo.tasks", q)
 	}
 	m.cur.editor.SetValue("preserve me")
-	click("d1")
+	click("s2")
 	require.That(t, m.cur.editor.Value() == "preserve me" && m.cur.session == "")
 	m.cur.editor.SetValue("")
-	require.That(t, m.showDashboard(m.cur))
+	require.That(t, m.cur.unlisted())
 	m.sideFocus = true
 	click("s1")
 	require.That(t, m.cur.editor.Value() == "draft from plugin" && m.cur.session == "")
-	require.That(t, !m.showDashboard(m.cur) && !m.sideFocus && m.View().Cursor != nil)
+	require.That(t, m.cur.unlisted() && !m.sideFocus && m.View().Cursor != nil)
 	mustContain(t, m, "draft from plugin")
 	_, l := sideLayout(m)
 	m.sidebarWheel(l.PluginStart, 10)
@@ -109,28 +98,6 @@ func TestPluginButtons(t *testing.T) {
 	m.info.PluginSidebar = nil
 	require.That(t, m.clickPluginButton(b) == nil, "stale button accepted")
 	noQueuedRequest(t, d)
-}
-
-func TestPluginActionScrolledAndNarrow(t *testing.T) {
-	m, _ := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
-	c := actionCard("dash", 8)
-	c.Blocks[0].Rows[0].Spans[0].Text = "\x1b]0;bad\x07" + strings.Repeat("长行", 23)
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
-	for w := 1; w <= 110; w++ {
-		doc := m.dashboardDoc(m.cur, w, 25)
-		for _, row := range doc.Rows {
-			require.Thatf(t, ansi.StringWidth(row) <= w && !strings.Contains(row, "bad"), "width %d: %q", w, row)
-		}
-	}
-	for _, w := range []int{45, 100, 168, 245} {
-		m.update(tea.WindowSizeMsg{Width: w, Height: 26})
-		m.cur.dashOffset = 10000
-		b := drawnAction(t, m, "dash8")
-		m.lay.toast = popupGeom{x: b.X - m.lay.mainX, y: b.Y, w: b.Width, h: 1, active: true}
-		_, ok := m.pluginButtonAt(b.X, b.Y)
-		require.That(t, !ok)
-	}
 }
 
 func TestPluginActionWorkspace(t *testing.T) {
@@ -213,7 +180,6 @@ func TestPluginChecklistSidebar(t *testing.T) {
 
 func TestPluginChecklistReopen(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
 	publish := func(open int) {
 		card := func(prefix string) view.PluginCard {
 			c := checklistCard()
@@ -224,15 +190,14 @@ func TestPluginChecklistReopen(t *testing.T) {
 			}
 			return c
 		}
-		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{card("side")}})
-		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card("home")}}
+		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{card("side")}})
 	}
 	publish(0)
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 	m.cur.editor.SetValue("draft")
-	mustContain(t, m, "✓ Find the input", "2/3")
-	// Click the check mark in the sidebar and the task text on the Dashboard.
-	for i, id := range []string{"side-0-true", "home-1-true"} {
+	mustContain(t, m, "✓ Find the input", "✓ Bind Escape")
+	// Click the check mark and task text in the sidebar.
+	for i, id := range []string{"side-0-true", "side-1-true"} {
 		var target render.PluginButton
 		for _, b := range m.lay.pluginButtons {
 			if b.ActionID == id {
@@ -258,7 +223,7 @@ func TestPluginChecklistReopen(t *testing.T) {
 		require.That(t, action.ActionID == id && action.CardID == "todo.tasks")
 		publish(i + 1)
 		require.That(t, m.clickPluginButton(target) == nil)
-		mustContain(t, m, "☐ "+checklistCard().Blocks[0].Rows[i].Spans[0].Text, fmt.Sprintf("%d/3", 1-i))
+		mustContain(t, m, "☐ "+checklistCard().Blocks[0].Rows[i].Spans[0].Text)
 	}
 	mustNotContain(t, m, "✓ Find the input", "✓ Bind Escape")
 	require.That(t, m.cur.editor.Value() == "draft")
@@ -267,7 +232,6 @@ func TestPluginChecklistReopen(t *testing.T) {
 
 func TestPluginChecklistDelete(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
 	card := func(prefix string) view.PluginCard {
 		c := checklistCard()
 		c.Blocks[0].Rows[0].Action = &view.DisplayAction{ID: "first", Label: "Reopen"}
@@ -281,24 +245,23 @@ func TestPluginChecklistDelete(t *testing.T) {
 		}
 		return c
 	}
-	side, home := card("side-"), card("home-")
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{side}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{home}}
+	side := card("side-")
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{side}})
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 	m.cur.editor.SetValue("keep draft")
-	for _, id := range []string{"side-first", "side-third", "home-first", "home-third"} {
+	for _, id := range []string{"side-first", "side-third"} {
 		move(m, m.lay.mainX+1, 0)
 		mustNotContain(t, m, "✗")
 		var row render.PluginButton
 		count := 0
 		for _, b := range m.lay.pluginButtons {
 			if b.ActionID == id {
-				row = b // exercise the last visible line of a wrapped task
+				row = b
 				count++
 			}
 			require.That(t, b.ActionID != "delete-"+id, "invisible delete target")
 		}
-		require.That(t, count > 0 && (id != "home-third" || count > 1), id, m.lay.pluginButtons)
+		require.That(t, count == 1, id, m.lay.pluginButtons)
 		x, y := row.X+row.Width-1, row.Y
 		_, hit := m.pluginButtonAt(x+1, y)
 		require.That(t, !hit, "right padding was active before hover")
@@ -322,11 +285,9 @@ func TestPluginChecklistDelete(t *testing.T) {
 		var q proto.PluginActParams
 		expect(t, d, proto.MethodPluginsAct, &q)
 		require.That(t, q.CardID == "todo.tasks" && q.ActionID == del.ActionID && m.cur.editor.Value() == "keep draft", q)
-		for _, c := range []view.PluginCard{side, home} {
-			for i := range c.Blocks[0].Rows {
-				if c.Blocks[0].Rows[i].Action != nil && c.Blocks[0].Rows[i].Action.ID == id {
-					c.Blocks[0].Rows[i].Actions[0].ID = "new-" + id
-				}
+		for i := range side.Blocks[0].Rows {
+			if side.Blocks[0].Rows[i].Action != nil && side.Blocks[0].Rows[i].Action.ID == id {
+				side.Blocks[0].Rows[i].Actions[0].ID = "new-" + id
 			}
 		}
 		require.That(t, m.clickPluginButton(del) == nil, "stale delete accepted")
@@ -334,29 +295,11 @@ func TestPluginChecklistDelete(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestPluginChecklistDashboardAndScroll(t *testing.T) {
+func TestPluginChecklistSidebarScroll(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
 	c := checklistCard()
 	c.Blocks[0].Rows[2].Spans[0].Text = strings.Repeat("长任务", 14)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
-	for w := 1; w <= 100; w++ {
-		doc := m.dashboardDoc(m.cur, w, 32)
-		for _, row := range doc.Rows {
-			require.Thatf(t, ansi.StringWidth(row) <= w, "width %d: %q", w, row)
-		}
-	}
-	mustContain(t, m, "☑ TODO", "2/3", "✓ Find the input", "☐ 长任务")
-	mustNotContain(t, m, "Export", "Markdown", "#1", "[Done]")
-	require.That(t, len(m.lay.pluginButtons) > 1, "wrapped line should be interactive")
-	end := m.lay.pluginButtons[len(m.lay.pluginButtons)-1]
-	drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: end.X + 3, Y: end.Y}))
-	var action proto.PluginActParams
-	expect(t, d, proto.MethodPluginsAct, &action)
-	require.That(t, action.ActionID == "third")
-	m.dash.data = nil
 	for i := 4; i <= 8; i++ {
 		c.Blocks[0].Rows = append(c.Blocks[0].Rows, view.DisplayRow{Key: fmt.Sprint(i), Action: &view.DisplayAction{ID: fmt.Sprintf("row%d", i), Label: "Complete"}, Actions: []view.DisplayAction{deleteControl(fmt.Sprintf("del%d", i))}, Spans: []view.PluginSpan{{Text: "next"}}, Checked: new(false)})
 	}
@@ -377,6 +320,7 @@ func TestPluginChecklistDashboardAndScroll(t *testing.T) {
 		require.That(t, !ok, "padding or scrollbar clickable", col)
 	}
 	drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}))
+	var action proto.PluginActParams
 	expect(t, d, proto.MethodPluginsAct, &action)
 	require.That(t, action.ActionID == "row8")
 	noQueuedRequest(t, d)
@@ -404,7 +348,6 @@ func TestPluginDeleteInFullscreenSidebar(t *testing.T) {
 
 func TestPluginBlockLocalNavigation(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
 	rows := []view.DisplayRow{
 		{Key: "first", Collapsed: true, Spans: []view.PluginSpan{{Text: "Expand first"}}, Blocks: []view.DisplayBlock{{Kind: "button", Action: &view.DisplayAction{ID: "fresh", Label: "Run child"}}}},
 		{Key: "second", Collapsed: true, Spans: []view.PluginSpan{{Text: "Expand second"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "Wrong child"}}},
@@ -415,13 +358,12 @@ func TestPluginBlockLocalNavigation(t *testing.T) {
 			{Key: "b", Title: "Details", Blocks: []view.DisplayBlock{{Kind: "list", Rows: rows}}},
 		}},
 	}}
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: card.ID, Title: card.Title}}, PluginSidebar: []view.PluginCard{card}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: card.ID, Title: card.Title}}, PluginSidebar: []view.PluginCard{card}})
 	hit := func(label string) render.PluginButton {
 		t.Helper()
 		lines := strings.Split(screen(m), "\n")
 		for _, b := range m.lay.pluginButtons {
-			if !m.inSide(b.X) && strings.Contains(ansi.Cut(lines[b.Y], b.X, b.X+b.Width), label) {
+			if strings.Contains(ansi.Cut(lines[b.Y], b.X, b.X+b.Width), label) {
 				return b
 			}
 		}
@@ -432,12 +374,12 @@ func TestPluginBlockLocalNavigation(t *testing.T) {
 	click := func(b render.PluginButton) { drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: b.X, Y: b.Y})) }
 	click(hit("Details"))
 	click(hit("Expand first"))
-	mustContain(t, m, "Run child", "Info: overview") // Sidebar is a separate instance.
+	mustContain(t, m, "Run child")
 	next := card
 	next.Blocks = []view.DisplayBlock{card.Blocks[0]}
 	next.Blocks[0].Tabs = []view.DisplayTab{card.Blocks[0].Tabs[1], card.Blocks[0].Tabs[0]}
 	next.Blocks[0].Tabs[0].Blocks = []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{rows[1], rows[0]}}}
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{next}}
+	m.info.PluginSidebar = []view.PluginCard{next}
 	mustNotContain(t, m, "Wrong child")
 	child := hit("Run child")
 	for _, b := range m.lay.pluginButtons {
@@ -455,7 +397,6 @@ func TestPluginBlockLocalNavigation(t *testing.T) {
 
 func TestPluginFoldActionClicks(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
 	row := view.DisplayRow{
 		Key: "build", Checked: new(true), Collapsed: true, Spans: []view.PluginSpan{{Text: "Build"}},
 		Marker: []view.PluginSpan{{Text: "◆"}}, Timer: &view.DisplayTimer{StartedAt: 1000, FinishedAt: 13000},
@@ -464,8 +405,8 @@ func TestPluginFoldActionClicks(t *testing.T) {
 		Blocks:  []view.DisplayBlock{{Kind: "button", Action: &view.DisplayAction{ID: "child", Label: "Details"}}},
 	}
 	c := view.PluginCard{ID: "demo.build", Title: "Jobs", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: c.ID, Title: c.Title}}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: c.ID, Title: c.Title}}})
+	m.info.PluginSidebar = []view.PluginCard{c}
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 	click := func(label string) tea.Cmd {
 		t.Helper()
@@ -528,7 +469,6 @@ func TestPluginFoldCheckedReadOnly(t *testing.T) {
 
 func TestPluginBlockPublishedActions(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
 	items := []view.DisplayRow{{
 		Key: "one", Checked: new(false), Spans: []view.PluginSpan{{Text: "Alpha"}},
 		Action:  &view.DisplayAction{ID: "id1", Label: "Mark complete"},
@@ -541,9 +481,14 @@ func TestPluginBlockPublishedActions(t *testing.T) {
 		{Kind: "table", Table: [][]string{{"Name", "Count"}, {"safe", "19"}}},
 		{Kind: "section", Label: "Group", Collapsed: true, Blocks: []view.DisplayBlock{{Kind: "text", Text: "hidden"}}},
 	}}
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: c.ID, Title: c.Title}}})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{c}}
-	mustContain(t, m, "Remaining", "0%", "0m", "Inspect", "safe", "19")
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: c.ID, Title: c.Title}}})
+	m.resize.sidebar = 52
+	m.info.PluginSidebar = []view.PluginCard{c}
+	mustContain(t, m, "Remaining", "0%", "0m", "Inspect")
+	_, layout := sideLayout(m)
+	m.sidebarWheel(layout.PluginStart, 10)
+	mustContain(t, m, "safe", "19")
+	m.sidebarWheel(layout.PluginStart, -10)
 	mustNotContain(t, m, "fallback", "hidden")
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
 	for _, id := range []string{"meter", "more", "details", "id1"} {
@@ -566,12 +511,4 @@ func TestPluginBlockPublishedActions(t *testing.T) {
 		require.That(t, q.ActionID == id && q.CardID == c.ID, q)
 	}
 	noQueuedRequest(t, d)
-}
-
-// hideAllDashboardWidgets leaves only plugin cards on the dashboard.
-func hideAllDashboardWidgets(m *Model) {
-	m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
-	for i := range m.opts.Dashboard {
-		m.opts.Dashboard[i].Hidden = true
-	}
 }

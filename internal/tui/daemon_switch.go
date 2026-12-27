@@ -19,7 +19,7 @@ import (
 // a daemon (tabs with their drafts, focus and scroll, the project selection,
 // the info used to detect a restart) is parked by alias key and restored on
 // the way back, where the tabs are reattached like after a reconnect. What
-// only describes the connection (dashboard, git, model previews, open
+// only describes the connection (git, model previews, open
 // panels) starts over. Messages of the old
 // connection are dropped by its generation, so nothing of one daemon
 // (handles, files, directories, dialog answers) reaches another.
@@ -133,7 +133,6 @@ func (m *Model) loadScope(s *daemonScope) {
 		// Give the first foreground visit the usual unlisted draft.
 		// activateCard may select one of the live rows immediately after.
 		m.cur = m.addTab("")
-		m.cur.home = true
 	}
 }
 
@@ -142,16 +141,15 @@ func (m *Model) loadScope(s *daemonScope) {
 func (m *Model) freshScope(local bool, url string) {
 	m.loadScope(&daemonScope{url: url, local: local, needCwd: true, startup: true})
 	m.cur = m.addTab("")
-	m.cur.home = true
 }
 
 // resetDaemonViews forgets what described the previous connection's daemon.
 // Version counters stay monotonic so no late reply matches.
 func (m *Model) resetDaemonViews() {
-	m.git = gitState{version: m.git.version}
+	m.git = gitState{version: m.git.version, lines: gitLineState{version: m.git.lines.version}}
 	m.usageHover = usageHoverState{seq: m.usageHover.seq}
 	m.previews = map[string]*proto.ModelsPreviewResult{}
-	m.dash = dashState{version: m.dash.version, gitVersion: m.dash.gitVersion}
+	m.meterTickPending = false
 	m.picker, m.form = nil, nil
 	m.closeInspector()
 	m.choice = 0

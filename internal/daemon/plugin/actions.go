@@ -25,7 +25,6 @@ type binding struct {
 }
 
 type actionKey struct {
-	area                int
 	card, path, visible string
 	slot                int
 	target              binding
@@ -46,7 +45,7 @@ func (p *blockParser) click(raw lua.LValue, label string) click {
 		label = p.str(t, "label", 128, true)
 	}
 	a := click{Label: label, Icon: p.str(t, "icon", 32, false)}
-	p.require(strings.TrimSpace(label) != "" && p.area != container && p.vm != nil)
+	p.require(strings.TrimSpace(label) != "" && p.vm != nil)
 	if p.bad {
 		return a
 	}
@@ -81,7 +80,7 @@ func (p *blockParser) bind(path string, visible any, primary *click, secondary [
 	if p.bad || primary == nil && len(secondary) == 0 {
 		return
 	}
-	key := actionKey{area: p.area, card: p.card.ID, path: path, visible: p.signature(visible)}
+	key := actionKey{card: p.card.ID, path: path, visible: p.signature(visible)}
 	if p.bad {
 		return
 	}

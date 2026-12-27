@@ -41,30 +41,25 @@ func (t *tab) idleDraft() bool {
 }
 
 func (m *Model) openDraftTree(arg string) tea.Cmd {
+	return m.startDraftTree(arg, true)
+}
+
+func (m *Model) startDraftTree(arg string, command bool) tea.Cmd {
 	t := m.cur
-	// Home may have opened a separate slash input to protect unsent text.
-	if t.slashInput && t.unlisted() {
-		t = m.newEditor()
-	}
-	if arg != "" || !m.cur.idleDraft() || len(m.cur.images) != 0 || t == nil || !t.idleDraft() ||
+	if arg != "" || !t.idleDraft() || (command && len(t.images) != 0) ||
 		m.conn == nil || m.workspace != nil || m.tree != nil || m.treeCreate != nil ||
 		t.draftProject() == "" || t.draftProject() != m.opts.Cwd {
 		return m.warn(m.tr("Use /worktree alone in an idle, connected project draft · input kept", "请在已连接且空闲的项目草稿中单独使用 /worktree · 输入已保留"))
 	}
-	if strings.TrimSpace(m.cur.editor.Value()) == "/worktree" {
+	if command && strings.TrimSpace(t.editor.Value()) == "/worktree" {
 		m.cur.setDraft("")
-	}
-	var focus tea.Cmd
-	if t != m.cur {
-		focus = m.activate(t)
 	}
 	f := &draftTree{
 		tab: t, project: t.draftProject(), cwd: t.cwd,
 		epoch: t.epoch, gen: m.generation, revision: t.editor.Revision(),
 	}
 	m.tree = f
-	list := m.call(request{method: proto.MethodWorktreesList, tree: f, tab: t.id, cwd: f.project}, proto.WorktreesListParams{Cwd: f.project})
-	return tea.Batch(focus, list)
+	return m.call(request{method: proto.MethodWorktreesList, tree: f, tab: t.id, cwd: f.project}, proto.WorktreesListParams{Cwd: f.project})
 }
 
 func (f *draftTree) current(m *Model) bool {

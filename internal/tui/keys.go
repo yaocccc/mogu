@@ -31,7 +31,6 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "mogu.session.pending", text{"Review delivery receipts", "核对送达回执"}},
 	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
-	{text{"Sessions", "会话"}, "mogu.session.home", text{"Return to Home (/home)", "返回首页（/home）"}},
 	{text{"Sessions", "会话"}, "app.session.resume", text{"Open the session picker from the input (/resume)", "从输入框打开会话列表（/resume）"}},
 	{text{"Sessions", "会话"}, "app.session.previous", text{"Switch to the previous sidebar session", "切换到侧栏上一个会话"}},
 	{text{"Sessions", "会话"}, "app.session.next", text{"Switch to the next sidebar session", "切换到侧栏下一个会话"}},
@@ -110,15 +109,13 @@ func (m *Model) helpText() string {
 	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /todo), even in a draft; use /<id>.<command> (e.g. /todo.todo) for conflicts. Other /commands (extensions, prompt templates, skills) go to the backend unchanged.\n"+
 		"@ references files in the current session directory on the daemon host.\n"+
 		"Sidebar: ^1–9 select sessions. On headings: g group, n add, → manage project. On the pager: ← less, → more.\n"+
-		"Mouse: click the sidebar (daemon, search, new, home, sessions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
-		"Project list: ↑↓ select · ⏎ switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
-		"Home (/home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (⏎/space toggle · [ ] move) and edits the greeting.",
+		"Mouse: click the sidebar (daemon, search, new, sessions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
+		"Project list: ↑↓ select · ⏎ switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.",
 		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /todo.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给后端。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
 			"侧栏：^1–9 切换会话；分组标题：g 分组、n 新建、→ 管理项目；分页：← 收起、→ 更多。\n"+
-			"鼠标：点击侧栏（daemon、搜索、新建、首页、会话）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+
-			"项目列表：↑↓ 选择 · ⏎ 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
-			"首页（/home）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（⏎/space 开关 · [ ] 移动）并编辑欢迎语。"))
+			"鼠标：点击侧栏（daemon、搜索、新建、会话）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+
+			"项目列表：↑↓ 选择 · ⏎ 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。"))
 	return b.String()
 }
 
@@ -202,8 +199,6 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case match("app.session.new"):
 		return m.newDraft()
-	case match("mogu.session.home"):
-		return m.goHome()
 	case match("app.session.previous"):
 		return m.cycle(-1)
 	case match("app.session.next"):
@@ -250,10 +245,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.toolCardKey(t, ch); ok {
 		return cmd
 	}
-	if !m.showDashboard(t) {
-		if cmd, ok := m.completionKey(t, ch); ok {
-			return cmd
-		}
+	if cmd, ok := m.completionKey(t, ch); ok {
+		return cmd
 	}
 	if s := m.summary; s != nil && m.lay.summary.active {
 		d := s.popup.panel
@@ -275,7 +268,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case match("app.exit"):
 		return m.requestExit()
 	case match("app.clear"):
-		if !m.showDashboard(t) && (t.editor.Value() != "" || t.pasting > 0) {
+		if t.editor.Value() != "" || t.pasting > 0 {
 			t.setDraft("")
 			t.clearImages()
 			return nil
@@ -293,8 +286,6 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.openForkPicker()
 	case match("app.clipboard.pasteImage"):
 		return m.pasteClipboard(t)
-	case m.showDashboard(t) && match("tui.input.submit"):
-		return nil
 	case match("tui.input.submit"):
 		return m.send()
 	case match("app.interrupt"):
@@ -325,27 +316,18 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.scroll(max(1, m.lay.bodyHeight-1))
 		return nil
 	case match("tui.altScreen.top"):
-		t.Viewport, t.dashOffset = Viewport{}, 0
+		t.Viewport = Viewport{}
 		t.noteScroll()
 		return m.previousHistory(t)
 	case match("tui.altScreen.bottom"):
 		t.follow = true
 		t.noteScroll()
-		t.dashOffset = m.dash.doc.LineCount() // clamped when drawn
 		return nil
-	case !m.showDashboard(t) && step != 0 && m.atEditorEdge(t, step < 0) && t.recallStep(step):
+	case step != 0 && m.atEditorEdge(t, step < 0) && t.recallStep(step):
 		return nil
 	}
 	if match("app.editor.external") {
-		t.home = false
 		return m.editExternal(t)
-	}
-	if m.showDashboard(t) {
-		if k.Text == "" {
-			return nil
-		}
-		cmd := m.startInput(k.Text)
-		return tea.Batch(cmd, m.editKey(m.cur, k, ch))
 	}
 	return m.editKey(t, k, ch)
 }
@@ -437,19 +419,13 @@ func (m *Model) paste(content string) tea.Cmd {
 	if content == "" {
 		return nil
 	}
-	start := m.startInput(content)
 	t := m.cur
 	cmd := t.editor.Update("", tea.PasteMsg{Content: content})
-	return tea.Batch(start, cmd, m.updateCompletion(t))
+	return tea.Batch(cmd, m.updateCompletion(t))
 }
 
 func (m *Model) scroll(delta int) {
 	t := m.cur
-	if m.showDashboard(t) {
-		// The dashboard scrolls on its own; clamped when drawn.
-		t.dashOffset = max(0, min(t.dashOffset+delta, m.dash.doc.LineCount()-max(0, m.lay.bodyHeight-t.askHeight)))
-		return
-	}
 	t.noteScroll()
 	t.scrollBy(delta, t.transcriptLines(), m.lay.bodyHeight)
 	if !t.follow {

@@ -147,7 +147,6 @@ func (s *Server) setQuotaEnabled(enabled bool) error {
 		if s.quotaEnabled != enabled {
 			s.quotaEnabled = enabled
 			s.refreshQuota()
-			s.publishPluginRegistry()
 			s.broadcast(proto.EventUsageSettingsChanged, struct{}{})
 		}
 		return nil

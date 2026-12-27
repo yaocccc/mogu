@@ -146,7 +146,7 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 			e.status = m.cardStatus(t)
 		}
 		i := sideItem{scope: s, tab: t, entry: e, hidden: t.activeHidden || s == &m.daemonScope && meta.Hidden || t.summary != nil && t.summary.Hidden}
-		i.row.Selected = t == m.cur && !m.showDashboard(t)
+		i.row.Selected = t == m.cur
 		if n := sideMatch(items, t.logicalID, file, t.session); n >= 0 {
 			// A subscription can briefly coexist with its discovery summary.
 			if i.row.Selected || items[n].tab.summary != nil && t.summary == nil {

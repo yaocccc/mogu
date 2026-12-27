@@ -7,15 +7,9 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
-const (
-	dashboard = iota
-	sidebar
-	cardAreas
-)
-
 // All contributions are rendered and published together under one budget.
 type snapshot struct {
-	cards    [cardAreas][]Card
+	cards    []Card
 	bindings map[actionKey]string
 }
 
@@ -40,8 +34,7 @@ func validText(s string, limit int) bool {
 func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	L := v.L
 	api := L.NewTable()
-	api.RawSetString("dashboard", v.cardAPI(dashboard))
-	api.RawSetString("sidebar", v.cardAPI(sidebar))
+	api.RawSetString("sidebar", v.sidebarAPI())
 	summary := L.NewTable()
 	summary.RawSetString("register", L.NewFunction(v.registerSummary(validateView)))
 	api.RawSetString("summary", summary)
@@ -115,29 +108,26 @@ func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[s
 	}
 }
 
-func (v *vm) cardAPI(area int) *lua.LTable {
+func (v *vm) sidebarAPI() *lua.LTable {
 	L := v.L
 	api := L.NewTable()
-	maxCards, maxTitle := 8, 128
-	if area == sidebar {
-		maxCards, maxTitle = 2, 64
-	}
+	const maxCards, maxTitle = 2, 64
 	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		spec := L.CheckTable(2)
-		title, ok := inlineText(spec.RawGetString("title"), maxTitle, area != sidebar)
+		title, ok := inlineText(spec.RawGetString("title"), maxTitle, false)
 		fn, _ := spec.RawGetString("render").(*lua.LFunction)
-		if !v.registering || !validName.MatchString(name) || len(v.renderers[area]) >= maxCards ||
+		if !v.registering || !validName.MatchString(name) || len(v.renderers) >= maxCards ||
 			!ok || title == "" || fn == nil {
 			L.RaiseError("invalid card registration")
 		}
 		id := v.id + "." + name
-		for _, r := range v.renderers[area] {
+		for _, r := range v.renderers {
 			if r.id == id {
 				L.RaiseError("duplicate card")
 			}
 		}
-		v.renderers[area] = append(v.renderers[area], renderer{id, title, fn})
+		v.renderers = append(v.renderers, renderer{id, title, fn})
 		return 0
 	}))
 	return api
@@ -201,17 +191,15 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 
 func (v *vm) render(prev snapshot) (snapshot, error) {
 	out := snapshot{bindings: make(map[actionKey]string)}
-	for area, renderers := range v.renderers {
-		for _, r := range renderers {
-			card, err := v.renderCard(r, area, prev, out)
-			if err != nil {
-				return snapshot{}, err
-			}
-			if card.Blocks == "" {
-				continue
-			}
-			out.cards[area] = append(out.cards[area], card)
+	for _, r := range v.renderers {
+		card, err := v.renderCard(r, prev, out)
+		if err != nil {
+			return snapshot{}, err
 		}
+		if card.Blocks == "" {
+			continue
+		}
+		out.cards = append(out.cards, card)
 	}
 	return out, nil
 }

@@ -4,13 +4,13 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 11):**
+**First connection (protocol 12):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 11 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 12 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
-See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
+See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
 
 ## A complete example
 
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 11)
+mogud 0.2.1 on myhost (protocol 12)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 11)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":11,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":12,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -65,9 +65,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 11`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v11` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 12`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v12` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v11` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v12` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device).**
 
@@ -107,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":11,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":12,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `11`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `12`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 11 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v9 and earlier versions; feature negotiation cannot downgrade the protocol.
+Protocol 12 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v9 and earlier versions; feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -361,7 +361,7 @@ This is a read-only snapshot, not a new subscription. Neither loading history no
 - `open` is a read-only [PluginView](#plugin-command-panels) with `container:"inspector"`.
 - While the page is open, coalesce parent updates, avoid parallel reads of the same target on a slow link and discard replies for a superseded target or binding. After reconnecting, resubscribe first. Reread only for the same daemon, logical session, plugin and parent, using the unique matching row or button `key` on the new card and its **current** target and epoch. On missing or ambiguous identity, expiry or failure, show unavailability or native details. Never guess by position or replay `plugins.run` or `plugins.act` during recovery.
 
-**Usage is not display data.** A Pi [usage declaration](tool-views.md#usage-projection) can contribute live counters to `meta.working` and finalized activity to Dashboard statistics even for clients that omit `toolDisplay`. Use the daemon totals; do not add counters from the card again. Built-in `@host` templates never count usage; without an enabled declaration, such as the Pi Worker example, usage reported inside tool details is not counted.
+**Usage is not display data.** A Pi [usage declaration](tool-views.md#usage-projection) can contribute live counters to `meta.working` even for clients that omit `toolDisplay`. Use the daemon totals; do not add counters from the card again. Built-in `@host` templates never count usage; without an enabled declaration, such as the Pi Worker example, usage reported inside tool details is not counted.
 
 #### Native Codex file changes and unknown items
 
@@ -468,10 +468,7 @@ A running session is read through its agent, so earlier turns can be forked whil
 
 These do not need a session:
 
-- **Dashboard.** `dashboard.subscribe` returns the full current statistics (`view.Dashboard`) at once; after that, `dashboard.changed` events carry full replacements to subscribed connections only. `dashboard.unsubscribe` stops them. Both are idempotent, per connection. `revision` only compares within one daemon lifetime, so subscribe again after reconnecting. `{"passive":true}` subscribes without starting or keeping history scans: the connection gets the same snapshots and events, including `pluginCards` and `pluginMeters`. Use it when no history widget is shown, or after a full subscription failed with `unavailable/no_history_store`; passive subscriptions succeed without history sources, with `failed` set. Subscribing again switches the mode.
-  The activity heatmap covers 36 weeks including the current week. `window.counts` contains 252 daily counts starting on the daemon-local Monday `window.start`; `todayIndex` indexes that array. For N visible weeks use `window.stats.byWeeks[N-1]` when available (unique sessions and projects, not a sum).
-
-### Plugin commands and Dashboard cards
+### Plugin commands and sidebar cards
 
 **Read commands and host bindings.** `daemon.info.pluginCommands` lists qualified names (`pluginId.command`). `daemon.info.pluginBindings` maps semantic host IDs to `proto.PluginBinding` values. Missing fields mean empty. If either changes, even if only an opaque ID changes, `plugins.commandsChanged` sends **both full replacements** to every connection. Apply events received after the `daemon.info` reply in order. Replace the map with `plugins.commandsChanged.bindings`; an omitted `bindings` clears it. `{"commands":[]}` clears both; the event data is never a bare array.
 
@@ -487,18 +484,15 @@ These do not need a session:
 - If several plugins register the same short name, keep the draft, send nothing and ask for `/id.name`.
 - Names removed by a reload stay reserved for the current connection only. After reconnecting, an unknown slash command may go to Pi as before. Always intercept the legacy `/plugin:id.name` form, even for unknown commands, so its arguments never become a prompt.
 
-**Discover widgets.** `daemon.info.pluginWidgets` lists registrations from running plugins and the built-in `quota` meter when tracking is available and enabled, even without visible data. See `proto.PluginWidget`. Identify each widget by `(kind, id)`. Dashboard cards (`card`), sidebar items (`sidebar`) and session summaries (`summary`) use `pluginId.name`. Dashboard meters (`meter`) use `quota`. Ignore unknown kinds and sanitize titles as plain text. The registry carries no card bodies, meter readings or actions.
+**Discover widgets.** `daemon.info.pluginWidgets` lists sidebar items (`sidebar`) and session summaries (`summary`) registered by running plugins, even without visible data. See `proto.PluginWidget`. Identify each by `(kind, id)`, with a qualified ID of `pluginId.name`. Ignore unknown kinds and sanitize titles as plain text. The registry carries no bodies or actions.
 
-**Render Dashboard cards.** Both kinds of content arrive only through Dashboard subscriptions. Clients can keep separate order and visibility preferences for each card.
-
-- `view.Dashboard.pluginCards` and sidebar items share [`view.PluginCard`](../internal/view/dashboard.go). Each has `id`, `title` and fallback `text`. Render valid `blocks` **instead of** the fallback. If unsupported or invalid, show plain text without actions. An empty contribution removes the card from the snapshot.
-- `view.Dashboard.pluginMeters` contains history-independent meter cards. The host still publishes native `quota` here. Plugins use `meter` blocks in ordinary cards. Show nothing if absent. Each card has up to 64 meters; `variant` defaults to `bars` or can be `compact` (no bars); `popover` defaults to `none`. Meters and optional `details` share the footer format below, not its data. Hide a card with no meters even if it has details.
+**Render sidebar cards.** Sidebar items use [`view.PluginCard`](../internal/view/plugin_cards.go). Each has `id`, `title` and fallback `text`. Render valid `blocks` **instead of** the fallback. If unsupported or invalid, show plain text without actions. An empty contribution removes the card from the snapshot.
 
 **Shared blocks.** Cards and [command views](#plugin-command-panels) use the same [`DisplayBlock` and `DisplayRow`](../internal/view/tool_display.go) data as tool cards, not templates. Use `spans` or plain `text` for text blocks. A `section` or `list` can nest blocks. For a `meter`, `percent` runs from 0 to 100 (keep zero); `resetAt` uses Unix milliseconds. A `table` carries a rectangular string matrix in `table` and is not used in the sidebar. Only containers can use `tabs`. Keep tab selection and folds local; use stable `key` values, not positions, across replacements.
 
-**Optional inline styles.** On card and panel `heading`, `text` and `meter` blocks, `spans` decorate `text` only. On either kind of meter detail row they decorate `value` only. Titles, button labels, table cells and numbers are unchanged; styling never creates an action or changes the meaning of `checked`.
+**Optional inline styles.** On card and panel `heading`, `text` and `meter` blocks, `spans` decorate `text` only. On footer detail rows they decorate `value` only. Titles, button labels, table cells and numbers are unchanged; styling never creates an action or changes the meaning of `checked`.
 
-Example: `{"text":"OK","spans":[{"text":"OK","bold":true,"tone":"success"}]}`. Accept 1–64 nonempty text fragments only if they concatenate in order to the exact sanitized fallback; otherwise show the fallback alone. Boolean styles are limited to `bold`, `italic`, `strike`, `underline`, `code`; optional `tone` to `default`, `muted`, `accent`, `success`, `warning`, `danger`. Only the daemon parses explicit Lua inline `markdown`; clients treat all text as untrusted literals, never interpreting Markdown, HTML, CSS or ANSI controls. Styles and meter presentation options add no feature flag or RPC.
+Example: `{"text":"OK","spans":[{"text":"OK","bold":true,"tone":"success"}]}`. Accept 1–64 nonempty text fragments only if they concatenate in order to the exact sanitized fallback; otherwise show the fallback alone. Boolean styles are limited to `bold`, `italic`, `strike`, `underline`, `code`; optional `tone` to `default`, `muted`, `accent`, `success`, `warning`, `danger`. Only the daemon parses explicit Lua inline `markdown`; clients treat all text as untrusted literals, never interpreting Markdown, HTML, CSS or ANSI controls. Styles and footer presentation options add no feature flag or RPC.
 
 ### Plugin command panels
 
@@ -518,7 +512,7 @@ The [optional snapshot](plugins.md#command-panels-and-snapshots) is input to the
 
 ### Plugin card actions
 
-On a Dashboard or sidebar block card, `action` is the block’s or row’s primary control. A row’s `actions` are separate secondary controls. Use each `label` as its accessible name even when showing only an `icon`. A missing `checked` means this is not a checklist row; `false` means unchecked. Neither `checked` nor styling grants an action. Never treat text as a command or send a tool card’s target to `plugins.act`.
+On a sidebar block card, `action` is the block’s or row’s primary control. A row’s `actions` are separate secondary controls. Use each `label` as its accessible name even when showing only an `icon`. A missing `checked` means this is not a checklist row; `false` means unchecked. Neither `checked` nor styling grants an action. Never treat text as a command or send a tool card’s target to `plugins.act`.
 
 **Activate a published control.** Only on an explicit click send `proto.PluginActParams` on the connection that supplied the card. The sidebar workspace and chat can belong to different hosts. Use the current `cardId` and the selected control’s opaque ID as `actionId`. There is no `binding`, command name or argument for this call.
 
@@ -528,7 +522,7 @@ On a Dashboard or sidebar block card, `action` is the block’s or row’s prima
 
 The daemon resolves the command or private callback and arguments from its published snapshot at execution time. It rejects stale, mismatched or read-only targets with `backend`. Callback names and arguments stay on the daemon. Unchanged controls can retain IDs; replace the whole card on each update. Never recover a click by row number, label or old ID after removal, reload or restart. Disable duplicate activation while pending and wait for the next snapshot to change the check mark or count.
 
-The result is a caller-only `proto.PluginRunResult`. Offer `editor` only to the original tab on the same daemon if the draft remains empty and unchanged. Never send automatically or replay on disconnection, timeout or failure. Shared updates keep the usual `dashboard.changed` and `plugins.sidebarChanged` scopes. The protocol does not expose private state files.
+The result is a caller-only `proto.PluginRunResult`. Offer `editor` only to the original tab on the same daemon if the draft remains empty and unchanged. Never send automatically or replay on disconnection, timeout or failure. Shared sidebar updates use `plugins.sidebarChanged`. The protocol does not expose private state files.
 
 ### Session summaries
 
@@ -542,15 +536,15 @@ Merge cards by ID in registry order. On drafts and for cards absent from a succe
 
 ### Plugin sidebar and footer
 
-**Read and render sidebar items.** `daemon.info.pluginSidebar` lists the current sidebar body items, reusing `view.PluginCard` (including `blocks` and fallback `text`) and sorted by qualified `id` (`pluginId.name`). Omission means none. Only published controls are actionable. Sanitize the text like other backend text: no HTML, Markdown or terminal controls. Their names do not clash with `pluginCards`, and no `dashboard.subscribe` is needed.
+**Read and render sidebar items.** `daemon.info.pluginSidebar` lists the current sidebar body items, reusing `view.PluginCard` (including `blocks` and fallback `text`) and sorted by qualified `id` (`pluginId.name`). Omission means none. Only published controls are actionable. Sanitize the text like other backend text: no HTML, Markdown or terminal controls.
 
 **Read and render the footer.** The optional `daemon.info.pluginFooter` (`view.PluginFooter`) is fixed below the sidebar body, not a card. `variant` defaults to `compact`; `minimal` summarizes the first percentage and the remaining count. `popover` defaults to `hover`.
 
-- Each meter is `{"label","short"?,"logo"?,"percent","tone"?,"resetAt"?}`. There are at most 8 meters in the footer. `percent` is 0–100 and `tone` is empty, `"warning"` or `"danger"`. Optional `logo` is a trusted symbolic presentation asset reference (`[a-z0-9][a-z0-9-]{0,31}`, never raw SVG or a URL); Web clients resolve only locally bundled artwork on Dashboard meter cards, compact footer readouts (neutral logo above percentage), and detail popovers (omitting unknown or absent logos and falling back to a neutral gauge icon), while TUI renders `short` before the percentage in compact mode when present (and omits `short` in `minimal` mode or ultra-narrow widths).
-- The footer and each Dashboard meter card independently carry up to 64 snapshot `details` rows (`view.PluginFooterDetail`). Show them after the meters in that popover only, never inline or borrowed from another view. Each has a single-line `label` (≤128 bytes) and `value` (≤64 bytes); optional row `tone` and `resetAt` follow the meter rules. For a details-only footer, show a neutral trigger without a percentage unless `popover` is `none`.
-- Both accept `popover`: `hover` previews on hover and allows click/tap to pin; `click` opens only on click/tap; `none` disables the popover. Opening, pinning, scrolling and dismissing are local; never call the plugin or request data.
+- Each meter is `{"label","short"?,"logo"?,"percent","tone"?,"resetAt"?}`. There are at most 8 meters in the footer. `percent` is 0–100 and `tone` is empty, `"warning"` or `"danger"`. Optional `logo` is a trusted symbolic presentation asset reference (`[a-z0-9][a-z0-9-]{0,31}`, never raw SVG or a URL); Web clients resolve only locally bundled artwork on compact footer readouts (neutral logo above percentage) and detail popovers (omitting unknown or absent logos and falling back to a neutral gauge icon), while TUI renders `short` before the percentage in compact mode when present (and omits `short` in `minimal` mode or ultra-narrow widths).
+- The footer carries up to 64 snapshot `details` rows (`view.PluginFooterDetail`). Show them after the meters in that popover only, never inline or borrowed from another view. Each has a single-line `label` (≤128 bytes) and `value` (≤64 bytes); optional row `tone` and `resetAt` follow the meter rules. For a details-only footer, show a neutral trigger without a percentage unless `popover` is `none`.
+- The footer accepts `popover`: `hover` previews on hover and allows click/tap to pin; `click` opens only on click/tap; `none` disables the popover. Opening, pinning, scrolling and dismissing are local; never call the plugin or request data.
 - Use `titleZh` in Chinese UIs when present. Color meters only by `tone`. `resetAt` is in Unix milliseconds; calculate reset time using the daemon's clock.
-- If the footer is absent, show nothing there. The daemon builds the quota footer independently of plugin sidebar items. Plugins do not compete for the footer. A details-only footer can appear without a Dashboard `quota` card. Render each snapshot as supplied; do not fall back to `usage.plans`.
+- If the footer is absent, show nothing there. The daemon builds the quota footer independently of plugin sidebar items. Plugins do not compete for the footer. Render each snapshot as supplied; do not fall back to `usage.plans`.
 
 **Replace items and footer together.** `plugins.sidebarChanged` sends the whole state to every authenticated connection. It carries `{"items":[...]}` plus the optional `footer`; `{"items":[]}` clears the list (never a bare array), and an omitted `footer` clears the footer. The daemon can coalesce rapid updates but always sends the final state. An event received after the `daemon.info` reply supersedes it.
 
@@ -572,7 +566,7 @@ Each `proto.PluginInfo` has `id` and the following settings and status:
 
 **Enable or disable a plugin.** `plugins.setEnabled` (for example `{"id":"todo","enabled":true}`) sets a target state; it is not a toggle and `enabled` is required. It affects every client, never installs missing sources and accepts no paths, sources or other settings. The daemon updates `plugins` in its own `mogud.json`, then starts or stops only that plugin, leaving other VMs running. The reply is the updated `PluginList`.
 
-**Refresh and recover.** Plugin changes, reloads and changes to the built-in quota switch can send `plugins.changed` to every authenticated connection. Refetch `plugins.list` if displaying it. When the event contains a `widgets` array, replace `daemon.info.pluginWidgets` in full. An empty array clears registrations. An omitted field leaves them unchanged. If the outcome of a change is unknown, refetch the list and avoid automatic retries.
+**Refresh and recover.** Plugin changes and reloads can send `plugins.changed` to every authenticated connection. Quota settings use `usage.settingsChanged`. Refetch `plugins.list` if displaying it. When the event contains a `widgets` array, replace `daemon.info.pluginWidgets` in full. An empty array clears registrations. An omitted field leaves them unchanged. If the outcome of a change is unknown, refetch the list and avoid automatic retries.
 
 ### Backend tool settings
 
@@ -600,7 +594,7 @@ All three return the full `proto.UsageSettings`: `available` indicates whether s
 
 Each `proto.UsageSource` has `instanceId`, `provider`, `item`, a display-only `label` and its own `enabled` (on by default). Copy the exact triple from the current list; never match labels or invent items. The directory contains reported items, not provider defaults. It can include previously discovered items while polling is stopped. A failed read clears live values but retains the directory; a successful report replaces that group's items, even with an empty list.
 
-The daemon polls by `(instanceId, provider)`. For example, Pi and native Codex logins for `openai-codex` are separate groups, while Claude and Fable on one Pi instance share an `anthropic` group. When enabled and available, built-in tracking requests a group for discovery when it has no known items, or while any known item is enabled. Disabling one item filters it out of the built-in footer and Dashboard, not the upstream response. Disabling every known item stops demand for that group from tracking. A direct `usage.plans` subscription independently requests **all** groups, without these filters. Neither Dashboard nor sidebar rendering requires a direct subscription.
+The daemon polls by `(instanceId, provider)`. For example, Pi and native Codex logins for `openai-codex` are separate groups, while Claude and Fable on one Pi instance share an `anthropic` group. When enabled and available, built-in tracking requests a group for discovery when it has no known items, or while any known item is enabled. Disabling one item filters it out of the built-in footer, not the upstream response. Disabling every known item stops demand for that group from tracking. A direct `usage.plans` subscription independently requests **all** groups, without these filters. Sidebar rendering does not require a direct subscription.
 
 **Validation and recovery.** Send exactly the fields shown, with a boolean `enabled`. Missing, duplicate, extra, mis-cased or mistyped fields and unknown source triples give `bad_request`. `instanceId` and `provider` match `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; `item` matches `[A-Za-z0-9._-]{1,96}`. Writes can return `unavailable` when tracking is disabled by the daemon, or `backend` on a save failure. Source validation comes first: an unlisted triple still gives `bad_request`. At most eight usage settings calls may be pending per connection; excess calls return `busy`. If the outcome is unclear, reread instead of replaying a write.
 
@@ -656,12 +650,12 @@ The protocol is a public contract for third-party clients:
 
 - **Presentation state is yours:** which sessions are open as tabs, drafts not sent yet, scroll positions, layout, theme and other preferences. The daemon does not track them.
 - **Everything else comes from the daemon over the protocol.** A client never reads files on the daemon host and never starts agents. It may run on a different machine, and the official client works the same way.
-- **A device credential is powerful.** Anyone holding it can make the daemon run the agent and its tools (read and write files, run commands) as the daemon user. Store it like a password, and do not log it or put it in URLs that end up in logs. Dashboard subscribers also see aggregate statistics for every project on the daemon host.
+- **A device credential is powerful.** Anyone holding it can make the daemon run the agent and its tools (read and write files, run commands) as the daemon user. Store it like a password, and do not log it or put it in URLs that end up in logs.
 - **No built-in TLS, but encrypted WebSockets.** The daemon listens on loopback and, optionally, on literal private IPv4 addresses; every TCP WebSocket uses the [encrypted transport](#transport-encryption). Use a trusted TLS reverse proxy (`wss://`) or an SSH tunnel across the internet, and pair the client.
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `11` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `12` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |
@@ -680,8 +674,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Dialogs & questionnaires](#5-answer-dialogs) | `session.dialog` |
 | [Leave](#6-leave) | `session.unsubscribe`, `session.close` |
 | [Fork](#7-fork-from-a-turn) | `session.fork` |
-| [Dashboard](#other-subscriptions-and-data) | `dashboard.subscribe`, `dashboard.unsubscribe` |
-| [Plugin commands](#plugin-commands-and-dashboard-cards) | `plugins.run` |
+| [Plugin commands](#plugin-commands-and-sidebar-cards) | `plugins.run` |
 | [Card actions](#plugin-card-actions) | `plugins.act` |
 | [Summaries](#session-summaries) | `session.summary` |
 | [Plugin settings](#plugin-settings) | `plugins.list`, `plugins.setEnabled`, `plugins.reload` |
@@ -692,9 +685,8 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | Audience | Events |
 | --- | --- |
 | All connections | [`sessions.live`, `sessions.changed`, `projects.changed`](#1-discover), [`usage.settingsChanged`](#plan-usage-settings), [`backend.toolsChanged`](#backend-tool-settings) |
-| All connections (plugins) | [`plugins.commandsChanged`](#plugin-commands-and-dashboard-cards), [`plugins.sidebarChanged`](#plugin-sidebar-and-footer), [`plugins.summaryChanged`](#session-summaries), [`plugins.changed`](#plugin-settings) |
+| All connections (plugins) | [`plugins.commandsChanged`](#plugin-commands-and-sidebar-cards), [`plugins.sidebarChanged`](#plugin-sidebar-and-footer), [`plugins.summaryChanged`](#session-summaries), [`plugins.changed`](#plugin-settings) |
 | Session subscribers | [`session.patch`](#3-subscribe-and-follow), [`session.operationChanged`](#routed-submissions), [`session.notify`, `session.editor`](#5-answer-dialogs), [`session.closed`](#6-leave) |
-| Dashboard subscribers | [`dashboard.changed`](#other-subscriptions-and-data) |
 | Usage / account subscribers | [`usage.changed`, `accounts.changed`](#other-features-and-compatibility) |
 
 [Error codes](#errors): `bad_request`, `conflict`, `unknown_method`, `not_found`, `busy`, `read_only`, `backend`, `unknown`, `internal`, `unavailable`

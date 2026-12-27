@@ -19,7 +19,6 @@ import (
 // unused draft never creates a session file. The snapshot is the daemon's;
 // everything else is local and survives reconnects.
 type tab struct {
-	home         bool // Home uses the local draft's project context, never a daemon session.
 	activeHidden bool // retain the local tab and any unsent input, but omit its card
 	order        activeOrder
 	summary      *proto.SessionInfo // unopened card; nil for transcript tabs
@@ -44,7 +43,6 @@ type tab struct {
 	projectCwd                                    string                           // owning project of a linked draft
 
 	explicit      bool // independent card (session, creation or recovered input)
-	slashInput    bool // temporary Home command editor, never the New composer
 	draftThinking string
 	draftSummary  *summaryPrefs
 	draftNotice   *toast
@@ -70,7 +68,6 @@ type tab struct {
 	cache                       render.TranscriptCache
 	doc                         render.Document
 	docWidth                    int
-	dashOffset                  int // dashboard scroll (dashboard.go)
 	// scrollbarUntil shows the transcript scrollbar after a manual scroll
 	// (transcript_scrollbar.go).
 	scrollbarUntil     time.Time
@@ -197,11 +194,11 @@ func (t *tab) freeDraft() bool {
 		len(t.unsent)+len(t.uncertain)+len(t.operations) == 0
 }
 
-// New and the temporary Home command input don't own an open card.
+// The shared New session editor doesn't own an open card.
 func (t *tab) unlisted() bool { return !t.explicit && t.freeDraft() }
 
 func (s *daemonScope) newEditor() *tab {
-	return firstMatch(s.tabs, func(t *tab) bool { return t.unlisted() && !t.slashInput })
+	return firstMatch(s.tabs, func(t *tab) bool { return t.unlisted() })
 }
 
 // Only actual composer input counts as a draft (images require [imageN] markers in the editor).

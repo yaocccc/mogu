@@ -16,7 +16,6 @@ func treeFixture(t *testing.T) (*Model, *fakeDaemon) {
 	t.Helper()
 	m, d := modelFixture(t)
 	m.setLanguage("en")
-	m.cur.home = false
 	seedDraft(m)
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{RouteID: "m1", BackendID: "pi", Model: "m1", Available: true, Images: true}}}, nil))
 	d.on(proto.MethodWorktreesList, func(proto.Frame) (any, *proto.Error) {
@@ -103,6 +102,35 @@ func TestDraftWorktreeClick(t *testing.T) {
 		return
 	}
 	t.Fatal("draft Git status not rendered")
+}
+
+func TestDraftWorktreePopulatedClick(t *testing.T) {
+	for _, input := range []string{"keep ", "/worktree"} {
+		t.Run(input, func(t *testing.T) {
+			m, _ := treeFixture(t)
+			a := m.cur
+			typeText(t, m, input)
+			want := input
+			if input != "/worktree" {
+				stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
+				press(t, m, pasteKey(m))
+				want += "[image1]"
+			}
+			m.git.cwd, m.git.status = a.cwd, &view.GitStatus{Branch: "main"}
+			checkGeometry(t, m, 106, 36)
+			r := m.lay.draftWorktree
+			require.That(t, m.lay.draftProject.w > 0 && r.w > 0, r)
+			clickAt(t, m, m.lay.mainX+r.x, r.y)
+			require.That(t, m.top() != nil && m.top().tag == "worktree")
+			press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+			require.That(t, m.cur == a && a.cwd == "/trees/one" && a.editor.Value() == want, a.editor.Value())
+			if input != "/worktree" {
+				require.That(t, len(a.images) == 1 && a.images[0] == imgA)
+				a.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
+				require.That(t, a.editor.Value() == input, a.editor.Value())
+			}
+		})
+	}
 }
 
 func TestDraftWorktreeGuard(t *testing.T) {
@@ -211,14 +239,12 @@ func TestDraftWorktreeRejectedWithNewInput(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestDraftWorktreeHomeSlash(t *testing.T) {
+func TestDraftWorktreeWithInput(t *testing.T) {
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	a := m.cur
 	a.setDraft("unsent")
-	drain(t, m, m.goHome())
-	typeText(t, m, "/worktree")
-	press(t, m, key(tea.KeyEnter))
+	drain(t, m, m.openDraftTree(""))
 	require.That(t, m.cur == a && a.editor.Value() == "unsent" && m.top() != nil)
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, a.cwd == "/project" && a.editor.Value() == "unsent")
@@ -248,25 +274,33 @@ func TestDraftWorktreeNavigation(t *testing.T) {
 	m.setDraftCwd("/trees/one")
 	require.That(t, m.cur == a && a.cwd == "/trees/one" && a.projectCwd == "")
 	m.setDraftCwd("/project")
-	drain(t, m, m.goHome())
-	require.That(t, m.cur == a && a.home)
 	drain(t, m, m.newDraft())
-	require.That(t, m.cur == a && !a.home && a.cwd == "/project" && a.projectCwd == "" && a.editor.Value() == "keep [image1]" && len(a.images) == 1 && a.images[0] == imgA)
+	require.That(t, m.cur == a && a.unlisted() && a.cwd == "/project" && a.projectCwd == "" && a.editor.Value() == "keep [image1]" && len(a.images) == 1 && a.images[0] == imgA)
+	// The mouse selector is available, but the command still rejects attachments.
+	m.git.cwd, m.git.status = a.cwd, &view.GitStatus{Branch: "main"}
+	m.View()
+	require.That(t, m.lay.draftWorktree.w > 0)
+	drain(t, m, m.openDraftTree(""))
+	require.That(t, m.top() == nil && m.tree == nil && a.cwd == "/project" && a.editor.Value() == "keep [image1]" && a.images[0] == imgA)
+	a.clearImages()
+	a.setDraft("")
 	open := func() {
-		drain(t, m, m.goHome())
-		typeText(t, m, "/worktree")
-		press(t, m, key(tea.KeyEnter))
+		m.git.cwd, m.git.status = a.cwd, &view.GitStatus{Branch: "main"}
+		m.View()
+		r := m.lay.draftWorktree
+		require.That(t, r.w > 0)
+		clickAt(t, m, m.lay.mainX+r.x, r.y)
 		require.That(t, m.cur == a && m.top() != nil && m.top().tag == "worktree")
 	}
 	open()
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	require.That(t, a.cwd == "/trees/one" && a.editor.Value() == "keep [image1]")
+	require.That(t, a.cwd == "/trees/one")
 	open()
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, a.cwd == "/trees/one")
 	open()
 	press(t, m, key(tea.KeyEnter))
-	require.That(t, a.cwd == "/project" && a.draftOnly() && a.editor.Value() == "keep [image1]" && len(a.images) == 1 && a.images[0] == imgA)
+	require.That(t, a.cwd == "/project" && a.draftOnly())
 }
 
 func TestDraftWorktreeSwitchRefresh(t *testing.T) {
@@ -470,4 +504,10 @@ func TestDraftWorktreeDeliveryIsolation(t *testing.T) {
 	require.That(t, m.cur == next && next.editor.Value() == "later" && len(next.images) == 0)
 	require.That(t, len(sessionTabs(m)) == 1 && sessionTabs(m)[0] == origin)
 	noQueuedRequest(t, d)
+
+	// The recovered card must not offer a picker that would retarget New.
+	press(t, m, key('1', tea.ModCtrl))
+	require.That(t, m.cur == origin && m.newEditor() == next)
+	mustContain(t, m, origin.cwd)
+	require.That(t, m.lay.draftProject.w == 0, m.lay.draftProject)
 }

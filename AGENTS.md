@@ -1,6 +1,6 @@
 # Mogu Agent 开发上下文
 
-Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与会话状态，TUI（`mogu`）、Web（`web/`）及第三方客户端均通过公开 WebSocket JSON 协议（RPC v11）连接。核心保持小而清晰，详细信息按需查阅对应权威文档。
+Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与会话状态，TUI（`mogu`）、Web（`web/`）及第三方客户端均通过公开 WebSocket JSON 协议（RPC v12）连接。核心保持小而清晰，详细信息按需查阅对应权威文档。
 
 ## 按任务查阅
 
@@ -32,7 +32,7 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 - **子会话派发：** Pi 与 Codex 复用写者 MCP 授权；`delegatedBy` 独立于分叉的 `parentLogicalId`，只允许一层，不得脱离。服务端核验直属关系，子会话的派发工具仅 `send_message`；中断必须命中当前派发的 `operationId`，不得误停后续用户轮次。
 - **问卷与本机 MCP（`ask_question`）：** Pi、Codex 与 Antigravity CLI 复用 `internal/daemon/backend/questionnaire` 的通用 `Form` 状态机；单一按需启动的 `127.0.0.1:0` `/mcp` 监听校验 `Host`、拒绝 `Origin`、每写者独立 Bearer Token 并在退出时撤销（Pi 与 Codex 保留本机 MCP 注入，Codex MCP 审批仅一次性授权、不透传持久化 `_meta`；Codex 同时支持原生 `item/tool/requestUserInput`，Antigravity CLI 使用原生 ACP `elicitation/create` 且不注入 Mogu MCP）。会话信任、目录信任与 `trustAll` 绝不代答任何后端的普通问卷。
 - **数据边界与安全：** Mogu 自有数据仅放[状态目录](docs/configuration.zh-CN.md#状态目录与安全)（`0700`）；`daemon.json`、`token`、`paired-devices.json`（含可冒充 daemon 的验证哈希）、`plugins/config.json`、`daemon-tokens.json` 为 `0600`，所有凭据与哈希绝不进日志或错误。不自动安装扩展、改写 Pi/Codex/Antigravity CLI 设置、复制凭据、代用户登录、扩大权限或默认批准对话框。
-- **传输与渲染净化：** 已认证客户端具备 daemon 宿主用户权限，默认仅监听回环地址（或显式私网 IPv4）。TCP 的 `/ws`（`mogu.noise.v1, mogu.rpc.v11`）与 `/pair`（`mogu.noise.v1`）必须走 `internal/secure`，禁止回退明文，禁止因未认证的 `4401` 删除凭据。所有后端与插件文本渲染前必须净化 ANSI 与控制字符。
+- **传输与渲染净化：** 已认证客户端具备 daemon 宿主用户权限，默认仅监听回环地址（或显式私网 IPv4）。TCP 的 `/ws`（`mogu.noise.v1, mogu.rpc.v12`）与 `/pair`（`mogu.noise.v1`）必须走 `internal/secure`，禁止回退明文，禁止因未认证的 `4401` 删除凭据。所有后端与插件文本渲染前必须净化 ANSI 与控制字符。
 
 ## 扩展入口
 

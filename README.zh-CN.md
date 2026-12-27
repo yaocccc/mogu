@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`），构建两个程序：
 
-- **`mogud`**：daemon。负责管理 Pi RPC、原生 Codex App Server 与 Antigravity CLI（`agy acp`）进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v11）。
+- **`mogud`**：daemon。负责管理 Pi RPC、原生 Codex App Server 与 Antigravity CLI（`agy acp`）进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v12）。
 - **`mogu`**：终端界面，纯协议客户端。不读 daemon 主机文件，也不启动 agent，本机与远程连接方式一致。
 
 ## 环境要求
@@ -97,7 +97,7 @@ npm run dev
 
 - **持久多会话工作区：** 多标签会话、流式 Markdown、工具卡片、直接发送（支持运行中注入）、中止与按轮[分叉](docs/guide.zh-CN.md#从此轮分叉)。客户端断开不会中断运行中的任务，多端可同时跟随同一会话。
 - **同级多后端路由：** 在 `/model` 本地选择模型、思考档位与下一轮的原生 Codex 速度。会话固定归属一个实例；换实例须用 `/handoff` 准备含脱敏 Markdown [交接节选](docs/configuration.zh-CN.md#选择后端)的独立草稿，核对后显式发送。
-- **统一 Dashboard 与多机追踪：** 「概览」卡片汇总今日统计、活动热力图和近 7 天 Token 用量；另有内置[套餐额度](docs/configuration.zh-CN.md#套餐额度与账号)（默认关闭），以及[启动时关注](docs/configuration.zh-CN.md#启动时关注)的各主机实时会话。
+- **多机追踪与额度：** 内置[套餐额度](docs/configuration.zh-CN.md#套餐额度与账号)（默认关闭），以及[启动时关注](docs/configuration.zh-CN.md#启动时关注)的各主机实时会话。
 - **交互对话框与统一问卷：** 在 TUI 和 Web 响应后端审批、输入及单题/多步[交互问卷](docs/guide.zh-CN.md#问卷与对话框)（Pi MCP `ask_question`、Codex 原生 `request_user_input` 与 Antigravity CLI 原生 ACP 表单；多端先答先得）。
 - **可扩展 Lua 插件与声明式工具视图：** 显式启用的 daemon 侧 [Lua 插件](docs/plugins.zh-CN.md)（共享 Todo、`/context`、提示词模板、[Telegram 通知](docs/notifications.zh-CN.md)与声明式[工具视图及 Worker](docs/tool-views.zh-CN.md)），TUI 与 Web 原生共享渲染。
 - **桌面与移动 Web 客户端：** 响应式抽屉布局、助手回复文件原地预览与各端独立本地偏好。
@@ -125,7 +125,7 @@ npm run dev
 
 | 方向 | 现状 | 目标 |
 | --- | --- | --- |
-| 更多客户端 | TUI 与 Web 共用[协议 v11](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 并探索 Android 等客户端，与第三方客户端保持同等能力 |
+| 更多客户端 | TUI 与 Web 共用[协议 v12](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 并探索 Android 等客户端，与第三方客户端保持同等能力 |
 | 插件系统 | 试用：显式启用的 Lua 插件支持事件、命令、状态、卡片、摘要与[声明式工具视图](docs/tool-views.zh-CN.md) | 扩展安全的插件集成与界面块能力 |
 | 更多后端 | Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）同级接入 `driver.Driver` | 扩展 Antigravity CLI 可选能力（见[遗留问题与验收条件](docs/testing.zh-CN.md#遗留问题与验收条件)），并在保持协议兼容的前提下评估 Claude Code 等其他后端 |
 | 多机与中继 | 多机侧栏、启动时关注、私网/SSH/TLS 代理直连 | 丰富的跨 daemon 视图与经认证的中继转发 |
@@ -134,7 +134,7 @@ npm run dev
 
 | 角色 / 想做什么 | 从这里开始 |
 | --- | --- |
-| **日常使用（TUI）** | [使用指南](docs/guide.zh-CN.md)（Dashboard、侧栏、`/model`、快捷键、命令、`tui.json`） |
+| **日常使用（TUI）** | [使用指南](docs/guide.zh-CN.md)（新会话、侧栏、`/model`、快捷键、命令、`tui.json`） |
 | **浏览器客户端** | [Web 指南](web/README.md#简体中文)（启动、配对、移动布局、文件预览、Web 开发） |
 | **配置与运维** | [配置与运维](docs/configuration.zh-CN.md)（选后端、`mogud.json`、CLI 参数、配对、SSH/私网、额度、systemd、备份、排障） |
 | **插件、Worker 与通知** | [Lua 插件](docs/plugins.zh-CN.md) · [工具视图与 Worker](docs/tool-views.zh-CN.md) · [Telegram 通知](docs/notifications.zh-CN.md) |

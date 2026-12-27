@@ -33,7 +33,7 @@ func Compile(plugin string, raw []byte) (*Template, error) {
 	return CompileKind(plugin, "card", raw)
 }
 
-// CompileUsage validates an independent live and/or final usage projection.
+// CompileUsage validates an independent live usage projection.
 func CompileUsage(plugin string, raw []byte) (*Template, error) {
 	return CompileKind(plugin, "usage", raw)
 }
@@ -61,7 +61,7 @@ func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 	case "summary":
 		required = "card"
 	case "usage":
-		required, optional = "each index", "batch live final"
+		required, optional = "each index live", "batch"
 	default:
 		return nil, errors.New("invalid tool view kind")
 	}

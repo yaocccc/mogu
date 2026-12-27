@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
@@ -158,9 +157,6 @@ func InstallTailGate(s *Server) func() (waiting <-chan struct{}, release func())
 	}
 }
 
-// DashboardScanner replaces the Dashboard's history scan.
-type DashboardScanner = func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, error)
-
 // SetModelProbeBudgets overrides the route catalog probe deadlines for a test.
 func SetModelProbeBudgets(t *testing.T, probe, selected time.Duration) {
 	t.Helper()
@@ -169,16 +165,4 @@ func SetModelProbeBudgets(t *testing.T, probe, selected time.Duration) {
 	t.Cleanup(func() {
 		modelProbeBudget, selectedModelProbeBudget = oldProbe, oldSelected
 	})
-}
-
-// SetDashboard replaces the scan (nil keeps the real one), the clock (nil
-// keeps time.Now) and the rescan interval for servers created afterwards.
-// Restore after those servers are closed.
-func SetDashboard(scan DashboardScanner, clock func() time.Time, interval time.Duration) (restore func()) {
-	oldScan, oldClock, oldInterval := dashboardScanner, dashboardClock, dashboardInterval
-	dashboardScanner, dashboardInterval = scan, interval
-	if clock != nil {
-		dashboardClock = clock
-	}
-	return func() { dashboardScanner, dashboardClock, dashboardInterval = oldScan, oldClock, oldInterval }
 }

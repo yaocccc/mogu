@@ -20,7 +20,6 @@ export interface SavedDraft {
 export interface SavedViews {
   logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
   viewed?: string
-  draftViewed?: boolean
   v: 3
   drafts: Record<string, SavedDraft>
 }
@@ -84,7 +83,6 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
       })
       .slice(0, MAX_SAVED_DRAFTS) : [],
     viewed: str(o.viewed),
-    draftViewed: o.draftViewed === true || undefined,
     drafts: draftsOf(o.drafts, allOwners),
   }
 }

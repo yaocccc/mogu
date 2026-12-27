@@ -112,10 +112,10 @@ func TestSidebarRecentWindow(t *testing.T) {
 			sessions[n-1].Name = "last"
 			l := SidebarGeometry(height, ctx)
 			rows := sidebarRows(sessions, zhTheme(), 30, height, ctx)
-			require.That(t, l.HistoryCount == min(n, height-7) && l.HistoryOffset == n-l.HistoryCount, l)
+			require.That(t, l.HistoryCount == min(n, height-6) && l.HistoryOffset == n-l.HistoryCount, l)
 			require.That(t, strings.Contains(rows[l.HistoryStart+l.HistoryCount-1], "last"), l)
 			require.That(t, strings.Contains(strings.Join(rows, ""), "┃") == (n > l.HistoryCount), l)
-			require.That(t, l.HistoryStart == 5 && l.NewRow == 2 && l.UsageRow == height-1, l)
+			require.That(t, l.HistoryStart == 4 && l.NewRow == 2 && l.UsageRow == height-1, l)
 		}
 	}
 }
@@ -156,7 +156,7 @@ func TestSidebarHistoryViewport(t *testing.T) {
 	ctx := SidebarContext{RowCount: len(sessions), HistoryOffset: 99}
 	for _, width := range []int{1, 4, 12, 32} {
 		layout := SidebarGeometry(8, ctx)
-		if layout.HistoryOffset != 2 || layout.HistoryCount != 4 { // the footer takes the last row
+		if layout.HistoryOffset != 1 || layout.HistoryCount != 5 { // the footer takes the last row
 			t.Fatal("offset not clamped")
 		}
 		raw := sidebarText(sessions, theme, width, 8, ctx)
@@ -168,12 +168,12 @@ func TestSidebarHistoryViewport(t *testing.T) {
 			painted := strings.Split(raw, "\n")
 			for i := range layout.HistoryCount {
 				lit := strings.Contains(painted[layout.HistoryStart+i], cardBackground(theme))
-				require.Thatf(t, lit == (i == 3), "unexpected hover at viewport row %d", i)
+				require.Thatf(t, lit == (i == 4), "unexpected hover at viewport row %d", i)
 			}
-			require.That(t, strings.HasPrefix(rows[layout.HistoryStart], "   third") && strings.HasPrefix(rows[layout.HistoryStart+3], "   sixth") && !strings.Contains(ansi.Strip(raw), "second"), "viewport ordinal or offset mismatch")
-			require.That(t, strings.HasSuffix(rows[layout.HistoryStart], "│") && strings.HasSuffix(rows[layout.HistoryStart+3], "┃"), "scrollbar does not indicate bottom position")
+			require.That(t, strings.HasPrefix(rows[layout.HistoryStart], "   second") && strings.HasPrefix(rows[layout.HistoryStart+4], "   sixth") && !strings.Contains(ansi.Strip(raw), "first"), "viewport ordinal or offset mismatch")
+			require.That(t, strings.HasSuffix(rows[layout.HistoryStart], "│") && strings.HasSuffix(rows[layout.HistoryStart+4], "┃"), "scrollbar does not indicate bottom position")
 		}
-		require.That(t, width != 12 || strings.Contains(rows[layout.HistoryStart+3], "…"), "long history name not truncated")
+		require.That(t, width != 12 || strings.Contains(rows[layout.HistoryStart+4], "…"), "long history name not truncated")
 	}
 }
 
@@ -189,14 +189,13 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 		for _, row := range rows {
 			require.Thatf(t, ansi.StringWidth(row) == 32, "bad width: %q", row)
 		}
-		require.That(t, layout.HistoryCount == Variant(height == 1, 0, Variant(height == 12, 5, 6)), layout)
+		require.That(t, layout.HistoryCount == Variant(height == 1, 0, 6), layout)
 		require.That(t, strings.Contains(strings.Join(rows, "\n"), "sixth") == (layout.HistoryCount == 6), "expanded recent viewport")
 		if layout.NewRow >= 0 && layout.NewRow < height-1 {
-			require.That(t, layout.HomeRow < layout.HistoryStart && strings.Contains(rows[layout.NewRow], "+ New"), "geometry differs from rendering")
+			require.That(t, layout.NewRow < layout.HistoryStart && strings.Contains(rows[layout.NewRow], "+ New"), "geometry differs from rendering")
 			for i := 0; i < layout.HistoryCount; i++ {
 				require.That(t, strings.Contains(rows[layout.HistoryStart+i], sessions[i].Name), "history row mismatch")
 			}
-			require.That(t, layout.HomeRow == layout.NewRow+1 && strings.Contains(rows[layout.HomeRow], "Home"), "navigation must precede history")
 		}
 		require.That(t, strings.Count(strings.Join(rows, "\n"), "▎") == Variant(layout.HistoryCount == 6, 1, 0), "selected session should highlight only in its own row")
 	}
