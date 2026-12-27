@@ -1026,6 +1026,12 @@ func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
 	escJSON := []byte(`{"k\u202e":"v\u001b[32mgreen\u001b[0m\u202e"}`)
 	require.That(t, string(store.SanitizeJSON(escJSON, 4096)) == `{"k":"vgreen"}`, string(store.SanitizeJSON(escJSON, 4096)))
 
+	// Cleaning a string must not round large integer arguments.
+	args := []byte(`{"id":9007199254740993,"name":"猫\u202e"}`)
+	cleanArgs := store.SanitizeJSON(args, 4096)
+	require.That(t, string(cleanArgs) == `{"id":9007199254740993,"name":"猫"}`, string(cleanArgs))
+	require.That(t, store.SanitizeJSON(append(args, ' ', '0'), 4096) == nil)
+
 	// Key > 256 bytes is truncated via slow path.
 	longKey := strings.Repeat("a", 300)
 	longKeyJSON := []byte(`{"` + longKey + `":"ok"}`)
