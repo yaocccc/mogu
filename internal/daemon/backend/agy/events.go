@@ -63,11 +63,15 @@ func (p *turnProjector) frame() *driver.LiveFrame {
 	if len(p.items) < p.outputIdx {
 		return nil
 	}
-	return &driver.LiveFrame{
+	frame := &driver.LiveFrame{
 		Items:        slices.Clone(p.items),
 		MessageCount: p.outputIdx,
 		PromptDigest: p.prompt,
 	}
+	if p.rpc != nil {
+		p.rpc.final = frame
+	}
+	return frame
 }
 
 func liveTail(s string, limit int) string {

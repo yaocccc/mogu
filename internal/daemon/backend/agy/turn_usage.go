@@ -16,6 +16,7 @@ type promptState struct {
 	replied  chan struct{}
 	afterSeq uint64 // published by closing replied
 	latest   *driver.RequestUsage
+	final    *driver.LiveFrame
 }
 
 func parseTurnUsage(raw json.RawMessage) *driver.RequestUsage {

@@ -72,7 +72,7 @@ func TestOverlapWireBoundary(t *testing.T) {
 			require.That(t, two.Usage != nil && two.Usage.Input == 30 && two.Usage.Output == 10, two)
 			require.That(t, len(b.events) == 3, len(b.events))
 			before, after, usage := <-b.events, <-b.events, <-b.events
-			require.That(t, before.OperationID == "a" && before.Live.Items[1].Text == "before", before)
+			require.That(t, before.OperationID == "a" && before.Live.Items[1].Text == "before" && one.Final == before.Live, before)
 			require.That(t, after.OperationID == "b" && after.Live.Items[1].Text == "after" && usage.OperationID == "b", after, usage)
 		})
 	}

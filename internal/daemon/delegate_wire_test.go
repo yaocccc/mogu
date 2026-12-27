@@ -5,6 +5,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,8 +59,12 @@ func TestDelegateListReroutedModel(t *testing.T) {
 func TestPiMCPDelegateCodex(t *testing.T) {
 	const description = "Check changes independently"
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
+		cfg.BackendConfigs = append(cfg.BackendConfigs, daemon.BackendConfig{
+			ID: "agy", Driver: "agy", Enabled: true, Bin: fakeAgyScript(t), Root: filepath.Join(t.TempDir(), ".gemini", "antigravity-cli"),
+		})
 		cfg.Delegates = map[string]daemon.DelegateProfile{
 			"review": {Backend: "cx", Model: "codex-fixture", Description: description},
+			"stream": {Backend: "agy", Model: "gemini-4-neon", Description: "Stream a reply"},
 		}
 	})
 	// Hold each child turn on a native approval. The MCP call must return a
@@ -78,7 +83,7 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 		Properties map[string]struct{ Enum []string }
 	}
 	require.NoError(t, json.Unmarshal([]byte(stringify(create.InputSchema)), &schema))
-	require.That(t, slices.Equal(schema.Properties["profile"].Enum, []string{"review"}) && strings.Contains(stringify(create), description), create)
+	require.That(t, slices.Equal(schema.Properties["profile"].Enum, []string{"review", "stream"}) && strings.Contains(stringify(create), description), create)
 
 	call := func(name string, args map[string]string, out any) {
 		t.Helper()
@@ -139,4 +144,26 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 	require.That(t, row.LogicalID == child.LogicalID && row.Title == "Reviewer" && row.Model == "codex-fixture" && row.Cwd == e.root && row.Status != "", row)
 	last := row.LastDispatch
 	require.That(t, last.OperationID == second.OperationID && last.State == "completed" && strings.Contains(last.Summary, "fixture answer"), last)
+
+	// AGY sends cumulative frames with separate thinking, not a finished display message.
+	var agy proto.OperationStatus
+	call("create_subagent", map[string]string{"profile": "stream", "title": "Worker", "prompt": "stream"}, &agy)
+	e.await(t, agy.OperationID, "completed")
+	waitFor(t, 5*time.Second, "AGY parent notification", func() bool { return commands(t, e.root, "prompt") >= 5 })
+	_, inputs = e.piCalls(t)
+	require.That(t, len(inputs) == 5, inputs)
+	list.Subagents = nil
+	call("list_subagents", map[string]string{}, &list)
+	want := fmt.Sprintf("[Subagent %s · operation %s · completed]\nhello world!", agy.LogicalID, agy.OperationID)
+	for _, row := range list.Subagents {
+		if row.LogicalID == agy.LogicalID {
+			last := row.LastDispatch
+			require.That(t, last.OperationID == agy.OperationID && last.State == "completed", last)
+			if inputs[4] != want || last.Summary != "hello world!" {
+				t.Fatalf("AGY report=%q summary=%q", inputs[4], last.Summary)
+			}
+			return
+		}
+	}
+	t.Fatal("AGY child missing from list", list)
 }

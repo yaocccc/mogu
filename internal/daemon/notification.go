@@ -82,10 +82,7 @@ func (n *turnNotice) observe(e driver.Event) {
 		n.outputDigest = [sha256.Size]byte{}
 	case driver.MessageUpdated:
 		if n.captureOutput && e.Display != nil && e.Display.Finished && !e.Display.Failed {
-			n.output = notify.Clip(e.Text)
-			if n.delegatedAt != 0 {
-				n.outputDigest = reportDigest(e.Text)
-			}
+			n.setOutput(e.Text)
 		}
 	case driver.StatsUpdated:
 		if e.Display != nil && e.Display.Model != "" {
@@ -93,6 +90,13 @@ func (n *turnNotice) observe(e driver.Event) {
 		}
 	case driver.TurnEnded:
 		n.turn, n.ended = e.TurnID, true
+	}
+}
+
+func (n *turnNotice) setOutput(text string) {
+	n.output = notify.Clip(text)
+	if n.delegatedAt != 0 {
+		n.outputDigest = reportDigest(text)
 	}
 }
 

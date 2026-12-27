@@ -38,6 +38,7 @@ type RequestOutcome struct {
 	State   Delivery
 	Outcome TurnOutcome
 	Usage   *RequestUsage
+	Final   *LiveFrame // This request's final display may precede its queued live events.
 	Reason  string
 	Err     error
 }

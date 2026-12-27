@@ -178,6 +178,15 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
+		// Request settlement can overtake the writer's queued display events.
+		if n := r.notice; n != nil && n.op == j.op.ID && n.captureOutput && out.Final != nil {
+			for _, item := range slices.Backward(out.Final.Items) {
+				if item.Role == "assistant" && item.Text != "" {
+					n.setOutput(item.Text)
+					break
+				}
+			}
+		}
 		h.settleDispatch(j, "", out.Outcome)
 		if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
 			h.working.Started = time.UnixMilli(j.op.EvidenceAfter)

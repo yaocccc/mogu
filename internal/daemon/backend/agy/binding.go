@@ -612,6 +612,7 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 		State:   driver.Accepted,
 		Outcome: outcome,
 		Usage:   latest,
+		Final:   rpc.final,
 	}
 }
 
