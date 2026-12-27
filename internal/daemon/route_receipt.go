@@ -208,7 +208,7 @@ func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 // Terminal requests can overlap. Preserve independent verdicts on receipt
 // commit failure rather than overwriting a single writer-level ACK.
 func (h *handle) recordRequestOutcome(j *routeInput, outcome driver.TurnOutcome) {
-	if h.writeTerminal(j, "accepted", "", "") != nil {
+	if h.tryTerminal(j, "accepted", "", "") != nil {
 		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome})
 		return
 	}
@@ -355,8 +355,8 @@ func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnO
 		_ = h.writeTerminal(j, to, j.op.Receipt, reason)
 		return
 	}
-	if err := h.writeTerminal(j, to, j.op.Receipt, reason); err != nil {
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, receipt: turn, state: to, reason: reason, outcome: outcome})
+	if h.tryTerminal(j, to, j.op.Receipt, reason) != nil {
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistDispatch, op: j.op, receipt: turn, outcome: outcome})
 		return
 	}
 	h.finishNotice(j.op.ID, turn, outcome)

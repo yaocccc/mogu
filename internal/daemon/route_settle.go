@@ -27,6 +27,7 @@ const (
 	persistTerminal terminalKind = iota
 	readPermit                   // failed send_attempting CAS with uncertain outcome
 	persistRequest               // acceptance preceding a known terminal request verdict
+	persistDispatch              // terminal verdict before reporting to the parent
 )
 
 // Terminal evidence is independent of the native writer. Only retry the CAS,
@@ -39,6 +40,16 @@ type terminalWrite struct {
 }
 
 func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) error {
+	err := h.tryTerminal(j, state, receipt, reason)
+	if err != nil {
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, state: state, receipt: receipt, reason: reason})
+	}
+	return err
+}
+
+// Read back a possibly committed write. The caller owns the retry, including
+// any request verdict or dispatch notification that still has to follow it.
+func (h *handle) tryTerminal(j *routeInput, state, receipt, reason string) error {
 	err := h.advance(j, state, receipt, reason)
 	if err == nil {
 		return nil
@@ -49,7 +60,6 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 		h.notifyOperation(row)
 		return nil
 	}
-	h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, state: state, receipt: receipt, reason: reason})
 	return err
 }
 
@@ -103,13 +113,6 @@ func (h *handle) deferReceipt(id string, d terminalWrite) {
 	}
 }
 
-func (r *routeState) removeTerminal(id string) {
-	delete(r.terminalDebt.writes, id)
-	if len(r.terminalDebt.writes) == 0 {
-		r.terminalDebt = nil
-	}
-}
-
 func (h *handle) retryTerminal() {
 	batch := h.routes.terminalDebt
 	if batch == nil {
@@ -117,22 +120,21 @@ func (h *handle) retryTerminal() {
 	}
 	batch.retry = nil
 	for id, d := range batch.writes {
+		delete(batch.writes, id)
+		if len(batch.writes) == 0 {
+			h.routes.terminalDebt = nil
+		}
 		switch d.kind {
 		case persistRequest:
-			h.routes.removeTerminal(id)
 			h.recordRequestOutcome(&routeInput{op: d.op}, d.outcome)
+		case persistDispatch:
+			h.settleDispatch(&routeInput{op: d.op}, d.receipt, d.outcome)
 		case readPermit:
-			h.routes.removeTerminal(id)
 			if j := h.routes.sending; j != nil && j.op.ID == id {
 				h.readFailedTransition(j)
 			}
 		case persistTerminal:
-			if d.outcome != "" {
-				h.routes.removeTerminal(id)
-				h.settleDispatch(&routeInput{op: d.op}, d.receipt, d.outcome)
-			} else if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
-				h.routes.removeTerminal(id)
-			}
+			_ = h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason)
 		}
 	}
 	h.publish()

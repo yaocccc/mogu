@@ -266,6 +266,7 @@ func TestDelegateTargetedInterrupt(t *testing.T) {
 func TestDelegateSteerIsNotDispatch(t *testing.T) {
 	e := newDelegateControl(t, false)
 	op, child, d := e.start(t, "first")
+	daemon.InstallReviewFault(e.s, op.OperationID, "completed") // retry only the receipt, then report
 	edgeAnswer(e.w, child, d)
 	e.await(t, op.OperationID, "completed")
 	waitFor(t, 5*time.Second, "first completion", func() bool { return commands(t, e.root, "prompt") == 2 })
