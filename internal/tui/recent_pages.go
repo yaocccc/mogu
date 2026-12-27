@@ -149,10 +149,11 @@ func (m *Model) loadRecent(s *daemonScope, group, cursor string) tea.Cmd {
 	}
 	m.recentID++
 	p.busy, p.cursor, p.version, p.id = true, cursor, m.historyVersion, m.recentID
-	q := proto.SessionsListParams{ProjectCwd: p.root, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
+	q := proto.SessionsListParams{ProjectCwd: p.root, ByLastUser: true, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
 	r := request{method: proto.MethodSessionsList, version: p.id, group: group, cursor: cursor}
 	if s == nil {
 		if group == "" && m.startup && m.opts.Continue {
+			q.ByLastUser = false // --continue uses activity in the exact working directory.
 			q.Cwd, r.cwd = m.opts.Cwd, m.opts.Cwd
 		}
 		return m.call(r, q)

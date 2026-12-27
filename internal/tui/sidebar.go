@@ -411,10 +411,15 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			if n >= 0 && n < len(s.items) && l.HistoryCount > 0 {
 				ctx.HistoryOffset = min(n, max(l.HistoryOffset, n-l.HistoryCount+1))
 				m.side.historyOffset = ctx.HistoryOffset
-				s.items[n].row.Hovered = true
+				l.HistoryOffset = ctx.HistoryOffset
+				ctx.FocusRow = l.HistoryStart + n - l.HistoryOffset + 1
 			}
 		}
-	} else if m.side.pointerKnown && m.pointerInteractive() && !m.usageHover.shown {
+	}
+
+	// A full-screen sidebar always has keyboard focus. Its buttons still
+	// follow the pointer, independently of the focused row.
+	if m.side.pointerKnown && !m.hasOverlay() && !m.resize.dragging && !m.usageHover.shown {
 		x, y := m.side.pointerX, m.side.pointerY
 		choice, action := m.sideHit(s, l, x, y)
 		switch choice {

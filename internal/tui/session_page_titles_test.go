@@ -22,7 +22,7 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	}
 	serve("", true)
 	drain(t, m, m.history())
-	workspace := proto.SessionsListParams{}
+	workspace := proto.SessionsListParams{ByLastUser: true}
 	wantPages(t, d, workspace)
 	mustContain(t, m, "加载标题中")
 	mustNotContain(t, m, "未命名会话", "Already named", "cold.jsonl")

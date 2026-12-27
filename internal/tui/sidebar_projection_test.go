@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,6 +257,49 @@ func TestUnifiedSidebarProjectPrefix(t *testing.T) {
 	}
 }
 
+func TestUnifiedSidebarProjectAlignment(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}}
+	m.opts.SidebarByProject = true
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+	m.recent = []proto.SessionSummary{{LogicalID: "a", Name: "Saved", Cwd: "/a"}}
+	m.sideFocus, m.choice = true, sideList+1
+	screen(m)
+	_, _, l := m.sidebarLayout(m.height)
+	start, _ := m.sideContent()
+	rows := strings.Split(screen(m), "\n")
+	project, session := rows[l.HistoryStart+1], rows[l.HistoryStart+2]
+	if !strings.HasPrefix(project[start:], " Owner") || !strings.HasPrefix(session[start:], "    Saved") || strings.Contains(project, "⋯") {
+		t.Fatalf("project and session alignment with keyboard focus: %q / %q", project, session)
+	}
+}
+
+func TestSidebarFocusedProjectHover(t *testing.T) {
+	for _, width := range []int{72, 120} {
+		m, d := wideFixture(t)
+		m.update(tea.WindowSizeMsg{Width: width, Height: 25})
+		m.opts.SidebarByProject = true
+		m.projectsKnown = true
+		m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}}
+		projectDaemon(d, m.projects)
+		m.sideFocus, m.choice = true, sideList+1
+		_, layout := sideLayout(m)
+		start, inner := m.sideContent()
+		y := layout.HistoryStart + 1
+		mustNotContain(t, m, "⋯")
+		m.update(tea.MouseMotionMsg{X: start + 2, Y: y})
+		mustContain(t, m, "⋯  +")
+		m.update(tea.MouseMotionMsg{X: start + 2, Y: y - 1})
+		mustNotContain(t, m, "⋯")
+		mustContain(t, m, "+  ")
+		m.update(tea.MouseMotionMsg{X: start + inner - 5, Y: y})
+		drain(t, m, m.sidebarClick(start+inner-5, y))
+		if m.picker == nil || m.picker.more < 0 {
+			t.Fatalf("project menu did not open at width %d", width)
+		}
+	}
+}
+
 func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
 	for _, mouse := range []bool{false, true} {
 		m, d := wideFixture(t)
@@ -278,6 +322,8 @@ func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
 		draft.editor.SetValue("keep this")
 		if mouse {
 			start, width := m.sideContent()
+			m.update(tea.MouseMotionMsg{X: start + 2, Y: l.HistoryStart + 1})
+			_, choices, l = m.sidebarLayout(m.height)
 			for x := range width {
 				if render.SidebarRowActionAt(choices.items[1].row, width, x) == "add" {
 					drain(t, m, m.sidebarClick(start+x, l.HistoryStart+1))
@@ -416,6 +462,45 @@ func TestUnifiedSidebarSearchScope(t *testing.T) {
 		if p := m.findPopup("resume"); p == nil || !p.scopeAll {
 			t.Fatalf("mouse=%t: search was project-scoped", mouse)
 		}
+	}
+}
+
+func TestUnifiedSidebarLastUserOrder(t *testing.T) {
+	for _, project := range []bool{false, true} {
+		m, _ := wideFixture(t)
+		m.projects = []proto.Project{{Cwd: "/a"}}
+		m.opts.SidebarByProject = project
+		m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+		m.recent = []proto.SessionSummary{
+			{LogicalID: "b", Cwd: "/a", LastUserAt: 20, Modified: 90},
+			{LogicalID: "a", Cwd: "/a", LastUserAt: 20, Modified: 1, ParentLogicalID: "b"},
+			{LogicalID: "old", Cwd: "/a", LastUserAt: 10, Modified: 100},
+			{LogicalID: "import", Cwd: "/a", Modified: 200},
+		}
+		check := func(want ...string) {
+			t.Helper()
+			if got := activeIDs(m); !slices.Equal(got, want) {
+				t.Fatalf("project=%t: got %v, want %v", project, got, want)
+			}
+		}
+		check("a", "b", "old", "import")
+		m.running = []proto.SessionInfo{
+			{LogicalID: "old", Cwd: "/a", Session: "h1", Status: proto.StatusWorking, LastUserAt: 10},
+			{LogicalID: "new", Cwd: "/a", Session: "h2", Status: proto.StatusWaiting, LastUserAt: 30},
+			{LogicalID: "a", Cwd: "/a", Session: "h3", Status: proto.StatusWorking, LastUserAt: 5},
+		}
+		if project {
+			check("new", "a", "b", "old", "import")
+		} else {
+			check("new", "a", "old", "b", "import")
+		}
+		m.running[0].LastUserAt = 40
+		check("old", "new", "a", "b", "import")
+		// A later assistant reply changes age, not position, even on completion.
+		m.recent[0].Modified = 900
+		m.running[2].Modified = 1000
+		m.running[2].Status = proto.StatusIdle
+		check("old", "new", "a", "b", "import")
 	}
 }
 

@@ -200,8 +200,7 @@ func (c sessionColors) sessionRow(row SessionRow, width, shortCol, frame int) st
 	right := ""
 	switch row.Status {
 	case "working":
-		spin := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
-		right = workbenchStyle(string(spin[max(0, frame)%len(spin)]), c.accent, false)
+		right = workbenchStyle(loadingGlyph, c.accent, false)
 	case "input":
 		right = workbenchStyle("●", c.warning, false)
 	default:
@@ -226,6 +225,9 @@ func (c sessionColors) sessionRow(row SessionRow, width, shortCol, frame int) st
 	}
 	line, gutter := cardGutter(max(0, room-shortCol-2), row.Selected, c.accent)
 	room -= gutter
+	if row.Indented && shortCol == 0 && room >= 5 {
+		shortCol = 1
+	}
 	if shortCol > 0 && room > shortCol {
 		short := fit(oneLine(row.Short), shortCol)
 		line += workbenchStyle(short, c.muted, false) + strings.Repeat(" ", shortCol+1-ansi.StringWidth(short))

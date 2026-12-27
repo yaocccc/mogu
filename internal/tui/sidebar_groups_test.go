@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -54,9 +55,9 @@ func TestSidebarGroupPages(t *testing.T) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}, Next: q.Cursor + "x"}, nil
 	})
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{}, proto.SessionsListParams{ProjectCwd: "/a"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true}, proto.SessionsListParams{ByLastUser: true, ProjectCwd: "/a"})
 	drain(t, m, m.toggleSidebarGroup(b))
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: "/b"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, ProjectCwd: "/b"})
 	groups = m.sidebarGroups()
 	a, b, none = groups[0], groups[1], groups[2]
 	require.That(t, a.expanded && b.expanded && none.expanded)
@@ -69,16 +70,16 @@ func TestSidebarGroupPages(t *testing.T) {
 	pa, ra := m.groupRecent(a)
 	pb, rb := m.groupRecent(b)
 	require.That(t, len(ra) == 1 && pa.next == "x" && len(rb) == 2 && rb[1].Name == "/bx" && pb.next == "xx", ra, rb)
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: "/b", Cursor: "x"}, proto.SessionsListParams{ProjectCwd: "/a"}, proto.SessionsListParams{ProjectCwd: "/a", Cursor: "x"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, ProjectCwd: "/b", Cursor: "x"}, proto.SessionsListParams{ByLastUser: true, ProjectCwd: "/a"}, proto.SessionsListParams{ByLastUser: true, ProjectCwd: "/a", Cursor: "x"})
 	drain(t, m, m.moreGroup(none))
 	for _, cursor := range []string{"x", "xx", "xxx", "xxxx", "xxxxx"} {
-		wantList(t, d, proto.SessionsListParams{Cursor: cursor})
+		wantList(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: cursor})
 	}
 	pn, rows := m.groupRecent(none)
 	require.That(t, len(rows) == 0 && pn.next == "xxxxxx" && m.recentPages.next == "x" && len(m.recent) == 1)
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Next: "x", Sessions: []proto.SessionSummary{{Cwd: "/other", Name: "found"}}}, nil))
 	drain(t, m, m.moreGroup(none))
-	wantPages(t, d, proto.SessionsListParams{Cursor: "xxxxxx"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: "xxxxxx"})
 	_, rows = m.groupRecent(none)
 	require.That(t, len(rows) == 1 && rows[0].Name == "found" && pn.next == "", "repeated cursor", pn.next, rows)
 	m.lessGroup(none)
@@ -131,7 +132,7 @@ func TestSidebarGroupPromoteGuest(t *testing.T) {
 		return proto.SessionsListResult{Next: "next", Sessions: []proto.SessionSummary{{LogicalID: "id", Cwd: q.ProjectCwd}}}, nil
 	})
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true})
 	drain(t, m, m.useDaemon(m.daemonScope.item()))
 	for _, g := range []sidebarGroup{a, b} {
 		p, rows := m.groupRecent(g)
@@ -175,8 +176,8 @@ func TestSidebarGroupWatchRefresh(t *testing.T) {
 	m.watches[s.key] = watch
 	g := m.sidebarGroups()[0]
 	m.opts.SidebarByProject, m.opts.ExpandedProjects = true, []string{g.key}
-	first := proto.SessionsListParams{ProjectCwd: "/a"}
-	next := proto.SessionsListParams{ProjectCwd: "/a", Cursor: "next"}
+	first := proto.SessionsListParams{ByLastUser: true, ProjectCwd: "/a"}
+	next := proto.SessionsListParams{ByLastUser: true, ProjectCwd: "/a", Cursor: "next"}
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		if q.Cursor == "next" {
@@ -186,15 +187,19 @@ func TestSidebarGroupWatchRefresh(t *testing.T) {
 	})
 	drain(t, m, m.refreshHistory(s))
 	drain(t, m, m.moreGroup(g))
-	wantPages(t, d, proto.SessionsListParams{}, first, next)
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true}, first, next)
 	p, rows := m.groupRecent(g)
 	require.That(t, len(rows) == 1 && p.waitingStart() == 1 && m.moreGroup(g) == nil)
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		return proto.SessionsListResult{Next: "next", Sessions: []proto.SessionSummary{{Cwd: "/a", Name: "ready" + q.Cursor}}}, nil
 	})
-	drain(t, m, m.refreshHistory(s))
-	wantPages(t, d, proto.SessionsListParams{}, first, next)
+	// A new send on a watched writer refreshes both loaded cursor chains.
+	s.running = []proto.SessionInfo{{Session: "h", LogicalID: "cold", LastUserAt: 1}}
+	live := []proto.SessionInfo{{Session: "h", LogicalID: "cold", LastUserAt: 2}}
+	cmds := m.receiveWatch(watchMsg{watch: watch, conn: owner.conn, live: live})().(tea.BatchMsg)
+	drain(t, m, cmds[0]) // the other command waits for the next watch event
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true}, first, next)
 	_, rows = m.groupRecent(g)
 	require.That(t, len(rows) == 2 && rows[1].Name == "readynext" && p.waitingStart() < 0)
 	late := m.loadRecent(s, g.key, "")()

@@ -94,15 +94,17 @@ func TestSidebarHistoryActionViewport(t *testing.T) {
 func TestSidebarHeadingControls(t *testing.T) {
 	for _, row := range []SessionRow{
 		{Kind: "heading", Name: "Projects", Expanded: true, Grouping: true, Add: true},
+		{Kind: "heading", Name: "Projects", Expanded: true, Grouping: true, Add: true, Hovered: true},
 		{Kind: "project", Name: "中文项目", Actions: true, Add: true},
+		{Kind: "project", Name: "中文项目", Expanded: true, Actions: true, Add: true, Hovered: true},
 		{Kind: "project", Name: "Unassigned"},
 	} {
 		for inner := 0; inner <= 32; inner++ {
 			line := ansi.Strip(compactSessionRows([]SessionRow{row}, inner, testTheme(), 0)[0])
 			require.That(t, ansi.StringWidth(line) == inner, line)
 			if inner >= 24 {
-				require.That(t, strings.HasPrefix(line, Variant(row.Expanded, "⌄ ", "  › ")+row.Name), line)
-				require.That(t, strings.Contains(line, "+") == row.Add && strings.Contains(line, "⋯") == row.Actions && strings.Contains(line, "") == row.Grouping, line)
+				require.That(t, strings.HasPrefix(line, Variant(row.Kind == "project", " ", "")+row.Name), line)
+				require.That(t, strings.Contains(line, "+") == (row.Add && row.Hovered) && strings.Contains(line, "⋯") == (row.Actions && row.Hovered) && strings.Contains(line, "") == row.Grouping, line)
 			}
 			for x := -1; x <= inner; x++ {
 				want := ""
