@@ -13,7 +13,17 @@ import (
 // the owned, drained idle thread before writing. Its events can precede the ACK.
 type compactTurn struct {
 	itemDone bool // event pump only
+	reported bool // event pump only
 	result   chan error
+}
+
+// A late notification can still update native history after a readback
+// failed. It must not answer the same control a second time.
+func (c *compactTurn) finish(err error) {
+	if !c.reported {
+		c.reported = true
+		c.result <- err
+	}
 }
 
 func (b *binding) CompactWritten(ctx context.Context, instructions string, written chan<- struct{}) (err error) {

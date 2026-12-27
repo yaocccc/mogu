@@ -145,7 +145,9 @@ func (b *binding) flushLocalEvents() bool {
 			return false
 		}
 	}
-	if end == nil || sending && end.proof == nil {
+	// A normal start needs its ACK to identify the turn. Compaction has
+	// no keyed ACK and keeps sending set until this pump answers it.
+	if end == nil || sending && compact == nil && end.proof == nil {
 		return true
 	}
 	if !end.needProof && end.proof == nil {
@@ -167,11 +169,21 @@ func (b *binding) flushLocalEvents() bool {
 		return b.publishTurnEnd(*end, compact)
 	}
 	if !end.proof.latest || end.conflict || end.status != "" && end.status != end.proof.status {
-		return false // cannot certify a verdict; leave it to reconciliation
+		if compact == nil {
+			return false // cannot certify a verdict; leave it to reconciliation
+		}
+		// A control has no delivery ledger. Release the caller, not the
+		// writer: the thread error establishes neither failure nor idle.
+		b.mu.Lock()
+		b.pendingEnd, b.unknown = nil, true
+		b.signal()
+		b.mu.Unlock()
+		compact.finish(driver.ErrDeliveryUnknown)
+		return true
 	}
 	resolved := *end
 	resolved.status = end.proof.status
-	return b.handleTurnCompleted(resolved, nil)
+	return b.handleTurnCompleted(resolved, compact)
 }
 
 func (b *binding) pump() {
@@ -413,10 +425,10 @@ func (b *binding) event(ev rpc.Event) bool {
 		// the active turn only; the status proves neither outcome nor idle.
 		if p.Status.Type == "systemError" {
 			b.mu.Lock()
-			if b.pendingEnd == nil && b.compact == nil {
+			if b.pendingEnd == nil && !b.unknown {
 				if b.active != "" {
 					b.pendingEnd = &turnEnd{turn: b.active, needProof: true}
-				} else if b.sending && b.candidate == "" {
+				} else if b.sending && b.compact == nil && b.candidate == "" {
 					b.startError = true // wait for the ACK to supply the key
 				}
 			}
@@ -802,11 +814,11 @@ func (b *binding) publishTurnEnd(end turnEnd, compact *compactTurn) bool {
 	if compact != nil {
 		switch {
 		case e.Outcome == driver.NoTurnEvidence || e.Outcome == driver.TurnCompleted && !compact.itemDone:
-			compact.result <- driver.ErrDeliveryUnknown
+			compact.finish(driver.ErrDeliveryUnknown)
 		case e.Outcome != driver.TurnCompleted:
-			compact.result <- errors.New("Codex compaction " + string(e.Outcome))
+			compact.finish(errors.New("Codex compaction " + string(e.Outcome)))
 		default:
-			compact.result <- nil
+			compact.finish(nil)
 		}
 	}
 	return true

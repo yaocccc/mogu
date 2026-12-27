@@ -238,6 +238,7 @@ def finish(t, turn, status='completed', compact=False):
     if status == 'failed' and cfg().get('stickyError'):
         t['status'] = dict(type='systemError')
         t['_processLocalRun'] = True
+        local_runs.add(t['id'])  # Also keep a failed compaction sticky in this writer.
         note('thread/status/changed', threadId=t['id'], status=t['status'])
     t['updatedAt'] = now() // 1000
     save(t)

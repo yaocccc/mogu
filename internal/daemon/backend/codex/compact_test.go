@@ -83,6 +83,43 @@ func TestCompactWithoutCompletedItem(t *testing.T) {
 	}
 }
 
+// A thread error is not a terminal event. Unlike a normal start, compact
+// has only an empty ACK and keeps sending set until it gets a result.
+func TestCompactThreadError(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		config string
+	}{
+		{"terminal", `{"failTurn":true,"stickyError":true}`},
+		{"beforeACK", `{"failTurn":true,"stickyError":true,"completeBeforeCompactAck":true,"withholdTerminal":true}`},
+		{"compactLostRead", `{"failTurn":true,"stickyError":true}`},
+		{"readback", `{"failTurn":true,"stickyError":true,"withholdTerminal":true}`},
+		{"compactUnreadable", `{"failTurn":true,"stickyError":true,"withholdTerminal":true}`},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			r, b := settlementPeer(t, tc.mode)
+			r.config(t, tc.config)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			err := b.CompactWritten(ctx, "", nil)
+			require.NoError(t, ctx.Err())
+			require.That(t, err != nil && b.c.Err() == nil, err, b.c.Err())
+			if tc.mode == "compactUnreadable" {
+				require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
+			} else {
+				require.That(t, !errors.Is(err, driver.ErrDeliveryUnknown), err)
+				start, end := waitKind(t, b, driver.TurnStarted), waitKind(t, b, driver.TurnEnded)
+				require.That(t, start.TurnID != "" && end.TurnID == start.TurnID && end.Outcome == driver.TurnFailed, start, end)
+			}
+			idle, err := b.ConfirmIdle(ctx)
+			require.That(t, !idle && err == nil && b.c.Err() == nil, idle, err, b.c.Err())
+			rec, err := b.Send(ctx, input("not admitted"))
+			require.That(t, err != nil && rec.State == driver.NotWritten, rec, err)
+			require.That(t, r.count(t, "thread/compact/start") == 1 && r.count(t, "turn/start") == 0)
+		})
+	}
+}
+
 func TestCompactReceiptAtExit(t *testing.T) {
 	for _, mode := range []string{"reject", "complete"} {
 		t.Run(mode, func(t *testing.T) {

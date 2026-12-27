@@ -36,6 +36,9 @@ class Wire:
         result = frame.get('result', {})
         method = frame.get('method')
         def emit(f): print(json.dumps(f), file=sys.__stdout__, flush=True)
+        if mode in ('compactUnreadable', 'compactLostRead') and result.get('thread', {}).get('turns'):
+            emit(dict(id=frame['id'], error=dict(code=-32603, message='read unavailable')))
+            return
         if mode == 'compactNoItem':
             if method == 'item/completed': return
             if method == 'turn/completed':
