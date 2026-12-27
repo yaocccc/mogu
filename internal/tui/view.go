@@ -501,9 +501,6 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 	case m.conn == nil && t.draftOnly():
 		lines = []string{m.tr("Connecting to the daemon…", "正在连接 daemon…")}
 	case t.draftOnly():
-		if t.editor.Value() != "" {
-			return make([]string, h)
-		}
 		if h >= 12 && w >= 18 {
 			lines = append(m.mushroom(), "")
 		}

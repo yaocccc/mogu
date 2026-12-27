@@ -102,7 +102,7 @@ func TestHomeNavigationAndDraft(t *testing.T) {
 	drain(t, m, m.update(tea.PasteMsg{Content: "界🙂\nsecond"}))
 	draft := m.cur
 	require.That(t, !m.showDashboard(draft) && draft.editor.Value() == "界🙂\nsecond", draft.editor.Value())
-	mustNotContain(t, m, "▄████▄")
+	mustContain(t, m, "▄████▄", "project ⌄")
 	drain(t, m, m.goHome())
 	press(t, m, key(tea.KeyEnter))
 	typeText(t, m, "!")
@@ -169,6 +169,5 @@ func TestDraftCompact(t *testing.T) {
 		}
 	}
 	typeText(t, m, "x")
-	mustContain(t, m, "project")
-	mustNotContain(t, m, "▄████▄")
+	mustContain(t, m, "▄████▄", "project ⌄")
 }
