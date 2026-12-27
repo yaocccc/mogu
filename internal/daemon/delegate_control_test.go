@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -502,6 +503,13 @@ func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 	pid, _ := e.piCalls(t)
 	child := e
 	child.client = piMCP(t, e.fixture, pid).connect(t)
+	// Dispatch can return before the child's native identity is public.
+	published := func(row proto.SessionInfo) bool {
+		return row.LogicalID == first.LogicalID && row.Source != "" && row.NativeID != ""
+	}
+	for rows := liveList(e.w); !slices.ContainsFunc(rows, published); {
+		rows = readWireEvent[proto.SessionsLive](e.w, proto.EventSessionsLive).Sessions
+	}
 	h := coldEdge(t, e.edgeFixture, first.LogicalID).Session
 	e.control(t, e.piControlRef(t), `{"type":"fixture_marker","name":"Native worker"}`)
 	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Title == "Native worker" })
