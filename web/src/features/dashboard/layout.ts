@@ -11,22 +11,13 @@ import { t } from '@/lib/i18n'
  */
 
 /** The public tuple also fixes the default order after a layout reset. */
-export const WIDGET_IDS = [
-  'activity', 'today', 'worktree', 'model-usage', 'token-usage',
-  'project-activity', 'weekly-activity', 'keyboard-shortcuts',
-] as const
+export const WIDGET_IDS = ['overview', 'keyboard-shortcuts'] as const
 export type BuiltinId = (typeof WIDGET_IDS)[number]
 export type WidgetId = BuiltinId | DashboardPluginId
 
 /** Title, icon and whether a widget needs the history scan. */
 export const widgets = {
-  activity: { title: () => t('Activity', '活动'), icon: 'calendar', history: true },
-  today: { title: () => t('Today', '今日'), icon: 'sun', history: true },
-  worktree: { title: () => t('Worktree', '工作区'), icon: 'branch', history: false },
-  'model-usage': { title: () => t('Model usage', '模型使用'), icon: 'cpu', history: true },
-  'token-usage': { title: () => t('Token usage', 'Token 用量'), icon: 'coins', history: true },
-  'project-activity': { title: () => t('Project activity', '项目活动'), icon: 'folder', history: true },
-  'weekly-activity': { title: () => t('Weekly activity', '每周活动'), icon: 'chart', history: true },
+  overview: { title: () => t('Overview', '概览'), icon: 'pulse', history: true },
   'keyboard-shortcuts': { title: () => t('Shortcuts', '快捷键'), icon: 'keyboard', history: false },
 } as const satisfies Record<BuiltinId, { title: () => string; icon: string; history: boolean }>
 export const HISTORY_WIDGETS: readonly BuiltinId[] = WIDGET_IDS.filter(id => widgets[id].history)

@@ -5,7 +5,7 @@ import { browserFixture, sidebarAction, startDraft, closeSettings, pickTheme, se
 
 const site = browserFixture()
 
-const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'meter:build', 'keyboard-shortcuts']
+const WIDGETS = ['overview', 'meter:build', 'keyboard-shortcuts']
 
 /** Home settings are reachable without a composer. */
 async function openSettings(page, group = '') {
@@ -30,14 +30,22 @@ test('Home shows live history without a composer; drafts and conversations do no
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   for (const id of WIDGETS.filter(id => id !== 'meter:build')) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
   // The daemon's first snapshot arrives through dashboard.subscribe.
-  await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
-  const heatmap = page.getByTestId('heatmap')
+  const overview = page.getByTestId('widget-overview')
+  await overview.locator('dt').getByText('Sessions').waitFor({ timeout: 20000 })
+  assert.equal(await overview.locator('h3').innerText(), 'Overview')
+  assert.equal(await overview.getByTestId('dashboard-date').count(), 1)
+  assert.equal(await page.locator('[data-testid^="widget-"]').count(), 2)
+  const heatmap = overview.getByTestId('heatmap')
   const days = await heatmap.locator('[data-day]').count()
   assert.equal(Math.ceil(days / 7), 36, 'wide heatmap shows 36 weeks')
-  assert.equal(await page.getByTestId('widget-activity').locator('header span').innerText(), '36 weeks')
+  assert.ok(await overview.getByText('Last 36 weeks').isVisible())
+  assert.equal((await overview.boundingBox()).width, (await page.getByTestId('dashboard-grid').boundingBox()).width)
+  const activity = await heatmap.boundingBox()
+  const tokens = await overview.getByTestId('overview-tokens').boundingBox()
+  assert.ok(tokens.x > activity.x + activity.width && tokens.y < activity.y, 'token usage sits beside the heatmap')
   const unused = await heatmap.evaluate(el => el.getBoundingClientRect().right - el.lastElementChild.getBoundingClientRect().right)
   assert.ok(unused >= 0 && unused < 19, 'less than one column of unused space')
-  await page.getByTestId('widget-worktree').getByText(/Not a worktree|clean|changed/).waitFor({ timeout: 10000 })
+  assert.equal(await page.getByTestId('widget-worktree').count(), 0)
   assert.equal(await page.locator('[data-testid^="widget-meter:"]').count(), 0, 'no built-in quota widget')
   // Hovering a day names its date and turns.
   const cells = page.locator('[data-testid="heatmap"] [data-day]')
@@ -79,9 +87,9 @@ test('Home shows live history without a composer; drafts and conversations do no
 })
 
 /** Supply meters with the same dashboard snapshots used for all other cards. */
-async function withMeters() {
+async function withMeters(viewport, extra = []) {
   const requests = []
-  const result = await site.open(undefined, { home: true,
+  const result = await site.open(viewport, { home: true,
     routeRPC() {
       let subscribe, plugins, info
       return {
@@ -93,7 +101,7 @@ async function withMeters() {
         },
         response(f) {
           if (f.id === info && f.result) {
-            f.result.pluginWidgets = [{ kind: 'meter', id: 'build', title: 'Build limits', titleZh: '构建额度' }]
+            f.result.pluginWidgets = [{ kind: 'meter', id: 'build', title: 'Build limits', titleZh: '构建额度' }, ...extra]
             return f
           }
           if (f.id === plugins && f.result) {
@@ -132,7 +140,7 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   assert.equal(await dialog.getByTestId('settings-plugins').count(), 0)
   await dialog.getByRole('tab', { name: '首页' }).click()
   const section = page.getByTestId('settings-dashboard')
-  await section.locator('[data-widget="token-usage"] input[type="checkbox"]').uncheck()
+  await section.locator('[data-widget="keyboard-shortcuts"] input[type="checkbox"]').uncheck()
   const up = section.locator('[data-widget="meter:build"] [data-testid="move-up"]')
   while (await up.isEnabled()) await up.click()
   const meters = section.locator('[data-widget="meter:build"] input[type="checkbox"]')
@@ -162,11 +170,12 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
   await welcome(page, '安静的工作空间。')
-  assert.equal(await page.getByTestId('widget-token-usage').count(), 0)
+  assert.equal(await page.getByTestId('widget-keyboard-shortcuts').count(), 0)
   await page.getByTestId('widget-meter:build').getByText('构建额度').waitFor()
   const first = await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid')
   assert.equal(first, 'widget-meter:build')
-  await page.getByTestId('widget-today').getByText('会话').waitFor({ timeout: 20000 })
+  assert.equal(await page.getByTestId('widget-overview').locator('h3').innerText(), '概览')
+  await page.getByTestId('widget-overview').locator('dt').getByText('会话').waitFor({ timeout: 20000 })
   const dark = await shot(page, 'dashboard-desktop-dark')
 
   // Esc closes too, and keeps what was just chosen.
@@ -190,18 +199,33 @@ test('language and theme apply and save at once, closing keeps them, a reload to
 test('phone width: one column, light and dark', async () => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 }, { home: true })
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
+  const overview = page.getByTestId('widget-overview')
+  await overview.locator('dt').getByText('Sessions').waitFor({ timeout: 20000 })
   assert.equal(await columns(page), 1)
-  const days = await page.getByTestId('heatmap').locator('[data-day]').count()
-  const weeks = Math.ceil(days / 7)
-  assert.ok(weeks > 0 && weeks < 36, 'phone shows fewer weeks')
-  assert.equal(await page.getByTestId('widget-activity').locator('header span').innerText(), `${weeks} weeks`)
+  const heatmap = overview.getByTestId('heatmap')
+  const activity = await heatmap.boundingBox()
+  const tokens = await overview.getByTestId('overview-tokens').boundingBox()
+  assert.ok(tokens.y > activity.y + activity.height, 'token usage follows the heatmap on phones')
+  const days = await heatmap.locator('[data-day]').count()
+  assert.equal(Math.ceil(days / 7), 36, 'phone keeps all 36 weeks')
+  const tile = await heatmap.locator('[data-day]').first().boundingBox()
+  assert.ok(Math.abs(tile.width - tile.height) < 1, 'heatmap tiles stay square')
+  const second = await heatmap.locator('[data-day]').nth(1).boundingBox()
+  const nextWeek = await heatmap.locator('[data-day]').nth(7).boundingBox()
+  assert.ok(Math.abs(second.y - tile.y - (nextWeek.x - tile.x)) < 1, 'even row and column spacing')
+  assert.ok(await overview.getByText('Last 36 weeks').isVisible())
   const overflow = await page.getByTestId('home').evaluate((el) => el.scrollWidth - el.clientWidth)
   assert.ok(overflow <= 0, 'horizontal overflow: ' + overflow)
   const light = await shot(page, 'dashboard-mobile-light')
   await pickTheme(page, 'dark')
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark')
-  await page.getByTestId('home').evaluate((el) => el.scrollTo(0, 600))
+  await page.setViewportSize({ width: 320, height: 844 })
+  // Let the settings drawer finish sliding off the overview before the screenshot.
+  await page.locator('aside[aria-hidden]').waitFor({ state: 'hidden' })
+  assert.ok(await overview.evaluate((el) => el.scrollWidth <= el.clientWidth), '320px overview fits')
+  const darkTile = await heatmap.locator('[data-day]').first().boundingBox()
+  assert.ok(Math.abs(darkTile.width - darkTile.height) < 1, 'narrow heatmap tiles stay square')
+  assert.equal(Math.ceil((await heatmap.locator('[data-day]').count()) / 7), 36)
   const dark = await shot(page, 'dashboard-mobile-dark')
   assert.deepEqual(errors, [])
   console.log('screenshots', light, dark)
@@ -228,9 +252,9 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   assert.deepEqual(await order(section), WIDGETS)
   const grip = (id) => section.locator(`[data-widget="${id}"] [data-testid="drag-handle"]`)
 
-  // Mouse: drag the build meter above Today; mid-drag the row floats and a slot shows.
+  // Mouse: drag the build meter above Overview; mid-drag the row floats and a slot shows.
   const from = await centre(grip('meter:build'))
-  const to = await centre(section.locator('[data-widget="today"]'))
+  const to = await centre(section.locator('[data-widget="overview"]'))
   await page.mouse.move(from.x, from.y)
   await page.mouse.down()
   for (let i = 1; i <= 12; i++) await page.mouse.move(from.x, from.y + ((to.y - 8 - from.y) * i) / 12)
@@ -242,13 +266,13 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   const midDrag = await shot(page, 'dashboard-drag-desktop-light')
   await page.mouse.up()
   const moved = await order(section)
-  assert.deepEqual(moved.slice(0, 3), ['activity', 'meter:build', 'today'])
+  assert.deepEqual(moved, ['meter:build', 'overview', 'keyboard-shortcuts'])
   // The dashboard behind the dialog follows at once.
-  const first = await page.locator('[data-testid^="widget-"]').nth(1).getAttribute('data-testid')
+  const first = await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid')
   assert.equal(first, 'widget-meter:build')
 
   // Esc cancels a drag in progress; the dialog stays open.
-  const a = await centre(grip('activity'))
+  const a = await centre(grip('overview'))
   await page.mouse.move(a.x, a.y)
   await page.mouse.down()
   for (let i = 1; i <= 8; i++) await page.mouse.move(a.x, a.y + i * 20)
@@ -261,7 +285,7 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   const cdp = await context.newCDPSession(page)
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 })
   const s = await centre(grip('keyboard-shortcuts'))
-  const top = await centre(section.locator('[data-widget="activity"]'))
+  const top = await centre(section.locator('[data-widget="meter:build"]'))
   const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: s.x, y }] })
   await touch('touchStart', s.y)
   for (let i = 1; i <= 20; i++) await touch('touchMove', s.y + ((top.y - 10 - s.y) * i) / 20)
@@ -271,9 +295,9 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   assert.equal(touched[0], 'keyboard-shortcuts', 'touch drag: ' + touched.join(','))
 
   // Keyboard on the grip still works.
-  await grip('activity').focus()
+  await grip('meter:build').focus()
   await page.keyboard.press('Alt+ArrowDown')
-  assert.equal((await order(section)).indexOf('activity'), 2)
+  assert.equal((await order(section)).indexOf('meter:build'), 2)
   assert.match(await section.getByTestId('order-status').textContent(), /position 3/)
 
   // Every move above was saved at once: closing and reopening keeps the order.
@@ -286,21 +310,21 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   // Drag again, close, reload: the order is kept.
   const s2 = page.getByTestId('settings-dashboard')
   await s2.scrollIntoViewIfNeeded()
-  const g = await centre(s2.locator('[data-widget="weekly-activity"] [data-testid="drag-handle"]'))
+  const g = await centre(s2.locator('[data-widget="overview"] [data-testid="drag-handle"]'))
   // The order from above was kept, so drop it on whatever row is first now.
   const t = await centre(s2.locator('[data-widget]').first())
   await page.mouse.move(g.x, g.y)
   await page.mouse.down()
   for (let i = 1; i <= 15; i++) await page.mouse.move(g.x, g.y + ((t.y - 8 - g.y) * i) / 15)
   await page.mouse.up()
-  assert.equal((await order(s2))[0], 'weekly-activity')
+  assert.equal((await order(s2))[0], 'overview')
   await closeSettings(page)
   await page.reload()
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  assert.equal(await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid'), 'widget-weekly-activity')
+  assert.equal(await page.locator('[data-testid^="widget-"]').first().getAttribute('data-testid'), 'widget-overview')
   dialog = await openSettings(page, 'dashboard')
   await page.getByTestId('settings-dashboard').locator('[data-widget]').first().waitFor()
-  assert.equal((await order(page.getByTestId('settings-dashboard')))[0], 'weekly-activity')
+  assert.equal((await order(page.getByTestId('settings-dashboard')))[0], 'overview')
 
   // Dark theme and a phone, mid-drag.
   await page.evaluate(() => {
@@ -309,7 +333,7 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
   })
   const s3 = page.getByTestId('settings-dashboard')
   await s3.scrollIntoViewIfNeeded()
-  const d = await centre(s3.locator('[data-widget="today"] [data-testid="drag-handle"]'))
+  const d = await centre(s3.locator('[data-widget="overview"] [data-testid="drag-handle"]'))
   await page.mouse.move(d.x, d.y)
   await page.mouse.down()
   for (let i = 1; i <= 6; i++) await page.mouse.move(d.x, d.y + i * 12)
@@ -324,7 +348,11 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
 })
 
 test('settings on a phone: drag by touch, auto-scroll near the edge', async () => {
-  const { context, page, errors } = await site.open({ width: 390, height: 720 }, { home: true })
+  // Keep the shorter widget list scrollable for the edge-drag check.
+  const { context, page, errors } = await withMeters({ width: 390, height: 480 }, [
+    { kind: 'meter', id: 'storage', title: 'Storage' },
+    { kind: 'meter', id: 'network', title: 'Network' },
+  ])
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   const settings = await openSettings(page)
   await settings.getByTestId('settings-tab-connection').click()

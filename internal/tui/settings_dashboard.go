@@ -167,6 +167,7 @@ func (m *Model) editDashboardWelcomeDraft(d *dashboardPage) {
 func (m *Model) dashboardSample(d *dashboardPage, w, rw, height int) []string {
 	t := m.opts.Theme
 	var names []string
+	overview := -1
 	count := 0
 	for _, widget := range d.layout {
 		if !d.available(widget.ID) {
@@ -174,6 +175,9 @@ func (m *Model) dashboardSample(d *dashboardPage, w, rw, height int) []string {
 		}
 		count++
 		if !widget.Hidden {
+			if widget.ID == "overview" {
+				overview = len(names)
+			}
 			names = append(names, cmp.Or(d.titles[widget.ID], m.dashboardWidgetName(widget.ID)))
 		}
 	}
@@ -187,19 +191,20 @@ func (m *Model) dashboardSample(d *dashboardPage, w, rw, height int) []string {
 	}
 	// Mirror the Dashboard grid when there is room for readable names.
 	cols := render.Variant(rw >= 24 && w-2*max(min(4, w/20), (w-98)/2) >= 62, 2, 1)
-	for i := 0; i < len(names); i += cols {
-		if len(sample) == height-1 && i+cols < len(names) {
+	for i := 0; i < len(names); {
+		n := min(cols, len(names)-i)
+		if i == overview || i+1 == overview {
+			n = 1
+		}
+		if len(sample) == height-1 && i+n < len(names) {
 			sample = append(sample, paint(fmt.Sprintf(m.tr("+%d more", "另有 %d 项"), len(names)-i), t.Muted))
 			break
 		}
 		s := "· " + names[i]
-		if cols == 2 {
-			half := (rw - 1) / 2
-			s = clip(s, half)
-			if i+1 < len(names) {
-				s += " · " + names[i+1]
-			}
+		if n == 2 {
+			s = clip(s, (rw-1)/2) + " · " + names[i+1]
 		}
+		i += n
 		sample = append(sample, paint(clip(s, rw), t.Text))
 	}
 	if len(names) == 0 {

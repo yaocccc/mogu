@@ -23,15 +23,14 @@ import (
 // cards alone need only a passive subscription, which does not request scans.
 // At most one subscribe/unsubscribe is in flight, so a quick toggle
 // can never reach the daemon out of order. Text and meter cards are part of
-// the same Dashboard snapshots. The worktree card reads
-// fs.git{withLines} for the tab's directory. Layout and welcome text are this
-// client's own preferences (tui.json "dashboard", "dashboardWelcome").
+// the same Dashboard snapshots. Layout and welcome text are this client's
+// own preferences (tui.json "dashboard", "dashboardWelcome").
 
 const (
-	actDashGit         = "dashboard-git"
+	actHeaderGit       = "header-git"
 	dashboardWelcomeID = "welcome"
 	dashboardRestoreID = "restore-defaults"
-	// The worktree card and message header share one throttled fs.git read.
+	// Throttle fs.git line totals for the message header.
 	worktreeEvery = 5 * time.Second
 )
 
@@ -50,12 +49,11 @@ type dashState struct {
 	// Meter countdowns can change even when passive snapshots stay unchanged.
 	meterTickPending bool
 
-	// Worktree card and message header.
+	// Worktree line totals for the message header.
 	gitCwd     string
 	gitHint    worktreeHint
 	gitWake    bool
 	git        *view.GitStatus
-	gitReady   bool
 	gitPending bool
 	gitChecked time.Time
 	gitVersion uint64
@@ -85,12 +83,12 @@ func (m *Model) dashboardVisible() bool {
 	return m.showDashboard(m.cur)
 }
 
-// needsHistory reports whether any history-fed widget is enabled.
+// Only the overview needs a history scan; plugins can subscribe passively.
 func (m *Model) needsHistory() bool {
-	return slices.ContainsFunc(render.HistoryWidgets[:], m.opts.Dashboard.Enabled)
+	return m.opts.Dashboard.Enabled("overview")
 }
 
-// ensureDashboard reconciles the subscription and the worktree card with
+// ensureDashboard reconciles the subscription and header Git status with
 // what is on screen. It runs after every update, so the desired state always
 // converges; it sends nothing while a dashboard request is in flight.
 func (m *Model) ensureDashboard() tea.Cmd {
@@ -101,7 +99,7 @@ func (m *Model) ensureDashboard() tea.Cmd {
 		d.off, d.passiveOff, d.gitPending, d.meterTickPending = false, false, false, false
 		d.gitVersion++
 		d.gitChecked = time.Time{}
-		d.git, d.gitReady, m.git.status = nil, false, nil
+		d.git, m.git.status = nil, nil
 	}
 	if m.conn == nil {
 		return nil
@@ -122,9 +120,9 @@ func (m *Model) ensureDashboard() tea.Cmd {
 		cmds = append(cmds, m.call(request{method: method, version: d.version}, params))
 	}
 	if t := m.cur; t != nil && m.height >= 8 && !m.lay.fullSide {
-		if g := m.branch(t); visible && m.opts.Dashboard.Enabled("worktree") || needsGitLines(g) {
+		if g := m.branch(t); needsGitLines(g) {
 			var hint worktreeHint
-			if t.ready && g != nil {
+			if t.ready {
 				hint = worktreeHint{g.Branch, g.Staged, g.Modified, t.snapshot.Meta.Busy}
 			}
 			cmds = append(cmds, m.requestWorktree(t.cwd, hint, time.Now()))
@@ -223,7 +221,7 @@ type worktreeWake struct{}
 func (m *Model) requestWorktree(cwd string, hint worktreeHint, now time.Time) tea.Cmd {
 	d := &m.dash
 	if cwd != d.gitCwd || hint.branch != "" && hint.branch != d.gitHint.branch && (d.git == nil || d.git.Branch != hint.branch) {
-		d.gitCwd, d.git, d.gitReady, d.gitPending, d.gitChecked = cwd, nil, false, false, time.Time{}
+		d.gitCwd, d.git, d.gitPending, d.gitChecked = cwd, nil, false, time.Time{}
 	}
 	changed := d.gitHint != hint
 	d.gitHint = hint
@@ -241,7 +239,7 @@ func (m *Model) requestWorktree(cwd string, hint worktreeHint, now time.Time) te
 	}
 	d.gitPending, d.gitChecked, d.gitWake = true, now, false
 	d.gitVersion++
-	return m.call(request{method: proto.MethodFSGit, action: actDashGit, cwd: cwd, version: d.gitVersion}, proto.FSGitParams{Cwd: cwd, WithLines: true})
+	return m.call(request{method: proto.MethodFSGit, action: actHeaderGit, cwd: cwd, version: d.gitVersion}, proto.FSGitParams{Cwd: cwd, WithLines: true})
 }
 
 func (m *Model) worktreeReady(r request, g *view.GitStatus) {
@@ -249,9 +247,9 @@ func (m *Model) worktreeReady(r request, g *view.GitStatus) {
 	if r.version != d.gitVersion || r.cwd != d.gitCwd {
 		return
 	}
-	d.git, d.gitReady, d.gitPending = g, true, false
+	d.git, d.gitPending = g, false
 	if r.cwd == m.previewCwd() {
-		// Keep the project branch when the shared query replaces a plain
+		// Keep the project branch when the detailed query replaces a plain
 		// one. Only the active worktree cache owns the line totals.
 		m.git.version++
 		m.git.cwd, m.git.status = r.cwd, nil
@@ -298,11 +296,11 @@ func (m *Model) dashboardData(v view.Dashboard) {
 // dashboardForget drops data of a previous daemon (revisions restart).
 func (m *Model) dashboardForget() {
 	m.dash.data = nil
-	m.dash.gitCwd, m.dash.git, m.dash.gitReady = "", nil, false
+	m.dash.gitCwd, m.dash.git = "", nil
 }
 
 // dashboardModel maps the client's state to render data.
-func (m *Model) dashboardModel(t *tab) render.Dashboard {
+func (m *Model) dashboardModel() render.Dashboard {
 	key := func(action, preferred, fallback string) string {
 		s := m.compactKey(action, preferred)
 		if s == "—" {
@@ -317,9 +315,6 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 		{Key: key("app.session.resume", "ctrl+r", "/resume"), Label: tr("Resume session", "恢复会话")},
 		{Key: "/help", Label: tr("All shortcuts", "全部快捷键")},
 	}}
-	if g := &m.dash; g.gitCwd == t.cwd {
-		d.Git, d.GitReady = g.git, g.gitReady
-	}
 	// The daemon already drops statistics that are not for its current day
 	// (Window.Stats == nil); Stale alone only marks a cached snapshot and its
 	// statistics are still today's.
@@ -362,7 +357,7 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 
 // dashboardDoc lays out the dashboard for the main pane.
 func (m *Model) dashboardDoc(t *tab, w, h int) render.DashboardDoc {
-	model := m.dashboardModel(t)
+	model := m.dashboardModel()
 	d := &m.dash
 	d.doc, d.docTab, d.meterTime = model.Document(w, h, m.opts.Theme), t.id, model.MeterTime
 	return d.doc
@@ -385,7 +380,7 @@ func (m *Model) dashboardActivityLoading() bool {
 
 // dashboardPulsing reports whether the visible heatmap is a pulsing skeleton.
 func (m *Model) dashboardPulsing() bool {
-	return m.dashboardVisible() && m.opts.Dashboard.Enabled("activity") && m.dashboardActivityLoading()
+	return m.dashboardVisible() && m.needsHistory() && m.dashboardActivityLoading()
 }
 
 // dashboardRows renders the visible part of the dashboard (h rows).
@@ -493,8 +488,7 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 // titles in render/dashboard.go; the English ones come from
 // config.DashboardWidgetName.
 var dashboardWidgetNamesZH = map[string]string{
-	"activity": "活动", "today": "今日", "worktree": "工作区", "model-usage": "模型使用",
-	"token-usage": "Token 用量", "project-activity": "项目活动", "weekly-activity": "每周活动",
+	"overview":           "概览",
 	"keyboard-shortcuts": "快捷键",
 }
 

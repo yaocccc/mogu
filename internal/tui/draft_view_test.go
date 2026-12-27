@@ -26,7 +26,7 @@ func TestDraftPalette(t *testing.T) {
 		m.setTheme(th, name)
 		th = m.opts.Theme
 		doc := m.dashboardDoc(m.cur, 90, 40)
-		want := m.dashboardModel(m.cur).Document(90, 40, th)
+		want := m.dashboardModel().Document(90, 40, th)
 		require.That(t, doc.Text() == want.Text(), name+": dashboard overrides theme")
 		require.That(t, strings.Contains(m.headerRow(m.cur, 90), paint(m.projectTitle(m.cur), th.Accent)), name+": project")
 		rows := m.mushroom()

@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import type { Dashboard, GitStatus } from '@/protocol/types'
+import type { Dashboard } from '@/protocol/types'
 
 /** Shared with local widget preferences, independently of the subscription lifecycle. */
 export const dash = reactive({
@@ -10,10 +10,4 @@ export const dash = reactive({
   inflight: false,
   /** History refused on this connection. Plugin cards can still subscribe passively. */
   off: '' as '' | 'failed',
-  /** Worktree card of `gitCwd`. */
-  gitCwd: '',
-  git: null as GitStatus | null,
-  gitReady: false,
-  gitPending: false,
-  gitAt: 0,
 })

@@ -46,7 +46,7 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 - **Settings (`/setting`):** All 7 sections save immediately (plugins can add sections too):
   - **Appearance** (local): language (UI only), theme, content width (`760`/`900`/`1200`px), show thinking, Enter key.
   - **Sidebar** (local): drag/`↑`/`↓` ordering and movable top/bottom divider (remembered even while a module is unavailable).
-  - **Dashboard** (local): reorder/hide Home-only activity, Git, usage, and plugin widgets; edit welcome text.
+  - **Dashboard** (local): reorder or hide Overview, shortcuts, and plugin cards; edit the welcome text. Overview combines today’s stats, the activity heatmap, and 7-day token usage.
   - **Plan quota** (daemon-wide toggle & sources; local Dashboard hide): enables built-in quota (off by default); the sidebar footer and Dashboard `QUOTA` card show remaining percentages without direct browser polling (see [Plan usage and accounts](../docs/configuration.md#plan-usage-and-accounts)).
   - **Backend tools** (daemon-wide): disable or re-enable per-instance backend tools (including custom exact tool names when supported); applies when a session process starts, not to running processes (see [Backend tool settings](../docs/protocol.md#backend-tool-settings)).
   - **Plugins** (daemon-wide enable/disable & single-plugin reload with running vs file versions; local Dashboard/sidebar visibility toggles).
@@ -141,7 +141,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 - **设置（`/setting`）：** 全部 7 个分区即时保存（插件可追加分区）：
   - **外观**（本机）：界面语言、主题、内容宽度（`760`/`900`/`1200`px）、是否显示思考过程、回车行为。
   - **侧栏**（本机）：拖动/`↑`/`↓` 排序及可移动上下分隔线（模块暂不可用时仍记住位置）。
-  - **首页**（本机）：排序或隐藏仅首页显示的活动、Git、用量与插件组件，编辑欢迎语。
+  - **首页**（本机）：调整「概览」、快捷键和插件卡片的顺序与显隐，编辑欢迎语。「概览」汇总今日统计、活动热力图和近 7 天 Token 用量。
   - **套餐额度**（daemon 全局开关与来源；首页隐藏仅本机）：启用内置额度（默认关闭），侧栏底栏与首页 `QUOTA` 卡片展示剩余百分比，浏览器不直接采集（见[套餐额度与账号](../docs/configuration.zh-CN.md#套餐额度与账号)）。
   - **后端工具**（daemon 全局）：按后端实例禁用/恢复工具（支持时可填自定义完整工具名），下次启动会话进程生效，不影响运行中进程（见[后端工具设置](../docs/protocol.zh-CN.md#后端工具设置)）。
   - **插件**（daemon 全局启停、对照运行/文件版本并单独重载；首页/侧栏显隐仅本机）。

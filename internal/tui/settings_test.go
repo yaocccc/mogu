@@ -162,7 +162,7 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 func TestSettingDetailsFollowPreferences(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
-	m.opts.Dashboard = config.DashboardLayout{{ID: "today", Hidden: true}}
+	m.opts.Dashboard = config.DashboardLayout{{ID: "overview", Hidden: true}}
 	p := openSetting(t, m)
 	details := func(value string) string {
 		p.selectValue(value)
@@ -177,7 +177,7 @@ func TestSettingDetailsFollowPreferences(t *testing.T) {
 	press(t, m, key(tea.KeyTab))
 	widgets, _ := m.renderPopup(p, 100, 20)
 	list := ansi.Strip(strings.Join(widgets, "\n"))
-	require.That(t, strings.Contains(list, "[✓] "+m.dashboardWidgetName("activity")) && strings.Contains(list, "[ ] "+m.dashboardWidgetName("today")), list)
+	require.That(t, strings.Contains(list, "[✓] "+m.dashboardWidgetName("keyboard-shortcuts")) && strings.Contains(list, "[ ] "+m.dashboardWidgetName("overview")), list)
 	press(t, m, key(tea.KeyTab))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	noQueuedRequest(t, d)

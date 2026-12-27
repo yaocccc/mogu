@@ -43,7 +43,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 		return updateJSON(res, func(v proto.FSDirsResult) { m.formDirsReady(r, v) })
 	case proto.MethodFSGit:
 		return updateJSON(res, func(v proto.FSGitResult) {
-			if r.action == actDashGit {
+			if r.action == actHeaderGit {
 				m.worktreeReady(r, v.Git)
 			} else {
 				m.gitReady(r, v)
@@ -305,9 +305,9 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodSessionCompact && e.Code == proto.CodeBusy:
 		return m.warn(m.tr("Session busy · wait for the current operation to finish before compacting", "会话正忙 · 请等待当前操作完成后再压缩"))
 	case r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe:
-		// Settled above; the history widgets say "unavailable".
+		// Settled above; the overview reports unavailable history.
 	case r.method == proto.MethodFSGit:
-		if r.action == actDashGit {
+		if r.action == actHeaderGit {
 			m.worktreeReady(r, nil)
 		} else if r.version == m.git.version {
 			m.git.status = nil

@@ -99,27 +99,18 @@ func TestDashboardCopyFollowsLanguage(t *testing.T) {
 	d.Shortcuts = nil // labels come translated from the caller
 	d.PluginMeters = []view.PluginMeterCard{{ID: "builds", Title: "Builds", TitleZh: "构建", Meters: []view.PluginMeter{{Label: "CI", Percent: 81}}}}
 	en := ansi.Strip(strings.Join(d.Document(150, 60, testTheme()).Rows, "\n"))
-	mustHave(t, en, DefaultDashboardWelcome, "■ ACTIVITY", "◷ TODAY", "⑂ WORKTREE", "MODEL USAGE", "7 days", "Sessions", "1 changed file", "Cache hit", "Builds", "81%")
+	mustHave(t, en, DefaultDashboardWelcome, "Overview", "Today", "Token usage", "› SHORTCUTS", "7 days", "Sessions", "Cache hit", "Builds", "81%")
 	require.Thatf(t, !han.MatchString(en), "English dashboard has Chinese copy:\n%s", en)
 	zh := ansi.Strip(strings.Join(d.Document(150, 60, zhTheme()).Rows, "\n"))
-	mustHave(t, zh, DefaultDashboardWelcomeZh, "■ 活动", "◷ 今日", "⑂ 工作区", "◆ 模型使用", "近 7 天", "会话", "轮次", "1 个文件有改动", "缓存命中", "构建", "81%", "星期", "周")
-	for _, english := range []string{"ACTIVITY", "TODAY", "Sessions", "changed file", "7 days", "Builds"} {
+	mustHave(t, zh, DefaultDashboardWelcomeZh, "概览", "今日", "Token 用量", "› 快捷键", "近 7 天", "会话", "轮次", "缓存命中率", "构建", "81%", "周四", "周")
+	for _, english := range []string{"Overview", "Today", "Token usage", "SHORTCUTS", "Sessions", "7 days", "Builds"} {
 		require.Thatf(t, !strings.Contains(zh, english), "Chinese dashboard kept %q:\n%s", english, zh)
 	}
-	// The branch name is data.
-	mustHave(t, zh, "main")
+	// Plugin meter labels are data.
+	mustHave(t, zh, "CI")
 	for width := 1; width <= 120; width++ {
 		checkRowsWidth(t, d.Document(width, 60, zhTheme()).Rows, width)
 	}
-}
-
-func TestWeeklyChartChineseDaysFitNarrowColumns(t *testing.T) {
-	d := weeklyChartFixture([7]int{1, 2, 3, 4, 5, 6, 7})
-	for w := 1; w <= 40; w++ {
-		checkRowsWidth(t, d.weeklyWidget(w, zhTheme()).rows, w)
-	}
-	got := ansi.Strip(strings.Join(d.weeklyWidget(40, zhTheme()).rows, "\n"))
-	require.Thatf(t, strings.Count(got, "一")+strings.Count(got, "二")+strings.Count(got, "三")+strings.Count(got, "四")+strings.Count(got, "五")+strings.Count(got, "六")+strings.Count(got, "日") == 7, "weekday labels:\n%s", got)
 }
 
 func TestDashboardWelcomeDefaultOnlyIsTranslated(t *testing.T) {

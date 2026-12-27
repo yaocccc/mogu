@@ -4,7 +4,7 @@ import { call, connection } from '@/stores/connection'
 
 /**
  * useGitLines fills in line counts that SessionMeta.Git leaves out: one
- * fs.git (withLines, the Dashboard's query) per change of `key`, which is
+ * fs.git (withLines: true) per change of `key`, which is
  * empty when no query is wanted. The key holds the directory, branch, file
  * counts, run state and connection, so a reply for an older key is dropped
  * and finishing a run refreshes counts of files that were already changed.
