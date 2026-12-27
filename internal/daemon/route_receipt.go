@@ -339,19 +339,24 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 // A known verdict can outlive its writer. Retry from the last persisted
 // state without reattaching a live turn or replaying the prompt.
 func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnOutcome) {
-	write := func(state, receipt, reason string) bool {
-		if h.tryTerminal(j, state, receipt, reason) == nil {
+	write := func(state, reason string) bool {
+		if h.tryTerminal(j, state, turn, reason) != nil {
+			h.deferReceipt(j.op.ID, terminalWrite{kind: persistOutcome, op: j.op, receipt: turn, outcome: outcome})
+			return false
+		}
+		// A different durable verdict ends the retry, but cannot authorize
+		// reporting the outcome we tried to write.
+		if j.op.State == state && j.op.Receipt == turn && !j.op.NotDelivered && (state == "accepted" || j.op.Reason == reason) {
 			return true
 		}
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistOutcome, op: j.op, receipt: turn, outcome: outcome})
+		h.dropNotice(j.op.ID)
+		if j.op.State == "acknowledged" {
+			h.reconcileIdleTail() // The pending ACK may have blocked the first probe.
+		}
 		return false
 	}
 	if j.op.State != "accepted" {
-		if !write("accepted", turn, "") {
-			return
-		}
-		if j.op.State != "accepted" { // Readback found a terminal operation.
-			h.dropNotice(j.op.ID)
+		if !write("accepted", "") {
 			return
 		}
 		// Only a request supplies its own end instead of a turn event.
@@ -376,7 +381,7 @@ func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnO
 	if !j.op.Delegated {
 		h.finishNotice(j.op.ID, turn, outcome)
 		_ = h.writeTerminal(j, to, j.op.Receipt, reason)
-	} else if write(to, j.op.Receipt, reason) {
+	} else if write(to, reason) {
 		// A parent can see the result only after the terminal receipt.
 		h.finishNotice(j.op.ID, turn, outcome)
 	}

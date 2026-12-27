@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -178,7 +179,7 @@ func TestPreflightFailureRollback(t *testing.T) {
 }
 
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
-	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "unknown_committed", "unknown_unreadable", "acknowledged", "replacement"} {
+	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "unknown_committed", "unknown_unreadable", "acknowledged", "acknowledged_early_end", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			idx, err := catalog.Open("", backend.IndexFormat())
@@ -238,6 +239,8 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			require.That(t, f.Counts().AcceptedTurns == wantAccepted && read().State == "send_attempting", f.Counts())
 			var restore func()
 			switch mode {
+			case "acknowledged_early_end":
+				h.routes.earlyEnd = map[string]driver.TurnOutcome{"turn-1": driver.TurnCompleted}
 			case "unknown_write_failure":
 				InstallReviewFault(s, op.ID, "unknown")
 			case "unknown_committed", "unknown_unreadable":
@@ -273,9 +276,13 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			if mode == "accepted_write_failure" {
 				InstallReviewFault(s, op.ID, "accepted")
 			}
-			if mode == "acknowledged" {
-				_, err = idx.AcknowledgeOperation(ctx, op.ID)
+			acknowledged := mode == "acknowledged" || mode == "acknowledged_early_end"
+			if acknowledged {
+				ack, err := idx.AcknowledgeOperation(ctx, op.ID)
 				require.NoError(t, err)
+				h.notifyOperation(ack)
+				h.reconcileIdleTail()
+				require.That(t, !h.reconciling, "probed before receipt release")
 			}
 			require.NoError(t, f.SetTurnEvidence(key, "turn-1", driver.TurnCompleted))
 			if mode == "replacement" {
@@ -310,15 +317,19 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				require.That(t, h.routes.acceptedDebt.retryChan() == nil, "receipt retry outlived its debt")
 			}
 			require.That(t, !h.routes.hasDebt() && !h.routes.inFlight() && f.Counts().NativeSends == 1, f.Counts())
-			if h.reconciling && (mode == "in_flight" || mode == "lost_ack" || mode == "acknowledged") {
+			if acknowledged {
+				require.That(t, h.reconciling && errors.Is(idx.CheckTail(ctx, l.ID), catalog.ErrUnresolved), "missing idle probe or released without proof")
+			}
+			if h.reconciling && (mode == "in_flight" || mode == "lost_ack" || acknowledged) {
 				nextCodexPost(t, h)()
 			}
 			row := read()
 			switch mode {
 			case "in_flight", "lost_ack":
 				require.That(t, row.State == "unknown" && row.Receipt == "" && errors.Is(idx.CheckTail(ctx, l.ID), catalog.ErrUnresolved), row)
-			case "acknowledged":
+			case "acknowledged", "acknowledged_early_end":
 				require.That(t, row.State == "acknowledged" && row.Receipt == "", row)
+				require.NoError(t, idx.CheckTail(ctx, l.ID))
 			default:
 				require.That(t, row.State == "accepted" && row.Reason == "terminal_unknown" && row.Receipt == "turn-1", row)
 				require.That(t, len(h.routes.pending) == 1 && h.routes.pending[0] == statusOf(row), "stale pending receipt", h.routes.pending, row)
@@ -386,7 +397,7 @@ func (*lateReceiptDriver) ExecutionPolicy() driver.ExecutionPolicy {
 }
 
 func TestDelegateEndBeforeExitAndLateACK(t *testing.T) {
-	for _, mode := range []string{"matching", "accepted", "completed", "both", "accepted_committed", "other-turn", "no-verdict", "acknowledged", "already-reported"} {
+	for _, mode := range []string{"matching", "accepted", "completed", "both", "accepted_committed", "completed_committed", "other-turn", "no-verdict", "acknowledged", "acknowledged_retry", "failed_retry", "already-reported"} {
 		t.Run(mode, func(t *testing.T) { testDelegateLateACK(t, mode) })
 	}
 }
@@ -476,8 +487,10 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	case "acknowledged":
 		_, err = s.index.AcknowledgeOperation(ctx, op.ID)
 		require.NoError(t, err)
-	case "accepted_committed":
-		s.ledger = &admissionFault{routeLedger: s.ledger, id: op.ID, to: "accepted", commitLost: true}
+	case "accepted_committed", "completed_committed":
+		s.ledger = &admissionFault{routeLedger: s.ledger, id: op.ID, to: strings.TrimSuffix(mode, "_committed"), commitLost: true}
+	case "acknowledged_retry", "failed_retry":
+		InstallReviewFault(s, op.ID, "completed")
 	case "both":
 		InstallReviewFault(s, op.ID, "accepted")
 		InstallReviewFault(s, op.ID, "completed")
@@ -499,8 +512,16 @@ func testDelegateLateACK(t *testing.T, mode string) {
 		h.retryTerminal() // In "both", acceptance commits but the terminal write fails.
 		ack()
 	}
-	if mode == "completed" || mode == "both" {
+	if mode == "completed" || mode == "both" || mode == "acknowledged_retry" || mode == "failed_retry" {
 		checkPending("accepted", turn)
+		switch mode {
+		case "acknowledged_retry":
+			_, err = s.index.AcknowledgeOperation(ctx, op.ID)
+			require.NoError(t, err)
+		case "failed_retry":
+			_, err = s.index.AdvanceOperation(ctx, op.ID, "accepted", "failed", turn, "interrupted")
+			require.NoError(t, err)
+		}
 		guard := &reviewFaultLedger{routeLedger: s.ledger, id: op.ID, state: "accepted"}
 		s.ledger = guard
 		h.retryTerminal()
@@ -511,8 +532,10 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	switch mode {
 	case "other-turn", "no-verdict":
 		require.That(t, row.State == "accepted" && row.Receipt == "turn-1" && row.Reason == "terminal_unknown" && row.ResultDigest == "", row)
-	case "acknowledged":
+	case "acknowledged", "acknowledged_retry":
 		require.That(t, row.State == "acknowledged" && row.ResultDigest == "", row)
+	case "failed_retry":
+		require.That(t, row.State == "failed" && row.Reason == "interrupted" && row.ResultDigest == "", row)
 	default:
 		if mode != "already-reported" {
 			wantReports = 1
