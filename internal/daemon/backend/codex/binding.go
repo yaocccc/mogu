@@ -375,7 +375,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	b.mu.Lock()
 	active := b.active
 	canStart := h.Status.Type == "idle" && b.localIdle()
-	canSteer := h.Status.Type == "active" && active != "" && b.model == in.Model && b.effort == in.Thinking && len(b.dialogs) == 0
+	canSteer := h.Status.Type == "active" && active != "" && b.effort == in.Thinking && len(b.dialogs) == 0
 	if b.closed || b.unknown || b.sending || in.Intent == "next" && !canStart || in.Intent == "steer" && !canSteer {
 		b.mu.Unlock()
 		return pre(driver.ErrBusy)

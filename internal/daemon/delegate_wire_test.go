@@ -31,8 +31,8 @@ func delegateTools(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
 
 func TestDelegateListReroutedModel(t *testing.T) {
 	e := newDelegateControl(t, false)
-	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "streamWhilePending": true})
-	op, child, _ := e.start(t, "Reviewer")
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "streamWhilePending": true, "holdTurn": true})
+	op, child, dialog := e.start(t, "Reviewer")
 	live := e.w.until(child, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Busy && s.Meta.Model.ID == "codex-fixture-mini"
 	})
@@ -44,6 +44,15 @@ func TestDelegateListReroutedModel(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
 	require.That(t, len(list.Subagents) == 1 && list.Subagents[0].LogicalID == op.LogicalID && list.Subagents[0].Model == live.Meta.Model.ID, list)
 	require.That(t, e.cxCount(t, "thread/read") == before, "listing reread native history for a live model")
+
+	edgeAnswer(e.w, child, dialog)
+	e.w.until(child, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && len(s.Meta.Dialogs) == 0 && s.Meta.Model.ID == live.Meta.Model.ID
+	})
+	steer := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "additional context"})
+	starts, steers := e.cxCount(t, "turn/start"), e.cxCount(t, "turn/steer")
+	require.That(t, steer.State == "accepted" && starts == 1 && steers == 1, steer, starts, steers)
+	require.That(t, op.NativeReceipt != "" && steer.NativeReceipt == op.NativeReceipt, op, steer)
 }
 
 func TestPiMCPDelegateCodex(t *testing.T) {
