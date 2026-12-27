@@ -68,7 +68,7 @@ func TestBackendVisualIdentityConfigAndDaemonInfoRegression(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(raw, &wire))
 	require.That(t, len(wire.Backends) == 5, string(raw))
-	require.That(t, wire.Backends["codex"].Short == "❯" && wire.Backends["codex"].Logo == "hex-knot", wire.Backends["codex"])
+	require.That(t, wire.Backends["codex"].Short == "⌘" && wire.Backends["codex"].Logo == "hex-knot", wire.Backends["codex"])
 	require.That(t, wire.Backends["pi"].Short == "π" && wire.Backends["pi"].Logo == "block-monogram", wire.Backends["pi"])
 	require.That(t, wire.Backends["codex-work"].Short == "C1" && wire.Backends["codex-work"].Logo == "hex-knot", wire.Backends["codex-work"])
 	require.That(t, wire.Backends["codex-home"].Short == "C2" && wire.Backends["codex-home"].Logo == "hex-knot", wire.Backends["codex-home"])
@@ -82,7 +82,7 @@ func TestBackendVisualIdentityConfigAndDaemonInfoRegression(t *testing.T) {
 }
 
 func TestBackendShortValidation(t *testing.T) {
-	valid := []string{"", "π", "❯", "△", "✦", "✳", "C1", "C12", "dev", "★", "中", "中1", "a-1"}
+	valid := []string{"", "π", "⌘", "△", "✦", "✳", "C1", "C12", "dev", "★", "中", "中1", "a-1"}
 	for _, s := range valid {
 		t.Run("valid_"+s, func(t *testing.T) {
 			dir := t.TempDir()
@@ -198,7 +198,7 @@ func TestBackendShortPreservedAcrossConfigRewrites(t *testing.T) {
 
 func TestQuotaExplicitShortPrecedenceAndLogoIndependence(t *testing.T) {
 	// Pi WITHOUT explicit short: default backend short ("π") must NOT override
-	// source-specific quota Shorts ("❯" for Codex, "✳" for Claude).
+	// source-specific quota Shorts ("⌘" for Codex, "✳" for Claude).
 	t.Run("default_backend_short_does_not_override_quota_short", func(t *testing.T) {
 		q := newFakeQuota(t)
 		f := setupUsage(t, q, 20*time.Millisecond, nil)
@@ -210,7 +210,7 @@ func TestQuotaExplicitShortPrecedenceAndLogoIndependence(t *testing.T) {
 		for _, p := range got {
 			byItem[p.Item] = p
 		}
-		require.That(t, byItem["codex"].Short == "❯" && byItem["codex"].Logo == "hex-knot", byItem["codex"])
+		require.That(t, byItem["codex"].Short == "⌘" && byItem["codex"].Logo == "hex-knot", byItem["codex"])
 		require.That(t, byItem["claude"].Short == "✳" && byItem["claude"].Logo == "starburst", byItem["claude"])
 		require.That(t, byItem["claude.model.opus-31m"].Short == "✳" && byItem["claude.model.opus-31m"].Logo == "starburst", byItem["claude.model.opus-31m"])
 	})
@@ -291,14 +291,14 @@ func TestMultiInstanceQuotaDistinctShortsSameLogo(t *testing.T) {
 			ID: "codex-work", Kind: "codex", Label: "Codex Work", Short: "C1", ShortConfigured: true, Logo: "hex-knot",
 			Health: driver.Ready,
 			Driver: fakeQuotaDriver{provider: "openai-codex", plans: []driver.PlanQuota{
-				{Provider: "openai-codex", Item: "codex.secondary", Label: "Codex 7d", Short: "❯", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: new(32.0)},
+				{Provider: "openai-codex", Item: "codex.secondary", Label: "Codex 7d", Short: "⌘", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: new(32.0)},
 			}},
 		},
 		driver.Instance{
 			ID: "codex-home", Kind: "codex", Label: "Codex Home", Short: "C2", ShortConfigured: true, Logo: "hex-knot",
 			Health: driver.Ready,
 			Driver: fakeQuotaDriver{provider: "openai-codex", plans: []driver.PlanQuota{
-				{Provider: "openai-codex", Item: "codex.secondary", Label: "Codex 7d", Short: "❯", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: new(96.0)},
+				{Provider: "openai-codex", Item: "codex.secondary", Label: "Codex 7d", Short: "⌘", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: new(96.0)},
 			}},
 		},
 	)

@@ -102,7 +102,7 @@ func paintPlanUsageEntry(q PlanQuota, withShort bool, t config.Theme) string {
 }
 
 // planUsageLine is the sidebar summary: identifiable meter entries joined by
-// dim separators ("❯ 0% | ✦ 94% | ✳ 62%" or bare percentages when Short is
+// dim separators ("⌘ 0% | ✦ 94% | ✳ 62%" or bare percentages when Short is
 // absent). When they do not all fit, the leading whole entries are kept and
 // " | …" marks the rest (only the first entry alone may appear without the
 // mark when nothing more fits). On very narrow widths, optional Short is

@@ -102,7 +102,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
-- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（接入全局 `trustAll`/`trustedDirectories`、后端级 `backendTrust.agy` 分级自动放行及内存级会话信任，自动放行时仍仅回传原生一次性 `allow_once`）、主动中止、运行中直接发送、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
+- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `⌘`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（接入全局 `trustAll`/`trustedDirectories`、后端级 `backendTrust.agy` 分级自动放行及内存级会话信任，自动放行时仍仅回传原生一次性 `allow_once`）、主动中止、运行中直接发送、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
@@ -129,8 +129,8 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 }
 ```
 
-- **Logo 与 Short 独立：** Web 客户端渲染本地内置的单色品牌 SVG 图标（无远端请求，也不用文本或 Emoji 冒充图标），TUI 渲染纯 Unicode 符号（`π`、`❯`、`△`、`✦`、`✳`，无需 Nerd Fonts 或 Emoji 变体选择符）或自定义 `short`；两者互不推导。
-- **额度优先级：** 套餐额度默认按实际额度来源展示（`❯`/OpenAI、`✳`/Claude、`✦`/Gemini、`△`/Antigravity 第三方共享或未知分组）。显式配置的 `backends[].short` 会覆盖该实例在终端额度栏中的 `short`，同时保留各额度来源对应的 Web `logo`；驱动默认 `short`（如 Pi 的 `π`）不会覆盖额度来源自带符号。
+- **Logo 与 Short 独立：** Web 客户端渲染本地内置的单色品牌 SVG 图标（无远端请求，也不用文本或 Emoji 冒充图标），TUI 渲染纯 Unicode 符号（`π`、`⌘`、`△`、`✦`、`✳`，无需 Nerd Fonts 或 Emoji 变体选择符）或自定义 `short`；两者互不推导。
+- **额度优先级：** 套餐额度默认按实际额度来源展示（`⌘`/OpenAI、`✳`/Claude、`✦`/Gemini、`△`/Antigravity 第三方共享或未知分组）。显式配置的 `backends[].short` 会覆盖该实例在终端额度栏中的 `short`，同时保留各额度来源对应的 Web `logo`；驱动默认 `short`（如 Pi 的 `π`）不会覆盖额度来源自带符号。
 - **SVG 资源来源与许可声明：** Web 品牌 SVG 静态内嵌于 `web/src/ui/brandMarks.ts`：Pi 图标取自 `pi.dev/favicon.svg`（`earendil-works/pi`，MIT 许可），OpenAI、Antigravity、Gemini 与 Claude 单色图标取自 `@lobehub/icons-static-svg`（`lobehub/lobe-icons`，MIT 许可；各品牌商标归各自权利人所有）。完整的第三方 MIT 版权与许可声明随源码置于 [`web/public/THIRD_PARTY_NOTICES.txt`](../web/public/THIRD_PARTY_NOTICES.txt)（构建时随静态资源复制到 `web/dist/THIRD_PARTY_NOTICES.txt`）。
 
 ## mogu 参数
