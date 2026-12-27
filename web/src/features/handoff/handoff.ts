@@ -176,7 +176,9 @@ export async function requestHandoff(
     }
     if (!deps.hasDraft()) apply(background)
     else if (background) deps.notify('warning', t('New session already has an unsent draft · handoff not applied', '「新会话」已有未发送草稿 · 未覆盖交接草稿'))
-    else deps.confirmOverwrite(() => apply(false))
+    else deps.confirmOverwrite(() => {
+      if (owner()) apply(false)
+    })
     return v
   } catch (e) {
     if (owner()) {

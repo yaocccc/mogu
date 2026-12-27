@@ -268,6 +268,25 @@ func TestInspectorDragCopiesDetails(t *testing.T) {
 	require.That(t, !m.sel.active(), "closing the pane kept its selection")
 }
 
+func TestTranscriptClickOnFirstVisibleRow(t *testing.T) {
+	m, tb := inspectorFixture(t, 160, 24, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 40)})
+	tb.offset, tb.follow = 0, false
+	screen(m)
+	top := m.lay.bodyTop
+	x, y := cellFrom(t, m, "line", top+2)
+	tb.offset = y - top
+	screen(m)
+
+	pressAt(m, x+2, top)
+	require.That(t, m.sel.dragging)
+	got, copied := clipboard(t, releaseAt(m, x+2, top))
+	require.Thatf(t, !copied && !m.sel.active() && tb.offset == y-top, "click copied %q, offset %d -> %d", got, y-top, tb.offset)
+
+	pressAt(m, x+2, top)
+	dragAt(m, x+2, top-1)
+	require.That(t, tb.offset == y-top-1, "drag above the transcript did not scroll")
+}
+
 func TestTranscriptDragScrollsAtTheEdge(t *testing.T) {
 	var long []string
 	for i := range 60 {

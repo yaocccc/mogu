@@ -256,7 +256,11 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return cmd
 	}
 	if t := m.cur; m.lay.editorTop > 0 && v.Y >= m.lay.editorTop {
+		row, col := t.editor.Area.Line(), t.editor.Area.Column()
 		t.editor.Scroll(delta)
+		if t.comp.kind != 0 && (row != t.editor.Area.Line() || col != t.editor.Area.Column()) {
+			return m.updateCompletion(t)
+		}
 		return nil
 	}
 	return m.scrollTranscript(delta)

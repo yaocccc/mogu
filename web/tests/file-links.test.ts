@@ -33,6 +33,16 @@ describe('opt-in local file references', () => {
     expect(root.querySelector('button code')?.textContent).toBe('./dir/a b.html')
   })
 
+  it('keeps leading parentheses in bare filenames distinct from prose wrappers', async () => {
+    const text = '(final).png (dir/foo.HTM). `(final).png` (a.png or b.png) (a(1).png or (b).png)'
+    const paths = ['(final).png', 'dir/foo.HTM', '(final).png', 'a.png', 'b.png', 'a(1).png', '(b).png']
+    const wrapper = mount(Markdown, { props: { text, previewFiles: true } })
+    expect(wrapper.text()).toBe(text.replaceAll('`', ''))
+    for (const button of wrapper.findAll(selector)) await button.trigger('click')
+    expect(wrapper.emitted('preview-file')).toEqual(paths.map(path => [path]))
+    wrapper.unmount()
+  })
+
   it('preserves Chinese paths and literal ampersands through button activation', async () => {
     const text = '截图2026.png，图片/结果.png。图A.png、素材_1.JPG！ R&D/chart.png ' +
       '`截图 & space.HTML` [report](截图%20%26%20space.HTML) ![img](x%26y.png) ![<svg onload=x>](a%26b.png)'

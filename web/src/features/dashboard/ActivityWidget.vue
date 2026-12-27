@@ -108,7 +108,7 @@ const scope = computed(() => {
                 :data-day="cell.future || loading ? undefined : cell.day"
                 :data-count="cell.future || loading ? undefined : cell.count"
                 :aria-label="cell.future || loading ? undefined : cell.day + ' · ' + turns(cell.count)"
-                @mouseenter="enter(cell, col, row)"
+                @mouseenter="enter(cell, col, row)" @mouseleave="hover = null"
               />
             </div>
           </div>

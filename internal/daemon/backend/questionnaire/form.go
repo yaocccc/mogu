@@ -252,7 +252,15 @@ func (f *Form) review(d *driver.Dialog) {
 			summary.WriteString("   • (skipped)\n")
 			continue
 		}
-		for _, value := range f.displayValues(i) {
+		custom := f.answers[i]
+		if item.Answer != nil {
+			// Saved choices are already display labels; custom text is not.
+			for _, label := range item.Answer.Choices {
+				fmt.Fprintf(&summary, "   • %s\n", label)
+			}
+			custom = item.Answer.Custom
+		}
+		for _, value := range custom {
 			fmt.Fprintf(&summary, "   • %s\n", AnswerLabel(value))
 		}
 	}
@@ -260,14 +268,6 @@ func (f *Form) review(d *driver.Dialog) {
 	d.Questionnaire.Submit = ConfirmAnswers
 	// Neither Enter on the initial selection nor clicking an edit can send.
 	d.Options = append(d.Options, ConfirmAnswers)
-}
-
-func (f *Form) displayValues(idx int) []string {
-	page := f.pages[idx]
-	if page.Answer != nil {
-		return slices.Concat(page.Answer.Choices, page.Answer.Custom)
-	}
-	return f.answers[idx]
 }
 
 // Validate checks a client answer payload against the active dialog.

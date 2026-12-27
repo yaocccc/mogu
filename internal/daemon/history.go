@@ -41,13 +41,12 @@ type deferredWaiter struct {
 }
 
 // Actor-owned singleflight state for one in-flight deferred item hydration.
-// Only the handle goroutine reads or mutates waiters, finished, or deferredFlights.
+// A flight is active while deferredFlights maps its key to this instance.
 type deferredFlight struct {
-	key      deferredFlightKey
-	itemID   string
-	cancel   context.CancelFunc
-	waiters  []deferredWaiter
-	finished bool
+	key     deferredFlightKey
+	itemID  string
+	cancel  context.CancelFunc
+	waiters []deferredWaiter
 }
 
 // Owned by the handle goroutine. Keep at most one explicitly requested item
@@ -288,7 +287,7 @@ func (h *handle) readDeferredItemChunk(p *peer, reqID uint64, w *transcriptWindo
 	}
 
 	key := deferredFlightKey{rev: rev, index: opts.Index, toolDisplay: w.toolDisplay}
-	if flight, ok := h.deferredFlights[key]; ok && !flight.finished {
+	if flight := h.deferredFlights[key]; flight != nil {
 		if len(flight.waiters) >= maxDeferredWaiters {
 			p.reply(reqID, nil, problem(proto.CodeBusy, "item hydration busy"))
 			return
@@ -362,19 +361,14 @@ func (h *handle) attachDeferredWaiter(flight *deferredFlight, p *peer, w *transc
 }
 
 func (h *handle) finishDeferredFlight(flight *deferredFlight, chunk []byte, err error) {
-	if flight.finished {
+	if h.deferredFlights[flight.key] != flight {
 		return
 	}
-	flight.finished = true
-	if h.deferredFlights[flight.key] == flight {
-		delete(h.deferredFlights, flight.key)
-	}
+	delete(h.deferredFlights, flight.key)
 	waiters := flight.waiters
 	flight.waiters = nil
 	for _, wt := range waiters {
-		if wt.stopCancel != nil {
-			wt.stopCancel()
-		}
+		wt.stopCancel()
 		switch {
 		case h.retired || h.subs[wt.p] != wt.w:
 			wt.p.reply(wt.reqID, nil, logicalUnavailable("session_closed"))
@@ -391,26 +385,18 @@ func (h *handle) finishDeferredFlight(flight *deferredFlight, chunk []byte, err 
 }
 
 func (h *handle) abortDeferredFlight(flight *deferredFlight, replyErr error) {
-	if flight.finished {
-		return
-	}
-	flight.finished = true
-	if h.deferredFlights[flight.key] == flight {
-		delete(h.deferredFlights, flight.key)
-	}
+	delete(h.deferredFlights, flight.key)
 	waiters := flight.waiters
 	flight.waiters = nil
 	flight.cancel()
 	for _, wt := range waiters {
-		if wt.stopCancel != nil {
-			wt.stopCancel()
-		}
+		wt.stopCancel()
 		wt.p.reply(wt.reqID, nil, replyErr)
 	}
 }
 
 func (h *handle) cancelDeferredWaiter(flight *deferredFlight, p *peer, reqID uint64) {
-	if flight.finished {
+	if h.deferredFlights[flight.key] != flight {
 		return
 	}
 	idx := slices.IndexFunc(flight.waiters, func(wt deferredWaiter) bool {
@@ -421,30 +407,20 @@ func (h *handle) cancelDeferredWaiter(flight *deferredFlight, p *peer, reqID uin
 	}
 	wt := flight.waiters[idx]
 	flight.waiters = slices.Delete(flight.waiters, idx, idx+1)
-	if wt.stopCancel != nil {
-		wt.stopCancel()
-	}
+	wt.stopCancel()
 	wt.p.reply(wt.reqID, nil, logicalUnavailable("session_closed"))
 	if len(flight.waiters) == 0 {
-		flight.finished = true
-		if h.deferredFlights[flight.key] == flight {
-			delete(h.deferredFlights, flight.key)
-		}
+		delete(h.deferredFlights, flight.key)
 		flight.cancel()
 	}
 }
 
 func (h *handle) cancelPeerDeferred(p *peer) {
 	for _, flight := range h.deferredFlights {
-		if flight.finished {
-			continue
-		}
 		kept := flight.waiters[:0]
 		for _, wt := range flight.waiters {
 			if wt.p == p {
-				if wt.stopCancel != nil {
-					wt.stopCancel()
-				}
+				wt.stopCancel()
 				wt.p.reply(wt.reqID, nil, logicalUnavailable("session_closed"))
 			} else {
 				kept = append(kept, wt)
@@ -453,7 +429,6 @@ func (h *handle) cancelPeerDeferred(p *peer) {
 		clear(flight.waiters[len(kept):])
 		flight.waiters = kept
 		if len(flight.waiters) == 0 {
-			flight.finished = true
 			delete(h.deferredFlights, flight.key)
 			flight.cancel()
 		}
@@ -472,7 +447,6 @@ func (h *handle) cancelAllDeferred() {
 	for _, flight := range h.deferredFlights {
 		h.abortDeferredFlight(flight, logicalUnavailable("session_closed"))
 	}
-	clear(h.deferredFlights)
 }
 
 func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkParams) (proto.SessionItemChunk, error) {

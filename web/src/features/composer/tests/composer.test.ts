@@ -776,6 +776,27 @@ describe('completion', () => {
     expect(tab.draft).toBe('@azure.go ')
   })
 
+  it('does not carry completion dismissal to another tab with the same draft', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const a = await liveTab(env, 'a', routed)
+    const w = mountComposer(env, a)
+    await env.reply(Methods.SessionModels, catalog)
+    await type(w, '@src')
+    await w.get('textarea').trigger('keydown', { key: 'Escape' })
+
+    const b = await liveTab(env, 'b', { ...routed, logicalId: 'B' })
+    b.draft = '@src'
+    await w.setProps({ tab: b })
+    await env.reply(Methods.SessionModels, catalog)
+    vi.advanceTimersByTime(130)
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await flush()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(env.pending(Methods.FSFiles)?.params).toMatchObject({ session: 'b', query: 'src' })
+    expect(b.draft).toBe('@src')
+  })
+
   it('keeps a pending @ query in the composer until the user can select or dismiss it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const env = await setup()

@@ -4,10 +4,7 @@
 // starts a writer process.
 package store
 
-import (
-	"encoding/binary"
-	"unicode/utf8"
-)
+import "unicode/utf8"
 
 type wireType uint8
 
@@ -19,12 +16,9 @@ const (
 )
 
 type wireField struct {
-	num     uint32
-	typ     wireType
-	varint  uint64
-	fixed64 uint64
-	fixed32 uint32
-	bytes   []byte
+	num   uint32
+	typ   wireType
+	bytes []byte
 }
 
 // msg is a lenient schema-less protobuf message view.
@@ -60,7 +54,7 @@ func (m msg) each(fn func(wireField) bool) {
 		f := wireField{num: uint32(num), typ: wireType(key & 7)}
 		switch f.typ {
 		case wireVarint:
-			f.varint, b, ok = readVarint(rest)
+			_, b, ok = readVarint(rest)
 			if !ok {
 				return
 			}
@@ -68,7 +62,6 @@ func (m msg) each(fn func(wireField) bool) {
 			if len(rest) < 8 {
 				return
 			}
-			f.fixed64 = binary.LittleEndian.Uint64(rest[:8])
 			b = rest[8:]
 		case wireBytes:
 			n, afterLen, ok := readVarint(rest)
@@ -81,7 +74,6 @@ func (m msg) each(fn func(wireField) bool) {
 			if len(rest) < 4 {
 				return
 			}
-			f.fixed32 = binary.LittleEndian.Uint32(rest[:4])
 			b = rest[4:]
 		default:
 			return
@@ -92,33 +84,21 @@ func (m msg) each(fn func(wireField) bool) {
 	}
 }
 
-func (m msg) first(num uint32) (wireField, bool) {
+func (m msg) bytes(num uint32) ([]byte, bool) {
 	var found wireField
-	ok := false
 	m.each(func(f wireField) bool {
 		if f.num == num {
-			found, ok = f, true
+			found = f
 			return false
 		}
 		return true
 	})
-	return found, ok
-}
-
-func (m msg) bytes(num uint32) ([]byte, bool) {
-	f, ok := m.first(num)
-	if !ok || f.typ != wireBytes {
-		return nil, false
-	}
-	return f.bytes, true
+	return found.bytes, found.typ == wireBytes
 }
 
 func (m msg) sub(num uint32) (msg, bool) {
 	b, ok := m.bytes(num)
-	if !ok {
-		return nil, false
-	}
-	return msg(b), true
+	return msg(b), ok
 }
 
 func (m msg) subs(num uint32) []msg {
@@ -132,18 +112,10 @@ func (m msg) subs(num uint32) []msg {
 	return out
 }
 
-func (m msg) str(num uint32) (string, bool) {
+func (m msg) text(num uint32) string {
 	b, ok := m.bytes(num)
 	if !ok || !utf8.Valid(b) {
-		return "", false
-	}
-	return string(b), true
-}
-
-func (m msg) text(num uint32) string {
-	s, ok := m.str(num)
-	if !ok {
 		return ""
 	}
-	return s
+	return string(b)
 }

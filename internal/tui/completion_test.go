@@ -319,6 +319,22 @@ func TestCompletionAtSlashStart(t *testing.T) {
 	}
 }
 
+func TestEditorWheelMovesPastCompletion(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusCommands(t, m, d, "a")
+	const draft = "/rel extra"
+	tb.editor.SetValue(draft)
+	tb.editor.CompleteRange(len("/rel"), len("/rel"), "", 0)
+	m.updateCompletion(tb)
+	screen(m)
+	require.That(t, tb.comp.visible() && tb.comp.items[0].label == "/reload")
+	m.update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.lay.mainX + 3, Y: m.lay.editorTop + 1})
+	require.That(t, tb.editor.CursorOffset() == len(draft))
+	press(t, m, key(tea.KeyTab))
+	require.That(t, !tb.comp.visible() && tb.editor.Value() == draft, tb.editor.Value())
+	noQueuedRequest(t, d)
+}
+
 func TestFileCompletionNeverAcceptsPreviousPageWhileWaiting(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")

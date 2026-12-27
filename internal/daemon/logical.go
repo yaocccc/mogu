@@ -223,7 +223,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		rows, err = s.index.ListByIDs(ctx, v.LogicalIDs)
 		if err == nil {
 			r.Total = len(rows)
-			err = s.listSummaries(ctx, rows, v, &r)
+			err = s.listSummaries(ctx, rows, v.Indexed, &r)
 		}
 	case v.Query != "" || v.Source != "":
 		err = s.searchList(ctx, v, filter, &r)
@@ -236,7 +236,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		page, err = s.index.ListFilteredPage(ctx, filter, limit(v.Limit, size), v.Cursor)
 		if err == nil {
 			r.Next, r.Total = page.Next, page.Total
-			err = s.listSummaries(ctx, page.Rows, v, &r)
+			err = s.listSummaries(ctx, page.Rows, v.Indexed, &r)
 		}
 	}
 	if errors.Is(err, catalog.ErrListChanged) {
@@ -486,26 +486,26 @@ func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSumm
 	return pending
 }
 
-func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult) error {
+func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, indexed bool, r *proto.SessionsListResult) error {
 	refs, err := s.index.NativeRefs(ctx, rows)
 	if err != nil {
 		return err
 	}
-	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
-	rowRefs := make([]catalog.NativeRef, 0, len(rows))
-	for _, v := range rows {
+	r.Sessions = make([]proto.SessionSummary, len(rows))
+	if len(rows) == 0 {
+		return nil
+	}
+	identities := s.backendIdentities()
+	rowRefs := make([]catalog.NativeRef, len(rows))
+	for i, v := range rows {
 		ref := refs[v.ID]
-		source, avail := s.describe(ref)
-		if params.Source != "" && params.Source != source {
-			continue
-		}
-		a := proto.SessionSummary{LogicalID: v.ID, Source: source, Availability: avail}
-		s.populateSummaryFields(&a, v, ref)
-		r.Sessions = append(r.Sessions, a)
-		rowRefs = append(rowRefs, ref)
+		source, avail := describeRef(ref, identities)
+		r.Sessions[i] = proto.SessionSummary{LogicalID: v.ID, Source: source, Availability: avail}
+		s.populateSummaryFields(&r.Sessions[i], v, ref)
+		rowRefs[i] = ref
 	}
 	s.overlaySummaryHandles(r.Sessions, rowRefs)
-	if s.fillSummaryTitles(ctx, r.Sessions, rowRefs, params.Indexed, false) {
+	if s.fillSummaryTitles(ctx, r.Sessions, rowRefs, indexed, false) {
 		r.TitlesPending = true
 	}
 	return nil

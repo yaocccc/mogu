@@ -4,6 +4,7 @@ import { baseName, oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { phoneKeyboard } from '@/lib/media'
 import { connection } from '@/stores/connection'
+import { disambiguateLabels } from '@/stores/routes'
 import { activeTab, draftProject, isDraft, setDraftWorktree, type Tab } from '@/stores/sessions'
 import { pinned, workspace } from '@/stores/workspace'
 import { refreshWorktrees, worktrees } from '@/stores/worktrees'
@@ -27,16 +28,18 @@ const editable = computed(() => {
 const trees = computed(() => worktrees.value.worktrees)
 const linked = computed(() => props.tab.cwd !== project.value)
 const missing = computed(() => linked.value && !trees.value.some(tree => tree.cwd === props.tab.cwd))
-const label = (cwd: string) => cwd === project.value ? t('Main workspace', '主工作区') : oneLine(baseName(cwd))
+const treeName = (cwd: string) => cwd === project.value ? t('Main workspace', '主工作区') : oneLine(baseName(cwd))
 // The daemon may canonicalize the root; the draft still belongs to the original project path.
 const choices = computed(() => [project.value, ...trees.value.slice(1).map(tree => tree.cwd)]
-  .map(cwd => ({ cwd, name: label(cwd) })))
+  .map(cwd => ({ cwd, name: treeName(cwd) })))
+const labels = computed(() => disambiguateLabels(choices.value.map(c => [c.cwd, c.name])))
+const label = (cwd: string) => labels.value.get(cwd) ?? treeName(cwd)
 const matches = computed(() => {
   const filter = query.value.trim().toLowerCase()
   if (!filter || !trees.value.length) return choices.value
   return choices.value.filter(choice => choice.name.toLowerCase().includes(filter))
 })
-const exactMatch = computed(() => matches.value.find(choice => choice.name === query.value.trim()))
+const exactMatches = computed(() => matches.value.filter(choice => choice.name === query.value.trim()))
 
 watch(editable, () => { open.value = false })
 watch([project, () => workspace.cwd, pinned, () => connection.generation, () => connection.state], () => {
@@ -86,8 +89,8 @@ function navigate(e: KeyboardEvent) {
   else if (i >= 0 && e.key === 'Home') items[0]?.focus()
   else if (i >= 0 && e.key === 'End') items.at(-1)?.focus()
   else if (e.key === 'Enter' && e.target === input) {
-    const match = matches.value.length === 1 ? matches.value[0] : exactMatch.value
-    if (match) select(match.cwd)
+    const candidates = matches.value.length === 1 ? matches.value : exactMatches.value
+    if (candidates.length === 1) select(candidates[0].cwd)
     else (items[0] ?? firstButton)?.focus() // Let the user confirm an ambiguous match or creation.
   } else return
   e.stopPropagation()
@@ -120,7 +123,7 @@ function select(cwd: string) {
     </template>
     <div ref="menu" data-testid="worktree-menu" @keydown="navigate">
       <WorktreeCreate v-if="trees.length" ref="creator" v-model="query" :tab="tab"
-        :exists="!!exactMatch" @created="close" />
+        :exists="exactMatches.length > 0" @created="close" />
       <p v-if="missing" role="status" class="px-3 py-2 text-xs text-warning">
         {{ t('The selected worktree is missing.', '未找到选中的工作树') }}
       </p>
@@ -129,9 +132,9 @@ function select(cwd: string) {
         :class="trees.length > 0 && 'mt-1 border-t border-line pt-1'">
         <button v-for="choice in matches" :key="choice.cwd" role="menuitemradio" :aria-checked="choice.cwd === tab.cwd"
           class="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-hover focus-visible:bg-hover aria-checked:bg-selected max-md:min-h-11"
-          data-testid="worktree-option" :disabled="busy" :title="choice.name" @click="select(choice.cwd)">
+          data-testid="worktree-option" :disabled="busy" :title="label(choice.cwd)" @click="select(choice.cwd)">
           <Icon name="branch" :size="15" class="shrink-0 text-muted" />
-          <bdi class="truncate">{{ choice.name }}</bdi>
+          <bdi class="truncate">{{ label(choice.cwd) }}</bdi>
           <Icon v-if="tab.cwd === choice.cwd" name="check" :size="16" class="ml-auto shrink-0 text-accent" />
         </button>
       </div>
