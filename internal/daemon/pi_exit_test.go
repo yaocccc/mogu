@@ -378,7 +378,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f.start()
 		got := <-done
 		require.NoError(t, got.err)
-		op := got.value.(proto.OperationStatus)
+		op := got.value.(acceptedReport)
 		require.That(t, op.State == "accepted" && op.LogicalID == h.logicalID, op)
 		body, err := os.ReadFile(file)
 		require.NoError(t, err)

@@ -104,7 +104,7 @@ func TestAmbiguousSteerRequiresIdleBeforeNextWrite(t *testing.T) {
 	}
 	result, err := p.awaitLocal()
 	require.NoError(t, err)
-	require.That(t, result.(proto.OperationStatus).State == "accepted" && !f.h.routes.verifyIdle, result)
+	require.That(t, result.(acceptedReport).State == "accepted" && !f.h.routes.verifyIdle, result)
 	require.That(t, f.d.Counts().NativeSends == 3 && statusOf(f.operation("lost")) == lost)
 }
 

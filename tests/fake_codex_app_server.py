@@ -842,7 +842,7 @@ def handle(frame):
         if n := conf.get('preAckProgress'):
             live_progress(t, turn, n, True)
         if conf.get('completeBeforeSteerAck'):
-            finish(t, turn)
+            finish(t, turn, 'failed' if conf.get('failTurn') else 'completed')
             if conf.get('holdSteerAck'):
                 # The event reader confirms the terminal turn via thread/read
                 # before publishing it. Keep serving reads while withholding ACK.

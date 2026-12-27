@@ -326,7 +326,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if e != nil {
 		e = catalog.ErrUnresolved
 	}
-	if e != nil && j.wakeAfter != 0 && r.State == driver.Accepted {
+	if j.wakeAfter != 0 && r.State == driver.Accepted {
 		j.respond(acceptedReport{statusOf(j.op)}, e)
 	} else {
 		j.respond(statusOf(j.op), e)

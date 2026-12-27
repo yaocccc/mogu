@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +23,12 @@ import (
 )
 
 func TestCodexMCPDelegatePi(t *testing.T) {
+	for _, mode := range []string{"steer", "failed-before-ack"} {
+		t.Run(mode, func(t *testing.T) { testCodexMCPDelegatePi(t, mode) })
+	}
+}
+
+func testCodexMCPDelegatePi(t *testing.T, mode string) {
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.Delegates = map[string]daemon.DelegateProfile{
 			"worker": {Backend: "pi", Model: "fixture-model", Description: "Run a task"},
@@ -71,6 +78,29 @@ func TestCodexMCPDelegatePi(t *testing.T) {
 	call(child, &sdk.CallToolParams{Name: "create_subagent", Arguments: args}, nil)
 	call(child, &sdk.CallToolParams{Name: "detach_subagent", Arguments: struct{}{}}, nil)
 	call(child, &sdk.CallToolParams{Name: "send_message", Arguments: map[string]string{"to": "sibling", "message": "wrong recipient"}}, nil)
+	if mode == "failed-before-ack" {
+		// Keep the steer ACK until the actor has settled the shared parent turn.
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"completeBeforeSteerAck": true, "holdSteerAck": true, "failTurn": true})
+		done := make(chan askResult, 1)
+		go func() {
+			res, err := child.CallTool(t.Context(), &sdk.CallToolParams{Name: "send_message", Arguments: map[string]string{"message": "settled"}})
+			done <- askResult{res, err}
+		}()
+		failed := e.await(t, "dispatch", "failed")
+		require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-steer-ack"), nil, 0600))
+		got := waitAsk(t, done)
+		require.NoError(t, got.err)
+		require.That(t, !got.result.IsError, got.result.Content)
+		var report proto.OperationStatus
+		require.NoError(t, json.Unmarshal([]byte(stringify(got.result.StructuredContent)), &report))
+		require.That(t, report.State == "failed" && report.Reason == "turn_failed" && !report.NotDelivered &&
+			report.NativeReceipt != "" && report.NativeReceipt == failed.NativeReceipt, report)
+		require.That(t, e.s.RecordedDelegateReport(op.LogicalID, "settled"), "accepted report not recorded")
+		e.settle(t)
+		e.await(t, op.OperationID, "completed")
+		require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1, "unexpected parent deliveries")
+		return
+	}
 	var report proto.OperationStatus
 	call(child, &sdk.CallToolParams{Name: "send_message", Arguments: map[string]string{"message": "progress"}}, &report)
 	require.That(t, report.LogicalID == parent.LogicalID && report.State == "accepted" && report.RouteID == e.cx, report)

@@ -127,8 +127,8 @@ func (s *Server) messageChild(ctx context.Context, parent string, in agentMessag
 	return s.localPeer(ctx, parent).sendAgentMessage(child.ID, in.Message, started, 0)
 }
 
-// An in-process report was accepted natively, but its ledger reply failed.
-// Keep the actual durable status for the caller's reconciliation diagnostic.
+// Native acceptance is independent of the ledger reply: the parent turn
+// may already have failed by the time its ACK reaches the actor.
 type acceptedReport struct{ proto.OperationStatus }
 
 func (s *Server) messageParent(ctx context.Context, child, parent, message string) (any, error) {
@@ -150,12 +150,8 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 	}
 	text := fmt.Sprintf("[Subagent %s · %s]\n%s", child, title, message)
 	result, err := s.localPeer(ctx, parent).sendAgentMessage(parent, text, 0, since)
-	report, accepted := result.(acceptedReport)
-	if accepted {
+	if report, accepted := result.(acceptedReport); accepted {
 		result = report.OperationStatus
-	}
-	op, _ := result.(proto.OperationStatus)
-	if accepted || op.State == "accepted" || op.State == "completed" {
 		digest := reportDigest(message)
 		sender.post(func() {
 			// The parent may have been busy past the end of this dispatch.
