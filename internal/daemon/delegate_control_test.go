@@ -268,7 +268,12 @@ func TestDelegatePrivateDraft(t *testing.T) {
 				e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}, false)
 				stopped := e.await(t, op.OperationID, "failed")
 				require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == 1, stopped)
-				e.requirePiInputs(t, "/fixture-hold", prompt)
+				waitFor(t, 5*time.Second, "interruption reported to draft parent", func() bool {
+					_, inputs := e.piCalls(t)
+					return len(inputs) >= 3
+				})
+				e.requirePiDelivery(t, []string{"/fixture-hold", prompt,
+					fmt.Sprintf("[Subagent %s · operation %s · failed]\ninterrupted", op.LogicalID, op.OperationID)}, 2)
 				return
 			}
 			msg, want, steers := "steer draft", "completed", []int{2}
@@ -282,6 +287,26 @@ func TestDelegatePrivateDraft(t *testing.T) {
 			e.requirePiDelivery(t, []string{"/fixture-hold", prompt, msg}, steers...)
 		})
 	}
+}
+
+func TestDelegateDraftParent(t *testing.T) {
+	t.Setenv("MOGU_TEST_DRAFT_LEAF", "settings")
+	e := newDelegateControl(t, false)
+	op := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
+	pid, _ := e.piCalls(t)
+	child := e
+	child.client = piMCP(t, e.fixture, pid).connect(t)
+	report := child.dispatch(t, "send_message", map[string]string{"message": "progress"})
+	require.That(t, report.LogicalID == e.op("initial").LogicalID && report.State == "completed", report)
+	e.settle(t)
+	e.await(t, op.OperationID, "completed")
+	waitFor(t, 5*time.Second, "result steered to draft parent", func() bool {
+		_, inputs := e.piCalls(t)
+		return len(inputs) >= 4
+	})
+	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold",
+		fmt.Sprintf("[Subagent %s · Worker]\nprogress", op.LogicalID),
+		fmt.Sprintf("[Subagent %s · operation %s · completed]\nsettled", op.LogicalID, op.OperationID)}, 2, 3)
 }
 
 func TestDelegateAlreadyReported(t *testing.T) {

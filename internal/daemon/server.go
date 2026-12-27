@@ -471,7 +471,7 @@ type outgoing struct {
 }
 type peer struct {
 	local          chan localReply // in-process requester; never registered as a client
-	delegateParent string          // trusted parent writer's logical ID, never read from the wire
+	delegateParent string          // verified delegation's parent ID, never read from the wire
 	usagePending   int             // native settings reads and writes, under s.mu
 
 	fileMu       sync.Mutex

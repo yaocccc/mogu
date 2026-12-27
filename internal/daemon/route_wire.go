@@ -240,10 +240,11 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	}
 }
 
-// Each MCP call has a fresh peer. Only the direct parent has a stable
-// writer-grant identity; ordinary drafts remain private to the creating peer.
+// Local calls verify the direct relationship before routing in either
+// direction. Ordinary drafts remain private to the creating peer.
 func (h *handle) canRouteDraft(p *peer) bool {
-	return h.creation == nil || h.creation.creator == p || h.delegatedBy != "" && h.delegatedBy == p.delegateParent
+	return h.creation == nil || h.creation.creator == p ||
+		p.delegateParent != "" && (h.delegatedBy == p.delegateParent || h.logicalID == p.delegateParent)
 }
 
 func (h *handle) routeMember(p *peer) (catalog.NativeRef, error) {

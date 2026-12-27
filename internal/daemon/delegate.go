@@ -146,7 +146,7 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 		since = start
 		text = fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
 	}
-	result, err := s.localPeer(ctx, "").sendAgentMessage(parent, text, 0, since)
+	result, err := s.localPeer(ctx, parent).sendAgentMessage(parent, text, 0, since)
 	op, _ := result.(proto.OperationStatus)
 	if sender != nil && err == nil && (op.State == "accepted" || op.State == "completed") {
 		digest := reportDigest(message)
