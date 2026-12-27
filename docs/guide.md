@@ -117,6 +117,17 @@ Forking is available on backends that support it (Pi and Codex; unsupported on A
 - **Codex rules.** Forks through the complete selected native turn (including tools and extra input in that turn). Requires a completed turn, verified ownership, and a Codex build supporting `thread/fork` with `lastTurnId`.
 - **Result & disconnects.** The new session opens cold with an empty draft and appears under the source in history; the source session, running task, scroll position, and draft stay untouched. Forking is refused if the turn is running, incomplete, stale, or lacks a writer; if the connection drops mid-fork, the outcome is unknown—check history instead of retrying.
 
+## Subagents
+
+With [subagent profiles](configuration.md#subagent-profiles), Pi and Codex can delegate to each other. Each child is a persistent session with its own model, context and native history, not a fork. Open it under its parent in either sidebar to chat directly. Children cannot detach, delegate further or message siblings. The writer's existing `ask_question` tool is unchanged.
+
+- **Create:** `create_subagent(profile, title, prompt, worktree?)` starts the first turn asynchronously and returns `logicalId`, `operationId` and delivery state, not the finished answer. Sessions share the working directory by default. Set `worktree` to `true` to create a separate Git worktree. If startup fails after checkout, inspect `git worktree list` before trying again.
+- **Resume:** `list_subagents()` returns all direct children, including archived and finished ones, with ID, title, model, directory, runtime status, latest dispatch state and any available summary. After context compaction or restart, use this list to continue an existing session. Reuse keeps the session’s current model, including changes made by the user.
+- **Message:** The parent calls `send_message(to, message)` with a child's ID. The child's only new tool is `send_message(message)`, addressed to its parent. Messages start a turn when idle or use native injection during a run.
+- **Interrupt:** `interrupt_subagent(logicalId, operationId)` stops only the matching current dispatch. Use the `operationId` from the turn’s initial dispatch, not a later message injected into that turn. The session survives, and a stale ID cannot stop a later user turn.
+
+Child messages and dispatch completion or failure notify the parent automatically and can wake it without polling. Notifications are not new dispatches. A user stop suppresses late wakeups from prior work. Wakeups are not guaranteed across crashes. If delivery is uncertain, check the receipt by `operationId` rather than resending.
+
 ## Questionnaires and dialogs
 
 - **Extension dialogs (`select`, `confirm`, `input`, `editor`).** Sent to every attached client; **the first client to answer wins**, and the prompt clears elsewhere or on timeout. In the TUI, dialogs render inline at the bottom of the transcript without obscuring messages: press `Tab` to defer, `Esc` to cancel, or click / press `Enter` on an empty composer to resume. Switching sessions keeps partial selections and input.

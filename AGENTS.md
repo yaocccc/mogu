@@ -9,7 +9,7 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 | 系统架构、依赖边界与会话账本 | [架构设计](docs/architecture.zh-CN.md)、[会话状态机](docs/design/session-state-machine.zh-CN.md) | `internal/archtest/`、`internal/daemon/`（`execution/`、`catalog/`、`handoff/`） |
 | 后端维护与新增原生后端 | [后端接入指南](docs/backends.zh-CN.md) | `internal/daemon/driver/`、`internal/daemon/backend/`（含共享的 `activity/`、`fsutil/`、`procutil/`）、`backend/factory.go` |
 | 公开协议、加密传输与 Web 类型 | [协议指南](docs/protocol.zh-CN.md)（含[协议索引](docs/protocol.zh-CN.md#协议索引)） | `internal/proto/`、`internal/view/`、`internal/secure/`、`web/src/protocol/` |
-| 本机 MCP 服务（`ask_question`） | [本机 MCP 服务](docs/architecture.zh-CN.md#本机-mcp-服务ask_question) | `internal/daemon/mcp/`、`internal/daemon/backend/questionnaire/` |
+| 本机 MCP 服务（`ask_question` 与子会话） | [本机 MCP 服务](docs/architecture.zh-CN.md#本机-mcp-服务ask_question) | `internal/daemon/mcp/`、`internal/daemon/backend/questionnaire/` |
 | Lua 插件、工具视图、Worker 与通知 | [Lua 插件](docs/plugins.zh-CN.md)、[工具视图与 Worker](docs/tool-views.zh-CN.md)、[通知](docs/notifications.zh-CN.md)、[插件 UI 设计](docs/design/plugin-ui.zh-CN.md)、[工具视图设计](docs/design/tool-views.zh-CN.md) | `internal/daemon/plugin/`、`internal/daemon/toolview/`、`internal/daemon/backend/tooldefs/`、`examples/plugins/` |
 | 配置、配对、套餐额度与运维 | [配置与运维](docs/configuration.zh-CN.md) | `cmd/mogud/`、`cmd/mogu/`、`internal/daemon/file_config.go`、`internal/daemon/usage.go` |
 | 终端与 Web 客户端 | [使用指南](docs/guide.zh-CN.md)、[Web 开发指南](web/README.md#开发与验证) | `internal/tui/`、`web/src/`、`web/tests/` |
@@ -27,8 +27,9 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 
 ## 会话、数据、MCP 与安全约束
 
-- **会话所有权与索引：** 对话正文归创建它的原生后端实例；一个原生会话最多一个写者；冷读不得启动或恢复写者。只假定单 daemon，不加跨进程会话锁。`sessions/index.sqlite`（schema v13，WAL，仅 `sessions`、`operations`、`meta` 三表）不存正文、不拼接历史；拒绝损坏索引；可读旧版索引先原子备份，仅在确认完整时重建空库。
+- **会话所有权与索引：** 对话正文归创建它的原生后端实例；一个原生会话最多一个写者；冷读不得启动或恢复写者。只假定单 daemon，不加跨进程会话锁。`sessions/index.sqlite`（schema v14，WAL，仅 `sessions`、`operations`、`meta` 三表）不存正文、不拼接历史；拒绝损坏索引；可读旧版索引先原子备份，仅在确认完整时重建空库。
 - **派发、交接与回收：** 改动前先查[会话状态机](docs/design/session-state-machine.zh-CN.md)。超时不等于未送达，提交结果未知时按原 `operationId` 查回执，严禁自动重发。每个逻辑会话永久归属单一后端实例，每次提交直接指定路由，跨实例普通提交会被拒绝；跨后端交接通过只读 `session.handoff` 按[交接摘要](docs/protocol.zh-CN.md#交接摘要)与 `handoff.maxBytes` 准备脱敏 Markdown 草稿，填入客户端「新会话」草稿（已有草稿时提醒确认取消或覆盖）由用户显式提交，不启动目标写者或修改源会话。退订不停止任务，订阅也不保活写者；按[空闲回收配置](docs/configuration.zh-CN.md#mogudjson)回收前必须核验原生空闲状态，无法确认时保留写者（fail-closed）。
+- **子会话派发：** Pi 与 Codex 复用写者 MCP 授权；`delegatedBy` 独立于分叉的 `parentLogicalId`，只允许一层，不得脱离。服务端核验直属关系，子会话的派发工具仅 `send_message`；中断必须命中当前派发的 `operationId`，不得误停后续用户轮次。
 - **问卷与本机 MCP（`ask_question`）：** Pi、Codex 与 Antigravity CLI 复用 `internal/daemon/backend/questionnaire` 的通用 `Form` 状态机；单一按需启动的 `127.0.0.1:0` `/mcp` 监听校验 `Host`、拒绝 `Origin`、每写者独立 Bearer Token 并在退出时撤销（Pi 与 Codex 保留本机 MCP 注入，Codex MCP 审批仅一次性授权、不透传持久化 `_meta`；Codex 同时支持原生 `item/tool/requestUserInput`，Antigravity CLI 使用原生 ACP `elicitation/create` 且不注入 Mogu MCP）。会话信任、目录信任与 `trustAll` 绝不代答任何后端的普通问卷。
 - **数据边界与安全：** Mogu 自有数据仅放[状态目录](docs/configuration.zh-CN.md#状态目录与安全)（`0700`）；`daemon.json`、`token`、`paired-devices.json`（含可冒充 daemon 的验证哈希）、`plugins/config.json`、`daemon-tokens.json` 为 `0600`，所有凭据与哈希绝不进日志或错误。不自动安装扩展、改写 Pi/Codex/Antigravity CLI 设置、复制凭据、代用户登录、扩大权限或默认批准对话框。
 - **传输与渲染净化：** 已认证客户端具备 daemon 宿主用户权限，默认仅监听回环地址（或显式私网 IPv4）。TCP 的 `/ws`（`mogu.noise.v1, mogu.rpc.v11`）与 `/pair`（`mogu.noise.v1`）必须走 `internal/secure`，禁止回退明文，禁止因未认证的 `4401` 删除凭据。所有后端与插件文本渲染前必须净化 ANSI 与控制字符。

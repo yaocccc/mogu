@@ -133,6 +133,21 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - **额度优先级：** 套餐额度默认按实际额度来源展示（`❯`/OpenAI、`✳`/Claude、`✦`/Gemini、`△`/Antigravity 第三方共享或未知分组）。显式配置的 `backends[].short` 会覆盖该实例在终端额度栏中的 `short`，同时保留各额度来源对应的 Web `logo`；驱动默认 `short`（如 Pi 的 `π`）不会覆盖额度来源自带符号。
 - **SVG 资源来源与许可声明：** Web 品牌 SVG 静态内嵌于 `web/src/ui/brandMarks.ts`：Pi 图标取自 `pi.dev/favicon.svg`（`earendil-works/pi`，MIT 许可），OpenAI、Antigravity、Gemini 与 Claude 单色图标取自 `@lobehub/icons-static-svg`（`lobehub/lobe-icons`，MIT 许可；各品牌商标归各自权利人所有）。完整的第三方 MIT 版权与许可声明随源码置于 [`web/public/THIRD_PARTY_NOTICES.txt`](../web/public/THIRD_PARTY_NOTICES.txt)（构建时随静态资源复制到 `web/dist/THIRD_PARTY_NOTICES.txt`）。
 
+### 子会话配置
+
+将以下顶层字段合并到 `mogud.json`，按上例使用已启用的实例 ID。请替换成实例实际提供的模型和思考档位，重启 `mogud` 生效。
+
+```json
+{
+  "delegates": {
+    "review": {"backend": "pi", "model": "anthropic/claude-sonnet-4-5", "description": "Review changes for regressions"},
+    "implement": {"backend": "codex-work", "model": "gpt-5.4", "thinking": "high", "description": "Implement and test a focused change"}
+  }
+}
+```
+
+每个 `delegates` 条目必须指定 `backend`（实例 ID）、`model`（实例内唯一的模型 ID 或 `provider/model`）与 `description`，可选 `thinking`。父会话从 `create_subagent` 的 `profile` 参数枚举及说明中看到按名称排序的配置，无需额外查询工具。派发时才按目标目录解析模型路由。未配置时不提供创建工具，但仍可列出已有子会话、发送消息和中断当前派发。
+
 ## mogu 参数
 
 | 参数 | 说明 |
@@ -308,7 +323,7 @@ systemctl --user status mogud.service
 3. **在独立目录恢复。** 保留原目录不动，新建私有目录（`0700`）恢复完整离线快照。若恢复升级前独立快照，复制为 `sessions/index.sqlite`（`0600`）且不要混入其他库的 `-wal`、`-shm` 或 `-journal`；勿用临时 `.backup-v*` 文件或运行中数据库的主文件单独恢复。
 4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
-- **WAL 与 schema 13 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v12）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 13 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
+- **WAL 与 schema 14 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v13）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 14 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
 - **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
 
 ## 升级、回退与卸载

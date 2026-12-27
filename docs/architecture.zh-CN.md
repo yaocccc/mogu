@@ -92,8 +92,8 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 会话正文归创建它的原生后端所有，`mogud` 不把正文写入自有数据库，也不拼接多端历史：
 
-- `sessions/index.sqlite`（schema v13，`application_id = 0x4d4f4755`，WAL 模式，1 个写连接加最多 4 个只读连接）仅存会话身份、元数据、操作回执与尾部栅栏，共三张表：`sessions`（逻辑会话、其唯一原生绑定与设置凭证）、`operations`（投递与创建账本，含派发时间、尾部栅栏和进行中的创建意图）、`meta`（摘要密钥、列表代次与发现根目录指纹）。别名不落库：同类型、同原生存储的已启用实例均可读取该会话，写入仍只走记录的归属实例。
-- 损坏、应用标识不符或无法识别版本的索引会直接拒绝；可读的旧版本索引（v1–v12）先做原子备份，再基于原生历史重建空的 v13 索引。
+- `sessions/index.sqlite`（schema v14，`application_id = 0x4d4f4755`，WAL 模式，1 个写连接加最多 4 个只读连接）仅存会话身份、元数据、操作回执与尾部栅栏，共三张表：`sessions`（逻辑会话、其唯一原生绑定与设置凭证）、`operations`（投递与创建账本，含派发时间、尾部栅栏和进行中的创建意图）、`meta`（摘要密钥、列表代次与发现根目录指纹）。别名不落库：同类型、同原生存储的已启用实例均可读取该会话，写入仍只走记录的归属实例。
+- 损坏、应用标识不符或无法识别版本的索引会直接拒绝；可读的旧版本索引（v1–v13）先做原子备份，再基于原生历史重建空的 v14 索引。
 
 ### 投递账本与崩溃恢复
 
@@ -128,7 +128,7 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 ## 本机 MCP 服务（ask_question）
 
-Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/questionnaire/form.go`）供全部原生后端复用，并保留 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`internal/daemon/mcp/service.go`、`internal/daemon/mcp.go`）为写者提供本机 MCP 工具能力（当前含 `ask_question`，供 Pi 与 Codex 接入）。
+Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/questionnaire/form.go`）供全部原生后端复用，并保留 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`internal/daemon/mcp/service.go`、`internal/daemon/mcp.go`）为写者提供本机 MCP 工具能力（Pi 与 Codex 接入 `ask_question` 及子会话工具）。
 
 ### 传输与安全
 
@@ -136,6 +136,10 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
 - **Streamable HTTP MCP。** 基于 `github.com/modelcontextprotocol/go-sdk/mcp` 实现，支持有状态的 `2025-06-18`、`2025-11-25` 以及无状态的 `2026-07-28`。
 - **严格请求校验。** 请求的 `Host` 必须严格匹配监听地址，且不得携带 `Origin` 头。每个获得授权的写者拥有独立的不透明会话 ID 与 32 字节随机 Bearer token，采用 SHA-256 常量时间比对校验。
 - **即时取消。** 一旦 HTTP 连接断开，或写者退出/关闭导致授权撤销，进行中的工具调用会立即取消。
+
+### 子会话归属
+
+创建时把直属关系（`delegatedBy`）与分叉来源（`parentLogicalId`）分开记录。daemon 按写者授权确定调用方，按持久归属校验角色和目标，不信任工具参数声明的身份。只允许一层父子关系，不允许脱离。派发与回传复用现有会话、路由和投递账本，不新增公开 RPC 或任务队列。账本区分父会话派发与用户输入；结果摘要通过键控摘要匹配原生历史，不把回复正文写入索引。
 
 ### 问卷契约与处理泵
 
@@ -151,8 +155,8 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
 ### 各后端问卷接入方式
 
 - **Pi**（`internal/daemon/backend/pi/mcp.go`、`internal/daemon/backend/pi/mcp.mjs`）：
-  - 通过 `--extension` 注入临时的 `mogu.js` 扩展与 `0600` 权限的 `connection.json`（若排除了 `mcp__mogu__ask_question` 或设置了 `--no-mcp` 则跳过）。
-  - 注册隐藏服务 `"mogu"` 并直接暴露 `ask_question`，触发时经 `questionnaire.Inbox` 与 `questionnaire.Form` 直接弹出问卷，无需额外审批。
+  - 通过 `--extension` 注入临时的 `mogu.js` 扩展与 `0600` 权限的 `connection.json`（按工具名分别过滤，如 `mcp__mogu__ask_question`；没有可用工具或设置了 `--no-mcp` 时跳过）。
+  - 注册隐藏服务 `"mogu"` 并直接暴露获准工具；调用 `ask_question` 时经 `questionnaire.Inbox` 与 `questionnaire.Form` 直接弹出问卷，无需额外审批。
 - **Codex**（`internal/daemon/backend/codex/questions.go`、`internal/daemon/backend/codex/dialogs.go`、`internal/daemon/backend/codex/mcp.go`、`internal/daemon/backend/codex/mcp_approval.go`）：
   - **原生问卷：** 只要实例未在后端工具设置中禁用 `request_user_input`，即在 `thread/start` 与 `thread/resume` 时通过写者级 `config` 启用 `features.default_mode_request_user_input = true`，将原生 `item/tool/requestUserInput`（支持 1–16 题、阻塞或非阻塞模式、选项说明与自由输入；严格拒绝 `isSecret: true`）转换为共享 `questionnaire.Form` 通用问卷，并将答案按原始问题 ID 编码回原生 `answers` 结构。
   - **本机 MCP 注入：** 保留按写者通过 `config.mcp_servers` 注入临时随机服务名 `"mogu_<rand>"`（`tool_timeout_sec: 86400`），通过 `_meta`（`threadId`、`turn_id`、`callId`）与参数深度匹配关联活跃 `mcpCall`，并将 `mcpServer/elicitation/request` 转为一次性 5 分钟确认框（`CanApproveOnce: false`，审批信任不自动放行，回复省略 `_meta` 避免持久化永久授权）。
