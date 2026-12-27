@@ -279,7 +279,13 @@ function insertNewline(el: HTMLTextAreaElement) {
 // ---- input history (as in the TUI) ----
 
 let recall: Recall | null = null
-watch([() => props.tab?.id, () => bindingKey(props.tab)], () => (recall = null))
+watch([() => props.tab?.id, () => bindingKey(props.tab)], ([id], [previous]) => {
+  recall = null
+  if (id !== previous) {
+    dismissed.value = null
+    selected.value = 0
+  }
+})
 
 function recallInput(tab: Tab, delta: -1 | 1): boolean {
   const next = recallStep(tab.snapshot?.items, recall, text.value, delta)
