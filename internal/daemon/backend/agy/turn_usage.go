@@ -80,22 +80,18 @@ func (b *binding) handleUsageUpdate(ev rpcEvent) {
 	}
 
 	b.mu.Lock()
-	op, p := b.proj.op, b.proj.rpc
-	if state.Stats != nil && op != "" {
-		b.proj.emitted = true // existing context signal, independent of token telemetry
-	}
-	if p == nil || ev.FrameSeq <= p.frameSeq {
-		usage = nil
-	} else if usage != nil && !b.c.isPending(p.id) {
-		b.mu.Unlock()
-		<-p.replied
-		b.mu.Lock()
-		if b.proj.rpc != p || ev.Seq > p.afterSeq {
-			usage = nil
+	var op string
+	if b.projectionWindowLocked().contains(ev.FrameSeq, ev.Seq) && b.proj.rpc != nil {
+		op = b.proj.op
+		if state.Stats != nil {
+			b.proj.emitted = true // context signal, independent of token telemetry
 		}
-	}
-	if usage != nil {
-		p.latest = usage
+		if usage != nil {
+			b.proj.rpc.latest = usage
+		}
+	} else {
+		// Context occupancy still applies to the session, not to this prompt.
+		usage = nil
 	}
 	b.mu.Unlock()
 	if state.Stats != nil || usage != nil {

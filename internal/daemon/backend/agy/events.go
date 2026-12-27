@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -276,9 +277,49 @@ func (ev rpcEvent) isTextChunk(sessionID string) bool {
 	return (su.Kind == "agent_message_chunk" || su.Kind == "agent_thought_chunk") && su.Text != ""
 }
 
+type projectionWindow struct {
+	afterFrame uint64
+	throughSeq uint64
+}
+
+func (w projectionWindow) contains(frameSeq, seq uint64) bool {
+	return frameSeq > w.afterFrame && seq > 0 && seq <= w.throughSeq
+}
+
+// Called with b.mu held. The pump owns stream order (including overlap
+// markers), but the reader can already have removed the RPC from pending.
+// Wait for its observer to publish the reply watermark, not for settlement:
+// settlement itself waits for the pump.
+func (b *binding) projectionWindowLocked() projectionWindow {
+	p := b.proj.rpc
+	switch {
+	case b.proj.op == "":
+		return projectionWindow{}
+	case p == nil: // standalone projector, not attached to a request
+		return projectionWindow{throughSeq: math.MaxUint64}
+	case p.id == 0: // reserved, still checking settings
+		return projectionWindow{}
+	case b.c.isPending(p.id):
+		return projectionWindow{afterFrame: p.frameSeq, throughSeq: math.MaxUint64}
+	}
+	b.mu.Unlock()
+	<-p.replied
+	b.mu.Lock()
+	if b.proj.rpc != p {
+		return projectionWindow{}
+	}
+	return projectionWindow{afterFrame: p.frameSeq, throughSeq: p.afterSeq}
+}
+
 type chunkPiece struct {
+	frameSeq uint64
+	seq      uint64
 	text     string
 	thinking bool
+}
+
+func (ev rpcEvent) chunk() chunkPiece {
+	return chunkPiece{ev.FrameSeq, ev.Seq, ev.Update.Text, ev.Update.Kind == "agent_thought_chunk"}
 }
 
 func (b *binding) emitChunkBatch(chunks []chunkPiece) {
@@ -286,18 +327,17 @@ func (b *binding) emitChunkBatch(chunks []chunkPiece) {
 		return
 	}
 	b.mu.Lock()
+	window := b.projectionWindowLocked()
 	op := b.proj.op
 	var frame *driver.LiveFrame
-	if op != "" {
-		changed := false
-		for _, ch := range chunks {
-			if b.proj.appendAssistantText(ch.text, ch.thinking) {
-				changed = true
-			}
+	changed := false
+	for _, ch := range chunks {
+		if window.contains(ch.frameSeq, ch.seq) && b.proj.appendAssistantText(ch.text, ch.thinking) {
+			changed = true
 		}
-		if changed {
-			frame = b.proj.frame()
-		}
+	}
+	if changed {
+		frame = b.proj.frame()
 	}
 	b.mu.Unlock()
 	if frame != nil {
@@ -337,22 +377,9 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 
 	switch su.Kind {
 	case "agent_message_chunk", "agent_thought_chunk":
-		if su.Text == "" {
-			return
-		}
-		b.mu.Lock()
-		op := b.proj.op
-		var frame *driver.LiveFrame
-		if op != "" {
-			frame = b.proj.appendAssistant(su.Text, su.Kind == "agent_thought_chunk")
-		}
-		b.mu.Unlock()
-		if frame != nil {
-			b.emit(driver.Event{
-				Kind:        driver.MessageUpdated,
-				OperationID: op,
-				Live:        frame,
-			})
+		if su.Text != "" {
+			ev.Update = su
+			b.emitChunkBatch([]chunkPiece{ev.chunk()})
 		}
 
 	case "tool_call", "tool_call_update":
@@ -378,9 +405,10 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 		args := extractToolArgs(u.RawInput, u.Locations)
 		output := extractToolOutput(u.Content, u.RawOutput)
 		b.mu.Lock()
+		window := b.projectionWindowLocked()
 		op := b.proj.op
 		var frame *driver.LiveFrame
-		if op != "" {
+		if window.contains(ev.FrameSeq, ev.Seq) {
 			frame = b.proj.upsertTool(u.ToolCallID, name, args, output, u.Status)
 		}
 		b.mu.Unlock()

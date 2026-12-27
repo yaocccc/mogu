@@ -1,0 +1,100 @@
+package agy
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+const (
+	fencePermission  = `{"jsonrpc":"2.0","id":"srv","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"tool"},"options":[{"kind":"allow_once","optionId":"once"}]}}`
+	fenceElicitation = `{"jsonrpc":"2.0","id":"srv","method":"elicitation/create","params":{"sessionId":"s","mode":"form","message":"Name?","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}}}}}`
+)
+
+func TestDialogFenceAutomatic(t *testing.T) {
+	for name, frame := range map[string]string{
+		"permission":  fencePermission,
+		"elicitation": fenceElicitation,
+		"invalid":     `{"jsonrpc":"2.0","id":"srv","method":"elicitation/create","params":{}}`,
+		"unsupported": `{"jsonrpc":"2.0","id":"srv","method":"unknown"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, b, _, _ := newPipeBinding(t, fenceConfig, false)
+				require.NoError(t, c.handleFrame([]byte(frame)))
+				c.conn.AcquireGate()
+				defer c.conn.ReleaseGate()
+				b.handleRPCEvent(c.dequeueLocked()) // idle: automatic cancel or error
+				require.That(t, c.Err() != nil && len(c.requests) == 0, c.Err(), len(c.requests))
+				require.That(t, len(b.events) == 0 && len(b.dialogs) == 0, "unexpected dialog")
+			})
+		})
+	}
+}
+
+func TestDialogFenceTurnEnd(t *testing.T) {
+	for name, frame := range map[string]string{"permission": fencePermission, "elicitation": fenceElicitation} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, b, _, _ := newPipeBinding(t, fenceConfig, false)
+				defer close(b.closingCh)
+				sub, err := b.StartRequest(t.Context(), driver.Input{Text: "prompt"}, nil)
+				require.NoError(t, err)
+				require.NoError(t, c.handleFrame([]byte(frame)))
+				b.handleRPCEvent(c.dequeueLocked())
+				require.That(t, len(b.dialogs) == 1 && len(b.events) == 1, "missing dialog")
+				opened := <-b.events
+				c.conn.AcquireGate()
+				defer c.conn.ReleaseGate()
+				require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}`)))
+				out := <-sub.Done
+				require.That(t, out.Outcome == driver.TurnInterrupted && len(b.dialogs) == 0 && len(b.events) == 1, out)
+				ended := <-b.events
+				require.That(t, ended.Kind == driver.ApprovalEnded && ended.Dialog.ID == opened.Dialog.ID, ended)
+				require.That(t, c.Err() != nil && len(c.requests) == 0, c.Err(), len(c.requests))
+			})
+		})
+	}
+}
+
+func TestDialogFenceExplicitRetryAndReusedID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, b, reader, writer := newPipeBinding(t, fenceConfig, false)
+		defer close(b.closingCh)
+		_, err := b.StartRequest(t.Context(), driver.Input{Text: "prompt"}, nil)
+		require.NoError(t, err)
+		require.NoError(t, c.handleFrame([]byte(fencePermission)))
+		ev := c.dequeueLocked()
+		b.handleRPCEvent(ev)
+		opened := <-b.events
+		answer := driver.Answer{ID: opened.Dialog.ID, OperationID: opened.OperationID, ItemID: opened.ItemID, Cancelled: true}
+		c.conn.AcquireGate()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		err = b.Answer(ctx, answer)
+		cancel()
+		c.conn.ReleaseGate()
+		require.That(t, errors.Is(err, driver.ErrAnswerNotWritten) && c.Err() == nil && c.requests[ev.Request.key] == ev.Request && len(b.dialogs) == 1, err)
+		require.NoError(t, b.Answer(t.Context(), answer))
+		require.NoError(t, c.handleFrame([]byte(fencePermission)))
+		next := c.dequeueLocked()
+		// A delayed automatic reply for the old request cannot kill its successor.
+		c.conn.AcquireGate()
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		err = ev.Request.CancelPermission(ctx)
+		cancel()
+		c.conn.ReleaseGate()
+		require.That(t, errors.Is(err, context.DeadlineExceeded) && c.Err() == nil && c.requests[ev.Request.key] == next.Request, err)
+		require.NoError(t, next.Request.CancelPermission(t.Context()))
+		require.NoError(t, writer.Close())
+		wire, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.That(t, bytes.Count(wire, []byte(`"outcome":"cancelled"`)) == 2 && !bytes.Contains(wire, []byte("selected")), string(wire))
+	})
+}

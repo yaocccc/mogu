@@ -108,8 +108,7 @@ func (r *rpcRequest) ReplyChecked(ctx context.Context, result any, onWrite func(
 }
 
 func (r *rpcRequest) CancelPermission(ctx context.Context) error {
-	_, err := r.CancelPermissionChecked(ctx, nil)
-	return err
+	return r.finishAutomatic(r.CancelPermissionChecked(ctx, nil))
 }
 
 func (r *rpcRequest) CancelPermissionChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
@@ -123,8 +122,7 @@ func (r *rpcRequest) CancelPermissionChecked(ctx context.Context, onWrite func()
 }
 
 func (r *rpcRequest) CancelElicitation(ctx context.Context) error {
-	_, err := r.CancelElicitationChecked(ctx, nil)
-	return err
+	return r.finishAutomatic(r.CancelElicitationChecked(ctx, nil))
 }
 
 func (r *rpcRequest) CancelElicitationChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
@@ -142,11 +140,26 @@ func (r *rpcRequest) Reject(ctx context.Context, code int) error {
 	case -32602:
 		msg = "invalid params"
 	}
-	_, err := r.replyChecked(ctx, rpcErrorMsg{
+	return r.finishAutomatic(r.replyChecked(ctx, rpcErrorMsg{
 		JSONRPC: "2.0",
 		ID:      r.id,
 		Error:   rpcErrObj{Code: code, Message: msg},
-	}, nil)
+	}, nil))
+}
+
+// Automatic replies have no dialog left to retry. Fail the connection rather
+// than orphan a request if the write gate never admitted its reply. Explicit
+// answers use the checked methods directly and remain retryable before write.
+func (r *rpcRequest) finishAutomatic(st writeStatus, err error) error {
+	if err != nil && st == writeNone {
+		c := r.c
+		c.mu.Lock()
+		pending := c.requests[r.key] == r
+		c.mu.Unlock() // Stop's cleanup takes c.mu.
+		if pending {
+			c.stop(fmt.Errorf("agy acp automatic reply failed: %w", err))
+		}
+	}
 	return err
 }
 
