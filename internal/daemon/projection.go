@@ -73,7 +73,7 @@ func (h *handle) meta() proto.SessionMeta {
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd, ProjectCwd: h.projectCWD,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, BackendID: backendID, Availability: h.availability,
 			Name: s.Name, Title: title, Phase: h.phase, Status: status,
-			Modified: h.modified, ReadOnly: !h.presentationWriterAvailable() || !h.ownerAvailable(), Error: h.failure,
+			Modified: h.modified, LastUserAt: h.lastUserAt, ReadOnly: !h.presentationWriterAvailable() || !h.ownerAvailable(), Error: h.failure,
 		},
 		Busy: routeBusy, Compacting: compacting,
 		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking,
