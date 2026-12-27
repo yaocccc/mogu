@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -347,6 +348,41 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		require.That(t, ran == 0 && len(got) == 1 && got[2] != nil && got[2].Reason == "binding_closing", "retained more than one frame limit", got)
 		f.exited()
 		require.That(t, ran == 1, "kept request not replayed", ran)
+	})
+	t.Run("delegate report during release", func(t *testing.T) {
+		f := newExitFixture(t)
+		h, ctx, file := f.h, f.p.ctx, f.h.file
+		delete(h.subs, f.p)
+		require.NoError(t, os.WriteFile(filepath.Join(h.s.FileRoot(), "models.json"), []byte(`{"providers":{"test":{"models":[{"id":"fixture-model"}]}}}`), 0600))
+		route, err := h.s.delegateRoute(ctx, h.state.Cwd, DelegateProfile{Backend: h.source, Model: "fixture-model"})
+		require.NoError(t, err)
+		require.NoError(t, h.s.index.FenceSettings(ctx, h.logicalID, h.nativeRef.Key))
+		require.NoError(t, h.s.index.ConfirmSettings(ctx, h.logicalID, h.nativeRef.Key, route.RouteID, ""))
+		h.releaseRouteWriter(releaseGraceful, nil)
+		p := h.s.localPeer(ctx, h.logicalID)
+		const report = "report-during-release"
+		done := make(chan localReply, 1)
+		go func() {
+			v, err := p.submitAgent(h, report, "", "", 0, time.Now().UnixNano())
+			done <- localReply{v, err}
+		}()
+		select {
+		case <-h.arrived:
+			f.arrived()
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		require.That(t, h.gracefulExit.Load() && len(h.parked) == 1 && h.routes.wakeReady == nil, "report did not wait behind release")
+		f.exited()
+		require.That(t, !h.retired, "unwatched close lost the parked report")
+		f.start()
+		got := <-done
+		require.NoError(t, got.err)
+		op := got.value.(proto.OperationStatus)
+		require.That(t, op.State == "accepted" && op.LogicalID == h.logicalID, op)
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		require.That(t, bytes.Count(body, []byte(report)) == 1, "expected one report in the resumed session")
 	})
 	t.Run("session gone", func(t *testing.T) {
 		f := newExitFixture(t)

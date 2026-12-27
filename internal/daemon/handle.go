@@ -412,6 +412,19 @@ func (h *handle) deliver(p *peer, f proto.Frame, lost error, run func()) bool {
 	return true
 }
 
+// Only reports target the verified parent itself. A report delivered during
+// graceful exit still waits here, before admission can register wakeReady.
+func (h *handle) hasParkedReport() bool {
+	h.parkMu.Lock()
+	defer h.parkMu.Unlock()
+	for _, c := range h.parked {
+		if c.p.delegateParent != "" && c.p.delegateParent == h.logicalID && c.p.ctx.Err() == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // takeDelivered runs the delivered requests, and reports false if they must
 // wait instead: the end of the exit or of the read runs them.
 func (h *handle) takeDelivered() bool {
