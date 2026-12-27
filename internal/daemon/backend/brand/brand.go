@@ -20,7 +20,7 @@ const (
 // variation selectors, no Nerd Fonts required).
 const (
 	ShortPi          = "π"
-	ShortOpenAI      = "❯"
+	ShortOpenAI      = "⌘"
 	ShortAntigravity = "△"
 	ShortGemini      = "✦"
 	ShortClaude      = "✳"

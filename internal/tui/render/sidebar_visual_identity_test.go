@@ -15,16 +15,16 @@ func TestPlanUsageFooterPreservesShortRegression(t *testing.T) {
 	theme := testTheme()
 	theme.Warning, theme.Error, theme.Dim = "#d75f00", "#d70000", "#667788"
 	meters := PluginMeters([]view.PluginMeter{
-		{Label: "Codex 7d", Short: "❯", Percent: 0, Tone: "danger"},
+		{Label: "Codex 7d", Short: "⌘", Percent: 0, Tone: "danger"},
 		{Label: "Gemini Models 7d", Short: "✦", Percent: 94},
 		{Label: "Claude", Short: "✳", Percent: 62, Tone: "warning"},
 	}, time.Unix(1000, 0))
 	line := planUsageLine(meters, 40, theme)
 	got := ansi.Strip(line)
-	require.Thatf(t, got == "❯ 0% | ✦ 94% | ✳ 62%", "got %q, want identifiable quota line", got)
-	require.Thatf(t, planUsageMinWidth(meters) == ansi.StringWidth("❯ 0% | ✦ 94% | ✳ 62%"), "minWidth=%d", planUsageMinWidth(meters))
+	require.Thatf(t, got == "⌘ 0% | ✦ 94% | ✳ 62%", "got %q, want identifiable quota line", got)
+	require.Thatf(t, planUsageMinWidth(meters) == ansi.StringWidth("⌘ 0% | ✦ 94% | ✳ 62%"), "minWidth=%d", planUsageMinWidth(meters))
 	// Tone colors apply to both glyph and percentage; neutral glyph stays muted.
-	mustHave(t, line, paint("❯", theme.Error), paint("0%", theme.Error), paint("✦", theme.Muted), paint("94%", theme.Text), paint("✳", theme.Warning), paint("62%", theme.Warning))
+	mustHave(t, line, paint("⌘", theme.Error), paint("0%", theme.Error), paint("✦", theme.Muted), paint("94%", theme.Text), paint("✳", theme.Warning), paint("62%", theme.Warning))
 
 	custom := PluginMeters([]view.PluginMeter{
 		{Label: "codex-work · Codex 7d", Short: "C1", Percent: 32},
@@ -67,7 +67,7 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 	theme := testTheme()
 	sessions := []SessionRow{
 		{Name: "Optimize session loading", Short: "π", Project: "mogu", Status: "working", Age: "2m", Selected: true},
-		{Name: "Fix Web rendering", Short: "❯", Project: "mogu", Status: "input", Age: "5m"},
+		{Name: "Fix Web rendering", Short: "⌘", Project: "mogu", Status: "input", Age: "5m"},
 		{Name: "实现套餐额度对齐", Short: "△", Project: "mogu", Status: "done"},
 		{Name: "Unknown owner fallback", Short: "", Project: "mogu"},
 	}
@@ -78,7 +78,7 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 	// Selection, status and backend markers stay on the same line.
 	r0 := ansi.Strip(rows[0])
 	for i, want := range []string{
-		"▎ π mogu/Optimize session loading ", "❯ mogu/Fix Web rendering ●", "△ mogu/实现套餐额度对齐 ✓", "mogu/Unknown owner fallback",
+		"▎ π mogu/Optimize session loading ", "⌘ mogu/Fix Web rendering ●", "△ mogu/实现套餐额度对齐 ✓", "mogu/Unknown owner fallback",
 	} {
 		require.That(t, strings.Join(strings.Fields(ansi.Strip(rows[i])), " ") == want, rows[i])
 	}
@@ -157,18 +157,18 @@ func TestSidebarVisualAcceptanceGallery(t *testing.T) {
 	// 1. Default backend symbols + sessions + recent entries + mixed quota sources + CN/EN alignment.
 	defaultActive := []SessionRow{
 		{Name: "Optimize session loading", Short: "π", Project: "mogu", Status: "working", Age: "2m", Selected: true},
-		{Name: "Fix Web rendering", Short: "❯", Project: "mogu", Status: "input", Age: "5m"},
+		{Name: "Fix Web rendering", Short: "⌘", Project: "mogu", Status: "input", Age: "5m"},
 		{Name: "实现 Antigravity 视觉标识", Short: "△", Project: "mogu", Status: "done", Age: "12m"},
 		{Name: "Legacy fallback session", Short: "", Project: "mogu"},
 		{Kind: "heading", Name: "Idle", Expanded: true},
 		{Name: "Unified visual identity review", Short: "π", Age: "15m"},
-		{Name: "中文标题与图标列对齐验证", Short: "❯", Age: "45m"},
+		{Name: "中文标题与图标列对齐验证", Short: "⌘", Age: "45m"},
 		{Name: "Fork: check small SVG contrast", Short: "△", Age: "1h", Depth: 1},
 		{Name: "Audit quota fallback precedence", Age: "3h"},
 	}
 	defaultCtx := SidebarContext{
 		Usage: PluginMeters([]view.PluginMeter{
-			{Label: "Codex 7d", Short: "❯", Percent: 0, Tone: "danger"},
+			{Label: "Codex 7d", Short: "⌘", Percent: 0, Tone: "danger"},
 			{Label: "Gemini Models 7d", Short: "✦", Percent: 94},
 			{Label: "Claude", Short: "✳", Percent: 62, Tone: "warning"},
 		}, time.Unix(1000, 0)),
