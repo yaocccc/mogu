@@ -461,6 +461,9 @@ func TestDelegateAlreadyReported(t *testing.T) {
 	pid, _ := e.piCalls(t)
 	child := e
 	child.client = piMCP(t, e.fixture, pid).connect(t)
+	h := coldEdge(t, e.edgeFixture, first.LogicalID).Session
+	e.control(t, e.piControlRef(t), `{"type":"fixture_marker","name":"Native worker"}`)
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Title == "Native worker" })
 	report := child.dispatch(t, "send_message", map[string]string{"message": "settled"})
 	e.await(t, report.OperationID, "completed")
 	e.settle(t) // Child's final reply is also "settled".
@@ -480,7 +483,7 @@ func TestDelegateAlreadyReported(t *testing.T) {
 	})
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 5 && strings.Contains(inputs[2], "settled") && !strings.Contains(inputs[2], first.OperationID) && strings.Contains(inputs[4], next.OperationID), inputs)
-	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold", inputs[2], "/controller-hold", inputs[4]})
+	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold", fmt.Sprintf("[Subagent %s · Native worker]\nsettled", first.LogicalID), "/controller-hold", inputs[4]})
 }
 
 func TestDelegateOtherParent(t *testing.T) {

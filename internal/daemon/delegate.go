@@ -128,19 +128,22 @@ func (s *Server) messageChild(ctx context.Context, parent string, in agentMessag
 }
 
 func (s *Server) messageParent(ctx context.Context, child, parent, message string) (any, error) {
-	row, err := s.index.Get(ctx, child)
-	if err != nil || row.DelegatedBy != parent || strings.TrimSpace(message) == "" {
-		return nil, catalog.ErrOwnership
-	}
 	sender := s.recoveryHandle(child)
 	if sender == nil {
 		return nil, errStaleOperation
 	}
-	since, ok := askActor(ctx, sender, func() int64 { return sender.routes.delegateOrigin })
+	if sender.delegatedBy != parent || strings.TrimSpace(message) == "" {
+		return nil, catalog.ErrOwnership
+	}
+	var title string
+	since, ok := askActor(ctx, sender, func() int64 {
+		title = sender.snapshot.Meta.Title
+		return sender.routes.delegateOrigin
+	})
 	if !ok || since == 0 {
 		return nil, errStaleOperation
 	}
-	text := fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
+	text := fmt.Sprintf("[Subagent %s · %s]\n%s", child, title, message)
 	result, err := s.localPeer(ctx, parent).sendAgentMessage(parent, text, 0, since)
 	op, _ := result.(proto.OperationStatus)
 	if err == nil && (op.State == "accepted" || op.State == "completed") {
