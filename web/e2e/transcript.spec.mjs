@@ -203,7 +203,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.setViewportSize(desktop)
 
   // ---- untrusted text stays text ----
-  await send(page, '<img src=x onerror="window.__xss=1"> **not bold** [x](javascript:window.__xss=2)')
+  await sendSettled(page, '<img src=x onerror="window.__xss=1"> **not bold** [x](javascript:window.__xss=2)')
   const untrusted = transcript.locator('[data-role="user"]', { hasText: '<img src=x' })
   await untrusted.waitFor()
   await poll(() => untrusted.evaluate(el => !!el.parentElement.nextElementSibling?.querySelector('[data-history-part]')), 10000, 'reply after untrusted text')
