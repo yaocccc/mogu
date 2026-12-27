@@ -37,6 +37,7 @@ func TestCodexMCPToolApproval(t *testing.T) {
 		`{"questions":[{"question":"Color?"}]}`, args).Replace(mcpApprovalForm)
 	input := decodeMCPInput("send_message", []byte(`{"to":"child","message":"hello"}`), b.mcp.tools)
 	require.That(t, input != nil && decodeMCPInput("list_subagents", []byte("{}"), b.mcp.tools) == nil)
+	require.That(t, decodeMCPInput("send_message", []byte(strings.Repeat(" ", 128<<10)+args), b.mcp.tools) == nil)
 	b.mcp.calls["item"] = &mcpCall{input: input}
 	for _, bad := range []string{
 		strings.Replace(raw, "hello", "other", 1),

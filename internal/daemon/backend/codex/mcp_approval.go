@@ -7,13 +7,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 )
 
-func decodeMCPObject(raw json.RawMessage, dst any) bool {
-	return len(raw) <= 128<<10 && native.DecodeUnique(context.Background(), raw, &struct{}{}) == nil && decodeStrict(raw, dst)
-}
+const maxMCPBytes = 128 << 10
 
 // Correlate all three transports without retaining prompts on open calls.
 type mcpInput struct {
@@ -22,14 +19,14 @@ type mcpInput struct {
 }
 
 func decodeMCPInput(name string, raw json.RawMessage, tools []string) *mcpInput {
-	if !slices.Contains(tools, name) || len(raw) > 128<<10 {
+	if !slices.Contains(tools, name) {
 		return nil
 	}
 	if name == "ask_question" {
 		if decodeMCPQuestions(raw) == nil {
 			return nil
 		}
-	} else if fsutil.UniqueObjects(context.Background(), raw) != nil {
+	} else if len(raw) > maxMCPBytes || fsutil.UniqueObjects(context.Background(), raw) != nil {
 		return nil
 	}
 	digest, err := fsutil.CanonicalJSONDigest(raw, true)
@@ -62,7 +59,8 @@ func decodeMCPApproval(raw json.RawMessage, server string, tools []string) (thre
 			Properties *struct{} `json:"properties"`
 		} `json:"requestedSchema"`
 	}
-	if server == "" || !decodeMCPObject(raw, &p) || p.ServerName != server || p.EnvironmentID != nil ||
+	if server == "" || len(raw) > maxMCPBytes || fsutil.UniqueObjects(context.Background(), raw) != nil ||
+		!decodeStrict(raw, &p) || p.ServerName != server || p.EnvironmentID != nil ||
 		!valid(p.ThreadID) || !valid(p.TurnID) || p.Mode != "form" ||
 		p.Meta.Kind != "mcp_tool_call" ||
 		p.Schema.Type != "object" || p.Schema.Properties == nil {
@@ -82,7 +80,7 @@ type mcpQuestions []map[string]any
 
 func decodeMCPQuestions(raw json.RawMessage) mcpQuestions {
 	var args map[string]mcpQuestions
-	if len(raw) > 128<<10 || native.DecodeUnique(context.Background(), raw, &args) != nil ||
+	if len(raw) > maxMCPBytes || fsutil.DecodeUnique(context.Background(), raw, &args) != nil ||
 		len(args) != 1 || len(args["questions"]) == 0 {
 		return nil
 	}
