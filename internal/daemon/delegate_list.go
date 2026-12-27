@@ -79,7 +79,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 				if model == "" && m.ActiveRoute != "" && m.ActiveRoute == h.routes.runModel.RouteID {
 					model = h.routes.runModel.Model
 				}
-				return delegateSnapshot(m.Title, model, h.state.Items, op.ResultDigest != "")
+				return delegateView{title: m.Title, model: model, items: h.snapshot.Items}
 			})
 			if ok {
 				s.applyDelegateView(row, live, op.ResultDigest)
@@ -101,7 +101,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 				prep = session.WholeRoutePreparation(ref.Key, nil).WithDeferLargeItems(1)
 			}
 			if span, err := readRouteSpan(ctx, i.Driver, ref.Key, driver.Span{}, prep); err == nil {
-				s.applyDelegateView(row, delegateSnapshot(span.Name, span.Model.ID, span.Items, needSummary), op.ResultDigest)
+				s.applyDelegateView(row, delegateView{title: span.Name, model: span.Model.ID, items: span.Items}, op.ResultDigest)
 			}
 		}
 		// Native history can omit the model, e.g. after an interrupted turn.
@@ -126,30 +126,24 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 }
 
 type delegateView struct {
-	title   string
-	model   string
-	replies []string
-}
-
-// Copy immutable text references only; sanitization and matching run off actor.
-func delegateSnapshot(title, model string, items []session.Item, needSummary bool) delegateView {
-	v := delegateView{title: title, model: model}
-	if needSummary {
-		for i := len(items) - 1; i >= 0; i-- {
-			if items[i].Role == "assistant" && items[i].Text != "" {
-				v.replies = append(v.replies, items[i].Text)
-			}
-		}
-	}
-	return v
+	title string
+	model string
+	items []session.Item // Immutable projection; scan outside the actor.
 }
 
 func (s *Server) applyDelegateView(row *subagentInfo, v delegateView, digest string) {
 	row.Title = cmp.Or(row.Title, v.title)
 	row.Model = cmp.Or(row.Model, v.model)
+	if digest == "" || row.LastDispatch.Summary != "" {
+		return
+	}
 	// A later user turn can never supply a missing dispatch result.
-	for _, reply := range v.replies {
-		text := delegateSummary(reply)
+	for i := len(v.items) - 1; i >= 0; i-- {
+		item := &v.items[i]
+		if item.Role != "assistant" || item.Text == "" {
+			continue
+		}
+		text := delegateSummary(item.Text)
 		if string(s.index.Digest([]byte(text))) == digest {
 			row.LastDispatch.Summary = text
 			return

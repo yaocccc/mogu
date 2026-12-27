@@ -102,7 +102,7 @@ func TestDelegateListCold(t *testing.T) {
 			h.routes.live.state.Model = &session.ModelInfo{ID: tc.overlay}
 		}
 		h.routes.active = tc.active
-		h.snapshot.Meta = h.meta()
+		h.snapshot = proto.Snapshot{Meta: h.meta(), Items: h.state.Items}
 		d.reads = 0
 		go func() {
 			select {
