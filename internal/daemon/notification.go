@@ -19,18 +19,36 @@ type turnNotice struct {
 	model         notify.Model
 	turn, output  string
 	ended         bool
-	captureOutput bool // only for a subscribed notification target
+	captureOutput bool // subscribed notification target or delegated result
+	delegatedAt   int64
 }
 
 func (h *handle) beginRouteNotice(j *routeInput) {
 	if j.op.Intent != "next" {
 		return
 	}
+	h.routes.wakeOperation = ""
+	if j.wakeAfter != 0 {
+		h.routes.wakeOperation = j.op.ID
+	}
+	if h.delegatedBy != "" {
+		h.routes.delegateOrigin = j.delegatedAt
+		if h.routes.delegateOrigin == 0 {
+			h.routes.delegateOrigin = time.Now().UnixNano()
+		}
+	}
 	input := j.v.Text
 	if j.v.Handoff {
 		input = ""
 	}
 	h.routes.notice = h.newNotice(input)
+	if j.op.Delegated {
+		if h.routes.notice == nil {
+			h.routes.notice = &turnNotice{started: time.Now()}
+		}
+		h.routes.notice.delegatedAt = j.delegatedAt
+		h.routes.notice.captureOutput = true
+	}
 	if n := h.routes.notice; n != nil {
 		n.op = j.op.ID
 		n.model = notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking}
@@ -79,8 +97,8 @@ func (n *turnNotice) observe(e driver.Event) {
 	}
 }
 
-// This runs on the actor, once at the existing settlement boundary. Replayed
-// history, interrupted bindings and retries of receipt writes never enter it.
+// This runs once on the actor at settlement, after a successful receipt
+// write for delegated turns. Replaying history never emits a notification.
 func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
 	n := h.routes.notice
 	if n == nil || n.op != op {
@@ -89,6 +107,9 @@ func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
 	defer h.dropNotice(op)
 	if !n.ended || turn != n.turn {
 		return
+	}
+	if n.delegatedAt != 0 {
+		h.reportDelegation(n, outcome)
 	}
 	var e notify.Event
 	switch outcome {

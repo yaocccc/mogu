@@ -89,6 +89,7 @@ type Server struct {
 	deferredSlots   chan struct{} // bounded concurrent on-demand deferred item hydrations
 	backends        *driver.Registry
 	delegates       map[string]DelegateProfile
+	delegateStops   map[string]int64 // last explicit stop by logical ID, under mu
 	mcp             writerMCP
 	index           *catalog.Store // always open before serving, even without a persistent state directory
 	ledger          routeLedger
@@ -470,7 +471,8 @@ type outgoing struct {
 	after func()
 }
 type peer struct {
-	usagePending int // native settings reads and writes, under s.mu
+	local        chan localReply // in-process requester; never registered as a client
+	usagePending int             // native settings reads and writes, under s.mu
 
 	fileMu       sync.Mutex
 	fileQueries  map[string][]fileQuery // fuzzy requests sharing this connection and cwd
@@ -602,6 +604,10 @@ func admissionError(method string, err error) error {
 }
 
 func (p *peer) reply(id uint64, v any, err error) {
+	if p.local != nil {
+		p.local <- localReply{v, err}
+		return
+	}
 	p.send(replyMessage(id, v, err))
 }
 func replyMessage(id uint64, v any, err error) outgoing {
@@ -889,9 +895,11 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 // they join the actor queue.
 type sessionCall struct {
 	proto.Frame
-	ref    proto.SessionRef
-	submit *proto.SubmitParams
-	gone   error // the reply if the session ends before the request is handled
+	ref         proto.SessionRef
+	submit      *proto.SubmitParams
+	gone        error // the reply if the session ends before the request is handled
+	delegatedAt int64 // only set by a verified parent, never parsed from the wire
+	wakeAfter   int64 // original child dispatch time for a parent wake
 }
 
 func parseSessionCall(f proto.Frame) (sessionCall, error) {

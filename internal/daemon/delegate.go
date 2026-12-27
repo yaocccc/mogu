@@ -1,0 +1,293 @@
+package daemon
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+// Reuse the same requester for creation and its first submission. In particular
+// an unpublished native draft is accessible only to its creating peer.
+type localReply struct {
+	value any
+	err   error
+}
+
+func (s *Server) localPeer(ctx context.Context) *peer {
+	return &peer{s: s, ctx: ctx, local: make(chan localReply, 1)}
+}
+
+func (p *peer) awaitLocal() (any, error) {
+	select {
+	case r := <-p.local:
+		return r.value, r.err
+	case <-p.ctx.Done():
+		return nil, p.ctx.Err()
+	case <-p.s.ctx.Done():
+		return nil, p.s.ctx.Err()
+	}
+}
+
+func (s *Server) createSubagent(ctx context.Context, parent string, in createAgent) (any, error) {
+	started := time.Now().UnixNano()
+	profile, ok := s.delegates[in.Profile]
+	title, err := sessionName(in.Title)
+	if !ok || err != nil || strings.TrimSpace(in.Prompt) == "" {
+		return nil, catalog.ErrConflict
+	}
+	owner, err := s.index.Get(ctx, parent)
+	if err != nil || owner.DelegatedBy != "" {
+		return nil, catalog.ErrOwnership
+	}
+	cwd, err := s.existingDirectory(owner.CWD)
+	if err != nil {
+		return nil, err
+	}
+	v := proto.SessionNewParams{Cwd: cwd, ProjectCwd: owner.ProjectCWD, Thinking: profile.Thinking}
+	if in.Worktree {
+		// Reject an invalid model before creating persistent Git state. Resolve
+		// again in the new checkout because model availability is cwd-specific.
+		if _, err := s.delegateRoute(ctx, cwd, profile); err != nil {
+			return nil, err
+		}
+		if v.ProjectCwd == "" {
+			v.ProjectCwd = cwd
+		}
+		w, err := s.agentWorktree(cwd)
+		if err != nil {
+			return nil, err
+		}
+		v.Cwd = w.Cwd
+	}
+	if v.ProjectCwd != "" && v.ProjectCwd != v.Cwd {
+		if err := s.checkSessionWorktree(ctx, v.ProjectCwd, v.Cwd); err != nil {
+			return nil, err
+		}
+	}
+	r, err := s.delegateRoute(ctx, v.Cwd, profile)
+	if err != nil {
+		return nil, err
+	}
+	v.RouteID = r.RouteID
+	p := s.localPeer(ctx)
+	opened, err := s.createRoute(p, v, r, parent, title)
+	if err != nil {
+		return nil, err
+	}
+	h := s.lookupHandle(opened.Session.Session)
+	if h == nil {
+		return nil, logicalUnavailable("session_closed")
+	}
+	return p.submitAgent(h, in.Prompt, v.RouteID, v.Thinking, started, 0)
+}
+
+func (s *Server) agentWorktree(cwd string) (proto.Worktree, error) {
+	select {
+	case s.treeWrite <- struct{}{}:
+		defer func() { <-s.treeWrite }()
+	default:
+		return proto.Worktree{}, logicalUnavailable("worktree_busy")
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	defer cancel()
+	// Keep this path component short enough for native approval prompts.
+	return createWorktree(ctx, s.cfg.StateDir, proto.WorktreeCreateParams{Cwd: cwd, Name: "agent-" + strings.ToLower(rand.Text()[:12])})
+}
+
+func (p *peer) agentHandle(id string) (*handle, error) {
+	if h := p.s.recoveryHandle(id); h != nil {
+		return h, nil
+	}
+	if err := p.s.openLogical(p, 1, id); err != nil {
+		return nil, err
+	}
+	if _, err := p.awaitLocal(); err != nil {
+		return nil, err
+	}
+	h := p.s.logicalHandle(id)
+	if h == nil {
+		return nil, logicalUnavailable("session_closed")
+	}
+	return h, nil
+}
+
+func (s *Server) messageChild(ctx context.Context, parent string, in agentMessage) (any, error) {
+	started := time.Now().UnixNano()
+	child, err := s.index.Get(ctx, in.To)
+	if err != nil || child.DelegatedBy != parent || strings.TrimSpace(in.Message) == "" {
+		return nil, catalog.ErrOwnership
+	}
+	p := s.localPeer(ctx)
+	h, err := p.agentHandle(child.ID)
+	if err != nil {
+		return nil, err
+	}
+	return p.submitAgent(h, in.Message, "", "", started, 0)
+}
+
+func (s *Server) messageParent(ctx context.Context, child, parent, message string, since int64) (any, error) {
+	row, err := s.index.Get(ctx, child)
+	if err != nil || row.DelegatedBy != parent || strings.TrimSpace(message) == "" {
+		return nil, catalog.ErrOwnership
+	}
+	if since == 0 {
+		h := s.recoveryHandle(child)
+		if h == nil {
+			return nil, errStaleOperation
+		}
+		start, ok := askActor(ctx, h, func() int64 { return h.routes.delegateOrigin })
+		if !ok || start == 0 {
+			return nil, errStaleOperation
+		}
+		since = start
+		message = fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
+	}
+	p := s.localPeer(ctx)
+	h, err := p.agentHandle(parent)
+	if err != nil {
+		return nil, err
+	}
+	return p.submitAgent(h, message, "", "", 0, since)
+}
+
+func (p *peer) submitAgent(h *handle, text, route, thinking string, delegatedAt, since int64) (any, error) {
+	v := &proto.SubmitParams{OperationID: rand.Text(), Session: h.id, RouteID: route, Thinking: thinking, Text: text}
+	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionSubmit}, submit: v, delegatedAt: delegatedAt, wakeAfter: since}
+	for {
+		result, err := p.callAgent(h, f)
+		ready, wait := result.(chan struct{})
+		if !wait {
+			return result, err
+		}
+		select {
+		case <-ready:
+			v.RouteID, v.Thinking = "", ""
+		case <-h.done:
+			return nil, logicalUnavailable("session_closed")
+		case <-p.ctx.Done():
+			return nil, p.ctx.Err()
+		}
+	}
+}
+
+func (h *handle) inputBusy() bool {
+	r := &h.routes
+	return r.control.phase != controlIdle || r.sending != nil || r.stopping || r.settle != nil || r.opening != "" || r.live.compacting() || h.dialogOrRunActive()
+}
+
+func (h *handle) wakeBlocked() bool {
+	r := &h.routes
+	// Serialize separate result-triggered turns through settlement. Otherwise
+	// a quick first result can finish before the second native steer arrives.
+	active := r.runningInput()
+	return h.inputBusy() || r.hasDebt() || r.mutating() || len(r.requests) > 1 ||
+		r.inFlight() && (active == "" || active == r.wakeOperation)
+}
+
+func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentInterrupt) (any, error) {
+	child, err := s.index.Get(ctx, in.LogicalID)
+	if err != nil || child.DelegatedBy != parent {
+		return nil, catalog.ErrOwnership
+	}
+	op, err := s.index.LastDelegation(ctx, child.ID)
+	if err != nil || op.ID != in.OperationID || terminalOperation(op.State) {
+		return nil, errStaleOperation
+	}
+	h := s.recoveryHandle(child.ID)
+	if h == nil {
+		return nil, errStaleOperation
+	}
+	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionAbort}, ref: proto.SessionRef{Session: h.id, Operation: op.ID}}
+	if _, err := s.localPeer(ctx).callAgent(h, f); err != nil {
+		return nil, err
+	}
+	return in, nil
+}
+
+// Route selection and abort admission run on the recipient's actor. Never
+// resubmit on a lost receipt, nor reapply the original profile on reuse.
+func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
+	f.gone = logicalUnavailable("session_closed")
+	if !h.deliver(p, f.Frame, f.gone, func() {
+		if err := p.ctx.Err(); err != nil {
+			p.reply(f.ID, nil, err)
+			return
+		}
+		if v := f.submit; v != nil && v.RouteID == "" {
+			v.RouteID, v.Thinking = h.routes.active, h.routes.activeThinking
+			if v.RouteID == "" {
+				var err error
+				v.RouteID, v.Thinking, err = h.s.index.AppliedSettings(p.ctx, h.logicalID, h.nativeRef.Key)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					p.reply(f.ID, nil, err)
+					return
+				}
+				if v.RouteID == "" {
+					op, err := h.s.index.LastAppliedSubmit(p.ctx, h.logicalID)
+					if err != nil {
+						p.reply(f.ID, nil, err)
+						return
+					}
+					v.RouteID, v.Thinking = op.Route, op.Thinking
+				}
+			}
+		}
+		h.routeRequest(p, f)
+	}) {
+		return nil, f.gone
+	}
+	return p.awaitLocal()
+}
+
+// Only the live primary dispatch reaches this settlement boundary. A steer
+// shares that execution. Neither the steer nor a history read reports again.
+func (h *handle) reportDelegation(n *turnNotice, outcome driver.TurnOutcome) {
+	state, reason := terminalOutcome(outcome)
+	if state != "completed" && state != "failed" {
+		return
+	}
+	s, child, parent := h.s, h.logicalID, h.delegatedBy
+	summary := reason
+	if state == "completed" {
+		summary = delegateSummary(n.output)
+		if summary != "" {
+			_ = s.index.SetResultDigest(s.ctx, n.op, s.index.Digest([]byte(summary)))
+		}
+	}
+	message := fmt.Sprintf("[Subagent %s · operation %s · %s]\n%s", child, n.op, state, summary)
+	since := n.delegatedAt
+	s.wg.Go(func() {
+		_, _ = s.messageParent(s.ctx, child, parent, message, since)
+	})
+}
+
+// A user stop fences in-flight callbacks even after a writer is reclaimed.
+// There is no pending wake to replay across daemon restarts.
+func (h *handle) stopDelegateWakes() {
+	if h.delegatedBy != "" {
+		return
+	}
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	if h.s.delegateStops == nil {
+		h.s.delegateStops = make(map[string]int64)
+	}
+	h.s.delegateStops[h.logicalID] = time.Now().UnixNano()
+}
+
+func (h *handle) wakeStopped(since int64) bool {
+	if since == 0 {
+		return false
+	}
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	return h.s.delegateStops[h.logicalID] >= since
+}

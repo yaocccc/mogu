@@ -127,7 +127,10 @@ func (h *handle) retryTerminal() {
 				h.readFailedTransition(j)
 			}
 		case persistTerminal:
-			if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
+			if d.outcome != "" {
+				h.routes.removeTerminal(id)
+				h.settleDispatch(&routeInput{op: d.op}, d.receipt, d.outcome)
+			} else if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
 				h.routes.removeTerminal(id)
 			}
 		}

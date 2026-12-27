@@ -70,14 +70,15 @@ type preflightAttempt struct {
 }
 
 type routeInput struct {
-	dispatch  dispatchPhase
-	admitted  chan struct{} // Stop barrier, not evidence of acceptance
-	op        catalog.Operation
-	member    catalog.NativeRef
-	route     proto.ModelRoute
-	v         proto.SubmitParams
-	preflight *preflightAttempt // active read-only preflight or open attempt owned by this input
-	reply     func(any, error)
+	dispatch               dispatchPhase
+	admitted               chan struct{} // Stop barrier, not evidence of acceptance
+	op                     catalog.Operation
+	member                 catalog.NativeRef
+	route                  proto.ModelRoute
+	v                      proto.SubmitParams
+	preflight              *preflightAttempt // active read-only preflight or open attempt owned by this input
+	wakeAfter, delegatedAt int64
+	reply                  func(any, error)
 }
 
 func (j *routeInput) beginPreflight(parent context.Context) (*preflightAttempt, context.Context) {
@@ -131,8 +132,8 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
 	raw := marshal(v)
-	j := &routeInput{v: v, reply: reply,
-		op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
+	j := &routeInput{v: v, reply: reply, wakeAfter: f.wakeAfter, delegatedAt: f.delegatedAt,
+		op: catalog.Operation{Delegated: f.delegatedAt != 0, ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
 	}
 	if prev, e := h.s.index.LookupSubmission(p.ctx, j.op, raw); e == nil {
 		j.respond(statusOf(prev), nil)
@@ -147,7 +148,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("binding_closing")
 	// A live command listing pins the writer for cleanup, but unlike opening
 	// a cold writer it need not block submission or preflight.
-	case h.routes.control.phase != controlIdle || h.routes.sending != nil || h.routes.stopping || h.routes.settle != nil || h.routes.opening != "" || h.routes.live.compacting() || h.dialogOrRunActive():
+	case h.inputBusy():
 		return driver.ErrBusy
 	case h.routes.mutating():
 		return logicalUnavailable("settings_pending")
@@ -356,6 +357,10 @@ func nativeInput(j *routeInput) driver.Input {
 
 func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	if h.routes.writer != w || !h.routes.preparing(j) {
+		return
+	}
+	if h.wakeStopped(j.wakeAfter) {
+		h.routeNotWritten(j, "interrupted")
 		return
 	}
 	in := nativeInput(j)

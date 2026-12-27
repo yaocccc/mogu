@@ -84,7 +84,7 @@ func (s *Server) recordFailedOpen(id string, w *execution.Session, err error) {
 	_ = s.index.MarkCreateUnknown(s.ctx, id)
 }
 
-func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute) (result proto.SessionOpened, resultErr error) {
+func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute, parent, title string) (result proto.SessionOpened, resultErr error) {
 	i, e := s.backends.Writer(r.BackendID)
 	if e != nil {
 		return proto.SessionOpened{}, e
@@ -106,7 +106,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	}
 	store, _ := i.Driver.(driver.DraftStore)
 	opID := rand.Text()
-	d, e := s.index.BeginCreate(p.ctx, catalog.Intent{OperationID: opID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path})
+	d, e := s.index.BeginCreate(p.ctx, catalog.Intent{OperationID: opID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path, DelegatedBy: parent, Name: title})
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
@@ -119,7 +119,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 			resultErr = errors.Join(logicalUnavailable("creation_unconfirmed"), resultErr)
 		}
 	}()
-	h.logicalID, h.projectCWD = d.ID, d.ProjectCWD
+	h.logicalID, h.projectCWD, h.delegatedBy = d.ID, d.ProjectCWD, d.DelegatedBy
 	epoch := h.routes.reserveCreation(i.ID)
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
 	defer cancel()
@@ -141,8 +141,8 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		InitialThinking: v.Thinking,
 		DisabledTools:   disabled,
 		NewToolUsage:    s.plugins.newToolUsage(i.Kind),
-		IssueMCP:        s.mcp.issue,
 	}
+	h.bindWriterTools(&req)
 	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
 	if e != nil {
 		s.recordFailedOpen(opID, w, e)
@@ -212,6 +212,9 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, e
 	}
 	h.state.ID = key.ID
+	if title != "" {
+		h.state.Name, h.routes.aliased = title, true
+	}
 	h.file = s.primaryFilePath(h.nativeRef)
 	h.refreshSelectedFile()
 	h.phase = proto.PhaseLive
@@ -367,6 +370,17 @@ func (h *handle) rememberModelDirectory(rows []proto.ModelRoute) {
 
 func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	switch {
+	case h.wakeStopped(f.wakeAfter):
+		p.reply(f.ID, nil, errStaleOperation)
+		return
+	case f.wakeAfter != 0 && h.wakeBlocked():
+		// No registration or send has happened. Let the caller wait outside
+		// the actor, then repeat ordinary admission with the same ID.
+		if h.routes.wakeReady == nil {
+			h.routes.wakeReady = make(chan struct{})
+		}
+		p.reply(f.ID, h.routes.wakeReady, nil)
+		return
 	case h.routes.control.phase == controlOpening && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
 		return
@@ -445,6 +459,9 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			break
 		}
 		pending := h.routes.sending != nil && h.routes.sending.op.State != "send_attempting"
+		if p.local == nil {
+			h.stopDelegateWakes()
+		}
 		if !pending && h.routes.writer != nil {
 			h.abortRouteWriter(p, f)
 			return
@@ -463,6 +480,9 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		}
 		if err = h.prepareRouteClose(v.Force, tail); err != nil {
 			break
+		}
+		if v.Force {
+			h.stopDelegateWakes()
 		}
 		switch {
 		case h.routes.writer == nil:

@@ -63,7 +63,7 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 		r, err = s.findRoute(p.ctx, v.Cwd, v.RouteID, v.Thinking)
 	}
 	if err == nil {
-		result, err = s.createRoute(p, v, r)
+		result, err = s.createRoute(p, v, r, "", "")
 	}
 	p.reply(id, result, routeError(err))
 }

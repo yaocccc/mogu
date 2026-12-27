@@ -19,6 +19,9 @@ type routeExecution struct {
 	control        routeControl
 	settle         *routeSettlement
 	notice         *turnNotice
+	delegateOrigin int64         // original caller time of the current child execution
+	wakeOperation  string        // retain the primary wake through native settlement
+	wakeReady      chan struct{} // broadcast on the next admission opportunity
 }
 
 // runningInput identifies a native execution that can receive another

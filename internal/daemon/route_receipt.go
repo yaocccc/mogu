@@ -204,9 +204,7 @@ func (h *handle) recordRequestOutcome(j *routeInput, outcome driver.TurnOutcome)
 	if n := h.routes.notice; n != nil && n.op == j.op.ID {
 		n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
 	}
-	h.finishNotice(j.op.ID, "", outcome)
-	to, reason := terminalOutcome(outcome)
-	_ = h.writeTerminal(j, to, "", reason)
+	h.settleDispatch(j, "", outcome)
 }
 
 // A closed writer's callback can only supply evidence for its own send.
@@ -320,7 +318,6 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	if len(h.routes.turns) == 0 {
 		h.endRouteWork()
 	}
-	to, reason := terminalOutcome(outcome)
 	for _, o := range ops {
 		// An unkeyed start during injection can be a new run after the old
 		// one settled. Its ACK proves acceptance but not a shared outcome.
@@ -329,11 +326,26 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 			_ = h.writeTerminal(&routeInput{op: o}, "accepted", "", "terminal_unknown")
 			continue
 		}
-		h.finishNotice(o.ID, turn, outcome)
-		_ = h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason)
+		h.settleDispatch(&routeInput{op: o}, turn, outcome)
 	}
 	h.publish()
 	h.drainTailHistory()
+}
+
+// Results become visible to a parent only after the terminal receipt. Keep
+// any failed CAS on the existing terminal-debt path, never replay the prompt.
+func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnOutcome) {
+	to, reason := terminalOutcome(outcome)
+	if !j.op.Delegated {
+		h.finishNotice(j.op.ID, turn, outcome)
+		_ = h.writeTerminal(j, to, j.op.Receipt, reason)
+		return
+	}
+	if err := h.writeTerminal(j, to, j.op.Receipt, reason); err != nil {
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, receipt: turn, state: to, reason: reason, outcome: outcome})
+		return
+	}
+	h.finishNotice(j.op.ID, turn, outcome)
 }
 
 // Losing a binding after the dispatch boundary is never a negative receipt.
