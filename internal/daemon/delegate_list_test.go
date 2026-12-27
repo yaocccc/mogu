@@ -73,24 +73,29 @@ func TestDelegateListCold(t *testing.T) {
 	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
 	h.listed.Status = proto.StatusWorking
-	h.state.Model.ID = "live-model"
 	h.state.Items = []session.Item{{Role: "assistant", Text: "result"}}
 	s.byLogical = map[string]*handle{child.ID: h}
-	go func() {
-		select {
-		case job := <-h.jobs:
-			job()
-		case <-ctx.Done():
-		}
-	}()
-	list, err := s.listSubagents(ctx, parent.ID)
-	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
-	row := list.Subagents[0]
-	require.That(t, row.Status == proto.StatusWorking && row.Model == "live-model" && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
+	d.model = "cold-model"
+	for _, tc := range []struct{ live, want string }{{"live-model", "live-model"}, {"", "cold-model"}} {
+		h.state.Model.ID = tc.live
+		go func() {
+			select {
+			case job := <-h.jobs:
+				job()
+			case <-ctx.Done():
+			}
+		}()
+		list, err := s.listSubagents(ctx, parent.ID)
+		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+		row := list.Subagents[0]
+		require.That(t, row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
+	}
 }
 
 func TestDelegateSummary(t *testing.T) {
 	require.That(t, delegateSummary("unsafe\x1b[31m") == "", "control text disclosed")
+	exact := strings.Repeat("a", 2048)
+	require.That(t, delegateSummary(exact) == exact, "clipped a complete summary")
 	got := delegateSummary(strings.Repeat("界", 900))
 	require.That(t, utf8.ValidString(got) && len(got) <= 2048 && strings.HasPrefix(got, "界"), len(got))
 }

@@ -6,9 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -41,11 +39,7 @@ func delegateSummary(text string) string {
 	if len(text) <= limit {
 		return text
 	}
-	n := limit - len("…")
-	for !utf8.RuneStart(text[n]) {
-		n--
-	}
-	return text[:n] + "…"
+	return previewPrefix(text, limit-len("…"))
 }
 
 func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList, error) {
@@ -81,18 +75,19 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 						break
 					}
 				}
-				return delegateSnapshot(model, h.state.Items, op.ResultDigest)
+				return delegateSnapshot(model, h.state.Items, op.ResultDigest != "")
 			})
 			if ok {
-				s.applyDelegateView(&row, live, op)
+				s.applyDelegateView(&row, live, op.ResultDigest)
 			}
 		}
-		if row.Model == "" || op.ResultDigest != "" && row.LastDispatch.Summary == "" {
+		needSummary := op.ResultDigest != "" && row.LastDispatch.Summary == ""
+		if row.Model == "" || needSummary {
 			if source, availability := describeRef(ref, identities); availability == "available" {
 				i, _ := s.backends.Lookup(source)
 				prep := session.SnapshotPreparation{DeferLargeItems: 1}
 				if span, err := readRouteSpan(ctx, i.Driver, ref.Key, driver.Span{}, prep); err == nil {
-					s.applyDelegateView(&row, delegateSnapshot(span.Model.ID, span.Items, op.ResultDigest), op)
+					s.applyDelegateView(&row, delegateSnapshot(span.Model.ID, span.Items, needSummary), op.ResultDigest)
 				}
 			}
 		}
@@ -107,9 +102,9 @@ type delegateView struct {
 }
 
 // Copy immutable text references only; sanitization and matching run off actor.
-func delegateSnapshot(model string, items []session.Item, digest string) delegateView {
+func delegateSnapshot(model string, items []session.Item, needSummary bool) delegateView {
 	v := delegateView{model: model}
-	if digest != "" {
+	if needSummary {
 		for i := len(items) - 1; i >= 0; i-- {
 			if items[i].Role == "assistant" && items[i].Text != "" {
 				v.replies = append(v.replies, items[i].Text)
@@ -119,12 +114,12 @@ func delegateSnapshot(model string, items []session.Item, digest string) delegat
 	return v
 }
 
-func (s *Server) applyDelegateView(row *subagentInfo, v delegateView, op catalog.Operation) {
+func (s *Server) applyDelegateView(row *subagentInfo, v delegateView, digest string) {
 	row.Model = cmp.Or(row.Model, v.model)
 	// A later user turn can never supply a missing dispatch result.
 	for _, reply := range v.replies {
 		text := delegateSummary(reply)
-		if string(s.index.Digest([]byte(text))) == op.ResultDigest {
+		if string(s.index.Digest([]byte(text))) == digest {
 			row.LastDispatch.Summary = text
 			return
 		}
