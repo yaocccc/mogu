@@ -466,7 +466,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			err = driver.ErrBusy
 			break
 		}
-		if h.routes.sending != nil && h.routes.sending.op.State != "send_attempting" {
+		if h.routes.abortPending() {
 			err = logicalUnavailable("dispatch_pending")
 			break
 		}

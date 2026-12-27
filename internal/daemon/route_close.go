@@ -34,6 +34,20 @@ func (h *handle) checkCloseTarget(ref proto.SessionRef) error {
 	}
 	return nil
 }
+
+// An unkeyed end cannot settle a prompt before its matching start.
+// Do not issue an abort whose only effect would be such an orphan end.
+func (r *routeState) abortPending() bool {
+	if r.sending != nil && r.sending.op.State != "send_attempting" {
+		return true
+	}
+	if r.writer == nil || !r.writer.ExecutionPolicy().UnkeyedTurns || r.unkeyedStarted || r.settle != nil {
+		return false
+	}
+	_, ended := r.earlyEnd[""]
+	return !ended && (len(r.turns[""]) != 0 || r.acceptedFor(r.writer, "") || r.sending != nil && r.sending.op.Intent == "next")
+}
+
 func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (execution.StopTarget, error) {
 	compact := h.routes.control.compact
 	id, epoch, logical := ref.Operation, h.routes.epoch, h.logicalID

@@ -144,6 +144,28 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 	e.requirePiInputs(t, "first", "/controller-late-start")
 }
 
+func TestPiAbortBeforeStart(t *testing.T) {
+	e := refreshNoiseFixture(t)
+	h := e.newEdgeSession(e.pi, "first").Session
+	op := e.submitNext(h, "first", "/controller-late-start")
+	require.That(t, op.State == "accepted", op)
+	ref := e.piControlRef(t)
+	// An unpaired end is not evidence that this prompt ran.
+	e.control(t, ref, `{"type":"agent_settled","aborted":true}`, `{"type":"fixture_marker","name":"no start"}`)
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "no start" })
+	for _, target := range []string{"first", ""} {
+		err := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: target}), nil)
+		require.That(t, err != nil && err.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, err)
+	}
+	require.That(t, e.op("first") == op && e.w.snapshot(h).Meta.Busy, op)
+	e.control(t, ref, `{"type":"agent_start"}`, `{"type":"fixture_marker","name":"started"}`)
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "started" })
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "first"}, nil)
+	stopped := e.await(t, "first", "failed")
+	require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == 1, stopped)
+	e.requirePiInputs(t, "/controller-late-start")
+}
+
 func TestPiNextSettledBeforePromptACK(t *testing.T) {
 	e, h := warmRefreshFixture(t)
 	observer := recoveryPeer(t, e.fixture)
