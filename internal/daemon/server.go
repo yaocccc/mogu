@@ -42,6 +42,7 @@ type Config struct {
 	// An explicit registry or instance list is never augmented.
 	Backends         *driver.Registry
 	BackendConfigs   []BackendConfig
+	Delegates        map[string]DelegateProfile
 	BackendOverrides map[string]BackendOverride // explicit CLI options by enabled instance ID
 	AutoBackends     bool                       // detect optional adapters when BackendConfigs is nil
 	fileRoot         string                     // first native file store
@@ -87,6 +88,7 @@ type Server struct {
 	handoffSlots    chan struct{} // bounded read-only cold/live handoff preparations
 	deferredSlots   chan struct{} // bounded concurrent on-demand deferred item hydrations
 	backends        *driver.Registry
+	delegates       map[string]DelegateProfile
 	mcp             writerMCP
 	index           *catalog.Store // always open before serving, even without a persistent state directory
 	ledger          routeLedger
@@ -160,6 +162,11 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	for name, p := range cfg.Delegates {
+		if _, ok := backends.Lookup(p.Backend); !ok {
+			return nil, fmt.Errorf("delegates.%s.backend: not an enabled instance", name)
+		}
+	}
 	paired, err := newPairing(cfg.StateDir)
 	if err != nil {
 		return nil, err
@@ -168,7 +175,7 @@ func New(cfg Config) (*Server, error) {
 	host, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
 	s := &Server{
-		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
+		cfg: cfg, backends: backends, delegates: cfg.Delegates, ctx: ctx, cancel: cancel,
 		info: proto.DaemonInfo{Version: Version, BuildRevision: version.Revision(), Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
 			Home: home, AgentDir: cfg.fileRoot, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli(),
 			Backends: backendIdentities(backends)},
