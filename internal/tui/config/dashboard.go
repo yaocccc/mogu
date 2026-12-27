@@ -34,13 +34,7 @@ func (l *DashboardLayout) UnmarshalJSON(data []byte) error {
 }
 
 var dashboardDefaults = [...]struct{ id, name string }{
-	{"activity", "Activity"},
-	{"today", "Today"},
-	{"worktree", "Worktree"},
-	{"model-usage", "Model Usage"},
-	{"token-usage", "Token Usage"},
-	{"project-activity", "Project Activity"},
-	{"weekly-activity", "Weekly Activity"},
+	{"overview", "Overview"},
 	{"keyboard-shortcuts", "Shortcuts"},
 }
 

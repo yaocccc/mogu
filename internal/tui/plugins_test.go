@@ -341,7 +341,7 @@ func TestPluginDashboardMetersWithoutHistory(t *testing.T) {
 func TestPluginDashboardModeChanges(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}}.Normalized()
+	m.opts.Dashboard = config.DashboardLayout{{ID: "overview"}}.Normalized()
 	for i := range m.opts.Dashboard {
 		m.opts.Dashboard[i].Hidden = i != 0
 	}
@@ -364,7 +364,7 @@ func TestPluginDashboardModeChanges(t *testing.T) {
 func TestPluginDashboardFallback(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "example.stats", Title: "Stats"}}})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}, {ID: "meter:example", Hidden: true}}
+	m.opts.Dashboard = config.DashboardLayout{{ID: "meter:example", Hidden: true}}
 	d.on(proto.MethodDashboardSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var params proto.DashboardSubscribeParams
 		if json.Unmarshal(f.Params, &params) != nil || !params.Passive {
@@ -467,7 +467,7 @@ func TestPluginWidgetSettingsInEmptyTodoAndLayoutDraft(t *testing.T) {
 	require.That(t, p.options[p.selected].label == "[✓] Todo", p.options)
 	press(t, m, key('['), key('['))
 	moved := p.selected
-	p.selectValue("today")
+	p.selectValue("overview")
 	press(t, m, key(' '))
 	drain(t, m, m.switchSettings(p, "plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
@@ -481,13 +481,13 @@ func TestPluginWidgetSettingsInEmptyTodoAndLayoutDraft(t *testing.T) {
 	mustContain(t, m, "仅本机 TUI", "首页", "侧栏")
 	press(t, m, key(tea.KeyEnter))
 	layout, _ := config.ReadPreferences().DashboardPrefs()
-	require.That(t, !layout.Enabled(home) && layout.Enabled("today") && layout[len(layout)-1].ID == home, layout)
+	require.That(t, !layout.Enabled(home) && layout.Enabled("overview") && layout[len(layout)-1].ID == home, layout)
 	drain(t, m, m.switchSettings(p, "dashboard"))
 	p.selectValue(home)
 	require.That(t, p.selected == moved && p.options[p.selected].label == "[ ] Todo", p.options)
 	press(t, m, key(' '), key('s', tea.ModCtrl))
 	layout, _ = config.ReadPreferences().DashboardPrefs()
-	require.That(t, layout.Enabled(home) && !layout.Enabled("today") && layout[moved].ID == home, layout)
+	require.That(t, layout.Enabled(home) && !layout.Enabled("overview") && layout[moved].ID == home, layout)
 	drain(t, m, m.switchSettings(p, "plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyEnter))
@@ -524,7 +524,7 @@ func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
 	o := m.pluginWidgetOptions(proto.PluginInfo{ID: "todo", Active: true})
 	require.That(t, len(o) == 4 && strings.Contains(o[0].label, "Todo") && strings.Contains(o[1].label, "Stats"), o)
 	p := enterDashboardPage(t, m)
-	require.That(t, len(p.options) == 8+4+3, p.options)
+	require.That(t, len(p.options) == 2+4+3, p.options)
 	for _, opt := range p.options {
 		require.That(t, opt.value != "plugin-meters" && !strings.Contains(opt.label, "插件仪表"), opt)
 	}
@@ -540,7 +540,7 @@ func TestPluginWidgetsIndependentOrderReloadAndHiddenHits(t *testing.T) {
 	}
 	assertOrder()
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
-	require.That(t, len(p.options) == 8+3 && p.selected < len(p.options), p.options)
+	require.That(t, len(p.options) == 2+3 && p.selected < len(p.options), p.options)
 	require.That(t, !strings.Contains(ansi.Strip(m.dashboardDoc(m.cur, 50, 36).Text()), "Stats"))
 	press(t, m, key('s', tea.ModCtrl))
 	widgets[1].Title = "\x1b[31mRenamed\x1b[0m"
@@ -577,14 +577,14 @@ func TestDashboardWidgetDuplicateTitlesAndUnknownKinds(t *testing.T) {
 		{Kind: "meter", ID: "build", Title: "Progress", TitleZh: "进度"},
 		{Kind: "meter", ID: "storage", Title: "Capacity", TitleZh: "进度"},
 		{Kind: "card", ID: "build.stats", Title: "进度"},
-		{Kind: "card", ID: "build.today", Title: "今日"},
+		{Kind: "card", ID: "build.today", Title: "概览"},
 		{Kind: "card", ID: "invalid", Title: "Invalid"},
 		{Kind: "future", ID: "build", Title: "Unknown"},
 		{Kind: "meter", ID: "storage", Title: "Duplicate"},
 	}})
 	p := enterDashboardPage(t, m)
-	require.That(t, len(p.options) == 8+4+3)
-	for id, title := range map[string]string{"meter:build": "build · 进度", "meter:storage": "storage · 进度", "card:build.today": "build.today · 今日", "card:build.stats": "build.stats · 进度"} {
+	require.That(t, len(p.options) == 2+4+3)
+	for id, title := range map[string]string{"meter:build": "build · 进度", "meter:storage": "storage · 进度", "card:build.today": "build.today · 概览", "card:build.stats": "build.stats · 进度"} {
 		p.selectValue(id)
 		require.That(t, p.options[p.selected].label == "[✓] "+title, p.options)
 	}

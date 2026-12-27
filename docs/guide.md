@@ -34,10 +34,10 @@ For backend setup, CLI flags, pairing, remote access, state security, backups, a
 The TUI opens on Home unless you launch directly into a session. Switching between Home and drafts preserves unsent input and never stops running tasks.
 
 - **Home vs drafts.** Press `Ctrl+N` to open the new-session draft, `Ctrl+H` to return to Home, or `Ctrl+R` to search history. A dot beside **New session** marks an unsent draft; click the centered project name on New session to switch projects in place (keeping your input and focusing the composer). Typing or pasting on Home edits the draft; `/` opens commands.
-- **Widgets.** Shown only on Home (not drafts or empty sessions): activity heatmap (hover for date and turns), today's stats, current project Git worktree, 7-day model and token usage, project activity, weekly activity, shortcuts, built-in [plan quota](configuration.md#plan-usage-and-accounts) (when enabled), and [plugin cards](plugins.md) (hidden when returning no blocks). Wide terminals place cards side by side; narrow ones stack in one column.
-- **History scope & caching.** History statistics aggregate **all enabled Pi and native Codex instances** on the daemon (Antigravity CLI does not contribute to Dashboard history statistics yet; dates use daemon local calendar days, and identical working directories merge into one project while sessions remain separated by store). All Dashboard viewers share one cached background scan refreshed at most about once a minute; viewing never launches Pi, Codex, or Antigravity CLI or calls a model. Switching to a chat or disconnecting unsubscribes. Hiding every history widget keeps a passive subscription (no scan) so plugin cards and built-in quota still update.
+- **Overview.** One full-width card shows today’s sessions, turns, active projects, and tool calls. Below them, the activity heatmap and 7-day token usage (including cache hit rate) sit side by side on wide screens and stack on narrow screens. Hover over a day for its date and turn count. Session and project totals cover the weeks shown.
+- **Other widgets.** Home also shows shortcuts, built-in [plan quota](configuration.md#plan-usage-and-accounts) (when enabled), and [plugin cards](plugins.md) (hidden when returning no blocks). Widgets do not appear in drafts or empty sessions.
+- **History scope & caching.** History statistics aggregate **all enabled Pi and native Codex instances** on the daemon (Antigravity CLI does not contribute to Dashboard history statistics yet; dates use daemon local calendar days, and identical working directories merge into one project while sessions remain separated by store). All Dashboard viewers share one cached background scan refreshed at most about once a minute; viewing never launches Pi, Codex, or Antigravity CLI or calls a model. Switching to a chat or disconnecting unsubscribes. Hiding Overview keeps a passive subscription (no scan) so plugin cards and built-in quota still update.
 - **Codex scan limits.** Scans `rollout-*.jsonl` and `.jsonl.zst` under each `CODEX_HOME/sessions/` (excluding archived directories; archiving or deleting later does not erase counted activity), skipping damaged archives and files needing >8 MiB decompression window or expanding beyond 512 MiB.
-- **Git worktree & title bar.** Counts each status entry once (even with both staged and unstaged edits). Line totals sum staged and unstaged text diffs, excluding untracked files, binary files, and submodules (omitted on conflicts or incomplete diffs). The TUI session title bar right side shows context %, Git branch with nonzero `+add-del`, and the summary button.
 - **Layout editing.** In TUI `/setting dashboard`, press `Enter`/`Space` to toggle a widget and `[`/`]` to reorder (each plugin card moves independently by title). In the welcome editor, `Ctrl+S` stages the text (`""` hides the heading); **Restore default layout** resets widget order/visibility while keeping the welcome draft. Choose **Apply and save** (`Ctrl+S`) to commit together, or `Esc` to discard. In Web, drag widgets to reorder and changes save immediately.
 
 ## Sidebar
@@ -90,6 +90,8 @@ Each daemon’s New session draft stays in client memory only and is cleared on 
 If session creation fails or the connection drops during creation, the client keeps the text and images with the original project and worktree. It never resends them automatically. Use **Unsent draft** in the Web sidebar to reopen or discard a draft kept separate from New session.
 
 **Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu never automatically merges or deletes it. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
+
+**TUI session title bar.** The right side shows context usage, the Git branch with nonzero `+add-del` counts, and the summary button. Line counts include staged and unstaged text changes, excluding untracked files, binary files, and submodules. Conflicts or incomplete diffs hide the counts.
 
 At session creation the daemon validates linked worktree ownership; clients do not rediscover worktrees on first send. The **Current project** list in TUI `/resume` matches the recorded project or actual working directory. For sidebar grouping, see [By project](#sidebar). Removing a worktree preserves indexed ownership; independently managed native worktree sessions are not automatically grouped. `--continue` matches only the exact working directory.
 
@@ -224,7 +226,7 @@ Stored in the client host's state directory (`~/.config/mogu/tui.json` by defaul
 ```json
 {
   "theme": "gradient-classic",
-  "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
+  "dashboard": [{"id": "overview"}, {"id": "keyboard-shortcuts", "hidden": true}],
   "dashboardWelcome": "",
   "hiddenPluginSidebar": ["todo.tasks"],
   "language": "en",

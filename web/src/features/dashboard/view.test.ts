@@ -38,8 +38,6 @@ const stats: DashboardStats = {
   todayTurns: 5,
   todayProjects: 1,
   todayTools: 0,
-  models: [{ name: 'fixture-model', count: 4 }],
-  projects: [{ name: '/home/u/proj', count: 5 }],
   byWeeks: Array.from({ length: FIXTURE_WEEKS }, (_, i) => ({ sessions: 3 + i, projects: 1 })),
   input: 1200,
   output: 300,
@@ -85,18 +83,47 @@ describe('dashboard view', () => {
     state.dash.data = { revision: 1, window: windowFor(now, calendar, stats) }
     const w = mount(EmptyMain, { props: { tab: null } })
     await flush()
-    for (const id of ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'keyboard-shortcuts']) {
+    expect(w.findAll('[data-testid^="widget-"]')).toHaveLength(2)
+    for (const id of ['overview', 'keyboard-shortcuts']) {
       expect(w.find(`[data-testid="widget-${id}"]`).exists(), id).toBe(true)
     }
     const text = w.text()
     expect(w.findAll('[data-day]').length).toBeGreaterThan(150)
     expect(text).toContain('A quiet place to work.')
-    expect(text).toContain('fixture-model')
-    expect(text).toContain('1.2K') // known input
-    expect(text).toContain('25.0%') // cache hit
+    const overview = w.get('[data-testid="widget-overview"]')
+    expect(overview.get('h3').text()).toBe('Overview')
+    expect(overview.get('[data-testid="dashboard-date"]').text()).not.toBe('')
+    expect(w.findAll('[data-testid="dashboard-date"]')).toHaveLength(1)
+    expect(overview.text()).toContain('Sessions')
+    expect(overview.text()).toContain('1.2K') // known input
+    expect(overview.text()).toContain('25.0%') // cache hit
+    expect(overview.find('[data-testid="heatmap"]').exists()).toBe(true)
+    expect(overview.get('[data-testid="overview-tokens"] .bg-activity').attributes('style')).toContain('width: 25%')
     expect(w.find('[data-testid^="widget-meter:"]').exists()).toBe(false)
     expect(text).toContain('36 weeks')
     expect(text).toContain('38 sessions · 1 active project')
+    w.unmount()
+  })
+
+  it('labels the daemon day and distinguishes zero from unknown usage', async () => {
+    const { state, calendar, i18n, EmptyMain } = await setup()
+    i18n.language.value = 'zh'
+    state.dash.data = { revision: 1, window: windowFor(Date.UTC(2026, 11, 27), calendar, {
+      ...stats, input: 0, cacheHit: 0,
+    }) }
+    const w = mount(EmptyMain, { props: { tab: null } })
+    await flush()
+    const card = w.get('[data-testid="widget-overview"]')
+    expect(card.get('h3').text()).toBe('概览')
+    expect(card.get('time').attributes('datetime')).toBe('2026-12-27')
+    expect(card.get('time').text()).toBe('12 月 27 日 · 周日')
+    const usage = card.get('[data-testid="overview-tokens"]')
+    expect(usage.findAll('dd').map(row => row.text())).toEqual(['0', '—', '300'])
+    expect(usage.get('strong').text()).toBe('0.0%')
+    state.dash.data = { revision: 2, window: windowFor(Date.now(), calendar, { ...stats, cacheHit: undefined }), stale: true }
+    await flush()
+    expect(card.text()).toContain('缓存的历史统计')
+    expect(usage.get('strong').text()).toBe('—')
     w.unmount()
   })
 
@@ -108,8 +135,8 @@ describe('dashboard view', () => {
     const w = mount(EmptyMain, { props: { tab: null } })
     await flush()
     expect(w.findAll('[data-day]').length).toBeGreaterThan(150)
-    expect(w.find('[data-testid="widget-today"]').text()).toContain('history scan')
-    expect(w.text()).not.toContain('fixture-model')
+    expect(w.find('[data-testid="widget-overview"]').text()).toContain('history scan')
+    expect(w.get('[data-testid="widget-overview"]').text()).not.toContain('1.2K')
     w.unmount()
   })
 
@@ -247,12 +274,12 @@ describe('dashboard view', () => {
     state.dash.data = { revision: 1, pluginMeters: [{ id: 'test', title: 'Meters', meters: [{ label: 'Load', percent: 5 }] }] }
     layout.setWelcome('')
     layout.moveWidget('meter:test', -20)
-    layout.toggleWidget('activity')
+    layout.toggleWidget('overview')
     const w = mount(EmptyMain, { props: { tab: null } })
     await flush()
     const ids = w.findAll('[data-testid^="widget-"]').map((e) => e.attributes('data-testid'))
     expect(ids[0]).toBe('widget-meter:test')
-    expect(ids).not.toContain('widget-activity')
+    expect(ids).not.toContain('widget-overview')
     expect(w.find('[data-testid="dashboard-welcome"]').exists()).toBe(false)
     w.unmount()
   })

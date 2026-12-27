@@ -191,7 +191,7 @@ func TestUsageSettingsTarget(t *testing.T) {
 func TestUsageSettingsDashboardDraft(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{}})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "today"}, {ID: "meter:quota", Hidden: true}, {ID: "meter:build"}}.Normalized()
+	m.opts.Dashboard = config.DashboardLayout{{ID: "overview"}, {ID: "meter:quota", Hidden: true}, {ID: "meter:build"}}.Normalized()
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) {
 		return proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil
 	})
@@ -203,10 +203,10 @@ func TestUsageSettingsDashboardDraft(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	mustShowUsage(t, m, "▎ 首页显示额度 显示")
 	got, _ := config.ReadPreferences().DashboardPrefs()
-	require.That(t, got.Enabled("today") && got.Enabled("meter:quota") && got[1].ID == "meter:quota" && got[2].ID == "meter:build", got)
+	require.That(t, got.Enabled("overview") && got.Enabled("meter:quota") && got[1].ID == "meter:quota" && got[2].ID == "meter:build", got)
 	press(t, m, key(tea.KeyLeft), key('s', tea.ModCtrl))
 	got, _ = config.ReadPreferences().DashboardPrefs()
-	require.That(t, !got.Enabled("today") && got.Enabled("meter:quota") && got.Enabled("meter:build"), got)
+	require.That(t, !got.Enabled("overview") && got.Enabled("meter:quota") && got.Enabled("meter:build"), got)
 	noQueuedRequest(t, d)
 }
 
@@ -398,7 +398,7 @@ func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
 
 func TestUsageSettingsLocalPreferences(t *testing.T) {
 	m, d := wideFixture(t)
-	layout := config.DashboardLayout{{ID: "today", Hidden: true}, {ID: "meter:quota"}}.Normalized()
+	layout := config.DashboardLayout{{ID: "overview", Hidden: true}, {ID: "meter:quota"}}.Normalized()
 	welcome := "hello"
 	m.opts.Dashboard, m.opts.DashboardWelcome = layout, &welcome
 	require.NoError(t, config.SaveDashboardPrefs(layout, &welcome))
@@ -412,7 +412,7 @@ func TestUsageSettingsLocalPreferences(t *testing.T) {
 	mustContain(t, m, "仅本机 TUI", "隐藏")
 	require.That(t, !layout[1].Hidden, "previous layout was mutated")
 	got, title := config.ReadPreferences().DashboardPrefs()
-	require.That(t, !got.Enabled("meter:quota") && !got.Enabled("today") && got[1].ID == "meter:quota", got)
+	require.That(t, !got.Enabled("meter:quota") && !got.Enabled("overview") && got[1].ID == "meter:quota", got)
 	require.That(t, title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, got), got, title)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.top() == nil, "Esc did not close the quota group")
