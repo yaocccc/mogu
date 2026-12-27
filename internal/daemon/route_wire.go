@@ -84,7 +84,7 @@ func (s *Server) recordFailedOpen(id string, w *execution.Session, err error) {
 	_ = s.index.MarkCreateUnknown(s.ctx, id)
 }
 
-func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute, parent, title string) (result proto.SessionOpened, resultErr error) {
+func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute, title string) (result proto.SessionOpened, resultErr error) {
 	i, e := s.backends.Writer(r.BackendID)
 	if e != nil {
 		return proto.SessionOpened{}, e
@@ -106,7 +106,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	}
 	store, _ := i.Driver.(driver.DraftStore)
 	opID := rand.Text()
-	d, e := s.index.BeginCreate(p.ctx, catalog.Intent{OperationID: opID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path, DelegatedBy: parent, Name: title})
+	d, e := s.index.BeginCreate(p.ctx, catalog.Intent{OperationID: opID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path, DelegatedBy: p.delegateParent, Name: title})
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
@@ -189,6 +189,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 			}
 			if e == nil && !ready {
 				h.creation = &sessionCreation{op: opID, instance: i.ID, cwd: v.Cwd, creator: p,
+					route: v.RouteID, thinking: v.Thinking,
 					store: store, key: key, nextProbe: time.Now().Add(time.Second)}
 			}
 		}
@@ -238,9 +239,16 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, s.ctx.Err()
 	}
 }
+
+// Each MCP call has a fresh peer. Only the direct parent has a stable
+// writer-grant identity; ordinary drafts remain private to the creating peer.
+func (h *handle) canRouteDraft(p *peer) bool {
+	return h.creation == nil || h.creation.creator == p || h.delegatedBy != "" && h.delegatedBy == p.delegateParent
+}
+
 func (h *handle) routeMember(p *peer) (catalog.NativeRef, error) {
 	if c := h.creation; c != nil {
-		if p != c.creator || h.phase != proto.PhaseLive {
+		if !h.canRouteDraft(p) || h.phase != proto.PhaseLive {
 			return catalog.NativeRef{}, logicalUnavailable("identity_pending")
 		}
 		m, err := h.draftMetadata(p.ctx)
@@ -285,7 +293,7 @@ func (h *handle) routeRequest(p *peer, f sessionCall) {
 // Populate a missing candidate off-actor, then repeat normal admission,
 // including ownership checks. Durable replay never needs a model lookup.
 func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
-	if h.logicalID == "" || h.creation != nil && h.creation.creator != p {
+	if h.logicalID == "" || !h.canRouteDraft(p) {
 		return false
 	}
 	// Busy admission must run now, not after discovery (when Stop or a
@@ -384,7 +392,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	case h.routes.control.phase == controlOpening && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
 		return
-	case h.creation != nil && h.creation.creator != p:
+	case !h.canRouteDraft(p):
 		p.reply(f.ID, nil, admissionError(f.Method, logicalUnavailable("identity_pending")))
 		return
 	case h.logicalID == "":

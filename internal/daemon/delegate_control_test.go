@@ -199,22 +199,56 @@ func TestDelegateRejectedStop(t *testing.T) {
 	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1]})
 }
 
+func (e delegateControl) dispatch(t *testing.T, name string, args map[string]string) proto.OperationStatus {
+	t.Helper()
+	res := e.tool(t, name, args, false)
+	var op proto.OperationStatus
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
+	return op
+}
+
+func TestDelegatePrivateDraft(t *testing.T) {
+	for _, action := range []string{"steer", "interrupt", "rejected"} {
+		t.Run(action, func(t *testing.T) {
+			// Keep the selected leaf on settings, even after a user entry is written.
+			t.Setenv("MOGU_TEST_DRAFT_LEAF", "settings")
+			e := newDelegateControl(t, false)
+			prompt := "/controller-hold"
+			if action == "rejected" {
+				prompt = "/reject-prompt"
+			}
+			op := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Draft", "prompt": prompt})
+			pid, _ := e.piCalls(t)
+			if action == "interrupt" {
+				require.That(t, op.State == "accepted", op)
+				e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}, false)
+				stopped := e.await(t, op.OperationID, "failed")
+				require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == 1, stopped)
+				e.requirePiInputs(t, "/fixture-hold", prompt)
+				return
+			}
+			msg, want, steers := "steer draft", "completed", []int{2}
+			if action == "rejected" {
+				require.That(t, op.State == "failed" && op.Reason == "not_accepted", op)
+				msg, want, steers = "/fixture-hold", "accepted", nil
+			}
+			next := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": msg})
+			after, _ := e.piCalls(t)
+			require.That(t, after == pid && next.LogicalID == op.LogicalID && next.State == want && next.RouteID == op.RouteID && next.OperationID != op.OperationID, next)
+			e.requirePiDelivery(t, []string{"/fixture-hold", prompt, msg}, steers...)
+		})
+	}
+}
+
 func TestDelegateAlreadyReported(t *testing.T) {
 	e := newDelegateControl(t, false)
 	e.settle(t)
 	e.await(t, "initial", "completed")
-	call := func(c delegateControl, name string, args map[string]string) proto.OperationStatus {
-		t.Helper()
-		res := c.tool(t, name, args, false)
-		var op proto.OperationStatus
-		require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
-		return op
-	}
-	first := call(e, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
+	first := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
 	pid, _ := e.piCalls(t)
 	child := e
 	child.client = piMCP(t, e.fixture, pid).connect(t)
-	report := call(child, "send_message", map[string]string{"message": "settled"})
+	report := child.dispatch(t, "send_message", map[string]string{"message": "settled"})
 	e.await(t, report.OperationID, "completed")
 	e.settle(t) // Child's final reply is also "settled".
 	e.await(t, first.OperationID, "completed")
@@ -224,7 +258,7 @@ func TestDelegateAlreadyReported(t *testing.T) {
 	})
 
 	// A later dispatch with the same reply must still wake the idle parent.
-	next := call(e, "send_message", map[string]string{"to": first.LogicalID, "message": "/controller-hold"})
+	next := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "/controller-hold"})
 	e.settle(t)
 	e.await(t, next.OperationID, "completed")
 	e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {

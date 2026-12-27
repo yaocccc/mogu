@@ -14,6 +14,7 @@ import (
 type sessionCreation struct {
 	op, instance, cwd string
 	creator           *peer
+	route, thinking   string
 	store             driver.DraftStore
 	key               driver.NativeKey // authenticated response, independent of publication
 	probing           bool

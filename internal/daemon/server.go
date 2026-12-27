@@ -470,8 +470,9 @@ type outgoing struct {
 	after func()
 }
 type peer struct {
-	local        chan localReply // in-process requester; never registered as a client
-	usagePending int             // native settings reads and writes, under s.mu
+	local          chan localReply // in-process requester; never registered as a client
+	delegateParent string          // trusted parent writer's logical ID, never read from the wire
+	usagePending   int             // native settings reads and writes, under s.mu
 
 	fileMu       sync.Mutex
 	fileQueries  map[string][]fileQuery // fuzzy requests sharing this connection and cwd

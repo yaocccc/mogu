@@ -15,15 +15,13 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Reuse the same requester for creation and its first submission. In particular
-// an unpublished native draft is accessible only to its creating peer.
 type localReply struct {
 	value any
 	err   error
 }
 
-func (s *Server) localPeer(ctx context.Context) *peer {
-	return &peer{s: s, ctx: ctx, local: make(chan localReply, 1)}
+func (s *Server) localPeer(ctx context.Context, parent string) *peer {
+	return &peer{s: s, ctx: ctx, delegateParent: parent, local: make(chan localReply, 1)}
 }
 
 func (p *peer) awaitLocal() (any, error) {
@@ -78,8 +76,8 @@ func (s *Server) createSubagent(ctx context.Context, parent string, in createAge
 		return nil, err
 	}
 	v.RouteID = r.RouteID
-	p := s.localPeer(ctx)
-	opened, err := s.createRoute(p, v, r, parent, title)
+	p := s.localPeer(ctx, parent)
+	opened, err := s.createRoute(p, v, r, title)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +124,7 @@ func (s *Server) messageChild(ctx context.Context, parent string, in agentMessag
 	if err != nil || child.DelegatedBy != parent || strings.TrimSpace(in.Message) == "" {
 		return nil, catalog.ErrOwnership
 	}
-	return s.localPeer(ctx).sendAgentMessage(child.ID, in.Message, started, 0)
+	return s.localPeer(ctx, parent).sendAgentMessage(child.ID, in.Message, started, 0)
 }
 
 func (s *Server) messageParent(ctx context.Context, child, parent, message string, since int64) (any, error) {
@@ -148,7 +146,7 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 		since = start
 		text = fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
 	}
-	result, err := s.localPeer(ctx).sendAgentMessage(parent, text, 0, since)
+	result, err := s.localPeer(ctx, "").sendAgentMessage(parent, text, 0, since)
 	op, _ := result.(proto.OperationStatus)
 	if sender != nil && err == nil && (op.State == "accepted" || op.State == "completed") {
 		digest := reportDigest(message)
@@ -210,7 +208,7 @@ func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentI
 		return nil, errStaleOperation
 	}
 	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionAbort}, ref: proto.SessionRef{Operation: op.ID}}
-	if _, err := s.localPeer(ctx).callAgent(h, f); err != nil {
+	if _, err := s.localPeer(ctx, parent).callAgent(h, f); err != nil {
 		return nil, err
 	}
 	return in, nil
@@ -227,6 +225,10 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 		}
 		if v := f.submit; v != nil && v.RouteID == "" {
 			v.RouteID, v.Thinking = h.routes.active, h.routes.activeThinking
+			// A first rejection leaves the draft on its original opening settings.
+			if c := h.creation; c != nil && v.RouteID == "" {
+				v.RouteID, v.Thinking = c.route, c.thinking
+			}
 			if v.RouteID == "" {
 				var err error
 				v.RouteID, v.Thinking, err = h.s.index.AppliedSettings(p.ctx, h.logicalID, h.nativeRef.Key)
