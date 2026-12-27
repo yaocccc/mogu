@@ -120,6 +120,29 @@ func TestFormMultiQuestionOptionalAndDefaults(t *testing.T) {
 	require.That(t, step == StepSubmit && len(ans) == 2 && slices.Equal(ans[0], []string{"auth"}) && ans[1] == nil, step, ans)
 }
 
+func TestFormReviewEscapesAnswersOnce(t *testing.T) {
+	f := NewForm([]Item{
+		{Text: "Pick?", Options: []Option{{Value: "a", Label: `"A"`}}},
+		{Text: "Notes?"},
+	}, nil)
+	label := f.Prompt("q1", "", "", "", 0, false).Dialog.Options[0]
+	pick := driver.Answer{ID: "q1", Answer: &view.QuestionAnswer{Choices: []string{label}}}
+	require.NoError(t, f.Validate(&pick))
+	f.Advance(&pick)
+	f.Prompt("q2", "", "", "", 0, false)
+	note := driver.Answer{ID: "q2", Answer: &view.QuestionAnswer{Custom: []string{"x\u200by"}}}
+	require.NoError(t, f.Validate(&note))
+	f.Advance(&note)
+
+	review := f.Prompt("review", "", "", "", 0, false).Dialog
+	require.That(t, strings.Contains(review.Message, "• "+label+"\n"), review.Message)
+	require.That(t, strings.Contains(review.Message, `• "x\u200by"`), review.Message)
+	submit := driver.Answer{ID: "review", Value: new(ConfirmAnswers)}
+	require.NoError(t, f.Validate(&submit))
+	step, ans := f.Advance(&submit)
+	require.That(t, step == StepSubmit && len(ans) == 2 && slices.Equal(ans[0], []string{"a"}) && slices.Equal(ans[1], note.Answer.Custom), ans)
+}
+
 func TestFormSingleOptionalSkipAndCancel(t *testing.T) {
 	f := NewForm([]Item{{Text: "Optional note?", Optional: true}}, nil)
 	_ = f.Prompt("q1", "", "i1", "op1", 0, false)
