@@ -117,12 +117,9 @@ func (d *terminalDebt) retryChan() <-chan time.Time {
 func (h *handle) deferReceipt(id string, d terminalWrite) {
 	r := &h.routes
 	if r.terminalDebt == nil {
-		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite)}
+		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite), retry: time.After(time.Second)}
 	}
 	r.terminalDebt.writes[id] = d
-	if r.terminalDebt.retry == nil {
-		r.terminalDebt.retry = time.After(time.Second)
-	}
 }
 
 func (h *handle) retryTerminal() {
