@@ -203,6 +203,9 @@ func (h *handle) setHidden(hidden bool) {
 func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (proto.SessionsListResult, error) {
 	var r proto.SessionsListResult
 	filtered := v.Query != "" || v.Source != ""
+	if v.ByLastUser && (filtered || v.LogicalIDs != nil) {
+		return r, problem(proto.CodeBadRequest, "byLastUser cannot be combined with query, source or logicalIds")
+	}
 	if v.LogicalIDs != nil && (len(v.LogicalIDs) > 200 || v.Cwd != "" || v.ProjectCwd != "" || v.Hidden || v.Refresh || v.Cursor != "" || v.Limit != 0 || filtered) {
 		return r, problem(proto.CodeBadRequest, "logicalIds requires a standalone list of at most 200 IDs")
 	}
@@ -233,6 +236,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		if v.Indexed {
 			size = 20
 		}
+		filter.ByLastUser = v.ByLastUser
 		var page catalog.ListPage
 		page, err = s.index.ListFilteredPage(ctx, filter, limit(v.Limit, size), v.Cursor)
 		if err == nil {
@@ -375,6 +379,7 @@ func matchesSummary(row proto.SessionSummary, query string) bool {
 
 func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, ref catalog.NativeRef) {
 	a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
+	a.LastUserAt = lv.LastUserAt
 	if a.Name == "" {
 		a.Name = lv.Name
 	}
@@ -720,6 +725,7 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	}
 	h.primePresentation()
 	h.hidden = current.Hidden
+	h.lastUserAt = current.LastUserAt
 	if current.Name != "" {
 		h.routes.aliased = true
 		h.state.Name = current.Name

@@ -322,7 +322,7 @@ func historyTick(t *testing.T, m *Model) delayedHistory {
 // Only follow-up page loads care about the order of the returned cursors.
 func wantRefresh(t *testing.T, d *fakeDaemon, pages ...proto.SessionsListParams) (cursors []string) {
 	t.Helper()
-	missing := append([]proto.SessionsListParams{{}}, pages...)
+	missing := append([]proto.SessionsListParams{{ByLastUser: true}}, pages...)
 	dirs := 0
 	for _, f := range queued(d) {
 		if f.Method == proto.MethodSessionsDirs {
@@ -468,7 +468,7 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	}
 	d.on(proto.MethodSessionsList, handler("before", true))
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true})
 	p := openProjectResume(t, m, d)
 	// Moving down away from the end loads nothing.
 	press(t, m, key(tea.KeyDown))

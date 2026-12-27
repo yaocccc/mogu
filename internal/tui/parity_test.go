@@ -105,10 +105,12 @@ func TestSidebarTargets(t *testing.T) {
 	for _, f := range queued(d) {
 		require.That(t, f.Method != proto.MethodSessionClose && f.Method != proto.MethodSessionUnsubscribe, f.Method)
 	}
-	// Project management is now a heading action.
+	// Project management is a hover action on the project row.
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	m.opts.SidebarByProject = true
 	_, layout := sideLayout(m)
+	m.update(tea.MouseMotionMsg{X: cs + cw - 5, Y: layout.HistoryStart + 1})
+	mustContain(t, m, "⋯")
 	drain(t, m, m.sidebarClick(cs+cw-5, layout.HistoryStart+1))
 	require.That(t, m.picker != nil && m.picker.more >= 0, "project management did not open")
 	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.NewRow+1 {

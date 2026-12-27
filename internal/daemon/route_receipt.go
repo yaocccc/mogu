@@ -49,7 +49,21 @@ func (h *handle) emitOperation(status proto.OperationStatus) {
 	}
 }
 
+// Receipts can arrive out of order, even after a writer leaves sessions.live.
+func (h *handle) recordUserSend(at int64) {
+	if at <= h.lastUserAt {
+		return
+	}
+	h.lastUserAt = at
+	if !running(h.phase) {
+		h.s.notifyIndexedSessions()
+	}
+}
+
 func (h *handle) notifyOperation(o catalog.Operation) {
+	if o.State == "accepted" {
+		h.recordUserSend(o.EvidenceAfter)
+	}
 	h.cacheOperation(o)
 	switch o.State {
 	case "completed", "failed", "accepted":

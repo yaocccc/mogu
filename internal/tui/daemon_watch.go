@@ -228,6 +228,9 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 			page = m.refreshHistory(s)
 		}
 	default:
+		if s == m.workspace && page == nil && hasNewSend(s.running, v.live) {
+			page = m.refreshHistory(s)
+		}
 		var needTitles bool
 		m.updateSideChoices(func() {
 			s.running = v.live
@@ -241,6 +244,21 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	}
 	changes := s == m.workspace || slices.ContainsFunc(s.tabs, s.pendingSummaryTitle)
 	return tea.Batch(page, titles, func() tea.Msg { return watchNext(w, v.conn, v.info, false, changes) })
+}
+
+// A watched workspace needs new page boundaries after a send, not
+// whenever a peer opens or closes a writer.
+func hasNewSend(previous, live []proto.SessionInfo) bool {
+	last := make(map[string]int64, len(previous))
+	for _, r := range previous {
+		last[r.LogicalID] = r.LastUserAt
+	}
+	for _, r := range live {
+		if r.LastUserAt > last[r.LogicalID] {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *daemonScope) pendingSummaryTitle(t *tab) bool {

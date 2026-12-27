@@ -71,7 +71,7 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 		{LogicalID: "saved", Name: "Saved", Cwd: "/trees/one", ProjectCwd: "/project"},
 	}, Next: "next"}, nil))
 	drain(t, m, m.liveReady(proto.SessionsLive{}))
-	q := proto.SessionsListParams{}
+	q := proto.SessionsListParams{ByLastUser: true}
 	var pages int
 	for _, f := range queued(d) {
 		require.That(t, f.Method != proto.MethodWorktreesList)
@@ -79,7 +79,7 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 			pages++
 			got, err := decode[proto.SessionsListParams](f.Params)
 			require.NoError(t, err)
-			require.That(t, got.ProjectCwd == "" && got.Cwd == "" && got.Indexed && got.Limit == sessionPageSize && got.Cursor == "", got)
+			require.That(t, got.ProjectCwd == "" && got.Cwd == "" && got.Indexed && got.ByLastUser && got.Limit == sessionPageSize && got.Cursor == "", got)
 		}
 	}
 	require.That(t, pages == 1)
@@ -156,7 +156,7 @@ func TestWorktreeHistoryIndependentOfPicker(t *testing.T) {
 	drain(t, m, m.update(historyTick(t, m)))
 	wantRefresh(t, d)
 	drain(t, m, m.moreRecent())
-	wantPages(t, d, proto.SessionsListParams{Cursor: "next"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: "next"})
 }
 
 func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
@@ -175,7 +175,7 @@ func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
 		{Status: proto.StatusWorking, Session: "one", Cwd: "/trees/one", Name: "Old"},
 	}
 	drain(t, m, m.refreshHistory(s))
-	q := proto.SessionsListParams{}
+	q := proto.SessionsListParams{ByLastUser: true}
 	wantPages(t, workspace, q)
 	require.That(t, len(sessionEntries(m)) == 2 && sessionEntries(m)[0].session == "two" && sessionEntries(m)[1].session == "one")
 	drain(t, m, m.moreRecent())
@@ -183,7 +183,7 @@ func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
 	wantPages(t, workspace, q)
 	noQueuedRequest(t, guest)
 	drain(t, m, m.history())
-	wantPages(t, guest, proto.SessionsListParams{})
+	wantPages(t, guest, proto.SessionsListParams{ByLastUser: true})
 	noQueuedRequest(t, workspace)
 }
 

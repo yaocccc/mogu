@@ -139,6 +139,10 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 - **索引列表。** 传 `indexed:true`，daemon 只查会话索引和内存中的标题，不等待原生历史，默认每页 20 条；传 `query` 或 `source` 即启用。不传 `indexed` 时，每页 200 条，同步读取标题。`total` 是当前目录筛选条件、`hidden`、`query`、`source` 下的全部匹配数，`0` 也返回。搜索不含对话正文，也不持久化正文。未命名会话的标题由后台尽力补齐：`titlesPending:true` 表示仍在加载，下次 `sessions.changed` 后搜索可能命中更多。超大搜索的后台预算有上限，尚未加载标题的会话可能漏匹配。续页游标同时绑定筛选条件和匹配结果，变化时返回 `list_changed`，从第一页重取。
 
+`sessions.list {"byLastUser":true}` 按最近一条已确认送达的用户消息的发送时间倒序排列。仅适用于普通列表，可搭配 `indexed` 及 `cwd` 或 `projectCwd`，不能与 `query`、`source` 或 `logicalIds` 同用。翻页时保持排序方式不变。发送时间已知的会话排在前面，未知的排在后面，按 `modified` 倒序排列。
+
+`byLastUser` 分页的 `SessionSummary` 和 `sessions.live` 的 `SessionInfo` 均可返回 `lastUserAt`，表示原始派发时间（Unix 毫秒），未知时省略。助手输出和回合结束不会更新该时间。
+
 `sessions.list {"projectCwd":"/app"}` 按单个项目路径匹配已记录的 `projectCwd` 或实际 `cwd`。可选的 `projectCwd` 不能与 `cwd` 或 `logicalIds` 同用。单传 `cwd` 仍只精确匹配实际目录。列表和搜索翻页时保持项目、筛选条件和页大小不变。
 
 `SessionInfo` 和 `SessionSummary` 的 `projectCwd` 可省略，缺省按 `cwd` 处理。最近会话、当前项目历史和实时列表都按上述任一路径匹配。通过 `session.fork` 创建的子会话继承原会话的项目归属。删除工作树不会清除索引中的归属；不为独立管理的原生工作树会话推断归属。
@@ -668,7 +672,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | 章节 | 方法 |
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
-| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`）、`sessions.dirs`、[`inbox.mark`](#收件箱) |
+| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`、`byLastUser`、`lastUserAt`）、`sessions.dirs`、[`inbox.mark`](#收件箱) |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`removeWorktree`、`worktreeRemoved`）、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |

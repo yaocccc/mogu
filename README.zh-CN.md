@@ -38,7 +38,7 @@ cd mogu
 make build
 ```
 
-**也可以用 `go install` 安装**（固定版本请将两条命令中的 `@latest` 换为如 `@v0.2.1`；将 `$GOBIN` 或 `$(go env GOPATH)/bin` 加入 `PATH` 后，下文命令可省略 `bin/`）：
+**也可以用 `go install` 安装**（固定版本请将两条命令中的 `@latest` 换为如 `@v0.3.0`；将 `$GOBIN` 或 `$(go env GOPATH)/bin` 加入 `PATH` 后，下文命令可省略 `bin/`）：
 
 ```sh
 go install github.com/yaocccc/mogu/cmd/mogu@latest

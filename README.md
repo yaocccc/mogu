@@ -38,7 +38,7 @@ cd mogu
 make build
 ```
 
-**Or with `go install`** (replace `@latest` with a tag such as `@v0.2.1` in both commands to pin a release; put `$GOBIN` or `$(go env GOPATH)/bin` on `PATH` and omit `bin/` below):
+**Or with `go install`** (replace `@latest` with a tag such as `@v0.3.0` in both commands to pin a release; put `$GOBIN` or `$(go env GOPATH)/bin` on `PATH` and omit `bin/` below):
 
 ```sh
 go install github.com/yaocccc/mogu/cmd/mogu@latest

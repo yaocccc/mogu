@@ -205,11 +205,11 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 		t.Fatalf("%q not in RECENTS:\n%s", name, strings.Join(rows, "\n"))
 		return ""
 	}
-	require.Thatf(t, strings.ContainsAny(icon("One busy"), "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") && strings.Contains(icon("Fresh run"), "●"), "unexpected markers: %q %q", icon("One busy"), icon("Fresh run"))
+	require.Thatf(t, strings.Contains(icon("One busy"), "") && strings.Contains(icon("Fresh run"), "●"), "unexpected markers: %q %q", icon("One busy"), icon("Fresh run"))
 	s := icon("Two idle")
-	require.Thatf(t, !strings.ContainsAny(s, "?•◆⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), "idle row has an icon: %q", s)
+	require.Thatf(t, !strings.ContainsAny(s, "?•◆⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), "idle row has an icon: %q", s)
 	mustContain(t, m, "elsewhere/Other")
-	require.That(t, strings.ContainsAny(icon("elsewhere/Other"), "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), "other project work missing")
+	require.That(t, strings.Contains(icon("elsewhere/Other"), ""), "other project work missing")
 	// A fileless running session is attached by its handle.
 	entries := m.sidebarSessions()
 	for _, e := range entries {

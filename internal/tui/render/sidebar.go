@@ -19,7 +19,7 @@ type SessionRow struct {
 	Name, Short, Status              string
 	Host, Project, Checkout, Age     string
 	Depth                            int
-	Selected, Hovered                bool
+	Selected, Hovered, Indented      bool
 	Expanded, Grouping, Add, Actions bool
 	Pager, Hover                     HistoryAction
 	Busy                             bool

@@ -70,10 +70,10 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 	case proto.EventSessionsLive:
 		return receiveJSON(f.Data, func(l proto.SessionsLive) tea.Cmd {
 			m.foregroundInbox(l.Inbox)
-			changed := !sameHandles(m.running, l.Sessions)
+			changed := !sameSidebarHistory(m.running, l.Sessions)
 			cmd := m.acceptLive(l.Sessions)
 			if changed {
-				// Started/stopped sessions change sidebar history (fileless rows, files).
+				// New handles and confirmed sends can change page membership.
 				return tea.Batch(cmd, m.refreshLater())
 			}
 			return cmd
@@ -360,9 +360,9 @@ func (t *tab) clearRequestFlags(r request, staleSubmit bool) {
 	}
 }
 
-func sameHandles(a, b []proto.SessionInfo) bool {
+func sameSidebarHistory(a, b []proto.SessionInfo) bool {
 	return slices.EqualFunc(a, b, func(x, y proto.SessionInfo) bool {
-		return x.Session == y.Session && x.File == y.File
+		return x.Session == y.Session && x.File == y.File && x.LastUserAt == y.LastUserAt
 	})
 }
 
