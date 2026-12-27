@@ -83,6 +83,39 @@ func TestDelegateEarlyFailure(t *testing.T) {
 	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.OperationID) && strings.Contains(inputs[1], "turn_failed") && !strings.Contains(inputs[1], "SYNTHETIC_PRIVATE_DIAGNOSTIC"), "expected one sanitized failure report")
 }
 
+func (e *delegateControl) restartParent(t *testing.T, parent string) {
+	t.Helper()
+	e.stop()
+	e.cfg.Delegates = nil // role and live model do not depend on retaining the preset
+	restartEdge(t, &e.edgeFixture)
+	e.parent = coldEdge(t, e.edgeFixture, parent).Session
+	e.submit(e.parent, e.pi, "after-restart", "/controller-hold", "accepted")
+	pid, _ := e.piCalls(t)
+	e.client = piMCP(t, e.fixture, pid).connect(t)
+}
+
+func TestDelegateInterruptedRestart(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent).LogicalID
+	first := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/controller-hold"})
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": first.LogicalID, "operationId": first.OperationID}, false)
+	op := e.await(t, first.OperationID, "failed")
+	require.That(t, op.Reason == "interrupted" && op.NativeReceipt == "", op)
+	waitFor(t, 5*time.Second, "interruption report", func() bool { return commands(t, e.root, "prompt") >= 3 })
+	child := coldEdge(t, e.edgeFixture, op.LogicalID)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+	e.await(t, "initial", "failed")
+
+	e.restartParent(t, parent)
+	next := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "/fixture-hold"})
+	require.That(t, next.LogicalID == op.LogicalID && next.OperationID != op.OperationID && next.RouteID == op.RouteID && next.State == "accepted", next)
+	reopened := coldEdge(t, e.edgeFixture, op.LogicalID)
+	require.That(t, child.NativeID != "" && reopened.NativeID == child.NativeID && reopened.DelegatedBy == parent, reopened)
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 5 && strings.Contains(inputs[2], op.OperationID), inputs)
+	e.requirePiDelivery(t, []string{"/fixture-hold", "/controller-hold", inputs[2], "/controller-hold", "/fixture-hold"}, 2)
+}
+
 func TestDelegateWorktreeRestart(t *testing.T) {
 	e := newDelegateControl(t, true)
 	repo := filepath.Join(e.root, "repo")
@@ -114,13 +147,7 @@ func TestDelegateWorktreeRestart(t *testing.T) {
 	e.await(t, "manual", "completed")
 	e.settle(t)
 	e.await(t, "initial", "completed")
-	e.stop()
-	e.cfg.Delegates = nil // role and live model do not depend on retaining the preset
-	restartEdge(t, &e.edgeFixture)
-	e.parent = coldEdge(t, e.edgeFixture, parent).Session
-	e.submit(e.parent, e.pi, "after-restart", "/controller-hold", "accepted")
-	pid, _ := e.piCalls(t)
-	e.client = piMCP(t, e.fixture, pid).connect(t)
+	e.restartParent(t, parent)
 	tools := delegateTools(t, e.client)
 	require.That(t, tools["create_subagent"] == nil && tools["send_message"] != nil)
 	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)

@@ -62,6 +62,31 @@ func TestSubagentOwnership(t *testing.T) {
 	require.That(t, err == nil && !has, has, err)
 }
 
+func TestInterruptedDelegateSettings(t *testing.T) {
+	ctx := t.Context()
+	state := filepath.Join(t.TempDir(), "state")
+	s := testStore(t, state)
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	child, err := s.BeginCreate(ctx, Intent{OperationID: "child", Instance: "b", Kind: "test", Namespace: "two", CWD: "/repo", DelegatedBy: parent.ID})
+	require.NoError(t, err)
+	op := Operation{ID: "first", LogicalID: child.ID, Intent: "next", Route: "original", Thinking: "high", Delegated: true}
+	stageTestTurn(t, s, op, "start", "")
+	// Pi confirms acceptance without a native turn ID.
+	advanceTestOperation(t, s, op.ID, "send_attempting", "accepted", "")
+	_, err = s.AdvanceOperation(ctx, op.ID, "accepted", "failed", "", "interrupted")
+	require.NoError(t, err)
+
+	op.ID, op.Route, op.Thinking = "rejected", "other", "low"
+	stageTestTurn(t, s, op, "retry", "")
+	_, err = s.AdvanceOperation(ctx, op.ID, "send_attempting", "failed", "", "not_accepted")
+	require.NoError(t, err)
+	op.ID = "unconfirmed"
+	stageTestTurn(t, s, op, "later", "")
+	s = recoverTestStore(t, s, state)
+	route, thinking, err := s.LastSubmitSettings(ctx, child.ID)
+	require.That(t, err == nil && route == "original" && thinking == "high", route, thinking, err)
+}
+
 func TestDelegatedOperation(t *testing.T) {
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
