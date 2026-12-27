@@ -10,7 +10,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/mcp"
-	"github.com/yaocccc/mogu/internal/proto"
 )
 
 type createAgent struct {
@@ -101,11 +100,8 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 			v, err := run(ctx, in)
 			if err != nil {
 				// Don't leak native diagnostics, launch arguments or private paths.
-				var p *proto.Error
-				if errors.As(routeError(err), &p) && p.Reason != "" {
-					return mcp.Result{}, errors.New(p.Reason)
-				}
-				return mcp.Result{}, errors.New("subagent request failed; check the target and delivery status before retrying")
+				const fallback = "subagent request failed; check the target and delivery status before retrying"
+				return mcp.Result{}, errors.New(routeReason(routeError(err), fallback))
 			}
 			return mcp.Result{Text: string(marshal(v)), Structured: v}, nil
 		}

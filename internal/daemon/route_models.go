@@ -88,7 +88,7 @@ func (h *handle) resolveRoute(ctx context.Context, id, thinking string) (proto.M
 
 // Keep a failed directory read distinct from a missing model on registered
 // operations too: dispatch rechecks the route after admission.
-func modelCheckReason(err error, fallback string) string {
+func routeReason(err error, fallback string) string {
 	if e, ok := errors.AsType[*proto.Error](err); ok && e.Reason != "" {
 		return e.Reason
 	}

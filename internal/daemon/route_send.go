@@ -327,7 +327,7 @@ func (h *handle) checkRouteModel(j *routeInput, w *execution.Session) {
 		}
 		checked, err := findInRoutes(models.Routes, j.op.Route, j.op.Thinking)
 		if e != nil || err != nil || checked.BackendID != j.member.Instance {
-			h.routeNotWritten(j, modelCheckReason(e, "route_unavailable"))
+			h.routeNotWritten(j, routeReason(e, "route_unavailable"))
 			if writerIdentityLost(e) {
 				h.failRouteIdentity(w, nil)
 			}
