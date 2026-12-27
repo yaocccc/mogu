@@ -101,19 +101,27 @@ func (s *Server) agentWorktree(cwd string) (proto.Worktree, error) {
 	return createWorktree(ctx, s.cfg.StateDir, proto.WorktreeCreateParams{Cwd: cwd, Name: "agent-" + strings.ToLower(rand.Text()[:12])})
 }
 
+// Only deliver can return this exact error, before the actor ran the call.
+var errAgentNotTaken = logicalUnavailable("session_closed")
+
 func (p *peer) sendAgentMessage(id, text string, delegatedAt, wakeAfter int64) (any, error) {
-	h := p.s.recoveryHandle(id)
+	if h := p.s.recoveryHandle(id); h != nil {
+		result, err := p.submitAgent(h, text, "", "", delegatedAt, wakeAfter)
+		if wakeAfter == 0 || err != errAgentNotTaken {
+			return result, err
+		}
+		// The parent retired between lookup and admission. Resolve it as
+		// cold once; a lost receipt or any other error never takes this path.
+	}
+	if err := p.s.openLogical(p, 1, id); err != nil {
+		return nil, err
+	}
+	if _, err := p.awaitLocal(); err != nil {
+		return nil, err
+	}
+	h := p.s.logicalHandle(id)
 	if h == nil {
-		if err := p.s.openLogical(p, 1, id); err != nil {
-			return nil, err
-		}
-		if _, err := p.awaitLocal(); err != nil {
-			return nil, err
-		}
-		h = p.s.logicalHandle(id)
-		if h == nil {
-			return nil, logicalUnavailable("session_closed")
-		}
+		return nil, logicalUnavailable("session_closed")
 	}
 	return p.submitAgent(h, text, "", "", delegatedAt, wakeAfter)
 }
@@ -258,7 +266,7 @@ func initialAgentSettings(op catalog.Operation) (string, string, error) {
 // resubmit on a lost receipt, nor reapply the original profile on reuse.
 func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 	f.gone = logicalUnavailable("session_closed")
-	if !h.deliver(p, f.Frame, f.gone, func() {
+	if !h.deliver(p, f.Frame, errAgentNotTaken, func() {
 		if err := p.ctx.Err(); err != nil {
 			p.reply(f.ID, nil, err)
 			return
@@ -275,7 +283,7 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 		}
 		h.routeRequest(p, f)
 	}) {
-		return nil, f.gone
+		return nil, errAgentNotTaken
 	}
 	return p.awaitLocal()
 }

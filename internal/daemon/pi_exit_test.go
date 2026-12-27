@@ -349,7 +349,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f.exited()
 		require.That(t, ran == 1, "kept request not replayed", ran)
 	})
-	t.Run("delegate report during release", func(t *testing.T) {
+	reportDuringRelease := func(t *testing.T, retiring bool) {
 		f := newExitFixture(t)
 		h, ctx, file := f.h, f.p.ctx, f.h.file
 		delete(h.subs, f.p)
@@ -362,20 +362,35 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		p := h.s.localPeer(ctx, h.logicalID)
 		const report = "report-during-release"
 		done := make(chan localReply, 1)
-		go func() {
-			v, err := p.submitAgent(h, report, "", "", 0, time.Now().UnixNano())
-			done <- localReply{v, err}
-		}()
-		select {
-		case <-h.arrived:
-			f.arrived()
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+		h.s.mu.Lock()
+		h.s.byLogical[h.logicalID] = h
+		h.s.mu.Unlock()
+		deliver := func() {
+			go func() {
+				v, err := p.sendAgentMessage(h.logicalID, report, 0, time.Now().UnixNano())
+				done <- localReply{v, err}
+			}()
+			select {
+			case <-h.arrived:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
 		}
-		require.That(t, h.gracefulExit.Load() && len(h.parked) == 1 && h.routes.wakeReady == nil, "report did not wait behind release")
-		f.exited()
-		require.That(t, !h.retired, "unwatched close lost the parked report")
-		f.start()
+		if retiring {
+			// Deliver after the queue check but before retirement removes
+			// the old handle from the logical registry.
+			key := deferredFlightKey{rev: h.snapshot.Revision + 1}
+			h.deferredFlights = map[deferredFlightKey]*deferredFlight{key: {key: key, cancel: deliver}}
+			f.exited()
+			require.That(t, h.retired, "expected the unwatched handle to retire")
+		} else {
+			deliver()
+			f.arrived()
+			require.That(t, h.gracefulExit.Load() && len(h.parked) == 1 && h.routes.wakeReady == nil, "report did not wait behind release")
+			f.exited()
+			require.That(t, !h.retired, "unwatched close lost the parked report")
+			f.start()
+		}
 		got := <-done
 		require.NoError(t, got.err)
 		op := got.value.(acceptedReport)
@@ -383,7 +398,9 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		body, err := os.ReadFile(file)
 		require.NoError(t, err)
 		require.That(t, bytes.Count(body, []byte(report)) == 1, "expected one report in the resumed session")
-	})
+	}
+	t.Run("delegate report during release", func(t *testing.T) { reportDuringRelease(t, false) })
+	t.Run("delegate report during retirement", func(t *testing.T) { reportDuringRelease(t, true) })
 	t.Run("session gone", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
