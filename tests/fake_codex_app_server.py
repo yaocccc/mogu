@@ -683,7 +683,8 @@ def handle(frame):
             else:
                 if mode == 'second':
                     note('turn/started', threadId=tid, turn=dict(id=uid(), status='inProgress'))
-                ack(req, turn=dict(id=uid() if mode == 'wrong' else turn['id'], status=turn['status']))
+                ack(req, turn=dict(id=uid() if mode == 'wrong' else turn['id'],
+                                   status='failed' if mode == 'contradict' else turn['status']))
                 if mode == 'exit':
                     os._exit(0)
         if conf.get('staleTerminalOnce') and tid in loaded and p.get('includeTurns') and t['turns']:
@@ -781,8 +782,11 @@ def handle(frame):
     if m == 'turn/start' and t['status']['type'] == 'idle':
         if p.get('model') and p['model'] not in [x['model'] for x in models()]:
             return reject(i)
+        if conf.get('repeatTerminal'):
+            count('turn/start', tid, turn['id'])
+            return ack(i, turn=turn)
         u = user_item(p)
-        turn = dict(id=uid(), status='inProgress', items=[u], itemsView='full')
+        turn = dict(id=conf.get('startTurnId') or uid(), status='inProgress', items=[u], itemsView='full')
         t['turns'].append(turn)
         local_runs.add(tid)
         t['_processLocalRun'] = bool(conf.get('processLocalRun'))
@@ -839,6 +843,8 @@ def handle(frame):
         turn['items'].append(u)
         save(t)
         count('turn/steer', tid, turn['id'])
+        if conf.get('steerConflict'):
+            return ack(i, turnId=turn['id'], **conf['steerConflict'])
         if n := conf.get('preAckProgress'):
             live_progress(t, turn, n, True)
         if conf.get('completeBeforeSteerAck'):

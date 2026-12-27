@@ -210,6 +210,9 @@ func (c *Client) frame(line []byte) error {
 			(bytes.HasSuffix(msg, []byte(`: forked history still references it"`)) ||
 				bytes.HasSuffix(msg, []byte(` exists; delete the attached thread first"`)))
 		res.err = &RemoteError{Code: code, ThreadReferenced: referenced}
+		// Only the bare {id,error:{code,message}} refusal identifies a
+		// non-submission. In particular, even null data is not that shape.
+		res.err.NoActiveTurnToSteer = len(m) == 2 && len(v) == 2 && invalidRequest == "no active turn to steer"
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

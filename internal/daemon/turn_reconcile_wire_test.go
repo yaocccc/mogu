@@ -40,6 +40,27 @@ func TestColdDiscoveredCodexSubmit(t *testing.T) {
 	e.submit(m.Session, e.cx, "first", "from cli", "accepted")
 	e.await(t, "first", "completed")
 }
+
+func TestUnrecordableTurnReceipt(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"startTurnId": "opaque id"})
+	v := proto.SubmitParams{Session: m.Session, Text: "once", RouteID: e.cx, OperationID: "bad-id"}
+	var op proto.OperationStatus
+	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), &op)
+	saved := e.op(v.OperationID)
+	require.That(t, er == nil && op == saved && saved.State == "unknown" && !saved.NotDelivered && saved.NativeReceipt == "", er, op, saved)
+	replayed := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, v)
+	require.That(t, replayed == saved && e.cxCount(t, "turn/start") == 1, replayed)
+	waitFor(t, 3*time.Second, "native terminal projected", func() bool {
+		snap := e.w.snapshot(m.Session)
+		return len(snap.Items) >= 3 && !snap.Meta.Busy
+	})
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
+	e.submitCompleted(t, m.Session, e.cx, "fresh", "explicit next")
+	require.That(t, e.op(v.OperationID) == saved && e.cxCount(t, "turn/start") == 2, "new turn changed prior receipt")
+}
+
 func TestAcceptedIndexWriteFence(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)

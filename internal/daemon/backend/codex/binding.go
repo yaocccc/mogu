@@ -29,8 +29,11 @@ type binding struct {
 	closed, sending, unknown     bool
 	compact                      *compactTurn
 	active, ended, model, effort string
-	candidate                    string // observed start, retained through completion until the ACK
-	operation, endedBeforeSend   string // scope a targeted stop before the native ACK
+	candidate                    string             // observed start, retained through completion until the ACK
+	early                        map[string]turnEnd // unclaimed terminals for the pending start only
+	pendingEnd                   *turnEnd           // correlated by SendWritten, settled only by the pump
+	settled                      map[string]string  // completed or pre-existing turns cannot identify a new start
+	operation, endedBeforeSend   string             // scope a targeted stop before the native ACK
 	wake                         chan struct{}
 	userTurn                     string
 	userCursors                  []string // native user slots for userTurn, guarded by mu
@@ -49,7 +52,7 @@ type binding struct {
 	streamBytes                  int
 	dialogs                      map[string]*pendingDialog
 	dialogQueue                  []driver.Event // pump-published dialog transitions, guarded by mu
-	dialogWake                   chan struct{}
+	pumpWake                     chan struct{}
 	name                         string
 }
 
@@ -59,7 +62,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if r.Epoch == 0 || !filepath.IsAbs(r.CWD) || filepath.Clean(r.CWD) != r.CWD || r.CreatePath != "" {
 		return nil, native.ErrOwnership
 	}
-	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 1), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}, dialogWake: make(chan struct{}, 1)}
+	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 1), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}, pumpWake: make(chan struct{}, 1)}
 	failed := func(e error) (driver.Binding, error) {
 		if cleanup := b.Close(); cleanup != nil {
 			return b, errors.Join(e, cleanup)
@@ -131,7 +134,10 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		p["config"] = config
 	}
 	var result struct {
-		Thread     thread
+		Thread struct {
+			thread
+			Turns []struct{ ID string }
+		}
 		Cwd, Model string
 	}
 	w, e := callUnique(ctx, b.c, method, p, &result)
@@ -143,7 +149,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		}
 		return failed(e)
 	}
-	h := result.Thread
+	h := result.Thread.thread
 	k, e := d.scope.Key(h.ID)
 	if e != nil || h.check(h.ID, r.CWD) != nil || result.Cwd != r.CWD || r.Resume != nil && (k != *r.Resume || h.SessionID != expectedSession) {
 		return failed(native.ErrOwnership)
@@ -151,6 +157,20 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	b.src.Key = k
 	if !h.available() {
 		return failed(driver.ErrBusy)
+	}
+	// Resume requests include the native turns. Seed the replay guard from
+	// this same authenticated reply, without a second history read.
+	if r.Resume != nil {
+		if result.Thread.Turns == nil || len(result.Thread.Turns) > maxTurnIDs {
+			return failed(driver.ErrHistory)
+		}
+		b.settled = make(map[string]string, len(result.Thread.Turns))
+		for _, turn := range result.Thread.Turns {
+			if !valid(turn.ID) || b.settled[turn.ID] != "" {
+				return failed(driver.ErrHistory)
+			}
+			b.settled[turn.ID] = "prior"
+		}
 	}
 	b.sessionID, b.defaultModel = h.SessionID, result.Model
 	b.name = driver.DisplayTitle(h.Name, "").Name
@@ -247,7 +267,7 @@ func (b *binding) drainThrough(ctx context.Context, target uint64) error {
 	}
 }
 func (b *binding) localIdle() bool {
-	return !b.closed && !b.unknown && !b.sending && b.active == "" && len(b.dialogs) == 0 && b.c.Drained(b.processed)
+	return !b.closed && !b.unknown && !b.sending && b.active == "" && b.pendingEnd == nil && len(b.dialogs) == 0 && b.c.Drained(b.processed)
 }
 func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	h, e := b.owned(ctx)
@@ -375,7 +395,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	b.mu.Lock()
 	active := b.active
 	canStart := h.Status.Type == "idle" && b.localIdle()
-	canSteer := h.Status.Type == "active" && active != "" && b.effort == in.Thinking && len(b.dialogs) == 0
+	canSteer := h.Status.Type == "active" && active != "" && b.pendingEnd == nil && b.effort == in.Thinking && len(b.dialogs) == 0
 	if b.closed || b.unknown || b.sending || in.Intent == "next" && !canStart || in.Intent == "steer" && !canSteer {
 		b.mu.Unlock()
 		return pre(driver.ErrBusy)
@@ -400,8 +420,8 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	b.ackBase = time.Now().Add(b.ackWait)
 	b.mu.Unlock()
 	var res struct {
-		TurnID string
-		Turn   struct{ ID, Status string }
+		ThreadID, TurnID string
+		Turn             turnHeader
 	}
 	var raw json.RawMessage
 	go b.watchACK(ackCtx, stopAck)
@@ -413,7 +433,8 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if e != nil {
 		var re *rpc.RemoteError
 		switch {
-		case errors.As(e, &re) && (re.Code == -32602 || re.Code == -32601):
+		case errors.As(e, &re) && (re.Code == -32602 || re.Code == -32601 ||
+			method == "turn/steer" && re.NoActiveTurnToSteer):
 			r.State = driver.Rejected
 		case !w && !errors.Is(e, rpc.ErrUnknown):
 			r.State = driver.NotWritten
@@ -423,14 +444,18 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	} else {
 		if method == "turn/start" {
 			r.TurnID = res.Turn.ID
-			if !valid(r.TurnID) || !slices.Contains([]string{"inProgress", "completed", "failed", "interrupted"}, res.Turn.Status) {
+			if !valid(r.TurnID) || res.TurnID != "" && res.TurnID != r.TurnID ||
+				res.Turn.Status != "inProgress" && !terminalStatus(res.Turn.Status) {
 				e = driver.ErrDeliveryUnknown
 			}
 		} else {
 			r.TurnID = res.TurnID
-			if r.TurnID != active {
+			if r.TurnID != active || res.Turn.ID != "" && res.Turn.ID != active {
 				e = driver.ErrDeliveryUnknown
 			}
+		}
+		if res.ThreadID != "" && res.ThreadID != b.src.Key.ID || res.Turn.ThreadID != "" && res.Turn.ThreadID != b.src.Key.ID {
+			e = driver.ErrDeliveryUnknown
 		}
 		if e == nil {
 			r.State, r.Disposition = driver.Accepted, driver.Started
@@ -442,8 +467,8 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		}
 	}
 	b.mu.Lock()
-	if b.candidate != "" && (r.State == driver.Accepted && r.TurnID != b.candidate ||
-		method == "turn/start" && r.State == driver.Rejected) {
+	end, notified := b.early[r.TurnID]
+	if method == "turn/start" && !b.matchesStart(r, res.Turn, notified) {
 		r.State, e = driver.Unknown, errors.Join(driver.ErrDeliveryUnknown, e)
 	}
 	if r.State == driver.Unknown {
@@ -451,7 +476,20 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.unknown = true
 	} else if r.State == driver.Accepted && b.ended != r.TurnID {
 		b.active = r.TurnID
+		if method == "turn/start" && (notified || terminalStatus(res.Turn.Status)) {
+			if !notified {
+				end = res.Turn.end()
+				end.needProof = true
+			} else if terminalStatus(res.Turn.Status) && (res.Turn.Status != end.status || res.Turn.end().conflict) {
+				end.conflict = true
+			}
+			b.pendingEnd = &end
+		}
 	}
+	if b.pendingEnd != nil {
+		b.wakePumpLocked()
+	}
+	b.early = nil
 	b.sending = false
 	b.ackCtx = nil
 	stopAck()
@@ -459,6 +497,24 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	b.mu.Unlock()
 	return r, e
 }
+
+// Called under mu after draining the start reply's notification fence.
+func (b *binding) matchesStart(r driver.Receipt, ack turnHeader, notified bool) bool {
+	switch r.State {
+	case driver.Rejected:
+		return b.candidate == "" && len(b.early) == 0
+	case driver.Accepted:
+		if b.candidate != "" {
+			ended := b.settled[r.TurnID]
+			return b.candidate == r.TurnID && (ended == "" || !terminalStatus(ack.Status) || ended == ack.Status && !ack.end().conflict)
+		}
+		// An unrelated terminal cannot identify the active turn. A terminal
+		// reply can still be reconciled independently against native history.
+		return b.settled[r.TurnID] == "" && (len(b.early) == 0 || notified || terminalStatus(ack.Status))
+	}
+	return true
+}
+
 func (b *binding) Stop(ctx context.Context) error { return b.StopOperation(ctx, "", "") }
 func (b *binding) StopOperation(ctx context.Context, operation, turn string) error {
 	for {

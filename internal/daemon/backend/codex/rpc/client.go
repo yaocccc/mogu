@@ -39,6 +39,8 @@ type RemoteError struct {
 	ThreadReferenced bool
 	// Exact thread/read diagnostic for the requested ID, not proof of absence.
 	ThreadNotLoaded bool
+	// Exact, data-free diagnostic; only meaningful for turn/steer.
+	NoActiveTurnToSteer bool
 }
 
 func (e *RemoteError) Error() string { return fmt.Sprintf("codex app-server error %d", e.Code) }
