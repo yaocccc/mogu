@@ -359,21 +359,33 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		require.NoError(t, h.s.index.FenceSettings(ctx, h.logicalID, h.nativeRef.Key))
 		require.NoError(t, h.s.index.ConfirmSettings(ctx, h.logicalID, h.nativeRef.Key, route.RouteID, ""))
 		h.releaseRouteWriter(releaseGraceful, nil)
-		p := h.s.localPeer(ctx, h.logicalID)
-		const report = "report-during-release"
-		done := make(chan localReply, 1)
+		// Hold each resumed turn until we see its ACK. Either lookup may win.
+		keys := []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+		if retiring {
+			keys = keys[:1]
+		}
+		type result struct {
+			key string
+			localReply
+		}
+		done := make(chan result, len(keys))
+		gate := func(key string) string { return filepath.Join(os.Getenv("MOGU_TEST_DIR"), "hold-slow-"+key) }
 		h.s.mu.Lock()
 		h.s.byLogical[h.logicalID] = h
 		h.s.mu.Unlock()
 		deliver := func() {
-			go func() {
-				v, err := p.sendAgentMessage(h.logicalID, report, 0, time.Now().UnixNano())
-				done <- localReply{v, err}
-			}()
-			select {
-			case <-h.arrived:
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+			for _, key := range keys {
+				require.NoError(t, os.WriteFile(gate(key), nil, 0600))
+				p := h.s.localPeer(ctx, h.logicalID)
+				go func() {
+					v, err := p.sendAgentMessage(h.logicalID, "/mogu-gated-slow "+key, 0, time.Now().UnixNano())
+					done <- result{key, localReply{v, err}}
+				}()
+				select {
+				case <-h.arrived:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
 			}
 		}
 		if retiring {
@@ -386,18 +398,25 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		} else {
 			deliver()
 			f.arrived()
-			require.That(t, h.gracefulExit.Load() && len(h.parked) == 1 && h.routes.wakeReady == nil, "report did not wait behind release")
+			require.That(t, h.gracefulExit.Load() && len(h.parked) == len(keys) && h.routes.wakeReady == nil, "report did not wait behind release")
 			f.exited()
 			require.That(t, !h.retired, "unwatched close lost the parked report")
 			f.start()
 		}
-		got := <-done
-		require.NoError(t, got.err)
-		op := got.value.(acceptedReport)
-		require.That(t, op.State == "accepted" && op.LogicalID == h.logicalID, op)
+		var previous string
+		for range keys {
+			got := <-done
+			require.NoError(t, got.err)
+			op := got.value.(acceptedReport)
+			require.That(t, op.State == "accepted" && op.LogicalID == h.logicalID && op.OperationID != previous, op)
+			previous = op.OperationID
+			require.NoError(t, os.Remove(gate(got.key)))
+		}
 		body, err := os.ReadFile(file)
 		require.NoError(t, err)
-		require.That(t, bytes.Count(body, []byte(report)) == 1, "expected one report in the resumed session")
+		for _, key := range keys {
+			require.That(t, bytes.Count(body, []byte("/mogu-gated-slow "+key)) == 1, "expected one report in the resumed session", key)
+		}
 	}
 	t.Run("delegate report during release", func(t *testing.T) { reportDuringRelease(t, false) })
 	t.Run("delegate report during retirement", func(t *testing.T) { reportDuringRelease(t, true) })

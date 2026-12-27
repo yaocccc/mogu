@@ -344,7 +344,9 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 			if !ok {
 				return
 			}
-			if known {
+			// Another report may have opened the writer during discovery.
+			// Let wake admission wait without using the stale directory.
+			if known || f.wakeAfter != 0 && h.wakeBlocked() {
 				h.routeRequestReady(p, f)
 				return
 			}
