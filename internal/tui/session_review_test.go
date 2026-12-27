@@ -43,7 +43,7 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 				mustContain(t, m, "保留原生历史")
 			}
 			if row.NativeDelete || row.DeleteAll != "" {
-				drain(t, m, m.update(deleteTimer(t, m, key('y'))))
+				press(t, m, key('y'))
 				want := proto.SessionsDeleteParams{LogicalID: row.LogicalID, DeleteAll: row.DeleteAll}
 				if row.File != "" {
 					want = proto.SessionsDeleteParams{File: row.File}

@@ -534,7 +534,6 @@ it.each(['logical_session_required', 'hide_only', 'delete_referenced', 'delete_u
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
   await env.reply(Methods.SessionsList, { sessions: [] })
   await picker.get('[data-testid="resume-archived"]').trigger('click')
-  vi.useFakeTimers()
   const pi = reason === 'logical_session_required'
   const logicalId = 'archived'
   await env.reply(Methods.SessionsList, { sessions: [
@@ -548,8 +547,6 @@ it.each(['logical_session_required', 'hide_only', 'delete_referenced', 'delete_u
   const done = (dialog.run as () => Promise<void>)()
   await nextTick()
   expect(picker.find('[data-testid="resume-more"]').exists()).toBe(false)
-  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
-  await vi.advanceTimersByTimeAsync(3000)
   const req = env.pending(Methods.SessionsDelete)!
   expect(req.params).toEqual(pi ? { archivedId: logicalId } : { archivedId: logicalId, deleteAll: 'members' })
   env.sock().push({ id: req.id, error: { code: 'unavailable', reason, message: 'refused' } })

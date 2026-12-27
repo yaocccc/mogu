@@ -215,14 +215,13 @@ it.each([
     ? ['Archive this session?', 'The native history is kept. Restore the session from Archived in the session picker.', 'Archive']
     : ['Delete session?', '“A” and its file are deleted permanently.', 'Delete'])
   expect(env.sock().methods()).not.toContain(method)
-  const done = (dialog.run as () => Promise<void>)()
-  if (!hiding) {
-    expect(env.pending(method)).toBeUndefined()
-    await vi.advanceTimersByTimeAsync(3000)
-  }
+  const run = dialog.run as () => Promise<void>
+  const done = run()
   expect(env.pending(method)?.params).toEqual(file ? { file } : { logicalId })
+  const duplicate = hiding ? undefined : run()
+  expect(env.sock().methods().filter(m => m === method)).toHaveLength(1)
   await env.reply(method, {})
-  await done
+  await Promise.all([done, duplicate])
   expect(env.sessions.getTab(tab.id)).toBeUndefined()
   sidebar.unmount()
 })
@@ -234,12 +233,11 @@ async function mountDeleteDialog() {
   return mount(layer.component, { props: layer.props, attachTo: document.body })
 }
 
-it('hides a linked session during Undo and only deletes the confirmed worktree on explicit choice', async () => {
+it('cancels without deleting and only deletes the confirmed worktree on explicit choice', async () => {
   vi.useFakeTimers()
   const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }])
   const { ui } = await import('@/stores/ui')
   const sidebar = await mountSidebar()
-  const toasts = mount((await import('@/features/notices/Toasts.vue')).default)
   const cwd = '/home/u/trees/linked topic'
   const logicalId = 'linked'
   await env.reply(Methods.SessionsList, { sessions: [sum('/log', { logicalId, cwd, projectCwd: '/p', name: 'Topic' })] })
@@ -260,38 +258,29 @@ it('hides a linked session during Undo and only deletes the confirmed worktree o
   expect(first.text()).not.toMatch(/uncommitted|untracked/i)
   await toggle.setValue(true)
   expect(first.text()).toMatch(/uncommitted.*untracked.*branch/i)
-  await vi.advanceTimersByTimeAsync(3000)
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   await toggle.setValue(false)
   expect(first.text()).not.toMatch(/uncommitted|untracked/i)
   const tab = env.sessions.openSession({ logicalId, file: '/log', cwd })!
-  await first.get('[data-testid="confirm-yes"]').trigger('click')
+  await first.get('[data-testid="confirm-cancel"]').trigger('click')
   first.unmount()
-  expect(sidebar.find('[data-testid="history-more"]').exists()).toBe(false)
-  expect(sidebar.find('[data-testid="active-entry"]').exists()).toBe(false)
-  await vi.advanceTimersByTimeAsync(2999)
-  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
-  await toasts.get('button').trigger('click')
-  await vi.advanceTimersByTimeAsync(1)
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   expect(sidebar.find('[data-testid="active-entry"]').exists()).toBe(true)
   const second = await confirm()
   await second.get('[role="switch"]').setValue(true)
   await second.get('[data-testid="confirm-yes"]').trigger('click')
   second.unmount()
-  await vi.advanceTimersByTimeAsync(2999)
-  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
-  await vi.advanceTimersByTimeAsync(1)
+  expect(sidebar.find('[data-testid="history-more"]').exists()).toBe(false)
+  expect(sidebar.find('[data-testid="active-entry"]').exists()).toBe(false)
+  expect(ui.toasts).toHaveLength(0)
   expect(env.pending(Methods.SessionsDelete)?.params).toEqual({ logicalId, removeWorktree: cwd })
   await env.reply(Methods.SessionsDelete, {})
   expect(env.sessions.getTab(tab.id)).toBeUndefined()
   expect(ui.toasts.at(-1)).toMatchObject({ level: 'warning', text: 'Session deleted, worktree not removed' })
   sidebar.unmount()
-  toasts.unmount()
 })
 
-it('cancels on daemon change and keeps the archived deleteAll target fixed across the delay', async () => {
-  vi.useFakeTimers()
+it('cancels on daemon change and keeps the archived deleteAll target fixed through confirmation', async () => {
   const env = await boot()
   const { connection } = await import('@/stores/connection')
   const { askDelete, tabTarget } = await import('./actions')
@@ -305,10 +294,9 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed acros
   askDelete(target)
   const stale = await mountDeleteDialog()
   await stale.get('[role="switch"]').setValue(true)
+  connection.generation++
   await stale.get('[data-testid="confirm-yes"]').trigger('click')
   stale.unmount()
-  connection.generation++
-  await vi.advanceTimersByTimeAsync(3000)
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   expect(ui.toasts).toHaveLength(0)
   askDelete(target)
@@ -322,7 +310,6 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed acros
   target.worktree = '/other'
   await dialog.get('[data-testid="confirm-yes"]').trigger('click')
   dialog.unmount()
-  await vi.advanceTimersByTimeAsync(3000)
   expect(env.pending(Methods.SessionsDelete)?.params).toEqual({ archivedId: logicalId, deleteAll: 'members', removeWorktree: '/tree' })
   await env.reply(Methods.SessionsDelete, { worktreeRemoved: true })
   await flush()
@@ -332,7 +319,6 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed acros
 
 it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers hiding separately for %s', async (reason) => {
   const env = await boot([], { })
-  vi.useFakeTimers()
   const { askDelete, tabTarget } = await import('./actions')
   const { ui } = await import('@/stores/ui')
   const { daemon } = await import('@/stores/daemon')
@@ -346,7 +332,6 @@ it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers h
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   await dialog.get('[data-testid="confirm-yes"]').trigger('click')
   dialog.unmount()
-  await vi.advanceTimersByTimeAsync(3000)
   const request = env.pending(Methods.SessionsDelete)!
   expect(request.params).toEqual({ logicalId, deleteAll: 'members' })
   env.sock().push({ id: request.id, error: { code: 'unavailable', reason, message: 'refused' } })

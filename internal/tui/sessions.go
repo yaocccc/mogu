@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -416,7 +415,7 @@ func (m *Model) remove(tg target, worktree string) tea.Cmd {
 	params := proto.SessionsDeleteParams{RemoveWorktree: worktree}
 	switch {
 	case tg.logicalID != "" && (tg.deleteAll != "" || worktree != "" || tg.file == "" && tg.nativeDelete):
-		// A path alone could identify a different session after the undo window.
+		// A path alone could identify a different session by the time deletion runs.
 		params.LogicalID, params.DeleteAll = tg.logicalID, tg.deleteAll
 	case tg.file != "":
 		params.File = tg.file
@@ -485,23 +484,13 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 		return m.remove(tg, "")
 	}
 	message = fmt.Sprintf(message, line(cmp.Or(tg.title, baseName(tg.file)))) +
-		m.tr(" After 3 seconds this cannot be undone.", "3 秒后此操作不可撤销。")
+		m.tr(" This cannot be undone.", "此操作不可撤销。")
 	gen := m.generation
 	start := func(m *Model, worktree string) tea.Cmd {
-		if gen != m.generation || m.findPopup("undoDelete") != nil {
+		if gen != m.generation {
 			return nil
 		}
-		d := &pendingDelete{target: tg, gen: gen, removeWorktree: worktree}
-		p := newPopup(kindList, m.tr("Deleting session in 3 seconds", "3 秒后删除会话"))
-		if worktree != "" {
-			p.title = m.tr("Deleting session and worktree in 3 seconds", "3 秒后删除会话和工作树")
-		}
-		p.tag, p.stash = "undoDelete", d
-		p.options = []option{{label: m.tr("Undo", "撤销")}}
-		p.help = m.popupConfirmKey() + " / " + m.keyLabel("tui.select.cancel") + m.tr(" undo", " 撤销")
-		p.choose = func(*Model, option) tea.Cmd { return nil }
-		m.push(p)
-		return tea.Tick(3*time.Second, func(time.Time) tea.Msg { return d })
+		return m.remove(tg, worktree)
 	}
 	if tg.worktree == "" {
 		m.confirm("", title, message, func(m *Model) tea.Cmd { return start(m, "") })
@@ -528,25 +517,6 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 	}
 	m.push(p)
 	return nil
-}
-
-// The undo popup owns the pending delete. Closing it invalidates its timer.
-type pendingDelete struct {
-	target
-	gen            uint64
-	removeWorktree string
-}
-
-func (m *Model) deleting(logicalID, file string) bool {
-	if p := m.top(); p != nil {
-		if d, ok := p.stash.(*pendingDelete); ok {
-			if logicalID != "" && d.logicalID != "" {
-				return logicalID == d.logicalID
-			}
-			return sameFile(file, d.file)
-		}
-	}
-	return false
 }
 
 // closedByDaemon drops a tab whose handle is gone for good (deleted, or an

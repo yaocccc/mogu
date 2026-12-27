@@ -206,7 +206,7 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		i.listed = true
 	}
 	h := e.sum
-	if i.hidden || s.hidden[h.LogicalID] || s == &m.daemonScope && m.deleting(h.LogicalID, h.File) {
+	if i.hidden || s.hidden[h.LogicalID] {
 		return sideItem{}, false
 	}
 	var project string

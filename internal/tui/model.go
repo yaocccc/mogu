@@ -362,16 +362,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		if v.gen == m.generation {
 			m.meterTickPending = false
 		}
-	case *pendingDelete:
-		p := m.findPopup("undoDelete")
-		if p != nil && p.stash == v {
-			active := p == m.top()
-			m.pop(p)
-			if active && v.gen == m.generation {
-				return m.remove(v.target, v.removeWorktree)
-			}
-		}
-		return nil
 	case tickMsg:
 		m.ticking = false
 		m.frame++

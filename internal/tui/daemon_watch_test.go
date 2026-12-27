@@ -493,7 +493,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	m.sideFocus, m.choice = true, sideList+slices.IndexFunc(m.sideChoices().items, func(i sideItem) bool { return i.entry.sum.File != "" && i.scope == m.workspace })
 	want = m.sideChoices().items[m.choice-sideList].entry.sum.File
 	drain(t, m, m.sidebarKey("delete"))
-	drain(t, m, m.update(deleteTimer(t, m, key('y'))))
+	press(t, m, key('y'))
 	var deleted proto.SessionsDeleteParams
 	expect(t, a, proto.MethodSessionsDelete, &deleted)
 	require.That(t, deleted.File == want)

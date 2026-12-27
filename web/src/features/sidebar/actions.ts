@@ -1,4 +1,4 @@
-import { reactive, shallowReactive, watch } from 'vue'
+import { reactive, shallowReactive } from 'vue'
 import { Codes, Methods, type Project, type ProjectRef, type SessionSummary } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from '@/protocol/errors'
 import { inWorkspace } from '@/stores/daemons'
@@ -8,7 +8,7 @@ import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '
 import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
 import { displayPath, oneLine, plainLines } from '@/lib/format'
-import { dismissToast, openLayer, revealSidebar, toast } from '@/stores/ui'
+import { openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import NameForm from './NameForm.vue'
 import ResumeDialog from './ResumeDialog.vue'
@@ -217,7 +217,7 @@ export function askDelete(source: SessionTarget | null): void {
   if (worktree) {
     openLayer(WorktreeDelete, {
       name: oneLine(title), path: plainLines(displayPath(worktree, daemon.info?.home)), all,
-      run: (remove: boolean) => queueDelete(target, generation, remove ? worktree : undefined),
+      run: (remove: boolean) => deleteSession(target, generation, remove ? worktree : undefined),
     })
     return
   }
@@ -227,7 +227,7 @@ export function askDelete(source: SessionTarget | null): void {
       ? t(`Permanently delete all native histories for “${title}”, including all spawned subthreads?`, `永久删除“${title}”的全部原生会话及派生的所有子线程？`)
       : t(`“${title}” and its file are deleted permanently.`, `将永久删除“${title}”及其会话文件。`),
     confirm: all ? t('Delete all', '全部删除') : t('Delete', '删除'),
-    run: () => queueDelete(target, generation),
+    run: () => deleteSession(target, generation),
   })
 }
 
@@ -243,30 +243,6 @@ export function deletionPending(row: { logicalId?: string; file: string; session
   return false
 }
 
-// Hide only the list entries; tabs and drafts survive Undo or a refused RPC.
-async function queueDelete(target: SessionTarget, generation: number, removeWorktree?: string) {
-  if (generation !== connection.generation || !isOpen() || deletionPending(target)) return
-  const ms = 3000
-  pendingDeletes.set(target, generation)
-  try {
-    const send = await new Promise<boolean>(resolve => {
-      const undo = () => finish(false)
-      const stop = watch([() => connection.generation, () => connection.state], undo, { flush: 'sync' })
-      const id = toast('info', t('Deleting in 3 seconds', '将在 3 秒后删除'), { title: target.title, ms, undo })
-      const timer = setTimeout(() => finish(true), ms)
-      function finish(send: boolean) {
-        clearTimeout(timer)
-        stop()
-        dismissToast(id)
-        resolve(send)
-      }
-    })
-    if (send && isOpen()) await deleteSession(target, generation, removeWorktree)
-  } finally {
-    pendingDeletes.delete(target)
-  }
-}
-
 function deletionUnknown() {
   return t(
     'Deletion outcome unknown. Check native history before retrying. If writes to this session remain blocked, you may need to restart mogud after active tasks finish.',
@@ -275,11 +251,11 @@ function deletionUnknown() {
 }
 
 export async function deleteSession(target: SessionTarget, generation = connection.generation, removeWorktree?: string): Promise<void> {
-  if (generation !== connection.generation) return
-  if (target.archived && !target.logicalId) return
+  if (generation !== connection.generation || !isOpen() || deletionPending(target)) return
+  if (!canDelete(target) || (target.archived && !target.logicalId)) return
+  pendingDeletes.set(target, generation)
   let removed = false
   try {
-    if (!canDelete(target)) return
     const { archived, logicalId, deleteAll, file } = target
     // Bind worktree removal to the confirmed session even if its file path is reused.
     const address = archived ? { archivedId: logicalId, deleteAll }
@@ -337,6 +313,8 @@ export async function deleteSession(target: SessionTarget, generation = connecti
     }
     toast('error', t('Delete failed: ', '删除失败：') + errorMessage(e))
     return
+  } finally {
+    pendingDeletes.delete(target)
   }
   if (generation !== connection.generation) return
   forgetDeleted(target)
