@@ -64,5 +64,5 @@ func TestDraftMainArea(t *testing.T) {
 	mustContain(t, m, "main · Conflicts")
 	typeText(t, m, "界")
 	require.That(t, m.View().Cursor.X == c.X+2)
-	mustNotContain(t, m, "▄████▄")
+	mustContain(t, m, "▄████▄", "project ⌄", "/project", "main · Conflicts ⌄")
 }

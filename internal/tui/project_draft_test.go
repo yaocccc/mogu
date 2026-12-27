@@ -71,7 +71,12 @@ func TestDraftProjectPicker(t *testing.T) {
 	expect(t, d, proto.MethodProjectsUse, nil)
 	require.That(t, !slices.Contains(methods(d), proto.MethodSessionsList), "project switch reloaded all-project history")
 	require.That(t, m.picker == nil && m.cur == saved && saved.editor.Value() == "saved" && saved.cwd == "/alpha" && m.View().Cursor != nil)
-	require.That(t, m.pointerShapeAt(x, y) != pointerHand)
-	clickAt(t, m, x, y)
+	// The shorter project name leaves the old left edge outside the selector.
+	require.That(t, m.pointerShapeAt(x-3, y) != pointerHand)
+	clickAt(t, m, x-3, y)
 	require.That(t, m.picker == nil)
+	require.That(t, m.pointerShapeAt(x, y) == pointerHand)
+	clickAt(t, m, x, y)
+	require.That(t, m.picker != nil && saved.editor.Value() == "saved")
+	expect(t, d, proto.MethodProjectsList, nil)
 }

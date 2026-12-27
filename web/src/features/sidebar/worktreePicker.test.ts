@@ -45,6 +45,7 @@ it('keeps one composer across project and checkout switches without saved-draft 
   expect(find('draft-dot').exists()).toBe(false)
   await find('composer-input').setValue('unsent')
   expect(find('draft-dot').exists()).toBe(true)
+  expect(find('empty-session').classes()).not.toContain('opacity-50')
   await find('draft-worktree').trigger('click')
   await env.reply(Methods.WorktreesList, discovery)
   await choices()[1].trigger('click')
