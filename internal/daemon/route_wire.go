@@ -466,9 +466,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			h.abortRouteWriter(p, f)
 			return
 		}
-		if p.local == nil {
-			h.stopDelegateWakes()
-		}
+		h.stopDelegateWakes()
 	case proto.MethodSessionClose:
 		var v proto.SessionCloseParams
 		if err = decode(f.Params, &v); err != nil {

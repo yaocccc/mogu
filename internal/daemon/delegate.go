@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -285,18 +286,15 @@ func (h *handle) reportDelegation(n *turnNotice, outcome driver.TurnOutcome) {
 	})
 }
 
-// A user stop fences in-flight callbacks even after a writer is reclaimed.
-// There is no pending wake to replay across daemon restarts.
+// Only parents receive wakes. Interrupts from a parent always target a child.
+// A successful stop fences in-flight callbacks even after writer reclamation.
 func (h *handle) stopDelegateWakes() {
 	if h.delegatedBy != "" {
 		return
 	}
 	h.s.mu.Lock()
 	defer h.s.mu.Unlock()
-	if h.s.delegateStops == nil {
-		h.s.delegateStops = make(map[string]int64)
-	}
-	h.s.delegateStops[h.logicalID] = time.Now().UnixNano()
+	maputil.Put(&h.s.delegateStops, h.logicalID, time.Now().UnixNano())
 }
 
 func (h *handle) wakeStopped(since int64) bool {
