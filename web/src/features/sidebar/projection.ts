@@ -126,8 +126,7 @@ export function projectSessions<A extends ViewSource, H extends HistorySource>(
   const inProgress = new Set(working)
   const idle: Row[] = []
   const groups = new Map<string, Group>()
-  const { visible, more } = previewRows(rowsByHost.flat(), limit)
-  for (const row of visible) {
+  for (const row of rowsByHost.flat()) {
     const source = row.active ?? row.recent!
     if (!inProgress.has(row)) idle.push(row)
 
@@ -145,5 +144,6 @@ export function projectSessions<A extends ViewSource, H extends HistorySource>(
     }
     group.rows.push(row)
   }
-  return { working, idle, projects: [...groups.values()], more }
+  const { visible, more } = previewRows(idle, limit)
+  return { working, idle: visible, projects: [...groups.values()], more }
 }
