@@ -44,9 +44,12 @@ function bareLinks(raw: string, escape: (s: string) => string): string {
     if (!suffix) {
       out += escape(word)
     } else {
-      const start = /^\(?(?:请?(?:打开|查看)(?=\.{0,2}\/|[a-z0-9])|\p{Script=Han}*在(?=\.{0,2}\/))?/iu.exec(word)![0]
       const end = suffix[1]
-      const label = word.slice(start.length, word.length - end.length)
+      const name = word.slice(0, word.length - end.length)
+      // A balanced opener belongs to the filename, not to the surrounding prose.
+      const start = name.startsWith('(') && name.split('(').length === name.split(')').length ? ''
+        : /^\(?(?:请?(?:打开|查看)(?=\.{0,2}\/|[a-z0-9])|\p{Script=Han}*在(?=\.{0,2}\/))?/iu.exec(word)![0]
+      const label = name.slice(start.length)
       const path = previewPath(label)
       out += path
         ? escape(start) + openButton(escape(path)) + escape(label) + '</button>' + escape(end)
