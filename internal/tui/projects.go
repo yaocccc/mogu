@@ -367,7 +367,7 @@ func (m *Model) projectDialogY(height int) int {
 func (m *Model) pickerBox() projBox {
 	d := m.picker
 	if d.actionsOnly {
-		return m.sidebarProjectActionBox()
+		return m.sidebarActionBox(projectActionWidth, len(projectActions))
 	}
 	x, width := m.projectDialogWidth()
 	available := m.height

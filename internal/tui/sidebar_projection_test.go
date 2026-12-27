@@ -252,8 +252,8 @@ func TestUnifiedSidebarProjectPrefix(t *testing.T) {
 		{LogicalID: "b", Name: "There", Cwd: "/b", Modified: 1},
 	}
 	rows := sessionLines(m)
-	if len(rows) != 2 || rows[0].Project != "" || rows[1].Project != "Other" {
-		t.Fatalf("only other projects need a prefix: %+v", rows)
+	if len(rows) != 2 || rows[0].Project != "Current" || rows[1].Project != "Other" {
+		t.Fatalf("status rows should name both projects: %+v", rows)
 	}
 }
 
@@ -321,8 +321,8 @@ func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
 		if items := m.sidebarSessions(); len(items) != 1 || items[0].row.Status != "working" || choices.items[2].entry.sum.LogicalID != "id" {
 			t.Fatalf("recorded owner lost: %v", sessionNames(m))
 		}
-		if row := choices.items[2].row; row.Project != "" || row.Checkout != "b" {
-			t.Fatalf("group heading already names the project, keep the checkout: %+v", row)
+		if item := choices.items[2]; item.row.Project != "" || item.row.Name != "Saved" || item.entry.sum.Cwd != "/b" {
+			t.Fatalf("keep the checkout as metadata, not a label: %+v", item)
 		}
 		draft := m.cur
 		draft.editor.SetValue("keep this")
@@ -533,18 +533,54 @@ func TestUnifiedSidebarLiveOrderSurvivesHistory(t *testing.T) {
 }
 
 func TestUnifiedSidebarGroupingButton(t *testing.T) {
-	for _, mouse := range []bool{false, true} {
+	for _, width := range []int{120, 72} {
 		m, _ := wideFixture(t)
+		m.update(tea.WindowSizeMsg{Width: width, Height: 25})
+		m.sideFocus, m.choice = width == 72, sideList
 		_, l := sideLayout(m)
-		if mouse {
-			start, inner := m.sideContent()
-			clickAt(t, m, start+inner-1, l.HistoryStart)
-		} else {
-			m.sideFocus, m.choice = true, sideList
-			press(t, m, key('g'))
+		start, inner := m.sideContent()
+		open := func(mouse bool, current string) popupGeom {
+			t.Helper()
+			if mouse {
+				clickAt(t, m, start+inner-1, l.HistoryStart)
+			} else {
+				m.sideFocus, m.choice = true, sideList
+				press(t, m, key('g'))
+			}
+			rows := strings.Split(screen(m), "\n")
+			p, g := m.top(), m.lay.popup
+			if p == nil || len(p.options) != 2 || p.options[1].value != "project" {
+				t.Fatalf("width=%d mouse=%v: grouping menu not reached", width, mouse)
+			}
+			if !g.screen || g.x+g.w != start+inner || g.y != l.HistoryStart+1 || g.h != 2 {
+				t.Fatalf("width=%d: menu not below grouping button: %+v", width, g)
+			}
+			if !strings.Contains(rows[g.y], "│ "+p.options[0].label) || !strings.Contains(rows[g.y+1], "│ "+p.options[1].label) ||
+				!strings.Contains(rows[g.y+p.selected], current+" ✓") || strings.Contains(strings.Join(rows, "\n"), p.title) {
+				t.Fatal(rows)
+			}
+			return g
 		}
-		if p := m.top(); p == nil || len(p.options) != 2 || p.options[1].value != "project" {
-			t.Fatalf("mouse=%v: grouping menu not reached", mouse)
+		g := open(true, "按状态")
+		clickAt(t, m, g.x+2, g.y+1)
+		if m.hasOverlay() || !m.opts.SidebarByProject {
+			t.Fatal("click did not switch to projects")
+		}
+		m.setLanguage("en")
+		open(false, "By project")
+		press(t, m, key(tea.KeyEscape))
+		if m.hasOverlay() || !m.sideFocus || !m.opts.SidebarByProject {
+			t.Fatal("cancel did not return to the sidebar")
+		}
+		open(true, "By project")
+		clickAt(t, m, 0, 0)
+		if m.hasOverlay() || !m.opts.SidebarByProject {
+			t.Fatal("outside click leaked through the menu")
+		}
+		open(false, "By project")
+		press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+		if m.hasOverlay() || m.opts.SidebarByProject {
+			t.Fatal("keyboard did not switch back to status")
 		}
 	}
 }

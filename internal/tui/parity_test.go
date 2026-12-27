@@ -64,8 +64,8 @@ func TestSidebarTargets(t *testing.T) {
 	}
 	const x = 3
 	rows := strings.Split(screen(m), "\n")
-	// The child stays under its parent without repeating the current project.
-	want := []string{"Beta", "Old talk", "↳ Child talk"}
+	// Status rows name the project even for a child nested under its parent.
+	want := []string{"project/Beta", "project/Old talk", "↳ project/Child talk"}
 	for i, w := range want {
 		y := historyY(m, []string{"b", "old", "child"}[i])
 		require.Thatf(t, strings.Contains(rows[y], w), "history row %d = %q, want %q", i, rows[y], w)

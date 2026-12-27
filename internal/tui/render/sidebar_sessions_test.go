@@ -170,9 +170,9 @@ func TestSelectedSessionRow(t *testing.T) {
 }
 
 func TestSidebarSessionPrefix(t *testing.T) {
-	row := SessionRow{Name: "Save", Host: "desk", Project: "repo", Checkout: "fix", Depth: 1, Short: "中", Age: "2m"}
-	exact := SessionRow{Name: "Title", Host: "box", Project: "repo", Checkout: "wt", Short: "A"}
-	require.That(t, ansi.Strip(compactSessionRows([]SessionRow{exact}, 21, testTheme(), 0)[0]) == "  A box repo/wt/Title", "a fitting path was abbreviated")
+	row := SessionRow{Name: "Save", Host: "desk", Project: "repo", Depth: 1, Short: "中", Age: "2m"}
+	exact := SessionRow{Name: "Title", Host: "box", Project: "repo", Short: "A"}
+	require.That(t, ansi.Strip(compactSessionRows([]SessionRow{exact}, 18, testTheme(), 0)[0]) == "  A box repo/Title", "a fitting path was abbreviated")
 	longHost := SessionRow{Name: "Save", Host: "very-long-hostname.example", Project: "mogu", Short: "A"}
 	line := ansi.Strip(compactSessionRows([]SessionRow{longHost}, 22, testTheme(), 0)[0])
 	require.That(t, strings.HasPrefix(line, "  A very-… mogu/Save"), line)
@@ -180,7 +180,7 @@ func TestSidebarSessionPrefix(t *testing.T) {
 		got := compactSessionRows([]SessionRow{row}, width, testTheme(), 0)[0]
 		require.That(t, ansi.StringWidth(got) == width, got)
 		if width == 48 {
-			require.That(t, strings.HasPrefix(ansi.Strip(got), "  中 ↳ desk repo/fix/Save") && strings.HasSuffix(ansi.Strip(got), "2m "), got)
+			require.That(t, strings.HasPrefix(ansi.Strip(got), "  中 ↳ desk repo/Save") && strings.HasSuffix(ansi.Strip(got), "2m "), got)
 		}
 	}
 }

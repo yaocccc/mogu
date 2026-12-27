@@ -77,6 +77,17 @@ const (
 
 func (s sideChoices) last() int { return sideList + len(s.items) - 1 }
 
+// The spacer always has a selectable row on either side.
+func (s sideChoices) skipSpacer(choice, delta int) int {
+	if choice >= sideList && s.items[choice-sideList].row.Kind == "spacer" {
+		if delta < 0 {
+			return choice - 1
+		}
+		return choice + 1
+	}
+	return choice
+}
+
 func (s sideChoices) rows() []render.SessionRow {
 	rows := make([]render.SessionRow, len(s.items))
 	for i, item := range s.items {
@@ -277,7 +288,7 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		if delta > 1 && m.choice < last && s.items[len(s.items)-1].row.Kind == "pager" {
 			last--
 		}
-		m.choice = min(max(0, m.choice+delta), last)
+		m.choice = s.skipSpacer(min(max(0, m.choice+delta), last), delta)
 		return nil
 	}
 	if match("app.session.resume") {
@@ -472,7 +483,7 @@ func (m *Model) sideHit(s sideChoices, l render.SidebarLayout, x, y int) (int, s
 	n += l.HistoryOffset
 	row := s.items[n].row
 	action := render.SidebarRowActionAt(row, inner, cx)
-	if row.Kind == "notice" || row.Kind == "pager" && action == "" || cx < 0 && row.Kind != "heading" && row.Kind != "project" {
+	if row.Kind == "spacer" || row.Kind == "notice" || row.Kind == "pager" && action == "" || cx < 0 && row.Kind != "heading" && row.Kind != "project" {
 		return -1, ""
 	}
 	return sideList + n, action
@@ -632,12 +643,13 @@ func (m *Model) sidebarLayout(h int) (render.SidebarContext, sideChoices, render
 // sidebarView renders the sidebar (w×h cells) as rows.
 func (m *Model) sidebarView(w, h int) []string {
 	ctx, choices, layout := m.sidebarLayout(h)
+	m.lay.sideMenuRow = layout.HistoryStart // the grouping button is on the first heading
 	if d := m.picker; d != nil && d.actionsOnly {
 		root := filepath.Clean(m.projects[d.more].Cwd)
 		n := slices.IndexFunc(choices.items, func(i sideItem) bool {
 			return i.row.Kind == "project" && i.group.root == root
 		})
-		m.lay.projectActionRow = layout.HistoryStart + n - layout.HistoryOffset
+		m.lay.sideMenuRow = layout.HistoryStart + n - layout.HistoryOffset
 	}
 	m.side.historyOffset = layout.HistoryOffset
 	m.side.pluginOffset = layout.PluginOffset
@@ -667,7 +679,7 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 }
 
 func (m *Model) sidebarWheel(y, delta int) tea.Cmd {
-	_, _, l := m.sidebarLayout(m.height)
+	_, s, l := m.sidebarLayout(m.height)
 	switch {
 	case l.PluginCount > 0 && y >= l.PluginRow && y < l.PluginStart+l.PluginCount:
 		m.side.pluginOffset = min(max(0, l.PluginOffset+delta), l.PluginTotal-l.PluginCount)
@@ -675,7 +687,7 @@ func (m *Model) sidebarWheel(y, delta int) tea.Cmd {
 		m.side.historyOffset = min(max(0, l.HistoryOffset+delta), l.HistoryTotal-l.HistoryCount)
 		if m.sideFocus && m.choice >= sideList {
 			first := sideList + m.side.historyOffset
-			m.choice = min(max(first, m.choice), first+l.HistoryCount-1)
+			m.choice = s.skipSpacer(min(max(first, m.choice), first+l.HistoryCount-1), delta)
 		}
 	}
 	return nil

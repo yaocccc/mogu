@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -24,15 +25,19 @@ func TestWorktreeSidebarLabels(t *testing.T) {
 	m.projects = []proto.Project{{Cwd: "/project", Name: "mogu"}}
 	m.recent = []proto.SessionSummary{{LogicalID: "saved", Name: "Saved", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}
 	m.summaries = []*tab{{session: "live", summary: &proto.SessionInfo{Status: proto.StatusWorking, Name: "Live", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}}
-	ctx, choices := m.sidebarContext(40)
-	cards := choices.rows()
-	rows, _ := render.SidebarRowsWithButtons(cards, m.opts.Theme, 30, 40, ctx)
-	text := ansi.Strip(strings.Join(rows, "\n"))
-	if !strings.Contains(text, "mogu/fix-PR2") {
-		t.Errorf("active project missing: %+v", cards)
-	}
-	if !strings.Contains(text, "fix-PR2/Saved") {
-		t.Errorf("recent prefix missing: %v", cards)
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+	for _, grouped := range []bool{false, true} {
+		m.opts.SidebarByProject = grouped
+		ctx, choices := m.sidebarContext(40)
+		rows, _ := render.SidebarRowsWithButtons(choices.rows(), m.opts.Theme, 30, 40, ctx)
+		text := ansi.Strip(strings.Join(rows, "\n"))
+		require.That(t, strings.Contains(text, "Live") && strings.Contains(text, "Saved"), text)
+		require.That(t, !strings.Contains(text, "fix-PR2"), text)
+		if grouped {
+			require.That(t, !strings.Contains(text, "mogu/"), text)
+		} else {
+			require.That(t, strings.Contains(text, "mogu/Live") && strings.Contains(text, "mogu/Saved"), text)
+		}
 	}
 }
 
@@ -59,7 +64,14 @@ func TestWorktreeSidebarProjectSources(t *testing.T) {
 	}
 	m.parked[host.key] = host
 	rows := sessionLines(m)
-	require.That(t, rows[1].Project == "Remote" && rows[1].Checkout == "fix-PR2" && remote.cwd == cwd, rows)
+	require.That(t, rows[1].Project == "Remote" && rows[1].Name == "Parked" && remote.cwd == cwd, rows)
+
+	m.recent = []proto.SessionSummary{{LogicalID: "orphan", Name: "Unassigned", Cwd: "/unknown"}}
+	m.opts.SidebarByProject = true
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[1].key} // No project
+	rows = sessionLines(m)
+	require.That(t, len(rows) == 2 && rows[0].Name == "Unassigned" && rows[1].Name == "Parked", rows)
+	require.That(t, rows[0].Project == "" && rows[1].Project == "", rows)
 }
 
 func TestWorktreeHistoryStartup(t *testing.T) {
@@ -91,10 +103,9 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 	require.That(t, len(rows) == 3)
 	labels := map[string]string{}
 	for _, row := range rows {
-		labels[row.Name] = row.Checkout
+		labels[row.Name] = row.Project
 	}
-	require.That(t, labels["Other"] == "sub", labels)
-	require.That(t, labels["Saved"] == "one" && labels["Live"] == "zed", labels)
+	require.That(t, maps.Equal(labels, map[string]string{"Other": "elsewhere", "Saved": "project", "Live": "project"}), labels)
 	drain(t, m, m.moreRecent())
 	q.Cursor = "next"
 	wantPages(t, d, q)
