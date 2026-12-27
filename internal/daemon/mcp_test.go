@@ -21,11 +21,11 @@ func TestWriterMCPFiltersGrant(t *testing.T) {
 		})
 	}
 	tools := []mcp.Tool{tool("create_subagent"), tool("send_message")}
-	parent, _, release, err := service.issueTools(mcp.Grant{Tools: []string{"create_subagent", "send_message"}}, tools...)
+	parent, _, release, err := service.issue(mcp.Grant{Tools: []string{"create_subagent", "send_message"}}, tools...)
 	require.NoError(t, err)
 	require.That(t, slices.Equal(bound, []string{"create_subagent", "send_message"}), bound)
 	bound = nil
-	child, _, revoke, err := service.issueTools(mcp.Grant{Tools: []string{"send_message"}}, tools...)
+	child, _, revoke, err := service.issue(mcp.Grant{Tools: []string{"send_message"}}, tools...)
 	require.NoError(t, err)
 	require.That(t, parent == child && slices.Equal(bound, []string{"send_message"}), bound)
 	release()

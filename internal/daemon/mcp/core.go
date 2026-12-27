@@ -27,7 +27,8 @@ type Guard func(ctx context.Context, name string) (context.Context, func(), erro
 // Tool is a reusable registration, bound once per host session by NewServer.
 type Tool struct {
 	name     string
-	register func(*sdk.Server, string)
+	register func(*sdk.Server, string, Guard)
+	Guard    Guard // optional, bound to this writer only
 }
 
 func (t Tool) Name() string { return t.name }
@@ -74,7 +75,7 @@ func recoverToolPanic(err *error) {
 // Returning nil from bind omits the tool entirely. The input schema must describe
 // a JSON object; pass nil to infer it from In. Invalid schemas panic at registration.
 func NewTool[In any](name, description string, inputSchema any, bind func(session string) Handler[In]) Tool {
-	return Tool{name: name, register: func(server *sdk.Server, session string) {
+	return Tool{name: name, register: func(server *sdk.Server, session string, guard Guard) {
 		handle := bind(session)
 		if handle == nil {
 			return
@@ -93,6 +94,14 @@ func NewTool[In any](name, description string, inputSchema any, bind func(sessio
 				}
 			}
 			ctx = context.WithValue(ctx, metaKey{}, req.Params)
+			if guard != nil {
+				var done func()
+				ctx, done, err = guard(ctx, name)
+				if err != nil {
+					return nil, nil, errors.New("inactive tool call")
+				}
+				defer done()
+			}
 			result, err := handle(ctx, call, in)
 			if err != nil {
 				return nil, nil, err
@@ -115,7 +124,7 @@ func NewServer(session string, tools ...Tool) *sdk.Server {
 		},
 	})
 	for _, tool := range tools {
-		tool.register(server, session)
+		tool.register(server, session, tool.Guard)
 	}
 	return server
 }

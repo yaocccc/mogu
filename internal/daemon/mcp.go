@@ -18,17 +18,14 @@ type writerMCP struct {
 	writers int
 }
 
-func (m *writerMCP) issue(grant mcp.Grant) (string, string, func(), error) {
-	return m.issueTools(grant)
-}
-
-func (m *writerMCP) issueTools(grant mcp.Grant, tools ...mcp.Tool) (string, string, func(), error) {
+func (m *writerMCP) issue(grant mcp.Grant, tools ...mcp.Tool) (string, string, func(), error) {
 	var allowed []mcp.Tool
 	if grant.Ask != nil {
 		allowed = append(allowed, mcp.AskQuestionTool(func(string) mcp.Host { return grant.Ask }))
 	}
 	for _, tool := range tools {
 		if slices.Contains(grant.Tools, tool.Name()) {
+			tool.Guard = grant.Guard
 			allowed = append(allowed, tool)
 		}
 	}
