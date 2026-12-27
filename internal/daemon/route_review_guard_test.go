@@ -106,6 +106,10 @@ func TestPanelUpdatesDuringSettlement(t *testing.T) {
 	defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
 	h.watchRoute(w)
 	reviewGuardPost(t, h) // initial identity
+	op := displayAttempt(t, h, "panel")
+	op, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "", "")
+	require.NoError(t, err)
+	h.trackAccepted(op, "")
 	h.beginRouteSettlement(w, driver.TurnCompleted)
 	select {
 	case <-d.entered:
@@ -119,7 +123,9 @@ func TestPanelUpdatesDuringSettlement(t *testing.T) {
 	panel(driver.PanelUpdate{Kind: "status", Key: "clock", Text: "12:00"})
 	close(d.release)
 	reviewGuardPost(t, h)
-	require.That(t, h.routes.settle == nil, "status invalidated idle settlement")
+	op, err = h.s.index.Operation(t.Context(), op.ID)
+	require.NoError(t, err)
+	require.That(t, h.routes.settle == nil && op.State == "completed", "status invalidated idle settlement", op)
 	h.s.cfg.IdleTimeout = time.Minute
 	deadline := h.nextAlarm()
 	panel(driver.PanelUpdate{Kind: "widget", Key: "info", Lines: []string{"done"}})

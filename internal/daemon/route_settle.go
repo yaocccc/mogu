@@ -291,11 +291,10 @@ func (h *handle) beginRouteSettlement(w *execution.Session, outcome driver.TurnO
 	if r.settle != nil {
 		return // a second terminal event cannot change the first outcome
 	}
-	p := &routeSettlement{w: w, epoch: r.epoch, outcome: outcome}
-	if ops := r.turns[""]; len(ops) != 0 {
-		p.operation = ops[0].ID
-	}
-	if (p.operation != "" && outcome != driver.TurnCompleted || r.stopping) && w.ExecutionPolicy().WaitForAbort {
+	// Only a tracked unkeyed turn can start settlement. Pin its primary
+	// across the asynchronous idle check.
+	p := &routeSettlement{w: w, epoch: r.epoch, operation: r.turns[""][0].ID, outcome: outcome}
+	if (outcome != driver.TurnCompleted || r.stopping) && w.ExecutionPolicy().WaitForAbort {
 		primary, _, found := h.s.primaryFileInstance()
 		p.waitForAbort = found && primary.ID == r.writerInstance
 	}
@@ -330,14 +329,12 @@ func (h *handle) probeRouteSettlement() {
 				return
 			}
 			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() ||
-				p.waitForAbort && h.routes.stopping || p.operation == "" && h.busy() {
+				p.waitForAbort && h.routes.stopping {
 				again()
 				return
 			}
 			h.routes.settle = nil
-			if p.operation == "" {
-				h.drainTailHistory()
-			} else if ops := h.routes.turns[""]; len(ops) > 0 && ops[0].ID == p.operation {
+			if ops := h.routes.turns[""]; len(ops) > 0 && ops[0].ID == p.operation {
 				h.finishRouteOps("", p.outcome)
 			}
 		})
