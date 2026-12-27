@@ -608,17 +608,33 @@ func TestUnifiedSidebarGroupingButton(t *testing.T) {
 			if p == nil || len(p.options) != 2 || p.options[1].value != "project" {
 				t.Fatalf("width=%d mouse=%v: grouping menu not reached", width, mouse)
 			}
-			if !g.screen || g.x+g.w != start+inner || g.y != l.HistoryStart+1 || g.h != 2 {
-				t.Fatalf("width=%d: menu not below grouping button: %+v", width, g)
+			wantX := start + inner - 1 // keyboard uses the center of the slider
+			if mouse {
+				wantX++ // click on the rightmost cell of the button
 			}
-			if !strings.Contains(rows[g.y], "│ "+p.options[0].label) || !strings.Contains(rows[g.y+1], "│ "+p.options[1].label) ||
-				!strings.Contains(rows[g.y+p.selected], current+" ✓") || strings.Contains(strings.Join(rows, "\n"), p.title) {
+			if !g.screen || g.x != min(wantX, width-g.w) || g.y != l.HistoryStart+1 || g.h != 4 || g.optionY != 1 || g.rows != 2 {
+				t.Fatalf("width=%d mouse=%v: grouping menu not right and below trigger: %+v", width, mouse, g)
+			}
+			if !strings.Contains(rows[g.y], "╭"+strings.Repeat("─", g.w-2)+"╮") ||
+				!strings.Contains(rows[g.y+1], "│ "+p.options[0].label) || !strings.Contains(rows[g.y+2], "│ "+p.options[1].label) ||
+				!strings.Contains(rows[g.y+1+p.selected], "│ "+fit(current, g.w-5)+"✓ │") || strings.Contains(strings.Join(rows, "\n"), p.title) {
 				t.Fatal(rows)
 			}
 			return g
 		}
 		g := open(true, "按状态")
-		clickAt(t, m, g.x+2, g.y+1)
+		press(t, m, key(tea.KeyDown))
+		if !strings.Contains(rowsOf(m)[g.y+1], "│ 按状态   ✓ │") || m.top().selected != 1 {
+			t.Fatal("checkmark followed focus")
+		}
+		if m.pointerShapeAt(g.x, g.y+2) == pointerHand || m.pointerShapeAt(g.x+1, g.y) == pointerHand || m.pointerShapeAt(g.x+1, g.y+2) != pointerHand {
+			t.Fatal("grouping pointer disagrees with option bounds")
+		}
+		clickAt(t, m, g.x, g.y+2)
+		if m.top() == nil || m.opts.SidebarByProject {
+			t.Fatal("frame click chose an option")
+		}
+		clickAt(t, m, g.x+g.w-2, g.y+2)
 		if m.hasOverlay() || !m.opts.SidebarByProject {
 			t.Fatal("click did not switch to projects")
 		}

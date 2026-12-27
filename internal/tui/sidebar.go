@@ -17,6 +17,7 @@ import (
 type sideState struct {
 	pointerKnown       bool
 	pointerX, pointerY int // screen cells
+	menuInset          int // trigger column counted from the last sidebar content cell
 	historyOffset      int
 	folded             map[string]bool
 	pluginOffset       int
@@ -299,12 +300,12 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	i := s.items[m.choice-sideList]
 	r := i.row
 	switch {
-	case ch == "g" && r.Grouping:
-		return m.runSide(s, m.choice, "group")
+	case ch == "g" && r.Grouping, (ch == "right" || ch == "m") && r.Actions:
+		_, inner := m.sideContent()
+		m.side.menuInset = render.SidebarMenuInset(r, inner)
+		return m.runSide(s, m.choice, render.Variant(r.Grouping, "group", "actions"))
 	case (ch == "+" || ch == "n") && r.Add:
 		return m.runSide(s, m.choice, "add")
-	case (ch == "right" || ch == "m") && r.Actions:
-		return m.runSide(s, m.choice, "actions")
 	case r.Kind == "pager":
 		if (ch == "left" || confirm && r.Pager&render.HistoryMore == 0) && r.Pager&render.HistoryLess != 0 {
 			return m.runSide(s, m.choice, "less")
@@ -636,6 +637,9 @@ func (m *Model) sidebarView(w, h int) []string {
 			return i.row.Kind == "project" && i.group.root == root
 		})
 		m.lay.sideMenuRow = layout.HistoryStart + n - layout.HistoryOffset
+		if n >= layout.HistoryOffset && n < layout.HistoryOffset+layout.HistoryCount {
+			ctx.FocusRow = m.lay.sideMenuRow + 1
+		}
 	}
 	m.side.historyOffset = layout.HistoryOffset
 	m.side.pluginOffset = layout.PluginOffset
@@ -660,6 +664,11 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	choice, action := m.sideHit(s, l, x, y)
 	if choice < 0 {
 		return nil
+	}
+	if action == "actions" || action == "group" {
+		// Keep the click relative to the button, independent of later pointer motion.
+		start, inner := m.sideContent()
+		m.side.menuInset = start + inner - 1 - x
 	}
 	return m.runSide(s, choice, action)
 }
