@@ -204,7 +204,7 @@ func (h *handle) wakeBlocked() bool {
 	// a quick first result can finish before the second native steer arrives.
 	active := r.runningInput()
 	// A lost receipt forbids steering, not the next turn's idle check.
-	return h.inputBusy() || r.closing() || r.hasDebt() || r.mutating() || len(r.requests) > 1 ||
+	return r.wakeLookup || h.inputBusy() || r.closing() || r.hasDebt() || r.mutating() || len(r.requests) > 1 ||
 		r.inFlight() && (active == "" || active == r.wakeOperation || r.verifyIdle)
 }
 

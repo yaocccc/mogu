@@ -75,12 +75,16 @@ type handle struct {
 // presentation. Pure presentation refreshes call refreshPresentation directly
 // so they never trigger settlement or mutate idle tracking.
 func (h *handle) publish() {
+	h.signalWakeReady()
+	h.reconcileLifecycle()
+	h.refreshPresentation()
+}
+
+func (h *handle) signalWakeReady() {
 	if h.routes.wakeReady != nil && !h.wakeBlocked() {
 		close(h.routes.wakeReady)
 		h.routes.wakeReady = nil
 	}
-	h.reconcileLifecycle()
-	h.refreshPresentation()
 }
 
 func (h *handle) reconcileLifecycle() {

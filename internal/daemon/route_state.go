@@ -23,6 +23,7 @@ type routeExecution struct {
 	notice         *turnNotice
 	delegateOrigin int64         // caller time for explicit replies, including accepted parent steers
 	wakeOperation  string        // retain the primary wake through native settlement
+	wakeLookup     bool          // a report is discovering its route before registration
 	wakeReady      chan struct{} // broadcast on the next admission opportunity
 }
 

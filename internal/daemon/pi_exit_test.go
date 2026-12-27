@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -359,10 +360,14 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		require.NoError(t, h.s.index.FenceSettings(ctx, h.logicalID, h.nativeRef.Key))
 		require.NoError(t, h.s.index.ConfirmSettings(ctx, h.logicalID, h.nativeRef.Key, route.RouteID, ""))
 		h.releaseRouteWriter(releaseGraceful, nil)
-		// Hold each resumed turn until we see its ACK. Either lookup may win.
-		keys := []string{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+		// Burst past the eight-probe limit. Hold each turn until its own ACK.
+		count := 9
 		if retiring {
-			keys = keys[:1]
+			count = 1
+		}
+		keys := make([]string, count)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("%032x", i)
 		}
 		type result struct {
 			key string
@@ -403,13 +408,13 @@ func TestRequestsBehindPiExit(t *testing.T) {
 			require.That(t, !h.retired, "unwatched close lost the parked report")
 			f.start()
 		}
-		var previous string
+		seen := make(map[string]bool)
 		for range keys {
 			got := <-done
 			require.NoError(t, got.err)
 			op := got.value.(acceptedReport)
-			require.That(t, op.State == "accepted" && op.LogicalID == h.logicalID && op.OperationID != previous, op)
-			previous = op.OperationID
+			require.That(t, op.State == "accepted" && op.LogicalID == h.logicalID && op.OperationID != "" && !seen[op.OperationID], op)
+			seen[op.OperationID] = true
 			require.NoError(t, os.Remove(gate(got.key)))
 		}
 		body, err := os.ReadFile(file)

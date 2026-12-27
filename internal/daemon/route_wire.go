@@ -300,14 +300,15 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	// different run may have overtaken it). submitInput still checks replay
 	// first and can use the current run's verified model without a scan.
 	r := &h.routes
-	if h.inputBusy() || r.inFlight() || r.hasDebt() || r.mutating() {
+	report := f.wakeAfter != 0
+	if h.inputBusy() || r.inFlight() || r.hasDebt() || r.mutating() || report && r.wakeLookup {
 		return false
 	}
 	v := f.submit
 	if v == nil || v.RouteID == "" || v.OperationID == "" {
 		return false
 	}
-	if h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
+	if r.catalogWriter == r.writer && slices.ContainsFunc(r.catalog, func(row proto.ModelRoute) bool { return row.RouteID == v.RouteID }) {
 		return false
 	}
 	// The ledger is read off the actor: !ok while that is under way, and
@@ -333,24 +334,31 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 			return false // reject foreign routes without probing them
 		}
 	}
+	// Reserve only report admission. Other reports must not probe the same
+	// parent concurrently or use results from a writer this report replaces.
+	if report {
+		r.wakeLookup = true
+	}
 	h.fetchModelDirectory(owner, func() { p.reply(f.ID, nil, f.gone) }, func(out proto.ModelsResult, e error) {
-		w, epoch := h.routes.writer, h.routes.epoch
+		w, epoch := r.writer, r.epoch
 		var looked func()
 		looked = func() {
-			if p.ctx.Err() != nil {
-				return
-			}
 			known, ok := replay(looked)
 			if !ok {
 				return
 			}
-			// Another report may have opened the writer during discovery.
-			// Let wake admission wait without using the stale directory.
-			if known || f.wakeAfter != 0 && h.wakeBlocked() {
+			if report {
+				r.wakeLookup = false
+				defer h.signalWakeReady() // cancellation and lookup errors don't publish
+			}
+			if p.ctx.Err() != nil {
+				return
+			}
+			if known || report && h.wakeBlocked() {
 				h.routeRequestReady(p, f)
 				return
 			}
-			if !h.routes.matchesWriter(w, epoch) {
+			if !r.matchesWriter(w, epoch) {
 				// The directory is that of a binding replaced during the read.
 				e = logicalUnavailable("binding_changed")
 			}
@@ -388,23 +396,23 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		// settle. The parent could be waiting for this tool to return.
 		r := &h.routes
 		if p.explicitReport {
-			sendingReport := r.sending != nil && r.sending.wakeAfter != 0
+			receivingReport := r.wakeLookup || r.sending != nil && r.sending.wakeAfter != 0
 			active := r.runningInput()
 			if r.stopping {
 				active = r.stopOperation
 			}
 			// A steer can owe an ACK write without owning the primary turn.
-			if sendingReport || r.acceptedDebt != nil || active != "" && active == r.wakeOperation {
+			if receivingReport || r.acceptedDebt != nil || active != "" && active == r.wakeOperation {
 				p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
 				return
 			}
 		}
 		// No registration or send has happened. Let the caller wait outside
 		// the actor, then repeat ordinary admission with the same ID.
-		if h.routes.wakeReady == nil {
-			h.routes.wakeReady = make(chan struct{})
+		if r.wakeReady == nil {
+			r.wakeReady = make(chan struct{})
 		}
-		p.reply(f.ID, h.routes.wakeReady, nil)
+		p.reply(f.ID, r.wakeReady, nil)
 		return
 	case h.routes.control.phase == controlOpening && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))

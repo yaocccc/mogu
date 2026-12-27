@@ -152,6 +152,42 @@ func stopActor(t *testing.T, stopErr error, debt bool) (*exitFixture, *controlDr
 	return f, d
 }
 
+func TestConcurrentReportDiscovery(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		f := newAdmissionFixture(t)
+		h := f.h
+		if fail {
+			f.d.liveErr = driver.ErrUnavailable
+		}
+		p := h.s.localPeer(t.Context(), h.logicalID)
+		v := f.input("first")
+		h.routeRequest(p, sessionCall{Frame: proto.Frame{Method: proto.MethodSessionSubmit}, submit: &v, wakeAfter: time.Now().UnixNano()})
+		nextCodexPost(t, h)() // initial ledger read
+		lookup := nextCodexPost(t, h)
+		// The directory result hasn't reached the actor. An explicit
+		// report must fail fast; an automatic one must not start a probe.
+		ready := checkReportContention(t, h)
+		lookup()
+		for len(p.local) == 0 {
+			nextCodexPost(t, h)()
+		}
+		result, err := p.awaitLocal()
+		if fail {
+			require.That(t, routeReason(err, "") == "model_catalog_unavailable" && f.d.Counts().NativeSends == 0, err)
+		} else {
+			require.NoError(t, err)
+			require.That(t, result.(acceptedReport).State == "accepted", result)
+			require.That(t, h.routes.wakeReady == ready && f.d.models.Load() == 2, "want one lookup and one preflight")
+			f.settle("first")
+		}
+		select {
+		case <-ready:
+		default:
+			t.Fatal("report still waiting after lookup failure or settlement")
+		}
+	}
+}
+
 func TestExplicitReportAwaitingAcceptance(t *testing.T) {
 	f, _ := stopActor(t, nil, true)
 	f.h.routes.wakeOperation = "parent"
@@ -189,7 +225,7 @@ func checkReportContention(t *testing.T, h *handle) chan struct{} {
 	t.Helper()
 	p := h.s.localPeer(t.Context(), h.logicalID)
 	p.explicitReport = true
-	v := proto.SubmitParams{OperationID: "second", Text: "second"}
+	v := proto.SubmitParams{OperationID: "second", RouteID: "route", Text: "second"}
 	h.routeRequestReady(p, sessionCall{Frame: proto.Frame{Method: proto.MethodSessionSubmit}, submit: &v, wakeAfter: time.Now().UnixNano()})
 	result, err := p.awaitLocal()
 	require.That(t, routeReason(err, "") == "writer_busy" && h.routes.wakeReady == nil, result, err)
