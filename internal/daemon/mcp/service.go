@@ -9,7 +9,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"slices"
 	"sync"
 	"time"
 
@@ -21,9 +20,8 @@ import (
 // The host issues a bearer credential for each session and revokes it at session end.
 // MCP session IDs only address connections within an authenticated grant.
 type Service struct {
-	http  *http.Server
-	tools []Tool
-	wg    sync.WaitGroup
+	http *http.Server
+	wg   sync.WaitGroup
 
 	mu     sync.Mutex
 	grants map[string]*grant // nil after Close
@@ -39,12 +37,12 @@ type grant struct {
 }
 
 // Listen binds an ephemeral IPv4 loopback port and starts serving.
-func Listen(tools ...Tool) (*Service, error) {
+func Listen() (*Service, error) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{tools: slices.Clone(tools), grants: make(map[string]*grant)}
+	s := &Service{grants: make(map[string]*grant)}
 	authenticate := auth.RequireBearerToken(s.verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})
 	protected := authenticate(http.HandlerFunc(s.serve))
 	s.http = &http.Server{
@@ -70,10 +68,10 @@ func Listen(tools ...Tool) (*Service, error) {
 // URL returns the endpoint, never a credential.
 func (s *Service) URL() string { return "http://" + s.http.Addr + "/mcp" }
 
-// Issue binds shared tools and session-specific extras once for session.
+// Issue binds tools once for session.
 // Pass the returned secret only in the Authorization header (Bearer scheme).
 // Revoke before issuing a replacement.
-func (s *Service) Issue(session string, extra ...Tool) (string, error) {
+func (s *Service) Issue(session string, tools ...Tool) (string, error) {
 	if session == "" {
 		return "", errors.New("empty session")
 	}
@@ -92,7 +90,7 @@ func (s *Service) Issue(session string, extra ...Tool) (string, error) {
 	s.grants[session] = g
 	s.mu.Unlock()
 
-	server := NewServer(session, slices.Concat(s.tools, extra)...)
+	server := NewServer(session, tools...)
 	server.AddReceivingMiddleware(cancelOnDisconnect)
 	get := func(*http.Request) *sdk.Server { return server }
 	opts := sdk.StreamableHTTPOptions{MaxRequestBodyBytes: 1 << 20, SessionTimeout: 30 * time.Minute}
