@@ -386,7 +386,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		// settle. The parent could be waiting for this tool to return.
 		r := &h.routes
 		if p.explicitReport && (r.sending != nil && r.sending.wakeAfter != 0 ||
-			r.wakeOperation != "" && r.runningInput() == r.wakeOperation) {
+			r.wakeOperation != "" && r.stopTarget(r.wakeOperation).Operation != "") {
 			p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
 			return
 		}

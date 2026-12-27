@@ -152,6 +152,19 @@ func stopActor(t *testing.T, stopErr error, debt bool) (*exitFixture, *controlDr
 	return f, d
 }
 
+func TestExplicitReportAwaitingAcceptance(t *testing.T) {
+	f, _ := stopActor(t, nil, true)
+	h := f.h
+	h.routes.wakeOperation = "parent"
+	p := h.s.localPeer(t.Context(), h.logicalID)
+	p.explicitReport = true
+	v := proto.SubmitParams{OperationID: "second", Text: "second"}
+	h.routeRequestReady(p, sessionCall{Frame: proto.Frame{Method: proto.MethodSessionSubmit}, submit: &v, wakeAfter: time.Now().UnixNano()})
+	result, err := p.awaitLocal()
+	require.That(t, routeReason(err, "") == "writer_busy" && h.routes.wakeReady == nil, result, err)
+	parkDelegateWake(t, h, v)
+}
+
 func TestDelegateInterruptDuringRequestWrite(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	r := &h.routes
