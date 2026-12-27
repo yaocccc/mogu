@@ -29,6 +29,23 @@ func delegateTools(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
 	return tools
 }
 
+func TestDelegateListReroutedModel(t *testing.T) {
+	e := newDelegateControl(t, false)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "streamWhilePending": true})
+	op, child, _ := e.start(t, "Reviewer")
+	live := e.w.until(child, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && s.Meta.Model.ID == "codex-fixture-mini"
+	})
+	before := e.cxCount(t, "thread/read")
+	var list struct {
+		Subagents []struct{ LogicalID, Model string }
+	}
+	res := e.tool(t, "list_subagents", map[string]string{}, false)
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
+	require.That(t, len(list.Subagents) == 1 && list.Subagents[0].LogicalID == op.LogicalID && list.Subagents[0].Model == live.Meta.Model.ID, list)
+	require.That(t, e.cxCount(t, "thread/read") == before, "listing reread native history for a live model")
+}
+
 func TestPiMCPDelegateCodex(t *testing.T) {
 	const description = "Check changes independently"
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {

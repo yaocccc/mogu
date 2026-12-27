@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -18,11 +20,13 @@ type delegateReader struct {
 	driver.Driver // Opening a writer would panic.
 	model         string
 	items         []session.Item
+	reads         int
 }
 
 func (*delegateReader) Namespace() string { return "test" }
 func (d *delegateReader) ReadProjectedSpan(context.Context, driver.NativeKey, driver.Span, session.SnapshotPreparation) (session.ProjectedSpan, error) {
-	return session.ProjectedSpan{Model: session.ModelInfo{ID: d.model}, Items: d.items, ItemEntries: make([]string, len(d.items)), History: driver.History{Fingerprint: "stable"}}, nil
+	d.reads++
+	return session.ProjectedSpan{Name: "older native title", Model: session.ModelInfo{ID: d.model}, Items: d.items, ItemEntries: make([]string, len(d.items)), History: driver.History{Fingerprint: "stable"}}, nil
 }
 
 func TestDelegateListCold(t *testing.T) {
@@ -72,12 +76,30 @@ func TestDelegateListCold(t *testing.T) {
 	cold, err := s.listSubagents(ctx, parent.ID)
 	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
+	h.logicalID = child.ID
+	h.routes.aliased = true
+	require.That(t, h.applyNativeName("native review"))
 	h.listed.Status = proto.StatusWorking
 	h.state.Items = []session.Item{{Role: "assistant", Text: "result"}}
 	s.byLogical = map[string]*handle{child.ID: h}
 	d.model = "cold-model"
-	for _, tc := range []struct{ live, want string }{{"live-model", "live-model"}, {"", "cold-model"}} {
-		h.state.Model.ID = tc.live
+	h.routes.runModel = proto.ModelRoute{RouteID: "selected", Model: "selected-model"}
+	for _, tc := range []struct {
+		state, active, overlay, want string
+		reads                        int
+	}{
+		{"live-model", "", "", "live-model", 0},
+		{"", "", "", "cold-model", 1},
+		{"", "selected", "", "selected-model", 0},
+		{"previous", "selected", "effective", "effective", 0},
+	} {
+		h.state.Model.ID = tc.state
+		if tc.overlay != "" {
+			h.routes.live.state.Model = &session.ModelInfo{ID: tc.overlay}
+		}
+		h.routes.active = tc.active
+		h.snapshot.Meta = h.meta()
+		d.reads = 0
 		go func() {
 			select {
 			case job := <-h.jobs:
@@ -88,8 +110,44 @@ func TestDelegateListCold(t *testing.T) {
 		list, err := s.listSubagents(ctx, parent.ID)
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 		row := list.Subagents[0]
-		require.That(t, row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
+		require.That(t, row.Title == "native review" && row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
+		require.That(t, d.reads == tc.reads, "history reads", d.reads, row)
 	}
+}
+
+func TestDelegateListColdPi(t *testing.T) {
+	ctx := t.Context()
+	cwd := t.TempDir()
+	d, err := newNativePi(t.TempDir(), "unused")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(d.Namespace(), 0700))
+	path := filepath.Join(d.Namespace(), "child.jsonl")
+	// No model_change entry: only a whole-owner preview sees the assistant model.
+	header := marshal(map[string]string{"type": "session", "id": "c", "cwd": cwd})
+	require.NoError(t, os.WriteFile(path, append(header, `
+{"type":"message","id":"a","message":{"role":"assistant","provider":"p","model":"recorded","content":"answer"}}
+{"type":"session_info","id":"n","parentId":"a","name":"Native review"}
+`...), 0600))
+	st, err := os.Stat(path)
+	require.NoError(t, err)
+	key, err := d.FileKey(filepath.Base(path), "c", st)
+	require.NoError(t, err)
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	parent, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "test", ID: "p"}, CWD: cwd})
+	require.NoError(t, err)
+	_, err = idx.BeginCreate(ctx, catalog.Intent{OperationID: "child", Instance: "pi", Kind: key.Kind, Namespace: key.Namespace, CWD: cwd, DelegatedBy: parent.ID})
+	require.NoError(t, err)
+	_, err = idx.CommitCreate(ctx, "child", "pi", driver.Metadata{Key: key, CWD: cwd})
+	require.NoError(t, err)
+	reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: key.Kind, Driver: d, Health: driver.Ready})
+	require.NoError(t, err)
+	s := &Server{ctx: ctx, index: idx, backends: reg}
+	list, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+	row := list.Subagents[0]
+	require.That(t, row.Title == "Native review" && row.Model == "recorded" && row.LastDispatch == nil, row)
 }
 
 func TestDelegateSummary(t *testing.T) {

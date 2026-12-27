@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -68,14 +69,13 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 		s.mu.Unlock()
 		if h != nil {
 			live, ok := askActor(ctx, h, func() delegateView {
-				model := h.state.Model.ID
-				for _, route := range h.routes.catalog {
-					if route.RouteID == h.routes.active {
-						model = route.Model
-						break
-					}
+				m := &h.snapshot.Meta
+				// A native reroute changes the effective model, not the selection.
+				model := m.Model.ID
+				if model == "" && m.ActiveRoute != "" && m.ActiveRoute == h.routes.runModel.RouteID {
+					model = h.routes.runModel.Model
 				}
-				return delegateSnapshot(model, h.state.Items, op.ResultDigest != "")
+				return delegateSnapshot(m.Title, model, h.state.Items, op.ResultDigest != "")
 			})
 			if ok {
 				s.applyDelegateView(&row, live, op.ResultDigest)
@@ -85,9 +85,15 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 		if row.Model == "" || needSummary {
 			if source, availability := describeRef(ref, identities); availability == "available" {
 				i, _ := s.backends.Lookup(source)
-				prep := session.SnapshotPreparation{DeferLargeItems: 1}
-				if span, err := readRouteSpan(ctx, i.Driver, ref.Key, driver.Span{}, prep); err == nil {
-					s.applyDelegateView(&row, delegateSnapshot(span.Model.ID, span.Items, needSummary), op.ResultDigest)
+				if _, projected := i.Driver.(projectedReader); projected || needSummary {
+					prep := session.SnapshotPreparation{DeferLargeItems: 1}
+					if row.Model == "" && backend.ProjectionFor(ref.Key.Kind).RecordedContext {
+						// Only a whole-owner preview can infer the last assistant model.
+						prep = session.WholeRoutePreparation(ref.Key, nil).WithDeferLargeItems(1)
+					}
+					if span, err := readRouteSpan(ctx, i.Driver, ref.Key, driver.Span{}, prep); err == nil {
+						s.applyDelegateView(&row, delegateSnapshot(span.Name, span.Model.ID, span.Items, needSummary), op.ResultDigest)
+					}
 				}
 			}
 		}
@@ -97,13 +103,14 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 }
 
 type delegateView struct {
+	title   string
 	model   string
 	replies []string
 }
 
 // Copy immutable text references only; sanitization and matching run off actor.
-func delegateSnapshot(model string, items []session.Item, needSummary bool) delegateView {
-	v := delegateView{model: model}
+func delegateSnapshot(title, model string, items []session.Item, needSummary bool) delegateView {
+	v := delegateView{title: title, model: model}
 	if needSummary {
 		for i := len(items) - 1; i >= 0; i-- {
 			if items[i].Role == "assistant" && items[i].Text != "" {
@@ -115,6 +122,7 @@ func delegateSnapshot(model string, items []session.Item, needSummary bool) dele
 }
 
 func (s *Server) applyDelegateView(row *subagentInfo, v delegateView, digest string) {
+	row.Title = cmp.Or(row.Title, v.title)
 	row.Model = cmp.Or(row.Model, v.model)
 	// A later user turn can never supply a missing dispatch result.
 	for _, reply := range v.replies {
