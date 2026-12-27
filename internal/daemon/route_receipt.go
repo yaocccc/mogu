@@ -391,7 +391,10 @@ func (h *handle) interruptRouteOperations() error {
 		}
 		h.routes.earlyUsage = nil
 	}
-	h.routes.notice = nil
+	// A known delegated result belongs to its pending receipt, not the writer.
+	if n := h.routes.notice; n != nil && (n.delegatedAt == 0 || !h.routes.terminalDebt.pending(n.op, persistRequest, persistDispatch)) {
+		h.routes.notice = nil
+	}
 	h.routes.settle = nil
 	if d := h.routes.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
 		d.detach()

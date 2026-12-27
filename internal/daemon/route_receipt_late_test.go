@@ -341,6 +341,47 @@ func TestPiPreflightFailureCommitLost(t *testing.T) {
 	}
 }
 
+func TestDelegateResultSurvivesWriterExit(t *testing.T) {
+	for _, fail := range []string{"accepted", "completed"} {
+		t.Run(fail, func(t *testing.T) {
+			ctx := t.Context()
+			h, parent := codexDisplayAttempt(t, "parent")
+			idx := h.s.index
+			child, err := idx.BeginCreate(ctx, catalog.Intent{
+				OperationID: "create", Instance: "cx", Kind: "fake", Namespace: "child", CWD: "/fixture", DelegatedBy: parent.LogicalID,
+			})
+			require.NoError(t, err)
+			h.logicalID, h.delegatedBy, h.routes.sending = child.ID, parent.LogicalID, nil
+			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{
+				ID: "dispatch", LogicalID: child.ID, Intent: "next", Route: "route", Delegated: true,
+			}, []byte("once"))
+			require.NoError(t, err)
+			op, err = idx.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
+			require.NoError(t, err)
+			// An explicit report suppresses a second wake, not the result locator.
+			digest := reportDigest("result")
+			n := &turnNotice{op: op.ID, delegatedAt: 1, output: "result", outputDigest: digest, lastReport: &digest}
+			h.routes.notice = n
+			InstallReviewFault(h.s, op.ID, fail)
+			if fail == "accepted" {
+				h.recordRequestOutcome(&routeInput{op: op}, driver.TurnCompleted)
+			} else {
+				op, err = idx.AdvanceOperation(ctx, op.ID, op.State, "accepted", "turn", "")
+				require.NoError(t, err)
+				n.turn, n.ended = "turn", true
+				h.settleDispatch(&routeInput{op: op}, n.turn, driver.TurnCompleted)
+			}
+			row, err := idx.Operation(ctx, op.ID)
+			require.That(t, err == nil && row.State == op.State && row.ResultDigest == "", row, err)
+			require.That(t, errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved), "lost pending receipt")
+			h.retryTerminal()
+			row, err = idx.Operation(ctx, op.ID)
+			require.That(t, err == nil && row.State == "completed" && row.ResultDigest == string(idx.Digest([]byte("result"))), "lost delegated result on writer exit", row, err)
+			require.That(t, h.routes.notice == nil && !h.routes.hasDebt(), "did not consume pending result")
+		})
+	}
+}
+
 func TestTerminalDebtPartialRetry(t *testing.T) {
 	h, first := codexDisplayAttempt(t, "first")
 	h.routes.sending = nil

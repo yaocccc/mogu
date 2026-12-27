@@ -88,12 +88,12 @@ type terminalDebt struct {
 	retryBackoff
 }
 
-func (d *terminalDebt) reading(id string) bool {
+func (d *terminalDebt) pending(id string, kinds ...terminalKind) bool {
 	if d == nil {
 		return false
 	}
 	w, ok := d.writes[id]
-	return ok && w.kind == readPermit
+	return ok && slices.Contains(kinds, w.kind)
 }
 
 func (d *terminalDebt) retryChan() <-chan time.Time {

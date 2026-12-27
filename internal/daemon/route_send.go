@@ -231,7 +231,7 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 // readback. Do not reenter preflight or repeat the CAS in the meantime.
 func (d *routeDelivery) preparing(j *routeInput) bool {
 	return j != nil && d.sending == j && j.dispatch == dispatchPreparing &&
-		!d.terminalDebt.reading(j.op.ID)
+		!d.terminalDebt.pending(j.op.ID, readPermit)
 }
 
 func (d *routeDelivery) activePreflight(j *routeInput, a *preflightAttempt) bool {
