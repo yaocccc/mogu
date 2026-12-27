@@ -138,24 +138,37 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 	if err != nil || row.DelegatedBy != parent || strings.TrimSpace(message) == "" {
 		return nil, catalog.ErrOwnership
 	}
+	var sender *handle
+	text := message
 	if since == 0 {
-		h := s.recoveryHandle(child)
-		if h == nil {
+		sender = s.recoveryHandle(child)
+		if sender == nil {
 			return nil, errStaleOperation
 		}
-		start, ok := askActor(ctx, h, func() int64 { return h.routes.delegateOrigin })
+		start, ok := askActor(ctx, sender, func() int64 { return sender.routes.delegateOrigin })
 		if !ok || start == 0 {
 			return nil, errStaleOperation
 		}
 		since = start
-		message = fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
+		text = fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
 	}
 	p := s.localPeer(ctx)
 	h, err := p.agentHandle(parent)
 	if err != nil {
 		return nil, err
 	}
-	return p.submitAgent(h, message, "", "", 0, since)
+	result, err := p.submitAgent(h, text, "", "", 0, since)
+	op, _ := result.(proto.OperationStatus)
+	if sender != nil && err == nil && (op.State == "accepted" || op.State == "completed") {
+		digest := reportDigest(message)
+		sender.post(func() {
+			// The parent may have been busy past the end of this dispatch.
+			if n := sender.routes.notice; n != nil && n.delegatedAt == since {
+				n.lastReport = &digest
+			}
+		})
+	}
+	return result, err
 }
 
 func (p *peer) submitAgent(h *handle, text, route, thinking string, delegatedAt, since int64) (any, error) {
@@ -260,6 +273,9 @@ func (h *handle) reportDelegation(n *turnNotice, outcome driver.TurnOutcome) {
 		summary = delegateSummary(n.output)
 		if summary != "" {
 			_ = s.index.SetResultDigest(s.ctx, n.op, s.index.Digest([]byte(summary)))
+		}
+		if n.lastReport != nil && *n.lastReport == n.outputDigest {
+			return
 		}
 	}
 	message := fmt.Sprintf("[Subagent %s · operation %s · %s]\n%s", child, n.op, state, summary)

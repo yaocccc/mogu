@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"crypto/sha256"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,6 +22,14 @@ type turnNotice struct {
 	ended         bool
 	captureOutput bool // subscribed notification target or delegated result
 	delegatedAt   int64
+
+	// Compare full messages, not the clipped notification or listing summary.
+	lastReport   *[sha256.Size]byte
+	outputDigest [sha256.Size]byte
+}
+
+func reportDigest(text string) [sha256.Size]byte {
+	return sha256.Sum256([]byte(strings.TrimSpace(text)))
 }
 
 func (h *handle) beginRouteNotice(j *routeInput) {
@@ -84,9 +93,13 @@ func (n *turnNotice) observe(e driver.Event) {
 	switch e.Kind {
 	case driver.TurnStarted:
 		n.output, n.turn, n.ended = "", "", false
+		n.outputDigest = [sha256.Size]byte{}
 	case driver.MessageUpdated:
 		if n.captureOutput && e.Display != nil && e.Display.Finished && !e.Display.Failed {
 			n.output = notify.Clip(e.Text)
+			if n.delegatedAt != 0 {
+				n.outputDigest = reportDigest(e.Text)
+			}
 		}
 	case driver.StatsUpdated:
 		if e.Display != nil && e.Display.Model != "" {

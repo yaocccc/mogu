@@ -28,6 +28,7 @@ func newDelegateControl(t *testing.T, initRepo bool) delegateControl {
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.Delegates = map[string]daemon.DelegateProfile{
 			"review":  {Backend: "cx", Model: "codex-fixture", Description: "Review changes"},
+			"worker":  {Backend: "pi", Model: "fixture-model", Description: "Run a task"},
 			"missing": {Backend: "cx", Model: "not-a-model", Description: "Invalid route"},
 		}
 	})
@@ -181,6 +182,43 @@ func TestDelegateRejectedStop(t *testing.T) {
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.OperationID) && strings.Contains(inputs[1], "fixture answer"), inputs)
 	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1]})
+}
+
+func TestDelegateAlreadyReported(t *testing.T) {
+	e := newDelegateControl(t, false)
+	e.settle(t)
+	e.await(t, "initial", "completed")
+	call := func(c delegateControl, name string, args map[string]string) proto.OperationStatus {
+		t.Helper()
+		res := c.tool(t, name, args, false)
+		var op proto.OperationStatus
+		require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
+		return op
+	}
+	first := call(e, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
+	pid, _ := e.piCalls(t)
+	child := e
+	child.client = piMCP(t, e.fixture, pid).connect(t)
+	report := call(child, "send_message", map[string]string{"message": "settled"})
+	e.await(t, report.OperationID, "completed")
+	e.settle(t) // Child's final reply is also "settled".
+	e.await(t, first.OperationID, "completed")
+	waitFor(t, 5*time.Second, "completed dispatch summary", func() bool {
+		list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+		return strings.Contains(list, first.OperationID) && strings.Contains(list, `"summary":"settled"`)
+	})
+
+	// A later dispatch with the same reply must still wake the idle parent.
+	next := call(e, "send_message", map[string]string{"to": first.LogicalID, "message": "/controller-hold"})
+	e.settle(t)
+	e.await(t, next.OperationID, "completed")
+	e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {
+		users := journeyUsers(s)
+		return !s.Meta.Busy && len(users) >= 3 && strings.Contains(users[len(users)-1], next.OperationID)
+	})
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 5 && strings.Contains(inputs[2], "settled") && !strings.Contains(inputs[2], first.OperationID) && strings.Contains(inputs[4], next.OperationID), inputs)
+	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold", inputs[2], "/controller-hold", inputs[4]})
 }
 
 func TestDelegateOtherParent(t *testing.T) {
