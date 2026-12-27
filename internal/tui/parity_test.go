@@ -64,8 +64,8 @@ func TestSidebarTargets(t *testing.T) {
 	}
 	const x = 3
 	rows := strings.Split(screen(m), "\n")
-	// The child stays under its parent without repeating the current project.
-	want := []string{"Beta", "Old talk", "↳ Child talk"}
+	// Status rows name the project even for a child nested under its parent.
+	want := []string{"project/Beta", "project/Old talk", "↳ project/Child talk"}
 	for i, w := range want {
 		y := historyY(m, []string{"b", "old", "child"}[i])
 		require.Thatf(t, strings.Contains(rows[y], w), "history row %d = %q, want %q", i, rows[y], w)
@@ -112,8 +112,9 @@ func TestSidebarTargets(t *testing.T) {
 	mustContain(t, m, "⋯")
 	drain(t, m, m.sidebarClick(cs+cw-5, layout.HistoryStart+1))
 	require.That(t, m.picker != nil && m.picker.more >= 0, "project management did not open")
-	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.NewRow+1 {
-		t.Fatalf("project list outside sidebar: %+v", b)
+	screen(m)
+	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.HistoryStart+2 || b.height != 3 {
+		t.Fatalf("project actions not anchored below the project row: %+v", b)
 	}
 }
 

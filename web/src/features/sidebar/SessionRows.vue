@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { narrow } from '@/lib/media'
-import { baseName, relativeTime } from '@/lib/format'
+import { relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { BrandIcon, Icon, Spinner, type MenuEntry } from '@/ui'
 import { closeDrawer } from '@/stores/ui'
@@ -16,10 +16,8 @@ export interface SessionRow {
   hint: string
   host: string
   project: string
-  prefix: boolean
   logo: string
   brandTooltip: string
-  worktree?: string
   depth: number
   current: boolean
   unread: boolean
@@ -62,12 +60,8 @@ function elapsed(at: number) {
             <BrandIcon v-if="row.logo" :logo="row.logo" :size="15" />
           </span>
           <span v-if="!grouped && row.host" class="mr-1 max-w-[20%] shrink-0 truncate text-caption text-muted" data-testid="row-daemon">{{ row.host }}</span>
-          <template v-if="!grouped && row.prefix && row.project">
-            <span class="shrink-0 truncate text-dim" :class="row.host || row.worktree ? 'max-w-[24%]' : 'max-w-[40%]'" data-testid="row-project">{{ row.project }}</span>
-            <span class="shrink-0 text-dim" aria-hidden="true">/</span>
-          </template>
-          <template v-if="row.worktree">
-            <span class="max-w-[32%] shrink-0 truncate text-dim" :title="row.worktree" data-testid="recent-worktree">{{ baseName(row.worktree) }}</span>
+          <template v-if="!grouped && row.project">
+            <span class="shrink-0 truncate text-dim" :class="row.host ? 'max-w-[24%]' : 'max-w-[40%]'" data-testid="row-project">{{ row.project }}</span>
             <span class="shrink-0 text-dim" aria-hidden="true">/</span>
           </template>
           <span class="min-w-0 flex-1 truncate" :class="[row.current && 'font-medium', row.state === 'working' ? 'mg-sweep' : 'text-fg']"

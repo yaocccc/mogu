@@ -61,6 +61,49 @@ func TestSidebarProjectParkedWorkspace(t *testing.T) {
 	expect(t, d, proto.MethodProjectsUse, nil)
 }
 
+func TestSidebarDirectProjectActions(t *testing.T) {
+	m, d := wideFixture(t)
+	m.projectsKnown, m.opts.SidebarByProject = true, true
+	a := proto.Project{Name: "One", Cwd: "/one"}
+	b := proto.Project{Name: "Two", Cwd: "/two", Pinned: true}
+	m.projects = []proto.Project{a, b}
+	projectDaemon(d, m.projects)
+	m.sideFocus, m.choice = true, sideList+2
+	screen(m)
+	press(t, m, key('m'))
+	mustContain(t, m, "取消置顶", "重命名", "删除")
+	mustNotContain(t, m, "+ 添加项目", "/two")
+	noQueuedRequest(t, d)
+	before := m.pickerBox()
+	if allocs := testing.AllocsPerRun(5, func() { m.pickerBox() }); allocs != 0 {
+		t.Errorf("project menu hit testing allocated %.0f times per lookup", allocs)
+	}
+	// A reordered list must not send an action to the new occupant of the row.
+	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{b, a}}))
+	screen(m)
+	box := m.pickerBox()
+	require.That(t, box.y == before.y-1, "menu did not follow the rendered project")
+	clickAt(t, m, box.x+2, box.y)
+	var pin proto.ProjectPinParams
+	expect(t, d, proto.MethodProjectsPin, &pin)
+	require.That(t, pin.ProjectRef == refOf(b) && !pin.Pinned && m.picker == nil, pin)
+
+	m.choice = sideList + 2
+	press(t, m, key(tea.KeyRight))
+	clickAt(t, m, 0, 0)
+	require.That(t, !m.hasOverlay(), "outside click exposed the project list")
+	press(t, m, key('m'), key(tea.KeyUp), key(tea.KeyEnter))
+	mustContain(t, m, "删除项目？", "Two")
+	press(t, m, key(tea.KeyEnter)) // cancel by default
+	require.That(t, !m.hasOverlay(), "cancel exposed the project list")
+
+	m.sideFocus, m.choice = true, sideList+2
+	press(t, m, key('m'))
+	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{a}}))
+	require.That(t, !m.hasOverlay(), "removed project left the menu open")
+	noQueuedRequest(t, d)
+}
+
 func TestSidebarProjectManagement(t *testing.T) {
 	m, d := modelFixture(t)
 	m.projectsKnown = true
@@ -70,7 +113,7 @@ func TestSidebarProjectManagement(t *testing.T) {
 	g.name = "Alias"
 	drain(t, m, m.sidebarProjectActions(g))
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	require.That(t, m.form != nil && m.form.rename != nil && *m.form.rename == refOf(m.projects[1]))
+	require.That(t, m.picker == nil && m.form != nil && m.form.rename != nil && *m.form.rename == refOf(m.projects[1]))
 	press(t, m, key(tea.KeyEsc))
 	drain(t, m, m.addSidebarProject())
 	require.That(t, m.form != nil && m.form.rename == nil && !m.form.startup)

@@ -207,6 +207,10 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return nil
 	}
 	if m.top() == nil && m.picker != nil {
+		if m.picker.actionsOnly {
+			m.picker.moreAction = max(0, min(len(projectActions)-1, m.picker.moreAction+delta/3))
+			return nil
+		}
 		m.picker.selected = max(0, min(len(m.projects), m.picker.selected+delta/3))
 		m.picker.more = -1
 		return nil

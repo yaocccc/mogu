@@ -28,6 +28,8 @@ const (
 	actProjectDelete = "project-delete"
 )
 
+const projectActionWidth = 11
+
 // projectActions is the ⋯ menu; Pin reads Unpin on a pinned project.
 var projectActions = [...]text{{"Pin", "置顶"}, {"Rename", "重命名"}, {"Delete", "删除"}}
 
@@ -38,10 +40,11 @@ const projectCloseLabel = "Close"
 
 // Project and daemon menus have a final Add row and nested card actions.
 type cardSelection struct {
-	fromDraft  bool
-	selected   int
-	more       int // card whose ⋯ menu is open, -1 for none
-	moreAction int
+	fromDraft   bool
+	actionsOnly bool // opened directly on a sidebar project
+	selected    int
+	more        int // card whose ⋯ menu is open, -1 for none
+	moreAction  int
 }
 
 type projectForm struct {
@@ -63,6 +66,7 @@ type projBox struct {
 	headerRows          int // title rows above the cards
 	morePadding         int // extra hit cells on each side of ⋯
 	actionWidth         int // wider labels in the daemon menu
+	actionsOnly         bool
 	message             []string
 }
 
@@ -189,6 +193,9 @@ func (m *Model) projectsReady(v proto.ProjectsResult) tea.Cmd {
 			d.selected = relocate(d.selected, min(max(0, d.selected), len(m.projects)))
 		}
 		d.more = relocate(d.more, -1)
+		if d.actionsOnly && d.more < 0 {
+			m.picker = nil
+		}
 	}
 	if m.selected.Cwd != "" {
 		if i := m.findProject(m.selected, true); i < 0 {
@@ -359,6 +366,9 @@ func (m *Model) projectDialogY(height int) int {
 
 func (m *Model) pickerBox() projBox {
 	d := m.picker
+	if d.actionsOnly {
+		return m.sidebarActionBox(projectActionWidth, len(projectActions))
+	}
 	x, width := m.projectDialogWidth()
 	available := m.height
 	if !m.draftPicker() && m.lay.sideW > 0 {
@@ -383,12 +393,15 @@ func (b projBox) cardAt(x, y int) (index int, more bool) {
 	return b.start + row/2, more
 }
 
-// moreRect places the actions right under the ⋯, inside the dropdown.
+// moreRect is the entire sidebar action menu or the submenu inside a dropdown.
 func (b projBox) moreRect(index int) (x, y, width int) {
+	if b.actionsOnly {
+		return b.x, b.y, b.width
+	}
 	if index < b.start || index >= b.start+b.count || render.ProjectMoreWidth(b.inner, true) == 0 {
 		return 0, 0, 0
 	}
-	width = min(max(11, b.actionWidth), b.inner)
+	width = min(max(projectActionWidth, b.actionWidth), b.inner)
 	return b.x + 2 + b.inner - width, b.y + b.headerRows + 2 + 2*(index-b.start), width
 }
 
@@ -404,7 +417,7 @@ func (b projBox) actionAt(index, x, y, count int) int {
 	return y - top
 }
 
-func (m *Model) pickerRows(b projBox) []string {
+func (m *Model) projectListRows(b projBox) []string {
 	d := m.picker
 	if b.width < 5 || b.height < 2 {
 		return nil
@@ -423,7 +436,17 @@ func (m *Model) pickerRows(b projBox) []string {
 		p := m.projects[i]
 		body = append(body, render.ProjectCard(p.Name, render.DisplayPath(p.Cwd, m.info.Home), b.inner, i == current, i == d.selected, i == hovered, i == hovered && moreHovered, th)...)
 	}
-	rows := m.cardFrame(body, b, m.tr("  + Add Project…", "  + 添加项目…"), d.selected == len(m.projects))
+	return m.cardFrame(body, b, m.tr("  + Add Project…", "  + 添加项目…"), d.selected == len(m.projects))
+}
+
+func (m *Model) pickerRows(b projBox) []string {
+	d := m.picker
+	var rows []string
+	if b.actionsOnly {
+		rows = make([]string, b.height)
+	} else {
+		rows = m.projectListRows(b)
+	}
 	if d.more >= 0 && d.more < len(m.projects) {
 		labels := make([]string, len(projectActions))
 		for i, action := range projectActions {
@@ -470,10 +493,17 @@ func (m *Model) chooseProject(index int) tea.Cmd {
 	return m.switchProject(refOf(m.projects[index]))
 }
 
+func (m *Model) closeProjectActions() {
+	if m.picker.actionsOnly {
+		m.picker = nil
+	} else {
+		m.picker.more = -1
+	}
+}
+
 func (m *Model) chooseProjectAction(action int) tea.Cmd {
-	d := m.picker
-	i := d.more
-	d.more = -1
+	i := m.picker.more
+	m.closeProjectActions()
 	if i < 0 || i >= len(m.projects) {
 		return nil
 	}
@@ -500,7 +530,7 @@ func (m *Model) pickerClick(x, y int) tea.Cmd {
 		if action := b.moreActionAt(d.more, x, y); action >= 0 {
 			return m.chooseProjectAction(action)
 		}
-		d.more = -1
+		m.closeProjectActions()
 		return nil
 	}
 	i, more := b.cardAt(x, y)
@@ -527,11 +557,14 @@ func (m *Model) pickerKey(ch string) tea.Cmd {
 	b := m.pickerBox()
 	if d.more >= 0 {
 		if _, _, w := b.moreRect(d.more); w == 0 {
-			d.more = -1
+			m.closeProjectActions()
 			return nil
 		}
 		if action := d.actionKey(match, ch, len(projectActions)); action >= 0 {
 			return m.chooseProjectAction(action)
+		}
+		if d.actionsOnly && d.more < 0 {
+			m.picker = nil
 		}
 		return nil
 	}

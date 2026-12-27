@@ -3,7 +3,7 @@ import { mount } from '@vue/test-utils'
 import { storageKey } from '@/lib/storage'
 import { Methods } from '@/protocol/types'
 import type { SessionInfo } from '@/protocol/types'
-import { bootTestPage, connectTestPage, flush, installTestPage } from '../../../tests/helpers'
+import { bootTestPage, connectTestPage, flush, installTestPage, snapshot } from '../../../tests/helpers'
 import { sum, live, boot, mountSidebar, cleanupSidebar } from '../../../tests/sidebar-helpers'
 
 afterEach(cleanupSidebar)
@@ -58,6 +58,32 @@ describe('sidebar runtime views', () => {
       .flatMap(frame => (frame.params as { logicalIds?: string[] }).logicalIds ?? [])
     expect(lookedUp).not.toContain('first')
     expect(next.sessions.openSession(row('first'))!.draft).toBe('for first')
+  })
+
+  it('never labels a restored session with its checkout while the owner is loading', async () => {
+    const ref = { logicalId: 'linked', cwd: '/trees/checkout', file: '/private/linked' }
+    localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views:v3'), JSON.stringify({
+      v: 3, logicalTabs: [ref], viewed: ref.logicalId, drafts: {},
+    }))
+    const env = await connectTestPage(page, [], {}, [{ name: 'Mogu', cwd: '/p' }])
+    const w = await mountSidebar()
+    const label = () => w.get('[data-testid="active-row-label"]').text()
+    expect(label()).not.toContain('checkout/')
+    const saved = sum(ref.file, { ...ref, projectCwd: '/p', name: 'Saved' })
+
+    // The history page can beat both session.open and the restored tab's title lookup.
+    const lists = env.sock().sent.filter(f => f.method === Methods.SessionsList)
+    for (const field of ['cwd', 'logicalIds']) {
+      const request = lists.find(f => field in (f.params as object))!
+      env.sock().reply(request.id!, { sessions: [saved] })
+      await flush()
+      expect(label()).toBe('Mogu/Saved')
+    }
+    await env.reply(Methods.SessionOpen, { session: { ...saved, session: 'h' } })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], saved))
+    expect(label()).toBe('Mogu/Saved')
+    expect(env.sessions.activeTab.value?.cwd).toBe(ref.cwd)
+    w.unmount()
   })
 
   it('limits automatic subscriptions to eight, not the number of live rows', async () => {

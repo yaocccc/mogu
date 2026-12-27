@@ -42,19 +42,22 @@ func (m *Model) footerTargetIn(ctx render.SidebarContext, layout render.SidebarL
 	return ""
 }
 
-// On narrow screens the daemon selector opens as an ordinary popup.
+// On narrow screens only the grouping menu stays in the full-screen sidebar.
 func (m *Model) anchoredPopup() bool {
 	p := m.top()
-	return p != nil && p.tag == "daemon" && m.lay.sideW > 0 && !m.lay.fullSide
+	return p != nil && m.lay.sideW > 0 && (p.tag == sidebarGroupingTag || p.tag == "daemon" && !m.lay.fullSide)
 }
 
-// overlayAnchoredPopup draws the daemon menu below the switcher at the
-// left edge; it may extend past the sidebar but never past the screen.
+// overlayAnchoredPopup draws the menu below its sidebar trigger in screen coordinates.
 func (m *Model) overlayAnchoredPopup(rows []string) {
 	if !m.anchoredPopup() {
 		return
 	}
 	p := m.top()
+	if p.tag == sidebarGroupingTag {
+		m.overlaySidebarGrouping(rows, p)
+		return
+	}
 	m.trackDaemonHover(p)
 	y := min(1, max(0, m.height-1))
 	// At least the sidebar's width, a little wider when it is narrow.
