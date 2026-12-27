@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { dismissToast, ui } from '@/stores/ui'
-import { t as translate } from '@/lib/i18n'
 import { Icon, IconButton } from '@/ui'
 
 const icon = { info: 'info', success: 'check', warning: 'alert', error: 'alert' } as const
@@ -25,8 +24,7 @@ const icon = { info: 'info', success: 'check', warning: 'alert', error: 'alert' 
         <span class="min-w-0 flex-1 whitespace-pre-wrap break-words">
           <span v-if="t.title" class="font-medium">「{{ t.title }}」</span>{{ t.text }}
         </span>
-        <button v-if="t.undo" class="shrink-0 font-medium text-accent hover:underline" @click="t.undo">{{ translate('Undo', '撤销') }}</button>
-        <IconButton v-else icon="x" :size="13" class="-mr-1 rounded p-0.5 text-dim hover:text-fg" @click="dismissToast(t.id)" />
+        <IconButton icon="x" :size="13" class="-mr-1 rounded p-0.5 text-dim hover:text-fg" @click="dismissToast(t.id)" />
       </div>
     </TransitionGroup>
   </div>

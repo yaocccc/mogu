@@ -308,7 +308,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "running"}))
 	press(t, m, key(tea.KeyDown), key(tea.KeyDelete))
 	mustContain(t, m, "删除会话", "Elsewhere")
-	drain(t, m, m.update(deleteTimer(t, m, key('y'))))
+	press(t, m, key('y'))
 	var dp proto.SessionsDeleteParams
 	viewRequest(t, d, proto.MethodSessionsDelete, &dp)
 	require.That(t, !dp.Force && dp.File == "/sessions/b.jsonl", dp)
@@ -404,7 +404,7 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	noQueuedRequest(t, d)
 	typeText(t, m, "/delete")
 	press(t, m, key(tea.KeyEnter))
-	drain(t, m, m.update(deleteTimer(t, m, key('y'))))
+	press(t, m, key('y'))
 	var dp proto.SessionsDeleteParams
 	viewRequest(t, d, proto.MethodSessionsDelete, &dp)
 	require.That(t, dp.File == "/sessions/a.jsonl" && !dp.Force, dp)

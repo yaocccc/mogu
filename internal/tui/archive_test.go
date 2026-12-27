@@ -233,7 +233,7 @@ func TestArchivedPickerActions(t *testing.T) {
 					mustContain(t, m, "原生会话", "子线程")
 					require.That(t, strings.Contains(m.top().message, "此操作不可撤销"), m.top().message)
 				}
-				drain(t, m, m.update(deleteTimer(t, m, key('y'))))
+				press(t, m, key('y'))
 				del := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
 				require.That(t, del == (proto.SessionsDeleteParams{ArchivedID: row.LogicalID, DeleteAll: tc.hint}), del)
 			} else {
