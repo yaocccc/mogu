@@ -40,8 +40,8 @@ type Event struct {
 	// QueuedOperation ties the previous event to a local steer whose queued
 	// reply followed it. Never placed on the wire or used as delivery proof.
 	QueuedOperation string
-	// AfterPrompt is the last full local prompt write observed at agent_start
-	// ingress. It excludes earlier runs, but does not prove native ownership.
+	// AfterPrompt is the latest primary write eligible at agent_start
+	// ingress. It excludes earlier runs, but does not prove acceptance.
 	AfterPrompt string
 }
 type reply struct {
@@ -513,15 +513,10 @@ func (c *Client) writeLoop() {
 			r.writing = true
 			r.mu.Unlock()
 
-			n, err := c.stdin.Write(r.data)
-			if r.prompt != "" && err == nil && n == len(r.data) {
-				c.lastPrompt.Store(new(r.prompt))
-			}
+			err := c.writeRecord(r)
 			r.mu.Lock()
 			if cancelled := r.ctx.Err(); cancelled != nil {
 				err = cancelled
-			} else if err == nil && n != len(r.data) {
-				err = io.ErrShortWrite
 			}
 			if err != nil {
 				c.failWrite(err)
@@ -531,6 +526,38 @@ func (c *Client) writeLoop() {
 			r.mu.Unlock()
 		}
 	}
+}
+
+// The peer can consume a complete JSONL record and start a run before
+// Write returns. Keep the potentially large body ineligible while blocked,
+// then publish the local boundary just before writing the closing brace
+// and LF. Only the correlated reply can establish acceptance.
+func (c *Client) writeRecord(r *writeRequest) error {
+	write := func(data []byte) error {
+		n, err := c.stdin.Write(data)
+		if err == nil && n != len(data) {
+			return io.ErrShortWrite
+		}
+		return err
+	}
+	if r.prompt == "" {
+		return write(r.data)
+	}
+	// send marshals a command object. Even at EOF its prefix is invalid.
+	i := len(r.data) - len("}\n")
+	if err := write(r.data[:i]); err != nil {
+		return err
+	}
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-c.stop:
+		return c.failure()
+	default:
+	}
+	c.lastPrompt.Store(new(r.prompt))
+	return write(r.data[i:])
 }
 
 // StopWrites is called by the binding before cancelling its pump or closing the

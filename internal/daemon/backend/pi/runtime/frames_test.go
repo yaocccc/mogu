@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +11,72 @@ import (
 
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+// The peer may consume the complete line and respond before our Write
+// returns. Model consumption and the return from the syscall independently.
+type eagerPeer struct {
+	bytes.Buffer
+	consumed, release chan struct{}
+}
+
+func (p *eagerPeer) Write(data []byte) (int, error) {
+	n, err := p.Buffer.Write(data)
+	if bytes.Contains(data, []byte{'\n'}) {
+		close(p.consumed)
+		<-p.release
+	}
+	return n, err
+}
+
+func (*eagerPeer) Close() error { return nil }
+
+func TestPromptStartBeforeWriteReturns(t *testing.T) {
+	for _, when := range []string{"early-ack", "late-ack"} {
+		t.Run(when, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				in := &eagerPeer{consumed: make(chan struct{}), release: make(chan struct{})}
+				c := &Client{
+					stdin: in, incoming: make(chan Event, 2), stopWrites: make(chan struct{}),
+					writes: make(chan *writeRequest, 1), writeDone: make(chan struct{}),
+					pending: make(map[string]pendingCall),
+				}
+				go c.writeLoop()
+				defer c.StopWrites()
+				written, result := make(chan struct{}), make(chan error, 1)
+				go func() {
+					_, _, err := c.CallNotified(t.Context(), map[string]any{"type": "prompt"}, func() { close(written) }, "local-only")
+					result <- err
+				}()
+				<-in.consumed
+				require.That(t, in.String() == `{"id":"mogu-1","type":"prompt"}`+"\n", in.String())
+				const ack = `{"type":"response","id":"mogu-1","command":"prompt","success":true,"data":{"disposition":"started"}}`
+				frames := `{"type":"agent_start"}
+{"type":"agent_settled"}
+`
+				if when == "early-ack" {
+					frames += ack
+				}
+				c.stdout = io.NopCloser(strings.NewReader(frames))
+				require.NoError(t, c.readFrames(nativeFrameLimit))
+				start, end := <-c.incoming, <-c.incoming
+				select {
+				case <-written:
+					t.Error("released admission before the write returned")
+				default:
+				}
+				close(in.release)
+				<-written
+				if when == "late-ack" {
+					synctest.Wait()
+					require.That(t, len(result) == 0, "lifecycle cannot substitute for ACK")
+					c.handleFrame([]byte(ack))
+				}
+				require.NoError(t, <-result)
+				require.That(t, start.AfterPrompt == "local-only" && end.AfterPrompt == "", "lost fast start", start.AfterPrompt)
+			})
+		})
+	}
+}
 
 func TestPromptWriteBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -44,7 +111,7 @@ func TestPromptWriteBoundary(t *testing.T) {
 		read := make(chan error, 1)
 		go func() { read <- c.readFrames(nativeFrameLimit) }()
 		synctest.Wait()
-		require.That(t, in.writes == 1 && c.EnqueuedEvents() == 0)
+		require.That(t, in.writes == 1 && in.lines == 0 && c.EnqueuedEvents() == 0)
 		close(in.release)
 		synctest.Wait()
 		for range 2 {
@@ -67,7 +134,7 @@ func TestPromptWriteBoundary(t *testing.T) {
 			require.That(t, ev.AfterPrompt == "fresh", ev.AfterPrompt)
 			require.NoError(t, <-result)
 		}
-		require.That(t, in.writes == 2 && c.EnqueuedEvents() == 4)
+		require.That(t, in.writes == 3 && in.lines == 2 && c.EnqueuedEvents() == 4)
 	})
 }
 

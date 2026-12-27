@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,12 +13,13 @@ import (
 // Hold the write result just before it reaches writeLoop.
 type gatedStdin struct {
 	release, exit chan struct{}
-	writes        int
+	writes, lines int
 	short         bool
 }
 
 func (p *gatedStdin) Write(data []byte) (int, error) {
 	p.writes++
+	p.lines += bytes.Count(data, []byte{'\n'})
 	<-p.release
 	if p.short {
 		return len(data) - 1, nil
@@ -28,6 +30,41 @@ func (p *gatedStdin) Write(data []byte) (int, error) {
 func (p *gatedStdin) Close() error {
 	close(p.exit)
 	return nil
+}
+
+// Neither a short prefix nor a cancellation while it is blocked may
+// promote a prompt or send the closing bytes that make it executable.
+func TestIncompletePromptBody(t *testing.T) {
+	for _, mode := range []string{"short", "cancel", "closed"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				in := &gatedStdin{release: make(chan struct{}), short: mode == "short"}
+				c := &Client{stdin: in, stop: make(chan struct{})}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan error, 1)
+				go func() {
+					result <- c.writeRecord(&writeRequest{ctx: ctx, data: []byte("{\"type\":\"prompt\"}\n"), prompt: "abandoned"})
+				}()
+				synctest.Wait()
+				switch mode {
+				case "cancel":
+					cancel()
+				case "closed":
+					close(c.stop)
+				}
+				close(in.release)
+				err := <-result
+				if err == nil || mode == "short" && !errors.Is(err, io.ErrShortWrite) ||
+					mode == "cancel" && !errors.Is(err, context.Canceled) {
+					t.Fatalf("prefix failure lost: %v", err)
+				}
+				if c.lastPrompt.Load() != nil || in.writes != 1 || in.lines != 0 {
+					t.Fatal("incomplete prompt became eligible or a second write was attempted")
+				}
+			})
+		})
+	}
 }
 
 func TestBindingWriteClose(t *testing.T) {

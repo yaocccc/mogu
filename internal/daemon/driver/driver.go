@@ -251,8 +251,8 @@ type Event struct {
 	Kind                              EventKind
 	TurnID, OperationID, ItemID, Text string
 	FallbackName                      bool // Native display hint; never supersedes an alias
-	// For SpontaneousRuns, the last fully written primary operation when a
-	// TurnStarted frame arrived. A lower bound, not an ACK or a turn key.
+	// For SpontaneousRuns, the most recent primary operation whose write
+	// could have caused this TurnStarted. A lower bound, not an ACK or key.
 	AfterPrompt string
 	// Outcome is the structured terminal verdict at TurnEnded (TurnCompleted,
 	// TurnFailed, TurnInterrupted, or NoTurnEvidence when evidence is
