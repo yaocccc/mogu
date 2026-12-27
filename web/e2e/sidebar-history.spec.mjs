@@ -106,14 +106,16 @@ for (const grouping of ['status', 'project']) {
         assert.equal(await other.getAttribute('aria-expanded'), String(otherOpen))
         await row(sessions[0].name).waitFor({ state: projectOpen ? 'visible' : 'hidden' })
         await row(unassigned.name).waitFor({ state: otherOpen ? 'visible' : 'hidden' })
-        const gap = await toggles.evaluateAll(([a, b]) =>
-          b.getBoundingClientRect().top - a.closest('section').getBoundingClientRect().bottom)
-        assert.equal(gap, projectOpen || otherOpen ? 8 : 0, 'only expanded projects have surrounding space')
+        const spacing = await toggles.evaluateAll(buttons => buttons.map(button => {
+          const style = getComputedStyle(button.closest('section'))
+          return [style.marginTop, style.marginBottom, style.paddingTop, style.paddingBottom]
+        }))
+        assert.deepEqual(spacing, [projectOpen, otherOpen].map(open => ['0px', '0px', '0px', open ? '8px' : '0px']))
       }
       await checkGroups(false, false)
-      await proj.click()
-      await checkGroups(true, false)
       await other.click()
+      await checkGroups(false, true)
+      await proj.click()
       await checkGroups(true, true)
       await page.reload()
       await checkGroups(true, true)
