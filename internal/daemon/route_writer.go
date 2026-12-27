@@ -198,6 +198,17 @@ func (h *handle) watchRoute(w *execution.Session) {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
+					if unkeyed && policy.SpontaneousRuns && unkeyedSettling {
+						// Two runs before the independent idle proof: either could
+						// own the prompt. Preserve admission and the idle fence,
+						// but don't attribute either verdict to the operation.
+						if unkeyedEarlyEnded {
+							r.earlyEnd[""] = driver.NoTurnEvidence
+						}
+						if r.settle != nil {
+							r.settle.outcome = driver.NoTurnEvidence
+						}
+					}
 					initial := unkeyed && !r.unkeyedStarted && !unkeyedSettling && (pending || len(r.turns[""]) > 0)
 					if initial {
 						r.unkeyedStarted = true

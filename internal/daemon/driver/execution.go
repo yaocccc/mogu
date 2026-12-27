@@ -9,6 +9,7 @@ import "context"
 // built-in daemon rules.
 type ExecutionPolicy struct {
 	UnkeyedTurns    bool // pair admitted start/end edges and require independent idle proof
+	SpontaneousRuns bool // an independent unkeyed start can compete with a submitted prompt
 	WaitForAbort    bool // settlement must not overtake the primary writer’s abort response
 	LateTurnReceipt bool // an interrupted send can still prove a turn ID
 

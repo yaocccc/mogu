@@ -150,6 +150,52 @@ func waitControllerIdleRefusal(t *testing.T, e edgeFixture, logical string) {
 	})
 }
 
+func TestPiCompetingRunBeforeIdle(t *testing.T) {
+	for _, order := range []string{"before-ack", "during-idle-proof"} {
+		t.Run(order, func(t *testing.T) {
+			e, m := controllerPi(t)
+			peer := recoveryPeer(t, e.fixture)
+			in := localInput(m, e.pi, "prompt", "/controller-before-ack")
+			id := peer.send(proto.MethodSessionSubmit, in)
+			marker := func(name string) {
+				t.Helper()
+				e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == name })
+			}
+			marker("draft sent")
+			ref := e.piControlRef(t)
+			gate := filepath.Join(e.root, "hold-controller-idle")
+			require.NoError(t, os.WriteFile(gate, nil, 0600))
+			ack := func() {
+				t.Helper()
+				e.control(t, ref, `{"type":"fixture_prompt_response","success":true,"data":{"disposition":"started"}}`)
+				var op proto.OperationStatus
+				peer.mustWait(id, &op)
+				require.That(t, op.State == "accepted" && op.Reason == "", op)
+			}
+			// Neither native run has the prompt's request ID. One settles before
+			// the ACK; the second starts before a stable idle sample is possible.
+			e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`,
+				`{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"first ended"}`)
+			marker("first ended")
+			if order == "during-idle-proof" {
+				ack()
+				waitControllerIdleRefusal(t, e, m.LogicalID)
+			}
+			e.control(t, ref, `{"type":"agent_start"}`, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[]}}`,
+				`{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"second ended"}`)
+			marker("second ended")
+			if order == "before-ack" {
+				ack()
+			}
+			require.NoError(t, os.Remove(gate))
+			waitFor(t, 3*time.Second, "unkeyed settlement", func() bool { return e.op(in.OperationID).Seq >= 6 })
+			op := e.op(in.OperationID)
+			require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && !op.NotDelivered && e.local(in) == op, op)
+			e.requirePiInputs(t, in.Text)
+		})
+	}
+}
+
 func TestControllerPiSettlement(t *testing.T) {
 	e, m := controllerPi(t)
 	h := m.Session
