@@ -372,6 +372,42 @@ func TestDelegateCodexRejectedRetry(t *testing.T) {
 	}
 }
 
+func TestDelegateCodexUnknownReuse(t *testing.T) {
+	for _, state := range []string{"unknown", "acknowledged"} {
+		t.Run(state, func(t *testing.T) {
+			e := newDelegateControl(t, false)
+			parent := e.awaitPublished(t, e.parent).LogicalID
+			cfg := filepath.Join(e.cxHome, "fixture.json")
+			writeJSON(t, cfg, map[string]any{"lostTurnAck": true, "processLocalRun": true, "expectStart": "first"})
+			first := e.dispatch(t, "create_subagent", map[string]string{"profile": "retry", "title": "Review", "prompt": "first"})
+			require.That(t, first.State == "unknown" && !first.NotDelivered && first.NativeReceipt == "" && first.RouteID != "" && first.Thinking == "high", first)
+			e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+			e.await(t, "initial", "failed")
+			writeJSON(t, cfg, map[string]any{"holdTurn": true, "expectStart": "fresh"})
+			e.restartParent(t, parent)
+			if state == "acknowledged" {
+				ack := callResult[proto.OperationStatus](e.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: first.OperationID})
+				first.State, first.Seq = state, 7
+				require.That(t, ack == first, ack, first)
+			}
+
+			list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+			if !strings.Contains(list, `"model":"codex-fixture-mini"`) {
+				t.Errorf("missing initial model: %s", list)
+			}
+			next := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "fresh"})
+			require.That(t, next.State == "accepted" && next.OperationID != first.OperationID && next.LogicalID == first.LogicalID &&
+				next.RouteID == first.RouteID && next.Thinking == first.Thinking, next)
+			require.That(t, e.op(first.OperationID) == first && e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "startAttempt") == 2 && e.cxCount(t, "turn/steer") == 0)
+			for _, row := range edgeRows(t, filepath.Join(e.cxHome, "fixture-counts.jsonl")) {
+				if row["action"] == "startAttempt" {
+					require.That(t, row["matches"] == true && row["model"] == "codex-fixture-mini" && row["effort"] == "high", row)
+				}
+			}
+		})
+	}
+}
+
 func TestDelegatePrivateDraft(t *testing.T) {
 	for _, action := range []string{"steer", "interrupt", "rejected"} {
 		t.Run(action, func(t *testing.T) {

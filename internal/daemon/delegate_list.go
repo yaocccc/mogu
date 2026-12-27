@@ -105,9 +105,11 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 			}
 		}
 		// Native history can omit the model, e.g. after an interrupted turn.
-		// Resolve only confirmed settings against this owner's read-only catalog.
 		if row.Model == "" {
 			route, _, err := s.confirmedAgentSettings(ctx, child.ID, ref.Key)
+			if errors.Is(err, sql.ErrNoRows) {
+				route, _, err = initialAgentSettings(op)
+			}
 			if err == nil && route != "" {
 				key := catalogKey{source, child.CWD}
 				dir, ok := directories[key]

@@ -238,16 +238,20 @@ func (h *handle) agentSettings(ctx context.Context) (string, string, error) {
 	if !errors.Is(err, sql.ErrNoRows) || h.delegatedBy == "" {
 		return route, thinking, err
 	}
-	// A rejected first dispatch records the child's initial selection, not
-	// applied settings. Reuse only that selection for the parent's new input.
 	op, err := h.s.index.LastDelegation(ctx, h.logicalID)
 	if err != nil {
 		return "", "", err
 	}
-	if !op.NotDelivered {
-		return "", "", sql.ErrNoRows
+	return initialAgentSettings(op)
+}
+
+// Without confirmed settings, a rejected or uncertain first dispatch still
+// records the child's selection. It grants no permission to send or replay.
+func initialAgentSettings(op catalog.Operation) (string, string, error) {
+	if op.NotDelivered || op.State == "unknown" || op.State == "acknowledged" {
+		return op.Route, op.Thinking, nil
 	}
-	return op.Route, op.Thinking, nil
+	return "", "", sql.ErrNoRows
 }
 
 // Route selection and abort admission run on the recipient's actor. Never
