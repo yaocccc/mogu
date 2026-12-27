@@ -135,6 +135,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - **翻页或刷新。** 沿用查询条件，把 `next` 作为下一页的 `cursor`。列表代次或查询条件变化时（`unavailable/list_changed`），从第一页重取。`refresh:true` 发起异步重扫；收到 `sessions.changed` 后重新获取列表。目录发现不依赖会话分页。
 - **重开。** 调用 `session.open` 时，`logicalId` 和 `file` 二选一。首次显式打开文件可用 `file`，重开用 `logicalId`。返回的 `session` 只是临时句柄。
 - **只读历史。** 列表、打开和订阅均不获取写者。
+- **子会话。** `SessionInfo` 和 `SessionSummary` 中可选的 `delegatedBy` 指向同一 daemon 上派发任务的父会话的 `logicalId`。它不同于分支关系 `parentLogicalId`，不表示继承历史。父子会话都在列表中时，将子会话列在父会话下；否则单独展示。打开子会话时使用它自己的 `logicalId`。
 - **隐藏会话。** 快照及 `sessions.live` 用可选的 `hidden:true` 标记已隐藏会话。运行中的隐藏会话仍在 `sessions.live` 中，客户端只在隐藏列表展示；隐藏或恢复会话会更新历史列表和运行中会话行，不停止写者、不改原生历史。
 
 - **索引列表。** 传 `indexed:true`，daemon 只查会话索引和内存中的标题，不等待原生历史，默认每页 20 条；传 `query` 或 `source` 即启用。不传 `indexed` 时，每页 200 条，同步读取标题。`total` 是当前目录筛选条件、`hidden`、`query`、`source` 下的全部匹配数，`0` 也返回。搜索不含对话正文，也不持久化正文。未命名会话的标题由后台尽力补齐：`titlesPending:true` 表示仍在加载，下次 `sessions.changed` 后搜索可能命中更多。超大搜索的后台预算有上限，尚未加载标题的会话可能漏匹配。续页游标同时绑定筛选条件和匹配结果，变化时返回 `list_changed`，从第一页重取。
@@ -660,7 +661,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | 章节 | 方法 |
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
-| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`）、`sessions.dirs` |
+| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`、`delegatedBy`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`removeWorktree`、`worktreeRemoved`）、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |

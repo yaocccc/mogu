@@ -256,6 +256,50 @@ func TestUnifiedSidebarProjectPrefix(t *testing.T) {
 	}
 }
 
+func TestUnifiedSidebarDelegatedSessions(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}, {Name: "Checkout", Cwd: "/b"}}
+	m.recent = []proto.SessionSummary{
+		{LogicalID: "parent", Name: "Owner", Cwd: "/a", Modified: 1},
+		{LogicalID: "other", Name: "Other", Cwd: "/a", Modified: 2},
+	}
+	m.running = []proto.SessionInfo{
+		{LogicalID: "child", DelegatedBy: "parent", Session: "live", ProjectCwd: "/a", Cwd: "/b", Status: proto.StatusWorking},
+	}
+	check := func() {
+		t.Helper()
+		rows := m.sidebarSessions()
+		for n, item := range rows {
+			if item.entry.sum.LogicalID == "child" && n > 0 && rows[n-1].entry.sum.LogicalID == "parent" &&
+				item.row.Depth == 1 && len(rows) == 3 {
+				return
+			}
+		}
+		t.Fatalf("child not under parent: %v %+v", activeIDs(m), sessionLines(m))
+	}
+	check()
+	m.opts.SidebarByProject = true
+	groups := m.sidebarGroups()
+	m.opts.ExpandedProjects = []string{groups[0].key, groups[1].key}
+	check()
+	m.recent = append(m.recent, proto.SessionSummary{LogicalID: "child", DelegatedBy: "parent", Name: "Child", Cwd: "/b", ProjectCwd: "/a", Modified: 3})
+	m.running = nil
+	check()
+	m.recent = m.recent[1:]
+	if rows := m.sidebarSessions(); len(rows) != 2 || rows[0].entry.sum.LogicalID != "child" || rows[0].row.Depth != 0 {
+		t.Fatalf("missing parent hid child: %v", activeIDs(m))
+	}
+	m.recent = []proto.SessionSummary{
+		{LogicalID: "parent", Cwd: "/a"},
+		{LogicalID: "a", DelegatedBy: "parent", Cwd: "/a", Modified: 3},
+		{LogicalID: "fork", ParentLogicalID: "a", Cwd: "/a", Modified: 2},
+		{LogicalID: "b", DelegatedBy: "parent", Cwd: "/a", Modified: 1},
+	}
+	if rows := m.sidebarSessions(); len(rows) != 4 || rows[2].entry.sum.LogicalID != "fork" || rows[2].row.Depth != 2 {
+		t.Fatalf("fork moved under sibling: %v", activeIDs(m))
+	}
+}
+
 func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
 	for _, mouse := range []bool{false, true} {
 		m, d := wideFixture(t)

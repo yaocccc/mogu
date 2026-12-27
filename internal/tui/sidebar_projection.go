@@ -19,6 +19,7 @@ type sideItem struct {
 	tab            *tab
 	entry          sideEntry
 	listed, hidden bool
+	keepParent     bool
 	liveOrder      int
 	group          sidebarGroup
 	section        string
@@ -39,7 +40,7 @@ func (i sideItem) active() bool { return i.entry.status == "working" || i.entry.
 
 func (i sideItem) keep() bool {
 	t := i.tab
-	if i.active() || i.row.Selected {
+	if i.active() || i.row.Selected || i.keepParent {
 		return true
 	}
 	if t == nil {
@@ -89,6 +90,7 @@ func replyModified(t *tab) int64 {
 func (e *sideEntry) attach(r proto.SessionInfo) {
 	s := &e.sum
 	s.LogicalID, s.File = cmp.Or(s.LogicalID, r.LogicalID), cmp.Or(s.File, r.File)
+	s.DelegatedBy = cmp.Or(s.DelegatedBy, r.DelegatedBy)
 	s.Cwd, s.ProjectCwd = cmp.Or(s.Cwd, r.Cwd), cmp.Or(s.ProjectCwd, r.ProjectCwd)
 	s.NativeDelete, s.DeleteAll = s.NativeDelete || r.NativeDelete, cmp.Or(s.DeleteAll, r.DeleteAll)
 	s.Modified = max(s.Modified, r.Modified)
@@ -193,6 +195,7 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		h := *history
 		h.Modified = max(h.Modified, e.sum.Modified)
 		h.LogicalID, h.File = cmp.Or(h.LogicalID, e.sum.LogicalID), cmp.Or(h.File, e.sum.File)
+		h.DelegatedBy = cmp.Or(h.DelegatedBy, e.sum.DelegatedBy)
 		h.ProjectCwd, h.Cwd = cmp.Or(h.ProjectCwd, e.sum.ProjectCwd), cmp.Or(h.Cwd, e.sum.Cwd)
 
 		e.name = cmp.Or(e.sum.Name, summaryText(h), e.name)
@@ -244,7 +247,7 @@ func (m *Model) sideHistory(live []sideItem, rows []proto.SessionSummary, host s
 			i = live[n]
 		}
 		if row, ok := m.sessionItem(i, &h, host); ok {
-			nodes = append(nodes, threads.Node{Path: key, Parent: historyKey(h.ParentLogicalID, h.ParentFile), Modified: h.Modified})
+			nodes = append(nodes, threads.Node{Path: key, Parent: historyKey(cmp.Or(h.DelegatedBy, h.ParentLogicalID), h.ParentFile), Modified: h.Modified})
 			history = append(history, row)
 		}
 	}
@@ -268,6 +271,63 @@ func (m *Model) sideExtras(live []sideItem, host string) []sideItem {
 		}
 	}
 	return extras
+}
+
+// Join after live and history have been merged: a child can be running
+// before publication, or while its parent is idle. Keep the first member's
+// position and each session's own navigation target. The first 'active'
+// rows (if any) are the live section; a family stays in one section.
+func joinDelegates(rows []sideItem, active int) ([]sideItem, []sideItem) {
+	if !slices.ContainsFunc(rows, func(i sideItem) bool { return i.entry.sum.DelegatedBy != "" }) {
+		return rows[:active], rows[active:]
+	}
+	type key struct {
+		host *daemonScope
+		id   string
+	}
+	parents := make(map[key]int)
+	for n, i := range rows {
+		if h := i.entry.sum; h.LogicalID != "" && h.DelegatedBy == "" {
+			parents[key{i.scope, h.LogicalID}] = n
+		}
+	}
+	children := make(map[int][]sideItem)
+	moved := make(map[int]int)
+	for n, i := range rows {
+		if p, ok := parents[key{i.scope, i.entry.sum.DelegatedBy}]; ok {
+			if i.keep() {
+				rows[p].keepParent = true
+			}
+			// History already orders idle families, including each child's
+			// own forks. Move only live links and families entering In progress.
+			if i.row.Depth > 0 && n >= active && p >= active && len(children[p]) == 0 {
+				continue
+			}
+			moved[n] = p
+			i.row.Depth = rows[p].row.Depth + 1
+			children[p] = append(children[p], i)
+		}
+	}
+	out := make([]sideItem, 0, len(rows))
+	split := len(rows)
+	for n, i := range rows {
+		if n == active {
+			split = len(out)
+		}
+		if p, ok := moved[n]; ok {
+			n = p
+		}
+		if group, ok := children[n]; ok {
+			if group != nil {
+				out = append(out, rows[n])
+				out = append(out, group...)
+				children[n] = nil
+			}
+		} else {
+			out = append(out, i)
+		}
+	}
+	return out[:split], out[split:]
 }
 
 func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
@@ -361,6 +421,7 @@ func (m *Model) sideChoices() sideChoices {
 			row := render.SessionRow{Kind: "project", Name: cmp.Or(g.name, baseName(g.root)), Expanded: g.expanded, Actions: g.root != "", Add: g.root != ""}
 			s.items = append(s.items, sideItem{group: g, row: row})
 			if g.expanded {
+				_, rows = joinDelegates(rows, 0)
 				s.list(rows, ws, g)
 			}
 		}
@@ -373,7 +434,8 @@ func (m *Model) sideChoices() sideChoices {
 				n++
 			}
 			if heading("host:"+host.key, names[host.key], false) {
-				s.items = append(s.items, other[:n]...)
+				_, rows := joinDelegates(other[:n], 0)
+				s.items = append(s.items, rows...)
 			}
 			other = other[n:]
 		}
@@ -399,6 +461,7 @@ func (m *Model) sideChoices() sideChoices {
 	// Publication only affects idle thread order. Keep the live order even
 	// when just one of two working sessions reaches a loaded history page.
 	slices.SortStableFunc(working, func(a, b sideItem) int { return cmp.Compare(a.liveOrder, b.liveOrder) })
+	working, idle = joinDelegates(append(working, idle...), len(working))
 	if heading("working", m.tr("In progress", "进行中"), true) {
 		s.items = append(s.items, working...)
 	}

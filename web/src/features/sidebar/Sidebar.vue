@@ -169,7 +169,7 @@ const recentShown = computed(() => entries.value.map(({ key, tab: id, row, live 
   })
   const session = live?.session || row?.session
   return {
-    key, tabId: id, logicalId: info?.logicalId, file: info?.file, session,
+    key, tabId: id, logicalId: info?.logicalId, delegatedBy: info?.delegatedBy, file: info?.file, session,
     liveIndex: session ? liveOrder.value.get(session) : undefined,
     projectCwd, cwd: info?.cwd || '', project: projectName(projectCwd, browsing.value.projects),
     state, title, hint, logo, brandTooltip, open, menu: entryMenu(tab, row, title),
@@ -230,6 +230,7 @@ const runtimeViews = computed(() => {
     return {
       key: tab.id, current, state, unread: tab.unread && !current && !state,
       hostId: front, session, logicalId: tab.logicalId, at: tabTime(tab), projectCwd,
+      delegatedBy: tab.snapshot?.meta?.delegatedBy || tab.summary?.delegatedBy || tabLive(tab)?.delegatedBy,
       liveIndex: localOrder.get(session),
       file: tabFile(tab), cwd, project: projectName(projectCwd), title: viewTitle(tab), host: hostName(front),
       lastViewed: false,
@@ -253,7 +254,7 @@ const runtimeViews = computed(() => {
       rows.push({
         key: id + ':' + workKey(item), current: false, state, unread: item.unread && !state,
         hostId: id, session: item.session, logicalId: item.logicalId, at: item.at || 0, projectCwd: item.projectCwd || item.cwd,
-        file: item.file, cwd: item.cwd, project: projectName(item.projectCwd || item.cwd, list.projects), host,
+        delegatedBy: item.live?.delegatedBy, file: item.file, cwd: item.cwd, project: projectName(item.projectCwd || item.cwd, list.projects), host,
         title: (!state && id === daemons.current && historyTitles.value.get(item.logicalId || item.file))
           || oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
         logo, brandTooltip,
@@ -276,7 +277,7 @@ const projection = computed(() => projectSessions(runtimeViews.value, recentShow
   groupBy.value === 'project' || expanded.value ? Infinity : recentPreview, isRegistered))
 
 // A parked host must never inherit another daemon's actions.
-function displayRow({ active, recent }: typeof projection.value.idle[number]): SessionRow {
+function displayRow({ active, recent, depth }: typeof projection.value.idle[number]): SessionRow {
   const source = active ?? recent!
   const tab = !recent && active?.hostId === daemons.current && !pinned.value ? getTab(active.key) : undefined
   const projectCwd = trimDir(source.projectCwd)
@@ -284,7 +285,7 @@ function displayRow({ active, recent }: typeof projection.value.idle[number]): S
   return {
     ...source, key: recent?.key ?? 'active:' + active!.key,
     prefix: !!source.host || projectCwd !== trimDir(workspace.cwd),
-    worktree, depth: recent?.depth ?? 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
+    worktree, depth: depth ?? recent?.depth ?? 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
     hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
     menu: recent?.menu ?? (tab ? entryMenu(tab, null, source.title) : []), attached: !!active,
   }
