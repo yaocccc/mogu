@@ -36,9 +36,6 @@ func (h *handle) checkCloseTarget(ref proto.SessionRef) error {
 }
 func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (execution.StopTarget, error) {
 	compact := h.routes.control.compact
-	if ref.BindingEpoch == nil && ref.Operation == "" && compact == nil {
-		return nil
-	}
 	id, epoch, logical := ref.Operation, h.routes.epoch, h.logicalID
 	if id == "" {
 		if j := h.routes.sending; j != nil {
@@ -59,15 +56,19 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 			}
 		}
 	}
-	// For steer the target turn is already known before the steer ACK.
-	target := ""
+	// A steer shares the primary turn's interruption, even before its ACK.
+	primary, target := id, ""
 	for k, ops := range h.routes.turns {
 		for _, op := range ops {
 			if op.ID == id || h.routes.sending != nil && h.routes.sending.op.ID == id && h.routes.sending.op.Intent == "steer" {
-				target = k
+				primary, target = ops[0].ID, k
 				break
 			}
 		}
+	}
+	if ref.BindingEpoch == nil && ref.Operation == "" && compact == nil {
+		h.routes.stopOperation = primary
+		return nil
 	}
 	return func() (execution.StopTarget, error) {
 		result := execution.StopTarget{Operation: id, Turn: target}
@@ -94,6 +95,7 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 				}
 				result.Turn = turn
 			}
+			r.stopOperation = primary
 			return true
 		})
 		if !valid {
@@ -131,6 +133,9 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 			// While Stop is pending, r.stopping holds wakes without discarding them.
 			if e == nil {
 				h.stopDelegateWakes()
+			}
+			if !errors.Is(e, context.DeadlineExceeded) && !errors.Is(e, context.Canceled) {
+				r.stopOperation = ""
 			}
 			r.stopping = false
 			h.drainTailHistory()

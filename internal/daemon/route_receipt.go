@@ -349,6 +349,12 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 // Results become visible to a parent only after the terminal receipt. Keep
 // any failed CAS on the existing terminal-debt path, never replay the prompt.
 func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnOutcome) {
+	if j.op.ID == h.routes.stopOperation {
+		h.routes.stopOperation = ""
+		if outcome == driver.TurnInterrupted {
+			h.stopDelegateWakes()
+		}
+	}
 	to, reason := terminalOutcome(outcome)
 	if !j.op.Delegated {
 		h.finishNotice(j.op.ID, turn, outcome)

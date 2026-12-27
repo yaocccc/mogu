@@ -138,9 +138,24 @@ func TestDelegateWorktreeRestart(t *testing.T) {
 }
 
 func TestDelegateStopParent(t *testing.T) {
+	testDelegateStop(t, false)
+}
+
+func TestDelegateStopMissingAck(t *testing.T) {
+	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
+	testDelegateStop(t, true)
+}
+
+func testDelegateStop(t *testing.T, missingAck bool) {
 	e := newDelegateControl(t, false)
 	op, child, d := e.start(t, "late")
-	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent, Operation: "initial"}, nil)
+	abort := e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent, Operation: "initial"})
+	err := e.w.wait(abort, nil)
+	require.That(t, (err != nil) == missingAck, err)
+	if missingAck {
+		require.That(t, e.op("initial").State == "accepted", "settled before idle proof")
+		writeJSON(t, filepath.Join(e.root, "allow-abort-idle"), true)
+	}
 	stopped := e.await(t, "initial", "failed")
 	require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == 1, stopped)
 	require.That(t, e.op(op.OperationID).State == "accepted" && e.w.snapshot(child).Meta.Busy, "parent stop affected child")
