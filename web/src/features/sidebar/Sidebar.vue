@@ -417,7 +417,7 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
                 @expand="expanded = true" @more="all.more()" @collapse="collapseRecents" />
             </template>
             <template v-else>
-              <section v-for="group in projects" :key="group.key" class="not-first:mt-3">
+              <section v-for="group in projects" :key="group.key" class="not-first:mt-2">
                 <ProjectHeading :project="group.project" :name="group.name" :cwd="group.cwd"
                   :folded="!openProjects.has(group.key)" @toggle="setProjectOpen(group.key)" @draft="setProjectOpen(group.key, true)" />
                 <template v-if="openProjects.has(group.key)">
