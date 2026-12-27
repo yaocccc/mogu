@@ -19,14 +19,9 @@ import (
 )
 
 func newPipeCodexClient(inW, outR *os.File) *Client {
-	return &Client{
-		conn:     stdiorpc.NewPipe(inW, outR, codexConnOpts()),
-		events:   make(chan Event),
-		incoming: make(chan Event),
-		pending:  make(map[int64]*pendingCall),
-		requests: make(map[string]*Request),
-		seen:     make(map[string]struct{}),
-	}
+	c := newClient(stdiorpc.NewPipe(inW, outR, codexConnOpts()))
+	go c.pump()
+	return c
 }
 
 func TestDisconnectPreservesCorrelatedReceipt(t *testing.T) {

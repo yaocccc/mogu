@@ -283,9 +283,17 @@ func mergeDelta(last *Event, next Event) bool {
 // both retained count and bytes; overflow fails the stream rather than dropping
 // approval/terminal notifications and later claiming a false idle state.
 func (c *Client) pump() {
-	defer close(c.events)
 	var q stdiorpc.Queue[Event]
 	input, stop := c.incoming, c.conn.Done()
+	defer func() {
+		close(c.events)
+		// On a broken stream, publish disconnect only after the queue is
+		// inaccessible. Otherwise a new receiver could win the select below
+		// against an already closed transport. RPC waiters use conn.Done.
+		if input != nil {
+			close(c.done)
+		}
+	}()
 	for input != nil || q.Len() > 0 {
 		var out chan Event
 		var first Event
@@ -300,6 +308,7 @@ func (c *Client) pump() {
 			if input == nil || c.conn.Err() != ErrClosed {
 				return
 			}
+			close(c.done) // clean EOF: don't wait for the consumer to drain
 			input, stop = nil, c.conn.Discard()
 		case ev := <-input:
 			if last, ok := q.PeekLast(); ok {
