@@ -66,13 +66,23 @@ func (m *Model) sidebarProjectDraft(g sidebarGroup) tea.Cmd {
 func (m *Model) sidebarProjectActions(g sidebarGroup) tea.Cmd {
 	return m.inWorkspace(true, func() tea.Cmd {
 		i := m.sidebarProjectIndex(g)
-		if i < 0 {
+		if i < 0 || !m.projectsKnown {
 			return nil
 		}
-		cmd := m.openProjectPicker()
-		if d := m.picker; d != nil {
-			d.selected, d.more = i, i
-		}
-		return cmd
+		// The sidebar already lists the projects. Keep it visible behind
+		// the actions, including when it occupies the full screen.
+		m.picker = &cardSelection{selected: i, more: i, actionsOnly: true}
+		return nil
 	})
+}
+
+func (m *Model) sidebarProjectActionBox() projBox {
+	start, inner := m.sideContent()
+	width, height := min(m.width, projectActionWidth), len(projectActions)
+	row := m.lay.projectActionRow
+	y := row + 1
+	if y+height > m.height {
+		y = min(row-height, m.height-height)
+	}
+	return projBox{x: max(0, start+inner-width), y: max(0, y), width: width, height: height, actionsOnly: true}
 }

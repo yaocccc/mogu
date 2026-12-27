@@ -112,8 +112,9 @@ func TestSidebarTargets(t *testing.T) {
 	mustContain(t, m, "⋯")
 	drain(t, m, m.sidebarClick(cs+cw-5, layout.HistoryStart+1))
 	require.That(t, m.picker != nil && m.picker.more >= 0, "project management did not open")
-	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.NewRow+1 {
-		t.Fatalf("project list outside sidebar: %+v", b)
+	screen(m)
+	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.HistoryStart+2 || b.height != 3 {
+		t.Fatalf("project actions not anchored below the project row: %+v", b)
 	}
 }
 

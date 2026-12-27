@@ -29,6 +29,7 @@ type layout struct {
 	// sized by mainColumnWidth inside it (messages, input, popups).
 	paneX, paneW        int
 	fullSide            bool
+	projectActionRow    int // screen row of the project whose ⋯ menu is open
 	bodyTop, bodyHeight int
 	editorTop           int
 	editorRows          int // visible text rows of the input box

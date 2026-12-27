@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -631,6 +632,13 @@ func (m *Model) sidebarLayout(h int) (render.SidebarContext, sideChoices, render
 // sidebarView renders the sidebar (w×h cells) as rows.
 func (m *Model) sidebarView(w, h int) []string {
 	ctx, choices, layout := m.sidebarLayout(h)
+	if d := m.picker; d != nil && d.actionsOnly {
+		root := filepath.Clean(m.projects[d.more].Cwd)
+		n := slices.IndexFunc(choices.items, func(i sideItem) bool {
+			return i.row.Kind == "project" && i.group.root == root
+		})
+		m.lay.projectActionRow = layout.HistoryStart + n - layout.HistoryOffset
+	}
 	m.side.historyOffset = layout.HistoryOffset
 	m.side.pluginOffset = layout.PluginOffset
 	m.lay.sideTimer = ctx.PluginTimerVisible(layout.PluginOffset, layout.PluginCount)

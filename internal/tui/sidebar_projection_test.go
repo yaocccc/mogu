@@ -297,6 +297,12 @@ func TestSidebarFocusedProjectHover(t *testing.T) {
 		if m.picker == nil || m.picker.more < 0 {
 			t.Fatalf("project menu did not open at width %d", width)
 		}
+		mustContain(t, m, " Owner", "置顶", "重命名", "删除")
+		mustNotContain(t, m, "+ 添加项目")
+		press(t, m, key(tea.KeyEsc))
+		if m.hasOverlay() || !m.sideFocus {
+			t.Fatalf("Esc should return directly to the sidebar at width %d", width)
+		}
 	}
 }
 
