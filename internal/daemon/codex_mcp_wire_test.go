@@ -18,7 +18,7 @@ import (
 )
 
 // Read only the fake writer's private handoff. Never print the config on failure.
-func codexMCP(t *testing.T, e edgeFixture, method string) (writerMCP, string) {
+func codexMCP(t *testing.T, e edgeFixture, method string, extras ...string) (writerMCP, string) {
 	t.Helper()
 	path := filepath.Join(e.cxHome, "fixture-mcp-"+method+".json")
 	st, err := os.Lstat(path)
@@ -41,7 +41,7 @@ func codexMCP(t *testing.T, e edgeFixture, method string) (writerMCP, string) {
 		u, err := url.Parse(spec.URL)
 		require.That(t, err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" && u.User == nil, "expected loopback MCP endpoint")
 		require.That(t, bearer && token != "" && !strings.Contains(spec.URL, token), "invalid MCP writer grant")
-		require.That(t, slices.Equal(spec.Tools, []string{"ask_question"}) && spec.Timeout > 0, "invalid MCP tools or timeout")
+		require.That(t, slices.Equal(spec.Tools, append([]string{"ask_question"}, extras...)) && spec.Timeout > 0, "invalid MCP tools or timeout")
 		return writerMCP{endpoint: spec.URL, token: token}, name
 	}
 	return writerMCP{}, ""

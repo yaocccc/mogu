@@ -280,12 +280,14 @@ def failed_turn(t, turn):
     finish(t, turn, 'failed')
 
 
-def ask_mcp(t, turn, mode):
+def ask_mcp(t, turn, mode, create=None):
     # Go plays the HTTP client. Keep the native turn open until interrupted.
     server = 'other' if mode == 'other' else mcp_names[t['id']]
     args = dict(questions=[dict(question='Color?', options=['red', 'blue'])])
     item = dict(id='call_ask', type='mcpToolCall', server=server, tool='ask_question', environmentId=None,
                 status='inProgress', arguments=args)
+    if mode == 'direct' and create is not None:
+        item.update(tool='create_subagent', arguments=create)
     item_event(t, turn, item, True)
     if mode == 'approval':
         # Codex 0.177.1 sends no itemId on this request.
@@ -814,7 +816,7 @@ def handle(frame):
             if conf.get('liveBurst'):
                 count('burst/finished', tid, turn['id'])
         if conf.get('mcp') in ('approval', 'direct', 'other'):
-            return ask_mcp(t, turn, conf['mcp'])
+            return ask_mcp(t, turn, conf['mcp'], conf.get('mcpCreate'))
         if conf.get('userMCPTool'):
             item = dict(id=uid(), type='mcpToolCall', server='custom_srv', tool='lookup', environmentId=None,
                         status='inProgress', arguments={'q': 'test'})

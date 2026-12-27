@@ -1,0 +1,257 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+type delegateControl struct {
+	edgeFixture
+	parent string
+	client *sdk.ClientSession
+}
+
+func newDelegateControl(t *testing.T, initRepo bool) delegateControl {
+	t.Helper()
+	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
+		cfg.Delegates = map[string]daemon.DelegateProfile{
+			"review":  {Backend: "cx", Model: "codex-fixture", Description: "Review changes"},
+			"missing": {Backend: "cx", Model: "not-a-model", Description: "Invalid route"},
+		}
+	})
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
+	cwd := e.root
+	if initRepo {
+		cwd = filepath.Join(e.root, "repo")
+		gitRun(t, e.root, "init", "-q", "-b", "main", cwd)
+		gitRun(t, cwd, "commit", "--allow-empty", "-qm", "initial")
+	}
+	parent := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: e.pi}).Session.Session
+	e.submit(parent, e.pi, "initial", "/fixture-hold", "accepted")
+	pid, _ := e.piCalls(t)
+	client := piMCP(t, e.fixture, pid).connect(t)
+	tools := delegateTools(t, client)
+	require.That(t, tools["create_subagent"] != nil && tools["interrupt_subagent"] != nil, "missing parent controls")
+	return delegateControl{e, parent, client}
+}
+
+func (e delegateControl) tool(t *testing.T, name string, args any, wantError bool) *sdk.CallToolResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	res, err := e.client.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
+	require.NoError(t, err)
+	require.That(t, res.IsError == wantError, name, stringify(res.Content))
+	return res
+}
+
+// Hold each child on its own native approval until the test releases it.
+func (e delegateControl) start(t *testing.T, name string) (proto.OperationStatus, string, proto.Dialog) {
+	t.Helper()
+	res := e.tool(t, "create_subagent", map[string]string{"profile": "review", "title": name, "prompt": name}, false)
+	var op proto.OperationStatus
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
+	require.That(t, op.State == "accepted" && op.OperationID != "" && op.LogicalID != "", op)
+	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.LogicalID}).Session.Session
+	return op, h, e.w.singleRouteDialog(h, 3*time.Second)
+}
+
+func TestDelegateEarlyFailure(t *testing.T) {
+	e := newDelegateControl(t, false)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"startAckAfterEnd": "matching", "failTurn": true})
+	res := e.tool(t, "create_subagent", map[string]string{"profile": "review", "title": "Failure", "prompt": "check"}, false)
+	var op proto.OperationStatus
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
+	e.await(t, op.OperationID, "failed")
+	waitFor(t, 5*time.Second, "child failure", func() bool { return commands(t, e.root, "prompt") >= 2 })
+	e.settle(t)
+	e.await(t, "initial", "completed")
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.OperationID) && strings.Contains(inputs[1], "turn_failed") && !strings.Contains(inputs[1], "SYNTHETIC_PRIVATE_DIAGNOSTIC"), "expected one sanitized failure report")
+}
+
+func TestDelegateWorktreeRestart(t *testing.T) {
+	e := newDelegateControl(t, true)
+	repo := filepath.Join(e.root, "repo")
+	parent := e.w.snapshot(e.parent).Meta.LogicalID
+	args := map[string]any{"profile": "missing", "title": "Isolated", "prompt": "work", "worktree": true}
+	e.tool(t, "create_subagent", args, true)
+	require.That(t, strings.Count(gitRun(t, repo, "worktree", "list", "--porcelain"), "worktree ") == 1 && !strings.Contains(gitRun(t, repo, "branch", "--list"), "agent-"), "invalid profile left an orphaned checkout")
+	args["profile"] = "review"
+	res := e.tool(t, "create_subagent", args, false)
+	var op proto.OperationStatus
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
+	child := coldEdge(t, e.edgeFixture, op.LogicalID)
+	require.That(t, child.Cwd != repo && child.ProjectCwd == repo && child.DelegatedBy == parent, child.SessionInfo)
+	edgeAnswer(e.w, child.Session, e.w.singleRouteDialog(child.Session, 3*time.Second))
+	e.await(t, op.OperationID, "completed")
+	waitFor(t, 5*time.Second, "worktree child completion", func() bool { return commands(t, e.root, "prompt") == 2 })
+	// The user's route change must survive restart without becoming a new
+	// dispatch or sending the direct answer to the parent.
+	var mini string
+	models := callResult[proto.ModelsResult](e.w, proto.MethodSessionModels, proto.SessionRef{Session: child.Session})
+	for _, r := range models.Routes {
+		if r.Model == "codex-fixture-mini" {
+			mini = r.RouteID
+		}
+	}
+	require.That(t, mini != "" && mini != op.RouteID, models.Routes)
+	e.submit(child.Session, mini, "manual", "direct conversation", "accepted")
+	edgeAnswer(e.w, child.Session, e.w.singleRouteDialog(child.Session, 3*time.Second))
+	e.await(t, "manual", "completed")
+	e.settle(t)
+	e.await(t, "initial", "completed")
+	e.stop()
+	e.cfg.Delegates = nil // role and live model do not depend on retaining the preset
+	restartEdge(t, &e.edgeFixture)
+	e.parent = coldEdge(t, e.edgeFixture, parent).Session
+	e.submit(e.parent, e.pi, "after-restart", "/controller-hold", "accepted")
+	pid, _ := e.piCalls(t)
+	e.client = piMCP(t, e.fixture, pid).connect(t)
+	tools := delegateTools(t, e.client)
+	require.That(t, tools["create_subagent"] == nil && tools["send_message"] != nil)
+	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+	require.That(t, strings.Contains(list, op.LogicalID) && strings.Contains(list, op.OperationID) && strings.Contains(list, "fixture answer") && strings.Contains(list, child.Cwd), list)
+	require.That(t, e.cxCount(t, "resume") == 0, "cold listing opened a writer")
+	res = e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "reuse"}, false)
+	var next proto.OperationStatus
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &next))
+	require.That(t, next.LogicalID == op.LogicalID && next.State == "accepted" && next.OperationID != op.OperationID && next.RouteID == mini, next)
+	reopened := coldEdge(t, e.edgeFixture, op.LogicalID)
+	require.That(t, reopened.DelegatedBy == parent && reopened.Cwd == child.Cwd && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 3)
+	edgeAnswer(e.w, reopened.Session, e.w.singleRouteDialog(reopened.Session, 3*time.Second))
+	e.await(t, next.OperationID, "completed")
+	waitFor(t, 5*time.Second, "reused completion", func() bool { return commands(t, e.root, "prompt") == 4 })
+}
+
+func TestDelegateStopParent(t *testing.T) {
+	e := newDelegateControl(t, false)
+	op, child, d := e.start(t, "late")
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent, Operation: "initial"}, nil)
+	stopped := e.await(t, "initial", "failed")
+	require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == 1, stopped)
+	require.That(t, e.op(op.OperationID).State == "accepted" && e.w.snapshot(child).Meta.Busy, "parent stop affected child")
+	edgeAnswer(e.w, child, d)
+	e.await(t, op.OperationID, "completed")
+
+	// A fresh explicit turn must be possible, with no queued or injected result
+	// from the stopped parent turn. A new delegation should still wake it.
+	e.submit(e.parent, e.pi, "resume", "/controller-hold", "accepted")
+	fresh, next, approve := e.start(t, "fresh")
+	e.settle(t)
+	e.await(t, "resume", "completed")
+	edgeAnswer(e.w, next, approve)
+	e.await(t, fresh.OperationID, "completed")
+	waitFor(t, 5*time.Second, "new delegation result", func() bool {
+		_, inputs := e.piCalls(t)
+		return strings.Contains(inputs[len(inputs)-1], fresh.LogicalID)
+	})
+	e.w.until(e.parent, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 3 && inputs[0] == "/fixture-hold" && inputs[1] == "/controller-hold" && strings.Contains(inputs[2], fresh.LogicalID) && !strings.Contains(inputs[2], op.LogicalID), inputs)
+	require.That(t, e.cxCount(t, "turn/interrupt") == 0 && e.cxCount(t, "command-accepted") == 2)
+}
+
+func TestDelegateOtherParent(t *testing.T) {
+	e := newDelegateControl(t, false)
+	op, child, d := e.start(t, "private")
+	other := e.newEdgeSession(e.pi, "other")
+	e.submit(other.Session, e.pi, "unrelated", "/controller-hold", "accepted")
+	pid, _ := e.piCalls(t)
+	e.client = piMCP(t, e.fixture, pid).connect(t)
+	list := e.tool(t, "list_subagents", map[string]string{}, false)
+	require.That(t, stringify(list.StructuredContent) == `{"subagents":[]}`, list.StructuredContent)
+	e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "wrong parent"}, true)
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}, true)
+	require.That(t, e.op(op.OperationID).State == "accepted" && e.w.snapshot(child).Meta.Busy)
+	edgeAnswer(e.w, child, d)
+	e.await(t, op.OperationID, "completed")
+	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 0 && e.cxCount(t, "turn/interrupt") == 0)
+}
+
+func TestDelegateTargetedInterrupt(t *testing.T) {
+	e := newDelegateControl(t, false)
+	op, child, _ := e.start(t, "interrupt")
+	interrupt := func(id string, wantError bool) {
+		t.Helper()
+		e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": id}, wantError)
+	}
+	interrupt(op.OperationID, false)
+	stopped := e.await(t, op.OperationID, "failed")
+	require.That(t, stopped.Reason == "interrupted" && e.cxCount(t, "turn/interrupt") == 1, stopped)
+	waitFor(t, 5*time.Second, "child interruption report", func() bool { return commands(t, e.root, "prompt") >= 2 })
+	e.submit(child, e.cx, "user", "direct input", "accepted")
+	d := e.w.singleRouteDialog(child, 3*time.Second)
+	interrupt(op.OperationID, true) // stale delegated operation
+	interrupt("user", true)         // matching current operation, but not delegated
+	require.That(t, e.op("user").State == "accepted" && e.w.snapshot(child).Meta.Busy, "direct user turn interrupted")
+	edgeAnswer(e.w, child, d)
+	e.await(t, "user", "completed")
+	e.settle(t)
+	e.await(t, "initial", "completed")
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/interrupt") == 1 && e.cxCount(t, "command-accepted") == 1)
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.LogicalID) && strings.Contains(inputs[1], "interrupted"), inputs)
+}
+
+func TestDelegateSteerIsNotDispatch(t *testing.T) {
+	e := newDelegateControl(t, false)
+	op, child, d := e.start(t, "first")
+	edgeAnswer(e.w, child, d)
+	e.await(t, op.OperationID, "completed")
+	waitFor(t, 5*time.Second, "first completion", func() bool { return commands(t, e.root, "prompt") == 2 })
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true})
+	e.submit(child, e.cx, "direct", "user turn", "accepted")
+	res := e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "additional context"}, false)
+	var steer proto.OperationStatus
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &steer))
+	require.That(t, steer.State == "accepted" && e.cxCount(t, "turn/steer") == 1, steer)
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": steer.OperationID}, true)
+	require.That(t, e.cxCount(t, "turn/interrupt") == 0 && e.op("direct").State == "accepted")
+	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+	require.That(t, strings.Contains(list, op.OperationID) && strings.Contains(list, "fixture answer") && !strings.Contains(list, steer.OperationID), list)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: child, Operation: "direct"}, nil)
+	e.await(t, "direct", "failed")
+}
+
+func TestDelegateParallelCompletion(t *testing.T) {
+	e := newDelegateControl(t, false)
+	a, ha, da := e.start(t, "parallel A")
+	b, hb, db := e.start(t, "parallel B")
+	require.That(t, a.LogicalID != b.LogicalID && ha != hb && e.op(a.OperationID).State == "accepted", a, b)
+	e.settle(t)
+	e.await(t, "initial", "completed")
+	// Release both without waiting for either terminal event. Each result must
+	// reach the parent exactly once even if the other wake is still starting.
+	edgeAnswer(e.w, ha, da)
+	edgeAnswer(e.w, hb, db)
+	e.await(t, a.OperationID, "completed")
+	e.await(t, b.OperationID, "completed")
+	observed := 0
+	waitFor(t, 5*time.Second, "both subagent results", func() bool {
+		_, inputs := e.piCalls(t)
+		if len(inputs) != observed {
+			t.Logf("children %s, %s completed; parent received %q", a.LogicalID, b.LogicalID, inputs)
+			observed = len(inputs)
+		}
+		joined := strings.Join(inputs, "\n")
+		return strings.Contains(joined, a.LogicalID) && strings.Contains(joined, b.LogicalID)
+	})
+	e.w.until(e.parent, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
+	_, inputs := e.piCalls(t)
+	joined := strings.Join(inputs, "\n")
+	require.That(t, strings.Count(joined, a.LogicalID) == 1 && strings.Count(joined, b.LogicalID) == 1 && strings.Count(joined, "fixture answer") == 2, inputs)
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "command-accepted") == 2)
+}

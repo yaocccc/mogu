@@ -1,0 +1,116 @@
+//go:build linux
+
+package daemon_test
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func delegateTools(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
+	t.Helper()
+	list, err := cs.ListTools(t.Context(), nil)
+	require.NoError(t, err)
+	tools := make(map[string]*sdk.Tool)
+	for _, tool := range list.Tools {
+		tools[tool.Name] = tool
+	}
+	return tools
+}
+
+func TestPiMCPDelegateCodex(t *testing.T) {
+	const description = "Check changes independently"
+	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
+		cfg.Delegates = map[string]daemon.DelegateProfile{
+			"review": {Backend: "cx", Model: "codex-fixture", Description: description},
+		}
+	})
+	// Hold each child turn on a native approval. The MCP call must return a
+	// receipt before we can approve it and let the fake writer finish.
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"mcp": "capture", "requests": []string{"command"}})
+	parent := e.newEdgeSession(e.pi, "parent")
+	e.submit(parent.Session, e.pi, "initial", "/fixture-hold", "accepted")
+	pid, _ := e.piCalls(t)
+	cs := piMCP(t, e.fixture, pid).connect(t)
+	tools := delegateTools(t, cs)
+	for _, name := range []string{"ask_question", "create_subagent", "list_subagents", "send_message", "interrupt_subagent"} {
+		require.That(t, tools[name] != nil, "missing parent tool", name)
+	}
+	create := tools["create_subagent"]
+	var schema struct {
+		Properties map[string]struct{ Enum []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(stringify(create.InputSchema)), &schema))
+	require.That(t, slices.Equal(schema.Properties["profile"].Enum, []string{"review"}) && strings.Contains(stringify(create), description), create)
+
+	call := func(name string, args map[string]string, out any) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		res, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
+		require.NoError(t, err)
+		require.That(t, !res.IsError, name, res.Content)
+		require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), out))
+	}
+	var first proto.OperationStatus
+	call("create_subagent", map[string]string{"profile": "review", "title": "Reviewer", "prompt": "check one"}, &first)
+	require.That(t, first.LogicalID != "" && first.LogicalID != parent.LogicalID && first.OperationID != "" && first.State == "accepted", first)
+	child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: first.LogicalID}).Session
+	require.That(t, child.Session != parent.Session && child.DelegatedBy == parent.LogicalID && child.ParentLogicalID == "" && child.Cwd == e.root && child.Source == "cx" && child.BackendID == "", child)
+	grant, _ := codexMCP(t, e, "start", "send_message")
+	childTools := delegateTools(t, grant.connect(t))
+	require.That(t, len(childTools) == 2 && childTools["ask_question"] != nil && childTools["send_message"] != nil, "unexpected child tools", childTools)
+
+	finish := func(op proto.OperationStatus) {
+		t.Helper()
+		d := e.w.singleRouteDialog(child.Session, 3*time.Second)
+		got := e.op(op.OperationID)
+		require.That(t, got.LogicalID == child.LogicalID && got.RouteID == e.cx && got.State == "accepted", got)
+		edgeAnswer(e.w, child.Session, d)
+		e.await(t, op.OperationID, "completed")
+	}
+	// First completion must start a fresh parent turn, without a list call.
+	e.settle(t)
+	e.await(t, "initial", "completed")
+	finish(first)
+	e.w.until(parent.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(journeyUsers(s)) == 2
+	})
+	// Reuse the same child, this time keeping the parent busy for a steer.
+	e.submit(parent.Session, e.pi, "followup", "/fixture-hold", "accepted")
+	var second proto.OperationStatus
+	call("send_message", map[string]string{"to": child.LogicalID, "message": "check two"}, &second)
+	require.That(t, second.LogicalID == child.LogicalID && second.OperationID != "" && second.OperationID != first.OperationID && second.State == "accepted", second)
+	finish(second)
+	waitFor(t, 5*time.Second, "second parent notification", func() bool { return commands(t, e.root, "prompt") >= 4 })
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 4 && strings.Contains(inputs[1], "fixture answer") && strings.Contains(inputs[3], "fixture answer"), inputs)
+	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1], "/fixture-hold", inputs[3]}, 3)
+	require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 2, "unexpected child native writes")
+	users := journeyUsers(e.w.snapshot(child.Session))
+	require.That(t, slices.Equal(users, []string{"check one", "check two"}), users)
+
+	var list struct {
+		Subagents []struct {
+			LogicalID, Title, Model, Cwd, Status string
+			LastDispatch                         struct{ OperationID, State, Summary string }
+		}
+	}
+	call("list_subagents", map[string]string{}, &list)
+	require.That(t, len(list.Subagents) == 1, list)
+	row := list.Subagents[0]
+	require.That(t, row.LogicalID == child.LogicalID && row.Title == "Reviewer" && row.Model == "codex-fixture" && row.Cwd == e.root && row.Status != "", row)
+	last := row.LastDispatch
+	require.That(t, last.OperationID == second.OperationID && last.State == "completed" && strings.Contains(last.Summary, "fixture answer"), last)
+}
