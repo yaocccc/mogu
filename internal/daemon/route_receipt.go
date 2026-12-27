@@ -170,7 +170,9 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 	switch out.State {
 	case driver.NotWritten, driver.Rejected:
 		h.routes.discardUnacceptedDisplay()
-		h.dropNotice(j.op.ID)
+		if beforeStart { // The caller receives this rejection directly.
+			h.dropNotice(j.op.ID)
+		}
 		_ = h.writeTerminal(j, "failed", "", cmp.Or(out.Reason, "not_accepted"))
 	case driver.Accepted:
 		if h.file != "" {
@@ -425,7 +427,8 @@ func (r *routeState) discardWriterNotice() {
 	}
 	d := r.acceptedDebt
 	late := d != nil && d.mode == awaitLateReceipt && d.op.ID == n.op && n.ended && n.turn != ""
-	if n.delegatedAt == 0 || !late && !r.terminalDebt.pending(n.op, persistOutcome) {
+	rejected := r.terminalDebt != nil && r.terminalDebt.writes[n.op].state == "failed"
+	if n.delegatedAt == 0 || !late && !rejected && !r.terminalDebt.pending(n.op, persistOutcome) {
 		r.notice = nil
 	}
 }

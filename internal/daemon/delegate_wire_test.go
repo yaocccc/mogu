@@ -58,6 +58,8 @@ func TestDelegateListReroutedModel(t *testing.T) {
 
 func TestPiMCPDelegateCodex(t *testing.T) {
 	const description = "Check changes independently"
+	trace := filepath.Join(t.TempDir(), "agy.jsonl")
+	t.Setenv("FAKE_AGY_TRACE_FILE", trace)
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.BackendConfigs = append(cfg.BackendConfigs, daemon.BackendConfig{
 			ID: "agy", Driver: "agy", Enabled: true, Bin: fakeAgyScript(t), Root: filepath.Join(t.TempDir(), ".gemini", "antigravity-cli"),
@@ -162,8 +164,35 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 			if inputs[4] != want || last.Summary != "hello world!" {
 				t.Fatalf("AGY report=%q summary=%q", inputs[4], last.Summary)
 			}
+			checkAgyRejection(t, delegateControl{e, parent.Session, cs}, agy.LogicalID, trace, inputs)
 			return
 		}
 	}
 	t.Fatal("AGY child missing from list", list)
+}
+
+func checkAgyRejection(t *testing.T, e delegateControl, child, trace string, inputs []string) {
+	t.Helper()
+	gate := filepath.Join(e.root, "reject")
+	op := e.dispatch(t, "send_message", map[string]string{"to": child, "message": "reject-pre:" + gate})
+	require.That(t, op.State == "send_attempting" && op.LogicalID == child, op)
+	res := e.tool(t, "send_message", map[string]string{"to": child, "message": "reject-pre"}, true)
+	require.That(t, strings.Contains(stringify(res.Content), "writer_busy"), res.Content)
+
+	// Retry only the ledger CAS. The failure must already be durable at wake.
+	daemon.InstallReviewFault(e.s, op.OperationID, "failed")
+	writeJSON(t, gate, true)
+	waitFor(t, 5*time.Second, "late rejection report", func() bool { return commands(t, e.root, "prompt") > len(inputs) })
+	failed := e.op(op.OperationID)
+	require.That(t, failed.State == "failed" && failed.NotDelivered && failed.Reason == "not_accepted", failed)
+	prompts := 0
+	for _, row := range edgeRows(t, trace) {
+		if row["event"] == "session/prompt" {
+			prompts++
+		}
+	}
+	require.That(t, prompts == 2, "expected only stream and idle reuse", prompts)
+	want := fmt.Sprintf("[Subagent %s · operation %s · failed]\nturn_failed", child, op.OperationID)
+	_, got := e.piCalls(t)
+	require.That(t, slices.Equal(got, append(inputs, want)), got)
 }

@@ -173,6 +173,11 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Select the native operation only after the idempotency lookup. An
 	// already delivered operation may be replayed when the writer is idle.
 	if h.routes.runningInput() != "" {
+		// A request-backed steer starts an independent RPC, not part of
+		// the primary dispatch the parent can interrupt and track.
+		if j.op.Delegated && len(h.routes.requests) != 0 {
+			return logicalUnavailable("writer_busy")
+		}
 		// Steering skips idle preflight. Never inject again after a lost receipt.
 		if h.routes.verifyIdle || !inst.Capabilities.Steer || len(h.routes.requests) > 1 {
 			return driver.ErrBusy

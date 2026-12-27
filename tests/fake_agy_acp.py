@@ -651,6 +651,10 @@ class FakeACPAgent:
     def _emit_update(self, sid: str, update: dict):
         self.notify("session/update", {"sessionId": sid, "update": update})
 
+    def _wait_gate(self, gate):
+        while not self.cancel_event.is_set() and not os.path.exists(gate):
+            time.sleep(0.01)
+
     def _run_prompt(self, req_id, params: dict):
         sid = params.get("sessionId", self.session_id)
         blocks = params.get("prompt") or []
@@ -678,6 +682,9 @@ class FakeACPAgent:
             img_idx += 1
             media_items.append((mime, saved_path, hashlib.sha256(raw).hexdigest(), len(raw)))
 
+        if text.startswith("reject-pre:"):
+            self._wait_gate(text.split(":", 1)[1])
+            text = "reject-pre"
         if text == "reject-pre":
             self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "bad prompt"}})
             return
@@ -699,8 +706,7 @@ class FakeACPAgent:
             output = "tool-output-ok"
             self._emit_update(sid, {**update, "status": "completed", "content": [
                 {"type": "content", "content": {"type": "text", "text": output}}]})
-            while not self.cancel_event.is_set() and not os.path.exists(gate):
-                time.sleep(0.01)
+            self._wait_gate(gate)
             reply = "done-tool:X"
             self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
             result = make_tool_payload("X", "run_command", json.dumps({"command": "echo ok"}), output)

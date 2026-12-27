@@ -86,7 +86,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		agentTool("list_subagents", "Recover your direct subagents, including finished ones, and their latest dispatch. Do not poll.", nil, func(ctx context.Context, _ struct{}) (any, error) {
 			return s.listSubagents(ctx, id)
 		}),
-		agentTool("send_message", "Send a message to one of your direct subagents by logicalId (to). This starts a turn or steers current work.", nil, func(ctx context.Context, in agentMessage) (any, error) {
+		agentTool("send_message", "Send a message to one of your direct subagents by logicalId (to). This starts a turn or steers current work if supported; otherwise it returns writer_busy.", nil, func(ctx context.Context, in agentMessage) (any, error) {
 			return s.messageChild(ctx, id, in)
 		}),
 		agentTool("interrupt_subagent", "Stop the current delegated operation only. Supply both IDs from its receipt.", nil, func(ctx context.Context, in agentInterrupt) (any, error) {

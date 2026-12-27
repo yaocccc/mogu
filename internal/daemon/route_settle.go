@@ -43,6 +43,13 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 	err := h.tryTerminal(j, state, receipt, reason)
 	if err != nil {
 		h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, state: state, receipt: receipt, reason: reason})
+	} else if n := h.routes.notice; state == "failed" && n != nil && n.op == j.op.ID {
+		// A pending request already returned send_attempting. Report only
+		// its durable rejection, not a native turn or a plugin event.
+		h.routes.notice = nil
+		if n.delegatedAt != 0 && j.op.NotDelivered && j.op.State == state && j.op.Reason == reason && j.op.Receipt == receipt {
+			h.reportDelegation(n, driver.TurnFailed)
+		}
 	}
 	return err
 }
