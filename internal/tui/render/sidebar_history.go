@@ -71,6 +71,18 @@ func headingButtons(row SessionRow, inner int) []headingButton {
 	return buttons
 }
 
+// SidebarMenuInset locates the keyboard trigger relative to the final content
+// cell. Project controls normally appear only on hover.
+func SidebarMenuInset(row SessionRow, inner int) int {
+	row.Hovered = true
+	for _, b := range headingButtons(row, inner) {
+		if b.action == "actions" || b.action == "group" {
+			return inner - 1 - (b.start + headingButtonWidth/2)
+		}
+	}
+	return 0
+}
+
 // SidebarRowActionAt tests a content-relative column using the painted spans.
 func SidebarRowActionAt(row SessionRow, inner, x int) string {
 	switch row.Kind {

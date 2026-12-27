@@ -82,7 +82,7 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 		reserved += 20
 	}
 	p := m.top()
-	show := m.sideFocus || p != nil && p.tag == sidebarGroupingTag
+	show := m.sideFocus || (p != nil && p.tag == sidebarGroupingTag) || (m.picker != nil && m.picker.actionsOnly)
 	switch {
 	case wide && (!m.sideHidden || show):
 		return min(m.sidebarPreferred(), w-reserved), false

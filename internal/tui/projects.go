@@ -29,6 +29,7 @@ const (
 )
 
 const projectActionWidth = 11
+const sidebarProjectLabelWidth = 8 // 取消置顶
 
 // projectActions is the ⋯ menu; Pin reads Unpin on a pinned project.
 var projectActions = [...]text{{"Pin", "置顶"}, {"Rename", "重命名"}, {"Delete", "删除"}}
@@ -362,7 +363,7 @@ func (m *Model) projectDialogY(height int) int {
 func (m *Model) pickerBox() projBox {
 	d := m.picker
 	if d.actionsOnly {
-		return m.sidebarActionBox(projectActionWidth, len(projectActions))
+		return m.sidebarActionBox(sidebarProjectLabelWidth, len(projectActions), d.moreAction)
 	}
 	x, width := m.projectDialogWidth()
 	available := m.height
@@ -388,10 +389,10 @@ func (b projBox) cardAt(x, y int) (index int, more bool) {
 	return b.start + row/2, more
 }
 
-// moreRect is the entire sidebar action menu or the submenu inside a dropdown.
+// moreRect covers the clickable rows, excluding the sidebar menu frame.
 func (b projBox) moreRect(index int) (x, y, width int) {
 	if b.actionsOnly {
-		return b.x, b.y, b.width
+		return b.x + b.border(), b.y + b.border(), b.inner
 	}
 	if index < b.start || index >= b.start+b.count || render.ProjectMoreWidth(b.inner, true) == 0 {
 		return 0, 0, 0
@@ -406,10 +407,14 @@ func (b projBox) moreActionAt(index, x, y int) int {
 
 func (b projBox) actionAt(index, x, y, count int) int {
 	left, top, width := b.moreRect(index)
+	first := 0
+	if b.actionsOnly {
+		first, count = b.start, b.count
+	}
 	if width == 0 || x < left || x >= left+width || y < top || y >= top+count {
 		return -1
 	}
-	return y - top
+	return first + y - top
 }
 
 func (m *Model) projectListRows(b projBox) []string {
@@ -437,9 +442,7 @@ func (m *Model) projectListRows(b projBox) []string {
 func (m *Model) pickerRows(b projBox) []string {
 	d := m.picker
 	var rows []string
-	if b.actionsOnly {
-		rows = make([]string, b.height)
-	} else {
+	if !b.actionsOnly {
 		rows = m.projectListRows(b)
 	}
 	if d.more >= 0 && d.more < len(m.projects) {
@@ -449,6 +452,9 @@ func (m *Model) pickerRows(b projBox) []string {
 		}
 		if m.projects[d.more].Pinned {
 			labels[0] = m.tr("Unpin", "取消置顶")
+		}
+		if b.actionsOnly {
+			return m.sidebarProjectActionRows(b, labels, d.moreAction)
 		}
 		m.paintCardActions(b, rows, *d, labels)
 	}
@@ -525,7 +531,9 @@ func (m *Model) pickerClick(x, y int) tea.Cmd {
 		if action := b.moreActionAt(d.more, x, y); action >= 0 {
 			return m.chooseProjectAction(action)
 		}
-		m.closeProjectActions()
+		if !b.actionsOnly || !b.contains(x, y) {
+			m.closeProjectActions()
+		}
 		return nil
 	}
 	i, more := b.cardAt(x, y)

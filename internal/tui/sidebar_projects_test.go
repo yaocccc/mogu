@@ -2,11 +2,14 @@ package tui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -75,6 +78,25 @@ func TestSidebarDirectProjectActions(t *testing.T) {
 	mustNotContain(t, m, "+ 添加项目", "/two")
 	noQueuedRequest(t, d)
 	before := m.pickerBox()
+	start, inner := m.sideContent()
+	require.That(t, before.x == start+inner-4 && before.width == 14 && before.height == 5 && before.framed, before)
+	rows := m.pickerRows(before)
+	require.That(t, ansi.Strip(strings.Join(rows, "\n")) == "╭────────────╮\n│  取消置顶 │\n│  重命名   │\n│  删除     │\n╰────────────╯", rows)
+	th := m.opts.Theme
+	require.That(t, strings.Contains(rows[1], render.SidebarHoverRow(bold("  取消置顶 ", th.Accent), 12, th)))
+	const deleteColor = "#ef7f88" // classic frame's error tone, also readable on the selected row
+	require.That(t, strings.Contains(rows[3], paint("  删除     ", deleteColor)))
+	x, y := before.x, before.y
+	for _, cell := range [][2]int{{x, y + 1}, {x + 13, y + 2}, {x + 2, y}, {x + 2, y + 4}} {
+		require.That(t, m.pointerShapeAt(cell[0], cell[1]) != pointerHand)
+		clickAt(t, m, cell[0], cell[1])
+		require.That(t, m.picker != nil && m.picker.moreAction == 0)
+	}
+	require.That(t, m.pointerShapeAt(x+1, y+1) == pointerHand)
+	wheelAt(m, x+1, y+1, true)
+	require.That(t, m.picker.moreAction == 1)
+	press(t, m, key(tea.KeyDown))
+	require.That(t, strings.Contains(m.pickerRows(before)[3], render.SidebarHoverRow(bold("  删除     ", deleteColor), 12, th)))
 	if allocs := testing.AllocsPerRun(5, func() { m.pickerBox() }); allocs != 0 {
 		t.Errorf("project menu hit testing allocated %.0f times per lookup", allocs)
 	}
@@ -83,7 +105,7 @@ func TestSidebarDirectProjectActions(t *testing.T) {
 	screen(m)
 	box := m.pickerBox()
 	require.That(t, box.y == before.y-1, "menu did not follow the rendered project")
-	clickAt(t, m, box.x+2, box.y)
+	clickAt(t, m, box.x+2, box.y+1)
 	var pin proto.ProjectPinParams
 	expect(t, d, proto.MethodProjectsPin, &pin)
 	require.That(t, pin.ProjectRef == refOf(b) && !pin.Pinned && m.picker == nil, pin)
@@ -102,6 +124,53 @@ func TestSidebarDirectProjectActions(t *testing.T) {
 	drain(t, m, event(m, proto.EventProjectsChanged, proto.ProjectsResult{Projects: []proto.Project{a}}))
 	require.That(t, !m.hasOverlay(), "removed project left the menu open")
 	noQueuedRequest(t, d)
+}
+
+func TestSidebarSubmenuResize(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.projectsKnown, m.opts.SidebarByProject = true, true
+	m.projects = []proto.Project{{Name: "Owner", Cwd: "/work"}}
+	_, layout := sideLayout(m)
+	start, inner := m.sideContent()
+	x, y := start+inner-5, layout.HistoryStart+1
+	move(m, x, y)
+	clickAt(t, m, x, y)
+	require.That(t, m.picker != nil && !m.sideFocus)
+	m.update(tea.WindowSizeMsg{Width: 72, Height: 25})
+	mustContain(t, m, " Owner", "置顶")
+	b := m.pickerBox()
+	require.That(t, m.lay.fullSide && b.x+b.width == m.width && b.y == y+1, b)
+
+	// Even with fewer rows than actions, the visible target must match Enter.
+	press(t, m, key(tea.KeyUp))
+	m.update(tea.WindowSizeMsg{Width: 72, Height: 2})
+	mustContain(t, m, "删除")
+	b = m.pickerBox()
+	require.That(t, b.moreActionAt(0, b.x+1, 1) == 2, b)
+}
+
+func TestSidebarSubmenuCompact(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.projects = []proto.Project{{Pinned: true}}
+	m.picker = &cardSelection{actionsOnly: true}
+	m.width, m.height, m.lay.sideMenuRow = 10, 8, 7
+	b := m.pickerBox()
+	require.That(t, b.framed && b.y+b.height == 7 && b.x+b.width <= m.width, b)
+	require.That(t, ansi.Strip(m.pickerRows(b)[1]) == "│取消置顶│")
+	m.width, m.height = 8, 3
+	b = m.pickerBox()
+	require.That(t, !b.framed && b.y == 0 && b.height == 3 && b.moreActionAt(0, 0, 2) == 2, b)
+	require.That(t, ansi.Strip(m.pickerRows(b)[0]) == "取消置顶")
+
+	m.picker = nil
+	drain(t, m, m.openSidebarGrouping())
+	rows := []string{"        ", "        ", "        "}
+	m.overlaySidebarGrouping(rows, m.top())
+	require.That(t, ansi.Strip(rows[1]) == "按状态 ✓" && ansi.Strip(rows[2]) == "按项目  ", rows)
+	press(t, m, key(tea.KeyDown))
+	m.update(tea.WindowSizeMsg{Width: 72, Height: 1})
+	mustContain(t, m, "按项目")
+	require.That(t, m.lay.popup.first == 1)
 }
 
 func TestSidebarProjectManagement(t *testing.T) {

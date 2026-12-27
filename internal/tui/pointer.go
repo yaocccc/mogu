@@ -59,7 +59,11 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	}
 	if m.top() == nil && m.picker != nil {
 		// Rows, ⋯ and its actions (rename, pin, delete) and "+ Add".
-		return targetPointer(m.pickerBox().contains(x, y))
+		b := m.pickerBox()
+		if b.actionsOnly {
+			return targetPointer(b.moreActionAt(m.picker.more, x, y) >= 0)
+		}
+		return targetPointer(b.contains(x, y))
 	}
 	// The model panel and its open dropdown.
 	if m.footerPointer(m.cur, x-m.lay.mainX, y) {
@@ -71,6 +75,11 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	}
 	l := m.lay
 	if p := m.top(); p != nil {
+		if p.tag == sidebarGroupingTag {
+			g := l.popup
+			row := y - g.y - g.optionY
+			return targetPointer(g.contains(x, y) && g.inOptionColumn(x) && row >= 0 && row < g.rows)
+		}
 		if l.popup.screen {
 			return targetPointer(l.popup.contains(x, y) || p.tag == "daemon" && m.daemonHit(x, y))
 		}

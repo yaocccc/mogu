@@ -108,14 +108,22 @@ func TestSidebarTargets(t *testing.T) {
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	m.opts.SidebarByProject = true
 	_, layout := sideLayout(m)
-	m.update(tea.MouseMotionMsg{X: cs + cw - 5, Y: layout.HistoryStart + 1})
+	clickX, clickY := cs+cw-6, layout.HistoryStart+1 // left cell of the ⋯ hit area
+	m.update(tea.MouseMotionMsg{X: clickX + 1, Y: clickY})
 	mustContain(t, m, "⋯")
-	drain(t, m, m.sidebarClick(cs+cw-5, layout.HistoryStart+1))
+	clickAt(t, m, clickX, clickY)
 	require.That(t, m.picker != nil && m.picker.more >= 0, "project management did not open")
-	screen(m)
-	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.HistoryStart+2 || b.height != 3 {
-		t.Fatalf("project actions not anchored below the project row: %+v", b)
+	projectRow := strings.Split(m.View().Content, "\n")[layout.HistoryStart+1]
+	require.That(t, strings.Contains(projectRow, "\x1b[48;2;"), "open menu lost its project highlight")
+	b := m.pickerBox()
+	if b.x != clickX+1 || b.x+b.width > m.width || b.y != clickY+1 || !b.framed || b.height != len(projectActions)+2 {
+		t.Fatalf("project actions not anchored right and below the click: %+v", b)
 	}
+	move(m, b.x+b.width-2, b.y+2)
+	screen(m)
+	require.That(t, m.pickerBox().x == b.x, "moving the pointer moved the menu")
+	clickAt(t, m, b.x+b.width-2, b.y+2)
+	require.That(t, m.form != nil && m.form.rename != nil, "rename outside the sidebar did not activate")
 }
 
 func TestSidebarWheel(t *testing.T) {
