@@ -247,6 +247,50 @@ func TestConflictingTurnEvidence(t *testing.T) {
 	}
 }
 
+func TestUnknownSteerKeepsPrimaryEvidence(t *testing.T) {
+	r, b := openConfigured(t, `{"holdTurn":true}`)
+	first, err := b.Send(t.Context(), input("primary"))
+	require.That(t, err == nil && first.State == driver.Accepted && first.TurnID != "", first, err)
+	require.That(t, waitKind(t, b, driver.TurnStarted).TurnID == first.TurnID)
+	// Hold the binding outbox full so systemError is framed by the RPC
+	// reader but not observed until the steer has lost its receipt.
+	r.config(t, `{"preAckProgress":96,"completeBeforeSteerAck":true,"holdSteerAck":true,"failTurn":true,"stickyError":true,"withholdTerminal":true}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	steerCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	written := make(chan struct{})
+	var rec driver.Receipt
+	result := make(chan error, 1)
+	go func() {
+		in := input("append")
+		in.Intent, in.OperationID = "steer", "append"
+		var err error
+		rec, err = b.SendWritten(steerCtx, in, written)
+		result <- err
+	}()
+	<-written
+	// The independent metadata response follows the peer's failed turn.
+	status, err := b.owned(ctx)
+	require.That(t, err == nil && status.Status.Type == "systemError", status.Status.Type, err)
+	stop()
+	err = <-result
+	require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && rec.State == driver.Unknown && rec.TurnID == "", rec, err)
+	b.mu.Lock()
+	blocked := b.unknown && b.active == first.TurnID && b.pendingEnd == nil && b.processed < b.c.Received()
+	b.mu.Unlock()
+	require.That(t, blocked, "status did not lag the uncertain receipt")
+	end := waitKind(t, b, driver.TurnEnded)
+	require.That(t, end.TurnID == first.TurnID && end.Outcome == driver.TurnFailed, end)
+	next, err := b.Send(ctx, input("still fenced"))
+	require.That(t, next.State == driver.NotWritten && err != nil, next, err)
+	require.That(t, r.count(t, "turn/start") == 1 && r.count(t, "turn/steer") == 1)
+	require.NoError(t, b.Close())
+	for ev := range b.Events() {
+		require.That(t, ev.Kind != driver.TurnEnded, "duplicate terminal", ev.TurnID)
+	}
+}
+
 func TestConflictingCompactionOutcome(t *testing.T) {
 	r, b := settlementPeer(t, "compactConflict")
 	err := b.CompactWritten(t.Context(), "", nil)

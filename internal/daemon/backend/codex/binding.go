@@ -30,6 +30,7 @@ type binding struct {
 	startError                   bool // thread error seen before the start supplied a turn ID
 	startConflict                bool // multiple native starts before the same reply
 	compact                      *compactTurn
+	unconfirmedCompact           string // pump only: control already answered without terminal proof
 	active, ended, model, effort string
 	candidate                    string             // observed start, retained through completion until the ACK
 	early                        map[string]turnEnd // unclaimed terminals for the pending start only

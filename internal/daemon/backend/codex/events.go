@@ -176,9 +176,10 @@ func (b *binding) flushLocalEvents() bool {
 		// writer: the thread error establishes neither failure nor idle.
 		b.mu.Lock()
 		b.pendingEnd, b.unknown = nil, true
+		b.unconfirmedCompact = end.turn
 		b.signal()
 		b.mu.Unlock()
-		compact.finish(driver.ErrDeliveryUnknown)
+		compact.result <- driver.ErrDeliveryUnknown
 		return true
 	}
 	resolved := *end
@@ -425,8 +426,10 @@ func (b *binding) event(ev rpc.Event) bool {
 		// the active turn only; the status proves neither outcome nor idle.
 		if p.Status.Type == "systemError" {
 			b.mu.Lock()
-			if b.pendingEnd == nil && !b.unknown {
-				if b.active != "" {
+			// An unknown steer fences writes, not the primary's evidence.
+			// Only suppress a repeated hint for an unconfirmed control.
+			if b.pendingEnd == nil {
+				if b.active != "" && b.active != b.unconfirmedCompact {
 					b.pendingEnd = &turnEnd{turn: b.active, needProof: true}
 				} else if b.sending && b.compact == nil && b.candidate == "" {
 					b.startError = true // wait for the ACK to supply the key
@@ -811,14 +814,14 @@ func (b *binding) publishTurnEnd(end turnEnd, compact *compactTurn) bool {
 	if !b.publish(e) {
 		return false
 	}
-	if compact != nil {
+	if compact != nil && b.unconfirmedCompact != turn {
 		switch {
 		case e.Outcome == driver.NoTurnEvidence || e.Outcome == driver.TurnCompleted && !compact.itemDone:
-			compact.finish(driver.ErrDeliveryUnknown)
+			compact.result <- driver.ErrDeliveryUnknown
 		case e.Outcome != driver.TurnCompleted:
-			compact.finish(errors.New("Codex compaction " + string(e.Outcome)))
+			compact.result <- errors.New("Codex compaction " + string(e.Outcome))
 		default:
-			compact.finish(nil)
+			compact.result <- nil
 		}
 	}
 	return true
