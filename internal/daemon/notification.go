@@ -46,39 +46,25 @@ func (h *handle) beginRouteNotice(j *routeInput) {
 			h.routes.delegateOrigin = time.Now().UnixNano()
 		}
 	}
-	input := j.v.Text
-	if j.v.Handoff {
-		input = ""
-	}
-	h.routes.notice = h.newNotice(input)
-	if j.op.Delegated {
-		if h.routes.notice == nil {
-			h.routes.notice = &turnNotice{started: time.Now()}
-		}
-		h.routes.notice.delegatedAt = j.delegatedAt
-		h.routes.notice.captureOutput = true
-	}
-	if n := h.routes.notice; n != nil {
-		n.op = j.op.ID
-		n.model = notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking}
-	}
-}
 
-func (h *handle) newNotice(input string) *turnNotice {
 	// A turn and its dialogs must never cross a notification configuration change:
 	// pin the generation here; the plugin drops events of any other one.
 	b := &h.s.plugins
 	h.notificationGeneration = b.notificationGeneration()
 	capture := b.notificationSubscribed(h.notificationGeneration, "")
-	if !capture && !b.enabled.Load() {
-		return nil
+	if !j.op.Delegated && !capture && !b.enabled.Load() {
+		h.routes.notice = nil
+		return
 	}
-	n := &turnNotice{started: time.Now()}
-	if capture { // only the configured notification callback can see the payload
-		n.input = noticeText("user", input)
-		n.captureOutput = b.notificationSubscribed(h.notificationGeneration, "turn.completed")
+	n := &turnNotice{
+		op: j.op.ID, started: time.Now(), delegatedAt: j.delegatedAt,
+		model:         notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking},
+		captureOutput: j.op.Delegated || capture && b.notificationSubscribed(h.notificationGeneration, "turn.completed"),
 	}
-	return n
+	if capture && !j.v.Handoff {
+		n.input = noticeText("user", j.v.Text)
+	}
+	h.routes.notice = n
 }
 
 func (h *handle) dropNotice(op string) {
