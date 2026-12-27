@@ -130,7 +130,13 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 					case "ack_handle":
 						e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "old"}, nil)
 					case "submit":
-						checkReconcileBlockedSecondary(t, e, m)
+						require.That(t, m.SwitchState == "unknown" && len(m.PendingOperations) == 1 && m.PendingOperations[0] == op, m)
+						e.submitCompleted(t, m.Session, e.pi, "new", "fresh")
+						e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session, Force: true}, nil)
+						old := e.op("old")
+						require.That(t, old == op, old, op)
+						e.requirePiInputs(t, "/controller-hold", "fresh")
+						return
 					}
 				}
 			}
@@ -152,13 +158,6 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 			e.requirePiInputs(t, "/controller-hold", "fresh")
 		})
 	}
-}
-func checkReconcileBlockedSecondary(t *testing.T, e edgeFixture, m proto.SessionMeta) {
-	t.Helper()
-	v := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "must-not-send", Text: "blocked"}
-	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
-	require.That(t, err != nil && err.Reason == "reconciliation_required", err)
-	e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.OperationID})
 }
 
 func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {

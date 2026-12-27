@@ -120,7 +120,7 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 	}
 }
 
-func TestMultiBackendDirectDispatchFence(t *testing.T) {
+func TestMultiBackendDirectDispatchIndependentReceipts(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t, "")
 	active := submitted(t, s, "active")
@@ -139,16 +139,15 @@ func TestMultiBackendDirectDispatchFence(t *testing.T) {
 	}
 	for _, transition := range [][2]string{{"registered", "send_attempting"}, {"send_attempting", "unknown"}, {"unknown", "accepted"}} {
 		advanceTestOperation(t, s, active.ID, transition[0], transition[1], "")
-		if transition[1] != "send_attempting" {
-			_, err := s.AdvanceOperation(ctx, next.ID, "registered", "send_attempting", "", "")
-			require.That(t, errors.Is(err, ErrUnresolved), "unresolved predecessor allowed dispatch", err)
+		if transition[1] == "accepted" {
+			advanceTestOperation(t, s, next.ID, "registered", "send_attempting", "")
 		}
 	}
 	_, err := s.AdvanceOperation(ctx, active.ID, "accepted", "acknowledged", "fake-receipt", "")
 	require.That(t, errors.Is(err, ErrConflict), "acknowledge must not invent native evidence", err)
 	advanceTestOperation(t, s, active.ID, "accepted", "acknowledged", "")
 	pending, err := s.Operation(ctx, next.ID)
-	require.That(t, err == nil && pending.State == "registered", "acknowledgement must not run a successor", pending, err)
+	require.That(t, err == nil && pending.State == "send_attempting", "acknowledgement changed an independent successor", pending, err)
 }
 
 func TestMultiBackendOperationPermitCAS(t *testing.T) {

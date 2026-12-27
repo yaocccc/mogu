@@ -435,7 +435,10 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 			if m.requestTab(v.req).staleAction(v.req) {
 				return nil
 			}
-			m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
+			// detachInput handles a lost submit by operation ID.
+			if v.req.method != proto.MethodSessionSubmit {
+				m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
+			}
 			return m.disconnected()
 		}
 	case tea.KeyPressMsg:

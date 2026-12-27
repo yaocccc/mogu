@@ -41,20 +41,12 @@ func TestPiExitRecoveryUnknown(t *testing.T) {
 	op, err := p.submit("tail", "next", "/crash-fixture")
 	require.That(t, err == nil && op.State == "unknown", err, op)
 
-	// Once cleanup finishes, only the unresolved receipt should block a write.
+	// Cleanup permits a fresh submit without acknowledging the original receipt.
 	s := p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })
 	require.That(t, s.Meta.SwitchState == "unknown" && len(s.Meta.PendingOperations) == 1 && s.Meta.PendingOperations[0] == op, s.Meta)
-	_, err = p.submit("blocked", "next", "blocked")
-	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
-	p.requirePiInputs(t, "warm", "/crash-fixture")
-
-	ack := callResult[proto.OperationStatus](p.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
-	require.That(t, ack.State == "acknowledged", ack)
-	waitFor(t, 5*time.Second, "idle proof clears the delivery fence after acknowledgement", func() bool {
-		m := p.w.snapshot(p.h).Meta
-		return m.SwitchState == "" && len(m.PendingOperations) == 0 && !m.Busy
-	})
 	p.requirePiInputs(t, "warm", "/crash-fixture")
 	p.submitCompleted(t, p.h, p.pi, "fresh", "fresh")
+	replay, err := p.submit("tail", "next", "/crash-fixture")
+	require.That(t, err == nil && replay == op, replay, err)
 	p.requirePiInputs(t, "warm", "/crash-fixture", "fresh")
 }

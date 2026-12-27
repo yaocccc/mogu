@@ -90,13 +90,13 @@ func TestReconcileCodexRestart(t *testing.T) {
 			op := e.op("tail")
 			if release != nil {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
+				checkWriterRefusal(t, e, h, "cleanup_pending")
 				release()
-				checkReconcileBlocked(t, e, h)
+				e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID}, nil)
 				e.await(t, "tail", "completed")
 			}
 			if mode == "missing" {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
-				checkReconcileBlocked(t, e, h)
 				ackAndWaitForWritable(t, e, h)
 			}
 			require.That(t, (mode != "completed" || op.State == "completed") && (mode != "ack_first" || op.State == "acknowledged"), op)
@@ -106,6 +106,14 @@ func TestReconcileCodexRestart(t *testing.T) {
 			require.That(t, e.cxCount(t, "turn/start") == 2, "unexpected native dispatch count")
 		})
 	}
+}
+
+func checkWriterRefusal(t *testing.T, e edgeFixture, h, reason string) {
+	t.Helper()
+	p := proto.SubmitParams{Session: h, RouteID: e.cx, OperationID: "blocked", Text: "blocked"}
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, p)
+	require.That(t, op.State == "failed" && op.NotDelivered && op.Reason == reason, op)
+	require.That(t, e.op("blocked") == op, op)
 }
 
 func checkReconcileBlocked(t *testing.T, e edgeFixture, h string) {
@@ -157,7 +165,7 @@ func TestReconcileCodexWriterReleased(t *testing.T) {
 }
 
 func TestReconcileCodexAbandonedTurn(t *testing.T) {
-	for _, mode := range []string{"in_progress", "lost_ack", "lost_ack_unreadable"} {
+	for _, mode := range []string{"in_progress", "lost_ack", "lost_ack_unreadable", "lost_ack_fresh"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := discoveredCodex(t, e)
@@ -194,17 +202,21 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 				require.That(t, op.State == "failed" && op.Reason == "interrupted", op)
 			} else if release != nil {
 				require.That(t, op.State == "acknowledged" && op.NativeReceipt == "", op)
-				checkReconcileBlocked(t, e, h)
+				checkWriterRefusal(t, e, h, "cleanup_pending")
 				release()
 				waitForAcknowledgedRelease(t, e, h, true)
 			} else {
 				require.That(t, op.State == "unknown" && op.NativeReceipt == "", op)
-				checkReconcileBlocked(t, e, h)
-				ackAndWaitForWritable(t, e, h)
+				if mode == "lost_ack" {
+					ackAndWaitForWritable(t, e, h)
+				}
 			}
 			require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "thread/resume") == resumes, "reconciliation opened a writer or dispatched")
 			e.submit(h, e.cx, "fresh", "after", "accepted")
 			e.await(t, "fresh", "completed")
+			if mode == "lost_ack_fresh" {
+				require.That(t, e.op("tail") == op, op)
+			}
 			require.That(t, e.cxCount(t, "turn/start") == 2, "unexpected native dispatch count")
 		})
 	}

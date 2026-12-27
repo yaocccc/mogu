@@ -59,13 +59,13 @@ func TestNextStartsAfterSettlement(t *testing.T) {
 	}
 }
 
-func TestUnexpectedPiQueueAckFencesDelivery(t *testing.T) {
+func TestUnexpectedPiQueueAckDoesNotBlockNextSend(t *testing.T) {
 	e, m := controllerPi(t)
 	in := localInput(m, e.pi, "ambiguous", "/controller-before-ack")
 	peer := recoveryPeer(t, e.fixture)
 	id := peer.send(proto.MethodSessionSubmit, in)
 	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
-	later := localInput(m, e.pi, "later", "must not run")
+	later := localInput(m, e.pi, "later", "new message")
 	requireSubmitBusy(e.w, later)
 	e.control(t, e.piControlRef(t), `{"type":"fixture_prompt_response","success":true,"data":{"disposition":"queued"}}`)
 	var op proto.OperationStatus
@@ -73,9 +73,7 @@ func TestUnexpectedPiQueueAckFencesDelivery(t *testing.T) {
 	require.That(t, op.State == "unknown" && e.w.snapshot(m.Session).Meta.SwitchState == "unknown", op)
 	e.control(t, e.piControlRef(t), `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"late settlement"}`)
 	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "late settlement" })
-	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, later), nil)
-	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
-	e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: later.OperationID})
+	e.submitCompleted(t, m.Session, e.pi, later.OperationID, later.Text)
 	require.That(t, e.local(in) == op && e.op(in.OperationID) == op, "ambiguous delivery retried or settled")
-	e.requirePiDelivery(t, []string{in.Text})
+	e.requirePiDelivery(t, []string{in.Text, later.Text})
 }

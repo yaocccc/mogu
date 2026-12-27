@@ -62,9 +62,6 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			}
 		}
 		if t != nil {
-			if s.Seq == t.orderedStatus(s).Seq {
-				m.receiptNotice(s)
-			}
 			return m.operationUpdate(t, s), nil
 		}
 	case proto.EventSessionsLive:
@@ -246,7 +243,7 @@ func (m *Model) requestTab(r request) *tab {
 		return nil
 	}
 	if r.method == proto.MethodSessionSubmit && r.op != "" {
-		if _, held := t.unsent[r.op]; held {
+		if _, held := t.unsent[r.op]; held || t.uncertain[r.op].op == r.op {
 			return t
 		}
 	}

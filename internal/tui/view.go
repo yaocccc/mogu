@@ -37,7 +37,6 @@ type layout struct {
 	summaryPin          hitRect
 	compY, compRows     int
 	compFirst           int
-	pending             hitRect               // receipt review
 	latest              hitRect               // [↓ Latest] on the status row
 	pluginButtons       []render.PluginButton // absolute screen cells, last frame only
 	activityTip         popupGeom
@@ -299,11 +298,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	editorTop := h - frameH
 	m.lay.editorTop, m.lay.editorRows = editorTop, contentH
 	extras := m.extraLines(t, w)
-	if m.canReviewReceipts(t) {
-		label := "[" + m.keyLabel("mogu.session.pending") + " · " + m.tr("Review receipts", "核对回执") + "]"
-		m.lay.pending = hitRect{x: 1, w: min(w-1, ansi.StringWidth(label))}
-		extras = append(extras, paint(clip(" "+label, w), m.opts.Theme.Accent))
-	}
 	comp := m.completionRows(t, w)
 	aboveStatus := editorTop - 1
 	top := 1
@@ -319,10 +313,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	// The transcript positions the card locally; all input uses screen rows.
 	m.lay.ask.y += top
 	rows = append(rows, extras...)
-	m.lay.pending.y = len(rows) - 1
-	if m.lay.pending.y >= aboveStatus {
-		m.lay.pending = hitRect{}
-	}
 	m.lay.compY, m.lay.compRows = len(rows), min(len(comp), max(0, aboveStatus-len(rows)))
 	rows = append(rows, comp...)
 	rows = rows[:min(len(rows), max(0, aboveStatus))]
@@ -541,7 +531,6 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		lines = []string{m.tr("Syncing the session…", "正在同步会话…")}
 	case meta.Phase == proto.PhaseFailed:
 		lines = append([]string{bold(m.tr("Backend error", "后端错误"), th.Error)}, wrapText(meta.Error, max(10, w-8))...)
-		lines = append(lines, "", m.tr("Check delivery and the selected route before sending", "发送前请核对送达状态和所选路由"))
 	default:
 		return make([]string, h)
 	}
@@ -580,7 +569,9 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		widgets[i] = paint(clip(" "+render.Clean(l), w), th.Muted)
 	}
 	var out []string
-	if meta.SwitchState != "" && meta.SwitchState != "preparing" {
+	// Old submit receipts remain queryable but do not block a new message.
+	pastReceipt := meta.SwitchState == "unknown" && slices.ContainsFunc(meta.PendingOperations, operationUnknown)
+	if meta.SwitchState != "" && meta.SwitchState != "preparing" && !pastReceipt {
 		var state string
 		switch meta.SwitchState {
 		case "dispatching":
@@ -728,10 +719,7 @@ func (m *Model) workingLine(t *tab) string {
 		}
 	case meta.Phase == proto.PhaseFailed:
 		status := m.tr("Backend exited: ", "后端已退出：") + line(meta.Error)
-		switch {
-		case meta.SwitchState == "unknown":
-			status += m.tr(" · check receipt first", " · 请先核对回执")
-		case meta.SwitchState != "blocked":
+		if meta.SwitchState != "unknown" && meta.SwitchState != "blocked" {
 			status += m.tr(" · send a new message to continue", " · 发送新消息以继续")
 		}
 		out = paint(status, th.Error)

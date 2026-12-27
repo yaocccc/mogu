@@ -211,7 +211,7 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 按 `Enter` 或点击发送后清空输入框。若在尝试 `session.submit` 前失败（如 `session.new` 失败），直接在本地恢复输入。恢复时用原文和图片覆盖原标签页中的新草稿，不提示冲突。
 
-尝试提交后，只有 `session.submit` 拒绝时的 `Error` 或终态为 `failed`、`interrupted_unsent` 的 `OperationStatus` 明确带有 `notDelivered:true`，才恢复输入。该字段为可选的 `boolean`，不能凭原因名、传输错误文本或状态推断未投递。投递后轮次失败、`unknown` 或 `acknowledged` 均不恢复。结果不明时用原 `operationId` 查回执，不自动重发。
+本地提交送达情况不明时，Web 和 TUI 提示一次并恢复原文、图片和交接草稿。仅查不到回执时不提示也不恢复。只有 `session.submit` 拒绝时的 `Error` 或终态为 `failed`、`interrupted_unsent` 的 `OperationStatus` 明确带有 `notDelivered:true`，才能判定未送达。该字段为可选的 `boolean`，不能凭原因名、传输错误文本或状态推断。明确未送达时，即使此前已提示过送达情况不明，也要恢复输入并提示一次原因。重复回执不得覆盖后续编辑。后端已接受后，结果不明时提示一次；无论结果不明还是轮次失败，都不恢复输入。两端均不自动确认或重发。
 
 Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior: 'steer'`，原生 `queued` 应答表示后端接收，不是 Mogu 队列。忙时追加若收到无轮次 ID 的 `started` 应答，不沿用前一轮的结果，可能保留为 `accepted/terminal_unknown`。agy 在同一会话再发 `session/prompt`，两次 RPC 分别返回结果。不能普遍保证输入命中特定轮次。
 
@@ -227,11 +227,12 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 **判断写入为何被阻止**
 
-- 对 `session.submit`，`unavailable/reconciliation_required` 表示派发前已拒绝。若为 `unknown/reconciliation_required`，则登记操作后无法确认回执，原生后端可能已接受。按原操作查询，不自动恢复或重发。
+- 对 `session.submit`，`unavailable/reconciliation_required` 表示派发前已拒绝。若为 `unknown/reconciliation_required`，则登记操作后无法确认回执，原生后端可能已接受。按原操作查询，不自动重发。
+- `pendingOperations` 和 `switchState` 仍可能反映不确定状态。旧提交的结果不明或确认后保留的尾部围栏本身不阻止使用不同 `operationId` 的新 `session.submit`。写者安全与创建检查仍然适用，其他操作的限制不变。
 
 恢复时按实际派发的原生会话检查回执，持有空闲证明至提交。
 
-- Pi 须核对成员、文件身份和稳定分支。对 `accepted/terminal_unknown`，活动分支上距叶最近的用户消息时间须不早于派发时间（未保存派发时间时取登记时间）。分支尾的助手消息时间须不早于该用户消息且不在未来：`stop` 或 `length` 记 `completed`，`error` 或 `aborted` 记 `failed/turn_failed`。分支已核验且空闲但缺少上述证据（包括缺少可用原生时间）时记为 `failed/interrupted`，不证明实际未完成；以原生历史为准。历史不可读（包括分支文件超过 512 MiB 或单条 JSONL 记录超过 256 MiB）时保留围栏。
+- Pi 须核对成员、文件身份和稳定分支。若之后又独立派发了可能已送达的新消息，不能用分支尾结算旧提交。对 `accepted/terminal_unknown`，活动分支上距叶最近的用户消息时间须不早于派发时间（未保存派发时间时取登记时间）。分支尾的助手消息时间须不早于该用户消息且不在未来：`stop` 或 `length` 记 `completed`，`error` 或 `aborted` 记 `failed/turn_failed`。分支已核验且空闲但缺少上述证据（包括缺少可用原生时间）时记为 `failed/interrupted`，不证明实际未完成；以原生历史为准。历史不可读（包括分支文件超过 512 MiB 或单条 JSONL 记录超过 256 MiB）时保留围栏。
 - Codex 按持久化的 turn ID 对账，不按线程尾猜测。写者退出且空闲历史可重读后，原生终态可补 `completed` 或 `failed/turn_failed`，写者退出时存在但仍非终态的轮次可补 `failed/interrupted`。空闲且历史可重读时可以释放已 acknowledge 的 submit 围栏，仅 acknowledge 不解锁。找不到该轮不能结算已接受的发送。空闲对账不会改写未经人工确认的 `unknown`。已结算的发送不再出现在 `meta.pendingOperations`。已确认回执仍为 `acknowledged`，操作可在解除围栏前就从 `meta.pendingOperations` 消失。核验成功且没有其他屏障时可发送新输入，旧输入不重发。
 
 ## 客户端的典型流程

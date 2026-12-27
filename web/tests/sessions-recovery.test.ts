@@ -228,6 +228,8 @@ describe('routed operation recovery', () => {
     await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', notDelivered: true, state: 'failed', reason })
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('continue')
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(ui.ui.toasts[0].text).toMatch(/draft restored|草稿已恢复/)
     for (const message of messages) expect(ui.ui.toasts.at(-1)?.text).toMatch(message)
     expect(count()).toBe(1)
   })
@@ -339,19 +341,18 @@ describe('routed operation recovery', () => {
     } finally {w.unmount()}
   })
 
-  it.each(['preparing','dispatching','blocked',undefined])('hides switch progress and queries the clicked pending ID (%s)',async switchState => {
+  it.each(['preparing','dispatching','blocked',undefined])('keeps remote unknown operations silent and out of the composer (%s)',async switchState => {
     const a = {logicalId:'L',operationId:'A',state:'unknown'}
     const b = {...a,operationId:'B'}
-    const {tab,pending,reply} = await routeSetup({switchState,pendingOperations:[a,b]})
+    const {tab,pending,ui,sock} = await routeSetup({switchState,pendingOperations:[a,b]})
     const w = await mountRouteStatus(tab)
     try {
-      expect(w.text()).not.toMatch(/Route switch|路由切换/)
-      const buttons = w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))
-      await buttons[1].trigger('click')
-      expect(pending(Methods.OperationsGet)?.params).toEqual({operationId:'B'})
-      await reply(Methods.OperationsGet,{...b,state:'completed'})
-      expect(w.text()).not.toMatch(/ · B/)
-      expect(w.text()).toMatch(/ · A/)
+      sock().event('session.operationChanged', {...a, state:'acknowledged'})
+      await flush()
+      expect(w.text()).toBe('')
+      expect(w.find('button').exists()).toBe(false)
+      expect(ui.ui.toasts).toHaveLength(0)
+      expect(pending(Methods.OperationsGet)).toBeUndefined()
     } finally {w.unmount()}
   })
 
@@ -365,6 +366,32 @@ describe('routed operation recovery', () => {
     expect(count()).toBe(1)
   })
 
+  it.each(['registered', 'send_attempting'])('warns once when the last live receipt was %s and the result event was lost', async state => {
+    const {tab, store, sock, submitId, fail, reply, ui, count} = await routeSetup()
+    const sent = store.send(tab.id, 'first')
+    const operationId = submitId()
+    const op = {operationId, logicalId:'L', state, seq:state === 'registered' ? 1 : 3}
+    if (state === 'registered') {
+      sock().event('session.operationChanged', op)
+      await flush()
+      await fail(Methods.SessionSubmit, 'unknown', 'reconciliation_required')
+      expect(await sent).toBe(false)
+    } else {
+      await reply(Methods.SessionSubmit, op)
+      expect(await sent).toBe(true)
+      const read = store.queryReceipt(tab, operationId)
+      await reply(Methods.OperationsGet, {...op, state:'unknown', seq:4})
+      await read
+    }
+    const warnings = () => ui.ui.toasts.filter(n => /not retried|未重发/.test(n.text))
+    expect(warnings()).toHaveLength(1)
+    sock().event('session.operationChanged', {...op, state:'acknowledged', seq:7})
+    await flush()
+    expect(warnings()).toHaveLength(1)
+    expect(tab.draft).toBe('first')
+    expect(count()).toBe(1)
+  })
+
   it('keeps a post-write ledger error separate from pre-registration refusal', async () => {
     const { tab, store, fail, submitId, count, sock } = await routeSetup()
     const sent = store.send(tab.id, 'possibly delivered')
@@ -372,7 +399,8 @@ describe('routed operation recovery', () => {
     tab.draft = 'newer'
     await fail(Methods.SessionSubmit, 'unknown', 'reconciliation_required')
     expect(await sent).toBe(false)
-    expect(tab.draft).toBe('newer')
+    expect(tab.draft).toBe('possibly delivered')
+    store.setDraft(tab.id, 'newer')
     expect(tab.receipt?.operationId).toBe(operationId)
     sock().event('session.operationChanged', { logicalId: 'L', operationId, state: 'accepted', seq: 5 })
     await flush()
@@ -397,7 +425,7 @@ describe('routed operation recovery', () => {
   })
 
   it.each(['timeout','not_found','backend'])('sends a fresh input independently of an old receipt lookup (%s)', async outcome => {
-    const {store,tab,reply,fail,submitId,pending,sock} = await routeSetup()
+    const {store,tab,reply,fail,submitId,pending,sock,ui} = await routeSetup()
     const first = store.send(tab.id,'old body')
     const old = submitId()
     await fail(Methods.SessionSubmit,'unknown')
@@ -409,14 +437,15 @@ describe('routed operation recovery', () => {
     expect(await sent).toBe(true)
     if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(46_000)
     else await fail(Methods.OperationsGet,outcome)
+    if (outcome === 'not_found') expect(ui.ui.toasts).toHaveLength(1)
+    else expect(ui.ui.toasts.at(-1)?.text).toMatch(/Receipt unavailable|回执不可用/)
     expect(sock().sent.filter(f=>f.method===Methods.SessionSubmit).map(f=>(f.params as {text:string}).text)).toEqual(['old body','new body'])
     expect(tab.draft).toBe('')
   })
 
-  it.each(['timeout','unknown'])('offers a read-only receipt check for an own submit with no reply or event (%s)', async outcome => {
-    const {tab,store,reply,fail,submitId,pending,count,sock} = await routeSetup()
+  it.each(['timeout','unknown'])('warns once without a receipt control for an own submit with no reply or event (%s)', async outcome => {
+    const {tab,store,reply,fail,submitId,pending,count,sock,ui} = await routeSetup()
     const w = await mountRouteStatus(tab)
-    const checks = () => w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))
     try {
       const sent = store.send(tab.id,'body')
       const id = submitId()
@@ -430,20 +459,21 @@ describe('routed operation recovery', () => {
       expect(store.pendingOperations(tab)).toEqual([]) // local receipt is not membership
       expect(tab.pendingIds?.has(id)).toBeFalsy()
       expect(pending(Methods.OperationsGet)).toBeUndefined() // no automatic poll
-      expect(w.text()).toContain(id)
-      expect(w.text()).not.toMatch(/Acknowledge|确认知悉|Retrieve input|取回输入/)
-      expect(checks()).toHaveLength(1)
-      // Another session's receipt is never shown here.
-      const own = tab.receipt!
-      tab.receipt = {...own,logicalId:'OTHER'}
+      expect(w.text()).toBe('')
+      expect(w.find('button').exists()).toBe(false)
+      expect(tab.draft).toBe('body')
+      expect(ui.ui.toasts).toHaveLength(1)
+      expect(ui.ui.toasts[0].text).toMatch(/Delivery unknown · draft restored · not retried|送达情况未知 · 草稿已恢复 · 未重发/)
+      const op = {operationId:id,logicalId:'L',state:'unknown',seq:1}
+      sock().event('session.operationChanged',op)
+      const read = store.queryReceipt(tab,id)
+      await reply(Methods.OperationsGet,op)
+      await read
+      sock().event('session.operationChanged',{...op,state:'acknowledged',seq:2})
       await flush()
-      expect(checks()).toHaveLength(0)
-      tab.receipt = own
-      await flush()
-      await checks()[0].trigger('click')
-      expect(pending(Methods.OperationsGet)?.params).toEqual({operationId:id})
-      await reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state:'completed',seq:3})
-      await flush()
+      expect(ui.ui.toasts).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(ui.ui.toasts).toHaveLength(0)
       expect(w.text()).toBe('')
       expect(tab.receipt).toBeUndefined()
       expect(count()).toBe(1)
@@ -451,32 +481,57 @@ describe('routed operation recovery', () => {
     } finally { w.unmount() }
   })
 
-  it('keeps lookup misses read-only and retires an unlisted submit on an authoritative snapshot', async () => {
-    const {tab,store,reply,fail,submitId,count} = await routeSetup()
+  it.each(['close','disconnect'])('restores the in-flight draft on %s before the submitting view goes away', async action => {
+    const {store,tab,connection,sock,count,ui} = await routeSetup()
+    const composer = await import('@/features/composer/state')
+    composer.installComposerState()
+    const images = [{mimeType:'image/png',data:'AAAA'}]
+    const sent = store.send(tab.id,'original',{images})
+    const first = sock()
+    expect(count()).toBe(1)
+    if (action === 'close') store.closeSession(tab.id)
+    else connection.disconnect()
+    expect(ui.ui.toasts.filter(n => /Delivery unknown|送达情况未知/.test(n.text))).toHaveLength(1)
+    if (action === 'disconnect') await startTestDaemon(connection,sock)
+    else first.drop()
+    expect(await sent).toBe(false)
+    const origin = store.openSession({logicalId:'L',cwd:'/p'})!
+    expect(origin.draft).toBe('original')
+    expect(composer.attachmentsOf(origin.id)).toMatchObject(images)
+    expect(first.methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
+  })
+
+  it('hides lookup misses and retires an unlisted submit on an authoritative snapshot', async () => {
+    const {tab,store,reply,fail,submitId,count,ui} = await routeSetup()
     const w = await mountRouteStatus(tab)
     try {
       const first = store.send(tab.id,'lost')
       const a = submitId()
       await fail(Methods.SessionSubmit,'unknown')
       await first
-      await w.findAll('button').find(b=>/Check receipt|查询回执/.test(b.text()))!.trigger('click')
+      const lookup = store.queryReceipt(tab,a)
       await fail(Methods.OperationsGet,'not_found')
       await flush()
-      expect(tab.missingReceipts?.has(a)).toBe(true)
-      expect(w.findAll('button').filter(b=>/Check receipt|查询回执/.test(b.text()))).toHaveLength(1)
-      expect(w.text()).toMatch(/Receipt missing|未查到回执/)
-      expect(w.text()).not.toMatch(/Retrieve input|取回输入/)
-      // A second unanswered submit; a resubscribe that omits it retires the local row.
+      await lookup
+      expect(tab.receipt).toBeUndefined()
+      expect(w.text()).toBe('')
+      expect(w.find('button').exists()).toBe(false)
+      expect(ui.ui.toasts).toHaveLength(1)
+      // A second unanswered submit gets its own warning, but a resubscribe does not.
       const second = store.send(tab.id,'again')
       await fail(Methods.SessionSubmit,'unknown')
       await second
       await flush()
-      expect(w.text()).toMatch(/Outcome unconfirmed|结果未确认/)
+      expect(w.text()).toBe('')
+      expect(w.text()).not.toContain(a)
       const sync = store.resubscribe(tab)
       await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
       await sync
       await flush()
-      expect(w.text()).not.toMatch(/Outcome unconfirmed|结果未确认/)
+      expect(w.text()).not.toMatch(/Delivery unknown|送达情况未知/)
+      expect(tab.receipt).toBeUndefined()
+      expect(tab.draft).toBe('again')
+      expect(ui.ui.toasts).toHaveLength(2)
       expect(count()).toBe(2)
     } finally { w.unmount() }
   })
@@ -486,7 +541,7 @@ describe('routed operation recovery', () => {
     const {tab,store,reply,submitId,sock} = await routeSetup({pendingOperations:[remote]})
     const w = await mountRouteStatus(tab)
     try {
-      expect(w.text()).toMatch(/Check receipt|查询回执/)
+      expect(w.text()).toBe('')
       const check = store.queryReceipt(tab,remote.operationId)
       const sync = store.resubscribe(tab)
       await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
@@ -666,16 +721,81 @@ describe('routed operation recovery', () => {
     expect(socket.sent.filter(f => f.method === Methods.SessionSubscribe && (f.params as {session:string}).session === 'h')).toHaveLength(2)
   })
 
-  it('acknowledges only the confirmed ID and does not submit',async () => {
-    const op = {operationId:'uncertain',logicalId:'L',state:'unknown'}
-    const {store,tab,reply,count,connection} = await routeSetup({pendingOperations:[op]})
-    tab.receipt = op
-    const ack = store.acknowledgeReceipt(tab,op.operationId,connection.connection.generation)
-    expect((await reply(Methods.OperationsAcknowledge,{...op,state:'acknowledged'})).params).toEqual({operationId:'uncertain'})
-    await ack
+  it('keeps daemon-reported uncertainty internal on a lookup miss', async () => {
+    const op = {operationId:'known',logicalId:'L',state:'unknown',seq:2}
+    const {store,tab,fail,sock,count,ui} = await routeSetup({pendingOperations:[op]})
+    const lookup = store.queryReceipt(tab,op.operationId)
+    await fail(Methods.OperationsGet,'not_found')
+    await lookup
+    expect(store.pendingOperations(tab)).toEqual([op])
+    expect(ui.ui.toasts).toHaveLength(0)
+    expect(sock().methods()).not.toContain(Methods.OperationsAcknowledge)
+    expect(count()).toBe(0)
+  })
+
+  it('restores again on explicit refusal after an unknown event, not on a duplicate', async () => {
+    const {store,tab,fail,sock,submitId,ui,count} = await routeSetup()
+    const sent = store.send(tab.id,'original')
+    const op = {operationId:submitId(),logicalId:'L',state:'unknown',seq:1}
+    sock().event('session.operationChanged',op)
+    expect(tab.draft).toBe('original')
+    store.setDraft(tab.id,'edited after uncertainty')
+    expect(tab.sending).toBe(true)
+    expect(ui.ui.toasts).toHaveLength(1)
+    await fail(Methods.SessionSubmit,'unavailable','not_accepted',undefined,true)
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('original')
+    expect(ui.ui.toasts.at(-1)?.text).toMatch(/draft restored.*not accepted|草稿已恢复.*未被接受/)
+    tab.draft = 'later'
+    sock().event('session.operationChanged',{...op,state:'failed',seq:2,notDelivered:true})
+    expect(tab.draft).toBe('later')
+    expect(ui.ui.toasts).toHaveLength(2)
+    expect(count()).toBe(1)
+  })
+
+  it('warns on a later unknown turn result, but not an ordinary acceptance or background replay', async () => {
+    const {store,tab,reply,sock,submitId,ui,count} = await routeSetup()
+    const sent = store.send(tab.id,'first')
+    const op = {operationId:submitId(),logicalId:'L',state:'accepted',seq:1}
+    await reply(Methods.SessionSubmit,op)
+    expect(await sent).toBe(true)
+    expect(ui.ui.toasts).toHaveLength(0)
+    const unknown = {...op,reason:'terminal_unknown',seq:2}
+    sock().event('session.operationChanged',unknown)
+    expect(ui.ui.toasts).toHaveLength(1)
+    const sync = store.resubscribe(tab)
+    await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r',pendingOperations:[unknown]}))
+    await sync
+    sock().event('session.operationChanged',{...op,state:'acknowledged',seq:3})
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(tab.draft).toBe('')
+    expect(count()).toBe(1)
+  })
+
+  it.each(['unknown','accepted','acknowledged'])('warns once for own %s despite event, reply and settlement races', async state => {
+    const {store,tab,reply,count,sock,submitId,ui} = await routeSetup()
+    const sent = store.send(tab.id,'possibly delivered')
+    const op = {operationId:submitId(),logicalId:'L',state,reason:state==='accepted'?'terminal_unknown':undefined,seq:1}
+    sock().event('session.operationChanged',op)
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(ui.ui.toasts[0].text).toMatch(state === 'accepted'
+      ? /Turn outcome unknown · not retried|轮次结果未知 · 未重发/
+      : /Delivery unknown · draft restored · not retried|送达情况未知 · 草稿已恢复 · 未重发/)
+    expect(tab.draft).toBe(state === 'accepted' ? '' : 'possibly delivered')
+    store.setDraft(tab.id, 'edited')
+    await reply(Methods.SessionSubmit,op)
+    expect(await sent).toBe(state === 'accepted')
+    sock().event('session.operationChanged',op)
+    const lookup = store.queryReceipt(tab,op.operationId)
+    await reply(Methods.OperationsGet,{...op,state:'acknowledged',seq:2})
+    await lookup
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(tab.draft).toBe('edited')
+    expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([])
     expect(tab.receipt).toBeUndefined()
     expect(store.pendingOperations(tab)).toEqual([])
-    expect(count()).toBe(0)
+    expect(sock().methods()).not.toContain(Methods.OperationsAcknowledge)
+    expect(count()).toBe(1)
   })
 
   it('submits the displayed settings during refresh and restores a stale speed refusal without retry', async () => {
@@ -724,16 +844,19 @@ describe('routed operation recovery', () => {
     expect(count()).toBe(1)
   })
 
-  it('does not restore on an opaque submit not_found and lookup miss', async () => {
-    const {tab,store,fail,count,submitId} = await routeSetup()
+  it('restores on an opaque submit error, not again on a lookup miss', async () => {
+    const {tab,store,fail,count,submitId,ui} = await routeSetup()
     const sent = store.send(tab.id,'ambiguous',{images:[{mimeType:'image/png',data:'AAAA'}]})
     const id = submitId()
     await fail(Methods.SessionSubmit,'not_found')
     expect(await sent).toBe(false)
+    expect(tab.draft).toBe('ambiguous')
+    expect((await import('@/stores/attachments')).editorImages[tab.id]).toMatchObject([{mimeType:'image/png',data:'AAAA'}])
+    store.setDraft(tab.id, 'edited')
     await fail(Methods.OperationsGet,'not_found')
-    expect(tab.draft).toBe('')
-    expect((await import('@/stores/attachments')).editorImages[tab.id]).toEqual([])
-    expect(tab.missingReceipts?.has(id)).toBe(true)
+    expect(tab.draft).toBe('edited')
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(tab.receipt).toBeUndefined()
     expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([id])
     expect(count()).toBe(1)
   })
@@ -1069,12 +1192,13 @@ describe('routed operation recovery', () => {
     await fail(Methods.SessionSubmit,'not_found')
     await sent
     await fail(Methods.OperationsGet,'not_found')
-    expect(tab.missingReceipts?.has(id)).toBe(true)
+    expect(tab.receipt).toBeUndefined()
+    expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([id])
     const lookup = store.queryReceipt(tab,id)
     await reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state:'accepted'})
     await lookup
-    expect(tab.missingReceipts?.has(id)).toBe(false)
-    expect(tab.draft).toBe('')
+    expect(tab.operations?.get(id)?.state).toBe('accepted')
+    expect(tab.draft).toBe('original')
     expect((await import('@/stores/submissions')).submissionIds('L')).toEqual([])
   })
 
@@ -1100,7 +1224,8 @@ describe('routed operation recovery', () => {
     const id = submitId()
     await fail(Methods.SessionSubmit,'unknown')
     expect(await sent).toBe(false)
-    expect(tab.draft).toBe('')
+    expect(tab.draft).toBe('original')
+    store.setDraft(tab.id,'')
     store.setDraft(tab.id,'original')
     const check = store.queryReceipt(tab,id)
     await reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state})
@@ -1204,13 +1329,36 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('')
   })
 
-  it.each(['writer_closed','writer_unavailable'])('does not restore an unknown receipt with reason %s',async reason => {
-    const {store,tab,reply,submitId,count} = await routeSetup()
-    const sent = store.send(tab.id,'body',{images:[{mimeType:'image/png',data:'AAAA'}]})
-    await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'unknown',reason})
+  it.each(['writer_closed','writer_unavailable'])('restores an unknown delivery once with attachments: %s', async reason => {
+    const {store,tab,reply,submitId,count,sock,ui} = await routeSetup()
+    const images = [{mimeType:'image/png',data:'AAAA'}]
+    const sent = store.send(tab.id,'body',{images})
+    const op = {operationId:submitId(),logicalId:'L',state:'unknown',reason,seq:1}
+    await reply(Methods.SessionSubmit,op)
     expect(await sent).toBe(false)
-    expect(tab.draft).toBe('')
-    expect((await import('@/stores/attachments')).editorImages[tab.id]).toEqual([])
+    expect(tab.draft).toBe('body')
+    expect((await import('@/stores/attachments')).editorImages[tab.id]).toMatchObject(images)
+    expect(ui.ui.toasts[0].text).toMatch(/Delivery unknown.*draft restored|送达情况未知.*草稿已恢复/)
+    store.setDraft(tab.id, 'newer')
+    sock().event('session.operationChanged',op)
+    sock().event('session.operationChanged',{...op,state:'acknowledged',seq:2})
+    expect(tab.draft).toBe('newer')
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(count()).toBe(1)
+  })
+
+  it('shows a definitive refusal reason only once even if the receipt arrives again', async () => {
+    const {store,tab,fail,submitId,count,sock,ui} = await routeSetup()
+    const sent = store.send(tab.id,'original')
+    const operationId = submitId()
+    await fail(Methods.SessionSubmit,'unavailable','new_refusal','unavailable',true)
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('original')
+    expect(ui.ui.toasts[0].text).toContain('new_refusal')
+    store.setDraft(tab.id,'edited')
+    sock().event('session.operationChanged',{operationId,logicalId:'L',state:'failed',notDelivered:true,reason:'new_refusal'})
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(tab.draft).toBe('edited')
     expect(count()).toBe(1)
   })
 
@@ -1236,13 +1384,15 @@ describe('routed operation recovery', () => {
     }])
   })
 
-  it.each([['new_reason', true], ['not_accepted', false]] as const)('uses delivery proof for submit RPC errors: %s', async (reason, notDelivered) => {
-    const {store, tab, fail, count} = await routeSetup()
+  it.each([['new_reason', true], ['not_accepted', false]] as const)('distinguishes definitive and ambiguous submit errors: %s', async (reason, notDelivered) => {
+    const {store, tab, fail, count, ui} = await routeSetup()
     const sent = store.send(tab.id, 'original')
     store.setDraft(tab.id, 'newer')
     await fail(Methods.SessionSubmit, 'unavailable', reason, undefined, notDelivered)
     expect(await sent).toBe(false)
-    expect(tab.draft).toBe(notDelivered ? 'original' : 'newer')
+    expect(tab.draft).toBe('original')
+    expect(ui.ui.toasts).toHaveLength(1)
+    expect(ui.ui.toasts[0].text).toMatch(notDelivered ? /new_reason/ : /Delivery unknown|送达情况未知/)
     expect(count()).toBe(1)
   })
 
@@ -1508,7 +1658,7 @@ describe('routed operation recovery', () => {
       sock().event('session.operationChanged', { ...op, state:'unknown', seq:2 })
       await flush()
       expect(view.find(bubble).exists()).toBe(false)
-      expect((await import('@/stores/attachments')).editorImages[tab.id] ?? []).toHaveLength(0)
+      expect((await import('@/stores/attachments')).editorImages[tab.id]).toMatchObject(images)
       expect(sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
       view.unmount()
     })

@@ -242,7 +242,6 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 		e    proto.Error
 		want string
 	}{
-		{request{method: proto.MethodSessionSubmit}, proto.Error{Code: proto.CodeUnknown, Message: "lost"}, "Input outcome unknown · not resent · alt+r · lost"},
 		{request{method: proto.MethodSessionNew}, proto.Error{Code: "internal", Message: "boom"}, "Creating the session failed (internal): boom · draft restored"},
 		{request{method: proto.MethodSessionDialog}, proto.Error{Code: "internal", Message: "x"}, "Reply failed: x"},
 		{request{method: proto.MethodSessionOpen}, proto.Error{Code: "internal", Message: "x"}, "Opening the session failed (internal): x"},
@@ -254,13 +253,18 @@ func TestRequestFailuresFollowLanguage(t *testing.T) {
 		m.failed(c.r, nil, &e)
 		require.Thatf(t, m.toast.text == c.want, "%s: %q", c.r.method, m.toast.text)
 	}
+	submit := func() {
+		r := m.submitStep(m.cur, &echo{draft: "body"}).r
+		m.failed(r, m.cur, &proto.Error{Code: proto.CodeUnknown, Message: "lost"})
+	}
+	submit()
+	require.That(t, m.toast.text == "Delivery unknown · draft restored · not resent", m.toast.text)
 	e := proto.Error{Code: proto.CodeBusy}
 	m.failed(request{method: proto.MethodSessionsDelete, session: "s", file: "/project/session.jsonl"}, nil, &e)
 	require.That(t, m.top() == nil && m.toast.text == "Session busy. Wait for it to finish or stop it separately, then retry deletion.", m.toast.text)
 	noHan(t, "busy delete", m.toast.text)
 
 	m.setLanguage(i18n.Chinese)
-	e = proto.Error{Code: "internal", Message: "boom"}
-	m.failed(request{method: proto.MethodSessionSubmit}, nil, &e)
-	require.That(t, m.toast.text == "输入结果未知 · 未自动重发 · alt+r · boom", m.toast.text)
+	submit()
+	require.That(t, m.toast.text == "送达情况未知 · 草稿已恢复 · 未自动重发", m.toast.text)
 }

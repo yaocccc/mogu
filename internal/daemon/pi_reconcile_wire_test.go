@@ -104,9 +104,14 @@ func TestReconcileRoutedPi(t *testing.T) {
 				}
 				if negative {
 					submit := proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: "after", Text: "blocked"}
-					er := e.w.wait(e.w.send(proto.MethodSessionSubmit, submit), nil)
-					require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.NotDelivered && er.Reason == "reconciliation_required", er)
-					e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: submit.OperationID})
+					var refused proto.OperationStatus
+					er := e.w.wait(e.w.send(proto.MethodSessionSubmit, submit), &refused)
+					if mode == "replaced" {
+						require.That(t, er != nil && er.Code == proto.CodeNotFound && er.NotDelivered, er)
+						e.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: submit.OperationID})
+					} else {
+						require.That(t, er == nil && refused.State == "failed" && refused.NotDelivered && refused.Reason == "writer_unavailable", er, refused)
+					}
 					op = e.op("before")
 					require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 					e.requirePiInputs(t, "warm", msg)

@@ -164,7 +164,7 @@ func (m *Model) disconnected() tea.Cmd {
 
 // dropConnection closes the connection and forgets what its replies would
 // have answered: from here on every message of it is stale (generation).
-// An unacknowledged send is kept apart from subsequent typing.
+// Restore unconfirmed input once and keep its ID for read-only reconciliation.
 func (m *Model) dropConnection() {
 	if m.conn != nil {
 		m.conn.Close()
@@ -183,8 +183,7 @@ func (m *Model) dropConnection() {
 	}
 	m.answered = map[string]bool{}
 	m.namedDisconnected()
-	uncertain, forking, plugin := false, false, false
-	restoredCurrent := false
+	forking, plugin := false, false
 	for _, t := range m.tabs {
 		if r := t.pendingPlugin; r != nil && t.finishPlugin(*r) {
 			plugin = true
@@ -197,10 +196,7 @@ func (m *Model) dropConnection() {
 		t.footer = footerPanel{}
 		t.deferred = nil
 		if t.sending && t.sendingOp == "" {
-			restoredCurrent = restoredCurrent || t == m.cur
 			m.notifyDraft(t, levelWarning, m.tr("Disconnected before submission · draft restored, review and send manually", "提交前断线 · 草稿已恢复，请确认后手动发送"))
-		} else if t.sending {
-			uncertain = true
 		}
 		t.ready = false
 		m.syncOwner(t)
@@ -215,12 +211,6 @@ func (m *Model) dropConnection() {
 	if m.treeCreate != nil {
 		m.treeCreate = nil
 		m.treeUnknown()
-	} else if uncertain && !restoredCurrent {
-		msg := m.tr("Disconnected before receipt · not resent", "回执前断线 · 未自动重发")
-		if m.canReviewReceipts(m.cur) {
-			msg += " · " + m.keyLabel("mogu.session.pending")
-		}
-		m.warn(msg)
 	} else if forking {
 		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))
 	} else if plugin {

@@ -5,8 +5,8 @@ import { timeOf } from '@/lib/working'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
-import { forgetSubmission, keepSubmission, submissionIds, resolveSubmission, restoreInput } from './submissions'
-import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, identity, matchesSession, newOperationId, noUsableModels, routeOwner, submissionRoute, uncertain } from './routes'
+import { forgetSubmission, keepSubmission, submissionIds, resolveSubmission, restoreInput, restoreUnconfirmed } from './submissions'
+import { advances, terminal, routeLabel, checkModelHost, chooseModel, identity, matchesSession, newOperationId, noUsableModels, routeOwner, submissionRoute, uncertain } from './routes'
 import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
@@ -40,8 +40,8 @@ const VIEWS_KEY = 'views:v3'
  * mismatched item resubscribes. A handle the daemon no longer knows
  * (not_found, daemon restart) is reopened by logical ID; a session that was never
  * saved is gone, and its unsent text moves to the project's New session.
- * A send whose outcome is unknown is never retried: the text goes back into
- * the draft.
+ * Unknown delivery and definite refusal both restore the local draft.
+ * Neither triggers a retry.
  *
  * Background subscriptions: a session keeps its subscription after the user
  * looks elsewhere while it runs, waits for an answer, has a message on its
@@ -71,7 +71,6 @@ export interface Tab {
   operations?: Map<string, OperationStatus>
   /** Current membership is distinct from the per-ID receipt high-water marks. */
   pendingIds?: Set<string>
-  missingReceipts?: Set<string>
   /** In-memory only: detached from the single New session draft slot. */
   isolated?: boolean
   /** Destination backend pinned by explicit session.handoff before session creation. */
@@ -153,6 +152,8 @@ interface Runtime {
   openToken: number
   creatingImages?: Image[]
   submittingId?: string
+  /** Only this view's live sends can produce an uncertainty notice, once. */
+  awaitingOutcome: Set<string>
   receiptReads?: Map<string, number>
   commandOwners?: Map<string, string>
 
@@ -165,7 +166,7 @@ const runtime = new Map<string, Runtime>()
 function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
-    r = { openToken: 0, leftAt: 0, calmSince: 0 }
+    r = { openToken: 0, leftAt: 0, calmSince: 0, awaitingOutcome: new Set() }
     runtime.set(tab.id, r)
   }
   return r
@@ -355,7 +356,7 @@ export function closeSession(id: string): void {
   const tab = getTab(id)
   if (!tab || isDraft(tab)) return
   if (sessions.activeId === id) sessions.activeId = ''
-  preserveCreatingImages(tab)
+  preserveSendingInput(tab)
   const key = identity(tab)
   if (key) {
     const data = savedDraft(tab, previousViews?.drafts[key])
@@ -591,7 +592,7 @@ function removeTab(id: string): void {
  * which is viewed instead when the session was.
  */
 function retire(tab: Tab): void {
-  preserveCreatingImages(tab)
+  preserveSendingInput(tab)
   const text = [tab.pending, tab.draft].filter((x) => x.trim()).join('\n')
   const cwd = tab.cwd || chatCwd()
   const handoff = !!(tab.pendingHandoff || tab.handoff)
@@ -1053,7 +1054,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     if (!patch || patch.meta) {
       const rows = (m.pendingOperations ?? []).filter(op => matchesSession(op, m.logicalId!))
       tab.pendingIds = new Set(rows.map(op => op.operationId))
-      for (const op of rows) mergeOperation(tab, op, false)
+      for (const op of rows) mergeOperation(tab, op, 'read')
       if (tab.receipt && !tab.pendingIds.has(tab.receipt.operationId) && rt(tab).submittingId !== tab.receipt.operationId) tab.receipt = undefined
       reconcileEchoes(tab, previous)
       pruneOperations(tab)
@@ -1112,7 +1113,7 @@ function sendFailed(tab: Tab, text: string, e: unknown, images?: Image[], handof
   if (e instanceof MoguError && (e.code !== Codes.Unknown || e.notDelivered)) {
     toast('warning', e.reason === 'reconciliation_required'
       ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
-      : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
+      : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (failureLabel(e.reason) ?? routeLabel(e.reason || errorMessage(e))))
   } else if (errorCode(e) === Codes.Unknown) {
     toast('error', t('Session creation unconfirmed · input not submitted, draft restored · ', '创建会话结果未知 · 输入未提交，草稿已恢复 · ') + errorMessage(e))
   } else {
@@ -1188,6 +1189,7 @@ function pruneOperations(tab: Tab, latest?: string) {
     if (id === latest || pending?.has(id) || tab.receipt?.operationId === id || r.submittingId === id || r.receiptReads?.has(id)) continue
     if (uncertain(op) || (!terminal(op) && op.state !== 'accepted')) continue
     known.delete(id)
+    r.awaitingOutcome.delete(id)
     if (known.size <= live + 64) break
   }
 }
@@ -1206,9 +1208,17 @@ function pinReceipt(tab: Tab, id: string) {
   }
 }
 
-function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) {
+function warnUnknown(tab: Tab, id: string, delivered = false) {
+  if (!rt(tab).awaitingOutcome.delete(id)) return
+  if (!delivered && restoreUnconfirmed(tab, id)) {
+    toast('warning', t('Delivery unknown · draft restored · not retried', '送达情况未知 · 草稿已恢复 · 未重发'))
+  } else {
+    toast('warning', t('Turn outcome unknown · not retried', '轮次结果未知 · 未重发'))
+  }
+}
+
+function mergeOperation(tab: Tab, op: OperationStatus, source: 'read' | 'event' | 'submit', updateMembership = source !== 'read') {
   if (tab.logicalId && !matchesSession(op, tab.logicalId)) return
-  tab.missingReceipts?.delete(op.operationId)
   const known = tab.operations ??= new Map()
   const own = tab.receipt?.operationId === op.operationId
   // A local placeholder precedes registration and isn't a daemon receipt.
@@ -1221,19 +1231,28 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   else if (newer && updateMembership && (!seen || seen.state !== op.state || (op.seq && seen.seq !== op.seq) || seen.reason !== op.reason)) {
     (tab.pendingIds ??= new Set()).add(op.operationId)
   }
+  if (current.state === 'acknowledged' || current.state === 'unknown' || current.reason === 'terminal_unknown') {
+    warnUnknown(tab, op.operationId, current.state === 'accepted' || current.reason === 'terminal_unknown')
+  }
   if (!newer) return previous
   if (!op.seq && previous?.seq) op = {...op, seq:previous.seq}
   known.set(op.operationId, op)
   if (own) tab.receipt = terminal(op) ? undefined : op
   if (terminal(op) || op.state === 'unknown') reconcileEchoes(tab)
-  resolveSubmission(tab, op)
+  const restored = resolveSubmission(tab, op)
+  if (terminal(op)) rt(tab).awaitingOutcome.delete(op.operationId)
   pruneOperations(tab, op.operationId)
-  if (op.state === 'failed') toast('warning', failureMessage(op.reason))
+  if (op.state === 'failed') {
+    if (restored) toast('warning', failureMessage(op.reason) + t(' · draft restored', ' · 草稿已恢复'))
+    else if (!op.notDelivered && source !== 'read' && previous?.state !== 'failed') toast('warning', failureMessage(op.reason))
+  }
   return op
 }
 
 const failureLabel = messages({
   not_accepted: ['Input was not accepted.', '输入未被接受。'],
+  writer_busy: ['The backend is busy.', '后端正忙。'],
+  writer_unavailable: ['The backend is unavailable.', '后端不可用。'],
   interrupted: ['Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）'],
   turn_failed: ['Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）'],
   unsupported_images: ['Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。'],
@@ -1246,6 +1265,7 @@ const failureLabel = messages({
 })
 
 function failureMessage(reason?: string) {
+  if (!reason) return t('Operation failed without a reason.', '操作失败，未提供失败原因。')
   return failureLabel(reason) ?? t('Operation failed: ', '操作失败：') + routeLabel(reason)
 }
 
@@ -1259,35 +1279,6 @@ export function pendingOperations(tab: Tab) {
   return [...pending.values()]
 }
 
-// This view's own unconfirmed submit that the daemon has not listed (no reply
-// or event). It is not membership: only a read-only lookup may be offered.
-export function unlistedReceipt(tab: Tab) {
-  const r = tab.receipt
-  if (!r || !tab.logicalId || tab.sending || rt(tab).submittingId === r.operationId) return
-  if (!matchesSession(r, tab.logicalId) || terminal(r) || !uncertain(r)) return
-  if (tab.pendingIds?.has(r.operationId) || tab.missingReceipts?.has(r.operationId)) return
-  const known = tab.operations?.get(r.operationId)
-  return known && terminal(known) ? undefined : r
-}
-
-// Only the explicitly confirmed ID on the same connection may be acknowledged.
-// No send or creation is chained to this administrative receipt.
-export async function acknowledgeReceipt(tab: Tab, id: string, generation: number) {
-  const match = () => generation === connection.generation && getTab(tab.id) === tab && isOpen()
-  if (!match() || (tab.receipt?.operationId === id && tab.receipt.state === 'acknowledged')) return
-  const op = pendingOperations(tab).find(o => o?.operationId === id && canAcknowledge(o))
-  if (!op || (tab.logicalId && !matchesSession(op, tab.logicalId))) return
-  const unpin = pinReceipt(tab, id)
-  try {
-    const result = await call(Methods.OperationsAcknowledge, { operationId:id })
-    if (!match() || result.operationId !== id || result.logicalId !== op.logicalId || result.state !== 'acknowledged') return
-    if (mergeOperation(tab, result)?.state !== 'acknowledged') return
-    persist()
-    toast('info', t('Waiting ended; you can send once native history is verified', '已结束等待；原生历史通过核验后即可继续发送'))
-  } catch (e) { if (match()) toast('warning', routeLabel(errorMessage(e))) }
-  finally { unpin() }
-}
-
 export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
   const gen = connection.generation
   if (!id) return
@@ -1297,20 +1288,18 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
   try {
     const op = await call(Methods.OperationsGet, { operationId: id })
     if (!match() || op.operationId !== id) return
-    mergeOperation(tab, op, false) // a lookup settles a body; it is not a pending list
+    mergeOperation(tab, op, 'read') // a lookup settles a body; it is not a pending list
     persist()
   } catch (e) {
     if (!match()) return
     if (errorCode(e) === Codes.NotFound) {
       // A read may finish before the in-flight submit even registers.
       if (rt(tab).submittingId === id || before !== tab.operations?.get(id)) return
+      // A lookup miss cannot override a daemon-reported pending operation.
+      if (tab.pendingIds?.has(id) || (before && uncertain(before))) return
       if (tab.receipt?.operationId === id) tab.receipt = undefined
       tab.echoes.delete(id)
-      tab.pendingIds?.delete(id)
-      // A lookup miss proves neither delivery nor rejection.
-      if (tab.logicalId && submissionIds(tab.logicalId).includes(id)) {
-        (tab.missingReceipts ??= new Set()).add(id)
-      }
+      // A lookup miss proves neither delivery nor rejection. Keep the saved input.
       persist()
     } else toast('warning', t('Receipt unavailable: ', '回执不可用：') + routeLabel(errorMessage(e)))
   } finally { unpin() }
@@ -1336,11 +1325,17 @@ async function createSessionForTab(tab: Tab, routeId: string, thinking: string |
   persist()
 }
 
-// If the editor goes away during creation or subscription, the input has
-// not been submitted. Preserve its attachments under the same key as its text.
-function preserveCreatingImages(tab: Tab) {
-  const images = rt(tab).creatingImages
-  if (images) updateImages(tab, images)
+// Once the view is gone the pending RPC cannot update its editor. Recover
+// before saving the draft, while it still belongs to the original daemon.
+function preserveSendingInput(tab: Tab) {
+  const { creatingImages, submittingId } = rt(tab)
+  if (creatingImages) updateImages(tab, creatingImages)
+  if (submittingId) lostSubmitReply(tab, submittingId)
+}
+
+function lostSubmitReply(tab: Tab, id: string) {
+  const known = tab.operations?.get(id)
+  if (!known || known.state === 'registered' || uncertain(known)) warnUnknown(tab, id)
 }
 
 async function submitOperation(tab: Tab, text: string, handoff: boolean,
@@ -1377,6 +1372,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
     tab.receipt = { operationId, logicalId: m.logicalId, routeId, thinking, state: 'send_attempting' }
     submitted = operationId
     rt(tab).submittingId = operationId
+    rt(tab).awaitingOutcome.add(operationId)
     // Idle submits supersede the previous prompt. Injections share a live turn.
     if (!m.busy) tab.echoes.clear()
     tab.echoes.set(operationId, { text, images, submitted: true, runId })
@@ -1391,9 +1387,8 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
-    const latest = mergeOperation(tab, op, membership === tab.pendingIds)
+    const latest = mergeOperation(tab, op, 'submit', membership === tab.pendingIds)
     const admitted = !!latest && ['accepted','completed','send_attempting'].includes(latest.state)
-    if (latest && latest.state !== 'send_attempting' && uncertain(latest)) toast('warning', t('Outcome unconfirmed · not retried', '结果未确认 · 未重发'))
     tab.pending = ''
     delete tab.pendingHandoff
     tab.sending = false
@@ -1410,7 +1405,10 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
       tab.echoes.delete(operationId)
       const rejected = attempting && e instanceof MoguError &&
         (e.local ? e.code === LocalCodes.NotConnected : e.notDelivered === true)
-      if (rejected && !tab.operations?.has(submitted)) {
+      const known = tab.operations?.get(submitted)
+      if (rejected && (!known || (!terminal(known) && known.state !== 'accepted'))) {
+        rt(tab).awaitingOutcome.delete(submitted)
+        tab.pendingIds?.delete(submitted)
         tab.receipt = undefined
         forgetSubmission(submitted)
         sendFailed(tab, text, e, originals, handoff)
@@ -1419,8 +1417,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
         delete tab.pendingHandoff
         tab.sending = false
         if (e instanceof MoguError && !e.local && e.code !== Codes.Unknown && tab.receipt?.operationId === submitted) void queryReceipt(tab,submitted)
-        if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
-          toast('warning', t('Submit reply unavailable · input held for receipt check, not retried', '未收到提交应答 · 输入待核对回执，未重发'))
+        lostSubmitReply(tab, submitted)
       } else {
         sendFailed(tab, text, e, originals, handoff)
       }
@@ -1436,7 +1433,9 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
 }
 
 function activeOperationId(tab: Tab) {
-  const all = pendingOperations(tab)
+  // Exclude ended turns reported by this snapshot, not a conflicting local copy.
+  const ended = new Set(tab.snapshot?.meta.pendingOperations?.filter(op => op.reason === 'terminal_unknown').map(op => op.operationId))
+  const all = pendingOperations(tab).filter(op => !ended.has(op.operationId))
   const hasAccepted = all.some(op => op.state === 'accepted')
   const active = all.filter(
     op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId) && !hasAccepted),
@@ -1666,7 +1665,7 @@ export const installSessionStore = once(() => {
     const tab = tabByLogicalId(op.logicalId)
       || sessions.tabs.find(x => x.operations?.has(op.operationId))
     if (!tab) return
-    mergeOperation(tab, op)
+    mergeOperation(tab, op, 'event')
   })
   onEvent(Events.SessionPatch, onPatch)
   onEvent(Events.SessionClosed, (v) => {
@@ -1752,7 +1751,7 @@ export const installSessionStore = once(() => {
   onLeave(() => {
     clearTimeout(timer)
     if (connection.url) {
-      for (const tab of sessions.tabs) preserveCreatingImages(tab)
+      for (const tab of sessions.tabs) preserveSendingInput(tab)
       parkDrafts()
     }
     persist()

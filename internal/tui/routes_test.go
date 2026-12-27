@@ -502,7 +502,7 @@ func TestTUIRouteSelectionAndUncertainAttachment(t *testing.T) {
 	expect(t, d, proto.MethodSessionSubmit, &submit)
 	require.Thatf(t, submit.OperationID != "" && submit.RouteID == "A" && len(submit.Images) == 1 && submit.Images[0].Data == "AQID" && submit.Thinking == "high", "bad submit %+v", submit)
 	body := x.uncertain[submit.OperationID]
-	require.That(t, x.editor.Value() == "" && len(x.images) == 0 && body.draft == "draft [image1]" && len(body.images) == 1, "unknown lost or resent input")
+	require.That(t, x.editor.Value() == "draft [image1]" && len(x.images) == 1 && x.images[0].Data == "AQID" && body.draft == "draft [image1]" && len(body.images) == 1, "unknown lost original input")
 	d.on(proto.MethodOperationsGet, fixedReply(proto.OperationStatus{OperationID: submit.OperationID, LogicalID: "logical", State: "unknown"}, nil))
 	drain(t, m, m.queryOperations(x, true))
 	var ref proto.OperationRef

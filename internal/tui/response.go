@@ -16,7 +16,7 @@ import (
 
 func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bool) (tea.Cmd, error) {
 	switch r.method {
-	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit:
+	case proto.MethodOperationsGet, proto.MethodSessionSubmit:
 		return m.operationReply(r, t, res, staleSubmit)
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
@@ -145,15 +145,12 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		return nil, nil
 	}
 	v = t.orderedStatus(v)
+	// A first uncertainty notice takes precedence over the raw lookup result.
+	before := m.toast
 	if cmd := m.operationUpdate(t, v); cmd != nil {
 		return cmd, nil
 	}
-	if staleSubmit || r.method == proto.MethodOperationsGet && r.action != actInspectReceipt {
-		return nil, nil
-	}
-	// Pending hints live in extraLines, so replacement meta can remove
-	// them immediately. Only an explicit query needs a status toast.
-	if !m.receiptNotice(v) && (r.method == proto.MethodOperationsAcknowledge || r.method == proto.MethodOperationsGet) {
+	if !staleSubmit && r.method == proto.MethodOperationsGet && r.action == actInspectReceipt && !v.NotDelivered && m.toast == before {
 		m.notice(line(v.State) + " · " + line(v.Reason) + " · " + line(v.OperationID))
 	}
 	return nil, nil
@@ -239,9 +236,6 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	if t != nil && r.method == proto.MethodSessionNew {
 		m.releaseCreation(t)
 	}
-	if t != nil && r.method == proto.MethodSessionSubmit && e.NotDelivered {
-		delete(t.operations, r.op)
-	}
 	lost := t != nil && e.Code == proto.CodeNotFound && r.session != "" && t.session == r.session
 	switch {
 	case r.method == proto.MethodSessionHistory || r.method == proto.MethodSessionItemChunk:
@@ -254,12 +248,14 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			}
 		}
 	case r.method == proto.MethodOperationsGet:
-		// A lookup failure says nothing about delivery or permission to
-		// submit new input. Keep held text separate from the current draft.
-		if t != nil && t.operations[r.op].State == "" {
-			m.holdOperation(t, r.op)
+		// A lookup miss is not proof of non-delivery. Retain the body
+		// for a later receipt without disturbing the current editor.
+		if t != nil && r.op != t.sendingOp {
+			if state := t.operations[r.op].State; state == "" || state == "submitting" {
+				t.holdReceipt(r.op)
+			}
 		}
-		if r.action == actInspectReceipt {
+		if r.action == actInspectReceipt && e.Code != proto.CodeNotFound {
 			m.warn(m.tr("Receipt unavailable · ", "回执不可用 · ") + line(r.op) + ": " + line(e.Message))
 		}
 	case r.method == proto.MethodSessionToolView:
@@ -372,20 +368,30 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	return nil
 }
 
-func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
-	// A second submit can still be awaiting admission when the first
-	// one moves this tab. Restore only the rejected input by operation ID.
-	if body, held := t.unsent[op]; held {
-		t.removeEcho(op)
-		if e.NotDelivered {
-			t.restoreInput(body.draft, body.images, body.handoff)
-			delete(t.unsent, op)
-			delete(t.operations, op)
-			m.warn(m.unsentWarning(t, e.Reason))
-		} else {
-			m.holdOperation(t, op)
-		}
+// A refusal may race an unknown event or arrive after the editor has
+// moved on. Consume only this operation's still-restorable input.
+func (t *tab) takeRejectedInput(op string) (echo, bool) {
+	body, ok := t.unsent[op]
+	if !ok {
+		body, ok = t.uncertain[op]
 	}
+	if ok {
+		delete(t.unsent, op)
+		delete(t.uncertain, op)
+		delete(t.operations, op)
+		delete(t.awaitingOutcome, op)
+	}
+	return body, ok
+}
+
+func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
+	if !e.NotDelivered {
+		m.holdOperation(t, op)
+	} else if body, ok := t.takeRejectedInput(op); ok {
+		t.restoreInput(body.draft, body.images, body.handoff)
+		m.warn(m.unsentWarning(t, cmp.Or(e.Reason, e.Message, e.Code)))
+	}
+	t.removeEcho(op)
 }
 
 func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd {
@@ -396,7 +402,7 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 			m.holdOperation(t, r.op)
 			t.removeEcho(r.op)
 		}
-		return m.warn(m.tr("Input outcome unknown · not resent · ", "输入结果未知 · 未自动重发 · ") + m.keyLabel("mogu.session.pending") + " · " + line(e.Reason+" "+e.Message))
+		return nil
 	}
 	if t != nil {
 		draft, images, handoff := r.draft, []view.Image(nil), false
@@ -405,13 +411,12 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		}
 		if r.method == proto.MethodSessionSubmit {
 			// An earlier receipt may already have consumed this body.
-			held, ok := t.unsent[r.op]
+			held, ok := t.takeRejectedInput(r.op)
 			if !ok {
 				t.sending = false
 				return nil
 			}
 			draft, images, handoff = held.draft, held.images, held.handoff
-			delete(t.unsent, r.op)
 		} else if input := t.setupInput(); input != nil {
 			draft, images, handoff = input.draft, input.images, input.handoff
 		}
@@ -427,14 +432,18 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 	if r.method == proto.MethodSessionNew {
 		en, zh = "Creating the session", "新建会话"
 	}
-	if e.Reason == "unsupported_images" || e.Reason == "unsupported_thinking" {
-		return notify(levelWarning, m.unsentWarning(t, e.Reason))
+	if r.method == proto.MethodSessionSubmit || e.Reason == "unsupported_images" || e.Reason == "unsupported_thinking" {
+		cmd := notify(levelWarning, m.unsentWarning(t, cmp.Or(e.Reason, e.Message, e.Code)))
+		if lost {
+			return m.lost(t)
+		}
+		return cmd
 	}
 	if e.Reason == "reconciliation_required" {
 		return notify(levelWarning, m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
 	}
-	if e.Code == proto.CodeUnknown {
-		notify(levelError, m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ")+line(e.Message))
+	if e.Code == proto.CodeUnknown && !e.NotDelivered {
+		notify(levelError, m.tr(en+" result unknown; not retried. Draft restored · ", zh+"结果未知，未自动重发；草稿已恢复 · ")+line(e.Message))
 	} else {
 		notify(levelError, m.tr(en+" failed ("+line(e.Code)+"): "+line(e.Message)+" · draft restored", zh+"失败（"+line(e.Code)+"）："+line(e.Message)+" · 草稿已恢复"))
 	}

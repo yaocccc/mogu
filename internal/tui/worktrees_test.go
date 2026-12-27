@@ -426,7 +426,12 @@ func TestDraftWorktreeHeldInput(t *testing.T) {
 				old.uncertain = held
 			}
 			old.setDraft("later")
+			d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest}))
 			drain(t, m, m.send())
+			if state == "uncertain" {
+				next := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
+				require.That(t, next.Cwd == "/trees/one" && next.ProjectCwd == "/project", next)
+			}
 			noQueuedRequest(t, d)
 			m.setDraftCwd("/other")
 			drain(t, m, m.newDraft())

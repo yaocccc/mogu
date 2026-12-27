@@ -33,9 +33,10 @@ type tab struct {
 	epoch                                         uint64
 	sendingOp                                     string
 	operations                                    map[string]proto.OperationStatus
+	awaitingOutcome                               map[string]bool                  // live sends not yet warned or settled
 	latest                                        map[string]proto.OperationStatus // ordered receipts, including terminal states
 	unsent                                        map[string]echo                  // local only; discarded on native acceptance
-	uncertain                                     map[string]echo                  // only for receipt reconciliation
+	uncertain                                     map[string]echo                  // original inputs retained for late refusals
 	id                                            int                              // local, stable for the client's lifetime
 	session                                       string                           // daemon handle; "" for a draft or while (re)opening
 	file                                          string                           // session file; a lost handle is reopened by it

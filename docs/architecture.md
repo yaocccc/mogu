@@ -100,8 +100,8 @@ Native backends own conversation transcripts; `mogud` never writes transcript bo
 A timeout or writer crash never proves that user input was not delivered:
 
 - Before dispatching, `RegisterOperation` records an idempotency entry keyed by an HMAC-SHA256 `request_digest`.
-- If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` paired with `terminal_unknown`), fencing further writes on that session.
-- Unblocking requires either cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement combined with native idle proof. `mogud` never auto-resends ambiguous prompts.
+- If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` paired with `terminal_unknown`).
+- Releasing the tail fence requires either cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement combined with native idle proof. `mogud` never auto-resends ambiguous prompts.
 
 ### Direct submission and native injection
 

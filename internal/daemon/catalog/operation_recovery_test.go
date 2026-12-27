@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -77,13 +76,13 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 	require.That(t, err == nil && len(pending) == 2 && pending[0].ID == "send_attempting" && pending[1].ID == "accepted", pending, err)
 	another := base
 	another.ID = "new-id"
-	_, _, err = s.RegisterOperation(ctx, another, []byte("private"))
-	require.That(t, errors.Is(err, ErrUnresolved), "unknown should block new writes", err)
-	_, err = s.Operation(ctx, another.ID)
-	require.That(t, errors.Is(err, sql.ErrNoRows), err)
-	// A different logical conversation can still submit while this one is gated.
+	_, fresh, err := s.RegisterOperation(ctx, another, []byte("private"))
+	require.That(t, err == nil && fresh, fresh, err)
+	advanceTestOperation(t, s, another.ID, "registered", "send_attempting", "")
+	_, err = s.AdvanceOperation(ctx, another.ID, "registered", "send_attempting", "", "")
+	require.That(t, errors.Is(err, ErrConflict), "granted the same dispatch twice", err)
 	unrelated := submitted(t, s, "other")
-	_, fresh, err := s.RegisterOperation(ctx, unrelated, []byte("private"))
+	_, fresh, err = s.RegisterOperation(ctx, unrelated, []byte("private"))
 	require.That(t, err == nil && fresh, fresh, err)
 	advanceTestOperation(t, s, ops["accepted"].ID, "accepted", "completed", "")
 	old, err := s.AdvanceOperation(ctx, "send_attempting", "unknown", "acknowledged", "", "")
@@ -92,8 +91,8 @@ func TestMultiBackendSubmitRecovery(t *testing.T) {
 	require.That(t, errors.Is(err, ErrConflict), err)
 	_, fresh, err = s.RegisterOperation(ctx, ops["send_attempting"], []byte("private"))
 	require.That(t, err == nil && !fresh, fresh, err)
-	_, fresh, err = s.RegisterOperation(ctx, another, []byte("private"))
-	require.That(t, errors.Is(err, ErrUnresolved) && !fresh, "acknowledging business uncertainty certified the tail", fresh, err)
+	saved, fresh, err := s.RegisterOperation(ctx, another, []byte("private"))
+	require.That(t, err == nil && !fresh && saved.State == "send_attempting", saved, fresh, err)
 }
 
 func TestMultiBackendOperationCreateLookup(t *testing.T) {

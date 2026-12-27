@@ -1,4 +1,4 @@
-// Only proof of non-delivery may replace the editor. Correlate by daemon,
+// Recover the original editor on uncertainty or refusal. Correlate by daemon,
 // author, logical session and operation ID, never by text or active tab.
 import { updateImages } from './attachments'
 import { connection } from './connection'
@@ -40,11 +40,21 @@ export function restoreInput(tab: Tab, text: string, images?: Image[], handoff?:
   updateImages(tab, images ?? [])
 }
 
+// Only a live local send can report new uncertainty. Retain the original
+// until a definitive receipt arrives; a lookup never submits this draft.
+export function restoreUnconfirmed(tab: Tab, id: string) {
+  const body = memory.get(connection.url)?.get(id)
+  if (!body || !accessible(body) || body.logicalId !== tab.logicalId) return false
+  restoreInput(tab, body.text, body.images, body.handoff)
+  return true
+}
+
 export function resolveSubmission(tab: Tab, op: OperationStatus) {
   const ram = memory.get(connection.url)?.get(op.operationId)
   const body = ram ?? saved()[op.operationId]
   if (!tab.logicalId || !body || !accessible(body) || !matchesSession(op, tab.logicalId) || op.logicalId !== body.logicalId) return
-  if (op.notDelivered === true && (op.state === 'failed' || op.state === 'interrupted_unsent')) {
+  const restored = op.notDelivered === true && (op.state === 'failed' || op.state === 'interrupted_unsent')
+  if (restored) {
     restoreInput(tab, body.text, ram?.images, body.handoff)
     if (op.state === 'interrupted_unsent') {
       toast('warning', t('Daemon restarted · input not sent · draft restored', '服务已重启 · 输入未发送 · 已恢复草稿'))
@@ -53,4 +63,5 @@ export function resolveSubmission(tab: Tab, op: OperationStatus) {
     return
   }
   forgetSubmission(op.operationId)
+  return restored
 }

@@ -100,7 +100,7 @@ func TestEchoSettlesWhenTranscriptShowsMessage(t *testing.T) {
 	require.That(t, len(tb.echoes) == 0, "echo not settled by transcript")
 }
 
-func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
+func TestPromptUncertainDraftRestoredWithoutRetry(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
@@ -112,15 +112,15 @@ func TestPromptUncertainDraftSeparateWithoutRetry(t *testing.T) {
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodSessionSubmit, nil)
 	noRequest(t, d)
-	require.Thatf(t, !tb.sending && len(tb.echoes) == 0 && tb.editor.Value() == "newer" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
-	mustContain(t, m, "结果未知", "未自动重发")
-	require.That(t, m.canReviewReceipts(tb) && tb.editor.Value() == "newer", "unconfirmed input bypassed receipt review")
+	require.Thatf(t, !tb.sending && len(tb.echoes) == 0 && tb.editor.Value() == "draft" && len(tb.uncertain) == 1, "%q", tb.editor.Value())
+	mustContain(t, m, "送达情况未知", "草稿已恢复", "未自动重发")
+	require.That(t, m.canReviewReceipts(tb) && tb.editor.Value() == "draft", "unconfirmed input bypassed receipt review")
 	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeBackend, Message: "nope"}))
 	tb.editor.SetValue("again")
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodSessionSubmit, nil)
 	noRequest(t, d)
-	require.That(t, tb.editor.Value() == "" && len(tb.uncertain) == 2, "ambiguous backend error must not insert or overwrite uncertain input")
+	require.That(t, tb.editor.Value() == "again" && len(tb.uncertain) == 2, "ambiguous backend error did not restore the latest input")
 }
 
 func TestReadOnlyAndFailedSessions(t *testing.T) {
@@ -136,9 +136,10 @@ func TestReadOnlyAndFailedSessions(t *testing.T) {
 		meta.ReadOnly, meta.Phase, meta.Error, meta.Busy = false, proto.PhaseFailed, "pi exited 7", false
 	})
 	mustContain(t, m, "pi exited 7", "stream")
-	// With no transcript the backend error includes the delivery warning.
+	// With no transcript the backend error remains visible without a manual gate.
 	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: tb.snapshot.Revision + 1, Items: &proto.ItemsPatch{Start: 0}}))
-	mustContain(t, m, "pi exited 7", "发送前请核对送达状态和所选路由")
+	mustContain(t, m, "pi exited 7", "后端错误")
+	mustNotContain(t, m, "发送前请核对")
 }
 
 func TestFailedNewSessionShowsError(t *testing.T) {
@@ -414,7 +415,7 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 			m.dropConnection()
 			require.That(t, len(tb.uncertain) == 1, "lost the unconfirmed prompt")
 			require.That(t, !m.canReviewReceipts(tb), "offered offline recovery")
-			require.That(t, tb.editor.Value() == "" && len(tb.images) == 0)
+			require.That(t, tb.editor.Value() == draft && len(tb.images) == 1 && tb.images[0] == imgA, "unrelated history replaced the original input")
 		})
 	}
 }
