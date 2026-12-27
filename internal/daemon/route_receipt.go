@@ -483,22 +483,6 @@ func (h *handle) interruptRouteOperations() error {
 			}
 		}
 	}
-	// Only the send handed to the writer can still supply a turn receipt.
-	// Fence reconciliation without retaining the input.
-	j, w := h.routes.sending, h.routes.writer
-	if j != nil && j.dispatch == dispatchAwaitReceipt &&
-		w != nil && w.ExecutionPolicy().LateTurnReceipt && w.Source().Epoch == h.routes.epoch {
-		h.routes.sending = nil
-		e := h.tryTerminal(j, "unknown", "", "writer_closed")
-		r.acceptedDebt = &acceptedDebt{
-			op: j.op, key: j.member.Key, writer: w, epoch: r.epoch,
-			lateTurnReceipt: true, mode: awaitLateReceipt,
-		}
-		j.respond(statusOf(j.op), e)
-		if e != nil {
-			return e
-		}
-	}
 	// Only this send's uncertain permit requires waiting for readback.
 	// An earlier request's terminal debt must not strand the pending reply.
 	if j := r.sending; j != nil && !r.terminalDebt.pending(j.op.ID, readPermit) {
@@ -509,7 +493,17 @@ func (h *handle) interruptRouteOperations() error {
 			r.sending = nil // Definite non-delivery; any retry owns only metadata.
 		} else {
 			err = h.tryTerminal(j, "unknown", "", "writer_closed")
-			if err == nil {
+			w := r.writer
+			late := j.dispatch == dispatchAwaitReceipt && w != nil &&
+				w.ExecutionPolicy().LateTurnReceipt && w.Source().Epoch == r.epoch
+			if late {
+				// Fence reconciliation until the late ACK even if the write failed.
+				r.acceptedDebt = &acceptedDebt{
+					op: j.op, key: j.member.Key, writer: w, epoch: r.epoch,
+					lateTurnReceipt: true, mode: awaitLateReceipt,
+				}
+			}
+			if err == nil || late {
 				r.sending = nil
 			}
 		}
