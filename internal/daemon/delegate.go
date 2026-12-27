@@ -103,21 +103,21 @@ func (s *Server) agentWorktree(cwd string) (proto.Worktree, error) {
 	return createWorktree(ctx, s.cfg.StateDir, proto.WorktreeCreateParams{Cwd: cwd, Name: "agent-" + strings.ToLower(rand.Text()[:12])})
 }
 
-func (p *peer) agentHandle(id string) (*handle, error) {
-	if h := p.s.recoveryHandle(id); h != nil {
-		return h, nil
-	}
-	if err := p.s.openLogical(p, 1, id); err != nil {
-		return nil, err
-	}
-	if _, err := p.awaitLocal(); err != nil {
-		return nil, err
-	}
-	h := p.s.logicalHandle(id)
+func (p *peer) sendAgentMessage(id, text string, delegatedAt, wakeAfter int64) (any, error) {
+	h := p.s.recoveryHandle(id)
 	if h == nil {
-		return nil, logicalUnavailable("session_closed")
+		if err := p.s.openLogical(p, 1, id); err != nil {
+			return nil, err
+		}
+		if _, err := p.awaitLocal(); err != nil {
+			return nil, err
+		}
+		h = p.s.logicalHandle(id)
+		if h == nil {
+			return nil, logicalUnavailable("session_closed")
+		}
 	}
-	return h, nil
+	return p.submitAgent(h, text, "", "", delegatedAt, wakeAfter)
 }
 
 func (s *Server) messageChild(ctx context.Context, parent string, in agentMessage) (any, error) {
@@ -126,12 +126,7 @@ func (s *Server) messageChild(ctx context.Context, parent string, in agentMessag
 	if err != nil || child.DelegatedBy != parent || strings.TrimSpace(in.Message) == "" {
 		return nil, catalog.ErrOwnership
 	}
-	p := s.localPeer(ctx)
-	h, err := p.agentHandle(child.ID)
-	if err != nil {
-		return nil, err
-	}
-	return p.submitAgent(h, in.Message, "", "", started, 0)
+	return s.localPeer(ctx).sendAgentMessage(child.ID, in.Message, started, 0)
 }
 
 func (s *Server) messageParent(ctx context.Context, child, parent, message string, since int64) (any, error) {
@@ -153,12 +148,7 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 		since = start
 		text = fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
 	}
-	p := s.localPeer(ctx)
-	h, err := p.agentHandle(parent)
-	if err != nil {
-		return nil, err
-	}
-	result, err := p.submitAgent(h, text, "", "", 0, since)
+	result, err := s.localPeer(ctx).sendAgentMessage(parent, text, 0, since)
 	op, _ := result.(proto.OperationStatus)
 	if sender != nil && err == nil && (op.State == "accepted" || op.State == "completed") {
 		digest := reportDigest(message)
@@ -172,9 +162,9 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 	return result, err
 }
 
-func (p *peer) submitAgent(h *handle, text, route, thinking string, delegatedAt, since int64) (any, error) {
-	v := &proto.SubmitParams{OperationID: rand.Text(), Session: h.id, RouteID: route, Thinking: thinking, Text: text}
-	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionSubmit}, submit: v, delegatedAt: delegatedAt, wakeAfter: since}
+func (p *peer) submitAgent(h *handle, text, route, thinking string, delegatedAt, wakeAfter int64) (any, error) {
+	v := &proto.SubmitParams{OperationID: rand.Text(), RouteID: route, Thinking: thinking, Text: text}
+	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionSubmit}, submit: v, delegatedAt: delegatedAt, wakeAfter: wakeAfter}
 	for {
 		result, err := p.callAgent(h, f)
 		ready, wait := result.(chan struct{})
@@ -219,7 +209,7 @@ func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentI
 	if h == nil {
 		return nil, errStaleOperation
 	}
-	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionAbort}, ref: proto.SessionRef{Session: h.id, Operation: op.ID}}
+	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionAbort}, ref: proto.SessionRef{Operation: op.ID}}
 	if _, err := s.localPeer(ctx).callAgent(h, f); err != nil {
 		return nil, err
 	}
