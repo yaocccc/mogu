@@ -67,6 +67,15 @@ func (p *idleProof) Check() error {
 	}
 	return nil
 }
+
+func (p *idleProof) BranchRun(after int64, limit int, verify func(int, string) bool) (driver.TurnOutcome, int64, []int64, error) {
+	stop, stamp, users, err := session.RunEvidence(io.NewSectionReader(p.file, 0, p.selected.Size()), after, limit, verify)
+	if err != nil {
+		return "", 0, nil, driver.ErrHistory
+	}
+	return rpcAssistantOutcome(stop), stamp, users, nil
+}
+
 func (p *idleProof) BranchEvidence() (driver.TurnOutcome, int64, int64, error) {
 	role, stop, stamp, user, err := session.TimedBranchEvidence(io.NewSectionReader(p.file, 0, p.selected.Size()))
 	if err != nil {

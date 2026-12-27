@@ -12,7 +12,25 @@ const idleTurnCandidate = `kind IN ` + submitKinds + ` AND ((stage='accepted' AN
 const turnCandidateSelect = opSelect + ` WHERE logical_id=? AND ` + idleTurnCandidate
 
 func (s *Store) TurnCandidates(ctx context.Context, id string) ([]Operation, error) {
-	return collect(ctx, s.rd, nil, operation, turnCandidateSelect, id)
+	return collect(ctx, s.rd, nil, operation, turnCandidateSelect+` ORDER BY rowid`, id)
+}
+
+const dispatchedNext = `kind='submit:next' AND dispatched_at IS NOT NULL AND stage<>'not_delivered'`
+const branchWindowLimit = 128
+
+// BranchWindow returns possible owners, not permission to settle them. Use
+// the same independent dispatch boundary as ResolveTurn. Settlement and fence
+// removal must not shift slots; legacy rows without dispatch times still
+// compete at their registration time, but cannot displace a dispatched next.
+func (s *Store) BranchWindow(ctx context.Context, id string) ([]Operation, error) {
+	ops, err := collect(ctx, s.rd, nil, operation, opSelect+` WHERE logical_id=? AND kind IN `+submitKinds+`
+		AND stage NOT IN ('not_delivered','interrupted_unsent','registered')
+		AND rowid >= coalesce((SELECT max(rowid) FROM operations WHERE logical_id=? AND `+dispatchedNext+`),0)
+		ORDER BY rowid LIMIT ?`, id, id, branchWindowLimit+1)
+	if err != nil || len(ops) == 0 || len(ops) > branchWindowLimit || ops[0].Intent != "next" {
+		return nil, err // No positive evidence from an orphan or truncated run.
+	}
+	return ops, nil
 }
 
 // ResolveTurn accepts evidence for exactly the persisted receipt and member.
@@ -55,8 +73,8 @@ func (s *Store) ResolveTurn(ctx context.Context, key driver.NativeKey, op Operat
 			// may own it, even when both timestamps fall in the same millisecond.
 			if proof == driver.BranchEvidence {
 				tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM operations
-					WHERE logical_id=? AND kind='submit:next' AND dispatched_at IS NOT NULL
-					AND stage<>'not_delivered' AND rowid>(SELECT rowid FROM operations WHERE operation_id=?))`, op.LogicalID, op.ID)
+					WHERE logical_id=? AND `+dispatchedNext+`
+					AND rowid>(SELECT rowid FROM operations WHERE operation_id=?))`, op.LogicalID, op.ID)
 			}
 			tx.update(`UPDATE operations SET stage=?,error_category=?,updated=? WHERE operation_id=? AND stage='accepted'`, to, reason, time.Now().UnixMilli(), op.ID)
 		}

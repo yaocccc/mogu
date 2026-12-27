@@ -43,11 +43,11 @@ func (m *inspectionMessage) UnmarshalJSON(raw []byte) error {
 // TimedBranchEvidence returns the terminal and nearest user timestamps
 // on this branch. A missing timestamp is not evidence for an earlier user.
 func TimedBranchEvidence(r io.Reader) (role, stop string, terminalMS, userMS int64, err error) {
-	msg, err := inspectBranchReader(r)
+	msg, err := inspectBranchReader(r, nil)
 	return msg.Role, msg.StopReason, int64(msg.Timestamp), int64(msg.nearestUser), err
 }
 
-func inspectBranchReader(src io.Reader) (tail inspectionMessage, err error) {
+func inspectBranchReader(src io.Reader, run *runWindow) (tail inspectionMessage, err error) {
 	const limit = 512 << 20
 	limited := &io.LimitedReader{R: src, N: limit + 1}
 	reader := bufio.NewReaderSize(limited, 64*1024)
@@ -59,6 +59,10 @@ func inspectBranchReader(src io.Reader) (tail inspectionMessage, err error) {
 		ParentID         *string `json:"parentId"`
 		ParentToolCallID string
 		Message          inspectionMessage
+		line             int // physical order for branch-run inspection
+	}
+	topLevel := func(e *inspectionEntry) bool {
+		return e.Type == "message" && e.ParentToolCallID == "" && e.Message.ParentToolCallID == ""
 	}
 	index := map[string]*inspectionEntry{}
 	leaf := ""
@@ -93,6 +97,13 @@ func inspectBranchReader(src io.Reader) (tail inspectionMessage, err error) {
 			if _, exists := index[e.ID]; exists {
 				return tail, fmt.Errorf("duplicate session entry %s", e.ID)
 			}
+			if e.Timestamp > 0 {
+				e.Message.Timestamp = e.Timestamp
+			}
+			if run != nil && topLevel(&e) {
+				e.line = line
+				run.record(line, e.ID, e.Message, record)
+			}
 			index[e.ID], leaf = &e, e.ID
 		}
 	}
@@ -109,9 +120,9 @@ func inspectBranchReader(src io.Reader) (tail inspectionMessage, err error) {
 			return tail, fmt.Errorf("cycle in session parent chain at %s", leaf)
 		}
 		index[leaf] = nil // Mark visited without a second map.
-		if e.Type == "message" && e.ParentToolCallID == "" && e.Message.ParentToolCallID == "" {
-			if e.Timestamp > 0 {
-				e.Message.Timestamp = e.Timestamp
+		if topLevel(e) {
+			if run != nil && !run.visit(e.line, e.ID, e.Message, tail.Role == "") {
+				run = nil // Stop collecting slots, not validating ancestry.
 			}
 			if tail.Role == "" {
 				tail = e.Message
