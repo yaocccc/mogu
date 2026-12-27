@@ -74,12 +74,17 @@ func TestDelegatedOperation(t *testing.T) {
 	require.That(t, errors.Is(err, ErrConflict), err)
 	_, _, err = s.RegisterOperation(ctx, op, payload)
 	require.That(t, errors.Is(err, ErrConflict), err)
-	op.ID, op.Intent, op.Delegated = "second", "steer", true
+	op.ID, op.Delegated = "second", true
 	_, fresh, err = s.RegisterOperation(ctx, op, payload)
 	require.That(t, fresh && err == nil, err)
 	digest := s.Digest([]byte("output"))
 	require.NoError(t, s.SetResultDigest(ctx, op.ID, digest))
-	op.ID, op.Delegated = "user", false
+	op.ID, op.Intent = "injection", "steer"
+	_, fresh, err = s.RegisterOperation(ctx, op, payload)
+	require.That(t, fresh && err == nil, err)
+	injected, err := s.Operation(ctx, op.ID)
+	require.That(t, err == nil && injected.Delegated && injected.Intent == "steer", injected, err)
+	op.ID, op.Intent, op.Delegated = "user", "next", false
 	_, fresh, err = s.RegisterOperation(ctx, op, payload)
 	require.That(t, fresh && err == nil, err)
 	op.Delegated = true

@@ -87,9 +87,10 @@ func (s *Store) SubmitOperation(ctx context.Context, id string) (Operation, erro
 	return operation(s.rd.QueryRowContext(ctx, operationByID+` AND kind IN `+submitKinds, id))
 }
 
-// LastDelegation orders by registration, not possibly late terminal updates.
+// Only a primary dispatch owns a result and can be interrupted. Injected
+// messages share its execution, even when the parent sent the injection.
 func (s *Store) LastDelegation(ctx context.Context, child string) (Operation, error) {
-	return operation(s.rd.QueryRowContext(ctx, opSelect+` WHERE logical_id=? AND delegated=1 ORDER BY rowid DESC LIMIT 1`, child))
+	return operation(s.rd.QueryRowContext(ctx, opSelect+` WHERE logical_id=? AND delegated=1 AND kind='submit:next' ORDER BY rowid DESC LIMIT 1`, child))
 }
 
 // SetResultDigest records the Store.Digest of the delegated result.
