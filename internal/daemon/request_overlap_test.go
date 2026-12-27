@@ -11,7 +11,7 @@ import (
 )
 
 func TestRequestOverlapFailedSteer(t *testing.T) {
-	for _, mode := range []string{"not-written", "unknown", "preflight", "prompt-still-running", "eof"} {
+	for _, mode := range []string{"not-written", "unknown", "preflight", "prompt-still-running", "eof", "eof-debt"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			d := &terminalDriver{Fake: drivertest.New(drivertest.Config{Kind: "agy"}), done: make(chan driver.RequestOutcome, 1)}
@@ -45,12 +45,27 @@ func TestRequestOverlapFailedSteer(t *testing.T) {
 			if mode != "prompt-still-running" {
 				d.done <- out
 				out = <-sub.Done
-				if mode != "eof" {
+				if mode != "eof" && mode != "eof-debt" {
 					h.finishRequest(first, w, out)
 				}
 			}
 			want := "failed"
 			switch mode {
+			case "eof-debt":
+				// EOF sees the first verdict while the second write still has
+				// no verdict. A failed terminal write must not strand its reply.
+				InstallReviewFault(h.s, op.ID, "completed")
+				var replies int
+				second.reply = func(_ any, err error) {
+					require.NoError(t, err)
+					replies++
+				}
+				require.That(t, h.interruptRouteOperations() == catalog.ErrUnresolved)
+				require.That(t, replies == 1 && second.op.State == "unknown" && !second.op.NotDelivered, replies, second.op)
+				h.retryTerminal()
+				saved, err := h.s.index.Operation(ctx, op.ID)
+				require.That(t, err == nil && saved.State == "completed" && replies == 1 && !h.routes.hasDebt() && !h.routes.inFlight(), saved, err)
+				return
 			case "preflight":
 				h.routeNotWritten(second, "preparation_failed")
 			case "unknown":

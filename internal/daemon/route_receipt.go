@@ -499,26 +499,27 @@ func (h *handle) interruptRouteOperations() error {
 			return e
 		}
 	}
-	if h.routes.terminalDebt != nil {
-		return catalog.ErrUnresolved
-	}
-	if j := h.routes.sending; j != nil {
+	// Only this send's uncertain permit requires waiting for readback.
+	// An earlier request's terminal debt must not strand the pending reply.
+	if j := r.sending; j != nil && !r.terminalDebt.pending(j.op.ID, readPermit) {
 		j.endPreflight()
+		var err error
 		if j.op.State != "send_attempting" {
-			// Definite non-delivery before the dispatch permit: delegate
-			// terminal persistence (with commit-lost readback and retry debt)
-			// to writeTerminal so the actor never wedges with a dead sending.
-			e := h.writeTerminal(j, "failed", "", "writer_closed")
-			h.routes.sending = nil
-			j.respond(statusOf(j.op), e)
-			return e
+			err = h.writeTerminal(j, "failed", "", "writer_closed")
+			r.sending = nil // Definite non-delivery; any retry owns only metadata.
+		} else {
+			err = h.advance(j, "unknown", "", "writer_closed")
+			if err == nil {
+				r.sending = nil
+			}
 		}
-		e := h.advance(j, "unknown", "", "writer_closed")
-		j.respond(statusOf(j.op), e)
-		if e != nil {
-			return e
+		j.respond(statusOf(j.op), err)
+		if err != nil {
+			return err
 		}
-		h.routes.sending = nil
+	}
+	if r.terminalDebt != nil {
+		return catalog.ErrUnresolved
 	}
 	return nil
 }
