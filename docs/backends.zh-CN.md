@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | 声明稳定的原生写者语义（`UnkeyedTurns`、`WaitForAbort`、`LateTurnReceipt`、`EOF`、`FenceCleanupFailure`、`RetireUnwatched`）。 |
 | `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | 原生写入尝试完成或被排除后关闭 `written`，在收到 ACK 前为后续写入定序。 |
-| `driver.RequestRunner` | `StartRequest` | [request.go](../internal/daemon/driver/request.go) | 面向请求级终态协议（如 ACP `session/prompt`），将提示词提交等待与长任务终态观察解耦，且绝不把写入 stdin 等同于原生接受。 |
+| `driver.RequestRunner` | `StartRequest` | [request.go](../internal/daemon/driver/request.go) | 面向请求级终态协议（如 ACP `session/prompt`），将提示词提交等待与长任务终态观察解耦，且绝不把写入 stdin 等同于原生接受。若 `Done` 可能先于事件流到达，用 `RequestOutcome.AfterEventSeq` 标记最后成功发出的 `driver.Event.Seq`，不能填原生帧号。 |
 | `driver.IdleChecker` / `driver.BackgroundIdleChecker` | `ConfirmIdle`, `BackgroundIdle` | [execution.go](../internal/daemon/driver/execution.go) | 活跃绑定空闲检查；空闲回收前 `ConfirmRelease` 会同时核验两者，无法确认空闲时保留写者。 |
 | `driver.NextChecker` | `CheckNext` | [execution.go](../internal/daemon/driver/execution.go) | 启动新轮次前只读预检；忙时拒绝，不自动重试。 |
 | `driver.TargetedStopper` | `StopOperation` | [execution.go](../internal/daemon/driver/execution.go) | 将 `StopChecked` 限定到已准入操作或原生轮次 ID；返回 `driver.ErrBusy` 会被控制器映射为 `execution.ErrStaleOperation`。 |
@@ -51,7 +51,7 @@
 
 接入新后端时 `driver.ExecutionPolicy` 的关键选择：
 
-- **轮次关联：** 若原生事件没有稳定回执键，设 `UnkeyedTurns: true`。若同一写者还可自发启动其他轮次，须像 Pi 一样声明 `SpontaneousRuns: true` 并实现 `driver.TurnWatermarker`。提供空闲采样前先发布每条轮次起止事件的 `Seq`，结算须等会话 actor 处理到该序号。出现竞争轮次时撤销结果判断，不撤销受理回执；展示 ID 不证明归属。若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
+- **轮次关联：** 若原生事件没有稳定回执键，设 `UnkeyedTurns: true`。若同一写者还可自发启动其他轮次，须像 Pi 一样声明 `SpontaneousRuns: true` 并实现 `driver.TurnWatermarker`。即使事件有展示 ID，`Receipt.TurnID` 也要留空。收到原生起始帧时，记录最近一条可能触发该轮的主提示写入，将对应操作 ID 放入 `TurnStarted` 的 `Event.AfterPrompt`。它只排除写入前已观察到的运行，不证明受理。提供空闲采样前先发布每条轮次起止事件的 `Seq`，结算须等会话 actor 处理到该序号。出现竞争轮次时撤销结果判断，不撤销受理回执；展示 ID 不证明归属。若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
 - **流结束与清理围栏：** 按需在 `driver.RetainOnEOF`（默认：标记失败并保留槽位）、`driver.ReleaseOnEOF`（Codex：标记失败并在未关闭时释放）和 `driver.FencedReleaseOnEOF`（Pi 与 Antigravity CLI：将 `driver.BindingExited` 并入 EOF 并在清理期间维持围栏）之间选择 `EOF`；若清理失败必须继续围栏槽位，同时设 `FenceCleanupFailure: true`。
 - **预检与回收：** `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。重复 `HistoryStable` 过滤与重开健康写者清除旧错均由 daemon 统一内置处理。
 

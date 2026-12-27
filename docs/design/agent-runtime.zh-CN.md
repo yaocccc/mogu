@@ -37,6 +37,8 @@
 ### Pi：没有稳定回合键
 
 - Linux subreaper 监管单个 RPC 写者，不代理协议流量。追加返回 `queued` 只确认投递，不意味着又启动了一轮无键运行。ACK 前或核验空闲时若先后发生两轮，曾把第二轮结果归给第一条输入。现在区分展示 ID 和回执键，等到会话 actor 处理至写者报告的起止事件序号，不只等管道排空。竞争轮次使结果判断失效，不撤销受理。参见[活写者竞态](../../internal/daemon/controller_pi_wire_test.go)与[缓冲事件](../../internal/daemon/route_watermark_test.go)。
+- [确认设置期间的独立运行](../../internal/daemon/route_refresh_wire_test.go)曾在提示尚未写入时被归给下一次提交。`send_attempting` 不是实际写入边界。现在写者先写不完整的 JSON 前缀，发布本地操作标记，再写右花括号和换行。[读泵](../../internal/daemon/backend/pi/runtime/frames.go)在读入帧时取样，同一批已缓冲但未解码的行也保留该标记。过早的运行、输出和进度快照不能归给本次提示，会话自身的元数据和对话框仍正常处理。
+- **在写入返回后**才发布标记也有问题：对端可在 `Write` 返回前读完整行并启动，导致真实启动事件被过滤。[受控管道](../../internal/daemon/backend/pi/runtime/frames_test.go)在早、晚两种 ACK 时序均复现。限制 `MOGU_CPUS=1` 时，两项投递测试修复前 10 次中有 9 次超时，修复后 10/10 通过。最终方案每个独立提示多一次管道写调用，不增加原生请求，标记不发送给后端。最后一次写调用期间的独立运行或内核中此前未读的输出仍可能不可区分，两条管道间的先后顺序不能证明因果。
 - 冷恢复曾借用后来一次正常或错误的结尾，甚至跨越兄弟分支或相同文本。[BranchWindow](../../internal/daemon/catalog/turn_evidence.go) 以最近一次可能已投递的独立 `next` 为起点。已结算和不确定的追加仍占位，部分提交后剩余位置不会平移。缺少起点或超过 128 个位置时，不给出肯定结论。
 - [RunEvidence](../../internal/daemon/backend/pi/session/branch_evidence.go) 核对所选叶子是否结束了首轮候选运行，以及祖先链的用户记录是否为文件中候选记录的前缀。中间允许有工具调用。[匹配逻辑](../../internal/daemon/branch_evidence.go)核对派发顺序与结束时间边界，若未分配的竞争位置同样可能拥有该输入则拒绝认领。原请求摘要只能否决文本不符，不能用来挑选位置。追加的摘要可能含有原生历史不记录的速度和交接标志。旧记录可缺少文本；混合内容或超过 1 MiB 的候选记录不能得到肯定匹配。提交时再核验文件版本、绑定和账本条件。
 - [恢复用例](../../internal/daemon/pi_reconcile_wire_test.go)区分已核验空闲但归属证据不足（`failed/interrupted`）与文件不可读或不稳定（保留围栏）。若另一轮无键运行留下了完全不可区分的记录，就无法可靠识别。已落盘的重试错误不构成持久化的重试边界；中止后也可能留有排队工作。不能清空扩展的队列或据此推断用户输入没有送达。
@@ -45,13 +47,17 @@
 
 - 专用 App Server 可在 `turn/start` 回复前发出 `turn/completed`，也可能只返回终态回复而不发通知。按线程和轮次[关联](../../internal/daemon/backend/codex/binding.go)，拒绝标识冲突，排除经过身份核验的恢复回复中列出的旧轮次。恢复数据缺失、重复或超限不等于空历史。每个绑定最多记录 16 个提前结束事件和 65,536 个轮次 ID，不能因达到上限就遗忘旧 ID。
 - 已提交的轮次若仅有终态回复，或收到 `systemError`，等到取得回合键再进行[有界读回](../../internal/daemon/backend/codex/events.go)。核对同一线程、会话和最新轮次，处理到读回期间已收到的通知。读失败不能抹掉已接收的带键终态，迟到的事件也不能抹掉相矛盾的证据。成功状态自身带错误时不能判成功。冷恢复按持久化的 ID 查询，不看最后一轮。[测试](../../internal/daemon/backend/codex/settlement_test.go)覆盖两种证据顺序及压缩结果冲突。
+- 重复收到相同终态不重复结算。读回边界内已经收到的矛盾证据既阻止判成功，也阻止发布稳定历史前缀。并发追加回执丢失时须阻止继续写入，但不能丢掉主轮次的独立证据。
+- [手动压缩](../../internal/daemon/backend/codex/compact_test.go)返回空 ACK。若观察到启动后只收到 `systemError`，缺少终态通知，沿用同键有界读回。无法核实时返回 `delivery_unknown`，不释放写者。判压缩成功仍须有对应压缩条目的完成事件。没有起始键时，单凭状态不能识别压缩轮次。
 - 损坏的输出曾让已排队事件在对外断开后继续投递。现在 [RPC 事件泵](../../internal/daemon/backend/codex/rpc/client.go)先丢弃损坏流的队列再宣布断开；正常 EOF 则允许排空尾部。传输等待者独立唤醒。`turn/steer` 仅对消息精确为 `no active turn to steer` 且无附加数据的 `-32600` 新增明确拒绝判定，其他变体不授予重试许可。
 - 带键失败可以结算，而写者仍为 `systemError`。[TestStickyThreadErrorRecovery](../../internal/daemon/turn_reconcile_wire_test.go) 核对拒绝新写入和普通关闭，再由用户显式调用 `session.close`，指定 `force:true` 和观察到的 `bindingEpoch`。这会**对所有客户端**停止该写者；清理完成后，新请求可以打开替代写者。不自动执行强制回收或重发。
 
 ### Antigravity CLI：重叠请求与后代进程
 
 - 每个 `agy acp` 写者按 `session/prompt` 请求 ID 关联。事件泵停顿后曾混合旧文本、本次文本和迟到文本。现在逐帧核对[写入与回复序号边界](../../internal/daemon/backend/agy/events.go)，合并块也不例外。首个回复决定流的交接，每个请求保留自己的结果。会话级统计和配置仍归会话所有。
-- 权限请求或问卷在窗口内到达，处理时可能已经不能回答，但仍能否决明确拒绝。[排空后再做判断](../../internal/daemon/backend/agy/binding.go)，关闭时保留已原子匹配的回复。自动答复失败且同一请求仍挂起时，关闭受影响的活连接，不截断正在退出的对端输出。显式答复只有在未写入任何字节时才可重试。参见[对话框竞态](../../internal/daemon/backend/agy/dialog_fence_test.go)与[关闭](../../internal/daemon/backend/agy/drain_test.go)。
+- 权限请求或问卷在窗口内到达，处理时可能已经不能回答，但仍能否决明确拒绝。即使所有合法选项都要求持久授权、适配器只能取消，也同样如此。[排空后再做判断](../../internal/daemon/backend/agy/binding.go)，关闭时保留已原子匹配的回复。自动答复失败且同一请求仍挂起时，关闭受影响的活连接，不截断正在退出的对端输出。显式答复只有在未写入任何字节时才可重试。参见[对话框竞态](../../internal/daemon/backend/agy/dialog_fence_test.go)与[关闭](../../internal/daemon/backend/agy/drain_test.go)。
+- ACP 帧投影完成不等于会话已应用事件。[暂缓处理一条 actor 消息](../../internal/daemon/route_watermark_test.go)即可复现：首个空闲快照只有两条用户输入和一个已结束的工具，缺最后的助手回复。`RequestOutcome.AfterEventSeq` 标记写者已经成功发出的事件序号，不是 ACP 帧数。常规终态留在原请求槽位等会话处理到该序号；EOF 或强制中断可以直接使用已就绪的结果，不等待已放弃的事件，也不补造历史。
+- 关闭时先停止向会话 actor 投递，再排空已匹配回复之前的事件。只有按顺序处理交接标记，才能把输出切换给另一条提示。若在标记前中止排空，即使后来处理序号追平，也不能把后续提示判为执行前拒绝。保留各自已匹配的结果，不转移首条提示的文本和用量。
 - 短命模型探针即使成功退出，未继承 stdout 的子进程仍可持有[文件独占锁](../../internal/daemon/backend/agy/models_unix_test.go)。Linux 上 [RunGroup](../../internal/daemon/backend/procutil/run.go) 在不回收组长的条件下观察退出，与取消操作同步，向进程组发信号，最后只等待回收一次。`WaitDelay` 限制管道排空时间，不限制后代寿命。模型、用量和删除命令都使用这一机制；清理不确定时保留删除围栏。已离开进程组的后代不在覆盖范围内。[其他平台](../../internal/daemon/backend/procutil/run_other.go)的短命命令仍仅在取消时清组。
 
 ## 上游证据能证明什么
@@ -79,14 +85,15 @@
 
 ## 本地验证与限制
 
-在 Linux、Go 1.26.1 下，[TestMultiBackendTwentySubscribers](../../internal/daemon/scale_wire_test.go) 分别在 `7beeba27` 与 `3a898df9` 启用 `-race` 运行三次。保留一条控制连接时，FD 数均为 14–16 → 62 → 16，goroutine 数均为 16 → 107 → 16（初始、20 个读者、空闲）。每次只启动一个写者，观察到它退出；关闭后回到 6 个 FD 和 2 个 goroutine。这是进程内小规模夹具，不是生产负载基准。
+在 Linux、Go 1.26.1 下，[TestMultiBackendTwentySubscribers](../../internal/daemon/scale_wire_test.go) 分别在 `7beeba27` 与 `f03cd111` 启用 `-race` 运行三次。保留一条控制连接时，FD 数均为 14–16 → 62 → 16，goroutine 数均为 16 → 107 → 16（初始、20 个读者、空闲）。每次只启动一个写者，观察到它退出；关闭后回到 6 个 FD 和 2 个 goroutine。这是进程内小规模夹具，不是生产负载基准。
 
 使用[隔离测试入口](../testing.zh-CN.md)和假后端，禁止使用个人历史或凭据。例如在仓库根目录运行：
 
 ```sh
-make test PKG=./internal/daemon RUN='^Test(ColdBranch.*|PiBufferedRunBeforeIdle|StickyThreadErrorRecovery|UnrecordableTurnReceipt|MultiBackendTwentySubscribers)$' RACE=1
-make test PKG=./internal/daemon/backend/codex RUN='^Test(StartSettlement.*|TerminalReadbackBoundary|ConflictingTurnEvidence)$' RACE=1
-make test PKG=./internal/daemon/backend/agy RUN='^Test(ProjectionFence.*|DialogFence.*|ModelsLeaderExit.*)$' RACE=1
+make test PKG=./internal/daemon RUN='^Test(RequestOutcomeEventFence|ColdBranch.*|PiRunBeforePromptWrite|PiBufferedRunBeforeIdle|StickyThreadErrorRecovery|UnrecordableTurnReceipt|MultiBackendTwentySubscribers)$' RACE=1
+make test PKG=./internal/daemon/backend/pi/runtime RUN='^Test(PromptWriteBoundary|PromptStartBeforeWriteReturns|IncompletePromptBody)$' RACE=1
+make test PKG=./internal/daemon/backend/codex RUN='^Test(StartSettlement.*|TerminalReadbackBoundary|QueuedTerminalPair|CompactThreadError|UnknownSteerKeepsPrimaryEvidence)$' RACE=1
+make test PKG=./internal/daemon/backend/agy RUN='^Test(ProjectionFence.*|DialogFence.*|OverlapCloseDrain|AbandonedHandoffCannotProveRejection|ModelsLeaderExit.*)$' RACE=1
 ```
 
 改动不增加协议字段、索引格式、历史存储或权限。以上用例不能验证真实提供方行为、服务管理器重启或其他操作系统上的等价清理能力。
