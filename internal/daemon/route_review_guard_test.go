@@ -236,7 +236,7 @@ func TestSettlementProbeOverlappingActivity(t *testing.T) {
 	reviewGuardPost(t, h)
 	h.ops.Wait()
 	require.That(t, r.settle == p && !p.inFlight && p.retryChan() != nil)
-	require.That(t, len(r.turns[""]) == 1 && !h.currentRouteOperation("first") && r.runningInput() == "" && h.routeAdmissionBusy())
+	require.That(t, len(r.turns[""]) == 1 && r.stopTarget("first").Operation == "" && r.runningInput() == "" && h.routeAdmissionBusy())
 }
 
 func TestAbortFenceWhileTurnEnds(t *testing.T) {
@@ -325,6 +325,28 @@ func TestAbortBeforeFirstAckAfterUnkeyedEnd(t *testing.T) {
 		_, retained := r.earlyEnd[""]
 		require.That(t, retained && !r.stopping, "lost early settlement evidence or stranded abort fence")
 	}
+}
+
+func TestAbortRechecksSettlingSteer(t *testing.T) {
+	h, d := reviewGuardHandle(t)
+	r := &h.routes
+	r.turns = map[string][]catalog.Operation{"": {{ID: "primary"}}}
+	r.sending = &routeInput{
+		op:       catalog.Operation{ID: "steer", Intent: "steer", State: "send_attempting"},
+		dispatch: dispatchAwaitReceipt, admitted: make(chan struct{}),
+	}
+	close(r.sending.admitted)
+	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
+	ref := proto.SessionRef{Operation: "steer"}
+	require.NoError(t, h.checkStopTarget(ref))
+	h.abortRouteWriter(p, sessionCall{Frame: proto.Frame{ID: 1}, ref: ref})
+	h.beginRouteSettlement(r.writer, driver.TurnCompleted) // primary ended before the steer ACK
+	reviewGuardPost(t, h)
+	reviewGuardPost(t, h)
+	var reply proto.Frame
+	require.NoError(t, json.Unmarshal((<-p.out).data, &reply))
+	require.That(t, reply.Error != nil && reply.Error.Reason == "stale_operation" && d.Counts().Stops == 0, reply, d.Counts())
+	require.That(t, !h.wakeStopped(1) && !r.stopping && r.settle != nil && r.sending != nil)
 }
 
 func TestAbortRechecksFrozenTurn(t *testing.T) {

@@ -134,22 +134,81 @@ func drainControlIdle(t *testing.T, h *handle) {
 	}
 }
 
-func TestStopUnknownBeforeInterruptedEnd(t *testing.T) {
-	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), stopErr: driver.ErrDeliveryUnknown}
+func stopActor(t *testing.T, stopErr error, debt bool) (*exitFixture, *controlDriver) {
+	t.Helper()
+	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), stopErr: stopErr}
 	f := newCatalogActor(t, d)
 	h := f.h
 	op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{ID: "parent", LogicalID: h.logicalID, Route: "route", Intent: "next"}, []byte("once"))
 	require.NoError(t, err)
 	op, err = h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "send_attempting", "", "")
 	require.NoError(t, err)
-	op, err = h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "turn", "")
-	require.NoError(t, err)
-	h.routes.turns = map[string][]catalog.Operation{"turn": {op}}
-	h.abortRouteWriter(f.p, sessionCall{ref: proto.SessionRef{Operation: op.ID}})
-	drainControlIdle(t, h)
-	require.That(t, d.stopCalls.Load() == 1 && !h.wakeStopped(1), "uncertain abort alone fenced wakes")
-	h.finishRouteOps("turn", driver.TurnInterrupted)
-	require.That(t, h.wakeStopped(1), "confirmed interruption lost after missing reply")
+	if debt {
+		InstallReviewFault(h.s, op.ID, "accepted")
+	}
+	h.routes.sending = &routeInput{op: op, member: h.nativeRef}
+	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "turn"}, "")
+	require.That(t, h.routes.hasDebt() == debt)
+	return f, d
+}
+
+func TestStopInterruptedEnd(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		endFirst bool
+	}{
+		{"unknown-first", driver.ErrDeliveryUnknown, false},
+		{"unknown-last", driver.ErrDeliveryUnknown, true},
+		{"rejected-first", driver.ErrUnavailable, false},
+		{"rejected-last", driver.ErrUnavailable, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, d := stopActor(t, tc.err, false)
+			h := f.h
+			h.abortRouteWriter(f.p, sessionCall{ref: proto.SessionRef{Operation: "parent"}})
+			nextCodexPost(t, h)() // guard
+			reply := nextCodexPost(t, h)
+			if tc.endFirst {
+				h.finishRouteOps("turn", driver.TurnInterrupted)
+				require.That(t, h.wakeBlocked() && !h.wakeStopped(1), "wake decided before Stop reply")
+				reply()
+			} else {
+				reply()
+				require.That(t, !h.wakeStopped(1), "failed Stop alone fenced wakes")
+				h.finishRouteOps("turn", driver.TurnInterrupted)
+			}
+			require.That(t, d.stopCalls.Load() == 1 && !h.wakeBlocked())
+			require.That(t, h.wakeStopped(1) == (tc.err == driver.ErrDeliveryUnknown), "wrong wake decision after interruption")
+		})
+	}
+}
+
+func TestStopBeforeAcceptedRetry(t *testing.T) {
+	for _, mode := range []string{"untargeted", "targeted", "exit"} {
+		t.Run(mode, func(t *testing.T) {
+			f, d := stopActor(t, driver.ErrDeliveryUnknown, true)
+			h := f.h
+			ref := proto.SessionRef{}
+			if mode != "untargeted" {
+				ref.Operation = "parent"
+			}
+			require.NoError(t, h.checkStopTarget(ref))
+			h.abortRouteWriter(f.p, sessionCall{ref: ref})
+			drainControlIdle(t, h)
+			require.That(t, d.stopCalls.Load() == 1 && !h.wakeStopped(1) && h.wakeBlocked())
+			h.routes.earlyEnd = map[string]driver.TurnOutcome{"turn": driver.TurnInterrupted}
+			require.That(t, h.checkStopTarget(proto.SessionRef{Operation: "parent"}) == errStaleOperation)
+			if mode == "exit" {
+				require.NoError(t, h.interruptRouteOperations())
+			} else {
+				h.retryAccepted()
+			}
+			op, err := h.s.index.Operation(t.Context(), "parent")
+			require.That(t, err == nil && op.State == "failed" && op.Reason == "interrupted" && op.Receipt == "turn", op, err)
+			require.That(t, !h.routes.hasDebt() && h.wakeStopped(1) && d.stopCalls.Load() == 1, "lost or repeated Stop across acceptance retry")
+		})
+	}
 }
 
 func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {

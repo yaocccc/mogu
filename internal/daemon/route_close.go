@@ -18,7 +18,7 @@ func (h *handle) checkStopTarget(ref proto.SessionRef) error {
 	if ref.BindingEpoch != nil && *ref.BindingEpoch != h.routes.epoch {
 		return logicalUnavailable("stale_binding")
 	}
-	if ref.Operation != "" && !h.currentRouteOperation(ref.Operation) {
+	if ref.Operation != "" && h.routes.stopTarget(ref.Operation).Operation == "" {
 		return errStaleOperation
 	}
 	return nil
@@ -48,48 +48,58 @@ func (r *routeState) abortPending() bool {
 	return !ended && (len(r.turns[""]) != 0 || r.acceptedFor(r.writer, "") || r.sending != nil && r.sending.op.Intent == "next")
 }
 
-func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (execution.StopTarget, error) {
-	compact := h.routes.control.compact
-	id, epoch, logical := ref.Operation, h.routes.epoch, h.logicalID
-	if id == "" {
-		if j := h.routes.sending; j != nil {
-			id = j.op.ID
-		} else if len(h.routes.requests) != 0 {
-			id = h.routes.requests[0].op.ID
-		} else {
-			for _, ops := range h.routes.turns {
-				for _, op := range ops {
-					if !h.routes.endedOperation(op.ID) {
-						id = op.ID
-						break
-					}
-				}
-				if id != "" {
-					break
-				}
+// Resolve a requested operation (or the current one) both at admission and
+// after the write barrier. A live ACK awaiting persistence still owns its turn.
+func (r *routeState) stopTarget(id string) execution.StopTarget {
+	// An unkeyed end retires the whole turn, including a pending steer.
+	if r.settle != nil {
+		return execution.StopTarget{}
+	}
+	if j := r.sending; j != nil && (id == "" || j.op.ID == id) {
+		// A steer shares the primary turn even before its ACK.
+		if j.op.Intent == "steer" && len(r.turns) == 1 {
+			for turn := range r.turns {
+				return execution.StopTarget{Operation: j.op.ID, Turn: turn}
+			}
+		}
+		return execution.StopTarget{Operation: j.op.ID}
+	}
+	for _, j := range r.requests {
+		if id == "" || j.op.ID == id {
+			return execution.StopTarget{Operation: j.op.ID}
+		}
+	}
+	for turn, ops := range r.turns {
+		for _, op := range ops {
+			if id == "" || op.ID == id {
+				return execution.StopTarget{Operation: op.ID, Turn: turn}
 			}
 		}
 	}
-	// A steer shares the primary turn's interruption, even before its ACK.
-	primary, target := id, ""
-	for k, ops := range h.routes.turns {
-		for _, op := range ops {
-			if op.ID == id || h.routes.sending != nil && h.routes.sending.op.ID == id && h.routes.sending.op.Intent == "steer" {
-				primary, target = ops[0].ID, k
-				break
-			}
+	if d := r.acceptedDebt; d != nil && (id == "" || d.op.ID == id) && r.acceptedFor(r.writer, d.receipt.TurnID) {
+		if _, ended := r.earlyEnd[d.receipt.TurnID]; !ended {
+			return execution.StopTarget{Operation: d.op.ID, Turn: d.receipt.TurnID}
+		}
+	}
+	return execution.StopTarget{}
+}
+
+func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (execution.StopTarget, error) {
+	r := &h.routes
+	compact, epoch, logical := r.control.compact, r.epoch, h.logicalID
+	target := r.stopTarget(ref.Operation)
+	if target.Operation != "" {
+		r.stopOperation = target.Operation
+		if ops := r.turns[target.Turn]; len(ops) != 0 {
+			r.stopOperation = ops[0].ID
 		}
 	}
 	if ref.BindingEpoch == nil && ref.Operation == "" && compact == nil {
-		if primary != "" {
-			h.routes.stopOperation = primary
-		}
 		return nil
 	}
 	return func() (execution.StopTarget, error) {
-		result := execution.StopTarget{Operation: id, Turn: target}
+		result := target
 		valid, _ := askActor(context.Background(), h, func() bool {
-			r := &h.routes
 			if !r.matchesWriter(w, epoch) || h.logicalID != logical || r.closing() {
 				return false
 			}
@@ -98,21 +108,12 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 			if compact != nil {
 				return r.control.phase == controlCompact && r.control.compact == compact
 			}
-			if id == "" || !h.currentRouteOperation(id) {
+			if target.Operation == "" {
 				return false
 			}
-			// An unkeyed turn can end before its ACK, under the empty key.
-			if _, ended := r.earlyEnd[target]; ended {
-				return false
-			}
-			if turn, found := h.operationTurn(id); found {
-				if target != "" && target != turn {
-					return false
-				}
-				result.Turn = turn
-			}
-			r.stopOperation = primary
-			return true
+			result = r.stopTarget(target.Operation)
+			_, ended := r.earlyEnd[result.Turn]
+			return !ended && result.Operation != "" && (target.Turn == "" || result.Turn == target.Turn)
 		})
 		if !valid {
 			return result, errStaleOperation
@@ -147,15 +148,15 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 			e = errStaleOperation
 		}
 		if !h.post(func() {
-			// While Stop is pending, r.stopping holds wakes without discarding them.
-			if e == nil {
-				h.stopDelegateWakes()
-				r.stopOperation = ""
-			} else if !errors.Is(e, driver.ErrDeliveryUnknown) && r.stopOperation != prior {
-				// Rejecting a retry cannot disprove an earlier, unanswered Stop.
+			// A rejected retry cannot disprove an earlier unanswered Stop.
+			if e != nil && !errors.Is(e, driver.ErrDeliveryUnknown) && r.stopOperation != prior {
 				r.stopOperation = ""
 			}
-			r.stopping = false
+			if e == nil || r.stopOperation != "" && r.interrupted {
+				h.stopDelegateWakes()
+				r.stopOperation = ""
+			}
+			r.stopping, r.interrupted = false, false
 			h.drainTailHistory()
 			h.publish()
 			p.reply(f.ID, nil, routeError(e))

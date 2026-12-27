@@ -356,9 +356,16 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 // Results become visible to a parent only after the terminal receipt. Keep
 // any failed CAS on the existing terminal-debt path, never replay the prompt.
 func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnOutcome) {
-	if j.op.ID == h.routes.stopOperation {
-		h.routes.stopOperation = ""
-		if outcome == driver.TurnInterrupted {
+	if r := &h.routes; j.op.ID == r.stopOperation {
+		// Keep the temporary fence until the Stop reply distinguishes an
+		// independent interruption from one that could belong to this Stop.
+		switch {
+		case outcome != driver.TurnInterrupted:
+			r.stopOperation = ""
+		case r.stopping:
+			r.interrupted = true
+		default:
+			r.stopOperation = ""
 			h.stopDelegateWakes()
 		}
 	}
@@ -380,7 +387,7 @@ func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnO
 func (h *handle) settleEarlyEnd(d *acceptedDebt, turn string) bool {
 	r := &h.routes
 	outcome := r.earlyEnd[turn]
-	if state, _ := terminalOutcome(outcome); !d.op.Delegated || d.op.Intent != "next" || turn == "" || !terminalOperation(state) {
+	if state, _ := terminalOutcome(outcome); d.op.Intent != "next" || turn == "" || !terminalOperation(state) {
 		return false
 	}
 	delete(r.earlyEnd, turn)

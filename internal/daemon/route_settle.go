@@ -261,34 +261,6 @@ func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
 	return seen
 }
 
-// Terminal evidence can precede idle and receipt persistence.
-func (r *routeState) endedOperation(id string) bool {
-	return r.settle != nil && r.settle.operation == id
-}
-
-func (h *handle) currentRouteOperation(id string) bool {
-	if h.routes.endedOperation(id) {
-		return false
-	}
-	if j := h.routes.sending; j != nil && j.op.ID == id {
-		return true
-	}
-	if h.routes.hasRequest(id) {
-		return true
-	}
-	_, found := h.operationTurn(id)
-	return found
-}
-
-func (h *handle) operationTurn(id string) (string, bool) {
-	for turn, ops := range h.routes.turns {
-		if slices.ContainsFunc(ops, func(op catalog.Operation) bool { return op.ID == id }) {
-			return turn, true
-		}
-	}
-	return "", false
-}
-
 // For unkeyed terminal notifications require the same owned generation,
 // observed native run/settle pair and an independent idle certificate.
 func (h *handle) settleRouteTurn(w *execution.Session, turn string, outcome driver.TurnOutcome) {

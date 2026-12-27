@@ -16,7 +16,8 @@ type routeExecution struct {
 	earlyEnd       map[string]driver.TurnOutcome
 	unkeyedStarted bool
 	stopping       bool   // transient send fence until StopChecked returns
-	stopOperation  string // interrupted outcome may arrive after the abort reply is lost
+	stopOperation  string // primary operation while Stop is pending or unanswered
+	interrupted    bool   // stopOperation was interrupted before the Stop reply
 	control        routeControl
 	settle         *routeSettlement
 	notice         *turnNotice
