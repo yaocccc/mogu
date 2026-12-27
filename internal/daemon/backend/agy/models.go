@@ -198,14 +198,11 @@ func (d *Driver) execModels(ctx context.Context) ([]driver.RouteModel, error) {
 	defer cancelRun()
 
 	cmd := exec.CommandContext(runCtx, d.bin, "models")
-	if err := procutil.SetGroupCancel(cmd, modelsWaitDelay); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
-	}
 	cmd.Env = d.commandEnv()
 	stdout := &limitedBuffer{max: maxModelsOutputSize, onOverflow: cancelRun}
 	cmd.Stdout = stdout
 	// Leave Stdin and Stderr nil so os/exec connects them directly to os.DevNull.
-	err := cmd.Run()
+	err := procutil.RunGroup(cmd, modelsWaitDelay)
 	if d.closeCtx.Err() != nil {
 		return nil, driver.ErrClosed
 	}
