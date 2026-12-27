@@ -267,9 +267,15 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   const hostNames = ['Daemon B', 'Daemon B', hostname()]
   const waiting = page.locator('[data-testid="active-row"][data-state="waiting"]')
   const activeA = page.locator(`[data-testid="active-entry"][title="${fileA}"]`)
-  const activeB = page.locator(`[data-testid="active-entry"][title="${fileB}"]`)
+  const activeBSelector = `[data-testid="active-entry"][title="${fileB}"]`
+  const activeB = page.locator(activeBSelector)
   assert.deepEqual(await hosts.allTextContents(), hostNames)
-  const longNamesFit = await activeB.evaluate(row => {
+  // History can replace the live row while B is still running. Resolve it and
+  // measure the clone in one browser call, before the row can be detached.
+  const longNamesFit = await page.evaluate(selector => {
+    const rows = document.querySelectorAll(selector)
+    if (rows.length !== 1) throw new Error(`Expected one active B entry, got ${rows.length}`)
+    const row = rows[0]
     const copy = row.cloneNode(true)
     copy.style.cssText = 'position:absolute;left:-2000px;width:240px'
     row.parentElement.append(copy)
@@ -281,7 +287,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
       && title.clientWidth > 65 && copy.scrollWidth === copy.clientWidth
     copy.remove()
     return fits
-  })
+  }, activeBSelector)
   assert.equal(longNamesFit, true)
   const projects = page.getByTestId('active-row').getByTestId('row-project')
   assert.deepEqual(await projects.allTextContents(), ['Beta', 'Beta', projectA])
