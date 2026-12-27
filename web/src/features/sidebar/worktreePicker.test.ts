@@ -159,6 +159,22 @@ it('filters case-insensitively by visible name, not branch or parent directory',
   expect(env.creates()).toHaveLength(0)
 })
 
+it('requires an explicit choice for duplicate worktree names', async () => {
+  const env = await boot({ worktrees: [root, { cwd: '/a/review' }, { cwd: '/b/review' }] })
+  await find('draft-worktree').trigger('click')
+  const input = find('worktree-name')
+  await input.setValue('review')
+  await input.trigger('keydown', { key: 'Enter' })
+  expect(env.tab.cwd).toBe(root.cwd)
+  expect(document.activeElement).toBe(choices()[0].element)
+  expect(find('worktree-create').attributes('disabled')).toBeDefined()
+  expect(choices()[0].text()).toContain('/a/review')
+  expect(choices()[1].text()).toContain('/b/review')
+  await choices()[1].trigger('click')
+  expect(env.tab.cwd).toBe('/b/review')
+  expect(env.creates()).toHaveLength(0)
+})
+
 it('prefers the exact worktree name over Main workspace on Enter', async () => {
   const env = await boot({ worktrees: [root, { cwd: '/trees/main', branch: 'topic' }] })
   await find('draft-worktree').trigger('click')
