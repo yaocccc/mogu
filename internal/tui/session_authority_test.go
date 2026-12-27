@@ -98,7 +98,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 			old := request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: "page2"}
 			d.on(proto.MethodSessionsList, list("keep", "other")) // peer hid (or, in Hidden, restored) cold
 			drain(t, m, m.update(historyTick(t, m)))
-			wantRefresh(t, m, d, scope)
+			wantRefresh(t, d, scope)
 			drain(t, m, m.receive(client.Message{Tag: old, Frame: proto.Frame{Result: raw(proto.SessionsListResult{Sessions: []proto.SessionSummary{row("stale")}})}}))
 			noQueuedRequest(t, d)
 			o, ok := p.chosen()
@@ -119,23 +119,23 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	press(t, m, key('y'))
 	wantHide(t, d, row.LogicalID)
 	page := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
-	wantPages(t, d, page, page)
+	wantPages(t, d, proto.SessionsListParams{}, page)
 	visible := func() bool {
-		return slices.ContainsFunc(m.sideEntries(), func(e sideEntry) bool { return e.sum.LogicalID == row.LogicalID })
+		return slices.ContainsFunc(sessionEntries(m), func(e sideEntry) bool { return e.sum.LogicalID == row.LogicalID })
 	}
-	require.That(t, m.hidden[row.LogicalID] && !visible(), m.hidden, m.sideEntries())
+	require.That(t, m.hidden[row.LogicalID] && !visible(), m.hidden, sessionEntries(m))
 	press(t, m, key(tea.KeyEsc)) // exercise the ordinary sidebar request alone
 	d.on(proto.MethodSessionsList, listed)
 	drain(t, m, m.update(historyTick(t, m)))
-	wantRefresh(t, m, d)
-	require.That(t, !m.hidden[row.LogicalID] && visible() && len(m.running) == 0, m.hidden, m.sideEntries(), m.running)
+	wantRefresh(t, d)
+	require.That(t, !m.hidden[row.LogicalID] && visible() && len(m.running) == 0, m.hidden, sessionEntries(m), m.running)
 	m.hidden[row.LogicalID] = true
 	m.openedLive = true
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
-	live := proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "now-live", LogicalID: row.LogicalID, Cwd: row.Cwd}}}
+	live := proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "now-live", Status: proto.StatusWorking, LogicalID: row.LogicalID, Cwd: row.Cwd}}}
 	tick := debounced[delayedHistory](t, func() tea.Cmd { return event(m, proto.EventSessionsLive, live) })
 	drain(t, m, m.update(tick))
-	wantRefresh(t, m, d)
+	wantRefresh(t, d)
 	require.That(t, !m.hidden[row.LogicalID] && visible(), "live visibility lost")
 }
 

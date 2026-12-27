@@ -74,7 +74,7 @@ bin/mogu --check && bin/mogu
 
 未指定 `--url` 和 `MOGU_URL` 时，`--check` 经私有 Unix socket 检查本机 daemon（无需配对），交互启动 `mogu` 则可能连回上次使用的 daemon。两者都不会启动 `mogud` 或测试模型。
 
-- 若出现「设置项目」，核对 daemon 主机目录并按 `Enter` 创建（也可用 `bin/mogu --cwd /path/to/project` 指定目录）。之后可用 `/project` 切换或添加目录，点侧栏底部的 daemon 选择器核对所连主机。
+- 若出现「设置项目」，核对 daemon 主机目录并按 `Enter` 创建（也可用 `bin/mogu --cwd /path/to/project` 指定目录）。之后可用 `/project` 切换或添加目录，点侧栏顶部的 daemon 菜单核对所连主机。
 - 按 `Ctrl+L` 选择模型，发送一条简单消息（例如「只回复你好，不要使用工具」）。首次发送才创建会话，真实请求可能计费。用 `/resume` 重开历史，用 `/help` 查看快捷键。
 
 想免账号体验终端界面？运行 [`make dev`](CONTRIBUTING.zh-CN.md#构建与免账号体验)，在临时沙箱中使用模拟后端体验。
@@ -97,7 +97,7 @@ npm run dev
 
 - **持久多会话工作区：** 多标签会话、流式 Markdown、工具卡片、直接发送（支持运行中注入）、中止与按轮[分叉](docs/guide.zh-CN.md#从此轮分叉)。客户端断开不会中断运行中的任务，多端可同时跟随同一会话。
 - **同级多后端路由：** 在 `/model` 本地选择模型、思考档位与下一轮的原生 Codex 速度。会话固定归属一个实例；换实例须用 `/handoff` 准备含脱敏 Markdown [交接节选](docs/configuration.zh-CN.md#选择后端)的独立草稿，核对后显式发送。
-- **统一 Dashboard 与多机追踪：** 活动热力图、Token 与模型用量、Git 工作区状态、内置[套餐额度](docs/configuration.zh-CN.md#套餐额度与账号)（默认关闭），以及跨主机[启动时关注](docs/configuration.zh-CN.md#启动时关注)活跃列表。
+- **统一 Dashboard 与多机追踪：** 活动热力图、Token 与模型用量、Git 工作区状态、内置[套餐额度](docs/configuration.zh-CN.md#套餐额度与账号)（默认关闭），以及[启动时关注](docs/configuration.zh-CN.md#启动时关注)的各主机实时会话。
 - **交互对话框与统一问卷：** 在 TUI 和 Web 响应后端审批、输入及单题/多步[交互问卷](docs/guide.zh-CN.md#问卷与对话框)（Pi MCP `ask_question`、Codex 原生 `request_user_input` 与 Antigravity CLI 原生 ACP 表单；多端先答先得）。
 - **可扩展 Lua 插件与声明式工具视图：** 显式启用的 daemon 侧 [Lua 插件](docs/plugins.zh-CN.md)（共享 Todo、`/context`、提示词模板、[Telegram 通知](docs/notifications.zh-CN.md)与声明式[工具视图及 Worker](docs/tool-views.zh-CN.md)），TUI 与 Web 原生共享渲染。
 - **桌面与移动 Web 客户端：** 响应式抽屉布局、助手回复文件原地预览与各端独立本地偏好。
@@ -128,7 +128,7 @@ npm run dev
 | 更多客户端 | TUI 与 Web 共用[协议 v11](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 并探索 Android 等客户端，与第三方客户端保持同等能力 |
 | 插件系统 | 试用：显式启用的 Lua 插件支持事件、命令、状态、卡片、摘要与[声明式工具视图](docs/tool-views.zh-CN.md) | 扩展安全的插件集成与界面块能力 |
 | 更多后端 | Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）同级接入 `driver.Driver` | 扩展 Antigravity CLI 可选能力（见[遗留问题与验收条件](docs/testing.zh-CN.md#遗留问题与验收条件)），并在保持协议兼容的前提下评估 Claude Code 等其他后端 |
-| 多机与中继 | 多机活跃列表、启动时关注、私网/SSH/TLS 代理直连 | 丰富的跨 daemon 视图与经认证的中继转发 |
+| 多机与中继 | 多机侧栏、启动时关注、私网/SSH/TLS 代理直连 | 丰富的跨 daemon 视图与经认证的中继转发 |
 
 ## 文档
 

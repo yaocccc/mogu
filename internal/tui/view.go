@@ -48,6 +48,7 @@ type layout struct {
 	detailX, detailW                  int
 	paneHeader, columnHeader          string
 	sideToggle, sessionActions        hitRect
+	headerProject                     hitRect
 	draftProject, draftWorktree       hitRect
 	contextStat, gitStat, summaryStat hitRect
 	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
@@ -173,9 +174,9 @@ func (m *Model) View() tea.View {
 		}
 	}
 	m.overlayUsagePopup(rows)
-	var tip sidebarTooltip
+	tip := m.overlayHeaderProject(rows)
 	if sideW > 0 {
-		if !m.usageHover.shown {
+		if !m.usageHover.shown && tip.width == 0 {
 			tip = m.overlayTooltip(rows)
 		}
 		m.overlayAnchoredPopup(rows)
@@ -490,7 +491,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 // leave the layout; toasts and popups still draw on top.
 func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	rows := m.inspectorView()
-	m.lay.sideToggle, m.lay.sessionActions = hitRect{}, hitRect{}
+	m.lay.sideToggle, m.lay.sessionActions, m.lay.headerProject = hitRect{}, hitRect{}, hitRect{}
 	m.lay.contextStat, m.lay.gitStat, m.lay.summaryStat = hitRect{}, hitRect{}, hitRect{}
 	m.lay.bodyTop = 0
 	m.lay.model, m.lay.latest = hitRect{}, hitRect{}

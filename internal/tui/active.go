@@ -8,7 +8,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
 // Startup rows have a frozen, client-clock activity time. Later insertions
@@ -28,22 +27,14 @@ func (m *Model) newOrder() activeOrder {
 	return activeOrder{seq: m.activeSeq}
 }
 
-func (m *Model) saveTab(t *tab, modified int64) {
-	if t.logicalID == "" || t.cachedID == t.logicalID || t.activeHidden {
+// A live update can arrive before the reply that binds a transcript to
+// its logical ID. Replace the summary in place rather than listing it twice.
+func (m *Model) absorbSummary(t *tab) {
+	if t.logicalID == "" || t.activeHidden {
 		return
 	}
 	if card := m.takeSummary(recentTarget{logicalID: t.logicalID, session: t.session}); card != nil {
 		t.order = card.order
-	}
-	old := t.cachedID
-	t.cachedID = t.logicalID
-	_ = config.UpdateActive(m.daemonKey(), map[string]int64{t.logicalID: cmp.Or(modified, time.Now().Add(m.skew).UnixMilli())}, old)
-}
-
-func (m *Model) forgetActive(key string, t *tab) {
-	if t.cachedID != "" {
-		_ = config.UpdateActive(key, nil, t.cachedID)
-		t.cachedID = ""
 	}
 }
 
@@ -63,9 +54,7 @@ func (m *Model) takeSummary(r recentTarget) *tab {
 }
 
 func (m *Model) dropSummary(id string) {
-	if t := m.takeSummary(recentTarget{logicalID: id}); t != nil {
-		m.forgetActive(m.daemonKey(), t)
-	}
+	m.takeSummary(recentTarget{logicalID: id})
 }
 
 func (m *Model) summaryCard(r proto.SessionInfo) parkedCard {
@@ -110,40 +99,31 @@ func (m *Model) keepSummaries(s *daemonScope) {
 	}
 }
 
-func activeQuery[V any](entries map[string]V) proto.SessionsListParams {
+func titleQuery(entries map[string]int) proto.SessionsListParams {
 	return proto.SessionsListParams{LogicalIDs: slices.Sorted(maps.Keys(entries)), Indexed: true}
 }
 
 // An indexed ID lookup is never paged. Missing rows are final only in a complete reply.
-func completeActiveList(list proto.SessionsListResult) bool {
+func completeTitleList(list proto.SessionsListResult) bool {
 	return list.Sessions != nil && list.Total == len(list.Sessions) && list.Next == ""
 }
 
 func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 	first := !m.openedLive
-	var cache map[string]int64
-	if first {
-		cache = config.ActiveSessions(m.daemonKey())
-	}
 	var cmds []tea.Cmd
 	m.updateSideChoices(func() {
 		for _, r := range live {
 			delete(m.hidden, r.LogicalID)
 		}
 		m.running = live
-		pruneClosed(m.closedLive, live, true)
 		s := m.activeScope()
-		m.mergeLive(s, live, true, true, cache)
+		m.mergeLive(s, live, true, true)
 		m.keepSummaries(s)
 		m.openedLive = true
 		if !first {
 			return
 		}
-		if len(cache) > 0 {
-			cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, activeCache: cache}, activeQuery(cache)))
-		}
-		// Cached idle rows never need a subscription. Spend the budget on
-		// the newest live rows only, once per foreground daemon.
+		// Subscribe to the newest live rows only, once per foreground daemon.
 		rows := slices.Clone(m.summaries)
 		slices.SortFunc(rows, compareActive)
 		for _, t := range rows[:min(len(rows), maxBackground)] {
@@ -156,7 +136,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 
 // Reconcile a full live snapshot for either a foreground or parked host.
 // A stable card stays in the local list after its run ends.
-func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handles bool, cache map[string]int64) {
+func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handles bool) bool {
 	active := make(map[*tab]string)
 	byKey := make(map[string]*tab)
 	for _, t := range s.tabs {
@@ -167,8 +147,6 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			byKey["handle:"+t.session] = t
 		}
 	}
-	add := map[string]int64{}
-	var remove []string
 
 	var added activeOrder
 	for _, r := range live {
@@ -179,29 +157,26 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 		t := byKey[stable]
 		if t == nil {
 			t = byKey["handle:"+r.Session]
+			if t != nil && t.logicalID != "" && r.LogicalID != "" && t.logicalID != r.LogicalID {
+				t = nil
+			}
 		}
 		if t != nil {
 			t.activeHidden = r.Hidden
 		}
 		if r.Hidden {
 			if t != nil {
-				t.cachedID = ""
 				delete(s.cards, t)
-			}
-			if _, ok := cache[r.LogicalID]; r.LogicalID != "" && (t != nil || ok) {
-				remove = append(remove, r.LogicalID)
 			}
 			continue
 		}
 		status := runningStatus(r)
-		at := cmp.Or(r.Modified, r.WorkingStartedAt, cache[r.LogicalID])
+		at := cmp.Or(r.Modified, r.WorkingStartedAt)
 		if t == nil {
-			closed := s.closedLive[liveKey(r)]
-			if status == "" || closed != "" && closed != "reminder" || stable == "" && !handles {
+			if status == "" || stable == "" && !handles {
 				continue
 			}
 			t = m.addSummary(s, r, at)
-			t.reminder = closed == "reminder"
 			if s.openedLive {
 				if added.seq == 0 {
 					added = m.newOrder()
@@ -215,12 +190,6 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 				t.session = ""
 			}
 		}
-		if !t.reminder && t.logicalID != "" && t.cachedID != t.logicalID {
-			t.cachedID = t.logicalID
-			if _, restoring := cache[t.logicalID]; !restoring {
-				add[t.logicalID] = at
-			}
-		}
 		if stable != "" {
 			byKey[stable] = t
 		}
@@ -228,7 +197,10 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			byKey["handle:"+t.session] = t
 		}
 		if t.summary != nil {
-			t.summary = &r
+			if status == "" && runningStatus(*t.summary) != "" {
+				t.unread = true
+			}
+			t.summary, t.pendingTitle = &r, nil
 			t.cwd = cmp.Or(r.Cwd, t.cwd)
 			if s.cards == nil {
 				t.session = r.Session
@@ -246,19 +218,26 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 		}
 		active[t] = status
 	}
-	_ = config.UpdateActive(s.key, add, remove...)
+	needTitles := false
 	s.tabs = slices.DeleteFunc(s.tabs, func(t *tab) bool {
 		if t.summary == nil {
 			return false
 		}
 		_, present := active[t]
-		if t.activeHidden || (t.reminder && active[t] != "input") || (active[t] == "" && t.logicalID == "") {
+		if t.activeHidden || (active[t] == "" && t.logicalID == "") {
 			delete(s.cards, t)
 			return true
 		}
-		if !present {
+		if !present && runningStatus(*t.summary) != "" {
+			t.unread = true
+		}
+		if !present && (t.summary.Session != "" || t.summary.Status != proto.StatusIdle) {
 			t.session = ""
 			t.summary.Session, t.summary.Status, t.summary.Phase, t.summary.WorkingStartedAt = "", proto.StatusIdle, "", 0
+			if s.needsSummaryTitle(t) {
+				t.pendingTitle = t.summary
+				needTitles = true
+			}
 		}
 		return false
 	})
@@ -274,52 +253,5 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 		card.status = status
 		s.cards[t] = card
 	}
-}
-
-// Only a complete, scoped result may invalidate entries. The daemon
-// returns an explicit empty array when none of the IDs still exist.
-func (m *Model) restoreActive(s *daemonScope, cache map[string]int64, list proto.SessionsListResult) {
-	if !completeActiveList(list) {
-		return
-	}
-	verified := map[string]int64{}
-	for _, r := range list.Sessions {
-		_, duplicate := verified[r.LogicalID]
-		if _, ok := cache[r.LogicalID]; !ok || duplicate {
-			return
-		}
-		verified[r.LogicalID] = cmp.Or(r.Modified, cache[r.LogicalID])
-	}
-	if s == nil {
-		s = m.activeScope()
-		defer m.keepSummaries(s)
-	}
-	seen := map[string]bool{}
-	for _, t := range s.tabs {
-		seen[t.logicalID] = true
-	}
-	for _, r := range s.running {
-		id := r.LogicalID
-		if r.Hidden {
-			seen[id] = true
-			delete(verified, id)
-		} else if seen[id] {
-			verified[id] = cmp.Or(r.Modified, r.WorkingStartedAt, verified[id], cache[id])
-		}
-	}
-	// Use the requested snapshot, not a second disk read: new live rows
-	// may have evicted older entries while this batch was in flight.
-	for _, r := range list.Sessions {
-		id := r.LogicalID
-		if seen[id] || s.hidden[id] || s.closedLive[historyKey(id, "")] != "" {
-			continue
-		}
-		info := proto.SessionInfo{LogicalID: id, File: r.File, NativeID: r.NativeID, Source: r.Source, Name: r.Name, Title: r.FirstMessage, Cwd: r.Cwd, ProjectCwd: r.ProjectCwd, Modified: r.Modified, Status: proto.StatusIdle}
-		t := m.addSummary(s, info, verified[id])
-		t.cachedID = id
-		if list.TitlesPending && s.needsSummaryTitle(t) {
-			t.pendingTitle = t.summary
-		}
-	}
-	_ = config.ValidateActive(s.key, cache, verified)
+	return needTitles
 }

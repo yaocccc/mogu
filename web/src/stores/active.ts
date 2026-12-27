@@ -51,8 +51,10 @@ export function liveTitle(s?: SessionInfo | null): string {
   return [s?.name, s?.title].find(text => text && text !== 'New session' && text !== s?.logicalId && text !== s?.nativeId && text !== s?.session) || ''
 }
 
-export function activity(s?: { modified?: number; workingStartedAt?: number } | null) {
-  return s?.modified || s?.workingStartedAt || 0
+// Discovery and handle updates can arrive in either order. A run start
+// alone is not evidence of a new message.
+export function activity(s?: { modified?: number } | null, known = 0) {
+  return Math.max(known, s?.modified || 0)
 }
 
 export function checkInstance(list: ParkedList, info: DaemonInfo) {
@@ -99,7 +101,7 @@ export async function refreshParkedTitles(list: ParkedList, query: TitleLookup, 
       if (!summary) return row
       const title = knownSummaryTitle(summary)
       return { ...row, source: summary.source || row.source, projectCwd: summary.projectCwd || row.projectCwd,
-        at: activity(summary) || row.at, title, titlePending: !title && (!result.complete || result.titlesPending) }
+        at: activity(summary, row.at), title, titlePending: !title && (!result.complete || result.titlesPending) }
     })
   }
 }
@@ -126,7 +128,7 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
       logicalId: s.logicalId, file: s.file || row?.file || '',
       source: ownerBackendOf(s) || row?.source || undefined,
       session: s.session, cwd: s.cwd || row?.cwd || '', projectCwd: s.projectCwd || row?.projectCwd,
-      title, status: workStatus(s), at: activity(s) || row?.at,
+      title, status: workStatus(s), at: activity(s, row?.at),
       titlePending: working ? undefined : !title && !!s.logicalId && (row?.titlePending ?? true),
       live: !identity(s) || working ? s : undefined, unread,
     })

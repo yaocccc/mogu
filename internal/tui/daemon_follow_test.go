@@ -14,7 +14,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
-	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // liveRows answers sessions.live with rows.
@@ -67,8 +66,7 @@ func TestDaemonFollowRestart(t *testing.T) {
 	noQueuedRequest(t, front)
 	require.That(t, m.followOnStartup() == nil && len(targets) == 1)
 	require.That(t, m.cur == initial && m.workspace == nil && m.daemonKey() == frontKey)
-	choices := m.sideChoices()
-	rows := m.sessionRows(choices, render.SidebarLayout{})
+	rows := sessionLines(m)
 	require.That(t, len(rows) == 1 && rows[0].Name == "Approve B" && rows[0].Host == "Build" && rows[0].Status == "input", rows)
 	m.openDaemonMenu()
 	mustContain(t, m, "★ Build", "online · ? 1")
@@ -88,7 +86,7 @@ func TestDaemonFollowRestart(t *testing.T) {
 		s.Meta.SessionInfo = row
 		return s, nil
 	})
-	drain(t, m, m.activateCard(choices, choices.open[0]))
+	drain(t, m, m.selectSide(m.sidebarSessions()[0]))
 	var open proto.SessionOpenParams
 	expect(t, b, proto.MethodSessionOpen, &open)
 	expect(t, b, proto.MethodSessionSubscribe, nil)
@@ -128,7 +126,7 @@ func TestDaemonFollowMenuAndOptOut(t *testing.T) {
 	clickBox(t, m, g, moreCol(st), cardRow(st, 1)+3)
 	keys, err := config.ReadPreferences().DaemonFollowAtStartup()
 	require.That(t, err == nil && len(keys) == 0 && m.watches[url] == nil && m.parked[url] == nil)
-	require.That(t, m.handle(v) == nil && len(m.sideChoices().open) == 0 && m.followOnStartup() == nil)
+	require.That(t, m.handle(v) == nil && len(sessionTabs(m)) == 0 && m.followOnStartup() == nil)
 	watchClosed(t, v, "watch did not stop")
 	saved, err := config.SavedDaemonToken(url)
 	require.That(t, err == nil && saved == switchCredential && len(targets) == 1)
@@ -217,14 +215,14 @@ func TestDaemonFollowIndependentReconnect(t *testing.T) {
 	// Drop an established connection. Only this host should reconnect,
 	// preserving card identities while replacing its connection.
 	localWatch, refusedWatch := m.watches["local"], m.watches[refused]
-	cards := m.sideChoices().open
+	cards := sessionTabs(m)
 	require.That(t, len(cards) == 2 && m.daemonActivity(m.parked[url].running) == "在线 · ▶ 1 · ? 1")
 	other.conn.Close()
 	lost := watchStep(t, pump)
 	retry = m.handle(lost)
 	require.That(t, m.watches[url].retry > 0 && m.handle(lost) == nil)
 	m.handle(watchStep(t, retry))
-	require.That(t, m.watches[url] != other && m.watches[url].online && slices.Equal(cards, m.sideChoices().open))
+	require.That(t, m.watches[url] != other && m.watches[url].online && slices.Equal(cards, sessionTabs(m)))
 	require.That(t, m.watches["local"] == localWatch && m.watches[refused] == refusedWatch && m.conn == front && m.generation == gen)
 	require.That(t, req(t, b).Method == proto.MethodSessionsLive)
 	noQueuedRequest(t, b)
@@ -319,7 +317,7 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	s := m.parked[url]
 	require.That(t, len(s.tabs) == 1 && s.tabs[0].session == "h")
 	first := s.tabs[0]
-	m.sideFocus, m.choice = true, m.sideChoices().last()
+	m.sideFocus, m.choice = true, sessionChoice(m, len(m.sidebarSessions())-1)
 	// A restart reuses the same ephemeral handle for unrelated work.
 	infos[url] = proto.DaemonInfo{PID: 2, StartedAt: 200}
 	row.Title = "Second"
@@ -329,17 +327,13 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	require.That(t, len(s.tabs) == 1 && s.tabs[0] != first && s.cards[s.tabs[0]].title == "Second")
 	require.That(t, m.choice == sideNew, "focus transferred to a reused handle")
 	require.That(t, m.handle(v) == nil, "stale live message accepted")
-	m.closeParked(s, s.tabs[0])
 	row.LogicalID = "saved"
 	next.live = []proto.SessionInfo{row}
 	m.handle(next)
-	require.That(t, len(s.cards) == 0, "closed run came back when it gained an ID")
+	require.That(t, len(s.cards) == 1 && s.tabs[0].logicalID == "saved" && s.tabs[0].session == "")
 	next.live[0].Status = proto.StatusWaiting
 	m.handle(next)
 	require.That(t, len(s.cards) == 1 && s.cards[s.tabs[0]].status == "input")
-	m.closeParked(s, s.tabs[0])
-	m.handle(next)
-	require.That(t, len(s.cards) == 0, "dismissed question came back")
 	next.live = nil
 	m.handle(next)
 	next.live = []proto.SessionInfo{row}
@@ -365,9 +359,9 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	require.That(t, len(s.tabs) == 2 && s.cards[third].title == "Third" && s.cards[third].status == "done")
 	latest := s.tabs[1]
 	require.That(t, latest.session == "h" && s.cards[latest].title == "Fourth")
-	require.That(t, m.sideChoices().open[0] == latest)
-	m.choice = m.sideChoices().openStart()
+	require.That(t, sessionTabs(m)[0] == latest)
+	m.choice = sessionChoice(m, 0)
 	fourth.live = append(fourth.live, proto.SessionInfo{Session: "t", LogicalID: "third", Hidden: true})
 	m.handle(fourth)
-	require.That(t, len(s.tabs) == 1 && s.tabs[0] == latest && m.choice == m.sideChoices().last(), "selection moved off the surviving card")
+	require.That(t, len(s.tabs) == 1 && s.tabs[0] == latest && m.choice == sessionChoice(m, len(m.sidebarSessions())-1), "selection moved off the surviving card")
 }

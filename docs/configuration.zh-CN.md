@@ -171,7 +171,7 @@ bin/mogud pair revoke DEVICE_ID
 
 ### 启动时关注
 
-按 daemon 单独开启（TUI 与 [Web](../web/README.md#会话与交互) 偏好独立）：在侧栏 daemon 菜单对主机选 `⋯` 或 `→` →「启动时关注」（标记 `★`）。远端主机需有已保存配对（仅凭 `--token`/`MOGU_TOKEN` 不可开启）；本机始终走 `daemon.sock`。后台连接只跟踪会话列表、不订阅对话，在菜单显示运行中（`▶`）和待答（`?`）计数，并在侧栏汇总活跃或待答会话。各连接独立重试（配对被拒后停止重试但不删凭据）；取消关注立即断开仅由关注建立的连接。TUI 将关注列表存在 `tui.json`（`daemonFollowAtStartup`），并在 `tui-active.json` 中为每台 daemon 最多缓存 200 条逻辑会话 ID 与时间戳（启动时向 daemon 校验，不单凭缓存展示）。`mogu --check` 从不启动关注连接。
+按 daemon 单独开启（TUI 与 [Web](../web/README.md#会话与交互) 偏好独立）：在侧栏 daemon 菜单对主机选 `⋯` 或 `→` →「启动时关注」（标记 `★`）。远端主机需有已保存配对（仅凭 `--token`/`MOGU_TOKEN` 不可开启）；本机始终走 `daemon.sock`。后台连接只跟踪会话列表、不订阅对话，在菜单显示运行中（`▶`）和待答（`?`）计数，并在侧栏汇总活跃或待答会话。各连接独立重试（配对被拒后停止重试但不删凭据）；取消关注立即断开仅由关注建立的连接。TUI 将关注列表存在 `tui.json`（`daemonFollowAtStartup`）。`mogu --check` 从不启动关注连接。
 
 ### 私网直连
 
@@ -264,7 +264,6 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 | `cache/quota-v1/`、`cache/claude-quota-v1/` | Daemon | Pi 按账号的 24 小时套餐额度回退缓存（可自动重建）。 |
 | `tui.json`、`tui.json.lock` | 客户端 | TUI 偏好及保护偏好与凭据更新的共享锁。 |
 | `daemon-tokens.json` | 客户端 | `0600`；TUI 配对保存的设备凭据，按 daemon URL 索引。 |
-| `tui-active.json` | 客户端 | `0600`；客户端按 daemon 缓存的活跃会话（每台最多 200 条逻辑 ID 与时间戳，不含草稿或正文）。 |
 
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
@@ -342,7 +341,7 @@ systemctl --user status mogud.service
 | 现象 | 下一步 |
 | --- | --- |
 | `mogud init` 拒绝写入 | 核查实际[状态目录](#状态目录与安全)归属与权限；已有 `mogud.json` 请直接编辑，勿替换整个目录。 |
-| TUI 连的不是 `--check` 测试的 daemon | 检查 [`--url` 与 `MOGU_URL`](#mogu-参数)；都未设时仅 TUI 记住上次连接，请在[侧栏](guide.zh-CN.md#侧栏)底部切换 daemon。 |
+| TUI 连的不是 `--check` 测试的 daemon | 检查 [`--url` 与 `MOGU_URL`](#mogu-参数)；都未设时仅 TUI 记住上次连接，请在[侧栏](guide.zh-CN.md#侧栏)顶部切换 daemon。 |
 | 重建索引后历史缺失 | 核对 daemon、项目与[后端存储访问](#选择后端)。重新扫描不能恢复仅存索引的元数据与回执；见[停写、备份与恢复](#停写备份与恢复)，勿自动重发。 |
 | `mogu --check` 无法连接 | 确认 `mogud` 已启动并比对 `--url`/`MOGU_URL`；本机发现要求同一账号与状态目录。 |
 | 已连接但部分或全部模型缺失 | [`mogud doctor`](#mogud-doctor) 只检查本地可用性，不验证模型权限。核查服务的 `PATH`、原生存储目录与登录状态。对于 Antigravity CLI，请确认在 daemon 环境下 `agy models` 能列出模型。新会话草稿最多等待该目录 6 秒，查询失败或超时则不显示其模型。重新打开 `/model` 可刷新。 |

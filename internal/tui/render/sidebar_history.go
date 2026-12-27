@@ -6,7 +6,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// HistoryAction identifies a Recents control. HistoryActions combines these flags.
+// HistoryAction is a pager button; Pager can combine both flags.
 type HistoryAction uint8
 
 const (
@@ -42,22 +42,78 @@ func historyButtons(mask HistoryAction, inner int) []historyButton {
 	return buttons
 }
 
-// HistoryActionAt tests a content-relative column on HistoryActionRow.
-func HistoryActionAt(ctx SidebarContext, inner, x int) HistoryAction {
-	if !ctx.HistoryBusy {
-		for _, b := range historyButtons(ctx.HistoryActions, inner) {
-			if x >= b.start && x < b.start+b.width {
+const headingButtonWidth = 3
+
+type headingButton struct {
+	action, icon string
+	start        int
+}
+
+// Heading buttons use three cells each, with a one-cell inset on each side.
+func headingButtons(row SessionRow, inner int) []headingButton {
+	var buttons []headingButton
+	if row.Actions {
+		buttons = append(buttons, headingButton{action: "actions", icon: projectMoreLabel})
+	}
+	if row.Add {
+		buttons = append(buttons, headingButton{action: "add", icon: "+"})
+	}
+	if row.Grouping {
+		buttons = append(buttons, headingButton{action: "group", icon: ""})
+	}
+	// Keep the chevron and at least one label cell on narrow terminals.
+	for len(buttons) > 0 && inner < len(buttons)*headingButtonWidth+3 {
+		buttons = buttons[1:]
+	}
+	for i := range buttons {
+		buttons[i].start = inner - (len(buttons)-i)*headingButtonWidth
+	}
+	return buttons
+}
+
+// SidebarRowActionAt tests a content-relative column using the painted spans.
+func SidebarRowActionAt(row SessionRow, inner, x int) string {
+	switch row.Kind {
+	case "heading", "project":
+		for _, b := range headingButtons(row, inner) {
+			if x >= b.start && x < b.start+headingButtonWidth {
 				return b.action
 			}
 		}
+	case "pager":
+		for _, b := range historyButtons(row.Pager, inner) {
+			if !row.Busy && x >= b.start && x < b.start+b.width {
+				return Variant(b.action == HistoryMore, "more", "less")
+			}
+		}
 	}
-	return 0
+	return ""
 }
 
-func (v *sidebarView) historyActions() string {
+func (v *sidebarView) heading(row SessionRow) string {
+	buttons := headingButtons(row, v.inner)
+	width := v.inner
+	if len(buttons) > 0 {
+		width = buttons[0].start
+	}
+	prefix, color := Variant(row.Expanded, "⌄ ", "› "), v.theme.Accent
+	if row.Kind == "project" {
+		if width >= 5 {
+			prefix = "  " + prefix
+		}
+		color = v.theme.Text
+	}
+	line := paint(fit(prefix+oneLine(row.Name), width), color)
+	for _, b := range buttons {
+		line += strings.Repeat(" ", b.start-ansi.StringWidth(line)) + paint(" "+b.icon+" ", Variant(row.Hovered, v.theme.Accent, v.theme.Muted))
+	}
+	return line
+}
+
+func (v *sidebarView) historyActions(row SessionRow) string {
 	var line strings.Builder
 	end := 0
-	for _, b := range historyButtons(v.ctx.HistoryActions, v.inner) {
+	for _, b := range historyButtons(row.Pager, v.inner) {
 		more := b.action == HistoryMore
 		label := Variant(more, tr(v.theme, "↓ Load more", "↓ 加载更多"), tr(v.theme, "↑ Show less", "↑ 收起"))
 		if ansi.StringWidth(label) > b.width {
@@ -66,20 +122,19 @@ func (v *sidebarView) historyActions() string {
 		if ansi.StringWidth(label) > b.width {
 			label = Variant(more, "↓", "↑")
 		}
-		if more && v.ctx.HistoryBusy {
+		if more && row.Busy {
 			label = fit(tr(v.theme, "Loading…", "加载中…"), b.width)
 		}
 		pad := b.width - ansi.StringWidth(label)
 		left := min(1, pad)
-		if !more && v.ctx.HistoryActions&HistoryMore != 0 {
+		if !more && row.Pager&HistoryMore != 0 {
 			left = pad - left
 		}
 		label = strings.Repeat(" ", left) + label + strings.Repeat(" ", pad-left)
 		color := v.theme.Muted
-		focused := !v.ctx.HistoryBusy && v.ctx.HistoryHover == b.action
-		if v.ctx.HistoryBusy {
+		if row.Busy {
 			color = v.theme.Dim
-		} else if focused {
+		} else if row.Hover == b.action {
 			color = v.theme.Accent
 		}
 		line.WriteString(strings.Repeat(" ", b.start-end))

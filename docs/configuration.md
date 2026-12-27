@@ -171,7 +171,7 @@ bin/mogud pair revoke DEVICE_ID
 
 ### Follow on startup
 
-Opt in per daemon (separate settings for TUI and [Web](../web/README.md#sessions-and-controls)) from the sidebar daemon menu (`⋯` or `→` → **Follow on startup**, marked `★`). Remote hosts require a saved pairing (`--token`/`MOGU_TOKEN` cannot enable it); local discovery always uses `daemon.sock`. Background connections track session lists without subscribing to conversations, displaying running (`▶`) and waiting (`?`) counts and adding active or waiting sessions to the sidebar. Each connection retries independently (stopping on pairing refusal without deleting the credential); unfollowing closes follow-only connections immediately. The TUI saves followed hosts in `tui.json` (`daemonFollowAtStartup`) and caches up to 200 logical session IDs and timestamps per daemon in `tui-active.json` (verified on startup; never shown from cache alone). `mogu --check` never starts follow connections.
+Opt in per daemon (separate settings for TUI and [Web](../web/README.md#sessions-and-controls)) from the sidebar daemon menu (`⋯` or `→` → **Follow on startup**, marked `★`). Remote hosts require a saved pairing (`--token`/`MOGU_TOKEN` cannot enable it); local discovery always uses `daemon.sock`. Background connections track session lists without subscribing to conversations, displaying running (`▶`) and waiting (`?`) counts and adding active or waiting sessions to the sidebar. Each connection retries independently (stopping on pairing refusal without deleting the credential); unfollowing closes follow-only connections immediately. The TUI saves followed hosts in `tui.json` (`daemonFollowAtStartup`). `mogu --check` never starts follow connections.
 
 ### Private network
 
@@ -264,7 +264,6 @@ The state directory (default `~/.config/mogu`) must be mode `0700`, owned by the
 | `cache/quota-v1/`, `cache/claude-quota-v1/` | Daemon | 24-hour per-account Pi plan quota fallback caches (auto-rebuilt). |
 | `tui.json`, `tui.json.lock` | Client | TUI preferences and shared lock protecting preference and credential updates. |
 | `daemon-tokens.json` | Client | `0600`; paired device credentials saved by the TUI, keyed by daemon URL. |
-| `tui-active.json` | Client | `0600`; per-daemon active session cache (up to 200 logical IDs and timestamps per daemon; no drafts or transcripts). |
 
 - **Not a sandbox.** Authenticated clients can run enabled agents and tools (read/write files, execute commands) with the daemon user's privileges. Pair only trusted devices and revoke lost ones.
 - **Protect credential hashes as secrets.** The hashes in `paired-devices.json` also authenticate `mogud` to paired devices: anyone holding them can impersonate the daemon and steal device credentials. Treat the file like a private key. Tokens and credentials never appear in logs, errors, or `--help`.
@@ -342,7 +341,7 @@ Run host checks on the `mogud` machine; remote clients have separate settings an
 | Symptom | Next step |
 | --- | --- |
 | `mogud init` refuses to write | Check effective [state directory](#state-directory-and-security) ownership and mode; edit existing `mogud.json` directly rather than replacing the directory. |
-| TUI opened a different daemon than `--check` | Check [`--url` and `MOGU_URL`](#mogu-options); without either, only the TUI remembers the last daemon. Switch via the [sidebar](guide.md#sidebar) daemon selector. |
+| TUI opened a different daemon than `--check` | Check [`--url` and `MOGU_URL`](#mogu-options); without either, only the TUI remembers the last daemon. Switch via the daemon menu at the top of the [sidebar](guide.md#sidebar). |
 | History missing after index rebuild | Verify daemon, project, and [backend storage access](#choosing-backends). Discovery cannot restore index-only metadata or receipts; see [Backup and restore](#backup-and-restore) and never auto-resend uncertain input. |
 | `mogu --check` cannot connect | Confirm `mogud` is running and compare `--url`/`MOGU_URL` with the target; local discovery requires the same user and state directory. |
 | Connected, but some or all models are missing | [`mogud doctor`](#mogud-doctor) checks local availability, not model access. Check the service’s `PATH`, native storage and login. For Antigravity CLI, verify that `agy models` lists models in the daemon’s environment. New drafts wait up to 6 seconds for that catalog; a failure or timeout omits its models. Reopen `/model` to refresh. |

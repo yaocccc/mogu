@@ -31,7 +31,6 @@ type daemonWatch struct {
 }
 
 type watchMsg struct {
-	cache    map[string]int64
 	listed   proto.SessionsListResult
 	watch    *daemonWatch
 	conn     *client.Client // nil on failure
@@ -79,7 +78,6 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 	}
 	life, cancel := context.WithCancel(m.ctx)
 	w.cancel = cancel
-	restore := !s.openedLive
 	return func() tea.Msg {
 		if delay > 0 {
 			timer := time.NewTimer(delay)
@@ -118,12 +116,6 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 		}
 		v := watchNext(w, c, info, true, false)
 		v.skew = skew
-		if restore && v.conn != nil {
-			v.cache = config.ActiveSessions(it.key)
-			if len(v.cache) > 0 && c.Call(ctx, proto.MethodSessionsList, activeQuery(v.cache), &v.listed) != nil {
-				v.listed = proto.SessionsListResult{}
-			}
-		}
 		return v
 	}
 }
@@ -203,7 +195,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	resume := !w.online && s.openedLive
 	if !w.online {
 		w.conn = v.conn
-		s.recentPages.cancel()
+		s.cancelRecent()
 		s.skew = v.skew
 		if s.watchOnly && s.local {
 			s.url = v.conn.URL()
@@ -215,33 +207,37 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	}
 	w.online, w.retry = true, 0
 	var page, titles tea.Cmd
+	if resume && s == m.workspace && m.opts.SidebarByProject {
+		// Reattach expanded groups that may have lost an in-flight page.
+		page = m.refreshHistory(s)
+	}
 	switch {
 	case v.sidebar:
 		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
 	case v.projects != nil:
+		defer m.restoreSideFocus()()
 		s.projects, s.projectsKnown = v.projects.Projects, true
+		page = m.projectsChanged(s)
 		if i := findProject(s.projects, s.selected, true); i >= 0 {
 			s.selected = refOf(s.projects[i])
 		}
 	case v.recent:
 		titles = m.watchTitles(s, w)
-		if s == m.workspace && s.cwd != "" {
-			page = m.loadRecent(s, "")
+		if s == m.workspace {
+			page = m.refreshHistory(s)
 		}
 	default:
+		var needTitles bool
 		m.updateSideChoices(func() {
 			s.running = v.live
-			m.updateParked(s, v.info, v.live, v.cache)
-			if len(v.cache) > 0 {
-				m.restoreActive(s, v.cache, v.listed)
-			}
+			needTitles = m.updateParked(s, v.info, v.live)
 		})
 		// A change may have been missed between connections.
-		if resume {
+		if resume || needTitles {
 			titles = m.watchTitles(s, w)
 		}
 	}
-	changes := (s == m.workspace && s.cwd != "") || slices.ContainsFunc(s.tabs, s.pendingSummaryTitle)
+	changes := s == m.workspace || slices.ContainsFunc(s.tabs, s.pendingSummaryTitle)
 	return tea.Batch(page, titles, func() tea.Msg { return watchNext(w, v.conn, v.info, false, changes) })
 }
 
@@ -273,7 +269,7 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 		merged := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
 		for batch := range slices.Chunk(ids, 200) {
 			var page proto.SessionsListResult
-			if c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}, &page) != nil || !completeActiveList(page) {
+			if c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}, &page) != nil || !completeTitleList(page) {
 				break
 			}
 			merged.Sessions = append(merged.Sessions, page.Sessions...)
@@ -292,7 +288,7 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 }
 
 func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list proto.SessionsListResult) {
-	if len(tabs) == 0 || !completeActiveList(list) {
+	if len(tabs) == 0 || !completeTitleList(list) {
 		return
 	}
 	names := make(map[string]string)
@@ -377,24 +373,21 @@ func (m *Model) hostNames(parked []*daemonScope, foreground bool) map[string]str
 	return names
 }
 
-func (m *Model) activateCard(list sideChoices, t *tab) tea.Cmd {
+func (m *Model) activateCard(s *daemonScope, t *tab) tea.Cmd {
 	m.afterConnect = nil
-	s := list.remote[t]
-	if s == nil {
+	if s == &m.daemonScope {
 		return m.activate(t)
 	}
 	cmd := m.followChat(s.item())
 	// Loading the scope is synchronous, but an unavailable credential
 	// can leave us on the original daemon with a pairing form instead.
 	if m.daemonKey() == s.key && t.summary != nil {
-		delete(m.closedLive, liveKey(*t.summary))
 		m.summaries = slices.DeleteFunc(m.summaries, func(card *tab) bool { return card == t })
 		loaded := newTab()
-		loaded.id, loaded.order, loaded.cachedID = t.id, t.order, t.cachedID
+		loaded.id, loaded.order = t.id, t.order
 		loaded.session, loaded.logicalID, loaded.file, loaded.cwd, loaded.source, loaded.explicit = t.session, t.logicalID, t.file, t.cwd, sessionOwnerBackend(t.summary.Source, t.summary.BackendID), true
 		*t = *loaded
 		m.tabs = append(m.tabs, t)
-		m.saveTab(t, 0)
 	}
 	if m.daemonKey() == s.key && m.byID(t.id) == t {
 		m.cur, m.sideFocus, t.unread = t, false, false
@@ -403,86 +396,17 @@ func (m *Model) activateCard(list sideChoices, t *tab) tea.Cmd {
 	return cmd
 }
 
-// Parked tabs have no subscription. The only action on close is local.
-func (m *Model) closeParked(s *daemonScope, t *tab) tea.Cmd {
-	i := slices.Index(s.tabs, t)
-	if i < 0 || m.parked[s.key] != s {
-		return nil
-	}
-	m.forgetActive(s.key, t)
-	rememberClosed(&s.closedLive, cmp.Or(historyKey(t.logicalID, ""), t.session), s.cards[t].status)
-	delete(s.cards, t)
-	s.tabs = slices.Delete(s.tabs, i, i+1)
-	if s.cur == t {
-		s.cur = firstMatch(s.tabs, func(tab *tab) bool { return tab.summary == nil })
-		if s.cur == nil && !s.watchOnly {
-			s.cur = m.allocTab(s.cwd)
-			s.tabs = append(s.tabs, s.cur)
-		}
-	}
-	return nil
-}
-
-// Closing an Active row must not immediately add it back on the next
-// sessions.live. A new question needs attention even within the same run.
-func rememberClosed(closed *map[string]string, key, status string) {
-	if key != "" {
-		if *closed == nil {
-			*closed = make(map[string]string)
-		}
-		(*closed)[key] = cmp.Or(status, "working")
-	}
-}
-
-func liveKey(r proto.SessionInfo) string {
-	return cmp.Or(historyKey(r.LogicalID, ""), r.Session)
-}
-
-func pruneClosed(closed map[string]string, live []proto.SessionInfo, same bool) {
-	if len(closed) == 0 {
-		return
-	}
-	if same {
-		// A closed handle can gain a stable ID during the same run.
-		for _, r := range live {
-			if status := closed[r.Session]; status != "" {
-				closed[liveKey(r)] = status
-			}
-		}
-	}
-	for key, last := range closed {
-		i := slices.IndexFunc(live, func(r proto.SessionInfo) bool { return key == liveKey(r) })
-		if i < 0 {
-			delete(closed, key)
-			continue
-		}
-		status := runningStatus(live[i])
-		switch {
-		case status == "":
-			delete(closed, key)
-		case status == "input" && last != "input":
-			// Show a question without reopening the closed task or caching it.
-			closed[key] = "reminder"
-		default:
-			closed[key] = status
-		}
-	}
-}
-
-func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto.SessionInfo, cache map[string]int64) {
+func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto.SessionInfo) bool {
 	same := info.StartedAt != 0 && info.StartedAt == s.info.StartedAt && info.PID == s.info.PID
 	// Only a never-visited host can adopt the watch's process identity.
 	// Old handles cannot match in a new process and are pruned below.
 	if s.watchOnly {
-		if !same {
-			s.closedLive = nil
-		}
 		s.info = info
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
-	pruneClosed(s.closedLive, live, same)
-	m.mergeLive(s, live, same, canUseHandles, cache)
+	needTitles := m.mergeLive(s, live, same, canUseHandles)
 	s.openedLive = true
+	return needTitles
 }
 
 // Init runs after the workspace handshake. Never repeat startup discovery

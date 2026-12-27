@@ -74,7 +74,7 @@ bin/mogu --check && bin/mogu
 
 Without `--url` or `MOGU_URL`, `--check` tests the local daemon over its private Unix socket (no pairing), while interactive `mogu` may reconnect to the last daemon used. Neither starts `mogud` or tests a model.
 
-- If **Set up a project** appears, confirm the daemon-host directory and press `Enter` (or launch with `bin/mogu --cwd /path/to/project`). Use `/project` later to switch or add directories, and click the sidebar footer daemon switcher to verify the connected host.
+- If **Set up a project** appears, confirm the daemon-host directory and press `Enter` (or launch with `bin/mogu --cwd /path/to/project`). Use `/project` later to switch or add directories, and click the daemon menu at the top of the sidebar to verify the connected host.
 - Press `Ctrl+L` to pick a model, then send a simple prompt such as “Reply with hello without using tools.” The first send creates the session and may incur charges. Use `/resume` to reopen history and `/help` for shortcuts.
 
 Want to try the TUI without a model account? Run [`make dev`](CONTRIBUTING.md#build-and-try-without-an-account) for a sandboxed demo with a simulated backend.
@@ -97,7 +97,7 @@ Open Vite’s printed URL (usually `http://127.0.0.1:5174/`). In another termina
 
 - **Persistent multi-session workspace:** tabbed sessions, streaming Markdown, tool cards, direct sends even during a compatible run, abort, and per-turn [forking](docs/guide.md#fork-from-a-turn). Disconnecting never stops running turns; multiple clients can follow the same session live.
 - **Peer multi-backend routing:** choose the model, thinking level and next-turn native Codex speed locally in `/model`. Sessions stay on one instance. To switch instances, use `/handoff`, review the independent draft with its sanitized Markdown [handoff excerpt](docs/configuration.md#choosing-backends), then submit explicitly.
-- **Unified Dashboard & multi-daemon tracking:** activity heatmap, token/model usage, Git worktree status, built-in [plan quota](docs/configuration.md#plan-usage-and-accounts) (off by default), and cross-daemon [follow-on-startup](docs/configuration.md#follow-on-startup) active lists.
+- **Unified Dashboard & multi-daemon tracking:** activity heatmap, token/model usage, Git worktree status, built-in [plan quota](docs/configuration.md#plan-usage-and-accounts) (off by default), and live sessions from daemons you [follow on startup](docs/configuration.md#follow-on-startup).
 - **Interactive dialogs & unified questionnaires:** answer backend approvals, inputs, and single- or multi-step [questionnaires](docs/guide.md#questionnaires-and-dialogs) (Pi MCP `ask_question`, native Codex `request_user_input`, and native Antigravity CLI ACP forms) from TUI or Web (first answer wins).
 - **Extensible Lua plugins & declarative tool views:** opt-in daemon-side [Lua plugins](docs/plugins.md) (shared Todo, `/context`, prompt templates, [Telegram notifications](docs/notifications.md), and declarative [tool views & Worker](docs/tool-views.md)) shared natively across TUI and Web.
 - **Desktop & mobile Web client:** responsive drawer layout, file previews in assistant replies, and per-client local preferences.
@@ -128,7 +128,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 | More clients | TUI and Web share [protocol v11](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
 | Plugin system | Trial: opt-in Lua plugins for events, commands, state, cards, summaries, and [declarative tool views](docs/tool-views.md) | Expand safe plugin-driven integrations and UI blocks |
 | More backends | Peer Pi, native Codex App Server, and Antigravity CLI (`agy acp`) adapters behind `driver.Driver` | Expand Antigravity CLI optional capabilities (see [open checks](docs/testing.md#open-issues-and-acceptance-criteria)) and evaluate additional backends such as Claude Code without breaking the protocol |
-| Multi-machine & relay | Multi-daemon Active list, follow-on-startup, direct LAN/SSH/TLS proxy | Richer cross-daemon views and authenticated relay support |
+| Multi-machine & relay | Multi-daemon sidebar, follow-on-startup, direct LAN/SSH/TLS proxy | Richer cross-daemon views and authenticated relay support |
 
 ## Documentation
 

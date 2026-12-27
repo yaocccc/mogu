@@ -15,7 +15,7 @@ import (
 
 // The open tabs are the client's own (proto "Ownership of state"): opening a
 // recent session adds or reuses a tab and subscribes to the daemon handle;
-// closing a tab unsubscribes. Several clients subscribed to one running
+// removing a tab unsubscribes. Several clients subscribed to one running
 // session see the same snapshot and patches.
 
 func firstMatch[T any](items []T, matches func(T) bool) T {
@@ -174,6 +174,8 @@ func (m *Model) goHome() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.goHome)
 	}
+	// The workspace may already be restored while its dial is still pending.
+	m.afterConnect = nil
 	t := m.composer()
 	cmd := m.activate(t)
 	// An earlier clipboard read must not edit a now-hidden draft, even
@@ -212,10 +214,11 @@ func (m *Model) newDraft() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.newDraft)
 	}
+	m.afterConnect = nil
 	return m.activate(m.composer())
 }
 
-// A RECENTS row is identified by logical ID or a live handle. The file
+// A history row is identified by logical ID or a live handle. The file
 // is display metadata, not a durable identity.
 type recentTarget struct {
 	file, session, cwd, logicalID, source string
@@ -248,10 +251,8 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 	t.cwd, t.file, t.explicit, t.logicalID, t.source = cmp.Or(r.cwd, m.opts.Cwd), r.file, true, r.logicalID, r.source
 	t.order = m.newOrder()
 	if card := m.takeSummary(r); card != nil {
-		t.order, t.cachedID = card.order, card.cachedID
+		t.order = card.order
 	}
-	delete(m.closedLive, cmp.Or(historyKey(r.logicalID, ""), r.session))
-	m.saveTab(t, 0)
 	m.resetView(t)
 	if !focus {
 		t.session = r.session
@@ -323,18 +324,17 @@ func (m *Model) lost(t *tab) tea.Cmd {
 	return m.warn(m.tr("The session is no longer running and has no logical ID; kept as a draft", "会话已不在 daemon 上运行且没有逻辑 ID，已保留为草稿"))
 }
 
-// cycle moves between the open cards.
+// cycle follows the displayed session order, including unopened history.
 func (m *Model) cycle(d int) tea.Cmd {
-	s := m.sideChoices()
-	n := s.activeCount()
-	if n == 0 {
+	rows := m.sidebarSessions()
+	if len(rows) == 0 {
 		return nil
 	}
-	i := slices.Index(s.open, m.cur)
-	if i < 0 && d < 0 {
-		i = 0
+	n := slices.IndexFunc(rows, func(i sideItem) bool { return i.row.Selected })
+	if n < 0 && d < 0 {
+		n = 0
 	}
-	return m.selectActive(s, ((i+d)%n+n)%n)
+	return m.selectSide(rows[(n+d+len(rows))%len(rows)])
 }
 
 // closeTab removes a tab and unsubscribes. A running task continues in the
@@ -346,21 +346,8 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 	}
 	var cmd tea.Cmd
 	if t.session != "" {
-		if t.meta().Busy || t.meta().Compacting || t.sending {
-			m.notice(m.tr("Tab closed · the task keeps running in the daemon", "已关闭标签 · 任务将在 daemon 后台继续运行"))
-		}
 		cmd = m.call(request{method: proto.MethodSessionUnsubscribe, session: t.session, tab: t.id}, proto.SessionRef{Session: t.session})
 	}
-	m.forgetActive(m.daemonKey(), t)
-	status := m.cardStatus(t)
-	if !t.ready {
-		if row := firstMatch(m.running, func(r proto.SessionInfo) bool {
-			return t.session != "" && t.session == r.Session || t.logicalID != "" && t.logicalID == r.LogicalID
-		}); row.Session != "" {
-			status = runningStatus(row)
-		}
-	}
-	rememberClosed(&m.closedLive, cmp.Or(historyKey(t.logicalID, ""), t.session), status)
 	m.tabs = slices.Delete(m.tabs, i, i+1)
 	m.dropModals(func(p *popup) bool { return p.session != "" && p.session == t.session })
 	if len(m.tabs) == 0 {
@@ -379,34 +366,48 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 	return cmd
 }
 
-// requestClose asks before discarding unsent typing.
-func (m *Model) requestClose(t *tab) tea.Cmd {
-	return m.closeCard(nil, t)
+func (t *tab) pendingInput() bool {
+	if t.sending || len(t.uncertain) > 0 || len(t.unsent) > 0 {
+		return true
+	}
+	for _, o := range t.operations {
+		if operationOutstanding(o) {
+			return true
+		}
+	}
+	return false
 }
 
-func (m *Model) closeCard(s *daemonScope, t *tab) tea.Cmd {
-	if t == nil {
-		return nil
+func (t *tab) hasLocalInput() bool {
+	return t.summary == nil && (t.editor.Value() != "" || len(t.images) > 0 || t.pendingInput())
+}
+
+// An archive or duplicate open may retire a tab while input is still pending.
+func (m *Model) requestRemoval(t *tab) tea.Cmd {
+	if !t.hasLocalInput() {
+		return m.closeTab(t)
 	}
-	session := t.session
-	close := func(m *Model) tea.Cmd { return m.closeTab(t) }
-	if s != nil {
-		session = "" // a parked handle has no meaning on the current connection
-		close = func(m *Model) tea.Cmd { return m.closeParked(s, t) }
+	message := m.tr("Discard the unsent draft?", "确定丢弃未发送的草稿？")
+	if t.pendingInput() {
+		message = m.tr("Discard local copies of pending input and drafts? This does not stop delivery.", "确定丢弃待决输入和草稿的本地副本？这不会停止发送。")
 	}
-	pending := t.sending || len(t.uncertain) > 0 || len(t.unsent) > 0
-	for _, o := range t.operations {
-		pending = pending || operationOutstanding(o)
+	m.confirm(t.session, m.tr("Discard input", "丢弃输入"), message, func(m *Model) tea.Cmd { return m.closeTab(t) })
+	return nil
+}
+
+// Exiting affects every editor, including those on parked daemons.
+func (m *Model) requestExit() tea.Cmd {
+	unsent := slices.ContainsFunc(m.tabs, (*tab).hasLocalInput)
+	for _, s := range m.parked {
+		unsent = unsent || slices.ContainsFunc(s.tabs, (*tab).hasLocalInput)
 	}
-	if t.editor.Value() != "" || len(t.images) > 0 || pending {
-		message := m.tr("The input has an unsent draft that will be lost. Close anyway?", "输入框中有未发送的草稿，关闭后草稿会丢失。确定关闭？")
-		if pending {
-			message = m.tr("Closing discards local copies of pending input and drafts; it does not stop delivery. Close anyway?", "关闭将丢弃待决输入和草稿的本地副本，不会停止发送。确定关闭？")
-		}
-		m.confirm(session, m.tr("Close session", "关闭会话"), message, close)
-		return nil
+	if !unsent {
+		return m.quit()
 	}
-	return close(m)
+	m.confirm("", m.tr("Quit client", "退出客户端"), m.tr(
+		"Quitting discards unsent drafts and local copies of pending input. Delivery continues. Quit anyway?",
+		"退出将丢弃未发送的草稿和待决输入的本地副本，不会停止发送。确定退出？"), (*Model).quit)
+	return nil
 }
 
 // target describes a session for rename, archive or deletion, open or not.
@@ -461,7 +462,7 @@ func (m *Model) remove(tg target, worktree string) tea.Cmd {
 	case tg.file != "":
 		params.File = tg.file
 	default:
-		return m.warn(m.tr("This session is not saved yet, so there is no history to delete; use /close to close it", "该会话尚未保存到磁盘，无可删除的历史；可用 /close 关闭"))
+		return m.warn(m.tr("This session is not saved yet, so there is no history to delete", "该会话尚未保存到磁盘，无可删除的历史"))
 	}
 	return m.call(request{
 		method: proto.MethodSessionsDelete, cwd: worktree, deleteAll: params.DeleteAll != "",
@@ -592,7 +593,6 @@ func (m *Model) deleting(logicalID, file string) bool {
 // closedByDaemon drops a tab whose handle is gone for good (deleted, or an
 // unsaved session stopped). Unsent typing is kept in a draft.
 func (m *Model) closedByDaemon(t *tab) tea.Cmd {
-	m.forgetActive(m.daemonKey(), t)
 	m.detachInput(t)
 	for id := range t.unsent {
 		m.holdOperation(t, id)

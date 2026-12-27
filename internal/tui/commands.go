@@ -48,7 +48,6 @@ func init() {
 		{"handoff", text{}, text{"Prepare a handoff draft for another backend", "为其他后端准备交接草稿"}, (*Model).openHandoffCommand},
 		{"archive", text{}, text{"Archive the current session (asks first)", "归档当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askArchive(m.cur.target()) }},
 		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.cur.target()) }},
-		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
 			t := m.cur
 			return m.call(request{method: proto.MethodSessionCompact, session: t.session, tab: t.id},
@@ -154,8 +153,7 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 	case name == "handoff":
 		return c.run(m, arg), true // validate before consuming the command
 	}
-	// The command text is not a draft: clear it first, so a command that
-	// looks at the input (/close asks before discarding one) sees it empty.
+	// The command text is not a draft: clear it before running the command.
 	m.cur.pendingPlugin = nil
 	m.cur.setDraft("")
 	return c.run(m, arg), true

@@ -11,18 +11,20 @@ import (
 func TestSidebarRecentsFooterRule(t *testing.T) {
 	for _, height := range []int{20, 21, 36} {
 		for _, count := range []int{5, 40} {
-			ctx := SidebarContext{ProjectCwd: "/project", History: make([]string, count), HistoryActions: HistoryLess}
+			sessions := make([]SessionRow, count+1)
+			sessions[count] = SessionRow{Kind: "pager", Pager: HistoryLess}
+			ctx := SidebarContext{RowCount: len(sessions)}
 			for _, offset := range []int{0, 100} {
 				ctx.HistoryOffset = offset
 				l := SidebarGeometry(height, ctx)
-				rows := sidebarRows(nil, testTheme(), 30, height, ctx)
+				rows := sidebarRows(sessions, testTheme(), 30, height, ctx)
 				rule := strings.Contains(ansi.Strip(rows[l.UsageRow-1]), strings.Repeat("─", 27))
-				require.That(t, rule == (height <= 21 || count == 40), l, rows[l.UsageRow-1])
+				require.That(t, rule == (count == 40), l, rows[l.UsageRow-1])
 				if rule {
-					require.That(t, l.HistoryStart+l.HistoryVisible == l.UsageRow-1, l)
+					require.That(t, l.HistoryStart+l.HistoryCount == l.UsageRow-1, l)
 				}
 				if count == 5 || offset > 0 {
-					require.That(t, l.HistoryActionRow == l.HistoryStart+l.HistoryVisible-1, l)
+					require.That(t, strings.Contains(rows[l.HistoryStart+l.HistoryCount-1], "Show less"), l)
 				}
 			}
 		}
@@ -30,132 +32,127 @@ func TestSidebarRecentsFooterRule(t *testing.T) {
 }
 
 func TestSidebarHistoryScrollsToControls(t *testing.T) {
-	ctx := SidebarContext{History: make([]string, 40), HistoryActions: HistoryMore | HistoryLess}
-	for i := range ctx.History {
-		ctx.History[i] = "recent"
-	}
+	sessions := make([]SessionRow, 41)
+	sessions[40] = SessionRow{Kind: "pager", Pager: HistoryMore | HistoryLess}
+	ctx := SidebarContext{RowCount: len(sessions)}
 	for _, height := range []int{5, 36} {
 		ctx.HistoryOffset = 0
 		top := SidebarGeometry(height, ctx)
-		require.That(t, top.HistoryActionRow == -1 && top.HistoryStart+top.HistoryCount == top.UsageRow-Variant(height == 36, 1, 0), top)
-		require.That(t, !strings.Contains(sidebarText(nil, testTheme(), 36, height, ctx), "Load more"), top)
+		require.That(t, top.HistoryStart+top.HistoryCount == top.UsageRow-Variant(height == 36, 1, 0), top)
+		require.That(t, !strings.Contains(sidebarText(sessions, testTheme(), 36, height, ctx), "Load more"), top)
 		ctx.HistoryOffset = 100
 		bottom := SidebarGeometry(height, ctx)
-		require.That(t, bottom.HistoryActionRow == bottom.UsageRow-1-Variant(height == 36, 1, 0), bottom)
-		require.That(t, bottom.HistoryOffset+bottom.HistoryCount == len(ctx.History), bottom)
+		rows := sidebarRows(sessions, testTheme(), 36, height, ctx)
+		require.That(t, strings.Contains(rows[bottom.UsageRow-1-Variant(height == 36, 1, 0)], "Load more"), bottom)
+		require.That(t, bottom.HistoryOffset+bottom.HistoryCount == len(sessions), bottom)
 	}
 }
 
 func TestSidebarHistoryOuterGutter(t *testing.T) {
-	ctx := SidebarContext{History: make([]string, 40), HistoryMeta: make([]SidebarHistoryMeta, 40), HistoryActions: HistoryMore | HistoryLess, HistoryOffset: 100}
-	ctx.History[39], ctx.HistoryMeta[39].Age = "recent", "12m"
+	sessions := make([]SessionRow, 41)
+	sessions[39] = SessionRow{Name: "recent", Age: "12m"}
+	pager := SessionRow{Kind: "pager", Pager: HistoryMore | HistoryLess}
+	sessions[40] = pager
+	ctx := SidebarContext{RowCount: len(sessions), HistoryOffset: 100}
 	l := SidebarGeometry(36, ctx)
 	start, inner := SidebarContentBounds(36)
-	rows := sidebarRows(nil, testTheme(), 36, 36, ctx)
+	rows := sidebarRows(sessions, testTheme(), 36, 36, ctx)
 	col := start + inner
-	last := ansi.Strip(rows[l.HistoryStart+l.HistoryCount-1])
-	buttons := ansi.Strip(rows[l.HistoryActionRow])
+	actionRow := l.HistoryStart + l.HistoryCount - 1
+	last := ansi.Strip(rows[actionRow-1])
+	buttons := ansi.Strip(rows[actionRow])
 	require.That(t, ansi.Cut(last, col-4, col) == "12m " && ansi.Cut(buttons, col-5, col) == "less ", last, buttons)
-	for y := l.HistoryStart; y <= l.HistoryActionRow; y++ {
+	for y := l.HistoryStart; y <= actionRow; y++ {
 		line := ansi.Strip(rows[y])
 		require.That(t, ansi.StringWidth(line) == 36 && strings.ContainsAny(ansi.Cut(line, 35, 36), "┃│"), line)
 		require.That(t, ansi.Cut(line, 34, 35) == " ", line)
 	}
 	require.That(t, strings.HasSuffix(buttons, "┃"), buttons)
-	require.That(t, HistoryActionAt(ctx, inner, inner) == 0 && HistoryActionAt(ctx, inner, inner-1) == HistoryLess, inner)
+	require.That(t, SidebarRowActionAt(pager, inner, inner) == "" && SidebarRowActionAt(pager, inner, inner-1) == "less", inner)
 	ctx.HistoryOffset = l.HistoryOffset - 1
 	prev := SidebarGeometry(36, ctx)
-	require.That(t, prev.HistoryActionRow == -1 && prev.HistoryCount == l.HistoryCount+1 && prev.HistoryVisible == l.HistoryVisible, prev)
+	require.That(t, prev.HistoryCount == l.HistoryCount && !strings.Contains(sidebarRows(sessions, testTheme(), 36, 36, ctx)[actionRow], "Show less"), prev)
 }
 
 func TestSidebarHistoryActionViewport(t *testing.T) {
-	ctx := SidebarContext{History: make([]string, 40), HistoryActions: HistoryLess, HistoryOffset: 100, OpenCount: 3}
+	sessions := make([]SessionRow, 41)
+	sessions[40] = SessionRow{Kind: "pager", Pager: HistoryLess}
 	for height := 1; height <= 48; height++ {
+		ctx := SidebarContext{RowCount: len(sessions), HistoryOffset: 100}
 		l := SidebarGeometry(height, ctx)
-		plain := ctx
-		plain.HistoryActions = 0
-		base := SidebarGeometry(height, plain)
-		require.That(t, base.HistoryActionRow == -1 && l.UsageRow == base.UsageRow, l)
-		require.That(t, l.HistoryOffset == l.HistoryTotal-l.HistoryVisible, l)
+		require.That(t, l.HistoryOffset == len(sessions)-l.HistoryCount, l)
 		end := Variant(l.UsageRow < 0, height, l.UsageRow) - Variant(l.footerRule, 1, 0)
-		if base.HistoryCount == 0 {
-			require.That(t, l.HistoryActionRow == -1 && l.HistoryCount == base.HistoryCount, l)
-		} else if base.HistoryCount == 1 {
-			require.That(t, l.HistoryCount == 0 && l.HistoryActionRow == l.HistoryStart && l.HistoryActionRow == end-1, l)
-		} else {
-			require.That(t, l.HistoryCount > 0 && l.HistoryActionRow == l.HistoryStart+l.HistoryCount+Variant(height >= 21, 1, 0) && l.HistoryActionRow == end-1, l)
+		require.That(t, l.HistoryStart+l.HistoryCount == min(l.HistoryStart+len(sessions), end), l)
+		rows := sidebarRows(sessions, testTheme(), 32, height, ctx)
+		if l.HistoryCount > 0 {
+			last := rows[l.HistoryStart+l.HistoryCount-1]
+			require.That(t, strings.Contains(last, "Show less") && strings.HasSuffix(ansi.Strip(last), "┃") == (l.HistoryCount < len(sessions)), l, last)
 		}
-	}
-	ctx.OpenCount = 8
-	preview := ctx
-	preview.History, preview.HistoryActions = ctx.History[:5], HistoryMore
-	for _, height := range []int{22, 24, 28, 48} {
-		l, p := SidebarGeometry(height, ctx), SidebarGeometry(height, preview)
-		require.That(t, height < 24 || p.HistoryCount == len(preview.History), p)
-		require.That(t, l.OpenCount == min(8, (height-19)/2) && l.HistoryStart == p.HistoryStart, l, p)
-	}
-	ctx.OpenCount = 0
-	l := SidebarGeometry(36, ctx)
-	require.That(t, l.HistoryCount > 10 && l.HistoryOffset == len(ctx.History)-l.HistoryCount, l)
-	for _, extra := range []int{0, 1} {
-		ctx.History = make([]string, l.HistoryCount+extra)
-		rows := sidebarRows(nil, testTheme(), 32, 36, ctx)
-		require.That(t, strings.Contains(ansi.Strip(rows[l.HistoryActionRow-2]), "┃") == (extra == 1), l)
-		require.That(t, strings.Contains(ansi.Strip(rows[l.HistoryActionRow]), "Show less"), l)
 	}
 }
 
-func TestSidebarEmptyActiveYieldsToPreview(t *testing.T) {
-	for _, tc := range []struct{ height, slots int }{{36, 3}, {24, 3}, {22, 3}, {21, 3}, {20, 3}, {17, 3}, {15, 3}, {14, 1}, {13, 1}, {12, 0}, {11, 0}} {
-		ctx := SidebarContext{ProjectCwd: "/project", History: []string{"one", "two", "three", "four", "five"}, HistoryActions: HistoryMore}
-		l := SidebarGeometry(tc.height, ctx)
-		rows := sidebarRows(nil, zhTheme(), 30, tc.height, ctx)
-		require.That(t, l.HistoryCount == 5 && l.HistoryActionRow == l.HistoryStart+5+Variant(tc.height >= 22, 1, 0) && l.UsageRow == tc.height-1, tc, l)
-		require.That(t, strings.Contains(rows[l.HistoryActionRow], "↓ 加载更多"), tc, l)
-		if tc.height >= 22 {
-			require.That(t, strings.Trim(ansi.Strip(rows[l.HistoryActionRow-1]), " │") == "", tc, l)
-		}
-		require.That(t, l.emptyRows == tc.slots, tc, l)
-		require.That(t, strings.Contains(strings.Join(rows, ""), "暂无活跃会话") == (tc.slots > 0), tc)
-		for i := range l.HistoryCount {
-			require.That(t, !strings.Contains(rows[l.HistoryStart+i], "┃"), tc)
+func TestSidebarHeadingControls(t *testing.T) {
+	for _, row := range []SessionRow{
+		{Kind: "heading", Name: "Projects", Expanded: true, Grouping: true, Add: true},
+		{Kind: "project", Name: "中文项目", Actions: true, Add: true},
+		{Kind: "project", Name: "Unassigned"},
+	} {
+		for inner := 0; inner <= 32; inner++ {
+			line := ansi.Strip(compactSessionRows([]SessionRow{row}, inner, testTheme(), 0)[0])
+			require.That(t, ansi.StringWidth(line) == inner, line)
+			if inner >= 24 {
+				require.That(t, strings.HasPrefix(line, Variant(row.Expanded, "⌄ ", "  › ")+row.Name), line)
+				require.That(t, strings.Contains(line, "+") == row.Add && strings.Contains(line, "⋯") == row.Actions && strings.Contains(line, "") == row.Grouping, line)
+			}
+			for x := -1; x <= inner; x++ {
+				want := ""
+				for icon, action := range map[string]string{"": "group", "⋯": "actions", "+": "add"} {
+					if before, _, found := strings.Cut(line, icon); found && x >= ansi.StringWidth(before)-1 && x <= ansi.StringWidth(before)+1 {
+						want = action
+					}
+				}
+				require.That(t, SidebarRowActionAt(row, inner, x) == want, line, x, want)
+			}
 		}
 	}
 }
 
 func TestSidebarHistoryLeftActionStaysAligned(t *testing.T) {
 	for _, actions := range []HistoryAction{HistoryMore, HistoryMore | HistoryLess, HistoryLess} {
-		ctx := SidebarContext{History: []string{"entry"}, HistoryActions: actions}
+		ctx := SidebarContext{RowCount: 2}
+		sessions := []SessionRow{{Name: "entry"}, {Kind: "pager", Pager: actions}}
 		l := SidebarGeometry(36, ctx)
-		rows := sidebarRows(nil, zhTheme(), 30, 36, ctx)
+		rows := sidebarRows(sessions, zhTheme(), 30, 36, ctx)
 		want := Variant(actions == HistoryLess, "↑ 收起", "↓ 加载更多")
-		require.That(t, strings.HasPrefix(ansi.Strip(rows[l.HistoryActionRow]), "   "+want), rows[l.HistoryActionRow])
+		require.That(t, strings.HasPrefix(ansi.Strip(rows[l.HistoryStart+1]), "   "+want), rows[l.HistoryStart+1])
 	}
 }
 
 func TestSidebarHistoryActions(t *testing.T) {
 	for _, actions := range []HistoryAction{HistoryMore, HistoryLess, HistoryMore | HistoryLess} {
-		ctx := SidebarContext{History: []string{"recent"}, HistoryActions: actions}
+		ctx := SidebarContext{RowCount: 2}
+		pager := SessionRow{Kind: "pager", Pager: actions}
+		sessions := []SessionRow{{Name: "recent"}, pager}
 		for _, height := range []int{8, 36} {
 			l := SidebarGeometry(height, ctx)
-			require.That(t, l.HistoryActionRow == l.HistoryStart+1+Variant(height == 36, 1, 0), l)
+			require.That(t, l.HistoryCount == 2, l)
 			for _, width := range []int{1, 4, 9, 16, 32} {
-				row := sidebarRows(nil, testTheme(), width, height, ctx)[l.HistoryActionRow]
+				row := sidebarRows(sessions, testTheme(), width, height, ctx)[l.HistoryStart+1]
 				require.That(t, ansi.StringWidth(row) == width, row)
 				if width == 9 && actions == HistoryMore|HistoryLess {
 					_, inner := SidebarContentBounds(width)
 					require.That(t, strings.Contains(ansi.Strip(row), "↓") && strings.Contains(ansi.Strip(row), "↑"), row)
-					require.That(t, HistoryActionAt(ctx, inner, 1) == HistoryMore && HistoryActionAt(ctx, inner, inner-2) == HistoryLess, inner)
+					require.That(t, SidebarRowActionAt(pager, inner, 1) == "more" && SidebarRowActionAt(pager, inner, inner-2) == "less", inner)
 				}
 				if width != 32 {
 					continue
 				}
 				start, inner := SidebarContentBounds(width)
-				zh := ansi.Strip(sidebarRows(nil, zhTheme(), width, height, ctx)[l.HistoryActionRow])
-				var previous HistoryAction
+				zh := ansi.Strip(sidebarRows(sessions, zhTheme(), width, height, ctx)[l.HistoryStart+1])
+				var previous string
 				for x := -1; x <= inner; x++ {
-					hit := HistoryActionAt(ctx, inner, x)
-					require.That(t, hit == 0 || previous == 0 || previous == hit, x)
+					hit := SidebarRowActionAt(pager, inner, x)
+					require.That(t, hit == "" || previous == "" || previous == hit, x)
 					previous = hit
 				}
 				for action, label := range map[HistoryAction]string{HistoryMore: "↓ Load more", HistoryLess: "↑ Show less"} {
@@ -174,12 +171,12 @@ func TestSidebarHistoryActions(t *testing.T) {
 					} else {
 						require.That(t, first == 2 && zhFirst == 2, line, zh)
 					}
-					focused := ctx
-					focused.HistoryHover = action
-					require.That(t, sidebarRows(nil, testTheme(), width, height, focused)[l.HistoryActionRow] != row, label)
-					focused.HistoryBusy = true
+					focused := pager
+					focused.Hover = action
+					require.That(t, sidebarRows([]SessionRow{sessions[0], focused}, testTheme(), width, height, ctx)[l.HistoryStart+1] != row, label)
+					focused.Busy = true
 					for x := first - 1; x <= first+ansi.StringWidth(label); x++ {
-						require.That(t, HistoryActionAt(ctx, inner, x) == action && HistoryActionAt(focused, inner, x) == 0, line, x)
+						require.That(t, SidebarRowActionAt(pager, inner, x) == Variant(action == HistoryMore, "more", "less") && SidebarRowActionAt(focused, inner, x) == "", line, x)
 					}
 				}
 			}

@@ -170,7 +170,8 @@ func (m *Model) launchDirs() []string {
 
 // projectsReady applies a response or projects.changed without transferring
 // the highlight or the ⋯ menu to a different project after a reorder.
-func (m *Model) projectsReady(v proto.ProjectsResult) {
+func (m *Model) projectsReady(v proto.ProjectsResult) tea.Cmd {
+	defer m.restoreSideFocus()()
 	old := m.projects
 	m.projects, m.projectsKnown = v.Projects, true
 	if d := m.picker; d != nil {
@@ -196,10 +197,14 @@ func (m *Model) projectsReady(v proto.ProjectsResult) {
 			m.selected = refOf(m.projects[i])
 		}
 	}
+	return m.projectsChanged(m.syncCurrentScope())
 }
 
 func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
-	m.projectsReady(v)
+	return tea.Batch(m.projectsReady(v), m.applyProjectAction(r))
+}
+
+func (m *Model) applyProjectAction(r request) tea.Cmd {
 	switch r.action {
 	case "":
 		if m.askedSetup {
@@ -209,9 +214,7 @@ func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
 		// Select locally without changing the shared order via projects.use.
 		if i, local := preferredProject(m.projects, m.launchDirs()...); local {
 			m.selected = refOf(m.projects[i])
-			if cmd := m.setProject(m.selected.Cwd); cmd != nil {
-				return cmd
-			}
+			return tea.Batch(m.setProject(m.selected.Cwd), m.settleStartup())
 		} else {
 			// Ask for a project name when the launch directory is unknown.
 			m.openProjectForm(true, nil)
@@ -267,17 +270,20 @@ func (m *Model) switchProject(ref proto.ProjectRef) tea.Cmd {
 	return tea.Batch(use, m.setProject(ref.Cwd))
 }
 
-// setProject switches the current project directory: RECENTS, the project
-// header, the branch and the New composer follow it.
+// Changing the composer directory never scopes workspace history.
 func (m *Model) setProject(cwd string) tea.Cmd {
 	if cwd == "" || cwd == m.opts.Cwd {
 		return nil
 	}
 	m.setDraftCwd(cwd)
-	m.side.historyOffset = 0
-	m.recent, m.recentPages = nil, recentPager{}
-	m.startupHistory = false
-	return tea.Batch(m.refreshDraftContext(), m.refreshLater(), m.restartProjectResume())
+	var lookup tea.Cmd
+	if m.startup && m.opts.Continue && (m.startupHistory || m.recentPages.busy) {
+		// The exact lookup was for the launch directory, not this project.
+		m.startupHistory = false
+		m.recent, m.recentPages = nil, recentPager{}
+		lookup = m.history()
+	}
+	return tea.Batch(m.refreshDraftContext(), lookup, m.restartProjectResume())
 }
 
 func (m *Model) setDraftCwd(cwd string) {
@@ -338,7 +344,7 @@ func (m *Model) projectDialogWidth() (x, width int) {
 
 func (m *Model) projectRow() int {
 	_, _, layout := m.sidebarLayout(m.height)
-	return layout.ProjectRow
+	return layout.NewRow
 }
 
 func (m *Model) projectDialogY(height int) int {

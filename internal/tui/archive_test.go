@@ -25,7 +25,7 @@ func TestArchiveCommand(t *testing.T) {
 	require.That(t, m.byID(x.id) == nil, "archived tab is still open")
 	sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionUnsubscribe)
 	require.That(t, sub.Session == "h", sub)
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{})
 }
 
 func TestArchiveUnavailable(t *testing.T) {
@@ -42,8 +42,7 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 	m.resize.sidebar = minSidebar
 	m.setLanguage(i18n.English)
 	m.recent = []proto.SessionSummary{{LogicalID: "other", Name: "Old talk", File: "/old.jsonl", Modified: 1}}
-	_, layout := sideLayout(m)
-	m.update(tea.MouseMotionMsg{X: 5, Y: layout.HistoryStart})
+	m.update(tea.MouseMotionMsg{X: 5, Y: historyY(m, "other")})
 	box, ok := m.sidebarTooltipBox()
 	a, del := box.actions()
 	require.That(t, ok && a.w > 0 && a.x > box.x && a.x+a.w+1 == del.x && del.x+del.w == box.x+box.width-2, box, a, del)
@@ -59,7 +58,7 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 	press(t, m, key('y'))
 	wantHide(t, d, "other")
 	require.That(t, m.cur == current, "archive switched tabs")
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd}, proto.SessionsListParams{LogicalIDs: []string{"L"}})
+	wantPages(t, d, proto.SessionsListParams{}, proto.SessionsListParams{LogicalIDs: []string{"L"}})
 }
 
 func TestRecentTooltipActionsStayAligned(t *testing.T) {
@@ -68,8 +67,7 @@ func TestRecentTooltipActionsStayAligned(t *testing.T) {
 		m.setLanguage(lang)
 		title := strings.Repeat("长标题", 10)
 		m.recent = []proto.SessionSummary{{LogicalID: "other", File: "/old.jsonl", Name: title}}
-		_, layout := sideLayout(m)
-		move(m, 5, layout.HistoryStart)
+		move(m, 5, historyY(m, "other"))
 		box, ok := m.sidebarTooltipBox()
 		a, del := box.actions()
 		require.That(t, ok && a.w > 0 && a.x+a.w+1 == del.x)
@@ -246,13 +244,13 @@ func TestArchivedPickerActions(t *testing.T) {
 			notice := m.toast.text
 			switch {
 			case tc.refusal == nil:
-				wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd}, filtered)
+				wantPages(t, d, proto.SessionsListParams{}, filtered)
 			case tc.refusal.Reason == "delete_unknown":
-				wantRefresh(t, m, d, filtered)
+				wantRefresh(t, d, filtered)
 				notice = "删除结果未知" // The full notice wraps across lines.
 				mustContain(t, m, "先检查原生历史", "勿直接重试", "本会话仍无法写入", "任务结束后", "重启 mogud")
 			case tc.refusal.Code == proto.CodeBusy:
-				wantRefresh(t, m, d, filtered)
+				wantRefresh(t, d, filtered)
 			default:
 				wantPages(t, d, filtered)
 			}

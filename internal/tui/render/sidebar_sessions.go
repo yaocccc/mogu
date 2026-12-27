@@ -5,15 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/i18n"
-	"github.com/yaocccc/mogu/internal/tui/threads"
-
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/threads"
 )
-
-// SidebarSessionRows is the number of terminal rows occupied by a session card.
-const SidebarSessionRows = 2
 
 const (
 	workbenchText  = "200;200;204"
@@ -24,7 +19,7 @@ func workbenchAccent(theme config.Theme) string { return workbenchColor(theme.Ac
 
 // Convert once per sidebar, not per row or animated grapheme.
 type sessionColors struct {
-	text, muted, midpoint, accent, warning, success, failure string
+	text, muted, midpoint, accent, warning, success, dim string
 }
 
 func sessionPalette(theme config.Theme) sessionColors {
@@ -34,7 +29,7 @@ func sessionPalette(theme config.Theme) sessionColors {
 		text: workbenchColor(theme.Text), muted: workbenchColor(theme.Muted),
 		midpoint: fmt.Sprintf("%d;%d;%d", mid(tc[0], mc[0]), mid(tc[1], mc[1]), mid(tc[2], mc[2])),
 		accent:   workbenchAccent(theme), warning: workbenchColor(theme.Warning),
-		success: workbenchColor(theme.Success), failure: workbenchColor(theme.Error),
+		success: workbenchColor(theme.Success), dim: workbenchColor(visualDim(theme)),
 	}
 }
 
@@ -137,9 +132,9 @@ func cardGutter(width int, selected bool, accent string) (string, int) {
 	size := min(2, max(0, width))
 	marker := strings.Repeat(" ", size)
 	if selected && size > 0 {
-		marker = "▎" + marker[1:]
+		marker = workbenchStyle("▎"+marker[1:], accent, false)
 	}
-	return workbenchStyle(marker, accent, false), size
+	return marker, size
 }
 
 const projectMoreLabel = "⋯"
@@ -198,46 +193,87 @@ func navRow(width int, home, selected, hovered bool, theme config.Theme, draft b
 	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
 }
 
-// Status never shifts a history title.
-func (c sessionColors) historyRow(name string, width int, meta SidebarHistoryMeta, frame int, shortCols ...int) string {
-	prefix := threads.Prefix(meta.Depth)
-	indent := strings.Repeat(" ", min(2, max(0, width)))
-	room := width - len(indent)
-	if meta.Status == "input" && width >= 4 {
-		mark, color := c.sessionMarker(meta.Status)
-		indent = workbenchStyle(mark, color, false) + " "
+func (c sessionColors) sessionRow(row SessionRow, width, shortCol, frame int) string {
+	if width <= 0 {
+		return ""
 	}
-	prefixWidth := ansi.StringWidth(prefix)
-	if prefixWidth >= room {
-		return indent + workbenchStyle(fit(prefix, room), c.text, false)
-	}
-	indent += workbenchStyle(prefix, c.text, false)
-	room -= prefixWidth
-	shortCol := at(shortCols, 0)
-	if shortCol == 0 && meta.Short != "" {
-		shortCol = min(3, ansi.StringWidth(oneLine(meta.Short)))
-	}
-	if shortCol > 0 && room >= shortCol+1+6 {
-		short := fit(oneLine(meta.Short), shortCol)
-		pad := max(0, shortCol-ansi.StringWidth(short)) + 1
-		if short != "" {
-			indent += workbenchStyle(short, c.muted, false)
+	right := ""
+	switch row.Status {
+	case "working":
+		spin := []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")
+		right = workbenchStyle(string(spin[max(0, frame)%len(spin)]), c.accent, false)
+	case "input":
+		right = workbenchStyle("●", c.warning, false)
+	default:
+		if row.Status == "done" {
+			right = workbenchStyle("✓", c.success, false)
 		}
-		indent += strings.Repeat(" ", pad)
+		if age := oneLine(row.Age); age != "" && width >= 7+shortCol+ansi.StringWidth(age) {
+			if right != "" {
+				right += " "
+			}
+			right += workbenchStyle(age, c.dim, false)
+		}
+	}
+
+	room := width
+	if right != "" {
+		// Leave one cell of right padding inside the content area.
+		if width > 2 {
+			right += " "
+		}
+		room = max(0, width-ansi.StringWidth(right)-1)
+	}
+	line, gutter := cardGutter(max(0, room-shortCol-2), row.Selected, c.accent)
+	room -= gutter
+	if shortCol > 0 && room > shortCol {
+		short := fit(oneLine(row.Short), shortCol)
+		line += workbenchStyle(short, c.muted, false) + strings.Repeat(" ", shortCol+1-ansi.StringWidth(short))
 		room -= shortCol + 1
 	}
-	if meta.Checkout != "" {
-		// Reserve at least half the remaining row for the title.
-		if label := fit(oneLine(meta.Checkout), room/2-1); label != "" {
-			indent += workbenchStyle(label+"/", c.muted, false)
-			room -= ansi.StringWidth(label) + 1
+	if branch := threads.Prefix(row.Depth); branch != "" && room > ansi.StringWidth(branch) {
+		line += workbenchStyle(branch, c.muted, false)
+		room -= ansi.StringWidth(branch)
+	}
+
+	title := oneLine(row.Name)
+	// Keep space for the title and share the remaining prefix between labels.
+	budget := max(room/2, room-ansi.StringWidth(title))
+	parts := []string{oneLine(row.Host), oneLine(row.Project), oneLine(row.Checkout)}
+	needed := 0
+	for _, part := range parts {
+		if part != "" {
+			needed += ansi.StringWidth(part) + 1
 		}
 	}
-	title := fit(oneLine(name), room)
-	if meta.Status == "working" {
-		return indent + c.workingTitle(title, frame)
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		limit := budget
+		cells := ansi.StringWidth(part) + 1
+		if needed > budget && needed > cells {
+			limit /= 2
+		}
+		needed -= cells
+		if label := fit(part, limit-1); label != "" {
+			label += Variant(i == 0, " ", "/")
+			line += workbenchStyle(label, c.muted, false)
+			cells := ansi.StringWidth(label)
+			room -= cells
+			budget -= cells
+		}
 	}
-	return indent + workbenchStyle(title, c.text, false)
+	title = fit(title, room)
+	if row.Status == "working" {
+		line += c.workingTitle(title, frame)
+	} else {
+		line += workbenchStyle(title, c.text, row.Selected)
+	}
+	if right != "" {
+		line += strings.Repeat(" ", max(0, width-ansi.StringWidth(line)-ansi.StringWidth(right))) + right
+	}
+	return line
 }
 
 // Move a narrow dim band across the normal title. Step by cells,
@@ -265,141 +301,4 @@ func sweepText(title string, frame int, base, band, midpoint string) string {
 		cell += w
 	}
 	return out.String()
-}
-
-func (c sessionColors) sessionMarker(state string) (mark, color string) {
-	switch state {
-	case "", "idle":
-		return " ", c.muted
-	case ">_", "working", "running":
-		return " ", c.accent
-	case "blocked", "input", "ask", "waiting":
-		return "?", c.warning
-	case "done":
-		return "✓", c.success
-	case "error", "fail":
-		return "●", c.failure
-	default:
-		return "●", c.muted
-	}
-}
-
-func sessionCloseLabel(lang i18n.Language) string { return lang.Text("Close", "关闭") }
-
-// ActiveSessionRightPadding keeps the close action and elapsed time off the edge.
-const ActiveSessionRightPadding = 1
-
-// ActiveSessionCloseStart returns the first cell of the hover action, or -1.
-// Pass the theme's language: the label width differs between languages.
-func ActiveSessionCloseStart(width int, langs ...i18n.Language) int {
-	if width < 10 {
-		return -1
-	}
-	return width - ActiveSessionRightPadding - ansi.StringWidth(sessionCloseLabel(at(langs, 0)))
-}
-
-func (v *sidebarView) sessionCards(sessions []SessionRow, width, height int) []string {
-	if width <= 0 || height < SidebarSessionRows {
-		return nil
-	}
-	c, theme := v.colors, v.theme
-	accent := c.accent
-	dim := workbenchColor(visualDim(theme))
-	count := min(len(sessions), height/SidebarSessionRows)
-	rows := make([]string, 0, count*SidebarSessionRows)
-	closeAt := ActiveSessionCloseStart(width, theme.Language)
-	shortCol := 0
-	for _, s := range sessions[:count] {
-		if w := ansi.StringWidth(oneLine(s.Short)); w > shortCol {
-			shortCol = min(3, w)
-		}
-	}
-	for _, s := range sessions[:count] {
-		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
-		mark, color := c.sessionMarker(state)
-		marker := workbenchStyle(mark, color, false)
-		if s.Selected && mark == " " {
-			marker = workbenchStyle("▎", accent, false)
-		}
-		showClose := s.Hovered && closeAt >= 0
-		room := Variant(showClose, closeAt-2, width-1)
-		space := Variant(room > 0, " ", "")
-		room -= len(space)
-		suffix := ""
-		if n := ansi.StringWidth(unread); unread != "" && n+2 <= room {
-			suffix = " " + workbenchStyle(unread, color, false)
-			room -= n + 1
-		}
-		shortCell := ""
-		shortPad := 0
-		if shortCol > 0 && room >= shortCol+1+6 {
-			short := fit(oneLine(s.Short), shortCol)
-			pad := max(0, shortCol-ansi.StringWidth(short)) + 1
-			if short != "" {
-				shortCell = workbenchStyle(short, c.muted, false)
-			}
-			shortCell += strings.Repeat(" ", pad)
-			shortPad = shortCol + 1
-			room -= shortPad
-		}
-		title := fit(oneLine(s.Name), room)
-		switch state {
-		case ">_", "working", "running":
-			title = c.workingTitle(title, v.ctx.Frame)
-		default:
-			title = workbenchStyle(title, c.text, false)
-		}
-		line := marker + space + shortCell + title + suffix
-		if showClose {
-			line += strings.Repeat(" ", max(0, closeAt-ansi.StringWidth(line))) + workbenchStyle(sessionCloseLabel(theme.Language), c.muted, false)
-		}
-		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered, theme))
-
-		// Align the project under the title and the time under the close action.
-		gutter, indent := cardGutter(width, s.Selected && mark != "?", accent)
-		if shortPad > 0 && width-indent-shortPad >= 8 {
-			gutter += strings.Repeat(" ", shortPad)
-			indent += shortPad
-		}
-		room = width - indent
-		elapsed := s.Elapsed
-		if len(elapsed)+ActiveSessionRightPadding > room {
-			elapsed = ""
-		}
-		if elapsed != "" {
-			room -= len(elapsed) + ActiveSessionRightPadding + 1
-		}
-		detail := cardDetail(oneLine(s.Host), oneLine(s.Project), oneLine(s.Backend), room)
-		if elapsed != "" {
-			elapsed += strings.Repeat(" ", ActiveSessionRightPadding)
-			detail += strings.Repeat(" ", max(0, width-indent-ansi.StringWidth(detail)-len(elapsed))) + elapsed
-		}
-		rows = append(rows, cardHighlight(gutter+workbenchStyle(detail, dim, false), width, s.Selected, s.Hovered, theme))
-	}
-	return rows
-}
-
-// cardDetail is "host · project · backend". The backend is kept whole while
-// it fits; the host never takes more than half of the rest from the project.
-func cardDetail(host, project, backend string, room int) string {
-	const sep = " · "
-	head := func(room int) string {
-		if host == "" || project == "" {
-			return fit(project+host, room)
-		}
-		avail := room - ansi.StringWidth(sep)
-		pw := min(ansi.StringWidth(project), max((avail+1)/2, avail-ansi.StringWidth(host)))
-		if avail-pw < 2 {
-			return fit(project, room)
-		}
-		return fit(host, avail-pw) + sep + fit(project, pw)
-	}
-	if backend == "" {
-		return head(room)
-	}
-	n := room - ansi.StringWidth(sep+backend)
-	if host == "" && project == "" || n <= 0 {
-		return fit(backend, room)
-	}
-	return head(n) + sep + backend
 }

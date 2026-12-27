@@ -1,6 +1,7 @@
 import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
 import { activeHosts, activity, checkInstance, isLiveWork, liveTitle, lookupSummaries, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
+import { timeOf } from '@/lib/working'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
@@ -288,7 +289,7 @@ async function refreshTabTitles(current: () => boolean) {
       const row = result.found.get(id)
       if (row) {
         if (row.projectCwd) tab.sessionProjectCwd = row.projectCwd
-        tab.at = activity(row) || tab.at
+        tab.at = activity(row, tab.at)
         const title = knownSummaryTitle(row)
         if (title) tab.listTitle = title
         if (title || result.complete) rt(tab).titleVersion = daemon.historyVersion
@@ -489,6 +490,7 @@ export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'source' | '
 export function openSession(target: OpenTarget, background = false): Tab | null {
   const existing = liveTab(target)
   if (existing) {
+    if (!existing.logicalId || !target.logicalId || existing.logicalId === target.logicalId) existing.at = activity(target, existing.at)
     if (target.projectCwd) existing.sessionProjectCwd = target.projectCwd
     if (background) {
       if (existing.phase === 'parked' && target.session) {
@@ -516,6 +518,7 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
 // A provisional handle may acquire an ID with a parked view or saved input.
 function identify(tab: Tab, logicalId: string) {
   if (tab.logicalId === logicalId) return
+  if (tab.logicalId) tab.at = 0
   const parked = !tab.logicalId ? tabByLogicalId(logicalId) : undefined
   const saved = parked ?? (!tab.logicalId && takeSaved(stash.drafts, identity({ logicalId })))
   if (saved && (!parked || (parked.phase === 'parked' && !hasUnresolvedInput(parked)))) {
@@ -525,6 +528,7 @@ function identify(tab: Tab, logicalId: string) {
     }
     tab.staged = { ...saved.staged, ...tab.staged }
     if (parked) {
+      tab.at = Math.max(tab.at || 0, parked.at || 0)
       tab.file ||= parked.file
       tab.source ||= parked.source
       tab.listTitle ||= parked.listTitle
@@ -651,7 +655,7 @@ const summaryBySession = (id: string) => (id ? sessions.tabs.find(tab => tab.sum
 
 export function tabTime(tab: Tab) {
   const live = tabLive(tab)
-  return activity(live) || activity(tab.snapshot?.meta) || tab.at || 0
+  return Math.max(activity(live), activity(tab.snapshot?.meta), tab.at || 0)
 }
 
 /** Carry only the selected view, unfinished work and unread completions
@@ -924,7 +928,7 @@ async function reopen(tab: Tab): Promise<void> {
     cur.session = handle
     cur.logicalId = v.session.logicalId
     cur.importingFile = false
-    cur.at = activity(v.session) || cur.at
+    cur.at = activity(v.session, cur.at)
     cur.file = v.session.file || ''
     if (v.session.cwd) cur.cwd = v.session.cwd
     if (v.session.projectCwd) cur.sessionProjectCwd = v.session.projectCwd
@@ -1013,6 +1017,22 @@ export function reconcileNativeEchoes(tab: Tab, snap: Snapshot) {
   }
 }
 
+// A settled reply can precede discovery's next modified time. Don't date
+// an older reply when the latest prompt has no answer.
+function replyTime(snap: Snapshot): number {
+  const m = snap.meta
+  const w = m?.working
+  if (!w?.present || w.active || w.lineOnly || m.error || m.status === 'error' || m.phase === Phases.Failed) return 0
+  const ended = timeOf(w.ended)
+  if (!ended) return 0
+  for (let i = snap.items.length - 1; i >= 0; i--) {
+    const item = snap.items[i]
+    if (item.role === 'user' || item.error) break
+    if (item.role === 'assistant' && (item.text?.trim() || item.images?.length || item.deferredBytes)) return ended
+  }
+  return 0
+}
+
 function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   const previous = tab.snapshot?.meta
   // Re-granting the same action after a denial must not revive an in-flight
@@ -1040,6 +1060,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     }
     tab.file = m.file || ''
   } else if (m?.file) tab.file = m.file
+  tab.at = Math.max(tabTime(tab), replyTime(snap))
   if (tab.isolated && identity(tab)) tab.isolated = undefined
   if (m?.cwd) tab.cwd = m.cwd
   if (m?.projectCwd) tab.sessionProjectCwd = m.projectCwd
@@ -1613,11 +1634,11 @@ export const installSessionStore = once(() => {
         }
         identify(tab, s.logicalId)
       }
+      tab.at = activity(s, tab.at)
       if (!tab.summary) continue
       if (s && isLiveWork(s)) {
         tab.summary = s
         tab.file = s.file || tab.file
-        tab.at = activity(s) || tab.at
       } else if (identity(tab)) {
         tab.listTitle = liveTitle(s) || liveTitle(tab.summary) || tab.listTitle
         tab.summary = undefined

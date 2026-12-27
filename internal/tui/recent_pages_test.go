@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,18 +19,30 @@ func recentPage(start int, next string) proto.SessionsListResult {
 	return list
 }
 
+func pagerLine(m *Model) render.SessionRow {
+	_, choices, _ := m.sidebarLayout(m.height)
+	return choices.items[len(choices.items)-1].row
+}
+func pagerY(l render.SidebarLayout) int {
+	if l.HistoryOffset+l.HistoryCount != l.HistoryTotal {
+		return -1
+	}
+	return l.HistoryStart + l.HistoryCount - 1
+}
 func recentButton(t *testing.T, m *Model, action render.HistoryAction) tea.Cmd {
 	t.Helper()
-	ctx, l := sideLayout(m)
+	_, l := sideLayout(m)
 	start, width := m.sideContent()
-	require.That(t, l.HistoryActionRow >= 0, l)
+	y := pagerY(l)
+	require.That(t, y >= 0, l)
+	row := pagerLine(m)
 	for x := range width {
-		if render.HistoryActionAt(ctx, width, x) == action {
-			require.That(t, m.pointerShapeAt(start+x, l.HistoryActionRow) == pointerHand, x)
-			return m.sidebarClick(start+x, l.HistoryActionRow)
+		if render.SidebarRowActionAt(row, width, x) == render.Variant(action == render.HistoryMore, "more", "less") {
+			require.That(t, m.pointerShapeAt(start+x, y) == pointerHand, x)
+			return m.sidebarClick(start+x, y)
 		}
 	}
-	t.Fatalf("missing Recents action %d: %s", action, screen(m))
+	t.Fatalf("missing sidebar action %d: %s", action, screen(m))
 	return nil
 }
 
@@ -38,21 +51,21 @@ func scrollToRecentEnd(t *testing.T, m *Model) {
 	_, l := sideLayout(m)
 	drain(t, m, m.sidebarWheel(l.HistoryStart, 1000))
 	_, end := sideLayout(m)
-	require.That(t, end.HistoryActionRow >= 0 && end.HistoryOffset == end.HistoryTotal-end.HistoryVisible, end)
+	require.That(t, pagerY(end) >= 0 && end.HistoryOffset == end.HistoryTotal-end.HistoryCount, end)
 }
 
 func TestRecentActionsKeepFullSidebar(t *testing.T) {
 	m, d := wideFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m.sideFocus, m.choice = true, sideHome
-	m.mergeRecent(nil, "", recentPage(0, "second"))
+	m.mergeRecent(nil, request{}, recentPage(0, "second"))
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	_, l := sideLayout(m)
-	require.That(t, m.lay.fullSide && m.sideFocus && l.HistoryActionRow < 0, l)
+	require.That(t, m.lay.fullSide && m.sideFocus && pagerY(l) < 0, l)
 	scrollToRecentEnd(t, m)
 	drain(t, m, recentButton(t, m, render.HistoryLess))
 	_, l = sideLayout(m)
-	require.That(t, m.lay.fullSide && m.sideFocus && l.HistoryOffset == 0 && l.HistoryCount == 5, l)
+	require.That(t, m.lay.fullSide && m.sideFocus && l.HistoryOffset == 0 && l.HistoryCount == 8, l)
 	noQueuedRequest(t, d)
 }
 
@@ -60,33 +73,33 @@ func TestRecentScrollToActions(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage("en")
 	m.update(tea.WindowSizeMsg{Width: 106, Height: 24})
-	m.mergeRecent(nil, "", recentPage(0, "second"))
+	m.mergeRecent(nil, request{}, recentPage(0, "second"))
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	_, l := sideLayout(m)
-	require.That(t, l.HistoryActionRow < 0 && l.HistoryTotal > l.HistoryVisible, l)
+	require.That(t, pagerY(l) < 0 && l.HistoryTotal > l.HistoryCount, l)
 	mustContain(t, m, "┃")
 	mustNotContain(t, m, "↓ Load more", "↑ Show less")
 	scrollToRecentEnd(t, m)
 	_, l = sideLayout(m)
 	require.That(t, l.HistoryOffset > 0)
 	mustContain(t, m, "↓ Load more", "↑ Show less", "┃")
-	drain(t, m, m.sidebarWheel(l.HistoryActionRow, -1))
+	drain(t, m, m.sidebarWheel(pagerY(l), -1))
 	_, gap := sideLayout(m)
-	require.That(t, gap.HistoryActionRow < 0 && gap.HistoryOffset == l.HistoryOffset-1, gap)
-	drain(t, m, m.sidebarWheel(l.HistoryActionRow, 1))
+	require.That(t, pagerY(gap) < 0 && gap.HistoryOffset == l.HistoryOffset-1, gap)
+	drain(t, m, m.sidebarWheel(pagerY(l), 1))
 	drain(t, m, recentButton(t, m, render.HistoryLess))
-	ctx, l := sideLayout(m)
-	require.That(t, len(ctx.History) == 5 && l.HistoryOffset == 0)
+	_, l = sideLayout(m)
+	require.That(t, len(sessionNames(m)) == 5 && l.HistoryOffset == 0)
 	mustNotContain(t, m, "┃")
 
 	m.recentPages.expanded = true
-	m.sideFocus, m.choice = true, m.sideChoices().actionStart()-1
+	m.sideFocus, m.choice = true, m.sideChoices().last()-1
 	press(t, m, key(tea.KeyDown))
-	ctx, l = sideLayout(m)
-	require.That(t, l.HistoryActionRow >= 0 && ctx.HistoryHover == render.HistoryMore, l)
-	drain(t, m, m.sidebarWheel(l.HistoryActionRow, -3))
+	_, l = sideLayout(m)
+	require.That(t, pagerY(l) >= 0 && pagerLine(m).Hovered, l)
+	drain(t, m, m.sidebarWheel(pagerY(l), -3))
 	_, up := sideLayout(m)
-	require.That(t, up.HistoryActionRow < 0 && up.HistoryOffset == l.HistoryOffset-3, up)
+	require.That(t, pagerY(up) < 0 && up.HistoryOffset == l.HistoryOffset-3, up)
 	noQueuedRequest(t, d)
 }
 
@@ -96,68 +109,69 @@ func TestRecentButtons(t *testing.T) {
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, ""), nil))
 	first := recentPage(0, "second")
 	first.Sessions[5].Name = "Sixth title"
-	m.mergeRecent(nil, "", first)
-	ctx, l := sideLayout(m)
-	require.That(t, len(ctx.History) == 5 && l.HistoryCount == 5 && ctx.HistoryActions == render.HistoryMore, ctx.History)
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	m.mergeRecent(nil, request{}, first)
+	_, l := sideLayout(m)
+	require.That(t, len(sessionNames(m)) == 5 && l.HistoryCount == 8 && pagerLine(m).Pager == render.HistoryMore, sessionNames(m))
 	mustContain(t, m, "↓ Load more")
 	mustNotContain(t, m, "Sixth title", "Show less")
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	noQueuedRequest(t, d)
-	ctx, l = sideLayout(m)
-	require.That(t, len(ctx.History) == 20 && ctx.HistoryActions == render.HistoryMore|render.HistoryLess)
+	_, l = sideLayout(m)
+	require.That(t, len(sessionNames(m)) == 20 && pagerLine(m).Pager == render.HistoryMore|render.HistoryLess)
 	mustContain(t, m, "Sixth title")
-	require.That(t, l.HistoryActionRow < 0)
+	require.That(t, pagerY(l) < 0)
 	scrollToRecentEnd(t, m)
 	mustContain(t, m, "↓ Load more", "↑ Show less")
 	load := recentButton(t, m, render.HistoryMore)
-	ctx, l = sideLayout(m)
-	require.That(t, load != nil && ctx.HistoryBusy)
+	_, l = sideLayout(m)
+	require.That(t, load != nil && pagerLine(m).Busy)
 	start, width := m.sideContent()
-	require.That(t, m.sidebarClick(start+width/4, l.HistoryActionRow) == nil)
+	require.That(t, m.sidebarClick(start+width/4, pagerY(l)) == nil)
 	drain(t, m, load)
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "second"})
-	ctx, l = sideLayout(m)
-	require.That(t, len(ctx.History) == 40 && ctx.HistoryActions == render.HistoryLess)
-	require.That(t, l.HistoryActionRow < 0 && l.HistoryOffset > 0, l)
+	wantPages(t, d, proto.SessionsListParams{Cursor: "second"})
+	_, l = sideLayout(m)
+	require.That(t, len(sessionNames(m)) == 40 && pagerLine(m).Pager == render.HistoryLess)
+	require.That(t, pagerY(l) < 0 && l.HistoryOffset > 0, l)
 	drain(t, m, m.sidebarWheel(l.HistoryStart, 4))
 	require.That(t, m.side.historyOffset == l.HistoryOffset+4)
 	scrollToRecentEnd(t, m)
 	drain(t, m, recentButton(t, m, render.HistoryLess))
-	ctx, l = sideLayout(m)
-	require.That(t, len(ctx.History) == 5 && l.HistoryOffset == 0 && len(m.recent) == 20 && m.recentPages.next == "second")
+	_, l = sideLayout(m)
+	require.That(t, len(sessionNames(m)) == 5 && l.HistoryOffset == 0 && len(m.recent) == 20 && m.recentPages.next == "second")
 	noQueuedRequest(t, d)
-	m.sideFocus, m.choice = true, m.sideChoices().recentStart()+4
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)+4
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	ctx, _ = sideLayout(m)
-	require.That(t, len(ctx.History) == 20 && m.sideFocus && m.choice == m.sideChoices().recentStart()+5)
+
+	require.That(t, len(sessionNames(m)) == 20 && m.sideFocus && m.choice == sessionChoice(m, 0)+5)
 	noQueuedRequest(t, d)
-	m.choice = m.sideChoices().actionStart()
+	m.choice = m.sideChoices().last()
 	load = m.sidebarKey("enter")
-	require.That(t, load != nil && m.sideChoices().actionAt(m.choice) == render.HistoryMore)
+	require.That(t, load != nil && m.choice == m.sideChoices().last() && pagerLine(m).Pager&render.HistoryMore != 0)
 	require.That(t, m.sidebarKey("enter") == nil && m.sideFocus, "repeat Enter activated a session")
 	drain(t, m, load)
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "second"})
+	wantPages(t, d, proto.SessionsListParams{Cursor: "second"})
 	_, l = sideLayout(m)
-	require.That(t, m.choice == m.sideChoices().recentStart()+20 && l.HistoryActionRow < 0, "focus skipped the appended page", l)
+	require.That(t, m.choice == sessionChoice(m, 0)+20 && pagerY(l) < 0, "focus skipped the appended page", l)
 	noQueuedRequest(t, d)
 }
 
 func TestRecentFinalPageWaitingForTitles(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.setLanguage("zh")
-	m.mergeRecent(nil, "", recentPage(0, "last"))
+	m.mergeRecent(nil, request{}, recentPage(0, "last"))
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	scrollToRecentEnd(t, m)
-	m.mergeRecent(nil, "last", titlePage("", true))
-	ctx, _ := sideLayout(m)
-	require.That(t, ctx.HistoryBusy && ctx.HistoryActions == render.HistoryMore|render.HistoryLess, ctx.HistoryActions)
+	m.mergeRecent(nil, request{cursor: "last"}, titlePage("", true))
+
+	require.That(t, pagerLine(m).Busy && pagerLine(m).Pager == render.HistoryMore|render.HistoryLess, pagerLine(m).Pager)
 	mustContain(t, m, "加载中…", "↑ 收起")
-	m.mergeRecent(nil, "last", titlePage("Ready", false))
-	ctx, _ = sideLayout(m)
-	require.That(t, !ctx.HistoryBusy && ctx.HistoryActions == render.HistoryLess)
+	m.mergeRecent(nil, request{cursor: "last"}, titlePage("Ready", false))
+
+	require.That(t, !pagerLine(m).Busy && pagerLine(m).Pager == render.HistoryLess)
 	scrollToRecentEnd(t, m)
 	drain(t, m, recentButton(t, m, render.HistoryLess))
-	require.That(t, len(m.sideChoices().recent) == 5)
+	require.That(t, len(m.sidebarSessions()) == 5)
 }
 
 func TestSidebarRecentScroll(t *testing.T) {
@@ -179,9 +193,9 @@ func TestSidebarRecentScroll(t *testing.T) {
 			return recentPage(0, "second"), nil
 		})
 	}
-	first := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
-	second := proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "second"}
-	third := proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "third"}
+	first := proto.SessionsListParams{}
+	second := proto.SessionsListParams{Cursor: "second"}
+	third := proto.SessionsListParams{Cursor: "third"}
 	serve(true)
 	drain(t, m, m.history())
 	wantPages(t, d, first)
@@ -195,11 +209,11 @@ func TestSidebarRecentScroll(t *testing.T) {
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	noQueuedRequest(t, d)
 	_, layout = sideLayout(m)
-	m.side.historyOffset = 20 - layout.HistoryCount - 3
+	m.side.historyOffset = layout.HistoryTotal - layout.HistoryCount - 3
 	drain(t, m, wheel())
 	drain(t, m, wheel())
 	noQueuedRequest(t, d)
-	require.That(t, m.side.historyOffset == layout.HistoryTotal-layout.HistoryVisible && !m.recentPages.busy, "wheel should only scroll the loaded page")
+	require.That(t, m.side.historyOffset == layout.HistoryTotal-layout.HistoryCount && !m.recentPages.busy, "wheel should only scroll the loaded page")
 	scrollToRecentEnd(t, m)
 	cmd := recentButton(t, m, render.HistoryMore)
 	require.That(t, cmd != nil && m.moreRecent() == nil, "duplicate page request")
@@ -212,14 +226,14 @@ func TestSidebarRecentScroll(t *testing.T) {
 	serve(false)
 	m.side.historyOffset = 19
 	drain(t, m, m.update(historyTick(t, m)))
-	cursors := wantRefresh(t, m, d, second)
+	cursors := wantRefresh(t, d, second)
 	require.That(t, cursors[0] == "", "continuation before first page", cursors)
 	require.That(t, len(m.recent) == 40 && m.recent[20].Name == "loaded title" && m.side.historyOffset == 19, m.side.historyOffset)
 
-	m.sideFocus, m.choice = true, m.sideChoices().recentStart()+37
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)+37
 	drain(t, m, m.sidebarKey("down"))
 	noQueuedRequest(t, d)
-	require.That(t, m.choice == m.sideChoices().recentStart()+38 && !m.recentPages.busy)
+	require.That(t, m.choice == sessionChoice(m, 0)+38 && !m.recentPages.busy)
 	scrollToRecentEnd(t, m)
 	load := recentButton(t, m, render.HistoryMore)
 	require.That(t, load != nil, "Load more did not request another page")
@@ -229,44 +243,61 @@ func TestSidebarRecentScroll(t *testing.T) {
 	refresh := historyTick(t, m)
 	drain(t, m, load)
 	wantPages(t, d, third)
-	require.That(t, len(m.recent) == 40 && m.choice == m.sideChoices().recentStart()+38, len(m.recent), m.choice)
+	require.That(t, len(m.recent) == 40 && m.choice == sessionChoice(m, 0)+38, len(m.recent), m.choice)
 	drain(t, m, m.update(refresh))
-	cursors = wantRefresh(t, m, d, third)
+	cursors = wantRefresh(t, d, third)
 	require.That(t, cursors[0] == "", "continuation before first page", cursors)
-	require.That(t, m.choice == m.sideChoices().recentStart()+38 && len(m.recent) == 60 && m.moreRecent() == nil, m.choice, len(m.recent))
-	m.choice = m.sideChoices().recentStart() + 59
+	require.That(t, m.choice == sessionChoice(m, 0)+38 && len(m.recent) == 60 && m.moreRecent() == nil, m.choice, len(m.recent))
+	m.choice = sessionChoice(m, 0) + 59
 	drain(t, m, m.sidebarKey("down"))
-	require.That(t, m.sideChoices().actionAt(m.choice) == render.HistoryLess, "missing Show less after final recent")
+	require.That(t, m.choice == m.sideChoices().last() && pagerLine(m).Pager == render.HistoryLess, "missing Show less after final recent")
 	drain(t, m, m.sidebarKey("enter"))
-	require.That(t, m.choice == m.sideChoices().recentStart() && len(m.sideChoices().recent) == 5 && m.side.historyOffset == 0)
+	require.That(t, m.choice == sessionChoice(m, 0) && len(m.sidebarSessions()) == 5 && m.side.historyOffset == 0)
 	noQueuedRequest(t, d)
 }
 
 func TestRecentShortRefresh(t *testing.T) {
 	m, _ := wideFixture(t)
-	m.mergeRecent(nil, "", recentPage(0, "second"))
-	m.mergeRecent(nil, "second", recentPage(20, ""))
+	m.mergeRecent(nil, request{}, recentPage(0, "second"))
+	m.mergeRecent(nil, request{cursor: "second"}, recentPage(20, ""))
 	pages, rows := m.recentPages.pages, m.recent
 	short := recentPage(0, "")
 	short.Sessions = short.Sessions[:1]
-	m.mergeRecent(nil, "", short)
+	m.mergeRecent(nil, request{}, short)
 	require.That(t, len(m.recentPages.pages) == 1 && len(m.recent) == 1 && m.recent[0].Name == "listed-0", "short refresh")
 	if pages[1].cursor != "" || rows[1].Name != "" || rows[20].LogicalID != "" {
 		t.Fatalf("discarded cursor %q, row name %q, later ID %q", pages[1].cursor, rows[1].Name, rows[20].LogicalID)
 	}
 }
 
-func TestSidebarCtrlRInert(t *testing.T) {
+func TestSidebarCtrlRSearch(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
-	m.sideFocus, m.choice = true, m.sideChoices().recentStart()
+	wantPages(t, d, proto.SessionsListParams{})
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)
 	press(t, m, key('r', tea.ModCtrl))
-	noQueuedRequest(t, d)
-	require.That(t, m.top() == nil && m.sideFocus && m.choice == m.sideChoices().recentStart(), "sidebar ^R had an effect")
+	expect(t, d, proto.MethodSessionsList, nil)
+	require.That(t, m.findPopup("resume") != nil, "sidebar ^R did not open search")
+	press(t, m, key(tea.KeyEsc))
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)
 	press(t, m, key(tea.KeyF2))
 	mustContain(t, m, "重命名会话")
+}
+
+func TestSidebarRecentSurvivesComposerChange(t *testing.T) {
+	m, d := wideFixture(t)
+	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
+	drain(t, m, m.history())
+	wantPages(t, d, proto.SessionsListParams{})
+	m.recentPages.expanded = true
+	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, "third"), nil))
+	load := m.moreRecent()
+	drain(t, m, m.setProject("/elsewhere"))
+	require.That(t, !slices.Contains(methods(d), proto.MethodSessionsList))
+	drain(t, m, load)
+	wantPages(t, d, proto.SessionsListParams{Cursor: "next"})
+	require.That(t, m.recentPages.expanded && m.recentPages.next == "third" && len(m.recent) == 40)
 }
 
 func TestSidebarRecentStale(t *testing.T) {
@@ -279,23 +310,25 @@ func TestSidebarRecentStale(t *testing.T) {
 		return recentPage(0, "next"), nil
 	})
 	drain(t, m, m.history())
-	first := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
+	first := proto.SessionsListParams{}
 	wantPages(t, d, first)
 	drain(t, m, recentButton(t, m, render.HistoryMore))
-	m.sideFocus, m.choice = true, m.sideChoices().recentStart()+14
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)+14
 	drain(t, m, m.sidebarKey("pagedown"))
-	require.That(t, m.choice == m.sideChoices().recentStart()+19, "page-down jumped past the list", m.choice)
+	require.That(t, m.choice == sessionChoice(m, 0)+19, "page-down jumped past the list", m.choice)
 	noQueuedRequest(t, d)
 	drain(t, m, m.sidebarKey("down"))
-	require.That(t, m.sideChoices().actionAt(m.choice) == render.HistoryMore)
+	require.That(t, m.choice == m.sideChoices().last() && pagerLine(m).Pager&render.HistoryMore != 0)
 	noQueuedRequest(t, d)
 	drain(t, m, m.sidebarKey("enter"))
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "next"}, first)
+	wantPages(t, d, proto.SessionsListParams{Cursor: "next"}, first)
 	require.That(t, len(m.recent) == 20, len(m.recent))
 
-	old := request{method: proto.MethodSessionsList, version: m.historyVersion, cursor: "next", cwd: m.opts.Cwd}
-	require.That(t, m.moreRecent() != nil, "could not retry after list_changed")
+	load := m.moreRecent()
+	require.That(t, load != nil, "could not retry after list_changed")
+	old := request{method: proto.MethodSessionsList, version: m.recentPages.id, cursor: "next"}
+	m.refreshLater()
 	m.setProject("/elsewhere")
 	require.That(t, m.recentReady(old, recentPage(20, "third")) == nil && m.failed(old, nil, &proto.Error{Reason: "list_changed"}) == nil, "old page scheduled a new request")
-	require.That(t, len(m.recent) == 0 && m.moreRecent() == nil, "old page escaped its project")
+	require.That(t, len(m.recent) == 20 && m.recentPages.next == "next", "composer change reset workspace history")
 }

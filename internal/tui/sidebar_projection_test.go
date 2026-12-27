@@ -1,0 +1,459 @@
+package tui
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+func sessionLines(m *Model) []render.SessionRow {
+	var rows []render.SessionRow
+	for _, i := range m.sidebarSessions() {
+		rows = append(rows, i.row)
+	}
+	return rows
+}
+
+func sessionNames(m *Model) []string {
+	var names []string
+	for _, i := range m.sidebarSessions() {
+		names = append(names, i.row.Name)
+	}
+	return names
+}
+
+func sessionTabs(m *Model) []*tab {
+	var tabs []*tab
+	for _, i := range m.sidebarSessions() {
+		if i.tab != nil {
+			tabs = append(tabs, i.tab)
+		}
+	}
+	return tabs
+}
+
+func sessionEntries(m *Model) []sideEntry {
+	var entries []sideEntry
+	for _, i := range m.sidebarSessions() {
+		entries = append(entries, i.entry)
+	}
+	return entries
+}
+
+func sessionChoice(m *Model, index int) int {
+	for n, item := range m.sideChoices().items {
+		if item.row.Kind != "" {
+			continue
+		}
+		if index == 0 {
+			return sideList + n
+		}
+		index--
+	}
+	panic("missing sidebar session")
+}
+
+func historyY(m *Model, id string) int {
+	screen(m)
+	_, s, l := m.sidebarLayout(m.height)
+	for n, item := range s.items {
+		if item.scope == m.sidebarScope() && (item.entry.sum.LogicalID == id || item.entry.sum.File == id) {
+			return l.HistoryStart + n - l.HistoryOffset
+		}
+	}
+	panic("missing sidebar row " + id)
+}
+
+func sessionY(m *Model, index int) int {
+	_, l := sideLayout(m)
+	return l.HistoryStart + sessionChoice(m, index) - sideList - l.HistoryOffset
+}
+
+func TestUnifiedSidebarFailedFileImport(t *testing.T) {
+	m := New(t.Context(), &client.Client{}, proto.DaemonInfo{}, nil, Options{Cwd: "/project"})
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	h := proto.SessionSummary{LogicalID: "saved", File: "/child.jsonl", Name: "Child", Cwd: "/project"}
+	m.recent = []proto.SessionSummary{h}
+	child := m.cur
+	m.importFile(child, h.File)
+	child.editor.SetValue("child draft")
+	if rows := m.sidebarSessions(); len(rows) != 1 || rows[0].tab != child {
+		t.Fatal("pending import did not match its history row")
+	}
+
+	m.receive(client.Message{
+		Tag:   request{method: proto.MethodSessionOpen, tab: child.id, file: h.File},
+		Frame: proto.Frame{Error: &proto.Error{Code: proto.CodeUnavailable, Reason: "binding_changed"}},
+	})
+	m.update(tea.MouseClickMsg{X: 3, Y: historyY(m, h.LogicalID), Button: tea.MouseLeft})
+	if m.cur == child || !m.cur.opening || m.cur.logicalID != h.LogicalID {
+		t.Fatalf("history click: failed tab=%v, opening=%v, logical ID=%q", m.cur == child, m.cur.opening, m.cur.logicalID)
+	}
+	if !slices.Contains(sessionTabs(m), child) || child.file != h.File || child.logicalID != "" || child.editor.Value() != "child draft" {
+		t.Fatal("failed import tab or draft was lost")
+	}
+}
+
+func TestUnifiedSidebarOpenInPlace(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		m, d := wideFixture(t)
+		info := proto.SessionInfo{Session: "live", LogicalID: "three", Status: proto.StatusIdle, Title: "Reopened"}
+		d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: info}, nil))
+		d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: info}}, nil))
+		for i, id := range []string{"one", "two", "three", "four", "five", "six"} {
+			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Name: "Topic " + id, Modified: int64(10 - i)})
+		}
+		m.recent[2].ParentLogicalID = "two"
+		m.running = []proto.SessionInfo{{Session: "live", LogicalID: "three", Modified: time.Now().UnixMilli()}}
+		screen(m)
+		_, choices, l := m.sidebarLayout(m.height)
+		for i, item := range choices.items {
+			if item.entry.sum.LogicalID == "three" {
+				if mouse {
+					clickAt(t, m, 3, l.HistoryStart+i)
+				} else {
+					m.sideFocus, m.choice = true, sideList+i
+					press(t, m, key(tea.KeyEnter))
+				}
+				break
+			}
+		}
+		var opened proto.SessionOpenParams
+		expect(t, d, proto.MethodSessionOpen, &opened)
+		var subscribed proto.SessionRef
+		expect(t, d, proto.MethodSessionSubscribe, &subscribed)
+		if opened.LogicalID != "three" || subscribed.Session != "live" {
+			t.Fatal(opened, subscribed)
+		}
+		s := m.sidebarSessions()
+		if len(s) != 5 || s[2].tab != m.cur || !s[2].row.Selected || s[2].row.Depth != 1 || s[2].row.Name != "Topic three" || s[2].row.Age != m.tr("now", "刚刚") {
+			t.Fatalf("mouse=%v: opened %s in %v", mouse, m.cur.logicalID, sessionNames(m))
+		}
+	}
+}
+
+func TestUnifiedSidebarReplyAgeAndActivity(t *testing.T) {
+	m, _ := wideFixture(t)
+	now := time.Now()
+	m.recent = []proto.SessionSummary{{LogicalID: "saved", Name: "saved", Modified: now.Add(-time.Hour).UnixMilli()}}
+	x := m.addTab("/other")
+	x.logicalID, x.ready, x.unread = "saved", true, true
+	meta := &x.snapshot.Meta
+	meta.Modified = now.Add(-30 * time.Minute).UnixMilli()
+	meta.Working = view.Working{Present: true, Ended: now.Add(-7 * time.Minute)}
+	check := func(status, age string) {
+		t.Helper()
+		s := m.sidebarSessions()
+		if len(s) != 1 || s[0].row.Status != status || s[0].row.Age != age {
+			t.Fatalf("want %s/%s, got %+v", status, age, s)
+		}
+	}
+	check("done", "30m")
+	x.snapshot.Items = []view.Item{{Role: "assistant", Text: "answer"}}
+	check("done", "7m")
+	x.snapshot.Items[0].Error = true
+	check("done", "30m")
+	x.snapshot.Items[0].Error = false
+	meta.Working.LineOnly = true
+	check("done", "30m")
+	meta.Working.LineOnly = false
+	meta.Status = proto.StatusError
+	check("error", "30m")
+	meta.Status = proto.StatusWorking
+	check("working", "")
+	meta.Status = proto.StatusWaiting
+	check("input", "")
+}
+
+func TestUnifiedSidebarNonTextReply(t *testing.T) {
+	x := newTab()
+	x.snapshot.Meta.Working = view.Working{Present: true, Ended: time.UnixMilli(42)}
+	for _, item := range []view.Item{{Role: "assistant", DeferredBytes: 100}, {Role: "assistant", Images: []view.Image{{}}}} {
+		x.snapshot.Items = []view.Item{item}
+		if got := replyModified(x); got != 42 {
+			t.Errorf("reply time %d for deferred=%d images=%d", got, item.DeferredBytes, len(item.Images))
+		}
+	}
+}
+
+func TestUnifiedSidebarWatchRestart(t *testing.T) {
+	m, _ := wideFixture(t)
+	x := newTab()
+	x.logicalID, x.session = "saved", "reused"
+	x.editor.SetValue("keep")
+	s := &daemonScope{key: "remote", tabs: []*tab{x}, cards: map[*tab]parkedCard{x: {status: "idle"}}, info: proto.DaemonInfo{StartedAt: 1}}
+	w := &daemonWatch{item: s.item(), online: true}
+	m.parked[s.key], m.watches[s.key] = s, w
+	v := watchMsg{watch: w, conn: m.conn, info: proto.DaemonInfo{StartedAt: 2}, live: []proto.SessionInfo{
+		{Session: "reused", Status: proto.StatusWorking, Name: "unrelated"},
+		{Session: "unknown", Status: proto.StatusWaiting},
+	}}
+	m.receiveWatch(v)
+	for _, workspace := range []*daemonScope{nil, s} {
+		m.workspace = workspace
+		rows := m.sidebarSessions()
+		if len(rows) != 1 || rows[0].tab != x || rows[0].row.Status != "idle" || rows[0].row.Name == "unrelated" {
+			t.Errorf("workspace=%v: rejected handles reached sidebar: %v", m.workspace == s, sessionLines(m))
+		}
+	}
+	v.live = []proto.SessionInfo{{Session: "new", LogicalID: "saved", ProjectCwd: "/owner", Modified: 42, Status: proto.StatusWaiting}}
+	m.receiveWatch(v)
+	rows := m.sidebarSessions()
+	if len(rows) != 1 || rows[0].tab != x || rows[0].row.Status != "input" || rows[0].entry.sum.ProjectCwd != "/owner" || rows[0].entry.sum.Modified != 42 {
+		t.Fatal("lost durable live metadata", rows)
+	}
+}
+
+func TestUnifiedSidebarWatchRestore(t *testing.T) {
+	m, _ := wideFixture(t)
+	x := m.addTab("/work")
+	x.logicalID, x.activeHidden, x.snapshot.Meta.Hidden = "saved", true, true
+	x.editor.SetValue("unsent")
+	s := m.parkScope()
+	m.freshScope(false, "ws://other:8765/ws")
+	m.parked[s.key] = s
+	m.updateParked(s, s.info, []proto.SessionInfo{{Session: "new", LogicalID: "saved", Status: proto.StatusWorking}})
+	if rows := m.sidebarSessions(); len(rows) != 1 || rows[0].tab != x || rows[0].row.Status != "working" {
+		t.Fatal("restored working card missing", rows)
+	}
+	s.hidden = map[string]bool{"saved": true}
+	if len(m.sidebarSessions()) != 0 {
+		t.Fatal("pending hide ignored")
+	}
+}
+
+func TestUnifiedSidebarWatchError(t *testing.T) {
+	m, _ := wideFixture(t)
+	s := &daemonScope{key: "remote", cards: map[*tab]parkedCard{}}
+	m.parked[s.key], m.watches[s.key] = s, &daemonWatch{retry: time.Second}
+	m.updateParked(s, s.info, []proto.SessionInfo{
+		{Session: "a", LogicalID: "a", Status: proto.StatusWorking},
+		{Session: "b", LogicalID: "b", Status: proto.StatusWaiting},
+	})
+	m.side.folded = map[string]bool{"idle": true}
+	if rows := sessionLines(m); len(rows) != 2 || rows[0].Status != "error" || rows[1].Status != "error" {
+		t.Fatal("watch errors must stay in progress", rows)
+	}
+}
+
+func TestUnifiedSidebarProjectPrefix(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.opts.Cwd = "/a"
+	m.projects = []proto.Project{{Name: "Current", Cwd: "/a"}, {Name: "Other", Cwd: "/b"}}
+	m.recent = []proto.SessionSummary{
+		{LogicalID: "a", Name: "Here", Cwd: "/a/", Modified: 2},
+		{LogicalID: "b", Name: "There", Cwd: "/b", Modified: 1},
+	}
+	rows := sessionLines(m)
+	if len(rows) != 2 || rows[0].Project != "" || rows[1].Project != "Other" {
+		t.Fatalf("only other projects need a prefix: %+v", rows)
+	}
+}
+
+func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		m, d := wideFixture(t)
+		m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}, {Name: "Checkout", Cwd: "/b"}}
+		projectDaemon(d, m.projects)
+		m.opts.SidebarByProject = true
+		m.recent = []proto.SessionSummary{{LogicalID: "id", Name: "Saved", ProjectCwd: "/a", Cwd: "/b"}}
+		m.running = []proto.SessionInfo{{LogicalID: "id", Session: "live", ProjectCwd: "/b", Cwd: "/b", Status: proto.StatusWorking}}
+		groups := m.sidebarGroups()
+		m.opts.ExpandedProjects = []string{groups[0].key, groups[1].key}
+		screen(m)
+		_, choices, l := m.sidebarLayout(m.height)
+		if items := m.sidebarSessions(); len(items) != 1 || items[0].row.Status != "working" || choices.items[2].entry.sum.LogicalID != "id" {
+			t.Fatalf("recorded owner lost: %v", sessionNames(m))
+		}
+		if row := choices.items[2].row; row.Project != "" || row.Checkout != "b" {
+			t.Fatalf("group heading already names the project, keep the checkout: %+v", row)
+		}
+		draft := m.cur
+		draft.editor.SetValue("keep this")
+		if mouse {
+			start, width := m.sideContent()
+			for x := range width {
+				if render.SidebarRowActionAt(choices.items[1].row, width, x) == "add" {
+					drain(t, m, m.sidebarClick(start+x, l.HistoryStart+1))
+					break
+				}
+			}
+		} else {
+			m.sideFocus, m.choice = true, sideList+1
+			press(t, m, key('n'))
+		}
+		if m.cur != draft || draft.cwd != "/a" || draft.editor.Value() != "keep this" || slices.Contains(methods(d), proto.MethodSessionNew) {
+			t.Fatalf("mouse=%v: project draft not restored", mouse)
+		}
+	}
+}
+
+func TestUnifiedSidebarFocusAndShortcuts(t *testing.T) {
+	m, d := wideFixture(t)
+	x := focusLive(t, m, d, "a")
+	m.recent = []proto.SessionSummary{{LogicalID: "b", Name: "Second", Modified: 2}, {LogicalID: "a", Name: "First", Modified: 1}}
+	m.sideFocus, m.choice = true, sessionChoice(m, 1)
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Status, meta.Busy = proto.StatusIdle, false })
+	if m.choice != sessionChoice(m, 0) || m.sideChoices().items[m.choice-sideList].entry.sum.LogicalID != "b" {
+		t.Fatal("regrouping changed the keyboard target")
+	}
+	press(t, m, key('1', tea.ModCtrl))
+	var opened proto.SessionOpenParams
+	expect(t, d, proto.MethodSessionOpen, &opened)
+	if opened.LogicalID != "b" {
+		t.Fatal(opened)
+	}
+	expect(t, d, proto.MethodSessionSubscribe, nil)
+	drain(t, m, m.cycle(1))
+	if m.cur != x {
+		t.Fatal("cycle ignored visible session order")
+	}
+}
+
+func TestUnifiedSidebarPreviewExceptions(t *testing.T) {
+	m, _ := wideFixture(t)
+	for i := range 8 {
+		m.recent = append(m.recent, proto.SessionSummary{LogicalID: itoa(i), Name: "Topic " + itoa(i), Modified: int64(10 - i)})
+	}
+	x := m.addTab("/project")
+	x.logicalID = "7"
+	m.activate(x)
+	for _, id := range []string{"5", "6", "viewed"} {
+		other := m.addTab("/project")
+		other.logicalID = id
+		other.unread = id == "6"
+	}
+	m.running = []proto.SessionInfo{{LogicalID: "working", Status: proto.StatusWorking, Title: "Live task"}}
+	if got := activeIDs(m); !slices.Equal(got, []string{"working", "0", "1", "2", "3", "4", "6", "7"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestUnifiedSidebarScopedIdentity(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.recent = []proto.SessionSummary{{LogicalID: "same", File: "/shared"}, {LogicalID: "secret"}}
+	m.hidden = map[string]bool{"secret": true}
+	m.running = []proto.SessionInfo{{LogicalID: "secret", Status: proto.StatusWorking}, {LogicalID: "other", File: "/shared", Status: proto.StatusWaiting}}
+	remote := &daemonScope{key: "other-host", cards: map[*tab]parkedCard{}}
+	x := newTab()
+	x.logicalID, x.file = "same", "/shared"
+	remote.cards[x] = parkedCard{status: "working"}
+	m.parked[remote.key] = remote
+	s := m.sidebarSessions()
+	if len(s) != 3 || s[2].entry.sum.LogicalID != "same" || s[2].tab != nil || s[2].scope != &m.daemonScope {
+		t.Fatalf("hidden session or cross-host/file attachment: %+v", s)
+	}
+	for _, item := range s[:2] {
+		if item.scope == remote && item.tab != x || item.scope != remote && item.row.Status != "input" {
+			t.Fatalf("wrong live target: %+v", item)
+		}
+	}
+}
+
+func TestUnifiedSidebarGroupPagingAndControls(t *testing.T) {
+	m, d := wideFixture(t)
+	m.projectsKnown = true
+	m.projects = []proto.Project{{Cwd: "/one", Name: "One"}, {Cwd: "/two", Name: "Two"}}
+	projectDaemon(d, m.projects)
+	m.opts.SidebarByProject = true
+	for _, g := range m.sidebarGroups()[:2] {
+		m.opts.ExpandedProjects = append(m.opts.ExpandedProjects, g.key)
+		for n := range 7 {
+			id := g.name + itoa(n)
+			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Name: "Topic " + id, Cwd: g.root})
+		}
+	}
+	screen(m)
+	_, s, l := m.sidebarLayout(m.height)
+	start, inner := m.sideContent()
+	if len(m.sidebarSessions()) != 10 {
+		t.Fatal(sessionNames(m))
+	}
+	firstPager := slices.IndexFunc(s.items, func(i sideItem) bool { return i.row.Kind == "pager" })
+	for x := range inner {
+		if render.SidebarRowActionAt(s.items[firstPager].row, inner, x) == "more" {
+			drain(t, m, m.sidebarClick(start+x, l.HistoryStart+firstPager))
+			break
+		}
+	}
+	if got := activeIDs(m); len(got) != 12 || got[6] != "One6" || got[11] != "Two4" {
+		t.Fatal(got)
+	}
+	m.sideFocus, m.choice = true, sideList+firstPager+2
+	press(t, m, key(tea.KeyEnter))
+	if len(m.sidebarSessions()) != 10 || m.choice != sideList+1 {
+		t.Fatal("Show less escaped its project")
+	}
+	press(t, m, key(tea.KeyEnter))
+	if got := activeIDs(m); len(got) != 5 || got[0] != "Two0" {
+		t.Fatal(got)
+	}
+	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyRight))
+	if m.picker == nil || m.picker.more != 0 {
+		t.Fatal("keyboard did not open project management")
+	}
+}
+
+func TestUnifiedSidebarSearchScope(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		m, d := wideFixture(t)
+		_, l := sideLayout(m)
+		if mouse {
+			start, inner := m.sideContent()
+			clickAt(t, m, start+render.SidebarSearchStart(inner), l.DaemonRow)
+		} else {
+			m.sideFocus, m.choice = true, sideDaemon
+			press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+		}
+		wantPages(t, d, proto.SessionsListParams{})
+		if p := m.findPopup("resume"); p == nil || !p.scopeAll {
+			t.Fatalf("mouse=%t: search was project-scoped", mouse)
+		}
+	}
+}
+
+func TestUnifiedSidebarLiveOrderSurvivesHistory(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.acceptLive(nil)
+	now := time.Now()
+	live := []proto.SessionInfo{
+		{Session: "h1", LogicalID: "one", Status: proto.StatusWaiting, Modified: now.Add(-time.Minute).UnixMilli()},
+		{Session: "h2", LogicalID: "two", Status: proto.StatusWorking, Modified: now.Add(-2 * time.Minute).UnixMilli()},
+	}
+	m.acceptLive(live)
+	ids := activeIDs(m)
+	m.recent = []proto.SessionSummary{{LogicalID: "two", Name: "Second", Modified: now.Add(-4 * time.Hour).UnixMilli()}}
+	if got := activeIDs(m); !slices.Equal(got, ids) {
+		t.Fatalf("publication reordered active rows: %v -> %v", ids, got)
+	}
+	live[1].Status = proto.StatusIdle
+	m.acceptLive(live)
+	rows := m.sidebarSessions()
+	if len(rows) != 2 || rows[1].entry.sum.LogicalID != "two" || rows[1].row.Status != "done" || rows[1].row.Age != "2m" {
+		t.Fatal(sessionLines(m))
+	}
+}
+
+func TestUnifiedSidebarGroupingButton(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		m, _ := wideFixture(t)
+		_, l := sideLayout(m)
+		if mouse {
+			start, inner := m.sideContent()
+			clickAt(t, m, start+inner-1, l.HistoryStart)
+		} else {
+			m.sideFocus, m.choice = true, sideList
+			press(t, m, key('g'))
+		}
+		if p := m.top(); p == nil || len(p.options) != 2 || p.options[1].value != "project" {
+			t.Fatalf("mouse=%v: grouping menu not reached", mouse)
+		}
+	}
+}

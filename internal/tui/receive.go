@@ -72,7 +72,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			changed := !sameHandles(m.running, l.Sessions)
 			cmd := m.acceptLive(l.Sessions)
 			if changed {
-				// Started/stopped sessions change RECENTS (fileless rows, files).
+				// Started/stopped sessions change sidebar history (fileless rows, files).
 				return tea.Batch(cmd, m.refreshLater())
 			}
 			return cmd
@@ -83,7 +83,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		}
 		return m.refreshLater(), nil
 	case proto.EventProjectsChanged:
-		return updateJSON(f.Data, m.projectsReady)
+		return receiveJSON(f.Data, m.projectsReady)
 	case proto.EventUsageSettingsChanged:
 		return m.daemonSettingsChanged(proto.MethodUsageSettings), nil
 	case proto.EventBackendToolsChanged:
@@ -119,9 +119,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return receiveJSON(f.Data, func(v proto.SessionClosed) tea.Cmd {
 			cmd := m.refreshLater()
 			if v.Reason == "deleted" {
-				if t := m.takeSummary(recentTarget{session: v.Session}); t != nil {
-					m.forgetActive(m.daemonKey(), t)
-				}
+				m.takeSummary(recentTarget{session: v.Session})
 			}
 			if t := m.byHandle(v.Session); t != nil {
 				if t.logicalID != "" && v.Reason != "deleted" {
@@ -153,6 +151,9 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			t := m.byHandle(p.Session)
 			if t == nil || !t.ready {
 				return nil
+			}
+			if p.Meta != nil {
+				defer m.restoreSideFocus()()
 			}
 			t.deferred.cancelRead() // a new revision invalidates any in-flight page or chunk
 			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.Source != t.snapshot.Meta.Source)
@@ -186,6 +187,7 @@ func liveModelChanged(prev, next *proto.SessionMeta) bool {
 // snapshotChanged runs after a snapshot or patch: echo, dialogs, commands.
 func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	meta := t.meta()
+	previousID := t.logicalID
 	t.logicalID = cmp.Or(meta.LogicalID, t.logicalID)
 	if meta.Source != "" || t.logicalID != t.unpublishedID {
 		t.unpublishedID = ""
@@ -196,10 +198,8 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	if metaReplaced {
 		t.activeHidden = meta.Hidden
 	}
-	if t.activeHidden {
-		m.forgetActive(m.daemonKey(), t)
-	} else {
-		m.saveTab(t, meta.Modified)
+	if previousID != t.logicalID {
+		m.absorbSummary(t)
 	}
 	if t.epoch != meta.BindingEpoch {
 		t.epoch = meta.BindingEpoch
@@ -390,12 +390,12 @@ func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
 }
 
 func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
-	if !m.currentRecent(r) {
+	if !m.currentRecent(nil, r) {
 		return nil
 	}
-	m.listedVisible(l.Sessions)
-	follow := m.mergeRecent(nil, r.cursor, l)
-	if r.cursor != "" {
+	refresh := m.pager(r.group).refresh
+	follow := m.mergeRecent(nil, r, l)
+	if refresh || r.group != "" || r.cursor != "" {
 		return follow
 	}
 	titles := tea.Batch(m.requestTabTitles(), follow)
@@ -426,7 +426,7 @@ func (m *Model) continueStartup() tea.Cmd {
 		open = m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
 	}
 	// --continue reads the exact execution directory. Its cursor cannot
-	// be used for the project sidebar, even when the first page is empty.
+	// be used for workspace history, even when the first page is empty.
 	m.updateSideChoices(func() {
 		m.recent, m.recentPages = nil, recentPager{}
 		m.side.historyOffset = 0

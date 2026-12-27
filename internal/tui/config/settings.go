@@ -69,6 +69,8 @@ type Preferences struct {
 		Keybindings             preferenceValue[map[string]json.RawMessage]
 		LinkClick, MessageStyle preferenceValue[*string]
 		HiddenPluginSidebar     preferenceValue[[]string]
+		SidebarByProject        preferenceValue[bool]
+		ExpandedProjects        preferenceValue[[]string]
 		DaemonFollowAtStartup   preferenceValue[[]string]
 		Dashboard               preferenceValue[DashboardLayout]
 		DashboardWelcome        preferenceValue[*string]

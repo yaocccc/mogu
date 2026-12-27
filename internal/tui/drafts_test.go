@@ -199,24 +199,22 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 	icon := func(name string) string {
 		for _, r := range rows {
 			if i := strings.Index(r, name); i >= 0 {
-				return strings.TrimRight(r[:i], " ")
+				return r[i+len(name):]
 			}
 		}
 		t.Fatalf("%q not in RECENTS:\n%s", name, strings.Join(rows, "\n"))
 		return ""
 	}
-	require.Thatf(t, icon("One busy") == icon("Two idle") && strings.HasSuffix(icon("Fresh run"), "?"), "unexpected working or waiting marker: %q %q", icon("One busy"), icon("Fresh run"))
+	require.Thatf(t, strings.ContainsAny(icon("One busy"), "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏") && strings.Contains(icon("Fresh run"), "●"), "unexpected markers: %q %q", icon("One busy"), icon("Fresh run"))
 	s := icon("Two idle")
 	require.Thatf(t, !strings.ContainsAny(s, "?•◆⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), "idle row has an icon: %q", s)
-	mustContain(t, m, "Other project")
-	for _, e := range m.sideEntries() {
-		require.That(t, e.name != "Other project", "other project leaked into RECENTS")
-	}
+	mustContain(t, m, "elsewhere/Other")
+	require.That(t, strings.ContainsAny(icon("elsewhere/Other"), "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"), "other project work missing")
 	// A fileless running session is attached by its handle.
-	entries := m.sideEntries()
+	entries := m.sidebarSessions()
 	for _, e := range entries {
-		if e.name == "Fresh run" {
-			drain(t, m, m.selectEntry(e))
+		if e.row.Name == "Fresh run" {
+			drain(t, m, m.selectSide(e))
 		}
 	}
 	var ref proto.SessionRef

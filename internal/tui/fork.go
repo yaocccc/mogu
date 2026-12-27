@@ -206,7 +206,7 @@ func (m *Model) openFork(source *tab, v proto.SessionForked) tea.Cmd {
 	}
 	nt.logicalID, nt.explicit = v.LogicalID, true
 	nt.order = m.newOrder()
-	m.saveTab(nt, 0)
+	m.absorbSummary(nt)
 	m.resetView(nt)
 	return tea.Batch(m.activate(nt), m.reopen(nt))
 }
@@ -323,7 +323,7 @@ func (m *Model) openForkPicker() tea.Cmd {
 		}
 		return m.requestFork(tb, o.value)
 	}
-	p.help = m.popupConfirmKey() + m.tr(" fork into a new tab · ", " 分叉到新标签 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
+	p.help = m.popupConfirmKey() + m.tr(" fork into a new session · ", " 分叉为新会话 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 	m.push(p)
 	return nil
 }

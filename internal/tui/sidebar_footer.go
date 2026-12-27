@@ -9,12 +9,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The sidebar footer row: the daemon selector on the left and built-in
-// quota meters and settings on the right. Its cells come from
-// render.SidebarFooterCellsFor so hit tests match the drawing.
-
+// The footer contains settings and optional usage meters.
 const (
-	footerDaemon   = "daemon"
 	footerUsage    = "usage"
 	footerSettings = "settings"
 )
@@ -36,8 +32,6 @@ func (m *Model) footerTargetIn(ctx render.SidebarContext, layout render.SidebarL
 	start, inner := m.sideContent()
 	cells := render.SidebarFooterCellsFor(inner, ctx)
 	switch cx := x - start; {
-	case cells.Daemon.Contains(cx):
-		return footerDaemon
 	case cells.Settings.Contains(cx):
 		return footerSettings
 	case cells.Usage.Contains(cx):
@@ -48,15 +42,13 @@ func (m *Model) footerTargetIn(ctx render.SidebarContext, layout render.SidebarL
 	return ""
 }
 
-// anchoredPopup reports whether the top popup is the daemon menu drawn above
-// the visible sidebar's footer, like the web client's bottom-left switcher.
-// Without a visible sidebar (narrow terminals) it is an ordinary popup.
+// On narrow screens the daemon selector opens as an ordinary popup.
 func (m *Model) anchoredPopup() bool {
 	p := m.top()
 	return p != nil && p.tag == "daemon" && m.lay.sideW > 0 && !m.lay.fullSide
 }
 
-// overlayAnchoredPopup draws the daemon menu just above the footer row at the
+// overlayAnchoredPopup draws the daemon menu below the switcher at the
 // left edge; it may extend past the sidebar but never past the screen.
 func (m *Model) overlayAnchoredPopup(rows []string) {
 	if !m.anchoredPopup() {
@@ -64,18 +56,13 @@ func (m *Model) overlayAnchoredPopup(rows []string) {
 	}
 	p := m.top()
 	m.trackDaemonHover(p)
-	_, _, layout := m.sidebarLayout(m.height)
-	footer := layout.UsageRow
-	if footer < 0 {
-		footer = m.height
-	}
+	y := min(1, max(0, m.height-1))
 	// At least the sidebar's width, a little wider when it is narrow.
-	box, g := m.renderDaemonMenu(p, min(daemonMenuWidth(max(m.lay.sideW, 34)), m.width), max(1, footer))
+	box, g := m.renderDaemonMenu(p, min(daemonMenuWidth(max(m.lay.sideW, 34)), m.width), max(1, m.height-y))
 	if len(box) == 0 {
 		return
 	}
 	bw := ansi.StringWidth(box[0])
-	y := max(0, footer-len(box))
 	overlay(rows, box, 0, y, m.width)
 	g.x, g.y, g.w, g.h, g.screen = 0, y, bw, len(box), true
 	m.lay.popup = g

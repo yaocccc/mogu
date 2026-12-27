@@ -23,9 +23,7 @@ type tab struct {
 	activeHidden bool // retain the local tab and any unsent input, but omit its card
 	order        activeOrder
 	summary      *proto.SessionInfo // unopened card; nil for transcript tabs
-	pendingTitle *proto.SessionInfo // original restored summary, independent of the watch connection
-	cachedID     string
-	reminder     bool // transient question from a closed run
+	pendingTitle *proto.SessionInfo // idle summary awaiting a title, independent of the watch connection
 	inlineDialog
 	logicalID, source, draftRoute, handoffBackend string
 	handoffDraft                                  bool
@@ -338,13 +336,12 @@ func (s *daemonScope) needsSummaryTitle(t *tab) bool {
 	r := t.summary
 	_, present := s.cards[t]
 	return r != nil && (s.cards == nil || present) && (t.pendingTitle == nil || t.pendingTitle == r) &&
-		r.LogicalID != "" && r.LogicalID == t.logicalID && t.cachedID == t.logicalID &&
-		s.closedLive[historyKey(t.logicalID, "")] == "" && !s.hidden[t.logicalID] && !t.activeHidden && !r.Hidden &&
+		r.LogicalID != "" && r.LogicalID == t.logicalID && !s.hidden[t.logicalID] && !t.activeHidden && !r.Hidden &&
 		t.session == "" && r.Session == "" && r.Status == proto.StatusIdle && runningStatus(*r) == "" && liveTitle(*r) == ""
 }
 
 // Recents are project-scoped. Reuse those names and look up missing titles
-// for other tabs and restored idle cards without opening a transcript.
+// for other tabs and idle cards without opening a transcript.
 func (m *Model) requestTabTitles() tea.Cmd {
 	if m.conn == nil {
 		return nil
@@ -382,7 +379,7 @@ func (m *Model) requestTabTitles() tea.Cmd {
 		for _, t := range batch {
 			tabs[t.logicalID] = t.id
 		}
-		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, activeQuery(tabs)))
+		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, titleQuery(tabs)))
 	}
 	return tea.Batch(cmds...)
 }

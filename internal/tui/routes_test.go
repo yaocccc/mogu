@@ -599,11 +599,11 @@ func TestTUILogicalIDsWithoutNegotiation(t *testing.T) {
 	}
 	a, b := proto.SessionSummary{LogicalID: "a", Cwd: "/project", Name: "same"}, proto.SessionSummary{LogicalID: "b", Cwd: "/project", Name: "same", ParentLogicalID: "a"}
 	m.recent = []proto.SessionSummary{b, a}
-	entries := m.sideEntries()
-	require.That(t, len(entries) == 2 && entries[0].sum.LogicalID == "a", entries)
+	entries := m.sidebarSessions()
+	require.That(t, len(entries) == 2 && entries[0].entry.sum.LogicalID == "a", entries)
 	for _, e := range entries {
-		drain(t, m, m.selectEntry(e))
-		m.cur.editor.SetValue("draft:" + e.sum.LogicalID)
+		drain(t, m, m.selectSide(e))
+		m.cur.editor.SetValue("draft:" + e.entry.sum.LogicalID)
 	}
 	old := m.byLogical("a")
 	drain(t, m, m.lostQuiet(old))

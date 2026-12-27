@@ -10,18 +10,18 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Hovering a RECENTS row shows its full title and time.
+// Hovering a session row shows its full title and time.
 // Coordinates are screen cells.
 
 type sidebarTooltip struct {
 	x, y, width, height int
 	rows                []string
-	entry               *sideEntry
+	item                *sideItem
 	archiveLabel        string
 	deleteLabel         string
 }
 
-// recentDeleteLabel is the delete button of a RECENTS tooltip.
+// recentDeleteLabel is the delete button of a session tooltip.
 func (m *Model) recentDeleteLabel() string { return m.tr("Delete", "删除") }
 
 func (b sidebarTooltip) contains(x, y int) bool {
@@ -34,7 +34,7 @@ func (b sidebarTooltip) deleteRect() (x, y, w int) {
 }
 
 func (b sidebarTooltip) actions() (archive, remove hitRect) {
-	if b.entry == nil || (b.entry.sum.File == "" && b.entry.sum.LogicalID == "") {
+	if b.item == nil || (b.item.entry.sum.File == "" && b.item.entry.sum.LogicalID == "") {
 		return
 	}
 	dx, dy, dw := b.deleteRect()
@@ -76,25 +76,45 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	if !m.inSideContent(s.pointerX) {
 		return sidebarTooltip{}, false
 	}
-	ctx, choices, layout := m.sidebarLayout(m.height)
-	entries := choices.recent
-	index := ctx.HistoryHovered - 1
-	if index < 0 || index >= len(entries) {
+	_, choices, layout := m.sidebarLayout(m.height)
+	choice, _ := m.sideHit(choices, layout, s.pointerX, s.pointerY)
+	if choice < sideList {
 		return sidebarTooltip{}, false
 	}
-	entry := entries[index]
+	item := choices.items[choice-sideList]
+	if item.row.Kind != "" || item.scope != m.sidebarScope() && item.scope != &m.daemonScope {
+		return sidebarTooltip{}, false
+	}
+	entry := item.entry
 	detail := "—"
 	if entry.sum.Modified > 0 {
 		detail = time.UnixMilli(entry.sum.Modified).Local().Format("2006-01-02 15:04:05")
 	}
-	itemY := layout.HistoryStart + (index-layout.HistoryOffset)*render.SidebarHistoryRows
+	if entry.backend != "" {
+		label := line(item.scope.backendIdentity(entry.backend).Name)
+		if label == "" && item.tab != nil {
+			if item.scope == &m.daemonScope {
+				label = m.cardBackendLabel(item.tab, entry.backend)
+			} else {
+				label = item.scope.cards[item.tab].backendLabel
+			}
+		}
+		if label == "" {
+			label = entry.backend
+		}
+		if item.row.Short != "" {
+			label += " · " + item.row.Short
+		}
+		detail += "\n" + label
+	}
+	itemY := s.pointerY
 	width := min(40, m.lay.sideW-2)
 	if width < 12 {
 		return sidebarTooltip{}, false
 	}
 	box := sidebarTooltip{
 		x:     m.lay.sideW - 3,
-		width: width, entry: &entry, deleteLabel: m.recentDeleteLabel(),
+		width: width, item: &item, deleteLabel: m.recentDeleteLabel(),
 	}
 	// A parked workspace's logical rows belong to its daemon, not the active chat.
 	if entry.sum.LogicalID != "" {
@@ -167,7 +187,13 @@ func (m *Model) tooltipClick(x, y int) (tea.Cmd, bool) {
 	archive, remove := box.actions()
 	if archive.contains(x, y) || remove.contains(x, y) {
 		m.side.tooltip = nil
-		return m.editRecent(*box.entry, render.Variant(archive.contains(x, y), m.askArchive, m.askDelete)), true
+		// The list may have regrouped while the pointer crossed the tooltip.
+		for _, i := range m.sideChoices().items {
+			if box.item.same(i) {
+				return m.editSide(i, render.Variant(archive.contains(x, y), m.askArchive, m.askDelete)), true
+			}
+		}
+		return nil, true
 	}
 	return nil, true
 }
