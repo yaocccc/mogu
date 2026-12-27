@@ -382,6 +382,15 @@ func (c *client) isPending(id uint64) bool {
 	return ok
 }
 
+// For a successfully written call, only the reader or OnStop can remove
+// pending, and both publish to its one-slot channel under the same lock.
+// Done may already be closed before OnStop acquires that lock.
+func (c *client) replyClaimed(id uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pending[id] == nil
+}
+
 func (c *client) stop(err error) { c.conn.Stop(err) }
 
 func (c *client) signalWakeLocked() {
@@ -477,11 +486,10 @@ func (c *client) CallSeq(ctx context.Context, method string, params, out any) (w
 		c.mu.Unlock()
 		return writeComplete, 0, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	case <-c.conn.Done():
-		select {
-		case res = <-ch:
-		default:
+		if !c.replyClaimed(id) {
 			return writeComplete, 0, errors.Join(driver.ErrDeliveryUnknown, c.Err())
 		}
+		res = <-ch
 	}
 	if res.err != nil {
 		return writeComplete, res.afterSeq, res.err
@@ -630,12 +638,10 @@ func (c *client) handleFrame(line []byte) error {
 			c.signalWakeLocked()
 		}
 		delete(c.pending, id)
-	}
-	resp.afterSeq = c.recvSeq
-	c.mu.Unlock()
-	if ok {
+		resp.afterSeq = c.recvSeq
 		ch <- resp
 	}
+	c.mu.Unlock()
 	return nil
 }
 

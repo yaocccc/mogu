@@ -557,19 +557,22 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 	var res rpcResponse
 	select {
 	case res = <-respCh:
-		rpc.afterSeq = res.afterSeq
-		close(rpc.replied)
 	case <-b.closingCh:
-		close(rpc.replied)
-		b.cancelDialogsForOp(op, false)
-		b.finishActiveOp(op, rpc)
-		done <- driver.RequestOutcome{
-			State:  driver.Unknown,
-			Reason: "writer_closed",
-			Err:    driver.ErrDeliveryUnknown,
+		if !b.c.replyClaimed(rpc.id) {
+			close(rpc.replied)
+			b.cancelDialogsForOp(op, false)
+			b.finishActiveOp(op, rpc)
+			done <- driver.RequestOutcome{
+				State:  driver.Unknown,
+				Reason: "writer_closed",
+				Err:    driver.ErrDeliveryUnknown,
+			}
+			return
 		}
-		return
+		res = <-respCh
 	}
+	rpc.afterSeq = res.afterSeq
+	close(rpc.replied)
 
 	drainErr := b.waitHandled(res.afterSeq)
 	b.cancelDialogsForOp(op, true)

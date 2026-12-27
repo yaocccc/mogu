@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -56,6 +57,58 @@ func TestProjectionFenceBatch(t *testing.T) {
 	require.That(t, ev.Kind == driver.MessageUpdated && len(ev.Live.Items) == 2, ev)
 	item := ev.Live.Items[1]
 	require.That(t, item.Text == "answer" && item.Thinking == "private", item)
+}
+
+func TestProjectionFenceBurstBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		stale, live int
+		snapshots   []int
+	}{
+		{"pure_deltas", 0, 65, []int{64, 65}},
+		{"mixed_first_batch", 63, 2, []int{1, 2}},
+		{"first_live_at_65", 64, 2, []int{2}},
+		{"mixed_second_batch", 65, 2, []int{2}},
+		{"handoff_at_65", 0, 64, []int{64}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, b := heldProjection(t)
+			push := func(text string) {
+				t.Helper()
+				require.NoError(t, c.handleFrame(sessionUpdateFrame(`{"sessionUpdate":"agent_message_chunk","content":{"text":"`+text+`"}}`)))
+			}
+			for range tc.stale {
+				push("old")
+			}
+			a, err := b.StartRequest(t.Context(), driver.Input{OperationID: "a", Text: "first"}, nil)
+			require.NoError(t, err)
+			push("F")
+			for range tc.live - 1 {
+				push("x")
+			}
+			second, err := b.StartRequest(t.Context(), driver.Input{OperationID: "b", Intent: "steer", Text: "second"}, nil)
+			require.NoError(t, err)
+			require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`)))
+			push("B")
+			push("!")
+			require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}`)))
+			push("late")
+			pumpProjection(b)
+
+			one, two := <-a.Done, <-second.Done
+			want := "F" + strings.Repeat("x", tc.live-1)
+			require.That(t, one.State == driver.Accepted && one.FinalText == want, one)
+			require.That(t, two.State == driver.Accepted && two.FinalText == "B!", two)
+			require.That(t, len(b.events) == len(tc.snapshots)+2, len(b.events))
+			for _, n := range tc.snapshots {
+				ev := <-b.events
+				require.That(t, ev.Kind == driver.MessageUpdated && ev.OperationID == "a" && ev.Live.Items[1].Text == want[:n], ev)
+			}
+			ev := <-b.events
+			require.That(t, ev.Kind == driver.MessageUpdated && ev.OperationID == "b" && ev.Live.Items[1].Text == "B!", ev)
+			require.That(t, (<-b.events).Kind == driver.BindingExited && b.handledSeq == c.recvSeq, "incomplete drain")
+		})
+	}
 }
 
 func TestProjectionFenceRejection(t *testing.T) {

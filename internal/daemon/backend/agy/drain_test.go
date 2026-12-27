@@ -12,6 +12,64 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestMatchedReplyDuringShutdown(t *testing.T) {
+	const rejection = `{"jsonrpc":"2.0","id":1,"error":{"code":-32602}}`
+	for _, tc := range []struct {
+		name  string
+		reply string
+		lost  bool
+		want  driver.Delivery
+	}{
+		{"terminal", `{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`, false, driver.Accepted},
+		{"pre_execution", rejection, false, driver.Rejected},
+		{"undrained_tool", rejection, true, driver.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, b, _, _ := newPipeBinding(t, fenceConfig, false)
+				b.pumpDone = make(chan struct{}) // hold the pump through shutdown
+				sub, err := b.StartRequest(t.Context(), driver.Input{Text: "prompt"}, nil)
+				require.NoError(t, err)
+				if tc.lost {
+					require.NoError(t, c.handleFrame(sessionUpdateFrame(`{"sessionUpdate":"tool_call","toolCallId":"live"}`)))
+				}
+
+				// Stop the reader at publication, then hold delivery to the observer
+				// until it has seen closingCh. Neither teardown may steal this reply.
+				barrier := make(chan rpcResponse)
+				original := c.pending[1]
+				c.pending[1] = barrier
+				read := make(chan error, 1)
+				go func() { read <- c.handleFrame([]byte(tc.reply)) }()
+				synctest.Wait()
+				if c.mu.TryLock() {
+					c.mu.Unlock()
+					t.Error("OnStop can enter before the matched reply is published")
+				}
+				go c.stop(errClientClosed)
+				<-c.Done()
+				close(b.closingCh)
+				res := <-barrier
+				require.NoError(t, <-read)
+				synctest.Wait()
+				original <- res
+				out := <-sub.Done
+				_, more := <-sub.Done
+				require.That(t, !more && c.stopped && len(c.pending) == 0, "incomplete shutdown")
+				require.That(t, out.State == tc.want, out)
+				switch tc.want {
+				case driver.Accepted:
+					require.That(t, out.Outcome == driver.TurnCompleted && out.Err == nil, out)
+				case driver.Rejected:
+					require.That(t, out.Reason == "" && isPreExecRemoteError(out.Err), out)
+				case driver.Unknown:
+					require.That(t, out.Reason == "rpc_error" && errors.Is(out.Err, driver.ErrDeliveryUnknown), out)
+				}
+			})
+		})
+	}
+}
+
 func TestAutomaticReplyDrain(t *testing.T) {
 	const rejection = `{"jsonrpc":"2.0","id":1,"error":{"code":-32602}}`
 	for _, tc := range []struct {
