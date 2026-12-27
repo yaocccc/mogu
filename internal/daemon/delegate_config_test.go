@@ -14,6 +14,10 @@ func TestDelegateConfigValidation(t *testing.T) {
 	cfg, err := decodeConfig("test", []byte(valid))
 	require.NoError(t, err)
 	require.That(t, cfg.Delegates["review"].Model == "p/m", cfg.Delegates)
+	empty, err := driver.NewRegistry()
+	require.NoError(t, err)
+	_, err = configureBackends(&Config{Backends: empty, Delegates: cfg.Delegates})
+	require.That(t, err != nil && strings.Contains(err.Error(), "delegates.review.backend"), err)
 	for _, bad := range []string{
 		strings.Replace(valid, `"review"`, `" "`, 1),
 		strings.Replace(valid, `"worker"`, `"other"`, 1),
@@ -37,6 +41,8 @@ func TestDelegateRoute(t *testing.T) {
 				{Model: driver.Model{Provider: "p", ID: "m"}, Thinking: []string{"high"}},
 				{Model: driver.Model{Provider: "q", ID: "m"}},
 				{Model: driver.Model{Provider: "q", ID: "other"}},
+				{Model: driver.Model{Provider: "p", ID: "q/other"}},
+				{Model: driver.Model{Provider: "q", ID: "org/model"}},
 			}})}
 	}
 	r, err := driver.NewRegistry(instance("first"), instance("worker"))
@@ -45,6 +51,7 @@ func TestDelegateRoute(t *testing.T) {
 	cwd := t.TempDir()
 	for _, tc := range []struct{ model, thinking, provider string }{
 		{"p/m", "high", "p"}, {"other", "", "q"}, {"m", "", ""}, {"p/m", "low", ""}, {"missing", "", ""},
+		{"org/model", "", "q"}, {"p/q/other", "", "p"},
 	} {
 		row, err := s.delegateRoute(t.Context(), cwd, DelegateProfile{Backend: "worker", Model: tc.model, Thinking: tc.thinking})
 		if tc.provider == "" {
@@ -54,4 +61,6 @@ func TestDelegateRoute(t *testing.T) {
 			require.That(t, row.BackendID == "worker" && row.Provider == tc.provider && row.RouteID != "", tc, row)
 		}
 	}
+	_, err = s.delegateRoute(t.Context(), cwd, DelegateProfile{Backend: "worker", Model: "q/other"})
+	require.That(t, routeReason(err, "") == "ambiguous_model", err)
 }

@@ -162,11 +162,6 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	for name, p := range cfg.Delegates {
-		if _, ok := backends.Lookup(p.Backend); !ok {
-			return nil, fmt.Errorf("delegates.%s.backend: not an enabled instance", name)
-		}
-	}
 	paired, err := newPairing(cfg.StateDir)
 	if err != nil {
 		return nil, err

@@ -128,7 +128,7 @@ func (r *doctorReport) check(override string) string {
 	}
 	checks, err := daemon.CheckBackends(conf)
 	if err != nil {
-		return "Check backends in mogud.json: use unique IDs and stores, and absolute roots."
+		return "Check backends in mogud.json: use unique IDs and stores, absolute roots, and enabled instances for delegates."
 	}
 	if len(checks) == 0 {
 		return "No enabled backends. Enable at least one backend in mogud.json."
