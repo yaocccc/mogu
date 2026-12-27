@@ -5,6 +5,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -337,6 +338,29 @@ func TestDelegateTargetedInterrupt(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/interrupt") == 1 && e.cxCount(t, "command-accepted") == 1)
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.LogicalID) && strings.Contains(inputs[1], "interrupted"), inputs)
+}
+
+func TestDelegateReceiptErrorIDs(t *testing.T) {
+	e := newDelegateControl(t, false)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true})
+	send := func(name string, args map[string]string) proto.OperationStatus {
+		t.Helper()
+		daemon.InstallReviewFault(e.s, "", "accepted")
+		res := e.tool(t, name, args, true)
+		msg := res.Content[0].(*sdk.TextContent).Text
+		var child, id string
+		n, err := fmt.Sscanf(msg, "reconciliation_required: logicalId=%s operationId=%s", &child, &id)
+		require.That(t, err == nil && n == 2 && strings.Contains(msg, "do not resend") && !strings.Contains(msg, e.root), msg)
+		op := e.await(t, id, "accepted")
+		require.That(t, op.LogicalID == child && op.OperationID == id, op)
+		return op
+	}
+	first := send("create_subagent", map[string]string{"profile": "review", "title": "Review", "prompt": "check"})
+	steer := send("send_message", map[string]string{"to": first.LogicalID, "message": "more"})
+	require.That(t, first.LogicalID == steer.LogicalID && first.OperationID != steer.OperationID && first.NativeReceipt != "" && first.NativeReceipt == steer.NativeReceipt, first, steer)
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": first.LogicalID, "operationId": first.OperationID}, false)
+	e.await(t, first.OperationID, "failed")
+	require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1 && e.cxCount(t, "turn/interrupt") == 1)
 }
 
 func TestDelegateSteerIsNotDispatch(t *testing.T) {
