@@ -3,9 +3,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -227,6 +229,7 @@ func TestPiCloseRechecksIdle(t *testing.T) {
 			w := r.writer
 			h.confirmRouteClose(f.p, proto.Frame{ID: 1})
 			late := f.callback()
+			ready := parkDelegateWake(t, h, proto.SubmitParams{OperationID: "wake", RouteID: "route", Text: "report"})
 			switch change {
 			case "busy":
 				h.inflight++
@@ -243,11 +246,41 @@ func TestPiCloseRechecksIdle(t *testing.T) {
 			require.That(t, got[1] != nil && got[1].Code == proto.CodeBusy && r.writer == w && !r.releasing(w),
 				"stale idle proof started release", got)
 			if change == "retry" {
-				require.That(t, r.ownsProbe(pending), "old idle answer cleared the retry")
+				require.That(t, r.ownsProbe(pending) && r.wakeReady == ready, "old idle answer cleared the retry")
 			} else {
 				require.That(t, !r.closing(), "busy probe retained the admission fence")
+				if change == "preparing" {
+					require.That(t, r.wakeReady == ready, "wake bypassed pending send")
+					r.sending = nil
+					h.publish()
+				}
+				select {
+				case <-ready:
+				default:
+					t.Fatal("report not released after busy probe")
+				}
 			}
 		})
+	}
+}
+
+func TestPiCloseWithPendingWake(t *testing.T) {
+	f := newExitFixture(t)
+	h := f.h
+	delete(h.subs, f.p)
+	h.confirmRouteClose(f.p, proto.Frame{ID: 1})
+	probe := f.callback()
+	ready := parkDelegateWake(t, h, proto.SubmitParams{OperationID: "wake", RouteID: "route", Text: "report"})
+	f.event(probe)
+	require.That(t, h.routes.wakeReady == ready, "wake released before writer exit")
+	h.last = time.Now().Add(-h.s.cfg.ColdGrace)
+	f.exited()
+	h.expire()
+	select {
+	case <-ready:
+		require.That(t, !h.retired && h.coldCandidate(), "lost pending wake on unwatched close", h.retired, h.phase)
+	default:
+		t.Fatal("wake not released after close")
 	}
 }
 
@@ -317,6 +350,81 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f.exited()
 		require.That(t, ran == 1, "kept request not replayed", ran)
 	})
+	reportDuringRelease := func(t *testing.T, retiring bool) {
+		f := newExitFixture(t)
+		h, ctx, file := f.h, f.p.ctx, f.h.file
+		delete(h.subs, f.p)
+		require.NoError(t, os.WriteFile(filepath.Join(h.s.FileRoot(), "models.json"), []byte(`{"providers":{"test":{"models":[{"id":"fixture-model"}]}}}`), 0600))
+		route, err := h.s.delegateRoute(ctx, h.state.Cwd, DelegateProfile{Backend: h.source, Model: "fixture-model"})
+		require.NoError(t, err)
+		require.NoError(t, h.s.index.FenceSettings(ctx, h.logicalID, h.nativeRef.Key))
+		require.NoError(t, h.s.index.ConfirmSettings(ctx, h.logicalID, h.nativeRef.Key, route.RouteID, ""))
+		h.releaseRouteWriter(releaseGraceful, nil)
+		// Burst past the eight-probe limit. Hold each turn until its own ACK.
+		count := 9
+		if retiring {
+			count = 1
+		}
+		keys := make([]string, count)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("%032x", i)
+		}
+		type result struct {
+			key string
+			localReply
+		}
+		done := make(chan result, len(keys))
+		gate := func(key string) string { return filepath.Join(os.Getenv("MOGU_TEST_DIR"), "hold-slow-"+key) }
+		h.s.mu.Lock()
+		h.s.byLogical[h.logicalID] = h
+		h.s.mu.Unlock()
+		deliver := func() {
+			for _, key := range keys {
+				require.NoError(t, os.WriteFile(gate(key), nil, 0600))
+				p := h.s.localPeer(ctx, h.logicalID)
+				go func() {
+					v, err := p.sendAgentMessage(h.logicalID, "/mogu-gated-slow "+key, 0, time.Now().UnixNano())
+					done <- result{key, localReply{v, err}}
+				}()
+				select {
+				case <-h.arrived:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+		}
+		if retiring {
+			// Deliver after the queue check but before retirement removes
+			// the old handle from the logical registry.
+			key := deferredFlightKey{rev: h.snapshot.Revision + 1}
+			h.deferredFlights = map[deferredFlightKey]*deferredFlight{key: {key: key, cancel: deliver}}
+			f.exited()
+			require.That(t, h.retired, "expected the unwatched handle to retire")
+		} else {
+			deliver()
+			f.arrived()
+			require.That(t, h.gracefulExit.Load() && len(h.parked) == len(keys) && h.routes.wakeReady == nil, "report did not wait behind release")
+			f.exited()
+			require.That(t, !h.retired, "unwatched close lost the parked report")
+			f.start()
+		}
+		seen := make(map[string]bool)
+		for range keys {
+			got := <-done
+			require.NoError(t, got.err)
+			op := got.value.(acceptedReport)
+			require.That(t, op.State == "accepted" && op.LogicalID == h.logicalID && op.OperationID != "" && !seen[op.OperationID], op)
+			seen[op.OperationID] = true
+			require.NoError(t, os.Remove(gate(got.key)))
+		}
+		body, err := os.ReadFile(file)
+		require.NoError(t, err)
+		for _, key := range keys {
+			require.That(t, bytes.Count(body, []byte("/mogu-gated-slow "+key)) == 1, "expected one report in the resumed session", key)
+		}
+	}
+	t.Run("delegate report during release", func(t *testing.T) { reportDuringRelease(t, false) })
+	t.Run("delegate report during retirement", func(t *testing.T) { reportDuringRelease(t, true) })
 	t.Run("session gone", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h

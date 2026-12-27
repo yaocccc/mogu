@@ -23,7 +23,8 @@ func (l *reviewFaultLedger) RegisterOperation(ctx context.Context, op catalog.Op
 }
 
 func (l *reviewFaultLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
-	if id == l.id && to == l.state && l.failed.CompareAndSwap(false, true) {
+	// An empty target selects the next generated operation ID.
+	if (l.id == "" || id == l.id) && to == l.state && l.failed.CompareAndSwap(false, true) {
 		return catalog.Operation{}, errors.New("fixture write failed")
 	}
 	return l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason)

@@ -74,6 +74,14 @@ func TestDoctorReadOnlyDefaults(t *testing.T) {
 	require.That(t, len(entries) == 0, entries)
 }
 
+func TestDoctorDelegateDiscovery(t *testing.T) {
+	dir := doctorHome(t)
+	writeConfigFile(t, dir, `{"delegates":{"review":{"backend":"codex","model":"p/m","description":"Review changes"}}}`)
+	doctorJSON(t, false)
+	require.NoError(t, os.Mkdir(filepath.Join(os.Getenv("HOME"), ".codex"), 0700))
+	doctorJSON(t, true)
+}
+
 func TestDoctorConfiguredBackends(t *testing.T) {
 	dir := doctorHome(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli"), 0700))

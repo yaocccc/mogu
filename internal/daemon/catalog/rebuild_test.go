@@ -14,7 +14,7 @@ import (
 
 func TestIndexVersionMismatch(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"empty", "v10", "v11", "future", "unversioned", "older_layout", "settled", "unsettled", "create", "alias_hidden", "root_pin"} {
+	for _, name := range []string{"empty", "v10", "v11", "v13", "future", "unversioned", "older_layout", "settled", "unsettled", "create", "alias_hidden", "root_pin"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			state := filepath.Join(t.TempDir(), "state")
@@ -27,6 +27,9 @@ func TestIndexVersionMismatch(t *testing.T) {
 			case "v11":
 				version = 11
 				seedRealV11(t, s.db)
+			case "v13":
+				version = 13
+				observe(t, s, "one", native("n", "previous", "/project"))
 			case "unversioned":
 				version = 0
 			case "future":

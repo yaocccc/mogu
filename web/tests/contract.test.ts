@@ -59,6 +59,12 @@ describe('wire contract with the Go definitions', () => {
     expectTypeOf<Extract<keyof wire.SessionMeta, 'intents' | 'queuePaused' | 'queuedPreviews'>>().toEqualTypeOf<never>()
   })
 
+  it('exposes delegation separately from fork ancestry in both session lists', () => {
+    type Links = { parentLogicalId?: string; delegatedBy?: string }
+    expectTypeOf<Pick<wire.SessionInfo, keyof Links>>().toEqualTypeOf<Links>()
+    expectTypeOf<Pick<wire.SessionSummary, keyof Links>>().toEqualTypeOf<Links>()
+  })
+
   it('exposes optional non-delivery proof on errors and receipts', () => {
     type Proof = { notDelivered?: boolean }
     expectTypeOf<Pick<wire.Error, 'notDelivered'>>().toEqualTypeOf<Proof>()

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -61,9 +62,10 @@ type FileConfig struct {
 	// Listen: the daemon's listen addresses (as --listen).
 	Listen listenList `json:"listen,omitempty"`
 	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
-	PublicURL string          `json:"publicUrl,omitempty"`
-	WebURL    string          `json:"webUrl,omitempty"`
-	Backends  []BackendConfig `json:"backends,omitempty"`
+	PublicURL string                     `json:"publicUrl,omitempty"`
+	WebURL    string                     `json:"webUrl,omitempty"`
+	Backends  []BackendConfig            `json:"backends,omitempty"`
+	Delegates map[string]DelegateProfile `json:"delegates,omitempty"`
 	Handoff   struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
@@ -289,6 +291,14 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	// across upgrades, while still rejecting null values and duplicate keys.
 	if err := decodeJSON(data, &c, false); err != nil {
 		return FileConfig{}, fmt.Errorf("%s: %w", path, err)
+	}
+	for name, p := range c.Delegates {
+		if !backendID.MatchString(name) || !backendID.MatchString(p.Backend) || strings.TrimSpace(p.Model) == "" || strings.TrimSpace(p.Description) == "" {
+			return c, fmt.Errorf("%s: delegates.%s requires a valid profile name, backend, model and description", path, name)
+		}
+		if c.Backends != nil && !slices.ContainsFunc(c.Backends, func(b BackendConfig) bool { return b.Enabled && b.ID == p.Backend }) {
+			return c, fmt.Errorf("%s: delegates.%s.backend: not an enabled instance", path, name)
+		}
 	}
 	if c.MaxIdleInstances < 0 {
 		return c, fmt.Errorf("%s: maxIdleInstances must be non-negative", path)

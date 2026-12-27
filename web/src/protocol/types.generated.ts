@@ -301,6 +301,7 @@ export interface SessionInfo {
   bindingEpoch?: number
   logicalId?: string
   parentLogicalId?: string
+  delegatedBy?: string
   source?: string
   backendId?: string
   availability?: string
@@ -562,6 +563,7 @@ export interface ModelsPreviewResult {
 export interface SessionSummary {
   logicalId?: string
   parentLogicalId?: string
+  delegatedBy?: string
   source?: string
   availability?: string
   nativeDelete?: boolean

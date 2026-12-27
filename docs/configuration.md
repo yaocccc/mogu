@@ -133,6 +133,21 @@ Different instances of the same driver can configure distinct `short` values whi
 - **Quota precedence:** Plan quotas use their actual quota source by default (`⌘`/OpenAI, `✳`/Claude, `✦`/Gemini, `△`/Antigravity shared third-party or unknown pools). An explicit `backends[].short` overrides that instance's terminal quota `short` while keeping each quota source's Web `logo`; driver default `short` values (such as Pi's `π`) never override source-specific quota symbols.
 - **SVG asset provenance and license notices:** Web brand SVGs are bundled statically in `web/src/ui/brandMarks.ts`: the Pi monogram from `pi.dev/favicon.svg` (`earendil-works/pi`, MIT License) and the OpenAI, Antigravity, Gemini, and Claude monochrome symbols from `@lobehub/icons-static-svg` (`lobehub/lobe-icons`, MIT License; brand marks remain trademarks of their respective owners). The full third-party MIT copyright and permission notices are shipped in [`web/public/THIRD_PARTY_NOTICES.txt`](../web/public/THIRD_PARTY_NOTICES.txt) (copied into `web/dist/THIRD_PARTY_NOTICES.txt` on build).
 
+### Subagent profiles
+
+Merge this top-level field into `mogud.json`. It uses enabled instance IDs from the example above. Substitute models and thinking levels available on those instances, then restart `mogud` to apply changes.
+
+```json
+{
+  "delegates": {
+    "review": {"backend": "pi", "model": "anthropic/claude-sonnet-4-5", "description": "Review changes for regressions"},
+    "implement": {"backend": "codex-work", "model": "gpt-5.4", "thinking": "high", "description": "Implement and test a focused change"}
+  }
+}
+```
+
+Each `delegates` entry requires `backend` (instance ID), `model` (a unique model ID within that instance or `provider/model`) and `description`; `thinking` is optional. Parents see sorted names and descriptions in the `profile` parameter of `create_subagent`, without a separate discovery tool. Model routes resolve at dispatch in the target directory. Without profiles, creation is unavailable, but parents can still list existing children, send messages and interrupt current dispatches.
+
 ## mogu options
 
 | Flag | Description |
@@ -307,7 +322,7 @@ The index stores session identities, metadata, and receipts; Pi, Codex, and Anti
 3. **Restore in a separate directory.** Keep the original intact, create a fresh `0700` directory, and restore the full offline backup there. When restoring a standalone pre-upgrade snapshot, copy it to `sessions/index.sqlite` (`0600`) without any foreign `-wal`, `-shm`, or `-journal` files; never restore a temporary `.backup-v*` file or a live database's main file alone.
 4. **Verify read-only first.** With a matching daemon binary and native histories, verify session IDs, transcripts, and receipts before resuming writes.
 
-- **WAL and schema-13 automatic rebuild.** `sessions/index.sqlite` runs in WAL mode so reads do not block writes while every confirmed write still syncs to disk; never delete `-wal`/`-shm` or copy the main file alone. On startup, a valid older-schema index (v1–v12) is automatically backed up (including committed WAL changes) to `sessions/backup-v<ver>-*.sqlite` and rebuilt empty as schema 13 (if backup fails, startup aborts without replacing the index). Discovery repopulates sessions only from native histories—old logical IDs, index-only names, archive flags, model/thinking selections, parent-child links, receipts, and dedup records remain only in the backup.
+- **WAL and schema-14 automatic rebuild.** `sessions/index.sqlite` runs in WAL mode so reads do not block writes while every confirmed write still syncs to disk; never delete `-wal`/`-shm` or copy the main file alone. On startup, a valid older-schema index (v1–v13) is automatically backed up (including committed WAL changes) to `sessions/backup-v<ver>-*.sqlite` and rebuilt empty as schema 14 (if backup fails, startup aborts without replacing the index). Discovery repopulates sessions only from native histories—old logical IDs, index-only names, archive flags, model/thinking selections, parent-child links, receipts, and dedup records remain only in the backup.
 - **Startup refusal and changing backends.** `mogud` refuses to start on a damaged, unversioned, non-Mogu, or future-schema index, or a missing index with leftover backups, temp snapshots, or journals. Never delete the index or downgrade in place; rehearse offline rollbacks with [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh). To disable a backend without rolling back, keep the binary and index, set `"enabled": false` and restart. Renaming an instance ID leaves verified single-member sessions readable under the old ID; pick the send route again before writing.
 
 ## Upgrade, rollback, and uninstall

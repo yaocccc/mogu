@@ -346,6 +346,37 @@ func TestAgyWireOverlapTool(t *testing.T) {
 	check("cold", cc.snapshot(reopened.Session.Session), 4)
 }
 
+func TestAgyDelegateInterruptDuringUserRequest(t *testing.T) {
+	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
+		cfg.BackendConfigs = append(cfg.BackendConfigs, daemon.BackendConfig{
+			ID: "agy", Driver: "agy", Enabled: true, Bin: fakeAgyScript(t), Root: filepath.Join(t.TempDir(), ".gemini", "antigravity-cli"),
+		})
+		cfg.Delegates = map[string]daemon.DelegateProfile{
+			"stream": {Backend: "agy", Model: "gemini-4-neon", Description: "Stream a reply"},
+		}
+	})
+	parent := e.newEdgeSession(e.pi, "parent")
+	e.submit(parent.Session, e.pi, "initial", "/fixture-hold", "accepted")
+	pid, _ := e.piCalls(t)
+	control := delegateControl{e, parent.Session, piMCP(t, e.fixture, pid).connect(t)}
+	op := control.dispatch(t, "create_subagent", map[string]string{
+		"profile": "stream", "title": "Worker", "prompt": "hold:" + filepath.Join(e.root, "worker"),
+	})
+	child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.LogicalID})
+	gate := filepath.Join(e.root, "user")
+	e.submit(child.Session.Session, op.RouteID, "user", "hold:"+gate, "send_attempting")
+
+	// AGY cancels the whole session, even when only one prompt is targeted.
+	target := map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}
+	res := control.tool(t, "interrupt_subagent", target, true)
+	require.That(t, strings.Contains(stringify(res.Content), "writer_busy"), res.Content)
+	writeJSON(t, gate, true)
+	e.await(t, "user", "completed")
+	control.tool(t, "interrupt_subagent", target, false)
+	stopped := e.await(t, op.OperationID, "failed")
+	require.That(t, stopped.Reason == "interrupted", stopped)
+}
+
 func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")

@@ -92,8 +92,8 @@ For send eligibility across executing/unsettled states, async actor epochs, and 
 
 Native backends own conversation transcripts; `mogud` never writes transcript bodies into its own database or splices histories together.
 
-- `sessions/index.sqlite` (schema v13, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
-- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v12) are backed up atomically before rebuilding a clean empty v13 index from native history.
+- `sessions/index.sqlite` (schema v14, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
+- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v13) are backed up atomically before rebuilding a clean empty v14 index from native history.
 
 ### Delivery ledger and crash recovery
 
@@ -128,7 +128,7 @@ Writer lifetime is completely decoupled from client subscriptions: unsubscribing
 
 ## Local MCP server (ask_question)
 
-Mogu provides a shared backend-agnostic questionnaire state machine (`internal/daemon/backend/questionnaire/form.go`) reused across all native backends, and keeps a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/service.go`, `internal/daemon/mcp.go`) supplying local MCP tools to writers (currently `ask_question`, wired on Pi and Codex).
+Mogu provides a shared backend-agnostic questionnaire state machine (`internal/daemon/backend/questionnaire/form.go`) reused across all native backends, and keeps a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/service.go`, `internal/daemon/mcp.go`) supplying local MCP tools to writers (`ask_question` and subagent tools for Pi and Codex).
 
 ### Transport and security
 
@@ -136,6 +136,10 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 - **Streamable HTTP MCP.** Built on `github.com/modelcontextprotocol/go-sdk/mcp`, supporting stateful `2025-06-18` and `2025-11-25` sessions as well as stateless `2026-07-28`.
 - **Strict request validation.** Every request must carry a `Host` matching the bound listener address and no `Origin` header. Each writer grant gets a unique opaque session ID and a 32-byte random Bearer token checked via SHA-256 constant-time comparison.
 - **Immediate cancellation.** In-flight tool calls cancel immediately if the HTTP connection drops or the writer grant is revoked when the writer exits or closes.
+
+### Subagent ownership
+
+Creation records the direct owner (`delegatedBy`) separately from fork ancestry (`parentLogicalId`). The daemon identifies the caller from the writer grant and checks role and target against durable ownership, not identity claims in tool arguments. Only one level is allowed, with no detachment. Dispatch and replies reuse sessions, routes and the delivery ledger, with no new public RPC or task queue. The ledger distinguishes parent dispatches from user input; a keyed digest matches summaries against native history without storing reply text in the index.
 
 ### Question contract and pump
 
@@ -151,8 +155,8 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 ### Backend questionnaire integration
 
 - **Pi** (`internal/daemon/backend/pi/mcp.go`, `internal/daemon/backend/pi/mcp.mjs`):
-  - Injects an ephemeral `mogu.js` extension and a `0600` `connection.json` via `--extension` (skipped if `mcp__mogu__ask_question` is excluded or `--no-mcp` is set).
-  - Registers a hidden server `"mogu"` exposing `ask_question` directly and opens the questionnaire through `questionnaire.Inbox` and `questionnaire.Form` without an extra approval prompt.
+  - Injects an ephemeral `mogu.js` extension and a `0600` `connection.json` via `--extension` (filters tools individually, e.g. `mcp__mogu__ask_question`; skipped if no tools remain or `--no-mcp` is set).
+  - Registers a hidden server `"mogu"` exposing allowed tools directly. Calling `ask_question` opens the questionnaire through `questionnaire.Inbox` and `questionnaire.Form` without an extra approval prompt.
 - **Codex** (`internal/daemon/backend/codex/questions.go`, `internal/daemon/backend/codex/dialogs.go`, `internal/daemon/backend/codex/mcp.go`, `internal/daemon/backend/codex/mcp_approval.go`):
   - **Native questionnaires:** Whenever `request_user_input` is not disabled in Backend Tools for that instance, enables `features.default_mode_request_user_input = true` via writer-level `config` on `thread/start` and `thread/resume`, translates native `item/tool/requestUserInput` (1–16 questions, blocking or non-blocking, option descriptions and free text; strictly rejecting `isSecret: true`) into the shared `questionnaire.Form`, and maps answers back by original question ID into the native `answers` payload.
   - **Local MCP injection:** Retains per-writer injection of an ephemeral random server name `"mogu_<rand>"` via `config.mcp_servers` (`tool_timeout_sec: 86400`), correlates `_meta` (`threadId`, `turn_id`, `callId`) and deep-matched arguments against the active `mcpCall`, and translates `mcpServer/elicitation/request` into a one-time 5-minute confirmation dialog (`CanApproveOnce: false` so approval trust never auto-approves it, omitting `_meta` so Codex never persists permanent approval).

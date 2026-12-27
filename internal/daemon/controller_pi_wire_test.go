@@ -261,10 +261,12 @@ func TestControllerPiStaleAbort(t *testing.T) {
 			e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 			pid, _ := e.piCalls(t)
 			if rejected {
+				// The prompt ACK can reach us before the actor processes agent_start.
+				e.activePiMeta(h)
 				require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
 				er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h}), nil)
 				active := e.w.snapshot(h).Meta
-				require.That(t, er != nil && active.Busy && active.Status == proto.StatusWorking, er, active)
+				require.That(t, er != nil && er.Code == proto.CodeBackend && active.Busy && active.Status == proto.StatusWorking, er, active)
 				require.That(t, commands(t, e.root, "abort") == 1, "abort never reached Pi")
 			}
 			gate := filepath.Join(e.root, "hold-controller-idle")

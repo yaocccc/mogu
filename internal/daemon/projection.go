@@ -71,7 +71,7 @@ func (h *handle) meta() proto.SessionMeta {
 		PendingOperations: h.routes.pending,
 		SessionInfo: proto.SessionInfo{ActiveRoute: h.routes.active, ActiveThinking: h.routes.activeThinking, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd, ProjectCwd: h.projectCWD,
-			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, BackendID: backendID, Availability: h.availability,
+			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, DelegatedBy: h.delegatedBy, Source: h.source, BackendID: backendID, Availability: h.availability,
 			Name: s.Name, Title: title, Phase: h.phase, Status: status,
 			Modified: h.modified, LastUserAt: h.lastUserAt, ReadOnly: !h.presentationWriterAvailable() || !h.ownerAvailable(), Error: h.failure,
 		},

@@ -609,9 +609,10 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 		}
 	}
 	done <- driver.RequestOutcome{
-		State:   driver.Accepted,
-		Outcome: outcome,
-		Usage:   latest,
+		State:     driver.Accepted,
+		Outcome:   outcome,
+		Usage:     latest,
+		FinalText: rpc.finalText,
 	}
 }
 

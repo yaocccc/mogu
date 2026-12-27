@@ -3,7 +3,7 @@ package codex
 import (
 	"context"
 	"crypto/rand"
-	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,6 +14,7 @@ import (
 
 type writerMCP struct {
 	server string
+	tools  []string
 	inbox  questionnaire.Inbox
 	revoke func()
 
@@ -23,7 +24,7 @@ type writerMCP struct {
 }
 
 type mcpCall struct {
-	questions mcpQuestions
+	input     *mcpInput
 	requested bool
 	accepting chan struct{}
 	approved  bool
@@ -31,7 +32,7 @@ type mcpCall struct {
 }
 
 func (b *binding) installMCP(r driver.OpenRequest, config map[string]any) error {
-	endpoint, token, revoke, err := r.IssueMCP(b.askMCP)
+	endpoint, token, revoke, err := r.IssueMCP(mcp.Grant{Ask: b.askMCP, Tools: r.MCPTools, Guard: b.guardMCP})
 	if err != nil {
 		return driver.ErrUnavailable
 	}
@@ -39,6 +40,7 @@ func (b *binding) installMCP(r driver.OpenRequest, config map[string]any) error 
 	// user server's transport, credentials or stored tool approval choices.
 	b.mcp = writerMCP{
 		server: "mogu_" + rand.Text(), inbox: make(questionnaire.Inbox),
+		tools:  slices.Concat([]string{"ask_question"}, r.MCPTools),
 		revoke: sync.OnceFunc(revoke), calls: make(map[string]*mcpCall),
 	}
 	// Only the private stdio start/resume request carries the bearer.
@@ -46,16 +48,25 @@ func (b *binding) installMCP(r driver.OpenRequest, config map[string]any) error 
 	config["mcp_servers"] = map[string]any{
 		b.mcp.server: map[string]any{
 			"url": endpoint, "http_headers": map[string]string{"Authorization": "Bearer " + token},
-			"enabled_tools": []string{"ask_question"}, "tool_timeout_sec": 24 * 60 * 60,
+			"enabled_tools": b.mcp.tools, "tool_timeout_sec": 24 * 60 * 60,
 		},
 	}
 	return nil
 }
 
+func (b *binding) askMCP(ctx context.Context, session string, questions []mcp.Question) (mcp.Response, error) {
+	ctx, cancel, err := b.guardMCP(ctx, "ask_question")
+	if err != nil {
+		return mcp.Response{}, err
+	}
+	defer cancel()
+	return b.mcp.inbox.Ask(ctx, session, questions)
+}
+
 // The HTTP connection and the stdio notification stream are independent.
 // An ownership read provides an ingress fence even if HTTP overtook the
 // corresponding item/started. Never treat client-supplied _meta as a grant.
-func (b *binding) askMCP(ctx context.Context, session string, questions []mcp.Question) (mcp.Response, error) {
+func (b *binding) guardMCP(ctx context.Context, name string) (context.Context, func(), error) {
 	meta, raw := mcp.RequestInfo(ctx)
 	// Codex 0.177.1 sends this object inside tools/call _meta, not as
 	// an HTTP header. A call ID can be reused across turns.
@@ -63,25 +74,25 @@ func (b *binding) askMCP(ctx context.Context, session string, questions []mcp.Qu
 	turn, _ := scope["turn_id"].(string)
 	id, _ := meta["callId"].(string)
 	if !valid(id) || !valid(turn) {
-		return mcp.Response{}, driver.ErrNotFound
+		return nil, nil, driver.ErrNotFound
 	}
 	b.mu.Lock()
 	live := !b.closed && !b.unknown && (b.sending || b.active == turn) && meta["threadId"] == b.src.Key.ID
 	b.mu.Unlock()
 	if !live {
-		return mcp.Response{}, driver.ErrNotFound
+		return nil, nil, driver.ErrNotFound
 	}
-	args := decodeMCPQuestions(raw)
-	if args == nil {
-		return mcp.Response{}, driver.ErrNotFound
+	input := decodeMCPInput(name, raw, b.mcp.tools)
+	if input == nil {
+		return nil, nil, driver.ErrNotFound
 	}
 	probe, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	if _, err := b.owned(probe); err != nil {
-		return mcp.Response{}, err
+		return nil, nil, err
 	}
 	if err := b.drain(probe); err != nil {
-		return mcp.Response{}, err
+		return nil, nil, err
 	}
 	b.mu.Lock()
 	call := b.mcp.calls[id]
@@ -93,20 +104,19 @@ func (b *binding) askMCP(ctx context.Context, session string, questions []mcp.Qu
 		select {
 		case <-done:
 		case <-probe.Done():
-			return mcp.Response{}, probe.Err()
+			return nil, nil, probe.Err()
 		}
 		b.mu.Lock()
 	}
 	if b.closed || b.unknown || b.active != turn || call == nil || b.mcp.calls[id] != call || call.cancel != nil ||
-		call.requested && !call.approved || !reflect.DeepEqual(call.questions, args) {
+		call.requested && !call.approved || *call.input != *input {
 		b.mu.Unlock()
-		return mcp.Response{}, driver.ErrNotFound
+		return nil, nil, driver.ErrNotFound
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	call.cancel = cancel
 	b.mu.Unlock()
-	defer cancel()
-	return b.mcp.inbox.Ask(ctx, session, questions)
+	return ctx, cancel, nil
 }
 
 func (m *writerMCP) end(id string) {
@@ -128,13 +138,13 @@ func (m *writerMCP) stop(turn string) {
 // The approval has no itemId. Only a unique, still-open native invocation
 // of this writer's exact tool and arguments can be offered for one use.
 func (b *binding) mcpApproval(raw []byte, p *params) (question, error) {
-	thread, turn, qs, ok := decodeMCPApproval(raw, b.mcp.server)
+	thread, turn, input, ok := decodeMCPApproval(raw, b.mcp.server, b.mcp.tools)
 	if !ok || thread != b.src.Key.ID || turn != b.active {
 		return question{}, unsupported
 	}
 	var match *mcpCall
 	for id, call := range b.mcp.calls {
-		if reflect.DeepEqual(call.questions, qs) {
+		if *call.input == *input {
 			if match != nil || call.requested || call.cancel != nil {
 				return question{}, unsupported
 			}
@@ -146,6 +156,9 @@ func (b *binding) mcpApproval(raw []byte, p *params) (question, error) {
 	}
 	p.ThreadID, p.TurnID = thread, turn
 	match.requested = true
+	if input.name != "ask_question" {
+		return question{method: "confirm", title: "Allow Mogu " + input.name + " once?", message: "Codex wants to run this tool. Approval applies only to this invocation.", mcp: match}, nil
+	}
 	return question{method: "confirm", title: "Allow Mogu ask_question once?", message: "Codex wants to open a questionnaire. Approving this only opens the form; your answers are sent only when you submit them.", mcp: match}, nil
 }
 

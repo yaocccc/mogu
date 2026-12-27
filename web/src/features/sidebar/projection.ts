@@ -10,6 +10,8 @@ interface Source {
   cwd?: string
   projectCwd: string
   logicalId?: string
+  delegatedBy?: string
+  depth?: number
   file?: string
   session?: string
   state: RowState
@@ -28,13 +30,18 @@ interface HistorySource extends Source {
 }
 
 /** Count idle history in place, including viewed sessions. Keep work and unpublished rows visible. */
-export function previewRows<R extends { active?: ViewSource; recent?: HistorySource }>(rows: R[], limit: number) {
+export function previewRows<R extends { active?: ViewSource; recent?: HistorySource; owner?: R }>(rows: R[], limit: number) {
   if (limit >= rows.length) return { visible: rows, more: false }
   let idle = 0
-  const visible = rows.filter(({ active, recent }) => {
-    if (!recent || recent.saved === false || (active ?? recent).state) return true
-    return idle++ < limit || active?.current || active?.unread
-  })
+  const keep = new Set<R>()
+  for (const row of rows) {
+    const { active, recent } = row
+    if (!recent || recent.saved === false || (active ?? recent).state || idle++ < limit || active?.current || active?.unread) {
+      keep.add(row)
+      if (row.owner) keep.add(row.owner)
+    }
+  }
+  const visible = rows.filter(row => keep.has(row))
   return { visible, more: visible.length < rows.length }
 }
 
@@ -43,7 +50,7 @@ export function projectSessions<A extends ViewSource, H extends HistorySource>(
   views: A[], history: H[], workspaceHost: string, limit: number,
   registered: (host: string, dir: string) => boolean,
 ) {
-  type Row = { active?: A; recent?: H }
+  type Row = { active?: A; recent?: H; depth?: number; owner?: Row }
   type Group = { key: string; host: string; cwd: string; rows: Row[] }
   const byHost = new Map<string, Row[]>()
   const index = new Map<string, Row>()
@@ -85,14 +92,43 @@ export function projectSessions<A extends ViewSource, H extends HistorySource>(
   // In progress follows the live feed within each host, not visit order.
   const hosts = [...byHost.values()]
   const order = (row: Row) => row.recent?.liveIndex ?? row.active?.liveIndex ?? -1
-  const working = hosts.flatMap(rows => rows.filter(row => (row.active ?? row.recent)?.state)
-    .sort((a, b) => order(a) - order(b)))
+  const working: Row[] = []
+  const rowsByHost = hosts.map(rows => {
+    // Join here, not only in history: a live child can precede publication.
+    // The first working member determines the family's position.
+    const busy = rows.filter(row => (row.active ?? row.recent)?.state).sort((a, b) => order(a) - order(b))
+    if (!rows.some(row => row.recent?.delegatedBy || row.active?.delegatedBy)) {
+      working.push(...busy)
+      return rows
+    }
+    const parents = new Map<string, Row>()
+    for (const row of rows) {
+      const id = row.recent?.logicalId || row.active?.logicalId
+      if (id && !row.recent?.delegatedBy && !row.active?.delegatedBy) parents.set(id, row)
+    }
+    const children = new Map<Row, Row[]>()
+    for (const row of rows) {
+      const parent = parents.get(row.recent?.delegatedBy || row.active?.delegatedBy || '')
+      if (!parent) continue
+      row.owner = parent
+      row.depth = row.recent?.depth || (parent.recent?.depth ?? 0) + 1
+      if (!children.has(parent)) children.set(parent, [])
+      children.get(parent)!.push(row)
+    }
+    for (const root of new Set(busy.map(row => row.owner ?? row))) {
+      working.push(root, ...(children.get(root) ?? []))
+    }
+    // Already threaded history includes fork subtrees, which must not be
+    // moved behind a different sibling. Only splice in live-only links.
+    const extras = (row: Row) => row.owner && !row.recent?.depth
+    return rows.filter(row => !extras(row)).flatMap(row => [row, ...(children.get(row)?.filter(extras) ?? [])])
+  })
+  const inProgress = new Set(working)
   const idle: Row[] = []
   const groups = new Map<string, Group>()
-  const { visible, more } = previewRows(hosts.flat(), limit)
-  for (const row of visible) {
+  for (const row of rowsByHost.flat()) {
     const source = row.active ?? row.recent!
-    if (!source.state) idle.push(row)
+    if (!inProgress.has(row)) idle.push(row)
 
     const host = row.active?.hostId ?? workspaceHost
     // A restored tab may know only its checkout while the indexed summary
@@ -108,5 +144,6 @@ export function projectSessions<A extends ViewSource, H extends HistorySource>(
     }
     group.rows.push(row)
   }
-  return { working, idle, projects: [...groups.values()], more }
+  const { visible, more } = previewRows(idle, limit)
+  return { working, idle: visible, projects: [...groups.values()], more }
 }

@@ -66,6 +66,31 @@ it('counts visits in both previews while keeping current, unread and work beyond
   expect(selected.idle.map(row => row.recent)).toEqual(saved.slice(0, 5))
 })
 
+it('keeps a working child under its idle parent across worktrees and hosts', () => {
+  const parent = { ...base, logicalId: 'parent' }
+  const child = { ...local, logicalId: 'child', delegatedBy: 'parent', cwd: '/checkout', state: 'working' as const }
+  const remote = { ...child, hostId: 'remote' }
+  const result = projectSessions([child, remote], [parent], 'local', 0, registered)
+  expect(result.working.map(r => r.active?.logicalId ?? r.recent?.logicalId)).toEqual(['parent', 'child', 'child'])
+  expect(result.working.map(r => r.depth ?? 0)).toEqual([0, 1, 0])
+  expect(result.projects[0].rows.map(r => r.active ?? r.recent)).toEqual([parent, child])
+  expect(result.idle).toEqual([])
+})
+
+it('excludes the whole working family before counting idle preview slots', () => {
+  const parent = { ...base, logicalId: 'parent' }
+  const child = { ...base, logicalId: 'child', delegatedBy: 'parent', depth: 1 }
+  const busy = { ...child, logicalId: 'busy', state: 'working' as const }
+  const idle = ['first', 'second'].map(logicalId => ({ ...base, logicalId }))
+  const project = (limit: number) => projectSessions([], [parent, child, busy, ...idle], 'local', limit, registered)
+  const result = project(2)
+  expect(result.working.map(row => row.recent)).toEqual([parent, child, busy])
+  expect(result.idle.map(row => row.recent)).toEqual(idle)
+  expect(result.more).toBe(false)
+  expect(project(1).more).toBe(true)
+  expect(project(Infinity).idle).toEqual(result.idle)
+})
+
 it('follows live order when some work has not reached history', () => {
   const working = { ...local, state: 'working' as const }
   const later = { ...working, key: 'later', liveIndex: 1 }

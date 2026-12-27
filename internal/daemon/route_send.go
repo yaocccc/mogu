@@ -70,14 +70,15 @@ type preflightAttempt struct {
 }
 
 type routeInput struct {
-	dispatch  dispatchPhase
-	admitted  chan struct{} // Stop barrier, not evidence of acceptance
-	op        catalog.Operation
-	member    catalog.NativeRef
-	route     proto.ModelRoute
-	v         proto.SubmitParams
-	preflight *preflightAttempt // active read-only preflight or open attempt owned by this input
-	reply     func(any, error)
+	dispatch               dispatchPhase
+	admitted               chan struct{} // Stop barrier, not evidence of acceptance
+	op                     catalog.Operation
+	member                 catalog.NativeRef
+	route                  proto.ModelRoute
+	v                      proto.SubmitParams
+	preflight              *preflightAttempt // active read-only preflight or open attempt owned by this input
+	wakeAfter, delegatedAt int64
+	reply                  func(any, error)
 }
 
 func (j *routeInput) beginPreflight(parent context.Context) (*preflightAttempt, context.Context) {
@@ -131,8 +132,8 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
 	raw := marshal(v)
-	j := &routeInput{v: v, reply: reply,
-		op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
+	j := &routeInput{v: v, reply: reply, wakeAfter: f.wakeAfter, delegatedAt: f.delegatedAt,
+		op: catalog.Operation{Delegated: f.delegatedAt != 0, ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
 	}
 	if prev, e := h.s.index.LookupSubmission(p.ctx, j.op, raw); e == nil {
 		j.respond(statusOf(prev), nil)
@@ -147,7 +148,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("binding_closing")
 	// A live command listing pins the writer for cleanup, but unlike opening
 	// a cold writer it need not block submission or preflight.
-	case h.routes.control.phase != controlIdle || h.routes.sending != nil || h.routes.stopping || h.routes.settle != nil || h.routes.opening != "" || h.routes.live.compacting() || h.dialogOrRunActive():
+	case h.inputBusy():
 		return driver.ErrBusy
 	case h.routes.mutating():
 		return logicalUnavailable("settings_pending")
@@ -172,6 +173,11 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Select the native operation only after the idempotency lookup. An
 	// already delivered operation may be replayed when the writer is idle.
 	if h.routes.runningInput() != "" {
+		// A request-backed steer starts an independent RPC, not part of
+		// the primary dispatch the parent can interrupt and track.
+		if j.op.Delegated && len(h.routes.requests) != 0 {
+			return logicalUnavailable("writer_busy")
+		}
 		// Steering skips idle preflight. Never inject again after a lost receipt.
 		if h.routes.verifyIdle || !inst.Capabilities.Steer || len(h.routes.requests) > 1 {
 			return driver.ErrBusy
@@ -226,7 +232,7 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 // readback. Do not reenter preflight or repeat the CAS in the meantime.
 func (d *routeDelivery) preparing(j *routeInput) bool {
 	return j != nil && d.sending == j && j.dispatch == dispatchPreparing &&
-		!d.terminalDebt.reading(j.op.ID)
+		!d.terminalDebt.pending(j.op.ID, readPermit)
 }
 
 func (d *routeDelivery) activePreflight(j *routeInput, a *preflightAttempt) bool {
@@ -325,16 +331,20 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 func (h *handle) checkRouteModel(j *routeInput, w *execution.Session) {
 	epoch := h.routes.epoch
 	attempt, preflightCtx := j.beginPreflight(h.s.ctx)
-	done := func(models proto.ModelsResult, e error) {
+	done := func(models proto.ModelsResult, probeErr error) {
 		if !h.routes.activePreflight(j, attempt) || !h.routes.matchesWriter(w, epoch) {
 			return
 		}
 		checked, err := findInRoutes(models.Routes, j.op.Route, j.op.Thinking)
-		if e != nil || err != nil || checked.BackendID != j.member.Instance {
-			h.routeNotWritten(j, modelCheckReason(e, "route_unavailable"))
-			if writerIdentityLost(e) {
+		if probeErr != nil || checked.BackendID != j.member.Instance {
+			h.routeNotWritten(j, routeReason(probeErr, "route_unavailable"))
+			if writerIdentityLost(probeErr) {
 				h.failRouteIdentity(w, nil)
 			}
+			return
+		}
+		if err != nil {
+			h.routeNotWritten(j, routeReason(err, "route_unavailable"))
 			return
 		}
 		if j.v.Speed != "" && !slices.Contains(checked.Speeds, j.v.Speed) {
@@ -361,6 +371,10 @@ func nativeInput(j *routeInput) driver.Input {
 
 func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	if h.routes.writer != w || !h.routes.preparing(j) {
+		return
+	}
+	if h.wakeStopped(j.wakeAfter) {
+		h.routeNotWritten(j, "interrupted")
 		return
 	}
 	in := nativeInput(j)

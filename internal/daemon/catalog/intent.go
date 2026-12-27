@@ -16,6 +16,7 @@ import (
 // not a guess based on a displayed title or the newest file in the directory.
 type Intent struct {
 	OperationID, LogicalID, Instance, Kind, Namespace, CWD string
+	DelegatedBy, Name                                      string `json:",omitempty"`
 	Reserved                                               *driver.NativeKey
 	ProjectCWD                                             string `json:",omitempty"` // defaults to CWD; never used for native dispatch
 	// ReservedPath is a trusted, canonical path relative to a native namespace.
@@ -47,7 +48,7 @@ func (s *Store) BeginCreate(ctx context.Context, i Intent) (v CreateDecision, er
 	if i.OperationID == "" || !valid(i.OperationID, 256) || i.LogicalID != "" || i.Instance == "" || !valid(i.Instance, 256) || i.Kind == "" || !valid(i.Kind, 128) || i.Namespace == "" || !valid(i.Namespace, 8192) || cwd == "" {
 		return v, errors.New("invalid native creation intent")
 	}
-	if i.Received != nil {
+	if i.Received != nil || !valid(i.Name, 4096) {
 		return v, ErrConflict
 	}
 	rel := i.ReservedPath
@@ -93,7 +94,16 @@ func (s *Store) BeginCreate(ctx context.Context, i Intent) (v CreateDecision, er
 		if err := tx.checkReservations(i, cwd, rel); err != nil {
 			return err
 		}
+		if i.DelegatedBy != "" {
+			tx.require(true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=? AND delegated_by IS NULL AND `+delegationSession+`)`, i.DelegatedBy)
+			if tx.err != nil {
+				return tx.err
+			}
+		}
 		id = tx.create(i.CWD, project, "", nil)
+		if i.DelegatedBy != "" || i.Name != "" {
+			tx.update(`UPDATE sessions SET delegated_by=nullif(?,''),name=? WHERE logical_id=?`, i.DelegatedBy, i.Name, id)
+		}
 		v.Logical = tx.logical(id)
 		if v.CWD != cwd {
 			return ErrConflict
@@ -262,7 +272,7 @@ func (s *Store) CreatePending(ctx context.Context, m driver.Metadata) (bool, err
 
 // intentSelect lists active creation intents. Callers append further
 // conditions with AND; the pending predicate selects the partial index.
-const intentSelect = `SELECT o.operation_id,o.logical_id,o.intent_instance,o.intent_driver,o.intent_namespace,o.intent_cwd,l.project_cwd,o.reserved_key,o.native_receipt,o.target_native,
+const intentSelect = `SELECT o.operation_id,o.logical_id,o.intent_instance,o.intent_driver,o.intent_namespace,o.intent_cwd,l.project_cwd,coalesce(l.delegated_by,''),l.name,o.reserved_key,o.native_receipt,o.target_native,
 	l.state='creating' AND l.cwd=o.intent_cwd
 	FROM operations o JOIN sessions l USING(logical_id) WHERE o.kind='create' AND o.stage IN ('creating','create_unknown')`
 
@@ -288,7 +298,7 @@ func (f indexFormat) scanIntent(r row) (Intent, *driver.NativeKey, error) {
 	var reserved, receipt string
 	var target sql.NullString
 	var active bool
-	if e := r.Scan(&i.OperationID, &i.LogicalID, &i.Instance, &i.Kind, &i.Namespace, &i.CWD, &i.ProjectCWD, &reserved, &receipt, &target, &active); e != nil {
+	if e := r.Scan(&i.OperationID, &i.LogicalID, &i.Instance, &i.Kind, &i.Namespace, &i.CWD, &i.ProjectCWD, &i.DelegatedBy, &i.Name, &reserved, &receipt, &target, &active); e != nil {
 		return Intent{}, nil, e
 	}
 	if !active || i.Instance == "" || !valid(i.Instance, 256) {

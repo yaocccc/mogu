@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"strings"
@@ -19,25 +20,28 @@ var ErrUnresolved = errors.New("operation requires reconciliation")
 type Operation struct {
 	ID, LogicalID, Kind, Route, Thinking, Intent, State, Receipt, Reason string
 	NotDelivered                                                         bool
-	EvidenceAfter                                                        int64 // Native terminal evidence must postdate dispatch; registration until dispatched.
+	Delegated                                                            bool   // submit from the owning parent, not direct user input
+	ResultDigest                                                         string // keyed locator in native history, never the reply itself
+	EvidenceAfter                                                        int64  // Native terminal evidence must postdate dispatch; registration until dispatched.
 }
 
 func metadataToken(s string, max int) bool {
 	return valid(s, max) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-const opSelect = `SELECT operation_id,logical_id,kind,coalesce(dispatched_at,created),route,thinking,stage,native_receipt,error_category,request_digest,tail_fenced FROM operations`
+const opSelect = `SELECT operation_id,logical_id,kind,coalesce(dispatched_at,created),route,thinking,stage,native_receipt,error_category,request_digest,tail_fenced,delegated,result_digest FROM operations`
 const unresolvedSubmit = `(stage='unknown' OR (stage='accepted' AND error_category='terminal_unknown'))`
 
 const submitKinds = `('submit:next','submit:steer')`
 
 func scanOperation(r row) (Operation, []byte, error) {
 	var op Operation
-	var digest []byte
+	var digest, result []byte
 	var fenced bool
-	if err := r.Scan(&op.ID, &op.LogicalID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.State, &op.Receipt, &op.Reason, &digest, &fenced); err != nil {
+	if err := r.Scan(&op.ID, &op.LogicalID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.State, &op.Receipt, &op.Reason, &digest, &fenced, &op.Delegated, &result); err != nil {
 		return Operation{}, nil, err
 	}
+	op.ResultDigest = string(result)
 	if op.Kind == "create" {
 		if fenced && op.State == "create_unknown" {
 			op.State = "acknowledged"
@@ -83,9 +87,23 @@ func (s *Store) SubmitOperation(ctx context.Context, id string) (Operation, erro
 	return operation(s.rd.QueryRowContext(ctx, operationByID+` AND kind IN `+submitKinds, id))
 }
 
+// Only a primary dispatch owns a result and can be interrupted. Injected
+// messages share its execution, even when the parent sent the injection.
+func (s *Store) LastDelegation(ctx context.Context, child string) (Operation, error) {
+	return operation(s.rd.QueryRowContext(ctx, opSelect+` WHERE logical_id=? AND delegated=1 AND kind='submit:next' ORDER BY rowid DESC LIMIT 1`, child))
+}
+
+// SetResultDigest records the Store.Digest of the delegated result.
+func (s *Store) SetResultDigest(ctx context.Context, opID string, digest []byte) error {
+	if len(digest) != sha256.Size {
+		return ErrConflict
+	}
+	return updateOne(s.db.ExecContext(ctx, `UPDATE operations SET result_digest=? WHERE operation_id=? AND delegated=1`, digest, opID))
+}
+
 func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
 	return prev.Kind == "submit" && prev.LogicalID == op.LogicalID && prev.Route == op.Route &&
-		prev.Thinking == op.Thinking && hmac.Equal(sum, digest)
+		prev.Thinking == op.Thinking && prev.Delegated == op.Delegated && hmac.Equal(sum, digest)
 }
 
 // LookupSubmission authenticates a replay without opening a write transaction.
@@ -107,7 +125,7 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 	op.State = cmp.Or(op.State, "registered")
 	op.Kind = cmp.Or(op.Kind, "submit")
 	if op.State != "registered" || op.Kind != "submit" || !isIntent(op.Intent) || len(fingerprint) == 0 ||
-		op.NotDelivered || op.Receipt != "" || op.Reason != "" || op.ID == "" || !metadataToken(op.ID, 256) ||
+		op.NotDelivered || op.ResultDigest != "" || op.Receipt != "" || op.Reason != "" || op.ID == "" || !metadataToken(op.ID, 256) ||
 		op.LogicalID == "" || !valid(op.LogicalID, 256) || op.Route == "" ||
 		!metadataToken(op.Route, 8192) || !metadataToken(op.Thinking, 256) {
 		return Operation{}, false, ErrConflict
@@ -127,10 +145,14 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		tx.require(true, sql.ErrNoRows, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=?)`, op.LogicalID)
+		if op.Delegated {
+			tx.require(true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=? AND delegated_by IS NOT NULL AND `+delegationSession+`)`, op.LogicalID)
+		} else {
+			tx.require(true, sql.ErrNoRows, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=?)`, op.LogicalID)
+		}
 		tx.requireKnownCreation(op.LogicalID)
 		now := time.Now().UnixMilli()
-		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.State, digest, now, now)
+		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,stage,request_digest,delegated,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.State, digest, op.Delegated, now, now)
 		op.EvidenceAfter = now
 		saved, fresh = op, true
 		return tx.err

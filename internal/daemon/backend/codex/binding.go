@@ -375,7 +375,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	b.mu.Lock()
 	active := b.active
 	canStart := h.Status.Type == "idle" && b.localIdle()
-	canSteer := h.Status.Type == "active" && active != "" && b.model == in.Model && b.effort == in.Thinking && len(b.dialogs) == 0
+	canSteer := h.Status.Type == "active" && active != "" && b.effort == in.Thinking && len(b.dialogs) == 0
 	if b.closed || b.unknown || b.sending || in.Intent == "next" && !canStart || in.Intent == "steer" && !canSteer {
 		b.mu.Unlock()
 		return pre(driver.ErrBusy)
@@ -485,6 +485,9 @@ func (b *binding) StopOperation(ctx context.Context, operation, turn string) err
 			}
 			b.mu.Unlock()
 			_, e := b.c.Call(ctx, "turn/interrupt", map[string]any{"threadId": b.src.Key.ID, "turnId": id}, &struct{}{})
+			if errors.Is(e, rpc.ErrUnknown) {
+				return errors.Join(driver.ErrDeliveryUnknown, e)
+			}
 			var rejected *rpc.RemoteError
 			if operation != "" && errors.As(e, &rejected) && rejected.Code == -32602 {
 				return driver.ErrBusy

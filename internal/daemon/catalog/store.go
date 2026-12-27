@@ -43,6 +43,7 @@ type Store struct {
 }
 type Logical struct {
 	ID, RawCWD, CWD, Name, ParentID string
+	DelegatedBy                     string // independent of native fork ancestry
 	Hidden                          bool
 	Created, Activity               int64
 	LastUserAt                      int64  // Latest confirmed submit dispatch (Unix ms), zero if unknown or not loaded.
@@ -251,7 +252,7 @@ func validate(instance string, m driver.Metadata) error {
 
 // A single NUL cannot be a valid raw CWD. It records a known empty CWD
 // without treating discarded or ambiguous legacy empty text as evidence.
-const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),hidden,created,activity`
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),coalesce(delegated_by,''),hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -301,7 +302,7 @@ func scanNativeRef(r row) (ref NativeRef, err error) {
 }
 
 func logicalDest(v *Logical) []any {
-	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.Hidden, &v.Created, &v.Activity}
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.DelegatedBy, &v.Hidden, &v.Created, &v.Activity}
 }
 
 func logical(r row) (v Logical, err error) {
@@ -322,6 +323,25 @@ func get(ctx context.Context, q reader, id string) (Logical, error) {
 	return logical(q.QueryRowContext(ctx, logicalByID, id))
 }
 func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.rd, id) }
+
+// A discarded draft is retained for its receipts but is no longer a session.
+const delegationSession = restorable + ` AND (state='visible' OR EXISTS(
+	SELECT 1 FROM operations WHERE logical_id=sessions.logical_id AND ` + pendingCreate + `))`
+
+const subagentWhere = `delegated_by=? AND ` + delegationSession
+
+// Subagents includes archived children, but not forks or permanently deleted sessions.
+func (s *Store) Subagents(ctx context.Context, parent string) ([]Session, error) {
+	return collect(ctx, s.rd, []Session{}, func(r row) (v Session, err error) {
+		err = r.Scan(append(logicalDest(&v.Logical), nativeRefDest(&v.Native)...)...)
+		return
+	}, `SELECT `+logicalFields+`,`+nativeRefFields+` FROM sessions WHERE `+subagentWhere+` ORDER BY activity DESC, logical_id`, parent)
+}
+
+// HasSubagents reports whether Subagents would return any rows.
+func (s *Store) HasSubagents(ctx context.Context, parent string) (bool, error) {
+	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE `+subagentWhere+`)`, parent))
+}
 
 // A late rejection can also be stored as failed. Only terminal turn outcomes
 // prove acceptance; acknowledgement alone does not resolve unknown delivery.

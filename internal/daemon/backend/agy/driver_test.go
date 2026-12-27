@@ -155,7 +155,7 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 	b, err := d.Open(ctx, driver.OpenRequest{
 		CWD:   cwd,
 		Epoch: 1,
-		IssueMCP: func(mcp.Host) (string, string, func(), error) {
+		IssueMCP: func(mcp.Grant) (string, string, func(), error) {
 			mcpCalled = true
 			return "", "", func() {}, errors.New("must not be called")
 		},

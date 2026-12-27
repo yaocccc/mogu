@@ -84,7 +84,7 @@ func (s *Server) recordFailedOpen(id string, w *execution.Session, err error) {
 	_ = s.index.MarkCreateUnknown(s.ctx, id)
 }
 
-func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute) (result proto.SessionOpened, resultErr error) {
+func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute, title string) (result proto.SessionOpened, resultErr error) {
 	i, e := s.backends.Writer(r.BackendID)
 	if e != nil {
 		return proto.SessionOpened{}, e
@@ -106,7 +106,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	}
 	store, _ := i.Driver.(driver.DraftStore)
 	opID := rand.Text()
-	d, e := s.index.BeginCreate(p.ctx, catalog.Intent{OperationID: opID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path})
+	d, e := s.index.BeginCreate(p.ctx, catalog.Intent{OperationID: opID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path, DelegatedBy: p.delegateParent, Name: title})
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
@@ -119,7 +119,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 			resultErr = errors.Join(logicalUnavailable("creation_unconfirmed"), resultErr)
 		}
 	}()
-	h.logicalID, h.projectCWD = d.ID, d.ProjectCWD
+	h.logicalID, h.projectCWD, h.delegatedBy = d.ID, d.ProjectCWD, d.DelegatedBy
 	epoch := h.routes.reserveCreation(i.ID)
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
 	defer cancel()
@@ -141,8 +141,8 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		InitialThinking: v.Thinking,
 		DisabledTools:   disabled,
 		NewToolUsage:    s.plugins.newToolUsage(i.Kind),
-		IssueMCP:        s.mcp.issue,
 	}
+	h.bindWriterTools(&req)
 	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
 	if e != nil {
 		s.recordFailedOpen(opID, w, e)
@@ -212,6 +212,9 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, e
 	}
 	h.state.ID = key.ID
+	if title != "" {
+		h.state.Name, h.routes.aliased = title, true
+	}
 	h.file = s.primaryFilePath(h.nativeRef)
 	h.refreshSelectedFile()
 	h.phase = proto.PhaseLive
@@ -235,9 +238,17 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, s.ctx.Err()
 	}
 }
+
+// Local calls verify the direct relationship before routing in either
+// direction. Ordinary drafts remain private to the creating peer.
+func (h *handle) canRouteDraft(p *peer) bool {
+	return h.creation == nil || h.creation.creator == p ||
+		p.delegateParent != "" && (h.delegatedBy == p.delegateParent || h.logicalID == p.delegateParent)
+}
+
 func (h *handle) routeMember(p *peer) (catalog.NativeRef, error) {
 	if c := h.creation; c != nil {
-		if p != c.creator || h.phase != proto.PhaseLive {
+		if !h.canRouteDraft(p) || h.phase != proto.PhaseLive {
 			return catalog.NativeRef{}, logicalUnavailable("identity_pending")
 		}
 		m, err := h.draftMetadata(p.ctx)
@@ -282,21 +293,22 @@ func (h *handle) routeRequest(p *peer, f sessionCall) {
 // Populate a missing candidate off-actor, then repeat normal admission,
 // including ownership checks. Durable replay never needs a model lookup.
 func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
-	if h.logicalID == "" || h.creation != nil && h.creation.creator != p {
+	if h.logicalID == "" || !h.canRouteDraft(p) {
 		return false
 	}
 	// Busy admission must run now, not after discovery (when Stop or a
 	// different run may have overtaken it). submitInput still checks replay
 	// first and can use the current run's verified model without a scan.
 	r := &h.routes
-	if r.inFlight() || r.settle != nil || r.live.compacting() || h.dialogOrRunActive() || r.hasDebt() || r.mutating() {
+	report := f.wakeAfter != 0
+	if h.inputBusy() || r.inFlight() || r.hasDebt() || r.mutating() || report && r.wakeLookup {
 		return false
 	}
 	v := f.submit
 	if v == nil || v.RouteID == "" || v.OperationID == "" {
 		return false
 	}
-	if h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
+	if r.catalogWriter == r.writer && slices.ContainsFunc(r.catalog, func(row proto.ModelRoute) bool { return row.RouteID == v.RouteID }) {
 		return false
 	}
 	// The ledger is read off the actor: !ok while that is under way, and
@@ -322,22 +334,31 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 			return false // reject foreign routes without probing them
 		}
 	}
+	// Reserve only report admission. Other reports must not probe the same
+	// parent concurrently or use results from a writer this report replaces.
+	if report {
+		r.wakeLookup = true
+	}
 	h.fetchModelDirectory(owner, func() { p.reply(f.ID, nil, f.gone) }, func(out proto.ModelsResult, e error) {
-		w, epoch := h.routes.writer, h.routes.epoch
+		w, epoch := r.writer, r.epoch
 		var looked func()
 		looked = func() {
-			if p.ctx.Err() != nil {
-				return
-			}
 			known, ok := replay(looked)
 			if !ok {
 				return
 			}
-			if known {
+			if report {
+				r.wakeLookup = false
+				defer h.signalWakeReady() // cancellation and lookup errors don't publish
+			}
+			if p.ctx.Err() != nil {
+				return
+			}
+			if known || report && h.wakeBlocked() {
 				h.routeRequestReady(p, f)
 				return
 			}
-			if !h.routes.matchesWriter(w, epoch) {
+			if !r.matchesWriter(w, epoch) {
 				// The directory is that of a binding replaced during the read.
 				e = logicalUnavailable("binding_changed")
 			}
@@ -367,10 +388,36 @@ func (h *handle) rememberModelDirectory(rows []proto.ModelRoute) {
 
 func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	switch {
+	case h.wakeStopped(f.wakeAfter):
+		p.reply(f.ID, nil, errStaleOperation)
+		return
+	case f.wakeAfter != 0 && h.wakeBlocked():
+		// Only automatic results may wait for another report's turn to
+		// settle. The parent could be waiting for this tool to return.
+		r := &h.routes
+		if p.explicitReport {
+			receivingReport := r.wakeLookup || r.sending != nil && r.sending.wakeAfter != 0
+			active := r.runningInput()
+			if r.stopping {
+				active = r.stopOperation
+			}
+			// A steer can owe an ACK write without owning the primary turn.
+			if receivingReport || r.acceptedDebt != nil || active != "" && active == r.wakeOperation {
+				p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
+				return
+			}
+		}
+		// No registration or send has happened. Let the caller wait outside
+		// the actor, then repeat ordinary admission with the same ID.
+		if r.wakeReady == nil {
+			r.wakeReady = make(chan struct{})
+		}
+		p.reply(f.ID, r.wakeReady, nil)
+		return
 	case h.routes.control.phase == controlOpening && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
 		return
-	case h.creation != nil && h.creation.creator != p:
+	case !h.canRouteDraft(p):
 		p.reply(f.ID, nil, admissionError(f.Method, logicalUnavailable("identity_pending")))
 		return
 	case h.logicalID == "":
@@ -444,15 +491,15 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			err = driver.ErrBusy
 			break
 		}
-		pending := h.routes.sending != nil && h.routes.sending.op.State != "send_attempting"
-		if !pending && h.routes.writer != nil {
-			h.abortRouteWriter(p, f)
-			return
-		}
-		if pending {
+		if h.routes.abortPending() {
 			err = logicalUnavailable("dispatch_pending")
 			break
 		}
+		if h.routes.writer != nil {
+			h.abortRouteWriter(p, f)
+			return
+		}
+		h.stopDelegateWakes()
 	case proto.MethodSessionClose:
 		var v proto.SessionCloseParams
 		if err = decode(f.Params, &v); err != nil {
@@ -463,6 +510,9 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		}
 		if err = h.prepareRouteClose(v.Force, tail); err != nil {
 			break
+		}
+		if v.Force {
+			h.stopDelegateWakes()
 		}
 		switch {
 		case h.routes.writer == nil:

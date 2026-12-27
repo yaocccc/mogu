@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"database/sql"
 	"errors"
 	"strconv"
 	"testing"
@@ -60,6 +61,26 @@ func TestTurnUserMissingLivePrefix(t *testing.T) {
 	require.That(t, u.byID["one"] == "first" && u.byID["two"] == "second", u.byID)
 }
 
+func parkDelegateWake(t *testing.T, h *handle, v proto.SubmitParams) chan struct{} {
+	t.Helper()
+	p := h.s.localPeer(t.Context(), h.logicalID)
+	h.routeRequest(p, sessionCall{Frame: proto.Frame{Method: proto.MethodSessionSubmit}, submit: &v, wakeAfter: time.Now().UnixNano()})
+	require.That(t, len(p.local) == 1, "wake not parked synchronously")
+	result, err := p.awaitLocal()
+	require.NoError(t, err)
+	_, err = h.s.index.Operation(t.Context(), v.OperationID)
+	require.That(t, errors.Is(err, sql.ErrNoRows), "wake registered before admission", err)
+	ready, ok := result.(chan struct{})
+	require.That(t, ok && ready != nil && ready == h.routes.wakeReady, result)
+	h.publish()
+	select {
+	case <-ready:
+		t.Fatal("wake released before admission")
+	default:
+	}
+	return ready
+}
+
 func TestAmbiguousSteerRequiresIdleBeforeNextWrite(t *testing.T) {
 	f := newAdmissionFixture(t)
 	f.finish(f.start(f.p1, f.input("root")), "accepted")
@@ -67,8 +88,23 @@ func TestAmbiguousSteerRequiresIdleBeforeNextWrite(t *testing.T) {
 	lost := f.finish(f.start(f.p1, f.input("lost")), "unknown")
 	require.That(t, errors.Is(f.rejected(f.input("blocked")), driver.ErrBusy))
 	require.That(t, f.d.Counts().NativeSends == 2, f.d.Counts())
+	v := f.input("fresh")
+	ready := parkDelegateWake(t, f.h, v)
+	require.That(t, f.d.Counts().NativeSends == 2 && f.h.routes.sending == nil)
 	f.settle("root")
-	f.finish(f.start(f.p1, f.input("fresh")), "accepted")
+	select {
+	case <-ready:
+	default:
+		t.Fatal("idle check blocked after root settlement")
+	}
+	p := f.h.s.localPeer(t.Context(), f.h.logicalID)
+	f.h.routeRequest(p, sessionCall{Frame: proto.Frame{Method: proto.MethodSessionSubmit}, submit: &v, wakeAfter: time.Now().UnixNano()})
+	for len(p.local) == 0 {
+		nextCodexPost(t, f.h)()
+	}
+	result, err := p.awaitLocal()
+	require.NoError(t, err)
+	require.That(t, result.(acceptedReport).State == "accepted" && !f.h.routes.verifyIdle, result)
 	require.That(t, f.d.Counts().NativeSends == 3 && statusOf(f.operation("lost")) == lost)
 }
 
@@ -121,6 +157,33 @@ func TestDirectSteerSharesTurnAndReceipt(t *testing.T) {
 			require.That(t, conflict.done && errors.Is(conflict.err, catalog.ErrConflict) && f.d.Counts().NativeSends == 2, conflict, f.d.Counts())
 		})
 	}
+}
+
+func TestSteerAcceptanceDebtOnExit(t *testing.T) {
+	f := newAdmissionFixture(t)
+	root := f.finish(f.start(f.p1, f.input("root")), "accepted")
+	h := f.h
+	// Both the steer's initial ACK write and its first retry at EOF fail.
+	for range 2 {
+		InstallReviewFault(h.s, "steer", "accepted")
+	}
+	reply := f.start(f.p2, f.input("steer"))
+	for !reply.done {
+		nextCodexPost(t, h)()
+	}
+	require.That(t, reply.err != nil && f.operation("steer").State == "send_attempting")
+	require.NoError(t, h.routes.writer.Close())
+	for h.routes.writer != nil {
+		nextCodexPost(t, h)()
+	}
+	d := h.routes.acceptedDebt
+	require.That(t, d != nil && d.mode == lostReceipt && d.retryChan() != nil && !h.routes.inFlight(), "live turn after EOF", h.routes.turns)
+	h.retryAccepted()
+	for _, id := range []string{"root", "steer"} {
+		op := f.operation(id)
+		require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.Receipt == root.NativeReceipt, op)
+	}
+	require.That(t, !h.routes.hasDebt() && !h.routes.inFlight() && f.d.Counts().NativeSends == 2 && f.d.Counts().AcceptedTurns == 1, f.d.Counts())
 }
 
 // Losing the target before the write must not start a fresh turn. After

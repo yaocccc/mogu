@@ -86,11 +86,16 @@ func (h *handle) resolveRoute(ctx context.Context, id, thinking string) (proto.M
 	return findInRoutes(r.catalog, id, thinking)
 }
 
-// Keep a failed directory read distinct from a missing model on registered
-// operations too: dispatch rechecks the route after admission.
-func modelCheckReason(err error, fallback string) string {
-	if e, ok := errors.AsType[*proto.Error](err); ok && e.Reason != "" {
-		return e.Reason
+// Expose a stable reason to both registered operations and local tools,
+// never a backend diagnostic.
+func routeReason(err error, fallback string) string {
+	if e, ok := errors.AsType[*proto.Error](err); ok {
+		if e.Reason != "" {
+			return e.Reason
+		}
+		if e.Code == proto.CodeBusy {
+			return "writer_busy"
+		}
 	}
 	return fallback
 }

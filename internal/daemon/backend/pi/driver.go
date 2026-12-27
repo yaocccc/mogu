@@ -175,17 +175,17 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return session.BlankSessionThinking(path)
 	}
 	var c *rpc.Client
-	args, allowMCP := writerArgs(d.cfg.Args, r.DisabledTools)
+	args, tools := writerArgs(d.cfg.Args, r.DisabledTools, r.MCPTools)
 	cfg := rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: args}
 	var inbox questionnaire.Inbox
 	opened := false
-	if r.IssueMCP != nil && allowMCP {
+	if r.IssueMCP != nil && len(tools) > 0 {
 		defer func() {
 			if !opened && cfg.OnExit != nil {
 				cfg.OnExit()
 			}
 		}()
-		inbox, err = installMCP(&cfg, r)
+		inbox, err = installMCP(&cfg, r, tools)
 		if err != nil {
 			return nil, notWritten(driver.ErrUnavailable)
 		}

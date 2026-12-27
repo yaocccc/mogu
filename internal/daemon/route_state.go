@@ -15,10 +15,16 @@ type routeExecution struct {
 	turns          map[string][]catalog.Operation
 	earlyEnd       map[string]driver.TurnOutcome
 	unkeyedStarted bool
-	stopping       bool // transient send fence until StopChecked returns
+	stopping       bool   // transient send fence until StopChecked returns
+	stopOperation  string // primary operation while Stop is pending or unanswered
+	interrupted    bool   // stopOperation was interrupted before the Stop reply
 	control        routeControl
 	settle         *routeSettlement
 	notice         *turnNotice
+	delegateOrigin int64         // caller time for explicit replies, including accepted parent steers
+	wakeOperation  string        // retain the primary wake through native settlement
+	wakeLookup     bool          // a report is discovering its route before registration
+	wakeReady      chan struct{} // broadcast on the next admission opportunity
 }
 
 // runningInput identifies a native execution that can receive another

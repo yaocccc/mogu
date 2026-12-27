@@ -1,10 +1,12 @@
 package daemon
 
 import (
+	"crypto/sha256"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
@@ -19,39 +21,51 @@ type turnNotice struct {
 	model         notify.Model
 	turn, output  string
 	ended         bool
-	captureOutput bool // only for a subscribed notification target
+	captureOutput bool // subscribed notification target or delegated result
+	delegatedAt   int64
+
+	// Compare full messages, not the clipped notification or listing summary.
+	lastReport   *[sha256.Size]byte
+	outputDigest [sha256.Size]byte
+}
+
+func reportDigest(text string) [sha256.Size]byte {
+	return sha256.Sum256([]byte(strings.TrimSpace(text)))
 }
 
 func (h *handle) beginRouteNotice(j *routeInput) {
 	if j.op.Intent != "next" {
 		return
 	}
-	input := j.v.Text
-	if j.v.Handoff {
-		input = ""
+	h.routes.wakeOperation = ""
+	if j.wakeAfter != 0 {
+		h.routes.wakeOperation = j.op.ID
 	}
-	h.routes.notice = h.newNotice(input)
-	if n := h.routes.notice; n != nil {
-		n.op = j.op.ID
-		n.model = notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking}
+	if h.delegatedBy != "" {
+		h.routes.delegateOrigin = j.delegatedAt
+		if h.routes.delegateOrigin == 0 {
+			h.routes.delegateOrigin = time.Now().UnixNano()
+		}
 	}
-}
 
-func (h *handle) newNotice(input string) *turnNotice {
 	// A turn and its dialogs must never cross a notification configuration change:
 	// pin the generation here; the plugin drops events of any other one.
 	b := &h.s.plugins
 	h.notificationGeneration = b.notificationGeneration()
 	capture := b.notificationSubscribed(h.notificationGeneration, "")
-	if !capture && !b.enabled.Load() {
-		return nil
+	if !j.op.Delegated && !capture && !b.enabled.Load() {
+		h.routes.notice = nil
+		return
 	}
-	n := &turnNotice{started: time.Now()}
-	if capture { // only the configured notification callback can see the payload
-		n.input = noticeText("user", input)
-		n.captureOutput = b.notificationSubscribed(h.notificationGeneration, "turn.completed")
+	n := &turnNotice{
+		op: j.op.ID, started: time.Now(), delegatedAt: j.delegatedAt,
+		model:         notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking},
+		captureOutput: j.op.Delegated || capture && b.notificationSubscribed(h.notificationGeneration, "turn.completed"),
 	}
-	return n
+	if capture && !j.v.Handoff {
+		n.input = noticeText("user", j.v.Text)
+	}
+	h.routes.notice = n
 }
 
 func (h *handle) dropNotice(op string) {
@@ -66,9 +80,10 @@ func (n *turnNotice) observe(e driver.Event) {
 	switch e.Kind {
 	case driver.TurnStarted:
 		n.output, n.turn, n.ended = "", "", false
+		n.outputDigest = [sha256.Size]byte{}
 	case driver.MessageUpdated:
 		if n.captureOutput && e.Display != nil && e.Display.Finished && !e.Display.Failed {
-			n.output = notify.Clip(e.Text)
+			n.setOutput(e.Text)
 		}
 	case driver.StatsUpdated:
 		if e.Display != nil && e.Display.Model != "" {
@@ -79,14 +94,21 @@ func (n *turnNotice) observe(e driver.Event) {
 	}
 }
 
-// This runs on the actor, once at the existing settlement boundary. Replayed
-// history, interrupted bindings and retries of receipt writes never enter it.
-func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
+func (n *turnNotice) setOutput(text string) {
+	n.output = notify.Clip(text)
+	if n.delegatedAt != 0 {
+		n.outputDigest = reportDigest(text)
+	}
+}
+
+// This runs once on the actor at settlement, after a successful receipt
+// write for delegated turns. Replaying history never emits a notification.
+func (h *handle) finishNotice(op *catalog.Operation, turn string, outcome driver.TurnOutcome) {
 	n := h.routes.notice
-	if n == nil || n.op != op {
+	if n == nil || n.op != op.ID {
 		return
 	}
-	defer h.dropNotice(op)
+	defer h.dropNotice(op.ID)
 	if !n.ended || turn != n.turn {
 		return
 	}
@@ -102,6 +124,9 @@ func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
 		e.Error = &notify.Error{Type: "turn_failed", Message: "The backend reported a failed turn."}
 	default:
 		return
+	}
+	if n.delegatedAt != 0 {
+		h.reportDelegation(n, op.State, op.Reason)
 	}
 	h.sendNotice(e)
 }

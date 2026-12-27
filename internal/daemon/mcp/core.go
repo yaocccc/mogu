@@ -12,10 +12,26 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Grant describes the capabilities enabled for one writer. Tools are the
+// additional names allowed by the adapter; Ask is nil if questions are disabled.
+type Grant struct {
+	Ask   Host
+	Tools []string
+	Guard Guard
+}
+
+// Guard optionally correlates a tool with its native invocation. On success,
+// use the returned context for the call and defer the cleanup function.
+type Guard func(ctx context.Context, name string) (context.Context, func(), error)
+
 // Tool is a reusable registration, bound once per host session by NewServer.
 type Tool struct {
-	register func(*sdk.Server, string)
+	name     string
+	register func(*sdk.Server, string, Guard)
+	Guard    Guard // optional, bound to this writer only
 }
+
+func (t Tool) Name() string { return t.name }
 
 // Call identifies the host session and optionally reports progress to the caller.
 type Call struct {
@@ -59,7 +75,7 @@ func recoverToolPanic(err *error) {
 // Returning nil from bind omits the tool entirely. The input schema must describe
 // a JSON object; pass nil to infer it from In. Invalid schemas panic at registration.
 func NewTool[In any](name, description string, inputSchema any, bind func(session string) Handler[In]) Tool {
-	return Tool{register: func(server *sdk.Server, session string) {
+	return Tool{name: name, register: func(server *sdk.Server, session string, guard Guard) {
 		handle := bind(session)
 		if handle == nil {
 			return
@@ -78,6 +94,14 @@ func NewTool[In any](name, description string, inputSchema any, bind func(sessio
 				}
 			}
 			ctx = context.WithValue(ctx, metaKey{}, req.Params)
+			if guard != nil {
+				var done func()
+				ctx, done, err = guard(ctx, name)
+				if err != nil {
+					return nil, nil, errors.New("inactive tool call")
+				}
+				defer done()
+			}
 			result, err := handle(ctx, call, in)
 			if err != nil {
 				return nil, nil, err
@@ -100,7 +124,7 @@ func NewServer(session string, tools ...Tool) *sdk.Server {
 		},
 	})
 	for _, tool := range tools {
-		tool.register(server, session)
+		tool.register(server, session, tool.Guard)
 	}
 	return server
 }

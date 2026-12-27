@@ -498,10 +498,10 @@ func (b *binding) handleItem(started bool, turn, id, cursor string, compact *com
 		b.mu.Lock()
 		if !started {
 			b.mcp.end(id)
-		} else if p.Item.Server == b.mcp.server && p.Item.Tool == "ask_question" && p.Item.EnvironmentID == nil &&
+		} else if p.Item.Server == b.mcp.server && p.Item.EnvironmentID == nil &&
 			p.Item.Status == "inProgress" && b.mcp.stopped != turn && len(b.mcp.calls) < 32 {
-			if qs := decodeMCPQuestions(p.Item.Arguments); qs != nil {
-				b.mcp.calls[id] = &mcpCall{questions: qs}
+			if input := decodeMCPInput(p.Item.Tool, p.Item.Arguments, b.mcp.tools); input != nil {
+				b.mcp.calls[id] = &mcpCall{input: input}
 			}
 		}
 		b.mu.Unlock()

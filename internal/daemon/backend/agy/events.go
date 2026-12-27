@@ -123,6 +123,9 @@ func (p *turnProjector) appendAssistantText(text string, thinking bool) bool {
 	}
 	before := len(*field)
 	*field = appendLiveText(buf, add)
+	if !thinking && p.rpc != nil {
+		p.rpc.finalText = it.Text
+	}
 	p.totalBytes += len(*field) - before
 	p.trim(p.msgIdx)
 	return true

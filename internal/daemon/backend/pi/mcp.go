@@ -11,6 +11,7 @@ import (
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/mcp"
 )
 
 //go:embed mcp.mjs
@@ -18,9 +19,14 @@ var mcpExtension []byte
 
 // Keep the extension reloadable for the life of the writer. Its source,
 // argv and environment contain no credential, even if Pi logs them.
-func installMCP(cfg *rpc.Config, r driver.OpenRequest) (questionnaire.Inbox, error) {
-	inbox := make(questionnaire.Inbox)
-	endpoint, token, revoke, err := r.IssueMCP(inbox.Ask)
+func installMCP(cfg *rpc.Config, r driver.OpenRequest, tools []string) (questionnaire.Inbox, error) {
+	var inbox questionnaire.Inbox
+	grant := mcp.Grant{Tools: tools}
+	if tools[0] == "ask_question" {
+		inbox = make(questionnaire.Inbox)
+		grant.Ask, grant.Tools = inbox.Ask, tools[1:]
+	}
+	endpoint, token, revoke, err := r.IssueMCP(grant)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +43,7 @@ func installMCP(cfg *rpc.Config, r driver.OpenRequest) (questionnaire.Inbox, err
 	if err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(map[string]string{"endpoint": endpoint, "token": token})
+	data, err := json.Marshal(map[string]any{"endpoint": endpoint, "token": token, "tools": tools})
 	if err != nil {
 		return nil, err
 	}
@@ -47,6 +53,6 @@ func installMCP(cfg *rpc.Config, r driver.OpenRequest) (questionnaire.Inbox, err
 	if err := os.WriteFile(ext, mcpExtension, 0600); err != nil {
 		return nil, err
 	}
-	cfg.Args = append(slices.Clone(cfg.Args), "--extension", ext)
+	cfg.Args = slices.Concat(cfg.Args, []string{"--extension", ext})
 	return inbox, nil
 }

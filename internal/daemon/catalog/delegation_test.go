@@ -1,0 +1,144 @@
+package catalog
+
+import (
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+func TestSubagentOwnership(t *testing.T) {
+	ctx := t.Context()
+	state := filepath.Join(t.TempDir(), "state")
+	s := testStore(t, state)
+	parent, err := s.BeginCreate(ctx, Intent{OperationID: "parent", Instance: "a", Kind: "test", Namespace: "one", CWD: "/project"})
+	require.NoError(t, err)
+	in := Intent{OperationID: "child", Instance: "b", Kind: "test", Namespace: "two", CWD: "/worktree", ProjectCWD: "/project", DelegatedBy: parent.ID, Name: "review"}
+	child, err := s.BeginCreate(ctx, in)
+	require.That(t, err == nil && child.Dispatch && child.DelegatedBy == parent.ID && child.Name == in.Name && child.ParentID == "", child, err)
+	for _, id := range []string{"missing", child.ID} {
+		bad := in
+		bad.OperationID, bad.DelegatedBy, bad.Namespace = "bad", id, "three"
+		_, err := s.BeginCreate(ctx, bad)
+		require.That(t, errors.Is(err, ErrConflict), id, err)
+	}
+	children, err := s.Subagents(ctx, parent.ID)
+	require.That(t, err == nil && len(children) == 1 && children[0].ID == child.ID, children, err)
+	require.That(t, !children[0].Native.Present(), children)
+	has, err := s.HasSubagents(ctx, parent.ID)
+	require.That(t, err == nil && has, has, err)
+	has, err = s.HasSubagents(ctx, child.ID)
+	require.That(t, err == nil && !has, has, err)
+	_, err = s.db.Exec(`UPDATE sessions SET delegated_by='missing' WHERE logical_id=?`, child.ID)
+	require.That(t, err != nil, "dangling delegate parent accepted")
+	p := native("one", "p", "/project")
+	_, err = s.CommitCreate(ctx, "parent", "a", p)
+	require.NoError(t, err)
+	fork := native("one", "f", "/project")
+	observe(t, s, "a", fork)
+	require.NoError(t, s.NoteFork(ctx, fork.Key, p.Key))
+	require.NoError(t, s.Close())
+	s = testStore(t, state)
+	pending, err := s.PendingCreates(ctx)
+	require.That(t, err == nil && len(pending) == 1 && pending[0].Name == in.Name && pending[0].DelegatedBy == parent.ID, pending, err)
+	m := native("two", "c", in.CWD)
+	row, err := s.CommitCreate(ctx, "child", "b", m)
+	require.That(t, err == nil && row.DelegatedBy == parent.ID && row.Name == in.Name, row, err)
+	require.NoError(t, s.Hide(ctx, row.ID, true))
+	rows, err := s.Subagents(ctx, parent.ID)
+	require.That(t, err == nil && len(rows) == 1 && rows[0].ID == row.ID && rows[0].Hidden && rows[0].DelegatedBy == parent.ID, rows, err)
+	require.That(t, rows[0].Native == (NativeRef{Instance: "b", Key: m.Key, Availability: "available"}), rows)
+	has, err = s.HasSubagents(ctx, parent.ID)
+	require.That(t, err == nil && has, has, err)
+	in.DelegatedBy = ""
+	_, err = s.BeginCreate(ctx, in)
+	require.That(t, errors.Is(err, ErrConflict), err)
+	require.NoError(t, s.RecordDeletion(ctx, row.ID, m.Key))
+	rows, err = s.Subagents(ctx, parent.ID)
+	require.That(t, err == nil && len(rows) == 0, rows, err)
+	has, err = s.HasSubagents(ctx, parent.ID)
+	require.That(t, err == nil && !has, has, err)
+}
+
+func TestInterruptedDelegateSettings(t *testing.T) {
+	ctx := t.Context()
+	state := filepath.Join(t.TempDir(), "state")
+	s := testStore(t, state)
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	child, err := s.BeginCreate(ctx, Intent{OperationID: "child", Instance: "b", Kind: "test", Namespace: "two", CWD: "/repo", DelegatedBy: parent.ID})
+	require.NoError(t, err)
+	op := Operation{ID: "first", LogicalID: child.ID, Intent: "next", Route: "original", Thinking: "high", Delegated: true}
+	stageTestTurn(t, s, op, "start", "")
+	// Pi confirms acceptance without a native turn ID.
+	advanceTestOperation(t, s, op.ID, "send_attempting", "accepted", "")
+	_, err = s.AdvanceOperation(ctx, op.ID, "accepted", "failed", "", "interrupted")
+	require.NoError(t, err)
+
+	op.ID, op.Route, op.Thinking = "rejected", "other", "low"
+	stageTestTurn(t, s, op, "retry", "")
+	_, err = s.AdvanceOperation(ctx, op.ID, "send_attempting", "failed", "", "not_accepted")
+	require.NoError(t, err)
+	op.ID = "unconfirmed"
+	stageTestTurn(t, s, op, "later", "")
+	s = recoverTestStore(t, s, state)
+	route, thinking, err := s.LastSubmitSettings(ctx, child.ID)
+	require.That(t, err == nil && route == "original" && thinking == "high", route, thinking, err)
+}
+
+func TestDelegatedOperation(t *testing.T) {
+	ctx := t.Context()
+	state := filepath.Join(t.TempDir(), "state")
+	s := testStore(t, state)
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	in := Intent{OperationID: "child", Instance: "b", Kind: "test", Namespace: "two", CWD: "/repo", DelegatedBy: parent.ID}
+	child, err := s.BeginCreate(ctx, in)
+	require.NoError(t, err)
+	_, err = s.LastDelegation(ctx, child.ID)
+	require.That(t, errors.Is(err, sql.ErrNoRows), err)
+	payload := []byte("request")
+	op := Operation{ID: "first", LogicalID: parent.ID, Intent: "next", Route: "r", Delegated: true}
+	_, _, err = s.RegisterOperation(ctx, op, payload)
+	require.That(t, errors.Is(err, ErrConflict), err)
+	op.LogicalID = child.ID
+	_, fresh, err := s.RegisterOperation(ctx, op, payload)
+	require.That(t, fresh && err == nil, err)
+	op.Delegated = false
+	_, err = s.LookupSubmission(ctx, op, payload)
+	require.That(t, errors.Is(err, ErrConflict), err)
+	_, _, err = s.RegisterOperation(ctx, op, payload)
+	require.That(t, errors.Is(err, ErrConflict), err)
+	// A lost receipt cannot authorize replay or block an independent dispatch.
+	advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")
+	advanceTestOperation(t, s, op.ID, "send_attempting", "unknown", "")
+	op.Delegated = true
+	prev, fresh, err := s.RegisterOperation(ctx, op, payload)
+	require.That(t, err == nil && !fresh && prev.State == "unknown" && prev.Delegated, prev, err)
+	op.ID = "second"
+	_, fresh, err = s.RegisterOperation(ctx, op, payload)
+	require.That(t, fresh && err == nil, err)
+	advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")
+	require.That(t, errors.Is(s.CheckTail(ctx, child.ID), ErrUnresolved), "lost the earlier tail fence")
+	digest := s.Digest([]byte("output"))
+	require.NoError(t, s.SetResultDigest(ctx, op.ID, digest))
+	op.ID, op.Intent = "injection", "steer"
+	_, fresh, err = s.RegisterOperation(ctx, op, payload)
+	require.That(t, fresh && err == nil, err)
+	injected, err := s.Operation(ctx, op.ID)
+	require.That(t, err == nil && injected.Delegated && injected.Intent == "steer", injected, err)
+	op.ID, op.Intent, op.Delegated = "user", "next", false
+	_, fresh, err = s.RegisterOperation(ctx, op, payload)
+	require.That(t, fresh && err == nil, err)
+	op.Delegated = true
+	_, _, err = s.RegisterOperation(ctx, op, payload)
+	require.That(t, errors.Is(err, ErrConflict), err)
+	require.That(t, errors.Is(s.SetResultDigest(ctx, "second", []byte("not a digest")), ErrConflict), "accepted non-digest")
+	for _, id := range []string{op.ID, in.OperationID} {
+		require.That(t, s.SetResultDigest(ctx, id, digest) != nil, "accepted a result on", id)
+	}
+	require.NoError(t, s.Close())
+	s = testStore(t, state)
+	last, err := s.LastDelegation(ctx, child.ID)
+	require.That(t, err == nil && last.ID == "second" && last.Delegated && last.ResultDigest == string(digest), last, err)
+}

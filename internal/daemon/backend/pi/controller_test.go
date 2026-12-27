@@ -58,8 +58,8 @@ func TestPiMCPVerificationTimeout(t *testing.T) {
 	var ask mcp.Host
 	writer, err := f.d.Open(ctx, driver.OpenRequest{
 		CWD: f.cwd, Resume: &f.k, Epoch: 1,
-		IssueMCP: func(host mcp.Host) (string, string, func(), error) {
-			ask = host
+		IssueMCP: func(grant mcp.Grant) (string, string, func(), error) {
+			ask = grant.Ask
 			return "http://127.0.0.1:1/mcp", "test-token", func() {}, nil
 		},
 	})

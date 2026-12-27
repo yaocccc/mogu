@@ -52,7 +52,7 @@ func TestPiMCPLaunchFailure(t *testing.T) {
 	var revoked bool
 	b, err := f.d.Open(t.Context(), driver.OpenRequest{
 		CWD: f.cwd, Resume: &f.k, Epoch: 1,
-		IssueMCP: func(mcp.Host) (string, string, func(), error) {
+		IssueMCP: func(mcp.Grant) (string, string, func(), error) {
 			return "http://127.0.0.1:1/mcp", "test-token", func() { revoked = true }, nil
 		},
 	})

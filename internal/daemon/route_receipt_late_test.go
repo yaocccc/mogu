@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,12 +105,39 @@ func TestTerminalDebtIsNotALiveTurn(t *testing.T) {
 	h.routes.requests = []*routeInput{j}
 	h.finishRequest(j, w, driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted})
 	r := &h.routes
-	require.That(t, r.terminalDebt != nil && r.terminalDebt.writes[op.ID].kind == persistRequest && !r.inFlight() && !r.acceptedFor(w, ""), "terminal debt authorized a live turn")
+	require.That(t, r.terminalDebt != nil && r.terminalDebt.writes[op.ID].kind == persistOutcome && !r.inFlight() && !r.acceptedFor(w, ""), "terminal debt authorized a live turn")
 	require.That(t, errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved), "lost terminal debt")
 	h.retryTerminal()
 	row, err := h.s.index.Operation(t.Context(), op.ID)
 	require.NoError(t, err)
 	require.That(t, row.State == "completed" && row.Receipt == "" && !h.routes.hasDebt(), row)
+}
+
+func TestAcceptedUnkeyedDispatchDoesNotInventEnd(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "unkeyed")
+	h.routes.sending = nil
+	op, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "", "")
+	require.NoError(t, err)
+	n := &turnNotice{op: op.ID}
+	h.routes.notice = n
+	InstallReviewFault(h.s, op.ID, "completed")
+	h.settleDispatch(&routeInput{op: op}, "", driver.TurnCompleted)
+	require.That(t, !n.ended && h.routes.notice == nil && h.routes.terminalDebt.pending(op.ID, persistTerminal))
+	h.retryTerminal()
+	row, err := h.s.index.Operation(t.Context(), op.ID)
+	require.That(t, err == nil && row.State == "completed" && row.Receipt == "" && !h.routes.hasDebt(), row, err)
+}
+
+func TestTerminalReadbackRequiresMatchingTurn(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "readback")
+	saved, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "original", "")
+	require.NoError(t, err)
+	j := &routeInput{op: op}
+	for _, turn := range []string{"other", ""} {
+		require.That(t, h.tryTerminal(j, "accepted", turn, "") != nil && j.op == op, j.op)
+	}
+	require.NoError(t, h.tryTerminal(j, "accepted", "original", ""))
+	require.That(t, j.op == saved, j.op)
 }
 
 func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
@@ -150,8 +178,41 @@ func TestPreflightFailureRollback(t *testing.T) {
 	require.That(t, len(before.PendingOperations) == 1 && before.PendingOperations[0] == statusOf(op))
 }
 
+func TestPiExitWriterClosedCommitLost(t *testing.T) {
+	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}
+	h := newCatalogActor(t, d).h
+	r := &h.routes
+	op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
+		ID: "sent", LogicalID: h.logicalID, Route: "route", Intent: "next",
+	}, []byte("once"))
+	require.NoError(t, err)
+	fault := &admissionFault{routeLedger: h.s.ledger, id: op.ID, to: "unknown", commitLost: true}
+	h.s.ledger = fault
+	j := &routeInput{op: op, member: h.nativeRef, route: proto.ModelRoute{Provider: "p", Model: "m"}, v: proto.SubmitParams{Text: "once"}}
+	var reply any
+	var replyErr error
+	j.reply = func(v any, err error) { reply, replyErr = v, err }
+	r.sending = j
+	d.Plan(op.ID, drivertest.Script{AfterWrite: drivertest.Gate{Err: driver.ErrClosed}})
+	h.writeBound(j, r.writer)
+	receipt := nextCodexPost(t, h)
+	require.That(t, d.Counts().NativeSends == 1 && j.op.State == "send_attempting", d.Counts(), j.op)
+	require.NoError(t, d.first.Close())
+	nextCodexPost(t, h)() // EOF commits writer_closed but loses the reply.
+	nextCodexPost(t, h)() // Reaped with ErrUnconfirmedExit.
+	receipt()
+
+	saved, err := h.s.index.Operation(t.Context(), op.ID)
+	require.NoError(t, err)
+	require.That(t, saved.State == "unknown" && saved.Reason == "writer_closed" && saved.Receipt == "", saved)
+	require.That(t, r.writer == nil && r.sending == nil && !r.cleanupFenced, "sending", r.sending != nil, "cleanupFenced", r.cleanupFenced)
+	require.That(t, replyErr == nil && reply == statusOf(saved), reply, replyErr)
+	require.That(t, len(r.pending) == 1 && r.pending[0] == statusOf(saved) && !r.hasDebt(), r.pending)
+	require.That(t, fault.attempts == 1 && d.Counts().NativeSends == 1, fault.attempts, d.Counts())
+}
+
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
-	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "acknowledged", "replacement"} {
+	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "unknown_committed", "unknown_unreadable", "acknowledged", "acknowledged_early_end", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			idx, err := catalog.Open("", backend.IndexFormat())
@@ -209,11 +270,23 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				wantAccepted = 0
 			}
 			require.That(t, f.Counts().AcceptedTurns == wantAccepted && read().State == "send_attempting", f.Counts())
-			if mode == "unknown_write_failure" {
+			var restore func()
+			switch mode {
+			case "acknowledged_early_end":
+				h.routes.earlyEnd = map[string]driver.TurnOutcome{"turn-1": driver.TurnCompleted}
+			case "unknown_write_failure":
 				InstallReviewFault(s, op.ID, "unknown")
+			case "unknown_committed", "unknown_unreadable":
+				s.ledger = &admissionFault{routeLedger: idx, id: op.ID, to: "unknown", commitLost: true}
+				if mode == "unknown_unreadable" {
+					restore = interruptReceiptRead(t, h)
+				}
 			}
 			err = h.interruptRouteOperations()
-			if mode == "unknown_write_failure" {
+			if restore != nil {
+				restore()
+			}
+			if mode == "unknown_write_failure" || mode == "unknown_unreadable" {
 				require.That(t, err != nil, err)
 			} else {
 				row := read()
@@ -236,9 +309,13 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			if mode == "accepted_write_failure" {
 				InstallReviewFault(s, op.ID, "accepted")
 			}
-			if mode == "acknowledged" {
-				_, err = idx.AcknowledgeOperation(ctx, op.ID)
+			acknowledged := mode == "acknowledged" || mode == "acknowledged_early_end"
+			if acknowledged {
+				ack, err := idx.AcknowledgeOperation(ctx, op.ID)
 				require.NoError(t, err)
+				h.notifyOperation(ack)
+				h.reconcileIdleTail()
+				require.That(t, !h.reconciling, "probed before receipt release")
 			}
 			require.NoError(t, f.SetTurnEvidence(key, "turn-1", driver.TurnCompleted))
 			if mode == "replacement" {
@@ -273,17 +350,22 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				require.That(t, h.routes.acceptedDebt.retryChan() == nil, "receipt retry outlived its debt")
 			}
 			require.That(t, !h.routes.hasDebt() && !h.routes.inFlight() && f.Counts().NativeSends == 1, f.Counts())
-			if h.reconciling && (mode == "in_flight" || mode == "lost_ack" || mode == "acknowledged") {
+			if acknowledged {
+				require.That(t, h.reconciling && errors.Is(idx.CheckTail(ctx, l.ID), catalog.ErrUnresolved), "missing idle probe or released without proof")
+			}
+			if h.reconciling && (mode == "in_flight" || mode == "lost_ack" || acknowledged) {
 				nextCodexPost(t, h)()
 			}
 			row := read()
 			switch mode {
 			case "in_flight", "lost_ack":
 				require.That(t, row.State == "unknown" && row.Receipt == "" && errors.Is(idx.CheckTail(ctx, l.ID), catalog.ErrUnresolved), row)
-			case "acknowledged":
+			case "acknowledged", "acknowledged_early_end":
 				require.That(t, row.State == "acknowledged" && row.Receipt == "", row)
+				require.NoError(t, idx.CheckTail(ctx, l.ID))
 			default:
 				require.That(t, row.State == "accepted" && row.Reason == "terminal_unknown" && row.Receipt == "turn-1", row)
+				require.That(t, len(h.routes.pending) == 1 && h.routes.pending[0] == statusOf(row), "stale pending receipt", h.routes.pending, row)
 				require.That(t, h.lastUserAt == row.EvidenceAfter && h.lastUserAt > 0, "late receipt lost dispatch time")
 				require.That(t, len(p.out) == 1, "missing history refresh on late acceptance")
 				var msg proto.Frame
@@ -341,6 +423,281 @@ func TestPiPreflightFailureCommitLost(t *testing.T) {
 	}
 }
 
+type lateReceiptDriver struct{ *streamBenchDriver }
+
+func (*lateReceiptDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{LateTurnReceipt: true, EOF: driver.ReleaseOnEOF}
+}
+
+func TestDelegateEndBeforeExitAndLateACK(t *testing.T) {
+	for _, mode := range []string{
+		"matching", "accepted", "completed", "both", "accepted_committed", "completed_committed",
+		"other-turn", "no-verdict", "acknowledged", "acknowledged_retry", "failed_retry", "already-reported", "steer",
+	} {
+		t.Run(mode, func(t *testing.T) { testDelegateLateACK(t, mode) })
+	}
+}
+
+func testDelegateLateACK(t *testing.T, mode string) {
+	ctx := t.Context()
+	f := &lateReceiptDriver{&streamBenchDriver{Fake: drivertest.New(drivertest.Config{
+		Kind: "fake", Models: []driver.Model{{Provider: "p", ID: "m"}},
+	})}}
+	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "fake", Driver: f, Health: driver.Ready})
+	require.NoError(t, err)
+	s := &Server{ctx: ctx, backends: reg}
+	h := newHandle(s, "", t.TempDir())
+	w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
+	require.NoError(t, err)
+	h.routes.writer, h.routes.epoch = w, 1
+	parent := newHandle(s, "", h.state.Cwd)
+	parent.logicalID = displayAttempt(t, h, "parent").LogicalID
+	s.byLogical = map[string]*handle{parent.logicalID: parent}
+	defer func() {
+		parent.dropParked()
+		close(h.done)
+		_ = w.Close()
+		h.ops.Wait()
+		s.wg.Wait()
+	}()
+	child, err := s.index.BeginCreate(ctx, catalog.Intent{
+		OperationID: "create", Instance: "cx", Kind: "fake", Namespace: "child", CWD: h.state.Cwd, DelegatedBy: parent.logicalID,
+	})
+	require.NoError(t, err)
+	h.logicalID, h.delegatedBy = child.ID, parent.logicalID
+	op, _, err := s.index.RegisterOperation(ctx, catalog.Operation{
+		ID: "dispatch", LogicalID: child.ID, Intent: "next", Route: "route", Delegated: true,
+	}, []byte("once"))
+	require.NoError(t, err)
+	read := func() catalog.Operation {
+		t.Helper()
+		row, err := s.index.Operation(ctx, op.ID)
+		require.NoError(t, err)
+		return row
+	}
+
+	h.watchRoute(w)
+	nextCodexPost(t, h)() // IdentityReady
+	release := make(chan struct{})
+	f.Plan(op.ID, drivertest.Script{AfterAccept: drivertest.Gate{Release: release}})
+	replies := 0
+	j := &routeInput{op: op, member: h.nativeRef, delegatedAt: 1, route: proto.ModelRoute{Provider: "p", Model: "m"},
+		v: proto.SubmitParams{Text: "once"}, reply: func(any, error) { replies++ }}
+	h.routes.sending = j
+	h.writeBound(j, w)
+	nextCodexPost(t, h)() // TurnStarted
+	close(release)
+	ack := nextCodexPost(t, h) // hold the successful send callback
+	wantSends := 1
+	if mode == "steer" {
+		ack() // The primary is accepted. Only the steer's ACK arrives after EOF.
+		require.That(t, read().State == "accepted" && replies == 1)
+		for h.routes.history.active() {
+			nextCodexPost(t, h)() // Primary ACK also reads through the user message.
+		}
+		op, _, err = s.index.RegisterOperation(ctx, catalog.Operation{
+			ID: "steer", LogicalID: child.ID, Intent: "steer", Route: "route", Delegated: true,
+		}, []byte("follow-up"))
+		require.NoError(t, err)
+		j = &routeInput{op: op, member: h.nativeRef, route: j.route,
+			v: proto.SubmitParams{Text: "follow-up"}, reply: func(any, error) { replies++ }}
+		h.routes.sending = j
+		h.writeBound(j, w)
+		ack = nextCodexPost(t, h)
+		wantSends = 2
+		require.That(t, f.Counts().NativeSends == wantSends, f.Counts())
+	}
+	n := h.routes.notice
+	turn, outcome := "turn-1", driver.TurnCompleted
+	if mode == "other-turn" {
+		turn = "other"
+	} else if mode == "no-verdict" {
+		outcome = driver.NoTurnEvidence
+	}
+	require.NoError(t, f.Emit(f.binding, driver.Event{Kind: driver.MessageUpdated, TurnID: turn, Text: "result", Display: &driver.DisplayUpdate{Finished: true}}))
+	require.NoError(t, f.Emit(f.binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: outcome}))
+	nextCodexPost(t, h)()
+	nextCodexPost(t, h)()
+	require.That(t, n != nil && n.op == "dispatch" && n.output == "result" && n.ended && h.routes.earlyEnd[turn] == outcome && read().State == "send_attempting")
+	if mode == "already-reported" {
+		digest := reportDigest("result")
+		n.lastReport = &digest
+	}
+
+	require.NoError(t, w.Close())
+	nextCodexPost(t, h)() // EOF before the ACK
+	nextCodexPost(t, h)() // release
+	// Duplicate exit cannot discard the evidence.
+	require.NoError(t, h.interruptRouteOperations())
+	require.That(t, h.routes.writer == nil && replies == wantSends && read().State == "unknown" && read().ResultDigest == "", read())
+	switch mode {
+	case "matching":
+		// Neither an unrelated operation nor a stale epoch can take the verdict.
+		d := h.routes.acceptedDebt
+		h.finishBound(&routeInput{op: catalog.Operation{ID: "other"}}, w, driver.Receipt{State: driver.Accepted, TurnID: turn}, nil)
+		d.epoch++
+		ack()
+		d.epoch--
+		require.That(t, read().State == "unknown" && h.routes.acceptedDebt == d, read())
+	case "acknowledged":
+		_, err = s.index.AcknowledgeOperation(ctx, op.ID)
+		require.NoError(t, err)
+	case "accepted_committed", "completed_committed":
+		s.ledger = &admissionFault{routeLedger: s.ledger, id: op.ID, to: strings.TrimSuffix(mode, "_committed"), commitLost: true}
+	case "acknowledged_retry", "failed_retry":
+		InstallReviewFault(s, op.ID, "completed")
+	case "both":
+		InstallReviewFault(s, op.ID, "accepted")
+		InstallReviewFault(s, op.ID, "completed")
+	case "accepted", "completed":
+		InstallReviewFault(s, op.ID, mode)
+	}
+	ack()
+	ack() // duplicate callback cannot claim a pending write or report twice
+	checkPending := func(state, receipt string) {
+		t.Helper()
+		require.That(t, h.routes.terminalDebt.pending(op.ID, persistOutcome) && errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved))
+		row := read()
+		d := h.routes.terminalDebt.writes[op.ID]
+		require.That(t, row.State == state && row.Receipt == receipt && row.ResultDigest == "" && d.op == row && d.receipt == turn && d.outcome == outcome, row, d)
+		require.That(t, h.routes.notice == n && !h.routes.inFlight() && replies == 1 && f.Counts().NativeSends == 1)
+	}
+	if mode == "accepted" || mode == "both" {
+		checkPending("unknown", "")
+		h.retryTerminal() // In "both", acceptance commits but the terminal write fails.
+		ack()
+	}
+	if mode == "completed" || mode == "both" || mode == "acknowledged_retry" || mode == "failed_retry" {
+		checkPending("accepted", turn)
+		switch mode {
+		case "acknowledged_retry":
+			_, err = s.index.AcknowledgeOperation(ctx, op.ID)
+			require.NoError(t, err)
+		case "failed_retry":
+			_, err = s.index.AdvanceOperation(ctx, op.ID, "accepted", "failed", turn, "interrupted")
+			require.NoError(t, err)
+		}
+		guard := &reviewFaultLedger{routeLedger: s.ledger, id: op.ID, state: "accepted"}
+		s.ledger = guard
+		h.retryTerminal()
+		require.That(t, !guard.failed.Load(), "terminal retry repeated acceptance")
+	}
+	row := read()
+	wantReports := 0
+	switch mode {
+	case "steer":
+		wantReports = 1
+		primary, err := s.index.LastDelegation(ctx, child.ID)
+		require.NoError(t, err)
+		require.That(t, primary.ID == "dispatch" && primary.State == "completed" && primary.Receipt == turn && primary.ResultDigest == string(s.index.Digest([]byte("result"))))
+		require.That(t, row.Intent == "steer" && row.State == "completed" && row.Receipt == turn && row.ResultDigest == "", row)
+	case "other-turn", "no-verdict":
+		require.That(t, row.State == "accepted" && row.Receipt == "turn-1" && row.Reason == "terminal_unknown" && row.ResultDigest == "", row)
+	case "acknowledged", "acknowledged_retry":
+		require.That(t, row.State == "acknowledged" && row.ResultDigest == "", row)
+	case "failed_retry":
+		require.That(t, row.State == "failed" && row.Reason == "interrupted" && row.ResultDigest == "", row)
+	default:
+		if mode != "already-reported" {
+			wantReports = 1
+		}
+		require.That(t, row.State == "completed" && row.Receipt == "turn-1" && row.ResultDigest == string(s.index.Digest([]byte("result"))), row.State, row.Reason, row.Receipt, row.ResultDigest)
+	}
+	require.That(t, replies == wantSends && f.Counts().NativeSends == wantSends && f.Counts().AcceptedTurns == 1, replies, f.Counts())
+	require.That(t, h.routes.writer == nil && !h.routes.inFlight() && !h.routes.hasDebt() && h.routes.notice == nil)
+
+	// Count actual submissions to the parent's mailbox without dispatching them.
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	reports := 0
+	for {
+		select {
+		case <-parent.arrived:
+			parent.parkMu.Lock()
+			for _, call := range parent.parked {
+				call.p.reply(call.id, nil, nil)
+				reports++
+			}
+			parent.parked = nil
+			parent.parkMu.Unlock()
+		case <-done:
+			require.That(t, reports == wantReports, reports, wantReports)
+			return
+		case <-time.After(3 * time.Second):
+			t.Fatal("parent report did not finish")
+		}
+	}
+}
+
+func TestDelegateResultSurvivesWriterExit(t *testing.T) {
+	for _, fail := range []string{"accepted", "completed", "keyed", "other-turn", "other-epoch", "unkeyed"} {
+		t.Run(fail, func(t *testing.T) {
+			ctx := t.Context()
+			h, parent := codexDisplayAttempt(t, "parent")
+			idx := h.s.index
+			child, err := idx.BeginCreate(ctx, catalog.Intent{
+				OperationID: "create", Instance: "cx", Kind: "fake", Namespace: "child", CWD: "/fixture", DelegatedBy: parent.LogicalID,
+			})
+			require.NoError(t, err)
+			h.logicalID, h.delegatedBy, h.routes.sending = child.ID, parent.LogicalID, nil
+			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{
+				ID: "dispatch", LogicalID: child.ID, Intent: "next", Route: "route", Delegated: true,
+			}, []byte("once"))
+			require.NoError(t, err)
+			op, err = idx.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
+			require.NoError(t, err)
+			// An explicit report suppresses a second wake, not the result locator.
+			digest := reportDigest("result")
+			n := &turnNotice{op: op.ID, delegatedAt: 1, output: "result", outputDigest: digest, lastReport: &digest}
+			h.routes.notice = n
+			turn := "turn"
+			switch fail {
+			case "accepted":
+				turn = ""
+				InstallReviewFault(h.s, op.ID, fail)
+				h.settleDispatch(&routeInput{op: op}, turn, driver.TurnCompleted)
+			case "completed":
+				InstallReviewFault(h.s, op.ID, fail)
+				op, err = idx.AdvanceOperation(ctx, op.ID, op.State, "accepted", turn, "")
+				require.NoError(t, err)
+				n.turn, n.ended = turn, true
+				h.settleDispatch(&routeInput{op: op}, turn, driver.TurnCompleted)
+			default:
+				if fail == "unkeyed" {
+					turn = "" // Requires independent idle proof.
+				}
+				n.turn, n.ended = turn, true
+				if fail == "other-turn" {
+					n.turn = "other"
+				}
+				h.routes.earlyEnd = map[string]driver.TurnOutcome{n.turn: driver.TurnCompleted}
+				h.routes.sending = &routeInput{op: op, member: h.nativeRef}
+				InstallReviewFault(h.s, op.ID, "accepted")
+				h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: turn}, "")
+				if fail != "keyed" {
+					if fail == "other-epoch" {
+						h.routes.acceptedDebt.epoch++
+					}
+					require.NoError(t, h.interruptRouteOperations())
+					row, err := idx.Operation(ctx, op.ID)
+					require.That(t, err == nil && row.State == "accepted" && row.Reason == "terminal_unknown" && row.ResultDigest == "" && h.routes.notice == nil, row, err)
+					return
+				}
+				InstallReviewFault(h.s, op.ID, "accepted") // EOF retry fails too.
+			}
+			row, err := idx.Operation(ctx, op.ID)
+			require.That(t, err == nil && row.State == op.State && row.ResultDigest == "", row, err)
+			require.That(t, errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved), "lost pending receipt")
+			row, err = idx.Operation(ctx, op.ID)
+			require.That(t, err == nil && row.ResultDigest == "" && h.routes.notice == n, "lost or reported before persistence", row, err)
+			h.retryTerminal()
+			row, err = idx.Operation(ctx, op.ID)
+			require.That(t, err == nil && row.State == "completed" && row.Receipt == turn && row.ResultDigest == string(idx.Digest([]byte("result"))), "lost delegated result on writer exit", row, err)
+			require.That(t, h.routes.notice == nil && !h.routes.hasDebt(), "did not consume pending result")
+		})
+	}
+}
+
 func TestTerminalDebtPartialRetry(t *testing.T) {
 	h, first := codexDisplayAttempt(t, "first")
 	h.routes.sending = nil
@@ -348,6 +705,8 @@ func TestTerminalDebtPartialRetry(t *testing.T) {
 		ID: "second", LogicalID: first.LogicalID, Route: first.Route, Intent: "next",
 	}, []byte("second"))
 	require.NoError(t, err)
+	// A prior retry may have cleared an entry before the remaining writes.
+	h.deferReceipt("prior", terminalWrite{kind: readPermit})
 	InstallReviewFault(h.s, first.ID, "failed")
 	InstallReviewFault(h.s, second.ID, "failed")
 	require.That(t, h.writeTerminal(&routeInput{op: first}, "failed", "", "not_accepted") != nil)
@@ -355,12 +714,14 @@ func TestTerminalDebtPartialRetry(t *testing.T) {
 	require.That(t, h.writeTerminal(&routeInput{op: second}, "failed", "", "not_accepted") != nil)
 	require.That(t, retry != nil && h.routes.terminalDebt.retryChan() == retry, "second failure postponed the first retry")
 
+	delete(h.routes.terminalDebt.writes, "prior")
 	InstallReviewFault(h.s, second.ID, "failed")
 	h.retryTerminal()
 	row, err := h.s.index.Operation(t.Context(), first.ID)
 	require.NoError(t, err)
 	next := h.routes.terminalDebt.retryChan()
-	require.That(t, row.State == "failed" && h.routes.hasDebt() && next != nil && next != retry, row)
+	require.That(t, row.State == "failed", row)
+	require.That(t, h.routes.hasDebt() && next != nil && next != retry, "second write must wait for the next retry")
 	h.retryTerminal()
 	row, err = h.s.index.Operation(t.Context(), second.ID)
 	require.NoError(t, err)

@@ -9,7 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// The v13 schema states the binding and intent invariants itself, so a
+// The v14 schema states the binding and intent invariants itself, so a
 // faulty write path cannot persist a half-bound session or a partial intent.
 func TestSchemaRejectsInconsistentRows(t *testing.T) {
 	ctx := t.Context()
@@ -23,6 +23,9 @@ func TestSchemaRejectsInconsistentRows(t *testing.T) {
 	require.NoError(t, err)
 	_ = settled
 	for name, stmt := range map[string]string{
+		"delegated creation":             `UPDATE operations SET delegated=1 WHERE operation_id='draft'`,
+		"result on ordinary operation":   `UPDATE operations SET result_digest=zeroblob(32) WHERE operation_id='draft'`,
+		"self delegation":                `UPDATE sessions SET delegated_by=logical_id WHERE logical_id='` + row.ID + `'`,
 		"draft with native key":          `UPDATE sessions SET native_key='x' WHERE logical_id='` + draft.ID + `'`,
 		"partial native binding":         `UPDATE sessions SET instance=NULL WHERE logical_id='` + row.ID + `'`,
 		"draft certificate":              `UPDATE sessions SET settings_state='confirmed' WHERE logical_id='` + draft.ID + `'`,

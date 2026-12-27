@@ -170,7 +170,9 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 	switch out.State {
 	case driver.NotWritten, driver.Rejected:
 		h.routes.discardUnacceptedDisplay()
-		h.dropNotice(j.op.ID)
+		if beforeStart { // The caller receives this rejection directly.
+			h.dropNotice(j.op.ID)
+		}
 		_ = h.writeTerminal(j, "failed", "", cmp.Or(out.Reason, "not_accepted"))
 	case driver.Accepted:
 		if h.file != "" {
@@ -178,7 +180,11 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
-		h.recordRequestOutcome(j, out.Outcome)
+		// Request settlement can overtake the writer's queued display events.
+		if n := r.notice; n != nil && n.op == j.op.ID && n.captureOutput && out.FinalText != "" {
+			n.setOutput(out.FinalText)
+		}
+		h.settleDispatch(j, "", out.Outcome)
 		if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
 			h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
 		}
@@ -206,24 +212,6 @@ func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 	}
 }
 
-// Terminal requests can overlap. Preserve independent verdicts on receipt
-// commit failure rather than overwriting a single writer-level ACK.
-func (h *handle) recordRequestOutcome(j *routeInput, outcome driver.TurnOutcome) {
-	if h.writeTerminal(j, "accepted", "", "") != nil {
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome})
-		return
-	}
-	if j.op.State != "accepted" {
-		return
-	}
-	if n := h.routes.notice; n != nil && n.op == j.op.ID {
-		n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
-	}
-	h.finishNotice(j.op.ID, "", outcome)
-	to, reason := terminalOutcome(outcome)
-	_ = h.writeTerminal(j, to, "", reason)
-}
-
 // A closed writer's callback can only supply evidence for its own send.
 // Never attach it to a live turn or repeat the submitter's reply.
 func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt, err error) {
@@ -249,6 +237,12 @@ func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Recei
 	if d == nil || d.mode != awaitLateReceipt || d.op.ID != j.op.ID || d.writer != w || d.epoch != w.Source().Epoch {
 		return
 	}
+	if r.State == driver.Accepted && r.Disposition != driver.Handled && d.key == w.Source().Key &&
+		d.epoch == h.routes.epoch && h.settleEarlyEnd(d, r.TurnID) {
+		h.publish()
+		return
+	}
+	h.dropNotice(d.op.ID)
 	if r.State == driver.Accepted && r.TurnID != "" {
 		d.mode, d.writer, d.receipt = lostReceipt, nil, r
 		h.retryAccepted()
@@ -287,6 +281,11 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		state = "failed"
 		reason = cmp.Or(reason, "not_accepted")
 	case driver.Accepted:
+		if j.op.Intent == "steer" && j.delegatedAt != 0 {
+			// A new parent instruction permits replies, not an automatic
+			// wake from the original dispatch.
+			h.routes.delegateOrigin = j.delegatedAt
+		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
 	default:
@@ -327,7 +326,11 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if e != nil {
 		e = catalog.ErrUnresolved
 	}
-	j.respond(statusOf(j.op), e)
+	if j.wakeAfter != 0 && r.State == driver.Accepted {
+		j.respond(acceptedReport{statusOf(j.op)}, e)
+	} else {
+		j.respond(statusOf(j.op), e)
+	}
 	h.publish()
 	h.drainTailHistory()
 }
@@ -337,7 +340,6 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	if len(h.routes.turns) == 0 {
 		h.endRouteWork()
 	}
-	to, reason := terminalOutcome(outcome)
 	for _, o := range ops {
 		// An unkeyed start during injection can be a new run after the old
 		// one settled. Its ACK proves acceptance but not a shared outcome.
@@ -346,16 +348,95 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 			_ = h.writeTerminal(&routeInput{op: o}, "accepted", "", "terminal_unknown")
 			continue
 		}
-		h.finishNotice(o.ID, turn, outcome)
-		_ = h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason)
+		h.settleDispatch(&routeInput{op: o}, turn, outcome)
 	}
 	h.publish()
 	h.drainTailHistory()
 }
 
+// A known verdict can outlive its writer. Retry from the last persisted
+// state without reattaching a live turn or replaying the prompt.
+func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnOutcome) {
+	write := func(state, reason string) bool {
+		if h.tryTerminal(j, state, turn, reason) != nil {
+			h.deferReceipt(j.op.ID, terminalWrite{kind: persistOutcome, op: j.op, receipt: turn, outcome: outcome})
+			return false
+		}
+		// A different durable verdict ends the retry, but cannot authorize
+		// reporting the outcome we tried to write.
+		if j.op.State == state && j.op.Receipt == turn && !j.op.NotDelivered && (state == "accepted" || j.op.Reason == reason) {
+			return true
+		}
+		h.dropNotice(j.op.ID)
+		if j.op.State == "acknowledged" {
+			h.reconcileIdleTail() // The pending ACK may have blocked the first probe.
+		}
+		return false
+	}
+	if j.op.State != "accepted" {
+		if !write("accepted", "") {
+			return
+		}
+		// Only a request supplies its own end instead of a turn event.
+		if n := h.routes.notice; turn == "" && n != nil && n.op == j.op.ID {
+			n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
+		}
+	}
+	if r := &h.routes; j.op.ID == r.stopOperation {
+		// Keep the temporary fence until the Stop reply distinguishes an
+		// independent interruption from one that could belong to this Stop.
+		switch {
+		case outcome != driver.TurnInterrupted:
+			r.stopOperation = ""
+		case r.stopping:
+			r.interrupted = true
+		default:
+			r.stopOperation = ""
+			h.stopDelegateWakes()
+		}
+	}
+	to, reason := terminalOutcome(outcome)
+	if !j.op.Delegated {
+		h.finishNotice(&j.op, turn, outcome)
+		_ = h.writeTerminal(j, to, j.op.Receipt, reason)
+	} else if write(to, reason) {
+		// A parent can see the result only after the terminal receipt.
+		h.finishNotice(&j.op, turn, outcome)
+	}
+}
+
+// A matching keyed end can precede either the ACK or its ledger commit.
+// Unkeyed turns still require independent idle proof.
+func (h *handle) settleEarlyEnd(d *acceptedDebt, turn string) bool {
+	r := &h.routes
+	outcome := r.earlyEnd[turn]
+	if state, _ := terminalOutcome(outcome); turn == "" || !terminalOperation(state) {
+		return false
+	}
+	delete(r.earlyEnd, turn)
+	r.acceptedDebt = nil
+	h.settleDispatch(&routeInput{op: d.op}, turn, outcome)
+	return true
+}
+
+// The pending receipt, not the writer, owns a known delegated result.
+func (r *routeState) discardWriterNotice() {
+	n := r.notice
+	if n == nil {
+		return
+	}
+	d := r.acceptedDebt
+	late := d != nil && d.mode == awaitLateReceipt && d.op.ID == n.op && n.ended && n.turn != ""
+	rejected := r.terminalDebt != nil && r.terminalDebt.writes[n.op].state == "failed"
+	if n.delegatedAt == 0 || !late && !rejected && !r.terminalDebt.pending(n.op, persistOutcome) {
+		r.notice = nil
+	}
+}
+
 // Losing a binding after the dispatch boundary is never a negative receipt.
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
+	defer h.routes.discardWriterNotice()
 	defer h.routes.discardUnacceptedDisplay()
 	// EOF can overtake either terminal callback. Correlate each RPC result
 	// independently before dropping the binding.
@@ -382,57 +463,57 @@ func (h *handle) interruptRouteOperations() error {
 		}
 		h.routes.earlyUsage = nil
 	}
-	h.routes.notice = nil
-	h.routes.settle = nil
-	if d := h.routes.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
-		d.detach()
-		h.retryAccepted()
-		if h.routes.acceptedDebt != nil {
-			return catalog.ErrUnresolved
-		}
-	}
-	for turn, ops := range h.routes.turns {
+	r := &h.routes
+	r.settle = nil
+	// A detached ACK can keep failing after EOF. It must not keep the
+	// writer's previously accepted turns alive.
+	for turn, ops := range r.turns {
 		for _, op := range ops {
-			_ = h.writeTerminal(&routeInput{op: op}, "accepted", "", "terminal_unknown")
+			_ = h.writeTerminal(&routeInput{op: op}, "accepted", op.Receipt, "terminal_unknown")
 		}
-		delete(h.routes.turns, turn)
+		delete(r.turns, turn)
 	}
-	// Only the send handed to the writer can still supply a turn receipt.
-	// Fence reconciliation without retaining the input.
-	j, w := h.routes.sending, h.routes.writer
-	if j != nil && j.dispatch == dispatchAwaitReceipt &&
-		w != nil && w.ExecutionPolicy().LateTurnReceipt && w.Source().Epoch == h.routes.epoch {
-		h.routes.sending = nil
-		e := h.advance(j, "unknown", "", "writer_closed")
-		h.routes.acceptedDebt = &acceptedDebt{
-			op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
-			lateTurnReceipt: w.ExecutionPolicy().LateTurnReceipt, mode: awaitLateReceipt,
-		}
-		j.respond(statusOf(j.op), e)
-		if e != nil {
-			return e
+	if d := r.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
+		turn := d.receipt.TurnID
+		if !r.acceptedFor(r.writer, turn) || !h.settleEarlyEnd(d, turn) {
+			d.detach()
+			h.retryAccepted()
+			if r.acceptedDebt != nil {
+				return catalog.ErrUnresolved
+			}
 		}
 	}
-	if h.routes.terminalDebt != nil {
-		return catalog.ErrUnresolved
-	}
-	if j := h.routes.sending; j != nil {
+	// Only this send's uncertain permit requires waiting for readback.
+	// An earlier request's terminal debt must not strand the pending reply.
+	if j := r.sending; j != nil && !r.terminalDebt.pending(j.op.ID, readPermit) {
 		j.endPreflight()
+		var err error
 		if j.op.State != "send_attempting" {
-			// Definite non-delivery before the dispatch permit: delegate
-			// terminal persistence (with commit-lost readback and retry debt)
-			// to writeTerminal so the actor never wedges with a dead sending.
-			e := h.writeTerminal(j, "failed", "", "writer_closed")
-			h.routes.sending = nil
-			j.respond(statusOf(j.op), e)
-			return e
+			err = h.writeTerminal(j, "failed", "", "writer_closed")
+			r.sending = nil // Definite non-delivery; any retry owns only metadata.
+		} else {
+			err = h.tryTerminal(j, "unknown", "", "writer_closed")
+			w := r.writer
+			late := j.dispatch == dispatchAwaitReceipt && w != nil &&
+				w.ExecutionPolicy().LateTurnReceipt && w.Source().Epoch == r.epoch
+			if late {
+				// Fence reconciliation until the late ACK even if the write failed.
+				r.acceptedDebt = &acceptedDebt{
+					op: j.op, key: j.member.Key, writer: w, epoch: r.epoch,
+					lateTurnReceipt: true, mode: awaitLateReceipt,
+				}
+			}
+			if err == nil || late {
+				r.sending = nil
+			}
 		}
-		e := h.advance(j, "unknown", "", "writer_closed")
-		j.respond(statusOf(j.op), e)
-		if e != nil {
-			return e
+		j.respond(statusOf(j.op), err)
+		if err != nil {
+			return err
 		}
-		h.routes.sending = nil
+	}
+	if r.terminalDebt != nil {
+		return catalog.ErrUnresolved
 	}
 	return nil
 }

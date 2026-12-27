@@ -1,0 +1,237 @@
+package daemon
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+type delegateReader struct {
+	driver.Driver // Opening a writer would panic.
+	model         string
+	items         []session.Item
+	reads         int
+}
+
+func (*delegateReader) Namespace() string { return "test" }
+func (*delegateReader) Models(context.Context, string) ([]driver.RouteModel, error) {
+	return nil, nil // No match for the opaque route; never display it as a model.
+}
+func (d *delegateReader) ReadProjectedSpan(context.Context, driver.NativeKey, driver.Span, session.SnapshotPreparation) (session.ProjectedSpan, error) {
+	d.reads++
+	return session.ProjectedSpan{Name: "older native title", Model: session.ModelInfo{ID: d.model}, Items: d.items, ItemEntries: make([]string, len(d.items)), History: driver.History{Fingerprint: "stable"}}, nil
+}
+
+func TestDelegateListCold(t *testing.T) {
+	ctx := t.Context()
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	parent, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "test", ID: "p"}, CWD: "/project"})
+	require.NoError(t, err)
+	child, err := idx.BeginCreate(ctx, catalog.Intent{OperationID: "child", Instance: "main", Kind: "fake", Namespace: "test", CWD: "/project", DelegatedBy: parent.ID, Name: "review"})
+	require.NoError(t, err)
+	_, err = idx.CommitCreate(ctx, "child", "main", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "test", ID: "c"}, CWD: "/project"})
+	require.NoError(t, err)
+	require.NoError(t, idx.Hide(ctx, child.ID, true))
+	for _, id := range []string{"dispatch", "user", "rejected"} {
+		_, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: id, LogicalID: child.ID, Delegated: id == "dispatch", Intent: "next", Route: id}, []byte(id))
+		require.NoError(t, err)
+		if id == "rejected" {
+			_, err = idx.AdvanceOperation(ctx, id, "registered", "failed", "", "busy")
+			require.NoError(t, err)
+			continue
+		}
+		from := "registered"
+		for _, to := range []string{"send_attempting", "accepted", "completed"} {
+			_, err = idx.AdvanceOperation(ctx, id, from, to, "", "")
+			require.NoError(t, err)
+			from = to
+		}
+	}
+	require.NoError(t, idx.SetResultDigest(ctx, "dispatch", idx.Digest([]byte("result"))))
+	applied, _, err := idx.LastSubmitSettings(ctx, child.ID)
+	require.That(t, err == nil && applied == "user", applied, err)
+	d := &delegateReader{model: "model", items: []session.Item{{Role: "assistant", Text: "result"}, {Role: "assistant", Text: "unrelated"}}}
+	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
+	require.NoError(t, err)
+	s := &Server{ctx: ctx, index: idx, backends: reg}
+	for _, want := range []string{"result", ""} {
+		list, err := s.listSubagents(ctx, parent.ID)
+		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+		row := list.Subagents[0]
+		require.That(t, row.LogicalID == child.ID && row.Title == "review" && row.Model == "model" && row.Status == proto.StatusIdle && row.Backend == "main", row)
+		last := row.LastDispatch
+		require.That(t, last != nil && last.OperationID == "dispatch" && last.State == "completed" && last.Summary == want, last)
+		require.That(t, !strings.Contains(string(marshal(last)), `"notDelivered"`), last)
+		d.items[0].Role = "user"
+	}
+	d.model = ""
+	cold, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
+	h := newHandle(s, "", child.CWD)
+	h.logicalID = child.ID
+	h.routes.aliased = true
+	require.That(t, h.applyNativeName("native review"))
+	h.listed.Status = proto.StatusWorking
+	h.state.Items = []session.Item{{Role: "assistant", Text: "result"}}
+	s.byLogical = map[string]*handle{child.ID: h}
+	d.model = "cold-model"
+	h.routes.runModel = proto.ModelRoute{RouteID: "selected", Model: "selected-model"}
+	for _, tc := range []struct {
+		state, active, overlay, want string
+		reads                        int
+	}{
+		{"live-model", "", "", "live-model", 0},
+		{"", "", "", "cold-model", 1},
+		{"", "selected", "", "selected-model", 0},
+		{"previous", "selected", "effective", "effective", 0},
+	} {
+		h.state.Model.ID = tc.state
+		if tc.overlay != "" {
+			h.routes.live.state.Model = &session.ModelInfo{ID: tc.overlay}
+		}
+		h.routes.active = tc.active
+		h.snapshot = proto.Snapshot{Meta: h.meta(), Items: h.state.Items}
+		d.reads = 0
+		go func() {
+			select {
+			case job := <-h.jobs:
+				job()
+			case <-ctx.Done():
+			}
+		}()
+		list, err := s.listSubagents(ctx, parent.ID)
+		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+		row := list.Subagents[0]
+		require.That(t, row.Title == "native review" && row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
+		require.That(t, d.reads == tc.reads, "history reads", d.reads, row)
+	}
+
+	s.byLogical = nil
+	// An unpublished handle remains discoverable even when its actor stops.
+	s.handles = map[string]*handle{h.id: h}
+	close(h.done)
+	fallback, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(fallback.Subagents) == 1, fallback, err)
+	row := fallback.Subagents[0]
+	require.That(t, row.Status == proto.StatusWorking && row.Model == "cold-model" && row.LastDispatch != nil && row.LastDispatch.Summary == "", row)
+	s.handles = nil
+	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "refused", LogicalID: child.ID, Delegated: true, Intent: "next", Route: "user"}, []byte("refused"))
+	require.NoError(t, err)
+	_, err = idx.AdvanceOperation(ctx, "refused", "registered", "failed", "", "busy")
+	require.NoError(t, err)
+	list, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+	last := list.Subagents[0].LastDispatch
+	require.That(t, last != nil && last.OperationID == "refused" && last.State == "failed" && last.Reason == "busy", last)
+	got := string(marshal(last))
+	require.That(t, strings.Contains(got, `"notDelivered":true`), got)
+}
+
+type delegateCatalogReader struct {
+	delegateReader
+	ns    string
+	calls map[string]int
+}
+
+func (d *delegateCatalogReader) Namespace() string { return d.ns }
+func (d *delegateCatalogReader) Models(_ context.Context, cwd string) ([]driver.RouteModel, error) {
+	d.calls[cwd]++
+	return []driver.RouteModel{{Model: driver.Model{ID: "one"}}, {Model: driver.Model{ID: "two"}}}, nil
+}
+
+func TestDelegateListColdCatalog(t *testing.T) {
+	ctx := t.Context()
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	parent, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "test", ID: "p"}, CWD: "/project"})
+	require.NoError(t, err)
+	main := &delegateCatalogReader{ns: "test", calls: map[string]int{}}
+	other := &delegateCatalogReader{ns: "other", calls: map[string]int{}}
+	reg, err := driver.NewRegistry(
+		driver.Instance{ID: "main", Kind: "fake", Driver: main, Health: driver.Ready},
+		driver.Instance{ID: "other", Kind: "fake", Driver: other, Health: driver.Ready},
+	)
+	require.NoError(t, err)
+	s := &Server{ctx: ctx, index: idx, backends: reg}
+	want := map[string]string{}
+	for _, tc := range []struct{ id, instance, cwd, model string }{
+		{"a", "main", "/project", "one"},
+		{"b", "main", "/project", "two"},
+		{"c", "main", "/elsewhere", "one"},
+		{"d", "other", "/project", "two"},
+	} {
+		i, _ := reg.Lookup(tc.instance)
+		key := driver.NativeKey{Kind: i.Kind, Namespace: i.Driver.Namespace(), ID: tc.id}
+		child, err := idx.BeginCreate(ctx, catalog.Intent{OperationID: tc.id, Instance: tc.instance, Kind: key.Kind, Namespace: key.Namespace, CWD: tc.cwd, DelegatedBy: parent.ID})
+		require.NoError(t, err)
+		_, err = idx.CommitCreate(ctx, tc.id, tc.instance, driver.Metadata{Key: key, CWD: tc.cwd})
+		require.NoError(t, err)
+		require.NoError(t, idx.FenceSettings(ctx, child.ID, key))
+		require.NoError(t, idx.ConfirmSettings(ctx, child.ID, key, actualRoute(i, "", tc.model), ""))
+		want[child.ID] = tc.model
+	}
+	for call := 1; call <= 2; call++ {
+		list, err := s.listSubagents(ctx, parent.ID)
+		require.That(t, err == nil && len(list.Subagents) == len(want), list, err)
+		for _, row := range list.Subagents {
+			require.That(t, row.Model == want[row.LogicalID], row)
+		}
+		require.That(t, main.calls["/project"] == call && main.calls["/elsewhere"] == call && other.calls["/project"] == call, call, main.calls, other.calls)
+	}
+}
+
+func TestDelegateListColdPi(t *testing.T) {
+	ctx := t.Context()
+	cwd := t.TempDir()
+	d, err := newNativePi(t.TempDir(), "unused")
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(d.Namespace(), 0700))
+	path := filepath.Join(d.Namespace(), "child.jsonl")
+	// No model_change entry: only a whole-owner preview sees the assistant model.
+	header := marshal(map[string]string{"type": "session", "id": "c", "cwd": cwd})
+	require.NoError(t, os.WriteFile(path, append(header, `
+{"type":"message","id":"a","message":{"role":"assistant","provider":"p","model":"recorded","content":"answer"}}
+{"type":"session_info","id":"n","parentId":"a","name":"Native review"}
+`...), 0600))
+	st, err := os.Stat(path)
+	require.NoError(t, err)
+	key, err := d.FileKey(filepath.Base(path), "c", st)
+	require.NoError(t, err)
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	parent, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "test", ID: "p"}, CWD: cwd})
+	require.NoError(t, err)
+	_, err = idx.BeginCreate(ctx, catalog.Intent{OperationID: "child", Instance: "pi", Kind: key.Kind, Namespace: key.Namespace, CWD: cwd, DelegatedBy: parent.ID})
+	require.NoError(t, err)
+	_, err = idx.CommitCreate(ctx, "child", "pi", driver.Metadata{Key: key, CWD: cwd})
+	require.NoError(t, err)
+	reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: key.Kind, Driver: d, Health: driver.Ready})
+	require.NoError(t, err)
+	s := &Server{ctx: ctx, index: idx, backends: reg}
+	list, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+	row := list.Subagents[0]
+	require.That(t, row.Title == "Native review" && row.Model == "recorded" && row.LastDispatch == nil, row)
+}
+
+func TestDelegateSummary(t *testing.T) {
+	require.That(t, delegateSummary("unsafe\x1b[31m") == "", "control text disclosed")
+	exact := strings.Repeat("a", 2048)
+	require.That(t, delegateSummary(exact) == exact, "clipped a complete summary")
+	got := delegateSummary(strings.Repeat("界", 900))
+	require.That(t, utf8.ValidString(got) && len(got) <= 2048 && strings.HasPrefix(got, "界"), len(got))
+}

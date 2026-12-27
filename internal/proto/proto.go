@@ -440,6 +440,7 @@ type SessionInfo struct {
 	BindingEpoch    uint64 `json:"bindingEpoch,omitempty"`
 	LogicalID       string `json:"logicalId,omitempty"`
 	ParentLogicalID string `json:"parentLogicalId,omitempty"`
+	DelegatedBy     string `json:"delegatedBy,omitempty"` // logical ID of the delegating session, not fork ancestry
 	Source          string `json:"source,omitempty"`
 	// BackendID identifies the owning backend instance for a running session
 	// before native history publication populates Source.
@@ -784,6 +785,7 @@ type ModelsPreviewResult struct {
 type SessionSummary struct {
 	LogicalID       string `json:"logicalId,omitempty"`
 	ParentLogicalID string `json:"parentLogicalId,omitempty"`
+	DelegatedBy     string `json:"delegatedBy,omitempty"`
 	Source          string `json:"source,omitempty"`
 	Availability    string `json:"availability,omitempty"`
 	// NativeDelete has the meaning of SessionInfo.NativeDelete.

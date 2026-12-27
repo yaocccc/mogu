@@ -48,7 +48,8 @@ export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, h
   const children = new Map<string, SessionSummary[]>()
   const roots: SessionSummary[] = []
   for (const s of list) {
-    const parent = s.parentLogicalId ? 'id:' + s.parentLogicalId : s.parentFile
+    const owner = s.delegatedBy || s.parentLogicalId
+    const parent = owner ? 'id:' + owner : s.parentFile
     if (parent && parent !== keyOf(s) && remaining.has(parent)) {
       const arr = children.get(parent) ?? []
       arr.push(s)

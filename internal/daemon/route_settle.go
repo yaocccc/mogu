@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -26,7 +25,7 @@ type terminalKind uint8
 const (
 	persistTerminal terminalKind = iota
 	readPermit                   // failed send_attempting CAS with uncertain outcome
-	persistRequest               // acceptance preceding a known terminal request verdict
+	persistOutcome               // known verdict, possibly still awaiting acceptance
 )
 
 // Terminal evidence is independent of the native writer. Only retry the CAS,
@@ -39,18 +38,49 @@ type terminalWrite struct {
 }
 
 func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) error {
+	err := h.tryTerminal(j, state, receipt, reason)
+	if err != nil {
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, state: state, receipt: receipt, reason: reason})
+	} else if n := h.routes.notice; state == "failed" && n != nil && n.op == j.op.ID {
+		// A pending request already returned send_attempting. Report only
+		// its durable rejection, not a native turn or a plugin event.
+		h.routes.notice = nil
+		if n.delegatedAt != 0 && j.op.NotDelivered && j.op.State == state && j.op.Reason == reason && j.op.Receipt == receipt {
+			h.reportDelegation(n, j.op.State, j.op.Reason)
+		}
+	}
+	return err
+}
+
+// Read back a possibly committed write. The caller owns the retry, including
+// any request verdict or dispatch notification that still has to follow it.
+func (h *handle) tryTerminal(j *routeInput, state, receipt, reason string) error {
 	err := h.advance(j, state, receipt, reason)
 	if err == nil {
 		return nil
 	}
 	row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
-	if e == nil && (terminalOperation(row.State) || row.State == state && row.Reason == reason) {
-		j.op = row
-		h.notifyOperation(row)
-		return nil
+	if e != nil {
+		return err
 	}
-	h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, state: state, receipt: receipt, reason: reason})
-	return err
+	match := row.State == state && row.Reason == reason && row.Receipt == receipt
+	if state == "accepted" && j.op.State != "accepted" {
+		// The writer_closed commit and its first readback may both have lost
+		// their replies. Continue from the persisted state, never resend.
+		if j.op.State == "send_attempting" && row.State == "unknown" && row.Reason == "writer_closed" {
+			j.op = row
+			return h.advance(j, state, receipt, reason)
+		}
+		// A live ACK may have committed before detach, while unknown →
+		// accepted always carries terminal_unknown. Both require the exact turn.
+		match = row.State == state && row.Receipt == receipt && (row.Reason == "" || row.Reason == "terminal_unknown")
+	}
+	if !match && !terminalOperation(row.State) {
+		return err
+	}
+	j.op = row
+	h.notifyOperation(row)
+	return nil
 }
 
 type retryBackoff struct {
@@ -58,31 +88,23 @@ type retryBackoff struct {
 	retry <-chan time.Time
 }
 
-func (b *retryBackoff) retryChan() <-chan time.Time {
-	if b == nil {
-		return nil
-	}
-	return b.retry
-}
-
 func (b *retryBackoff) backoff(base, limit time.Duration) {
 	b.delay = min(max(base, b.delay*2), limit)
 	b.retry = time.After(b.delay)
 }
 
-// All outstanding writes share one retry. Drop the batch with its last
-// entry, before a readback can publish or defer the same operation again.
+// All outstanding writes share one retry timer.
 type terminalDebt struct {
 	writes map[string]terminalWrite
-	retryBackoff
+	retry  <-chan time.Time
 }
 
-func (d *terminalDebt) reading(id string) bool {
+func (d *terminalDebt) pending(id string, kind terminalKind) bool {
 	if d == nil {
 		return false
 	}
 	w, ok := d.writes[id]
-	return ok && w.kind == readPermit
+	return ok && w.kind == kind
 }
 
 func (d *terminalDebt) retryChan() <-chan time.Time {
@@ -95,19 +117,9 @@ func (d *terminalDebt) retryChan() <-chan time.Time {
 func (h *handle) deferReceipt(id string, d terminalWrite) {
 	r := &h.routes
 	if r.terminalDebt == nil {
-		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite)}
+		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite), retry: time.After(time.Second)}
 	}
 	r.terminalDebt.writes[id] = d
-	if r.terminalDebt.retry == nil {
-		r.terminalDebt.retry = time.After(time.Second)
-	}
-}
-
-func (r *routeState) removeTerminal(id string) {
-	delete(r.terminalDebt.writes, id)
-	if len(r.terminalDebt.writes) == 0 {
-		r.terminalDebt = nil
-	}
 }
 
 func (h *handle) retryTerminal() {
@@ -115,22 +127,20 @@ func (h *handle) retryTerminal() {
 	if batch == nil {
 		return
 	}
-	batch.retry = nil
-	for id, d := range batch.writes {
+	// Failed writes go into the next batch, never back into this tick.
+	h.routes.terminalDebt = nil
+	for _, d := range batch.writes {
 		switch d.kind {
-		case persistRequest:
-			h.routes.removeTerminal(id)
-			h.recordRequestOutcome(&routeInput{op: d.op}, d.outcome)
-		case readPermit:
-			h.routes.removeTerminal(id)
-			if j := h.routes.sending; j != nil && j.op.ID == id {
-				h.readFailedTransition(j)
-			}
+		case persistOutcome:
+			h.settleDispatch(&routeInput{op: d.op}, d.receipt, d.outcome)
 		case persistTerminal:
-			if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
-				h.routes.removeTerminal(id)
-			}
+			_ = h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason)
 		}
+	}
+	// Only the current send can own a permit. Its readback may publish,
+	// so retry all other writes first to keep outstanding debt visible.
+	if j := h.routes.sending; j != nil && batch.pending(j.op.ID, readPermit) {
+		h.readFailedTransition(j)
 	}
 	h.publish()
 	h.drainTailHistory()
@@ -195,39 +205,25 @@ func (h *handle) retryAccepted() {
 		return
 	}
 	j := routeInput{op: d.op}
-	if j.op.State != "accepted" {
-		reason := ""
-		if d.mode == lostReceipt && d.lateTurnReceipt {
-			reason = "terminal_unknown"
-		}
-		if err := h.advance(&j, "accepted", d.receipt.TurnID, reason); err != nil {
-			row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
-			if e == nil && terminalOperation(row.State) {
-				h.notifyOperation(row)
-				h.routes.acceptedDebt = nil
-				h.reconcileIdleTail()
-				h.publish()
-				return
-			}
-			if e != nil || row.State != "accepted" || row.Receipt != d.receipt.TurnID {
-				d.backoff(time.Second, 10*time.Second)
-				return
-			}
-			// A committed ACK recovered by readback bypassed notifyOperation.
-			h.recordUserSend(row.EvidenceAfter)
-			j.op = row
-		}
-		d.op = j.op
+	reason := ""
+	if d.mode == lostReceipt && d.lateTurnReceipt {
+		reason = "terminal_unknown"
+	}
+	if err := h.tryTerminal(&j, "accepted", d.receipt.TurnID, reason); err != nil {
+		d.backoff(time.Second, 10*time.Second)
+		return
 	}
 	// A saved early end can now check idle immediately.
 	h.routes.acceptedDebt = nil
-	if d.receipt.Disposition == driver.Handled {
+	switch {
+	case j.op.State != "accepted": // Readback found a terminal operation.
+	case d.receipt.Disposition == driver.Handled:
 		_ = h.writeTerminal(&j, "completed", "", "")
-	} else if d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
+	case d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key:
 		if j.op.Reason != "terminal_unknown" {
-			_ = h.writeTerminal(&j, "accepted", "", "terminal_unknown")
+			_ = h.writeTerminal(&j, "accepted", j.op.Receipt, "terminal_unknown")
 		}
-	} else {
+	default:
 		h.trackAccepted(j.op, d.receipt.TurnID)
 	}
 	h.reconcileIdleTail()
@@ -250,34 +246,6 @@ func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
 		h.settleRouteTurn(r.writer, turn, outcome)
 	}
 	return seen
-}
-
-// Terminal evidence can precede idle and receipt persistence.
-func (r *routeState) endedOperation(id string) bool {
-	return r.settle != nil && r.settle.operation == id
-}
-
-func (h *handle) currentRouteOperation(id string) bool {
-	if h.routes.endedOperation(id) {
-		return false
-	}
-	if j := h.routes.sending; j != nil && j.op.ID == id {
-		return true
-	}
-	if h.routes.hasRequest(id) {
-		return true
-	}
-	_, found := h.operationTurn(id)
-	return found
-}
-
-func (h *handle) operationTurn(id string) (string, bool) {
-	for turn, ops := range h.routes.turns {
-		if slices.ContainsFunc(ops, func(op catalog.Operation) bool { return op.ID == id }) {
-			return turn, true
-		}
-	}
-	return "", false
 }
 
 // For unkeyed terminal notifications require the same owned generation,
@@ -313,11 +281,10 @@ func (h *handle) beginRouteSettlement(w *execution.Session, outcome driver.TurnO
 	if r.settle != nil {
 		return // a second terminal event cannot change the first outcome
 	}
-	p := &routeSettlement{w: w, epoch: r.epoch, outcome: outcome}
-	if ops := r.turns[""]; len(ops) != 0 {
-		p.operation = ops[0].ID
-	}
-	if (p.operation != "" && outcome != driver.TurnCompleted || r.stopping) && w.ExecutionPolicy().WaitForAbort {
+	// Only a tracked unkeyed turn can start settlement. Pin its primary
+	// across the asynchronous idle check.
+	p := &routeSettlement{w: w, epoch: r.epoch, operation: r.turns[""][0].ID, outcome: outcome}
+	if (outcome != driver.TurnCompleted || r.stopping) && w.ExecutionPolicy().WaitForAbort {
 		primary, _, found := h.s.primaryFileInstance()
 		p.waitForAbort = found && primary.ID == r.writerInstance
 	}
@@ -352,14 +319,12 @@ func (h *handle) probeRouteSettlement() {
 				return
 			}
 			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() ||
-				p.waitForAbort && h.routes.stopping || p.operation == "" && h.busy() {
+				p.waitForAbort && h.routes.stopping {
 				again()
 				return
 			}
 			h.routes.settle = nil
-			if p.operation == "" {
-				h.drainTailHistory()
-			} else if ops := h.routes.turns[""]; len(ops) > 0 && ops[0].ID == p.operation {
+			if ops := h.routes.turns[""]; len(ops) > 0 && ops[0].ID == p.operation {
 				h.finishRouteOps("", p.outcome)
 			}
 		})

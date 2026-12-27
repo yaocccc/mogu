@@ -23,9 +23,9 @@ type client struct {
 	token, id string
 }
 
-func listen(t *testing.T, tool ...mcp.Tool) *mcp.Service {
+func listen(t *testing.T) *mcp.Service {
 	t.Helper()
-	s, err := mcp.Listen(tool...)
+	s, err := mcp.Listen()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,9 +33,9 @@ func listen(t *testing.T, tool ...mcp.Tool) *mcp.Service {
 	return s
 }
 
-func issue(t *testing.T, s *mcp.Service, session string) client {
+func issue(t *testing.T, s *mcp.Service, session string, tools ...mcp.Tool) client {
 	t.Helper()
-	token, err := s.Issue(session)
+	token, err := s.Issue(session, tools...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,10 +147,28 @@ func TestLoopbackAuth(t *testing.T) {
 	send(t, c.request(t, strings.Repeat(" ", 1<<20+1)), 413)
 }
 
+func TestGrantSpecificTools(t *testing.T) {
+	s := listen(t)
+	tool := mcp.NewTool("test", "Test", nil, func(string) mcp.Handler[struct{}] {
+		return func(context.Context, mcp.Call, struct{}) (mcp.Result, error) {
+			return mcp.Result{Text: "grant only"}, nil
+		}
+	})
+	parent := issue(t, s, "parent", tool)
+	child := issue(t, s, "child")
+	parent.initialize(t)
+	child.initialize(t)
+	contains(t, send(t, parent.request(t, callRPC), 200), "grant only")
+	contains(t, send(t, child.request(t, callRPC), 200), `"error":`)
+	s.Revoke("parent")
+	send(t, parent.request(t, callRPC), 401)
+}
+
 func TestIssueWhileRevoking(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	binds := 0
-	s := listen(t, mcp.NewTool("test", "Test", nil, func(string) mcp.Handler[struct{}] {
+	s := listen(t)
+	tool := mcp.NewTool("test", "Test", nil, func(string) mcp.Handler[struct{}] {
 		binds++
 		if binds == 1 {
 			close(started)
@@ -161,10 +179,10 @@ func TestIssueWhileRevoking(t *testing.T) {
 			}
 		}
 		return nil
-	}))
+	})
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.Issue("alpha")
+		_, err := s.Issue("alpha", tool)
 		done <- err
 	}()
 	select {
@@ -178,15 +196,15 @@ func TestIssueWhileRevoking(t *testing.T) {
 		t.Error("published a credential after revocation during binding")
 		s.Revoke("alpha")
 	}
-	fresh := issue(t, s, "alpha")
-	if _, err := s.Issue("alpha"); err == nil {
+	fresh := issue(t, s, "alpha", tool)
+	if _, err := s.Issue("alpha", tool); err == nil {
 		t.Fatal("accepted duplicate session")
 	}
 	fresh.initialize(t)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Issue("beta"); err == nil {
+	if _, err := s.Issue("beta", tool); err == nil {
 		t.Fatal("issued after close")
 	}
 	if binds != 2 {
@@ -200,15 +218,15 @@ func TestProtocolSessions(t *testing.T) {
 			return mcp.Result{Text: c.Session}, nil
 		}
 	})
-	s := listen(t, tool)
-	a, b := issue(t, s, "alpha"), issue(t, s, "beta")
+	s := listen(t)
+	a, b := issue(t, s, "alpha", tool), issue(t, s, "beta", tool)
 	a.initialize(t)
 	b.id = a.id
 	send(t, b.request(t, callRPC), 404)
 	contains(t, send(t, a.request(t, callRPC), 200), `"text":"alpha"`)
 	s.Revoke("alpha")
 	s.Revoke("alpha")
-	fresh := issue(t, s, "alpha")
+	fresh := issue(t, s, "alpha", tool)
 	send(t, a.request(t, callRPC), 401)
 	fresh.id = a.id
 	send(t, fresh.request(t, callRPC), 404)
@@ -241,8 +259,8 @@ func TestCancelTool(t *testing.T) {
 					return mcp.Result{}, ctx.Err()
 				}
 			})
-			s := listen(t, tool)
-			c := issue(t, s, "alpha")
+			s := listen(t)
+			c := issue(t, s, "alpha", tool)
 			var r *http.Request
 			if action == "modern disconnect" {
 				r = c.modern(t, "tools/call")
@@ -284,7 +302,7 @@ func TestCancelTool(t *testing.T) {
 				if err := s.Close(); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := s.Issue("beta"); err == nil {
+				if _, err := s.Issue("beta", tool); err == nil {
 					t.Fatal("issued after close")
 				}
 			}

@@ -225,6 +225,11 @@ func configureBackends(cfg *Config) (*driver.Registry, error) {
 			return nil, errors.New("backend override: not an enabled instance")
 		}
 	}
+	for name, p := range cfg.Delegates {
+		if _, ok := registry.Lookup(p.Backend); !ok {
+			return nil, fmt.Errorf("delegates.%s.backend: not an enabled instance", name)
+		}
+	}
 	return registry, nil
 }
 
@@ -322,7 +327,7 @@ type BackendCheck struct {
 // CheckBackends resolves enabled backends without opening a catalog. The
 // adapter constructors only check paths and build in-memory driver values.
 func CheckBackends(file FileConfig) ([]BackendCheck, error) {
-	cfg := Config{BackendConfigs: file.Backends, AutoBackends: true}
+	cfg := Config{BackendConfigs: file.Backends, AutoBackends: true, Delegates: file.Delegates}
 	registry, err := configureBackends(&cfg)
 	if err != nil {
 		return nil, err
