@@ -21,7 +21,7 @@ import (
 func settlementPeer(t *testing.T, mode string) (*rig, *binding) {
 	t.Helper()
 	r := setup(t)
-	if mode == "systemError" || mode == "systemErrorOnly" || mode == "failedACK" {
+	if mode == "systemError" || mode == "systemErrorOnly" || mode == "preAckError" || mode == "failedACK" {
 		r.config(t, `{"failTurn":true}`)
 	}
 	wrapper := fmt.Sprintf(`#!/usr/bin/env python3
@@ -36,6 +36,8 @@ class Wire:
         result = frame.get('result', {})
         method = frame.get('method')
         def emit(f): print(json.dumps(f), file=sys.__stdout__, flush=True)
+        if mode == 'compactConflict' and method == 'turn/completed':
+            frame['params']['turn']['error'] = dict(message='inconsistent')
         if 'turn' in result:
             if not self.previous:
                 self.ack = frame
@@ -50,19 +52,20 @@ class Wire:
         if self.ack and method == 'turn/completed':
             ack, self.ack, self.previous = self.ack, None, frame
             p = frame['params']
-            if mode in ('early', 'earlyExit', 'conflictingACK', 'wrongACK'):
+            if mode in ('early', 'earlyExit', 'conflictingACK', 'wrongACK', 'wrongStatus'):
                 emit(frame)
                 emit(frame)
                 if mode == 'conflictingACK': ack['result']['turnId'] = 'different'
                 if mode == 'wrongACK': ack['result']['turn']['id'] = 'different'
+                if mode == 'wrongStatus': ack['result']['turn']['status'] = 'failed'
             elif mode in ('liveError', 'readError', 'readFailed', 'earlyError'):
                 if mode in ('liveError', 'earlyError'): p['turn']['error'] = dict(message='not a success')
                 emit(frame)
-            elif mode in ('systemError', 'systemErrorOnly'):
+            elif mode in ('systemError', 'systemErrorOnly', 'preAckError'):
                 if mode == 'systemErrorOnly': emit(ack)
                 emit(dict(method='thread/status/changed', params=dict(threadId=p['threadId'], status=dict(type='systemError'))))
                 if mode == 'systemErrorOnly': return
-                emit(frame)
+                if mode != 'preAckError': emit(frame)
             else:
                 if mode == 'wrongThread': emit(dict(frame, params=dict(p, threadId='other')))
                 if mode == 'wrongTurn': emit(dict(frame, params=dict(p, turn=dict(p['turn'], id='other'))))
@@ -75,13 +78,20 @@ class Wire:
             if mode == 'lateExit':
                 emit(self.previous)
                 sys.exit(0)
-            if mode in ('systemError', 'systemErrorOnly'): thread['status'] = dict(type='systemError')
+            if mode in ('systemError', 'systemErrorOnly', 'preAckError'): thread['status'] = dict(type='systemError')
             if mode == 'wrongSession': thread['sessionId'] = 'other'
             if thread.get('turns'):
                 last = thread['turns'][-1]
                 if mode == 'wrongThread': thread['id'] = 'other'
                 if mode == 'wrongTurn': last['id'] = 'other'
                 if mode in ('inProgress', 'failed'): last['status'] = mode
+                if mode == 'queuedConflict':
+                    # The pump must retain this read even if it drains the
+                    # matching notification first and the peer then exits.
+                    last['status'] = 'failed'
+                    emit(self.previous)
+                    emit(frame)
+                    sys.exit(0)
                 if mode == 'readFailed': last['status'] = 'failed'
                 if mode == 'readError': last['error'] = dict(message='not a success')
         emit(frame)
@@ -143,14 +153,14 @@ func TestStartSettlement(t *testing.T) {
 }
 
 func TestTerminalReadbackBoundary(t *testing.T) {
-	for _, mode := range []string{"lateExit", "systemErrorOnly"} {
+	for _, mode := range []string{"lateExit", "systemErrorOnly", "preAckError"} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := settlementPeer(t, mode)
 			rec, err := b.Send(t.Context(), input("one turn"))
 			require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, err)
 			end := waitKind(t, b, driver.TurnEnded)
 			want := driver.TurnCompleted
-			if mode == "systemErrorOnly" {
+			if mode == "systemErrorOnly" || mode == "preAckError" {
 				want = driver.TurnFailed
 				idle, err := b.ConfirmIdle(t.Context())
 				require.That(t, err == nil && !idle, err)
@@ -161,7 +171,7 @@ func TestTerminalReadbackBoundary(t *testing.T) {
 }
 
 func TestConflictingTurnEvidence(t *testing.T) {
-	for _, mode := range []string{"liveError", "earlyError", "readFailed", "readError"} {
+	for _, mode := range []string{"liveError", "earlyError", "readFailed", "readError", "queuedConflict"} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := settlementPeer(t, mode)
 			rec, err := b.Send(t.Context(), input("one turn"))
@@ -170,6 +180,27 @@ func TestConflictingTurnEvidence(t *testing.T) {
 			require.That(t, end.TurnID == rec.TurnID && end.Outcome == driver.NoTurnEvidence && r.count(t, "turn/start") == 1, end.Outcome)
 		})
 	}
+}
+
+func TestConflictingCompactionOutcome(t *testing.T) {
+	r, b := settlementPeer(t, "compactConflict")
+	err := b.CompactWritten(t.Context(), "", nil)
+	require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
+	require.That(t, waitKind(t, b, driver.TurnEnded).Outcome == driver.NoTurnEvidence)
+	next, err := b.Send(t.Context(), input("not admitted"))
+	require.That(t, err != nil && next.State == driver.NotWritten, next, err)
+	require.That(t, r.count(t, "thread/compact/start") == 1 && r.count(t, "turn/start") == 0)
+}
+
+func TestRejectsUnsolicitedTurnReplay(t *testing.T) {
+	r, b := openConfigured(t, `{"announcePrior":true,"repeatTerminal":true}`)
+	rec, err := b.Send(t.Context(), input("new request"))
+	require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && rec.State == driver.Unknown && rec.TurnID == "", rec, err)
+	require.NoError(t, b.Close())
+	for ev := range b.Events() {
+		require.That(t, ev.Kind != driver.TurnEnded && ev.Kind != driver.HistoryStable, ev.Kind)
+	}
+	require.That(t, r.count(t, "turn/start") == 1)
 }
 
 func TestStartSettlementRequiresProof(t *testing.T) {
@@ -198,7 +229,7 @@ func TestStartSettlementRequiresProof(t *testing.T) {
 }
 
 func TestStartSettlementConflicts(t *testing.T) {
-	for _, mode := range []string{"conflictingACK", "wrongACK", "reusedACK"} {
+	for _, mode := range []string{"conflictingACK", "wrongACK", "reusedACK", "wrongStatus"} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := settlementPeer(t, mode)
 			starts := 1

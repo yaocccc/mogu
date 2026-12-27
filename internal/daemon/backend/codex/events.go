@@ -408,8 +408,12 @@ func (b *binding) event(ev rpc.Event) bool {
 		// the active turn only; the status proves neither outcome nor idle.
 		if p.Status.Type == "systemError" {
 			b.mu.Lock()
-			if b.active != "" && b.pendingEnd == nil && b.compact == nil {
-				b.pendingEnd = &turnEnd{turn: b.active, needProof: true}
+			if b.pendingEnd == nil && b.compact == nil {
+				if b.active != "" {
+					b.pendingEnd = &turnEnd{turn: b.active, needProof: true}
+				} else if b.sending && b.candidate == "" {
+					b.startError = true // wait for the ACK to supply the key
+				}
 			}
 			b.mu.Unlock()
 		}
@@ -451,6 +455,15 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 	}
 	current := b.active == turn
+	// An unsolicited native run cannot own a future start. Never promote
+	// it to active or project it, but retain its ID just like resume history.
+	if !current && !b.sending && (ev.Method == "turn/started" || ev.Method == "turn/completed") && b.settled[turn] == "" {
+		if len(b.settled) >= maxTurnIDs {
+			b.mu.Unlock()
+			return false
+		}
+		maputil.Put(&b.settled, turn, "prior")
+	}
 	b.mu.Unlock()
 	if !current {
 		return true
@@ -715,6 +728,11 @@ func (b *binding) handleTurnCompleted(end turnEnd, compact *compactTurn) bool {
 	}
 	if hint := b.pendingEnd; hint != nil && hint.turn == turn {
 		end.conflict = end.conflict || hint.conflict || hint.status != "" && hint.status != status
+		// A real notification can arrive while the hint is being checked.
+		// Never erase an authenticated contradiction by reading again at EOF.
+		if hint.proof != nil && hint.proof.present {
+			end.proof = hint.proof
+		}
 	}
 	maputil.Put(&b.settled, turn, status)
 	// Local ends are not counted by the notification drain fence. Reserve
@@ -760,10 +778,10 @@ func (b *binding) handleTurnCompleted(end turnEnd, compact *compactTurn) bool {
 	}
 	if compact != nil {
 		switch {
+		case e.Outcome == driver.NoTurnEvidence || e.Outcome == driver.TurnCompleted && !compact.itemDone:
+			compact.result <- driver.ErrDeliveryUnknown
 		case e.Outcome != driver.TurnCompleted:
 			compact.result <- errors.New("Codex compaction " + string(e.Outcome))
-		case !compact.itemDone:
-			compact.result <- driver.ErrDeliveryUnknown
 		default:
 			compact.result <- nil
 		}

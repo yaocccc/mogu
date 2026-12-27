@@ -235,6 +235,10 @@ def finish(t, turn, status='completed', compact=False):
         item_event(t, turn, msg)
     turn['status'] = status
     t['status'] = dict(type='idle')
+    if status == 'failed' and cfg().get('stickyError'):
+        t['status'] = dict(type='systemError')
+        t['_processLocalRun'] = True
+        note('thread/status/changed', threadId=t['id'], status=t['status'])
     t['updatedAt'] = now() // 1000
     save(t)
     if cfg().get('withholdTerminal'):
@@ -666,6 +670,11 @@ def handle(frame):
         ack(i)
         return note('thread/deleted', threadId=tid)
     if m == 'thread/read':
+        if conf.get('announcePrior') and tid in loaded and not t['turns']:
+            prior = dict(id=uid(), status='inProgress', items=[], itemsView='full')
+            t['turns'].append(prior)
+            note('turn/started', threadId=tid, turn=prior)
+            finish(t, prior)
         while (HOME / 'hold-read').exists():
             time.sleep(0.01)
         if tid in background and (mode := conf.get('finishCommand')):

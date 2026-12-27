@@ -27,6 +27,7 @@ type binding struct {
 	mu                           sync.Mutex
 	closeMu                      sync.Mutex
 	closed, sending, unknown     bool
+	startError                   bool // thread error seen before the start supplied a turn ID
 	compact                      *compactTurn
 	active, ended, model, effort string
 	candidate                    string             // observed start, retained through completion until the ACK
@@ -414,7 +415,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.model, b.effort = in.Model, in.Thinking
 	}
 	b.operation, b.endedBeforeSend = in.OperationID, b.ended
-	b.sending, b.candidate = true, active
+	b.sending, b.candidate, b.startError = true, active, false
 	ackCtx, stopAck := context.WithCancel(ctx)
 	b.ackCtx = ackCtx
 	b.ackBase = time.Now().Add(b.ackWait)
@@ -476,14 +477,17 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.unknown = true
 	} else if r.State == driver.Accepted && b.ended != r.TurnID {
 		b.active = r.TurnID
-		if method == "turn/start" && (notified || terminalStatus(res.Turn.Status)) {
-			if !notified {
+		if method == "turn/start" {
+			switch {
+			case notified:
+				b.pendingEnd = &end
+			case terminalStatus(res.Turn.Status):
 				end = res.Turn.end()
 				end.needProof = true
-			} else if terminalStatus(res.Turn.Status) && (res.Turn.Status != end.status || res.Turn.end().conflict) {
-				end.conflict = true
+				b.pendingEnd = &end
+			case b.startError:
+				b.pendingEnd = &turnEnd{turn: r.TurnID, needProof: true}
 			}
-			b.pendingEnd = &end
 		}
 	}
 	if b.pendingEnd != nil {
@@ -504,6 +508,9 @@ func (b *binding) matchesStart(r driver.Receipt, ack turnHeader, notified bool) 
 	case driver.Rejected:
 		return b.candidate == "" && len(b.early) == 0
 	case driver.Accepted:
+		if notified && terminalStatus(ack.Status) && (b.early[r.TurnID].status != ack.Status || ack.end().conflict) {
+			return false
+		}
 		if b.candidate != "" {
 			ended := b.settled[r.TurnID]
 			return b.candidate == r.TurnID && (ended == "" || !terminalStatus(ack.Status) || ended == ack.Status && !ack.end().conflict)

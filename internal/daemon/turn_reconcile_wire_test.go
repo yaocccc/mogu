@@ -41,6 +41,30 @@ func TestColdDiscoveredCodexSubmit(t *testing.T) {
 	e.await(t, "first", "completed")
 }
 
+func TestStickyThreadErrorRecovery(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	cfg := filepath.Join(e.cxHome, "fixture.json")
+	writeJSON(t, cfg, map[string]any{"failTurn": true, "stickyError": true})
+	first := localInput(m, e.cx, "failed", "first")
+	require.That(t, e.local(first).State == "accepted")
+	op := e.await(t, first.OperationID, "failed")
+	require.That(t, op.Reason == "turn_failed" && !op.NotDelivered && op.NativeReceipt != "", op)
+	epoch := e.w.snapshot(m.Session).Meta.BindingEpoch
+	blocked := e.local(localInput(m, e.cx, "blocked", "not sent"))
+	require.That(t, blocked.State == "failed" && blocked.Reason == "not_accepted" && blocked.NotDelivered && blocked.NativeReceipt == "", blocked)
+	e.w.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session})
+	require.That(t, e.cxCount(t, "turn/start") == 1, "admitted before idle")
+
+	// Only an explicit user decision can retire the unverified writer. It
+	// neither replays the failed operation nor authorizes an automatic send.
+	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session, Force: true, BindingEpoch: &epoch}, nil)
+	writeJSON(t, cfg, map[string]any{})
+	require.That(t, e.local(first) == op)
+	e.submitCompleted(t, m.Session, e.cx, "next", "explicit next")
+	require.That(t, e.w.snapshot(m.Session).Meta.BindingEpoch != epoch && e.cxCount(t, "turn/start") == 2, "unexpected writer or replay")
+}
+
 func TestUnrecordableTurnReceipt(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
