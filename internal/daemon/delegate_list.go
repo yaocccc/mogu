@@ -51,6 +51,8 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 	}
 	out := subagentList{Subagents: make([]subagentInfo, len(children))}
 	identities := s.backendIdentities()
+	type catalogKey struct{ instance, cwd string }
+	directories := make(map[catalogKey]routeDirectory)
 	for n, child := range children {
 		op, err := s.index.LastDelegation(ctx, child.ID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -106,8 +108,13 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 		// Resolve only confirmed settings against this owner's read-only catalog.
 		if row.Model == "" {
 			route, _, err := s.confirmedAgentSettings(ctx, child.ID, ref.Key)
-			if err == nil {
-				dir, _ := s.catalogFor(ctx, child.CWD, "", nil, source)
+			if err == nil && route != "" {
+				key := catalogKey{source, child.CWD}
+				dir, ok := directories[key]
+				if !ok {
+					dir, _ = s.catalogFor(ctx, child.CWD, "", nil, source)
+					directories[key] = dir
+				}
 				model, _ := findInRoutes(dir.rows, route, "")
 				row.Model = model.Model
 			}

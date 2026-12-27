@@ -119,6 +119,14 @@ func TestDelegateListCold(t *testing.T) {
 	}
 
 	s.byLogical = nil
+	// An unpublished handle remains discoverable even when its actor stops.
+	s.handles = map[string]*handle{h.id: h}
+	close(h.done)
+	fallback, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(fallback.Subagents) == 1, fallback, err)
+	row := fallback.Subagents[0]
+	require.That(t, row.Status == proto.StatusWorking && row.Model == "cold-model" && row.LastDispatch != nil && row.LastDispatch.Summary == "", row)
+	s.handles = nil
 	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "refused", LogicalID: child.ID, Delegated: true, Intent: "next", Route: "user"}, []byte("refused"))
 	require.NoError(t, err)
 	_, err = idx.AdvanceOperation(ctx, "refused", "registered", "failed", "", "busy")
@@ -129,6 +137,60 @@ func TestDelegateListCold(t *testing.T) {
 	require.That(t, last != nil && last.OperationID == "refused" && last.State == "failed" && last.Reason == "busy", last)
 	got := string(marshal(last))
 	require.That(t, strings.Contains(got, `"notDelivered":true`), got)
+}
+
+type delegateCatalogReader struct {
+	delegateReader
+	ns    string
+	calls map[string]int
+}
+
+func (d *delegateCatalogReader) Namespace() string { return d.ns }
+func (d *delegateCatalogReader) Models(_ context.Context, cwd string) ([]driver.RouteModel, error) {
+	d.calls[cwd]++
+	return []driver.RouteModel{{Model: driver.Model{ID: "one"}}, {Model: driver.Model{ID: "two"}}}, nil
+}
+
+func TestDelegateListColdCatalog(t *testing.T) {
+	ctx := t.Context()
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	parent, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "test", ID: "p"}, CWD: "/project"})
+	require.NoError(t, err)
+	main := &delegateCatalogReader{ns: "test", calls: map[string]int{}}
+	other := &delegateCatalogReader{ns: "other", calls: map[string]int{}}
+	reg, err := driver.NewRegistry(
+		driver.Instance{ID: "main", Kind: "fake", Driver: main, Health: driver.Ready},
+		driver.Instance{ID: "other", Kind: "fake", Driver: other, Health: driver.Ready},
+	)
+	require.NoError(t, err)
+	s := &Server{ctx: ctx, index: idx, backends: reg}
+	want := map[string]string{}
+	for _, tc := range []struct{ id, instance, cwd, model string }{
+		{"a", "main", "/project", "one"},
+		{"b", "main", "/project", "two"},
+		{"c", "main", "/elsewhere", "one"},
+		{"d", "other", "/project", "two"},
+	} {
+		i, _ := reg.Lookup(tc.instance)
+		key := driver.NativeKey{Kind: i.Kind, Namespace: i.Driver.Namespace(), ID: tc.id}
+		child, err := idx.BeginCreate(ctx, catalog.Intent{OperationID: tc.id, Instance: tc.instance, Kind: key.Kind, Namespace: key.Namespace, CWD: tc.cwd, DelegatedBy: parent.ID})
+		require.NoError(t, err)
+		_, err = idx.CommitCreate(ctx, tc.id, tc.instance, driver.Metadata{Key: key, CWD: tc.cwd})
+		require.NoError(t, err)
+		require.NoError(t, idx.FenceSettings(ctx, child.ID, key))
+		require.NoError(t, idx.ConfirmSettings(ctx, child.ID, key, actualRoute(i, "", tc.model), ""))
+		want[child.ID] = tc.model
+	}
+	for call := 1; call <= 2; call++ {
+		list, err := s.listSubagents(ctx, parent.ID)
+		require.That(t, err == nil && len(list.Subagents) == len(want), list, err)
+		for _, row := range list.Subagents {
+			require.That(t, row.Model == want[row.LogicalID], row)
+		}
+		require.That(t, main.calls["/project"] == call && main.calls["/elsewhere"] == call && other.calls["/project"] == call, call, main.calls, other.calls)
+	}
 }
 
 func TestDelegateListColdPi(t *testing.T) {
