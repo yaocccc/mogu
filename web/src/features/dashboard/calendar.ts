@@ -1,5 +1,4 @@
-import { baseName } from '@/lib/format'
-import type { ActivityCount, ActivityTotals, ActivityWindow, Dashboard, DashboardStats } from '@/protocol/types'
+import type { ActivityTotals, ActivityWindow, Dashboard, DashboardStats } from '@/protocol/types'
 
 /**
  * Pure helpers of the dashboard: the daemon's activity window on a calendar,
@@ -131,14 +130,6 @@ export function activityGrid(w: ActivityWindow, capacity = Infinity): ActivityCe
   }))
 }
 
-/** weeklyCounts are the last seven days ending today, with their days. */
-export function weeklyCounts(w: ActivityWindow): { day: string; count: number }[] | null {
-  if (w.todayIndex < 6 || w.todayIndex >= w.counts.length) return null
-  const out = []
-  for (let i = w.todayIndex - 6; i <= w.todayIndex; i++) out.push({ day: addDays(w.start, i), count: Math.max(0, Number(w.counts[i] ?? 0) || 0) })
-  return out
-}
-
 /**
  * totalsForWeeks are the unique sessions and projects of the newest `weeks`
  * weeks. byWeeks is cumulative (entry i covers the newest i+1 weeks), so
@@ -164,13 +155,6 @@ export function dashboardNumber(n: number): string {
   return n.toPrecision(3)
 }
 
-/** share is a percentage of a total: "42%", "<1%" for a small nonzero part. */
-export function share(n: number, total: number): string {
-  if (!(total > 0)) return '—'
-  const pct = `${Math.round((100 * n) / total)}%`
-  return pct === '0%' && n > 0 ? '<1%' : pct
-}
-
 // Token field bits of DashboardStats.tokenKnown.
 export const TOKEN_INPUT = 1
 export const TOKEN_OUTPUT = 2
@@ -179,57 +163,4 @@ export const TOKEN_CACHE_READ = 4
 /** tokenValue is the amount when its bit is known, else "—". */
 export function tokenValue(s: DashboardStats, n: number, bit: number): string {
   return (Number(s.tokenKnown) & bit) !== 0 ? dashboardNumber(n) : '—'
-}
-
-// ---- projects ----
-
-interface Share extends ActivityCount {
-  share: string
-}
-
-export interface ProjectRow extends Share {
-  other: boolean
-}
-
-function withShares<T extends Share>(rows: T[], tail: ActivityCount[], other: T) {
-  if (tail.length) {
-    other.count = tail.reduce((sum, x) => sum + Math.max(0, x.count), 0)
-    rows.push(other)
-  }
-  const total = rows.reduce((sum, x) => sum + x.count, 0)
-  for (const r of rows) r.share = share(r.count, total)
-  return rows
-}
-
-/**
- * projectRows are the four busiest projects plus "Other". Names are base
- * names unless two of them collide, then the full path.
- */
-export function projectRows(counts: ActivityCount[] | undefined, otherLabel: string): ProjectRow[] {
-  const list = counts ?? []
-  const top = list.slice(0, 4)
-  const rows = top.map(({ name, count }) => {
-    const base = baseName(name)
-    const collides = top.some(peer => peer.name !== name && baseName(peer.name) === base)
-    return { name: collides ? name : base, count: Math.max(0, count), share: '', other: false }
-  })
-  return withShares(rows, list.slice(4), { name: otherLabel, count: 0, share: '', other: true })
-}
-
-export interface ModelSegment extends Share {
-  /** 0–3: accent strength by name order; -1: Other. */
-  tone: number
-}
-
-/**
- * modelSegments ranks models by responses: at most four segments, the last
- * being "Other" when more models exist. Tones follow the name order so an
- * unchanged set of models keeps its colours.
- */
-export function modelSegments(models: ActivityCount[] | undefined, otherLabel: string): ModelSegment[] {
-  const list = models ?? []
-  const head = (list.length > 4 ? list.slice(0, 3) : list.slice()).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-  const rows = head.map(({ name, count }, tone) => ({ name, count: Math.max(0, count), share: '', tone }))
-  withShares(rows, list.slice(head.length), { name: otherLabel, count: 0, share: '', tone: -1 })
-  return rows.every(r => r.count === 0) ? [] : rows.sort((a, b) => b.count - a.count)
 }

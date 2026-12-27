@@ -69,19 +69,19 @@ describe('dashboard subscription', () => {
     expect(count(Methods.DashboardSubscribe)).toBe(2)
   })
 
-  it('keeps plugin cards live when every history widget is hidden', async () => {
+  it('keeps plugin cards live when the overview is hidden', async () => {
     const { state, layout, reply, sock, pending, count } = await setup()
     for (const id of layout.HISTORY_WIDGETS) layout.toggleWidget(id)
     state.setVisible(true)
     expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
-    layout.toggleWidget('activity')
+    layout.toggleWidget('overview')
     await flush()
     expect(count(Methods.DashboardSubscribe)).toBe(1)
     await reply(Methods.DashboardSubscribe, snap(1))
     expect(count(Methods.DashboardSubscribe)).toBe(2)
     expect(pending(Methods.DashboardSubscribe)?.params).toEqual({})
     await reply(Methods.DashboardSubscribe, snap(1))
-    layout.toggleWidget('activity')
+    layout.toggleWidget('overview')
     await flush()
     expect(pending(Methods.DashboardSubscribe)?.params).toEqual({ passive: true })
     expect(count(Methods.DashboardUnsubscribe)).toBe(0)
@@ -127,12 +127,12 @@ describe('dashboard subscription', () => {
     await fail(Methods.DashboardSubscribe, Codes.Unavailable)
     expect(state.dash.active).toBe(false)
     expect(count(Methods.DashboardSubscribe)).toBe(1)
-    layout.toggleWidget('activity')
+    layout.toggleWidget('overview')
     await flush()
     expect(count(Methods.DashboardSubscribe)).toBe(2)
     expect(pending(Methods.DashboardSubscribe)?.params).toEqual({})
     await reply(Methods.DashboardSubscribe, snap(1))
-    layout.toggleWidget('activity')
+    layout.toggleWidget('overview')
     await flush()
     expect(count(Methods.DashboardUnsubscribe)).toBe(1)
   })
@@ -164,25 +164,4 @@ describe('dashboard subscription', () => {
   })
 
 
-})
-
-describe('worktree card', () => {
-  it('reads fs.git with line counts, throttles and drops replies for another directory', async () => {
-    const { state, reply, pending, count } = await setup()
-    state.refreshGit('/p', true, 1000)
-    const f = pending(Methods.FSGit)!
-    expect(f.params).toEqual({ cwd: '/p', withLines: true })
-    await reply(Methods.FSGit, { git: { branch: 'main', changedFiles: 2, linesKnown: true, addedLines: 3, deletedLines: 1 } })
-    expect(state.dash.git?.branch).toBe('main')
-    state.refreshGit('/p', false, 2000) // within five seconds
-    expect(count(Methods.FSGit)).toBe(1)
-    state.refreshGit('/p', false, 7000)
-    expect(count(Methods.FSGit)).toBe(2)
-    state.refreshGit('/q', false, 7100) // another directory: old reply dropped
-    await reply(Methods.FSGit, { git: { branch: 'old' } })
-    expect(state.dash.git).toBeNull()
-    await reply(Methods.FSGit, {})
-    expect(state.dash.gitReady).toBe(true)
-    expect(state.dash.git).toBeNull()
-  })
 })

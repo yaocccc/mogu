@@ -6,13 +6,10 @@ import {
   addDays,
   dashboardNumber,
   heatmapWeeks,
-  modelSegments,
-  projectRows,
   statsOf,
   tokenValue,
   totalsForWeeks,
   validWindow,
-  weeklyCounts,
   windowToday,
   zonedDay,
 } from './calendar'
@@ -82,14 +79,10 @@ describe('activity calendar', () => {
     expect(grid[5][1].future).toBe(true)
   })
 
-  it('rejects malformed windows and reads the last seven days', () => {
+  it('rejects malformed windows and handles year boundaries', () => {
     expect(validWindow(win({ start: '2026-02-30' }))).toBe(false)
     expect(validWindow(win({ todayIndex: 7, counts: new Array(7).fill(0) }))).toBe(false)
     expect(validWindow(win())).toBe(true)
-    const days = weeklyCounts(win())!
-    expect(days.map((d) => d.count)).toEqual([0, 0, 0, 0, 0, 1, 9])
-    expect(days[6].day).toBe('2026-11-28')
-    expect(weeklyCounts(win({ todayIndex: 3 }))).toBeNull()
     expect(addDays('2026-12-31', 1)).toBe('2027-01-01')
   })
 
@@ -135,37 +128,5 @@ describe('widget data', () => {
     const s = stats({ input: 1500, output: 20, tokenKnown: 1 })
     expect(tokenValue(s, s.input, 1)).toBe('1.5K')
     expect(tokenValue(s, s.output, 2)).toBe('—')
-  })
-  it('ranks projects and models with an Other bucket', () => {
-    const rows = projectRows(
-      [
-        { name: '/a/web', count: 6 },
-        { name: '/b/web', count: 2 },
-        { name: '/c/api', count: 1 },
-        { name: '/d/cli', count: 1 },
-        { name: '/e/doc', count: 1 },
-        { name: '/f/x', count: 1 },
-      ],
-      'Other',
-    )
-    expect(rows.map((r) => r.name)).toEqual(['/a/web', '/b/web', 'api', 'cli', 'Other'])
-    expect(rows.map((r) => r.share)).toEqual(['50%', '17%', '8%', '8%', '17%'])
-    const segs = modelSegments(
-      [
-        { name: 'b', count: 5 },
-        { name: 'a', count: 3 },
-        { name: 'c', count: 1 },
-        { name: 'd', count: 1 },
-        { name: 'e', count: 1 },
-      ],
-      'Other',
-    )
-    expect(segs.map((s) => [s.name, s.tone])).toEqual([
-      ['b', 1],
-      ['a', 0],
-      ['Other', -1],
-      ['c', 2],
-    ])
-    expect(modelSegments([{ name: 'x', count: 0 }], 'Other')).toEqual([])
   })
 })

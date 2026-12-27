@@ -18,15 +18,20 @@ beforeEach(() => vi.useRealTimers())
 describe('dashboard preferences', () => {
   it('normalizes stored layouts: unknown and repeated ids dropped, missing widgets appended', async () => {
     const { layout } = await setup()
-    const l = layout.normalizeLayout([{ id: 'meter:demo', hidden: true }, { id: 'bogus' }, { id: 'meter:demo' }, { id: 'today' }])
-    expect(l.map((w) => w.id)).toEqual(['meter:demo', 'today', 'activity', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'keyboard-shortcuts'])
+    const l = layout.normalizeLayout([
+      { id: 'project-activity' }, { id: 'worktree' }, { id: 'meter:demo', hidden: true }, { id: 'bogus' },
+      { id: 'model-usage' }, { id: 'meter:demo' }, { id: 'today', hidden: true }, { id: 'weekly-activity' },
+      { id: 'activity' }, { id: 'token-usage' }, { id: 'overview', hidden: true },
+    ])
+    expect(l.map((w) => w.id)).toEqual(['meter:demo', 'overview', 'keyboard-shortcuts'])
     expect(l[0].hidden).toBe(true)
-    expect(layout.normalizeLayout('garbage')).toHaveLength(8)
+    expect(l[1].hidden).toBe(true)
+    expect(layout.normalizeLayout('garbage').map(w => w.id)).toEqual(['overview', 'keyboard-shortcuts'])
   })
 
   it('saves order, visibility and the welcome message, and reads them back', async () => {
     const { prefs, layout } = await setup()
-    layout.toggleWidget('today')
+    layout.toggleWidget('overview')
     layout.moveWidget('keyboard-shortcuts', -10)
     layout.setWelcome('Hello\nthere')
     expect(prefs.loadPref<{ id: string }[]>('dashboard', [])[0].id).toBe('keyboard-shortcuts')
@@ -34,12 +39,12 @@ describe('dashboard preferences', () => {
     layout.dashPrefs.welcome = null
     layout.loadDashboardPrefs()
     expect(layout.visibleWidgets()[0]).toBe('keyboard-shortcuts')
-    expect(layout.enabled('today')).toBe(false)
+    expect(layout.enabled('overview')).toBe(false)
     expect(layout.welcomeText(layout.dashPrefs.welcome)).toBe('Hello\nthere')
     expect(layout.welcomeText('   ')).toBe('')
     expect(layout.welcomeText(null)).toBe('A quiet place to work.')
     layout.resetDashboardPrefs()
-    expect(layout.enabled('today')).toBe(true)
+    expect(layout.enabled('overview')).toBe(true)
     expect(layout.dashPrefs.welcome).toBeNull()
   })
 
@@ -47,7 +52,7 @@ describe('dashboard preferences', () => {
     const { prefs, layout } = await setup()
     const { daemon } = await import('@/stores/daemon')
     const { info } = await import('../../../tests/helpers')
-    prefs.savePref('dashboard', [{ id: 'today' }, { id: 'meter:build', hidden: true }, { id: 'meter:demo', hidden: true }, { id: 'activity' }, { id: 'card:other.work', hidden: true }])
+    prefs.savePref('dashboard', [{ id: 'overview' }, { id: 'meter:build', hidden: true }, { id: 'meter:demo', hidden: true }, { id: 'keyboard-shortcuts' }, { id: 'card:other.work', hidden: true }])
     layout.loadDashboardPrefs()
     const pluginWidgets = [
       { kind: 'meter', id: 'build', title: 'Build' },
@@ -60,8 +65,8 @@ describe('dashboard preferences', () => {
     ]
     daemon.info = info({ pluginWidgets })
     const ids = () => layout.activeLayout.value.map(row => row.id)
-    expect(ids().slice(0, 4)).toEqual(['today', 'meter:build', 'meter:demo', 'activity'])
-    expect(ids().length).toBe(11)
+    expect(ids().slice(0, 4)).toEqual(['overview', 'meter:build', 'meter:demo', 'keyboard-shortcuts'])
+    expect(ids().length).toBe(5)
     expect(ids().at(-1)).toBe('card:todo.tasks')
     expect(layout.enabled('meter:build')).toBe(false)
     expect(layout.enabled('meter:demo')).toBe(false)
@@ -69,8 +74,8 @@ describe('dashboard preferences', () => {
     layout.placeWidget('card:todo.tasks', 0)
     expect(layout.dashPrefs.layout[4]).toEqual({ id: 'card:other.work', hidden: true })
     daemon.info = info({ pluginWidgets: [] })
-    expect(ids()).toHaveLength(8)
-    layout.moveWidget('today', 1)
+    expect(ids()).toHaveLength(2)
+    layout.moveWidget('overview', 1)
     layout.loadDashboardPrefs()
     daemon.info = info({ pluginWidgets })
     expect(ids()[0]).toBe('card:todo.tasks')
@@ -79,11 +84,11 @@ describe('dashboard preferences', () => {
     expect(layout.enabled('meter:new')).toBe(true)
   })
 
-  it('needs history only while a history widget is shown', async () => {
+  it('needs history only while the overview is shown', async () => {
     const { layout } = await setup()
-    for (const id of ['activity', 'today', 'model-usage', 'token-usage', 'project-activity'] as const) layout.toggleWidget(id)
+    expect(layout.HISTORY_WIDGETS).toEqual(['overview'])
     expect(layout.needsHistory()).toBe(true)
-    layout.toggleWidget('weekly-activity')
+    layout.toggleWidget('overview')
     expect(layout.needsHistory()).toBe(false)
   })
 
@@ -91,10 +96,10 @@ describe('dashboard preferences', () => {
     const { layout, prefs } = await setup()
     const { daemon } = await import('@/stores/daemon')
     const { info } = await import('../../../tests/helpers')
-    prefs.savePref('dashboard', [{ id: 'today' }, { id: 'meter:planUsage', hidden: true }, { id: 'worktree' }])
+    prefs.savePref('dashboard', [{ id: 'overview' }, { id: 'meter:planUsage', hidden: true }, { id: 'keyboard-shortcuts' }])
     layout.loadDashboardPrefs()
     daemon.info = info({ pluginWidgets: [{ kind: 'meter', id: 'quota', title: 'QUOTA' }] })
-    expect(layout.activeLayout.value[1]).toEqual({ id: 'worktree' })
+    expect(layout.activeLayout.value[2]).toEqual({ id: 'keyboard-shortcuts' })
     expect(layout.activeLayout.value.at(-2)).toEqual({ id: 'meter:quota' })
     expect(layout.enabled('meter:quota')).toBe(true)
     layout.toggleWidget('meter:quota')
@@ -110,15 +115,15 @@ describe('dashboard preferences', () => {
     daemon.info = info({ pluginWidgets: [
       { kind: 'meter', id: 'build', title: 'Build status', titleZh: '进度' },
       { kind: 'meter', id: 'storage', title: 'Capacity', titleZh: '进度' },
-      { kind: 'card', id: 'build.today', title: '今日' },
+      { kind: 'card', id: 'build.overview', title: '概览' },
       { kind: 'future', id: 'build', title: 'Unknown' },
     ] })
-    expect(layout.activeLayout.value).toHaveLength(11)
+    expect(layout.activeLayout.value).toHaveLength(5)
     expect(layout.widgetName('meter:build')).toBe('Build status')
     i18n.language.value = 'zh'
     expect(layout.widgetName('meter:build')).toBe('build · 进度')
     expect(layout.widgetName('meter:storage')).toBe('storage · 进度')
-    expect(layout.widgetName('card:build.today')).toBe('build.today · 今日')
+    expect(layout.widgetName('card:build.overview')).toBe('build.overview · 概览')
   })
 })
 
@@ -139,17 +144,17 @@ describe('dashboard settings section', () => {
     await flush()
     expect(w.find('[data-testid="settings-cancel"]').exists()).toBe(false)
     expect(w.find('[data-testid="settings-done"]').exists()).toBe(false)
-    await w.find('[data-widget="today"] input[type="checkbox"]').setValue(false)
-    expect(layout.enabled('today')).toBe(false)
+    await w.find('[data-widget="overview"] input[type="checkbox"]').setValue(false)
+    expect(layout.enabled('overview')).toBe(false)
     const saved = () => prefs.loadPref<{ id: string; hidden?: boolean }[]>('dashboard', [])
-    expect(saved().find((x) => x.id === 'today')?.hidden).toBe(true)
-    await w.find('[data-widget="today"] [data-testid="move-down"]').trigger('click')
-    expect(saved().map((x) => x.id).indexOf('today')).toBe(layout.dashPrefs.layout.findIndex((x) => x.id === 'today'))
+    expect(saved().find((x) => x.id === 'overview')?.hidden).toBe(true)
+    await w.find('[data-widget="overview"] [data-testid="move-down"]').trigger('click')
+    expect(saved().map((x) => x.id).indexOf('overview')).toBe(layout.dashPrefs.layout.findIndex((x) => x.id === 'overview'))
     await w.find('[data-close]').trigger('click')
     expect(w.emitted('close')).toHaveLength(1)
     w.unmount()
-    expect(layout.enabled('today')).toBe(false)
-    expect(saved().find((x) => x.id === 'today')?.hidden).toBe(true)
+    expect(layout.enabled('overview')).toBe(false)
+    expect(saved().find((x) => x.id === 'overview')?.hidden).toBe(true)
   })
 })
 
@@ -178,21 +183,21 @@ describe('dashboard order', () => {
     await flush()
     const ids = () => layout.dashPrefs.layout.map((x) => x.id)
     const grip = (id: string) => w.find(`[data-widget="${id}"] [data-grip]`)
-    await grip('today').trigger('keydown', { key: 'ArrowDown', altKey: true })
-    expect(ids().indexOf('today')).toBe(2)
-    expect(w.find('[data-testid="order-status"]').text()).toContain('position 3')
-    await grip('today').trigger('keydown', { key: ' ' })
-    expect(grip('today').attributes('aria-pressed')).toBe('true')
-    await grip('today').trigger('keydown', { key: 'ArrowUp' })
-    await grip('today').trigger('keydown', { key: 'ArrowUp' })
-    expect(ids().indexOf('today')).toBe(0)
-    await grip('today').trigger('keydown', { key: 'Escape' })
-    expect(ids().indexOf('today')).toBe(2)
+    await grip('overview').trigger('keydown', { key: 'ArrowDown', altKey: true })
+    expect(ids().indexOf('overview')).toBe(1)
+    expect(w.find('[data-testid="order-status"]').text()).toContain('position 2')
+    await grip('overview').trigger('keydown', { key: ' ' })
+    expect(grip('overview').attributes('aria-pressed')).toBe('true')
+    await grip('overview').trigger('keydown', { key: 'ArrowUp' })
+    await grip('overview').trigger('keydown', { key: 'ArrowUp' })
+    expect(ids().indexOf('overview')).toBe(0)
+    await grip('overview').trigger('keydown', { key: 'Escape' })
+    expect(ids().indexOf('overview')).toBe(1)
     // Plain arrows do nothing unless picked up.
-    await grip('today').trigger('keydown', { key: 'ArrowUp' })
-    expect(ids().indexOf('today')).toBe(2)
-    await w.find('[data-widget="today"] [data-testid="move-up"]').trigger('click')
-    expect(ids().indexOf('today')).toBe(1)
+    await grip('overview').trigger('keydown', { key: 'ArrowUp' })
+    expect(ids().indexOf('overview')).toBe(1)
+    await w.find('[data-widget="overview"] [data-testid="move-up"]').trigger('click')
+    expect(ids().indexOf('overview')).toBe(0)
     w.unmount()
   })
 })

@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -203,7 +202,6 @@ func TestEditorFooterAndMessageHeader(t *testing.T) {
 
 func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 	m, d := wideFixture(t)
-	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
 	d.on(proto.MethodFSGit, func(f proto.Frame) (any, *proto.Error) {
 		var p proto.FSGitParams
 		_ = json.Unmarshal(f.Params, &p)
@@ -416,6 +414,7 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	noRequest(t, d)
 
 	// A new branch must not borrow totals for the previous checkout.
+	stale := request{cwd: tab.cwd, version: m.dash.gitVersion}
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "topic", Staged: 1}
 	require.That(t, !strings.Contains(header(), "+12"), header())
 	syncDashboard(t, m)
@@ -428,6 +427,7 @@ func TestBranchLineCountsUseCurrentWorktree(t *testing.T) {
 	require.That(t, !strings.Contains(header(), "+12"), "wrong cwd", header())
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, &query)
+	m.worktreeReady(stale, &view.GitStatus{Branch: "stale"})
 	require.That(t, query.Cwd == "/other" && query.WithLines && strings.Contains(header(), "other-branch +12-3"), query, header())
 
 	tab.snapshot.Meta.Git = &view.GitStatus{Branch: "other-branch"}
@@ -465,14 +465,17 @@ func TestBranchLineCountsLayout(t *testing.T) {
 	}
 }
 
-func TestBranchLineCountsShareDashboardRead(t *testing.T) {
+func TestBranchLineCountsFollowPreview(t *testing.T) {
 	m, d := wideFixture(t)
 	onGit(d)
 	drain(t, m, tea.Batch(m.requestGit(), m.ensureDashboard()))
 	var query proto.FSGitParams
 	expect(t, d, proto.MethodFSGit, &query)
-	require.That(t, query.WithLines, "plain and detailed queries were not merged")
+	require.That(t, !query.WithLines, query)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
+	syncDashboard(t, m)
+	expect(t, d, proto.MethodFSGit, &query)
+	require.That(t, query.WithLines, query)
 	header := ansi.Strip(m.messageHeader(m.cur, 86))
 	require.That(t, strings.Contains(header, "main +12-3"), header)
 	syncDashboard(t, m)
@@ -482,17 +485,20 @@ func TestBranchLineCountsShareDashboardRead(t *testing.T) {
 	m.generation++
 	cmd := m.ensureDashboard()
 	require.That(t, m.headerGit(m.cur) == nil, "old worktree after reconnect")
-	drain(t, m, cmd)
+	drain(t, m, tea.Batch(cmd, m.requestGit()))
+	expect(t, d, proto.MethodFSGit, nil)
+	syncDashboard(t, m)
 	expect(t, d, proto.MethodFSGit, nil)
 	require.That(t, m.headerGit(m.cur).AddedLines == 12)
 }
 
-func TestBranchLineCountsForgetHiddenWorktree(t *testing.T) {
+func TestBranchLineCountsForgetPreviousProject(t *testing.T) {
 	m, d := wideFixture(t)
 	onGit(d)
 	syncDashboard(t, m)
+	drain(t, m, m.requestGit())
+	syncDashboard(t, m)
 	require.That(t, m.headerGit(m.cur).AddedLines == 12)
-	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
 	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
 		return proto.FSGitResult{Git: &view.GitStatus{Branch: "topic"}}, nil
 	})
@@ -500,6 +506,7 @@ func TestBranchLineCountsForgetHiddenWorktree(t *testing.T) {
 	drain(t, m, m.setProject("/project"))
 	g := m.headerGit(m.cur)
 	require.That(t, g != nil && g.Branch == "topic" && g.AddedLines == 0, g)
+	require.That(t, m.ensureDashboard() == nil, "clean project requested line counts")
 }
 
 func fire(t *testing.T, cmd tea.Cmd, limit time.Duration) tea.Msg {

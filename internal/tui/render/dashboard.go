@@ -36,8 +36,6 @@ type Dashboard struct {
 	ActivityLoading bool // heatmap skeleton only
 	StatsLoading    bool
 	Disconnected    bool // no daemon connection: history cannot load now
-	Git             *view.GitStatus
-	GitReady        bool
 	Shortcuts       []DashboardShortcut
 	PluginMeters    []view.PluginMeterCard
 	MeterTime       time.Time // daemon minute for quota countdowns
@@ -103,7 +101,6 @@ type widgetBody struct {
 	liveRows []int
 	buttons  []PluginButton
 	meter    *view.PluginMeterCard
-	activity *dashboardActivity // optional hit geometry relative to this widget's body
 }
 
 // title and scope are English; titleZh and scopeZh are their Chinese copy.
@@ -113,18 +110,9 @@ type dashboardWidget struct {
 }
 
 var dashboardWidgets = [...]dashboardWidget{
-	{"activity", "■ ACTIVITY", "■ 活动", "", "", Dashboard.activityWidget},
-	{"today", "◷ TODAY", "◷ 今日", "", "", Dashboard.todayWidget},
-	{"worktree", "⑂ WORKTREE", "⑂ 工作区", "", "", Dashboard.worktreeWidget},
-	{"model-usage", "◆ MODEL USAGE", "◆ 模型使用", "7 days · responses", "近 7 天 · 回复", Dashboard.modelWidget},
-	{"token-usage", "◈ TOKEN USAGE", "◈ Token 用量", "7 days", "近 7 天", Dashboard.tokenWidget},
-	{"project-activity", "▥ PROJECT ACTIVITY", "▥ 项目活动", "7 days · turns", "近 7 天 · 轮次", Dashboard.projectWidget},
-	{"weekly-activity", "▦ WEEKLY ACTIVITY", "▦ 每周活动", "7 days · turns", "近 7 天 · 轮次", Dashboard.weeklyWidget},
+	{id: "overview", title: "Overview", titleZh: "概览"},
 	{"keyboard-shortcuts", "› SHORTCUTS", "› 快捷键", "", "", Dashboard.shortcutsWidget},
 }
-
-// HistoryWidgets are the widgets fed by the daemon's history scan.
-var HistoryWidgets = [...]string{"activity", "today", "model-usage", "token-usage", "project-activity", "weekly-activity"}
 
 const DefaultDashboardWelcome = "A quiet place to work."
 
@@ -204,7 +192,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	if welcome := DashboardWelcomeText(d.Welcome, theme.Language); welcome != "" {
 		center(welcome, theme.Text)
 	}
-	if !d.Date.IsZero() {
+	if !d.Date.IsZero() && !d.Layout.Enabled("overview") {
 		center(dashboardDate(d.Date, theme), theme.Muted)
 	}
 	if len(rows) > 0 && len(widgets) > 0 {
@@ -217,7 +205,7 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	// leaves its neighbor empty; only a lone widget moves to the center.
 	available := width - gutter*(cols-1)
 	gridLeft := inset
-	if len(widgets) == 1 {
+	if len(widgets) == 1 && widgets[0].id != "overview" {
 		firstColWidth := (available + cols - 1) / cols
 		gridLeft += (width - firstColWidth) / 2
 	}
@@ -226,13 +214,30 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	var buttons []PluginButton
 	var liveRows []int
 	var targets []DashboardMeter
-	for first := 0; first < len(widgets); first += cols {
-		bandCols := min(cols, len(widgets)-first)
+	for first := 0; first < len(widgets); {
 		if first > 0 {
 			rows = append(rows, "")
 			if height >= 28 {
 				rows = append(rows, "")
 			}
+		}
+		// Overview always gets its own full-width band, even when reordered.
+		if widgets[first].id == "overview" {
+			card, a := d.overview(widgets[first], width, theme)
+			if a != nil {
+				a.left += inset
+				a.gridRow += len(rows)
+				activity = a
+			}
+			for _, row := range card {
+				rows = append(rows, margin+row)
+			}
+			first++
+			continue
+		}
+		bandCols := min(cols, len(widgets)-first)
+		if bandCols == 2 && widgets[first+1].id == "overview" {
+			bandCols = 1
 		}
 		var band [][]string
 		var widths []int
@@ -266,17 +271,12 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 				btn.Y += len(rows) + headerHeight
 				buttons = append(buttons, btn)
 			}
-			if a := body.activity; a != nil {
-				offset := len(rows) + headerHeight
-				a.left += left
-				a.gridRow += offset
-				activity = a
-			}
 			title = append(title, make([]string, headerHeight-len(title))...)
 			band[col] = append(title, body.rows...)
 			tallest = max(tallest, len(band[col]))
 			left += w + gutter
 		}
+		first += bandCols
 		for y := 0; y < tallest; y++ {
 			var line strings.Builder
 			line.WriteString(gridMargin)
@@ -293,8 +293,8 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 	// Base the insets on the actual wrapped content. Center a short
 	// workbench in the transcript viewport, without adding a scroll step.
 	pad := min(2, max(0, height)/12)
-	if spare := height - len(rows); spare >= 0 {
-		pad = spare / 2
+	if spare := height - len(rows); spare >= 0 || d.Layout.Enabled("overview") {
+		pad = max(0, spare/2)
 	}
 	if pad > 0 {
 		padded := make([]string, len(rows)+2*pad)
@@ -318,9 +318,6 @@ func (d Dashboard) Document(width, height int, theme config.Theme) DashboardDoc 
 
 func (widget dashboardWidget) header(w int, t config.Theme) []string {
 	widget.title, widget.scope = tr(t, widget.title, widget.titleZh), tr(t, widget.scope, widget.scopeZh)
-	if widget.id == "activity" {
-		widget.scope = countLabel(heatmapWeeks(w), "week", "周", t)
-	}
 	title := lines(ansi.Wrap(oneLine(widget.title), w, ""))
 	for i, line := range title {
 		title[i] = Bold(fit(line, w), t.Text)
@@ -391,23 +388,39 @@ const (
 const weekDays = 7
 
 type dashboardActivity struct {
-	window                        ActivityWindow
-	columns, gridRow, left, width int
-	stride                        int // uniform distance between adjacent weeks
-	loading                       bool
-	loadingTile, dimTile          string
-	skeleton, pulse               [weekDays]string
+	window               ActivityWindow
+	gridRow, left        int
+	weeks                []int // rendered x offsets; compact layouts have month gutters
+	loading              bool
+	loadingTile, dimTile string
+	skeleton, pulse      [weekDays]string
 }
 
-func heatmapWeeks(width int) int { return min(view.ActivityWeeks, (width+1)/2) }
+// In compact layouts, group weeks by the month of their Monday. Allocate
+// columns from the right so that the current week always fits.
+func activityOffsets(window ActivityWindow, width int) []int {
+	var weeks []int
+	x := width - 1
+	for col := view.ActivityWeeks - 1; col >= 0 && x >= 0; col-- {
+		weeks = append(weeks, x)
+		x--
+		if width >= 40 || window.Start.AddDate(0, 0, col*weekDays).Day() <= 7 {
+			x--
+		}
+	}
+	slices.Reverse(weeks)
+	for i, left := 0, weeks[0]; i < len(weeks); i++ {
+		weeks[i] -= left
+	}
+	return weeks
+}
 
-func activityRows(window ActivityWindow, top, left, columns int, theme config.Theme, loading bool, palette [activityShades]string) ([]string, *dashboardActivity) {
+func activityRows(window ActivityWindow, top, left int, weeks []int, theme config.Theme, loading bool, palette [activityShades]string) ([]string, *dashboardActivity) {
 	window.TodayIndex = min(window.TodayIndex, len(window.Counts)-1)
 	days := max(0, window.TodayIndex+1)
-	const stride = 2 // One gutter between weeks; use extra room for older weeks.
-	a := &dashboardActivity{window: window, columns: columns, stride: stride, gridRow: top, left: left, width: stride*(columns-1) + 1, loading: loading, loadingTile: paint(activityGlyph, theme.Muted), dimTile: paint(activityGlyph, theme.Dim)}
+	a := &dashboardActivity{window: window, weeks: weeks, gridRow: top, left: left, loading: loading, loadingTile: paint(activityGlyph, theme.Muted), dimTile: paint(activityGlyph, theme.Dim)}
 	var active []int
-	for _, count := range window.Counts[min(days, (view.ActivityWeeks-columns)*7):days] {
+	for _, count := range window.Counts[min(days, (view.ActivityWeeks-len(weeks))*7):days] {
 		if count > 0 {
 			active = append(active, count)
 		}
@@ -417,7 +430,7 @@ func activityRows(window ActivityWindow, top, left, columns int, theme config.Th
 	var rows []string
 	for weekday := 0; weekday < weekDays; weekday++ {
 		var line strings.Builder
-		for col := 0; col < columns; col++ {
+		for col, x := range weeks {
 			day := a.dayIndex(col, weekday)
 			tile := " "
 			if day >= 0 && day < days {
@@ -426,8 +439,8 @@ func activityRows(window ActivityWindow, top, left, columns int, theme config.Th
 					tile = palette[activityLevel(window.Counts[day], levels)]
 				}
 			}
-			if col > 0 {
-				line.WriteString(strings.Repeat(" ", a.stride-1))
+			if col > 0 && x > weeks[col-1]+1 {
+				line.WriteByte(' ')
 			}
 			line.WriteString(tile)
 		}
@@ -484,7 +497,7 @@ func (d DashboardDoc) Pulse(visible []string, offset, frame int) {
 }
 
 func (a *dashboardActivity) dayIndex(week, weekday int) int {
-	return (view.ActivityWeeks-a.columns+week)*weekDays + weekday
+	return (view.ActivityWeeks-len(a.weeks)+week)*weekDays + weekday
 }
 
 // ActivityCell is one hovered heatmap day on the daemon's calendar.
@@ -501,13 +514,14 @@ func (d DashboardDoc) ActivityAt(row, cell int) (ActivityCell, bool) {
 		return ActivityCell{}, false
 	}
 	y, x := row-a.gridRow, cell-a.left
-	if y < 0 || y >= weekDays || x < 0 || x >= a.width {
+	if y < 0 || y >= weekDays {
 		return ActivityCell{}, false
 	}
-	if x%a.stride != 0 {
+	week, ok := slices.BinarySearch(a.weeks, x)
+	if !ok {
 		return ActivityCell{}, false
 	}
-	day := a.dayIndex(x/a.stride, y)
+	day := a.dayIndex(week, y)
 	if day < 0 || day > a.window.TodayIndex {
 		return ActivityCell{}, false
 	}

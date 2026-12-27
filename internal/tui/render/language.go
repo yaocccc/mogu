@@ -16,27 +16,16 @@ var zhWeekdays = [...]string{"日", "一", "二", "三", "四", "五", "六"}
 // dashboardDate is the heading date in the theme's language.
 func dashboardDate(date time.Time, theme config.Theme) string {
 	if theme.Language == i18n.Chinese {
-		return date.Format("1月2日") + " 星期" + zhWeekdays[date.Weekday()]
+		return date.Format("1 月 2 日") + " 周" + zhWeekdays[date.Weekday()]
 	}
 	return date.Format("Monday, January 2")
-}
-
-// shortWeekday labels a weekly chart column; it must fit three cells.
-func shortWeekday(date time.Time, theme config.Theme) string {
-	if theme.Language == i18n.Chinese {
-		return zhWeekdays[date.Weekday()]
-	}
-	return date.Format("Mon")
 }
 
 // countLabel is "n noun(s)" in English and "n 个…" style copy in Chinese
 // (zh carries its own measure word).
 func countLabel(n int, singular, zh string, theme config.Theme) string {
-	if theme.Language == i18n.Chinese {
-		return dashboardNumber(int64(n)) + " " + zh
-	}
 	if n != 1 {
 		singular += "s"
 	}
-	return dashboardNumber(int64(n)) + " " + singular
+	return Bold(dashboardNumber(int64(n)), theme.Text) + " " + paint(tr(theme, singular, zh), theme.Muted)
 }

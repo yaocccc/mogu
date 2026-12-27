@@ -29,14 +29,11 @@ func (m *Model) requestGit() tea.Cmd {
 		m.git.cwd, m.git.status = cwd, nil
 		if m.dash.gitCwd == cwd && !m.dash.gitPending {
 			// Returning to a project whose old worktree is still cached.
-			m.dash.git, m.dash.gitReady, m.dash.gitChecked = nil, false, time.Time{}
+			m.dash.git, m.dash.gitChecked = nil, time.Time{}
 		}
 	}
 	if m.dash.gitCwd == cwd && m.dash.gitPending {
 		return nil // The worktree query already includes the branch.
-	}
-	if m.dashboardVisible() && m.cur.cwd == cwd && m.cur.draftOnly() && m.opts.Dashboard.Enabled("worktree") {
-		return m.requestWorktree(cwd, worktreeHint{}, time.Now())
 	}
 	return m.call(request{method: proto.MethodFSGit, cwd: cwd, version: m.git.version}, proto.FSGitParams{Cwd: cwd})
 }
@@ -73,7 +70,7 @@ func needsGitLines(g *view.GitStatus) bool {
 // Never splice counts into shared metadata or override a newer branch.
 func (m *Model) headerGit(t *tab) *view.GitStatus {
 	g, d := m.branch(t), &m.dash
-	if m.conn == nil || d.gen != m.generation || !d.gitReady || t.cwd != d.gitCwd || d.git == nil {
+	if m.conn == nil || d.gen != m.generation || t.cwd != d.gitCwd || d.git == nil {
 		return g
 	}
 	if t.ready && g == nil || needsGitLines(g) && d.git.Branch == g.Branch && d.git.LinesKnown {

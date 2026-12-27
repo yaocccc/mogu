@@ -26,9 +26,7 @@ func dashboardFixture(rev uint64) view.Dashboard {
 		ActivityTotals: &view.ActivityTotals{Sessions: 12, Projects: 3},
 		ByWeeks:        make([]view.ActivityTotals, view.ActivityWeeks),
 		TodaySessions:  2, TodayTurns: 8, TodayProjects: 2, TodayTools: 3,
-		Models:   []view.ActivityCount{{Name: "fixture-model", Count: 3}},
-		Projects: []view.ActivityCount{{Name: "/project", Count: 8}},
-		Input:    300, Output: 1000, CacheRead: 500, TokenKnown: 15, UsageRecorded: true, CacheHit: &hit,
+		Input: 300, Output: 1000, CacheRead: 500, TokenKnown: 15, UsageRecorded: true, CacheHit: &hit,
 	}}
 	for i := range w.Stats.ByWeeks {
 		w.Stats.ByWeeks[i] = view.ActivityTotals{Sessions: 12, Projects: 3}
@@ -46,12 +44,12 @@ func onGit(d *fakeDaemon) {
 	d.on(proto.MethodFSGit, func(f proto.Frame) (any, *proto.Error) {
 		var p proto.FSGitParams
 		_ = json.Unmarshal(f.Params, &p)
-		g := &view.GitStatus{Branch: "main"}
+		g := &view.GitStatus{Branch: "main", ChangedFiles: 1, Modified: 1}
 		if p.Cwd == "/other" {
 			g.Branch = "other-branch"
 		}
 		if p.WithLines {
-			g.ChangedFiles, g.Modified, g.LinesKnown, g.AddedLines, g.DeletedLines = 1, 1, true, 12, 3
+			g.LinesKnown, g.AddedLines, g.DeletedLines = true, 12, 3
 		}
 		return proto.FSGitResult{Git: g}, nil
 	})
@@ -67,22 +65,19 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
-	onGit(d)
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
-	var g proto.FSGitParams
-	expect(t, d, proto.MethodFSGit, &g)
-	require.Thatf(t, g.WithLines && g.Cwd == "/project", "worktree request %+v", g)
-	mustContain(t, m, "A quiet place to work.", "Thursday, April 30", "TODAY", "Turns", "main · 1 changed file", "+12", "fixture-model", "12 sessions · 3 active")
+	noRequest(t, d) // Home itself does not request Git status.
+	mustContain(t, m, "A quiet place to work.", "Thursday, April 30", "Overview", "Turns", "Token usage", "25.0%", "12 sessions · 3 active")
 	// Switching the language re-renders the same data in Chinese at once.
 	m.setLanguage(i18n.Chinese)
-	mustContain(t, m, render.DefaultDashboardWelcomeZh, "◷ 今日", "main · 1 个文件有改动", "fixture-model")
-	mustNotContain(t, m, "changed file")
-	mustNotContain(t, m, "A quiet place to work.", "TODAY")
+	mustContain(t, m, render.DefaultDashboardWelcomeZh, "概览", "今日", "Token 用量", "25.0%")
+	mustNotContain(t, m, "⑂ 工作区")
+	mustNotContain(t, m, "A quiet place to work.", "Overview")
 	m.setLanguage(i18n.English)
-	mustContain(t, m, "A quiet place to work.", "TODAY")
+	mustContain(t, m, "A quiet place to work.", "Overview")
 	noRequest(t, d) // plugin meters come with dashboard.subscribe
-	// Already subscribed, worktree fresh: nothing more.
+	// Already subscribed: nothing more.
 	syncDashboard(t, m)
 	noRequest(t, d)
 	// Whole replacements; an older revision never wins.
@@ -94,7 +89,7 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	require.That(t, m.dash.data.Revision == 2, "older revision replaced newer data")
 	// Leaving for a conversation unsubscribes; a late event is dropped.
 	focusLive(t, m, d, "a")
-	mustNotContain(t, m, "TODAY")
+	mustNotContain(t, m, "Overview")
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardUnsubscribe, nil)
 	late := dashboardFixture(9)
@@ -104,9 +99,9 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	noRequest(t, d)
 	// Only Home resubscribes, showing cached data at once.
 	drain(t, m, m.newDraft())
-	mustNotContain(t, m, "TODAY")
+	mustNotContain(t, m, "Overview")
 	drain(t, m, m.goHome())
-	mustContain(t, m, "TODAY", "42")
+	mustContain(t, m, "Overview", "42")
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
 	syncDashboard(t, m)
@@ -116,7 +111,6 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 func TestDashboardToggleKeepsOneRequestInFlight(t *testing.T) {
 	m, d := modelFixture(t)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
-	m.opts.Dashboard = config.DashboardLayout{{ID: "worktree", Hidden: true}}.Normalized()
 	sub := m.ensureDashboard() // subscribe requested, response not yet in
 	require.That(t, sub != nil && m.dash.inflight, "no subscribe")
 	focusLive(t, m, d, "a")
@@ -143,7 +137,7 @@ func TestDashboardWithoutHistoryWidgetsSubscribesPassively(t *testing.T) {
 	noRequest(t, d)
 	mustContain(t, m, "SHORTCUTS")
 	mustNotContain(t, m, "Plugin meters", "PLAN USAGE", "No plan usage available")
-	mustNotContain(t, m, "Loading history", "History unavailable")
+	mustNotContain(t, m, "Overview", "Loading history", "History unavailable")
 }
 
 func TestDashboardUnavailableDegradesQuietly(t *testing.T) {
@@ -152,14 +146,10 @@ func TestDashboardUnavailableDegradesQuietly(t *testing.T) {
 	d.on(proto.MethodDashboardSubscribe, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "unavailable"}
 	})
-	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "unavailable"}
-	})
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
-	expect(t, d, proto.MethodFSGit, nil)
 	require.Thatf(t, m.conn != nil && m.toast.text == "", "conn %v toast %q", m.conn != nil, m.toast.text)
-	mustContain(t, m, "History unavailable", "Not a worktree", "SHORTCUTS")
+	mustContain(t, m, "History unavailable", "SHORTCUTS")
 	mustNotContain(t, m, "Loading history")
 	syncDashboard(t, m)
 	expectDashboardMode(t, d, true)
@@ -242,7 +232,7 @@ func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 		m.retry = time.Millisecond
 		retry := m.update(wireMsg{gen: m.generation, closed: true})
 		require.That(t, m.dash.data != nil, "disconnect dropped the cached dashboard")
-		mustContain(t, m, "TODAY") // still shown, from the cache
+		mustContain(t, m, "Overview") // still shown, from the cache
 		msg := retry().(retryMsg)
 		if edit != nil {
 			edit(&msg)
@@ -264,36 +254,6 @@ func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 	require.That(t, m.dash.data != nil && m.dash.data.Revision == 1, "new daemon's revision 1 rejected")
 }
 
-func TestDashboardWorktreeFollowsTheProject(t *testing.T) {
-	m, d := modelFixture(t)
-	m.setLanguage(i18n.English) // assertions below use the English copy
-	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
-	onGit(d)
-	syncDashboard(t, m)
-	expect(t, d, proto.MethodFSGit, nil)
-	mustContain(t, m, "main · 1 changed file")
-	// Within five seconds nothing is re-read.
-	syncDashboard(t, m)
-	noRequest(t, d)
-	// Another project: no stale branch, then its own.
-	stale := request{method: proto.MethodFSGit, action: actDashGit, cwd: "/project", version: m.dash.gitVersion}
-	m.cur.cwd = "/other"
-	cmd := m.ensureDashboard()
-	mustContain(t, m, "Checking Git…")
-	mustNotContain(t, m, "main · 1 changed file")
-	m.worktreeReady(stale, &view.GitStatus{Branch: "stale"})
-	mustNotContain(t, m, "stale")
-	drain(t, m, cmd)
-	var g proto.FSGitParams
-	expect(t, d, proto.MethodFSGit, &g)
-	require.That(t, g.Cwd == "/other", g)
-	mustContain(t, m, "other-branch · 1 changed file")
-	// After the throttle it refreshes.
-	m.dash.gitChecked = time.Now().Add(-worktreeEvery)
-	syncDashboard(t, m)
-	expect(t, d, proto.MethodFSGit, nil)
-}
-
 func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
@@ -301,7 +261,7 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 18})
 	syncDashboard(t, m)
 	tb := m.cur
-	mustContain(t, m, "TODAY")
+	mustContain(t, m, "Overview")
 	// Scrolling moves the dashboard, never a transcript.
 	screen(m)
 	require.That(t, m.dash.doc.LineCount() > m.lay.bodyHeight, "fixture fits; cannot test scrolling")
@@ -314,11 +274,11 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	press(t, m, key(tea.KeyHome, tea.ModCtrl))
 	require.That(t, tb.dashOffset == 0 && m.lay.latest.w == 0, "top or latest button")
 	typeText(t, m, "draft text")
-	mustNotContain(t, m, "TODAY")
+	mustNotContain(t, m, "Overview")
 	// A pending echo (just sent) replaces the blank draft.
 	tb.echoes = []*echo{{text: "hello"}}
 	tb.dirty = true
-	mustNotContain(t, m, "TODAY")
+	mustNotContain(t, m, "Overview")
 	mustContain(t, m, "hello")
 }
 
@@ -379,17 +339,19 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","linkClick":"copy","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
 	syncDashboard(t, m)
 	expectDashboardMode(t, d, false)
-	expect(t, d, proto.MethodFSGit, nil)
 	p := enterDashboardPage(t, m)
-	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 11 && p.options[0].label == "[✓] 活动", "settings %+v", p)
-	// Space hides Activity; "[" moves Today up, "]" down.
+	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 2+3, "settings %+v", p)
+	for i, label := range []string{"概览", "快捷键"} {
+		require.That(t, p.options[i].label == "[✓] "+label, p.options[i])
+	}
+	// Space hides Overview; "[" moves Shortcuts up, "]" down.
 	press(t, m, key(' '))
-	require.That(t, p.options[0].label == "[ ] 活动" && m.top() == p, p.options[0])
+	require.That(t, p.options[0].label == "[ ] 概览" && m.top() == p, p.options[0])
 	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))
 	draft := p.stash.(*dashboardPage)
-	require.Thatf(t, draft.layout[0].ID == "today" && draft.layout[1].ID == "activity" && draft.layout[1].Hidden, "draft layout %+v", draft.layout)
+	require.Thatf(t, draft.layout[0].ID == "keyboard-shortcuts" && draft.layout[1].ID == "overview" && draft.layout[1].Hidden, "draft layout %+v", draft.layout)
 	layout, welcome := config.ReadPreferences().DashboardPrefs()
-	require.That(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome == nil && !m.opts.Dashboard.Normalized()[0].Hidden, "layout applied before confirmation")
+	require.That(t, layout[0].ID == "overview" && !layout[0].Hidden && welcome == nil && !m.opts.Dashboard.Normalized()[0].Hidden, "layout applied before confirmation")
 	var prefs map[string]json.RawMessage
 	data, _ := os.ReadFile(path)
 	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["linkClick"]) == `"copy"` && string(prefs["custom"]) == "1" && prefs["keybindings"] != nil && string(prefs["theme"]) == `"gradient-classic"`, "other preferences lost: %s", data)
@@ -405,9 +367,9 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	require.That(t, welcome == nil && m.opts.DashboardWelcome == nil && draft.welcome != nil && *draft.welcome == "", "welcome edit did not stay in draft")
 	press(t, m, key('s', tea.ModCtrl))
 	layout, w := config.ReadPreferences().DashboardPrefs()
-	require.Thatf(t, w != nil && *w == "" && layout[0].ID == "today" && layout[1].Hidden && m.opts.Dashboard[1].Hidden && m.top() == p && p.stash == draft, "save %+v %v", layout, w)
+	require.Thatf(t, w != nil && *w == "" && layout[0].ID == "keyboard-shortcuts" && layout[1].Hidden && m.opts.Dashboard[1].Hidden && m.top() == p && p.stash == draft, "save %+v %v", layout, w)
 	m.modals = nil
-	mustNotContain(t, m, "■ 活动")
+	mustNotContain(t, m, "概览")
 	mustNotContain(t, m, render.DefaultDashboardWelcomeZh, "A quiet place to work.")
 	// Restore defaults keeps the welcome text.
 	p = enterDashboardPage(t, m)
@@ -416,15 +378,11 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	p.selectValue(dashboardApplyID)
 	press(t, m, key(tea.KeyEnter))
 	layout, welcome = config.ReadPreferences().DashboardPrefs()
-	require.Thatf(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome != nil && *welcome == "", "restore %+v %v", layout, welcome)
-	// Hiding the history widgets switches to passive mode only on apply.
+	require.Thatf(t, layout[0].ID == "overview" && !layout[0].Hidden && welcome != nil && *welcome == "", "restore %+v %v", layout, welcome)
+	// Hiding the overview switches to passive mode only on apply.
 	p = enterDashboardPage(t, m)
-	for _, widget := range m.opts.Dashboard.Normalized() {
-		if widget.ID != "worktree" {
-			p.selectValue(widget.ID)
-			press(t, m, key(' '))
-		}
-	}
+	p.selectValue("overview")
+	press(t, m, key(' '))
 	cmd := m.ensureDashboard()
 	require.That(t, cmd == nil, "layout preview requested a subscription change")
 	press(t, m, key('s', tea.ModCtrl))
@@ -449,7 +407,7 @@ func TestDashboardPagePreviewCancelAndRetry(t *testing.T) {
 	require.That(t, p.stash.(*dashboardPage).layout[0].Hidden, "clicking row did not toggle")
 	rows, _ = m.renderPopup(p, 100, 30)
 	preview := ansi.Cut(ansi.Strip(rows[g.optionY+2]), g.optionRight, g.w)
-	require.Thatf(t, strings.Contains(preview, "今日") && !strings.Contains(preview, "活动"), "preview not updated: %q", preview)
+	require.Thatf(t, strings.Contains(preview, "快捷键") && !strings.Contains(preview, "概览"), "preview not updated: %q", preview)
 	p.selectValue(dashboardWelcomeID)
 	press(t, m, key(tea.KeyEnter))
 	m.top().edit.SetValue("discard")
@@ -522,7 +480,7 @@ func TestDashboardPulsingAndDocCache(t *testing.T) {
 	m.dash.active = true
 	checkPulsing := func(label string) {
 		t.Helper()
-		want := m.dashboardVisible() && m.opts.Dashboard.Enabled("activity") && m.dashboardModel(m.cur).ActivityLoading
+		want := m.dashboardVisible() && m.opts.Dashboard.Enabled("overview") && m.dashboardModel().ActivityLoading
 		require.Thatf(t, m.dashboardPulsing() == want, "%s: dashboardPulsing=%v want %v", label, m.dashboardPulsing(), want)
 	}
 	checkPulsing("initial-loading")

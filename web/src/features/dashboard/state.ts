@@ -1,6 +1,6 @@
 import { watch } from 'vue'
 import { once } from '@/lib/once'
-import { Events, Methods, type Dashboard, type GitStatus } from '@/protocol/types'
+import { Events, Methods, type Dashboard } from '@/protocol/types'
 import { call, connection, isOpen, onEvent, onReady, onReset } from '@/stores/connection'
 import { dash } from '@/stores/dashboard'
 import { needsHistory } from './layout'
@@ -8,7 +8,7 @@ import { needsHistory } from './layout'
 export { dash }
 
 /**
- * History statistics and the worktree card (follows internal/tui/dashboard.go).
+ * Dashboard subscriptions (see internal/tui/dashboard.go).
  *
  * The daemon shares one history scan among the connections subscribed with
  * dashboard.subscribe and sends whole view.Dashboard replacements
@@ -25,10 +25,6 @@ let visible = 0
 let passiveDenied = false
 let version = 0
 let gen = -1
-let gitVersion = 0
-
-/** WORKTREE_EVERY throttles fs.git refreshes (like the terminal client). */
-export const WORKTREE_EVERY = 5_000
 
 function resetConnection(): void {
   gen = connection.generation
@@ -36,9 +32,7 @@ function resetConnection(): void {
   dash.inflight = false
   dash.off = ''
   passiveDenied = false
-  dash.gitPending = false
   version++
-  gitVersion++
 }
 
 /** reconcile sends at most one subscribe/unsubscribe towards the wanted state. */
@@ -95,44 +89,9 @@ export function setVisible(on: boolean): void {
   reconcile()
 }
 
-function resetGit(cwd: string) {
-  dash.gitCwd = cwd
-  dash.git = null
-  dash.gitReady = false
-  dash.gitAt = 0
-}
-
 /** forgetDaemon drops data of a previous daemon (revisions restart). */
 export function forgetDaemon(): void {
   dash.data = null
-  resetGit('')
-}
-
-/**
- * refreshGit reads the worktree summary of `cwd` at most every five
- * seconds (`force` skips the wait); a new directory starts over and drops
- * the old one's replies.
- */
-export function refreshGit(cwd: string, force = false, now = Date.now()): void {
-  if (cwd !== dash.gitCwd) {
-    resetGit(cwd)
-    dash.gitPending = false
-    gitVersion++
-  }
-  if (!cwd || !isOpen() || dash.gitPending) return
-  if (!force && dash.gitAt && now - dash.gitAt < WORKTREE_EVERY) return
-  dash.gitPending = true
-  dash.gitAt = now
-  const v = ++gitVersion
-  // A missing worktree or a failed request both show Git as unavailable
-  // until a later refresh, without discarding a newer directory's result.
-  function finish(git: GitStatus | null) {
-    if (v !== gitVersion || cwd !== dash.gitCwd) return
-    dash.git = git
-    dash.gitReady = true
-    dash.gitPending = false
-  }
-  call(Methods.FSGit, { cwd, withLines: true }).then(res => finish(res?.git ?? null), () => finish(null))
 }
 
 /** installDashboardState wires events and connection hooks (once). */

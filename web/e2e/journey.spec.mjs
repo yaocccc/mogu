@@ -89,9 +89,9 @@ test('a whole session across every feature, at three sizes, through a daemon res
   // ---- project (set up when this sandbox has none for the directory) ----
   await setupProject(page)
 
-  // ---- dashboard scoped to the selected project ----
+  // ---- daemon-wide overview ----
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  await page.getByTestId('widget-today').waitFor()
+  await page.getByTestId('widget-overview').waitFor()
   shots.push(await shot(page, 'journey-desktop-dashboard'))
 
   // ---- a conversation with tool cards ----

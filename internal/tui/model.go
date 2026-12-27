@@ -150,7 +150,7 @@ type Model struct {
 	side       sideState
 	git        gitState
 	usageHover usageHoverState
-	// dash is the dashboard feed, worktree card and layout (dashboard.go).
+	// dash is the dashboard feed, header Git status and layout (dashboard.go).
 	dash dashState
 	// themePreview is the open theme page while it previews palettes.
 	themePreview *themePage
