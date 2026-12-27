@@ -336,7 +336,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if msg.Error != nil {
 		return m.failed(r, t, msg.Error), nil
 	}
-	return m.succeeded(r, t, msg.Result, staleSubmit)
+	return m.succeeded(r, t, msg.Result)
 }
 
 func (t *tab) clearRequestFlags(r request, staleSubmit bool) {

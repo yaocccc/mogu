@@ -380,7 +380,7 @@ func (t *tab) pendingInput() bool {
 }
 
 func (t *tab) hasLocalInput() bool {
-	return t.summary == nil && (t.editor.Value() != "" || len(t.images) > 0 || t.pendingInput())
+	return t.summary == nil && (t.editor.Value() != "" || len(t.images) > 0 || t.pendingInput() || len(t.uncertain) > 0)
 }
 
 // An archive or duplicate open may retire a tab while input is still pending.
@@ -389,7 +389,7 @@ func (m *Model) requestRemoval(t *tab) tea.Cmd {
 		return m.closeTab(t)
 	}
 	message := m.tr("Discard the unsent draft?", "确定丢弃未发送的草稿？")
-	if t.pendingInput() {
+	if t.pendingInput() || len(t.uncertain) > 0 {
 		message = m.tr("Discard local copies of pending input and drafts? This does not stop delivery.", "确定丢弃待决输入和草稿的本地副本？这不会停止发送。")
 	}
 	m.confirm(t.session, m.tr("Discard input", "丢弃输入"), message, func(m *Model) tea.Cmd { return m.closeTab(t) })

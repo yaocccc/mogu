@@ -1896,6 +1896,19 @@ describe('routed operation recovery', () => {
     expect(pending(Methods.SessionSubscribe)).toBeUndefined()
   })
 
+  it.each([{state: 'unknown'}, {state: 'accepted', reason: 'terminal_unknown'}])('preserves a restored $state receipt on a background lookup miss', async status => {
+    localStorage.clear()
+    const receipt = { operationId: 'op', logicalId: 'L', ...status }
+    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
+      v: 3, drafts: { 'logical:L': { draft: 'later', at: 1, receipt } },
+      logicalTabs: [{ logicalId: 'L', cwd: '/p' }],
+    }))
+    const { store, fail, ui } = await setup({}, true)
+    await fail(Methods.OperationsGet, 'not_found')
+    expect(store.tabByLogicalId('L')).toMatchObject({ receipt, draft: 'later' })
+    expect(ui.ui.toasts).toHaveLength(0)
+  })
+
   async function parkTitles(ids: string[]) {
     const env = await setup()
     for (const logicalId of ids) {

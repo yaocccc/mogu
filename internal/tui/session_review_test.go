@@ -382,6 +382,18 @@ func TestPendingExitRequiresConsent(t *testing.T) {
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
 	noQueuedRequest(t, d)
+
+	o.State = "unknown"
+	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
+	x.setDraft("")
+	require.That(t, !x.pendingInput(), "a retained copy must not block another send")
+	drain(t, m, m.requestRemoval(x))
+	mustContain(t, m, "待决输入")
+	press(t, m, key('n'))
+	press(t, m, key('d', tea.ModCtrl))
+	mustContain(t, m, "待决输入")
+	press(t, m, key('n'))
+
 	o.State, o.NotDelivered = "interrupted_unsent", true
 	drain(t, m, event(m, proto.EventSessionOperationChanged, o))
 	require.That(t, x.editor.Value() == "original [image1]" && len(x.images) == 1, "rejection lost the original body")

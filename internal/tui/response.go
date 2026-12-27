@@ -14,10 +14,10 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bool) (tea.Cmd, error) {
+func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, error) {
 	switch r.method {
 	case proto.MethodOperationsGet, proto.MethodSessionSubmit:
-		return m.operationReply(r, t, res, staleSubmit)
+		return m.operationReply(r, t, res)
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:
@@ -136,7 +136,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	return nil, nil
 }
 
-func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubmit bool) (tea.Cmd, error) {
+func (m *Model) operationReply(r request, t *tab, res json.RawMessage) (tea.Cmd, error) {
 	v, e := decode[proto.OperationStatus](res)
 	if e != nil {
 		return nil, e
@@ -150,7 +150,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 	if cmd := m.operationUpdate(t, v); cmd != nil {
 		return cmd, nil
 	}
-	if !staleSubmit && r.method == proto.MethodOperationsGet && r.action == actInspectReceipt && !v.NotDelivered && m.toast == before {
+	if r.method == proto.MethodOperationsGet && r.action == actInspectReceipt && !v.NotDelivered && m.toast == before {
 		m.notice(line(v.State) + " · " + line(v.Reason) + " · " + line(v.OperationID))
 	}
 	return nil, nil

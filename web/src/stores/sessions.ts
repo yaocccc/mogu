@@ -1217,13 +1217,18 @@ function warnUnknown(tab: Tab, id: string, delivered = false) {
   }
 }
 
+// A local placeholder precedes registration and isn't a daemon receipt.
+function savedReceipt(tab: Tab, id: string) {
+  const op = tab.receipt
+  return op?.operationId === id && (op.state !== 'send_attempting' || op.seq) ? op : undefined
+}
+
 function mergeOperation(tab: Tab, op: OperationStatus, source: 'read' | 'event' | 'submit', updateMembership = source !== 'read') {
   if (tab.logicalId && !matchesSession(op, tab.logicalId)) return
   const known = tab.operations ??= new Map()
   const own = tab.receipt?.operationId === op.operationId
-  // A local placeholder precedes registration and isn't a daemon receipt.
   const seen = known.get(op.operationId)
-  const previous = seen ?? (own && (tab.receipt?.state !== 'send_attempting' || tab.receipt.seq) ? tab.receipt : undefined)
+  const previous = seen ?? savedReceipt(tab, op.operationId)
   const newer = advances(previous, op)
   const current = newer ? op : previous!
   if (terminal(current)) tab.pendingIds?.delete(op.operationId)
@@ -1296,7 +1301,8 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
       // A read may finish before the in-flight submit even registers.
       if (rt(tab).submittingId === id || before !== tab.operations?.get(id)) return
       // A lookup miss cannot override a daemon-reported pending operation.
-      if (tab.pendingIds?.has(id) || (before && uncertain(before))) return
+      const known = before ?? savedReceipt(tab, id)
+      if (tab.pendingIds?.has(id) || (known && uncertain(known))) return
       if (tab.receipt?.operationId === id) tab.receipt = undefined
       tab.echoes.delete(id)
       // A lookup miss proves neither delivery nor rejection. Keep the saved input.
