@@ -490,6 +490,11 @@ func TestDelegateBeforeParentACK(t *testing.T) {
 }
 
 func TestDelegateAlreadyReported(t *testing.T) {
+	t.Run("normal", func(t *testing.T) { testDelegateAlreadyReported(t, false) })
+	t.Run("receipt-retry", func(t *testing.T) { testDelegateAlreadyReported(t, true) })
+}
+
+func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 	e := newDelegateControl(t, false)
 	e.settle(t)
 	e.await(t, "initial", "completed")
@@ -500,8 +505,15 @@ func TestDelegateAlreadyReported(t *testing.T) {
 	h := coldEdge(t, e.edgeFixture, first.LogicalID).Session
 	e.control(t, e.piControlRef(t), `{"type":"fixture_marker","name":"Native worker"}`)
 	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Title == "Native worker" })
-	report := child.dispatch(t, "send_message", map[string]string{"message": "settled"})
-	e.await(t, report.OperationID, "completed")
+	args := map[string]string{"message": "settled"}
+	if failReceipt {
+		parent, id := child.failAcceptance(t, "send_message", args)
+		report := e.await(t, id, "completed")
+		require.That(t, report.LogicalID == parent && parent == e.op("initial").LogicalID, report)
+	} else {
+		report := child.dispatch(t, "send_message", args)
+		e.await(t, report.OperationID, "completed")
+	}
 	e.settle(t) // Child's final reply is also "settled".
 	e.await(t, first.OperationID, "completed")
 	waitFor(t, 5*time.Second, "completed dispatch summary", func() bool {
@@ -509,8 +521,11 @@ func TestDelegateAlreadyReported(t *testing.T) {
 		return strings.Contains(list, first.OperationID) && strings.Contains(list, `"summary":"settled"`)
 	})
 
-	// A later dispatch with the same reply must still wake the idle parent.
+	// A failed permit does not deliver the report. This dispatch must wake the parent.
 	next := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "/controller-hold"})
+	daemon.InstallReviewFault(e.s, "", "send_attempting")
+	missed := child.dispatch(t, "send_message", args)
+	require.That(t, missed.State == "failed" && missed.NotDelivered, missed)
 	e.settle(t)
 	e.await(t, next.OperationID, "completed")
 	e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {

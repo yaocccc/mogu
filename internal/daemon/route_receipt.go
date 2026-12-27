@@ -329,7 +329,11 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if e != nil {
 		e = catalog.ErrUnresolved
 	}
-	j.respond(statusOf(j.op), e)
+	if e != nil && j.wakeAfter != 0 && r.State == driver.Accepted {
+		j.respond(acceptedReport{statusOf(j.op)}, e)
+	} else {
+		j.respond(statusOf(j.op), e)
+	}
 	h.publish()
 	h.drainTailHistory()
 }
