@@ -53,8 +53,8 @@ func TestDelegateListCold(t *testing.T) {
 		}
 	}
 	require.NoError(t, idx.SetResultDigest(ctx, "dispatch", idx.Digest([]byte("result"))))
-	applied, err := idx.LastAppliedSubmit(ctx, child.ID)
-	require.That(t, err == nil && applied.Route == "user", applied, err)
+	applied, _, err := idx.LastSubmitSettings(ctx, child.ID)
+	require.That(t, err == nil && applied == "user", applied, err)
 	d := &delegateReader{model: "model", items: []session.Item{{Role: "assistant", Text: "result"}, {Role: "assistant", Text: "unrelated"}}}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)

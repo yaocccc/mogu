@@ -240,17 +240,12 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 			if v.RouteID == "" {
 				var err error
 				v.RouteID, v.Thinking, err = h.s.index.AppliedSettings(p.ctx, h.logicalID, h.nativeRef.Key)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				if errors.Is(err, sql.ErrNoRows) {
+					v.RouteID, v.Thinking, err = h.s.index.LastSubmitSettings(p.ctx, h.logicalID)
+				}
+				if err != nil {
 					p.reply(f.ID, nil, err)
 					return
-				}
-				if v.RouteID == "" {
-					op, err := h.s.index.LastAppliedSubmit(p.ctx, h.logicalID)
-					if err != nil {
-						p.reply(f.ID, nil, err)
-						return
-					}
-					v.RouteID, v.Thinking = op.Route, op.Thinking
 				}
 			}
 		}
