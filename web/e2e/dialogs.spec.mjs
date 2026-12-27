@@ -65,6 +65,7 @@ test('desktop: every dialog kind, notices, statuses, widgets and time limits', a
   // select
   await run(page, '/mogu-select')
   await dialog(page).getByText('Pick a fruit').waitFor({ timeout: 15000 })
+  assert.equal(await page.getByTestId('draft-project').count(), 0, 'no draft picker behind a pending dialog')
   assert.equal(await dialog(page).getAttribute('data-method'), 'select')
   await inline(page, dialog(page))
   // The sidebar and the composer stay usable while a dialog waits.

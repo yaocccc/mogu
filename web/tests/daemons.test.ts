@@ -137,8 +137,8 @@ describe('switching', () => {
     expect(sockB.url).not.toContain('mogu_dev_')
     expect(sockB.secret).toBe(CB)
     expect(sockB.methods()).not.toContain(Methods.SessionSubscribe)
-    expect(sessions.sessions.tabs).toEqual([])
-    expect(sessions.newDraft().draft).toBe('')
+    expect(sessions.sessions.tabs).toEqual([sessions.sharedDraft.value])
+    expect(sessions.sharedDraft.value).toMatchObject({ draft: '' })
     expect(sessions.sessions.tabs.every(tab => sessions.isDraft(tab))).toBe(true) // no views from A
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on B')
     void pending
@@ -227,8 +227,8 @@ describe('switching', () => {
     expect(sockB.url).toBe(P2)
     expect(sockB.secret).toBe(CB)
     expect(sockets.filter((s) => !s.closed)).toEqual([sockB])
-    expect(sessions.sessions.tabs).toEqual([])
-    expect(sessions.newDraft().draft).toBe('')
+    expect(sessions.sessions.tabs).toEqual([sessions.sharedDraft.value])
+    expect(sessions.sharedDraft.value).toMatchObject({ draft: '' })
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan B')
 
     done = store.switchTo(a.id)

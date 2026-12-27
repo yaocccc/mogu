@@ -72,7 +72,7 @@ func (m *Model) scrollTranscript(delta int) tea.Cmd {
 }
 
 func (m *Model) previousHistory(t *tab) tea.Cmd {
-	if t != m.cur || !t.ready || t.snapshot.ItemBase <= 0 || m.conn == nil || m.showDashboard(t) {
+	if t != m.cur || !t.ready || t.snapshot.ItemBase <= 0 || m.conn == nil {
 		return nil
 	}
 	t.follow = false // a window shorter than one screen still has a top
@@ -180,7 +180,7 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 // document order, so idle clock ticks need not scan the transcript.
 func (m *Model) historyViewport(t *tab) (top, height int) {
 	height = m.lay.bodyHeight
-	if m.lay.fullSide || m.height < 8 || m.showDashboard(t) || m.inspectorFullscreen() {
+	if m.lay.fullSide || m.height < 8 || m.inspectorFullscreen() {
 		return 0, 0
 	}
 	top = t.offset

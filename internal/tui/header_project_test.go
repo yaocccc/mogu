@@ -26,13 +26,13 @@ func TestHeaderProjectWorktree(t *testing.T) {
 	require.That(t, !strings.Contains(rowsOf(m)[2], tb.cwd))
 }
 
-func TestHeaderProjectDraftAndHome(t *testing.T) {
+func TestHeaderProjectDraft(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.projects = []proto.Project{{Name: "Default", Cwd: "/repo"}, {Name: "Studio", Cwd: "/repo"}}
 	m.selected = refOf(m.projects[1])
 	m.cur.cwd, m.cur.projectCwd = "/trees/feature", "/repo"
-	for _, home := range []bool{true, false} {
-		m.cur.home = home
+	for _, input := range []string{"", "typed"} {
+		m.cur.setDraft(input)
 		header := rowsOf(m)[0]
 		require.That(t, strings.Count(header, "Studio") == 1 && !strings.Contains(header, m.cur.cwd), header)
 		x, y := cellOf(t, m, "Studio")

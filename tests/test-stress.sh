@@ -52,7 +52,7 @@ echo 'Stress: Go large-burst, oversized-scan, fuzz and dense-layout suites under
 stress ./internal/daemon TestAgyWireDeferredHistoricalImagesNoStarvation
 stress ./internal/daemon/backend/pi/runtime TestDirectLargeNativeBurstSurvivesSlowConsumer TestDirectBackpressureDoesNotBlockClose
 stress ./internal/daemon/backend/pi/session TestScansIsolateOversizedRecordToItsFile TestScansSkipFileWithOversizedHeader
-stress ./internal/tui TestDashboardLayoutNeverOverflows
+stress ./internal/tui TestNewSessionLayoutNeverOverflows
 stress ./internal/tui/input TestVerticalMoveMatchesBubblesWithoutClusters TestVerticalMoveAlwaysLandsOnGraphemeBoundary TestScrollGeometryMatchesTextarea
 
 if [[ ! -d web/node_modules ]]; then

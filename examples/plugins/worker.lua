@@ -187,11 +187,6 @@ return {
       driver = { "pi" }, tool = "worker", when = snapshot,
       each = "details.tasks", index = ".index", batch = { "details.batchId", "details.originToolCallId" },
       live = { input = ".usage.lastInput", output = ".usage.output", turns = ".usage.turns" },
-      final = {
-        when = { path = ".status", ["in"] = { "completed", "failed", "blocked", "cancelled" } },
-        usage = { ".result.execution.usage", ".usage" }, model = { ".result.execution.actual_model_id", ".modelId" },
-        at = { ".finishedAt", "details.finishedAt" },
-      },
     }
   end,
 }

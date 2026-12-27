@@ -71,7 +71,6 @@ const (
 	sideDaemon = iota
 	sideSearch
 	sideNew
-	sideHome
 	sideList
 )
 
@@ -144,9 +143,6 @@ func (m *Model) restoreSideFocus() func() {
 }
 
 func (m *Model) activeChoice() int {
-	if m.showDashboard(m.cur) {
-		return sideHome
-	}
 	for n, i := range m.sideChoices().items {
 		if i.row.Selected {
 			return sideList + n
@@ -245,8 +241,6 @@ func (m *Model) runSide(s sideChoices, choice int, action string) tea.Cmd {
 		return m.openResume(true)
 	case sideNew:
 		return m.newDraft()
-	case sideHome:
-		return m.goHome()
 	}
 	i := s.items[choice-sideList]
 	switch action {
@@ -379,10 +373,8 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	s := m.sideChoices()
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
-		HomeSelected:  m.showDashboard(m.cur),
 		NewKey:        m.keyLabel("app.session.new"),
-		HomeKey:       m.keyLabel("mogu.session.home"),
-		NewSelected:   s.draft != nil && m.cur == s.draft && !m.showDashboard(m.cur),
+		NewSelected:   s.draft != nil && m.cur == s.draft,
 		Draft:         s.draft != nil && s.draft.hasDraft(),
 		RowCount:      len(s.items),
 		HistoryOffset: m.side.historyOffset, Frame: m.frame,
@@ -390,7 +382,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	}
 	if m.workspace != nil || m.conn != nil {
 		ctx.Plugins = m.visibleSidebarCards(ws.info.PluginSidebar)
-		ctx.PluginState = m.pluginState(true)
+		ctx.PluginState = m.pluginState()
 		ctx.PluginTime = time.Now().Add(ws.skew)
 		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()
@@ -416,8 +408,6 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			ctx.ResumeHover = true
 		case sideNew:
 			ctx.FocusRow = l.NewRow + 1
-		case sideHome:
-			ctx.FocusRow = l.HomeRow + 1
 		default:
 			n := m.choice - sideList
 			if n >= 0 && n < len(s.items) && l.HistoryCount > 0 {
@@ -441,8 +431,6 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			ctx.ResumeHover = true
 		case sideNew:
 			ctx.NewHover = true
-		case sideHome:
-			ctx.HomeHover = true
 		case -1:
 			ctx.SettingsHover = y == l.UsageRow && render.SidebarFooterCellsFor(inner, ctx).Settings.Contains(x-start)
 		default:
@@ -473,8 +461,6 @@ func (m *Model) sideHit(s sideChoices, l render.SidebarLayout, x, y int) (int, s
 		return sideDaemon, ""
 	case l.NewHit(y):
 		return sideNew, ""
-	case l.HomeHit(y):
-		return sideHome, ""
 	}
 	n := y - l.HistoryStart
 	if n < 0 || n >= l.HistoryCount {

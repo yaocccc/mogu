@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 11
+	Version       = 12
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v11"
+	RPCSubprotocol = "mogu.rpc.v12"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -165,12 +165,6 @@ const (
 	MethodAccountsList        = "accounts.list"        // - -> Accounts
 	MethodAccountsUnsubscribe = "accounts.unsubscribe" // - -> -
 
-	// Dashboard subscriptions are per connection, independent of sessions and cwd.
-	// subscribe is idempotent and returns the current view.Dashboard before any
-	// later full replacements. unsubscribe and disconnect release only this peer.
-	MethodDashboardSubscribe   = "dashboard.subscribe"   // [DashboardSubscribeParams] -> view.Dashboard
-	MethodDashboardUnsubscribe = "dashboard.unsubscribe" // - -> -
-
 	MethodFSDirs    = "fs.dirs"    // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
 	MethodFSFiles   = "fs.files"   // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
 	MethodFSPreview = "fs.preview" // FSPreviewParams -> FSPreviewResult
@@ -209,10 +203,10 @@ const (
 	// EventPluginCommandsChanged replaces daemon.info's plugin commands and bindings.
 	EventPluginCommandsChanged = "plugins.commandsChanged" // PluginCommands
 	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items and footer.
-	// Sent to every connection; it needs no dashboard.subscribe.
+	// Sent to every connection.
 	EventPluginSidebarChanged = "plugins.sidebarChanged" // PluginSidebar
 	// EventPluginsChanged (PluginsChanged) invalidates plugins.list for every connection
-	// after plugin or built-in quota switch changes.
+	// after plugin changes or reloads.
 	EventPluginsChanged = "plugins.changed"
 	// EventPluginsSummaryChanged signals stale plugin state only, with no session
 	// content. Clients with an open panel and a current session subscription
@@ -228,8 +222,7 @@ const (
 	// connection. An open settings page can fetch the latest settings again.
 	EventUsageSettingsChanged = "usage.settingsChanged" // {}
 	// EventAccountsChanged replaces the whole Accounts list, subscribed peers only.
-	EventAccountsChanged  = "accounts.changed"  // Accounts
-	EventDashboardChanged = "dashboard.changed" // view.Dashboard, subscribed peers only
+	EventAccountsChanged = "accounts.changed" // Accounts
 	// EventSessionsChanged hints that history on disk changed (created,
 	// renamed, deleted, new activity). Clients re-run sessions.list.
 	EventSessionsChanged = "sessions.changed" // -
@@ -267,8 +260,8 @@ type PluginCommands struct {
 // visible rows. Kind and ID together identify a widget across reloads.
 // Only static presentation metadata is advertised. Session data is fetched on demand.
 type PluginWidget struct {
-	Kind    string `json:"kind"` // card (Dashboard), meter (Dashboard), sidebar, or summary
-	ID      string `json:"id"`   // pluginId.name for cards, sidebar and summary; "quota" for built-in meters
+	Kind    string `json:"kind"` // sidebar or summary
+	ID      string `json:"id"`   // pluginId.name
 	Title   string `json:"title"`
 	TitleZh string `json:"titleZh,omitempty"`
 
@@ -368,14 +361,6 @@ type PluginRunResult struct {
 	Open   *view.PluginView `json:"open,omitempty"`
 	Notify string           `json:"notify,omitempty"`
 	Editor string           `json:"editor,omitempty"`
-}
-
-// DashboardSubscribeParams: Passive receives the same snapshots and
-// dashboard.changed events but neither starts nor keeps history scans. It
-// succeeds without history sources (then Failed is set, for plugin cards
-// only). A repeated subscribe switches the mode. Absent = full subscription.
-type DashboardSubscribeParams struct {
-	Passive bool `json:"passive,omitempty"`
 }
 
 type ClientFeatures struct {
@@ -879,7 +864,7 @@ type FSDirsResult struct {
 }
 
 type FSGitParams struct {
-	WithLines bool   `json:"withLines,omitempty"` // include worktree line counts for Dashboard
+	WithLines bool   `json:"withLines,omitempty"` // include worktree line counts
 	Cwd       string `json:"cwd"`                 // absolute directory on the daemon host; empty = DaemonInfo.DefaultCwd
 }
 

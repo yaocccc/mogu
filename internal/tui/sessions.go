@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -87,11 +86,6 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		return nil
 	}
 	if m.cur != nil && m.cur != t {
-		// A separate slash input can itself become an unsent message. Keep
-		// it reachable without replacing New.
-		if m.cur.slashInput && m.cur.unlisted() && !m.cur.empty() {
-			m.cur.explicit = true
-		}
 		m.dismissWorktree()
 		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
@@ -105,7 +99,6 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		}
 	}
 	m.cur = t
-	t.home = false
 	if m.toast.tabID != 0 && m.toast.tabID != t.id {
 		m.toast = toast{}
 	}
@@ -161,51 +154,13 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 	return m.fetchFooterModels(t)
 }
 
-// New and Home share one local editor per daemon. An in-flight creation
+// New session uses one local editor per daemon. An in-flight creation
 // already belongs to its own card, even before a handle exists.
 func (m *Model) composer() *tab {
 	if t := m.newEditor(); t != nil {
 		return t
 	}
 	return m.addTab(m.opts.Cwd)
-}
-
-func (m *Model) goHome() tea.Cmd {
-	if m.workspace != nil {
-		return m.inWorkspace(false, m.goHome)
-	}
-	// The workspace may already be restored while its dial is still pending.
-	m.afterConnect = nil
-	t := m.composer()
-	cmd := m.activate(t)
-	// An earlier clipboard read must not edit a now-hidden draft, even
-	// when navigation returned to the same tab.
-	m.dismissWorktree()
-	t.cancelPaste()
-	t.home = true
-	t.comp = completion{}
-	return cmd
-}
-
-// Keep the previous input, attachments and undo history intact when starting
-// a slash command. Reuse the empty command input on subsequent visits.
-func (m *Model) startInput(text string) tea.Cmd {
-	t := m.cur
-	if !m.showDashboard(t) {
-		return nil
-	}
-	t.home = false
-	if !strings.HasPrefix(text, "/") || t.editor.Value() == "" && len(t.images) == 0 {
-		return nil
-	}
-	project := t.draftProject()
-	next := firstMatch(m.tabs, func(other *tab) bool { return other.slashInput && other.empty() })
-	if next == nil {
-		next = m.addTab(project)
-		next.slashInput = true
-	}
-	next.setDraftTarget(project, project)
-	return m.activate(next)
 }
 
 // newDraft is New session: no request, no backend, no file. An existing draft is
@@ -247,6 +202,8 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 	t = m.cur
 	if !focus || !t.empty() {
 		t = m.addTab(r.cwd)
+	} else {
+		t.cancelPaste() // An OSC 52 reply may still be pending for the draft.
 	}
 	t.cwd, t.file, t.explicit, t.logicalID, t.source = cmp.Or(r.cwd, m.opts.Cwd), r.file, true, r.logicalID, r.source
 	t.order = m.newOrder()
@@ -294,6 +251,7 @@ func (m *Model) resetView(t *tab) {
 // Only --session and a new file-based fork import a file. Keep the path
 // even on failure: this tab is not an empty draft and must not start a session.
 func (m *Model) importFile(t *tab, file string) tea.Cmd {
+	t.cancelPaste() // --session can reuse the startup draft before its OSC 52 reply.
 	t.file, t.explicit, t.opening = file, true, true
 	t.order = m.newOrder()
 	m.resetView(t)

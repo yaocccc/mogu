@@ -1,7 +1,6 @@
 package render
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,8 +76,7 @@ func (b PluginButton) AppendTargets(dst []PluginButton, hover bool) []PluginButt
 	return dst
 }
 
-// HoverRow styles just the task's cells, excluding the scrollbar and any
-// adjacent Dashboard widget. The cross is outside the text's strikethrough.
+// HoverRow excludes the scrollbar and keeps the cross outside the strikethrough.
 func (b PluginButton) HoverRow(line string, x int, th config.Theme) string {
 	if b.DeleteActionID != "" {
 		col := b.Width - taskDeletePadding - 1
@@ -93,8 +91,8 @@ func validAction(a *view.DisplayAction) bool {
 	return a != nil && a.ID != "" && oneLine(a.Label) != ""
 }
 
-// Progress comes from checkboxes in the snapshot, never the fallback text.
-func checklistProgress(blocks []view.DisplayBlock) (done, total int, list bool) {
+func isChecklist(blocks []view.DisplayBlock) bool {
+	list := false
 	for _, b := range blocks {
 		if b.Kind != "list" {
 			continue
@@ -102,15 +100,11 @@ func checklistProgress(blocks []view.DisplayBlock) (done, total int, list bool) 
 		list = true
 		for _, r := range b.Rows {
 			if r.Checked == nil {
-				return 0, 0, false
-			}
-			total++
-			if *r.Checked {
-				done++
+				return false
 			}
 		}
 	}
-	return
+	return list
 }
 
 // Match the Web checklist even in themes whose success color is blue or gold.
@@ -170,8 +164,7 @@ func taskTextRows(a view.DisplayRow, marker string, width int, style pluginStyle
 	return rows
 }
 
-// The sidebar clips tasks; Dashboard wraps. Keep the whole checkbox row
-// clickable but reserve a hover icon's cells before wrapping.
+// Keep the whole checkbox row clickable for toggling.
 func pluginActionRows(id string, a view.DisplayRow, w int, th config.Theme, compact bool) ([]string, PluginButton) {
 	btn := PluginButton{Path: id}
 	if validAction(a.Action) && w > 0 {
@@ -218,40 +211,23 @@ func pluginActionRows(id string, a view.DisplayRow, w int, th config.Theme, comp
 	return rows, btn
 }
 
-func pluginWidget(c view.PluginCard, state *DisplayState) dashboardWidget {
-	icon, scope := "◇ ", ""
-	if done, total, list := checklistProgress(c.Blocks); state != nil && list {
-		icon, scope = "☑ ", fmt.Sprintf("%d/%d", done, total)
-	}
-	title := icon + oneLine(c.Title)
-	return dashboardWidget{
-		title: title, titleZh: title, scope: scope, scopeZh: scope,
-		body: func(d Dashboard, w int, t config.Theme) widgetBody {
-			now := d.PluginTime
-			if now.IsZero() {
-				now = d.MeterTime
-			}
-			return pluginWidgetBody(c, state, w, t, false, now)
-		},
-	}
+type widgetBody struct {
+	rows     []string
+	buttons  []PluginButton
+	liveRows []int
 }
 
-func pluginWidgetBody(c view.PluginCard, state *DisplayState, w int, th config.Theme, compact bool, now time.Time) widgetBody {
+func pluginWidgetBody(c view.PluginCard, state *DisplayState, w int, th config.Theme, now time.Time) widgetBody {
 	if state == nil || len(c.Blocks) == 0 {
 		text := Clean(c.Text)
-		var rows []string
-		if compact {
-			rows = strings.Split(text, "\n")
-		} else {
-			rows = wrap(text, w)
-		}
+		rows := strings.Split(text, "\n")
 		rows = pluginInlineRows(c.Text, c.Spans, rows, th, false)
 		for i, row := range rows {
 			rows[i] = fit(row, w)
 		}
 		return widgetBody{rows: rows}
 	}
-	page := state.display(c.Blocks, th, w, strconv.Quote(c.ID), compact, now.Truncate(time.Minute), now.Unix())
+	page := state.display(c.Blocks, th, w, strconv.Quote(c.ID), true, now.Truncate(time.Minute), now.Unix())
 	for i := range page.Buttons {
 		page.Buttons[i].CardID = c.ID
 		page.Buttons[i].bodyWidth = w
@@ -262,7 +238,7 @@ func pluginWidgetBody(c view.PluginCard, state *DisplayState, w int, th config.T
 
 // Re-resolve against the current visible branch. A drawn target can outlive
 // a replacement snapshot, a changed tab, or a folded parent.
-func (b PluginButton) Published(cards []view.PluginCard, state *DisplayState, th config.Theme, side bool) bool {
+func (b PluginButton) Published(cards []view.PluginCard, state *DisplayState, th config.Theme) bool {
 	if b.CardID == "" || state == nil || b.state != state || b.bodyWidth <= 0 {
 		return false
 	}
@@ -270,7 +246,7 @@ func (b PluginButton) Published(cards []view.PluginCard, state *DisplayState, th
 		if c.ID != b.CardID {
 			continue
 		}
-		body := pluginWidgetBody(c, state, b.bodyWidth, th, side, time.Now())
+		body := pluginWidgetBody(c, state, b.bodyWidth, th, time.Now())
 		for _, btn := range body.buttons {
 			if btn.Path != b.Path {
 				continue

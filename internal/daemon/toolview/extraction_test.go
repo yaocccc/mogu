@@ -11,12 +11,11 @@ import (
 func TestExtractionRejectsArgumentPaths(t *testing.T) {
 	const guard = `"when":{"all":[{"any":[{"path":"details.enabled","eq":"arguments.literal"}]}]}`
 	const usage = `{"driver":["pi"],"tool":"audit",` + guard + `,"each":"details.jobs","index":".slot","batch":["details.batch","details.fallback"],
-		"live":{"input":".input","output":".output","turns":".turns"},
-		"final":{"when":{"any":[{"path":".done","eq":true}]},"usage":[".stats",".fallback"],"model":".model","at":".at"}}`
+		"live":{"input":".input","output":".output","turns":".turns"}}`
 	if _, err := toolview.CompileUsage("example", []byte(usage)); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range strings.Fields("details.enabled details.jobs .slot details.fallback .input .output .turns .done .stats .fallback .model .at") {
+	for _, path := range strings.Fields("details.enabled details.jobs .slot details.fallback .input .output .turns") {
 		raw := strings.Replace(usage, `"`+path+`"`, `"arguments.x"`, 1)
 		if _, err := toolview.CompileUsage("example", []byte(raw)); err == nil {
 			t.Errorf("accepted arguments in usage path %s", path)

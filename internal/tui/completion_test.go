@@ -102,7 +102,7 @@ func TestFileCompletionDropsStaleResponses(t *testing.T) {
 func TestDraftFileCompletionQueriesCwd(t *testing.T) {
 	m, d := modelFixture(t)
 	drain(t, m, m.newDraft())
-	syncDashboard(t, m)
+	drain(t, m, m.ensureHeaderGit())
 	tb := m.cur
 	tb.cwd = "/work/proj"
 	for _, r := range "see @ma" {
@@ -197,7 +197,7 @@ func TestFileCompletionCacheFollowsScope(t *testing.T) {
 		return proto.FSFilesResult{Files: []string{p.Cwd + "/ab.go"}}
 	})
 	drain(t, m, m.newDraft())
-	syncDashboard(t, m)
+	drain(t, m, m.ensureHeaderGit())
 	tb := m.cur
 	tb.cwd = "/one"
 	typeText(t, m, "@")

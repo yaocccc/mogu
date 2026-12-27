@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import { pluginSidebarOf } from '@/stores/daemon'
 import { computed, nextTick, onBeforeUnmount, reactive, watch } from 'vue'
 import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { isUnknownOutcome } from '@/protocol/errors'
 import { Methods, type DisplayAction, type PluginCard } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-
-import { dash } from '@/stores/dashboard'
+import { pluginSidebarOf } from '@/stores/daemon'
 import { bindingKey } from '@/stores/routes'
-import { activeTab, isDraft, newDraft, onHome, sessions, setDraft } from '@/stores/sessions'
+import { activeTab, isDraft, sharedDraft, setDraft } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { browsing, pinned, workspace } from '@/stores/workspace'
 import { attachmentsOf } from '../composer/state'
@@ -19,23 +17,22 @@ import { viewRequest } from './views'
 import PluginSpans from './PluginSpans.vue'
 import { sidebarLines, styledSpans } from './spans'
 
-const props = defineProps<{ card: PluginCard; sidebar?: boolean }>()
+const props = defineProps<{ card: PluginCard }>()
 const pending = reactive(new Set<string>())
-const owner = computed(() => props.sidebar ? pinned.value : null)
-const transport = computed(() => owner.value ? owner.value.call : connection.state === 'open' ? call : undefined)
+const transport = computed(() => pinned.value ? pinned.value.call : connection.state === 'open' ? call : undefined)
 const content = computed(() => cardContent(props.card))
 // Bind each control to the rendered snapshot, not the ID a reactive object
 // might hold by the time a queued click reaches it.
 const controls = computed<DisplayControls | undefined>(() => {
   const snapshot = content.value
   if (!snapshot) return
-  const host = owner.value
+  const host = pinned.value
   const generation = connection.generation
   const send = transport.value
   return {
-    sidebar: props.sidebar, disabled: !send, pending,
+    disabled: !send, pending,
     activate(action, event) {
-      if (snapshot !== content.value || host !== owner.value || generation !== connection.generation || send !== transport.value) return
+      if (snapshot !== content.value || host !== pinned.value || generation !== connection.generation || send !== transport.value) return
       void activate(action, event)
     },
   }
@@ -57,25 +54,22 @@ async function activate(action: DisplayAction, event: MouseEvent) {
   restoreFocus = undefined
   const actionId = action.id
   const send = transport.value
-  const published = props.sidebar ? pluginSidebarOf(browsing.value.info) : dash.data?.pluginCards
+  const published = pluginSidebarOf(browsing.value.info)
   // The store may already have advanced before Vue patches this card.
-  if (disposed || !send || pending.has(actionId) || !published?.includes(props.card) ||
+  if (disposed || !send || pending.has(actionId) || !published.includes(props.card) ||
       content.value?.actions.get(actionId) !== action) return
-  const host = owner.value
+  const host = pinned.value
   const generation = connection.generation
-  const current = () => owner.value === host && (host ? host.call === send : connection.generation === generation)
+  const current = () => pinned.value === host && (host ? host.call === send : connection.generation === generation)
   const tab = activeTab.value
   const key = bindingKey(tab)
-  const home = onHome.value
-  const cwd = home ? workspace.cwd : tab?.cwd
+  const cwd = tab?.cwd
   const project = workspace.project
-  const url = connection.url
+  const draft = sharedDraft.value
   const logical = tab?.logicalId
-  const draft = home ? sessions.tabs.find(t => isDraft(t) && !t.isolated) : tab
-  // Keep the draft untouched while the action runs. A reply cannot insert
-  // into a different host or replace typing, even after the text was erased.
-  let edited = !!draft?.draft || !!attachmentsOf(draft?.id).length
-  const stop = watch([() => draft?.draft, () => attachmentsOf(draft?.id).length],
+  // Edits invalidate insertion even when the user erases them before the reply.
+  let edited = !!tab?.draft || !!attachmentsOf(tab?.id).length
+  const stop = watch([() => tab?.draft, () => attachmentsOf(tab?.id).length],
     () => { edited = true }, { flush: 'sync', once: true })
   const button = event.currentTarget
   if (event.detail === 0 && button instanceof HTMLElement && button === document.activeElement) {
@@ -96,10 +90,9 @@ async function activate(action: DisplayAction, event: MouseEvent) {
     }
   }
   const trigger = button instanceof HTMLElement ? button : document.activeElement
-  const valid = () => current() && transport.value === send && (home
-    ? connection.url === url && !pinned.value && workspace.cwd === cwd && workspace.project === project
-    : tab?.cwd === cwd)
-  let request = viewRequest(valid, trigger)
+  const valid = () => current() && transport.value === send && tab?.cwd === cwd &&
+    (!draft || (sharedDraft.value === draft && workspace.project === project))
+  const request = viewRequest(valid, trigger)
   pending.add(actionId)
   try {
     const result = await send(Methods.PluginsAct, { cardId: props.card.id, actionId })
@@ -107,15 +100,9 @@ async function activate(action: DisplayAction, event: MouseEvent) {
     const editor = plainLines(result.editor)
     let target = tab
     if (editor) {
-      // The one-shot view guard also remembers temporary navigation away from Home.
-      if (home && request.active() && !edited && !draft?.pending && !draft?.sending && !draft?.receipt) {
-        request.stop()
-        target = newDraft(cwd)
-        // Bind any accompanying view to the draft we just opened, not Home.
-        request = viewRequest(valid, trigger)
-      }
       if (host || !target || target !== activeTab.value || target.cwd !== cwd || edited ||
-          (home ? !isDraft(target) : bindingKey(target) !== key || target.logicalId !== logical) ||
+          (isDraft(target) && (target !== draft || !request.active())) ||
+          bindingKey(target) !== key || target.logicalId !== logical ||
           target.draft || attachmentsOf(target.id).length) {
         toast('warning', t('Plugin result not inserted. Check the draft and session.', '未填入插件结果，请检查草稿和当前会话。'))
         target = null
@@ -142,15 +129,14 @@ async function activate(action: DisplayAction, event: MouseEvent) {
 <template>
   <DisplayBlocks
     v-if="content" :blocks="content.blocks" :controls="controls"
-    :class="sidebar && ['text-meta', !content.progress && 'pl-3 pr-2.5']"
+    class="text-meta" :class="!content.progress && 'pl-3 pr-2.5'"
   />
   <template v-else>
     <slot v-if="!spans">{{ text }}</slot>
-    <p v-else-if="sidebar" class="pl-3 pr-2.5 text-meta text-muted" data-testid="plugin-sidebar-text">
+    <p v-else class="pl-3 pr-2.5 text-meta text-muted" data-testid="plugin-sidebar-text">
       <span v-for="(line, i) in sidebarLines(spans)" :key="i" class="block truncate whitespace-pre" :title="line.text">
         <PluginSpans :text="line.text || '\u00a0'" :spans="line.spans" />
       </span>
     </p>
-    <p v-else class="whitespace-pre-wrap [overflow-wrap:anywhere]"><PluginSpans :text="text" :spans="spans" /></p>
   </template>
 </template>

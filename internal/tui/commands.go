@@ -32,7 +32,6 @@ var builtins []command
 
 func init() {
 	builtins = []command{
-		{"home", text{}, text{"Show Home", "返回首页"}, func(m *Model, _ string) tea.Cmd { return m.goHome() }},
 		{"new", text{}, text{"New session (a local draft; the session file is created on first send)", "新建会话（本地草稿，首次发送时才创建会话文件）"}, func(m *Model, _ string) tea.Cmd { return m.newDraft() }},
 		{"project", text{}, text{"Choose, add or manage projects in the sidebar", "在侧栏选择、添加或管理项目"}, func(m *Model, _ string) tea.Cmd { return m.openProjectPicker() }},
 		{"resume", text{}, text{"Browse and resume past sessions", "浏览并恢复历史会话"}, func(m *Model, _ string) tea.Cmd { return m.openResume(false) }},
@@ -55,7 +54,7 @@ func init() {
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
 		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},
-		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, Dashboard, quota, plugins, connection and backend-tools", "设置：外观、首页、额度、插件、连接与后端工具"}, (*Model).openSettings},
+		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, quota, plugins, connection and backend-tools", "设置：外观、额度、插件、连接与后端工具"}, (*Model).openSettings},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
 	}

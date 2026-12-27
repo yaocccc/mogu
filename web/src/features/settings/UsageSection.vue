@@ -6,7 +6,6 @@ import { t } from '@/lib/i18n'
 import { Events, Methods, type UsageSettings, type UsageSource } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { enabled, toggleWidget } from '../dashboard/layout'
 import { useRemoteSettings } from './useRemoteSettings'
 
 const { open, generation, data: settings, saving, error, refresh, mutate } = useRemoteSettings<UsageSettings>({
@@ -73,10 +72,5 @@ async function toggle(event: Event, source?: UsageSource) {
         </span>
       </label>
     </div>
-    <label class="flex min-h-11 items-center gap-2 border-t border-line pt-3">
-      <input type="checkbox" class="size-4 shrink-0 accent-accent" data-meter-toggle
-        :checked="enabled('meter:quota')" @change="toggleWidget('meter:quota')" />
-      {{ t('Show plan quota on Dashboard (this browser)', '在首页显示套餐额度（本浏览器）') }}
-    </label>
   </div>
 </template>

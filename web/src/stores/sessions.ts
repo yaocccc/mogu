@@ -21,7 +21,7 @@ import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
 import { attachmentKey, clearDraftImages, hasDraftImages, memoryImages, moveToDraft, updateImages } from './attachments'
 import { toast, ui } from './ui'
-import { chatCwd, pinned, selectProject, setCwd, workspace } from './workspace'
+import { chatCwd, pinned, selectProject, setCwd } from './workspace'
 
 const VIEWS_KEY = 'views:v3'
 
@@ -129,8 +129,6 @@ export const sessions = reactive({
 })
 
 export const activeTab = computed<Tab | null>(() => getTab(sessions.activeId) ?? null)
-// After closing a guest chat, wait for the workspace RPC channel before mounting Home.
-export const onHome = computed(() => !activeTab.value && !pinned.value)
 
 // Reading state survives the scrollport (empty screens, loading, remounts).
 // Keep only semantic coordinates and scalar tail metadata, never DOM or items.
@@ -355,22 +353,20 @@ export function activate(id: string): void {
 export function closeSession(id: string): void {
   const tab = getTab(id)
   if (!tab || isDraft(tab)) return
-  if (sessions.activeId === id) sessions.activeId = ''
   preserveSendingInput(tab)
   const key = identity(tab)
   if (key) {
     const data = savedDraft(tab, previousViews?.drafts[key])
     if (hasDraft(data)) stash.drafts[key] = data
   }
-  if (!key && pinned.value && tab.draft.trim()) keepUnsent(tab.cwd || chatCwd(), tab.draft)
+  if (!key && pinned.value) parkGuestInput(tab)
   removeTab(id)
 }
 
 // A guest connection may only send to existing sessions. Leave the composer
 // without a target until the daemon store restores the workspace connection.
 function fallbackDraft() {
-  if (!pinned.value) newDraft()
-  else if (connection.url === pinned.value.url) newDraft(workspace.cwd) // return handshake
+  if (!pinned.value && !activeTab.value) newDraft()
 }
 
 export function draftProject(tab: Tab): string {
@@ -390,6 +386,13 @@ export function discardRecoveredDraft(tab: Tab): void {
 function editable(tab: Tab) {
   return tab.phase === 'draft' && !tab.file && !tab.pending && !tab.sending && !tab.receipt
 }
+
+/** Only an idle workspace draft may accept worktree changes and plugin insertions. */
+export const sharedDraft = computed(() => {
+  const tab = activeTab.value
+  return !pinned.value && tab && tab === freshDraft.value && editable(tab) &&
+    !tab.snapshot && !tab.echoes.size && !pendingOperations(tab).length ? tab : null
+})
 
 export function setDraftWorktree(tab: Tab, cwd: string): boolean {
   const project = draftProject(tab)
@@ -429,15 +432,7 @@ export function newDraft(cwd = chatCwd()): Tab {
   return tab
 }
 
-/** Home leaves subscriptions and input intact. */
-export function showHome(): void {
-  const tab = activeTab.value
-  if (tab) rt(tab).leftAt = Date.now()
-  sessions.activeId = ''
-  queueSweep()
-}
-
-/** Focus after the composer has mounted, including when returning from Home. */
+/** Explicit New focuses the composer; automatic selection never requests focus. */
 export function startDraft(): void {
   const tab = newDraft()
   void nextTick(() => {
@@ -599,11 +594,15 @@ function retire(tab: Tab): void {
   const wasActive = sessions.activeId === tab.id
   if (wasActive) sessions.activeId = ''
   removeTab(tab.id)
+  if (pinned.value) {
+    parkGuestInput(tab)
+    return
+  }
   const id = localId('tab')
   const recovered = moveToDraft(tab, id)
     ? addTab({ id, cwd, draft: text, handoff, isolated: true })
     : text && keepUnsent(cwd, text, handoff)
-  if (wasActive && recovered && !pinned.value) activate(recovered.id)
+  if (wasActive && recovered) activate(recovered.id)
   else if (wasActive) fallbackDraft()
 }
 
@@ -1479,6 +1478,20 @@ const stash = {
 type MemoryDraft = Pick<Tab, 'id' | 'cwd' | 'projectCwd' | 'draft' | 'staged' | 'handoff' | 'handoffBackend' | 'isolated'>
 const memoryDrafts = new Map<string, { drafts: MemoryDraft[]; viewed: string }>()
 
+// A guest may lose a handle while its workspace is elsewhere. Keep the
+// input (including images) private until this host becomes the workspace.
+function parkGuestInput(tab: Tab) {
+  const id = localId('tab')
+  const draft = [tab.pending, tab.draft].filter(Boolean).join('\n')
+  if (!moveToDraft(tab, id) && !draft.trim()) return
+  const parked = memoryDrafts.get(connection.url) ?? { drafts: [], viewed: '' }
+  parked.drafts.push({
+    id, cwd: tab.cwd || chatCwd(), draft, staged: { ...tab.staged },
+    handoff: tab.pendingHandoff || tab.handoff, isolated: true,
+  })
+  memoryDrafts.set(connection.url, parked)
+}
+
 function parkDrafts() {
   const drafts: MemoryDraft[] = []
   for (const tab of sessions.tabs) {
@@ -1533,7 +1546,6 @@ function persist(removed?: Set<string>): void {
     logicalTabs: sessions.tabs.filter(x => x.logicalId && (x.id === sessions.activeId || x.receipt))
       .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
     viewed: activeTab.value?.logicalId,
-    draftViewed: isDraft(activeTab.value) || undefined,
     drafts: newestDrafts(drafts),
   }
   // Retry all local edits since the last successful write on quota recovery.
@@ -1557,14 +1569,6 @@ function restore(info: DaemonInfo): void {
   try {
     const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
     previousViews = saved
-    const parked = memoryDrafts.get(connection.url)
-    if (parked) {
-      memoryDrafts.delete(connection.url)
-      for (const draft of parked.drafts) {
-        const tab = addTab(draft)
-        if (!pinned.value && tab.id === parked.viewed) sessions.activeId = tab.id
-      }
-    }
     stash.drafts = { ...saved?.drafts }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1598,6 +1602,21 @@ function restore(info: DaemonInfo): void {
   } finally {
     restoring = false
   }
+}
+
+// Called after restoring real views and after unpinning a workspace. Never
+// materialize its parked drafts on a temporary guest connection.
+export function restoreWorkspaceDrafts() {
+  if (pinned.value) return
+  const parked = memoryDrafts.get(connection.url)
+  if (parked) {
+    memoryDrafts.delete(connection.url)
+    for (const draft of parked.drafts) {
+      const tab = addTab(draft)
+      if (!activeTab.value && tab.id === parked.viewed) activate(tab.id)
+    }
+  }
+  fallbackDraft()
 }
 
 // ---- wiring ----
@@ -1705,8 +1724,7 @@ export const installSessionStore = once(() => {
         release(tab, true)
       }
     }
-    // No viewed session means Home unless this daemon last showed New session.
-    if (first && !activeTab.value && previousViews?.draftViewed && !pinned.value) newDraft()
+    restoreWorkspaceDrafts()
     if (!first) {
       if (restarted && gone > 0) toast('warning', t('The daemon restarted · unsaved sessions are gone; unsent input was kept as drafts', 'daemon 已重启 · 未保存的会话已不存在，未发送的输入已保留为草稿'))
       else if (restarted) toast('info', t('The daemon restarted · sessions reloaded', 'daemon 已重启 · 已重新加载会话'))

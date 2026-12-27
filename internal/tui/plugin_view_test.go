@@ -14,7 +14,7 @@ import (
 
 func viewInfo() proto.DaemonInfo {
 	return proto.DaemonInfo{
-		PluginWidgets:  []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}},
+		PluginWidgets:  []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}},
 		PluginCommands: []string{"other.stats"},
 		PluginBindings: map[string]proto.PluginBinding{"header.ctx_stat": {Command: "other.stats", ID: "generation/18"}},
 	}
@@ -352,9 +352,8 @@ func TestPluginViewStaleActivation(t *testing.T) {
 
 func TestPluginViewActionLifetime(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
 	m.setInfo(viewInfo())
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
+	m.info.PluginSidebar = []view.PluginCard{actionCard("d", 2)}
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply("inspector"), nil })
 	run := func(id string) tea.Cmd {
 		b := drawnAction(t, m, id)
@@ -407,9 +406,8 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape), key(tea.KeyEscape))
 	require.That(t, !m.inspectorOpen() && m.cur.editor.Value() == "")
 	checkGeometry(t, m, 168, 32)
-	drain(t, m, m.goHome())
-	hideAllDashboardWidgets(m)
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
+	drain(t, m, m.newDraft())
+	m.info.PluginSidebar = []view.PluginCard{actionCard("d", 2)}
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply("modal"), nil })
 	b := drawnAction(t, m, "d1")
 	m.cur.editor.SetValue("keep")

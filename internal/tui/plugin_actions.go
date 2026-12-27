@@ -7,24 +7,18 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
-// A workspace can use a different connection from the Dashboard. A new
-// connection gets a new state, even if it publishes identical keys.
+// A new workspace connection gets a new state, even for identical keys.
 type pluginSurface struct {
 	conn  *client.Client
 	state *render.DisplayState
 }
 
-func (m *Model) pluginState(side bool) *render.DisplayState {
-	surface := &m.pluginHome
-	if side {
-		surface = &m.pluginSide
-	}
-	c := m.pluginConnection(side)
+func (m *Model) pluginState() *render.DisplayState {
+	surface := &m.pluginSide
+	c := m.pluginConnection()
 	if c == nil {
 		*surface = pluginSurface{}
 		return nil
@@ -43,7 +37,6 @@ type pluginRow struct {
 type pluginActionReply struct {
 	conn    *client.Client
 	rowID   pluginRow
-	sidebar bool
 	binding request
 	result  proto.PluginRunResult
 	err     error
@@ -51,8 +44,8 @@ type pluginActionReply struct {
 
 // The sidebar belongs to the workspace, even when the chat connection is
 // on a different daemon. Never fall back to the chat if its watch is offline.
-func (m *Model) pluginConnection(sidebar bool) *client.Client {
-	if sidebar && m.workspace != nil {
+func (m *Model) pluginConnection() *client.Client {
+	if m.workspace != nil {
 		if w := m.watches[m.workspace.key]; w != nil && w.online {
 			return w.conn
 		}
@@ -69,15 +62,10 @@ func (m *Model) pluginPointerActive() bool {
 
 func (m *Model) pluginButtonAt(x, y int) (render.PluginButton, bool) {
 	l := &m.lay
-	if len(l.pluginButtons) == 0 || !m.pluginPointerActive() {
+	if len(l.pluginButtons) == 0 || !m.inSide(x) || !m.pluginPointerActive() {
 		return render.PluginButton{}, false
 	}
-	side := m.inSide(x)
-	if side {
-		if _, top, ok := m.usagePopup(); ok && y >= top {
-			return render.PluginButton{}, false
-		}
-	} else if l.dashboardCovered(x-l.mainX, y) || !m.showDashboard(m.cur) {
+	if _, top, ok := m.usagePopup(); ok && y >= top {
 		return render.PluginButton{}, false
 	}
 	for _, b := range l.pluginButtons {
@@ -89,20 +77,13 @@ func (m *Model) pluginButtonAt(x, y int) (render.PluginButton, bool) {
 }
 
 func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
-	side := m.inSide(b.X)
-	c := m.pluginConnection(side)
+	c := m.pluginConnection()
 	if c == nil {
 		return nil
 	}
-	var cards []view.PluginCard
-	if side {
-		s := m.sidebarScope()
-		cards = m.visibleSidebarCards(s.info.PluginSidebar)
-	} else if m.showDashboard(m.cur) && m.dash.data != nil && m.opts.Dashboard.Enabled(config.CardPrefix+b.CardID) && m.registeredWidget("card", b.CardID) {
-		cards = m.dash.data.PluginCards
-	}
-	state := m.pluginState(side)
-	if !b.Published(cards, state, m.opts.Theme, side) {
+	cards := m.visibleSidebarCards(m.sidebarScope().info.PluginSidebar)
+	state := m.pluginState()
+	if !b.Published(cards, state, m.opts.Theme) {
 		return nil
 	}
 	if b.Local() {
@@ -125,7 +106,7 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 5*time.Second)
 		defer cancel()
-		reply := pluginActionReply{conn: c, rowID: rowID, sidebar: side, binding: r}
+		reply := pluginActionReply{conn: c, rowID: rowID, binding: r}
 		reply.err = c.Call(ctx, proto.MethodPluginsAct, q, &reply.result)
 		return reply
 	}
@@ -133,7 +114,7 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 
 func (m *Model) finishPluginAction(v pluginActionReply) tea.Cmd {
 	delete(m.pluginActions, v.rowID)
-	if m.pluginConnection(v.sidebar) != v.conn {
+	if m.pluginConnection() != v.conn {
 		return nil
 	}
 	if v.err != nil {
@@ -151,8 +132,7 @@ func (m *Model) finishPluginAction(v pluginActionReply) tea.Cmd {
 			return m.warn(m.tr("Plugin result not inserted · draft or session changed", "输入框非空或会话已变更 · 未填入插件结果"))
 		}
 		if text := render.Clean(v.result.Editor); text != "" {
-			if m.showDashboard(t) {
-				t.home = false
+			if t.unlisted() {
 				m.sideFocus = false
 			}
 			t.editor.ReplaceDraft(text)

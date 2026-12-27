@@ -39,16 +39,6 @@ const (
 type pasteAnchor struct {
 	text   string
 	offset int
-	home   bool
-	rev    uint64
-}
-
-func (a pasteAnchor) valid(m *Model, t *tab) bool {
-	if !a.home {
-		return !m.showDashboard(t)
-	}
-	return m.cur == t && m.showDashboard(t) && !m.sideFocus && m.top() == nil &&
-		t.editor.Revision() == a.rev && t.editor.CursorOffset() == a.offset
 }
 
 func (a pasteAnchor) position(current string) int {
@@ -92,7 +82,7 @@ type terminalPaste struct {
 func (m *Model) pasteClipboard(t *tab) tea.Cmd {
 	m.sel = mouseSelection{}
 	text, cursor := t.editor.ValueAndCursor()
-	anchor := pasteAnchor{text: text, offset: cursor, home: m.showDashboard(t), rev: t.editor.Revision()}
+	anchor := pasteAnchor{text: text, offset: cursor}
 	t.pasting++
 	id, gen, read, life := t.id, t.pasteGen, m.readClipboard, m.ctx
 	if read == nil {
@@ -117,9 +107,6 @@ func (m *Model) clipboardDone(v clipboardRead) tea.Cmd {
 		return nil // closed or cleared meanwhile
 	}
 	t.pasting = max(0, t.pasting-1)
-	if !v.anchor.valid(m, t) {
-		return nil
-	}
 	switch {
 	case errors.Is(v.err, ErrClipboardUnavailable) || errors.Is(v.err, ErrClipboardEmpty):
 		// The terminal may still hold text (OSC 52); its answer carries no
@@ -140,7 +127,7 @@ func (m *Model) terminalClipboard(v tea.ClipboardMsg) tea.Cmd {
 		return nil
 	}
 	t := m.byID(w.tab)
-	if t == nil || t.pasteGen != w.gen || !w.anchor.valid(m, t) {
+	if t == nil || t.pasteGen != w.gen {
 		return nil
 	}
 	if v.Content == "" {
@@ -165,13 +152,6 @@ func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []vi
 		if size+promptFrameSlack > promptFrameLimit {
 			m.warn(fmt.Sprintf(m.tr("Images exceed the %d MiB message limit; not attached", "图片超过单条消息 %d MiB 上限，未附加"), promptFrameLimit>>20))
 			images = nil
-		}
-	}
-	var start tea.Cmd
-	if anchor.home && (text != "" || len(images) != 0) {
-		start = m.startInput(text)
-		if m.cur != t {
-			t, anchor = m.cur, pasteAnchor{}
 		}
 	}
 	var parts []string
@@ -202,7 +182,7 @@ func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []vi
 	}
 	t.recall = -1
 	t.dirty = true
-	return tea.Batch(start, m.updateCompletion(t))
+	return m.updateCompletion(t)
 }
 
 // clearImages drops attachments and ignores clipboard reads in flight.

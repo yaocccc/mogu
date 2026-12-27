@@ -39,9 +39,9 @@ test('remembered Web pairing reconnects on mobile HTTP without a secure context'
   })
   await page.goto(origin)
   assert.equal(await page.evaluate(() => window.isSecureContext), false)
-  await page.getByTestId('home').waitFor({ timeout: 10000 })
+  await page.getByTestId('empty-session').waitFor({ timeout: 10000 })
   await page.reload()
-  await page.getByTestId('home').waitFor({ timeout: 10000 })
+  await page.getByTestId('empty-session').waitFor({ timeout: 10000 })
   // Noise msg2, sealed ok; no pairing window or additional PIN entry.
   assert.deepEqual(sockets, Array(2).fill({ path: '/ws', replies: [48, 19] }))
 })
@@ -94,7 +94,7 @@ test('encrypted RPC spans records; revocation closes live and new connections', 
       if (replies.length === 2) resolve(replies)
     }
   })
-  assert.deepEqual(reply, [[1, 11], [2, 11]])
+  assert.deepEqual(reply, [[1, 12], [2, 12]])
   const closed = new Promise(resolve => { socket.onclose = resolve })
   await control('/pairing/revoke', { id: deviceId })
   await closed

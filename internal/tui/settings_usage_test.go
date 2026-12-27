@@ -10,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
@@ -57,7 +56,7 @@ func TestUsageSettingsFromTabs(t *testing.T) {
 	openSetting(t, m)
 	mustContain(t, m, "Quota", "Plugins")
 	noQueuedRequest(t, d)
-	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
+	press(t, m, key(tea.KeyTab))
 	mustShowUsage(t, m, "▎ Track quota Off", "All clients", "buildbox", "automatically")
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	press(t, m, key(tea.KeyEnter))
@@ -77,7 +76,7 @@ func TestUsageSettingsFromTabs(t *testing.T) {
 	drain(t, m, m.popupClick(m.top(), old, old.optionLeft, old.optionY+3))
 	noQueuedRequest(t, d)
 	d.on(proto.MethodUsageSetEnabled, func(proto.Frame) (any, *proto.Error) { return off, nil })
-	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	expectUsageRequest(t, d, "usage.setEnabled", `{"enabled":false}`)
 	mustShowUsage(t, m, "▎ Track quota Off")
 	mustNotContain(t, m, "Weekly")
@@ -89,7 +88,6 @@ func TestUsageSettingsFromTabs(t *testing.T) {
 	press(t, m, key(tea.KeyRight))
 	expect(t, d, proto.MethodPluginsList, nil)
 	mustContain(t, m, "No plugins found")
-	mustNotContain(t, m, "Dashboard · QUOTA")
 	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
 	noQueuedRequest(t, d)
 }
@@ -120,7 +118,6 @@ func TestUsageSettingsSourceDisappears(t *testing.T) {
 		return proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil
 	})
 	press(t, m, key(tea.KeyDown))
-	mustShowUsage(t, m, "▎ Track quota On")
 	press(t, m, key(tea.KeyEnter))
 	expectUsageRequest(t, d, "usage.setEnabled", `{"enabled":false}`)
 	mustShowUsage(t, m, "▎ Track quota Off")
@@ -137,7 +134,7 @@ func TestUsageSettingsNarrowWindows(t *testing.T) {
 	}}
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) { return v, nil })
 	openSetting(t, m)
-	press(t, m, key(tea.KeyTab), key(tea.KeyTab), key(tea.KeyDown), key(tea.KeyDown))
+	press(t, m, key(tea.KeyTab), key(tea.KeyDown))
 	checkGeometry(t, m, 32, 14)
 	mustShowUsage(t, m, "▎ codex-codex-5h On", "codex.primary")
 	press(t, m, key(tea.KeyDown))
@@ -158,7 +155,7 @@ func TestUsageSettingsTarget(t *testing.T) {
 			openSetting(t, m)
 			mustContain(t, m, "Quota", "Plugins")
 			// A preceding group's frame is not evidence the target was shown.
-			press(t, m, key(tea.KeyTab), key(tea.KeyTab), key(tea.KeyUp), key(tea.KeyEnter))
+			press(t, m, key(tea.KeyTab), key(tea.KeyUp), key(tea.KeyEnter))
 			expectUsageRequest(t, d, "usage.settings", `{}`)
 			noQueuedRequest(t, d)
 			// The editor takes five rows; the popup has 32×9 available.
@@ -188,28 +185,6 @@ func TestUsageSettingsTarget(t *testing.T) {
 	}
 }
 
-func TestUsageSettingsDashboardDraft(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{}})
-	m.opts.Dashboard = config.DashboardLayout{{ID: "overview"}, {ID: "meter:quota", Hidden: true}, {ID: "meter:build"}}.Normalized()
-	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) {
-		return proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil
-	})
-	press(t, m, key('s', tea.ModCtrl))
-	mustContain(t, m, "额度")
-	press(t, m, key(tea.KeyRight), key(tea.KeyEnter), key(tea.KeyRight), key(tea.KeyDown))
-	expectUsageRequest(t, d, "usage.settings", `{}`)
-	mustShowUsage(t, m, "仅本机 TUI", "▎ 首页显示额度 隐藏")
-	press(t, m, key(tea.KeyEnter))
-	mustShowUsage(t, m, "▎ 首页显示额度 显示")
-	got, _ := config.ReadPreferences().DashboardPrefs()
-	require.That(t, got.Enabled("overview") && got.Enabled("meter:quota") && got[1].ID == "meter:quota" && got[2].ID == "meter:build", got)
-	press(t, m, key(tea.KeyLeft), key('s', tea.ModCtrl))
-	got, _ = config.ReadPreferences().DashboardPrefs()
-	require.That(t, !got.Enabled("overview") && got.Enabled("meter:quota") && got.Enabled("meter:build"), got)
-	noQueuedRequest(t, d)
-}
-
 func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
@@ -233,12 +208,6 @@ func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
 		drain(t, m, m.popupClick(m.top(), g, g.optionLeft, g.optionY+g.rows-1))
 	}
 	noQueuedRequest(t, d)
-	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
-	mustShowUsage(t, m, "▎ 首页显示额度 显示")
-	press(t, m, key(tea.KeyEnter))
-	mustShowUsage(t, m, "▎ 首页显示额度 隐藏", "仅本机 TUI")
-	got, _ := config.ReadPreferences().DashboardPrefs()
-	require.That(t, !got.Enabled("meter:quota"), got)
 	noQueuedRequest(t, d)
 }
 
@@ -315,16 +284,16 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	p := m.top()
 	_, preview := m.renderPopup(p, 100, 24)
-	drain(t, m, m.popupClick(p, preview, preview.optionLeft, preview.optionY+3))
+	drain(t, m, m.popupClick(p, preview, preview.optionLeft, preview.optionY+2))
 	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`)
 	rows, g := m.renderPopup(p, 100, 24)
-	require.That(t, g.rows == 6 && len(p.options) == 6, g, p.options)
+	require.That(t, g.rows == 5 && len(p.options) == 5, g, p.options)
 	for i, state := range []string{"On", "Off", "Off", "On"} {
-		row := ansi.Cut(ansi.Strip(rows[g.optionY+2+i]), g.optionLeft, g.optionRight)
+		row := ansi.Cut(ansi.Strip(rows[g.optionY+1+i]), g.optionLeft, g.optionRight)
 		require.That(t, slices.Equal(strings.Fields(strings.TrimPrefix(row, "▎")), []string{sources[i].Label, state}), row)
 	}
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
-	mustContain(t, m, "This TUI only", "Show on Dashboard")
+	mustContain(t, m, "All clients", "Track quota")
 	for range 3 {
 		hit := m.lay.popup
 		m.wheel(tea.Mouse{X: m.lay.mainX + hit.x + hit.optionLeft, Y: hit.y + hit.optionY, Button: tea.MouseWheelDown})
@@ -339,7 +308,7 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"pi","provider":"anthropic","item":"fable","enabled":true}`)
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	o, _ := p.chosen()
-	require.That(t, o.label == "pi-fable" && o.detail == "On" && p.options[3].detail == "Off" && m.opts.Dashboard.Enabled("meter:quota"), p.options)
+	require.That(t, o.label == "pi-fable" && o.detail == "On" && p.options[2].detail == "Off", p.options)
 	noQueuedRequest(t, d)
 
 	// Reorder sources, rename the selected row and change its state.
@@ -355,7 +324,7 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	o, _ = p.chosen()
 	require.That(t, o.data == moved && o.label == "pi · renamed" && o.detail == "Off", o)
-	drain(t, m, m.popupClick(p, stale, stale.optionLeft, stale.optionY+4))
+	drain(t, m, m.popupClick(p, stale, stale.optionLeft, stale.optionY+3))
 	noQueuedRequest(t, d)
 }
 
@@ -382,7 +351,7 @@ func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
 			require.That(t, ansi.StringWidth(row) == g.w, size, row)
 		}
 		last := ansi.Strip(rows[g.optionY+g.rows-1])
-		require.That(t, g.first+g.rows == 17 && strings.Contains(last, "▎ remote-14") && strings.Contains(last, "开"), size, g, last)
+		require.That(t, g.first+g.rows == 16 && strings.Contains(last, "▎ remote-14") && strings.Contains(last, "开"), size, g, last)
 		require.That(t, strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "额度来源"), size, rows)
 	}
 	_, g := m.renderPopup(p, 32, 9)
@@ -393,28 +362,5 @@ func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
 	press(t, m, key('r'))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	mustShowUsage(t, m, "box", "remote-0 开")
-	noQueuedRequest(t, d)
-}
-
-func TestUsageSettingsLocalPreferences(t *testing.T) {
-	m, d := wideFixture(t)
-	layout := config.DashboardLayout{{ID: "overview", Hidden: true}, {ID: "meter:quota"}}.Normalized()
-	welcome := "hello"
-	m.opts.Dashboard, m.opts.DashboardWelcome = layout, &welcome
-	require.NoError(t, config.SaveDashboardPrefs(layout, &welcome))
-	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
-	drain(t, m, m.openSettings("quota"))
-	expectUsageRequest(t, d, "usage.settings", `{}`)
-	press(t, m, key('r'))
-	expectUsageRequest(t, d, "usage.settings", `{}`)
-	mustShowUsage(t, m, "首页显示额度 显示")
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "仅本机 TUI", "隐藏")
-	require.That(t, !layout[1].Hidden, "previous layout was mutated")
-	got, title := config.ReadPreferences().DashboardPrefs()
-	require.That(t, !got.Enabled("meter:quota") && !got.Enabled("overview") && got[1].ID == "meter:quota", got)
-	require.That(t, title != nil && *title == welcome && slices.Equal(m.opts.Dashboard, got), got, title)
-	press(t, m, key(tea.KeyEscape))
-	require.That(t, m.top() == nil, "Esc did not close the quota group")
 	noQueuedRequest(t, d)
 }

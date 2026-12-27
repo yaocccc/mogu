@@ -2,12 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { connection, retryNow } from '@/stores/connection'
 import { openDaemonPanel } from '@/stores/daemons'
-import { activeTab, isEmptyTab, onHome } from '@/stores/sessions'
+import { activeTab, isEmptyTab } from '@/stores/sessions'
 import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } from '@/stores/ui'
 import { compact, narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import Composer from '@/features/composer/Composer.vue'
-import EmptyMain from '@/features/dashboard/EmptyMain.vue'
 import PendingHint from '@/features/dialogs/PendingHint.vue'
 import InspectorFrame from '@/features/inspector/InspectorFrame.vue'
 import ExtensionStrip from '@/features/notices/ExtensionStrip.vue'
@@ -119,8 +118,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </div>
       <PendingHint />
       <div class="mg-message-area relative min-h-0 flex-1">
-        <EmptyMain v-if="onHome" />
-        <TranscriptSkeleton v-else-if="!tab || loading" />
+        <TranscriptSkeleton v-if="!tab || loading" />
         <EmptySession v-else-if="empty" :tab="tab" />
         <TranscriptView v-else :items="items" :session="tab?.session ?? ''" :readonly="false" />
       </div>

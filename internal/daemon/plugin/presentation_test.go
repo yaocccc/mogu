@@ -11,7 +11,7 @@ import (
 )
 
 func TestPluginRemovedAPIs(t *testing.T) {
-	for _, name := range []string{"plan", "backend", "accounts", "dashboard.meters"} {
+	for _, name := range []string{"plan", "backend", "accounts", "dashboard"} {
 		t.Run(name, func(t *testing.T) {
 			m, dir := newTestManager(t)
 			write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
@@ -43,9 +43,9 @@ func TestPresentationCardsAndBindings(t *testing.T) {
 		local tone = "accent"
 		m.command("set",function(c) tone = c.args end)
 		m.action("open",function(c) c:notify(c.args) end)
-		m.dashboard.register("a",{title="A",render=function() return {{kind="line",markdown="**OK**"}} end})
-		m.dashboard.register("b",{title="B",render=function() return {{kind="text",text="OK",tone=tone}} end})
-		m.dashboard.register("c",{title="C",render=function() return {{kind="text",text="**literal**"}} end})
+		m.sidebar.register("style",{title="Style",render=function()
+			return {{kind="line",markdown="**OK**"},{kind="text",text="OK",tone=tone},{kind="text",text="**literal**"}}
+		end})
 		m.sidebar.register("rows",{title="Rows",render=function()
 			return {{kind="heading",spans={{text="Rows",italic=true}}}, {kind="list",rows={
 				{markdown="**Button**",on={click={label="Go",action="open",args="button"}}},
@@ -55,10 +55,11 @@ func TestPresentationCardsAndBindings(t *testing.T) {
 		end})
 	end}`)
 	require.NoError(t, m.Reload([]string{"ui"}))
-	cards := m.Cards()
-	require.That(t, len(cards) == 3 && cards[0].Text == "OK" && cardBlocks(t, cards[0])[0].Action == nil &&
-		slices.Equal(cardBlocks(t, cards[0])[0].Spans, []Span{{Text: "OK", Bold: true}}) && cardBlocks(t, cards[1])[0].Spans[0].Tone == "accent" &&
-		cards[2].Text == "**literal**" && cardBlocks(t, cards[2])[0].Spans == nil, cards)
+	cards := m.Sidebar()
+	require.That(t, len(cards) == 2 && cards[1].Text == "OK\nOK\n**literal**", cards)
+	style := cardBlocks(t, cards[1])
+	require.That(t, style[0].Action == nil && slices.Equal(style[0].Spans, []Span{{Text: "OK", Bold: true}}) &&
+		style[1].Spans[0].Tone == "accent" && style[2].Spans == nil, style)
 	side := m.Sidebar()[0]
 	blocks := cardBlocks(t, side)
 	button, task := blocks[1].Rows[0], blocks[1].Rows[1]
@@ -73,7 +74,7 @@ func TestPresentationCardsAndBindings(t *testing.T) {
 	_, err = m.Run(t.Context(), "ui.set", "success")
 	require.NoError(t, err)
 	updated := cardBlocks(t, m.Sidebar()[0])[1].Rows
-	require.That(t, cardBlocks(t, m.Cards()[1])[0].Spans[0].Tone == "success" && updated[0].Action.ID == button.Action.ID &&
+	require.That(t, cardBlocks(t, m.Sidebar()[1])[1].Spans[0].Tone == "success" && updated[0].Action.ID == button.Action.ID &&
 		updated[1].Spans[0].Tone == "success" && updated[1].Action.ID != task.Action.ID && updated[1].Actions[0].ID != task.Actions[0].ID)
 	for _, stale := range []string{task.Action.ID, task.Actions[0].ID} {
 		_, err := m.Act(t.Context(), side.ID, stale)
@@ -91,14 +92,14 @@ func TestPresentationValidation(t *testing.T) {
 		write(t, dir, "ui.lua", `return {id="ui", description="Test", onLoad=function(m) m.action("go",function() end) `+onLoad+` end}`)
 		require.Thatf(t, m.Reload([]string{"ui"}) != nil, "accepted invalid presentation: %.120s", onLoad)
 	}
-	for _, spec := range []struct{ area, body string }{
-		{"sidebar", `markdown="a\nb\nc\nd\ne"`},
-		{"sidebar", `spans={{text="` + strings.Repeat("x", 513) + `"}}`},
-		{"dashboard", `text="` + strings.Repeat("x", 2049) + `",tone="success"`},
-		{"dashboard", `text="ok",markdown="ok"`},
-		{"dashboard", `text="ok",on={click={label="Go",action="go",args="\n"}}`},
-		{"sidebar", `text="ok",checklist=true,actions={{markdown="Go",label="Go",action="go"}}`},
+	for _, body := range []string{
+		`markdown="a\nb\nc\nd\ne"`,
+		`spans={{text="` + strings.Repeat("x", 513) + `"}}`,
+		`text="` + strings.Repeat("x", 513) + `",tone="success"`,
+		`text="ok",markdown="ok"`,
+		`text="ok",on={click={label="Go",action="go",args="\n"}}`,
+		`text="ok",checklist=true,actions={{markdown="Go",label="Go",action="go"}}`,
 	} {
-		invalid(fmt.Sprintf(`m.%s.register("bad",{title="Bad",render=function() return {{kind="text",%s}} end})`, spec.area, spec.body))
+		invalid(fmt.Sprintf(`m.sidebar.register("bad",{title="Bad",render=function() return {{kind="text",%s}} end})`, body))
 	}
 }

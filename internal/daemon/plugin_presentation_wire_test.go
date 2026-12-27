@@ -5,6 +5,7 @@ package daemon_test
 import (
 	"encoding/json"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -34,10 +35,7 @@ func TestPluginPresentationOverWire(t *testing.T) {
 			return {{kind="list",rows={
 				{key="1",spans={{text="Task",underline=true}},checked=false,on={click={label="Done",action="open",args="task"}},
 				 actions={{icon="delete",label="Delete task",action="open",args="secret argument"}}}
-			}}}
-		end})
-		m.dashboard.register("item",{title="Item",render=function()
-			return {{kind="text",text="Launch",tone="accent"},
+			}},{kind="text",text="Launch",tone="accent"},
 				{kind="button",label="Go",markdown="**Run**",on={click={action="open",args="button"}}},
 				{kind="meter",label="Budget",percent=0,resetAt=12345,on={click={action="open",args="meter"}}}}
 		end})
@@ -58,17 +56,11 @@ func TestPluginPresentationOverWire(t *testing.T) {
 	require.That(t, len(info.PluginSidebar) == 1 && info.PluginFooter == nil)
 	checkCardActions(t, raw, "pluginSidebar")
 	card := info.PluginSidebar[0]
-	require.That(t, card.Text == "☐ Task" && len(card.Blocks) == 1)
+	require.That(t, card.Text == "☐ Task\nLaunch\nRun\nBudget: 0%" && len(card.Blocks) == 4, card)
 	row := card.Blocks[0].Rows[0]
 	require.That(t, row.Checked != nil && !*row.Checked && row.Key == "1" && row.Spans[0].Text == "Task" && row.Spans[0].Underline && row.Action.Label == "Done" && row.Actions[0].Icon == "delete" && row.Actions[0].ID != "")
-	raw = callResult[json.RawMessage](w, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
-	checkCardActions(t, raw, "pluginCards")
-	var dash view.Dashboard
-	require.NoError(t, json.Unmarshal(raw, &dash))
-	require.That(t, len(dash.PluginCards) == 1 && len(dash.PluginMeters) == 0)
-	card = dash.PluginCards[0]
-	require.That(t, card.Text == "Launch\nRun\nBudget: 0%" && card.Blocks[0].Tone == "accent")
-	button, meter := card.Blocks[1], card.Blocks[2]
+	require.That(t, card.Blocks[1].Tone == "accent")
+	button, meter := card.Blocks[2], card.Blocks[3]
 	require.That(t, button.Spans[0].Text == "Run" && button.Spans[0].Bold && button.Action.Label == "Go")
 	require.That(t, meter.Percent != nil && *meter.Percent == 0 && meter.ResetAt == 12345 && meter.Action.Label == "Budget")
 	for _, target := range []struct{ id, want string }{{button.Action.ID, "button"}, {meter.Action.ID, "meter"}, {row.Action.ID, "task"}} {
@@ -98,32 +90,24 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	for _, name := range []string{"todo.待办", "todo.done", "todo.reopen", "todo.remove", "todo.todo-clear", "todo.tasks"} {
 		a.fails(proto.CodeBackend, proto.MethodPluginsRun, proto.PluginRunParams{Name: name, Args: "ignored"})
 	}
-	sidebar := sidebarChanges(a)
-	raw := callResult[json.RawMessage](b, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
-	checkCardActions(t, raw, "pluginCards")
-	var dash view.Dashboard
-	require.NoError(t, json.Unmarshal(raw, &dash))
-	const emptyText = "No tasks. Add one with /todo <task>."
-	checkEmpty := func(d view.Dashboard) {
+	nextA, nextB := sidebarChanges(a), sidebarChanges(b)
+	sidebar := func() []view.PluginCard {
 		t.Helper()
-		require.That(t, len(d.PluginCards) == 1)
-		card := d.PluginCards[0]
-		require.That(t, card.Title == "TODO")
-		require.That(t, card.Text == emptyText && len(card.Blocks) == 2, card)
-		hint, list := card.Blocks[0], card.Blocks[1]
-		require.That(t, hint.Kind == "text" && len(hint.Spans) == 3 && hint.Spans[1].Code && hint.Action == nil, hint)
-		require.That(t, list.Kind == "list" && len(list.Rows) == 0 && list.Action == nil, list)
+		items, other := nextA(), nextB()
+		require.That(t, reflect.DeepEqual(items, other), items, other)
+		return items
 	}
-	checkEmpty(dash)
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo", Args: "deploy"}, nil)
 	item := sidebar()[0]
-	update, skip := nextDashboard(b, 0, func(d view.Dashboard) bool {
-		return len(d.PluginCards) == 1 && len(d.PluginCards[0].Blocks) == 1 && len(d.PluginCards[0].Blocks[0].Rows) == 1
-	})
-	card := update.PluginCards[0]
-	sidebarFrames := decodedWireEvents[json.RawMessage](t, a.events, proto.EventPluginSidebarChanged)
-	checkCardActions(t, sidebarFrames[len(sidebarFrames)-1], "items")
-	checkCardActions(t, decodedWireEvents[json.RawMessage](t, b.events, proto.EventDashboardChanged)[skip-1], "pluginCards")
+	raw := callResult[json.RawMessage](b, proto.MethodDaemonInfo, nil)
+	checkCardActions(t, raw, "pluginSidebar")
+	require.NoError(t, json.Unmarshal(raw, &info))
+	card := info.PluginSidebar[0]
+	require.That(t, card.Title == "TODO" && reflect.DeepEqual(item, card), card)
+	for _, peer := range []*wire{a, b} {
+		frames := decodedWireEvents[json.RawMessage](t, peer.events, proto.EventPluginSidebarChanged)
+		checkCardActions(t, frames[len(frames)-1], "items")
+	}
 	require.That(t, len(item.Blocks) == 1 && item.Blocks[0].Kind == "list" && len(item.Blocks[0].Rows) == 1 && item.Blocks[0].Rows[0].Spans[0].Text == "deploy")
 	task := card.Blocks[0].Rows[0]
 	require.That(t, card.Blocks[0].Kind == "list" && task.Checked != nil && !*task.Checked && card.Text == "☐ deploy")
@@ -144,18 +128,12 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	b.fails(proto.CodeBackend, proto.MethodPluginsAct, remove(card, 0))
 	finished := sidebar()[0]
 	task = finished.Blocks[0].Rows[0]
-	require.That(t, finished.Text == "✓ deploy" && task.Checked != nil && *task.Checked && task.Action.Label == "Mark incomplete")
+	require.That(t, finished.Text == "✓ deploy" && len(finished.Blocks[0].Rows) == 1 && task.Checked != nil && *task.Checked && task.Action.Label == "Mark incomplete")
 	require.That(t, task.Spans[0].Tone == "dim" && !task.Spans[0].Strike)
-	checked, skip := nextPluginCardText(b, skip, "✓ deploy")
-	done := checked.PluginCards[0]
-	task = done.Blocks[0].Rows[0]
-	require.That(t, len(done.Blocks[0].Rows) == 1 && *task.Checked && task.Action.Label == "Mark incomplete" && task.Spans[0].Strike)
-	b.call(proto.MethodPluginsAct, button(done, 0), nil)
+	b.call(proto.MethodPluginsAct, button(finished, 0), nil)
 	a.fails(proto.CodeBackend, proto.MethodPluginsAct, button(finished, 0))
 	reopened := sidebar()[0]
 	require.That(t, reopened.Text == "☐ deploy" && !*reopened.Blocks[0].Rows[0].Checked && reopened.Blocks[0].Rows[0].Action.ID != item.Blocks[0].Rows[0].Action.ID)
-	open, skip := nextPluginCardText(b, skip, "☐ deploy")
-	require.That(t, !*open.PluginCards[0].Blocks[0].Rows[0].Checked)
 	a.call(proto.MethodPluginsAct, button(reopened, 0), nil)
 	require.That(t, sidebar()[0].Text == "✓ deploy")
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo", Args: "again"}, nil)
@@ -167,9 +145,9 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	fresh := sidebar()[0]
 	require.That(t, fresh.Text == item.Text && fresh.Blocks[0].Rows[1].Action.ID != item.Blocks[0].Rows[1].Action.ID)
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo_clear", Args: "done"}, nil)
-	require.That(t, sidebar()[0].Text == "☐ again")
-	last, skip := nextPluginCardText(b, skip, "☐ again")
-	b.call(proto.MethodPluginsAct, remove(last.PluginCards[0], 0), nil)
+	last := sidebar()[0]
+	require.That(t, last.Text == "☐ again")
+	b.call(proto.MethodPluginsAct, remove(last, 0), nil)
 	require.That(t, len(sidebar()) == 0)
 	a.fails(proto.CodeBackend, proto.MethodPluginsAct, remove(fresh, 1))
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo", Args: "again"}, nil)
@@ -181,9 +159,6 @@ func TestPluginTodoActionsOverWire(t *testing.T) {
 	require.That(t, len(sidebar()) == 0)
 	a.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo", Args: "clear me"}, nil)
 	require.That(t, sidebar()[0].Text == "☐ clear me")
-	_, skip = nextPluginCardText(b, skip, "☐ clear me")
 	b.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "todo.todo_clear"}, nil)
-	require.That(t, len(sidebar()) == 0 && len(dashboardEvents(a)) == 0)
-	cleared, _ := nextPluginCardText(b, skip, emptyText)
-	checkEmpty(cleared)
+	require.That(t, len(sidebar()) == 0 && len(callResult[proto.DaemonInfo](b, proto.MethodDaemonInfo, nil).PluginSidebar) == 0)
 }

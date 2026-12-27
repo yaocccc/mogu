@@ -365,17 +365,17 @@ func TestHandoffLateResponseDoesNotStealFocus(t *testing.T) {
 	drain(t, m, m.receive(<-m.conn.Events()))
 	require.That(t, m.cur == other && m.top() == nil && nt.editor.Value() == "keep user draft" && m.toast.text != "", m.cur, m.top(), nt.editor.Value(), m.toast.text)
 
-	// Also verify switching to Home before the reply arrives does not steal focus from Home when New draft is empty.
+	// Switching to the empty shared draft before the reply must not steal focus.
 	nt.setDraft("")
 	m.activate(x)
 	cmd = m.requestHandoff(x, "cx")
 	require.That(t, cmd != nil && cmd() == nil)
-	m.goHome()
-	home := m.cur
-	require.That(t, home != x && home.home)
+	m.newDraft()
+	draft := m.cur
+	require.That(t, draft != x && draft.unlisted())
 	expect(t, d, proto.MethodSessionHandoff, nil)
 	drain(t, m, m.receive(<-m.conn.Events()))
-	require.That(t, m.cur == home && home.home && home.editor.Value() == handoffText, "late handoff reply stole focus from Home", m.cur)
+	require.That(t, m.cur == draft && draft.unlisted() && draft.editor.Value() == handoffText, "late handoff reply stole focus from New", m.cur)
 }
 
 func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {

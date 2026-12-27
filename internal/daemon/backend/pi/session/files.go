@@ -196,7 +196,7 @@ const recordLimit = 256 << 20
 
 var scanRecordLimit = 64 << 20
 
-// readScanRecord serves cross-session scans (listing, activity). One oversized
+// readScanRecord serves cross-session listing. One oversized
 // record must not hide every other session: it is consumed through its newline
 // and returned empty, which no scan can decode, so the scan resumes at the next
 // record. Loading or mutating a single session keeps the strict reader above.

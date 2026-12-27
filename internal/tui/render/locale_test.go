@@ -83,38 +83,13 @@ func TestSidebarCopyFollowsLanguage(t *testing.T) {
 		require.That(t, strings.HasSuffix(row, "● ") && strings.Contains(row, "My title") && ansi.StringWidth(row) == width, row)
 		require.That(t, !strings.Contains(row, "Close") && !strings.Contains(row, "关闭"), row)
 	}
-	got := ansi.Strip(navRow(width, false, false, false, zhTheme(), false))
+	got := ansi.Strip(navRow(width, false, false, zhTheme(), false))
 	require.That(t, strings.Contains(got, "+ 新会话"), got)
-	got = ansi.Strip(navRow(width, false, false, false, testTheme(), false))
+	got = ansi.Strip(navRow(width, false, false, testTheme(), false))
 	require.That(t, strings.Contains(got, "+ New session"), got)
 	zh := ansi.Strip(sidebarText(nil, zhTheme(), 40, 30, SidebarContext{}))
-	mustHave(t, zh, "设置", "+ 新会话", "⌂ 首页")
+	mustHave(t, zh, "设置", "+ 新会话")
 	en := ansi.Strip(sidebarText(nil, testTheme(), 40, 30, SidebarContext{}))
-	mustHave(t, en, "Settings", "+ New session", "⌂ Home")
+	mustHave(t, en, "Settings", "+ New session")
 	require.Thatf(t, !han.MatchString(en), "English sidebar has Chinese copy:\n%s", en)
-}
-
-func TestDashboardCopyFollowsLanguage(t *testing.T) {
-	d := dashboardFixture()
-	d.Shortcuts = nil // labels come translated from the caller
-	d.PluginMeters = []view.PluginMeterCard{{ID: "builds", Title: "Builds", TitleZh: "构建", Meters: []view.PluginMeter{{Label: "CI", Percent: 81}}}}
-	en := ansi.Strip(strings.Join(d.Document(150, 60, testTheme()).Rows, "\n"))
-	mustHave(t, en, DefaultDashboardWelcome, "Overview", "Today", "Token usage", "› SHORTCUTS", "7 days", "Sessions", "Cache hit", "Builds", "81%")
-	require.Thatf(t, !han.MatchString(en), "English dashboard has Chinese copy:\n%s", en)
-	zh := ansi.Strip(strings.Join(d.Document(150, 60, zhTheme()).Rows, "\n"))
-	mustHave(t, zh, DefaultDashboardWelcomeZh, "概览", "今日", "Token 用量", "› 快捷键", "近 7 天", "会话", "轮次", "缓存命中率", "构建", "81%", "周四", "周")
-	for _, english := range []string{"Overview", "Today", "Token usage", "SHORTCUTS", "Sessions", "7 days", "Builds"} {
-		require.Thatf(t, !strings.Contains(zh, english), "Chinese dashboard kept %q:\n%s", english, zh)
-	}
-	// Plugin meter labels are data.
-	mustHave(t, zh, "CI")
-	for width := 1; width <= 120; width++ {
-		checkRowsWidth(t, d.Document(width, 60, zhTheme()).Rows, width)
-	}
-}
-
-func TestDashboardWelcomeDefaultOnlyIsTranslated(t *testing.T) {
-	require.That(t, DashboardWelcomeText(nil) == DefaultDashboardWelcome && DashboardWelcomeText(nil, i18n.Chinese) == DefaultDashboardWelcomeZh, "default welcome")
-	saved := "Hello there"
-	require.That(t, DashboardWelcomeText(&saved, i18n.Chinese) == saved, "a saved welcome is the user's text")
 }

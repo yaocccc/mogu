@@ -24,16 +24,13 @@ const props = defineProps<{
   meters: PluginMeter[]
   details?: PluginFooterDetail[]
   mode: NonNullable<PluginFooter['popover']>
-  footer?: boolean
-  now?: number
 }>()
 
 const id = useId()
 const trigger = ref<HTMLButtonElement>()
 const detail = ref<HTMLElement>()
 const { shown: open, enter, leave, tap, setOpen } = useHover(false, 200)
-const clock = useClock(30_000, () => props.now ?? workspaceNow(), () => !!props.footer && open.value)
-const now = computed(() => props.now ?? clock.value)
+const now = useClock(30_000, workspaceNow, () => open.value)
 
 // Allow crossing the gap to the teleported panel to scroll without pinning.
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -140,7 +137,6 @@ const resetLabel = (countdown: string) => t(`Resets in ${countdown}`, `${countdo
 const countdownWidthClass = computed(() => (language.value === 'zh' ? 'w-[4.75rem]' : 'w-[5.75rem]'))
 
 const popoverWidth = computed(() => {
-  if (!props.footer) return undefined
   if (narrow.value) return 'min(calc(100vw - 16px), 21rem)'
   return `${Math.min(336, Math.max(272, ui.sidebarWidth - 16))}px`
 })
@@ -156,30 +152,25 @@ const summary = computed(() => {
 
 <template>
   <Popover
-    :open="open" :placement="footer ? 'top' : 'bottom'" :align="footer ? 'end' : 'start'"
-    :width="popoverWidth" :gap="footer ? 8 : 6" panel-class="!overflow-hidden"
+    :open="open" placement="top" align="end"
+    :width="popoverWidth" :gap="8" panel-class="!overflow-hidden"
     @update:open="close" @mouseenter="hover" @mouseleave="exit"
   >
     <template #trigger>
       <button
         v-if="mode !== 'none'" ref="trigger" type="button"
-        class="group/quota touch-manipulation text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent"
-        :class="footer
-          ? 'flex h-9 items-center gap-2 rounded-control px-1 max-md:h-10'
-          : ['block w-full rounded-control hover:bg-hover max-md:min-h-11', open && 'bg-hover']"
+        class="group/quota flex h-9 touch-manipulation items-center gap-2 rounded-control px-1 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent max-md:h-10"
         :aria-expanded="open" :aria-label="summary" :aria-controls="open ? id : undefined"
         @click="toggle" @keydown.tab="close"
       >
         <slot />
       </button>
-      <div v-else-if="footer" role="img" :aria-label="summary" class="flex h-9 items-center gap-2 px-1 max-md:h-10"><slot /></div>
-      <slot v-else />
+      <div v-else role="img" :aria-label="summary" class="flex h-9 items-center gap-2 px-1 max-md:h-10"><slot /></div>
     </template>
     <div
       :id="id" ref="detail" tabindex="-1" role="region" :aria-label="heading || undefined"
       class="flex max-h-[min(26rem,68dvh,calc(var(--mg-viewport-height)-1.5rem))] flex-col overflow-y-auto overscroll-contain focus-visible:-outline-offset-2 focus-visible:outline-accent"
-      :class="!footer && 'w-[min(calc(100vw-1rem),20rem)]'"
-      :data-testid="footer ? 'plugin-footer-detail' : 'plugin-meter-detail'"
+      data-testid="plugin-footer-detail"
       @mouseenter="hover" @mouseleave="exit" @keydown.tab="close"
     >
       <header
@@ -194,8 +185,8 @@ const summary = computed(() => {
           v-for="(row, i) in quotaRows" :key="row.kind + i"
           class="flex min-h-[45px] flex-col justify-center rounded-lg px-2 py-1 transition-colors hover:bg-hover/60"
           :data-testid="row.kind === 'meter'
-            ? (footer ? 'plugin-footer-meter-row' : 'plugin-meter-row')
-            : (footer ? 'plugin-footer-detail-row' : 'plugin-meter-detail-row')"
+            ? 'plugin-footer-meter-row'
+            : 'plugin-footer-detail-row'"
           :data-tone="row.tone"
         >
           <div class="flex items-center gap-1.5 text-ui leading-tight">
@@ -243,7 +234,7 @@ const summary = computed(() => {
         <li
           v-for="(d, i) in valueDetails" :key="'vd' + i"
           class="flex items-center gap-2 text-meta leading-snug"
-          :data-testid="footer ? 'plugin-footer-detail-row' : 'plugin-meter-detail-row'"
+          data-testid="plugin-footer-detail-row"
           :data-tone="d.tone"
         >
           <span class="flex size-4 shrink-0 items-center justify-center text-muted" aria-hidden="true">

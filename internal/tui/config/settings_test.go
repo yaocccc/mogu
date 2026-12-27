@@ -145,15 +145,13 @@ func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 func TestPreferencesAndRouteChoicesIsolateInvalidFields(t *testing.T) {
 	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(file, []byte(`{"LinkClick":"copy","messageStyle":42,"dashboardWelcome":"Hi","routeSpeed":true}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"LinkClick":"copy","messageStyle":42,"routeSpeed":true}`), 0600))
 	a := ReadPreferences()
 	require.NoError(t, SaveLinkClick("open"))
 	v, err := a.LinkClick()
 	require.That(t, v == "copy" && err == nil, "startup settings were read from different versions")
 	v, err = a.MessageStyle()
 	require.That(t, v == MessageStyle2 && err != nil, "invalid optional setting did not report fallback")
-	_, welcome := a.DashboardPrefs()
-	require.That(t, welcome != nil && *welcome == "Hi", "unrelated preferences were lost")
 	var thinking, speed map[string]string
 	require.NoError(t, RouteThinking.Save(&thinking, "k", "high"))
 	require.That(t, RouteSpeed.Save(&speed, "k", "fast") != nil && speed["k"] == "fast", "failed save must preserve the local choice")

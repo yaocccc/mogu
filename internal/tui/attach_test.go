@@ -62,41 +62,38 @@ func TestPasteTextPreservesLineBreaks(t *testing.T) {
 	}
 }
 
-func TestHomeClipboard(t *testing.T) {
+func TestNewSessionClipboard(t *testing.T) {
 	for _, source := range []string{"native", "OSC52"} {
-		for _, action := range []string{"command", "navigate", "changed"} {
+		for _, action := range []string{"command", "clear", "changed"} {
 			t.Run(source+"/"+action, func(t *testing.T) {
 				m, d := modelFixture(t)
 				typeText(t, m, "private")
 				draft := m.cur
-				drain(t, m, m.goHome())
-				stubClipboard(m, ClipboardContent{Text: "/home"})
+				stubClipboard(m, ClipboardContent{Text: "/new"})
 				if source == "OSC52" {
 					stubClipboard(m)
 				}
 				read := m.update(pasteKey(m))
 				if source == "OSC52" {
 					drain(t, m, read)
-					read = func() tea.Msg { return tea.ClipboardMsg{Content: "/home", Selection: 'c'} }
+					read = func() tea.Msg { return tea.ClipboardMsg{Content: "/new", Selection: 'c'} }
 				}
-				require.That(t, m.showDashboard(draft))
+				require.That(t, draft.unlisted())
 				switch action {
-				case "navigate":
-					drain(t, m, m.newDraft())
-					drain(t, m, m.goHome())
+				case "clear":
+					press(t, m, key('c', tea.ModCtrl))
 				case "changed":
-					draft.editor.SetValue("changed")
+					typeText(t, m, "changed")
 				}
 				drain(t, m, read)
-				if action == "command" {
-					require.That(t, m.cur != draft && m.cur.editor.Value() == "/home")
-					press(t, m, key(tea.KeyEnter))
+				want := "private/new"
+				switch action {
+				case "clear":
+					want = ""
+				case "changed":
+					want += "changed"
 				}
-				want := "private"
-				if action == "changed" {
-					want = "changed"
-				}
-				require.That(t, m.showDashboard(m.cur) && draft.editor.Value() == want && draft.pasting == 0)
+				require.That(t, m.cur == draft && draft.unlisted() && draft.editor.Value() == want && draft.pasting == 0, draft.editor.Value())
 				noRequest(t, d)
 			})
 		}
@@ -268,6 +265,34 @@ func TestPasteWaitsAndClearDiscards(t *testing.T) {
 	press(t, m, key('c', tea.ModCtrl))
 	drain(t, m, read)
 	require.Thatf(t, tb.editor.Value() == "" && len(tb.images) == 0 && tb.pasting == 0, "%q %d", tb.editor.Value(), len(tb.images))
+}
+
+func TestTerminalClipboardFallbackDraftReuse(t *testing.T) {
+	m, d := modelFixture(t)
+	draft := m.cur
+	stubClipboard(m)
+	press(t, m, pasteKey(m))
+	require.That(t, m.termPaste != nil && draft.empty())
+	history := focusLive(t, m, d, "history")
+	require.That(t, history == draft)
+	drain(t, m, m.update(tea.ClipboardMsg{Content: "private", Selection: 'c'}))
+	require.That(t, history.editor.Value() == "", history.editor.Value())
+}
+
+func TestTerminalClipboardFallbackStartupImport(t *testing.T) {
+	m, d := modelFixture(t)
+	m.opts.File = "/sessions/selected.jsonl"
+	info := proto.SessionInfo{Session: "history", LogicalID: "stable", File: m.opts.File, Cwd: m.opts.Cwd, Phase: proto.PhaseCold}
+	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: info}, nil))
+	draft := m.cur
+	stubClipboard(m)
+	bootstrap := m.bootstrap()
+	press(t, m, pasteKey(m))
+	require.That(t, m.termPaste != nil && draft.empty())
+	drain(t, m, bootstrap)
+	require.That(t, m.cur == draft && m.cur.ready && m.cur.session == info.Session)
+	drain(t, m, m.update(tea.ClipboardMsg{Content: "private", Selection: 'c'}))
+	require.That(t, m.cur.editor.Value() == "", m.cur.editor.Value())
 }
 
 func TestTerminalClipboardFallbackTargetsAskingTab(t *testing.T) {

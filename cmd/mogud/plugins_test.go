@@ -76,7 +76,13 @@ func TestPluginSIGHUP(t *testing.T) {
 			var info proto.DaemonInfo
 			require.NoError(t, json.Unmarshal(f.Result, &info))
 			require.That(t, slices.Equal(info.PluginCommands, []string{"demo.hello"}), info.PluginCommands)
-			require.That(t, slices.Contains(info.PluginWidgets, proto.PluginWidget{Kind: "meter", ID: "quota", Title: "QUOTA"}), info.PluginWidgets)
+			require.That(t, info.PluginWidgets != nil && len(info.PluginWidgets) == 0, info.PluginWidgets)
+			require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"id":2,"method":"usage.settings"}`)))
+		}
+		if f.ID == 2 {
+			var settings proto.UsageSettings
+			require.NoError(t, json.Unmarshal(f.Result, &settings))
+			require.That(t, settings.Available && settings.Enabled && settings.Sources != nil, settings)
 			require.NoError(t, os.WriteFile(file, []byte(`{"plugins":[],"planUsage":false}`), 0600))
 			require.NoError(t, cmd.Process.Signal(syscall.SIGHUP))
 		}
@@ -87,9 +93,9 @@ func TestPluginSIGHUP(t *testing.T) {
 			var list proto.PluginCommands
 			require.NoError(t, json.Unmarshal(f.Data, &list))
 			require.That(t, list.Commands != nil && len(list.Commands) == 0, list)
-			require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"id":2,"method":"usage.settings"}`)))
+			require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"id":3,"method":"usage.settings"}`)))
 		}
-		if f.ID == 2 {
+		if f.ID == 3 {
 			var settings proto.UsageSettings
 			require.NoError(t, json.Unmarshal(f.Result, &settings))
 			require.That(t, usageChanged && settings.Available && !settings.Enabled && settings.Sources != nil, settings)

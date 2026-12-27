@@ -29,14 +29,10 @@ const pluginExample = `return {id="example", description="View status", onLoad=f
     ctx:set_editor("draft "..ctx.args)
     last = "called"
   end)
-  m.dashboard.register("status", {title="Status", render=function() return {{kind="text",text=last}} end})
   m.sidebar.register("status", {title="Last event", render=function() return {{kind="text",text=last}} end})
 end}`
 
-func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
-	fs := newFakeScan()
-	fs.gate = make(chan struct{}) // plugin updates must not wait for a scan
-	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))
+func TestPluginEventsAndSidebarWithoutBodies(t *testing.T) {
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.Plugins = []string{"missing", "example"} // isolate startup failures
 		writeExamplePlugin(t, cfg.StateDir)
@@ -44,23 +40,22 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	w := e.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
 	require.That(t, slices.Equal(info.PluginCommands, []string{"example.review"}), info)
-	first := subscribeDashboard(w)
-	require.That(t, reflect.DeepEqual(first.PluginCards, []view.PluginCard{{ID: "example.status", Title: "Status", Text: "ready", Blocks: []view.DisplayBlock{{Kind: "text", Text: "ready"}}}}), first)
-	fs.waitStart(t)
+	require.That(t, reflect.DeepEqual(info.PluginSidebar, []view.PluginCard{{ID: "example.status", Title: "Last event", Text: "ready", Blocks: []view.DisplayBlock{{Kind: "text", Text: "ready"}}}}), info.PluginSidebar)
+	other := sidebarChanges(w)
 	sidebar := sidebarChanges(e.w)
 	m := openEdgePi(e)
 	e.submit(m.Session, e.pi, "op", "private input", "accepted")
 	want := "turn.completed:pi:" + m.LogicalID
-	d, skip := nextPluginCardText(w, 0, want)
-	require.That(t, d.Revision > first.Revision && d.Loading, d)
 	items := sidebar()
 	require.That(t, reflect.DeepEqual(items, []view.PluginCard{{ID: "example.status", Title: "Last event", Text: want, Blocks: []view.DisplayBlock{{Kind: "text", Text: want}}}}), items)
+	require.That(t, reflect.DeepEqual(other(), items), "peer missed completion")
 	r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review", Args: "x"})
 	require.That(t, r.Notify == want && r.Editor == "draft x", r)
-	next, _ := nextPluginCardText(w, skip, "called")
-	require.That(t, next.Revision > d.Revision && fs.count() == 1, next)
-	e.w.call(proto.MethodDaemonInfo, nil, nil)
-	require.That(t, len(dashboardEvents(e.w)) == 0, "card sent to a non-subscriber")
+	next := other()
+	require.That(t, len(next) == 1 && next[0].Text == "called" && reflect.DeepEqual(sidebar(), next), next)
+	for _, data := range decodedWireEvents[json.RawMessage](t, w.events, proto.EventPluginSidebarChanged) {
+		require.That(t, !strings.Contains(string(data), "private input"), "sidebar leaked the prompt")
+	}
 }
 
 func TestPluginConfigReloadAndUnload(t *testing.T) {
@@ -76,10 +71,13 @@ func TestPluginConfigReloadAndUnload(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(pluginExample), 0600))
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
 	w := f.connect(t)
-	require.That(t, len(subscribeDashboard(w).PluginCards) == 0, "implicitly enabled plugin")
+	sidebar := sidebarChanges(w)
+	require.That(t, len(callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginSidebar) == 0, "implicitly enabled plugin")
 	enabled := []byte(`{"plugins":["example"]}`)
 	require.NoError(t, os.WriteFile(config, enabled, 0600))
 	require.NoError(t, f.s.Reload())
+	items := sidebar()
+	require.That(t, len(items) == 1 && items[0].Text == "ready", items)
 	params := proto.PluginRunParams{Name: "example.review"}
 	for _, invalid := range []bool{true, false} {
 		if invalid {
@@ -90,12 +88,18 @@ func TestPluginConfigReloadAndUnload(t *testing.T) {
 		}
 		err := f.s.Reload()
 		require.That(t, err != nil && !strings.Contains(err.Error(), "private"), err)
-		w.call(proto.MethodPluginsRun, params, nil) // previous VM still usable
+		result := callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, params)
+		if invalid {
+			items = sidebar()
+			require.That(t, result.Notify == "ready" && len(items) == 1 && items[0].Text == "called", items)
+		} else {
+			require.That(t, result.Notify == "called", "previous VM lost its state")
+		}
 	}
 	require.NoError(t, os.WriteFile(config, []byte(`{"plugins":[]}`), 0600))
 	require.NoError(t, f.s.Reload())
 	w.fails(proto.CodeBackend, proto.MethodPluginsRun, params)
-	require.That(t, len(subscribeDashboard(w).PluginCards) == 0, "stale plugin card")
+	require.That(t, len(sidebar()) == 0 && len(callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginSidebar) == 0, "stale plugin card")
 	var lists [][]string
 	for _, v := range decodedWireEvents[proto.PluginCommands](t, w.events, proto.EventPluginCommandsChanged) {
 		require.That(t, v.Commands != nil, "null command list")
@@ -111,51 +115,6 @@ func writeExamplePlugin(t *testing.T, state string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "example.lua"), []byte(pluginExample), 0600))
 }
 
-func TestPassiveDashboardSkipsScansButFollowsCards(t *testing.T) {
-	fs := newFakeScan()
-	t.Cleanup(daemon.SetDashboard(fs.scan, nil, time.Hour))
-	f := setupWith(t, "", func(c *daemon.Config) {
-		c.StateDir = filepath.Join(c.Cwd, "state")
-		c.Plugins = []string{"example"}
-		writeExamplePlugin(t, c.StateDir)
-	})
-	w := f.connect(t)
-	passive := proto.DashboardSubscribeParams{Passive: true}
-	first := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, passive)
-	require.That(t, len(first.PluginCards) == 1 && first.PluginCards[0].Text == "ready", first)
-	w.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}, nil)
-	nextPluginCardText(w, 0, "called")
-	time.Sleep(50 * time.Millisecond)
-	require.That(t, fs.count() == 0, "passive subscription started a scan")
-	// Switching the same connection to a full subscription starts history.
-	w.call(proto.MethodDashboardSubscribe, nil, nil)
-	fs.waitStart(t)
-	nextDashboard(w, 0, func(d view.Dashboard) bool { return turns(d) == 1 })
-	// Back to passive: the subscription stays and nothing wants a scan.
-	w.call(proto.MethodDashboardSubscribe, passive, nil)
-	require.That(t, fs.count() == 1, fs.count())
-}
-
-func TestPassiveDashboardWithoutHistorySources(t *testing.T) {
-	f := setupWith(t, "", func(c *daemon.Config) {
-		c.StateDir = filepath.Join(c.Cwd, "state")
-		c.BackendConfigs = []daemon.BackendConfig{}
-		c.Plugins = []string{"example"}
-		writeExamplePlugin(t, c.StateDir)
-	})
-	w := f.connect(t)
-	for _, params := range []any{nil, struct{}{}, proto.DashboardSubscribeParams{}} {
-		w.fails(proto.CodeUnavailable, proto.MethodDashboardSubscribe, params)
-	}
-	d := callResult[view.Dashboard](w, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
-	require.That(t, d.Failed && !d.Loading && d.Window == nil && len(d.PluginCards) == 1, d)
-	w.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"}, nil)
-	next, _ := nextPluginCardText(w, 0, "called")
-	require.That(t, next.Failed && !next.Loading, next)
-}
-
-// Each reader follows its own connection, including events received while
-// waiting for a command reply. Empty replacements must be [], not null.
 func pluginWireDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -175,7 +134,7 @@ func extensionFixture(t *testing.T, id string, script []byte) fixture {
 	})
 }
 
-// No history source: the plugin alone supplies the dashboard and sidebar.
+// Exercise plugins without any configured backends.
 func standalonePluginFixture(t *testing.T, dir, id string, code []byte) (fixture, string, string) {
 	t.Helper()
 	path := filepath.Join(dir, "plugins", id+".lua")
@@ -190,13 +149,8 @@ func standalonePluginFixture(t *testing.T, dir, id string, code []byte) (fixture
 	return f, path, config
 }
 
-func nextPluginCardText(w *wire, skip int, want string) (view.Dashboard, int) {
-	w.t.Helper()
-	return nextDashboard(w, skip, func(d view.Dashboard) bool {
-		return len(d.PluginCards) == 1 && d.PluginCards[0].Text == want
-	})
-}
-
+// Each reader follows its own connection, including events received while
+// waiting for a command reply. Empty replacements must be [], not null.
 func sidebarChanges(w *wire) func() []view.PluginCard {
 	next := pluginSidebarUpdates(w)
 	return func() []view.PluginCard { return next().Items }
@@ -237,7 +191,7 @@ end}`
 	info := func(w *wire) []view.PluginCard {
 		return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginSidebar
 	}
-	// Neither connection subscribes to the Dashboard; no history sources exist.
+	// Both peers receive sidebar changes without subscribing or starting a session.
 	a, b := f.connect(t), f.connect(t)
 	nextA, nextB := sidebarChanges(a), sidebarChanges(b)
 	check(info(a), "ready")
@@ -249,9 +203,6 @@ end}`
 	check(nextA(), "one")
 	check(nextB(), "one")
 	check(info(b), "one")
-	passive := proto.DashboardSubscribeParams{Passive: true}
-	d := callResult[view.Dashboard](b, proto.MethodDashboardSubscribe, passive)
-	require.That(t, len(d.PluginCards) == 0, d)
 
 	// A connection arriving during a burst sees the final value either in
 	// daemon.info or in an event ordered after that reply.
@@ -276,7 +227,6 @@ end}`
 		}
 	}
 	check(info(b), last)
-	require.That(t, len(dashboardEvents(b)) == 0, "sidebar changed the Dashboard")
 
 	// Failed reloads preserve the published list. A successful replacement
 	// resets plugin state without changing the set of registered commands.

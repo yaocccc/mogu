@@ -228,20 +228,11 @@ func TestPlanUsageRows(t *testing.T) {
 	}
 }
 
-func TestMeterPresetsAndStyledDetails(t *testing.T) {
+func TestMeterOverflowAndStyledDetails(t *testing.T) {
 	th := testTheme()
 	th.Error = "#d70000"
 	now := time.Unix(12345, 0)
 	q := PlanQuota{Label: "测试服务", RemainingPercent: 65, Tone: "danger", Now: now, ResetAt: now.Add(5 * time.Minute)}
-	for width := 1; width <= 44; width++ {
-		rows := compactMeterRows([]PlanQuota{q}, width, th)
-		require.That(t, len(rows) == 1 && ansi.StringWidth(rows[0]) <= width, rows)
-		if width >= 18 {
-			s := ansi.Strip(rows[0])
-			require.That(t, strings.Contains(s, q.Label) && strings.HasSuffix(s, "65% 5m") && !strings.ContainsAny(s, "━─"), s)
-			require.That(t, strings.Contains(rows[0], paint("65%", th.Error)), rows)
-		}
-	}
 	q.More = 12
 	for w, want := range map[int]string{2: "", 3: "65%", 6: "65%", 7: "65% +12"} {
 		require.That(t, ansi.Strip(planUsageLine([]PlanQuota{q}, w, th)) == want, w)

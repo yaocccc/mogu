@@ -3,7 +3,6 @@ package render
 
 import (
 	"cmp"
-	"fmt"
 	"html"
 	"iter"
 	"slices"
@@ -261,13 +260,6 @@ func Variant[T any](active bool, on, off T) T {
 func colorRGBA(c string) [3]uint32 {
 	r, g, b, _ := lipgloss.Color(c).RGBA()
 	return [3]uint32{r, g, b}
-}
-
-func blendHex(a, b string, wa, wb uint32) string {
-	ca, cb := colorRGBA(a), colorRGBA(b)
-	total := wa + wb
-	mix := func(x, y uint32) uint32 { return (wa*x + wb*y) / total >> 8 }
-	return fmt.Sprintf("#%02x%02x%02x", mix(ca[0], cb[0]), mix(ca[1], cb[1]), mix(ca[2], cb[2]))
 }
 
 func foreground(color string) ansi.Style {

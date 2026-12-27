@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot, startDraft } from './helpers.mjs'
+import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot } from './helpers.mjs'
 import { routeRPC, snapshotOrPatchMeta } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -378,8 +378,8 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     }))
     const page = await context.newPage()
     await pairPage(page, site.base)
-    // The initial preview without a project is replaced when projects.list resolves.
-    await page.getByTestId('header-project').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
+    // Model previews start once the draft's project is known.
+    await page.getByTestId('empty-session').getByTitle(proj, { exact: true }).waitFor({ timeout: 15000 })
     await footer(page).click()
     await page.locator('[data-speed="fast"]').click()
     await page.keyboard.press('Escape')

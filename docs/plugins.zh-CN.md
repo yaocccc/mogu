@@ -2,7 +2,7 @@
 
 [English](plugins.md) · [文档导航](../README.zh-CN.md#文档) · [工具视图与 Worker](tool-views.zh-CN.md) · [通知](notifications.zh-CN.md) · [协议](protocol.zh-CN.md)
 
-启用的 Lua 插件只在 `mogud` 中运行（`gopher-lua`，Lua 5.1），TUI 和 Web 原生渲染同一份数据。插件可处理轮次事件与斜杠命令、持久化 JSON 状态、发布首页和侧栏卡片、注册会话摘要、按需打开只读视图，或声明工具视图和用量规则。默认看摘要、按需取详情的设计思路见[插件 UI 设计](design/plugin-ui.zh-CN.md)。
+启用的 Lua 插件只在 `mogud` 中运行（`gopher-lua`，Lua 5.1），TUI 和 Web 原生渲染同一份数据。插件可处理轮次事件与斜杠命令、持久化 JSON 状态、发布侧栏卡片、注册会话摘要、按需打开只读视图，或声明工具视图和用量规则。默认看摘要、按需取详情的设计思路见[插件 UI 设计](design/plugin-ui.zh-CN.md)。
 
 内置套餐额度独立于 Lua 插件，在[套餐额度与账号](configuration.zh-CN.md#套餐额度与账号)中单独管理。
 
@@ -12,7 +12,7 @@
 
 | 示例 | 命令 | 作用 |
 | --- | --- | --- |
-| [`todo.lua`](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 首页和侧栏共享的 daemon 级待办清单（见[共享待办 Todo](#共享待办-todo)）。 |
+| [`todo.lua`](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 侧栏中的 daemon 级待办清单（见[共享待办 Todo](#共享待办-todo)）。 |
 | [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/devFlow.handoff [下一步]` | 评审改动、排障与交接的编码提示词模板（因内置 `/handoff` 优先，请使用全名 `/devFlow.handoff`）。 |
 | [`context.lua`](../examples/plugins/context.lua) | [`/context`](#命令面板与快照)（绑定 `header.ctx_stat`） | 运行中或冷会话（Pi、Codex 与 Antigravity CLI）的只读上下文分析 Modal。 |
 | [`worker.lua`](../examples/plugins/worker.lua) | — | 声明式 Pi Worker 批次卡片、按需任务 Inspector、会话摘要与用量投影（见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)）。 |
@@ -44,11 +44,11 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 安装并启用 [`todo.lua`](../examples/plugins/todo.lua) 后，输入 `/todo 更新使用手册`。同一台 daemon 的所有客户端共享这份清单，最多 8 条单行任务（含已完成项），每条上限 180 字节。
 
 - **连续添加。** 单独输入 `/todo` 或成功添加一条后，输入框会预填 `/todo `（含末尾空格）；继续输入下一条回车即可，清掉前缀即可回到普通对话。
-- **勾选、恢复与删除。** 点击任务可在首页和侧栏同步切换完成/未完成状态（清空后首页提示添加方式，侧栏条目隐藏）。悬停任务行点击行尾叉号（窄屏 Web 可用 **… → Delete task**）会立即对所有客户端删除该任务，即使未完成。
+- **勾选、恢复与删除。** 点击任务可在侧栏切换完成/未完成状态（清空后侧栏条目隐藏）。悬停任务行点击行尾叉号（窄屏 Web 可用 **… → Delete task**）会立即对所有客户端删除该任务，即使未完成。
 - **清空清单。** `/todo_clear` 清空全部任务；`/todo_clear done` 只移除已完成项并保留其余顺序。两者都作用于该 daemon 的全部客户端且不可撤销。
 - **草稿与路由。** 勾选、恢复和删除均保留未发送草稿。侧栏操作发往工作区 daemon，斜杠命令发往当前对话所在的 daemon。
-- **客户端显隐。** 在「设置 → 插件 → Todo」可按客户端独立切换「首页」和「侧栏」（默认都开启；全部隐藏后命令仍可用；在「设置 → 首页」调整卡片顺序）。
-- **daemon 覆盖与持久化。** 若在 `plugins/config.json` 的 `"todo"` 分组中将 `dashboard` 或 `sidebar` 设为 `false`，会从 daemon 端跳过对应注册；改为 `true` 并 `/reload` 可恢复开关。数据保存在 `plugin-data/todo.json`，跨重载、停用重开和重启保留（早期无完成标记的条目按未完成载入）。该清单与 Pi 的 `update_plan` 无关。
+- **客户端显隐。** 在「设置 → 插件 → Todo」切换侧栏条目的显隐。隐藏后命令仍可用。
+- **daemon 覆盖与持久化。** 若在 `plugins/config.json` 的 `"todo"` 分组中将 `sidebar` 设为 `false`，会从 daemon 端跳过对应注册；改为 `true` 并 `/reload` 可恢复开关。数据保存在 `plugin-data/todo.json`，跨重载、停用重开和重启保留（早期无完成标记的条目按未完成载入）。该清单与 Pi 的 `update_plan` 无关。
 
 ## 生命周期与管理
 
@@ -56,7 +56,7 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 - **无库 AST 发现。** 即使插件未启用，列出插件时也会在独立的无库、无宿主数据、无 API 的 VM 中求值顶层声明；AST 检查将顶层限制为局部常量、表、局部函数和末尾 `return`（禁止顶层调用与循环），绝不执行钩子。[`mogud doctor`](configuration.zh-CN.md#mogud-doctor) 仅检查 Lua 语法编译，不验证元数据或 `onLoad`。
 - **生命周期。** 启用时在新 VM 中重新求值顶层声明，并在可选的 `onLoad(mogu)` 中完成全部注册；仅当 `onLoad` 和首次渲染都成功后，`mogud` 才发布该插件。可选的 `onUnload(mogu)` 在替换、停用或正常关闭时调用，阶段只读（不能保存状态）。
 - **启用与停用。** 在 TUI 的 `/setting plugins`（宽屏双栏、窄屏分页；`↑`/`↓` 移动，`Enter` 或点击进入详情但不切换开关，`Esc` 返回，`r` 仅刷新列表不重载）或 Web「设置 → 插件」中管理。切换启用开关会立即写入 `mogud.json` 的 `plugins` 列表，只启停该插件并对所有客户端生效；其他插件 VM 不受影响，停用会清空内存状态。面板不能编辑 Lua 源码或 `plugins/config.json`。
-- **客户端显隐。** 在插件详情中逐项切换首页卡片或侧栏条目，空卡片也可设置。显隐保存在本机（TUI 写入 `tui.json`，Web 存于当前浏览器），不会停用插件，重开插件后沿用已保存的顺序和显隐。
+- **客户端显隐。** 在插件详情中逐项切换侧栏条目，空卡片也可设置。显隐保存在本机（TUI 写入 `tui.json`，Web 存于当前浏览器），不会停用插件，重开插件后沿用已保存的显隐。
 
 ## 插件配置
 
@@ -89,7 +89,7 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 ## 事件与命令
 
 - **事件。** 在 `onLoad` 中用 `mogu.on(name, fn)` 注册事件处理函数（每种事件每插件最多一个），支持 `turn.completed`、`turn.failed`、`turn.cancelled`、`input.required` 和 `approval.required`。默认回调仅收到 `event`、`backend` 与 `logicalId`（不含提示词、回复或凭据）。按事件改用 `mogu.on(name, fn, { payload = true })` 后，回调会额外获得 v1 事件表 `e.payload`（含会话正文，见[通知事件格式](notifications.zh-CN.md#事件格式)），并允许在本次回调内最多调用一次 `mogu.http.post`。每个订阅插件各得独立副本，事件经插件有界队列派发（队列满时丢弃新事件）。
-- **命令与操作。** 在 `onLoad` 中最多注册 16 个命令（`mogu.command(name, fn[, opts])`）及另计最多 16 个私有卡片操作（`mogu.action(name, fn)`）。命令名区分大小写，为 1–32 个任意文字的字母、数字、`_` 或 `-`；插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`；卡片、侧栏和摘要名须匹配 `[a-z][a-z0-9_-]{0,31}`。通知、草稿与打开的视图仅返回给发起者（不自动发送也不重试），共享卡片则同步更新给所有客户端。
+- **命令与操作。** 在 `onLoad` 中最多注册 16 个命令（`mogu.command(name, fn[, opts])`）及另计最多 16 个私有卡片操作（`mogu.action(name, fn)`）。命令名区分大小写，为 1–32 个任意文字的字母、数字、`_` 或 `-`；插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`；侧栏卡片和摘要名须匹配 `[a-z][a-z0-9_-]{0,31}`。通知、草稿与打开的视图仅返回给发起者（不自动发送也不重试），共享卡片则同步更新给所有客户端。
 - **上下文限制。** `ctx.args` 上限 4096 字节、`ctx:notify(text)` 上限 1024 字节、`ctx:set_editor(text)` 上限 8192 字节（UTF-8，控制字符仅允许 LF 和制表符）。结果方法只在本次命令或操作回调执行期间有效（不可在 `render` 中或事后复用）。
 - **优先级与路由。** 协议线上的命令始终为 `<id>.<命令>`。优先级为：客户端内置命令 > 插件命令 > 后端命令。两个插件注册同名命令时，短名 `/<命令>` 不会发出，请改用 `/<id>.<命令>`。当前连接内已卸载的命令仍不会误发为提示词，直到重连。旧写法 `/plugin:<id>.<命令>` 仍受支持且始终保留。
 
@@ -118,7 +118,7 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 在 `onLoad` 中最多调用 8 次 `mogu.summary.register(name, spec)`（名称唯一、单行 `title` ≤128 字节），并从 Lua `render(ctx)` 和声明式 `source` 中**二选一**。可选 `emptyText`（非空白单行 ≤128 字节）在无数据时保留占位；`countRows = true` 显示列表总行数（含省略行，空时显示 `0`）。
 
 - **声明式 `source` 与 [`updatePlan.lua`](../examples/plugins/updatePlan.lua)。** 在 Go 中直接对最新匹配的工具调用求值，原始工具数据不经过 Lua（`"toolViews": false` 会禁用它，见[摘要来源](tool-views.zh-CN.md#优先级与摘要来源)）。`updatePlan.lua` 将 Pi `update_plan` 映射为 `PLAN` 清单（`✓`、`[loading]`、`☐`，无数据时显示 `Empty`）。仅当列表每一行都只有正文与上述三种精确标记、无操作且无嵌套块时，客户端才渲染为只读清单，并只对未截断的单清单摘要卡片显示完成进度。
-- **Lua `render(ctx)` 示例（`turns.lua`）。** `render(ctx)` 接收 `ctx.logicalId` 和 `ctx.session`（同 `{ snapshot = "session" }` 统计），可读状态但不能保存状态或绑定点击，沿用首页卡片预算；返回 `{}`、报错或超限时略过该卡片：
+- **Lua `render(ctx)` 示例（`turns.lua`）。** `render(ctx)` 接收 `ctx.logicalId` 和 `ctx.session`（同 `{ snapshot = "session" }` 统计），可读状态但不能保存状态或绑定点击；返回 `{}`、报错或超限时略过该卡片：
 
 ```lua
 return {
@@ -137,13 +137,12 @@ return {
 }
 ```
 
-## 首页与侧栏卡片
+## 侧栏卡片
 
 在 `onLoad` 中注册常驻卡片，提供名称、字面标题和返回连续块数组的无参 `render`（返回 `{}` 隐藏卡片但保留设置开关；不可返回裸字符串或 `nil`）。
 
 | 注册方法 | 每插件上限 | 标题 | Lua 输入预算 | 编码后每卡上限 |
 | --- | --- | --- | --- | --- |
-| `mogu.dashboard.register` | 8 | 128 字节 | 16 KiB | 24 KiB |
 | `mogu.sidebar.register` | 2 | 64 字节，单行 | 8 KiB | 16 KiB |
 
 每次事件、命令或操作后，`mogud` 会一起重绘该插件的全部卡片；任何非法块、报错或超限都会使本次操作失败，保留旧卡片和旧状态。
@@ -170,32 +169,6 @@ return {
         return {
           {kind = "button", label = "Greet", on = {click = {action = "greet"}}}
         }
-      end
-    })
-  end
-}
-```
-
-**首页仪表与持久化示例（`counter.lua`）。** 点击 **+1** 或运行 `/counter.add` 递增同一持久化计数器，达到 100% 后按钮隐藏：
-
-```lua
-return {
-  id = "counter", description = "Count up to four steps.",
-  onLoad = function(mogu)
-    mogu.command("add", function()
-      local data = mogu.state.read()
-      data.count = math.min(4, (data.count or 0) + 1)
-      mogu.state.save(data)
-    end)
-    mogu.dashboard.register("steps", {
-      title = "Build",
-      render = function()
-        local count = mogu.state.read().count or 0
-        local blocks = {{kind = "meter", label = "Steps", percent = count * 25}}
-        if count < 4 then
-          blocks[2] = {kind = "button", label = "+1", on = {click = {command = "add"}}}
-        end
-        return blocks
       end
     })
   end

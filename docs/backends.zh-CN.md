@@ -77,12 +77,11 @@
 | `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | 原生上下文压缩，并在写入边界关闭 `written`。 |
 | `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | 列出当前活跃会话的斜杠命令（含目录扩展）。 |
 
-### 交接、Dashboard、额度与信任
+### 交接、额度与信任
 
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
 | `driver.PublicHistory` | `PublicRecord` | [driver.go](../internal/daemon/driver/driver.go)、[native_handoff.go](../internal/daemon/native_handoff.go) | 过滤可公开的分支文本，供只读显式交接草稿（`session.handoff`）使用。 |
-| `dashboardProvider` | `DashboardSource` | [dashboard_disk.go](../internal/daemon/dashboard_disk.go) | 提供 Dashboard 历史活动扫描源；使用指针相等校验（`owner == d`），防止包装类型通过内嵌提升方法越权。 |
 | `driver.AccountProvider` 与 `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | 只读账号与套餐额度快照；绝不打开会话、占用写者或刷新凭据。 |
 | `scopedDirectoryTrustDriver` | `DirectoryTrustScope` | [directory_trust.go](../internal/daemon/directory_trust.go) | 带指针相等校验的审批信任开关（Codex 与 Antigravity CLI）：顶层全局 `trustAll`/`trustedDirectories` 最高级，其次按后端类型的 `backendTrust.<kind>`，另支持内存级会话信任（`trustSession`）。 |
 
@@ -142,7 +141,7 @@
 
 ### 共享适配辅助包
 
-- **`internal/daemon/backend/activity`**（[reader.go](../internal/daemon/backend/activity/reader.go)）：支持取消、上限 64 MiB 的 JSONL 行读取器（`ReadRecord`、`ReadLine`）及校验 inode 的常规文件访问器（`VisitRegular`）。
+- **`internal/daemon/backend/activity`**（[reader.go](../internal/daemon/backend/activity/reader.go)）：支持取消的读取器（`Cancellable`）、由调用方指定上限的 JSONL 行读取器（`ReadLine`）及校验 inode 的常规文件访问器（`VisitRegular`）。
 - **`internal/daemon/backend/fsutil`**（[root.go](../internal/daemon/backend/fsutil/root.go)、[json.go](../internal/daemon/backend/fsutil/json.go)、[trust_unix.go](../internal/daemon/backend/fsutil/trust_unix.go)）：基于 `os.OpenRoot` 的防符号链接有界读文件工具（`ReadRootFile`）、规范 JSON/字符串摘要（`CanonicalJSONDigest`、`DigestStrings`）以及 Unix 可信根目录与属主核验（`ResolveTrustedPath`、`CheckTrustedRoot`、`CheckDirOwned`、`CheckRegularOwned`）。
 - **`internal/daemon/backend/procutil`**（[procutil.go](../internal/daemon/backend/procutil/procutil.go)、[proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go)、[observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)）：共享的子进程进程组设置、取消与清理工具（`SetGroup`、`KillGroup`、`SetGroupCancel`）以及分平台主进程退出观测（`ObserveExit`）。
 - **`internal/daemon/backend/questionnaire`**（[form.go](../internal/daemon/backend/questionnaire/form.go)、[questions.go](../internal/daemon/backend/questionnaire/questions.go)）：后端无关的多步问卷状态机（`Form`）以及与写者生命周期事件串行化的 MCP 问卷泵（`Inbox`）。

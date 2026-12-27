@@ -13,8 +13,6 @@ import type {
   CommandsResult,
   CompactParams,
   DaemonInfo,
-  Dashboard,
-  DashboardSubscribeParams,
   DialogResponse,
   DirsParams,
   DirsResult,
@@ -126,8 +124,6 @@ interface Calls {
   [Methods.UsageUnsubscribe]: [undefined]
   [Methods.AccountsList]: [undefined, Accounts]
   [Methods.AccountsUnsubscribe]: [undefined]
-  [Methods.DashboardSubscribe]: [DashboardSubscribeParams | undefined, Dashboard]
-  [Methods.DashboardUnsubscribe]: [undefined]
   [Methods.FSDirs]: [FSDirsParams, FSDirsResult]
   [Methods.FSFiles]: [FSFilesParams, FSFilesResult]
   // Accepts absolute or cwd-relative paths; the result is cwd-relative and may start with ../.
@@ -171,7 +167,6 @@ export interface EventPayloads {
   /** Invalidate usage.settings on all authenticated connections. */
   'usage.settingsChanged': Record<string, never>
   'accounts.changed': Accounts
-  'dashboard.changed': Dashboard
   'plugins.commandsChanged': PluginCommands
   'plugins.sidebarChanged': PluginSidebar
 

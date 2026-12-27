@@ -57,7 +57,7 @@ func scrollToRecentEnd(t *testing.T, m *Model) {
 func TestRecentActionsKeepFullSidebar(t *testing.T) {
 	m, d := wideFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	m.sideFocus, m.choice = true, sideHome
+	m.sideFocus, m.choice = true, sideNew
 	m.mergeRecent(nil, request{}, recentPage(0, "second"))
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	_, l := sideLayout(m)

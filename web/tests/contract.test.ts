@@ -45,8 +45,14 @@ describe('wire contract with the Go definitions', () => {
     expect(wire.NoticeCodes).toEqual(goConsts(go, 'Notice'))
   })
 
-  it('excludes daemon input queues from RPC v11', () => {
-    expect(wire.PROTOCOL_VERSION).toBe(11)
+  it('removes dashboard subscriptions from RPC v12', () => {
+    expect(Object.values(wire.Methods)).not.toContain('dashboard.subscribe')
+    expect(Object.values(wire.Methods)).not.toContain('dashboard.unsubscribe')
+    expect(Object.values(wire.Events)).not.toContain('dashboard.changed')
+    expect(wire.PROTOCOL_VERSION).toBe(12)
+  })
+
+  it('excludes daemon input queues', () => {
     expect(Object.values(wire.Methods)).not.toContain('session.cancelPending')
     expect(Object.values(wire.Methods)).not.toContain('session.resumePending')
     expectTypeOf<Extract<keyof wire.SubmitParams | keyof wire.OperationStatus, 'intent'>>().toEqualTypeOf<never>()

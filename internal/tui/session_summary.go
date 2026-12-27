@@ -10,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -34,7 +33,7 @@ type summaryState struct {
 }
 
 func (m *Model) summaryWidget(w proto.PluginWidget) bool {
-	return w.Kind == "summary" && config.IsPluginWidget(config.CardPrefix+w.ID) && m.widgetTitle(w) != ""
+	return w.Kind == "summary" && pluginWidgetID.MatchString(w.ID) && m.widgetTitle(w) != ""
 }
 
 func (m *Model) hasSummary() bool {

@@ -30,7 +30,7 @@ const sample = `return {id="demo", description="Test", onLoad=function(m)
         ctx:set_editor("draft "..ctx.args)
     end)
     m.command("add", function(ctx) count=count+1 end)
-    m.dashboard.register("stats", {title="Stats",render=function() return {{kind="text",text="Count:\n"..count}} end})
+    m.sidebar.register("stats", {title="Stats",render=function() return {{kind="text",text="Count:\n"..count}} end})
 end}`
 
 func write(t *testing.T, dir, path, code string) string {
@@ -53,7 +53,7 @@ func TestPluginLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	var n atomic.Int32
 	var m *Manager
-	m = New(dir, func() { m.Cards(); n.Add(1) })
+	m = New(dir, func() { m.Sidebar(); n.Add(1) })
 	defer m.Close()
 	write(t, dir, "demo.lua", sample)
 	write(t, dir, "abc/init.lua", strings.Replace(sample, `"demo"`, `"abc"`, 1))
@@ -61,10 +61,10 @@ func TestPluginLifecycle(t *testing.T) {
 	require.NoError(t, m.Reload([]string{"demo", "abc"}))
 	names := m.Commands()
 	require.That(t, slices.Equal(names, []string{"abc.add", "abc.show", "demo.add", "demo.show"}), names)
-	cards := m.Cards()
+	cards := m.Sidebar()
 	require.That(t, len(cards) == 2 && cards[0] == (Card{ID: "abc.stats", Title: "Stats", Text: "Count:\n0", Blocks: `[{"kind":"text","text":"Count:\n0"}]`}) && cards[1].ID == "demo.stats", cards)
 	cards[1].Text = "not cached"
-	require.That(t, m.Cards()[1].Text == "Count:\n0", "cache not protected")
+	require.That(t, m.Sidebar()[1].Text == "Count:\n0", "cache not protected")
 	show := func(want string) {
 		t.Helper()
 		got, err := m.Run(t.Context(), "demo.show", "here")
@@ -75,7 +75,7 @@ func TestPluginLifecycle(t *testing.T) {
 	m.emit("turn.completed", map[string]string{"backend": "pi", "event": "spoof"}, nil)
 	show("1")
 	_, err := m.Run(t.Context(), "demo.add", "")
-	require.That(t, err == nil && m.Cards()[1].Text == "Count:\n2", "command did not update cards", err)
+	require.That(t, err == nil && m.Sidebar()[1].Text == "Count:\n2", "command did not update cards", err)
 	// Synchronize with the other VM's event queue as well.
 	r, err := m.Run(t.Context(), "abc.show", "")
 	require.That(t, err == nil && r.Notify == "1", "plugins shared state or lost event", r, err)
@@ -87,12 +87,12 @@ func TestPluginLifecycle(t *testing.T) {
 	require.That(t, err != nil && !strings.Contains(err.Error(), "secret"), err)
 	show("2")
 	_, err = m.Run(t.Context(), "abc.show", "")
-	require.That(t, err != nil && len(m.Cards()) == 1, "disabled plugin not removed")
+	require.That(t, err != nil && len(m.Sidebar()) == 1, "disabled plugin not removed")
 	write(t, dir, "demo.lua", sample)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	show("0")
 	err = m.Reload(nil)
-	require.That(t, err == nil && len(m.Commands())+len(m.Cards()) == 0, "did not unload", err)
+	require.That(t, err == nil && len(m.Commands())+len(m.Sidebar()) == 0, "did not unload", err)
 }
 
 func TestPluginOptionalLifecycle(t *testing.T) {
@@ -180,7 +180,7 @@ func TestUnicodeCommandNames(t *testing.T) {
     m.command("待办", function(c) c:notify("todo "..c.args) end)
     m.command("Review_2-x", function(c) c:notify("ok") end)
     m.command("`+long+`", function(c) c:notify("long") end)
-    m.dashboard.register("stats", {title="S",render=function() return {} end})
+    m.sidebar.register("stats", {title="S",render=function() return {} end})
 end}`)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	got := m.Commands()
@@ -199,7 +199,7 @@ end}`)
 	}
 	// Card names keep the strict ASCII rule.
 	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
-    m.dashboard.register("统计", {title="S",render=function() return {} end})
+    m.sidebar.register("统计", {title="S",render=function() return {} end})
 end}`)
 	require.That(t, m.Reload([]string{"demo"}) != nil, "unicode card name accepted")
 }
@@ -276,7 +276,7 @@ func TestConcurrentClose(t *testing.T) {
 			for range 100 {
 				m.emit("turn.completed", nil, nil)
 				_, _ = m.Run(t.Context(), "demo.show", "")
-				m.Cards()
+				m.Sidebar()
 				m.Commands()
 			}
 		})
@@ -284,5 +284,5 @@ func TestConcurrentClose(t *testing.T) {
 	wg.Go(func() { _ = m.Reload(ids) })
 	wg.Go(m.Close)
 	wg.Wait()
-	require.That(t, m.Reload(ids) != nil && len(m.Commands())+len(m.Cards()) == 0, "closed manager restarted")
+	require.That(t, m.Reload(ids) != nil && len(m.Commands())+len(m.Sidebar()) == 0, "closed manager restarted")
 }

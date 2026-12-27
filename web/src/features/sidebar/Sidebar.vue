@@ -9,7 +9,7 @@ import { usePref } from '@/stores/prefs'
 import { activeHosts, activity, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { backendIdentityOf, backendTooltipOf, daemon, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
-import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName } from '@/stores/workspace'
 import { closeDrawer, openLayer } from '@/stores/ui'
@@ -357,17 +357,13 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
     </div>
     <nav class="shrink-0 px-1 pb-4 pt-1 max-md:px-2">
       <button
-        v-for="row in [
-          { id: 'new-session', icon: 'plus' as const, title: t('New session', '新会话'), selected: draftViewed, run: startDraft },
-          { id: 'open-home', icon: 'home' as const, title: t('Home', '首页'), selected: onHome, run: showHome },
-        ]" :key="row.id"
         class="flex min-h-9 w-full items-center gap-3 rounded-control px-3 text-control hover:bg-hover max-md:min-h-11"
-        :class="row.selected && 'bg-hover'" :aria-current="row.selected ? 'page' : undefined"
-        :data-active="row.selected" :data-testid="row.id" @click="pick(() => inWorkspace(row.run))"
+        :class="draftViewed && 'bg-hover'" :aria-current="draftViewed ? 'page' : undefined"
+        :data-active="draftViewed" data-testid="new-session" @click="pick(() => inWorkspace(startDraft))"
       >
-        <Icon :name="row.icon" :size="20" aria-hidden="true" />
-        <span :data-testid="row.id + '-label'">{{ row.title }}</span>
-        <span v-if="row.id === 'new-session' && hasWorkspaceDraft" data-testid="draft-dot"
+        <Icon name="plus" :size="20" aria-hidden="true" />
+        <span data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
+        <span v-if="hasWorkspaceDraft" data-testid="draft-dot"
           class="size-1.5 shrink-0 rounded-full bg-accent" :title="t('Unsent draft', '有未发送的草稿')">
           <span class="sr-only">{{ t('Unsent draft', '有未发送的草稿') }}</span>
         </span>

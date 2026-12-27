@@ -4,7 +4,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -32,14 +31,15 @@ func (m *Model) pluginTimerDelay(now time.Time) time.Duration {
 	return 0
 }
 
-func (m *Model) pluginTimerCandidates() (main, side bool) {
+func (m *Model) pluginTimerCandidates() (bool, bool) {
 	if m.width < 1 || m.height < 1 {
 		return false, false
 	}
 	w, full := m.sideWidth(m.width, m.height)
+	var side bool
 	if w > 0 {
 		ws := m.sidebarScope()
-		if m.pluginConnection(true) != nil {
+		if m.pluginConnection() != nil {
 			side = slices.ContainsFunc(m.visibleSidebarCards(ws.info.PluginSidebar), func(c view.PluginCard) bool {
 				return render.PluginBlocksLive(c.Blocks)
 			})
@@ -56,10 +56,5 @@ func (m *Model) pluginTimerCandidates() (main, side bool) {
 			return true, side
 		}
 	}
-	if d := m.dash.data; d != nil && !m.inspectorFullscreen() && m.dashboardVisible() {
-		main = slices.ContainsFunc(m.dashboardCards(d.PluginCards), func(c view.PluginCard) bool {
-			return m.opts.Dashboard.Enabled(config.CardPrefix+c.ID) && render.PluginBlocksLive(c.Blocks)
-		})
-	}
-	return main, side
+	return false, side
 }

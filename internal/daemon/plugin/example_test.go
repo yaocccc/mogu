@@ -32,7 +32,7 @@ func run(t *testing.T, m *Manager, name, args string, want Result) {
 
 func card(t *testing.T, m *Manager) string {
 	t.Helper()
-	c := m.Cards()
+	c := m.Sidebar()
 	require.Thatf(t, len(c) == 1, "cards %+v", c)
 	return c[0].Text
 }
@@ -62,9 +62,7 @@ func TestExamplesLoadTogether(t *testing.T) {
 		"todo.todo", "todo.todo_clear"}
 	got := m.Commands()
 	require.Thatf(t, slices.Equal(got, want), "commands %v", got)
-	if got := len(m.Cards()); got != 1 {
-		t.Fatalf("cards %d", got)
-	}
+	require.That(t, slices.Equal(m.Widgets(), []Widget{{Kind: "sidebar", ID: "todo.tasks", Title: "TODO"}}))
 	// The todo sidebar item starts hidden.
 	if got := m.Sidebar(); len(got) != 0 {
 		t.Fatalf("sidebar %+v", got)
@@ -88,7 +86,12 @@ func TestExampleTodoPlugin(t *testing.T) {
 	run(t, m, "todo.todo", "over", Result{
 		Notify: "List is full (8 tasks). Use /todo_clear done or /todo_clear", Editor: "/todo over"})
 	text := card(t, m)
-	require.Thatf(t, strings.HasPrefix(text, "☐ buy milk\n☐ 买牛奶\n☐ t") && !strings.Contains(text, "#") && strings.Count(text, "☐ ") == 8, "card %q", text)
+	require.Thatf(t, text == "☐ buy milk\n☐ 买牛奶\n☐ t\n…", "card %q", text)
+	rows := tasks(t, m.Sidebar()[0])
+	require.That(t, len(rows) == 8)
+	for _, r := range rows {
+		require.That(t, !*r.Checked && !strings.Contains(r.Spans[0].Text, "#"))
+	}
 }
 
 func TestExampleDevflowPlugin(t *testing.T) {

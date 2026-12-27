@@ -5,25 +5,15 @@ import type { PluginWidget } from '@/protocol/types'
 import { daemon } from './daemon'
 import { loadPref, savePref } from './prefs'
 
-export type DashboardPluginId = `card:${string}` | `meter:${string}`
-
-const pluginID = /^[a-z][a-zA-Z0-9_-]{0,31}$/
 const cardID = /^[a-z][a-zA-Z0-9_-]{0,31}\.[a-z][a-z0-9_-]{0,31}$/
-
-export function isDashboardPluginId(id: string): id is DashboardPluginId {
-  return (id.startsWith('card:') && cardID.test(id.slice(5))) ||
-    (id.startsWith('meter:') && pluginID.test(id.slice(6)))
-}
 
 export function widgetTitle(w: PluginWidget): string {
   return t(w.title, w.titleZh || w.title)
 }
 
+export type ConfigurableWidget = PluginWidget & { kind: 'sidebar' }
 
-export type ConfigurableWidget = PluginWidget & { kind: Exclude<PluginWidget['kind'], 'summary'> }
-
-// The registry can contain an empty meter or an empty sidebar checklist.
-// A rendered snapshot must never bring an unloaded registration back.
+// Visibility is independent of whether the sidebar currently has content.
 const registrations = computed(() => {
   const raw = daemon.info?.pluginWidgets
   const out = new Map<string, ConfigurableWidget>()
@@ -41,7 +31,7 @@ const registrations = computed(() => {
       continue
     }
     const key = w.kind + ':' + w.id
-    if (out.has(key) || !(w.kind === 'sidebar' ? cardID.test(w.id) : isDashboardPluginId(key))) continue
+    if (w.kind !== 'sidebar' || !cardID.test(w.id) || out.has(key)) continue
     out.set(key, { kind: w.kind, id: w.id, title, titleZh })
   }
   return { widgets: out, summaries }

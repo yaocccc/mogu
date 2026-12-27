@@ -342,7 +342,7 @@ describe('Sidebar component', () => {
 
     // Viewing Root adds no second row to RECENTS, and RECENTS never marks the
     // viewed session: only its ACTIVE row is highlighted.
-    expect(w.get('[data-testid="open-home"]').attributes('data-active')).toBe('true')
+    expect(w.get('[data-testid="new-session"]').attributes('data-active')).toBe('true')
     await w.get('[data-testid="new-session"]').trigger('click')
     expect(w.get('[data-testid="new-session"]').attributes('data-active')).toBe('true')
     env.sessions.openSession({ session: 'h2', file: '/s/root.jsonl', cwd: '/home/u/proj' })
@@ -482,7 +482,7 @@ describe('Sidebar component', () => {
     await flush()
     expect(age()).toBe('8m')
     const tab = env.sessions.activeTab.value!
-    env.sessions.showHome()
+    env.sessions.newDraft()
     env.sessions.sweep(Date.now() + env.sessions.IDLE_KEEP_MS + 1)
     await nextTick()
     expect(tab.phase).toBe('parked')
@@ -532,7 +532,7 @@ describe('Sidebar component', () => {
       expect.soft(w.find('[data-testid="active-close"]').exists()).toBe(false)
     }
     expect(entries().map(e => e.text().match(/Visit \d/)?.[0])).toEqual(['Visit 0', 'Visit 1', 'Visit 2', 'Visit 3', 'Visit 4', 'Visit 7'])
-    env.sessions.showHome()
+    env.sessions.newDraft()
     await nextTick()
     expect(entries()).toHaveLength(5)
     const { prefKey } = await import('@/stores/prefs')

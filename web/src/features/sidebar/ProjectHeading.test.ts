@@ -13,7 +13,7 @@ it.each([a, b])('opens the unsent draft at $name’s root without sending or fol
   const draft = env.sessions.newDraft()
   draft.draft = 'Keep this'
   expect(env.sessions.setDraftWorktree(draft, '/tree')).toBe(true)
-  env.sessions.showHome()
+  env.sessions.openSession({ session: 'other', cwd: '/elsewhere' })
   const w = mount((await import('./ProjectHeading.vue')).default, { props: { ...project, project, folded: true } })
   const before = env.sock().sent.length
   await w.get('[data-testid="project-new-session"]').trigger('click')

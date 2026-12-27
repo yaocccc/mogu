@@ -12,7 +12,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func summaryFixture(t *testing.T, script string) edgeFixture {
@@ -61,8 +60,8 @@ func TestSessionSummaryWire(t *testing.T) {
 	require.That(t, string(raw) == "{}" && !hasEvent(other.events, proto.EventPluginSidebarChanged), other.events)
 	got = read()
 	require.That(t, len(got.Cards) == 2 && got.Cards[1].Text == m.LogicalID+"!", got)
-	dash := callResult[view.Dashboard](other, proto.MethodDashboardSubscribe, proto.DashboardSubscribeParams{Passive: true})
-	require.That(t, len(dash.PluginCards) == 0, dash.PluginCards)
+	info := callResult[proto.DaemonInfo](other, proto.MethodDaemonInfo, nil)
+	require.That(t, len(info.PluginSidebar) == 0, info.PluginSidebar)
 }
 
 func TestSessionSummaryRefreshWire(t *testing.T) {

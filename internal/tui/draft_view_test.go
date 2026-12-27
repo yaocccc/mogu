@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -13,8 +12,7 @@ import (
 
 func TestDraftPalette(t *testing.T) {
 	m, _ := modelFixture(t)
-	data := dashboardFixture(1)
-	m.dash.data = &data
+
 	for _, tc := range []struct{ name, capColor, capRGB string }{
 		{config.DefaultThemeName, "#4ea2be", "78;162;190"},
 		{"gradient-amber", "#bc9a56", "188;154;86"},
@@ -25,9 +23,7 @@ func TestDraftPalette(t *testing.T) {
 		require.NoError(t, err)
 		m.setTheme(th, name)
 		th = m.opts.Theme
-		doc := m.dashboardDoc(m.cur, 90, 40)
-		want := m.dashboardModel().Document(90, 40, th)
-		require.That(t, doc.Text() == want.Text(), name+": dashboard overrides theme")
+
 		require.That(t, strings.Contains(m.headerRow(m.cur, 90), paint(m.projectTitle(m.cur), th.Accent)), name+": project")
 		rows := m.mushroom()
 		widths := []int{10, 14, 16, 16, 10, 8}
@@ -46,13 +42,19 @@ func TestDraftMainArea(t *testing.T) {
 	m.setLanguage("en")
 	m.sideHidden = true
 	checkGeometry(t, m, 80, 36)
-	mustContain(t, m, "Home · project")
-	press(t, m, key('n', tea.ModCtrl))
+
 	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
 	rows := rowsOf(m)
 	require.That(t, strings.Contains(rows[0], "New session · project") && !strings.Contains(rows[0], "/project"), rows[0])
 	mustContain(t, m, "▄████▄", "main · Clean")
 	top := m.lay.editorTop
+	project, tree := m.lay.draftProject, m.lay.draftWorktree
+	require.That(t, project.w > 0 && tree.w > 0 && project.y < tree.y && tree.y < top-2, project, tree, top)
+	// From the first mushroom row through the branch, the block is centered in the body.
+	first := project.y - len(m.mushroom()) - 1
+	above := first - m.lay.bodyTop
+	below := m.lay.bodyTop + m.lay.bodyHeight - tree.y - 1
+	require.That(t, above > 0 && below >= above && below <= above+1, above, below)
 	bottom := top + m.lay.editorRows + 3
 	require.That(t, strings.HasPrefix(strings.TrimSpace(rows[top]), "┌─") && strings.HasSuffix(strings.TrimSpace(rows[bottom]), "─┘"), rows[top], rows[bottom])
 	require.That(t, strings.Contains(rows[bottom-1], "↵ send  ^J newline"), rows[bottom-1])

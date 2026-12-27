@@ -116,7 +116,7 @@ func TestGitLinesStagedUnstagedUntracked(t *testing.T) {
 	n := gitCommandCount(calls(), "diff")
 	require.Thatf(t, n == 0, "plain status ran %d diffs", n)
 	require.Thatf(t, light != nil && light.Branch == "main" && light.Staged == 1 && light.Modified == 3 && light.Untracked == 1, "light %+v", light)
-	require.Thatf(t, !light.LinesKnown && light.ChangedFiles == 0 && light.AddedLines == 0 && !light.Truncated, "plain status carries Dashboard fields: %+v", light)
+	require.Thatf(t, !light.LinesKnown && light.ChangedFiles == 0 && light.AddedLines == 0 && !light.Truncated, "plain status carries line-count fields: %+v", light)
 
 	g := queryGit(t, s, repo, true)
 	n = gitCommandCount(calls(), "diff")

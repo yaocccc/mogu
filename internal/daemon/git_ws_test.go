@@ -10,7 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// fs.git over the WebSocket: withLines adds the Dashboard line counts; the
+// fs.git over the WebSocket: withLines adds line counts; the
 // default stays the cheap status without them.
 func TestGitWithLinesRoute(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

@@ -52,7 +52,7 @@ func usageRow(t *testing.T, m *Model) (x, y int) {
 func TestPlanUsageFromProtocol(t *testing.T) {
 	m, d := modelFixture(t)
 	drain(t, m, m.bootstrap())
-	syncDashboard(t, m)
+	drain(t, m, m.ensureHeaderGit())
 	for len(d.requests) > 0 {
 		require.That(t, (<-d.requests).Method != proto.MethodUsagePlans, "client requested native quotas")
 	}
@@ -278,6 +278,19 @@ func TestPlanUsageCountdownUsesDaemonClock(t *testing.T) {
 	_, f := m.footerMeters()
 	got := f[0].ResetAt.Sub(f[0].Now)
 	require.Thatf(t, got >= 59*time.Minute && got <= 61*time.Minute, "footer countdown base %v", got)
+}
+
+func TestSidebarCountdownAfterDisconnect(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.View()
+	m.info.PluginSidebar = []view.PluginCard{{ID: "demo.remaining", Blocks: []view.DisplayBlock{{Kind: "meter", ResetAt: time.Now().Add(time.Hour).UnixMilli()}}}}
+	require.That(t, m.sidebarMeterTick() != nil && m.sidebarMeterTick() == nil)
+	old := sidebarMeterTick{m.generation}
+	m.dropConnection()
+	require.That(t, !m.meterTickPending && m.sidebarMeterTick() == nil, "disconnected timer left the next connection blocked")
+	m.meterTickPending = true
+	m.update(old)
+	require.That(t, m.meterTickPending, "old timer cleared the next connection's pending tick")
 }
 
 func TestPlanUsageNeverOverflows(t *testing.T) {

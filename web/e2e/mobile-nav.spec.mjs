@@ -39,7 +39,7 @@ async function assertTouch(locator, what) {
 }
 
 /** The header fits the viewport and nothing in it spills out of its box. */
-async function headerFits(page, width) {
+async function headerFits(page, width, { draft = false } = {}) {
   const r = await page.getByTestId('main-header').evaluate((h) => ({
     overflow: h.scrollWidth - h.clientWidth,
     right: Math.max(...[...h.querySelectorAll('button,h1')].map((e) => e.getBoundingClientRect().right)),
@@ -55,8 +55,13 @@ async function headerFits(page, width) {
   }
   const name = await box(trigger.getByTestId('tab-title'))
   const arrow = await box(trigger.locator('svg'))
-  const project = await box(trigger.getByTestId('header-project'))
-  assert.ok(project.width > 20 && project.x >= name.x + name.width - 1 && project.x + project.width <= arrow.x + 1)
+  const label = trigger.getByTestId('header-project')
+  if (draft) {
+    assert.equal(await label.count(), 0, 'the centered picker already names the project')
+  } else {
+    const project = await box(label)
+    assert.ok(project.width > 20 && project.x >= name.x + name.width - 1 && project.x + project.width <= arrow.x + 1)
+  }
   assert.ok(name.x >= toggle.x + toggle.width && name.x + name.width <= arrow.x + 1)
   assert.equal(await page.getByTestId('header-new-session').count(), 0)
   assert.equal(await page.getByTestId('header-cwd').count(), 0)
@@ -93,11 +98,10 @@ test('phone draft switches projects in a centered dialog without opening the dra
   const { credential, deviceId } = await pairDevice('e2e', daemon)
   const { context, page, errors } = await site.open(
     { width: 320, height: 640 },
-    { hasTouch: true, home: true, paired: { url: daemon.url, credential, deviceId }, daemons: [daemon.url] },
+    { hasTouch: true, paired: { url: daemon.url, credential, deviceId }, daemons: [daemon.url] },
   )
   t.after(() => context.close())
   await project(page, 'Orchid')
-  await startNew(page)
   await input(page).fill('unsent')
   const trigger = page.getByTestId('draft-project')
   await trigger.tap()
@@ -137,29 +141,29 @@ test('phone draft switches projects in a centered dialog without opening the dra
 
 test('phone header: title menu, new session keeps the draft, touch-sized drawer', async t => {
   const shots = []
-  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { home: true })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
   t.after(() => context.close())
   await project(page, 'Orchid')
-  await page.getByTestId('home').waitFor()
-  const label = page.getByTestId('header-project')
+  await page.getByTestId('empty-session').waitFor()
+  const label = page.getByTestId('draft-project')
   assert.equal(await label.isVisible(), true)
-  assert.equal(await label.innerText(), 'Orchid')
+  assert.equal((await label.innerText()).trim(), 'Orchid')
 
-  await headerFits(page, 390)
+  await headerFits(page, 390, { draft: true })
   await more(page)
   assert.ok((await page.getByTestId('main-header').getAttribute('aria-description')).startsWith(`Connected to ${hostname()} (`))
   for (const id of ['show-sidebar', 'header-menu', 'header-menu-new']) await assertTouch(page.getByTestId(id), id)
   await page.keyboard.press('Escape')
 
   // A session, then New session from the header: the composer is the daemon's draft.
-  assert.equal(await input(page).count(), 0)
-  await startNew(page)
+  assert.ok(await input(page).isEditable())
   await send(page, 'PHONE_FIRST')
   await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
   const file = await activeFile(page)
   const ctx = page.getByTestId('header-ctx')
   await ctx.waitFor({ timeout: 5000 })
   await headerFits(page, 390)
+  assert.equal(await page.getByTestId('header-project').innerText(), 'Orchid')
   assert.match(await ctx.innerText(), /^\d+(?:\.\d+)?%$/)
   await ctx.click()
   const detail = page.getByTestId('header-ctx-detail')
@@ -169,8 +173,9 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   await detail.waitFor({ state: 'detached' })
   await startNew(page)
   await page.getByTestId('empty-session').waitFor({ timeout: 5000 })
+  await waitBeforeDeadline(() => input(page).evaluate(el => el === document.activeElement), 5000, 'explicit New focuses the composer')
   assert.equal(await page.getByTestId('tab-title').innerText(), 'New session')
-  assert.equal(await label.innerText(), 'Orchid')
+  assert.equal((await label.innerText()).trim(), 'Orchid')
   await input(page).fill('PHONE_DRAFT')
 
   // Back to the session from the drawer, and to the draft again from the header.
@@ -183,18 +188,11 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   const createIcon = await box(create.locator('svg'))
   assert.equal(createIcon.width, 20)
   assert.equal(searchIcon.width, 20)
-  const home = page.getByTestId('open-home')
   const createBox = await box(create)
-  const homeBox = await box(home)
-  assert.ok(createBox.height >= 44 && homeBox.height >= 44)
-  assert.ok(createBox.y >= searchIcon.y + searchIcon.height && homeBox.y >= createBox.y + createBox.height)
-  assert.equal(createBox.width, homeBox.width)
-  assert.equal(createIcon.x, (await box(home.locator('svg'))).x)
-  const iconBounds = button => button.locator('svg').evaluate(svg => {
-    const { x, y, width, height } = svg.getBBox()
-    return { x, y, width, height }
-  })
-  assert.deepEqual(await iconBounds(home), await iconBounds(create), 'Home and New session glyphs align')
+  assert.ok(createBox.height >= 44)
+  assert.ok(createBox.y >= searchIcon.y + searchIcon.height)
+  assert.equal(await create.getAttribute('aria-current'), 'page')
+  assert.equal(await page.getByTestId('open-home').count(), 0)
   assert.ok(createBox.width >= (await box(page.getByTestId('sidebar'))).width - 16)
   assert.notEqual(await create.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
   for (const id of ['header-ctx', 'header-menu']) assert.equal(await page.getByTestId(id).isVisible(), false)
@@ -256,7 +254,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   // At 320px both the title and the menu fit.
   await page.setViewportSize({ width: 320, height: 640 })
   await page.waitForTimeout(200)
-  await headerFits(page, 320)
+  await headerFits(page, 320, { draft: true })
   await more(page)
   const menu = await box(page.getByRole('menu'))
   assert.ok(menu.x >= 0 && menu.x + menu.width <= 320)
@@ -456,8 +454,7 @@ test('phone header names the machine of a session viewed from another daemon', a
   assert.ok((await description()).startsWith(`Connected to ${nameB} · mogud `))
   await closeDrawer(page)
   await project(page, 'Beta')
-  await page.getByTestId('home').waitFor()
-  await startNew(page)
+  await page.getByTestId('empty-session').waitFor()
   await input(page).waitFor({ timeout: 10000 })
 
   // View A's session from Active while B stays the workspace.

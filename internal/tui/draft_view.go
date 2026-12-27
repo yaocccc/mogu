@@ -46,3 +46,19 @@ func (m *Model) draftGit(t *tab, w int) string {
 	}
 	return branch
 }
+
+func (m *Model) projectTitle(t *tab) string {
+	if t.projectCwd != "" {
+		return line(m.displayPath(t.cwd))
+	}
+	if i := m.projectIndex(); i >= 0 && m.projects[i].Cwd == t.cwd && m.projects[i].Name != "" {
+		return line(m.projects[i].Name)
+	}
+	if i := workspaceProject(m.projects, t.cwd); i >= 0 && m.projects[i].Name != "" {
+		return line(m.projects[i].Name)
+	}
+	if t.cwd != "" {
+		return line(baseName(t.cwd))
+	}
+	return m.tr("New session", "新会话")
+}
