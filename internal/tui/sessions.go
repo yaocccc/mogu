@@ -174,6 +174,8 @@ func (m *Model) goHome() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.goHome)
 	}
+	// The workspace may already be restored while its dial is still pending.
+	m.afterConnect = nil
 	t := m.composer()
 	cmd := m.activate(t)
 	// An earlier clipboard read must not edit a now-hidden draft, even
@@ -212,6 +214,7 @@ func (m *Model) newDraft() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.newDraft)
 	}
+	m.afterConnect = nil
 	return m.activate(m.composer())
 }
 

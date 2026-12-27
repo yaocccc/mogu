@@ -87,6 +87,37 @@ func TestSidebarGroupPages(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSidebarProjectDraftSuperseded(t *testing.T) {
+	for _, action := range []string{"Home", "New"} {
+		t.Run(action, func(t *testing.T) {
+			m, _ := modelFixture(t)
+			owner, d := modelFixture(t)
+			owner.projects = []proto.Project{{Name: "Other", Cwd: "/other"}, {Name: "Current", Cwd: "/project"}}
+			owner.selected, owner.askedSetup = refOf(owner.projects[1]), true
+			owner.cur.setDraftTarget("/project", "/worktree")
+			projectDaemon(d, owner.projects)
+			s := owner.parkScope()
+			m.workspace, m.parked[s.key] = s, s
+			m.startKey, m.startDial = s.key, owner.dial
+
+			// The workspace is restored synchronously, but retryMsg arrives after navigation.
+			reconnect := m.sidebarProjectDraft(m.sidebarGroups()[0])
+			require.That(t, m.workspace == nil && m.conn == nil && m.cur == owner.cur)
+			if action == "Home" {
+				drain(t, m, m.goHome())
+			} else {
+				drain(t, m, m.newDraft())
+			}
+			drain(t, m, reconnect)
+			require.That(t, m.conn != nil && m.cur == owner.cur)
+			if m.cur.home != (action == "Home") || m.selected != owner.selected || m.cur.draftProject() != "/project" || m.cur.cwd != "/worktree" {
+				t.Errorf("after reconnect: home=%t selected=%v project=%q cwd=%q", m.cur.home, m.selected, m.cur.draftProject(), m.cur.cwd)
+			}
+			require.That(t, !slices.Contains(methods(d), proto.MethodProjectsUse), "superseded project was activated")
+		})
+	}
+}
+
 func TestSidebarGroupPromoteGuest(t *testing.T) {
 	m, d := modelFixture(t)
 	m.projects = []proto.Project{{Cwd: "/a"}, {Cwd: "/b"}}

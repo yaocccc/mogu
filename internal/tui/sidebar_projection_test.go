@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -72,6 +73,31 @@ func historyY(m *Model, id string) int {
 func sessionY(m *Model, index int) int {
 	_, l := sideLayout(m)
 	return l.HistoryStart + sessionChoice(m, index) - sideList - l.HistoryOffset
+}
+
+func TestUnifiedSidebarFailedFileImport(t *testing.T) {
+	m := New(t.Context(), &client.Client{}, proto.DaemonInfo{}, nil, Options{Cwd: "/project"})
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	h := proto.SessionSummary{LogicalID: "saved", File: "/child.jsonl", Name: "Child", Cwd: "/project"}
+	m.recent = []proto.SessionSummary{h}
+	child := m.cur
+	m.importFile(child, h.File)
+	child.editor.SetValue("child draft")
+	if rows := m.sidebarSessions(); len(rows) != 1 || rows[0].tab != child {
+		t.Fatal("pending import did not match its history row")
+	}
+
+	m.receive(client.Message{
+		Tag:   request{method: proto.MethodSessionOpen, tab: child.id, file: h.File},
+		Frame: proto.Frame{Error: &proto.Error{Code: proto.CodeUnavailable, Reason: "binding_changed"}},
+	})
+	m.update(tea.MouseClickMsg{X: 3, Y: historyY(m, h.LogicalID), Button: tea.MouseLeft})
+	if m.cur == child || !m.cur.opening || m.cur.logicalID != h.LogicalID {
+		t.Fatalf("history click: failed tab=%v, opening=%v, logical ID=%q", m.cur == child, m.cur.opening, m.cur.logicalID)
+	}
+	if !slices.Contains(sessionTabs(m), child) || child.file != h.File || child.logicalID != "" || child.editor.Value() != "child draft" {
+		t.Fatal("failed import tab or draft was lost")
+	}
 }
 
 func TestUnifiedSidebarOpenInPlace(t *testing.T) {

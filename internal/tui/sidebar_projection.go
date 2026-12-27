@@ -115,7 +115,12 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 		if t == draft || t.idleDraft() && !t.hasLocalInput() {
 			continue
 		}
-		e := sideEntry{sum: proto.SessionSummary{LogicalID: t.logicalID, File: t.file, Cwd: t.cwd, ProjectCwd: t.projectCwd}, session: t.session}
+		file := t.file
+		if t.logicalID == "" && t.session == "" && !t.opening {
+			// A failed import keeps its path on the tab, not as a session alias.
+			file = ""
+		}
+		e := sideEntry{sum: proto.SessionSummary{LogicalID: t.logicalID, File: file, Cwd: t.cwd, ProjectCwd: t.projectCwd}, session: t.session}
 		meta := t.meta()
 		if t.summary != nil {
 			e.attach(*t.summary)
@@ -139,7 +144,7 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 		}
 		i := sideItem{scope: s, tab: t, entry: e, hidden: t.activeHidden || s == &m.daemonScope && meta.Hidden || t.summary != nil && t.summary.Hidden}
 		i.row.Selected = t == m.cur && !m.showDashboard(t)
-		if n := sideMatch(items, t.logicalID, t.file, t.session); n >= 0 {
+		if n := sideMatch(items, t.logicalID, file, t.session); n >= 0 {
 			// A subscription can briefly coexist with its discovery summary.
 			if i.row.Selected || items[n].tab.summary != nil && t.summary == nil {
 				items[n] = i
