@@ -92,6 +92,7 @@ func (e *sideEntry) attach(r proto.SessionInfo) {
 	s.Cwd, s.ProjectCwd = cmp.Or(s.Cwd, r.Cwd), cmp.Or(s.ProjectCwd, r.ProjectCwd)
 	s.NativeDelete, s.DeleteAll = s.NativeDelete || r.NativeDelete, cmp.Or(s.DeleteAll, r.DeleteAll)
 	s.Modified = max(s.Modified, r.Modified)
+	s.LastUserAt = max(s.LastUserAt, r.LastUserAt)
 	s.Name = cmp.Or(sessionTitle(r.Name, "", r.NativeID, r.LogicalID, r.Session), s.Name)
 	e.backend = cmp.Or(e.backend, sessionOwnerBackend(r.Source, r.BackendID))
 	e.session = cmp.Or(e.session, r.Session)
@@ -192,6 +193,7 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 	if history != nil {
 		h := *history
 		h.Modified = max(h.Modified, e.sum.Modified)
+		h.LastUserAt = max(h.LastUserAt, e.sum.LastUserAt)
 		h.LogicalID, h.File = cmp.Or(h.LogicalID, e.sum.LogicalID), cmp.Or(h.File, e.sum.File)
 		h.ProjectCwd, h.Cwd = cmp.Or(h.ProjectCwd, e.sum.ProjectCwd), cmp.Or(h.Cwd, e.sum.Cwd)
 
@@ -212,7 +214,10 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		project = cmp.Or(s.projects[j].Name, project)
 	}
 	e.name = cmp.Or(e.name, m.summaryTitle(h))
-	i.row = render.SessionRow{Name: e.name, Selected: i.row.Selected, Status: e.status, Short: s.backendShort(e.backend), Host: host, Project: project, Checkout: checkoutLabel(root, h.Cwd)}
+	i.row = render.SessionRow{
+		Name: e.name, Selected: i.row.Selected, Status: e.status, Short: s.backendShort(e.backend),
+		Host: host, Project: project, Checkout: checkoutLabel(root, h.Cwd), Indented: m.opts.SidebarByProject,
+	}
 	if w := m.watches[s.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
 		i.row.Status = "error"
 	}
@@ -222,13 +227,13 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 	return i, true
 }
 
-// Thread only native history timestamps. A newer live timestamp changes the
-// age, not the order, even while an item is being reopened.
+// Confirmed sends sort individually, including forks. Keep the original
+// thread order for imported rows without a recorded send.
 func (m *Model) sideHistory(live []sideItem, rows []proto.SessionSummary, host string) []sideItem {
 	ws := m.sidebarScope()
 	seen := make(map[string]bool)
 	var nodes []threads.Node
-	var history []sideItem
+	var history, out []sideItem
 	for _, h := range rows {
 		key := historyKey(h.LogicalID, h.File)
 		if key == "" || seen[key] {
@@ -244,11 +249,14 @@ func (m *Model) sideHistory(live []sideItem, rows []proto.SessionSummary, host s
 			i = live[n]
 		}
 		if row, ok := m.sessionItem(i, &h, host); ok {
+			if row.entry.sum.LastUserAt != 0 {
+				out = append(out, row)
+				continue
+			}
 			nodes = append(nodes, threads.Node{Path: key, Parent: historyKey(h.ParentLogicalID, h.ParentFile), Modified: h.Modified})
 			history = append(history, row)
 		}
 	}
-	out := make([]sideItem, 0, len(history))
 	for _, node := range threads.Order(nodes) {
 		i := history[node.Index]
 		i.row.Depth = node.Depth
@@ -270,7 +278,16 @@ func (m *Model) sideExtras(live []sideItem, host string) []sideItem {
 	return extras
 }
 
+func compareLastUser(a, b sideItem) int {
+	x, y := a.entry.sum, b.entry.sum
+	if x.LastUserAt == 0 && y.LastUserAt == 0 {
+		return 0 // stable history or live order when there is no send record
+	}
+	return cmp.Or(cmp.Compare(y.LastUserAt, x.LastUserAt), cmp.Compare(x.LogicalID, y.LogicalID))
+}
+
 func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
+	slices.SortStableFunc(rows, compareLastUser)
 	p := ws.pager(g.key)
 	ordinary, hidden := 0, false
 	for _, i := range rows {
@@ -373,6 +390,7 @@ func (m *Model) sideChoices() sideChoices {
 				n++
 			}
 			if heading("host:"+host.key, names[host.key], false) {
+				slices.SortStableFunc(other[:n], compareLastUser)
 				s.items = append(s.items, other[:n]...)
 			}
 			other = other[n:]
@@ -396,9 +414,9 @@ func (m *Model) sideChoices() sideChoices {
 			idle = append(idle, i)
 		}
 	}
-	// Publication only affects idle thread order. Keep the live order even
-	// when just one of two working sessions reaches a loaded history page.
-	slices.SortStableFunc(working, func(a, b sideItem) int { return cmp.Compare(a.liveOrder, b.liveOrder) })
+	slices.SortStableFunc(working, func(a, b sideItem) int {
+		return cmp.Or(compareLastUser(a, b), cmp.Compare(a.liveOrder, b.liveOrder))
+	})
 	if heading("working", m.tr("In progress", "进行中"), true) {
 		s.items = append(s.items, working...)
 	}

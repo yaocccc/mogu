@@ -77,6 +77,7 @@ type ListPage struct {
 
 // ListFilter binds SQL membership and the cursor to the same directory scope.
 type ListFilter struct {
+	ByLastUser   bool // Order by confirmed submit dispatch instead of session activity.
 	hidden       bool
 	cwd, project string
 	// source narrows search SQL to rows owned by the instance or stored in
@@ -138,6 +139,13 @@ func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, c
 	if err = tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, metaGeneration).Scan(&p.Generation); err != nil {
 		return p, err
 	}
+	if f.ByLastUser {
+		p, err = s.lastUserPage(ctx, tx, f, w, p.Generation)
+		if err != nil {
+			return p, err
+		}
+		return p, tx.Commit()
+	}
 	where, args := f.where()
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
 		return p, err
@@ -151,6 +159,34 @@ func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, c
 		return p, err
 	}
 	return p, tx.Commit()
+}
+
+func (s *Store) lastUserPage(ctx context.Context, tx *sql.Tx, f ListFilter, w ListWindow, generation int64) (ListPage, error) {
+	p := ListPage{Generation: generation}
+	where, args := f.where()
+	// Session generation does not track ledger writes. Confirmed submits stay
+	// confirmed through terminal transitions, so counting them across the full
+	// scope also catches late acceptance below the newest dispatch.
+	var confirmed int64
+	scan := func(r row) (v Logical, err error) {
+		err = r.Scan(append(logicalDest(&v), &v.LastUserAt, &p.Total, &confirmed)...)
+		return
+	}
+	rows, err := collect(ctx, tx, []Logical{}, scan, `SELECT `+logicalFields+`,
+		coalesce(max(dispatched_at),0), count(*) OVER (), sum(count(dispatched_at)) OVER ()
+		FROM sessions LEFT JOIN (SELECT logical_id,dispatched_at FROM operations WHERE `+confirmedSubmit+`) USING(logical_id)
+		WHERE `+where+` GROUP BY logical_id
+		ORDER BY max(dispatched_at) DESC, CASE WHEN max(dispatched_at) IS NULL THEN activity END DESC, logical_id
+		LIMIT ? OFFSET ?`, append(args, w.Limit, w.Offset)...)
+	if err != nil {
+		return p, err
+	}
+	scope := fmt.Sprintf("last-user:%d:%s", confirmed, f.Scope())
+	p.Next, err = w.Next(s, generation, scope, p.Total)
+	if err == nil {
+		p.Rows = rows
+	}
+	return p, err
 }
 
 func sessionIDs(n int) string {

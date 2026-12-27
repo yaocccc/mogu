@@ -52,16 +52,16 @@ type headingButton struct {
 // Heading buttons use three cells each, with a one-cell inset on each side.
 func headingButtons(row SessionRow, inner int) []headingButton {
 	var buttons []headingButton
-	if row.Actions {
+	if row.Hovered && row.Actions {
 		buttons = append(buttons, headingButton{action: "actions", icon: projectMoreLabel})
 	}
-	if row.Add {
+	if row.Hovered && row.Add {
 		buttons = append(buttons, headingButton{action: "add", icon: "+"})
 	}
 	if row.Grouping {
 		buttons = append(buttons, headingButton{action: "group", icon: ""})
 	}
-	// Keep the chevron and at least one label cell on narrow terminals.
+	// Leave room for the leading icon and label on narrow terminals.
 	for len(buttons) > 0 && inner < len(buttons)*headingButtonWidth+3 {
 		buttons = buttons[1:]
 	}
@@ -98,10 +98,9 @@ func (v *sidebarView) heading(row SessionRow) string {
 	}
 	prefix, color := Variant(row.Expanded, "⌄ ", "› "), v.theme.Accent
 	if row.Kind == "project" {
-		if width >= 5 {
-			prefix = "  " + prefix
-		}
-		color = v.theme.Text
+		prefix, color = " ", v.theme.Text
+	} else if row.Add {
+		prefix = ""
 	}
 	line := paint(fit(prefix+oneLine(row.Name), width), color)
 	for _, b := range buttons {

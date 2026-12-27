@@ -484,8 +484,9 @@ type SessionInfo struct {
 	Error      string `json:"error,omitempty"`
 	// ReadOnly: the session cannot be written now (no usable native writer,
 	// history gap). Writes by other processes are not detected.
-	ReadOnly bool  `json:"readOnly,omitempty"`
-	Modified int64 `json:"modified"` // Unix milliseconds of last activity
+	ReadOnly   bool  `json:"readOnly,omitempty"`
+	Modified   int64 `json:"modified"`             // Unix milliseconds of last activity
+	LastUserAt int64 `json:"lastUserAt,omitempty"` // Unix milliseconds of the latest confirmed user dispatch
 	// WorkingStartedAt is the daemon-clock start (Unix milliseconds) of the
 	// current active run; 0 when no run is active.
 	WorkingStartedAt int64 `json:"workingStartedAt,omitempty"`
@@ -632,6 +633,9 @@ type SessionsListParams struct {
 	// LogicalIDs requests up to 200 visible summaries across projects.
 	// Use alone or with Indexed. Match by ID, not order.
 	LogicalIDs []string `json:"logicalIds,omitempty"`
+	// ByLastUser orders plain pages by confirmed user dispatch, known times first.
+	// Not valid with Query, Source or LogicalIDs.
+	ByLastUser bool `json:"byLastUser,omitempty"`
 	// Indexed lists use the catalog and in-memory summaries only. Both filters
 	// imply Indexed. The default page size is 20.
 	Indexed bool   `json:"indexed,omitempty"`
@@ -808,7 +812,8 @@ type SessionSummary struct {
 	FirstMessage string `json:"firstMessage,omitempty"`
 	Cwd          string `json:"cwd"`
 	ProjectCwd   string `json:"projectCwd,omitempty"`
-	Modified     int64  `json:"modified"` // Unix milliseconds
+	Modified     int64  `json:"modified"`             // Unix milliseconds
+	LastUserAt   int64  `json:"lastUserAt,omitempty"` // as in SessionInfo, on ByLastUser pages
 	// ParentFile is the session file this one was forked from, if any. Clients
 	// use it to group a list into threads.
 	ParentFile string `json:"parentFile,omitempty"`

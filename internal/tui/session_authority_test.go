@@ -119,7 +119,7 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	press(t, m, key('y'))
 	wantHide(t, d, row.LogicalID)
 	page := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
-	wantPages(t, d, proto.SessionsListParams{}, page)
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true}, page)
 	visible := func() bool {
 		return slices.ContainsFunc(sessionEntries(m), func(e sideEntry) bool { return e.sum.LogicalID == row.LogicalID })
 	}

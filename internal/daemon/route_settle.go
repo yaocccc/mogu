@@ -213,6 +213,8 @@ func (h *handle) retryAccepted() {
 				d.backoff(time.Second, 10*time.Second)
 				return
 			}
+			// A committed ACK recovered by readback bypassed notifyOperation.
+			h.recordUserSend(row.EvidenceAfter)
 			j.op = row
 		}
 		d.op = j.op

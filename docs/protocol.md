@@ -139,6 +139,10 @@ Protocol 11 includes all current methods and events. `daemon.info.features` is `
 
 - **Indexed lists.** Send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`: 200 rows per page and titles read synchronously. `total` counts every match of the current directory filter, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Untitled rows get their titles in the background, at best effort: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
 
+`sessions.list {"byLastUser":true}` sorts by the last confirmed user send, newest first. It works on plain pages, including `indexed` and either `cwd` or `projectCwd`, but not with `query`, `source` or `logicalIds`. Keep the sort fixed across pages. Rows with known times precede unknown ones, which fall back to `modified` order.
+
+On `byLastUser` pages, `SessionSummary` includes optional `lastUserAt`, also available in `SessionInfo` on `sessions.live`. It is the original dispatch time in Unix milliseconds, omitted when unknown. Assistant output and turn completion do not advance it.
+
 `sessions.list {"projectCwd":"/app"}` matches one project path against either the recorded `projectCwd` or the actual `cwd`. This optional filter excludes both `cwd` and `logicalIds`. A `cwd` filter still matches only the exact working directory. Keep the project, filters and page size fixed across list and search pages.
 
 `SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A child created by `session.fork` inherits its parent's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
@@ -660,7 +664,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | Section | Methods |
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
-| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`), `sessions.dirs` |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`, `byLastUser`, `lastUserAt`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`removeWorktree`, `worktreeRemoved`), `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |

@@ -25,7 +25,7 @@ func TestArchiveCommand(t *testing.T) {
 	require.That(t, m.byID(x.id) == nil, "archived tab is still open")
 	sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionUnsubscribe)
 	require.That(t, sub.Session == "h", sub)
-	wantPages(t, d, proto.SessionsListParams{})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true})
 }
 
 func TestArchiveUnavailable(t *testing.T) {
@@ -58,7 +58,7 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 	press(t, m, key('y'))
 	wantHide(t, d, "other")
 	require.That(t, m.cur == current, "archive switched tabs")
-	wantPages(t, d, proto.SessionsListParams{}, proto.SessionsListParams{LogicalIDs: []string{"L"}})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true}, proto.SessionsListParams{LogicalIDs: []string{"L"}})
 }
 
 func TestRecentTooltipActionsStayAligned(t *testing.T) {
@@ -244,7 +244,7 @@ func TestArchivedPickerActions(t *testing.T) {
 			notice := m.toast.text
 			switch {
 			case tc.refusal == nil:
-				wantPages(t, d, proto.SessionsListParams{}, filtered)
+				wantPages(t, d, proto.SessionsListParams{ByLastUser: true}, filtered)
 			case tc.refusal.Reason == "delete_unknown":
 				wantRefresh(t, d, filtered)
 				notice = "删除结果未知" // The full notice wraps across lines.
