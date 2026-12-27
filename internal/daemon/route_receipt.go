@@ -465,6 +465,14 @@ func (h *handle) interruptRouteOperations() error {
 	}
 	r := &h.routes
 	r.settle = nil
+	// A detached ACK can keep failing after EOF. It must not keep the
+	// writer's previously accepted turns alive.
+	for turn, ops := range r.turns {
+		for _, op := range ops {
+			_ = h.writeTerminal(&routeInput{op: op}, "accepted", op.Receipt, "terminal_unknown")
+		}
+		delete(r.turns, turn)
+	}
 	if d := r.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
 		turn := d.receipt.TurnID
 		if !r.acceptedFor(r.writer, turn) || !h.settleEarlyEnd(d, turn) {
@@ -474,12 +482,6 @@ func (h *handle) interruptRouteOperations() error {
 				return catalog.ErrUnresolved
 			}
 		}
-	}
-	for turn, ops := range h.routes.turns {
-		for _, op := range ops {
-			_ = h.writeTerminal(&routeInput{op: op}, "accepted", op.Receipt, "terminal_unknown")
-		}
-		delete(h.routes.turns, turn)
 	}
 	// Only the send handed to the writer can still supply a turn receipt.
 	// Fence reconciliation without retaining the input.

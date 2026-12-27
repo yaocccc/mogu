@@ -159,6 +159,33 @@ func TestDirectSteerSharesTurnAndReceipt(t *testing.T) {
 	}
 }
 
+func TestSteerAcceptanceDebtOnExit(t *testing.T) {
+	f := newAdmissionFixture(t)
+	root := f.finish(f.start(f.p1, f.input("root")), "accepted")
+	h := f.h
+	// Both the steer's initial ACK write and its first retry at EOF fail.
+	for range 2 {
+		InstallReviewFault(h.s, "steer", "accepted")
+	}
+	reply := f.start(f.p2, f.input("steer"))
+	for !reply.done {
+		nextCodexPost(t, h)()
+	}
+	require.That(t, reply.err != nil && f.operation("steer").State == "send_attempting")
+	require.NoError(t, h.routes.writer.Close())
+	for h.routes.writer != nil {
+		nextCodexPost(t, h)()
+	}
+	d := h.routes.acceptedDebt
+	require.That(t, d != nil && d.mode == lostReceipt && d.retryChan() != nil && !h.routes.inFlight(), "live turn after EOF", h.routes.turns)
+	h.retryAccepted()
+	for _, id := range []string{"root", "steer"} {
+		op := f.operation(id)
+		require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.Receipt == root.NativeReceipt, op)
+	}
+	require.That(t, !h.routes.hasDebt() && !h.routes.inFlight() && f.d.Counts().NativeSends == 2 && f.d.Counts().AcceptedTurns == 1, f.d.Counts())
+}
+
 // Losing the target before the write must not start a fresh turn. After
 // acceptance, even an end that overtakes the steer ACK covers both inputs.
 func TestDirectSteerCompletionRace(t *testing.T) {
