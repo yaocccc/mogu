@@ -48,15 +48,16 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 	if err != nil {
 		return subagentList{}, err
 	}
-	out := subagentList{Subagents: make([]subagentInfo, 0, len(children))}
+	out := subagentList{Subagents: make([]subagentInfo, len(children))}
 	identities := s.backendIdentities()
-	for _, child := range children {
+	for n, child := range children {
 		op, err := s.index.LastDelegation(ctx, child.ID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return subagentList{}, err
 		}
 		ref := child.Native
-		row := subagentInfo{LogicalID: child.ID, Title: child.Name, Cwd: child.CWD, Status: proto.StatusIdle, Backend: ref.Instance}
+		row := &out.Subagents[n]
+		*row = subagentInfo{LogicalID: child.ID, Title: child.Name, Cwd: child.CWD, Status: proto.StatusIdle, Backend: ref.Instance}
 		if op.ID != "" {
 			row.LastDispatch = &delegateDispatch{OperationID: op.ID, State: op.State, Reason: op.Reason}
 		}
@@ -78,26 +79,38 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 				return delegateSnapshot(m.Title, model, h.state.Items, op.ResultDigest != "")
 			})
 			if ok {
-				s.applyDelegateView(&row, live, op.ResultDigest)
+				s.applyDelegateView(row, live, op.ResultDigest)
 			}
 		}
 		needSummary := op.ResultDigest != "" && row.LastDispatch.Summary == ""
-		if row.Model == "" || needSummary {
-			if source, availability := describeRef(ref, identities); availability == "available" {
-				i, _ := s.backends.Lookup(source)
-				if _, projected := i.Driver.(projectedReader); projected || needSummary {
-					prep := session.SnapshotPreparation{DeferLargeItems: 1}
-					if row.Model == "" && backend.ProjectionFor(ref.Key.Kind).RecordedContext {
-						// Only a whole-owner preview can infer the last assistant model.
-						prep = session.WholeRoutePreparation(ref.Key, nil).WithDeferLargeItems(1)
-					}
-					if span, err := readRouteSpan(ctx, i.Driver, ref.Key, driver.Span{}, prep); err == nil {
-						s.applyDelegateView(&row, delegateSnapshot(span.Name, span.Model.ID, span.Items, needSummary), op.ResultDigest)
-					}
-				}
+		if row.Model != "" && !needSummary {
+			continue
+		}
+		source, availability := describeRef(ref, identities)
+		if availability != "available" {
+			continue
+		}
+		i, _ := s.backends.Lookup(source)
+		if _, projected := i.Driver.(projectedReader); projected || needSummary {
+			prep := session.SnapshotPreparation{DeferLargeItems: 1}
+			if row.Model == "" && backend.ProjectionFor(ref.Key.Kind).RecordedContext {
+				// Only a whole-owner preview can infer the last assistant model.
+				prep = session.WholeRoutePreparation(ref.Key, nil).WithDeferLargeItems(1)
+			}
+			if span, err := readRouteSpan(ctx, i.Driver, ref.Key, driver.Span{}, prep); err == nil {
+				s.applyDelegateView(row, delegateSnapshot(span.Name, span.Model.ID, span.Items, needSummary), op.ResultDigest)
 			}
 		}
-		out.Subagents = append(out.Subagents, row)
+		// Native history can omit the model, e.g. after an interrupted turn.
+		// Resolve only confirmed settings against this owner's read-only catalog.
+		if row.Model == "" {
+			route, _, err := s.confirmedAgentSettings(ctx, child.ID, ref.Key)
+			if err == nil {
+				dir, _ := s.catalogFor(ctx, child.CWD, "", nil, source)
+				model, _ := findInRoutes(dir.rows, route, "")
+				row.Model = model.Model
+			}
+		}
 	}
 	return out, ctx.Err()
 }

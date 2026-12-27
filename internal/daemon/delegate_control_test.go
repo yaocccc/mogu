@@ -109,6 +109,8 @@ func TestDelegateInterruptedRestart(t *testing.T) {
 	e.await(t, "initial", "failed")
 
 	e.restartParent(t, parent)
+	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+	require.That(t, strings.Contains(list, `"model":"fixture-model"`), list)
 	next := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "/fixture-hold"})
 	require.That(t, next.LogicalID == op.LogicalID && next.OperationID != op.OperationID && next.RouteID == op.RouteID && next.State == "accepted", next)
 	reopened := coldEdge(t, e.edgeFixture, op.LogicalID)
@@ -154,6 +156,7 @@ func TestDelegateWorktreeRestart(t *testing.T) {
 	require.That(t, tools["create_subagent"] == nil && tools["send_message"] != nil)
 	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
 	require.That(t, strings.Contains(list, op.LogicalID) && strings.Contains(list, op.OperationID) && strings.Contains(list, "fixture answer") && strings.Contains(list, child.Cwd), list)
+	require.That(t, strings.Contains(list, `"model":"codex-fixture-mini"`), list)
 	require.That(t, e.cxCount(t, "thread/resume") == 0, "cold listing opened a writer")
 	res = e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "reuse"}, false)
 	var next proto.OperationStatus

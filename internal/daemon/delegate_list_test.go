@@ -24,6 +24,9 @@ type delegateReader struct {
 }
 
 func (*delegateReader) Namespace() string { return "test" }
+func (*delegateReader) Models(context.Context, string) ([]driver.RouteModel, error) {
+	return nil, nil // No match for the opaque route; never display it as a model.
+}
 func (d *delegateReader) ReadProjectedSpan(context.Context, driver.NativeKey, driver.Span, session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	d.reads++
 	return session.ProjectedSpan{Name: "older native title", Model: session.ModelInfo{ID: d.model}, Items: d.items, ItemEntries: make([]string, len(d.items)), History: driver.History{Fingerprint: "stable"}}, nil

@@ -212,16 +212,21 @@ func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentI
 	return in, nil
 }
 
+func (s *Server) confirmedAgentSettings(ctx context.Context, id string, key driver.NativeKey) (string, string, error) {
+	route, thinking, err := s.index.AppliedSettings(ctx, id, key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.index.LastSubmitSettings(ctx, id)
+	}
+	return route, thinking, err
+}
+
 func (h *handle) agentSettings(ctx context.Context) (string, string, error) {
 	// Only a steer is bound to the active turn. A later prompt can be
 	// rejected after the writer has already confirmed a new selection.
 	if h.routes.runningInput() != "" {
 		return h.routes.active, h.routes.activeThinking, nil
 	}
-	route, thinking, err := h.s.index.AppliedSettings(ctx, h.logicalID, h.nativeRef.Key)
-	if errors.Is(err, sql.ErrNoRows) {
-		route, thinking, err = h.s.index.LastSubmitSettings(ctx, h.logicalID)
-	}
+	route, thinking, err := h.s.confirmedAgentSettings(ctx, h.logicalID, h.nativeRef.Key)
 	if !errors.Is(err, sql.ErrNoRows) || h.delegatedBy == "" {
 		return route, thinking, err
 	}
