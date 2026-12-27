@@ -21,8 +21,8 @@ const location = computed(() => props.tab.isolated ? props.tab.cwd : project.val
 </script>
 
 <template>
-  <div class="flex h-full flex-col items-center justify-center gap-2 overflow-hidden px-6 text-center transition-opacity"
-    :class="tab.draft && 'opacity-50'" data-testid="empty-session">
+  <div class="flex h-full flex-col items-center justify-center gap-2 overflow-hidden px-6 text-center"
+    data-testid="empty-session">
     <span v-if="tab.isolated" class="text-muted">{{ t('Unsent draft', '未发送草稿') }}</span>
     <button v-else-if="isDraft(tab)" class="max-w-full truncate rounded-control px-2 text-xl font-semibold hover:bg-hover"
       data-testid="draft-project" aria-haspopup="dialog" @click="pick">

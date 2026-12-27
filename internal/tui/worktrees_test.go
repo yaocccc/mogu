@@ -79,6 +79,7 @@ func TestDraftWorktreeNames(t *testing.T) {
 
 func TestDraftWorktreeClick(t *testing.T) {
 	m, d := treeFixture(t)
+	typeText(t, m, "unsent")
 	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
 	checkGeometry(t, m, 106, 36)
 	for y, row := range rowsOf(m) {
@@ -160,6 +161,7 @@ func TestDraftWorktreeRouting(t *testing.T) {
 	require.That(t, f.Method == proto.MethodSessionNew && n.Cwd == "/trees/one" && n.ProjectCwd == "/project" && n.RouteID == "m1", f, n)
 	p := firstSubscribedSubmit(t, d)
 	require.That(t, p.Text == "hello" && p.RouteID == n.RouteID && p.OperationID != "" && m.opts.Cwd == "/project")
+	mustNotContain(t, m, "▄████▄", "project ⌄")
 }
 
 func TestDraftWorktreePlainProject(t *testing.T) {
