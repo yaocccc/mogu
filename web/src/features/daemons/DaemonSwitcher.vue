@@ -4,7 +4,8 @@ import { connection } from '@/stores/connection'
 import { browsing, pinned } from '@/stores/workspace'
 import { connectionLabel, currentProfile, daemons, profileLabel, statusDot, workspaceState } from '@/stores/daemons'
 import { ui } from '@/stores/ui'
-import { autoName, hostPort } from '@/lib/daemonurl'
+import { hostPort } from '@/lib/daemonurl'
+import { oneLine } from '@/lib/format'
 import { narrow } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
@@ -14,17 +15,17 @@ import DaemonPanel from './DaemonPanel.vue'
 const state = computed(workspaceState)
 const name = computed(() => {
   const p = daemons.current ? currentProfile() : undefined
-  return p ? profileLabel(p) : autoName(connection.url, browsing.value.info?.hostname)
+  return p ? profileLabel(p) : oneLine(browsing.value.info?.hostname) || hostPort(connection.url)
 })
 const statusText = computed(() => connectionLabel())
 /** The button shows the name while connected, else what is happening. */
 const label = computed(() => (state.value === 'open' || pinned.value ? name.value || statusText.value : statusText.value))
 const dot = computed(() => statusDot(state.value))
-const brief = computed(() =>
-  [name.value, hostPort(pinned.value?.url || connection.url), browsing.value.info && state.value === 'open' ? 'mogud ' + browsing.value.info.version : '', statusText.value]
-    .filter(Boolean)
-    .join(' · '),
-)
+const brief = computed(() => {
+  const address = hostPort(pinned.value?.url || connection.url)
+  const version = browsing.value.info && state.value === 'open' ? 'mogud ' + browsing.value.info.version : ''
+  return [name.value, address !== name.value && address, version, statusText.value].filter(Boolean).join(' · ')
+})
 const open = computed({
   get: () => daemons.panel,
   set: (v: boolean) => (daemons.panel = v),

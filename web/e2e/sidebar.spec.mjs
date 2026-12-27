@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { afterLayout, browserFixture, closeSettings, env, holdRow, poll, send, sendSettled, shot, startDraft, waitBeforeDeadline, waitForPalette } from './helpers.mjs'
 
@@ -289,7 +290,7 @@ test('projects, Idle threads and the working sweep', async t => {
   assert.deepEqual(await titleBox(), before, 'hover moves the title')
   await page.getByTestId('sidebar-footer').hover()
   // The daemon is named at the top left; its details never show the token.
-  assert.equal((await page.getByTestId('daemon-name').innerText()).trim(), 'localhost')
+  assert.equal((await page.getByTestId('daemon-name').innerText()).trim(), hostname())
   // A click opens the switcher: the current daemon with its details, never the token.
   await page.getByTestId('daemon-button').click()
   const daemonPanel = page.getByTestId('daemon-panel')
@@ -663,6 +664,8 @@ async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFoo
       },
       response(f) {
         if (f.id === infoId && f.result) {
+          // Measure available label space independently of short hostnames on the test runner.
+          f.result.hostname = 'build-server'
           f.result.pluginSidebar = [todoCard()]
           f.result.pluginWidgets = [{ id: 'todo.tasks', kind: 'sidebar', title: 'Todo' }]
           if (quota) {

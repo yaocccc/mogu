@@ -235,8 +235,9 @@ export async function pairedInto(page, url) {
   await page.waitForFunction((where) => {
     if (document.querySelector('[data-testid="daemon-pair"]')) return false
     const header = document.querySelector('[data-testid="main-header"]')
-    const description = header?.getAttribute('aria-description')
-    return header?.getAttribute('data-state') === 'open' && description?.includes('(' + where + ')')
+    // The connected host is either the label itself or in parentheses after it, before any workspace details.
+    const target = header?.getAttribute('aria-description')?.split(' · ', 1)[0]
+    return header?.getAttribute('data-state') === 'open' && (target?.endsWith(` (${where})`) || target?.endsWith(` ${where}`))
   }, where, { timeout: 15000 })
   await page.getByTestId('home').or(page.getByTestId('composer-input')).waitFor({ timeout: 15000 })
 }
