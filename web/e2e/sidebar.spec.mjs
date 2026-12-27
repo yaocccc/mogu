@@ -1414,9 +1414,10 @@ test('Idle previews five saved rows including visited ones and keeps expanded ro
   await shot(page, 'sidebar-short-window')
   await checkSessionSpace(page)
   await page.setViewportSize({ width: 1440, height: 900 })
-  // The desktop sidebar replaces the hidden drawer after the media query updates.
+  // The open drawer also shows hide-sidebar. Wait for its desktop replacement
+  // before measuring the list's position in openProjects.
   await page.getByTestId('hide-sidebar').waitFor()
-  await page.getByTestId('sidebar-list').waitFor()
+  await page.locator('aside:not([aria-hidden])').getByTestId('sidebar-list').waitFor()
 
   const view = async (file) => {
     await activeRowOf(page, file).or(recentRowOf(page, file)).locator('.mg-sidebar-entry').click()
