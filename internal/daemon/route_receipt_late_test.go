@@ -104,12 +104,27 @@ func TestTerminalDebtIsNotALiveTurn(t *testing.T) {
 	h.routes.requests = []*routeInput{j}
 	h.finishRequest(j, w, driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted})
 	r := &h.routes
-	require.That(t, r.terminalDebt != nil && r.terminalDebt.writes[op.ID].kind == persistRequest && !r.inFlight() && !r.acceptedFor(w, ""), "terminal debt authorized a live turn")
+	require.That(t, r.terminalDebt != nil && r.terminalDebt.writes[op.ID].kind == persistOutcome && !r.inFlight() && !r.acceptedFor(w, ""), "terminal debt authorized a live turn")
 	require.That(t, errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved), "lost terminal debt")
 	h.retryTerminal()
 	row, err := h.s.index.Operation(t.Context(), op.ID)
 	require.NoError(t, err)
 	require.That(t, row.State == "completed" && row.Receipt == "" && !h.routes.hasDebt(), row)
+}
+
+func TestAcceptedUnkeyedDispatchDoesNotInventEnd(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "unkeyed")
+	h.routes.sending = nil
+	op, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "", "")
+	require.NoError(t, err)
+	n := &turnNotice{op: op.ID}
+	h.routes.notice = n
+	InstallReviewFault(h.s, op.ID, "completed")
+	h.settleDispatch(&routeInput{op: op}, "", driver.TurnCompleted)
+	require.That(t, !n.ended && h.routes.notice == nil && h.routes.terminalDebt.pending(op.ID, persistTerminal))
+	h.retryTerminal()
+	row, err := h.s.index.Operation(t.Context(), op.ID)
+	require.That(t, err == nil && row.State == "completed" && row.Receipt == "" && !h.routes.hasDebt(), row, err)
 }
 
 func TestTerminalReadbackRequiresMatchingTurn(t *testing.T) {
@@ -358,7 +373,7 @@ func (*lateReceiptDriver) ExecutionPolicy() driver.ExecutionPolicy {
 }
 
 func TestDelegateEndBeforeExitAndLateACK(t *testing.T) {
-	for _, mode := range []string{"matching", "accepted", "completed", "other-turn", "no-verdict", "acknowledged", "already-reported"} {
+	for _, mode := range []string{"matching", "accepted", "completed", "both", "other-turn", "no-verdict", "acknowledged", "already-reported"} {
 		t.Run(mode, func(t *testing.T) { testDelegateLateACK(t, mode) })
 	}
 }
@@ -448,15 +463,33 @@ func testDelegateLateACK(t *testing.T, mode string) {
 	case "acknowledged":
 		_, err = s.index.AcknowledgeOperation(ctx, op.ID)
 		require.NoError(t, err)
+	case "both":
+		InstallReviewFault(s, op.ID, "accepted")
+		InstallReviewFault(s, op.ID, "completed")
 	case "accepted", "completed":
 		InstallReviewFault(s, op.ID, mode)
 	}
 	ack()
 	ack() // duplicate callback cannot claim a pending write or report twice
-	if mode == "accepted" || mode == "completed" {
-		require.That(t, h.routes.terminalDebt.pending(op.ID, persistRequest, persistDispatch) && read().ResultDigest == "", read())
-		require.That(t, errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved))
+	checkPending := func(state, receipt string) {
+		t.Helper()
+		require.That(t, h.routes.terminalDebt.pending(op.ID, persistOutcome) && errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved))
+		row := read()
+		d := h.routes.terminalDebt.writes[op.ID]
+		require.That(t, row.State == state && row.Receipt == receipt && row.ResultDigest == "" && d.op == row && d.receipt == turn && d.outcome == outcome, row, d)
+		require.That(t, h.routes.notice == n && !h.routes.inFlight() && replies == 1 && f.Counts().NativeSends == 1)
+	}
+	if mode == "accepted" || mode == "both" {
+		checkPending("unknown", "")
+		h.retryTerminal() // In "both", acceptance commits but the terminal write fails.
+		ack()
+	}
+	if mode == "completed" || mode == "both" {
+		checkPending("accepted", turn)
+		guard := &reviewFaultLedger{routeLedger: s.ledger, id: op.ID, state: "accepted"}
+		s.ledger = guard
 		h.retryTerminal()
+		require.That(t, !guard.failed.Load(), "terminal retry repeated acceptance")
 	}
 	row := read()
 	wantReports := 0
@@ -522,7 +555,7 @@ func TestDelegateResultSurvivesWriterExit(t *testing.T) {
 			case "accepted":
 				turn = ""
 				InstallReviewFault(h.s, op.ID, fail)
-				h.recordRequestOutcome(&routeInput{op: op}, turn, driver.TurnCompleted)
+				h.settleDispatch(&routeInput{op: op}, turn, driver.TurnCompleted)
 			case "completed":
 				InstallReviewFault(h.s, op.ID, fail)
 				op, err = idx.AdvanceOperation(ctx, op.ID, op.State, "accepted", turn, "")

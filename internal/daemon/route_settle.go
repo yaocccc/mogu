@@ -27,8 +27,7 @@ type terminalKind uint8
 const (
 	persistTerminal terminalKind = iota
 	readPermit                   // failed send_attempting CAS with uncertain outcome
-	persistRequest               // acceptance preceding a known terminal verdict
-	persistDispatch              // terminal verdict before reporting to the parent
+	persistOutcome               // known verdict, possibly still awaiting acceptance
 )
 
 // Terminal evidence is independent of the native writer. Only retry the CAS,
@@ -89,12 +88,12 @@ type terminalDebt struct {
 	retryBackoff
 }
 
-func (d *terminalDebt) pending(id string, kinds ...terminalKind) bool {
+func (d *terminalDebt) pending(id string, kind terminalKind) bool {
 	if d == nil {
 		return false
 	}
 	w, ok := d.writes[id]
-	return ok && slices.Contains(kinds, w.kind)
+	return ok && w.kind == kind
 }
 
 func (d *terminalDebt) retryChan() <-chan time.Time {
@@ -129,9 +128,7 @@ func (h *handle) retryTerminal() {
 			h.routes.terminalDebt = nil
 		}
 		switch d.kind {
-		case persistRequest:
-			h.recordRequestOutcome(&routeInput{op: d.op}, d.receipt, d.outcome)
-		case persistDispatch:
+		case persistOutcome:
 			h.settleDispatch(&routeInput{op: d.op}, d.receipt, d.outcome)
 		case readPermit:
 			if j := h.routes.sending; j != nil && j.op.ID == id {

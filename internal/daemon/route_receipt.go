@@ -178,7 +178,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
-		h.recordRequestOutcome(j, "", out.Outcome)
+		h.settleDispatch(j, "", out.Outcome)
 		if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
 			h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
 		}
@@ -203,23 +203,6 @@ func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 	default:
 		return "accepted", "terminal_unknown"
 	}
-}
-
-// A known verdict can outlive its writer. Persist acceptance first, keeping
-// the native turn ID through retries without reattaching a live turn.
-func (h *handle) recordRequestOutcome(j *routeInput, turn string, outcome driver.TurnOutcome) {
-	if h.tryTerminal(j, "accepted", turn, "") != nil {
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, receipt: turn, outcome: outcome})
-		return
-	}
-	if j.op.State != "accepted" {
-		h.dropNotice(j.op.ID)
-		return
-	}
-	if n := h.routes.notice; turn == "" && n != nil && n.op == j.op.ID {
-		n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
-	}
-	h.settleDispatch(j, turn, outcome)
 }
 
 // A closed writer's callback can only supply evidence for its own send.
@@ -353,9 +336,29 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	h.drainTailHistory()
 }
 
-// Results become visible to a parent only after the terminal receipt. Keep
-// any failed CAS on the existing terminal-debt path, never replay the prompt.
+// A known verdict can outlive its writer. Retry from the last persisted
+// state without reattaching a live turn or replaying the prompt.
 func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnOutcome) {
+	write := func(state, receipt, reason string) bool {
+		if h.tryTerminal(j, state, receipt, reason) == nil {
+			return true
+		}
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistOutcome, op: j.op, receipt: turn, outcome: outcome})
+		return false
+	}
+	if j.op.State != "accepted" {
+		if !write("accepted", turn, "") {
+			return
+		}
+		if j.op.State != "accepted" { // Readback found a terminal operation.
+			h.dropNotice(j.op.ID)
+			return
+		}
+		// Only a request supplies its own end instead of a turn event.
+		if n := h.routes.notice; turn == "" && n != nil && n.op == j.op.ID {
+			n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
+		}
+	}
 	if r := &h.routes; j.op.ID == r.stopOperation {
 		// Keep the temporary fence until the Stop reply distinguishes an
 		// independent interruption from one that could belong to this Stop.
@@ -373,13 +376,10 @@ func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnO
 	if !j.op.Delegated {
 		h.finishNotice(j.op.ID, turn, outcome)
 		_ = h.writeTerminal(j, to, j.op.Receipt, reason)
-		return
+	} else if write(to, j.op.Receipt, reason) {
+		// A parent can see the result only after the terminal receipt.
+		h.finishNotice(j.op.ID, turn, outcome)
 	}
-	if h.tryTerminal(j, to, j.op.Receipt, reason) != nil {
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistDispatch, op: j.op, receipt: turn, outcome: outcome})
-		return
-	}
-	h.finishNotice(j.op.ID, turn, outcome)
 }
 
 // A matching keyed end can precede either the ACK or its ledger commit.
@@ -392,7 +392,7 @@ func (h *handle) settleEarlyEnd(d *acceptedDebt, turn string) bool {
 	}
 	delete(r.earlyEnd, turn)
 	r.acceptedDebt = nil
-	h.recordRequestOutcome(&routeInput{op: d.op}, turn, outcome)
+	h.settleDispatch(&routeInput{op: d.op}, turn, outcome)
 	return true
 }
 
@@ -404,7 +404,7 @@ func (r *routeState) discardWriterNotice() {
 	}
 	d := r.acceptedDebt
 	late := d != nil && d.mode == awaitLateReceipt && d.op.ID == n.op && n.ended && n.turn != ""
-	if n.delegatedAt == 0 || !late && !r.terminalDebt.pending(n.op, persistRequest, persistDispatch) {
+	if n.delegatedAt == 0 || !late && !r.terminalDebt.pending(n.op, persistOutcome) {
 		r.notice = nil
 	}
 }
