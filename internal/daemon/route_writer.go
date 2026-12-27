@@ -116,6 +116,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.settle = nil
 	h.routes.earlyEnd = nil
 	h.routes.unkeyedStarted = false
+	h.routes.turnSeq = 0
 	h.routes.stream = routeStream{}
 	h.routes.users = turnUsers{}
 	if h.routes.live.frame != nil {
@@ -174,11 +175,20 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.probeDraft()
 				}
 				r := &h.routes
-				unkeyed := ev.TurnID == "" && policy.UnkeyedTurns
+				// Lifecycle IDs on spontaneous unkeyed runs are display metadata,
+				// not receipt keys. Keep the original event for projection.
+				edge := ev
+				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnEnded {
+					r.turnSeq = ev.Seq
+					if policy.UnkeyedTurns && policy.SpontaneousRuns {
+						edge.TurnID = ""
+					}
+				}
+				unkeyed := edge.TurnID == "" && policy.UnkeyedTurns
 				_, unkeyedEarlyEnded := r.earlyEnd[""]
 				unkeyedSettling := r.settle != nil || policy.UnkeyedTurns && unkeyedEarlyEnded
 				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
-					n.observe(ev)
+					n.observe(edge)
 				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
 					ev.Kind == driver.StateUpdated && ev.State != nil && ev.State.Compacting != nil {
@@ -226,8 +236,9 @@ func (h *handle) watchRoute(w *execution.Session) {
 						h.s.changed()
 						h.requestGit()
 					}
-					h.finishDisplay(ev)
-					if ev.TurnID == "" {
+					h.finishDisplay(edge)
+					turn := edge.TurnID
+					if turn == "" {
 						if !unkeyed || !r.unkeyedStarted {
 							return
 						}
@@ -235,13 +246,13 @@ func (h *handle) watchRoute(w *execution.Session) {
 					}
 					// A keyed end may cover both already accepted operations and
 					// a steer still awaiting its receipt. Correlate the latter by ACK.
-					if ev.TurnID != "" && r.awaitingReceipt() || pending && len(r.turns[""]) == 0 {
-						if _, exists := h.routes.earlyEnd[ev.TurnID]; !exists && len(h.routes.earlyEnd) < 16 {
-							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Outcome)
+					if turn != "" && r.awaitingReceipt() || pending && len(r.turns[""]) == 0 {
+						if _, exists := r.earlyEnd[turn]; !exists && len(r.earlyEnd) < 16 {
+							maputil.Put(&r.earlyEnd, turn, ev.Outcome)
 						}
 					}
-					if len(h.routes.turns[ev.TurnID]) > 0 {
-						h.settleRouteTurn(w, ev.TurnID, ev.Outcome)
+					if len(r.turns[turn]) > 0 {
+						h.settleRouteTurn(w, turn, ev.Outcome)
 					}
 				case driver.HistoryStable:
 					h.finishDisplay(ev)

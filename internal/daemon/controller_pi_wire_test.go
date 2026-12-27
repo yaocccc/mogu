@@ -150,9 +150,36 @@ func waitControllerIdleRefusal(t *testing.T, e edgeFixture, logical string) {
 	})
 }
 
+func TestPiDisplayTurnSettlement(t *testing.T) {
+	for _, tc := range []struct{ start, end string }{{"display", "display"}, {"display", ""}, {"", "display"}} {
+		t.Run(tc.start+"-"+tc.end, func(t *testing.T) {
+			e, m := controllerPi(t)
+			e.submit(m.Session, e.pi, "run", "/controller-late-start", "accepted")
+			e.control(t, e.piControlRef(t),
+				fmt.Sprintf(`{"type":"agent_start","turnId":%q}`, tc.start),
+				`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"display reply"}]}}`,
+				fmt.Sprintf(`{"type":"agent_settled","turnId":%q}`, tc.end))
+			op := e.await(t, "run", "completed")
+			require.That(t, op.NativeReceipt == "" && op.Reason == "", op)
+			e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
+				return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "display reply" })
+			})
+			e.requirePiInputs(t, "/controller-late-start")
+		})
+	}
+}
+
 func TestPiCompetingRunBeforeIdle(t *testing.T) {
-	for _, order := range []string{"before-ack", "during-idle-proof"} {
-		t.Run(order, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		duringIdle, display bool
+	}{
+		{"before-ack", false, false},
+		{"during-idle-proof", true, false},
+		{"display-before-ack", false, true},
+		{"display-during-idle-proof", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e, m := controllerPi(t)
 			peer := recoveryPeer(t, e.fixture)
 			in := localInput(m, e.pi, "prompt", "/controller-before-ack")
@@ -177,14 +204,18 @@ func TestPiCompetingRunBeforeIdle(t *testing.T) {
 			e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`,
 				`{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"first ended"}`)
 			marker("first ended")
-			if order == "during-idle-proof" {
+			if tc.duringIdle {
 				ack()
 				waitControllerIdleRefusal(t, e, m.LogicalID)
 			}
-			e.control(t, ref, `{"type":"agent_start"}`, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[]}}`,
-				`{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"second ended"}`)
+			start, end := `{"type":"agent_start"}`, `{"type":"agent_settled"}`
+			if tc.display {
+				start, end = `{"type":"agent_start","turnId":"other"}`, `{"type":"agent_settled","turnId":"other"}`
+			}
+			e.control(t, ref, start, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[]}}`,
+				end, `{"type":"fixture_marker","name":"second ended"}`)
 			marker("second ended")
-			if order == "before-ack" {
+			if !tc.duringIdle {
 				ack()
 			}
 			require.NoError(t, os.Remove(gate))

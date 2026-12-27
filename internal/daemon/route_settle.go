@@ -313,12 +313,12 @@ func (h *handle) probeRouteSettlement() {
 	p.inFlight = true
 	activity := h.routes.activity
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
-		idleErr := checkWriterIdle(ctx, p.w)
+		through, idleErr := p.w.ConfirmSettlementIdle(ctx)
 		h.post(func() {
 			if h.routes.settle != p || h.routes.writer != p.w || h.routes.epoch != p.epoch {
 				return
 			}
-			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() ||
+			if idleErr != nil || h.routes.turnSeq < through || h.routes.activity != activity || h.routes.awaitingReceipt() ||
 				p.waitForAbort && h.routes.stopping {
 				again()
 				return

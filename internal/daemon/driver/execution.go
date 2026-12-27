@@ -41,6 +41,13 @@ type IdleChecker interface {
 	ConfirmIdle(context.Context) (bool, error)
 }
 
+// TurnWatermarker is required for settlement with SpontaneousRuns. After
+// ConfirmIdle succeeds, it covers at least the last TurnStarted or TurnEnded
+// sequence at that proof, including events still buffered by the binding.
+type TurnWatermarker interface {
+	TurnWatermark() uint64
+}
+
 // BackgroundIdleChecker is an optional Binding capability checked after
 // ConfirmIdle before releasing an idle writer. Backends whose dedicated writer
 // process can still own background work after the foreground turn finishes

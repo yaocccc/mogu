@@ -272,6 +272,28 @@ func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
 	return callCapability(s, func(p driver.IdleChecker) (bool, error) { return p.ConfirmIdle(ctx) })
 }
 
+// ConfirmSettlementIdle returns the turn sequence the actor must have
+// processed before using this idle proof. A later edge can only delay it.
+func (s *Session) ConfirmSettlementIdle(ctx context.Context) (uint64, error) {
+	return callCapability(s, func(p driver.IdleChecker) (uint64, error) {
+		idle, err := p.ConfirmIdle(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if !idle {
+			return 0, driver.ErrBusy
+		}
+		if !s.policy.SpontaneousRuns {
+			return 0, nil
+		}
+		m, ok := p.(driver.TurnWatermarker)
+		if !ok {
+			return 0, driver.ErrUnavailable
+		}
+		return m.TurnWatermark(), nil
+	})
+}
+
 // ConfirmRelease is stronger than the foreground proof used for settlement
 // and admitting the next turn. Some writers own additional native work.
 func (s *Session) ConfirmRelease(ctx context.Context) (bool, error) {

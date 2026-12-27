@@ -8,6 +8,7 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
@@ -25,6 +26,7 @@ type binding struct {
 	verify  func(context.Context) error
 	sending sync.Mutex
 	events  chan driver.Event
+	turnSeq atomic.Uint64
 	done    chan struct{}
 	joined  chan struct{}
 	once    sync.Once
@@ -50,6 +52,7 @@ func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) e
 	b.activity = make(chan readActivity)
 	return b
 }
+func (b *binding) TurnWatermark() uint64       { return b.turnSeq.Load() }
 func (b *binding) Source() driver.Source       { return b.src }
 func (b *binding) Events() <-chan driver.Event { return b.events }
 func (b *binding) check(ctx context.Context) error {
@@ -253,6 +256,11 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		seq++
 		e.Source = b.src
 		e.Seq = seq
+		if e.Kind == driver.TurnStarted || e.Kind == driver.TurnEnded {
+			// Publish before the pump can offer its next activity sample,
+			// even when neither event queue has drained to the actor.
+			b.turnSeq.Store(seq)
+		}
 		select {
 		case b.events <- e:
 			return true
