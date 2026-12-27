@@ -171,7 +171,7 @@ func (m *Model) openReply(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 	}
 	if other := m.byHandle(v.Session.Session); other != nil {
 		// Another tab already shows it: keep one tab per session.
-		focused := m.cur == t
+		focused := m.cur == t && !m.board.open
 		cmd := m.requestRemoval(t)
 		if focused && m.byID(t.id) == nil {
 			cmd = tea.Batch(cmd, m.activate(other))
@@ -378,7 +378,7 @@ func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 	if body, held := t.unsent[op]; held {
 		t.removeEcho(op)
 		if e.NotDelivered {
-			m.restoreRejected(t, body.draft, body.images, body.handoff)
+			t.restoreInput(body.draft, body.images, body.handoff)
 			delete(t.unsent, op)
 			delete(t.operations, op)
 			m.warn(m.unsentWarning(t, e.Reason))
@@ -417,7 +417,7 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		}
 		t.removeEcho(r.op)
 		t.sending = false
-		m.restoreRejected(t, draft, images, handoff)
+		t.restoreInput(draft, images, handoff)
 	}
 	notify := m.notify
 	if t != nil && r.method != proto.MethodSessionSubmit {

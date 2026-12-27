@@ -56,7 +56,7 @@ func (s *Server) publishHandle(h *handle, logicalID, instance string) {
 	}
 	h.creation = nil
 	s.mu.Unlock()
-	s.refreshInbox(logicalID, h.inboxTurn.op, h.inboxTurn.settled)
+	s.refreshInbox(logicalID)
 }
 
 // remove unregisters h from every lookup index and the live projection only if

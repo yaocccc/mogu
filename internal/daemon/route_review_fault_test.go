@@ -22,11 +22,11 @@ func (l *reviewFaultLedger) RegisterOperation(ctx context.Context, op catalog.Op
 	return saved, fresh, err
 }
 
-func (l *reviewFaultLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string, inbox ...catalog.InboxDisposition) (catalog.Operation, error) {
+func (l *reviewFaultLedger) AdvanceSubmission(ctx context.Context, id, from, to, receipt, reason string, inbox catalog.InboxDisposition) (catalog.Operation, bool, error) {
 	if id == l.id && to == l.state && l.failed.CompareAndSwap(false, true) {
-		return catalog.Operation{}, errors.New("fixture write failed")
+		return catalog.Operation{}, false, errors.New("fixture write failed")
 	}
-	return l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason, inbox...)
+	return l.routeLedger.AdvanceSubmission(ctx, id, from, to, receipt, reason, inbox)
 }
 func InstallReviewFault(s *Server, id, state string) {
 	s.ledger = &reviewFaultLedger{routeLedger: s.ledger, id: id, state: state}

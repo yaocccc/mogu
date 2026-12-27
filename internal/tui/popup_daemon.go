@@ -210,6 +210,7 @@ func (m *Model) openDaemonMenuAt(sel int) *daemonMenu {
 	aliases, namesErr := prefs.DaemonAliases()
 	if namesErr == nil {
 		m.daemonAliases = aliases
+		m.projectInbox()
 	}
 	saved, err := prefs.DaemonBookmarks()
 	follows, followErr := prefs.DaemonFollowAtStartup()
@@ -278,6 +279,7 @@ func (m *Model) chooseDaemonAction(st *daemonMenu, a int) tea.Cmd {
 		if s := m.parked[it.key]; !on && s != nil && s.watchOnly {
 			m.stopWatch(it.key)
 			m.updateSideChoices(func() { delete(m.parked, it.key) })
+			m.projectInbox()
 		}
 		return nil
 	}

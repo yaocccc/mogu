@@ -9,7 +9,7 @@ import { usePref } from '@/stores/prefs'
 import { activeHosts, activity, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { backendIdentityOf, backendTooltipOf, daemon, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
-import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
 import { closeDrawer, openLayer } from '@/stores/ui'
@@ -20,7 +20,7 @@ import { baseName, oneLine, knownSummaryTitle, trimDir } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { type MenuEntry, ConfirmDialog, Icon, IconButton, resolveBrandMark } from '@/ui'
 import DaemonSwitcher from '@/features/daemons/DaemonSwitcher.vue'
-import { inboxEntry, onInbox, showDashboard } from '@/features/inbox/navigation'
+import { inboxEntry, onInbox } from '@/features/inbox/navigation'
 import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
@@ -175,7 +175,7 @@ const recentShown = computed(() => entries.value.map(({ key, tab: id, row, live 
     projectCwd, cwd: info?.cwd || '', project: projectName(projectCwd, browsing.value.projects),
     state, title, hint, logo, brandTooltip, open, menu: entryMenu(tab, row, title),
     depth: row?.depth ?? 0, at: activity(info), saved: !!row, availability: availability(info?.availability),
-    current: !!tab && tab.id === sessions.activeId, unread: false, host: '',
+    current: !onInbox.value && !!tab && tab.id === sessions.activeId, unread: false, host: '',
   }
 }))
 
@@ -223,7 +223,7 @@ const runtimeViews = computed(() => {
   const localOrder = pinned.value ? new Map(daemon.live.map((s, i) => [s.session, i])) : liveOrder.value
   const local = tabs.map(tab => {
     const session = tab.session || tab.summary?.session || ''
-    const current = tab.id === sessions.activeId
+    const current = !onInbox.value && tab.id === sessions.activeId
     const state = tabState(tab)
     const cwd = tabCwd(tab)
     const projectCwd = tabProjectCwd(tab)
@@ -359,13 +359,13 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
     <nav class="shrink-0 px-1 pb-4 pt-1 max-md:px-2">
       <button
         v-for="row in [
-          { id: 'new-session', icon: 'plus' as const, title: t('New session', '新会话'), selected: draftViewed, run: startDraft },
-          { id: 'open-home', icon: 'home' as const, title: t('Home', '首页'), selected: onHome && !onInbox, run: showDashboard },
+          { id: 'new-session', icon: 'plus' as const, title: t('New session', '新会话'), selected: !onInbox && draftViewed, run: startDraft },
+          { id: 'open-home', icon: 'home' as const, title: t('Home', '首页'), selected: onHome, run: showHome },
           inboxEntry,
         ]" :key="row.id"
         class="flex min-h-9 w-full items-center gap-3 rounded-control px-3 text-control hover:bg-hover max-md:min-h-11"
         :class="row.selected && ('count' in row ? 'bg-accent-soft font-medium text-accent' : 'bg-hover')" :aria-current="row.selected ? 'page' : undefined"
-        :data-active="row.selected" :data-testid="row.id" @click="pick(() => inWorkspace(row.run))"
+        :data-active="row.selected" :data-testid="row.id" @click="pick(() => row.id === 'open-inbox' ? row.run() : inWorkspace(row.run))"
       >
         <Icon :name="row.icon" :size="20" aria-hidden="true" />
         <span :data-testid="row.id + '-label'">{{ row.title }}</span>
@@ -381,10 +381,10 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
     <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 max-md:px-2" data-testid="sidebar-list" data-scroll-indicator="long">
       <ul v-if="!pinned && recoveredDrafts.length" class="shrink-0">
         <li v-for="tab in recoveredDrafts" :key="tab.id" class="flex items-center rounded-control hover:bg-hover"
-          :class="tab === activeTab && 'bg-selected'">
+          :class="!onInbox && tab === activeTab && 'bg-selected'">
           <button class="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 text-sm max-md:min-h-11"
-            data-testid="recover-draft" :title="oneLine(tab.cwd)" :aria-current="tab === activeTab ? 'page' : undefined"
-            @click="pick(() => activate(tab.id))">
+            data-testid="recover-draft" :title="oneLine(tab.cwd)" :aria-current="!onInbox && tab === activeTab ? 'page' : undefined"
+            @click="pick(() => { cancelChatSwitch(); activate(tab.id) })">
             <span class="shrink-0">{{ t('Unsent draft', '未发送草稿') }}</span>
             <bdi class="truncate text-muted">{{ oneLine(baseName(tab.cwd)) }}</bdi>
           </button>

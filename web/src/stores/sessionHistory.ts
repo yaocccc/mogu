@@ -131,11 +131,11 @@ function invalidReply(): Error {
   return new Error(t('History changed or the reply was incomplete. Try again.', '历史已更新或响应不完整，请重试。'))
 }
 
-export async function readWindow(session: string, snap: Snapshot, index: number | undefined, current: () => boolean, rpc = call): Promise<Snapshot | null> {
+async function readWindow(session: string, snap: Snapshot, index: number | undefined, current: () => boolean): Promise<Snapshot | null> {
   const before = snap.itemBase ?? 0
   if (index === undefined) {
     if (before <= 0) return null
-    const page = await rpc(Methods.SessionHistory, { session, before, revision: snap.revision, maxBytes: olderPageBytes })
+    const page = await call(Methods.SessionHistory, { session, before, revision: snap.revision, maxBytes: olderPageBytes })
     if (page.revision !== snap.revision || !Number.isSafeInteger(page.itemBase) || page.itemBase < 0 || !Array.isArray(page.items) || !page.items.length || page.itemBase + page.items.length !== before) throw invalidReply()
     return { ...snap, itemBase: page.itemBase, items: page.items.concat(snap.items) }
   }
@@ -143,7 +143,7 @@ export async function readWindow(session: string, snap: Snapshot, index: number 
   const stub = snap.items[local]
   const size = stub?.deferredBytes
   if (!size || size < 0 || !Number.isSafeInteger(size)) return null
-  const item = await readItem(session, snap.revision, index, stub, current, size, rpc)
+  const item = await readItem(session, snap.revision, index, stub, current, size)
   if (!item) return null
   const items = snap.items.slice()
   items[local] = item
@@ -163,12 +163,12 @@ export function loadDeferred(tab: Tab, index: number) { return manual(tab, index
 
 // Deferred items advertise their size. For explicit tool reads the daemon
 // instead signals the end on the last chunk, without sizing the original first.
-async function readItem(session: string, revision: number, index: number, stub: Item, current: () => boolean, size?: number, rpc = call): Promise<Item | null> {
+async function readItem(session: string, revision: number, index: number, stub: Item, current: () => boolean, size?: number): Promise<Item | null> {
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const parts: string[] = []
   let offset = 0
   for (;;) {
-    const c = await rpc(Methods.SessionItemChunk, { session, index, revision, offset })
+    const c = await call(Methods.SessionItemChunk, { session, index, revision, offset })
     if (!current()) return null
     if (c.revision !== revision || !Number.isSafeInteger(c.next) || c.next <= offset || typeof c.done !== 'boolean' || typeof c.data !== 'string') throw invalidReply()
     if (size !== undefined && (c.next > size || c.done !== (c.next === size))) throw invalidReply()

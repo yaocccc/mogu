@@ -187,10 +187,17 @@ func machineCode(s string, limit int) bool {
 
 // AdvanceOperation is a compare-and-swap, not an idempotent grant. Even a
 // duplicate successful transition must not hand a second caller a send permit.
-func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string, inbox ...InboxDisposition) (Operation, error) {
+func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (Operation, error) {
+	op, _, err := s.AdvanceSubmission(ctx, id, from, to, receipt, reason, InboxTurn)
+	return op, err
+}
+
+// AdvanceSubmission also reports whether the committed transition changed the Inbox result.
+func (s *Store) AdvanceSubmission(ctx context.Context, id, from, to, receipt, reason string, disposition InboxDisposition) (Operation, bool, error) {
 	if !machineCode(reason, 128) || !machineCode(receipt, 1024) {
-		return Operation{}, ErrConflict
+		return Operation{}, false, ErrConflict
 	}
+	var changed bool
 	var saved Operation
 	err := s.write(ctx, func(tx *writeTx) error {
 		o := tx.operation(id)
@@ -227,14 +234,13 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 			saved.NotDelivered = true
 			to = "not_delivered"
 		}
-		disposition := InboxTurn
-		if len(inbox) != 0 {
-			disposition = inbox[0]
-		}
-		tx.inboxTransition(o, to, o.Reason, disposition)
+		changed = tx.inboxTransition(o, to, o.Reason, disposition)
 		return tx.saveOp(o, to, o.Receipt, o.Reason)
 	})
-	return committedValue(saved, err)
+	if err != nil {
+		return Operation{}, false, err
+	}
+	return saved, changed, nil
 }
 
 func (tx *writeTx) saveOp(o Operation, to, receipt, reason string) error {

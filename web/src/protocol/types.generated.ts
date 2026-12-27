@@ -449,14 +449,13 @@ export interface InboxItem {
   at: number
   summary?: string
   version?: string
-  read?: boolean
-  readOnly?: boolean
+  manual?: boolean
 }
 
 export interface InboxMarkParams {
   logicalId: string
   version: string
-  read: boolean
+  unread?: boolean
 }
 
 export interface SessionsListParams {

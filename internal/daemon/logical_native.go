@@ -145,9 +145,17 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 			return logicalUnavailable("delete_changed")
 		}
 	}
+	// Process cleanup can still fail after the catalog has confirmed deletion.
+	commitDeletion := func(record func() error) error {
+		if err := record(); err != nil {
+			return err
+		}
+		s.clearInbox(id)
+		return nil
+	}
 	h := s.recoveryHandle(id)
 	if h == nil {
-		err := mutate(nativeCommit{record: func(record func() error) error { return record() }})
+		err := mutate(nativeCommit{record: commitDeletion})
 		if err == nil {
 			s.forgetSessionTrust(id)
 		}
@@ -204,7 +212,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 						if h.retired || !h.routes.matchesWriter(nil, epoch) || h.logicalID != id || !h.routes.mutating() {
 							return logicalUnavailable("stale_binding")
 						}
-						return record()
+						return commitDeletion(record)
 					})
 					if !ok {
 						return logicalUnavailable("session_closed")

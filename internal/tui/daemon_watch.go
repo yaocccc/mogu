@@ -234,8 +234,8 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		var needTitles bool
 		m.updateSideChoices(func() {
 			s.running = v.live
-			s.acceptInbox(v.inbox)
 			needTitles = m.updateParked(s, v.info, v.live)
+			m.acceptInbox(s, v.conn, v.info, v.inbox)
 		})
 		// A change may have been missed between connections.
 		if resume || needTitles {
@@ -411,6 +411,7 @@ func (m *Model) activateCard(s *daemonScope, t *tab) tea.Cmd {
 	}
 	if m.daemonKey() == s.key && m.byID(t.id) == t {
 		m.cur, m.sideFocus, t.unread = t, false, false
+		m.readChat(t)
 		m.askedSetup, m.startup = true, false
 	}
 	return cmd

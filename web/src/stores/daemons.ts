@@ -5,13 +5,14 @@ import { patchDaemonPluginInfo, reachable, type ClientState } from '@/protocol/c
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Events, Methods, Phases, Statuses, type DaemonInfo, type InboxItem, type SessionInfo, type SessionsLive } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
-import { autoName, healthURL, isBlockedByPage, portOf } from '@/lib/daemonurl'
+import { healthURL, hostPort, isBlockedByPage } from '@/lib/daemonurl'
+import { oneLine } from '@/lib/format'
 import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
 import { attachClient, connect, connection, disconnect, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
-import { daemon } from './daemon'
+import { daemon, inboxSnapshot, sameDaemonInstance } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
-import { activeTab, hasWorkspaceDraft, showHome, parkActive } from './sessions'
+import { activeTab, hasWorkspaceDraft, onInbox, openSession, showHome, parkActive } from './sessions'
 import { activeHosts, checkInstance, refreshParkedTitles, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
@@ -36,7 +37,7 @@ export interface DaemonProfile {
   id: string
   /** Normalized WebSocket URL, never with a secret. Unique in the list. */
   url: string
-  /** The user's name for it; '' = automatic (autoName). */
+  /** The user's name for it; '' uses the host name or address. */
   name: string
   /** Whether this profile has a persistent pairing rather than a tab-only fallback pairing. */
   remember: boolean
@@ -208,17 +209,13 @@ export function sortedProfiles(): DaemonProfile[] {
   return [...daemons.profiles].sort((a, b) => (a.id === daemons.current ? -1 : b.id === daemons.current ? 1 : b.lastUsed - a.lastUsed))
 }
 
-/**
- * profileLabel is the name shown for a profile: its own name, else
- * "localhost" / the host name / the address host. When two profiles would
- * show the same name, the port tells them apart.
- */
+/** Prefer an explicit name; use the address for missing or ambiguous host names. */
 export function profileLabel(p: DaemonProfile, all: readonly DaemonProfile[] = daemons.profiles): string {
-  const base = (q: DaemonProfile) => q.name || autoName(q.url, q.hostname) || q.url
-  const name = base(p)
-  const twins = all.filter((q) => q.id !== p.id && base(q) === name)
-  if (!twins.length || p.name) return name
-  return name + ':' + portOf(p.url)
+  const name = oneLine(p.name)
+  if (name) return name
+  const hostname = oneLine(p.hostname)
+  if (!hostname || all.some((q) => q.id !== p.id && (oneLine(q.name) || oneLine(q.hostname)) === hostname)) return hostPort(p.url)
+  return hostname
 }
 
 /** loadDaemons reads the saved daemon list from storage. */
@@ -402,6 +399,7 @@ function observe(id: string, startup = false) {
     const browsing = () => current() && authenticated && pinned.value === sidebar
     let authenticated = false
     let pushed = false
+    let inboxPushed = false
     // This host's latest info. Plugin sidebar updates that arrive while the
     // initial live list is in flight must survive its publication below.
     let known: DaemonInfo | undefined
@@ -421,6 +419,7 @@ function observe(id: string, startup = false) {
     c.on(Events.SessionsLive, data => {
       if (!current() || !authenticated || c.state !== 'open') return
       pushed = true
+      if (data.inbox) inboxPushed = true
       accept(data)
     })
     c.on(Events.SessionsChanged, () => {
@@ -472,6 +471,7 @@ function observe(id: string, startup = false) {
       const snapshot = await c.call(Methods.SessionsLive)
       if (!current() || c.state !== 'open') return
       if (!pushed) accept(snapshot)
+      else if (!inboxPushed && owns(list)) list.inbox = inboxSnapshot(list.inbox, snapshot.inbox)
       // A title may have finished between connections. Recheck only carried
       // views that are still idle after merging the live snapshot.
       if (carried && owns(carried)) void refreshParkedTitles(carried, lookup, () => owns(carried))
@@ -493,13 +493,12 @@ function observe(id: string, startup = false) {
           if (browsing() && sidebar) sidebar.projects = data.projects ?? []
         }, () => {}) // An unavailable project list must not drop live work.
       }
-      // The observer owns this host. Never route a mark through a workspace
-      // channel, which might have switched while the preview was on screen.
-      feed.mark = async params => {
-        if (!owns(list)) throw new Error(t('Host offline', '主机已离线'))
-        const item = await c.call(Methods.InboxMark, params)
-        if (!owns(list)) throw new Error(t('Host changed', '主机已切换'))
-        return item
+      feed.mark = {
+        endpoint: Symbol(),
+        async send(params) {
+          if (!owns(list)) throw new Error(t('Host offline', '主机已离线'))
+          await c.call(Methods.InboxMark, params)
+        },
       }
       feed.status = 'online'
       delay = 500
@@ -698,12 +697,13 @@ function leaveForegroundUI(opts: { panel?: boolean; drawer?: boolean } = {}): vo
 
 // Authenticate first. A failed/offline destination must not tear down either
 // the current chat or the workspace that owns Projects and Recents.
-async function focusChat(id: string, url: string, credential: string, target?: ParkedRow, inbox?: InboxItem) {
+async function focusChat(id: string, url: string, credential: string, target?: ParkedRow | InboxItem) {
   const feed = activeHosts.get(id)
   const previous = chatId()
   const old = activeHosts.get(previous)
   if (!feed?.list || !old || !daemon.info) return
   const list = feed.list
+  const instance = list.info
   const c = pendingChat = newClient(url, credential)
   const timeout = setTimeout(() => c.close(), 10000)
   try {
@@ -715,18 +715,19 @@ async function focusChat(id: string, url: string, credential: string, target?: P
       return
     }
     checkInstance(list, info)
-    // Unread results may already be cold and need not have a sidebar row.
-    // Insert only the explicit target after successful authentication. It
-    // reopens by durable ID through the regular restore path.
-    if (inbox?.logicalId) {
-      target = list.rows.find(row => row.logicalId === inbox.logicalId)
-      if (!target) {
-        target = { logicalId: inbox.logicalId, session: '', file: '', cwd: inbox.cwd, projectCwd: inbox.projectCwd,
-          source: inbox.backendId, title: inbox.title, at: inbox.at, unread: false }
-        list.rows = [...list.rows, target]
+    if (target && 'kind' in target) {
+      // Marking a result read can remove the row, not the logical session.
+      const available = target.logicalId || (sameDaemonInstance(instance, info) &&
+        list.inbox?.items.some(i => i.session === target.session))
+      if (!available || feed.status !== 'online') {
+        c.close()
+        toast('warning', t('Session no longer available', '会话已不可用'))
+        return
       }
-    }
-    if (target) {
+      // A cold result need not have a sidebar row. Restore drafts but
+      // don't reopen the previous conversation before the requested one.
+      list.viewed = ''
+    } else if (target) {
       const key = workKey(target)
       if (!list.rows.some(row => workKey(row) === key)) {
         c.close()
@@ -750,6 +751,7 @@ async function focusChat(id: string, url: string, credential: string, target?: P
       daemon.projectsLoaded = pinned.value!.projectsLoaded
       pinned.value = null
     }
+    if (target && 'kind' in target) openSession(target.logicalId ? { ...target, session: undefined } : target)
     observe(previous)
     return connection.generation
   } catch (e) {
@@ -777,25 +779,6 @@ export function inWorkspace(action: () => void) {
   }).catch(() => {})
 }
 
-/** Full conversation only, never used by Inbox previews or read toggles. */
-export function openInboxChat(id: string, item: InboxItem) {
-  const feed = activeHosts.get(id)
-  const p = profileById(id)
-  if (!feed?.list || !p || p.url !== feed.url || feed.status !== 'online') return
-  const row = item.logicalId ? undefined : feed.list.rows.find(r => r.session === item.session)
-  if (!item.logicalId && !row) return
-  const credential = credentialOf(id)
-  if (!credential || !isAllowedDaemonURL(p.url)) return requestPairing(id)
-  cancelChatSwitch()
-  void focusChat(id, p.url, credential, row, item).catch(() => {})
-  // Only this open belongs to the preview. Leaving it must not cancel a
-  // newer sidebar navigation that has already started another handshake.
-  const opening = pendingChat
-  return () => {
-    if (opening && pendingChat === opening) cancelChatSwitch()
-  }
-}
-
 /**
  * switchTo connects to a saved daemon. The current one's views and drafts are
  * saved, every daemon store is reset and the other daemon's own state comes
@@ -804,11 +787,13 @@ export function openInboxChat(id: string, item: InboxItem) {
  * daemon cannot be reached (daemons.failure says why). A profile this
  * browser is not paired with is not connected: the pairing form is requested.
  */
-export async function switchTo(id: string, target?: ParkedRow, freshPairing = false): Promise<void> {
+export async function switchTo(id: string, target?: ParkedRow | InboxItem, freshPairing = false): Promise<void> {
   const p = profileById(id)
   if (!p) return
   const feed = activeHosts.get(id)
-  if (target && !feed?.list?.rows.includes(target)) return
+  if (target && ('kind' in target
+    ? feed?.status !== 'online' || feed.url !== p.url
+    : !feed?.list?.rows.includes(target))) return
   const credential = credentialOf(id)
   if (!credential || !isAllowedDaemonURL(p.url)) {
     requestPairing(id)
@@ -924,7 +909,7 @@ export const installDaemonsStore = once(() => {
   })
   // Header, sidebar, delete and lost-session events all leave the same
   // empty guest view. A failed handshake leaves it disabled; New retries.
-  watch(() => !!pinned.value && !activeTab.value && connection.state === 'open', empty => {
+  watch(() => !!pinned.value && !onInbox.value && !activeTab.value && connection.state === 'open', empty => {
     if (empty) inWorkspace(showHome)
   })
   window.addEventListener('pagehide', e => { if (!e.persisted) clearHosts() })

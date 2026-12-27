@@ -24,6 +24,8 @@ type sessionInteraction struct {
 	visible  []proto.Dialog          // presentation order
 	statuses map[string]string
 	widgets  []proto.Widget
+
+	dialogChanged bool // includes resolution of a hidden claim
 }
 
 func (s *sessionInteraction) active() bool { return len(s.dialogs) != 0 }
@@ -90,7 +92,7 @@ type routeDialog struct {
 	question         string
 	internal         bool
 	phase            dialogPhase
-	presented        bool // visible at least once, independent of notification policy
+	manualReply      bool // claimed by a client, not a session-trust grant
 	notified         bool // approval notification already sent for this occurrence
 }
 
@@ -234,11 +236,13 @@ func (s *sessionInteraction) receive(w *execution.Session, ev driver.Event, acti
 }
 
 func (s *sessionInteraction) show(r *routeDialog, phase dialogPhase) {
-	r.phase, r.presented = phase, true
+	r.phase = phase
+	s.dialogChanged = true
 	s.visible = append(s.visible, r.view)
 }
 
 func (s *sessionInteraction) hide(id string) {
+	s.dialogChanged = true
 	s.visible = slices.DeleteFunc(s.visible, func(d proto.Dialog) bool { return d.ID == id })
 }
 
@@ -359,6 +363,7 @@ func (s *sessionInteraction) claimReply(r *routeDialog, v proto.DialogResponse) 
 		return driver.Answer{}, problem(proto.CodeBadRequest, "invalid dialog response")
 	}
 	s.claim(r)
+	r.manualReply = true
 	return a, nil
 }
 
@@ -386,7 +391,7 @@ func (s *sessionInteraction) resolve(r *routeDialog, id string, current bool, er
 		return dialogUncertain, pending
 	}
 	if pending {
-		delete(s.dialogs, id)
+		s.remove(id)
 	}
 	switch {
 	case err == nil:

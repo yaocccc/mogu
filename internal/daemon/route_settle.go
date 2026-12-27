@@ -16,7 +16,7 @@ import (
 // discovery and reads. Tests decorate these calls, not the SQLite
 // transactions or their outcomes.
 type routeLedger interface {
-	AdvanceOperation(context.Context, string, string, string, string, string, ...catalog.InboxDisposition) (catalog.Operation, error)
+	AdvanceSubmission(context.Context, string, string, string, string, string, catalog.InboxDisposition) (catalog.Operation, bool, error)
 	RegisterOperation(context.Context, catalog.Operation, []byte) (catalog.Operation, bool, error)
 	CheckTail(context.Context, string) error
 }
@@ -27,6 +27,7 @@ const (
 	persistTerminal terminalKind = iota
 	readPermit                   // failed send_attempting CAS with uncertain outcome
 	persistRequest               // acceptance preceding a known terminal request verdict
+	persistExit                  // EOF after the operation was already interrupted
 )
 
 // Terminal evidence is independent of the native writer. Only retry the CAS,
@@ -37,7 +38,15 @@ type terminalWrite struct {
 	outcome                driver.TurnOutcome
 	state, receipt, reason string
 	inbox                  catalog.InboxDisposition
-	preview                string // bounded request result, never a native frame
+	exitAfter              bool
+}
+
+// After a lost commit response the row is authoritative but the caller
+// no longer has the transaction's Inbox change flag.
+func (h *handle) receiptReadback(j *routeInput, row catalog.Operation) {
+	h.s.refreshInbox(row.LogicalID)
+	j.op = row
+	h.notifyOperation(row)
 }
 
 func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) error {
@@ -47,8 +56,7 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 	}
 	row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
 	if e == nil && (terminalOperation(row.State) || row.State == state && row.Reason == reason) {
-		j.op = row
-		h.notifyOperation(row)
+		h.receiptReadback(j, row)
 		return nil
 	}
 	h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, inbox: j.inbox, state: state, receipt: receipt, reason: reason})
@@ -99,9 +107,6 @@ func (h *handle) deferReceipt(id string, d terminalWrite) {
 	if r.terminalDebt == nil {
 		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite)}
 	}
-	if d.inbox == catalog.InboxRequest && h.inboxTurn.op == id {
-		d.preview = inboxText(h.inboxTurn.answer)
-	}
 	r.terminalDebt.writes[id] = d
 	if r.terminalDebt.retry == nil {
 		r.terminalDebt.retry = time.After(time.Second)
@@ -122,9 +127,6 @@ func (h *handle) retryTerminal() {
 	}
 	batch.retry = nil
 	for id, d := range batch.writes {
-		if d.inbox == catalog.InboxRequest {
-			h.inboxTurn = inboxTurn{op: id, ended: true, answer: d.preview}
-		}
 		switch d.kind {
 		case persistRequest:
 			h.routes.removeTerminal(id)
@@ -134,9 +136,15 @@ func (h *handle) retryTerminal() {
 			if j := h.routes.sending; j != nil && j.op.ID == id {
 				h.readFailedTransition(j)
 			}
+		case persistExit:
+			h.routes.removeTerminal(id)
+			h.recordWriterExit(id)
 		case persistTerminal:
 			if h.writeTerminal(&routeInput{op: d.op, inbox: d.inbox}, d.state, d.receipt, d.reason) == nil {
 				h.routes.removeTerminal(id)
+			}
+			if d.exitAfter {
+				h.recordWriterExit(id)
 			}
 		}
 	}
@@ -163,6 +171,7 @@ type acceptedDebt struct {
 	writer          *execution.Session
 	epoch           uint64
 	receipt         driver.Receipt
+	inbox           catalog.InboxDisposition
 	lateTurnReceipt bool // survives writer detachment before a receipt retry
 	mode            receiptMode
 	retryBackoff
@@ -202,7 +211,7 @@ func (h *handle) retryAccepted() {
 	if d.mode == awaitLateReceipt {
 		return
 	}
-	j := routeInput{op: d.op}
+	j := routeInput{op: d.op, inbox: d.inbox}
 	if j.op.State != "accepted" {
 		reason := ""
 		if d.mode == lostReceipt && d.lateTurnReceipt {
@@ -214,7 +223,7 @@ func (h *handle) retryAccepted() {
 		if err := h.advance(&j, "accepted", d.receipt.TurnID, reason); err != nil {
 			row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
 			if e == nil && terminalOperation(row.State) {
-				h.notifyOperation(row)
+				h.receiptReadback(&j, row)
 				h.routes.acceptedDebt = nil
 				h.reconcileIdleTail()
 				h.publish()
@@ -224,9 +233,9 @@ func (h *handle) retryAccepted() {
 				d.backoff(time.Second, 10*time.Second)
 				return
 			}
-			// A committed ACK recovered by readback bypassed notifyOperation.
-			h.recordUserSend(row.EvidenceAfter)
-			j.op = row
+			// If the ACK committed before EOF, carry the loss into the
+			// terminal_unknown transition below, not a separate write.
+			h.receiptReadback(&j, row)
 		}
 		d.op = j.op
 	}

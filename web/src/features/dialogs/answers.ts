@@ -29,7 +29,6 @@ export interface DialogProps {
   draftKey: string
   disabled?: boolean
   focus?: boolean
-  explicitSubmit?: boolean
 }
 export type Reply = Omit<DialogResponse, 'session' | 'dialog'>
 

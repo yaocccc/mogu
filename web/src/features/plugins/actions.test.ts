@@ -72,7 +72,7 @@ describe('plugin actions', () => {
     w.unmount()
   })
 
-  it.each(['project', 'tab'])('rejects a Home editor after navigating away and back via %s', async via => {
+  it.each(['project', 'tab', 'inbox'])('rejects a Home editor after navigating away and back via %s', async via => {
     const env = await setupHome()
     const w = mount(env.panel)
     await w.get(action).trigger('click')
@@ -80,6 +80,9 @@ describe('plugin actions', () => {
       const { project } = env.workspace.workspace
       env.workspace.selectProject({ name: 'other', cwd: '/other' })
       env.workspace.selectProject(project)
+    } else if (via === 'inbox') {
+      env.sessions.onInbox.value = true
+      env.sessions.onInbox.value = false
     } else {
       env.sessions.newDraft('/other')
       env.sessions.showHome()
@@ -691,6 +694,17 @@ describe('plugin actions', () => {
     expect(widget().get('header').text()).toBe('TODO')
     expect(widget().text()).toContain('Plain list')
     expect(widget().find('button').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('does not insert a late editor reply into the tab behind Inbox', async () => {
+    const env = await setup()
+    const w = mount(env.dashboard, { props: { tab: env.tab } })
+    await w.get('[data-testid="widget-card:example.items"] button').trigger('click')
+    env.sessions.onInbox.value = true
+    await env.reply(Methods.PluginsAct, { editor: 'late' })
+    expect(env.tab.draft).toBe('')
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
     w.unmount()
   })
 

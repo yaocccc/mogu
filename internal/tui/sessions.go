@@ -87,7 +87,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		return nil
 	}
 	m.leaveInbox()
-	m.board.viewed = nil
+	m.readChat(t)
 	if m.cur != nil && m.cur != t {
 		// A separate slash input can itself become an unsent message. Keep
 		// it reachable without replacing New.
@@ -229,6 +229,7 @@ type recentTarget struct {
 // openRecent focuses the tab already showing the session, else reuses an
 // empty startup draft or adds a tab, then attaches.
 func (m *Model) openRecent(r recentTarget) tea.Cmd {
+	m.afterConnect = nil
 	return m.openTarget(r, true)
 }
 
@@ -360,7 +361,12 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 		if list := m.listedTabs(); len(list) > 0 && next.unlisted() {
 			next = list[min(i, len(list)-1)]
 		}
+		if m.board.open {
+			m.cur = next // a background removal isn't navigation
+			return cmd
+		}
 		cmd = tea.Batch(cmd, m.activate(next))
+		m.reader = inboxReader{}
 	}
 	if m.cur.unlisted() && m.workspace != nil && (t.session == "" || m.conn == nil) {
 		return m.followChat(m.workspace.item())
@@ -399,7 +405,7 @@ func (m *Model) requestRemoval(t *tab) tea.Cmd {
 
 // Exiting affects every editor, including those on parked daemons.
 func (m *Model) requestExit() tea.Cmd {
-	unsent := m.board.preview.hasLocalInput() || slices.ContainsFunc(m.tabs, (*tab).hasLocalInput)
+	unsent := slices.ContainsFunc(m.tabs, (*tab).hasLocalInput)
 	for _, s := range m.parked {
 		unsent = unsent || slices.ContainsFunc(s.tabs, (*tab).hasLocalInput)
 	}

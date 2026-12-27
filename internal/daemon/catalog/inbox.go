@@ -17,11 +17,10 @@ const (
 	InboxTurn    InboxDisposition = iota
 	InboxHandled                  // housekeeping command, not a native turn
 	InboxRequest                  // an independent terminal RPC, including overlapping steers
-	InboxLost                     // observed writer loss before acceptance
+	InboxLost                     // observed writer loss, independent of delivery
 )
 
 // Only observed causes belong in the marker, never backend diagnostics.
-// Older error markers do not distinguish these cases.
 const (
 	InboxWriterExit = "writer_exit"
 	InboxTurnFailed = "turn_failed"
@@ -37,10 +36,15 @@ type InboxMarker struct {
 	Cause     string `json:",omitempty"`
 	At        int64
 	Read      bool
+	Manual    bool `json:",omitempty"`
+}
+
+func (v InboxMarker) validResult() bool {
+	return v.Operation != "" && v.Version != "" && v.At > 0 && (v.Kind == "unread" || v.Kind == "error")
 }
 
 func (v *InboxMarker) setResult(kind, cause string) {
-	v.Kind, v.Cause = kind, cause
+	v.Kind, v.Cause, v.Manual = kind, cause, false
 	v.Read, v.Version, v.At = false, rand.Text(), time.Now().UnixMilli()
 }
 
@@ -55,55 +59,70 @@ func (tx *writeTx) putMarker(id string, v InboxMarker) {
 	tx.exec("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", inboxKey+id, data)
 }
 
-func (tx *writeTx) inboxTransition(o Operation, to, reason string, disposition InboxDisposition) {
-	if tx.err != nil || disposition == InboxHandled {
-		return
+// Compare registration order, not receipt time or millisecond clocks.
+// A late ACK for the same operation must preserve its exit and read bit.
+func (tx *writeTx) claimInbox(v *InboxMarker, op string) bool {
+	if v.Operation == op {
+		return false
 	}
-	lost := to == "unknown" && reason == "writer_closed" && disposition == InboxLost
+	if v.Operation != "" {
+		var newer bool
+		tx.err = tx.raw.QueryRowContext(tx.ctx, `SELECT n.rowid > old.rowid FROM operations n, operations old
+			WHERE n.operation_id=? AND old.operation_id=?`, op, v.Operation).Scan(&newer)
+		if tx.err != nil || !newer {
+			return false
+		}
+	}
+	*v = InboxMarker{Operation: op}
+	return true
+}
+
+func (tx *writeTx) putInboxExit(id string, v InboxMarker) bool {
+	if v.Kind != "" {
+		return false
+	}
+	v.setResult("error", InboxWriterExit)
+	tx.putMarker(id, v)
+	return true
+}
+
+// Report whether the visible result may have changed. A new owner can
+// replace a read or pending marker without invalidating the live list.
+func (tx *writeTx) inboxTransition(o Operation, to, reason string, disposition InboxDisposition) bool {
+	if tx.err != nil || disposition == InboxHandled {
+		return false
+	}
+	lost := disposition == InboxLost && to == "unknown" && reason == "writer_closed"
 	start := to == "accepted" && o.State != "accepted" && (o.Intent == "next" || disposition == InboxRequest)
-	if !start && !lost && to != "completed" && to != "failed" {
-		return
+	result := to == "completed" || to == "failed" && reason == "turn_failed"
+	exit := disposition == InboxLost && o.State == "accepted" && to == "accepted" && reason == "terminal_unknown"
+	if !start && !lost && !result && !exit {
+		// In particular, interrupted after a crash is not failure evidence.
+		return false
 	}
 	v, err := marker(tx.ctx, tx.raw, o.LogicalID)
 	if err != nil {
 		tx.err = err
-		return
+		return false
 	}
+	before := v.Kind != "" && !v.Read
 	if start || lost {
-		// Independent request replies may be committed in either order.
-		// Compare registration order, not receipt time or millisecond clocks.
-		if v.Operation != "" {
-			var newer bool
-			tx.err = tx.raw.QueryRowContext(tx.ctx, `SELECT n.rowid > old.rowid FROM operations n, operations old
-				WHERE n.operation_id=? AND old.operation_id=?`, o.ID, v.Operation).Scan(&newer)
-			if tx.err != nil || !newer {
-				return
-			}
+		if !tx.claimInbox(&v, o.ID) {
+			return false
 		}
-		v = InboxMarker{Operation: o.ID}
-		if lost {
-			v.setResult("error", InboxWriterExit)
-		}
-		tx.putMarker(o.LogicalID, v)
-		return
-	}
-	if v.Operation != o.ID {
-		return
+	} else if v.Operation != o.ID {
+		return false
 	}
 	switch {
 	case to == "completed":
 		v.setResult("unread", "")
-	case reason == "turn_failed":
+	case to == "failed":
 		v.setResult("error", InboxTurnFailed)
-	default:
-		// Interrupted is also the recovery verdict after a crash that
-		// produced no terminal message. Don't erase an observed writer loss.
-		if v.Kind == "error" {
-			return
-		}
-		v.setResult("", "")
+	case disposition == InboxLost:
+		return tx.putInboxExit(o.LogicalID, v)
 	}
 	tx.putMarker(o.LogicalID, v)
+	return before || result
 }
 
 func marker(ctx context.Context, q *sql.Tx, id string) (InboxMarker, error) {
@@ -127,10 +146,22 @@ type InboxResult struct {
 	ID, Title, Cwd, ProjectCwd, Instance string
 }
 
+const inboxQuery = `SELECT m.value,s.logical_id,s.name,s.raw_cwd,s.project_cwd,s.instance
+	FROM meta m JOIN sessions s ON s.logical_id=substr(m.key,7)
+	WHERE m.key GLOB 'inbox:*' AND s.state='visible' AND NOT s.hidden AND s.availability!='deleted'`
+
+func scanInboxResult(src row) (InboxResult, error) {
+	var r InboxResult
+	var data []byte
+	if err := src.Scan(&data, &r.ID, &r.Title, &r.Cwd, &r.ProjectCwd, &r.Instance); err != nil {
+		return r, err
+	}
+	err := json.Unmarshal(data, &r.InboxMarker)
+	return r, err
+}
+
 func (s *Store) Inbox(ctx context.Context, id string) ([]InboxResult, error) {
-	query := `SELECT m.value,s.logical_id,s.name,s.raw_cwd,s.project_cwd,s.instance
-		FROM meta m JOIN sessions s ON s.logical_id=substr(m.key,7)
-		WHERE m.key GLOB 'inbox:*' AND s.state='visible' AND NOT s.hidden AND s.availability!='deleted'`
+	query := inboxQuery
 	var args []any
 	if id != "" {
 		query += " AND m.key=?"
@@ -143,15 +174,11 @@ func (s *Store) Inbox(ctx context.Context, id string) ([]InboxResult, error) {
 	defer rows.Close()
 	var out []InboxResult
 	for rows.Next() {
-		var r InboxResult
-		var data []byte
-		if err := rows.Scan(&data, &r.ID, &r.Title, &r.Cwd, &r.ProjectCwd, &r.Instance); err != nil {
+		r, err := scanInboxResult(rows)
+		if err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(data, &r.InboxMarker); err != nil {
-			return nil, err
-		}
-		if r.Kind == "unread" || r.Kind == "error" {
+		if !r.Read && r.validResult() {
 			out = append(out, r)
 		}
 	}
@@ -167,34 +194,40 @@ func (s *Store) InboxExit(ctx context.Context, id, op string) error {
 			return err
 		}
 		if v.Operation != op {
-			return ErrConflict
+			// EOF followed an unknown dispatch, so no ACK claimed the slot.
+			// Apply the same registration-order guard as EOF before the receipt.
+			o := tx.operation(op)
+			if o.LogicalID != id || o.Intent != "next" || o.State != "unknown" || !tx.claimInbox(&v, op) {
+				return ErrConflict
+			}
 		}
-		if v.Kind != "" {
-			return nil
-		}
-		v.setResult("error", InboxWriterExit)
-		tx.putMarker(id, v)
+		tx.putInboxExit(id, v)
 		return tx.err
 	})
 }
 
-func (s *Store) MarkInbox(ctx context.Context, id, version string, read bool) (InboxMarker, error) {
-	var v InboxMarker
+// A read retains the token for undo. Restoring consumes it so a delayed
+// read from another client cannot dismiss the restored result.
+func (s *Store) MarkInbox(ctx context.Context, id, version string, unread bool) (InboxResult, error) {
+	var r InboxResult
 	err := s.write(ctx, func(tx *writeTx) error {
 		var err error
-		v, err = marker(ctx, tx.raw, id)
+		r, err = scanInboxResult(tx.raw.QueryRowContext(ctx, inboxQuery+" AND m.key=?", inboxKey+id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrConflict
+		}
 		if err != nil {
 			return err
 		}
-		if v.Version != version || version == "" || v.Kind == "" {
+		if !r.validResult() || r.Version != version || r.Read != unread {
 			return ErrConflict
 		}
-		tx.require(true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=? AND NOT hidden AND availability!='deleted')`, id)
-		if v.Read != read {
-			v.Read, v.Version = read, rand.Text()
-			tx.putMarker(id, v)
+		r.Read, r.Manual = !unread, unread
+		if unread {
+			r.Version = rand.Text()
 		}
+		tx.putMarker(id, r.InboxMarker)
 		return tx.err
 	})
-	return committedValue(v, err)
+	return committedValue(r, err)
 }

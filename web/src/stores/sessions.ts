@@ -1,4 +1,4 @@
-import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
+import { computed, nextTick, markRaw, reactive, shallowReactive, ref, watch } from 'vue'
 import { activeHosts, activity, checkInstance, isLiveWork, liveTitle, lookupSummaries, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
 import { timeOf } from '@/lib/working'
@@ -117,6 +117,7 @@ export interface Tab {
   sending: boolean
   /** Finished, or began waiting for an answer, while viewed elsewhere. */
   unread: boolean
+  explicit?: symbol // identifies a user visit, never restored automatically
   staged: Staged
 }
 
@@ -129,9 +130,10 @@ export const sessions = reactive({
   activeId: '',
 })
 
+export const onInbox = ref(false)
 export const activeTab = computed<Tab | null>(() => getTab(sessions.activeId) ?? null)
 // After closing a guest chat, wait for the workspace RPC channel before mounting Home.
-export const onHome = computed(() => !activeTab.value && !pinned.value)
+export const onHome = computed(() => !activeTab.value && !pinned.value && !onInbox.value)
 
 // Reading state survives the scrollport (empty screens, loading, remounts).
 // Keep only semantic coordinates and scalar tail metadata, never DOM or items.
@@ -146,8 +148,6 @@ export interface SessionViewport {
 
 interface Runtime {
   viewport?: SessionViewport
-  seenAt?: number // full-chat result watermark; 0 for an explicit open or observed work
-  inboxOnly?: boolean // synthetic unread; a locally observed completion belongs to this tab
   titleVersion?: number
   subToken?: { buffer?: Patch[], cancelWait?: () => void }
   inFlight?: Promise<Snapshot>
@@ -345,8 +345,9 @@ export function activate(id: string): void {
   if (!tab) return
   const prev = getTab(sessions.activeId)
   if (prev && prev.id !== id) rt(prev).leftAt = Date.now()
+  if (onInbox.value || prev !== tab || !tab.explicit) tab.explicit = Symbol()
+  onInbox.value = false
   sessions.activeId = id
-  rt(tab).seenAt = 0
   tab.unread = false
   rt(tab).leftAt = 0
   if (tab.phase === 'parked') wake(tab)
@@ -371,6 +372,7 @@ export function closeSession(id: string): void {
 // A guest connection may only send to existing sessions. Leave the composer
 // without a target until the daemon store restores the workspace connection.
 function fallbackDraft() {
+  if (onInbox.value) return
   if (!pinned.value) newDraft()
   else if (connection.url === pinned.value.url) newDraft(workspace.cwd) // return handshake
 }
@@ -433,6 +435,7 @@ export function newDraft(cwd = chatCwd()): Tab {
 
 /** Home leaves subscriptions and input intact. */
 export function showHome(): void {
+  onInbox.value = false
   const tab = activeTab.value
   if (tab) rt(tab).leftAt = Date.now()
   sessions.activeId = ''
@@ -504,7 +507,7 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
       return existing
     }
     activate(existing.id)
-    if (existing.session && existing.phase !== 'ready' && existing.phase !== 'subscribing') void resubscribe(existing)
+    if (existing.phase === 'sync-failed' || (existing.session && existing.phase !== 'ready' && existing.phase !== 'subscribing')) void resubscribe(existing)
     return existing
   }
   if (!target.session && !target.logicalId && !target.file) return null
@@ -605,7 +608,7 @@ function retire(tab: Tab): void {
   const recovered = moveToDraft(tab, id)
     ? addTab({ id, cwd, draft: text, handoff, isolated: true })
     : text && keepUnsent(cwd, text, handoff)
-  if (wasActive && recovered && !pinned.value) activate(recovered.id)
+  if (wasActive && recovered && !pinned.value && !onInbox.value) activate(recovered.id)
   else if (wasActive) fallbackDraft()
 }
 
@@ -925,7 +928,8 @@ async function reopen(tab: Tab): Promise<void> {
       }
       rt(other).viewport ??= r.viewport
       removeTab(cur.id)
-      if (wasActive) activate(other.id)
+      if (wasActive && onInbox.value) sessions.activeId = other.id
+      else if (wasActive) activate(other.id)
       return
     }
     cur.session = handle
@@ -1036,11 +1040,6 @@ function replyTime(snap: Snapshot): number {
   return 0
 }
 
-// A second viewport can apply the same delta to its own expanded history.
-// Never retain previous snapshots or expose patches after a new baseline.
-const appliedPatches = new WeakMap<Snapshot, Patch>()
-export function snapshotPatch(snap: Snapshot) { return appliedPatches.get(snap) }
-
 function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   const previous = tab.snapshot?.meta
   // Re-granting the same action after a denial must not revive an in-flight
@@ -1055,7 +1054,6 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     }
   }
   if (tab.snapshot?.items !== snap.items) reconcileNativeEchoes(tab, snap)
-  if (patch) appliedPatches.set(snap, patch)
   tab.snapshot = markRaw(snap)
   if (m?.logicalId) {
     identify(tab, m.logicalId)
@@ -1078,11 +1076,8 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   const waiting = (m?.dialogs?.length ?? 0) > 0
   // Only transitions on a live subscription mark a background tab unread.
   // The first snapshot after (re)subscribing establishes a new baseline.
-  if (patch && sessions.activeId !== tab.id &&
-      ((previous?.working?.active && !working) || (!previous?.dialogs?.length && waiting))) {
-    tab.unread = true
-    r.inboxOnly = false
-  }
+  if (patch && (onInbox.value || sessions.activeId !== tab.id) &&
+      ((previous?.working?.active && !working) || (!previous?.dialogs?.length && waiting))) tab.unread = true
   const calm = !working && !waiting && !m?.busy && !m?.compacting
   if (!calm) r.calmSince = 0
   else if (!r.calmSince) {
@@ -1591,7 +1586,7 @@ function restore(info: DaemonInfo): void {
         }, takeSaved(stash.drafts, identity(row)))
         if (viewed) {
           sessions.activeId = tab.id
-          if (list.explicit) rt(tab).seenAt = 0
+          if (list.explicit) tab.explicit = Symbol()
           tab.unread = false
         }
       }
@@ -1620,30 +1615,6 @@ export const installSessionStore = once(() => {
     const timer = setTimeout(() => void refreshTabTitles(() => current), 150)
     cleanup(() => { current = false; clearTimeout(timer) })
   })
-
-  // The first snapshot on automatic restoration establishes a baseline.
-  // Only opening a full conversation explicitly, or seeing a new result
-  // while there, may consume it. Previews never activate the tab.
-  function acknowledge() {
-    const tab = activeTab.value
-    if (!tab || tab.phase !== 'ready' || !tab.logicalId || !tab.snapshot || !initialLive.value ||
-        !isOpen() || (typeof document !== 'undefined' && document.hidden)) return
-    const result = inbox.value?.items.find(item => item.logicalId === tab.logicalId)
-    const r = rt(tab)
-    const settled = result?.kind === 'unread' || result?.kind === 'error'
-    // Read results are omitted, so an empty snapshot cannot grant permission
-    // to consume a future reappearance (another client's manual unread).
-    if (!result) {
-      if (inbox.value && r.seenAt === 0) r.seenAt = undefined
-      return
-    }
-    if (r.seenAt === undefined) r.seenAt = settled ? result.at : 0
-    // Manual unread rotates the token but does not create a new result.
-    if (!settled || !result.version || r.seenAt === result.at) return
-    r.seenAt = result.at
-    void call(Methods.InboxMark, { logicalId: tab.logicalId, version: result.version, read: true }).catch(() => {})
-  }
-  watch([activeTab, () => activeTab.value?.phase, inbox, initialLive], acknowledge)
 
   // Wait for the initial live handles and restored drafts. Follow later transitions
   // too: work may start in another client while this page stays open.
@@ -1681,7 +1652,6 @@ export const installSessionStore = once(() => {
         tab.listTitle = liveTitle(s) || liveTitle(tab.summary) || tab.listTitle
         tab.summary = undefined
         tab.unread = true
-        rt(tab).inboxOnly = false
       } else removeTab(tab.id)
     }
     let slots = MAX_BACKGROUND - sessions.tabs.filter(tab => tab.id !== sessions.activeId && tab.session).length
@@ -1698,16 +1668,6 @@ export const installSessionStore = once(() => {
       const needsWindow = !tab?.session
       const opened = openSession(s, true)
       if (needsWindow && opened?.session) slots--
-    }
-    if (inbox.value) {
-      const unread = new Set(inbox.value.items.filter(i => i.kind === 'unread' || i.kind === 'error').map(i => i.logicalId))
-      for (const tab of sessions.tabs) {
-        // A different client can read the shared result before this page
-        // views the completed run. Preserve the sidebar's local checkmark.
-        if (!tab.logicalId || (tab.unread && !rt(tab).inboxOnly)) continue
-        tab.unread = tab.id !== sessions.activeId && unread.has(tab.logicalId)
-        rt(tab).inboxOnly = tab.unread
-      }
     }
     queueSweep() // the final idle live update may arrive after the last patch
   })
@@ -1762,6 +1722,7 @@ export const installSessionStore = once(() => {
 
   onReset(() => {
     stopSweep()
+    onInbox.value = false
     sessions.tabs.splice(0)
     sessions.activeId = ''
     previousViews = null
@@ -1776,17 +1737,17 @@ export const installSessionStore = once(() => {
     (state) => {
       if (state === 'open') return
       stopSweep()
-      for (const tab of sessions.tabs) tab.actionVersions = null
+      for (const tab of sessions.tabs) {
+        tab.actionVersions = null
+        tab.explicit = undefined
+      }
       runtime.forEach(cancelSubscription)
     },
     { flush: 'sync' },
   )
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        acknowledge()
-        queueSweep()
-      }
+      if (!document.hidden) queueSweep()
     })
   }
 

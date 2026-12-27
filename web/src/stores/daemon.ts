@@ -104,26 +104,36 @@ export const wasPluginCommand = (name: string) => previousPluginNames.has(name)
 
 // Keep the first snapshot distinct from later replacements, even an empty one.
 export const initialLive = shallowRef<SessionInfo[] | null>(null)
-// The two projections come from the same frame and share the same
-// push-before-reply and connection-generation fences.
+// A sessions-only push does not supersede the initial inbox.
 export const inbox = shallowRef<InboxSnapshot>()
 
-// Session metadata can change without a board change. Keep unchanged
-// snapshots stable so list sorting and the selected preview don't rerun.
+// An omitted projection is not an empty replacement. Keep identical
+// snapshots stable across unrelated live metadata changes.
 export function inboxSnapshot(prev?: InboxSnapshot, next?: InboxSnapshot) {
-  if (!prev || !next || prev.items.length !== next.items.length) return next
-  for (let i = 0; i < next.items.length; i++) {
-    const a = prev.items[i], b = next.items[i]
-    if (a.logicalId !== b.logicalId || a.session !== b.session || a.kind !== b.kind || a.at !== b.at ||
-      a.version !== b.version || a.read !== b.read || a.readOnly !== b.readOnly || a.summary !== b.summary ||
-      a.title !== b.title || a.cwd !== b.cwd || a.projectCwd !== b.projectCwd || a.backendId !== b.backendId) return next
-  }
-  return prev
+  if (!next || prev === next) return prev
+  if (!prev || prev.items.length !== next.items.length) return next
+  // Inbox items are flat wire records. Compare every field, including optional
+  // flags, without relying on their serialization order.
+  const same = next.items.every((item, i) => {
+    const old = prev.items[i]
+    const keys = Object.keys(item) as (keyof typeof item)[]
+    return keys.length === Object.keys(old).length && keys.every(k => item[k] === old[k])
+  })
+  return same ? prev : next
+}
+
+// Process-local handles and mark tokens cannot cross a host restart.
+export function restartInbox(snapshot?: InboxSnapshot) {
+  if (snapshot) return { items: snapshot.items.filter(i => i.logicalId).map(i => ({
+    ...i, session: undefined, version: undefined,
+  })) }
 }
 
 let liveVersion = 0
+let inboxVersion = 0
 function applyLive({ sessions: list = [], inbox: board }: SessionsLive) {
   liveVersion++
+  if (board) inboxVersion++
   inbox.value = inboxSnapshot(inbox.value, board)
   daemon.live = list
   daemon.loadingLive = false
@@ -133,10 +143,13 @@ function applyLive({ sessions: list = [], inbox: board }: SessionsLive) {
 export async function refreshLive(): Promise<void> {
   const gen = connection.generation
   const version = ++liveVersion
+  const boardVersion = ++inboxVersion
   daemon.loadingLive = initialLive.value === null
   try {
     const v = await call(Methods.SessionsLive)
-    if (version === liveVersion && gen === connection.generation && connection.state === 'open') applyLive(v)
+    if (gen !== connection.generation || connection.state !== 'open') return
+    if (version === liveVersion) applyLive(v)
+    else if (boardVersion === inboxVersion) inbox.value = inboxSnapshot(inbox.value, v.inbox)
   } catch {
     /* the next sessions.live event replaces it */
   } finally {
@@ -181,7 +194,8 @@ export async function refreshProjects(): Promise<void> {
 
 /** installDaemonStore wires events and ready hooks (idempotent). */
 export const installDaemonStore = once(() => {
-  onReady((info) => {
+  onReady((info, { restarted }) => {
+    if (restarted) inbox.value = restartInbox(inbox.value)
     initialLive.value = null
     previousPluginNames.clear()
     daemon.info = info
@@ -192,6 +206,7 @@ export const installDaemonStore = once(() => {
   })
   onReset(() => {
     liveVersion++
+    inboxVersion++
     projectsVersion++
     previousPluginNames.clear()
     daemon.info = null

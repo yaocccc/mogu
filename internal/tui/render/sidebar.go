@@ -230,12 +230,14 @@ func (v *sidebarView) nav(y int, key string, selected, hover bool) {
 		key, keyWidth = "", 0
 	}
 	room := width - keyWidth - Variant(key != "", 2, 0)
-	home := y == v.layout.HomeRow
-	line := navRow(room, home, selected, hover, v.theme, !home && v.ctx.Draft)
+	var line string
 	if y == v.layout.InboxRow {
 		label := "▤ " + oneLine(v.ctx.InboxLabel)
 		line = fit(workbenchStyle(label, workbenchColor(Variant(selected || hover, v.theme.Accent, v.theme.Text)), selected), room)
 		line += strings.Repeat(" ", max(0, room-ansi.StringWidth(line)))
+	} else {
+		home := y == v.layout.HomeRow
+		line = navRow(room, home, selected, hover, v.theme, !home && v.ctx.Draft)
 	}
 	if key != "" {
 		line += " " + workbenchStyle(key, workbenchColor(visualDim(v.theme)), false) + " "

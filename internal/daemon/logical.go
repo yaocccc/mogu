@@ -180,13 +180,18 @@ func (s *Server) logicalDirs(ctx context.Context) ([]string, error) {
 // reservation until the actor has applied the visibility change, even
 // when the requesting peer disconnected before receiving its reply.
 func (s *Server) publishLogicalEdit(id, method string) {
-	s.refreshInbox(id, "", "")
+	if method == proto.MethodSessionsRestore {
+		s.refreshInbox(id)
+	}
 	if h := s.recoveryHandle(id); h != nil {
 		askActor(s.ctx, h, func() struct{} {
 			h.setHidden(method == proto.MethodSessionsHide)
 			h.publish()
 			return struct{}{}
 		})
+	}
+	if method == proto.MethodSessionsHide {
+		s.clearInbox(id)
 	}
 }
 

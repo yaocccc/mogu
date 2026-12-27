@@ -90,7 +90,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return m.sidebarPointer(x, y)
 	}
 	if m.board.open {
-		return targetPointer(m.board.hit(x-l.mainX, y) != "")
+		return targetPointer(m.inboxHit(y))
 	}
 	mx := x - l.mainX
 	// The tool inspector: its buttons and, in a recording, its blocks.

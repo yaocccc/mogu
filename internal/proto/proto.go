@@ -125,7 +125,7 @@ const (
 	MethodDaemonShutdown       = "daemon.shutdown"    // - -> -   (graceful; stops all writers)
 
 	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions and Inbox)
-	MethodInboxMark      = "inbox.mark"      // InboxMarkParams -> InboxItem
+	MethodInboxMark      = "inbox.mark"      // InboxMarkParams
 	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
 	MethodSessionsDirs   = "sessions.dirs"   // DirsParams -> DirsResult  (recent project directories)
 	MethodSessionsRename = "sessions.rename" // SessionsRenameParams -> - (open or closed session)
@@ -647,15 +647,14 @@ type InboxItem struct {
 	Kind       string `json:"kind"` // waiting, error, unread, working
 	At         int64  `json:"at"`   // Unix ms: request, settlement, or start
 	Summary    string `json:"summary,omitempty"`
-	Version    string `json:"version,omitempty"` // opaque read-state CAS token for a settled result
-	Read       bool   `json:"read,omitempty"`    // only on the reply to inbox.mark
-	ReadOnly   bool   `json:"readOnly,omitempty"`
+	Version    string `json:"version,omitempty"` // identifies the exact result to mark read
+	Manual     bool   `json:"manual,omitempty"`  // explicitly restored; never auto-dismiss
 }
 
 type InboxMarkParams struct {
 	LogicalID string `json:"logicalId"`
 	Version   string `json:"version"`
-	Read      bool   `json:"read"`
+	Unread    bool   `json:"unread,omitempty"` // undo the read of this version
 }
 
 type SessionsListParams struct {

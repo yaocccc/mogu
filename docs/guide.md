@@ -42,13 +42,13 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 
 ## Inbox
 
-Open **Inbox** below Home in the sidebar, or type `/inbox` in the terminal. Each session appears once, across the connected hosts and their projects, worktrees and backends. Pending questions and approvals come first (oldest first), then errors and results to review (newest first). An unexpected agent exit is an error, not proof the turn failed, even after a daemon restart. In-progress sessions stay in one-line rows and don't count towards the badge. Search, filter by host, group by status, project or host, or collapse a group.
+Open **Inbox** below Home in the sidebar, or type `/inbox` in the terminal. It lists each session once across connected hosts, projects, worktrees and backends. Questions and approvals come first (oldest first), then errors and new results (newest first in each group). Running sessions come last and do not count towards the badge. An unexpected agent exit is an alert, not proof that the turn failed.
 
-Select a task to preview its conversation, load older context, answer or approve a request, or send a follow-up without switching your foreground workspace. On a phone or narrow terminal, switch between list and detail instead of viewing both side by side. Offline hosts retain their last known rows while the client is open; actions require a connection. A missing or unverifiable final reply leaves the summary blank, including after a daemon restart.
+Search or filter by host. Click a task or press `Enter` to open the original conversation, where you can review the history, answer a question or send a message. Browsing the list does not load transcripts. If a host goes offline, its last known tasks remain visible but cannot be opened or marked read until it reconnects.
 
-Previewing does not mark a result read. Mark it read to remove it across clients; while it is still selected, mark it unread to return it. Opening the full conversation can mark the displayed result read. A pending request stays until answered or withdrawn. Use **Next task** (`Ctrl+↓` or `⌘+↓` on the Web) to continue.
+Browsing does not mark results read. A conversation you explicitly open can mark a result read once it is visible at the end of the chat. **Mark as read** (`r` in the terminal) removes a result or alert across clients. **Mark unread** (`u`) restores the last result marked read by this client if it is still current. Restored results stay unread until you mark them read manually. Pending requests remain until resolved or withdrawn.
 
-In the TUI use `j`/`k` to move, `/` to search, `h` to filter hosts, `g` to regroup, `z` to fold, `r` to retry a failed preview or otherwise toggle read from the list, `Space` to focus the preview and `Enter` from the list to open the session. In the preview use `PgUp`/`PgDn` to scroll, `Ctrl+n` for the next task and `Esc` to return. Preview drafts are separate from chat drafts. If another client marks the result read, the unsent follow-up stays in this TUI’s **Local drafts** without adding to the badge. Keep the client open until delivery is confirmed. If delivery is uncertain, check the receipt rather than sending again.
+In the TUI, use `↑`/`↓` or `j`/`k` to move, `/` to search, `h` to filter hosts, `r` to mark a result read and `Esc` to leave the list.
 
 ## Sidebar
 

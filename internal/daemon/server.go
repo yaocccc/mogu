@@ -77,8 +77,7 @@ const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
 	inboxMu         sync.Mutex
-	inbox           map[string]inboxResult // keyed by logical ID, guarded by mu
-	readInbox       map[string]inboxResult // bounded undo cache, guarded by mu
+	inbox           map[string]proto.InboxItem // unread results by logical ID, guarded by mu
 	idle            idleQueue
 	contexts        contextCache
 	routeCleanup    map[*execution.Session]string
@@ -206,7 +205,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.Join(err, s.index.Close())
 	}
 	// Freeze the restart workset before new operations can be admitted.
-	receipts, err := s.index.InboxReceipts(ctx, 64)
+	receipts, err := s.index.InboxReceipts(ctx)
 	if err != nil {
 		cancel()
 		return nil, errors.Join(err, s.index.Close())
@@ -676,12 +675,16 @@ func (s *Server) update(h *handle, i proto.SessionInfo) {
 		return
 	}
 	previous := h.listedTask
-	h.listedTask = liveInbox(i, h.inboxDialogs(), previous)
-	h.listed = i
-	if old, ok := s.inbox[i.LogicalID]; ok && !i.Hidden && i.Title != "" {
-		old.item.Title = cmp.Or(i.Name, i.Title)
-		s.inbox[i.LogicalID] = old
+	h.listedTask = liveInbox(i, &h.interaction, previous)
+	// Keep explicit names when the handle retires. Never cache a title
+	// derived from a live message or stream.
+	if running(i.Phase) && h.listed.Name != i.Name {
+		if item, ok := s.inbox[i.LogicalID]; ok {
+			item.Title = inboxTitle(i.Name, i.LogicalID)
+			s.inbox[i.LogicalID] = item
+		}
 	}
+	h.listed = i
 	j := slices.IndexFunc(s.live, func(l proto.SessionInfo) bool { return l.Session == h.id })
 	switch {
 	case !running(i.Phase):
@@ -816,7 +819,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodInboxMark:
 		if v, ok := requestParams[proto.InboxMarkParams](p, f); ok {
-			result, err = s.markInbox(p.ctx, v)
+			err = s.markInbox(p.ctx, v)
 		} else {
 			return
 		}

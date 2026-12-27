@@ -257,11 +257,11 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 #### 收件箱
 
-`sessions.live` 的响应和整体替换事件还可携带 `inbox: {items: InboxItem[]}`。它是独立的整体替换快照，不是增量或订阅；空数组表示清空，字段缺失不代表任务数为零。运行中会话列表仍按原语义处理。以 daemon 和 `logicalId` 标识任务；只有句柄时使用 daemon 实例和 `session`。已结算结果可能比写者存活更久，此时按逻辑 ID 打开。只为选中的会话订阅正文和可操作的对话框。
+`sessions.live` 的响应和整体替换事件还可携带 `inbox: {items: InboxItem[]}`。这是独立的整体替换快照：空数组表示清空，字段缺失不代表空列表。以 daemon 和 `logicalId` 标识任务；只有句柄时使用 daemon 实例和 `session`。浏览列表不需要订阅会话。按通常方式打开会话；写者已退出时使用逻辑 ID。
 
-- 每条可见任务都有 `title`、`cwd`、`kind` 和 `at`（daemon 时钟的 Unix 毫秒，未知为零）。可选字段：`logicalId`、`session`、`projectCwd`、`backendId`、`readOnly`、`summary`、`version`、`read`。待处理请求（`waiting`，请求时间）和运行中的轮次（`working`，开始时间）优先于异常（`error`）和待查看的回复（`unread`），后两者使用结算时间。短摘要可省略，不能作为对话正文或对话框标识。索引不保存摘要正文。
-- 对已结算的结果调用 `inbox.mark`，参数为 `{logicalId, version, read}`，返回更新后的 `InboxItem`。使用快照或上次响应中的不透明版本。已读结果不再进入快照；保留带有 `read: true` 和新版本的响应以便撤销。遇到 `conflict` 时刷新，不要对新结果自动重试。预览和订阅都不改变已读状态，标记已读也不会解决请求。
-- 结果标识和已读状态在重启后保留。启动时 daemon 对最近最多 64 条待核实的回执做一次只读检查，仅发布有确切证据的完成或失败结果。没有证据时不会把写者消失当作结果，后续正常会话对账仍可确认。
+- 每条任务都有 `title`、`cwd`、`kind` 和 `at`（daemon 时钟的 Unix 毫秒，未知为零）。可选字段：`logicalId`、`session`、`projectCwd`、`backendId`、`summary`、`version`、`manual`。待处理请求（`waiting`，请求时间）和运行中的轮次（`working`，开始时间）优先于异常（`error`）和新结果（`unread`），后两者使用结算时间。问题摘要只展示仍可回答的问题，不展示已提交、待确认的答复。任务可以处于待处理状态而没有摘要。索引不保存摘要正文。
+- `inbox.mark` 接受 `{logicalId, version, unread?}`，返回 `{}`。省略 `unread` 时，在所有客户端将指定版本的结果标为已读。用同一不透明版本传入 `unread: true` 可将仍有效的结果恢复为未读。恢复后的结果带有新版本和 `manual: true`，客户端不得自动将其标为已读。遇到 `conflict` 时以最新快照为准，不要对新结果自动重试。打开或订阅会话本身不会标记已读，标记已读也不会解决待处理的请求。
+- 结果标识和已读状态在重启后保留。启动时 daemon 对可见任务中待核实的原生回执串行做一次只读检查，仅发布有确切证据的完成或失败结果。没有证据时不会把写者消失当作结果，后续正常会话对账仍可确认。
 
 #### Git 工作树
 

@@ -6,7 +6,7 @@ import { installFeatures } from '@/features'
 import { closeLayer, ui } from '@/stores/ui'
 import { connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { sessions, type Tab } from '@/stores/sessions'
+import { onInbox, sessions, type Tab } from '@/stores/sessions'
 import { pinned } from '@/stores/workspace'
 import { language } from '@/lib/i18n'
 import {
@@ -95,6 +95,7 @@ beforeEach(() => {
   connection.state = 'open'
   language.value = 'en'
   pinned.value = null
+  onInbox.value = false
   sessions.tabs.splice(0)
   closeLayer()
 })
@@ -222,6 +223,16 @@ describe('explicit handoff', () => {
     expect(await requestHandoff(tab, 'beta', d)).toBeNull()
     expect(d.openDraft).not.toHaveBeenCalled()
     expect(d.notify).toHaveBeenCalledWith('warning', expect.stringMatching(/consistent history snapshot/))
+  })
+
+  test('keeps a late handoff in the background on Inbox', async () => {
+    const tab = addTab()
+    sessions.activeId = tab.id
+    const d = deps(async () => ({ targetBackend: 'beta', cwd: '/project', text: 'handoff' }))
+    const pending = requestHandoff(tab, 'beta', d)
+    onInbox.value = true
+    await pending
+    expect(d.openDraft).toHaveBeenCalledWith(expect.objectContaining({ background: true }))
   })
 
   test('opens late handoff draft in background when user already switched tabs or went Home', async () => {

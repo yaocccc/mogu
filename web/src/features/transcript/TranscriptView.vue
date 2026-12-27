@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { buildBlocks, type Block, type BlockLayout } from './blocks'
 import { narrow } from '@/lib/media'
+import { useVisibleResult } from '@/features/inbox/visible'
 import { computed, watch } from 'vue'
 import { COLUMN_CLASS, type TranscriptProps } from '@/ext'
 import { activeTab, displayEchoes, sessionViewport, tabBySession } from '@/stores/sessions'
@@ -83,8 +84,12 @@ const tail = computed(() => {
   return [itemBase + items.length, last?.id, last?.text?.length ?? 0, echoes.value.length, echoes.value.at(-1)?.operationId, meta.value?.busy] as const
 })
 const { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey, onCodeFold } =
-  useViewport(viewport, blocks, submitting, tail, () => measureSoon())
+  useViewport(viewport, blocks, submitting, tail, () => {
+    measureSoon()
+    acknowledge()
+  })
 const measureSoon = useHistory(tab, scroller, following)
+const acknowledge = useVisibleResult(tab, following, scroller)
 </script>
 
 <template>

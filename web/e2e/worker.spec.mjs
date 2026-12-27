@@ -118,6 +118,8 @@ for (const phone of [false, true]) {
     }
     await submit('before the card\n'.repeat(40))
     await page.getByText('Fixture prompt completed').first().waitFor()
+    // The reply streams before settlement. The Worker must start its own turn.
+    await page.getByTestId('stop').waitFor({ state: 'hidden' })
     await submit('/mogu-worker')
     await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
     await pinWorker(page)

@@ -54,7 +54,7 @@ func (m *Model) saveExpandedProjects() {
 // Only an authoritative project list can invalidate saved roots. The empty
 // suffix belongs to No project and other hosts have their own namespace.
 func (m *Model) projectsChanged(s *daemonScope) tea.Cmd {
-	m.board.hosts = nil
+	m.projectInbox()
 	n := len(m.opts.ExpandedProjects)
 	m.opts.ExpandedProjects = slices.DeleteFunc(m.opts.ExpandedProjects, func(key string) bool {
 		root, ok := strings.CutPrefix(key, s.key+"\x00")

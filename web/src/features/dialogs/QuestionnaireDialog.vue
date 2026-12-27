@@ -22,8 +22,6 @@ const question = questions[active]
 const hasReview = questions.length > 1
 const onReview = hasReview && active === questions.length
 const canCustom = computed(() => !!question && (!question.noCustom || !question.options?.length))
-// A custom value is an alternative, not an extra answer on single-select pages.
-const customField = props.explicitSubmit && !question?.multiSelect && !!question?.options?.length && canCustom.value
 const tabs = computed(() => hasReview
   ? [
       ...questions.map((x, i) => ({ label: x.label || t(`Question ${i + 1}`, `问题 ${i + 1}`), done: !!x.answer })),
@@ -38,7 +36,7 @@ function initialSelected(): number {
     const idx = question.options.indexOf(savedChoice)
     if (idx >= 0) return idx
   }
-  if (!customField && question.answer?.custom?.length && canCustom.value) return question.options.length
+  if (question.answer?.custom?.length && canCustom.value) return question.options.length
   return 0
 }
 
@@ -69,7 +67,7 @@ const rows = computed<Row[]>(() => {
     checked: q.choices.includes(o),
   }))
   if (x.multiSelect && canCustom.value) for (const c of q.custom) out.push({ label: c, kind: 'custom', checked: true })
-  if (canCustom.value && !customField) {
+  if (canCustom.value) {
     let type = t('Type your own…', '自己输入…')
     if (!x.multiSelect && q.custom.length) type += t(' (', '（') + q.custom[0] + t(')', '）')
     out.push({ label: type, kind: 'type', checked: !x.multiSelect && q.custom.length > 0 })
@@ -90,11 +88,7 @@ function clickRow(i: number) {
     q.input = true
     void nextTick(() => field.value?.focus({ preventScroll: true }))
   } else if (!question.multiSelect) {
-    if (props.explicitSubmit) {
-      q.choices = [row.label]
-      q.custom = []
-      q.text = ''
-    } else reply({ answer: { choices: [row.label] } })
+    reply({ answer: { choices: [row.label] } })
   } else if (row.kind === 'custom') {
     q.custom.splice(q.custom.indexOf(row.label), 1)
   } else if (row.checked) {
@@ -120,7 +114,6 @@ function saveInput() {
 }
 
 function submitQuestion() {
-  if (customField && q.text.trim()) return saveInput()
   if (!q.choices.length && !q.custom.length) {
     if (question?.optional) {
       reply({ answer: {} })
@@ -142,15 +135,7 @@ function backFromInput() {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (e.defaultPrevented || (props.explicitSubmit && (e.ctrlKey || e.metaKey) && e.key === 'ArrowDown')) return
-  if (props.explicitSubmit && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-    e.preventDefault()
-    if (q.input) saveInput()
-    else if (onReview && submit) reply({ value: submit })
-    else if (question) submitQuestion()
-    return
-  }
-  if (q.input || e.target instanceof HTMLTextAreaElement) return
+  if (q.input || e.defaultPrevented) return
   const step = listStep(e)
   if (step) {
     e.preventDefault()
@@ -184,7 +169,7 @@ watch(() => q.input, () => {
 <template>
   <DialogCard
     ref="card" :dialog="dialog" :now="now"
-    :label="explicitSubmit ? t('Waiting for your reply', '等待回复') : hasReview ? t('Answer questions', '回答问题') : (question?.label || t('Answer question', '回答问题'))"
+    :label="hasReview ? t('Answer questions', '回答问题') : (question?.label || t('Answer question', '回答问题'))"
     :disabled="disabled"
     data-testid="questionnaire" @control="onKey" @cancel="cancel" @escape="q.input ? backFromInput() : cancel()"
   >
@@ -281,30 +266,21 @@ watch(() => q.input, () => {
           </span>
         </button>
       </div>
-      <label v-if="customField" class="mt-4 block text-control">
-        {{ t('Or write your own answer', '或填写自定义回答') }}
-        <textarea v-model="q.text" rows="3" data-testid="quest-custom"
-          class="mt-2 block w-full resize-y rounded-control border border-line bg-bg px-3 py-2 focus:border-accent max-md:text-base"
-          :placeholder="t('Type a different answer…', '输入选项以外的回答…')"
-          @input="q.choices = []; q.custom = []; q.note = ''" />
-      </label>
     </template>
 
     <template #footer>
-      <span v-if="!explicitSubmit" class="mr-auto hidden min-w-0 truncate text-meta text-dim lg:inline">
+      <span class="mr-auto hidden min-w-0 truncate text-meta text-dim lg:inline">
         {{ q.input
           ? (question?.multiSelect
               ? t('Enter add · Esc back', 'Enter 添加 · Esc 返回')
               : (hasReview ? t('Enter save · Esc back', 'Enter 保存 · Esc 返回') : t('Enter submit · Esc back', 'Enter 提交 · Esc 返回')))
           : (hasReview ? t('←→ question · ↑↓ move · Enter choose · Esc cancel', '←→ 切题 · ↑↓ 移动 · Enter 选择 · Esc 取消') : t('↑↓ move · Enter choose · Esc cancel', '↑↓ 移动 · Enter 选择 · Esc 取消')) }}
       </span>
-      <slot name="actions" />
-      <Button v-if="!explicitSubmit" data-testid="quest-cancel" @click="cancel">{{ t('Cancel', '取消') }}</Button>
+      <Button data-testid="quest-cancel" @click="cancel">{{ t('Cancel', '取消') }}</Button>
       <Button v-if="!onReview && question?.optional" data-testid="quest-skip" @click="skipQuestion">{{ t('Skip', '跳过') }}</Button>
       <Button v-if="onReview && submit" variant="primary" data-testid="quest-submit" @click="reply({ value: submit })">{{ t('Submit', '确认提交') }}</Button>
-      <Button v-else-if="question && (question.multiSelect || explicitSubmit) && !q.input" variant="primary" data-testid="quest-submit"
-        :disabled="explicitSubmit && !question.optional && !q.choices.length && !q.text.trim() && !q.custom.length" @click="submitQuestion()">
-        {{ hasReview ? t('Submit answer', '提交本题') : explicitSubmit ? t('Submit answer', '提交回答') : t('Submit', '确认提交') }}
+      <Button v-else-if="question?.multiSelect && !q.input" variant="primary" data-testid="quest-submit" @click="submitQuestion()">
+        {{ hasReview ? t('Submit answer', '提交本题') : t('Submit', '确认提交') }}
       </Button>
     </template>
   </DialogCard>

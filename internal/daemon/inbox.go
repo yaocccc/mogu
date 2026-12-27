@@ -11,15 +11,11 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
-
-type inboxResult struct {
-	op   string
-	item proto.InboxItem
-}
 
 const inboxSourceLimit = 8192
 
@@ -64,25 +60,27 @@ func inboxQuestion(d proto.Dialog) string {
 		return inboxText(cmp.Or(q.Problem, d.Title))
 	}
 	// The message can contain the full proposed command, patches or form
-	// context. Only the subscribed preview may render those details.
+	// context. Leave those details in the conversation.
 	return inboxText(d.Title)
 }
 
-// A manual reply is hidden from the prompt UI once claimed to prevent
-// duplicate answers. Keep the task until the actor confirms resolution.
-// Unseen automatic approvals and trust decisions are not user requests.
-func (h *handle) inboxDialogs() []proto.Dialog {
-	visible := h.interaction.visible
-	if len(visible) == len(h.interaction.dialogs) {
-		return visible
+// Visible prompts are in presentation order, including ties in Created.
+// A hidden manual claim still waits for delivery, but is not actionable.
+func (s *sessionInteraction) inboxWaiting() (int64, string, bool) {
+	if len(s.visible) != 0 {
+		d := slices.MinFunc(s.visible, func(a, b proto.Dialog) int {
+			return cmp.Compare(a.Created, b.Created)
+		})
+		return d.Created, inboxQuestion(d), true
 	}
-	rows := slices.Clone(visible)
-	for _, r := range h.interaction.dialogs {
-		if r.phase == dialogClaimed && r.presented {
-			rows = append(rows, r.view)
+	var at int64
+	var waiting bool
+	for _, r := range s.dialogs {
+		if r.manualReply && r.phase == dialogClaimed && (!waiting || r.view.Created < at) {
+			at, waiting = r.view.Created, true
 		}
 	}
-	return rows
+	return at, "", waiting
 }
 
 // Waiting replaces the visible timestamp, but must not reset the running
@@ -92,25 +90,19 @@ type inboxActivity struct {
 	workingAt int64
 }
 
-// Only immutable session metadata participates. In particular the transcript,
-// token counts, tool updates and streaming assistant text are not list inputs.
-func liveInbox(i proto.SessionInfo, dialogs []proto.Dialog, prev inboxActivity) inboxActivity {
+// Only live metadata and the current question participate, never a reply.
+func liveInbox(i proto.SessionInfo, dialogs *sessionInteraction, prev inboxActivity) inboxActivity {
 	if i.Hidden || !running(i.Phase) {
 		return inboxActivity{}
 	}
 	r := proto.InboxItem{
-		LogicalID: i.LogicalID, Session: i.Session, Title: cmp.Or(i.Name, i.Title),
-		Cwd: i.Cwd, ProjectCwd: i.ProjectCwd, BackendID: cmp.Or(i.Source, i.BackendID), ReadOnly: i.ReadOnly,
+		LogicalID: i.LogicalID, Session: i.Session, Title: inboxTitle(cmp.Or(i.Name, i.Title), cmp.Or(i.LogicalID, i.Session)),
+		Cwd: i.Cwd, ProjectCwd: i.ProjectCwd, BackendID: cmp.Or(i.Source, i.BackendID),
 	}
+	at, question, waiting := dialogs.inboxWaiting()
 	switch {
-	case len(dialogs) != 0:
-		d := dialogs[0]
-		for _, other := range dialogs[1:] {
-			if other.Created < d.Created {
-				d = other
-			}
-		}
-		r.Kind, r.At, r.Summary = "waiting", d.Created, inboxQuestion(d)
+	case waiting:
+		r.Kind, r.At, r.Summary = "waiting", at, question
 	case i.Status == proto.StatusWorking || i.Phase == proto.PhaseStarting:
 		r.Kind, r.At = "working", cmp.Or(prev.workingAt, i.WorkingStartedAt)
 	default:
@@ -140,19 +132,18 @@ func (s *Server) inboxLocked(live []proto.SessionInfo) *proto.InboxSnapshot {
 		}
 		r := h.listedTask.InboxItem
 		if r.Kind == "" {
-			r = s.inbox[i.LogicalID].item
-			if r.Kind == "" || r.Read {
+			r = s.inbox[i.LogicalID]
+			if r.Kind == "" {
 				continue
 			}
-			r.Title, r.Session = cmp.Or(i.Name, i.Title, r.Title), i.Session
+			r.Title, r.Session = inboxTitle(cmp.Or(i.Name, i.Title, r.Title), i.LogicalID), i.Session
 		}
-		r.ReadOnly = i.ReadOnly
 		seen[i.LogicalID] = true
 		rows = append(rows, r)
 	}
 	for id, r := range s.inbox {
 		if !seen[id] {
-			rows = append(rows, r.item)
+			rows = append(rows, r)
 		}
 	}
 	// Deterministic after a handle retires or on reconnect. Clients order
@@ -168,19 +159,27 @@ func (s *Server) loadInbox() error {
 	if err != nil {
 		return err
 	}
-	s.inbox = make(map[string]inboxResult)
+	s.inbox = make(map[string]proto.InboxItem, len(rows))
 	for _, v := range rows {
-		if !v.Read {
-			s.inbox[v.ID] = projectedResult(v)
-		}
+		s.inbox[v.ID] = projectedResult(v)
 	}
 	return nil
 }
 
-func projectedResult(v catalog.InboxResult) inboxResult {
+func inboxTitle(title, id string) string {
+	if name := driver.DisplayTitle(title, "").Name; name != "" {
+		return name
+	}
+	return "Session " + id[:min(8, len(id))]
+}
+
+func projectedResult(v catalog.InboxResult) proto.InboxItem {
+	if v.Read {
+		return proto.InboxItem{}
+	}
 	r := proto.InboxItem{
-		LogicalID: v.ID, Title: v.Title, Cwd: v.Cwd, ProjectCwd: v.ProjectCwd, BackendID: v.Instance,
-		Kind: v.Kind, At: v.At, Version: v.Version, Read: v.Read,
+		LogicalID: v.ID, Title: inboxTitle(v.Title, v.ID), Cwd: v.Cwd, ProjectCwd: v.ProjectCwd, BackendID: v.Instance,
+		Kind: v.Kind, At: v.At, Version: v.Version, Manual: v.Manual,
 	}
 	if v.Kind == "error" {
 		switch v.Cause {
@@ -192,12 +191,12 @@ func projectedResult(v catalog.InboxResult) inboxResult {
 			r.Summary = "Turn outcome unknown"
 		}
 	}
-	return inboxResult{op: v.Operation, item: r}
+	return r
 }
 
 // Serialize publication with manual marks, including the catalog read, but
 // never hold the server's peer/handle mutex over a disk operation.
-func (s *Server) refreshInbox(id, op, summary string) {
+func (s *Server) refreshInbox(id string) {
 	if id == "" || s.index == nil {
 		return
 	}
@@ -207,87 +206,50 @@ func (s *Server) refreshInbox(id, op, summary string) {
 	if err != nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	before := s.inbox[id]
-	delete(s.readInbox, id)
-	if len(rows) == 0 || rows[0].Read {
-		delete(s.inbox, id)
-	} else {
-		r := projectedResult(rows[0])
-		// Terminal proof may replace an exit without changing operation or kind.
-		if before.op == r.op && before.item.Version == r.item.Version {
-			r.item.Summary = before.item.Summary
-		}
-		if h := s.byLogical[id]; h != nil && h.listed.Title != "" {
-			r.item.Title = cmp.Or(r.item.Title, h.listed.Name, h.listed.Title)
-		}
-		if op == r.op && summary != "" && (r.item.Kind == "unread" || rows[0].Cause == catalog.InboxTurnFailed) {
-			r.item.Summary = summary
-		}
-		maputil.Put(&s.inbox, id, r)
+	var item proto.InboxItem
+	if len(rows) != 0 {
+		item = projectedResult(rows[0])
 	}
-	if s.inbox[id] != before {
-		s.broadcastLiveLocked()
-	}
+	s.setInbox(id, item)
 }
 
-func (s *Server) markInbox(ctx context.Context, v proto.InboxMarkParams) (proto.InboxItem, error) {
-	var r proto.InboxItem
+func (s *Server) clearInbox(id string) {
+	s.inboxMu.Lock()
+	defer s.inboxMu.Unlock()
+	s.setInbox(id, proto.InboxItem{})
+}
+
+func (s *Server) setInbox(id string, item proto.InboxItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.inbox[id] == item {
+		return
+	}
+	if item.Kind == "" {
+		delete(s.inbox, id)
+	} else {
+		maputil.Put(&s.inbox, id, item)
+	}
+	// A live task masks the result until the handle's next transition.
+	if h := s.byLogical[id]; h != nil && (h.listedTask.Kind != "" || running(h.listed.Phase) && h.listed.Hidden) {
+		return
+	}
+	s.broadcastLiveLocked()
+}
+
+func (s *Server) markInbox(ctx context.Context, v proto.InboxMarkParams) error {
 	if v.LogicalID == "" || v.Version == "" {
-		return r, problem(proto.CodeBadRequest, "logicalId and version required")
+		return problem(proto.CodeBadRequest, "logicalId and version required")
 	}
 	s.inboxMu.Lock()
 	defer s.inboxMu.Unlock()
-	s.mu.Lock()
-	prior := s.inbox[v.LogicalID]
-	if prior.op == "" {
-		prior = s.readInbox[v.LogicalID]
-	}
-	s.mu.Unlock()
-	// Read tombstones need not occupy the active set after a restart.
-	// An explicit undo still has to present their current CAS token.
-	if prior.op == "" {
-		rows, err := s.index.Inbox(ctx, v.LogicalID)
-		if err != nil {
-			return r, problem(proto.CodeInternal, "cannot read inbox")
-		}
-		if len(rows) != 1 {
-			return r, problem(proto.CodeConflict, "inbox result changed")
-		}
-		prior = projectedResult(rows[0])
-	}
-	if prior.item.Version != v.Version {
-		return r, problem(proto.CodeConflict, "inbox result changed")
-	}
-	n, err := s.index.MarkInbox(ctx, v.LogicalID, v.Version, v.Read)
+	r, err := s.index.MarkInbox(ctx, v.LogicalID, v.Version, v.Unread)
 	if errors.Is(err, catalog.ErrConflict) {
-		return r, problem(proto.CodeConflict, "inbox result changed")
+		return problem(proto.CodeConflict, "inbox result changed")
 	}
 	if err != nil {
-		return r, problem(proto.CodeInternal, "cannot update inbox")
+		return problem(proto.CodeInternal, "cannot update inbox")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r = prior.item
-	if r.Version != n.Version {
-		r.Version, r.Read = n.Version, n.Read
-		if n.Read {
-			delete(s.inbox, v.LogicalID)
-			// Retain a bounded set of volatile summaries for undo. The CAS
-			// token survives eviction and restart in the catalog.
-			if len(s.readInbox) >= 128 {
-				for id := range s.readInbox {
-					delete(s.readInbox, id)
-					break
-				}
-			}
-			maputil.Put(&s.readInbox, v.LogicalID, inboxResult{op: n.Operation, item: r})
-		} else {
-			delete(s.readInbox, v.LogicalID)
-			maputil.Put(&s.inbox, v.LogicalID, inboxResult{op: n.Operation, item: r})
-		}
-		s.broadcastLiveLocked()
-	}
-	return r, nil
+	s.setInbox(v.LogicalID, projectedResult(r))
+	return nil
 }

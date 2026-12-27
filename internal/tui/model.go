@@ -86,6 +86,8 @@ type Model struct {
 	ctx         context.Context
 	dial        Dialer
 	board       inboxPage
+	reader      inboxReader
+	blurred     bool
 	conn        *client.Client
 	opts        Options
 
@@ -303,7 +305,15 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 			return true, 500 * time.Millisecond
 		}
 	}
-	if !m.board.open && t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+	if m.board.open {
+		// Do not tick a hidden transcript or poll a deferred history read.
+		return false, 0
+	}
+	// An expiry tick precedes the first frame without the toast.
+	if m.canReadChat() && (!m.lay.readChecked || m.lay.readResult == m.reader.result || m.lay.toast.active && !m.toastActive(now)) {
+		return true, frameEvery
+	}
+	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
 		return true, frameEvery
 	}
 	if d := t.deferred; d != nil && !d.due.IsZero() {
@@ -343,6 +353,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // update handles one message, then loads what an open model panel lacks.
 func (m *Model) update(msg tea.Msg) tea.Cmd {
 	m.lay.timersKnown = false
+	// Allow one frame after a layout change, not a poll of a clipped answer.
+	if _, tick := msg.(tickMsg); !tick {
+		m.lay.readChecked = false
+	}
 	if v, ok := msg.(tea.MouseMsg); ok && m.lay.toast.active && m.toastMouse(v) {
 		return nil
 	}
@@ -351,23 +365,22 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	m.settleThemePreview()
 	m.syncInspector()
 	m.syncSelection()
-	if m.board.open {
-		cmd = tea.Batch(cmd, m.syncInbox())
-	} else {
-		cmd = tea.Batch(cmd, m.inboxViewed())
-	}
 	m.usageValid()
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
+	}
+	if m.board.open {
+		return cmd
 	}
 	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary(), m.pollDeferred(time.Now()))
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
-	if ok, cmd := m.board.preview.update(m, msg); ok {
-		return cmd
-	}
 	switch v := msg.(type) {
+	case tea.BlurMsg:
+		m.blurred = true
+	case tea.FocusMsg:
+		m.blurred = false
 	case inboxMarked:
 		return m.inboxMarkReady(v)
 	case tea.WindowSizeMsg:
@@ -399,7 +412,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.ticking = false
 		m.frame++
 		m.syncDialogs()
-		return nil
+		return m.inboxViewed()
 	case watchMsg:
 		return m.receiveWatch(v)
 	case watchRecentMsg:
@@ -481,7 +494,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.receiveUsageHover(v)
 	case tea.PasteMsg:
 		if m.board.open && !m.hasOverlay() {
-			return m.inboxPaste(v)
+			v.Content = line(v.Content)
+			return m.inboxEdit("", v)
 		}
 		return m.paste(v.Content)
 	case clipboardRead:

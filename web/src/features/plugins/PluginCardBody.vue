@@ -9,7 +9,7 @@ import { call, connection } from '@/stores/connection'
 
 import { dash } from '@/stores/dashboard'
 import { bindingKey } from '@/stores/routes'
-import { activeTab, isDraft, newDraft, onHome, sessions, setDraft } from '@/stores/sessions'
+import { activeTab, isDraft, newDraft, onHome, onInbox, sessions, setDraft } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { browsing, pinned, workspace } from '@/stores/workspace'
 import { attachmentsOf } from '../composer/state'
@@ -96,7 +96,7 @@ async function activate(action: DisplayAction, event: MouseEvent) {
     }
   }
   const trigger = button instanceof HTMLElement ? button : document.activeElement
-  const valid = () => current() && transport.value === send && (home
+  const valid = () => current() && !onInbox.value && transport.value === send && (home
     ? connection.url === url && !pinned.value && workspace.cwd === cwd && workspace.project === project
     : tab?.cwd === cwd)
   let request = viewRequest(valid, trigger)
@@ -114,7 +114,7 @@ async function activate(action: DisplayAction, event: MouseEvent) {
         // Bind any accompanying view to the draft we just opened, not Home.
         request = viewRequest(valid, trigger)
       }
-      if (host || !target || target !== activeTab.value || target.cwd !== cwd || edited ||
+      if (host || onInbox.value || !target || target !== activeTab.value || target.cwd !== cwd || edited ||
           (home ? !isDraft(target) : bindingKey(target) !== key || target.logicalId !== logical) ||
           target.draft || attachmentsOf(target.id).length) {
         toast('warning', t('Plugin result not inserted. Check the draft and session.', '未填入插件结果，请检查草稿和当前会话。'))
@@ -123,7 +123,7 @@ async function activate(action: DisplayAction, event: MouseEvent) {
     }
     if (request.present(result)) restoreFocus = undefined
     else if (editor && target) void nextTick(() => {
-      if (activeTab.value === target && !ui.layers.length) ui.inputFocus++
+      if (!onInbox.value && activeTab.value === target && !ui.layers.length) ui.inputFocus++
     })
     const message = oneLine(result.notify)
     if (message) toast('info', message)

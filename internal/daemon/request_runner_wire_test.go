@@ -322,14 +322,11 @@ func TestRequestRunnerWireLifecycleStreamingDialogAndAbort(t *testing.T) {
 		driver.Record{ID: "step-1", Role: "assistant", Text: "done first"},
 	)
 	w.clearActive()
-	att1.done <- driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted, FinalAnswer: "done first"}
+	att1.done <- driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted}
 
 	c.until(h, 2*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && len(s.Items) == 2 && s.Items[1].Text == "done first"
 	})
-	// The display has only received "streaming reply..." when Done wins.
-	// Never publish this intermediate text as the completed answer.
-	require.That(t, awaitInbox(t, c, "unread")[0].Summary == "done first")
 	c.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"})
 	op2 := callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, second)
 	require.That(t, op2.State == "send_attempting", op2)

@@ -71,7 +71,6 @@ import type {
   SessionsListParams,
   SessionsListResult,
   SessionsLive,
-  InboxItem,
   InboxMarkParams,
   SessionsRenameParams,
   SessionSummaryParams,
@@ -106,7 +105,7 @@ interface Calls {
   [Methods.DaemonReload]: [undefined, ReloadResult]
   [Methods.DaemonShutdown]: [undefined]
   [Methods.SessionsLive]: [undefined, SessionsLive]
-  [Methods.InboxMark]: [InboxMarkParams, InboxItem]
+  [Methods.InboxMark]: [InboxMarkParams]
   [Methods.SessionsList]: [SessionsListParams, SessionsListResult]
   [Methods.SessionsDirs]: [DirsParams, DirsResult]
   [Methods.SessionsRename]: [SessionsRenameParams]

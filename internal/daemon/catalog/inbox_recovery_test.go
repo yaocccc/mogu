@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -24,11 +25,18 @@ func TestInboxReceiptsOnlyPendingOwners(t *testing.T) {
 			require.NoError(t, s.Hide(ctx, l.ID, true))
 		}
 	}
-	rows, err := s.InboxReceipts(ctx, 8)
+	for i := range 64 {
+		id := "pending-" + strconv.Itoa(i)
+		l := observe(t, s, "a", native("scope", id, "/project"))
+		stageTestTurn(t, s, Operation{ID: id, LogicalID: l.ID, Route: "route", Intent: "next"}, id, "receipt")
+	}
+	rows, err := s.InboxReceipts(ctx)
 	require.That(t, err == nil && len(rows) == 0, rows, err)
 	require.NoError(t, s.RecoverOperations(ctx))
-	rows, err = s.InboxReceipts(ctx, 8)
-	require.That(t, err == nil && len(rows) == 2 && rows[0].ID == "second" && rows[1].ID == "first", rows, err)
-	limited, err := s.InboxReceipts(ctx, 1)
-	require.That(t, err == nil && len(limited) == 1 && limited[0] == rows[0], limited, err)
+	rows, err = s.InboxReceipts(ctx)
+	require.NoError(t, err)
+	require.That(t, len(rows) == 66 && rows[64].ID == "second" && rows[65].ID == "first", len(rows))
+	for i := range 64 {
+		require.That(t, rows[i].ID == "pending-"+strconv.Itoa(63-i), i)
+	}
 }

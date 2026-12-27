@@ -24,7 +24,7 @@ import MainHeader from './MainHeader.vue'
 import TranscriptSkeleton from './TranscriptSkeleton.vue'
 
 
-const tab = activeTab
+const tab = computed(() => onInbox.value ? null : activeTab.value)
 const empty = computed(() => isEmptyTab(tab.value))
 // Never cover a usable snapshot (including during reconnect), or an optimistic first turn.
 const loading = computed(() => {

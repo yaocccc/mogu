@@ -58,7 +58,7 @@ function submit() {
     <DaemonField ref="first" v-model="url" mono name="url" data-testid="connect-url" autocomplete="url" :label="t('Address', '地址')" />
     <p v-if="moves" class="text-xs text-warning" data-testid="edit-repair-note">{{ t('A new address must be paired again.', '更换地址后需要重新配对。') }}</p>
     <DaemonField v-model="name" name="daemon-name" data-testid="connect-name" maxlength="64" :label="t('Name (optional)', '名称（可选）')"
-      :placeholder="t('localhost, or the daemon\'s host name', 'localhost 或 daemon 的主机名')" />
+      :placeholder="t('Daemon host name or address', 'daemon 的主机名或地址')" />
     <label v-if="profile && !moves" class="flex min-h-11 items-start gap-2 text-ui" :class="eligible ? 'cursor-pointer' : 'text-dim'">
       <input v-model="follow" type="checkbox" class="mt-0.5 size-4 shrink-0 accent-[var(--mg-accent)]"
         data-testid="daemon-follow" :disabled="!eligible" />

@@ -312,8 +312,15 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			default:
 				require.That(t, row.State == "accepted" && row.Reason == "terminal_unknown" && row.Receipt == "turn-1", row)
 				require.That(t, h.lastUserAt == row.EvidenceAfter && h.lastUserAt > 0, "late receipt lost dispatch time")
-				require.That(t, len(p.out) == 1, "missing history refresh on late acceptance")
 				var msg proto.Frame
+				if mode == "unknown_write_failure" {
+					// Failed writer_closed CAS: the late ACK is the first
+					// successful commit of the already observed exit.
+					require.That(t, len(p.out) == 2, "missing delayed exit")
+					require.NoError(t, json.Unmarshal((<-p.out).data, &msg))
+					require.That(t, msg.Event == proto.EventSessionsLive && s.inbox[l.ID].Kind == "error", msg)
+				}
+				require.That(t, len(p.out) == 1, "missing history refresh on late acceptance")
 				require.NoError(t, json.Unmarshal((<-p.out).data, &msg))
 				require.That(t, msg.Event == proto.EventSessionsChanged, msg)
 				require.That(t, errors.Is(idx.CheckTail(ctx, l.ID), catalog.ErrUnresolved), "unfenced before idle proof")

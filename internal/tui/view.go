@@ -24,6 +24,8 @@ import (
 
 // layout is the geometry of the last frame, used by mouse hit tests.
 type layout struct {
+	readResult          proto.InboxMarkParams
+	readChecked         bool
 	sideW, mainX, mainW int
 	// paneX/W is the whole main pane; mainX/W is the centered column
 	// sized by mainColumnWidth inside it (messages, input, popups).
@@ -103,9 +105,13 @@ func (m *Model) View() tea.View {
 	w, h := m.width, m.height
 	v := tea.NewView("")
 	v.AltScreen = true
+	v.ReportFocus = true
 	v.MouseMode = tea.MouseModeAllMotion
 	finish := func(rows []string) tea.View {
 		m.overlayToast(rows)
+		if m.lay.toast.active {
+			m.lay.readResult = proto.InboxMarkParams{}
+		}
 		// A resize may move the toast away without any mouse motion.
 		if m.toast.remaining > 0 && !m.toastAt(m.side.pointerX, m.side.pointerY) {
 			m.resumeToast()
@@ -121,7 +127,7 @@ func (m *Model) View() tea.View {
 		title += " · " + line(t.meta().Title)
 	}
 	v.WindowTitle = title
-	m.lay = layout{timersKnown: true}
+	m.lay = layout{timersKnown: true, readChecked: true}
 	sideW, full := m.sideWidth(w, h)
 	m.lay.sideW, m.lay.fullSide = sideW, full
 	if full {
@@ -470,6 +476,9 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	}
 	docEnd := t.doc.LineCount()
 	rows := t.doc.Range(min(t.offset, docEnd), min(t.offset+h, docEnd))
+	if len(rows) > 0 && !frozen && t.offset+len(rows) == docEnd && m.canReadChat() && m.inboxResultVisible(t, w) {
+		m.lay.readResult = m.reader.result
+	}
 	animate := meta.Busy && t.doc.HasToolAnimation()
 	for i := range rows {
 		if animate {
@@ -707,6 +716,8 @@ func (m *Model) statusLine(t *tab, w, y int) string {
 	return left + button + strings.Repeat(" ", max(0, w-rect.x-rect.w))
 }
 
+func (m *Model) exitLabel() string { return m.tr("Backend exited: ", "后端已退出：") }
+
 // workingLine shows animated run metrics while working, "✓ …" once
 // settled, otherwise a muted session state, then extension statuses.
 // Connection and ownership states replace the metrics.
@@ -740,7 +751,7 @@ func (m *Model) workingLine(t *tab) string {
 			out = paint(status, th.Muted)
 		}
 	case meta.Phase == proto.PhaseFailed:
-		status := m.tr("Backend exited: ", "后端已退出：") + line(meta.Error)
+		status := m.exitLabel() + line(meta.Error)
 		switch {
 		case meta.SwitchState == "unknown":
 			status += m.tr(" · check receipt first", " · 请先核对回执")

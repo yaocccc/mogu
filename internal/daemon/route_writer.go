@@ -115,6 +115,7 @@ func (h *handle) observeRouteThinking(key driver.NativeKey, level string) {
 func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.settle = nil
 	h.routes.earlyEnd = nil
+	h.routes.interrupted = ""
 	h.routes.unkeyedStarted = false
 	h.routes.stream = routeStream{}
 	h.routes.users = turnUsers{}
@@ -177,11 +178,8 @@ func (h *handle) watchRoute(w *execution.Session) {
 				unkeyed := ev.TurnID == "" && policy.UnkeyedTurns
 				_, unkeyedEarlyEnded := r.earlyEnd[""]
 				unkeyedSettling := r.settle != nil || policy.UnkeyedTurns && unkeyedEarlyEnded
-				if !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
-					h.inboxTurn.observe(ev, policy.UnkeyedTurns)
-					if r.notice != nil {
-						r.notice.observe(ev)
-					}
+				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
+					n.observe(ev)
 				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
 					ev.Kind == driver.StateUpdated && ev.State != nil && ev.State.Compacting != nil {
@@ -201,6 +199,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
+					r.interrupted = ""
 					initial := unkeyed && !r.unkeyedStarted && !unkeyedSettling && (pending || len(r.turns[""]) > 0)
 					if initial {
 						r.unkeyedStarted = true
@@ -214,6 +213,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 						}
 					}
 				case driver.TurnEnded:
+					r.interrupted = ""
 					if h.file != "" {
 						h.s.changed()
 						h.requestGit()
@@ -258,7 +258,15 @@ func (h *handle) watchRoute(w *execution.Session) {
 						h.publishStreamItem(i, v)
 					}
 				case driver.BindingExited, driver.BindingError:
-					h.writerLost()
+					if ev.Kind == driver.BindingExited {
+						h.writerLost()
+					} else if !r.closing() && !r.stopping && r.settle == nil && r.interrupted == "" {
+						r.interrupted = r.runningInput()
+						// Interruption detaches and retries the ACK before EOF.
+						if d := r.pendingExitOwner(); r.interrupted == "" && d != nil {
+							r.interrupted = d.op.ID
+						}
+					}
 					h.stopLiveDisplay(ev.Kind == driver.BindingExited)
 					h.dropRouteDialogs(w)
 					h.interruptRouteOperations()

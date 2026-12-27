@@ -65,23 +65,27 @@ func (h *handle) notifyOperation(o catalog.Operation) {
 		h.recordUserSend(o.EvidenceAfter)
 	}
 	h.cacheOperation(o)
-	switch o.State {
-	case "completed", "failed", "accepted":
-		h.s.refreshInbox(o.LogicalID, o.ID, h.inboxTurn.summary(o))
-	case "unknown":
-		if o.Reason == "writer_closed" {
-			h.s.refreshInbox(o.LogicalID, o.ID, "")
-		}
-	}
 	h.emitOperation(statusOf(o))
 }
+
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
-	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason, j.inbox)
-	if e == nil {
+	// Remember the native observation before SQL: a readback or retry has
+	// no dispatch context. Unknown alone is never evidence of writer loss.
+	r := &h.routes
+	if to == "unknown" && j.op.Intent == "next" && j.dispatch == dispatchAwaitReceipt && j.inbox != catalog.InboxLost && !r.stopping && !r.closing() {
+		if _, ended := r.earlyEnd[""]; !ended {
+			r.interrupted = j.op.ID
+		}
+	}
+	o, changed, err := h.s.ledger.AdvanceSubmission(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason, j.inbox)
+	if err == nil {
+		if changed {
+			h.s.refreshInbox(o.LogicalID)
+		}
 		j.op = o
 		h.notifyOperation(o)
 	}
-	return e
+	return err
 }
 
 func (h *handle) routeNotWritten(j *routeInput, reason string) {
@@ -195,12 +199,6 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
-		// RPC completion can overtake display events. Never settle from the
-		// last streamed frame (which might even precede a tool invocation).
-		h.inboxTurn = inboxTurn{op: j.op.ID, ended: true}
-		if out.Outcome == driver.TurnCompleted {
-			h.inboxTurn.answer = out.FinalAnswer
-		}
 		h.recordRequestOutcome(j, out.Outcome)
 		if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
 			h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
@@ -233,7 +231,7 @@ func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 func (h *handle) recordRequestOutcome(j *routeInput, outcome driver.TurnOutcome) {
 	j.inbox = catalog.InboxRequest
 	if h.writeTerminal(j, "accepted", "", "") != nil {
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome, inbox: j.inbox})
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome})
 		return
 	}
 	if j.op.State != "accepted" {
@@ -377,6 +375,89 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	h.drainTailHistory()
 }
 
+// A native ACK can precede its SQL commit. Only a live primary
+// without a matching early end can own a subsequent writer exit.
+func (r *routeState) pendingExitOwner() *acceptedDebt {
+	d := r.acceptedDebt
+	if d == nil || d.op.Intent != "next" || !r.acceptedFor(r.writer, d.receipt.TurnID) {
+		return nil
+	}
+	if _, ended := r.earlyEnd[d.receipt.TurnID]; ended {
+		return nil
+	}
+	return d
+}
+
+func (h *handle) writerLost() {
+	r := &h.routes
+	interrupted := r.interrupted
+	r.interrupted = ""
+	if r.stopping || r.closing() || r.settle != nil || h.s.ctx.Err() != nil {
+		return
+	}
+	// Before acceptance the dispatch is still owned by sending. Commit
+	// the loss atomically with unknown/writer_closed, not on observation:
+	// a successful request outcome may already be racing this callback.
+	if j := r.sending; j != nil && j.dispatch == dispatchAwaitReceipt && (j.op.Intent == "next" || r.writer != nil && r.writer.CanStartRequest()) {
+		// Only a start/end pair for this pending unkeyed dispatch can
+		// settle it before the ACK. Keyed ends still need a matching ACK.
+		if _, ended := r.earlyEnd[""]; !ended {
+			j.inbox = catalog.InboxLost
+		}
+	}
+	for _, j := range r.requests {
+		j.inbox = catalog.InboxLost
+	}
+	if d := r.pendingExitOwner(); d != nil {
+		d.inbox = catalog.InboxLost
+	}
+	if len(r.requests) == 0 {
+		if id := r.runningInput(); id != "" {
+			h.interruptTurns(id)
+		} else if interrupted != "" {
+			h.recordWriterExit(interrupted)
+		}
+	}
+}
+
+func (h *handle) recordWriterExit(id string) {
+	// If the interrupted ACK is still pending, it hasn't claimed the
+	// Inbox slot yet. Carry the exit on its existing receipt retry.
+	if d := h.routes.acceptedDebt; d != nil && d.mode == lostReceipt && d.op.ID == id {
+		d.inbox = catalog.InboxLost
+		return
+	}
+	// A binding error or unknown receipt may have already ended the
+	// operation. Never replace an outstanding verdict with marker debt.
+	if batch := h.routes.terminalDebt; batch != nil {
+		if d, ok := batch.writes[id]; ok {
+			d.exitAfter = true
+			batch.writes[id] = d
+			return
+		}
+	}
+	if err := h.s.index.InboxExit(h.s.ctx, h.logicalID, id); err == nil {
+		h.s.refreshInbox(h.logicalID)
+	} else if !errors.Is(err, catalog.ErrConflict) {
+		h.deferReceipt(id, terminalWrite{kind: persistExit})
+	}
+}
+
+// Only the active primary owns the exit. Persist it in the same
+// transaction (and retry) as the terminal-unknown receipt.
+func (h *handle) interruptTurns(exitOwner string) {
+	for turn, ops := range h.routes.turns {
+		for _, op := range ops {
+			j := routeInput{op: op}
+			if op.ID == exitOwner {
+				j.inbox = catalog.InboxLost
+			}
+			_ = h.writeTerminal(&j, "accepted", "", "terminal_unknown")
+		}
+		delete(h.routes.turns, turn)
+	}
+}
+
 // Losing a binding after the dispatch boundary is never a negative receipt.
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
@@ -415,12 +496,7 @@ func (h *handle) interruptRouteOperations() error {
 			return catalog.ErrUnresolved
 		}
 	}
-	for turn, ops := range h.routes.turns {
-		for _, op := range ops {
-			_ = h.writeTerminal(&routeInput{op: op}, "accepted", "", "terminal_unknown")
-		}
-		delete(h.routes.turns, turn)
-	}
+	h.interruptTurns("")
 	// Only the send handed to the writer can still supply a turn receipt.
 	// Fence reconciliation without retaining the input.
 	j, w := h.routes.sending, h.routes.writer
@@ -430,7 +506,7 @@ func (h *handle) interruptRouteOperations() error {
 		e := h.advance(j, "unknown", "", "writer_closed")
 		h.routes.acceptedDebt = &acceptedDebt{
 			op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
-			lateTurnReceipt: w.ExecutionPolicy().LateTurnReceipt, mode: awaitLateReceipt,
+			lateTurnReceipt: w.ExecutionPolicy().LateTurnReceipt, mode: awaitLateReceipt, inbox: j.inbox,
 		}
 		j.respond(statusOf(j.op), e)
 		if e != nil {

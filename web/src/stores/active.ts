@@ -1,7 +1,7 @@
 import { shallowReactive } from 'vue'
 import { knownSummaryTitle } from '@/lib/format'
-import { Phases, Statuses, type DaemonInfo, type InboxItem, type InboxMarkParams, type InboxSnapshot, type ProjectRef, type SessionInfo, type SessionsListResult } from '@/protocol/types'
-import { inboxSnapshot, ownerBackendOf, sameDaemonInstance } from './daemon'
+import { Phases, Statuses, type DaemonInfo, type InboxMarkParams, type InboxSnapshot, type ProjectRef, type SessionInfo, type SessionsListResult } from '@/protocol/types'
+import { inboxSnapshot, ownerBackendOf, restartInbox, sameDaemonInstance } from './daemon'
 import { identity } from './routes'
 import type { DaemonStatus } from './daemons'
 
@@ -38,7 +38,7 @@ interface ActiveHost {
   working: number
   waiting: number
   stop?: () => void
-  mark?: (params: InboxMarkParams) => Promise<InboxItem>
+  mark?: { endpoint: symbol; send: (params: InboxMarkParams) => Promise<void> }
   loadProjects?: () => void
 }
 
@@ -68,13 +68,7 @@ export function checkInstance(list: ParkedList, info: DaemonInfo) {
   }
   // Never resolve an old handle against a restarted daemon.
   list.info = info
-  if (list.inbox) {
-    // Keep the last durable statuses until the new process supplies a
-    // replacement, but never expose handles or mark tokens across restarts.
-    list.inbox = { items: list.inbox.items.filter(i => i.logicalId).map(i => ({
-      ...i, session: undefined, version: undefined,
-    })) }
-  }
+  list.inbox = restartInbox(list.inbox)
   list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined }))
   if (list.viewed.startsWith('handle:')) list.viewed = ''
 }

@@ -146,9 +146,11 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 		}
 		n, err := s.index.ResolveTurn(ctx, ev.key, op, out)
 		if err == nil {
-			s.refreshInbox(n.LogicalID, n.ID, "")
 			changed = append(changed, n)
 		}
+	}
+	if len(changed) != 0 {
+		s.refreshInbox(changed[0].LogicalID)
 	}
 	return changed
 }
@@ -184,7 +186,6 @@ func (h *handle) reconcileIdleTail() {
 			recheck := len(h.routes.pending) < pending
 			changed := h.s.commitIdleTurns(ctx, ev)
 			if len(changed) > 0 {
-				h.routes.presentation.refresh()
 				for _, o := range changed {
 					h.notifyOperation(o)
 				}

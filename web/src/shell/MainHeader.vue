@@ -8,6 +8,7 @@ import { chatId, currentProfile, daemons, profileById, profileLabel } from '@/st
 import { toggleSidebar, ui } from '@/stores/ui'
 import { narrow } from '@/lib/media'
 import { hostPort } from '@/lib/daemonurl'
+import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Icon, IconButton } from '@/ui'
 import HeaderStatus from '@/features/composer/HeaderStatus.vue'
@@ -37,7 +38,7 @@ const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '
 const elsewhere = computed(() => !!chatId() && chatId() !== daemons.current)
 const daemonName = computed(() => {
   const p = elsewhere.value ? profileById(chatId()) : currentProfile()
-  return p ? profileLabel(p) : daemon.info?.hostname || hostPort(connection.url)
+  return p ? profileLabel(p) : oneLine(daemon.info?.hostname) || hostPort(connection.url)
 })
 /**
  * With the drawer closed on a narrow window nothing else names the host, so
@@ -52,7 +53,8 @@ const workspaceName = computed(() => {
 })
 /** Describe the viewed connection to assistive technology, never the token. */
 const connectionText = computed(() => {
-  const where = daemonName.value + (connection.url ? ' (' + hostPort(connection.url) + ')' : '') +
+  const address = hostPort(connection.url)
+  const where = daemonName.value + (address && address !== daemonName.value ? ' (' + address + ')' : '') +
     (elsewhere.value && workspaceName.value ? t(' · workspace on ', ' · 工作区在 ') + workspaceName.value : '')
   switch (connection.state) {
     case 'open':

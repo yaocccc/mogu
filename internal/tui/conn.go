@@ -175,6 +175,7 @@ func (m *Model) dropConnection() {
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++
+	m.reader = inboxReader{}
 	m.afterConnect = nil
 	m.hidden = nil
 	m.dropModals(func(p *popup) bool { return true })

@@ -38,12 +38,8 @@ type RequestOutcome struct {
 	State   Delivery
 	Outcome TurnOutcome
 	Usage   *RequestUsage
-	// FinalAnswer is the completed request's public assistant text only.
-	// Leave empty without an ordered terminal snapshot: the event consumer
-	// can still be processing intermediate frames when Done is delivered.
-	FinalAnswer string
-	Reason      string
-	Err         error
+	Reason  string
+	Err     error
 }
 
 // RequestSubmission is returned by RequestRunner.StartRequest once the write

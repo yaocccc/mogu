@@ -349,7 +349,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			if uncertain {
 				body = saved
 			}
-			m.restoreRejected(t, body.draft, body.images, body.handoff)
+			t.restoreInput(body.draft, body.images, body.handoff)
 			m.warn(m.unsentWarning(t, s.Reason))
 		}
 	default:

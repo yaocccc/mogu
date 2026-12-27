@@ -11,7 +11,7 @@ import {
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
 import { disambiguateLabels, routeLabel as oneLine } from '@/stores/routes'
-import { activeTab, getTab, hasWorkspaceDraft, openHandoffDraft, sessionAction, setDraft, type Tab } from '@/stores/sessions'
+import { activeTab, getTab, hasWorkspaceDraft, onInbox, openHandoffDraft, sessionAction, setDraft, type Tab } from '@/stores/sessions'
 import { openLayer, toast } from '@/stores/ui'
 import { pinned } from '@/stores/workspace'
 import { ConfirmDialog } from '@/ui'
@@ -159,7 +159,7 @@ export async function requestHandoff(
     if (!v?.targetBackend || v.targetBackend !== targetBackend || !v.text?.trim()) {
       return refuse('warning', handoffReasonText(HandoffReasons.Unverified))
     }
-    const background = activeTab.value !== current
+    const background = onInbox.value || activeTab.value !== current
     const apply = (bg: boolean) => {
       if (pinned.value) {
         deps.notify('warning', t('Return to the workspace before preparing a handoff', '请先切回工作区后再准备交接'))

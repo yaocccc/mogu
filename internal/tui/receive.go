@@ -159,6 +159,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			t.deferred.cancelRead() // a new revision invalidates any in-flight page or chunk
 			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.Source != t.snapshot.Meta.Source)
 			modelChanged := p.Meta != nil && liveModelChanged(&t.snapshot.Meta, p.Meta)
+			before := t.snapshot.Items
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
 			}
@@ -167,6 +168,15 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				t.footer.invalidateModels()
 			}
 			cmd := m.snapshotChanged(t, p.Meta != nil)
+			// A suffix replacement may just repeat the old reply. Compare
+			// the visible payload after Apply, including streamed deltas.
+			if i := len(t.snapshot.Items) - 1; m.reader.tab == t && m.reader.readTail && i >= 0 && (p.Items != nil || len(p.Deltas) > 0) {
+				last := &t.snapshot.Items[i]
+				if last.Role == "assistant" && (i >= len(before) || last.ID != before[i].ID ||
+					last.Text != before[i].Text || !slices.Equal(last.Images, before[i].Images)) {
+					m.reader.readTail = false
+				}
+			}
 			if t == m.cur {
 				cmd = tea.Batch(cmd, m.refreshSummary(false))
 			}
@@ -229,6 +239,9 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		if t != m.cur || m.board.open {
 			t.unread = true // Mark the session as done until the tab gains focus.
 		}
+	}
+	if metaReplaced {
+		m.observeRun(t)
 	}
 	t.wasWorking = meta.Working.Active
 	cmd := m.syncOwner(t)
@@ -424,6 +437,7 @@ func (m *Model) continueStartup() tea.Cmd {
 	if len(m.recent) > 0 && sameFile(m.recent[0].Cwd, m.opts.Cwd) {
 		s := m.recent[0]
 		open = m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, cwd: s.Cwd})
+		m.reader = inboxReader{}
 	} else {
 		open = m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
 	}

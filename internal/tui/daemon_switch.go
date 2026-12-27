@@ -54,9 +54,7 @@ type daemonScope struct {
 	recentPages               recentPager
 	groupPages                map[string]*recentPager
 	running                   []proto.SessionInfo
-	inbox                     *proto.InboxSnapshot
-	inboxResults              map[string]proto.InboxItem
-	attention                 int
+	inbox                     inboxSnapshot
 	hidden                    map[string]bool
 	dirs                      []string
 	skew                      time.Duration
@@ -202,6 +200,7 @@ func (m *Model) daemonLabel() string {
 // machine's daemon is rediscovered on every attempt); anything else keeps
 // retrying with backoff. A switch reports its failure once.
 func (m *Model) connectFailed(err error) tea.Cmd {
+	m.reader = inboxReader{}
 	m.afterConnect = nil
 	if errors.Is(err, client.ErrUnauthorized) && !m.opts.DaemonLocal {
 		m.link.authFailed, m.link.switching = true, false

@@ -168,9 +168,6 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 	}
-	if m.board.open {
-		return m.inboxKey(k, ch)
-	}
 	// The copy keys copy a mouse selection first; other keys end it.
 	if cmd, ok := m.selectionKey(match); ok {
 		return cmd
@@ -215,12 +212,33 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.sideHidden = !m.sideHidden
 		return nil
 	case match("app.model.select"):
+		m.leaveInbox()
 		return m.openFooter(t)
 	case match("mogu.settings.open") && !(t.askFocus && t.canAnswer() && t.ask.kind == kindEditor):
 		return m.openSettings("")
 	}
 	if m.sideFocus {
 		return m.sidebarKey(ch)
+	}
+	if m.board.open {
+		switch {
+		case match("app.exit"):
+			return m.requestExit()
+		case match("app.session.resume"):
+			return m.openResume(false)
+		case match("mogu.sidebar.focus"):
+			m.sideFocus = true
+			m.choice = m.activeChoice()
+			return nil
+		case match("app.clear"):
+			if m.board.query != nil && m.board.query.Value() != "" {
+				m.board.query.SetValue("")
+				m.projectInbox()
+				return nil
+			}
+			return m.confirmQuitOnClear()
+		}
+		return m.inboxKey(k, ch)
 	}
 	if pane != nil {
 		return m.pluginPanelKey(pane, k, ch)
