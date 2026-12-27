@@ -53,6 +53,6 @@ func installMCP(cfg *rpc.Config, r driver.OpenRequest, tools []string) (question
 	if err := os.WriteFile(ext, mcpExtension, 0600); err != nil {
 		return nil, err
 	}
-	cfg.Args = append(slices.Clone(cfg.Args), "--extension", ext)
+	cfg.Args = slices.Concat(cfg.Args, []string{"--extension", ext})
 	return inbox, nil
 }

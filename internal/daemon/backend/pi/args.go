@@ -82,7 +82,7 @@ func writerArgs(args, disabled, extra []string) ([]string, []string) {
 			exclude += ","
 		}
 		exclude += strings.Join(disabled, ",")
-		args = append(slices.Clone(args), "--exclude-tools", exclude)
+		args = slices.Concat(args, []string{"--exclude-tools", exclude})
 	}
 	if noMCP {
 		return args, nil
