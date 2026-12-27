@@ -52,6 +52,24 @@ test('Inbox opens the original remote chat, preserves drafts and shares read sta
   assert.equal(await by('composer-input').count(), 0)
   assert.match(await task('waiting').innerText(), /Beta/)
 
+  // The same feed changes layout with available space, without opening a task.
+  const lanes = page.locator('[data-testid="inbox-lane"]:visible')
+  const positions = () => lanes.evaluateAll(nodes => nodes.map(n => [n.dataset.kind, n.offsetLeft, n.offsetTop]))
+  const wide = await positions()
+  assert.deepEqual(wide.map(([kind]) => kind), ['waiting', 'error', 'unread', 'working'])
+  assert.ok(wide.every(([, x, y], i) => y === wide[0][2] && (!i || x > wide[i - 1][1])))
+  await task('waiting').press('ArrowRight')
+  assert.ok(await task('working').evaluate(el => el === document.activeElement))
+  const desktop = page.viewportSize()
+  await page.setViewportSize({ width: 360, height: 720 })
+  await page.locator('aside[aria-hidden="true"]').waitFor({ state: 'attached' })
+  const stacked = await positions()
+  assert.deepEqual(stacked.map(([kind]) => kind), ['waiting', 'working'])
+  assert.ok(stacked[1][1] === stacked[0][1] && stacked[1][2] > stacked[0][2])
+  assert.ok(await by('inbox-list').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await page.setViewportSize(desktop)
+  await by('hide-sidebar').waitFor()
+
   // Leave the observer on its list: the new result must survive browsing on both clients.
   const peer = await site.open(undefined, { home: true, daemons: [remote.url] })
   t.after(() => peer.context.close())

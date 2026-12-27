@@ -7,13 +7,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/input"
-	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 const inboxListY = 2
@@ -103,22 +100,11 @@ func (m *Model) projectInbox() {
 		}
 	}
 	slices.SortFunc(b.rows, func(a, b inboxRow) int {
-		priority := func(kind string) int {
-			switch kind {
-			case "waiting":
-				return 0
-			case "error":
-				return 1
-			case "unread":
-				return 2
-			}
-			return 3
-		}
 		order := cmp.Compare(b.At, a.At)
 		if a.Kind == "waiting" {
 			order = -order
 		}
-		return cmp.Or(cmp.Compare(priority(a.Kind), priority(b.Kind)), order, cmp.Compare(a.host, b.host), cmp.Compare(a.LogicalID, b.LogicalID), cmp.Compare(a.Session, b.Session))
+		return cmp.Or(cmp.Compare(inboxLane(a.Kind), inboxLane(b.Kind)), order, cmp.Compare(a.host, b.host), cmp.Compare(a.LogicalID, b.LogicalID), cmp.Compare(a.Session, b.Session))
 	})
 	if i := slices.IndexFunc(b.rows, func(r inboxRow) bool { return r.key() == prev }); i >= 0 {
 		b.offset += i - b.cursor
@@ -129,14 +115,11 @@ func (m *Model) projectInbox() {
 
 func (m *Model) inboxMove(delta int) {
 	b := &m.board
-	height := max(1, m.height-inboxListY-1)
 	b.cursor = max(0, min(len(b.rows)-1, b.cursor+delta))
-	b.offset = max(0, b.cursor-height+1, min(b.cursor, b.offset, len(b.rows)-height))
 }
 
 func (m *Model) inboxView(w, h int) []string {
 	b, th := &m.board, m.opts.Theme
-	m.inboxMove(0)
 	title := m.tr("Inbox", "收件箱")
 	if b.host != "" {
 		title += " · " + m.inboxNames()[b.host]
@@ -147,71 +130,13 @@ func (m *Model) inboxView(w, h int) []string {
 			title += "▏"
 		}
 	}
-	multi := len(m.parked) > 0
-	col := min(22, max(6, (w-18)/5))
-	hostCol := col
-	if multi {
-		hostCol = max(col, min(12, w/3))
+	rows := make([]string, h)
+	if h > 0 {
+		rows[0] = "  " + bold(title, th.Accent)
 	}
-	columns := func(age, host, project string) string {
-		s := fit(age, 5)
-		if multi || w >= 42 {
-			s += clip(host, hostCol) + " "
-		}
-		if w >= 42 {
-			s += clip(project, col) + "  "
-		}
-		return s
-	}
-	header := fit(m.tr("Status", "状态"), 8) + columns(m.tr("Age", "时间"), m.tr("Host", "主机"), m.tr("Project", "项目"))
-	room := max(0, w-3-ansi.StringWidth(header))
-	rows := []string{"  " + bold(title, th.Accent), paint("  "+header+m.tr("Session", "会话"), th.Muted)}
-	if len(b.rows) == 0 {
-		rows = append(rows, "  "+m.tr("No tasks", "没有任务"))
-	}
-	now := time.Now()
-	for i := b.offset; i < len(b.rows) && len(rows) < h-1; i++ {
-		r := b.rows[i]
-		status, color := m.tr("Working", "进行中"), th.Accent
-		switch r.Kind {
-		case "waiting":
-			status, color = m.tr("Waiting", "待处理"), th.Warning
-		case "error":
-			status, color = m.tr("Error", "异常"), th.Error
-		case "unread":
-			status, color = m.tr("Unread", "未读"), th.Success
-		}
-		host := r.label
-		if !m.inboxOnline(r.host) {
-			offline := m.tr("Offline", "离线")
-			if multi && hostCol < ansi.StringWidth(offline)+7 {
-				offline = "×"
-			}
-			host = offline + " " + host
-		}
-		age := m.recentAge(now, r.At)
-		prefix := paint(fit(status, 8), color) + paint(columns(age, host, r.project), th.Muted)
-		label := bold(r.Title, th.Text)
-		if r.Summary != "" {
-			label = bold(render.Truncate(r.Title, max(1, room*2/3), "…"), th.Text) + paint(" · "+r.Summary, th.Muted)
-		}
-		if w < 42 {
-			if !multi {
-				label += " · " + host
-			}
-			label += " · " + r.project
-		}
-		content := prefix + clip(label, room)
-		if i == b.cursor {
-			rows = append(rows, render.ActiveSessionRow(fit(content, w-2), w, th))
-		} else {
-			rows = append(rows, "  "+content)
-		}
-	}
-	if len(rows) < h {
-		for len(rows) < h-1 {
-			rows = append(rows, "")
-		}
+	bottom := h
+	if h > inboxListY+1 {
+		bottom--
 		hint := m.tr("/ search · h host · Esc back", "/ 搜索 · h 主机 · Esc 返回")
 		if b.search {
 			hint = m.tr("Enter apply · Esc clear", "Enter 确认 · Esc 清空")
@@ -226,7 +151,17 @@ func (m *Model) inboxView(w, h int) []string {
 				hint = m.tr("u unread · ", "u 未读 · ") + hint
 			}
 		}
-		rows = append(rows, paint("  "+hint, th.Muted))
+		if w >= inboxWide && !b.search {
+			hint += m.tr(" · ←/→ status", " · ←/→ 状态")
+		}
+		rows[h-1] = paint("  "+hint, th.Muted)
+	}
+	if bottom > inboxListY {
+		if len(b.rows) == 0 {
+			rows[inboxListY] = "  " + m.tr("No tasks", "没有任务")
+		} else {
+			m.inboxCards(rows[:bottom], w)
+		}
 	}
 	return fitRows(rows, w, h)
 }
@@ -237,7 +172,7 @@ func (m *Model) inboxNames() map[string]string {
 	}
 	names := m.hostNames(slices.Collect(maps.Values(m.parked)), true)
 	// Keep the discriminator ahead of the alias: both the popup and the
-	// host column can clip the address that hostNames appends.
+	// card can clip the address that hostNames appends.
 	ports := map[string]int{}
 	port := func(key string) string {
 		_, p, _ := net.SplitHostPort(hostPort(key))
@@ -304,6 +239,10 @@ func (m *Model) inboxKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 		m.inboxMove(-1)
 	case "down", "j":
 		m.inboxMove(1)
+	case "left":
+		m.jumpInboxLane(-1)
+	case "right":
+		m.jumpInboxLane(1)
 	case "enter":
 		return m.openInboxChat()
 	case "escape":
@@ -328,12 +267,17 @@ func (m *Model) inboxKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 	return nil
 }
 
-func (m *Model) inboxHit(y int) bool {
-	i := m.board.offset + y - inboxListY
-	if y < inboxListY || y >= m.height-1 || i >= len(m.board.rows) {
-		return false
+func (m *Model) inboxHit(x, y int) int {
+	x -= m.lay.mainX
+	for _, c := range m.lay.inbox {
+		if x >= c.x && x < c.x+c.w && y >= c.y && y < c.y+c.h && c.index < len(m.board.rows) {
+			r := m.board.rows[c.index]
+			if r.key() == c.key && m.inboxOnline(r.host) {
+				return c.index
+			}
+		}
 	}
-	return m.inboxOnline(m.board.rows[i].host)
+	return -1
 }
 
 func (m *Model) inboxMouse(v tea.Mouse, delta int) tea.Cmd {
@@ -341,8 +285,8 @@ func (m *Model) inboxMouse(v tea.Mouse, delta int) tea.Cmd {
 		m.inboxMove(delta)
 		return nil
 	}
-	if m.inboxHit(v.Y) {
-		m.board.cursor = m.board.offset + v.Y - inboxListY
+	if i := m.inboxHit(v.X, v.Y); i >= 0 {
+		m.board.cursor = i
 		return m.openInboxChat()
 	}
 	return nil

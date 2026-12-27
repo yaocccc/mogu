@@ -25,6 +25,134 @@ func inboxRequest(t *testing.T, d *fakeDaemon, method string, params any) {
 	require.That(t, f.Method == method && string(f.Params) == string(raw(params)), f.Method, string(f.Params))
 }
 
+// Locate the displayed cell, independent of the sidebar and wide glyphs.
+func inboxCell(t *testing.T, m *Model, label string) (int, int) {
+	t.Helper()
+	for y, row := range rowsOf(m) {
+		if i := strings.Index(row, label); i >= 0 {
+			return ansi.StringWidth(row[:i]), y
+		}
+	}
+	t.Fatalf("missing %q in Inbox:\n%s", label, screen(m))
+	return 0, 0
+}
+
+func TestInboxStatusLayout(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	m.daemonAliases = map[string]string{m.daemonKey(): "studio"}
+	inboxFeed(t, m,
+		proto.InboxItem{Kind: "waiting", LogicalID: "Plan", At: 1},
+		proto.InboxItem{Kind: "waiting", LogicalID: "Review", At: 2},
+		proto.InboxItem{Kind: "unread", LogicalID: "Notes", At: time.Now().UnixMilli(), ProjectCwd: "/repo", Cwd: "/trees/feat", Summary: "check\n\x1b[31mresults\x1b[0m"},
+		proto.InboxItem{Kind: "unread", LogicalID: "Reply"},
+		proto.InboxItem{Kind: "working", LogicalID: "Build"})
+	drain(t, m, m.openInbox())
+	for _, w := range []int{170, 150} {
+		checkGeometry(t, m, w, 22)
+		require.That(t, m.lay.mainX > 0)
+		last := m.lay.mainX
+		for _, label := range []string{"Waiting 2", "Error 0", "Unread 2", "Working 1"} {
+			x, y := inboxCell(t, m, label)
+			require.That(t, y == 1 && x > last, label, x, y)
+			last = x
+		}
+		for _, title := range []string{"Plan", "Notes", "Build"} {
+			_, y := inboxCell(t, m, title)
+			require.That(t, y == 2, title, y)
+		}
+		mustContain(t, m, "studio", "repo/feat", "now", "check results")
+	}
+	press(t, m, key('j'), key(tea.KeyRight))
+	require.That(t, m.board.current().Title == "Reply")
+	press(t, m, key(tea.KeyRight), key(tea.KeyRight))
+	require.That(t, m.board.current().Title == "Build")
+	press(t, m, key(tea.KeyLeft), key('/'), key(tea.KeyLeft))
+	require.That(t, m.board.search && m.board.current().Title == "Notes")
+	press(t, m, key(tea.KeyEscape), key('k'))
+	require.That(t, m.board.current().Title == "Review")
+	for _, w := range []int{149, 120, 80} {
+		checkGeometry(t, m, w, 26)
+		last := 0
+		for _, label := range []string{"Waiting 2", "Plan", "Review", "Unread 2", "Notes", "Reply", "Working 1", "Build"} {
+			_, y := inboxCell(t, m, label)
+			require.That(t, y > last, label, y)
+			last = y
+		}
+		mustNotContain(t, m, "Error 0")
+		require.That(t, strings.Count(screen(m), "Waiting") == 1)
+	}
+	checkGeometry(t, m, 80, 14)
+	mustContain(t, m, "Waiting 2", "Review", "Unread 2", "Notes")
+	checkGeometry(t, m, 1, 1)
+	checkGeometry(t, m, 11, 4)
+	noQueuedRequest(t, d)
+}
+
+func TestInboxLaneHits(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	inboxFeed(t, m, proto.InboxItem{Kind: "waiting", LogicalID: "Accept"}, proto.InboxItem{Kind: "working", LogicalID: "Compile", Summary: "Building"})
+	drain(t, m, m.openInbox())
+	checkGeometry(t, m, 170, 22)
+	x, y := inboxCell(t, m, "Compile")
+	empty, _ := inboxCell(t, m, "Error 0")
+	for _, point := range [][2]int{{x, y - 1}, {empty, y}, {x - 3, y}, {x, y + 3}, {x, m.height - 1}} {
+		x, y := point[0], point[1]
+		require.That(t, m.pointerShapeAt(x, y) == pointerText, x, y)
+		clickAt(t, m, x, y)
+		require.That(t, m.board.open && m.board.current().Title == "Accept")
+	}
+	noQueuedRequest(t, d)
+	x, y = inboxCell(t, m, "Building")
+	require.That(t, m.pointerShapeAt(x, y) == pointerHand)
+	clickAt(t, m, x, y)
+	inboxRequest(t, d, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: "Compile"})
+}
+
+func TestInboxScrolledCards(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	items := []proto.InboxItem{{Kind: "waiting", LogicalID: "Decide"}}
+	for i := range 10 {
+		items = append(items,
+			proto.InboxItem{Kind: "unread", LogicalID: "Task-" + itoa(i), At: int64(10 - i)},
+			proto.InboxItem{Kind: "working", LogicalID: "Job-" + itoa(i), At: int64(10 - i)})
+	}
+	inboxFeed(t, m, items...)
+	drain(t, m, m.openInbox())
+	checkGeometry(t, m, 170, 22)
+	wheelAt(m, m.lay.mainX+4, 4, true)
+	_, start := inboxCell(t, m, "Task-2")
+	press(t, m, key(tea.KeyRight))
+	_, right := inboxCell(t, m, "Job-2")
+	require.That(t, m.board.current().Title == "Job-2" && right == start)
+	press(t, m, key(tea.KeyLeft))
+	_, left := inboxCell(t, m, "Task-2")
+	require.That(t, m.board.current().Title == "Task-2" && left == start, left, start)
+	for range 2 {
+		wheelAt(m, m.lay.mainX+4, 4, true)
+	}
+	require.That(t, m.board.current().Title == "Task-8")
+	_, y := inboxCell(t, m, "Task-8")
+	inboxFeed(t, m, append(items, proto.InboxItem{Kind: "unread", LogicalID: "New", At: 11})...)
+	_, after := inboxCell(t, m, "Task-8")
+	require.That(t, after == y && m.board.current().Title == "Task-8")
+	press(t, m, key(tea.KeyEscape))
+	drain(t, m, m.openInbox())
+	checkGeometry(t, m, 80, 14)
+	mustContain(t, m, "Unread 11", "Task-8")
+	mustNotContain(t, m, "Task-0")
+	for _, w := range []int{170, 80} {
+		checkGeometry(t, m, w, 22)
+		x, y := inboxCell(t, m, "Task-7")
+		require.That(t, m.pointerShapeAt(x, y+1) == pointerHand && m.pointerShapeAt(x, y+2) == pointerText)
+	}
+	x, y := inboxCell(t, m, "Task-7")
+	clickAt(t, m, x, y+1)
+	inboxRequest(t, d, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: "Task-7"})
+}
+
 func TestInboxNavigation(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage("en")
@@ -142,14 +270,15 @@ func TestInboxAliasColumns(t *testing.T) {
 	drain(t, m, m.openInbox())
 	checkGeometry(t, m, 48, 14)
 	rows := rowsOf(m)
-	x, end := strings.Index(rows[1], "Host"), strings.Index(rows[1], "Proj")
-	require.That(t, x >= 0 && end > x, rows[1])
 	for i, port := range []string{"7101", "7102"} {
-		row := rows[inboxListY+i]
-		if !strings.Contains(ansi.Cut(row, x, end), port) || !strings.HasPrefix(ansi.Cut(row, end, 48), "Repo") {
-			t.Errorf("want port %s in host column before Repo: %s", port, row)
-		}
+		y := inboxListY + 3*i
+		meta := strings.TrimSpace(ansi.Cut(rows[y+1], 2, 48))
+		require.That(t, strings.Contains(rows[y], "Job") && strings.HasPrefix(meta, port+" Build (") && strings.HasSuffix(meta, " · Repo"), meta)
 	}
+	x, y := inboxCell(t, m, "7102 Build")
+	require.That(t, strings.Contains(rows[y-1], "Offline") && m.pointerShapeAt(x, y) == pointerText)
+	clickAt(t, m, x, y)
+	require.That(t, m.board.open && m.board.current().host == m.daemonKey())
 	press(t, m, key('h'))
 	checkGeometry(t, m, 48, 14)
 	mustContain(t, m, "7101 Build (", "7102 Build (")
@@ -163,8 +292,8 @@ func TestInboxAliasColumns(t *testing.T) {
 	checkGeometry(t, m, 37, 14)
 	rows = rowsOf(m)
 	for i, tag := range []string{"#1", "7101", "#3"} {
-		row := rows[inboxListY+i]
-		require.That(t, strings.Contains(row, tag) && strings.Contains(row, "Job"), row)
+		y := inboxListY + 3*i
+		require.That(t, strings.HasPrefix(ansi.Cut(rows[y+1], 2, 37), tag+" Build") && strings.Contains(rows[y], "Job"), rows[y], rows[y+1])
 	}
 	press(t, m, key('h'))
 	checkGeometry(t, m, 37, 14)

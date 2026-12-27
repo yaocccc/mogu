@@ -42,7 +42,9 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 
 ## Inbox
 
-Open **Inbox** below Home in the sidebar, or type `/inbox` in the terminal. It lists each session once across connected hosts, projects, worktrees and backends. Questions and approvals come first (oldest first), then errors and new results (newest first in each group). Running sessions come last and do not count towards the badge. An unexpected agent exit is an alert, not proof that the turn failed.
+Open **Inbox** below Home in the sidebar, or type `/inbox` in the terminal. It lists each session once across connected hosts, projects, worktrees and backends. Wide screens show four columns for pending requests, alerts, unread results and running sessions. With a task selected, use `←` and `→` to move between nonempty columns. Phones and narrow panes stack the nonempty groups vertically.
+
+Questions and approvals appear oldest first. Alerts and unread results each appear newest first. Running sessions do not count towards the badge. An unexpected agent exit is an alert, not proof that the turn failed.
 
 Search or filter by host. Click a task or press `Enter` to open the original conversation, where you can review the history, answer a question or send a message. Browsing the list does not load transcripts. If a host goes offline, its last known tasks remain visible but cannot be opened or marked read until it reconnects.
 

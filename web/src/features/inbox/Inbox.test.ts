@@ -383,6 +383,63 @@ it('keeps an alert until the full error is rendered', async () => {
   expect(env.sock().request(Methods.InboxMark)?.params).toEqual({ logicalId: 'run', version: 'error' })
 })
 
+it('groups filtered tasks in priority order, preserving sort order and counting empty lanes', async () => {
+  const { app, get, row, feed } = await start()
+  const waiting = { kind: 'waiting', cwd: '/p/tree', projectCwd: '/p', at: 20, title: 'Later', logicalId: 'later' }
+  await feed(row, waiting, { ...waiting, at: 5, title: 'First', logicalId: 'first', summary: 'Review changes' },
+    { ...waiting, kind: 'unread', title: 'Done', logicalId: 'done' })
+  await get('open-inbox').trigger('click')
+  const lanes = () => app.findAll('[data-testid="inbox-lane"]')
+  const counts = () => lanes().map(lane => lane.get('[data-testid="inbox-lane-count"]').text())
+  expect(lanes().map(lane => lane.attributes('data-kind'))).toEqual(['waiting', 'error', 'unread', 'working'])
+  expect(counts()).toEqual(['2', '0', '1', '1'])
+  const cards = lanes()[0].findAll('[data-testid="inbox-task"]')
+  expect(cards[0].text()).toContain('First')
+  expect(cards[0].text()).toContain('Orchid/tree')
+  expect(cards[0].text()).not.toContain('Waiting')
+  expect(cards[1].text()).toContain('Later')
+  await get('inbox-search').setValue('review')
+  expect(counts()).toEqual(['1', '0', '0', '0'])
+  expect(get('inbox-task').text()).toContain('Review changes')
+  await get('inbox-search').setValue('missing')
+  expect(lanes()).toHaveLength(0)
+  expect(get('inbox-list').text()).toContain('No matching tasks')
+})
+
+it('moves between enabled cards in list order and across columns at the closest row only when side by side', async () => {
+  const { app, get, row, feed } = await start()
+  const task = { kind: 'waiting', cwd: '/p', at: 10, title: 'Question', logicalId: 'a' }
+  const unread = { ...task, kind: 'unread', logicalId: 'c', version: 'v1' }
+  await feed(task, { ...task, logicalId: 'b' }, unread, { ...unread, logicalId: 'd' }, row)
+  await get('open-inbox').trigger('click')
+  const [first, second, third, fourth, last] = app.findAll('[data-testid="inbox-task"]')
+  const search = get('inbox-search')
+  await search.trigger('keydown', { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(first.element)
+  await first.trigger('keydown', { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(second.element)
+  await second.trigger('keydown', { key: 'ArrowRight' })
+  expect(document.activeElement).toBe(second.element)
+  // Model the same lanes after the container switches from stacked to four columns.
+  app.findAll('[data-testid="inbox-lane"]').forEach((lane, i) => {
+    Object.defineProperty(lane.element, 'offsetLeft', { value: i * 240 })
+  })
+  await second.trigger('keydown', { key: 'ArrowRight' })
+  expect(document.activeElement).toBe(fourth.element)
+  await fourth.trigger('keydown', { key: 'ArrowRight' })
+  expect(document.activeElement).toBe(last.element)
+  await last.trigger('keydown', { key: 'ArrowLeft' })
+  expect(document.activeElement).toBe(third.element)
+  await third.trigger('keydown', { key: 'ArrowUp' })
+  expect(document.activeElement).toBe(second.element)
+  for (const control of [search, get('inbox-mark')]) {
+    (control.element as HTMLElement).focus()
+    const event = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
+    expect(control.element.dispatchEvent(event)).toBe(true)
+    expect(document.activeElement).toBe(control.element)
+  }
+})
+
 it('opens the filtered task with Enter, without fetching its transcript beforehand', async () => {
   const { env, get, row, feed } = await start()
   const cold = { logicalId: 'cold', title: 'Check me', kind: 'error', version: 'v', at: 20, cwd: '/p' }

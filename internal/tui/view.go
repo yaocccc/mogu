@@ -36,6 +36,7 @@ type layout struct {
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
 	popup, ask, summary popupGeom
+	inbox               []inboxCard
 	summaryPin          hitRect
 	compY, compRows     int
 	compFirst           int
