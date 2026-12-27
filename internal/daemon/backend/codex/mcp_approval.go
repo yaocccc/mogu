@@ -2,19 +2,46 @@ package codex
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 )
 
 func decodeMCPObject(raw json.RawMessage, dst any) bool {
 	return len(raw) <= 128<<10 && native.DecodeUnique(context.Background(), raw, &struct{}{}) == nil && decodeStrict(raw, dst)
 }
 
+// Correlate all three transports without retaining prompts on open calls.
+type mcpInput struct {
+	name   string
+	digest [sha256.Size]byte
+}
+
+func decodeMCPInput(name string, raw json.RawMessage, tools []string) *mcpInput {
+	if !slices.Contains(tools, name) || len(raw) > 128<<10 {
+		return nil
+	}
+	if name == "ask_question" {
+		if decodeMCPQuestions(raw) == nil {
+			return nil
+		}
+	} else if fsutil.UniqueObjects(context.Background(), raw) != nil {
+		return nil
+	}
+	digest, err := fsutil.CanonicalJSONDigest(raw, true)
+	if err != nil {
+		return nil
+	}
+	return &mcpInput{name, digest}
+}
+
 // Codex 0.177.1 sends no item ID. Only tool_params describes the call;
 // display fields and the offered persistence choices grant nothing.
-func decodeMCPApproval(raw json.RawMessage, server string) (thread, turn string, questions mcpQuestions, ok bool) {
+func decodeMCPApproval(raw json.RawMessage, server string, tools []string) (thread, turn string, input *mcpInput, ok bool) {
 	var p struct {
 		ThreadID      string          `json:"threadId"`
 		TurnID        string          `json:"turnId"`
@@ -37,15 +64,15 @@ func decodeMCPApproval(raw json.RawMessage, server string) (thread, turn string,
 	}
 	if server == "" || !decodeMCPObject(raw, &p) || p.ServerName != server || p.EnvironmentID != nil ||
 		!valid(p.ThreadID) || !valid(p.TurnID) || p.Mode != "form" ||
-		p.Meta.Kind != "mcp_tool_call" || p.Meta.Tool != "ask_question" ||
+		p.Meta.Kind != "mcp_tool_call" ||
 		p.Schema.Type != "object" || p.Schema.Properties == nil {
 		return "", "", nil, false
 	}
-	questions = decodeMCPQuestions(p.Meta.Params)
-	if questions == nil {
+	input = decodeMCPInput(p.Meta.Tool, p.Meta.Params, tools)
+	if input == nil {
 		return "", "", nil, false
 	}
-	return p.ThreadID, p.TurnID, questions, true
+	return p.ThreadID, p.TurnID, input, true
 }
 
 // Keep exact argument keys, JSON types and field presence for all three

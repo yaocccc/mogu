@@ -23,8 +23,10 @@ func TestDecodeMCPApproval(t *testing.T) {
 		mcpApprovalForm,
 		strings.NewReplacer(`"environmentId":null,`, "", `"value":[{"question":"Color?"}]`, `"value":{"other":true}`).Replace(mcpApprovalForm),
 	} {
-		thread, turn, qs, ok := decodeMCPApproval(json.RawMessage(raw), "mogu-1")
-		if !ok || thread != "thread" || turn != "turn" || !reflect.DeepEqual(qs, mcpQuestions{{"question": "Color?"}}) {
+		tools := []string{"ask_question"}
+		want := decodeMCPInput("ask_question", []byte(`{"questions":[{"question":"Color?"}]}`), tools)
+		thread, turn, qs, ok := decodeMCPApproval(json.RawMessage(raw), "mogu-1", tools)
+		if !ok || thread != "thread" || turn != "turn" || !reflect.DeepEqual(qs, want) {
 			t.Fatalf("decoded %q %q %+v ok=%v", thread, turn, qs, ok)
 		}
 	}
@@ -58,13 +60,13 @@ func TestDecodeMCPApprovalRejects(t *testing.T) {
 			if raw == mcpApprovalForm || !json.Valid([]byte(raw)) {
 				t.Fatal("bad test mutation")
 			}
-			if thread, turn, qs, ok := decodeMCPApproval(json.RawMessage(raw), "mogu-1"); ok || thread != "" || turn != "" || qs != nil {
+			if thread, turn, qs, ok := decodeMCPApproval(json.RawMessage(raw), "mogu-1", []string{"ask_question"}); ok || thread != "" || turn != "" || qs != nil {
 				t.Fatalf("decoded %q %q %+v ok=%v", thread, turn, qs, ok)
 			}
 		})
 	}
 	raw := strings.Replace(mcpApprovalForm, `"mogu-1"`, `""`, 1)
-	if _, _, _, ok := decodeMCPApproval(json.RawMessage(raw), ""); ok {
+	if _, _, _, ok := decodeMCPApproval(json.RawMessage(raw), "", []string{"ask_question"}); ok {
 		t.Fatal("accepted unconfigured server")
 	}
 }

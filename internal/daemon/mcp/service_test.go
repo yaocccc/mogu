@@ -147,6 +147,27 @@ func TestLoopbackAuth(t *testing.T) {
 	send(t, c.request(t, strings.Repeat(" ", 1<<20+1)), 413)
 }
 
+func TestGrantSpecificTools(t *testing.T) {
+	s := listen(t)
+	tool := mcp.NewTool("test", "Test", nil, func(string) mcp.Handler[struct{}] {
+		return func(context.Context, mcp.Call, struct{}) (mcp.Result, error) {
+			return mcp.Result{Text: "grant only"}, nil
+		}
+	})
+	token, err := s.Issue("parent", tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := client{s: s, token: token}
+	child := issue(t, s, "child")
+	parent.initialize(t)
+	child.initialize(t)
+	contains(t, send(t, parent.request(t, callRPC), 200), "grant only")
+	contains(t, send(t, child.request(t, callRPC), 200), `"error":`)
+	s.Revoke("parent")
+	send(t, parent.request(t, callRPC), 401)
+}
+
 func TestIssueWhileRevoking(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	binds := 0

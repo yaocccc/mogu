@@ -12,10 +12,25 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Grant describes the capabilities enabled for one writer. Tools are the
+// additional names allowed by the adapter; Ask is nil if questions are disabled.
+type Grant struct {
+	Ask   Host
+	Tools []string
+	Guard Guard
+}
+
+// Guard optionally correlates a tool with its native invocation. On success,
+// use the returned context for the call and defer the cleanup function.
+type Guard func(ctx context.Context, name string) (context.Context, func(), error)
+
 // Tool is a reusable registration, bound once per host session by NewServer.
 type Tool struct {
+	name     string
 	register func(*sdk.Server, string)
 }
+
+func (t Tool) Name() string { return t.name }
 
 // Call identifies the host session and optionally reports progress to the caller.
 type Call struct {
@@ -59,7 +74,7 @@ func recoverToolPanic(err *error) {
 // Returning nil from bind omits the tool entirely. The input schema must describe
 // a JSON object; pass nil to infer it from In. Invalid schemas panic at registration.
 func NewTool[In any](name, description string, inputSchema any, bind func(session string) Handler[In]) Tool {
-	return Tool{register: func(server *sdk.Server, session string) {
+	return Tool{name: name, register: func(server *sdk.Server, session string) {
 		handle := bind(session)
 		if handle == nil {
 			return

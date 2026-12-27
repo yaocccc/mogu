@@ -70,9 +70,10 @@ func Listen(tools ...Tool) (*Service, error) {
 // URL returns the endpoint, never a credential.
 func (s *Service) URL() string { return "http://" + s.http.Addr + "/mcp" }
 
-// Issue binds tools once for session. Pass the returned secret only in the
-// Authorization header (Bearer scheme). Revoke before issuing a replacement.
-func (s *Service) Issue(session string) (string, error) {
+// Issue binds shared tools and session-specific extras once for session.
+// Pass the returned secret only in the Authorization header (Bearer scheme).
+// Revoke before issuing a replacement.
+func (s *Service) Issue(session string, extra ...Tool) (string, error) {
 	if session == "" {
 		return "", errors.New("empty session")
 	}
@@ -91,7 +92,7 @@ func (s *Service) Issue(session string) (string, error) {
 	s.grants[session] = g
 	s.mu.Unlock()
 
-	server := NewServer(session, s.tools...)
+	server := NewServer(session, slices.Concat(s.tools, extra)...)
 	server.AddReceivingMiddleware(cancelOnDisconnect)
 	get := func(*http.Request) *sdk.Server { return server }
 	opts := sdk.StreamableHTTPOptions{MaxRequestBodyBytes: 1 << 20, SessionTimeout: 30 * time.Minute}

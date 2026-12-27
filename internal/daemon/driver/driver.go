@@ -129,9 +129,11 @@ type OpenRequest struct {
 	InitialThinking string
 	// NewToolUsage optionally creates an in-process observer per run.
 	NewToolUsage func() ToolUsageObserver
-	// IssueMCP optionally authorizes a writer's question host. The adapter
+	// MCPTools are additional local tools available to this writer.
+	MCPTools []string
+	// IssueMCP optionally authorizes a writer's MCP grant. The adapter
 	// must revoke on launch failure, exit and close, never reuse a grant.
-	IssueMCP func(mcp.Host) (endpoint, token string, revoke func(), err error)
+	IssueMCP func(mcp.Grant) (endpoint, token string, revoke func(), err error)
 }
 
 // ToolUsageObserver consumes named tool details, not native event envelopes.

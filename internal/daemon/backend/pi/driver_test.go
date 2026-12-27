@@ -110,6 +110,23 @@ func TestPiFreshReplacementBeforeLease(t *testing.T) {
 	require.That(t, b == nil && err != nil && errors.Is(wireErr, os.ErrNotExist) && len(tags) == 0, "replacement leased or launched", tags, InodeTag(st), err, wireErr)
 }
 
+func TestPiMCPPerToolGrant(t *testing.T) {
+	f := setup(t)
+	f.d.cfg.Args = []string{"--tools", "mcp__mogu__ask_question,mcp__mogu__send_*"}
+	var grant mcp.Grant
+	b, err := f.d.Open(t.Context(), driver.OpenRequest{
+		CWD: f.cwd, Epoch: 1, DisabledTools: []string{QuestionTool},
+		MCPTools: []string{"list_subagents", "send_message"},
+		IssueMCP: func(g mcp.Grant) (string, string, func(), error) {
+			grant = g
+			return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
+		},
+	})
+	require.NoError(t, err)
+	defer b.Close()
+	require.That(t, grant.Ask == nil && slices.Equal(grant.Tools, []string{"send_message"}), "wrong tool grant", grant.Tools)
+}
+
 func TestPiDisabledTools(t *testing.T) {
 	const ask = "mcp__mogu__ask_question"
 	for _, tc := range []struct {
@@ -134,7 +151,7 @@ func TestPiDisabledTools(t *testing.T) {
 			require.NoError(t, err)
 			f.d.cfg.Args = slices.Clone(args)
 			issued := 0
-			req := driver.OpenRequest{CWD: f.cwd, Epoch: 1, DisabledTools: tc.disabled, IssueMCP: func(mcp.Host) (string, string, func(), error) {
+			req := driver.OpenRequest{CWD: f.cwd, Epoch: 1, DisabledTools: tc.disabled, IssueMCP: func(mcp.Grant) (string, string, func(), error) {
 				issued++
 				return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
 			}}
@@ -370,7 +387,7 @@ func TestPiOpenPreCreationWrapsErrCreateNotWritten(t *testing.T) {
 		{"relative-cwd", t.Context(), "", driver.OpenRequest{CWD: "relative", Epoch: 1}, nil},
 		{"missing-cwd", t.Context(), "", driver.OpenRequest{CWD: filepath.Join(f.root, "missing"), Epoch: 1}, os.ErrNotExist},
 		{"invalid-create-path", t.Context(), "", driver.OpenRequest{CWD: f.cwd, CreatePath: "../escape.jsonl", Epoch: 1}, driver.ErrHistory},
-		{"issue-mcp-error", t.Context(), "", driver.OpenRequest{CWD: f.cwd, Epoch: 1, IssueMCP: func(mcp.Host) (string, string, func(), error) {
+		{"issue-mcp-error", t.Context(), "", driver.OpenRequest{CWD: f.cwd, Epoch: 1, IssueMCP: func(mcp.Grant) (string, string, func(), error) {
 			return "", "", nil, errors.New("mcp unavailable")
 		}}, driver.ErrUnavailable},
 		{"missing-bin", t.Context(), filepath.Join(f.root, "no-such-pi"), driver.OpenRequest{CWD: f.cwd, Epoch: 1}, driver.ErrUnavailable},

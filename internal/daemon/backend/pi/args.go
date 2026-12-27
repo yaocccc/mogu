@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-const QuestionTool = "mcp__mogu__ask_question"
+const mcpPrefix = "mcp__mogu__"
+const QuestionTool = mcpPrefix + "ask_question"
 
 var startupValues = map[string]bool{
 	"--provider": true, "--model": true, "--api-key": true, "--system-prompt": true,
@@ -56,7 +57,7 @@ func StartupArgs(args []string) ([]string, error) {
 
 // Pi replaces (rather than accumulates) repeated -xt/--exclude-tools.
 // Skip option values even when they look like flags: they may be secrets.
-func writerArgs(args, disabled []string) ([]string, bool) {
+func writerArgs(args, disabled, extra []string) ([]string, []string) {
 	var exclude, tools string
 	var noTools, noMCP bool
 	for i := 0; i < len(args); i++ {
@@ -83,28 +84,35 @@ func writerArgs(args, disabled []string) ([]string, bool) {
 		exclude += strings.Join(disabled, ",")
 		args = append(slices.Clone(args), "--exclude-tools", exclude)
 	}
-	for entry := range strings.SplitSeq(exclude, ",") {
-		if matchesQuestion(strings.TrimSpace(entry)) {
-			return args, false
-		}
+	if noMCP {
+		return args, nil
 	}
-	// Pi keeps MCP tools unless the allowlist is empty or names MCP tools.
-	filterMCP := noTools && tools == ""
-	for entry := range strings.SplitSeq(tools, ",") {
-		entry = strings.TrimSpace(entry)
-		if matchesQuestion(entry) {
-			return args, !noMCP
+	allowed := slices.Concat([]string{"ask_question"}, extra)
+	allowed = slices.DeleteFunc(allowed, func(name string) bool {
+		for entry := range strings.SplitSeq(exclude, ",") {
+			if matchesMCP(strings.TrimSpace(entry), name) {
+				return true
+			}
 		}
-		filterMCP = filterMCP || strings.HasPrefix(entry, "mcp__")
-	}
-	return args, !noMCP && !filterMCP
+		// Pi keeps MCP tools unless the allowlist is empty or names MCP tools.
+		filterMCP := noTools && tools == ""
+		for entry := range strings.SplitSeq(tools, ",") {
+			entry = strings.TrimSpace(entry)
+			if matchesMCP(entry, name) {
+				return false
+			}
+			filterMCP = filterMCP || strings.HasPrefix(entry, "mcp__")
+		}
+		return filterMCP
+	})
+	return args, allowed
 }
 
-func matchesQuestion(pattern string) bool {
+func matchesMCP(pattern, name string) bool {
 	// Pi only treats '*' as special, not the other path.Match metacharacters.
 	if strings.ContainsAny(pattern, "?[\\") {
 		return false
 	}
-	match, _ := path.Match(pattern, QuestionTool)
+	match, _ := path.Match(pattern, mcpPrefix+name)
 	return match
 }
