@@ -617,7 +617,7 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	}
 	// An opaque native key may be usable inside the binding but impossible
 	// to persist. Never turn a permanent format error into receipt-write debt.
-	if !driver.ValidReceiptToken(r.TurnID) {
+	if !driver.ValidReceiptToken(r.TurnID) || s.policy.SpontaneousRuns && r.TurnID != "" {
 		if r.State == driver.Accepted {
 			return driver.Receipt{State: driver.Unknown, AckID: r.AckID}, errors.Join(driver.ErrDeliveryUnknown, err)
 		}
@@ -629,7 +629,8 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 		case driver.Handled:
 			return r, err
 		case driver.Started:
-			if r.TurnID != "" || s.policy.UnkeyedTurns && s.CanConfirmIdle() {
+			_, marked := s.binding.(driver.TurnWatermarker)
+			if r.TurnID != "" || s.policy.UnkeyedTurns && s.CanConfirmIdle() && (!s.policy.SpontaneousRuns || marked) {
 				return r, err
 			}
 		}

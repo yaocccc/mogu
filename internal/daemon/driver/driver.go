@@ -196,6 +196,8 @@ func ValidReceiptToken(s string) bool {
 // ExecutionPolicy{UnkeyedTurns: false}) must return a non-empty TurnID matching
 // TurnEnded.TurnID; unkeyed backends (UnkeyedTurns: true) may leave TurnID empty
 // only when pairing admitted TurnStarted/TurnEnded edges and implementing IdleChecker.
+// With SpontaneousRuns every receipt must omit TurnID: lifecycle IDs are for
+// display only, not native request correlation.
 type Receipt struct {
 	State             Delivery
 	Disposition       Disposition
