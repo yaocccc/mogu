@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterLayout, browserFixture, closeSettings, env, holdRow, send, sendSettled, shot, startDraft, waitBeforeDeadline, waitForPalette } from './helpers.mjs'
+import { afterLayout, browserFixture, closeSettings, env, holdRow, poll, send, sendSettled, shot, startDraft, waitBeforeDeadline, waitForPalette } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const projDir = join(sandbox, 'proj')
@@ -1200,7 +1200,9 @@ async function doneMark(row) {
 
 // Measure the same narrow off-screen copy with and without a project prefix.
 async function checkNarrowTitle(entry, expectedProject) {
-  const layout = await entry.evaluate(row => {
+  // Publishing the first history page can replace the row after lookup.
+  const layout = await poll(() => entry.evaluate(row => {
+    if (!row.isConnected) return null
     const copy = row.cloneNode(true)
     copy.style.cssText = 'position:absolute;left:-2000px;width:240px'
     row.parentElement.append(copy)
@@ -1214,7 +1216,7 @@ async function checkNarrowTitle(entry, expectedProject) {
     const fits = copy.scrollWidth === copy.clientWidth && (!project || (project.scrollWidth > project.clientWidth && title.clientWidth > 50))
     copy.remove()
     return { name, truncated, fits, daemon: !!copy.querySelector('[data-testid="row-daemon"]') }
-  })
+  }), 5000, 'no attached sidebar row to measure')
   assert.deepEqual(layout, { name: expectedProject, truncated: true, fits: true, daemon: false })
 }
 
@@ -1241,7 +1243,9 @@ test("another project's session stays in Idle with its project's name; the menu 
   const current = await newSavedSession(page, 'current project probe')
   const li = activeRowOf(page, file)
   await li.waitFor({ timeout: 10000 })
-  await activeRowOf(page, current).waitFor({ timeout: 10000 })
+  // The new tab starts below the saved rows until history lists it first.
+  const first = page.getByTestId('history').getByTestId('active-row').first()
+  await first.and(activeRowOf(page, current)).waitFor({ timeout: 10000 })
   await afterLayout(page)
   assert.equal(await recentRowOf(page, file).count(), 0, 'no duplicate saved session')
   assert.equal(await page.getByTestId('elsewhere').count(), 0)
@@ -1414,9 +1418,10 @@ test('Idle previews five saved rows including visited ones and keeps expanded ro
   await shot(page, 'sidebar-short-window')
   await checkSessionSpace(page)
   await page.setViewportSize({ width: 1440, height: 900 })
-  // The desktop sidebar replaces the hidden drawer after the media query updates.
+  // The open drawer also shows hide-sidebar. Wait for its desktop replacement
+  // before measuring the list's position in openProjects.
   await page.getByTestId('hide-sidebar').waitFor()
-  await page.getByTestId('sidebar-list').waitFor()
+  await page.locator('aside:not([aria-hidden])').getByTestId('sidebar-list').waitFor()
 
   const view = async (file) => {
     await activeRowOf(page, file).or(recentRowOf(page, file)).locator('.mg-sidebar-entry').click()

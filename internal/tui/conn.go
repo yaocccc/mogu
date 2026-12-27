@@ -32,9 +32,9 @@ type delayedHistory struct{ gen, version uint64 }
 // request tags an ordered call; its response is handled in receive.go in
 // wire order with patches. Fields beyond method/session are follow-up context.
 type request struct {
+	group                    string // sidebar group key; empty for status history
 	tree                     *draftTree
 	wake                     *commandWake
-	activeCache              map[string]int64
 	titleTabs                map[string]int // logical ID -> requesting tab
 	cursor                   string         // history page requested by the sidebar or resume picker
 	input                    *echo          // frozen first input, submitted only after verifying the subscription
@@ -124,7 +124,7 @@ func (m *Model) requestDirs() tea.Cmd {
 const sessionPageSize = 20
 
 func (m *Model) history() tea.Cmd {
-	return m.loadRecent(nil, "")
+	return m.refreshHistory(nil)
 }
 
 func (m *Model) refreshLater() tea.Cmd {
@@ -170,7 +170,7 @@ func (m *Model) dropConnection() {
 		m.conn.Close()
 	}
 	m.conn = nil
-	m.recentPages.cancel()
+	m.cancelRecent()
 	m.info.PluginBindings = nil
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
@@ -250,7 +250,6 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	if restarted {
 		// Revisions start over and old handles can be reused.
 		m.dashboardForget()
-		m.closedLive = nil
 		for _, t := range m.summaries {
 			t.session = ""
 			t.summary.Session = ""

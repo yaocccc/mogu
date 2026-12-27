@@ -10,7 +10,7 @@ import Composer from '@/features/composer/Composer.vue'
 import EmptyMain from '@/features/dashboard/EmptyMain.vue'
 import PendingHint from '@/features/dialogs/PendingHint.vue'
 import Inbox from '@/features/inbox/Inbox.vue'
-import { inboxTitle, onInbox } from '@/features/inbox/navigation'
+import { onInbox } from '@/features/inbox/navigation'
 import InspectorFrame from '@/features/inspector/InspectorFrame.vue'
 import ExtensionStrip from '@/features/notices/ExtensionStrip.vue'
 import Toasts from '@/features/notices/Toasts.vue'
@@ -108,7 +108,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
     <!-- Main column -->
     <main ref="main" class="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-      <MainHeader :page-title="onInbox ? inboxTitle : undefined" />
+      <MainHeader v-if="!onInbox" />
       <div
         v-if="connection.state === 'reconnecting'"
         data-testid="reconnecting"

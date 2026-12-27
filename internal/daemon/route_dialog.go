@@ -211,6 +211,7 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 				replyErr = errDialogNotPending
 			}
 		case dialogExpired:
+			h.publish()
 			h.declineRouteDialog(r.writer, r.key)
 			replyErr = errDialogNotPending
 		default:

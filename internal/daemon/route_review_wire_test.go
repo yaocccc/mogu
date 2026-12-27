@@ -132,6 +132,9 @@ func TestHandledReceiptRetries(t *testing.T) {
 			e.w.call(proto.MethodSessionSubmit, params, nil)
 			_, calls := e.piCalls(t)
 			require.That(t, slices.Equal(calls, []string{"/fixture-handled"}), calls)
+			for _, row := range inboxItems(e.w) {
+				require.That(t, row.Kind != "unread" && row.Kind != "error", row)
+			}
 		})
 	}
 }

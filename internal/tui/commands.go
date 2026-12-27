@@ -48,7 +48,6 @@ func init() {
 		{"handoff", text{}, text{"Prepare a handoff draft for another backend", "为其他后端准备交接草稿"}, (*Model).openHandoffCommand},
 		{"archive", text{}, text{"Archive the current session (asks first)", "归档当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askArchive(m.cur.target()) }},
 		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.cur.target()) }},
-		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
 			t := m.cur
 			return m.call(request{method: proto.MethodSessionCompact, session: t.session, tab: t.id},
@@ -58,6 +57,7 @@ func init() {
 		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},
 		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, Dashboard, quota, plugins, connection and backend-tools", "设置：外观、首页、额度、插件、连接与后端工具"}, (*Model).openSettings},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
+		{"inbox", text{}, text{"Show Inbox", "打开收件箱"}, func(m *Model, _ string) tea.Cmd { return m.openInbox() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
 	}
 }
@@ -154,8 +154,7 @@ func (m *Model) slash(text string) (tea.Cmd, bool) {
 	case name == "handoff":
 		return c.run(m, arg), true // validate before consuming the command
 	}
-	// The command text is not a draft: clear it first, so a command that
-	// looks at the input (/close asks before discarding one) sees it empty.
+	// The command text is not a draft: clear it before running the command.
 	m.cur.pendingPlugin = nil
 	m.cur.setDraft("")
 	return c.run(m, arg), true

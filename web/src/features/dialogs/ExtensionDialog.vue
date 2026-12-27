@@ -49,6 +49,7 @@ function focusChoice() {
 
 function onKey(e: KeyboardEvent) {
   const m = method.value
+  if (props.explicitSubmit && (e.ctrlKey || e.metaKey) && e.key === 'ArrowDown') return
   if (m === 'select') {
     const n = shown.value.length
     if (!n) return
@@ -143,7 +144,8 @@ function takeFocus() {
     </template>
 
     <template #footer>
-      <span v-if="!dialog.timeoutMs" class="mr-auto hidden min-w-0 truncate text-meta text-dim sm:inline">{{ t('You can answer later; the session waits.', '可以稍后回答，会话会一直等待。') }}</span>
+      <slot name="actions" />
+      <span v-if="!explicitSubmit && !dialog.timeoutMs" class="mr-auto hidden min-w-0 truncate text-meta text-dim sm:inline">{{ t('You can answer later; the session waits.', '可以稍后回答，会话会一直等待。') }}</span>
       <template v-if="method === 'confirm'">
         <Button data-testid="dialog-no" @click="reply({ confirmed: false })">{{ t('No', '否') }}</Button>
         <Button variant="primary" data-testid="dialog-yes" @click="reply({ confirmed: true })">{{ t('Yes', '是') }}</Button>

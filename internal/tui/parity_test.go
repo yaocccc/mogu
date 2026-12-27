@@ -41,8 +41,8 @@ func TestSidebarIsOnTheLeft(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	rows := strings.Split(screen(m), "\n")
-	if c := strings.Index(rows[0], "project"); c < 0 || ansi.StringWidth(rows[0][:c]) > 2 {
-		t.Fatalf("project header not in a left sidebar: %q", rows[0])
+	if c := strings.Index(rows[0], "●"); c < 0 || ansi.StringWidth(rows[0][:c]) > 2 {
+		t.Fatalf("daemon not in a left sidebar: %q", rows[0])
 	}
 	last := rows[len(rows)-1]
 	require.Thatf(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(last), " "), "┘"), "editor frame not at the right edge: %q", last)
@@ -61,65 +61,58 @@ func TestSidebarTargets(t *testing.T) {
 		{LogicalID: "old", File: "/sessions/old.jsonl", Name: "Old talk", Cwd: "/project", Modified: now.Add(-3 * time.Hour).UnixMilli()},
 		{LogicalID: "child", ParentLogicalID: "old", File: "/sessions/child.jsonl", Name: "Child talk", ParentFile: "/sessions/old.jsonl", Cwd: "/project", Modified: now.Add(-time.Hour).UnixMilli()},
 		{LogicalID: "b", File: "/sessions/b.jsonl", Name: "Beta", Cwd: "/project", Modified: now.UnixMilli()},
+		{LogicalID: "a", Name: "Alpha", File: "/sessions/a.jsonl"},
 	}
-	_, layout := sideLayout(m)
 	const x = 3
 	rows := strings.Split(screen(m), "\n")
-	// Threaded RECENTS: newest family first, the child indented under its parent.
+	// The child stays under its parent without repeating the current project.
 	want := []string{"Beta", "Old talk", "↳ Child talk"}
 	for i, w := range want {
-		require.Thatf(t, strings.Contains(rows[layout.HistoryStart+i], w), "history row %d = %q, want %q", i, rows[layout.HistoryStart+i], w)
+		y := historyY(m, []string{"b", "old", "child"}[i])
+		require.Thatf(t, strings.Contains(rows[y], w), "history row %d = %q, want %q", i, rows[y], w)
 	}
 	// Hovering a history row shows its tooltip; the row gets the card background.
-	m.update(tea.MouseMotionMsg{X: x, Y: layout.HistoryStart + 1})
+	m.update(tea.MouseMotionMsg{X: x, Y: historyY(m, "old")})
 	require.That(t, strings.Contains(m.View().Content, "\x1b[48;2;57;64;66m"), "hovered history row not highlighted")
 	mustContain(t, m, time.UnixMilli(m.recent[0].Modified).Local().Format("2006-01-02 15:04"))
 	// Clicking a closed history row opens it; an open one focuses its handle.
-	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart + 1, Button: tea.MouseLeft}))
+	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: historyY(m, "old"), Button: tea.MouseLeft}))
 	var open proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &open)
 	require.That(t, open.LogicalID == "old" && open.File == "", open)
 	expect(t, d, proto.MethodSessionSubscribe, nil)
-	// The history window follows the growing list of active cards.
-	_, layout = sideLayout(m)
-	require.That(t, strings.Contains(rowsOf(m)[layout.HistoryStart], "Beta"))
+	// Opening a row leaves other rows in place.
+	require.That(t, strings.Contains(rowsOf(m)[historyY(m, "b")], "Beta"))
 	// A running session with a file opens the same (shared) handle.
-	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseLeft}))
+	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: historyY(m, "b"), Button: tea.MouseLeft}))
 	expect(t, d, proto.MethodSessionOpen, &open)
 	require.Thatf(t, m.sid() == "b" && open.LogicalID == "b" && open.File == "", "running history row did not attach to its handle: %q", m.sid())
 	expect(t, d, proto.MethodSessionSubscribe, nil)
 	// Clicking it again focuses the existing tab.
 	drain(t, m, focusTab(m, "a"))
-	_, layout = sideLayout(m)
-	require.That(t, strings.Contains(rowsOf(m)[layout.HistoryStart], "Beta"))
-	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseLeft}))
+
+	require.That(t, strings.Contains(rowsOf(m)[historyY(m, "b")], "Beta"))
+	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: historyY(m, "b"), Button: tea.MouseLeft}))
 	require.That(t, m.sid() == "b" && len(m.tabs) == 3, "second open added a tab")
-	// Cards are this client's tabs: clicking focuses; hovering reveals 关闭
-	// and clicking it closes the tab (unsubscribe, never session.close).
-	_, layout = sideLayout(m)
-	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.OpenStart + 2*render.SidebarSessionRows + 1, Button: tea.MouseLeft}))
+	// Clicking anywhere on a card focuses it, including the right edge.
+	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: historyY(m, "a"), Button: tea.MouseLeft}))
 	require.That(t, m.sid() == "a", "card click did not focus")
 	cs, cw := m.sideContent()
 	closeX := cs + cw - 2
-	m.update(tea.MouseMotionMsg{X: closeX, Y: layout.OpenStart + 1 + render.SidebarSessionRows})
-	mustContain(t, m, "关闭")
-	drain(t, m, m.update(tea.MouseClickMsg{X: closeX, Y: layout.OpenStart + render.SidebarSessionRows, Button: tea.MouseLeft}))
-	var ref proto.SessionRef
-	for {
-		f := req(t, d)
-		require.That(t, f.Method != proto.MethodSessionClose, "closing a tab stopped the session")
-		if f.Method == proto.MethodSessionUnsubscribe {
-			_ = json.Unmarshal(f.Params, &ref)
-			break
-		}
+	m.update(tea.MouseMotionMsg{X: closeX, Y: historyY(m, "old")})
+	drain(t, m, m.update(tea.MouseClickMsg{X: closeX, Y: historyY(m, "old"), Button: tea.MouseLeft}))
+	require.That(t, m.sid() == "old" && len(m.tabs) == 3, "right edge removed the session")
+	for _, f := range queued(d) {
+		require.That(t, f.Method != proto.MethodSessionClose && f.Method != proto.MethodSessionUnsubscribe, f.Method)
 	}
-	require.That(t, ref.Session == "old" && m.byHandle("old") == nil, ref)
-	// The project rows open the project dropdown, anchored in the sidebar.
+	// Project management is now a heading action.
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.ProjectRow, Button: tea.MouseLeft}))
-	require.That(t, m.picker != nil, "project header did not open the project list")
-	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.ProjectRow+1 {
-		t.Fatalf("project list not anchored under the header: %+v", b)
+	m.opts.SidebarByProject = true
+	_, layout := sideLayout(m)
+	drain(t, m, m.sidebarClick(cs+cw-5, layout.HistoryStart+1))
+	require.That(t, m.picker != nil && m.picker.more >= 0, "project management did not open")
+	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.NewRow+1 {
+		t.Fatalf("project list outside sidebar: %+v", b)
 	}
 }
 
@@ -138,8 +131,7 @@ func TestSidebarWheel(t *testing.T) {
 func hoverRecentDelete(t *testing.T, m *Model) (x, y, width int) {
 	t.Helper()
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
-	_, layout := sideLayout(m)
-	move(m, 3, layout.HistoryStart)
+	move(m, 3, historyY(m, "/sessions/old.jsonl"))
 	box, ok := m.sidebarTooltipBox()
 	require.That(t, ok, "no tooltip")
 	return box.deleteRect()
@@ -300,8 +292,7 @@ func wantShape(t *testing.T, m *Model, x, y int, want, where string) {
 func TestPointerOverDeleteButtons(t *testing.T) {
 	m, d, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
-	_, layout := sideLayout(m)
-	wantShape(t, m, 3, layout.HistoryStart, pointerHand, "history row")
+	wantShape(t, m, 3, historyY(m, "/sessions/old.jsonl"), pointerHand, "history row")
 	box, ok := m.sidebarTooltipBox()
 	require.That(t, ok, "no tooltip")
 	dx, dy, dw := box.deleteRect()
@@ -335,25 +326,21 @@ func TestPointerOverDeleteButtons(t *testing.T) {
 func TestPointerRulesForInteractiveTargets(t *testing.T) {
 	m, _, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
-	ctx, layout := sideLayout(m)
+	_, layout := sideLayout(m)
 	const sx = 3
-	wantShape(t, m, sx, layout.ProjectRow, pointerHand, "project header")
-	if ctx.ProjectCwd != "" {
-		wantShape(t, m, sx, layout.ProjectRow+1, pointerHand, "project path")
-	}
-	wantShape(t, m, sx, layout.OpenStart, pointerHand, "session title")
-	wantShape(t, m, sx, layout.OpenStart+1, pointerHand, "session details")
+	wantShape(t, m, sx, layout.DaemonRow, pointerHand, "daemon")
+	wantShape(t, m, sx, layout.HistoryStart, pointerHand, "section")
+	wantShape(t, m, sx, historyY(m, "/sessions/old.jsonl"), pointerHand, "session title")
 	wantShape(t, m, sx, layout.NewRow, pointerHand, "+ New session")
-	// The daemon selector and settings are separate targets at the footer edges.
 	wantShape(t, m, sx, m.height-2, pointerText, "blank sidebar row")
 	start, inner := m.sideContent()
 	wantShape(t, m, start-1, layout.NewRow, pointerHand, "New session left padding")
 	wantShape(t, m, start-1, layout.HomeRow, pointerHand, "Home left padding")
-	wantShape(t, m, start-1, layout.OpenStart, pointerText, "session left margin")
-	wantShape(t, m, start, m.height-1, pointerHand, "daemon button")
-	wantShape(t, m, start+inner-1, m.height-1, pointerHand, "settings button")
+	wantShape(t, m, start-1, historyY(m, "/sessions/old.jsonl"), pointerText, "session left margin")
+	wantShape(t, m, start, m.height-1, pointerHand, "settings button")
+	wantShape(t, m, start+inner-1, layout.DaemonRow, pointerHand, "search button")
 	wantShape(t, m, start+inner/2, m.height-1, pointerText, "footer gap")
-	wantShape(t, m, m.lay.sideW-1, layout.ProjectRow, pointerResize, "sidebar border")
+	wantShape(t, m, m.lay.sideW-1, layout.DaemonRow, pointerResize, "sidebar border")
 	// Main pane: transcript blank space and the editor are text, the footer
 	// model is a target.
 	mx := m.lay.mainX

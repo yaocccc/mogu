@@ -46,6 +46,22 @@ func checkProjection(t *testing.T, p *turnProjector, f *driver.LiveFrame, prompt
 	}
 }
 
+func TestTerminalAnswerAtReplyBoundary(t *testing.T) {
+	p := newTurnProjector("request", "question", nil)
+	p.appendAssistant("provisional", false)
+	p.upsertTool("tool", "read", nil, "tool output", "completed")
+	var tool, thought, final promptState
+	tool.freeze(&p)
+	p.appendAssistant("thought", true)
+	thought.freeze(&p)
+	p.appendAssistant("final", false)
+	final.freeze(&p)
+	p.appendAssistant("late", false)
+	if tool.answer != "" || thought.answer != "" || final.answer != "final" {
+		t.Fatal("terminal result included non-answer content")
+	}
+}
+
 func TestTurnProjectorRollsPastFullTools(t *testing.T) {
 	for _, budget := range []string{"rows", "bytes"} {
 		t.Run(budget, func(t *testing.T) {

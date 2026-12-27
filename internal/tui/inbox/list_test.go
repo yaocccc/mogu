@@ -1,51 +1,71 @@
 package inbox
 
 import (
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"slices"
 	"testing"
-
-	"github.com/yaocccc/mogu/internal/tui/i18n"
-	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 func TestListPriority(t *testing.T) {
-	rows := []render.SessionRow{
-		{Name: "A", Status: "working"}, {Status: "idle"},
-		{Name: "B", Status: "done", Selected: true}, {Status: "unknown"},
-		{Name: "C", Status: "input"}, {Name: "D", Status: "error"},
-		{Name: "E", Status: "input"}, {Name: "F", Status: "working"},
+	rows := []Task{}
+	for i, kind := range []string{"working", "unread", "waiting", "error", "waiting", "working", "unread", "error"} {
+		title := string(rune('A' + i))
+		rows = append(rows, New(proto.InboxItem{LogicalID: title, Title: title, Kind: kind, At: int64(i)}, "a", "dev", "repo", "", "", false, i18n.English))
 	}
 	before := slices.Clone(rows)
-	want := []Entry{
-		{Index: 4, Label: "Waiting for you · C"},
-		{Index: 6, Label: "Waiting for you · E"},
-		{Index: 5, Label: "Error · D"},
-		{Index: 2, Label: "Unread · B"},
-		{Index: 0, Label: "In progress · A"},
-		{Index: 7, Label: "In progress · F"},
+	var l List
+	l.Replace(rows, i18n.English)
+	var titles string
+	for _, v := range l.Tasks {
+		titles += v.Title
 	}
-	if got := List(rows, i18n.English); !slices.Equal(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
+	if titles != "CEHDGBAF" || !slices.Equal(before, rows) {
+		t.Fatalf("priority/order=%q", titles)
 	}
-	if !slices.Equal(rows, before) {
-		t.Fatal("List changed the source rows")
+	l.Move(1, false)
+	if l.Current().Title != "E" {
+		t.Fatal(l.Current())
+	}
+	rows[4].Kind = "working"
+	l.Replace(rows, i18n.English)
+	if l.Current().Title != "E" {
+		t.Fatal("selection jumped")
+	}
+	l.Move(1, true)
+	if l.Current().Title != "C" {
+		t.Fatal("next did not wrap over work")
+	}
+	l.Toggle("waiting")
+	l.Replace(rows, i18n.English)
+	if l.Current().Title != "H" {
+		t.Fatal("folded task selected")
 	}
 }
 
 func TestListLocalizedAndClean(t *testing.T) {
-	rows := []render.SessionRow{
-		{Status: "input", Name: "\x1b[31mFix\x1b[0m\nlogin", Host: "dev\a", Project: "my\tapp", Elapsed: "2m\x1b[0m"},
-		{Status: "error", Name: "Build", Project: "app"},
-		{Status: "done", Name: "Tests", Host: "dev"},
-		{Status: "working", Name: "Review"},
+	item := proto.InboxItem{LogicalID: "id", Kind: "waiting", Title: "\x1b[31mFix\x1b[0m\nlogin", Summary: "Approve?\nYes"}
+	a := New(item, "a", "dev\a", "my\tapp", "", "", true, i18n.Chinese)
+	item.Kind = "working"
+	b := New(item, "b", "remote", "app", "", "", false, i18n.Chinese)
+	var l List
+	l.Replace([]Task{a, a, b}, i18n.Chinese)
+	if len(l.Tasks) != 2 || len(l.Rows) != 5 || l.Rows[0].Group.Title != "待处理" || l.Rows[3].Group.Title != "进行中" || a.Title != "Fix login" || a.Project != "my app" || a.Host != "dev" || b.Summary != "" {
+		t.Fatal(l)
 	}
-	want := []Entry{
-		{0, "待回复 · Fix login", "dev · my app", "2m"},
-		{1, "异常 · Build", "app", ""},
-		{2, "未读 · Tests", "dev", ""},
-		{3, "进行中 · Review", "", ""},
+	l.Select(2)
+	if l.Cursor != 1 || !l.Current().Offline {
+		t.Fatal("summary click")
 	}
-	if got := List(rows, i18n.Chinese); !slices.Equal(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
+	l.Host = "b"
+	l.Replace([]Task{a, b}, i18n.Chinese)
+	if len(l.Tasks) != 1 || l.Current().Host != "remote" {
+		t.Fatal(l)
+	}
+	l.Host = ""
+	l.Query = "APPROVE"
+	l.Replace([]Task{a, b}, i18n.Chinese)
+	if len(l.Tasks) != 1 || l.Current().Key != a.Key {
+		t.Fatal(l)
 	}
 }

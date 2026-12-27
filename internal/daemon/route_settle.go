@@ -16,7 +16,7 @@ import (
 // discovery and reads. Tests decorate these calls, not the SQLite
 // transactions or their outcomes.
 type routeLedger interface {
-	AdvanceOperation(context.Context, string, string, string, string, string) (catalog.Operation, error)
+	AdvanceOperation(context.Context, string, string, string, string, string, ...catalog.InboxDisposition) (catalog.Operation, error)
 	RegisterOperation(context.Context, catalog.Operation, []byte) (catalog.Operation, bool, error)
 	CheckTail(context.Context, string) error
 }
@@ -36,6 +36,8 @@ type terminalWrite struct {
 	op                     catalog.Operation
 	outcome                driver.TurnOutcome
 	state, receipt, reason string
+	inbox                  catalog.InboxDisposition
+	preview                string // bounded request result, never a native frame
 }
 
 func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) error {
@@ -49,7 +51,7 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 		h.notifyOperation(row)
 		return nil
 	}
-	h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, state: state, receipt: receipt, reason: reason})
+	h.deferReceipt(j.op.ID, terminalWrite{kind: persistTerminal, op: j.op, inbox: j.inbox, state: state, receipt: receipt, reason: reason})
 	return err
 }
 
@@ -97,6 +99,9 @@ func (h *handle) deferReceipt(id string, d terminalWrite) {
 	if r.terminalDebt == nil {
 		r.terminalDebt = &terminalDebt{writes: make(map[string]terminalWrite)}
 	}
+	if d.inbox == catalog.InboxRequest && h.inboxTurn.op == id {
+		d.preview = inboxText(h.inboxTurn.answer)
+	}
 	r.terminalDebt.writes[id] = d
 	if r.terminalDebt.retry == nil {
 		r.terminalDebt.retry = time.After(time.Second)
@@ -117,6 +122,9 @@ func (h *handle) retryTerminal() {
 	}
 	batch.retry = nil
 	for id, d := range batch.writes {
+		if d.inbox == catalog.InboxRequest {
+			h.inboxTurn = inboxTurn{op: id, ended: true, answer: d.preview}
+		}
 		switch d.kind {
 		case persistRequest:
 			h.routes.removeTerminal(id)
@@ -127,7 +135,7 @@ func (h *handle) retryTerminal() {
 				h.readFailedTransition(j)
 			}
 		case persistTerminal:
-			if h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason) == nil {
+			if h.writeTerminal(&routeInput{op: d.op, inbox: d.inbox}, d.state, d.receipt, d.reason) == nil {
 				h.routes.removeTerminal(id)
 			}
 		}
@@ -199,6 +207,9 @@ func (h *handle) retryAccepted() {
 		reason := ""
 		if d.mode == lostReceipt && d.lateTurnReceipt {
 			reason = "terminal_unknown"
+		}
+		if d.receipt.Disposition == driver.Handled {
+			j.inbox = catalog.InboxHandled
 		}
 		if err := h.advance(&j, "accepted", d.receipt.TurnID, reason); err != nil {
 			row, e := h.s.index.Operation(h.s.ctx, j.op.ID)

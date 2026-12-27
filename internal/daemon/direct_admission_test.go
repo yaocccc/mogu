@@ -536,19 +536,19 @@ type admissionFault struct {
 	attempts   int
 }
 
-func (l *admissionFault) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
+func (l *admissionFault) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string, inbox ...catalog.InboxDisposition) (catalog.Operation, error) {
 	if id == "interrupted" && to == l.to {
 		l.attempts++
 		if l.attempts == 1 {
 			if l.commitLost {
-				if _, err := l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason); err != nil {
+				if _, err := l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason, inbox...); err != nil {
 					return catalog.Operation{}, err
 				}
 			}
 			return catalog.Operation{}, errors.New("injected ledger error")
 		}
 	}
-	return l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason)
+	return l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason, inbox...)
 }
 
 func TestDirectPreflightLedgerRecovery(t *testing.T) {

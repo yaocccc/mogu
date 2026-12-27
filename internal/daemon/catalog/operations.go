@@ -187,7 +187,7 @@ func machineCode(s string, limit int) bool {
 
 // AdvanceOperation is a compare-and-swap, not an idempotent grant. Even a
 // duplicate successful transition must not hand a second caller a send permit.
-func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (Operation, error) {
+func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string, inbox ...InboxDisposition) (Operation, error) {
 	if !machineCode(reason, 128) || !machineCode(receipt, 1024) {
 		return Operation{}, ErrConflict
 	}
@@ -227,6 +227,11 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 			saved.NotDelivered = true
 			to = "not_delivered"
 		}
+		disposition := InboxTurn
+		if len(inbox) != 0 {
+			disposition = inbox[0]
+		}
+		tx.inboxTransition(o, to, o.Reason, disposition)
 		return tx.saveOp(o, to, o.Receipt, o.Reason)
 	})
 	return committedValue(saved, err)

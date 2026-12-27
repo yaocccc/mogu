@@ -296,33 +296,34 @@ func TestFileAloneDoesNotReopenSession(t *testing.T) {
 	require.That(t, m.cur.draftOnly() && m.cur.editor.Value() == "keep")
 }
 
-func TestCloseTabUnsubscribesAndKeepsBusyTaskRunning(t *testing.T) {
+func TestExitKeepsLiveSession(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	cmd := m.update(key('d', tea.ModCtrl))
+	require.That(t, cmd != nil && m.quitting && m.cur == tb && m.byHandle("a") == tb, "expected client exit without removing the session")
+	noRequest(t, d)
+}
+
+func TestExitProtectsDraft(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a") // the fixture snapshot is busy
 	tb.editor.SetValue("unsent")
 	press(t, m, key('d', tea.ModCtrl))
 	noRequest(t, d)
 	mustContain(t, m, "未发送的草稿")
+	press(t, m, key('n'))
+	require.That(t, !m.quitting && m.cur == tb && tb.editor.Value() == "unsent")
+	other := focusLive(t, m, d, "b")
+	press(t, m, key('d', tea.ModCtrl))
+	require.That(t, m.top() != nil && !m.quitting, "missed background draft")
 	press(t, m, key('y'))
-	var ref proto.SessionRef
-	f := expect(t, d, proto.MethodSessionUnsubscribe, &ref)
-	require.That(t, ref.Session == "a" && f.Method != proto.MethodSessionClose, ref)
-	require.Thatf(t, m.byHandle("a") == nil && strings.Contains(m.toast.text, "后台继续"), "tab kept or no background notice: %+v", m.toast)
-	// The last tab closing leaves an empty draft; Ctrl+D there quits.
-	require.That(t, len(m.tabs) == 1 && m.cur.unlisted(), "no fresh draft")
-	cmd := m.update(key('d', tea.ModCtrl))
-	require.That(t, cmd != nil, "ctrl+d on the empty draft did not quit")
+	require.That(t, m.quitting && m.cur == other && m.byHandle("a") == tb && tb.editor.Value() == "unsent")
+	noRequest(t, d)
 }
 
-// The typed command is not a draft, so /close must not ask about one.
-func TestSlashCloseDoesNotTreatItselfAsDraft(t *testing.T) {
-	m, d := modelFixture(t)
-	tb := focusLive(t, m, d, "a")
-	tb.editor.SetValue("/close")
-	drain(t, m, m.send())
-	var ref proto.SessionRef
-	expect(t, d, proto.MethodSessionUnsubscribe, &ref)
-	require.That(t, ref.Session == "a" && m.byHandle("a") == nil, ref, len(m.tabs))
+func TestNoBuiltinClose(t *testing.T) {
+	_, found := findBuiltin("close")
+	require.That(t, !found)
 }
 
 func TestSessionClosedEventClosesTab(t *testing.T) {
@@ -368,15 +369,17 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	focusLive(t, m, d, "b")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Status, meta.Busy, meta.Title = proto.StatusIdle, false, "Alpha" })
 	patchMeta(t, m, "b", func(meta *proto.SessionMeta) { meta.Status, meta.Title = proto.StatusWaiting, "Beta" })
-	m.recent = []proto.SessionSummary{{LogicalID: "saved", File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
-	// Sidebar order: project header, New session, Home, cards, RECENTS.
-	mustProjectHeading(t, m, "project")
-	mustContain(t, m, "Old talk", "+ New session", "Home", "  Alpha", "? Beta")
+	m.recent = []proto.SessionSummary{
+		{LogicalID: "a", Name: "Alpha", Modified: time.Now().UnixMilli()},
+		{LogicalID: "saved", File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()},
+	}
+	mustContain(t, m, "In progress", "Idle", "Old talk", "+ New session", "Home", "Alpha", "Beta")
+	require.That(t, sessionLines(m)[0].Status == "input" && sessionLines(m)[1].Status == "idle")
 	bindSidebarTab(t, m)
 	press(t, m, key(tea.KeyTab))
 	require.That(t, m.sideFocus, "tab did not focus sidebar")
-	// From the first card, traverse the second and enter RECENTS.
-	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
+	// Traverse Idle and Alpha to the saved row.
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyDown))
 	press(t, m, key(tea.KeyEnter))
 	var p proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &p)

@@ -1,0 +1,78 @@
+package tui
+
+import (
+	"slices"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+func (m *Model) openSidebarGrouping() tea.Cmd {
+	dismiss, ok := m.dismissModals()
+	if !ok {
+		return nil
+	}
+	p := newPopup(kindList, m.tr("Group by", "分组方式"))
+	grouped := m.opts.SidebarByProject
+	p.options = []option{
+		{label: m.tr("By status", "按状态"), current: !grouped},
+		{label: m.tr("By project", "按项目"), current: grouped, value: "project"},
+	}
+	if grouped {
+		p.selected = 1
+	}
+	p.choose = func(m *Model, o option) tea.Cmd { return m.setSidebarByProject(o.value == "project") }
+	m.push(p)
+	return dismiss
+}
+
+func (m *Model) addSidebarProject() tea.Cmd {
+	return m.inWorkspace(true, func() tea.Cmd {
+		dismiss, ok := m.dismissModals()
+		if ok {
+			m.openProjectForm(false, nil)
+		}
+		return dismiss
+	})
+}
+
+// Resolve again after a workspace switch: the saved list may have reordered.
+func (m *Model) sidebarProjectIndex(g sidebarGroup) int {
+	if g.root == "" || g.key != m.daemonKey()+"\x00"+g.root {
+		return -1
+	}
+	return m.findProject(proto.ProjectRef{Name: g.name, Cwd: g.root}, true)
+}
+
+func (m *Model) sidebarProjectDraft(g sidebarGroup) tea.Cmd {
+	return m.inWorkspace(true, func() tea.Cmd {
+		i := m.sidebarProjectIndex(g)
+		if i < 0 {
+			return nil
+		}
+		ref := refOf(m.projects[i])
+		switchCmd := m.switchProject(ref)
+		// Switching to the same project normally keeps the chosen worktree.
+		t := m.composer()
+		reset := m.useDraftTree(t, ref.Cwd)
+		var expand tea.Cmd
+		if !slices.Contains(m.opts.ExpandedProjects, g.key) {
+			expand = m.toggleSidebarGroup(g)
+		}
+		return tea.Batch(switchCmd, reset, expand, m.activate(t))
+	})
+}
+
+func (m *Model) sidebarProjectActions(g sidebarGroup) tea.Cmd {
+	return m.inWorkspace(true, func() tea.Cmd {
+		i := m.sidebarProjectIndex(g)
+		if i < 0 {
+			return nil
+		}
+		cmd := m.openProjectPicker()
+		if d := m.picker; d != nil {
+			d.selected, d.more = i, i
+		}
+		return cmd
+	})
+}

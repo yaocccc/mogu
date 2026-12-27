@@ -52,7 +52,11 @@ type daemonScope struct {
 	needCwd                   bool
 	recent                    []proto.SessionSummary
 	recentPages               recentPager
+	groupPages                map[string]*recentPager
 	running                   []proto.SessionInfo
+	inbox                     *proto.InboxSnapshot
+	inboxResults              map[string]proto.InboxItem
+	attention                 int
 	hidden                    map[string]bool
 	dirs                      []string
 	skew                      time.Duration
@@ -63,7 +67,6 @@ type daemonScope struct {
 	historyOffset             int
 	visited, openedLive       bool
 	watchOnly                 bool // restored in the background, never selected in this run
-	closedLive                map[string]string
 	summaryByID               map[string]*summaryPrefs
 	cards                     map[*tab]parkedCard
 }
@@ -101,7 +104,7 @@ func (m *Model) currentScope() *daemonScope {
 
 func (m *Model) parkScope() *daemonScope {
 	s := m.currentScope()
-	s.recentPages.cancel()
+	s.cancelRecent()
 	s.cards = make(map[*tab]parkedCard)
 	s.tabs = slices.Concat(s.tabs, m.summaries)
 	for _, t := range m.summaries {
@@ -128,7 +131,7 @@ func (m *Model) loadScope(s *daemonScope) {
 			m.tabs = append(m.tabs, t)
 		}
 	}
-	m.recentPages.cancel()
+	m.cancelRecent()
 	if s.watchOnly {
 		// Give the first foreground visit the usual unlisted draft.
 		// activateCard may select one of the live rows immediately after.
@@ -148,6 +151,7 @@ func (m *Model) freshScope(local bool, url string) {
 // resetDaemonViews forgets what described the previous connection's daemon.
 // Version counters stay monotonic so no late reply matches.
 func (m *Model) resetDaemonViews() {
+	m.leaveInbox()
 	m.git = gitState{version: m.git.version}
 	m.usageHover = usageHoverState{seq: m.usageHover.seq}
 	m.previews = map[string]*proto.ModelsPreviewResult{}
@@ -204,13 +208,13 @@ func (m *Model) connectFailed(err error) tea.Cmd {
 		m.visited = false
 		// A refusal is unauthenticated. Keep the credential and startup
 		// dialer until the user explicitly replaces or removes the pairing.
-		return m.warn(m.tr("The daemon refused this device's pairing · pair again (mogud --pair on the host), or switch daemons from the bottom-left menu",
-			"连接认证被拒绝，请重新配对（在主机运行 mogud --pair），或从左下角切换 daemon"))
+		return m.warn(m.tr("The daemon refused this device's pairing · pair again (mogud --pair on the host), or switch daemons from the top-left menu",
+			"连接认证被拒绝，请重新配对（在主机运行 mogud --pair），或从左上角切换 daemon"))
 	}
 	if m.link.switching && !m.link.warned {
 		m.link.warned = true
-		m.warn(fmt.Sprintf(m.tr("Cannot connect to %s · retrying; switch daemons from the bottom-left menu",
-			"无法连接 %s · 正在重试；可从左下角切换到其他 daemon"), m.daemonLabel()))
+		m.warn(fmt.Sprintf(m.tr("Cannot connect to %s · retrying; switch daemons from the top-left menu",
+			"无法连接 %s · 正在重试；可从左上角切换到其他 daemon"), m.daemonLabel()))
 	}
 	return m.reconnect()
 }
@@ -322,12 +326,15 @@ func (m *Model) promoteChat() {
 func (m *Model) useDaemon(it daemonItem) tea.Cmd {
 	if m.workspace != nil && it.key == m.daemonKey() {
 		m.promoteChat()
-		if m.conn != nil {
-			if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
-				return m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon"))
-			}
+		if m.conn == nil {
+			return nil
 		}
-		return nil
+		// The guest's global history may have finished without loading groups.
+		groups := tea.Batch(m.refreshGroups(nil), m.startGroups(true))
+		if err := config.SaveLastDaemon(m.daemonURL, m.opts.DaemonLocal); err != nil {
+			return tea.Batch(groups, m.warn(m.tr("Could not remember this daemon", "无法记住此 daemon")))
+		}
+		return groups
 	}
 	if w := m.watches[it.key]; w != nil && w.refused {
 		m.openPairForm(it.url, m.tr("Pair again to connect", "请重新配对以连接"))

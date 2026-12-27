@@ -320,9 +320,9 @@ func historyTick(t *testing.T, m *Model) delayedHistory {
 
 // The sidebar, directory and picker reads are independent tea.Batch commands.
 // Only follow-up page loads care about the order of the returned cursors.
-func wantRefresh(t *testing.T, m *Model, d *fakeDaemon, pages ...proto.SessionsListParams) (cursors []string) {
+func wantRefresh(t *testing.T, d *fakeDaemon, pages ...proto.SessionsListParams) (cursors []string) {
 	t.Helper()
-	missing := append([]proto.SessionsListParams{{ProjectCwd: m.opts.Cwd}}, pages...)
+	missing := append([]proto.SessionsListParams{{}}, pages...)
 	dirs := 0
 	for _, f := range queued(d) {
 		if f.Method == proto.MethodSessionsDirs {
@@ -468,7 +468,7 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	}
 	d.on(proto.MethodSessionsList, handler("before", true))
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{})
 	p := openProjectResume(t, m, d)
 	// Moving down away from the end loads nothing.
 	press(t, m, key(tea.KeyDown))
@@ -486,7 +486,7 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	drain(t, m, m.update(a))
 	noQueuedRequest(t, d)
 	drain(t, m, m.update(b))
-	wantRefresh(t, m, d, more)
+	wantRefresh(t, d, more)
 	require.That(t, len(p.options) == 21 && p.selected == 20 && p.nextPage == "last", p.selected, p.nextPage)
 	mustContain(t, m, "after")
 }

@@ -9,7 +9,7 @@ export const inboxTitle = computed(() => t('Inbox', '收件箱'))
 // Share Home's no-session view, without changing the selected project or draft.
 export const inboxEntry = computed(() => ({
   id: 'open-inbox', icon: 'inbox', title: inboxTitle.value, selected: onInbox.value,
-  count: attentionCount.value, hint: t('Waiting for you or unread', '待回复或未读'),
+  count: attentionCount.value, hint: t('Pending, failed or awaiting review', '待处理、异常或待查看'),
   run() {
     showHome()
     onInbox.value = true

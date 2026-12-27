@@ -76,7 +76,7 @@ func (m *Model) showDashboard(t *tab) bool {
 
 // dashboardVisible reports whether the focused tab's dashboard is on screen.
 func (m *Model) dashboardVisible() bool {
-	if m.height < 8 || m.width < 1 {
+	if m.board.open || m.height < 8 || m.width < 1 {
 		return false
 	}
 	if _, full := m.sideWidth(m.width, m.height); full {

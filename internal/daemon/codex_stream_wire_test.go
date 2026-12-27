@@ -340,7 +340,7 @@ func TestCodexBurst(t *testing.T) {
 			if mode == "gated" {
 				count = codexProgressCount
 			}
-			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": count, "liveBurst": mode})
+			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "liveProgress": count, "liveBurst": "gated"})
 			var hold atomic.Bool
 			blocked, release := make(chan struct{}), make(chan struct{})
 			if mode == "gated" {
@@ -353,6 +353,18 @@ func TestCodexBurst(t *testing.T) {
 			}
 			h := e.codexStreamDraft()
 			e.submit(h, e.cx, "start", "begin", "accepted")
+			// A start ACK can precede its user row. Without that prefix at
+			// steer dispatch, live operation hints must wait for history.
+			e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+				return len(s.Items) == 1 && s.Items[0].OperationID == "start"
+			})
+			e.w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: h}, nil)
+			releaseBurst := func() {
+				require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-burst"), nil, 0600))
+			}
+			if mode == "normal" {
+				releaseBurst()
+			}
 			hold.Store(true)
 			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, OperationID: "steer", RouteID: e.cx, Text: "continue"})
 			if mode == "gated" {
@@ -364,14 +376,14 @@ func TestCodexBurst(t *testing.T) {
 					case <-time.After(3 * time.Second):
 						t.Fatal("actor did not enter registration")
 					}
-					require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-burst"), nil, 0600))
+					releaseBurst()
 					waitFor(t, 3*time.Second, "native burst while actor blocked", func() bool { return e.cxCount(t, "burst/finished") == 1 })
 				}()
 			}
 			var op proto.OperationStatus
 			e.w.mustWait(id, &op)
 			require.That(t, op.State == "accepted", op)
-			// Subscribe after the burst to isolate the writer from the peer's
+			// Resubscribe after the burst to isolate the writer from the peer's
 			// separate patch queue. The turn is still held open.
 			e.finishCodexSteer(t, h, e.w.snapshot(h), count)
 		})

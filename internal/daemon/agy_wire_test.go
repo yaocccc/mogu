@@ -336,6 +336,8 @@ func TestAgyWireOverlapTool(t *testing.T) {
 		return !s.Meta.Busy && slices.ContainsFunc(s.Items, completed)
 	})
 	check("stable", stable, 4)
+	result := awaitInbox(t, c, "unread")[0]
+	require.That(t, result.Summary == "done-tool:X", result)
 	_ = c.c.CloseNow()
 	stop()
 
@@ -445,6 +447,9 @@ func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 		final.Items[2].Role == "user" && final.Items[2].Text == second.Text && final.Items[3].Role == "assistant", final.Items)
 	require.That(t, !final.Meta.Working.Active && final.Meta.Working.Input == 30 && final.Meta.Working.Output == 10 &&
 		len(final.Meta.PendingOperations) == 0, final.Meta)
+
+	result := awaitInbox(t, c1, "unread")[0]
+	require.That(t, result.Summary == final.Items[3].Text, result)
 
 	// 2. A rejected injection must leave the active request live and stoppable.
 	// Use a distinct prompt so the latest native preview differs from the title.

@@ -45,6 +45,9 @@ const splitTimer = (row: DisplayRow) => (marked(row) || !!hint(row)) && !!row.me
 const summaryRow = (row: DisplayRow) => props.summary && marked(row) && displayText(row.spans).trim() &&
   (row.meta?.length || row.timer) && !hint(row) && !row.blocks?.length && !row.action && !row.actions?.length
 
+// Native <details> keeps its open state on DOM reuse. Only keyed sections
+// should inherit it when a card publishes a new block array.
+const cardKeys = computed(() => props.blocks?.map((b, i) => b.key ?? (b.kind === 'section' ? Symbol() : i)) ?? [])
 const rowKey = (row: DisplayRow, j: number) => row.key ?? j
 const blockPath = (b: DisplayBlock, i: number) => (props.path ?? '') + JSON.stringify(b.key ?? i)
 const rowPath = (b: DisplayBlock, i: number, row: DisplayRow, j: number) =>
@@ -85,7 +88,7 @@ function openTask(event: MouseEvent, row: DisplayRow) {
 
 <template>
   <div class="min-w-0 space-y-2 [overflow-wrap:anywhere]">
-    <template v-for="(b, i) in blocks" :key="b.key ?? i">
+    <template v-for="(b, i) in blocks" :key="controls ? cardKeys[i] : b.key ?? i">
       <details v-if="b.kind === 'section'" :open="!b.collapsed">
         <summary class="cursor-pointer font-medium hover:text-accent">{{ plainLines(b.label) }}</summary>
         <DisplayBlocks

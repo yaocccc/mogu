@@ -25,7 +25,7 @@ func (l crashLedger) RegisterOperation(ctx context.Context, o catalog.Operation,
 	return o, fresh, e
 }
 
-func (l crashLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
+func (l crashLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string, inbox ...catalog.InboxDisposition) (catalog.Operation, error) {
 	switch to {
 	case "send_attempting":
 		l.hit("before_permit")
@@ -34,7 +34,7 @@ func (l crashLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt
 	case "completed":
 		l.hit("terminal_before_commit")
 	}
-	o, err := l.Store.AdvanceOperation(ctx, id, from, to, receipt, reason)
+	o, err := l.Store.AdvanceOperation(ctx, id, from, to, receipt, reason, inbox...)
 	if err == nil {
 		switch to {
 		case "send_attempting":

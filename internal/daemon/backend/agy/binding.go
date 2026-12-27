@@ -609,9 +609,10 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 		}
 	}
 	done <- driver.RequestOutcome{
-		State:   driver.Accepted,
-		Outcome: outcome,
-		Usage:   latest,
+		State:       driver.Accepted,
+		Outcome:     outcome,
+		Usage:       latest,
+		FinalAnswer: rpc.answer,
 	}
 }
 
@@ -623,7 +624,7 @@ func (b *binding) resolveOverlapLocked(id uint64) {
 	}
 	switch id {
 	case b.proj.rpc.id:
-		b.proj.rpc.emitted = b.proj.emitted
+		b.proj.rpc.freeze(&b.proj)
 		b.proj = *b.overlap
 		if b.promptID != 0 { // a session/cancel already written covers both
 			b.promptID = b.proj.rpc.id
@@ -646,7 +647,7 @@ func (b *binding) finishActiveOp(op string, rpc *promptState) bool {
 	// A write failure, close or process exit can bypass the ordered marker.
 	b.resolveOverlapLocked(rpc.id)
 	if b.proj.op == op && (b.proj.rpc == rpc || rpc.id == 0) {
-		rpc.emitted = b.proj.emitted
+		rpc.freeze(&b.proj)
 		b.proj = turnProjector{}
 		b.promptID = 0
 		b.opCancelled = false

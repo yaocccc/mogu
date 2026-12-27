@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
@@ -27,7 +28,7 @@ func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os
 	if file != "" && s.hasFileHandle(file) {
 		return
 	}
-	ev := s.inspectIdleTurns(ctx, id, selected)
+	ev := s.inspectIdleTurns(ctx, id, selected, nil)
 	s.commitIdleTurns(ctx, ev)
 }
 
@@ -40,7 +41,7 @@ type idleTurnEvidence struct {
 
 // Read outside the actor. Do not expose partial observations on any failed
 // native read. The caller takes ownership of the proof on success.
-func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.FileInfo) *idleTurnEvidence {
+func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.FileInfo, receipt *catalog.Operation) *idleTurnEvidence {
 	sess, err := s.index.GetSession(ctx, id)
 	if err != nil || !sess.Native.Present() {
 		return nil
@@ -53,6 +54,14 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	ops, err := s.index.TurnCandidates(ctx, id)
 	if err != nil || len(ops) == 0 {
 		return nil
+	}
+	if receipt != nil {
+		// Check that the startup receipt still needs reconciliation. A branch
+		// tip may belong to a later turn and cannot identify this receipt.
+		if policy != driver.ReceiptEvidence || sess.Hidden || !slices.Contains(ops, *receipt) {
+			return nil
+		}
+		ops = []catalog.Operation{*receipt}
 	}
 	instance, availability := s.describe(m)
 	if policy == driver.BranchEvidence {
@@ -137,6 +146,7 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 		}
 		n, err := s.index.ResolveTurn(ctx, ev.key, op, out)
 		if err == nil {
+			s.refreshInbox(n.LogicalID, n.ID, "")
 			changed = append(changed, n)
 		}
 	}
@@ -155,7 +165,7 @@ func (h *handle) reconcileIdleTail() {
 	id, epoch, pending := h.logicalID, h.routes.epoch, len(h.routes.pending)
 	h.reconciling = true
 	h.ops.Go(func() {
-		ev := h.s.inspectIdleTurns(ctx, id, nil)
+		ev := h.s.inspectIdleTurns(ctx, id, nil, nil)
 		if !h.post(func() {
 			h.reconciling = false
 			if h.logicalID != id || h.routes.epoch != epoch || !h.tailIdle() {

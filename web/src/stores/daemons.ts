@@ -3,7 +3,7 @@ import { once } from '@/lib/once'
 import { finite, obj, str } from '@/lib/values'
 import { patchDaemonPluginInfo, reachable, type ClientState } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
-import { Events, Methods, Phases, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
+import { Events, Methods, Phases, Statuses, type DaemonInfo, type InboxItem, type SessionInfo, type SessionsLive } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
 import { autoName, healthURL, isBlockedByPage, portOf } from '@/lib/daemonurl'
 import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
@@ -384,6 +384,7 @@ function observe(id: string, startup = false) {
     clearTimeout(timer)
     if (pinned.value?.url === url) pinned.value.call = undefined
     feed.stop = undefined
+    feed.mark = undefined
     feed.loadProjects = undefined
     feed.working = feed.waiting = 0
     client?.close()
@@ -408,19 +409,19 @@ function observe(id: string, startup = false) {
     const lookup = (logicalIds: string[]) => c.call(Methods.SessionsList, { indexed: true, logicalIds })
     const owns = (list: ParkedList) => current() && authenticated && c.state === 'open' &&
       activeHosts.get(id) === feed && feed.list === list
-    const accept = (sessions: SessionInfo[]) => {
+    const accept = ({ sessions = [], inbox }: SessionsLive) => {
       if (browsing() && sidebar) {
         sidebar.live = sessions
         sidebar.loaded = true
       }
       const list = feed.list
-      if (list) updateParked(list, sessions)
+      if (list) updateParked(list, sessions, inbox)
       Object.assign(feed, liveCounts(sessions.filter(s => !s.hidden)))
     }
     c.on(Events.SessionsLive, data => {
       if (!current() || !authenticated || c.state !== 'open') return
       pushed = true
-      accept(data.sessions ?? [])
+      accept(data)
     })
     c.on(Events.SessionsChanged, () => {
       if (browsing() && sidebar) sidebar.historyVersion++
@@ -449,6 +450,7 @@ function observe(id: string, startup = false) {
       clearTimeout(timer)
       feed.working = feed.waiting = 0
       feed.status = 'offline'
+      feed.mark = undefined
       feed.loadProjects = undefined
       // Redial as a fresh client so a revoked credential is classified,
       // rather than retried indefinitely as a dropped connection.
@@ -463,12 +465,13 @@ function observe(id: string, startup = false) {
       clearTimeout(timer)
       const carried = feed.list
       if (carried) checkInstance(carried, info)
-      else feed.list = shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '' })
+      const list = feed.list ??= shallowReactive<ParkedList>({ info, projects: [], rows: [], viewed: '' })
+      list.skew = info.now ? info.now - Date.now() : 0
       known = info
       authenticated = true
       const snapshot = await c.call(Methods.SessionsLive)
       if (!current() || c.state !== 'open') return
-      if (!pushed) accept(snapshot.sessions ?? [])
+      if (!pushed) accept(snapshot)
       // A title may have finished between connections. Recheck only carried
       // views that are still idle after merging the live snapshot.
       if (carried && owns(carried)) void refreshParkedTitles(carried, lookup, () => owns(carried))
@@ -481,7 +484,6 @@ function observe(id: string, startup = false) {
       }
       // Observers need project metadata only for the grouped sidebar. A
       // newer full-list push always wins over a delayed initial snapshot.
-      const list = feed.list!
       if (!projectsPushed) feed.loadProjects = () => {
         feed.loadProjects = undefined
         if (!owns(list)) return
@@ -490,6 +492,14 @@ function observe(id: string, startup = false) {
           list.projects = data.projects ?? []
           if (browsing() && sidebar) sidebar.projects = data.projects ?? []
         }, () => {}) // An unavailable project list must not drop live work.
+      }
+      // The observer owns this host. Never route a mark through a workspace
+      // channel, which might have switched while the preview was on screen.
+      feed.mark = async params => {
+        if (!owns(list)) throw new Error(t('Host offline', '主机已离线'))
+        const item = await c.call(Methods.InboxMark, params)
+        if (!owns(list)) throw new Error(t('Host changed', '主机已切换'))
+        return item
       }
       feed.status = 'online'
       delay = 500
@@ -688,7 +698,7 @@ function leaveForegroundUI(opts: { panel?: boolean; drawer?: boolean } = {}): vo
 
 // Authenticate first. A failed/offline destination must not tear down either
 // the current chat or the workspace that owns Projects and Recents.
-async function focusChat(id: string, url: string, credential: string, target?: ParkedRow) {
+async function focusChat(id: string, url: string, credential: string, target?: ParkedRow, inbox?: InboxItem) {
   const feed = activeHosts.get(id)
   const previous = chatId()
   const old = activeHosts.get(previous)
@@ -698,13 +708,24 @@ async function focusChat(id: string, url: string, credential: string, target?: P
   const timeout = setTimeout(() => c.close(), 10000)
   try {
     const info = await c.connect()
-    if (pendingChat !== c || c.state !== 'open' || feed !== activeHosts.get(id) ||
+    if (pendingChat !== c || c.state !== 'open' || feed !== activeHosts.get(id) || feed.list !== list ||
         profileById(id)?.url !== url || credentialOf(id) !== credential ||
         previous !== chatId() || old !== activeHosts.get(previous) || !daemon.info) {
       c.close()
       return
     }
     checkInstance(list, info)
+    // Unread results may already be cold and need not have a sidebar row.
+    // Insert only the explicit target after successful authentication. It
+    // reopens by durable ID through the regular restore path.
+    if (inbox?.logicalId) {
+      target = list.rows.find(row => row.logicalId === inbox.logicalId)
+      if (!target) {
+        target = { logicalId: inbox.logicalId, session: '', file: '', cwd: inbox.cwd, projectCwd: inbox.projectCwd,
+          source: inbox.backendId, title: inbox.title, at: inbox.at, unread: false }
+        list.rows = [...list.rows, target]
+      }
+    }
     if (target) {
       const key = workKey(target)
       if (!list.rows.some(row => workKey(row) === key)) {
@@ -713,6 +734,7 @@ async function focusChat(id: string, url: string, credential: string, target?: P
         return
       }
       list.viewed = key
+      list.explicit = true
     }
     pendingChat = undefined
     feed.stop?.()
@@ -753,6 +775,25 @@ export function inWorkspace(action: () => void) {
     if (gen === connection.generation && id === daemons.current && !pinned.value &&
         connection.state === 'open' && connection.url === url) action()
   }).catch(() => {})
+}
+
+/** Full conversation only, never used by Inbox previews or read toggles. */
+export function openInboxChat(id: string, item: InboxItem) {
+  const feed = activeHosts.get(id)
+  const p = profileById(id)
+  if (!feed?.list || !p || p.url !== feed.url || feed.status !== 'online') return
+  const row = item.logicalId ? undefined : feed.list.rows.find(r => r.session === item.session)
+  if (!item.logicalId && !row) return
+  const credential = credentialOf(id)
+  if (!credential || !isAllowedDaemonURL(p.url)) return requestPairing(id)
+  cancelChatSwitch()
+  void focusChat(id, p.url, credential, row, item).catch(() => {})
+  // Only this open belongs to the preview. Leaving it must not cancel a
+  // newer sidebar navigation that has already started another handshake.
+  const opening = pendingChat
+  return () => {
+    if (opening && pendingChat === opening) cancelChatSwitch()
+  }
 }
 
 /**

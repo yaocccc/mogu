@@ -1,6 +1,7 @@
 import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
 import { activeHosts, activity, checkInstance, isLiveWork, liveTitle, lookupSummaries, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
+import { timeOf } from '@/lib/working'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
@@ -14,7 +15,7 @@ import { localId } from '@/lib/id'
 import { remember } from '@/lib/recent'
 import { tryWriteJSON } from '@/lib/storage'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
-import { daemon, initialLive, liveByLogicalId, liveSession, ownerBackendOf, pluginCommands, wasPluginCommand } from './daemon'
+import { daemon, inbox, initialLive, liveByLogicalId, liveSession, ownerBackendOf, pluginCommands, wasPluginCommand } from './daemon'
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
@@ -145,6 +146,8 @@ export interface SessionViewport {
 
 interface Runtime {
   viewport?: SessionViewport
+  seenAt?: number // full-chat result watermark; 0 for an explicit open or observed work
+  inboxOnly?: boolean // synthetic unread; a locally observed completion belongs to this tab
   titleVersion?: number
   subToken?: { buffer?: Patch[], cancelWait?: () => void }
   inFlight?: Promise<Snapshot>
@@ -288,7 +291,7 @@ async function refreshTabTitles(current: () => boolean) {
       const row = result.found.get(id)
       if (row) {
         if (row.projectCwd) tab.sessionProjectCwd = row.projectCwd
-        tab.at = activity(row) || tab.at
+        tab.at = activity(row, tab.at)
         const title = knownSummaryTitle(row)
         if (title) tab.listTitle = title
         if (title || result.complete) rt(tab).titleVersion = daemon.historyVersion
@@ -343,6 +346,7 @@ export function activate(id: string): void {
   const prev = getTab(sessions.activeId)
   if (prev && prev.id !== id) rt(prev).leftAt = Date.now()
   sessions.activeId = id
+  rt(tab).seenAt = 0
   tab.unread = false
   rt(tab).leftAt = 0
   if (tab.phase === 'parked') wake(tab)
@@ -489,6 +493,7 @@ export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'source' | '
 export function openSession(target: OpenTarget, background = false): Tab | null {
   const existing = liveTab(target)
   if (existing) {
+    if (!existing.logicalId || !target.logicalId || existing.logicalId === target.logicalId) existing.at = activity(target, existing.at)
     if (target.projectCwd) existing.sessionProjectCwd = target.projectCwd
     if (background) {
       if (existing.phase === 'parked' && target.session) {
@@ -516,6 +521,7 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
 // A provisional handle may acquire an ID with a parked view or saved input.
 function identify(tab: Tab, logicalId: string) {
   if (tab.logicalId === logicalId) return
+  if (tab.logicalId) tab.at = 0
   const parked = !tab.logicalId ? tabByLogicalId(logicalId) : undefined
   const saved = parked ?? (!tab.logicalId && takeSaved(stash.drafts, identity({ logicalId })))
   if (saved && (!parked || (parked.phase === 'parked' && !hasUnresolvedInput(parked)))) {
@@ -525,6 +531,7 @@ function identify(tab: Tab, logicalId: string) {
     }
     tab.staged = { ...saved.staged, ...tab.staged }
     if (parked) {
+      tab.at = Math.max(tab.at || 0, parked.at || 0)
       tab.file ||= parked.file
       tab.source ||= parked.source
       tab.listTitle ||= parked.listTitle
@@ -651,7 +658,7 @@ const summaryBySession = (id: string) => (id ? sessions.tabs.find(tab => tab.sum
 
 export function tabTime(tab: Tab) {
   const live = tabLive(tab)
-  return activity(live) || activity(tab.snapshot?.meta) || tab.at || 0
+  return Math.max(activity(live), activity(tab.snapshot?.meta), tab.at || 0)
 }
 
 /** Carry only the selected view, unfinished work and unread completions
@@ -681,7 +688,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
   // Resolve names for both existing and newly discovered background rows
   // against this daemon's projects, not the next foreground workspace.
   const projects = daemon.projects.map(({ name, cwd }) => ({ name, cwd }))
-  return shallowReactive({ info, projects, rows, viewed })
+  return shallowReactive({ info, projects, rows, viewed, inbox: inbox.value, skew: daemon.skew })
 }
 
 /** held: a view that must stay subscribed while it is in the background. */
@@ -924,7 +931,7 @@ async function reopen(tab: Tab): Promise<void> {
     cur.session = handle
     cur.logicalId = v.session.logicalId
     cur.importingFile = false
-    cur.at = activity(v.session) || cur.at
+    cur.at = activity(v.session, cur.at)
     cur.file = v.session.file || ''
     if (v.session.cwd) cur.cwd = v.session.cwd
     if (v.session.projectCwd) cur.sessionProjectCwd = v.session.projectCwd
@@ -1013,6 +1020,27 @@ export function reconcileNativeEchoes(tab: Tab, snap: Snapshot) {
   }
 }
 
+// A settled reply can precede discovery's next modified time. Don't date
+// an older reply when the latest prompt has no answer.
+function replyTime(snap: Snapshot): number {
+  const m = snap.meta
+  const w = m?.working
+  if (!w?.present || w.active || w.lineOnly || m.error || m.status === 'error' || m.phase === Phases.Failed) return 0
+  const ended = timeOf(w.ended)
+  if (!ended) return 0
+  for (let i = snap.items.length - 1; i >= 0; i--) {
+    const item = snap.items[i]
+    if (item.role === 'user' || item.error) break
+    if (item.role === 'assistant' && (item.text?.trim() || item.images?.length || item.deferredBytes)) return ended
+  }
+  return 0
+}
+
+// A second viewport can apply the same delta to its own expanded history.
+// Never retain previous snapshots or expose patches after a new baseline.
+const appliedPatches = new WeakMap<Snapshot, Patch>()
+export function snapshotPatch(snap: Snapshot) { return appliedPatches.get(snap) }
+
 function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   const previous = tab.snapshot?.meta
   // Re-granting the same action after a denial must not revive an in-flight
@@ -1027,6 +1055,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     }
   }
   if (tab.snapshot?.items !== snap.items) reconcileNativeEchoes(tab, snap)
+  if (patch) appliedPatches.set(snap, patch)
   tab.snapshot = markRaw(snap)
   if (m?.logicalId) {
     identify(tab, m.logicalId)
@@ -1040,6 +1069,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
     }
     tab.file = m.file || ''
   } else if (m?.file) tab.file = m.file
+  tab.at = Math.max(tabTime(tab), replyTime(snap))
   if (tab.isolated && identity(tab)) tab.isolated = undefined
   if (m?.cwd) tab.cwd = m.cwd
   if (m?.projectCwd) tab.sessionProjectCwd = m.projectCwd
@@ -1049,7 +1079,10 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   // Only transitions on a live subscription mark a background tab unread.
   // The first snapshot after (re)subscribing establishes a new baseline.
   if (patch && sessions.activeId !== tab.id &&
-      ((previous?.working?.active && !working) || (!previous?.dialogs?.length && waiting))) tab.unread = true
+      ((previous?.working?.active && !working) || (!previous?.dialogs?.length && waiting))) {
+    tab.unread = true
+    r.inboxOnly = false
+  }
   const calm = !working && !waiting && !m?.busy && !m?.compacting
   if (!calm) r.calmSince = 0
   else if (!r.calmSince) {
@@ -1545,6 +1578,7 @@ function restore(info: DaemonInfo): void {
     if (host && list) {
       host.list = undefined
       checkInstance(list, info)
+      inbox.value = list.inbox
       for (const row of list.rows) {
         const viewed = workKey(row) === list.viewed
         // Reopen saved identities, never a stale background handle. A
@@ -1557,6 +1591,7 @@ function restore(info: DaemonInfo): void {
         }, takeSaved(stash.drafts, identity(row)))
         if (viewed) {
           sessions.activeId = tab.id
+          if (list.explicit) rt(tab).seenAt = 0
           tab.unread = false
         }
       }
@@ -1586,6 +1621,30 @@ export const installSessionStore = once(() => {
     cleanup(() => { current = false; clearTimeout(timer) })
   })
 
+  // The first snapshot on automatic restoration establishes a baseline.
+  // Only opening a full conversation explicitly, or seeing a new result
+  // while there, may consume it. Previews never activate the tab.
+  function acknowledge() {
+    const tab = activeTab.value
+    if (!tab || tab.phase !== 'ready' || !tab.logicalId || !tab.snapshot || !initialLive.value ||
+        !isOpen() || (typeof document !== 'undefined' && document.hidden)) return
+    const result = inbox.value?.items.find(item => item.logicalId === tab.logicalId)
+    const r = rt(tab)
+    const settled = result?.kind === 'unread' || result?.kind === 'error'
+    // Read results are omitted, so an empty snapshot cannot grant permission
+    // to consume a future reappearance (another client's manual unread).
+    if (!result) {
+      if (inbox.value && r.seenAt === 0) r.seenAt = undefined
+      return
+    }
+    if (r.seenAt === undefined) r.seenAt = settled ? result.at : 0
+    // Manual unread rotates the token but does not create a new result.
+    if (!settled || !result.version || r.seenAt === result.at) return
+    r.seenAt = result.at
+    void call(Methods.InboxMark, { logicalId: tab.logicalId, version: result.version, read: true }).catch(() => {})
+  }
+  watch([activeTab, () => activeTab.value?.phase, inbox, initialLive], acknowledge)
+
   // Wait for the initial live handles and restored drafts. Follow later transitions
   // too: work may start in another client while this page stays open.
   watch(() => daemon.info && initialLive.value && daemon.live, (list) => {
@@ -1613,15 +1672,16 @@ export const installSessionStore = once(() => {
         }
         identify(tab, s.logicalId)
       }
+      tab.at = activity(s, tab.at)
       if (!tab.summary) continue
       if (s && isLiveWork(s)) {
         tab.summary = s
         tab.file = s.file || tab.file
-        tab.at = activity(s) || tab.at
       } else if (identity(tab)) {
         tab.listTitle = liveTitle(s) || liveTitle(tab.summary) || tab.listTitle
         tab.summary = undefined
         tab.unread = true
+        rt(tab).inboxOnly = false
       } else removeTab(tab.id)
     }
     let slots = MAX_BACKGROUND - sessions.tabs.filter(tab => tab.id !== sessions.activeId && tab.session).length
@@ -1638,6 +1698,16 @@ export const installSessionStore = once(() => {
       const needsWindow = !tab?.session
       const opened = openSession(s, true)
       if (needsWindow && opened?.session) slots--
+    }
+    if (inbox.value) {
+      const unread = new Set(inbox.value.items.filter(i => i.kind === 'unread' || i.kind === 'error').map(i => i.logicalId))
+      for (const tab of sessions.tabs) {
+        // A different client can read the shared result before this page
+        // views the completed run. Preserve the sidebar's local checkmark.
+        if (!tab.logicalId || (tab.unread && !rt(tab).inboxOnly)) continue
+        tab.unread = tab.id !== sessions.activeId && unread.has(tab.logicalId)
+        rt(tab).inboxOnly = tab.unread
+      }
     }
     queueSweep() // the final idle live update may arrive after the last patch
   })
@@ -1713,7 +1783,10 @@ export const installSessionStore = once(() => {
   )
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) queueSweep()
+      if (!document.hidden) {
+        acknowledge()
+        queueSweep()
+      }
     })
   }
 

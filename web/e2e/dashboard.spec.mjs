@@ -47,6 +47,8 @@ test('Home shows live history without a composer; drafts and conversations do no
   const tip = page.getByTestId('heatmap-tooltip')
   await tip.waitFor()
   assert.match(await tip.innerText(), new RegExp(day + '.*turn'))
+  await heatmap.getByText('Mon', { exact: true }).hover()
+  await tip.waitFor({ state: 'hidden', timeout: 2000 })
   assert.ok((await columns(page)) >= 2, 'wide screens use several columns')
   const desktop = await shot(page, 'dashboard-desktop-light')
 

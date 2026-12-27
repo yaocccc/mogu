@@ -313,7 +313,7 @@ func (l *routeLive) reserveNative(prefix, native []session.Item) {
 // Request streams may omit prompts and truncate or revise their answers.
 // Match the submitted prompt in native order, not a text suffix or a leaf
 // from a different turn. This is display coverage only, never a receipt.
-func (l *routeLive) requestCoverage(items []session.Item) (covered int, gaps map[int][]session.Item) {
+func (l *routeLive) requestCoverage(items []session.Item, result *inboxTurn) (covered int, gaps map[int][]session.Item) {
 	rows := l.frame.Items
 	i := 0
 	for j := range l.parts {
@@ -345,6 +345,9 @@ func (l *routeLive) requestCoverage(items []session.Item) (covered int, gaps map
 		for i < len(items) && items[i].Role != "user" {
 			answered = answered || items[i].Role == "assistant" && items[i].Text != ""
 			i++
+		}
+		if answered && result != nil && part[0].Role == "user" && part[0].OperationID == result.op {
+			result.confirmRequestAnswer(items[i-1])
 		}
 		if !answered {
 			if i == len(items) {
@@ -490,7 +493,11 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	var gaps map[int][]session.Item
 	if request {
 		var covered int
-		covered, gaps = s.live.requestCoverage(data.Items)
+		prior := h.inboxTurn.settled
+		covered, gaps = s.live.requestCoverage(data.Items, &h.inboxTurn)
+		if h.inboxTurn.settled != prior {
+			h.s.refreshInbox(h.logicalID, h.inboxTurn.op, h.inboxTurn.settled)
+		}
 		s.live.reserveNative(items, data.Items)
 		s.live.rebase(covered, data.MessageCount+len(gaps))
 		h.routes.live = s.live.routeLive

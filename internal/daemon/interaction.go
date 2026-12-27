@@ -90,6 +90,7 @@ type routeDialog struct {
 	question         string
 	internal         bool
 	phase            dialogPhase
+	presented        bool // visible at least once, independent of notification policy
 	notified         bool // approval notification already sent for this occurrence
 }
 
@@ -233,7 +234,7 @@ func (s *sessionInteraction) receive(w *execution.Session, ev driver.Event, acti
 }
 
 func (s *sessionInteraction) show(r *routeDialog, phase dialogPhase) {
-	r.phase = phase
+	r.phase, r.presented = phase, true
 	s.visible = append(s.visible, r.view)
 }
 

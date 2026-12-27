@@ -59,6 +59,18 @@ func newTurnProjector(op, text string, images []view.Image) turnProjector {
 	return p
 }
 
+// Called under binding.mu at the ordered reply boundary. A tool or a
+// thought-only row at the tail invalidates pre-tool commentary.
+func (r *promptState) freeze(p *turnProjector) {
+	r.emitted = p.emitted
+	if len(p.items) != 0 {
+		last := p.items[len(p.items)-1]
+		if last.Role == "assistant" && !last.Error && last.ToolID == "" {
+			r.answer = last.Text
+		}
+	}
+}
+
 func (p *turnProjector) frame() *driver.LiveFrame {
 	if len(p.items) < p.outputIdx {
 		return nil

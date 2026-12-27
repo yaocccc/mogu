@@ -63,6 +63,9 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if l.fullSide || m.inSide(v.X) {
 		return m.sidebarClick(v.X, v.Y)
 	}
+	if m.board.open {
+		return m.inboxMouse(v, 0)
+	}
 	if cmd, ok := m.inspectorClick(v); ok {
 		return cmd
 	}
@@ -247,6 +250,9 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		}
 		return nil
 	}
+	if m.board.open && !m.lay.fullSide && !m.inSide(v.X) {
+		return m.inboxMouse(v, delta)
+	}
 	if m.inspectorWheel(v.X, v.Y, delta) {
 		return nil
 	}
@@ -256,7 +262,11 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		return cmd
 	}
 	if t := m.cur; m.lay.editorTop > 0 && v.Y >= m.lay.editorTop {
+		row, col := t.editor.Area.Line(), t.editor.Area.Column()
 		t.editor.Scroll(delta)
+		if t.comp.kind != 0 && (row != t.editor.Area.Line() || col != t.editor.Area.Column()) {
+			return m.updateCompletion(t)
+		}
 		return nil
 	}
 	return m.scrollTranscript(delta)

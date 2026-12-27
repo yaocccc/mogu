@@ -190,9 +190,9 @@ func TestRouteLiveTailLargePromptImage(t *testing.T) {
 		require.That(t, len(got[0].Images) == 0 && got[0].Text != "" && (prompt == "" || got[0].Text == prompt), "missing prompt text")
 		require.That(t, len(rows[0].Images) == 1 && rows[0].Text == prompt, "changed input frame")
 		require.That(t, l.current().bytes == liveItemBytes(got[0])+liveItemBytes(got[1]) && l.current().bytes <= liveTailBytes)
-		covered, _ := l.requestCoverage(rows[:1])
+		covered, _ := l.requestCoverage(rows[:1], nil)
 		require.That(t, covered == 1, "native prompt did not match")
-		covered, _ = l.requestCoverage(rows[1:])
+		covered, _ = l.requestCoverage(rows[1:], nil)
 		require.That(t, covered == 2, "native reply did not match")
 	}
 }

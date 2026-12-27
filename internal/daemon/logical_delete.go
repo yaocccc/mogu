@@ -52,6 +52,7 @@ func deletionIncomplete(err error) bool {
 
 // Only a completed physical deletion authorizes the optional Git operation.
 func (s *Server) finishSessionDelete(requested string, row catalog.Logical, physical bool) any {
+	s.refreshInbox(row.ID, "", "")
 	if requested == "" {
 		return nil
 	}

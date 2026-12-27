@@ -1,7 +1,7 @@
 import { shallowReactive } from 'vue'
 import { knownSummaryTitle } from '@/lib/format'
-import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo, type SessionsListResult } from '@/protocol/types'
-import { ownerBackendOf, sameDaemonInstance } from './daemon'
+import { Phases, Statuses, type DaemonInfo, type InboxItem, type InboxMarkParams, type InboxSnapshot, type ProjectRef, type SessionInfo, type SessionsListResult } from '@/protocol/types'
+import { inboxSnapshot, ownerBackendOf, sameDaemonInstance } from './daemon'
 import { identity } from './routes'
 import type { DaemonStatus } from './daemons'
 
@@ -26,6 +26,9 @@ export interface ParkedList {
   projects: ProjectRef[]
   rows: ParkedRow[]
   viewed: string
+  explicit?: boolean // restoring an explicit full-chat click rather than the last view
+  inbox?: InboxSnapshot
+  skew?: number
 }
 
 interface ActiveHost {
@@ -35,6 +38,7 @@ interface ActiveHost {
   working: number
   waiting: number
   stop?: () => void
+  mark?: (params: InboxMarkParams) => Promise<InboxItem>
   loadProjects?: () => void
 }
 
@@ -51,8 +55,10 @@ export function liveTitle(s?: SessionInfo | null): string {
   return [s?.name, s?.title].find(text => text && text !== 'New session' && text !== s?.logicalId && text !== s?.nativeId && text !== s?.session) || ''
 }
 
-export function activity(s?: { modified?: number; workingStartedAt?: number } | null) {
-  return s?.modified || s?.workingStartedAt || 0
+// Discovery and handle updates can arrive in either order. A run start
+// alone is not evidence of a new message.
+export function activity(s?: { modified?: number } | null, known = 0) {
+  return Math.max(known, s?.modified || 0)
 }
 
 export function checkInstance(list: ParkedList, info: DaemonInfo) {
@@ -62,6 +68,13 @@ export function checkInstance(list: ParkedList, info: DaemonInfo) {
   }
   // Never resolve an old handle against a restarted daemon.
   list.info = info
+  if (list.inbox) {
+    // Keep the last durable statuses until the new process supplies a
+    // replacement, but never expose handles or mark tokens across restarts.
+    list.inbox = { items: list.inbox.items.filter(i => i.logicalId).map(i => ({
+      ...i, session: undefined, version: undefined,
+    })) }
+  }
   list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined }))
   if (list.viewed.startsWith('handle:')) list.viewed = ''
 }
@@ -99,14 +112,15 @@ export async function refreshParkedTitles(list: ParkedList, query: TitleLookup, 
       if (!summary) return row
       const title = knownSummaryTitle(summary)
       return { ...row, source: summary.source || row.source, projectCwd: summary.projectCwd || row.projectCwd,
-        at: activity(summary) || row.at, title, titlePending: !title && (!result.complete || result.titlesPending) }
+        at: activity(summary, row.at), title, titlePending: !title && (!result.complete || result.titlesPending) }
     })
   }
 }
 
 /** Follow the host's live order. Only the last selection and unread completions
  * need to survive when a saved session leaves the feed. */
-export function updateParked(list: ParkedList, live: SessionInfo[]) {
+export function updateParked(list: ParkedList, live: SessionInfo[], inbox?: InboxSnapshot) {
+  list.inbox = inboxSnapshot(list.inbox, inbox)
   const previous = new Map(list.rows.map(row => [workKey(row), row]))
   const rows: ParkedRow[] = []
   const current = new Map(live.map(s => [workKey(s), s]))
@@ -126,7 +140,7 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
       logicalId: s.logicalId, file: s.file || row?.file || '',
       source: ownerBackendOf(s) || row?.source || undefined,
       session: s.session, cwd: s.cwd || row?.cwd || '', projectCwd: s.projectCwd || row?.projectCwd,
-      title, status: workStatus(s), at: activity(s) || row?.at,
+      title, status: workStatus(s), at: activity(s, row?.at),
       titlePending: working ? undefined : !title && !!s.logicalId && (row?.titlePending ?? true),
       live: !identity(s) || working ? s : undefined, unread,
     })

@@ -207,7 +207,7 @@ func TestMeterFooterPopoverModes(t *testing.T) {
 	clickAt(t, m, x, y)
 	// An outside click dismisses the frame but still reaches the selector.
 	_, daemon, _, _ := footerCells(t, m)
-	clickAt(t, m, daemon, y)
+	clickAt(t, m, daemon, 0)
 	require.That(t, m.top() != nil && m.top().tag == "daemon" && !m.usageHover.on)
 	press(t, m, key(tea.KeyEscape))
 

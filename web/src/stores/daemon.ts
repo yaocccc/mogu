@@ -3,7 +3,7 @@ import { oneLine } from '@/lib/format'
 import { once } from '@/lib/once'
 import { patchDaemonPluginInfo } from '@/protocol/client'
 import { Events, Methods } from '@/protocol/types'
-import type { BackendIdentity, DaemonInfo, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
+import type { BackendIdentity, DaemonInfo, InboxSnapshot, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo, SessionsLive } from '@/protocol/types'
 import { call, connection, onEvent, onReady, onReset } from './connection'
 
 /**
@@ -104,9 +104,27 @@ export const wasPluginCommand = (name: string) => previousPluginNames.has(name)
 
 // Keep the first snapshot distinct from later replacements, even an empty one.
 export const initialLive = shallowRef<SessionInfo[] | null>(null)
+// The two projections come from the same frame and share the same
+// push-before-reply and connection-generation fences.
+export const inbox = shallowRef<InboxSnapshot>()
+
+// Session metadata can change without a board change. Keep unchanged
+// snapshots stable so list sorting and the selected preview don't rerun.
+export function inboxSnapshot(prev?: InboxSnapshot, next?: InboxSnapshot) {
+  if (!prev || !next || prev.items.length !== next.items.length) return next
+  for (let i = 0; i < next.items.length; i++) {
+    const a = prev.items[i], b = next.items[i]
+    if (a.logicalId !== b.logicalId || a.session !== b.session || a.kind !== b.kind || a.at !== b.at ||
+      a.version !== b.version || a.read !== b.read || a.readOnly !== b.readOnly || a.summary !== b.summary ||
+      a.title !== b.title || a.cwd !== b.cwd || a.projectCwd !== b.projectCwd || a.backendId !== b.backendId) return next
+  }
+  return prev
+}
+
 let liveVersion = 0
-function applyLive(list: SessionInfo[]) {
+function applyLive({ sessions: list = [], inbox: board }: SessionsLive) {
   liveVersion++
+  inbox.value = inboxSnapshot(inbox.value, board)
   daemon.live = list
   daemon.loadingLive = false
   initialLive.value ??= list
@@ -118,7 +136,7 @@ export async function refreshLive(): Promise<void> {
   daemon.loadingLive = initialLive.value === null
   try {
     const v = await call(Methods.SessionsLive)
-    if (version === liveVersion && gen === connection.generation && connection.state === 'open') applyLive(v.sessions ?? [])
+    if (version === liveVersion && gen === connection.generation && connection.state === 'open') applyLive(v)
   } catch {
     /* the next sessions.live event replaces it */
   } finally {
@@ -179,6 +197,7 @@ export const installDaemonStore = once(() => {
     daemon.info = null
     daemon.skew = 0
     daemon.live = []
+    inbox.value = undefined
     daemon.loadingLive = false
     initialLive.value = null
     daemon.projects = []
@@ -197,7 +216,7 @@ export const installDaemonStore = once(() => {
   onEvent(Events.PluginSidebarChanged, (v) => {
     if (connection.state === 'open' && daemon.info) patchDaemonPluginInfo(daemon.info, Events.PluginSidebarChanged, v)
   })
-  onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
+  onEvent(Events.SessionsLive, applyLive)
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))
   onEvent(Events.SessionsChanged, () => { daemon.historyVersion++ })
 })

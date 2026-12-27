@@ -51,7 +51,11 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 	}
 	h := s.openTargetHandle(id, v.File)
 	if h == nil {
-		return s.index.Rename(ctx, id, name)
+		if err := s.index.Rename(ctx, id, name); err != nil {
+			return err
+		}
+		s.refreshInbox(id, "", "")
+		return nil
 	}
 	// Order the index write and its projection together with native name events.
 	err, ok := askActor(s.ctx, h, func() error {
@@ -70,6 +74,7 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 		h.routes.aliased = true
 		h.state.Name = name
 		h.publish()
+		s.refreshInbox(id, "", "")
 		return nil
 	})
 	if !ok {

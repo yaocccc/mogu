@@ -52,7 +52,7 @@ func TestAcceptedIndexWriteFence(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/start") == 1, "unexpected send")
 }
 func TestReconcileCodexRestart(t *testing.T) {
-	for _, mode := range []string{"completed", "missing", "ack_first", "cleanup_pending_submit"} {
+	for _, mode := range []string{"completed", "failed", "missing", "ack_first", "cleanup_pending_submit"} {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := discoveredCodex(t, e)
@@ -75,9 +75,44 @@ func TestReconcileCodexRestart(t *testing.T) {
 				row["turns"] = row["turns"].([]any)[:1] // another completed turn is not evidence
 				writeJSON(t, path, row)
 			}
-			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
+			if mode == "failed" {
+				// A later completed turn must not stand in for our failed receipt.
+				turns := row["turns"].([]any)
+				turns[1].(map[string]any)["status"] = "failed"
+				row["turns"] = append(turns, map[string]any{"id": "later", "status": "completed", "itemsView": "full", "items": []any{}})
+				writeJSON(t, path, row)
+			}
+			resumes, reads := e.cxCount(t, "thread/resume"), e.cxCount(t, "thread/read")
+			cfg := filepath.Join(e.cxHome, "fixture.json")
+			unavailable := mode == "ack_first" || mode == "cleanup_pending_submit"
+			if unavailable {
+				// These cases require an unresolved receipt at first client action.
+				// Keep the native read unavailable across the one startup probe.
+				writeJSON(t, cfg, map[string]any{"unavailable": []string{"thread/read"}})
+			} else {
+				writeJSON(t, cfg, map[string]any{})
+			}
 			e.fixture, e.stop = recoveryDaemon(t, e.cfg)
 			e.w = recoveryPeer(t, e.fixture)
+			if unavailable {
+				waitFor(t, 3*time.Second, "cold receipt probe", func() bool { return e.cxCount(t, "thread/read") > reads })
+				require.That(t, len(inboxItems(e.w)) == 0 && e.op("tail").Reason == "terminal_unknown")
+				writeJSON(t, cfg, map[string]any{})
+			}
+			if mode == "completed" || mode == "failed" {
+				// An observer has no handle and must discover this result without
+				// first knowing which conversation to open.
+				kind := map[string]string{"completed": "unread", "failed": "error"}[mode]
+				live := callResult[proto.SessionsLive](e.w, proto.MethodSessionsLive, nil)
+				if live.Inbox != nil && len(live.Inbox.Items) == 0 {
+					live = readWireEvent[proto.SessionsLive](e.w, proto.EventSessionsLive)
+				}
+				require.That(t, len(live.Sessions) == 0 && live.Inbox != nil && len(live.Inbox.Items) == 1, live)
+				item := live.Inbox.Items[0]
+				require.That(t, item.Kind == kind, item)
+				require.That(t, item.LogicalID == m.LogicalID && item.Session == "" && item.Version != "", item)
+				require.That(t, e.op("tail").State == mode && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "thread/resume") == resumes)
+			}
 			if mode == "ack_first" {
 				e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"}, nil)
 			}
@@ -95,6 +130,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 				e.await(t, "tail", "completed")
 			}
 			if mode == "missing" {
+				require.That(t, len(inboxItems(e.w)) == 0, "unknown receipt was advertised as a result")
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 				checkReconcileBlocked(t, e, h)
 				ackAndWaitForWritable(t, e, h)
@@ -119,12 +155,12 @@ func ackAndWaitForWritable(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
 	ack := callResult[proto.OperationStatus](e.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
 	require.That(t, ack.State == "acknowledged", ack)
-	waitForAcknowledgedRelease(t, e, h)
+	waitForAcknowledgedRelease(t, e, h, false)
 }
-func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string) {
+func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string, reopen bool) {
 	t.Helper()
-	// Repeated acknowledgement can trigger another idle probe if the
-	// previous one raced cleanup. Polling with submit would risk dispatch.
+	// Acknowledgement replay is read-only. When cleanup fenced the original
+	// probe, reopening can request a fresh one without risking a submit.
 	idx, err := catalog.Open(e.cfg.StateDir, backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
@@ -135,6 +171,10 @@ func waitForAcknowledgedRelease(t *testing.T, e edgeFixture, h string) {
 		if err != nil {
 			ack := callResult[proto.OperationStatus](e.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "tail"})
 			require.That(t, ack.State == "acknowledged", ack)
+			if reopen {
+				opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logical})
+				require.That(t, opened.Session.Session == h, opened.Session)
+			}
 		}
 		return err == nil
 	})
@@ -192,7 +232,7 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 				require.That(t, op.State == "acknowledged" && op.NativeReceipt == "", op)
 				checkReconcileBlocked(t, e, h)
 				release()
-				waitForAcknowledgedRelease(t, e, h)
+				waitForAcknowledgedRelease(t, e, h, true)
 			} else {
 				require.That(t, op.State == "unknown" && op.NativeReceipt == "", op)
 				checkReconcileBlocked(t, e, h)

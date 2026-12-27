@@ -177,8 +177,11 @@ func (h *handle) watchRoute(w *execution.Session) {
 				unkeyed := ev.TurnID == "" && policy.UnkeyedTurns
 				_, unkeyedEarlyEnded := r.earlyEnd[""]
 				unkeyedSettling := r.settle != nil || policy.UnkeyedTurns && unkeyedEarlyEnded
-				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
-					n.observe(ev)
+				if !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
+					h.inboxTurn.observe(ev, policy.UnkeyedTurns)
+					if r.notice != nil {
+						r.notice.observe(ev)
+					}
 				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
 					ev.Kind == driver.StateUpdated && ev.State != nil && ev.State.Compacting != nil {
@@ -255,6 +258,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 						h.publishStreamItem(i, v)
 					}
 				case driver.BindingExited, driver.BindingError:
+					h.writerLost()
 					h.stopLiveDisplay(ev.Kind == driver.BindingExited)
 					h.dropRouteDialogs(w)
 					h.interruptRouteOperations()
@@ -266,6 +270,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 		}
 		h.post(func() {
 			if h.routes.acceptsEvent(w, w.Source()) {
+				h.writerLost()
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 				_ = h.interruptRouteOperations()

@@ -251,6 +251,14 @@ Use a distinct ID for each scope.
 
 Global events keep these lists fresh without polling: `sessions.live` (full replacement), `sessions.changed` (history changed; call `sessions.list` again) and `projects.changed` (full replacement).
 
+#### Inbox
+
+The `sessions.live` response and replacement event can also carry `inbox: {items: InboxItem[]}`. This is a separate replacement snapshot, not a delta or a subscription: an empty array clears it. An absent projection does not indicate zero tasks. Keep the normal live list separate. Key by daemon and `logicalId`, or, for a handle only, by daemon instance and `session`. A settled result can outlive its writer: open by logical ID. Subscribe only to a selected conversation for its transcript and actionable dialogs.
+
+- Each visible task has `title`, `cwd`, `kind` and `at` (daemon Unix ms, zero if unknown). Optional fields: `logicalId`, `session`, `projectCwd`, `backendId`, `readOnly`, `summary`, `version`, `read`. A pending request (`waiting`, request time) or active turn (`working`, start time) takes precedence over a failure (`error`) or unreviewed reply (`unread`), both timed at settlement. A short summary is optional and not a transcript or a dialog identifier. Summary text is not stored in the catalog.
+- `inbox.mark` takes `{logicalId, version, read}` for a settled result and returns the updated `InboxItem`. Use the opaque version from the snapshot or last reply. A read result disappears from snapshots; retain the reply with `read: true` and its new version for undo. On `conflict`, refresh rather than retrying against a newer result. Reading a preview or subscribing does not change read state and marking cannot resolve a request.
+- Read state and result identity survive a restart. At startup, the daemon checks up to 64 recent outstanding receipts once, read-only, publishing only exact completed or failed outcomes. Without proof, a missing writer is not a result; ordinary session reconciliation may resolve it later.
+
 #### Git worktrees
 
 `worktrees.list {cwd}` checks only the given absolute directory on the daemon host, resolving symlinks but never searching parents. Outside a checkout root (including ordinary subdirectories and bare repositories), it returns `{"worktrees":[]}`. Otherwise it returns `{worktrees,defaultDir?}`, skipping bare, prunable and missing entries. **The selected checkout comes first**, even when linked. Each row is `{cwd,branch?,head?}`: resolved absolute path, short branch name (absent for detached HEAD) and commit hash (absent before the first commit). `defaultDir` points to `worktrees/` in the daemon state directory (normally `~/.config/mogu/worktrees`). Listing does not create it. Without a configured state directory, the daemon omits `defaultDir` and requires an explicit `path` for creation. More than 256 other checkouts is an error, not a truncated list.
@@ -660,7 +668,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | Section | Methods |
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
-| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`), `sessions.dirs` |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`), `sessions.dirs`, [`inbox.mark`](#inbox) |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`removeWorktree`, `worktreeRemoved`), `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |

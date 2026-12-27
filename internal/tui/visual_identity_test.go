@@ -93,12 +93,12 @@ func TestTUISessionVisualIdentityScopingAndOwnership(t *testing.T) {
 
 	// 5. Recent sessions on the current daemon also resolve Short by Source.
 	m.recent = []proto.SessionSummary{
+		{LogicalID: "log-pi", Name: "Pi using Claude model"}, {LogicalID: "log-old", Name: "Archived engine task"},
 		{LogicalID: "rec-1", Source: "shared", Name: "Recent Pi item", Cwd: m.opts.Cwd, Modified: 2000},
 		{LogicalID: "rec-2", Source: "codex-work", Name: "Recent Codex item", Cwd: m.opts.Cwd, Modified: 1000},
 	}
 
-	ctx, choices, layout := m.sidebarLayout(30)
-	rows := m.sessionRows(choices, layout)
+	rows := sessionLines(m)
 	byTitle := map[string]render.SessionRow{}
 	for _, r := range rows {
 		byTitle[r.Name] = r
@@ -108,7 +108,7 @@ func TestTUISessionVisualIdentityScopingAndOwnership(t *testing.T) {
 	require.That(t, byTitle["Archived engine task"].Short == "", byTitle["Archived engine task"])
 	require.That(t, byTitle["Remote shared-id task"].Short == "R9", byTitle["Remote shared-id task"])
 
-	require.That(t, len(ctx.HistoryMeta) == 2 && ctx.HistoryMeta[0].Short == "π" && ctx.HistoryMeta[1].Short == "C1", ctx.HistoryMeta)
+	require.That(t, byTitle["Recent Pi item"].Short == "π" && byTitle["Recent Codex item"].Short == "C1", rows)
 
 	// 6. Resume picker row renders Short without modifying label text.
 	resRow := ansi.Strip(m.resumeRow(option{label: "Recent Codex item", short: "C1", detail: "mogu", meta: "2m"}, 50, false, 2))
@@ -157,8 +157,7 @@ func TestTUIVisitedRemoteWatchClearsStaleBackendIdentityOnReconnect(t *testing.T
 	m.parked[url] = s
 
 	rowShort := func(title string) string {
-		_, choices, layout := m.sidebarLayout(30)
-		for _, r := range m.sessionRows(choices, layout) {
+		for _, r := range sessionLines(m) {
 			if r.Name == title {
 				return r.Short
 			}

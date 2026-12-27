@@ -51,6 +51,8 @@ type Options struct {
 	DashboardWelcome *string
 	// HiddenPluginSidebar holds this client's hidden sidebar card IDs.
 	HiddenPluginSidebar []string
+	SidebarByProject    bool
+	ExpandedProjects    []string
 	// LocalCwd is the client's own working directory when it talks to a
 	// daemon by address without --cwd. It is only a hint: a registered
 	// project containing it is selected; it is never used as a directory
@@ -83,6 +85,7 @@ type Model struct {
 	daemonScope // foreground daemon state (parked as a whole on switch)
 	ctx         context.Context
 	dial        Dialer
+	board       inboxPage
 	conn        *client.Client
 	opts        Options
 
@@ -300,7 +303,7 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 			return true, 500 * time.Millisecond
 		}
 	}
-	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+	if !m.board.open && t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
 		return true, frameEvery
 	}
 	if d := t.deferred; d != nil && !d.due.IsZero() {
@@ -348,8 +351,10 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	m.settleThemePreview()
 	m.syncInspector()
 	m.syncSelection()
-	if p := m.top(); p != nil && p.tag == "inbox" {
-		m.syncInbox(p)
+	if m.board.open {
+		cmd = tea.Batch(cmd, m.syncInbox())
+	} else {
+		cmd = tea.Batch(cmd, m.inboxViewed())
 	}
 	m.usageValid()
 	if m.resizing() && !m.resizeValid() {
@@ -359,7 +364,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
+	if ok, cmd := m.board.preview.update(m, msg); ok {
+		return cmd
+	}
 	switch v := msg.(type) {
+	case inboxMarked:
+		return m.inboxMarkReady(v)
 	case tea.WindowSizeMsg:
 		m.closeUsage()
 		m.finishResize() // the widths are clamped afresh; a held divider is let go
@@ -470,6 +480,9 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case usageHoverMsg:
 		m.receiveUsageHover(v)
 	case tea.PasteMsg:
+		if m.board.open && !m.hasOverlay() {
+			return m.inboxPaste(v)
+		}
 		return m.paste(v.Content)
 	case clipboardRead:
 		return m.clipboardDone(v)

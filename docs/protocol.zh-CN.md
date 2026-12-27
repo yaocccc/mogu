@@ -251,6 +251,14 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 全局事件会让这些列表保持最新，无需轮询：`sessions.live`（整体替换）、`sessions.changed`（历史有变化，重新调用 `sessions.list`）和 `projects.changed`（整体替换）。
 
+#### 收件箱
+
+`sessions.live` 的响应和整体替换事件还可携带 `inbox: {items: InboxItem[]}`。它是独立的整体替换快照，不是增量或订阅；空数组表示清空，字段缺失不代表任务数为零。运行中会话列表仍按原语义处理。以 daemon 和 `logicalId` 标识任务；只有句柄时使用 daemon 实例和 `session`。已结算结果可能比写者存活更久，此时按逻辑 ID 打开。只为选中的会话订阅正文和可操作的对话框。
+
+- 每条可见任务都有 `title`、`cwd`、`kind` 和 `at`（daemon 时钟的 Unix 毫秒，未知为零）。可选字段：`logicalId`、`session`、`projectCwd`、`backendId`、`readOnly`、`summary`、`version`、`read`。待处理请求（`waiting`，请求时间）和运行中的轮次（`working`，开始时间）优先于异常（`error`）和待查看的回复（`unread`），后两者使用结算时间。短摘要可省略，不能作为对话正文或对话框标识。索引不保存摘要正文。
+- 对已结算的结果调用 `inbox.mark`，参数为 `{logicalId, version, read}`，返回更新后的 `InboxItem`。使用快照或上次响应中的不透明版本。已读结果不再进入快照；保留带有 `read: true` 和新版本的响应以便撤销。遇到 `conflict` 时刷新，不要对新结果自动重试。预览和订阅都不改变已读状态，标记已读也不会解决请求。
+- 结果标识和已读状态在重启后保留。启动时 daemon 对最近最多 64 条待核实的回执做一次只读检查，仅发布有确切证据的完成或失败结果。没有证据时不会把写者消失当作结果，后续正常会话对账仍可确认。
+
 #### Git 工作树
 
 `worktrees.list {cwd}` 只检查 daemon 主机上的指定绝对目录，解析符号链接但不向上查找。非 Git 工作树根目录（包括普通子目录、裸仓库）返回 `{"worktrees":[]}`。否则返回 `{worktrees,defaultDir?}`，跳过裸仓库、可清理或失效的记录。**指定的工作树排第一**，即使它是链接工作树。每项为 `{cwd,branch?,head?}`：实际绝对路径、短分支名（分离 HEAD 时省略）、提交哈希（首次提交前省略）。`defaultDir` 指向 daemon 状态目录下的 `worktrees/`（通常为 `~/.config/mogu/worktrees`）。列出工作树不会创建该目录。未配置状态目录时省略此字段，创建时必须指定 `path`。最多返回指定工作树和另外 256 个，超限报错，不截断。
@@ -660,7 +668,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | 章节 | 方法 |
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
-| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`）、`sessions.dirs` |
+| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`）、`sessions.dirs`、[`inbox.mark`](#收件箱) |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`removeWorktree`、`worktreeRemoved`）、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |

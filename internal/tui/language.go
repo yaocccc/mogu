@@ -30,6 +30,7 @@ func (m *Model) setLanguage(l i18n.Language) {
 		return
 	}
 	m.opts.Theme.Language = l
+	m.board.hosts = nil
 	m.invalidateViews()
 }
 

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,9 @@ import (
 // asynchronous results return through jobs, where the writer and epoch can
 // be checked without blocking the actor on a native operation.
 type handle struct {
+	dialogCount                               int
+	inboxTurn                                 inboxTurn
+	listedTask                                inboxActivity // guarded by Server.mu
 	snapshot                                  proto.Snapshot
 	routes                                    routeState
 	s                                         *Server
@@ -92,15 +96,16 @@ func (h *handle) refreshPresentation() {
 	refresh := h.refreshToolProjection()
 	h.schedulePresentationEvidence()
 	m := h.meta()
-	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
+	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo || !reflect.DeepEqual(h.snapshot.Meta.Dialogs, m.Dialogs)
 	p, changed := h.advanceSnapshot(&m, h.state.Items, refresh)
-	if !changed {
-		return
-	}
-	if infoChanged {
+	// A claimed dialog may resolve without another visible transcript patch.
+	if infoChanged || h.dialogCount != len(h.interaction.dialogs) {
+		h.dialogCount = len(h.interaction.dialogs)
 		h.s.update(h, m.SessionInfo)
 	}
-	h.emitProjectedPatch(p, refresh)
+	if changed {
+		h.emitProjectedPatch(p, refresh)
+	}
 }
 
 func newHandle(s *Server, file, cwd string) *handle {

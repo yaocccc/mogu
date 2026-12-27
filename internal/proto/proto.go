@@ -124,7 +124,8 @@ const (
 	MethodDaemonReload         = "daemon.reload"      // - -> ReloadResult
 	MethodDaemonShutdown       = "daemon.shutdown"    // - -> -   (graceful; stops all writers)
 
-	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
+	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions and Inbox)
+	MethodInboxMark      = "inbox.mark"      // InboxMarkParams -> InboxItem
 	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
 	MethodSessionsDirs   = "sessions.dirs"   // DirsParams -> DirsResult  (recent project directories)
 	MethodSessionsRename = "sessions.rename" // SessionsRenameParams -> - (open or closed session)
@@ -625,7 +626,35 @@ type SessionItemChunk struct {
 }
 
 type SessionsLive struct {
-	Sessions []SessionInfo `json:"sessions"` // in open order
+	Sessions []SessionInfo  `json:"sessions"` // in open order
+	Inbox    *InboxSnapshot `json:"inbox,omitempty"`
+}
+
+// Inbox is a replacement projection, never a list of subscriptions. A result
+// can outlive its writer; open those rows by logical ID, not by an old handle.
+type InboxSnapshot struct {
+	Items []InboxItem `json:"items"`
+}
+
+type InboxItem struct {
+	LogicalID  string `json:"logicalId,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Title      string `json:"title"`
+	Cwd        string `json:"cwd"`
+	ProjectCwd string `json:"projectCwd,omitempty"`
+	BackendID  string `json:"backendId,omitempty"`
+	Kind       string `json:"kind"` // waiting, error, unread, working
+	At         int64  `json:"at"`   // Unix ms: request, settlement, or start
+	Summary    string `json:"summary,omitempty"`
+	Version    string `json:"version,omitempty"` // opaque read-state CAS token for a settled result
+	Read       bool   `json:"read,omitempty"`    // only on the reply to inbox.mark
+	ReadOnly   bool   `json:"readOnly,omitempty"`
+}
+
+type InboxMarkParams struct {
+	LogicalID string `json:"logicalId"`
+	Version   string `json:"version"`
+	Read      bool   `json:"read"`
 }
 
 type SessionsListParams struct {

@@ -21,6 +21,7 @@ export const Methods = {
   DaemonReload: 'daemon.reload',
   DaemonShutdown: 'daemon.shutdown',
   SessionsLive: 'sessions.live',
+  InboxMark: 'inbox.mark',
   SessionsList: 'sessions.list',
   SessionsDirs: 'sessions.dirs',
   SessionsRename: 'sessions.rename',
@@ -429,6 +430,32 @@ export interface SessionItemChunk {
 
 export interface SessionsLive {
   sessions: SessionInfo[]
+  inbox?: InboxSnapshot
+}
+
+export interface InboxSnapshot {
+  items: InboxItem[]
+}
+
+export interface InboxItem {
+  logicalId?: string
+  session?: string
+  title: string
+  cwd: string
+  projectCwd?: string
+  backendId?: string
+  kind: string
+  at: number
+  summary?: string
+  version?: string
+  read?: boolean
+  readOnly?: boolean
+}
+
+export interface InboxMarkParams {
+  logicalId: string
+  version: string
+  read: boolean
 }
 
 export interface SessionsListParams {

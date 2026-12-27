@@ -157,7 +157,7 @@ func TestDaemonSwitchFailureAndBack(t *testing.T) {
 	retry := m.update(cmd()) // the immediate dial fails
 	got, err := config.LastDaemon()
 	require.Thatf(t, err == nil && got == keyA, "failed switch replaced last daemon: %q %v", got, err)
-	require.Thatf(t, retry != nil && m.conn == nil && m.link.switching && strings.Contains(m.toast.text, "Cannot connect"), "failure not reported: conn %v link %+v toast %q", m.conn, m.link, m.toast.text)
+	require.Thatf(t, retry != nil && m.conn == nil && m.link.switching && strings.Contains(m.toast.text, "Cannot connect") && strings.Contains(m.toast.text, "top-left menu"), "failure not reported: conn %v link %+v toast %q", m.conn, m.link, m.toast.text)
 	mustContain(t, m, "Connecting to")
 	m.openDaemonMenu()
 	_, _, rows := daemonBox(t, m)
@@ -242,7 +242,7 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	require.Thatf(t, m.conn == nil && m.link.authFailed && strings.Contains(m.toast.text, "pair again") && !strings.Contains(m.toast.text, switchCredential), "link %+v toast %q", m.link, m.toast.text)
 	saved, err := config.SavedDaemonToken(urlB)
 	require.That(t, err == nil && saved == switchCredential, "unauthenticated refusal cleared pairing")
-	mustContain(t, m, "pairing was refused")
+	mustContain(t, m, "pairing was refused", "top-left menu")
 	// The current card offers pairing again.
 	m.openDaemonMenu()
 	st := daemonState(t, m)

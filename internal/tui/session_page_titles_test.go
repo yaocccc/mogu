@@ -22,14 +22,14 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	}
 	serve("", true)
 	drain(t, m, m.history())
-	project := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
-	wantPages(t, d, project)
+	workspace := proto.SessionsListParams{}
+	wantPages(t, d, workspace)
 	mustContain(t, m, "加载标题中")
 	mustNotContain(t, m, "未命名会话", "Already named", "cold.jsonl")
-	ctx, layout := sideLayout(m)
-	require.That(t, len(m.sideEntries()) == 0 && len(ctx.History) == 1 && m.recent[0].LogicalID == "cold", ctx.History)
-	move(m, 3, layout.HistoryStart)
-	drain(t, m, m.sidebarClick(3, layout.HistoryStart))
+	_, layout := sideLayout(m)
+	require.That(t, len(sessionEntries(m)) == 0 && layout.HistoryCount == 3 && m.recent[0].LogicalID == "cold", layout)
+	move(m, 3, layout.HistoryStart+2)
+	drain(t, m, m.sidebarClick(3, layout.HistoryStart+2))
 	noQueuedRequest(t, d)
 
 	// An open tab may use this same page for its own title. Don't replace
@@ -40,7 +40,7 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	require.That(t, m.tabName(tab) == "Cached card", m.tabName(tab))
 	serve("Ready title", false)
 	drain(t, m, m.update(historyTick(t, m)))
-	wantRefresh(t, m, d)
+	wantRefresh(t, d)
 	mustContain(t, m, "Ready title", "Already named")
 	require.That(t, m.tabName(tab) == "Ready title", m.tabName(tab))
 	serve("", true)
@@ -49,7 +49,7 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	mustNotContain(t, m, "未命名会话", "加载标题中")
 	serve("", false)
 	drain(t, m, m.history())
-	wantPages(t, d, project, project)
+	wantPages(t, d, workspace, workspace)
 	mustContain(t, m, "未命名会话")
 }
 
@@ -57,34 +57,30 @@ func TestParkedWorkspaceWaitsForPageTitles(t *testing.T) {
 	m, _ := wideFixture(t)
 	s := &daemonScope{key: "parked", cwd: "/other"}
 	m.workspace = s
-	m.mergeRecent(s, "", proto.SessionsListResult{Next: "next", Sessions: []proto.SessionSummary{{LogicalID: "known", Name: "First page"}}})
+	m.mergeRecent(s, request{}, proto.SessionsListResult{Next: "next", Sessions: []proto.SessionSummary{{LogicalID: "known", Name: "First page"}}})
 	second := titlePage("", true)
 	second.Next = "third"
-	m.mergeRecent(s, "next", second)
-	ctx, _ := sideLayout(m)
-	require.That(t, len(ctx.History) == 1 && ctx.History[0] == "First page" && len(m.recent) == 0, ctx.History)
-	m.mergeRecent(s, "next", titlePage("Second page", false))
-	ctx, _ = sideLayout(m)
-	require.That(t, len(ctx.History) == 3 && ctx.History[0] == "Second page" && len(m.recent) == 0, ctx.History)
+	m.mergeRecent(s, request{cursor: "next"}, second)
+
+	require.That(t, len(sessionNames(m)) == 1 && sessionNames(m)[0] == "First page" && len(m.recent) == 0, sessionNames(m))
+	m.mergeRecent(s, request{cursor: "next"}, titlePage("Second page", false))
+
+	require.That(t, len(sessionNames(m)) == 3 && sessionNames(m)[0] == "Second page" && len(m.recent) == 0, sessionNames(m))
 }
 
 func TestResumeTitlesWaitForWholePage(t *testing.T) {
 	m, d := modelFixture(t)
+	// Resume All and the sidebar now read the same scope. Check the popup alone.
+	m.sideHidden = true
 	serve := func(title string, pending bool) {
-		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
-			q, _ := decode[proto.SessionsListParams](f.Params)
-			if q.ProjectCwd != "" { // Keep the separate sidebar out of the result.
-				return proto.SessionsListResult{}, nil
-			}
-			return titlePage(title, pending), nil
-		})
+		d.on(proto.MethodSessionsList, fixedReply(titlePage(title, pending), nil))
 	}
 	all := proto.SessionsListParams{}
 	refresh := func(title string, pending bool) {
 		t.Helper()
 		serve(title, pending)
 		drain(t, m, m.update(historyTick(t, m)))
-		wantRefresh(t, m, d, all)
+		wantRefresh(t, d, all)
 	}
 	serve("", true)
 	drain(t, m, m.openResume(true))
@@ -150,6 +146,6 @@ func TestResumeWaitsForAppendedTitles(t *testing.T) {
 	require.That(t, len(p.options) == 20 && p.selected == 19 && p.top == top, len(p.options), p.selected, p.top)
 	serve(false)
 	drain(t, m, m.update(historyTick(t, m)))
-	wantRefresh(t, m, d, next)
+	wantRefresh(t, d, next)
 	require.That(t, len(p.options) == 22 && p.selected == 19 && p.options[20].label == "Now ready" && p.nextPage == "third", p.options, p.selected, p.nextPage)
 }

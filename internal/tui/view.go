@@ -48,6 +48,7 @@ type layout struct {
 	detailX, detailW                  int
 	paneHeader, columnHeader          string
 	sideToggle, sessionActions        hitRect
+	headerProject                     hitRect
 	draftProject, draftWorktree       hitRect
 	contextStat, gitStat, summaryStat hitRect
 	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
@@ -131,13 +132,19 @@ func (m *Model) View() tea.View {
 	// The inspector sits right of the transcript, or replaces it below 60
 	// columns.
 	detailW := m.detailWidth(w, sideW)
+	if m.board.open {
+		detailW = 0
+	}
 	paneW := w - sideW - detailW
 	m.lay.paneX, m.lay.paneW = sideW, paneW
 	mainW := mainColumnWidth(paneW)
+	if m.board.open {
+		mainW = paneW
+	}
 	pad := (paneW - mainW) / 2
 	m.lay.mainX, m.lay.mainW = m.lay.paneX+pad, mainW
 	m.lay.detailX, m.lay.detailW = m.lay.paneX+paneW, detailW
-	inspectFull := m.inspectorFullscreen()
+	inspectFull := !m.board.open && m.inspectorFullscreen()
 	if inspectFull {
 		m.lay.detailX, m.lay.detailW = 0, w
 	}
@@ -173,9 +180,9 @@ func (m *Model) View() tea.View {
 		}
 	}
 	m.overlayUsagePopup(rows)
-	var tip sidebarTooltip
+	tip := m.overlayHeaderProject(rows)
 	if sideW > 0 {
-		if !m.usageHover.shown {
+		if !m.usageHover.shown && tip.width == 0 {
 			tip = m.overlayTooltip(rows)
 		}
 		m.overlayAnchoredPopup(rows)
@@ -260,6 +267,13 @@ func (m *Model) layoutDraft(t *tab, width, limit int) *tea.Cursor {
 
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
+	if m.board.open {
+		rows := m.inboxView(w, h)
+		if p := m.top(); p != nil {
+			return m.placePopup(rows, p, w, h, h)
+		}
+		return rows, nil
+	}
 	t := m.cur
 	if m.showDashboard(t) {
 		return m.homeView(t, w, h)
@@ -490,7 +504,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 // leave the layout; toasts and popups still draw on top.
 func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	rows := m.inspectorView()
-	m.lay.sideToggle, m.lay.sessionActions = hitRect{}, hitRect{}
+	m.lay.sideToggle, m.lay.sessionActions, m.lay.headerProject = hitRect{}, hitRect{}, hitRect{}
 	m.lay.contextStat, m.lay.gitStat, m.lay.summaryStat = hitRect{}, hitRect{}, hitRect{}
 	m.lay.bodyTop = 0
 	m.lay.model, m.lay.latest = hitRect{}, hitRect{}

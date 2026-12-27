@@ -187,14 +187,16 @@ func isCleanASCIIJSON(raw []byte) bool {
 // from every decoded string key and value (catching JSON-escaped \u001b / \u202e),
 // and re-marshals bounded to maxBytes.
 func SanitizeJSON(raw []byte, maxBytes int) json.RawMessage {
-	if len(raw) == 0 || (maxBytes > 0 && len(raw) > maxBytes) {
+	if len(raw) == 0 || (maxBytes > 0 && len(raw) > maxBytes) || !json.Valid(raw) {
 		return nil
 	}
-	if isCleanASCIIJSON(raw) && json.Valid(raw) {
+	if isCleanASCIIJSON(raw) {
 		return json.RawMessage(bytes.Clone(raw))
 	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
 	var v any
-	if json.Unmarshal(raw, &v) != nil {
+	if dec.Decode(&v) != nil {
 		return nil
 	}
 	out, err := json.Marshal(sanitizeJSONValue(v, maxBytes, 0))

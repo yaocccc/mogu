@@ -25,7 +25,7 @@ func (m *Model) headerRow(t *tab, column int) string {
 	button := fit(" "+m.sidebarButton()+" ", l.sideToggle.w)
 	content := button + m.messageHeader(t, w-l.sideToggle.w)
 	x := -pad + l.sideToggle.w
-	for _, r := range []*hitRect{&l.sessionActions, &l.contextStat, &l.gitStat, &l.summaryStat} {
+	for _, r := range []*hitRect{&l.sessionActions, &l.headerProject, &l.contextStat, &l.gitStat, &l.summaryStat} {
 		if r.w > 0 {
 			r.x += x
 		}
@@ -64,7 +64,7 @@ func (m *Model) messageHeader(t *tab, w int) string {
 		context, contextWidth = ansi.Cut(context, 0, 1), 1
 	}
 	// Reserve the menu trigger and two cells between the title and stats.
-	menu := !t.unlisted() && !m.showDashboard(t)
+	menu := !t.unlisted() && !m.showDashboard(t) && t.target().hasActions()
 	gap := 2
 	if menu {
 		gap += 2 // " ›"
@@ -91,22 +91,31 @@ func (m *Model) messageHeader(t *tab, w int) string {
 
 	title := line(m.tabName(t))
 	dim := cmp.Or(th.Dim, th.Muted)
-	left := paint(render.Truncate(title, x-gap, "…"), th.Text)
-	if t.draftOnly() {
-		if m.showDashboard(t) {
+	project := m.headerProjectName(t)
+	separator, color := " ", dim
+	draft, dashboard := t.draftOnly(), m.showDashboard(t)
+	if draft {
+		separator, color = " · ", th.Accent
+		if dashboard {
 			title = m.tr("Home", "首页")
 		}
-		project := m.projectTitle(t)
-		if ansi.StringWidth(title+" · "+project)+gap <= x {
-			left = bold(title, th.Text) + paint(" · ", dim) + paint(project, th.Accent)
-		} else {
-			if !m.showDashboard(t) {
-				title = project
-			}
-			left = bold(render.Truncate(title, x-gap, "…"), th.Text)
-		}
-	} else if path := line(m.displayPath(t.cwd)); path != "" && ansi.StringWidth(title)+1+ansi.StringWidth(path)+gap <= x {
-		left += " " + paint(path, dim)
+	}
+	showProject := project != "" && ansi.StringWidth(title+separator+project)+gap <= x
+	projectHeading := draft && !dashboard && project != "" && (project == title || !showProject)
+	if projectHeading {
+		title = project
+	}
+	label := render.Truncate(title, x-gap, "…")
+	left := paint(label, th.Text)
+	if draft {
+		left = bold(label, th.Text)
+	}
+	if projectHeading {
+		m.lay.headerProject = hitRect{w: ansi.StringWidth(label)}
+	} else if showProject {
+		left += paint(separator, dim)
+		m.lay.headerProject = hitRect{x: ansi.StringWidth(left), w: ansi.StringWidth(project)}
+		left += paint(project, color)
 	}
 	if menu && x > gap {
 		left += paint(" ›", dim)
@@ -115,15 +124,50 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	return fit(left, x) + context + branch + summary
 }
 
+func (m *Model) headerProjectName(t *tab) string {
+	root := cmp.Or(m.cardProjectCwd(t), t.cwd, t.snapshot.Meta.Cwd)
+	if i := m.projectIndex(); i >= 0 && sameFile(m.projects[i].Cwd, root) && m.projects[i].Name != "" {
+		return line(m.projects[i].Name)
+	}
+	if i := workspaceProject(m.projects, root); i >= 0 {
+		p := m.projects[i]
+		return line(cmp.Or(p.Name, baseName(p.Cwd)))
+	}
+	return line(baseName(root))
+}
+
+// Like the dashboard tooltip, this overlay never changes the document geometry.
+func (m *Model) overlayHeaderProject(rows []string) sidebarTooltip {
+	l, s := &m.lay, &m.side
+	if !s.pointerKnown || !m.pointerInteractive() || !l.headerProject.contains(s.pointerX-l.mainX, s.pointerY) {
+		return sidebarTooltip{}
+	}
+	cwd := line(cmp.Or(m.cur.cwd, m.cur.snapshot.Meta.Cwd))
+	w := min(l.paneW, ansi.StringWidth(cwd)+4)
+	if cwd == "" || w < 5 || len(rows) < 4 {
+		return sidebarTooltip{}
+	}
+	body := wrapText(cwd, w-4)
+	body = body[:min(len(body), len(rows)-3)]
+	box := plainBox(body, w, " ", m.opts.Theme.Border)
+	x := min(l.mainX+l.headerProject.x, l.paneX+l.paneW-w)
+	overlay(rows, box, x, 1, m.width)
+	return sidebarTooltip{x: x, y: 1, width: w, height: len(box)}
+}
+
+func (tg target) hasActions() bool {
+	return tg.logicalID != "" || tg.file != ""
+}
+
 func (m *Model) openSessionActions(t *tab) tea.Cmd {
 	tg := t.target()
+	if !tg.hasActions() {
+		return nil
+	}
 	p := newPopup(kindList, m.tr("Session actions", "会话操作"))
 	p.tag, p.session = "sessionActions", t.session
 	if tg.logicalID != "" {
 		p.options = append(p.options, option{label: m.tr("Rename", "重命名"), value: "rename"})
-	}
-	p.options = append(p.options, option{label: m.tr("Close", "关闭"), value: "close"})
-	if tg.logicalID != "" {
 		p.options = append(p.options, option{label: m.tr("Archive", "归档"), value: "archive"})
 	}
 	if tg.file != "" || tg.logicalID != "" && (tg.nativeDelete || tg.deleteAll != "") {
@@ -136,8 +180,6 @@ func (m *Model) openSessionActions(t *tab) tea.Cmd {
 		switch o.value {
 		case "rename":
 			return m.askRename(tg)
-		case "close":
-			return m.requestClose(t)
 		case "archive":
 			return m.askArchive(tg)
 		case "delete":

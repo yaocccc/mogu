@@ -77,7 +77,7 @@ func TestHomeNavigationAndDraft(t *testing.T) {
 	mustContain(t, m, "Type to start", "^R", "/ Commands", "+ New session", "Home")
 	_, l := sideLayout(m)
 	x, width := m.sideContent()
-	require.That(t, l.HomeRow == l.NewRow+1 && l.NewRow > l.ProjectRow+1)
+	require.That(t, l.HomeRow == l.NewRow+1 && l.NewRow > l.DaemonRow)
 	for _, cell := range [][2]int{{x, l.NewRow - 1}, {x - 1, l.NewRow}, {x, l.NewRow}, {x + width - 1, l.NewRow}} {
 		require.That(t, m.pointerShapeAt(cell[0], cell[1]) == pointerHand)
 		clickAt(t, m, cell[0], cell[1])
@@ -113,7 +113,7 @@ func TestHomeNavigationAndDraft(t *testing.T) {
 	require.That(t, m.cur == draft && !m.showDashboard(draft) && draft.editor.Value() == "界🙂\nsecond!")
 	noRequest(t, d)
 	_, l = sideLayout(m)
-	clickAt(t, m, x+width-1, l.UsageRow)
+	clickAt(t, m, x, l.UsageRow)
 	require.That(t, m.top() != nil && m.top().tag == "setting")
 	press(t, m, key(tea.KeyEscape))
 	drain(t, m, m.goHome())

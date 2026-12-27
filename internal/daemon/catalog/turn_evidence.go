@@ -51,6 +51,7 @@ func (s *Store) ResolveTurn(ctx context.Context, key driver.NativeKey, op Operat
 			return err
 		}
 		if op.State == "accepted" {
+			tx.inboxTransition(op, to, reason, InboxTurn)
 			tx.update(`UPDATE operations SET stage=?,error_category=?,updated=? WHERE operation_id=? AND stage='accepted'`, to, reason, time.Now().UnixMilli(), op.ID)
 		}
 		if op.State == "acknowledged" {

@@ -51,10 +51,18 @@ func (h *handle) emitOperation(status proto.OperationStatus) {
 
 func (h *handle) notifyOperation(o catalog.Operation) {
 	h.cacheOperation(o)
+	switch o.State {
+	case "completed", "failed", "accepted":
+		h.s.refreshInbox(o.LogicalID, o.ID, h.inboxTurn.summary(o))
+	case "unknown":
+		if o.Reason == "writer_closed" {
+			h.s.refreshInbox(o.LogicalID, o.ID, inboxExitSummary)
+		}
+	}
 	h.emitOperation(statusOf(o))
 }
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
-	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason)
+	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason, j.inbox)
 	if e == nil {
 		j.op = o
 		h.notifyOperation(o)
@@ -103,7 +111,16 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 		h.ops.Go(func() {
 			select {
 			case out := <-sub.Done: // execution.Session publishes exactly one normalized verdict.
-				h.post(func() { h.finishRequest(j, w, out) })
+				h.post(func() {
+					// A native EOF can arrive on Done before the ordered
+					// event reader. Forced interruption also synthesizes
+					// writer_closed, but is not an observed process exit.
+					r := &h.routes
+					if out.Reason == "writer_closed" && r.writer == w && !r.stopping && !r.closing() && h.s.ctx.Err() == nil {
+						j.inbox = catalog.InboxLost
+					}
+					h.finishRequest(j, w, out)
+				})
 			case <-h.done:
 			case <-h.s.ctx.Done():
 			}
@@ -164,6 +181,12 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
+		// RPC completion can overtake display events. Never settle from the
+		// last streamed frame (which might even precede a tool invocation).
+		h.inboxTurn = inboxTurn{op: j.op.ID, ended: true}
+		if out.Outcome == driver.TurnCompleted {
+			h.inboxTurn.answer = out.FinalAnswer
+		}
 		h.recordRequestOutcome(j, out.Outcome)
 		if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
 			h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
@@ -194,8 +217,9 @@ func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 // Terminal requests can overlap. Preserve independent verdicts on receipt
 // commit failure rather than overwriting a single writer-level ACK.
 func (h *handle) recordRequestOutcome(j *routeInput, outcome driver.TurnOutcome) {
+	j.inbox = catalog.InboxRequest
 	if h.writeTerminal(j, "accepted", "", "") != nil {
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome})
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome, inbox: j.inbox})
 		return
 	}
 	if j.op.State != "accepted" {
@@ -277,6 +301,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	}
 	var e error
 	if state == "accepted" {
+		if handled {
+			j.inbox = catalog.InboxHandled
+		}
 		e = h.advance(j, state, r.TurnID, reason)
 	} else {
 		e = h.writeTerminal(j, state, r.TurnID, reason)

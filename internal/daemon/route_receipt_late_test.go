@@ -44,11 +44,11 @@ func (b *terminalBinding) StartRequest(ctx context.Context, in driver.Input, wri
 }
 
 func TestRouteRequestInterruption(t *testing.T) {
-	for _, mode := range []string{"force", "drift", "drift-force"} {
+	for _, mode := range []string{"force", "drift", "drift-force", "exit-before-start", "force-pending"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			d := &terminalDriver{Fake: drivertest.New(drivertest.Config{Kind: "req"})}
-			if mode == "force" {
+			if mode == "force" || mode == "exit-before-start" || mode == "force-pending" {
 				d.done = make(chan driver.RequestOutcome, 1)
 			}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "req", Driver: d, Health: driver.Ready,
@@ -68,6 +68,28 @@ func TestRouteRequestInterruption(t *testing.T) {
 				ConfirmSettings: func(ctx context.Context, thinking string) error {
 					return idx.ConfirmSettings(ctx, h.logicalID, key, op.Route, thinking)
 				}}, nil)
+			if mode == "exit-before-start" || mode == "force-pending" {
+				require.NoError(t, startErr)
+				if mode == "exit-before-start" {
+					h.writerLost()
+					require.NoError(t, h.interruptRouteOperations())
+				} else {
+					j.dispatch = dispatchAwaitRequest
+					h.routes.sending = nil
+					h.routes.requests = []*routeInput{j}
+					require.NoError(t, h.prepareRouteClose(true, nil))
+				}
+				got, err := idx.Operation(ctx, op.ID)
+				require.That(t, err == nil && got.State == "unknown" && got.Reason == "writer_closed", got, err)
+				rows, err := idx.Inbox(ctx, op.LogicalID)
+				require.NoError(t, err)
+				if mode == "exit-before-start" {
+					require.That(t, len(rows) == 1 && rows[0].Kind == "error", rows)
+				} else {
+					require.That(t, len(rows) == 0, rows)
+				}
+				return
+			}
 			if mode == "force" {
 				require.NoError(t, startErr)
 				j.dispatch = dispatchAwaitRequest
@@ -211,7 +233,12 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			if mode == "unknown_write_failure" {
 				InstallReviewFault(s, op.ID, "unknown")
 			}
+			h.writerLost()
 			err = h.interruptRouteOperations()
+			if mode == "lost_ack" {
+				rows, err := idx.Inbox(ctx, l.ID)
+				require.That(t, err == nil && len(rows) == 1 && rows[0].Kind == "error" && rows[0].Operation == op.ID, rows, err)
+			}
 			if mode == "unknown_write_failure" {
 				require.That(t, err != nil, err)
 			} else {

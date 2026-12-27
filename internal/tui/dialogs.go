@@ -269,6 +269,9 @@ func (m *Model) askHelp(p *popup, help string) string {
 	if p.message != "" && (!p.messageEnd || p.messageTop > 0) {
 		actions = m.tr("Shift+↑↓ read · ", "Shift+↑↓ 阅读 · ") + actions
 	}
+	if p.tag == "inboxDialog" && (p.quest == nil || !p.quest.input) {
+		return actions + m.tr(" · esc list", " · esc 列表")
+	}
 	exit := m.tr(" cancel · ", " 取消 · ")
 	if p.quest != nil && p.quest.input {
 		exit = m.tr(" back · ", " 返回 · ")

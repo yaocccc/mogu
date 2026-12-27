@@ -154,6 +154,10 @@ func run(args []string, out, stderr io.Writer) error {
 	}
 	opts.HiddenPluginSidebar, err = appearance.HiddenPluginSidebar()
 	warn(err, "; all plugin sidebar items are shown", "；显示全部插件侧栏项")
+	opts.SidebarByProject, err = appearance.SidebarByProject()
+	warn(err, "; sidebar grouping is off", "；侧栏不分组")
+	opts.ExpandedProjects, err = appearance.ExpandedProjects()
+	warn(err, "; all project groups are collapsed", "；所有项目分组均已折叠")
 	opts.LinkClick, err = appearance.LinkClick()
 	warn(err, "; clicking files and links opens them", "；点击文件和链接时打开")
 	opts.Theme.MessageStyle, err = appearance.MessageStyle()

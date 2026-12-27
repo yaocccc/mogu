@@ -9,20 +9,20 @@ import (
 )
 
 func TestInboxNavigation(t *testing.T) {
-	sessions := []render.SessionRow{{Project: "mogu"}}
+	sessions := []render.SessionRow{{Project: "mogu", Name: "Session"}}
 	for _, height := range []int{8, 12, 24, 30} {
-		ctx := render.SidebarContext{ProjectCwd: "/mogu", OpenCount: len(sessions), History: []string{"recent"}}
+		ctx := render.SidebarContext{RowCount: len(sessions)}
 		before := render.SidebarGeometry(height, ctx)
-		ctx.InboxLabel = "Inbox"
+		ctx.InboxLabel, ctx.InboxCount = "Inbox", 3
 		l := render.SidebarGeometry(height, ctx)
 		rows, _ := render.SidebarRowsWithButtons(sessions, config.Theme{}, 32, height, ctx)
-		if l.InboxRow != l.HomeRow+1 || !strings.Contains(rows[l.InboxRow], "Inbox") {
+		if l.InboxRow != l.HomeRow+1 || !strings.Contains(rows[l.InboxRow], "Inbox") || !strings.Contains(rows[l.InboxRow], "3") {
 			t.Fatalf("height %d: expected Inbox below Home: %+v", height, l)
 		}
-		if !l.HomeHit(l.HomeRow) || l.HomeHit(l.InboxRow) || !l.InboxHit(l.InboxRow) || l.InboxHit(l.HomeRow) || l.InboxHit(l.OpenStart) {
+		if !l.HomeHit(l.HomeRow) || l.HomeHit(l.InboxRow) || !l.InboxHit(l.InboxRow) || l.InboxHit(l.HomeRow) || l.InboxHit(l.HistoryStart) {
 			t.Fatalf("height %d: incorrect navigation hits: %+v", height, l)
 		}
-		if l.InboxRow >= l.OpenStart || l.OpenCount != 1 || l.OpenStart+render.SidebarSessionRows > l.UsageRow || height >= 24 && l.OpenStart != before.OpenStart {
+		if l.InboxRow >= l.HistoryStart || l.HistoryCount != 1 || l.HistoryStart+1 > l.UsageRow || height >= 24 && l.HistoryStart != before.HistoryStart {
 			t.Fatalf("height %d: expected compact navigation and intact card: %+v", height, l)
 		}
 	}

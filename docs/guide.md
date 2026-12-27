@@ -40,6 +40,16 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 - **Git worktree & title bar.** Counts each status entry once (even with both staged and unstaged edits). Line totals sum staged and unstaged text diffs, excluding untracked files, binary files, and submodules (omitted on conflicts or incomplete diffs). The TUI session title bar right side shows context %, Git branch with nonzero `+add-del`, and the summary button.
 - **Layout editing.** In TUI `/setting dashboard`, press `Enter`/`Space` to toggle a widget and `[`/`]` to reorder (each plugin card moves independently by title). In the welcome editor, `Ctrl+S` stages the text (`""` hides the heading); **Restore default layout** resets widget order/visibility while keeping the welcome draft. Choose **Apply and save** (`Ctrl+S`) to commit together, or `Esc` to discard. In Web, drag widgets to reorder and changes save immediately.
 
+## Inbox
+
+Open **Inbox** below Home in the sidebar, or type `/inbox` in the terminal. Each session appears once, across the connected hosts and their projects, worktrees and backends. Pending questions and approvals come first (oldest first), then failures and results to review (newest first). In-progress sessions stay in one-line rows and don't count towards the badge. Search, filter by host, group by status, project or host, or collapse a group.
+
+Select a task to preview its conversation, load older context, answer or approve a request, or send a follow-up without switching your foreground workspace. On a phone or narrow terminal, switch between list and detail instead of viewing both side by side. Offline hosts retain their last known rows while the client is open; actions require a connection. A missing or unverifiable final reply leaves the summary blank, including after a daemon restart.
+
+Previewing does not mark a result read. Mark it read to remove it across clients; while it is still selected, mark it unread to return it. Opening the full conversation can mark the displayed result read. A pending request stays until answered or withdrawn. Use **Next task** (`Ctrl+↓` or `⌘+↓` on the Web) to continue.
+
+In the TUI use `j`/`k` to move, `/` to search, `h` to filter hosts, `g` to regroup, `z` to fold, `r` to toggle read, `Space` to focus the preview and `Enter` from the list to open the session. In the preview use `PgUp`/`PgDn` to scroll, `Ctrl+n` for the next task and `Esc` to return. Preview drafts are separate from chat drafts; keep the client open until delivery is confirmed. If delivery is uncertain, check the receipt rather than sending again.
+
 ## Sidebar
 
 **Web sidebar**
@@ -53,22 +63,23 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 
 **TUI sidebar**
 
-Shown on the left. From top to bottom:
-
-- **Project header.** Shows the active project and session count. Click (or run `/project`) to switch, pin/rename/delete (`→` or `⋯`), or add a directory on the daemon host. Projects live in daemon `projects.json`, while the active selection is client-local. On startup, the client selects the project matching the launch directory or its deepest parent (with a remote address and no `--cwd`, tries local cwd first and daemon default second without auto-registering local paths; otherwise opens **Set up a project**, and `--continue` waits for it).
-- **New session / Home.** Open the new-session draft or return to the Dashboard without closing sessions.
-- **Active sessions.** Two rows per session: leading backend visual identity (`π` Pi, `❯` Codex, `△` Antigravity, or configured `backends[].short`), title (`✓` unread completion, `?` awaiting input/approval, sweeping dim band while running, hover **Close**), and project. Visual identity always reflects the owning **backend instance** (never the current model provider), stays separate from saved titles/renames/search, is scoped strictly per daemon, and omits guessed icons when metadata is absent. Multi-daemon/multi-backend lists annotate `host · ` (followed hosts always show host; custom aliases override hostnames) and ` · backend`, plus elapsed time on the right (requires `workingStartedAt` in `sessions.live`).
-  - On startup, combines visible running/waiting sessions from foreground and followed daemons with verified local entries (idle sessions held only by other clients are excluded). Auto-subscribes up to 8 foreground running/waiting sessions (others remain summaries until selected).
-  - Closing removes a row and unsubscribes without stopping the task (reappears on next startup if still running, or as a summary on a new prompt). Selecting another daemon's session switches only the chat, keeping the workspace daemon, project header, and Recents unchanged. See [Follow on startup](configuration.md#follow-on-startup).
-- **Recents.** Current project's sessions indented by branch with the same owning-backend logo/short before each title (also shown in the Resume picker; running titles sweep a dim band; static `?` marks waiting). Hover for details and **Archive** / **Delete** actions in the tooltip's top right (when archiving is supported).
-- **Footer.** Left daemon selector (`● ›` / `● name ›`, green connected / error color disconnected) opens the `DAEMON` list to switch workspaces, name daemons (`daemonAliases`, ≤40 chars), toggle startup follow, remove bookmarks (removing the last bookmark for an endpoint clears its alias, credential, and follow flag), or click `+ Add daemon` ([pairing](configuration.md#pairing-and-remote-access), saving to `daemonBookmarks` and `daemon-tokens.json`). Far right `󰒓` opens `/setting`.
+- **Navigation.** The top-left daemon menu switches workspaces. Use it to manage bookmarks, aliases (`daemonAliases`), [pairing](configuration.md#pairing-and-remote-access) and [follow on startup](configuration.md#follow-on-startup). Search beside it opens `/resume` on **All projects**. Below, choose **New session** or **Home**. Removing the last bookmark for a daemon clears its alias, credential and follow setting.
+- **Group by.** Use the grouping control on **In progress** or **Projects** (`g` with that heading focused). Click a heading or press `Enter` to collapse or expand it.
+- **By status** (default). **In progress** shows running and waiting sessions. **Idle** includes recent history across the workspace daemon’s projects. Live updates and history share one row per session. Opening a followed daemon’s session switches the chat, not the workspace.
+- **By project.** Expand a saved project to load its history. Worktrees follow their recorded project. Without one, only an exact directory match counts. Unmatched sessions go under **No project**. Other daemons’ live sessions appear under separate host headings.
+- **Project controls.** Use `+` or `n` on **Projects** to add a directory, or on a saved project to open its draft in the main workspace. On a saved project, `⋯`, `→` or `m` opens actions to pin, rename or delete it.
+- **Session rows.** The left symbol identifies the owning backend (`backends[].short` if configured), not the model provider. A spinner means running, `●` waiting and `✓` an unread completion. Hover for details and available archive or delete actions.
+- **History.** Idle and each expanded project preview five idle history entries. Current, unread and running or waiting sessions can appear beyond the preview. Use **Load more** (`→` on the pager) or **Show less** (`←`) for that list.
+- **Top bar.** When space allows, the project name appears beside the title. Hover over the project to see the actual working directory, including a linked worktree. Click the session title marked `›` for available actions.
+- **Projects.** Use `/project` to switch or manage projects. Projects live in daemon `projects.json`, while the active selection is client-local. On startup, the client selects the project matching the launch directory or its deepest parent (with a remote address and no `--cwd`, tries local cwd first and daemon default second without auto-registering local paths; otherwise opens **Set up a project**, and `--continue` waits for it).
+- **Footer.** The gear (`󰒓`) on the left opens `/setting`. Quota appears to the right when available.
 - **QUOTA.** When [plan quota](configuration.md#plan-usage-and-accounts) is enabled, displays up to 8 remaining weekly percentages (exact 10,080-minute windows; Dashboard shows up to 64), colored warning at ≤25% and danger at ≤10%. Unlike session lists, quota entries identify the actual **quota source**: Pi → Codex (`❯` / OpenAI), Pi → Claude (`✳` / Claude), native Codex (`❯` / OpenAI), Antigravity Gemini (`✦` / Gemini), and Antigravity shared third-party or unknown pools (`△` / Antigravity). Web renders compact quota readouts (~16px neutral SVG logo beside ~12px remaining percentage for 1–2 items, or stacked icon above percentage for 3+ items, with no background or border, folding overflow into `+N`) in the sidebar footer, and a structured popover titled **Remaining quota** with ~45px two-line rows (icon, bold model name, muted cycle, rounded backend badge, bold percentage on line 1; 4px progress bar and reset countdown on line 2; separated bottom Credits balance with thousand separators; neutral ≥15%, warning <15%, danger at 0%). TUI renders compact identifiable entries such as `❯ 0% | ✦ 94% | ✳ 62%` or `C1 32% | C2 96% | △ 94%` (explicit `backends[].short` overrides the terminal symbol while preserving Web logos; overflowing whole items collapse to ` | …`, and ultra-narrow terminals drop optional symbols before hiding the first percentage). Hover (tap on mobile; wheel-scroll in TUI) for popover details, bars, reset countdowns, and up to 64 detail rows.
 
 **Session names.** Renaming a session sets a Mogu alias, even during a run. It does not change the name in the native client. A [native rename event](protocol.md#renaming-deleting-and-hiding-sessions) from the bound writer replaces the alias; reconnecting does not pick up offline renames.
 
 If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 
-**Sending.** Press `Enter` to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer and shows a dimmed copy of your message marked “Sending…” in the transcript. The message returns to normal brightness when accepted. Each message stays visible until it appears in the transcript or the run ends. If submission definitely fails, the original text and images overwrite the input in the same tab without prompting, even if you started a new draft. If delivery is uncertain, check the original receipt; there is no automatic retry.
+**Sending.** Press `Enter` to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer and shows a dimmed copy of your message marked “Sending…” in the transcript. The message returns to normal brightness when accepted. Each message stays visible until it appears in the transcript or the run ends. If submission definitely fails, the original text and images overwrite the input in the original composer without prompting, even if you started a new draft. If delivery is uncertain, check the original receipt; there is no automatic retry.
 
 **Antigravity CLI.** Sending during a run starts another request in the same session, without pinning it to a particular turn. The working line shows elapsed time and, when reported, input and output tokens for this request. It omits the model call count rather than assuming `1 turn`.
 
@@ -89,7 +100,7 @@ If session creation fails or the connection drops during creation, the client ke
 
 **Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu never automatically merges or deletes it. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
 
-At session creation the daemon validates linked worktree ownership; clients do not rediscover worktrees on first send. Recents in both clients, current-project history in TUI `/resume` and live updates match either the recorded project or the actual working directory and label linked worktrees. Removing a worktree preserves indexed ownership; independently managed native worktree sessions are not automatically grouped. `--continue` matches only the exact working directory.
+At session creation the daemon validates linked worktree ownership; clients do not rediscover worktrees on first send. The **Current project** list in TUI `/resume` matches the recorded project or actual working directory. For sidebar grouping, see [By project](#sidebar). Removing a worktree preserves indexed ownership; independently managed native worktree sessions are not automatically grouped. `--continue` matches only the exact working directory.
 
 ## Model picker
 
@@ -114,7 +125,7 @@ Forking is available on backends that support it (Pi and Codex; unsupported on A
 - **How to trigger.** Hover one of your messages in a saved session and click `[Fork from here]`, or run `/fork` (newest-first turn list; action `app.session.fork`, unbound by default). Forking runs immediately with no confirmation.
 - **Pi rules.** Requires a visible fork-enabled session with verified history. Picking your latest message while idle copies the entire active branch (even if aborted, failed, or missing tool results); picking an earlier message requires a completed reply with all tool results and stops before your next message. Saves a sibling file named `[n]<original name>` in the same directory.
 - **Codex rules.** Forks through the complete selected native turn (including tools and extra input in that turn). Requires a completed turn, verified ownership, and a Codex build supporting `thread/fork` with `lastTurnId`.
-- **Result & disconnects.** Opens cold in a new focused tab with an empty draft under the source in history; the source tab, running task, scroll position, and draft stay untouched. Forking is refused if the turn is running, incomplete, stale, or lacks a writer; if the connection drops mid-fork, the outcome is unknown—check history instead of retrying.
+- **Result & disconnects.** The new session opens cold with an empty draft and appears under the source in history; the source session, running task, scroll position, and draft stay untouched. Forking is refused if the turn is running, incomplete, stale, or lacks a writer; if the connection drops mid-fork, the outcome is unknown—check history instead of retrying.
 
 ## Questionnaires and dialogs
 
@@ -141,9 +152,10 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | | `Tab` | Accept active completion |
 | Session | `Ctrl+N` | Open the new-session draft |
 | | `Ctrl+H` | Return to Home without discarding drafts or stopping tasks |
-| | `Ctrl+R` | Open session picker (`/resume`) from the input without clearing the draft |
-| | `Ctrl+↑` / `Ctrl+↓` | Previous / next open session |
-| | `Ctrl+D` | Close current tab (tasks keep running); quits if only an empty draft remains |
+| | `Ctrl+R` | Search `/resume` without clearing the draft: **Current project** from the input, **All projects** from the sidebar |
+| | `Ctrl+↑` / `Ctrl+↓` | Cycle through sidebar session rows in order, skipping controls and collapsed groups |
+| | `Ctrl+1`–`Ctrl+9` | Select the first nine session rows in that same order |
+| | `Ctrl+D` | Quit the client from the input. You’ll be asked before unsent drafts or local copies of pending input are discarded. Tasks keep running. |
 | | `F2` | Rename current session or selected sidebar item |
 | | (unbound) | `app.session.fork`: fork from a turn (same as `/fork`) |
 | Model | `Ctrl+L` | Open model picker (or click footer model name) |
@@ -171,16 +183,15 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/new` | Open the new-session draft |
 | `/worktree` | Choose or create a Git worktree for a new session |
 | `/home` | Return to the Dashboard |
-| `/project` | Choose, add, pin, rename, or delete projects in the sidebar |
+| `/project` | Choose, add, pin, rename, or delete projects |
 | `/summary` | Show read-only plugin summaries for the current session |
 | `/resume` | Browse, search, restore, and resume sessions (see pagination and loading notes below) |
 | `/model` | Open the model picker (model, thinking, Fastmode) |
 | `/name [name]` | Rename the current session (prompts if omitted) |
-| `/fork` | Fork from a chosen turn into a new tab |
+| `/fork` | Fork from a chosen turn into a new session |
 | `/handoff` | Prepare a sanitized handoff draft for another backend in the New session draft (no arguments; confirms before overwriting) |
 | `/archive` | Confirm archiving the current session (keeps native history; restorable from **Archived**) |
 | `/delete` | Confirm permanent deletion of all native histories and Codex subthreads |
-| `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact context on an active idle published session (Pi accepts optional instructions; Codex takes no arguments; unsupported on Antigravity CLI v1; resume cold sessions first) |
 | `/abort` | Abort the current run |
 | `/setting [group]` | Open client settings (`appearance`, `dashboard`, `quota`, `plugins`, `connection`, `backend-tools`) |
@@ -193,7 +204,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 - **Deleting an Antigravity CLI session.** After you confirm `/delete`, Mogu runs `agy conversations clean --yes <ID>` once with the full ID of the selected session under `~/.gemini/antigravity-cli`. You do not need to close unrelated sessions. The CLI may also delete the session’s subagents. This cannot be undone. Use `/archive` to keep the history.
   - If an archived session’s database is already missing, Mogu skips the command. It removes the archive entry only after verifying that the session’s summary and upload directory are also absent. Otherwise the entry stays archived.
   - **If the outcome is unknown, check native history first. Do not retry blindly.** Mogu blocks further writes and deletion attempts for this session until you restart `mogud`. Wait for active tasks to finish before restarting. A restart neither completes the deletion nor verifies that it succeeded.
-- **Resume lists & lazy history (`/resume`).** Groups span **Current project**, **All projects**, **Archived**, and per-backend instances (`Tab`/`Shift+Tab` keeps the filter). Lists load 20/page (sidebars show 5 + **Load more**/**Show less**); filters search titles, first message, directory, and IDs across all pages. Archived items restore via `Enter` (and open) or `Ctrl+R` (restore only), or delete via `Delete`/`Ctrl+D`. Chats initially load ≤64 KiB / 100 items, prefetch ≤256 KiB / 256 items near the top, and lazy-load deferred oversized items on scroll (showing a compact card meanwhile; reopen the tab in TUI or click **Retry** in Web on failure).
+- **Resume lists & lazy history (`/resume`).** Groups span **Current project**, **All projects**, **Archived**, and per-backend instances (`Tab`/`Shift+Tab` keeps the filter). Lists load 20/page (sidebars show 5 + **Load more**/**Show less**); filters search titles, first message, directory, and IDs across all pages. Archived items restore via `Enter` (and open) or `Ctrl+R` (restore only), or delete via `Delete`/`Ctrl+D`. Chats initially load ≤64 KiB / 100 items, prefetch ≤256 KiB / 256 items near the top, and lazy-load deferred oversized items on scroll (showing a compact card meanwhile; reopen the session in TUI or click **Retry** in Web on failure).
 - **Plugin commands.** Invoke daemon [Lua plugin](plugins.md) commands via `/<cmd> [args]`, `/<id>.<cmd>`, or the legacy reserved `/plugin:<id>.<cmd>` syntax (also in drafts). Precedence is **built-in > plugin > backend** (ambiguous short names require `/<id>.<cmd>`); unknown `/commands` pass through to Pi unchanged.
 
 ## Client settings
@@ -246,6 +257,8 @@ Stored in the client host's state directory (`~/.config/mogu/tui.json` by defaul
 | `daemonBookmarks` | Saved remote `ws://`/`wss://` daemon URLs (no credentials, query, or fragment). |
 | `daemonAliases` | Map of daemon key (`local` or canonical URL) → display name (≤40 characters, no control or formatting characters). |
 | `daemonFollowAtStartup` | List of daemon keys (`local` or bookmarked paired URLs) monitored for active sessions on startup. |
+| `sidebarByProject` | `false` (default) groups by status; `true` groups by project. |
+| `expandedProjects` | Expanded project groups, initially `[]`. The TUI saves opaque keys per daemon and project root, including **No project** (empty root). |
 | `lastRoute` | Last explicitly selected model per daemon, stored as an opaque route ID. |
 | `routeThinking` | Saved thinking level per daemon, instance, provider, and model. |
 | `routeSpeed` | Saved Codex service-tier speed override per daemon, instance, provider, and model (`auto` removes the entry). |

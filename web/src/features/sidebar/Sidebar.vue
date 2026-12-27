@@ -186,9 +186,16 @@ function tabCwd(tab: Tab): string {
 }
 /** Titles survive a background release (which drops the snapshot). */
 const titles = new Map<string, string>()
-watch(() => sessions.tabs.map(t => t.id).join('\0'), () => {
+watch([entries, () => sessions.tabs.map(t => t.id).join('\0')], ([recent]) => {
   for (const id of titles.keys()) if (!getTab(id)) titles.delete(id)
-})
+  // Keep discovery evidence on the matched tab even when its page unloads.
+  for (const { tab: id, row } of recent) {
+    const tab = id && getTab(id)
+    if (tab && row && (!tab.logicalId || !row.summary.logicalId || tab.logicalId === row.summary.logicalId)) {
+      tab.at = activity(row.summary, tab.at)
+    }
+  }
+}, { immediate: true })
 const historyTitles = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, knownSummaryTitle(h)])))
 function viewTitle(tab: Tab): string {
   const known = oneLine(knownTabTitle(tab)) || (!pinned.value && historyTitles.value.get(tab.logicalId || tabFile(tab)))
@@ -278,7 +285,7 @@ function displayRow({ active, recent }: typeof projection.value.idle[number]): S
   return {
     ...source, key: recent?.key ?? 'active:' + active!.key,
     prefix: !!source.host || projectCwd !== trimDir(workspace.cwd),
-    worktree, depth: recent?.depth ?? 0, saved: !!recent?.saved, at: source.at || recent?.at || 0,
+    worktree, depth: recent?.depth ?? 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
     hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
     menu: recent?.menu ?? (tab ? entryMenu(tab, null, source.title) : []), attached: !!active,
   }
@@ -357,13 +364,13 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
           inboxEntry,
         ]" :key="row.id"
         class="flex min-h-9 w-full items-center gap-3 rounded-control px-3 text-control hover:bg-hover max-md:min-h-11"
-        :class="row.selected && 'bg-hover'" :aria-current="row.selected ? 'page' : undefined"
+        :class="row.selected && ('count' in row ? 'bg-accent-soft font-medium text-accent' : 'bg-hover')" :aria-current="row.selected ? 'page' : undefined"
         :data-active="row.selected" :data-testid="row.id" @click="pick(() => inWorkspace(row.run))"
       >
         <Icon :name="row.icon" :size="20" aria-hidden="true" />
         <span :data-testid="row.id + '-label'">{{ row.title }}</span>
         <span v-if="'count' in row && row.count" data-testid="inbox-count" :title="row.hint"
-          class="ml-auto min-w-5 rounded-full bg-accent-soft px-1.5 text-meta font-medium tabular-nums text-accent">{{ row.count }}</span>
+          class="min-w-5 rounded-full border border-accent/20 bg-accent-soft px-1.5 text-meta font-medium tabular-nums text-accent">{{ row.count }}</span>
         <span v-if="row.id === 'new-session' && hasWorkspaceDraft" data-testid="draft-dot"
           class="size-1.5 shrink-0 rounded-full bg-accent" :title="t('Unsent draft', '有未发送的草稿')">
           <span class="sr-only">{{ t('Unsent draft', '有未发送的草稿') }}</span>

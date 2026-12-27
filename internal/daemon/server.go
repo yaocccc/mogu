@@ -76,6 +76,9 @@ type Config struct {
 const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
+	inboxMu         sync.Mutex
+	inbox           map[string]inboxResult // keyed by logical ID, guarded by mu
+	readInbox       map[string]inboxResult // bounded undo cache, guarded by mu
 	idle            idleQueue
 	contexts        contextCache
 	routeCleanup    map[*execution.Session]string
@@ -198,6 +201,16 @@ func New(cfg Config) (*Server, error) {
 		s.index.Close()
 		return nil, err
 	}
+	if err := s.loadInbox(); err != nil {
+		cancel()
+		return nil, errors.Join(err, s.index.Close())
+	}
+	// Freeze the restart workset before new operations can be admitted.
+	receipts, err := s.index.InboxReceipts(ctx, 64)
+	if err != nil {
+		cancel()
+		return nil, errors.Join(err, s.index.Close())
+	}
 	s.info.Features = []string{}
 	if previewSupported {
 		s.previewSlots = make(chan struct{}, 4)
@@ -214,6 +227,9 @@ func New(cfg Config) (*Server, error) {
 	s.dashboard = newDashboard(s)
 	s.wg.Go(s.watchPluginCards)
 	s.wg.Go(s.watchPluginSummaries)
+	if len(receipts) != 0 {
+		s.wg.Go(func() { s.recoverInbox(receipts) })
+	}
 	return s, nil
 }
 func (s *Server) Done() <-chan struct{} { return s.ctx.Done() }
@@ -659,7 +675,13 @@ func (s *Server) update(h *handle, i proto.SessionInfo) {
 	if s.handles[h.id] != h {
 		return
 	}
+	previous := h.listedTask
+	h.listedTask = liveInbox(i, h.inboxDialogs(), previous)
 	h.listed = i
+	if old, ok := s.inbox[i.LogicalID]; ok && !i.Hidden && i.Title != "" {
+		old.item.Title = cmp.Or(i.Name, i.Title)
+		s.inbox[i.LogicalID] = old
+	}
 	j := slices.IndexFunc(s.live, func(l proto.SessionInfo) bool { return l.Session == h.id })
 	switch {
 	case !running(i.Phase):
@@ -669,7 +691,7 @@ func (s *Server) update(h *handle, i proto.SessionInfo) {
 		s.live = slices.Delete(s.live, j, j+1)
 	case j < 0:
 		s.live = append(s.live, i)
-	case s.live[j] == i:
+	case s.live[j] == i && h.listedTask == previous:
 		return
 	default:
 		s.live[j] = i
@@ -686,10 +708,13 @@ func (s *Server) liveForLocked(p *peer) proto.SessionsLive {
 		}
 		rows = append(rows, v)
 	}
-	return proto.SessionsLive{Sessions: rows}
+	return proto.SessionsLive{Sessions: rows, Inbox: s.inboxLocked(rows)}
 }
 
 func (s *Server) broadcastLiveLocked() {
+	if len(s.peers) == 0 {
+		return
+	}
 	// Only draft creators see a different live list. Share the encoded
 	// read-only version among the remaining peers.
 	common := event(proto.EventSessionsLive, s.liveForLocked(nil))
@@ -789,6 +814,12 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		p.send(outgoing{marshal(proto.Frame{ID: f.ID, Result: json.RawMessage(`{}`)}), s.cancel})
 		time.AfterFunc(time.Second, s.cancel)
 		return
+	case proto.MethodInboxMark:
+		if v, ok := requestParams[proto.InboxMarkParams](p, f); ok {
+			result, err = s.markInbox(p.ctx, v)
+		} else {
+			return
+		}
 	case proto.MethodSessionsLive:
 		s.mu.Lock()
 		p.reply(f.ID, s.liveForLocked(p), nil)
