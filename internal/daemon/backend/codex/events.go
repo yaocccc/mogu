@@ -137,7 +137,7 @@ func terminalStatus(status string) bool {
 
 func (b *binding) flushLocalEvents() bool {
 	b.mu.Lock()
-	queued, end, sending := b.dialogQueue, b.pendingEnd, b.sending
+	queued, end, sending, compact := b.dialogQueue, b.pendingEnd, b.sending, b.compact
 	b.dialogQueue = nil
 	b.mu.Unlock()
 	for _, ev := range queued {
@@ -145,10 +145,10 @@ func (b *binding) flushLocalEvents() bool {
 			return false
 		}
 	}
-	if end == nil || sending {
+	if end == nil || sending && end.proof == nil {
 		return true
 	}
-	if !end.needProof {
+	if !end.needProof && end.proof == nil {
 		return b.handleTurnCompleted(*end, nil)
 	}
 	// A terminal ACK or thread error is only a hint. The pump owns this
@@ -160,6 +160,11 @@ func (b *binding) flushLocalEvents() bool {
 	}
 	if b.processed < end.proof.through {
 		return true
+	}
+	if !end.needProof {
+		// A keyed notification retired the turn during the readback. It
+		// remains terminal evidence even if the read itself failed.
+		return b.publishTurnEnd(*end, compact)
 	}
 	if !end.proof.latest || end.conflict || end.status != "" && end.status != end.proof.status {
 		return false // cannot certify a verdict; leave it to reconciliation
@@ -445,8 +450,12 @@ func (b *binding) event(ev rpc.Event) bool {
 	}
 	if ev.Method == "turn/started" && b.sending && b.settled[turn] == "" {
 		if b.candidate != "" && b.candidate != turn {
+			// A second candidate invalidates the start receipt, not a
+			// keyed terminal already being drained for the first.
+			draining := compact == nil && b.active == "" && b.pendingEnd != nil
+			b.startConflict = true
 			b.mu.Unlock()
-			return false // two candidate turns for one receipt
+			return draining
 		}
 		b.candidate = turn
 		if b.active == "" {
@@ -455,6 +464,12 @@ func (b *binding) event(ev rpc.Event) bool {
 		}
 	}
 	current := b.active == turn
+	if !current && ev.Method == "turn/completed" {
+		if end := b.pendingEnd; end != nil && end.turn == turn && end.proof != nil && b.processed < end.proof.through {
+			other := p.Turn.end()
+			end.conflict = end.conflict || other.conflict || other.status != end.status
+		}
+	}
 	// An unsolicited native run cannot own a future start. Never promote
 	// it to active or project it, but retain its ID just like resume history.
 	if !current && !b.sending && (ev.Method == "turn/started" || ev.Method == "turn/completed") && b.settled[turn] == "" {
@@ -728,11 +743,8 @@ func (b *binding) handleTurnCompleted(end turnEnd, compact *compactTurn) bool {
 	}
 	if hint := b.pendingEnd; hint != nil && hint.turn == turn {
 		end.conflict = end.conflict || hint.conflict || hint.status != "" && hint.status != status
-		// A real notification can arrive while the hint is being checked.
-		// Never erase an authenticated contradiction by reading again at EOF.
-		if hint.proof != nil && hint.proof.present {
-			end.proof = hint.proof
-		}
+		// Keep the original readback and its fence, even on read failure.
+		end.proof = hint.proof
 	}
 	maputil.Put(&b.settled, turn, status)
 	// Local ends are not counted by the notification drain fence. Reserve
@@ -749,10 +761,21 @@ func (b *binding) handleTurnCompleted(end turnEnd, compact *compactTurn) bool {
 	clear(b.items)
 	b.retired = nil
 	b.streamBytes = 0
-	proof := end.proof
-	if proof == nil {
-		proof = b.completedTail(turn)
+	// A notification has its own read if the hint yielded no evidence.
+	// Retire immediately, but drain through that read before publishing:
+	// another already-framed terminal may contradict this one.
+	if end.proof == nil || !end.proof.present {
+		end.proof = b.completedTail(turn)
+		end.proof.through = b.c.Received()
 	}
+	if b.processed < end.proof.through {
+		return true
+	}
+	return b.publishTurnEnd(end, compact)
+}
+
+func (b *binding) publishTurnEnd(end turnEnd, compact *compactTurn) bool {
+	turn, status, proof := end.turn, end.status, end.proof
 	outcome := driver.TurnOutcome(status)
 	if end.conflict || proof.present && proof.status != status {
 		// A confirmed disagreement is not ordinary propagation delay.

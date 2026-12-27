@@ -36,6 +36,14 @@ class Wire:
         result = frame.get('result', {})
         method = frame.get('method')
         def emit(f): print(json.dumps(f), file=sys.__stdout__, flush=True)
+        if mode == 'compactNoItem':
+            if method == 'item/completed': return
+            if method == 'turn/completed':
+                p = frame['params']
+                other = dict(p['turn'], status='failed' if p['turn']['status'] != 'failed' else 'interrupted')
+                emit(dict(frame, params=dict(p, threadId='other', turn=other)))
+                for key in ('other', ''):
+                    emit(dict(frame, params=dict(p, turn=dict(other, id=key))))
         if mode == 'compactConflict' and method == 'turn/completed':
             frame['params']['turn']['error'] = dict(message='inconsistent')
         if 'turn' in result:
@@ -48,7 +56,7 @@ class Wire:
                 emit(self.previous)
             if mode == 'reusedACK': result['turn'] = self.previous['params']['turn']
         if self.previous and mode == 'reusedACK' and method: return
-        if self.ack and method == 'turn/started' and mode not in ('systemError', 'systemErrorOnly', 'failedACK', 'liveError', 'readError', 'readFailed'): return
+        if self.ack and method == 'turn/started' and mode not in ('systemError', 'systemErrorOnly', 'failedACK', 'liveError', 'readError', 'readFailed', 'notificationConflict'): return
         if self.ack and method == 'turn/completed':
             ack, self.ack, self.previous = self.ack, None, frame
             p = frame['params']
@@ -58,7 +66,7 @@ class Wire:
                 if mode == 'conflictingACK': ack['result']['turnId'] = 'different'
                 if mode == 'wrongACK': ack['result']['turn']['id'] = 'different'
                 if mode == 'wrongStatus': ack['result']['turn']['status'] = 'failed'
-            elif mode in ('liveError', 'readError', 'readFailed', 'earlyError'):
+            elif mode in ('liveError', 'readError', 'readFailed', 'earlyError', 'notificationConflict'):
                 if mode in ('liveError', 'earlyError'): p['turn']['error'] = dict(message='not a success')
                 emit(frame)
             elif mode in ('systemError', 'systemErrorOnly', 'preAckError'):
@@ -75,9 +83,12 @@ class Wire:
             return
         if self.previous and 'thread' in result:
             thread = result['thread']
-            if mode == 'lateExit':
+            if mode in ('lateExit', 'readMiss'):
                 emit(self.previous)
-                sys.exit(0)
+                if mode == 'lateExit': sys.exit(0)
+                self.previous = None
+                emit(dict(id=frame['id'], error=dict(code=-32603, message='read unavailable')))
+                return
             if mode in ('systemError', 'systemErrorOnly', 'preAckError'): thread['status'] = dict(type='systemError')
             if mode == 'wrongSession': thread['sessionId'] = 'other'
             if thread.get('turns'):
@@ -85,6 +96,18 @@ class Wire:
                 if mode == 'wrongThread': thread['id'] = 'other'
                 if mode == 'wrongTurn': last['id'] = 'other'
                 if mode in ('inProgress', 'failed'): last['status'] = mode
+                if mode in ('completedFailed', 'failedCompleted', 'completedTwice'):
+                    p = self.previous['params']
+                    failed = dict(self.previous, params=dict(p, turn=dict(p['turn'], status='failed')))
+                    emit(failed if mode == 'failedCompleted' else self.previous)
+                    emit(failed if mode == 'completedFailed' else self.previous)
+                    emit(frame)
+                    sys.exit(0)
+                if mode == 'notificationConflict':
+                    p = self.previous['params']
+                    emit(dict(self.previous, params=dict(p, turn=dict(p['turn'], error=dict(message='inconsistent')))))
+                    emit(frame)
+                    sys.exit(0)
                 if mode == 'queuedConflict':
                     # The pump must retain this read even if it drains the
                     # matching notification first and the peer then exits.
@@ -153,11 +176,15 @@ func TestStartSettlement(t *testing.T) {
 }
 
 func TestTerminalReadbackBoundary(t *testing.T) {
-	for _, mode := range []string{"lateExit", "systemErrorOnly", "preAckError"} {
+	for _, mode := range []string{"lateExit", "readMiss", "systemErrorOnly", "preAckError"} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := settlementPeer(t, mode)
 			rec, err := b.Send(t.Context(), input("one turn"))
 			require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, err)
+			if mode == "readMiss" {
+				// The notification can still obtain its own history proof.
+				require.That(t, waitKind(t, b, driver.HistoryStable).TurnID == rec.TurnID)
+			}
 			end := waitKind(t, b, driver.TurnEnded)
 			want := driver.TurnCompleted
 			if mode == "systemErrorOnly" || mode == "preAckError" {
@@ -166,6 +193,41 @@ func TestTerminalReadbackBoundary(t *testing.T) {
 				require.That(t, err == nil && !idle, err)
 			}
 			require.That(t, end.TurnID == rec.TurnID && end.Outcome == want && r.count(t, "turn/start") == 1, end.Outcome)
+		})
+	}
+}
+
+func TestQueuedTerminalPair(t *testing.T) {
+	for _, mode := range []string{"completedFailed", "failedCompleted", "completedTwice", "notificationConflict"} {
+		t.Run(mode, func(t *testing.T) {
+			r, b := settlementPeer(t, mode)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			rec, err := b.Send(ctx, input("one turn"))
+			require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, err)
+			want, wantStable := driver.NoTurnEvidence, 0
+			if mode == "completedTwice" {
+				want, wantStable = driver.TurnCompleted, 1
+			}
+			var ends, stable int
+			for {
+				select {
+				case ev, ok := <-b.Events():
+					if !ok {
+						require.That(t, ends == 1 && stable == wantStable && r.count(t, "turn/start") == 1, ends, stable)
+						return
+					}
+					switch ev.Kind {
+					case driver.HistoryStable:
+						stable++
+					case driver.TurnEnded:
+						ends++
+						require.That(t, ev.TurnID == rec.TurnID && ev.Outcome == want, ev.TurnID, ev.Outcome, want)
+					}
+				case <-ctx.Done():
+					t.Fatal("pump did not drain through EOF")
+				}
+			}
 		})
 	}
 }

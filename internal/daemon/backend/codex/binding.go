@@ -28,6 +28,7 @@ type binding struct {
 	closeMu                      sync.Mutex
 	closed, sending, unknown     bool
 	startError                   bool // thread error seen before the start supplied a turn ID
+	startConflict                bool // multiple native starts before the same reply
 	compact                      *compactTurn
 	active, ended, model, effort string
 	candidate                    string             // observed start, retained through completion until the ACK
@@ -415,7 +416,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.model, b.effort = in.Model, in.Thinking
 	}
 	b.operation, b.endedBeforeSend = in.OperationID, b.ended
-	b.sending, b.candidate, b.startError = true, active, false
+	b.sending, b.candidate, b.startError, b.startConflict = true, active, false, false
 	ackCtx, stopAck := context.WithCancel(ctx)
 	b.ackCtx = ackCtx
 	b.ackBase = time.Now().Add(b.ackWait)
@@ -504,6 +505,9 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 
 // Called under mu after draining the start reply's notification fence.
 func (b *binding) matchesStart(r driver.Receipt, ack turnHeader, notified bool) bool {
+	if b.startConflict {
+		return false
+	}
 	switch r.State {
 	case driver.Rejected:
 		return b.candidate == "" && len(b.early) == 0
