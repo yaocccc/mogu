@@ -128,6 +128,10 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 			e = errStaleOperation
 		}
 		if !h.post(func() {
+			// While Stop is pending, r.stopping holds wakes without discarding them.
+			if e == nil && p.local == nil {
+				h.stopDelegateWakes()
+			}
 			r.stopping = false
 			h.drainTailHistory()
 			h.publish()

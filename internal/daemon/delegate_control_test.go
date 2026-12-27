@@ -164,6 +164,25 @@ func TestDelegateStopParent(t *testing.T) {
 	require.That(t, e.cxCount(t, "turn/interrupt") == 0 && e.cxCount(t, "command-accepted") == 2)
 }
 
+func TestDelegateRejectedStop(t *testing.T) {
+	e := newDelegateControl(t, false)
+	op, child, d := e.start(t, "late")
+	writeJSON(t, filepath.Join(e.root, "reject-abort"), true)
+	err := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent, Operation: "initial"}), nil)
+	require.That(t, err != nil && commands(t, e.root, "abort") == 1 && e.op("initial").State == "accepted", err)
+	e.settle(t)
+	e.await(t, "initial", "completed")
+
+	edgeAnswer(e.w, child, d)
+	e.await(t, op.OperationID, "completed")
+	e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(journeyUsers(s)) == 2
+	})
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.OperationID) && strings.Contains(inputs[1], "fixture answer"), inputs)
+	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1]})
+}
+
 func TestDelegateOtherParent(t *testing.T) {
 	e := newDelegateControl(t, false)
 	op, child, d := e.start(t, "private")

@@ -458,17 +458,16 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			err = driver.ErrBusy
 			break
 		}
-		pending := h.routes.sending != nil && h.routes.sending.op.State != "send_attempting"
-		if p.local == nil {
-			h.stopDelegateWakes()
+		if h.routes.sending != nil && h.routes.sending.op.State != "send_attempting" {
+			err = logicalUnavailable("dispatch_pending")
+			break
 		}
-		if !pending && h.routes.writer != nil {
+		if h.routes.writer != nil {
 			h.abortRouteWriter(p, f)
 			return
 		}
-		if pending {
-			err = logicalUnavailable("dispatch_pending")
-			break
+		if p.local == nil {
+			h.stopDelegateWakes()
 		}
 	case proto.MethodSessionClose:
 		var v proto.SessionCloseParams
