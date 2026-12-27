@@ -508,7 +508,7 @@ func (h *handle) interruptRouteOperations() error {
 			err = h.writeTerminal(j, "failed", "", "writer_closed")
 			r.sending = nil // Definite non-delivery; any retry owns only metadata.
 		} else {
-			err = h.advance(j, "unknown", "", "writer_closed")
+			err = h.tryTerminal(j, "unknown", "", "writer_closed")
 			if err == nil {
 				r.sending = nil
 			}

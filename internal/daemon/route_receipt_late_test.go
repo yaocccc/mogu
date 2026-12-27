@@ -178,6 +178,39 @@ func TestPreflightFailureRollback(t *testing.T) {
 	require.That(t, len(before.PendingOperations) == 1 && before.PendingOperations[0] == statusOf(op))
 }
 
+func TestPiExitWriterClosedCommitLost(t *testing.T) {
+	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}
+	h := newCatalogActor(t, d).h
+	r := &h.routes
+	op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
+		ID: "sent", LogicalID: h.logicalID, Route: "route", Intent: "next",
+	}, []byte("once"))
+	require.NoError(t, err)
+	fault := &admissionFault{routeLedger: h.s.ledger, id: op.ID, to: "unknown", commitLost: true}
+	h.s.ledger = fault
+	j := &routeInput{op: op, member: h.nativeRef, route: proto.ModelRoute{Provider: "p", Model: "m"}, v: proto.SubmitParams{Text: "once"}}
+	var reply any
+	var replyErr error
+	j.reply = func(v any, err error) { reply, replyErr = v, err }
+	r.sending = j
+	d.Plan(op.ID, drivertest.Script{AfterWrite: drivertest.Gate{Err: driver.ErrClosed}})
+	h.writeBound(j, r.writer)
+	receipt := nextCodexPost(t, h)
+	require.That(t, d.Counts().NativeSends == 1 && j.op.State == "send_attempting", d.Counts(), j.op)
+	require.NoError(t, d.first.Close())
+	nextCodexPost(t, h)() // EOF commits writer_closed but loses the reply.
+	nextCodexPost(t, h)() // Reaped with ErrUnconfirmedExit.
+	receipt()
+
+	saved, err := h.s.index.Operation(t.Context(), op.ID)
+	require.NoError(t, err)
+	require.That(t, saved.State == "unknown" && saved.Reason == "writer_closed" && saved.Receipt == "", saved)
+	require.That(t, r.writer == nil && r.sending == nil && !r.cleanupFenced, "sending", r.sending != nil, "cleanupFenced", r.cleanupFenced)
+	require.That(t, replyErr == nil && reply == statusOf(saved), reply, replyErr)
+	require.That(t, len(r.pending) == 1 && r.pending[0] == statusOf(saved) && !r.hasDebt(), r.pending)
+	require.That(t, fault.attempts == 1 && d.Counts().NativeSends == 1, fault.attempts, d.Counts())
+}
+
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
 	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "unknown_committed", "unknown_unreadable", "acknowledged", "acknowledged_early_end", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
