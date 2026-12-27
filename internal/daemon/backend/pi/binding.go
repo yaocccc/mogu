@@ -199,7 +199,10 @@ func (b *binding) Stop(ctx context.Context) error {
 		b.endedDialog(end)
 	}
 	if _, err := rpcAbort().Write(ctx, b.c); err != nil {
-		return errors.Join(actionWriteError(err), ctx.Err())
+		if classified := actionWriteError(err); classified != driver.ErrDeliveryUnknown {
+			return classified
+		}
+		return errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
 	s.Lock()
 	for nativeID, id := range aborted {
