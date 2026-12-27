@@ -176,6 +176,13 @@ func (h *handle) watchRoute(w *execution.Session) {
 				if !h.routes.acceptsEvent(w, ev.Source) {
 					return
 				}
+				// A name or settings update can also carry the foreign run's
+				// working snapshot. Keep the metadata, not its progress.
+				if h.routes.beforePrompt && ev.Kind != driver.TurnStarted && ev.State != nil && ev.State.Working != nil {
+					state := *ev.State
+					state.Working = nil
+					ev.State = &state
+				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
 					changed := false
 					if ev.Kind == driver.NameUpdated && !ev.FallbackName {

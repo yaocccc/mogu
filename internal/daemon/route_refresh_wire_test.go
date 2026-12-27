@@ -172,10 +172,22 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 			require.NoError(t, os.Remove(path))
 			op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
 			require.That(t, op.State == "send_attempting", op)
-			e.control(t, ref, `{"type":"agent_start"`+tc.display+`}`,
+			check := func(phase string) {
+				t.Helper()
+				e.control(t, ref, `{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"`+phase+`"}`)
+				s := observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Statuses["fence"] == phase })
+				if s.Meta.Working.Active || s.Meta.WorkingStartedAt != 0 {
+					t.Error("foreign progress credited to prompt", phase, s.Meta.Working.Active, s.Meta.WorkingStartedAt)
+				}
+			}
+			e.control(t, ref, `{"type":"agent_start"`+tc.display+`}`, `{"type":"turn_start"}`)
+			check("prior-start")
+			e.control(t, ref, `{"type":"fixture_marker","name":"other active"}`)
+			check("prior-name")
+			e.control(t, ref,
 				`{"type":"message_end","message":{"role":"assistant","stopReason":"`+tc.stop+`","content":[{"type":"text","text":"foreign"}]}}`,
-				`{"type":"agent_settled"`+tc.display+`}`, `{"type":"fixture_marker","name":"other ended"}`)
-			observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "other ended" })
+				`{"type":"agent_settled"`+tc.display+`}`)
+			check("prior-end")
 			e.requirePiInputs(t, "first")
 			require.NoError(t, gate.Close())
 			e.w.mustWait(id, &op)
@@ -184,7 +196,8 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 			require.That(t, e.op("next") == op, e.op("next"))
 			abort := observer.wait(observer.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "next"}), nil)
 			require.That(t, abort != nil && abort.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, abort)
-			e.control(t, ref, `{"type":"agent_start"}`)
+			e.control(t, ref, `{"type":"agent_start"}`, `{"type":"turn_start"}`)
+			observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Active && s.Meta.WorkingStartedAt != 0 })
 			e.settle(t)
 			e.await(t, "next", "completed")
 			ev := events.next(t, "turn.completed")
