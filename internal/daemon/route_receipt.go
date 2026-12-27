@@ -284,6 +284,11 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		state = "failed"
 		reason = cmp.Or(reason, "not_accepted")
 	case driver.Accepted:
+		if j.op.Intent == "steer" && j.delegatedAt != 0 {
+			// A new parent instruction permits replies, not an automatic
+			// wake from the original dispatch.
+			h.routes.delegateOrigin = j.delegatedAt
+		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
 	default:

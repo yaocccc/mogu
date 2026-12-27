@@ -229,6 +229,39 @@ func testDelegateStop(t *testing.T, mode string) {
 	require.That(t, e.cxCount(t, "turn/interrupt") == 0 && e.cxCount(t, "command-accepted") == 2)
 }
 
+func TestDelegateSteerAfterStop(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.piControlRef(t)
+	first := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
+	pid, _ := e.piCalls(t)
+	child := e
+	child.client = piMCP(t, e.fixture, pid).connect(t)
+
+	abort := e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent, Operation: "initial"})
+	require.That(t, e.w.wait(abort, nil) == nil)
+	e.await(t, "initial", "failed")
+	e.submit(e.parent, e.pi, "resume", "/controller-hold", "accepted")
+	child.tool(t, "send_message", map[string]string{"message": "stale"}, true)
+	steer := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "status?"})
+	report := child.dispatch(t, "send_message", map[string]string{"message": "working"})
+	e.settle(t)
+	e.await(t, first.OperationID, "completed")
+	e.await(t, steer.OperationID, "completed")
+	e.control(t, parent, `{"type":"agent_settled"}`)
+	e.await(t, report.OperationID, "completed")
+
+	// The old dispatch stays fenced. A new primary can still wake the parent.
+	next := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "/controller-hold"})
+	e.settle(t)
+	e.await(t, next.OperationID, "completed")
+	waitFor(t, 5*time.Second, "new dispatch result", func() bool {
+		_, inputs := e.piCalls(t)
+		return strings.Contains(inputs[len(inputs)-1], next.OperationID)
+	})
+	_, inputs := e.piCalls(t)
+	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold", "/controller-hold", "status?", fmt.Sprintf("[Subagent %s · Worker]\nworking", first.LogicalID), "/controller-hold", inputs[len(inputs)-1]}, 3, 4)
+}
+
 func TestDelegateRejectedStop(t *testing.T) {
 	e := newDelegateControl(t, false)
 	op, child, d := e.start(t, "late")

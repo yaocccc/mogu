@@ -136,8 +136,9 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 		return nil, catalog.ErrOwnership
 	}
 	var title string
+	var notice *turnNotice
 	since, ok := askActor(ctx, sender, func() int64 {
-		title = sender.snapshot.Meta.Title
+		title, notice = sender.snapshot.Meta.Title, sender.routes.notice
 		return sender.routes.delegateOrigin
 	})
 	if !ok || since == 0 {
@@ -150,8 +151,8 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 		digest := reportDigest(message)
 		sender.post(func() {
 			// The parent may have been busy past the end of this dispatch.
-			if n := sender.routes.notice; n != nil && n.delegatedAt == since {
-				n.lastReport = &digest
+			if notice != nil && sender.routes.notice == notice {
+				notice.lastReport = &digest
 			}
 		})
 	}
