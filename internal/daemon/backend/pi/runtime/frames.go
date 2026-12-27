@@ -36,10 +36,20 @@ func (e Event) FrameDiagnostic() string {
 // just once, without keeping a high-water buffer for the life of the process.
 func (c *Client) readFrames(limit int) error {
 	r := bufio.NewReaderSize(c.stdout, frameFragmentSize)
+	// ReadSlice may fetch several native frames at once. Associate them
+	// with that fill, not when a backpressured consumer lets us decode each.
+	read := func() ([]byte, error) {
+		buffered := r.Buffered()
+		data, err := r.ReadSlice('\n')
+		if len(data) > buffered {
+			c.readPrompt = c.lastPrompt.Load()
+		}
+		return data, err
+	}
 	var chunks [][]byte
 	var size int
 	for {
-		part, err := r.ReadSlice('\n')
+		part, err := read()
 		part = bytes.TrimSuffix(part, []byte{'\n'})
 		switch {
 		case len(part) > limit-size:
@@ -52,7 +62,7 @@ func (c *Client) readFrames(limit int) error {
 			// Resynchronize without allocating or treating the tail as another
 			// message. A genuine read failure is still terminal.
 			for err == bufio.ErrBufferFull {
-				_, err = r.ReadSlice('\n')
+				_, err = read()
 			}
 		case err == bufio.ErrBufferFull:
 			chunks = append(chunks, bytes.Clone(part))

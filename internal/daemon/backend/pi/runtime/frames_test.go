@@ -6,9 +6,70 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestPromptWriteBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const start = `{"type":"agent_start","afterPrompt":"spoof"}` + "\n"
+		in := &gatedStdin{release: make(chan struct{}), exit: make(chan struct{})}
+		c := &Client{
+			stdin: in, stdout: io.NopCloser(strings.NewReader(start + start)),
+			incoming: make(chan Event), done: in.exit, stop: make(chan struct{}),
+			stopWrites: make(chan struct{}), writes: make(chan *writeRequest, 1),
+			writeDone: make(chan struct{}), pending: make(map[string]pendingCall),
+		}
+		go c.writeLoop()
+		defer c.StopWrites()
+		prompt := func(op string, steer bool) <-chan error {
+			t.Helper()
+			call := map[string]any{"type": "prompt"}
+			if steer {
+				call["streamingBehavior"] = "steer"
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, _, err := c.CallNotified(t.Context(), call, nil, op)
+				result <- err
+			}()
+			synctest.Wait()
+			return result
+		}
+
+		// Both starts are already in the same stdout read while stdin is
+		// blocked. Hold delivery of the first until the write completes.
+		first := prompt("fresh", false)
+		read := make(chan error, 1)
+		go func() { read <- c.readFrames(nativeFrameLimit) }()
+		synctest.Wait()
+		require.That(t, in.writes == 1 && c.EnqueuedEvents() == 0)
+		close(in.release)
+		synctest.Wait()
+		for range 2 {
+			ev := <-c.incoming
+			require.That(t, ev.AfterPrompt == "", "pre-write start acquired new ownership", ev.AfterPrompt)
+		}
+		require.NoError(t, <-read)
+
+		// A genuine pre-ACK start is eligible. A steer does not advance
+		// the primary write boundary.
+		c.incoming = make(chan Event, 1)
+		for i, id := range []string{"mogu-1", "mogu-2"} {
+			result := first
+			if i == 1 {
+				result = prompt("steer", true)
+			}
+			c.stdout = io.NopCloser(strings.NewReader(start + `{"id":"` + id + `","type":"response","success":true}`))
+			require.NoError(t, c.readFrames(nativeFrameLimit))
+			ev := <-c.incoming
+			require.That(t, ev.AfterPrompt == "fresh", ev.AfterPrompt)
+			require.NoError(t, <-result)
+		}
+		require.That(t, in.writes == 2 && c.EnqueuedEvents() == 4)
+	})
+}
 
 func TestReadFramesLimitAndResync(t *testing.T) {
 	const limit = 128 << 10

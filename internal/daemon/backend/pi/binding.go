@@ -154,9 +154,7 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	}
 	b.dialogs.Unlock()
 	cmd := rpcPrompt(input.Text, images, steer)
-	if steer {
-		cmd.steer = input.OperationID
-	}
+	cmd.operation = input.OperationID
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its
@@ -474,6 +472,9 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 		return driver.Event{}, false, raw.Err
 	}
 	e, ok := run.translate(raw.Data)
+	if e.Kind == driver.TurnStarted {
+		e.AfterPrompt = raw.AfterPrompt
+	}
 	if ok && !run.pumping {
 		// Budget input and legacy text across both startup reads. Include cumulative
 		// frames too: even tiny deltas can retain many projected rows.

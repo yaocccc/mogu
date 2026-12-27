@@ -19,8 +19,8 @@ import (
 
 // rpcCommand encodes a Pi RPC request without exposing wire shapes outside pi.
 type rpcCommand struct {
-	payload map[string]any
-	steer   string // local operation ID only
+	payload   map[string]any
+	operation string // local write boundary only
 }
 
 func rpcSimple(typ string) rpcCommand { return rpcCommand{payload: map[string]any{"type": typ}} }
@@ -32,7 +32,7 @@ func (c rpcCommand) Write(ctx context.Context, client *rpc.Client) (json.RawMess
 // WriteNotified releases controller admission after the write attempt,
 // retaining the RPC correlation ID until the response arrives.
 func (c rpcCommand) WriteNotified(ctx context.Context, client *rpc.Client, notify func()) (json.RawMessage, string, error) {
-	return client.CallNotified(ctx, c.payload, notify, c.steer)
+	return client.CallNotified(ctx, c.payload, notify, c.operation)
 }
 
 // Only an intentional injection opts into native queuing.

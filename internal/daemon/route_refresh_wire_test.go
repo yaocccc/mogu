@@ -144,6 +144,56 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 	e.requirePiInputs(t, "first", "/controller-late-start")
 }
 
+// The ledger is already send_attempting while the adapter applies settings.
+// A complete native run in that interval cannot belong to the unwritten prompt.
+func TestPiRunBeforePromptWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, display, stop string
+	}{
+		{"unkeyed", "", "stop"},
+		{"display", `,"turnId":"other"`, "error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, events := notifyFixture(t)
+			h := e.warmPi(t, "warm", "first").Session
+			events.next(t, "turn.completed")
+			waitFor(t, 3*time.Second, "warm history drained", func() bool { return e.s.SessionRefreshIdle(h) })
+			ref := e.piControlRef(t)
+			observer := recoveryPeer(t, e.fixture)
+			path := filepath.Join(e.root, "hold-prompt-settings")
+			require.NoError(t, syscall.Mkfifo(path, 0600))
+			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, Thinking: "high", OperationID: "next", Text: "/controller-late-start"})
+			var gate *os.File
+			waitFor(t, 3*time.Second, "adapter setting thinking", func() bool {
+				gate, _ = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				return gate != nil
+			})
+			defer gate.Close()
+			require.NoError(t, os.Remove(path))
+			op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
+			require.That(t, op.State == "send_attempting", op)
+			e.control(t, ref, `{"type":"agent_start"`+tc.display+`}`,
+				`{"type":"message_end","message":{"role":"assistant","stopReason":"`+tc.stop+`","content":[{"type":"text","text":"foreign"}]}}`,
+				`{"type":"agent_settled"`+tc.display+`}`, `{"type":"fixture_marker","name":"other ended"}`)
+			observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "other ended" })
+			e.requirePiInputs(t, "first")
+			require.NoError(t, gate.Close())
+			e.w.mustWait(id, &op)
+			require.That(t, op.State == "accepted" && op.Reason == "", op)
+			events.quiet(t)
+			require.That(t, e.op("next") == op, e.op("next"))
+			abort := observer.wait(observer.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "next"}), nil)
+			require.That(t, abort != nil && abort.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, abort)
+			e.control(t, ref, `{"type":"agent_start"}`)
+			e.settle(t)
+			e.await(t, "next", "completed")
+			ev := events.next(t, "turn.completed")
+			require.That(t, ev.Turn != nil && ev.Turn.Input == "/controller-late-start" && ev.Turn.Output == "settled", ev)
+			e.requirePiInputs(t, "first", "/controller-late-start")
+		})
+	}
+}
+
 func TestPiAbortBeforeStart(t *testing.T) {
 	e := refreshNoiseFixture(t)
 	h := e.newEdgeSession(e.pi, "first").Session

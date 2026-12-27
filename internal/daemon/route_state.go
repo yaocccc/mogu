@@ -15,6 +15,7 @@ type routeExecution struct {
 	turns          map[string][]catalog.Operation
 	earlyEnd       map[string]driver.TurnOutcome
 	unkeyedStarted bool
+	beforePrompt   bool   // ignore an independent run observed before the prompt write
 	turnSeq        uint64 // last lifecycle edge processed for the watched writer
 	stopping       bool   // transient send fence until StopChecked returns
 	stopOperation  string // primary operation while Stop is pending or unanswered

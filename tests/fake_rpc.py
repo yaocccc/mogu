@@ -586,6 +586,9 @@ try:
         elif typ == 'get_available_thinking_levels':
             data = {'levels': model_levels(MODEL)}
         elif typ == 'set_thinking_level':
+            gate = ROOT / 'hold-prompt-settings'
+            if gate.is_fifo():
+                gate.read_bytes()  # controls can still deliver native lifecycle events
             # The first fixture model also accepts synthetic order markers
             # in the legacy pipelining test; they are not selectable levels.
             if MODEL['id'] == 'fixture-second' and c['level'] not in model_levels(MODEL):

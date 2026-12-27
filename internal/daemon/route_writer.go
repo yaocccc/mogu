@@ -111,11 +111,39 @@ func (h *handle) observeRouteThinking(key driver.NativeKey, level string) {
 	h.invalidateRouteSettings(err)
 }
 
+// The dispatch permit can precede native model and settings checks. A
+// spontaneous run observed before the primary write cannot supply its
+// verdict, live fragments or notification, even if consumed after its ACK.
+func (r *routeState) beforePromptEvent(e driver.Event, settling bool) bool {
+	switch e.Kind {
+	case driver.TurnStarted:
+		var op string
+		switch {
+		case len(r.turns[""]) != 0:
+			op = r.turns[""][0].ID
+		case r.sending != nil && r.sending.op.Intent == "next":
+			op = r.sending.op.ID
+		case r.acceptedFor(r.writer, ""):
+			op = r.acceptedDebt.op.ID
+		}
+		r.beforePrompt = !settling && !r.unkeyedStarted && op != "" && e.AfterPrompt != op
+		return r.beforePrompt
+	case driver.TurnEnded:
+		prior := r.beforePrompt
+		r.beforePrompt = false
+		return prior
+	case driver.UserUpdated, driver.MessageUpdated, driver.ToolUpdated, driver.StatsUpdated:
+		return r.beforePrompt
+	}
+	return false // session metadata and dialogs still belong to this writer
+}
+
 // watchRoute projects events only while this writer still owns the route.
 func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.settle = nil
 	h.routes.earlyEnd = nil
 	h.routes.unkeyedStarted = false
+	h.routes.beforePrompt = false
 	h.routes.turnSeq = 0
 	h.routes.stream = routeStream{}
 	h.routes.users = turnUsers{}
@@ -187,12 +215,19 @@ func (h *handle) watchRoute(w *execution.Session) {
 				unkeyed := edge.TurnID == "" && policy.UnkeyedTurns
 				_, unkeyedEarlyEnded := r.earlyEnd[""]
 				unkeyedSettling := r.settle != nil || policy.UnkeyedTurns && unkeyedEarlyEnded
-				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
-					n.observe(edge)
-				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
 					ev.Kind == driver.StateUpdated && ev.State != nil && ev.State.Compacting != nil {
 					h.observeRouteHistory(ev)
+				}
+				if ev.Kind == driver.TurnEnded && h.file != "" {
+					h.s.changed()
+					h.requestGit()
+				}
+				if policy.SpontaneousRuns && r.beforePromptEvent(ev, unkeyedSettling) {
+					return
+				}
+				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
+					n.observe(edge)
 				}
 				display := ev.Live != nil || ev.State != nil || ev.Display != nil
 				if ev.Kind == driver.UserUpdated || ev.Kind == driver.HistoryStable {
@@ -232,10 +267,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 						}
 					}
 				case driver.TurnEnded:
-					if h.file != "" {
-						h.s.changed()
-						h.requestGit()
-					}
 					h.finishDisplay(edge)
 					turn := edge.TurnID
 					if turn == "" {
