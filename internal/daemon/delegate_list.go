@@ -108,7 +108,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 		if row.Model == "" {
 			route, _, err := s.confirmedAgentSettings(ctx, child.ID, ref.Key)
 			if errors.Is(err, sql.ErrNoRows) {
-				route, _, err = initialAgentSettings(op)
+				route, err = op.Route, nil
 			}
 			if err == nil && route != "" {
 				key := catalogKey{source, child.CWD}

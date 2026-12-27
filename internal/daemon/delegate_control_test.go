@@ -72,6 +72,38 @@ func (e delegateControl) start(t *testing.T, name string) (proto.OperationStatus
 	return op, h, e.w.singleRouteDialog(h, 3*time.Second)
 }
 
+func TestDelegateInitialApproval(t *testing.T) {
+	e := newDelegateControl(t, false)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "approvalBeforeAck": true})
+	done := make(chan askResult, 1)
+	go func() {
+		res, err := e.client.CallTool(t.Context(), &sdk.CallToolParams{Name: "create_subagent", Arguments: map[string]string{"profile": "review", "title": "Reviewer", "prompt": "review"}})
+		done <- askResult{res, err}
+	}()
+	waitFor(t, 3*time.Second, "initial dispatch", func() bool { return e.cxCount(t, "turn/start") == 1 })
+	var list struct {
+		Subagents []struct{ LogicalID, Model string }
+	}
+	res := e.tool(t, "list_subagents", map[string]string{}, false)
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
+	require.That(t, len(list.Subagents) == 1, list)
+	id := list.Subagents[0].LogicalID
+	child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}).Session.Session
+	dialog := e.w.singleRouteDialog(child, 3*time.Second)
+	if list.Subagents[0].Model != "codex-fixture" {
+		t.Errorf("pending subagent: %+v", list)
+	}
+	res = e.tool(t, "send_message", map[string]string{"to": id, "message": "more context"}, true)
+	if !strings.Contains(stringify(res.Content), "writer_busy") {
+		t.Errorf("pending send: %s", stringify(res.Content))
+	}
+	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 0, "unexpected delivery during approval")
+	edgeAnswer(e.w, child, dialog)
+	got := waitAsk(t, done)
+	require.NoError(t, got.err)
+	require.That(t, !got.result.IsError, got.result.Content)
+}
+
 func TestDelegateEarlyFailure(t *testing.T) {
 	e := newDelegateControl(t, false)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"startAckAfterEnd": "matching", "failTurn": true})

@@ -246,20 +246,9 @@ func (h *handle) agentSettings(ctx context.Context) (string, string, error) {
 	if !errors.Is(err, sql.ErrNoRows) || h.delegatedBy == "" {
 		return route, thinking, err
 	}
+	// An unconfirmed dispatch supplies only the selection, never admission.
 	op, err := h.s.index.LastDelegation(ctx, h.logicalID)
-	if err != nil {
-		return "", "", err
-	}
-	return initialAgentSettings(op)
-}
-
-// Without confirmed settings, a rejected or uncertain first dispatch still
-// records the child's selection. It grants no permission to send or replay.
-func initialAgentSettings(op catalog.Operation) (string, string, error) {
-	if op.NotDelivered || op.State == "unknown" || op.State == "acknowledged" {
-		return op.Route, op.Thinking, nil
-	}
-	return "", "", sql.ErrNoRows
+	return op.Route, op.Thinking, err
 }
 
 // Route selection and abort admission run on the recipient's actor. Never
