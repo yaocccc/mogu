@@ -215,7 +215,9 @@ func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentI
 }
 
 func (h *handle) agentSettings(ctx context.Context) (string, string, error) {
-	if h.routes.active != "" {
+	// Only a steer is bound to the active turn. A later prompt can be
+	// rejected after the writer has already confirmed a new selection.
+	if h.routes.runningInput() != "" {
 		return h.routes.active, h.routes.activeThinking, nil
 	}
 	route, thinking, err := h.s.index.AppliedSettings(ctx, h.logicalID, h.nativeRef.Key)

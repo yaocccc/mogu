@@ -253,6 +253,29 @@ func (e delegateControl) dispatch(t *testing.T, name string, args map[string]str
 	return op
 }
 
+func TestDelegatePiRejectedModelSwitch(t *testing.T) {
+	e := newDelegateControl(t, false)
+	first := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "first"})
+	e.await(t, first.OperationID, "completed")
+	waitFor(t, 5*time.Second, "first report", func() bool { return commands(t, e.root, "prompt") >= 3 })
+	child := coldEdge(t, e.edgeFixture, first.LogicalID)
+	in := e.w.secondPiInput(child.SessionInfo, "/reject-prompt")
+	rejected := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, in)
+	require.That(t, rejected.State == "failed" && rejected.NotDelivered && in.RouteID != first.RouteID, rejected)
+	switched := e.w.snapshot(child.Session).Meta
+	require.That(t, switched.Model.ID == "fixture-second" && switched.Thinking == in.Thinking, switched)
+
+	next := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "/fixture-hold"})
+	require.That(t, next.State == "accepted" && next.RouteID == in.RouteID && next.Thinking == in.Thinking, next)
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 5 && strings.Contains(inputs[2], first.OperationID), inputs)
+	e.requirePiDelivery(t, []string{"/fixture-hold", "first", inputs[2], "/reject-prompt", "/fixture-hold"}, 2)
+	switches := wireCommands(t, e.root, "set_model")
+	// One initialization per writer, then the user's switch. No switch back.
+	require.That(t, len(switches) == 3 && switches[0]["modelId"] == "fixture-model" &&
+		switches[1]["modelId"] == "fixture-model" && switches[2]["modelId"] == "fixture-second", switches)
+}
+
 func TestDelegateCodexRejectedRetry(t *testing.T) {
 	for _, mode := range []string{"live", "restart", "user-interrupted-restart"} {
 		t.Run(mode, func(t *testing.T) {
