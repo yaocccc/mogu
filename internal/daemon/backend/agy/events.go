@@ -357,7 +357,7 @@ func (b *binding) handleRPCEvent(ev rpcEvent) {
 		return
 	}
 	if ev.Request != nil {
-		b.handleReverseRequest(ev.FrameSeq, ev.Method, ev.Params, ev.Request)
+		b.handleReverseRequest(ev)
 		return
 	}
 	if ev.Method != "session/update" {
@@ -460,12 +460,26 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 	}
 }
 
-func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.RawMessage, req *rpcRequest) {
-	if method == "elicitation/create" {
-		b.handleElicitationRequest(frameSeq, raw, req)
+// Do not wait for the reply observer to cancel a stale dialog. Remember
+// the first valid request and compare it with the reply fence at settlement.
+func (b *binding) admitDialogLocked(frameSeq, seq uint64) bool {
+	p := b.proj.rpc
+	if p == nil || p.id == 0 || frameSeq <= p.frameSeq || seq == 0 {
+		return false
+	}
+	if p.firstDialog == 0 {
+		p.firstDialog = seq
+	}
+	return b.promptActiveLocked(b.proj.op, b.promptID) && len(b.dialogs) < maxLiveDialogs
+}
+
+func (b *binding) handleReverseRequest(ev rpcEvent) {
+	req := ev.Request
+	if ev.Method == "elicitation/create" {
+		b.handleElicitationRequest(ev)
 		return
 	}
-	if method != "session/request_permission" {
+	if ev.Method != "session/request_permission" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = req.Reject(ctx, -32601)
@@ -493,7 +507,7 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 		defer cancel()
 		_ = req.CancelPermission(ctx)
 	}
-	if json.Unmarshal(raw, &p) != nil {
+	if json.Unmarshal(ev.Params, &p) != nil {
 		cancelNow()
 		return
 	}
@@ -604,13 +618,12 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 	approvalType := mapApprovalType(p.ToolCall.Kind)
 
 	b.mu.Lock()
-	op, promptID := b.proj.op, b.promptID
-	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.proj.rpc.frameSeq || len(b.dialogs) >= maxLiveDialogs {
+	if !b.admitDialogLocked(ev.FrameSeq, ev.Seq) {
 		b.mu.Unlock()
 		cancelNow()
 		return
 	}
-	b.proj.emitted = true
+	op, promptID := b.proj.op, b.promptID
 	b.nextDialog++
 	token := fmt.Sprintf("agy-perm-%d", b.nextDialog)
 	b.dialogs[token] = &pendingDialog{

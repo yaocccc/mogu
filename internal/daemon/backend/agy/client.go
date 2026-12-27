@@ -156,7 +156,9 @@ func (r *rpcRequest) finishAutomatic(st writeStatus, err error) error {
 		c.mu.Lock()
 		pending := c.requests[r.key] == r
 		c.mu.Unlock() // Stop's cleanup takes c.mu.
-		if pending {
+		// On leader exit stdin is already closed while the transport
+		// drains stdout. Its bounded shutdown will retire the request.
+		if pending && c.Err() == nil {
 			c.stop(fmt.Errorf("agy acp automatic reply failed: %w", err))
 		}
 	}

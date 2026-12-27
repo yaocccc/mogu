@@ -39,6 +39,42 @@ func TestDialogFenceAutomatic(t *testing.T) {
 	}
 }
 
+func TestDialogFenceExecutionEvidence(t *testing.T) {
+	for kind, raw := range map[string]string{"permission": fencePermission, "elicitation": fenceElicitation} {
+		for _, order := range []string{"before", "during", "after", "other"} {
+			t.Run(kind+"/"+order, func(t *testing.T) {
+				c, b := heldProjection(t)
+				frame := []byte(raw)
+				if order == "before" {
+					require.NoError(t, c.handleFrame(frame))
+				}
+				sub, err := b.StartRequest(t.Context(), driver.Input{Text: "prompt"}, nil)
+				require.NoError(t, err)
+				switch order {
+				case "during":
+					require.NoError(t, c.handleFrame(frame))
+				case "other":
+					require.NoError(t, c.handleFrame(bytes.Replace(frame, []byte(`"sessionId":"s"`), []byte(`"sessionId":"other"`), 1)))
+				}
+				// The reader has already matched the reply before this request
+				// reaches the pump. It must not become an actionable dialog.
+				require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602}}`)))
+				if order == "after" {
+					require.NoError(t, c.handleFrame(frame))
+				}
+				pumpProjection(b)
+				out := <-sub.Done
+				if order == "during" {
+					require.That(t, out.State == driver.Unknown && errors.Is(out.Err, driver.ErrDeliveryUnknown), out)
+				} else {
+					require.That(t, out.State == driver.Rejected && isPreExecRemoteError(out.Err), out)
+				}
+				require.That(t, len(c.requests) == 0 && len(b.dialogs) == 0 && len(b.events) == 1 && (<-b.events).Kind == driver.BindingExited, "unexpected dialog or missing cancellation")
+			})
+		}
+	}
+}
+
 func TestDialogFenceTurnEnd(t *testing.T) {
 	for name, frame := range map[string]string{"permission": fencePermission, "elicitation": fenceElicitation} {
 		t.Run(name, func(t *testing.T) {

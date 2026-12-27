@@ -663,7 +663,7 @@ func (b *binding) finishActiveOp(op string, rpc *promptState) bool {
 		b.promptID = 0
 		b.opCancelled = false
 	}
-	return rpc.emitted
+	return rpc.emitted || rpc.firstDialog != 0 && rpc.firstDialog <= rpc.afterSeq
 }
 
 func (b *binding) promptActiveLocked(op string, promptID uint64) bool {

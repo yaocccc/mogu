@@ -746,8 +746,9 @@ func truncateBytes(s string, limit int) string {
 	return strings.TrimSpace(s[:n])
 }
 
-func (b *binding) handleElicitationRequest(frameSeq uint64, raw json.RawMessage, req *rpcRequest) {
-	spec, err := parseElicitation(raw)
+func (b *binding) handleElicitationRequest(ev rpcEvent) {
+	req := ev.Request
+	spec, err := parseElicitation(ev.Params)
 	if err != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -767,13 +768,12 @@ func (b *binding) handleElicitationRequest(frameSeq uint64, raw json.RawMessage,
 	form := spec.newForm()
 
 	b.mu.Lock()
-	op, promptID := b.proj.op, b.promptID
-	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.proj.rpc.frameSeq || len(b.dialogs) >= maxLiveDialogs {
+	if !b.admitDialogLocked(ev.FrameSeq, ev.Seq) {
 		b.mu.Unlock()
 		cancelNow()
 		return
 	}
-	b.proj.emitted = true
+	op, promptID := b.proj.op, b.promptID
 	b.nextDialog++
 	token := fmt.Sprintf("agy-elicit-%d", b.nextDialog)
 	itemID := cmp.Or(spec.toolCallID, token)
@@ -788,10 +788,10 @@ func (b *binding) handleElicitationRequest(frameSeq uint64, raw json.RawMessage,
 			form: form,
 		},
 	}
-	ev := form.Prompt(token, "", itemID, op, 0, false)
+	prompt := form.Prompt(token, "", itemID, op, 0, false)
 	b.mu.Unlock()
 
-	b.emit(ev)
+	b.emit(prompt)
 }
 
 func (b *binding) answerElicitation(ctx context.Context, a driver.Answer, p *pendingDialog) error {

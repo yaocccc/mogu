@@ -10,13 +10,14 @@ import (
 // The reply can leave the client's pending map before the event pump drains
 // earlier updates. Its sequence fence distinguishes those from late updates.
 type promptState struct {
-	id        uint64
-	frameSeq  uint64
-	emitted   bool // preserve execution evidence after the projector is retired
-	replied   chan struct{}
-	afterSeq  uint64 // published by closing replied
-	latest    *driver.RequestUsage
-	finalText string
+	id          uint64
+	frameSeq    uint64
+	emitted     bool   // preserve execution evidence after the projector is retired
+	firstDialog uint64 // first valid reverse request after write, in event order
+	replied     chan struct{}
+	afterSeq    uint64 // published by closing replied
+	latest      *driver.RequestUsage
+	finalText   string
 }
 
 func parseTurnUsage(raw json.RawMessage) *driver.RequestUsage {
