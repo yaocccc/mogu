@@ -20,7 +20,7 @@
 任何实现都必须满足以下六条不变量：
 
 1. **冷读绝不获取写者。** `ReadHistory`、`Discover`、`Models` 都是只读冷读，绝不能启动或恢复写者进程、改写原生存储或依赖活跃绑定。
-2. **准确区分投递证据（`Receipt.State`、`Disposition` 与 `TurnID`）。** `Send` 必须在 `Receipt.State` 中准确区分 `Accepted`、`Rejected`、`NotWritten` 和 `Unknown`，并在 `Disposition` 中区分 `Started` 和 `Handled`。当 `Receipt.State` 为 `Accepted` 且 `Disposition` 为 `Started` 时，有键后端（默认 `ExecutionPolicy{UnkeyedTurns: false}`，含最小后端）必须返回非空 `Receipt.TurnID` 并在 `TurnEnded.TurnID` 中一致关联；仅声明 `UnkeyedTurns: true` 且实现 `driver.IdleChecker` 的无键后端可省略 `TurnID`（配对起止边并依赖独立空闲证明结算）。缺少有效关联证据的 `Accepted` 回执会被控制器安全降级为 `Unknown`（`driver.ErrDeliveryUnknown`），避免会话卡死。原生 prompt 意外返回排队确认时按 `Unknown` 处理，不重发、不按文本匹配，保留旧账本记录的投递围栏。超时、取消或传输错误都不能证明请求未写入：只要结果不确定，就必须返回 `Unknown`（保留 `driver.ErrDeliveryUnknown`），绝不能返回 `NotWritten`，也绝不能自动重发。同理，`Open` 只有在明确证明尚未尝试创建原生会话时才能返回 `driver.ErrCreateNotWritten`。daemon 会将不确定结果记入投递账本，后续按回执对账。
+2. **准确区分投递证据（`Receipt.State`、`Disposition` 与 `TurnID`）。** `Send` 必须在 `Receipt.State` 中准确区分 `Accepted`、`Rejected`、`NotWritten` 和 `Unknown`，并在 `Disposition` 中区分 `Started` 和 `Handled`。当 `Receipt.State` 为 `Accepted` 且 `Disposition` 为 `Started` 时，有键后端（默认 `ExecutionPolicy{UnkeyedTurns: false}`，含最小后端）必须返回非空 `Receipt.TurnID` 并在 `TurnEnded.TurnID` 中一致关联；仅声明 `UnkeyedTurns: true` 且实现 `driver.IdleChecker` 的无键后端可省略 `TurnID`（配对起止边并依赖独立空闲证明结算）。提供的 `TurnID` 必须通过 `driver.ValidReceiptToken` 校验（最多 1024 个 ASCII 字节：字母、数字或 `_:-./+@=`）。缺少有效关联证据或带有无法入账的标识的 `Accepted` 回执会被控制器安全降级为 `Unknown`（`driver.ErrDeliveryUnknown`），避免会话卡死。原生 prompt 意外返回排队确认时按 `Unknown` 处理，不重发、不按文本匹配，保留旧账本记录的投递围栏。超时、取消或传输错误都不能证明请求未写入：只要结果不确定，就必须返回 `Unknown`（保留 `driver.ErrDeliveryUnknown`），绝不能返回 `NotWritten`，也绝不能自动重发。同理，`Open` 只有在明确证明尚未尝试创建原生会话时才能返回 `driver.ErrCreateNotWritten`。daemon 会将不确定结果记入投递账本，后续按回执对账。
 3. **设置校验且禁止静默降级。** 写入提示词前必须核验请求的模型、提供方、思考档位、速度档位与图片能力（核验通过后调用 `Input.ConfirmSettings`），绝不静默回退到其他模型或丢弃不支持的思考/压缩参数；不满足时应在写入前拒绝并返回 `NotWritten`。Pi 在调用原生设置器前先持久化 `-1` 围栏，核对回读后才按确切的 `driver.NativeKey` 确认设置。恢复时须核对同一原生身份并检查设置漂移；客户端偏好不能作为证明。
 4. **幂等 `Close()` 与清理围栏。** `Close()` 必须可重复调用，能够中断阻塞中的调用并关闭 `Events()`。若清理失败或无法确认写者退出，daemon 会保持写者槽位处于围栏状态（[binding_close.go](../internal/daemon/binding_close.go) 中的 `cleanupFenced`），在清理成功前阻止新发送和写者替换。
 5. **仅发布带归属的类型化事件与结构化终态。** 每条 `driver.Event` 都携带固定的 `Source`（`{Key, Epoch}`）和单调 `Seq`。轮次结束事件 `driver.TurnEnded` 必须通过结构化 `Event.Outcome`（`driver.TurnCompleted`、`driver.TurnFailed`、`driver.TurnInterrupted` 或证据不足时的 `driver.NoTurnEvidence`）报告终态；`Event.Text` 仅用于展示或诊断说明，绝不承担成功与否的业务判断，缺少终态证据时账本保持 `accepted` / `terminal_unknown` 且不虚构成功。`DisplayUpdate` 只能包含投影后的原生归属字段，绝不透传原始原生协议帧、无归属回显、累加型 Token 增量（Token 必须是原生快照）或图片本地路径（仅允许校验后的内联数据）。`Live` 与 `State` 帧只是展示快照，绝非投递回执。
@@ -51,7 +51,7 @@
 
 接入新后端时 `driver.ExecutionPolicy` 的关键选择：
 
-- **轮次关联：** 若原生事件没有稳定轮次 ID（如 Pi，需配对起止边并依赖独立空闲证明），设 `UnkeyedTurns: true`；若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
+- **轮次关联：** 若原生事件没有稳定回执键，设 `UnkeyedTurns: true`。若同一写者还可自发启动其他轮次，须像 Pi 一样声明 `SpontaneousRuns: true` 并实现 `driver.TurnWatermarker`。提供空闲采样前先发布每条轮次起止事件的 `Seq`，结算须等会话 actor 处理到该序号。出现竞争轮次时撤销结果判断，不撤销受理回执；展示 ID 不证明归属。若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
 - **流结束与清理围栏：** 按需在 `driver.RetainOnEOF`（默认：标记失败并保留槽位）、`driver.ReleaseOnEOF`（Codex：标记失败并在未关闭时释放）和 `driver.FencedReleaseOnEOF`（Pi 与 Antigravity CLI：将 `driver.BindingExited` 并入 EOF 并在清理期间维持围栏）之间选择 `EOF`；若清理失败必须继续围栏槽位，同时设 `FenceCleanupFailure: true`。
 - **预检与回收：** `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。重复 `HistoryStable` 过滤与重开健康写者清除旧错均由 daemon 统一内置处理。
 
@@ -135,7 +135,7 @@
 
 编写新适配器时值得复用的关键细节：
 
-- **按写者隔离后代收割。** Pi 为每个写者分配独立 subreaper，而不是把 `mogud` 自身设为 subreaper，防止一个写者误收养或误杀其他绑定的工具进程。Codex 与 Antigravity CLI 共享 `procutil` 的 `waitid(WNOWAIT)` 主进程退出观测，避免继承了 stdout 的后台辅助进程掩盖主进程退出，随后按进程组 `SIGKILL` 彻底清理。
+- **按写者隔离后代收割。** 在 Linux 上，Pi 为每个写者分配独立 subreaper，而不是把 `mogud` 自身设为 subreaper。Codex 与 Antigravity CLI 经 `procutil` 使用 `waitid(WNOWAIT)` 观测组长退出，不被继承 stdout 的后台进程阻塞。在回收组长前向进程组发送 `SIGKILL`，这不能覆盖已离开该组的后代。短命命令的边界见[运行时决策](design/agent-runtime.zh-CN.md)。
 - **凭据不进 argv、环境变量或持久配置。** Pi 使用临时 `0600` 权限的 `connection.json`；Codex 仅通过私有 stdio 的 `thread/start` / `thread/resume` 配置下发 Bearer token，并在 MCP 审批对话框保持 `CanApproveOnce: false`（防止审批信任自动放行 `ask_question`），同时回复中省略 `_meta` 避免持久化永久批准；Antigravity CLI 直接走原生 ACP 问卷协议，不注入 Mogu MCP 凭据，且会话信任、目录信任与 `trustAll` 绝不代答任何后端的普通问卷。
 - **处理滞后回读而不重试 `Send`。** 若原生元数据可能滞后于 ACK（`Projection{EventualHistory: true}`），请用 `driver.AwaitReadback`（[readback.go](../internal/daemon/driver/readback.go)）做只读重试，绝不重放写请求。
 
@@ -143,7 +143,7 @@
 
 - **`internal/daemon/backend/activity`**（[reader.go](../internal/daemon/backend/activity/reader.go)）：支持取消的读取器（`Cancellable`）、由调用方指定上限的 JSONL 行读取器（`ReadLine`）及校验 inode 的常规文件访问器（`VisitRegular`）。
 - **`internal/daemon/backend/fsutil`**（[root.go](../internal/daemon/backend/fsutil/root.go)、[json.go](../internal/daemon/backend/fsutil/json.go)、[trust_unix.go](../internal/daemon/backend/fsutil/trust_unix.go)）：基于 `os.OpenRoot` 的防符号链接有界读文件工具（`ReadRootFile`）、规范 JSON/字符串摘要（`CanonicalJSONDigest`、`DigestStrings`）以及 Unix 可信根目录与属主核验（`ResolveTrustedPath`、`CheckTrustedRoot`、`CheckDirOwned`、`CheckRegularOwned`）。
-- **`internal/daemon/backend/procutil`**（[procutil.go](../internal/daemon/backend/procutil/procutil.go)、[proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go)、[observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)）：共享的子进程进程组设置、取消与清理工具（`SetGroup`、`KillGroup`、`SetGroupCancel`）以及分平台主进程退出观测（`ObserveExit`）。
+- **`internal/daemon/backend/procutil`**（[procutil.go](../internal/daemon/backend/procutil/procutil.go)、[proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go)、[observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)）：共享的子进程进程组设置、取消与清理工具（`SetGroup`、`KillGroup`、[`RunGroup`](../internal/daemon/backend/procutil/run.go)）以及分平台主进程退出观测（`ObserveExit`）。
 - **`internal/daemon/backend/questionnaire`**（[form.go](../internal/daemon/backend/questionnaire/form.go)、[questions.go](../internal/daemon/backend/questionnaire/questions.go)）：后端无关的多步问卷状态机（`Form`）以及与写者生命周期事件串行化的 MCP 问卷泵（`Inbox`）。
 - **`internal/daemon/backend/tooldefs`**（[files.go](../internal/daemon/backend/tooldefs/files.go)）：纯数据内嵌 `*/tools.json` 与 `*/card-*.json`，供 `internal/daemon/toolview` 加载（[defaults.go](../internal/daemon/toolview/defaults.go)）。
 

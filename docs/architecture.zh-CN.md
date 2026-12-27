@@ -176,6 +176,7 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
 
 关键子系统的深入取舍记录在 `docs/design/`：
 
+- [`design/agent-runtime.zh-CN.md`](design/agent-runtime.zh-CN.md)（[English](design/agent-runtime.md)）— 三种后端的投递、结算与进程归属证据，故障实验和跨 daemon 重启保活的方案比较。
 - [`design/agy-backend.zh-CN.md`](design/agy-backend.zh-CN.md)（[English](design/agy-backend.md)）— Antigravity CLI（`agy acp`）适配器的调研基线、能力矩阵、MCP 安全结论与架构决策。
 - [`design/agy-implementation.zh-CN.md`](design/agy-implementation.zh-CN.md)（[English](design/agy-implementation.md)）— Antigravity CLI 适配器的分阶段实施计划、发布关口（A–D、M）与故障矩阵。
 - [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) — 执行中/待结算下的发送资格、异步代次校验、派发与停止竞态、空闲写者回收。

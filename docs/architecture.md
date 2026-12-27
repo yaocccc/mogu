@@ -176,6 +176,7 @@ Extensibility keeps evaluation deterministic and bounded inside `mogud` while ke
 
 In-depth design notes live in `docs/design/`:
 
+- [`design/agent-runtime.md`](design/agent-runtime.md) ([简体中文](design/agent-runtime.zh-CN.md)) — evidence for delivery, settlement and process ownership across the three backends, failure experiments and alternatives for surviving daemon restarts.
 - [`design/agy-backend.md`](design/agy-backend.md) ([简体中文](design/agy-backend.zh-CN.md)) — research baseline, capability matrix, MCP security findings, and architecture decisions for the Antigravity CLI (`agy acp`) adapter.
 - [`design/agy-implementation.md`](design/agy-implementation.md) ([简体中文](design/agy-implementation.zh-CN.md)) — phased implementation plan, release gates (A–D, M), and fault matrix for the Antigravity CLI adapter.
 - [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) (Simplified Chinese) — send eligibility across executing/unsettled states, async actor epochs, dispatch/stop races, and idle writer release.

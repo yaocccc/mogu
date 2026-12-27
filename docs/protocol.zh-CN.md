@@ -233,8 +233,10 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 恢复时按实际派发的原生会话检查回执，持有空闲证明至提交。
 
-- Pi 须核对成员、文件身份和稳定分支。若之后又独立派发了可能已送达的新消息，不能用分支尾结算旧提交。对 `accepted/terminal_unknown`，活动分支上距叶最近的用户消息时间须不早于派发时间（未保存派发时间时取登记时间）。分支尾的助手消息时间须不早于该用户消息且不在未来：`stop` 或 `length` 记 `completed`，`error` 或 `aborted` 记 `failed/turn_failed`。分支已核验且空闲但缺少上述证据（包括缺少可用原生时间）时记为 `failed/interrupted`，不证明实际未完成；以原生历史为准。历史不可读（包括分支文件超过 512 MiB 或单条 JSONL 记录超过 256 MiB）时保留围栏。
-- Codex 按持久化的 turn ID 对账，不按线程尾猜测。写者退出且空闲历史可重读后，原生终态可补 `completed` 或 `failed/turn_failed`，写者退出时存在但仍非终态的轮次可补 `failed/interrupted`。空闲且历史可重读时可以释放已 acknowledge 的 submit 围栏，仅 acknowledge 不解锁。找不到该轮不能结算已接受的发送。空闲对账不会改写未经人工确认的 `unknown`。已结算的发送不再出现在 `meta.pendingOperations`。已确认回执仍为 `acknowledged`，操作可在解除围栏前就从 `meta.pendingOperations` 消失。核验成功且没有其他屏障时可发送新输入，旧输入不重发。
+- Pi 须核对成员、文件身份和稳定分支。对 `accepted/terminal_unknown`，已消费的用户记录须在活动分支同一轮运行内按派发顺序分别对应各次提交。不能借用后续独立派发、跳过的分支或归属有歧义的结果。各用户记录时间须有序且不早于对应的派发时间（未保存时取登记时间）；尾部助手消息时间须不早于它们且不在未来。`stop` 或 `length` 记 `completed`，`error` 记 `failed/turn_failed`，`aborted` 记 `failed/interrupted`。分支已核验且空闲但证据不足时也记 `failed/interrupted`，不证明实际未完成或未送达；以原生历史为准。历史不可读（包括分支文件超过 512 MiB 或单条 JSONL 记录超过 256 MiB）时保留围栏。
+- Codex 按持久化的轮次 ID 对账，不按线程尾猜测。写者退出且冷读核验成功后，`completed` 记 `completed`，`failed` 记 `failed/turn_failed`，`interrupted` 或仍非终态的轮次记 `failed/interrupted`。找不到该轮，或成功状态与该轮自身的错误矛盾时，不能结算已接受的发送。线程级 `systemError` 既不证明轮次结果，也不证明空闲。
+
+空闲且历史可重读时可以释放已 acknowledge 的 submit 围栏，仅 acknowledge 不解锁。空闲对账不会改写未经人工确认的 `unknown`。已结算的发送不再出现在 `meta.pendingOperations`。已确认回执仍为 `acknowledged`，操作可在解除围栏前就从 `meta.pendingOperations` 消失。核验成功且没有其他屏障时可发送新输入，旧输入不重发。
 
 ## 客户端的典型流程
 
