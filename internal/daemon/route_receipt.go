@@ -397,11 +397,11 @@ func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnO
 	}
 	to, reason := terminalOutcome(outcome)
 	if !j.op.Delegated {
-		h.finishNotice(j.op.ID, turn, outcome)
+		h.finishNotice(&j.op, turn, outcome)
 		_ = h.writeTerminal(j, to, j.op.Receipt, reason)
 	} else if write(to, reason) {
 		// A parent can see the result only after the terminal receipt.
-		h.finishNotice(j.op.ID, turn, outcome)
+		h.finishNotice(&j.op, turn, outcome)
 	}
 }
 

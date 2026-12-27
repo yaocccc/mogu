@@ -192,7 +192,7 @@ func checkAgyRejection(t *testing.T, e delegateControl, child, trace string, inp
 		}
 	}
 	require.That(t, prompts == 2, "expected only stream and idle reuse", prompts)
-	want := fmt.Sprintf("[Subagent %s · operation %s · failed]\nturn_failed", child, op.OperationID)
+	want := fmt.Sprintf("[Subagent %s · operation %s · failed]\nnot_accepted", child, op.OperationID)
 	_, got := e.piCalls(t)
 	require.That(t, slices.Equal(got, append(inputs, want)), got)
 }

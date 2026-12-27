@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
@@ -102,12 +103,12 @@ func (n *turnNotice) setOutput(text string) {
 
 // This runs once on the actor at settlement, after a successful receipt
 // write for delegated turns. Replaying history never emits a notification.
-func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
+func (h *handle) finishNotice(op *catalog.Operation, turn string, outcome driver.TurnOutcome) {
 	n := h.routes.notice
-	if n == nil || n.op != op {
+	if n == nil || n.op != op.ID {
 		return
 	}
-	defer h.dropNotice(op)
+	defer h.dropNotice(op.ID)
 	if !n.ended || turn != n.turn {
 		return
 	}
@@ -125,7 +126,7 @@ func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
 		return
 	}
 	if n.delegatedAt != 0 {
-		h.reportDelegation(n, outcome)
+		h.reportDelegation(n, op.State, op.Reason)
 	}
 	h.sendNotice(e)
 }

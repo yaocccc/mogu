@@ -48,7 +48,7 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 		// its durable rejection, not a native turn or a plugin event.
 		h.routes.notice = nil
 		if n.delegatedAt != 0 && j.op.NotDelivered && j.op.State == state && j.op.Reason == reason && j.op.Receipt == receipt {
-			h.reportDelegation(n, driver.TurnFailed)
+			h.reportDelegation(n, j.op.State, j.op.Reason)
 		}
 	}
 	return err
