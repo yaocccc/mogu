@@ -29,6 +29,20 @@ func TestTurnUsageValidation(t *testing.T) {
 	}
 }
 
+func TestRequestFinalText(t *testing.T) {
+	p := newTurnProjector("op", "prompt", nil)
+	p.rpc = &promptState{}
+	p.appendAssistant("draft", false)
+	p.upsertTool("a", "read", nil, "tool output", "completed")
+	p.appendAssistant("thinking", true)
+	require.That(t, p.rpc.finalText == "draft", p.rpc.finalText)
+	p.appendAssistant("hello ", false)
+	p.appendAssistant("world\x1b[32m!\x1b[0m", false)
+	p.upsertTool("b", "read", nil, "more output", "completed")
+	p.appendAssistant("private", true)
+	require.That(t, p.rpc.finalText == "hello world!", p.rpc.finalText)
+}
+
 func TestOverlapWireBoundary(t *testing.T) {
 	for _, mode := range []string{"reply", "exit", "stop"} {
 		t.Run(mode, func(t *testing.T) {
@@ -67,12 +81,12 @@ func TestOverlapWireBoundary(t *testing.T) {
 			if mode == "exit" {
 				require.That(t, two.State == driver.Unknown && errors.Is(two.Err, driver.ErrDeliveryUnknown), two)
 			} else {
-				require.That(t, two.State == driver.Accepted && two.Outcome == driver.TurnInterrupted, two)
+				require.That(t, two.State == driver.Accepted && two.Outcome == driver.TurnInterrupted && two.FinalText == "after", two)
 			}
 			require.That(t, two.Usage != nil && two.Usage.Input == 30 && two.Usage.Output == 10, two)
 			require.That(t, len(b.events) == 3, len(b.events))
 			before, after, usage := <-b.events, <-b.events, <-b.events
-			require.That(t, before.OperationID == "a" && before.Live.Items[1].Text == "before" && one.Final == before.Live, before)
+			require.That(t, before.OperationID == "a" && before.Live.Items[1].Text == "before" && one.FinalText == before.Live.Items[1].Text, before, one)
 			require.That(t, after.OperationID == "b" && after.Live.Items[1].Text == "after" && usage.OperationID == "b", after, usage)
 		})
 	}

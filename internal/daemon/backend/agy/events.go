@@ -63,15 +63,11 @@ func (p *turnProjector) frame() *driver.LiveFrame {
 	if len(p.items) < p.outputIdx {
 		return nil
 	}
-	frame := &driver.LiveFrame{
+	return &driver.LiveFrame{
 		Items:        slices.Clone(p.items),
 		MessageCount: p.outputIdx,
 		PromptDigest: p.prompt,
 	}
-	if p.rpc != nil {
-		p.rpc.final = frame
-	}
-	return frame
 }
 
 func liveTail(s string, limit int) string {
@@ -127,6 +123,9 @@ func (p *turnProjector) appendAssistantText(text string, thinking bool) bool {
 	}
 	before := len(*field)
 	*field = appendLiveText(buf, add)
+	if !thinking && p.rpc != nil {
+		p.rpc.finalText = it.Text
+	}
 	p.totalBytes += len(*field) - before
 	p.trim(p.msgIdx)
 	return true
