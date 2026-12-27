@@ -5,7 +5,8 @@ import { patchDaemonPluginInfo, reachable, type ClientState } from '@/protocol/c
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Events, Methods, Phases, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
-import { autoName, healthURL, isBlockedByPage, portOf } from '@/lib/daemonurl'
+import { healthURL, hostPort, isBlockedByPage } from '@/lib/daemonurl'
+import { oneLine } from '@/lib/format'
 import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
 import { attachClient, connect, connection, disconnect, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
@@ -36,7 +37,7 @@ export interface DaemonProfile {
   id: string
   /** Normalized WebSocket URL, never with a secret. Unique in the list. */
   url: string
-  /** The user's name for it; '' = automatic (autoName). */
+  /** The user's name for it; '' uses the host name or address. */
   name: string
   /** Whether this profile has a persistent pairing rather than a tab-only fallback pairing. */
   remember: boolean
@@ -208,17 +209,13 @@ export function sortedProfiles(): DaemonProfile[] {
   return [...daemons.profiles].sort((a, b) => (a.id === daemons.current ? -1 : b.id === daemons.current ? 1 : b.lastUsed - a.lastUsed))
 }
 
-/**
- * profileLabel is the name shown for a profile: its own name, else
- * "localhost" / the host name / the address host. When two profiles would
- * show the same name, the port tells them apart.
- */
+/** Prefer an explicit name; use the address for missing or ambiguous host names. */
 export function profileLabel(p: DaemonProfile, all: readonly DaemonProfile[] = daemons.profiles): string {
-  const base = (q: DaemonProfile) => q.name || autoName(q.url, q.hostname) || q.url
-  const name = base(p)
-  const twins = all.filter((q) => q.id !== p.id && base(q) === name)
-  if (!twins.length || p.name) return name
-  return name + ':' + portOf(p.url)
+  const name = oneLine(p.name)
+  if (name) return name
+  const hostname = oneLine(p.hostname)
+  if (!hostname || all.some((q) => q.id !== p.id && (oneLine(q.name) || oneLine(q.hostname)) === hostname)) return hostPort(p.url)
+  return hostname
 }
 
 /** loadDaemons reads the saved daemon list from storage. */

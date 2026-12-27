@@ -57,7 +57,9 @@ watch(
   },
 )
 
-const list = computed(sortedProfiles)
+const list = computed(() => sortedProfiles().map(p => ({
+  p, row: rowOf(p), label: profileLabel(p), address: hostPort(p.url),
+})))
 
 function rowOf(p: DaemonProfile) {
   if (p.id === liveId()) {
@@ -157,7 +159,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
       </div>
       <ul class="max-h-[min(60vh,26rem)] overscroll-contain space-y-0.5 overflow-y-auto px-1.5 pb-1.5" role="listbox" :aria-label="t('Saved daemons', '已保存的 daemon')" data-testid="daemon-list">
         <li
-          v-for="{ p, row } in list.map(p => ({ p, row: rowOf(p) }))"
+          v-for="{ p, row, label, address } in list"
           :key="p.id"
           class="group relative rounded-control"
           :class="[p.id === daemons.current ? 'bg-selected' : 'hover:bg-hover', flash === p.id && 'ring-2 ring-focus']"
@@ -176,15 +178,16 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
           >
             <span class="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full" :class="statusDot(row.status)" data-testid="daemon-row-dot" aria-hidden="true" />
             <span class="min-w-0 flex-1">
-              <span class="flex min-w-0 items-center gap-1.5">
-                <span class="min-w-0 truncate text-ui" :class="p.id === daemons.current ? 'font-medium text-selected-fg' : 'text-fg'" data-testid="daemon-row-name">{{ profileLabel(p) }}</span>
+              <span class="flex min-w-0 items-center gap-x-1.5" :class="address === label && 'flex-wrap'">
+                <span class="min-w-0 text-ui" :class="[p.id === daemons.current ? 'font-medium text-selected-fg' : 'text-fg',
+                  address === label ? '[overflow-wrap:anywhere]' : 'truncate']" data-testid="daemon-row-name">{{ label }}</span>
                 <span v-if="p.id === daemons.current" class="shrink-0 rounded bg-accent-soft px-1 text-caption font-medium text-accent">{{ t('Current', '当前') }}</span>
                 <Spinner v-if="daemons.switching === p.id" class="shrink-0" />
               </span>
               <!-- The address keeps its line; the status wraps under it when
                    the panel is as narrow as the sidebar. -->
               <span class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption tabular-nums text-dim">
-                <span class="max-w-full shrink-0 truncate font-mono" data-testid="daemon-row-address">{{ hostPort(p.url) }}</span>
+                <span v-if="address !== label" class="max-w-full shrink-0 truncate font-mono" data-testid="daemon-row-address">{{ address }}</span>
                 <span
                   class="min-w-0 [overflow-wrap:anywhere]"
                   :class="row.status === 'online' ? 'text-muted' : row.status === 'needs-pairing' || row.status === 'checking' ? 'text-dim' : 'text-warning'"
@@ -214,7 +217,7 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
               v-for="action in actions" :key="action.kind"
               :icon="action.icon" :size="13"
               class="flex h-7 w-7 items-center justify-center rounded-control text-dim hover:bg-hover hover:text-fg max-md:size-10"
-              :title="action.label" :aria-label="action.label + ' ' + profileLabel(p)"
+              :title="action.label" :aria-label="action.label + ' ' + label"
               :data-testid="'daemon-' + action.kind"
               @click.stop="view = { kind: action.kind, id: p.id }"
             />

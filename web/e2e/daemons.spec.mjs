@@ -19,7 +19,9 @@ after(() => b?.stop())
 
 const input = (page) => page.getByTestId('composer-input')
 const userMessage = (page, text) => page.locator('[data-role="user"]', { hasText: text })
-const row = (page, name) => page.getByTestId('daemon-row').filter({ hasText: name })
+const row = (page, name) => page.getByTestId('daemon-row').filter({
+  has: page.getByTestId('daemon-row-name').and(page.getByText(name, { exact: true })),
+})
 
 /** The list keeps the same room above its first row and below its last one. */
 async function assertListRoom(page) {
@@ -61,6 +63,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   let refuseSync = false, refuseOpen = false
   const { page, context, errors } = await site.open(undefined, {
     daemons: [b.url],
+    prefs: { sidebarWidth: 220 },
     routeRPC: () => ({ async request({ method, id }) {
       await gates.get(method)?.()
       if (refuseSync && method === 'session.subscribe') return { id, error: { code: 'unavailable', message: 'fixture refused' } }
@@ -79,12 +82,14 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   await startDraft(page)
   await input(page).fill('B_DRAFT')
   await openSwitcher(page)
+  const address = row(page, new URL(b.url).host).getByTestId('daemon-row-name')
+  assert.ok(await address.evaluate(el => el.scrollWidth <= el.clientWidth), 'the current daemon port is visible at 220px')
   const shell = page.getByTestId('app-skeleton')
   const body = page.getByTestId('transcript-skeleton')
   const message = userMessage(page, 'SKELETON_SESSION')
   const connectA = hold('daemon.info')
   const openA = hold('session.open')
-  await row(page, 'localhost').filter({ hasNotText: new URL(b.url).port }).locator('[data-daemon-row]').click()
+  await row(page, new URL(env.url).host).locator('[data-daemon-row]').click()
   await shell.waitFor()
   assert.equal(await input(page).count(), 0)
   assert.equal(await shell.locator('.mg-sidebar').count(), 1)
@@ -178,14 +183,14 @@ test('phone: pairing enters the machine; opt into following it after reload, wit
   assert.equal(await page.getByTestId('daemon-panel').count(), 0, 'the switcher stayed open after pairing')
   await page.getByTestId('show-sidebar').click()
   await openSwitcher(page)
-  await row(page, 'localhost:' + new URL(b.url).port).getByTestId('daemon-edit').click()
+  await row(page, new URL(b.url).host).getByTestId('daemon-edit').click()
   const name = 'build-server-'.repeat(4)
   await page.getByTestId('connect-name').fill(name)
   await page.getByTestId('daemon-follow').check()
   await page.getByTestId('connect-submit').click()
   await row(page, name).getByTestId('daemon-follow-label').waitFor()
   // Back to A as the workspace, then reload: B is followed, not entered.
-  await row(page, 'localhost').filter({ hasNotText: name }).locator('[data-daemon-row]').click()
+  await row(page, hostname()).locator('[data-daemon-row]').click()
   await pairedInto(page, env.url)
   const dials = []
   page.on('websocket', socket => dials.push(socket.url()))
@@ -197,7 +202,7 @@ test('phone: pairing enters the machine; opt into following it after reload, wit
   await page.getByTestId('show-sidebar').click()
   await openSwitcher(page)
   await row(page, name).getByTestId('daemon-follow-label').waitFor()
-  assert.equal(await row(page, 'localhost').getAttribute('data-current'), 'true')
+  assert.equal(await row(page, hostname()).getAttribute('data-current'), 'true')
   assert.equal(await row(page, name).evaluate(el => el.scrollWidth === el.clientWidth), true)
   assert.ok((await row(page, name).getByTestId('daemon-edit').boundingBox()).width >= 40)
   assert.deepEqual(errors, [])
@@ -214,7 +219,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { daemons: [b.url] })
   t.after(() => context.close())
   await setupProject(page)
-  await connectedTo(page, 'localhost')
+  await connectedTo(page, hostname())
 
   // ---- daemon A: a message, then an unsent draft ----
   await send(page, 'HELLO_FROM_A')
@@ -233,12 +238,12 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await pairForm(page, b)
   await page.getByTestId('home').waitFor()
   await startDraft(page)
-  await connectedTo(page, 'localhost:' + new URL(b.url).port)
+  await connectedTo(page, new URL(b.url).host)
   // Two connections, but only A has a row. Don't label a single host.
   assert.equal(await page.getByTestId('row-daemon').count(), 0)
   // Name it in the switcher (a name of its own).
   await openSwitcher(page)
-  await row(page, 'localhost:' + new URL(b.url).port).getByTestId('daemon-edit').click()
+  await row(page, new URL(b.url).host).getByTestId('daemon-edit').click()
   await page.getByTestId('connect-name').fill('Daemon B')
   await page.getByTestId('connect-submit').click()
   await page.keyboard.press('Escape')
@@ -286,8 +291,8 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   const projects = page.getByTestId('active-row').getByTestId('row-project')
   assert.deepEqual(await projects.allTextContents(), ['Beta', 'Beta', projectA])
   await openSwitcher(page)
-  await row(page, 'localhost').locator('[data-daemon-row]').click()
-  await connectedTo(page, 'localhost')
+  await row(page, hostname()).locator('[data-daemon-row]').click()
+  await connectedTo(page, hostname())
   await waiting.getByTestId('active-entry').waitFor({ timeout: 5000 })
   const waitingTitle = await waiting.getByTestId('active-title').boundingBox()
   const dot = await waiting.getByTestId('waiting-mark').boundingBox()
@@ -306,7 +311,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await waitBeforeDeadline(async () => (await rowB.getAttribute('data-status')) === 'online', 3000, 'B online')
   assert.match(await rowB.getByTestId('daemon-row-working').innerText(), /1/)
   assert.match(await rowB.getByTestId('daemon-row-waiting').innerText(), /\? 1/)
-  assert.equal(await row(page, 'localhost').getAttribute('data-current'), 'true')
+  assert.equal(await row(page, hostname()).getAttribute('data-current'), 'true')
   await assertListRoom(page)
   shots.push(await shot(page, 'daemons-desktop-light'))
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -329,8 +334,8 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   assert.equal(await page.getByTestId('active').locator(`[title="${fileB}"]`).count(), 1)
   // Explicitly choose A, then view B's question without leaving A.
   await openSwitcher(page)
-  await row(page, 'localhost').locator('[data-daemon-row]').click()
-  await connectedTo(page, 'localhost')
+  await row(page, hostname()).locator('[data-daemon-row]').click()
+  await connectedTo(page, hostname())
   const recentA = page.getByTestId('history').locator(`[data-testid="active-entry"][title="${fileA}"]`)
   await recentA.waitFor()
   const list = await page.getByTestId('sidebar-list').elementHandle()
@@ -342,7 +347,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   })
   assert.ok(offset > 0)
   await waiting.getByTestId('active-entry').evaluate(el => el.click())
-  await connectedTo(page, 'localhost')
+  await connectedTo(page, hostname())
   await page.getByTestId('inline-dialogs').getByText('Pick a fruit').waitFor({ timeout: 10000 })
   assert.equal(await list.evaluate(el => el.isConnected && el.scrollTop), offset)
   await list.evaluate(el => { el.style.maxHeight = '' })
@@ -350,14 +355,14 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   assert.equal(await page.getByTestId('project-button').getAttribute('data-project'), projectA)
   assert.equal(await recentA.count(), 1)
   await openSwitcher(page)
-  assert.equal(await row(page, 'localhost').getAttribute('data-current'), 'true')
+  assert.equal(await row(page, hostname()).getAttribute('data-current'), 'true')
   assert.equal(await rowB.getAttribute('data-current'), null)
   await page.keyboard.press('Escape')
 
   // Switch away without dismissing the question. Its daemon still reports it.
   await recentA.click()
   await userMessage(page, 'HELLO_FROM_A').waitFor()
-  await connectedTo(page, 'localhost')
+  await connectedTo(page, hostname())
   await waiting.hover()
   assert.equal(await waiting.getByTestId('active-close').count(), 0)
   assert.ok(await waiting.getByTestId('waiting-mark').isVisible())
@@ -367,7 +372,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.keyboard.press('Escape')
   await activeB.click()
   await userMessage(page, prompt).waitFor({ timeout: 10000 })
-  await connectedTo(page, 'localhost')
+  await connectedTo(page, hostname())
   assert.equal(await activeFile(page), fileB)
   assert.deepEqual(await hosts.allTextContents(), hostNames)
   unlinkSync(gate)
@@ -416,26 +421,26 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   // A's earlier chat is now ordinary history, not a restored view.
   await page.getByTestId('history').locator(`[data-testid="session-entry"][title="${fileA}"]`).click()
   await userMessage(page, 'HELLO_FROM_A').waitFor()
-  await connectedTo(page, 'localhost')
+  await connectedTo(page, hostname())
   await b.stop()
   await openSwitcher(page)
   await waitBeforeDeadline(async () => (await rowB.getAttribute('data-status')) === 'offline', 8000, 'B offline')
   shots.push(await shot(page, 'daemons-desktop-offline'))
 
-  // ---- switching to the stopped daemon fails; "Back to localhost" returns ----
+  // ---- switching to the stopped daemon fails; "Back" returns to A ----
   await rowB.locator('[data-daemon-row]').click()
   await page.getByTestId('connect-failure').waitFor({ timeout: 15000 })
   assert.equal(await page.getByTestId('connect-failure').getAttribute('data-status'), 'offline')
   assert.match(await page.getByTestId('connect-failure').innerText(), /Daemon B/)
   shots.push(await shot(page, 'daemons-desktop-failed'))
   await page.getByTestId('connect-back').click()
-  await connectedTo(page, 'localhost')
+  await connectedTo(page, hostname())
   assert.equal(await activeFile(page), fileA)
   await waitBeforeDeadline(async () => (await input(page).inputValue()) === 'UNSENT_ON_A', 5000, 'A’s draft after coming back')
 
   // ---- a reload stays on A, without the token anywhere on the page ----
   await page.reload()
-  await connectedTo(page, 'localhost')
+  await connectedTo(page, hostname())
   assert.equal(await activeFile(page), fileA)
   assert.deepEqual(await hosts.allTextContents(), [])
   await userMessage(page, 'HELLO_FROM_A').waitFor({ timeout: 10000 })

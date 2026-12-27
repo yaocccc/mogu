@@ -79,6 +79,22 @@ afterEach(() => {
 })
 
 describe('the daemon switcher', () => {
+  it.each(['', 'Alpha'])('/daemon prefers an exact label over a case variant (first alias: "%s")', async (name) => {
+    const { store, a, b, open } = await setup()
+    const { installFeatures } = await import('@/features')
+    const { runCommand } = await import('@/ext')
+    installFeatures()
+    store.updateProfile(a.id, { url: A, name })
+    store.updateProfile(b.id, { url: B, name: 'ALPHA' })
+
+    runCommand('/daemon ALPHA', null)
+    expect(store.daemons.current).toBe(b.id)
+    await open()
+    runCommand('/daemon AlPhA', null)
+    expect(store.daemons.current).toBe(b.id)
+    expect(store.daemons.panel).toBe(true)
+  })
+
   it('restores only verified targets and invalidates a remembered address when edited', async () => {
     const env = await setup()
     const { store, a, b } = env
@@ -331,7 +347,7 @@ describe('the daemon switcher', () => {
     const byId = (id: string) => rows.find((r) => r.attributes('data-id') === id)!
     const cur = byId(env.a.id)
     expect(cur.attributes('data-current')).toBe('true')
-    expect(cur.find('[data-testid="daemon-row-name"]').text()).toBe('localhost')
+    expect(cur.find('[data-testid="daemon-row-name"]').text()).toBe('alpha')
     expect(cur.find('[data-testid="daemon-row-address"]').text()).toBe('127.0.0.1:8765')
     expect(cur.attributes('data-status')).toBe('online')
     expect(cur.find('[data-testid="daemon-row-working"]').text()).toMatch(/1/)
@@ -339,6 +355,8 @@ describe('the daemon switcher', () => {
     expect(cur.find('[data-testid="daemon-detail"]').text()).toContain('0.9.1')
     expect(byId(env.b.id).find('[data-testid="daemon-row-name"]').text()).toBe('build box')
     expect(byId(env.b.id).attributes('data-status')).toBe('online')
+    expect(byId(env.c.id).find('[data-testid="daemon-row-name"]').text()).toBe('mogu.example:443')
+    expect(byId(env.c.id).find('[data-testid="daemon-row-address"]').exists()).toBe(false)
     expect(byId(env.c.id).attributes('data-status')).toBe('needs-pairing')
     expect(document.body.innerHTML).not.toContain('mogu_dev_')
     w.unmount()

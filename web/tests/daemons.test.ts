@@ -68,13 +68,16 @@ describe('saved daemons', () => {
     const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
     expect(() => store.addProfile({ url: A })).toThrow('duplicate')
     const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
-    // Same automatic name: the port tells them apart; a name of its own wins.
-    expect(store.profileLabel(a)).toBe('localhost:8765')
-    expect(store.profileLabel(b)).toBe('localhost:9000')
+    expect(store.profileLabel(a)).toBe('127.0.0.1:8765')
+    a.hostname = 'dev\nbox'
+    expect(store.profileLabel(a)).toBe('dev box')
+    b.hostname = 'dev box'
+    expect(store.profileLabel(a)).toBe('127.0.0.1:8765')
+    expect(store.profileLabel(b)).toBe('127.0.0.1:9000')
     store.updateProfile(b.id, { url: B, name: 'build box' })
     expect(store.profileLabel(b)).toBe('build box')
     expect(store.credentialOf(b.id)).toBe(CB) // a new name keeps the pairing
-    expect(store.profileLabel(a)).toBe('localhost')
+    expect(store.profileLabel(a)).toBe('dev box')
     expect(() => store.updateProfile(b.id, { url: A })).toThrow('duplicate')
     // A new address moves the tabs kept for the old one, and forgets the credential.
     localStorage.setItem(`${NS}:daemon:${B}:tabs`, JSON.stringify({ tabs: [] }))
@@ -391,13 +394,8 @@ describe('probes of the switcher', () => {
 })
 
 describe('the address helpers', () => {
-  it('derive names, loopback, host:port, /healthz and the mixed-content rule', async () => {
+  it('derive host:port, /healthz and the mixed-content rule', async () => {
     const d = await import('@/lib/daemonurl')
-    expect(d.autoName(A, 'devbox')).toBe('localhost')
-    expect(d.autoName('wss://mogu.example.com/ws', 'devbox')).toBe('devbox')
-    expect(d.autoName('wss://mogu.example.com/ws', '')).toBe('mogu.example.com')
-    for (const u of ['ws://127.0.0.1:8765/ws', 'ws://localhost:1/ws', 'ws://[::1]:8765/ws', 'ws://127.3.0.9/ws?token=s3cret']) expect(d.isLoopbackURL(u)).toBe(true)
-    for (const u of ['ws://10.0.0.2:8765/ws', 'wss://mogu.example.com/ws', 'not a url', '']) expect(d.isLoopbackURL(u)).toBe(false)
     expect(d.hostPort('ws://127.0.0.1:8765/ws?token=s3cret#x')).toBe('127.0.0.1:8765')
     expect(d.hostPort('wss://user:pw@mogu.example.com/ws?token=s3cret')).toBe('mogu.example.com:443')
     expect(d.hostPort('ws://[::1]:9/ws')).toBe('[::1]:9')
