@@ -200,6 +200,21 @@ describe('explicit handoff', () => {
     expect(handoffing[tab.id]).toBeUndefined()
   })
 
+  test('ignores overwrite confirmation after the handoff grant is revoked', async () => {
+    const tab = addTab({ draft: '/handoff' })
+    sessions.activeId = tab.id
+    let confirm!: () => void
+    const d = deps(async () => ({ targetBackend: 'beta', cwd: '/project', text: 'handoff' }), {
+      hasDraft: () => true,
+      confirmOverwrite: callback => { confirm = callback },
+    })
+    await requestHandoff(tab, 'beta', d)
+    tab.snapshot!.meta.actions = { handoff: false }
+    confirm()
+    expect(d.openDraft).not.toHaveBeenCalled()
+    expect(tab.draft).toBe('/handoff')
+  })
+
   test('rejects mismatched targetBackend from daemon without opening a draft', async () => {
     const tab = addTab()
     sessions.activeId = tab.id
