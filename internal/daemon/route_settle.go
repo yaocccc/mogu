@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -119,7 +120,9 @@ func (h *handle) retryTerminal() {
 		return
 	}
 	batch.retry = nil
-	for id, d := range batch.writes {
+	// A failed write can reinsert its ID. Retry it only on the next tick.
+	for _, id := range slices.Collect(maps.Keys(batch.writes)) {
+		d := batch.writes[id]
 		delete(batch.writes, id)
 		if len(batch.writes) == 0 {
 			h.routes.terminalDebt = nil

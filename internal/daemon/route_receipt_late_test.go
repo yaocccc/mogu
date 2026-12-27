@@ -348,6 +348,8 @@ func TestTerminalDebtPartialRetry(t *testing.T) {
 		ID: "second", LogicalID: first.LogicalID, Route: first.Route, Intent: "next",
 	}, []byte("second"))
 	require.NoError(t, err)
+	// A prior retry may have cleared an entry before the remaining writes.
+	h.deferReceipt("prior", terminalWrite{kind: readPermit})
 	InstallReviewFault(h.s, first.ID, "failed")
 	InstallReviewFault(h.s, second.ID, "failed")
 	require.That(t, h.writeTerminal(&routeInput{op: first}, "failed", "", "not_accepted") != nil)
@@ -355,12 +357,14 @@ func TestTerminalDebtPartialRetry(t *testing.T) {
 	require.That(t, h.writeTerminal(&routeInput{op: second}, "failed", "", "not_accepted") != nil)
 	require.That(t, retry != nil && h.routes.terminalDebt.retryChan() == retry, "second failure postponed the first retry")
 
+	delete(h.routes.terminalDebt.writes, "prior")
 	InstallReviewFault(h.s, second.ID, "failed")
 	h.retryTerminal()
 	row, err := h.s.index.Operation(t.Context(), first.ID)
 	require.NoError(t, err)
 	next := h.routes.terminalDebt.retryChan()
-	require.That(t, row.State == "failed" && h.routes.hasDebt() && next != nil && next != retry, row)
+	require.That(t, row.State == "failed", row)
+	require.That(t, h.routes.hasDebt() && next != nil && next != retry, "second write must wait for the next retry")
 	h.retryTerminal()
 	row, err = h.s.index.Operation(t.Context(), second.ID)
 	require.NoError(t, err)
