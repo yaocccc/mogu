@@ -16,12 +16,13 @@ import (
 
 type delegateReader struct {
 	driver.Driver // Opening a writer would panic.
+	model         string
 	items         []session.Item
 }
 
 func (*delegateReader) Namespace() string { return "test" }
 func (d *delegateReader) ReadProjectedSpan(context.Context, driver.NativeKey, driver.Span, session.SnapshotPreparation) (session.ProjectedSpan, error) {
-	return session.ProjectedSpan{Model: session.ModelInfo{ID: "model"}, Items: d.items, ItemEntries: make([]string, len(d.items)), History: driver.History{Fingerprint: "stable"}}, nil
+	return session.ProjectedSpan{Model: session.ModelInfo{ID: d.model}, Items: d.items, ItemEntries: make([]string, len(d.items)), History: driver.History{Fingerprint: "stable"}}, nil
 }
 
 func TestDelegateListCold(t *testing.T) {
@@ -54,7 +55,7 @@ func TestDelegateListCold(t *testing.T) {
 	require.NoError(t, idx.SetResultDigest(ctx, "dispatch", idx.Digest([]byte("result"))))
 	applied, err := idx.LastAppliedSubmit(ctx, child.ID)
 	require.That(t, err == nil && applied.Route == "user", applied, err)
-	d := &delegateReader{items: []session.Item{{Role: "assistant", Text: "result"}, {Role: "assistant", Text: "unrelated"}}}
+	d := &delegateReader{model: "model", items: []session.Item{{Role: "assistant", Text: "result"}, {Role: "assistant", Text: "unrelated"}}}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	s := &Server{ctx: ctx, index: idx, backends: reg}
@@ -67,6 +68,9 @@ func TestDelegateListCold(t *testing.T) {
 		require.That(t, last != nil && last.OperationID == "dispatch" && last.State == "completed" && last.Summary == want, last)
 		d.items[0].Role = "user"
 	}
+	d.model = ""
+	cold, err := s.listSubagents(ctx, parent.ID)
+	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
 	h.listed.Status = proto.StatusWorking
 	h.state.Model.ID = "live-model"

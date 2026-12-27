@@ -99,7 +99,6 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 				}
 			}
 		}
-		row.Model = cmp.Or(row.Model, op.Route)
 		out.Subagents = append(out.Subagents, row)
 	}
 	return out, ctx.Err()
