@@ -247,6 +247,12 @@ func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Recei
 	if d == nil || d.mode != awaitLateReceipt || d.op.ID != j.op.ID || d.writer != w || d.epoch != w.Source().Epoch {
 		return
 	}
+	if r.State == driver.Accepted && r.Disposition != driver.Handled && d.key == w.Source().Key &&
+		d.epoch == h.routes.epoch && h.settleEarlyEnd(d, r.TurnID) {
+		h.publish()
+		return
+	}
+	h.dropNotice(d.op.ID)
 	if r.State == driver.Accepted && r.TurnID != "" {
 		d.mode, d.writer, d.receipt = lostReceipt, nil, r
 		h.retryAccepted()
@@ -369,9 +375,37 @@ func (h *handle) settleDispatch(j *routeInput, turn string, outcome driver.TurnO
 	h.finishNotice(j.op.ID, turn, outcome)
 }
 
+// A matching keyed end can precede either the ACK or its ledger commit.
+// Unkeyed turns still require independent idle proof.
+func (h *handle) settleEarlyEnd(d *acceptedDebt, turn string) bool {
+	r := &h.routes
+	outcome := r.earlyEnd[turn]
+	if state, _ := terminalOutcome(outcome); !d.op.Delegated || d.op.Intent != "next" || turn == "" || !terminalOperation(state) {
+		return false
+	}
+	delete(r.earlyEnd, turn)
+	r.acceptedDebt = nil
+	h.recordRequestOutcome(&routeInput{op: d.op}, turn, outcome)
+	return true
+}
+
+// The pending receipt, not the writer, owns a known delegated result.
+func (r *routeState) discardWriterNotice() {
+	n := r.notice
+	if n == nil {
+		return
+	}
+	d := r.acceptedDebt
+	late := d != nil && d.mode == awaitLateReceipt && d.op.ID == n.op && n.ended && n.turn != ""
+	if n.delegatedAt == 0 || !late && !r.terminalDebt.pending(n.op, persistRequest, persistDispatch) {
+		r.notice = nil
+	}
+}
+
 // Losing a binding after the dispatch boundary is never a negative receipt.
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
+	defer h.routes.discardWriterNotice()
 	defer h.routes.discardUnacceptedDisplay()
 	// EOF can overtake either terminal callback. Correlate each RPC result
 	// independently before dropping the binding.
@@ -398,28 +432,16 @@ func (h *handle) interruptRouteOperations() error {
 		}
 		h.routes.earlyUsage = nil
 	}
-	// A keyed end can overtake the ACK commit. Match it while the writer
-	// still owns the receipt; unkeyed ends require independent idle proof.
 	r := &h.routes
-	if d := r.acceptedDebt; d != nil && d.op.Delegated && d.op.Intent == "next" {
+	r.settle = nil
+	if d := r.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
 		turn := d.receipt.TurnID
-		outcome := r.earlyEnd[turn]
-		if state, _ := terminalOutcome(outcome); turn != "" && terminalOperation(state) && r.acceptedFor(r.writer, turn) {
-			delete(r.earlyEnd, turn)
-			r.acceptedDebt = nil
-			h.recordRequestOutcome(&routeInput{op: d.op}, turn, outcome)
-		}
-	}
-	// A known delegated result belongs to its pending receipt, not the writer.
-	if n := h.routes.notice; n != nil && (n.delegatedAt == 0 || !h.routes.terminalDebt.pending(n.op, persistRequest, persistDispatch)) {
-		h.routes.notice = nil
-	}
-	h.routes.settle = nil
-	if d := h.routes.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
-		d.detach()
-		h.retryAccepted()
-		if h.routes.acceptedDebt != nil {
-			return catalog.ErrUnresolved
+		if !r.acceptedFor(r.writer, turn) || !h.settleEarlyEnd(d, turn) {
+			d.detach()
+			h.retryAccepted()
+			if r.acceptedDebt != nil {
+				return catalog.ErrUnresolved
+			}
 		}
 	}
 	for turn, ops := range h.routes.turns {
@@ -435,9 +457,9 @@ func (h *handle) interruptRouteOperations() error {
 		w != nil && w.ExecutionPolicy().LateTurnReceipt && w.Source().Epoch == h.routes.epoch {
 		h.routes.sending = nil
 		e := h.advance(j, "unknown", "", "writer_closed")
-		h.routes.acceptedDebt = &acceptedDebt{
-			op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
-			lateTurnReceipt: w.ExecutionPolicy().LateTurnReceipt, mode: awaitLateReceipt,
+		r.acceptedDebt = &acceptedDebt{
+			op: j.op, key: j.member.Key, writer: w, epoch: r.epoch,
+			lateTurnReceipt: true, mode: awaitLateReceipt,
 		}
 		j.respond(statusOf(j.op), e)
 		if e != nil {

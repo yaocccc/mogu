@@ -351,6 +351,151 @@ func TestPiPreflightFailureCommitLost(t *testing.T) {
 	}
 }
 
+type lateReceiptDriver struct{ *streamBenchDriver }
+
+func (*lateReceiptDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{LateTurnReceipt: true, EOF: driver.ReleaseOnEOF}
+}
+
+func TestDelegateEndBeforeExitAndLateACK(t *testing.T) {
+	for _, mode := range []string{"matching", "accepted", "completed", "other-turn", "no-verdict", "acknowledged", "already-reported"} {
+		t.Run(mode, func(t *testing.T) { testDelegateLateACK(t, mode) })
+	}
+}
+
+func testDelegateLateACK(t *testing.T, mode string) {
+	ctx := t.Context()
+	f := &lateReceiptDriver{&streamBenchDriver{Fake: drivertest.New(drivertest.Config{
+		Kind: "fake", Models: []driver.Model{{Provider: "p", ID: "m"}},
+	})}}
+	reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "fake", Driver: f, Health: driver.Ready})
+	require.NoError(t, err)
+	s := &Server{ctx: ctx, backends: reg}
+	h := newHandle(s, "", t.TempDir())
+	w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
+	require.NoError(t, err)
+	h.routes.writer, h.routes.epoch = w, 1
+	parent := newHandle(s, "", h.state.Cwd)
+	parent.logicalID = displayAttempt(t, h, "parent").LogicalID
+	s.byLogical = map[string]*handle{parent.logicalID: parent}
+	defer func() {
+		parent.dropParked()
+		close(h.done)
+		_ = w.Close()
+		h.ops.Wait()
+		s.wg.Wait()
+	}()
+	child, err := s.index.BeginCreate(ctx, catalog.Intent{
+		OperationID: "create", Instance: "cx", Kind: "fake", Namespace: "child", CWD: h.state.Cwd, DelegatedBy: parent.logicalID,
+	})
+	require.NoError(t, err)
+	h.logicalID, h.delegatedBy = child.ID, parent.logicalID
+	op, _, err := s.index.RegisterOperation(ctx, catalog.Operation{
+		ID: "dispatch", LogicalID: child.ID, Intent: "next", Route: "route", Delegated: true,
+	}, []byte("once"))
+	require.NoError(t, err)
+	read := func() catalog.Operation {
+		t.Helper()
+		row, err := s.index.Operation(ctx, op.ID)
+		require.NoError(t, err)
+		return row
+	}
+
+	h.watchRoute(w)
+	nextCodexPost(t, h)() // IdentityReady
+	release := make(chan struct{})
+	f.Plan(op.ID, drivertest.Script{AfterAccept: drivertest.Gate{Release: release}})
+	replies := 0
+	j := &routeInput{op: op, member: h.nativeRef, delegatedAt: 1, route: proto.ModelRoute{Provider: "p", Model: "m"},
+		v: proto.SubmitParams{Text: "once"}, reply: func(any, error) { replies++ }}
+	h.routes.sending = j
+	h.writeBound(j, w)
+	nextCodexPost(t, h)() // TurnStarted
+	close(release)
+	ack := nextCodexPost(t, h) // hold the successful send callback
+	turn, outcome := "turn-1", driver.TurnCompleted
+	if mode == "other-turn" {
+		turn = "other"
+	} else if mode == "no-verdict" {
+		outcome = driver.NoTurnEvidence
+	}
+	require.NoError(t, f.Emit(f.binding, driver.Event{Kind: driver.MessageUpdated, TurnID: turn, Text: "result", Display: &driver.DisplayUpdate{Finished: true}}))
+	require.NoError(t, f.Emit(f.binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: outcome}))
+	nextCodexPost(t, h)()
+	nextCodexPost(t, h)()
+	n := h.routes.notice
+	require.That(t, n != nil && n.output == "result" && n.ended && h.routes.earlyEnd[turn] == outcome && read().State == "send_attempting")
+	if mode == "already-reported" {
+		digest := reportDigest("result")
+		n.lastReport = &digest
+	}
+
+	require.NoError(t, w.Close())
+	nextCodexPost(t, h)() // EOF before the ACK
+	nextCodexPost(t, h)() // release
+	// Duplicate exit cannot discard the evidence.
+	require.NoError(t, h.interruptRouteOperations())
+	require.That(t, h.routes.writer == nil && replies == 1 && read().State == "unknown" && read().ResultDigest == "", read())
+	switch mode {
+	case "matching":
+		// Neither an unrelated operation nor a stale epoch can take the verdict.
+		d := h.routes.acceptedDebt
+		h.finishBound(&routeInput{op: catalog.Operation{ID: "other"}}, w, driver.Receipt{State: driver.Accepted, TurnID: turn}, nil)
+		d.epoch++
+		ack()
+		d.epoch--
+		require.That(t, read().State == "unknown" && h.routes.acceptedDebt == d, read())
+	case "acknowledged":
+		_, err = s.index.AcknowledgeOperation(ctx, op.ID)
+		require.NoError(t, err)
+	case "accepted", "completed":
+		InstallReviewFault(s, op.ID, mode)
+	}
+	ack()
+	ack() // duplicate callback cannot claim a pending write or report twice
+	if mode == "accepted" || mode == "completed" {
+		require.That(t, h.routes.terminalDebt.pending(op.ID, persistRequest, persistDispatch) && read().ResultDigest == "", read())
+		require.That(t, errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved))
+		h.retryTerminal()
+	}
+	row := read()
+	wantReports := 0
+	switch mode {
+	case "other-turn", "no-verdict":
+		require.That(t, row.State == "accepted" && row.Receipt == "turn-1" && row.Reason == "terminal_unknown" && row.ResultDigest == "", row)
+	case "acknowledged":
+		require.That(t, row.State == "acknowledged" && row.ResultDigest == "", row)
+	default:
+		if mode != "already-reported" {
+			wantReports = 1
+		}
+		require.That(t, row.State == "completed" && row.Receipt == "turn-1" && row.ResultDigest == string(s.index.Digest([]byte("result"))), row.State, row.Reason, row.Receipt, row.ResultDigest)
+	}
+	require.That(t, replies == 1 && f.Counts().NativeSends == 1 && h.routes.writer == nil && !h.routes.inFlight() && !h.routes.hasDebt() && h.routes.notice == nil)
+
+	// Count actual submissions to the parent's mailbox without dispatching them.
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	reports := 0
+	for {
+		select {
+		case <-parent.arrived:
+			parent.parkMu.Lock()
+			for _, call := range parent.parked {
+				call.p.reply(call.id, nil, nil)
+				reports++
+			}
+			parent.parked = nil
+			parent.parkMu.Unlock()
+		case <-done:
+			require.That(t, reports == wantReports, reports, wantReports)
+			return
+		case <-time.After(3 * time.Second):
+			t.Fatal("parent report did not finish")
+		}
+	}
+}
+
 func TestDelegateResultSurvivesWriterExit(t *testing.T) {
 	for _, fail := range []string{"accepted", "completed", "keyed", "other-turn", "other-epoch", "unkeyed"} {
 		t.Run(fail, func(t *testing.T) {
