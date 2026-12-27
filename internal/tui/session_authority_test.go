@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -156,6 +157,18 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	var ref proto.OperationRef
 	viewRequest(t, d, proto.MethodOperationsGet, &ref)
 	require.That(t, ref.OperationID == old.OperationID && len(x.operations) == 0 && !strings.Contains(strings.Join(m.extraLines(x, 100), ""), "排队") && x.editor.Value() == "new input", ref, x.operations, x.editor.Value())
+	mustNotContain(t, m, "核对回执", "送达情况未知", old.OperationID)
+	press(t, m, key('r', tea.ModAlt))
+	viewRequest(t, d, proto.MethodOperationsGet, &ref)
+	require.That(t, ref.OperationID == old.OperationID && x.editor.Value() == "new input", ref, x.editor.Value())
+	mustNotContain(t, m, "核对回执", "回执不可用", old.OperationID)
+	noQueuedRequest(t, d)
+	// Other lookup failures must still surface on explicit inspection.
+	d.on(proto.MethodOperationsGet, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Message: "offline"}))
+	press(t, m, key('r', tea.ModAlt))
+	viewRequest(t, d, proto.MethodOperationsGet, &ref)
+	mustContain(t, m, "回执不可用", "offline")
+	mustNotContain(t, m, "核对回执")
 	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", "", false))
 	drain(t, m, m.send())
 	var next proto.SubmitParams
@@ -166,7 +179,133 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 	for range 2 {
 		drain(t, m, event(m, proto.EventSessionOperationChanged, failed))
 	}
-	require.That(t, x.editor.Value() == "old body" && len(x.unsent) == 0, x.editor.Value(), x.unsent)
+	require.That(t, x.editor.Value() == "old body" && len(x.unsent)+len(x.uncertain) == 0, x.editor.Value(), x.unsent, x.uncertain)
+	noQueuedRequest(t, d)
+}
+
+func TestMissingReceiptDoesNotHideKnownUnknown(t *testing.T) {
+	m, d, x := boundWithModels(t)
+	d.on(proto.MethodSessionSubmit, replyToSubmit("send_attempting", "", false))
+	x.editor.SetValue("draft")
+	drain(t, m, m.send())
+	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+	op := proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown", Seq: 2}
+	drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+	d.on(proto.MethodOperationsGet, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
+	meta := x.meta()
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 1, Meta: &meta}))
+	ref := nextParams[proto.OperationRef](t, d, proto.MethodOperationsGet)
+	require.That(t, ref.OperationID == p.OperationID && x.latest[p.OperationID].State == "unknown" && x.editor.Value() == "draft", ref, x.latest)
+	require.That(t, m.canReviewReceipts(x), "lookup miss lost Alt+R")
+	mustNotContain(t, m, "核对回执", "回执不可用")
+	noQueuedRequest(t, d)
+}
+
+func TestMissingReceiptBeforeMetaRefresh(t *testing.T) {
+	m, d, x := boundWithModels(t)
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnknown}))
+	x.editor.SetValue("draft")
+	drain(t, m, m.send())
+	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+	mustContain(t, m, "送达情况未知", "草稿已恢复", "未自动重发")
+	mustNotContain(t, m, "核对回执", p.OperationID)
+	m.toast = toast{}
+	d.on(proto.MethodOperationsGet, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
+	press(t, m, key('r', tea.ModAlt))
+	ref := nextParams[proto.OperationRef](t, d, proto.MethodOperationsGet)
+	require.That(t, ref.OperationID == p.OperationID && x.editor.Value() == "draft", ref)
+	mustNotContain(t, m, "核对回执", "回执不可用", p.OperationID)
+	// A subsequent real receipt remains inspectable without another notification.
+	op := proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown", Seq: 1}
+	drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+	require.That(t, m.canReviewReceipts(x) && m.toast.text == "", m.toast)
+	mustNotContain(t, m, "核对回执", p.OperationID)
+	noQueuedRequest(t, d)
+}
+
+func TestOwnUnknownReceiptWarnsOnce(t *testing.T) {
+	for _, state := range []string{"unknown", "accepted", "acknowledged"} {
+		t.Run(state, func(t *testing.T) {
+			m, d, x := boundWithModels(t)
+			d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnknown}))
+			x.editor.SetValue("body")
+			m.send()()
+			p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+			op := proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: state, Seq: 1}
+			if state == "accepted" {
+				op.Reason = "terminal_unknown"
+			}
+			drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+			if state == "accepted" {
+				mustContain(t, m, "轮次结果未知", "未自动重发")
+				require.That(t, x.editor.Value() == "", "accepted input restored")
+			} else {
+				mustContain(t, m, "送达情况未知", "草稿已恢复", "未自动重发")
+				require.That(t, x.editor.Value() == "body", "uncertain input not restored")
+			}
+			require.That(t, m.toast.level == levelWarning && m.top() == nil, m.toast)
+			x.setDraft("newer")
+			m.toast = toast{}
+			drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+			select {
+			case reply := <-m.conn.Events():
+				drain(t, m, m.receive(reply))
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing submit reply")
+			}
+			require.That(t, !x.sending && !x.pendingInput(), "old unknown is not an in-flight send")
+			if state == "unknown" {
+				op.State, op.Seq = "accepted", 2
+				drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+			}
+			op.State, op.Seq = "acknowledged", 3
+			drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+			require.That(t, m.toast.text == "" && x.editor.Value() == "newer", m.toast)
+			mustNotContain(t, m, "核对回执", p.OperationID)
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
+func TestUnknownReceiptBeforeTransportFailure(t *testing.T) {
+	m, d, x := boundWithModels(t)
+	x.editor.SetValue("original")
+	m.send()()
+	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+	op := proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"}
+	drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+	mustContain(t, m, "送达情况未知")
+	require.That(t, x.editor.Value() == "original", x.editor.Value())
+	x.setDraft("edited")
+	m.toast = toast{}
+	r := request{method: proto.MethodSessionSubmit, session: x.session, tab: x.id, op: p.OperationID}
+	_ = m.update(localFailure{m.generation, r, errors.New("lost reply")}) // don't run reconnect
+	require.That(t, m.conn == nil && m.toast.text == "" && x.editor.Value() == "edited", m.toast)
+}
+
+func TestUnknownReceiptAfterSnapshotAndExplicitRefusal(t *testing.T) {
+	m, d, x := boundWithModels(t)
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, NotDelivered: true}))
+	x.editor.SetValue("original")
+	m.send()()
+	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+	op := proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown", Seq: 1}
+	meta := x.meta()
+	meta.PendingOperations = []proto.OperationStatus{op}
+	drain(t, m, event(m, proto.EventSessionPatch, proto.Patch{Session: "h", Revision: 1, Meta: &meta}))
+	drain(t, m, event(m, proto.EventSessionOperationChanged, op))
+	mustContain(t, m, "送达情况未知", "草稿已恢复")
+	require.That(t, x.sending && x.editor.Value() == "original", "still awaiting the submit reply")
+	x.setDraft("edited after uncertainty")
+	m.toast = toast{}
+	select {
+	case reply := <-m.conn.Events():
+		drain(t, m, m.receive(reply))
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing submit reply")
+	}
+	require.That(t, !x.sending && x.editor.Value() == "original" && len(x.uncertain) == 0, m.toast)
+	mustContain(t, m, "草稿已恢复", proto.CodeUnavailable)
 	noQueuedRequest(t, d)
 }
 

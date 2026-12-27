@@ -49,7 +49,7 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 	for _, c := range []struct {
 		state, zh, en string
 	}{
-		{"unknown", " · 请先核对回执", " · check receipt first"},
+		{"unknown", "", ""},
 		{"blocked", "", ""},
 		{"", " · 发送新消息以继续", " · send a new message to continue"},
 	} {

@@ -104,8 +104,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return m.openSummary()
 	case l.model.contains(x, y) && !t.meta().ReadOnly:
 		return m.openFooter(t)
-	case l.pending.contains(x, y) && m.canReviewReceipts(t):
-		return m.reviewPending(t)
 	case l.latest.contains(x, y):
 		t.follow = true
 		t.noteScroll()

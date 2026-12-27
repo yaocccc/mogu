@@ -235,7 +235,7 @@ func (m *Model) handoffReason(reason, detail string) string {
 	case proto.HandoffUnverified:
 		return m.tr("Cannot verify a consistent history snapshot for handoff; reopen and try again", "无法核验一致的历史快照，请重新打开会话后再试")
 	case "reconciliation_required":
-		return m.tr("Resolve unconfirmed operations before preparing a handoff", "存在未确认的操作结果，请先核对回执后再交接")
+		return m.tr("Handoff unavailable while an operation outcome is unknown", "操作结果未知，暂时无法交接")
 	case "identity_pending":
 		return m.tr("The session is not saved yet; send a message first", "会话尚未保存，请先发送消息")
 	case "stale_binding":

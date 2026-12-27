@@ -109,9 +109,17 @@ func TestDelegatedOperation(t *testing.T) {
 	require.That(t, errors.Is(err, ErrConflict), err)
 	_, _, err = s.RegisterOperation(ctx, op, payload)
 	require.That(t, errors.Is(err, ErrConflict), err)
-	op.ID, op.Delegated = "second", true
+	// A lost receipt cannot authorize replay or block an independent dispatch.
+	advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")
+	advanceTestOperation(t, s, op.ID, "send_attempting", "unknown", "")
+	op.Delegated = true
+	prev, fresh, err := s.RegisterOperation(ctx, op, payload)
+	require.That(t, err == nil && !fresh && prev.State == "unknown" && prev.Delegated, prev, err)
+	op.ID = "second"
 	_, fresh, err = s.RegisterOperation(ctx, op, payload)
 	require.That(t, fresh && err == nil, err)
+	advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")
+	require.That(t, errors.Is(s.CheckTail(ctx, child.ID), ErrUnresolved), "lost the earlier tail fence")
 	digest := s.Digest([]byte("output"))
 	require.NoError(t, s.SetResultDigest(ctx, op.ID, digest))
 	op.ID, op.Intent = "injection", "steer"

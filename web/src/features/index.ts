@@ -100,11 +100,14 @@ export const installFeatures = once(() => {
   registerBuiltin('abort', ['Stop the current run', '中止当前运行'],
     ({ tab }) => { if (tab) void abort(tab.id) }, { order: 50, available: hasSession })
   registerBuiltin('daemon', ['Switch to another saved daemon, or add one', '切换到其他已保存的 daemon，或添加一个'], async ({ args }) => {
-    const want = args.trim().toLowerCase()
-    if (!want) return openDaemonPanel()
-    const p = daemons.profiles.find(q => profileLabel(q).toLowerCase() === want || hostPort(q.url) === want || q.url === args.trim())
-    if (p) return switchFromUI(p.id)
-    toast('warning', t('No saved daemon is called ', '没有名为 ') + args.trim() + t('', ' 的已保存 daemon'))
+    const name = args.trim()
+    if (!name) return openDaemonPanel()
+    const want = name.toLowerCase()
+    // Only fall back to case-insensitive names when no label or address matches exactly.
+    const exact = daemons.profiles.filter(q => profileLabel(q) === name || hostPort(q.url) === want || q.url === name)
+    const matches = exact.length ? exact : daemons.profiles.filter(q => profileLabel(q).toLowerCase() === want)
+    if (matches.length === 1) return switchFromUI(matches[0].id)
+    if (!matches.length) toast('warning', t('No saved daemon is called ', '没有名为 ') + name + t('', ' 的已保存 daemon'))
     openDaemonPanel()
   }, { args: '[name]', order: 60 })
   registerBuiltin('fork', ['Fork a new session from one of this session’s turns', '从本会话的某一轮分叉出新会话并查看它'], ({ tab }) => {

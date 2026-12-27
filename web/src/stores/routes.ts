@@ -175,9 +175,6 @@ export function stageRoute(tab: Tab, route: ModelRoute, thinking: string) {
   }
   return true
 }
-export function canAcknowledge(s: OperationStatus) {
-  return s.state === 'unknown' || s.state === 'create_unknown' || (s.state === 'accepted' && s.reason === 'terminal_unknown')
-}
 export function uncertain(s: OperationStatus) {
   if (s.state === 'acknowledged') return false
   return ['unknown','send_attempting','creating','create_unknown','terminal_unknown'].includes(s.state) || s.reason === 'terminal_unknown'

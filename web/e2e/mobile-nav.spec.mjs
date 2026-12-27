@@ -3,6 +3,7 @@
 // in the accessible header description when viewing a different machine.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { hostname } from 'node:os'
 import { browserFixture, env, holdRow, pairDevice, pairForm, send, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
 const site = browserFixture()
@@ -146,7 +147,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
 
   await headerFits(page, 390)
   await more(page)
-  assert.match(await page.getByTestId('main-header').getAttribute('aria-description'), /localhost/)
+  assert.ok((await page.getByTestId('main-header').getAttribute('aria-description')).startsWith(`Connected to ${hostname()} (`))
   for (const id of ['show-sidebar', 'header-menu', 'header-menu-new']) await assertTouch(page.getByTestId(id), id)
   await page.keyboard.press('Escape')
 
@@ -450,9 +451,9 @@ test('phone header names the machine of a session viewed from another daemon', a
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
   await pairForm(page, b)
-  const nameB = 'localhost:' + new URL(b.url).port
+  const nameB = new URL(b.url).host
   const description = () => page.getByTestId('main-header').getAttribute('aria-description')
-  assert.ok((await description()).includes(nameB))
+  assert.ok((await description()).startsWith(`Connected to ${nameB} · mogud `))
   await closeDrawer(page)
   await project(page, 'Beta')
   await page.getByTestId('home').waitFor()
@@ -464,20 +465,20 @@ test('phone header names the machine of a session viewed from another daemon', a
   await page.locator(`[data-testid="active-entry"][title="${fileA}"]`).click()
   await userMessage(page, 'ON_MACHINE_A').waitFor({ timeout: 15000 })
   await closeDrawer(page)
-  // Both daemons are "localhost" here: the port tells them apart.
-  const nameA = 'localhost:' + new URL(env.url).port
+  // Both daemons report the same hostname, so their socket addresses distinguish them.
+  const nameA = new URL(env.url).host
   await headerFits(page, 390)
   // The closed drawer leaves a short visible tag for the other machine.
   await page.getByTestId('header-host').filter({ hasText: nameA }).waitFor({ timeout: 10000 })
   await more(page)
-  await waitBeforeDeadline(async () => (await description()).includes(nameA), 10000, 'daemon A for the viewed session')
-  assert.match(await description(), new RegExp(nameA + '.*workspace on ' + nameB))
+  await waitBeforeDeadline(async () => (await description()).startsWith(`Connected to ${nameA} ·`), 10000, 'daemon A for the viewed session')
+  assert.ok((await description()).startsWith(`Connected to ${nameA} · workspace on ${nameB} · mogud `))
   const elsewhere = await shot(page, 'mobile-nav-elsewhere')
 
   // Back to B's work: the marker goes.
   await page.keyboard.press('Escape')
   await startNew(page)
-  await waitBeforeDeadline(async () => (await description()).includes(nameB) && !(await description()).includes(nameA), 15000, 'back to B')
+  await waitBeforeDeadline(async () => (await description()).startsWith(`Connected to ${nameB} · mogud `) && !(await description()).includes(nameA), 15000, 'back to B')
   assert.equal(await page.getByTestId('header-host').count(), 0)
   assert.deepEqual(errors, [])
   console.log('screenshot', elsewhere)

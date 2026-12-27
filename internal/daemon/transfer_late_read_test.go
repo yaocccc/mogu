@@ -108,8 +108,11 @@ func codexLateReadback(t *testing.T, lost bool) {
 		}
 		require.That(t, m == "flushed" && found == 1 || m == "pending-flush" && found == 0, "wrong native input count", m, found)
 		if lost {
-			retry := localInput(snap.Meta, to, "new-attempt", "not permitted")
-			w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, retry)
+			// The thread is still active, even when the delayed input is visible.
+			require.That(t, snap.Meta.SwitchState == "unknown" && len(snap.Meta.PendingOperations) == 1 && snap.Meta.PendingOperations[0] == op, snap.Meta)
+			retry := localInput(snap.Meta, to, "new-attempt-"+m, "not permitted")
+			refused := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, retry)
+			require.That(t, refused.State == "failed" && refused.NotDelivered && refused.Reason == "writer_unavailable", refused)
 		}
 		stop()
 		check()

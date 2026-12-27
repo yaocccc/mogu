@@ -39,7 +39,7 @@ const reasonLabel = messages({
   [HandoffReasons.CredentialMaterial]: ['Required history may contain sensitive data; start a new session manually', '必要历史可能含敏感信息，请手动新建会话'],
   [HandoffReasons.UnextractableText]: ['Required history has no usable text to export', '必要历史中没有可提取的文本'],
   [HandoffReasons.Unverified]: ['Cannot verify a consistent history snapshot for handoff; reopen and try again', '无法核验一致的历史快照，请重新打开会话后再试'],
-  reconciliation_required: ['Resolve unconfirmed operations before preparing a handoff', '存在未确认的操作结果，请先核对回执后再交接'],
+  reconciliation_required: ['Handoff unavailable while an operation outcome is unknown', '操作结果未知，暂时无法交接'],
   identity_pending: ['The session is not saved yet; send a message first', '会话尚未保存，请先发送消息'],
   stale_binding: ['The session state changed meanwhile; run /handoff again', '会话状态已变化，请重新运行 /handoff'],
   unlocated_cwd: ['This session has no valid working directory for handoff', '当前会话缺少有效工作目录，无法交接'],

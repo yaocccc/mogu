@@ -12,7 +12,6 @@ import { t } from '@/lib/i18n'
 
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Spinner } from '@/ui'
-import BelowWidgets from '@/features/notices/BelowWidgets.vue'
 import { submit, warnImageLimit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, mention, replaceRange, slashItems, slashQuery } from './completion'
@@ -560,11 +559,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           </div>
         </div>
       </div>
-      <RouteStatus v-if="tab" :tab="tab" />
-      <div v-if="!narrow" class="flex min-h-6 min-w-0 items-center gap-3 px-1 pt-1.5 text-meta text-dim empty:hidden" data-testid="composer-status">
-        <BelowWidgets :tab="tab" />
-        <span v-if="offline" class="ml-auto shrink-0 text-warning">{{ t('Not connected', '未连接') }}</span>
-      </div>
+      <RouteStatus v-if="!narrow" :tab="tab" :offline="offline" />
     </div>
     </div>
   </div>

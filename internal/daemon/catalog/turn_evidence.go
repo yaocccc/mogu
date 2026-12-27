@@ -51,6 +51,13 @@ func (s *Store) ResolveTurn(ctx context.Context, key driver.NativeKey, op Operat
 			return err
 		}
 		if op.State == "accepted" {
+			// A branch tail has no turn ID. A later independent dispatch
+			// may own it, even when both timestamps fall in the same millisecond.
+			if proof == driver.BranchEvidence {
+				tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM operations
+					WHERE logical_id=? AND kind='submit:next' AND dispatched_at IS NOT NULL
+					AND stage<>'not_delivered' AND rowid>(SELECT rowid FROM operations WHERE operation_id=?))`, op.LogicalID, op.ID)
+			}
 			tx.update(`UPDATE operations SET stage=?,error_category=?,updated=? WHERE operation_id=? AND stage='accepted'`, to, reason, time.Now().UnixMilli(), op.ID)
 		}
 		if op.State == "acknowledged" {

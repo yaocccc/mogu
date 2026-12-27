@@ -488,8 +488,7 @@ func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
 		refusedSubmit, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
 	require.That(t, nt.routeOwner() == "cx" && nt.meta().Source == "", "reservation must not alter daemon metadata")
 
-	// 3. Retry returns unknown -> held in t.uncertain with handoff=true; composer no longer carries handoffDraft
-	// so an ordinary send does not falsely set Handoff, while only a definite refusal restores handoffDraft=true.
+	// 3. Uncertainty restores the handoff and keeps the original for a late refusal.
 	d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SubmitParams](f.Params)
 		return proto.OperationStatus{LogicalID: "L-cx", OperationID: p.OperationID, RouteID: p.RouteID, State: "unknown", Seq: 1}, nil
@@ -497,7 +496,7 @@ func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
 	drain(t, m, m.send())
 	var unknownSubmit proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &unknownSubmit)
-	require.That(t, unknownSubmit.Handoff && unknownSubmit.RouteID == refusedSubmit.RouteID && unknownSubmit.OperationID != refusedSubmit.OperationID && !nt.handoffDraft && nt.editor.Value() == "", unknownSubmit.Handoff, nt.handoffDraft, nt.editor.Value())
+	require.That(t, unknownSubmit.Handoff && unknownSubmit.RouteID == refusedSubmit.RouteID && unknownSubmit.OperationID != refusedSubmit.OperationID && nt.handoffDraft && nt.editor.Value() == handoffText, unknownSubmit.Handoff, nt.handoffDraft, nt.editor.Value())
 	held, ok := nt.uncertain[unknownSubmit.OperationID]
 	require.That(t, ok && held.handoff && held.draft == handoffText, ok, held)
 
@@ -506,7 +505,8 @@ func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
 		p, _ := decode[proto.SubmitParams](f.Params)
 		return proto.OperationStatus{LogicalID: "L-cx", OperationID: p.OperationID, RouteID: p.RouteID, State: "accepted", Seq: 2}, nil
 	})
-	require.That(t, !nt.handoffDraft && nt.editor.Value() == "" && len(nt.uncertain) == 1, "unknown handoff was restored")
+	nt.setDraft("")
+	require.That(t, !nt.handoffDraft && len(nt.uncertain) == 1, "clearing the draft did not detach the handoff")
 	nt.setDraft("unrelated follow-up")
 	drain(t, m, m.send())
 	var ordinarySubmit proto.SubmitParams

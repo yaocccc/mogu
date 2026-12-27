@@ -158,11 +158,6 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 			return logicalUnavailable(proto.HandoffRequired)
 		}
 	}
-	if h.file != "" && h.routes.writer == nil {
-		if err := h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
-			return err
-		}
-	}
 	if !validExecutionCWD(h.state.Cwd) {
 		return logicalUnavailable("unlocated_cwd")
 	}
@@ -178,7 +173,8 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Select the native operation only after the idempotency lookup. An
 	// already delivered operation may be replayed when the writer is idle.
 	if h.routes.runningInput() != "" {
-		if !inst.Capabilities.Steer || len(h.routes.requests) > 1 {
+		// Steering skips idle preflight. Never inject again after a lost receipt.
+		if h.routes.verifyIdle || !inst.Capabilities.Steer || len(h.routes.requests) > 1 {
 			return driver.ErrBusy
 		}
 		if v.RouteID != h.routes.active || v.Thinking != h.routes.activeThinking {
@@ -295,9 +291,17 @@ func (h *handle) dispatchBound(j *routeInput) {
 }
 
 func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
+	verifyIdle := h.routes.verifyIdle
 	attempt, preflightCtx := j.beginPreflight(h.s.ctx)
 	h.goWithTimeout(preflightCtx, startTimeout, func(ctx context.Context) {
 		err := w.CheckNext(ctx)
+		if err == nil && verifyIdle {
+			var idle bool
+			idle, err = w.ConfirmIdle(ctx)
+			if err == nil && !idle {
+				err = driver.ErrBusy
+			}
+		}
 		h.post(func() {
 			r := &h.routes
 			if !r.activePreflight(j, attempt) || !r.matchesWriter(w, w.Source().Epoch) {
@@ -312,6 +316,7 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 			case err != nil || h.dialogOrRunActive() || r.stopping:
 				h.routeNotWritten(j, "writer_busy")
 			default:
+				r.verifyIdle = false
 				h.writeBound(j, w)
 			}
 		})

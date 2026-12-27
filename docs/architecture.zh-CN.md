@@ -100,8 +100,8 @@ Mogu 将三种寿命不同的对象严格拆开：
 超时或写者崩溃绝不代表用户输入没有送达：
 
 - 派发前，`RegisterOperation` 写入带密钥的 HMAC-SHA256 `request_digest` 用于幂等登记。
-- 进入 `send_attempting` 后若写者退出或超时，回执会落为 `unknown`（或 `accepted` 叠加 `terminal_unknown`），并阻塞该会话后续写入。
-- 解除阻塞只能依赖冷读历史核对（Pi 使用 `driver.BranchEvidence`，Codex 使用 `driver.ReceiptEvidence`），或显式人工确认叠加原生空闲证明。`mogud` 绝不自动重发结果不明的输入。
+- 进入 `send_attempting` 后若写者退出或超时，回执会落为 `unknown`（或 `accepted` 叠加 `terminal_unknown`）。
+- 解除尾部围栏只能依赖冷读历史核对（Pi 使用 `driver.BranchEvidence`，Codex 使用 `driver.ReceiptEvidence`），或显式人工确认叠加原生空闲证明。`mogud` 绝不自动重发结果不明的输入。
 
 ### 直接发送与原生注入
 
