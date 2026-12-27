@@ -467,6 +467,7 @@ type outgoing struct {
 type peer struct {
 	local          chan localReply // in-process requester; never registered as a client
 	delegateParent string          // verified delegation's parent ID, never read from the wire
+	explicitReport bool            // child send_message, not an automatic completion
 	usagePending   int             // native settings reads and writes, under s.mu
 
 	fileMu       sync.Mutex

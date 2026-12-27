@@ -23,7 +23,7 @@ import (
 )
 
 func TestCodexMCPDelegatePi(t *testing.T) {
-	for _, mode := range []string{"steer", "failed-before-ack"} {
+	for _, mode := range []string{"steer", "failed-before-ack", "busy"} {
 		t.Run(mode, func(t *testing.T) { testCodexMCPDelegatePi(t, mode) })
 	}
 }
@@ -78,6 +78,24 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 	call(child, &sdk.CallToolParams{Name: "create_subagent", Arguments: args}, nil)
 	call(child, &sdk.CallToolParams{Name: "detach_subagent", Arguments: struct{}{}}, nil)
 	call(child, &sdk.CallToolParams{Name: "send_message", Arguments: map[string]string{"to": "sibling", "message": "wrong recipient"}}, nil)
+	worker := delegateControl{e, parent.Session, child}
+	busy := func() {
+		t.Helper()
+		rejected := worker.tool(t, "send_message", map[string]string{"message": "second"}, true)
+		require.That(t, strings.Contains(stringify(rejected.Content), "writer_busy"), rejected.Content)
+	}
+	if mode == "busy" {
+		path := filepath.Join(e.cxHome, "fixture.json")
+		writeJSON(t, path, map[string]any{"completeBeforeSteerAck": true})
+		worker.dispatch(t, "send_message", map[string]string{"message": "progress"})
+		e.await(t, "dispatch", "completed")
+		writeJSON(t, path, map[string]any{"holdTurn": true})
+		held := worker.dispatch(t, "send_message", map[string]string{"message": "first"})
+		require.That(t, held.State == "accepted", held)
+		busy()
+		require.That(t, e.op(held.OperationID) == held && e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "unexpected parent deliveries")
+		return
+	}
 	if mode == "failed-before-ack" {
 		// Keep the steer ACK until the actor has settled the shared parent turn.
 		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"completeBeforeSteerAck": true, "holdSteerAck": true, "failTurn": true})
@@ -87,6 +105,7 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 			done <- askResult{res, err}
 		}()
 		failed := e.await(t, "dispatch", "failed")
+		busy() // The previous report still awaits its native ACK.
 		require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-steer-ack"), nil, 0600))
 		got := waitAsk(t, done)
 		require.NoError(t, got.err)

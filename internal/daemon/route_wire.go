@@ -382,6 +382,14 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		p.reply(f.ID, nil, errStaleOperation)
 		return
 	case f.wakeAfter != 0 && h.wakeBlocked():
+		// Only automatic results may wait for another report's turn to
+		// settle. The parent could be waiting for this tool to return.
+		r := &h.routes
+		if p.explicitReport && (r.sending != nil && r.sending.wakeAfter != 0 ||
+			r.wakeOperation != "" && r.runningInput() == r.wakeOperation) {
+			p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
+			return
+		}
 		// No registration or send has happened. Let the caller wait outside
 		// the actor, then repeat ordinary admission with the same ID.
 		if h.routes.wakeReady == nil {

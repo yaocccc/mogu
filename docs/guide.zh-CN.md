@@ -126,7 +126,7 @@ bin/mogu --check && bin/mogu
 
 - **创建：** `create_subagent(profile, title, prompt, worktree?)` 异步启动首轮，返回 `logicalId`、`operationId` 和投递状态，而非最终答复。默认共享工作目录；将 `worktree` 设为 `true` 可创建独立的 Git 工作树。若检出后启动失败，重试前先用 `git worktree list` 检查是否已创建工作树。
 - **复用：** `list_subagents()` 返回所有直属子会话（含已归档和已完成的），列出 ID、标题、模型、目录、运行状态及最近一次派发的状态和可用摘要。上下文压缩或重启后，可据此继续已有会话。复用时沿用会话当前模型，包括用户手动切换的模型。
-- **消息：** 父会话用 `send_message(to, message)` 指定子会话 ID。子会话唯一新增的工具是 `send_message(message)`，只能发给父会话。接收方空闲时开启新轮次，运行中若支持则注入当前轮次。Antigravity CLI 子会话忙时返回 `writer_busy`，不启动第二个请求，空闲后可继续复用。
+- **消息：** 父会话用 `send_message(to, message)` 指定子会话 ID。子会话唯一新增的工具是 `send_message(message)`，只能发给父会话。接收方空闲时开启新轮次，运行中若支持则注入当前轮次。Antigravity CLI 子会话忙时返回 `writer_busy`，不启动第二个请求，空闲后可继续复用。若父会话仍在接收上条汇报，或由汇报唤起的轮次仍在运行，子会话主动发消息也会收到 `writer_busy`。自动汇报仍会依次等待。
 - **中断：** `interrupt_subagent(logicalId, operationId)` 仅停止匹配的当前派发。请使用发起该轮次时的 `operationId`，而非后续注入消息的 ID。中断后保留会话；过期 ID 不会中断后续用户轮次。
 
 子会话发送消息或派发完成、失败时会自动通知父会话，必要时将其唤醒，无需轮询。通知本身不算新派发。用户停止后，旧任务的迟到通知不会重新唤醒父会话。崩溃后不保证补发唤醒。投递结果未知时按 `operationId` 查回执，不要重发。

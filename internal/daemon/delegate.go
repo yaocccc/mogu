@@ -149,7 +149,9 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 		return nil, errStaleOperation
 	}
 	text := fmt.Sprintf("[Subagent %s · %s]\n%s", child, title, message)
-	result, err := s.localPeer(ctx, parent).sendAgentMessage(parent, text, 0, since)
+	p := s.localPeer(ctx, parent)
+	p.explicitReport = true
+	result, err := p.sendAgentMessage(parent, text, 0, since)
 	if report, accepted := result.(acceptedReport); accepted {
 		result = report.OperationStatus
 		digest := reportDigest(message)
