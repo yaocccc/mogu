@@ -327,6 +327,7 @@ export interface SessionInfo {
   error?: string
   readOnly?: boolean
   modified: number
+  lastUserAt?: number
   workingStartedAt?: number
 }
 
@@ -434,6 +435,7 @@ export interface SessionsLive {
 
 export interface SessionsListParams {
   logicalIds?: string[]
+  byLastUser?: boolean
   indexed?: boolean
   query?: string
   source?: string
@@ -580,6 +582,7 @@ export interface SessionSummary {
   cwd: string
   projectCwd?: string
   modified: number
+  lastUserAt?: number
   parentFile?: string
   session?: string
   status?: Status

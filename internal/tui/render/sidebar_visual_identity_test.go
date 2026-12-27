@@ -78,7 +78,7 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 	// Selection, status and backend markers stay on the same line.
 	r0 := ansi.Strip(rows[0])
 	for i, want := range []string{
-		"▎ π mogu/Optimize session loading ⠋", "❯ mogu/Fix Web rendering ●", "△ mogu/实现套餐额度对齐 ✓", "mogu/Unknown owner fallback",
+		"▎ π mogu/Optimize session loading ", "❯ mogu/Fix Web rendering ●", "△ mogu/实现套餐额度对齐 ✓", "mogu/Unknown owner fallback",
 	} {
 		require.That(t, strings.Join(strings.Fields(ansi.Strip(rows[i])), " ") == want, rows[i])
 	}

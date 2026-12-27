@@ -2,25 +2,41 @@
 
 ## Unreleased
 
+## v0.3.0 (2026-12-27)
+
 ### English
 
-- **Breaking:** Upgrade clients and daemon together ([RPC v10](docs/protocol.md), `mogu.rpc.v10`). Removed `creationId` from `session.new` along with client-side creation receipt replay and recovery flows (failed `session.new` restores the draft directly for explicit retry; daemon still maintains internal creation fences for unpublished drafts). Approval dialogs replace persistent `trustDirectory` with in-memory `trustSession` (**Trust this session**, lasting for the logical session until `mogud` restarts), while `mogud.json` evaluates global `trustAll` / `trustedDirectories` first across all opted-in backends (Codex and Antigravity CLI) and then per-backend `backendTrust.<kind>` (existing top-level `trustAll` / `trustedDirectories` now cover both Codex and Antigravity CLI; move them into `backendTrust.codex` if you only want to trust Codex). Single-question questionnaires submit directly while multi-question questionnaires keep the review step. Schema 13 automatically backs up and rebuilds indexes from versions 1–12 without migration; names, archive flags, parent links and receipts kept only in an older index remain in `sessions/backup-v<ver>-*.sqlite`. Web saves v3 views separately without overwriting or importing v2 drafts. Finish pending sends and save draft text before upgrading.
-- **Native interactive questionnaires.** Added native questionnaire support for Antigravity CLI (ACP `elicitation/create` form mode, without injecting Mogu MCP) and Codex (multi-question `item/tool/requestUserInput`) through the unified TUI and Web questionnaire dialog; Codex and Pi retain their existing local MCP `ask_question` support.
-- **Antigravity CLI backend (`agy`).** Added Antigravity CLI (`agy acp`) as a peer backend alongside Pi and Codex (auto-discovered when `agy` and `~/.gemini/antigravity-cli` are present, or configured via `mogud init --backend agy` / `mogud.json`), supporting text and image multi-turn chat, streaming, model/thinking selection, one-time permission prompts, cold read-only SQLite history and titles, read-only handoff, and opt-in `PreToolUse` tool switches. Mogu MCP `ask_question` stays disabled pending [Gate M](docs/design/agy-implementation.md#release-boundaries).
-- **Explicit cross-instance handoff & daemon FIFO queue.** Replaced implicit cross-backend switching with read-only `/handoff` (`session.handoff`), filling the New session draft with a sanitized Markdown excerpt for explicit submission. Unified ordinary `next` inputs under the daemon's per-session FIFO queue with per-submit frozen route, thinking, and speed parameters, keeping `steer` for verified turn-pinned backends only.
-- **Git worktrees & drafts.** Choose or create a worktree for a new session in TUI (`/worktree`) or Web (defaulting to `worktrees/<name>` under the state directory). Both clients label linked worktrees in recent titles and match recorded ownership or actual working directories. Each client keeps one in-memory new-session draft per daemon; closing a Web tab during first-send preview preserves unsent text on the original checkout without resending.
-- **Smaller session index.** Schema 12 keeps the session index in three tables (`sessions`, `operations`, `meta`) instead of thirteen, drops unused columns, and derives read aliases from the configured native stores. The public protocol, pagination and `list_changed` behavior are unchanged.
-- **Hardening & examples.** Removed automatic model-generated session renaming; updated `examples/plugins/devFlow.lua` to document `/devFlow.handoff` so it does not collide with built-in `/handoff`; consolidated shared backend helpers (`procutil`, `fsutil`) and resolved daemon, Pi/Codex/AGY, TUI, and Web reliability and performance issues.
+**Before upgrading from v0.2.1 (breaking changes)**
+
+1. [Stop writes](docs/configuration.md#backup-and-restore). Save drafts outside Mogu (Web `views:v3` does not import v2 drafts), let runs finish, record unresolved operation IDs, stop `mogud` and make sure all native writers are idle or stopped.
+2. [Back up offline](docs/configuration.md#backup-and-restore). Copy the entire state directory, including any SQLite WAL/SHM files, and all native backend stores together, preserving permissions. **Schema 13 rebuilds rather than migrates the index.** On startup, `mogud` saves a valid v1–v12 index to `sessions/backup-v<ver>-*.sqlite` before rebuilding. Discovery reads native histories; old logical IDs, index-only names, archive flags, model preferences, parent links, receipts and deduplication records stay in the backup.
+3. Review `mogud.json` **before restarting**. Global `trustAll` and `trustedDirectories` now take precedence for both Codex and Antigravity CLI. Move them under `backendTrust.codex` for Codex-only auto-approval. **Trust this session** replaces persistent directory trust in approval dialogs and lasts only until `mogud` restarts.
+4. Upgrade the daemon, TUI, Web and third-party clients together to [RPC v11](docs/protocol.md) (`mogu.rpc.v11`). `session.new` no longer accepts `creationId`. If creation fails or the reply is lost, the draft stays with its original project and worktree. **No automatic resend.** If delivery is uncertain after `session.submit`, check the original `operationId` before retrying.
+
+**Highlights**
+
+- **Sidebar navigation.** Switch daemons, search history, or open Home and New session in TUI and Web. Group sessions by status or project, spot unread completions and load more history per list.
+- **[Git worktrees](docs/guide.md#worktrees-for-new-sessions).** Choose or create a checkout in a new draft (TUI `/worktree` or Web). Creation is immediate, even if you never send. **Removing the worktree when deleting a session is optional and force-removes the checkout without checking for local changes or other sessions.** The branch remains. If removal fails, the session is still deleted.
+- **Native backends.** Antigravity CLI (`agy acp`) joins Pi and Codex with streaming, images, permission prompts and native forms. Antigravity CLI does not support fork, compact, permanent deletion or Mogu MCP `ask_question`. Single-question forms submit immediately; multi-question forms keep the review step.
+- **Direct input and handoff.** During a run, `session.submit` must match the active route and thinking setting and omit `speed`. Codex targets the turn with `turn/steer`; Pi uses native steer and agy sends another prompt in the same session. Mogu never queues input. To switch instances, use `/handoff` to prepare an editable history excerpt and send it explicitly.
+- **Web fixes.** Web asks you to choose between same-name worktrees, avoids duplicate image messages and discards pending image selections when a handoff replaces the draft.
 
 ### 简体中文
 
-- **不兼容变更：** 请同时升级客户端与 daemon（[RPC v10](docs/protocol.zh-CN.md)，`mogu.rpc.v10`）。从 `session.new` 移除 `creationId` 及客户端创建回执重放/恢复流程（`session.new` 失败后直接恢复草稿供显式重试；daemon 仍保留未发布草稿的内部创建围栏）。审批弹窗将持久化的 `trustDirectory` 替换为内存级 `trustSession`（「信任此会话」，在 `mogud` 重启前对该逻辑会话有效）；`mogud.json` 按全局顶层 `trustAll` / `trustedDirectories`（最高级，覆盖 Codex 与 Antigravity CLI）→ 后端级 `backendTrust.<kind>` 顺序求值（原有顶层 `trustAll` / `trustedDirectories` 现同时覆盖 Codex 与 Antigravity CLI；仅希望自动信任 Codex 的用户请迁入 `backendTrust.codex`）。单题问卷回答后直接提交，多题问卷保留核对页。schema 13 会自动备份并重建版本 1–12 的索引，不做迁移；仅存于旧版索引的名称、归档标记、父子关系和回执只保留在 `sessions/backup-v<ver>-*.sqlite` 中。Web 本地视图改用独立的 v3 存储，不覆盖也不导入 v2 草稿。升级前请先确认未完成的发送并另存草稿。
-- **原生交互式问卷。** 通过统一的 TUI 与 Web 问卷弹窗新增 Antigravity CLI（ACP `elicitation/create` 表单模式，不注入 Mogu MCP）与 Codex（多题 `item/tool/requestUserInput`）原生问卷支持；Codex 与 Pi 继续保留原有本机 MCP `ask_question` 能力。
-- **Antigravity CLI 后端（`agy`）。** 与 Pi、Codex 同级新增 Antigravity CLI（`agy acp`）后端（`agy` 与 `~/.gemini/antigravity-cli` 就绪时自动发现，或通过 `mogud init --backend agy` / `mogud.json` 显式配置），支持文本与图片多轮对话、流式输出、模型与思考档位选择、一次性权限审批、只读 SQLite 历史与冷标题、只读交接以及可选的 `PreToolUse` 工具开关。Mogu MCP `ask_question` 在[关口 M](docs/design/agy-implementation.zh-CN.md#发布边界) 满足前保持关闭。
-- **显式跨实例交接与 daemon FIFO 队列。** 用只读 `/handoff`（`session.handoff`）取代隐式跨后端切换，向「新会话」草稿填入脱敏 Markdown 节选待用户显式提交；普通 `next` 输入统一由 daemon 按会话 FIFO 队列管理并在提交时冻结路由、思考档位与速度参数，仅在可锁定当前轮的后端保留显式 `steer`。
-- **Git 工作树与草稿。** 在 TUI（`/worktree`）或 Web 中为新会话选择或创建工作树（默认建在状态目录下的 `worktrees/<name>`）。两端均在最近标题和当前项目列表中标注关联工作树，并按记录归属或实际工作目录匹配。每个客户端在每台 daemon 上保留一份内存新会话草稿；首次发送预览期间关闭 Web 标签页会在原工作树保留未发送文字，不自动重发。
-- **精简会话索引。** schema 12 将会话索引从 13 张表收敛为 `sessions`、`operations`、`meta` 三张，移除无用列，并按已配置的原生存储推导读取别名。公开协议、分页与 `list_changed` 行为不变。
-- **稳定性优化与示例修正。** 移除自动模型命名与回写；更新 `examples/plugins/devFlow.lua` 文档化 `/devFlow.handoff` 以避开内置 `/handoff` 命令；收敛共享后端辅助包（`procutil`、`fsutil`），并修复 daemon、Pi/Codex/AGY、TUI 与 Web 的并发、边界与性能问题。
+**从 v0.2.1 升级前（不兼容变更）**
+
+1. [停止写入](docs/configuration.zh-CN.md#停写备份与恢复)。先将草稿另存到 Mogu 之外（Web 的 `views:v3` 不导入 v2 草稿），等任务结束，记下结果未明的操作 ID，停止 `mogud`，确认所有原生后端均已停止写入。
+2. [离线备份](docs/configuration.zh-CN.md#停写备份与恢复)。同时复制整个状态目录（包括现有的 SQLite WAL/SHM 文件）和所有原生后端存储，保留文件权限。**Schema 13 重建索引，不迁移旧数据。** 启动时，`mogud` 会先将有效的 v1–v12 索引备份到 `sessions/backup-v<ver>-*.sqlite`，再重建索引。重新发现会话只读取原生历史；旧逻辑 ID、仅存于索引的名称、归档状态、模型偏好、父子关系、回执和去重记录仅留在备份中。
+3. **重启前**检查 `mogud.json`。全局 `trustAll` 和 `trustedDirectories` 现在对 Codex 和 Antigravity CLI 都优先生效。若只想自动批准 Codex 的请求，请将这两项移到 `backendTrust.codex` 下。审批弹窗以**信任此会话**取代持久化的目录信任，仅在 `mogud` 重启前有效。
+4. 同步升级 daemon、TUI、Web 和第三方客户端至 [RPC v11](docs/protocol.zh-CN.md)（`mogu.rpc.v11`）。`session.new` 不再接受 `creationId`。创建失败或响应丢失时，草稿保留在原项目和工作树下。**不会自动重发。** 若 `session.submit` 后无法确认是否送达，请先用原 `operationId` 查询回执，再决定是否重试。
+
+**主要变化**
+
+- **侧栏导航。** TUI 和 Web 均可在侧栏切换 daemon、搜索历史、打开首页或新建会话。支持按状态或项目分组，标记已完成但未读的会话，并可逐个列表加载更多历史。
+- **[Git 工作树](docs/guide.zh-CN.md#新会话的工作树)。** 在新会话草稿中选择或创建工作树（TUI 使用 `/worktree`，Web 使用工作树选择器）。创建立即生效，即使不发送消息也会保留。**删除会话时可选一并强制移除工作树，不检查本地改动或其他会话。** 分支仍会保留。即使工作树移除失败，会话也已删除。
+- **原生后端。** 除 Pi 和 Codex 外，现支持 Antigravity CLI（`agy acp`），提供流式输出、图片、权限审批和原生表单。Antigravity CLI 不支持分叉、压缩、永久删除或 Mogu MCP `ask_question`。单题问卷作答即提交，多题问卷仍需复核确认。
+- **运行中直接输入与交接。** 运行中调用 `session.submit` 须匹配当前路由和思考设置，并省略 `speed`。Codex 通过 `turn/steer` 指定轮次，Pi 使用原生 steer，agy 在同一会话中再发一次请求。Mogu 不排队。切换实例时，用 `/handoff` 生成可编辑的历史摘录，确认后手动发送。
+- **Web 修复。** 遇到同名工作树时要求明确选择，避免图片消息重复显示，交接覆盖草稿时丢弃尚未处理完的图片选择。
 
 ## v0.2.1 (2026-12-22)
 

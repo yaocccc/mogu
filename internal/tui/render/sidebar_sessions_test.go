@@ -27,7 +27,7 @@ func TestSidebarKeycapsDoNotOverflowActions(t *testing.T) {
 		session := SessionRow{Name: name, Project: name, Status: "working", Age: "1:00", Hovered: true}
 		rows := compactSessionRows([]SessionRow{session}, width, theme, 0)
 		checkRowsWidth(t, rows, width)
-		require.That(t, strings.HasSuffix(ansi.Strip(rows[0]), "⠋ "), "missing status")
+		require.That(t, strings.HasSuffix(ansi.Strip(rows[0]), " "), "missing status")
 		if width > 10 {
 			require.That(t, strings.Contains(rows[0], "1️⃣"), "animation inserted SGR inside a keycap")
 		}
@@ -76,7 +76,7 @@ func TestSidebarThemeColors(t *testing.T) {
 		project := ProjectCard("repo", "/repo", 24, false, false, true, false, th)
 		check(project[0], "repo", th.Text)
 		check(project[1], "/repo", th.Muted)
-		for _, tc := range []struct{ state, mark, color string }{{"input", "●", th.Warning}, {"done", "✓", th.Success}, {"working", "⠏", th.Accent}} {
+		for _, tc := range []struct{ state, mark, color string }{{"input", "●", th.Warning}, {"done", "✓", th.Success}, {"working", "", th.Accent}} {
 			row := compactSessionRows([]SessionRow{{Name: "title", Status: tc.state}}, 24, th, 19)[0]
 			check(row, tc.mark, tc.color)
 			check(row, "title", th.Text)
@@ -192,7 +192,7 @@ func TestSidebarSessionHoverKeepsNameAndStatus(t *testing.T) {
 		s.Hovered = true
 		row := compactSessionRows([]SessionRow{s}, width, testTheme(), 0)[0]
 		require.That(t, strings.HasPrefix(row, cardBackground(testTheme())) && ansi.StringWidth(row) == width, row)
-		require.That(t, ansi.Strip(idle) == ansi.Strip(row) && strings.HasSuffix(strings.TrimRight(ansi.Strip(row), " "), "⠋") && !strings.Contains(row, "Close"), row)
+		require.That(t, ansi.Strip(idle) == ansi.Strip(row) && strings.HasSuffix(strings.TrimRight(ansi.Strip(row), " "), "") && !strings.Contains(row, "Close"), row)
 	}
 }
 
@@ -254,14 +254,22 @@ func TestSidebarStatusAndAge(t *testing.T) {
 		{Name: "空闲", Project: "mogu", Age: "刚刚"},
 	}
 	rows := compactSessionRows(sessions, 24, theme, 0)
-	for i, want := range []string{"▎ agent/缓存 ⠋", "agent/修复 ●", "mogu/优化 ✓ 4h", "mogu/空闲 刚刚"} {
+	for i, want := range []string{"▎ agent/缓存 ", "agent/修复 ●", "mogu/优化 ✓ 4h", "mogu/空闲 刚刚"} {
 		require.That(t, strings.Join(strings.Fields(ansi.Strip(rows[i])), " ") == want, rows[i])
 		require.That(t, ansi.StringWidth(rows[i]) == 24, rows[i])
 	}
 	require.That(t, strings.Contains(rows[3], workbenchStyle("刚刚", workbenchColor(theme.Dim), false)), rows[3])
 }
 
-func TestSidebarTitleSweepAndSpinner(t *testing.T) {
+func TestSidebarProjectSessionIndent(t *testing.T) {
+	for _, short := range []string{"", "π"} {
+		row := SessionRow{Name: "Saved", Short: short, Indented: true, Age: "2m"}
+		got := ansi.Strip(compactSessionRows([]SessionRow{row}, 24, testTheme(), 0)[0])
+		require.That(t, strings.HasPrefix(got, Variant(short == "", "    Saved", "  π Saved")) && strings.HasSuffix(got, "2m "), got)
+	}
+}
+
+func TestSidebarTitleSweepAndLoadingGlyph(t *testing.T) {
 	theme := testTheme()
 	const title = "修复 👩‍💻 café 登录"
 	for _, width := range []int{1, 7, 12, 36} {
@@ -275,6 +283,6 @@ func TestSidebarTitleSweepAndSpinner(t *testing.T) {
 			require.Thatf(t, ansi.Cut(ansi.Strip(got), 0, max(0, width-2)) == ansi.Cut(ansi.Strip(base), 0, max(0, width-2)) && ansi.StringWidth(got) == width, "working title shifted at width %d frame %d: %q", width, frame, got)
 			require.Thatf(t, width != 36 || strings.Contains(got, sessionPalette(theme).workingTitle(title, frame)), "title differs from sweep at frame %d", frame)
 		}
-		require.That(t, strings.Contains(row(0), "⠋") && strings.Contains(base, "⠏"), "spinner did not advance")
+		require.That(t, strings.Contains(row(0), loadingGlyph) && strings.Contains(base, loadingGlyph), "working marker changed during the title sweep")
 	}
 }

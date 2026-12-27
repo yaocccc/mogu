@@ -51,6 +51,7 @@ type handle struct {
 	notificationGeneration                    uint64           // pinned at primary dispatch, including when notifications are off
 	last                                      time.Time        // handle access, for ColdGrace
 	modified                                  int64
+	lastUserAt                                int64
 	ops                                       sync.WaitGroup
 	turn                                      uint64        // events the actor has handled, see offActor
 	parkMu                                    sync.Mutex    // guards the three below: any goroutine delivers

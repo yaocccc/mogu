@@ -95,8 +95,8 @@ func TestRecentScrollToActions(t *testing.T) {
 	m.recentPages.expanded = true
 	m.sideFocus, m.choice = true, m.sideChoices().last()-1
 	press(t, m, key(tea.KeyDown))
-	_, l = sideLayout(m)
-	require.That(t, pagerY(l) >= 0 && pagerLine(m).Hovered, l)
+	ctx, l := sideLayout(m)
+	require.That(t, pagerY(l) >= 0 && ctx.FocusRow == pagerY(l)+1 && !pagerLine(m).Hovered, l)
 	drain(t, m, m.sidebarWheel(pagerY(l), -3))
 	_, up := sideLayout(m)
 	require.That(t, pagerY(up) < 0 && up.HistoryOffset == l.HistoryOffset-3, up)
@@ -129,7 +129,7 @@ func TestRecentButtons(t *testing.T) {
 	start, width := m.sideContent()
 	require.That(t, m.sidebarClick(start+width/4, pagerY(l)) == nil)
 	drain(t, m, load)
-	wantPages(t, d, proto.SessionsListParams{Cursor: "second"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: "second"})
 	_, l = sideLayout(m)
 	require.That(t, len(sessionNames(m)) == 40 && pagerLine(m).Pager == render.HistoryLess)
 	require.That(t, pagerY(l) < 0 && l.HistoryOffset > 0, l)
@@ -150,7 +150,7 @@ func TestRecentButtons(t *testing.T) {
 	require.That(t, load != nil && m.choice == m.sideChoices().last() && pagerLine(m).Pager&render.HistoryMore != 0)
 	require.That(t, m.sidebarKey("enter") == nil && m.sideFocus, "repeat Enter activated a session")
 	drain(t, m, load)
-	wantPages(t, d, proto.SessionsListParams{Cursor: "second"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: "second"})
 	_, l = sideLayout(m)
 	require.That(t, m.choice == sessionChoice(m, 0)+20 && pagerY(l) < 0, "focus skipped the appended page", l)
 	noQueuedRequest(t, d)
@@ -193,9 +193,9 @@ func TestSidebarRecentScroll(t *testing.T) {
 			return recentPage(0, "second"), nil
 		})
 	}
-	first := proto.SessionsListParams{}
-	second := proto.SessionsListParams{Cursor: "second"}
-	third := proto.SessionsListParams{Cursor: "third"}
+	first := proto.SessionsListParams{ByLastUser: true}
+	second := proto.SessionsListParams{ByLastUser: true, Cursor: "second"}
+	third := proto.SessionsListParams{ByLastUser: true, Cursor: "third"}
 	serve(true)
 	drain(t, m, m.history())
 	wantPages(t, d, first)
@@ -274,7 +274,7 @@ func TestSidebarCtrlRSearch(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true})
 	m.sideFocus, m.choice = true, sessionChoice(m, 0)
 	press(t, m, key('r', tea.ModCtrl))
 	expect(t, d, proto.MethodSessionsList, nil)
@@ -289,15 +289,33 @@ func TestSidebarRecentSurvivesComposerChange(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true})
 	m.recentPages.expanded = true
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, "third"), nil))
 	load := m.moreRecent()
 	drain(t, m, m.setProject("/elsewhere"))
 	require.That(t, !slices.Contains(methods(d), proto.MethodSessionsList))
 	drain(t, m, load)
-	wantPages(t, d, proto.SessionsListParams{Cursor: "next"})
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: "next"})
 	require.That(t, m.recentPages.expanded && m.recentPages.next == "third" && len(m.recent) == 40)
+}
+
+func TestSidebarSendRefreshesHistory(t *testing.T) {
+	m, d := wideFixture(t)
+	live := proto.SessionInfo{LogicalID: "outside", Session: "h", LastUserAt: 1, Status: proto.StatusIdle}
+	m.acceptLive([]proto.SessionInfo{live})
+	m.recent = []proto.SessionSummary{{LogicalID: "first", Name: "First", LastUserAt: 2}}
+	live.Modified = 100
+	require.That(t, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{live}}) == nil, "reply requested new history")
+	// A peer sent a message to an existing writer outside the preview.
+	live.LastUserAt = 3
+	tick := debounced[delayedHistory](t, func() tea.Cmd {
+		return event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{live}})
+	})
+	answerActive(d, proto.SessionSummary{LogicalID: "outside", Name: "Outside", LastUserAt: 3}, m.recent[0])
+	drain(t, m, m.update(tick))
+	wantRefresh(t, d)
+	require.That(t, slices.Equal(activeIDs(m), []string{"outside", "first"}), activeIDs(m))
 }
 
 func TestSidebarRecentStale(t *testing.T) {
@@ -310,7 +328,7 @@ func TestSidebarRecentStale(t *testing.T) {
 		return recentPage(0, "next"), nil
 	})
 	drain(t, m, m.history())
-	first := proto.SessionsListParams{}
+	first := proto.SessionsListParams{ByLastUser: true}
 	wantPages(t, d, first)
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	m.sideFocus, m.choice = true, sessionChoice(m, 0)+14
@@ -321,7 +339,7 @@ func TestSidebarRecentStale(t *testing.T) {
 	require.That(t, m.choice == m.sideChoices().last() && pagerLine(m).Pager&render.HistoryMore != 0)
 	noQueuedRequest(t, d)
 	drain(t, m, m.sidebarKey("enter"))
-	wantPages(t, d, proto.SessionsListParams{Cursor: "next"}, first)
+	wantPages(t, d, proto.SessionsListParams{ByLastUser: true, Cursor: "next"}, first)
 	require.That(t, len(m.recent) == 20, len(m.recent))
 
 	load := m.moreRecent()

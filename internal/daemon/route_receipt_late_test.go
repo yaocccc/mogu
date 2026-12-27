@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -150,7 +151,7 @@ func TestPreflightFailureRollback(t *testing.T) {
 }
 
 func TestCodexReceiptAfterWriterExit(t *testing.T) {
-	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "unknown_write_failure", "acknowledged", "replacement"} {
+	for _, mode := range []string{"accepted", "in_flight", "lost_ack", "accepted_write_failure", "accepted_readback", "unknown_write_failure", "acknowledged", "replacement"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			idx, err := catalog.Open("", backend.IndexFormat())
@@ -257,6 +258,14 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				require.That(t, !h.routes.hasDebt() && !h.reconciling && f.Counts().NativeSends == 1, f.Counts())
 				return
 			}
+			// A history-only peer cannot see operation events after the writer exits.
+			h.phase = proto.PhaseFailed
+			p := &peer{ctx: ctx, out: make(chan outgoing, 4)}
+			s.peers = map[*peer]bool{p: true}
+			if mode == "accepted_readback" {
+				_, err = idx.AdvanceOperation(ctx, op.ID, "unknown", "accepted", "turn-1", "")
+				require.NoError(t, err)
+			}
 			receipt()
 			if mode == "accepted_write_failure" {
 				require.That(t, read().State == "unknown" && h.routes.acceptedDebt.retryChan() != nil && d.mode == lostReceipt, read())
@@ -275,6 +284,11 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				require.That(t, row.State == "acknowledged" && row.Receipt == "", row)
 			default:
 				require.That(t, row.State == "accepted" && row.Reason == "terminal_unknown" && row.Receipt == "turn-1", row)
+				require.That(t, h.lastUserAt == row.EvidenceAfter && h.lastUserAt > 0, "late receipt lost dispatch time")
+				require.That(t, len(p.out) == 1, "missing history refresh on late acceptance")
+				var msg proto.Frame
+				require.NoError(t, json.Unmarshal((<-p.out).data, &msg))
+				require.That(t, msg.Event == proto.EventSessionsChanged, msg)
 				require.That(t, errors.Is(idx.CheckTail(ctx, l.ID), catalog.ErrUnresolved), "unfenced before idle proof")
 				nextCodexPost(t, h)()
 				row = read()

@@ -46,6 +46,7 @@ type Logical struct {
 	DelegatedBy                     string // independent of native fork ancestry
 	Hidden                          bool
 	Created, Activity               int64
+	LastUserAt                      int64  // Latest confirmed submit dispatch (Unix ms), zero if unknown or not loaded.
 	ProjectCWD                      string // empty for imported native sessions
 }
 
@@ -332,13 +333,23 @@ func (s *Store) Subagents(ctx context.Context, parent string) ([]Logical, error)
 	return selectLogicalRows(ctx, s.rd, 0, `delegated_by=? AND `+delegationSession, parent, -1, 0)
 }
 
+// A late rejection can also be stored as failed. Only terminal turn outcomes
+// prove acceptance; acknowledgement alone does not resolve unknown delivery.
+const confirmedSubmit = `kind IN ` + submitKinds + ` AND dispatched_at IS NOT NULL AND (
+	stage IN ('accepted','completed')
+	OR (stage='failed' AND error_category IN ('turn_failed','interrupted'))
+	OR (stage='acknowledged' AND error_category='terminal_unknown'))`
+
 // GetSession loads a persistent logical session together with its optional
 // native reference in one read. Missing logical rows return sql.ErrNoRows;
 // unbound sessions return a zero Native (Native.Present() == false).
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	var out Session
 	dest := append(logicalDest(&out.Logical), nativeRefDest(&out.Native)...)
-	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefFields+` FROM sessions WHERE logical_id=?`, id).Scan(dest...)
+	dest = append(dest, &out.LastUserAt)
+	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefFields+`,
+		(SELECT coalesce(max(dispatched_at),0) FROM operations WHERE logical_id=sessions.logical_id AND `+confirmedSubmit+`)
+		FROM sessions WHERE logical_id=?`, id).Scan(dest...)
 	return out, err
 }
 
