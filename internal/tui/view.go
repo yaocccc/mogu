@@ -29,6 +29,7 @@ type layout struct {
 	// sized by mainColumnWidth inside it (messages, input, popups).
 	paneX, paneW        int
 	fullSide            bool
+	sideMenuRow         int // screen row of the grouping or project action button
 	bodyTop, bodyHeight int
 	editorTop           int
 	editorRows          int // visible text rows of the input box
@@ -80,10 +81,12 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 	if open && w >= 60 {
 		reserved += 20
 	}
+	p := m.top()
+	show := m.sideFocus || p != nil && p.tag == sidebarGroupingTag
 	switch {
-	case wide && (!m.sideHidden || m.sideFocus):
+	case wide && (!m.sideHidden || show):
 		return min(m.sidebarPreferred(), w-reserved), false
-	case m.sideFocus:
+	case show:
 		return w, true
 	}
 	return 0, false
@@ -119,6 +122,7 @@ func (m *Model) View() tea.View {
 	m.lay.sideW, m.lay.fullSide = sideW, full
 	if full {
 		rows := m.sidebarView(w, h)
+		m.overlayAnchoredPopup(rows)
 		m.overlayProjects(rows)
 		return finish(rows)
 	}

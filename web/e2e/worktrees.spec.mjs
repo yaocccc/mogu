@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
-import { afterLayout, browserFixture, shot, startDraft, waitBeforeDeadline } from './helpers.mjs'
+import { afterLayout, browserFixture, send, shot, startDraft, waitBeforeDeadline } from './helpers.mjs'
 
 const root = process.env.MOGU_E2E ?? ''
 const project = join(root, 'orchard')
@@ -150,16 +150,11 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
     await checkProject()
     assert.deepEqual(sessions, expected.map(([dir]) => [dir, project]), 'no session creation before Send')
   }
-  async function recent(cwd) {
-    const row = byId('history-row').or(byId('active-row')).filter({ has: byId('recent-worktree').filter({ hasText: basename(cwd) }) })
-    const tag = row.getByTestId('recent-worktree')
-    await tag.waitFor({ timeout: 15000 })
-    assert.equal((await tag.innerText()).trim(), basename(cwd))
-    assert.equal(await tag.getAttribute('title'), cwd)
-    const prefix = await tag.boundingBox()
-    const title = await row.locator('[data-testid="history-title"], [data-testid="active-title"]').boundingBox()
-    assert.ok(prefix.y === title.y && prefix.x + prefix.width <= title.x, 'worktree precedes the title on the same line')
-    return tag
+  async function recent(title, scope = page) {
+    const label = scope.locator('.mg-sidebar-entry .row-label').filter({ hasText: title })
+    await label.waitFor({ timeout: 15000 })
+    assert.equal((await label.textContent()).trim(), scope === page ? 'Orchard Web/' + title : title, 'only status rows prefix the project, never the checkout')
+    return label
   }
   async function firstSend(cwd, message) {
     await checkDraft(cwd)
@@ -171,7 +166,10 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
     expected.push([cwd, message])
     assert.deepEqual(prompts(), expected)
     await checkHeader(cwd)
-    await recent(cwd)
+    // Give the two fixture sessions distinct titles independent of their directories.
+    await byId('stop').waitFor({ state: 'hidden' })
+    await send(page, '/name ' + message)
+    await recent(message)
     await checkProject()
     await startDraft(page)
     await checkDraft(project)
@@ -235,8 +233,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
   // Reload away from both sessions so a restored transcript cannot satisfy an Idle click.
   await page.reload()
   await checkDraft(project)
-  await recent(existing)
-  await recent(created)
+  for (const [, message] of expected) await recent(message)
 
   const discoveries = worktreeRequests.length
   await byId('project-button').click()
@@ -250,12 +247,11 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
   const orchard = headings.filter({ hasText: 'Orchard Web' })
   assert.equal(await orchard.getAttribute('aria-expanded'), 'false')
   await orchard.click()
-  const tags = section('Orchard Web').getByTestId('recent-worktree')
-  for (const cwd of [existing, created]) {
-    await tags.filter({ hasText: basename(cwd) }).waitFor()
+  for (const [cwd, message] of expected) {
+    await recent(message, section('Orchard Web'))
     assert.ok(!historyScopes.includes(cwd, start), 'history never scopes to a checkout')
   }
-  assert.equal(await byId('recent-worktree').count(), 2)
+  assert.equal(await section('Orchard Web').locator('.mg-sidebar-entry').count(), 2)
   assert.equal(await headings.count(), 2, 'no checkout headings')
   assert.equal(worktreeRequests.length, discoveries, 'grouping needs no Git discovery')
   await byId('project-button').click()
@@ -263,8 +259,8 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
   await byId('group-menu').waitFor({ state: 'hidden' })
 
   for (const [cwd, message] of expected) {
-    const tag = await recent(cwd)
-    await tag.click()
+    const label = await recent(message)
+    await label.click()
     await byId('transcript').getByText(message, { exact: true }).waitFor()
     await byId('transcript').getByText('Fixture prompt completed').waitFor()
     await checkHeader(cwd)

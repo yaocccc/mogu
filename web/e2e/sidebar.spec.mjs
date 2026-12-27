@@ -227,7 +227,7 @@ test('projects, Idle threads and the working sweep', async t => {
 
   // A conversation and a fork (threaded RECENTS row).
   const viewedFile = await newSavedSession(page, 'hi sidebar')
-  await checkNarrowTitle(page.locator(viewed), null)
+  await checkNarrowTitle(page.locator(viewed), 'proj')
   assert.equal(await page.getByTestId('sidebar').getByTestId('todo').count(), 0)
 
   // The viewed session appears once in Idle and keeps its highlight.
@@ -363,7 +363,7 @@ test('projects, Idle threads and the working sweep', async t => {
   await mine.getByTestId('row-project').waitFor({ timeout: 10000 })
   assert.equal(await mine.getByTestId('row-project').innerText(), 'proj')
   await chooseProject(page, 'proj')
-  await mine.getByTestId('row-project').waitFor({ state: 'detached' })
+  assert.equal(await mine.getByTestId('row-project').innerText(), 'proj')
 
   // The resume dialog includes the saved session.
   const title = (await mine.getByTestId('active-title').innerText()).trim()
@@ -1245,7 +1245,7 @@ test("another project's session stays in Idle with its project's name; the menu 
   await afterLayout(page)
   assert.equal(await recentRowOf(page, file).count(), 0, 'no duplicate saved session')
   assert.equal(await page.getByTestId('elsewhere').count(), 0)
-  assert.equal(await activeRowOf(page, current).getByTestId('row-project').count(), 0)
+  assert.equal(await activeRowOf(page, current).getByTestId('row-project').innerText(), 'proj')
   assert.equal(await page.getByTestId('history').getByTestId('active-row').count(), 2)
   await checkNarrowTitle(li.getByTestId('active-entry'), 'alpha')
   const title = li.getByTestId('active-title')

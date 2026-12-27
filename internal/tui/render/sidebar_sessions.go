@@ -238,7 +238,7 @@ func (c sessionColors) sessionRow(row SessionRow, width, shortCol, frame int) st
 	title := oneLine(row.Name)
 	// Keep space for the title and share the remaining prefix between labels.
 	budget := max(room/2, room-ansi.StringWidth(title))
-	parts := []string{oneLine(row.Host), oneLine(row.Project), oneLine(row.Checkout)}
+	parts := []string{oneLine(row.Host), oneLine(row.Project)}
 	needed := 0
 	for _, part := range parts {
 		if part != "" {

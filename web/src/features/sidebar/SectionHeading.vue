@@ -2,7 +2,7 @@
 import { t } from '@/lib/i18n'
 import { Icon } from '@/ui'
 
-const props = defineProps<{ id: string; label: string; count?: number | string; folded: boolean }>()
+const props = defineProps<{ id: string; label: string; count?: number | string; folded: boolean; hideChevron?: boolean }>()
 const emit = defineEmits<{ toggle: [] }>()
 </script>
 
@@ -17,7 +17,7 @@ const emit = defineEmits<{ toggle: [] }>()
     >
       <span class="min-w-0 truncate" :data-testid="props.id + '-label'">{{ label }}</span>
       <span v-if="count" class="shrink-0 rounded-md bg-hover px-1.5 text-meta font-semibold tabular-nums" :data-testid="props.id + '-count'">{{ count }}</span>
-      <Icon name="chevron-down" :size="15" class="shrink-0" :class="folded ? '-rotate-90' : 'opacity-0 group-hover/heading:opacity-100 group-focus-within/heading:opacity-100'" />
+      <Icon v-if="!hideChevron" name="chevron-down" :size="15" class="shrink-0" :class="folded ? '-rotate-90' : 'opacity-0 group-hover/heading:opacity-100 group-focus-within/heading:opacity-100'" />
     </button>
     <slot />
   </h2>

@@ -39,9 +39,7 @@ it('renders project history and unpublished activity by recorded ownership witho
   })
   const entries = w.findAll('.mg-sidebar-entry')
   expect(entries.map(e => e.get('[data-testid$="-title"]').text())).toEqual(['Unpublished', 'Later page', 'Nested', 'Root', 'Saved'])
-  expect(entries[3].find('[data-testid="recent-worktree"]').exists()).toBe(false)
-  const tags = w.findAll('[data-testid="recent-worktree"]')
-  expect(tags.map(t => [t.text(), t.attributes('title')])).toEqual(Array(4).fill(['feature', '/trees/feature']))
+  expect(entries.map(e => e.get('.row-label').text())).toEqual(['P/Unpublished', 'P/Later page', 'other/Nested', 'P/Root', 'P/Saved'])
   await entries[4].trigger('click')
   expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'linked-id' })
   expect(env.workspace.workspace.cwd).toBe('/p')
@@ -151,6 +149,7 @@ it('keeps legacy worktrees in one actionless No project section across global pa
   const check = (names: string[]) => {
     expect(w.findAll('[data-testid="project-toggle"]').map(el => el.text()).sort()).toEqual(['No project', 'P'])
     expect(titles('P')).toEqual(['Linked'])
+    expect(section('P').get('.row-label').text()).toBe('Linked')
     expect(titles('No project').sort()).toEqual(names)
     expect(section('No project').find('[data-testid="project-actions"]').exists()).toBe(false)
     expect(section('No project').find('[data-testid="project-new-session"]').exists()).toBe(false)
@@ -219,7 +218,7 @@ it('shows linked activity while titles are pending', async () => {
   ] })
   await env.reply(Methods.SessionsList, { titlesPending: true, sessions: [running] })
   expect(w.get('[data-testid="active-title"]').text()).toBe('In progress')
-  expect(w.get('[data-testid="recent-worktree"]').text()).toBe('linked')
+  expect(w.get('.mg-sidebar-entry .row-label').text()).toBe('P/In progress')
 })
 
 it('refreshes an idle parked title from the workspace, not a guest with the same ID', async () => {

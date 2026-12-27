@@ -96,11 +96,11 @@ func (v *sidebarView) heading(row SessionRow) string {
 	if len(buttons) > 0 {
 		width = buttons[0].start
 	}
-	prefix, color := Variant(row.Expanded, "⌄ ", "› "), v.theme.Accent
+	prefix, color := "", v.theme.Accent
 	if row.Kind == "project" {
 		prefix, color = " ", v.theme.Text
-	} else if row.Add {
-		prefix = ""
+	} else if row.HostHeading {
+		prefix = Variant(row.Expanded, "⌄ ", "› ")
 	}
 	line := paint(fit(prefix+oneLine(row.Name), width), color)
 	for _, b := range buttons {

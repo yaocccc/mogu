@@ -34,8 +34,18 @@ func TestSidebarSections(t *testing.T) {
 	l := SidebarGeometry(30, ctx)
 	require.That(t, l.DaemonRow == 0 && l.NewRow == 2 && l.HistoryStart == 4 && l.HistoryCount == 5, l)
 	rows := strings.Split(ansi.Strip(sidebarText(sessions, zhTheme(), 40, 30, ctx)), "\n")
-	for y, want := range map[int]string{0: "● desk ›", 2: "^N", 4: "⌄ 进行中", 5: "mogu/A", 6: "mogu/B", 7: "⌄ 空闲", 8: "mogu/recent"} {
+	for y, want := range map[int]string{0: "● desk ›", 2: "^N", 4: "进行中", 5: "mogu/A", 6: "mogu/B", 7: "空闲", 8: "mogu/recent"} {
 		require.That(t, strings.Contains(rows[y], want), y, rows[y])
+	}
+	for _, expanded := range []bool{true, false} {
+		sessions[0].Expanded, sessions[3].Expanded = expanded, expanded
+		host := SessionRow{Kind: "heading", Name: "desk", HostHeading: true, Expanded: expanded}
+		line := ansi.Strip(compactSessionRows([]SessionRow{host}, 20, testTheme(), 0)[0])
+		require.That(t, strings.HasPrefix(line, Variant(expanded, "⌄ ", "› ")+"desk"), line)
+		lines := sidebarRows(sessions, zhTheme(), 40, 30, ctx)
+		for y, name := range map[int]string{4: "进行中", 7: "空闲"} {
+			require.That(t, strings.HasPrefix(ansi.Strip(lines[y]), " "+name), lines[y])
+		}
 	}
 	theme := zhTheme()
 	theme.Dim = "#737373"

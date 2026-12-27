@@ -220,14 +220,14 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 	require.That(t, colors.workingTitle(title, 19) == workbenchStyle(title, workbenchColor(testTheme().Text), false) && colors.workingTitle(title, 26) == colors.workingTitle(title, 0), "sweep did not pause at normal brightness and repeat")
 }
 
-func TestSidebarCheckoutPrefix(t *testing.T) {
+func TestSidebarProjectPrefix(t *testing.T) {
 	colors := sessionPalette(testTheme())
-	meta := SessionRow{Name: "Saved", Depth: 2, Checkout: "fix-PR2", Status: "working"}
+	meta := SessionRow{Name: "Saved", Depth: 2, Project: "orchard", Status: "working"}
 	for _, frame := range []int{0, 12, 19} {
 		row := colors.sessionRow(meta, 30, 0, frame)
-		require.That(t, strings.Contains(row, workbenchStyle("fix-PR2/", colors.muted, false)+colors.workingTitle("Saved", frame)), row)
+		require.That(t, strings.Contains(row, workbenchStyle("orchard/", colors.muted, false)+colors.workingTitle("Saved", frame)), row)
 	}
-	meta.Checkout = strings.Repeat("界", 50)
+	meta.Project = strings.Repeat("界", 50)
 	meta.Status = "input"
 	row := ansi.Strip(colors.sessionRow(meta, 22, 0, 0))
 	require.That(t, strings.HasSuffix(row, "● ") && strings.Contains(row, "↳ ") && strings.Contains(row, "…/Saved") && ansi.StringWidth(row) <= 22, row)

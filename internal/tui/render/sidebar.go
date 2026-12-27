@@ -14,12 +14,13 @@ import (
 
 // SessionRow is one line of the model's flattened, scrollable list.
 type SessionRow struct {
-	Kind                             string // "" (session), "heading", "project", "pager", or "notice"
+	Kind                             string // "" (session), "heading", "project", "pager", "spacer", or "notice"
 	Name, Short, Status              string
-	Host, Project, Checkout, Age     string
+	Host, Project, Age               string
 	Depth                            int
 	Selected, Hovered, Indented      bool
 	Expanded, Grouping, Add, Actions bool
+	HostHeading                      bool
 	Pager, Hover                     HistoryAction
 	Busy                             bool
 }
@@ -271,6 +272,8 @@ func (v *sidebarView) history(rows []SessionRow) {
 			line = v.heading(row)
 		case "pager":
 			line = v.historyActions(row)
+		case "spacer":
+			// Leave the content cells empty.
 		case "notice":
 			line = paint(fit(oneLine(row.Name), v.inner), v.theme.Muted)
 		default:

@@ -70,9 +70,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerResize
 	}
 	l := m.lay
-	if m.top() != nil {
+	if p := m.top(); p != nil {
 		if l.popup.screen {
-			return targetPointer(l.popup.contains(x, y) || m.daemonHit(x, y))
+			return targetPointer(l.popup.contains(x, y) || p.tag == "daemon" && m.daemonHit(x, y))
 		}
 		return targetPointer(l.popup.contains(x-l.mainX, y))
 	}

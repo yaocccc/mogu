@@ -59,6 +59,7 @@ describe('Sidebar component', () => {
     await nextTick()
     const { loadPref } = await import('@/stores/prefs')
     expect(loadPref('sidebar.groupBy', '')).toBe('project')
+    expect(w.get('[data-testid="projects-fold"]').find('svg').exists()).toBe(true)
     expect(w.findAll('[data-testid="project-toggle"]').map(el => el.text())).toEqual(['Tools', 'Docs'])
     expect(w.find('[data-testid="projects-add"]').exists()).toBe(true)
     env.sessions.startDraft()
@@ -561,7 +562,9 @@ describe('Sidebar component', () => {
     expect(titles()).toEqual(names.filter(n => n !== 'S12' && n !== 'S13'))
     expect(w.get('[data-testid="history"]').get('[data-testid="active-title"]').text()).toBe('S12')
     expect(w.findAll('.mg-sidebar-entry')).toHaveLength(names.length)
-    // Each section folds from its heading and remembers it.
+    // Status headings remain interactive without a chevron, even when folded.
+    const chevrons = () => w.findAll('[data-testid="active-fold"] svg, [data-testid="recent-fold"] svg')
+    expect(chevrons()).toHaveLength(0)
     await w.get('[data-testid="recent-fold"]').trigger('click')
     expect(w.find('[data-testid="history"]').exists()).toBe(false)
     expect(w.get('[data-testid="recent-fold"]').attributes('aria-expanded')).toBe('false')
@@ -569,6 +572,7 @@ describe('Sidebar component', () => {
     await w.get('[data-testid="active-fold"]').trigger('click')
     expect(w.find('[data-testid="active"]').exists()).toBe(false)
     expect(w.get('[data-testid="active-fold"]').text()).toContain('1') // the count while folded
+    expect(chevrons()).toHaveLength(0)
     await w.get('[data-testid="active-fold"]').trigger('click')
     await w.get('[data-testid="recent-fold"]').trigger('click')
     expect(titles()).toEqual(names.filter(n => n !== 'S12' && n !== 'S13'))
@@ -644,7 +648,7 @@ describe('Sidebar component', () => {
     expect(w.findAll('[data-testid="state-dot"]')).toHaveLength(0)
     await elsewhere.get('[data-testid="active-entry"]').trigger('click')
     await nextTick()
-    expect(run.find('[data-testid="row-project"]').exists()).toBe(false)
+    expect(run.get('[data-testid="row-project"]').text()).toBe('P')
     expect(elsewhere.get('[data-testid="row-project"]').text()).toBe('alpha')
     expect(elsewhere.get('[data-testid="active-entry"]').attributes('data-active')).toBe('true')
     expect(elsewhere.get('[data-testid="active-title"]').classes()).toEqual(expect.arrayContaining(['text-fg', 'font-medium']))

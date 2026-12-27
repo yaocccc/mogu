@@ -4,8 +4,11 @@ import (
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+const sidebarGroupingTag = "sidebarGrouping"
 
 func (m *Model) openSidebarGrouping() tea.Cmd {
 	dismiss, ok := m.dismissModals()
@@ -13,6 +16,7 @@ func (m *Model) openSidebarGrouping() tea.Cmd {
 		return nil
 	}
 	p := newPopup(kindList, m.tr("Group by", "分组方式"))
+	p.tag = sidebarGroupingTag
 	grouped := m.opts.SidebarByProject
 	p.options = []option{
 		{label: m.tr("By status", "按状态"), current: !grouped},
@@ -22,8 +26,26 @@ func (m *Model) openSidebarGrouping() tea.Cmd {
 		p.selected = 1
 	}
 	p.choose = func(m *Model, o option) tea.Cmd { return m.setSidebarByProject(o.value == "project") }
+	// Like the project ⋯ menu, keep the sidebar focused if it already was.
+	focused := m.sideFocus
 	m.push(p)
+	m.sideFocus = focused
 	return dismiss
+}
+
+func (m *Model) overlaySidebarGrouping(rows []string, p *popup) {
+	labels := make([]string, len(p.options))
+	width := projectActionWidth
+	for i, o := range p.options {
+		labels[i] = o.displayLabel()
+		// Reserve the checkmark on either row, without moving the menu.
+		width = max(width, ansi.StringWidth(o.label)+4) // "│ " and " ✓"
+	}
+	b := m.sidebarActionBox(width, len(labels))
+	box := make([]string, b.height)
+	m.paintCardActions(b, box, cardSelection{moreAction: p.selected}, labels)
+	overlayAtWidth(rows, box, b.x, b.y, m.width, b.width)
+	m.lay.popup = popupGeom{x: b.x, y: b.y, w: b.width, h: b.height, rows: b.height, screen: true, active: true}
 }
 
 func (m *Model) addSidebarProject() tea.Cmd {
@@ -66,13 +88,23 @@ func (m *Model) sidebarProjectDraft(g sidebarGroup) tea.Cmd {
 func (m *Model) sidebarProjectActions(g sidebarGroup) tea.Cmd {
 	return m.inWorkspace(true, func() tea.Cmd {
 		i := m.sidebarProjectIndex(g)
-		if i < 0 {
+		if i < 0 || !m.projectsKnown {
 			return nil
 		}
-		cmd := m.openProjectPicker()
-		if d := m.picker; d != nil {
-			d.selected, d.more = i, i
-		}
-		return cmd
+		// The sidebar already lists the projects. Keep it visible behind
+		// the actions, including when it occupies the full screen.
+		m.picker = &cardSelection{selected: i, more: i, actionsOnly: true}
+		return nil
 	})
+}
+
+func (m *Model) sidebarActionBox(width, height int) projBox {
+	start, inner := m.sideContent()
+	width = min(m.width, width)
+	row := m.lay.sideMenuRow
+	y := row + 1
+	if y+height > m.height {
+		y = min(row-height, m.height-height)
+	}
+	return projBox{x: max(0, start+inner-width), y: max(0, y), width: width, height: height, actionsOnly: true}
 }
