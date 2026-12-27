@@ -154,13 +154,14 @@ func TestDelegateWorktreeRestart(t *testing.T) {
 	require.That(t, tools["create_subagent"] == nil && tools["send_message"] != nil)
 	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
 	require.That(t, strings.Contains(list, op.LogicalID) && strings.Contains(list, op.OperationID) && strings.Contains(list, "fixture answer") && strings.Contains(list, child.Cwd), list)
-	require.That(t, e.cxCount(t, "resume") == 0, "cold listing opened a writer")
+	require.That(t, e.cxCount(t, "thread/resume") == 0, "cold listing opened a writer")
 	res = e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "reuse"}, false)
 	var next proto.OperationStatus
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &next))
 	require.That(t, next.LogicalID == op.LogicalID && next.State == "accepted" && next.OperationID != op.OperationID && next.RouteID == mini, next)
 	reopened := coldEdge(t, e.edgeFixture, op.LogicalID)
 	require.That(t, reopened.DelegatedBy == parent && reopened.Cwd == child.Cwd && e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 3)
+	require.That(t, e.cxCount(t, "thread/resume") == 1, "expected exactly one resume for explicit reuse")
 	edgeAnswer(e.w, reopened.Session, e.w.singleRouteDialog(reopened.Session, 3*time.Second))
 	e.await(t, next.OperationID, "completed")
 	waitFor(t, 5*time.Second, "reused completion", func() bool { return commands(t, e.root, "prompt") == 4 })
@@ -470,7 +471,7 @@ func TestDelegateExitBeforeReceiptRetry(t *testing.T) {
 	e.requirePiDelivery(t, []string{"/fixture-hold", report}, 1)
 	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
 	require.That(t, strings.Contains(list, id) && strings.Contains(list, `"summary":"fixture answer"`), list)
-	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 0 && e.cxCount(t, "resume") == 0)
+	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 0 && e.cxCount(t, "thread/resume") == 0)
 }
 
 func TestDelegateReceiptErrorIDs(t *testing.T) {
