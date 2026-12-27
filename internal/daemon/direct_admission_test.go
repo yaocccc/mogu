@@ -332,6 +332,18 @@ func (f *admissionFixture) requirePendingFence() {
 }
 
 func TestDirectPreflightFailure(t *testing.T) {
+	t.Run("unsupported_thinking", func(t *testing.T) {
+		f := newAdmissionFixture(t)
+		v := f.input("stale-thinking")
+		v.Thinking = "xhigh"
+		// Only the cached route advertises this level.
+		r := f.routes["model-a"]
+		r.Thinking = []string{v.Thinking}
+		f.h.routes.catalog = []proto.ModelRoute{r}
+		got := f.finish(f.start(f.p1, v), "failed")
+		require.That(t, f.d.models.Load() == 1 && f.d.Counts().NativeSends == 0, f.d.Counts())
+		require.That(t, got.Reason == "unsupported_thinking", got)
+	})
 	for _, tc := range []struct {
 		name        string
 		live, check error

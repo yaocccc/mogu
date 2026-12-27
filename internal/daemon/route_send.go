@@ -331,16 +331,20 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 func (h *handle) checkRouteModel(j *routeInput, w *execution.Session) {
 	epoch := h.routes.epoch
 	attempt, preflightCtx := j.beginPreflight(h.s.ctx)
-	done := func(models proto.ModelsResult, e error) {
+	done := func(models proto.ModelsResult, probeErr error) {
 		if !h.routes.activePreflight(j, attempt) || !h.routes.matchesWriter(w, epoch) {
 			return
 		}
 		checked, err := findInRoutes(models.Routes, j.op.Route, j.op.Thinking)
-		if e != nil || err != nil || checked.BackendID != j.member.Instance {
-			h.routeNotWritten(j, routeReason(e, "route_unavailable"))
-			if writerIdentityLost(e) {
+		if probeErr != nil || checked.BackendID != j.member.Instance {
+			h.routeNotWritten(j, routeReason(probeErr, "route_unavailable"))
+			if writerIdentityLost(probeErr) {
 				h.failRouteIdentity(w, nil)
 			}
+			return
+		}
+		if err != nil {
+			h.routeNotWritten(j, routeReason(err, "route_unavailable"))
 			return
 		}
 		if j.v.Speed != "" && !slices.Contains(checked.Speeds, j.v.Speed) {
