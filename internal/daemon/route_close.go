@@ -297,6 +297,7 @@ func (h *handle) releaseRouteWriterLost(mode releaseMode, reply func(error), los
 				h.gracefulExit.Store(false)
 				defer h.runParked() // reply to the initiating close first
 			}
+			pendingWake := park && r.wakeReady != nil
 			if writerReleased(e) {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
@@ -317,9 +318,11 @@ func (h *handle) releaseRouteWriterLost(mode releaseMode, reply func(error), los
 				} else {
 					h.reconcileIdleTail()
 					h.publish()
-					// Logical mutation needs the actor until its transaction
-					// commits, even if no client is watching the saved view.
-					if policy.RetireUnwatched && !r.mutating() && !r.hasDebt() && h.creation == nil && len(h.subs) == 0 {
+					// A pending mutation needs the actor until commit. A caller
+					// released by publish needs the normal cold grace to re-enter.
+					if pendingWake {
+						h.touch()
+					} else if policy.RetireUnwatched && !r.mutating() && !r.hasDebt() && h.creation == nil && len(h.subs) == 0 {
 						h.retire("closed")
 					}
 				}

@@ -197,8 +197,9 @@ func (h *handle) wakeBlocked() bool {
 	// Serialize separate result-triggered turns through settlement. Otherwise
 	// a quick first result can finish before the second native steer arrives.
 	active := r.runningInput()
-	return h.inputBusy() || r.hasDebt() || r.mutating() || len(r.requests) > 1 ||
-		r.inFlight() && (active == "" || active == r.wakeOperation)
+	// A lost receipt forbids steering, not the next turn's idle check.
+	return h.inputBusy() || r.closing() || r.hasDebt() || r.mutating() || len(r.requests) > 1 ||
+		r.inFlight() && (active == "" || active == r.wakeOperation || r.verifyIdle)
 }
 
 func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentInterrupt) (any, error) {

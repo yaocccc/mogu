@@ -227,6 +227,7 @@ func TestPiCloseRechecksIdle(t *testing.T) {
 			w := r.writer
 			h.confirmRouteClose(f.p, proto.Frame{ID: 1})
 			late := f.callback()
+			ready := parkDelegateWake(t, h, proto.SubmitParams{OperationID: "wake", RouteID: "route", Text: "report"})
 			switch change {
 			case "busy":
 				h.inflight++
@@ -243,11 +244,41 @@ func TestPiCloseRechecksIdle(t *testing.T) {
 			require.That(t, got[1] != nil && got[1].Code == proto.CodeBusy && r.writer == w && !r.releasing(w),
 				"stale idle proof started release", got)
 			if change == "retry" {
-				require.That(t, r.ownsProbe(pending), "old idle answer cleared the retry")
+				require.That(t, r.ownsProbe(pending) && r.wakeReady == ready, "old idle answer cleared the retry")
 			} else {
 				require.That(t, !r.closing(), "busy probe retained the admission fence")
+				if change == "preparing" {
+					require.That(t, r.wakeReady == ready, "wake bypassed pending send")
+					r.sending = nil
+					h.publish()
+				}
+				select {
+				case <-ready:
+				default:
+					t.Fatal("report not released after busy probe")
+				}
 			}
 		})
+	}
+}
+
+func TestPiCloseWithPendingWake(t *testing.T) {
+	f := newExitFixture(t)
+	h := f.h
+	delete(h.subs, f.p)
+	h.confirmRouteClose(f.p, proto.Frame{ID: 1})
+	probe := f.callback()
+	ready := parkDelegateWake(t, h, proto.SubmitParams{OperationID: "wake", RouteID: "route", Text: "report"})
+	f.event(probe)
+	require.That(t, h.routes.wakeReady == ready, "wake released before writer exit")
+	h.last = time.Now().Add(-h.s.cfg.ColdGrace)
+	f.exited()
+	h.expire()
+	select {
+	case <-ready:
+		require.That(t, !h.retired && h.coldCandidate(), "lost pending wake on unwatched close", h.retired, h.phase)
+	default:
+		t.Fatal("wake not released after close")
 	}
 }
 
