@@ -587,7 +587,7 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 	if res.err != nil {
 		var re *remoteError
 		if errors.As(res.err, &re) {
-			if drainErr == nil && !emitted && isPreExecRemoteError(res.err) {
+			if drainErr == nil && !rpc.lostHandoff && !emitted && isPreExecRemoteError(res.err) {
 				// Leave Reason empty so finishRequest persists standard
 				// "not_accepted", preserving client draft restoration.
 				done <- driver.RequestOutcome{
@@ -667,6 +667,8 @@ func (b *binding) finishActiveOp(op string, rpc *promptState) bool {
 	// During shutdown the drain may have stopped short of the handoff.
 	// Never promote the successor while a primary batch is still in flight.
 	if b.closed && b.overlap != nil && b.proj.rpc == rpc {
+		// The pump may still advance handledSeq without a projector.
+		b.overlap.rpc.lostHandoff = true
 		b.clearOverlapLocked(rpc.id)
 	} else {
 		b.resolveOverlapLocked(rpc.id)

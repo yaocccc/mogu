@@ -71,10 +71,10 @@ func TestMatchedReplyDuringShutdown(t *testing.T) {
 	}
 }
 
-// Close can interrupt the pump after it dequeues the primary's output but
-// before its handoff marker. Schedule the two observers in wire order so
-// the successor is still pending while that held batch finishes.
-func TestUnprocessedHandoffAtClose(t *testing.T) {
+// Hold the pump before its handoff marker so the observers can be
+// scheduled independently of any buffered events selected during close.
+func heldHandoff(t *testing.T) (*binding, *promptState, *promptState, <-chan rpcResponse, <-chan rpcResponse) {
+	t.Helper()
 	c, b, _, _ := newPipeBinding(t, fenceConfig, false)
 	b.pumpDone = make(chan struct{})
 	a, s := newTurnProjector("a", "primary", nil), newTurnProjector("s", "steer", nil)
@@ -84,6 +84,37 @@ func TestUnprocessedHandoffAtClose(t *testing.T) {
 	b.turnWG.Add(2)
 	one, two := make(chan rpcResponse, 1), make(chan rpcResponse, 1)
 	c.pending[1], c.pending[2], c.overlap = one, two, [2]uint64{1, 2}
+	return b, a.rpc, s.rpc, one, two
+}
+
+func TestAbandonedHandoffCannotProveRejection(t *testing.T) {
+	b, a, s, one, two := heldHandoff(t)
+	c := b.c
+	require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}`)))
+	require.NoError(t, c.handleFrame([]byte(fencePermission)))
+	require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":2,"error":{"code":-32602}}`)))
+	b.closed = true
+	close(b.closingCh)
+	done := make(chan driver.RequestOutcome, 1)
+	b.observeRequest("a", a, one, done)
+	require.That(t, (<-done).State == driver.Accepted)
+	// The pump can still win the select after close. Reaching the target
+	// sequence cannot recover the permission's lost projection ownership.
+	for c.queue.Len() > 0 {
+		ev := c.dequeueLocked()
+		b.handleRPCEvent(ev)
+		b.markHandled(ev.Seq)
+	}
+	done = make(chan driver.RequestOutcome, 1)
+	b.observeRequest("s", s, two, done)
+	steer := <-done
+	require.That(t, b.handledSeq == 2 && len(c.requests) == 0 && len(b.dialogs) == 0, b.handledSeq)
+	require.That(t, steer.State == driver.Unknown && errors.Is(steer.Err, driver.ErrDeliveryUnknown), steer)
+}
+
+func TestUnprocessedHandoffAtClose(t *testing.T) {
+	b, a, s, one, two := heldHandoff(t)
+	c := b.c
 	require.NoError(t, c.handleFrame(sessionUpdateFrame(`{"sessionUpdate":"agent_message_chunk","content":{"text":"primary only"}}`)))
 	require.NoError(t, c.handleFrame(sessionUpdateFrame(`{"sessionUpdate":"usage_update","_meta":{"antigravity":{"turnUsage":`+measuredUsage+`}}}`)))
 	chunk, usage := c.dequeueLocked(), c.dequeueLocked()
@@ -92,7 +123,7 @@ func TestUnprocessedHandoffAtClose(t *testing.T) {
 	b.closed = true
 	close(b.closingCh)
 	done := make(chan driver.RequestOutcome, 1)
-	b.observeRequest(a.op, a.rpc, one, done)
+	b.observeRequest("a", a, one, done)
 	primary := <-done
 	require.That(t, primary.State == driver.Accepted && primary.Outcome == driver.TurnCompleted, primary)
 
@@ -100,7 +131,7 @@ func TestUnprocessedHandoffAtClose(t *testing.T) {
 	b.handleRPCEvent(usage)
 	require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}`)))
 	done = make(chan driver.RequestOutcome, 1)
-	b.observeRequest(s.op, s.rpc, two, done)
+	b.observeRequest("s", s, two, done)
 	steer := <-done
 	require.That(t, steer.State == driver.Accepted && steer.Outcome == driver.TurnCompleted, steer)
 	require.That(t, steer.FinalText == "" && steer.Usage == nil && b.overlap == nil, steer)

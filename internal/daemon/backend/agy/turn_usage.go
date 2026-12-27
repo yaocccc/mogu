@@ -13,6 +13,7 @@ type promptState struct {
 	id          uint64
 	frameSeq    uint64
 	emitted     bool   // preserve execution evidence after the projector is retired
+	lostHandoff bool   // successor evidence may have been dropped during shutdown
 	firstDialog uint64 // first valid reverse request after write, in event order
 	replied     chan struct{}
 	afterSeq    uint64 // published by closing replied
