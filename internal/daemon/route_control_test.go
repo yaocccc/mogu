@@ -154,15 +154,46 @@ func stopActor(t *testing.T, stopErr error, debt bool) (*exitFixture, *controlDr
 
 func TestExplicitReportAwaitingAcceptance(t *testing.T) {
 	f, _ := stopActor(t, nil, true)
+	f.h.routes.wakeOperation = "parent"
+	checkReportContention(t, f.h)
+}
+
+func TestExplicitReportDuringSteerDebt(t *testing.T) {
+	f := newAdmissionFixture(t)
+	f.finish(f.start(f.p1, f.input("root")), "accepted")
 	h := f.h
-	h.routes.wakeOperation = "parent"
+	InstallReviewFault(h.s, "report", "accepted")
+	p := h.s.localPeer(t.Context(), h.logicalID)
+	p.explicitReport = true
+	v := f.input("report")
+	h.routeRequest(p, sessionCall{Frame: proto.Frame{Method: proto.MethodSessionSubmit}, submit: &v, wakeAfter: time.Now().UnixNano()})
+	for len(p.local) == 0 {
+		nextCodexPost(t, h)()
+	}
+	result, err := p.awaitLocal()
+	_, accepted := result.(acceptedReport)
+	r := &h.routes
+	require.That(t, accepted && err != nil && r.sending == nil && r.acceptedDebt != nil && r.acceptedDebt.op.Intent == "steer", result, err)
+	require.That(t, r.runningInput() == "root" && r.wakeOperation == "", r.runningInput(), r.wakeOperation)
+	ready := checkReportContention(t, h)
+	h.retryAccepted()
+	select {
+	case <-ready:
+	default:
+		t.Fatal("automatic report not released after receipt commit")
+	}
+	require.That(t, f.d.Counts().NativeSends == 2 && !r.hasDebt(), f.d.Counts())
+}
+
+func checkReportContention(t *testing.T, h *handle) chan struct{} {
+	t.Helper()
 	p := h.s.localPeer(t.Context(), h.logicalID)
 	p.explicitReport = true
 	v := proto.SubmitParams{OperationID: "second", Text: "second"}
 	h.routeRequestReady(p, sessionCall{Frame: proto.Frame{Method: proto.MethodSessionSubmit}, submit: &v, wakeAfter: time.Now().UnixNano()})
 	result, err := p.awaitLocal()
 	require.That(t, routeReason(err, "") == "writer_busy" && h.routes.wakeReady == nil, result, err)
-	parkDelegateWake(t, h, v)
+	return parkDelegateWake(t, h, v)
 }
 
 func TestDelegateInterruptDuringRequestWrite(t *testing.T) {

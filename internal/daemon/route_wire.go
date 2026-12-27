@@ -385,10 +385,17 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		// Only automatic results may wait for another report's turn to
 		// settle. The parent could be waiting for this tool to return.
 		r := &h.routes
-		if p.explicitReport && (r.sending != nil && r.sending.wakeAfter != 0 ||
-			r.wakeOperation != "" && r.stopTarget(r.wakeOperation).Operation != "") {
-			p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
-			return
+		if p.explicitReport {
+			sendingReport := r.sending != nil && r.sending.wakeAfter != 0
+			active := r.runningInput()
+			if r.stopping {
+				active = r.stopOperation
+			}
+			// A steer can owe an ACK write without owning the primary turn.
+			if sendingReport || r.acceptedDebt != nil || active != "" && active == r.wakeOperation {
+				p.reply(f.ID, nil, logicalUnavailable("writer_busy"))
+				return
+			}
 		}
 		// No registration or send has happened. Let the caller wait outside
 		// the actor, then repeat ordinary admission with the same ID.
