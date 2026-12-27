@@ -215,6 +215,8 @@ func actualRoute(i driver.Instance, provider, model string) string {
 	return rows[0].RouteID
 }
 
+var routeSpeedLevels = []string{"normal", "fast", "ultrafast"}
+
 // A live binding may supply a narrower catalog than the cold preview. Always
 // replace that instance's preview, never union it with failed live validation.
 func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.ModelRoute, error) {
@@ -242,7 +244,7 @@ func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.Mode
 			levels = slices.Clone(m.Thinking)
 		}
 		var speeds []string
-		for _, level := range []string{"normal", "fast", "ultrafast"} {
+		for _, level := range routeSpeedLevels {
 			if m.SpeedTiers[level] != "" {
 				speeds = append(speeds, level)
 			}

@@ -30,16 +30,23 @@ func (s *Server) inspectBranchRun(ctx context.Context, p branchProof, ev *idleTu
 	}
 	var lookupErr error
 	verify := func(i int, text string) bool {
-		// Text can contradict a pairing, never select one. Try both values
-		// of the handoff flag, which is not recorded in native history.
+		// Text can contradict a pairing, never select one. Native history
+		// omits the handoff flag and any speed discarded on steer admission.
 		op := ops[i]
+		speeds := []string{""}
+		if op.Intent == "steer" {
+			speeds = append(speeds, routeSpeedLevels...)
+		}
 		v := proto.SubmitParams{OperationID: op.ID, RouteID: op.Route, Thinking: op.Thinking, Text: text}
-		for _, handoff := range []bool{false, true} {
-			v.Handoff = handoff
-			_, err := s.index.LookupSubmission(ctx, op, marshal(v))
-			if !errors.Is(err, catalog.ErrConflict) {
-				lookupErr = err
-				return err == nil
+		for _, speed := range speeds {
+			v.Speed = speed
+			for _, handoff := range []bool{false, true} {
+				v.Handoff = handoff
+				_, err := s.index.LookupSubmission(ctx, op, marshal(v))
+				if !errors.Is(err, catalog.ErrConflict) {
+					lookupErr = err
+					return err == nil
+				}
 			}
 		}
 		return false

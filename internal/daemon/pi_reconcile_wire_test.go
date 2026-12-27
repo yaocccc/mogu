@@ -221,6 +221,8 @@ func TestColdBranchOwnershipWindow(t *testing.T) {
 	}{
 		{"queued-one", "accepted", "completed", false, false, "failed", "completed"},
 		{"queued-both", "accepted", "completed", true, false, "completed", "completed"},
+		{"queued-speed", "accepted", "completed", true, false, "completed", "completed"},
+		{"queued-other-text", "accepted", "completed", true, false, "failed", "completed"},
 		{"unknown-one", "accepted", "send_attempting", false, false, "failed", "unknown"},
 		{"unknown-both", "accepted", "send_attempting", true, false, "completed", "unknown"},
 		{"partial-interrupted", "failed", "accepted", false, false, "failed", "failed"},
@@ -235,7 +237,14 @@ func TestColdBranchOwnershipWindow(t *testing.T) {
 			before, err := os.ReadFile(m.File)
 			require.NoError(t, err)
 			e.submit(m.Session, e.pi, "A", "/fixture-hold", "accepted")
-			e.submit(m.Session, e.pi, "B", "/fixture-hold", "completed")
+			queued := localInput(m, e.pi, "B", "/fixture-hold")
+			if tc.name == "queued-speed" || tc.name == "queued-other-text" {
+				// Racing active admission retains both fields in the original
+				// fingerprint but the native steer does not store either.
+				queued.Speed, queued.Handoff = "fast", true
+			}
+			got := e.local(queued)
+			require.That(t, got.State == "completed" && got.RouteID == e.pi, got)
 			e.stop()
 
 			// Reconstruct the crash after dispatch, possibly after only A was
@@ -263,7 +272,11 @@ func TestColdBranchOwnershipWindow(t *testing.T) {
 				appendNativeFixture(t, m.File, `{"type":"message","id":"ra","parentId":"ua","message":{"role":"assistant","stopReason":"stop","timestamp":1200}}`+"\n")
 				parent = `"ra"`
 			}
-			appendNativeFixture(t, m.File, `{"type":"message","id":"ub","parentId":`+parent+`,"message":{"role":"user","content":"/fixture-hold","timestamp":2100}}
+			text := "/fixture-hold"
+			if tc.name == "queued-other-text" {
+				text = "different"
+			}
+			appendNativeFixture(t, m.File, `{"type":"message","id":"ub","parentId":`+parent+`,"message":{"role":"user","content":"`+text+`","timestamp":2100}}
 {"type":"message","id":"rb","parentId":"ub","message":{"role":"assistant","stopReason":"stop","timestamp":2200}}
 `)
 			restartEdge(t, &e)
