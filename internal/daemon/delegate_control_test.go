@@ -340,17 +340,44 @@ func TestDelegateTargetedInterrupt(t *testing.T) {
 	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.LogicalID) && strings.Contains(inputs[1], "interrupted"), inputs)
 }
 
+func (e delegateControl) failAcceptance(t *testing.T, name string, args map[string]string) (child, id string) {
+	t.Helper()
+	daemon.InstallReviewFault(e.s, "", "accepted")
+	res := e.tool(t, name, args, true)
+	msg := res.Content[0].(*sdk.TextContent).Text
+	n, err := fmt.Sscanf(msg, "reconciliation_required: logicalId=%s operationId=%s", &child, &id)
+	require.That(t, err == nil && n == 2 && strings.Contains(msg, "do not resend") && !strings.Contains(msg, e.root), msg)
+	return child, id
+}
+
+func TestDelegateExitBeforeReceiptRetry(t *testing.T) {
+	e := newDelegateControl(t, false)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+		"requests": []string{"command"}, "liveProgress": 1, "liveBurst": "gated", "exitAfterRequest": true,
+	})
+	child, id := e.failAcceptance(t, "create_subagent", map[string]string{"profile": "review", "title": "Review", "prompt": "check"})
+	// Release the terminal event and EOF only after the ACK write failed.
+	writeJSON(t, filepath.Join(e.cxHome, "release-burst"), true)
+	op := e.await(t, id, "completed")
+	require.That(t, op.LogicalID == child && op.NativeReceipt != "" && op.Reason == "", op)
+	waitFor(t, 5*time.Second, "one delegated result after writer exit", func() bool {
+		return commands(t, e.root, "prompt") >= 2
+	})
+	e.settle(t)
+	e.await(t, "initial", "completed")
+	report := fmt.Sprintf("[Subagent %s · operation %s · completed]\nfixture answer", child, id)
+	e.requirePiDelivery(t, []string{"/fixture-hold", report}, 1)
+	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+	require.That(t, strings.Contains(list, id) && strings.Contains(list, `"summary":"fixture answer"`), list)
+	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 0 && e.cxCount(t, "resume") == 0)
+}
+
 func TestDelegateReceiptErrorIDs(t *testing.T) {
 	e := newDelegateControl(t, false)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true})
 	send := func(name string, args map[string]string) proto.OperationStatus {
 		t.Helper()
-		daemon.InstallReviewFault(e.s, "", "accepted")
-		res := e.tool(t, name, args, true)
-		msg := res.Content[0].(*sdk.TextContent).Text
-		var child, id string
-		n, err := fmt.Sscanf(msg, "reconciliation_required: logicalId=%s operationId=%s", &child, &id)
-		require.That(t, err == nil && n == 2 && strings.Contains(msg, "do not resend") && !strings.Contains(msg, e.root), msg)
+		child, id := e.failAcceptance(t, name, args)
 		op := e.await(t, id, "accepted")
 		require.That(t, op.LogicalID == child && op.OperationID == id, op)
 		return op

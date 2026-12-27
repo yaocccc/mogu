@@ -27,7 +27,7 @@ type terminalKind uint8
 const (
 	persistTerminal terminalKind = iota
 	readPermit                   // failed send_attempting CAS with uncertain outcome
-	persistRequest               // acceptance preceding a known terminal request verdict
+	persistRequest               // acceptance preceding a known terminal verdict
 	persistDispatch              // terminal verdict before reporting to the parent
 )
 
@@ -56,7 +56,8 @@ func (h *handle) tryTerminal(j *routeInput, state, receipt, reason string) error
 		return nil
 	}
 	row, e := h.s.index.Operation(h.s.ctx, j.op.ID)
-	if e == nil && (terminalOperation(row.State) || row.State == state && row.Reason == reason) {
+	if e == nil && (terminalOperation(row.State) ||
+		row.State == state && row.Reason == reason && (receipt == "" || row.Receipt == receipt)) {
 		j.op = row
 		h.notifyOperation(row)
 		return nil
@@ -129,7 +130,7 @@ func (h *handle) retryTerminal() {
 		}
 		switch d.kind {
 		case persistRequest:
-			h.recordRequestOutcome(&routeInput{op: d.op}, d.outcome)
+			h.recordRequestOutcome(&routeInput{op: d.op}, d.receipt, d.outcome)
 		case persistDispatch:
 			h.settleDispatch(&routeInput{op: d.op}, d.receipt, d.outcome)
 		case readPermit:

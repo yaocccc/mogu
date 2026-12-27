@@ -112,6 +112,16 @@ func TestTerminalDebtIsNotALiveTurn(t *testing.T) {
 	require.That(t, row.State == "completed" && row.Receipt == "" && !h.routes.hasDebt(), row)
 }
 
+func TestTerminalReadbackRequiresMatchingTurn(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "readback")
+	saved, err := h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "original", "")
+	require.NoError(t, err)
+	j := &routeInput{op: op}
+	require.That(t, h.tryTerminal(j, "accepted", "other", "") != nil && j.op == op, j.op)
+	require.NoError(t, h.tryTerminal(j, "accepted", "original", ""))
+	require.That(t, j.op == saved, j.op)
+}
+
 func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
 	h, op := codexDisplayAttempt(t, "permit")
 	// SQLite has committed send_attempting, but the caller saw a write error.
@@ -342,7 +352,7 @@ func TestPiPreflightFailureCommitLost(t *testing.T) {
 }
 
 func TestDelegateResultSurvivesWriterExit(t *testing.T) {
-	for _, fail := range []string{"accepted", "completed"} {
+	for _, fail := range []string{"accepted", "completed", "keyed", "other-turn", "other-epoch", "unkeyed"} {
 		t.Run(fail, func(t *testing.T) {
 			ctx := t.Context()
 			h, parent := codexDisplayAttempt(t, "parent")
@@ -362,21 +372,49 @@ func TestDelegateResultSurvivesWriterExit(t *testing.T) {
 			digest := reportDigest("result")
 			n := &turnNotice{op: op.ID, delegatedAt: 1, output: "result", outputDigest: digest, lastReport: &digest}
 			h.routes.notice = n
-			InstallReviewFault(h.s, op.ID, fail)
-			if fail == "accepted" {
-				h.recordRequestOutcome(&routeInput{op: op}, driver.TurnCompleted)
-			} else {
-				op, err = idx.AdvanceOperation(ctx, op.ID, op.State, "accepted", "turn", "")
+			turn := "turn"
+			switch fail {
+			case "accepted":
+				turn = ""
+				InstallReviewFault(h.s, op.ID, fail)
+				h.recordRequestOutcome(&routeInput{op: op}, turn, driver.TurnCompleted)
+			case "completed":
+				InstallReviewFault(h.s, op.ID, fail)
+				op, err = idx.AdvanceOperation(ctx, op.ID, op.State, "accepted", turn, "")
 				require.NoError(t, err)
-				n.turn, n.ended = "turn", true
-				h.settleDispatch(&routeInput{op: op}, n.turn, driver.TurnCompleted)
+				n.turn, n.ended = turn, true
+				h.settleDispatch(&routeInput{op: op}, turn, driver.TurnCompleted)
+			default:
+				if fail == "unkeyed" {
+					turn = "" // Requires independent idle proof.
+				}
+				n.turn, n.ended = turn, true
+				if fail == "other-turn" {
+					n.turn = "other"
+				}
+				h.routes.earlyEnd = map[string]driver.TurnOutcome{n.turn: driver.TurnCompleted}
+				h.routes.sending = &routeInput{op: op, member: h.nativeRef}
+				InstallReviewFault(h.s, op.ID, "accepted")
+				h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: turn}, "")
+				if fail != "keyed" {
+					if fail == "other-epoch" {
+						h.routes.acceptedDebt.epoch++
+					}
+					require.NoError(t, h.interruptRouteOperations())
+					row, err := idx.Operation(ctx, op.ID)
+					require.That(t, err == nil && row.State == "accepted" && row.Reason == "terminal_unknown" && row.ResultDigest == "" && h.routes.notice == nil, row, err)
+					return
+				}
+				InstallReviewFault(h.s, op.ID, "accepted") // EOF retry fails too.
 			}
 			row, err := idx.Operation(ctx, op.ID)
 			require.That(t, err == nil && row.State == op.State && row.ResultDigest == "", row, err)
 			require.That(t, errors.Is(h.interruptRouteOperations(), catalog.ErrUnresolved), "lost pending receipt")
+			row, err = idx.Operation(ctx, op.ID)
+			require.That(t, err == nil && row.ResultDigest == "" && h.routes.notice == n, "lost or reported before persistence", row, err)
 			h.retryTerminal()
 			row, err = idx.Operation(ctx, op.ID)
-			require.That(t, err == nil && row.State == "completed" && row.ResultDigest == string(idx.Digest([]byte("result"))), "lost delegated result on writer exit", row, err)
+			require.That(t, err == nil && row.State == "completed" && row.Receipt == turn && row.ResultDigest == string(idx.Digest([]byte("result"))), "lost delegated result on writer exit", row, err)
 			require.That(t, h.routes.notice == nil && !h.routes.hasDebt(), "did not consume pending result")
 		})
 	}

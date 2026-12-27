@@ -178,7 +178,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.requestGit()
 		}
 		h.routes.history.queue("")
-		h.recordRequestOutcome(j, out.Outcome)
+		h.recordRequestOutcome(j, "", out.Outcome)
 		if useDispatchTime && j.op.EvidenceAfter > 0 && j.op.EvidenceAfter <= h.working.Ended.UnixMilli() {
 			h.working.Started = time.UnixMilli(j.op.EvidenceAfter)
 		}
@@ -205,20 +205,21 @@ func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 	}
 }
 
-// Terminal requests can overlap. Preserve independent verdicts on receipt
-// commit failure rather than overwriting a single writer-level ACK.
-func (h *handle) recordRequestOutcome(j *routeInput, outcome driver.TurnOutcome) {
-	if h.tryTerminal(j, "accepted", "", "") != nil {
-		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, outcome: outcome})
+// A known verdict can outlive its writer. Persist acceptance first, keeping
+// the native turn ID through retries without reattaching a live turn.
+func (h *handle) recordRequestOutcome(j *routeInput, turn string, outcome driver.TurnOutcome) {
+	if h.tryTerminal(j, "accepted", turn, "") != nil {
+		h.deferReceipt(j.op.ID, terminalWrite{kind: persistRequest, op: j.op, receipt: turn, outcome: outcome})
 		return
 	}
 	if j.op.State != "accepted" {
+		h.dropNotice(j.op.ID)
 		return
 	}
-	if n := h.routes.notice; n != nil && n.op == j.op.ID {
+	if n := h.routes.notice; turn == "" && n != nil && n.op == j.op.ID {
 		n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
 	}
-	h.settleDispatch(j, "", outcome)
+	h.settleDispatch(j, turn, outcome)
 }
 
 // A closed writer's callback can only supply evidence for its own send.
@@ -396,6 +397,18 @@ func (h *handle) interruptRouteOperations() error {
 			}
 		}
 		h.routes.earlyUsage = nil
+	}
+	// A keyed end can overtake the ACK commit. Match it while the writer
+	// still owns the receipt; unkeyed ends require independent idle proof.
+	r := &h.routes
+	if d := r.acceptedDebt; d != nil && d.op.Delegated && d.op.Intent == "next" {
+		turn := d.receipt.TurnID
+		outcome := r.earlyEnd[turn]
+		if state, _ := terminalOutcome(outcome); turn != "" && terminalOperation(state) && r.acceptedFor(r.writer, turn) {
+			delete(r.earlyEnd, turn)
+			r.acceptedDebt = nil
+			h.recordRequestOutcome(&routeInput{op: d.op}, turn, outcome)
+		}
 	}
 	// A known delegated result belongs to its pending receipt, not the writer.
 	if n := h.routes.notice; n != nil && (n.delegatedAt == 0 || !h.routes.terminalDebt.pending(n.op, persistRequest, persistDispatch)) {
