@@ -243,7 +243,9 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 			p.reply(f.ID, nil, err)
 			return
 		}
-		if v := f.submit; v != nil && v.RouteID == "" {
+		// A blocked wake (notably before the parent's first ACK) has no
+		// settings to resolve yet. Normal admission will park it for retry.
+		if v := f.submit; v != nil && v.RouteID == "" && (f.wakeAfter == 0 || !h.wakeBlocked()) {
 			var err error
 			v.RouteID, v.Thinking, err = h.agentSettings(p.ctx)
 			if err != nil {

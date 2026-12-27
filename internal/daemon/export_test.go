@@ -28,6 +28,16 @@ func (s *Server) SubscriberCount(id string) (int, bool) {
 	return askActor(s.ctx, h, func() int { return len(h.subs) })
 }
 
+// PendingDelegateWake observes admission before the fake parent releases its ACK.
+func (s *Server) PendingDelegateWake(id string) bool {
+	h := s.lookupHandle(id)
+	if h == nil {
+		return false
+	}
+	waiting, ok := askActor(s.ctx, h, func() bool { return h.routes.wakeReady != nil })
+	return ok && waiting
+}
+
 // PendingPiHistory distinguishes a skipped frame from the gap already opened
 // by turn start. Only a newer proof can clear the new sequence.
 func (s *Server) PendingPiHistory(id string) (uint64, bool) {

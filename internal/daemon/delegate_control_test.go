@@ -393,6 +393,66 @@ func TestDelegateDraftParent(t *testing.T) {
 		fmt.Sprintf("[Subagent %s · operation %s · completed]\nsettled", op.LogicalID, op.OperationID)}, 2, 3)
 }
 
+func TestDelegateBeforeParentACK(t *testing.T) {
+	for _, kind := range []string{"manual", "automatic"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("MOGU_TEST_DRAFT_LEAF", "settings")
+			e := edgeBackendFixture(t, func(cfg *daemon.Config) {
+				cfg.Delegates = map[string]daemon.DelegateProfile{
+					"worker": {Backend: "pi", Model: "fixture-model", Description: "Run a task"},
+				}
+			})
+			parent := e.newEdgeSession(e.pi, "parent")
+			const first = "/controller-before-ack"
+			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: parent.Session, RouteID: e.pi, OperationID: "initial", Text: first})
+			e.w.until(parent.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
+			ref := e.piControlRef(t)
+			pid, _ := e.piCalls(t)
+			owner := delegateControl{e, parent.Session, piMCP(t, e.fixture, pid).connect(t)}
+			op := owner.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
+
+			var done chan askResult
+			if kind == "manual" {
+				pid, _ := e.piCalls(t)
+				child := piMCP(t, e.fixture, pid).connect(t)
+				done = make(chan askResult, 1)
+				go func() {
+					res, err := child.CallTool(t.Context(), &sdk.CallToolParams{Name: "send_message", Arguments: map[string]string{"message": "progress"}})
+					done <- askResult{res, err}
+				}()
+			} else {
+				e.settle(t)
+				e.await(t, op.OperationID, "completed")
+			}
+			waitFor(t, 3*time.Second, "report waiting for parent ACK", func() bool { return e.s.PendingDelegateWake(parent.Session) })
+			require.That(t, e.op("initial").State == "send_attempting", "parent was not awaiting its first ACK")
+			e.requirePiDelivery(t, []string{first, "/fixture-hold"})
+			e.control(t, ref, `{"type":"fixture_prompt_response","success":true,"data":{"disposition":"started"}}`)
+			var initial proto.OperationStatus
+			err := e.w.wait(id, &initial)
+			require.That(t, err == nil && initial.State == "accepted", err, initial)
+
+			want := []string{first, "/fixture-hold"}
+			steers := []int{2}
+			if done != nil {
+				got := waitAsk(t, done)
+				require.NoError(t, got.err)
+				require.That(t, !got.result.IsError, stringify(got.result.Content))
+				var report proto.OperationStatus
+				require.NoError(t, json.Unmarshal([]byte(stringify(got.result.StructuredContent)), &report))
+				require.That(t, report.State == "completed" && report.LogicalID == initial.LogicalID && report.RouteID == initial.RouteID, report)
+				want = append(want, fmt.Sprintf("[Subagent %s · Worker]\nprogress", op.LogicalID))
+				steers = append(steers, 3)
+				e.settle(t)
+				e.await(t, op.OperationID, "completed")
+			}
+			want = append(want, fmt.Sprintf("[Subagent %s · operation %s · completed]\nsettled", op.LogicalID, op.OperationID))
+			waitFor(t, 5*time.Second, "result steered after parent ACK", func() bool { return commands(t, e.root, "prompt") >= len(want) })
+			e.requirePiDelivery(t, want, steers...)
+		})
+	}
+}
+
 func TestDelegateAlreadyReported(t *testing.T) {
 	e := newDelegateControl(t, false)
 	e.settle(t)
