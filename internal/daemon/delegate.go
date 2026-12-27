@@ -127,28 +127,23 @@ func (s *Server) messageChild(ctx context.Context, parent string, in agentMessag
 	return s.localPeer(ctx, parent).sendAgentMessage(child.ID, in.Message, started, 0)
 }
 
-func (s *Server) messageParent(ctx context.Context, child, parent, message string, since int64) (any, error) {
+func (s *Server) messageParent(ctx context.Context, child, parent, message string) (any, error) {
 	row, err := s.index.Get(ctx, child)
 	if err != nil || row.DelegatedBy != parent || strings.TrimSpace(message) == "" {
 		return nil, catalog.ErrOwnership
 	}
-	var sender *handle
-	text := message
-	if since == 0 {
-		sender = s.recoveryHandle(child)
-		if sender == nil {
-			return nil, errStaleOperation
-		}
-		start, ok := askActor(ctx, sender, func() int64 { return sender.routes.delegateOrigin })
-		if !ok || start == 0 {
-			return nil, errStaleOperation
-		}
-		since = start
-		text = fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
+	sender := s.recoveryHandle(child)
+	if sender == nil {
+		return nil, errStaleOperation
 	}
+	since, ok := askActor(ctx, sender, func() int64 { return sender.routes.delegateOrigin })
+	if !ok || since == 0 {
+		return nil, errStaleOperation
+	}
+	text := fmt.Sprintf("[Subagent %s · %s]\n%s", child, row.Name, message)
 	result, err := s.localPeer(ctx, parent).sendAgentMessage(parent, text, 0, since)
 	op, _ := result.(proto.OperationStatus)
-	if sender != nil && err == nil && (op.State == "accepted" || op.State == "completed") {
+	if err == nil && (op.State == "accepted" || op.State == "completed") {
 		digest := reportDigest(message)
 		sender.post(func() {
 			// The parent may have been busy past the end of this dispatch.
@@ -284,7 +279,8 @@ func (h *handle) reportDelegation(n *turnNotice, outcome driver.TurnOutcome) {
 	message := fmt.Sprintf("[Subagent %s · operation %s · %s]\n%s", child, n.op, state, summary)
 	since := n.delegatedAt
 	s.wg.Go(func() {
-		_, _ = s.messageParent(s.ctx, child, parent, message, since)
+		// The actor captured its immutable owner, not a caller-supplied target.
+		_, _ = s.localPeer(s.ctx, parent).sendAgentMessage(parent, message, 0, since)
 	})
 }
 

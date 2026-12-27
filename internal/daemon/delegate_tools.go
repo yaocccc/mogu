@@ -52,7 +52,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 			Message string `json:"message"`
 		}
 		return []mcp.Tool{agentTool("send_message", "Send a message to your parent. Your final result is reported automatically.", nil, func(ctx context.Context, in report) (any, error) {
-			return s.messageParent(ctx, id, parent, in.Message, 0)
+			return s.messageParent(ctx, id, parent, in.Message)
 		})}
 	}
 
