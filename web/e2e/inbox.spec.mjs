@@ -16,6 +16,26 @@ test('Inbox previews and answers another host, synchronizes reads, and retains o
   t.after(() => context.close())
   page.setDefaultTimeout(10000)
   const by = id => page.getByTestId(id)
+  async function checkHeader() {
+    const header = by('inbox-detail').locator(':scope > header')
+    const metrics = await header.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      const title = el.querySelector('h2')
+      const parts = [title, title.nextElementSibling, ...el.querySelectorAll('button')]
+      return {
+        borders: [style.borderTopWidth, style.borderBottomWidth],
+        fits: el.scrollWidth <= el.clientWidth,
+        row: parts.map(part => {
+          const r = part.getBoundingClientRect()
+          if (part === title.nextElementSibling && !r.width) return true
+          return r.width > 0 && r.left >= box.left && r.right <= box.right && Math.abs(r.y + r.height / 2 - box.y - box.height / 2) < 1
+        }),
+      }
+    })
+    assert.deepEqual(metrics.borders, ['0px', '0px'])
+    assert.ok(metrics.fits && metrics.row.every(Boolean), 'preview title and actions share a single line')
+  }
   await setupProject(page)
   const primary = 'localhost:' + new URL(env.url).port
   await by('composer-input').fill('draft on A')
@@ -69,6 +89,7 @@ test('Inbox previews and answers another host, synchronizes reads, and retains o
   await mirrored.waitFor()
   await result.click()
   await by('inbox-conversation').getByText('SLOW_DONE').waitFor()
+  await checkHeader()
   assert.equal(await mirrored.getAttribute('data-kind'), 'unread')
   await by('inbox-mark').click()
   await mirrored.waitFor({ state: 'hidden' })
@@ -83,6 +104,7 @@ test('Inbox previews and answers another host, synchronizes reads, and retains o
   await page.setViewportSize({ width: 360, height: 720 })
   await result.click()
   await by('inbox-back').waitFor()
+  await checkHeader()
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   await by('inbox-back').click()
   await remote.stop()

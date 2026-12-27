@@ -2,8 +2,8 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
-import { errorMessage } from '@/protocol/errors'
-import { Events, Methods, type OperationStatus, type Patch, type Snapshot } from '@/protocol/types'
+import { errorCode, errorMessage, localError } from '@/protocol/errors'
+import { Codes, Events, Methods, type OperationStatus, type Patch, type Snapshot } from '@/protocol/types'
 import { activeHosts } from '@/stores/active'
 import { call, connection, isOpen, newClient, onEvent } from '@/stores/connection'
 import { daemon, sameDaemonInstance } from '@/stores/daemon'
@@ -13,6 +13,19 @@ import { HISTORY_BYTES, snapshotPatch, tabByLogicalId, tabBySession } from '@/st
 import type { Task } from './tasks'
 
 let nextChannel = 0
+
+// readWindow validates the reply against its requested revision. Carry only
+// the newly read range forward, never the old metadata or the old live tail.
+function mergeRead(live: Snapshot, data: Snapshot, localIndex?: number): Snapshot {
+  if (live.revision === data.revision) return data
+  if (localIndex === undefined) {
+    const count = (live.itemBase ?? 0) - (data.itemBase ?? 0)
+    return { ...live, itemBase: data.itemBase, items: data.items.slice(0, count).concat(live.items) }
+  }
+  const items = live.items.slice()
+  items[localIndex] = data.items[localIndex]
+  return { ...live, items }
+}
 
 export interface PreviewChannel {
   id: number
@@ -42,7 +55,21 @@ export function usePreview(task: () => Task) {
   const channel = shallowRef<PreviewChannel>()
   const snapshot = shallowRef<Snapshot>()
   const deferred = ref(-1)
+  const pending = shallowRef<{ index?: number; prefixChanged: boolean }>()
+  const reading = computed(() => !!pending.value)
+  function cancelRead() { pending.value = undefined }
+  const historyError = ref('')
   function display(snap: Snapshot, patch?: Patch) {
+    if (!patch) {
+      // A new baseline invalidates even reads on the same peer and revision.
+      pending.value = undefined
+      historyError.value = ''
+    } else if (pending.value && pending.value.index === undefined) {
+      // applyPatch skips edits before the visible window. A page requested
+      // before such an edit can no longer be prepended to this suffix.
+      const base = snap.itemBase ?? 0
+      if ((patch.items && patch.items.start < base) || patch.deltas?.some(d => d.index < base)) pending.value.prefixChanged = true
+    }
     snapshot.value = snap
     // Text/thinking deltas never change placeholders. Only a different
     // window or a structural replacement can invalidate this position.
@@ -52,8 +79,6 @@ export function usePreview(task: () => Task) {
     deferred.value = i
   }
   const error = ref('')
-  const reading = ref(false)
-  const historyError = ref('')
   const retry = ref(0)
   const reload = () => { retry.value++ }
 
@@ -65,7 +90,7 @@ export function usePreview(task: () => Task) {
   ], (_values, _previous, cleanup) => {
     snapshot.value = channel.value = undefined
     error.value = historyError.value = ''
-    reading.value = false
+    pending.value = undefined
     const { logicalId, session, hostId, key } = task()
     const owner = info.value
     if (offline.value || !owner) return
@@ -91,6 +116,7 @@ export function usePreview(task: () => Task) {
         if (patch && old && old !== previous) {
           const next = applyPatch(old, patch)
           if (next.ok) return display(next.snapshot, patch)
+          return display(snap)
         }
         display(snap, patch)
       }, { immediate: true, flush: 'sync' }))
@@ -141,7 +167,7 @@ export function usePreview(task: () => Task) {
     async function subscribe() {
       if (!handle || !valid() || buffer) return
       channel.value = undefined
-      reading.value = false
+      pending.value = undefined
       buffer = []
       try {
         let snap = normalizeSnapshot(await rpc(Methods.SessionSubscribe, {
@@ -195,20 +221,57 @@ export function usePreview(task: () => Task) {
   }, { immediate: true, flush: 'sync' })
 
   async function more(index?: number) {
-    const snap = snapshot.value
+    const initial = snapshot.value
     const link = channel.value
-    if (!snap || !link?.current() || reading.value) return
-    reading.value = true
+    if (!initial || !link?.current() || pending.value) return
+    const op = { index, prefixChanged: false }
+    pending.value = op
     historyError.value = ''
-    const current = () => link === channel.value && link.current() && snapshot.value === snap
+    const base = initial.itemBase ?? 0
+    const localIndex = index === undefined ? undefined : index - base
+    // Immutable patches preserve an untouched placeholder by identity, even
+    // when its id is omitted. A replacement with the same id is not safe.
+    const current = () => {
+      const live = snapshot.value
+      return pending.value === op && channel.value === link && link.current() && !!live &&
+        live.meta.session === initial.meta.session && live.meta.logicalId === initial.meta.logicalId &&
+        (live.itemBase ?? 0) === base && (localIndex === undefined || live.items[localIndex] === initial.items[localIndex])
+    }
+    const changed = () => localError(Codes.Conflict, t('History changed. Try again.', '历史已更新，请重试。'))
     try {
-      const data = await readWindow(snap.meta.session, snap, index, current, link.call)
-      if (data && current()) display(data)
+      for (let attempt = 0; current(); attempt++) {
+        const snap = snapshot.value!
+        op.prefixChanged = false
+        try {
+          const data = await readWindow(snap.meta.session, snap, index, current, (method, ...args) => {
+            // Each chunk must use the same revision. Restart rather than
+            // requesting another offset once we know it will conflict.
+            if (snapshot.value !== snap) throw changed()
+            return link.call(method, ...args)
+          })
+          if (!data || !current()) return
+          if (op.prefixChanged) throw changed()
+          return display(mergeRead(snapshot.value!, data, localIndex))
+        } catch (e) {
+          if (!current()) return
+          if (errorCode(e) !== Codes.Conflict) throw e
+          // Hydration can conflict just before the patch arrives. Retry
+          // only for a new revision. After two quick retries wait for a
+          // quiet window instead of flooding the daemon or losing the click.
+          let latest: Snapshot | undefined
+          do {
+            latest = snapshot.value
+            await new Promise(resolve => setTimeout(resolve, attempt < 2 ? 100 * (attempt + 1) : 500))
+            if (!current()) return
+            if (snapshot.value === snap) throw e
+          } while (attempt >= 2 && snapshot.value !== latest)
+        }
+      }
     } catch (e) {
       if (current()) historyError.value = oneLine(errorMessage(e))
     } finally {
-      if (link === channel.value) reading.value = false
+      if (pending.value === op) pending.value = undefined
     }
   }
-  return { channel, snapshot, deferred, offline, error, reload, more, reading, historyError }
+  return { channel, snapshot, deferred, offline, error, reload, more, reading, cancelRead, historyError }
 }

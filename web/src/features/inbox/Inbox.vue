@@ -174,20 +174,20 @@ onBeforeUnmount(() => {
       </div>
     </section>
     <section v-if="previewing && current" class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="inbox-detail">
-      <header :key="target" :data-target="target" class="flex min-h-15 shrink-0 items-center gap-2 pr-3 sm:pr-4" :class="single ? 'pl-11' : 'pl-4'">
+      <header :key="target" :data-target="target" class="@container flex h-15 shrink-0 items-center gap-1 pr-3 whitespace-nowrap sm:gap-2 sm:pr-4" :class="single ? 'pl-11' : 'pl-4'">
         <IconButton v-if="single" icon="back" :label="t('Back to the list', '返回列表')" data-testid="inbox-back" class="inbox-action" @click="detail = false" />
         <BrandIcon v-if="!single && current.logo" :logo="current.logo" :size="18" />
         <Icon v-else-if="!single" name="terminal" :size="18" />
-        <div class="mr-auto flex min-w-0 items-center gap-x-3 max-lg:flex-col max-lg:items-start">
-          <h2 class="max-w-full truncate font-semibold" :title="current.title">{{ current.title }}</h2>
-          <span class="max-w-full shrink-[2] truncate text-ui text-muted" :title="current.cwd">{{ [current.project, current.host, current.backend].filter(Boolean).join(' · ') }}</span>
+        <div class="flex min-w-0 flex-1 items-center gap-3">
+          <h2 class="min-w-0 truncate font-semibold" :title="current.title">{{ current.title }}</h2>
+          <span class="hidden max-w-1/2 shrink-[2] truncate text-ui text-muted @lg:block" :title="current.cwd">{{ [current.project, current.host, current.backend].filter(Boolean).join(' · ') }}</span>
         </div>
         <IconButton v-if="current.logicalId && current.version" :icon="current.read ? 'unread' : 'check'" :label="markLabel" data-testid="inbox-mark"
           class="inbox-action" :disabled="marking || current.offline" @click="headerAction($event, 'mark')" />
         <IconButton icon="chevron-down" :label="nextLabel" class="inbox-action" data-testid="inbox-next" :disabled="!nextTask" @click="next" />
         <button class="flex min-h-9 shrink-0 items-center gap-1 rounded-control px-1 text-control font-medium text-accent hover:bg-hover disabled:opacity-50 max-md:min-h-11"
           data-testid="inbox-open" :disabled="current.offline" :aria-label="t('Open session', '打开会话')" @click="headerAction($event, 'open')">
-          <span class="max-md:sr-only">{{ t('Open session', '打开会话') }}</span><Icon name="external" :size="16" />
+          <span class="hidden @md:inline">{{ t('Open session', '打开会话') }}</span><Icon name="external" :size="16" />
         </button>
       </header>
       <InboxPreview :task="current" @next="next" />

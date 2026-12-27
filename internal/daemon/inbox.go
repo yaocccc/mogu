@@ -183,7 +183,14 @@ func projectedResult(v catalog.InboxResult) inboxResult {
 		Kind: v.Kind, At: v.At, Version: v.Version, Read: v.Read,
 	}
 	if v.Kind == "error" {
-		r.Summary = "Turn failed"
+		switch v.Cause {
+		case catalog.InboxWriterExit:
+			r.Summary = "Agent exited during the turn"
+		case catalog.InboxTurnFailed:
+			r.Summary = "Turn failed"
+		default:
+			r.Summary = "Turn outcome unknown"
+		}
 	}
 	return inboxResult{op: v.Operation, item: r}
 }
@@ -208,13 +215,14 @@ func (s *Server) refreshInbox(id, op, summary string) {
 		delete(s.inbox, id)
 	} else {
 		r := projectedResult(rows[0])
-		if before.op == r.op && before.item.Kind == r.item.Kind {
+		// Terminal proof may replace an exit without changing operation or kind.
+		if before.op == r.op && before.item.Version == r.item.Version {
 			r.item.Summary = before.item.Summary
 		}
 		if h := s.byLogical[id]; h != nil && h.listed.Title != "" {
 			r.item.Title = cmp.Or(r.item.Title, h.listed.Name, h.listed.Title)
 		}
-		if op == r.op && summary != "" {
+		if op == r.op && summary != "" && (r.item.Kind == "unread" || rows[0].Cause == catalog.InboxTurnFailed) {
 			r.item.Summary = summary
 		}
 		maputil.Put(&s.inbox, id, r)

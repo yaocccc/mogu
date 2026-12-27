@@ -9,6 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -114,6 +115,39 @@ func TestInboxClaimedQuestion(t *testing.T) {
 	if len(h.inboxDialogs()) != 0 {
 		t.Fatal("resolved question retained")
 	}
+}
+
+func TestInboxExitEvidence(t *testing.T) {
+	ctx := t.Context()
+	h, op := codexDisplayAttempt(t, "lost")
+	s := h.s
+	op, err := s.index.AdvanceOperation(ctx, op.ID, op.State, "accepted", "turn", "")
+	require.NoError(t, err)
+	h.recordWriterExit(op.ID)
+	require.NoError(t, s.index.RecoverOperations(ctx))
+	require.NoError(t, s.loadInbox())
+	exit := s.inbox[op.LogicalID].item
+	require.That(t, exit.Kind == "error" && exit.Summary == "Agent exited during the turn", exit)
+
+	// An interrupted stream may have supplied a diagnostic, not a verdict.
+	s.refreshInbox(op.LogicalID, op.ID, "provisional diagnostic")
+	require.That(t, s.inbox[op.LogicalID].item == exit)
+
+	// Proof for the same operation changes the result, not just its label.
+	_, err = s.index.ResolveTurn(ctx, h.nativeRef.Key, op, driver.TurnFailed)
+	require.NoError(t, err)
+	s.refreshInbox(op.LogicalID, op.ID, "")
+	failed := s.inbox[op.LogicalID].item
+	require.That(t, failed.Kind == "error" && failed.Summary == "Turn failed" && failed.Version != exit.Version, failed)
+	h.recordWriterExit(op.ID) // a delayed exit must not replace proven failure
+	require.That(t, s.inbox[op.LogicalID].item == failed)
+	require.NoError(t, s.loadInbox())
+	require.That(t, s.inbox[op.LogicalID].item == failed)
+}
+
+func TestInboxUnqualifiedError(t *testing.T) {
+	r := projectedResult(catalog.InboxResult{InboxMarker: catalog.InboxMarker{Kind: "error"}})
+	require.That(t, r.item.Summary == "Turn outcome unknown", r.item)
 }
 
 func TestInboxDelayedRequestCommit(t *testing.T) {

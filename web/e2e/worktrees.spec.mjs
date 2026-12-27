@@ -149,9 +149,21 @@ test('linked checkouts belong to one project; only Send starts a session, and Id
     await tag.waitFor({ timeout: 15000 })
     assert.equal((await tag.innerText()).trim(), basename(cwd))
     assert.equal(await tag.getAttribute('title'), cwd)
-    const prefix = await tag.boundingBox()
-    const title = await row.locator('[data-testid="history-title"], [data-testid="active-title"]').boundingBox()
-    assert.ok(prefix.y === title.y && prefix.x + prefix.width <= title.x, 'worktree precedes the title on the same line')
+    // Finishing a turn moves the row from In progress to Idle, replacing both
+    // nodes. Measure one connected row in one frame, never two element handles.
+    await waitBeforeDeadline(async () => {
+      const boxes = await row.evaluateAll(rows => rows.filter(el => el.isConnected).map(el => {
+        const prefix = el.querySelector('[data-testid="recent-worktree"]')
+        const title = el.querySelector('[data-testid="history-title"], [data-testid="active-title"]')
+        return [prefix.getBoundingClientRect().toJSON(), title.getBoundingClientRect().toJSON()]
+      }))
+      if (!boxes.length) return false
+      assert.equal(boxes.length, 1)
+      const [[prefix, title]] = boxes
+      assert.ok(prefix.width > 0 && title.width > 0, 'worktree and title are visible')
+      assert.ok(prefix.y === title.y && prefix.x + prefix.width <= title.x, 'worktree precedes the title on the same line')
+      return true
+    }, 15000, 'current worktree row')
     return tag
   }
   async function firstSend(cwd, message) {

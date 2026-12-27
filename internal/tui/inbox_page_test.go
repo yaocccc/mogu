@@ -245,7 +245,8 @@ func TestInboxDelayedMark(t *testing.T) {
 
 func TestInboxMarkCAS(t *testing.T) {
 	m, d := wideFixture(t)
-	m.dial = nil
+	// List-only: a visible failed preview would bind r to retry.
+	m.update(tea.WindowSizeMsg{Width: 75, Height: 36})
 	d.on(proto.MethodInboxMark, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.InboxMarkParams](f.Params)
 		return proto.InboxItem{LogicalID: p.LogicalID, Title: "Result", Kind: "unread", Version: p.Version + "!", Read: p.Read}, nil

@@ -21,7 +21,7 @@ type inboxGeometry struct {
 }
 
 const inboxListY = 3
-const inboxPreviewY = 2
+const inboxPreviewY = 1
 
 func (b *inboxPage) hit(x, y int) string {
 	g := b.geo
@@ -86,11 +86,20 @@ func (m *Model) inboxView(w, h int) []string {
 	if h >= 2 {
 		rows[h-2] = paint(strings.Repeat("─", w), th.Accent)
 	}
-	help := m.tr("j/k Move   / Search   Space Preview   Enter Open   n Next   Esc Back   h Host   g Group   r Read   z Fold", "j/k 选择   / 搜索   Space 预览   Enter 打开会话   n 下一条   Esc 返回   h 主机   g 分组   r 已读   z 折叠")
+	help := m.tr("j/k Move   / Search   Space Preview   Enter Open   n Next   Esc Back   h Host   g Group", "j/k 选择   / 搜索   Space 预览   Enter 打开会话   n 下一条   Esc 返回   h 主机   g 分组")
 	if b.focus {
 		help = m.tr("Esc List   Ctrl+n Next   PgUp/PgDn Scroll   Ctrl+Enter Submit", "Esc 列表   Ctrl+n 下一条   PgUp/PgDn 滚动   Ctrl+Enter 提交")
 	} else if b.search {
 		help = m.tr("Enter Apply   Esc Clear", "Enter 筛选   Esc 清空")
+	} else {
+		if t := b.current(); t != nil && g.mark.w > 0 && !b.preview.retryable() && !b.preview.retrying && !b.pending[t.Key] {
+			if t.Read {
+				help += m.tr("   r Unread", "   r 未读")
+			} else {
+				help += m.tr("   r Read", "   r 已读")
+			}
+		}
+		help += m.tr("   z Fold", "   z 折叠")
 	}
 	if h > 0 {
 		// Keep whole shortcuts: a cropped modifier or label can suggest the wrong key.
@@ -196,6 +205,9 @@ func (m *Model) inboxList(g *inboxGeometry, rows []string) {
 			content = "   " + paint(clip(task.Summary, w-6), th.Muted)
 		} else {
 			age := m.recentAge(now, task.At)
+			if task.Kind == "draft" {
+				age = m.tr("Draft", "草稿")
+			}
 			if task.Offline {
 				age = m.tr("Offline", "离线")
 			}
@@ -221,45 +233,64 @@ func (m *Model) inboxDetails(g *inboxGeometry, w int) []string {
 	if t == nil || g.height < inboxPreviewY {
 		return nil
 	}
-	action := m.tr("Open ↗", "打开会话 ↗")
-	next := m.tr("Next", "下一条")
+	compact := w < 34
+	action := render.Variant(compact, "↗", m.tr("Open ↗", "打开会话 ↗"))
+	next := render.Variant(compact, "→", m.tr("Next", "下一条"))
 	mark := ""
 	if t.Version != "" && t.LogicalID != "" && !t.Offline {
-		mark = m.tr("Mark read", "标为已读")
-		if b.pending[t.Key] {
-			mark = m.tr("Updating…", "更新中…")
-		} else if t.Read {
-			mark = m.tr("Mark unread", "标为未读")
+		switch {
+		case b.pending[t.Key]:
+			mark = render.Variant(compact, "…", m.tr("Updating…", "更新中…"))
+		case t.Read:
+			mark = render.Variant(compact, m.tr("Unread", "未读"), m.tr("Mark unread", "标为未读"))
+		default:
+			mark = render.Variant(compact, m.tr("Read", "已读"), m.tr("Mark read", "标为已读"))
 		}
 	}
-	label := strings.TrimSpace(t.Icon + " " + t.Title)
+	// Place whole actions from the right. Reserve the left edge for the
+	// back button on compact screens; never clip a button's hit target.
+	prefix := " "
 	if g.previewX == 0 {
-		g.back = hitRect{0, 0, 3}
-		label = "‹  " + label
+		g.back = hitRect{0, 0, min(w, 2)}
+		prefix = fit("‹", g.back.w)
 	}
-	age := t.Project
-	if age != "" {
-		age += " · "
+	margin := ansi.StringWidth(prefix)
+	start, actions := w, ""
+	button := func(label string, hit *hitRect) {
+		n := ansi.StringWidth(label)
+		if n == 0 || start-n < margin+2 {
+			return
+		}
+		start -= n
+		*hit = hitRect{g.previewX + start, 0, n}
+		actions = " " + label + actions
+		start--
 	}
-	age += t.Host
-	if t.Backend != "" {
-		age += " · " + t.Backend
+	button(action, &g.open)
+	button(next, &g.next)
+	button(mark, &g.mark)
+
+	width := start - margin
+	label := strings.TrimSpace(t.Icon + " " + t.Title)
+	if ansi.StringWidth(label) > width {
+		label = t.Title
 	}
-	if t.Offline {
-		age = m.tr("Offline", "离线") + " · " + age
+	left := bold(label, th.Text)
+	if width > ansi.StringWidth(label)+4 {
+		detail := t.Host
+		if t.Project != "" {
+			detail = t.Project + " · " + detail
+		}
+		if t.Backend != "" {
+			detail += " · " + t.Backend
+		}
+		if t.Offline {
+			detail = m.tr("Offline", "离线") + " · " + detail
+		}
+		left += paint("  "+detail, th.Muted)
 	}
-	x := max(0, w-ansi.StringWidth(action)-1)
-	g.open = hitRect{g.previewX + x, 0, ansi.StringWidth(action)}
-	header := " " + clip(bold(label, th.Text), x-2) + " " + paint(action, th.Accent)
-	start := w - ansi.StringWidth(next) - 1
-	g.next = hitRect{g.previewX + start, 1, ansi.StringWidth(next)}
-	if mark != "" {
-		start -= ansi.StringWidth(mark) + 2
-		g.mark = hitRect{g.previewX + start, 1, ansi.StringWidth(mark)}
-		mark += "  "
-	}
-	detail := " " + clip(paint(age, th.Muted), start-2) + " " + paint(mark+next, th.Accent)
-	return append([]string{header, detail}, b.preview.view(m, w, g.height-inboxPreviewY, b.focus && !m.sideFocus)...)
+	header := prefix + clip(left, width) + paint(actions, th.Accent)
+	return append([]string{header}, b.preview.view(m, w, g.height-inboxPreviewY, b.focus && !m.sideFocus)...)
 }
 
 func (m *Model) inboxFilter(group bool) tea.Cmd {
@@ -308,7 +339,7 @@ func (m *Model) inboxMove(delta int, attention bool) {
 	b := &m.board
 	if b.undo != nil && (b.list.Current() == nil || b.undo.Key != b.list.Selected) {
 		b.undo = nil
-		if attention && b.list.Current() != nil && b.list.Current().Kind == "working" {
+		if attention && b.list.Current() != nil && !b.list.Current().NeedsAttention() {
 			b.list.Move(delta, true)
 		}
 	} else {
@@ -430,6 +461,10 @@ func (m *Model) inboxKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 	case ch == "g":
 		return m.inboxFilter(true)
 	case ch == "r":
+		if b.preview.retryable() || b.preview.retrying {
+			_, cmd := b.preview.input(m, k)
+			return cmd
+		}
 		return m.markInbox(b.current(), false)
 	case ch == "shift+z":
 		b.list.Folded = nil

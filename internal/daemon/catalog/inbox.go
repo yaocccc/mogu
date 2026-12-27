@@ -20,6 +20,13 @@ const (
 	InboxLost                     // observed writer loss before acceptance
 )
 
+// Only observed causes belong in the marker, never backend diagnostics.
+// Older error markers do not distinguish these cases.
+const (
+	InboxWriterExit = "writer_exit"
+	InboxTurnFailed = "turn_failed"
+)
+
 // One small marker per logical session, never a transcript, prompt or reply.
 // An accepted primary operation owns the slot even before it settles. Thus
 // delayed reconciliation of an earlier operation cannot overwrite this one.
@@ -27,8 +34,14 @@ type InboxMarker struct {
 	Operation string
 	Version   string
 	Kind      string
+	Cause     string `json:",omitempty"`
 	At        int64
 	Read      bool
+}
+
+func (v *InboxMarker) setResult(kind, cause string) {
+	v.Kind, v.Cause = kind, cause
+	v.Read, v.Version, v.At = false, rand.Text(), time.Now().UnixMilli()
 }
 
 const inboxKey = "inbox:"
@@ -69,7 +82,7 @@ func (tx *writeTx) inboxTransition(o Operation, to, reason string, disposition I
 		}
 		v = InboxMarker{Operation: o.ID}
 		if lost {
-			v.Kind, v.Version, v.At = "error", rand.Text(), time.Now().UnixMilli()
+			v.setResult("error", InboxWriterExit)
 		}
 		tx.putMarker(o.LogicalID, v)
 		return
@@ -79,18 +92,17 @@ func (tx *writeTx) inboxTransition(o Operation, to, reason string, disposition I
 	}
 	switch {
 	case to == "completed":
-		v.Kind = "unread"
+		v.setResult("unread", "")
 	case reason == "turn_failed":
-		v.Kind = "error"
+		v.setResult("error", InboxTurnFailed)
 	default:
 		// Interrupted is also the recovery verdict after a crash that
 		// produced no terminal message. Don't erase an observed writer loss.
 		if v.Kind == "error" {
 			return
 		}
-		v.Kind = ""
+		v.setResult("", "")
 	}
-	v.Read, v.Version, v.At = false, rand.Text(), time.Now().UnixMilli()
 	tx.putMarker(o.LogicalID, v)
 }
 
@@ -160,7 +172,7 @@ func (s *Store) InboxExit(ctx context.Context, id, op string) error {
 		if v.Kind != "" {
 			return nil
 		}
-		v.Kind, v.Version, v.At = "error", rand.Text(), time.Now().UnixMilli()
+		v.setResult("error", InboxWriterExit)
 		tx.putMarker(id, v)
 		return tx.err
 	})

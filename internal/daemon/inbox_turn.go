@@ -105,8 +105,6 @@ func (v *inboxTurn) confirmRequestAnswer(last view.Item) {
 	}
 }
 
-const inboxExitSummary = "Agent exited during the turn"
-
 func (h *handle) writerLost() {
 	r := &h.routes
 	if r.stopping || r.closing() || r.settle != nil || h.s.ctx.Err() != nil {
@@ -133,7 +131,7 @@ func (h *handle) writerLost() {
 
 func (h *handle) recordWriterExit(id string) {
 	if h.s.index.InboxExit(h.s.ctx, h.logicalID, id) == nil {
-		h.inboxTurn = inboxTurn{op: id, ended: true, settled: inboxExitSummary}
-		h.s.refreshInbox(h.logicalID, id, h.inboxTurn.settled)
+		h.inboxTurn = inboxTurn{op: id, ended: true}
+		h.s.refreshInbox(h.logicalID, id, "")
 	}
 }

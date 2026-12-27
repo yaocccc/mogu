@@ -14,6 +14,8 @@ func inboxPair(t *testing.T) (*Model, *fakeDaemon, *fakeDaemon) {
 	m, a := wideFixture(t)
 	peer, b := modelFixture(t)
 	m.setLanguage("en")
+	// Exercise list read/undo without a failed preview owning r.
+	m.update(tea.WindowSizeMsg{Width: 75, Height: 36})
 	m.dial = nil
 	m.parked["remote"] = &daemonScope{key: "remote", url: "remote"}
 	m.watches["remote"] = &daemonWatch{online: true, conn: peer.conn}

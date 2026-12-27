@@ -43,6 +43,8 @@ func priority(kind string) int {
 		return 1
 	case "unread":
 		return 2
+	case "draft":
+		return 4
 	default:
 		return 3
 	}
@@ -56,6 +58,8 @@ func Label(kind string, lang i18n.Language) string {
 		return lang.Text("Errors", "异常")
 	case "unread":
 		return lang.Text("Needs review", "待查看")
+	case "draft":
+		return lang.Text("Local drafts", "本地草稿")
 	default:
 		return lang.Text("In progress", "进行中")
 	}
@@ -189,6 +193,10 @@ func (l *List) Select(i int) {
 	l.Selected = l.Tasks[l.Rows[i].Index].Key
 }
 
+func (t Task) NeedsAttention() bool {
+	return t.Kind != "working" && t.Kind != "draft"
+}
+
 func (l *List) Move(delta int, attention bool) {
 	n := len(l.Rows)
 	if n == 0 {
@@ -206,7 +214,7 @@ func (l *List) Move(delta int, attention bool) {
 			return
 		}
 		r := l.Rows[i]
-		if r.Index < 0 || r.Summary || attention && l.Tasks[r.Index].Kind == "working" {
+		if r.Index < 0 || r.Summary || attention && !l.Tasks[r.Index].NeedsAttention() {
 			continue
 		}
 		l.Select(i)

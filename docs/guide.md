@@ -42,13 +42,13 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 
 ## Inbox
 
-Open **Inbox** below Home in the sidebar, or type `/inbox` in the terminal. Each session appears once, across the connected hosts and their projects, worktrees and backends. Pending questions and approvals come first (oldest first), then failures and results to review (newest first). In-progress sessions stay in one-line rows and don't count towards the badge. Search, filter by host, group by status, project or host, or collapse a group.
+Open **Inbox** below Home in the sidebar, or type `/inbox` in the terminal. Each session appears once, across the connected hosts and their projects, worktrees and backends. Pending questions and approvals come first (oldest first), then errors and results to review (newest first). An unexpected agent exit is an error, not proof the turn failed, even after a daemon restart. In-progress sessions stay in one-line rows and don't count towards the badge. Search, filter by host, group by status, project or host, or collapse a group.
 
 Select a task to preview its conversation, load older context, answer or approve a request, or send a follow-up without switching your foreground workspace. On a phone or narrow terminal, switch between list and detail instead of viewing both side by side. Offline hosts retain their last known rows while the client is open; actions require a connection. A missing or unverifiable final reply leaves the summary blank, including after a daemon restart.
 
 Previewing does not mark a result read. Mark it read to remove it across clients; while it is still selected, mark it unread to return it. Opening the full conversation can mark the displayed result read. A pending request stays until answered or withdrawn. Use **Next task** (`Ctrl+↓` or `⌘+↓` on the Web) to continue.
 
-In the TUI use `j`/`k` to move, `/` to search, `h` to filter hosts, `g` to regroup, `z` to fold, `r` to toggle read, `Space` to focus the preview and `Enter` from the list to open the session. In the preview use `PgUp`/`PgDn` to scroll, `Ctrl+n` for the next task and `Esc` to return. Preview drafts are separate from chat drafts; keep the client open until delivery is confirmed. If delivery is uncertain, check the receipt rather than sending again.
+In the TUI use `j`/`k` to move, `/` to search, `h` to filter hosts, `g` to regroup, `z` to fold, `r` to retry a failed preview or otherwise toggle read from the list, `Space` to focus the preview and `Enter` from the list to open the session. In the preview use `PgUp`/`PgDn` to scroll, `Ctrl+n` for the next task and `Esc` to return. Preview drafts are separate from chat drafts. If another client marks the result read, the unsent follow-up stays in this TUI’s **Local drafts** without adding to the badge. Keep the client open until delivery is confirmed. If delivery is uncertain, check the receipt rather than sending again.
 
 ## Sidebar
 

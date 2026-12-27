@@ -22,6 +22,7 @@ type inboxPreview struct {
 	item      proto.InboxItem
 	online    bool
 	failure   string
+	retrying  bool // repeated r during reconnection must not acknowledge a result
 	pageUp    bool
 	displayed *popup // dialog that owns the last drawn keys and mouse geometry
 	saved     map[previewKey]*previewDraft
@@ -35,6 +36,7 @@ type previewKey struct{ host, session string }
 // Keep only the private editor and outstanding delivery evidence across a
 // selection change. In particular don't retain the snapshot or document.
 type previewDraft struct {
+	target            proto.InboxItem // local label and durable address, never a result or handle
 	dialog            *previewDialogDraft
 	text              string
 	rejected          []string
@@ -78,6 +80,7 @@ func (v *inboxPreview) release() {
 	if c == nil {
 		return
 	}
+	v.retrying = false
 	if v.pending[v.key].owner != c {
 		v.cancel()
 	}
@@ -87,6 +90,7 @@ func (v *inboxPreview) release() {
 	if c.cur.ask != nil {
 		c.board.preview.draft.dialog = c.previewAnswer()
 	}
+	c.board.preview.draft.target = draftTarget(v.item)
 	c.detachInput(c.cur)
 	v.saveDraft(v.key, c)
 }
@@ -229,6 +233,9 @@ func (v *inboxPreview) update(m *Model, msg tea.Msg) (bool, tea.Cmd) {
 		if err != nil || wrongSession || c.cur.ready && c.cur.meta().Hidden {
 			return retire(m.tr("Preview no longer available", "预览已失效"))
 		}
+		if c.cur.ready {
+			v.retrying = false
+		}
 		if d := c.board.preview.draft; c.cur.ready && d.dialog != nil {
 			d.dialog.restore(c)
 			d.dialog = nil
@@ -260,7 +267,10 @@ func (v *inboxPreview) view(m *Model, w, h int, focused bool) []string {
 		case !v.online:
 			status = m.tr("Offline", "主机已离线")
 		case v.failure != "":
-			status = v.failure + m.tr(" · r retry", " · r 重试")
+			status = v.failure
+			if !m.board.search && !m.sideFocus {
+				status = m.tr("r retry · ", "r 重试 · ") + status
+			}
 		case c != nil && c.toast.text != "":
 			status = line(c.toast.text)
 		case c != nil && c.cur.ready:
@@ -343,16 +353,22 @@ func (v *inboxPreview) view(m *Model, w, h int, focused bool) []string {
 	return fitRows(rows, w, h)
 }
 
+func (v *inboxPreview) retryable() bool {
+	return v.child == nil && v.online && v.failure != ""
+}
+
 func (v *inboxPreview) input(m *Model, msg tea.Msg) (bool, tea.Cmd) {
 	c := v.child
-	if c == nil && v.online && v.failure != "" {
+	if v.retryable() {
 		if key, ok := msg.(tea.KeyPressMsg); ok && config.KeyChord(key) == "r" {
 			scope := m.parked[v.key.host]
 			if v.key.host == m.daemonKey() {
 				scope = &m.daemonScope
 			}
 			v.online = false
-			return true, v.selectTask(m, scope, v.item, true)
+			cmd := v.selectTask(m, scope, v.item, true)
+			v.retrying = v.child != nil
+			return true, cmd
 		}
 	}
 	if c == nil || !c.cur.ready {

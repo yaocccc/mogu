@@ -28,6 +28,47 @@ func (v *inboxPreview) hasLocalInput() bool {
 	return v.child.cur.hasLocalInput() || len(d.rejected) != 0 || d.dialog != nil || v.child.previewAnswer() != nil
 }
 
+func draftTarget(item proto.InboxItem) proto.InboxItem {
+	return proto.InboxItem{
+		Kind: "draft", LogicalID: item.LogicalID, Title: item.Title,
+		Cwd: item.Cwd, ProjectCwd: item.ProjectCwd, BackendID: item.BackendID, ReadOnly: item.ReadOnly,
+	}
+}
+
+// The active editor moves out of saved while subscribed. Only editable
+// follow-ups (including definite refusals) can stand in for a missing row.
+// A dialog needs its live occurrence, and unknown receipts are not drafts.
+func (v *inboxPreview) localDrafts(m *Model) map[previewKey]proto.InboxItem {
+	var rows map[previewKey]proto.InboxItem
+	add := func(key previewKey, item proto.InboxItem, d *previewDraft, active bool) {
+		if item.LogicalID == "" {
+			return
+		}
+		scope, _ := m.inboxHost(key.host)
+		if scope == nil || scope.inboxResults[item.LogicalID].LogicalID != "" {
+			return
+		}
+		text := d.text
+		if active {
+			text = v.child.cur.editor.Value()
+		}
+		if text == "" && len(d.rejected) == 0 {
+			return
+		}
+		if rows == nil {
+			rows = make(map[previewKey]proto.InboxItem)
+		}
+		rows[key] = draftTarget(item)
+	}
+	for key, d := range v.saved {
+		add(key, d.target, d, false)
+	}
+	if c := v.child; c != nil {
+		add(v.key, v.item, c.board.preview.draft, true)
+	}
+	return rows
+}
+
 func (d *previewDraft) restore(c *Model) {
 	c.board.preview.draft = d
 	c.cur.setDraft(d.text)

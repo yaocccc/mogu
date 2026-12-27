@@ -12,7 +12,7 @@ import type { Task } from './tasks'
 
 const props = defineProps<{ task: Task }>()
 defineEmits<{ next: [] }>()
-const { snapshot, channel, deferred, reading, offline, error, historyError, reload, more } = usePreview(() => props.task)
+const { snapshot, channel, deferred, reading, cancelRead, offline, error, historyError, reload, more } = usePreview(() => props.task)
 const meta = computed(() => snapshot.value?.meta)
 const scrollport = ref<HTMLElement>()
 // Keep a reader's manual position. On first arrival at a long unread reply,
@@ -31,14 +31,17 @@ watch([channel, () => props.task.kind], ([link, kind]) => {
   })
 }, { immediate: true })
 
-async function loadEarlier(index?: number) {
+// Prepending shifts the read-only transcript's local indices. Measure just
+// before that render, not before the RPC: the reader and live tail can move.
+// In-place expansions keep their indices and use TranscriptView's anchor.
+watch([channel, () => snapshot.value?.itemBase ?? 0], async ([link, base], [previous, before]) => {
+  if (!link || link !== previous || base >= before) return
   const node = scrollport.value?.querySelector<HTMLElement>('[data-testid="transcript"]')
-  const height = node?.scrollHeight ?? 0
-  const top = node?.scrollTop ?? 0
-  await more(index)
+  if (!node) return
+  const { scrollHeight, scrollTop } = node
   await nextTick()
-  if (node?.isConnected) node.scrollTop = top + node.scrollHeight - height
-}
+  if (node.isConnected && link === channel.value) node.scrollTop = scrollTop + node.scrollHeight - scrollHeight
+})
 </script>
 
 <template>
@@ -52,8 +55,9 @@ async function loadEarlier(index?: number) {
   <template v-else>
     <div ref="scrollport" class="inbox-conversation flex min-h-0 flex-1 flex-col" data-testid="inbox-conversation">
       <div v-if="snapshot.itemBase || deferred >= 0" class="flex flex-wrap justify-center gap-3 p-1.5 text-meta text-accent">
-        <button v-if="snapshot.itemBase" :disabled="reading" data-testid="inbox-older" @click="loadEarlier()">{{ t('Load earlier messages', '查看更早消息') }}</button>
-        <button v-if="deferred >= 0" :disabled="reading" @click="loadEarlier(deferred + (snapshot.itemBase ?? 0))">{{ t('Load full message', '加载完整消息') }}</button>
+        <button v-if="snapshot.itemBase" :disabled="reading" data-testid="inbox-older" @click="more()">{{ t('Load earlier messages', '查看更早消息') }}</button>
+        <button v-if="deferred >= 0" :disabled="reading" data-testid="inbox-full" @click="more(deferred + (snapshot.itemBase ?? 0))">{{ t('Load full message', '加载完整消息') }}</button>
+        <button v-if="reading" data-testid="inbox-cancel-read" @click="cancelRead">{{ t('Loading… Cancel', '加载中… 取消') }}</button>
         <span v-if="historyError" role="alert" class="text-warning">{{ historyError }}</span>
       </div>
       <div class="relative min-h-0 flex-1">

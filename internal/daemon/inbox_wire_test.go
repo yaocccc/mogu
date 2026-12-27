@@ -34,8 +34,11 @@ func TestInboxRequestScoped(t *testing.T) {
 	base := t.TempDir()
 	cwd := filepath.Join(base, "work")
 	require.NoError(t, os.MkdirAll(cwd, 0o700))
-	f, _ := startAgyFixture(t, filepath.Join(base, "state"), filepath.Join(base, ".gemini", "antigravity-cli"), cwd)
-	c := f.connect(t)
+	start := func() (*wire, func()) {
+		f, stop := startAgyFixture(t, filepath.Join(base, "state"), filepath.Join(base, ".gemini", "antigravity-cli"), cwd)
+		return f.connect(t), stop
+	}
+	c, stop := start()
 	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 	route := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
 	session := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
@@ -57,6 +60,20 @@ func TestInboxRequestScoped(t *testing.T) {
 		rows = inboxItems(c)
 		return len(rows) == 1 && rows[0].Kind == "error" && rows[0].Summary == "Agent exited during the turn"
 	})
+
+	exit := rows[0]
+	stop()
+	c, stop = start()
+	status := callResult[proto.OperationStatus](c, proto.MethodOperationsGet, proto.OperationRef{OperationID: "crash"})
+	require.That(t, status.State == "unknown" && status.Reason == "writer_closed", status)
+	rows = inboxItems(c)
+	require.That(t, len(rows) == 1 && rows[0].Version == exit.Version && rows[0].Kind == "error" && rows[0].Summary == exit.Summary, rows)
+	read := callResult[proto.InboxItem](c, proto.MethodInboxMark, proto.InboxMarkParams{LogicalID: exit.LogicalID, Version: exit.Version, Read: true})
+	stop()
+	c, _ = start()
+	require.That(t, len(inboxItems(c)) == 0)
+	undo := callResult[proto.InboxItem](c, proto.MethodInboxMark, proto.InboxMarkParams{LogicalID: exit.LogicalID, Version: read.Version})
+	require.That(t, !undo.Read && undo.Kind == "error" && undo.Summary == exit.Summary, undo)
 }
 
 func TestInboxQuestionFinalAndExit(t *testing.T) {

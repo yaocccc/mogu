@@ -70,7 +70,7 @@ func (h *handle) notifyOperation(o catalog.Operation) {
 		h.s.refreshInbox(o.LogicalID, o.ID, h.inboxTurn.summary(o))
 	case "unknown":
 		if o.Reason == "writer_closed" {
-			h.s.refreshInbox(o.LogicalID, o.ID, inboxExitSummary)
+			h.s.refreshInbox(o.LogicalID, o.ID, "")
 		}
 	}
 	h.emitOperation(statusOf(o))

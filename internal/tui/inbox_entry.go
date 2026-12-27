@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -57,6 +58,7 @@ type inboxPage struct {
 	query               *input.Editor
 	hosts               map[string]inboxHost
 	preview             inboxPreview
+	drafts              map[previewKey]proto.InboxItem
 	undo                *inbox.Task
 	pending             map[inbox.Key]bool
 	seen                proto.InboxItem
@@ -103,7 +105,7 @@ func (m *Model) leaveInbox() {
 	}
 	b := &m.board
 	b.open, b.focus, b.search = false, false, false
-	b.hosts = nil
+	b.hosts, b.drafts = nil, nil
 	b.preview.selectTask(m, nil, proto.InboxItem{}, false)
 	// Leaving via Escape must not mark the previously hidden conversation.
 	b.seen, b.viewed = m.inboxResults[m.cur.logicalID], m.cur
@@ -124,7 +126,13 @@ func (m *Model) projectInbox() {
 		if scope == nil || host.feed == nil {
 			continue
 		}
-		for _, r := range host.feed.Items {
+		items := slices.Clip(host.feed.Items)
+		for k, draft := range b.drafts {
+			if k.host == key {
+				items = append(items, draft)
+			}
+		}
+		for _, r := range items {
 			root := cmp.Or(r.ProjectCwd, r.Cwd)
 			project := baseName(root)
 			if n := workspaceProject(scope.projects, root); n >= 0 {
@@ -142,11 +150,16 @@ func (m *Model) projectInbox() {
 			all = append(all, task)
 		}
 	}
-	if b.undo != nil {
-		if h, ok := b.hosts[b.undo.Key.Host]; !ok || slices.ContainsFunc(all, func(t inbox.Task) bool { return t.Key == b.undo.Key && t.Version != b.undo.Version }) {
+	if a := b.undo; a != nil {
+		// Opening chat reserves an anchor before the automatic mark. If
+		// another client got there first, there is no local mark to undo.
+		scope, conn := m.inboxHost(a.Key.Host)
+		if scope == nil {
+			b.undo = nil
+		} else if r, ok := scope.inboxResults[a.LogicalID]; (ok && r.Version != a.Version) || (!ok && !a.Read && !b.pending[a.Key]) {
 			b.undo = nil
 		} else {
-			b.undo.Offline = h.conn == nil
+			a.Offline = conn == nil
 		}
 	}
 	oldPos := b.list.Cursor - b.list.Offset
@@ -175,7 +188,9 @@ func (m *Model) syncInbox() tea.Cmd {
 			changed = true
 		}
 	}
-	if changed {
+	drafts := b.preview.localDrafts(m)
+	if changed || !maps.Equal(drafts, b.drafts) {
+		b.drafts = drafts
 		parked := make([]*daemonScope, 0, len(m.parked))
 		for _, s := range m.parked {
 			parked = append(parked, s)
