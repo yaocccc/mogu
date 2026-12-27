@@ -63,9 +63,7 @@ const workerView = `{
 
 const workerUsage = `{"driver":["pi","codex"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
   "each":"details.tasks","batch":["details.batchId","details.originToolCallId"],"index":".index",
-    "live":{"input":".usage.lastInput","output":".usage.output","turns":".usage.turns"},
-    "final":{"when":{"path":".status","in":["completed","failed","blocked","cancelled"]},
-      "usage":[".result.execution.usage",".usage"],"model":[".result.execution.actual_model_id",".modelId"],"at":[".finishedAt","details.finishedAt"]}}
+  "live":{"input":".usage.lastInput","output":".usage.output","turns":".usage.turns"}}
 `
 
 const tasks = `{"kind":"worker-ui","status":"running","startedAt":1700000000000,"batchId":"batch","tasks":[
@@ -267,32 +265,25 @@ func TestToolViewStepsSnapshot(t *testing.T) {
 
 func TestToolViewUsage(t *testing.T) {
 	r := toolview.New(usage(t, "tools", workerUsage))
-	live, final := r.Usage("pi", "a.worker", "call", json.RawMessage(tasks))
+	live := r.Usage("pi", "a.worker", "call", json.RawMessage(tasks))
 	want := []toolview.Live{{ID: "batch:7", Input: 700, Output: 200, Turns: 2}, {ID: "batch:9", Turns: 1}, {ID: "batch:0"}}
-	if !reflect.DeepEqual(live, want) || len(final) != 1 || final[0].ID != "batch:7" || final[0].Turns != 3 || final[0].At != 1700000003200 || final[0].Model != "family/large" || string(final[0].Usage) != `{"turns":3,"input":1000,"cacheRead":123}` {
-		t.Fatalf("%+v %+v", live, final)
+	if !reflect.DeepEqual(live, want) {
+		t.Fatal(live)
 	}
-	data := `{"kind":"worker-ui","originToolCallId":"origin","finishedAt":123,"tasks":[
-  {"index":1,"status":"failed","modelId":"p/m","usage":{"turns":1}},
-  {"index":2,"status":"blocked","usage":{"turns":0,"input":0}},
-  {"index":3,"status":"cancelled","usage":{"turns":0,"cacheWrite":4},"result":{"execution":{"usage":null}}},
-  {"index":4,"status":"completed","usage":{"turns":5},"result":{"execution":{"usage":{"turns":-1}}}},
-  {"index":5,"status":"completed","result":{"execution":{"usage":{"turns":0}}}},
-  {"index":-1,"status":"completed","usage":{"turns":3}},
-  {"status":"completed","usage":{"turns":1}}]}`
-	_, final = r.Usage("codex", "worker", "call", json.RawMessage(data))
-	if len(final) != 3 || final[0].ID != "origin:1" || final[0].Model != "m" || final[0].At != 123 || final[1].ID != "origin:3" || final[2].ID != "origin:5" {
-		t.Fatalf("fallbacks %+v", final)
-	}
-	data = strings.Replace(data, `"finishedAt":123,`, "", 1)
-	if _, f := r.Usage("pi", "worker", "call", json.RawMessage(data)); len(f) != 0 {
-		t.Fatal("resumed report with no stable time", f)
+	data := `{"kind":"worker-ui","originToolCallId":"origin","tasks":[
+  {"index":1,"usage":{"turns":1}},
+  {"index":-1,"usage":{"turns":3}},
+  {"index":"2","usage":{"turns":4}},
+  {"usage":{"turns":2}}]}`
+	live = r.Usage("codex", "worker", "call", json.RawMessage(data))
+	if !reflect.DeepEqual(live, []toolview.Live{{ID: "origin:1", Turns: 1}, {ID: "origin:0", Turns: 2}}) {
+		t.Fatal("batch fallback and indices", live)
 	}
 	data = strings.Replace(data, `"originToolCallId":"origin",`, "", 1)
-	if _, f := r.Usage("pi", "worker", "call", json.RawMessage(data)); len(f) != 3 || f[0].ID != "call:1" || f[0].At != 0 {
-		t.Fatal("missing entry time fallback", f)
+	if l := r.Usage("pi", "worker", "call", json.RawMessage(data)); len(l) != 2 || l[0].ID != "call:1" {
+		t.Fatal("missing call ID fallback", l)
 	}
-	if l, f := r.Usage("pi", "worker", "", json.RawMessage(data)); len(l)+len(f) != 0 {
+	if l := r.Usage("pi", "worker", "", json.RawMessage(data)); len(l) != 0 {
 		t.Fatal("missing identity")
 	}
 }

@@ -34,7 +34,7 @@ def schedule(names, slots, cache):
         'TestCodexFirstSendModelCheck': 5.8 if 'race' in cache.name else 2.5,
         'TestPeerBacklogDropsOnlyStalledSubscriber': 6.0 if 'race' in cache.name else 3.4,
         'TestSearchListPageOneAtomicUnderConcurrentWrites': 5 if 'race' in cache.name else 0.4,
-        'TestDashboardLayoutNeverOverflows': 1.5 if 'race' in cache.name else 0.3,
+        'TestNewSessionLayoutNeverOverflows': 1.5 if 'race' in cache.name else 0.3,
         'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 0.2,
         'TestCloseReclaimsDescendants': 2,
         'TestSlowPreACKDialog': 1.4,

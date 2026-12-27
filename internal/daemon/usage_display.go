@@ -11,8 +11,8 @@ import (
 )
 
 // quotaDisplay receives the enabled plans in display order. Instance labels
-// depend on all visible plans, even those beyond both popover limits.
-func quotaDisplay(plans []view.PlanQuota) (*view.PluginFooter, *view.PluginMeterCard) {
+// depend on all visible plans, even those beyond the footer limits.
+func quotaDisplay(plans []view.PlanQuota) *view.PluginFooter {
 	var first *view.PlanQuota
 	multiple := false
 	for i := range plans {
@@ -28,17 +28,12 @@ func quotaDisplay(plans []view.PlanQuota) (*view.PluginFooter, *view.PluginMeter
 		}
 	}
 	if first == nil {
-		return nil, nil
+		return nil
 	}
 
 	footer := &view.PluginFooter{Title: "QUOTA"}
-	footer.Meters, footer.Details = quotaRows(plans, multiple, 8)
-	if len(footer.Meters) == 0 {
-		return footer, nil
-	}
-	card := &view.PluginMeterCard{ID: "quota", Title: "QUOTA", Popover: "hover"}
-	card.Meters, card.Details = quotaRows(plans, multiple, 64)
-	return footer, card
+	footer.Meters, footer.Details = quotaRows(plans, multiple)
+	return footer
 }
 
 func quotaText(s string, limit int) bool {
@@ -56,7 +51,8 @@ func quotaVisible(p view.PlanQuota) bool {
 	return p.UnlimitedCredits || p.Credits != nil && *p.Credits >= 0 && *p.Credits < 1e64
 }
 
-func quotaRows(plans []view.PlanQuota, multiple bool, meterLimit int) ([]view.PluginMeter, []view.PluginFooterDetail) {
+func quotaRows(plans []view.PlanQuota, multiple bool) ([]view.PluginMeter, []view.PluginFooterDetail) {
+	const meterLimit = 8
 	meters := []view.PluginMeter{}
 	var details []view.PluginFooterDetail
 	for _, p := range plans {
@@ -66,7 +62,7 @@ func quotaRows(plans []view.PlanQuota, multiple bool, meterLimit int) ([]view.Pl
 		if !quotaVisible(p) {
 			continue
 		}
-		// The popover already shows this surface's meters. Excess weeks
+		// The popover already shows the footer's meters. Excess weeks
 		// join the other details in plan order.
 		meter := p.RemainingPercent != nil && p.WindowMinutes == 10080 && len(meters) < meterLimit
 		if !meter && len(details) == 64 {

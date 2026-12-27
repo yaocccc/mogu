@@ -61,7 +61,7 @@ type tsStruct struct {
 }
 
 var tsFieldTypeOverrides = map[string]string{
-	"PluginWidget.kind":       "'card' | 'meter' | 'sidebar' | 'summary'",
+	"PluginWidget.kind":       "'sidebar' | 'summary'",
 	"PluginSpan.tone":         "'default' | 'muted' | 'dim' | 'accent' | 'success' | 'warning' | 'danger'",
 	"PluginFooter.variant":    "'compact' | 'minimal'",
 	"PluginFooter.popover":    "'hover' | 'click' | 'none'",

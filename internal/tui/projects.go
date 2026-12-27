@@ -292,7 +292,7 @@ func (m *Model) setDraftCwd(cwd string) {
 	}
 	m.dismissWorktree()
 	m.opts.Cwd = cwd
-	// The composer can be behind Home or a live session. Move only its
+	// The composer can be behind a live session. Move only its
 	// execution context; no pending operation or session follows the picker.
 	if t := m.newEditor(); t != nil {
 		t.setDraftTarget(cwd, cwd)
@@ -316,15 +316,10 @@ func (m *Model) openProjectPickerAt(fromDraft bool) tea.Cmd {
 	if !ok {
 		return nil
 	}
-	// /project from Home may have used a temporary command editor.
-	var focus tea.Cmd
-	if m.cur.slashInput && m.cur.empty() {
-		focus = m.newDraft()
-	}
 	m.sideFocus = false
 	sel := max(m.projectIndex(), 0)
 	m.picker = &cardSelection{selected: sel, more: -1, fromDraft: fromDraft}
-	return tea.Batch(dismiss, focus, m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil))
+	return tea.Batch(dismiss, m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil))
 }
 
 func (m *Model) draftPicker() bool {

@@ -219,12 +219,8 @@ describe('built-in plan quota settings', () => {
     w.unmount()
   })
 
-  it('keeps the saved preference read-only when unavailable and the Dashboard switch local even without a widget', async () => {
+  it('keeps the saved quota preference read-only when unavailable', async () => {
     const { showUsage, reply, sock, show } = await setup({})
-    const { savePref, loadPref } = await import('@/stores/prefs')
-    savePref('dashboard', [{ id: 'meter:quota', hidden: true }, { id: 'meter:planUsage', hidden: true }])
-    const layout = await import('../dashboard/layout')
-    layout.loadDashboardPrefs()
     const w = await showUsage()
     await reply('usage.settings', { ...on, available: false })
     expect(w.text()).toContain('--no-plan-usage')
@@ -234,11 +230,6 @@ describe('built-in plan quota settings', () => {
     expect(w.get<HTMLInputElement>('[data-usage-source]').element.disabled).toBe(true)
     await toggle.trigger('change')
     await w.get('[data-usage-source]').trigger('change')
-    const local = w.get<HTMLInputElement>('[data-meter-toggle]')
-    expect(local.element.checked).toBe(false)
-    await local.trigger('change')
-    expect(loadPref('dashboard', [])).toContainEqual({ id: 'meter:quota' })
-    expect(layout.enabled('meter:planUsage')).toBe(false)
     w.unmount()
     expect(sock().methods().filter(m => /^(usage|plugins)\./.test(m))).toEqual(['usage.settings'])
     const plugins = await show()
@@ -451,30 +442,27 @@ describe('plugin settings', () => {
     w.unmount()
   })
 
-  it('shares each Dashboard switch with the layout and retains saved preferences across unloads', async () => {
-    const widgets = [{ kind: 'meter', id: 'devFlow', title: 'Quota' }]
+  it('retains local sidebar visibility across plugin unloads', async () => {
+    const widgets = [{ kind: 'sidebar', id: 'devFlow.summary', title: 'Coverage' }]
     const { count, reply, show, sock } = await setup({ pluginWidgets: widgets })
-    const layout = await import('../dashboard/layout')
+    const { loadPref } = await import('@/stores/prefs')
     const w = await show()
     await reply(Methods.PluginsList, list())
-    const box = () => w.find('[data-plugin="devFlow"] [data-meter-toggle]')
+    const box = () => w.find('[data-plugin="devFlow"] [data-widget-toggle="sidebar:devFlow.summary"]')
     expect((box().element as HTMLInputElement).checked).toBe(true)
     await box().trigger('change')
-    expect(layout.enabled('meter:devFlow')).toBe(false)
-    expect(layout.activeLayout.value.find(w => w.id === 'meter:devFlow')?.hidden).toBe(true)
+    expect(loadPref('hiddenPluginSidebar', [])).toEqual(['devFlow.summary'])
     sock().event(Events.PluginsChanged, { widgets: [] })
     await flush(10)
     await reply(Methods.PluginsList, list())
     expect(box().exists()).toBe(false)
-    expect(layout.activeLayout.value.some(w => w.id === 'meter:devFlow')).toBe(false)
     sock().event(Events.PluginsChanged, { widgets })
     await flush(10)
     await reply(Methods.PluginsList, list())
     expect((box().element as HTMLInputElement).checked).toBe(false)
-    layout.toggleWidget('meter:devFlow')
-    await flush()
+    await box().trigger('change')
+    expect(loadPref('hiddenPluginSidebar', [])).toEqual([])
     expect((box().element as HTMLInputElement).checked).toBe(true)
-    expect(w.find('[data-meter-hint]').exists()).toBe(false)
     expect(count(Methods.PluginsSetEnabled)).toBe(0)
     w.unmount()
   })
@@ -485,25 +473,32 @@ describe('plugin settings', () => {
     expect([...pluginCommands.value.keys()]).toEqual(['devFlow.start', 'start'])
   })
 
-  it('distinguishes equally titled cards, meters and sidebar registrations with the same local name', async () => {
+  it('distinguishes equally titled sidebar panels and does not offer switches for summaries', async () => {
     const pluginWidgets = [
-      { kind: 'card', id: 'devFlow.summary', title: 'Coverage' },
-      { kind: 'meter', id: 'devFlow', title: 'Coverage' },
       { kind: 'sidebar', id: 'devFlow.summary', title: 'Coverage' },
+      { kind: 'sidebar', id: 'devFlow.tests', title: 'Coverage' },
+      { kind: 'summary', id: 'devFlow.summary', title: 'Coverage' },
     ]
-    const { count, reply, show } = await setup({ pluginWidgets })
+    const pluginSidebar = pluginWidgets.slice(0, 2).map(w => ({ id: w.id, title: w.title, text: w.id }))
+    const { count, reply, show } = await setup({ pluginWidgets, pluginSidebar })
+    const { mount } = await import('@vue/test-utils')
+    const panel = mount((await import('../sidebar/PluginPanel.vue')).default)
+    const visible = () => panel.findAll('[data-testid="plugin-sidebar-item"]').map(item => item.attributes('data-id'))
     const w = await show()
     await reply(Methods.PluginsList, list())
     const rows = w.findAll('[data-plugin="devFlow"] [data-widget-toggle]')
     expect(rows.map(row => row.element.parentElement?.textContent?.trim())).toEqual([
-      'Show on Dashboard · devFlow.summary · Coverage',
-      'Show on Dashboard · devFlow · Coverage',
-      'Show in sidebar',
+      'Show in sidebar · devFlow.summary · Coverage',
+      'Show in sidebar · devFlow.tests · Coverage',
     ])
+    expect(visible()).toEqual(['devFlow.summary', 'devFlow.tests'])
     await rows[0].trigger('change')
-    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, true])
-    await rows[2].trigger('change')
-    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true, false])
+    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true])
+    expect(visible()).toEqual(['devFlow.tests'])
+    await rows[1].trigger('change')
+    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, false])
+    expect(visible()).toEqual([])
+    panel.unmount()
     expect(count(Methods.PluginsSetEnabled)).toBe(0)
     w.unmount()
   })

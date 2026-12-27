@@ -9,22 +9,21 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestDraftProjectHomeCommand(t *testing.T) {
+func TestDraftProjectCommand(t *testing.T) {
 	m, d := wideFixture(t)
 	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/alpha"}, {Name: "project", Cwd: "/project"}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	expect(t, d, proto.MethodProjectsList, nil)
 	saved := m.cur
-	typeText(t, m, "unsent")
-	drain(t, m, m.goHome())
 	typeText(t, m, "/project")
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodProjectsList, nil)
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	expect(t, d, proto.MethodProjectsUse, nil)
-	require.That(t, m.opts.Cwd == "/alpha" && m.cur == saved && saved.cwd == "/alpha" && saved.editor.Value() == "unsent")
+	require.That(t, m.opts.Cwd == "/alpha" && m.cur == saved && saved.cwd == "/alpha" && saved.editor.Value() == "")
 }
 
 func TestDraftProjectPicker(t *testing.T) {
@@ -66,17 +65,18 @@ func TestDraftProjectPicker(t *testing.T) {
 	require.That(t, m.picker == nil)
 	m.sideHidden = false
 	x, y := open(106, 36)
-	saved.editor.SetValue("saved")
+	saved.editor.SetValue("saved [image1]")
+	saved.images = []view.Image{imgA}
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	expect(t, d, proto.MethodProjectsUse, nil)
 	require.That(t, !slices.Contains(methods(d), proto.MethodSessionsList), "project switch reloaded all-project history")
-	require.That(t, m.picker == nil && m.cur == saved && saved.editor.Value() == "saved" && saved.cwd == "/alpha" && m.View().Cursor != nil)
+	require.That(t, m.picker == nil && m.cur == saved && saved.editor.Value() == "saved [image1]" && len(saved.images) == 1 && saved.images[0] == imgA && saved.cwd == "/alpha" && m.View().Cursor != nil)
 	// The shorter project name leaves the old left edge outside the selector.
 	require.That(t, m.pointerShapeAt(x-3, y) != pointerHand)
 	clickAt(t, m, x-3, y)
 	require.That(t, m.picker == nil)
 	require.That(t, m.pointerShapeAt(x, y) == pointerHand)
 	clickAt(t, m, x, y)
-	require.That(t, m.picker != nil && saved.editor.Value() == "saved")
+	require.That(t, m.picker != nil && saved.editor.Value() == "saved [image1]" && len(saved.images) == 1 && saved.images[0] == imgA)
 	expect(t, d, proto.MethodProjectsList, nil)
 }

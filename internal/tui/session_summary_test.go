@@ -431,7 +431,7 @@ func TestSessionSummaryAvailability(t *testing.T) {
 	open()
 	mustContain(t, m, "当前会话暂无摘要")
 	mustNotContain(t, m, "请先发送一条消息")
-	require.That(t, len(m.dashboardWidgetIDs()) == 0 && len(m.pluginWidgetOptions(proto.PluginInfo{ID: "example"})) == 0)
+	require.That(t, len(m.pluginWidgetOptions(proto.PluginInfo{ID: "example"})) == 0)
 	noQueuedRequest(t, d)
 	focusLive(t, m, d, "live")
 	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
@@ -853,41 +853,6 @@ func TestSessionSummaryPointer(t *testing.T) {
 	mustContain(t, m, "进度")
 	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
 	mustNotContain(t, m, "会话摘要", "进度")
-}
-
-func TestSessionSummarySeparateFromDashboard(t *testing.T) {
-	m, d := modelFixture(t)
-	tb := focusLive(t, m, d, "live")
-	tb.snapshot.Items, tb.snapshot.Meta.Busy = nil, false
-	hideAllDashboardWidgets(m)
-	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "card", ID: "todo.tasks", Title: "Todo"},
-		proto.PluginWidget{Kind: "meter", ID: "batch", Title: "Queue"})
-	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("dash", 28)}, PluginMeters: []view.PluginMeterCard{
-		{ID: "batch", Title: "Queue", Popover: "click", Meters: []view.PluginMeter{{Label: "Jobs", Percent: 41}},
-			Details: []view.PluginFooterDetail{{Label: "Waiting", Value: "five"}}},
-	}}
-	checkGeometry(t, m, 36, 36)
-	mustNotContain(t, m, "#1 中文", "Jobs")
-	drain(t, m, m.goHome())
-	b := drawnAction(t, m, "dash1")
-	mx, my := cellOf(t, m, "Jobs")
-	drain(t, m, m.activate(tb))
-	mustNotContain(t, m, "#1 中文", "Jobs")
-	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, strings.Repeat("line\n", 40)), nil))
-	x, y := cellOf(t, m, "")
-	clickAt(t, m, x, y)
-	summaryRequest(t, d, "live", 0)
-	mustNotContain(t, m, "#1 中文", "Jobs")
-	clickAt(t, m, mx, my)
-	mustNotContain(t, m, "Waiting")
-	clickAt(t, m, b.X, b.Y)
-	noQueuedRequest(t, d)
-	toggleSummary(t, m)
-	mustNotContain(t, m, "#1 中文", "Jobs")
-	drain(t, m, m.goHome())
-	mustContain(t, m, "#1 中文", "Jobs")
-	clickAt(t, m, mx, my)
-	mustContain(t, m, "Waiting")
 }
 
 func TestSessionSummaryTimer(t *testing.T) {

@@ -1,6 +1,6 @@
 // One user journey across every feature, against the sandbox daemon and the
 // fake Pi with the Worker plugin:
-// connect → project → dashboard → messages and tool cards → details pane →
+// connect → project → New session → messages and tool cards → details pane →
 // Worker task report → activity details → extension dialog → fork →
 // drafts per session → language and theme → reload; a second page on the same
 // session; the daemon going away and coming back. Screenshots: desktop
@@ -84,22 +84,18 @@ test('a whole session across every feature, at three sizes, through a daemon res
   shots.push(await shot(page, 'journey-desktop-connect'))
   await page.getByTestId('connect-url').fill(env.url)
   await pairForm(page)
-  await page.getByTestId('home').waitFor({ timeout: 15000 })
+  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
 
   // ---- project (set up when this sandbox has none for the directory) ----
   await setupProject(page)
 
-  // ---- daemon-wide overview ----
-  await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  await page.getByTestId('widget-overview').waitFor()
-  shots.push(await shot(page, 'journey-desktop-dashboard'))
+  await page.getByTestId('empty-session').getByTestId('draft-project').waitFor({ timeout: 15000 })
+  shots.push(await shot(page, 'journey-desktop-draft'))
 
   // ---- a conversation with tool cards ----
-  assert.equal(await input(page).count(), 0)
-  await page.getByTestId('new-session').click()
-  await page.getByTestId('draft-project').waitFor()
+  assert.ok(await input(page).isEditable())
   await sendSettled(page, 'JOURNEY_HELLO')
-  assert.equal(await page.getByTestId('dashboard').count(), 0, 'the dashboard leaves after the first message')
+  assert.equal(await page.getByTestId('empty-session').count(), 0, 'the draft picker leaves after the first message')
   // The last text can arrive before settlement. Rename requires an idle writer.
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
   await send(page, '/name Journey source')

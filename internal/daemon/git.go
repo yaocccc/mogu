@@ -42,7 +42,7 @@ var (
 // plain status, requests that arrive while a query runs share exactly one
 // follow-up query, so nobody receives a status that was read before they
 // asked. Line counts (cached) instead join the running query: its result is
-// at least as fresh as a cache hit, so concurrent Dashboard clients share one
+// at least as fresh as a cache hit, so concurrent line-count requests share one
 // status+numstat run. A line-count entry stays in the map after its query as
 // a short-lived cache.
 type gitFlight struct {
@@ -217,7 +217,7 @@ func readGitStatus(parent context.Context, cwd string, withLines bool) *view.Git
 	if withLines {
 		readGitLines(ctx, cwd, info)
 	} else {
-		// SessionMeta.Git carries no Dashboard fields.
+		// SessionMeta.Git carries no line-count fields.
 		info.Truncated, info.ChangedFiles = false, 0
 	}
 	return info

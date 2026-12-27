@@ -2,7 +2,7 @@
 
 [简体中文](plugins.zh-CN.md) · [Documentation](../README.md#documentation) · [Tool views & Worker](tool-views.md) · [Notifications](notifications.md) · [Protocol](protocol.md)
 
-Only `mogud` runs enabled Lua plugins (Lua 5.1 via `gopher-lua`). TUI and Web render the same data natively. A plugin can handle turn events and slash commands, persist JSON state, publish Dashboard and sidebar cards, register session summaries, open read-only views on demand, or declare tool views and usage rules. See [plugin UI design (Chinese)](design/plugin-ui.zh-CN.md) for the summary-first, on-demand model.
+Only `mogud` runs enabled Lua plugins (Lua 5.1 via `gopher-lua`). TUI and Web render the same data natively. A plugin can handle turn events and slash commands, persist JSON state, publish sidebar cards, register session summaries, open read-only views on demand, or declare tool views and usage rules. See [plugin UI design (Chinese)](design/plugin-ui.zh-CN.md) for the summary-first, on-demand model.
 
 Built-in plan quota is separate from Lua plugins; manage it under [Plan usage and accounts](configuration.md#plan-usage-and-accounts).
 
@@ -12,7 +12,7 @@ The repository ships six independent examples under `examples/plugins/`; install
 
 | Example | Commands | What it does |
 | --- | --- | --- |
-| [`todo.lua`](../examples/plugins/todo.lua) | `/todo <text>`, `/todo_clear [done]` | Shared daemon-wide checklist on the Dashboard and sidebar ([Shared Todo list](#shared-todo-list)). |
+| [`todo.lua`](../examples/plugins/todo.lua) | `/todo <text>`, `/todo_clear [done]` | Shared daemon-wide checklist on the sidebar ([Shared Todo list](#shared-todo-list)). |
 | [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [focus]`, `/debug <log>`, `/devFlow.handoff [next]` | Coding prompt templates for reviewing changes, debugging, and handoff notes (use qualified `/devFlow.handoff` because built-in `/handoff` takes precedence). |
 | [`context.lua`](../examples/plugins/context.lua) | [`/context`](#command-panels-and-snapshots) (bound to `header.ctx_stat`) | Read-only context breakdown modal for live or cold Pi, Codex, and Antigravity CLI sessions. |
 | [`worker.lua`](../examples/plugins/worker.lua) | — | Declarative Pi Worker batch card, on-demand task inspector, session summary, and usage projection ([Pi Worker setup](tool-views.md#pi-worker-setup)). |
@@ -44,11 +44,11 @@ Mogu never installs or enables `worker.lua` automatically; see [Pi Worker setup]
 Install and enable [`todo.lua`](../examples/plugins/todo.lua), then run `/todo Update the docs`. All clients on the same daemon share up to 8 single-line tasks (including completed items), each up to 180 bytes.
 
 - **Add tasks in sequence.** Running `/todo` alone or adding a task prefills `/todo ` (with a trailing space) in the composer; type the next task and press Enter, or clear the prefix to return to chat.
-- **Complete, reopen, and delete.** Click a task to complete or reopen it on both the Dashboard and sidebar (an empty list shows an add hint on the Dashboard and hides the sidebar entry). Hover a row and click the cross (or **… → Delete task** on narrow Web layouts) to delete that task immediately for all clients, even if unfinished.
+- **Complete, reopen, and delete.** Click a task to complete or reopen it in the sidebar (an empty list hides the entry). Hover a row and click the cross (or **… → Delete task** on narrow Web layouts) to delete that task immediately for all clients, even if unfinished.
 - **Clear the list.** `/todo_clear` removes all tasks; `/todo_clear done` removes only completed tasks and preserves order. Both affect all clients on that daemon and cannot be undone.
 - **Drafts and routing.** Checking, reopening, and deleting preserve your unsent draft. Sidebar clicks target the workspace daemon; slash commands target the current chat daemon.
-- **Per-client visibility.** Open **Settings → Plugins → Todo** to toggle **Dashboard** and **Sidebar** independently (both on by default; commands remain available if both are hidden; reorder the card in **Settings → Dashboard**).
-- **Daemon overrides and persistence.** Setting `dashboard` or `sidebar` to `false` under `"todo"` in `plugins/config.json` skips that registration daemon-wide; set `true` and run `/reload` to restore the toggle. Tasks persist in `plugin-data/todo.json` across reloads, disable/re-enable, and restarts (older entries without a completion flag start unchecked). This list is unrelated to Pi's `update_plan`.
+- **Per-client visibility.** Toggle the sidebar entry in **Settings → Plugins → Todo**. Commands remain available when the entry is hidden.
+- **Daemon overrides and persistence.** Setting `sidebar` to `false` under `"todo"` in `plugins/config.json` skips that registration daemon-wide; set `true` and run `/reload` to restore the toggle. Tasks persist in `plugin-data/todo.json` across reloads, disable/re-enable, and restarts (older entries without a completion flag start unchecked). This list is unrelated to Pi's `update_plan`.
 
 ## Plugin lifecycle and management
 
@@ -56,7 +56,7 @@ Install and enable [`todo.lua`](../examples/plugins/todo.lua), then run `/todo U
 - **Library-free AST discovery.** Even for disabled plugins, listing evaluates top-level declarations in a separate VM with no libraries, host data, or APIs. An AST check restricts top-level code to local constants, tables, local functions, and a final `return` (no top-level calls or loops). Listing never invokes hooks. [`mogud doctor`](configuration.md#mogud-doctor) only compiles Lua syntax and does not verify metadata or `onLoad`.
 - **Lifecycle.** Activation re-evaluates top-level declarations in a fresh VM and runs optional `onLoad(mogu)` to register everything. `mogud` publishes the plugin only after `onLoad` and the first render succeed. Optional `onUnload(mogu)` runs on replacement, disable, or orderly shutdown and is read-only (cannot save state).
 - **Enabling and disabling.** Browse plugins in TUI `/setting plugins` (wide split or narrow stacked view; `↑`/`↓` select, `Enter`/click enters details without toggling, `Esc` returns, `r` refreshes the list without reloading) or Web **Settings → Plugins**. Toggling the enable switch updates `plugins` in `mogud.json` immediately and starts or stops only that plugin for all clients; other VMs keep running, and disabling drops in-memory state. Lua source and `plugins/config.json` cannot be edited from the UI.
-- **Per-client visibility.** Toggle each Dashboard card or sidebar entry in plugin details, even when empty. Choices save locally (`tui.json` in TUI, browser storage in Web), never disable the plugin, and keep saved order and visibility across re-enable.
+- **Per-client visibility.** Toggle each sidebar entry in plugin details, even when empty. Choices save locally (`tui.json` in TUI, browser storage in Web), never disable the plugin, and keep saved visibility across re-enable.
 
 ## Plugin configuration
 
@@ -89,7 +89,7 @@ Store private per-plugin settings in `<state-dir>/plugins/config.json` (daemon-u
 ## Events and commands
 
 - **Events.** Register at most one handler per event in `onLoad` with `mogu.on(name, fn)` for `turn.completed`, `turn.failed`, `turn.cancelled`, `input.required`, and `approval.required`. Default callbacks receive only `event`, `backend`, and `logicalId` (never prompts, replies, or credentials). Opting in per event with `mogu.on(name, fn, { payload = true })` adds the v1 event table as `e.payload` (including session content; see [Notifications event format](notifications.md#event-format)) and permits at most one `mogu.http.post` call in that callback. Each subscribed plugin receives its own copy through a bounded per-plugin queue (full queues drop new events).
-- **Commands and actions.** In `onLoad`, register up to 16 commands with `mogu.command(name, fn[, opts])` and up to 16 separate private card actions with `mogu.action(name, fn)`. Command names are case-sensitive, 1–32 letters/digits/`_`/`-` in any script; plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}`; card, sidebar, and summary names match `[a-z][a-z0-9_-]{0,31}`. Only the caller receives notices, drafts, or opened views (never auto-submitted or retried), while shared cards update for all clients.
+- **Commands and actions.** In `onLoad`, register up to 16 commands with `mogu.command(name, fn[, opts])` and up to 16 separate private card actions with `mogu.action(name, fn)`. Command names are case-sensitive, 1–32 letters/digits/`_`/`-` in any script; plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}`; sidebar card and summary names match `[a-z][a-z0-9_-]{0,31}`. Only the caller receives notices, drafts, or opened views (never auto-submitted or retried), while shared cards update for all clients.
 - **Context limits.** `ctx.args` is limited to 4096 bytes, `ctx:notify(text)` to 1024 bytes, and `ctx:set_editor(text)` to 8192 bytes (UTF-8; only LF and tab control characters allowed). Result methods only work while the command or action handler is executing (never in `render` or saved for later).
 - **Precedence and routing.** On the wire a command is always `<id>.<cmd>`. Precedence is built-in client commands > plugins > backend commands. If two plugins register the same short name, `/<cmd>` is not sent; invoke `/<id>.<cmd>`. Unloaded commands remain blocked from becoming prompts for the current connection until reconnect. The legacy `/plugin:<id>.<cmd>` syntax remains supported and is always reserved.
 
@@ -118,7 +118,7 @@ When any plugin registers a summary, TUI (`` or `/summary`) and Web show a su
 In `onLoad`, call `mogu.summary.register(name, spec)` up to 8 times with unique names and a single-line `title` (≤128 bytes), supplying **either** a Lua `render(ctx)` function **or** a declarative `source`. Optional `emptyText` (nonblank single line ≤128 bytes) keeps an empty section visible; `countRows = true` shows the list row total (including omitted rows, or `0` when empty).
 
 - **Declarative `source` and [`updatePlan.lua`](../examples/plugins/updatePlan.lua).** Evaluates the latest matching tool call in Go without sending raw tool data to Lua (disabled by `"toolViews": false`; see [Summary sources](tool-views.md#priority-and-summary-sources)). `updatePlan.lua` maps Pi `update_plan` into a `PLAN` checklist (`✓`, `[loading]`, `☐`, or `Empty`). Clients render a list as a read-only checklist only when every row has just text and one of those exact markers with no actions or nested blocks, showing completion progress only on an untruncated single-checklist card.
-- **Lua `render(ctx)` example (`turns.lua`).** `render(ctx)` receives `ctx.logicalId` and `ctx.session` (the `{ snapshot = "session" }` stats), can read state but cannot save state or bind clicks, and shares Dashboard card budgets; returning `{}` or hitting an error/budget omits the card:
+- **Lua `render(ctx)` example (`turns.lua`).** `render(ctx)` receives `ctx.logicalId` and `ctx.session` (the `{ snapshot = "session" }` stats), can read state but cannot save state or bind clicks; returning `{}` or hitting an error/budget omits the card:
 
 ```lua
 return {
@@ -137,13 +137,12 @@ return {
 }
 ```
 
-## Dashboard and sidebar cards
+## Sidebar cards
 
 Register persistent cards in `onLoad` with a name, literal title, and zero-argument `render` returning a dense array of blocks (`{}` hides the card without removing its settings switch; never return a bare string or `nil`).
 
 | Registration | Per plugin | Title | Lua input budget | Encoded limit per card |
 | --- | --- | --- | --- | --- |
-| `mogu.dashboard.register` | 8 | 128 bytes | 16 KiB | 24 KiB |
 | `mogu.sidebar.register` | 2 | 64 bytes, single line | 8 KiB | 16 KiB |
 
 After each event, command, or action, `mogud` re-renders all of the plugin's cards together; any invalid block, error, or budget overrun fails the operation and preserves the previous cards and state.
@@ -170,32 +169,6 @@ return {
         return {
           {kind = "button", label = "Greet", on = {click = {action = "greet"}}}
         }
-      end
-    })
-  end
-}
-```
-
-**Dashboard meter + state example (`counter.lua`).** Click **+1** or run `/counter.add` to advance a persisted counter until 100%:
-
-```lua
-return {
-  id = "counter", description = "Count up to four steps.",
-  onLoad = function(mogu)
-    mogu.command("add", function()
-      local data = mogu.state.read()
-      data.count = math.min(4, (data.count or 0) + 1)
-      mogu.state.save(data)
-    end)
-    mogu.dashboard.register("steps", {
-      title = "Build",
-      render = function()
-        local count = mogu.state.read().count or 0
-        local blocks = {{kind = "meter", label = "Steps", percent = count * 25}}
-        if count < 4 then
-          blocks[2] = {kind = "button", label = "+1", on = {click = {command = "add"}}}
-        end
-        return blocks
       end
     })
   end

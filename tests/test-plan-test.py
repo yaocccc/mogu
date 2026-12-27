@@ -161,28 +161,28 @@ class TestPlanUnit(unittest.TestCase):
             root = Path(d)
             make_fixture(root)
             write_files(root, {
-                "web/src/features/dashboard/calendar.ts": "export const x = 1\n",
-                "web/src/features/dashboard/calendar.test.ts": "",
+                "web/src/features/help/shortcuts.ts": "export const x = 1\n",
+                "web/src/features/help/shortcuts.test.ts": "",
                 "web/tests/markdown.test.ts": "",
                 "web/src/styles/theme.css": "",
                 "web/e2e/renamed.spec.mjs": "",
             })
 
             src = tp.build_plan(
-                root, [{"status": "M", "path": "web/src/features/dashboard/calendar.ts"}], "HEAD", skip_go_list=True
+                root, [{"status": "M", "path": "web/src/features/help/shortcuts.ts"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(src["web"]["mode"], "related")
-            self.assertEqual(src["web"]["related_files"], ["src/features/dashboard/calendar.ts"])
+            self.assertEqual(src["web"]["related_files"], ["src/features/help/shortcuts.ts"])
             self.assertEqual(
                 src["web"]["test_files"],
                 ["tests/backend-boundary.test.ts", "tests/security.test.ts", "tests/themes.test.ts"],
             )
             self.assertTrue(src["web"]["typecheck"])
-            self.assertEqual(src["e2e"]["specs"], ["e2e/dashboard.spec.mjs", "e2e/worktrees.spec.mjs"])
+            self.assertEqual(src["e2e"]["specs"], ["e2e/journey.spec.mjs", "e2e/smoke.spec.mjs"])
 
             no_e2e = tp.build_plan(
                 root,
-                [{"status": "M", "path": "web/src/features/dashboard/calendar.ts"}],
+                [{"status": "M", "path": "web/src/features/help/shortcuts.ts"}],
                 "HEAD",
                 e2e_opt="0",
                 skip_go_list=True,
@@ -191,10 +191,10 @@ class TestPlanUnit(unittest.TestCase):
             self.assertTrue(no_e2e["e2e"]["skipped_by_flag"])
 
             ut = tp.build_plan(
-                root, [{"status": "M", "path": "web/src/features/dashboard/calendar.test.ts"}], "HEAD", skip_go_list=True
+                root, [{"status": "M", "path": "web/src/features/help/shortcuts.test.ts"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(ut["web"]["mode"], "files")
-            self.assertEqual(ut["web"]["test_files"], ["src/features/dashboard/calendar.test.ts", "tests/themes.test.ts"])
+            self.assertEqual(ut["web"]["test_files"], ["src/features/help/shortcuts.test.ts", "tests/themes.test.ts"])
             self.assertTrue(ut["web"]["typecheck"])
             self.assertFalse(ut["web"]["build"])
             self.assertFalse(ut["e2e"]["run"])
@@ -212,7 +212,7 @@ class TestPlanUnit(unittest.TestCase):
                 [{
                     "status": "R",
                     "old_path": "web/src/features/sidebar/old.ts",
-                    "path": "web/src/features/dashboard/calendar.ts",
+                    "path": "web/src/features/help/shortcuts.ts",
                 }],
                 "HEAD",
                 skip_go_list=True,
@@ -220,7 +220,7 @@ class TestPlanUnit(unittest.TestCase):
             self.assertEqual(ren["web"]["mode"], "all")
             self.assertEqual(
                 ren["e2e"]["specs"],
-                ["e2e/archive.spec.mjs", "e2e/dashboard.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/worktrees.spec.mjs"],
+                ["e2e/archive.spec.mjs", "e2e/journey.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/smoke.spec.mjs", "e2e/worktrees.spec.mjs"],
             )
 
             del_e2e = tp.build_plan(
@@ -243,8 +243,8 @@ class TestPlanUnit(unittest.TestCase):
 
             # An unrelated import match must not hide a second source with
             # no resolvable tests. Likewise a vanished spec cannot just drop out.
-            sources = [{"status": "M", "path": "web/src/features/dashboard/calendar.ts"}]
-            (root / "web/e2e/dashboard.spec.mjs").unlink()
+            sources = [{"status": "M", "path": "web/src/features/help/shortcuts.ts"}]
+            (root / "web/e2e/journey.spec.mjs").unlink()
             self.assertTrue(tp.build_plan(root, sources, "HEAD")["e2e"]["all"])
             write_files(root, {"web/src/lib/new.ts": ""})
             sources.append({"status": "A", "path": "web/src/lib/new.ts"})
@@ -260,7 +260,6 @@ class TestPlanUnit(unittest.TestCase):
             ("web/src/lib/fileLinks.ts", ("e2e/file-preview.spec.mjs", "e2e/transcript.spec.mjs")),
             ("web/src/stores/daemons.ts", ("e2e/daemons.spec.mjs",)),
             ("web/src/stores/daemon.ts", ("e2e/daemons.spec.mjs",)),
-            ("web/src/stores/dashboard.ts", ("e2e/dashboard.spec.mjs",)),
             ("web/src/stores/pluginWidgets.ts", ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
             ("web/src/stores/routes.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
             ("web/src/stores/modelPreviews.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
@@ -271,7 +270,7 @@ class TestPlanUnit(unittest.TestCase):
             ("web/src/lib/markdown.ts", ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
             ("web/src/lib/viewport.ts", ("e2e/viewport.spec.mjs", "e2e/transcript.spec.mjs", "e2e/mobile-composer.spec.mjs")),
             ("web/src/lib/images.ts", ("e2e/composer.spec.mjs", "e2e/transcript.spec.mjs")),
-            ("web/src/lib/quota.ts", ("e2e/dashboard.spec.mjs", "e2e/sidebar.spec.mjs")),
+            ("web/src/lib/quota.ts", ("e2e/sidebar.spec.mjs",)),
             ("web/src/lib/recent.ts", ("e2e/sidebar.spec.mjs", "e2e/archive.spec.mjs")),
             ("web/src/lib/toolStatus.ts", ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
             ("web/src/ui/Markdown.vue", ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
@@ -303,7 +302,7 @@ class TestPlanUnit(unittest.TestCase):
         # Shared UI also has geometry/keyboard assertions outside its primary spec.
         for path, specs in (
             ("features/sidebar/SectionHeading.vue", ("archive", "mobile-nav", "sidebar-history", "sidebar", "worktrees")),
-            ("features/settings/SidebarSection.vue", ("dashboard", "shell", "sidebar", "themes", "thoughts")),
+            ("features/settings/SidebarSection.vue", ("plugin-actions", "shell", "sidebar", "smoke", "themes", "thoughts")),
             ("features/sidebar/WorktreeCreate.vue", ("worktrees",)),
             ("features/dialogs/QuestionnaireDialog.vue", ("questionnaire",)),
             ("features/composer/ContextDialog.vue", ("context",)),
@@ -316,6 +315,10 @@ class TestPlanUnit(unittest.TestCase):
                 self.assertEqual(plan["e2e"]["specs"], [f"e2e/{spec}.spec.mjs" for spec in specs])
                 self.assertTrue(plan["web"]["typecheck"])
                 self.assertIn("tests/security.test.ts", plan["web"]["test_files"])
+
+    def test_quota_uses_settings_and_sidebar(self):
+        for path in ("internal/daemon/usage.go", "internal/daemon/quota/requests.go"):
+            self.assertCountEqual(tp.map_go_e2e(path), ["e2e/plugin-actions.spec.mjs", "e2e/sidebar.spec.mjs"])
 
     def test_cross_module_and_conservative_triggers(self):
         with tempfile.TemporaryDirectory() as d:
@@ -333,7 +336,7 @@ class TestPlanUnit(unittest.TestCase):
                 "tests/fixtures/transcript.json": "{}",
                 "tests/fake_agy_acp.py": "",
                 "web/e2e/secure.spec.mjs": "",
-                "web/src/protocol/types.generated.ts": "export const PROTOCOL_VERSION = 11\n",
+                "web/src/protocol/types.generated.ts": "export const PROTOCOL_VERSION = 12\n",
             })
 
             proto = tp.build_plan(root, [{"status": "M", "path": "internal/proto/routes.go"}], "HEAD", skip_go_list=True)

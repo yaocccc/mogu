@@ -95,7 +95,6 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				if hadSummary != m.hasSummary() {
 					m.setPluginCommands(m.info.PluginCommands)
 				}
-				m.syncDashboardWidgets()
 			}
 			return tea.Batch(m.daemonSettingsChanged(proto.MethodPluginsList), m.refreshSummary(true))
 		})
@@ -110,8 +109,6 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		})
 	case proto.EventPluginSidebarChanged:
 		return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar, m.info.PluginFooter = v.Items, v.Footer })
-	case proto.EventDashboardChanged:
-		return updateJSON(f.Data, m.dashboardData)
 	case proto.EventSessionClosed:
 		return receiveJSON(f.Data, func(v proto.SessionClosed) tea.Cmd {
 			cmd := m.refreshLater()
@@ -313,9 +310,6 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	if t != nil {
 		t.clearRequestFlags(r, staleSubmit)
-	}
-	if r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe {
-		m.dashboardSettled(r, msg.Error)
 	}
 	if r.action == actFooter && t == nil {
 		m.finishFooter(r, m.byID(r.tab), nil) // the tab was rebound: drop the reply

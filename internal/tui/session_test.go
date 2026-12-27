@@ -374,7 +374,7 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 		{LogicalID: "a", Name: "Alpha", Modified: time.Now().UnixMilli()},
 		{LogicalID: "saved", File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()},
 	}
-	mustContain(t, m, "In progress", "Idle", "Old talk", "+ New session", "Home", "Alpha", "Beta")
+	mustContain(t, m, "In progress", "Idle", "Old talk", "+ New session", "Alpha", "Beta")
 	require.That(t, sessionLines(m)[0].Status == "input" && sessionLines(m)[1].Status == "idle")
 	bindSidebarTab(t, m)
 	press(t, m, key(tea.KeyTab))

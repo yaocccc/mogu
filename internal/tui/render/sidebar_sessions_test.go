@@ -45,7 +45,7 @@ func TestSidebarSessionPalette(t *testing.T) {
 	for _, want := range []string{"38;2;" + workbenchColor(testTheme().Text), "38;2;" + workbenchColor(testTheme().Warning)} {
 		require.Thatf(t, strings.Contains(strings.Join(rows, "\n"), want), "missing style %q", want)
 	}
-	for _, row := range append(rows, navLabel(false, false, false, testTheme())) {
+	for _, row := range append(rows, navLabel(false, false, testTheme())) {
 		require.Thatf(t, !strings.Contains(row, "\x1b[48;") && !strings.Contains(row, "\x1b[0m"), "background/global reset: %q", row)
 	}
 }
@@ -67,12 +67,9 @@ func TestSidebarThemeColors(t *testing.T) {
 		check(sweep, "a", th.Muted)
 		check(sweep, "b", map[string]string{config.DefaultThemeName: "#aaaaaa", "gradient-amber": "#c2c7cb"}[name])
 		check(sweep, "c", th.Text)
-		check(navLabel(false, false, false, th), "+", th.Accent)
-		check(navLabel(false, true, false, th), "+", th.Accent)
-		check(navLabel(false, false, false, th), "New session", th.Text)
-		home := navLabel(true, false, false, th)
-		check(home, "⌂", th.Text)
-		check(home, "Home", th.Text)
+		check(navLabel(false, false, th), "+", th.Accent)
+		check(navLabel(true, false, th), "+", th.Accent)
+		check(navLabel(false, false, th), "New session", th.Text)
 		project := ProjectCard("repo", "/repo", 24, false, false, true, false, th)
 		check(project[0], "repo", th.Text)
 		check(project[1], "/repo", th.Muted)
@@ -103,7 +100,7 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 		theme := testTheme()
 		theme.Accent = tc.accent
 		for _, line := range []string{
-			navLabel(false, false, true, theme), SidebarHoverText("+ Add Project…", theme),
+			navLabel(false, true, theme), SidebarHoverText("+ Add Project…", theme),
 			ProjectCard("Project", "/project", 24, true, false, false, false, theme)[0],
 		} {
 			require.Thatf(t, strings.Contains(line, tc.sgr), "missing theme accent %s on %q", tc.accent, line)
@@ -149,7 +146,7 @@ func TestCardFocus(t *testing.T) {
 }
 
 func TestSidebarSessionCapacityAndWidth(t *testing.T) {
-	for _, tc := range []struct{ height, want int }{{0, 0}, {4, 1}, {5, 1}, {6, 2}, {7, 3}, {8, 4}, {9, 5}, {11, 5}, {16, 9}, {36, 29}} {
+	for _, tc := range []struct{ height, want int }{{0, 0}, {4, 2}, {5, 2}, {6, 3}, {7, 4}, {8, 5}, {9, 5}, {11, 5}, {16, 10}, {36, 30}} {
 		got := SidebarGeometry(tc.height, SidebarContext{RowCount: 40}).HistoryCount
 		require.Thatf(t, got == tc.want, "capacity(%d)=%d, want %d", tc.height, got, tc.want)
 	}
@@ -198,11 +195,11 @@ func TestSidebarSessionHoverKeepsNameAndStatus(t *testing.T) {
 
 func TestSidebarNewRowActionsMatchHits(t *testing.T) {
 	for width := 1; width <= 48; width++ {
-		idle := navRow(width, false, false, false, testTheme(), false)
+		idle := navRow(width, false, false, testTheme(), false)
 		plain := ansi.Strip(idle)
 		require.That(t, width < 3 || strings.HasPrefix(plain, "+ "), plain)
 		require.That(t, !strings.Contains(plain, projectMoreLabel), plain)
-		row := navRow(width, false, false, true, testTheme(), false)
+		row := navRow(width, false, true, testTheme(), false)
 		require.That(t, ansi.StringWidth(row) == width && ansi.Strip(row) == plain && !strings.Contains(row, "\x1b[48;"), row)
 		if width >= 3 {
 			require.That(t, row != idle, "missing hover")
@@ -214,30 +211,26 @@ func TestSidebarNewRowKeepsLayout(t *testing.T) {
 	ctx := SidebarContext{}
 	layout := SidebarGeometry(30, ctx)
 	rows := sidebarRows(nil, testTheme(), 36, 30, ctx)
-	require.That(t, layout.HistoryStart == 5 && layout.NewRow == 2 && layout.HomeRow == layout.NewRow+1, layout)
-	require.That(t, strings.Contains(ansi.Strip(rows[layout.NewRow]), "+ New session") && !strings.Contains(rows[layout.NewRow], "^N") && strings.Contains(rows[layout.HomeRow], "Home"))
+	require.That(t, layout.HistoryStart == 4 && layout.NewRow == 2, layout)
+	require.That(t, strings.Contains(ansi.Strip(rows[layout.NewRow]), "+ New session") && !strings.Contains(rows[layout.NewRow], "^N"))
 	checkSelected := func(y int, row string) {
 		t.Helper()
 		require.That(t, !strings.Contains(row, "▎") && strings.Contains(row, cardBackground(testTheme())), row)
 		require.That(t, ansi.Strip(row) == ansi.Strip(rows[y]) && ansi.StringWidth(row) == 36, row)
 	}
-	ctx.NewSelected = true
-	checkSelected(layout.NewRow, sidebarRows(nil, testTheme(), 36, 30, ctx)[layout.NewRow])
-	ctx.NewSelected = false
-	ctx.HomeHover = true
+	ctx.NewHover = true
 	hovered := sidebarRows(nil, testTheme(), 36, 30, ctx)
-	ctx.HomeHover, ctx.HomeSelected = false, true
+	ctx.NewHover, ctx.NewSelected = false, true
 	selected := sidebarRows(nil, testTheme(), 36, 30, ctx)
 	for i, row := range rows {
-		home := i == layout.HomeRow
-		require.That(t, (row != hovered[i]) == home && (row != selected[i]) == home, i)
+		nav := i == layout.NewRow
+		require.That(t, (row != hovered[i]) == nav && (row != selected[i]) == nav, i)
 		require.That(t, ansi.Strip(row) == ansi.Strip(hovered[i]), i)
-		if home {
+		if nav {
 			checkSelected(i, selected[i])
 			require.That(t, strings.Contains(hovered[i], cardBackground(testTheme())), i)
 		}
-		require.That(t, ansi.StringWidth(row) == 36 && layout.NewHit(i) == (i >= layout.NewRow-1 && i <= layout.NewRow), i)
-		require.That(t, layout.HomeHit(i) == (i == layout.HomeRow || i == layout.HomeRow+1), i)
+		require.That(t, ansi.StringWidth(row) == 36 && layout.NewHit(i) == (i >= layout.NewRow-1 && i <= layout.NewRow+1), i)
 		if layout.NewHit(i) && i != layout.NewRow {
 			require.That(t, strings.Trim(ansi.Strip(row), "│ ") == "", row)
 		}

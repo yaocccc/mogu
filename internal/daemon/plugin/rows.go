@@ -34,7 +34,7 @@ func (p *blockParser) rows(raw lua.LValue, parent string, depth int) []row {
 		}
 		r.Action = p.primary(t, "")
 		if actions := t.RawGetString("actions"); actions != lua.LNil {
-			p.require(p.area != container && p.vm != nil)
+			p.require(p.vm != nil)
 			for _, a := range p.array(actions, 8) {
 				r.Actions = append(r.Actions, p.click(a, ""))
 			}
@@ -42,7 +42,7 @@ func (p *blockParser) rows(raw lua.LValue, parent string, depth int) []row {
 		if p.bad {
 			return nil
 		}
-		if p.area != container {
+		if !p.container {
 			if r.Checked != nil {
 				if *r.Checked {
 					text = "✓ " + text
@@ -65,7 +65,7 @@ func (p *blockParser) rows(raw lua.LValue, parent string, depth int) []row {
 		}
 		if children := t.RawGetString("blocks"); children != lua.LNil {
 			childPath := path
-			if p.area != container {
+			if !p.container {
 				// Scope descendants to this row before issuing any IDs.
 				// Neither random child IDs nor sibling rows belong in this path.
 				childPath += ":" + p.signature(r)

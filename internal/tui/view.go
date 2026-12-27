@@ -39,7 +39,6 @@ type layout struct {
 	compFirst           int
 	latest              hitRect               // [↓ Latest] on the status row
 	pluginButtons       []render.PluginButton // absolute screen cells, last frame only
-	activityTip         popupGeom
 
 	pluginTimer, sideTimer bool
 	timersKnown            bool
@@ -64,11 +63,6 @@ func mainColumnWidth(paneW int) int {
 		return paneW
 	}
 	return min(maxMainWidth, mainFullWidth+(paneW-mainFullWidth)*4/5)
-}
-
-// Dashboard controls and meters share the same main-pane occlusion mask.
-func (l *layout) dashboardCovered(x, y int) bool {
-	return l.summary.contains(x, y) || l.toast.contains(x, y) || l.activityTip.contains(x, y)
 }
 
 // hitRect is a one-row target in main-pane coordinates.
@@ -261,9 +255,6 @@ func (m *Model) layoutDraft(t *tab, width, limit int) *tea.Cursor {
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.cur
-	if m.showDashboard(t) {
-		return m.homeView(t, w, h)
-	}
 	if h < 8 {
 		// Keep the input reachable when there is no room for chrome.
 		c := m.layoutDraft(t, max(1, w), max(1, h-1))
@@ -442,7 +433,7 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	t.position(t.doc, t.transcriptLines(), h)
 	if (!t.hasItems() || t.doc.ByteLen() == 0) && t.transcriptLines() <= h {
 		m.lay.ask.y = h - len(card)
-		rows := m.welcome(t, w, m.lay.ask.y)
+		rows := m.emptyTranscript(t, w, m.lay.ask.y)
 		return append(rows, card...)
 	}
 	docEnd := t.doc.LineCount()
@@ -492,7 +483,7 @@ func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 	return rows, nil
 }
 
-func (m *Model) welcome(t *tab, w, h int) []string {
+func (m *Model) emptyTranscript(t *tab, w, h int) []string {
 	th := m.opts.Theme
 	meta := t.meta()
 	projectRow, worktreeRow := -1, -1
@@ -506,7 +497,7 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		}
 		title := m.projectTitle(t)
 		suffix := ""
-		if w >= 8 {
+		if w >= 8 && t == m.newEditor() {
 			projectRow = len(lines)
 			suffix = paint(" ⌄", th.Muted)
 		}
@@ -516,7 +507,7 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 			if len(lines)+1 < h {
 				lines = append(lines, "")
 			}
-			if t.idleDraft() && len(t.images) == 0 && m.workspace == nil && t.draftProject() == m.opts.Cwd {
+			if t.idleDraft() && m.workspace == nil && t.draftProject() == m.opts.Cwd {
 				worktreeRow = len(lines)
 				if ansi.StringWidth(branch)+2 <= w {
 					branch += " ⌄"
@@ -618,7 +609,7 @@ func (m *Model) completionRows(t *tab, w int) []string {
 
 // latestButton returns the [↓ Latest] label and hit target while scrolled back.
 func (m *Model) latestButton(t *tab, w, y int) (string, hitRect, bool) {
-	if m.showDashboard(t) || t.follow || len(m.modals) > 0 || t.offset >= max(0, t.transcriptLines()-m.lay.bodyHeight) {
+	if t.follow || len(m.modals) > 0 || t.offset >= max(0, t.transcriptLines()-m.lay.bodyHeight) {
 		return "", hitRect{}, false
 	}
 	label := m.tr("[↓ Latest]", "[↓ 最新]")
@@ -810,7 +801,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		submit = "↵"
 	}
 	hint := submit + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
-	if m.showDashboard(t) || ansi.StringWidth(hint)+3 > x {
+	if ansi.StringWidth(hint)+3 > x {
 		hint = ""
 	}
 	left := paint(hint, cmp.Or(th.Dim, th.Muted))

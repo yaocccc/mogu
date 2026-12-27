@@ -2,17 +2,11 @@ package daemon
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/plugin"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -21,8 +15,7 @@ func usageTemplate(t *testing.T, name string) *toolview.Template {
 	t.Helper()
 	raw := fmt.Sprintf(`{"driver":["pi"],"tool":%q,
 		"each":"details.jobs","index":".id","batch":"details.group",
-		"live":{"input":".context","output":".produced","turns":".round"},
-		"final":{"when":{"path":".done","eq":true},"usage":".stats","at":".ended","model":".engine"}}`, name)
+		"live":{"input":".context","output":".produced","turns":".round"}}`, name)
 	tpl, err := toolview.CompileUsage("accounting", []byte(raw))
 	require.NoError(t, err)
 	return tpl
@@ -119,61 +112,7 @@ func TestToolUsageRequiresDeclaration(t *testing.T) {
 		observer := newToolUsage(views, "pi")
 		observer.Apply(json.RawMessage(`{"role":"toolResult","toolName":"worker","toolCallId":"call","details":`+details+`}`), "")
 		in, out := observer.Totals()
-		activity := activityReader(views, "pi")("worker", "call", json.RawMessage(details))
-		require.That(t, in == 0 && out == 0 && len(activity) == 0, "undeclared usage was counted")
+		live := views.Usage("pi", "worker", "call", json.RawMessage(details))
+		require.That(t, in == 0 && out == 0 && len(live) == 0, "undeclared usage was counted")
 	}
-	base := usageTemplate(t, "run")
-	require.That(t, toolview.New(viewOnly).UsageRevision("pi") == toolview.New().UsageRevision("pi"))
-	require.That(t, toolview.New(viewOnly, base).UsageRevision("pi") == toolview.New(base).UsageRevision("pi"))
-}
-
-func TestToolUsageFinalTime(t *testing.T) {
-	read := activityReader(toolview.New(usageTemplate(t, "run")), "pi")
-	const jobs = `"jobs":[{"id":2,"done":true,"stats":{"turns":3,"input":17}}]`
-	final := read("run", "call", json.RawMessage(`{`+jobs+`}`))
-	require.That(t, len(final) == 1 && final[0].ID == "call:2" && final[0].At.IsZero(), "a standalone call must inherit its entry time")
-	final = read("run", "call", json.RawMessage(`{"group":"batch",`+jobs+`}`))
-	require.That(t, len(final) == 0, "a resumable batch must have a stable completion time")
-	final = read("run", "call", json.RawMessage(`{"group":"batch","jobs":[{"id":2,"done":true,"ended":1720000000123,"stats":{"turns":3}}]}`))
-	require.That(t, len(final) == 1 && final[0].ID == "batch:2" && final[0].At.UnixMilli() == 1720000000123, final)
-	final = read("run", "call", json.RawMessage(`{"group":"batch","jobs":[{"id":2,"done":true,"ended":9223372036854775807,"stats":{"turns":1}}]}`))
-	require.That(t, len(final) == 0, "out-of-range timestamp cannot be encoded as JSON time")
-}
-
-func TestDashboardToolUsageReplaysUnchangedHistory(t *testing.T) {
-	root, state := t.TempDir(), t.TempDir()
-	dir := filepath.Join(root, "sessions", "project")
-	require.NoError(t, os.MkdirAll(dir, 0700))
-	now := time.Now()
-	record := func(name, call string) string {
-		return fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":"toolResult","toolName":%q,"toolCallId":%q,"details":{"group":"g","jobs":[{"id":0,"done":true,"ended":%d,"engine":"vendor/child","stats":{"input":10,"output":2,"turns":3}},{"id":1,"done":false,"stats":{"input":100}},{"id":2,"done":true,"stats":{"turns":40}}]}}}`+"\n", call, now.Format(time.RFC3339), name, call, now.UnixMilli())
-	}
-	body := `{"type":"session","id":"parent","cwd":"/project"}` + "\n" + record("run", "a") + record("run", "again") + record("other", "b")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "parent.jsonl"), []byte(body), 0600))
-	s := &Server{}
-	s.plugins.manager = plugin.New(state, nil)
-	defer s.plugins.manager.Close()
-	d := &dashboardFeed{s: s, wake: make(chan struct{}, 1), path: filepath.Join(state, "activity.json"), sources: []session.DashboardSource{dashboardTestSource(root, "store.ledger")}}
-	scan := func(count int) {
-		t.Helper()
-		require.That(t, d.due(now) == 0, "registry change did not invalidate the scan interval")
-		d.scan(context.Background(), now)
-		require.That(t, d.fresh && !d.failed && d.due(now) > 0, "dashboard scan failed")
-		stats := d.window.Stats
-		require.Thatf(t, stats.TodayTurns == count*3 && stats.Input == int64(count*10) && stats.Output == int64(count*2), "activity: %+v", stats)
-		if count > 0 {
-			require.That(t, len(stats.Models) == 1 && stats.Models[0].Name == "child", stats.Models)
-		}
-	}
-	scan(0)
-	run, other := usageTemplate(t, "run"), usageTemplate(t, "other")
-	s.plugins.views.Store(toolview.New(run))
-	d.refreshPluginCards()
-	require.That(t, len(d.wake) == 1, "tool view change must wake the feed")
-	scan(1)
-	s.plugins.views.Store(toolview.New(run, other))
-	scan(2)
-	// A later replay must not charge events already recorded in the ledger.
-	s.plugins.views.Store(nil)
-	scan(2)
 }

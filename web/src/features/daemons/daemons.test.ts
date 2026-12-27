@@ -179,7 +179,8 @@ describe('the daemon switcher', () => {
     const other = sock()
     await open([{ ...task, name: 'Remote' }], other)
     expect([...activeHosts.keys()]).toEqual([a.id, b.id])
-    expect(sessions.sessions.tabs.map(t => t.logicalId)).toEqual(['run'])
+    expect(sessions.sharedDraft.value).toMatchObject({ draft: '' })
+    expect(sessions.sessions.tabs.filter(t => !sessions.isDraft(t)).map(t => t.logicalId)).toEqual(['run'])
     const list = activeHosts.get(b.id)!.list!
     expect(list.rows.map(r => r.title)).toEqual(['Remote'])
     front.event(Events.SessionsChanged, {})
@@ -421,6 +422,27 @@ describe('the daemon switcher', () => {
     expect(sock().request(Methods.SessionSubscribe)).toBeUndefined()
   })
 
+  it('selects the workspace draft, not the previously viewed chat, when a guest disappears', async () => {
+    const { store, a, b, visit, activeHosts, open, sock, sessions } = await setup()
+    const observer = await visit()
+    sessions.newDraft().draft = 'workspace text'
+    const viewed = { session: '10', logicalId: 'alpha', cwd: '/alpha', file: '/alpha.jsonl' }
+    sessions.openSession(viewed)
+    const work = [{ session: 'guest', cwd: '/beta', status: 'working' }]
+    await open(work, observer)
+    const jump = store.switchTo(b.id, activeHosts.get(b.id)!.list!.rows[0])
+    const chat = sock()
+    await open(work, chat)
+    await jump
+    await open([viewed])
+    expect(sessions.activeTab.value?.session).toBe('guest')
+    chat.event(Events.SessionClosed, { session: 'guest' })
+    await flush()
+    await open([viewed])
+    expect(store.chatId()).toBe(a.id)
+    expect(sessions.sharedDraft.value?.draft).toBe('workspace text')
+  })
+
   it.each(['close', 'lost'])('returns to the workspace, not another guest view, when the selected guest disappears (%s) and A is offline', async (reason) => {
     const { store, a, b, visit, activeHosts, open, sock, sessions, sockets } = await setup()
     const observer = await visit()
@@ -448,10 +470,8 @@ describe('the daemon switcher', () => {
     expect(store.chatId()).toBe(b.id)
     expect(sessions.activeTab.value).toBeNull()
     expect(await sessions.send(tab.id, 'stale action')).toBe(false)
-    const kept = sessions.sessions.tabs.find(t => t.draft === 'B only')!
-    expect(kept.cwd).toBe('/beta')
-    expect(await sessions.send(kept.id, kept.draft)).toBe(false)
-    expect(kept.draft).toBe('B only')
+    expect(sessions.sessions.tabs.some(sessions.isDraft)).toBe(false)
+    expect(chat.methods()).not.toContain(Methods.ModelsPreview)
     expect(chat.methods()).not.toContain(Methods.SessionNew)
 
     // New retries the workspace handshake, without submitting any input.
@@ -459,6 +479,12 @@ describe('the daemon switcher', () => {
     await open()
     expect(store.chatId()).toBe(a.id)
     expect(sessions.activeTab.value?.draft).toBe('workspace text')
+    const promote = store.switchTo(b.id)
+    await open(work, sock(), { defaultCwd: '/beta' })
+    await promote
+    expect(sessions.recoveredDrafts.value).toHaveLength(1)
+    expect(sessions.recoveredDrafts.value[0]).toMatchObject({ cwd: '/beta', draft: 'B only', isolated: true })
+    expect(sessions.sharedDraft.value).toMatchObject({ draft: '' })
     expect(sockets.flatMap(s => s.methods())).not.toContain(Methods.SessionNew)
   })
 

@@ -94,7 +94,7 @@ describe('session store', () => {
     await reconnect('ws://127.0.0.1:8766/ws')
     expect(handles()).toEqual(['a'])
     expect(store.tabByLogicalId('A')).not.toBe(waiting)
-    expect(store.activeTab.value).toBeNull()
+    expect(store.sharedDraft.value).toMatchObject({ draft: '' })
   })
 
   it('ignores live handles received before daemon.info on reconnect and follows the fresh snapshot', async () => {

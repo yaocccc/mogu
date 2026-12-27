@@ -24,17 +24,14 @@ func timerCard(start time.Time) view.PluginCard {
 }
 
 func TestPluginTimerClock(t *testing.T) {
-	for _, surface := range []string{"dashboard", "sidebar", "modal"} {
+	for _, surface := range []string{"sidebar", "modal"} {
 		t.Run(surface, func(t *testing.T) {
 			m, d := wideFixture(t)
-			hideAllDashboardWidgets(m)
-			m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
+			m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}}})
 			synctest.Test(t, func(t *testing.T) {
 				m.skew = 37*time.Second + 250*time.Millisecond
 				card := timerCard(time.Now().Add(25 * time.Second))
 				switch surface {
-				case "dashboard":
-					m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
 				case "sidebar":
 					m.workspace = &daemonScope{key: "other", skew: m.skew, info: proto.DaemonInfo{PluginSidebar: []view.PluginCard{card}}}
 					m.watches["other"] = &daemonWatch{conn: m.conn, online: true}
@@ -102,15 +99,14 @@ func TestPluginTimerBrowser(t *testing.T) {
 
 func TestPluginTimerHiddenBranchStops(t *testing.T) {
 	m, d := wideFixture(t)
-	hideAllDashboardWidgets(m)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}}})
 	synctest.Test(t, func(t *testing.T) {
 		card := timerCard(time.Now())
 		card.Blocks = []view.DisplayBlock{{Kind: "tabs", Tabs: []view.DisplayTab{
 			{Title: "Visible", Blocks: []view.DisplayBlock{{Kind: "text", Text: "quiet"}}},
 			{Title: "Hidden", Blocks: card.Blocks},
 		}}}
-		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
+		m.info.PluginSidebar = []view.PluginCard{card}
 		cmd := m.ensureTick()
 		mustContain(t, m, "quiet")
 		if cmd != nil {
@@ -124,11 +120,10 @@ func TestPluginTimerHiddenBranchStops(t *testing.T) {
 
 func TestPluginTimerFinishedIdle(t *testing.T) {
 	m, _ := wideFixture(t)
-	hideAllDashboardWidgets(m)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}})
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}}})
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now().Add(-12 * time.Second)
-		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{timerCard(start)}}
+		m.info.PluginSidebar = []view.PluginCard{timerCard(start)}
 		mustContain(t, m, "plain  12s")
 		pending := m.ensureTick()
 		require.That(t, pending != nil)
@@ -137,7 +132,7 @@ func TestPluginTimerFinishedIdle(t *testing.T) {
 		for _, row := range card.Blocks[0].Rows {
 			row.Timer.FinishedAt = row.Timer.StartedAt + 17000
 		}
-		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
+		m.info.PluginSidebar = []view.PluginCard{card}
 		before := screen(m)
 		require.That(t, strings.Count(before, "17s") == 2)
 		_, next := m.Update(pending())

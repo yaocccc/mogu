@@ -171,17 +171,14 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 // ScrollbarMark retains the transcript and popup scroll palette.
 func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMuted, false) }
 
-func navLabel(home, selected, hovered bool, theme config.Theme) string {
+func navLabel(selected, hovered bool, theme config.Theme) string {
 	label, icon := tr(theme, "New session", "新会话"), "+"
-	if home {
-		label, icon = tr(theme, "Home", "首页"), "⌂"
-	}
 	color := workbenchColor(theme.Text)
-	accent := Variant(!home || selected || hovered, workbenchAccent(theme), color)
+	accent := workbenchAccent(theme)
 	return workbenchStyle(icon, accent, hovered) + " " + workbenchStyle(label, color, selected)
 }
 
-func navRow(width int, home, selected, hovered bool, theme config.Theme, draft bool) string {
+func navRow(width int, selected, hovered bool, theme config.Theme, draft bool) string {
 	if width <= 0 {
 		return ""
 	}
@@ -189,7 +186,7 @@ func navRow(width int, home, selected, hovered bool, theme config.Theme, draft b
 	if draft && width >= 4 {
 		dot = " " + workbenchStyle("●", workbenchAccent(theme), false)
 	}
-	line := fit(navLabel(home, selected, hovered, theme), width-ansi.StringWidth(dot)) + dot
+	line := fit(navLabel(selected, hovered, theme), width-ansi.StringWidth(dot)) + dot
 	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
 }
 

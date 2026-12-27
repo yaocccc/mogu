@@ -224,7 +224,7 @@ describe('explicit handoff', () => {
     expect(d.notify).toHaveBeenCalledWith('warning', expect.stringMatching(/consistent history snapshot/))
   })
 
-  test('opens late handoff draft in background when user already switched tabs or went Home', async () => {
+  test('opens late handoff draft in background when user already switched tabs or returned to New session', async () => {
     const tab = addTab({ draft: '/handoff' })
     const other = addTab({ id: 'tab-2', session: 'S2', logicalId: 'L2', draft: 'other work' })
     sessions.activeId = tab.id
@@ -245,12 +245,12 @@ describe('explicit handoff', () => {
     }))
     expect(tab.draft).toBe('')
 
-    // User switches to Home before daemon replies.
+    // User returns to New session before daemon replies.
     sessions.activeId = tab.id
-    const pendingHome = requestHandoff(tab, 'beta', d)
+    const pendingDraft = requestHandoff(tab, 'beta', d)
     sessions.activeId = ''
     finish({ targetBackend: 'beta', cwd: '/project', text: handoffText })
-    expect(await pendingHome).not.toBeNull()
+    expect(await pendingDraft).not.toBeNull()
     expect(sessions.activeId).toBe('')
     expect(d.openDraft).toHaveBeenLastCalledWith(expect.objectContaining({ background: true }))
   })

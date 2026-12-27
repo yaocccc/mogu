@@ -175,6 +175,7 @@ func (m *Model) dropConnection() {
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++
+	m.meterTickPending = false
 	m.afterConnect = nil
 	m.hidden = nil
 	m.dropModals(func(p *popup) bool { return true })
@@ -239,7 +240,7 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 	m.link = daemonLink{}
 	if restarted {
 		// Revisions start over and old handles can be reused.
-		m.dashboardForget()
+		m.git.lines = gitLineState{version: m.git.lines.version}
 		for _, t := range m.summaries {
 			t.session = ""
 			t.summary.Session = ""

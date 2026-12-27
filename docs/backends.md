@@ -77,12 +77,11 @@ Key `driver.ExecutionPolicy` choices for new adapters:
 | `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | Native context compaction that closes `written` at the write boundary. |
 | `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | Lists live session slash commands, including directory-specific extensions. |
 
-### Handoff, dashboard, quota, and trust
+### Handoff, quota, and trust
 
 | Interface | Methods | Location | Responsibility |
 | --- | --- | --- | --- |
 | `driver.PublicHistory` | `PublicRecord` | [driver.go](../internal/daemon/driver/driver.go), [native_handoff.go](../internal/daemon/native_handoff.go) | Authorizes branch-authenticated text for read-only explicit handoff drafts (`session.handoff`). |
-| `dashboardProvider` | `DashboardSource` | [dashboard_disk.go](../internal/daemon/dashboard_disk.go) | Supplies historical activity scans for the Dashboard; pointer-equality guarded (`owner == d`) so wrappers cannot inherit store access. |
 | `driver.AccountProvider` & `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | Read-only account and plan-quota snapshots; must never open sessions, take a writer, or refresh tokens. |
 | `scopedDirectoryTrustDriver` | `DirectoryTrustScope` | [directory_trust.go](../internal/daemon/directory_trust.go) | Pointer-equality guarded opt-in for Mogu approval trust (Codex and Antigravity CLI): global top-level `trustAll`/`trustedDirectories` highest, then `backendTrust.<kind>`, plus in-memory per-session trust (`trustSession`). |
 
@@ -142,7 +141,7 @@ Subtle adapter lessons worth carrying into new backends:
 
 ### Shared adapter helpers
 
-- **`internal/daemon/backend/activity`** ([reader.go](../internal/daemon/backend/activity/reader.go)): cancellable, bounded 64 MiB JSONL reader (`ReadRecord`, `ReadLine`) and inode-checked regular-file visitor (`VisitRegular`).
+- **`internal/daemon/backend/activity`** ([reader.go](../internal/daemon/backend/activity/reader.go)): cancellable reader (`Cancellable`), JSONL line reader with a caller-supplied limit (`ReadLine`), and inode-checked regular-file visitor (`VisitRegular`).
 - **`internal/daemon/backend/fsutil`** ([root.go](../internal/daemon/backend/fsutil/root.go), [json.go](../internal/daemon/backend/fsutil/json.go), [trust_unix.go](../internal/daemon/backend/fsutil/trust_unix.go)): `os.OpenRoot`-based symlink-free bounded file reads (`ReadRootFile`), canonical JSON/string digests (`CanonicalJSONDigest`, `DigestStrings`), and Unix trusted-root/ownership walks (`ResolveTrustedPath`, `CheckTrustedRoot`, `CheckDirOwned`, `CheckRegularOwned`).
 - **`internal/daemon/backend/procutil`** ([procutil.go](../internal/daemon/backend/procutil/procutil.go), [proc_unix.go](../internal/daemon/backend/procutil/proc_unix.go), [observe_linux.go](../internal/daemon/backend/procutil/observe_linux.go)): shared subprocess process-group setup, cancellation, and cleanup (`SetGroup`, `KillGroup`, `SetGroupCancel`) plus platform leader-exit observation (`ObserveExit`).
 - **`internal/daemon/backend/questionnaire`** ([form.go](../internal/daemon/backend/questionnaire/form.go), [questions.go](../internal/daemon/backend/questionnaire/questions.go)): backend-agnostic multi-step questionnaire state machine (`Form`) and the MCP questionnaire pump (`Inbox`) serialized with writer lifecycle events.

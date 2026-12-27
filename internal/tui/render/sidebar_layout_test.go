@@ -30,36 +30,38 @@ func TestSidebarSections(t *testing.T) {
 		{Kind: "heading", Name: "空闲", Expanded: true},
 		{Name: "recent", Project: "mogu", Status: "done", Age: "3h"},
 	}
-	ctx := SidebarContext{RowCount: len(sessions), DaemonName: "desk", NewKey: "^N", HomeKey: "^H"}
+	ctx := SidebarContext{RowCount: len(sessions), DaemonName: "desk", NewKey: "^N"}
 	l := SidebarGeometry(30, ctx)
-	require.That(t, l.DaemonRow == 0 && l.NewRow == 2 && l.HomeRow == 3 && l.HistoryStart == 5 && l.HistoryCount == 5, l)
+	require.That(t, l.DaemonRow == 0 && l.NewRow == 2 && l.HistoryStart == 4 && l.HistoryCount == 5, l)
 	rows := strings.Split(ansi.Strip(sidebarText(sessions, zhTheme(), 40, 30, ctx)), "\n")
-	for y, want := range map[int]string{0: "● desk ›", 2: "^N", 3: "^H", 5: "⌄ 进行中", 6: "mogu/A", 7: "mogu/B", 8: "⌄ 空闲", 9: "mogu/recent"} {
+	for y, want := range map[int]string{0: "● desk ›", 2: "^N", 4: "⌄ 进行中", 5: "mogu/A", 6: "mogu/B", 7: "⌄ 空闲", 8: "mogu/recent"} {
 		require.That(t, strings.Contains(rows[y], want), y, rows[y])
 	}
 	theme := zhTheme()
 	theme.Dim = "#737373"
 	raw := sidebarRows(sessions, theme, 40, 30, ctx)
 	start, inner := SidebarContentBounds(40)
-	for y, key := range map[int]string{l.NewRow: "^N", l.HomeRow: "^H"} {
-		require.That(t, strings.HasSuffix(ansi.Cut(rows[y], start, start+inner), key+" "), rows[y])
-		require.That(t, strings.Contains(raw[y], workbenchStyle(key, workbenchColor(theme.Dim), false)), raw[y])
-	}
-	for _, y := range []int{1, 4, 10, 28} {
+	require.That(t, strings.HasSuffix(ansi.Cut(rows[l.NewRow], start, start+inner), "^N "), rows[l.NewRow])
+	require.That(t, strings.Contains(raw[l.NewRow], workbenchStyle("^N", workbenchColor(theme.Dim), false)), raw[l.NewRow])
+	for _, y := range []int{1, 3, 9, 28} {
 		require.That(t, strings.Trim(rows[y], " │") == "", rows[y])
 	}
 	for _, absent := range []string{"Mode", "CTX", "Codex", "Claude", "%"} {
 		require.Thatf(t, !strings.Contains(strings.Join(rows, "\n"), absent), "unexpected %s", absent)
 	}
-	require.That(t, strings.HasSuffix(rows[9], "✓ 3h  │"), rows)
+	require.That(t, strings.HasSuffix(rows[8], "✓ 3h  │"), rows)
 	en := ansi.Strip(sidebarText(sessions, testTheme(), 40, 30, ctx))
-	mustHave(t, en, "+ New session", "⌂ Home", "Settings")
+	mustHave(t, en, "+ New session", "Settings")
+	enRows := strings.Split(en, "\n")
+	for _, y := range []int{1, 3} {
+		require.That(t, strings.Trim(enRows[y], " │") == "", enRows[y])
+	}
 	for _, absent := range []string{"Active", "Recents", "Close", " · running", "────"} {
 		require.That(t, !strings.Contains(en, absent), en)
 	}
 	sessions[0].Hovered, sessions[3].Hovered = true, true
 	hover := sidebarRows(sessions, theme, 40, 30, ctx)
-	for _, y := range []int{5, 8} {
+	for _, y := range []int{4, 7} {
 		require.That(t, hover[y] != raw[y] && ansi.Strip(hover[y]) == rows[y], hover[y])
 	}
 	sessions[1].Project = strings.Repeat("分支👩‍💻", 8)
@@ -68,12 +70,12 @@ func TestSidebarSections(t *testing.T) {
 		checkRowsWidth(t, sidebarRows(sessions, zhTheme(), width, 30, ctx), width)
 	}
 	short := SidebarGeometry(7, ctx)
-	require.That(t, short.HistoryCount == 3 && short.HistoryStart == 3, short)
+	require.That(t, short.HistoryCount == 4 && short.HistoryStart == 2, short)
 }
 
 func TestSidebarNavLabelsAlignWithSessions(t *testing.T) {
-	for _, home := range []bool{true, false} {
-		ctx := SidebarContext{RowCount: 2, Draft: true, HomeSelected: home, NewSelected: !home}
+	for _, selected := range []bool{true, false} {
+		ctx := SidebarContext{RowCount: 2, Draft: true, NewSelected: selected}
 		layout := SidebarGeometry(30, ctx)
 		rows := sidebarRows([]SessionRow{{Name: "Active title", Selected: true}, {Name: "Recent title"}}, testTheme(), 30, 30, ctx)
 		column := func(y int, label string) int {
@@ -82,13 +84,13 @@ func TestSidebarNavLabelsAlignWithSessions(t *testing.T) {
 			require.That(t, found, row)
 			return ansi.StringWidth(prefix)
 		}
-		nav := Variant(home, layout.HomeRow, layout.NewRow)
+		nav := layout.NewRow
 		want := column(layout.HistoryStart, "Active title")
 		require.That(t, column(layout.HistoryStart+1, "Recent title") == want)
-		require.That(t, column(layout.NewRow, "New session") == want && column(layout.HomeRow, "Home") == want, rows[layout.NewRow], rows[layout.HomeRow])
-		require.That(t, column(layout.NewRow, "+") == want-2 && column(layout.HomeRow, "⌂") == want-2)
+		require.That(t, column(layout.NewRow, "New session") == want, rows[layout.NewRow])
+		require.That(t, column(layout.NewRow, "+") == want-2)
 		require.That(t, !strings.Contains(rows[nav], "▎") && column(layout.HistoryStart, "▎") == want-2, rows[nav])
-		require.That(t, strings.Contains(rows[layout.NewRow], "●") && !strings.Contains(rows[layout.NewRow], "^N") && !strings.Contains(rows[layout.HomeRow], "^H"))
+		require.That(t, strings.Contains(rows[layout.NewRow], "●") && !strings.Contains(rows[layout.NewRow], "^N"))
 	}
 }
 
@@ -97,7 +99,7 @@ func TestSidebarNavBackgroundIncludesLeftPadding(t *testing.T) {
 	bg := cardBackground(theme)
 	for _, count := range []int{1, 20} {
 		for _, hover := range []bool{false, true} {
-			ctx := SidebarContext{RowCount: count, NewSelected: !hover, HomeSelected: !hover, NewHover: hover, HomeHover: hover}
+			ctx := SidebarContext{RowCount: count, NewSelected: !hover, NewHover: hover}
 			sessions := make([]SessionRow, count)
 			sessions[0] = SessionRow{Name: "active", Selected: !hover, Hovered: hover}
 			l := SidebarGeometry(30, ctx)
@@ -106,15 +108,14 @@ func TestSidebarNavBackgroundIncludesLeftPadding(t *testing.T) {
 			start, _ := SidebarContentBounds(30)
 			require.That(t, !want[start-1] && want[start], want)
 			want[start-1] = true
-			for _, y := range []int{l.NewRow, l.HomeRow} {
-				if hover {
-					focus := SidebarContext{FocusRow: y + 1}
-					focused := sidebarRows(sessions, theme, 30, 30, focus)[y]
-					require.That(t, slices.Equal(backgroundCells(focused, bg), want), focused)
-				}
-				got := backgroundCells(rows[y], bg)
-				require.Thatf(t, slices.Equal(got, want), "count=%d hover=%t row=%d: %v want %v", count, hover, y, got, want)
+			y := l.NewRow
+			if hover {
+				focus := SidebarContext{FocusRow: y + 1}
+				focused := sidebarRows(sessions, theme, 30, 30, focus)[y]
+				require.That(t, slices.Equal(backgroundCells(focused, bg), want), focused)
 			}
+			got := backgroundCells(rows[y], bg)
+			require.Thatf(t, slices.Equal(got, want), "count=%d hover=%t row=%d: %v want %v", count, hover, y, got, want)
 		}
 	}
 }
@@ -200,13 +201,12 @@ func TestSidebarCompactHits(t *testing.T) {
 				require.That(t, l.HistoryCount >= min(5, count), l)
 			}
 			if height >= 20 && count == 0 {
-				require.That(t, l.NewRow == 2 && l.HomeRow == 3 && l.HistoryStart == 5, l)
+				require.That(t, l.NewRow == 2 && l.HistoryStart == 4, l)
 			}
 			for y := 0; y < height; y++ {
 				if y == l.DaemonRow || y == l.UsageRow || y >= l.HistoryStart && y < l.HistoryStart+l.HistoryCount {
-					require.That(t, !l.NewHit(y) && !l.HomeHit(y), l, y)
+					require.That(t, !l.NewHit(y), l, y)
 				}
-				require.That(t, !l.NewHit(y) || !l.HomeHit(y), l, y)
 			}
 		}
 	}

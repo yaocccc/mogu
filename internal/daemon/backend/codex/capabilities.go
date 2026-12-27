@@ -4,9 +4,7 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex/activity"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
 var (
@@ -52,15 +50,6 @@ func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 		LateTurnReceipt: true,
 		EOF:             driver.ReleaseOnEOF,
 	}
-}
-
-// DashboardSource grants historical reads only to this registered driver,
-// not a wrapper that happens to promote the method. No binding is needed.
-func (d *Driver) DashboardSource(owner driver.Driver) (string, session.ActivitySource) {
-	if d == nil || owner != d {
-		return "", nil
-	}
-	return d.Namespace(), activity.Source{Home: d.DashboardHome}
 }
 
 // Codex rust-v0.177.1: core/src/tools/spec_plan.rs gates registration.

@@ -104,23 +104,11 @@ func (b *pluginBridge) wakeCards() {
 	}
 }
 
-func (s *Server) dashboardCards() ([]view.PluginCard, []view.PluginMeterCard) {
-	cards := s.plugins.manager.Cards()
-	var meters []view.PluginMeterCard
-	if _, quota := s.quotaSnapshot(); quota != nil {
-		meters = append(meters, *quota)
-	}
-	return pluginCards(cards), meters
-}
-
 func (s *Server) widgets() []proto.PluginWidget {
 	src := s.plugins.manager.Widgets()
 	out := make([]proto.PluginWidget, len(src)) // [] explicitly clears older registrations
 	for i, w := range src {
 		out[i] = proto.PluginWidget(w)
-	}
-	if s.quotaEnabled && s.quotaAvailable {
-		out = append(out, proto.PluginWidget{Kind: "meter", ID: "quota", Title: "QUOTA"})
 	}
 	return out
 }
@@ -190,9 +178,9 @@ func pluginCard(c plugin.Card) view.PluginCard {
 	return card
 }
 
-// Dashboard updates are subscriber-only. The sidebar and quota footer
-// go to all peers, so coalesce bursts: recheck the latest snapshot after
-// the cooldown expires, even if no further wakeup arrives.
+// The sidebar and quota footer go to all peers, so coalesce bursts:
+// recheck the latest snapshot after the cooldown expires, even if no
+// further wakeup arrives.
 func (s *Server) watchPluginCards() {
 	var cooldown <-chan time.Time
 	for {
@@ -200,7 +188,6 @@ func (s *Server) watchPluginCards() {
 		case <-s.ctx.Done():
 			return
 		case <-s.plugins.cardsChanged:
-			s.dashboard.refreshPluginCards()
 			if cooldown != nil {
 				continue
 			}
@@ -209,7 +196,7 @@ func (s *Server) watchPluginCards() {
 		}
 
 		items := pluginCards(s.plugins.manager.Sidebar())
-		footer, _ := s.quotaSnapshot()
+		footer := s.quotaSnapshot()
 		s.mu.Lock()
 		// daemon.info always returns the last published state. A peer that
 		// connects during a burst receives the pending update after it.

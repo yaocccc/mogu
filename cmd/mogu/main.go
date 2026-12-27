@@ -144,7 +144,6 @@ func run(args []string, out, stderr io.Writer) error {
 	}
 	opts.Theme.Language = lang
 	opts.ThemeName = appearance.ThemeName()
-	opts.Dashboard, opts.DashboardWelcome = appearance.DashboardPrefs()
 	// Keep connection notices first, followed by preference fallbacks.
 	notices := []string{start.notice}
 	warn := func(err error, en, zh string) {

@@ -129,11 +129,6 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if _, ok := m.transcriptTargetAt(x, y); ok {
 		return pointerHand
 	}
-	if t := m.cur; m.showDashboard(t) {
-		// Show the tooltip for the hovered heatmap day.
-		_, ok := m.activityHoverAt(t, mx, y)
-		return targetPointer(ok)
-	}
 	_, fold := m.transcriptFold(y)
 	return targetPointer(fold)
 }

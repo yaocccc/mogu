@@ -5,7 +5,7 @@ import { t } from '@/lib/i18n'
 import { phoneKeyboard } from '@/lib/media'
 import { connection } from '@/stores/connection'
 import { disambiguateLabels } from '@/stores/routes'
-import { activeTab, draftProject, isDraft, setDraftWorktree, type Tab } from '@/stores/sessions'
+import { draftProject, sharedDraft, setDraftWorktree, type Tab } from '@/stores/sessions'
 import { pinned, workspace } from '@/stores/workspace'
 import { refreshWorktrees, worktrees } from '@/stores/worktrees'
 import { Icon, Popover } from '@/ui'
@@ -19,12 +19,8 @@ const busy = computed(() => creator.value?.busy)
 const open = ref(false)
 const query = ref('')
 const project = computed(() => draftProject(props.tab))
-const editable = computed(() => {
-  const { tab } = props
-  return activeTab.value === tab && isDraft(tab) && tab.phase === 'draft' && !tab.file &&
-    !tab.isolated && !tab.receipt && !tab.sending && !tab.pending && !pinned.value &&
-    workspace.cwd === project.value && connection.state === 'open'
-})
+const editable = computed(() => sharedDraft.value === props.tab &&
+  workspace.cwd === project.value && connection.state === 'open')
 const trees = computed(() => worktrees.value.worktrees)
 const linked = computed(() => props.tab.cwd !== project.value)
 const missing = computed(() => linked.value && !trees.value.some(tree => tree.cwd === props.tab.cwd))

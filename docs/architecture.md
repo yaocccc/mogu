@@ -14,8 +14,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (device auth)  |
-          | mogu.rpc.v11           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v11           |
+          | mogu.rpc.v12           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v12           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
         +---------------+         +-------------------------------+
 ```
 
-- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v11 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
+- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v12 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
 - **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`, and credentials or auth hashes never enter logs or errors. On Linux, each Pi session writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
 - **Peer backends.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
 
@@ -40,13 +40,13 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 
 | Transport | Endpoint & subprotocol | Authentication & invariants |
 | --- | --- | --- |
-| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v11` | Master token for local TUI; no pairing required. |
-| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v11`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
+| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v12` | Master token for local TUI; no pairing required. |
+| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v12`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
 
 | Owner | State and responsibilities |
 | --- | --- |
 | `mogud` | Native agent processes, registered projects, SQLite session catalog (`sessions/index.sqlite`), operation receipts and tail fences, Lua plugins and plugin state, backend tool disables, plan quota toggles, and shared history snapshots. |
-| Clients (`mogu`, `web/`) | Open tabs, unsent drafts, scroll and fold positions, themes, model/thinking/speed preferences, active view caches, and local layout for Dashboard, Sidebar, and Inspector. |
+| Clients (`mogu`, `web/`) | Open tabs, unsent drafts, scroll and fold positions, themes, model/thinking/speed preferences, active view caches, and local layout for the Sidebar and Inspector. |
 
 ## Module boundaries
 
@@ -164,7 +164,7 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 
 Extensibility keeps evaluation deterministic and bounded inside `mogud` while keeping TUI and Web purely declarative. See [Plugins](plugins.md), [Tool views](tool-views.md), and [Notifications](notifications.md).
 
-- **Sandboxed Lua host.** Plugins run on Lua 5.1 (`gopher-lua`) inside `mogud` with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation CPU budget, and strict `0600` ownership on config and state files. Plugins return semantic content blocks (Dashboard cards, Inspector/command pages, sidebar/footer entries, summaries); clients own layout, focus, and keyboard navigation.
+- **Sandboxed Lua host.** Plugins run on Lua 5.1 (`gopher-lua`) inside `mogud` with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation CPU budget, and strict `0600` ownership on config and state files. Plugins return semantic content blocks (Inspector/command pages, sidebar entries, summaries); clients own layout, focus, and keyboard navigation.
 - **Compiled declarative tool views.** `internal/daemon/toolview` compiles tool-view declarations once at `onLoad` into static match and projection rules, then evaluates them purely in Go for both live turns and cold history reads — never executing Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides any built-in `@host` card even when its condition misses), and clients can always inspect raw tool arguments and output independently.
 - **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling the opt-in declarative plugin [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, session summaries, and usage projection.
 

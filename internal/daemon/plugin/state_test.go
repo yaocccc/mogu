@@ -29,7 +29,7 @@ const withState = `return {id="memo", description="Test", onLoad=function(m)
 		c:notify(read())
 	end)
 	m.on("turn.completed",function(e) m.state.save({text=e.backend}) end)
-	m.dashboard.register("note", {title="Note",render=function()
+	m.sidebar.register("note", {title="Note",render=function()
 		if read()=="render" then m.state.save({}) end
 		return {{kind="text",text=read()}}
 	end})
@@ -58,7 +58,7 @@ func TestPluginStateCommit(t *testing.T) {
 		require.That(t, err != nil && result == (Result{}) && !strings.Contains(err.Error(), "private"))
 		run(t, m, "memo.read", "", Result{Notify: "中文"})
 	}
-	require.That(t, m.Cards()[0].Text == "中文")
+	require.That(t, m.Sidebar()[0].Text == "中文")
 	m.emit("turn.completed", map[string]string{"backend": "codex"}, nil)
 	run(t, m, "memo.read", "", Result{Notify: "codex"})
 	run(t, m, "other.read", "", Result{Notify: "codex"})
@@ -196,7 +196,7 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 		end)
 		m.bind("header.ctx_stat",{command="put"})
 		m.command("show",function(c) c:notify(tostring(m.state.read().n or 0)) end)
-		m.dashboard.register("n",{title="N",render=function() return {{kind="line",text=tostring(m.state.read().n or 0)}} end})
+		m.sidebar.register("n",{title="N",render=function() return {{kind="line",text=tostring(m.state.read().n or 0)}} end})
 	end}`)
 	newManager := func() *Manager {
 		m := New(dir, nil)

@@ -83,7 +83,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.draftProject.contains(x, y):
 		return m.openProjectPickerAt(true)
 	case l.draftWorktree.contains(x, y):
-		return m.openDraftTree("")
+		return m.startDraftTree("", false)
 	case l.sideToggle.contains(x, y):
 		m.sideHidden = l.sideW > 0
 		if width, _ := m.sideWidth(m.width, m.height); !m.sideHidden && width == 0 {
@@ -188,7 +188,7 @@ func (m *Model) transcriptFold(y int) (render.Block, bool) {
 func (m *Model) transcriptCell(x, y int, card bool) (int, int, bool) {
 	t, l := m.cur, m.lay
 	col := x - l.mainX
-	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight || m.showDashboard(t) {
+	if t == nil || col < 0 || col >= l.mainW || y < l.bodyTop || y >= l.bodyTop+l.bodyHeight {
 		return 0, 0, false
 	}
 	if l.summary.contains(col, y) || card && (!m.pointerInteractive() || l.fullSide || m.inspectorFullscreen() || l.toast.contains(col, y) || m.footerPointer(t, col, y)) {

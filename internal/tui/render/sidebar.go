@@ -31,52 +31,49 @@ type SidebarContext struct {
 	Usage []PlanQuota // built-in quota meters; see UsageMore for a details-only footer
 	// UsageMore marks hover-only detail rows: without meters the footer shows
 	// a neutral "…" entry instead of a blank middle.
-	UsageMore                            bool
-	Connected                            bool
-	DaemonName                           string
-	DaemonHover, ResumeHover             bool
-	NewKey, HomeKey                      string
-	Draft                                bool
-	RowCount, HistoryOffset              int // includes headings, notices and pagers
-	Plugins                              []view.PluginCard
-	PluginState                          *DisplayState
-	PluginTime                           time.Time
-	pluginBody                           *widgetBody
-	PluginHoverX, PluginHoverY           int // content-relative column and screen row
-	PluginScroll                         int
-	Frame                                int // Shared working-message animation frame.
-	SettingsHover                        bool
-	NewHover                             bool
-	HomeHover, HomeSelected, NewSelected bool
-	FocusRow                             int // Absolute row plus one; zero for none.
+	UsageMore                  bool
+	Connected                  bool
+	DaemonName                 string
+	DaemonHover, ResumeHover   bool
+	NewKey                     string
+	Draft                      bool
+	RowCount, HistoryOffset    int // includes headings, notices and pagers
+	Plugins                    []view.PluginCard
+	PluginState                *DisplayState
+	PluginTime                 time.Time
+	pluginBody                 *widgetBody
+	PluginHoverX, PluginHoverY int // content-relative column and screen row
+	PluginScroll               int
+	Frame                      int // Shared working-message animation frame.
+	SettingsHover              bool
+	NewHover                   bool
+	NewSelected                bool
+	FocusRow                   int // Absolute row plus one; zero for none.
 }
 
 type SidebarLayout struct {
 	navPadding, footerRule                                         bool
-	DaemonRow, NewRow, HomeRow, UsageRow                           int // -1 when hidden
+	DaemonRow, NewRow, UsageRow                                    int // -1 when hidden
 	HistoryStart, HistoryCount, HistoryOffset, HistoryTotal        int
 	PluginRow, PluginStart, PluginCount, PluginOffset, PluginTotal int
 }
 
 func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	end := max(0, height)
-	l := SidebarLayout{DaemonRow: -1, NewRow: -1, HomeRow: -1, UsageRow: -1, PluginRow: -1}
+	l := SidebarLayout{DaemonRow: -1, NewRow: -1, UsageRow: -1, PluginRow: -1}
 	if end >= 5 {
 		end--
 		l.UsageRow = end
 	}
 	// Drop padding before sacrificing the preview on short terminals.
-	l.navPadding = end >= 3+2+HistoryPreview
+	l.navPadding = end >= 2+2+HistoryPreview
 	if end > 0 {
 		l.DaemonRow = 0
 	}
 	if end > 1 {
 		l.NewRow = 1 + Variant(l.navPadding, 1, 0)
 	}
-	if end > 2 {
-		l.HomeRow = l.NewRow + 1
-	}
-	l.HistoryStart = min(end, 3+Variant(l.navPadding, 2, 0))
+	l.HistoryStart = min(end, 2+Variant(l.navPadding, 2, 0))
 	l.HistoryTotal = max(0, context.RowCount)
 
 	pluginTotal := 0
@@ -105,16 +102,12 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	return l
 }
 
-// Only the outer padding extends the hit areas of the adjacent navigation rows.
+// Include the padding above and below New session in its hit area.
 func (l SidebarLayout) NewHit(y int) bool {
 	if l.NewRow < 0 {
 		return false
 	}
-	return y == l.NewRow || l.navPadding && y == l.NewRow-1
-}
-
-func (l SidebarLayout) HomeHit(y int) bool {
-	return l.HomeRow >= 0 && (y == l.HomeRow || l.navPadding && y == l.HomeRow+1)
+	return y == l.NewRow || l.navPadding && (y == l.NewRow-1 || y == l.NewRow+1)
 }
 
 // DisplayPath abbreviates paths inside home (the daemon host's home
@@ -166,7 +159,6 @@ func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, he
 	v.divider = sidebarDividerLines(height, theme)
 	v.rows = append(v.rows, v.cell(sidebarDaemonLine(ctx, inner, theme)))
 	v.nav(v.layout.NewRow, ctx.NewKey, ctx.NewSelected, ctx.NewHover)
-	v.nav(v.layout.HomeRow, ctx.HomeKey, ctx.HomeSelected, ctx.HomeHover)
 	v.history(sessions)
 	v.plugins()
 	return v.finish(), v.buttons
@@ -212,8 +204,7 @@ func (v *sidebarView) nav(y int, key string, selected, hover bool) {
 		key, keyWidth = "", 0
 	}
 	room := width - keyWidth - Variant(key != "", 2, 0)
-	home := y == v.layout.HomeRow
-	line := navRow(room, home, selected, hover, v.theme, !home && v.ctx.Draft)
+	line := navRow(room, selected, hover, v.theme, v.ctx.Draft)
 	if key != "" {
 		line += " " + workbenchStyle(key, workbenchColor(visualDim(v.theme)), false) + " "
 	}
@@ -308,10 +299,9 @@ func (c *SidebarContext) LayoutPlugins(inner, height int, th config.Theme) {
 func (c SidebarContext) pluginRows(width int, th config.Theme) *widgetBody {
 	out := &widgetBody{}
 	for _, card := range c.Plugins {
-		_, _, list := checklistProgress(card.Blocks)
-		list = list && c.PluginState != nil
+		list := c.PluginState != nil && isChecklist(card.Blocks)
 		inset := Variant(list && width > 5, 1, 0)
-		body := pluginWidgetBody(card, c.PluginState, width-inset, th, true, c.PluginTime)
+		body := pluginWidgetBody(card, c.PluginState, width-inset, th, c.PluginTime)
 		if len(body.rows) == 0 {
 			continue
 		}

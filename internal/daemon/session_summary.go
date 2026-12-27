@@ -20,7 +20,7 @@ func (b *pluginBridge) wakeSummaries() {
 }
 
 // A pending wakeup during the cooldown guarantees a trailing invalidation.
-// Neither the dashboard nor any session data participates in this broadcast.
+// No session data participates in this broadcast.
 func (s *Server) watchPluginSummaries() {
 	for {
 		select {

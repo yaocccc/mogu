@@ -310,34 +310,24 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 }
 
 func (m *Manager) snapshot() snapshot {
-	return snapshot{
-		cards: [cardAreas][]Card{dashboard: m.cards(dashboard), sidebar: m.cards(sidebar)},
-	}
+	return snapshot{cards: m.cards()}
 }
 
 func (s snapshot) equal(other snapshot) bool {
-	return slices.Equal(s.cards[dashboard], other.cards[dashboard]) &&
-		slices.Equal(s.cards[sidebar], other.cards[sidebar])
-}
-
-// Cards returns the current Dashboard cards, sorted by qualified ID.
-func (m *Manager) Cards() []Card {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.cards(dashboard)
+	return slices.Equal(s.cards, other.cards)
 }
 
 // Sidebar returns visible sidebar cards, sorted by qualified ID.
 func (m *Manager) Sidebar() []Card {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.cards(sidebar)
+	return m.cards()
 }
 
-func (m *Manager) cards(area int) []Card {
+func (m *Manager) cards() []Card {
 	var cards []Card
 	for _, p := range m.active {
-		cards = append(cards, p.view.cards[area]...)
+		cards = append(cards, p.view.cards...)
 	}
 	slices.SortFunc(cards, func(a, b Card) int { return strings.Compare(a.ID, b.ID) })
 	return cards
@@ -386,10 +376,7 @@ func (m *Manager) Widgets() []Widget {
 	defer m.mu.RUnlock()
 	var widgets []Widget
 	for _, p := range m.active {
-		for _, r := range p.renderers[dashboard] {
-			widgets = append(widgets, Widget{Kind: "card", ID: r.id, Title: r.title})
-		}
-		for _, r := range p.renderers[sidebar] {
+		for _, r := range p.renderers {
 			widgets = append(widgets, Widget{Kind: "sidebar", ID: r.id, Title: r.title})
 		}
 		for _, r := range p.summaries {

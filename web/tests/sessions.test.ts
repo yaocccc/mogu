@@ -6,10 +6,13 @@ import { storageKey } from '@/lib/storage'
 import type { Tab } from '@/stores/sessions'
 import { URL, setup, routedMeta, declareModels, mountRouteStatus } from './sessions-helpers'
 
-it('starts on Home without creating a tab', async () => {
-  const { sessions } = await bootTestPage()
-  expect(sessions.activeTab.value).toBeNull()
-  expect(sessions.sessions.tabs).toEqual([])
+it('starts on one shared local draft without requesting focus or a writer', async () => {
+  const { sessions, sock } = await bootTestPage()
+  const { ui } = await import('@/stores/ui')
+  expect(ui.inputFocus).toBe(0)
+  expect(sessions.sharedDraft.value).toMatchObject({ draft: '', phase: 'draft' })
+  expect(sessions.sessions.tabs).toEqual([sessions.sharedDraft.value])
+  expect(sock().methods()).not.toContain(Methods.SessionNew)
 })
 
 it('leaves v2 views intact and keeps the New session draft in memory only', async () => {
@@ -97,8 +100,7 @@ it('counts only non-empty composer text or images as a workspace draft', async (
   expect(sessions.hasWorkspaceDraft.value).toBe(false)
   await vi.advanceTimersByTimeAsync(300)
   const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views:v3'))!)
-  expect(saved.fresh).toBeUndefined()
-  expect(saved.draftViewed).toBe(true) // navigation is independent of draft content
+  expect(saved).toEqual({ v: 3, drafts: {}, logicalTabs: [] })
   expect(sessions.setDraftWorktree(draft, '/tree')).toBe(true)
   expect(sessions.hasWorkspaceDraft.value).toBe(false)
   draft.staged.routeId = 'r'
@@ -139,7 +141,7 @@ it('never retargets in-flight creation or overwrites the next project’s edits 
   status.unmount()
 })
 
-it('restores navigation to New session or Home while keeping New draft memory-only', async () => {
+it('defaults to New session on reload while keeping New draft memory-only', async () => {
   const { sessions, sock } = await bootTestPage()
   sessions.startDraft()
   sessions.activeTab.value!.draft = 'not sent'
@@ -148,11 +150,8 @@ it('restores navigation to New session or Home while keeping New draft memory-on
   const reload = await bootTestPage({}, { keepStorage: true })
   expect(reload.sessions.isDraft(reload.sessions.activeTab.value)).toBe(true)
   expect(reload.sessions.activeTab.value?.draft).toBe('')
-  reload.sessions.showHome()
-  await vi.advanceTimersByTimeAsync(300)
-  const home = await bootTestPage({}, { keepStorage: true })
-  expect(home.sessions.activeTab.value).toBeNull()
-  expect(home.sessions.hasWorkspaceDraft.value).toBe(false)
+  expect(reload.sessions.hasWorkspaceDraft.value).toBe(false)
+  expect(reload.sessions.sessions.tabs).toEqual([reload.sessions.sharedDraft.value])
 })
 
 it('requests tool displays and bounded subscriptions on v3', async () => {
@@ -769,23 +768,26 @@ describe('session views', () => {
     expect(views().map(t => t.session).sort()).toEqual(['h40', 'h41', 'h42'])
   })
 
-  it('removing a view preserves drafts and returns Home without jumping to a neighbor', async () => {
+  it('removing a view preserves drafts and returns to New session without jumping to a neighbor', async () => {
     const env = await setup()
     const { store, sock } = env
+    const shared = store.sharedDraft.value!
+    shared.draft = 'separate'
     const a = await view(env, 'h43')
     const b = await view(env, 'h44')
     const c = await view(env, 'h45')
     store.setDraft(b.id, 'keep me')
     store.activate(b.id)
     store.closeSession(b.id)
-    expect(store.onHome.value).toBe(true)
+    expect(store.activeTab.value).toBe(shared)
     expect(store.getTab(b.id)).toBeUndefined()
     expect(unsubscribed(sock())).toEqual(['h44'])
     store.closeSession(a.id)
-    expect(store.onHome.value).toBe(true)
+    expect(store.activeTab.value).toBe(shared)
     store.closeSession(c.id)
-    expect(store.activeTab.value).toBeNull()
-    expect(store.sessions.tabs.filter(t => !store.isDraft(t))).toEqual([])
+    expect(store.activeTab.value).toBe(shared)
+    expect(store.sessions.tabs).toEqual([shared])
+    expect(shared.draft).toBe('separate')
     expect(unsubscribed(sock())).toEqual(['h44', 'h43', 'h45'])
     expect(sock().methods()).not.toContain(Methods.SessionClose)
     // Closing a background one leaves the viewed session alone.
@@ -918,8 +920,8 @@ describe('saved views and drafts', () => {
     const env = await setup({}, true)
     await flush(10)
     const { store } = env
-    expect(store.activeTab.value).toBeNull()
-    expect(store.newDraft().draft).toBe('')
+    expect(store.sharedDraft.value).toMatchObject({ draft: '' })
+    expect(store.newDraft()).toBe(store.activeTab.value)
     expect(store.openSession({ logicalId: 'old' })!.draft).toBe('old draft')
     expect(localStorage.getItem(storageKey('daemon', URL, 'tabs'))).toBe(obsolete)
     expect(JSON.stringify(store.sessions.tabs)).not.toContain('unsaved: dropped')

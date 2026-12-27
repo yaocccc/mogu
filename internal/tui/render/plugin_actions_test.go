@@ -11,7 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestPluginChecklistStyleAndProgress(t *testing.T) {
+func TestPluginChecklistStyle(t *testing.T) {
 	theme := testTheme()
 	theme.Dim = "#667788"
 	state := &DisplayState{}
@@ -19,29 +19,16 @@ func TestPluginChecklistStyleAndProgress(t *testing.T) {
 		{Kind: "list", Key: "tasks"},
 		{Kind: "text", Spans: []view.PluginSpan{{Text: "No tasks...", Tone: "accent"}}},
 	}}
-	empty := pluginWidget(card, state).body(Dashboard{}, 38, theme)
+	empty := pluginWidgetBody(card, state, 38, theme, time.Time{})
 	require.That(t, len(empty.rows) == 1 && empty.rows[0] == paint("No tasks...", theme.Accent) && len(empty.buttons) == 0, empty)
-	header := func(want string) {
-		t.Helper()
-		w := pluginWidget(card, state)
-		for _, th := range []config.Theme{theme, zhTheme()} {
-			rows := w.header(38, th)
-			require.That(t, len(rows) == 1)
-			plain := ansi.Strip(rows[0])
-			require.That(t, strings.HasPrefix(plain, "☑ TODO ") && strings.HasSuffix(plain, want) && ansi.StringWidth(plain) == 38, plain)
-		}
-	}
-	header("0/0")
-	card.Blocks = card.Blocks[:1]
 	rows := []view.DisplayRow{
-		{Key: "a", Spans: []view.PluginSpan{{Text: "在首页显示"}}, Checked: new(true)},
+		{Key: "a", Spans: []view.PluginSpan{{Text: "在列表显示"}}, Checked: new(true)},
 		{Key: "b", Spans: []view.PluginSpan{{Text: "在侧栏显示"}}, Checked: new(true)},
 		{Key: "c", Spans: []view.PluginSpan{{Text: "手动管理跨会话共享的任务清单"}}, Action: &view.DisplayAction{ID: "c", Label: "Mark complete"}, Checked: new(false)},
 	}
+	card.Blocks = card.Blocks[:1]
 	card.Blocks[0].Rows = rows
-	header("2/3")
-	w := pluginWidget(card, state)
-	body := w.body(Dashboard{}, 38, theme)
+	body := pluginWidgetBody(card, state, 38, theme, time.Time{})
 	require.That(t, len(body.rows) == 3 && len(body.buttons) == 1 && body.buttons[0].ActionID == "c" && body.buttons[0].Y == 2, body)
 	for _, compact := range []bool{true, false} {
 		for i, a := range rows {
@@ -55,23 +42,22 @@ func TestPluginChecklistStyleAndProgress(t *testing.T) {
 		}
 	}
 	rows[2].Checked, rows[2].Action = new(true), nil
-	header("3/3")
-	finished := pluginWidget(card, state).body(Dashboard{}, 9, theme)
-	require.That(t, len(finished.rows) > 3 && len(finished.buttons) == 0)
+	finished := pluginWidgetBody(card, state, 9, theme, time.Time{})
+	require.That(t, len(finished.rows) == 3 && len(finished.buttons) == 0)
 	for _, line := range finished.rows {
 		require.That(t, strings.Contains(line, "\x1b[9m") && strings.HasSuffix(line, "\x1b[29m") && ansi.StringWidth(line) <= 9, line)
 	}
 	rows[2].Action = &view.DisplayAction{ID: "c", Label: "Reopen"}
-	active := pluginWidget(card, state).body(Dashboard{}, 9, theme)
-	require.That(t, len(active.buttons) > 1, "wrapped completed task should be clickable on every line")
+	active := pluginWidgetBody(card, state, 9, theme, time.Time{})
+	require.That(t, len(active.buttons) == 1, "clipped completed task should remain clickable")
 	for _, b := range active.buttons {
 		require.That(t, b.ActionID == "c" && b.X == 0 && b.Width == 9 && active.rows[b.Y] == finished.rows[b.Y], b)
 	}
 	// A mixed list does not advertise checklist progress.
 	rows[0].Checked = nil
 	rows[2].Action = &view.DisplayAction{ID: "c", Label: "\x1b[2J"}
-	bad := pluginWidget(card, state)
-	require.That(t, bad.scope == "" && len(bad.body(Dashboard{}, 40, theme).buttons) == 0)
+	bad := pluginWidgetBody(card, state, 40, theme, time.Time{})
+	require.That(t, len(bad.buttons) == 0)
 }
 
 func TestPluginInlineActionGeometry(t *testing.T) {
@@ -222,7 +208,7 @@ func TestPluginRichActionRow(t *testing.T) {
 	row.Marker = []view.PluginSpan{{Text: "[loading]"}}
 	row.Blocks = []view.DisplayBlock{{Kind: "text", Text: "Hidden"}}
 	card := view.PluginCard{ID: "jobs", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}
-	body := pluginWidgetBody(card, &DisplayState{}, 36, testTheme(), true, time.Unix(13, 0))
+	body := pluginWidgetBody(card, &DisplayState{}, 36, testTheme(), time.Unix(13, 0))
 	lines := ansi.Strip(strings.Join(body.rows, "\n"))
 	require.That(t, strings.Contains(lines, "") && strings.Contains(lines, "12s") && strings.Contains(lines, "✓"), lines)
 	require.That(t, !strings.Contains(lines, "Hidden") && strings.Contains(lines, "[Run]"), lines)
@@ -315,11 +301,6 @@ func TestPluginInlineCardWrapAndReset(t *testing.T) {
 	got := pluginInline(c.Text, c.Spans, th)
 	want := paint("中文测试", th.Success) + "\n" + paint(" 下行 ", th.Warning) + paint("end", th.Text)
 	require.That(t, got == want, got, want)
-	body := pluginWidget(c, nil).body(Dashboard{}, 4, th)
-	require.That(t, body.rows[0] == paint("中文", th.Success) && body.rows[1] == paint("测试", th.Success), body.rows)
-	for _, row := range body.rows {
-		require.That(t, ansi.StringWidth(row) <= 4 && strings.HasSuffix(row, "\x1b[m"), row)
-	}
 	ctx := SidebarContext{Plugins: []view.PluginCard{c}}
 	y := SidebarGeometry(24, ctx).PluginStart
 	rows := sidebarRows(nil, th, 30, 24, ctx)

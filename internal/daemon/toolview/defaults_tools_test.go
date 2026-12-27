@@ -129,7 +129,7 @@ func TestToolDefaultsCollab(t *testing.T) {
 	if r.Has("pi", "worker") || r.Display("pi", item) != nil {
 		t.Fatal("collaboration default must not provide Pi worker")
 	}
-	if live, final := r.Usage("codex", "worker", "id", item.Details); len(live)+len(final) > 0 {
+	if live := r.Usage("codex", "worker", "id", item.Details); len(live) > 0 {
 		t.Fatal("unexpected usage extraction")
 	}
 	item.ToolSummary = true

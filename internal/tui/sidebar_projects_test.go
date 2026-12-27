@@ -32,10 +32,10 @@ func TestSidebarProjectDraft(t *testing.T) {
 	x.editor.SetValue("keep [image1]")
 	x.editor.Area.SetCursorColumn(2)
 	x.images = []view.Image{imgA}
-	x.home, m.sideFocus = true, true
+	m.sideFocus = true
 	g := m.sidebarGroups()[0]
 	drain(t, m, m.sidebarProjectDraft(g))
-	require.That(t, m.cur == x && !x.home && !m.sideFocus && x.cwd == g.root && x.projectCwd == "" && m.sidebarGroups()[0].expanded)
+	require.That(t, m.cur == x && x.unlisted() && !m.sideFocus && x.cwd == g.root && x.projectCwd == "" && m.sidebarGroups()[0].expanded)
 	require.That(t, x.editor.Value() == "keep [image1]" && x.editor.Area.Column() == 2 && len(x.images) == 1 && x.images[0] == imgA && x.freeDraft())
 	calls := methods(d)
 	require.That(t, !slices.Contains(calls, proto.MethodSessionNew) && !slices.Contains(calls, proto.MethodSessionOpen), calls)

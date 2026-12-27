@@ -184,9 +184,9 @@ func (v *vm) renderSummaries(j job) []Summary {
 		if r.render == nil || j.ctx.Err() != nil {
 			continue
 		}
-		// A fresh context and execution budget isolate each callback. Use
-		// dashboard limits but no VM/bindings, so even nested clicks fail.
-		p := blockParser{area: dashboard, card: r.Card}
+		// A fresh context and execution budget isolate each callback.
+		// Without a VM, even nested clicks fail validation.
+		p := blockParser{card: r.Card}
 		err := v.execute(j.ctx, func() error {
 			session, err := jsonTable(v.L, j.snapshot)
 			if err != nil {

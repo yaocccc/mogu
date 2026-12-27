@@ -64,7 +64,7 @@ func (m *Model) messageHeader(t *tab, w int) string {
 		context, contextWidth = ansi.Cut(context, 0, 1), 1
 	}
 	// Reserve the menu trigger and two cells between the title and stats.
-	menu := !t.unlisted() && !m.showDashboard(t) && t.target().hasActions()
+	menu := !t.unlisted() && t.target().hasActions()
 	gap := 2
 	if menu {
 		gap += 2 // " ›"
@@ -93,15 +93,12 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	dim := cmp.Or(th.Dim, th.Muted)
 	project := m.headerProjectName(t)
 	separator, color := " ", dim
-	draft, dashboard := t.draftOnly(), m.showDashboard(t)
+	draft := t.draftOnly()
 	if draft {
 		separator, color = " · ", th.Accent
-		if dashboard {
-			title = m.tr("Home", "首页")
-		}
 	}
 	showProject := project != "" && ansi.StringWidth(title+separator+project)+gap <= x
-	projectHeading := draft && !dashboard && project != "" && (project == title || !showProject)
+	projectHeading := draft && project != "" && (project == title || !showProject)
 	if projectHeading {
 		title = project
 	}
@@ -136,7 +133,7 @@ func (m *Model) headerProjectName(t *tab) string {
 	return line(baseName(root))
 }
 
-// Like the dashboard tooltip, this overlay never changes the document geometry.
+// This overlay never changes the document geometry.
 func (m *Model) overlayHeaderProject(rows []string) sidebarTooltip {
 	l, s := &m.lay, &m.side
 	if !s.pointerKnown || !m.pointerInteractive() || !l.headerProject.contains(s.pointerX-l.mainX, s.pointerY) {

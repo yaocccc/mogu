@@ -47,7 +47,7 @@ func TestPluginToolViews(t *testing.T) {
 	check(old, "codex", "review", "Both") // collision only applies to pi
 	// Winning the card doesn't override another plugin's independently registered projections.
 	details := []byte(`{"jobs":[{"slot":7,"count":81}]}`)
-	live, _ := old.Usage("pi", "review", "call", details)
+	live := old.Usage("pi", "review", "call", details)
 	require.That(t, len(live) == 1 && live[0].Input == 81, live)
 	list := func() []plugin.Info {
 		t.Helper()

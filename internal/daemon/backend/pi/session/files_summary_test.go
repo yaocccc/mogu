@@ -1,17 +1,13 @@
 package session
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/activity"
-	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -79,11 +75,9 @@ func oversizedRecordFixture(t *testing.T, root, name, prefix, record string, aft
 	limit := scanRecordLimit
 	if os.Getenv("MOGU_STRESS") != "1" {
 		limit = 1 << 20
-		oldScan, oldActivity := scanRecordLimit, activity.MaxRecordBytes
-		scanRecordLimit, activity.MaxRecordBytes = limit, limit
-		t.Cleanup(func() {
-			scanRecordLimit, activity.MaxRecordBytes = oldScan, oldActivity
-		})
+		oldScan := scanRecordLimit
+		scanRecordLimit = limit
+		t.Cleanup(func() { scanRecordLimit = oldScan })
 	}
 	path := writeSessionFixture(t, root, name, []byte(prefix))
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
@@ -99,19 +93,17 @@ func oversizedRecordFixture(t *testing.T, root, name, prefix, record string, aft
 	return path
 }
 
-func activityEntry(id, stamp, role, body string) string {
-	return fmt.Sprintf(`{"type":"message","id":%q,"timestamp":%q,"message":{"role":%q,"content":%q}}`, id, stamp, role, body)
+func scanPrompt(id, body string) string {
+	return fmt.Sprintf(`{"type":"message","id":%q,"message":{"role":"user","content":%q}}`, id, body)
 }
 
-func CheckScansIsolateOversizedRecordToItsFile(t *testing.T, source func(string) shared.ActivitySource) {
+func TestScansIsolateOversizedRecordToItsFile(t *testing.T) {
 	root := t.TempDir()
-	now := time.Date(2026, 4, 18, 13, 0, 0, 0, time.UTC)
-	stamp := now.Format(time.RFC3339)
-	healthy := writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"+activityEntry("h1", stamp, "user", "healthy prompt")+"\n"))
+	healthy := writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"+scanPrompt("h1", "healthy prompt")+"\n"))
 	big := oversizedRecordFixture(t, root, "big/one",
-		`{"type":"session","version":3,"id":"big","cwd":"/big"}`+"\n"+activityEntry("b1", stamp, "user", "before the record")+"\n",
+		`{"type":"session","version":3,"id":"big","cwd":"/big"}`+"\n"+scanPrompt("b1", "before the record")+"\n",
 		`{"type":"custom","id":"large"}`,
-		`{"type":"session_info","id":"n","name":"named after"}`, activityEntry("b2", stamp, "user", "after the record"))
+		`{"type":"session_info","id":"n","name":"named after"}`, scanPrompt("b2", "after the record"))
 
 	h := readSummaryFile(t, healthy, "")
 	require.Thatf(t, h.ID == "healthy" && h.FirstMessage == "healthy prompt", "healthy session missing: %+v", h)
@@ -119,10 +111,6 @@ func CheckScansIsolateOversizedRecordToItsFile(t *testing.T, source func(string)
 	if s := readSummaryFile(t, big, ""); s.Path != big || s.FirstMessage != "before the record" || s.Name != "named after" {
 		t.Fatalf("oversized session summary: %+v", s)
 	}
-
-	window, _, err := (shared.ActivityCache{}).Refresh(context.Background(), source(root), now)
-	require.Thatf(t, err == nil, "one oversized record failed the whole activity scan: %v", err)
-	require.Thatf(t, window.Counts[window.TodayIndex] == 3 && window.Stats.TodaySessions == 2, "activity around the oversized record: turns=%d stats=%+v", window.Counts[window.TodayIndex], window.Stats)
 
 	// The same file must be readable in full when selected.
 	raw, err := readEntriesFile(big)
@@ -136,18 +124,13 @@ func CheckScansIsolateOversizedRecordToItsFile(t *testing.T, source func(string)
 	require.NoError(t, err)
 }
 
-func CheckScansSkipFileWithOversizedHeader(t *testing.T, source func(string) shared.ActivitySource) {
+func TestScansSkipFileWithOversizedHeader(t *testing.T) {
 	root := t.TempDir()
-	now := time.Date(2026, 4, 18, 13, 0, 0, 0, time.UTC)
-	stamp := now.Format(time.RFC3339)
-	healthy := writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"+activityEntry("h1", stamp, "user", "healthy")+"\n"))
+	healthy := writeSessionFixture(t, root, "healthy/one", []byte(`{"type":"session","id":"healthy","cwd":"/healthy"}`+"\n"+scanPrompt("h1", "healthy")+"\n"))
 	big := oversizedRecordFixture(t, root, "big/one", "", `{"type":"session","id":"big","cwd":"/big"}`,
-		activityEntry("b1", stamp, "user", "must not count"))
+		scanPrompt("b1", "must not appear"))
 	require.That(t, readSummaryFile(t, healthy, "").ID == "healthy")
 	require.That(t, readSummaryFile(t, big, "") == (Summary{}), "oversized header summary should be empty")
-	window, _, err := (shared.ActivityCache{}).Refresh(context.Background(), source(root), now)
-	require.NoError(t, err)
-	require.Thatf(t, window.Counts[window.TodayIndex] == 1 && window.Stats.TodaySessions == 1, "activity: turns=%d sessions=%d", window.Counts[window.TodayIndex], window.Stats.TodaySessions)
 }
 
 func TestListSummarySkipsNestedFirstMessage(t *testing.T) {

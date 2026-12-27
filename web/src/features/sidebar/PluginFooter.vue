@@ -47,7 +47,7 @@ const valueColors = {
 
 <template>
   <PluginMeterPopover
-    v-if="footer && (meters.length || mode !== 'none')" footer class="shrink-0" data-testid="plugin-footer"
+    v-if="footer && (meters.length || mode !== 'none')" class="shrink-0" data-testid="plugin-footer"
     :title="title" :meters="meters" :details="footer.details" :mode="mode"
   >
     <template v-if="footer.variant === 'minimal' && meters.length">

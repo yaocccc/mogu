@@ -3,7 +3,6 @@ import { type DisplayAction, type DisplayBlock, type DisplayRow, type PluginCard
 
 /** Only a published card supplies controls. Tools and read-only views do not. */
 export interface DisplayControls {
-  sidebar?: boolean
   disabled: boolean
   pending: Set<string>
   activate: (action: DisplayAction, event: MouseEvent) => void

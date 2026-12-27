@@ -59,7 +59,7 @@ func TestSettingDirectGroupsAndConnection(t *testing.T) {
 	m.daemonURL = "ws://user:do-not-print@example.test/ws?token=test"
 	m.info.Hostname = "\x1b[31mbuild-box"
 	for _, tc := range []struct{ arg, group string }{
-		{"appearance", "appearance"}, {"dashboard", "dashboard"}, {"quota", "quota"},
+		{"appearance", "appearance"}, {"quota", "quota"},
 		{"plugins", "plugins"}, {"connection", "connection"}, {"unknown", "appearance"},
 	} {
 		typeText(t, m, "/setting "+tc.arg)
@@ -85,7 +85,7 @@ func TestSettingDirectGroupsAndConnection(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
+func TestSettingGroupSwitchPreview(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	p := openSetting(t, m)
@@ -93,14 +93,8 @@ func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
 	require.That(t, m.opts.ThemeName != original)
 	press(t, m, key(tea.KeyTab))
-	require.That(t, p.settings.group == "dashboard" && m.opts.ThemeName == original && m.themePreview == nil)
-
-	first := m.opts.Dashboard.Normalized()[0]
-	press(t, m, key(' '), key(tea.KeyTab), key(tea.KeyTab, tea.ModShift))
+	require.That(t, p.settings.group == "quota" && m.opts.ThemeName == original && m.themePreview == nil)
 	expectUsageRequest(t, d, "usage.settings", `{}`)
-	require.That(t, p.stash.(*dashboardPage).layout[0].Hidden != first.Hidden && m.opts.Dashboard.Normalized()[0] == first)
-	press(t, m, key('s', tea.ModCtrl), key(' '))
-	require.That(t, m.opts.Dashboard.Normalized()[0].Hidden != first.Hidden, "draft mutated the saved layout")
 	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
 	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
 	expectUsageRequest(t, d, "backend.tools", `{}`)
@@ -109,7 +103,6 @@ func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
 	expectUsageRequest(t, d, "backend.tools", `{}`)
 	require.That(t, p.settings.group == "appearance")
-	noQueuedRequest(t, d)
 }
 
 func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
@@ -162,7 +155,6 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 func TestSettingDetailsFollowPreferences(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
-	m.opts.Dashboard = config.DashboardLayout{{ID: "overview", Hidden: true}}
 	p := openSetting(t, m)
 	details := func(value string) string {
 		p.selectValue(value)
@@ -174,10 +166,6 @@ func TestSettingDetailsFollowPreferences(t *testing.T) {
 		return strings.Join(lines, "\n")
 	}
 	require.That(t, strings.Contains(details("theme"), "✓ 就绪"), "missing theme sample")
-	press(t, m, key(tea.KeyTab))
-	widgets, _ := m.renderPopup(p, 100, 20)
-	list := ansi.Strip(strings.Join(widgets, "\n"))
-	require.That(t, strings.Contains(list, "[✓] "+m.dashboardWidgetName("keyboard-shortcuts")) && strings.Contains(list, "[ ] "+m.dashboardWidgetName("overview")), list)
 	press(t, m, key(tea.KeyTab))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	noQueuedRequest(t, d)
@@ -200,7 +188,8 @@ func TestSettingArrowNavigation(t *testing.T) {
 	for _, v := range []string{"language", "messages", "links"} {
 		p.selectValue(v)
 		press(t, m, key(tea.KeyRight))
-		require.That(t, p.settings.group == "dashboard", v)
+		require.That(t, p.settings.group == "quota", v)
+		expectUsageRequest(t, d, "usage.settings", `{}`)
 		press(t, m, key(tea.KeyLeft))
 		require.That(t, m.top() == p && p.settings.group == "appearance" && p.stash == nil, v)
 	}
@@ -238,34 +227,12 @@ func TestSettingArrowNavigation(t *testing.T) {
 		t.Fatalf("left did not restore the theme menu: %+v %s", o, m.opts.ThemeName)
 	}
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyRight))
-	require.That(t, p.settings.group == "dashboard" && m.opts.ThemeName == original && m.themePreview == nil, "right kept the theme preview")
+	require.That(t, p.settings.group == "quota" && m.opts.ThemeName == original && m.themePreview == nil, "right kept the theme preview")
 
-	// Dashboard: the draft survives arrow switches and is not saved.
-	press(t, m, key(tea.KeyRight))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	require.That(t, p.settings.group == "quota")
 	press(t, m, key(tea.KeyLeft))
-	d0, ok := p.stash.(*dashboardPage)
-	require.That(t, ok, "left did not open the dashboard group")
-	layout := m.opts.Dashboard.Normalized()
-	p.selectValue(layout[0].ID)
-	press(t, m, key(' '), key(tea.KeyRight), key(tea.KeyLeft))
-	expectUsageRequest(t, d, "usage.settings", `{}`)
-	require.That(t, p.stash == d0 && d0.layout[0].Hidden != layout[0].Hidden && m.opts.Dashboard.Normalized()[0] == layout[0], "arrows lost or saved the draft")
-
-	// Inside the welcome editor, arrows belong to the editor, not the groups.
-	p.selectValue(dashboardWelcomeID)
-	press(t, m, key(tea.KeyEnter))
-	editor := m.top()
-	require.That(t, editor != p && editor.kind == kindEditor, "Enter did not open the welcome editor")
-	editor.edit.SetValue("ab")
-	press(t, m, key(tea.KeyLeft), key(tea.KeyLeft), key(tea.KeyRight))
-	typeText(t, m, "x")
-	require.That(t, m.top() == editor && p.settings.group == "dashboard" && p.stash == d0 && editor.edit.Value() == "axb", "an arrow left the welcome editor")
-	press(t, m, key('s', tea.ModCtrl))
-	if o, _ := p.chosen(); m.top() != p || p.stash != d0 || o.value != dashboardWelcomeID || d0.welcome == nil || *d0.welcome != "axb" {
-		t.Fatalf("welcome draft not kept: %+v", o)
-	}
+	require.That(t, p.settings.group == "appearance")
 	noQueuedRequest(t, d)
 }
 
@@ -327,9 +294,6 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 					require.That(t, g.optionY == 3 && strings.Contains(ansi.Strip(rows[2]), strings.Repeat("─", g.w-6)), "expected a divider directly below the tabs", size, hit, rows[2])
 					help := ansi.Strip(rows[g.h-2])
 					require.That(t, strings.Contains(help, "tab"), size, hit, help)
-					if hit == "dashboard" {
-						require.That(t, strings.Contains(help, "^S"), size, help)
-					}
 					require.That(t, strings.Count(ansi.Strip(strings.Join(rows, "\n")), "╭") == 1, "nested settings frame", size, hit)
 					require.That(t, p.selected >= g.first && p.selected < g.first+g.rows, size, hit, p.selected, g)
 					for _, row := range rows {
@@ -384,7 +348,7 @@ func TestSettingPanelActionFollowsFocus(t *testing.T) {
 func TestSettingMenuAndBack(t *testing.T) {
 	m, d := wideFixture(t)
 	p := openSetting(t, m)
-	mustContain(t, m, "外观", "主题", "语言", "首页")
+	mustContain(t, m, "外观", "主题", "语言", "额度")
 	p.selectValue("links")
 	mustContain(t, m, "选择单击时打开还是复制")
 
@@ -396,9 +360,10 @@ func TestSettingMenuAndBack(t *testing.T) {
 	o, _ := p.chosen()
 	require.Thatf(t, o.value == "links" && o.detail == m.linkClickName(config.LinkClickCopy), "row %+v", o)
 
-	// Dashboard opens in place. Shift+Tab returns to appearance.
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true}, nil))
 	press(t, m, key(tea.KeyTab))
-	require.That(t, m.findPopup("dashboard") == nil && m.top() == p && p.title == "设置 / 首页" && len(m.modals) == 1, "dashboard page not opened inside settings")
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	require.That(t, m.top() == p && p.settings.group == "quota" && len(m.modals) == 1)
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	require.That(t, m.top() == p && p.settings.group == "appearance")
 
@@ -449,7 +414,7 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 
 func TestSettingsOnlyPreferenceCommand(t *testing.T) {
 	m, _ := modelFixture(t)
-	for _, name := range []string{"theme", "dashboard", "sidebar", "terminal", "setting"} {
+	for _, name := range []string{"theme", "sidebar", "terminal", "setting"} {
 		want := name == "setting"
 		_, ok := findBuiltin(name)
 		require.Thatf(t, ok == want, "builtin %s: %v", name, ok)

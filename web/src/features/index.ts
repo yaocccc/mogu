@@ -11,9 +11,7 @@ import { once } from '@/lib/once'
 import { canCompact, compact } from './composer/actions'
 import { reloadDaemon } from './composer/reload'
 import { installComposerState, openPanel } from './composer/state'
-import HelpModal from './dashboard/HelpModal.vue'
-import { loadDashboardPrefs } from './dashboard/layout'
-import { installDashboardState } from './dashboard/state'
+import HelpModal from './help/HelpModal.vue'
 import { installAnswers } from './dialogs/answers'
 import { installClock } from './dialogs/clock'
 import ForkPicker from './fork/ForkPicker.vue'
@@ -57,8 +55,6 @@ function openSettings(): void {
 export const installFeatures = once(() => {
   installComposerState()
   installModelKey()
-  loadDashboardPrefs()
-  installDashboardState()
   installAnswers()
   installClock()
   installPluginSettings()
@@ -72,7 +68,7 @@ export const installFeatures = once(() => {
 
   const hasSession = ({ tab }: CommandContext) => !!tab?.session
   registerBuiltin('help', ['Keys and commands', '按键与命令'], () => void openLayer(HelpModal))
-  registerBuiltin('setting', ['Settings: language, theme, sidebar, dashboard, plan quota, backend tools, plugins, connection', '设置：语言、主题、侧栏、首页、套餐额度、后端工具、插件、连接'],
+  registerBuiltin('setting', ['Settings: language, theme, sidebar, plan quota, backend tools, plugins, connection', '设置：语言、主题、侧栏、套餐额度、后端工具、插件、连接'],
     openSettings)
   registerBuiltin('new', ['New session (a local draft until the first send)', '新建会话（首次发送前只是本地草稿）'],
     () => inWorkspace(startDraft), { order: 10 })

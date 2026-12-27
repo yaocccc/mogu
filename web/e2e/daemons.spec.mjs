@@ -39,7 +39,7 @@ async function assertListRoom(page) {
 async function connectedTo(page, name) {
   await page.locator('[data-testid="daemon-button"][data-state="open"]').waitFor({ timeout: 15000 })
   await waitBeforeDeadline(async () => (await page.getByTestId('daemon-name').innerText()).trim() === name, 10000, 'daemon ' + name)
-  await input(page).or(page.getByTestId('home')).waitFor({ timeout: 10000 })
+  await input(page).waitFor({ timeout: 10000 })
 }
 
 async function openSwitcher(page) {
@@ -78,8 +78,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
   await pairForm(page, b)
-  await page.getByTestId('home').waitFor()
-  await startDraft(page)
+  await page.getByTestId('empty-session').waitFor()
   await input(page).fill('B_DRAFT')
   await openSwitcher(page)
   const address = row(page, new URL(b.url).host).getByTestId('daemon-row-name')
@@ -110,7 +109,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   await page.getByTestId('history-skeleton').waitFor({ state: 'hidden' })
   assert.equal(await shell.count(), 0)
   assert.equal(await input(page).inputValue(), '')
-  assert.equal(await page.getByTestId('dashboard').count(), 0)
+  assert.equal(await page.getByTestId('draft-project').count(), 0)
   await openA()
   await message.waitFor()
   assert.equal(await body.count(), 0)
@@ -133,6 +132,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   await input(page).waitFor()
   await body.waitFor()
   assert.equal(await page.getByTestId('transcript').count(), 0)
+  assert.equal(await page.getByTestId('draft-project').count(), 0, 'restoring a saved session is not a new draft')
   assert.deepEqual(await page.getByTestId('composer-box').boundingBox(), box)
   const title = await page.getByTestId('header-menu').boundingBox()
   assert.equal(title.x, group.x)
@@ -151,6 +151,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
     await alert.waitFor({ state: 'detached' })
     await page.getByTestId('header-menu').click()
     await retry.waitFor()
+    assert.equal(await page.getByTestId('draft-project').count(), 0, 'an empty saved session is not a new draft')
   }
   refuseSync = true
   await reloadWithRefusal()
@@ -236,8 +237,7 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
   await pairForm(page, b)
-  await page.getByTestId('home').waitFor()
-  await startDraft(page)
+  await page.getByTestId('empty-session').waitFor()
   await connectedTo(page, new URL(b.url).host)
   // Two connections, but only A has a row. Don't label a single host.
   assert.equal(await page.getByTestId('row-daemon').count(), 0)
@@ -403,20 +403,17 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await activeB.click()
   await userMessage(page, 'TO_B_FROM_A').waitFor()
 
-  // Home leaves the remote chat without closing it; the next session belongs to A.
+  // New leaves the remote chat without closing it; the next session belongs to A.
   await page.getByTestId('header-menu').click()
   await page.getByTestId('header-menu-copy-cwd').waitFor()
   assert.equal(await page.getByTestId('header-menu-close').count(), 0)
   await page.keyboard.press('Escape')
-  await page.getByTestId('open-home').click()
-  await page.getByTestId('home').waitFor()
-  assert.equal(await input(page).count(), 0)
   await startDraft(page)
-  await waitBeforeDeadline(async () => await input(page).isEnabled() && (await page.locator('[data-testid="active-entry"][data-active="true"]').count()) === 0, 5000, 'workspace composer after Home')
-  await send(page, 'AFTER_GUEST_HOME')
-  await userMessage(page, 'AFTER_GUEST_HOME').waitFor()
-  const afterHome = await activeFile(page)
-  await page.getByTestId('history').locator(`[data-testid="active-entry"][title="${afterHome}"]`).waitFor()
+  await waitBeforeDeadline(async () => await input(page).isEnabled() && (await page.locator('[data-testid="active-entry"][data-active="true"]').count()) === 0, 5000, 'workspace composer after New')
+  await send(page, 'AFTER_GUEST_NEW')
+  await userMessage(page, 'AFTER_GUEST_NEW').waitFor()
+  const afterNew = await activeFile(page)
+  await page.getByTestId('history').locator(`[data-testid="active-entry"][title="${afterNew}"]`).waitFor()
 
   // A's earlier chat is now ordinary history, not a restored view.
   await page.getByTestId('history').locator(`[data-testid="session-entry"][title="${fileA}"]`).click()

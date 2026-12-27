@@ -93,9 +93,9 @@ func TestPluginWidgetRegistryOverWire(t *testing.T) {
 	writeExamplePlugin(t, dir)
 	path := filepath.Join(dir, "plugins", "example.lua")
 	const source = `return {id="example", description="Test", onLoad=function(m)
-		m.dashboard.register("one",{title="First",render=function() return {{kind="text",text="private card body"}} end})
-		m.dashboard.register("two",{title="Second",render=function() return {{kind="text",text="private card body"}} end})
-		m.sidebar.register("one",{title="Sidebar",render=function() return {} end})
+		m.sidebar.register("one",{title="First",render=function() return {{kind="text",text="private card body"}} end})
+		m.sidebar.register("two",{title="Second",render=function() return {} end})
+		m.summary.register("one",{title="Summary",render=function() return {} end})
 	end}`
 	require.NoError(t, os.WriteFile(path, []byte(source), 0600))
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
@@ -119,13 +119,12 @@ func TestPluginWidgetRegistryOverWire(t *testing.T) {
 		}
 		require.That(t, len(changes) == 1 && (changes[0].Widgets != nil) == changed, changes)
 		require.That(t, !changed || slices.Equal(changes[0].Widgets, want), changes)
-		require.That(t, len(dashboardEvents(b)) == 0)
 		b.events = nil
 	}
 	want := []proto.PluginWidget{
-		{Kind: "card", ID: "example.one", Title: "First"},
-		{Kind: "card", ID: "example.two", Title: "Second"},
-		{Kind: "sidebar", ID: "example.one", Title: "Sidebar"},
+		{Kind: "sidebar", ID: "example.one", Title: "First"},
+		{Kind: "sidebar", ID: "example.two", Title: "Second"},
+		{Kind: "summary", ID: "example.one", Title: "Summary"},
 	}
 	a.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "example", Enabled: true}, nil)
 	check(want, true)

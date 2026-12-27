@@ -21,10 +21,6 @@ const site = browserFixture(() => {
   mkdirSync(alphaDir, { recursive: true })
 })
 
-// These flows use the sidebar from Home or choose New session themselves.
-// Avoid a throwaway draft (including a drawer open/close on phones).
-const openSidebar = (viewport, opts) => site.open(viewport, { home: true, ...opts })
-
 const viewed = '[data-testid="active-entry"][data-active="true"]'
 const selectedProject = page => page.getByTestId('project-button').getAttribute('data-project')
 const projectRow = (page, name) => page.getByTestId('project-row').filter({ has: page.getByText(name, { exact: true }) })
@@ -104,9 +100,13 @@ async function waitLabel(page, name) {
 }
 
 async function openProjects(page) {
-  if (!(await page.getByTestId('composer-input').isVisible())) await startDraft(page)
   const top = () => page.getByTestId('sidebar-list').evaluate(el => el.getBoundingClientRect().top)
   const before = await top()
+  // On phones /project opens the drawer; close it to reach the composer first.
+  if (await page.locator('aside[aria-hidden="false"]').count()) {
+    await page.keyboard.press('Escape')
+    await page.getByTestId('show-sidebar').waitFor()
+  }
   await send(page, '/project')
   await page.getByTestId('project-list').waitFor()
   assert.equal(await page.getByTestId('group-status').count(), 0)
@@ -133,16 +133,15 @@ async function pinProject(page, pinned) {
 }
 
 async function checkProjectRow(page) {
-  const [daemon, collapse, search, add, home, picker] = await Promise.all(
-    ['daemon-button', 'hide-sidebar', 'open-resume', 'new-session', 'open-home', 'project-button']
+  const [daemon, collapse, search, add, picker] = await Promise.all(
+    ['daemon-button', 'hide-sidebar', 'open-resume', 'new-session', 'project-button']
       .map(id => page.getByTestId(id).boundingBox()))
   const middle = r => r.y + r.height / 2
   assert.ok([daemon, collapse].every(r => Math.abs(middle(r) - middle(search)) <= 1))
   assert.ok(daemon.x + daemon.width <= search.x && search.x + search.width <= collapse.x)
-  assert.ok(add.y >= search.y + search.height && home.y >= add.y + add.height)
+  assert.ok(add.y >= search.y + search.height)
   assert.ok(add.width >= daemon.width + search.width)
-  assert.equal(home.width, add.width)
-  assert.ok(picker.y >= home.y + home.height && picker.x > home.x + home.width / 2)
+  assert.ok(picker.y >= add.y + add.height && picker.x > add.x + add.width / 2)
 }
 
 async function checkGroupMenu(page, current) {
@@ -216,7 +215,7 @@ async function ensureProjects(page, select) {
 
 test('projects, Idle threads and the working sweep', async t => {
   // A legacy placement preference must not add a sidebar panel.
-  const { context, page, errors } = await openSidebar(undefined, { prefs: { todosPosition: 'sidebar' } })
+  const { context, page, errors } = await site.open(undefined, { prefs: { todosPosition: 'sidebar' } })
   t.after(() => context.close())
   await ensureProjects(page)
 
@@ -392,7 +391,6 @@ test('projects, Idle threads and the working sweep', async t => {
   const idleBg = await page.getByTestId('new-session').evaluate((el) => getComputedStyle(el).backgroundColor)
   assert.equal(idleBg, 'rgba(0, 0, 0, 0)')
   assert.ok(await page.getByTestId('new-session').evaluate(el =>
-    el.nextElementSibling.matches('[data-testid="open-home"]') &&
     getComputedStyle(el.parentElement).backgroundColor === 'rgba(0, 0, 0, 0)'))
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'true')
@@ -431,13 +429,12 @@ test('projects, Idle threads and the working sweep', async t => {
   await leftActive.getByTestId('active-entry').click()
   await done.waitFor({ state: 'detached', timeout: 5000 })
   await page.getByTestId('transcript').getByText('SLOW_DONE').waitFor({ timeout: 10000 })
-  // The only hover action is the saved session's menu. Home leaves it in history.
+  // The only hover action is the saved session's menu. New leaves it in history.
   await leftActive.hover()
   await leftActive.getByTestId('history-more').waitFor()
   assert.equal(await leftActive.getByTestId('active-close').count(), 0)
   await shot(page, 'sidebar-desktop-session-actions')
-  await page.getByTestId('open-home').click()
-  await page.getByTestId('home').waitFor()
+  await startDraft(page)
   assert.equal(await page.locator(viewed).count(), 0)
   await leftActive.or(leftRow).locator('.mg-sidebar-entry').click()
   await leftActive.locator(viewed).waitFor({ timeout: 5000 })
@@ -462,7 +459,7 @@ test('projects, Idle threads and the working sweep', async t => {
 test('group by project reveals hover actions and retargets an unsent draft', async t => {
   const { observeSubmissions } = await import('./helpers.mjs')
   const { calls, onSocket } = observeSubmissions()
-  const { context, page, errors } = await openSidebar(undefined, { onSocket })
+  const { context, page, errors } = await site.open(undefined, { onSocket })
   t.after(() => context.close())
   await ensureProjects(page, 'proj')
   const byId = id => page.getByTestId(id)
@@ -494,7 +491,7 @@ test('group by project reveals hover actions and retargets an unsent draft', asy
     await label.hover()
   }
   await byId('new-session').click()
-  assert.equal(await byId('header-project').getAttribute('title'), projDir)
+  assert.equal(await byId('empty-session').locator('bdi').getAttribute('title'), projDir)
   const add = byId('projects-add')
   await checkHover(byId('projects-label'), add)
   assert.equal(await add.locator('svg path[d="M18 14v8M14 18h8"]').count(), 1)
@@ -510,7 +507,7 @@ test('group by project reveals hover actions and retargets an unsent draft', asy
   assert.deepEqual(await plus.locator('svg path').evaluateAll(paths => paths.map(p => p.getAttribute('d'))), ['M12 5v14', 'M5 12h14'])
   await plus.click()
   await waitLabel(page, 'alpha')
-  assert.equal(await byId('header-project').getAttribute('title'), alphaDir)
+  assert.equal(await byId('empty-session').locator('bdi').getAttribute('title'), alphaDir)
   assert.equal((await byId('draft-project').innerText()).trim(), 'alpha')
   assert.equal(await input.inputValue(), 'keep this unsent draft')
   assert.equal(await page.getByRole('dialog').count(), 0)
@@ -584,7 +581,7 @@ test('two pages choose projects independently', async t => {
 })
 
 test('dark theme and the phone drawer', async () => {
-  const dark = await openSidebar({ width: 1440, height: 900 }, { colorScheme: 'dark' })
+  const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await dark.page.getByTestId('sidebar').waitFor()
   await dark.page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
   assert.equal(await dark.page.evaluate(() => document.documentElement.dataset.palette), 'dark')
@@ -594,7 +591,7 @@ test('dark theme and the phone drawer', async () => {
   assert.deepEqual(dark.errors, [])
   await dark.context.close()
 
-  const { context, page, errors } = await openSidebar({ width: 390, height: 844 })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
   await openDrawer(page)
   await checkGroupMenu(page, 'status')
   await page.getByTestId('group-status').click()
@@ -668,10 +665,7 @@ async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFoo
           f.result.hostname = 'build-server'
           f.result.pluginSidebar = [todoCard()]
           f.result.pluginWidgets = [{ id: 'todo.tasks', kind: 'sidebar', title: 'Todo' }]
-          if (quota) {
-            f.result.pluginWidgets.push({ id: 'quota', kind: 'meter', title: 'QUOTA' })
-            f.result.pluginFooter = quota
-          }
+          if (quota) f.result.pluginFooter = quota
           if (modules) {
             f.result.pluginWidgets.push({ id: 'notes.build', kind: 'sidebar', title: 'Build' })
             f.result.pluginSidebar.push({ id: 'notes.build', title: 'Build', text: 'Ready', blocks: [{ kind: 'text', text: 'Ready' }] })
@@ -681,7 +675,7 @@ async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFoo
       },
     }
   }
-  return openSidebar(viewport, { colorScheme, locale, hasTouch: viewport.width < 768, prefs: sidebarWidth && { sidebarWidth }, errors, routeRPC })
+  return site.open(viewport, { colorScheme, locale, hasTouch: viewport.width < 768, prefs: sidebarWidth && { sidebarWidth }, errors, routeRPC })
 }
 
 async function checkProjectAlignment(page) {
@@ -713,7 +707,6 @@ async function checkProjectAlignment(page) {
         search: middle(box('open-resume')) - middle(top),
         dot: box('daemon-dot').left - label.x,
         plus: box('new-session', ' svg').x - label.x,
-        home: box('open-home', ' svg').x - label.x,
         gear: box('open-settings', ' svg').x - label.x,
         tasks: box('plugin-todo.tasks-label').x - label.x,
         footer: rect(footer).left - box('recent-heading').left,
@@ -1239,7 +1232,7 @@ async function checkActiveRow(li, state) {
 }
 
 test("another project's session stays in Idle with its project's name; the menu never overlaps it", async () => {
-  const { context, page, errors } = await openSidebar()
+  const { context, page, errors } = await site.open()
   await ensureProjects(page, 'alpha')
   const file = await newSavedSession(page, 'elsewhere probe')
   await chooseProject(page, 'proj')
@@ -1302,7 +1295,7 @@ test("another project's session stays in Idle with its project's name; the menu 
 })
 
 test('reload restores only the current chat, with independent saved drafts and history order', async () => {
-  const { context, page, errors } = await openSidebar()
+  const { context, page, errors } = await site.open()
   await ensureProjects(page, 'proj')
   const files = []
   for (const name of ['oldest', 'middle', 'latest']) files.push(await newSavedSession(page, 'history ' + name))
@@ -1366,7 +1359,7 @@ async function checkSessionSpace(page) {
 }
 
 test('Idle previews five saved rows including visited ones and keeps expanded rows on resize; the sidebar restores the selection and tracks work', async t => {
-  const { context, page, errors } = await openSidebar()
+  const { context, page, errors } = await site.open()
   t.after(() => context.close())
   await ensureProjects(page, 'proj')
   // Fill a page so even a tall drawer must scroll, independent of earlier tests.
@@ -1435,8 +1428,7 @@ test('Idle previews five saved rows including visited ones and keeps expanded ro
   // Open a saved session in another project, independent of earlier tests.
   await chooseProject(page, 'alpha')
   const other = await newSavedSession(page, 'other project')
-  await page.getByTestId('open-home').click()
-  await page.getByTestId('home').waitFor()
+  await startDraft(page)
   await view(other)
   await chooseProject(page, 'proj')
   // Idle: no mark at all.

@@ -28,7 +28,7 @@ func TestToolViewInvalidDeclarations(t *testing.T) {
 		`"card":{"blocks":[{"kind":"list","each":"details.a","row":{"spans":"x"},"max_rows":65}]}`,
 		`"card":{"blocks":[{"kind":"list","each":"details.a","row":{"blocks":[{"kind":"list","each":".a","row":{"blocks":[{"kind":"list","each":".a","row":{"spans":"x"}}]}}]}}]}`,
 		`"card":{"blocks":[{"kind":"table"}]}`, `"card":{"blocks":[{"kind":"section","blocks":[]}]}`,
-		`"card":{"title":"x"},"usage":{"each":"details.items","index":".index","final":{"usage":[".usage"]}}`,
+		`"card":{"title":"x"},"usage":{"each":"details.items","index":".index","live":{"input":".i","output":".o","turns":".t"}}`,
 		`"card":{"title":"x"},"usage":{"each":"details.items","index":".index","batch":[".batch"],"live":{"input":".i","output":".o","turns":".t"}}`,
 		`"card":{"title":[` + strings.Repeat(`"x",`, 256) + `"x"]}`,
 	}
@@ -76,7 +76,7 @@ func TestToolViewRegistryAndFailure(t *testing.T) {
 		if r.Has("pi", item.ToolName) || r.Display("pi", item) != nil {
 			t.Fatal("empty registry")
 		}
-		if l, f := r.Usage("pi", item.ToolName, "id", nil); l != nil || f != nil {
+		if r.Usage("pi", item.ToolName, "id", nil) != nil {
 			t.Fatal("empty usage")
 		}
 	}
@@ -98,7 +98,7 @@ func TestToolViewRegistryAndFailure(t *testing.T) {
 	if d := r.Display("pi", item); d != nil {
 		t.Fatal("condition did not gate display")
 	}
-	if l, f := r.Usage("pi", item.ToolName, "call", item.Details); len(l)+len(f) != 0 {
+	if l := r.Usage("pi", item.ToolName, "call", item.Details); len(l) != 0 {
 		t.Fatal("condition did not gate usage")
 	}
 }

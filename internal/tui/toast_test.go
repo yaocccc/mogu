@@ -108,7 +108,7 @@ func TestToastSidebar(t *testing.T) {
 
 func TestToastHoverLifetime(t *testing.T) {
 	m, _ := inspectorFixture(t, 55, 24)
-	hideAllDashboardWidgets(m)
+
 	synctest.Test(t, func(t *testing.T) {
 		m.notice("Pause")
 		mustContain(t, m, "Pause")

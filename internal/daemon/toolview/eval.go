@@ -21,10 +21,9 @@ type driverTool struct {
 
 // Registry selects one declaration per kind, driver and tool.
 type Registry struct {
-	cards          map[driverTool]*Template
-	usage          map[driverTool]*Template
-	secret         [32]byte
-	usageRevisions map[string]string
+	cards  map[driverTool]*Template
+	usage  map[driverTool]*Template
+	secret [32]byte
 }
 
 func New(templates ...*Template) *Registry {
@@ -47,7 +46,6 @@ func New(templates ...*Template) *Registry {
 			}
 		}
 	}
-	r.usageRevisions = usageRevisions(r.usage)
 	return r
 }
 

@@ -1,15 +1,12 @@
 package tui
 
 import (
-	"cmp"
 	"reflect"
 	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -24,15 +21,6 @@ type usageTarget struct {
 	tabID  int
 	scope  string
 	footer *view.PluginFooter
-	meter  *render.DashboardMeter
-	offset int
-}
-
-func (t usageTarget) popover() string {
-	if t.footer != nil {
-		return t.footer.Popover
-	}
-	return t.meter.Card.Popover
 }
 
 type usageHoverState struct {
@@ -44,8 +32,7 @@ type usageHoverState struct {
 }
 
 func (m *Model) usageAt(x, y int) (usageTarget, bool) {
-	l, d := &m.lay, &m.dash
-	if y != m.height-1 && len(d.doc.Meters) == 0 {
+	if y != m.height-1 {
 		return usageTarget{}, false
 	}
 	if !m.pointerInteractive() || !m.pluginPointerActive() || m.cur == nil || m.footerVisible(m.cur) || m.sel.dragging {
@@ -55,28 +42,6 @@ func (m *Model) usageAt(x, y int) (usageTarget, bool) {
 	if m.usageRowAt(x, y) {
 		target.scope, target.footer = m.sidebarScope().key, m.pluginFooter()
 		return target, target.footer != nil
-	}
-	if s := m.side.tooltip; s != nil && s.contains(x, y) {
-		return usageTarget{}, false
-	}
-	x -= l.mainX
-	if len(d.doc.Meters) == 0 || d.data == nil || d.docTab != m.cur.id || !m.showDashboard(m.cur) ||
-		y < l.bodyTop || y >= l.bodyTop+l.bodyHeight-m.cur.askHeight || l.dashboardCovered(x, y) {
-		return usageTarget{}, false
-	}
-	target.offset = m.cur.dashOffset
-	y += target.offset - l.bodyTop
-	for i := range d.doc.Meters {
-		r := &d.doc.Meters[i]
-		if x < r.X || x >= r.X+r.Width || y < r.Y || y >= r.Y+r.Height {
-			continue
-		}
-		// The next frame may not yet have laid out a replacement snapshot.
-		if m.opts.Dashboard.Enabled(config.MeterPrefix+r.Card.ID) && m.registeredWidget("meter", r.Card.ID) &&
-			slices.ContainsFunc(d.data.PluginMeters, func(c view.PluginMeterCard) bool { return reflect.DeepEqual(c, r.Card) }) {
-			target.meter = r
-			return target, true
-		}
 	}
 	return usageTarget{}, false
 }
@@ -103,7 +68,7 @@ func (m *Model) trackUsageHover(x, y int) tea.Cmd {
 	h := &m.usageHover
 	// The default footer dismisses on leaving its row. Explicit hover
 	// popovers let the pointer enter the frame to scroll it.
-	if m.usageValid() && (h.pinned || h.box.contains(x, y) && h.target.popover() == "hover") {
+	if m.usageValid() && (h.pinned || h.box.contains(x, y) && h.target.footer.Popover == "hover") {
 		m.side.tooltip = nil
 		return nil
 	}
@@ -112,7 +77,7 @@ func (m *Model) trackUsageHover(x, y int) tea.Cmd {
 		return nil
 	}
 	m.closeUsage()
-	if !ok || target.popover() == "click" {
+	if !ok || target.footer.Popover == "click" {
 		return nil
 	}
 	h.on, h.target, h.x, h.y = true, target, x, y
@@ -170,61 +135,75 @@ func (m *Model) scrollUsagePopup(delta int) bool {
 	return true
 }
 
-// Prefer the larger free side of the group. On a very tall card, keep at
-// least the trigger row exposed so the same click can unpin it.
-func (m *Model) dashboardMeterPopup(r *render.DashboardMeter) (rows []string, x, y int, ok bool) {
-	h, l := &m.usageHover, &m.lay
-	bottom := l.bodyTop + l.bodyHeight - m.cur.askHeight
-	start := l.bodyTop + r.Y - h.target.offset
-	end := start + r.Height
-	if max(start-l.bodyTop, bottom-end) < 5 {
-		start, end = h.y, h.y+1
-	}
-	above, below := start-l.bodyTop, bottom-end
-	width := min(l.mainW, max(40, r.Width))
-	if width < 5 || max(above, below) < 5 {
-		return nil, 0, 0, false
-	}
-	c := r.Card
-	now := m.dash.meterTime
-	rows, h.top = render.PlanUsageFrameIn(m.tr(c.Title, cmp.Or(c.TitleZh, c.Title)), render.PluginMeters(c.Meters, now),
-		width, max(above, below), h.top, m.opts.Theme, render.PluginDetails(c.Details, now)...)
-	x = l.mainX + min(r.X, l.mainW-width)
-	y = render.Variant(above > below, start-len(rows), end)
-	return rows, x, y, len(rows) != 0
-}
-
 func (m *Model) overlayUsagePopup(rows []string) {
 	h := &m.usageHover
 	if !h.shown {
 		return
 	}
-	var box []string
-	var x, y int
-	var ok bool
-	if r := h.target.meter; r != nil {
-		if !m.usageValid() {
-			return
-		}
-		box, x, y, ok = m.dashboardMeterPopup(r)
-	} else {
-		box, y, ok = m.usagePopup()
-	}
+	box, y, ok := m.usagePopup()
 	if !ok {
 		m.closeUsage()
 		return
 	}
 	w := ansi.StringWidth(box[0])
-	if t := m.lay.toast; t.active && x < m.lay.mainX+t.x+t.w && x+w > m.lay.mainX+t.x && y < t.y+t.h && y+len(box) > t.y {
-		m.closeUsage()
-		return
+	h.box = popupGeom{y: y, w: w, h: len(box), active: true}
+	overlayAtWidth(rows, box, 0, y, m.width, w)
+}
+
+type sidebarMeterTick struct{ gen uint64 }
+
+// Refresh sidebar countdowns on the daemon minute without a faster animation timer.
+func (m *Model) sidebarMeterTick() tea.Cmd {
+	if m.meterTickPending || m.pluginConnection() == nil {
+		return nil
 	}
-	h.box = popupGeom{x: x, y: y, w: w, h: len(box), active: true}
-	if h.target.meter != nil {
-		// The same occlusion mask as the heatmap keeps underlying plugin
-		// buttons out of the last frame's hit tests.
-		m.lay.activityTip = h.box
-		m.lay.activityTip.x -= m.lay.mainX
+	tick := func(now time.Time) tea.Cmd {
+		m.meterTickPending = true
+		gen := m.generation
+		return tea.Tick(now.Truncate(time.Minute).Add(time.Minute).Sub(now), func(time.Time) tea.Msg { return sidebarMeterTick{gen} })
 	}
-	overlayAtWidth(rows, box, x, y, m.width, w)
+	counting := func(now time.Time, meters []view.PluginMeter, details []view.PluginFooterDetail) bool {
+		minute := now.Truncate(time.Minute).UnixMilli()
+		return slices.ContainsFunc(meters, func(v view.PluginMeter) bool { return v.ResetAt > minute }) ||
+			slices.ContainsFunc(details, func(v view.PluginFooterDetail) bool { return v.ResetAt > minute })
+	}
+	h := &m.usageHover
+	if f := h.target.footer; h.shown && f != nil {
+		now := time.Now().Add(m.sidebarScope().skew)
+		if counting(now, f.Meters, f.Details) {
+			return tick(now)
+		}
+	}
+	if m.lay.sideW > 0 {
+		ws := m.sidebarScope()
+		now := time.Now().Add(ws.skew)
+		if cardsCounting(m.visibleSidebarCards(ws.info.PluginSidebar), now) {
+			return tick(now)
+		}
+	}
+	return nil
+}
+
+func cardsCounting(cards []view.PluginCard, now time.Time) bool {
+	minute := now.Truncate(time.Minute).UnixMilli()
+	var counting func([]view.DisplayBlock) bool
+	counting = func(blocks []view.DisplayBlock) bool {
+		for _, b := range blocks {
+			if b.Kind == "meter" && b.ResetAt > minute || counting(b.Blocks) {
+				return true
+			}
+			for _, r := range b.Rows {
+				if counting(r.Blocks) {
+					return true
+				}
+			}
+			for _, tab := range b.Tabs {
+				if counting(tab.Blocks) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return slices.ContainsFunc(cards, func(c view.PluginCard) bool { return counting(c.Blocks) })
 }

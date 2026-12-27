@@ -58,7 +58,7 @@ bin/mogud doctor --json
 | `--auto-backends` | `true` | 当 `mogud.json` 省略 `backends` 时自动发现本机 Codex 和 Antigravity CLI 并扫描历史。 |
 | `--cwd` | daemon 启动目录 | 默认项目目录（`daemon.info` 中的 `defaultCwd`）。 |
 | `--idle-timeout` | `2h` | 覆盖 `mogud.json` 的 `idleTimeout`；`0` 同时禁用超时回收与超额回收。 |
-| `--no-plan-usage` | `false` | 禁止所有套餐额度轮询（含直订 `usage.plans` 触发的轮询），不读额度凭据与缓存，daemon 额度设置变为只读；账号元数据与客户端首页布局不受影响。 |
+| `--no-plan-usage` | `false` | 禁止所有套餐额度轮询（含直订 `usage.plans` 触发的轮询），不读额度凭据与缓存，daemon 额度设置变为只读；账号元数据不受影响。 |
 | `--state-dir` | `$MOGU_STATE_DIR`，否则 `~/.config/mogu` | 私有状态目录。 |
 | `--version` | | 打印项目版本与可用的构建修订号。 |
 | `--pair` | | 为**正在运行**的 daemon 配对设备（可配 `--public-url`、`--web-url`）；见[配对与远程访问](#配对与远程访问)。 |
@@ -259,7 +259,6 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 | `plugins/` | Daemon | `0700`；Lua 插件源码（`<id>.lua` 或 `<id>/init.lua`，`0600`）。 |
 | `plugins/config.json` | Daemon | `0600`，≤64 KiB；位于 `plugins/` 旁的共享插件私有配置。 |
 | `plugin-data/<id>.json` | Daemon | `0600`，位于 `plugin-data/`（`0700`）；daemon 管理的单插件状态（备份须保密）。 |
-| `dashboard/` | Daemon | 按历史来源隔离的活动快照与去重账本（含项目路径、模型与用量，不含对话原文）。 |
 | `context-v1.json` | Daemon | 正常停机时写入的 Codex 上下文占用缓存（最多 512 个线程）。 |
 | `cache/quota-v1/`、`cache/claude-quota-v1/` | Daemon | Pi 按账号的 24 小时套餐额度回退缓存（可自动重建）。 |
 | `tui.json`、`tui.json.lock` | 客户端 | TUI 偏好及保护偏好与凭据更新的共享锁。 |
@@ -268,13 +267,13 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
 - **无跨进程会话锁。** `daemon.lock` 只防两个 daemon 共用同一状态目录；切勿用其他 daemon 或独立原生 CLI 并发写同一会话。
-- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v11`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":11,"auth":2}`。
+- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v12`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":12,"auth":2}`。
 
 ## 套餐额度与账号
 
-套餐额度为内置功能且**默认关闭**。在 TUI（`/setting quota` 或 `Ctrl+S` → **额度**）或 Web（**设置 → 套餐额度**）开启总开关会写入 `mogud.json` 的 `planUsage` 并立即对所有客户端生效；来源开关同样作用于整个 daemon，而「首页显示额度」与排序仅保存在本机（`tui.json` 或浏览器存储），不影响轮询。
+套餐额度为内置功能且**默认关闭**。在 TUI（`/setting quota` 或 `Ctrl+S` → **额度**）或 Web（**设置 → 套餐额度**）开启总开关会写入 `mogud.json` 的 `planUsage` 并立即对所有客户端生效；来源开关同样作用于整个 daemon。
 
-- **轮询与 `--no-plan-usage`。** 仅打开设置或首页不会触发轮询。开启跟踪后，即使无客户端连接，`mogud` 也会按 `(instanceId, provider)` 分组每分钟轮询约一次（目录未知、为空或至少一项启用时）。直接订阅 `usage.plans` 的客户端会在总开关关闭时也轮询全部组；轮询共享，直订者离开后恢复按内置开关轮询。启动 `mogud --no-plan-usage` 可禁用两条路径、不读额度凭据与缓存，并使 daemon 额度设置变为只读。
+- **轮询与 `--no-plan-usage`。** 仅打开设置不会触发轮询。开启跟踪后，即使无客户端连接，`mogud` 也会按 `(instanceId, provider)` 分组每分钟轮询约一次（目录未知、为空或至少一项启用时）。直接订阅 `usage.plans` 的客户端会在总开关关闭时也轮询全部组；轮询共享，直订者离开后恢复按内置开关轮询。启动 `mogud --no-plan-usage` 可禁用两条路径、不读额度凭据与缓存，并使 daemon 额度设置变为只读。
 - **数据来源。** **Pi** 读取该实例 agent 目录中已配置的官方 OAuth 登录，经直连 HTTPS 查询 `chatgpt.com`（Codex）与 `api.anthropic.com`（Claude）（不走代理、不重定向、不刷新令牌；非公开接口随时可能失效），失败时回退至 24 小时缓存（`cache/quota-v1/`、`cache/claude-quota-v1/`）。**原生 Codex** 通过该实例 `CODEX_HOME` 的短命只读 App Server 调用 `account/rateLimits/read`（不启写者、不登录、不刷新令牌；由 Codex 访问 OpenAI；Mogu 不落盘缓存）。**Antigravity CLI** 使用该实例配置的可执行文件运行 `agy usage --json`（不启 ACP 写者、不进交互会话、不登录、不显式刷新令牌、不透传 ACP 启动参数，Mogu 也不落盘缓存），映射各模型分组中已启用的额度桶（`5h` 映射为 300 分钟，`weekly` 映射为 10,080 分钟；未知窗口保持时长 `0`；跳过已禁用或缺少有效剩余比例的桶，且绝不将 `remaining_amount` 误报为 AI 积分余额）。该查询依赖已有的 Antigravity CLI 账号登录（使用 `GEMINI_API_KEY` 认证或无分模型额度条的账号不可用）。由于 `agy usage` 不支持 `--gemini-dir` 或 `--app-data-dir`，且依赖宿主共享凭据存储（如系统钥匙串）且 JSON 输出不含账号身份，任何未解析到 daemon 默认目录 `~/.gemini/antigravity-cli` 的自定义 `root` 实例均会失败封闭而不执行 `agy`。命令失败、畸形或超限（>1 MiB）输出、存储归属校验失败及自定义根目录拒绝均会失败封闭，不暴露原始 stdout/stderr、凭据、账号身份或路径；因 Mogu 不落盘缓存，轮询失败时仅清空实时数值并保留已保存的来源开关，直至下次查询成功。来源按 `(instanceId, provider, item)` 区分（窗口长度以已知 `windowMinutes` 为准），上报不含凭据、用户名或账号 ID。
 - **账号元数据（`accounts.list`）。** 不受 `--no-plan-usage` 影响，仅在有订阅时读取。Pi 离线读取 `auth.json` 中的显式条目（提供方、`oauth`/`api_key` 及存有的用户名/邮箱，不解析令牌）；原生 Codex 调用 `account/read` 且不刷新令牌；Antigravity CLI 不上报账号元数据。用户名与邮箱对所有已认证客户端可见；密钥、令牌、账号 ID 与路径从不发送。
 
@@ -361,7 +360,7 @@ systemctl --user status mogud.service
 | 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
 | 后端（Pi / Codex / Antigravity CLI） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init / `agy acp` initialize），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
-| 客户端 | 匹配**协议 `11`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
+| 客户端 | 匹配**协议 `12`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |
 
 ## 已知限制

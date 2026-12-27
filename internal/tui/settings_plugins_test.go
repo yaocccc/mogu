@@ -10,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
@@ -113,7 +112,7 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY))
 	press(t, m, key('y'))
 	mustContain(t, m, "example", "静态 简介", "插件开关", "所有客户端", "暂无其他配置", "broken", "Sample")
-	mustNotContain(t, m, "Dashboard 仪表", "y 确认", "缺源")
+	mustNotContain(t, m, "y 确认", "缺源")
 	noQueuedRequest(t, d)
 	_, detail := m.renderPopup(p, 70, 16)
 	require.That(t, detail.h == g.h && detail.w == g.w && detail.optionLeft == g.optionRight+3, detail, g)
@@ -150,9 +149,8 @@ func TestSettingPluginColumns(t *testing.T) {
 		m, d := wideFixture(t)
 		m.setLanguage(lang)
 		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
-			{Kind: "card", ID: "todo.tasks", Title: "Todo"},
 			{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"},
-			{Kind: "meter", ID: "deploy", Title: "Deploy"},
+			{Kind: "sidebar", ID: "deploy.jobs", Title: "Deploy"},
 		}})
 		d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) {
 			return proto.PluginList{Plugins: []proto.PluginInfo{
@@ -193,7 +191,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			}
 			require.That(t, !strings.Contains(middle, "notes") && !strings.Contains(middle, "jobs"), lang, size, middle)
 			preview := column(before, x, list.w)
-			require.That(t, strings.Contains(preview, "Todo notes") && !strings.Contains(preview, "▎") && strings.Contains(preview, m.tr("Dashboard", "首页")) && strings.Contains(preview, m.tr("Sidebar", "侧栏")), lang, size, preview)
+			require.That(t, strings.Contains(preview, "Todo notes") && !strings.Contains(preview, "▎") && strings.Contains(preview, m.tr("Sidebar", "侧栏")), lang, size, preview)
 			// Neither the divider nor the description is part of the switch.
 			drain(t, m, m.popupClick(p, list, x-1, list.optionY))
 			drain(t, m, m.popupClick(p, list, x, list.optionY+len(list.pluginRows)+1))
@@ -203,7 +201,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			noQueuedRequest(t, d)
 			after, moved := render()
 			preview = column(after, x, list.w)
-			require.That(t, moved.optionRight == list.optionRight && strings.Contains(preview, "Deploy jobs") && strings.Contains(preview, m.tr("Dashboard", "首页")) && !strings.Contains(preview, "Todo notes"), lang, size, preview)
+			require.That(t, moved.optionRight == list.optionRight && strings.Contains(preview, "Deploy jobs") && strings.Contains(preview, m.tr("Sidebar", "侧栏")) && !strings.Contains(preview, "Todo notes"), lang, size, preview)
 			press(t, m, key(tea.KeyEnter))
 			editing, detail := render()
 			require.That(t, detail.w == list.w && detail.h == list.h && detail.optionLeft == x && detail.rows == 2, lang, size, list, detail)
@@ -263,7 +261,7 @@ func TestSettingPluginFailureAndLateReplies(t *testing.T) {
 	drain(t, m, m.update(wireMsg{gen: gen, Message: client.Message{Frame: proto.Frame{Event: proto.EventPluginsChanged}}}))
 	press(t, m, key('y'))
 	mustContain(t, m, "Disconnected")
-	mustNotContain(t, m, "first", "Todos position", "Dashboard · QUOTA")
+	mustNotContain(t, m, "first", "Todos position")
 	noQueuedRequest(t, d)
 }
 
@@ -274,7 +272,7 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	mustContain(t, m, "未发现插件", "plugins/")
-	mustNotContain(t, m, "Todos 显示位置", "Dashboard 仪表", "quota")
+	mustNotContain(t, m, "Todos 显示位置", "quota")
 	require.That(t, len(m.top().options) == 1, m.top().options)
 	var list proto.PluginList
 	for i := range 12 {
@@ -310,10 +308,9 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 func TestSettingPluginDetailsFollowID(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
-		{Kind: "meter", ID: "deploy", Title: "Deploy"},
-		{Kind: "meter", ID: "build", Title: "Build"},
+		{Kind: "sidebar", ID: "deploy.jobs", Title: "Deploy"},
+		{Kind: "sidebar", ID: "build.jobs", Title: "Build"},
 	}})
-	m.opts.Dashboard = config.DashboardLayout(nil).Normalized()
 	deploy := proto.PluginInfo{ID: "deploy", Name: "Deploy", Available: true, Active: true}
 	build := proto.PluginInfo{ID: "build", Name: "Build", Available: true, Active: true, Enabled: true}
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{deploy}}
@@ -321,9 +318,9 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "deploy", "未启用", "仅本机 TUI", "首页 · Deploy", "隐藏")
+	mustContain(t, m, "deploy", "未启用", "仅本机 TUI", "侧栏", "隐藏")
 	mustNotContain(t, m, "Todos 显示位置")
-	require.That(t, !m.opts.Dashboard.Enabled("meter:deploy") && m.opts.Dashboard.Enabled("meter:build"))
+	require.That(t, slices.Equal(m.opts.HiddenPluginSidebar, []string{"deploy.jobs"}))
 	noQueuedRequest(t, d)
 
 	// An insertion before the current plugin must not change the editor target.
@@ -336,8 +333,8 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	o, _ := m.top().chosen()
 	require.That(t, o.value == "lua/deploy", o)
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "build", "首页 · Build", "隐藏")
-	require.That(t, !m.opts.Dashboard.Enabled("meter:build") && !m.opts.Dashboard.Enabled("meter:deploy"))
+	mustContain(t, m, "build", "侧栏", "隐藏")
+	require.That(t, slices.Equal(m.opts.HiddenPluginSidebar, []string{"deploy.jobs", "build.jobs"}))
 	press(t, m, key(tea.KeyUp))
 	mustContain(t, m, "停用", "所有客户端")
 	catalog.Plugins = []proto.PluginInfo{deploy}

@@ -122,7 +122,7 @@ func TestNamedTailLargeAndIndependent(t *testing.T) {
 				t.Fatal("unselected data")
 			}
 		}
-		if l, _ := r.Usage("pi", "audit", "id", item.Details); len(l) != 2 || l[0].Turns != 4 {
+		if l := r.Usage("pi", "audit", "id", item.Details); len(l) != 2 || l[0].Turns != 4 {
 			t.Fatal(l)
 		}
 	}
@@ -191,7 +191,7 @@ func TestIndependentWinners(t *testing.T) {
 			t.Fatal("wrong card winner")
 		}
 		inspect(t, r, "pi", item, row.Action)
-		l, _ := r.Usage("pi", "audit", "id", item.Details)
+		l := r.Usage("pi", "audit", "id", item.Details)
 		if len(l) != 1 || l[0].Turns != 3 {
 			t.Fatal("coupled declarations")
 		}
@@ -212,7 +212,9 @@ func TestNamedStructuralOverflowKeepsReadableRows(t *testing.T) {
 
 func TestStandaloneInvalidProjections(t *testing.T) {
 	for _, raw := range []string{
-		`"each":"details.items","index":".index","final":{"usage":[".usage"]}`,
+		`"each":"details.items","index":".index"`,
+		`"each":"details.items","index":".index","final":{"when":{"path":".done","eq":true},"usage":".usage"}`,
+		`"each":"details.items","index":".index","live":{"input":".i","output":".o","turns":".t"},"final":{"when":{"path":".done","eq":true},"usage":".usage"}`,
 		`"each":"details.items","index":".index","batch":[".batch"],"live":{"input":".i","output":".o","turns":".t"}`,
 		`"each":"details.items","index":".index","card":{"title":"x"},"live":{"input":".i","output":".o","turns":".t"}`,
 	} {

@@ -42,7 +42,7 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 	}
 	mustContain(t, m, "Appearance", "Theme", "Language", "English")
 	press(t, m, key(tea.KeyUp))
-	mustContain(t, m, "Dashboard", "Browse color palettes")
+	mustContain(t, m, "Quota", "Browse color palettes")
 	press(t, m, key(tea.KeyDown))
 	got := config.LoadLanguage()
 	require.That(t, got == i18n.English, "not saved", got)

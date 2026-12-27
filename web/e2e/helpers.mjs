@@ -239,7 +239,7 @@ export async function pairedInto(page, url) {
     const target = header?.getAttribute('aria-description')?.split(' · ', 1)[0]
     return header?.getAttribute('data-state') === 'open' && (target?.endsWith(` (${where})`) || target?.endsWith(` ${where}`))
   }, where, { timeout: 15000 })
-  await page.getByTestId('home').or(page.getByTestId('composer-input')).waitFor({ timeout: 15000 })
+  await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
 }
 
 /** Exercise sidebar navigation on both layouts. */
@@ -253,13 +253,8 @@ export async function sidebarAction(page, id) {
 
 export async function startDraft(page) {
   await sidebarAction(page, 'new-session')
+  await page.getByTestId('draft-project').waitFor()
   await page.getByTestId('composer-input').waitFor()
-}
-
-export async function showHome(page) {
-  await sidebarAction(page, 'open-home')
-  await page.getByTestId('home').waitFor()
-  assert.equal(await page.getByTestId('composer-input').count(), 0)
 }
 
 /**
@@ -268,7 +263,7 @@ export async function showHome(page) {
  * code. The page then enters the daemon by itself. Pairings are always kept
  * in the context (localStorage), so other pages connect without pairing.
  */
-export async function pairPage(page, base, daemon = { url: env.url, socket: env.socket }, home = false) {
+export async function pairPage(page, base, daemon = { url: env.url, socket: env.socket }) {
   const link = await pairingLink(base, daemon)
   await page.goto(link.href)
   await page.getByTestId('daemon-pair').waitFor({ timeout: 15000 })
@@ -276,7 +271,6 @@ export async function pairPage(page, base, daemon = { url: env.url, socket: env.
   const check = (await page.getByTestId('pair-check').innerText({ timeout: 15000 })).trim()
   await control('/pairing/approve', link.windowId ? { check, windowId: link.windowId } : { check }, daemon.socket)
   await pairedInto(page, daemon.url)
-  if (!home && await page.getByTestId('home').isVisible()) await startDraft(page)
 }
 
 /**
@@ -385,9 +379,8 @@ async function openPage(context, base, opts) {
   if (opts.paired) {
     await page.goto(base)
     await pairedInto(page, opts.paired.url)
-    if (!opts.home && await page.getByTestId('home').isVisible()) await startDraft(page)
   } else {
-    await pairPage(page, base, undefined, opts.home)
+    await pairPage(page, base)
   }
   return { context, page, errors }
 }
@@ -465,7 +458,7 @@ export async function sendSettled(page, text) {
 /** newLiveSession sends a first turn in a new session and returns its handle, as seen by the wire client. */
 export async function newLiveSession(page, wire) {
   const known = new Set((await wire.call('sessions.live', {})).sessions.map((s) => s.session))
-  await page.getByTestId('empty-session').waitFor()
+  await page.getByTestId('draft-project').waitFor()
   await sendSettled(page, 'hi')
   let handle = ''
   for (let i = 0; i < 50 && !handle; i++) {
@@ -552,7 +545,7 @@ export async function closeSettings(page) {
  * the dialog; every choice is saved at once.
  */
 export async function pickAppearance(page, choose) {
-  if (await page.getByTestId('home').isVisible()) await sidebarAction(page, 'open-settings')
+  if (await page.getByTestId('draft-project').isVisible()) await sidebarAction(page, 'open-settings')
   else await send(page, '/setting')
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('theme-grid').waitFor({ timeout: 5000 })

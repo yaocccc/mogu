@@ -53,7 +53,7 @@ type vm struct {
 	meta           Info // public metadata from the exact source this VM loaded
 	scriptHash     [sha256.Size]byte
 	groupHash      [sha256.Size]byte
-	renderers      [cardAreas][]renderer
+	renderers      []renderer
 	summaries      []summaryRegistration
 	toolViews      []ToolView
 	noToolViews    bool // plugins/config.json group sets "toolViews": false

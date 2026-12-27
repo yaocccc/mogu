@@ -15,6 +15,7 @@ vi.mock('@/stores/sessions', async () => {
   return {
     activeTab: ref({ id: 't', cwd: '/checkout/topic', projectCwd: '/p', phase: 'ready' }),
     tabProjectCwd: (tab: { projectCwd: string }) => tab.projectCwd,
+    isDraft: () => false,
     resubscribe: vi.fn(),
     tabTitle: () => 'Same title',
   }

@@ -1,7 +1,7 @@
 -- All clients of this daemon share the list. Do not put secrets in tasks.
 -- Install as plugins/todo.lua, then enable "todo" in /setting plugins.
--- In /setting plugins → todo each client chooses Dashboard and sidebar visibility.
--- Optional daemon-wide registrations in plugins/config.json: {"todo":{"dashboard":true,"sidebar":true}}
+-- In /setting plugins → todo each client chooses sidebar visibility.
+-- Optional daemon-wide registration in plugins/config.json: {"todo":{"sidebar":true}}
 
 local MAX_TASKS, MAX_BYTES, MAX_ID = 8, 180, 999999999
 
@@ -118,16 +118,10 @@ local function clear(m, ctx)
   ctx:notify(mode == "done" and "Completed tasks cleared" or "List cleared")
 end
 
-local function render(m, sidebar)
+local function render(m)
   local tasks = read(m).tasks
   if #tasks == 0 then
-    if sidebar then return {} end
-    return {
-      {kind = "text", spans = {
-        {text = "No tasks. Add one with "}, {text = "/todo <task>", code = true}, {text = "."}
-      }},
-      {kind = "list", key = "tasks", rows = {}}
-    }
+    return {}
   end
 
   local rows = {}
@@ -135,7 +129,7 @@ local function render(m, sidebar)
     local key = tostring(task.id)
     local span = {text = task.text}
     if task.done then
-      span.tone, span.strike = sidebar and "dim" or "muted", not sidebar
+      span.tone = "dim"
     end
     rows[i] = {
       key = key, checked = task.done or false, spans = {span},
@@ -153,8 +147,8 @@ return {
   id = "todo",
   name = "Todo",
   version = "0.7.1",
-  description = "Share tasks across sessions. Add with /todo. Click to strike through a completed task or reopen it. Delete one task at the end of its row. /todo_clear done clears completed tasks and /todo_clear clears all.",
-  descriptionZh = "跨会话共享任务清单。用 /todo 添加，点击完成并划掉任务，再点恢复。点行尾叉号删除单项，/todo_clear done 清理已完成项，/todo_clear 清空全部。",
+  description = "Share tasks across sessions. Add with /todo. Click to complete or reopen a task. Delete one task at the end of its row. /todo_clear done clears completed tasks and /todo_clear clears all.",
+  descriptionZh = "跨会话共享任务清单。用 /todo 添加，点击完成任务，再点恢复。点行尾叉号删除单项，/todo_clear done 清理已完成项，/todo_clear 清空全部。",
   onLoad = function(m)
     read(m)
     m.command("todo", function(ctx) add(m, ctx) end)
@@ -162,11 +156,8 @@ return {
     m.action("complete", function(ctx) set_done(m, ctx, true) end)
     m.action("reopen", function(ctx) set_done(m, ctx, false) end)
     m.action("remove", function(ctx) remove(m, ctx) end)
-    if m.config.dashboard ~= false then
-      m.dashboard.register("tasks", {title = "TODO", render = function() return render(m, false) end})
-    end
     if m.config.sidebar ~= false then
-      m.sidebar.register("tasks", {title = "TODO", render = function() return render(m, true) end})
+      m.sidebar.register("tasks", {title = "TODO", render = function() return render(m) end})
     end
   end,
 }

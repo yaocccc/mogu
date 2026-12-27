@@ -12,8 +12,7 @@
 // (central keymap, key dispatch, send) · commands.go (slash commands) ·
 // completion.go (slash and @file completion) · popup.go (modal layer) ·
 // dialogs.go (extension dialogs) ·
-// footer.go (model panel: models, thinking, Fastmode) · dashboard.go (the
-// Home dashboard and Dashboard settings) · fast.go (route
+// footer.go (model panel: models, thinking, Fastmode) · fast.go (route
 // Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·
 // settings.go (/setting) · language.go (per-Model UI language) ·
 // sidebar.go, sidebar_tooltip.go, sidebar_footer.go (sidebar glue) · git.go (branch
@@ -45,10 +44,7 @@ type Options struct {
 	Keys      config.Bindings
 	// Notice is shown as a warning once the TUI starts (e.g. a bad tui.json).
 	Notice string
-	// Dashboard and DashboardWelcome are the Home view's widget
-	// layout and welcome text (tui.json); nil means the defaults.
-	Dashboard        config.DashboardLayout
-	DashboardWelcome *string
+
 	// HiddenPluginSidebar holds this client's hidden sidebar card IDs.
 	HiddenPluginSidebar []string
 	SidebarByProject    bool
@@ -90,10 +86,10 @@ type Model struct {
 
 	tree, treeCreate *draftTree // current draft action and outstanding daemon write
 	// pluginNames also reserves removed names until the connection changes.
-	pluginNames            map[string]pluginAlias
-	pluginSeq              uint64             // latest one-shot view request, never replayed
-	pluginActions          map[pluginRow]bool // in-flight controls share the row lock
-	pluginHome, pluginSide pluginSurface
+	pluginNames   map[string]pluginAlias
+	pluginSeq     uint64             // latest one-shot view request, never replayed
+	pluginActions map[pluginRow]bool // in-flight controls share the row lock
+	pluginSide    pluginSurface
 
 	// Summaries are sidebar cards only, never part of transcript reattachment.
 	summaries []*tab
@@ -144,14 +140,13 @@ type Model struct {
 	pointerShape string
 	quitting     bool
 
-	sideHidden bool // user collapsed the sidebar on wide screens
-	sideFocus  bool // keyboard focus is in the sidebar
-	choice     int
-	side       sideState
-	git        gitState
-	usageHover usageHoverState
-	// dash is the dashboard feed, header Git status and layout (dashboard.go).
-	dash dashState
+	sideHidden       bool // user collapsed the sidebar on wide screens
+	sideFocus        bool // keyboard focus is in the sidebar
+	choice           int
+	side             sideState
+	git              gitState
+	usageHover       usageHoverState
+	meterTickPending bool
 	// themePreview is the open theme page while it previews palettes.
 	themePreview *themePage
 	// inspector is the open tool details pane.
@@ -195,7 +190,6 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
 		retry: 250 * time.Millisecond,
 	}
-	m.opts.Dashboard = m.opts.Dashboard.Normalized()
 	m.opts.Theme.Language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
 	m.setInfo(info)
 	m.rememberDaemon(c)
@@ -204,7 +198,6 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.watches = make(map[string]*daemonWatch)
 	m.startDial, m.startKey, m.startURL = dial, m.daemonKey(), m.daemonURL
 	m.cur = m.addTab(opts.Cwd) // the startup draft
-	m.cur.home = true
 	if opts.Notice != "" {
 		m.warn(opts.Notice)
 	}
@@ -283,9 +276,6 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
 		return true, frameEvery
 	}
-	if m.dashboardPulsing() {
-		return true, frameEvery
-	}
 	if waitingTimer || m.toast.remaining == 0 && m.toastActive(now) {
 		return true, 500 * time.Millisecond
 	}
@@ -302,7 +292,7 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 			return true, 500 * time.Millisecond
 		}
 	}
-	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 {
 		return true, frameEvery
 	}
 	if d := t.deferred; d != nil && !d.due.IsZero() {
@@ -320,7 +310,7 @@ func (m *Model) ensureTick() tea.Cmd {
 	}
 	msg, every := m.nextTick(time.Now())
 	if every == 0 {
-		return m.dashboardMeterTick()
+		return m.sidebarMeterTick()
 	}
 	m.ticking = true
 	return tea.Tick(every, func(time.Time) tea.Msg { return msg })
@@ -334,9 +324,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.ensureTick()
 	}
 	cmd := m.update(msg)
-	// The dashboard subscription follows what is on screen after every
-	// message (dashboard.go); tests drive m.update and reconcile explicitly.
-	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.updatePointer())
+	return m, tea.Batch(cmd, m.ensureHeaderGit(), m.ensureTick(), m.updatePointer())
 }
 
 // update handles one message, then loads what an open model panel lacks.
@@ -370,9 +358,9 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 	case namedRefresh:
 		return m.refreshNamed(v)
-	case dashboardMeterTick:
+	case sidebarMeterTick:
 		if v.gen == m.generation {
-			m.dash.meterTickPending = false
+			m.meterTickPending = false
 		}
 	case *pendingDelete:
 		p := m.findPopup("undoDelete")

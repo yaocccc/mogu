@@ -1030,7 +1030,8 @@ describe('routed operation recovery', () => {
       if (mode === 'disconnect') env.connection.disconnect()
       else {
         await startTestDaemon(env.connection, env.sock, {}, 'ws://127.0.0.1:8766/ws')
-        expect(env.store.sessions.tabs).toEqual([])
+        expect(env.store.sessions.tabs).toEqual([env.store.sharedDraft.value])
+        expect(env.store.sharedDraft.value).toMatchObject({ draft: '' })
       }
       expect(await env.sent).toBe(false)
       await startTestDaemon(env.connection, env.sock)
@@ -1888,7 +1889,7 @@ describe('routed operation recovery', () => {
     const { store, reply, pending } = await setup({}, true)
     expect(pending(Methods.OperationsGet)?.params).toEqual({operationId: 'op'})
     await reply(Methods.OperationsGet, {...receipt, state: 'completed'})
-    expect(store.activeTab.value).toBeNull()
+    expect(store.sharedDraft.value).toMatchObject({ draft: '' })
     expect(store.tabByLogicalId('gone')).toBeUndefined()
     expect(store.tabByLogicalId('pending')?.draft).toBe('later')
     expect(pending(Methods.SessionOpen)).toBeUndefined()

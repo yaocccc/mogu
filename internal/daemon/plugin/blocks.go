@@ -57,14 +57,13 @@ type tab struct {
 	Blocks []block `json:"blocks"`
 }
 
-const container = cardAreas // read-only modal or inspector
 const maxOpenBytes = 256 << 10
 
 func parseOpen(value lua.LValue) (string, error) {
 	if !blockTree(value, maxOpenBytes) {
 		return "", errBlocks
 	}
-	p := blockParser{area: container}
+	p := blockParser{container: true}
 	t := p.object(value, "kind", "title", "blocks")
 	kind := p.str(t, "kind", 16, true)
 	title := p.str(t, "title", 256, true)
@@ -89,28 +88,28 @@ func parseOpen(value lua.LValue) (string, error) {
 // A parser handles just one contribution. Validation is sticky: never publish
 // a prefix or report the offending plugin value in diagnostics.
 type blockParser struct {
-	area      int
-	vm        *vm // nil for read-only containers
+	container bool
+	vm        *vm // only sidebar cards have a VM and action bindings
 	card      Card
 	prev, out snapshot
 	bad       bool
 	lines     []string
 }
 
-func (v *vm) renderCard(r renderer, area int, prev, out snapshot) (Card, error) {
+func (v *vm) renderCard(r renderer, prev, out snapshot) (Card, error) {
 	if v.call(r.fn, 1) != nil {
 		return Card{}, errors.New("card render failed")
 	}
 	value := v.L.Get(-1)
 	v.L.Pop(1)
-	p := blockParser{area: area, vm: v, card: Card{ID: r.id, Title: r.title}, prev: prev, out: out}
+	p := blockParser{vm: v, card: Card{ID: r.id, Title: r.title}, prev: prev, out: out}
 	blocks, err := p.parse(value)
 	p.card.Blocks = blocks
 	return p.card, err
 }
 
 func (p *blockParser) cardLine(text string) {
-	if p.area != container {
+	if !p.container {
 		p.lines = append(p.lines, text)
 	}
 }
@@ -119,7 +118,7 @@ func (p *blockParser) cardLine(text string) {
 // reserve a final ellipsis when the rich card would overflow.
 func (p *blockParser) fallback() string {
 	text := strings.Join(p.lines, "\n")
-	if p.area != sidebar || len(text) <= 512 && strings.Count(text, "\n") < 4 {
+	if p.vm == nil || len(text) <= 512 && strings.Count(text, "\n") < 4 {
 		return text
 	}
 	const suffix = "\n…"
@@ -141,10 +140,10 @@ func (p *blockParser) parse(value lua.LValue) (string, error) {
 	// the duplicated fallback. Eight 180-byte Todo tasks of '&' alone
 	// expand to 8640 bytes before IDs, styling and fallback text.
 	inputLimit, encodedLimit := 16<<10, 24<<10
-	switch p.area {
-	case sidebar:
+	switch {
+	case p.vm != nil:
 		inputLimit, encodedLimit = 8<<10, 16<<10
-	case container:
+	case p.container:
 		inputLimit, encodedLimit = maxOpenBytes, maxOpenBytes
 	}
 	if !blockTree(value, inputLimit) {
@@ -158,7 +157,7 @@ func (p *blockParser) parse(value lua.LValue) (string, error) {
 		return "", nil
 	}
 	body, err := json.Marshal(blocks)
-	if p.area != container {
+	if !p.container {
 		p.card.Text = p.fallback()
 		if strings.TrimSpace(p.card.Text) == "" {
 			return "", errBlocks
@@ -320,14 +319,14 @@ func (p *blockParser) blocks(raw lua.LValue, parent string, depth int) []block {
 			b.Rows = p.rows(t.RawGetString("rows"), path, depth)
 		case "table":
 			fields = append(fields, "table")
-			p.require(p.area != sidebar)
+			p.require(p.vm == nil)
 			if b.Label != "" {
 				p.cardLine(b.Label)
 			}
 			b.Table = p.matrix(t.RawGetString("table"))
 		case "tabs":
 			fields = append(fields, "tabs")
-			p.require(p.area == container)
+			p.require(p.container)
 			b.Tabs = p.tabs(t.RawGetString("tabs"), path, depth)
 		case "meter":
 			fields = append(fields, "percent", "resetAt", "on")
@@ -354,9 +353,9 @@ const maxDisplayTime = 253402300799999 // last Unix millisecond of year 9999
 
 func (p *blockParser) leaf(t *lua.LTable, b *block) {
 	limit := 2048
-	if p.area == sidebar {
+	if p.vm != nil {
 		limit = 512
-	} else if p.area == container {
+	} else if p.container {
 		limit = 64 << 10
 	}
 	b.Action = p.primary(t, b.Label)
@@ -368,7 +367,7 @@ func (p *blockParser) leaf(t *lua.LTable, b *block) {
 		}
 	}
 	text, spans, ok := readInline(t, limit, true)
-	p.require(ok && strings.TrimSpace(text) != "" && (p.area != sidebar || strings.Count(text, "\n") <= 3))
+	p.require(ok && strings.TrimSpace(text) != "" && (p.vm == nil || strings.Count(text, "\n") <= 3))
 	if b.Kind == "markdown" && t.RawGetString("text") != lua.LNil {
 		text, spans, ok = inlineMarkdown(text, b.Tone)
 		p.require(ok && strings.TrimSpace(text) != "")

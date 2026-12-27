@@ -18,9 +18,8 @@ import (
 // Only these test entry points assemble native fixtures. Match exact packages,
 // not trees: new backend subpackages are private to the backend layer by default.
 var fixtureImports = map[string][]string{
-	"internal/daemon/native_assembly_test.go":           {"pi", "pi/activity", "pi/runtime", "pi/session"},
-	"internal/daemon/wire_assembly_test.go":             {"pi", "codex"},
-	"internal/daemon/session/activity_assembly_test.go": {"pi/activity", "codex/activity"},
+	"internal/daemon/native_assembly_test.go": {"pi", "pi/runtime", "pi/session"},
+	"internal/daemon/wire_assembly_test.go":   {"pi", "codex"},
 }
 
 func isTestSource(path string) bool {
@@ -161,10 +160,9 @@ func TestBackendBoundaryGuard(t *testing.T) {
 		{"internal/daemon/other.go", "import alias `" + daemonPath + "backend/codex`", "backend/codex"},
 		{"internal/daemon/native_assembly_test.go", imp("backend/pi/session"), ""},
 		{"internal/daemon/wire_assembly_test.go", imp("backend/codex"), ""},
-		{"internal/daemon/session/activity_assembly_test.go", imp("backend/codex/activity"), ""},
 		{"internal/daemon/native_assembly_test.go", imp("backend/pi/extra"), "backend/pi/extra"},
 		{"internal/daemon/wire_assembly_test.go", imp("backend/future"), "backend/future"},
-		{"internal/daemon/session/activity_assembly_test.go", imp("backend/pi"), "backend/pi"},
+		{"internal/daemon/session/identity_test.go", imp("backend/pi"), "backend/pi"},
 		{"cmd/mogud/testdata/native-wire.go", imp("backend/codex"), "backend/codex"},
 		{"internal/tui/ui_test.go", `const name = "pi"`, ""},
 		{"internal/tui/ui.go", "import alias `example.org/google/pi` // codex", ""},

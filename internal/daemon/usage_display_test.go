@@ -24,10 +24,9 @@ func TestQuotaDisplayWeekly(t *testing.T) {
 		{Label: "Model", Percent: 10, Tone: "danger"},
 		{Label: "Empty", Percent: 0, Tone: "danger"},
 	}
-	footer, card := quotaDisplay(plans)
-	if !reflect.DeepEqual(footer, &view.PluginFooter{Title: "QUOTA", Meters: meters}) ||
-		!reflect.DeepEqual(card, &view.PluginMeterCard{ID: "quota", Title: "QUOTA", Popover: "hover", Meters: meters}) {
-		t.Fatalf("weekly meters: footer=%+v card=%+v", footer, card)
+	footer := quotaDisplay(plans)
+	if !reflect.DeepEqual(footer, &view.PluginFooter{Title: "QUOTA", Meters: meters}) {
+		t.Fatalf("weekly meters: footer=%+v", footer)
 	}
 }
 
@@ -50,10 +49,9 @@ func TestQuotaDisplayDetails(t *testing.T) {
 		{Label: "other · Daily", Value: "51%"},
 		{Label: "other · Other credits", Value: "∞"},
 	}
-	footer, card := quotaDisplay(plans)
-	if !reflect.DeepEqual(footer, &view.PluginFooter{Title: "QUOTA", Meters: meters, Details: details}) ||
-		!reflect.DeepEqual(card, &view.PluginMeterCard{ID: "quota", Title: "QUOTA", Popover: "hover", Meters: meters, Details: details}) {
-		t.Fatalf("mixed plans: footer=%+v card=%+v", footer, card)
+	footer := quotaDisplay(plans)
+	if !reflect.DeepEqual(footer, &view.PluginFooter{Title: "QUOTA", Meters: meters, Details: details}) {
+		t.Fatalf("mixed plans: footer=%+v", footer)
 	}
 	if plans[0].Label != "Codex 5h" || *plans[0].RemainingPercent != 9.8 || plans[6].Label != "Weekly" {
 		t.Fatalf("display changed original plans: %+v", plans)
@@ -61,7 +59,7 @@ func TestQuotaDisplayDetails(t *testing.T) {
 }
 
 func TestQuotaDisplayOnlyCredits(t *testing.T) {
-	footer, card := quotaDisplay([]view.PlanQuota{
+	footer := quotaDisplay([]view.PlanQuota{
 		{InstanceID: "work", Label: "Balance", Credits: new(1.25)},
 		{InstanceID: "work", Label: "Extra", Credits: new(1.75), ResetAt: 1234},
 		{InstanceID: "missing", Label: "Missing credits"},
@@ -69,8 +67,8 @@ func TestQuotaDisplayOnlyCredits(t *testing.T) {
 	want := &view.PluginFooter{Title: "QUOTA", Meters: []view.PluginMeter{}, Details: []view.PluginFooterDetail{
 		{Label: "Balance", Value: "1"}, {Label: "Extra", Value: "2", ResetAt: 1234},
 	}}
-	if !reflect.DeepEqual(footer, want) || card != nil {
-		t.Fatalf("credits require an empty meters array and no Dashboard card: footer=%+v card=%+v", footer, card)
+	if !reflect.DeepEqual(footer, want) {
+		t.Fatalf("credits require an empty meters array: footer=%+v", footer)
 	}
 }
 
@@ -83,20 +81,15 @@ func TestQuotaDisplayOverflow(t *testing.T) {
 	plans[8].ResetAt = 1234
 	plans[128].InstanceID = "b" // Even an instance beyond both lists disambiguates labels.
 	plans = append([]view.PlanQuota{{InstanceID: "a", Label: "Daily", WindowMinutes: 1440, RemainingPercent: new(40.0)}}, plans...)
-	footer, card := quotaDisplay(plans)
-	if footer == nil || card == nil || len(footer.Meters) != 8 || len(card.Meters) != 64 ||
-		len(footer.Details) != 64 || len(card.Details) != 64 {
-		t.Fatalf("expected 8/64 meters and 64 details each: footer=%+v card=%+v", footer, card)
+	footer := quotaDisplay(plans)
+	if footer == nil || len(footer.Meters) != 8 || len(footer.Details) != 64 {
+		t.Fatalf("expected 8 meters and 64 details: footer=%+v", footer)
 	}
 	ninth := view.PluginFooterDetail{Label: "a · Week 9", Value: "25%", Tone: "warning", ResetAt: 1234,
 		Spans: []view.PluginSpan{{Text: "25%", Bold: true, Tone: "warning"}}}
 	if footer.Meters[7].Label != "a · Week 8" || footer.Details[0].Label != "a · Daily" ||
 		!reflect.DeepEqual(footer.Details[1], ninth) || footer.Details[63].Label != "a · Week 71" {
 		t.Fatalf("footer overflow: %+v", footer)
-	}
-	if card.Meters[8].Percent != 24.5 || card.Meters[63].Label != "a · Week 64" || card.Details[0].Label != "a · Daily" ||
-		card.Details[1].Label != "a · Week 65" || card.Details[63].Label != "a · Week 127" {
-		t.Fatalf("Dashboard overflow: %+v", card)
 	}
 }
 
@@ -116,8 +109,8 @@ func TestQuotaDisplayInvisible(t *testing.T) {
 		{Label: "Too many digits", Credits: new(math.MaxFloat64)},
 	}
 	for _, plans := range [][]view.PlanQuota{nil, invalid} {
-		if footer, card := quotaDisplay(plans); footer != nil || card != nil {
-			t.Fatalf("no visible quota: footer=%+v card=%+v", footer, card)
+		if footer := quotaDisplay(plans); footer != nil {
+			t.Fatalf("no visible quota: footer=%+v", footer)
 		}
 	}
 }
@@ -125,7 +118,7 @@ func TestQuotaDisplayInvisible(t *testing.T) {
 func TestQuotaDisplayTextAndResetLimits(t *testing.T) {
 	label := strings.Repeat("周", 42) + "7d"
 	short := strings.Repeat("周", 5) + "!"
-	footer, card := quotaDisplay([]view.PlanQuota{
+	footer := quotaDisplay([]view.PlanQuota{
 		{InstanceID: "work", Label: label, Short: short, WindowMinutes: 10080, RemainingPercent: new(80.0), ResetAt: 1<<53 - 1},
 		{InstanceID: "bad\tname", Label: "Unsafe", Credits: new(1.0)},
 		{InstanceID: "work", Label: "Long short", Short: short + "!", WindowMinutes: 10080, RemainingPercent: new(60.0), ResetAt: 1 << 53},
@@ -136,13 +129,12 @@ func TestQuotaDisplayTextAndResetLimits(t *testing.T) {
 		{Label: "Long short", Percent: 60},
 		{Label: "Control", Percent: 50},
 	}
-	if footer == nil || card == nil || !reflect.DeepEqual(footer.Meters, meters) || !reflect.DeepEqual(card.Meters, meters) ||
-		len(footer.Details) != 0 || len(card.Details) != 0 {
-		t.Fatalf("unsafe metadata or missing valid rows: footer=%+v card=%+v", footer, card)
+	if footer == nil || !reflect.DeepEqual(footer.Meters, meters) || len(footer.Details) != 0 {
+		t.Fatalf("unsafe metadata or missing valid rows: footer=%+v", footer)
 	}
 
 	// An omitted instance ID cannot serve as the fallback for a long label.
-	footer, _ = quotaDisplay([]view.PlanQuota{
+	footer = quotaDisplay([]view.PlanQuota{
 		{Label: label, Credits: new(1.0)},
 		{InstanceID: "work", Label: "Credits", Credits: new(2.0)},
 	})
