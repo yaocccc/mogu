@@ -83,13 +83,6 @@ type retryBackoff struct {
 	retry <-chan time.Time
 }
 
-func (b *retryBackoff) retryChan() <-chan time.Time {
-	if b == nil {
-		return nil
-	}
-	return b.retry
-}
-
 func (b *retryBackoff) backoff(base, limit time.Duration) {
 	b.delay = min(max(base, b.delay*2), limit)
 	b.retry = time.After(b.delay)
@@ -99,7 +92,7 @@ func (b *retryBackoff) backoff(base, limit time.Duration) {
 // entry, before a readback can publish or defer the same operation again.
 type terminalDebt struct {
 	writes map[string]terminalWrite
-	retryBackoff
+	retry  <-chan time.Time
 }
 
 func (d *terminalDebt) pending(id string, kind terminalKind) bool {
