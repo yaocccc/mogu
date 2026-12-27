@@ -43,6 +43,7 @@ type Store struct {
 }
 type Logical struct {
 	ID, RawCWD, CWD, Name, ParentID string
+	DelegatedBy                     string // independent of native fork ancestry
 	Hidden                          bool
 	Created, Activity               int64
 	ProjectCWD                      string // empty for imported native sessions
@@ -250,7 +251,7 @@ func validate(instance string, m driver.Metadata) error {
 
 // A single NUL cannot be a valid raw CWD. It records a known empty CWD
 // without treating discarded or ambiguous legacy empty text as evidence.
-const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),hidden,created,activity`
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),coalesce(delegated_by,''),hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -300,7 +301,7 @@ func scanNativeRef(r row) (ref NativeRef, err error) {
 }
 
 func logicalDest(v *Logical) []any {
-	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.Hidden, &v.Created, &v.Activity}
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.DelegatedBy, &v.Hidden, &v.Created, &v.Activity}
 }
 
 func logical(r row) (v Logical, err error) {
@@ -321,6 +322,15 @@ func get(ctx context.Context, q reader, id string) (Logical, error) {
 	return logical(q.QueryRowContext(ctx, logicalByID, id))
 }
 func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.rd, id) }
+
+// A discarded draft is retained for its receipts but is no longer a session.
+const delegationSession = restorable + ` AND (state='visible' OR EXISTS(
+	SELECT 1 FROM operations WHERE logical_id=sessions.logical_id AND ` + pendingCreate + `))`
+
+// Subagents includes archived children, but not forks or permanently deleted sessions.
+func (s *Store) Subagents(ctx context.Context, parent string) ([]Logical, error) {
+	return selectLogicalRows(ctx, s.rd, 0, `delegated_by=? AND `+delegationSession, parent, -1, 0)
+}
 
 // GetSession loads a persistent logical session together with its optional
 // native reference in one read. Missing logical rows return sql.ErrNoRows;
