@@ -485,6 +485,9 @@ func (b *binding) StopOperation(ctx context.Context, operation, turn string) err
 			}
 			b.mu.Unlock()
 			_, e := b.c.Call(ctx, "turn/interrupt", map[string]any{"threadId": b.src.Key.ID, "turnId": id}, &struct{}{})
+			if errors.Is(e, rpc.ErrUnknown) {
+				return errors.Join(driver.ErrDeliveryUnknown, e)
+			}
 			var rejected *rpc.RemoteError
 			if operation != "" && errors.As(e, &rejected) && rejected.Code == -32602 {
 				return driver.ErrBusy

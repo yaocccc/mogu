@@ -198,17 +198,17 @@ func (b *binding) Stop(ctx context.Context) error {
 	for _, end := range ends {
 		b.endedDialog(end)
 	}
-	_, err := rpcAbort().Write(ctx, b.c)
-	if err == nil {
-		s.Lock()
-		for nativeID, id := range aborted {
-			if s.ambiguous[nativeID] == id {
-				delete(s.ambiguous, nativeID)
-			}
-		}
-		s.Unlock()
+	if _, err := rpcAbort().Write(ctx, b.c); err != nil {
+		return errors.Join(actionWriteError(err), ctx.Err())
 	}
-	return safeBindingError(err)
+	s.Lock()
+	for nativeID, id := range aborted {
+		if s.ambiguous[nativeID] == id {
+			delete(s.ambiguous, nativeID)
+		}
+	}
+	s.Unlock()
+	return nil
 }
 func (b *binding) Close() error {
 	b.once.Do(func() {

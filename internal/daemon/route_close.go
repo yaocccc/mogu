@@ -67,7 +67,9 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 		}
 	}
 	if ref.BindingEpoch == nil && ref.Operation == "" && compact == nil {
-		h.routes.stopOperation = primary
+		if primary != "" {
+			h.routes.stopOperation = primary
+		}
 		return nil
 	}
 	return func() (execution.StopTarget, error) {
@@ -113,6 +115,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	if r.sending != nil {
 		ready = r.sending.admitted
 	}
+	prior := r.stopOperation
 	check := h.stopGuard(w, f.ref)
 	r.stopping = true
 	h.publish()
@@ -133,8 +136,9 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 			// While Stop is pending, r.stopping holds wakes without discarding them.
 			if e == nil {
 				h.stopDelegateWakes()
-			}
-			if !errors.Is(e, context.DeadlineExceeded) && !errors.Is(e, context.Canceled) {
+				r.stopOperation = ""
+			} else if !errors.Is(e, driver.ErrDeliveryUnknown) && r.stopOperation != prior {
+				// Rejecting a retry cannot disprove an earlier, unanswered Stop.
 				r.stopOperation = ""
 			}
 			r.stopping = false

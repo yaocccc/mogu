@@ -25,6 +25,7 @@ type controlDriver struct {
 	admittedOnce      sync.Once
 	releaseOnce       sync.Once
 	compactErr        error
+	stopErr           error
 	openCalls         atomic.Int32
 	compactCalls      atomic.Int32
 	commandsCalls     atomic.Int32
@@ -94,6 +95,9 @@ func (b *controlBinding) CompactWritten(ctx context.Context, _ string, written c
 
 func (b *controlBinding) Stop(ctx context.Context) error {
 	b.d.stopCalls.Add(1)
+	if b.d.stopErr != nil {
+		return b.d.stopErr
+	}
 	b.d.releaseCompact()
 	return b.Binding.Stop(ctx)
 }
@@ -128,6 +132,24 @@ func drainControlIdle(t *testing.T, h *handle) {
 	for h.routes.control.phase != controlIdle || h.routes.stopping {
 		nextCodexPost(t, h)()
 	}
+}
+
+func TestStopUnknownBeforeInterruptedEnd(t *testing.T) {
+	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), stopErr: driver.ErrDeliveryUnknown}
+	f := newCatalogActor(t, d)
+	h := f.h
+	op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{ID: "parent", LogicalID: h.logicalID, Route: "route", Intent: "next"}, []byte("once"))
+	require.NoError(t, err)
+	op, err = h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "send_attempting", "", "")
+	require.NoError(t, err)
+	op, err = h.s.index.AdvanceOperation(t.Context(), op.ID, op.State, "accepted", "turn", "")
+	require.NoError(t, err)
+	h.routes.turns = map[string][]catalog.Operation{"turn": {op}}
+	h.abortRouteWriter(f.p, sessionCall{ref: proto.SessionRef{Operation: op.ID}})
+	drainControlIdle(t, h)
+	require.That(t, d.stopCalls.Load() == 1 && !h.wakeStopped(1), "uncertain abort alone fenced wakes")
+	h.finishRouteOps("turn", driver.TurnInterrupted)
+	require.That(t, h.wakeStopped(1), "confirmed interruption lost after missing reply")
 }
 
 func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {

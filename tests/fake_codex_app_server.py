@@ -856,6 +856,9 @@ def handle(frame):
         return
     if m == 'turn/interrupt' and turn.get('status') == 'inProgress' and p['turnId'] == turn['id']:
         count('turn/interrupt', tid, turn['id'])
+        if conf.get('lostInterruptAck'):
+            finish(t, turn, 'interrupted')
+            os._exit(0)
         if n := conf.get('preAckProgress'):
             live_progress(t, turn, n, True)
         ack(i)

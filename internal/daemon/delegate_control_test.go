@@ -166,26 +166,42 @@ func TestDelegateWorktreeRestart(t *testing.T) {
 }
 
 func TestDelegateStopParent(t *testing.T) {
-	testDelegateStop(t, false)
+	testDelegateStop(t, "ack")
 }
 
 func TestDelegateStopMissingAck(t *testing.T) {
 	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
-	testDelegateStop(t, true)
+	testDelegateStop(t, "timeout")
 }
 
-func testDelegateStop(t *testing.T, missingAck bool) {
+func TestDelegateStopRejectedRetry(t *testing.T) {
+	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
+	testDelegateStop(t, "retry")
+}
+
+func testDelegateStop(t *testing.T, mode string) {
 	e := newDelegateControl(t, false)
 	op, child, d := e.start(t, "late")
+	if mode == "retry" {
+		writeJSON(t, filepath.Join(e.root, "malformed-abort"), true)
+	}
 	abort := e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent, Operation: "initial"})
 	err := e.w.wait(abort, nil)
-	require.That(t, (err != nil) == missingAck, err)
-	if missingAck {
+	require.That(t, (err == nil) == (mode == "ack"), err)
+	aborts := 1
+	if mode != "ack" {
 		require.That(t, e.op("initial").State == "accepted", "settled before idle proof")
+		if mode == "retry" {
+			waitFixtureMarker(t, 3*time.Second, "first stop awaiting idle proof", e.root, "abort-idle-probed")
+			writeJSON(t, filepath.Join(e.root, "reject-abort"), true)
+			retry := e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent})
+			require.That(t, e.w.wait(retry, nil) != nil, "retry should be rejected")
+			aborts++
+		}
 		writeJSON(t, filepath.Join(e.root, "allow-abort-idle"), true)
 	}
 	stopped := e.await(t, "initial", "failed")
-	require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == 1, stopped)
+	require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == aborts, stopped)
 	require.That(t, e.op(op.OperationID).State == "accepted" && e.w.snapshot(child).Meta.Busy, "parent stop affected child")
 	edgeAnswer(e.w, child, d)
 	e.await(t, op.OperationID, "completed")

@@ -807,6 +807,9 @@ try:
             if ABORT_BARRIER:
                 abort_settled.set()
             emit({'type': 'agent_settled', 'aborted': True})
+            if (ROOT / 'malformed-abort').exists():
+                emit({'type': 'response', 'command': typ, 'id': c['id']})  # No success verdict.
+                continue
             if ABORT_BARRIER:
                 # Keep serving get_state while withholding the abort ACK.
                 def abort_ack(request=c['id']):
