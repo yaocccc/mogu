@@ -29,6 +29,7 @@ type binding struct {
 	events        chan driver.Event
 	emitMu        sync.Mutex
 	seq           uint64
+	detached      chan struct{} // stop actor delivery before draining matched replies
 	closingCh     chan struct{}
 	eventsDrained chan struct{}
 	pumpDone      chan struct{}
@@ -60,6 +61,7 @@ func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSe
 		sessionID:     sessionID,
 		config:        cfg,
 		events:        make(chan driver.Event, 256),
+		detached:      make(chan struct{}),
 		closingCh:     make(chan struct{}),
 		eventsDrained: make(chan struct{}),
 		dialogs:       map[string]*pendingDialog{},
@@ -195,21 +197,20 @@ func (b *binding) waitHandledCtx(ctx context.Context, target uint64) error {
 		b.mu.Unlock()
 		select {
 		case <-ch:
+			continue
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-b.eventsDrained:
-			// A failed connection can discard queued events. The final
-			// markHandled may also have raced this wakeup, so recheck.
-			b.mu.Lock()
-			handled := b.handledSeq
-			b.mu.Unlock()
-			if handled < target {
-				return driver.ErrClosed
-			}
-			return nil
 		case <-b.closingCh:
+		}
+		// Either shutdown signal can race the final markHandled.
+		b.mu.Lock()
+		handled := b.handledSeq
+		b.mu.Unlock()
+		if handled < target {
 			return driver.ErrClosed
 		}
+		return nil
 	}
 }
 
@@ -225,6 +226,8 @@ func (b *binding) emit(ev driver.Event) bool {
 	b.emitMu.Lock()
 	defer b.emitMu.Unlock()
 	select {
+	case <-b.detached:
+		return false
 	case <-b.closingCh:
 		return false
 	default:
@@ -235,6 +238,8 @@ func (b *binding) emit(ev driver.Event) bool {
 	select {
 	case b.events <- ev:
 		return true
+	case <-b.detached:
+		return false
 	case <-b.closingCh:
 		return false
 	}
@@ -645,6 +650,10 @@ func (b *binding) resolveOverlapLocked(id uint64) {
 	default:
 		return
 	}
+	b.clearOverlapLocked(id)
+}
+
+func (b *binding) clearOverlapLocked(id uint64) {
 	b.overlap = nil
 	if b.stopTarget == id {
 		b.opCancelled = false
@@ -655,8 +664,13 @@ func (b *binding) resolveOverlapLocked(id uint64) {
 func (b *binding) finishActiveOp(op string, rpc *promptState) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// A write failure, close or process exit can bypass the ordered marker.
-	b.resolveOverlapLocked(rpc.id)
+	// During shutdown the drain may have stopped short of the handoff.
+	// Never promote the successor while a primary batch is still in flight.
+	if b.closed && b.overlap != nil && b.proj.rpc == rpc {
+		b.clearOverlapLocked(rpc.id)
+	} else {
+		b.resolveOverlapLocked(rpc.id)
+	}
 	if b.proj.op == op && (b.proj.rpc == rpc || rpc.id == 0) {
 		rpc.emitted = b.proj.emitted
 		b.proj = turnProjector{}
@@ -971,10 +985,23 @@ func (b *binding) Close() error {
 	b.closeOnce.Do(func() {
 		b.mu.Lock()
 		b.closed = true
+		close(b.detached) // release blocked emits even if the actor has gone away
+		// Drain already matched replies, including a handoff still queued
+		// between the two prompts. Never wait for a new reply on close.
+		var through uint64
+		if p := b.proj.rpc; p != nil && p.id != 0 {
+			b.c.mu.Lock()
+			if b.c.pending[p.id] == nil || b.overlap != nil && b.c.pending[b.overlap.rpc.id] == nil {
+				through = b.c.recvSeq
+			}
+			b.c.mu.Unlock()
+		}
 		b.mu.Unlock()
-
-		// Close closingCh first so pumpLoop and any blocked emit() exit
-		// immediately instead of deadlocking when b.events is full.
+		if through != 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+			_ = b.waitHandledCtx(ctx, through)
+			cancel()
+		}
 		close(b.closingCh)
 
 		b.cancelDialogsForOp("", false)

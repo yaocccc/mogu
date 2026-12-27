@@ -462,7 +462,7 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 
 // Do not wait for the reply observer to cancel a stale dialog. Remember
 // the first valid request and compare it with the reply fence at settlement.
-func (b *binding) admitDialogLocked(frameSeq, seq uint64) bool {
+func (b *binding) recordDialogLocked(frameSeq, seq uint64) bool {
 	p := b.proj.rpc
 	if p == nil || p.id == 0 || frameSeq <= p.frameSeq || seq == 0 {
 		return false
@@ -470,7 +470,12 @@ func (b *binding) admitDialogLocked(frameSeq, seq uint64) bool {
 	if p.firstDialog == 0 {
 		p.firstDialog = seq
 	}
-	return b.promptActiveLocked(b.proj.op, b.promptID) && len(b.dialogs) < maxLiveDialogs
+	return true
+}
+
+func (b *binding) admitDialogLocked(frameSeq, seq uint64) bool {
+	return b.recordDialogLocked(frameSeq, seq) &&
+		b.promptActiveLocked(b.proj.op, b.promptID) && len(b.dialogs) < maxLiveDialogs
 }
 
 func (b *binding) handleReverseRequest(ev rpcEvent) {
@@ -579,11 +584,18 @@ func (b *binding) handleReverseRequest(ev rpcEvent) {
 		optMap[unique] = opt.OptionID
 		labels = append(labels, unique)
 	}
+	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
 	if !allowOnceIncluded {
+		// A valid permission is execution evidence even when none of its
+		// choices can be offered. Never select a persistent option.
+		if !malformed && len(p.Options) != 0 && itemID != "" {
+			b.mu.Lock()
+			b.recordDialogLocked(ev.FrameSeq, ev.Seq)
+			b.mu.Unlock()
+		}
 		cancelNow()
 		return
 	}
-	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
 	canApproveOnce := allowOnceCount == 1 && !truncated && !malformed && itemID != ""
 	if !canApproveOnce {
 		allowOnceID = ""

@@ -75,6 +75,76 @@ func TestDialogFenceExecutionEvidence(t *testing.T) {
 	}
 }
 
+func TestUnanswerablePermissionFence(t *testing.T) {
+	const always = `[{"kind":"allow_always","optionId":"yes"},{"kind":"reject_always","optionId":"no"}]`
+	for _, tc := range []struct {
+		name    string
+		options string
+		want    driver.Delivery
+	}{
+		{"before", always, driver.Rejected},
+		{"during", always, driver.Unknown},
+		{"queued", always, driver.Unknown},
+		{"after", always, driver.Rejected},
+		{"foreign", always, driver.Rejected},
+		{"reject_only", `[{"kind":"reject_once","optionId":"no"}]`, driver.Unknown},
+		{"duplicate", `[{"kind":"allow_once","optionId":"x"},{"kind":"allow_always","optionId":"x"}]`, driver.Rejected},
+		{"empty", `[]`, driver.Rejected},
+		{"unknown_kind", `[{"kind":"other","optionId":"x"}]`, driver.Rejected},
+		{"missing_tool", always, driver.Rejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, b, reader, writer := newPipeBinding(t, fenceConfig, false)
+			b.pumpDone = make(chan struct{})
+			defer close(b.closingCh)
+			frame := []byte(`{"jsonrpc":"2.0","id":"srv","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"tool"},"options":` + tc.options + `}}`)
+			switch tc.name {
+			case "foreign":
+				frame = bytes.Replace(frame, []byte(`"sessionId":"s"`), []byte(`"sessionId":"other"`), 1)
+			case "missing_tool":
+				frame = bytes.Replace(frame, []byte(`"toolCallId":"tool"`), nil, 1)
+			case "before":
+				require.NoError(t, c.handleFrame(frame))
+			}
+			sub, err := b.StartRequest(t.Context(), driver.Input{Text: "prompt"}, nil)
+			require.NoError(t, err)
+			if tc.name == "after" {
+				// Keep the observer behind a non-evidentiary event until the
+				// post-reply request has been handled.
+				require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","method":"ignored"}`)))
+			} else if tc.name != "before" {
+				require.NoError(t, c.handleFrame(frame))
+				if tc.name != "queued" {
+					// Check the automatic response while the prompt is still live.
+					ev := c.dequeueLocked()
+					b.handleRPCEvent(ev)
+					b.markHandled(ev.Seq)
+					require.That(t, len(c.requests) == 0 && len(b.dialogs) == 0 && len(b.events) == 0, "permission became interactive")
+				}
+			}
+			require.NoError(t, c.handleFrame([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602}}`)))
+			if tc.name == "after" {
+				require.NoError(t, c.handleFrame(frame))
+				b.handleRPCEvent(c.dequeueLocked())
+				b.handleRPCEvent(c.dequeueLocked())
+				b.markHandled(c.recvSeq)
+			}
+			pumpProjection(b)
+			out := <-sub.Done
+			require.NoError(t, writer.Close())
+			wire, err := io.ReadAll(reader)
+			require.NoError(t, err)
+			require.That(t, bytes.Count(wire, []byte{'\n'}) == 2 && bytes.Count(wire, []byte(`"id":"srv"`)) == 1, string(wire))
+			require.That(t, bytes.Count(wire, []byte(`"outcome":"cancelled"`)) == 1 && !bytes.Contains(wire, []byte("selected")), string(wire))
+			require.That(t, len(c.requests) == 0 && len(b.dialogs) == 0 && len(b.events) == 1 && (<-b.events).Kind == driver.BindingExited, "unexpected dialog or orphaned request")
+			require.That(t, out.State == tc.want && isPreExecRemoteError(out.Err), out)
+			if tc.want == driver.Unknown {
+				require.That(t, out.Reason == "rpc_error" && errors.Is(out.Err, driver.ErrDeliveryUnknown), out)
+			}
+		})
+	}
+}
+
 func TestDialogFenceTurnEnd(t *testing.T) {
 	for name, frame := range map[string]string{"permission": fencePermission, "elicitation": fenceElicitation} {
 		t.Run(name, func(t *testing.T) {
