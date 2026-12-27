@@ -101,12 +101,8 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 			v, err := run(ctx, in)
 			if err != nil {
 				// Don't leak native diagnostics, launch arguments or private paths.
-				reason := "subagent request failed; check the target and delivery status before retrying"
-				if e := wireErr(routeError(err)); e.Reason != "" {
-					reason = e.Reason
-				} else if e.Code == proto.CodeBusy {
-					reason = "writer_busy"
-				}
+				const fallback = "subagent request failed; check the target and delivery status before retrying"
+				reason := routeReason(routeError(err), fallback)
 				if op, ok := v.(proto.OperationStatus); ok {
 					return mcp.Result{}, fmt.Errorf("%s: logicalId=%s operationId=%s check delivery status; do not resend", reason, op.LogicalID, op.OperationID)
 				}
