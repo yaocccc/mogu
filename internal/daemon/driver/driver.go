@@ -176,6 +176,21 @@ const (
 	Handled Disposition = "handled" // completed without a turn
 )
 
+// ValidReceiptToken checks the ledger's opaque ID alphabet, excluding prose
+// and JSON. Empty means absent; whether a turn ID is required depends on
+// the disposition and the binding's execution policy.
+func ValidReceiptToken(s string) bool {
+	if len(s) > 1024 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_:-./+@=", r)) {
+			return false
+		}
+	}
+	return true
+}
+
 // Receipt carries the adapter's delivery evidence for one Send call.
 // When State == Accepted and Disposition == Started, keyed backends (default
 // ExecutionPolicy{UnkeyedTurns: false}) must return a non-empty TurnID matching

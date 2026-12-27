@@ -129,6 +129,9 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 			if err != nil || r.State != driver.Accepted {
 				t.Fatalf("send: %v, %v", r.State, err)
 			}
+			if !driver.ValidReceiptToken(r.TurnID) {
+				t.Fatal("accepted send returned an unrecordable turn ID")
+			}
 			unkeyed := false
 			if ep, ok := f.Driver.(driver.ExecutionPolicyProvider); ok {
 				unkeyed = ep.ExecutionPolicy().UnkeyedTurns

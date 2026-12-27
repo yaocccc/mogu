@@ -593,6 +593,14 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	} else {
 		r, err = s.binding.Send(ctx, in)
 	}
+	// An opaque native key may be usable inside the binding but impossible
+	// to persist. Never turn a permanent format error into receipt-write debt.
+	if !driver.ValidReceiptToken(r.TurnID) {
+		if r.State == driver.Accepted {
+			return driver.Receipt{State: driver.Unknown, AckID: r.AckID}, errors.Join(driver.ErrDeliveryUnknown, err)
+		}
+		r.TurnID = ""
+	}
 	switch r.State {
 	case driver.Accepted:
 		switch r.Disposition {

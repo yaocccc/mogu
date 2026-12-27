@@ -474,6 +474,18 @@ type customReceiptIdleBinding struct {
 
 func (customReceiptIdleBinding) ConfirmIdle(context.Context) (bool, error) { return true, nil }
 
+func TestSendRejectsUnrecordableReceipt(t *testing.T) {
+	for _, disposition := range []driver.Disposition{driver.Started, driver.Handled} {
+		f := drivertest.New(drivertest.Config{})
+		var c execution.Controller
+		s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+			return customReceiptBinding{Binding: b, receipt: driver.Receipt{State: driver.Accepted, Disposition: disposition, TurnID: "opaque id"}}
+		}}), 1)
+		r, err := s.Send(t.Context(), driver.Input{OperationID: "op", Text: "hi"})
+		require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && r.State == driver.Unknown && r.TurnID == "", r, err)
+	}
+}
+
 func TestSendCorrelationContract(t *testing.T) {
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
