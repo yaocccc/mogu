@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -95,8 +93,7 @@ func (b *retryBackoff) backoff(base, limit time.Duration) {
 	b.retry = time.After(b.delay)
 }
 
-// All outstanding writes share one retry. Drop the batch with its last
-// entry, before a readback can publish or defer the same operation again.
+// All outstanding writes share one retry timer.
 type terminalDebt struct {
 	writes map[string]terminalWrite
 	retry  <-chan time.Time
@@ -133,24 +130,20 @@ func (h *handle) retryTerminal() {
 	if batch == nil {
 		return
 	}
-	batch.retry = nil
-	// A failed write can reinsert its ID. Retry it only on the next tick.
-	for _, id := range slices.Collect(maps.Keys(batch.writes)) {
-		d := batch.writes[id]
-		delete(batch.writes, id)
-		if len(batch.writes) == 0 {
-			h.routes.terminalDebt = nil
-		}
+	// Failed writes go into the next batch, never back into this tick.
+	h.routes.terminalDebt = nil
+	for _, d := range batch.writes {
 		switch d.kind {
 		case persistOutcome:
 			h.settleDispatch(&routeInput{op: d.op}, d.receipt, d.outcome)
-		case readPermit:
-			if j := h.routes.sending; j != nil && j.op.ID == id {
-				h.readFailedTransition(j)
-			}
 		case persistTerminal:
 			_ = h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason)
 		}
+	}
+	// Only the current send can own a permit. Its readback may publish,
+	// so retry all other writes first to keep outstanding debt visible.
+	if j := h.routes.sending; j != nil && batch.pending(j.op.ID, readPermit) {
+		h.readFailedTransition(j)
 	}
 	h.publish()
 	h.drainTailHistory()
