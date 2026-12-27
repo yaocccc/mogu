@@ -38,7 +38,7 @@ func (p *peer) awaitLocal() (any, error) {
 
 func (s *Server) createSubagent(ctx context.Context, parent string, in createAgent) (any, error) {
 	started := time.Now().UnixNano()
-	profile, ok := s.delegates[in.Profile]
+	profile, ok := s.cfg.Delegates[in.Profile]
 	title, err := sessionName(in.Title)
 	if !ok || err != nil || strings.TrimSpace(in.Prompt) == "" {
 		return nil, catalog.ErrConflict

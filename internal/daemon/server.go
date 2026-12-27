@@ -88,7 +88,6 @@ type Server struct {
 	handoffSlots    chan struct{} // bounded read-only cold/live handoff preparations
 	deferredSlots   chan struct{} // bounded concurrent on-demand deferred item hydrations
 	backends        *driver.Registry
-	delegates       map[string]DelegateProfile
 	delegateStops   map[string]int64 // last explicit stop by logical ID, under mu
 	mcp             writerMCP
 	index           *catalog.Store // always open before serving, even without a persistent state directory
@@ -176,7 +175,7 @@ func New(cfg Config) (*Server, error) {
 	host, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
 	s := &Server{
-		cfg: cfg, backends: backends, delegates: cfg.Delegates, ctx: ctx, cancel: cancel,
+		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
 		info: proto.DaemonInfo{Version: Version, BuildRevision: version.Revision(), Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
 			Home: home, AgentDir: cfg.fileRoot, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli(),
 			Backends: backendIdentities(backends)},

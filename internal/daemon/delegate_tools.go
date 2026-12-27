@@ -38,7 +38,7 @@ func (h *handle) bindWriterTools(req *driver.OpenRequest) {
 	if id == "" {
 		return
 	}
-	if parent == "" && len(s.delegates) == 0 {
+	if parent == "" && len(s.cfg.Delegates) == 0 {
 		if req.Resume == nil {
 			return
 		}
@@ -64,12 +64,12 @@ func (s *Server) agentTools(id, parent string, guard mcp.Guard) []mcp.Tool {
 			return s.messageParent(ctx, id, parent, in.Message, 0)
 		}))
 	} else {
-		if len(s.delegates) != 0 {
-			profiles := slices.Sorted(maps.Keys(s.delegates))
+		if len(s.cfg.Delegates) != 0 {
+			profiles := slices.Sorted(maps.Keys(s.cfg.Delegates))
 			var desc strings.Builder
 			desc.WriteString("Profiles:")
 			for _, name := range profiles {
-				fmt.Fprintf(&desc, "\n%s: %s", name, s.delegates[name].Description)
+				fmt.Fprintf(&desc, "\n%s: %s", name, s.cfg.Delegates[name].Description)
 			}
 			schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"profile", "title", "prompt"}, "properties": map[string]any{
 				"profile":  map[string]any{"type": "string", "enum": profiles, "description": desc.String()},
