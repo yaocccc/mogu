@@ -56,6 +56,20 @@ func TestDelegateListReroutedModel(t *testing.T) {
 	require.That(t, op.NativeReceipt != "" && steer.NativeReceipt == op.NativeReceipt, op, steer)
 }
 
+func awaitQuietReplies(t *testing.T, w *wire, session string, replies int) {
+	t.Helper()
+	w.until(session, 5*time.Second, func(s proto.Snapshot) bool {
+		require.That(t, slices.Equal(journeyUsers(s), []string{"/fixture-hold"}), journeyUsers(s))
+		n := 0
+		for _, v := range s.Items {
+			if v.Role == "assistant" && v.Text == "Fixture prompt completed" {
+				n++
+			}
+		}
+		return !s.Meta.Busy && n == replies
+	})
+}
+
 func TestPiMCPDelegateCodex(t *testing.T) {
 	const description = "Check changes independently"
 	trace := filepath.Join(t.TempDir(), "agy.jsonl")
@@ -129,9 +143,7 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 	e.settle(t)
 	e.await(t, "initial", "completed")
 	finish(first)
-	e.w.until(parent.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && len(journeyUsers(s)) == 2
-	})
+	awaitQuietReplies(t, e.w, parent.Session, 1)
 	// Reuse the same child, this time keeping the parent busy for a steer.
 	e.submit(parent.Session, e.pi, "followup", "/fixture-hold", "accepted")
 	var second proto.OperationStatus

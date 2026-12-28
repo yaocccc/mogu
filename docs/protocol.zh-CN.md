@@ -302,6 +302,8 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 ### 3. 订阅并跟随
 
+聊天投影省略可确认来源的内部回报和成功的派发工具活动，保留用户输入、助手回复、错误及需要用户处理的请求。订阅快照、补丁、历史分页和条目分块使用同一投影。客户端不要按正文过滤消息，也不要因隐藏了原生条目而自行调整索引。
+
 `session.subscribe` `{"session":"<句柄>","maxBytes":65536,"toolDisplay":true}` 返回**快照**（Snapshot）：某个版本的会话元数据和最近的条目窗口。以下为节选（`…` 表示省略的内容）：
 
 ```text

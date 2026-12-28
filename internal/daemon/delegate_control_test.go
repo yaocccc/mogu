@@ -323,12 +323,19 @@ func TestDelegateRejectedStop(t *testing.T) {
 
 	edgeAnswer(e.w, child, d)
 	e.await(t, op.OperationID, "completed")
-	e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && len(journeyUsers(s)) == 2
-	})
+	awaitQuietReplies(t, e.w, e.parent, 1)
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 2 && strings.Contains(inputs[1], op.OperationID) && strings.Contains(inputs[1], "fixture answer"), inputs)
-	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1]})
+	// A byte-identical public submission must survive a fresh projection.
+	e.submitCompleted(t, e.parent, e.pi, "copy-report", inputs[1])
+	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1], inputs[1]})
+	e.stop()
+	restartEdge(t, &e.edgeFixture)
+	cold := coldEdge(t, e.edgeFixture, op.LogicalID) // original task stays visible in the child
+	require.That(t, slices.Equal(journeyUsers(e.w.snapshot(cold.Session)), []string{"late"}))
+	parent := coldEdge(t, e.edgeFixture, e.op("initial").LogicalID)
+	users := journeyUsers(e.w.snapshot(parent.Session))
+	require.That(t, slices.Equal(users, []string{"/fixture-hold", inputs[1]}), users)
 }
 
 func (e delegateControl) dispatch(t *testing.T, name string, args any) proto.OperationStatus {
@@ -614,6 +621,11 @@ func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 	} else {
 		report := child.dispatch(t, "send_message", args)
 		e.await(t, report.OperationID, "completed")
+		_, inputs := e.piCalls(t)
+		e.w.fails(proto.CodeConflict, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: e.parent, RouteID: report.RouteID, Thinking: report.Thinking,
+			OperationID: report.OperationID, Text: inputs[len(inputs)-1],
+		})
 	}
 	e.settle(t) // Child's final reply is also "settled".
 	e.await(t, first.OperationID, "completed")
@@ -629,10 +641,7 @@ func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 	require.That(t, missed.State == "failed" && missed.NotDelivered, missed)
 	e.settle(t)
 	e.await(t, next.OperationID, "completed")
-	e.w.until(e.parent, 5*time.Second, func(s proto.Snapshot) bool {
-		users := journeyUsers(s)
-		return !s.Meta.Busy && len(users) >= 3 && strings.Contains(users[len(users)-1], next.OperationID)
-	})
+	awaitQuietReplies(t, e.w, e.parent, 2)
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 5 && strings.Contains(inputs[2], "settled") && !strings.Contains(inputs[2], first.OperationID) && strings.Contains(inputs[4], next.OperationID), inputs)
 	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold", fmt.Sprintf("[Subagent %s · %s]\nsettled", first.LogicalID, title), "/controller-hold", inputs[4]})
@@ -807,4 +816,6 @@ func TestDelegateParallelCompletion(t *testing.T) {
 		require.That(t, strings.Count(joined, c.op.LogicalID) == 1, inputs)
 	}
 	require.That(t, e.cxCount(t, "turn/start") == count && e.cxCount(t, "command-accepted") == count)
+	users := journeyUsers(e.w.snapshot(e.parent))
+	require.That(t, slices.Equal(users, []string{"/fixture-hold"}), users)
 }

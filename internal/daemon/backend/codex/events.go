@@ -42,6 +42,7 @@ type notification struct {
 		Delivery, Phase                               string
 		AggregatedOutput                              *string
 		Content, Arguments                            json.RawMessage
+		Result, Error                                 *json.RawMessage
 		EnvironmentID                                 *string
 		Changes                                       []fileChange
 	}
@@ -795,6 +796,13 @@ func (b *binding) handleItem(started bool, turn, id, cursor string, compact *com
 		e.Text = prior.text
 		if p.Item.Type == "commandExecution" && p.Item.AggregatedOutput != nil {
 			e.Text = *p.Item.AggregatedOutput
+		}
+		if p.Item.Type == "mcpToolCall" && !started {
+			var result struct{ IsError bool }
+			if p.Item.Result != nil {
+				_ = json.Unmarshal(*p.Item.Result, &result)
+			}
+			failed = failed || p.Item.Error != nil || result.IsError
 		}
 		e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: failed}
 		if p.Item.Type == "fileChange" {

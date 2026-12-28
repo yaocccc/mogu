@@ -38,5 +38,8 @@ func (tx *writeTx) recordDeletion(id string, k driver.NativeKey) error {
 	// including when an archived session leaves the hidden list.
 	tx.update(`UPDATE sessions SET availability='deleted',hidden=1
 		WHERE logical_id=? AND native_key=? AND driver=? AND availability IN ('available','missing')`, id, keyID(k), k.Kind)
+	// ':' and ';' are adjacent; delete only this owner's indexed key range.
+	prefix := quietPrefix(id)
+	tx.exec(`DELETE FROM meta WHERE key >= ? AND key < ?`, prefix+":", prefix+";")
 	return tx.err
 }

@@ -31,6 +31,16 @@ type mcpCall struct {
 	cancel    context.CancelFunc // non-nil once the HTTP call has claimed this item
 }
 
+func (b *binding) DelegationTools() []string {
+	var names []string
+	for _, tool := range b.mcp.tools {
+		if tool != "ask_question" {
+			names = append(names, b.mcp.server+"/"+tool)
+		}
+	}
+	return names
+}
+
 func (b *binding) installMCP(r driver.OpenRequest, config map[string]any) error {
 	endpoint, token, revoke, err := r.IssueMCP(mcp.Grant{Ask: b.askMCP, Tools: r.MCPTools, Guard: b.guardMCP})
 	if err != nil {

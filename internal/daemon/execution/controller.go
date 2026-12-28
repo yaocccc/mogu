@@ -372,6 +372,14 @@ func (s *Session) UserCursors(turn string) []string {
 	return nil
 }
 
+// DelegationTools lists only the native names granted to this writer.
+func (s *Session) DelegationTools() []string {
+	if b, ok := s.binding.(interface{ DelegationTools() []string }); ok {
+		return b.DelegationTools()
+	}
+	return nil
+}
+
 // ExecutionPolicy returns a copy of this generation's declaration.
 func (s *Session) ExecutionPolicy() driver.ExecutionPolicy { return s.policy }
 

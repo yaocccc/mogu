@@ -484,6 +484,11 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 	if e.Kind == driver.UserUpdated {
 		v.Role = "user"
 		v.OperationID = h.routes.users.byID[e.ItemID]
+		// A steer can echo before its ACK, while the root turn already has
+		// display authority. Leave the unpaired row buffered for replay.
+		if j := h.routes.sending; v.OperationID == "" && j != nil && j.wakeAfter != 0 && j.dispatch == dispatchAwaitReceipt {
+			return -1, v
+		}
 		for _, im := range e.Display.Images {
 			v.Images = append(v.Images, session.Image{MimeType: im.MIMEType, Data: im.Data})
 		}

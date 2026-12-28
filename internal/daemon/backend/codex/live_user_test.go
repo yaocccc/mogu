@@ -51,6 +51,20 @@ func TestCodexLiveUserAndUsage(t *testing.T) {
 	require.That(t, slices.Equal(b.UserCursors("turn"), want), "caller mutated cursor snapshot")
 }
 
+func TestMCPCompletedError(t *testing.T) {
+	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
+	for _, state := range []string{"started", "completed"} {
+		status := "inProgress"
+		if state == "completed" {
+			status = "completed"
+		}
+		body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"mcpToolCall","id":"id","server":"local","tool":"example","status":"` + status + `","result":{"isError":true}}}`)
+		require.That(t, b.event(rpc.Event{Method: "item/" + state, Params: body}) && len(b.events) == 1, state)
+		e := <-b.events
+		require.That(t, e.Display != nil && e.Display.Failed == (state == "completed"), e.Display)
+	}
+}
+
 func TestCodexCompletedAnswer(t *testing.T) {
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
 	for _, phase := range []string{"commentary", "final_answer"} {

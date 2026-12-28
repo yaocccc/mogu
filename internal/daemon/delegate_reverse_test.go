@@ -39,11 +39,14 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 	parent := e.newEdgeSession(e.cx, "parent")
 	grant, server := codexMCP(t, e, "start", "create_subagent", "list_subagents", "send_message", "interrupt_subagent")
 	e.submit(parent.Session, e.cx, "dispatch", "give work", "accepted")
-	e.w.until(parent.Session, 3*time.Second, func(s proto.Snapshot) bool {
-		return slices.ContainsFunc(s.Items, func(item view.Item) bool {
-			return item.Running && item.ToolName == server+"/create_subagent"
-		})
-	})
+	assertQuiet := func() {
+		t.Helper()
+		s := e.w.snapshot(parent.Session)
+		require.That(t, !slices.ContainsFunc(s.Items, func(item view.Item) bool {
+			return item.ToolName == server+"/create_subagent"
+		}), "internal tool visible")
+		require.That(t, slices.Equal(journeyUsers(s), []string{"give work"}), journeyUsers(s))
+	}
 	meta := sdk.Meta{"threadId": parent.NativeID, "callId": "call_ask", "x-codex-turn-metadata": map[string]any{"turn_id": e.op("dispatch").NativeReceipt}}
 	call := func(cs *sdk.ClientSession, in *sdk.CallToolParams, want *proto.OperationStatus) {
 		t.Helper()
@@ -69,6 +72,7 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 	call(cs, &sdk.CallToolParams{Name: create.Name, Arguments: map[string]string{"profile": "worker", "title": "Worker", "prompt": "different"}, Meta: meta}, nil)
 	var op proto.OperationStatus
 	call(cs, create, &op)
+	assertQuiet()
 	call(cs, create, nil)
 	require.That(t, op.OperationID != "" && op.LogicalID != "" && op.RouteID == e.pi && op.State == "accepted" && e.op(op.OperationID) == op, op)
 	pid, _ := e.piCalls(t)
@@ -94,6 +98,11 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 		require.That(t, held.State == "accepted", held)
 		busy()
 		require.That(t, e.op(held.OperationID) == held && e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "unexpected parent deliveries")
+		assertQuiet()
+		e.stop()
+		restartEdge(t, &e)
+		parent.Session = coldEdge(t, e, parent.LogicalID).Session
+		assertQuiet()
 		return
 	}
 	if mode == "failed-before-ack" {
@@ -106,6 +115,7 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 		}()
 		failed := e.await(t, "dispatch", "failed")
 		busy() // The previous report still awaits its native ACK.
+		assertQuiet()
 		require.NoError(t, os.WriteFile(filepath.Join(e.cxHome, "release-steer-ack"), nil, 0600))
 		got := waitAsk(t, done)
 		require.NoError(t, got.err)
@@ -115,9 +125,14 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 		require.That(t, report.State == "failed" && report.Reason == "turn_failed" && !report.NotDelivered &&
 			report.NativeReceipt != "" && report.NativeReceipt == failed.NativeReceipt, report)
 		require.That(t, e.s.RecordedDelegateReport(op.LogicalID, "settled"), "accepted report not recorded")
+		assertQuiet()
 		e.settle(t)
 		e.await(t, op.OperationID, "completed")
 		require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1, "unexpected parent deliveries")
+		e.stop()
+		restartEdge(t, &e)
+		parent.Session = coldEdge(t, e, parent.LogicalID).Session
+		assertQuiet()
 		return
 	}
 	var report proto.OperationStatus
@@ -125,10 +140,11 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 	require.That(t, report.LogicalID == parent.LogicalID && report.State == "accepted" && report.RouteID == e.cx, report)
 	e.settle(t)
 	e.await(t, op.OperationID, "completed")
-	e.w.until(parent.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		users := journeyUsers(s)
-		return len(users) == 3 && users[0] == "give work" && strings.Contains(users[1], "progress") && strings.Contains(users[2], "settled")
+	waitFor(t, 5*time.Second, "both reports in native thread", func() bool {
+		data, err := os.ReadFile(filepath.Join(e.cxHome, "fixture-threads", parent.NativeID+".json"))
+		return err == nil && strings.Contains(string(data), "progress") && strings.Contains(string(data), "settled")
 	})
+	assertQuiet()
 	e.requirePiDelivery(t, []string{"/fixture-hold"})
 	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 2, "unexpected parent deliveries")
 }

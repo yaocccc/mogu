@@ -7,6 +7,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 const (
@@ -21,9 +22,10 @@ const (
 type livePart struct {
 	base, rows, bytes int
 	turn, title       string
-	initialUser       string   // only the first start, not a retry or observed run
-	through           string   // verified terminal handoff, never set by a retry start
-	prompt            [32]byte // ephemeral request prompt match, not delivery evidence
+	reports           map[int]string // private user operations by message ordinal within this run
+	initialUser       string         // only the first start, not a retry or observed run
+	through           string         // verified terminal handoff, never set by a retry start
+	prompt            [32]byte       // ephemeral request prompt match, not delivery evidence
 	request           bool
 	promptSeen        bool
 	interrupted       bool
@@ -93,7 +95,7 @@ func (l *routeLive) claim(turn, id string) string {
 	}
 }
 
-func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
+func (l *routeLive) setFrame(in *driver.LiveFrame, stable int, reports map[string]bool) {
 	p := l.current()
 	f := &driver.LiveFrame{MessageCount: max(0, p.base+in.MessageCount-stable)}
 	if l.frame != nil {
@@ -111,6 +113,10 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
 	for _, v := range in.Items {
 		if v.Role == "user" && v.MessageIndex == 1 && v.OperationID == "" {
 			v.OperationID = p.initialUser
+		}
+		// Retain the ordinal even if this block rolls out of the live window.
+		if v.Role == "user" && v.MessageIndex > 0 && reports[v.OperationID] {
+			maputil.Put(&p.reports, v.MessageIndex, v.OperationID)
 		}
 		if p.scoped && p.turn != "" && v.ID != "" && v.ToolID == "" && v.Role != "tool" {
 			v.ID = p.turn + ":" + v.ID

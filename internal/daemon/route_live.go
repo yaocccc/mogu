@@ -147,7 +147,7 @@ func (h *handle) liveUpdate(e driver.Event) {
 			return
 		}
 		s.live.displayTurn = e.TurnID
-		s.live.setFrame(e.Live, h.state.MessageCount)
+		s.live.setFrame(e.Live, h.state.MessageCount, h.quiet.reports)
 	}
 	s.live.update(e.State)
 	// finishDisplay publishes the final working line and idle edge together.

@@ -302,6 +302,8 @@ The optional `daemon.info.backends` map (`map[string]view.BackendIdentity`, keye
 
 ### 3. Subscribe and follow
 
+The chat projection omits identified internal reports to a parent and successful delegation tool activity. It keeps user input, assistant replies, errors and requests for user action. Subscription snapshots, patches, history pages and item chunks use this same projection. Do not filter messages by their text or adjust indices to account for hidden native items.
+
 `session.subscribe` `{"session":"<handle>","maxBytes":65536,"toolDisplay":true}` returns a **Snapshot**: session metadata and a window of recent items at one revision. Abbreviated (`…` marks omitted content):
 
 ```text

@@ -20,6 +20,7 @@ func TestMultiBackendCodexNativeToolContent(t *testing.T) {
 		{"mcp", `{"type":"mcpToolCall","id":"i","server":"local","tool":"example","arguments":{"param":1},"result":{"content":[{"type":"text","text":"returned"}],"_meta":{"opaque":"not-for-display"}},"status":"completed"}`, "returned", false, false},
 		{"dynamic", `{"type":"dynamicToolCall","id":"i","tool":"test","arguments":{},"contentItems":[{"type":"inputText","text":"returned"}],"status":"completed"}`, "returned", false, false},
 		{"output", `{"type":"functionCallOutput","id":"i","name":"public","output":[{"type":"input_text","text":"returned"},{"type":"encrypted_content","encrypted_content":"not-for-display"}]}`, "returned\n[tool output]", false, false},
+		{"mcp result error", `{"type":"mcpToolCall","id":"i","server":"local","tool":"example","arguments":{},"result":{"isError":true,"content":[{"type":"text","text":"declined"}]},"status":"completed"}`, "declined", false, true},
 		{"mcp error", `{"type":"mcpToolCall","id":"i","server":"local","tool":"example","arguments":{},"error":{"message":"declined"},"status":"failed"}`, "MCP tool failed", false, true},
 		{"running", `{"type":"commandExecution","id":"i","command":"pwd","cwd":"/work","commandActions":[],"status":"inProgress"}`, "", true, false},
 	} {

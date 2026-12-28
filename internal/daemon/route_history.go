@@ -53,6 +53,7 @@ func (r *historyRead) takeNext() string {
 // Install a verified branch before the actor's first publication.
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Items = span.Items
+	h.restoreQuiet(span.Items)
 	h.deferredItems = span.DeferredItems
 	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 	h.routes.stableN, h.routes.partial = len(span.Items), false
@@ -384,7 +385,7 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 		count = data.MessageCount
 		// Only published, completely matched replies may retain an alias.
 		// Fork cursors and tool identities always belong to history.
-		for i := first; i < len(items); i++ {
+		for i := first; l.shown && i < len(items); i++ {
 			item := &items[i]
 			id := f.Items[i-first].ID
 			if _, reserved := l.native[id]; !reserved && item.Role == "assistant" && item.ToolID == "" && id != "" {
@@ -398,6 +399,15 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 		if p.through == "" || p.through != data.History.Through {
 			start += p.rows
 			continue
+		}
+		// The verified leaf, not the text or an alias, anchors these ordinals.
+		// Private frames may settle before the ACK permits publication.
+		if len(p.reports) != 0 {
+			for i := range items {
+				if v := &items[i]; v.Role == "user" && v.OperationID == "" {
+					v.OperationID = p.reports[v.MessageIndex-p.base]
+				}
+			}
 		}
 		end := f.MessageCount
 		if i+1 < len(l.parts) {
@@ -448,7 +458,7 @@ func (h *handle) reconcileLive(data session.ProjectedSpan, prefix, items []sessi
 	} else {
 		// The pending projection is not evidence that an ID was published.
 		r.live.reconcile(data, h.state.MessageCount, items)
-		l.reconcile(data, h.state.MessageCount, nil)
+		l.reconcile(data, h.state.MessageCount, items)
 	}
 }
 
@@ -515,6 +525,7 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	if !request && rich && live {
 		h.reconcileLive(data, items[:n], items[n:])
 	}
+	h.rememberQuiet(items[n:])
 	h.routes.stableN = len(items)
 	if !rich && !request && h.routes.live.frame == nil {
 		for _, item := range h.state.Items[n:] {

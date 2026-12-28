@@ -12,6 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -133,6 +134,11 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
 	raw := marshal(v)
+	if f.wakeAfter != 0 {
+		// A public submission cannot replay a private report, even with
+		// identical operation, route and input. Keep existing public digests.
+		raw = append([]byte("report\x00"), raw...)
+	}
 	j := &routeInput{v: v, reply: reply, wakeAfter: f.wakeAfter, delegatedAt: f.delegatedAt,
 		op: catalog.Operation{Delegated: f.delegatedAt != 0, ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
 	}
@@ -401,6 +407,9 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	j.endPreflight()
 	j.dispatch, j.admitted = dispatchAwaitReceipt, make(chan struct{})
 	h.routes.users.dispatch(w, j.op, h.routes.stableN)
+	if j.wakeAfter != 0 {
+		maputil.Put(&h.quiet.reports, j.op.ID, true)
+	}
 	h.beginRouteNotice(j)
 	h.publish()
 	if w.CanStartRequest() {

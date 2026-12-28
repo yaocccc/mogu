@@ -36,8 +36,9 @@ type binding struct {
 	dialogs dialogSet
 	ended   chan driver.Event
 
-	questions  questionnaire.Inbox
-	releaseMCP func()
+	questions     questionnaire.Inbox
+	releaseMCP    func()
+	delegateTools []string
 
 	initial      *driver.StateUpdate
 	initialLeaf  string
@@ -54,6 +55,7 @@ func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) e
 	b.activity = make(chan readActivity)
 	return b
 }
+func (b *binding) DelegationTools() []string   { return b.delegateTools }
 func (b *binding) TurnWatermark() uint64       { return b.turnSeq.Load() }
 func (b *binding) Source() driver.Source       { return b.src }
 func (b *binding) Events() <-chan driver.Event { return b.events }
