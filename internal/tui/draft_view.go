@@ -4,7 +4,7 @@ import (
 	"image/color"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 func (m *Model) mushroom() []string {
@@ -28,37 +28,31 @@ func (m *Model) mushroom() []string {
 	}
 }
 
-func (m *Model) draftGit(t *tab, w int) string {
-	branch := m.branchLabel(t, w)
-	if branch == "" {
+func (m *Model) draftWorktreeLabel(t *tab, w int) string {
+	if w < 5 || !t.idleDraft() || m.workspace != nil || t.draftProject() != m.opts.Cwd {
 		return ""
 	}
-	g := m.headerGit(t)
-	state := m.tr("Clean", "无改动")
-	switch {
-	case g.Conflicts > 0:
-		state = m.tr("Conflicts", "有冲突")
-	case g.Truncated || g.ChangedFiles > 0 || g.Modified > 0 || g.Staged > 0 || g.Untracked > 0 || g.AddedLines > 0 || g.DeletedLines > 0:
-		state = m.tr("Changes", "有改动")
+	// A linked checkout can be missing. Keep the picker available to go back.
+	if t.projectCwd == "" && m.headerGit(t) == nil {
+		return ""
 	}
-	if ansi.StringWidth(branch)+3+ansi.StringWidth(state) <= w {
-		branch += paint(" · "+state, m.opts.Theme.Muted)
+	name := m.worktreeName(t.draftProject(), t.cwd)
+	if t.treeNameClash {
+		name += " (" + line(t.cwd) + ")"
 	}
-	return branch
+	return " " + render.Truncate(name, w-4, "…") + " ⌄"
 }
 
 func (m *Model) projectTitle(t *tab) string {
-	if t.projectCwd != "" {
-		return line(m.displayPath(t.cwd))
-	}
-	if i := m.projectIndex(); i >= 0 && m.projects[i].Cwd == t.cwd && m.projects[i].Name != "" {
+	project := t.draftProject()
+	if i := m.projectIndex(); i >= 0 && m.projects[i].Cwd == project && m.projects[i].Name != "" {
 		return line(m.projects[i].Name)
 	}
-	if i := workspaceProject(m.projects, t.cwd); i >= 0 && m.projects[i].Name != "" {
+	if i := workspaceProject(m.projects, project); i >= 0 && m.projects[i].Name != "" {
 		return line(m.projects[i].Name)
 	}
-	if t.cwd != "" {
-		return line(baseName(t.cwd))
+	if project != "" {
+		return line(baseName(project))
 	}
 	return m.tr("New session", "新会话")
 }

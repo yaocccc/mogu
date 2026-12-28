@@ -501,23 +501,23 @@ func (m *Model) emptyTranscript(t *tab, w, h int) []string {
 		}
 		title := m.projectTitle(t)
 		suffix := ""
-		if w >= 8 && t == m.newEditor() {
-			projectRow = len(lines)
-			suffix = paint(" ⌄", th.Muted)
+		location, tree := t.cwd, ""
+		if t == m.newEditor() {
+			location = t.draftProject()
+			tree = m.draftWorktreeLabel(t, w)
+			if w >= 8 {
+				projectRow = len(lines)
+				suffix = paint(" ⌄", th.Muted)
+			}
 		}
 		label := bold(render.Truncate(title, w-ansi.StringWidth(suffix), "…"), th.Text) + suffix
-		lines = append(lines, label, render.Truncate(line(m.displayPath(t.cwd)), w, "…"))
-		if branch := m.draftGit(t, w); branch != "" && len(lines) < h {
+		lines = append(lines, label, render.Truncate(line(m.displayPath(location)), w, "…"))
+		if tree != "" && len(lines) < h {
 			if len(lines)+1 < h {
 				lines = append(lines, "")
 			}
-			if t.idleDraft() && m.workspace == nil && t.draftProject() == m.opts.Cwd {
-				worktreeRow = len(lines)
-				if ansi.StringWidth(branch)+2 <= w {
-					branch += " ⌄"
-				}
-			}
-			lines = append(lines, branch)
+			worktreeRow = len(lines)
+			lines = append(lines, tree)
 		}
 	case !t.ready:
 		lines = []string{m.tr("Syncing the session…", "正在同步会话…")}

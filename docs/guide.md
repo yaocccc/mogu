@@ -69,7 +69,7 @@ If a session has no name, Mogu can display the first user message as its title. 
 
 If the project path is a Git checkout root, you can start a session in another worktree without changing the selected project or switching branches in the original checkout.
 
-- **TUI:** In a connected, idle new-session draft not yet bound to a session, click the Git branch status below the project path or enter `/worktree` without arguments. Choose **Main workspace**, an existing checkout, or **New worktree**. To create one, enter a name such as `fix-login`, then review or edit the optional branch, base, and absolute path in the list and confirm.
+- **TUI:** In **New session**, the project name and path remain fixed; click **Main workspace** or the worktree directory name (not the branch) below the project path, or run `/worktree`. Search matches visible names only: press `Enter` for a single or exact match, or choose explicitly among ambiguous matches. To create one, type a new name and confirm creation from the top entry without retyping it.
 - **Web:** In **New session**, click **Main workspace** or the current worktree name below the project path. Use the field at the top to find an existing worktree by name and select it, or enter a new name and click **Create** to create and select it.
 
 By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The checkout goes under `worktrees/` in the daemon’s state directory (normally `~/.config/mogu/worktrees/<name>`). Web can preview images and static HTML from this worktree or another checkout. Relative paths start at the session’s working directory. For files in the main workspace, use an absolute path to avoid confusion.
