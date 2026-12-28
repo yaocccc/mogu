@@ -371,6 +371,9 @@ func (f ListFilter) where() (string, []any) {
 	args := []any{f.hidden}
 	if f.hidden {
 		where += " AND " + restorable
+	} else {
+		// Filter before counting and paging. Archived children stay restorable.
+		where += " AND delegated_by IS NULL"
 	}
 	if f.project != "" {
 		where += " AND (cwd=? OR project_cwd=?)"
@@ -387,7 +390,7 @@ func selectLogicalRows(ctx context.Context, q querier, capHint int, where string
 	return collect(ctx, q, out, logical, `SELECT `+logicalFields+` FROM sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
-	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
+	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM sessions WHERE hidden=0 AND state='visible' AND delegated_by IS NULL ORDER BY cwd`)
 }
 func affected(r sql.Result, err error) (int64, error) {
 	if err != nil {

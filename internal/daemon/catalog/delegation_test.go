@@ -46,6 +46,16 @@ func TestSubagentOwnership(t *testing.T) {
 	m := native("two", "c", in.CWD)
 	row, err := s.CommitCreate(ctx, "child", "b", m)
 	require.That(t, err == nil && row.DelegatedBy == parent.ID && row.Name == in.Name, row, err)
+	// The child cannot displace its parent or the regular fork on a small page.
+	for _, lastUser := range []bool{false, true} {
+		f := ListFilter{ByLastUser: lastUser, project: "/project"}
+		first, err := s.ListFilteredPage(ctx, f, 1, "")
+		require.That(t, err == nil && first.Total == 2 && first.Next != "" && first.Rows[0].DelegatedBy == "", first, err)
+		second, err := s.ListFilteredPage(ctx, f, 1, first.Next)
+		require.That(t, err == nil && second.Next == "" && second.Rows[0].ID != first.Rows[0].ID && second.Rows[0].DelegatedBy == "", second, err)
+	}
+	restored, err := s.ListByIDs(ctx, []string{row.ID})
+	require.That(t, err == nil && len(restored) == 1 && restored[0].DelegatedBy == parent.ID, restored, err)
 	require.NoError(t, s.Hide(ctx, row.ID, true))
 	rows, err := s.Subagents(ctx, parent.ID)
 	require.That(t, err == nil && len(rows) == 1 && rows[0].ID == row.ID && rows[0].Hidden && rows[0].DelegatedBy == parent.ID, rows, err)

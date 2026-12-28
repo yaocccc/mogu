@@ -14,7 +14,7 @@ var ErrListChanged = errors.New("logical list changed")
 var ErrListCursor = errors.New("invalid list cursor")
 
 // ListByIDs resolves restored tabs without enumerating unrelated histories.
-// Match the visibility rules of the ordinary non-hidden session list.
+// Explicit lookup also resolves children opened from their parent's summary.
 func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) {
 	if len(ids) == 0 {
 		return nil, nil
