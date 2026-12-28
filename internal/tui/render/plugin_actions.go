@@ -25,6 +25,7 @@ type DisplayState struct {
 // PluginButton records cells, not escape offsets. Local controls and published
 // actions are disjoint. A trailing icon is only a target while visible.
 type PluginButton struct {
+	ChildID                     string // local summary navigation only
 	CardID, ActionID, Label     string
 	Path, Tab                   string
 	Fold, Expanded              bool
@@ -35,7 +36,7 @@ type PluginButton struct {
 	secondary                   bool
 }
 
-func (b PluginButton) Local() bool { return b.Fold || b.Tab != "" }
+func (b PluginButton) Local() bool { return b.Fold || b.Tab != "" || b.ChildID != "" }
 
 func (s *DisplayState) Activate(b PluginButton) {
 	if b.Fold {

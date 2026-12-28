@@ -1,0 +1,129 @@
+package tui
+
+import (
+	"cmp"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+// Read only the open summary's direct children. Keep the old list visible
+// until the last page arrives; a concurrent change queues one more read.
+func (m *Model) readSummaryTasks() tea.Cmd {
+	s := m.currentSummary()
+	if s == nil || s.owner.logicalID == "" || m.cur.isChild() || s.loading != nil || !s.tasksDirty {
+		return nil
+	}
+	s.tasksDirty = false
+	s.loading = []proto.SessionSummary{}
+	return m.taskPage(s, "")
+}
+
+func (m *Model) taskPage(s *summaryState, cursor string) tea.Cmd {
+	r := s.owner
+	r.method, r.cursor = proto.MethodSessionsList, cursor
+	return m.call(r, proto.SessionsListParams{DelegatedBy: r.logicalID, Indexed: true, Limit: 200, Cursor: cursor})
+}
+
+func (m *Model) taskReply(r request, msg client.Message) tea.Cmd {
+	s := m.currentSummary()
+	if s == nil || s.owner.pluginSeq != r.pluginSeq {
+		return nil
+	}
+	page, err := decode[proto.SessionsListResult](msg.Result)
+	s.taskError = err != nil || msg.Error != nil || page.Next != "" && page.Next == r.cursor
+	if !s.taskError {
+		for _, row := range page.Sessions {
+			if row.DelegatedBy == r.logicalID && row.LogicalID != "" {
+				s.loading = append(s.loading, row)
+			}
+		}
+		if page.Next != "" {
+			return m.taskPage(s, page.Next)
+		}
+		s.tasks = s.loading
+	}
+	s.loading = nil
+	m.showSummary(s, s.cards)
+	return m.readSummaryTasks()
+}
+
+func (m *Model) taskStatus(live proto.SessionInfo, result string) string {
+	if live.Status == proto.StatusError || live.Phase == proto.PhaseFailed {
+		return m.tr("Failed", "失败")
+	}
+	switch runningStatus(live) {
+	case "input":
+		return m.tr("Waiting", "待处理")
+	case "working":
+		return m.tr("Running", "进行中")
+	}
+	switch result {
+	case "completed":
+		return m.tr("Done", "已完成")
+	case "failed":
+		return m.tr("Failed", "失败")
+	case "interrupted":
+		return m.tr("Interrupted", "已中断")
+	}
+	return m.tr("Pending", "待定")
+}
+
+// Only the local top-level section owns navigation. A plugin block can
+// never supply an action target, and idle is not a completion receipt.
+func (m *Model) taskSection(s *summaryState) view.DisplayBlock {
+	section := view.DisplayBlock{Kind: "section", Key: render.TaskSection, Label: m.tr("Subtasks", "子任务")}
+	live := make(map[string]proto.SessionInfo)
+	for _, r := range m.running {
+		if r.DelegatedBy == s.owner.logicalID && r.LogicalID != "" {
+			live[r.LogicalID] = r
+		}
+	}
+	add := func(id, title, result string) {
+		r := live[id]
+		title = cmp.Or(liveTitle(r), title, m.tr("Untitled task", "未命名任务"))
+		section.Blocks = append(section.Blocks, view.DisplayBlock{
+			Kind: "section", Key: id, Text: line(title), Label: m.taskStatus(r, result),
+		})
+		delete(live, id)
+	}
+	for _, row := range s.tasks {
+		add(row.LogicalID, summaryText(row), row.LastDispatch)
+	}
+	for _, r := range m.running {
+		if _, ok := live[r.LogicalID]; ok {
+			add(r.LogicalID, "", "")
+		}
+	}
+	return section
+}
+
+func (m *Model) openSummaryTask(id string) tea.Cmd {
+	return m.openRecent(recentTarget{logicalID: id, delegatedBy: m.cur.logicalID})
+}
+
+func (t *tab) parentID() string {
+	return cmp.Or(t.meta().DelegatedBy, t.delegatedBy)
+}
+
+func (m *Model) summaryControl(d *pluginPanel, ch string) tea.Cmd {
+	if ch == "alt+enter" {
+		if b, ok := d.currentControl(); ok {
+			if b.ChildID != "" {
+				return m.openSummaryTask(b.ChildID)
+			}
+			d.activate(b)
+		}
+		return nil
+	}
+	if len(d.controls) > 0 {
+		d.focused = true
+		d.focus = max(0, min(len(d.controls)-1, d.focus+render.Variant(ch == "alt+up", -1, 1)))
+		y := d.controls[d.focus].Y
+		d.top = max(y-d.height+1, min(d.top, y))
+	}
+	return nil
+}

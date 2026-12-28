@@ -27,11 +27,23 @@ func summaryResult(rev uint64, body string) proto.SessionSummaryResult {
 	}}}
 }
 
+func summaryPluginRequest(t *testing.T, d *fakeDaemon, session string, epoch uint64) {
+	t.Helper()
+	q := nextParams[proto.SessionSummaryParams](t, d, proto.MethodSessionSummary)
+	require.That(t, q.Session == session && q.BindingEpoch != nil && *q.BindingEpoch == epoch, q)
+}
+
+func taskRequest(t *testing.T, d *fakeDaemon, parent string) {
+	t.Helper()
+	q := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
+	require.That(t, q.DelegatedBy == parent && q.Indexed && q.Limit == 200 && q.Cursor == "", q)
+	noQueuedRequest(t, d)
+}
+
 func summaryRequest(t *testing.T, d *fakeDaemon, session string, epoch uint64) {
 	t.Helper()
-	var q proto.SessionSummaryParams
-	viewRequest(t, d, proto.MethodSessionSummary, &q)
-	require.That(t, q.Session == session && q.BindingEpoch != nil && *q.BindingEpoch == epoch, q)
+	summaryPluginRequest(t, d, session, epoch)
+	taskRequest(t, d, session)
 }
 
 func toggleSummary(t *testing.T, m *Model) {
@@ -155,7 +167,8 @@ func TestSessionSummaryPinnedTrigger(t *testing.T) {
 	noQueuedRequest(t, d)
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(5, "other content"), nil))
 	toggleSummary(t, m)
-	summaryRequest(t, d, "live", 0)
+	summaryPluginRequest(t, d, "live", 0)
+	taskRequest(t, d, "other")
 	mustContain(t, m, "other content", "Extra detail")
 	noQueuedRequest(t, d)
 }
@@ -229,7 +242,8 @@ func TestSessionSummaryReopen(t *testing.T) {
 	require.That(t, req(t, d).Method == proto.MethodSessionOpen)
 	require.That(t, req(t, d).Method == proto.MethodSessionSubscribe)
 	require.That(t, req(t, d).Method == proto.MethodSessionModels)
-	summaryRequest(t, d, "new", 0)
+	summaryPluginRequest(t, d, "new", 0)
+	taskRequest(t, d, "a")
 	mustContain(t, m, "Title new", "Notes")
 	mustNotContain(t, m, "replacement", "original")
 	noQueuedRequest(t, d)
@@ -304,6 +318,7 @@ func TestSessionSummaryFirstSend(t *testing.T) {
 	q, err := decode[proto.SessionSummaryParams](first.Params)
 	require.NoError(t, err)
 	require.That(t, q.Session == "n" && q.BindingEpoch != nil && *q.BindingEpoch == 7, q)
+	taskRequest(t, d, "n")
 	mustContain(t, m, "Notes")
 	mustNotContain(t, m, "first record")
 	clickSummaryPin(t, m, "Notes", "unpin")
@@ -403,7 +418,8 @@ func TestSessionSummaryMixedCards(t *testing.T) {
 	refresh := func(cards []view.PluginCard) {
 		d.on(proto.MethodSessionSummary, fixedReply(proto.SessionSummaryResult{Revision: 3, Cards: cards}, nil))
 		drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
-		summaryRequest(t, d, "live", 0)
+		summaryPluginRequest(t, d, "live", 0)
+		noQueuedRequest(t, d)
 	}
 	refresh([]view.PluginCard{{ID: "example.middle", Title: "Updated", Text: "now present"}})
 	mustContain(t, m, "Default 0", "Missing", "Updated")
@@ -414,6 +430,181 @@ func TestSessionSummaryMixedCards(t *testing.T) {
 	x, middle = cellOf(t, m, "Middle 0")
 	clickAt(t, m, x, middle)
 	mustContain(t, m, "Quiet")
+	noQueuedRequest(t, d)
+}
+
+func TestSessionSummaryChildren(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "owner")
+	child := proto.SessionSummary{LogicalID: "worker", DelegatedBy: "owner", Name: "Review", LastDispatch: "completed"}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{child}, Total: 1}, nil))
+	drain(t, m, m.openSummary())
+	mustContain(t, m, "子任务 1", "Review", "已完成")
+	taskRequest(t, d, "owner")
+}
+
+func TestSessionSummaryTaskNavigation(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		m, d := modelFixture(t)
+		m.update(tea.WindowSizeMsg{Width: 34, Height: 22})
+		parent := focusLive(t, m, d, "parent")
+		parent.snapshot.Items = []view.Item{{ID: "long", Role: "assistant", Text: strings.Repeat("paragraph\n\n", 50)}}
+		parent.dirty = true
+		parent.editor.SetValue("unsent")
+		rowsFit(t, m)
+		m.scroll(-10)
+		before := parent.offset
+		require.That(t, !parent.follow && before > 0)
+
+		child := proto.SessionInfo{LogicalID: "c", Session: "worker", DelegatedBy: "parent", Title: "Review", Status: proto.StatusWaiting}
+		m.running = []proto.SessionInfo{child}
+		d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
+		d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child, Dialogs: []proto.Dialog{{ID: "q", Method: "confirm", Title: "Approve?"}}}}, nil))
+		toggleSummary(t, m)
+		taskRequest(t, d, "parent")
+		mustContain(t, m, "子任务 1", "待处理", "Review")
+		x, y := cellOf(t, m, "子任务")
+		clickAt(t, m, x, y)
+		mustNotContain(t, m, "Review")
+		clickAt(t, m, x, y)
+		x, y = cellOf(t, m, "Review")
+		wantShape(t, m, x, y, pointerHand, "open child")
+		if mouse {
+			clickAt(t, m, x, y)
+		} else {
+			press(t, m, key(tea.KeyDown, tea.ModAlt))
+			mustContain(t, m, "› 待处理")
+			// A sibling can appear while the user is choosing which request to handle.
+			other := proto.SessionInfo{LogicalID: "sibling", Session: "other", DelegatedBy: "parent", Title: "Build", Status: proto.StatusWorking}
+			event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{other, child}})
+			mustContain(t, m, "进行中 Build", "› 待处理 Review")
+			press(t, m, key(tea.KeyEnter, tea.ModAlt))
+		}
+		open := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen)
+		sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionSubscribe)
+		require.That(t, open.LogicalID == "c" && sub.Session == "worker" && m.cur.ask != nil)
+		mustContain(t, m, "← 主会话", "Approve?")
+		rowsFit(t, m)
+		if mouse {
+			x, y = cellOf(t, m, "← 主会话")
+			clickAt(t, m, x, y)
+		} else {
+			press(t, m, key(tea.KeyUp, tea.ModAlt))
+		}
+		rowsFit(t, m)
+		require.That(t, m.cur == parent && parent.editor.Value() == "unsent" && !parent.follow && parent.offset == before)
+		for _, f := range queued(d) {
+			require.That(t, f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionCommands, f.Method)
+		}
+	}
+}
+
+func TestSessionSummaryTasksReconnect(t *testing.T) {
+	m, d := modelFixture(t)
+	focusLive(t, m, d, "owner")
+	d.on(proto.MethodSessionsLive, liveRows())
+	dispatch := func(result string) {
+		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+			q, _ := decode[proto.SessionsListParams](f.Params)
+			if q.DelegatedBy != "owner" {
+				return proto.SessionsListResult{}, nil
+			}
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "child", DelegatedBy: "owner", Name: "Task", LastDispatch: result}}}, nil
+		})
+	}
+	dispatch("completed")
+	toggleSummary(t, m)
+	taskRequest(t, d, "owner")
+	mustContain(t, m, "已完成 Task")
+	event(m, proto.EventSessionsChanged, struct{}{})
+	cmd := m.readSummaryTasks()
+	require.That(t, cmd != nil && cmd() == nil)
+	taskRequest(t, d, "owner")
+	late := wireMsg{gen: m.generation}
+	select {
+	case late.Message = <-m.conn.Events():
+	case <-time.After(2 * time.Second):
+		t.Fatal("no task response")
+	}
+	m.retry = time.Millisecond
+	retry := m.update(wireMsg{gen: m.generation, closed: true})
+	dispatch("interrupted")
+	msg := retry().(retryMsg)
+	defer msg.c.Close()
+	drain(t, m, m.update(msg))
+	drain(t, m, m.update(late))
+	dismissToast(t, m)
+	mustContain(t, m, "已中断 Task")
+	mustNotContain(t, m, "已完成 Task")
+	reads := 0
+	for _, f := range queued(d) {
+		if f.Method == proto.MethodSessionsList {
+			q, _ := decode[proto.SessionsListParams](f.Params)
+			if q.DelegatedBy != "" {
+				require.That(t, q.DelegatedBy == "owner")
+				reads++
+			}
+		}
+		if f.Method == proto.MethodSessionSubscribe {
+			ref, _ := decode[proto.SessionRef](f.Params)
+			require.That(t, ref.Session == "owner", ref)
+		}
+	}
+	require.That(t, reads == 1, reads)
+}
+
+func TestSessionSummaryTaskPages(t *testing.T) {
+	m, d := wideFixture(t)
+	focusLive(t, m, d, "p")
+	m.recent = []proto.SessionSummary{{LogicalID: "p"}}
+	rows := []proto.SessionSummary{
+		{LogicalID: "private-id", DelegatedBy: "p", Name: "Inspect", Cwd: "/private/project", Source: "private-source", Status: proto.StatusIdle},
+		{LogicalID: "b", DelegatedBy: "p", Name: "Test", LastDispatch: "failed"},
+		{LogicalID: "c", DelegatedBy: "p", Name: "Report", LastDispatch: "interrupted"},
+		{LogicalID: "d", DelegatedBy: "other", Name: "Unrelated"},
+	}
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SessionsListParams](f.Params)
+		if p.Cursor == "" {
+			return proto.SessionsListResult{Sessions: rows[:1], Next: "next"}, nil
+		}
+		return proto.SessionsListResult{Sessions: rows[1:]}, nil
+	})
+	toggleSummary(t, m)
+	for _, cursor := range []string{"", "next"} {
+		p := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
+		require.That(t, p.DelegatedBy == "p" && p.Indexed && p.Limit == 200 && p.Cursor == cursor, p)
+	}
+	mustContain(t, m, "子任务 3", "待定 Inspect", "失败 Test", "已中断 Report")
+	mustNotContain(t, m, "private-id", "private-source", "/private/project", "Unrelated", "已完成")
+	work := proto.SessionInfo{LogicalID: "b", Session: "run", DelegatedBy: "p", Status: proto.StatusWorking}
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{work}})
+	mustContain(t, m, "进行中 Test")
+	mustNotContain(t, m, "失败 Test")
+	work.Status = proto.StatusWaiting
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{work}})
+	mustContain(t, m, "待处理 Test")
+	noQueuedRequest(t, d)
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "b", DelegatedBy: "p", Name: "Test", LastDispatch: "completed"}}}, nil))
+	work.Status = proto.StatusIdle
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{work}})
+	for range 5 {
+		event(m, proto.EventSessionsChanged, struct{}{})
+	}
+	drain(t, m, m.readSummaryTasks())
+	taskRequest(t, d, "p")
+	mustContain(t, m, "子任务 1", "已完成 Test")
+	for _, failed := range []proto.SessionInfo{
+		{LogicalID: "b", DelegatedBy: "p", Status: proto.StatusError},
+		{LogicalID: "b", DelegatedBy: "p", Phase: proto.PhaseFailed},
+	} {
+		event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{failed}})
+		mustContain(t, m, "失败 Test")
+		mustNotContain(t, m, "已完成 Test")
+	}
+	toggleSummary(t, m)
+	event(m, proto.EventSessionsChanged, struct{}{})
+	require.That(t, m.readSummaryTasks() == nil)
 	noQueuedRequest(t, d)
 }
 
@@ -445,8 +636,9 @@ func TestSessionSummaryAvailability(t *testing.T) {
 	mustNotContain(t, m, "当前会话暂无摘要")
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
 	open()
-	mustContain(t, m, "暂无摘要插件")
-	noQueuedRequest(t, d)
+	mustContain(t, m, "当前会话暂无摘要")
+	mustNotContain(t, m, "子任务")
+	taskRequest(t, d, "live")
 }
 
 func TestSessionSummaryRoutes(t *testing.T) {
@@ -519,13 +711,11 @@ func TestSessionSummaryUnregistered(t *testing.T) {
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "summary", ID: "bad", Title: "Invalid"}}, PluginCommands: []string{"code.summaryExtra"}})
 	focusLive(t, m, d, "live")
 	typeText(t, m, "/summary")
-	require.That(t, !strings.Contains(m.helpText(), "/summary"))
-	for _, item := range m.cur.comp.items {
-		require.That(t, item.label != "/summary", item)
-	}
+	require.That(t, strings.Contains(m.helpText(), "/summary"))
+	require.That(t, len(m.cur.comp.items) > 0 && m.cur.comp.items[0].label == "/summary")
 	press(t, m, key(tea.KeyEnter))
-	mustContain(t, m, "暂无摘要插件")
-	noQueuedRequest(t, d)
+	mustContain(t, m, "当前会话暂无摘要")
+	taskRequest(t, d, "live")
 }
 
 func TestSessionSummaryLifecycle(t *testing.T) {
@@ -538,7 +728,8 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 			typeText(t, m, "/summary")
 			cmd := m.update(key(tea.KeyEnter))
 			require.That(t, cmd != nil && cmd() == nil)
-			summaryRequest(t, d, "live", 0)
+			summaryPluginRequest(t, d, "live", 0)
+			noQueuedRequest(t, d)
 			late := wireMsg{gen: m.generation}
 			select {
 			case late.Message = <-m.conn.Events():
@@ -569,7 +760,7 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 				summaryRequest(t, d, "live", 0)
 			case "unload":
 				drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
-				mustContain(t, m, "暂无摘要插件")
+				taskRequest(t, d, "live")
 			case "reopen":
 				toggleSummary(t, m)
 				d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "fresh"), nil))
@@ -581,6 +772,8 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 			mustNotContain(t, m, "obsolete", "加载中")
 			if reason == "reopen" || reason == "resubscribe" {
 				mustContain(t, m, "fresh")
+			} else if reason == "unload" {
+				mustContain(t, m, "当前会话暂无摘要")
 			} else {
 				require.That(t, m.summary == nil)
 			}
@@ -611,12 +804,14 @@ func TestSessionSummaryReload(t *testing.T) {
 	mustContain(t, m, "Loading")
 	d.on(proto.MethodSessionSummary, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Message: "failure"}))
 	drain(t, m, reload)
-	summaryRequest(t, d, "live", 9)
+	summaryPluginRequest(t, d, "live", 9)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "Summary unavailable", "/summary")
 	mustNotContain(t, m, "No records")
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, "recovered"), nil))
 	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
-	summaryRequest(t, d, "live", 9)
+	summaryPluginRequest(t, d, "live", 9)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "recovered")
 	toggleSummary(t, m)
 
@@ -624,7 +819,8 @@ func TestSessionSummaryReload(t *testing.T) {
 	typeText(t, m, "/summary")
 	cmd := m.update(key(tea.KeyEnter))
 	require.That(t, cmd != nil && cmd() == nil)
-	summaryRequest(t, d, "live", 9)
+	summaryPluginRequest(t, d, "live", 9)
+	noQueuedRequest(t, d)
 	registered := append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More"})
 	for _, widgets := range [][]proto.PluginWidget{nil, registered} {
 		require.That(t, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}) == nil)
@@ -660,7 +856,8 @@ func TestSessionSummaryInput(t *testing.T) {
 	press(t, m, key(tea.KeyHome))
 	typeText(t, m, "my ")
 	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
-	summaryRequest(t, d, "a", 0)
+	summaryPluginRequest(t, d, "a", 0)
+	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyEnd), key('!'))
 	require.That(t, tb.editor.Value() == "my draft!" && m.View().Cursor != nil, tb.editor.Value())
 
@@ -786,7 +983,8 @@ func TestSessionSummaryChecklist(t *testing.T) {
 	list.Rows[2].Marker = []view.PluginSpan{{Text: "✓"}}
 	d.on(proto.MethodSessionSummary, fixedReply(result, nil))
 	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
-	summaryRequest(t, d, "live", 0)
+	summaryPluginRequest(t, d, "live", 0)
+	noQueuedRequest(t, d)
 	mustContain(t, m, "进度 3/5", "Other")
 	mustNotContain(t, m, "detail", "STEP")
 	x, y = cellOf(t, m, "进度")
@@ -895,7 +1093,8 @@ func TestSessionSummaryStream(t *testing.T) {
 	cmd := m.update(key(tea.KeyEnter))
 	mustContain(t, m, "加载中")
 	require.That(t, cmd != nil && cmd() == nil)
-	summaryRequest(t, d, "live", 0)
+	summaryPluginRequest(t, d, "live", 0)
+	noQueuedRequest(t, d)
 	for range 10 {
 		require.That(t, patch() == nil, "parallel read")
 	}
@@ -909,7 +1108,10 @@ func TestSessionSummaryStream(t *testing.T) {
 	}
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, long+"second tail"), nil))
 	drain(t, m, refresh)
-	summaryRequest(t, d, "live", 0)
+	q := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
+	require.That(t, q.DelegatedBy == "live" && q.Indexed && q.Limit == 200, q)
+	summaryPluginRequest(t, d, "live", 0)
+	noQueuedRequest(t, d)
 	require.That(t, time.Since(started) >= 250*time.Millisecond, "trailing request was not throttled")
 	mustContain(t, m, "second tail")
 	mustNotContain(t, m, "first tail")

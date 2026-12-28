@@ -163,6 +163,9 @@ func (m *Model) reconnect() tea.Cmd {
 }
 
 func (m *Model) disconnected() tea.Cmd {
+	if s := m.currentSummary(); s != nil {
+		s.prefs.reopen = true
+	}
 	m.dropConnection()
 	return m.reconnect()
 }

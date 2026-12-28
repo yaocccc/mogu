@@ -36,6 +36,7 @@ type layout struct {
 	toast               popupGeom
 	popup, ask, summary popupGeom
 	summaryPin          hitRect
+	parentSession       hitRect
 	compY, compRows     int
 	compFirst           int
 	latest              hitRect               // [↓ Latest] on the status row

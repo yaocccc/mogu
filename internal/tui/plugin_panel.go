@@ -491,6 +491,23 @@ func (m *Model) layoutPanelBlocks(d *pluginPanel, width int, now time.Time, summ
 	}
 }
 
+func (d *pluginPanel) restoreFocus() {
+	if d.focusPath != "" {
+		controls, top := d.controls, &d.top
+		if d.detail {
+			controls, top = d.detailControls, &d.detailTop
+		}
+		for i, b := range controls {
+			if b.Path == d.focusPath && b.Tab == d.focusTab {
+				d.focus = i
+				*top = max(b.Y-d.height+1, min(*top, b.Y))
+				break
+			}
+		}
+		d.focusPath, d.focusTab = "", ""
+	}
+}
+
 func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) {
 	d, th := p.panel, m.opts.Theme
 	bw, height := min(100, w), min(24, avail)
@@ -572,20 +589,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 		}
 		d.scrollDetail(0)
 	}
-	if d.focusPath != "" {
-		controls, top := d.controls, &d.top
-		if d.detail {
-			controls, top = d.detailControls, &d.detailTop
-		}
-		for i, b := range controls {
-			if b.Path == d.focusPath && b.Tab == d.focusTab {
-				d.focus = i
-				*top = max(b.Y-d.height+1, min(*top, b.Y))
-				break
-			}
-		}
-		d.focusPath, d.focusTab = "", ""
-	}
+	d.restoreFocus()
 	if d.filtered == nil && (!d.detail || d.split()) && render.TimerVisible(d.blocksLive, d.top, d.height) ||
 		(d.detail || d.split()) && render.TimerVisible(d.previewLive, d.detailTop, d.height) {
 		m.lay.pluginTimer = true

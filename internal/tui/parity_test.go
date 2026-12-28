@@ -473,7 +473,7 @@ func TestBranchLineCountsLayout(t *testing.T) {
 	} {
 		tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", AddedLines: tc.added, DeletedLines: tc.removed, LinesKnown: tc.known}
 		full := m.messageHeader(tab, 86)
-		require.That(t, strings.HasSuffix(ansi.Strip(full), " "+tc.want), full)
+		require.That(t, strings.HasSuffix(ansi.Strip(full), " "+tc.want+"   "), full)
 		require.That(t, strings.HasSuffix(ansi.Strip(m.inputFooter(tab, 86, 9)), "   fixture high"), "model missing")
 		if tc.added == 12 && tc.known {
 			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("-3", m.opts.Theme.Error)), full)

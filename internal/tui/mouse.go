@@ -77,7 +77,13 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		m.summary.prefs.pinned = !m.summary.prefs.pinned
 		return nil
 	case m.summary != nil && l.summary.contains(x, y):
-		return m.popupClick(m.summary.popup, l.summary, x, y)
+		g := l.summary
+		if b, _, ok := m.summary.popup.panel.controlAt(g, x-g.x, y-g.y); ok && b.ChildID != "" {
+			return m.openSummaryTask(b.ChildID)
+		}
+		return m.popupClick(m.summary.popup, g, x, y)
+	case l.parentSession.contains(x, y):
+		return m.openRecent(recentTarget{logicalID: t.parentID()})
 	case m.askHit(x, y):
 		t.focusAsk()
 		return m.popupClick(t.ask, l.ask, x, y)

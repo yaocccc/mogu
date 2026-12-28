@@ -71,9 +71,16 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				// New handles and confirmed sends can change page membership.
 				refresh = m.refreshLater()
 			}
-			return tea.Batch(m.acceptLive(l.Sessions), refresh)
+			cmd := m.acceptLive(l.Sessions)
+			if s := m.currentSummary(); s != nil && s.owner.session != "" && !s.pending {
+				m.showSummary(s, s.cards)
+			}
+			return tea.Batch(cmd, refresh)
 		})
 	case proto.EventSessionsChanged:
+		if s := m.currentSummary(); s != nil {
+			s.tasksDirty = true
+		}
 		if p := m.findPopup("resume"); p != nil {
 			p.resumeDirty = true
 		}
@@ -278,6 +285,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	if r.tree != nil {
 		return m.treeReply(r, msg), nil
+	}
+	if r.method == proto.MethodSessionsList && r.pluginSeq != 0 {
+		return m.taskReply(r, msg), nil
 	}
 	if r.method == proto.MethodSessionSummary {
 		return m.summaryReply(r, msg), nil

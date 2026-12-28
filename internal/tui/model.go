@@ -400,7 +400,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return tea.Batch(cmd, m.next())
 	case delayedHistory:
 		if v.gen == m.generation && v.version == m.historyVersion {
-			return tea.Batch(m.history(), m.requestDirs(), m.refreshChangedResume())
+			return tea.Batch(m.history(), m.requestDirs(), m.refreshChangedResume(), m.readSummaryTasks())
 		}
 	case resumeSearch:
 		if p := m.findPopup("resume"); p != nil && p.version == v.version {
