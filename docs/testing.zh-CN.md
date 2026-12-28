@@ -102,7 +102,7 @@ npm run typecheck        # vue-tsc --noEmit（仅类型检查）
 npm run build            # vue-tsc --noEmit && vite build
 ```
 
-`web/tests/contract.test.ts` 校验 `web/src/protocol/types.ts` 与 `internal/proto`、`internal/view` 的同步性（缺失方法/事件/错误码或字段类型与可选性不一致即失败）。`web/tests/backend-boundary.test.ts` 防止后端或模型提供方名称渗入客户端代码和文案。
+`internal/proto/gen_ts_test.go` 中的 `TestWebProtocolTypesUpToDate` 校验 `web/src/protocol/types.generated.ts` 与 Go 定义一致。若生成文件过期，在仓库根目录运行 `go generate ./internal/proto`。`web/tests/contract.test.ts` 校验协议常量、RPC 和事件映射及部分字段约束。`web/tests/backend-boundary.test.ts` 防止后端或模型提供方名称渗入客户端代码和文案。
 
 浏览器 E2E（[`web/scripts/e2e.sh`](../web/scripts/e2e.sh) 与 [`web/scripts/e2e-schedule.sh`](../web/scripts/e2e-schedule.sh)）只构建一次 `mogud` 和 Vite 产物，每个套件各自使用独立沙箱 daemon 和假后端。它优先复用本地 Playwright Chromium 缓存或 `MOGU_CHROMIUM`，不会下载浏览器。在 `web/` 下执行：
 
@@ -169,7 +169,7 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkMu
 
 下列项目不由常规 CI 覆盖或尚未稳定复现。实机验收只接受另行授权、使用隔离测试数据取得的脱敏证据。
 
-- **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记。保持 `mcpServers` 为空。只有满足[验收门槛 M](design/agy-implementation.zh-CN.md#发布边界)，并验证写者退出后授权失效，才能启用；原生 `ask_question` 不能证明 Mogu MCP 可用。
+- **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记。保持 `mcpServers` 为空。启用前须在与真实服务边界等价的隔离测试中确认：原生存储、WAL、分叉、备份和日志中均无合成请求头值，且写者退出后授权失效。原生 `ask_question` 不能证明 Mogu MCP 可用。
 - **模型列表与侧栏标题（待实机验收）。** 核对已登录测试环境中 `agy models` 的结果和耗时，确认新草稿在 6 秒预算内显示可选模型。用无名称、预览已变化的多轮短文本会话，核对重启后未打开、打开和重连时均显示首条输入；列表查询不得启动写者。
 - **[工具开关](configuration.zh-CN.md#antigravity-cli-工具开关)（待端到端验收）。** 1.6.4 已离线验证五个精确工具名。还需在 TUI 和 Web 核对未启用时只读、启用后设置按实例隔离、仅新建或恢复的写者应用变更。`PreToolUse` 不保证拦截失败时拒绝执行。
 - **Pi 的 `/context` 偶发失败（已修复）。** `TestPluginSessionSecondaryPiWire` 的竞态（异步 `readPresentation` 的 `Actions` 修订号递增与失败证明后 `pendingHistorySeq` 非零）已修复，并在 `GOMAXPROCS=2`、`-race -count=40` 下 40/40 全数通过，同时保留 `Partial` 断言。

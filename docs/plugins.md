@@ -2,7 +2,7 @@
 
 [简体中文](plugins.zh-CN.md) · [Documentation](../README.md#documentation) · [Tool views & Worker](tool-views.md) · [Notifications](notifications.md) · [Protocol](protocol.md)
 
-Only `mogud` runs enabled Lua plugins (Lua 5.1 via `gopher-lua`). TUI and Web render the same data natively. A plugin can handle turn events and slash commands, persist JSON state, publish sidebar cards, register session summaries, open read-only views on demand, or declare tool views and usage rules. See [plugin UI design (Chinese)](design/plugin-ui.zh-CN.md) for the summary-first, on-demand model.
+Only `mogud` runs enabled Lua plugins (Lua 5.1 via `gopher-lua`). TUI and Web render the same data natively. A plugin can handle turn events and slash commands, persist JSON state, publish sidebar cards, register session summaries, open read-only views on demand, or declare tool views and usage rules.
 
 Built-in plan quota is separate from Lua plugins; manage it under [Plan usage and accounts](configuration.md#plan-usage-and-accounts).
 

@@ -35,7 +35,7 @@ internal/archtest   dependency-direction and backend-boundary guard tests
 examples/           standalone protocol client, Lua plugins, and systemd user unit
 web/                Vue 3 + Tailwind CSS v4 + TypeScript SPA (see web/README.md)
 tests/              fake Pi/Codex/AGY, e2e-env.sh sandbox, sharded runners, ptyshot, check-docs.py
-docs/               bilingual guides, specs, architecture/backend/testing docs, and design notes
+docs/               bilingual guides, protocol reference, architecture, backends, and testing
 ```
 
 ## Architecture and boundaries
@@ -46,7 +46,7 @@ The architecture guards in `internal/archtest/` (`deps_test.go`, `backend_test.g
 - **Peer backends:** backend- and provider-specific logic lives exclusively under `internal/daemon/backend/`. Core daemon, TUI, and Web branch on capabilities and interfaces only; backend kind tokens (auto-scanned from `backend/*.go`) and hardcoded provider names are forbidden in string literals outside `internal/daemon/backend/` and across production Web sources.
 - **Isolated dependencies:** `modernc.org/sqlite` direct imports are restricted to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` adapter (transitive closure guarded by `deps_test.go`); `gopher-lua` is restricted to `internal/daemon/plugin/...`; `github.com/modelcontextprotocol/go-sdk` is restricted to `internal/daemon/mcp/...`.
 - **Pre-1.0 evolution policy:** do not retain legacy data formats, old protocol fallbacks, or data migrations. Always keep native Pi/Codex/Antigravity CLI history reading, the delivery ledger (receipts and settlement), and backups before destructive changes.
-- **Protocol synchronization:** bump `proto.Version` for incompatible changes (rejecting mismatches at handshake); ignore unknown fields and events within a version. Update [docs/protocol.md](docs/protocol.md), [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md) (including the protocol index), and `web/src/protocol/types.ts` (verified by `web/tests/contract.test.ts`) in the same change.
+- **Protocol synchronization:** bump `proto.Version` for incompatible changes (rejecting mismatches at handshake); ignore unknown fields and events within a version. Update [docs/protocol.md](docs/protocol.md), [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md) (including the protocol index), and the Web types in the same change. Run `go generate ./internal/proto` from the repository root to regenerate `web/src/protocol/types.generated.ts` from `internal/proto` and `internal/view`. Update the RPC and event maps in `web/src/protocol/types.ts` as needed.
 
 For full dependency tables, session/catalog/MCP architecture, and the new-backend checklist, read [Architecture](docs/architecture.md) and [Backend integration](docs/backends.md). For AI agent context and invariants, see [AGENTS.md](AGENTS.md).
 

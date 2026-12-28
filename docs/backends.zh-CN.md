@@ -2,7 +2,7 @@
 
 [English](backends.md) · [文档导航](../README.zh-CN.md#文档) · [架构设计](architecture.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [测试指南](testing.zh-CN.md)
 
-本文面向维护 Pi、Codex 与 Antigravity CLI 适配器或在 `mogud` 中接入新原生后端（如 Claude Code 或自定义 agent）的开发者，说明核心契约、工厂注册点、常见陷阱与边界约束。修改派发、结算或空闲回收逻辑前，请同时查阅[会话状态机](design/session-state-machine.zh-CN.md)。
+本文面向维护 Pi、Codex 与 Antigravity CLI 适配器或在 `mogud` 中接入新原生后端（如 Claude Code 或自定义 agent）的开发者，说明核心契约、工厂注册点、常见陷阱与边界约束。修改派发、结算或空闲回收逻辑前，请同时查阅[会话模型与投递账本](architecture.zh-CN.md#会话模型与投递账本)。
 
 ## 同级后端模型
 
@@ -135,7 +135,7 @@
 
 编写新适配器时值得复用的关键细节：
 
-- **按写者隔离后代收割。** 在 Linux 上，Pi 为每个写者分配独立 subreaper，而不是把 `mogud` 自身设为 subreaper。Codex 与 Antigravity CLI 经 `procutil` 使用 `waitid(WNOWAIT)` 观测组长退出，不被继承 stdout 的后台进程阻塞。在回收组长前向进程组发送 `SIGKILL`，这不能覆盖已离开该组的后代。短命命令的边界见[运行时决策](design/agent-runtime.zh-CN.md)。
+- **按写者隔离后代收割。** 在 Linux 上，Pi 为每个写者分配独立 subreaper，而不是把 `mogud` 自身设为 subreaper。Codex 与 Antigravity CLI 经 `procutil` 使用 `waitid(WNOWAIT)` 观测组长退出，不被继承 stdout 的后台进程阻塞。在回收组长前向进程组发送 `SIGKILL`，这不能覆盖已离开该组的后代。短命命令使用 `procutil.RunGroup`。`WaitDelay` 限制管道排空时间，不限制后代进程的寿命。
 - **凭据不进 argv、环境变量或持久配置。** Pi 使用临时 `0600` 权限的 `connection.json`；Codex 仅通过私有 stdio 的 `thread/start` / `thread/resume` 配置下发 Bearer token，并在 MCP 审批对话框保持 `CanApproveOnce: false`（防止审批信任自动放行 `ask_question`），同时回复中省略 `_meta` 避免持久化永久批准；Antigravity CLI 直接走原生 ACP 问卷协议，不注入 Mogu MCP 凭据，且会话信任、目录信任与 `trustAll` 绝不代答任何后端的普通问卷。
 - **处理滞后回读而不重试 `Send`。** 若原生元数据可能滞后于 ACK（`Projection{EventualHistory: true}`），请用 `driver.AwaitReadback`（[readback.go](../internal/daemon/driver/readback.go)）做只读重试，绝不重放写请求。
 
