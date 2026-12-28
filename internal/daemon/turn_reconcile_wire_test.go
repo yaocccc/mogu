@@ -41,6 +41,47 @@ func TestColdDiscoveredCodexSubmit(t *testing.T) {
 	e.await(t, "first", "completed")
 }
 
+// A replayed reply is uncertain delivery. Exhausting local replay storage,
+// in contrast, must reject before dispatch and leave a releasable writer.
+func TestCodexReplayReceipts(t *testing.T) {
+	t.Run("unmatched", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		m := discoveredCodex(t, e)
+		cfg := filepath.Join(e.cxHome, "fixture.json")
+		writeJSON(t, cfg, map[string]any{"startTurnId": "A", "beforeStartedIDs": []string{"X"}, "startAckAfterEnd": "inProgress"})
+		// The receipt callback and terminal event take different paths to
+		// the actor. Assert the committed result regardless of which wins.
+		initial := e.local(localInput(m, e.cx, "original", "first"))
+		require.That(t, (initial.State == "accepted" || initial.State == "completed") && initial.NativeReceipt == "A" && !initial.NotDelivered, initial)
+		first := e.await(t, "original", "completed")
+		require.That(t, first.NativeReceipt == "A" && !first.NotDelivered && e.cxCount(t, "turn/start") == 1, first)
+
+		writeJSON(t, cfg, map[string]any{"replayCompletion": "X"})
+		in := localInput(m, e.cx, "next", "second")
+		got := e.local(in)
+		require.That(t, got.State == "unknown" && !got.NotDelivered && got.NativeReceipt == "", got)
+		require.That(t, e.op("original") == first && e.op(in.OperationID) == got && e.local(in) == got)
+		blocked := e.local(localInput(m, e.cx, "blocked", "not yet safe"))
+		require.That(t, blocked.State == "failed" && blocked.NotDelivered && blocked.NativeReceipt == "", blocked)
+		require.That(t, e.op(in.OperationID) == got && e.cxCount(t, "turn/start") == 2, "unexpected resend after replay")
+	})
+
+	t.Run("full", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		m := discoveredCodex(t, e)
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"resumePriorCount": 65536})
+		for _, id := range []string{"first", "second"} {
+			in := localInput(m, e.cx, id, "no room for a receipt")
+			got := e.local(in)
+			require.That(t, got.State == "failed" && got.NotDelivered && got.NativeReceipt == "" && got.Reason == "not_accepted", got)
+			require.That(t, e.op(id) == got && e.local(in) == got && e.cxCount(t, "turn/start") == 0)
+		}
+		require.That(t, !e.w.snapshot(m.Session).Meta.Busy)
+		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
+		require.That(t, e.cxCount(t, "turn/start") == 0, "closing dispatched a turn")
+	})
+}
+
 func TestStickyThreadErrorRecovery(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)

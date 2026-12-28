@@ -36,6 +36,7 @@ type binding struct {
 	early                        map[string]turnEnd // unclaimed terminals for the pending start only
 	pendingEnd                   *turnEnd           // correlated by SendWritten, settled only by the pump
 	settled                      map[string]string  // completed or pre-existing turns cannot identify a new start
+	replayOverflow               bool               // excess prior IDs fence writes, not terminal delivery or release
 	operation, endedBeforeSend   string             // scope a targeted stop before the native ACK
 	wake                         chan struct{}
 	userTurn                     string
@@ -272,6 +273,13 @@ func (b *binding) drainThrough(ctx context.Context, target uint64) error {
 func (b *binding) localIdle() bool {
 	return !b.closed && !b.unknown && !b.sending && b.active == "" && b.pendingEnd == nil && len(b.dialogs) == 0 && b.c.Drained(b.processed)
 }
+
+// Under mu, reserve one replay slot by admitting only a single new turn.
+// Capacity is not evidence about the native thread's idle state.
+func (b *binding) canStartTurn() bool {
+	return !b.replayOverflow && len(b.settled) < maxTurnIDs && b.localIdle()
+}
+
 func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	h, e := b.owned(ctx)
 	if e != nil {
@@ -397,8 +405,8 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	method := "turn/start"
 	b.mu.Lock()
 	active := b.active
-	canStart := h.Status.Type == "idle" && b.localIdle()
-	canSteer := h.Status.Type == "active" && active != "" && b.pendingEnd == nil && b.effort == in.Thinking && len(b.dialogs) == 0
+	canStart := h.Status.Type == "idle" && b.canStartTurn()
+	canSteer := !b.replayOverflow && h.Status.Type == "active" && active != "" && b.pendingEnd == nil && b.effort == in.Thinking && len(b.dialogs) == 0
 	if b.closed || b.unknown || b.sending || in.Intent == "next" && !canStart || in.Intent == "steer" && !canSteer {
 		b.mu.Unlock()
 		return pre(driver.ErrBusy)
@@ -495,8 +503,8 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if b.pendingEnd != nil {
 		b.wakePumpLocked()
 	}
-	b.early = nil
 	b.sending = false
+	b.retireEarlyLocked()
 	b.ackCtx = nil
 	stopAck()
 	b.signal()

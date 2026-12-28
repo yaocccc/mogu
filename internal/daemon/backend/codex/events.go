@@ -287,7 +287,7 @@ func (b *binding) pump() {
 				// A reply framed just before EOF may still be correlating the
 				// terminal we drained. Never close ahead of that receipt.
 				b.mu.Lock()
-				if len(b.early) != 0 && b.c.Err() == rpc.ErrClosed {
+				if len(b.early) != 0 && b.ackCtx != nil && b.c.Err() == rpc.ErrClosed {
 					ack := b.ackCtx.Done()
 					b.mu.Unlock()
 					select {
@@ -358,6 +358,32 @@ func (b *binding) completedTail(turn string) *turnReadback {
 		return proof
 	}
 	return &turnReadback{}
+}
+
+// Never spend the active turn's slot on an unrelated notification. Once
+// evidence no longer fits, keep draining this turn but admit no more writes.
+func (b *binding) rememberPriorLocked(turn string) {
+	if turn == b.active || b.settled[turn] != "" {
+		return
+	}
+	limit := maxTurnIDs
+	if b.active != "" || b.sending && b.candidate == "" {
+		limit--
+	}
+	if len(b.settled) >= limit {
+		b.replayOverflow = true
+		return
+	}
+	maputil.Put(&b.settled, turn, "prior")
+}
+
+// Only the correlated turn can escape the replay guard, and only until
+// its terminal is settled. Retire all other keys before releasing the send.
+func (b *binding) retireEarlyLocked() {
+	for turn := range b.early {
+		b.rememberPriorLocked(turn)
+	}
+	b.early = nil
 }
 
 func (b *binding) event(ev rpc.Event) bool {
@@ -452,9 +478,17 @@ func (b *binding) event(ev rpc.Event) bool {
 	}
 	b.mu.Lock()
 	compact := b.compact
-	if b.sending && b.settled[turn] == "" && ev.Method == "turn/completed" && compact == nil && b.candidate == "" {
-		// No turn/started: retain only the key and status, never activate or
-		// publish a turn until the start receipt identifies it.
+	if b.sending && b.settled[turn] == "" && ev.Method == "turn/completed" && b.candidate == "" {
+		// Compaction has no keyed ACK. These IDs are already prior; only
+		// overflow needs temporary keys to rule out a replayed turn/started.
+		if compact != nil {
+			b.rememberPriorLocked(turn)
+			if !b.replayOverflow {
+				b.mu.Unlock()
+				return true
+			}
+		}
+		// A normal start may still claim one terminal with its receipt.
 		end := p.Turn.end()
 		prior, seen := b.early[turn]
 		if !terminalStatus(end.status) || seen && prior != end || !seen && len(b.early) >= 16 {
@@ -462,8 +496,16 @@ func (b *binding) event(ev rpc.Event) bool {
 			return false
 		}
 		maputil.Put(&b.early, turn, end)
+		b.mu.Unlock()
+		return true
 	}
 	if ev.Method == "turn/started" && b.sending && b.settled[turn] == "" {
+		// Compaction has no keyed receipt to claim an earlier terminal.
+		// Neither can a start already identified by another candidate.
+		if _, seen := b.early[turn]; seen && (compact != nil || b.candidate != "" && b.candidate != turn) {
+			b.mu.Unlock()
+			return true
+		}
 		if b.candidate != "" && b.candidate != turn {
 			// A second candidate invalidates the start receipt, not a
 			// keyed terminal already being drained for the first.
@@ -487,12 +529,8 @@ func (b *binding) event(ev rpc.Event) bool {
 	}
 	// An unsolicited native run cannot own a future start. Never promote
 	// it to active or project it, but retain its ID just like resume history.
-	if !current && !b.sending && (ev.Method == "turn/started" || ev.Method == "turn/completed") && b.settled[turn] == "" {
-		if len(b.settled) >= maxTurnIDs {
-			b.mu.Unlock()
-			return false
-		}
-		maputil.Put(&b.settled, turn, "prior")
+	if !current && (ev.Method == "turn/started" || ev.Method == "turn/completed") {
+		b.rememberPriorLocked(turn)
 	}
 	b.mu.Unlock()
 	if !current {

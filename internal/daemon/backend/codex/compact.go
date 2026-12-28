@@ -27,7 +27,7 @@ func (b *binding) CompactWritten(ctx context.Context, instructions string, writt
 	defer cancel()
 	idle, err := b.ConfirmIdle(ctx)
 	b.mu.Lock()
-	if err != nil || !idle || !b.localIdle() {
+	if err != nil || !idle || !b.canStartTurn() {
 		b.mu.Unlock()
 		if written != nil {
 			close(written)
@@ -50,6 +50,7 @@ func (b *binding) CompactWritten(ctx context.Context, instructions string, writt
 			b.unknown = true
 		}
 		b.sending, b.compact = false, nil
+		b.retireEarlyLocked()
 		b.signal()
 		b.mu.Unlock()
 	}()
