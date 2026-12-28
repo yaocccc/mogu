@@ -145,13 +145,16 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 }
 
 // The ledger is already send_attempting while the adapter applies settings.
-// A complete native run in that interval cannot belong to the unwritten prompt.
+// A run starting in that interval cannot belong to the unwritten prompt,
+// even if the reader only sees the start's final LF after the write.
 func TestPiRunBeforePromptWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name, display, stop string
 	}{
 		{"unkeyed", "", "stop"},
 		{"display", `,"turnId":"other"`, "error"},
+		{"split-start", "", ""},
+		{"compaction", "", "stop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, events := notifyFixture(t)
@@ -162,7 +165,11 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 			observer := recoveryPeer(t, e.fixture)
 			path := filepath.Join(e.root, "hold-prompt-settings")
 			require.NoError(t, syscall.Mkfifo(path, 0600))
-			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, Thinking: "high", OperationID: "next", Text: "/controller-late-start"})
+			prompt := "/controller-late-start"
+			if tc.name == "compaction" {
+				prompt = "/fixture-handled"
+			}
+			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, Thinking: "high", OperationID: "next", Text: prompt})
 			var gate *os.File
 			waitFor(t, 3*time.Second, "adapter setting thinking", func() bool {
 				gate, _ = os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
@@ -172,37 +179,68 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 			require.NoError(t, os.Remove(path))
 			op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
 			require.That(t, op.State == "send_attempting", op)
-			check := func(phase string) {
+			check := func(phase string, compacting bool) {
 				t.Helper()
 				e.control(t, ref, `{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"`+phase+`"}`)
 				s := observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Statuses["fence"] == phase })
 				if s.Meta.Working.Active || s.Meta.WorkingStartedAt != 0 {
 					t.Error("foreign progress credited to prompt", phase, s.Meta.Working.Active, s.Meta.WorkingStartedAt)
 				}
+				if s.Meta.Compacting != compacting {
+					t.Errorf("%s: compacting=%t, want %t", phase, s.Meta.Compacting, compacting)
+				}
 			}
-			e.control(t, ref, `{"type":"agent_start"`+tc.display+`}`, `{"type":"turn_start"}`)
-			check("prior-start")
-			e.control(t, ref, `{"type":"fixture_marker","name":"other active"}`)
-			check("prior-name")
-			e.control(t, ref,
-				`{"type":"message_end","message":{"role":"assistant","stopReason":"`+tc.stop+`","content":[{"type":"text","text":"foreign"}]}}`,
-				`{"type":"agent_settled"`+tc.display+`}`)
-			check("prior-end")
+			if tc.name == "split-start" {
+				_, err := gate.WriteString("split-start")
+				require.NoError(t, err)
+			} else {
+				if tc.name == "compaction" {
+					// No compaction_end: only settlement resets session state.
+					e.control(t, ref, `{"type":"agent_start"}`, `{"type":"compaction_start"}`)
+					check("prior-compaction", true)
+				} else {
+					e.control(t, ref, `{"type":"agent_start"`+tc.display+`}`, `{"type":"turn_start"}`)
+					check("prior-start", false)
+					e.control(t, ref, `{"type":"fixture_marker","name":"other active"}`)
+					check("prior-name", false)
+				}
+				e.control(t, ref,
+					`{"type":"message_end","message":{"role":"assistant","stopReason":"`+tc.stop+`","content":[{"type":"text","text":"foreign"}]}}`,
+					`{"type":"agent_settled"`+tc.display+`}`)
+				check("prior-end", false)
+			}
 			e.requirePiInputs(t, "first")
 			require.NoError(t, gate.Close())
 			e.w.mustWait(id, &op)
-			require.That(t, op.State == "accepted" && op.Reason == "", op)
+			e.requirePiInputs(t, "first", prompt)
+			if tc.name == "split-start" {
+				observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "split settled" })
+			}
 			events.quiet(t)
-			require.That(t, e.op("next") == op, e.op("next"))
-			abort := observer.wait(observer.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "next"}), nil)
-			require.That(t, abort != nil && abort.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, abort)
-			e.control(t, ref, `{"type":"agent_start"}`, `{"type":"turn_start"}`)
-			observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Active && s.Meta.WorkingStartedAt != 0 })
-			e.settle(t)
-			e.await(t, "next", "completed")
+			current := e.op("next")
+			require.That(t, current == op && op.Reason == "" && !op.NotDelivered, op, current)
+			m := observer.snapshot(h).Meta
+			if m.Compacting || m.Busy != (op.State == "accepted") || m.Working.Active || m.WorkingStartedAt != 0 {
+				t.Errorf("%s: compacting=%t busy=%t working=%t started=%d", op.State, m.Compacting, m.Busy, m.Working.Active, m.WorkingStartedAt)
+			}
+			if tc.name == "compaction" {
+				require.That(t, op.State == "completed", op)
+			} else {
+				require.That(t, op.State == "accepted", op)
+				abort := observer.wait(observer.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "next"}), nil)
+				require.That(t, abort != nil && abort.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, abort)
+				e.control(t, ref, `{"type":"agent_start"}`, `{"type":"turn_start"}`)
+				observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Active && s.Meta.WorkingStartedAt != 0 })
+				e.settle(t)
+				e.await(t, "next", "completed")
+				ev := events.next(t, "turn.completed")
+				require.That(t, ev.Turn != nil && ev.Turn.Input == "/controller-late-start" && ev.Turn.Output == "settled", ev)
+				e.requirePiInputs(t, "first", "/controller-late-start")
+			}
+			e.submitCompleted(t, h, e.pi, "after", "after")
+			e.requirePiInputs(t, "first", prompt, "after")
 			ev := events.next(t, "turn.completed")
-			require.That(t, ev.Turn != nil && ev.Turn.Input == "/controller-late-start" && ev.Turn.Output == "settled", ev)
-			e.requirePiInputs(t, "first", "/controller-late-start")
+			require.That(t, ev.Turn != nil && ev.Turn.Input == "after" && ev.Turn.Output == "Fixture prompt completed", ev)
 		})
 	}
 }

@@ -92,7 +92,7 @@ type Client struct {
 	enqueued             atomic.Uint64
 	events               chan Event
 	incoming             chan Event
-	readPrompt           *string // stdout reader only: prompt at the most recent fill
+	readPrompt           *string // stdout reader only: prompt at the first byte of this frame
 	invalidBurst         bool    // stdout reader only
 	queued               string  // stdout reader only
 	done, stop, readDone chan struct{}

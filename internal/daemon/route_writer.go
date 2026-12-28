@@ -235,6 +235,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.requestGit()
 				}
 				if policy.SpontaneousRuns && r.beforePromptEvent(ev, unkeyedSettling) {
+					// Settlement can be the only end of session compaction.
+					// Project just that metadata, never the prior run's result.
+					if ev.Kind == driver.TurnEnded && ev.State != nil && ev.State.Compacting != nil {
+						h.liveUpdate(driver.Event{Source: ev.Source, Kind: driver.StateUpdated,
+							State: &driver.StateUpdate{Compacting: ev.State.Compacting}})
+					}
 					return
 				}
 				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {

@@ -471,6 +471,7 @@ def context_stats():
     return {'tokens': totals, 'contextUsage': context}
 
 
+split_start = None
 CONTROL_PATH.touch()
 log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
 threading.Thread(target=controls, daemon=True).start()
@@ -588,7 +589,9 @@ try:
         elif typ == 'set_thinking_level':
             gate = ROOT / 'hold-prompt-settings'
             if gate.is_fifo():
-                gate.read_bytes()  # controls can still deliver native lifecycle events
+                # Controls can still deliver native lifecycle events while gated.
+                if gate.read_bytes() == b'split-start':
+                    split_start = 'armed'
             # The first fixture model also accepts synthetic order markers
             # in the legacy pipelining test; they are not selectable levels.
             if MODEL['id'] == 'fixture-second' and c['level'] not in model_levels(MODEL):
@@ -698,7 +701,15 @@ try:
             emit({'type': 'session_info_changed', 'name': 'draft sent'})
             continue
         elif typ == 'prompt' and c['message'] == '/controller-late-start':
-            # The test releases agent_start and agent_settled after observing the ACK.
+            if split_start == 'awaiting-lf':
+                split_start = None
+                with LOCK:
+                    print(flush=True)  # only the stale agent_start's LF was missing
+                emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'stop',
+                                                         'content': [{'type': 'text', 'text': 'foreign'}]}})
+                emit({'type': 'agent_settled', 'turnId': 'other'})
+                emit({'type': 'session_info_changed', 'name': 'split settled'})
+            # The test releases its own agent_start and agent_settled after the ACK.
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] in ('/fixture-hold', '/controller-hold', '/fixture-resize-hold'):
             BUSY = True
@@ -826,6 +837,15 @@ try:
             emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': False, 'error': 'Unsupported fake command: ' + typ})
             continue
         response = {'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': data}
+        if split_start == 'armed' and typ == 'get_state':
+            # One pipe write: the final settings readback and an unterminated start.
+            split_start = 'awaiting-lf'
+            start = {'type': 'agent_start', 'turnId': 'other'}
+            with LOCK:
+                os.write(sys.stdout.fileno(), (json.dumps(response) + '\n' + json.dumps(start)).encode())
+            log('event', event=response)
+            log('event', event=start)
+            continue
         if RPC_OVERRIDES and typ == 'get_session_stats':
             stats_calls += 1
             cfg = settings(RPC_OVERRIDES)

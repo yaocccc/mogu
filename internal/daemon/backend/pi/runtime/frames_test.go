@@ -138,6 +138,58 @@ func TestPromptWriteBoundary(t *testing.T) {
 	})
 }
 
+// A short raw read can be hidden inside ReadSlice. Wait for the reader to
+// block on the next fill before advancing the primary write marker.
+func TestPromptWriteBoundarySplitFrame(t *testing.T) {
+	const start = `{"type":"agent_start","turnId":"other"}`
+	const fresh = `{"type":"agent_start"}` + "\n"
+	const limit = 2 * frameFragmentSize
+	for _, tc := range []struct {
+		name, before, after string
+	}{
+		{"short", start[:1], start[1:] + "\n" + fresh + fresh},
+		{"buffered-tail", fresh + start, "\n" + fresh + fresh},
+		{"fragment", start + strings.Repeat(" ", frameFragmentSize), "\n" + fresh + fresh},
+		{"drain", strings.Repeat("x", 2*limit), "\n" + fresh + fresh},
+		{"eof", start[:1], start[1:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, w := io.Pipe()
+				c := &Client{stdout: r, incoming: make(chan Event, 8)}
+				c.lastPrompt.Store(new("prior"))
+				done := make(chan error, 1)
+				go func() { done <- c.readFrames(limit) }()
+				_, err := io.WriteString(w, tc.before)
+				require.NoError(t, err)
+				synctest.Wait()
+				c.lastPrompt.Store(new("fresh"))
+				_, err = io.WriteString(w, tc.after)
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+				require.NoError(t, <-done)
+				close(c.incoming)
+				if tc.name == "buffered-tail" {
+					require.That(t, (<-c.incoming).AfterPrompt == "prior")
+				}
+				first := <-c.incoming
+				if tc.name == "drain" {
+					require.That(t, errors.Is(first.Err, ErrFrameTooLarge), first.Err)
+				} else {
+					require.That(t, first.AfterPrompt == "prior", "split start marker", first.AfterPrompt)
+				}
+				if tc.name != "eof" {
+					for range 2 {
+						ev := <-c.incoming
+						require.That(t, ev.AfterPrompt == "fresh", "same-fill marker", ev.AfterPrompt)
+					}
+				}
+				require.That(t, len(c.incoming) == 0)
+			})
+		})
+	}
+}
+
 func TestReadFramesLimitAndResync(t *testing.T) {
 	const limit = 128 << 10
 	exact := `{"type":"message"}` + strings.Repeat(" ", limit-len(`{"type":"message"}`))
