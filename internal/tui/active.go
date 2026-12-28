@@ -2,7 +2,6 @@ package tui
 
 import (
 	"cmp"
-	"maps"
 	"slices"
 	"time"
 
@@ -99,13 +98,46 @@ func (m *Model) keepSummaries(s *daemonScope) {
 	}
 }
 
-func titleQuery(entries map[string]int) proto.SessionsListParams {
-	return proto.SessionsListParams{LogicalIDs: slices.Sorted(maps.Keys(entries)), Indexed: true}
-}
-
 // An indexed ID lookup is never paged. Missing rows are final only in a complete reply.
 func completeTitleList(list proto.SessionsListResult) bool {
 	return list.Sessions != nil && list.Total == len(list.Sessions) && list.Next == ""
+}
+
+// A parent can be off-page and have no open handle. Keep its list
+// metadata only for the lifetime of the child's activity, never as a tab.
+func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
+	s.running = live
+	parents := make(map[string]proto.SessionSummary)
+	for _, r := range live {
+		if id := r.DelegatedBy; id != "" && !r.Hidden && runningStatus(r) != "" {
+			parents[id] = s.parents[id]
+		}
+	}
+	if len(parents) > 0 {
+		for _, h := range s.recent {
+			if _, ok := parents[h.LogicalID]; ok {
+				parents[h.LogicalID] = h
+			}
+		}
+	}
+	previous := s.parents
+	s.parents = parents
+	for id, h := range parents {
+		if _, known := previous[id]; !known && h.LogicalID == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *daemonScope) missingParents() map[string]int {
+	ids := make(map[string]int)
+	for id, row := range s.parents {
+		if row.LogicalID == "" {
+			ids[id] = 0 // no requesting tab
+		}
+	}
+	return ids
 }
 
 func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
@@ -115,7 +147,9 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 		for _, r := range live {
 			delete(m.hidden, r.LogicalID)
 		}
-		m.running = live
+		if m.setLive(live) && m.conn != nil {
+			cmds = append(cmds, m.requestTitles(m.missingParents()))
+		}
 		s := m.activeScope()
 		m.mergeLive(s, live, true, true)
 		m.keepSummaries(s)
@@ -160,6 +194,12 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			if t != nil && t.logicalID != "" && r.LogicalID != "" && t.logicalID != r.LogicalID {
 				t = nil
 			}
+		}
+		if r.DelegatedBy != "" {
+			if t != nil {
+				t.delegatedBy = r.DelegatedBy
+			}
+			continue
 		}
 		if t != nil {
 			t.activeHidden = r.Hidden
@@ -243,7 +283,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 	})
 	for t, card := range s.cards {
 		status := active[t]
-		if status == "" && (card.status == "working" || card.status == "input") {
+		if !t.isChild() && status == "" && (card.status == "working" || card.status == "input") {
 			t.unread = true
 		}
 		if status == "" {

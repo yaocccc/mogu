@@ -201,8 +201,20 @@ func (m *Model) selectSide(i sideItem) tea.Cmd {
 	}
 	e := i.entry
 	target := recentTarget{logicalID: e.sum.LogicalID, file: e.sum.File, session: e.session, cwd: e.sum.Cwd, source: e.backend}
-	if i.scope == &m.daemonScope {
+	return m.openSideTarget(i.scope, target)
+}
+
+func (m *Model) openSideTarget(scope *daemonScope, target recentTarget) tea.Cmd {
+	if scope == &m.daemonScope {
 		return m.openRecent(target)
+	}
+	if scope != m.workspace {
+		// A parent with only delegated work may have no parked tab.
+		cmd := m.followChat(scope.item())
+		if m.daemonKey() == scope.key && target.logicalID != "" {
+			m.afterConnect = func() tea.Cmd { return m.openRecent(target) }
+		}
+		return cmd
 	}
 	// A parked workspace may have restarted. Re-resolve durable identities;
 	// never send a handle to another daemon process.
@@ -210,7 +222,7 @@ func (m *Model) selectSide(i sideItem) tea.Cmd {
 		target.session = ""
 	}
 	return m.inWorkspace(true, func() tea.Cmd {
-		info := i.scope.info
+		info := scope.info
 		if target.session != "" && (info.StartedAt == 0 || m.info.PID != info.PID || m.info.StartedAt != info.StartedAt) {
 			return m.warn(m.tr("Session no longer available", "会话已不可用"))
 		}
@@ -245,6 +257,8 @@ func (m *Model) runSide(s sideChoices, choice int, action string) tea.Cmd {
 	}
 	i := s.items[choice-sideList]
 	switch action {
+	case "child":
+		return m.openSideTarget(i.scope, recentTarget{logicalID: i.waitingChild, delegatedBy: i.entry.sum.LogicalID})
 	case "group":
 		return m.openSidebarGrouping()
 	case "add":
@@ -300,6 +314,8 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	i := s.items[m.choice-sideList]
 	r := i.row
 	switch {
+	case ch == "right" && i.waitingChild != "":
+		return m.runSide(s, m.choice, "child")
 	case ch == "g" && r.Grouping, (ch == "right" || ch == "m") && r.Actions:
 		_, inner := m.sideContent()
 		m.side.menuInset = render.SidebarMenuInset(r, inner)

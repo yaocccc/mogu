@@ -21,6 +21,26 @@ func liveRows(rows ...proto.SessionInfo) handler {
 	return func(proto.Frame) (any, *proto.Error) { return proto.SessionsLive{Sessions: rows}, nil }
 }
 
+func TestSidebarChildFollow(t *testing.T) {
+	m, front := wideFixture(t)
+	remote, url := newFakeDaemon(t)
+	var targets []DaemonTarget
+	info := proto.DaemonInfo{StartedAt: 1, DefaultCwd: "/remote"}
+	switchConnect(m, map[string]proto.DaemonInfo{url: info}, nil, &targets)
+	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
+	s := &daemonScope{key: url, url: url, cards: map[*tab]parkedCard{}, watchOnly: true, recent: []proto.SessionSummary{{LogicalID: "parent", Name: "Parent"}}}
+	m.parked[url] = s
+	child := proto.SessionInfo{LogicalID: "child", DelegatedBy: "parent", Session: "pending", Status: proto.StatusWaiting}
+	remote.on(proto.MethodSessionsLive, liveRows(child))
+	m.updateParked(s, info, []proto.SessionInfo{child})
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)
+	cmd := m.sidebarKey("right")
+	require.That(t, m.daemonKey() == url && m.afterConnect != nil)
+	drain(t, m, cmd)
+	require.That(t, m.cur.logicalID == "child" && m.cur.ready && m.workspace != nil)
+	noQueuedRequest(t, front)
+}
+
 func TestDaemonFollowRestart(t *testing.T) {
 	m, front := wideFixture(t)
 	m.setLanguage(i18n.English)

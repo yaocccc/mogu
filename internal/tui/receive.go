@@ -66,13 +66,12 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		}
 	case proto.EventSessionsLive:
 		return receiveJSON(f.Data, func(l proto.SessionsLive) tea.Cmd {
-			changed := !sameSidebarHistory(m.running, l.Sessions)
-			cmd := m.acceptLive(l.Sessions)
-			if changed {
+			var refresh tea.Cmd
+			if !sameSidebarHistory(m.running, l.Sessions) {
 				// New handles and confirmed sends can change page membership.
-				return tea.Batch(cmd, m.refreshLater())
+				refresh = m.refreshLater()
 			}
-			return cmd
+			return tea.Batch(m.acceptLive(l.Sessions), refresh)
 		})
 	case proto.EventSessionsChanged:
 		if p := m.findPopup("resume"); p != nil {
@@ -129,7 +128,11 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return updateJSON(f.Data, func(v proto.Notify) {
 			text := localizedNotice(v, m.opts.Theme.Language)
 			if v.Session != m.sid() {
-				if t := m.byHandle(v.Session); t != nil && t.meta().Title != "" {
+				t := m.byHandle(v.Session)
+				if t != nil && t.isChild() && v.Level == levelInfo {
+					return
+				}
+				if t != nil && t.meta().Title != "" {
 					text = "「" + t.meta().Title + "」" + text
 				}
 			}
@@ -221,7 +224,7 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	t.settleEcho()
 	if active := meta.Working.Active; t.wasWorking && !active {
 		t.saveAssistantStats()
-		if t != m.cur {
+		if t != m.cur && !t.isChild() {
 			t.unread = true // Mark the session as done until the tab gains focus.
 		}
 	}

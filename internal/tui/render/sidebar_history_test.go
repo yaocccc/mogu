@@ -206,7 +206,7 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 	const title = "修复 👩‍💻 café 登录"
 	for _, width := range []int{1, 7, 12, 30} {
 		row := func(state string, frame int) string {
-			return colors.sessionRow(SessionRow{Name: title, Delegated: true, Status: state}, width, 0, frame)
+			return colors.sessionRow(SessionRow{Name: title, Status: state}, width, 0, frame)
 		}
 		waiting := row("input", 0)
 		for frame := 0; frame <= 32; frame++ {
@@ -222,7 +222,7 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 
 func TestSidebarProjectPrefix(t *testing.T) {
 	colors := sessionPalette(testTheme())
-	meta := SessionRow{Name: "Saved", Delegated: true, Project: "orchard", Status: "working"}
+	meta := SessionRow{Name: "Saved", Project: "orchard", Status: "working"}
 	for _, frame := range []int{0, 12, 19} {
 		row := colors.sessionRow(meta, 30, 0, frame)
 		require.That(t, strings.Contains(row, workbenchStyle("orchard/", colors.muted, false)+colors.workingTitle("Saved", frame)), row)
@@ -233,15 +233,14 @@ func TestSidebarProjectPrefix(t *testing.T) {
 	require.That(t, strings.HasSuffix(row, "● ") && !strings.Contains(row, "↳") && strings.Contains(row, "…/Saved") && ansi.StringWidth(row) <= 22, row)
 }
 
-func TestSidebarDelegateIndentationBounded(t *testing.T) {
+func TestSidebarChildInputAction(t *testing.T) {
 	colors := sessionPalette(testTheme())
-	if got := ansi.Strip(colors.sessionRow(SessionRow{Name: "child", Delegated: true}, 30, 0, 0)); !strings.HasPrefix(got, "    child") {
-		t.Fatalf("lost indentation: %q", got)
-	}
+	row := SessionRow{Name: "Parent", Status: "input", ChildInput: true}
 	for width := 0; width <= 32; width++ {
-		for _, delegated := range []bool{false, true} {
-			got := colors.sessionRow(SessionRow{Name: "a long child title", Delegated: delegated}, width, 0, 0)
-			require.Thatf(t, ansi.StringWidth(got) <= width, "width %d delegated %t: %q", width, delegated, got)
+		line := ansi.Strip(colors.sessionRow(row, width, 0, 0))
+		require.Thatf(t, ansi.StringWidth(line) <= width, "width %d: %q", width, line)
+		if width >= 10 {
+			require.That(t, strings.HasSuffix(line, "→ ● ") && SidebarRowActionAt(row, width, width-2) == "child" && SidebarRowActionAt(row, width, 2) == "", line)
 		}
 	}
 }

@@ -63,7 +63,7 @@ func (m *Model) allocTab(cwd string) *tab {
 
 // listedTabs excludes local editors and hidden sessions.
 func (m *Model) listedTabs() []*tab {
-	return slices.DeleteFunc(slices.Clone(m.tabs), func(t *tab) bool { return t.unlisted() || t.activeHidden })
+	return slices.DeleteFunc(slices.Clone(m.tabs), func(t *tab) bool { return t.unlisted() || t.activeHidden || t.isChild() })
 }
 
 func (m *Model) subscribe(t *tab) tea.Cmd {
@@ -175,7 +175,7 @@ func (m *Model) newDraft() tea.Cmd {
 // A history row is identified by logical ID or a live handle. The file
 // is display metadata, not a durable identity.
 type recentTarget struct {
-	file, session, cwd, logicalID, source string
+	file, session, cwd, logicalID, source, delegatedBy string
 }
 
 // openRecent focuses the tab already showing the session, else reuses an
@@ -210,6 +210,7 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 		t.order = card.order
 	}
 	m.resetView(t)
+	t.delegatedBy = r.delegatedBy
 	if !focus {
 		t.session = r.session
 		return m.subscribe(t)
@@ -237,6 +238,7 @@ func (m *Model) resetBinding(t *tab) {
 
 // resetView forgets the previous session's snapshot when a tab is rebound.
 func (m *Model) resetView(t *tab) {
+	t.delegatedBy = ""
 	t.draftSummary = nil // reusing an empty tab isn't a first send
 	m.resetBinding(t)
 	t.deferred, t.Viewport = nil, Viewport{follow: true}

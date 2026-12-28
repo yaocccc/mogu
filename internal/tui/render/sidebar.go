@@ -17,7 +17,7 @@ type SessionRow struct {
 	Kind                             string // "" (session), "heading", "project", "pager", "spacer", or "notice"
 	Name, Short, Status              string
 	Host, Project, Age               string
-	Delegated                        bool
+	ChildInput                       bool
 	Selected, Hovered, Indented      bool
 	Expanded, Grouping, Add, Actions bool
 	HostHeading                      bool

@@ -176,7 +176,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	// Title calls run alongside the event reader; never start a second reader.
 	if v.titles != nil {
 		w.titleBusy = false
-		s.updateTitles(s.tabs, v.titles, v.listed)
+		m.updateSideChoices(func() { s.updateTitles(s.tabs, v.titles, v.listed) })
 		if w.titleRefresh {
 			w.titleRefresh = false
 			return m.watchTitles(s, w)
@@ -232,7 +232,6 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		}
 		var needTitles bool
 		m.updateSideChoices(func() {
-			s.running = v.live
 			needTitles = m.updateParked(s, v.info, v.live)
 		})
 		// A change may have been missed between connections.
@@ -252,7 +251,7 @@ func hasNewSend(previous, live []proto.SessionInfo) bool {
 		last[r.LogicalID] = r.LastUserAt
 	}
 	for _, r := range live {
-		if r.LastUserAt > last[r.LogicalID] {
+		if r.DelegatedBy == "" && r.LastUserAt > last[r.LogicalID] {
 			return true
 		}
 	}
@@ -268,7 +267,7 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 		w.titleRefresh = true
 		return nil
 	}
-	tabs := make(map[string]int)
+	tabs := s.missingParents()
 	for _, t := range s.tabs {
 		if s.pendingSummaryTitle(t) {
 			tabs[t.logicalID] = t.id
@@ -306,11 +305,14 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 }
 
 func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list proto.SessionsListResult) {
-	if len(tabs) == 0 || !completeTitleList(list) {
+	if !completeTitleList(list) {
 		return
 	}
 	names := make(map[string]string)
 	for _, row := range list.Sessions {
+		if h, ok := s.parents[row.LogicalID]; ok && h.LogicalID == "" && row.DelegatedBy == "" {
+			s.parents[row.LogicalID] = row
+		}
 		if row.Session == "" && (row.Status == "" || row.Status == proto.StatusIdle) {
 			names[row.LogicalID] = summaryText(row)
 		}
@@ -422,9 +424,10 @@ func (m *Model) updateParked(s *daemonScope, info proto.DaemonInfo, live []proto
 		s.info = info
 	}
 	canUseHandles := same || s.watchOnly && info.StartedAt != 0
+	needParents := s.setLive(live)
 	needTitles := m.mergeLive(s, live, same, canUseHandles)
 	s.openedLive = true
-	return needTitles
+	return needTitles || needParents
 }
 
 // Init runs after the workspace handshake. Never repeat startup discovery

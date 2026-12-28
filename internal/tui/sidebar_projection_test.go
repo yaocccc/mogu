@@ -133,7 +133,7 @@ func TestUnifiedSidebarOpenInPlace(t *testing.T) {
 			t.Fatal(opened, subscribed)
 		}
 		s := m.sidebarSessions()
-		if len(s) != 5 || s[2].tab != m.cur || !s[2].row.Selected || s[2].entry.sum.ParentLogicalID != "two" || s[2].row.Delegated || s[2].row.Name != "Topic three" || s[2].row.Age != m.tr("now", "刚刚") {
+		if len(s) != 5 || s[2].tab != m.cur || !s[2].row.Selected || s[2].entry.sum.ParentLogicalID != "two" || s[2].row.Indented || s[2].row.Name != "Topic three" || s[2].row.Age != m.tr("now", "刚刚") {
 			t.Fatalf("mouse=%v: opened %s in %v", mouse, m.cur.logicalID, sessionNames(m))
 		}
 	}
@@ -257,133 +257,161 @@ func TestUnifiedSidebarProjectPrefix(t *testing.T) {
 	}
 }
 
-func TestUnifiedSidebarDelegatedSessions(t *testing.T) {
+func TestSidebarChildActivity(t *testing.T) {
 	m, _ := wideFixture(t)
-	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}, {Name: "Checkout", Cwd: "/b"}}
-	m.recent = []proto.SessionSummary{
-		{LogicalID: "parent", Name: "Owner", Cwd: "/a", Modified: 1},
-		{LogicalID: "other", Name: "Other", Cwd: "/a", Modified: 2},
+	m.recent = []proto.SessionSummary{{LogicalID: "parent", Name: "Owner"}}
+	m.acceptLive([]proto.SessionInfo{{LogicalID: "child", DelegatedBy: "parent", Session: "worker", Title: "Worker", Status: proto.StatusWorking}})
+	if m.byHandle("worker") != nil {
+		t.Error("startup subscribed to a child")
 	}
-	m.running = []proto.SessionInfo{
-		{LogicalID: "child", DelegatedBy: "parent", Session: "live", ProjectCwd: "/a", Cwd: "/b", Status: proto.StatusWorking},
+	if rows := sessionLines(m); len(rows) != 1 || rows[0].Name != "Owner" || rows[0].Status != "working" {
+		t.Fatalf("wanted activity on the parent only: %+v", rows)
 	}
-	check := func() {
-		t.Helper()
-		rows := m.sidebarSessions()
-		for n, item := range rows {
-			if item.entry.sum.LogicalID == "child" && n > 0 && rows[n-1].entry.sum.LogicalID == "parent" &&
-				item.row.Delegated && len(rows) == 3 {
-				return
-			}
+}
+
+func TestSidebarChildInput(t *testing.T) {
+	for _, mouse := range []bool{false, true} {
+		m, d := wideFixture(t)
+		parent := focusLive(t, m, d, "owner")
+		parent.snapshot.Meta.Status, parent.snapshot.Meta.Busy = proto.StatusIdle, false
+		parent.snapshot.Meta.Working.Active = false
+		parent.editor.SetValue("unsent")
+		m.recent = []proto.SessionSummary{{LogicalID: "owner", Name: "Owner"}}
+		q := proto.Dialog{ID: "ask", Method: "confirm", Title: "Approve change?"}
+		if mouse {
+			q = proto.Dialog{ID: "ask", Method: "select", Questionnaire: &view.Questionnaire{Questions: []view.Question{{Question: "Which one?", Options: []string{"a", "b"}}}}}
 		}
-		t.Fatalf("child not under parent: %v %+v", activeIDs(m), sessionLines(m))
-	}
-	check()
-	m.opts.SidebarByProject = true
-	groups := m.sidebarGroups()
-	m.opts.ExpandedProjects = []string{groups[0].key, groups[1].key}
-	check()
-	m.recent = append(m.recent, proto.SessionSummary{LogicalID: "child", DelegatedBy: "parent", Name: "Child", Cwd: "/b", ProjectCwd: "/a", Modified: 3})
-	m.running = nil
-	check()
-	m.recent = m.recent[1:]
-	if rows := m.sidebarSessions(); len(rows) != 2 || rows[0].entry.sum.LogicalID != "child" || rows[0].row.Delegated {
-		t.Fatalf("missing parent hid child: %v", activeIDs(m))
-	}
-	m.recent = []proto.SessionSummary{
-		{LogicalID: "parent", Cwd: "/a"},
-		{LogicalID: "a", DelegatedBy: "parent", Cwd: "/a", Modified: 3},
-		{LogicalID: "fork", ParentLogicalID: "a", Cwd: "/a", Modified: 2},
-		{LogicalID: "b", DelegatedBy: "parent", Cwd: "/a", Modified: 1},
-	}
-	if rows := m.sidebarSessions(); len(rows) != 4 || rows[2].entry.sum.LogicalID != "b" || rows[3].entry.sum.LogicalID != "fork" || rows[3].entry.sum.ParentLogicalID != "a" || rows[3].row.Delegated {
-		t.Fatalf("fork split siblings or lost parent: %v", activeIDs(m))
-	}
-	m.recent = []proto.SessionSummary{
-		{LogicalID: "parent", Cwd: "/a", LastUserAt: 1},
-		{LogicalID: "other", Cwd: "/a", LastUserAt: 2},
-		{LogicalID: "child", Cwd: "/a", DelegatedBy: "parent", LastUserAt: 3},
-	}
-	for _, byProject := range []bool{true, false} {
-		m.opts.SidebarByProject = byProject
+		child := proto.SessionInfo{Session: "worker", LogicalID: "child", Title: "Child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+		d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
+		d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child, Dialogs: []proto.Dialog{q}}}, nil))
+		work := proto.SessionInfo{Session: "work", LogicalID: "other", DelegatedBy: "owner", Status: proto.StatusWorking}
+		drain(t, m, m.acceptLive([]proto.SessionInfo{child, work}))
+		noQueuedRequest(t, d)
 		rows := m.sidebarSessions()
-		if len(rows) != 3 || rows[0].entry.sum.LogicalID != "parent" || rows[1].entry.sum.LogicalID != "child" || !rows[1].row.Delegated || rows[2].entry.sum.LogicalID != "other" {
-			t.Fatalf("last send split family (projects=%t): %v", m.opts.SidebarByProject, activeIDs(m))
+		if len(rows) != 1 || rows[0].tab != parent || rows[0].entry.session != "owner" || rows[0].row.Status != "input" || m.cardStatus(parent) != "idle" {
+			t.Fatalf("parent target or state changed: %+v", rows)
+		}
+		y := historyY(m, "owner")
+		if line := rowsOf(m)[y]; !strings.Contains(line, "→ ●") {
+			t.Fatal("missing waiting shortcut", line)
+		}
+		if mouse {
+			start, width := m.sideContent()
+			clickAt(t, m, start+width-2, y)
+		} else {
+			m.sideFocus, m.choice = true, sessionChoice(m, 0)
+			press(t, m, key(tea.KeyRight))
+		}
+		opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen)
+		sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionSubscribe)
+		if opened.LogicalID != "child" || sub.Session != "worker" || m.cur.ask == nil || m.cur.logicalID != "child" {
+			t.Fatalf("mouse=%t: did not open the waiting child: %+v %+v", mouse, opened, sub)
+		}
+		worker := m.cur
+		clickAt(t, m, 3, historyY(m, "owner"))
+		if m.cur != parent || parent.editor.Value() != "unsent" {
+			t.Fatal("parent row did not restore the owner")
+		}
+		event(m, proto.EventSessionNotify, proto.Notify{Session: "worker", Level: levelInfo, Message: "child finished"})
+		if strings.Contains(m.toast.text, "child finished") {
+			t.Fatal("background child notification", m.toast.text)
+		}
+		event(m, proto.EventSessionNotify, proto.Notify{Session: "worker", Level: levelWarning, Message: "needs attention"})
+		if !strings.Contains(m.toast.text, "needs attention") {
+			t.Fatal("lost warning", m.toast.text)
+		}
+		worker.wasWorking = true
+		worker.snapshot.Meta.Status, worker.snapshot.Meta.Dialogs = proto.StatusIdle, nil
+		m.snapshotChanged(worker, true)
+		m.acceptLive(nil)
+		if got := m.sidebarSessions(); worker.unread || parent.unread || len(got) != 1 || got[0].tab != parent || got[0].row.Status != "idle" {
+			t.Fatalf("completion leaked: %+v", got)
 		}
 	}
 }
 
-func TestSidebarDelegateIndentation(t *testing.T) {
+func TestSidebarChildOffPage(t *testing.T) {
+	m, d := wideFixture(t)
+	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}, {Name: "Checkout", Cwd: "/b"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "other", Name: "Other", Cwd: "/a"}}
+	m.recentPages.next = "more"
+	owner := proto.SessionSummary{LogicalID: "parent", Name: "Parent", ProjectCwd: "/a", Cwd: "/b"}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{owner}, Total: 1}, nil))
+	live := []proto.SessionInfo{
+		{LogicalID: "child", Session: "live", DelegatedBy: "parent", Cwd: "/b", Status: proto.StatusWorking},
+		{LogicalID: "second", Session: "worker", DelegatedBy: "parent", Cwd: "/b", Status: proto.StatusWaiting},
+	}
+	drain(t, m, m.acceptLive(live))
+	p := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
+	if !p.Indexed || !slices.Equal(p.LogicalIDs, []string{"parent"}) {
+		t.Fatal(p)
+	}
+	if rows := m.sidebarSessions(); len(rows) != 2 || rows[0].row.Name != "Parent" || rows[0].row.Status != "input" || rows[0].entry.session != "" {
+		t.Fatal("missing off-page owner", rows)
+	}
+	m.opts.SidebarByProject = true
+	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+	drain(t, m, m.acceptLive(live[:1]))
+	if rows := m.sidebarSessions(); len(rows) != 2 || rows[1].row.Name != "Parent" || rows[1].row.Status != "working" || rows[1].group.root != "/a" {
+		t.Fatal("wrong project after waiting cleared", rows)
+	}
+	m.recent = append(m.recent, owner)
+	if rows := m.sidebarSessions(); len(rows) != 2 {
+		t.Fatal("duplicated owner on page", rows)
+	}
+	m.recent = m.recent[:1]
+	m.acceptLive(nil)
+	if rows := m.sidebarSessions(); len(rows) != 1 || rows[0].row.Name != "Other" || m.recentPages.next != "more" {
+		t.Fatal("synthetic row or pager changed after completion", rows)
+	}
+	noQueuedRequest(t, d)
+}
+
+func TestSidebarChildWatch(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.recent = []proto.SessionSummary{{LogicalID: "owner", Name: "Local"}}
+	s := &daemonScope{key: "other", cards: map[*tab]parkedCard{}, watchOnly: true}
+	m.parked[s.key] = s
+	child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+	if !m.updateParked(s, proto.DaemonInfo{StartedAt: 1}, []proto.SessionInfo{child}) {
+		t.Fatal("missing remote lookup")
+	}
+	s.updateTitles(nil, s.missingParents(), proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Name: "Remote"}}, Total: 1})
+	rows := m.sidebarSessions()
+	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].waitingChild != "child" || rows[1].row.Name != "Local" || rows[1].active() {
+		t.Fatalf("mixed daemons: %+v", rows)
+	}
+	m.updateParked(s, s.info, nil)
+	if got := sessionNames(m); !slices.Equal(got, []string{"Local"}) || len(s.tabs) != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestSidebarChildPreviewAndFork(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.info.Backends = map[string]view.BackendIdentity{"pi": {Short: "π"}}
 	m.recent = []proto.SessionSummary{
 		{LogicalID: "owner", Source: "pi", Name: "Owner"},
 		{LogicalID: "a", Source: "pi", Name: "First", DelegatedBy: "owner", Modified: 3},
 		{LogicalID: "fork", Source: "pi", Name: "Fork", ParentLogicalID: "a", Modified: 2},
-		{LogicalID: "b", Source: "pi", Name: "Last", DelegatedBy: "owner", Modified: 1},
+		{LogicalID: "b", Source: "pi", Name: "Last", DelegatedBy: "missing", Modified: 1},
 		{LogicalID: "nested", Source: "pi", Name: "Nested", ParentLogicalID: "fork"},
-	}
-	check := func(id, name string, indent int) {
-		t.Helper()
-		lines := rowsOf(m)
-		owner := lines[historyY(m, "owner")]
-		got := lines[historyY(m, id)]
-		if !strings.Contains(owner, "π Owner") || strings.Index(got, "π "+name) != strings.Index(owner, "π Owner")+indent {
-			t.Errorf("%s: want offset %d from %q, got %q", id, indent, owner, got)
-		}
-	}
-	check("a", "First", 2)
-	check("b", "Last", 2)
-	check("fork", "Fork", 0)
-	check("nested", "Nested", 0)
-
-	m.recent[1].DelegatedBy = "missing"
-	check("a", "First", 0)
-
-	m.recent = m.recent[:1]
-	m.running = []proto.SessionInfo{{LogicalID: "live", Session: "worker", Source: "pi", Name: "Worker", DelegatedBy: "owner", Status: proto.StatusWorking}}
-	check("live", "Worker", 2)
-	if rows := m.sidebarSessions(); len(rows) != 2 || rows[0].entry.sum.LogicalID != "owner" || rows[1].entry.session != "worker" {
-		t.Fatalf("lost live family or target: %+v", rows)
-	}
-}
-
-func TestSidebarDelegateScope(t *testing.T) {
-	local, remote := &daemonScope{}, &daemonScope{}
-	parent := func(host *daemonScope) sideItem {
-		return sideItem{scope: host, entry: sideEntry{sum: proto.SessionSummary{LogicalID: "owner"}}}
-	}
-	child := func(host *daemonScope) sideItem {
-		return sideItem{scope: host, entry: sideEntry{sum: proto.SessionSummary{DelegatedBy: "owner"}}}
-	}
-	_, items := joinDelegates([]sideItem{parent(local), child(local), child(remote)}, 0)
-	if len(items) != 3 || !items[1].row.Delegated || items[2].row.Delegated {
-		t.Fatalf("orphan joined another host's family: %+v", items)
-	}
-	_, items = joinDelegates([]sideItem{parent(local), child(local), parent(remote), child(remote)}, 0)
-	rows := sideChoices{items: items}.rows()
-	if len(rows) != 4 || !rows[1].Delegated || !rows[3].Delegated {
-		t.Fatalf("local family missing: %+v", rows)
-	}
-}
-
-func TestSidebarDelegatePreview(t *testing.T) {
-	m, _ := wideFixture(t)
-	m.recent = []proto.SessionSummary{{LogicalID: "parent", Name: "Parent"}}
-	for _, id := range []string{"a", "b", "c", "d", "e"} {
-		m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Name: "Child " + id, DelegatedBy: "parent"})
 	}
 	for _, expanded := range []bool{false, true} {
 		m.recentPages.expanded = expanded
+		if got := sessionNames(m); !slices.Equal(got, []string{"Fork", "Nested", "Owner"}) {
+			t.Fatal(got)
+		}
 		lines := rowsOf(m)
-		parent, child := lines[historyY(m, "parent")], lines[historyY(m, "d")]
-		if strings.Index(child, "Child d") != strings.Index(parent, "Parent")+2 {
-			t.Fatalf("expanded=%t: %q / %q", expanded, parent, child)
+		owner := lines[historyY(m, "owner")]
+		fork := lines[historyY(m, "fork")]
+		if !strings.Contains(owner, "π Owner") || strings.Index(fork, "π Fork") != strings.Index(owner, "π Owner") {
+			t.Fatalf("misaligned fork: %q / %q", owner, fork)
 		}
 	}
-	m.sidebarClick(3, historyY(m, "e"))
-	if !m.cur.opening || m.cur.logicalID != "e" {
-		t.Fatalf("child click opened %q", m.cur.logicalID)
+	m.sidebarClick(3, historyY(m, "fork"))
+	if !m.cur.opening || m.cur.logicalID != "fork" {
+		t.Fatalf("fork click opened %q", m.cur.logicalID)
 	}
 }
 
