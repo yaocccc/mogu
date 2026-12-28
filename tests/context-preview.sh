@@ -20,7 +20,7 @@ printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWin
 mogu_daemon_start
 
 "$MOGU_E2E/shot" -w 110 -h 34 -- "$MOGU_E2E/mogu" --cwd "$MOGU_E2E/proj" -- \
-  wait:1200 key:enter wait:500 'text:Review the current project' key:enter \
+  wait:1200 'text:Review the current project' key:enter \
   'shot-on:✓ 2 turns' text:/context key:enter 'shot-on:43,520 / 128,000' \
   key:tab 'shot-on:Def ≈59' key:enter 'shot-on:esc back' \
   key:esc wait:150 key:end 'shot-on:No observed tool blocks' \

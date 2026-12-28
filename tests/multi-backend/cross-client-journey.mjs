@@ -169,9 +169,6 @@ try {
     });
     page.setDefaultTimeout(15000);
     ui = terminal();
-    await ui.wait(/Create project/i);
-    await ui.keys('\r');
-    await until(ui.screen, v => !v.includes('Create project'), 'project ready');
     const seedRow = row => [s.p.slice(0, 8), ids.p.slice(0, 8), 'orchard'].some(
         label => row.slice(0, 28).includes(label));
     let screen = await until(ui.screen, v => v.split('\n').some(seedRow), 'seeded Pi sidebar row'),

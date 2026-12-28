@@ -92,7 +92,7 @@ func TestSidebarProjectDraftSuperseded(t *testing.T) {
 	m, _ := modelFixture(t)
 	owner, d := modelFixture(t)
 	owner.projects = []proto.Project{{Name: "Other", Cwd: "/other"}, {Name: "Current", Cwd: "/project"}}
-	owner.selected, owner.askedSetup = refOf(owner.projects[1]), true
+	owner.selected, owner.cwdChecked = refOf(owner.projects[1]), true
 	owner.cur.setDraftTarget("/project", "/worktree")
 	projectDaemon(d, owner.projects)
 	s := owner.parkScope()

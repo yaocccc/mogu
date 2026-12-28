@@ -76,7 +76,7 @@ func TestWorktreeSidebarProjectSources(t *testing.T) {
 
 func TestWorktreeHistoryStartup(t *testing.T) {
 	m, d := treeFixture(t)
-	m.askedSetup = true
+	m.cwdChecked = true
 	gitProject(d)
 	const liveDir = "/trees/z\x1b[32med\n"
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{

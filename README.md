@@ -74,7 +74,7 @@ bin/mogu --check && bin/mogu
 
 Without `--url` or `MOGU_URL`, `--check` tests the local daemon over its private Unix socket (no pairing), while interactive `mogu` may reconnect to the last daemon used. Neither starts `mogud` or tests a model.
 
-- If **Set up a project** appears, confirm the daemon-host directory and press `Enter` (or launch with `bin/mogu --cwd /path/to/project`). Use `/project` later to switch or add directories, and click the daemon menu at the top of the sidebar to verify the connected host.
+- You can start chatting without adding a project. Use `bin/mogu --cwd /path/to/project` to specify a directory on the daemon host, or `/project` to add or switch projects. Check the connected host in the daemon menu at the top of the sidebar.
 - Press `Ctrl+L` to pick a model, then send a simple prompt such as “Reply with hello without using tools.” The first send creates the session and may incur charges. Use `/resume` to reopen history and `/help` for shortcuts.
 
 Want to try the TUI without a model account? Run [`make dev`](CONTRIBUTING.md#build-and-try-without-an-account) for a sandboxed demo with a simulated backend.

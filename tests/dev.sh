@@ -11,7 +11,7 @@ mogu_e2e_stop() {
 	mogu_daemon_stop
 }
 
-echo 'Building Mogu for a temporary project with simulated Pi (no model calls).'
+echo 'Building Mogu in a temporary workspace with simulated Pi (no model calls).'
 go build -o "$MOGU_E2E/" ./cmd/mogud ./cmd/mogu
 export PI_BIN="$MOGU_SRC/internal/daemon/testdata/handoff_pi.py"
 printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
@@ -25,7 +25,7 @@ fi
 ../mogu --check >/dev/null
 
 if [[ -t 0 && -t 1 ]]; then
-	echo 'Press Enter to create the temporary project. Try sending hello. Use /quit to exit and discard it.'
+	echo 'Try sending hello. Use /quit to exit and discard the temporary workspace.'
 	# Keep terminal input but let wait be interrupted by a signal to this script.
 	../mogu <&0 &
 	wait "$!"

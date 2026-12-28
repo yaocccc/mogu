@@ -57,7 +57,7 @@ make build          # produces bin/mogu and bin/mogud
 make dev            # runs a sandboxed loopback demo with simulated Pi (no account needed)
 ```
 
-`make dev` creates a temporary home, state directory, and project with simulated Pi (requiring Bash, Linux with pidfd, and Python 3.9+ with pidfd). Press `Enter` to confirm the temporary project, send `hello`, and use `/quit` to stop the daemon and clean up. Without a TTY, it runs `mogud doctor` and `mogu --check` and exits.
+`make dev` creates a temporary home, state directory, and working directory with simulated Pi (requiring Bash, Linux with pidfd, and Python 3.9+ with pidfd). Send `hello` directly, then use `/quit` to stop the daemon and clean up. Without a TTY, it runs `mogud doctor` and `mogu --check` and exits.
 
 ## Verification
 

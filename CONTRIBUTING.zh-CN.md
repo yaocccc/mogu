@@ -57,7 +57,7 @@ make build          # 生成 bin/mogu 与 bin/mogud
 make dev            # 用模拟 Pi 启动隔离的回环沙箱体验（无需账号）
 ```
 
-`make dev` 创建临时主目录、状态目录与项目并启动模拟 Pi（需要 Bash、支持 pidfd 的 Linux 与支持 pidfd 的 Python 3.9+）。按 `Enter` 确认临时项目、发送 `hello`，用 `/quit` 退出并自动清理。无终端时只运行 `mogud doctor` 与 `mogu --check` 后退出。
+`make dev` 创建临时主目录、状态目录与工作目录并启动模拟 Pi（需要 Bash、支持 pidfd 的 Linux 与支持 pidfd 的 Python 3.9+）。直接发送 `hello`，再用 `/quit` 退出并自动清理。无终端时只运行 `mogud doctor` 与 `mogu --check` 后退出。
 
 ## 验证与测试
 

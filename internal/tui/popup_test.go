@@ -508,14 +508,12 @@ func TestUntrustedEditorPrefillsSanitized(t *testing.T) {
 	require.Thatf(t, m.top().edit.Value() == "hello", "rename prompt unsanitized: %q", m.top().edit.Value())
 	m.modals = nil
 
-	// 5. openProjectForm (rename, startup basename, cwd, and tab candidate).
+	// 5. openProjectForm (rename, cwd, and tab candidate).
 	m.opts.Cwd = "/tmp/" + dirty
-	m.openProjectForm(false, &proto.ProjectRef{Name: dirty, Cwd: m.opts.Cwd})
+	m.openProjectForm(&proto.ProjectRef{Name: dirty, Cwd: m.opts.Cwd})
 	require.Thatf(t, m.form.name.Value() == "hello" && m.form.path.Value() == "/tmp/hello", "project form rename unsanitized: %q %q", m.form.name.Value(), m.form.path.Value())
-	m.launchCwd = "/base/" + dirty
-	m.openProjectForm(true, nil)
-	require.Thatf(t, m.form.name.Value() == "hello", "project form startup unsanitized: %q", m.form.name.Value())
-	m.openProjectForm(false, nil)
+	m.openProjectForm(nil)
+	require.Thatf(t, m.form.path.Value() == "/tmp/hello", "project form path unsanitized: %q", m.form.path.Value())
 	m.form.pathActive = true
 	m.form.candidate = "/dir/" + dirty
 	m.formKey(key(tea.KeyTab), "tab")

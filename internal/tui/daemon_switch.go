@@ -59,7 +59,7 @@ type daemonScope struct {
 	skew                      time.Duration
 	projects                  []proto.Project
 	selected                  proto.ProjectRef
-	projectsKnown, askedSetup bool
+	projectsKnown, cwdChecked bool // list available; initial directory match resolved (even on error)
 	startup, startupHistory   bool
 	historyOffset             int
 	visited, openedLive       bool

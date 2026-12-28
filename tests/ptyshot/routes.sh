@@ -17,7 +17,7 @@ chmod 600 "$MOGU_STATE_DIR/mogud.json"
 mogu_daemon_start
 # See multi-backend-e2e.sh for the full histories. Here the same terminal
 # prepares an explicit /handoff draft to Pi and keeps an unsent draft over a daemon restart.
-shot -- 'shot-on:创建项目' key:enter 'shot-on:cx · codex-fixture' \
+shot -- 'shot-on:cx · codex-fixture' \
   key:ctrl+l 'shot-on:▎ codex-fixture' key:shift+tab 'shot-on:3 models' key:enter \
   text:p6-pty-one key:enter 'shot-on:fixture action' text:y 'shot-on:fixture answer' \
   text:/handoff key:enter 'shot-on:交接到其他后端' text:pi key:enter 'shot-on:## Current Request' \
