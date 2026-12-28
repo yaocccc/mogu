@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { terminal, until } from './cross-client-pty.mjs'
+import { terminal } from './cross-client-pty.mjs'
 import { randomUUID } from 'node:crypto'
 import { existsSync, openSync, closeSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -77,9 +77,6 @@ test('PTY and browser isolate inputs, approve, send mid-turn and reopen three na
     await text(page, seed)
     await page.getByText(/Fixture prompt completed/).first().waitFor()
     tui = terminal();
-    await tui.wait(/Create project/i);
-    await tui.keys('\r');
-    await until(tui.screen, s => !/Create project/i.test(s), 'project created');
     const shared = await tui.wait(/cross-seed/);
     const row = shared.split('\n').findIndex(r => r.indexOf(seed) >= 0 && r.indexOf(seed) < 28)
     assert.ok(row >= 0, 'seed in sidebar');

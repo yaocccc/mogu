@@ -40,6 +40,9 @@ type Event struct {
 	// QueuedOperation ties the previous event to a local steer whose queued
 	// reply followed it. Never placed on the wire or used as delivery proof.
 	QueuedOperation string
+	// AfterPrompt is the latest primary write eligible at agent_start
+	// ingress. It excludes earlier runs, but does not prove acceptance.
+	AfterPrompt string
 }
 type reply struct {
 	data json.RawMessage
@@ -57,6 +60,7 @@ type writeRequest struct {
 	ctx     context.Context
 	data    []byte
 	check   func() error
+	prompt  string
 	result  chan error
 	mu      sync.Mutex // Serializes completion with the sender's cancellation.
 	writing bool
@@ -84,11 +88,13 @@ type Client struct {
 	waitErr              error
 	forcedShutdown       atomic.Bool
 	writes               chan *writeRequest
+	lastPrompt           atomic.Pointer[string] // local operation ID; never on the wire
 	enqueued             atomic.Uint64
 	events               chan Event
 	incoming             chan Event
-	invalidBurst         bool   // stdout reader only
-	queued               string // stdout reader only
+	readPrompt           *string // stdout reader only: prompt at the first byte of this frame
+	invalidBurst         bool    // stdout reader only
+	queued               string  // stdout reader only
 	done, stop, readDone chan struct{}
 	stopWrites           chan struct{}
 	writeDone            chan struct{}
@@ -324,23 +330,31 @@ func (c *Client) Call(ctx context.Context, command map[string]any) (json.RawMess
 // CallNotified invokes notify synchronously once after the write attempt,
 // before awaiting the correlated response. This lets a binding release
 // admission without retaining a goroutine for the entire native turn.
-func (c *Client) CallNotified(ctx context.Context, command map[string]any, notify func(), steer string) (json.RawMessage, string, error) {
+func (c *Client) CallNotified(ctx context.Context, command map[string]any, notify func(), operation string) (json.RawMessage, string, error) {
 	id := fmt.Sprintf("mogu-%d", c.next.Add(1))
-	data, err := c.callWritten(ctx, id, command, notify, steer)
+	data, err := c.callWritten(ctx, id, command, notify, operation)
 	return data, id, err
 }
 
-func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, notify func(), steer string) (json.RawMessage, error) {
+func (c *Client) callWritten(ctx context.Context, id string, command map[string]any, notify func(), operation string) (json.RawMessage, error) {
 	request := make(map[string]any, len(command)+1)
 	maps.Copy(request, command)
 	request["id"] = id
 	ch := make(chan reply, 1)
-	c.mu.Lock()
 	typ, _ := command["type"].(string)
+	var prompt, steer string
+	if typ == "prompt" {
+		if command["streamingBehavior"] == "steer" {
+			steer = operation
+		} else {
+			prompt = operation
+		}
+	}
+	c.mu.Lock()
 	c.pending[id] = pendingCall{command: typ, ch: ch, steer: steer, after: c.EnqueuedEvents()}
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
-	err := c.Send(ctx, request)
+	err := c.send(ctx, request, nil, prompt)
 	if notify != nil {
 		notify()
 	}
@@ -396,6 +410,10 @@ func (c *Client) Send(ctx context.Context, command map[string]any) error {
 // SendChecked runs check on the sole writer immediately before the pipe write.
 // A rejected command never reaches the child. The check must not perform I/O.
 func (c *Client) SendChecked(ctx context.Context, command map[string]any, check func() error) error {
+	return c.send(ctx, command, check, "")
+}
+
+func (c *Client) send(ctx context.Context, command map[string]any, check func() error, prompt string) error {
 	select {
 	case <-c.stopWrites:
 		return c.failure()
@@ -412,7 +430,7 @@ func (c *Client) SendChecked(ctx context.Context, command map[string]any, check 
 		return err
 	}
 	data = append(data, '\n')
-	r := &writeRequest{ctx: ctx, data: data, check: check, result: make(chan error, 1)}
+	r := &writeRequest{ctx: ctx, data: data, check: check, prompt: prompt, result: make(chan error, 1)}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -495,12 +513,10 @@ func (c *Client) writeLoop() {
 			r.writing = true
 			r.mu.Unlock()
 
-			n, err := c.stdin.Write(r.data)
+			err := c.writeRecord(r)
 			r.mu.Lock()
 			if cancelled := r.ctx.Err(); cancelled != nil {
 				err = cancelled
-			} else if err == nil && n != len(r.data) {
-				err = io.ErrShortWrite
 			}
 			if err != nil {
 				c.failWrite(err)
@@ -510,6 +526,38 @@ func (c *Client) writeLoop() {
 			r.mu.Unlock()
 		}
 	}
+}
+
+// The peer can consume a complete JSONL record and start a run before
+// Write returns. Keep the potentially large body ineligible while blocked,
+// then publish the local boundary just before writing the closing brace
+// and LF. Only the correlated reply can establish acceptance.
+func (c *Client) writeRecord(r *writeRequest) error {
+	write := func(data []byte) error {
+		n, err := c.stdin.Write(data)
+		if err == nil && n != len(data) {
+			return io.ErrShortWrite
+		}
+		return err
+	}
+	if r.prompt == "" {
+		return write(r.data)
+	}
+	// send marshals a command object. Even at EOF its prefix is invalid.
+	i := len(r.data) - len("}\n")
+	if err := write(r.data[:i]); err != nil {
+		return err
+	}
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-c.stop:
+		return c.failure()
+	default:
+	}
+	c.lastPrompt.Store(new(r.prompt))
+	return write(r.data[i:])
 }
 
 // StopWrites is called by the binding before cancelling its pump or closing the
@@ -628,7 +676,11 @@ func (c *Client) handleFrame(raw []byte) {
 		}
 		return
 	}
-	c.emit(Event{Data: raw})
+	event := Event{Data: raw}
+	if envelope.Type == "agent_start" && c.readPrompt != nil {
+		event.AfterPrompt = *c.readPrompt
+	}
+	c.emit(event)
 }
 
 func (c *Client) readLoop() {

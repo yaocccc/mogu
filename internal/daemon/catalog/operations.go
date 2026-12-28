@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 var ErrUnresolved = errors.New("operation requires reconciliation")
@@ -199,24 +201,10 @@ func validTransition(o Operation, to, reason string) bool {
 	}
 }
 
-// machineCode excludes arbitrary prose and JSON (especially raw native error
-// strings). Receipts are bounded, opaque IDs selected by the adapter.
-func machineCode(s string, limit int) bool {
-	if len(s) > limit {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_:-./+@=", r)) {
-			return false
-		}
-	}
-	return true
-}
-
 // AdvanceOperation is a compare-and-swap, not an idempotent grant. Even a
 // duplicate successful transition must not hand a second caller a send permit.
 func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (Operation, error) {
-	if !machineCode(reason, 128) || !machineCode(receipt, 1024) {
+	if len(reason) > 128 || !driver.ValidReceiptToken(reason) || !driver.ValidReceiptToken(receipt) {
 		return Operation{}, ErrConflict
 	}
 	var saved Operation

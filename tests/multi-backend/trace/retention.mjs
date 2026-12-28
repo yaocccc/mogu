@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { launch, open, send, serve, shot } from '../../../web/e2e/helpers.mjs'
-import { terminal, until } from '../cross-client-pty.mjs'
+import { terminal } from '../cross-client-pty.mjs'
 
 test('a remote handoff preserves the browser tab, reading anchor and unsent text and image together', async () => {
   const server = await serve()
@@ -34,8 +34,8 @@ test('a remote handoff preserves the browser tab, reading anchor and unsent text
     const prepared = await page.getByTestId('composer-input').inputValue()
     await send(page, prepared + 'first transition')
     await page.getByText('fixture answer',{exact:true}).waitFor()
-    tui = terminal(); await tui.wait(/Create project/i); await tui.keys('\r')
-    await until(tui.screen,v=>!v.includes('Create project'),'project ready')
+    tui = terminal()
+    await tui.wait(/anchor-journey|Conversation Handoff/)
     await tui.resume(target)
     await tui.wait(/fixture answer/)
     const draft = 'still editing; not for either backend'

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
@@ -28,7 +29,8 @@ type binding struct {
 
 	events        chan driver.Event
 	emitMu        sync.Mutex
-	seq           uint64
+	seq           atomic.Uint64 // last event successfully sent, not the ACP receive sequence
+	detached      chan struct{} // stop actor delivery before draining matched replies
 	closingCh     chan struct{}
 	eventsDrained chan struct{}
 	pumpDone      chan struct{}
@@ -60,6 +62,7 @@ func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSe
 		sessionID:     sessionID,
 		config:        cfg,
 		events:        make(chan driver.Event, 256),
+		detached:      make(chan struct{}),
 		closingCh:     make(chan struct{}),
 		eventsDrained: make(chan struct{}),
 		dialogs:       map[string]*pendingDialog{},
@@ -109,7 +112,7 @@ func (b *binding) pumpLoop() {
 			// Zero-latency burst coalescing: drain only immediately buffered
 			// consecutive text/thought chunks without waiting on any timer.
 			n := 1
-			batch[0] = chunkPiece{text: ev.Update.Text, thinking: ev.Update.Kind == "agent_thought_chunk"}
+			batch[0] = ev.chunk()
 			lastSeq := ev.Seq
 			var nextNonChunk *rpcEvent
 			streamClosed := false
@@ -121,7 +124,7 @@ func (b *binding) pumpLoop() {
 						goto flush
 					}
 					if next.isTextChunk(b.sessionID) {
-						batch[n] = chunkPiece{text: next.Update.Text, thinking: next.Update.Kind == "agent_thought_chunk"}
+						batch[n] = next.chunk()
 						n++
 						if next.Seq > lastSeq {
 							lastSeq = next.Seq
@@ -174,8 +177,8 @@ func (b *binding) markHandled(seq uint64) {
 	b.mu.Unlock()
 }
 
-func (b *binding) waitHandled(target uint64) {
-	_ = b.waitHandledCtx(context.Background(), target)
+func (b *binding) waitHandled(target uint64) error {
+	return b.waitHandledCtx(context.Background(), target)
 }
 
 func (b *binding) waitHandledCtx(ctx context.Context, target uint64) error {
@@ -195,13 +198,20 @@ func (b *binding) waitHandledCtx(ctx context.Context, target uint64) error {
 		b.mu.Unlock()
 		select {
 		case <-ch:
+			continue
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-b.eventsDrained:
-			return nil
 		case <-b.closingCh:
+		}
+		// Either shutdown signal can race the final markHandled.
+		b.mu.Lock()
+		handled := b.handledSeq
+		b.mu.Unlock()
+		if handled < target {
 			return driver.ErrClosed
 		}
+		return nil
 	}
 }
 
@@ -217,16 +227,20 @@ func (b *binding) emit(ev driver.Event) bool {
 	b.emitMu.Lock()
 	defer b.emitMu.Unlock()
 	select {
+	case <-b.detached:
+		return false
 	case <-b.closingCh:
 		return false
 	default:
 	}
-	b.seq++
 	ev.Source = b.src
-	ev.Seq = b.seq
+	ev.Seq = b.seq.Load() + 1
 	select {
 	case b.events <- ev:
+		b.seq.Store(ev.Seq)
 		return true
+	case <-b.detached:
+		return false
 	case <-b.closingCh:
 		return false
 	}
@@ -443,7 +457,10 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		op = "op"
 	}
 
+	// Reserve the projector with an unwritten RPC while settings are checked.
+	rpc := promptState{replied: make(chan struct{})}
 	proj := newTurnProjector(op, in.Text, viewImages)
+	proj.rpc = &rpc
 	b.mu.Lock()
 	if b.closed || b.c.Err() != nil {
 		b.mu.Unlock()
@@ -462,7 +479,6 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	b.turnWG.Add(1)
 	b.mu.Unlock()
 
-	rpc := promptState{replied: make(chan struct{})}
 	rollback := func() {
 		if !steer || rpc.id != 0 {
 			b.cancelDialogsForOp(op, true)
@@ -494,7 +510,7 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		return notWritten(err)
 	}
 
-	// Fence permission and usage frames at the write gate. For an overlap,
+	// Fence prompt-scoped frames at the write gate. For an overlap,
 	// register the pair before either reply can be read out of pending.
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
@@ -519,11 +535,9 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 				return driver.ErrBusy
 			}
 			b.c.overlap = [2]uint64{previous, id}
-			proj.rpc = &rpc
 			b.overlap = &proj
 		} else {
 			b.promptID = id
-			b.proj.rpc = &rpc
 		}
 		rpc.id, rpc.frameSeq = id, b.c.frameSeq
 		return nil
@@ -549,21 +563,24 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 	var res rpcResponse
 	select {
 	case res = <-respCh:
-		rpc.afterSeq = res.afterSeq
-		close(rpc.replied)
 	case <-b.closingCh:
-		close(rpc.replied)
-		b.cancelDialogsForOp(op, false)
-		b.finishActiveOp(op, rpc)
-		done <- driver.RequestOutcome{
-			State:  driver.Unknown,
-			Reason: "writer_closed",
-			Err:    driver.ErrDeliveryUnknown,
+		if !b.c.replyClaimed(rpc.id) {
+			close(rpc.replied)
+			b.cancelDialogsForOp(op, false)
+			b.finishActiveOp(op, rpc)
+			done <- driver.RequestOutcome{
+				State:  driver.Unknown,
+				Reason: "writer_closed",
+				Err:    driver.ErrDeliveryUnknown,
+			}
+			return
 		}
-		return
+		res = <-respCh
 	}
+	rpc.afterSeq = res.afterSeq
+	close(rpc.replied)
 
-	b.waitHandled(res.afterSeq)
+	drainErr := b.waitHandled(res.afterSeq)
 	b.cancelDialogsForOp(op, true)
 	emitted := b.finishActiveOp(op, rpc)
 	latest := rpc.latest // no more updates can attach after finishActiveOp
@@ -571,7 +588,7 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 	if res.err != nil {
 		var re *remoteError
 		if errors.As(res.err, &re) {
-			if !emitted && isPreExecRemoteError(res.err) {
+			if drainErr == nil && !rpc.lostHandoff && !emitted && isPreExecRemoteError(res.err) {
 				// Leave Reason empty so finishRequest persists standard
 				// "not_accepted", preserving client draft restoration.
 				done <- driver.RequestOutcome{
@@ -609,10 +626,11 @@ func (b *binding) observeRequest(op string, rpc *promptState, respCh <-chan rpcR
 		}
 	}
 	done <- driver.RequestOutcome{
-		State:     driver.Accepted,
-		Outcome:   outcome,
-		Usage:     latest,
-		FinalText: rpc.finalText,
+		AfterEventSeq: b.seq.Load(),
+		State:         driver.Accepted,
+		Outcome:       outcome,
+		Usage:         latest,
+		FinalText:     rpc.finalText,
 	}
 }
 
@@ -634,6 +652,10 @@ func (b *binding) resolveOverlapLocked(id uint64) {
 	default:
 		return
 	}
+	b.clearOverlapLocked(id)
+}
+
+func (b *binding) clearOverlapLocked(id uint64) {
 	b.overlap = nil
 	if b.stopTarget == id {
 		b.opCancelled = false
@@ -644,15 +666,22 @@ func (b *binding) resolveOverlapLocked(id uint64) {
 func (b *binding) finishActiveOp(op string, rpc *promptState) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// A write failure, close or process exit can bypass the ordered marker.
-	b.resolveOverlapLocked(rpc.id)
+	// During shutdown the drain may have stopped short of the handoff.
+	// Never promote the successor while a primary batch is still in flight.
+	if b.closed && b.overlap != nil && b.proj.rpc == rpc {
+		// The pump may still advance handledSeq without a projector.
+		b.overlap.rpc.lostHandoff = true
+		b.clearOverlapLocked(rpc.id)
+	} else {
+		b.resolveOverlapLocked(rpc.id)
+	}
 	if b.proj.op == op && (b.proj.rpc == rpc || rpc.id == 0) {
 		rpc.emitted = b.proj.emitted
 		b.proj = turnProjector{}
 		b.promptID = 0
 		b.opCancelled = false
 	}
-	return rpc.emitted
+	return rpc.emitted || rpc.firstDialog != 0 && rpc.firstDialog <= rpc.afterSeq
 }
 
 func (b *binding) promptActiveLocked(op string, promptID uint64) bool {
@@ -960,10 +989,23 @@ func (b *binding) Close() error {
 	b.closeOnce.Do(func() {
 		b.mu.Lock()
 		b.closed = true
+		close(b.detached) // release blocked emits even if the actor has gone away
+		// Drain already matched replies, including a handoff still queued
+		// between the two prompts. Never wait for a new reply on close.
+		var through uint64
+		if p := b.proj.rpc; p != nil && p.id != 0 {
+			b.c.mu.Lock()
+			if b.c.pending[p.id] == nil || b.overlap != nil && b.c.pending[b.overlap.rpc.id] == nil {
+				through = b.c.recvSeq
+			}
+			b.c.mu.Unlock()
+		}
 		b.mu.Unlock()
-
-		// Close closingCh first so pumpLoop and any blocked emit() exit
-		// immediately instead of deadlocking when b.events is full.
+		if through != 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+			_ = b.waitHandledCtx(ctx, through)
+			cancel()
+		}
 		close(b.closingCh)
 
 		b.cancelDialogsForOp("", false)

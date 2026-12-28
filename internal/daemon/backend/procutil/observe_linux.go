@@ -12,10 +12,15 @@ func ObserveExit(pid int, done <-chan struct{}) error {
 		<-done
 		return nil
 	}
+	_ = waitLeader(pid, 0)
+	return nil
+}
+
+func waitLeader(pid, flags int) error {
 	for {
-		err := unix.Waitid(unix.P_PID, pid, &unix.Siginfo{}, unix.WEXITED|unix.WNOWAIT, nil)
+		err := unix.Waitid(unix.P_PID, pid, &unix.Siginfo{}, unix.WEXITED|unix.WNOWAIT|flags, nil)
 		if err != unix.EINTR {
-			return nil
+			return err
 		}
 	}
 }

@@ -168,7 +168,15 @@ func isKnownWireItemType(typ string) bool {
 	return false
 }
 
-func (h *Thread) Outcome(turn string) driver.TurnOutcome { return h.turns[turn].status }
+// Outcome distinguishes an absent turn from a present but contradictory
+// terminal. Neither is proof of success, but only the latter vetoes a live end.
+func (h *Thread) Outcome(turn string) (driver.TurnOutcome, bool) {
+	t, ok := h.turns[turn]
+	if t.status == driver.TurnCompleted && t.errored {
+		return driver.NoTurnEvidence, true
+	}
+	return t.status, ok
+}
 
 // UserCursors identifies the user messages of this turn in native item order.
 func (h *Thread) UserCursors(turn string) []string {

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -276,9 +277,49 @@ func (ev rpcEvent) isTextChunk(sessionID string) bool {
 	return (su.Kind == "agent_message_chunk" || su.Kind == "agent_thought_chunk") && su.Text != ""
 }
 
+type projectionWindow struct {
+	afterFrame uint64
+	throughSeq uint64
+}
+
+func (w projectionWindow) contains(frameSeq, seq uint64) bool {
+	return frameSeq > w.afterFrame && seq > 0 && seq <= w.throughSeq
+}
+
+// Called with b.mu held. The pump owns stream order (including overlap
+// markers), but the reader can already have removed the RPC from pending.
+// Wait for its observer to publish the reply watermark, not for settlement:
+// settlement itself waits for the pump.
+func (b *binding) projectionWindowLocked() projectionWindow {
+	p := b.proj.rpc
+	switch {
+	case b.proj.op == "":
+		return projectionWindow{}
+	case p == nil: // standalone projector, not attached to a request
+		return projectionWindow{throughSeq: math.MaxUint64}
+	case p.id == 0: // reserved, still checking settings
+		return projectionWindow{}
+	case b.c.isPending(p.id):
+		return projectionWindow{afterFrame: p.frameSeq, throughSeq: math.MaxUint64}
+	}
+	b.mu.Unlock()
+	<-p.replied
+	b.mu.Lock()
+	if b.proj.rpc != p {
+		return projectionWindow{}
+	}
+	return projectionWindow{afterFrame: p.frameSeq, throughSeq: p.afterSeq}
+}
+
 type chunkPiece struct {
+	frameSeq uint64
+	seq      uint64
 	text     string
 	thinking bool
+}
+
+func (ev rpcEvent) chunk() chunkPiece {
+	return chunkPiece{ev.FrameSeq, ev.Seq, ev.Update.Text, ev.Update.Kind == "agent_thought_chunk"}
 }
 
 func (b *binding) emitChunkBatch(chunks []chunkPiece) {
@@ -286,18 +327,17 @@ func (b *binding) emitChunkBatch(chunks []chunkPiece) {
 		return
 	}
 	b.mu.Lock()
+	window := b.projectionWindowLocked()
 	op := b.proj.op
 	var frame *driver.LiveFrame
-	if op != "" {
-		changed := false
-		for _, ch := range chunks {
-			if b.proj.appendAssistantText(ch.text, ch.thinking) {
-				changed = true
-			}
+	changed := false
+	for _, ch := range chunks {
+		if window.contains(ch.frameSeq, ch.seq) && b.proj.appendAssistantText(ch.text, ch.thinking) {
+			changed = true
 		}
-		if changed {
-			frame = b.proj.frame()
-		}
+	}
+	if changed {
+		frame = b.proj.frame()
 	}
 	b.mu.Unlock()
 	if frame != nil {
@@ -317,7 +357,7 @@ func (b *binding) handleRPCEvent(ev rpcEvent) {
 		return
 	}
 	if ev.Request != nil {
-		b.handleReverseRequest(ev.FrameSeq, ev.Method, ev.Params, ev.Request)
+		b.handleReverseRequest(ev)
 		return
 	}
 	if ev.Method != "session/update" {
@@ -337,22 +377,9 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 
 	switch su.Kind {
 	case "agent_message_chunk", "agent_thought_chunk":
-		if su.Text == "" {
-			return
-		}
-		b.mu.Lock()
-		op := b.proj.op
-		var frame *driver.LiveFrame
-		if op != "" {
-			frame = b.proj.appendAssistant(su.Text, su.Kind == "agent_thought_chunk")
-		}
-		b.mu.Unlock()
-		if frame != nil {
-			b.emit(driver.Event{
-				Kind:        driver.MessageUpdated,
-				OperationID: op,
-				Live:        frame,
-			})
+		if su.Text != "" {
+			ev.Update = su
+			b.emitChunkBatch([]chunkPiece{ev.chunk()})
 		}
 
 	case "tool_call", "tool_call_update":
@@ -378,9 +405,10 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 		args := extractToolArgs(u.RawInput, u.Locations)
 		output := extractToolOutput(u.Content, u.RawOutput)
 		b.mu.Lock()
+		window := b.projectionWindowLocked()
 		op := b.proj.op
 		var frame *driver.LiveFrame
-		if op != "" {
+		if window.contains(ev.FrameSeq, ev.Seq) {
 			frame = b.proj.upsertTool(u.ToolCallID, name, args, output, u.Status)
 		}
 		b.mu.Unlock()
@@ -432,12 +460,31 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 	}
 }
 
-func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.RawMessage, req *rpcRequest) {
-	if method == "elicitation/create" {
-		b.handleElicitationRequest(frameSeq, raw, req)
+// Do not wait for the reply observer to cancel a stale dialog. Remember
+// the first valid request and compare it with the reply fence at settlement.
+func (b *binding) recordDialogLocked(frameSeq, seq uint64) bool {
+	p := b.proj.rpc
+	if p == nil || p.id == 0 || frameSeq <= p.frameSeq || seq == 0 {
+		return false
+	}
+	if p.firstDialog == 0 {
+		p.firstDialog = seq
+	}
+	return true
+}
+
+func (b *binding) admitDialogLocked(frameSeq, seq uint64) bool {
+	return b.recordDialogLocked(frameSeq, seq) &&
+		b.promptActiveLocked(b.proj.op, b.promptID) && len(b.dialogs) < maxLiveDialogs
+}
+
+func (b *binding) handleReverseRequest(ev rpcEvent) {
+	req := ev.Request
+	if ev.Method == "elicitation/create" {
+		b.handleElicitationRequest(ev)
 		return
 	}
-	if method != "session/request_permission" {
+	if ev.Method != "session/request_permission" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_ = req.Reject(ctx, -32601)
@@ -465,7 +512,7 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 		defer cancel()
 		_ = req.CancelPermission(ctx)
 	}
-	if json.Unmarshal(raw, &p) != nil {
+	if json.Unmarshal(ev.Params, &p) != nil {
 		cancelNow()
 		return
 	}
@@ -537,11 +584,18 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 		optMap[unique] = opt.OptionID
 		labels = append(labels, unique)
 	}
+	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
 	if !allowOnceIncluded {
+		// A valid permission is execution evidence even when none of its
+		// choices can be offered. Never select a persistent option.
+		if !malformed && len(p.Options) != 0 && itemID != "" {
+			b.mu.Lock()
+			b.recordDialogLocked(ev.FrameSeq, ev.Seq)
+			b.mu.Unlock()
+		}
 		cancelNow()
 		return
 	}
-	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
 	canApproveOnce := allowOnceCount == 1 && !truncated && !malformed && itemID != ""
 	if !canApproveOnce {
 		allowOnceID = ""
@@ -576,13 +630,12 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 	approvalType := mapApprovalType(p.ToolCall.Kind)
 
 	b.mu.Lock()
-	op, promptID := b.proj.op, b.promptID
-	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.proj.rpc.frameSeq || len(b.dialogs) >= maxLiveDialogs {
+	if !b.admitDialogLocked(ev.FrameSeq, ev.Seq) {
 		b.mu.Unlock()
 		cancelNow()
 		return
 	}
-	b.proj.emitted = true
+	op, promptID := b.proj.op, b.promptID
 	b.nextDialog++
 	token := fmt.Sprintf("agy-perm-%d", b.nextDialog)
 	b.dialogs[token] = &pendingDialog{

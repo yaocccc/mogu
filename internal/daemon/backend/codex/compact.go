@@ -27,7 +27,7 @@ func (b *binding) CompactWritten(ctx context.Context, instructions string, writt
 	defer cancel()
 	idle, err := b.ConfirmIdle(ctx)
 	b.mu.Lock()
-	if err != nil || !idle || !b.localIdle() {
+	if err != nil || !idle || !b.canStartTurn() {
 		b.mu.Unlock()
 		if written != nil {
 			close(written)
@@ -39,17 +39,20 @@ func (b *binding) CompactWritten(ctx context.Context, instructions string, writt
 	}
 	c := &compactTurn{result: make(chan error, 1)}
 	b.sending, b.compact, b.operation, b.candidate = true, c, "", ""
+	b.startSeen, b.startConflict = false, false
 	b.mu.Unlock()
 	defer func() {
 		b.mu.Lock()
-		if b.candidate != "" && errors.Is(err, driver.ErrUnavailable) {
-			// A rejection contradicting observed execution is not safe to retry.
+		if b.startConflict || b.candidate != "" && errors.Is(err, driver.ErrUnavailable) {
+			// A second candidate or rejection after observed execution
+			// makes the control uncertain, not safe to retry.
 			err = driver.ErrDeliveryUnknown
 		}
 		if errors.Is(err, driver.ErrDeliveryUnknown) {
 			b.unknown = true
 		}
 		b.sending, b.compact = false, nil
+		b.excluded = startExclusions{}
 		b.signal()
 		b.mu.Unlock()
 	}()

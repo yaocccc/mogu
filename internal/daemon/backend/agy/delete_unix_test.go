@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,17 @@ echo 'Deleted 2 conversation(s), reclaimed 24.0 KB.'
 		_, err := os.Stat(sc.ConversationPath(id))
 		require.That(t, os.IsNotExist(err), "native deletion did not run", err)
 	}
+}
+
+func TestAgyDeletionLeaderExitWithInheritedPipes(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires non-reaping exit observation")
+	}
+	// Successful removal should not become an uncertain delivery just
+	// because a child of the cleaner kept both output streams open.
+	d, k, home := deletionFixture(t, cleanOK+"\n/bin/sleep 5 &")
+	require.NoError(t, d.WithDeletion(t.Context(), k, home, driver.DeleteExisting, confirmClean))
+	checkCleanCalls(t, home, 1)
 }
 
 func TestAgyDeletionFeedback(t *testing.T) {

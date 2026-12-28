@@ -134,42 +134,56 @@ func nativeIdle(raw json.RawMessage) (bool, error) {
 // a stale reply cannot certify idle over a run or compaction transition.
 // The controller still serializes this point-in-time check with dispatch.
 func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
+	obs, err := b.observeIdle(ctx)
+	return obs.idle, err
+}
+
+type idleObservation struct {
+	idle, nativeBusy bool
+	through          uint64
+}
+
+func (b *binding) observeIdle(ctx context.Context) (idleObservation, error) {
 	if err := b.check(ctx); err != nil {
-		return false, err
+		return idleObservation{}, err
 	}
 	if err := b.verify(ctx); err != nil {
-		return false, err
+		return idleObservation{}, err
 	}
 	before, err := b.activityStamp(ctx)
 	if errors.Is(err, driver.ErrBusy) {
-		return false, nil
+		return idleObservation{}, nil
 	}
 	if err != nil {
-		return false, err
+		return idleObservation{}, err
 	}
 	raw, err := b.guard.state(ctx)
 	if err != nil {
-		return false, err
+		return idleObservation{}, err
 	}
 	ok, err := nativeIdle(raw)
 	if err != nil || !ok {
-		return false, safeBindingError(err)
+		return idleObservation{nativeBusy: err == nil}, safeBindingError(err)
 	}
+	// The last activity sample drains through this reply. Cosmetic UI
+	// frames before it do not change the activity serial; later frames
+	// must still invalidate a proof waiting for the pump to publish it.
+	through := b.c.EnqueuedEvents()
 	after, err := b.activityStamp(ctx)
 	if errors.Is(err, driver.ErrBusy) {
-		return false, nil
+		return idleObservation{}, nil
 	}
 	if err != nil {
-		return false, err
+		return idleObservation{}, err
 	}
 	if err := b.check(ctx); err != nil {
-		return false, err
+		return idleObservation{}, err
 	}
 	// A native idle report doesn't settle outstanding or withdrawn approvals.
 	b.dialogs.Lock()
 	unresolved := len(b.dialogs.pending) != 0 || len(b.dialogs.ambiguous) != 0
 	b.dialogs.Unlock()
-	return before == after && !unresolved, nil
+	return idleObservation{idle: before == after && !unresolved, through: through}, nil
 }
 
 // ReadLiveHistory authenticates (after, current native leaf] before sealing.

@@ -111,11 +111,41 @@ func (h *handle) observeRouteThinking(key driver.NativeKey, level string) {
 	h.invalidateRouteSettings(err)
 }
 
+// The dispatch permit can precede native model and settings checks. A
+// spontaneous run observed before the primary write cannot supply its
+// verdict, live fragments or notification, even if consumed after its ACK.
+func (r *routeState) beforePromptEvent(e driver.Event, settling bool) bool {
+	switch e.Kind {
+	case driver.TurnStarted:
+		var op string
+		switch {
+		case len(r.turns[""]) != 0:
+			op = r.turns[""][0].ID
+		case r.sending != nil && r.sending.op.Intent == "next":
+			op = r.sending.op.ID
+		case r.acceptedFor(r.writer, ""):
+			op = r.acceptedDebt.op.ID
+		}
+		r.beforePrompt = !settling && !r.unkeyedStarted && op != "" && e.AfterPrompt != op
+		return r.beforePrompt
+	case driver.TurnEnded:
+		prior := r.beforePrompt
+		r.beforePrompt = false
+		return prior
+	case driver.UserUpdated, driver.MessageUpdated, driver.ToolUpdated, driver.StatsUpdated:
+		return r.beforePrompt
+	}
+	return false // session metadata and dialogs still belong to this writer
+}
+
 // watchRoute projects events only while this writer still owns the route.
 func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.settle = nil
 	h.routes.earlyEnd = nil
 	h.routes.unkeyedStarted = false
+	h.routes.beforePrompt = false
+	h.routes.turnSeq = 0
+	h.routes.requestSeq = 0
 	h.routes.stream = routeStream{}
 	h.routes.users = turnUsers{}
 	if h.routes.live.frame != nil {
@@ -147,6 +177,16 @@ func (h *handle) watchRoute(w *execution.Session) {
 				if !h.routes.acceptsEvent(w, ev.Source) {
 					return
 				}
+				if w.CanStartRequest() {
+					defer h.appliedRequestEvent(w, ev.Seq)
+				}
+				// A name or settings update can also carry the foreign run's
+				// working snapshot. Keep the metadata, not its progress.
+				if h.routes.beforePrompt && ev.Kind != driver.TurnStarted && ev.State != nil && ev.State.Working != nil {
+					state := *ev.State
+					state.Working = nil
+					ev.State = &state
+				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
 					changed := false
 					if ev.Kind == driver.NameUpdated && !ev.FallbackName {
@@ -174,15 +214,37 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.probeDraft()
 				}
 				r := &h.routes
-				unkeyed := ev.TurnID == "" && policy.UnkeyedTurns
+				// Lifecycle IDs on spontaneous unkeyed runs are display metadata,
+				// not receipt keys. Keep the original event for projection.
+				edge := ev
+				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnEnded {
+					r.turnSeq = ev.Seq
+					if policy.UnkeyedTurns && policy.SpontaneousRuns {
+						edge.TurnID = ""
+					}
+				}
+				unkeyed := edge.TurnID == "" && policy.UnkeyedTurns
 				_, unkeyedEarlyEnded := r.earlyEnd[""]
 				unkeyedSettling := r.settle != nil || policy.UnkeyedTurns && unkeyedEarlyEnded
-				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
-					n.observe(ev)
-				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
 					ev.Kind == driver.StateUpdated && ev.State != nil && ev.State.Compacting != nil {
 					h.observeRouteHistory(ev)
+				}
+				if ev.Kind == driver.TurnEnded && h.file != "" {
+					h.s.changed()
+					h.requestGit()
+				}
+				if policy.SpontaneousRuns && r.beforePromptEvent(ev, unkeyedSettling) {
+					// Settlement can be the only end of session compaction.
+					// Project just that metadata, never the prior run's result.
+					if ev.Kind == driver.TurnEnded && ev.State != nil && ev.State.Compacting != nil {
+						h.liveUpdate(driver.Event{Source: ev.Source, Kind: driver.StateUpdated,
+							State: &driver.StateUpdate{Compacting: ev.State.Compacting}})
+					}
+					return
+				}
+				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
+					n.observe(edge)
 				}
 				display := ev.Live != nil || ev.State != nil || ev.Display != nil
 				if ev.Kind == driver.UserUpdated || ev.Kind == driver.HistoryStable {
@@ -198,6 +260,17 @@ func (h *handle) watchRoute(w *execution.Session) {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
+					if unkeyed && policy.SpontaneousRuns && unkeyedSettling {
+						// Two runs before the independent idle proof: either could
+						// own the prompt. Preserve admission and the idle fence,
+						// but don't attribute either verdict to the operation.
+						if unkeyedEarlyEnded {
+							r.earlyEnd[""] = driver.NoTurnEvidence
+						}
+						if r.settle != nil {
+							r.settle.outcome = driver.NoTurnEvidence
+						}
+					}
 					initial := unkeyed && !r.unkeyedStarted && !unkeyedSettling && (pending || len(r.turns[""]) > 0)
 					if initial {
 						r.unkeyedStarted = true
@@ -211,12 +284,9 @@ func (h *handle) watchRoute(w *execution.Session) {
 						}
 					}
 				case driver.TurnEnded:
-					if h.file != "" {
-						h.s.changed()
-						h.requestGit()
-					}
-					h.finishDisplay(ev)
-					if ev.TurnID == "" {
+					h.finishDisplay(edge)
+					turn := edge.TurnID
+					if turn == "" {
 						if !unkeyed || !r.unkeyedStarted {
 							return
 						}
@@ -224,13 +294,13 @@ func (h *handle) watchRoute(w *execution.Session) {
 					}
 					// A keyed end may cover both already accepted operations and
 					// a steer still awaiting its receipt. Correlate the latter by ACK.
-					if ev.TurnID != "" && r.awaitingReceipt() || pending && len(r.turns[""]) == 0 {
-						if _, exists := h.routes.earlyEnd[ev.TurnID]; !exists && len(h.routes.earlyEnd) < 16 {
-							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Outcome)
+					if turn != "" && r.awaitingReceipt() || pending && len(r.turns[""]) == 0 {
+						if _, exists := r.earlyEnd[turn]; !exists && len(r.earlyEnd) < 16 {
+							maputil.Put(&r.earlyEnd, turn, ev.Outcome)
 						}
 					}
-					if len(h.routes.turns[ev.TurnID]) > 0 {
-						h.settleRouteTurn(w, ev.TurnID, ev.Outcome)
+					if len(r.turns[turn]) > 0 {
+						h.settleRouteTurn(w, turn, ev.Outcome)
 					}
 				case driver.HistoryStable:
 					h.finishDisplay(ev)

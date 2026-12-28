@@ -129,17 +129,26 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 			if err != nil || r.State != driver.Accepted {
 				t.Fatalf("send: %v, %v", r.State, err)
 			}
-			unkeyed := false
+			if !driver.ValidReceiptToken(r.TurnID) {
+				t.Fatal("accepted send returned an unrecordable turn ID")
+			}
+			var policy driver.ExecutionPolicy
 			if ep, ok := f.Driver.(driver.ExecutionPolicyProvider); ok {
-				unkeyed = ep.ExecutionPolicy().UnkeyedTurns
+				policy = ep.ExecutionPolicy()
+			}
+			if policy.SpontaneousRuns {
+				_, marked := b.(driver.TurnWatermarker)
+				if !policy.UnkeyedTurns || r.TurnID != "" || !marked {
+					t.Fatal("spontaneous runs require unkeyed receipts and driver.TurnWatermarker")
+				}
 			}
 			switch r.Disposition {
 			case driver.Handled:
 			case driver.Started:
-				if !unkeyed && r.TurnID == "" {
+				if !policy.UnkeyedTurns && r.TurnID == "" {
 					t.Fatalf("keyed accepted send missing TurnID: %+v", r)
 				}
-				if unkeyed {
+				if policy.UnkeyedTurns {
 					if _, ok := b.(driver.IdleChecker); !ok {
 						t.Fatal("unkeyed turns require binding to implement driver.IdleChecker")
 					}

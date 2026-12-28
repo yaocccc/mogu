@@ -35,12 +35,15 @@ type RequestUsage struct {
 // State == Accepted means the native peer confirmed execution and reported
 // Outcome (TurnCompleted, TurnFailed, TurnInterrupted, or NoTurnEvidence).
 type RequestOutcome struct {
-	State     Delivery
-	Outcome   TurnOutcome
-	Usage     *RequestUsage
-	FinalText string // Last nonempty assistant text; settlement can overtake live events.
-	Reason    string
-	Err       error
+	// AfterEventSeq orders normal settlement after this binding's already
+	// emitted event prefix. Zero means no fence. Not delivery evidence.
+	AfterEventSeq uint64
+	State         Delivery
+	Outcome       TurnOutcome
+	Usage         *RequestUsage
+	FinalText     string // Last nonempty assistant text, independent of live display.
+	Reason        string
+	Err           error
 }
 
 // RequestSubmission is returned by RequestRunner.StartRequest once the write

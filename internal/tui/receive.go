@@ -394,7 +394,7 @@ func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
 	}
 	titles := tea.Batch(m.requestTabTitles(), follow)
 	if m.startup {
-		if !m.askedSetup {
+		if !m.cwdChecked {
 			// The project may still move to this client's workspace; decide
 			// once the list has answered (settleStartup).
 			m.startupHistory = true

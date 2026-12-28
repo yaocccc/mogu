@@ -68,22 +68,22 @@ func (c cleanCommand) run(ctx context.Context, sc store.Scope, k driver.NativeKe
 	cmd := exec.CommandContext(ctx, c.bin, "conversations", "clean", "--yes", k.ID)
 	cmd.Env = []string{"HOME=" + c.home, "AGY_CLI_DISABLE_AUTO_UPDATE=true"}
 	cmd.Dir = c.home
-	if procutil.SetGroupCancel(cmd, time.Second) != nil {
-		return driver.ErrDeleteUnsupported
-	}
 	// Drain arbitrary titles and tables without treating their format as a
 	// success signal. Only recognize specific failures on bounded output.
 	stdout, stderr := &limitedBuffer{max: 64 << 10}, &limitedBuffer{max: 1024}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
+	err := procutil.RunGroup(cmd, time.Second)
 	if cmd.Process == nil {
+		if errors.Is(err, procutil.ErrUnsupported) {
+			return driver.ErrDeleteUnsupported
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return driver.ErrUnavailable
 	}
 	after, checkErr := sc.DeletionTarget(k)
-	if ctx.Err() != nil || checkErr != nil {
+	if ctx.Err() != nil || checkErr != nil || errors.Is(err, procutil.ErrCleanup) {
 		return driver.ErrDeliveryUnknown
 	}
 	if err == nil && after == nil {

@@ -35,6 +35,7 @@ func (d *Driver) StorageRoot() string { return d.cfg.AgentDir }
 func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 	return driver.ExecutionPolicy{
 		UnkeyedTurns:        true,
+		SpontaneousRuns:     true,
 		WaitForAbort:        true,
 		EOF:                 driver.FencedReleaseOnEOF,
 		FenceCleanupFailure: true,

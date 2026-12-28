@@ -39,6 +39,8 @@ type RemoteError struct {
 	ThreadReferenced bool
 	// Exact thread/read diagnostic for the requested ID, not proof of absence.
 	ThreadNotLoaded bool
+	// Exact, data-free diagnostic; only meaningful for turn/steer.
+	NoActiveTurnToSteer bool
 }
 
 func (e *RemoteError) Error() string { return fmt.Sprintf("codex app-server error %d", e.Code) }
@@ -50,6 +52,7 @@ type Config struct {
 
 type Client struct {
 	conn     *stdiorpc.Conn
+	done     chan struct{} // disconnect published by the event pump
 	events   chan Event
 	incoming chan Event
 	mu       sync.Mutex
@@ -86,6 +89,13 @@ func codexConnOpts() stdiorpc.Options {
 	}
 }
 
+func newClient(conn *stdiorpc.Conn) *Client {
+	return &Client{
+		conn: conn, done: make(chan struct{}), events: make(chan Event), incoming: make(chan Event),
+		pending: make(map[int64]*pendingCall), requests: make(map[string]*Request), seen: make(map[string]struct{}),
+	}
+}
+
 // Start checks initialize.codexHome against the configured home. The
 // startup context is not the lifetime of the returned connection; Close is.
 func Start(ctx context.Context, cfg Config) (*Client, error) {
@@ -111,10 +121,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, errors.New("cannot start codex app-server")
 	}
-	c := &Client{
-		conn: conn, events: make(chan Event), incoming: make(chan Event),
-		pending: make(map[int64]*pendingCall), requests: make(map[string]*Request), seen: make(map[string]struct{}),
-	}
+	c := newClient(conn)
 	go c.pump()
 	go c.read()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -138,7 +145,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 }
 
 func (c *Client) Close() error          { return c.conn.Close() }
-func (c *Client) Done() <-chan struct{} { return c.conn.Done() }
+func (c *Client) Done() <-chan struct{} { return c.done }
 func (c *Client) Err() error            { return c.conn.Err() }
 func (c *Client) Events() <-chan Event  { return c.events }
 

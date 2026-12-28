@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"os"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -18,6 +17,7 @@ func sameSelectedFile(a, b os.FileInfo) bool {
 type branchProof interface {
 	driver.IdleProof
 	BranchEvidence() (driver.TurnOutcome, int64, int64, error)
+	BranchRun(after int64, limit int, verify func(int, string) bool) (driver.TurnOutcome, int64, []int64, error)
 	Selected() os.FileInfo
 	CWD() string
 }
@@ -78,18 +78,9 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 			proof.Close()
 			return nil
 		}
-		out, stamp, user, err := p.BranchEvidence()
-		if err != nil {
+		if !s.inspectBranchRun(ctx, p, ev) {
 			proof.Close()
 			return nil
-		}
-		for _, op := range ops {
-			if op.State == "accepted" {
-				ev.outcomes[op.ID] = driver.TurnInterrupted
-				if op.EvidenceAfter > 0 && user >= op.EvidenceAfter && stamp >= user && stamp <= time.Now().UnixMilli() {
-					ev.outcomes[op.ID] = out
-				}
-			}
 		}
 		return ev
 	}

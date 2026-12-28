@@ -176,11 +176,28 @@ const (
 	Handled Disposition = "handled" // completed without a turn
 )
 
+// ValidReceiptToken checks the ledger's opaque ID alphabet, excluding prose
+// and JSON. Empty means absent; whether a turn ID is required depends on
+// the disposition and the binding's execution policy.
+func ValidReceiptToken(s string) bool {
+	if len(s) > 1024 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_:-./+@=", r)) {
+			return false
+		}
+	}
+	return true
+}
+
 // Receipt carries the adapter's delivery evidence for one Send call.
 // When State == Accepted and Disposition == Started, keyed backends (default
 // ExecutionPolicy{UnkeyedTurns: false}) must return a non-empty TurnID matching
 // TurnEnded.TurnID; unkeyed backends (UnkeyedTurns: true) may leave TurnID empty
 // only when pairing admitted TurnStarted/TurnEnded edges and implementing IdleChecker.
+// With SpontaneousRuns every receipt must omit TurnID: lifecycle IDs are for
+// display only, not native request correlation.
 type Receipt struct {
 	State             Delivery
 	Disposition       Disposition
@@ -234,6 +251,9 @@ type Event struct {
 	Kind                              EventKind
 	TurnID, OperationID, ItemID, Text string
 	FallbackName                      bool // Native display hint; never supersedes an alias
+	// For SpontaneousRuns, the most recent primary operation whose write
+	// could have caused this TurnStarted. A lower bound, not an ACK or key.
+	AfterPrompt string
 	// Outcome is the structured terminal verdict at TurnEnded (TurnCompleted,
 	// TurnFailed, TurnInterrupted, or NoTurnEvidence when evidence is
 	// insufficient). Text is display/diagnostic metadata only and never decides

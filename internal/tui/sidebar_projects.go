@@ -55,7 +55,7 @@ func (m *Model) addSidebarProject() tea.Cmd {
 	return m.inWorkspace(true, func() tea.Cmd {
 		dismiss, ok := m.dismissModals()
 		if ok {
-			m.openProjectForm(false, nil)
+			m.openProjectForm(nil)
 		}
 		return dismiss
 	})

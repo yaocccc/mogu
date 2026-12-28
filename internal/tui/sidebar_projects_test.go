@@ -185,5 +185,5 @@ func TestSidebarProjectManagement(t *testing.T) {
 	require.That(t, m.picker == nil && m.form != nil && m.form.rename != nil && *m.form.rename == refOf(m.projects[1]))
 	press(t, m, key(tea.KeyEsc))
 	drain(t, m, m.addSidebarProject())
-	require.That(t, m.form != nil && m.form.rename == nil && !m.form.startup)
+	require.That(t, m.form != nil && m.form.rename == nil && m.form.path.Value() == m.displayPath(m.opts.Cwd))
 }

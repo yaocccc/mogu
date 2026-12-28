@@ -40,6 +40,139 @@ func TestColdDiscoveredCodexSubmit(t *testing.T) {
 	e.submit(m.Session, e.cx, "first", "from cli", "accepted")
 	e.await(t, "first", "completed")
 }
+
+// A replayed reply is uncertain delivery. Exhausting local replay storage,
+// in contrast, must reject before dispatch and leave a releasable writer.
+func TestCodexReplayReceipts(t *testing.T) {
+	t.Run("unmatched", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		m := discoveredCodex(t, e)
+		cfg := filepath.Join(e.cxHome, "fixture.json")
+		writeJSON(t, cfg, map[string]any{"startTurnId": "A", "beforeStartedIDs": []string{"X"}, "startAckAfterEnd": "inProgress"})
+		// The receipt callback and terminal event take different paths to
+		// the actor. Assert the committed result regardless of which wins.
+		initial := e.local(localInput(m, e.cx, "original", "first"))
+		require.That(t, (initial.State == "accepted" || initial.State == "completed") && initial.NativeReceipt == "A" && !initial.NotDelivered, initial)
+		first := e.await(t, "original", "completed")
+		require.That(t, first.NativeReceipt == "A" && !first.NotDelivered && e.cxCount(t, "turn/start") == 1, first)
+
+		writeJSON(t, cfg, map[string]any{"replayCompletion": "X"})
+		in := localInput(m, e.cx, "next", "second")
+		got := e.local(in)
+		require.That(t, got.State == "unknown" && !got.NotDelivered && got.NativeReceipt == "", got)
+		require.That(t, e.op("original") == first && e.op(in.OperationID) == got && e.local(in) == got)
+		blocked := e.local(localInput(m, e.cx, "blocked", "not yet safe"))
+		require.That(t, blocked.State == "failed" && blocked.NotDelivered && blocked.NativeReceipt == "", blocked)
+		require.That(t, e.op(in.OperationID) == got && e.cxCount(t, "turn/start") == 2, "unexpected resend after replay")
+	})
+
+	t.Run("full", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		m := discoveredCodex(t, e)
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"resumePriorCount": 65536})
+		for _, id := range []string{"first", "second"} {
+			in := localInput(m, e.cx, id, "no room for a receipt")
+			got := e.local(in)
+			require.That(t, got.State == "failed" && got.NotDelivered && got.NativeReceipt == "" && got.Reason == "not_accepted", got)
+			require.That(t, e.op(id) == got && e.local(in) == got && e.cxCount(t, "turn/start") == 0)
+		}
+		require.That(t, !e.w.snapshot(m.Session).Meta.Busy)
+		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
+		require.That(t, e.cxCount(t, "turn/start") == 0, "closing dispatched a turn")
+	})
+}
+
+func TestCodexHeldTurnAfterEarlyApproval(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+		"startTurnId": "A", "beforeStartedIDs": []string{"A"}, "approvalBeforeAck": true,
+		"requests": []string{"command"}, "holdTurn": true,
+	})
+	in := localInput(m, e.cx, "held", "first")
+	id := e.w.send(proto.MethodSessionSubmit, in)
+	edgeAnswer(e.w, m.Session, e.w.singleRouteDialog(m.Session, 3*time.Second))
+	var got proto.OperationStatus
+	er := e.w.wait(id, &got)
+	require.That(t, er == nil && got.State == "accepted" && got.NativeReceipt == "A" && got.Reason == "" && !got.NotDelivered, er, got)
+
+	// A premature terminal can race the submit reply. No end is possible before abort.
+	until := time.Now().Add(200 * time.Millisecond)
+	waitFor(t, 3*time.Second, "held turn stays accepted", func() bool {
+		op := e.op(in.OperationID)
+		require.That(t, op == got, op)
+		return time.Now().After(until)
+	})
+	require.That(t, e.local(in) == got)
+	active := e.w.snapshot(m.Session).Meta
+	require.That(t, active.Busy, active)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session, BindingEpoch: &active.BindingEpoch, Operation: in.OperationID}, nil)
+	op := e.await(t, in.OperationID, "failed")
+	require.That(t, op.Reason == "interrupted" && op.NativeReceipt == "A" && !op.NotDelivered, op)
+	require.That(t, e.cxCount(t, "turn/interrupt") == 1 && e.cxCount(t, "turn/start") == 1, "unexpected interrupt or start count")
+}
+
+func TestCodexSameKeyContradictoryEnd(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+		"startTurnId": "A", "beforeStartedIDs": []string{"A"}, "startAckAfterEnd": "inProgress", "failTurn": true,
+	})
+	in := localInput(m, e.cx, "conflict", "first")
+	e.local(in)
+	var op proto.OperationStatus
+	waitFor(t, 3*time.Second, "contradictory terminal settled", func() bool {
+		op = e.op(in.OperationID)
+		return op.State != "accepted" || op.Reason != ""
+	})
+	require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.NativeReceipt == "A" && !op.NotDelivered, op)
+	require.That(t, e.local(in) == op && e.cxCount(t, "turn/start") == 1, "unexpected retry or resend")
+}
+
+func TestStickyThreadErrorRecovery(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	cfg := filepath.Join(e.cxHome, "fixture.json")
+	writeJSON(t, cfg, map[string]any{"failTurn": true, "stickyError": true})
+	first := localInput(m, e.cx, "failed", "first")
+	require.That(t, e.local(first).State == "accepted")
+	op := e.await(t, first.OperationID, "failed")
+	require.That(t, op.Reason == "turn_failed" && !op.NotDelivered && op.NativeReceipt != "", op)
+	epoch := e.w.snapshot(m.Session).Meta.BindingEpoch
+	blocked := e.local(localInput(m, e.cx, "blocked", "not sent"))
+	require.That(t, blocked.State == "failed" && blocked.Reason == "not_accepted" && blocked.NotDelivered && blocked.NativeReceipt == "", blocked)
+	e.w.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session})
+	require.That(t, e.cxCount(t, "turn/start") == 1, "admitted before idle")
+
+	// Only an explicit user decision can retire the unverified writer. It
+	// neither replays the failed operation nor authorizes an automatic send.
+	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session, Force: true, BindingEpoch: &epoch}, nil)
+	writeJSON(t, cfg, map[string]any{})
+	require.That(t, e.local(first) == op)
+	e.submitCompleted(t, m.Session, e.cx, "next", "explicit next")
+	require.That(t, e.w.snapshot(m.Session).Meta.BindingEpoch != epoch && e.cxCount(t, "turn/start") == 2, "unexpected writer or replay")
+}
+
+func TestUnrecordableTurnReceipt(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"startTurnId": "opaque id"})
+	v := proto.SubmitParams{Session: m.Session, Text: "once", RouteID: e.cx, OperationID: "bad-id"}
+	var op proto.OperationStatus
+	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), &op)
+	saved := e.op(v.OperationID)
+	require.That(t, er == nil && op == saved && saved.State == "unknown" && !saved.NotDelivered && saved.NativeReceipt == "", er, op, saved)
+	replayed := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, v)
+	require.That(t, replayed == saved && e.cxCount(t, "turn/start") == 1, replayed)
+	waitFor(t, 3*time.Second, "native terminal projected", func() bool {
+		snap := e.w.snapshot(m.Session)
+		return len(snap.Items) >= 3 && !snap.Meta.Busy
+	})
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
+	e.submitCompleted(t, m.Session, e.cx, "fresh", "explicit next")
+	require.That(t, e.op(v.OperationID) == saved && e.cxCount(t, "turn/start") == 2, "new turn changed prior receipt")
+}
+
 func TestAcceptedIndexWriteFence(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)

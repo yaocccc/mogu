@@ -272,6 +272,28 @@ func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
 	return callCapability(s, func(p driver.IdleChecker) (bool, error) { return p.ConfirmIdle(ctx) })
 }
 
+// ConfirmSettlementIdle returns the turn sequence the actor must have
+// processed before using this idle proof. A later edge can only delay it.
+func (s *Session) ConfirmSettlementIdle(ctx context.Context) (uint64, error) {
+	return callCapability(s, func(p driver.IdleChecker) (uint64, error) {
+		idle, err := p.ConfirmIdle(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if !idle {
+			return 0, driver.ErrBusy
+		}
+		if !s.policy.SpontaneousRuns {
+			return 0, nil
+		}
+		m, ok := p.(driver.TurnWatermarker)
+		if !ok {
+			return 0, driver.ErrUnavailable
+		}
+		return m.TurnWatermark(), nil
+	})
+}
+
 // ConfirmRelease is stronger than the foreground proof used for settlement
 // and admitting the next turn. Some writers own additional native work.
 func (s *Session) ConfirmRelease(ctx context.Context) (bool, error) {
@@ -593,13 +615,22 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	} else {
 		r, err = s.binding.Send(ctx, in)
 	}
+	// An opaque native key may be usable inside the binding but impossible
+	// to persist. Never turn a permanent format error into receipt-write debt.
+	if !driver.ValidReceiptToken(r.TurnID) || s.policy.SpontaneousRuns && r.TurnID != "" {
+		if r.State == driver.Accepted {
+			return driver.Receipt{State: driver.Unknown, AckID: r.AckID}, errors.Join(driver.ErrDeliveryUnknown, err)
+		}
+		r.TurnID = ""
+	}
 	switch r.State {
 	case driver.Accepted:
 		switch r.Disposition {
 		case driver.Handled:
 			return r, err
 		case driver.Started:
-			if r.TurnID != "" || s.policy.UnkeyedTurns && s.CanConfirmIdle() {
+			_, marked := s.binding.(driver.TurnWatermarker)
+			if r.TurnID != "" || s.policy.UnkeyedTurns && s.CanConfirmIdle() && (!s.policy.SpontaneousRuns || marked) {
 				return r, err
 			}
 		}

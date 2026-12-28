@@ -32,13 +32,39 @@ func (e Event) FrameDiagnostic() string {
 	return ""
 }
 
+// ReadSlice can refill internally, even for a short line. Remember the
+// marker of each raw read, including any following lines in the same fill.
+type promptReader struct {
+	client *Client
+	prompt *string
+}
+
+func (r *promptReader) Read(p []byte) (int, error) {
+	n, err := r.client.stdout.Read(p)
+	if n > 0 {
+		r.prompt = r.client.lastPrompt.Load()
+	}
+	return n, err
+}
+
 // ReadSlice keeps the common case small. Own full fragments and join them
 // just once, without keeping a high-water buffer for the life of the process.
 func (c *Client) readFrames(limit int) error {
-	r := bufio.NewReaderSize(c.stdout, frameFragmentSize)
+	src := &promptReader{client: c}
+	r := bufio.NewReaderSize(src, frameFragmentSize)
 	var chunks [][]byte
 	var size int
 	for {
+		if size == 0 {
+			// Pin the first byte's fill before looking for LF. A buffered
+			// tail already belongs to the latest fill, even after backpressure.
+			if _, err := r.Peek(1); err == io.EOF {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			c.readPrompt = src.prompt
+		}
 		part, err := r.ReadSlice('\n')
 		part = bytes.TrimSuffix(part, []byte{'\n'})
 		switch {

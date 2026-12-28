@@ -474,6 +474,67 @@ type customReceiptIdleBinding struct {
 
 func (customReceiptIdleBinding) ConfirmIdle(context.Context) (bool, error) { return true, nil }
 
+func TestSendRejectsUnrecordableReceipt(t *testing.T) {
+	for _, disposition := range []driver.Disposition{driver.Started, driver.Handled} {
+		f := drivertest.New(drivertest.Config{})
+		var c execution.Controller
+		s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+			return customReceiptBinding{Binding: b, receipt: driver.Receipt{State: driver.Accepted, Disposition: disposition, TurnID: "opaque id"}}
+		}}), 1)
+		r, err := s.Send(t.Context(), driver.Input{OperationID: "op", Text: "hi"})
+		require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && r.State == driver.Unknown && r.TurnID == "", r, err)
+	}
+}
+
+type markedReceiptBinding struct{ customReceiptIdleBinding }
+
+func (markedReceiptBinding) TurnWatermark() uint64 { return 0 }
+
+func TestSpontaneousReceiptContract(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		turn        string
+		disposition driver.Disposition
+		valid       bool
+	}{
+		{"keyed", "t1", driver.Started, false},
+		{"keyed_handled", "t1", driver.Handled, false},
+		{"keyed_no_idle", "t1", driver.Started, false},
+		{"no_watermark", "", driver.Started, false},
+		{"started", "", driver.Started, true},
+		{"handled", "", driver.Handled, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := drivertest.New(drivertest.Config{})
+			var c execution.Controller
+			s := open(t, &c, registry(t, &policyDriver{
+				Driver: wrap{f, func(b driver.Binding) driver.Binding {
+					r := customReceiptBinding{Binding: b, receipt: driver.Receipt{
+						State: driver.Accepted, Disposition: tc.disposition,
+						TurnID: tc.turn, AckID: "ack", MessageID: "message",
+					}}
+					if tc.name == "keyed_no_idle" {
+						return r
+					}
+					idle := customReceiptIdleBinding{r}
+					if tc.name == "no_watermark" {
+						return idle
+					}
+					return markedReceiptBinding{idle}
+				}},
+				policy: driver.ExecutionPolicy{UnkeyedTurns: true, SpontaneousRuns: true},
+			}), 1)
+			r, err := s.Send(t.Context(), driver.Input{OperationID: "op", Text: "prompt"})
+			if tc.valid {
+				require.That(t, err == nil && r.State == driver.Accepted && r.Disposition == tc.disposition && r.TurnID == "", r, err)
+			} else {
+				require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && r == (driver.Receipt{State: driver.Unknown, AckID: "ack"}), r, err)
+			}
+			require.NoError(t, s.Close())
+		})
+	}
+}
+
 func TestSendCorrelationContract(t *testing.T) {
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller

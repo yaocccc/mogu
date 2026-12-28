@@ -68,14 +68,35 @@ func fullStats(raw json.RawMessage, window int) *view.Stats {
 	return new(s.Stats)
 }
 
-// The request pointer identifies the stats generation. Compaction invalidates
-// it, but not a pending settlement's full read.
+// New runs and compaction edges invalidate the request pointer, but
+// compaction preserves a pending settlement's full stats read.
 type stateRead struct {
-	window int
-	full   bool
+	window           int
+	full             bool
+	orphanCompaction bool
+	idleOnly         bool
 }
 
-func (b *binding) refreshState(ctx context.Context, req *stateRead, previous view.Stats) driver.StateUpdate {
+type stateResult struct {
+	update driver.StateUpdate
+	idle   idleObservation
+}
+
+func (b *binding) refreshState(ctx context.Context, req *stateRead, previous view.Stats) stateResult {
+	var result stateResult
+	if b.refreshStats && !req.idleOnly {
+		result.update = b.readStats(ctx, req, previous)
+	}
+	// Share the serialized reader, not the stats result or its deadline.
+	if req.orphanCompaction {
+		q, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		result.idle, _ = b.observeIdle(q)
+	}
+	return result
+}
+
+func (b *binding) readStats(ctx context.Context, req *stateRead, previous view.Stats) driver.StateUpdate {
 	ctx, cancel := context.WithTimeout(ctx, statsTimeout)
 	defer cancel()
 	var update driver.StateUpdate

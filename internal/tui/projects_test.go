@@ -174,17 +174,18 @@ func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
 	require.That(t, m.picker == nil, "outside click kept the dropdown")
 }
 
-func TestStartupAsksToNameTheProject(t *testing.T) {
-	m, d := wideFixture(t)
-	projectDaemon(d, []proto.Project{{Name: "elsewhere", Cwd: "/elsewhere", LastUsed: 3}})
-	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-	expect(t, d, proto.MethodProjectsList, nil)
-	require.That(t, m.form != nil && m.form.startup && m.form.name.Value() == "project", "no setup form for an unknown launch directory")
-	mustContain(t, m, "设置项目", "此目录还没有项目。", "⏎ / esc 创建项目")
-	press(t, m, key(tea.KeyEscape)) // Esc creates the project too.
-	var add proto.ProjectAddParams
-	expect(t, d, proto.MethodProjectsAdd, &add)
-	require.That(t, add.Name == "project" && add.Cwd == "/project" && m.selected.Cwd == "/project" && m.form == nil, add, m.selected)
+func TestStartupWithoutMatchingProject(t *testing.T) {
+	for _, projects := range [][]proto.Project{nil, {{Name: "elsewhere", Cwd: "/elsewhere", LastUsed: 3}}} {
+		m, d := wideFixture(t)
+		projectDaemon(d, projects)
+		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
+		expect(t, d, proto.MethodProjectsList, nil)
+		require.That(t, m.form == nil && m.picker == nil, "startup opened a project dialog")
+		require.That(t, m.selected.Cwd == "" && m.opts.Cwd == "/project" && m.cur.cwd == "/project", m.selected, m.opts.Cwd, m.cur.cwd)
+		press(t, m, key('x'))
+		require.That(t, m.cur.editor.Value() == "x", "first keystroke did not reach the draft")
+		noRequest(t, d)
+	}
 }
 
 func TestProjectListUnavailable(t *testing.T) {
@@ -202,7 +203,7 @@ func TestProjectListUnavailable(t *testing.T) {
 func TestProjectDropdownAddCentresBesideInspector(t *testing.T) {
 	m, _ := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
-	m.openProjectForm(false, nil)
+	m.openProjectForm(nil)
 	screen(m)
 	require.That(t, m.lay.sideW > 0 && m.lay.detailW > 0, "expected sidebar and inspector")
 	b := m.formBox()
@@ -220,12 +221,12 @@ func TestProjectDropdownFitsSmallScreens(t *testing.T) {
 		m.picker.more = 0
 		checkGeometry(t, m, s[0], s[1])
 		m.picker = nil
-		m.openProjectForm(false, nil)
+		m.openProjectForm(nil)
 		checkGeometry(t, m, s[0], s[1])
 		mustContain(t, m, "+ 添加  关闭")
 		clickProjectFormButton(t, m, "关闭")
 		require.That(t, m.form == nil, "close button did not dismiss the add form")
-		m.openProjectForm(true, nil)
+		m.openProjectForm(&m.selected)
 		checkGeometry(t, m, s[0], s[1])
 	}
 	_ = tea.Quit
@@ -317,22 +318,19 @@ func TestStartupWithAddressPrefersLocalWorkspace(t *testing.T) {
 	m.localCwd = "/home/u/laptop-only"
 	projectDaemon(d, []proto.Project{{Name: "work", Cwd: "/home/u/work"}})
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
-	require.That(t, m.form != nil && m.form.startup && m.form.path.Value() == "/project" && m.form.name.Value() == "project", "the setup form must offer the daemon's directory, not the local one")
+	require.That(t, m.form == nil && m.selected.Cwd == "" && m.opts.Cwd == "/project" && m.cur.cwd == "/project", "an unmatched local path must leave the draft in the daemon's directory")
 }
 
 // --continue waits for the first project list: the project may move.
 func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
-	for _, tc := range []struct{ launch, want string }{{"/project", "workspace"}, {"/project/sub", "workspace"}} {
+	for _, tc := range []struct{ launch, want string }{{"/project", "project"}, {"/project/sub", "project"}, {"/other", "other"}} {
 		m, d := wideFixture(t)
 		m.opts.Continue = true
 		m.launchCwd, m.opts.Cwd, m.cur.cwd = tc.launch, tc.launch, tc.launch
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 			var p proto.SessionsListParams
 			_ = json.Unmarshal(f.Params, &p)
-			id := "subdirectory"
-			if p.Cwd == "/project" {
-				id = "workspace"
-			}
+			id := strings.TrimPrefix(p.Cwd, "/")
 			return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: id, File: p.Cwd + "/a.jsonl", Cwd: p.Cwd, Name: "a"}}}, nil
 		})
 		drain(t, m, m.history())
@@ -341,7 +339,7 @@ func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
 		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 		var open proto.SessionOpenParams
 		expect(t, d, proto.MethodSessionOpen, &open)
-		require.Thatf(t, !m.startup && open.LogicalID == tc.want && open.File == "", "%s: opened %+v", tc.launch, open)
+		require.Thatf(t, !m.startup && m.form == nil && open.LogicalID == tc.want && open.File == "", "%s: opened %+v", tc.launch, open)
 	}
 }
 
@@ -393,7 +391,7 @@ func TestProjectFormNoSoftLockOnDisconnectAndBusy(t *testing.T) {
 	// Submitting while disconnected must warn without setting busy or locking the form.
 	m, _ := wideFixture(t)
 	m.conn = nil
-	m.openProjectForm(false, nil)
+	m.openProjectForm(nil)
 	m.form.name.SetValue("offline-proj")
 	m.form.path.SetValue("/offline")
 	press(t, m, key(tea.KeyEnter))
@@ -404,7 +402,7 @@ func TestProjectFormNoSoftLockOnDisconnectAndBusy(t *testing.T) {
 	// While busy, clicks and duplicate submits are ignored, dropConnection clears busy,
 	// and double Ctrl+C still lets the user quit.
 	m, d := wideFixture(t)
-	m.openProjectForm(false, nil)
+	m.openProjectForm(nil)
 	m.form.name.SetValue("busy-proj")
 	m.form.path.SetValue("/busy")
 	b := m.formBox()

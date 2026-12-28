@@ -206,7 +206,7 @@ func TestProjectCopyFollowsLanguage(t *testing.T) {
 
 	// The add form: labels, hint and its clickable action labels.
 	m.picker = nil
-	m.openProjectForm(false, nil)
+	m.openProjectForm(nil)
 	b := m.formBox()
 	rows := strings.Join(m.formRows(b), "\n")
 	for _, want := range []string{"Name", "Path", "+ Add", "Close"} {

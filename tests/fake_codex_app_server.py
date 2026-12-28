@@ -221,6 +221,11 @@ def live_progress(t, turn, count, burst=False):
          tokenUsage=dict(last=dict(totalTokens=count)))
 
 
+def prior_completions(tid, ids):
+    for turn_id in ids:
+        note('turn/completed', threadId=tid, turn=dict(id=turn_id, status='completed'))
+
+
 def finish(t, turn, status='completed', compact=False):
     if status == 'completed' and not compact:
         if cfg().get('opaqueFileResult'):
@@ -235,12 +240,19 @@ def finish(t, turn, status='completed', compact=False):
         item_event(t, turn, msg)
     turn['status'] = status
     t['status'] = dict(type='idle')
+    if status == 'failed' and cfg().get('stickyError'):
+        t['status'] = dict(type='systemError')
+        t['_processLocalRun'] = True
+        local_runs.add(t['id'])  # Also keep a failed compaction sticky in this writer.
+        note('thread/status/changed', threadId=t['id'], status=t['status'])
     t['updatedAt'] = now() // 1000
     save(t)
     if cfg().get('withholdTerminal'):
         # Durable native result, no terminal frame delivered before shutdown.
         return
     note('turn/completed', threadId=t['id'], turn=turn)
+    if replay := cfg().get('replayStartAfterEnd'):
+        note('turn/started', threadId=t['id'], turn=dict(id=replay, status='inProgress'))
     note('thread/status/changed', threadId=t['id'], status=t['status'])
 
 
@@ -651,7 +663,11 @@ def handle(frame):
                 json.dump(safe_cfg, f)
         loaded.add(tid)
         include = m == 'thread/resume' or (m == 'thread/fork' and not p.get('excludeTurns'))
-        return ack(i, thread=public(t, include), cwd=t['cwd'], model=t['_model'],
+        thread = public(t, include)
+        if m == 'thread/resume' and (n := conf.get('resumePriorCount')):
+            # Exercise the resume frame without rebuilding a huge history on every read.
+            thread['turns'] = [dict(id=f'prior-{j}', status='completed') for j in range(n)]
+        return ack(i, thread=thread, cwd=t['cwd'], model=t['_model'],
                    modelProvider=t['modelProvider'], approvalPolicy='on-request', approvalsReviewer='user',
                    sandbox={'type': 'readOnly'}, reasoningEffort='medium')
     if m == 'thread/delete':
@@ -666,6 +682,11 @@ def handle(frame):
         ack(i)
         return note('thread/deleted', threadId=tid)
     if m == 'thread/read':
+        if conf.get('announcePrior') and tid in loaded and not t['turns']:
+            prior = dict(id=uid(), status='inProgress', items=[], itemsView='full')
+            t['turns'].append(prior)
+            note('turn/started', threadId=tid, turn=prior)
+            finish(t, prior)
         while (HOME / 'hold-read').exists():
             time.sleep(0.01)
         if tid in background and (mode := conf.get('finishCommand')):
@@ -683,7 +704,8 @@ def handle(frame):
             else:
                 if mode == 'second':
                     note('turn/started', threadId=tid, turn=dict(id=uid(), status='inProgress'))
-                ack(req, turn=dict(id=uid() if mode == 'wrong' else turn['id'], status=turn['status']))
+                ack(req, turn=dict(id=uid() if mode == 'wrong' else turn['id'],
+                                   status={'contradict': 'failed', 'inProgress': 'inProgress'}.get(mode, turn['status'])))
                 if mode == 'exit':
                     os._exit(0)
         if conf.get('staleTerminalOnce') and tid in loaded and p.get('includeTurns') and t['turns']:
@@ -759,7 +781,12 @@ def handle(frame):
         elif not conf.get('completeBeforeCompactAck'):
             ack(i)
         note('thread/status/changed', threadId=tid, status=t['status'])
+        prior_completions(tid, conf.get('beforeCompactIDs', []))
+        if replay := conf.get('replayCompactStart'):
+            note('turn/started', threadId=tid, turn=dict(id=replay, status='inProgress'))
+            prior_completions(tid, [replay])
         note('turn/started', threadId=tid, turn=turn)
+        prior_completions(tid, conf.get('afterStartedIDs', []))
         if mode == 'reject':
             reject(i)
             os._exit(0)
@@ -781,8 +808,15 @@ def handle(frame):
     if m == 'turn/start' and t['status']['type'] == 'idle':
         if p.get('model') and p['model'] not in [x['model'] for x in models()]:
             return reject(i)
+        if replay := conf.get('replayCompletion'):
+            count(m, tid, replay)
+            prior_completions(tid, [replay])
+            return ack(i, turn=dict(id=replay, status='inProgress'))
+        if conf.get('repeatTerminal'):
+            count('turn/start', tid, turn['id'])
+            return ack(i, turn=turn)
         u = user_item(p)
-        turn = dict(id=uid(), status='inProgress', items=[u], itemsView='full')
+        turn = dict(id=conf.get('startTurnId') or uid(), status='inProgress', items=[u], itemsView='full')
         t['turns'].append(turn)
         local_runs.add(tid)
         t['_processLocalRun'] = bool(conf.get('processLocalRun'))
@@ -792,6 +826,8 @@ def handle(frame):
               effort=p.get('effort') if p.get('effort') in ('low', 'medium', 'high') else None)
         if conf.get('lostTurnAck'):
             os._exit(43)
+        if early := conf.get('beforeStartAckTerminal'):
+            note('turn/completed', threadId=tid, turn=early)
         if mode := conf.get('startAckAfterEnd'):
             ended_acks[tid] = (i, mode)
         elif conf.get('approvalBeforeAck') and conf.get('requests'):
@@ -799,7 +835,9 @@ def handle(frame):
         else:
             ack(i, turn=dict(turn, items=[], itemsView='notLoaded'))  # Not a user item receipt.
         note('thread/status/changed', threadId=tid, status=t['status'])
+        prior_completions(tid, conf.get('beforeStartedIDs', []))
         note('turn/started', threadId=tid, turn=turn)
+        prior_completions(tid, conf.get('afterStartedIDs', []))
         item_event(t, turn, u, True)
         item_event(t, turn, u)
         if conf.get('backgroundCommand'):
@@ -839,6 +877,9 @@ def handle(frame):
         turn['items'].append(u)
         save(t)
         count('turn/steer', tid, turn['id'])
+        prior_completions(tid, conf.get('beforeSteerAckIDs', []))
+        if conf.get('steerConflict'):
+            return ack(i, turnId=turn['id'], **conf['steerConflict'])
         if n := conf.get('preAckProgress'):
             live_progress(t, turn, n, True)
         if conf.get('completeBeforeSteerAck'):

@@ -409,7 +409,7 @@ func (m *Model) activateCard(s *daemonScope, t *tab) tea.Cmd {
 	}
 	if m.daemonKey() == s.key && m.byID(t.id) == t {
 		m.cur, m.sideFocus, t.unread = t, false, false
-		m.askedSetup, m.startup = true, false
+		m.cwdChecked, m.startup = true, false
 	}
 	return cmd
 }

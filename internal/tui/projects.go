@@ -51,7 +51,6 @@ type cardSelection struct {
 type projectForm struct {
 	name, path input.Editor
 	pathActive bool
-	startup    bool
 	rename     *proto.ProjectRef
 	message    string
 	busy       bool
@@ -64,11 +63,10 @@ type projBox struct {
 	x, y, width, height int
 	inner, count, start int
 	framed              bool
-	headerRows          int // title rows above the cards
+	headerRows          int // title rows above the cards or fields
 	morePadding         int // extra hit cells on each side of ⋯
 	actionWidth         int // wider labels in the daemon menu
 	actionsOnly         bool
-	message             []string
 }
 
 func (b projBox) contains(x, y int) bool {
@@ -215,17 +213,14 @@ func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
 func (m *Model) applyProjectAction(r request) tea.Cmd {
 	switch r.action {
 	case "":
-		if m.askedSetup {
+		if m.cwdChecked {
 			return nil
 		}
-		m.askedSetup = true
+		m.cwdChecked = true
 		// Select locally without changing the shared order via projects.use.
 		if i, local := preferredProject(m.projects, m.launchDirs()...); local {
 			m.selected = refOf(m.projects[i])
 			return tea.Batch(m.setProject(m.selected.Cwd), m.settleStartup())
-		} else {
-			// Ask for a project name when the launch directory is unknown.
-			m.openProjectForm(true, nil)
 		}
 		return m.settleStartup()
 	case actProjectAdd:
@@ -254,7 +249,7 @@ func (m *Model) applyProjectAction(r request) tea.Cmd {
 // Settle startup even if the project list could not be loaded.
 func (m *Model) projectsListFailed() tea.Cmd {
 	m.projectsKnown = false
-	m.askedSetup = true
+	m.cwdChecked = true
 	return m.settleStartup()
 }
 
@@ -488,7 +483,7 @@ func (m *Model) paintCardActions(b projBox, rows []string, d cardSelection, labe
 func (m *Model) chooseProject(index int) tea.Cmd {
 	if index >= len(m.projects) {
 		m.picker = nil
-		m.openProjectForm(false, nil)
+		m.openProjectForm(nil)
 		return nil
 	}
 	return m.switchProject(refOf(m.projects[index]))
@@ -514,7 +509,7 @@ func (m *Model) chooseProjectAction(action int) tea.Cmd {
 		return m.call(request{method: proto.MethodProjectsPin, action: actProjectPin, draft: p.Name, cwd: p.Cwd}, proto.ProjectPinParams{ProjectRef: refOf(p), Pinned: !p.Pinned})
 	case 1:
 		ref := refOf(p)
-		m.openProjectForm(false, &ref)
+		m.openProjectForm(&ref)
 		return nil
 	}
 	message := fmt.Sprintf(m.tr("Only removes %s from the list; no directory or session is deleted.", "仅从列表中移除 %s，不会删除目录或会话。"), line(p.Name))
@@ -610,17 +605,11 @@ func (m *Model) newFieldEditor() input.Editor {
 }
 
 // openProjectForm opens Add Project (rename == nil) or the rename form.
-// startup selects the setup prompt for an unknown launch directory.
-func (m *Model) openProjectForm(startup bool, rename *proto.ProjectRef) {
-	f := &projectForm{name: m.newFieldEditor(), path: m.newFieldEditor(), startup: startup, rename: rename}
+func (m *Model) openProjectForm(rename *proto.ProjectRef) {
+	f := &projectForm{name: m.newFieldEditor(), path: m.newFieldEditor(), rename: rename}
 	f.name.Area.Focus()
-	switch {
-	case rename != nil:
+	if rename != nil {
 		f.name.SetValue(render.Clean(rename.Name))
-	case startup:
-		if base := filepath.Base(m.launchCwd); base != "." && base != string(filepath.Separator) {
-			f.name.SetValue(render.Clean(base))
-		}
 	}
 	f.path.SetValue(render.Clean(m.displayPath(m.opts.Cwd)))
 	f.path.Area.Blur()
@@ -631,36 +620,28 @@ func (m *Model) openProjectForm(startup bool, rename *proto.ProjectRef) {
 func (m *Model) formBox() projBox {
 	f := m.form
 	b := projBox{}
-	paneHeight := m.height
-	centred := f.startup || f.rename == nil
+	centred := f.rename == nil
 	if centred {
 		x, w := 0, m.width
-		switch {
-		case f.startup:
-			paneHeight = max(1, m.lay.bodyHeight)
-			x, w = m.lay.paneX, max(1, m.width-m.lay.sideW)
-			if paneHeight >= 11 {
-				b.message = []string{m.tr("Set up a project", "设置项目"), m.tr("No project for this directory.", "此目录还没有项目。")}
-			}
-		case m.lay.mainW > 0:
+		if m.lay.mainW > 0 {
 			x, w = m.lay.mainX, m.lay.mainW
 		}
 		b.width = min(40, max(1, w-2))
 		b.x = x + (w-b.width)/2
 	} else {
 		b.x, b.width = m.projectDialogWidth()
-		b.message = []string{m.tr("Rename project", "重命名项目")}
+		b.headerRows = 1
 	}
-	b.framed = b.width >= 8 && paneHeight >= 9
+	b.framed = b.width >= 8 && m.height >= 9
 	b.inner = b.width - 4*b.border()
-	b.height = min(paneHeight, b.actionRow(f)+1+2*b.border())
+	b.height = min(m.height, b.actionRow(f)+1+2*b.border())
 	if centred {
 		// Use the body for placement, not sizing: on short screens the
 		// form can extend over the editor to keep its buttons visible.
-		if !f.startup && m.lay.bodyHeight >= b.height {
+		if m.lay.bodyHeight >= b.height {
 			b.y = m.lay.bodyTop + (m.lay.bodyHeight-b.height)/2
 		} else {
-			b.y = max(0, (paneHeight-b.height)/2)
+			b.y = max(0, (m.height-b.height)/2)
 		}
 	} else {
 		b.y = m.projectDialogY(b.height)
@@ -671,11 +652,8 @@ func (m *Model) formBox() projBox {
 func (b projBox) contentWidth() int { return max(1, b.inner-4) }
 
 func (m *Model) formLabels() (string, string) {
-	switch {
-	case m.form.rename != nil:
+	if m.form.rename != nil {
 		return m.tr("Save", "保存"), m.tr("Cancel", "取消")
-	case m.form.startup:
-		return m.tr("Create project", "创建项目"), ""
 	}
 	return m.addFormLabels()
 }
@@ -689,13 +667,13 @@ func (f *projectForm) editor(path bool) *input.Editor {
 }
 
 func (f *projectForm) editable() bool {
-	return !f.busy && !(f.pathActive && (f.startup || f.rename != nil))
+	return !f.busy && !(f.pathActive && f.rename != nil)
 }
 
 func (b projBox) border() int { return render.Variant(b.framed, 1, 0) }
 
 // Field labels, editor cursors and button hits all use body-relative rows.
-func (b projBox) fieldRow(path bool) int       { return len(b.message) + render.Variant(path, 3, 1) }
+func (b projBox) fieldRow(path bool) int       { return b.headerRows + render.Variant(path, 3, 1) }
 func (b projBox) actionRow(f *projectForm) int { return b.fieldRow(f.rename == nil) + 3 }
 func (b projBox) fieldX() int                  { return b.x + 2*b.border() + 2 }
 
@@ -704,9 +682,8 @@ func (m *Model) formRows(b projBox) []string {
 	th := m.opts.Theme
 	padded := func(s string) string { return formIndent + fit(s, b.contentWidth()) }
 	var body []string
-	for i, l := range b.message {
-		color := render.Variant(i == 0, th.Accent, th.Muted)
-		body = append(body, padded(paint(l, color)))
+	if f.rename != nil {
+		body = append(body, padded(paint(m.tr("Rename project", "重命名项目"), th.Accent)))
 	}
 	for i, label := range []string{m.tr("Name", "名称"), m.tr("Path", "路径")} {
 		path := i == 1
@@ -714,10 +691,6 @@ func (m *Model) formRows(b projBox) []string {
 			break
 		}
 		color := render.Variant(path == f.pathActive, th.Text, th.Muted)
-		if path && f.startup {
-			body = append(body, padded(paint(label, color)), padded(paint(m.displayPath(m.launchCwd), th.Muted)))
-			continue
-		}
 		e := f.editor(path)
 		e.Resize(b.contentWidth(), 1)
 		field, _, _ := strings.Cut(e.View(), "\n")
@@ -730,9 +703,6 @@ func (m *Model) formRows(b projBox) []string {
 		hint = render.Variant(f.pathActive && f.candidate != "", "tab "+f.candidate, m.tr("tab next · ", "tab 切换 · ")+cancel+m.tr(" close", " 关闭"))
 		if f.rename != nil {
 			hint = m.popupConfirmKey() + m.tr(" save · ", " 保存 · ") + cancel + m.tr(" cancel", " 取消")
-		}
-		if f.startup {
-			hint = m.popupConfirmKey() + " / " + cancel + m.tr(" create project", " 创建项目")
 		}
 	}
 	add, closeLabel := m.formLabels()
@@ -756,7 +726,7 @@ func (m *Model) formActionAt(b projBox, x, y int) string {
 	switch {
 	case x < ansi.StringWidth(add):
 		return projectAddLabel
-	case closeLabel != "" && x >= ansi.StringWidth(add)+2 && x < ansi.StringWidth(add)+2+ansi.StringWidth(closeLabel):
+	case x >= ansi.StringWidth(add)+2 && x < ansi.StringWidth(add)+2+ansi.StringWidth(closeLabel):
 		return projectCloseLabel
 	}
 	return ""
@@ -764,7 +734,7 @@ func (m *Model) formActionAt(b projBox, x, y int) string {
 
 func (m *Model) focusField(path bool) {
 	f := m.form
-	if path && (f.startup || f.rename != nil) {
+	if path && f.rename != nil {
 		return
 	}
 	f.editor(f.pathActive).Area.Blur()
@@ -789,7 +759,7 @@ func (m *Model) formClick(x, y int) tea.Cmd {
 	}
 	// Both the label and editor focus a field. The first label is row zero
 	// inside the form body.
-	row := y - b.y - b.border() - len(b.message)
+	row := y - b.y - b.border() - b.headerRows
 	if row >= 0 && row < 4 {
 		m.focusField(row >= 2)
 	}
@@ -806,9 +776,6 @@ func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 		}
 		return nil
 	case match("tui.select.cancel"):
-		if f.startup {
-			return m.finishProject()
-		}
 		m.form = nil
 		return nil
 	case match("tui.input.submit") || match("tui.select.confirm"):
@@ -918,10 +885,7 @@ func (m *Model) finishProject() tea.Cmd {
 		}
 		return m.call(request{method: proto.MethodProjectsRename, action: actProjectRename}, proto.ProjectRenameParams{ProjectRef: *f.rename, NewName: name})
 	}
-	cwd := m.launchCwd
-	if !f.startup {
-		cwd = m.resolvePath(f.path.Value())
-	}
+	cwd := m.resolvePath(f.path.Value())
 	if cwd == "" {
 		f.message = m.tr("Root directory required.", "需要根目录。")
 		m.focusField(true)

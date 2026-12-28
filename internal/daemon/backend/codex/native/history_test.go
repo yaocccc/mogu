@@ -28,6 +28,17 @@ func scopeForTest(t *testing.T) (Scope, driver.NativeKey) {
 	require.NoError(t, e)
 	return s, k
 }
+func TestConflictingTurnOutcome(t *testing.T) {
+	s, k := scopeForTest(t)
+	raw := strings.Replace(mixedRead, `"status":"failed"`, `"status":"completed"`, 1)
+	h, err := DecodeRead(t.Context(), s, k, "/work", []byte(raw))
+	require.NoError(t, err)
+	a, gotA := h.Outcome("a")
+	b, gotB := h.Outcome("b")
+	_, missing := h.Outcome("missing")
+	require.That(t, gotA && a == driver.TurnCompleted && gotB && b == driver.NoTurnEvidence && !missing, a, b)
+}
+
 func TestForkPoint(t *testing.T) {
 	s, k := scopeForTest(t)
 	decode := func(raw string) *Thread {

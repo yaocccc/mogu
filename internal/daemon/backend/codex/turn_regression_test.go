@@ -56,7 +56,7 @@ func TestBurstOutputBeforeApproval(t *testing.T) {
 }
 
 func TestStartReceiptAfterTurnEnded(t *testing.T) {
-	for _, mode := range []string{"matching", "wrong", "reject", "second"} {
+	for _, mode := range []string{"matching", "wrong", "reject", "second", "contradict"} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := openConfigured(t, `{"startAckAfterEnd":"`+mode+`"}`)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -75,6 +75,42 @@ func TestStartReceiptAfterTurnEnded(t *testing.T) {
 			}
 			require.That(t, r.count(t, "turn/start") == 1, "replayed an uncertain turn")
 		})
+	}
+}
+
+func TestResumeRejectsOldTerminalACK(t *testing.T) {
+	for _, mode := range []string{"legacy", "paginated"} {
+		t.Run(mode, func(t *testing.T) {
+			r, b := openConfigured(t, `{"historyMode":"`+mode+`"}`)
+			first, err := b.Send(t.Context(), input("original"))
+			require.That(t, err == nil && waitKind(t, b, driver.TurnEnded).TurnID == first.TurnID, err)
+			require.NoError(t, b.Close())
+			r.config(t, `{"repeatTerminal":true}`)
+			key := b.Source().Key
+			next := r.open(t, &key)
+			waitKind(t, next, driver.IdentityReady)
+			rec, err := next.Send(t.Context(), input("new operation"))
+			require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && rec.State == driver.Unknown && rec.TurnID == "", rec, err)
+			require.NoError(t, next.Close())
+			for ev := range next.Events() {
+				require.That(t, ev.Kind != driver.TurnEnded && ev.Kind != driver.HistoryStable, ev.Kind)
+			}
+			require.That(t, r.count(t, "turn/start") == 2)
+		})
+	}
+}
+
+func TestConflictingSteerACK(t *testing.T) {
+	for _, extra := range []string{`{"threadId":"other"}`, `{"turn":{"id":"other"}}`, `{"turn":{"threadId":"other"}}`} {
+		r, b := openConfigured(t, `{"holdTurn":true,"steerConflict":`+extra+`}`)
+		first, err := b.Send(t.Context(), input("original"))
+		require.That(t, err == nil && first.State == driver.Accepted, first, err)
+		waitKind(t, b, driver.TurnStarted)
+		in := input("steer")
+		in.Intent = "steer"
+		rec, err := b.Send(t.Context(), in)
+		require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && rec.State == driver.Unknown && rec.TurnID == "", rec, err)
+		require.That(t, r.count(t, "turn/start") == 1 && r.count(t, "turn/steer") == 1)
 	}
 }
 

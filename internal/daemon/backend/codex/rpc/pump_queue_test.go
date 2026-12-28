@@ -9,12 +9,29 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestClientPumpCompactsQueueAndMergesDeltas(t *testing.T) {
-	c := &Client{
-		conn:     stdiorpc.NewPipe(nil, nil, codexConnOpts()),
-		events:   make(chan Event, 1),
-		incoming: make(chan Event),
+func TestProtocolDisconnectPublishesQueueDecision(t *testing.T) {
+	c := newClient(stdiorpc.NewPipe(nil, nil, codexConnOpts()))
+	// Hold the pump off CPU until the transport has stopped. A reader
+	// starting after Done must never compete with a queued notification.
+	c.conn.Stop(ErrProtocol)
+	select {
+	case <-c.Done():
+		t.Fatal("disconnect visible before the pump discarded its queue")
+	default:
 	}
+	c.pump()
+	select {
+	case <-c.Done():
+	default:
+		t.Fatal("missing disconnect after pump exit")
+	}
+	_, ok := <-c.Events()
+	require.That(t, !ok && c.Err() == ErrProtocol)
+}
+
+func TestClientPumpCompactsQueueAndMergesDeltas(t *testing.T) {
+	c := newClient(stdiorpc.NewPipe(nil, nil, codexConnOpts()))
+	c.events = make(chan Event, 1)
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)

@@ -150,6 +150,83 @@ func waitControllerIdleRefusal(t *testing.T, e edgeFixture, logical string) {
 	})
 }
 
+func TestPiDisplayTurnSettlement(t *testing.T) {
+	for _, tc := range []struct{ start, end string }{{"display", "display"}, {"display", ""}, {"", "display"}} {
+		t.Run(tc.start+"-"+tc.end, func(t *testing.T) {
+			e, m := controllerPi(t)
+			e.submit(m.Session, e.pi, "run", "/controller-late-start", "accepted")
+			e.control(t, e.piControlRef(t),
+				fmt.Sprintf(`{"type":"agent_start","turnId":%q}`, tc.start),
+				`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"display reply"}]}}`,
+				fmt.Sprintf(`{"type":"agent_settled","turnId":%q}`, tc.end))
+			op := e.await(t, "run", "completed")
+			require.That(t, op.NativeReceipt == "" && op.Reason == "", op)
+			e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
+				return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(i view.Item) bool { return i.Text == "display reply" })
+			})
+			e.requirePiInputs(t, "/controller-late-start")
+		})
+	}
+}
+
+func TestPiCompetingRunBeforeIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		duringIdle, display bool
+	}{
+		{"before-ack", false, false},
+		{"during-idle-proof", true, false},
+		{"display-before-ack", false, true},
+		{"display-during-idle-proof", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, m := controllerPi(t)
+			peer := recoveryPeer(t, e.fixture)
+			in := localInput(m, e.pi, "prompt", "/controller-before-ack")
+			id := peer.send(proto.MethodSessionSubmit, in)
+			marker := func(name string) {
+				t.Helper()
+				e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == name })
+			}
+			marker("draft sent")
+			ref := e.piControlRef(t)
+			gate := filepath.Join(e.root, "hold-controller-idle")
+			require.NoError(t, os.WriteFile(gate, nil, 0600))
+			ack := func() {
+				t.Helper()
+				e.control(t, ref, `{"type":"fixture_prompt_response","success":true,"data":{"disposition":"started"}}`)
+				var op proto.OperationStatus
+				peer.mustWait(id, &op)
+				require.That(t, op.State == "accepted" && op.Reason == "", op)
+			}
+			// Neither native run has the prompt's request ID. One settles before
+			// the ACK; the second starts before a stable idle sample is possible.
+			e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`,
+				`{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"first ended"}`)
+			marker("first ended")
+			if tc.duringIdle {
+				ack()
+				waitControllerIdleRefusal(t, e, m.LogicalID)
+			}
+			start, end := `{"type":"agent_start"}`, `{"type":"agent_settled"}`
+			if tc.display {
+				start, end = `{"type":"agent_start","turnId":"other"}`, `{"type":"agent_settled","turnId":"other"}`
+			}
+			e.control(t, ref, start, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[]}}`,
+				end, `{"type":"fixture_marker","name":"second ended"}`)
+			marker("second ended")
+			if !tc.duringIdle {
+				ack()
+			}
+			require.NoError(t, os.Remove(gate))
+			waitFor(t, 3*time.Second, "unkeyed settlement", func() bool { return e.op(in.OperationID).Seq >= 6 })
+			op := e.op(in.OperationID)
+			require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && !op.NotDelivered && e.local(in) == op, op)
+			e.requirePiInputs(t, in.Text)
+		})
+	}
+}
+
 func TestControllerPiSettlement(t *testing.T) {
 	e, m := controllerPi(t)
 	h := m.Session

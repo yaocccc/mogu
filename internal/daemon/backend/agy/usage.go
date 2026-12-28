@@ -116,14 +116,11 @@ func (d *Driver) runUsageCommand(ctx context.Context) ([]byte, error) {
 	defer cancelRun()
 
 	cmd := exec.CommandContext(runCtx, d.bin, "usage", "--json")
-	if err := procutil.SetGroupCancel(cmd, usageWaitDelay); err != nil {
-		return nil, fmt.Errorf("%w: agy usage process group unavailable", driver.ErrUnavailable)
-	}
 	cmd.Env = d.commandEnv()
 	stdout := &limitedBuffer{max: maxUsageOutputSize, onOverflow: cancelRun}
 	cmd.Stdout = stdout
 	// Leave Stdin and Stderr nil so os/exec connects them directly to os.DevNull.
-	err := cmd.Run()
+	err := procutil.RunGroup(cmd, usageWaitDelay)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

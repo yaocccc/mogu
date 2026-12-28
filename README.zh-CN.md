@@ -74,7 +74,7 @@ bin/mogu --check && bin/mogu
 
 未指定 `--url` 和 `MOGU_URL` 时，`--check` 经私有 Unix socket 检查本机 daemon（无需配对），交互启动 `mogu` 则可能连回上次使用的 daemon。两者都不会启动 `mogud` 或测试模型。
 
-- 若出现「设置项目」，核对 daemon 主机目录并按 `Enter` 创建（也可用 `bin/mogu --cwd /path/to/project` 指定目录）。之后可用 `/project` 切换或添加目录，点侧栏顶部的 daemon 菜单核对所连主机。
+- 无需添加项目即可开始对话。用 `bin/mogu --cwd /path/to/project` 指定 daemon 主机上的目录，或用 `/project` 添加或切换项目。点侧栏顶部的 daemon 菜单可核对所连主机。
 - 按 `Ctrl+L` 选择模型，发送一条简单消息（例如「只回复你好，不要使用工具」）。首次发送才创建会话，真实请求可能计费。用 `/resume` 重开历史，用 `/help` 查看快捷键。
 
 想免账号体验终端界面？运行 [`make dev`](CONTRIBUTING.zh-CN.md#构建与免账号体验)，在临时沙箱中使用模拟后端体验。

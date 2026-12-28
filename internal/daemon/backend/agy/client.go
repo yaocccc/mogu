@@ -108,8 +108,7 @@ func (r *rpcRequest) ReplyChecked(ctx context.Context, result any, onWrite func(
 }
 
 func (r *rpcRequest) CancelPermission(ctx context.Context) error {
-	_, err := r.CancelPermissionChecked(ctx, nil)
-	return err
+	return r.finishAutomatic(r.CancelPermissionChecked(ctx, nil))
 }
 
 func (r *rpcRequest) CancelPermissionChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
@@ -123,8 +122,7 @@ func (r *rpcRequest) CancelPermissionChecked(ctx context.Context, onWrite func()
 }
 
 func (r *rpcRequest) CancelElicitation(ctx context.Context) error {
-	_, err := r.CancelElicitationChecked(ctx, nil)
-	return err
+	return r.finishAutomatic(r.CancelElicitationChecked(ctx, nil))
 }
 
 func (r *rpcRequest) CancelElicitationChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
@@ -142,11 +140,28 @@ func (r *rpcRequest) Reject(ctx context.Context, code int) error {
 	case -32602:
 		msg = "invalid params"
 	}
-	_, err := r.replyChecked(ctx, rpcErrorMsg{
+	return r.finishAutomatic(r.replyChecked(ctx, rpcErrorMsg{
 		JSONRPC: "2.0",
 		ID:      r.id,
 		Error:   rpcErrObj{Code: code, Message: msg},
-	}, nil)
+	}, nil))
+}
+
+// Automatic replies have no dialog left to retry. Fail the connection rather
+// than orphan a request if the write gate never admitted its reply. Explicit
+// answers use the checked methods directly and remain retryable before write.
+func (r *rpcRequest) finishAutomatic(st writeStatus, err error) error {
+	if err != nil && st == writeNone {
+		c := r.c
+		c.mu.Lock()
+		pending := c.requests[r.key] == r
+		c.mu.Unlock() // Stop's cleanup takes c.mu.
+		// On leader exit stdin is already closed while the transport
+		// drains stdout. Its bounded shutdown will retire the request.
+		if pending && c.Err() == nil {
+			c.stop(fmt.Errorf("agy acp automatic reply failed: %w", err))
+		}
+	}
 	return err
 }
 
@@ -369,6 +384,15 @@ func (c *client) isPending(id uint64) bool {
 	return ok
 }
 
+// For a successfully written call, only the reader or OnStop can remove
+// pending, and both publish to its one-slot channel under the same lock.
+// Done may already be closed before OnStop acquires that lock.
+func (c *client) replyClaimed(id uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pending[id] == nil
+}
+
 func (c *client) stop(err error) { c.conn.Stop(err) }
 
 func (c *client) signalWakeLocked() {
@@ -464,11 +488,10 @@ func (c *client) CallSeq(ctx context.Context, method string, params, out any) (w
 		c.mu.Unlock()
 		return writeComplete, 0, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	case <-c.conn.Done():
-		select {
-		case res = <-ch:
-		default:
+		if !c.replyClaimed(id) {
 			return writeComplete, 0, errors.Join(driver.ErrDeliveryUnknown, c.Err())
 		}
+		res = <-ch
 	}
 	if res.err != nil {
 		return writeComplete, res.afterSeq, res.err
@@ -617,12 +640,10 @@ func (c *client) handleFrame(line []byte) error {
 			c.signalWakeLocked()
 		}
 		delete(c.pending, id)
-	}
-	resp.afterSeq = c.recvSeq
-	c.mu.Unlock()
-	if ok {
+		resp.afterSeq = c.recvSeq
 		ch <- resp
 	}
+	c.mu.Unlock()
 	return nil
 }
 

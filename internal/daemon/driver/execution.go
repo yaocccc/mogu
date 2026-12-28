@@ -9,6 +9,7 @@ import "context"
 // built-in daemon rules.
 type ExecutionPolicy struct {
 	UnkeyedTurns    bool // pair admitted start/end edges and require independent idle proof
+	SpontaneousRuns bool // requires UnkeyedTurns, unkeyed receipts and TurnWatermarker
 	WaitForAbort    bool // settlement must not overtake the primary writer’s abort response
 	LateTurnReceipt bool // an interrupted send can still prove a turn ID
 
@@ -38,6 +39,13 @@ type ExecutionPolicyProvider interface {
 // an empty local queue alone is sufficient for release or unkeyed settlement.
 type IdleChecker interface {
 	ConfirmIdle(context.Context) (bool, error)
+}
+
+// TurnWatermarker is required for settlement with SpontaneousRuns. After
+// ConfirmIdle succeeds, it covers at least the last TurnStarted or TurnEnded
+// sequence at that proof, including events still buffered by the binding.
+type TurnWatermarker interface {
+	TurnWatermark() uint64
 }
 
 // BackgroundIdleChecker is an optional Binding capability checked after

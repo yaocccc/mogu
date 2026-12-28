@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -137,6 +138,159 @@ func TestReconcileRoutedPi(t *testing.T) {
 			require.That(t, m.SwitchState != "unknown" && len(m.PendingOperations) == 0, m)
 			e.submitCompleted(t, h.Session, e.pi, "after", "new")
 			e.requirePiInputs(t, "warm", msg, "new")
+		})
+	}
+}
+
+func TestColdBranchCannotBorrowAnotherRun(t *testing.T) {
+	for _, mode := range []string{"later-stop", "later-error", "sibling", "repeated-input", "foreign-only", "identical-sibling", "started-steer", "one-slot-two-ops"} {
+		t.Run(mode, func(t *testing.T) {
+			e := piEdgeFixture(t)
+			m := e.warmPi(t, "warm", "warm")
+			e.awaitPublished(t, m.Session)
+			before, err := os.ReadFile(m.File)
+			require.NoError(t, err)
+			e.submit(m.Session, e.pi, "A", "/fixture-hold", "accepted")
+			withSteer := mode == "started-steer" || mode == "one-slot-two-ops"
+			if withSteer {
+				e.submit(m.Session, e.pi, "B", "/fixture-hold", "completed")
+			}
+			e.stop()
+			if withSteer {
+				// The fake ACKs a queued steer. Rebuild the crash boundary for
+				// a started ACK instead: both unkeyed receipts await a terminal.
+				db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite"))
+				require.NoError(t, err)
+				res, err := db.Exec(`UPDATE operations SET stage='accepted', error_category='' WHERE operation_id='B' AND kind='submit:steer'`)
+				require.NoError(t, err)
+				n, err := res.RowsAffected()
+				require.That(t, err == nil && n == 1, n, err)
+				require.NoError(t, db.Close())
+			}
+
+			// The offline writer may continue, fork or replace an unflushed tail.
+			// Every entry is in the dispatch window, even at millisecond precision.
+			lines := bytes.Split(bytes.TrimSpace(before), []byte("\n"))
+			var last struct{ ID string }
+			require.NoError(t, json.Unmarshal(lines[len(lines)-1], &last))
+			require.NoError(t, os.WriteFile(m.File, before, 0600))
+			stamp := time.Now().UTC().Format(time.RFC3339Nano)
+			add := func(id, parent, role, content, stop string) {
+				data, err := json.Marshal(map[string]any{"id": id, "parentId": parent, "type": "message", "timestamp": stamp,
+					"message": map[string]any{"role": role, "content": []map[string]string{{"type": "text", "text": content}}, "stopReason": stop}})
+				require.NoError(t, err)
+				appendNativeFixture(t, m.File, string(data)+"\n")
+			}
+			parent, text, stop := last.ID, "another input", "stop"
+			if mode != "foreign-only" && mode != "one-slot-two-ops" {
+				add("ua", last.ID, "user", "/fixture-hold", "")
+				add("ra", "ua", "assistant", "aborted A", "aborted")
+				if mode != "sibling" && mode != "identical-sibling" {
+					parent = "ra"
+				}
+			}
+			if mode == "repeated-input" || mode == "identical-sibling" || withSteer {
+				text = "/fixture-hold"
+			}
+			if mode == "later-error" {
+				stop = "error"
+			}
+			add("ub", parent, "user", text, "")
+			add("rb", "ub", "assistant", "reply B", stop)
+			restartEdge(t, &e)
+			m = coldEdge(t, e, m.LogicalID)
+			op := e.op("A")
+			require.That(t, op.State == "failed" && op.Reason == "interrupted" && !op.NotDelivered, op)
+			e.submit(m.Session, e.pi, "A", "/fixture-hold", "failed")
+			if withSteer {
+				b := e.op("B")
+				require.That(t, b.State == "failed" && b.Reason == "interrupted" && !b.NotDelivered, b)
+				e.requirePiDelivery(t, []string{"warm", "/fixture-hold", "/fixture-hold"}, 2)
+			} else {
+				e.requirePiInputs(t, "warm", "/fixture-hold")
+			}
+		})
+	}
+}
+
+func TestColdBranchOwnershipWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name, stageA, stageB string
+		first, independent   bool
+		wantA, wantB         string
+	}{
+		{"queued-one", "accepted", "completed", false, false, "failed", "completed"},
+		{"queued-both", "accepted", "completed", true, false, "completed", "completed"},
+		{"queued-speed", "accepted", "completed", true, false, "completed", "completed"},
+		{"queued-other-text", "accepted", "completed", true, false, "failed", "completed"},
+		{"unknown-one", "accepted", "send_attempting", false, false, "failed", "unknown"},
+		{"unknown-both", "accepted", "send_attempting", true, false, "completed", "unknown"},
+		{"partial-interrupted", "failed", "accepted", false, false, "failed", "failed"},
+		{"partial-ack", "acknowledged", "accepted", false, false, "acknowledged", "failed"},
+		{"partial-both", "acknowledged", "accepted", true, false, "acknowledged", "completed"},
+		{"later-next", "acknowledged", "accepted", true, true, "acknowledged", "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := piEdgeFixture(t)
+			m := e.warmPi(t, "warm", "warm")
+			e.awaitPublished(t, m.Session)
+			before, err := os.ReadFile(m.File)
+			require.NoError(t, err)
+			e.submit(m.Session, e.pi, "A", "/fixture-hold", "accepted")
+			queued := localInput(m, e.pi, "B", "/fixture-hold")
+			if tc.name == "queued-speed" || tc.name == "queued-other-text" {
+				// Racing active admission retains both fields in the original
+				// fingerprint but the native steer does not store either.
+				queued.Speed, queued.Handoff = "fast", true
+			}
+			got := e.local(queued)
+			require.That(t, got.State == "completed" && got.RouteID == e.pi, got)
+			e.stop()
+
+			// Reconstruct the crash after dispatch, possibly after only A was
+			// reconciled. Only the independent older ACK still has its fence.
+			db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite"))
+			require.NoError(t, err)
+			reason := map[string]string{"failed": "interrupted", "acknowledged": "terminal_unknown"}[tc.stageA]
+			_, err = db.Exec(`UPDATE operations SET stage=?,error_category=?,tail_fenced=?,dispatched_at=1000 WHERE operation_id='A'`, tc.stageA, reason, tc.independent)
+			require.NoError(t, err)
+			kind := "submit:steer"
+			if tc.independent {
+				kind = "submit:next"
+			}
+			_, err = db.Exec(`UPDATE operations SET stage=?,kind=?,dispatched_at=2000 WHERE operation_id='B'`, tc.stageB, kind)
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+
+			require.NoError(t, os.WriteFile(m.File, before, 0600))
+			parent := `null`
+			if tc.first {
+				appendNativeFixture(t, m.File, `{"type":"message","id":"ua","parentId":null,"message":{"role":"user","content":"/fixture-hold","timestamp":1100}}`+"\n")
+				parent = `"ua"`
+			}
+			if tc.independent {
+				appendNativeFixture(t, m.File, `{"type":"message","id":"ra","parentId":"ua","message":{"role":"assistant","stopReason":"stop","timestamp":1200}}`+"\n")
+				parent = `"ra"`
+			}
+			text := "/fixture-hold"
+			if tc.name == "queued-other-text" {
+				text = "different"
+			}
+			appendNativeFixture(t, m.File, `{"type":"message","id":"ub","parentId":`+parent+`,"message":{"role":"user","content":"`+text+`","timestamp":2100}}
+{"type":"message","id":"rb","parentId":"ub","message":{"role":"assistant","stopReason":"stop","timestamp":2200}}
+`)
+			restartEdge(t, &e)
+			a, b := e.op("A"), e.op("B")
+			coldEdge(t, e, m.LogicalID)
+			for _, prev := range []proto.OperationStatus{a, b} {
+				got := e.op(prev.OperationID)
+				want := map[string]string{"A": tc.wantA, "B": tc.wantB}[prev.OperationID]
+				require.Thatf(t, got.State == want && !got.NotDelivered && (want != "failed" || got.Reason == "interrupted"), "%s: %+v, want %s", prev.OperationID, got, want)
+				if prev.State != "accepted" {
+					require.That(t, got == prev, "competitor changed", prev, got)
+				}
+			}
+			e.requirePiDelivery(t, []string{"warm", "/fixture-hold", "/fixture-hold"}, 2)
 		})
 	}
 }

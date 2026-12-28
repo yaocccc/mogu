@@ -18,7 +18,8 @@ func (d *Driver) ReadTurnEvidence(ctx context.Context, key driver.NativeKey, tur
 	if err != nil {
 		return driver.NoTurnEvidence, err
 	}
-	return s.projection.Outcome(turnID), nil
+	out, _ := s.projection.Outcome(turnID)
+	return out, nil
 }
 
 func (d *Driver) AcquireIdle(ctx context.Context, key driver.NativeKey) (driver.IdleProof, error) {

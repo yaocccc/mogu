@@ -93,6 +93,8 @@ def settings(path):
 def override_state(data):
     cfg = settings(RPC_OVERRIDES)
     data.update(cfg.get('state', {}))
+    if cfg.get('state_status'):
+        stats_status('state-reply', stats_calls)
     if 'flood' in cfg:
         count = cfg.pop('flood')
         tmp = RPC_OVERRIDES.with_suffix('.tmp')
@@ -103,6 +105,7 @@ def override_state(data):
             for i in range(count):
                 print(json.dumps({'type': 'mogu_fixture_noise', 'index': i}), flush=True)
         log('flood', count=count)
+    return not cfg.get('drop_state')
 
 
 def stats_status(key, number):
@@ -471,6 +474,7 @@ def context_stats():
     return {'tokens': totals, 'contextUsage': context}
 
 
+split_start = None
 CONTROL_PATH.touch()
 log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
 threading.Thread(target=controls, daemon=True).start()
@@ -540,8 +544,8 @@ try:
                     data.pop('thinkingLevel', None)
                 else:
                     data['thinkingLevel'] = json.loads(level)
-            if RPC_OVERRIDES:
-                override_state(data)
+            if RPC_OVERRIDES and not override_state(data):
+                continue
         elif typ == 'get_entries':
             # Simulate a setter event reaching the actor after the setter
             # response, while the confirmation snapshot is still in flight.
@@ -586,6 +590,13 @@ try:
         elif typ == 'get_available_thinking_levels':
             data = {'levels': model_levels(MODEL)}
         elif typ == 'set_thinking_level':
+            gate = ROOT / 'hold-prompt-settings'
+            if gate.is_fifo():
+                # Controls can still deliver native lifecycle events while gated.
+                mode = gate.read_bytes()
+                if mode in (b'split-start', b'split-retry'):
+                    split_start = 'armed'
+                    split_retry = mode == b'split-retry'
             # The first fixture model also accepts synthetic order markers
             # in the legacy pipelining test; they are not selectable levels.
             if MODEL['id'] == 'fixture-second' and c['level'] not in model_levels(MODEL):
@@ -695,7 +706,19 @@ try:
             emit({'type': 'session_info_changed', 'name': 'draft sent'})
             continue
         elif typ == 'prompt' and c['message'] == '/controller-late-start':
-            # The test releases agent_start and agent_settled after observing the ACK.
+            if split_start == 'awaiting-lf':
+                split_start = None
+                with LOCK:
+                    print(flush=True)  # only the stale agent_start's LF was missing
+                emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'error' if split_retry else 'stop',
+                                                         'content': [{'type': 'text', 'text': 'foreign'}]}})
+                if split_retry:
+                    emit({'type': 'agent_end', 'turnId': 'other'})
+                    emit({'type': 'auto_retry_start'})
+                else:
+                    emit({'type': 'agent_settled', 'turnId': 'other'})
+                    emit({'type': 'session_info_changed', 'name': 'split settled'})
+            # The test releases its own agent_start and agent_settled after the ACK.
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] in ('/fixture-hold', '/controller-hold', '/fixture-resize-hold'):
             BUSY = True
@@ -823,6 +846,15 @@ try:
             emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': False, 'error': 'Unsupported fake command: ' + typ})
             continue
         response = {'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': data}
+        if split_start == 'armed' and typ == 'get_state':
+            # One pipe write: the final settings readback and an unterminated start.
+            split_start = 'awaiting-lf'
+            start = {'type': 'agent_start', 'turnId': 'other'}
+            with LOCK:
+                os.write(sys.stdout.fileno(), (json.dumps(response) + '\n' + json.dumps(start)).encode())
+            log('event', event=response)
+            log('event', event=start)
+            continue
         if RPC_OVERRIDES and typ == 'get_session_stats':
             stats_calls += 1
             cfg = settings(RPC_OVERRIDES)
