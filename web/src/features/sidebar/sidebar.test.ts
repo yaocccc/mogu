@@ -127,6 +127,41 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('keeps the remaining rows visible through deletion and background title resolution', async () => {
+    vi.useFakeTimers()
+    const env = await boot()
+    const { deleteSession } = await import('./actions')
+    const w = await mountSidebar()
+    const titles = () => w.findAll('[data-testid="history-title"]').map(item => item.text())
+    const a = sum('/a', { logicalId: 'a', name: 'Delete me' })
+    const b = sum('/b', { logicalId: 'b', name: 'Keep me' })
+    const c = sum('/c', { logicalId: 'c' })
+    const before = { sessions: [a, b], next: 'two' }
+    await env.reply(Methods.SessionsList, before)
+    // A refresh already in flight at deletion must not put the row back.
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+    expect(env.pending(Methods.SessionsList)).toBeDefined()
+    const deleting = deleteSession({ ...a, title: 'Delete me' })
+    await nextTick()
+    expect(titles()).toEqual(['Keep me'])
+    env.sock().event('sessions.changed', {})
+    await env.reply(Methods.SessionsDelete, {})
+    await deleting
+    await vi.advanceTimersByTimeAsync(200)
+    expect(titles()).toEqual(['Keep me'])
+    await env.reply(Methods.SessionsList, before)
+    expect(titles()).toEqual(['Keep me'])
+    await env.reply(Methods.SessionsList, { sessions: [b, c], titlesPending: true })
+    expect(titles()).toEqual(['Keep me'])
+    expect(w.find('[data-testid="history-skeleton"]').exists()).toBe(false)
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+    await env.reply(Methods.SessionsList, { sessions: [b, { ...c, name: 'Next' }] })
+    expect(titles()).toEqual(['Keep me', 'Next'])
+    w.unmount()
+  })
+
   it.each([0, 100, 151])('handles a history hint %i ms after scheduling a sidebar attach', async (delay) => {
     vi.useFakeTimers()
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }])

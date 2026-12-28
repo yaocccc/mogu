@@ -365,7 +365,9 @@ func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
 		mask |= render.HistoryLess
 	}
 	if mask != 0 {
-		s.items = append(s.items, sideItem{group: g, preview: hidden, row: render.SessionRow{Kind: "pager", Pager: mask, Busy: ws.pagerBusy(p) || waiting >= 0}})
+		busy := ws.pagerBusy(p) || waiting >= 0
+		quiet := p.refreshingHead() || waiting < 0 && len(p.pages) > 0 && (!p.busy || p.cursor == "")
+		s.items = append(s.items, sideItem{group: g, preview: hidden, row: render.SessionRow{Kind: "pager", Pager: mask, Busy: busy, Quiet: busy && quiet}})
 	}
 }
 
@@ -452,10 +454,7 @@ func (m *Model) sideChoices() sideChoices {
 		}
 		return s
 	}
-	history := ws.recent
-	if n := ws.recentPages.waitingStart(); n >= 0 {
-		history = history[:n]
-	}
+	history := ws.recentPages.visibleRows(ws.recent)
 	rows := m.sideHistory(live, history, names[ws.key])
 	rows = append(rows, m.sideExtras(live, names[ws.key])...)
 	var working, idle []sideItem
@@ -480,7 +479,7 @@ func (m *Model) sideChoices() sideChoices {
 	s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "spacer"}})
 	if heading("idle", m.tr("Idle", "空闲"), false) {
 		s.list(idle, ws, sidebarGroup{})
-		if ws.recentPages.waitingStart() == 0 {
+		if ws.recentPages.waitingStart() == 0 && !ws.recentPages.refreshingHead() {
 			s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "notice", Name: m.tr("Loading titles…", "加载标题中…")}})
 		}
 	}

@@ -3,7 +3,8 @@ import { activeHosts } from '@/stores/active'
 import { connection } from '@/stores/connection'
 import { daemons } from '@/stores/daemons'
 import { browsing, pinned } from '@/stores/workspace'
-import { createSessionPages, useSessionPages } from './list'
+import { onSessionDeleted } from './actions'
+import { createSessionPages } from './list'
 import { projectDir } from './projection'
 
 export type HistoryPages = ReturnType<typeof createSessionPages>
@@ -11,7 +12,7 @@ export type HistoryPages = ReturnType<typeof createSessionPages>
 /** Status and unassigned sessions use the workspace list. Each saved project
  * has its own cursor; selecting a draft or reordering projects changes none. */
 export function useSidebarHistory(groupBy: Ref<'status' | 'project'>, onReset: () => void) {
-  const all = useSessionPages()
+  const all = createSessionPages('sidebar')
   const projects = computed(() => new Map(browsing.value.projects.map(p => [projectDir(p.cwd), p])))
   const scoped = shallowReactive(new Map<string, HistoryPages>())
   watchEffect(() => {
@@ -79,12 +80,18 @@ export function useSidebarHistory(groupBy: Ref<'status' | 'project'>, onReset: (
     if (mode !== 'project') return
     for (const [dir, project] of roots) {
       if (scoped.has(dir)) continue
-      const page = createSessionPages()
+      const page = createSessionPages('sidebar')
       scoped.set(dir, page)
       if (attached) void page.attach({ projectCwd: project.cwd }, pinned.value?.call)
     }
   }, { immediate: true })
+  onSessionDeleted(matches => {
+    if (pinned.value) return
+    all.remove(matches)
+    for (const page of scoped.values()) page.remove(matches)
+  })
   onScopeDispose(() => {
+    all.reset()
     for (const page of scoped.values()) page.reset()
   })
   watch(() => browsing.value.historyVersion, (_, __, cleanup) => {

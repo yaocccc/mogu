@@ -133,7 +133,7 @@ func (v *sidebarView) historyActions(row SessionRow) string {
 		if ansi.StringWidth(label) > b.width {
 			label = Variant(more, "↓", "↑")
 		}
-		if more && row.Busy {
+		if more && row.Busy && !row.Quiet {
 			label = fit(tr(v.theme, "Loading…", "加载中…"), b.width)
 		}
 		pad := b.width - ansi.StringWidth(label)
@@ -143,7 +143,7 @@ func (v *sidebarView) historyActions(row SessionRow) string {
 		}
 		label = strings.Repeat(" ", left) + label + strings.Repeat(" ", pad-left)
 		color := v.theme.Muted
-		if row.Busy {
+		if row.Busy && !row.Quiet {
 			color = v.theme.Dim
 		} else if row.Hover == b.action {
 			color = v.theme.Accent

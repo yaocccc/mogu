@@ -19,7 +19,8 @@ function advance() {
 <template>
   <div v-if="more || expanded" class="flex h-row text-ui text-muted max-md:h-10" :class="grouped && 'pl-5'">
     <button
-      class="flex flex-1 items-center rounded-control pl-3 hover:bg-hover hover:text-fg disabled:opacity-50"
+      class="flex flex-1 items-center rounded-control pl-3 hover:bg-hover hover:text-fg"
+      :class="page.appending.value && 'opacity-50'"
       data-testid="recent-load-more" :disabled="page.busy.value || page.waiting.value" @click="advance"
     >
       {{ more ? t('Load more', '加载更多') : t('Show less', '收起') }}
@@ -27,7 +28,8 @@ function advance() {
     </button>
     <button
       v-if="expanded && page.next.value"
-      class="shrink-0 rounded-control px-3 hover:bg-hover hover:text-fg disabled:opacity-50"
+      class="shrink-0 rounded-control px-3 hover:bg-hover hover:text-fg"
+      :class="page.appending.value && 'opacity-50'"
       data-testid="recent-collapse" :disabled="page.busy.value" @click="emit('collapse')"
     >{{ t('Show less', '收起') }}</button>
   </div>

@@ -25,14 +25,18 @@ export function nearEnd(el: HTMLElement, e: Event) {
 }
 const changed = (e: unknown) => e instanceof MoguError && e.reason === 'list_changed'
 
+function sameVersion(row: SessionSummary, old: SessionSummary) {
+  return !!row.logicalId && old.logicalId === row.logicalId && old.modified === row.modified && old.availability === row.availability
+}
+
 // Preserve only a known display title for the same session/version during
 // refresh. All identity, availability and action fields come from the new page.
 function retainTitles(page: SessionsListResult, previous?: SessionsListResult) {
   if (!page.titlesPending || !previous || !page.sessions?.length) return page
   const sessions = page.sessions.map(row => {
     if (!row.logicalId || knownSummaryTitle(row)) return row
-    const old = previous.sessions?.find(s => s.logicalId === row.logicalId)
-    return old && old.modified === row.modified && old.availability === row.availability && knownSummaryTitle(old)
+    const old = previous.sessions?.find(s => sameVersion(row, s))
+    return old && knownSummaryTitle(old)
       ? { ...row, name: old.name, firstMessage: old.firstMessage }
       : row
   })
@@ -40,7 +44,7 @@ function retainTitles(page: SessionsListResult, previous?: SessionsListResult) {
 }
 
 export function useSessionPages() {
-  const pages = createSessionPages()
+  const pages = createSessionPages('resume')
   onScopeDispose(pages.reset)
   return pages
 }
@@ -48,24 +52,35 @@ export function useSessionPages() {
 /** One cursor chain per scope. Dynamic owners must reset it on removal.
  * Refresh the head and only already loaded pages awaiting titles. An
  * unchanged cursor authenticates the remaining pages. */
-export function createSessionPages() {
+export function createSessionPages(mode: 'sidebar' | 'resume') {
   const pages = shallowRef<SessionsListResult[]>([])
+  const publishedHead = shallowRef<SessionsListResult>()
   // Keep incomplete pages in the cursor chain so sessions.changed can retry
-  // them, but publish only whole pages. Search can be pending for off-page rows.
+  // them. Only publish new rows once the whole page is ready.
   const ready = computed(() => {
     const stop = pages.value.findIndex(p => p.titlesPending && p.sessions?.some(s => !knownSummaryTitle(s)))
     return stop < 0 ? pages.value : pages.value.slice(0, stop)
   })
   const waiting = computed(() => ready.value.length < pages.value.length)
-  const sessions = computed(() => ready.value.flatMap(p => p.sessions ?? []))
+  const visible = computed(() => {
+    if (ready.value.length || !waiting.value || !publishedHead.value) return ready.value
+    // A deletion can pull a cold title onto the first page. Keep showing
+    // surviving rows from the new snapshot, not stale actions or deleted rows.
+    const previous = publishedHead.value.sessions ?? []
+    const head = pages.value[0]
+    return [{ ...head, sessions: head.sessions?.filter(row => previous.some(old => sameVersion(row, old))) }]
+  })
+  const sessions = computed(() => visible.value.flatMap(p => p.sessions ?? []))
   const total = computed(() => pages.value[0]?.total)
-  const next = computed(() => ready.value.at(-1)?.next)
+  const next = computed(() => visible.value.at(-1)?.next)
   const pending = computed(() => pages.value.some(p => p.titlesPending))
   const busy = ref(false)
+  const appending = ref(false)
   const error = ref('')
-  const loading = computed(() => !ready.value.length && !error.value)
+  const loading = computed(() => !visible.value.length && !error.value)
   let epoch = 0
   let refreshQueued = false
+  const removedDuringLoad: ((row: SessionSummary) => boolean)[] = []
   let params: SessionsListParams | undefined
   let request = call
 
@@ -75,13 +90,28 @@ export function createSessionPages() {
     epoch++
     params = undefined
     request = call
-    busy.value = false
+    busy.value = appending.value = false
+    removedDuringLoad.length = 0
     refreshQueued = false
     error.value = ''
   }
   function reset() {
     detach()
     pages.value = []
+    publishedHead.value = undefined
+  }
+
+  function publish(result: SessionsListResult[], excluded = removedDuringLoad) {
+    pages.value = excluded.length ? result.map(page => ({
+      ...page, sessions: page.sessions?.filter(row => !excluded.some(matches => matches(row))),
+    })) : result
+    if (mode === 'sidebar' && ready.value.length) publishedHead.value = pages.value[0]
+  }
+
+  function remove(matches: (row: SessionSummary) => boolean) {
+    // Also filter an older reply still in flight, without cancelling a queued refresh.
+    if (busy.value) removedDuringLoad.push(matches)
+    if (pages.value.some(page => page.sessions?.some(matches))) publish(pages.value, [matches])
   }
 
   function start(scope: SessionsListParams) {
@@ -107,6 +137,7 @@ export function createSessionPages() {
     const generation = request === call ? connection.generation : undefined
     const current = () => id === epoch && (generation == null || generation === connection.generation)
     busy.value = true
+    appending.value = append
     error.value = ''
     try {
       const result = [...pages.value]
@@ -120,7 +151,7 @@ export function createSessionPages() {
           if (!changed(e) || !current()) throw e
           // The list moved: discard this chain and restart once.
           page = await request(Methods.SessionsList, params)
-          if (current()) pages.value = [page]
+          if (current()) publish([retainTitles(page, result[0])])
           return
         }
         if (!current()) return
@@ -132,12 +163,13 @@ export function createSessionPages() {
         }
         result[i] = page
       }
-      pages.value = result
+      publish(result)
     } catch (e) {
       if (current()) error.value = routeLabel(errorMessage(e))
     } finally {
       if (id === epoch) {
-        busy.value = false
+        busy.value = appending.value = false
+        removedDuringLoad.length = 0
         if (current() && refreshQueued) {
           refreshQueued = false
           void load()
@@ -146,7 +178,7 @@ export function createSessionPages() {
     }
   }
 
-  return { pages, sessions, total, next, pending, waiting, busy, loading, error, reset, start, detach, attach, refresh: () => load(), more: () => load(true) }
+  return { pages, sessions, total, next, pending, waiting, busy, appending, loading, error, reset, remove, start, detach, attach, refresh: () => load(), more: () => load(true) }
 }
 
 /** Only an explicit archive-clear operation may enumerate the whole scope.

@@ -33,6 +33,8 @@ type sessionPage struct {
 	start   int
 	pending bool
 	waiting bool
+	// Non-nil only while replacing a previously visible sidebar head.
+	retained []proto.SessionSummary
 }
 
 // Pending can cover a whole search, even when this page already has titles.
@@ -44,15 +46,61 @@ func waitingForTitles(l proto.SessionsListResult) bool {
 }
 
 // Reuse only display text, never stale handles, permissions or action tokens.
-func retainPageTitle(s *proto.SessionSummary, old proto.SessionSummary) {
-	if s.LogicalID != "" && s.LogicalID == old.LogicalID && s.Modified == old.Modified &&
-		s.Availability == old.Availability && summaryText(*s) == "" && summaryText(old) != "" {
+// Report whether the row is the same version, even if it has no title.
+func retainPageTitle(s *proto.SessionSummary, old proto.SessionSummary) bool {
+	if s.LogicalID == "" || s.LogicalID != old.LogicalID || s.Modified != old.Modified || s.Availability != old.Availability {
+		return false
+	}
+	if summaryText(*s) == "" && summaryText(old) != "" {
 		s.Name, s.FirstMessage = old.Name, old.FirstMessage
 	}
+	return true
 }
 
-// Keep raw rows available for --continue and for refreshing their cursor, but
-// don't publish a partial page or allow paging past it.
+// When a deletion shifts rows, match by identity rather than page position.
+// Keep raw rows for --continue and cursors, but publish only survivors until
+// the new head has titles for the replacement rows.
+func (p *recentPager) refreshTitles(rows []proto.SessionSummary, at int, incoming []proto.SessionSummary) []proto.SessionSummary {
+	page := p.pages[at]
+	end := len(rows)
+	if at+1 < len(p.pages) {
+		end = p.pages[at+1].start
+	}
+	previous := rows[page.start:end]
+	if page.retained != nil {
+		previous = page.retained
+	}
+	var retained []proto.SessionSummary
+	if at == 0 && (!page.waiting || page.retained != nil) {
+		retained = make([]proto.SessionSummary, 0, len(incoming))
+	}
+	for i := range incoming {
+		for _, old := range previous {
+			if !retainPageTitle(&incoming[i], old) {
+				continue
+			}
+			if retained != nil {
+				retained = append(retained, incoming[i])
+			}
+			break
+		}
+	}
+	return retained
+}
+
+func (p *recentPager) visibleRows(rows []proto.SessionSummary) []proto.SessionSummary {
+	if n := p.waitingStart(); n == 0 {
+		return p.pages[0].retained
+	} else if n > 0 {
+		return rows[:n]
+	}
+	return rows
+}
+
+func (p *recentPager) refreshingHead() bool {
+	return len(p.pages) > 0 && p.pages[0].retained != nil
+}
+
 func (p *recentPager) waitingStart() int {
 	for _, page := range p.pages {
 		if page.waiting {
@@ -253,16 +301,17 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 		}
 	}
 	m.updateSideChoices(func() {
+		var retained []proto.SessionSummary
 		if at >= 0 && l.TitlesPending {
-			if start, end := p.pages[at].start, p.pages[at].start+len(l.Sessions); end <= len(*rows) {
-				for i, old := range (*rows)[start:end] {
-					retainPageTitle(&l.Sessions[i], old)
-				}
-			}
+			retained = p.refreshTitles(*rows, at, l.Sessions)
 		}
 		hadLater := at >= 0 && at+1 < len(p.pages)
 		var truncated bool
 		at, truncated = mergeSessionPage(&p.pages, rows, at, cursor, l.Next, l.TitlesPending, waitingForTitles(l), l.Sessions)
+		if !p.pages[at].waiting {
+			retained = nil
+		}
+		p.pages[at].retained = retained
 		if truncated {
 			if hadLater || p.next != l.Next {
 				p.more = false // queued input belonged to a different cursor

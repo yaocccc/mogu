@@ -430,7 +430,7 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
               </section>
               <SidebarRowsSkeleton v-if="!projects.length && all.loading.value" kind="recent" data-testid="history-skeleton" />
             </template>
-            <p v-if="!all.loading.value && !all.error.value && !idle.length && !working.length && (groupBy === 'status' || !projects.length)"
+            <p v-if="!all.loading.value && !all.waiting.value && !all.error.value && !idle.length && !working.length && (groupBy === 'status' || !projects.length)"
               class="pl-3 pr-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
           </div>
         </template>

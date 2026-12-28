@@ -156,6 +156,34 @@ func TestRecentButtons(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestRecentSilentRefreshAfterDeletion(t *testing.T) {
+	m, _ := wideFixture(t)
+	first := recentPage(0, "next")
+	for i := range first.Sessions {
+		first.Sessions[i].Name = "Row " + itoa(i)
+	}
+	m.mergeRecent(nil, request{}, first)
+	m.recentPages.busy = true
+	if !pagerLine(m).Busy {
+		t.Fatal("a background refresh must still guard the cursor")
+	}
+	mustNotContain(t, m, "加载中", "Loading…")
+
+	// Deletion shifts every row left and pulls an unresolved title onto the page.
+	page := recentPage(1, "changed")
+	page.TitlesPending = true
+	for i := range page.Sessions {
+		page.Sessions[i].Name = ""
+	}
+	page.Sessions[0].Session = "fresh"
+	m.mergeRecent(nil, request{}, page)
+	mustContain(t, m, "Row 1", "Row 5")
+	mustNotContain(t, m, "Row 0", "加载标题中", "加载中", "未命名会话")
+	require.That(t, m.recent[0].Session == "fresh" && m.moreRecent() == nil, m.recent[0])
+	m.mergeRecent(nil, request{}, recentPage(1, "changed"))
+	require.That(t, m.recentPages.waitingStart() == -1 && m.recent[19].Name == "listed-20")
+}
+
 func TestRecentFinalPageWaitingForTitles(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.setLanguage("zh")

@@ -164,8 +164,7 @@ func (m *Model) startGroups(refreshed bool) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// Publish only complete pages. Cursor positions refer to the original rows,
-// not the subset that belongs to this group.
+// Cursor positions refer to the original rows, not the visible group subset.
 func (m *Model) groupRecent(g sidebarGroup) (*recentPager, []proto.SessionSummary) {
 	s := m.sidebarScope()
 	if g.key != s.key+"\x00"+g.root {
@@ -176,11 +175,8 @@ func (m *Model) groupRecent(g sidebarGroup) (*recentPager, []proto.SessionSummar
 	if len(p.pages) == 0 {
 		source, rows = &s.recentPages, s.recent
 	}
-	if at := source.waitingStart(); at >= 0 {
-		rows = rows[:at]
-	}
 	var out []proto.SessionSummary
-	for _, row := range rows {
+	for _, row := range source.visibleRows(rows) {
 		if s.groupRoot(row) == g.root {
 			out = append(out, row)
 		}

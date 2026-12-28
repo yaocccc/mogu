@@ -1,4 +1,4 @@
-import { reactive, shallowReactive } from 'vue'
+import { onScopeDispose, reactive, shallowReactive } from 'vue'
 import { Codes, Methods, type Project, type ProjectRef, type SessionsDeleteParams, type SessionSummary } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from '@/protocol/errors'
 import { inWorkspace } from '@/stores/daemons'
@@ -235,12 +235,22 @@ export function askDelete(source: SessionTarget | null): void {
 
 const pendingDeletes = shallowReactive(new Map<SessionTarget, number>())
 
-export function deletionPending(row: { logicalId?: string; file: string; session?: string }): boolean {
+type SessionRef = Pick<SessionTarget, 'logicalId' | 'file' | 'session'>
+function matchesDeletion(target: SessionRef, row: SessionRef) {
+  if (target.logicalId && row.logicalId) return target.logicalId === row.logicalId
+  return !!((target.file && target.file === row.file) || (target.session && target.session === row.session))
+}
+
+const deleteListeners = new Set<(matches: (row: SessionRef) => boolean) => void>()
+
+export function onSessionDeleted(listener: (matches: (row: SessionRef) => boolean) => void) {
+  deleteListeners.add(listener)
+  onScopeDispose(() => deleteListeners.delete(listener))
+}
+
+export function deletionPending(row: SessionRef): boolean {
   for (const [target, generation] of pendingDeletes) {
-    if (generation !== connection.generation) continue
-    if (target.logicalId && row.logicalId) {
-      if (target.logicalId === row.logicalId) return true
-    } else if ((target.file && target.file === row.file) || (target.session && target.session === row.session)) return true
+    if (generation === connection.generation && matchesDeletion(target, row)) return true
   }
   return false
 }
@@ -353,6 +363,9 @@ async function submitDelete(target: SessionTarget, generation: number, params: S
   }
   if (generation !== connection.generation) return
   forgetDeleted(target)
+  if (!target.archived) {
+    for (const listener of deleteListeners) listener(row => matchesDeletion(target, row))
+  }
   if (childrenIncomplete) {
     toast('warning', removeWorktree && !removed
       ? t('Session deleted, worktree not removed; not all subagent worktrees were removed.', '会话已删除，但当前会话工作树未删除，子会话工作树未全部删除。')

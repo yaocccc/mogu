@@ -22,7 +22,7 @@ type SessionRow struct {
 	Expanded, Grouping, Add, Actions bool
 	HostHeading                      bool
 	Pager, Hover                     HistoryAction
-	Busy                             bool
+	Busy, Quiet                      bool
 }
 
 // HistoryPreview is the collapsed session window supplied by the controller.
