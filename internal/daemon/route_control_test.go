@@ -279,6 +279,10 @@ func TestStopInterruptedEnd(t *testing.T) {
 			} else {
 				reply()
 				require.That(t, !h.wakeStopped(1), "failed Stop alone fenced wakes")
+				// A report can arrive between the abort reply and the turn end.
+				// Wait on an unknown stop, but never discard the report on rejection.
+				unknown := tc.err == driver.ErrDeliveryUnknown
+				require.That(t, h.inputBusy() == unknown && h.wakeBlocked() == unknown, "wrong admission before interrupted end")
 				h.finishRouteOps("turn", driver.TurnInterrupted)
 			}
 			require.That(t, d.stopCalls.Load() == 1 && !h.wakeBlocked())

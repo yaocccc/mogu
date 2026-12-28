@@ -226,6 +226,11 @@ func (p *peer) submitAgent(h *handle, text, route, thinking string, delegatedAt,
 
 func (h *handle) inputBusy() bool {
 	r := &h.routes
+	// An ambiguous Stop reply can overtake the interrupted turn's end.
+	// Neither user input nor a report may steer that turn in the gap.
+	if r.stopOperation != "" && r.stopOperation == r.runningInput() {
+		return true
+	}
 	return r.control.phase != controlIdle || r.sending != nil || r.stopping || r.settle != nil || r.opening != "" || r.live.compacting() || h.dialogOrRunActive()
 }
 

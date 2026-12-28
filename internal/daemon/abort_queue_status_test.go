@@ -28,6 +28,18 @@ func waitIdleAfterAbort(t *testing.T, w *wire, h string) {
 // Compare requests and successful replies in wire order, including retries.
 func requireAbortTrace(t *testing.T, root, want string) {
 	t.Helper()
+	// The fake flushes the reply before appending it to its wire log.
+	var trace []string
+	n := len(strings.Fields(want))
+	waitFor(t, 3*time.Second, "abort trace: "+want, func() bool {
+		trace = abortTrace(t, root)
+		return len(trace) >= n
+	})
+	require.That(t, strings.Join(trace, " ") == want, trace, want)
+}
+
+func abortTrace(t *testing.T, root string) []string {
+	t.Helper()
 	var trace []string
 	for _, row := range edgeRows(t, filepath.Join(root, "wire.jsonl")) {
 		cmd, _ := row["command"].(map[string]any)
@@ -39,7 +51,7 @@ func requireAbortTrace(t *testing.T, root, want string) {
 			trace = append(trace, typ+"-ack")
 		}
 	}
-	require.That(t, strings.Join(trace, " ") == want, trace, want)
+	return trace
 }
 
 func TestAbortDirectDeliveryStatus(t *testing.T) {
