@@ -37,7 +37,7 @@
 ### Pi：没有稳定回合键
 
 - Linux subreaper 监管单个 RPC 写者，不代理协议流量。追加返回 `queued` 只确认投递，不意味着又启动了一轮无键运行。ACK 前或核验空闲时若先后发生两轮，曾把第二轮结果归给第一条输入。现在区分展示 ID 和回执键，等到会话 actor 处理至写者报告的起止事件序号，不只等管道排空。竞争轮次使结果判断失效，不撤销受理。参见[活写者竞态](../../internal/daemon/controller_pi_wire_test.go)与[缓冲事件](../../internal/daemon/route_watermark_test.go)。
-- [确认设置期间的独立运行](../../internal/daemon/route_refresh_wire_test.go)曾在提示尚未写入时被归给下一次提交。`send_attempting` 不是实际写入边界。现在写者先写不完整的 JSON 前缀，发布本地操作标记，再写右花括号和换行。[读泵](../../internal/daemon/backend/pi/runtime/frames.go)在读入帧时取样，同一批已缓冲但未解码的行也保留该标记。过早的运行、输出和进度快照不能归给本次提示，会话自身的元数据和对话框仍正常处理。
+- [确认设置期间的独立运行](../../internal/daemon/route_refresh_wire_test.go)曾在提示尚未写入时被归给下一次提交。`send_attempting` 不是实际写入边界。现在写者先写不完整的 JSON 前缀，发布本地操作标记，再写右花括号和换行。[读泵](../../internal/daemon/backend/pi/runtime/frames.go)以首次读到该帧字节时的标记为准。补读换行符不改变旧帧的标记；若同一次读取还包含下一帧的开头，新帧使用新标记。旧运行的开始事件、输出和进度快照不能归给本次提示，但 `agent_settled` 携带的会话级压缩复位仍须生效，即使没有单独的 `compaction_end`。
 - **在写入返回后**才发布标记也有问题：对端可在 `Write` 返回前读完整行并启动，导致真实启动事件被过滤。[受控管道](../../internal/daemon/backend/pi/runtime/frames_test.go)在早、晚两种 ACK 时序均复现。限制 `MOGU_CPUS=1` 时，两项投递测试修复前 10 次中有 9 次超时，修复后 10/10 通过。最终方案每个独立提示多一次管道写调用，不增加原生请求，标记不发送给后端。最后一次写调用期间的独立运行或内核中此前未读的输出仍可能不可区分，两条管道间的先后顺序不能证明因果。
 - 冷恢复曾借用后来一次正常或错误的结尾，甚至跨越兄弟分支或相同文本。[BranchWindow](../../internal/daemon/catalog/turn_evidence.go) 以最近一次可能已投递的独立 `next` 为起点。已结算和不确定的追加仍占位，部分提交后剩余位置不会平移。缺少起点或超过 128 个位置时，不给出肯定结论。
 - [RunEvidence](../../internal/daemon/backend/pi/session/branch_evidence.go) 核对所选叶子是否结束了首轮候选运行，以及祖先链的用户记录是否为文件中候选记录的前缀。中间允许有工具调用。[匹配逻辑](../../internal/daemon/branch_evidence.go)核对派发顺序与结束时间边界，若未分配的竞争位置同样可能拥有该输入则拒绝认领。原请求摘要只能否决文本不符，不能用来挑选位置。追加的摘要可能含有原生历史不记录的速度和交接标志。旧记录可缺少文本；混合内容或超过 1 MiB 的候选记录不能得到肯定匹配。提交时再核验文件版本、绑定和账本条件。
@@ -45,7 +45,8 @@
 
 ### Codex：按键关联轮次
 
-- 专用 App Server 可在 `turn/start` 回复前发出 `turn/completed`，也可能只返回终态回复而不发通知。按线程和轮次[关联](../../internal/daemon/backend/codex/binding.go)，拒绝标识冲突，排除经过身份核验的恢复回复中列出的旧轮次。恢复数据缺失、重复或超限不等于空历史。每个绑定最多记录 16 个提前结束事件和 65,536 个轮次 ID，不能因达到上限就遗忘旧 ID。
+- 专用 App Server 可在 `turn/start` 回复前发出 `turn/completed`，也可能只返回终态回复而不发通知。按线程和轮次[关联](../../internal/daemon/backend/codex/binding.go)，拒绝标识冲突，排除经过身份核验的恢复回复中列出的旧轮次。恢复数据缺失、重复或超限不等于空历史。最多暂存 16 个尚未认领的提前终态。回复确定本轮身份后，把未匹配的 ID 记入该绑定的防重放记录。后续 ACK 再次出现这些 ID 时不能认领新请求；已经写出的提交记为 `unknown`。
+- 每个绑定的[防重放容量](../../internal/daemon/backend/codex/replay_test.go)为 65,536 个 ID，须为当前轮次预留位置。恢复时已满或运行中用完最后一个位置，都在**写入前**拒绝新轮次与压缩，不淘汰旧 ID，也不丢弃已受理轮次的终态。[回执测试](../../internal/daemon/turn_reconcile_wire_test.go)区分这种本地拒绝（`failed/not_accepted`、`notDelivered:true`）和派发后才发现重放的情况。容量已满本身不妨碍正常空闲回收。
 - 已提交的轮次若仅有终态回复，或收到 `systemError`，等到取得回合键再进行[有界读回](../../internal/daemon/backend/codex/events.go)。核对同一线程、会话和最新轮次，处理到读回期间已收到的通知。读失败不能抹掉已接收的带键终态，迟到的事件也不能抹掉相矛盾的证据。成功状态自身带错误时不能判成功。冷恢复按持久化的 ID 查询，不看最后一轮。[测试](../../internal/daemon/backend/codex/settlement_test.go)覆盖两种证据顺序及压缩结果冲突。
 - 重复收到相同终态不重复结算。读回边界内已经收到的矛盾证据既阻止判成功，也阻止发布稳定历史前缀。并发追加回执丢失时须阻止继续写入，但不能丢掉主轮次的独立证据。
 - [手动压缩](../../internal/daemon/backend/codex/compact_test.go)返回空 ACK。若观察到启动后只收到 `systemError`，缺少终态通知，沿用同键有界读回。无法核实时返回 `delivery_unknown`，不释放写者。判压缩成功仍须有对应压缩条目的完成事件。没有起始键时，单凭状态不能识别压缩轮次。
