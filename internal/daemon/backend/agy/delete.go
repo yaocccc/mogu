@@ -5,10 +5,12 @@ package agy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
@@ -114,6 +116,20 @@ func (d *Driver) DeletionSelection(k driver.NativeKey) os.FileInfo {
 	return info
 }
 
+// GroupDeletionSelection binds the confirmation digest and the later guarded
+// mutation to one stat. Only a verified absence may yield an empty identity.
+func (d *Driver) GroupDeletionSelection(k driver.NativeKey) (os.FileInfo, string, error) {
+	info, err := d.store.Scope().DeletionTarget(k)
+	if err != nil || info == nil {
+		return nil, "", err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, "", store.ErrOwnership
+	}
+	return info, fmt.Sprintf("%d:%d:%d:%d", st.Dev, st.Ino, info.Size(), info.ModTime().UnixNano()), nil
+}
+
 func (d *Driver) WithSelectedDeletion(ctx context.Context, k driver.NativeKey, _ string, mode driver.DeletionMode, selected os.FileInfo, run driver.RunDeletion) error {
 	return d.withDeletion(ctx, k, mode, selected, true, run)
 }
@@ -122,9 +138,8 @@ func sameOrGrown(selected, current os.FileInfo) bool {
 	return selected != nil && current != nil && os.SameFile(selected, current) && current.Size() >= selected.Size()
 }
 
-// Only an open handle supplies an earlier selection. A failed selection
-// on that handle must never authorize a newly appeared file.
-func (d *Driver) withDeletion(ctx context.Context, k driver.NativeKey, mode driver.DeletionMode, selected os.FileInfo, fromHandle bool, run driver.RunDeletion) error {
+// A nil selection from a handle or group never authorizes an appeared file.
+func (d *Driver) withDeletion(ctx context.Context, k driver.NativeKey, mode driver.DeletionMode, selected os.FileInfo, requireSelection bool, run driver.RunDeletion) error {
 	command, ok := d.cleanCommand(k)
 	if !ok || mode > driver.ConfirmMissingOnly {
 		return driver.ErrDeleteUnsupported
@@ -145,7 +160,7 @@ func (d *Driver) withDeletion(ctx context.Context, k driver.NativeKey, mode driv
 		if mode == driver.DeleteExisting {
 			return store.ErrOwnership
 		}
-	} else if mode == driver.ConfirmMissingOnly || fromHandle && !sameOrGrown(selected, before) {
+	} else if mode == driver.ConfirmMissingOnly || requireSelection && !sameOrGrown(selected, before) {
 		return store.ErrOwnership
 	}
 

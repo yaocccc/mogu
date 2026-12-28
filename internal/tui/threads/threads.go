@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"path/filepath"
 	"slices"
-	"strings"
 )
 
 // Node uses opaque keys or paths. SourceID, when known, must match the
@@ -97,12 +96,4 @@ func Order(nodes []Node) []Row {
 		}
 	}
 	return out
-}
-
-// Prefix bounds the displayed indent even on deeply nested branches.
-func Prefix(depth int) string {
-	if depth <= 0 {
-		return ""
-	}
-	return strings.Repeat("  ", min(depth-1, 3)) + "↳ "
 }

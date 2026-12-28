@@ -39,11 +39,21 @@ func (f indexFormat) missingFileOwner(ctx context.Context, q interface {
 	return candidate.id, nil
 }
 
+// CheckMissingDeletion uses the same ownership and intent checks without
+// writing a tombstone during group preflight.
+func (s *Store) CheckMissingDeletion(ctx context.Context, row Logical, ref NativeRef, rootID string, byFile bool) error {
+	return s.missingDeletion(ctx, row, ref, rootID, byFile, false)
+}
+
 // RecordMissingDeletion requires a fresh targeted not-found probe by the
 // original driver. Recheck its root pin, ownership and outstanding work in
 // the same transaction as the tombstone. Only file-only requests need an
 // unambiguous path; logical requests already specify the exact owner.
 func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, ref NativeRef, rootID string, byFile bool) error {
+	return s.missingDeletion(ctx, row, ref, rootID, byFile, true)
+}
+
+func (s *Store) missingDeletion(ctx context.Context, row Logical, ref NativeRef, rootID string, byFile, record bool) error {
 	k := ref.Key
 	policy := s.format.Policy(k.Kind)
 	rel, _, ok := locate(policy.Locator, k)
@@ -74,6 +84,9 @@ func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, ref Nati
 			AND NOT EXISTS(SELECT 1 FROM operations WHERE intent_driver=l.driver AND intent_namespace=l.namespace AND reserved_key=? AND `+pendingCreate+`)
 		)`, row.ID, row.Hidden, keyID(k), k.Kind, k.Namespace, ref.Instance, rootKey, rootID, changedKey, path)
 		tx.requireResolved(row.ID)
+		if !record {
+			return tx.err
+		}
 		return tx.recordDeletion(row.ID, k)
 	})
 }

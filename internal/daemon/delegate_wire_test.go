@@ -82,10 +82,22 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 	}
 	create := tools["create_subagent"]
 	var schema struct {
-		Properties map[string]struct{ Enum []string }
+		Required   []string
+		Properties map[string]struct {
+			Enum        []string
+			Type        string
+			Description string
+		}
 	}
 	require.NoError(t, json.Unmarshal([]byte(stringify(create.InputSchema)), &schema))
 	require.That(t, slices.Equal(schema.Properties["profile"].Enum, []string{"review", "stream"}) && strings.Contains(stringify(create), description), create)
+
+	require.That(t, schema.Properties["worktree"].Type == "boolean" && !slices.Contains(schema.Required, "worktree"), create.InputSchema)
+	title := schema.Properties["title"].Description
+	require.That(t, slices.Contains(schema.Required, "title") && strings.Contains(create.Description, "title"), create)
+	for _, term := range []string{"short", "distinct", "task-specific", "session name", "Mogu"} {
+		require.That(t, strings.Contains(title, term), title, term)
+	}
 
 	call := func(name string, args map[string]string, out any) {
 		t.Helper()

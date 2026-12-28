@@ -240,6 +240,9 @@ func TestMessageHeaderActions(t *testing.T) {
 		x, y = cellFrom(t, m, tc.action, 1)
 		clickAt(t, m, x, y)
 		mustContain(t, m, tc.action+"会话")
+		if tc.action == "删除" {
+			expect(t, d, proto.MethodSessionsDeletePreview, nil)
+		}
 		press(t, m, key(tea.KeyEscape))
 		require.That(t, m.top() == nil && m.cur == tb && tb.editor.Value() == "draft")
 		noRequest(t, d)

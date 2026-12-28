@@ -344,7 +344,7 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		if g.optionLines != nil {
 			i = g.optionLines[row]
 		}
-		if a := g.delegateActions; a[0].w > 0 && a[0].y == y-g.y {
+		if a := g.actionButtons; a[0].w > 0 && a[0].y == y-g.y {
 			switch {
 			case a[1].contains(x-g.x, y-g.y):
 				i++
@@ -367,9 +367,8 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 				}
 				return m.questSubmit(p)
 			}
-			if o := p.options[vis[i]]; p.choose != nil && !o.disabled {
-				m.pop(p)
-				return p.choose(m, o)
+			if p.choose != nil {
+				return m.chooseOption(p, p.options[vis[i]])
 			}
 		}
 	}

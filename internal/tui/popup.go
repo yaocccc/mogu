@@ -42,6 +42,7 @@ type popup struct {
 	title               string
 	quest               *questionnaire
 	message             string
+	warning             string
 	messageTop          int  // scroll long messages independently of the options
 	messageEnd          bool // the last render included the end of the message
 	options             []option
@@ -67,6 +68,7 @@ type popup struct {
 	settings            *settingsState
 	panel               *pluginPanel
 
+	toggle func(value string) bool
 	choose func(m *Model, o option) tea.Cmd
 	submit func(m *Model, text string) tea.Cmd
 	cancel func(m *Model) tea.Cmd
@@ -243,6 +245,17 @@ func (m *Model) selectionMoveKeys() string {
 	return up + "/" + down
 }
 
+func (m *Model) chooseOption(p *popup, o option) tea.Cmd {
+	if o.disabled {
+		return nil
+	}
+	if p.toggle != nil && p.toggle(o.value) {
+		return nil
+	}
+	m.pop(p)
+	return p.choose(m, o)
+}
+
 func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	ch := config.KeyChord(k)
 	if p.panel != nil {
@@ -280,14 +293,26 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return m.closePopup(p)
-	case (p.dialog != "" || p.tag == "deleteWorktree") && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
+	case p.toggle != nil && (ch == "left" || ch == "right"):
+		p.moveTo(m, render.Variant(ch == "left", n-2, n-1))
+		return nil
+	case p.toggle != nil && ch == "space":
+		if o, ok := p.chosen(); ok {
+			p.toggle(o.value)
+		}
+		return nil
+	case (p.dialog != "" || p.toggle != nil) && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
 		p.messageTop = max(0, p.messageTop+render.Variant(ch == "shift+up", -1, 1))
 		return nil
 	case p.quest != nil:
 		return m.questKey(p, k)
 	case p.kind == kindConfirm && (ch == "y" || ch == "n"):
-		m.pop(p)
-		return p.choose(m, option{value: map[string]string{"y": "yes", "n": "no"}[ch]})
+		for _, o := range p.options {
+			if o.value == render.Variant(ch == "y", "yes", "no") {
+				return m.chooseOption(p, o)
+			}
+		}
+		return nil
 	case p.kind == kindEditor && ch == "ctrl+s":
 		m.pop(p)
 		return p.submit(m, p.edit.Value())
@@ -308,11 +333,7 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if o, ok := p.chosen(); ok && p.choose != nil && p.kind != kindInput {
-			if o.disabled {
-				return nil
-			}
-			m.pop(p)
-			return p.choose(m, o)
+			return m.chooseOption(p, o)
 		}
 		if p.submit != nil {
 			m.pop(p)
@@ -365,7 +386,7 @@ type popupGeom struct {
 	filters          []filterTab // /resume scope row, relative to the inner left edge
 	archiveSelection *option
 	restore, remove  hitRect // archive actions, relative to the frame
-	delegateActions  [2]hitRect
+	actionButtons    [2]hitRect
 }
 
 // renderPopup lays out p with a gradient "popup" frame, bold title,
@@ -403,6 +424,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		p.selected = max(0, len(vis)-1)
 	}
 	p.messageEnd = false
+	if p.toggle != nil {
+		return m.renderDeleteOptions(p, w, avail)
+	}
 	if w < 12 || avail < 7 || (m.cur.ask == p && avail == 7 && p.hasEdit && p.message != "") {
 		return m.compactPopup(p, w, avail, vis)
 	}
@@ -504,11 +528,8 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 			p.top = min(p.top, len(msg)-msgBudget)
 			p.messageEnd = msgBudget > 0 && p.top+msgBudget == len(msg)
 			msg = msg[p.top : p.top+msgBudget]
-		} else if (inline || p.tag == "deleteWorktree") && msgBudget > 0 {
+		} else if inline && msgBudget > 0 {
 			msg = p.visibleMessage(msg, msgBudget)
-			if p.tag == "deleteWorktree" {
-				help = m.tr("Shift+↑↓ scroll · ", "Shift+↑↓ 滚动 · ") + help
-			}
 		} else if msgBudget > 0 {
 			msg = append(msg[:msgBudget-1], "…")
 		} else {
@@ -629,6 +650,89 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		g.editable = g.editRows > 0
 	}
 	return rows, g
+}
+
+// Keep the choices and both actions visible while long details scroll.
+func (m *Model) renderDeleteOptions(p *popup, w, avail int) ([]string, popupGeom) {
+	th := m.opts.Theme
+	checks := len(p.options) - 2
+	cancel, remove := p.options[checks], &p.options[checks+1]
+	width := min(68, w-4)
+	inner := width - 4
+	buttons := ansi.StringWidth(cancel.label) + ansi.StringWidth(remove.label) + 7
+	budget := avail - checks - 4 // frame, title and actions
+	remove.disabled = true
+	if inner < buttons || budget < 1 {
+		return m.compactPopup(p, w, avail, p.visible())
+	}
+	msg := paintWrapped(nil, p.message, inner, th.Muted)
+	var choices []string
+	for i, o := range p.options[:checks] {
+		mark, color := "  ", th.Text
+		if i == p.selected {
+			mark, color = "› ", th.Accent
+		}
+		row := paint(mark+o.label, color)
+		if o.detail != "" {
+			if ansi.StringWidth(row)+2+ansi.StringWidth(o.detail) <= inner {
+				row += paint("  "+o.detail, th.Muted)
+			} else {
+				msg = paintWrapped(msg, o.detail, inner, th.Muted)
+			}
+		}
+		choices = append(choices, clip(row, inner))
+	}
+	body := []string{bold(clip(p.title, inner), th.Text)}
+	// Keep warnings next to the controls. On short screens the whole
+	// explanation scrolls together, never displacing the buttons.
+	var warning []string
+	if p.warning != "" {
+		warning = paintWrapped(nil, p.warning, inner, th.Warning)
+	}
+	if len(msg)+len(warning) > budget {
+		msg = append(msg, warning...)
+		warning = nil
+	}
+	body = append(body, p.visibleMessage(msg, budget)...)
+	remove.disabled = !p.messageEnd
+	if checks > 0 && budget > len(msg)+len(warning) {
+		body = append(body, "")
+	}
+	g := popupGeom{w: width, active: true, optionY: 1 + len(body), rows: checks + 1}
+	body = append(body, choices...)
+	body = append(body, warning...)
+	if len(body)+4 <= avail {
+		body = append(body, "")
+	}
+	for i := range len(body) + 1 - g.optionY {
+		g.optionLines = append(g.optionLines, render.Variant(i < checks, i, -1))
+	}
+	g.optionLines = append(g.optionLines, checks)
+	hint := ""
+	if !p.messageEnd || p.messageTop > 0 {
+		hint = m.tr("Shift+↑↓ scroll", "Shift+↑↓ 滚动")
+	} else if checks > 0 {
+		hint = m.selectionMoveKeys() + m.tr(" move · Space toggle", " 移动 · Space 切换")
+	}
+	left := inner - buttons
+	row := paint(fit(hint, left), th.Muted)
+	for i, action := range p.options[checks:] {
+		mark, color := "  ", render.Variant(i == 0, th.Text, th.Error)
+		if p.selected == checks+i {
+			mark, color = "› ", th.Accent
+		}
+		if action.disabled {
+			color = th.Muted
+		}
+		g.actionButtons[i] = hitRect{x: 2 + ansi.StringWidth(row), y: len(body) + 1, w: ansi.StringWidth(action.label) + 2}
+		row += bold(mark+action.label, color)
+		if i == 0 {
+			row += "   "
+		}
+	}
+	body = append(body, row)
+	g.h = len(body) + 2
+	return m.boxFrame(body, width, g.h, false), g
 }
 
 func (m *Model) boxFrame(body []string, width, height int, sidebar bool) []string {

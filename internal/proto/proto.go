@@ -77,6 +77,10 @@ type Error struct {
 	Reason string `json:"reason,omitempty"`
 	// For session.submit, true only when the input was refused before dispatch.
 	NotDelivered bool `json:"notDelivered,omitempty"`
+	// Confirmation for permanent deletion of direct delegated sessions.
+	DeleteSubagents       string `json:"deleteSubagents,omitempty"`
+	SubagentCount         int    `json:"subagentCount,omitempty"`
+	SubagentWorktreeCount int    `json:"subagentWorktreeCount,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -124,11 +128,12 @@ const (
 	MethodDaemonReload         = "daemon.reload"      // - -> ReloadResult
 	MethodDaemonShutdown       = "daemon.shutdown"    // - -> -   (graceful; stops all writers)
 
-	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
-	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
-	MethodSessionsDirs   = "sessions.dirs"   // DirsParams -> DirsResult  (recent project directories)
-	MethodSessionsRename = "sessions.rename" // SessionsRenameParams -> - (open or closed session)
-	MethodSessionsDelete = "sessions.delete" // SessionsDeleteParams -> SessionsDeleteResult if removing a worktree
+	MethodSessionsLive          = "sessions.live"          // - -> SessionsLive         (running sessions)
+	MethodSessionsList          = "sessions.list"          // SessionsListParams -> SessionsListResult (history on disk)
+	MethodSessionsDirs          = "sessions.dirs"          // DirsParams -> DirsResult  (recent project directories)
+	MethodSessionsRename        = "sessions.rename"        // SessionsRenameParams -> - (open or closed session)
+	MethodSessionsDelete        = "sessions.delete"        // SessionsDeleteParams -> SessionsDeleteResult if removing a worktree
+	MethodSessionsDeletePreview = "sessions.deletePreview" // SessionsDeleteParams -> SessionsDeletePreviewResult (read-only)
 
 	// Projects are named directories on the daemon host: the daemon user's
 	// project list (projects.json in its state directory). Every mutation returns the new list
@@ -875,16 +880,30 @@ type SessionsDeleteParams struct {
 	// DeleteAll echoes the selected row's value after explicit confirmation.
 	// Never send with File. A changed member set requires fresh confirmation.
 	DeleteAll string `json:"deleteAll,omitempty"`
+	// Confirms direct child histories and the exclusive worktrees in the selection.
+	DeleteSubagents string `json:"deleteSubagents,omitempty"`
+	// Echo the same group token here instead to delete only the parent.
+	KeepSubagents string `json:"keepSubagents,omitempty"`
 	// Force cannot bypass idle checks and is invalid with ArchivedID.
 	Force bool `json:"force,omitempty"`
 	// RemoveWorktree echoes the associated cwd explicitly confirmed by the user.
 	RemoveWorktree string `json:"removeWorktree,omitempty"`
 }
 
-// SessionsDeleteResult is only returned when worktree removal was requested.
-// The session deletion succeeded even if the worktree could not be removed.
+// SessionsDeleteResult reports worktree cleanup after session deletion.
+// WorktreeRemoved applies only to an explicit RemoveWorktree request.
 type SessionsDeleteResult struct {
-	WorktreeRemoved bool `json:"worktreeRemoved"`
+	WorktreeRemoved             bool `json:"worktreeRemoved"`
+	SubagentWorktreesIncomplete bool `json:"subagentWorktreesIncomplete,omitempty"`
+}
+
+// SessionsDeletePreviewResult previews the direct subagent confirmation group
+// for a sessions.delete request without modifying any session or worktree.
+// All fields are zero/omitted when the selected session has no direct subagents.
+type SessionsDeletePreviewResult struct {
+	DeleteSubagents       string `json:"deleteSubagents,omitempty"`
+	SubagentCount         int    `json:"subagentCount,omitempty"`
+	SubagentWorktreeCount int    `json:"subagentWorktreeCount,omitempty"`
 }
 
 type FSDirsParams struct {

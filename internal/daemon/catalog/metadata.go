@@ -72,6 +72,9 @@ func (tx *writeTx) noteParentOne(child, parent driver.NativeKey, fork bool) (boo
 		if src.CWD != l.CWD || project != "" && project != src.ProjectCWD {
 			return false, ErrConflict
 		}
+		if tx.removing != nil && tx.removing.references(src.ProjectCWD) {
+			return false, ErrConflict
+		}
 		project = src.ProjectCWD
 	}
 	if l.ParentID == p && l.ProjectCWD == project {

@@ -64,11 +64,11 @@ func TestSidebarTargets(t *testing.T) {
 	}
 	const x = 3
 	rows := strings.Split(screen(m), "\n")
-	// Status rows name the project even for a child nested under its parent.
-	want := []string{"project/Beta", "project/Old talk", "↳ project/Child talk"}
+	// Ordinary forks share the same project and title column as their parent.
+	want := []string{"project/Beta", "project/Old talk", "project/Child talk"}
 	for i, w := range want {
 		y := historyY(m, []string{"b", "old", "child"}[i])
-		require.Thatf(t, strings.Contains(rows[y], w), "history row %d = %q, want %q", i, rows[y], w)
+		require.Thatf(t, strings.HasPrefix(rows[y], "   "+w), "history row %d = %q, want %q", i, rows[y], w)
 	}
 	// Hovering a history row shows its tooltip; the row gets the card background.
 	m.update(tea.MouseMotionMsg{X: x, Y: historyY(m, "old")})

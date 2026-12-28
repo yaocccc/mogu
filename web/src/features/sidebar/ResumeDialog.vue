@@ -16,6 +16,7 @@ import { ActionMenu, BrandIcon, ConfirmDialog, ListBox, Modal, resolveBrandMark 
 import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, deletionPending, rowTarget, sessionMenu } from './actions'
 import { keyOf, threadRows, type HistoryRow } from './history'
+import { groupDelegates } from './projection'
 
 /** /resume: browse current, cross-project or archived sessions. */
 const props = defineProps<{ cwd: string }>()
@@ -145,7 +146,9 @@ const rows = computed(() => {
   const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
   const result = archived.value && !serverSearch.value ? archiveRows(list, waiting.value)
     : threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
-  return result.filter(row => !deletionPending(row.summary))
+  const visible = result.filter(row => !deletionPending(row.summary))
+  const { ordered, owners } = groupDelegates(visible, row => row.summary)
+  return ordered.map(row => ({ ...row, indented: owners.has(row) }))
 })
 
 // No matches are not proof of an empty archive. Only a successful deletion
@@ -160,7 +163,7 @@ async function askClear() {
   if (!canClear.value) return
   const generation = connection.generation
   const current = () => !closed && generation === connection.generation && archived.value
-  let snapshot = rows.value
+  let snapshot: HistoryRow[] = rows.value
   if (needSnapshot.value) {
     preparing.value = true
     try {
@@ -351,8 +354,7 @@ function scrolled(e: Event) {
         @wheel.passive="scrolled"
       >
         <template #default="{ item, index }">
-          <div class="group flex items-center gap-2" :style="{ paddingLeft: item.depth * 12 + 'px' }">
-            <span v-if="item.depth" class="text-dim">↳</span>
+          <div class="group flex items-center gap-2" :style="item.indented ? { paddingLeft: '16px' } : undefined">
             <span
               v-if="hasRowBrand"
               class="flex size-4 shrink-0 items-center justify-center text-muted"

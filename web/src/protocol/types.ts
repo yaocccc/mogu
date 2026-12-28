@@ -68,6 +68,7 @@ import type {
   SessionOpenParams,
   SessionRef,
   SessionsDeleteParams,
+  SessionsDeletePreviewResult,
   SessionsDeleteResult,
   SessionsListParams,
   SessionsListResult,
@@ -109,6 +110,7 @@ interface Calls {
   [Methods.SessionsDirs]: [DirsParams, DirsResult]
   [Methods.SessionsRename]: [SessionsRenameParams]
   [Methods.SessionsDelete]: [SessionsDeleteParams, SessionsDeleteResult | undefined]
+  [Methods.SessionsDeletePreview]: [SessionsDeleteParams, SessionsDeletePreviewResult]
   [Methods.ProjectsList]: [undefined, ProjectsResult]
   [Methods.ProjectsAdd]: [ProjectAddParams, ProjectsResult]
   [Methods.ProjectsUse]: [ProjectRef, ProjectsResult]

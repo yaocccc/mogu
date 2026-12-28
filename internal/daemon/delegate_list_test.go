@@ -32,6 +32,31 @@ func (d *delegateReader) ReadProjectedSpan(context.Context, driver.NativeKey, dr
 	return session.ProjectedSpan{Name: "older native title", Model: session.ModelInfo{ID: d.model}, Items: d.items, ItemEntries: make([]string, len(d.items)), History: driver.History{Fingerprint: "stable"}}, nil
 }
 
+func TestDelegateMembershipReservation(t *testing.T) {
+	s := &Server{}
+	// Both creations can overlap, even if another operation is opening the parent.
+	open, err := s.reserveLogicalOpen(t.Context(), "parent")
+	require.NoError(t, err)
+	defer open()
+	first := s.reserveDelegation("parent", false)
+	require.That(t, first != nil, "unrelated open blocked creation")
+	second := s.reserveDelegation("parent", false)
+	require.That(t, second != nil, "parallel creation refused")
+	first()
+	require.That(t, s.reserveDelegation("parent", true) == nil, "delete raced remaining creation")
+	second()
+	remove := s.reserveDelegation("parent", true)
+	require.That(t, remove != nil, "last creation did not release parent")
+	require.That(t, s.reserveDelegation("parent", false) == nil, "child added during deletion")
+	other := s.reserveDelegation("other", false)
+	require.That(t, other != nil, "unrelated parent blocked")
+	other()
+	remove()
+	again := s.reserveDelegation("parent", false)
+	require.That(t, again != nil, "delete did not release parent")
+	again()
+}
+
 func TestDelegateListCold(t *testing.T) {
 	ctx := t.Context()
 	idx, err := catalog.Open("", backend.IndexFormat())
@@ -80,9 +105,10 @@ func TestDelegateListCold(t *testing.T) {
 	cold, err := s.listSubagents(ctx, parent.ID)
 	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
-	h.logicalID = child.ID
+	h.logicalID, h.delegatedBy = child.ID, parent.ID
+	h.state.Name = child.Name
 	h.routes.aliased = true
-	require.That(t, h.applyNativeName("native review"))
+	require.That(t, !h.applyNativeName("native review"))
 	h.listed.Status = proto.StatusWorking
 	h.state.Items = []session.Item{{Role: "assistant", Text: "result"}}
 	s.byLogical = map[string]*handle{child.ID: h}
@@ -114,7 +140,7 @@ func TestDelegateListCold(t *testing.T) {
 		list, err := s.listSubagents(ctx, parent.ID)
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 		row := list.Subagents[0]
-		require.That(t, row.Title == "native review" && row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
+		require.That(t, row.Title == "review" && row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
 		require.That(t, d.reads == tc.reads, "history reads", d.reads, row)
 	}
 

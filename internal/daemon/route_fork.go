@@ -134,6 +134,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 		}
 	}
 	s, parent := h.s, h.logicalID
+	pinWorktree := h.delegatedBy != "" && h.projectCWD != "" && h.projectCWD != h.state.Cwd
 	writer, epoch, prefix := r.writer, r.epoch, r.forkPrefix
 	req := driver.ForkRequest{Key: m.Key, CWD: h.state.Cwd, Entry: entry, Displayed: prefix, Name: session.DisplayName(h.state)}
 	req.Validate = func(ctx context.Context, latest bool) error {
@@ -167,10 +168,20 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 			p.reply(id, nil, routeError(err))
 			return
 		}
+		release := func() {}
+		if pinWorktree {
+			unpin, err := s.index.PinForkWorktree(ctx, parent, req.CWD)
+			if err != nil {
+				p.reply(id, nil, forkProblem(proto.ForkChanged, "the source history changed"))
+				return
+			}
+			release = unpin
+		}
 		result, err := f.Fork(ctx, req)
 		if err == nil {
 			child, ok := s.recordFork(ctx, parent, m, req.CWD, result)
 			if ok {
+				release()
 				s.changed()
 				p.reply(id, child, nil)
 				return
@@ -183,6 +194,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 			p.reply(id, nil, forkProblem("delivery_unknown", "the fork may have been created; check history before trying again"))
 			return
 		}
+		release() // known rejection, not delivery_unknown
 		p.reply(id, nil, nativeForkError(err))
 	})
 	return nil

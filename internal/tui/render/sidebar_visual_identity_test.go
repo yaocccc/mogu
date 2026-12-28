@@ -116,7 +116,7 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 	combined := append(custom[:2:2],
 		SessionRow{Name: "Pi 中文历史", Short: "π", Age: "2m"},
 		SessionRow{Name: "Codex work task", Short: "C1", Age: "5m", Status: "working"},
-		SessionRow{Name: "Agy forked child", Short: "△", Age: "12m", Depth: 1, Status: "input"},
+		SessionRow{Name: "Agy forked child", Short: "△", Age: "12m", Status: "input"},
 		SessionRow{Name: "Missing metadata", Age: "1h"})
 	ctx := SidebarContext{
 		Usage: PluginMeters([]view.PluginMeter{
@@ -129,7 +129,7 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 	fullRows, _ := SidebarRowsWithButtons(combined, theme, 40, 26, ctx)
 	checkRowsWidth(t, fullRows, 40)
 	joined := ansi.Strip(strings.Join(fullRows, "\n"))
-	mustHave(t, joined, "C1 mogu/Refactor daemon", "C2 mogu/Investigate quota", "π  Pi 中文历史", "C1 Codex work task", "△  ↳ Agy forked child", "C1 32% | ✦ 94%")
+	mustHave(t, joined, "C1 mogu/Refactor daemon", "C2 mogu/Investigate quota", "π  Pi 中文历史", "C1 Codex work task", "△  Agy forked child", "C1 32% | ✦ 94%")
 
 	// Exhaustive narrow-width safety: no panics, no negative padding, no line exceeds width.
 	for width := 1; width <= 50; width++ {
@@ -163,7 +163,7 @@ func TestSidebarVisualAcceptanceGallery(t *testing.T) {
 		{Kind: "heading", Name: "Idle", Expanded: true},
 		{Name: "Unified visual identity review", Short: "π", Age: "15m"},
 		{Name: "中文标题与图标列对齐验证", Short: "⌘", Age: "45m"},
-		{Name: "Fork: check small SVG contrast", Short: "△", Age: "1h", Depth: 1},
+		{Name: "Fork: check small SVG contrast", Short: "△", Age: "1h"},
 		{Name: "Audit quota fallback precedence", Age: "3h"},
 	}
 	defaultCtx := SidebarContext{

@@ -122,15 +122,16 @@ func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 	require.That(t, p.resumeFilter() == "all" && scope.Cwd == "" && !scope.Hidden, scope)
 	press(t, m, key('d', tea.ModCtrl))
 	c := m.top()
-	require.Thatf(t, c != nil && c.title == "Delete session" && strings.Contains(c.message, `"会话一"`) && c.options[0].label == "OK" && c.options[1].label == "Cancel", "delete confirmation %+v", c)
+	require.Thatf(t, c != nil && c.title == "Delete session?" && strings.Contains(c.message, "“会话一”") && c.options[0].label == "Cancel" && c.options[1].label == "Delete" && c.selected == 0, "delete confirmation %+v", c)
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
 	press(t, m, key('n'))
 	press(t, m, key(tea.KeyEscape))
 
 	// A popup built in Chinese keeps working; one built after the switch is
 	// Chinese again.
 	m.setLanguage(i18n.Chinese)
-	m.askDelete(target{session: "x", file: "/s/x.jsonl", title: "X"})
-	if c := m.top(); c.title != "删除会话" || c.options[0].label != "确定" || !strings.Contains(c.message, "永久删除「X」") {
+	openDelete(t, m, d, target{session: "x", file: "/s/x.jsonl", title: "X"})
+	if c := m.top(); c.title != "删除会话？" || c.options[0].label != "取消" || c.options[1].label != "删除" || c.selected != 0 || !strings.Contains(c.message, "永久删除「X」") {
 		t.Fatalf("Chinese confirmation %+v", c)
 	}
 }

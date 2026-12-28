@@ -167,7 +167,7 @@ func TestSelectedSessionRow(t *testing.T) {
 }
 
 func TestSidebarSessionPrefix(t *testing.T) {
-	row := SessionRow{Name: "Save", Host: "desk", Project: "repo", Depth: 1, Short: "中", Age: "2m"}
+	row := SessionRow{Name: "Save", Host: "desk", Project: "repo", Short: "中", Age: "2m"}
 	exact := SessionRow{Name: "Title", Host: "box", Project: "repo", Short: "A"}
 	require.That(t, ansi.Strip(compactSessionRows([]SessionRow{exact}, 18, testTheme(), 0)[0]) == "  A box repo/Title", "a fitting path was abbreviated")
 	longHost := SessionRow{Name: "Save", Host: "very-long-hostname.example", Project: "mogu", Short: "A"}
@@ -177,7 +177,27 @@ func TestSidebarSessionPrefix(t *testing.T) {
 		got := compactSessionRows([]SessionRow{row}, width, testTheme(), 0)[0]
 		require.That(t, ansi.StringWidth(got) == width, got)
 		if width == 48 {
-			require.That(t, strings.HasPrefix(ansi.Strip(got), "  中 ↳ desk repo/Save") && strings.HasSuffix(ansi.Strip(got), "2m "), got)
+			require.That(t, strings.HasPrefix(ansi.Strip(got), "  中 desk repo/Save") && strings.HasSuffix(ansi.Strip(got), "2m "), got)
+		}
+	}
+}
+
+func TestSidebarDelegatePrefix(t *testing.T) {
+	theme := testTheme()
+	rows := []SessionRow{
+		{Name: "First", Delegated: true, Short: "π", Selected: true},
+		{Name: "Last", Delegated: true, Short: "中", Hovered: true, Status: "input"},
+	}
+	for width := 1; width <= 28; width++ {
+		lines := compactSessionRows(rows, width, theme, 0)
+		checkRowsWidth(t, lines, width)
+		for i, line := range lines {
+			plain := ansi.Strip(line)
+			require.That(t, !strings.ContainsAny(plain, "↳├└─"), plain)
+			if width == 28 {
+				want := []string{"▎   π  First", "    中 Last"}[i]
+				require.That(t, strings.HasPrefix(plain, want), plain)
+			}
 		}
 	}
 }

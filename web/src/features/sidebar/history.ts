@@ -21,7 +21,7 @@ export interface HistoryRow {
   session: string
 }
 
-/** The maximum indent of a fork thread (deeper forks keep this depth). */
+/** Logical thread depth is metadata only; forks never add visual indentation. */
 export const MAX_DEPTH = 4
 
 /** stateOf maps a session status to the RECENTS marker; idle shows none. */
@@ -33,8 +33,7 @@ export function stateOf(status: string | undefined, dialogs = 0): RowState {
 
 /**
  * threadRows orders a project's history so forks follow their parent
- * (indented by depth, at most MAX_DEPTH), keeping the daemon's order (most
- * recent first) otherwise, and merges the state of running sessions. A
+ * while otherwise keeping daemon order and merging live state. A
  * parent missing from the list makes its child a root; cycles never drop a
  * row.
  */

@@ -13,6 +13,24 @@ async function bootResume() {
   return { ...env, picker: mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } }) }
 }
 
+it('keeps delegates together and aligns forks and orphans with the root', async () => {
+  const { picker, ...env } = await bootResume()
+  await env.reply(Methods.SessionsList, { sessions: [
+    sum('/root', { logicalId: 'root' }),
+    sum('/a', { logicalId: 'a', delegatedBy: 'root', name: 'First' }),
+    sum('/fork', { parentLogicalId: 'a', name: 'Fork' }),
+    sum('/b', { delegatedBy: 'root', name: 'Second' }),
+    sum('/orphan', { delegatedBy: 'missing' }),
+  ] })
+  const rows = picker.findAll('[role="option"]')
+  expect(rows.map(row => row.get<HTMLElement>('.group').element.style.paddingLeft))
+    .toEqual(['', '16px', '16px', '', ''])
+  expect(rows[2].text()).toContain('Second')
+  expect(rows[3].text()).toContain('Fork')
+  expect(picker.text()).not.toMatch(/[├└]─|↳/)
+  picker.unmount()
+})
+
 it('shows the linked checkout in current project history and opens by identity', async () => {
   const { picker, ...env } = await bootResume()
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ projectCwd: '/p', indexed: true, limit: 20 })
@@ -603,6 +621,179 @@ it('keeps the logical draft through archive and restore; permanent deletion clea
   await nextTick()
   expect(fresh.draft).toBe('')
   expect(attachmentsOf(fresh.id)).toEqual([])
+})
+
+it.each([
+  ['en', false], ['zh', false], ['en', true], ['zh', true],
+] as const)('confirms direct subagent histories independently of worktree removal (%s, incomplete: %s)', async (locale, incomplete) => {
+  const env = await boot([], {})
+  const { language } = await import('@/lib/i18n')
+  language.value = locale
+  const { deleteSession } = await import('./actions')
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const parent = locale === 'en' ? '/tree' : undefined
+  const target = { logicalId: 'a', file: '/parent', title: 'Parent', archived: false, worktree: parent }
+  const address = parent ? { logicalId: 'a', removeWorktree: parent } : { file: '/parent' }
+
+  const latest = () => env.sock().sent.filter(f => f.method === Methods.SessionsDelete).at(-1)!
+  async function prompt() {
+    const pending = deleteSession(target, undefined, parent)
+    const req = latest()
+    expect(req.params).toEqual(address)
+    env.sock().push({ id: req.id, error: {
+      code: 'conflict', reason: 'confirm_subagents', message: 'confirm',
+      deleteSubagents: 'group', subagentCount: 3, subagentWorktreeCount: incomplete ? 2 : undefined,
+    } })
+    await pending
+    const dialog = ui.layers[0]
+    closeLayer()
+    return dialog
+  }
+
+  const first = await prompt()
+  const view = mount(first.component, { props: first.props, attachTo: document.body })
+  expect(document.activeElement).toBe(view.get('[data-testid="confirm-cancel"]').element)
+  const boxes = view.findAll<HTMLInputElement>('input[type="checkbox"]')
+  expect(boxes.map(box => box.element.checked)).toEqual(parent ? [true, true] : [true])
+  expect(boxes[0].element.labels?.[0].textContent).toContain(parent ? 'Delete all subagents (3)' : '删除所有子会话（3）')
+  expect(view.text()).toMatch(locale === 'en'
+    ? /Parent.*Delete all subagents \(3\).*direct subagents.*history.*archived.*native subthreads/i
+    : /Parent.*删除所有子会话（3）.*直属子会话.*历史.*已归档.*原生子线程/s)
+  expect(view.find('[role="alert"]').exists()).toBe(!!parent || incomplete)
+  const childWarning = parent
+    ? /2 subagent worktrees.*uncommitted changes and untracked files.*permanently lost.*Git branches.*kept/i
+    : /2 个子会话工作树.*未提交的修改和未跟踪文件.*永久丢失.*Git 分支保留/
+  if (incomplete) expect(view.get('[role="alert"]').text()).toMatch(childWarning)
+  await boxes[0].setValue(false)
+  expect(view.text()).not.toMatch(/2 subagent worktrees|2 个子会话工作树/i)
+  expect(view.text()).toContain(parent ? 'Subagents will be kept' : '保留子会话')
+  if (parent) {
+    expect(view.get('[role="alert"]').text()).toMatch(/uncommitted changes and untracked files.*permanently lost.*Git branches.*kept/)
+    await boxes[1].setValue(false)
+  }
+  expect(view.find('[role="alert"]').exists()).toBe(false)
+  if (parent) await view.get('[data-testid="confirm-cancel"]').trigger('click')
+  else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(view.emitted('close')).toHaveLength(1)
+  view.unmount()
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
+
+  const dialog = await prompt()
+  const retryView = mount(dialog.component, { props: dialog.props })
+  await retryView.get('[data-testid="confirm-yes"]').trigger('click')
+  retryView.unmount()
+  const retry = latest()
+  expect(retry.params).toEqual({ ...address, deleteSubagents: 'group' })
+  env.sock().push({ id: retry.id, result: { worktreeRemoved: false, subagentWorktreesIncomplete: incomplete } })
+  await flush()
+  const warnings = ui.toasts.filter(t => t.level === 'warning').map(t => t.text).join(' ')
+  if (incomplete) {
+    expect(warnings).toContain(parent ? 'not all subagent worktrees were removed' : '子会话工作树未全部删除')
+    expect(ui.toasts.some(t => t.level === 'success')).toBe(false)
+  } else if (!parent) expect(warnings).toBe('')
+  if (parent) expect(warnings).toContain('Session deleted, worktree not removed')
+})
+
+it('rejects a different parent path and ignores a second confirmation after reconnect', async () => {
+  const env = await boot([], {})
+  const { deleteSession, deletionPending } = await import('./actions')
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const { connection } = await import('@/stores/connection')
+  const target = { logicalId: 'a', file: '/parent', title: 'Parent', worktree: '/original' }
+  await deleteSession(target, undefined, '/other')
+  expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
+  const pending = deleteSession(target)
+  expect(deletionPending(target)).toBe(true)
+  await deleteSession(target)
+  env.sock().push({ id: env.pending(Methods.SessionsDelete)!.id, error: {
+    code: 'conflict', reason: 'confirm_subagents', message: 'confirm', deleteSubagents: 'group', subagentCount: 1,
+  } })
+  await pending
+  expect(deletionPending(target)).toBe(false)
+  const dialog = ui.layers[0]
+  closeLayer()
+  const view = mount(dialog.component, { props: dialog.props })
+  connection.generation++
+  await view.get('[data-testid="confirm-yes"]').trigger('click')
+  view.unmount()
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
+})
+
+it.each([false, true])('keeps subagents and changes only parent worktree consent (initial: %s)', async initial => {
+  const env = await boot([], {})
+  const { deleteSession } = await import('./actions')
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const target = { logicalId: 'a', file: '/parent', title: 'Parent', worktree: '/original' }
+  const pending = deleteSession(target, undefined, initial ? target.worktree : undefined)
+  const req = env.pending(Methods.SessionsDelete)!
+  const address = initial ? { logicalId: 'a' } : { file: '/parent' }
+  expect(req.params).toEqual(initial ? { ...address, removeWorktree: '/original' } : address)
+  target.worktree = '/changed'
+  env.sock().push({ id: req.id, error: {
+    code: 'conflict', reason: 'confirm_subagents', message: 'confirm',
+    deleteSubagents: 'exact-token', subagentCount: 2, subagentWorktreeCount: 1,
+  } })
+  await pending
+  const dialog = ui.layers[0]
+  closeLayer()
+  const view = mount(dialog.component, { props: dialog.props, attachTo: document.body })
+  expect(document.activeElement).toBe(view.get('[data-testid="confirm-cancel"]').element)
+  expect(view.text()).toContain('/original')
+  const [children, parent] = view.findAll<HTMLInputElement>('input[type="checkbox"]')
+  expect(parent.element.checked).toBe(initial)
+  expect(parent.element.labels?.[0].textContent).toContain('Delete worktree')
+  expect(view.text()).toContain('1 subagent worktree')
+  await children.setValue(false)
+  expect(view.text()).not.toContain('1 subagent worktree')
+  await parent.setValue(!initial)
+  expect(view.find('[role="alert"]').exists()).toBe(!initial)
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
+  await view.get('[data-testid="confirm-yes"]').trigger('click')
+  view.unmount()
+  const retry = env.sock().sent.filter(f => f.method === Methods.SessionsDelete)[1]
+  expect(retry.params).toEqual({
+    ...address, keepSubagents: 'exact-token', ...(initial ? {} : { removeWorktree: '/original' }),
+  })
+  env.sock().push({ id: retry.id, error: {
+    code: 'conflict', reason: 'confirm_subagents', message: 'changed', deleteSubagents: 'new', subagentCount: 3,
+  } })
+  await flush()
+  expect(ui.layers).toHaveLength(0)
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(2)
+})
+
+it('only includes delegated sessions after confirmation and preserves the exact archive request', async () => {
+  const env = await boot([], {})
+  const { deleteSession } = await import('./actions')
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const target = { logicalId: 'a', file: '', title: 'Parent', archived: true, deleteAll: 'threads', worktree: '/tree' }
+  const pending = deleteSession(target, undefined, '/tree')
+  const req = env.pending(Methods.SessionsDelete)!
+  const address = { archivedId: 'a', deleteAll: 'threads', removeWorktree: '/tree' }
+  expect(req.params).toEqual(address)
+  env.sock().push({ id: req.id, error: {
+    code: 'conflict', reason: 'confirm_subagents', message: 'confirm', deleteSubagents: 'group', subagentCount: 2,
+  } })
+  await pending
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(1)
+  const dialog = ui.layers[0]
+  closeLayer()
+  const view = mount(dialog.component, { props: dialog.props })
+  expect(view.text()).toMatch(/Parent.*Delete all subagents \(2\).*archived.*subthreads/)
+  const [children, parent] = view.findAll<HTMLInputElement>('input[type="checkbox"]')
+  expect(children.element.checked).toBe(true)
+  expect(parent.element.checked).toBe(true)
+  await parent.setValue(false)
+  expect(view.find('[role="alert"]').exists()).toBe(false)
+  await view.get('[data-testid="confirm-yes"]').trigger('click')
+  view.unmount()
+  const retry = env.sock().sent.filter(f => f.method === Methods.SessionsDelete)[1]
+  expect(retry.params).toEqual({ archivedId: 'a', deleteAll: 'threads', deleteSubagents: 'group' })
+  env.sock().push({ id: retry.id, error: { code: 'conflict', reason: 'subagents_changed', message: 'changed' } })
+  await flush()
+  expect(ui.layers).toHaveLength(0)
+  expect(ui.toasts.at(-1)?.text).toContain('Review')
+  expect(env.sock().methods().filter(m => m === Methods.SessionsDelete)).toHaveLength(2)
 })
 
 it.each(['', '/p/file'])('busy deletion never offers a retry or stops the session (%s)', async file => {

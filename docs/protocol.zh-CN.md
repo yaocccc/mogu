@@ -152,7 +152,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 #### 改名、删除与隐藏
 
-`sessions.rename` 接受 `logicalId,name`，有公开文件路径的会话也可用 `file,name`。所有后端都只设置 Mogu 索引中的别名，运行中也可改名，不停止写者、不写入原生历史。当前绑定的写者发出原生改名事件后，别名失效，恢复显示原生标题。初始标题、重连和兜底标题不会清除别名。离线期间的改名不会同步。
+`sessions.rename` 接受 `logicalId,name`，有公开文件路径的会话也可用 `file,name`。所有后端都只设置 Mogu 索引中的别名，运行中也可改名，不停止写者、不写入原生历史。当前绑定的写者发出原生改名事件后，别名失效，恢复显示原生标题。派发的子会话除外：其初始 `title` 或后续在 Mogu 设置的别名优先。初始标题、重连和兜底标题不会清除别名。离线期间的改名不会同步。
 
 `sessions.delete {logicalId}` 删除任一 Pi 实例上的单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。无论按 `file` 还是 `logicalId` 删除，`force` 都不能绕过忙碌或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。删除须先确认已绑定的写者空闲。按 `logicalId` 或 `file` 删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲。
 
@@ -166,9 +166,15 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 删除前，daemon 核对会话归属和未决操作。若持有目标会话的写者，必须先确认其空闲并正常释放。没有驻留写者时，Antigravity CLI 由原生命令决定能否清理，daemon 不另查原生空闲标记。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
-单条 `sessions.delete`（含 `archivedId`）可选传 `removeWorktree`：仅在用户明确确认后，原样回传所选会话的 `cwd`，不得使用当前标签页的目录或用于批量清空。TUI 和 Web 在用户确认后立即发送请求。
+**直属子会话。** 无论如何寻址，若所选会话有直属子会话（按 `delegatedBy`，不含通过 `parentLogicalId` 关联的分叉），未携带确认值的 `sessions.delete` 请求会被拒绝，返回 `conflict`、`reason:"confirm_subagents"`、`error.subagentCount` 和不透明的 `error.deleteSubagents`。展示数量并让用户选择是否删除所有子会话（默认勾选，含已归档子会话及原生子线程）。若 `error.subagentWorktreeCount` 为正，展示此选项包含的独占工作树数量，并提示未提交的改动与未跟踪文件会丢失。确认值同时绑定成员集合与已核实的工作树身份。确认后保留原寻址方式和 `deleteAll`，将返回值填入且只填入一项：`deleteSubagents` 一并删除，或 `keepSubagents` 仅删除父会话、保留子会话及其工作树。批量清空归档时不得自动代为确认。遇到 `subagents_changed` 应刷新并重新确认。
 
-仅当原生历史确实删除且会话删除完整成功后，daemon 才按索引中的 `projectCwd` 和 `cwd` 核验路径与 Git 关联，排除主工作树，并执行 `git worktree remove --force`。不检查本地改动或其他会话，不删除分支。未请求清理时成功仍返回 `{}`；请求清理时返回 `{"worktreeRemoved":true}` 或 `{"worktreeRemoved":false}`。后者表示会话已删除，但工作树移除跳过或失败（包括仅确认历史缺失），不要重试删除会话。
+若要在弹出单一确认对话框前预先查询上述直属子会话组，可调用只读的 `sessions.deletePreview`，传入与 `sessions.delete` 相同的寻址参数（`file`、`logicalId` 或 `archivedId`）及 `deleteAll`。该请求绝不删除会话、关闭写者或移除工作树；无直属子会话时返回 `{}`，有直属子会话时返回 `deleteSubagents`、`subagentCount` 和可选的 `subagentWorktreeCount`。TUI 仅在用户确认后才将返回的确认值用于 `sessions.delete`。若空预览后新增了直属子会话，`sessions.delete` 仍会以 `conflict`（`reason:"confirm_subagents"`）安全拒绝。
+
+仅删除父会话时不对保留的子会话执行删除预检。选择一并删除时，daemon 先检查整组会话的写者是否忙碌、是否有未决操作、是否允许删除，再先删子会话，最后删父会话。这不是原子操作：遇到 `delete_partial` 或 `delete_unknown` 要停止并核对剩余历史，不得自动重试。
+
+单条 `sessions.delete`（含 `archivedId`）可选传 `removeWorktree`：仅在用户明确确认后，原样回传所选会话的 `cwd`，不得使用当前标签页的目录或用于批量清空。「删除工作树」默认不勾选，可独立于「删除所有子会话」调整。单独删除子会话时不提供此选项。只有 `deleteSubagents` 才授权移除经核实为派发创建的独占工作树，不包括与父会话共享的目录。
+
+仅当原生历史确实删除且会话删除完整成功后，daemon 才按索引中的 `projectCwd` 和 `cwd` 核验路径与 Git 关联，排除主工作树，并执行 `git worktree remove --force`。先复核子工作树，再复核父工作树；跳过共享或无法核实的目录。不检查本地改动，不删除分支。未涉及任何工作树清理时成功返回 `{}`。若 `subagentWorktreesIncomplete` 为真，需提示用户部分已确认的子工作树无法确认移除结果。仅在请求了 `removeWorktree` 时读取 `worktreeRemoved`，结果为 `{"worktreeRemoved":true}` 或 `{"worktreeRemoved":false}`。后者表示会话已删除，但工作树移除跳过或失败（包括仅确认历史缺失），不要重试删除会话。
 
 `sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件，也不会撤销当前订阅者尚可回答的审批。答复须带当前对话框 ID 和绑定代次。对已隐藏的 Pi 会话，daemon 必须先核验归属和投递状态、确认写者空闲，才能停机删除。恢复会话后以刷新的操作授权为准。
 
@@ -678,7 +684,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
 | [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
-| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`removeWorktree`、`worktreeRemoved`）、`sessions.hide`、`sessions.restore` |
+| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`keepSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +36,7 @@ type Store struct {
 	digestKey []byte
 	closeOnce sync.Once
 	closeErr  error
+	removing  atomic.Pointer[worktreeGuard]
 
 	// Fence scan generations, snapshots and positive observations together.
 	// Never held across calls to native drivers.
@@ -157,10 +159,11 @@ func (s *Store) Close() error {
 // Store.write rolls back on the first error, which takes precedence over
 // a later validation error returned by the callback.
 type writeTx struct {
-	format indexFormat
-	raw    *sql.Tx
-	ctx    context.Context
-	err    error
+	removing *worktreeGuard
+	format   indexFormat
+	raw      *sql.Tx
+	ctx      context.Context
+	err      error
 }
 
 func readOne[T any](tx *writeTx, scan func(row) (T, error), query string, args ...any) (v T) {
@@ -205,7 +208,7 @@ func (s *Store) write(ctx context.Context, f func(*writeTx) error) error {
 		return err
 	}
 	defer raw.Rollback()
-	tx := &writeTx{format: s.format, raw: raw, ctx: ctx}
+	tx := &writeTx{format: s.format, raw: raw, ctx: ctx, removing: s.removing.Load()}
 	err = f(tx)
 	if failure := cmp.Or(tx.err, err); failure != nil {
 		return failure
@@ -447,6 +450,10 @@ func (tx *writeTx) create(cwd, project, instance string, m *driver.Metadata) str
 		cwd = "\x00" // decoded by logicalFields
 	} else if !driver.ValidMetadataCWD(cwd) {
 		cwd = ""
+	}
+	if tx.removing != nil && tx.removing.conflicts(cwd, canon(cwd), project) {
+		tx.err = ErrConflict
+		return ""
 	}
 	if m == nil {
 		tx.exec(`INSERT INTO sessions(logical_id,raw_cwd,cwd,project_cwd,state,created,activity) VALUES(?,?,?,?,'creating',?,?)`, id, cwd, canon(cwd), project, now, now)

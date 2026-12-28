@@ -130,9 +130,15 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 	case proto.MethodSessionsDelete:
 		m.dropSummary(r.logicalID)
 		result, err := decode[proto.SessionsDeleteResult](res)
-		if r.cwd != "" && (err != nil || !result.WorktreeRemoved) {
+		parentFailed := r.cwd != "" && (err != nil || !result.WorktreeRemoved)
+		switch {
+		case parentFailed && result.SubagentWorktreesIncomplete:
+			m.warn(m.tr("Session deleted, parent worktree not removed. Some subagent worktrees may remain.", "会话已删除，父会话工作树未移除，子会话工作树可能未全部移除。"))
+		case result.SubagentWorktreesIncomplete:
+			m.warn(m.tr("Session deleted. Check subagent worktrees: cleanup may be incomplete.", "会话已删除。子会话工作树可能未全部移除，请检查。"))
+		case parentFailed:
 			m.warn(m.tr("Session deleted, worktree not removed", "会话已删除，工作树未移除"))
-		} else {
+		default:
 			m.notice(m.tr("Session deleted", "已删除会话"))
 		}
 		if r.action == actArchivedEdit {
@@ -300,7 +306,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.action == actArchivedEdit && r.method == proto.MethodSessionsRestore:
 		m.warn(m.tr("Restore failed: ", "恢复失败：") + line(e.Message))
 		return tea.Batch(m.refreshLater(), m.refreshResume())
-	case r.method == proto.MethodSessionsDelete && (r.action == actArchivedEdit || r.deleteAll && (e.Code == proto.CodeUnavailable || e.Code == proto.CodeBackend)):
+	case r.method == proto.MethodSessionsDelete && (r.action == actArchivedEdit || e.Reason == "subagents_changed" || e.Reason == "confirm_subagents" ||
+		r.deletion != nil && (r.deletion.deleteAll != "" || r.deletion.confirmedSubagents()) && (e.Code == proto.CodeUnavailable || e.Code == proto.CodeBackend)):
 		return m.permanentDeleteFailed(r, e)
 	case r.method == proto.MethodSessionsDelete && e.Code == proto.CodeUnavailable && e.Reason == "hide_only":
 		return m.warn(m.tr("This session can only be archived", "该会话只能归档"))
@@ -462,6 +469,10 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 }
 
 func (m *Model) permanentDeleteFailed(r request, e *proto.Error) tea.Cmd {
+	if r.deletion != nil && r.deletion.confirmedSubagents() && (e.Reason == "hide_only" || e.Reason == "delete_referenced" || e.Reason == "logical_session_required") {
+		m.warn(m.tr("One of these sessions cannot be permanently deleted.", "其中有会话无法永久删除。"))
+		return tea.Batch(m.refreshLater(), m.refreshResume())
+	}
 	if r.action == actArchivedEdit && (e.Reason == "hide_only" || e.Reason == "delete_referenced" || e.Reason == "logical_session_required") {
 		m.warn(m.tr("This session cannot be permanently deleted", "该会话无法永久删除"))
 		return m.refreshResume()
@@ -471,6 +482,8 @@ func (m *Model) permanentDeleteFailed(r request, e *proto.Error) tea.Cmd {
 		return m.confirmArchive(r.logicalID, r.tab, m.tr("A fork or attached thread still references this session. Archive it and keep its native history?", "仍有分支或附属线程引用此会话，无法删除。仅归档会话并保留原生历史？"))
 	case "hide_only":
 		return m.confirmArchive(r.logicalID, r.tab, m.tr("This backend cannot delete threads. Archive the session and keep its native history?", "此后端不支持删除线程。仅归档会话并保留原生历史？"))
+	case "subagents_changed", "confirm_subagents":
+		m.warn(m.tr("The subagents changed. Review the sessions before deleting again.", "子会话已变化，请重新查看后再确认删除。"))
 	case "delete_changed":
 		m.warn(m.tr("Session changed. Review it before deleting again.", "会话已变化，请重新查看后再确认删除。"))
 	case "delete_partial":

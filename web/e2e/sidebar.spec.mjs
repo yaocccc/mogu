@@ -252,7 +252,7 @@ test('projects, Idle threads and the working sweep', async t => {
   // Unopened Pi rows may show the authenticated locator rather than a native
   // display name. Neither is the child prompt or text copied from the parent.
   assert.ok(['FORKED_CHILD', childFile.split('/').at(-1)].includes((await child.getByTestId('history-title').innerText()).trim()))
-  assert.equal(await child.getAttribute('data-depth'), '1')
+  assert.equal(await child.getAttribute('data-depth'), '0')
   await shot(page, 'sidebar-desktop-fork')
 
   // The left edge belongs to the brand. Idle rows reserve no status space.
@@ -266,9 +266,10 @@ test('projects, Idle threads and the working sweep', async t => {
   const column = await textLeft(page, '[data-testid="history"] li[data-depth="0"] :is([data-testid="active-title"], [data-testid="history-title"])')
   assert.ok(column[0] > positions[0], 'root title offset past brand icon')
   for (const left of column) assert.equal(left, column[0], 'root titles share one column')
-  // Children are indented under their parent.
-  const [childLeft] = await textLeft(page, '[data-testid="history-row"][data-depth="1"] [data-testid="history-title"]')
-  assert.ok(childLeft > column[0] + 8, 'child indented: ' + childLeft)
+  // Ordinary forks align with the source; only delegated sessions are indented.
+  const [parentLeft] = await textLeft(mine, '[data-testid="active-title"]')
+  const [childLeft] = await textLeft(child, '[data-testid="history-title"]')
+  assert.equal(childLeft, parentLeft, 'fork and source titles share one column')
   // Hover reveals the actions over the row end; the title does not move or shrink.
   const titleBox = () => child.getByTestId('history-title').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.left, r.width] })
   await page.getByTestId('new-session').hover()

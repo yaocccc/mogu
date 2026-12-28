@@ -260,6 +260,19 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if !ok {
 		return nil, errors.New("missing response tag")
 	}
+	if p := r.deletePreview; p != nil {
+		if m.top() != p {
+			m.pop(p) // cancelled or superseded while the preview was in flight
+			return nil, nil
+		}
+		if msg.Error != nil {
+			m.pop(p)
+			return m.warn(m.tr("Cannot preview deletion: ", "无法预览删除选项：") + line(msg.Error.Message)), nil
+		}
+		return updateJSON(msg.Result, func(group proto.SessionsDeletePreviewResult) {
+			m.deleteOptions(p, *r.deletion, r.draft, group)
+		})
+	}
 	if r.tree != nil {
 		return m.treeReply(r, msg), nil
 	}

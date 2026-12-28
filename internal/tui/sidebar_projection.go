@@ -262,9 +262,7 @@ func (m *Model) sideHistory(live []sideItem, rows []proto.SessionSummary, host s
 		}
 	}
 	for _, node := range threads.Order(nodes) {
-		i := history[node.Index]
-		i.row.Depth = node.Depth
-		out = append(out, i)
+		out = append(out, history[node.Index])
 	}
 	return out
 }
@@ -304,16 +302,13 @@ func joinDelegates(rows []sideItem, active int) ([]sideItem, []sideItem) {
 	moved := make(map[int]int)
 	for n, i := range rows {
 		if p, ok := parents[key{i.scope, i.entry.sum.DelegatedBy}]; ok {
+			i.row.Delegated = true
 			if i.keep() {
 				rows[p].keepParent = true
 			}
-			// History already orders idle families, including each child's
-			// own forks. Move only live links and families entering In progress.
-			if i.row.Depth > 0 && n >= active && p >= active && len(children[p]) == 0 {
-				continue
-			}
+			// Gather even idle siblings: a child's ordinary forks may
+			// otherwise separate them in thread order.
 			moved[n] = p
-			i.row.Depth = rows[p].row.Depth + 1
 			children[p] = append(children[p], i)
 		}
 	}

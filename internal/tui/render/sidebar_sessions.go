@@ -7,7 +7,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/threads"
 )
 
 const (
@@ -223,17 +222,20 @@ func (c sessionColors) sessionRow(row SessionRow, width, shortCol, frame int) st
 	line, gutter := cardGutter(max(0, room-shortCol-2), row.Selected, c.accent)
 	room -= gutter
 	if row.Indented && shortCol == 0 && room >= 5 {
-		shortCol = 1
+		line += "  "
+		room -= 2
 	}
+	var backend string
 	if shortCol > 0 && room > shortCol {
 		short := fit(oneLine(row.Short), shortCol)
-		line += workbenchStyle(short, c.muted, false) + strings.Repeat(" ", shortCol+1-ansi.StringWidth(short))
+		backend = workbenchStyle(short, c.muted, false) + strings.Repeat(" ", shortCol+1-ansi.StringWidth(short))
 		room -= shortCol + 1
 	}
-	if branch := threads.Prefix(row.Depth); branch != "" && room > ansi.StringWidth(branch) {
-		line += workbenchStyle(branch, c.muted, false)
-		room -= ansi.StringWidth(branch)
+	if row.Delegated && room > 2 {
+		line += "  "
+		room -= 2
 	}
+	line += backend
 
 	title := oneLine(row.Name)
 	// Keep space for the title and share the remaining prefix between labels.

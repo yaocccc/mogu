@@ -22,7 +22,15 @@ type nativeDeleter interface {
 type selectedNativeDeleter interface {
 	nativeDeleter
 	DeletionSelection(driver.NativeKey) os.FileInfo
+	GroupDeletionSelection(driver.NativeKey) (os.FileInfo, string, error)
 	WithSelectedDeletion(context.Context, driver.NativeKey, string, driver.DeletionMode, os.FileInfo, driver.RunDeletion) error
+}
+
+// The owner supplies an opaque revision under its guard. Only this value,
+// never the removal callback, can survive the preflight invocation.
+type revisionedNativeDeleter interface {
+	nativeDeleter
+	WithDeletionRevision(context.Context, driver.NativeKey, string, driver.DeletionMode, func(func() error, bool, string) error) error
 }
 
 // Bind confirmation to the exact native owner. File stores use their own mutation path.
@@ -50,30 +58,62 @@ func deletionIncomplete(err error) bool {
 	return errors.As(err, &e) && (e.Reason == "delete_partial" || e.Reason == "delete_unknown")
 }
 
-// Only a completed physical deletion authorizes the optional Git operation.
-func (s *Server) finishSessionDelete(requested string, row catalog.Logical, physical bool) any {
-	if requested == "" {
+// Clean up only after the entire selection succeeded. Process the children
+// first: their checkout validation still needs the parent directory.
+func (s *Server) finishSessionDelete(requested string, target *sessionDeletion, children []*sessionDeletion) any {
+	if requested == "" && len(children) == 0 {
 		return nil
 	}
 	var result proto.SessionsDeleteResult
-	if physical && requested == row.CWD && row.ProjectCWD != "" && row.ProjectCWD != row.CWD {
-		result.WorktreeRemoved = s.removeSessionWorktree(row.ProjectCWD, row.CWD, row.Created)
+	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
+	defer cancel()
+	cleanup := requested != ""
+	for _, child := range children {
+		if child.worktree == "" {
+			continue
+		}
+		cleanup = true
+		if !child.physical || !s.removeSessionWorktree(ctx, target.Logical, child.Logical, child.worktree) {
+			result.SubagentWorktreesIncomplete = true
+		}
+	}
+	if !cleanup {
+		return nil
+	}
+	if requested != "" && target.physical && requested == target.CWD {
+		result.WorktreeRemoved = s.removeSessionWorktree(ctx, target.Logical, target.Logical, requested)
 	}
 	return result
 }
 
-func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.NativeRef, confirmation string) (bool, error) {
-	if confirmation == "" || s.deleteAllHint(row.ID, row.Hidden, m) != confirmation {
-		return false, logicalUnavailable("delete_changed")
+// A group selection does not supersede a handle's earlier selection. Require
+// the same inode and keep the higher size floor, including growth on close.
+func (p *sessionDeletion) nativeSelection(commit nativeCommit) (os.FileInfo, error) {
+	if !p.group {
+		return commit.selected, nil
 	}
-	check := func(ctx context.Context) error {
+	if !commit.fromHandle || p.selected == nil || sameOrGrownFile(commit.selected, p.selected) {
+		return p.selected, nil
+	}
+	if sameOrGrownFile(p.selected, commit.selected) {
+		return commit.selected, nil
+	}
+	return nil, subagentsChanged()
+}
+
+func (s *Server) planNativeDeletion(ctx context.Context, p *sessionDeletion) {
+	row, m := p.Logical, p.Native
+	p.check = func(ctx context.Context) error {
 		return s.index.CheckDeleteAll(ctx, row.ID, m)
 	}
-	var physical bool
-	mutate := func(commit nativeCommit) error {
+	// Selected owners require an explicit refusal if run declines removal.
+	preflightOnly := errors.New("deletion preflight only")
+	var checkedMissing bool
+	var revision string
+	p.run = func(commit nativeCommit, preflight bool) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if check(ctx) != nil {
+		if p.check(ctx) != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
 		if s.blockedRouteWriter(m.Instance, m.Key) {
@@ -83,6 +123,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 		if d == nil {
 			return logicalUnavailable("native_owner_unavailable")
 		}
+		selected, hasSelection := d.(selectedNativeDeleter)
 		mode := driver.DeleteExisting
 		if row.Hidden {
 			mode = driver.DeleteOrConfirmMissing
@@ -93,17 +134,33 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 		// Native deletion can succeed even if releasing the process fails.
 		confirmed := false
 		run := func(remove func() error, missing bool) error {
-			if check(ctx) != nil {
+			if p.check(ctx) != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			if hasSelection && p.group && missing != (p.selected == nil) {
+				return subagentsChanged()
+			}
+			if preflight {
+				checkedMissing = missing
+				if missing {
+					return remove() // Only re-proves absence under the owner's guard.
+				}
+				if hasSelection {
+					return preflightOnly
+				}
+				return nil
+			}
+			if checkedMissing && !missing {
+				return logicalUnavailable("delete_changed")
+			}
 			if err := remove(); err != nil {
 				return err
 			}
 			confirmed = true
-			physical = !missing
+			p.physical = !missing
 			if err := commit.record(func() error {
 				return s.index.RecordDeletion(s.ctx, row.ID, m.Key)
 			}); err != nil {
@@ -112,8 +169,28 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 			return nil
 		}
 		var err error
-		if owner, ok := d.(selectedNativeDeleter); ok && commit.fromHandle {
-			err = owner.WithSelectedDeletion(ctx, m.Key, row.CWD, mode, commit.selected, run)
+		if hasSelection && (commit.fromHandle || p.group) {
+			selection, selectionErr := p.nativeSelection(commit)
+			if selectionErr != nil {
+				return selectionErr
+			}
+			err = selected.WithSelectedDeletion(ctx, m.Key, row.CWD, mode, selection, run)
+			if err == preflightOnly {
+				return nil
+			}
+		} else if p.group {
+			owner, ok := d.(revisionedNativeDeleter)
+			if !ok {
+				return logicalUnavailable("hide_only")
+			}
+			err = owner.WithDeletionRevision(ctx, m.Key, row.CWD, mode, func(remove func() error, missing bool, current string) error {
+				if preflight {
+					revision = current
+				} else if current != revision {
+					return subagentsChanged()
+				}
+				return run(remove, missing)
+			})
 		} else {
 			err = d.WithDeletion(ctx, m.Key, row.CWD, mode, run)
 		}
@@ -137,6 +214,4 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.N
 			return err
 		}
 	}
-	err := s.withLogicalMutation(ctx, row, false, check, mutate)
-	return err == nil && physical, err
 }

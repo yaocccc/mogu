@@ -88,6 +88,7 @@ type Server struct {
 	deferredSlots   chan struct{} // bounded concurrent on-demand deferred item hydrations
 	backends        *driver.Registry
 	delegateStops   map[string]int64 // last explicit stop by logical ID, under mu
+	delegating      map[string]int   // child launches per parent, -1 during deletion, under mu
 	mcp             writerMCP
 	index           *catalog.Store // always open before serving, even without a persistent state directory
 	ledger          routeLedger
@@ -811,7 +812,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = problem(proto.CodeNotFound, "unknown logical session")
 		}
-	case proto.MethodSessionOpen, proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete:
+	case proto.MethodSessionOpen, proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete, proto.MethodSessionsDeletePreview:
 		s.changeSession(p, f)
 		return
 	case proto.MethodFSDirs:
