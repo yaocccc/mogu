@@ -46,11 +46,12 @@ func TestDraftMainArea(t *testing.T) {
 	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
 	rows := rowsOf(m)
 	require.That(t, strings.Contains(rows[0], "New session · project") && !strings.Contains(rows[0], "/project"), rows[0])
-	mustContain(t, m, "▄████▄", "main · Clean")
+	mustContain(t, m, "▄████▄", "Main workspace ⌄")
+	mustNotContain(t, m, "Clean")
 	top := m.lay.editorTop
 	project, tree := m.lay.draftProject, m.lay.draftWorktree
 	require.That(t, project.w > 0 && tree.w > 0 && project.y < tree.y && tree.y < top-2, project, tree, top)
-	// From the first mushroom row through the branch, the block is centered in the body.
+	// From the first mushroom row through the worktree, the block is centered in the body.
 	first := project.y - len(m.mushroom()) - 1
 	above := first - m.lay.bodyTop
 	below := m.lay.bodyTop + m.lay.bodyHeight - tree.y - 1
@@ -61,10 +62,11 @@ func TestDraftMainArea(t *testing.T) {
 	c := m.View().Cursor
 	require.That(t, c != nil && c.Y == top+1 && c.X == m.lay.mainX+2 && strings.HasPrefix(strings.TrimSpace(rows[c.Y]), "│ "), rows[top+1])
 	m.git.status.Modified = 1
-	mustContain(t, m, "main · Changes")
+	m.git.status.LinesKnown, m.git.status.AddedLines = true, 12
+	require.That(t, rowsOf(m)[tree.y] == rows[tree.y], "changes should not alter the worktree picker")
 	m.git.status.Conflicts = 1
-	mustContain(t, m, "main · Conflicts")
+	require.That(t, rowsOf(m)[tree.y] == rows[tree.y], "conflicts should not alter the worktree picker")
 	typeText(t, m, "界")
 	require.That(t, m.View().Cursor.X == c.X+2)
-	mustContain(t, m, "▄████▄", "project ⌄", "/project", "main · Conflicts ⌄")
+	mustContain(t, m, "▄████▄", "project ⌄", "/project", "Main workspace ⌄")
 }

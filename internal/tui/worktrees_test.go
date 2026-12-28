@@ -56,7 +56,8 @@ func pickTree(t *testing.T, m *Model, d *fakeDaemon) {
 		}
 	}
 	require.That(t, preview.Cwd == m.cur.cwd && git.Cwd == m.cur.cwd, preview, git)
-	mustContain(t, m, "/trees/one")
+	mustContain(t, m, "/project", "one ⌄")
+	mustNotContain(t, m, "/trees/one")
 }
 
 func TestDraftWorktreeNames(t *testing.T) {
@@ -70,10 +71,82 @@ func TestDraftWorktreeNames(t *testing.T) {
 	drain(t, m, m.openDraftTree(""))
 	p := m.top()
 	require.That(t, p != nil && len(p.options) == 4, "missing worktree picker")
-	for i, want := range []string{"Main workspace", "docs-guide ✓", "review"} {
+	for i, want := range []string{"New worktree…", "Main workspace", "docs-guide ✓", "review"} {
 		got := p.options[i].displayLabel()
 		require.Thatf(t, got == want, "option %d: got %q, want %q", i, got, want)
 	}
+}
+
+func TestDraftWorktreeSearch(t *testing.T) {
+	m, d := treeFixture(t)
+	m.projects = []proto.Project{{Name: "Studio", Cwd: "/project"}}
+	d.on(proto.MethodWorktreesList, fixedReply(proto.WorktreesListResult{Worktrees: []proto.Worktree{
+		{Cwd: "/project", Branch: "main"},
+		{Cwd: "/trees/main", Branch: "topic"},
+		{Cwd: "/trees/docs-guide", Branch: "docs/guide"},
+	}}, nil))
+	for _, query := range []string{"docs/gu", "trees"} {
+		drain(t, m, m.openDraftTree(""))
+		typeText(t, m, query)
+		mustNotContain(t, m, "docs-guide", "Main workspace")
+		press(t, m, key(tea.KeyEsc))
+	}
+	drain(t, m, m.openDraftTree(""))
+	typeText(t, m, "CS-Gu")
+	mustContain(t, m, "docs-guide")
+	mustNotContain(t, m, "Main workspace")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.cur.cwd == "/trees/docs-guide" && m.cur.draftProject() == "/project")
+	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "docs/guide"}
+	mustContain(t, m, "Studio ⌄", "/project", "docs-guide ⌄")
+	mustNotContain(t, m, "/trees/docs-guide", "docs/guide ⌄")
+	drain(t, m, m.openDraftTree(""))
+	typeText(t, m, "main")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.cur.cwd == "/trees/main", "prefer exact name over Main workspace")
+}
+
+func TestDraftWorktreeDuplicateNames(t *testing.T) {
+	m, d := treeFixture(t)
+	d.on(proto.MethodWorktreesList, fixedReply(proto.WorktreesListResult{Worktrees: []proto.Worktree{
+		{Cwd: "/project"}, {Cwd: "/a/review"}, {Cwd: "/b/review"},
+	}}, nil))
+	drain(t, m, m.openDraftTree(""))
+	typeText(t, m, "review")
+	mustContain(t, m, "review (/a/review)", "review (/b/review)")
+	require.That(t, m.top().options[0].disabled, "an existing name cannot be created again")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.top() != nil && m.cur.cwd == "/project", "ambiguous input requires an explicit choice")
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	require.That(t, m.cur.cwd == "/b/review")
+	mustContain(t, m, "review (/b/review) ⌄")
+}
+
+func TestDraftWorktreeMissing(t *testing.T) {
+	m, d := treeFixture(t)
+	m.cur.setDraftTarget(m.opts.Cwd, "/trees/removed")
+	m.git.status = nil
+	mustContain(t, m, "removed ⌄")
+	r := m.lay.draftWorktree
+	clickAt(t, m, m.lay.mainX+r.x, r.y)
+	mustContain(t, m, "The selected worktree is missing.", "Main workspace")
+	expect(t, d, proto.MethodWorktreesList, nil)
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.cur.cwd == "/project" && m.cur.projectCwd == "")
+}
+
+func TestDraftWorktreeCreateFromSearch(t *testing.T) {
+	m, d := treeFixture(t)
+	openTrees(t, m, d)
+	typeText(t, m, "fix-login")
+	mustContain(t, m, "New worktree", "fix-login")
+	mustNotContain(t, m, "Main workspace")
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "Create and use", "/trees/fix-login")
+	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyEsc))
+	require.That(t, m.cur.cwd == "/project" && m.top() == nil)
+	noQueuedRequest(t, d)
 }
 
 func TestDraftWorktreeClick(t *testing.T) {
@@ -82,12 +155,12 @@ func TestDraftWorktreeClick(t *testing.T) {
 	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
 	checkGeometry(t, m, 106, 36)
 	for y, row := range rowsOf(m) {
-		before, _, ok := strings.Cut(row, "main · Clean")
+		before, _, ok := strings.Cut(row, "Main workspace ⌄")
 		if !ok {
 			continue
 		}
 		x := ansi.StringWidth(before)
-		end := x + ansi.StringWidth("main · Clean") - 1
+		end := x + ansi.StringWidth("Main workspace ⌄") - 1
 		require.That(t, m.pointerShapeAt(x, y) == pointerHand && m.pointerShapeAt(end, y) == pointerHand)
 		clickAt(t, m, end, y)
 		require.That(t, m.top() != nil && len(m.top().options) == 3)
@@ -101,7 +174,7 @@ func TestDraftWorktreeClick(t *testing.T) {
 		noQueuedRequest(t, d)
 		return
 	}
-	t.Fatal("draft Git status not rendered")
+	t.Fatal("draft worktree not rendered")
 }
 
 func TestDraftWorktreePopulatedClick(t *testing.T) {
@@ -352,7 +425,7 @@ func TestDraftWorktreeCreate(t *testing.T) {
 				return proto.Worktree{Cwd: "/actual", Branch: "topic"}, nil
 			})
 			openTrees(t, m, d)
-			press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
+			press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 			typeText(t, m, "topic")
 			press(t, m, key(tea.KeyEnter))
 			mustContain(t, m, "HEAD", "/trees/topic", "uncommitted")
@@ -404,6 +477,7 @@ func TestDraftWorktreeCreate(t *testing.T) {
 				noQueuedRequest(t, d)
 			} else {
 				require.That(t, m.cur.cwd == "/actual")
+				mustContain(t, m, "project ⌄", "/project", "actual ⌄")
 				for _, f := range queued(d) {
 					require.That(t, f.Method == proto.MethodModelsPreview || f.Method == proto.MethodFSGit, f)
 				}

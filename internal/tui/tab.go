@@ -43,6 +43,7 @@ type tab struct {
 	projectCwd                                    string                           // owning project of a linked draft
 
 	explicit      bool // independent card (session, creation or recovered input)
+	treeNameClash bool // show the path for same-named worktrees
 	draftThinking string
 	draftSummary  *summaryPrefs
 	draftNotice   *toast

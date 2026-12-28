@@ -127,6 +127,7 @@ func (m *Model) useDraftTree(t *tab, cwd string) tea.Cmd {
 }
 
 func (t *tab) setDraftTarget(project, cwd string) {
+	t.treeNameClash = false
 	t.projectCwd = project
 	if cwd == project {
 		t.projectCwd = ""
@@ -134,30 +135,58 @@ func (t *tab) setDraftTarget(project, cwd string) {
 	t.cwd, t.comp, t.footer = cwd, completion{}, footerPanel{}
 }
 
+func (m *Model) worktreeName(project, cwd string) string {
+	if cwd == project {
+		return m.tr("Main workspace", "主工作区")
+	}
+	return line(baseName(strings.ReplaceAll(cwd, `\`, "/")))
+}
+
 func (m *Model) pickDraftTree(f *draftTree, v proto.WorktreesListResult) tea.Cmd {
 	p := newPopup(kindList, m.tr("Draft worktree", "草稿工作树"))
 	p.tag = "worktree"
-	p.options = []option{{label: m.tr("Main workspace", "主工作区"), value: f.project, current: f.cwd == f.project}}
+	// The daemon may canonicalize the first path. Keep the original project as the main target.
+	choices := []option{{label: m.worktreeName(f.project, f.project), value: f.project, current: f.cwd == f.project}}
+	counts := map[string]int{choices[0].label: 1}
+	found := f.cwd == f.project
+	for i, tree := range v.Worktrees {
+		if i == 0 || tree.Cwd == "" {
+			continue
+		}
+		name := m.worktreeName(f.project, tree.Cwd)
+		counts[name]++
+		found = found || tree.Cwd == f.cwd
+		choices = append(choices, option{label: name, value: tree.Cwd, current: tree.Cwd == f.cwd})
+	}
+	duplicate := func(cwd string) bool { return counts[m.worktreeName(f.project, cwd)] > 1 }
+	f.tab.treeNameClash = duplicate(f.cwd)
 	if len(v.Worktrees) == 0 {
+		p.options = choices
 		p.message = m.tr("Project is not a Git worktree root", "项目不是 Git 工作树根目录")
 	} else {
-		for _, tree := range v.Worktrees[1:] {
-			if tree.Cwd != "" {
-				p.options = append(p.options, option{label: line(baseName(tree.Cwd)), value: tree.Cwd, current: tree.Cwd == f.cwd})
-			}
-		}
-		p.options = append(p.options, option{label: m.tr("New worktree…", "新建工作树…")})
+		m.filterDraftTrees(p, choices, counts)
+	}
+	if !found {
+		p.message = m.tr("The selected worktree is missing.", "未找到选中的工作树")
 	}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		if !f.canChoose(m) {
 			return nil
 		}
 		if o.value != "" {
-			return m.useDraftTree(f.tab, o.value)
+			cmd := m.useDraftTree(f.tab, o.value)
+			f.tab.treeNameClash = duplicate(o.value)
+			return cmd
+		}
+		if o.detail != "" {
+			return m.reviewTree(f, v.DefaultDir, proto.WorktreeCreateParams{Cwd: f.project, Name: o.detail})
 		}
 		m.prompt("", m.tr("New worktree name", "新工作树名称"), m.tr("Directory name", "目录名"), "", func(m *Model, name string) tea.Cmd {
 			if name == "" || !f.canChoose(m) {
 				return nil
+			}
+			if counts[name] > 0 {
+				return m.warn(m.tr("That name is already in use. Choose another name.", "名称已被占用，请换一个名称。"))
 			}
 			return m.reviewTree(f, v.DefaultDir, proto.WorktreeCreateParams{Cwd: f.project, Name: name})
 		}).tag = "worktree"
@@ -165,6 +194,45 @@ func (m *Model) pickDraftTree(f *draftTree, v proto.WorktreesListResult) tea.Cmd
 	}
 	m.push(p)
 	return nil
+}
+
+func (m *Model) filterDraftTrees(p *popup, choices []option, counts map[string]int) {
+	p.hasEdit = true
+	p.edit.Area.Placeholder = m.tr("Search or enter a new name", "搜索或输入新工作树名称")
+	ambiguous := false
+	p.change = func(m *Model, p *popup) tea.Cmd {
+		name := strings.TrimSpace(p.edit.Value())
+		query := strings.ToLower(name)
+		p.options = []option{{label: m.tr("New worktree…", "新建工作树…"), detail: name, disabled: counts[name] > 0}}
+		p.selected, p.help = 0, ""
+		for _, o := range choices {
+			if !strings.Contains(strings.ToLower(o.label), query) {
+				continue
+			}
+			if p.selected == 0 || (o.label == name && counts[name] == 1) {
+				p.selected = len(p.options)
+			}
+			if counts[o.label] > 1 {
+				o.label += " (" + line(o.value) + ")"
+			}
+			p.options = append(p.options, o)
+		}
+		ambiguous = name != "" && len(p.options) > 2 && counts[name] != 1
+		return nil
+	}
+	// As on the Web, Enter on an ambiguous query focuses the first match
+	// without switching. Moving to a result is already an explicit choice.
+	p.move = func(*Model, *popup) { ambiguous = false }
+	p.extra = func(m *Model, p *popup, ch string) (tea.Cmd, bool) {
+		match := m.opts.Keys.Matcher(ch)
+		if ambiguous && (match("tui.select.confirm") || match("tui.input.submit")) {
+			ambiguous = false
+			p.help = m.selectionMoveKeys() + m.tr(" choose · ", " 选择 · ") + m.popupConfirmKey() + m.tr(" confirm", " 确定")
+			return nil, true
+		}
+		return nil, false
+	}
+	p.change(m, p)
 }
 
 func (m *Model) reviewTree(f *draftTree, dir string, q proto.WorktreeCreateParams) tea.Cmd {
