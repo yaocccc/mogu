@@ -16,6 +16,7 @@ var (
 
 	_ driver.Binding              = (*binding)(nil)
 	_ driver.WriteBarrier         = (*binding)(nil)
+	_ driver.InputRecoverer       = (*binding)(nil)
 	_ driver.IdleChecker          = (*binding)(nil)
 	_ driver.NextChecker          = (*binding)(nil)
 	_ driver.InitialLeafProvider  = (*binding)(nil)

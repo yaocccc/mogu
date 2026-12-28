@@ -25,6 +25,9 @@ func (b *binding) actionOwner(ctx context.Context) error {
 	if current, _ := b.d.active.Load(b.src.Key); current != b {
 		return driver.ErrClosed
 	}
+	if b.guard.drift.Load() {
+		return driver.ErrHistory
+	}
 	return nil
 }
 

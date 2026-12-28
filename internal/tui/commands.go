@@ -165,5 +165,5 @@ func (m *Model) abort() tea.Cmd {
 	p := proto.SessionRef{Session: m.sid()}
 	p.BindingEpoch = m.cur.stopEpoch()
 	p.Operation = m.cur.runningOperation()
-	return m.call(request{method: proto.MethodSessionAbort, session: p.Session}, p)
+	return m.call(request{method: proto.MethodSessionAbort, tab: m.cur.id, session: p.Session}, p)
 }

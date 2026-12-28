@@ -136,7 +136,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 	if r.sending != nil {
 		ready = r.sending.admitted
 	}
-	prior := r.stopOperation
+	prior, turnSeq := r.stopOperation, r.turnSeq
 	check := h.stopGuard(w, f.ref)
 	r.stopping = true
 	h.publish()
@@ -153,6 +153,14 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		if check != nil && (errors.Is(e, execution.ErrStaleOperation) || errors.Is(e, driver.ErrClosed)) {
 			e = errStaleOperation
 		}
+		// Keep the admission fence through recovery. An internal interrupt
+		// has no editor to receive text. A recovery error cannot undo an
+		// acknowledged stop or change a submission receipt.
+		var result proto.SessionAbortResult
+		replyErr := e
+		if e == nil && p.delegateParent == "" {
+			result.Draft, replyErr = w.RecoverPendingInput(ctx, turnSeq)
+		}
 		if !h.post(func() {
 			// A rejected retry cannot disprove an earlier unanswered Stop.
 			if e != nil && !errors.Is(e, driver.ErrDeliveryUnknown) && r.stopOperation != prior {
@@ -165,7 +173,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 			r.stopping, r.interrupted = false, false
 			h.drainTailHistory()
 			h.publish()
-			p.reply(f.ID, nil, routeError(e))
+			p.reply(f.ID, result, routeError(replyErr))
 		}) {
 			p.reply(f.ID, nil, logicalUnavailable("session_closed"))
 		}

@@ -27,10 +27,12 @@ if os.getenv('MOGU_TEST_CONTEXT') == '1':
     fixture = pathlib.Path(__file__).with_name('fixtures') / 'context.json'
     CONTEXT = json.loads(fixture.read_text())
 abort_settled = threading.Event()
+abort_acked = threading.Event()
 THINKING = 'medium'
 PROVIDER = 'test'
 thinking_events = 0
 BUSY = False
+STEERING_QUEUE = []
 LEVELS = ['off', 'low', 'medium', 'high']
 # Like Pi's catalog: reasoning models get the standard levels by default and
 # null disables one; xhigh/max would need an explicit entry.
@@ -475,6 +477,7 @@ def context_stats():
 
 
 split_start = None
+cleared = []
 CONTROL_PATH.touch()
 log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
 threading.Thread(target=controls, daemon=True).start()
@@ -489,8 +492,12 @@ try:
                 # The command log records the full injection. Native acceptance
                 # does not start a new turn or finish the one already running.
                 resize = c['message'] == '/fixture-resize-steer' and c.get('images')
+                pending = c['message'] == '/fixture-pending-steer' or c['message'].startswith('/fixture-pending-steer ')
                 if resize:
                     emit({'type': 'queue_update', 'steering': [c['message']], 'followUp': []})
+                elif pending:
+                    STEERING_QUEUE.append(c['message'])
+                    emit({'type': 'queue_update', 'steering': list(STEERING_QUEUE), 'followUp': []})
                 emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True,
                       'data': {'disposition': 'queued'}})
                 if resize:
@@ -517,11 +524,16 @@ try:
                       'success': True, 'data': {'disposition': 'started'}})
                 pending_prompt = None
             continue
+        if (typ == 'abort' and (ROOT / 'reject-abort').exists()
+                or typ == 'clear_queue' and (ROOT / 'reject-clear').exists()
+                or typ == 'get_state' and cleared and (ROOT / 'reject-state-after-clear').exists()):
+            emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
+            continue
         if typ == 'get_state':
             mode = os.getenv('MOGU_TEST_NATIVE_IDLE')
             data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME,
                     'sessionFile': str(SESSION_FILE), 'isStreaming': BUSY or mode == 'busy',
-                    'isCompacting': mode == 'compacting', 'pendingMessageCount': 0}
+                    'isCompacting': mode == 'compacting', 'pendingMessageCount': len(STEERING_QUEUE)}
             if mode == 'pending':
                 data['pendingMessageCount'] += 1
             elif mode == 'negative':
@@ -535,6 +547,8 @@ try:
             if ABORT_BARRIER and abort_settled.is_set():
                 if not (ROOT / 'allow-abort-idle').exists():
                     data['isStreaming'] = True
+                    if abort_acked.is_set():
+                        (ROOT / 'abort-probed-after-ack').touch()
                 (ROOT / 'abort-idle-probed').touch()
             if (ROOT / 'change-writer').exists():
                 data['sessionId'] = 'different-session'
@@ -812,9 +826,13 @@ try:
             if stream_release is not None:
                 continue  # already acknowledged
             data = {'disposition': 'started'}
-        elif typ == 'abort' and (ROOT / 'reject-abort').exists():
-            emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
-            continue
+        elif typ == 'clear_queue':
+            cleared = list(STEERING_QUEUE)
+            STEERING_QUEUE.clear()
+            if cleared:
+                emit({'type': 'queue_update', 'steering': [], 'followUp': []})
+            if not (ROOT / 'malformed-clear').exists():
+                data = {'steering': cleared, 'followUp': []}
         elif typ == 'abort':
             # Join before settlement so no deltas leak into the next turn.
             if started_thread is not None or stream_cancel is not None:
@@ -840,6 +858,7 @@ try:
                         if STOP.wait(.01):
                             return
                     emit({'type': 'response', 'command': 'abort', 'id': request, 'success': True})
+                    abort_acked.set()
                 threading.Thread(target=abort_ack, daemon=True).start()
                 continue
         else:

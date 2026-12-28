@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
@@ -71,6 +72,20 @@ func rpcPromptReceipt(raw json.RawMessage, id string, steer bool) driver.Receipt
 }
 
 func rpcAbort() rpcCommand { return rpcSimple("abort") }
+
+func rpcClearQueue() rpcCommand { return rpcSimple("clear_queue") }
+
+// Only the correlated reply identifies what was actually withdrawn. A
+// queue_update event can be stale or include text already consumed by Pi.
+func clearedDraft(raw json.RawMessage) (string, error) {
+	var queue struct {
+		Steering, FollowUp draftField[[]string]
+	}
+	if json.Unmarshal(raw, &queue) != nil || queue.Steering.value == nil || queue.FollowUp.value == nil {
+		return "", driver.ErrDeliveryUnknown
+	}
+	return strings.Join(append(queue.Steering.value, queue.FollowUp.value...), "\n\n"), nil
+}
 
 func rpcCompact(instructions string) rpcCommand {
 	c := rpcSimple("compact")

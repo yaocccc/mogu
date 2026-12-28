@@ -52,6 +52,7 @@ import type {
   ProjectRenameParams,
   ProjectsResult,
   ReloadResult,
+  SessionAbortResult,
   SessionClosed,
   SessionCloseParams,
   SessionForked,
@@ -147,7 +148,7 @@ interface Calls {
   [Methods.OperationsGet]: [OperationRef, OperationStatus]
   [Methods.OperationsAcknowledge]: [OperationRef, OperationStatus]
 
-  [Methods.SessionAbort]: [SessionRef]
+  [Methods.SessionAbort]: [SessionRef, SessionAbortResult]
   [Methods.SessionCompact]: [CompactParams]
   [Methods.SessionModels]: [SessionRef, ModelsResult]
 

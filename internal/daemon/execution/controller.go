@@ -726,6 +726,17 @@ func (s *Session) StopChecked(ctx context.Context, check func() (StopTarget, err
 	return s.binding.Stop(ctx)
 }
 
+// RecoverPendingInput is called by the owner under its stop fence, after
+// StopChecked succeeds and before another submission can be admitted.
+func (s *Session) RecoverPendingInput(ctx context.Context, turnSeq uint64) (string, error) {
+	if _, ok := s.binding.(driver.InputRecoverer); !ok {
+		return "", nil
+	}
+	return callCapability(s, func(b driver.InputRecoverer) (string, error) {
+		return b.RecoverPendingInput(ctx, turnSeq)
+	})
+}
+
 // Close refuses further writes, cancels event forwarding even under
 // backpressure, and releases the slot only after native cleanup and all local
 // operations are complete. Stream EOF or a terminal turn alone is not proof

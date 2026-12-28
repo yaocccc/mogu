@@ -183,7 +183,7 @@ const (
 	MethodSessionItemChunk   = "session.itemChunk"   // SessionItemChunkParams -> SessionItemChunk
 	MethodSessionUnsubscribe = "session.unsubscribe" // SessionRef -> - (a client closing its tab)
 
-	MethodSessionAbort    = "session.abort"    // SessionRef -> -
+	MethodSessionAbort    = "session.abort"    // SessionRef -> SessionAbortResult
 	MethodSessionCompact  = "session.compact"  // CompactParams -> -
 	MethodSessionModels   = "session.models"   // SessionRef -> ModelsResult
 	MethodSessionCommands = "session.commands" // SessionRef -> CommandsResult
@@ -588,6 +588,12 @@ type SessionRef struct {
 	// applies to whatever is running.
 	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
 	Operation    string  `json:"operation,omitempty"`
+}
+
+// SessionAbortResult returns unprocessed text only to the stopping client.
+// It is a draft, not a new submission or a change to any delivery receipt.
+type SessionAbortResult struct {
+	Draft string `json:"draft,omitempty"`
 }
 
 type SessionHistoryParams struct {

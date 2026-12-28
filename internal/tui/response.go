@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -18,6 +19,21 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 	switch r.method {
 	case proto.MethodOperationsGet, proto.MethodSessionSubmit:
 		return m.operationReply(r, t, res)
+	case proto.MethodSessionAbort:
+		return receiveJSON(res, func(result proto.SessionAbortResult) tea.Cmd {
+			if t == nil || t.epoch != r.epoch {
+				return nil
+			}
+			draft := render.Clean(result.Draft)
+			if strings.TrimSpace(draft) == "" {
+				return nil
+			}
+			if current := t.editor.Value(); current != "" {
+				draft += "\n\n" + current
+			}
+			t.setDraft(draft)
+			return m.notifyDraft(t, levelInfo, m.tr("Unprocessed input restored to editor", "未处理的文字已放回输入框"))
+		})
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:

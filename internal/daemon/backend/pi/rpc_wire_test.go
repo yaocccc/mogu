@@ -10,6 +10,20 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestClearedDraft(t *testing.T) {
+	draft, err := clearedDraft([]byte(`{"steering":["one","two"],"followUp":["three"]}`))
+	require.NoError(t, err)
+	require.That(t, draft == "one\n\ntwo\n\nthree", draft)
+	for _, raw := range []string{
+		`{"steering":["one"]}`,
+		`{"steering":["one"],"followUp":null}`,
+		`{"steering":["one"],"followUp":[],"steering":[]}`,
+	} {
+		draft, err := clearedDraft([]byte(raw))
+		require.That(t, err == driver.ErrDeliveryUnknown && draft == "", raw, draft, err)
+	}
+}
+
 func TestUnexpectedOrConflictingDisposition(t *testing.T) {
 	for _, raw := range []string{
 		`{"disposition":"queued"}`,
