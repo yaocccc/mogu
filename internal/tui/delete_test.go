@@ -10,22 +10,77 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
+func openDelete(t *testing.T, m *Model, d *fakeDaemon, tg target) proto.SessionsDeleteParams {
+	t.Helper()
+	drain(t, m, m.askDelete(tg))
+	return nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDeletePreview)
+}
+
+func TestDeleteSingleDialog(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{
+		SubagentCount: 2, SubagentWorktreeCount: 1, DeleteSubagents: "group",
+	}, nil))
+	tg := target{logicalID: "id", file: "/session", title: "Parent", worktree: "/tree"}
+	preview := openDelete(t, m, d, tg)
+	require.That(t, preview == (proto.SessionsDeleteParams{LogicalID: "id"}), preview)
+	view := screen(m)
+	checks := strings.Index(view, "[ ] 删除工作树")
+	children := strings.Index(view, "[x] 删除所有子会话")
+	actions := strings.Index(view, "› 取消")
+	require.That(t, len(m.modals) == 1 && checks >= 0 && checks < children && children < actions, view)
+	require.That(t, strings.Contains(strings.Split(view[actions:], "\n")[0], "删除"), view)
+	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
+	got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
+	require.That(t, got.DeleteSubagents == "group" && got.RemoveWorktree == "" && m.top() == nil, got)
+}
+
+func TestDeletePreviewCancelledOrStale(t *testing.T) {
+	m, d := modelFixture(t)
+	tg := target{file: "/session"}
+	cmd := m.askDelete(tg)
+	press(t, m, key(tea.KeyEsc))
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
+	require.That(t, m.top() == nil, "late reply reopened deletion")
+	noQueuedRequest(t, d)
+
+	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
+		Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 1, DeleteSubagents: "changed",
+	}))
+	openDelete(t, m, d, tg)
+	press(t, m, key('y'))
+	got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
+	require.That(t, got == (proto.SessionsDeleteParams{File: tg.file}) && m.top() == nil, got)
+	require.That(t, strings.Contains(m.toast.text, "子会话已变化"), m.toast)
+	wantRefresh(t, d)
+}
+
+func TestDeletePreviewFailureDoesNotSendDelete(t *testing.T) {
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionsDeletePreview, fixedReply(nil, &proto.Error{Code: proto.CodeUnknownMethod, Message: "unknown method"}))
+	openDelete(t, m, d, target{file: "/session"})
+	require.That(t, m.top() == nil && strings.Contains(m.toast.text, "无法预览删除选项"), m.toast)
+	noQueuedRequest(t, d)
+}
+
 func TestDeleteImmediate(t *testing.T) {
 	m, d := modelFixture(t)
 	x := focusLive(t, m, d, "a")
 	x.snapshot.Meta.ProjectCwd = x.snapshot.Meta.Cwd
 	m.recent = []proto.SessionSummary{{LogicalID: x.logicalID, File: x.file}, {LogicalID: "b", File: x.file}}
-	m.askDelete(x.target())
+	openDelete(t, m, d, x.target())
 	press(t, m, key(tea.KeyEsc))
 	noQueuedRequest(t, d)
 
-	m.askDelete(x.target())
+	openDelete(t, m, d, x.target())
 	m.generation++
 	press(t, m, key('y'))
 	noQueuedRequest(t, d)
 	require.That(t, m.top() == nil && len(sessionEntries(m)) == 2, "stale confirmation affected sidebar")
 
-	m.askDelete(x.target())
+	openDelete(t, m, d, x.target())
 	cmd := m.update(key('y'))
 	if p := m.top(); p != nil {
 		t.Fatalf("confirmation left a popup instead of deleting immediately: %s", p.title)
@@ -39,26 +94,28 @@ func TestDeleteImmediate(t *testing.T) {
 func TestDeleteSubagentsConfirmation(t *testing.T) {
 	m, d := modelFixture(t)
 	tg := target{logicalID: "a", title: "Parent", deleteAll: "threads", archived: true, worktree: "/tree"}
+	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 2, DeleteSubagents: "group"}, nil))
+	// A conflict even after confirmation must refresh the list, not prompt twice.
 	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
 		Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 2, DeleteSubagents: "group",
 	}))
 	for _, confirm := range []bool{false, true} {
-		drain(t, m, m.remove(tg, "/tree"))
-		got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
-		want := proto.SessionsDeleteParams{ArchivedID: "a", DeleteAll: "threads", RemoveWorktree: "/tree"}
+		got := openDelete(t, m, d, tg)
+		want := proto.SessionsDeleteParams{ArchivedID: "a", DeleteAll: "threads"}
 		require.That(t, got == want, got)
-		mustContain(t, m, "Parent", "2 个子会话", "已归档", "子线程", "[x] 删除工作树")
+		mustContain(t, m, "Parent", "2 个子会话", "已归档", "子线程", "[ ] 删除工作树")
 		noQueuedRequest(t, d)
 		if !confirm {
 			press(t, m, key(tea.KeyEnter))
 			noQueuedRequest(t, d)
 			continue
 		}
-		press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(' '))
+		press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '))
+		mustContain(t, m, "[x] 删除工作树")
+		press(t, m, key(' '))
 		mustContain(t, m, "[x] 删除所有子会话", "[ ] 删除工作树")
 		require.That(t, m.top().warning == "", "history deletion must not warn about checkout removal")
 		press(t, m, key('y'))
-		want.RemoveWorktree = ""
 		want.DeleteSubagents = "group"
 		got = nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
 		require.That(t, got == want && m.top() == nil, got, "must not confirm twice")
@@ -73,7 +130,7 @@ func TestDeleteDelegatedSessionKeepsInheritedWorktree(t *testing.T) {
 	meta.ProjectCwd, meta.Cwd, meta.DelegatedBy = "/project", "/tree", "parent"
 	row := proto.SessionSummary{ProjectCwd: meta.ProjectCwd, Cwd: meta.Cwd, DelegatedBy: meta.DelegatedBy}
 	require.That(t, summaryTarget(row, "", "").worktree == "", "history offers inherited worktree")
-	m.askDelete(x.target())
+	openDelete(t, m, d, x.target())
 	require.That(t, !strings.Contains(screen(m), "删除工作树"), "live session offers inherited worktree")
 	press(t, m, key('y'))
 	got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
@@ -87,17 +144,15 @@ func TestDeleteParentWorktreeRequiresVisibleWarning(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
 	m.update(tea.WindowSizeMsg{Width: 48, Height: 15})
-	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
-		Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 2, DeleteSubagents: "group",
-	}))
-	drain(t, m, m.remove(target{logicalID: "a", title: strings.Repeat("long title ", 12), file: "/session", worktree: "/tree"}, "/tree"))
-	nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
+	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 2, DeleteSubagents: "group"}, nil))
+	openDelete(t, m, d, target{logicalID: "a", title: strings.Repeat("long title ", 12), file: "/session", worktree: "/tree"})
+	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '))
 	mustContain(t, m, "Shift+↑↓")
 	p := m.top()
 	require.That(t, !p.messageEnd && len(p.options) == 4)
-	press(t, m, key(tea.KeyUp), key(tea.KeyEnter), key('y'))
+	press(t, m, key(tea.KeyRight), key(tea.KeyEnter), key('y'))
 	g := m.lay.popup
-	drain(t, m, m.popupClick(p, g, g.x+2, g.y+g.optionY))
+	drain(t, m, m.popupClick(p, g, g.x+g.actionButtons[1].x, g.y+g.actionButtons[1].y))
 	noQueuedRequest(t, d)
 	require.That(t, m.top() == p)
 	for i := 0; !p.messageEnd && i < 40; i++ {
@@ -114,14 +169,15 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 	for _, parent := range []string{"", "/tree"} {
 		m, d := modelFixture(t)
 		m.setLanguage(i18n.English)
-		d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
-			Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 3, SubagentWorktreeCount: 2, DeleteSubagents: "group",
-		}))
-		drain(t, m, m.remove(target{logicalID: "a", file: "/session", worktree: parent}, parent))
-		want := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
+		d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 3, SubagentWorktreeCount: 2, DeleteSubagents: "group"}, nil))
+		want := openDelete(t, m, d, target{logicalID: "a", file: "/session", worktree: parent})
+		if parent != "" {
+			press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '), key(tea.KeyLeft))
+			want.RemoveWorktree = parent
+		}
 		mustContain(t, m, "› Cancel", "3 subagents", "2 subagent worktrees", "Uncommitted", "untracked files", "branches")
 		p := m.top()
-		press(t, m, key(tea.KeyDown), key(' '))
+		press(t, m, key(tea.KeyUp), key(' '))
 		mustNotContain(t, m, "2 subagent worktrees")
 		require.That(t, (p.warning != "") == (parent != ""), p.warning)
 		press(t, m, key(' '))
@@ -142,13 +198,10 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 
 func TestDeleteCheckboxStale(t *testing.T) {
 	m, d := modelFixture(t)
-	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
-		Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 1, SubagentWorktreeCount: 1, DeleteSubagents: "group",
-	}))
-	drain(t, m, m.remove(target{file: "/session"}, ""))
+	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 1, SubagentWorktreeCount: 1, DeleteSubagents: "group"}, nil))
+	openDelete(t, m, d, target{file: "/session"})
 	mustContain(t, m, "1 个子会话工作树", "未提交", "未跟踪", "保留 Git 分支")
-	nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	mustContain(t, m, "[ ] 删除所有子会话", "保留子会话历史")
 	m.generation++
 	press(t, m, key('y'))
@@ -156,20 +209,20 @@ func TestDeleteCheckboxStale(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestDeleteCheckboxRetry(t *testing.T) {
+func TestDeleteCheckboxSelection(t *testing.T) {
 	for _, initial := range []string{"", "/tree"} {
 		m, d := modelFixture(t)
 		tg := target{logicalID: "a", file: "/session", worktree: "/tree", title: "Parent"}
-		d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
-			Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 2, DeleteSubagents: "group",
-		}))
-		drain(t, m, m.remove(tg, initial))
-		want := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
+		d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 2, DeleteSubagents: "group"}, nil))
+		want := openDelete(t, m, d, tg)
+		if initial != "" {
+			press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '), key(tea.KeyLeft))
+		}
 		mustContain(t, m, "[x] 删除所有子会话", "Space", "2 个子会话")
-		press(t, m, key(tea.KeyDown), key(' '))
+		press(t, m, key(tea.KeyUp), key(' '))
 		mustContain(t, m, "[ ] 删除所有子会话", "保留子会话历史")
 		g := m.lay.popup
-		drain(t, m, m.popupClick(m.top(), g, g.x+2, g.y+g.optionY+3))
+		drain(t, m, m.popupClick(m.top(), g, g.x+2, g.y+g.optionY))
 		want.KeepSubagents = "group"
 		if initial == "" {
 			want.RemoveWorktree = tg.worktree
@@ -179,7 +232,9 @@ func TestDeleteCheckboxRetry(t *testing.T) {
 			mustContain(t, m, "[ ] 删除工作树")
 		}
 		noQueuedRequest(t, d)
-		press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+		g = m.lay.popup
+		action := g.actionButtons[1]
+		drain(t, m, m.popupClick(m.top(), g, g.x+action.x, g.y+action.y))
 		got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
 		require.That(t, got == want && m.top() == nil, got, want)
 	}
@@ -190,24 +245,24 @@ func TestDeleteWorktree(t *testing.T) {
 	x := focusLive(t, m, d, "a")
 	const cwd = "/project/树 1\x1b[31m"
 	x.snapshot.Meta.ProjectCwd, x.snapshot.Meta.Cwd = "/project", cwd
-	m.askDelete(x.target())
+	openDelete(t, m, d, x.target())
 	mustContain(t, m, "/project/树 1", "› 取消", "[ ] 删除工作树")
 	require.That(t, m.top().warning == "", "unchecked worktree warning")
-	require.That(t, !strings.Contains(m.top().message, "\x1b"), "unsanitized confirmation")
+	require.That(t, !strings.Contains(m.top().options[0].detail, "\x1b"), "unsanitized worktree path")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.top() == nil, "default should cancel")
 	noQueuedRequest(t, d)
-	m.askDelete(x.target())
+	openDelete(t, m, d, x.target())
 	screen(m)
-	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
 	got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
-	require.That(t, got == (proto.SessionsDeleteParams{File: "/sessions/a.jsonl"}), got)
+	require.That(t, got == (proto.SessionsDeleteParams{LogicalID: "a"}), got)
 
 	d.on(proto.MethodSessionsDelete, fixedReply(proto.SessionsDeleteResult{WorktreeRemoved: true}, nil))
-	m.askDelete(x.target())
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	openDelete(t, m, d, x.target())
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	mustContain(t, m, "[x] 删除工作树", "未提交", "未跟踪", "保留 Git 分支")
-	press(t, m, key(tea.KeyDown))
+	press(t, m, key(tea.KeyRight))
 	cmd := m.update(key(tea.KeyEnter))
 	x.snapshot.Meta.Cwd = "/changed"
 	drain(t, m, cmd)
@@ -224,10 +279,10 @@ func TestDeleteArchivedOpenTab(t *testing.T) {
 	// Another client archived the session while this tab stayed open.
 	m.openedLive = true
 	drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: x.session, LogicalID: x.logicalID, Hidden: true}}))
-	m.askDelete(x.target())
-	press(t, m, key(tea.KeyDown), key(' '))
+	openDelete(t, m, d, x.target())
+	press(t, m, key(tea.KeyUp), key(' '))
 	mustContain(t, m, "[x] 删除工作树")
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
 	got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
 	require.That(t, got == (proto.SessionsDeleteParams{ArchivedID: "a", RemoveWorktree: "/tree"}), got)
 }
@@ -241,14 +296,16 @@ func TestDeleteArchivedWorktree(t *testing.T) {
 	wantPages(t, d, proto.SessionsListParams{Hidden: true})
 	p := m.top()
 	press(t, m, key(tea.KeyDelete))
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
 	mustContain(t, m, row.Cwd, "subthreads", "[ ] Delete worktree")
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
 	press(t, m, key(tea.KeyEsc))
 	require.That(t, m.top() == p, "cancel lost archived picker")
 	noQueuedRequest(t, d)
-	press(t, m, key(tea.KeyDelete), key(tea.KeyDown), key(' '))
+	press(t, m, key(tea.KeyDelete), key(tea.KeyUp), key(' '))
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
 	mustContain(t, m, "[x] Delete worktree", "Uncommitted", "untracked files", "branch")
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
 	got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
 	want := proto.SessionsDeleteParams{ArchivedID: row.LogicalID, DeleteAll: row.DeleteAll, RemoveWorktree: row.Cwd}
 	require.That(t, got == want && m.top() == p && m.toast.level == levelWarning, got, m.toast)

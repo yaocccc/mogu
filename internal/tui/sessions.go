@@ -407,13 +407,19 @@ func (m *Model) rename(tg target, name string) tea.Cmd {
 	return m.warn(m.tr("This session is not saved yet; it cannot be renamed", "该会话尚未保存，暂不能重命名"))
 }
 
-func (m *Model) remove(tg target, worktree string) tea.Cmd {
-	params := proto.SessionsDeleteParams{RemoveWorktree: worktree}
+func (tg target) confirmedSubagents() bool {
+	return tg.deleteParams != nil && (tg.deleteParams.DeleteSubagents != "" || tg.deleteParams.KeepSubagents != "")
+}
+
+// The preview and mutation must address the same session, even if a worktree
+// checkbox changes. Never send a delete request to discover the options.
+func (m *Model) previewDelete(tg target, title, message string) tea.Cmd {
+	var params proto.SessionsDeleteParams
 	switch {
 	case tg.archived:
 		// A concurrent restore must never turn this into a normal deletion.
 		params.ArchivedID, params.DeleteAll = tg.logicalID, tg.deleteAll
-	case tg.logicalID != "" && (tg.deleteAll != "" || worktree != "" || tg.file == "" && tg.nativeDelete):
+	case tg.logicalID != "" && (tg.deleteAll != "" || tg.worktree != "" || tg.file == "" && tg.nativeDelete):
 		// A path alone could identify a different session by the time deletion runs.
 		params.LogicalID, params.DeleteAll = tg.logicalID, tg.deleteAll
 	case tg.file != "":
@@ -421,6 +427,16 @@ func (m *Model) remove(tg target, worktree string) tea.Cmd {
 	default:
 		return m.warn(m.tr("This session is not saved yet, so there is no history to delete", "该会话尚未保存到磁盘，无可删除的历史"))
 	}
+	if m.conn == nil {
+		return m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
+	}
+	tg.deleteParams = &params
+	p := m.push(newPopup(kindText, title))
+	p.tag, p.message = "deleteOptions", m.tr("Checking deletion options…", "正在查询删除选项…")
+	return m.call(request{method: proto.MethodSessionsDeletePreview, deletion: &tg, deletePreview: p, draft: message}, params)
+}
+
+func (m *Model) remove(tg target, params proto.SessionsDeleteParams) tea.Cmd {
 	tg.deleteParams = &params
 	r := request{method: proto.MethodSessionsDelete, logicalID: tg.logicalID, cwd: params.RemoveWorktree, deletion: &tg}
 	if tg.archived {
@@ -431,60 +447,41 @@ func (m *Model) remove(tg target, worktree string) tea.Cmd {
 	return m.call(r, params)
 }
 
-func (tg target) confirmedSubagents() bool {
-	return tg.deleteParams != nil && (tg.deleteParams.DeleteSubagents != "" || tg.deleteParams.KeepSubagents != "")
-}
-
-func (m *Model) confirmSubagents(r request, e *proto.Error) tea.Cmd {
-	tg := *r.deletion
-	name := line(cmp.Or(tg.title, baseName(tg.file), tg.logicalID))
-	message := fmt.Sprintf(m.tr("Permanently delete the history of “%s”?", "永久删除「%s」的全部历史？"), name)
-	m.deleteOptions(tg, m.tr("Delete session", "删除会话"), message, r.cwd, e, func(worktree string, children bool) tea.Cmd {
-		// Changing the parent checkbox must not change the original selector.
-		params := *tg.deleteParams
-		params.RemoveWorktree = worktree
-		if children {
-			params.DeleteSubagents = e.DeleteSubagents
-		} else {
-			params.KeepSubagents = e.DeleteSubagents
-		}
-		tg.deleteParams = &params
-		r.cwd, r.deletion = worktree, &tg
-		return m.call(r, params)
-	})
-	return nil
-}
-
-func (m *Model) deleteOptions(tg target, title, message, worktree string, group *proto.Error, submit func(string, bool) tea.Cmd) {
+func (m *Model) deleteOptions(p *popup, tg target, message string, group proto.SessionsDeletePreviewResult) {
 	gen := m.generation
-	children := group != nil
-	parent := tg.worktree != "" && worktree == tg.worktree
-	p := m.confirmRemoval("deleteOptions", title, message, func(m *Model) tea.Cmd {
-		if gen != m.generation {
+	children, parent := group.SubagentCount > 0, false
+	p.kind = kindConfirm
+	p.choose = func(m *Model, o option) tea.Cmd {
+		if gen != m.generation || o.value != "yes" {
 			return nil
 		}
-		return submit(render.Variant(parent, tg.worktree, ""), children)
-	})
-	p.help = m.tr("Space toggle · ", "Space 切换 · ") + m.popupConfirmKey() + m.tr(" select · ", " 选择 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
+		params := *tg.deleteParams
+		if parent {
+			params.RemoveWorktree = tg.worktree
+		}
+		if children {
+			params.DeleteSubagents = group.DeleteSubagents
+		} else {
+			params.KeepSubagents = group.DeleteSubagents
+		}
+		return m.remove(tg, params)
+	}
 	refresh := func() {
 		p.message, p.warning = message, ""
-		p.options = p.options[:2]
-		check := func(label string, checked bool, value string) {
-			p.options = append(p.options, option{label: render.Variant(checked, "[x] ", "[ ] ") + label, value: value})
-		}
-		if group != nil {
-			n := group.SubagentCount
-			count := m.tr(fmt.Sprintf("%d %s", n, render.Variant(n == 1, "subagent", "subagents")), fmt.Sprintf("%d 个子会话", n))
-			check(m.tr("Delete all subagents", "删除所有子会话")+" ("+count+")", children, "children")
-			if children {
-				p.message += m.tr("\nIncludes archived history and all native subthreads.", "\n包括已归档的子会话和全部原生子线程。")
-			} else {
-				p.message += m.tr("\nKeep subagent history.", "\n保留子会话历史。")
-			}
+		p.options = p.options[:0]
+		check := func(label, detail string, checked bool, value string) {
+			p.options = append(p.options, option{label: render.Variant(checked, "[x] ", "[ ] ") + label, detail: detail, value: value})
 		}
 		if tg.worktree != "" {
-			check(m.tr("Delete worktree", "删除工作树"), parent, "parent")
-			p.message += m.tr("\nThis session’s worktree: ", "\n所选会话的工作树：") + line(tg.worktree)
+			check(m.tr("Delete worktree", "删除工作树"), line(tg.worktree), parent, "parent")
+		}
+		if n := group.SubagentCount; n > 0 {
+			count := m.tr(fmt.Sprintf("%d %s", n, render.Variant(n == 1, "subagent", "subagents")), fmt.Sprintf("%d 个子会话", n))
+			detail := m.tr("Keep subagent history.", "保留子会话历史")
+			if children {
+				detail = m.tr("Includes archived history and all native subthreads.", "含已归档会话和原生子线程")
+			}
+			check(m.tr("Delete all subagents", "删除所有子会话")+" ("+count+")", detail, children, "children")
 		}
 		if children && group.SubagentWorktreeCount > 0 {
 			n := group.SubagentWorktreeCount
@@ -495,7 +492,9 @@ func (m *Model) deleteOptions(tg target, title, message, worktree string, group 
 		} else if parent {
 			p.warning = m.tr("Uncommitted changes and untracked files in this worktree will be lost. The Git branch stays.", "删除工作树会丢失未提交的修改和未跟踪文件，保留 Git 分支。")
 		}
-		p.options[0].disabled = p.warning != ""
+		p.options = append(p.options,
+			option{label: m.tr("Cancel", "取消"), value: "no"},
+			option{label: m.tr("Delete", "删除"), value: "yes", disabled: p.warning != ""})
 		p.messageTop = 0
 	}
 	p.toggle = func(value string) bool {
@@ -511,6 +510,7 @@ func (m *Model) deleteOptions(tg target, title, message, worktree string, group 
 		return true
 	}
 	refresh()
+	p.selectValue("no")
 }
 
 func (m *Model) askRename(tg target) tea.Cmd {
@@ -558,32 +558,17 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 	if t := m.byLogical(tg.logicalID); t != nil {
 		tg.tabID = t.id
 	}
-	title := m.tr("Delete session", "删除会话")
-	message := m.tr("Permanently delete the history of \"%s\"?", "永久删除「%s」的历史记录？")
+	title := m.tr("Delete session?", "删除会话？")
+	message := m.tr("Permanently delete the history of “%s”.", "永久删除「%s」的历史记录。")
 	if tg.logicalID != "" && tg.deleteAll != "" {
-		title = m.tr("Delete all session history", "删除全部会话历史")
-		message = m.tr("Permanently delete all native histories for “%s”, including all spawned subthreads?", "永久删除「%s」的全部原生会话及派生的所有子线程？")
+		title = m.tr("Delete all session history?", "删除全部会话历史？")
+		message = m.tr("Permanently delete all native histories for “%s”, including all spawned subthreads.", "永久删除「%s」的全部原生会话及派生的所有子线程。")
 	} else if tg.file == "" && !tg.nativeDelete && tg.logicalID != "" {
 		return m.askArchive(tg)
-	} else if tg.file == "" && tg.logicalID == "" {
-		return m.remove(tg, "")
 	}
 	message = fmt.Sprintf(message, line(cmp.Or(tg.title, baseName(tg.file)))) +
 		m.tr(" This cannot be undone.", "此操作不可撤销。")
-	if tg.worktree == "" {
-		gen := m.generation
-		m.confirm("", title, message, func(m *Model) tea.Cmd {
-			if gen != m.generation {
-				return nil
-			}
-			return m.remove(tg, "")
-		})
-	} else {
-		m.deleteOptions(tg, title, message, "", nil, func(worktree string, _ bool) tea.Cmd {
-			return m.remove(tg, worktree)
-		})
-	}
-	return nil
+	return m.previewDelete(tg, title, message)
 }
 
 // closedByDaemon drops a tab whose handle is gone for good (deleted, or an

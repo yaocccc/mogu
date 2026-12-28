@@ -812,7 +812,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		if errors.Is(err, sql.ErrNoRows) {
 			err = problem(proto.CodeNotFound, "unknown logical session")
 		}
-	case proto.MethodSessionOpen, proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete:
+	case proto.MethodSessionOpen, proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete, proto.MethodSessionsDeletePreview:
 		s.changeSession(p, f)
 		return
 	case proto.MethodFSDirs:

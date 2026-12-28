@@ -25,6 +25,7 @@ export const Methods = {
   SessionsDirs: 'sessions.dirs',
   SessionsRename: 'sessions.rename',
   SessionsDelete: 'sessions.delete',
+  SessionsDeletePreview: 'sessions.deletePreview',
   ProjectsList: 'projects.list',
   ProjectsAdd: 'projects.add',
   ProjectsUse: 'projects.use',
@@ -646,6 +647,12 @@ export interface SessionsDeleteParams {
 export interface SessionsDeleteResult {
   worktreeRemoved: boolean
   subagentWorktreesIncomplete?: boolean
+}
+
+export interface SessionsDeletePreviewResult {
+  deleteSubagents?: string
+  subagentCount?: number
+  subagentWorktreeCount?: number
 }
 
 export interface FSDirsParams {

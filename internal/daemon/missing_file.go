@@ -10,34 +10,49 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// A delete may resolve a vanished alias. Never pass this
-// result to a file mutation, even if a file reappears during confirmation.
-func (s *Server) deleteMissingFile(ctx context.Context, v proto.SessionsDeleteParams) (any, error) {
+func (s *Server) resolveMissingFileSession(ctx context.Context, v proto.SessionsDeleteParams) (catalog.Session, error) {
 	file, id := v.File, v.LogicalID
-	byFile := id == ""
-	if byFile {
+	if id == "" {
 		i, d, ok := s.primaryFileInstance()
 		if !ok {
-			return nil, logicalUnavailable("not_primary_store")
+			return catalog.Session{}, logicalUnavailable("not_primary_store")
 		}
 		ns := d.Namespace()
 		rel, err := filepath.Rel(ns, file)
 		if err != nil || !filepath.IsLocal(rel) || rel == "." {
-			return nil, logicalUnavailable("unverified_identity")
+			return catalog.Session{}, logicalUnavailable("unverified_identity")
 		}
 		id, err = s.index.MissingFileOwner(ctx, i.ID, i.Kind, ns, rel)
 		if err != nil {
-			return nil, logicalUnavailable("unverified_identity")
+			return catalog.Session{}, logicalUnavailable("unverified_identity")
 		}
 	}
 	sess, err := s.index.GetSession(ctx, id)
 	if err != nil || sess.Hidden {
-		return nil, logicalUnavailable("delete_changed")
+		return catalog.Session{}, logicalUnavailable("delete_changed")
 	}
 	if !sess.Native.Present() || s.primaryFilePath(sess.Native) != file {
-		return nil, logicalUnavailable("unverified_identity")
+		return catalog.Session{}, logicalUnavailable("unverified_identity")
+	}
+	return sess, nil
+}
+
+// A delete may resolve a vanished alias. Never pass this
+// result to a file mutation, even if a file reappears during confirmation.
+func (s *Server) deleteMissingFile(ctx context.Context, v proto.SessionsDeleteParams) (any, error) {
+	sess, err := s.resolveMissingFileSession(ctx, v)
+	if err != nil {
+		return nil, err
 	}
 	return s.deleteSession(ctx, v, sess, nil, true)
+}
+
+func (s *Server) previewMissingFile(ctx context.Context, v proto.SessionsDeleteParams) (proto.SessionsDeletePreviewResult, error) {
+	sess, err := s.resolveMissingFileSession(ctx, v)
+	if err != nil {
+		return proto.SessionsDeletePreviewResult{}, err
+	}
+	return s.previewDeleteSession(ctx, v, sess, true)
 }
 
 func (s *Server) missingFileOwner(ctx context.Context, m catalog.NativeRef) nativeFileStore {

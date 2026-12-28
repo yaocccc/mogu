@@ -67,6 +67,51 @@ func (s *Server) deletionGroup(ctx context.Context, parent catalog.Session, v pr
 	return group, hex.EncodeToString(s.index.Digest(marshal(selection))), nil
 }
 
+func countSubagentWorktrees(children []*sessionDeletion) int {
+	trees := 0
+	for _, child := range children {
+		if child.worktree != "" {
+			trees++
+		}
+	}
+	return trees
+}
+
+func (s *Server) previewDeleteSession(ctx context.Context, v proto.SessionsDeleteParams, parent catalog.Session, missingOnly bool) (proto.SessionsDeletePreviewResult, error) {
+	current, err := s.index.GetSession(ctx, parent.ID)
+	if err != nil {
+		return proto.SessionsDeletePreviewResult{}, err
+	}
+	if current.Hidden != parent.Hidden || current.Native != parent.Native {
+		return proto.SessionsDeletePreviewResult{}, logicalUnavailable("delete_changed")
+	}
+	if v.ArchivedID != "" && !current.Hidden {
+		return proto.SessionsDeletePreviewResult{}, logicalUnavailable("delete_changed")
+	}
+	group, token, err := s.deletionGroup(ctx, current, v)
+	if err != nil {
+		return proto.SessionsDeletePreviewResult{}, err
+	}
+	n := len(group) - 1
+	target := group[n]
+	if missingOnly && !target.missing {
+		return proto.SessionsDeletePreviewResult{}, logicalUnavailable("unverified_identity")
+	}
+	// Planning only captures the selection and sets callbacks. A preview
+	// never invokes them or acquires a writer.
+	if err := s.planDeletion(ctx, target, v, nil); err != nil {
+		return proto.SessionsDeletePreviewResult{}, err
+	}
+	if n == 0 {
+		return proto.SessionsDeletePreviewResult{}, nil
+	}
+	return proto.SessionsDeletePreviewResult{
+		DeleteSubagents:       token,
+		SubagentCount:         n,
+		SubagentWorktreeCount: countSubagentWorktrees(group[:n]),
+	}, nil
+}
+
 func (s *Server) planDeletion(ctx context.Context, p *sessionDeletion, v proto.SessionsDeleteParams, identity *session.MutationIdentity) error {
 	if !p.Native.Present() {
 		return logicalUnavailable("identity_pending")
@@ -138,16 +183,10 @@ func (s *Server) deleteSession(ctx context.Context, v proto.SessionsDeleteParams
 		return s.finishSessionDelete(v.RemoveWorktree, target, nil), nil
 	}
 	if v.DeleteSubagents == "" {
-		trees := 0
-		for _, child := range group[:n] {
-			if child.worktree != "" {
-				trees++
-			}
-		}
 		return nil, &proto.Error{
 			Code: proto.CodeConflict, Reason: "confirm_subagents",
 			Message:         "Choose whether to also delete all subagents, their native histories and their exclusive worktrees.",
-			DeleteSubagents: token, SubagentCount: n, SubagentWorktreeCount: trees,
+			DeleteSubagents: token, SubagentCount: n, SubagentWorktreeCount: countSubagentWorktrees(group[:n]),
 		}
 	}
 	// Delegation is one level deep. Always reserve the parent first, then

@@ -109,6 +109,7 @@ func TestRecentTooltipActionsStayAligned(t *testing.T) {
 		move(m, del.x, del.y)
 		drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: del.x, Y: del.y}))
 		mustContain(t, m, lang.Text("Delete session", "删除会话"))
+		expect(t, d, proto.MethodSessionsDeletePreview, nil)
 		noQueuedRequest(t, d)
 	}
 }
@@ -222,6 +223,9 @@ func TestArchivedPickerActions(t *testing.T) {
 				press(t, m, key('r', tea.ModCtrl))
 			}
 			if tc.remove {
+				if tc.file != "" || tc.hint != "" {
+					expect(t, d, proto.MethodSessionsDeletePreview, nil)
+				}
 				noQueuedRequest(t, d)
 				if tc.file == "" && tc.hint == "" {
 					mustContain(t, m, "不支持永久删除")
@@ -273,6 +277,7 @@ func TestArchivedPickerNoSelectionOrStaleConfirmation(t *testing.T) {
 	noQueuedRequest(t, d)
 	m.resumeReady(request{version: p.version}, proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "a", NativeDelete: true}}})
 	press(t, m, key(tea.KeyDelete))
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
 	mustContain(t, m, "永久删除")
 	m.generation++
 	press(t, m, key('y'))

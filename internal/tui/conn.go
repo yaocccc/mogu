@@ -49,6 +49,7 @@ type request struct {
 	model                    string // selected route
 	step                     int
 	deletion                 *target
+	deletePreview            *popup
 }
 
 // step holds a submission and its response context.

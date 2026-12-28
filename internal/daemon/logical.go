@@ -64,62 +64,52 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				s.changed()
 			}
 		}
-	case proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsDelete:
+	case proto.MethodSessionsDeletePreview, proto.MethodSessionsDelete:
 		var v proto.SessionsDeleteParams
 		if err = decode(f.Params, &v); err != nil {
 			break
 		}
-		archived := f.Method == proto.MethodSessionsDelete && v.ArchivedID != ""
-		if archived {
-			if v.LogicalID != "" || v.File != "" || v.Force {
-				err = problem(proto.CodeBadRequest, "archivedId cannot be combined with logicalId, file or force")
-				break
-			}
-			v.LogicalID = v.ArchivedID
-		}
-		if f.Method == proto.MethodSessionsDelete && v.DeleteAll != "" && (v.LogicalID == "" || v.File != "") {
-			err = problem(proto.CodeBadRequest, "deleteAll requires logicalId only")
+		sess, e := s.resolveDeleteSelector(p.ctx, &v)
+		if e != nil {
+			err = e
 			break
 		}
-		if f.Method == proto.MethodSessionsDelete && v.LogicalID == "" {
+		if f.Method == proto.MethodSessionsDeletePreview {
+			if v.File != "" {
+				result, err = s.previewDeleteFile(p.ctx, v)
+			} else {
+				result, err = s.previewDeleteSession(p.ctx, v, sess, false)
+			}
+			break
+		}
+		if v.File != "" {
 			s.deleteFile(p, f.ID, v)
 			return
+		}
+		result, err = s.deleteSession(p.ctx, v, sess, nil, false)
+		if err == nil {
+			s.publishLogicalEdit(v.LogicalID, f.Method)
+			s.changed()
+		}
+	case proto.MethodSessionsHide, proto.MethodSessionsRestore:
+		var v proto.SessionsDeleteParams
+		if err = decode(f.Params, &v); err != nil {
+			break
 		}
 		if v.LogicalID == "" || v.File != "" {
 			err = problem(proto.CodeBadRequest, "provide logicalId only")
 			break
 		}
-		sess, e := s.boundSession(p.ctx, v.LogicalID)
+		if _, err = s.boundSession(p.ctx, v.LogicalID); err != nil {
+			break
+		}
+		release, e := s.reserveLogicalOpen(p.ctx, v.LogicalID)
 		if e != nil {
 			err = e
 			break
 		}
-		row, ref := sess.Logical, sess.Native
-		if f.Method == proto.MethodSessionsDelete {
-			if archived && !row.Hidden {
-				err = logicalUnavailable("delete_changed")
-				if v.DeleteSubagents != "" || v.KeepSubagents != "" {
-					err = subagentsChanged()
-				}
-				break
-			}
-			if v.DeleteAll == "" && backend.IndexPolicy(ref.Key.Kind).NativeMutation {
-				if file := s.primaryFilePath(ref); file != "" && !row.Hidden {
-					v.File = file
-					s.deleteFile(p, f.ID, v)
-					return
-				}
-			}
-			result, err = s.deleteSession(p.ctx, v, sess, nil, false)
-		} else {
-			release, e := s.reserveLogicalOpen(p.ctx, v.LogicalID)
-			if e != nil {
-				err = e
-				break
-			}
-			defer release()
-			err = s.index.Hide(p.ctx, v.LogicalID, f.Method == proto.MethodSessionsHide)
-		}
+		defer release()
+		err = s.index.Hide(p.ctx, v.LogicalID, f.Method == proto.MethodSessionsHide)
 		if err == nil {
 			s.publishLogicalEdit(v.LogicalID, f.Method)
 			s.changed()
@@ -129,6 +119,43 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 		err = problem(proto.CodeNotFound, "unknown logical session")
 	}
 	p.reply(f.ID, result, err)
+}
+
+// Normalize the same address for preview and deletion. The group token
+// binds this resolved selector, not the user's checkbox choices.
+func (s *Server) resolveDeleteSelector(ctx context.Context, v *proto.SessionsDeleteParams) (catalog.Session, error) {
+	if v.ArchivedID != "" {
+		if v.LogicalID != "" || v.File != "" || v.Force {
+			return catalog.Session{}, problem(proto.CodeBadRequest, "archivedId cannot be combined with logicalId, file or force")
+		}
+		v.LogicalID = v.ArchivedID
+	}
+	if v.DeleteAll != "" && (v.LogicalID == "" || v.File != "") {
+		return catalog.Session{}, problem(proto.CodeBadRequest, "deleteAll requires logicalId only")
+	}
+	if v.LogicalID == "" {
+		if v.File == "" {
+			return catalog.Session{}, problem(proto.CodeBadRequest, "provide a session to delete")
+		}
+		return catalog.Session{}, nil
+	}
+	if v.File != "" {
+		return catalog.Session{}, problem(proto.CodeBadRequest, "provide logicalId only")
+	}
+	sess, err := s.boundSession(ctx, v.LogicalID)
+	if err != nil {
+		return catalog.Session{}, err
+	}
+	if v.ArchivedID != "" && !sess.Hidden {
+		if v.DeleteSubagents != "" || v.KeepSubagents != "" {
+			return catalog.Session{}, subagentsChanged()
+		}
+		return catalog.Session{}, logicalUnavailable("delete_changed")
+	}
+	if !sess.Hidden && v.DeleteAll == "" && backend.IndexPolicy(sess.Native.Key.Kind).NativeMutation {
+		v.File = s.primaryFilePath(sess.Native)
+	}
+	return sess, nil
 }
 
 // boundSession loads a persistent session that already has an attached native

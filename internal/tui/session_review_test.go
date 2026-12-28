@@ -33,6 +33,9 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 			}
 			p := openProjectResume(t, m, d)
 			press(t, m, key('d', tea.ModCtrl))
+			if row.NativeDelete || row.DeleteAll != "" {
+				expect(t, d, proto.MethodSessionsDeletePreview, nil)
+			}
 			noQueuedRequest(t, d)
 			switch {
 			case row.NativeDelete:

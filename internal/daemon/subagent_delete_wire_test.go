@@ -336,3 +336,180 @@ func TestDeleteSubagentsBusy(t *testing.T) {
 	require.That(t, failure != nil && failure.Reason == "writer_busy", failure)
 	require.That(t, len(discoveryList(e.w).Sessions) == 3)
 }
+
+func TestDeletePreviewNoChildren(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent)
+	// Also create a Codex child so we can verify DeleteAll validation on a leaf session.
+	op, h, dialog := e.start(t, "review")
+	edgeAnswer(e.w, h, dialog)
+	e.await(t, op.OperationID, "completed")
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+	e.await(t, "initial", "failed")
+
+	var childRow proto.SessionSummary
+	for _, row := range discoveryList(e.w).Sessions {
+		if row.LogicalID == op.LogicalID {
+			childRow = row
+		}
+	}
+	require.That(t, childRow.LogicalID != "" && childRow.DeleteAll != "", childRow)
+
+	// Leaf Codex session: DeleteAll is validated, no native deletion occurs, empty preview returned.
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{LogicalID: childRow.LogicalID})
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{LogicalID: childRow.LogicalID, DeleteAll: "stale"})
+	var raw json.RawMessage
+	e.w.call(proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{LogicalID: childRow.LogicalID, DeleteAll: childRow.DeleteAll}, &raw)
+	require.That(t, string(raw) == "{}", string(raw))
+	require.That(t, e.cxCount(t, "thread/delete") == 0)
+
+	// Delete the child so parent now has zero direct subagents.
+	e.w.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: childRow.LogicalID, DeleteAll: childRow.DeleteAll}, nil)
+	require.That(t, e.cxCount(t, "thread/delete") == 1)
+
+	for _, params := range []proto.SessionsDeleteParams{
+		{LogicalID: parent.LogicalID},
+		{File: parent.File},
+	} {
+		raw = nil
+		e.w.call(proto.MethodSessionsDeletePreview, params, &raw)
+		require.That(t, string(raw) == "{}", string(raw))
+		_, err := os.Stat(parent.File)
+		require.NoError(t, err)
+		require.That(t, len(discoveryList(e.w).Sessions) == 1)
+	}
+
+	// Archived selector on visible session must refuse without mutating.
+	failure := e.w.wait(e.w.send(proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{ArchivedID: parent.LogicalID}), nil)
+	require.That(t, failure != nil && failure.Code == proto.CodeUnavailable && failure.Reason == "delete_changed", failure)
+
+	// Hide parent, then preview via ArchivedID: empty result and still present.
+	e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: parent.LogicalID}, nil)
+	raw = nil
+	e.w.call(proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{ArchivedID: parent.LogicalID}, &raw)
+	require.That(t, string(raw) == "{}", string(raw))
+	_, err := os.Stat(parent.File)
+	require.NoError(t, err)
+	hidden := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true})
+	require.That(t, len(hidden.Sessions) == 1 && hidden.Sessions[0].LogicalID == parent.LogicalID, hidden)
+
+	// Invalid selector combinations match sessions.delete validation.
+	e.w.fails(proto.CodeBadRequest, proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{ArchivedID: parent.LogicalID, LogicalID: parent.LogicalID})
+	e.w.fails(proto.CodeBadRequest, proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{DeleteAll: "tok", File: parent.File})
+}
+
+func TestDeletePreviewSelectorsAndToken(t *testing.T) {
+	for _, selector := range []string{"logical", "file", "archived", "keep", "worktree", "missing_file"} {
+		t.Run(selector, func(t *testing.T) {
+			var (
+				e      delegateControl
+				parent proto.SessionMeta
+				child  proto.OperationStatus
+				childM proto.SessionInfo
+			)
+			if selector == "worktree" {
+				repo := worktreeRepo(t)
+				e = newDelegateParent(t, false, repo)
+				parent = e.awaitPublished(t, e.parent)
+				child = e.dispatch(t, "create_subagent", map[string]any{"profile": "worker", "title": "Worker", "prompt": "done", "worktree": true})
+				e.await(t, child.OperationID, "completed")
+				childM = callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: child.LogicalID}).Session
+				e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+				e.await(t, "initial", "failed")
+			} else {
+				e, parent, child = idleDeletionPair(t)
+			}
+
+			var params proto.SessionsDeleteParams
+			switch selector {
+			case "logical", "keep", "worktree":
+				params = proto.SessionsDeleteParams{LogicalID: parent.LogicalID}
+			case "file":
+				params = proto.SessionsDeleteParams{File: parent.File}
+			case "archived":
+				e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: parent.LogicalID}, nil)
+				params = proto.SessionsDeleteParams{ArchivedID: parent.LogicalID}
+			case "missing_file":
+				e.stop()
+				require.NoError(t, os.Remove(parent.File))
+				restartEdge(t, &e.edgeFixture)
+				scanMissingPi(t, e.w, parent.LogicalID)
+				params = proto.SessionsDeleteParams{File: parent.File}
+			}
+
+			preview := callResult[proto.SessionsDeletePreviewResult](e.w, proto.MethodSessionsDeletePreview, params)
+			wantTrees := 0
+			if selector == "worktree" {
+				wantTrees = 1
+			}
+			require.That(t, preview.SubagentCount == 1 && preview.SubagentWorktreeCount == wantTrees && preview.DeleteSubagents != "", preview)
+
+			// Verify preview was strictly read-only: nothing deleted on disk or in catalog.
+			if selector != "missing_file" {
+				_, err := os.Stat(parent.File)
+				require.NoError(t, err)
+			}
+			if selector == "worktree" {
+				_, err := os.Stat(childM.File)
+				require.NoError(t, err)
+				_, err = os.Stat(childM.Cwd)
+				require.NoError(t, err)
+			}
+			if selector == "archived" {
+				hidden := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true})
+				require.That(t, len(hidden.Sessions) == 1 && hidden.Sessions[0].LogicalID == parent.LogicalID, hidden)
+				require.That(t, len(discoveryList(e.w).Sessions) == 1)
+			} else {
+				require.That(t, len(discoveryList(e.w).Sessions) == 2)
+			}
+
+			// The preview token must be directly accepted by sessions.delete.
+			del := params
+			if selector == "keep" {
+				del.KeepSubagents = preview.DeleteSubagents
+			} else {
+				del.DeleteSubagents = preview.DeleteSubagents
+			}
+			e.w.call(proto.MethodSessionsDelete, del, nil)
+
+			if selector == "keep" {
+				requireMemberDeleted(t, parent.File)
+				remaining := discoveryList(e.w).Sessions
+				require.That(t, len(remaining) == 1 && remaining[0].LogicalID == child.LogicalID, remaining)
+			} else {
+				if selector != "missing_file" {
+					requireMemberDeleted(t, parent.File)
+				}
+				if selector == "worktree" {
+					requireMemberDeleted(t, childM.File)
+					requireMemberDeleted(t, childM.Cwd)
+				}
+				requirePiGone(t, e.w, child.LogicalID)
+				requirePiGone(t, e.w, parent.LogicalID)
+			}
+		})
+	}
+}
+
+func TestDeletePreviewEmptyThenChildAddedConflicts(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent)
+
+	// Preview while parent is active and has zero children: succeeds read-only.
+	preview := callResult[proto.SessionsDeletePreviewResult](e.w, proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{LogicalID: parent.LogicalID})
+	require.That(t, preview == (proto.SessionsDeletePreviewResult{}), preview)
+
+	// A child is added after the empty preview.
+	child := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
+	e.await(t, child.OperationID, "completed")
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+	e.await(t, "initial", "failed")
+
+	// Normal sessions.delete without a subagent token must safely refuse with confirm_subagents.
+	failure := e.w.wait(e.w.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}), nil)
+	require.That(t, failure != nil && failure.Code == proto.CodeConflict && failure.Reason == "confirm_subagents" &&
+		failure.SubagentCount == 1 && failure.DeleteSubagents != "", failure)
+	_, err := os.Stat(parent.File)
+	require.NoError(t, err)
+	require.That(t, len(discoveryList(e.w).Sessions) == 2)
+}

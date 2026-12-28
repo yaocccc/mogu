@@ -307,6 +307,7 @@ func TestResumeRenameDelete(t *testing.T) {
 	// Deletion never offers to stop a writer. The user must do that separately.
 	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "running"}))
 	press(t, m, key(tea.KeyDown), key(tea.KeyDelete))
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
 	mustContain(t, m, "删除会话", "Elsewhere")
 	press(t, m, key('y'))
 	var dp proto.SessionsDeleteParams
@@ -346,7 +347,8 @@ func TestDeleteLogicalRefusal(t *testing.T) {
 				reason := render.Variant(action == "other", "unverified_identity", "logical_session_required")
 				return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: reason}
 			})
-			drain(t, m, m.remove(target{file: "/history", logicalID: id}, ""))
+			openDelete(t, m, d, target{file: "/history", logicalID: id})
+			press(t, m, key('y'))
 			f := req(t, d)
 			require.That(t, f.Method == proto.MethodSessionsDelete, f.Method)
 			if action == "noID" {
@@ -400,10 +402,12 @@ func TestRenameAndDeleteCurrentSession(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.File = "/sessions/a.jsonl" })
 	typeText(t, m, "/delete")
 	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
 	press(t, m, key('n'))
 	noQueuedRequest(t, d)
 	typeText(t, m, "/delete")
 	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodSessionsDeletePreview, nil)
 	press(t, m, key('y'))
 	var dp proto.SessionsDeleteParams
 	viewRequest(t, d, proto.MethodSessionsDelete, &dp)

@@ -225,8 +225,8 @@ func fileResults(paths []string, v proto.FSFilesParams) proto.FSFilesResult {
 }
 
 // A logical request names an owner, not whoever next occupies the path.
-func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (catalog.Logical, catalog.NativeRef, error) {
-	row, member, err := s.fileMember(ctx, file, expected == "")
+func (s *Server) resolveFileTarget(ctx context.Context, file, expected string, importNew bool) (catalog.Logical, catalog.NativeRef, error) {
+	row, member, err := s.fileMember(ctx, file, importNew && expected == "")
 	if expected != "" && errors.Is(err, sql.ErrNoRows) {
 		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("unverified_identity")
 	}
@@ -243,10 +243,44 @@ func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) 
 	if !m.Present() || m.Instance != member.Instance || m.Key != member.Key || s.primaryFilePath(m) != file {
 		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("unverified_identity")
 	}
+	return row, member, nil
+}
+
+func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (catalog.Logical, catalog.NativeRef, error) {
+	row, member, err := s.resolveFileTarget(ctx, file, expected, true)
+	if err != nil {
+		return catalog.Logical{}, catalog.NativeRef{}, err
+	}
 	if s.mutationWriterBlocked(member) || s.index.CheckNativeMutation(ctx, row.ID, member.Key) != nil {
 		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("native_mutation_unavailable")
 	}
 	return row, member, nil
+}
+
+func (s *Server) previewDeleteFile(ctx context.Context, v proto.SessionsDeleteParams) (proto.SessionsDeletePreviewResult, error) {
+	file := v.File
+	resolved, err := s.sessionPath(file, false)
+	if errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
+		return s.previewMissingFile(ctx, v)
+	}
+	if err != nil {
+		return proto.SessionsDeletePreviewResult{}, err
+	}
+	v.File = resolved
+	row, member, err := s.resolveFileTarget(ctx, v.File, v.LogicalID, false)
+	if err != nil {
+		if v.LogicalID == "" && errors.Is(err, sql.ErrNoRows) {
+			// Unindexed file on disk cannot have cataloged subagents; never import on preview.
+			return proto.SessionsDeletePreviewResult{}, nil
+		}
+		return proto.SessionsDeletePreviewResult{}, err
+	}
+	if h, logicalID := s.fileFirstHandle(v.File, row.ID); h != nil {
+		if logicalID != row.ID || h.nativeRef.Key != member.Key {
+			return proto.SessionsDeletePreviewResult{}, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it")
+		}
+	}
+	return s.previewDeleteSession(ctx, v, catalog.Session{Logical: row, Native: member}, false)
 }
 
 func sessionName(name string) (string, error) {

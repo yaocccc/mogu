@@ -177,7 +177,7 @@ func (m *Model) delegateForm(p, input *popup, g *popupGeom, width, height int) [
 				color = t.Muted
 			}
 			w := ansi.StringWidth(o.label) + 3
-			g.delegateActions[j] = hitRect{x: g.optionLeft + ansi.StringWidth(row), y: g.optionY + len(rows), w: w}
+			g.actionButtons[j] = hitRect{x: g.optionLeft + ansi.StringWidth(row), y: g.optionY + len(rows), w: w}
 			label := bold(o.label, color)
 			if p.selected == firstAction+j {
 				row += render.ActiveSessionRow(label, w, t)

@@ -128,11 +128,12 @@ const (
 	MethodDaemonReload         = "daemon.reload"      // - -> ReloadResult
 	MethodDaemonShutdown       = "daemon.shutdown"    // - -> -   (graceful; stops all writers)
 
-	MethodSessionsLive   = "sessions.live"   // - -> SessionsLive         (running sessions)
-	MethodSessionsList   = "sessions.list"   // SessionsListParams -> SessionsListResult (history on disk)
-	MethodSessionsDirs   = "sessions.dirs"   // DirsParams -> DirsResult  (recent project directories)
-	MethodSessionsRename = "sessions.rename" // SessionsRenameParams -> - (open or closed session)
-	MethodSessionsDelete = "sessions.delete" // SessionsDeleteParams -> SessionsDeleteResult if removing a worktree
+	MethodSessionsLive          = "sessions.live"          // - -> SessionsLive         (running sessions)
+	MethodSessionsList          = "sessions.list"          // SessionsListParams -> SessionsListResult (history on disk)
+	MethodSessionsDirs          = "sessions.dirs"          // DirsParams -> DirsResult  (recent project directories)
+	MethodSessionsRename        = "sessions.rename"        // SessionsRenameParams -> - (open or closed session)
+	MethodSessionsDelete        = "sessions.delete"        // SessionsDeleteParams -> SessionsDeleteResult if removing a worktree
+	MethodSessionsDeletePreview = "sessions.deletePreview" // SessionsDeleteParams -> SessionsDeletePreviewResult (read-only)
 
 	// Projects are named directories on the daemon host: the daemon user's
 	// project list (projects.json in its state directory). Every mutation returns the new list
@@ -894,6 +895,15 @@ type SessionsDeleteParams struct {
 type SessionsDeleteResult struct {
 	WorktreeRemoved             bool `json:"worktreeRemoved"`
 	SubagentWorktreesIncomplete bool `json:"subagentWorktreesIncomplete,omitempty"`
+}
+
+// SessionsDeletePreviewResult previews the direct subagent confirmation group
+// for a sessions.delete request without modifying any session or worktree.
+// All fields are zero/omitted when the selected session has no direct subagents.
+type SessionsDeletePreviewResult struct {
+	DeleteSubagents       string `json:"deleteSubagents,omitempty"`
+	SubagentCount         int    `json:"subagentCount,omitempty"`
+	SubagentWorktreeCount int    `json:"subagentWorktreeCount,omitempty"`
 }
 
 type FSDirsParams struct {
