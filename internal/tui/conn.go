@@ -48,7 +48,7 @@ type request struct {
 	epoch                    uint64
 	model                    string // selected route
 	step                     int
-	deleteAll                bool
+	deletion                 *target
 }
 
 // step holds a submission and its response context.
@@ -69,8 +69,11 @@ func (m *Model) call(r request, p any) tea.Cmd {
 		timeout := 45 * time.Second
 		if r.method == proto.MethodWorktreesCreate {
 			timeout = 75 * time.Second // daemon allows 60s for creation
-		} else if r.method == proto.MethodSessionsDelete && r.cwd != "" {
-			timeout += time.Minute // allow for worktree removal after deletion
+		} else if r.method == proto.MethodSessionsDelete {
+			params, _ := p.(proto.SessionsDeleteParams)
+			if r.cwd != "" || params.DeleteSubagents != "" {
+				timeout += time.Minute // allow for worktree removal after deletion
+			}
 		} else if r.method == proto.MethodSessionCompact {
 			// The daemon waits for the native compaction turn to finish.
 			timeout = 6 * time.Minute

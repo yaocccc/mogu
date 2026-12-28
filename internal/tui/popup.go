@@ -42,6 +42,7 @@ type popup struct {
 	title               string
 	quest               *questionnaire
 	message             string
+	warning             string
 	messageTop          int  // scroll long messages independently of the options
 	messageEnd          bool // the last render included the end of the message
 	options             []option
@@ -67,6 +68,7 @@ type popup struct {
 	settings            *settingsState
 	panel               *pluginPanel
 
+	toggle func(value string) bool
 	choose func(m *Model, o option) tea.Cmd
 	submit func(m *Model, text string) tea.Cmd
 	cancel func(m *Model) tea.Cmd
@@ -243,6 +245,17 @@ func (m *Model) selectionMoveKeys() string {
 	return up + "/" + down
 }
 
+func (m *Model) chooseOption(p *popup, o option) tea.Cmd {
+	if o.disabled {
+		return nil
+	}
+	if p.toggle != nil && p.toggle(o.value) {
+		return nil
+	}
+	m.pop(p)
+	return p.choose(m, o)
+}
+
 func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	ch := config.KeyChord(k)
 	if p.panel != nil {
@@ -280,12 +293,20 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return m.closePopup(p)
-	case (p.dialog != "" || p.tag == "deleteWorktree") && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
+	case p.toggle != nil && ch == "space":
+		if o, ok := p.chosen(); ok {
+			p.toggle(o.value)
+		}
+		return nil
+	case (p.dialog != "" || p.toggle != nil) && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
 		p.messageTop = max(0, p.messageTop+render.Variant(ch == "shift+up", -1, 1))
 		return nil
 	case p.quest != nil:
 		return m.questKey(p, k)
 	case p.kind == kindConfirm && (ch == "y" || ch == "n"):
+		if ch == "y" && p.options[0].disabled {
+			return nil
+		}
 		m.pop(p)
 		return p.choose(m, option{value: map[string]string{"y": "yes", "n": "no"}[ch]})
 	case p.kind == kindEditor && ch == "ctrl+s":
@@ -308,11 +329,7 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if o, ok := p.chosen(); ok && p.choose != nil && p.kind != kindInput {
-			if o.disabled {
-				return nil
-			}
-			m.pop(p)
-			return p.choose(m, o)
+			return m.chooseOption(p, o)
 		}
 		if p.submit != nil {
 			m.pop(p)
@@ -403,6 +420,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		p.selected = max(0, len(vis)-1)
 	}
 	p.messageEnd = false
+	if p.warning != "" {
+		p.options[0].disabled = true // the compact view may not show the warning
+	}
 	if w < 12 || avail < 7 || (m.cur.ask == p && avail == 7 && p.hasEdit && p.message != "") {
 		return m.compactPopup(p, w, avail, vis)
 	}
@@ -427,6 +447,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		msg = wrapHelp(p.message, inner)
 	} else if p.message != "" {
 		msg = wrapText(p.message, inner)
+	}
+	if p.warning != "" {
+		msg = paintWrapped(msg, p.warning, inner, th.Warning)
 	}
 	if !p.deadline.IsZero() {
 		left := max(0, time.Until(p.deadline))
@@ -492,6 +515,8 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		msgBudget = max(0, maxH-fixed-reserve)
 	} else if p.kind == kindText {
 		msgBudget = max(0, maxH-fixed)
+	} else if p.toggle != nil {
+		msgBudget = max(1, maxH-fixed-len(vis))
 	} else if listed {
 		msgBudget = min(msgBudget, max(1, maxH/3))
 	}
@@ -504,9 +529,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 			p.top = min(p.top, len(msg)-msgBudget)
 			p.messageEnd = msgBudget > 0 && p.top+msgBudget == len(msg)
 			msg = msg[p.top : p.top+msgBudget]
-		} else if (inline || p.tag == "deleteWorktree") && msgBudget > 0 {
+		} else if (inline || p.toggle != nil) && msgBudget > 0 {
 			msg = p.visibleMessage(msg, msgBudget)
-			if p.tag == "deleteWorktree" {
+			if p.toggle != nil {
 				help = m.tr("Shift+↑↓ scroll · ", "Shift+↑↓ 滚动 · ") + help
 			}
 		} else if msgBudget > 0 {
@@ -514,6 +539,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		} else {
 			msg = nil
 		}
+	}
+	if p.warning != "" {
+		p.options[0].disabled = !p.messageEnd
 	}
 	budget := max(0, maxH-fixed-len(msg))
 	optRows := render.Variant(listed, min(8, budget), 0)

@@ -7,39 +7,37 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // A delete may resolve a vanished alias. Never pass this
 // result to a file mutation, even if a file reappears during confirmation.
-func (s *Server) deleteMissingFile(ctx context.Context, file, id string) error {
+func (s *Server) deleteMissingFile(ctx context.Context, v proto.SessionsDeleteParams) (any, error) {
+	file, id := v.File, v.LogicalID
 	byFile := id == ""
 	if byFile {
 		i, d, ok := s.primaryFileInstance()
 		if !ok {
-			return logicalUnavailable("not_primary_store")
+			return nil, logicalUnavailable("not_primary_store")
 		}
 		ns := d.Namespace()
 		rel, err := filepath.Rel(ns, file)
 		if err != nil || !filepath.IsLocal(rel) || rel == "." {
-			return logicalUnavailable("unverified_identity")
+			return nil, logicalUnavailable("unverified_identity")
 		}
 		id, err = s.index.MissingFileOwner(ctx, i.ID, i.Kind, ns, rel)
 		if err != nil {
-			return logicalUnavailable("unverified_identity")
+			return nil, logicalUnavailable("unverified_identity")
 		}
 	}
 	sess, err := s.index.GetSession(ctx, id)
 	if err != nil || sess.Hidden {
-		return logicalUnavailable("delete_changed")
+		return nil, logicalUnavailable("delete_changed")
 	}
 	if !sess.Native.Present() || s.primaryFilePath(sess.Native) != file {
-		return logicalUnavailable("unverified_identity")
+		return nil, logicalUnavailable("unverified_identity")
 	}
-	d := s.missingFileOwner(ctx, sess.Native)
-	if d == nil {
-		return logicalUnavailable("unverified_identity")
-	}
-	return s.confirmMissingFile(ctx, sess.Logical, sess.Native, d, byFile)
+	return s.deleteSession(ctx, v, sess, nil, true)
 }
 
 func (s *Server) missingFileOwner(ctx context.Context, m catalog.NativeRef) nativeFileStore {
@@ -50,8 +48,10 @@ func (s *Server) missingFileOwner(ctx context.Context, m catalog.NativeRef) nati
 	return d
 }
 
-func (s *Server) confirmMissingFile(ctx context.Context, row catalog.Logical, m catalog.NativeRef, d nativeFileStore, byFile bool) error {
-	mutate := func(commit nativeCommit) error {
+func (s *Server) planMissingDeletion(ctx context.Context, p *sessionDeletion, d nativeFileStore, byFile bool) {
+	row, m := p.Logical, p.Native
+	p.missing = true
+	p.run = func(commit nativeCommit, preflight bool) error {
 		// The logical reservation is already held. Exclude a separate
 		// file handle (including an unbound draft) through commit.
 		s.disk.Lock()
@@ -72,16 +72,19 @@ func (s *Server) confirmMissingFile(ctx context.Context, row catalog.Logical, m 
 		if after, err := d.DiscoveryFingerprint(ctx); err != nil || after != root {
 			return logicalUnavailable("unverified_identity")
 		}
-		return commit.record(func() error {
-			if err := s.index.RecordMissingDeletion(ctx, row, m, root, byFile); err != nil {
+		err = commit.record(func() error {
+			record := s.index.RecordMissingDeletion
+			if preflight {
+				record = s.index.CheckMissingDeletion
+			}
+			if err := record(ctx, row, m, root, byFile); err != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}
 			return nil
 		})
+		if err == nil && !preflight {
+			s.changed()
+		}
+		return err
 	}
-	err := s.withLogicalMutation(ctx, row, true, nil, mutate)
-	if err == nil {
-		s.changed()
-	}
-	return err
 }

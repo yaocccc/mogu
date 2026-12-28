@@ -209,7 +209,7 @@ it.each([
   const tab = env.sessions.openSession({ logicalId, file, cwd: '/p' })!
   const dialog = ui.layers[0].props
   const ordinary = mount(ui.layers[0].component, { props: dialog })
-  expect(ordinary.find('[role="switch"]').exists()).toBe(false)
+  expect(ordinary.find('input[type="checkbox"]').exists()).toBe(false)
   ordinary.unmount()
   expect([dialog.title, dialog.message, dialog.confirm]).toEqual(hiding
     ? ['Archive this session?', 'The native history is kept. Restore the session from Archived in the session picker.', 'Archive']
@@ -233,6 +233,20 @@ async function mountDeleteDialog() {
   return mount(layer.component, { props: layer.props, attachTo: document.body })
 }
 
+it('never offers the inherited checkout on delegated rows or tabs, but keeps ordinary forks eligible', async () => {
+  const env = await boot()
+  const { rowTarget, tabTarget } = await import('./actions')
+  const { threadRows } = await import('./history')
+  const ref = { logicalId: 'child', cwd: '/tree', projectCwd: '/p', parentLogicalId: 'parent' }
+  const fork = sum('/log', ref)
+  const child = sum('/log', { ...ref, delegatedBy: 'parent' })
+  expect(rowTarget(threadRows([fork], null)[0]).worktree).toBe('/tree')
+  expect(rowTarget(threadRows([child], null)[0]).worktree).toBeUndefined()
+  const tab = env.sessions.openSession({ logicalId: ref.logicalId, file: '/log', cwd: ref.cwd })!
+  env.daemonStore.daemon.live = [live('h', '/log', 'idle', { ...ref, delegatedBy: 'parent' })]
+  expect(tabTarget(tab, 'Child', fork)?.worktree).toBeUndefined()
+})
+
 it('cancels without deleting and only deletes the confirmed worktree on explicit choice', async () => {
   vi.useFakeTimers()
   const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }])
@@ -251,10 +265,10 @@ it('cancels without deleting and only deletes the confirmed worktree on explicit
   expect(first.text()).toContain('~/trees/linked topic')
   expect(first.findAll('footer button').map(b => b.text())).toEqual(['Cancel', 'Delete'])
   expect(document.activeElement).toBe(first.get('[data-testid="confirm-cancel"]').element)
-  expect(first.findAll('[role="switch"]')).toHaveLength(1)
-  const toggle = first.get<HTMLInputElement>('input[type="checkbox"][role="switch"]')
+  expect(first.findAll('input[type="checkbox"]')).toHaveLength(1)
+  const toggle = first.get<HTMLInputElement>('input[type="checkbox"]')
   expect(toggle.element.checked).toBe(false)
-  expect(toggle.attributes('aria-label') ?? toggle.element.labels?.[0]?.textContent).toContain('Also delete worktree')
+  expect(toggle.attributes('aria-label') ?? toggle.element.labels?.[0]?.textContent).toContain('Delete worktree')
   expect(first.text()).not.toMatch(/uncommitted|untracked/i)
   await toggle.setValue(true)
   expect(first.text()).toMatch(/uncommitted.*untracked.*branch/i)
@@ -267,7 +281,7 @@ it('cancels without deleting and only deletes the confirmed worktree on explicit
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   expect(sidebar.find('[data-testid="active-entry"]').exists()).toBe(true)
   const second = await confirm()
-  await second.get('[role="switch"]').setValue(true)
+  await second.get('input[type="checkbox"]').setValue(true)
   await second.get('[data-testid="confirm-yes"]').trigger('click')
   second.unmount()
   expect(sidebar.find('[data-testid="history-more"]').exists()).toBe(false)
@@ -293,7 +307,7 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed throu
   const target = tabTarget(tab, 'A')!
   askDelete(target)
   const stale = await mountDeleteDialog()
-  await stale.get('[role="switch"]').setValue(true)
+  await stale.get('input[type="checkbox"]').setValue(true)
   connection.generation++
   await stale.get('[data-testid="confirm-yes"]').trigger('click')
   stale.unmount()
@@ -301,11 +315,11 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed throu
   expect(ui.toasts).toHaveLength(0)
   askDelete(target)
   const dialog = await mountDeleteDialog()
-  expect(dialog.text()).toContain('同时删除工作树')
+  expect(dialog.get('label').text()).toBe('删除工作树')
   expect(dialog.text()).toContain('子线程')
   expect(dialog.get('[data-testid="confirm-yes"]').text()).toBe('全部删除')
-  await dialog.get('[role="switch"]').setValue(true)
-  expect(dialog.text()).toMatch(/未提交.*未跟踪.*保留分支/)
+  await dialog.get('input[type="checkbox"]').setValue(true)
+  expect(dialog.text()).toMatch(/未提交.*未跟踪.*Git 分支保留/)
   target.logicalId = 'other'
   target.worktree = '/other'
   await dialog.get('[data-testid="confirm-yes"]').trigger('click')

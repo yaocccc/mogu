@@ -307,6 +307,32 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('indents only visible live and recent delegates before the row content', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([])
+    const w = await mountSidebar()
+    env.sock().event('sessions.live', { sessions: [
+      live('a', '/a', 'working', { logicalId: 'a', delegatedBy: 'root' }),
+      live('b', '', 'working', { logicalId: 'b', delegatedBy: 'root' }),
+    ] })
+    await env.reply(Methods.SessionsList, { sessions: [
+      sum('/root', { logicalId: 'root' }),
+      sum('/a', { logicalId: 'a', delegatedBy: 'root' }),
+      sum('/idle', { logicalId: 'idle' }),
+      sum('/fork', { logicalId: 'fork', parentLogicalId: 'idle', name: 'Fork' }),
+      sum('/only', { delegatedBy: 'idle', name: 'Only' }),
+      sum('/nested', { parentLogicalId: 'fork', name: 'Nested' }),
+      sum('/orphan', { delegatedBy: 'missing' }),
+    ] })
+    const rows = w.findAll('[data-depth]')
+    expect(rows.map(row => row.get<HTMLElement>('.row-label').element.style.paddingLeft))
+      .toEqual(['', '16px', '16px', '', '16px', '', '', ''])
+    expect(rows.slice(4, 7).map(row => row.get('[data-testid="history-title"]').text()))
+      .toEqual(['Only', 'Fork', 'Nested'])
+    expect(w.text()).not.toMatch(/[├└]─|↳/)
+    w.unmount()
+  })
+
   it('renders threads with live state markers and reloads after sessions.changed', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
@@ -322,7 +348,7 @@ describe('Sidebar component', () => {
     await nextTick()
     const rows = w.findAll('[data-testid="active-row"]')
     expect(rows.map(r => [r.get('[data-testid="active-title"]').text(), r.attributes('data-depth'), r.attributes('data-state')])).toEqual([
-      ['Child', '1', 'working'],
+      ['Child', '0', 'working'],
       ['Root', '0', 'waiting'],
       ['Fresh run', '0', 'working'],
     ])

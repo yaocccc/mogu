@@ -275,8 +275,9 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 	}
 	if errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
 		s.disk.Unlock() // the logical reservation must precede the disk lock
-		err = s.deleteMissingFile(p.ctx, file, v.LogicalID)
-		p.reply(id, s.finishSessionDelete(v.RemoveWorktree, row, false), err)
+		v.File = file
+		result, err := s.deleteMissingFile(p.ctx, v)
+		p.reply(id, result, err)
 		return
 	}
 	if err == nil {
@@ -306,9 +307,9 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 		row, member, err = s.verifyFileMember(p.ctx, v.File, row.ID, member.Key)
 	}
 	s.disk.Unlock()
-	var physical bool
+	var result any
 	if err == nil {
-		physical, err = s.deleteLogicalFile(p.ctx, row, member, &identity)
+		result, err = s.deleteSession(p.ctx, v, catalog.Session{Logical: row, Native: member}, &identity, false)
 	}
-	p.reply(id, s.finishSessionDelete(v.RemoveWorktree, row, physical), err)
+	p.reply(id, result, err)
 }

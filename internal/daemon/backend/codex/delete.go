@@ -47,9 +47,20 @@ func excludeThread(ctx context.Context, c *rpc.Client, id string, archived bool)
 // WithDeletion repeats the check at mutation time.
 func (d *Driver) OwnsDeletionKey(k driver.NativeKey) bool { return d.scope.Check(k) == nil }
 
-// WithDeletion validates the thread without loading or resuming it. The
-// callback may prepare other members before invoking remove.
-func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run driver.RunDeletion) (err error) {
+// WithDeletion validates the thread without loading or resuming it.
+func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run driver.RunDeletion) error {
+	return d.WithDeletionRevision(ctx, k, cwd, mode, func(remove func() error, missing bool, _ string) error {
+		return run(remove, missing)
+	})
+}
+
+func (t thread) deletionRevision() string {
+	return fmt.Sprintf("%s:%d", t.SessionID, t.UpdatedAt)
+}
+
+// WithDeletionRevision exposes the same opaque revision checked immediately
+// before removal, without retaining an app-server across group members.
+func (d *Driver) WithDeletionRevision(ctx context.Context, k driver.NativeKey, cwd string, mode driver.DeletionMode, run func(func() error, bool, string) error) (err error) {
 	if cwd == "" {
 		return native.ErrOwnership
 	}
@@ -73,7 +84,7 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 		return run(func() error {
 			_, _, err := readThread(ctx, c, k.ID, cwd, false)
 			return d.confirmMissing(ctx, c, k, err)
-		}, true)
+		}, true, "")
 	}
 	if err != nil {
 		return fmt.Errorf("Codex thread/read before deletion: %w", err)
@@ -81,14 +92,14 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 	if !h.available() {
 		return driver.ErrBusy
 	}
+	revision := h.deletionRevision()
 	return run(func() error {
-		// Another member's validation can take time. Recheck this exact
-		// thread before issuing the only destructive RPC.
+		// Recheck the exact revision before the only destructive RPC.
 		_, current, err := readThread(ctx, c, k.ID, cwd, false)
 		if err != nil {
 			return fmt.Errorf("Codex thread/read before deletion: %w", err)
 		}
-		if current.SessionID != h.SessionID || current.UpdatedAt != h.UpdatedAt {
+		if current.deletionRevision() != revision {
 			return native.ErrOwnership
 		}
 		if !current.available() {
@@ -119,5 +130,5 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 			return driver.ErrDeliveryUnknown
 		}
 		return fmt.Errorf("Codex thread/delete: %w", err)
-	}, false)
+	}, false, revision)
 }

@@ -78,10 +78,10 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 	return err
 }
 
-// Only explicit changes from the current writer supersede a manual alias.
-// Even a matching name must release the alias so future reads follow the owner.
+// Delegated aliases stay under Mogu control. For ordinary sessions even a
+// matching native name releases the alias so future reads follow the writer.
 func (h *handle) applyNativeName(name string) bool {
-	if h.retired {
+	if h.retired || (h.delegatedBy != "" && h.routes.aliased) {
 		return false
 	}
 	if h.routes.aliased {

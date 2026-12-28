@@ -98,22 +98,19 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 		if f.Method == proto.MethodSessionsDelete {
 			if archived && !row.Hidden {
 				err = logicalUnavailable("delete_changed")
+				if v.DeleteSubagents != "" || v.KeepSubagents != "" {
+					err = subagentsChanged()
+				}
 				break
 			}
-			var physical bool
-			if v.DeleteAll != "" {
-				physical, err = s.deleteAll(p.ctx, row, ref, v.DeleteAll)
-			} else if backend.IndexPolicy(ref.Key.Kind).NativeMutation {
+			if v.DeleteAll == "" && backend.IndexPolicy(ref.Key.Kind).NativeMutation {
 				if file := s.primaryFilePath(ref); file != "" && !row.Hidden {
-					v.File, v.LogicalID = file, row.ID
+					v.File = file
 					s.deleteFile(p, f.ID, v)
 					return
 				}
-				physical, err = s.deleteLogicalFile(p.ctx, row, ref, nil)
-			} else {
-				err = logicalUnavailable("hide_only")
 			}
-			result = s.finishSessionDelete(v.RemoveWorktree, row, physical)
+			result, err = s.deleteSession(p.ctx, v, sess, nil, false)
 		} else {
 			release, e := s.reserveLogicalOpen(p.ctx, v.LogicalID)
 			if e != nil {

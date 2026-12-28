@@ -300,6 +300,62 @@ func TestAgyDeletionWithIdleWriter(t *testing.T) {
 	require.That(t, bytes.Equal(before, after), "resident conversation changed")
 }
 
+func TestAgyDeletionColdSubagent(t *testing.T) {
+	for _, state := range []string{"replaced", "appeared", "missing", "stale handle"} {
+		t.Run(state, func(t *testing.T) {
+			w := openAgyDeletion(t)
+			ctx, idx := t.Context(), w.server.index
+			parent, err := idx.GetSession(ctx, w.del.LogicalID)
+			require.NoError(t, err)
+			key := parent.Native.Key
+			key.ID = agyResidentID
+			_, err = idx.BeginCreate(ctx, catalog.Intent{
+				OperationID: "child", DelegatedBy: parent.ID, Instance: "agy",
+				Kind: key.Kind, Namespace: key.Namespace, CWD: w.cfg.Cwd,
+			})
+			require.NoError(t, err)
+			child, err := idx.CommitCreate(ctx, "child", "agy", driver.Metadata{Key: key, CWD: w.cfg.Cwd})
+			require.NoError(t, err)
+			file := filepath.Join(filepath.Dir(w.file), key.ID+".db")
+			if state == "replaced" {
+				w.seedConversation(key.ID, w.summary)
+			} else {
+				require.NoError(t, idx.Hide(ctx, child.ID, true))
+			}
+			if state == "stale handle" {
+				// Both group requests see the new DB, but the open parent did not.
+				require.NoError(t, os.Rename(w.file, w.file+".old"))
+				w.seedConversation(agyDeleteID)
+			}
+
+			del := w.del
+			first := w.fails(proto.CodeConflict, proto.MethodSessionsDelete, del)
+			require.That(t, first.Reason == "confirm_subagents" && first.DeleteSubagents != "", first)
+			del.DeleteSubagents = first.DeleteSubagents
+			switch state {
+			case "replaced":
+				require.NoError(t, os.Rename(file, file+".old"))
+				w.seedConversation(key.ID)
+			case "appeared":
+				w.seedConversation(key.ID)
+			case "missing":
+				w.call(proto.MethodSessionsDelete, del, nil)
+				w.requireCalls(agyCleanOnce)
+				w.requireLedger(true)
+				return
+			case "stale handle":
+				file = w.file
+			}
+			failure := w.fails(proto.CodeConflict, proto.MethodSessionsDelete, del)
+			require.That(t, failure.Reason == "subagents_changed", failure)
+			w.requireCalls("")
+			w.requireLedger(false)
+			_, err = os.Stat(file)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestAgyDeletionSelection(t *testing.T) {
 	w := openAgyDeletion(t)
 	// Byte-identical replacement, same cascade ID and workspace, different inode.

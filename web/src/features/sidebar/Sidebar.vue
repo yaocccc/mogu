@@ -173,7 +173,7 @@ const recentShown = computed(() => entries.value.map(({ key, tab: id, row, live 
     liveIndex: session ? liveOrder.value.get(session) : undefined,
     projectCwd, cwd: info?.cwd || '', project: projectName(projectCwd, browsing.value.projects),
     state, title, hint, logo, brandTooltip, open, menu: entryMenu(tab, row, title),
-    depth: row?.depth ?? 0, at: activity(info), saved: !!row, availability: availability(info?.availability),
+    at: activity(info), saved: !!row, availability: availability(info?.availability),
     current: !!tab && tab.id === sessions.activeId, unread: false, host: '',
   }
 }))
@@ -278,20 +278,24 @@ function isRegistered(host: string, dir: string) {
 const projection = computed(() => projectSessions(runtimeViews.value, recentShown.value, daemons.current,
   groupBy.value === 'project' || expanded.value ? Infinity : recentPreview, isRegistered))
 
-// A parked host must never inherit another daemon's actions.
-function displayRow({ active, recent, depth }: typeof projection.value.idle[number]): SessionRow {
-  const source = active ?? recent!
-  const tab = !recent && active?.hostId === daemons.current && !pinned.value ? getTab(active.key) : undefined
-  return {
-    ...source, key: recent?.key ?? 'active:' + active!.key,
-    project: active?.project || recent?.project || '',
-    depth: depth ?? recent?.depth ?? 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
-    hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
-    menu: recent?.menu ?? (tab ? entryMenu(tab, null, source.title) : []), attached: !!active,
-  }
+function displayRows(rows: typeof projection.value.idle): SessionRow[] {
+  // Project grouping can split a family after the host-level join.
+  const visible = new Set(rows)
+  return rows.map(({ active, recent, owner }) => {
+    const source = active ?? recent!
+    // A parked host must never inherit another daemon's actions.
+    const tab = !recent && active?.hostId === daemons.current && !pinned.value ? getTab(active.key) : undefined
+    return {
+      ...source, key: recent?.key ?? 'active:' + active!.key,
+      project: active?.project || recent?.project || '',
+      depth: owner && visible.has(owner) ? 1 : 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
+      hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
+      menu: recent?.menu ?? (tab ? entryMenu(tab, null, source.title) : []), attached: !!active,
+    }
+  })
 }
-const working = computed(() => projection.value.working.map(displayRow))
-const idle = computed(() => projection.value.idle.map(displayRow))
+const working = computed(() => displayRows(projection.value.working))
+const idle = computed(() => displayRows(projection.value.idle))
 const projects = computed(() => {
   const host = daemons.current
   const groups = new Map(projection.value.projects.map(group => [group.key, group]))
@@ -302,7 +306,7 @@ const projects = computed(() => {
     const key = owner ? group.key + '\0' + owner.name : group.key
     const expanded = expandedHistory.value.has(key)
     const { visible, more } = previewRows(group.rows, expanded ? Infinity : recentPreview)
-    const rows = visible.map(displayRow)
+    const rows = displayRows(visible)
     const label = rows[0]?.host
     const name = group.cwd ? oneLine(project?.name) || rows[0]?.project || oneLine(baseName(group.cwd)) : t('No project', '无项目')
     const collapseGroup = () => {

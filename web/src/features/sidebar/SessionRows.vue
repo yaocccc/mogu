@@ -48,12 +48,11 @@ function elapsed(at: number) {
       :data-testid="row.attached ? 'active-row' : row.saved ? 'history-row' : 'history-live'"
       :data-state="row.state" :data-depth="row.depth">
       <button class="mg-sidebar-entry gap-1.5 max-md:h-10"
-        :style="row.depth > 1 ? { paddingLeft: row.depth * 12 + 'px' } : undefined"
         :title="row.hint" :aria-current="row.current ? 'page' : undefined"
         :data-testid="row.attached ? 'active-entry' : 'session-entry'" :data-active="row.current" :data-state="row.state"
         @click="row.open(); closeDrawer()">
-        <span v-if="row.depth" class="w-3 shrink-0 text-muted" aria-hidden="true">↳</span>
         <span class="row-label flex min-w-0 flex-1 items-center" :data-testid="row.attached ? 'active-row-label' : undefined"
+          :style="row.depth ? { paddingLeft: '16px' } : undefined"
           :title="(row.host ? row.host + ' ' : '') + (row.project ? row.project + '/' : '') + row.title">
           <span v-if="hasBrand" class="mr-2 flex size-4 shrink-0 items-center justify-center text-muted"
             :title="row.brandTooltip || undefined" data-testid="session-brand">

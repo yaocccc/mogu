@@ -35,6 +35,32 @@ func (p *peer) awaitLocal() (any, error) {
 	}
 }
 
+// Freeze membership for deletion, but allow concurrent child launches. Neither
+// side may wait for the other: the parent writer may be awaiting this tool.
+func (s *Server) reserveDelegation(parent string, deleting bool) func() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.delegating[parent]
+	if n < 0 || deleting && n != 0 {
+		return nil
+	}
+	if deleting {
+		n = -1
+	} else {
+		n++
+	}
+	maputil.Put(&s.delegating, parent, n)
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.delegating[parent] > 1 {
+			s.delegating[parent]--
+		} else {
+			delete(s.delegating, parent)
+		}
+	}
+}
+
 func (s *Server) createSubagent(ctx context.Context, parent string, profiles delegateProfiles, in createAgent) (any, error) {
 	started := time.Now().UnixNano()
 	profile, ok := profiles[in.Profile]
@@ -42,8 +68,13 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 	if !ok || err != nil || strings.TrimSpace(in.Prompt) == "" {
 		return nil, catalog.ErrConflict
 	}
-	owner, err := s.index.Get(ctx, parent)
-	if err != nil || owner.DelegatedBy != "" {
+	release := s.reserveDelegation(parent, false)
+	if release == nil {
+		return nil, logicalUnavailable("writer_busy")
+	}
+	defer release()
+	owner, err := s.index.GetSession(ctx, parent)
+	if err != nil || owner.DelegatedBy != "" || owner.Native.Availability == "deleted" {
 		return nil, catalog.ErrOwnership
 	}
 	cwd, err := s.existingDirectory(owner.CWD)

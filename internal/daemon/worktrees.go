@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -234,27 +235,89 @@ func (s *Server) checkSessionWorktree(ctx context.Context, project, cwd string) 
 	return err
 }
 
-func (s *Server) removeSessionWorktree(project, cwd string, created int64) bool {
+// Both explicit session deletion and delegated cleanup use the same fence,
+// checkout validation and Git command. Only the source of consent differs:
+// the selected session's exact cwd, or a child identity bound to the group.
+func (s *Server) removeSessionWorktree(ctx context.Context, parent, target catalog.Logical, consent string) bool {
+	if consent == "" {
+		return false
+	}
 	select {
 	case s.treeWrite <- struct{}{}:
 		defer func() { <-s.treeWrite }()
 	default:
 		return false
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 60*time.Second)
-	defer cancel()
-	root, err := sessionWorktreeRoot(ctx, project, cwd, true)
-	if err != nil {
+	release := s.index.ReserveWorktree(ctx, target.CWD)
+	if release == nil {
 		return false
 	}
-	// A fresh checkout of the same repository at the old path also passes
-	// Git's membership checks. Its gitfile must predate the session.
-	marker, err := os.Lstat(filepath.Join(cwd, ".git"))
-	if err != nil || !marker.Mode().IsRegular() || marker.ModTime().UnixMilli() >= created {
+	defer release()
+	root, identity := s.worktreeForDeletion(ctx, parent, target, true)
+	if identity != consent {
 		return false
 	}
-	_, err = worktreeGit(ctx, root, "worktree", "remove", "--force", "--", cwd)
+	_, err := worktreeGit(ctx, root, "worktree", "remove", "--force", "--", target.CWD)
 	return err == nil
+}
+
+// During preview only the selected child may still reference its checkout.
+// After deletion even that reference must be gone.
+func (s *Server) worktreeForDeletion(ctx context.Context, parent, target catalog.Logical, deleted bool) (string, string) {
+	cwd, project := target.CWD, target.ProjectCWD
+	if parent.ID == "" || parent.DelegatedBy != "" || project == "" || cwd == project {
+		return "", ""
+	}
+	child := target.ID != parent.ID
+	if child && !s.delegatedCheckout(ctx, parent, target, deleted) {
+		return "", ""
+	}
+	if !child && (target.DelegatedBy != "" || !deleted) {
+		return "", ""
+	}
+	exclude := ""
+	if !deleted {
+		exclude = target.ID
+	}
+	if !s.index.WorktreeExclusive(ctx, cwd, exclude) {
+		return "", ""
+	}
+	p, root, common, err := resolveWorktreeCandidates(ctx, project)
+	if err != nil {
+		return "", ""
+	}
+	if _, err := p.sessionWorktreeRoot(ctx, root, common, cwd, true); err != nil {
+		return "", ""
+	}
+	// A forced removal must not take another registered checkout with it.
+	for _, other := range p.registered {
+		if rel, err := filepath.Rel(cwd, other); err != nil || rel != "." && filepath.IsLocal(rel) {
+			return "", ""
+		}
+	}
+	// A replacement at the old path can pass Git's membership checks.
+	// The checkout's gitfile must predate the session.
+	checkout, err := os.Lstat(cwd)
+	if err != nil || !checkout.IsDir() || !ownedByUser(checkout) {
+		return "", ""
+	}
+	marker, err := os.Lstat(filepath.Join(cwd, ".git"))
+	if err != nil || !marker.Mode().IsRegular() || !ownedByUser(marker) || marker.ModTime().UnixMilli() >= target.Created {
+		return "", ""
+	}
+	if !child {
+		return root, cwd
+	}
+	owner, err := filepath.EvalSymlinks(parent.CWD)
+	if err != nil || owner == cwd {
+		return "", ""
+	}
+	if owner != root {
+		if _, err := p.sessionWorktreeRoot(ctx, root, common, owner, false); err != nil {
+			return "", ""
+		}
+	}
+	return root, s.checkoutIdentity(parent, target, owner, root, common, checkout, marker)
 }
 
 func sessionWorktreeRoot(ctx context.Context, project, cwd string, forRemoval bool) (string, error) {
@@ -262,6 +325,10 @@ func sessionWorktreeRoot(ctx context.Context, project, cwd string, forRemoval bo
 	if err != nil {
 		return "", err
 	}
+	return p.sessionWorktreeRoot(ctx, root, common, cwd, forRemoval)
+}
+
+func (p worktreeProject) sessionWorktreeRoot(ctx context.Context, root, common, cwd string, forRemoval bool) (string, error) {
 	invalid := problem(proto.CodeBadRequest, "expected a distinct registered project worktree")
 	// The project can itself be linked. Only Git's original order identifies main.
 	if len(p.Worktrees) == 0 || forRemoval && cwd == p.registered[0] {

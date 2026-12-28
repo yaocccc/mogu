@@ -77,6 +77,10 @@ type Error struct {
 	Reason string `json:"reason,omitempty"`
 	// For session.submit, true only when the input was refused before dispatch.
 	NotDelivered bool `json:"notDelivered,omitempty"`
+	// Confirmation for permanent deletion of direct delegated sessions.
+	DeleteSubagents       string `json:"deleteSubagents,omitempty"`
+	SubagentCount         int    `json:"subagentCount,omitempty"`
+	SubagentWorktreeCount int    `json:"subagentWorktreeCount,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -875,16 +879,21 @@ type SessionsDeleteParams struct {
 	// DeleteAll echoes the selected row's value after explicit confirmation.
 	// Never send with File. A changed member set requires fresh confirmation.
 	DeleteAll string `json:"deleteAll,omitempty"`
+	// Confirms direct child histories and the exclusive worktrees in the selection.
+	DeleteSubagents string `json:"deleteSubagents,omitempty"`
+	// Echo the same group token here instead to delete only the parent.
+	KeepSubagents string `json:"keepSubagents,omitempty"`
 	// Force cannot bypass idle checks and is invalid with ArchivedID.
 	Force bool `json:"force,omitempty"`
 	// RemoveWorktree echoes the associated cwd explicitly confirmed by the user.
 	RemoveWorktree string `json:"removeWorktree,omitempty"`
 }
 
-// SessionsDeleteResult is only returned when worktree removal was requested.
-// The session deletion succeeded even if the worktree could not be removed.
+// SessionsDeleteResult reports worktree cleanup after session deletion.
+// WorktreeRemoved applies only to an explicit RemoveWorktree request.
 type SessionsDeleteResult struct {
-	WorktreeRemoved bool `json:"worktreeRemoved"`
+	WorktreeRemoved             bool `json:"worktreeRemoved"`
+	SubagentWorktreesIncomplete bool `json:"subagentWorktreesIncomplete,omitempty"`
 }
 
 type FSDirsParams struct {

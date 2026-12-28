@@ -38,55 +38,63 @@ func (s *Server) mutationWriterBlocked(m catalog.NativeRef) bool {
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
 // Only the original instance can supply the storage namespace and locator.
-func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m catalog.NativeRef, selected *session.MutationIdentity) (bool, error) {
-	if d := s.missingFileOwner(ctx, m); d != nil {
-		return false, s.confirmMissingFile(ctx, row, m, d, false)
-	}
+func (s *Server) planFileDeletion(ctx context.Context, p *sessionDeletion, selected *session.MutationIdentity) error {
+	row, m := p.Logical, p.Native
 	// A writer may flush on close, but must not replace or truncate the
 	// selected history. Keep the file alias's earlier selection if present.
 	d := s.fileDeleteOwner(m)
 	if d == nil {
-		return false, logicalUnavailable("native_owner_unavailable")
+		return logicalUnavailable("native_owner_unavailable")
 	}
+	rel := d.RelativeFile(m.Key)
+	file := filepath.Join(d.Namespace(), rel)
 	if selected == nil {
-		rel := d.RelativeFile(m.Key)
-		identity, err := session.CaptureMutationIdentity(filepath.Join(d.Namespace(), rel))
+		identity, err := session.CaptureMutationIdentity(file)
 		if err != nil {
-			return false, logicalUnavailable("unverified_identity")
+			return logicalUnavailable("unverified_identity")
 		}
 		selected = &identity
 	}
-	check := func(ctx context.Context) error {
-		if s.mutationWriterBlocked(m) {
+	p.check = func(ctx context.Context) error {
+		if s.mutationWriterBlocked(m) || s.hasConflictingFileHandle(file, row.ID) {
 			return logicalUnavailable("writer_busy")
+		}
+		if pending, err := s.index.ReservedPathPending(ctx, m.Key.Kind, m.Key.Namespace, rel); err != nil || pending {
+			return logicalUnavailable("native_mutation_unavailable")
 		}
 		return s.index.CheckNativeMutation(ctx, row.ID, m.Key)
 	}
 	record := func() error { return s.index.RecordNativeDeletion(s.ctx, row.ID, m.Key) }
-	mutate := func(commit nativeCommit) error {
+	p.run = func(commit nativeCommit, preflight bool) error {
 		if commit.selected == nil {
 			s.disk.Lock()
 			defer s.disk.Unlock()
 		}
-		if err := check(ctx); err != nil {
+		if err := p.check(ctx); err != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
 		err := s.withFileMutation(ctx, row, m, *selected, commit.selected, func(f session.FileMutation) error {
-			if err := check(ctx); err != nil {
+			if err := p.check(ctx); err != nil {
 				return logicalUnavailable("native_mutation_unavailable")
+			}
+			if preflight {
+				return nil
 			}
 			if err := f.Delete(); err != nil {
 				return err
 			}
-			return commit.record(record)
+			p.physical = true
+			if err := commit.record(record); err != nil {
+				return logicalUnavailable("delete_unknown")
+			}
+			return nil
 		})
-		if err == nil {
+		if p.physical {
 			s.changed()
 		}
 		return err
 	}
-	err := s.withLogicalMutation(ctx, row, false, check, mutate)
-	return err == nil, err
+	return nil
 }
 
 func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.NativeRef, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {
@@ -126,47 +134,52 @@ type nativeCommit struct {
 	selected   os.FileInfo
 	fromHandle bool
 	record     func(func() error) error
+	finish     func(error) error
 }
 
+// As for group admission, the caller reserves the logical ID before checking
+// membership and keeps it reserved until mutation completes.
 func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, confirmMissing bool, check func(context.Context) error, mutate func(nativeCommit) error) error {
-	id := row.ID
-	release, err := s.reserveLogicalOpen(ctx, id)
+	commit, err := s.prepareLogicalMutation(ctx, row.ID, confirmMissing, check)
 	if err != nil {
 		return err
 	}
-	defer release()
-	// Hide and restore take the same reservation.
-	if row.Hidden {
-		current, err := s.index.Get(ctx, id)
-		if err != nil {
-			return err
-		}
-		if current.Hidden != row.Hidden {
-			return logicalUnavailable("delete_changed")
-		}
-	}
+	return commit.finish(mutate(commit))
+}
+
+// The caller holds the logical reservation. Leave admission fenced after
+// idle proof and graceful close until the caller invokes finish exactly once.
+func (s *Server) prepareLogicalMutation(ctx context.Context, id string, confirmMissing bool, check func(context.Context) error) (nativeCommit, error) {
 	h := s.recoveryHandle(id)
 	if h == nil {
-		err := mutate(nativeCommit{record: func(record func() error) error { return record() }})
-		if err == nil {
-			s.forgetSessionTrust(id)
-		}
-		return err
+		return nativeCommit{
+			record: func(record func() error) error { return record() },
+			finish: func(err error) error {
+				if err == nil {
+					s.forgetSessionTrust(id)
+				}
+				return err
+			},
+		}, nil
 	}
-	done := make(chan error, 1)
+	type admission struct {
+		commit nativeCommit
+		err    error
+	}
+	done := make(chan admission, 1)
 	if h.post(func() {
 		// A missing file never authorizes closing or forcing a writer.
 		if confirmMissing && h.scopedMutationBusy() {
-			done <- logicalUnavailable("writer_busy")
+			done <- admission{err: logicalUnavailable("writer_busy")}
 			return
 		}
 		if h.logicalID != id || h.creation != nil || h.mutationBlocked() {
-			done <- logicalUnavailable("writer_busy")
+			done <- admission{err: logicalUnavailable("writer_busy")}
 			return
 		}
 		w, epoch := h.routes.writer, h.routes.epoch
 		h.routes.nativeMutation.Store(true) // submit admission fence, independent of the close generation
-		finish := func(err error) {
+		finish := func(err error) error {
 			h.routes.nativeMutation.Store(false)
 			if err == nil {
 				if h.retired || !h.routes.matchesWriter(nil, epoch) {
@@ -182,8 +195,9 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 			if !h.retired {
 				h.publish()
 			}
-			done <- err
+			return err
 		}
+		fail := func(err error) { done <- admission{err: finish(err)} }
 		afterClose := func(err error) {
 			if err != nil || !h.routes.matchesWriter(nil, epoch) || h.retired {
 				if err != nil {
@@ -192,14 +206,15 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 				if err == nil {
 					err = logicalUnavailable("stale_binding")
 				}
-				finish(err)
+				fail(err)
 				return
 			}
-			// coldCandidate() checks !mutating(), so this cold handle stays alive
-			// until the transaction returns without faking a running writer phase.
-			floor := h.selected
-			h.ops.Go(func() {
-				e := mutate(nativeCommit{selected: floor, fromHandle: true, record: func(record func() error) error {
+			// Cold eviction observes the mutation fence. Keep the actor's
+			// shutdown wait active through the off-actor native work.
+			h.ops.Add(1)
+			done <- admission{commit: nativeCommit{
+				selected: h.selected, fromHandle: true,
+				record: func(record func() error) error {
 					err, ok := askActor(context.Background(), h, func() error {
 						if h.retired || !h.routes.matchesWriter(nil, epoch) || h.logicalID != id || !h.routes.mutating() {
 							return logicalUnavailable("stale_binding")
@@ -210,21 +225,31 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 						return logicalUnavailable("session_closed")
 					}
 					return err
-				}})
-				h.post(func() { finish(e) })
-			})
+				},
+				finish: func(err error) error {
+					defer h.ops.Done()
+					result, ok := askActor(context.Background(), h, func() error { return finish(err) })
+					if !ok {
+						if err != nil {
+							return err
+						}
+						return logicalUnavailable("delete_partial")
+					}
+					return result
+				},
+			}}
 		}
 		if w == nil {
 			afterClose(nil)
 			return
 		}
 		if !w.CanConfirmIdle() {
-			finish(logicalUnavailable("writer_busy"))
+			fail(logicalUnavailable("writer_busy"))
 			return
 		}
 		probe, ok := h.routes.beginCloseProbe()
 		if !ok {
-			finish(logicalUnavailable("writer_busy"))
+			fail(logicalUnavailable("writer_busy"))
 			return
 		}
 		h.probeRouteIdle(ctx, check, func(idle bool) {
@@ -233,19 +258,19 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 				return
 			}
 			h.routes.finishClose(probe)
-			finish(problem(proto.CodeBusy, "writer busy"))
+			fail(problem(proto.CodeBusy, "writer busy"))
 		})
 	}) {
 		select {
-		case err := <-done:
-			return err
+		case a := <-done:
+			return a.commit, a.err
 		case <-h.done:
 			select {
-			case err := <-done:
-				return err
+			case a := <-done:
+				return a.commit, a.err
 			default:
 			}
 		}
 	}
-	return logicalUnavailable("session_closed")
+	return nativeCommit{}, logicalUnavailable("session_closed")
 }

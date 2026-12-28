@@ -367,9 +367,8 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 				}
 				return m.questSubmit(p)
 			}
-			if o := p.options[vis[i]]; p.choose != nil && !o.disabled {
-				m.pop(p)
-				return p.choose(m, o)
+			if p.choose != nil {
+				return m.chooseOption(p, p.options[vis[i]])
 			}
 		}
 	}

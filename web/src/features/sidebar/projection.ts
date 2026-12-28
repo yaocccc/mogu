@@ -11,7 +11,6 @@ interface Source {
   projectCwd: string
   logicalId?: string
   delegatedBy?: string
-  depth?: number
   file?: string
   session?: string
   state: RowState
@@ -27,6 +26,28 @@ interface ViewSource extends Source {
 interface HistorySource extends Source {
   tabId?: string
   saved?: boolean
+}
+
+/** Group direct delegates within one host, preserving the order of all other rows. */
+export function groupDelegates<R>(rows: R[], info: (row: R) => Pick<Source, 'logicalId' | 'delegatedBy'>) {
+  const parents = new Map<string, R>()
+  const owners = new Map<R, R>()
+  const children = new Map<R, R[]>()
+  for (const row of rows) {
+    const { logicalId, delegatedBy } = info(row)
+    if (logicalId && !delegatedBy) parents.set(logicalId, row)
+  }
+  for (const row of rows) {
+    const parent = parents.get(info(row).delegatedBy || '')
+    if (!parent) continue
+    owners.set(row, parent)
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent)!.push(row)
+  }
+  const ordered = owners.size
+    ? rows.filter(row => !owners.has(row)).flatMap(row => [row, ...(children.get(row) ?? [])])
+    : rows
+  return { ordered, owners, children }
 }
 
 /** Count idle history in place, including viewed sessions. Keep work and unpublished rows visible. */
@@ -50,7 +71,7 @@ export function projectSessions<A extends ViewSource, H extends HistorySource>(
   views: A[], history: H[], workspaceHost: string, limit: number,
   registered: (host: string, dir: string) => boolean,
 ) {
-  type Row = { active?: A; recent?: H; depth?: number; owner?: Row }
+  type Row = { active?: A; recent?: H; owner?: Row }
   type Group = { key: string; host: string; cwd: string; rows: Row[] }
   const byHost = new Map<string, Row[]>()
   const index = new Map<string, Row>()
@@ -101,27 +122,15 @@ export function projectSessions<A extends ViewSource, H extends HistorySource>(
       working.push(...busy)
       return rows
     }
-    const parents = new Map<string, Row>()
-    for (const row of rows) {
-      const id = row.recent?.logicalId || row.active?.logicalId
-      if (id && !row.recent?.delegatedBy && !row.active?.delegatedBy) parents.set(id, row)
-    }
-    const children = new Map<Row, Row[]>()
-    for (const row of rows) {
-      const parent = parents.get(row.recent?.delegatedBy || row.active?.delegatedBy || '')
-      if (!parent) continue
-      row.owner = parent
-      row.depth = row.recent?.depth || (parent.recent?.depth ?? 0) + 1
-      if (!children.has(parent)) children.set(parent, [])
-      children.get(parent)!.push(row)
-    }
+    const { ordered, owners, children } = groupDelegates(rows, ({ active, recent }) => ({
+      logicalId: recent?.logicalId || active?.logicalId,
+      delegatedBy: recent?.delegatedBy || active?.delegatedBy,
+    }))
+    for (const [row, owner] of owners) row.owner = owner
     for (const root of new Set(busy.map(row => row.owner ?? row))) {
       working.push(root, ...(children.get(root) ?? []))
     }
-    // Already threaded history includes fork subtrees, which must not be
-    // moved behind a different sibling. Only splice in live-only links.
-    const extras = (row: Row) => row.owner && !row.recent?.depth
-    return rows.filter(row => !extras(row)).flatMap(row => [row, ...(children.get(row)?.filter(extras) ?? [])])
+    return ordered
   })
   const inProgress = new Set(working)
   const idle: Row[] = []

@@ -76,11 +76,11 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		}
 		schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"profile", "title", "prompt"}, "properties": map[string]any{
 			"profile":  map[string]any{"type": "string", "enum": profiles, "description": desc.String()},
-			"title":    map[string]string{"type": "string"},
+			"title":    map[string]string{"type": "string", "description": "Provide a short, distinct, task-specific session name. Mogu displays it as the session alias."},
 			"prompt":   map[string]string{"type": "string"},
 			"worktree": map[string]string{"type": "boolean", "description": "Create a separate Git worktree instead of sharing the current directory."},
 		}}
-		tools = append(tools, agentTool("create_subagent", "Start a persistent subagent asynchronously. Its result arrives automatically; do not poll or resend on uncertain delivery.", schema, func(ctx context.Context, in createAgent) (any, error) {
+		tools = append(tools, agentTool("create_subagent", "Start a persistent subagent asynchronously. Set title to a short, distinct, task-specific session name for Mogu. Its result arrives automatically; do not poll or resend on uncertain delivery.", schema, func(ctx context.Context, in createAgent) (any, error) {
 			return s.createSubagent(ctx, id, delegates, in)
 		}))
 	}

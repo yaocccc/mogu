@@ -88,6 +88,7 @@ type Server struct {
 	deferredSlots   chan struct{} // bounded concurrent on-demand deferred item hydrations
 	backends        *driver.Registry
 	delegateStops   map[string]int64 // last explicit stop by logical ID, under mu
+	delegating      map[string]int   // child launches per parent, -1 during deletion, under mu
 	mcp             writerMCP
 	index           *catalog.Store // always open before serving, even without a persistent state directory
 	ledger          routeLedger

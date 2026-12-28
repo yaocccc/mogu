@@ -27,6 +27,11 @@ type delegateControl struct {
 
 func newDelegateControl(t *testing.T, initRepo bool) delegateControl {
 	t.Helper()
+	return newDelegateParent(t, initRepo, "")
+}
+
+func newDelegateParent(t *testing.T, initRepo bool, project string) delegateControl {
+	t.Helper()
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.Delegates = map[string]daemon.DelegateProfile{
 			"review":  {Backend: "cx", Model: "codex-fixture", Description: "Review changes"},
@@ -42,7 +47,11 @@ func newDelegateControl(t *testing.T, initRepo bool) delegateControl {
 		gitRun(t, e.root, "init", "-q", "-b", "main", cwd)
 		gitRun(t, cwd, "commit", "--allow-empty", "-qm", "initial")
 	}
-	parent := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: e.pi}).Session.Session
+	if project != "" {
+		cwd = filepath.Join(e.root, "linked")
+		gitRun(t, project, "worktree", "add", "-q", "--detach", cwd)
+	}
+	parent := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, ProjectCwd: project, RouteID: e.pi}).Session.Session
 	e.submit(parent, e.pi, "initial", "/fixture-hold", "accepted")
 	pid, _ := e.piCalls(t)
 	client := piMCP(t, e.fixture, pid).connect(t)
@@ -314,7 +323,7 @@ func TestDelegateRejectedStop(t *testing.T) {
 	e.requirePiDelivery(t, []string{"/fixture-hold", inputs[1]})
 }
 
-func (e delegateControl) dispatch(t *testing.T, name string, args map[string]string) proto.OperationStatus {
+func (e delegateControl) dispatch(t *testing.T, name string, args any) proto.OperationStatus {
 	t.Helper()
 	res := e.tool(t, name, args, false)
 	var op proto.OperationStatus
@@ -579,8 +588,16 @@ func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 		rows = readWireEvent[proto.SessionsLive](e.w, proto.EventSessionsLive).Sessions
 	}
 	h := coldEdge(t, e.edgeFixture, first.LogicalID).Session
-	e.control(t, e.piControlRef(t), `{"type":"fixture_marker","name":"Native worker"}`)
-	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Title == "Native worker" })
+	title := "Worker"
+	if failReceipt {
+		title = "Receipt review"
+		e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: first.LogicalID, Name: title}, nil)
+	}
+	// Wait for a subsequent event, not a title that was already visible.
+	e.control(t, e.piControlRef(t), `{"type":"fixture_marker","name":"Native worker"}`, `{"type":"compaction_start"}`)
+	view := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Compacting })
+	require.That(t, view.Meta.Title == title, view.Meta.Title)
+	e.control(t, e.piControlRef(t), `{"type":"compaction_end"}`)
 	args := map[string]string{"message": "settled"}
 	if failReceipt {
 		parent, id := child.failAcceptance(t, "send_message", args)
@@ -610,7 +627,7 @@ func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 	})
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 5 && strings.Contains(inputs[2], "settled") && !strings.Contains(inputs[2], first.OperationID) && strings.Contains(inputs[4], next.OperationID), inputs)
-	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold", fmt.Sprintf("[Subagent %s · Native worker]\nsettled", first.LogicalID), "/controller-hold", inputs[4]})
+	e.requirePiDelivery(t, []string{"/fixture-hold", "/fixture-hold", fmt.Sprintf("[Subagent %s · %s]\nsettled", first.LogicalID, title), "/controller-hold", inputs[4]})
 }
 
 func TestDelegateOtherParent(t *testing.T) {
