@@ -77,6 +77,7 @@ type ListPage struct {
 
 // ListFilter binds SQL membership and the cursor to the same directory scope.
 type ListFilter struct {
+	DelegatedBy  string
 	ByLastUser   bool // Order by confirmed submit dispatch instead of session activity.
 	hidden       bool
 	cwd, project string
@@ -107,6 +108,9 @@ func NewListFilter(cwd, project string, hidden bool) (ListFilter, error) {
 }
 
 func (f ListFilter) Scope() string {
+	if f.DelegatedBy != "" {
+		return "children:" + f.DelegatedBy
+	}
 	if f.project != "" {
 		return fmt.Sprintf("%t:project:%q", f.hidden, f.project)
 	}

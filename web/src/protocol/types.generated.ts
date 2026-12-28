@@ -439,6 +439,7 @@ export interface SessionsLive {
 
 export interface SessionsListParams {
   logicalIds?: string[]
+  delegatedBy?: string
   byLastUser?: boolean
   indexed?: boolean
   query?: string
@@ -595,6 +596,7 @@ export interface SessionSummary {
   delegatedBy?: string
   source?: string
   availability?: string
+  lastDispatch?: string
   nativeDelete?: boolean
   deleteAll?: string
   file: string

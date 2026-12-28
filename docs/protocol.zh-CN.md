@@ -148,6 +148,8 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 `SessionInfo` 和 `SessionSummary` 的 `projectCwd` 可省略，缺省按 `cwd` 处理。最近会话、当前项目历史和实时列表都按上述任一路径匹配。通过 `session.fork` 创建的分叉继承原会话的项目归属。删除工作树不会清除索引中的归属；不为独立管理的原生工作树会话推断归属。
 
+用 `sessions.list {"delegatedBy":"parent-id"}` 跨项目分页读取直属子会话，包括已归档的会话。此查询隐含 `indexed`，只允许搭配 `indexed`、`limit` 和 `cursor`。子会话可选的 `lastDispatch` 是最近一次派发的已记录结果（`completed`、`failed` 或 `interrupted`），缺省表示没有已知终态。优先显示实时活动和待处理请求，空闲本身不代表成功。
+
 可传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数只能与 `indexed` 组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行。读取摘要不打开会话。
 
 #### 改名、删除与隐藏
@@ -682,7 +684,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | 章节 | 方法 |
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
-| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`）、`sessions.dirs` |
+| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`lastDispatch`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`keepSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |

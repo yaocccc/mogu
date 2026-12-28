@@ -367,6 +367,9 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 }
 
 func (f ListFilter) where() (string, []any) {
+	if f.DelegatedBy != "" {
+		return subagentWhere, []any{f.DelegatedBy}
+	}
 	where := `hidden=? AND state='visible'`
 	args := []any{f.hidden}
 	if f.hidden {

@@ -636,6 +636,9 @@ type SessionsListParams struct {
 	// LogicalIDs requests up to 200 visible summaries across projects.
 	// Use alone or with Indexed. Match by ID, not order.
 	LogicalIDs []string `json:"logicalIds,omitempty"`
+	// DelegatedBy lists direct children, including archived ones, across projects.
+	// Implies Indexed. Only Cursor and Limit can further restrict the page.
+	DelegatedBy string `json:"delegatedBy,omitempty"`
 	// ByLastUser orders plain pages by confirmed user dispatch, known times first.
 	// Not valid with Query, Source or LogicalIDs.
 	ByLastUser bool `json:"byLastUser,omitempty"`
@@ -826,6 +829,8 @@ type SessionSummary struct {
 	DelegatedBy     string `json:"delegatedBy,omitempty"`
 	Source          string `json:"source,omitempty"`
 	Availability    string `json:"availability,omitempty"`
+	// Terminal outcome of the last delegated task, not inferred from writer status.
+	LastDispatch string `json:"lastDispatch,omitempty"` // completed, failed or interrupted
 	// NativeDelete has the meaning of SessionInfo.NativeDelete.
 	NativeDelete bool `json:"nativeDelete,omitempty"`
 	// DeleteAll is an opaque confirmation value for permanent deletion of

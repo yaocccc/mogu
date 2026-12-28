@@ -148,6 +148,8 @@ On `byLastUser` pages, `SessionSummary` includes optional `lastUserAt`, also ava
 
 `SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A fork created by `session.fork` inherits the original session's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
 
+Use `sessions.list {"delegatedBy":"parent-id"}` to page through direct children across projects, including archived ones. This implies `indexed` and accepts only `indexed`, `limit` and `cursor`. A child's optional `lastDispatch` is the recorded outcome of the latest delegated task (`completed`, `failed` or `interrupted`). Omission means no known final outcome. Prefer live activity or pending requests over that outcome; idle alone does not imply success.
+
 Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows.
 
 #### Renaming, deleting and hiding sessions
@@ -682,7 +684,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | Section | Methods |
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
-| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`), `sessions.dirs` |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `lastDispatch`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `keepSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |

@@ -120,6 +120,9 @@ func TestDelegateEarlyFailure(t *testing.T) {
 	var op proto.OperationStatus
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
 	e.await(t, op.OperationID, "failed")
+	parent := e.awaitPublished(t, e.parent).LogicalID
+	failed := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{DelegatedBy: parent})
+	require.That(t, len(failed.Sessions) == 1 && failed.Sessions[0].LastDispatch == "failed", failed)
 	waitFor(t, 5*time.Second, "child failure", func() bool { return commands(t, e.root, "prompt") >= 2 })
 	e.settle(t)
 	e.await(t, "initial", "completed")
@@ -151,12 +154,17 @@ func TestDelegateInterruptedRestart(t *testing.T) {
 	e.await(t, "initial", "failed")
 
 	e.restartParent(t, parent)
+	q := proto.SessionsListParams{DelegatedBy: parent}
+	page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, q)
+	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].LastDispatch == "interrupted", page)
 	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
 	require.That(t, strings.Contains(list, `"model":"fixture-model"`), list)
 	next := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "/fixture-hold"})
 	require.That(t, next.LogicalID == op.LogicalID && next.OperationID != op.OperationID && next.RouteID == op.RouteID && next.State == "accepted", next)
 	reopened := coldEdge(t, e.edgeFixture, op.LogicalID)
 	require.That(t, child.NativeID != "" && reopened.NativeID == child.NativeID && reopened.DelegatedBy == parent, reopened)
+	page = callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, q)
+	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].LogicalID == child.LogicalID && page.Sessions[0].LastDispatch == "", page)
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 5 && strings.Contains(inputs[2], op.OperationID), inputs)
 	e.requirePiDelivery(t, []string{"/fixture-hold", "/controller-hold", inputs[2], "/controller-hold", "/fixture-hold"}, 2)
@@ -745,30 +753,58 @@ func TestDelegateSteerIsNotDispatch(t *testing.T) {
 
 func TestDelegateParallelCompletion(t *testing.T) {
 	e := newDelegateControl(t, false)
-	a, ha, da := e.start(t, "parallel A")
-	b, hb, db := e.start(t, "parallel B")
-	require.That(t, a.LogicalID != b.LogicalID && ha != hb && e.op(a.OperationID).State == "accepted", a, b)
+	parent := e.awaitPublished(t, e.parent).LogicalID
+	const count = 5
+	var children [count]struct {
+		op     proto.OperationStatus
+		handle string
+		dialog proto.Dialog
+	}
+	for i := range children {
+		c := &children[i]
+		c.op, c.handle, c.dialog = e.start(t, fmt.Sprintf("parallel %d", i))
+	}
 	e.settle(t)
 	e.await(t, "initial", "completed")
-	// Release both without waiting for either terminal event. Each result must
-	// reach the parent exactly once even if the other wake is still starting.
-	edgeAnswer(e.w, ha, da)
-	edgeAnswer(e.w, hb, db)
-	e.await(t, a.OperationID, "completed")
-	e.await(t, b.OperationID, "completed")
-	observed := 0
-	waitFor(t, 5*time.Second, "both subagent results", func() bool {
-		_, inputs := e.piCalls(t)
-		if len(inputs) != observed {
-			t.Logf("children %s, %s completed; parent received %q", a.LogicalID, b.LogicalID, inputs)
-			observed = len(inputs)
+	list := func(state string) {
+		t.Helper()
+		q := proto.SessionsListParams{DelegatedBy: parent, Limit: 2}
+		seen := map[string]bool{}
+		for {
+			page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, q)
+			require.That(t, page.Total == count, page)
+			for _, child := range page.Sessions {
+				require.That(t, child.DelegatedBy == parent && child.LastDispatch == state && !seen[child.LogicalID], child)
+				seen[child.LogicalID] = true
+			}
+			if q.Cursor = page.Next; q.Cursor == "" {
+				break
+			}
 		}
-		joined := strings.Join(inputs, "\n")
-		return strings.Contains(joined, a.LogicalID) && strings.Contains(joined, b.LogicalID)
+		for _, c := range children {
+			require.That(t, seen[c.op.LogicalID], c.op)
+		}
+	}
+	list("")
+	require.That(t, e.cxCount(t, "command-accepted") == 0)
+	// Release every approval without waiting for any terminal event. Each
+	// result must reach the model once, even if another wake is starting.
+	for _, c := range children {
+		edgeAnswer(e.w, c.handle, c.dialog)
+	}
+	for _, c := range children {
+		e.await(t, c.op.OperationID, "completed")
+	}
+	list("completed")
+	waitFor(t, 5*time.Second, "all subagent results", func() bool {
+		_, inputs := e.piCalls(t)
+		return strings.Count(strings.Join(inputs, "\n"), "fixture answer") == count
 	})
 	e.w.until(e.parent, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	_, inputs := e.piCalls(t)
 	joined := strings.Join(inputs, "\n")
-	require.That(t, strings.Count(joined, a.LogicalID) == 1 && strings.Count(joined, b.LogicalID) == 1 && strings.Count(joined, "fixture answer") == 2, inputs)
-	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "command-accepted") == 2)
+	for _, c := range children {
+		require.That(t, strings.Count(joined, c.op.LogicalID) == 1, inputs)
+	}
+	require.That(t, e.cxCount(t, "turn/start") == count && e.cxCount(t, "command-accepted") == count)
 }

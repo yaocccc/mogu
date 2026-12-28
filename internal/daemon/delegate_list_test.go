@@ -90,7 +90,13 @@ func TestDelegateListCold(t *testing.T) {
 	d := &delegateReader{model: "model", items: []session.Item{{Role: "assistant", Text: "result"}, {Role: "assistant", Text: "unrelated"}}}
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
-	s := &Server{ctx: ctx, index: idx, backends: reg}
+	s := &Server{ctx: ctx, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil)}
+	// The built-in summary includes archived children but never reads history,
+	// even when the model-facing list would need the final answer.
+	page, err := s.logicalList(ctx, proto.SessionsListParams{DelegatedBy: parent.ID})
+	require.That(t, err == nil && page.Total == 1 && d.reads == 0, page, err, d.reads)
+	item := page.Sessions[0]
+	require.That(t, item.LogicalID == child.ID && item.Name == "review" && item.LastDispatch == "completed", item)
 	for _, want := range []string{"result", ""} {
 		list, err := s.listSubagents(ctx, parent.ID)
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)

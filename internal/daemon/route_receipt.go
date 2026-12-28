@@ -63,6 +63,9 @@ func (h *handle) recordUserSend(at int64) {
 func (h *handle) notifyOperation(o catalog.Operation) {
 	if o.State == "accepted" {
 		h.recordUserSend(o.EvidenceAfter)
+	} else if o.Delegated && o.Intent == "next" && terminalOperation(o.State) {
+		// The durable outcome can arrive after the writer went idle.
+		h.s.notifyIndexedSessions()
 	}
 	h.cacheOperation(o)
 	h.emitOperation(statusOf(o))
