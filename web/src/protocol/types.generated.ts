@@ -398,6 +398,10 @@ export interface SessionRef {
   operation?: string
 }
 
+export interface SessionAbortResult {
+  draft?: string
+}
+
 export interface SessionHistoryParams {
   session: string
   before: number

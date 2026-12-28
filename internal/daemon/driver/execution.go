@@ -63,6 +63,13 @@ type NextChecker interface {
 	CheckNext(context.Context) error
 }
 
+// InputRecoverer can withdraw unprocessed text after a successful
+// stop. The caller fences new submissions and passes the last lifecycle
+// sequence at stop admission. A newer turn must not lose its input.
+type InputRecoverer interface {
+	RecoverPendingInput(ctx context.Context, turnSeq uint64) (string, error)
+}
+
 // TargetedStopper is an optional Binding capability that scopes StopChecked to
 // the admitted operation or native turn ID. Returning ErrBusy signals that the
 // target is no longer active (mapped to execution.ErrStaleOperation by the

@@ -6,7 +6,7 @@ import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetSubmission, keepSubmission, submissionIds, resolveSubmission, restoreInput, restoreUnconfirmed } from './submissions'
-import { advances, terminal, routeLabel, checkModelHost, chooseModel, identity, matchesSession, newOperationId, noUsableModels, routeOwner, submissionRoute, uncertain } from './routes'
+import { advances, bindingKey, terminal, routeLabel, checkModelHost, chooseModel, identity, matchesSession, newOperationId, noUsableModels, routeOwner, submissionRoute, uncertain } from './routes'
 import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
@@ -1453,11 +1453,20 @@ function activeOperationId(tab: Tab) {
 export async function abort(id: string): Promise<void> {
   const tab = getTab(id)
   if (!tab?.session) return
+  const { session, logicalId } = tab
+  const key = bindingKey(tab)
   const epoch = tab.snapshot?.meta.bindingEpoch
-  const ref = { session: tab.session, ...(epoch !== undefined && { bindingEpoch: epoch }) }
+  const ref = { session, ...(epoch !== undefined && { bindingEpoch: epoch }) }
   try {
     const target = activeOperationId(tab)
-    await call(Methods.SessionAbort, { ...ref, ...(target && { operation: target }) })
+    const result = await call(Methods.SessionAbort, { ...ref, ...(target && { operation: target }) })
+    if (!isOpen() || getTab(id) !== tab || bindingKey(tab) !== key || tab.logicalId !== logicalId) return
+    const restored = plainLines(result?.draft)
+    if (!restored.trim()) return
+    setDraft(tab.id, tab.draft ? `${restored}\n\n${tab.draft}` : restored)
+    const active = activeTab.value === tab
+    if (active && !ui.layers.length) ui.inputFocus++
+    toast('info', t('Unprocessed input restored to editor', '未处理的文字已放回输入框'), { title: active ? undefined : tabTitle(tab) })
   } catch (e) {
     if (e instanceof MoguError && e.code === Codes.Unavailable && (e.reason === 'stale_binding' || e.reason === 'stale_operation')) {
       toast('info', t('The run changed; nothing was stopped.', '运行已变化，未停止任何内容。'))

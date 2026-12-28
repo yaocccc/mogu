@@ -12,6 +12,7 @@ import (
 	"time"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
@@ -27,6 +28,7 @@ type binding struct {
 	sending sync.Mutex
 	events  chan driver.Event
 	turnSeq atomic.Uint64
+	started atomic.Uint64 // latest TurnStarted, even if already settled
 	done    chan struct{}
 	joined  chan struct{}
 	once    sync.Once
@@ -214,6 +216,57 @@ func (b *binding) Stop(ctx context.Context) error {
 	s.Unlock()
 	return nil
 }
+
+// RecoverPendingInput runs only after an acknowledged abort. Pi may have
+// settled the run without draining its steering and follow-up queues.
+func (b *binding) RecoverPendingInput(ctx context.Context, turnSeq uint64) (string, error) {
+	// The ACK can precede native quiescence. Wait under the stop deadline
+	// only when there is input to recover. Never retry a queue mutation.
+	for delay := 50 * time.Millisecond; ; delay = min(2*delay, 500*time.Millisecond) {
+		raw, err := b.guard.state(ctx)
+		if err != nil {
+			return "", err
+		}
+		var activity session.NativeActivity
+		if json.Unmarshal(raw, &activity) != nil || !activity.Valid() {
+			return "", driver.ErrUnavailable
+		}
+		if !activity.HasPending() {
+			return "", nil
+		}
+		// Drain events through the state reply. A spontaneous run may have
+		// both started and settled while the abort was in flight.
+		_, err = b.activityStamp(ctx)
+		if err != nil && !errors.Is(err, driver.ErrBusy) {
+			return "", err
+		}
+		if b.started.Load() > turnSeq {
+			return "", driver.ErrBusy
+		}
+		if err == nil && activity.Stopped() {
+			break
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if err := b.actionOwner(ctx); err != nil {
+		return "", err
+	}
+	raw, err := rpcClearQueue().Write(ctx, b.c)
+	if err != nil {
+		return "", actionWriteError(err)
+	}
+	// Pi has already removed the text. Reject a retired or known-drifted
+	// writer, but don't make the draft depend on another RPC or its deadline.
+	if err := b.actionOwner(context.WithoutCancel(ctx)); err != nil {
+		return "", errors.Join(driver.ErrDeliveryUnknown, err)
+	}
+	return clearedDraft(raw)
+}
+
 func (b *binding) Close() error {
 	b.once.Do(func() {
 		if b.releaseMCP != nil {
@@ -254,6 +307,9 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		seq++
 		e.Source = b.src
 		e.Seq = seq
+		if e.Kind == driver.TurnStarted {
+			b.started.Store(seq)
+		}
 		if e.Kind == driver.TurnStarted || e.Kind == driver.TurnEnded {
 			// Publish before the pump can offer its next activity sample,
 			// even when neither event queue has drained to the actor.
@@ -396,7 +452,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 				continue
 			}
 			events.request, events.needFull = nil, false
-			if orphan && b.actionOwner(ctx) == nil && !b.guard.drift.Load() && b.c.Err() == nil {
+			if orphan && b.actionOwner(ctx) == nil && b.c.Err() == nil {
 				// A reply can overtake the event queue. A lost proof or a
 				// timeout needs another read, not another stats refresh.
 				obs := result.idle

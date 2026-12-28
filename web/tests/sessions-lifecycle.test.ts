@@ -56,6 +56,83 @@ describe('guarded session stop', () => {
     expect(store.pendingOperations(tab)).toEqual(before)
     expect(ui.ui.toasts.at(-1)).toMatchObject({level: 'info', text: expect.stringMatching(/nothing was stopped|未停止任何内容/)})
   })
+  const restoredToast = (title?: string) => ({
+    level: 'info',
+    title,
+    text: expect.stringMatching(/restored to editor|放回输入框/),
+  })
+  it('restores sanitized stopped drafts into empty and non-empty editors while preserving attachments without submitting', async () => {
+    const { store, tab, reply, count, ui } = await routeSetup({ bindingEpoch: 2, pendingOperations: [running] })
+    const { updateImages, editorImages } = await import('@/stores/attachments')
+    const image = { mimeType: 'image/png', data: 'AQID' }
+    updateImages(tab, [image])
+    const abortWith = async (body: { draft?: string }) => {
+      const done = store.abort(tab.id)
+      await reply(Methods.SessionAbort, body)
+      await done
+      expect(editorImages[tab.id]).toMatchObject([image])
+      expect(count()).toBe(0)
+    }
+
+    for (const [initial, draft, expected] of [
+      ['', '\u001b]0;title\u0007\u001b[31mfirst line\u001b[0m\u202e\n\tsecond\u0000', 'first line\n\tsecond'],
+      ['existing follow-up', 'queued prompt', 'queued prompt\n\nexisting follow-up'],
+    ] as const) {
+      store.setDraft(tab.id, initial)
+      const focus = ui.ui.inputFocus
+      await abortWith({ draft })
+      expect(tab.draft).toBe(expected)
+      expect(ui.ui.inputFocus).toBe(focus + 1)
+      expect(ui.ui.toasts.at(-1)).toMatchObject(restoredToast())
+    }
+
+    const toasts = ui.ui.toasts.length
+    const focus = ui.ui.inputFocus
+    for (const body of [{}, { draft: '' }, { draft: '   \n\t ' }, { draft: '\u001b[31m\u001b[0m\u0007' }]) {
+      await abortWith(body)
+      expect(tab.draft).toBe('queued prompt\n\nexisting follow-up')
+      expect(ui.ui.toasts).toHaveLength(toasts)
+      expect(ui.ui.inputFocus).toBe(focus)
+    }
+  })
+  it('restores a stopped draft to the originating tab in the background without stealing focus', async () => {
+    const { store, tab, reply, ui } = await routeSetup({ bindingEpoch: 2, name: 'Source Chat', pendingOperations: [running] })
+    const done = store.abort(tab.id)
+    const other = store.newDraft()
+    store.setDraft(other.id, 'other draft')
+    const focus = ui.ui.inputFocus
+    await reply(Methods.SessionAbort, { draft: 'stopped on source' })
+    await done
+    expect(tab.draft).toBe('stopped on source')
+    expect(other.draft).toBe('other draft')
+    expect(store.activeTab.value).toBe(other)
+    expect(ui.ui.inputFocus).toBe(focus)
+    expect(ui.ui.toasts.at(-1)).toMatchObject(restoredToast('Source Chat'))
+  })
+  it.each(['binding', 'session', 'tab'] as const)('ignores a late abort draft when the %s becomes stale', async (stale) => {
+    const { store, tab, sock, reply, ui } = await routeSetup({ bindingEpoch: 2, pendingOperations: [running] })
+    store.setDraft(tab.id, 'keep')
+    const done = store.abort(tab.id)
+    if (stale === 'binding') {
+      sock().event('session.patch', { session: 'h', revision: 2, meta: { ...tab.snapshot!.meta, bindingEpoch: 3 } })
+    } else if (stale === 'session') {
+      sock().event('session.closed', { session: 'h' })
+      await reply(Methods.SessionOpen, { session: { session: 'h2', logicalId: 'L' } })
+      await reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { logicalId: 'L', activeRoute: 'r', bindingEpoch: 2 }))
+    } else {
+      store.closeSession(tab.id)
+    }
+    const focus = ui.ui.inputFocus
+    await reply(Methods.SessionAbort, { draft: 'late draft' })
+    await done
+    expect(tab.draft).toBe('keep')
+    expect(ui.ui.toasts).toHaveLength(0)
+    expect(ui.ui.inputFocus).toBe(focus)
+    if (stale === 'tab') {
+      expect(store.getTab(tab.id)).toBeUndefined()
+      expect(store.activeTab.value?.draft).toBe('')
+    }
+  })
 })
 
 describe('session store', () => {

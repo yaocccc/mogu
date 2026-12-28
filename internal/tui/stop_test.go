@@ -9,6 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestStopRequestFrames(t *testing.T) {
@@ -57,6 +58,50 @@ func TestStopRequestFrames(t *testing.T) {
 					t.Fatal(p)
 				}
 			}
+		})
+	}
+}
+
+func TestAbortDraftBelongsToInitiatingEditor(t *testing.T) {
+	for _, mode := range []string{"empty", "background", "rebound", "reopened", "nothing"} {
+		t.Run(mode, func(t *testing.T) {
+			m, d := modelFixture(t)
+			x := m.cur
+			x.session, x.ready, x.epoch = "h", true, 3
+			x.snapshot.Meta.Busy, x.snapshot.Meta.BindingEpoch = true, x.epoch
+			x.images = []view.Image{{MimeType: "image/png", Data: "AQID"}}
+			result := proto.SessionAbortResult{Draft: "\x1b[31mone\x1b[0m\x00\n\ntwo"}
+			d.on(proto.MethodSessionAbort, func(proto.Frame) (any, *proto.Error) { return result, nil })
+			cmd := m.update(key(tea.KeyEscape))
+			want := "one\n\ntwo"
+			if mode != "empty" {
+				x.setDraft("typed while stopping")
+				x.handoffDraft = true
+				want = x.editor.Value()
+			}
+			switch mode {
+			case "background":
+				m.cur = m.addTab(x.cwd)
+				m.cur.setDraft("other")
+				want = "one\n\ntwo\n\n" + want
+			case "rebound":
+				x.epoch++
+			case "reopened":
+				x.session = ""
+				m.cur = m.addTab(x.cwd)
+				m.cur.session = "h"
+				m.cur.epoch = x.epoch
+				m.cur.setDraft("other")
+			case "nothing":
+				result.Draft = ""
+			}
+			sendStop(t, m, d, cmd, proto.MethodSessionAbort)
+			require.That(t, x.editor.Value() == want && x.handoffDraft == (mode != "empty"), x.editor.Value(), x.handoffDraft)
+			require.That(t, len(x.images) == 1 && x.images[0].Data == "AQID", x.images)
+			if m.cur != x {
+				require.That(t, m.cur.editor.Value() == "other", m.cur.editor.Value())
+			}
+			noRequest(t, d)
 		})
 	}
 }

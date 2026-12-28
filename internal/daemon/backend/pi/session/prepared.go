@@ -54,9 +54,17 @@ func (a NativeActivity) CanSteer() bool {
 	return a.Valid() && *a.IsStreaming.value && !*a.IsCompacting.value
 }
 
+func (a NativeActivity) HasPending() bool {
+	return a.Valid() && (*a.PendingMessageCount.value > 0 || bool(a.Steering.value || a.FollowUp.value))
+}
+
+// Stopped excludes both streaming and compaction, but not retained input.
+func (a NativeActivity) Stopped() bool {
+	return a.Valid() && !*a.IsStreaming.value && !*a.IsCompacting.value
+}
+
 func (a NativeActivity) Idle() bool {
-	return a.Valid() && !*a.IsStreaming.value && !*a.IsCompacting.value &&
-		*a.PendingMessageCount.value == 0 && !bool(a.Steering.value || a.FollowUp.value)
+	return a.Stopped() && !a.HasPending()
 }
 
 // PreviewInfo is read-only metadata extracted from a Pi JSONL session file

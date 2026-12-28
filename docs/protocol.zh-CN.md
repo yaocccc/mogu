@@ -391,7 +391,7 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 | 方法 | 参数 | 作用 |
 | --- | --- | --- |
-| `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。 |
+| `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。仅向调用方返回 `{}` 或 `{"draft":string}`。确认中止后，Pi 可返回尚未处理的引导和后续文字（按此顺序，以空行分隔）。将其放在原输入框的现有草稿之前，由用户决定是否重发，不自动提交。投递回执不变。 |
 | `session.compact` | `{"session","instructions"?,"target"?}` | 在现有活跃、空闲且已发布的写者上压缩上下文。冷会话与未发布草稿会直接返回 `unavailable`，不会启动写者。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。每个会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发请求会立即返回 `busy` 而不排队。压缩完成后才返回成功。 |
 | `session.models` | `{"session"}` | 列出当前会话所属后端实例的模型 |
 | `session.handoff` | `{"session","targetBackend","target"?}` | 为另一个就绪后端实例只读准备脱敏 Markdown 交接草稿（见[交接摘要](#交接摘要)） |
