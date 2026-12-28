@@ -113,6 +113,8 @@ bin/mogu --check && bin/mogu
 
 设置[子会话配置](configuration.zh-CN.md#子会话配置)后，Pi 与 Codex 可以相互派发。每个子会话都是独立持久会话，有自己的模型、上下文和原生历史，不是分叉。在任一客户端的侧栏中，从父会话下打开子会话即可直接对话。子会话不能脱离、继续派发或联系兄弟会话。写者原有的 `ask_question` 工具不变。
 
+在 Web 或 TUI 中打开**设置 → 子会话**（`/setting delegates`），选择**添加配置**。填写名称（如 `review`）和用途，从可用模型中选择后端实例和模型，按需指定思考档位，然后保存。保存只会更新当前 daemon 的配置，不会派发任务。新开一个 Pi 或 Codex 会话，试着让它「用 `review` 子会话审查当前改动」。
+
 - **创建：** `create_subagent(profile, title, prompt, worktree?)` 异步启动首轮，返回 `logicalId`、`operationId` 和投递状态，而非最终答复。默认共享工作目录；将 `worktree` 设为 `true` 可创建独立的 Git 工作树。若检出后启动失败，重试前先用 `git worktree list` 检查是否已创建工作树。
 - **复用：** `list_subagents()` 返回所有直属子会话（含已归档和已完成的），列出 ID、标题、模型、目录、运行状态及最近一次派发的状态和可用摘要。上下文压缩或重启后，可据此继续已有会话。复用时沿用会话当前模型，包括用户手动切换的模型。
 - **消息：** 父会话用 `send_message(to, message)` 指定子会话 ID。子会话唯一新增的工具是 `send_message(message)`，只能发给父会话。接收方空闲时开启新轮次，运行中若支持则注入当前轮次。Antigravity CLI 子会话忙时返回 `writer_busy`，不启动第二个请求，空闲后可继续复用。若父会话仍在接收上条汇报，或由汇报唤起的轮次仍在运行，子会话主动发消息也会收到 `writer_busy`。自动汇报仍会依次等待。
@@ -185,7 +187,7 @@ bin/mogu --check && bin/mogu
 | `/delete` | 确认永久删除当前会话的全部原生历史与 Codex 子线程 |
 | `/compact [说明]` | 压缩当前活跃、空闲且已发布会话的上下文（Pi 支持可选说明；Codex 不接受参数；Antigravity CLI 首版不支持；冷会话需先恢复执行） |
 | `/abort` | 中止当前运行 |
-| `/setting [分组]` | 打开客户端设置（`appearance`、`quota`、`plugins`、`connection`、`backend-tools`） |
+| `/setting [分组]` | 打开客户端设置（`appearance`、`quota`、`plugins`、`delegates`、`connection`、`backend-tools`） |
 | `/reload` | 重载当前对话所在 daemon 的插件与热设置（见[重载](plugins.zh-CN.md#重载)） |
 | `/help` | 查看当前生效的快捷键与斜杠命令 |
 | `/quit` | 退出客户端（daemon 与任务继续运行） |
@@ -202,8 +204,9 @@ bin/mogu --check && bin/mogu
 
 通过 `/setting [分组]`（TUI 快捷键 `Ctrl+S`）或底栏齿轮 `󰒓` 打开设置；Web 端提供分组弹窗（含侧栏模块拖拽排序）。
 
-- **TUI 导航。** 分组包括 `appearance`、`quota`、`plugins`、`connection`、`backend-tools`。用 `←`/`→` 或 `Shift+Tab`/`Tab` 切换分组，`Enter` 切换或进入子列表，`Esc` 返回或关闭。浏览主题时实时预览（`Enter` 保存、`Esc` 恢复）。
-- **客户端本地 vs daemon 全局。** `appearance`、`connection` 中的书签/别名/关注以及各客户端插件侧栏卡片显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存在 daemon 状态目录（`mogud.json`、`plugin-usage.json` 与 `backend-tools.json`），对同一 daemon 的所有客户端生效。
+- **TUI 导航。** 分组包括 `appearance`、`quota`、`plugins`、`delegates`、`connection`、`backend-tools`。用 `←`/`→` 或 `Shift+Tab`/`Tab` 切换分组，`Enter` 切换或进入子列表，`Esc` 返回或关闭。浏览主题时实时预览（`Enter` 保存、`Esc` 恢复）。
+- **客户端本地 vs daemon 全局。** `appearance`、`connection` 中的书签/别名/关注以及各客户端插件侧栏卡片显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、子会话配置（`delegates`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存在 daemon 状态目录（`mogud.json`、`plugin-usage.json` 与 `backend-tools.json`），对同一 daemon 的所有客户端生效。
+- **[子会话](#子会话)（`delegates`）。** 新增、编辑、重命名或删除派发配置。描述仅供父会话选择配置，不会发送给子会话。在 TUI 的描述栏中，按 `Enter` 换行，按 `Ctrl+S` 将文本写入草稿，再选择**保存**。配置从**下次启动会话进程**起生效，包括重开已回收的会话。运行中的进程保留原配置，即使已经删除；删除配置不会删除已有子会话。
 - **后端工具（`backend-tools`）。** 按后端实例禁用工具（宽屏 TUI 左栏选实例、右栏切工具；窄屏独立展开），在**下次启动写者**时生效（包括重开已回收会话，不影响运行中的写者）。Pi 支持建议项或区分大小写的精确工具名（如 `mcp__mogu__ask_question`，不支持通配符；撤销不覆盖 Pi 启动参数）；Codex 提供 5 个原生开关（`web_search`、`update_plan`、`request_user_input`、`view_image` 及同时控制 `exec_command` 与 `write_stdin` 的 `shell_tool`）。Antigravity CLI 默认只读；[手动启用 Hook](configuration.zh-CN.md#antigravity-cli-工具开关) 后可拦截执行，模型仍能看到工具。该选项仅作工具过滤，不是安全沙箱。
 
 ## 客户端配置 tui.json

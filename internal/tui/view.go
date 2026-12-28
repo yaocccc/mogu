@@ -372,7 +372,7 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	if p.tag == "sessionActions" {
 		g.x = max(0, min(m.lay.sessionActions.x, w-g.w))
 		g.y = max(0, min(1, h-g.h))
-	} else if p.tag == "setting" || p.panel != nil {
+	} else if p.tag == "setting" || g.settingTabs != nil || p.panel != nil {
 		g.y /= 2 // center the panel above the editor
 	}
 	if len(g.filters) > 0 {

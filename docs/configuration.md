@@ -112,7 +112,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `trustedDirectories` (default `[]`): **global** exact, clean absolute paths on the daemon host (no descendants or symlink aliases), configured in `mogud.json`. Evaluated after global `trustAll` and covers all approval-trust-capable backends (Codex and Antigravity CLI) whose session working directory matches the path exactly.
 - `backendTrust`: optional per-backend-type trust map (for example `backendTrust.codex`, `backendTrust.agy`), each with its own `trustAll` (default `false`) and `trustedDirectories` (default `[]`). Evaluated when the global level does not match; each entry applies **only** to that backend type (other backend types never inherit it). Within a backend scope, `trustAll: true` overrides an empty `trustedDirectories` list. All approval-trust settings cover supported commands, network access, file changes, and permissions (always sending strictly one-time native approvals, never persisting native `allow_always` rules), where directory matching selects sessions, **not** what operations can touch. None answers ordinary questions or ambiguous prompts. **Upgrade note:** existing top-level `trustAll` / `trustedDirectories` now cover both Codex and Antigravity CLI; move them under `backendTrust.codex` if you want auto-approval for Codex only.
 
-**Reload vs restart and locking.** `/reload` (or `SIGHUP`) applies `planUsage`, `plugins` (plus `plugins/config.json`), and `handoff.maxBytes` live ([Reload](plugins.md#reload)). `trustedDirectories`, `trustAll`, and `backendTrust` are reread on each new supported approval (taking effect immediately on live writers without restarting `mogud`; to restore manual approval for a directory, ensure both global top-level `trustAll`/`trustedDirectories` and the backend's `backendTrust.<kind>` do not match; revoking config rules does not undo submitted answers, native grants, or already-granted in-memory session trust). All other keys (`listen`, `backends`, idle settings, `pluginHttpProxy`) require restarting `mogud`. Coordinate manual edits with daemon updates via `flock mogud.json.lock vi mogud.json` from the state directory.
+**Reload vs restart and locking.** `/reload` (or `SIGHUP`) applies `planUsage`, `plugins` (plus `plugins/config.json`), and `handoff.maxBytes` live ([Reload](plugins.md#reload)). `trustedDirectories`, `trustAll`, and `backendTrust` are reread on each new supported approval (taking effect immediately on live writers without restarting `mogud`; to restore manual approval for a directory, ensure both global top-level `trustAll`/`trustedDirectories` and the backend's `backendTrust.<kind>` do not match; revoking config rules does not undo submitted answers, native grants, or already-granted in-memory session trust). Manual edits to all other keys (`delegates`, `listen`, `backends`, idle settings, `pluginHttpProxy`) require restarting `mogud`. Coordinate manual edits with daemon updates via `flock mogud.json.lock vi mogud.json` from the state directory.
 
 #### Multi-instance short identifiers and SVG attribution
 
@@ -135,7 +135,9 @@ Different instances of the same driver can configure distinct `short` values whi
 
 ### Subagent profiles
 
-Merge this top-level field into `mogud.json`. It uses enabled instance IDs from the example above. Substitute models and thinking levels available on those instances, then restart `mogud` to apply changes.
+Use [Settings → Subagents](guide.md#subagents) (`/setting delegates`) in Web or TUI. There are no profiles by default. On save, the daemon validates the model and thinking level for the current directory and updates only `delegates` in `mogud.json`. All clients share the settings. No `mogud` restart is needed; running session processes keep their previous profiles.
+
+To configure profiles by hand, merge this top-level field into `mogud.json`. Use enabled instance IDs as in the example above and substitute available models and thinking levels. Manual edits to `delegates` require restarting `mogud`; until then, the settings page refuses to overwrite those changes.
 
 ```json
 {
@@ -146,7 +148,7 @@ Merge this top-level field into `mogud.json`. It uses enabled instance IDs from 
 }
 ```
 
-Each `delegates` entry requires `backend` (instance ID), `model` (a unique model ID within that instance or `provider/model`) and `description`; `thinking` is optional. Parents see sorted names and descriptions in the `profile` parameter of `create_subagent`, without a separate discovery tool. Model routes resolve at dispatch in the target directory. Without profiles, creation is unavailable, but parents can still list existing children, send messages and interrupt current dispatches.
+Profile names use 1–128 ASCII letters, digits or `._-`, beginning with a letter or digit. Names cannot differ only by case. Each `delegates` entry requires `backend` (instance ID), `model` (a unique model ID within that instance or `provider/model`) and `description`; `thinking` is optional. Parents see sorted names and descriptions in the `profile` parameter of `create_subagent`, without a separate discovery tool. Model routes are checked again in the target directory at dispatch. Without profiles, creation is unavailable, but parents can still list existing children, send messages and interrupt current dispatches.
 
 ## mogu options
 

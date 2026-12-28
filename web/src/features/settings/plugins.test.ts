@@ -55,7 +55,8 @@ async function setup(infoFields: Record<string, unknown> = {}) {
     return w
   }
   return { connection, plugins, sock, reply, fail, pending: all, open, count, show,
-    showUsage: () => showSettings('usage'), showTools: () => showSettings('backend-tools') }
+    showUsage: () => showSettings('usage'), showTools: () => showSettings('backend-tools'),
+    showDelegates: () => showSettings('delegates') }
 }
 
 function list(over: Partial<PluginList> = {}): PluginList {
@@ -69,6 +70,352 @@ function list(over: Partial<PluginList> = {}): PluginList {
 }
 
 beforeEach(() => vi.useRealTimers())
+
+describe('subagent settings', () => {
+  const profile = { name: 'review', description: 'Check changes', backend: 'one', model: 'small', thinking: 'high' }
+  const routes = [
+    { routeId: 'hidden', backendId: 'offline', model: 'hidden', available: false },
+    { routeId: 'local', backendId: 'one', backendName: 'Local', model: 'small', provider: 'cloud', thinking: ['high'], available: true },
+    { routeId: 'remote', backendId: 'two', backendName: 'Remote', model: 'large', provider: '', available: true },
+  ]
+
+  it('validates a new profile and only offers available models and their thinking levels', async () => {
+    const { showDelegates, reply, pending, count } = await setup()
+    const { setCwd } = await import('@/stores/workspace')
+    setCwd('/project')
+    expect(count(Methods.DelegatesList)).toBe(0)
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [] })
+    expect(w.text()).toContain('No profiles')
+    expect(count(Methods.ModelsPreview)).toBe(0)
+    await w.get('[role="tabpanel"] button').trigger('click')
+    expect(pending(Methods.ModelsPreview)[0].params).toEqual({ cwd: '/project' })
+    await reply(Methods.ModelsPreview, { routes })
+    const form = w.get('form')
+    expect(form.text()).not.toContain('offline')
+    await form.get('[name="description"]').setValue('Check changes')
+    for (const invalid of ['_bad', 'two words', 'a'.repeat(129)]) {
+      const name = form.get('input[name="name"]')
+      await name.setValue(invalid)
+      expect(name.attributes('aria-invalid')).toBe('true')
+      expect(form.get('#' + name.attributes('aria-describedby')).text()).toContain('1–128')
+      await form.trigger('submit')
+    }
+    await form.get('[name="name"]').setValue('v1.check-2')
+    await form.get('[name="description"]').setValue('  ')
+    await form.trigger('submit')
+    expect(count(Methods.DelegatesUpdate)).toBe(0)
+    await form.get('[name="description"]').setValue('Check changes')
+    await form.get('[name="thinking"]').setValue('high')
+    await form.get('[name="backend"]').setValue('two')
+    await form.trigger('submit')
+    const after = { name: 'v1.check-2', description: profile.description, backend: 'two', model: 'large' }
+    expect(pending(Methods.DelegatesUpdate).map(f => f.params)).toEqual([{ after, cwd: '/project' }])
+    await reply(Methods.DelegatesUpdate, { profiles: [after] })
+    expect(w.text()).toContain(after.name)
+    expect(w.find('form').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('switches profiles, protects unsaved changes on switch and Add, and cancels back to the list', async () => {
+    const { showDelegates, reply, count } = await setup()
+    const w = await showDelegates()
+    const other = { ...profile, name: 'w'.repeat(128), description: 'Write docs' }
+    await reply(Methods.DelegatesList, { profiles: [profile, other] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    const panel = w.get('[role="tabpanel"]')
+    const button = (label: string) => panel.findAll('button').find(b => b.text() === label)!
+    expect(panel.get('button[aria-current="true"]').text()).toBe(profile.name)
+    await button(other.name).trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    expect(panel.get<HTMLInputElement>('input[name="name"]').element.value).toBe(other.name)
+    const description = panel.get<HTMLTextAreaElement>('textarea[name="description"]')
+    expect(description.element.value).toBe(other.description)
+    expect(panel.get('#' + description.attributes('aria-describedby')).text()).toContain('parent')
+    await description.setValue('First line\nSecond line')
+    for (const target of [profile.name, 'Add profile']) {
+      await button(target).trigger('click')
+      expect(w.get('[data-testid="confirm-yes"]').text()).toBe('Discard')
+      await w.get('[data-testid="confirm-cancel"]').trigger('click')
+      expect(description.element.value).toBe('First line\nSecond line')
+      expect(panel.get('button[aria-current="true"]').text()).toBe(other.name)
+      expect(count(Methods.ModelsPreview)).toBe(2)
+    }
+    await button('Add profile').trigger('click')
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    expect(panel.get<HTMLInputElement>('input[name="name"]').element.value).toBe('')
+    expect(panel.text()).not.toContain('Delete profile')
+    await button('Cancel').trigger('click')
+    expect(panel.find('form').exists()).toBe(false)
+    await panel.get('[aria-label="Edit review"]').trigger('click')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flush()
+    expect(panel.find('form').exists()).toBe(false)
+    expect(w.emitted('close')).toBeUndefined()
+    expect(count(Methods.DelegatesUpdate)).toBe(0)
+    w.unmount()
+  })
+
+  it('guards a model-only edit when leaving the Subagents tab, including keyboard navigation', async () => {
+    const { showDelegates, reply, count } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    await w.get('[name="backend"]').setValue('two')
+    await w.get('[role="tablist"]').trigger('keydown', { key: 'Home' })
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(w.get<HTMLSelectElement>('[name="backend"]').element.value).toBe('two')
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    expect(w.get('[role="tabpanel"]').attributes('data-section')).toBe('appearance')
+    expect(count(Methods.DelegatesUpdate)).toBe(0)
+    w.unmount()
+  })
+
+  it('confirms editor deletion against the original snapshot and locks actions during the write', async () => {
+    const { showDelegates, reply, pending, sock } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    const { language } = await import('@/lib/i18n')
+    language.value = 'zh'
+    await w.get('[name="name"]').setValue('rename')
+    const remove = w.get('form').findAll('button').find(b => b.text() === '删除配置')!
+    await remove.trigger('click')
+    expect(w.get('[data-testid="confirm-message"]').text()).toContain('review')
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(pending(Methods.DelegatesUpdate)).toHaveLength(0)
+    expect(w.get<HTMLInputElement>('[name="name"]').element.value).toBe('rename')
+    sock().event(Events.DelegatesChanged, {})
+    await reply(Methods.DelegatesList, { profiles: [{ ...profile, description: 'Remote change' }] })
+    await remove.trigger('click')
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    expect(pending(Methods.DelegatesUpdate).map(f => f.params)).toEqual([{ before: profile }])
+    expect(w.get<HTMLFieldSetElement>('fieldset').element.disabled).toBe(true)
+    for (const b of w.findAll('[role="tabpanel"] button')) expect(b.attributes('disabled')).toBeDefined()
+    await reply(Methods.DelegatesUpdate, { profiles: [] })
+    expect(w.find('form').exists()).toBe(false)
+    expect(w.text()).toContain('暂无子会话配置')
+    w.unmount()
+  })
+
+  it('keeps a pending deletion visible when switching groups from an unchanged profile', async () => {
+    const { showDelegates, reply, fail } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    await w.get('form').findAll('button').find(b => b.text() === 'Delete profile')!.trigger('click')
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
+    await w.get('[role="tablist"]').trigger('keydown', { key: 'Home' })
+    expect(w.get('[role="tabpanel"]').attributes('data-section')).toBe('delegates')
+    await fail(Methods.DelegatesUpdate, Codes.Unavailable)
+    const { ui } = await import('@/stores/ui')
+    expect(ui.toasts.at(-1)?.text).toContain('Subagent change not confirmed')
+    w.unmount()
+  })
+
+  it.each(['close button', 'backdrop', 'Escape'])('guards %s during a write and after a failed save', async target => {
+    const { showDelegates, reply, fail, count } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    const close = () => {
+      if (target === 'backdrop') return w.trigger('mousedown')
+      if (target === 'close button') return w.get('[data-close]').trigger('click')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      return flush()
+    }
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('form').trigger('submit')
+    await close()
+    expect(w.emitted('close')).toBeUndefined()
+    expect(w.find('[data-testid="confirm-yes"]').exists()).toBe(false)
+    await fail(Methods.DelegatesUpdate, Codes.Unavailable)
+    const { ui } = await import('@/stores/ui')
+    expect(ui.toasts.at(-1)?.text).toContain('Subagent change not confirmed')
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await close()
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(w.emitted('close')).toBeUndefined()
+    expect(w.get<HTMLInputElement>('[name="name"]').element.value).toBe('audit')
+    await close()
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    if (target === 'Escape') {
+      expect(w.emitted('close')).toBeUndefined()
+      expect(w.find('form').exists()).toBe(false)
+    } else {
+      expect(w.emitted('close')).toHaveLength(1)
+    }
+    expect(count(Methods.DelegatesUpdate)).toBe(1)
+    w.unmount()
+  })
+
+  it('preserves the original description until the sanitized text is edited', async () => {
+    const { showDelegates, reply, pending } = await setup()
+    const w = await showDelegates()
+    const before = { ...profile, description: '  Review\r\nchanges  ' }
+    await reply(Methods.DelegatesList, { profiles: [before] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('Review\nchanges')
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('form').trigger('submit')
+    const renamed = { ...before, name: 'audit' }
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({ before, after: renamed })
+    await reply(Methods.DelegatesUpdate, { profiles: [renamed] })
+    await w.get('[aria-label="Edit audit"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    await w.get('textarea').setValue('  Verify\nchanges  ')
+    await w.get('form').trigger('submit')
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
+      before: renamed, after: { ...renamed, description: 'Verify\nchanges' },
+    })
+    w.unmount()
+  })
+
+  const joined = [
+    { ...routes[1], routeId: 'first', provider: 'a', model: 'b/c', thinking: ['low'] },
+    { ...routes[1], routeId: 'second', provider: 'a/b', model: 'c', thinking: ['high'] },
+  ]
+
+  it.each(joined)('keeps the exact $model route when qualified labels collide', async selected => {
+    const { showDelegates, reply, pending } = await setup()
+    const w = await showDelegates()
+    const before = { ...profile, model: selected.model, thinking: selected.thinking[0] }
+    await reply(Methods.DelegatesList, { profiles: [before] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    const literal = { ...routes[1], routeId: 'literal', provider: '', model: 'a · b/c' }
+    await reply(Methods.ModelsPreview, { routes: [...joined, literal] })
+    const model = w.get<HTMLSelectElement>('[name="model"]')
+    const thinking = w.get<HTMLSelectElement>('[name="thinking"]')
+    expect(thinking.findAll('option:not(:disabled)').map(o => o.text())).toEqual(['Default', before.thinking])
+    expect(model.element.value).toBe(selected.routeId)
+    expect(model.findAll('option').map(o => o.text())).toEqual(['1. b/c (a)', '2. c (a/b)', '3. a · b/c'])
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('form').trigger('submit')
+    const after = { ...before, name: 'audit' }
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({ before, after })
+    await reply(Methods.DelegatesUpdate, { profiles: [after] })
+    await w.get('[aria-label="Edit audit"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes: joined })
+    const other = joined.find(r => r.routeId !== selected.routeId)!
+    await w.get('[name="model"]').setValue(other.routeId)
+    await w.get('[name="thinking"]').setValue(other.thinking[0])
+    await w.get('form').trigger('submit')
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
+      before: after, after: { ...after, model: other.model, thinking: other.thinking[0] },
+    })
+    w.unmount()
+  })
+
+  it('refuses a model with no unique spelling, including conflicts with unavailable routes', async () => {
+    const { showDelegates, reply, count } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [] })
+    await w.get('[role="tabpanel"] button').trigger('click')
+    await reply(Methods.ModelsPreview, { routes: [...joined,
+      { ...joined[0], provider: 'x', routeId: 'offline', available: false },
+    ] })
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('[name="description"]').setValue('Review')
+    expect(w.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
+    expect(w.get('form [role="alert"]').text()).toContain('ambiguous')
+    await w.get('form').trigger('submit')
+    expect(count(Methods.DelegatesUpdate)).toBe(0)
+    w.unmount()
+  })
+
+  it('retains the original bare model snapshot across invalidation and failed rename', async () => {
+    const { showDelegates, reply, fail, pending, sock, count } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes: [...routes].reverse() })
+    const form = w.get('form')
+    await form.get('[name="name"]').setValue('audit')
+    sock().event(Events.DelegatesChanged, {})
+    const newer = { profiles: [{ ...profile, description: 'Changed remotely' }] }
+    await reply(Methods.DelegatesList, newer)
+    await form.trigger('submit')
+    const change = { before: profile, after: { ...profile, name: 'audit' } }
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject(change)
+    await fail(Methods.DelegatesUpdate, Codes.Unavailable)
+    await reply(Methods.DelegatesList, newer)
+    expect(count(Methods.DelegatesUpdate)).toBe(1)
+    expect(w.get<HTMLInputElement>('[name="name"]').element.value).toBe('audit')
+    await form.trigger('submit')
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject(change)
+    w.unmount()
+  })
+
+  it('keeps the form through preview failure and requires an explicit choice for an ambiguous bare ID', async () => {
+    const { showDelegates, reply, fail, pending } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await fail(Methods.ModelsPreview, Codes.Unavailable)
+    const form = w.get('form')
+    expect(form.get('[role="alert"]').text()).toContain('Could not load models')
+    await form.get('fieldset button').trigger('click')
+    await reply(Methods.ModelsPreview, { routes: [] })
+    expect(form.get('[role="alert"]').text()).toContain('mogud doctor')
+    await form.get('fieldset button').trigger('click')
+    const other = { ...routes[1], routeId: 'other', provider: 'other', thinking: [] }
+    await reply(Methods.ModelsPreview, { routes: [...routes, other] })
+    expect(form.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
+    await form.get('[name="model"]').setValue(other.routeId)
+    await form.trigger('submit')
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
+      before: profile, after: { name: profile.name, description: profile.description, backend: 'one', model: 'other/small' },
+    })
+    expect(pending(Methods.DelegatesUpdate)[0].params).not.toHaveProperty('after.thinking')
+    w.unmount()
+  })
+
+  it('requires an explicit selection if a qualified ID also names a different model', async () => {
+    const { showDelegates, reply, pending } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [{ ...profile, model: 'cloud/small' }] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes: [...routes, { ...routes[1], routeId: 'other', provider: 'other', model: 'cloud/small' }] })
+    expect(w.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
+    await w.get('[name="model"]').setValue(routes[1].routeId)
+    await w.get('form').trigger('submit')
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
+      before: { ...profile, model: 'cloud/small' }, after: { backend: 'one', model: 'small' },
+    })
+    w.unmount()
+  })
+
+  it('confirms deletion without loading models and drops pending edits on disconnect', async () => {
+    const { showDelegates, reply, pending, count, connection } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    const remove = w.get('[aria-label="Delete review"]')
+    await remove.trigger('click')
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(count(Methods.DelegatesUpdate)).toBe(0)
+    await remove.trigger('click')
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    expect(pending(Methods.DelegatesUpdate).map(f => f.params)).toEqual([{ before: profile }])
+    expect(count(Methods.ModelsPreview)).toBe(0)
+    await reply(Methods.DelegatesUpdate, { profiles: [] })
+    await w.get('[role="tabpanel"] button').trigger('click')
+    expect(count(Methods.ModelsPreview)).toBe(1)
+    connection.disconnect()
+    await flush()
+    expect(w.find('form').exists()).toBe(false)
+    expect(w.text()).toContain('Not connected')
+    w.unmount()
+  })
+})
 
 describe('backend tools settings', () => {
   const fixed = { instanceId: 'one', label: 'Local', tools: ['Read'], customNames: false, disabledTools: [] }

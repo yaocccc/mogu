@@ -147,6 +147,19 @@ describe('settings commands', () => {
     expect(ui.ui.layers).toHaveLength(1)
   })
 
+  it('/setting delegates opens the Subagents group in the regular dialog', async () => {
+    const { ext, ui, i18n } = await setup()
+    expect(ext.runCommand('/setting delegates', null)).toBe(true)
+    const { mount } = await import('@vue/test-utils')
+    const [{ component, props }] = ui.ui.layers
+    const w = mount(component, { props })
+    expect(w.get('[role="tabpanel"] h3').text()).toBe('Subagents')
+    i18n.language.value = 'zh'
+    await flush()
+    expect(w.get('[role="tabpanel"] h3').text()).toBe('子会话')
+    w.unmount()
+  })
+
   it('the theme picker switches to any theme', async () => {
     const { ui, w } = await dialog()
     const { THEMES } = await import('@/styles/themes')

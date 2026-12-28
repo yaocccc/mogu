@@ -582,6 +582,20 @@ All lists are arrays, even when empty. Only `instanceId` identifies a row; `labe
 
 Changes affect future session process starts and resumes, not running processes. The list is not a live inventory or a permission boundary. An actual change sends `{"event":"backend.toolsChanged","data":{}}` to all authenticated clients including the caller. Refresh with `backend.tools` on invalidation or if a write is unconfirmed.
 
+### Subagent settings
+
+`delegates.list` (no parameters) returns the current daemon's profiles for new writers, not a list of sessions. Both methods return `{"profiles":[]}` when empty, otherwise the complete snapshot sorted by name. Each [profile](configuration.md#subagent-profiles) has string fields `name`, `backend` (enabled instance ID), `model`, `description` and optional `thinking`.
+
+`delegates.update` changes one profile in `mogud.json`. Supply only `after` to create, both `before` and `after` to edit or rename atomically, or only `before` to delete. Omit unused fields; do not send `null`. Example creation:
+
+```json
+{"after":{"name":"review","backend":"work","model":"provider/model","description":"Review code changes"},"cwd":"/work/project"}
+```
+
+Use available `models.preview` routes. Optional `cwd` scopes validation of `after` and is not saved. Deletion needs no model lookup. Send the complete original `before`, not a newer copy. A stale value, name collision or manual change to `delegates` on disk returns `conflict`. A running writer keeps its original profiles for both discovery and use.
+
+An actual change sends `{"event":"delegates.changed","data":{}}` to all authenticated clients including the caller. After invalidation or an unconfirmed write, refresh with `delegates.list`; never replay the write automatically.
+
 ### Plan usage settings
 
 These are daemon-wide RPCs for plan quotas across backend instances, not session or plugin commands. They use the daemon host's logins. Preferences apply to all clients. None of these calls changes the connection's `usage.changed` subscription.
@@ -681,12 +695,13 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Summaries](#session-summaries) | `session.summary` |
 | [Plugin settings](#plugin-settings) | `plugins.list`, `plugins.setEnabled`, `plugins.reload` |
 | [Backend tools](#backend-tool-settings) | `backend.tools`, `backend.setToolDisabled` |
+| [Subagents](#subagent-settings) | `delegates.list`, `delegates.update` |
 | [Plan usage settings](#plan-usage-settings) | `usage.settings`, `usage.setEnabled`, `usage.setSource` |
 | [Plan usage & accounts](#other-features-and-compatibility) | `usage.plans`, `usage.unsubscribe`, `accounts.list`, `accounts.unsubscribe` |
 
 | Audience | Events |
 | --- | --- |
-| All connections | [`sessions.live`, `sessions.changed`, `projects.changed`](#1-discover), [`usage.settingsChanged`](#plan-usage-settings), [`backend.toolsChanged`](#backend-tool-settings) |
+| All connections | [`sessions.live`, `sessions.changed`, `projects.changed`](#1-discover), [`usage.settingsChanged`](#plan-usage-settings), [`backend.toolsChanged`](#backend-tool-settings), [`delegates.changed`](#subagent-settings) |
 | All connections (plugins) | [`plugins.commandsChanged`](#plugin-commands-and-sidebar-cards), [`plugins.sidebarChanged`](#plugin-sidebar-and-footer), [`plugins.summaryChanged`](#session-summaries), [`plugins.changed`](#plugin-settings) |
 | Session subscribers | [`session.patch`](#3-subscribe-and-follow), [`session.operationChanged`](#routed-submissions), [`session.notify`, `session.editor`](#5-answer-dialogs), [`session.closed`](#6-leave) |
 | Usage / account subscribers | [`usage.changed`, `accounts.changed`](#other-features-and-compatibility) |

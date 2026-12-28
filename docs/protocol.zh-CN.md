@@ -582,6 +582,20 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 设置在新建或恢复会话进程时生效，不改变运行中的进程。列表不是实时工具清单，也不是权限边界。实际发生变更时，所有已认证连接（包括调用方）都会收到 `{"event":"backend.toolsChanged","data":{}}`。收到通知或写入结果未确认时，用 `backend.tools` 重新读取。
 
+### 子会话设置
+
+`delegates.list`（无参数）返回当前 daemon 供新写者使用的派发配置，不是会话列表。两个方法都返回按名称排序的完整快照，空列表为 `{"profiles":[]}`。每个[配置](configuration.zh-CN.md#子会话配置)包含字符串字段 `name`、`backend`（已启用的实例 ID）、`model`、`description` 和可选的 `thinking`。
+
+`delegates.update` 修改 `mogud.json` 中的单个配置。只传 `after` 表示新增，同时传 `before` 和 `after` 表示原子编辑或重命名，只传 `before` 表示删除。不使用的字段须省略，不传 `null`。新增示例：
+
+```json
+{"after":{"name":"review","backend":"work","model":"provider/model","description":"Review code changes"},"cwd":"/work/project"}
+```
+
+从 `models.preview` 返回的可用路由中选择模型。可选的 `cwd` 用于校验 `after`，不写入配置。删除不查询模型。须提交用户开始编辑时的完整原值 `before`，不可替换为新读到的值。原值不匹配、名称冲突或磁盘上的 `delegates` 已被手动修改时返回 `conflict`。运行中的写者仍使用原配置展示和调用工具。
+
+实际变更时，所有已认证客户端（包括调用方）都会收到 `{"event":"delegates.changed","data":{}}`。收到通知或写入结果未确认时，用 `delegates.list` 重新读取，不自动重放写入。
+
 ### 套餐额度设置
 
 这些 RPC 管理整个 daemon 各后端实例的套餐额度，使用 daemon 主机的登录账号，不是会话或插件命令。偏好对所有客户端生效。三个方法都不会订阅或退订本连接的 `usage.changed`。
@@ -681,12 +695,13 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [摘要](#会话摘要) | `session.summary` |
 | [插件设置](#插件设置) | `plugins.list`、`plugins.setEnabled`、`plugins.reload` |
 | [后端工具](#后端工具设置) | `backend.tools`、`backend.setToolDisabled` |
+| [子会话](#子会话设置) | `delegates.list`、`delegates.update` |
 | [套餐设置](#套餐额度设置) | `usage.settings`、`usage.setEnabled`、`usage.setSource` |
 | [额度与账号](#其他功能与兼容性) | `usage.plans`、`usage.unsubscribe`、`accounts.list`、`accounts.unsubscribe` |
 
 | 接收方 | 事件 |
 | --- | --- |
-| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](#1-发现)、[`usage.settingsChanged`](#套餐额度设置)、[`backend.toolsChanged`](#后端工具设置) |
+| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](#1-发现)、[`usage.settingsChanged`](#套餐额度设置)、[`backend.toolsChanged`](#后端工具设置)、[`delegates.changed`](#子会话设置) |
 | 所有连接（插件） | [`plugins.commandsChanged`](#插件命令与侧栏卡片)、[`plugins.sidebarChanged`](#插件侧栏与底栏)、[`plugins.summaryChanged`](#会话摘要)、[`plugins.changed`](#插件设置) |
 | 会话订阅者 | [`session.patch`](#3-订阅并跟随)、[`session.operationChanged`](#路由提交)、[`session.notify`、`session.editor`](#5-回答对话框)、[`session.closed`](#6-离开) |
 | 额度、账号各自的订阅者 | [`usage.changed`、`accounts.changed`](#其他功能与兼容性) |

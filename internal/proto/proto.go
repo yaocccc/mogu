@@ -152,10 +152,14 @@ const (
 	// usage.changed until usage.unsubscribe or disconnect.
 	MethodUsagePlans       = "usage.plans"       // - -> UsagePlans
 	MethodUsageUnsubscribe = "usage.unsubscribe" // - -> -
-	// Usage settings do not change the connection's subscription.
+
+	MethodDelegatesList   = "delegates.list"   // - -> DelegateList
+	MethodDelegatesUpdate = "delegates.update" // DelegatesUpdateParams -> DelegateList
+
 	MethodBackendTools           = "backend.tools"           // - -> BackendTools
 	MethodBackendSetToolDisabled = "backend.setToolDisabled" // BackendSetToolDisabledParams -> BackendTools
 
+	// Usage settings do not change the connection's subscription.
 	MethodUsageSettings   = "usage.settings"   // - -> UsageSettings
 	MethodUsageSetEnabled = "usage.setEnabled" // UsageSetEnabledParams -> UsageSettings
 	MethodUsageSetSource  = "usage.setSource"  // UsageSetSourceParams -> UsageSettings
@@ -217,6 +221,8 @@ const (
 	EventUsageChanged = "usage.changed" // UsagePlans
 	// EventBackendToolsChanged invalidates backend.tools on all authenticated connections.
 	EventBackendToolsChanged = "backend.toolsChanged" // {}
+	// EventDelegatesChanged invalidates delegates.list, not existing writers' tools.
+	EventDelegatesChanged = "delegates.changed" // {}
 
 	// EventUsageSettingsChanged invalidates usage.settings for every authenticated
 	// connection. An open settings page can fetch the latest settings again.
@@ -641,6 +647,27 @@ type SessionsListParams struct {
 // identifiers are transmitted. Plans is empty when none are available.
 type UsagePlans struct {
 	Plans []view.PlanQuota `json:"plans"`
+}
+
+// DelegateList is the daemon's profile snapshot for newly opened writers.
+type DelegateList struct {
+	Profiles []DelegateProfile `json:"profiles"`
+}
+
+type DelegateProfile struct {
+	Name        string `json:"name"`
+	Backend     string `json:"backend"`
+	Model       string `json:"model"`
+	Thinking    string `json:"thinking,omitempty"`
+	Description string `json:"description"`
+}
+
+// Omit Before to add, omit After to delete. Otherwise replace exactly Before,
+// including a possible rename. Cwd scopes model validation, not persistence.
+type DelegatesUpdateParams struct {
+	Before *DelegateProfile `json:"before,omitempty"`
+	After  *DelegateProfile `json:"after,omitempty"`
+	Cwd    string           `json:"cwd,omitempty"`
 }
 
 // BackendTools describes saved exclusions for registered instances, not live tools.

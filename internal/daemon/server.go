@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -123,6 +124,8 @@ type Server struct {
 	settings        atomic.Pointer[hotSettings]
 
 	backendToolsMu sync.Mutex // orders tool settings edits and writer snapshots
+	delegatesMu    sync.Mutex // serializes settings requests, never taken by writers
+	delegates      atomic.Pointer[delegateProfiles]
 
 	quotaEnabled, quotaAvailable bool                 // under reloadMu
 	quotaOff                     map[usageSource]bool // nil when inactive; guarded by usage.mu
@@ -165,6 +168,7 @@ func New(cfg Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	host, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
+	cfg.Delegates = maps.Clone(cfg.Delegates)
 	s := &Server{
 		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
 		info: proto.DaemonInfo{Version: Version, BuildRevision: version.Revision(), Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
@@ -819,6 +823,11 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		result, err = s.projects(f)
 	case proto.MethodModelsPreview:
 		s.previewModels(p, f)
+		return
+	case proto.MethodDelegatesList, proto.MethodDelegatesUpdate:
+		s.requestSettings(p, f.ID, f.Method, func() (any, error) {
+			return s.delegateSettings(p.ctx, f)
+		})
 		return
 	case proto.MethodBackendTools, proto.MethodBackendSetToolDisabled:
 		s.requestBackendTools(p, f)

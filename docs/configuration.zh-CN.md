@@ -112,7 +112,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `trustedDirectories`（默认 `[]`）：**全局**精确规范绝对路径列表（不含子目录或符号链接别名），在 `mogud.json` 中手动配置。在全局 `trustAll` 之后求值，对所有支持审批信任的后端（Codex 与 Antigravity CLI）中工作目录完全匹配的会话生效。
 - `backendTrust`：可选的按后端类型配置映射（例如 `backendTrust.codex`、`backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。当全局层未命中时按后端类型求值，**仅**作用于该后端类型（其他后端类型互不继承）。在同一后端作用域内，`trustAll: true` 优先于空的 `trustedDirectories` 列表。所有审批信任设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。均不自动回答普通提问或歧义权限请求。**升级影响：** 原有顶层 `trustAll` / `trustedDirectories` 现同时覆盖 Codex 与 Antigravity CLI；若仅希望自动信任 Codex，请将相关配置迁入 `backendTrust.codex`。
 
-**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要恢复某目录的手动审批，须确认全局顶层 `trustAll`/`trustedDirectories` 以及该后端的 `backendTrust.<kind>` 均未命中；撤销配置不收回已提交答复、原生授权或已生效的内存级会话信任）。其余键（`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
+**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要恢复某目录的手动审批，须确认全局顶层 `trustAll`/`trustedDirectories` 以及该后端的 `backendTrust.<kind>` 均未命中；撤销配置不收回已提交答复、原生授权或已生效的内存级会话信任）。手动修改其余键（`delegates`、`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
 
 #### 多实例短标识与 SVG 资源归属
 
@@ -135,7 +135,9 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ### 子会话配置
 
-将以下顶层字段合并到 `mogud.json`，按上例使用已启用的实例 ID。请替换成实例实际提供的模型和思考档位，重启 `mogud` 生效。
+推荐从 Web 或 TUI 的[设置 → 子会话](guide.zh-CN.md#子会话)（`/setting delegates`）管理。配置默认留空。保存时 daemon 校验当前目录下可用的模型和思考档位，只改写 `mogud.json` 中的 `delegates`。所有客户端共享配置；无需重启 `mogud`，已启动的会话进程继续使用原配置。
+
+如需手动配置，将以下顶层字段合并到 `mogud.json`，按上例使用已启用的实例 ID，替换成实例实际提供的模型和思考档位。手动更改 `delegates` 后须重启 `mogud`；在此之前，设置页拒绝覆盖这些更改。
 
 ```json
 {
@@ -146,7 +148,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 }
 ```
 
-每个 `delegates` 条目必须指定 `backend`（实例 ID）、`model`（实例内唯一的模型 ID 或 `provider/model`）与 `description`，可选 `thinking`。父会话从 `create_subagent` 的 `profile` 参数枚举及说明中看到按名称排序的配置，无需额外查询工具。派发时才按目标目录解析模型路由。未配置时不提供创建工具，但仍可列出已有子会话、发送消息和中断当前派发。
+配置名限 1–128 个英文字母、数字和 `._-`，以字母或数字开头，不能仅以大小写区分。每个 `delegates` 条目必须指定 `backend`（实例 ID）、`model`（实例内唯一的模型 ID 或 `provider/model`）与 `description`，可选 `thinking`。父会话从 `create_subagent` 的 `profile` 参数枚举及说明中看到按名称排序的配置，无需额外查询工具。派发时按目标目录重新解析模型路由。未配置时不提供创建工具，但仍可列出已有子会话、发送消息和中断当前派发。
 
 ## mogu 参数
 

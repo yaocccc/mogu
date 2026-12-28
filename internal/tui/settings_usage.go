@@ -12,12 +12,15 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
+const actDaemonSettings = "daemonSettings"
+
 // Only the current visit owns the snapshot. The popup version distinguishes
 // requests even when switching groups reuses the same settings popup.
 type daemonSettingsPage struct {
 	read              string
 	backend           *backendToolsState
-	list              *popup // saved catalog and viewport while editing a plugin or backend instance
+	delegate          *delegateDraft
+	list              *popup // saved catalog and viewport while editing an entry
 	busy, invalidated bool
 	target            string // complete daemon label shown in this visit's frame
 }
@@ -35,10 +38,11 @@ func (m *Model) openDaemonSettings(p *popup, d *daemonSettingsPage) tea.Cmd {
 			return nil
 		}
 		p.title, p.options, p.selected, p.top = d.list.title, d.list.options, d.list.selected, d.list.top
-		d.list = nil
+		d.list, d.delegate = nil, nil
 		m.push(p)
 		return nil
 	}
+	p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 	switch {
 	case d.isPlugins():
 		p.title = m.tr("Settings / Plugins", "设置 / 插件")
@@ -46,14 +50,15 @@ func (m *Model) openDaemonSettings(p *popup, d *daemonSettingsPage) tea.Cmd {
 		if m.conn != nil {
 			m.showPluginSettings(p, d, proto.PluginList{}, m.tr("Loading…", "加载中…"))
 		}
+	case d.read == proto.MethodDelegatesList:
+		p.title = m.tr("Settings / Subagents", "设置 / 子会话")
+		p.help = m.tr("Enlarge to manage subagents", "放大窗口以管理子会话")
 	case d.backend != nil:
 		p.title = m.tr("Settings / Backend tools", "设置 / 后端工具")
 		p.help = m.tr("Enlarge to manage tools", "放大窗口以管理工具")
-		p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 	default:
 		p.title = m.tr("Settings / Quota", "设置 / 额度")
 		p.help = m.tr("Enlarge to manage quota", "放大窗口以管理额度")
-		p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 	}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		m.push(p)
@@ -71,6 +76,9 @@ func (m *Model) openDaemonSettings(p *popup, d *daemonSettingsPage) tea.Cmd {
 		}
 		if g := m.lay.popup; d.busy || g.active && (g.w < 30 || g.h < 9) {
 			return nil // the tiny fallback cannot show which daemon will change
+		}
+		if d.read == proto.MethodDelegatesList && o.value != "refresh" {
+			return m.chooseDelegate(p, d, o)
 		}
 		switch v := o.data.(type) {
 		case proto.BackendToolSettings:
@@ -115,7 +123,7 @@ func (m *Model) daemonSettingsCall(p *popup, d *daemonSettingsPage, method strin
 	}
 	m.popupVersion++
 	p.version, d.busy = m.popupVersion, true
-	return m.call(request{method: method, version: p.version}, params)
+	return m.call(request{method: method, action: actDaemonSettings, version: p.version}, params)
 }
 
 func (m *Model) daemonSettingsChanged(read string) tea.Cmd {
@@ -144,6 +152,15 @@ func (m *Model) daemonSettingsReply(r request, msg client.Message) (tea.Cmd, err
 		return nil, nil
 	}
 	d.busy = false
+	if d.read == proto.MethodDelegatesList && (!d.invalidated || r.method != d.read) {
+		m.showDelegateList(p, d, msg, r.method != d.read)
+		if d.delegate != nil {
+			m.delegateFields(p, d)
+		}
+		if !d.invalidated {
+			return nil, nil
+		}
+	}
 	if d.isPlugins() {
 		if msg.Error != nil {
 			d.invalidated = false

@@ -34,6 +34,7 @@ type delayedHistory struct{ gen, version uint64 }
 type request struct {
 	group                    string // sidebar group key; empty for status history
 	tree                     *draftTree
+	delegate                 *delegateDraft // model preview for this editor only
 	wake                     *commandWake
 	titleTabs                map[string]int // logical ID -> requesting tab
 	cursor                   string         // history page requested by the sidebar or resume picker

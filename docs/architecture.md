@@ -141,6 +141,8 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 
 Creation records the direct owner (`delegatedBy`) separately from fork ancestry (`parentLogicalId`). The daemon identifies the caller from the writer grant and checks role and target against durable ownership, not identity claims in tool arguments. Only one level is allowed, with no detachment. Dispatch and replies reuse sessions, routes and the delivery ledger, with no new public RPC or task queue. The ledger distinguishes parent dispatches from user input; a keyed digest matches summaries against native history without storing reply text in the index.
 
+[Subagent settings](protocol.md#subagent-settings) manage only `delegates`. After a successful file write the daemon publishes a new snapshot. Each writer captures one snapshot at startup for both the `create_subagent` schema and subsequent calls. Editing or deleting a profile cannot redirect an existing writer’s dispatch.
+
 ### Question contract and pump
 
 `internal/daemon/backend/questionnaire/form.go` unifies single-question direct submission, multi-question page switching, answer validation, and review; on the MCP side, `internal/daemon/mcp/question.go` registers `ask_question`, driven through the `Inbox` pump in `internal/daemon/backend/questionnaire/questions.go`:
