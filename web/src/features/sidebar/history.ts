@@ -47,7 +47,7 @@ export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, h
   const children = new Map<string, SessionSummary[]>()
   const roots: SessionSummary[] = []
   for (const s of list) {
-    const owner = s.delegatedBy || s.parentLogicalId
+    const owner = s.parentLogicalId
     const parent = owner ? 'id:' + owner : s.parentFile
     if (parent && parent !== keyOf(s) && remaining.has(parent)) {
       const arr = children.get(parent) ?? []
@@ -86,7 +86,7 @@ export function inProject(info: Pick<SessionInfo, 'cwd' | 'projectCwd'>, cwd: st
 }
 
 export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
-  return live.filter(l => !l.hidden && !savedLive(l) && l.session && inProject(l, cwd))
+  return live.filter(l => !l.hidden && !l.delegatedBy && !savedLive(l) && l.session && inProject(l, cwd))
 }
 
 /** The part of a session view of this page the RECENTS list needs (no store access here). */

@@ -9,6 +9,8 @@ import type { DaemonStatus } from './daemons'
 export interface ParkedRow {
   at?: number
   live?: SessionInfo
+  delegatedBy?: string
+  child?: SessionInfo
   logicalId?: string
   source?: string
   session: string
@@ -47,6 +49,17 @@ export function workStatus(s?: { status?: SessionInfo['status']; phase?: string 
 export const isLiveWork = (s?: { status?: SessionInfo['status']; phase?: string } | null) =>
   workStatus(s) === Statuses.Working || s?.status === Statuses.Waiting
 
+/** One live signal per parent, never a substitute for the parent's own status. */
+export function childWork(live: readonly SessionInfo[]) {
+  const work = new Map<string, SessionInfo>()
+  for (const s of live) {
+    if (!s.delegatedBy || s.hidden || !isLiveWork(s)) continue
+    const current = work.get(s.delegatedBy)
+    if (!current || (s.status === Statuses.Waiting && current.status !== Statuses.Waiting)) work.set(s.delegatedBy, s)
+  }
+  return work
+}
+
 export function liveTitle(s?: SessionInfo | null): string {
   return [s?.name, s?.title].find(text => text && text !== 'New session' && text !== s?.logicalId && text !== s?.nativeId && text !== s?.session) || ''
 }
@@ -64,7 +77,7 @@ export function checkInstance(list: ParkedList, info: DaemonInfo) {
   }
   // Never resolve an old handle against a restarted daemon.
   list.info = info
-  list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined }))
+  list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined, child: undefined }))
   if (list.viewed.startsWith('handle:')) list.viewed = ''
 }
 
@@ -100,7 +113,7 @@ export async function refreshParkedTitles(list: ParkedList, query: TitleLookup, 
       const summary = result.found.get(row.logicalId)
       if (!summary) return row
       const title = knownSummaryTitle(summary)
-      return { ...row, source: summary.source || row.source, projectCwd: summary.projectCwd || row.projectCwd,
+      return { ...row, cwd: summary.cwd, file: summary.file, source: summary.source || row.source, projectCwd: summary.projectCwd || row.projectCwd,
         at: activity(summary, row.at), title, titlePending: !title && (!result.complete || result.titlesPending) }
     })
   }
@@ -109,6 +122,7 @@ export async function refreshParkedTitles(list: ParkedList, query: TitleLookup, 
 /** Follow the host's live order. Only the last selection and unread completions
  * need to survive when a saved session leaves the feed. */
 export function updateParked(list: ParkedList, live: SessionInfo[]) {
+  const work = childWork(live)
   const previous = new Map(list.rows.map(row => [workKey(row), row]))
   const rows: ParkedRow[] = []
   const current = new Map(live.map(s => [workKey(s), s]))
@@ -119,13 +133,17 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
     if (list.viewed === handle) list.viewed = key
     previous.delete(handle)
     previous.delete(key)
+    const child = work.get(s.logicalId || '')
+    if (s.logicalId) work.delete(s.logicalId)
     if (s.hidden) continue
+    // Keep only actionable child targets (or the selected child) for switching.
+    if (s.delegatedBy && s.status !== Statuses.Waiting && key !== list.viewed) continue
     const working = isLiveWork(s)
-    const unread = !!row?.unread || (isLiveWork(row) && !working)
-    if (!working && !unread && key !== list.viewed) continue
+    const unread = !s.delegatedBy && (!!row?.unread || (isLiveWork(row) && !working))
+    if (!working && !unread && !child && key !== list.viewed) continue
     const title = liveTitle(s) || row?.title || ''
     rows.push({
-      logicalId: s.logicalId, file: s.file || row?.file || '',
+      logicalId: s.logicalId, delegatedBy: s.delegatedBy, child, file: s.file || row?.file || '',
       source: ownerBackendOf(s) || row?.source || undefined,
       session: s.session, cwd: s.cwd || row?.cwd || '', projectCwd: s.projectCwd || row?.projectCwd,
       title, status: workStatus(s), at: activity(s, row?.at),
@@ -133,13 +151,27 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
       live: !identity(s) || working ? s : undefined, unread,
     })
   }
+  // A parent need not have a live handle. Reuse its metadata across pushes.
+  let needsTitles = false
+  for (const [logicalId, child] of work) {
+    const key = identity({ logicalId })
+    const row = previous.get(key)
+    previous.delete(key)
+    rows.push({
+      logicalId, session: '', cwd: row?.cwd || '', file: row?.file || '', projectCwd: row?.projectCwd,
+      title: row?.title || '', source: row?.source, at: row?.at, child,
+      unread: !!row?.unread || isLiveWork(row), titlePending: !row?.title && (row?.titlePending ?? true),
+    })
+    if (!row?.title && !row?.child) needsTitles = true
+  }
   for (const [key, row] of previous) {
     if (!identity(row)) continue
-    const unread = row.unread || isLiveWork(row)
+    const unread = !row.delegatedBy && (row.unread || isLiveWork(row))
     if (!unread && key !== list.viewed) continue
-    rows.push({ ...row, session: '', status: undefined, live: undefined, unread,
+    rows.push({ ...row, session: '', status: undefined, live: undefined, child: undefined, unread,
       titlePending: !row.title && (row.titlePending ?? true) })
   }
   list.rows = rows
   if (list.viewed && !rows.some(row => workKey(row) === list.viewed)) list.viewed = ''
+  return needsTitles
 }

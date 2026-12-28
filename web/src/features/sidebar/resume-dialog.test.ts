@@ -13,7 +13,7 @@ async function bootResume() {
   return { ...env, picker: mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } }) }
 }
 
-it('keeps delegates together and aligns forks and orphans with the root', async () => {
+it('omits delegates even when their parent is missing, and keeps ordinary forks', async () => {
   const { picker, ...env } = await bootResume()
   await env.reply(Methods.SessionsList, { sessions: [
     sum('/root', { logicalId: 'root' }),
@@ -23,10 +23,9 @@ it('keeps delegates together and aligns forks and orphans with the root', async 
     sum('/orphan', { delegatedBy: 'missing' }),
   ] })
   const rows = picker.findAll('[role="option"]')
-  expect(rows.map(row => row.get<HTMLElement>('.group').element.style.paddingLeft))
-    .toEqual(['', '16px', '16px', '', ''])
-  expect(rows[2].text()).toContain('Second')
-  expect(rows[3].text()).toContain('Fork')
+  expect(rows).toHaveLength(2)
+  expect(rows[1].text()).toContain('Fork')
+  expect(picker.text()).not.toMatch(/First|Second|orphan/)
   expect(picker.text()).not.toMatch(/[├└]─|↳/)
   picker.unmount()
 })

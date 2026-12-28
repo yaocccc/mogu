@@ -80,6 +80,7 @@ export interface Tab {
   /** True while the in-flight pending input carries an explicit handoff context. */
   pendingHandoff?: boolean
   logicalId?: string
+  delegatedBy?: string
   /** Owning backend instance ID retained for parked/opening views. */
   source?: string
   // Last unresolved client request, persisted before its first write.
@@ -271,7 +272,7 @@ const queryTitles = (logicalIds: string[]) => call(Methods.SessionsList, { index
 async function refreshTabTitles(current: () => boolean) {
   const missing = new Map<string, Tab>()
   for (const tab of sessions.tabs) {
-    if (!tab.logicalId || tab.summary || tab.snapshot?.meta?.hidden || directTabTitle(tab)) continue
+    if (!tab.logicalId || tab.delegatedBy || tab.summary || tab.snapshot?.meta?.hidden || directTabTitle(tab)) continue
     const live = liveByLogicalId(tab.logicalId)
     if (live?.hidden || isLiveWork(live) || rt(tab).titleVersion === daemon.historyVersion) continue
     missing.set(tab.logicalId, tab)
@@ -287,6 +288,7 @@ async function refreshTabTitles(current: () => boolean) {
       if (getTab(tab.id) !== tab || tab.logicalId !== id) continue
       const row = result.found.get(id)
       if (row) {
+        if (row.delegatedBy) tab.delegatedBy = row.delegatedBy
         if (row.projectCwd) tab.sessionProjectCwd = row.projectCwd
         tab.at = activity(row, tab.at)
         const title = knownSummaryTitle(row)
@@ -476,7 +478,7 @@ export function openHandoffDraft(init: {
   return tab
 }
 
-export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'source' | 'session' | 'file' | 'cwd' | 'projectCwd'>> {
+export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'delegatedBy' | 'source' | 'session' | 'file' | 'cwd' | 'projectCwd'>> {
   backendId?: string
   modified?: number
   workingStartedAt?: number
@@ -487,6 +489,7 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
   const existing = liveTab(target)
   if (existing) {
     if (!existing.logicalId || !target.logicalId || existing.logicalId === target.logicalId) existing.at = activity(target, existing.at)
+    if (target.delegatedBy) existing.delegatedBy = target.delegatedBy
     if (target.projectCwd) existing.sessionProjectCwd = target.projectCwd
     if (background) {
       if (existing.phase === 'parked' && target.session) {
@@ -502,7 +505,7 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
   }
   if (!target.session && !target.logicalId && !target.file) return null
   const tab = addTab({
-    logicalId: target.logicalId, source: ownerBackendOf(target) || undefined, at: activity(target), session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
+    logicalId: target.logicalId, delegatedBy: target.delegatedBy, source: ownerBackendOf(target) || undefined, at: activity(target), session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
     sessionProjectCwd: target.projectCwd, importingFile: !target.session && !target.logicalId,
   }, takeSaved(stash.drafts, identity(target)))
   if (!background) activate(tab.id)
@@ -673,7 +676,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
     if (tab.id !== sessions.activeId && !tab.unread && !working && !isBusy(tab) && logicalId) continue
     const title = knownTabTitle(tab)
     const row = {
-      logicalId, source: ownerBackendOf(meta) || ownerBackendOf(live) || ownerBackendOf(summary) || tab.source || undefined,
+      logicalId, delegatedBy: tab.delegatedBy, source: ownerBackendOf(meta) || ownerBackendOf(live) || ownerBackendOf(summary) || tab.source || undefined,
       session: summary?.session || session, file: meta?.file || tab.file,
       at: tabTime(tab), live: !logicalId || working ? live ?? summary : undefined,
       cwd: meta?.cwd || tab.cwd, projectCwd: owningProject(tab, live), title, unread: tab.unread,
@@ -1048,6 +1051,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   }
   if (tab.snapshot?.items !== snap.items) reconcileNativeEchoes(tab, snap)
   tab.snapshot = markRaw(snap)
+  if (m?.delegatedBy) tab.delegatedBy = m.delegatedBy
   if (m?.logicalId) {
     identify(tab, m.logicalId)
     if (!patch || patch.meta) {
@@ -1069,7 +1073,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   const waiting = (m?.dialogs?.length ?? 0) > 0
   // Only transitions on a live subscription mark a background tab unread.
   // The first snapshot after (re)subscribing establishes a new baseline.
-  if (patch && sessions.activeId !== tab.id &&
+  if (patch && !tab.delegatedBy && sessions.activeId !== tab.id &&
       ((previous?.working?.active && !working) || (!previous?.dialogs?.length && waiting))) tab.unread = true
   const calm = !working && !waiting && !m?.busy && !m?.compacting
   if (!calm) r.calmSince = 0
@@ -1553,7 +1557,7 @@ function persist(removed?: Set<string>): void {
   const views: SavedViews = {
     v: 3,
     logicalTabs: sessions.tabs.filter(x => x.logicalId && (x.id === sessions.activeId || x.receipt))
-      .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
+      .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined, delegatedBy: x.delegatedBy })),
     viewed: activeTab.value?.logicalId,
     drafts: newestDrafts(drafts),
   }
@@ -1586,10 +1590,11 @@ function restore(info: DaemonInfo): void {
       checkInstance(list, info)
       for (const row of list.rows) {
         const viewed = workKey(row) === list.viewed
+        if (row.delegatedBy && !viewed) continue
         // Reopen saved identities, never a stale background handle. A
         // handle-only session is usable only in this same daemon process.
         const tab = addTab({
-          logicalId: row.logicalId, source: row.source, file: row.file, cwd: row.cwd,
+          logicalId: row.logicalId, delegatedBy: row.delegatedBy, source: row.source, file: row.file, cwd: row.cwd,
           sessionProjectCwd: row.projectCwd, session: viewed && !identity(row) ? row.session : '', phase: 'parked',
           summary: viewed ? undefined : row.live,
           listTitle: row.title || undefined, unread: row.unread, at: row.at,
@@ -1647,6 +1652,7 @@ export const installSessionStore = once(() => {
     for (const tab of [...sessions.tabs]) {
       if (isDraft(tab)) continue
       const s = tabLive(tab)
+      if (s?.delegatedBy) tab.delegatedBy = s.delegatedBy
       if (s?.projectCwd) tab.sessionProjectCwd = s.projectCwd
       if (s?.hidden) {
         if (tab.summary && !hasUnresolvedInput(tab)) closeSession(tab.id)
@@ -1675,12 +1681,12 @@ export const installSessionStore = once(() => {
       } else if (identity(tab)) {
         tab.listTitle = liveTitle(s) || liveTitle(tab.summary) || tab.listTitle
         tab.summary = undefined
-        tab.unread = true
+        tab.unread = !tab.delegatedBy
       } else removeTab(tab.id)
     }
     let slots = MAX_BACKGROUND - sessions.tabs.filter(tab => tab.id !== sessions.activeId && tab.session).length
     for (const s of list) {
-      if (s.hidden || !isLiveWork(s)) continue
+      if (s.hidden || s.delegatedBy || !isLiveWork(s)) continue
       const tab = liveTab(s)
       if (!tab?.session && (slots <= 0 || s.phase === Phases.Starting)) {
         const row = tab ?? addTab({

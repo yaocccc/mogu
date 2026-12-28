@@ -35,12 +35,12 @@ describe('RECENTS threads', () => {
     expect(threadRows(cycle, []).map((r) => r.summary.file).sort()).toEqual(['/x', '/y'])
   })
 
-  it('uses delegation separately from fork ancestry and keeps an orphan reachable', () => {
+  it('does not treat delegation as fork ancestry', () => {
     const parent = sum('/p', { logicalId: 'p' })
     const child = sum('/c', { logicalId: 'c', delegatedBy: 'p' })
     const fork = sum('/f', { logicalId: 'f', parentLogicalId: 'c' })
     expect(threadRows([fork, child, parent], []).map(r => [r.summary.logicalId, r.depth]))
-      .toEqual([['p', 0], ['c', 1], ['f', 2]])
+      .toEqual([['c', 0], ['f', 1], ['p', 0]])
     expect(threadRows([child], [])[0]).toMatchObject({ summary: child, depth: 0 })
   })
 

@@ -3,7 +3,7 @@ import { once } from '@/lib/once'
 import { finite, obj, str } from '@/lib/values'
 import { patchDaemonPluginInfo, reachable, type ClientState } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
-import { Events, Methods, Phases, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
+import { Events, Methods, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
 import { healthURL, hostPort, isBlockedByPage } from '@/lib/daemonurl'
 import { oneLine } from '@/lib/format'
@@ -13,7 +13,7 @@ import { attachClient, connect, connection, disconnect, newClient, normalizeURL,
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, hasWorkspaceDraft, newDraft, parkActive, restoreWorkspaceDrafts } from './sessions'
-import { activeHosts, checkInstance, refreshParkedTitles, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
+import { activeHosts, checkInstance, refreshParkedTitles, updateParked, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
 /**
@@ -411,8 +411,10 @@ function observe(id: string, startup = false) {
         sidebar.loaded = true
       }
       const list = feed.list
-      if (list) updateParked(list, sessions)
-      Object.assign(feed, liveCounts(sessions.filter(s => !s.hidden)))
+      if (list && updateParked(list, sessions) && feed.status === 'online') {
+        void refreshParkedTitles(list, lookup, () => owns(list))
+      }
+      Object.assign(feed, liveCounts(sessions))
     }
     c.on(Events.SessionsLive, data => {
       if (!current() || !authenticated || c.state !== 'open') return
@@ -466,9 +468,9 @@ function observe(id: string, startup = false) {
       const snapshot = await c.call(Methods.SessionsLive)
       if (!current() || c.state !== 'open') return
       if (!pushed) accept(snapshot.sessions ?? [])
-      // A title may have finished between connections. Recheck only carried
-      // views that are still idle after merging the live snapshot.
-      if (carried && owns(carried)) void refreshParkedTitles(carried, lookup, () => owns(carried))
+      // Resolve missing parent summaries and titles that finished while offline.
+      const list = feed.list!
+      if (owns(list)) void refreshParkedTitles(list, lookup, () => owns(list))
       if (browsing() && sidebar) {
         sidebar.info = known
         published = true
@@ -478,7 +480,6 @@ function observe(id: string, startup = false) {
       }
       // Observers need project metadata only for the grouped sidebar. A
       // newer full-list push always wins over a delayed initial snapshot.
-      const list = feed.list!
       if (!projectsPushed) feed.loadProjects = () => {
         feed.loadProjects = undefined
         if (!owns(list)) return
@@ -515,12 +516,17 @@ function observe(id: string, startup = false) {
 // ---- checking a daemon ----
 
 export function liveCounts(list: readonly SessionInfo[] = daemon.live): { working: number; waiting: number } {
-  let working = 0
-  let waiting = 0
+  const work = new Set<string>()
+  const pending = new Set<string>()
   for (const s of list) {
-    if (s.status === Statuses.Waiting) waiting++
-    else if (s.status === Statuses.Working || s.phase === Phases.Starting) working++
+    if (s.hidden) continue
+    const id = s.delegatedBy || s.logicalId || 'handle:' + s.session
+    const status = workStatus(s)
+    if (status === Statuses.Waiting) pending.add(id)
+    if (status === Statuses.Working || status === Statuses.Waiting) work.add(id)
   }
+  const waiting = pending.size
+  const working = work.size - waiting
   return { working, waiting }
 }
 

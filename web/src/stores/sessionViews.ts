@@ -18,7 +18,7 @@ export interface SavedDraft {
 
 /** Per daemon: persisted session inputs and open logical tabs. */
 export interface SavedViews {
-  logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
+  logicalTabs?: { logicalId: string; cwd: string; file?: string; delegatedBy?: string }[]
   viewed?: string
   v: 3
   drafts: Record<string, SavedDraft>
@@ -79,7 +79,7 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
       .flatMap(rawTab => {
         const x = obj(rawTab)
         return x && typeof x.logicalId === 'string' && x.logicalId && typeof x.cwd === 'string'
-          ? [{ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) }] : []
+          ? [{ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file), delegatedBy: str(x.delegatedBy) }] : []
       })
       .slice(0, MAX_SAVED_DRAFTS) : [],
     viewed: str(o.viewed),

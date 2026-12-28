@@ -21,6 +21,109 @@ describe('sidebar runtime views', () => {
   const run = (id: string, modified: number, status: SessionInfo['status'] = 'working') =>
     live('handle-' + id, '/private/' + id, status, row(id, modified))
 
+  it('routes waiting to the original child without changing parent controls or reporting child completion', async () => {
+    const env = await connectTestPage(page, [])
+    const { installFeatures } = await import('@/features')
+    const { ui } = await import('@/stores/ui')
+    installFeatures()
+    const w = await mountSidebar()
+    await env.reply(Methods.SessionsList, { sessions: [row('parent')] })
+    const parent = env.sessions.openSession(run('parent', 1, 'idle'))!
+    await env.reply(Methods.SessionSubscribe, snapshot(parent.session, 1, [], row('parent')))
+    const child = { ...run('child', 2, 'waiting'), delegatedBy: 'parent' }
+    env.sock().event('sessions.live', { sessions: [child] })
+    await flush()
+    expect(w.get('.mg-sidebar-entry').attributes('data-state')).toBe('waiting')
+    expect(env.sessions.activeTab.value).toBe(parent)
+    expect(env.sessions.isBusy(parent)).toBe(false)
+    expect(parent.snapshot?.meta.status).toBe('idle')
+    expect(env.pending(Methods.SessionSubscribe)).toBeUndefined()
+    expect(env.pending(Methods.SessionOpen)).toBeUndefined()
+    await w.get('[data-testid="waiting-subtask"]').trigger('click')
+    expect(env.pending(Methods.SessionSubscribe)?.params).toMatchObject({ session: child.session })
+    const working = { active: true, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 }
+    await env.reply(Methods.SessionSubscribe, snapshot(child.session, 1, [], {
+      ...child, working, dialogs: [{ id: 'd', created: 1, method: 'confirm', title: 'Approve?' }],
+    }))
+    const opened = env.sessions.activeTab.value!
+    expect(opened.snapshot?.meta.dialogs?.[0].title).toBe('Approve?')
+    await w.get('.mg-sidebar-entry').trigger('click')
+    expect(env.sessions.activeTab.value).toBe(parent)
+    env.sock().event('session.patch', { session: child.session, revision: 2,
+      meta: { ...child, status: 'idle', working: { ...working, active: false }, dialogs: [] } })
+    env.sock().event('sessions.live', { sessions: [] })
+    env.sock().event('session.notify', { session: child.session, level: 'info', message: 'child complete' })
+    env.sock().event('session.notify', { session: parent.session, level: 'info', message: 'parent complete' })
+    await flush()
+    expect(opened.unread).toBe(false)
+    expect(ui.toasts.map(t => t.text)).toEqual(['parent complete'])
+    expect(w.findAll('.mg-sidebar-entry')).toHaveLength(1)
+    expect(w.find('[data-testid="row-status"]').exists()).toBe(false)
+    env.sessions.activate(opened.id)
+    await flush()
+    expect(w.text()).not.toContain('title child')
+    w.unmount()
+  })
+
+  it('locates an off-page parent once and groups it under its own project, not the child checkout', async () => {
+    const env = await connectTestPage(page, [], {}, [{ name: 'Main', cwd: '/p' }])
+    const w = await mountSidebar()
+    await env.reply(Methods.SessionsList, { sessions: [row('idle')], next: 'more' })
+    const child = { ...run('child', 2), delegatedBy: 'parent', cwd: '/other' }
+    env.sock().event('sessions.live', { sessions: [child, { ...child, logicalId: 'second', session: 'second', status: 'waiting' }] })
+    await flush()
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, logicalIds: ['parent'] })
+    await env.reply(Methods.SessionsList, { sessions: [row('parent')] })
+    expect(w.get('[data-testid="active-row"]').text()).toContain('title parent')
+    expect(w.find('[data-testid="waiting-subtask"]').exists()).toBe(true)
+    expect(env.pending(Methods.SessionSubscribe)).toBeUndefined()
+    await w.get('[data-testid="project-button"]').trigger('click')
+    document.querySelector<HTMLButtonElement>('[data-testid="group-project"]')!.click()
+    await flush()
+    const group = w.findAll('[data-testid="project-toggle"]').find(b => b.text() === 'Main')!
+    expect(group.find('[data-testid="waiting-mark"]').exists()).toBe(true)
+    await group.trigger('click')
+    expect(w.get('[data-testid="active-row"]').text()).toContain('title parent')
+    expect(w.text()).not.toContain('title child')
+    env.sock().event('sessions.live', { sessions: [] })
+    await flush()
+    expect(w.text()).not.toContain('title parent')
+    expect(w.find('[data-testid="state-dot"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('keeps observer work host-local and never turns a child signal into unread parent activity', async () => {
+    const env = await connectTestPage(page, [])
+    const { activeHosts, refreshParkedTitles, updateParked } = await import('@/stores/active')
+    const { chatId, liveCounts } = await import('@/stores/daemons')
+    const { shallowReactive } = await import('vue')
+    const list = shallowReactive(env.sessions.parkActive(env.daemonStore.daemon.info!))
+    activeHosts.set(chatId(), { url: 'ws://localhost:8765/ws', status: 'online', working: 0, waiting: 0 })
+    activeHosts.set('other', { url: 'ws://localhost:1234/ws', list, status: 'online', working: 0, waiting: 1 })
+    const w = await mountSidebar()
+    await env.reply(Methods.SessionsList, { sessions: [row('parent')] })
+    const child = { ...run('child', 2, 'waiting'), delegatedBy: 'parent' }
+    const sibling = { ...run('sibling', 1), delegatedBy: 'parent' }
+    expect(liveCounts([child, sibling, run('parent', 1)])).toEqual({ working: 0, waiting: 1 })
+    updateParked(list, [child, sibling])
+    await refreshParkedTitles(list, async ids => {
+      expect(ids).toEqual(['parent'])
+      return { sessions: [{ ...row('parent'), name: 'Remote' }] }
+    }, () => true)
+    await flush()
+    expect(w.get('[data-testid="active-row"]').text()).toContain('Remote')
+    expect(w.get('[data-testid="history-row"]').text()).toContain('title parent')
+    expect(w.findAll('[data-testid="waiting-subtask"]')).toHaveLength(1)
+    updateParked(list, [sibling])
+    await flush()
+    expect(w.get('[data-testid="active-row"]').attributes('data-state')).toBe('working')
+    updateParked(list, [])
+    await flush()
+    expect(list.rows).toEqual([])
+    expect(w.findAll('.mg-sidebar-entry')).toHaveLength(1)
+    w.unmount()
+  })
+
   it('ignores old membership and uses only history and visible live work', async () => {
     const stale = JSON.stringify([{ logicalId: 'stale', at: 3 }])
     localStorage.setItem(key, stale)
