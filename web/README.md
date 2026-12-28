@@ -29,27 +29,20 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 
 ## Sessions and controls
 
-- **Daemons & drafts:** Switch workspaces via the sidebar switcher or `/daemon [name]` (probes saved daemons every ~10s while open; reload returns to the last connected daemon with a valid credential). A fresh page opens a draft with centered project and worktree selectors and the editor at the bottom. The backend session starts only on first send. **New session** focuses the single new-session draft for this daemon (a dot marks unsent text/images; click the project name in a draft to switch or add a project).
-- **Navigation.** The daemon switcher and search (`/resume`) are at the top left. Toggle the sidebar from the chat header. **New session** is below. **Settings** and any enabled quota appear at the bottom.
-- **Grouping.** The sliders button on the first session heading lists **By status** and **By project** on separate lines. A check marks the current choice, which is remembered. Selecting a project in the draft doesn't filter history. In either grouping, opening a saved session highlights it in place rather than moving it to the top.
-- **By status.** **In progress** lists sessions waiting for input or running. **Idle** includes recent history across the workspace daemon’s projects. Each session appears once, with the brand on the left. On the right, a dot (waiting) or spinner (running) replaces the time. If work finishes while you’re away, a check appears beside the time. Opening the session clears the check.
-- **By project.** Groups start collapsed. Each time you expand or collapse a group, the browser saves only the groups still open and restores them on reload. Each saved project loads its own history. **Load more** shows more sessions in that group only. Worktree sessions appear under their recorded project. If no project was recorded, only an exact match between the working directory and a saved project counts. Unmatched sessions appear together under **No project**.
-- **Project controls.** Hover over **Projects** to add a project, or over a saved project for **Project actions** and **+**. **+** opens a draft in that project’s root, keeping typed text without sending it. Keyboard focus and touch also expose these controls. The chat header shows the session name followed by the project name; hover over the project for the actual working directory.
-- **History.** Each list previews five idle sessions. The current session, unread completions, and running or waiting sessions stay visible even outside that preview. Visiting other sessions doesn’t add extra rows. Use **Load more** to expand the list and **Show less** to return to the preview. Reload restores the new draft or the current chat, not a list of past visits. Cold sessions open read-only without starting a writer. Long-press a session, project, or sidebar task for actions.
+- **Daemons and drafts.** Switch workspaces in the sidebar or with `/daemon [name]`. Reloading reconnects to the last daemon with a valid credential. **New session** opens that daemon’s [draft and worktree picker](../docs/guide.md#worktrees-for-new-sessions). The first send starts the backend session.
+- **Sidebar.** Use the sliders to [group sessions by status or project](../docs/guide.md#sidebar). Long-press a session, project, or Todo item for its menu. Opening cold history does not start a writer.
 - **Background work.** The browser automatically subscribes to up to 8 background tasks; others show live summaries until selected. Ordinary idle subscriptions are released after 5 minutes or sooner under pressure, without stopping the task. With multiple daemons, rows identify their host. Enable **Follow active sessions on startup** (off by default, needs persistent pairing, separate from TUI) to watch a saved daemon’s tasks on load. After a daemon restart, the browser reconnects with backoff and reopens the current chat by `logicalId`.
-- **Drafts & reading:** **New session** input follows project and worktree changes. Switching projects resets the worktree selection. Each open session keeps its own draft; type `/` for commands or `@` for project files (filenames rank before paths) and paste/drop/attach PNG, JPEG, GIF, or WebP up to 8 MiB total (text persists across reload; attachments stay in memory). History loads up to 64 KiB initially and prefetches up to 256 KiB or 256 older items near the top (**Latest** jumps back; **Retry sync** reloads a failed subscription). Code blocks highlight syntax with a sticky **Copy** button; collapsed tool cards truncate preview lines past 8,192 UTF-16 units (full text in details); Codex `fileChange` cards show per-file diffs (**View** for full diff) and unknown items stay visible safely.
-- **Dialogs, fork, Todo & Worker:** Answer approvals and questions at the bottom (partial answers survive session switches; first client wins; disabled while disconnected; **Trust this session** auto-approves eligible requests in that logical session in memory until the daemon restarts and does not sandbox — configure persistent global or per-backend rules in [`mogud.json`](../docs/configuration.md#mogudjson)). Use `/fork` or **Fork from here** to branch a turn without changing the source. Shared Todo renders interactive rows on the sidebar drawer ([Shared Todo list](../docs/plugins.md#shared-todo-list)). With Worker, clicking a task row opens its Inspector on demand while keeping original tool details accessible (`Esc`/Back exits; [Worker and built-in templates](../docs/tool-views.md#worker-and-built-in-templates)).
-- **Model panel & routing:** When multiple backends exist, the model button shows backend, speed (`⚡` Fast / `⚡⚡` Ultrafast), model, and thinking level. In a new draft, `/model` (or `Ctrl+L`) cycles backend groups (`Tab`/`Shift+Tab`, `←`/`→`); in an existing session, `/model` stays on the owning backend instance. Adjust Thinking and Fastmode (`Space` applies, `Enter` applies & closes, `Esc` closes), save thinking and speed locally per daemon/instance/provider/model (defaulting `high` → `medium` → `xhigh`), and apply Codex speed to new turns only (`auto` clears).
-- **Explicit handoff & receipt recovery:** Each logical session stays on one backend instance; cross-instance ordinary sends are rejected. To continue on another backend, run `/handoff` (or **Handoff to backend…** in the header menu) to prepare a read-only sanitized Markdown draft (no prior images, tool output, or private reasoning) in the New session draft (prompting before overwriting existing text) without starting a destination writer or modifying the source session ([Choosing backends](../docs/configuration.md#choosing-backends), [User guide](../docs/guide.md)). For unknown submit outcomes, use **Check receipt** and check native history before considering another send (only confirmed pre-delivery failures auto-restore; [Recovery](../docs/configuration.md#recovery)).
-- **Archive, restore & delete:** `/resume` → **Archived** lists archived sessions across all projects grouped by original backend (`Tab`/`Shift+Tab` keeps filter). Click restores and opens; **⋯** (`Shift+F10`) restores without opening or archives/renames/deletes. Archiving keeps native history and drafts; permanent Delete removes both across pages for that daemon (Codex confirms all members and descendant threads; offers archive fallback if unsupported). **Clear** permanently deletes all supported archived sessions across projects, including outside the search filter (restored rows are skipped).
-- **Responsive layout & header:** Below `48rem` (768px), the sidebar becomes a swipeable drawer (swipe from screen middle to open/close; tap session title + chevron for menu) and the composer locks to two rows (editor above attachment/model/action buttons even when unfocused; during runs shows metrics + Stop/Send). Below `64rem`, details overlay the conversation. Drag or use `←`/`→` on pane edges to resize (double-click/`Enter` resets). Click header context usage to open **Context** (runs `header.ctx_stat` or falls back to token counts; see [Command panels](../docs/plugins.md#command-panels-and-snapshots)) beside the Git branch and `+`/`−` counts.
-- **Settings (`/setting`):** All 7 sections save immediately (plugins can add sections too):
-  - **Appearance** (local): language (UI only), theme, content width (`760`/`900`/`1200`px), show thinking, Enter key.
-  - **Sidebar** (local): drag/`↑`/`↓` ordering and movable top/bottom divider (remembered even while a module is unavailable).
-  - **Plan quota** (daemon-wide toggle & sources): enables built-in quota (off by default); the sidebar footer shows remaining percentages without direct browser polling (see [Plan usage and accounts](../docs/configuration.md#plan-usage-and-accounts)).
-  - **Backend tools** (daemon-wide): disable or re-enable per-instance backend tools (including custom exact tool names when supported); applies when a session process starts, not to running processes (see [Backend tool settings](../docs/protocol.md#backend-tool-settings)).
-  - **Plugins** (daemon-wide enable/disable & single-plugin reload with running vs file versions; local sidebar visibility toggles).
-  - **Connection**: active daemon connection details.
+- **Writing and reading.** Type `/` for commands or `@` for project files. Paste, drop or attach PNG, JPEG, GIF or WebP images (8 MiB total). Attachments stay in memory. Scroll up to load older messages, select **Latest** to return, or **Retry sync** after a failed subscription. Use **Copy** on code blocks and open tool details for untruncated output.
+- **Dialogs and plugins.** Answer [approvals and questions](../docs/guide.md#questionnaires-and-dialogs) at the bottom of the chat. **Trust this session** does not provide a sandbox. Open [Todo](../docs/plugins.md#shared-todo-list) in the sidebar or select a [Worker](../docs/tool-views.md#worker-and-built-in-templates) task to inspect it (`Esc` or Back to return).
+- **Models and handoff.** In [the model picker](../docs/guide.md#model-picker), `Space` applies changes, `Enter` applies and closes, and `Esc` closes. To change backends, select **Handoff to backend…** in the header menu or run `/handoff`. Review the new draft before sending.
+- **Archive and restore.** In `/resume` → **Archived**, click to restore and open, or use **⋯** (`Shift+F10`) to restore without opening. **Clear** permanently deletes supported archived sessions across all projects, including those outside the filter.
+- **Deleting a parent session.** In the second dialog, **Delete all subagents** is checked by default. It removes direct subagents’ histories and the exclusive worktrees counted in the dialog. **Uncommitted changes and untracked files in those worktrees will be lost.** Uncheck it to keep both. The parent’s worktree has a [separate option](../docs/guide.md#subagents).
+- **Layout.** On narrow screens, swipe to toggle the sidebar and tap the session title for its menu. Drag pane edges or use `←`/`→` to resize; double-click or press `Enter` to reset. Select context usage in the header to open [Context](../docs/plugins.md#command-panels-and-snapshots).
+- **Settings (`/setting`).** [Client settings](../docs/guide.md#client-settings) distinguish local preferences from changes shared by every client on the daemon.
+  - **Appearance** and **Sidebar** control language, theme, content width, thinking visibility, Enter key behavior and sidebar ordering in this browser.
+  - **Plan quota**, **Backend tools** and **Plugins** manage shared sources, tool availability and plugin activation. Sidebar visibility is local.
+  - **Subagents** (`/setting delegates`): edit a [profile](../docs/guide.md#subagents) and click **Save**. Changes take effect the next time a session process starts.
+  - **Connection** shows the current daemon’s details.
 
 **Built-in slash commands** (precedence: explicit `/plugin:<id>.<cmd>` runs the plugin directly; otherwise built-in Web commands win over plugin commands — qualify colliding or duplicate plugins as `/<id>.<cmd>` — which win over native backend commands):
 
@@ -58,7 +51,7 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 | Session | `/new`, `/resume`, `/name [name]`, `/fork`, `/handoff`, `/archive`, `/delete` |
 | Run & model | `/model` (`Ctrl+L`), `/compact [instructions]`, `/abort` |
 | Workspace & daemon | `/project`, `/daemon [name]`, `/reload` |
-| Client | `/setting`, `/help` |
+| Client | `/setting`, `/setting delegates`, `/help` |
 
 ### Preview files in assistant replies
 
@@ -73,7 +66,7 @@ Limits: **8 MiB** for PNG/JPEG/GIF/WebP; **1 MiB** for SVG (rendered as an image
 | Task | Browser controls |
 | --- | --- |
 | Send or new line | **Settings → Appearance → Enter key** (defaults: Send on desktop, New line on touch phones including landscape; **Send** button unaffected). `Shift+Enter` or `Ctrl+J` adds a line; IME composition never submits. |
-| Sending | Press `Enter` or click Send to send directly. During a run, match the active route and thinking level. No settings or speed changes apply. If injection is unavailable, the send is rejected before writing rather than queued. Sending clears the composer. If submission definitely fails, the original text and images overwrite the input in the same tab without prompting, even if you started a new draft. If delivery is uncertain, check the original receipt; there is no automatic retry. |
+| Sending | **Send** clears the composer. [Draft restoration](../docs/guide.md#sending-messages) can overwrite new input in the original tab. If delivery is uncertain, [check the receipt and native history](../docs/configuration.md#recovery) before resending. |
 | Stop or recall | `Esc` closes an open layer/completion or stops a run in the composer. In an empty composer, `↑`/`↓` recalls sent session messages (editing resumes normal caret movement). |
 | Switch views | Select a sidebar row or **New session**. Switching preserves drafts and does not stop running tasks. |
 | Copy & links | Native browser selection/clipboard and overlay scrollbars; external links open in a new tab and supported files [open in preview](#preview-files-in-assistant-replies). No OSC 52 or `$EDITOR`. |
@@ -95,7 +88,7 @@ bash scripts/e2e.sh --routes       # Only multi-backend browser tests
 
 - **Sandboxed E2E & isolation:** [`scripts/e2e.sh`](scripts/e2e.sh) runs isolated daemons, browser profiles, and fake backends (no real models, logins, Worker extensions, quota accounts, or remote `wss://`). **Solo-only specs** (`context.spec.mjs`, `codex-live.spec.mjs`, `multi-backend.spec.mjs` / `--routes`) must be run alone because each requires its own sandbox setup. When selecting multiple files, **auto-isolated specs** (`worker.spec.mjs`, `tools.spec.mjs`, `journey.spec.mjs`, `summary.spec.mjs`) trigger `scripts/e2e.sh` to build once and give each selected file its own serial sandbox.
 - **Knobs & workflow:** Set `MOGU_CHROMIUM` if Playwright lacks cached Chromium, `MOGU_CPUS=4`/`all` for CPU budget, `MOGU_E2E_JOBS` (`1–8`) for parallel suites, `MOGU_E2E_SHOTS=0` to skip screenshots, `MOGU_KEEP_E2E=1` to keep passing sandboxes (failures always keep logs and `shots/`), and `MOGU_STRESS=1` for heavy history/archive runs. Iterate with targeted specs or `make test` from the repository root (`PLAN=1` to preview, `E2E=0` to skip browser specs); see [Web tests and E2E](../docs/testing.md#web-tests-and-e2e).
-- **Boundaries & contracts:** Keep feature directories independent, reuse shared UI/i18n helpers, and sanitize agent output before rendering. Update [`src/protocol/types.ts`](src/protocol/types.ts) alongside [public protocol](../docs/protocol.md) changes and keep [`tests/backend-boundary.test.ts`](tests/backend-boundary.test.ts) and [`tests/contract.test.ts`](tests/contract.test.ts) green.
+- **Boundaries & contracts:** Keep features independent, reuse shared UI/i18n helpers and sanitize agent output before rendering. Follow the [protocol update workflow](../CONTRIBUTING.md#architecture-and-boundaries) to regenerate wire types and update the [RPC and event maps](src/protocol/types.ts). See [contract and boundary tests](../docs/testing.md#web-tests-and-e2e).
 
 ### Design tokens
 
@@ -123,27 +116,20 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 ### 会话与交互
 
-- **Daemon 切换与草稿：** 用侧栏切换器或 `/daemon [名称]` 切工作区（面板打开期间约每 10 秒探测已保存 daemon；刷新回到上次成功连接且凭据有效的条目）。新页面打开草稿，项目与工作树选择器居中，编辑器位于底部。首次发送时才创建后端会话。**新会话**聚焦该 daemon 唯一的新会话草稿（旁侧圆点提示未发送文字/图片；点击草稿中项目名可切换或新增项目）。
-- **导航。** 左上角是 daemon 切换器和会话搜索（`/resume`），下方是「新会话」。在对话顶栏可收起或展开侧栏。底部显示「设置」和已启用的额度。
-- **分组。** 点击首个会话分区标题旁的滑杆按钮，菜单上下两行分别是「按状态」和「按项目」。当前选项带勾，选择会保留。在草稿中选择项目不会筛选历史。两种分组下，打开历史会话都只在原位高亮，不会将它置顶。
-- **按状态。** 「进行中」列出待答和运行中的会话，「空闲」包含当前工作区 daemon 下跨项目的最近历史。同一会话只显示一次，左侧保留品牌图标。右侧用圆点表示待答、转圈表示运行中，此时不显示时间。离开后完成的会话在时间旁显示勾，查看后只保留时间。
-- **按项目。** 各组默认收起。每次展开或收起时，浏览器只记住仍展开的分组，刷新后恢复。每个已保存的项目独立加载历史，「加载更多」只显示该组的更多会话。工作树会话归入记录的所属项目。没有归属记录时，只有工作目录与已保存项目的路径完全一致才归入该项目。未匹配的会话统一放在「无项目」下。
-- **项目操作。** 悬停在「项目」标题上可添加项目，悬停在已保存的项目上可见「项目操作」和「＋」。点击「＋」在该项目根目录打开草稿，保留已输入的文字，不发送。键盘聚焦和触屏也可使用这些控件。对话顶栏在会话名后显示项目名，悬停在项目名上可查看实际工作目录。
-- **历史。** 每个列表默认预览 5 条空闲会话。当前会话、已完成未读、运行中或待答的会话即使不在这 5 条内也会显示。仅仅查看过的会话不会额外占行。点「加载更多」展开列表，点「收起」回到预览。刷新恢复新会话草稿或当前对话，不恢复曾经打开过的会话列表。冷会话只读，不启动写者。长按会话、项目或侧栏待办可开操作菜单。
+- **切换 daemon 与草稿。** 用侧栏切换器或 `/daemon [名称]` 切换工作区。刷新后重连上次成功连接且凭据有效的 daemon。「新会话」打开该 daemon 的[草稿与工作树选择器](../docs/guide.zh-CN.md#新会话的工作树)，首次发送时才启动后端会话。
+- **侧栏。** 点击滑杆按钮[按状态或项目分组](../docs/guide.zh-CN.md#侧栏)。长按会话、项目或待办可打开菜单。查看冷历史不会启动写者。
 - **后台任务。** 浏览器自动订阅最多 8 个后台任务，其余任务先显示实时摘要，选中才订阅。普通空闲订阅在 5 分钟后释放，名额不足时可提前释放，不会停止任务。多台 daemon 的会话同时显示时，行内标明所属主机。可开启「启动时关注活跃会话」（默认关闭，需持久配对，与 TUI 独立），加载页面时关注已保存的 daemon 上的任务。daemon 重启后，浏览器退避重连并按 `logicalId` 重开当前对话。
-- **草稿与阅读：** 「新会话」输入随项目和工作树切换，切换项目时重置工作树选择。已有会话各有独立草稿；`/` 触发命令、`@` 补全项目文件（文件名优先），可粘贴/拖放/附加 PNG/JPEG/GIF/WebP 合计最多 8 MiB（文字刷新可保留，图片仅在内存）。历史首屏加载最多 64 KiB，近顶预取最多 256 KiB 或 256 条旧项（「最新」回到底部，「重新同步」重载失败订阅）。代码块带语法高亮与吸顶「复制」按钮；收起的工具卡片仅在预览中截断超 8,192 UTF-16 码元的单行（详情看全文）；Codex `fileChange` 卡片按文件展示差异（点「查看」看完整 diff），未知条目安全保留。
-- **对话框、分叉、Todo 与 Worker：** 审批与提问位于对话末尾（切换会话保留已填内容，多端先答先得，断线禁用；**信任此会话**在内存中对该逻辑会话自动批准受支持请求直至 daemon 重启且不提供沙箱——持久化的全局或按后端规则请在 [`mogud.json`](../docs/configuration.zh-CN.md#mogudjson) 中配置）。用 `/fork` 或「从此轮分叉」开启分支且不改原会话。共享待办在侧栏抽屉提供交互行（[共享待办 Todo](../docs/plugins.zh-CN.md#共享待办-todo)）。启用 Worker 后，点击任务行按需加载 Inspector，同时保留原始工具详情（`Esc`/返回退出，[Worker 与内置模板](../docs/tool-views.zh-CN.md#worker-与内置模板)）。
-- **模型面板与路由：** 多后端时模型按钮依次展示后端名、速度（`⚡` fast / `⚡⚡` ultrafast）、模型与思考档位。新草稿优先选中此浏览器在该 daemon 上次手动选择的模型；未记录或不可用时选列表中第一个可用模型，不覆盖记录。多后端草稿中 `/model`（或 `Ctrl+L`）每次打开都显示「全部」，可用 `Tab`/`Shift+Tab` 或 `←`/`→` 切后端组；已有会话的 `/model` 仅显示所属后端实例的模型。可调 Thinking 滑条与 Fastmode（`Space` 应用、`Enter` 应用并关闭、`Esc` 关闭），按 daemon/实例/提供方/模型在本地记住思考档位和速度（默认尝试 `high` → `medium` → `xhigh`），Codex 速度仅作用于 新轮次（`auto` 清除）。
-- **显式交接与回执恢复：** 每个逻辑会话永久归属单一后端实例，跨实例普通提交会被拒绝。需要切到其他后端继续时，运行 `/handoff`（或在顶栏菜单选「交接到其他后端…」），由 daemon 只读导出脱敏 Markdown 上下文并填入「新会话」草稿（已有草稿时先确认取消或覆盖；不含旧图、工具输出或内部推理；不启动目标写者也不改动源会话，核对后手动发送；见[选择后端](../docs/configuration.zh-CN.md#选择后端)、[使用指南](../docs/guide.zh-CN.md)）。提交结果不明时，先「查询回执」，查无结果时核对原生历史，不自动重发（仅确认送达前失败才自动恢复；[故障恢复](../docs/configuration.zh-CN.md#故障恢复)）。
-- **归档、恢复与删除：** `/resume` →「已归档」跨项目按原始后端分组查看（`Tab`/`Shift+Tab` 保留筛选）；点击恢复并打开，**⋯**（`Shift+F10`）仅恢复或归档/改名/删除。归档保留原生历史与草稿；永久删除清除该 daemon 在各页面的历史与草稿（Codex 确认涵盖原生成员及派生子线程，不支持时询问改为归档）。「清空」确认后永久删除所有项目中受支持的归档会话（含筛选外条目，跳过已恢复项）。
-- **响应式布局与顶栏：** 小于 `48rem`（768px）时，侧栏转为可滑动抽屉（屏幕中部左右滑开合，点会话标题下拉箭头开菜单），输入框固定两排（失焦也保持输入区在按钮上方；运行时显示统计与停止/发送）。小于 `64rem` 时详情面板覆盖对话区。拖动或用 `←`/`→` 调侧栏/详情宽度（双击/`Enter` 重置）。点击顶栏上下文用量打开「上下文」（执行 `header.ctx_stat` 或回退 token 统计；见[命令面板与快照](../docs/plugins.zh-CN.md#命令面板与快照)），其旁显示 Git 分支与 `+`/`−` 行数。
-- **设置（`/setting`）：** 全部 7 个分区即时保存（插件可追加分区）：
-  - **外观**（本机）：界面语言、主题、内容宽度（`760`/`900`/`1200`px）、是否显示思考过程、回车行为。
-  - **侧栏**（本机）：拖动/`↑`/`↓` 排序及可移动上下分隔线（模块暂不可用时仍记住位置）。
-  - **套餐额度**（daemon 全局开关与来源）：启用内置额度（默认关闭），侧栏底栏展示剩余百分比，浏览器不直接采集（见[套餐额度与账号](../docs/configuration.zh-CN.md#套餐额度与账号)）。
-  - **后端工具**（daemon 全局）：按后端实例禁用/恢复工具（支持时可填自定义完整工具名），下次启动会话进程生效，不影响运行中进程（见[后端工具设置](../docs/protocol.zh-CN.md#后端工具设置)）。
-  - **插件**（daemon 全局启停、对照运行/文件版本并单独重载；侧栏显隐仅本机）。
-  - **连接**：当前 daemon 连接信息。
+- **输入与阅读。** 输入 `/` 查看命令、`@` 补全项目文件。可粘贴、拖放或附加 PNG、JPEG、GIF、WebP 图片（合计最多 8 MiB），图片仅保存在内存中。向上滚动加载历史，点「最新」回到底部，订阅失败时点「重新同步」。代码块可一键复制，工具预览截断时可打开详情查看全文。
+- **对话框与插件。** 在对话底部处理[审批与提问](../docs/guide.zh-CN.md#问卷与对话框)。「信任此会话」不提供沙箱。可在侧栏打开[共享待办](../docs/plugins.zh-CN.md#共享待办-todo)，或点击 [Worker](../docs/tool-views.zh-CN.md#worker-与内置模板) 任务查看详情（`Esc` 或返回退出）。
+- **模型与交接。** 在[模型面板](../docs/guide.zh-CN.md#模型面板)中，`Space` 应用，`Enter` 应用并关闭，`Esc` 关闭。跨后端时，在顶栏菜单选择「交接到其他后端…」或运行 `/handoff`，核对新草稿后再发送。
+- **归档与恢复。** 在 `/resume` →「已归档」点击会话可恢复并打开，用 **⋯**（`Shift+F10`）可仅恢复。「清空」会永久删除所有项目中受支持的归档会话，包括筛选范围外的条目。
+- **删除父会话。** 第二个弹窗默认勾选「删除所有子会话」，会删除直属子会话的历史及弹窗中计数的独占工作树。**这些工作树中未提交的修改和未跟踪文件会丢失。** 取消勾选可同时保留子会话和工作树。父会话的工作树由[另一选项](../docs/guide.zh-CN.md#子会话)控制。
+- **布局。** 窄屏下左右滑动开合侧栏，轻触会话标题打开菜单。拖动面板边缘或用 `←`/`→` 调宽，双击或按 `Enter` 重置。点击顶栏用量打开[上下文](../docs/plugins.zh-CN.md#命令面板与快照)。
+- **设置（`/setting`）。** [客户端设置](../docs/guide.zh-CN.md#客户端设置)区分浏览器本地偏好与同一 daemon 的共享配置。
+  - **外观**和**侧栏**：调整本机语言、主题、内容宽度、思考过程显隐、回车行为和侧栏排序。
+  - **套餐额度**、**后端工具**和**插件**：管理共享的额度来源、工具开关和插件启停。侧栏显隐仅保存在本机。
+  - **子会话**（`/setting delegates`）：编辑[派发配置](../docs/guide.zh-CN.md#子会话)后点击**保存**，下次启动会话进程时生效。
+  - **连接**：查看当前 daemon 的连接信息。
 
 **内置斜杠命令**（优先级：显式 `/plugin:<id>.<cmd>` 直达插件；否则内置 Web 命令优先于插件命令——同名冲突请用 `/<id>.<cmd>`——插件命令优先于后端原生命令）：
 
@@ -152,7 +138,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 | 会话 | `/new`、`/resume`、`/name [name]`、`/fork`、`/handoff`、`/archive`、`/delete` |
 | 运行与模型 | `/model`（`Ctrl+L`）、`/compact [instructions]`、`/abort` |
 | 工作区与 daemon | `/project`、`/daemon [name]`、`/reload` |
-| 客户端 | `/setting`、`/help` |
+| 客户端 | `/setting`、`/setting delegates`、`/help` |
 
 #### 预览助手回复中的文件
 
@@ -167,7 +153,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 | 操作 | 浏览器控制 |
 | --- | --- |
 | 发送或换行 | 在「设置 → 外观 → 回车行为」设定（默认电脑发送，手机触控含横屏换行；不影响发送按钮）。`Shift+Enter`/`Ctrl+J` 换行，输入法组字不提交。 |
-| 发送 | 按 `Enter` 或点击发送 直接发送。运行中须匹配当前路由和思考档位；不改设置或速度。无法注入时会在写入前拒绝，不排队。发送时清空输入框。提交明确失败时，原文和图片直接覆盖原标签页的输入，即使已有新草稿也不会询问。结果不明时先查原操作回执，不自动重发。 |
+| 发送 | 点击「发送」会清空输入框。[恢复草稿](../docs/guide.zh-CN.md#发送消息)可能覆盖原标签页中的新输入。送达不明时，先[核对回执和原生历史](../docs/configuration.zh-CN.md#故障恢复)，不要直接重发。 |
 | 停止或回溯 | `Esc` 先关浮层/补全，在输入框无浮层时停止运行；空输入框 `↑`/`↓` 回溯本会话已发消息（编辑后恢复光标移动）。 |
 | 切换视图 | 选择侧栏会话或「新会话」。切换会保留草稿，不会停止运行中的任务。 |
 | 复制与链接 | 原生选区/剪贴板与浮动滚动条；外链新标签打开，支持的文件[页内预览](#预览助手回复中的文件)。无 OSC 52 或 `$EDITOR`。 |
@@ -178,7 +164,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 - **沙箱与隔离规则：** [`scripts/e2e.sh`](scripts/e2e.sh) 使用独立 daemon、浏览器配置与假后端（不碰真实模型、登录、Worker 扩展、额度账号或远程 `wss://`）。**仅单跑用例**（`context.spec.mjs`、`codex-live.spec.mjs`、`multi-backend.spec.mjs` / `--routes`）必须单独执行，各自需要专用沙箱配置。多文件运行包含**自动隔离用例**（`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`）时，`scripts/e2e.sh` 会构建一次并为每个所选文件分配独立串行沙箱。
 - **常用环境变量与流程：** 无缓存 Chromium 时设 `MOGU_CHROMIUM`；`MOGU_CPUS=4`/`all` 调 CPU 预算；`MOGU_E2E_JOBS`（`1–8`）限并发；`MOGU_E2E_SHOTS=0` 关截图；`MOGU_KEEP_E2E=1` 保留成功沙箱（失败固定保留日志与 `shots/`）；按需加 `MOGU_STRESS=1`。日常用单文件或根目录 `make test`（`PLAN=1` 预览计划，`E2E=0` 跳过浏览器测试），详见 [Web 测试与 E2E](../docs/testing.zh-CN.md#web-测试与-e2e)。
-- **边界与契约：** 各功能目录保持独立，复用公共 UI 与翻译工具，渲染前净化 agent 输出。改[公开协议](../docs/protocol.zh-CN.md)时同步更新 [`src/protocol/types.ts`](src/protocol/types.ts)，并确保 [`tests/backend-boundary.test.ts`](tests/backend-boundary.test.ts) 与 [`tests/contract.test.ts`](tests/contract.test.ts) 通过。
+- **边界与契约：** 各功能目录保持独立，复用公共 UI 与翻译工具，渲染前净化 agent 输出。按[协议同步流程](../CONTRIBUTING.zh-CN.md#架构与边界)重新生成协议类型，并更新 [RPC 和事件映射](src/protocol/types.ts)。参见[契约与边界测试](../docs/testing.zh-CN.md#web-测试与-e2e)。
 
 #### 设计令牌
 

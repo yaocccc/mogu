@@ -125,7 +125,7 @@ The optional `daemon.info.buildRevision` identifies the mogud build (short Git r
 
 ### Feature negotiation
 
-Protocol 12 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v9 and earlier versions; feature negotiation cannot downgrade the protocol.
+Protocol 12 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -146,7 +146,7 @@ On `byLastUser` pages, `SessionSummary` includes optional `lastUserAt`, also ava
 
 `sessions.list {"projectCwd":"/app"}` matches one project path against either the recorded `projectCwd` or the actual `cwd`. This optional filter excludes both `cwd` and `logicalIds`. A `cwd` filter still matches only the exact working directory. Keep the project, filters and page size fixed across list and search pages.
 
-`SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A child created by `session.fork` inherits its parent's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
+`SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A fork created by `session.fork` inherits the original session's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
 
 Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows.
 
@@ -180,7 +180,7 @@ Only after actual native history removal and complete session deletion does the 
 
 #### Handoff disclosure
 
-A logical session permanently belongs to one backend instance. Cross-instance `session.submit` requests are rejected with `unavailable/handoff_required`.
+A logical session permanently belongs to one backend instance. For a writable session, `session.submit` rejects routes from other instances with `unavailable/handoff_required`. Changing the instance ID does not transfer write access; see [read-only sessions](#2-get-a-session-handle).
 
 When `meta.actions.handoff` is `true`, a client may prepare an explicit cross-backend draft by calling `session.handoff {"session","targetBackend","target"?}`. The daemon reads a verified, consistent snapshot of the source history and returns `{"targetBackend","cwd","projectCwd"?,"text"}` containing a bounded Markdown excerpt ending with `## Current Request`:
 
@@ -207,7 +207,7 @@ For a linked [Git worktree](#git-worktrees), pass the selected project's absolut
 
 **Submit an input**
 
-`session.submit {session,operationId,routeId,text,images?,speed?,handoff?,thinking?}` sends directly on the session's owning backend instance (a route on any other instance is rejected with `unavailable/handoff_required`). Set `handoff:true` on the explicit submission of a prepared handoff draft so notifications omit `turn.input` without having to parse the editable Markdown. Check two optional hints in the session metadata at the current `revision`:
+`session.submit {session,operationId,routeId,text,images?,speed?,handoff?,thinking?}` sends directly on the session's owning backend instance. Set `handoff:true` on the explicit submission of a prepared handoff draft so notifications omit `turn.input` without having to parse the editable Markdown. Check two optional hints in the session metadata at the current `revision`:
 
 - `switchState` describes routing (`preparing`, `dispatching`, `blocked` or `unknown`). If absent, do not infer a state or permission to write.
 - `activeRoute` and `activeThinking` describe the running request. Match both exactly (including omission) and omit `speed` during a run. The daemon rejects mismatches and busy states that cannot accept input before writing, without changing settings.
@@ -295,8 +295,8 @@ The optional `daemon.info.backends` map (`map[string]view.BackendIdentity`, keye
 `session.new` and `session.open` return `{"session":{...SessionInfo...}}`. A cold open does not start a writer. If the handle already owns a writer, reopening joins its live view without rereading native history. A just-finished turn may still arrive in a later `Patch`.
 
 - **No route selected.** This alone does not make an available session `readOnly`. Stage a route locally.
-- **`readOnly`.** This signals an unavailable writer or session. If only the instance ID changed and the driver and root stayed the same, verified single-member history can reopen read-only.
-- **`unavailable/binding_changed`.** The member or binding changed during the request. If membership changes during open and a writer or write barrier prevents the old handle from retiring, the daemon returns this error rather than waiting. Reopen by `logicalId` and subscribe again. This error says nothing about input delivery.
+- **`readOnly`.** The writer or session is unavailable. If only the instance ID changed and the driver and storage root stayed the same, verified history remains readable by its original `logicalId`. Even when `source` names the new instance and `availability` is `available`, submitting on its route returns `unavailable/history_unavailable` and `session.handoff` returns `unavailable/handoff_unverified`. Neither starts a writer.
+- **`unavailable/binding_changed`.** The native binding changed during the request. If it changes during open and a writer or write barrier prevents the old handle from retiring, the daemon returns this error rather than waiting. Reopen by `logicalId` and subscribe again. This error says nothing about input delivery.
 
 ### 3. Subscribe and follow
 
@@ -460,7 +460,7 @@ The daemon uses `thread/fork` with `lastTurnId` to retain history through the en
 
 The new file is written next to the source file (mode `0600`, never overwriting a file), its header has `parentSession` (the source path) and Mogu’s `moguFork` field, and the session is named `[n]<source name>` with `n` counting up within the project. The source session is not changed: its file is only read, nothing is sent to its agent besides `get_entries`, and a running turn keeps running. No agent is started and no handle is returned. Open the result by `logicalId` when present, otherwise by its returned `file`. Every connection also gets `sessions.changed`.
 
-A running session is read through its agent, so earlier turns can be forked while a later one streams. A session without a running agent is read from its file. A session without a usable native writer fails with `read_only`; writes by other processes are not detected. Other failures use code `unavailable` with a `reason`:
+Pi and Codex can both fork a cold session without a running source writer. Pi reads through the resident writer when present, so earlier completed turns can be forked while a later one streams. Otherwise it reads the file directly. A busy native writer reported by the backend yields `read_only`; writes by other processes are not detected. Common `unavailable` reasons include:
 
 | `reason` | Meaning |
 | --- | --- |

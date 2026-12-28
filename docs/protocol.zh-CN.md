@@ -125,7 +125,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ### 能力协商
 
-协议 12 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v9 及更早版本，不通过能力协商回退。
+协议 12 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -146,7 +146,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 `sessions.list {"projectCwd":"/app"}` 按单个项目路径匹配已记录的 `projectCwd` 或实际 `cwd`。可选的 `projectCwd` 不能与 `cwd` 或 `logicalIds` 同用。单传 `cwd` 仍只精确匹配实际目录。列表和搜索翻页时保持项目、筛选条件和页大小不变。
 
-`SessionInfo` 和 `SessionSummary` 的 `projectCwd` 可省略，缺省按 `cwd` 处理。最近会话、当前项目历史和实时列表都按上述任一路径匹配。通过 `session.fork` 创建的子会话继承原会话的项目归属。删除工作树不会清除索引中的归属；不为独立管理的原生工作树会话推断归属。
+`SessionInfo` 和 `SessionSummary` 的 `projectCwd` 可省略，缺省按 `cwd` 处理。最近会话、当前项目历史和实时列表都按上述任一路径匹配。通过 `session.fork` 创建的分叉继承原会话的项目归属。删除工作树不会清除索引中的归属；不为独立管理的原生工作树会话推断归属。
 
 可传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数只能与 `indexed` 组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行。读取摘要不打开会话。
 
@@ -180,7 +180,7 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 #### 交接摘要
 
-每个逻辑会话永久归属单一后端实例。跨实例的 `session.submit` 请求一律返回 `unavailable/handoff_required`。
+每个逻辑会话永久归属单一后端实例。向可写会话提交其他实例的路由时，`session.submit` 返回 `unavailable/handoff_required`。更改实例 ID 不会转移写入权，见[只读会话](#2-获取会话句柄)。
 
 当 `meta.actions.handoff` 为 `true` 时，客户端可调用 `session.handoff {"session","targetBackend","target"?}` 显式准备跨后端草稿。daemon 读取源会话经核验一致的历史快照，返回 `{"targetBackend","cwd","projectCwd"?,"text"}`，其中 `text` 为以 `## Current Request` 结尾、受容量上限约束的 Markdown 摘要：
 
@@ -207,7 +207,7 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 **提交输入**
 
-`session.submit {session,operationId,routeId,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上直接发送（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，通知据此省略 `turn.input`，无需解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
+`session.submit {session,operationId,routeId,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上直接发送。显式提交交接草稿时设置 `handoff:true`，通知据此省略 `turn.input`，无需解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
 - `switchState` 描述路由状态（`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
 - `activeRoute`、`activeThinking` 表示运行中请求的路由和思考档位。运行中发送必须完全匹配（包括未指定档位），不得带 `speed`。路由或档位不符、忙且不能注入时，daemon 在写入前拒绝，不更改设置。
@@ -295,8 +295,8 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 `session.new` 和 `session.open` 都返回 `{"session":{...SessionInfo...}}`。冷开不启动写者。如果现有句柄已持有写者，重开时直接加入该句柄的实时视图，不重读原生历史。刚结束的一轮可能随后通过 `Patch` 到达。
 
 - **未选路由。** 可用会话不会仅因此变为 `readOnly`。在标签内选路由。
-- **`readOnly`。** 表示写者或会话不可用。如果仅实例 ID 改变而 driver 和根目录不变，核验通过的单成员历史可以只读冷开。
-- **`unavailable/binding_changed`。** 请求期间成员或绑定发生变化。若打开时成员变化，而写者或写入屏障使旧句柄暂不能退役，daemon 直接返回此错误，不等待。可按 `logicalId` 重开并重新订阅，不据此判断输入是否送达。
+- **`readOnly`。** 表示写者或会话不可用。仅更改实例 ID、驱动和存储根目录不变时，核验通过的历史仍可按原 `logicalId` 冷读。此时 `source` 可为新实例且 `availability` 为 `available`，但用新实例的路由提交会返回 `unavailable/history_unavailable`，`session.handoff` 返回 `unavailable/handoff_unverified`。两者都不会启动写者。
+- **`unavailable/binding_changed`。** 请求期间原生绑定发生变化。如果写者或写入屏障阻止旧句柄退役，打开请求立即失败，不等待。可按 `logicalId` 重开并重新订阅，不据此判断输入是否送达。
 
 ### 3. 订阅并跟随
 
@@ -460,7 +460,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 
 新文件写在源文件旁（权限 `0600`，不会覆盖已有文件），头部带 `parentSession`（源文件路径）与 Mogu 自己的 `moguFork` 字段，新会话命名为 `[n]<源会话名>`，`n` 在同一项目内递增。源会话不受影响：文件只读不写，除 `get_entries` 外不向它的 agent 发送任何命令，正在运行的一轮照常运行。不会启动 agent，也不返回句柄。返回 `logicalId` 时按此 ID 打开，否则用返回的 `file`。所有连接还会收到 `sessions.changed`。
 
-运行中的会话通过它的 agent 读取，因此后一轮还在流式输出时也能分叉之前的轮次。没有运行中 agent 的会话直接读取文件。没有可用原生写者的会话返回 `read_only`；不检测其他进程的写入。其他失败的错误码为 `unavailable` 并带 `reason`：
+Pi 和 Codex 都支持冷分叉，不要求源会话已有运行中的写者。Pi 有驻留写者时通过它读取历史，后一轮流式输出期间也可分叉之前已完成的轮次；否则直接读文件。原生后端报告写者忙时返回 `read_only`，不检测其他进程的写入。常见的 `unavailable` 原因如下：
 
 | `reason` | 含义 |
 | --- | --- |

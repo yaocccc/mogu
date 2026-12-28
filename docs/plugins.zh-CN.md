@@ -2,7 +2,7 @@
 
 [English](plugins.md) · [文档导航](../README.zh-CN.md#文档) · [工具视图与 Worker](tool-views.zh-CN.md) · [通知](notifications.zh-CN.md) · [协议](protocol.zh-CN.md)
 
-启用的 Lua 插件只在 `mogud` 中运行（`gopher-lua`，Lua 5.1），TUI 和 Web 原生渲染同一份数据。插件可处理轮次事件与斜杠命令、持久化 JSON 状态、发布侧栏卡片、注册会话摘要、按需打开只读视图，或声明工具视图和用量规则。默认看摘要、按需取详情的设计思路见[插件 UI 设计](design/plugin-ui.zh-CN.md)。
+启用的 Lua 插件只在 `mogud` 中运行（`gopher-lua`，Lua 5.1），TUI 和 Web 原生渲染同一份数据。插件可处理轮次事件与斜杠命令、持久化 JSON 状态、发布侧栏卡片、注册会话摘要、按需打开只读视图，或声明工具视图和用量规则。
 
 内置套餐额度独立于 Lua 插件，在[套餐额度与账号](configuration.zh-CN.md#套餐额度与账号)中单独管理。
 

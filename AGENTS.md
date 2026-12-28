@@ -1,51 +1,36 @@
-# Mogu Agent 开发上下文
+# Mogu 开发指引
 
-Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与会话状态，TUI（`mogu`）、Web（`web/`）及第三方客户端均通过公开 WebSocket JSON 协议（RPC v12）连接。核心保持小而清晰，详细信息按需查阅对应权威文档。
+`mogud` 管理原生编程 agent 和会话。TUI（`mogu`）与 Web 都是公开 WebSocket 协议客户端。
 
-## 按任务查阅
+## 改动前查阅
 
-| 改动领域 | 权威文档 | 关键代码入口 |
+| 改动 | 先读 | 代码入口 |
 | --- | --- | --- |
-| 系统架构、依赖边界与会话账本 | [架构设计](docs/architecture.zh-CN.md)、[会话状态机](docs/design/session-state-machine.zh-CN.md) | `internal/archtest/`、`internal/daemon/`（`execution/`、`catalog/`、`handoff/`） |
-| 后端维护与新增原生后端 | [后端接入指南](docs/backends.zh-CN.md) | `internal/daemon/driver/`、`internal/daemon/backend/`（含共享的 `activity/`、`fsutil/`、`procutil/`）、`backend/factory.go` |
-| 公开协议、加密传输与 Web 类型 | [协议指南](docs/protocol.zh-CN.md)（含[协议索引](docs/protocol.zh-CN.md#协议索引)） | `internal/proto/`、`internal/view/`、`internal/secure/`、`web/src/protocol/` |
-| 本机 MCP 服务（`ask_question` 与子会话） | [本机 MCP 服务](docs/architecture.zh-CN.md#本机-mcp-服务ask_question) | `internal/daemon/mcp/`、`internal/daemon/backend/questionnaire/` |
-| Lua 插件、工具视图、Worker 与通知 | [Lua 插件](docs/plugins.zh-CN.md)、[工具视图与 Worker](docs/tool-views.zh-CN.md)、[通知](docs/notifications.zh-CN.md)、[插件 UI 设计](docs/design/plugin-ui.zh-CN.md)、[工具视图设计](docs/design/tool-views.zh-CN.md) | `internal/daemon/plugin/`、`internal/daemon/toolview/`、`internal/daemon/backend/tooldefs/`、`examples/plugins/` |
-| 配置、配对、套餐额度与运维 | [配置与运维](docs/configuration.zh-CN.md) | `cmd/mogud/`、`cmd/mogu/`、`internal/daemon/file_config.go`、`internal/daemon/usage.go` |
-| 终端与 Web 客户端 | [使用指南](docs/guide.zh-CN.md)、[Web 开发指南](web/README.md#开发与验证) | `internal/tui/`、`web/src/`、`web/tests/` |
-| 测试沙箱、验证策略与发布 | [测试指南](docs/testing.zh-CN.md)、[贡献指南](CONTRIBUTING.zh-CN.md) | `Makefile`、`tests/`、`web/scripts/e2e.sh`、`.github/workflows/ci.yml` |
+| 包依赖、后端边界 | [模块与依赖边界](docs/architecture.zh-CN.md#模块与依赖边界) | `internal/archtest/`、`web/tests/backend-boundary.test.ts` |
+| 会话、派发、交接、回收 | [会话模型与投递账本](docs/architecture.zh-CN.md#会话模型与投递账本) | `internal/daemon/` 下的 `execution/`、`catalog/`、`handoff/` |
+| 后端适配 | [后端接入指南](docs/backends.zh-CN.md)、[新增后端检查单](docs/backends.zh-CN.md#新增后端检查单) | `internal/daemon/driver/`、`internal/daemon/backend/factory.go` |
+| 协议、加密传输、Web 类型 | [协议索引](docs/protocol.zh-CN.md#协议索引)、[协议同步流程](CONTRIBUTING.zh-CN.md#架构与边界) | `internal/proto/`、`internal/view/`、`internal/secure/`、`web/src/protocol/` |
+| MCP、问卷、子会话 | [本机 MCP](docs/architecture.zh-CN.md#本机-mcp-服务ask_question)、[子会话归属](docs/architecture.zh-CN.md#子会话归属) | `internal/daemon/` 下的 `mcp/`、`delegate_tools.go`、`backend/questionnaire/` |
+| Lua、工具视图、Worker、通知 | [插件](docs/plugins.zh-CN.md)、[工具视图](docs/tool-views.zh-CN.md)、[通知](docs/notifications.zh-CN.md) | `internal/daemon/` 下的 `plugin/`、`toolview/`、`backend/tooldefs/`；[插件示例](examples/plugins/) |
+| 配置、配对、额度 | [配置与运维](docs/configuration.zh-CN.md) | `cmd/mogud/`、`cmd/mogu/`、`internal/daemon/file_config.go`、`internal/daemon/usage.go` |
+| 终端与浏览器 | [使用指南](docs/guide.zh-CN.md)、[Web 开发](web/README.md#开发与验证) | `internal/tui/`、`web/src/`、`web/tests/` |
+| 测试与发布 | [测试指南](docs/testing.zh-CN.md)、[贡献指南](CONTRIBUTING.zh-CN.md) | `Makefile`、`tests/`、`web/scripts/e2e.sh`、`.github/workflows/ci.yml` |
 
-## 架构与模块边界
+## 必须守住的边界
 
-- **纯客户端与单 daemon：** `mogud` 独立手动启动，每个状态目录由 `daemon.lock` 保证单实例。TUI 和 Web 都是公开协议客户端，不得直接读 daemon 主机文件、启动后端或使用私有通道；标签、草稿、选模/速度偏好、滚动与展示设置属于客户端。
-- **同级后端与零泄露守卫：** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）同级，Fake 仅用于测试。后端和模型提供方特有逻辑只放在 `internal/daemon/backend/`，核心 daemon 与客户端只按能力声明和接口判断。
-  - 新增包或跨包引用须核对 `internal/archtest/`（`deps_test.go`、`backend_test.go`、`backend_boundary_test.go`）。
-  - `backend/<kind>.go` 的文件名决定自动扫描出的后端标识；在 `internal/daemon/backend/` 之外的生产 Go 代码及全部 Web 生产源码中，禁止出现后端标识及模型提供方字面量（由 `backend_boundary_test.go` 与 `web/tests/backend-boundary.test.ts` 强制检查）。
-  - 依赖隔离与叶子守卫：`modernc.org/sqlite` 直接导入仅限 `internal/daemon/catalog` 与只读的 `internal/daemon/backend/agy/store`（传递依赖受 `deps_test.go` 守卫）；`gopher-lua` 仅限 `internal/daemon/plugin/...`（仅 `internal/daemon` 桥接）；`github.com/modelcontextprotocol/go-sdk` 仅限 `internal/daemon/mcp/...`。`internal/endpoint` 仅依赖 `proto`/`view`/`statefile`；`backend/activity`、`backend/fsutil`、`backend/procutil`、`mcp/...`、`plugin/...`、`handoff` 与 `examples/**` 为零模块依赖叶子包。
-- **1.0 前演进策略：** 不保留旧数据格式、旧协议回退或数据迁移代码。始终保留读取 Pi、Codex 与 Antigravity CLI 原生历史的能力、防止重复投递的投递账本，以及破坏性变更前的一致备份。
-- **协议同步契约：** 改公开协议以 `internal/proto` 和 `internal/view` 为准，同一次改动中同步更新 `docs/protocol.md`、`docs/protocol.zh-CN.md`（含协议索引）与 `web/src/protocol/types.ts`（`web/tests/contract.test.ts` 强制核对字段、类型与可选性）。不兼容变更提升 `proto.Version`，握手拒绝版本不符；同版本内忽略未知字段与事件。
+- **客户端**不启动 daemon 或后端，不直接读取 daemon 主机文件，不绕过公开协议。标签、草稿、选模偏好与展示状态留在客户端。
+- **后端**和模型提供方特有逻辑只放在 `internal/daemon/backend/`。其他生产代码不硬编码后端或提供方名称，只按能力和接口判断。新增包或跨包依赖先核对架构守卫；新增后端须通过 `drivertest.RunContract`。
+- **协议**以 `internal/proto` 和 `internal/view` 为准。改动时同步中英文协议与索引，运行 `go generate ./internal/proto`，按需更新 `web/src/protocol/types.ts` 的 RPC 和事件映射。不兼容变更提升 `proto.Version`，握手拒绝版本不符；同版本忽略未知字段和事件。
+- **会话**由单一后端实例持有，原生会话最多一个写者。每个状态目录只运行一个 daemon，不加跨进程会话锁。正文归原生后端，索引不存正文、不拼接历史。冷读不启动写者；退订不停止任务，订阅不保活写者，无法确认原生空闲时不回收。
+- **投递**超时不等于未送达。结果未知时按原 `operationId` 查回执，严禁自动重发。不得把现有会话改投其他实例。跨实例交接用只读 `session.handoff` 生成脱敏草稿，覆盖已有草稿前先确认，由用户显式提交。
+- **子会话**用 `delegatedBy` 记录直属关系，与分叉来源 `parentLogicalId` 分开。只允许一层，不得脱离。服务端核验直属关系；子会话的派发工具仅限向父会话回报的 `send_message`，中断必须匹配当前派发的 `operationId`。
+- **存储**遵循[状态目录与安全](docs/configuration.zh-CN.md#状态目录与安全)。拒绝损坏的索引。1.0 前不做旧格式迁移或协议回退；保留原生历史读取和防重投递账本，破坏性变更前先做一致备份。
+- **授权**：不得自动安装扩展、改写后端设置、复制凭据、代登录、扩大权限或默认批准。信任设置不能代答问卷，工具审批不等于提交答案。
+- **本机 MCP** 仅监听回环地址，校验 `Host`、拒绝 `Origin`，按写者授权并在退出时撤销。Codex 的 MCP 审批仅限一次；Antigravity CLI 在满足[验收条件](docs/testing.zh-CN.md#遗留问题与验收条件)前不得注入 MCP。
+- **传输与渲染**：TCP 的 `/ws` 和 `/pair` 必须经 `internal/secure`，不回退明文，不因未认证的 `4401` 删除凭据。凭据和认证哈希不得进入日志或错误。渲染后端与插件文本前净化 ANSI 和控制字符。工具视图在 `onLoad` 编译，读历史与渲染不回调 Lua。
 
-## 会话、数据、MCP 与安全约束
+## 验证
 
-- **会话所有权与索引：** 对话正文归创建它的原生后端实例；一个原生会话最多一个写者；冷读不得启动或恢复写者。只假定单 daemon，不加跨进程会话锁。`sessions/index.sqlite`（schema v14，WAL，仅 `sessions`、`operations`、`meta` 三表）不存正文、不拼接历史；拒绝损坏索引；可读旧版索引先原子备份，仅在确认完整时重建空库。
-- **派发、交接与回收：** 改动前先查[会话状态机](docs/design/session-state-machine.zh-CN.md)。超时不等于未送达，提交结果未知时按原 `operationId` 查回执，严禁自动重发。每个逻辑会话永久归属单一后端实例，每次提交直接指定路由，跨实例普通提交会被拒绝；跨后端交接通过只读 `session.handoff` 按[交接摘要](docs/protocol.zh-CN.md#交接摘要)与 `handoff.maxBytes` 准备脱敏 Markdown 草稿，填入客户端「新会话」草稿（已有草稿时提醒确认取消或覆盖）由用户显式提交，不启动目标写者或修改源会话。退订不停止任务，订阅也不保活写者；按[空闲回收配置](docs/configuration.zh-CN.md#mogudjson)回收前必须核验原生空闲状态，无法确认时保留写者（fail-closed）。
-- **子会话派发：** Pi 与 Codex 复用写者 MCP 授权；`delegatedBy` 独立于分叉的 `parentLogicalId`，只允许一层，不得脱离。服务端核验直属关系，子会话的派发工具仅 `send_message`；中断必须命中当前派发的 `operationId`，不得误停后续用户轮次。
-- **问卷与本机 MCP（`ask_question`）：** Pi、Codex 与 Antigravity CLI 复用 `internal/daemon/backend/questionnaire` 的通用 `Form` 状态机；单一按需启动的 `127.0.0.1:0` `/mcp` 监听校验 `Host`、拒绝 `Origin`、每写者独立 Bearer Token 并在退出时撤销（Pi 与 Codex 保留本机 MCP 注入，Codex MCP 审批仅一次性授权、不透传持久化 `_meta`；Codex 同时支持原生 `item/tool/requestUserInput`，Antigravity CLI 使用原生 ACP `elicitation/create` 且不注入 Mogu MCP）。会话信任、目录信任与 `trustAll` 绝不代答任何后端的普通问卷。
-- **数据边界与安全：** Mogu 自有数据仅放[状态目录](docs/configuration.zh-CN.md#状态目录与安全)（`0700`）；`daemon.json`、`token`、`paired-devices.json`（含可冒充 daemon 的验证哈希）、`plugins/config.json`、`daemon-tokens.json` 为 `0600`，所有凭据与哈希绝不进日志或错误。不自动安装扩展、改写 Pi/Codex/Antigravity CLI 设置、复制凭据、代用户登录、扩大权限或默认批准对话框。
-- **传输与渲染净化：** 已认证客户端具备 daemon 宿主用户权限，默认仅监听回环地址（或显式私网 IPv4）。TCP 的 `/ws`（`mogu.noise.v1, mogu.rpc.v12`）与 `/pair`（`mogu.noise.v1`）必须走 `internal/secure`，禁止回退明文，禁止因未认证的 `4401` 删除凭据。所有后端与插件文本渲染前必须净化 ANSI 与控制字符。
-
-## 扩展入口
-
-- **新增后端：** 按[新增后端检查单](docs/backends.zh-CN.md#新增后端检查单)在 `internal/daemon/backend/<kind>/` 实现 `driver.Driver`/`Binding` 与能力，在 `backend/<kind>.go` 注册 `backend.Factory`，补齐 `backend/tooldefs/<kind>/tools.json` 与 `drivertest.RunContract` 一致性测试。
-- **插件与工具视图：** Lua 插件在 `onLoad` 声明注册，受 100ms 预算与受限标准库约束；声明式工具视图在 `onLoad` 编译固定后由 Go 求值，渲染与读历史不回调 Lua。
-- **文档更新：** 遵循单一权威来源，保持中英文双语镜像结构与行内技术标识一致，改动后必跑 `python3 tests/check-docs.py`。
-
-## 验证与提交规范
-
-- **严格沙箱隔离：** 测试只用隔离的 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR`、`CODEX_HOME` 与假后端（通过 Make 入口或 `tests/e2e-env.sh`），禁止调用真实模型、读取个人会话/凭据或触碰正在运行的外部 daemon。
-- **测试纪律：** 行为变化先用最小用例复现再修复；断言可观察结果（投递类需核对顺序、次数与副作用）；保留首次失败证据，禁止削弱断言或盲目重试掩盖问题。
-- **按改动精准验证（详见[测试指南](docs/testing.zh-CN.md#验证策略)）：** 核心原则是「改动了什么，就验证什么」，取消逐级扩大与重复验证；已通过且无相关变化的检查不重复执行。
-  - 日常开发与提交 PR：运行 `make test`（多笔提交用 `make test BASE=main`，`PLAN=1` 预览）。生产 Go 改动跑整包和传递反向依赖，不按测试名猜覆盖；仅 AST 能确定测试函数或测试夹具调用方时才缩小到具体用例。并发和会话生命周期改动自动选 `-race`，会话所有者包的生产改动按整包启用。文档、设施自测、Web 关联单测、静态守卫、类型检查和浏览器 E2E 按改动选择。
-  - 定向调试与覆盖：用 `make test PKG=... RUN=...`（按需加 `RACE=1`）定向跑 Go 用例，或用 `E2E=0` / `RACE=0|1` 临时覆盖自动选择。`make test-stress` 跑 Go 与 Web 压测，设 `REPEAT=N` 时只复跑 Go，零命中报错。
-  - 全量验证兜底：提交 PR 不强制本地全量验证（PR CI 共用同一套选择逻辑）。仅在改动测试基础设施、发布前、合并到 `main` 后或定时 CI 中运行全量 `make verify`。
-- 汇报时如实说明已通过、失败和未验证的范围。
+- 通过 Make 入口或在独立 Bash 中加载 `tests/e2e-env.sh`，隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME`。只用假后端，不调用真实模型、不读个人会话或凭据、不干扰外部 daemon。
+- 行为变更先用最小用例复现。断言可观察结果，投递还要核对顺序、次数和副作用。保留首次失败证据，禁止削弱断言或盲目重试。
+- 运行 `make test`（多笔提交用 `BASE=main`，`PLAN=1` 仅预览）。文档保持双语结构和技术标识一致，确保执行 `python3 tests/check-docs.py`。按[验证策略](docs/testing.zh-CN.md#验证策略)选择检查，不重复运行已通过且无相关变化的检查。如实报告通过、失败和未验证范围。

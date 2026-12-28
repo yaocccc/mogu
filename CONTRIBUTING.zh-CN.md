@@ -35,7 +35,7 @@ internal/archtest   依赖方向与后端边界守卫测试
 examples/           独立协议客户端、Lua 插件与 systemd 用户服务示例
 web/                Vue 3 + Tailwind CSS v4 + TypeScript 单页应用（见 web/README.md）
 tests/              假 Pi/Codex/AGY、e2e-env.sh 沙箱、分片运行器、ptyshot、check-docs.py
-docs/               双语使用/配置/插件/协议/架构/后端/测试文档与设计笔记
+docs/               双语使用指南、协议参考、架构、后端与测试文档
 ```
 
 ## 架构与边界
@@ -46,7 +46,7 @@ docs/               双语使用/配置/插件/协议/架构/后端/测试文档
 - **同级后端：** 后端和模型提供方特有逻辑只放 `internal/daemon/backend/`。核心 daemon、TUI 和 Web 只按能力与接口判断；后端标识字面量（从 `backend/*.go` 自动扫描）及硬编码提供方名称在 `internal/daemon/backend/` 之外及 Web 生产源码中均被禁止。
 - **依赖隔离：** `modernc.org/sqlite` 的直接导入仅限 `internal/daemon/catalog` 与只读的 `internal/daemon/backend/agy/store` 适配包（传递依赖受 `deps_test.go` 守卫）；`gopher-lua` 仅限 `internal/daemon/plugin/...`；`github.com/modelcontextprotocol/go-sdk` 仅限 `internal/daemon/mcp/...`。
 - **1.0 前演进策略：** 不保留旧数据格式、旧协议回退或迁移代码。必须保留 Pi/Codex/Antigravity CLI 原生历史读取、防重复发送的投递账本（回执与结算）以及破坏性变更前的备份。
-- **协议同步：** 不兼容改动提升 `proto.Version`（握手拒绝版本不符）；同版本内忽略未知字段和事件。改协议须同一次提交同步更新 [docs/protocol.md](docs/protocol.md)、[docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)（含协议索引）与 `web/src/protocol/types.ts`（由 `web/tests/contract.test.ts` 严格校验）。
+- **协议同步：** 不兼容改动提升 `proto.Version`（握手拒绝版本不符）；同版本内忽略未知字段和事件。改协议须同一次提交同步更新 [docs/protocol.md](docs/protocol.md)、[docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)（含协议索引）与 Web 类型。在仓库根目录运行 `go generate ./internal/proto`，从 `internal/proto` 和 `internal/view` 重新生成 `web/src/protocol/types.generated.ts`。按需更新 `web/src/protocol/types.ts` 中的 RPC 和事件映射。
 
 完整依赖矩阵、会话/索引/MCP 架构与新增后端检查单，分别见[架构设计](docs/architecture.zh-CN.md)与[后端接入指南](docs/backends.zh-CN.md)；AI Agent 快速上下文见 [AGENTS.md](AGENTS.md)。
 

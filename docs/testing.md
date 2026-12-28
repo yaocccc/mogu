@@ -102,7 +102,7 @@ npm run typecheck        # vue-tsc --noEmit (types only)
 npm run build            # vue-tsc --noEmit && vite build
 ```
 
-`web/tests/contract.test.ts` fails whenever `web/src/protocol/types.ts` drifts from `internal/proto` or `internal/view` (missing methods, events, error codes, or mismatched fields/types/optionality). `web/tests/backend-boundary.test.ts` guards against leaking backend or provider names into client logic or copy.
+`TestWebProtocolTypesUpToDate` in `internal/proto/gen_ts_test.go` checks the generated `web/src/protocol/types.generated.ts` against the Go definitions. If it is stale, run `go generate ./internal/proto` from the repository root. `web/tests/contract.test.ts` checks protocol constants, RPC and event mappings, and selected field constraints. `web/tests/backend-boundary.test.ts` guards against leaking backend or provider names into client logic or copy.
 
 Browser E2E ([`web/scripts/e2e.sh`](../web/scripts/e2e.sh) and [`web/scripts/e2e-schedule.sh`](../web/scripts/e2e-schedule.sh)) builds `mogud` and Vite output once, then runs each suite in its own isolated sandbox daemon with fake backends. It uses cached Playwright Chromium or `MOGU_CHROMIUM` and never downloads a browser. Run from `web/`:
 
@@ -169,7 +169,7 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkMu
 
 These checks fall outside routine CI or are not yet reproducible on demand. Accept only redacted evidence from separately authorized native checks with isolated test data.
 
-- **Mogu MCP for Antigravity CLI (blocked).** An offline 1.6.4 check found a synthetic header marker in the SQLite WAL after cancellation. Keep `mcpServers` empty until [gate M](design/agy-implementation.md#release-boundaries) is met and authorization is shown to expire on writer exit. Native `ask_question` does not demonstrate Mogu MCP support.
+- **Mogu MCP for Antigravity CLI (blocked).** An offline 1.6.4 check found a synthetic header marker in the SQLite WAL after cancellation. Keep `mcpServers` empty until an isolated test matching the real service boundary confirms that synthetic header values are absent from native storage, WAL, forks, backups, and logs, and that authorization expires on writer exit. Native `ask_question` does not demonstrate Mogu MCP support.
 - **Model picker and sidebar titles (native verification pending).** Compare the output and latency of `agy models` in an authenticated test environment with the choices shown in a new draft within its 6-second budget. Use an unnamed multi-turn conversation with a short first input and a changed preview. Verify that the first input appears before opening after restart, after opening and after reconnect. Listing must not start a writer.
 - **[Tool switches](configuration.md#antigravity-cli-tool-switches) (end-to-end verification pending).** Five exact tool names were checked offline on 1.6.4. Verify in both TUI and Web that controls are read-only without opt-in, settings stay per instance and changes affect only new or resumed writers. A failed `PreToolUse` hook may allow execution.
 - **Intermittent Pi `/context` failure (resolved).** The `TestPluginSessionSecondaryPiWire` race (async `readPresentation` `Actions` revision bump and non-zero `pendingHistorySeq` after a failed proof) has been fixed and verified 40/40 under `GOMAXPROCS=2` with `-race -count=40` while preserving the `Partial` assertion.

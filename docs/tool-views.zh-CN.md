@@ -189,4 +189,4 @@ return {
 - **注册失败。** 未知字段、不支持的类型、不安全的控制字符和无效分支都会导致注册失败，即使分支被 `when` 条件隐藏也一样。未捕获的注册错误显示为 `onLoad` 失败。请在 `/setting plugins`（或 Web「设置 → 插件」）检查插件状态并[重载](plugins.zh-CN.md#重载)。重载失败保留原来可用的插件；首次加载失败则没有视图。
 - **展示回退。** 尽早限制行数（`max_rows` / `tail`）和文本行（`max_lines`）。`mogud` 可合并重复样式、截短文字或省略行以满足 8 KiB 卡片或 64 KiB Inspector 上限。卡片仍超限、为空或不匹配时，客户端沿用原生渲染。视图读取失败不会改变原始工具结果。
 
-设计说明：[声明式工具视图设计笔记](design/tool-views.zh-CN.md)。实现：[注册](../internal/daemon/plugin/tool_views.go)、[声明语法](../internal/daemon/toolview/compile.go)、[命名视图](../internal/daemon/toolview/named.go)、[用量](../internal/daemon/toolview/usage.go)、[协议类型](../internal/view/tool_display.go)。
+实现：[注册](../internal/daemon/plugin/tool_views.go)、[声明语法](../internal/daemon/toolview/compile.go)、[命名视图](../internal/daemon/toolview/named.go)、[用量](../internal/daemon/toolview/usage.go)、[协议类型](../internal/view/tool_display.go)。

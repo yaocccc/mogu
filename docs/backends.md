@@ -2,7 +2,7 @@
 
 [简体中文](backends.zh-CN.md) · [Documentation](../README.md#documentation) · [Architecture](architecture.md) · [Contributing](../CONTRIBUTING.md) · [Testing](testing.md)
 
-This guide covers the contracts, registration hooks, subtle pitfalls, and boundary rules for maintaining the Pi, Codex, and Antigravity CLI adapters or implementing a new native backend (such as Claude Code or a custom agent) inside `mogud`. Before changing dispatch, settlement, or idle release behavior, also review the [session state machine](design/session-state-machine.zh-CN.md).
+This guide covers the contracts, registration hooks, subtle pitfalls, and boundary rules for maintaining the Pi, Codex, and Antigravity CLI adapters or implementing a new native backend (such as Claude Code or a custom agent) inside `mogud`. Before changing dispatch, settlement, or idle release behavior, also review the [session model and delivery ledger](architecture.md#session-model-and-delivery-ledger).
 
 ## Peer backend model
 
@@ -135,7 +135,7 @@ The three built-in adapters illustrate contrasting native designs and reusable p
 
 Subtle adapter lessons worth carrying into new backends:
 
-- **Isolate descendant reaping per writer.** On Linux, Pi gives each writer its own subreaper rather than making `mogud` itself a subreaper. Codex and Antigravity CLI use `procutil` and `waitid(WNOWAIT)` to observe leader exit even when a helper inherits stdout. Signal the group with `SIGKILL` before reaping the leader; this cannot reach descendants that left the group. For short-lived commands, see the [runtime decision](design/agent-runtime.md).
+- **Isolate descendant reaping per writer.** On Linux, Pi gives each writer its own subreaper rather than making `mogud` itself a subreaper. Codex and Antigravity CLI use `procutil` and `waitid(WNOWAIT)` to observe leader exit even when a helper inherits stdout. Signal the group with `SIGKILL` before reaping the leader; this cannot reach descendants that left the group. Use `procutil.RunGroup` for short-lived commands. `WaitDelay` limits pipe draining, not descendant lifetime.
 - **Keep credentials off argv, env, and persistent config.** Pi writes a temporary `0600` `connection.json`; Codex sends the Bearer token only over the private stdio `thread/start` / `thread/resume` config payload, keeps `CanApproveOnce: false` on MCP elicitation dialogs so approval trust never auto-approves `ask_question`, and omits `_meta` on replies so Codex never saves permanent approval; Antigravity CLI uses its native ACP questionnaire protocol without injecting Mogu MCP credentials, and session trust, directory trust, and `trustAll` never auto-answer ordinary questionnaires on any backend.
 - **Handle eventual readback without retrying `Send`.** When native metadata can lag ACK (`Projection{EventualHistory: true}`), use `driver.AwaitReadback` ([readback.go](../internal/daemon/driver/readback.go)) for read-only retries while never replaying the write.
 

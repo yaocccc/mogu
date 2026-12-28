@@ -23,7 +23,7 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 |  - Execution coordinator & delivery ledger (index.sqlite, WAL)       |
 |  - Peer backend adapters: Pi RPC | Codex App Server | AGY ACP        |
 |  - Lua 5.1 plugin host + Go declarative toolview evaluator           |
-|  - Lazy loopback MCP server (127.0.0.1:0 /mcp -> ask_question)       |
+|  - Loopback MCP (127.0.0.1:0 /mcp): ask_question and subagent tools  |
 +---------------+-------------------------+----------------------------+
                 | native RPC / JSONL      | stdio / JSONL (Codex, AGY)
                 v                         v
@@ -59,7 +59,7 @@ Dependency direction and backend neutrality are verified automatically by `inter
 | Daemon / client isolation | `cmd/mogud` and `internal/daemon/...` never import `internal/client`, `internal/tui`, or Bubble Tea. `cmd/mogu`, `internal/tui/...`, and `internal/client` never import `internal/daemon`; `internal/client` also excludes `internal/tui` and Bubble Tea so non-Go clients can mirror it. |
 | Single-home dependencies | Direct imports of `modernc.org/sqlite` are confined to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` adapter package (which itself cannot depend on `catalog`, `execution`, `backend/pi`, `backend/codex`, or `plugin`; transitive closure limited to `internal/daemon/catalog/...`, `internal/daemon/backend/agy/...`, `internal/daemon/backend`, `internal/daemon`, and `cmd/mogud`; sibling backends, `driver`, `execution`, `handoff`, `plugin`, and clients remain forbidden). `gopher-lua` is confined to `internal/daemon/plugin/...`, and only `internal/daemon` may import `internal/daemon/plugin/...`. Direct imports of `github.com/modelcontextprotocol/go-sdk` are confined to `internal/daemon/mcp/...`. Test helpers (`internal/require`, `internal/secure/securetest`) are forbidden in production packages. |
 | Neutral daemon core | `internal/daemon/driver`, `internal/daemon/execution`, and `internal/daemon/catalog` cannot import `backend` or `session` (even transitively), and an AST check forbids constructing raw `"type"` map wire envelopes in neutral packages. |
-| Backend & provider isolation | Non-backend Go files cannot import `internal/daemon/backend/<subpkg>` except `tooldefs` and three test fixture allowlists (`native_assembly_test.go`, `wire_assembly_test.go`, `activity_assembly_test.go`). Production Go outside `internal/daemon/backend/` and all production Web files (TS/JS/Vue/HTML/SVG/CSS, plus JSON under `src/` and `public/`) forbid backend kind tokens (auto-scanned from `internal/daemon/backend/*.go`) and hardcoded provider names (`openai`, `claude`, `anthropic`, `gemini`, `openrouter`, `deepseek`, `mistral`, `gpt`, `google`, `antigravity`). |
+| Backend & provider isolation | Go files outside the backend tree cannot import `internal/daemon/backend/<subpkg>` except `tooldefs` and the specific test imports in `fixtureImports` in `backend_boundary_test.go`. Production Go outside the backend tree and all production Web sources must not hardcode backend kinds or model provider names. The guards derive kinds from registration filenames in `internal/daemon/backend/*.go`. |
 
 How the guards work:
 
@@ -86,14 +86,14 @@ Mogu separates three concepts that have different lifetimes:
 - **Handle (`session`).** Temporary client-facing binding that routes RPCs and event subscriptions; handles can outlive a writer and reattach on the next write. Runtime lookup indexes (`handles`, `byLogical`, and `files` managed in [`handle_registry.go`](../internal/daemon/handle_registry.go)) are kept separate from display projections (`live`, `listed`); unpublished private drafts stay out of `byLogical` and remain reachable only through `recoveryHandle` or `files` for recovery and conflict guards.
 - **Native writer (`execution.Session`).** Live backend process attached with a monotonically increasing `bindingEpoch`. Within `mogud`, each native session permits at most one writer, and cold reads never start or revive a writer. Mogu assumes a single daemon per state directory and holds no cross-process session lock.
 
-For send eligibility across executing/unsettled states, async actor epochs, and dispatch/stop races, see [the session state machine design note](design/session-state-machine.zh-CN.md).
+Execution and settlement are independent. A finished turn may still have a pending receipt, and a recorded receipt need not prove that the writer is idle. Run backend queries outside the session actor and discard stale results by checking the client generation and event sequence. Late receipts belong only to the original operation.
 
 ### Storage ownership and catalog
 
 Native backends own conversation transcripts; `mogud` never writes transcript bodies into its own database or splices histories together.
 
 - `sessions/index.sqlite` (schema v14, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
-- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v13) are backed up atomically before rebuilding a clean empty v14 index from native history.
+- The daemon rejects damaged indexes, mismatched application IDs and unsupported versions. For older indexes (v1–v13), it takes a consistent backup and checks integrity before creating an empty v14 index. It then rediscovers sessions from native history without migrating the old ledger. See [Backup and restore](configuration.md#backup-and-restore).
 
 ### Delivery ledger and crash recovery
 
@@ -109,12 +109,13 @@ A timeout or writer crash never proves that user input was not delivered:
 
 - An idle session starts a turn with the requested `routeId`, optional `thinking` and optional `speed`. During a run, only native injection matching `activeRoute` and `activeThinking` is allowed, without speed or settings changes. Reject mismatches and non-injectable busy states before writing.
 - Codex uses `turn/steer` with `expectedTurnId`. Pi uses `streamingBehavior: 'steer'`; its native `queued` acknowledgement means backend acceptance, not a Mogu queue. agy sends a second `session/prompt` in the same session, with an independent result for each RPC. There is no general guarantee of targeting a particular turn.
+- Block new submissions while checking a stop request. Recheck the writer and target before stopping, and the attempt identity and stop state before writing. After `send_attempting`, a stop does not prove non-delivery.
 - `pendingOperations` tracks receipts, not scheduling. On uncertain delivery, look up the original `operationId`; never resend automatically.
 - Control operations (such as `session.compact`, cold `session.commands` opening, and `session.fork`) do not form waiting pipelines: manual compaction runs only on an existing live, idle, published writer (rejecting cold sessions and unpublished drafts as `unavailable` without starting a writer), a session allows at most one active compaction, and duplicate or incompatible concurrent control requests fail immediately with `busy` (except `session.fork`, which preserves its `unavailable` / `fork_changed` error contract so callers re-select the turn after compaction or writer opening).
 
 ### Cross-instance handoff
 
-A logical session permanently belongs to one backend instance; cross-instance `session.submit` calls are rejected with `unavailable/handoff_required`. Explicit handoff draft preparation is implemented in `internal/daemon/handoff` and `internal/daemon/native_handoff.go` via read-only `session.handoff`:
+A logical session permanently belongs to one backend instance. `session.submit` cannot redirect it to another instance. `internal/daemon/handoff` and `internal/daemon/native_handoff.go` prepare a draft through read-only `session.handoff`:
 
 - Preparing a handoff only reads a verified, consistent snapshot of the source history and returns a bounded, sanitized Markdown draft (default `32 KiB`, configured via `handoff.maxBytes`) to the client, which fills the New session draft (prompting before overwriting existing unsent input) for explicit user review and submission.
 - `session.handoff` never starts a destination writer, sends a prompt, or mutates the source session. Credentials are redacted, and ambiguous messages are replaced with `[redacted]`. See [Handoff disclosure](protocol.md#handoff-disclosure).
@@ -128,7 +129,7 @@ Writer lifetime is completely decoupled from client subscriptions: unsubscribing
 
 ## Local MCP server (ask_question)
 
-Mogu provides a shared backend-agnostic questionnaire state machine (`internal/daemon/backend/questionnaire/form.go`) reused across all native backends, and keeps a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/service.go`, `internal/daemon/mcp.go`) supplying local MCP tools to writers (`ask_question` and subagent tools for Pi and Codex).
+All three native backends share the questionnaire state machine in `internal/daemon/backend/questionnaire/form.go`. The daemon's [local MCP server](../internal/daemon/mcp/service.go) provides `ask_question` and subagent tools to Pi and Codex through [per-writer grants](../internal/daemon/mcp.go).
 
 ### Transport and security
 
@@ -145,12 +146,12 @@ Creation records the direct owner (`delegatedBy`) separately from fork ancestry 
 
 ### Question contract and pump
 
-`internal/daemon/backend/questionnaire/form.go` unifies single-question direct submission, multi-question page switching, answer validation, and review; on the MCP side, `internal/daemon/mcp/question.go` registers `ask_question`, driven through the `Inbox` pump in `internal/daemon/backend/questionnaire/questions.go`:
+The shared `questionnaire.Form` handles answers, navigation, validation and confirmation. The MCP tool [`ask_question`](../internal/daemon/mcp/question.go) opens a form through the [`Inbox`](../internal/daemon/backend/questionnaire/questions.go). Native backends can supply option descriptions, restrict free text or allow skipping a question. Those [questionnaire snapshot](protocol.md#5-answer-dialogs) fields are not MCP tool inputs.
 
 | Aspect | Contract |
 | --- | --- |
-| Question schema | 1–16 questions per call; `question` ≤ 4 KiB; optional `label` ≤ 128 B; optional 1–16 `options` (each ≤ 1 KiB) with `optionDescriptions`; optional `multiSelect` (up to 64 answers), `noCustom`, and `optional`. |
-| Payload & concurrency | MCP raw tool input ≤ 16 KiB; cleaned answer payload ≤ 64 KiB; parallel `ask_question` calls on the same session are rejected. |
+| MCP questions | `questions` contains 1–16 entries. Each accepts only the required `question` (≤ 4 KiB) and optional `label` (≤ 128 B), `options` (1–16 entries, ≤ 1 KiB each) and `multiSelect`. Options are suggestions; free text is always allowed. Each answer is a string, or an array of 1–64 strings for multi-select. |
+| MCP size & concurrency | Each cleaned answer is ≤ 8 KiB. The full input is ≤ 16 KiB and the full cleaned response ≤ 64 KiB, measured in UTF-8 bytes of normalized compact JSON. The same session rejects concurrent `ask_question` calls. |
 | Timeout & progress | MCP questionnaires have no built-in human answer timeout and emit `notifications/progress` every 20s whenever the caller supplies a `progressToken`; native Codex requests preserve the 5-minute TTL and `serverRequest/resolved` withdrawal. |
 | Confirmation & privacy | Single-question forms submit directly on answer (re-prompting inline with `problem` on validation failure); multi-question forms end with an internal `"Review answers"` confirmation step; questionnaire answers are never sent to notification plugins, and session trust, directory trust, and `trustAll` never auto-answer ordinary questionnaires. |
 
@@ -163,7 +164,7 @@ Creation records the direct owner (`delegatedBy`) separately from fork ancestry 
   - **Native questionnaires:** Whenever `request_user_input` is not disabled in Backend Tools for that instance, enables `features.default_mode_request_user_input = true` via writer-level `config` on `thread/start` and `thread/resume`, translates native `item/tool/requestUserInput` (1–16 questions, blocking or non-blocking, option descriptions and free text; strictly rejecting `isSecret: true`) into the shared `questionnaire.Form`, and maps answers back by original question ID into the native `answers` payload.
   - **Local MCP injection:** Retains per-writer injection of an ephemeral random server name `"mogu_<rand>"` via `config.mcp_servers` (`tool_timeout_sec: 86400`), correlates `_meta` (`threadId`, `turn_id`, `callId`) and deep-matched arguments against the active `mcpCall`, and translates `mcpServer/elicitation/request` into a one-time 5-minute confirmation dialog (`CanApproveOnce: false` so approval trust never auto-approves it, omitting `_meta` so Codex never persists permanent approval).
 - **Antigravity CLI** (`internal/daemon/backend/agy/elicitation.go`):
-  - Keeps `mcpServers: []` and never calls `OpenRequest.IssueMCP` (Mogu MCP remains gated on [Gate M](design/agy-implementation.md#release-boundaries)).
+  - Keeps `mcpServers: []` and never calls `OpenRequest.IssueMCP`. See the [MCP acceptance criteria](testing.md#open-issues-and-acceptance-criteria).
   - Advertises `clientCapabilities.elicitation.form: {}` (no `url`) during ACP `initialize`, translates native `elicitation/create` (`mode: "form"`, supporting single-select, multi-select, text, boolean, optional fields, and defaults) via the shared `questionnaire.Form`, and encodes typed `accept` / `decline` / `cancel` replies; unsupported URL mode, password fields, or complex nested schemas return `-32602`.
 
 ## Plugins, tool views, and Worker
@@ -173,15 +174,3 @@ Extensibility keeps evaluation deterministic and bounded inside `mogud` while ke
 - **Sandboxed Lua host.** Plugins run on Lua 5.1 (`gopher-lua`) inside `mogud` with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation CPU budget, and strict `0600` ownership on config and state files. Plugins return semantic content blocks (Inspector/command pages, sidebar entries, summaries); clients own layout, focus, and keyboard navigation.
 - **Compiled declarative tool views.** `internal/daemon/toolview` compiles tool-view declarations once at `onLoad` into static match and projection rules, then evaluates them purely in Go for both live turns and cold history reads — never executing Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides any built-in `@host` card even when its condition misses), and clients can always inspect raw tool arguments and output independently.
 - **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling the opt-in declarative plugin [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, session summaries, and usage projection.
-
-## Design notes
-
-In-depth design notes live in `docs/design/`:
-
-- [`design/agent-runtime.md`](design/agent-runtime.md) ([简体中文](design/agent-runtime.zh-CN.md)) — evidence for delivery, settlement and process ownership across the three backends, failure experiments and alternatives for surviving daemon restarts.
-- [`design/agy-backend.md`](design/agy-backend.md) ([简体中文](design/agy-backend.zh-CN.md)) — research baseline, capability matrix, MCP security findings, and architecture decisions for the Antigravity CLI (`agy acp`) adapter.
-- [`design/agy-implementation.md`](design/agy-implementation.md) ([简体中文](design/agy-implementation.zh-CN.md)) — phased implementation plan, release gates (A–D, M), and fault matrix for the Antigravity CLI adapter.
-- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) (Simplified Chinese) — send eligibility across executing/unsettled states, async actor epochs, dispatch/stop races, and idle writer release.
-- [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) (Simplified Chinese) — why declarative views decouple tool results from client rendering and usage accounting.
-- [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) (Simplified Chinese) — summary-first UI, on-demand details, and context staleness checks across refreshes and reconnects.
-- [`design/device-auth.zh-CN.md`](design/device-auth.zh-CN.md) (Simplified Chinese) — unimplemented evaluation RFC comparing current `NNpsk0` + `CPace` device auth against per-device static keys (`Noise_XK`).
