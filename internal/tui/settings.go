@@ -43,9 +43,33 @@ func (m *Model) cycleSettings(p *popup, step int) tea.Cmd {
 	return m.switchSettings(p, nextFilter(m.settingGroups(), p.settings.group, step))
 }
 
+func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
+	if d, ok := p.stash.(*daemonSettingsPage); ok && d.delegate != nil {
+		if d.busy {
+			return m.notice(m.tr("Syncing…", "同步中…"))
+		}
+		e := d.delegate
+		var original proto.DelegateProfile
+		if e.before != nil {
+			original = *e.before
+		}
+		if e.after != original {
+			confirm := m.confirm("", m.tr("Discard profile changes?", "放弃配置修改？"), e.host, func(m *Model) tea.Cmd {
+				if m.top() != p || p.stash != d || d.delegate != e {
+					return nil
+				}
+				return m.showSettingsGroup(p, group)
+			})
+			confirm.selected, confirm.options[0].label = 1, m.tr("Discard", "放弃")
+			return nil
+		}
+	}
+	return m.showSettingsGroup(p, group)
+}
+
 // Every group builds its own options and handlers in the same popup. Never
 // apply the old group's preview or dispatch an old handler on a new group.
-func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
+func (m *Model) showSettingsGroup(p *popup, group string) tea.Cmd {
 	m.pop(p)
 	m.settleThemePreview()
 	p.options, p.stash, p.selected, p.top = nil, nil, 0, 0

@@ -462,7 +462,10 @@ func TestSettingDelegateDeleteDuringPreview(t *testing.T) {
 	m.top().selectValue("delete")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.top().kind == kindConfirm, "model preview blocked delete")
-	press(t, m, key('y'))
+	write := m.update(key('y'))
+	press(t, m, key(tea.KeyTab))
+	require.That(t, m.top().settings.group == "delegates", "Tab hid a pending deletion")
+	drain(t, m, write)
 	expectUsageRequest(t, d, proto.MethodDelegatesUpdate, `{"before":{"name":"old","backend":"local","model":"gone","description":"Old model"}}`)
 	drain(t, m, preview)
 	expect(t, d, proto.MethodModelsPreview, nil)
@@ -534,6 +537,28 @@ func TestSettingDelegateAmbiguousModel(t *testing.T) {
 	expectUsageRequest(t, d, proto.MethodDelegatesUpdate, `{"before":{"name":"check","backend":"remote","model":"large","description":"Review"},"after":{"name":"check","backend":"local","model":"small","description":"Review"},"cwd":"/project"}`)
 	expectUsageRequest(t, d, proto.MethodDelegatesList, `{}`)
 	mustShowUsage(t, m, "Name check", "Model local · small")
+	noQueuedRequest(t, d)
+}
+
+func TestSettingDelegateSwitchGroup(t *testing.T) {
+	m, d := delegateFixture(t)
+	p := m.top()
+	enter := key(tea.KeyEnter)
+	press(t, m, enter, key(tea.KeyDown), enter)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	m.top().edit.SetValue("keep this draft")
+	press(t, m, key('s', tea.ModCtrl), key(tea.KeyTab))
+	require.That(t, m.top().kind == kindConfirm && m.top().selected == 1, "Tab discarded the draft")
+	press(t, m, enter)
+	require.That(t, m.top() == p && p.settings.group == "delegates")
+	mustShowUsage(t, m, "keep this draft")
+
+	rows, g := m.renderSettings(p, 100, 20)
+	x, y := delegateCell(t, rows, "Connection")
+	drain(t, m, m.popupClick(p, g, x, y))
+	require.That(t, m.top().kind == kindConfirm)
+	press(t, m, key('y'))
+	require.That(t, m.top() == p && p.settings.group == "connection")
 	noQueuedRequest(t, d)
 }
 
