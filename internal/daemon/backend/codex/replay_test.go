@@ -44,7 +44,8 @@ func TestUnmatchedTerminalReplay(t *testing.T) {
 		{"multiple", `{"startTurnId":"A","beforeStartedIDs":["Y","X","X","Z"],"startAckAfterEnd":"matching"}`},
 		{"matching", `{"startTurnId":"A","beforeStartedIDs":["X","A","A"],"startAckAfterEnd":"inProgress"}`},
 		{"candidate", `{"startTurnId":"A","afterStartedIDs":["X"],"startAckAfterEnd":"matching"}`},
-		{"steer", `{"startTurnId":"A","holdTurn":true}`},
+		// Keep holdTurn set: the peer still reads it after returning the start ACK.
+		{"steer", `{"startTurnId":"A","holdTurn":true,"beforeSteerAckIDs":["X"],"completeBeforeSteerAck":true,"holdSteerAck":true}`},
 		{"compact", `{"afterStartedIDs":["X"],"completeBeforeCompactAck":true}`},
 		{"beforeCompact", `{"beforeCompactIDs":["X","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16"],"completeBeforeCompactAck":true}`},
 	} {
@@ -62,7 +63,6 @@ func TestUnmatchedTerminalReplay(t *testing.T) {
 				require.That(t, err == nil && first.State == driver.Accepted && first.TurnID == "A", first, err)
 				if tc.name == "steer" {
 					steers++
-					r.config(t, `{"beforeSteerAckIDs":["X"],"completeBeforeSteerAck":true,"holdSteerAck":true}`)
 					in := input("steer")
 					in.Intent = "steer"
 					var rec driver.Receipt
