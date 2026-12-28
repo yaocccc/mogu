@@ -80,15 +80,15 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 			"prompt":   map[string]string{"type": "string"},
 			"worktree": map[string]string{"type": "boolean", "description": "Create a separate Git worktree instead of sharing the current directory."},
 		}}
-		tools = append(tools, agentTool("create_subagent", "Start a persistent subagent asynchronously. Set title to a short, distinct, task-specific session name for Mogu. Its result arrives automatically; do not poll or resend on uncertain delivery.", schema, func(ctx context.Context, in createAgent) (any, error) {
+		tools = append(tools, agentTool("create_subagent", "Start a persistent subagent asynchronously. Prefer send_message to reuse an existing subagent for related work. If unsure whether a suitable subagent exists, check list_subagents first. Create a new one only when none fits or you need independent context or parallel execution. Set title to a short, distinct, task-specific session name for Mogu. Its result arrives automatically; do not poll or resend on uncertain delivery.", schema, func(ctx context.Context, in createAgent) (any, error) {
 			return s.createSubagent(ctx, id, delegates, in)
 		}))
 	}
 	return append(tools,
-		agentTool("list_subagents", "Recover your direct subagents, including finished ones, and their latest dispatch. Do not poll.", nil, func(ctx context.Context, _ struct{}) (any, error) {
+		agentTool("list_subagents", "Find a direct subagent to reuse when you don't know its ID or which one fits. Lists all direct subagents, including completed ones, with their latest dispatch and summary when available. Do not poll.", nil, func(ctx context.Context, _ struct{}) (any, error) {
 			return s.listSubagents(ctx, id)
 		}),
-		agentTool("send_message", "Send a message to one of your direct subagents by logicalId (to). This starts a turn or steers current work if supported; otherwise it returns writer_busy.", nil, func(ctx context.Context, in agentMessage) (any, error) {
+		agentTool("send_message", "Reuse a direct subagent by logicalId (to) to preserve its conversation context. Prefer this for follow-ups, fixes, refinements and related tasks, even after the previous task has completed. This starts a turn or steers current work if supported; otherwise it returns writer_busy.", nil, func(ctx context.Context, in agentMessage) (any, error) {
 			return s.messageChild(ctx, id, in)
 		}),
 		agentTool("interrupt_subagent", "Stop the current delegated operation only. Supply both IDs from its receipt.", nil, func(ctx context.Context, in agentInterrupt) (any, error) {
