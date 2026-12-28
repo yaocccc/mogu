@@ -780,6 +780,9 @@ def handle(frame):
             ack(i)
         note('thread/status/changed', threadId=tid, status=t['status'])
         prior_completions(tid, conf.get('beforeCompactIDs', []))
+        if replay := conf.get('replayCompactStart'):
+            note('turn/started', threadId=tid, turn=dict(id=replay, status='inProgress'))
+            prior_completions(tid, [replay])
         note('turn/started', threadId=tid, turn=turn)
         prior_completions(tid, conf.get('afterStartedIDs', []))
         if mode == 'reject':

@@ -46,7 +46,7 @@
 ### Codex：按键关联轮次
 
 - 专用 App Server 可在 `turn/start` 回复前发出 `turn/completed`，也可能只返回终态回复而不发通知。按线程和轮次[关联](../../internal/daemon/backend/codex/binding.go)，拒绝标识冲突，排除经过身份核验的恢复回复中列出的旧轮次。恢复数据缺失、重复或超限不等于空历史。最多暂存 16 个尚未认领的提前终态。回复确定本轮身份后，把未匹配的 ID 记入该绑定的防重放记录。后续 ACK 再次出现这些 ID 时不能认领新请求；已经写出的提交记为 `unknown`。
-- 每个绑定的[防重放容量](../../internal/daemon/backend/codex/replay_test.go)为 65,536 个 ID，须为当前轮次预留位置。恢复时已满或运行中用完最后一个位置，都在**写入前**拒绝新轮次与压缩，不淘汰旧 ID，也不丢弃已受理轮次的终态。[回执测试](../../internal/daemon/turn_reconcile_wire_test.go)区分这种本地拒绝（`failed/not_accepted`、`notDelivered:true`）和派发后才发现重放的情况。容量已满本身不妨碍正常空闲回收。
+- 每个绑定的[防重放容量](../../internal/daemon/backend/codex/replay_test.go)为 65,536 个 ID，须为当前轮次预留位置。恢复时已满或运行中用完最后一个位置，都在**写入前**拒绝新轮次与压缩，不淘汰旧 ID，也不丢弃已受理轮次的终态。[回执测试](../../internal/daemon/turn_reconcile_wire_test.go)区分这种本地拒绝（`failed/not_accepted`、`notDelivered:true`）和派发后才发现重放的情况。容量已满本身不妨碍正常空闲回收。已派发的压缩在等待启动事件时，临时记录防重放表放不下的旧 ID，仅用于排除重放。若连这部分字节预算也耗尽，则该控制结果不确定，不能认领未经核验的启动事件。
 - 已提交的轮次若仅有终态回复，或收到 `systemError`，等到取得回合键再进行[有界读回](../../internal/daemon/backend/codex/events.go)。核对同一线程、会话和最新轮次，处理到读回期间已收到的通知。读失败不能抹掉已接收的带键终态，迟到的事件也不能抹掉相矛盾的证据。成功状态自身带错误时不能判成功。冷恢复按持久化的 ID 查询，不看最后一轮。[测试](../../internal/daemon/backend/codex/settlement_test.go)覆盖两种证据顺序及压缩结果冲突。
 - 重复收到相同终态不重复结算。读回边界内已经收到的矛盾证据既阻止判成功，也阻止发布稳定历史前缀。并发追加回执丢失时须阻止继续写入，但不能丢掉主轮次的独立证据。
 - [手动压缩](../../internal/daemon/backend/codex/compact_test.go)返回空 ACK。若观察到启动后只收到 `systemError`，缺少终态通知，沿用同键有界读回。无法核实时返回 `delivery_unknown`，不释放写者。判压缩成功仍须有对应压缩条目的完成事件。没有起始键时，单凭状态不能识别压缩轮次。

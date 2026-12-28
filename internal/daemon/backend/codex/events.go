@@ -287,7 +287,7 @@ func (b *binding) pump() {
 				// A reply framed just before EOF may still be correlating the
 				// terminal we drained. Never close ahead of that receipt.
 				b.mu.Lock()
-				if len(b.early) != 0 && b.ackCtx != nil && b.c.Err() == rpc.ErrClosed {
+				if len(b.early) != 0 && b.c.Err() == rpc.ErrClosed {
 					ack := b.ackCtx.Done()
 					b.mu.Unlock()
 					select {
@@ -479,19 +479,16 @@ func (b *binding) event(ev rpc.Event) bool {
 	b.mu.Lock()
 	compact := b.compact
 	if b.sending && b.settled[turn] == "" && ev.Method == "turn/completed" && b.candidate == "" {
-		// Compaction has no keyed ACK. These IDs are already prior; only
-		// overflow needs temporary keys to rule out a replayed turn/started.
 		if compact != nil {
 			b.rememberPriorLocked(turn)
-			if !b.replayOverflow {
-				b.mu.Unlock()
-				return true
-			}
+			ok := !b.replayOverflow || compact.exclude(turn)
+			b.mu.Unlock()
+			return ok
 		}
 		// A normal start may still claim one terminal with its receipt.
 		end := p.Turn.end()
 		prior, seen := b.early[turn]
-		if !terminalStatus(end.status) || seen && prior != end || !seen && len(b.early) >= 16 {
+		if !terminalStatus(end.status) || seen && prior != end || !seen && len(b.early) >= maxEarlyTerminals {
 			b.mu.Unlock()
 			return false
 		}
@@ -500,9 +497,10 @@ func (b *binding) event(ev rpc.Event) bool {
 		return true
 	}
 	if ev.Method == "turn/started" && b.sending && b.settled[turn] == "" {
-		// Compaction has no keyed receipt to claim an earlier terminal.
-		// Neither can a start already identified by another candidate.
-		if _, seen := b.early[turn]; seen && (compact != nil || b.candidate != "" && b.candidate != turn) {
+		// A prior completion cannot claim a compaction or override an
+		// already identified start while its receipt is still pending.
+		_, early := b.early[turn]
+		if compact != nil && compact.excluded[turn] || early && b.candidate != "" && b.candidate != turn {
 			b.mu.Unlock()
 			return true
 		}
@@ -869,6 +867,7 @@ const (
 	// Bound native identity checks independently from the much larger
 	// previews. Cursors are fixed-size digests, scoped to this turn.
 	maxTurnIDs         = 65536
+	maxEarlyTerminals  = 16
 	maxStreamItems     = 1024
 	maxTrackedCommands = 1024
 	maxStreamText      = 1 << 20

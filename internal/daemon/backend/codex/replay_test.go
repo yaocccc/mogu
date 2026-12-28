@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +39,8 @@ func replayEnd(t *testing.T, b *binding, turn string, want driver.TurnOutcome) {
 	}
 }
 
+const compactBurst = `{"beforeCompactIDs":["X","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","16"],"replayCompactStart":"16","completeBeforeCompactAck":true}`
+
 func TestUnmatchedTerminalReplay(t *testing.T) {
 	for _, tc := range []struct{ name, config string }{
 		{"early", `{"startTurnId":"A","beforeStartedIDs":["X"],"startAckAfterEnd":"inProgress"}`},
@@ -47,7 +50,7 @@ func TestUnmatchedTerminalReplay(t *testing.T) {
 		// Keep holdTurn set: the peer still reads it after returning the start ACK.
 		{"steer", `{"startTurnId":"A","holdTurn":true,"beforeSteerAckIDs":["X"],"completeBeforeSteerAck":true,"holdSteerAck":true}`},
 		{"compact", `{"afterStartedIDs":["X"],"completeBeforeCompactAck":true}`},
-		{"beforeCompact", `{"beforeCompactIDs":["X","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16"],"completeBeforeCompactAck":true}`},
+		{"beforeCompact", compactBurst},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, b := openConfigured(t, tc.config)
@@ -130,7 +133,7 @@ func checkFullGuard(t *testing.T, b *binding) {
 }
 
 func TestReplayCapacity(t *testing.T) {
-	for _, mode := range []string{"resume", "resumeCompact", "live", "early", "compact"} {
+	for _, mode := range []string{"resume", "resumeCompact", "live", "early", "compact", "compactBurst"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			prior, starts, compacts := maxTurnIDs, 0, 0
@@ -147,12 +150,17 @@ func TestReplayCapacity(t *testing.T) {
 				rec, err := b.Send(ctx, input("last slot"))
 				require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, err)
 				replayEnd(t, b, rec.TurnID, driver.TurnCompleted)
-			case "compact":
+			case "compact", "compactBurst":
 				compacts++
-				r.config(t, `{"beforeCompactIDs":["X"],"afterStartedIDs":["Y"],"completeBeforeCompactAck":true}`)
+				if mode == "compactBurst" {
+					r.config(t, compactBurst)
+				} else {
+					r.config(t, `{"beforeCompactIDs":["X"],"afterStartedIDs":["Y"],"completeBeforeCompactAck":true}`)
+				}
 				require.NoError(t, b.CompactWritten(ctx, "", nil))
-				end := waitKind(t, b, driver.TurnEnded)
-				require.That(t, end.Outcome == driver.TurnCompleted && end.TurnID != "X" && end.TurnID != "Y", end)
+				start := waitKind(t, b, driver.TurnStarted)
+				require.That(t, start.TurnID != "" && start.TurnID != "X" && start.TurnID != "Y" && start.TurnID != "16", start)
+				replayEnd(t, b, start.TurnID, driver.TurnCompleted)
 			}
 			checkFullGuard(t, b)
 			if mode != "resumeCompact" {
@@ -165,6 +173,24 @@ func TestReplayCapacity(t *testing.T) {
 			require.That(t, err != nil && !errors.Is(err, driver.ErrDeliveryUnknown) && n == compacts, err, "compacts", n)
 			checkFullGuard(t, b)
 		})
+	}
+}
+
+func TestCompactReplayBudget(t *testing.T) {
+	r, b := resumeWithPriors(t, maxTurnIDs-1)
+	// Exhaust even the compact's temporary exclusion budget. It is not
+	// safe to drop keys and let an unidentified control appear successful.
+	var ids []string
+	for i := range maxEarlyTerminals + 1 {
+		ids = append(ids, fmt.Sprintf(`"%01024d"`, i))
+	}
+	r.config(t, `{"beforeCompactIDs":[`+strings.Join(ids, ",")+`],"completeBeforeCompactAck":true}`)
+	err := b.CompactWritten(t.Context(), "", nil)
+	require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
+	require.That(t, r.count(t, "thread/compact/start") == 1)
+	require.NoError(t, b.Close())
+	for ev := range b.Events() {
+		require.That(t, ev.Kind != driver.TurnStarted && ev.Kind != driver.TurnEnded && ev.Kind != driver.HistoryStable, ev.Kind)
 	}
 }
 
