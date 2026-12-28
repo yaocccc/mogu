@@ -27,16 +27,18 @@ type binding struct {
 	mu                           sync.Mutex
 	closeMu                      sync.Mutex
 	closed, sending, unknown     bool
-	startError                   bool // thread error seen before the start supplied a turn ID
+	threadError                  bool // unresolved systemError, independent of any provisional completion
 	startConflict                bool // multiple native starts before the same reply
 	compact                      *compactTurn
 	unconfirmedCompact           string // pump only: control already answered without terminal proof
 	active, ended, model, effort string
-	candidate                    string             // observed start, retained through completion until the ACK
+	candidate                    string             // observed start or steer target, retained through the ACK
+	startSeen                    bool               // only turn/started, never inferred from a steer
 	early                        map[string]turnEnd // unclaimed terminals for the pending start only
 	pendingEnd                   *turnEnd           // correlated by SendWritten, settled only by the pump
 	settled                      map[string]string  // completed or pre-existing turns cannot identify a new start
 	replayOverflow               bool               // excess prior IDs fence writes, not terminal delivery or release
+	excluded                     startExclusions    // overflow IDs needed only until this send finishes
 	operation, endedBeforeSend   string             // scope a targeted stop before the native ACK
 	wake                         chan struct{}
 	userTurn                     string
@@ -415,6 +417,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		method = "turn/steer"
 		p["expectedTurnId"] = active
 	} else {
+		b.startSeen = false
 		p["model"] = in.Model
 		if tier != "" {
 			p["serviceTierForTurn"] = tier
@@ -425,7 +428,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.model, b.effort = in.Model, in.Thinking
 	}
 	b.operation, b.endedBeforeSend = in.OperationID, b.ended
-	b.sending, b.candidate, b.startError, b.startConflict = true, active, false, false
+	b.sending, b.candidate, b.threadError, b.startConflict = true, active, false, false
 	ackCtx, stopAck := context.WithCancel(ctx)
 	b.ackCtx = ackCtx
 	b.ackBase = time.Now().Add(b.ackWait)
@@ -490,12 +493,16 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		if method == "turn/start" {
 			switch {
 			case notified:
+				// Even an observed start can have been delayed past the
+				// only completion. Check the native turn before retiring
+				// the key or discarding that evidence.
+				end.beforeStart = res.Turn.Status == "inProgress"
 				b.pendingEnd = &end
 			case terminalStatus(res.Turn.Status):
 				end = res.Turn.end()
 				end.needProof = true
 				b.pendingEnd = &end
-			case b.startError:
+			case b.threadError:
 				b.pendingEnd = &turnEnd{turn: r.TurnID, needProof: true}
 			}
 		}
@@ -504,6 +511,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.wakePumpLocked()
 	}
 	b.sending = false
+	b.excluded = startExclusions{}
 	b.retireEarlyLocked()
 	b.ackCtx = nil
 	stopAck()

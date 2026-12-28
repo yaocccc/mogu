@@ -82,6 +82,53 @@ func TestCodexReplayReceipts(t *testing.T) {
 	})
 }
 
+func TestCodexHeldTurnAfterEarlyApproval(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+		"startTurnId": "A", "beforeStartedIDs": []string{"A"}, "approvalBeforeAck": true,
+		"requests": []string{"command"}, "holdTurn": true,
+	})
+	in := localInput(m, e.cx, "held", "first")
+	id := e.w.send(proto.MethodSessionSubmit, in)
+	edgeAnswer(e.w, m.Session, e.w.singleRouteDialog(m.Session, 3*time.Second))
+	var got proto.OperationStatus
+	er := e.w.wait(id, &got)
+	require.That(t, er == nil && got.State == "accepted" && got.NativeReceipt == "A" && got.Reason == "" && !got.NotDelivered, er, got)
+
+	// A premature terminal can race the submit reply. No end is possible before abort.
+	until := time.Now().Add(200 * time.Millisecond)
+	waitFor(t, 3*time.Second, "held turn stays accepted", func() bool {
+		op := e.op(in.OperationID)
+		require.That(t, op == got, op)
+		return time.Now().After(until)
+	})
+	require.That(t, e.local(in) == got)
+	active := e.w.snapshot(m.Session).Meta
+	require.That(t, active.Busy, active)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session, BindingEpoch: &active.BindingEpoch, Operation: in.OperationID}, nil)
+	op := e.await(t, in.OperationID, "failed")
+	require.That(t, op.Reason == "interrupted" && op.NativeReceipt == "A" && !op.NotDelivered, op)
+	require.That(t, e.cxCount(t, "turn/interrupt") == 1 && e.cxCount(t, "turn/start") == 1, "unexpected interrupt or start count")
+}
+
+func TestCodexSameKeyContradictoryEnd(t *testing.T) {
+	e := queueEdgeFixture(t)
+	m := discoveredCodex(t, e)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+		"startTurnId": "A", "beforeStartedIDs": []string{"A"}, "startAckAfterEnd": "inProgress", "failTurn": true,
+	})
+	in := localInput(m, e.cx, "conflict", "first")
+	e.local(in)
+	var op proto.OperationStatus
+	waitFor(t, 3*time.Second, "contradictory terminal settled", func() bool {
+		op = e.op(in.OperationID)
+		return op.State != "accepted" || op.Reason != ""
+	})
+	require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.NativeReceipt == "A" && !op.NotDelivered, op)
+	require.That(t, e.local(in) == op && e.cxCount(t, "turn/start") == 1, "unexpected retry or resend")
+}
+
 func TestStickyThreadErrorRecovery(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)

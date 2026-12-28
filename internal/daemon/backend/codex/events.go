@@ -123,6 +123,7 @@ type turnHeader struct {
 type turnEnd struct {
 	turn, status string
 	conflict     bool
+	beforeStart  bool          // keyed notification, but a queued start can still supersede it
 	needProof    bool          // an ACK or thread error, not a turn/completed notification
 	proof        *turnReadback // owned by the pump
 }
@@ -138,6 +139,7 @@ func terminalStatus(status string) bool {
 func (b *binding) flushLocalEvents() bool {
 	b.mu.Lock()
 	queued, end, sending, compact := b.dialogQueue, b.pendingEnd, b.sending, b.compact
+	started := b.startSeen
 	b.dialogQueue = nil
 	b.mu.Unlock()
 	for _, ev := range queued {
@@ -147,21 +149,39 @@ func (b *binding) flushLocalEvents() bool {
 	}
 	// A normal start needs its ACK to identify the turn. Compaction has
 	// no keyed ACK and keeps sending set until this pump answers it.
-	if end == nil || sending && compact == nil && end.proof == nil {
+	if end == nil || sending && compact == nil && !end.beforeStart && end.proof == nil {
 		return true
 	}
-	if !end.needProof && end.proof == nil {
+	if !end.needProof && !end.beforeStart && end.proof == nil {
 		return b.handleTurnCompleted(*end, nil)
 	}
-	// A terminal ACK or thread error is only a hint. The pump owns this
-	// bounded readback, and gives native events already received during it
-	// priority, even if the app server closed before answering the read.
+	// Drain notifications received during the bounded readback before
+	// acting on a hint or an early completion, even if the peer exits.
 	if end.proof == nil {
 		end.proof = b.completedTail(end.turn)
 		end.proof.through = b.c.Received()
 	}
 	if b.processed < end.proof.through {
 		return true
+	}
+	// A delayed start supersedes an unverified early notification. A
+	// thread error alone cannot retire a verifiably running turn either.
+	if started && (end.beforeStart && !end.proof.present || compact == nil && end.status == "" && end.proof.running) {
+		b.mu.Lock()
+		b.pendingEnd = nil
+		// Discard only the provisional notification. A systemError on
+		// either side of the start still needs its own keyed readback.
+		if end.beforeStart && b.threadError {
+			b.pendingEnd = &turnEnd{turn: end.turn, needProof: true}
+			b.wakePumpLocked()
+		}
+		b.threadError = false
+		b.signal()
+		b.mu.Unlock()
+		return true
+	}
+	if end.beforeStart {
+		return b.handleTurnCompleted(*end, nil)
 	}
 	if !end.needProof {
 		// A keyed notification retired the turn during the readback. It
@@ -314,6 +334,7 @@ func (b *binding) pump() {
 
 type turnReadback struct {
 	through uint64
+	running bool // active thread with this in-progress turn at its tip
 	present bool // a terminal, even if internally inconsistent
 	latest  bool // verified terminal at the tip of this session
 	status  string
@@ -326,7 +347,9 @@ type turnReadback struct {
 func (b *binding) completedTail(turn string) *turnReadback {
 	ctx, cancel := ioctx()
 	defer cancel()
+	var running bool
 	for _, delay := range []time.Duration{0, 50 * time.Millisecond, 150 * time.Millisecond} {
+		running = false
 		if delay > 0 {
 			select {
 			case <-ctx.Done():
@@ -345,6 +368,7 @@ func (b *binding) completedTail(turn string) *turnReadback {
 		}
 		out, present := s.projection.Outcome(turn)
 		if !present || out == driver.TurnInProgress {
+			running = present && s.header.Status.Type == "active" && s.projection.LastTurn() == turn
 			continue
 		}
 		proof := &turnReadback{present: true, status: string(out)}
@@ -357,14 +381,35 @@ func (b *binding) completedTail(turn string) *turnReadback {
 		}
 		return proof
 	}
-	return &turnReadback{}
+	return &turnReadback{running: running}
 }
 
-// Never spend the active turn's slot on an unrelated notification. Once
-// evidence no longer fits, keep draining this turn but admit no more writes.
-func (b *binding) rememberPriorLocked(turn string) {
+// While a receipt is outstanding, an old ID can still reappear as a
+// competing start. Never spend the active turn's slot on those IDs.
+type startExclusions struct {
+	ids   map[string]bool
+	bytes int
+}
+
+func (e *startExclusions) add(turn string) bool {
+	if e.ids[turn] {
+		return true
+	}
+	// Match the keyed buffer's allowance for maximum-length native IDs.
+	const overhead = 32
+	const budget = maxEarlyTerminals * (1024 + overhead)
+	cost := len(turn) + overhead
+	if cost > budget-e.bytes {
+		return false
+	}
+	e.bytes += cost
+	maputil.Put(&e.ids, turn, true)
+	return true
+}
+
+func (b *binding) rememberPriorLocked(turn string) bool {
 	if turn == b.active || b.settled[turn] != "" {
-		return
+		return true
 	}
 	limit := maxTurnIDs
 	if b.active != "" || b.sending && b.candidate == "" {
@@ -372,9 +417,13 @@ func (b *binding) rememberPriorLocked(turn string) {
 	}
 	if len(b.settled) >= limit {
 		b.replayOverflow = true
-		return
+		// Without a candidate, losing an exclusion could let a replay
+		// claim the compact. Once identified, keep draining that turn;
+		// any unrecognized second start still conflicts.
+		return !b.sending || b.excluded.add(turn) || b.candidate != ""
 	}
 	maputil.Put(&b.settled, turn, "prior")
+	return true
 }
 
 // Only the correlated turn can escape the replay guard, and only until
@@ -454,12 +503,11 @@ func (b *binding) event(ev rpc.Event) bool {
 			b.mu.Lock()
 			// An unknown steer fences writes, not the primary's evidence.
 			// Only suppress a repeated hint for an unconfirmed control.
-			if b.pendingEnd == nil {
-				if b.active != "" && b.active != b.unconfirmedCompact {
-					b.pendingEnd = &turnEnd{turn: b.active, needProof: true}
-				} else if b.sending && b.compact == nil && b.candidate == "" {
-					b.startError = true // wait for the ACK to supply the key
-				}
+			if b.compact == nil && (b.active != "" || b.sending && b.candidate == "") {
+				b.threadError = true // the ACK may still need to supply the key
+			}
+			if b.pendingEnd == nil && b.active != "" && b.active != b.unconfirmedCompact {
+				b.pendingEnd = &turnEnd{turn: b.active, needProof: true}
 			}
 			b.mu.Unlock()
 		}
@@ -478,14 +526,8 @@ func (b *binding) event(ev rpc.Event) bool {
 	}
 	b.mu.Lock()
 	compact := b.compact
-	if b.sending && b.settled[turn] == "" && ev.Method == "turn/completed" && b.candidate == "" {
-		if compact != nil {
-			b.rememberPriorLocked(turn)
-			ok := !b.replayOverflow || compact.exclude(turn)
-			b.mu.Unlock()
-			return ok
-		}
-		// A normal start may still claim one terminal with its receipt.
+	if b.sending && compact == nil && b.candidate == "" && ev.Method == "turn/completed" && b.settled[turn] == "" {
+		// Only a normal start can claim an early terminal with its keyed ACK.
 		end := p.Turn.end()
 		prior, seen := b.early[turn]
 		if !terminalStatus(end.status) || seen && prior != end || !seen && len(b.early) >= maxEarlyTerminals {
@@ -496,23 +538,25 @@ func (b *binding) event(ev rpc.Event) bool {
 		b.mu.Unlock()
 		return true
 	}
-	if ev.Method == "turn/started" && b.sending && b.settled[turn] == "" {
+	if ev.Method == "turn/started" && (b.sending || b.active == turn) && b.settled[turn] == "" {
 		// A prior completion cannot claim a compaction or override an
 		// already identified start while its receipt is still pending.
 		_, early := b.early[turn]
-		if compact != nil && compact.excluded[turn] || early && b.candidate != "" && b.candidate != turn {
+		if b.excluded.ids[turn] || early && b.candidate != "" && b.candidate != turn {
 			b.mu.Unlock()
 			return true
 		}
 		if b.candidate != "" && b.candidate != turn {
 			// A second candidate invalidates the start receipt, not a
 			// keyed terminal already being drained for the first.
-			draining := compact == nil && b.active == "" && b.pendingEnd != nil
+			// A steer already knows its target and can still succeed.
+			// Never let the competing ID claim a subsequent prompt.
+			draining := b.active == "" && b.pendingEnd != nil && b.rememberPriorLocked(turn)
 			b.startConflict = true
 			b.mu.Unlock()
 			return draining
 		}
-		b.candidate = turn
+		b.candidate, b.startSeen = turn, true
 		if b.active == "" {
 			b.active = turn
 			b.signal()
@@ -527,13 +571,15 @@ func (b *binding) event(ev rpc.Event) bool {
 	}
 	// An unsolicited native run cannot own a future start. Never promote
 	// it to active or project it, but retain its ID just like resume history.
-	if !current && (ev.Method == "turn/started" || ev.Method == "turn/completed") {
-		b.rememberPriorLocked(turn)
+	if !current {
+		ok := true
+		if ev.Method == "turn/started" || ev.Method == "turn/completed" {
+			ok = b.rememberPriorLocked(turn)
+		}
+		b.mu.Unlock()
+		return ok
 	}
 	b.mu.Unlock()
-	if !current {
-		return true
-	}
 	id := p.ItemID
 	if ev.Method == "item/started" || ev.Method == "item/completed" {
 		id = p.Item.ID
@@ -792,10 +838,33 @@ func (b *binding) handleTurnCompleted(end turnEnd, compact *compactTurn) bool {
 		b.mu.Unlock()
 		return false
 	}
-	if hint := b.pendingEnd; hint != nil && hint.turn == turn {
-		end.conflict = end.conflict || hint.conflict || hint.status != "" && hint.status != status
-		// Keep the original readback and its fence, even on read failure.
-		end.proof = hint.proof
+	// A start does not erase contradictory same-key evidence received
+	// before it. Only compare within this send, not after its live ACK.
+	if early, ok := b.early[turn]; ok {
+		end.conflict = end.conflict || early.conflict || early.status != status
+	}
+	// After an in-progress ACK, keep a notification provisional until
+	// the readback fence. A thread error supplies a fence, not a start.
+	hint := b.pendingEnd
+	deferEnd := !b.startSeen && end.proof == nil && (hint == nil || hint.status == "" || hint.beforeStart)
+	if hint != nil && hint.turn == turn {
+		// After both the live ACK and the start, a real notification
+		// (including an immediate interrupt) replaces the provisional
+		// one. Still compare it with any independent readback below.
+		if !hint.beforeStart || !b.startSeen {
+			end.conflict = end.conflict || hint.conflict || hint.status != "" && hint.status != status
+		}
+		// A failed hint read cannot stand in for the notification's
+		// own read. Its new fence also covers the failed read's tail.
+		if !hint.needProof || hint.proof != nil && hint.proof.present {
+			end.proof = hint.proof
+		}
+	}
+	if deferEnd {
+		end.beforeStart = true
+		b.pendingEnd = &end
+		b.mu.Unlock()
+		return true
 	}
 	maputil.Put(&b.settled, turn, status)
 	// Local ends are not counted by the notification drain fence. Reserve
@@ -815,7 +884,7 @@ func (b *binding) handleTurnCompleted(end turnEnd, compact *compactTurn) bool {
 	// A notification has its own read if the hint yielded no evidence.
 	// Retire immediately, but drain through that read before publishing:
 	// another already-framed terminal may contradict this one.
-	if end.proof == nil || !end.proof.present {
+	if end.proof == nil || !end.beforeStart && !end.proof.present {
 		end.proof = b.completedTail(turn)
 		end.proof.through = b.c.Received()
 	}

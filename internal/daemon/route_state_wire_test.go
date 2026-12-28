@@ -72,16 +72,62 @@ func TestControllerPiAbortMissingAck(t *testing.T) {
 }
 
 func TestCompactionRejectsDirectInput(t *testing.T) {
-	e := queueEdgeFixture(t)
-	m := e.warmPi(t, "warm", "warm")
-	pid, _ := e.piCalls(t)
-	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
-	e.control(t, ref, `{"type":"compaction_start"}`)
-	e.w.until(m.Session, time.Second, func(s proto.Snapshot) bool { return s.Meta.Compacting })
-	requireSubmitBusy(e.w, localInput(m, e.pi, "next", "after compact"))
-	e.requirePiInputs(t, "warm")
-	e.control(t, ref, `{"type":"compaction_end"}`)
-	e.w.until(m.Session, time.Second, func(s proto.Snapshot) bool { return !s.Meta.Compacting })
-	e.submitCompleted(t, m.Session, e.pi, "next", "after compact")
-	e.requirePiDelivery(t, []string{"warm", "after compact"})
+	for _, end := range []string{"compaction_end", "agent_settled", "native_compacting", "probe_event", "probe_timeout"} {
+		t.Run(end, func(t *testing.T) {
+			t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+			e := piEdgeFixture(t)
+			m := e.warmPi(t, "warm", "warm")
+			ref := e.piControlRef(t)
+			e.control(t, ref, `{"type":"compaction_start"}`)
+			e.w.until(m.Session, time.Second, func(s proto.Snapshot) bool { return s.Meta.Compacting })
+			requireSubmitBusy(e.w, localInput(m, e.pi, "next", "after compact"))
+			e.requirePiInputs(t, "warm")
+			if end == "native_compacting" {
+				// Each stats step fences the pump's handling of one idle check.
+				// Repeated unpaired ends must neither clear nor forget the block.
+				e.overrideRPC(t, map[string]any{"state": map[string]bool{"isCompacting": true}, "stats_step": true})
+				previous := 0
+				for range 2 {
+					e.control(t, ref, `{"type":"agent_settled"}`)
+					meta := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
+						v := s.Meta.Stats.ContextTokens
+						return v != nil && *v >= 10000 && *v > previous
+					}).Meta
+					previous = *meta.Stats.ContextTokens
+					require.That(t, meta.Compacting && !meta.Busy, meta)
+					requireSubmitBusy(e.w, localInput(m, e.pi, "next", "after compact"))
+					e.requirePiInputs(t, "warm")
+				}
+				e.overrideRPC(t, map[string]any{})
+				end = "agent_settled"
+			}
+			probe := end == "probe_event" || end == "probe_timeout"
+			var statsBefore int
+			if probe {
+				statsBefore = commands(t, e.root, "get_session_stats")
+				// Every state reply crosses a cosmetic event. In the timeout
+				// case, drop replies until the first check has finished.
+				e.overrideRPC(t, map[string]any{"stats_step": true, "state_status": true, "drop_state": end == "probe_timeout"})
+				e.control(t, ref, `{"type":"agent_settled"}`)
+				meta := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
+					v := s.Meta.Stats.ContextTokens
+					return v != nil && *v >= 10000 && s.Meta.Statuses["state-reply"] != ""
+				}).Meta
+				if end == "probe_timeout" {
+					require.That(t, meta.Compacting, "timeout granted idle")
+					e.overrideRPC(t, map[string]any{"state_status": true})
+				}
+			} else {
+				e.control(t, ref, `{"type":"`+end+`"}`)
+			}
+			e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Compacting })
+			if probe {
+				require.That(t, commands(t, e.root, "get_session_stats") == statsBefore+1, "expected one settlement stats refresh")
+				e.overrideRPC(t, map[string]any{})
+			}
+			e.requirePiInputs(t, "warm")
+			e.submitCompleted(t, m.Session, e.pi, "next", "after compact")
+			e.requirePiDelivery(t, []string{"warm", "after compact"})
+		})
+	}
 }

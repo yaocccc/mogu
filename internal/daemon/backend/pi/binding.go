@@ -309,7 +309,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		case <-probes:
 		default:
 		}
-		if !events.active && !events.compacting {
+		if !events.active && !events.compacting && !events.orphanPending {
 			probes <- leafProbe{turn: events.displayTurn(), compaction: compaction}
 		}
 		return true
@@ -336,7 +336,9 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		stats = *b.initial.Stats
 	}
 	var reading *stateRead
-	var refreshed chan driver.StateUpdate
+	var refreshed chan stateResult
+	var retryIdle <-chan time.Time
+	var retryDelay time.Duration
 	defer func() {
 		cancel()
 		<-joined
@@ -355,10 +357,16 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			}
 		}
 		inbox := questions.Inbox(b.questions)
-		if b.refreshStats && refreshed == nil && events.request != nil {
+		orphan := events.orphanPending && !events.active
+		if !orphan {
+			retryIdle, retryDelay = nil, 0
+		}
+		if refreshed == nil && events.request != nil && (b.refreshStats || orphan) {
+			retryIdle = nil
 			reading = events.request
+			reading.orphanCompaction = orphan
 			reading.window, reading.full = events.window, events.needFull
-			refreshed = make(chan driver.StateUpdate, 1)
+			refreshed = make(chan stateResult, 1)
 			go func() { refreshed <- b.refreshState(ctx, reading, stats) }()
 		}
 		activity := b.activity
@@ -377,12 +385,34 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			if !emit(driver.Event{Kind: driver.StateUpdated, State: settings}) {
 				return
 			}
-		case update := <-refreshed:
+		case <-retryIdle:
+			retryIdle = nil
+			if events.request == nil {
+				events.request = &stateRead{idleOnly: true}
+			}
+		case result := <-refreshed:
 			refreshed = nil
 			if reading != events.request {
 				continue
 			}
 			events.request, events.needFull = nil, false
+			if orphan && b.actionOwner(ctx) == nil && !b.guard.drift.Load() && b.c.Err() == nil {
+				// A reply can overtake the event queue. A lost proof or a
+				// timeout needs another read, not another stats refresh.
+				obs := result.idle
+				if obs.idle && !questionOpen && obs.through == events.received && obs.through == b.c.EnqueuedEvents() {
+					events.orphanPending = false
+					end := driver.Event{Kind: driver.StateUpdated, State: &driver.StateUpdate{Compacting: new(false)}}
+					if !publish(end, time.Time{}, false) {
+						return
+					}
+				} else if !obs.nativeBusy {
+					// An explicit native busy report waits for the next edge.
+					retryDelay = min(max(50*time.Millisecond, 2*retryDelay), 5*time.Second)
+					retryIdle = time.After(retryDelay)
+				}
+			}
+			update := result.update
 			if update.Stats != nil {
 				stats = *update.Stats
 				if !emit(driver.Event{Kind: driver.StateUpdated, State: &update}) {
@@ -436,7 +466,9 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 // the optional native error text. A retry or a new run resets it.
 type runEvents struct {
 	failed, active bool
+	afterPrompt    string // write marker at the first start of this unsettled run
 	compacting     bool
+	orphanPending  bool // standalone compaction still awaiting positive idle evidence
 	outcome        driver.TurnOutcome
 	run, item      uint64
 	activity       uint64
@@ -471,9 +503,15 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 	if raw.Err != nil {
 		return driver.Event{}, false, raw.Err
 	}
+	active := run.active
 	e, ok := run.translate(raw.Data)
 	if e.Kind == driver.TurnStarted {
-		e.AfterPrompt = raw.AfterPrompt
+		// A retry starts another display turn, not another run. A prompt
+		// written since the first agent_start cannot own this retry.
+		if !active {
+			run.afterPrompt = raw.AfterPrompt
+		}
+		e.AfterPrompt = run.afterPrompt
 	}
 	if ok && !run.pumping {
 		// Budget input and legacy text across both startup reads. Include cumulative
@@ -582,14 +620,22 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if native.RunFailed {
 			e.Outcome = driver.TurnInterrupted
 		}
+		// An unpaired settlement still withdraws requests and advances the
+		// turn watermark, but cannot end standalone compaction by itself.
+		if !run.active && run.compacting {
+			run.orphanPending = true
+		}
+		if !run.orphanPending {
+			e.State.Compacting = new(false)
+		}
 		run.active, run.compacting = false, false
 		if run.failed || native.RunFailed {
 			e.State.Failed = true
 		}
-		e.State.Compacting = new(false)
 	case "compaction_start", "compaction_end":
 		e.Kind = driver.StateUpdated
 		run.compacting = envelope.Type == "compaction_start"
+		run.orphanPending = false
 		e.State.Compacting = new(run.compacting)
 	case "session_info_changed":
 		if envelope.Name == nil {

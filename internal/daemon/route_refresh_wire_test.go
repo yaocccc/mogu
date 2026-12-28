@@ -154,6 +154,7 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 		{"unkeyed", "", "stop"},
 		{"display", `,"turnId":"other"`, "error"},
 		{"split-start", "", ""},
+		{"split-retry", "", ""},
 		{"compaction", "", "stop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,8 +191,8 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 					t.Errorf("%s: compacting=%t, want %t", phase, s.Meta.Compacting, compacting)
 				}
 			}
-			if tc.name == "split-start" {
-				_, err := gate.WriteString("split-start")
+			if tc.name == "split-start" || tc.name == "split-retry" {
+				_, err := gate.WriteString(tc.name)
 				require.NoError(t, err)
 			} else {
 				if tc.name == "compaction" {
@@ -215,6 +216,10 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 			e.requirePiInputs(t, "first", prompt)
 			if tc.name == "split-start" {
 				observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "split settled" })
+			} else if tc.name == "split-retry" {
+				// A new display ID does not end the old run or start our prompt.
+				e.control(t, ref, `{"type":"agent_start","turnId":"retry"}`, `{"type":"turn_start"}`)
+				check("retry", false)
 			}
 			events.quiet(t)
 			current := e.op("next")
@@ -228,7 +233,12 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 			} else {
 				require.That(t, op.State == "accepted", op)
 				abort := observer.wait(observer.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "next"}), nil)
-				require.That(t, abort != nil && abort.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, abort)
+				aborts := commands(t, e.root, "abort")
+				require.That(t, abort != nil && abort.Reason == "dispatch_pending" && aborts == 0, abort, aborts)
+				if tc.name == "split-retry" {
+					e.control(t, ref, `{"type":"agent_settled","turnId":"retry"}`)
+					check("retry-settled", false)
+				}
 				e.control(t, ref, `{"type":"agent_start"}`, `{"type":"turn_start"}`)
 				observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Active && s.Meta.WorkingStartedAt != 0 })
 				e.settle(t)

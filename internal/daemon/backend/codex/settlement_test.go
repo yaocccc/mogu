@@ -21,14 +21,18 @@ import (
 func settlementPeer(t *testing.T, mode string) (*rig, *binding) {
 	t.Helper()
 	r := setup(t)
-	if mode == "systemError" || mode == "systemErrorOnly" || mode == "preAckError" || mode == "failedACK" {
+	switch mode {
+	case "systemError", "systemErrorOnly", "preAckError", "failedACK", "hintFirst", "hintLast", "hintBeforeStart":
 		r.config(t, `{"failTurn":true}`)
+	case "heldACK", "heldHint", "heldHintLast", "heldSteer":
+		r.config(t, `{"startTurnId":"A","holdTurn":true}`)
 	}
 	wrapper := fmt.Sprintf(`#!/usr/bin/env python3
 import json, runpy, sys
 mode = %q
 class Wire:
     ack = previous = None
+    stale_reads = 0
     def flush(self): sys.__stdout__.flush()
     def write(self, line):
         if not line.strip(): return
@@ -36,6 +40,32 @@ class Wire:
         result = frame.get('result', {})
         method = frame.get('method')
         def emit(f): print(json.dumps(f), file=sys.__stdout__, flush=True)
+        if mode in ('heldACK', 'heldHint', 'heldHintLast', 'heldSteer'):
+            if mode == 'heldACK' and 'turn' in result:
+                self.ack = frame
+                return
+            if method == 'turn/started' and self.ack:
+                p = frame['params']
+                emit(dict(method='turn/completed', params=dict(p, turn=dict(p['turn'], status='completed'))))
+                return emit(frame)
+            if method == 'item/completed' and self.ack:
+                emit(frame)
+                return emit(self.ack)
+            if method == 'turn/started':
+                self.previous = frame
+                return
+            # Withhold the primary start until the first post-ACK read or steer.
+            if self.previous and ('turnId' if mode == 'heldSteer' else 'thread') in result:
+                p = self.previous['params']
+                hint = dict(method='thread/status/changed', params=dict(threadId=p['threadId'], status=dict(type='systemError')))
+                if mode == 'heldHint': emit(hint)
+                emit(dict(method='turn/completed', params=dict(p, turn=dict(p['turn'], status='completed'))))
+                emit(self.previous)
+                if mode == 'heldHintLast':
+                    emit(hint)
+                    emit(dict(method='thread/status/changed', params=dict(threadId=p['threadId'], status=dict(type='active'))))
+                self.previous = None
+            return emit(frame)
         if mode in ('compactUnreadable', 'compactLostRead') and result.get('thread', {}).get('turns'):
             emit(dict(id=frame['id'], error=dict(code=-32603, message='read unavailable')))
             return
@@ -63,12 +93,17 @@ class Wire:
         if self.ack and method == 'turn/completed':
             ack, self.ack, self.previous = self.ack, None, frame
             p = frame['params']
-            if mode in ('early', 'earlyExit', 'conflictingACK', 'wrongACK', 'wrongStatus'):
+            if mode in ('early', 'earlyExit', 'staleEarlyExit', 'conflictingACK', 'wrongACK', 'wrongStatus'):
                 emit(frame)
                 emit(frame)
                 if mode == 'conflictingACK': ack['result']['turnId'] = 'different'
                 if mode == 'wrongACK': ack['result']['turn']['id'] = 'different'
                 if mode == 'wrongStatus': ack['result']['turn']['status'] = 'failed'
+            elif mode == 'lateStart':
+                emit(frame)
+                emit(dict(method='turn/started', params=dict(p, turn=dict(p['turn'], status='inProgress'))))
+            elif mode in ('hintFirst', 'hintLast', 'hintBeforeStart'):
+                return emit(ack)
             elif mode in ('liveError', 'readError', 'readFailed', 'earlyError', 'notificationConflict'):
                 if mode in ('liveError', 'earlyError'): p['turn']['error'] = dict(message='not a success')
                 emit(frame)
@@ -86,6 +121,22 @@ class Wire:
             return
         if self.previous and 'thread' in result:
             thread = result['thread']
+            if mode in ('hintFirst', 'hintLast', 'hintBeforeStart'):
+                # The test's read triggers the first event after ACK. Cross the
+                # resulting failed proof with the other source of evidence.
+                p = self.previous['params']
+                hint = dict(method='thread/status/changed', params=dict(threadId=p['threadId'], status=dict(type='systemError')))
+                early = dict(self.previous, params=dict(p, turn=dict(id=p['turn']['id'], status='completed')))
+                if not self.stale_reads:
+                    self.stale_reads += 1
+                    emit(hint if mode == 'hintFirst' else early)
+                    return emit(frame)
+                self.previous = None
+                start = dict(method='turn/started', params=dict(p, turn=dict(id=p['turn']['id'], status='inProgress')))
+                if mode == 'hintLast': emit(start)
+                emit(early if mode == 'hintFirst' else hint)
+                if mode == 'hintBeforeStart': emit(start)
+                return emit(dict(id=frame['id'], error=dict(code=-32603, message='read unavailable')))
             if mode in ('lateExit', 'readMiss'):
                 emit(self.previous)
                 if mode == 'lateExit': sys.exit(0)
@@ -96,6 +147,13 @@ class Wire:
             if mode == 'wrongSession': thread['sessionId'] = 'other'
             if thread.get('turns'):
                 last = thread['turns'][-1]
+                if mode == 'staleEarlyExit':
+                    thread['status'] = dict(type='active')
+                    last['status'] = 'inProgress'
+                    self.stale_reads += 1
+                    emit(frame)
+                    if self.stale_reads == 3: sys.exit(0)
+                    return
                 if mode == 'wrongThread': thread['id'] = 'other'
                 if mode == 'wrongTurn': last['id'] = 'other'
                 if mode in ('inProgress', 'failed'): last['status'] = mode
@@ -141,12 +199,13 @@ func TestThreadStatusIsNotTurnEvidence(t *testing.T) {
 }
 
 func TestStartSettlement(t *testing.T) {
-	for _, mode := range []string{"early", "earlyExit", "terminalACK", "failedACK", "systemError"} {
+	for _, mode := range []string{"early", "earlyExit", "staleEarlyExit", "terminalACK", "failedACK", "systemError"} {
 		t.Run(mode, func(t *testing.T) {
 			r, b := settlementPeer(t, mode)
 			rec, err := b.Send(t.Context(), input("first"))
 			require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, err)
-			if mode != "earlyExit" {
+			exiting := mode == "earlyExit" || mode == "staleEarlyExit"
+			if !exiting {
 				stable := waitKind(t, b, driver.HistoryStable)
 				require.That(t, stable.TurnID == rec.TurnID && stable.ItemID != "" && len(b.UserCursors(rec.TurnID)) == 1, stable)
 			}
@@ -156,7 +215,7 @@ func TestStartSettlement(t *testing.T) {
 				want = driver.TurnFailed
 			}
 			require.That(t, end.Source == b.Source() && end.TurnID == rec.TurnID && end.Outcome == want, end)
-			if mode == "earlyExit" {
+			if exiting {
 				return
 			}
 			idle, err := b.ConfirmIdle(t.Context())
@@ -174,6 +233,31 @@ func TestStartSettlement(t *testing.T) {
 				end = waitKind(t, b, driver.TurnEnded)
 				require.That(t, end.TurnID == next.TurnID && end.Outcome == driver.TurnCompleted && r.count(t, "turn/start") == n, end)
 			}
+		})
+	}
+}
+
+func TestProvisionalTurnReadback(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		want driver.TurnOutcome
+	}{
+		{"lateStart", driver.TurnCompleted},
+		{"hintFirst", driver.NoTurnEvidence},
+		{"hintLast", driver.TurnFailed},
+		{"hintBeforeStart", driver.TurnFailed},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			r, b := settlementPeer(t, tc.mode)
+			rec, err := b.Send(t.Context(), input("one turn"))
+			require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID != "", rec, err)
+			if tc.mode != "lateStart" {
+				_, err = b.owned(t.Context())
+				require.NoError(t, err)
+			}
+			replayEnd(t, b, rec.TurnID, tc.want)
+			idle, err := b.ConfirmIdle(t.Context())
+			require.That(t, err == nil && idle && r.count(t, "turn/start") == 1, idle, err)
 		})
 	}
 }

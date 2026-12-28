@@ -30,7 +30,7 @@ func replayEnd(t *testing.T, b *binding, turn string, want driver.TurnOutcome) {
 				require.That(t, !stable && ev.TurnID == turn && ev.ItemID != "", ev)
 				stable = true
 			case driver.TurnEnded:
-				require.That(t, stable && ev.TurnID == turn && ev.Outcome == want, stable, ev)
+				require.That(t, stable == (want != driver.NoTurnEvidence) && ev.TurnID == turn && ev.Outcome == want, stable, ev)
 				return
 			}
 		case <-timer.C:
@@ -49,6 +49,7 @@ func TestUnmatchedTerminalReplay(t *testing.T) {
 		{"candidate", `{"startTurnId":"A","afterStartedIDs":["X"],"startAckAfterEnd":"matching"}`},
 		// Keep holdTurn set: the peer still reads it after returning the start ACK.
 		{"steer", `{"startTurnId":"A","holdTurn":true,"beforeSteerAckIDs":["X"],"completeBeforeSteerAck":true,"holdSteerAck":true}`},
+		{"steerDrain", `{"startTurnId":"A","holdTurn":true,"replayStartAfterEnd":"X","completeBeforeSteerAck":true,"holdSteerAck":true}`},
 		{"compact", `{"afterStartedIDs":["X"],"completeBeforeCompactAck":true}`},
 		{"beforeCompact", compactBurst},
 	} {
@@ -64,7 +65,7 @@ func TestUnmatchedTerminalReplay(t *testing.T) {
 			} else {
 				first, err := b.Send(ctx, input("first"))
 				require.That(t, err == nil && first.State == driver.Accepted && first.TurnID == "A", first, err)
-				if tc.name == "steer" {
+				if tc.name == "steer" || tc.name == "steerDrain" {
 					steers++
 					in := input("steer")
 					in.Intent = "steer"
@@ -105,6 +106,60 @@ func TestUnmatchedTerminalReplay(t *testing.T) {
 			for ev := range b.Events() {
 				require.That(t, ev.TurnID != "X" && ev.Kind != driver.TurnEnded && ev.Kind != driver.HistoryStable, ev)
 			}
+		})
+	}
+}
+
+func TestHeldTurnWithLateStart(t *testing.T) {
+	for _, tc := range []struct{ name, config string }{
+		{"beforeACK", `{"startTurnId":"A","beforeStartAckTerminal":{"id":"A","status":"completed"},"holdTurn":true}`},
+		{"afterACK", `{"startTurnId":"A","beforeStartedIDs":["A"],"holdTurn":true}`},
+		{"heldACK", ""},
+		{"heldHint", ""},
+		{"heldHintLast", ""},
+		{"heldSteer", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r *rig
+			var b *binding
+			if tc.config == "" {
+				r, b = settlementPeer(t, tc.name)
+			} else {
+				r, b = openConfigured(t, tc.config)
+			}
+			ctx := t.Context()
+			rec, err := b.Send(ctx, input("held until interrupt"))
+			require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID == "A", rec, err)
+			if tc.name == "heldSteer" {
+				in := input("append")
+				in.Intent, in.OperationID = "steer", "append"
+				steer, err := b.Send(ctx, in)
+				require.That(t, err == nil && steer.State == driver.Accepted && steer.TurnID == rec.TurnID && r.count(t, "turn/steer") == 1, steer, err)
+			}
+			// The peer has emitted both the early terminal and the start by
+			// the time it can respond to this read.
+			_, err = b.owned(ctx)
+			require.NoError(t, err)
+			require.NoError(t, b.drain(ctx))
+			require.NoError(t, b.StopOperation(ctx, "op", rec.TurnID))
+			replayEnd(t, b, rec.TurnID, driver.TurnInterrupted)
+			require.That(t, r.count(t, "turn/start") == 1 && r.count(t, "turn/interrupt") == 1)
+		})
+	}
+}
+
+func TestTerminalAcrossStart(t *testing.T) {
+	for _, tc := range []struct{ name, early string }{
+		{"failed", `{"id":"A","status":"failed"}`},
+		{"interrupted", `{"id":"A","status":"interrupted"}`},
+		{"error", `{"id":"A","status":"completed","error":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, b := openConfigured(t, `{"startTurnId":"A","beforeStartAckTerminal":`+tc.early+`,"startAckAfterEnd":"inProgress"}`)
+			rec, err := b.Send(t.Context(), input("conflicting terminals"))
+			require.That(t, err == nil && rec.State == driver.Accepted && rec.TurnID == "A", rec, err)
+			replayEnd(t, b, rec.TurnID, driver.NoTurnEvidence)
+			require.That(t, r.count(t, "turn/start") == 1)
 		})
 	}
 }
@@ -176,21 +231,70 @@ func TestReplayCapacity(t *testing.T) {
 	}
 }
 
+// X was already known to be unrelated before its start was replayed
+// during A's terminal readback. Only A may spend the last replay slot.
+func TestReplayDuringLastReadback(t *testing.T) {
+	for _, tc := range []struct{ name, second string }{
+		{"start", "X"}, {"compact", "X"},
+		{"startConflict", "Y"}, {"compactConflict", "Y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, b := resumeWithPriors(t, maxTurnIDs-1)
+			config := `{"afterStartedIDs":["X"],"replayStartAfterEnd":"` + tc.second + `",`
+			var err error
+			if strings.HasPrefix(tc.name, "compact") {
+				r.config(t, config+`"completeBeforeCompactAck":true}`)
+				err = b.CompactWritten(t.Context(), "", nil)
+				require.That(t, r.count(t, "thread/compact/start") == 1)
+			} else {
+				r.config(t, config+`"startAckAfterEnd":"inProgress"}`)
+				var rec driver.Receipt
+				rec, err = b.Send(t.Context(), input("final slot"))
+				require.That(t, r.count(t, "turn/start") == 1)
+				if tc.second == "Y" {
+					require.That(t, rec.State == driver.Unknown && rec.TurnID == "", rec, err)
+				} else {
+					require.That(t, rec.State == driver.Accepted && rec.TurnID != "" && rec.TurnID != "X", rec, err)
+				}
+			}
+			if tc.second == "Y" { // A second candidate invalidates the receipt, not A's end.
+				require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
+			} else {
+				require.NoError(t, err)
+			}
+			start := waitKind(t, b, driver.TurnStarted)
+			require.That(t, start.TurnID != "" && start.TurnID != "X", start)
+			replayEnd(t, b, start.TurnID, driver.TurnCompleted)
+			if tc.second != "Y" {
+				checkFullGuard(t, b)
+			}
+		})
+	}
+}
+
 func TestCompactReplayBudget(t *testing.T) {
-	r, b := resumeWithPriors(t, maxTurnIDs-1)
 	// Exhaust even the compact's temporary exclusion budget. It is not
 	// safe to drop keys and let an unidentified control appear successful.
 	var ids []string
 	for i := range maxEarlyTerminals + 1 {
 		ids = append(ids, fmt.Sprintf(`"%01024d"`, i))
 	}
-	r.config(t, `{"beforeCompactIDs":[`+strings.Join(ids, ",")+`],"completeBeforeCompactAck":true}`)
-	err := b.CompactWritten(t.Context(), "", nil)
-	require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
-	require.That(t, r.count(t, "thread/compact/start") == 1)
-	require.NoError(t, b.Close())
-	for ev := range b.Events() {
-		require.That(t, ev.Kind != driver.TurnStarted && ev.Kind != driver.TurnEnded && ev.Kind != driver.HistoryStable, ev.Kind)
+	for _, field := range []string{"beforeCompactIDs", "afterStartedIDs"} {
+		t.Run(field, func(t *testing.T) {
+			r, b := resumeWithPriors(t, maxTurnIDs-1)
+			r.config(t, `{"`+field+`":[`+strings.Join(ids, ",")+`],"replayStartAfterEnd":`+ids[maxEarlyTerminals]+`,"completeBeforeCompactAck":true}`)
+			err := b.CompactWritten(t.Context(), "", nil)
+			require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
+			require.That(t, r.count(t, "thread/compact/start") == 1)
+			if field == "afterStartedIDs" {
+				start := waitKind(t, b, driver.TurnStarted)
+				replayEnd(t, b, start.TurnID, driver.TurnCompleted)
+			}
+			require.NoError(t, b.Close())
+			for ev := range b.Events() {
+				require.That(t, ev.Kind != driver.TurnStarted && ev.Kind != driver.TurnEnded && ev.Kind != driver.HistoryStable, ev.Kind)
+			}
+		})
 	}
 }
 

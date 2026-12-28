@@ -251,6 +251,8 @@ def finish(t, turn, status='completed', compact=False):
         # Durable native result, no terminal frame delivered before shutdown.
         return
     note('turn/completed', threadId=t['id'], turn=turn)
+    if replay := cfg().get('replayStartAfterEnd'):
+        note('turn/started', threadId=t['id'], turn=dict(id=replay, status='inProgress'))
     note('thread/status/changed', threadId=t['id'], status=t['status'])
 
 
@@ -824,6 +826,8 @@ def handle(frame):
               effort=p.get('effort') if p.get('effort') in ('low', 'medium', 'high') else None)
         if conf.get('lostTurnAck'):
             os._exit(43)
+        if early := conf.get('beforeStartAckTerminal'):
+            note('turn/completed', threadId=tid, turn=early)
         if mode := conf.get('startAckAfterEnd'):
             ended_acks[tid] = (i, mode)
         elif conf.get('approvalBeforeAck') and conf.get('requests'):
