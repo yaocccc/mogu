@@ -40,6 +40,43 @@ test('backend tools keep instance exclusions separate and refresh across clients
   assert.deepEqual([...desktop.errors, ...mobile.errors], [])
 })
 
+test('subagent profiles sync across desktop and mobile without starting a session', async t => {
+  const desktop = await site.open()
+  t.after(() => desktop.context.close())
+  const mobile = await site.open({ width: 390, height: 844 }, { locale: 'zh-CN' })
+  t.after(() => mobile.context.close())
+  const panels = []
+  const starts = () => journal().filter(x => x.action === 'turn/start').length
+  const initial = starts()
+  for (const { page } of [desktop, mobile]) {
+    await send(page, '/setting delegates')
+    const panel = page.locator('[data-section="delegates"]')
+    await panel.getByRole('button').waitFor()
+    panels.push(panel)
+  }
+  const [left, right] = panels
+  await left.getByRole('button').click()
+  await left.locator('[name="name"]').fill('review')
+  await left.locator('[name="description"]').fill('Check my changes')
+  await left.locator('[name="backend"]').selectOption('cx')
+  await left.locator('[name="thinking"]').selectOption('high')
+  await left.locator('button[type="submit"]').click()
+  await right.getByText('review', { exact: true }).waitFor()
+  assert.match(await right.locator('li').innerText(), /cx · .*codex-fixture · high/)
+  await right.locator('li button').first().click()
+  await right.locator('[name="backend"]').selectOption('pi')
+  assert.equal(await right.locator('[name="thinking"]').inputValue(), '')
+  assert.ok(await right.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await shot(mobile.page, 'delegates-mobile')
+  await right.locator('button[type="submit"]').click()
+  await left.locator('li').filter({ hasText: 'pi · ' }).waitFor()
+  await left.locator('li button').last().click()
+  await desktop.page.getByTestId('confirm-yes').click()
+  await right.locator('li').waitFor({ state: 'detached' })
+  assert.equal(starts(), initial)
+  assert.deepEqual([...desktop.errors, ...mobile.errors], [])
+})
+
 test('mobile browser creates directly on Codex, reopens by ID and switches to Pi', async t => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 })
   t.after(() => context.close())

@@ -36,6 +36,8 @@ export const Methods = {
   ModelsPreview: 'models.preview',
   UsagePlans: 'usage.plans',
   UsageUnsubscribe: 'usage.unsubscribe',
+  DelegatesList: 'delegates.list',
+  DelegatesUpdate: 'delegates.update',
   BackendTools: 'backend.tools',
   BackendSetToolDisabled: 'backend.setToolDisabled',
   UsageSettings: 'usage.settings',
@@ -78,6 +80,7 @@ export const Events = {
   PluginsSummaryChanged: 'plugins.summaryChanged',
   UsageChanged: 'usage.changed',
   BackendToolsChanged: 'backend.toolsChanged',
+  DelegatesChanged: 'delegates.changed',
   UsageSettingsChanged: 'usage.settingsChanged',
   AccountsChanged: 'accounts.changed',
   SessionsChanged: 'sessions.changed',
@@ -442,6 +445,24 @@ export interface SessionsListParams {
 
 export interface UsagePlans {
   plans: PlanQuota[]
+}
+
+export interface DelegateList {
+  profiles: DelegateProfile[]
+}
+
+export interface DelegateProfile {
+  name: string
+  backend: string
+  model: string
+  thinking?: string
+  description: string
+}
+
+export interface DelegatesUpdateParams {
+  before?: DelegateProfile
+  after?: DelegateProfile
+  cwd?: string
 }
 
 export interface BackendTools {

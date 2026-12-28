@@ -141,6 +141,8 @@ Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/quest
 
 创建时把直属关系（`delegatedBy`）与分叉来源（`parentLogicalId`）分开记录。daemon 按写者授权确定调用方，按持久归属校验角色和目标，不信任工具参数声明的身份。只允许一层父子关系，不允许脱离。派发与回传复用现有会话、路由和投递账本，不新增公开 RPC 或任务队列。账本区分父会话派发与用户输入；结果摘要通过键控摘要匹配原生历史，不把回复正文写入索引。
 
+[子会话设置](protocol.zh-CN.md#子会话设置)只管理 `delegates`。写盘成功后 daemon 发布新快照；每个写者启动时固定一份，用于生成 `create_subagent` 的参数说明和处理后续调用。编辑或删除配置不会改变已授权写者的派发目标。
+
 ### 问卷契约与处理泵
 
 `internal/daemon/backend/questionnaire/form.go` 统一处理单题直交、多题切页、答案校验与核对页；`internal/daemon/mcp/question.go` 在 MCP 侧注册工具 `ask_question`，经由 `internal/daemon/backend/questionnaire/questions.go` 中的 `Inbox` 泵驱动：

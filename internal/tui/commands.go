@@ -54,7 +54,7 @@ func init() {
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
 		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},
-		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, quota, plugins, connection and backend-tools", "设置：外观、额度、插件、连接与后端工具"}, (*Model).openSettings},
+		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, quota, plugins, delegates, connection and backend-tools", "设置：外观、额度、插件、子会话、连接与后端工具"}, (*Model).openSettings},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
 	}

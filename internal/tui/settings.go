@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -18,15 +19,15 @@ type settingsState struct {
 	group string
 }
 
-func (m *Model) settingGroups() []option {
-	groups := []option{
-		{value: "appearance", label: m.tr("Appearance", "外观")},
-		{value: "quota", label: m.tr("Quota", "额度")},
-		{value: "plugins", label: m.tr("Plugins", "插件")},
-		{value: "connection", label: m.tr("Connection", "连接")},
-		{value: "backend-tools", label: m.tr("Backend tools", "后端工具")},
+func (m *Model) settingGroups() []pickerFilter {
+	return []pickerFilter{
+		{"appearance", m.tr("Appearance", "外观")},
+		{"quota", m.tr("Quota", "额度")},
+		{"plugins", m.tr("Plugins", "插件")},
+		{"delegates", m.tr("Subagents", "子会话")},
+		{"connection", m.tr("Connection", "连接")},
+		{"backend-tools", m.tr("Backend tools", "后端工具")},
 	}
-	return groups
 }
 
 func (m *Model) openSettings(group string) tea.Cmd {
@@ -39,9 +40,7 @@ func (m *Model) openSettings(group string) tea.Cmd {
 }
 
 func (m *Model) cycleSettings(p *popup, step int) tea.Cmd {
-	groups := m.settingGroups()
-	i := slices.IndexFunc(groups, func(o option) bool { return o.value == p.settings.group })
-	return m.switchSettings(p, groups[(i+len(groups)+step)%len(groups)].value)
+	return m.switchSettings(p, nextFilter(m.settingGroups(), p.settings.group, step))
 }
 
 // Every group builds its own options and handlers in the same popup. Never
@@ -53,6 +52,8 @@ func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
 	p.choose, p.cancel, p.move, p.extra = nil, nil, nil, nil
 	p.settings.group = group
 	switch group {
+	case "delegates":
+		return m.openDaemonSettings(p, &daemonSettingsPage{read: proto.MethodDelegatesList})
 	case "backend-tools":
 		return m.settingsBackendTools(p)
 	case "quota":

@@ -57,7 +57,9 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 	}
 
 	var tools []mcp.Tool
-	if len(s.cfg.Delegates) == 0 {
+	// Both the schema and the handler belong to this writer's grant.
+	delegates := s.delegateSnapshot()
+	if len(delegates) == 0 {
 		// Existing children stay reachable even after removing the last profile.
 		if !resume {
 			return nil
@@ -66,11 +68,11 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 			return nil
 		}
 	} else {
-		profiles := slices.Sorted(maps.Keys(s.cfg.Delegates))
+		profiles := slices.Sorted(maps.Keys(delegates))
 		var desc strings.Builder
 		desc.WriteString("Profiles:")
 		for _, name := range profiles {
-			fmt.Fprintf(&desc, "\n%s: %s", name, s.cfg.Delegates[name].Description)
+			fmt.Fprintf(&desc, "\n%s: %s", name, delegates[name].Description)
 		}
 		schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"profile", "title", "prompt"}, "properties": map[string]any{
 			"profile":  map[string]any{"type": "string", "enum": profiles, "description": desc.String()},
@@ -79,7 +81,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 			"worktree": map[string]string{"type": "boolean", "description": "Create a separate Git worktree instead of sharing the current directory."},
 		}}
 		tools = append(tools, agentTool("create_subagent", "Start a persistent subagent asynchronously. Its result arrives automatically; do not poll or resend on uncertain delivery.", schema, func(ctx context.Context, in createAgent) (any, error) {
-			return s.createSubagent(ctx, id, in)
+			return s.createSubagent(ctx, id, delegates, in)
 		}))
 	}
 	return append(tools,

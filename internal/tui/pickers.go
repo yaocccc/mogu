@@ -117,14 +117,18 @@ func (m *Model) resumeTabs(p *popup, width int) []filterTab {
 		return tabs
 	}
 	filters[0].label, filters[1].label = m.tr("Project", "当前"), m.tr("All", "全部")
-	tabs = groupedTabs(filters, active, width, backendStart)
+	return scrollingTabs(filters, active, width, backendStart)
+}
+
+func scrollingTabs(filters []pickerFilter, active string, width, split int) []filterTab {
+	tabs := groupedTabs(filters, active, width, split)
 	if len(tabs) == len(filters) {
 		return tabs
 	}
 
 	// A clipped tab must not strand mouse users. Each arrow selects the
 	// adjacent hidden scope, with the same hit testing as an ordinary tab.
-	tabs = groupedTabs(filters, active, width-4, backendStart)
+	tabs = groupedTabs(filters, active, width-4, split)
 	first, last := active, active
 	if len(tabs) > 0 {
 		first, last = tabs[0].id, tabs[len(tabs)-1].id

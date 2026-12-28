@@ -293,7 +293,7 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 		return FileConfig{}, fmt.Errorf("%s: %w", path, err)
 	}
 	for name, p := range c.Delegates {
-		if !backendID.MatchString(name) || !backendID.MatchString(p.Backend) || strings.TrimSpace(p.Model) == "" || strings.TrimSpace(p.Description) == "" {
+		if !p.valid(name) {
 			return c, fmt.Errorf("%s: delegates.%s requires a valid profile name, backend, model and description", path, name)
 		}
 		if c.Backends != nil && !slices.ContainsFunc(c.Backends, func(b BackendConfig) bool { return b.Enabled && b.ID == p.Backend }) {

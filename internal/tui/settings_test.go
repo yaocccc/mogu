@@ -180,6 +180,7 @@ func TestSettingArrowNavigation(t *testing.T) {
 	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
 	p := openSetting(t, m)
 	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
+	d.on(proto.MethodDelegatesList, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{}}, nil))
 	groups := m.settingGroups()
 	require.That(t, p.settings.group == "appearance" && len(p.options) == 4)
 
@@ -198,15 +199,16 @@ func TestSettingArrowNavigation(t *testing.T) {
 	// Both directions wrap, the same as Tab and Shift+Tab.
 	for i := range groups {
 		press(t, m, key(tea.KeyRight))
-		require.That(t, p.settings.group == groups[(i+1)%len(groups)].value, i, p.settings.group)
+		require.That(t, p.settings.group == groups[(i+1)%len(groups)].id, i, p.settings.group)
 	}
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	expect(t, d, proto.MethodPluginsList, nil)
+	expectUsageRequest(t, d, proto.MethodDelegatesList, `{}`)
 	expectUsageRequest(t, d, "backend.tools", `{}`)
 	press(t, m, key(tea.KeyLeft))
 	expectUsageRequest(t, d, "backend.tools", `{}`)
 
-	require.That(t, p.settings.group == groups[len(groups)-1].value && m.top() == p, "left did not wrap")
+	require.That(t, p.settings.group == groups[len(groups)-1].id && m.top() == p, "left did not wrap")
 	press(t, m, key(tea.KeyTab))
 	require.That(t, p.settings.group == "appearance", "Tab did not wrap")
 
@@ -276,17 +278,18 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 		for _, size := range [][2]int{{100, 24}, {70, 16}, {60, 12}, {50, 11}, {44, 9}, {32, 12}} {
 			_, root := m.renderPopup(p, size[0], size[1])
 			for _, group := range m.settingGroups() {
-				// Like the model picker, narrow tabs scroll to keep the active
-				// one visible: click the tab when shown, otherwise press Tab.
+				// Every next group must be clickable, even when its label
+				// overflows. Only wraparound may require the keyboard.
 				_, cur := m.renderPopup(p, size[0], size[1])
-				i := slices.IndexFunc(cur.settingTabs, func(h filterTab) bool { return h.id == group.value })
+				i := slices.IndexFunc(cur.settingTabs, func(h filterTab) bool { return h.id == group.id })
+				require.That(t, i >= 0 || group.id == "appearance", size, group.id, cur.settingTabs)
 				if i >= 0 {
 					drain(t, m, m.popupClick(p, cur, cur.x+3+cur.settingTabs[i].x, cur.y+1))
 				} else {
 					press(t, m, key(tea.KeyTab))
 				}
-				require.That(t, p.settings.group == group.value && m.top() == p, size, group.value)
-				hit := group.value
+				require.That(t, p.settings.group == group.id && m.top() == p, size, group.id)
+				hit := group.id
 				check := func() popupGeom {
 					t.Helper()
 					rows, g := m.renderPopup(p, size[0], size[1])
