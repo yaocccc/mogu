@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, installPlugins, send, Wire } from './helpers.mjs'
+import { afterLayout, browserFixture, installPlugins, RoutedWire, send, sendSettled, shot, Wire } from './helpers.mjs'
 
 const site = browserFixture()
 const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
@@ -350,6 +350,79 @@ for (const phone of [false, true]) {
     assert.deepEqual(errors, [])
   })
 }
+
+test('built-in subtasks open real sessions on desktop and phone without summary plugins', { timeout: 45000 }, async t => {
+  // Only the delegation links and status are synthetic. Create native histories
+  // on the sandbox backend so open, restore, send and return exercise the real RPCs.
+  const wire = new RoutedWire()
+  await wire.connect()
+  t.after(() => wire.close())
+  const { defaultCwd: cwd } = await wire.call('daemon.info', {})
+  const { routes } = await wire.call('models.preview', { cwd })
+  const { routeId } = routes.find(route => route.available)
+  const names = ['移动端结账体验优化', '核对订单金额', '确认支付流程', '优化地址选择', '检查优惠券规则', '回归测试']
+  const sessions = []
+  for (const name of names) {
+    const { session } = await wire.call('session.new', { cwd, routeId })
+    wire.target = { session: session.session, routeId }
+    await wire.submit(name)
+    await wire.call('sessions.rename', { logicalId: session.logicalId, name })
+    sessions.push({ ...session, name })
+  }
+  const [parent, ...children] = sessions
+  const tasks = children.map((child, i) => ({ ...child, delegatedBy: parent.logicalId,
+    lastDispatch: ['completed', undefined, 'completed', 'failed', undefined][i] }))
+  const live = tasks.map((task, i) => ({ ...task, phase: 'live', status: ['working', 'waiting', 'idle', 'idle', 'working'][i] }))
+  for (const phone of [false, true]) {
+    const viewport = phone ? { width: 360, height: 760 } : { width: 1040, height: 680 }
+    const reads = []
+    const { page, context, errors } = await site.open(viewport, {
+      locale: 'zh-CN', isMobile: phone, hasTouch: phone, prefs: { enterNewline: false },
+      routeRPC: () => ({
+        request({ id, method, params }) {
+          if (method === 'sessions.live') return { id, result: { sessions: live } }
+          if (method === 'sessions.list' && params.delegatedBy === parent.logicalId) return { id, result: { sessions: tasks } }
+          if (method === 'session.subscribe' && children.some(s => s.session === params.session)) reads.push(params.session)
+        },
+        response(f) {
+          if (f.event === 'sessions.live') return { ...f, data: { sessions: live } }
+        },
+      }),
+    })
+    t.after(() => context.close())
+    page.setDefaultTimeout(8000)
+    const press = el => phone ? el.tap() : el.click()
+    if (phone) await press(page.getByTestId('show-sidebar'))
+    await press(page.getByTestId('sidebar').getByText(parent.name, { exact: true }))
+    if (!phone) await page.getByTestId('hide-sidebar').click()
+    const input = page.getByTestId('composer-input')
+    await input.fill('请汇总各项检查结果。')
+    const trigger = page.getByTestId('session-summary')
+    const panel = page.getByTestId('summary-panel')
+    await press(trigger)
+    await panel.getByText('失败', { exact: true }).waitFor()
+    assert.equal(await panel.getByTestId('subtask').count(), 5)
+    assert.equal(await panel.getByText('运行中', { exact: true }).count(), 2)
+    assert.ok(await panel.getByText('待应答').isVisible())
+    assert.ok(await panel.getByText('已完成').isVisible())
+    assert.deepEqual(reads, [])
+    await afterLayout(page)
+    assert.ok(await panel.evaluate(el => el.scrollWidth === el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+    await shot(page, phone ? 'subtasks-phone' : 'subtasks-desktop')
+    await press(panel.getByText(tasks[2].name, { exact: true }))
+    await page.getByTestId('back-to-parent').waitFor()
+    await sendSettled(page, '请再检查一次默认地址。')
+    assert.deepEqual(reads, [tasks[2].session])
+    await page.reload()
+    await press(page.getByTestId('back-to-parent'))
+    await trigger.waitFor()
+    assert.equal(await input.inputValue(), '请汇总各项检查结果。')
+    await press(trigger)
+    await panel.getByText(tasks[2].name, { exact: true }).waitFor()
+    assert.deepEqual(errors, [])
+    await context.close()
+  }
+})
 
 test('updatePlan renders a standard checklist in Summary and keeps the native tool record', { timeout: 30000 }, async t => {
   const { page, context, errors } = await site.open()

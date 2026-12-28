@@ -7,7 +7,8 @@ import { Events, Methods, type DisplayBlock, type PluginCard } from '@/protocol/
 import { call, connection, onEvent } from '@/stores/connection'
 import { bindingKey } from '@/stores/modelPreviews'
 import { summaryWidgets, widgetTitle } from '@/stores/pluginWidgets'
-import { activeTab } from '@/stores/sessions'
+import { useSubtasks } from './subtasks'
+import { activeTab, openSession } from '@/stores/sessions'
 import { Icon, IconButton, Popover, Spinner } from '@/ui'
 import SummaryPin from './SummaryPin.vue'
 import { summaryState } from './summaryState'
@@ -23,18 +24,21 @@ const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const open = ref(false)
 const presentation = computed(() => summaryState(activeTab.value))
-const available = computed(() => summaryWidgets.value.size > 0)
+const plugins = computed(() => summaryWidgets.value.size > 0)
 const readable = computed(() => {
   const tab = activeTab.value
   const meta = tab?.snapshot?.meta
   return connection.state === 'open' && !!tab?.session && tab.phase === 'ready' && tab.actionVersions !== null &&
     meta?.session === tab.session && (!meta.logicalId || !tab.logicalId || meta.logicalId === tab.logicalId)
 })
+const { tasks, list } = useSubtasks(computed(() => readable.value && (open.value || !plugins.value)), open)
+const available = computed(() => plugins.value || tasks.value.length > 0 || !!list.error.value)
 const cards = shallowRef<Map<string, PluginCard>>()
 const failed = ref(false)
 const draftPreview = ref(false)
 const sections = computed(() => {
-  const out: { id: string; title: string; blocks: DisplayBlock[]; badge?: string }[] = []
+  const out: { id: string; title: string; blocks?: DisplayBlock[]; badge?: string }[] = []
+  if (tasks.value.length) out.push({ id: 'subtasks', title: t('Subtasks', '子任务'), badge: String(tasks.value.length) })
   if (!cards.value && !draftPreview.value) return out
   for (const [id, widget] of summaryWidgets.value) {
     const card = cards.value?.get(id)
@@ -111,7 +115,7 @@ let trailing = false
 let nextRead = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 function refresh() {
-  if (!open.value || !available.value || !readable.value || timer !== undefined) return
+  if (!open.value || !plugins.value || !readable.value || timer !== undefined) return
   if (reading !== undefined) {
     trailing = true
     return
@@ -231,9 +235,13 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
         {{ t('Could not load summary', '无法加载摘要') }}
         <button type="button" class="text-accent underline" @click="retry">{{ t('Retry', '重试') }}</button>
       </div>
-      <p v-else-if="readable && !cards" role="status" class="flex items-center gap-2 text-muted"><Spinner />{{ t('Loading…', '正在加载…') }}</p>
-      <p v-else-if="!sections.length" role="status" class="text-muted">{{ t('No summary for this session', '当前会话暂无摘要') }}</p>
-      <div v-else class="divide-y divide-line">
+      <div v-if="list.error.value" role="alert" class="flex items-center gap-2">
+        {{ t('Could not load subtasks', '无法加载子任务') }}
+        <button type="button" class="text-accent underline" @click="list.refresh()">{{ t('Retry', '重试') }}</button>
+      </div>
+      <p v-if="!failed && readable && plugins && !cards" role="status" class="flex items-center gap-2 text-muted"><Spinner />{{ t('Loading…', '正在加载…') }}</p>
+      <p v-else-if="!sections.length && !failed && !list.error.value && !list.busy.value" role="status" class="text-muted">{{ t('No summary for this session', '当前会话暂无摘要') }}</p>
+      <div v-if="sections.length" class="divide-y divide-line">
         <section v-for="section in sections" :key="section.id" class="py-2 first:pt-0 last:pb-0">
           <div class="flex items-center gap-1">
             <h3 class="flex min-w-0 flex-1 items-center gap-2 font-semibold">
@@ -249,10 +257,21 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
               @pointerdown.prevent @click="toggleSection(section.id)"
             />
           </div>
-          <DisplayBlocks
-            v-if="!folded.has(section.id)" :blocks="section.blocks" summary
-            class="mt-1 [&_.mg-sidebar-entry]:min-h-7 [&_.mg-sidebar-entry]:px-0 [&_.mg-sidebar-entry]:py-0.5"
-          />
+          <template v-if="!folded.has(section.id)">
+            <DisplayBlocks v-if="section.blocks" :blocks="section.blocks" summary
+              class="mt-1 [&_.mg-sidebar-entry]:min-h-7 [&_.mg-sidebar-entry]:px-0 [&_.mg-sidebar-entry]:py-0.5" />
+            <ul v-else class="mt-1 -mx-1.5">
+              <li v-for="task in tasks" :key="task.logicalId">
+                <button type="button" data-testid="subtask"
+                  class="flex min-h-8 w-full items-center gap-2 rounded-control px-1.5 py-1 text-left hover:bg-hover max-md:min-h-10"
+                  @click="openSession(task)">
+                  <span class="min-w-0 flex-1">{{ task.title }}</span>
+                  <span class="shrink-0 text-meta" :class="task.tone">{{ task.label }}</span>
+                  <Icon name="chevron-right" :size="14" class="shrink-0 text-dim" />
+                </button>
+              </li>
+            </ul>
+          </template>
         </section>
       </div>
     </div>

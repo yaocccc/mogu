@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { activeTab, isDraft, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
+import { activeTab, isDraft, openSession, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { projectName } from '@/stores/workspace'
 import { activeHosts } from '@/stores/active'
@@ -94,6 +94,9 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       :data-testid="sidebarShown ? 'hide-sidebar' : 'show-sidebar'"
       @click="toggleSidebar"
     />
+    <IconButton v-if="showSession && tab?.delegatedBy" icon="back" :label="t('Back to parent session', '返回主会话')"
+      data-testid="back-to-parent" class="pointer-events-auto grid size-8 shrink-0 place-items-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:size-10"
+      @click="openSession({ logicalId: tab.delegatedBy })" />
     <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1 md:-ml-2" :aria-label="title">
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>

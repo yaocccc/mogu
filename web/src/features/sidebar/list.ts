@@ -43,21 +43,22 @@ function retainTitles(page: SessionsListResult, previous?: SessionsListResult) {
   return { ...page, sessions }
 }
 
-export function useSessionPages() {
-  const pages = createSessionPages('resume')
+export function useSessionPages(mode: 'resume' | 'subtasks' = 'resume') {
+  const pages = createSessionPages(mode)
   onScopeDispose(pages.reset)
   return pages
 }
 
 /** One cursor chain per scope. Dynamic owners must reset it on removal.
- * Refresh the head and only already loaded pages awaiting titles. An
- * unchanged cursor authenticates the remaining pages. */
-export function createSessionPages(mode: 'sidebar' | 'resume') {
+ * Refresh the head and pages awaiting titles. Subtasks also refresh
+ * dispatch results, which can change without reordering the rows. */
+export function createSessionPages(mode: 'sidebar' | 'resume' | 'subtasks') {
   const pages = shallowRef<SessionsListResult[]>([])
   const publishedHead = shallowRef<SessionsListResult>()
   // Keep incomplete pages in the cursor chain so sessions.changed can retry
   // them. Only publish new rows once the whole page is ready.
   const ready = computed(() => {
+    if (mode === 'subtasks') return pages.value
     const stop = pages.value.findIndex(p => p.titlesPending && p.sessions?.some(s => !knownSummaryTitle(s)))
     return stop < 0 ? pages.value : pages.value.slice(0, stop)
   })
@@ -120,7 +121,7 @@ export function createSessionPages(mode: 'sidebar' | 'resume') {
   }
 
   function attach(scope: SessionsListParams, send = call) {
-    params = { ...scope, ...indexed }
+    params = mode === 'subtasks' ? { ...scope, indexed: true, limit: 200 } : { ...scope, ...indexed }
     request = send
     return load()
   }
@@ -141,7 +142,7 @@ export function createSessionPages(mode: 'sidebar' | 'resume') {
     error.value = ''
     try {
       const result = [...pages.value]
-      const indices = append ? [result.length] : [0, ...result.flatMap((p, i) => i && p.titlesPending ? [i] : [])]
+      const indices = append ? [result.length] : [0, ...result.flatMap((p, i) => i && (mode === 'subtasks' || p.titlesPending) ? [i] : [])]
       for (const i of indices) {
         const cursor = result[i - 1]?.next
         let page: SessionsListResult

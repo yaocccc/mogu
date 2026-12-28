@@ -2,7 +2,7 @@ import { mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Events, Methods } from '@/protocol/types'
-import { bootTestPage, flush, items, meta, snapshot, startTestDaemon } from '../../../tests/helpers'
+import { bootTestPage, flush, info, items, meta, snapshot, startTestDaemon } from '../../../tests/helpers'
 
 const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
 const countedWidget = { ...widget, emptyText: 'Not started', countRows: true }
@@ -60,6 +60,111 @@ async function setup(pluginWidgets: unknown = [widget]) {
 }
 
 describe('session Summary', () => {
+  it('shows built-in subtasks without plugins and opens only the selected session', async () => {
+    const { socket, sessions, tab, w, count, toggle, pending, reply } = await setup(null)
+    socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', { logicalId: 'parent' }) })
+    await flush()
+    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', indexed: true, limit: 200 })
+    const child = { logicalId: 'child', delegatedBy: 'parent', name: 'Review changes', cwd: '/p', lastDispatch: 'completed' }
+    await reply(Methods.SessionsList, { sessions: [child] })
+    await toggle()
+    expect(count()).toBe(0)
+    expect(panel()?.textContent).toContain('Subtasks1')
+    expect(panel()?.textContent).toContain('Completed')
+    expect(pending(Methods.SessionOpen)).toBeUndefined()
+    expect(pending(Methods.SessionSubscribe)).toBeUndefined()
+    folds()[0].click()
+    await nextTick()
+    expect(panel()?.textContent).not.toContain(child.name)
+    folds()[0].click()
+    await nextTick()
+    tab.draft = 'keep my draft'
+    sessions.sessionViewport(tab).scrollTop = 125
+    panel()!.querySelector<HTMLButtonElement>('[data-testid="subtask"]')!.click()
+    expect(pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'child' })
+    await reply(Methods.SessionOpen, { session: { ...child, session: 'h2' } })
+    await reply(Methods.SessionSubscribe, snapshot('h2', 1, [], child))
+    expect(panel()).toBeNull()
+    expect(pending(Methods.SessionsList)).toBeUndefined()
+    await w.get('[data-testid="back-to-parent"]').trigger('click')
+    expect(sessions.activeTab.value).toBe(tab)
+    expect(tab.draft).toBe('keep my draft')
+    expect(sessions.sessionViewport(tab).scrollTop).toBe(125)
+  })
+
+  it('combines plugins with direct paginated children, using live status but not idle as success', async () => {
+    const { socket, toggle, pending, reply, count } = await setup()
+    const child = (logicalId: string, name: string, lastDispatch?: string) =>
+      ({ logicalId, name, lastDispatch, delegatedBy: 'parent', cwd: '/checkout', source: 'model-id' })
+    const running = child('a', 'Build', 'completed')
+    const waiting = child('b', 'Review', 'failed')
+    const idle = child('c', 'Tests')
+    socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', { logicalId: 'parent', title: 'Main' }) })
+    await flush()
+    expect(pending(Methods.SessionsList)).toBeUndefined()
+    await toggle()
+    await reply(method, result('Plugin summary'))
+    await reply(Methods.SessionsList, { sessions: [running, waiting], next: 'next' })
+    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', indexed: true, limit: 200, cursor: 'next' })
+    await reply(Methods.SessionsList, { sessions: [
+      idle, child('d', 'Lint', 'interrupted'), child('e', 'Check', 'failed'), { ...child('f', 'Other'), delegatedBy: 'not-parent' },
+    ] })
+    const rows = () => Array.from(panel()!.querySelectorAll('[data-testid="subtask"]'), el => el.textContent)
+    socket.event(Events.SessionsLive, { sessions: [
+      { ...running, session: 'ha', phase: 'starting', status: 'idle' },
+      { ...waiting, session: 'hb', status: 'waiting' },
+      { ...idle, session: 'hc', status: 'idle' },
+    ] })
+    await flush()
+    expect(rows()).toEqual(['BuildRunning', 'ReviewWaiting', 'TestsPending', 'LintInterrupted', 'CheckFailed'])
+    socket.event(Events.SessionsLive, { sessions: [{ ...running, session: 'ha', status: 'error' }] })
+    await flush()
+    expect(rows()[0]).toBe('BuildFailed')
+    expect(panel()?.textContent).toContain('Plugin summary')
+    expect(panel()?.textContent).not.toMatch(/checkout|model-id|not-parent/)
+    expect(count()).toBe(1)
+    expect(pending(Methods.SessionsList)).toBeUndefined()
+    expect(pending(Methods.SessionSubscribe)).toBeUndefined()
+    await toggle()
+    expect(pending(Methods.SessionAbort)).toBeUndefined()
+  })
+
+  it('hides empty groups, coalesces terminal updates and rediscovers children after reconnect', async () => {
+    const { socket, sock, connection, toggle, reply, w, pending } = await setup(null)
+    const parent = { logicalId: 'parent', name: 'Main' }
+    socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', parent) })
+    await flush()
+    await reply(Methods.SessionsList, { sessions: [] })
+    expect(w.find(button).exists()).toBe(false)
+    const child = { logicalId: 'task', delegatedBy: 'parent', name: 'Test' }
+    socket.event(Events.SessionsLive, { sessions: [{ ...child, session: 'ht', status: 'working' }] })
+    await flush()
+    await toggle()
+    expect(panel()?.textContent).toContain('Running')
+    socket.event(Events.SessionsLive, { sessions: [{ ...child, session: 'ht', status: 'idle' }] })
+    for (let i = 0; i < 4; i++) socket.event(Events.SessionsChanged, {})
+    await nextTick()
+    expect(panel()?.textContent).toContain('Pending')
+    await reply(Methods.SessionsList, { sessions: [{ ...child, lastDispatch: 'completed' }] })
+    expect(panel()?.textContent).toContain('Completed')
+    expect(socket.methods().filter(m => m === Methods.SessionsList)).toHaveLength(2)
+    socket.drop()
+    await flush()
+    expect(panel()).toBeNull()
+    connection.retryNow()
+    sock().open()
+    sock().reply(sock().request(Methods.DaemonInfo)!.id!, info())
+    await flush()
+    await reply(Methods.SessionsLive, { sessions: [] })
+    await reply(Methods.SessionOpen, { session: { ...parent, session: 'h3' } })
+    await reply(Methods.SessionSubscribe, snapshot('h3', 2, [], parent))
+    expect(pending(Methods.SessionsList)?.params).toMatchObject({ delegatedBy: parent.logicalId })
+    await reply(Methods.SessionsList, { sessions: [{ ...child, lastDispatch: 'interrupted' }] })
+    await toggle()
+    expect(panel()?.textContent).toContain('Interrupted')
+    expect(panel()?.textContent).not.toContain('Completed')
+  })
+
   it('requires only a valid registered summary, including on drafts and empty sessions', async () => {
     const { w, socket, count, sessions, tab, invalidate, toggle } = await setup(null)
     expect(w.find(button).exists()).toBe(false)
