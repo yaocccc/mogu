@@ -365,6 +365,7 @@ type popupGeom struct {
 	filters          []filterTab // /resume scope row, relative to the inner left edge
 	archiveSelection *option
 	restore, remove  hitRect // archive actions, relative to the frame
+	delegateActions  [2]hitRect
 }
 
 // renderPopup lays out p with a gradient "popup" frame, bold title,
@@ -375,8 +376,13 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if p.panel != nil {
 		return m.renderPluginPanel(p, w, avail)
 	}
-	if p.tag == "setting" && w >= 32 && avail >= 9 {
-		return m.renderSettings(p, w, avail)
+	if w >= 32 && avail >= 9 {
+		if p.tag == "setting" {
+			return m.renderSettings(p, w, avail)
+		}
+		if parent, ok := p.stash.(*popup); ok && parent.tag == "setting" {
+			return m.settingsFrame(parent, p, w, avail)
+		}
 	}
 	th := m.opts.Theme
 	if p.tag == "daemon" {

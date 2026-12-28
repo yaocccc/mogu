@@ -13,10 +13,10 @@ import (
 // Group tabs sit on top like the model picker's backend tabs, so the
 // content keeps the full width and the frame stays put between groups.
 func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
-	var groups []pickerFilter
-	for _, o := range m.settingGroups() {
-		groups = append(groups, pickerFilter{o.value, o.label})
-	}
+	return m.settingsFrame(p, nil, w, avail)
+}
+
+func (m *Model) settingsFrame(p, input *popup, w, avail int) ([]string, popupGeom) {
 	bw := min(100, w-2)
 	remote, _ := p.stash.(*daemonSettingsPage)
 	var title string
@@ -38,8 +38,19 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	inner := bw - 6 // frame and two cells of padding on either side
 	height := min(settingDetailRows, avail-6)
 	wide := w >= 60 && avail >= 12
+	delegates := remote != nil && remote.read == proto.MethodDelegatesList
 	var catalog *popup
-	if wide && remote != nil {
+	if delegates {
+		list := cmp.Or(remote.list, p)
+		entry := list.options[list.selected]
+		loaded := !entry.disabled && entry.value != "refresh"
+		if loaded || remote.delegate != nil {
+			height = min(14, avail-6)
+		}
+		if wide && loaded {
+			catalog = list
+		}
+	} else if wide && remote != nil {
 		list := cmp.Or(remote.list, p)
 		switch {
 		case remote.isPlugins() && p.options[0].value != "refresh":
@@ -53,30 +64,55 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	t := m.opts.Theme
 	body := func(s string) string { return "  " + fit(s, inner) + "  " }
 	help := m.settingsHelp(p, inner)
+	if input != nil {
+		help = input.help
+		if ansi.StringWidth(help) > inner && input.kind == kindEditor {
+			help = "Ctrl+S · " + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
+		}
+	}
 	var g popupGeom
 	var middle, right []string
 	rule := body(paint(strings.Repeat("─", inner), t.Border))
-	listW := max(15, (inner-3)*2/5) // at least 15 cells for IDs and 18 for controls
-	tabs := filterTabs(groups, p.settings.group, inner)
+	listW := max(15, (inner-3)*2/5)
+	if delegates { // Only names on the left; give descriptions more room.
+		listW = max(15, (inner-3)/4)
+	}
+	tabs := scrollingTabs(m.settingGroups(), p.settings.group, inner, -1)
 	if catalog != nil {
 		width := inner - listW - 3
 		// Both columns share the catalog's viewport while focus moves between
 		// them. Daemon switches also accept direct clicks from the catalog.
-		g = catalog.settingsWindow(bw, 3, height)
+		room := height
+		if delegates && height >= 10 {
+			room = height / 2
+		}
+		g = catalog.settingsWindow(bw, 3, room)
 		g.active = catalog == p
 		g.optionLeft = 3
 		g.optionRight = g.optionLeft + listW
-		middle = m.settingRows(catalog, g, listW, true)
 		entry := catalog.options[catalog.selected]
+		if delegates {
+			e := remote.delegate
+			current := e == nil || e.before == nil || entry.data == *e.before
+			middle = m.delegateCatalog(catalog, &g, listW, room < height, current)
+		} else {
+			middle = m.settingRows(catalog, g, listW, true)
+		}
 		editor := p
 		if catalog == p {
 			editor = &popup{stash: p.stash}
 			if remote.isPlugins() {
 				m.pluginDetail(editor, entry, "enabled")
+			} else if delegates {
+				v, _ := entry.data.(proto.DelegateProfile)
+				editor.options = m.delegateRows(v)
+				if entry.value == "add" {
+					editor.options[0].hint = entry.hint
+				}
 			} else {
 				m.backendToolDetail(editor, &daemonSettingsPage{backend: &backendToolsState{}}, entry.data.(proto.BackendToolSettings), entry.label)
 			}
-		} else {
+		} else if !delegates {
 			i := catalog.selected - g.first
 			label := ansi.Strip(middle[i])
 			if !remote.isPlugins() {
@@ -89,6 +125,8 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		detail.optionLeft = g.optionRight + 3
 		if remote.isPlugins() {
 			right = m.pluginSettingRows(editor, entry, &detail, width, height)
+		} else if delegates {
+			right = m.delegateForm(editor, input, &detail, width, height)
 		} else {
 			right = m.settingEditor(editor, &detail, width, height)
 		}
@@ -105,7 +143,11 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		}
 		g = p.settingsWindow(bw, 3, room)
 		g.optionLeft = 3
-		right = m.settingEditor(p, &g, inner, height)
+		if delegates && remote.delegate != nil {
+			right = m.delegateForm(p, input, &g, inner, height)
+		} else {
+			right = m.settingEditor(p, &g, inner, height)
+		}
 	}
 	g.settingTabs = tabs
 	// The frame's top border replaces rows[0], so the tabs are its first row.
@@ -166,6 +208,9 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []strin
 		g.optionRight = g.optionLeft + width
 		g.pluginRows = p.options[g.first : g.first+g.rows]
 		rows := m.settingRows(p, *g, width, true)
+		if page.read == proto.MethodDelegatesList {
+			return m.delegateNotes(rows, p.options[p.selected].hint, t.Muted, width, height)
+		}
 		if height >= 7 {
 			rows = append(rows, paint(strings.Repeat("─", width), t.Border))
 		}
@@ -174,11 +219,7 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []strin
 			if inst, ok := o.data.(proto.BackendToolSettings); ok && backendToolsReadOnly(inst) {
 				return m.settingSwitchDetails(rows, o.hint, m.tr("Cannot disable tools", "无法禁用工具"), width, height)
 			}
-			hint := m.tr("Next process start only · not running sessions.", "下次启动会话进程时生效，不影响运行中的会话。")
-			if ansi.StringWidth(hint) > width {
-				hint = m.tr("Next process start only", "下次启动会话进程时生效")
-			}
-			return m.settingSwitchDetails(rows, o.hint, hint, width, height)
+			return m.settingSwitchDetails(rows, o.hint, m.nextProcessHint(width), width, height)
 		}
 		return m.settingSwitchDetails(rows, m.usageScope(o, width), o.hint, width, height)
 	case nil:
@@ -208,6 +249,18 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []strin
 	return rows
 }
 
+func (m *Model) nextProcessHint(width int) string {
+	hint := m.tr("Next process start only · not running sessions.", "下次启动会话进程时生效，不影响运行中的会话。")
+	if ansi.StringWidth(hint) > width {
+		return m.shortProcessHint()
+	}
+	return hint
+}
+
+func (m *Model) shortProcessHint() string {
+	return m.tr("Next process start only", "下次启动会话进程时生效")
+}
+
 func (m *Model) settingsHelp(p *popup, width int) string {
 	const tabKey = "tab"
 	const tabPrefix = tabKey + " · "
@@ -228,7 +281,9 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 			_, instance := o.data.(proto.BackendToolSettings)
 			if page.target != "" || local || instance {
 				action := m.tr(" switch · ", " 切换 · ")
-				if instance {
+				if page.read == proto.MethodDelegatesList && (value == "save" || value == "delete") {
+					action = " " + o.label + " · "
+				} else if instance || page.read == proto.MethodDelegatesList {
 					action = m.tr(" open · ", " 打开 · ")
 				} else if row, ok := o.data.(backendToolRow); ok && row.tool == "" {
 					action = m.tr(" enter name · ", " 输入名称 · ")
@@ -251,6 +306,12 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 		if ansi.StringWidth(tabPrefix+help) > width {
 			return tabKey
 		}
+	}
+	if p.settings.group == "delegates" {
+		if group := m.tr("tab group · ", "tab 分组 · "); ansi.StringWidth(group+help) <= width {
+			return group + help
+		}
+		return tabPrefix + help
 	}
 	groups := m.tr("←→/tab group · ", "←→/tab 分组 · ")
 	if settingDetail(p) {

@@ -63,10 +63,13 @@ const maxPendingUsageSettings = 8
 func (s *Server) requestSettings(p *peer, id uint64, method string, run func() (any, error)) {
 	mu := &s.reloadMu
 	tools := method == proto.MethodBackendTools || method == proto.MethodBackendSetToolDisabled
+	delegates := method == proto.MethodDelegatesList || method == proto.MethodDelegatesUpdate
 	if tools {
 		mu = &s.backendToolsMu
+	} else if delegates {
+		mu = &s.delegatesMu
 	}
-	native := tools || method == proto.MethodUsageSettings || method == proto.MethodUsageSetEnabled || method == proto.MethodUsageSetSource
+	native := delegates || tools || method == proto.MethodUsageSettings || method == proto.MethodUsageSetEnabled || method == proto.MethodUsageSetSource
 	wait := native || method == proto.MethodPluginsList
 	// Register before Close starts waiting. Never wait for the config lock,
 	// filesystem or Lua on the connection's request reader. All peers may

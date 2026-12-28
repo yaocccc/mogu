@@ -32,7 +32,9 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	expectUsageRequest(t, d, "backend.tools", `{}`)
-	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
+	d.on(proto.MethodDelegatesList, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{}}, nil))
+	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
+	expectUsageRequest(t, d, proto.MethodDelegatesList, `{}`)
 	expect(t, d, proto.MethodPluginsList, nil)
 	page, ok := p.stash.(*daemonSettingsPage)
 	require.That(t, ok && page.list == nil && p.options[0].value == "lua/example", "Shift+Tab did not open the catalog")
@@ -53,7 +55,10 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, page.list != nil, "Enter did not open the plugin")
 	press(t, m, key(tea.KeyRight))
-	require.That(t, m.top() == p && p.settings.group == "connection", "right did not switch groups")
+	require.That(t, m.top() == p && p.settings.group == "delegates", "right did not switch groups")
+	expectUsageRequest(t, d, proto.MethodDelegatesList, `{}`)
+	press(t, m, key(tea.KeyRight))
+	require.That(t, m.top() == p && p.settings.group == "connection")
 	noQueuedRequest(t, d)
 }
 
@@ -243,6 +248,7 @@ func TestSettingPluginFailureAndLateReplies(t *testing.T) {
 	// Leave and reopen the very same popup while the first read is pending.
 	old := m.update(key('r'))
 	press(t, m, key(tea.KeyTab))
+	expectUsageRequest(t, d, proto.MethodDelegatesList, `{}`)
 	current := m.update(key(tea.KeyTab, tea.ModShift))
 	drain(t, m, old)
 	expect(t, d, proto.MethodPluginsList, nil)

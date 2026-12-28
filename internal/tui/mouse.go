@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
@@ -321,6 +322,13 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 			return nil
 		}
 		o := g.pluginRows[row]
+		if d.read == proto.MethodDelegatesList && !d.busy && o.value != "" {
+			cmd := m.chooseDelegate(p, d, *g.previewEntry)
+			if d.delegate != nil {
+				p.selectValue(o.value)
+			}
+			return cmd
+		}
 		if d.isPlugins() {
 			return m.togglePluginSwitch(p, d, o)
 		}
@@ -336,8 +344,16 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		if g.optionLines != nil {
 			i = g.optionLines[row]
 		}
-		if i < len(vis) {
-			if g.previewEntry == nil && len(g.pluginRows) > 0 && &p.options[vis[i]] != &g.pluginRows[row] {
+		if a := g.delegateActions; a[0].w > 0 && a[0].y == y-g.y {
+			switch {
+			case a[1].contains(x-g.x, y-g.y):
+				i++
+			case !a[0].contains(x-g.x, y-g.y):
+				return nil
+			}
+		}
+		if i >= 0 && i < len(vis) {
+			if g.previewEntry == nil && len(g.pluginRows) > 0 && &p.options[vis[i]] != &g.pluginRows[i-g.first] {
 				return nil // the plugin editor was rebuilt since this frame
 			}
 			p.moveTo(m, i)

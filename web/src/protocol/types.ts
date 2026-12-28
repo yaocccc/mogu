@@ -13,6 +13,8 @@ import type {
   CommandsResult,
   CompactParams,
   DaemonInfo,
+  DelegateList,
+  DelegatesUpdateParams,
   DialogResponse,
   DirsParams,
   DirsResult,
@@ -115,6 +117,8 @@ interface Calls {
   [Methods.WorktreesList]: [WorktreesListParams, WorktreesListResult]
   [Methods.WorktreesCreate]: [WorktreeCreateParams, Worktree]
   [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
+  [Methods.DelegatesList]: [undefined, DelegateList]
+  [Methods.DelegatesUpdate]: [DelegatesUpdateParams, DelegateList]
   [Methods.BackendTools]: [undefined, BackendTools]
   [Methods.BackendSetToolDisabled]: [BackendSetToolDisabledParams, BackendTools]
   [Methods.UsageSettings]: [undefined, UsageSettings]
@@ -163,6 +167,7 @@ export interface EventPayloads {
   'sessions.live': SessionsLive
   'projects.changed': ProjectsResult
   'usage.changed': UsagePlans
+  'delegates.changed': Record<string, never>
   'backend.toolsChanged': Record<string, never>
   /** Invalidate usage.settings on all authenticated connections. */
   'usage.settingsChanged': Record<string, never>
