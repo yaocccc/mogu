@@ -141,11 +141,21 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 		default:
 			m.notice(m.tr("Session deleted", "已删除会话"))
 		}
+		var cmds []tea.Cmd
+		if r.logicalID != "" && r.deletion != nil && r.deletion.confirmedSubagents() {
+			// Cold tabs may have no handle to receive session.closed.
+			for _, tab := range slices.Clone(m.tabs) {
+				if tab.logicalID == r.logicalID || cmp.Or(tab.delegatedBy, tab.meta().DelegatedBy) == r.logicalID {
+					cmds = append(cmds, m.closedByDaemon(tab))
+				}
+			}
+		}
 		if r.action == actArchivedEdit {
 			delete(m.hidden, r.logicalID)
 			m.historyVersion++
-			return tea.Batch(m.history(), m.refreshResume()), nil
+			cmds = append(cmds, m.history(), m.refreshResume())
 		}
+		return tea.Batch(cmds...), nil
 	case proto.MethodSessionCompact:
 		m.notice(m.tr("Context compacted", "上下文已压缩"))
 	}
@@ -306,7 +316,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.action == actArchivedEdit && r.method == proto.MethodSessionsRestore:
 		m.warn(m.tr("Restore failed: ", "恢复失败：") + line(e.Message))
 		return tea.Batch(m.refreshLater(), m.refreshResume())
-	case r.method == proto.MethodSessionsDelete && (r.action == actArchivedEdit || e.Reason == "subagents_changed" || e.Reason == "confirm_subagents" ||
+	case r.method == proto.MethodSessionsDelete && (r.action == actArchivedEdit || e.Reason == "subagents_changed" ||
 		r.deletion != nil && (r.deletion.deleteAll != "" || r.deletion.confirmedSubagents()) && (e.Code == proto.CodeUnavailable || e.Code == proto.CodeBackend)):
 		return m.permanentDeleteFailed(r, e)
 	case r.method == proto.MethodSessionsDelete && e.Code == proto.CodeUnavailable && e.Reason == "hide_only":
@@ -482,7 +492,7 @@ func (m *Model) permanentDeleteFailed(r request, e *proto.Error) tea.Cmd {
 		return m.confirmArchive(r.logicalID, r.tab, m.tr("A fork or attached thread still references this session. Archive it and keep its native history?", "仍有分支或附属线程引用此会话，无法删除。仅归档会话并保留原生历史？"))
 	case "hide_only":
 		return m.confirmArchive(r.logicalID, r.tab, m.tr("This backend cannot delete threads. Archive the session and keep its native history?", "此后端不支持删除线程。仅归档会话并保留原生历史？"))
-	case "subagents_changed", "confirm_subagents":
+	case "subagents_changed":
 		m.warn(m.tr("The subagents changed. Review the sessions before deleting again.", "子会话已变化，请重新查看后再确认删除。"))
 	case "delete_changed":
 		m.warn(m.tr("Session changed. Review it before deleting again.", "会话已变化，请重新查看后再确认删除。"))

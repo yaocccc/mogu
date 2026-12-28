@@ -3,7 +3,7 @@
 
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 12
+export const PROTOCOL_VERSION = 13
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -171,9 +171,6 @@ export interface Error {
   message: string
   reason?: string
   notDelivered?: boolean
-  deleteSubagents?: string
-  subagentCount?: number
-  subagentWorktreeCount?: number
 }
 
 export interface ReloadResult {
@@ -641,7 +638,6 @@ export interface SessionsDeleteParams {
   file?: string
   deleteAll?: string
   deleteSubagents?: string
-  keepSubagents?: string
   force?: boolean
   removeWorktree?: string
 }

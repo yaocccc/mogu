@@ -308,7 +308,11 @@ it.each([
     remove.click()
     expect(ui.layers).toHaveLength(0)
     document.querySelector<HTMLButtonElement>('[data-testid="menu-archive"]')!.click()
-  } else remove.click()
+  } else {
+    remove.click()
+    expect(env.pending(Methods.SessionsDeletePreview)?.params).toEqual(file ? { file } : { logicalId })
+    await env.reply(Methods.SessionsDeletePreview, {})
+  }
   const tab = env.sessions.openSession({ logicalId, file, cwd: '/p' })!
   const dialog = ui.layers[0].props
   const ordinary = mount(ui.layers[0].component, { props: dialog })
@@ -361,6 +365,8 @@ it('cancels without deleting and only deletes the confirmed worktree on explicit
   async function confirm() {
     await sidebar.get('[data-testid="history-more"]').trigger('click')
     document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!.click()
+    expect(env.pending(Methods.SessionsDeletePreview)?.params).toEqual({ logicalId })
+    await env.reply(Methods.SessionsDeletePreview, {})
     return mountDeleteDialog()
   }
   const first = await confirm()
@@ -409,6 +415,7 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed throu
   env.daemonStore.daemon.live = [live('h', '/log', 'idle', { logicalId, hidden: true, deleteAll: 'members', projectCwd: '/p', cwd: '/tree' })]
   const target = tabTarget(tab, 'A')!
   askDelete(target)
+  await env.reply(Methods.SessionsDeletePreview, {})
   const stale = await mountDeleteDialog()
   await stale.get('input[type="checkbox"]').setValue(true)
   connection.generation++
@@ -417,6 +424,8 @@ it('cancels on daemon change and keeps the archived deleteAll target fixed throu
   expect(env.pending(Methods.SessionsDelete)).toBeUndefined()
   expect(ui.toasts).toHaveLength(0)
   askDelete(target)
+  expect(env.pending(Methods.SessionsDeletePreview)?.params).toEqual({ archivedId: logicalId, deleteAll: 'members' })
+  await env.reply(Methods.SessionsDeletePreview, {})
   const dialog = await mountDeleteDialog()
   expect(dialog.get('label').text()).toBe('删除工作树')
   expect(dialog.text()).toContain('子线程')
@@ -443,6 +452,7 @@ it.each(['hide_only', 'delete_referenced'])('confirms all histories and offers h
   const tab = env.sessions.openSession({ logicalId, file: '', cwd: '/p' })!
   daemon.live = [live('handle', '', 'idle', { logicalId, deleteAll: 'members', projectCwd: '/root' })]
   askDelete(tabTarget(tab, 'A'))
+  await env.reply(Methods.SessionsDeletePreview, {})
   const dialog = await mountDeleteDialog()
   expect(dialog.text()).toContain('all native histories')
   expect(dialog.text()).toContain('subthreads')

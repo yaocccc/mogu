@@ -147,7 +147,7 @@ func (s *Server) resolveDeleteSelector(ctx context.Context, v *proto.SessionsDel
 		return catalog.Session{}, err
 	}
 	if v.ArchivedID != "" && !sess.Hidden {
-		if v.DeleteSubagents != "" || v.KeepSubagents != "" {
+		if v.DeleteSubagents != "" {
 			return catalog.Session{}, subagentsChanged()
 		}
 		return catalog.Session{}, logicalUnavailable("delete_changed")

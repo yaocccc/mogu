@@ -14,8 +14,8 @@
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (设备配对认证)  |
-          | mogu.rpc.v12           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v12           |
+          | mogu.rpc.v13           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v13           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@
         +---------------+         +-------------------------------+
 ```
 
-- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v12 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
+- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v13 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
 - **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token` 与 `paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。在 Linux 上，每个 Pi 会话写者拥有独立的 child subreaper（通过 `/proc/self/exe` 启动），确保脱离进程组的子工具全部回收后才允许写者交接；无会话探测则直接执行。
 - **同级后端设计。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
 
@@ -40,8 +40,8 @@
 
 | 传输方式 | 端点与子协议 | 认证与安全不变量 |
 | --- | --- | --- |
-| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v12` | 本机 TUI 使用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v12`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
+| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v13` | 本机 TUI 使用主 token 认证，无需配对。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v13`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
 
 | 归属方 | 状态与职责 |
 | --- | --- |
@@ -141,6 +141,8 @@ Mogu 将三种寿命不同的对象严格拆开：
 ### 子会话归属
 
 创建时把直属关系（`delegatedBy`）与分叉来源（`parentLogicalId`）分开记录。daemon 按写者授权确定调用方，按持久归属校验角色和目标，不信任工具参数声明的身份。只允许一层父子关系，不允许脱离。派发与回传复用现有会话、路由和投递账本，不新增公开 RPC 或任务队列。账本区分父会话派发与用户输入；结果摘要通过键控摘要匹配原生历史，不把回复正文写入索引。
+
+普通 `sessions.list` 查询在分页前排除直属子会话。客户端用 `sessions.live` 聚合父行的子任务状态，打开摘要时再按 `delegatedBy` 分页读取目录和已知派发终态。无需打开子会话或读取原生历史。父会话永久删除时必须确认整组，按[删除协议](protocol.zh-CN.md#改名删除与隐藏)先检查再执行。
 
 [子会话设置](protocol.zh-CN.md#子会话设置)只管理 `delegates`。写盘成功后 daemon 发布新快照；每个写者启动时固定一份，用于生成 `create_subagent` 的参数说明和处理后续调用。编辑或删除配置不会改变已授权写者的派发目标。
 

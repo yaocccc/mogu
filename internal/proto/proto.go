@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 12
+	Version       = 13
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v12"
+	RPCSubprotocol = "mogu.rpc.v13"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -77,10 +77,6 @@ type Error struct {
 	Reason string `json:"reason,omitempty"`
 	// For session.submit, true only when the input was refused before dispatch.
 	NotDelivered bool `json:"notDelivered,omitempty"`
-	// Confirmation for permanent deletion of direct delegated sessions.
-	DeleteSubagents       string `json:"deleteSubagents,omitempty"`
-	SubagentCount         int    `json:"subagentCount,omitempty"`
-	SubagentWorktreeCount int    `json:"subagentWorktreeCount,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -887,8 +883,6 @@ type SessionsDeleteParams struct {
 	DeleteAll string `json:"deleteAll,omitempty"`
 	// Confirms direct child histories and the exclusive worktrees in the selection.
 	DeleteSubagents string `json:"deleteSubagents,omitempty"`
-	// Echo the same group token here instead to delete only the parent.
-	KeepSubagents string `json:"keepSubagents,omitempty"`
 	// Force cannot bypass idle checks and is invalid with ArchivedID.
 	Force bool `json:"force,omitempty"`
 	// RemoveWorktree echoes the associated cwd explicitly confirmed by the user.

@@ -26,9 +26,10 @@ func TestDeleteSingleDialog(t *testing.T) {
 	require.That(t, preview == (proto.SessionsDeleteParams{LogicalID: "id"}), preview)
 	view := screen(m)
 	checks := strings.Index(view, "[ ] 删除工作树")
-	children := strings.Index(view, "[x] 删除所有子会话")
+	children := strings.Index(view, "同时删除 2 个子会话")
 	actions := strings.Index(view, "› 取消")
-	require.That(t, len(m.modals) == 1 && checks >= 0 && checks < children && children < actions, view)
+	require.That(t, len(m.modals) == 1 && children >= 0 && children < checks && checks < actions, view)
+	mustNotContain(t, m, "删除所有子会话", "保留子会话")
 	require.That(t, strings.Contains(strings.Split(view[actions:], "\n")[0], "删除"), view)
 	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
@@ -47,7 +48,7 @@ func TestDeletePreviewCancelledOrStale(t *testing.T) {
 	noQueuedRequest(t, d)
 
 	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
-		Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 1, DeleteSubagents: "changed",
+		Code: proto.CodeConflict, Reason: "subagents_changed",
 	}))
 	openDelete(t, m, d, tg)
 	press(t, m, key('y'))
@@ -63,6 +64,20 @@ func TestDeletePreviewFailureDoesNotSendDelete(t *testing.T) {
 	openDelete(t, m, d, target{file: "/session"})
 	require.That(t, m.top() == nil && strings.Contains(m.toast.text, "无法预览删除选项"), m.toast)
 	noQueuedRequest(t, d)
+}
+
+func TestDeletePreviewInvalidScope(t *testing.T) {
+	m, d := modelFixture(t)
+	for _, group := range []proto.SessionsDeletePreviewResult{
+		{DeleteSubagents: "group"},
+		{SubagentCount: 1},
+		{DeleteSubagents: "group", SubagentCount: 1, SubagentWorktreeCount: 2},
+	} {
+		d.on(proto.MethodSessionsDeletePreview, fixedReply(group, nil))
+		openDelete(t, m, d, target{file: "/session"})
+		require.That(t, m.top() == nil && strings.Contains(m.toast.text, "无法核实删除范围"), group, m.toast)
+		noQueuedRequest(t, d)
+	}
 }
 
 func TestDeleteImmediate(t *testing.T) {
@@ -97,7 +112,7 @@ func TestDeleteSubagentsConfirmation(t *testing.T) {
 	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 2, DeleteSubagents: "group"}, nil))
 	// A conflict even after confirmation must refresh the list, not prompt twice.
 	d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{
-		Code: proto.CodeConflict, Reason: "confirm_subagents", SubagentCount: 2, DeleteSubagents: "group",
+		Code: proto.CodeConflict, Reason: "subagents_changed",
 	}))
 	for _, confirm := range []bool{false, true} {
 		got := openDelete(t, m, d, tg)
@@ -110,10 +125,10 @@ func TestDeleteSubagentsConfirmation(t *testing.T) {
 			noQueuedRequest(t, d)
 			continue
 		}
-		press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '))
-		mustContain(t, m, "[x] 删除工作树")
+		press(t, m, key(tea.KeyUp), key(' '))
+		mustContain(t, m, "[x] 删除工作树", "同时删除 2 个子会话")
 		press(t, m, key(' '))
-		mustContain(t, m, "[x] 删除所有子会话", "[ ] 删除工作树")
+		mustContain(t, m, "[ ] 删除工作树", "同时删除 2 个子会话")
 		require.That(t, m.top().warning == "", "history deletion must not warn about checkout removal")
 		press(t, m, key('y'))
 		want.DeleteSubagents = "group"
@@ -121,6 +136,26 @@ func TestDeleteSubagentsConfirmation(t *testing.T) {
 		require.That(t, got == want && m.top() == nil, got, "must not confirm twice")
 		wantRefresh(t, d)
 	}
+}
+
+func TestDeleteGroupClosesColdTabs(t *testing.T) {
+	m, d := modelFixture(t)
+	// No live handle to send session.closed after a reconnect.
+	parent, child, draft := m.addTab("/repo"), m.addTab("/repo"), m.addTab("/repo")
+	parent.logicalID, child.logicalID, draft.logicalID = "parent", "child", "draft"
+	child.delegatedBy, draft.snapshot.Meta.DelegatedBy = "parent", "parent"
+	draft.editor.SetValue("keep this input")
+	fork, other := m.addTab("/repo"), m.addTab("/repo")
+	fork.logicalID, other.logicalID, other.delegatedBy = "fork", "other", "elsewhere"
+	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 2, DeleteSubagents: "group"}, nil))
+	openDelete(t, m, d, target{logicalID: parent.logicalID, file: "/session"})
+	mustContain(t, m, "同时删除 2 个子会话")
+	press(t, m, key('y'))
+	got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
+	require.That(t, got.DeleteSubagents == "group")
+	require.That(t, m.byLogical("parent") == nil && m.byLogical("child") == nil && m.byLogical("draft") == nil, "stale group tab")
+	require.That(t, m.byLogical("fork") == fork && m.byLogical("other") == other, "unrelated tab closed")
+	require.That(t, m.byID(draft.id) == draft && !draft.isChild() && draft.editor.Value() == "keep this input", "draft not preserved")
 }
 
 func TestDeleteDelegatedSessionKeepsInheritedWorktree(t *testing.T) {
@@ -146,10 +181,10 @@ func TestDeleteParentWorktreeRequiresVisibleWarning(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 48, Height: 15})
 	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 2, DeleteSubagents: "group"}, nil))
 	openDelete(t, m, d, target{logicalID: "a", title: strings.Repeat("long title ", 12), file: "/session", worktree: "/tree"})
-	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '))
+	press(t, m, key(tea.KeyUp), key(' '))
 	mustContain(t, m, "Shift+↑↓")
 	p := m.top()
-	require.That(t, !p.messageEnd && len(p.options) == 4)
+	require.That(t, !p.messageEnd && len(p.options) == 3)
 	press(t, m, key(tea.KeyRight), key(tea.KeyEnter), key('y'))
 	g := m.lay.popup
 	drain(t, m, m.popupClick(p, g, g.x+g.actionButtons[1].x, g.y+g.actionButtons[1].y))
@@ -172,15 +207,12 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 		d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 3, SubagentWorktreeCount: 2, DeleteSubagents: "group"}, nil))
 		want := openDelete(t, m, d, target{logicalID: "a", file: "/session", worktree: parent})
 		if parent != "" {
-			press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '), key(tea.KeyLeft))
+			press(t, m, key(tea.KeyUp), key(' '), key(tea.KeyLeft))
 			want.RemoveWorktree = parent
 		}
 		mustContain(t, m, "› Cancel", "3 subagents", "2 subagent worktrees", "Uncommitted", "untracked files", "branches")
-		p := m.top()
-		press(t, m, key(tea.KeyUp), key(' '))
-		mustNotContain(t, m, "2 subagent worktrees")
-		require.That(t, (p.warning != "") == (parent != ""), p.warning)
-		press(t, m, key(' '))
+		require.That(t, m.top().warning != "", "missing subagent worktree warning")
+		mustNotContain(t, m, "Keep subagent", "Delete all subagents")
 		m.update(tea.WindowSizeMsg{Width: 40, Height: 6})
 		screen(m)
 		press(t, m, key('y'))
@@ -201,8 +233,8 @@ func TestDeleteCheckboxStale(t *testing.T) {
 	d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 1, SubagentWorktreeCount: 1, DeleteSubagents: "group"}, nil))
 	openDelete(t, m, d, target{file: "/session"})
 	mustContain(t, m, "1 个子会话工作树", "未提交", "未跟踪", "保留 Git 分支")
-	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
-	mustContain(t, m, "[ ] 删除所有子会话", "保留子会话历史")
+	require.That(t, len(m.top().options) == 2, "expected only cancel and delete")
+	mustNotContain(t, m, "保留子会话历史")
 	m.generation++
 	press(t, m, key('y'))
 	require.That(t, m.top() == nil)
@@ -216,14 +248,12 @@ func TestDeleteCheckboxSelection(t *testing.T) {
 		d.on(proto.MethodSessionsDeletePreview, fixedReply(proto.SessionsDeletePreviewResult{SubagentCount: 2, DeleteSubagents: "group"}, nil))
 		want := openDelete(t, m, d, tg)
 		if initial != "" {
-			press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(' '), key(tea.KeyLeft))
+			press(t, m, key(tea.KeyUp), key(' '), key(tea.KeyLeft))
 		}
-		mustContain(t, m, "[x] 删除所有子会话", "Space", "2 个子会话")
-		press(t, m, key(tea.KeyUp), key(' '))
-		mustContain(t, m, "[ ] 删除所有子会话", "保留子会话历史")
+		mustContain(t, m, "Space", "同时删除 2 个子会话")
 		g := m.lay.popup
 		drain(t, m, m.popupClick(m.top(), g, g.x+2, g.y+g.optionY))
-		want.KeepSubagents = "group"
+		want.DeleteSubagents = "group"
 		if initial == "" {
 			want.RemoveWorktree = tg.worktree
 			mustContain(t, m, "[x] 删除工作树", "未跟踪文件")

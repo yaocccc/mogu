@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 12）：**
+**首次接入（协议 13）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 12 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 13 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 12)
+mogud 0.2.1 on myhost (protocol 13)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 12)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":12,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":13,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -65,9 +65,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 12`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v12`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 13`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v13`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v12`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v13`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备）**
 
@@ -107,7 +107,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":12,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":13,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `12`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `13`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 12 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
+协议 13 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -168,13 +168,13 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 删除前，daemon 核对会话归属和未决操作。若持有目标会话的写者，必须先确认其空闲并正常释放。没有驻留写者时，Antigravity CLI 由原生命令决定能否清理，daemon 不另查原生空闲标记。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
-**直属子会话。** 无论如何寻址，若所选会话有直属子会话（按 `delegatedBy`，不含通过 `parentLogicalId` 关联的分叉），未携带确认值的 `sessions.delete` 请求会被拒绝，返回 `conflict`、`reason:"confirm_subagents"`、`error.subagentCount` 和不透明的 `error.deleteSubagents`。展示数量并让用户选择是否删除所有子会话（默认勾选，含已归档子会话及原生子线程）。若 `error.subagentWorktreeCount` 为正，展示此选项包含的独占工作树数量，并提示未提交的改动与未跟踪文件会丢失。确认值同时绑定成员集合与已核实的工作树身份。确认后保留原寻址方式和 `deleteAll`，将返回值填入且只填入一项：`deleteSubagents` 一并删除，或 `keepSubagents` 仅删除父会话、保留子会话及其工作树。批量清空归档时不得自动代为确认。遇到 `subagents_changed` 应刷新并重新确认。
+**直属子会话。** 永久删除父会话时必定删除全部直属子会话（按 `delegatedBy`，包括已归档的会话和原生子线程，不含 `parentLogicalId` 分叉）。确认前用与 `sessions.delete` 相同的寻址参数（`file`、`logicalId` 或 `archivedId`）和 `deleteAll` 调用只读的 `sessions.deletePreview`。无子会话时返回 `{}`，否则返回 `deleteSubagents`、`subagentCount` 和可选的 `subagentWorktreeCount`。
 
-若要在弹出单一确认对话框前预先查询上述直属子会话组，可调用只读的 `sessions.deletePreview`，传入与 `sessions.delete` 相同的寻址参数（`file`、`logicalId` 或 `archivedId`）及 `deleteAll`。该请求绝不删除会话、关闭写者或移除工作树；无直属子会话时返回 `{}`，有直属子会话时返回 `deleteSubagents`、`subagentCount` 和可选的 `subagentWorktreeCount`。TUI 仅在用户确认后才将返回的确认值用于 `sessions.delete`。若空预览后新增了直属子会话，`sessions.delete` 仍会以 `conflict`（`reason:"confirm_subagents"`）安全拒绝。
+在一次永久删除确认中说明子会话和独占工作树数量，警告未提交的修改和未跟踪的文件会丢失。确认后保持寻址方式和 `deleteAll` 不变，原样回传 `deleteSubagents`。它绑定成员集合与已核实的工作树身份。缺失或不匹配（含空预览后新增子会话）时返回 `conflict`（`reason:"subagents_changed"`），须刷新并重新确认。批量清空归档不得自动代为确认。
 
-仅删除父会话时不对保留的子会话执行删除预检。选择一并删除时，daemon 先检查整组会话的写者是否忙碌、是否有未决操作、是否允许删除，再先删子会话，最后删父会话。这不是原子操作：遇到 `delete_partial` 或 `delete_unknown` 要停止并核对剩余历史，不得自动重试。
+daemon 先检查整组会话的写者是否忙碌、是否有未决操作、是否允许删除，再先删子会话，最后删父会话。这不是原子操作：遇到 `delete_partial` 或 `delete_unknown` 要停止并核对剩余历史，不得自动重试。
 
-单条 `sessions.delete`（含 `archivedId`）可选传 `removeWorktree`：仅在用户明确确认后，原样回传所选会话的 `cwd`，不得使用当前标签页的目录或用于批量清空。「删除工作树」默认不勾选，可独立于「删除所有子会话」调整。单独删除子会话时不提供此选项。只有 `deleteSubagents` 才授权移除经核实为派发创建的独占工作树，不包括与父会话共享的目录。
+单条 `sessions.delete`（含 `archivedId`）可选传 `removeWorktree`：仅在用户明确确认后，原样回传所选会话的 `cwd`，不得使用当前标签页的目录或用于批量清空。「删除工作树」只控制父会话自己的工作树，默认不勾选。单独删除子会话时不提供此选项。只有 `deleteSubagents` 才授权移除经核实为派发创建的独占工作树，不包括与父会话共享的目录。
 
 仅当原生历史确实删除且会话删除完整成功后，daemon 才按索引中的 `projectCwd` 和 `cwd` 核验路径与 Git 关联，排除主工作树，并执行 `git worktree remove --force`。先复核子工作树，再复核父工作树；跳过共享或无法核实的目录。不检查本地改动，不删除分支。未涉及任何工作树清理时成功返回 `{}`。若 `subagentWorktreesIncomplete` 为真，需提示用户部分已确认的子工作树无法确认移除结果。仅在请求了 `removeWorktree` 时读取 `worktreeRemoved`，结果为 `{"worktreeRemoved":true}` 或 `{"worktreeRemoved":false}`。后者表示会话已删除，但工作树移除跳过或失败（包括仅确认历史缺失），不要重试删除会话。
 
@@ -679,14 +679,14 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `12` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `13` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
 | [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`lastDispatch`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
-| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`keepSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
+| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |

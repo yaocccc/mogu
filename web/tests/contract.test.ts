@@ -45,11 +45,16 @@ describe('wire contract with the Go definitions', () => {
     expect(wire.NoticeCodes).toEqual(goConsts(go, 'Notice'))
   })
 
-  it('removes dashboard subscriptions from RPC v12', () => {
+  it('removes dashboard subscriptions from RPC', () => {
     expect(Object.values(wire.Methods)).not.toContain('dashboard.subscribe')
     expect(Object.values(wire.Methods)).not.toContain('dashboard.unsubscribe')
     expect(Object.values(wire.Events)).not.toContain('dashboard.changed')
-    expect(wire.PROTOCOL_VERSION).toBe(12)
+  })
+
+  it('requires the preview receipt for grouped deletion in RPC v13', () => {
+    expect(wire.PROTOCOL_VERSION).toBe(13)
+    expectTypeOf<wire.SessionsDeleteParams['deleteSubagents']>().toEqualTypeOf<string | undefined>()
+    expectTypeOf<Extract<keyof wire.SessionsDeleteParams, 'keepSubagents'>>().toEqualTypeOf<never>()
   })
 
   it('excludes daemon input queues', () => {

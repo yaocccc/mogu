@@ -14,8 +14,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (device auth)  |
-          | mogu.rpc.v12           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v12           |
+          | mogu.rpc.v13           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v13           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
         +---------------+         +-------------------------------+
 ```
 
-- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v12 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
+- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v13 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
 - **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`, and credentials or auth hashes never enter logs or errors. On Linux, each Pi session writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
 - **Peer backends.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
 
@@ -40,8 +40,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 
 | Transport | Endpoint & subprotocol | Authentication & invariants |
 | --- | --- | --- |
-| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v12` | Master token for local TUI; no pairing required. |
-| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v12`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
+| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v13` | Master token for local TUI; no pairing required. |
+| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v13`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
 
 | Owner | State and responsibilities |
 | --- | --- |
@@ -141,6 +141,8 @@ All three native backends share the questionnaire state machine in `internal/dae
 ### Subagent ownership
 
 Creation records the direct owner (`delegatedBy`) separately from fork ancestry (`parentLogicalId`). The daemon identifies the caller from the writer grant and checks role and target against durable ownership, not identity claims in tool arguments. Only one level is allowed, with no detachment. Dispatch and replies reuse sessions, routes and the delivery ledger, with no new public RPC or task queue. The ledger distinguishes parent dispatches from user input; a keyed digest matches summaries against native history without storing reply text in the index.
+
+Regular `sessions.list` queries exclude direct children before pagination. Clients use `sessions.live` to show child activity on the parent row. Opening the summary pages through the catalog and known dispatch outcomes by `delegatedBy`, without opening child sessions or reading native history. Permanently deleting a parent requires group confirmation and preflight under the [deletion protocol](protocol.md#renaming-deleting-and-hiding-sessions).
 
 [Subagent settings](protocol.md#subagent-settings) manage only `delegates`. After a successful file write the daemon publishes a new snapshot. Each writer captures one snapshot at startup for both the `create_subagent` schema and subsequent calls. Editing or deleting a profile cannot redirect an existing writer’s dispatch.
 

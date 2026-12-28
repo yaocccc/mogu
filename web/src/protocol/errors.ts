@@ -32,9 +32,6 @@ export class MoguError extends Error {
   readonly reason: string
   readonly local: boolean
   readonly notDelivered: boolean
-  readonly deleteSubagents?: string
-  readonly subagentCount?: number
-  readonly subagentWorktreeCount?: number
 
   constructor(code: string, message: string, opts: Omit<WireError, 'code' | 'message'> & { local?: boolean } = {}) {
     super(message)
@@ -43,15 +40,11 @@ export class MoguError extends Error {
     this.reason = opts.reason ?? ''
     this.local = opts.local ?? false
     this.notDelivered = opts.notDelivered === true
-    this.deleteSubagents = opts.deleteSubagents
-    this.subagentCount = opts.subagentCount
-    this.subagentWorktreeCount = opts.subagentWorktreeCount
   }
 
   static fromWire(e: WireError): MoguError {
     return new MoguError(String(e.code ?? Codes.Internal), String(e.message ?? ''), {
-      reason: e.reason, notDelivered: e.notDelivered, deleteSubagents: e.deleteSubagents, subagentCount: e.subagentCount,
-      subagentWorktreeCount: e.subagentWorktreeCount,
+      reason: e.reason, notDelivered: e.notDelivered,
     })
   }
 }
