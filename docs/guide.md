@@ -84,7 +84,7 @@ Each daemon’s New session draft stays in client memory only and is cleared on 
 
 If session creation fails or the connection drops during creation, the client keeps the text and images with the original project and worktree. It never resends them automatically. Use **Unsent draft** in the Web sidebar to reopen or discard a draft kept separate from New session.
 
-**Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu does not merge changes for you. When deleting a session, check which [subagent worktrees](#subagents) are selected for removal. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
+**Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu does not merge changes for you. When deleting a session, check which [subagent worktrees](#subagents) will be removed. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
 
 **TUI session title bar.** The right side shows the context percentage, the Git branch with nonzero `+add-del` counts, and the summary button. If the percentage is unknown, it shows **Context** instead. Click for details. Line counts include staged and unstaged text changes, excluding untracked files, binary files, and submodules. Conflicts or incomplete diffs hide the counts.
 
@@ -117,15 +117,20 @@ Forking is available on backends that support it (Pi and Codex; unsupported on A
 
 ## Subagents
 
-With [subagent profiles](configuration.md#subagent-profiles), Pi and Codex parents can delegate to Pi, Codex or Antigravity CLI. Each subagent has its own model, context and native history. Open it to chat directly. Both sidebars indent direct subagents one level when their parent is visible. Ordinary forks stay aligned with top-level sessions. Subagents cannot detach, delegate further or message siblings.
+With [subagent profiles](configuration.md#subagent-profiles), Pi and Codex parents can delegate to Pi, Codex or Antigravity CLI. You normally chat only with the parent. Each subagent keeps its own model, context and native history. It cannot detach, delegate further or message siblings.
+
+- **Track work.** The sidebar lists the parent, not individual subagents. Ordinary forks still have their own rows. A pending approval or question takes priority over running work. Choose **Answer subtask** on the Web or select the parent row and press `→` in the TUI to open the waiting subagent. You answer the original request there. Child activity does not change what the parent’s input or stop control does.
+- **Inspect a subagent.** Open the parent’s summary in the title bar (`/summary` in the TUI). **Subtasks** lists direct children, including archived ones, without a plugin. The section is absent when empty. Live activity takes priority over the last known dispatch result; idle alone does not mean success. Select a task to open its conversation and send a message directly. Returning to the parent preserves its draft and reading position. In the TUI summary, use `Alt+↑` / `Alt+↓` to select a task and `Alt+Enter` to open it. In a child, click **← Parent** or press `Alt+↑` to go back.
 
 In Web or TUI, open **Settings → Subagents** (`/setting delegates`) and choose **Add profile**. Enter a name such as `review`, describe when to use it, choose an available backend and model, and optionally set a thinking level. Saving updates the current daemon without starting a task. Open a new Pi or Codex session and try “Ask the `review` subagent to review my changes.”
 
 - **Create:** The parent supplies a short, task-specific session name in `title`. You can rename it in Mogu; native title changes do not override it. `create_subagent(profile, title, prompt, worktree?)` starts the first turn asynchronously and returns `logicalId`, `operationId` and delivery state, not the finished answer. Subagents share the parent’s working directory by default. Set `worktree: true` for a separate Git worktree.
-- **Deleting the parent:** **Delete all subagents** is checked by default. The TUI shows the options and confirmation in one dialog; on the Web, review the options in the second dialog. Confirming deletes direct subagents’ histories (including archived sessions and native subthreads) and the exclusive worktrees counted in the dialog. **Uncommitted changes and untracked files in these worktrees are lost.** Uncheck it to keep both the subagents and their worktrees. The parent’s worktree has its own checkbox. Ordinary forks are unaffected. Archiving the parent does not delete subagents.
+- **Deleting the parent:** Check the counts of direct subagents and exclusive worktrees in the single confirmation. Permanent deletion includes all direct subagents’ histories (including archived sessions and native subthreads) and the listed exclusive worktrees. **Uncommitted changes and untracked files in those worktrees will be lost.** The parent’s own worktree is a separate, unchecked option. Shared directories and ordinary forks are not removed. If the group changes, review it again. Archiving the parent keeps its children; clearing the archive cannot authorize group deletion.
 - **Resume:** `list_subagents()` returns all direct children, including archived and finished ones, with ID, title, model, directory, runtime status, latest dispatch state and any available summary. After context compaction or restart, use this list to continue an existing session. Reuse keeps the session’s current model, including changes made by the user.
 - **Message:** The parent calls `send_message(to, message)` with a child's ID. Pi and Codex children can proactively report to their parent with `send_message(message)`. Antigravity CLI children do not get this tool, but their final results still reach the parent automatically. Messages start a turn when idle or steer the current turn when supported. A busy Antigravity CLI child returns `writer_busy` without starting a second request. You can reuse it when idle. A child also gets `writer_busy` if its parent is still accepting a previous report or running a turn started by one. Automatic results still wait their turn.
 - **Interrupt:** `interrupt_subagent(logicalId, operationId)` stops only the matching current dispatch. Use the `operationId` from the turn’s initial dispatch, not a later message injected into that turn. The session survives, and a stale ID cannot stop a later user turn.
+
+In the parent chat, Mogu hides successful delegation tool calls, internal messages and automatic reports, not your messages, assistant replies or errors. The parent receives results automatically and can summarize them together. Subagents should report early only for blockers, scope conflicts, decisions or important findings.
 
 Child messages and dispatch completion or failure notify the parent automatically and can wake it without polling. Notifications are not new dispatches. A user stop suppresses late wakeups from prior work. Wakeups are not guaranteed across crashes. If delivery is uncertain, check the receipt by `operationId` rather than resending.
 
@@ -184,7 +189,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/new` | Open the new-session draft |
 | `/worktree` | Choose or create a Git worktree for a new session |
 | `/project` | Choose, add, pin, rename, or delete projects |
-| `/summary` | Show read-only plugin summaries for the current session |
+| `/summary` | View subtasks and read-only plugin summaries for this session |
 | `/resume` | Browse, search, restore, and resume sessions (see pagination and loading notes below) |
 | `/model` | Open the model picker (model, thinking, Fastmode) |
 | `/name [name]` | Rename the current session (prompts if omitted) |

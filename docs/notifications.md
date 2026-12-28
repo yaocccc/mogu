@@ -131,7 +131,7 @@ Ignore unknown fields and event types; they can be added without bumping `versio
 
 | Event | When |
 |---|---|
-| `turn.completed` | The main session's turn finished and the result is confirmed. |
+| `turn.completed` | A turn finished with a confirmed result, except for a successful delegated turn. |
 | `turn.failed` | The backend confirmed the main session's turn failed. |
 | `turn.cancelled` | The user aborted the turn. |
 | `input.required` | The agent is waiting for text entry or a selection. |
@@ -140,6 +140,7 @@ Ignore unknown fields and event types; they can be added without bumping `versio
 Rules:
 
 - A turn event fires once after the whole turn settles. Individual tool calls, internal model steps, automatic retries and mid-run input never fire on their own. Worker subtasks belong to the main agent's turn and do not notify separately.
+- A successful subagent dispatch reports to its parent instead of sending a second `turn.completed` notification. Approvals, questions, failures and cancellations still produce events. A turn you start directly in the subagent follows the usual notification rules.
 - When the result cannot be confirmed (for example, the backend exits abnormally), no turn-end event fires.
 - `input.required` and `approval.required` fire once per request that needs a manual answer. Approvals handled automatically under [directory or global trust](protocol.md#5-answer-dialogs), settings dialogs and internal UI interactions do not fire. Multiple clients, reconnects and reopening a session do not repeat events.
 
