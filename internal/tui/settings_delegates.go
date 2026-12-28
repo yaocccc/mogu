@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,7 +19,8 @@ var delegateName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 type delegateDraft struct {
 	before *proto.DelegateProfile
 	after  proto.DelegateProfile
-	routes []proto.ModelRoute
+	routes []*proto.ModelRoute
+	byName map[[2]string]*proto.ModelRoute // backend + spelling; nil for ambiguous or unavailable
 	cwd    string
 	host   string
 	status string
@@ -31,18 +33,40 @@ func delegateModel(r proto.ModelRoute) string {
 	return r.Provider + "/" + r.Model
 }
 
-func (e *delegateDraft) route() (proto.ModelRoute, bool) {
-	var match proto.ModelRoute
-	for _, r := range e.routes {
-		if r.BackendID != e.after.Backend || (r.Model != e.after.Model && delegateModel(r) != e.after.Model) {
+// Like delegateRoute, count both spellings, even for unavailable routes.
+// Picker identity is the row in this preview, not a joined provider/model.
+func (e *delegateDraft) setRoutes(rows []proto.ModelRoute) {
+	e.routes = nil
+	e.byName = make(map[[2]string]*proto.ModelRoute)
+	for i := range rows {
+		r := &rows[i]
+		if r.BackendID == "" || r.Model == "" {
 			continue
 		}
-		if match.Model != "" {
-			return proto.ModelRoute{}, false // a bare model must identify one provider
+		if r.Available {
+			e.routes = append(e.routes, r)
 		}
-		match = r
+		add := func(model string) {
+			key := [2]string{r.BackendID, model}
+			if _, exists := e.byName[key]; exists || !r.Available {
+				e.byName[key] = nil
+			} else {
+				e.byName[key] = r
+			}
+		}
+		add(r.Model)
+		if r.Provider != "" {
+			add(delegateModel(*r))
+		}
 	}
-	return match, match.Model != ""
+}
+
+func (e *delegateDraft) route() (proto.ModelRoute, bool) {
+	r := e.byName[[2]string{e.after.Backend, e.after.Model}]
+	if r == nil {
+		return proto.ModelRoute{}, false
+	}
+	return *r, true
 }
 
 // Model discovery belongs to the draft, not the settings write slot. A slow
@@ -67,9 +91,7 @@ func (m *Model) delegatePreview(e *delegateDraft, msg client.Message) {
 	if msg.Error != nil || err != nil {
 		e.status = m.tr("Model list failed · select Model to retry", "模型加载失败 · 选择模型重试")
 	} else {
-		e.routes = slices.DeleteFunc(v.Routes, func(r proto.ModelRoute) bool {
-			return !r.Available || r.BackendID == "" || r.Model == ""
-		})
+		e.setRoutes(v.Routes)
 		if len(e.routes) == 0 {
 			e.status = m.tr("mogud doctor · no models · select Model to retry", "mogud doctor · 无可用模型 · 选择模型重试")
 		}
@@ -256,42 +278,67 @@ func (m *Model) chooseDelegate(p *popup, d *daemonSettingsPage, o option) tea.Cm
 func (m *Model) delegateChoices(p *popup, d *daemonSettingsPage, field option) {
 	e := d.delegate
 	v := &e.after
-	r, _ := e.route()
+	current := e.byName[[2]string{v.Backend, v.Model}]
 	picker := newPopup(kindList, field.label)
 	if field.value == "model" {
 		picker.hasEdit, picker.filter = true, true
 		picker.edit.Area.Placeholder = m.tr("Filter by backend or model…", "筛选后端或模型…")
+		labels := make(map[string]bool, len(e.routes))
 		for _, route := range e.routes {
-			if route.BackendID == r.BackendID && delegateModel(route) == delegateModel(r) {
+			if route == current {
 				picker.selected = len(picker.options)
 			}
-			name := backendName(route)
+			name := backendName(*route)
 			if name == line(route.BackendID) {
 				name = ""
 			}
-			picker.options = append(picker.options, option{label: line(route.BackendID + " · " + delegateModel(route)), detail: name, data: route})
+			model := delegateModel(*route)
+			label := line(route.BackendID + " · " + model)
+			if e.byName[[2]string{route.BackendID, model}] != route {
+				model = route.Model
+			}
+			if b := e.before; b != nil && e.byName[[2]string{b.Backend, b.Model}] == route {
+				model = b.Model
+			}
+			labels[label] = true
+			picker.options = append(picker.options, option{
+				label: label, detail: name, data: route, value: model,
+				disabled: e.byName[[2]string{route.BackendID, model}] != route,
+			})
 		}
-		picker.move = func(_ *Model, p *popup) {
+		// IDs may contain any separator. Check the displayed text, not just the raw IDs.
+		if len(labels) != len(e.routes) {
+			for i, r := range e.routes {
+				label := fmt.Sprintf("%d. %s · %s", i+1, r.BackendID, r.Model)
+				if r.Provider != "" {
+					label += " (" + r.Provider + ")"
+				}
+				picker.options[i].label = line(label)
+			}
+		}
+		picker.move = func(m *Model, p *popup) {
 			o, _ := p.chosen()
 			p.message = o.label // wrap the selected route above the clipped rows
+			if o.disabled {
+				p.message += "\n" + m.tr("Ambiguous ID · choose another model", "标识不唯一 · 请选择其他模型")
+			}
 		}
 		picker.move(m, picker)
 	} else {
 		picker.options = []option{{label: m.tr("Default", "默认")}}
-		for _, level := range r.Thinking {
-			picker.options = append(picker.options, option{label: line(level), value: level})
+		if current != nil {
+			for _, level := range current.Thinking {
+				picker.options = append(picker.options, option{label: line(level), value: level})
+			}
 		}
 		picker.selectValue(v.Thinking)
 	}
 	picker.choose = func(m *Model, o option) tea.Cmd {
-		if route, ok := o.data.(proto.ModelRoute); ok {
-			if !slices.Contains(route.Thinking, v.Thinking) {
+		if route, ok := o.data.(*proto.ModelRoute); ok {
+			if route != current && !slices.Contains(route.Thinking, v.Thinking) {
 				v.Thinking = ""
 			}
-			v.Backend, v.Model = route.BackendID, delegateModel(route)
-			if _, ok := e.route(); !ok { // provider/model can itself be a bare model ID
-				v.Model = route.Model
-			}
+			v.Backend, v.Model = route.BackendID, o.value
 		} else {
 			v.Thinking = o.value
 		}

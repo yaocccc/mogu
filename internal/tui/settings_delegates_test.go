@@ -432,6 +432,8 @@ func TestSettingDelegateRenameDelete(t *testing.T) {
 	m.top().edit.SetValue("new")
 	press(t, m, enter)
 	p := m.top()
+	p.selectValue("model")
+	press(t, m, enter, enter)
 	p.selectValue("thinking")
 	press(t, m, enter)
 	require.That(t, m.top() != p && m.top().selected == 1, "bare model did not match the route")
@@ -487,6 +489,71 @@ func TestSettingDelegateNarrowPicker(t *testing.T) {
 		require.That(t, strings.Contains(strings.Join(rows, "\n"), suffix), suffix, rows)
 		press(t, m, key(tea.KeyDown))
 	}
+}
+
+func TestSettingDelegateSlashCollision(t *testing.T) {
+	v := proto.DelegateProfile{Name: "check", Backend: "local", Model: "b/c", Thinking: "high", Description: "Review"}
+	m, d := delegateFixture(t, v)
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{RouteID: "first", BackendID: "local", Provider: "a", Model: "b/c", Thinking: []string{"high"}, Available: true},
+		{RouteID: "second", BackendID: "local", Provider: "a/b", Model: "c", Thinking: []string{"low"}, Available: true},
+		{RouteID: "literal", BackendID: "local", Model: "a · b/c", Available: true},
+	}}, nil))
+	p := m.top()
+	enter, down := key(tea.KeyEnter), key(tea.KeyDown)
+	press(t, m, enter, down, down, enter)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	mustShowUsage(t, m, "1. local · b/c (a)", "2. local · c (a/b)", "3. local · a · b/c")
+	press(t, m, enter)
+	require.That(t, p.stash.(*daemonSettingsPage).delegate.after == v, "confirming the current route changed the model or thinking")
+	p.selectValue("save")
+	d.on(proto.MethodDelegatesUpdate, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{v}}, nil))
+	press(t, m, enter)
+	expectUsageRequest(t, d, proto.MethodDelegatesUpdate, `{"before":{"name":"check","backend":"local","model":"b/c","thinking":"high","description":"Review"},"after":{"name":"check","backend":"local","model":"b/c","thinking":"high","description":"Review"},"cwd":"/project"}`)
+
+	press(t, m, enter, down, down, enter, down, enter)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	mustShowUsage(t, m, "Model local · c", "Thinking Default")
+	press(t, m, down, enter)
+	mustShowUsage(t, m, "low")
+	mustNotContain(t, m, "high")
+	v.Model, v.Thinking = "c", "low"
+	d.on(proto.MethodDelegatesUpdate, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{v}}, nil))
+	press(t, m, down, enter, down)
+	mustShowUsage(t, m, "Thinking low")
+	require.That(t, m.top() == p && p.options[p.selected].value == "save", screen(m))
+	press(t, m, enter)
+	expectUsageRequest(t, d, proto.MethodDelegatesUpdate, `{"before":{"name":"check","backend":"local","model":"b/c","thinking":"high","description":"Review"},"after":{"name":"check","backend":"local","model":"c","thinking":"low","description":"Review"},"cwd":"/project"}`)
+	noQueuedRequest(t, d)
+}
+
+func TestSettingDelegateNoUniqueSpelling(t *testing.T) {
+	v := proto.DelegateProfile{Name: "check", Backend: "local", Model: "b/c", Description: "Review"}
+	m, d := delegateFixture(t, v)
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: []proto.ModelRoute{
+		{BackendID: "local", Provider: "a", Model: "b/c", Available: true},
+		{BackendID: "local", Provider: "a/b", Model: "c", Available: true},
+		{BackendID: "local", Provider: "other", Model: "b/c", Available: false},
+	}}, nil))
+	p := m.top()
+	enter := key(tea.KeyEnter)
+	press(t, m, enter)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	p.selectValue("save")
+	press(t, m, enter)
+	noQueuedRequest(t, d)
+	require.That(t, p.options[p.selected].value == "model")
+	press(t, m, enter, enter)
+	mustShowUsage(t, m, "Ambiguous", "another model")
+	picker := m.top()
+	require.That(t, picker != p && len(picker.options) == 2)
+	_, g := m.renderPopup(picker, 40, 18)
+	drain(t, m, m.popupClick(picker, g, 3, g.optionY))
+	require.That(t, m.top() == picker)
+	drain(t, m, m.popupClick(picker, g, 3, g.optionY+1))
+	require.That(t, m.top() == p)
+	mustShowUsage(t, m, "Model local · c")
+	noQueuedRequest(t, d)
 }
 
 func TestSettingDelegateQualifiedCollision(t *testing.T) {

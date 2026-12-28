@@ -43,8 +43,17 @@ const panel = ref<{
   cancelEdit?: () => boolean
   confirmSwitch?: (proceed: () => void) => void
 }>()
+function leave(proceed: () => void) {
+  if (panel.value?.confirmSwitch) panel.value.confirmSwitch(proceed)
+  else proceed()
+}
+
+function close() {
+  leave(() => emit('close'))
+}
+
 function onEscape() {
-  if (!panel.value?.cancelMove?.() && !panel.value?.cancelEdit?.()) emit('close')
+  if (!panel.value?.cancelMove?.() && !panel.value?.cancelEdit?.()) close()
 }
 
 function focusCurrent() {
@@ -59,8 +68,8 @@ function select(id: string) {
     picked.value = id
     void nextTick(focusCurrent)
   }
-  if (id !== current.value?.id && panel.value?.confirmSwitch) panel.value.confirmSwitch(proceed)
-  else proceed()
+  if (id === current.value?.id) proceed()
+  else leave(proceed)
 }
 
 function onKey(e: KeyboardEvent) {
@@ -78,7 +87,7 @@ function onKey(e: KeyboardEvent) {
 </script>
 
 <template>
-  <Modal :title="t('Settings', '设置')" :width="delegates ? '56.5rem' : '50rem'" back-on-escape @back="onEscape" @close="emit('close')">
+  <Modal :title="t('Settings', '设置')" :width="delegates ? '56.5rem' : '50rem'" back-on-escape @back="onEscape" @close="close">
     <div class="flex flex-col gap-3 md:flex-row" data-testid="settings"
       :class="delegates ? 'h-[min(44rem,calc(90dvh-5.5rem))] md:h-[min(38.5rem,calc(90dvh-5.5rem))] md:gap-6 md:pr-1'
         : 'h-[min(40rem,calc(90dvh-6rem))] md:gap-5'">

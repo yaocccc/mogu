@@ -83,7 +83,7 @@ function askDelete(before: DelegateProfile) {
 
 function cancelEdit() {
   if (!editor.value) return false
-  if (!saving.value) showList()
+  confirmSwitch(showList)
   return true
 }
 defineExpose({ cancelEdit, confirmSwitch })

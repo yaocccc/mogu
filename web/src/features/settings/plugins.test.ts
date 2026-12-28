@@ -74,9 +74,9 @@ beforeEach(() => vi.useRealTimers())
 describe('subagent settings', () => {
   const profile = { name: 'review', description: 'Check changes', backend: 'one', model: 'small', thinking: 'high' }
   const routes = [
-    { backendId: 'offline', model: 'hidden', available: false },
-    { backendId: 'one', backendName: 'Local', model: 'small', provider: 'cloud', thinking: ['high'], available: true },
-    { backendId: 'two', backendName: 'Remote', model: 'large', provider: '', available: true },
+    { routeId: 'hidden', backendId: 'offline', model: 'hidden', available: false },
+    { routeId: 'local', backendId: 'one', backendName: 'Local', model: 'small', provider: 'cloud', thinking: ['high'], available: true },
+    { routeId: 'remote', backendId: 'two', backendName: 'Remote', model: 'large', provider: '', available: true },
   ]
 
   it('validates a new profile and only offers available models and their thinking levels', async () => {
@@ -220,6 +220,118 @@ describe('subagent settings', () => {
     w.unmount()
   })
 
+  it.each(['close button', 'backdrop', 'Escape'])('guards %s during a write and after a failed save', async target => {
+    const { showDelegates, reply, fail, count } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    const close = () => {
+      if (target === 'backdrop') return w.trigger('mousedown')
+      if (target === 'close button') return w.get('[data-close]').trigger('click')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      return flush()
+    }
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('form').trigger('submit')
+    await close()
+    expect(w.emitted('close')).toBeUndefined()
+    expect(w.find('[data-testid="confirm-yes"]').exists()).toBe(false)
+    await fail(Methods.DelegatesUpdate, Codes.Unavailable)
+    const { ui } = await import('@/stores/ui')
+    expect(ui.toasts.at(-1)?.text).toContain('Subagent change not confirmed')
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    await close()
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(w.emitted('close')).toBeUndefined()
+    expect(w.get<HTMLInputElement>('[name="name"]').element.value).toBe('audit')
+    await close()
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    if (target === 'Escape') {
+      expect(w.emitted('close')).toBeUndefined()
+      expect(w.find('form').exists()).toBe(false)
+    } else {
+      expect(w.emitted('close')).toHaveLength(1)
+    }
+    expect(count(Methods.DelegatesUpdate)).toBe(1)
+    w.unmount()
+  })
+
+  it('preserves the original description until the sanitized text is edited', async () => {
+    const { showDelegates, reply, pending } = await setup()
+    const w = await showDelegates()
+    const before = { ...profile, description: '  Review\r\nchanges  ' }
+    await reply(Methods.DelegatesList, { profiles: [before] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    expect(w.get<HTMLTextAreaElement>('textarea').element.value).toBe('Review\nchanges')
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('form').trigger('submit')
+    const renamed = { ...before, name: 'audit' }
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({ before, after: renamed })
+    await reply(Methods.DelegatesUpdate, { profiles: [renamed] })
+    await w.get('[aria-label="Edit audit"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    await w.get('textarea').setValue('  Verify\nchanges  ')
+    await w.get('form').trigger('submit')
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
+      before: renamed, after: { ...renamed, description: 'Verify\nchanges' },
+    })
+    w.unmount()
+  })
+
+  const joined = [
+    { ...routes[1], routeId: 'first', provider: 'a', model: 'b/c', thinking: ['low'] },
+    { ...routes[1], routeId: 'second', provider: 'a/b', model: 'c', thinking: ['high'] },
+  ]
+
+  it.each(joined)('keeps the exact $model route when qualified labels collide', async selected => {
+    const { showDelegates, reply, pending } = await setup()
+    const w = await showDelegates()
+    const before = { ...profile, model: selected.model, thinking: selected.thinking[0] }
+    await reply(Methods.DelegatesList, { profiles: [before] })
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    const literal = { ...routes[1], routeId: 'literal', provider: '', model: 'a · b/c' }
+    await reply(Methods.ModelsPreview, { routes: [...joined, literal] })
+    const model = w.get<HTMLSelectElement>('[name="model"]')
+    const thinking = w.get<HTMLSelectElement>('[name="thinking"]')
+    expect(thinking.findAll('option:not(:disabled)').map(o => o.text())).toEqual(['Default', before.thinking])
+    expect(model.element.value).toBe(selected.routeId)
+    expect(model.findAll('option').map(o => o.text())).toEqual(['1. b/c (a)', '2. c (a/b)', '3. a · b/c'])
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('form').trigger('submit')
+    const after = { ...before, name: 'audit' }
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({ before, after })
+    await reply(Methods.DelegatesUpdate, { profiles: [after] })
+    await w.get('[aria-label="Edit audit"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes: joined })
+    const other = joined.find(r => r.routeId !== selected.routeId)!
+    await w.get('[name="model"]').setValue(other.routeId)
+    await w.get('[name="thinking"]').setValue(other.thinking[0])
+    await w.get('form').trigger('submit')
+    expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
+      before: after, after: { ...after, model: other.model, thinking: other.thinking[0] },
+    })
+    w.unmount()
+  })
+
+  it('refuses a model with no unique spelling, including conflicts with unavailable routes', async () => {
+    const { showDelegates, reply, count } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [] })
+    await w.get('[role="tabpanel"] button').trigger('click')
+    await reply(Methods.ModelsPreview, { routes: [...joined,
+      { ...joined[0], provider: 'x', routeId: 'offline', available: false },
+    ] })
+    await w.get('[name="name"]').setValue('audit')
+    await w.get('[name="description"]').setValue('Review')
+    expect(w.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
+    expect(w.get('form [role="alert"]').text()).toContain('ambiguous')
+    await w.get('form').trigger('submit')
+    expect(count(Methods.DelegatesUpdate)).toBe(0)
+    w.unmount()
+  })
+
   it('retains the original bare model snapshot across invalidation and failed rename', async () => {
     const { showDelegates, reply, fail, pending, sock, count } = await setup()
     const w = await showDelegates()
@@ -255,9 +367,10 @@ describe('subagent settings', () => {
     await reply(Methods.ModelsPreview, { routes: [] })
     expect(form.get('[role="alert"]').text()).toContain('mogud doctor')
     await form.get('fieldset button').trigger('click')
-    await reply(Methods.ModelsPreview, { routes: [...routes, { ...routes[1], provider: 'other', thinking: [] }] })
+    const other = { ...routes[1], routeId: 'other', provider: 'other', thinking: [] }
+    await reply(Methods.ModelsPreview, { routes: [...routes, other] })
     expect(form.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
-    await form.get('[name="model"]').setValue('other/small')
+    await form.get('[name="model"]').setValue(other.routeId)
     await form.trigger('submit')
     expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
       before: profile, after: { name: profile.name, description: profile.description, backend: 'one', model: 'other/small' },
@@ -271,9 +384,9 @@ describe('subagent settings', () => {
     const w = await showDelegates()
     await reply(Methods.DelegatesList, { profiles: [{ ...profile, model: 'cloud/small' }] })
     await w.get('[aria-label="Edit review"]').trigger('click')
-    await reply(Methods.ModelsPreview, { routes: [...routes, { ...routes[1], provider: 'other', model: 'cloud/small' }] })
+    await reply(Methods.ModelsPreview, { routes: [...routes, { ...routes[1], routeId: 'other', provider: 'other', model: 'cloud/small' }] })
     expect(w.get<HTMLButtonElement>('[type="submit"]').element.disabled).toBe(true)
-    await w.get('[name="model"]').setValue('cloud/small')
+    await w.get('[name="model"]').setValue(routes[1].routeId)
     await w.get('form').trigger('submit')
     expect(pending(Methods.DelegatesUpdate)[0].params).toMatchObject({
       before: { ...profile, model: 'cloud/small' }, after: { backend: 'one', model: 'small' },

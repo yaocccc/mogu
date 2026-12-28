@@ -21,27 +21,52 @@ const name = ref(initialName)
 const nameBlurred = ref(false)
 const description = ref(initialDescription)
 const backend = ref(before?.backend ?? '')
-const model = ref('')
-let original: ModelRoute | undefined
+const routeId = ref('')
 const thinking = ref(before?.thinking ?? '')
-const routes = ref<ModelRoute[]>([])
+const catalog = ref<ModelRoute[]>([])
+const routes = computed(() => catalog.value.filter(r => r.available && r.backendId && r.model))
 const loading = ref(false)
 const error = ref('')
 const backends = computed(() => disambiguateLabels(routes.value.map(r => [r.backendId, r.backendName])))
 const models = computed(() => routes.value.filter(r => r.backendId === backend.value))
-const modelId = (r: ModelRoute) => r.provider ? `${r.provider}/${r.model}` : r.model
-const route = computed(() => models.value.find(r => modelId(r) === model.value))
+const qualified = (r: ModelRoute) => r.provider ? `${r.provider}/${r.model}` : r.model
+const route = computed(() => models.value.find(r => r.routeId === routeId.value))
+
+// The daemon resolves both spellings together, before checking availability.
+// A null entry means that more than one route matches the same spelling.
+const byName = computed(() => {
+  const names = new Map<string, ModelRoute | null>()
+  for (const r of catalog.value) {
+    if (r.backendId !== backend.value) continue
+    for (const id of r.provider ? [r.model, qualified(r)] : [r.model]) {
+      names.set(id, names.has(id) ? null : r)
+    }
+  }
+  return names
+})
+const modelLabels = computed(() => {
+  const labels = models.value.map(r => oneLine(qualified(r)))
+  // IDs may contain any separator. Check the displayed text, not just the raw IDs.
+  if (new Set(labels).size === labels.length) return labels
+  return models.value.map((r, i) => `${i + 1}. ${oneLine(r.model)}${r.provider ? ` (${oneLine(r.provider)})` : ''}`)
+})
+const savedModel = computed(() => {
+  const r = route.value
+  if (!r) return
+  if (before && before.backend === backend.value && byName.value.get(before.model) === r) return before.model
+  return [qualified(r), r.model].find(id => byName.value.get(id) === r)
+})
 const levels = computed(() => route.value?.thinking ?? [])
 const validName = computed(() => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(name.value))
 const showNameError = computed(() => !validName.value && (!!name.value || nameBlurred.value))
 const validThinking = computed(() => !thinking.value || levels.value.includes(thinking.value))
-const valid = computed(() => validName.value && !!description.value.trim() && !!route.value && validThinking.value)
+const valid = computed(() => validName.value && !!description.value.trim() && !!savedModel.value && validThinking.value)
 
 // Preview defaults (including qualification of bare IDs) are not user edits.
 const initialBackend = ref(backend.value)
-const initialModel = ref(model.value)
+const initialRouteId = ref(routeId.value)
 const dirty = computed(() => name.value !== initialName || description.value !== initialDescription ||
-  backend.value !== initialBackend.value || model.value !== initialModel.value || thinking.value !== (before?.thinking ?? ''))
+  backend.value !== initialBackend.value || routeId.value !== initialRouteId.value || thinking.value !== (before?.thinking ?? ''))
 defineExpose({ dirty })
 
 // The preview belongs to this editor only. Closing it or changing connections
@@ -51,21 +76,17 @@ async function load() {
   error.value = ''
   try {
     const preview = await call(Methods.ModelsPreview, { cwd })
-    routes.value = (preview.routes ?? []).filter(r => r.available && r.backendId && r.model)
+    catalog.value = preview.routes ?? []
     if (!routes.value.length) error.value = noUsableModels() + '. ' + checkModelHost()
     else if (!before) {
       backend.value = routes.value[0].backendId
-      model.value = modelId(routes.value[0])
+      routeId.value = routes.value[0].routeId
     } else {
-      // Match both spellings together, just like the daemon.
-      const matches = models.value.filter(r => r.model === before.model || modelId(r) === before.model)
-      if (matches.length === 1) {
-        original = matches[0]
-        model.value = modelId(original)
-      }
+      const original = byName.value.get(before.model)
+      if (original?.available) routeId.value = original.routeId
     }
     initialBackend.value = backend.value
-    initialModel.value = model.value
+    initialRouteId.value = routeId.value
   } catch (e) {
     error.value = t('Could not load models: ', '无法加载模型：') + oneLine(errorMessage(e))
   } finally {
@@ -79,14 +100,11 @@ const control = 'block w-full min-w-0 rounded-lg border border-line-strong bg-el
 const selectClass = `${control} h-10.5 appearance-none truncate pr-8 font-mono`
 
 function save() {
-  const selected = route.value
-  if (props.saving || !valid.value || !selected || generation !== connection.generation) return
-  // Keep a shared bare ID portable across directories unless the user changed models.
-  let id = model.value
-  if (before && selected === original) id = before.model
-  else if (models.value.some(r => r.model === id)) id = selected.model
+  const model = savedModel.value
+  if (props.saving || !valid.value || !model || generation !== connection.generation) return
   const after: DelegateProfile = {
-    name: name.value, description: description.value.trim(), backend: backend.value, model: id,
+    name: name.value, backend: backend.value, model,
+    description: before && description.value === initialDescription ? before.description : description.value.trim(),
   }
   if (thinking.value) after.thinking = thinking.value
   emit('save', before ? { before, after, cwd } : { after, cwd })
@@ -127,7 +145,7 @@ function save() {
         <label for="delegate-backend" class="self-center text-muted">{{ t('Backend', '后端') }}</label>
         <div class="relative">
           <select id="delegate-backend" v-model="backend" name="backend" :class="selectClass"
-            @change="model = modelId(models[0]); thinking = ''">
+            @change="routeId = models[0].routeId; thinking = ''">
             <option v-if="!backends.has(backend)" disabled :value="backend">{{ oneLine(backend) }}</option>
             <option v-for="[id, label] in backends" :key="id" :value="id">{{ label }}</option>
           </select>
@@ -135,9 +153,9 @@ function save() {
         </div>
         <label for="delegate-model" class="self-center text-muted">{{ t('Model', '模型') }}</label>
         <div class="relative">
-          <select id="delegate-model" v-model="model" name="model" :disabled="!models.length" :class="selectClass" @change="thinking = ''">
+          <select id="delegate-model" v-model="routeId" name="model" :disabled="!models.length" :class="selectClass" @change="thinking = ''">
             <option v-if="!route" disabled value="">{{ oneLine(before?.model) }}</option>
-            <option v-for="r in models" :key="modelId(r)" :value="modelId(r)">{{ oneLine(modelId(r)) }}</option>
+            <option v-for="(r, i) in models" :key="r.routeId" :value="r.routeId">{{ modelLabels[i] }}</option>
           </select>
           <Icon name="chevron-down" class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-muted" />
         </div>
@@ -150,7 +168,10 @@ function save() {
           </select>
           <Icon name="chevron-down" class="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-muted" />
         </div>
-        <p v-if="!route || !validThinking" role="alert" class="col-span-full text-warning">
+        <p v-if="route && !savedModel" role="alert" class="col-span-full text-warning">
+          {{ t('This model ID is ambiguous. Choose a different model.', '此模型标识不唯一，请选择其他模型。') }}
+        </p>
+        <p v-else-if="!route || !validThinking" role="alert" class="col-span-full text-warning">
           {{ t('The saved combination is unavailable. Choose an available backend, model and thinking level.', '原配置不可用，请重新选择后端、模型和思考档位。') }}
         </p>
       </template>
