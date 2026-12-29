@@ -22,6 +22,8 @@ bin/mogu --check && bin/mogu
 
 已安装到 `PATH` 时可省略 `bin/` 前缀。
 
+使用内嵌浏览器客户端时，打开 `mogud` 打印的 Web 地址即可。回环访问默认免配对，包括其他本机用户与端口转发使用者。强制配对或连接其他设备见[配对与远程访问](configuration.zh-CN.md#配对与远程访问)。
+
 - **`--check` 与交互启动的区别。** 未指定 `--url` 且未设置 `MOGU_URL` 时，`--check` 始终探测本机 daemon，输出 `daemon.info` JSON 并以 `0` 退出，不读取也不修改已保存的 daemon 状态；交互式 `mogu` 则可能连回上次使用的 daemon（`lastDaemon`）。
 - **`mogu` 绝不启动 `mogud`。** 本机发现找不到运行中的 daemon 时，`mogu` 提示先启动 `mogud` 并以 `1` 退出。
 - **项目匹配与 `--cwd`。** 使用 `--cwd` 指定启动目录。TUI 从 `projects.json` 中选择与启动目录匹配的项目，或最近的上级目录对应的项目。没有匹配时，直接使用启动目录，不提示创建项目。

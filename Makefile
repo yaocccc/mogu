@@ -9,8 +9,8 @@ all: build web
 dev:
 	@$(local_cpu) bash tests/dev.sh
 
-mogud:
-	$(local_cpu) go build -o bin/ ./cmd/mogud
+mogud: web
+	$(local_cpu) go build -tags web -o bin/ ./cmd/mogud
 
 tui:
 	$(local_cpu) go build -o bin/ ./cmd/mogu

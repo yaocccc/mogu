@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 import { eventHub, hooks, MoguClient, type CallOptions, type ClientState, type SocketFactory } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage, localError } from '@/protocol/errors'
-import { pageDaemonURL } from '@/protocol/auth'
+import { isDeviceCredential, isLiteralLoopback, pageDaemonURL } from '@/protocol/auth'
 import type { DaemonInfo, MethodParams, MethodResults } from '@/protocol/types'
 
 /**
@@ -14,13 +14,40 @@ import type { DaemonInfo, MethodParams, MethodResults } from '@/protocol/types'
  * never appears in state, logs or messages.
  */
 
-/**
- * The suggested daemon address: the local daemon, or — on a page served over
- * http:// from another computer — the daemon's default port on that machine
- * (protocol/auth.ts pageDaemonURL). Only a prefill; links, saved daemons and
- * the user's input take precedence.
- */
-export const DEFAULT_URL = pageDaemonURL()
+// Only the embedded page uses its own origin. Standalone Web keeps its prefill.
+export const hostedURL = typeof document !== 'undefined' && document.querySelector('meta[name="mogu-hosted"]')
+  ? (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'
+  : ''
+export const DEFAULT_URL = hostedURL || pageDaemonURL()
+
+// Kept outside both storage and the reactive profile. The daemon replaces
+// this credential on restart; fresh connections must ask the same origin.
+let localCredential = ''
+let firstGrant = false
+
+export function localCredentialFor(url: string): string {
+  return url === hostedURL ? localCredential : ''
+}
+
+export async function acquireLocalCredential(): Promise<string> {
+  if (!hostedURL || !isLiteralLoopback(location.hostname)) return ''
+  try {
+    const r = await fetch('/web/local', { method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000) })
+    const value = r.ok && await r.text()
+    if (isDeviceCredential(value)) {
+      localCredential = value
+      firstGrant = true
+      return value
+    }
+  } catch { /* unavailable: fall back to normal pairing */ }
+  return ''
+}
+
+async function nextLocalCredential() {
+  const credential = firstGrant ? localCredential : await acquireLocalCredential()
+  firstGrant = false
+  return credential
+}
 
 export interface ConnectionTarget {
   url: string
@@ -63,7 +90,8 @@ export function setSocketFactory(f: SocketFactory | undefined): void {
  * Its events and hooks never reach the workspace stores.
  */
 export function newClient(url: string, credential: string, opts: { callTimeout?: number } = {}): MoguClient {
-  return new MoguClient({ url, credential, socket: socketFactory, callTimeout: opts.callTimeout })
+  const local = credential && credential === localCredentialFor(url)
+  return new MoguClient({ url, credential: local ? nextLocalCredential : credential, socket: socketFactory, callTimeout: opts.callTimeout })
 }
 
 export function isOpen(): boolean {

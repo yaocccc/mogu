@@ -57,6 +57,7 @@ onMounted(async () => {
   const link = daemons.pairLink
   daemons.pairLink = null
   take(link)
+  if (link?.direct) return submit()
   await nextTick()
   ;(address.value && !pin.value ? pinField.value : first.value)?.focus()
 })

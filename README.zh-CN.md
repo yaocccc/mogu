@@ -23,7 +23,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 ## 环境要求
 
 - Linux（目前唯一开发与测试过的平台）。
-- 从源码构建需要 Go 1.26+ 与 `make`（Node.js 仅在使用可选的[浏览器客户端](web/README.md#简体中文)时需要）。
+- `make build` 需要 Go 1.26+、`make`、[Node.js 和 npm](docs/testing.zh-CN.md#web-测试与-e2e)。下方纯 Go 的 `go install` 方式不内嵌 Web。
 - 在 daemon 主机安装并配置要启用的 `pi`、`codex`、`agy` 或其组合；Mogu 不代为登录。
 
 ## 构建与运行
@@ -81,15 +81,9 @@ bin/mogu --check && bin/mogu
 
 ### 4. 可选：启动浏览器客户端
 
-保持 `mogud` 运行，安装受支持的 [Node.js 版本](docs/testing.zh-CN.md#web-测试与-e2e)后，在仓库根目录执行：
+使用 `make build` 构建后，打开 `mogud` 打印的 Web 地址（通常是 `http://127.0.0.1:8765/`），无需另起服务，本机默认免配对。**任何能访问回环端口的人**（包括其他本机用户与 SSH 转发使用者）都能控制 daemon。要强制配对，在 `mogud.json` 中设置 `"localWebAutoConnect": false` 并重启。
 
-```sh
-cd web
-npm ci
-npm run dev
-```
-
-打开 Vite 打印的地址（通常为 `http://127.0.0.1:5174/`）。在 daemon 主机另开终端运行 `bin/mogud --pair`（在 `PATH` 中则用 `mogud --pair`），在网页点「添加 daemon」并填入配对信息，核对两端 6 位校验码后在主机批准。即使本机浏览器也必须配对。静态部署与远程访问见 [Web 指南](web/README.md#简体中文)。
+其他设备请先配置[可达的监听地址](docs/configuration.zh-CN.md#私网直连)，再运行 `bin/mogud --pair`，打开链接或扫码。仅在两端 6 位校验码一致时在主机按 `y`。独立部署见 [Web 指南](web/README.md#简体中文)。
 
 ## 功能
 

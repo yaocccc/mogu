@@ -62,11 +62,12 @@ type FileConfig struct {
 	// Listen: the daemon's listen addresses (as --listen).
 	Listen listenList `json:"listen,omitempty"`
 	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
-	PublicURL string                     `json:"publicUrl,omitempty"`
-	WebURL    string                     `json:"webUrl,omitempty"`
-	Backends  []BackendConfig            `json:"backends,omitempty"`
-	Delegates map[string]DelegateProfile `json:"delegates,omitempty"`
-	Handoff   struct {
+	PublicURL           string                     `json:"publicUrl,omitempty"`
+	WebURL              string                     `json:"webUrl,omitempty"`
+	LocalWebAutoConnect *bool                      `json:"localWebAutoConnect,omitempty"`
+	Backends            []BackendConfig            `json:"backends,omitempty"`
+	Delegates           map[string]DelegateProfile `json:"delegates,omitempty"`
+	Handoff             struct {
 		MaxBytes *int `json:"maxBytes,omitempty"`
 	} `json:"handoff,omitempty"`
 	Plugins   []string `json:"plugins,omitempty"`

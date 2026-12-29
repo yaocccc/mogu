@@ -10,10 +10,11 @@ import { healthURL } from './daemonurl'
  *
  * Links handed out by `mogud --pair`:
  *   - native:  wss://host/ws#pin=1234567 (also ?pin=…, which is never sent)
+ *   - built-in Web: http://192.168.1.5:8765/#pin=1234567
  *   - Web UI:  https://web.example/path/#daemon=<encoded ws(s) URL>&pin=1234567
  *              (or http://192.168.1.5:8080/#daemon=ws%3A%2F%2F192.168.1.5%3A8765%2Fws&pin=…)
- * A link only fills in the form; nothing connects before the user confirms
- * the target. The PIN is never stored, logged or put in a URL that is opened.
+ * Only the bundled UI may submit its own same-origin short link directly.
+ * The PIN is never stored, logged or sent in an HTTP request.
  */
 
 export interface PairTarget {
@@ -51,19 +52,32 @@ export function parsePairLink(text: string): PairTarget | null {
   const u = parseURL(s)
   if (!u) return null
   const fragment = new URLSearchParams(u.hash.replace(/^#/, ''))
-  const web = u.protocol === 'https:' || u.protocol === 'http:'
-  const target = web ? parseURL(fragment.get('daemon')) : u
-  const daemon = target && cleanDaemon(target)
-  if (!daemon) return null
-  const pin = pinOf(fragment.get('pin')) || (web ? '' : pinOf(u.searchParams.get('pin')))
-  return { daemon, pin }
+  if (u.protocol === 'https:' || u.protocol === 'http:') {
+    if (u.username || u.password || u.port === '0') return null
+    const pin = fragment.get('pin') ?? ''
+    const explicit = fragment.get('daemon')
+    if (explicit === null) {
+      // Only the built-in Web root with exactly #pin=… implies a daemon.
+      const base = s.split('#', 1)[0]
+      if (!PIN_RE.test(pin) || s !== base + '#pin=' + pin) return null
+      if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(base) || /:\/?$/.test(base)) return null
+      return { daemon: (u.protocol === 'https:' ? 'wss://' : 'ws://') + u.host + '/ws', pin }
+    }
+    if (fragment.getAll('daemon').length !== 1 || fragment.getAll('pin').length > 1) return null
+    if (!/^wss?:\/\/[^/]/i.test(explicit) || /[?#@\\\s]/.test(explicit)) return null
+    const target = parseURL(explicit)
+    const daemon = target && target.port !== '0' && cleanDaemon(target)
+    return daemon ? { daemon, pin: pinOf(pin) } : null
+  }
+  const daemon = cleanDaemon(u)
+  return daemon ? { daemon, pin: pinOf(fragment.get('pin')) || pinOf(u.searchParams.get('pin')) } : null
 }
 
 /** Fragment keys that may hold a secret: always removed from the address bar. */
 const SECRET_KEYS = ['pin', 'daemon', 'token', 'url']
 
 /**
- * readPairLink takes a Web UI pairing link (#daemon=…&pin=…) from the page
+ * readPairLink takes a Web UI pairing link (#pin=… or #daemon=…&pin=…) from the page
  * address and removes the fragment at once, so the PIN is not kept in history.
  */
 export function readPairLink(loc: Location = window.location, history: History = window.history): PairTarget | null {
@@ -71,13 +85,14 @@ export function readPairLink(loc: Location = window.location, history: History =
   if (!hash) return null
   const p = new URLSearchParams(hash)
   if (!SECRET_KEYS.some((k) => p.has(k))) return null
+  const link = loc.href || loc.origin + loc.pathname + loc.search + loc.hash
   try {
     history.replaceState(history.state, '', loc.pathname + loc.search)
   } catch {
     /* ignore */
   }
   if (p.has('token') || (p.has('url') && !p.has('daemon'))) return null
-  return parsePairLink('https://x/#' + hash) ?? { daemon: '', pin: '' }
+  return parsePairLink(link)
 }
 
 // ---- the pairing exchange ----

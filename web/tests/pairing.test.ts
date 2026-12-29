@@ -41,10 +41,38 @@ describe('pairing links', () => {
     expect(parsePairLink('https://web.example/#daemon=' + encodeURIComponent('https://h.example/') + '&pin=' + PIN)).toBeNull()
   })
 
+  it('uses the built-in Web origin for pasted and opened PIN-only links', () => {
+    const replaceState = vi.fn()
+    const hist = { state: null, replaceState } as unknown as History
+    for (const [origin, daemon] of [
+      ['http://192.168.1.5:9876', 'ws://192.168.1.5:9876/ws'],
+      ['https://[2001:db8::1]:8443', 'wss://[2001:db8::1]:8443/ws'],
+    ]) {
+      const link = origin + '/#pin=' + PIN
+      expect(parsePairLink(link)).toEqual({ daemon, pin: PIN })
+      expect(readPairLink(new URL(link) as unknown as Location, hist)).toEqual({ daemon, pin: PIN })
+      expect(replaceState).toHaveBeenLastCalledWith(null, '', '/')
+    }
+  })
+
+  it('rejects malformed short links and never falls back from an explicit daemon', () => {
+    for (const link of [
+      'https://web/app/#pin=' + PIN, 'https://web/?x=1#pin=' + PIN, 'https://user@web/#pin=' + PIN,
+      'https://web/#pin=123', 'https://web/#pin=' + PIN + '&pin=' + PIN, 'https://web/#pin=' + PIN + '&x=1',
+      'https://web/#daemon=&pin=' + PIN, 'https://web/#daemon=wss:///ws&pin=' + PIN,
+      'https://web/#daemon=wss://one/ws&daemon=wss://two/ws&pin=' + PIN,
+      'https://web/#daemon=wss://one/ws%3Fx%3D1&pin=' + PIN,
+    ]) expect(parsePairLink(link)).toBeNull()
+    const replaceState = vi.fn()
+    const loc = new URL('https://web/#daemon=invalid&pin=' + PIN)
+    expect(readPairLink(loc as unknown as Location, { replaceState } as unknown as History)).toBeNull()
+    expect(replaceState).toHaveBeenCalledOnce()
+  })
+
   it('removes the fragment from the address at once and ignores old token links', () => {
     const replace = vi.fn()
     const hist = { state: null, replaceState: replace } as unknown as History
-    const loc = (hash: string) => ({ hash, pathname: '/app/', search: '' }) as Location
+    const loc = (hash: string) => ({ origin: 'https://web.example', hash, pathname: '/app/', search: '' }) as Location
     expect(readPairLink(loc('#daemon=' + encodeURIComponent('wss://h.example/ws') + '&pin=' + PIN), hist)).toEqual({ daemon: 'wss://h.example/ws', pin: PIN })
     expect(replace).toHaveBeenLastCalledWith(null, '', '/app/')
     expect(readPairLink(loc('#url=ws%3A%2F%2Fh%2Fws&token=secret'), hist)).toBeNull()

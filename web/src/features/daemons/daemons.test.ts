@@ -11,6 +11,44 @@ const CB = 'mogu_dev_' + 'b'.repeat(32)
 const PIN = '0123456'
 let disconnect: (() => void) | undefined
 
+it('opens the embedded loopback daemon without persisting credentials and renews on reconnect', async () => {
+  vi.resetModules()
+  localStorage.clear()
+  sessionStorage.clear()
+  const meta = document.createElement('meta')
+  meta.name = 'mogu-hosted'
+  document.head.append(meta)
+  let issued = CA
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => issued })))
+  try {
+    const { connection } = await loadPageStores()
+    const store = await import('@/stores/daemons')
+    const { sockets, sock } = scriptedSockets(connection.setSocketFactory)
+    disconnect = store.disconnectDaemon
+    store.loadDaemons()
+    const id = await store.hostedDaemon()
+    expect(fetch).toHaveBeenCalledWith('/web/local', expect.objectContaining({ method: 'POST', mode: 'same-origin', redirect: 'error' }))
+    const opened = store.switchTo(id)
+    await flush(10)
+    expect(sockets).toHaveLength(1)
+    expect(sock().url).toBe('ws://' + location.host + '/ws')
+    expect(sock().secret).toBe(CA)
+    await greet(sock())
+    await opened
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(CA)
+    issued = CB
+    sock().drop()
+    connection.retryNow()
+    await flush(12)
+    expect(sockets).toHaveLength(2)
+    expect(sock().secret).toBe(CB)
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(CB)
+  } finally {
+    meta.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
 /** Opens s and answers daemon.info with props. */
 async function greet(s: FakeSocket, props: Record<string, unknown> = {}, ticks = 5) {
   s.open()

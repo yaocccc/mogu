@@ -21,6 +21,7 @@ import (
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/version"
+	"github.com/yaocccc/mogu/web"
 )
 
 func main() {
@@ -163,6 +164,12 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if err != nil {
 		return err
 	}
+	if !listenSet && len(conf.Listen) == 0 {
+		// IPv6 loopback is optional. Explicit listen lists remain all-or-nothing.
+		if v6, err := listenAll([]string{"[::1]:8765"}); err == nil {
+			ls = append(ls, v6...)
+		}
+	}
 	defer closeListeners(ls)
 	local, socket, err := listenPrivateSocket(dir)
 	if err != nil {
@@ -197,18 +204,22 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
 	urls := make([]string, len(ls))
-	private := false
+	private, loopback := false, false
 	for i, l := range ls {
 		urls[i] = l.url
 		private = private || !l.loopback
+		loopback = loopback || l.loopback
 	}
-	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: s.FileRoot(), StartedAt: time.Now().UnixMilli()}
+	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Web: web.UI != nil, Token: *token, Socket: socket, AgentDir: s.FileRoot(), StartedAt: time.Now().UnixMilli()}
 	if err = endpoint.Write(dir, e); err != nil {
 		return err
 	}
 	defer endpoint.Remove(dir, e.PID)
 	for _, u := range urls {
 		fmt.Fprintln(out, "Listening on", u)
+		if web.UI != nil {
+			fmt.Fprintln(out, "Web", "http"+strings.TrimSuffix(strings.TrimPrefix(u, "ws"), proto.WSPath)+"/")
+		}
 	}
 	fmt.Fprintln(out, "Private socket", socket)
 	if private {
@@ -217,13 +228,21 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if proxy := s.PluginHTTPProxy(); proxy != "" {
 		fmt.Fprintf(out, pluginProxyNote, proxy)
 	}
+	autoConnect := loopback && (conf.LocalWebAutoConnect == nil || *conf.LocalWebAutoConnect)
+	if web.UI != nil && autoConnect {
+		fmt.Fprintln(out, "Loopback Web access requires no pairing, including other local users and port forwards. Set localWebAutoConnect to false to require pairing.")
+	}
 	fmt.Fprintln(out, "Devices pair with: mogud --pair")
 	if generated {
 		fmt.Fprintln(out, "Token file:", tokenPath)
 	} else {
 		fmt.Fprintln(out, "Token supplied via environment/flag; private discovery record:", filepath.Join(dir, proto.EndpointFile))
 	}
-	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+	var handler http.Handler = s
+	if web.UI != nil {
+		handler = s.WithWeb(web.UI, autoConnect)
+	}
+	httpd := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	localHTTPD := &http.Server{Handler: s.LocalHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	finished := make(chan error, len(ls)+1)
 	for _, l := range ls {

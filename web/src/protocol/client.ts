@@ -57,8 +57,8 @@ export type ClientState =
 export interface ClientOptions {
   /** WebSocket URL, e.g. wss://mogu.example/ws (never with a credential). */
   url: string
-  /** This browser's device credential from pairing (auth.ts). */
-  credential: string
+  /** Paired credential or an in-memory provider for a local connection. */
+  credential: string | (() => Promise<string>)
   socket?: SocketFactory
   /** First and last reconnect delay; doubles in between (TUI: 250 ms → 8 s). */
   minDelay?: number
@@ -162,7 +162,8 @@ export async function reachable(healthz: string, timeoutMs = 2000, fetcher: type
  */
 export class MoguClient {
   readonly url: string
-  private readonly credential: string
+  private readonly credential: ClientOptions['credential']
+  private acquiring = false
   private readonly makeSocket: SocketFactory
   private readonly minDelay: number
   private readonly maxDelay: number
@@ -211,7 +212,7 @@ export class MoguClient {
     // never plain ws:// to another computer.
     const refused = !isAllowedDaemonURL(this.url)
       ? localError(LocalCodes.Insecure, 'an https:// page needs wss:// (or open Mogu Web over http://)')
-      : !isDeviceCredential(this.credential)
+      : typeof this.credential !== 'function' && !isDeviceCredential(this.credential)
         ? localError(LocalCodes.NotPaired, 'this browser is not paired with the daemon')
         : null
     if (refused) {
@@ -298,11 +299,24 @@ export class MoguClient {
     this.stateListeners.forEach(fn => fn(s))
   }
 
-  private attempt() {
+  private async attempt() {
+    if (this.acquiring) return
     let socket: SocketLike
     try {
-      socket = this.makeSocket(this.url, this.credential)
+      let credential = this.credential
+      if (typeof credential === 'function') {
+        this.acquiring = true
+        try {
+          credential = await credential()
+        } finally {
+          this.acquiring = false
+        }
+        if (this.state === 'closed') return
+        if (!isDeviceCredential(credential)) throw new Error('local access unavailable')
+      }
+      socket = this.makeSocket(this.url, credential)
     } catch {
+      if (this.state === 'closed') return
       this.lost(null, localError(LocalCodes.ConnectFailed, 'cannot open a WebSocket to ' + this.url))
       return
     }

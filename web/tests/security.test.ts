@@ -69,14 +69,19 @@ describe('HTML sinks', () => {
     expect(bad).toEqual([])
   })
 
-  it('makes no network requests besides the daemon WebSocket and its /healthz probe', () => {
+  it('only contacts daemon sockets, /healthz and the same-origin loopback credential endpoint', () => {
     const bad: string[] = []
     for (const f of sources) {
+      // Remove exactly the one allowed same-origin POST before looking for
+      // unexpected requests. Do not exempt the rest of the store.
+      const source = f.path === 'stores/connection.ts'
+        ? f.text.replace("fetch('/web/local', { method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000) })", '')
+        : f.text
       for (const re of [/\bfetch\b/, /XMLHttpRequest/, /navigator\.sendBeacon/, /new EventSource\(/, /new WebSocket\(/]) {
         // Only the protocol client asks /healthz; every WebSocket (main and
         // pairing) is opened by the encrypted transport, nowhere else.
         const allowed = (f.path === 'protocol/client.ts' && re.source === '\\bfetch\\b') || (f.path === 'protocol/secure.mjs' && re.source === 'new WebSocket\\(')
-        if (re.test(f.text) && !allowed) bad.push(f.path + ' ' + re)
+        if (re.test(source) && !allowed) bad.push(f.path + ' ' + re)
       }
     }
     expect(bad).toEqual([])
@@ -86,7 +91,7 @@ describe('HTML sinks', () => {
     expect(secure).toContain("new WebSocket(url, pairing ? [protocol] : [protocol, 'mogu.rpc.v13'])")
     expect(sources.some((f) => /mogu\.auth\./.test(f.text))).toBe(false)
     for (const path of ['protocol/client.ts', 'lib/pairing.ts']) expect(sources.find((f) => f.path === path)!.text, path).toContain('secureSocket(')
-    // The one HTTP request: no credentials, no referrer, its answer never read.
+    // The health probe: no credentials, no referrer, its answer never read.
     const client = sources.find((f) => f.path === 'protocol/client.ts')!.text
     const probe = client.slice(client.indexOf('export async function reachable'))
     const body = probe.slice(0, probe.indexOf('\n}\n'))

@@ -53,7 +53,7 @@ For full dependency tables, session/catalog/MCP architecture, and the new-backen
 ## Build and try without an account
 
 ```sh
-make build          # produces bin/mogu and bin/mogud
+make build          # bin/mogu and bin/mogud with embedded Web (requires Node.js and npm)
 make dev            # runs a sandboxed loopback demo with simulated Pi (no account needed)
 ```
 

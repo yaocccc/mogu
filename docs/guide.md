@@ -22,6 +22,8 @@ bin/mogu --check && bin/mogu
 
 Drop `bin/` if installed on `PATH`.
 
+For the embedded browser client, open a Web URL printed by `mogud`. Loopback access skips pairing by default, including for other local users and port forwards. See [pairing and remote access](configuration.md#pairing-and-remote-access) to require pairing or connect another device.
+
 - **`--check` vs interactive launch.** Without `--url` or `MOGU_URL`, `--check` probes the local daemon, prints `daemon.info` JSON, and exits `0` without reading or updating saved daemon state; interactive `mogu` may reconnect to the last used daemon (`lastDaemon`).
 - **`mogu` never starts `mogud`.** If local discovery finds no running daemon, `mogu` prompts you to start `mogud` and exits `1`.
 - **Projects and `--cwd`.** Launch in another directory with `--cwd`. The TUI selects the project in `projects.json` rooted at that directory or its nearest ancestor. If none matches, it keeps the launch directory without prompting you to create a project.

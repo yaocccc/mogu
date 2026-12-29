@@ -9,7 +9,7 @@ import { healthURL, hostPort, isBlockedByPage } from '@/lib/daemonurl'
 import { oneLine } from '@/lib/format'
 import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
-import { attachClient, connect, connection, disconnect, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
+import { acquireLocalCredential, attachClient, connect, connection, disconnect, hostedURL, localCredentialFor, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, hasWorkspaceDraft, newDraft, parkActive, restoreWorkspaceDrafts } from './sessions'
@@ -21,7 +21,7 @@ import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
  * feeds. On a switch only the foreground stores are saved and reset.
  * Views, drafts and project preferences are kept per daemon address.
  *
- * A daemon is usable only after pairing (protocol/auth.ts, lib/pairing.ts):
+ * Except for a same-origin local grant, access requires pairing:
  * the daemon host opens a pairing window, this page presents its PIN and
  * the host approves the check code both show. The page then holds its own
  * device credential; it never holds the daemon's master token.
@@ -89,7 +89,7 @@ export const daemons = reactive({
    * A pairing link opened with this page (#daemon=…&pin=…), waiting for the
    * user to confirm it in the pairing form. Memory only; taken by the form.
    */
-  pairLink: null as { daemon: string; pin: string } | null,
+  pairLink: null as { daemon: string; pin: string; direct?: boolean } | null,
 })
 
 const LIST_KEY = storageKey('daemons')
@@ -155,7 +155,7 @@ export function credentialOf(id: string): string {
     const saved = obj(readJSON<unknown>(credentialKey(id), null, area))
     if (saved?.url === url && isDeviceCredential(saved.credential)) return saved.credential
   }
-  return ''
+  return localCredentialFor(url)
 }
 
 // A session-only credential (including one left in this tab after a
@@ -241,6 +241,15 @@ export function loadDaemons(): void {
     }
   }
   if (changed) save()
+}
+
+/** Keep the user's selection, defaulting a new embedded page to its host. */
+export async function hostedDaemon(): Promise<string> {
+  if (!hostedURL) return daemons.current
+  const host = profileByURL(hostedURL)
+  const local = (host && isPaired(host.id)) || await acquireLocalCredential()
+  if (daemons.current && isPaired(daemons.current)) return daemons.current
+  return host?.id || (local ? addProfile({ url: hostedURL }).id : '')
 }
 
 export interface ProfileInput {

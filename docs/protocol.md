@@ -39,11 +39,13 @@ mogud 0.2.1 on myhost (protocol 13)
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
-| `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
+| `GET /ws` | device or local Web credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
 | `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":13,"auth":2}` |
+| `GET /` | none | Embedded Web UI, if built in |
+| `POST /web/local` | same-origin loopback only | Temporary Web credential, if enabled |
 
-The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
+The daemon listens on loopback, `127.0.0.1:8765` and, if available, `[::1]:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
 The daemon's private token is never accepted over TCP. Send no credential or PIN in the upgrade: the daemon refuses with HTTP `401` an `Authorization` header, a URL query, or an incorrect subprotocol offer. Revoking a device closes its open connections. JSON requests start after the handshake below.
 
@@ -58,8 +60,10 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 **Where the URL and credential come from.**
 
-- A client on another machine (and any browser) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing and remote access](configuration.md#pairing-and-remote-access).
-- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
+- A client on another machine (or a standalone browser client) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing and remote access](configuration.md#pairing-and-remote-access).
+- Embedded Web links use `http(s)://host[:port]/#pin=1234567`. Derive `ws(s)://host[:port]/ws` from the page origin. Remove the fragment before connecting. An explicit `#daemon=…&pin=…` takes precedence; never fall back on an invalid address.
+- When `localWebAutoConnect` is enabled (default), the embedded loopback page can request a credential via `POST /web/local` (no query; plain text, `no-store`). Both issuance and use on `/ws` require loopback listener and peer, a matching literal host or `localhost`, the listener port and an exact HTTP `Origin`. Forwarded headers do not count. Keep it in memory only and request it again on reconnect. It expires with the daemon and is not a paired device. This trusts anyone with loopback access, including port forwards.
+- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses), `web` (optional, embedded UI available), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
 
 **Message size.** Snapshots of long sessions can be several megabytes. Limits apply to each decrypted JSON message: the daemon accepts up to 16 MiB on `/ws` and 1 KiB on `/pair`; official clients accept 128 MiB and 4 KiB.
 
@@ -69,12 +73,12 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v13` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
-**`/ws` (paired device).**
+**`/ws` (paired device or local Web).**
 
 1. `V = SHA-256(credential)` over the whole `mogu_dev_…` string. Pick a random 32-byte `nonce`. `tag = HMAC(V, "mogu.noise.v1/lookup" || nonce)`, `psk = HMAC(V, "mogu.noise.v1/key" || nonce)`, `prologue = "mogu.noise.v1/ws" || nonce || tag`.
-2. Client → `nonce || tag || msg1` (112 bytes). The daemon matches `tag` against its stored hashes; with no match it closes with code `4401`.
+2. Client → `nonce || tag || msg1` (112 bytes). The daemon matches `tag` against its stored hashes and, for eligible requests, the temporary credential hash; with no match it closes with code `4401`.
 3. Daemon → `msg2` (48 bytes). The client sends nothing more until `msg2` authenticates.
-4. The first encrypted message from the client is the credential itself (not JSON). The daemon checks `SHA-256(credential) = V` and answers the encrypted text `ok`, then rechecks the device against its current list before handling requests (a device revoked meanwhile may see `ok` and then be closed). Only after `ok` send JSON. The stored hash alone does not grant access.
+4. The first encrypted message from the client is the credential itself (not JSON). The daemon checks `SHA-256(credential) = V` and answers the encrypted text `ok`, then for paired devices rechecks the device against its current list before handling requests (a device revoked meanwhile may see `ok` and then be closed). Only after `ok` send JSON. The stored hash alone does not grant access.
 
 Close code `4401` is unauthenticated. Report it as "credential not accepted", but never delete the credential, try another one or fall back because of it.
 

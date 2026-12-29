@@ -50,7 +50,7 @@ bin/mogud doctor --json
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--listen` | `mogud.json` 的 `listen`，否则 `127.0.0.1:8765` | 逗号分隔的 TCP 监听地址（最多 8 个，自动去重），如 `127.0.0.1:8765,192.168.31.141:8765`。主机须为回环地址（`127.0.0.1`、`::1`、`localhost`）或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；拒绝通配地址（`0.0.0.0`、`::`）、公网 IP 和主机名，任一地址绑定失败即中止启动。端口 `0` 表示随机端口。 |
+| `--listen` | `mogud.json` 的 `listen`，否则 `127.0.0.1:8765` 及可用时的 `[::1]:8765` | 逗号分隔的 TCP 监听地址（最多 8 个，自动去重），如 `127.0.0.1:8765,192.168.31.141:8765`。主机须为回环地址（`127.0.0.1`、`::1`、`localhost`）或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；拒绝通配地址（`0.0.0.0`、`::`）、公网 IP 和主机名，任一显式配置的地址绑定失败即中止启动。端口 `0` 表示随机端口。 |
 | `--token` | 空 | 本机客户端在 `daemon.sock` 上使用的私有 token（TCP 不接受）。优先于 `MOGU_TOKEN`（建议用环境变量避免暴露于进程列表）；均未设置时读取或生成 `<state-dir>/token`。 |
 | `--backend-bin ID=VALUE` | 实例 `bin`；Pi 回退到 `$PI_BIN`，再找 `PATH` 中的 `pi`；Codex 回退到 `PATH` 中的 `codex`；Antigravity CLI 回退到 `PATH` 中的 `agy` | 覆盖已启用实例的可执行文件（可重复）。 |
 | `--backend-root ID=VALUE` | 实例 `root`；Pi 回退到 `$PI_CODING_AGENT_DIR`，再取 Pi 默认目录；Codex 回退到 `$CODEX_HOME`，再取 `~/.codex`；Antigravity CLI 默认 `~/.gemini/antigravity-cli` | 覆盖已启用实例的绝对存储根目录（可重复）。 |
@@ -71,7 +71,7 @@ bin/mogud doctor --json
 bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high
 ```
 
-`mogud` 仅提供 `/ws`、`/pair` 与 `/healthz`；WebUI 静态文件（`web/dist`）需另起端口托管（见 [web/README.md](../web/README.md)）。
+`make build` 或 `make mogud` 将 Web 界面内嵌到**每个** TCP 监听地址的 `/`，与 `/ws`、`/pair` 和 `/healthz` 共用端口。直接打开打印的 Web 地址即可。纯 Go `go install` 构建不包含网页，仍可独立托管 `web/dist`（见 [Web 指南](../web/README.md)）。
 
 ### mogud.json
 
@@ -101,6 +101,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 ```
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
+- `localWebAutoConnect`（默认 `true`）：回环监听上的内嵌网页使用仅存于内存的凭据自动连接，不使用私有 token，也不登记配对设备。**任何能访问该端口的人都能以 daemon 用户身份操作**，包括其他本机账号与 SSH 转发使用者。共享主机或代理部署时请设置 `"localWebAutoConnect": false` 并重启，强制要求配对。不要通过不可信的转发暴露该端口。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
 - `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `⌘`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（接入全局 `trustAll`/`trustedDirectories`、后端级 `backendTrust.agy` 分级自动放行及内存级会话信任，自动放行时仍仅回传原生一次性 `allow_once`）、主动中止、运行中直接发送、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
@@ -166,7 +167,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ## 配对与远程访问
 
-走本机发现的 TUI 经 `daemon.sock` 连接，无需配对。所有 TCP 客户端（含显式地址的 TUI、脚本及本机浏览器）都须先配对：
+使用本机发现的 TUI 经 `daemon.sock` 连接，无需配对。回环地址上的内嵌网页也可自动连接（见上方 `localWebAutoConnect`）。远程设备、独立 Web、脚本和指定地址的 TUI 按以下步骤配对：
 
 1. 选择设备可达地址：跨不可信网络用可信 HTTPS/WSS 反向代理或 [SSH 隧道](#ssh-隧道)；可信[私网直连](#私网直连)可用私网 IPv4 `ws://`。
 2. 在运行 `mogud` 的主机上开启配对窗口：
@@ -175,9 +176,9 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
    bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
    ```
 
-   主机显示一次性 7 位 PIN（有效 2 分钟，所有设备共用 5 次尝试，回应握手前即扣次，断线不退还）、链接与本地生成的二维码（从不上传）。`--public-url`/`publicUrl` 指定 daemon 地址（默认首个私网监听，其次回环）。`--web-url`/`webUrl` 通过 URL 片段 `#daemon=…&pin=…` 打开 WebUI（片段不发往服务端，手机相机可直接扫码）；省略时链接为 `wss://…/ws#pin=…`。按 `Esc` 或 `Ctrl+C` 仅取消本次窗口（daemon 继续运行）；无交互终端时可用 `mogud pair open|status|approve CODE|cancel`。
-3. 在设备端打开「+ 添加 daemon」，粘贴链接或输入地址与 PIN，核对目标地址后提交。
-4. 确认两端显示一致的 6 位校验码，再在主机输入该码批准。PIN 仅用于发起申请，本身不授予访问权限。注意：校验码用于防止他人凭 PIN 抢先配对，无法防御同样知道 PIN 的中间人。
+   一次性 7 位 PIN 有效 2 分钟，所有设备共用 5 次尝试，回应握手前即扣次，断线不退还。内嵌 Web 默认显示一条形如 `http://192.168.31.141:8765/#pin=1234567` 的链接与内容相同、本地生成的二维码，优先选首个私网监听地址，否则用回环地址（仅本机可达）。显式指定 `--public-url`/`publicUrl` 或未内嵌 Web 时使用 `ws(s)://…/ws#pin=…` 链接。可用 `--web-url`/`webUrl` 指定独立页面，附带 `#daemon=…&pin=…`。浏览器不向服务器发送片段。
+3. 打开内嵌网页链接或扫码发起配对。也可以在 Web 或 TUI 的「+ 添加 daemon」中粘贴链接，或输入地址与 PIN，核对目标后提交。
+4. 核对两端 6 位校验码。仅在一致时在主机按 `y` 批准，按 `n` 拒绝，按 `Esc` 或 `Ctrl+C` 取消窗口（daemon 继续运行）。重定向输入或输出时仍需输入匹配的校验码并换行。PIN 本身不授予访问权限。校验码用于防止他人凭 PIN 抢先配对，无法防御同样知道 PIN 的中间人。
 
 **凭据保存与撤销。** 只配对可信设备（`--token` 与 `MOGU_TOKEN` 仅对本次生效且不落盘）。TUI 按精确 URL 将凭据写入 `daemon-tokens.json`（`0600`）；恢复远程失败时提示并回退本机发现而不覆盖记住的目标，但带 `--session` 或 `--continue` 时直接报错以免误开另一台机器的会话。Web 写入来源的 `localStorage`（不可用时提示并降级为仅当前标签页的 `sessionStorage`）。不再信任设备时在主机立即撤销并从客户端删除地址：
 
@@ -192,17 +193,14 @@ bin/mogud pair revoke DEVICE_ID
 
 ### 私网直连
 
-在可信局域网或加密覆盖网络（如 EasyTier）中，`mogud` 可直接监听私网 IPv4 的 `ws://`，通信仍由 [Noise 传输加密](protocol.zh-CN.md#传输加密)保护。`web/dist`（`make web` 构建）须用单独端口提供：
+在可信局域网或加密覆盖网络（如 EasyTier）中，`mogud` 可直接监听私网 IPv4 的 `ws://`，通信仍由 [Noise 传输加密](protocol.zh-CN.md#传输加密)保护。内嵌 Web 无需额外端口：
 
 ```sh
 # 终端 1：启动 daemon
-bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
+bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765
 
-# 终端 2：托管 WebUI 静态文件
-python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
-
-# 终端 3：配对（默认分享首个私网监听地址）
-bin/mogud --pair --web-url http://192.168.31.141:8080/
+# 终端 2：分享首个私网监听地址
+bin/mogud --pair
 ```
 
 | 客户端 | 允许的连接 |
@@ -236,7 +234,7 @@ bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:
 ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 ```
 
-在远程主机运行 `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`，于本地 TUI 配对保存凭据，保持隧道开启后校验连接：
+使用内嵌 Web 时可打开 `http://127.0.0.1:18765/`。自动连接要求浏览器端口与监听端口一致，本例转发端口不同，仍需配对。在远程主机运行 `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`，于本地 TUI 配对保存凭据，保持隧道开启后校验连接：
 
 ```sh
 bin/mogu --url ws://127.0.0.1:18765/ws --check
@@ -284,7 +282,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
 - **无跨进程会话锁。** `daemon.lock` 只防两个 daemon 共用同一状态目录；切勿用其他 daemon 或独立原生 CLI 并发写同一会话。
-- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v13`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":13,"auth":2}`。
+- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v13`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 在加密通道内验证已配对设备或满足条件的回环 Web 客户端（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":13,"auth":2}`。
 
 ## 套餐额度与账号
 
@@ -364,7 +362,7 @@ systemctl --user status mogud.service
 | 已连接但部分或全部模型缺失 | [`mogud doctor`](#mogud-doctor) 只检查本地可用性，不验证模型权限。核查服务的 `PATH`、原生存储目录与登录状态。对于 Antigravity CLI，请确认在 daemon 环境下 `agy models` 能列出模型。新会话草稿最多等待该目录 6 秒，查询失败或超时则不显示其模型。重新打开 `/model` 可刷新。 |
 | 只想启用 Codex 或 Antigravity CLI | 用 [`mogud init --backend codex --dry-run`](#mogud-init)（或 `--backend agy`）预览并合并到 `mogud.json` 后重启。 |
 | 找不到历史 | 检查主机项目路径、[后端目录](#选择后端)、归档筛选与 [Pi 历史限制](#故障恢复)；切勿删索引重扫。 |
-| 浏览器连接或配对失败 | 检查独立网页与 WebSocket 端口、HTTPS/WSS 规则及[配对](#配对与远程访问)窗口；PIN 过期请重开窗口。 |
+| 浏览器连接或配对失败 | 检查打印的 Web 地址与监听端口、HTTPS/WSS 规则及[配对](#配对与远程访问)窗口；PIN 过期请重开窗口。 |
 | 配置修改未生效 | 核对[热重载与重启范围](#mogudjson)（改监听、后端或 `pluginHttpProxy` 须重启）；[插件](plugins.zh-CN.md#安装并启用)另查 ID、路径、权限与启用列表。 |
 | Telegram 通知未送达 | 按[通知排障](notifications.zh-CN.md#排障)查 daemon 日志；未设 `pluginHttpProxy` 时 `mogud` 默认直连。 |
 | 投递不确定或写入受阻 | 先[查原操作回执](#故障恢复)再处理，切勿自动重发。 |
