@@ -38,8 +38,8 @@ describe('logical routes',()=>{
   it('keeps similarly named, fileless sessions distinct through parent grouping and tab matching',()=>{
     const sessions = ['a','b'].map((logicalId,i)=>({logicalId,file:'',name:'duplicate',parentLogicalId:i?'a':'',cwd:'/project'} as SessionSummary))
     const tabs = sessions.map(s=>({...s,session:'',id:'tab-'+s.logicalId}))
-    const out = mergeRecents(tabs,threadRows(sessions,[]),[])
-    expect(out.map(x=>[x.key,x.tab,x.row?.depth])).toEqual([['id:a','tab-a',0],['id:b','tab-b',1]])
+    const out = mergeRecents(tabs,threadRows([...sessions].reverse(),[]),[])
+    expect(out.map(x=>[x.key,x.tab,x.row?.summary.logicalId])).toEqual([['id:a','tab-a','a'],['id:b','tab-b','b']])
     expect(identity(sessions[0])).not.toBe(identity(sessions[1]))
   })
   it('strips terminal and bidirectional controls from display labels only', () => {

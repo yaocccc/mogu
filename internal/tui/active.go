@@ -109,7 +109,7 @@ func (s *daemonScope) setLive(live []proto.SessionInfo) bool {
 	s.running = live
 	parents := make(map[string]proto.SessionSummary)
 	for _, r := range live {
-		if id := r.DelegatedBy; id != "" && !r.Hidden && runningStatus(r) != "" {
+		if id := r.DelegatedBy; id != "" && sidebarStatus(r) != "" {
 			parents[id] = s.parents[id]
 		}
 	}

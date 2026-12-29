@@ -281,7 +281,7 @@ func TestSidebarChildInput(t *testing.T) {
 		if mouse {
 			q = proto.Dialog{ID: "ask", Method: "select", Questionnaire: &view.Questionnaire{Questions: []view.Question{{Question: "Which one?", Options: []string{"a", "b"}}}}}
 		}
-		child := proto.SessionInfo{Session: "worker", LogicalID: "child", Title: "Child", DelegatedBy: "owner", Status: proto.StatusWaiting}
+		child := proto.SessionInfo{Session: "worker", LogicalID: "child", Title: "Child", DelegatedBy: "owner", Status: proto.StatusWaiting, Hidden: mouse}
 		d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
 		d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child, Dialogs: []proto.Dialog{q}}}, nil))
 		work := proto.SessionInfo{Session: "work", LogicalID: "other", DelegatedBy: "owner", Status: proto.StatusWorking}
@@ -327,6 +327,35 @@ func TestSidebarChildInput(t *testing.T) {
 		if got := m.sidebarSessions(); worker.unread || parent.unread || len(got) != 1 || got[0].tab != parent || got[0].row.Status != "idle" {
 			t.Fatalf("completion leaked: %+v", got)
 		}
+	}
+}
+
+func TestSidebarArchivedChildInput(t *testing.T) {
+	m, d := wideFixture(t)
+	child := proto.SessionInfo{Session: "worker", LogicalID: "child", Title: "Private", DelegatedBy: "owner", Status: proto.StatusWaiting, Hidden: true}
+	parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Title: "Archived", Status: proto.StatusWorking, Hidden: true}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{}}, nil))
+	drain(t, m, m.acceptLive([]proto.SessionInfo{parent, child}))
+	rows := m.sidebarSessions()
+	if len(rows) != 1 || rows[0].waitingChild != "child" || rows[0].row.Status != "input" || !strings.Contains(m.daemonActivity(m.running), "? 1") {
+		t.Fatalf("lost archived request: %+v", rows)
+	}
+	mustNotContain(t, m, "Private", "Archived")
+	nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
+	noQueuedRequest(t, d)
+	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: child}, nil))
+	d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: child}}, nil))
+	m.sideFocus, m.choice = true, sessionChoice(m, 0)
+	press(t, m, key(tea.KeyEnter))
+	if opened := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen); opened.LogicalID != child.LogicalID {
+		t.Fatal(opened)
+	}
+	nextParams[proto.SessionRef](t, d, proto.MethodSessionSubscribe)
+	noQueuedRequest(t, d)
+	child.Status = proto.StatusWorking
+	m.acceptLive([]proto.SessionInfo{parent, child})
+	if rows := m.sidebarSessions(); len(rows) != 0 {
+		t.Fatal("archived work remained visible", rows)
 	}
 }
 
@@ -380,6 +409,13 @@ func TestSidebarChildWatch(t *testing.T) {
 	rows := m.sidebarSessions()
 	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].waitingChild != "child" || rows[1].row.Name != "Local" || rows[1].active() {
 		t.Fatalf("mixed daemons: %+v", rows)
+	}
+	child.Hidden = true
+	parent := proto.SessionInfo{Session: "main", LogicalID: "owner", Status: proto.StatusWorking, Hidden: true}
+	m.updateParked(s, s.info, []proto.SessionInfo{parent, child})
+	rows = m.sidebarSessions()
+	if len(rows) != 2 || rows[0].scope != s || !rows[0].hidden || rows[0].waitingChild != "child" || rows[1].active() {
+		t.Fatalf("archived request lost or wrong owner: %+v", rows)
 	}
 	m.updateParked(s, s.info, nil)
 	if got := sessionNames(m); !slices.Equal(got, []string{"Local"}) || len(s.tabs) != 0 {

@@ -23,9 +23,14 @@ export function useOffPageParents(missing: Ref<string[]>) {
       for (const key of parents.keys()) if (!wanted.has(key)) parents.delete(key)
       if (!isOpen()) return
       for (let i = 0; i < ids.length && current; i += 200) {
-        const result = await lookupSummaries(logicalIds => call(Methods.SessionsList, { indexed: true, logicalIds }), ids.slice(i, i + 200))
+        const batch = ids.slice(i, i + 200)
+        const result = await lookupSummaries(logicalIds => call(Methods.SessionsList, { indexed: true, logicalIds }), batch)
         if (!current || !result) continue
-        for (const [id, row] of result.found) if (!row.delegatedBy) parents.set(id, row)
+        for (const id of batch) {
+          const row = result.found.get(id)
+          if (row && !row.delegatedBy) parents.set(id, row)
+          else if (result.complete) parents.delete(id)
+        }
       }
     }, { immediate: true })
   return parents

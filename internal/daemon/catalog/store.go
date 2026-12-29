@@ -375,8 +375,10 @@ func (f ListFilter) where() (string, []any) {
 	if f.hidden {
 		where += " AND " + restorable
 	} else {
-		// Filter before counting and paging. Archived children stay restorable.
-		where += " AND delegated_by IS NULL"
+		// A previous version could permanently delete a parent and keep
+		// its children. Let Resume find them without changing ownership.
+		where += ` AND (delegated_by IS NULL OR EXISTS (
+			SELECT 1 FROM sessions p WHERE p.logical_id=sessions.delegated_by AND p.availability='deleted'))`
 	}
 	if f.project != "" {
 		where += " AND (cwd=? OR project_cwd=?)"

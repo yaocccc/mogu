@@ -65,6 +65,15 @@ func TestSubagentOwnership(t *testing.T) {
 	in.DelegatedBy = ""
 	_, err = s.BeginCreate(ctx, in)
 	require.That(t, errors.Is(err, ErrConflict), err)
+	// Older daemons could permanently delete just the parent. An archive
+	// alone is not deletion, and the surviving child keeps its ownership.
+	require.NoError(t, s.Hide(ctx, row.ID, false))
+	require.NoError(t, s.Hide(ctx, parent.ID, true))
+	visible, err := s.ListPage(ctx, in.CWD, false, 1, "")
+	require.That(t, err == nil && visible.Total == 0, visible, err)
+	require.NoError(t, s.RecordDeletion(ctx, parent.ID, p.Key))
+	visible, err = s.ListPage(ctx, in.CWD, false, 1, "")
+	require.That(t, err == nil && visible.Total == 1 && visible.Rows[0].ID == row.ID && visible.Rows[0].DelegatedBy == parent.ID, visible, err)
 	require.NoError(t, s.RecordDeletion(ctx, row.ID, m.Key))
 	rows, err = s.Subagents(ctx, parent.ID)
 	require.That(t, err == nil && len(rows) == 0, rows, err)

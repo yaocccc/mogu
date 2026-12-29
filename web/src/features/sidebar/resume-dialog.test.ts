@@ -13,20 +13,20 @@ async function bootResume() {
   return { ...env, picker: mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } }) }
 }
 
-it('omits delegates even when their parent is missing, and keeps ordinary forks', async () => {
+it('opens a retained child returned by the daemon after permanent parent deletion', async () => {
   const { picker, ...env } = await bootResume()
   await env.reply(Methods.SessionsList, { sessions: [
-    sum('/root', { logicalId: 'root' }),
-    sum('/a', { logicalId: 'a', delegatedBy: 'root', name: 'First' }),
-    sum('/fork', { parentLogicalId: 'a', name: 'Fork' }),
-    sum('/b', { delegatedBy: 'root', name: 'Second' }),
-    sum('/orphan', { delegatedBy: 'missing' }),
+    sum('/orphan', { logicalId: 'child', delegatedBy: 'deleted', name: 'Retained review' }),
+    sum('/fork', { parentLogicalId: 'child', name: 'Fork' }),
   ] })
   const rows = picker.findAll('[role="option"]')
   expect(rows).toHaveLength(2)
+  expect(rows[0].text()).toContain('Retained review')
   expect(rows[1].text()).toContain('Fork')
-  expect(picker.text()).not.toMatch(/First|Second|orphan/)
   expect(picker.text()).not.toMatch(/[├└]─|↳/)
+  await rows[0].trigger('mousedown')
+  expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'child' })
+  expect(env.sock().methods()).not.toContain(Methods.SessionsRestore)
   picker.unmount()
 })
 

@@ -13,7 +13,7 @@ import { attachClient, connect, connection, disconnect, newClient, normalizeURL,
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, hasWorkspaceDraft, newDraft, parkActive, restoreWorkspaceDrafts } from './sessions'
-import { activeHosts, checkInstance, refreshParkedTitles, updateParked, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
+import { activeHosts, checkInstance, refreshParkedTitles, updateParked, waitingSubtask, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
 /**
@@ -519,7 +519,7 @@ export function liveCounts(list: readonly SessionInfo[] = daemon.live): { workin
   const work = new Set<string>()
   const pending = new Set<string>()
   for (const s of list) {
-    if (s.hidden) continue
+    if (s.hidden && !waitingSubtask(s)) continue
     const id = s.delegatedBy || s.logicalId || 'handle:' + s.session
     const status = workStatus(s)
     if (status === Statuses.Waiting) pending.add(id)

@@ -30,7 +30,7 @@ import ProjectHeading from './ProjectHeading.vue'
 import SessionRows, { type SessionRow } from './SessionRows.vue'
 import { previewRows, projectDir, projectSessions } from './projection'
 import { deletionPending, openProjectForm, openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, visibleBars, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleBars, type HistoryRow, type RowState } from './history'
 
 const groupBy = usePref<'status' | 'project'>('sidebar.groupBy', 'status', v => v === 'status' || v === 'project')
 const openProjectKeys = usePref<string[]>('sidebar.openProjects', [], v =>
@@ -81,7 +81,7 @@ const rows = computed(() => {
     .filter(s => !pageFor(s).waiting.value || knownSummaryTitle(s)) : []
   return threadRows([...history.value, ...active].filter(s => !s.delegatedBy), live)
 })
-const fresh = computed(() => browsing.value.live.filter(s => !s.hidden && !s.delegatedBy && !savedLive(s) && s.session))
+const fresh = computed(() => unsavedLive(browsing.value.live))
 const views = computed(() => sessions.tabs.filter(tab => !isDraft(tab) && visible(tab)))
 const entries = computed(() =>
   mergeRecents(
@@ -153,12 +153,13 @@ const children = computed(() => childWork(daemon.live))
 const missingParents = computed(() => {
   const ids = new Set(children.value.keys())
   if (!pinned.value) for (const row of rows.value) ids.delete(row.summary.logicalId || '')
-  for (const tab of sessions.tabs) ids.delete(tab.logicalId || '')
-  return [...ids].filter(id => !hiddenIds.value.has(id) && !deletionPending({ logicalId: id, file: '' }))
+  for (const tab of views.value) ids.delete(tab.logicalId || '')
+  return [...ids].filter(id => (!hiddenIds.value.has(id) || children.value.get(id)?.status === 'waiting')
+    && !deletionPending({ logicalId: id, file: '' }))
 })
 const parents = useOffPageParents(missingParents)
 
-function projected(state: RowState, child?: SessionInfo, open = () => { if (child) openSession(child) }) {
+function projected(state: RowState, child?: SessionInfo, open = () => { cancelChatSwitch(); if (child) openSession(child) }) {
   const waiting = child?.status === 'waiting'
   return {
     state: waiting ? 'waiting' as const : state || stateOf(workStatus(child)),
@@ -261,16 +262,18 @@ const runtimeViews = computed(() => {
   for (const logicalId of missingParents.value) {
     const child = children.value.get(logicalId)!
     const live = liveByLogicalId(logicalId)
-    const parent = parents.get(logicalId) ?? live
+    const parent = live?.hidden ? undefined : parents.get(logicalId) ?? live
+    const status = projected(stateOf(workStatus(live)), child)
+    const answer = !parent && status.openWaiting
     const cwd = parent?.cwd || ''
     const projectCwd = parent?.projectCwd || cwd
     local.push({
       key: 'parent:' + logicalId, logicalId, hostId: front, host: hostName(front), session: live?.session || '',
       current: false, lastViewed: false, unread: false, at: activity(parent), file: parent?.file || '',
       cwd, projectCwd, project: projectName(projectCwd), liveIndex: localOrder.get(child.session),
-      ...projected(stateOf(workStatus(live)), child), ...rowBrand(daemon.info, ownerBackendOf(parent)),
-      title: parent ? summaryTitle(parent) : t('Untitled session', '未命名会话'),
-      open: () => { cancelChatSwitch(); openSession({ ...parent, logicalId, session: live?.session }) },
+      ...status, ...rowBrand(daemon.info, ownerBackendOf(parent)),
+      title: parent ? summaryTitle(parent) : answer ? t('Subtask waiting', '子任务待应答') : t('Untitled session', '未命名会话'),
+      open: answer || (() => { cancelChatSwitch(); openSession({ ...parent, logicalId, session: live?.session }) }),
     })
   }
   if (!activeHosts.has(front)) return local
@@ -290,15 +293,17 @@ const runtimeViews = computed(() => {
         const target = list.rows.find(row => row.session === item.child?.session)
         if (target) void switchTo(id, target).catch(() => {})
       })
+      const answer = !item.session && !item.title && status.openWaiting
       const { logo, brandTooltip } = rowBrand(list.info, ownerBackendOf(item.live) || ownerBackendOf({ source: item.source }))
       rows.push({
         key: id + ':' + workKey(item), current: false, ...status, unread: item.unread && !status.state,
         hostId: id, session: item.session, logicalId: item.logicalId, at: item.at || 0, projectCwd: item.projectCwd || item.cwd,
         file: item.file, cwd: item.cwd, project: projectName(item.projectCwd || item.cwd, list.projects), host,
-        title: ((!item.title || !status.state) && id === daemons.current && historyTitles.value.get(item.logicalId || item.file))
-          || oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
+        title: answer ? t('Subtask waiting', '子任务待应答')
+          : ((!item.title || !status.state) && id === daemons.current && historyTitles.value.get(item.logicalId || item.file))
+            || oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
         logo, brandTooltip,
-        open: () => { void switchTo(id, item).catch(() => {}) },
+        open: answer || (() => { void switchTo(id, item).catch(() => {}) }),
         lastViewed: list.viewed === workKey(item), liveIndex: undefined,
       })
     }

@@ -145,7 +145,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 		if r.logicalID != "" && r.deletion != nil && r.deletion.confirmedSubagents() {
 			// Cold tabs may have no handle to receive session.closed.
 			for _, tab := range slices.Clone(m.tabs) {
-				if tab.logicalID == r.logicalID || cmp.Or(tab.delegatedBy, tab.meta().DelegatedBy) == r.logicalID {
+				if tab.logicalID == r.logicalID || tab.parentID() == r.logicalID {
 					cmds = append(cmds, m.closedByDaemon(tab))
 				}
 			}

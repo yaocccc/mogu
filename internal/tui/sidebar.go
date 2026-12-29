@@ -64,6 +64,14 @@ func runningStatus(s proto.SessionInfo) string {
 	return ""
 }
 
+// Archiving hides activity, not a request that needs the user's answer.
+func sidebarStatus(s proto.SessionInfo) string {
+	if s.Hidden && (s.DelegatedBy == "" || s.Status != proto.StatusWaiting) {
+		return ""
+	}
+	return runningStatus(s)
+}
+
 func liveTitle(s proto.SessionInfo) string {
 	return sessionTitle(s.Name, s.Title, s.NativeID, s.LogicalID, s.Session)
 }
@@ -196,6 +204,9 @@ func (m *Model) pageSide(item sideItem, action string) tea.Cmd {
 }
 
 func (m *Model) selectSide(i sideItem) tea.Cmd {
+	if i.hidden {
+		return m.openSideTarget(i.scope, recentTarget{logicalID: i.waitingChild, delegatedBy: i.entry.sum.LogicalID})
+	}
 	if i.tab != nil && (i.scope != &m.daemonScope || i.tab.summary == nil) {
 		return m.activateCard(i.scope, i.tab)
 	}
@@ -232,6 +243,9 @@ func (m *Model) openSideTarget(scope *daemonScope, target recentTarget) tea.Cmd 
 
 func (m *Model) editSide(i sideItem, edit func(target) tea.Cmd) tea.Cmd {
 	e := i.entry
+	if i.hidden {
+		return nil
+	}
 	if i.scope == &m.daemonScope {
 		return edit(summaryTarget(e.sum, e.session, e.name))
 	}

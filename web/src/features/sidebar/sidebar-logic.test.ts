@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { sum, live } from '../../../tests/sidebar-helpers'
+import { projectSessions } from './projection'
 import {
   dirCandidates,
   keepHighlight,
@@ -12,7 +13,7 @@ import {
 } from './history'
 
 describe('RECENTS threads', () => {
-  it('puts forks under their parent, keeps the daemon order and caps the indent', () => {
+  it('orders forks after their parent without reordering unrelated sessions', () => {
     const list = [
       sum('/s/c.jsonl', { parentFile: '/s/a.jsonl' }),
       sum('/s/b.jsonl'),
@@ -21,16 +22,11 @@ describe('RECENTS threads', () => {
       sum('/s/orphan.jsonl', { parentFile: '/gone.jsonl' }),
     ]
     const rows = threadRows(list, [])
-    expect(rows.map((r) => [r.summary.file, r.depth])).toEqual([
-      ['/s/b.jsonl', 0],
-      ['/s/a.jsonl', 0],
-      ['/s/c.jsonl', 1],
-      ['/s/d.jsonl', 2],
-      ['/s/orphan.jsonl', 0],
+    expect(rows.map(r => r.summary.file)).toEqual([
+      '/s/b.jsonl', '/s/a.jsonl', '/s/c.jsonl', '/s/d.jsonl', '/s/orphan.jsonl',
     ])
-    // A long chain stops indenting at 4; a cycle never loses a row.
     const chain = Array.from({ length: 7 }, (_, i) => sum(`/c${i}`, i ? { parentFile: `/c${i - 1}` } : {}))
-    expect(threadRows(chain, []).map((r) => r.depth)).toEqual([0, 1, 2, 3, 4, 4, 4])
+    expect(threadRows([...chain].reverse(), []).map(r => r.summary)).toEqual(chain)
     const cycle = [sum('/x', { parentFile: '/y' }), sum('/y', { parentFile: '/x' })]
     expect(threadRows(cycle, []).map((r) => r.summary.file).sort()).toEqual(['/x', '/y'])
   })
@@ -39,9 +35,8 @@ describe('RECENTS threads', () => {
     const parent = sum('/p', { logicalId: 'p' })
     const child = sum('/c', { logicalId: 'c', delegatedBy: 'p' })
     const fork = sum('/f', { logicalId: 'f', parentLogicalId: 'c' })
-    expect(threadRows([fork, child, parent], []).map(r => [r.summary.logicalId, r.depth]))
-      .toEqual([['c', 0], ['f', 1], ['p', 0]])
-    expect(threadRows([child], [])[0]).toMatchObject({ summary: child, depth: 0 })
+    expect(threadRows([fork, child, parent], []).map(r => r.summary)).toEqual([child, fork, parent])
+    expect(threadRows([child], [])[0].summary).toBe(child)
   })
 
   it('merges running state from sessions.live over the listed status', () => {
@@ -68,11 +63,11 @@ describe('RECENTS threads', () => {
     ]
     const fresh = [live('h7', '', 'working', { title: 'Unsaved run' }), live('h1', '', 'idle'), live('h7', '', 'working')]
     const out = mergeRecents(tabs, rows, fresh)
-    expect(out.map((e) => [e.key, e.tab, e.row?.depth ?? null])).toEqual([
+    expect(out.map((e) => [e.key, e.tab, e.row?.summary.file ?? null])).toEqual([
       ['live:h7', 't7', null], // the project's unsaved run, once, matched to its view
-      ['file:/s/b.jsonl', '', 0],
-      ['file:/s/a.jsonl', 't1', 0], // the view takes its history row
-      ['file:/s/c.jsonl', 't3', 1],
+      ['file:/s/b.jsonl', '', '/s/b.jsonl'],
+      ['file:/s/a.jsonl', 't1', '/s/a.jsonl'],
+      ['file:/s/c.jsonl', 't3', '/s/c.jsonl'],
     ])
     const keys = out.map((e) => e.key)
     expect(new Set(keys).size).toBe(keys.length)
@@ -80,14 +75,16 @@ describe('RECENTS threads', () => {
 
   it('lists running sessions without a file in the same directory only', () => {
     const l = [live('h1', '', 'working', { cwd: '/p/' }), live('h2', '/f', 'working'), live('h3', '', 'idle', { cwd: '/other' })]
-    expect(unsavedLive(l, '/p').map((x) => x.session)).toEqual(['h1'])
+    const fresh = unsavedLive(l).map(s => ({ session: s.session, projectCwd: s.cwd, state: stateOf(s.status) }))
+    const { projects } = projectSessions([], fresh, 'local', Infinity, () => true)
+    expect(projects.find(p => p.cwd === '/p')?.rows.map(r => r.recent?.session)).toEqual(['h1'])
   })
 
   it('keeps a reserved logical ID unsaved until the live session has an owner', () => {
     const draft = live('draft', '', 'working', { logicalId: 'reserved', nativeId: 'allocated' })
     const saved = live('saved', '', 'idle', { logicalId: 'published', source: 'other', availability: 'available' })
     const native = live('native', '', 'waiting', { logicalId: 'owned', nativeDelete: true })
-    expect(unsavedLive([draft, saved, native], '/p')).toEqual([draft])
+    expect(unsavedLive([draft, saved, native])).toEqual([draft])
   })
 })
 

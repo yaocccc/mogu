@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { activeTab, isDraft, openSession, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { projectName } from '@/stores/workspace'
-import { activeHosts } from '@/stores/active'
+import { activeHosts, waitingSubtask } from '@/stores/active'
 import { daemon } from '@/stores/daemon'
 import { chatId, currentProfile, daemons, profileById, profileLabel } from '@/stores/daemons'
 import { toggleSidebar, ui } from '@/stores/ui'
@@ -29,7 +29,7 @@ const project = computed(() => tab.value && !isDraft(tab.value) ? projectName(ta
 const state = computed(() => meta.value?.readOnly ? t('Read-only', '只读') : '')
 
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))
-const waiting = computed(() => !sidebarShown.value && (daemon.live.some(s => s.delegatedBy && !s.hidden && s.status === 'waiting')
+const waiting = computed(() => !sidebarShown.value && (daemon.live.some(waitingSubtask)
   || [...activeHosts.values()].some(host => host.status === 'online' && host.list?.rows.some(r => r.child?.status === 'waiting'))))
 const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏')
   : waiting.value ? t('Show the sidebar · Subtask waiting for an answer', '显示侧栏 · 子任务等待应答') : t('Show the sidebar', '显示侧栏'))

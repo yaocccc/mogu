@@ -145,7 +145,7 @@ const rows = computed(() => {
   const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
   const result = archived.value && !serverSearch.value ? archiveRows(list, waiting.value)
     : threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
-  return result.filter(row => (archived.value || !row.summary.delegatedBy) && !deletionPending(row.summary))
+  return result.filter(row => !deletionPending(row.summary))
 })
 
 // No matches are not proof of an empty archive. Only a successful deletion

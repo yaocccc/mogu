@@ -49,11 +49,14 @@ export function workStatus(s?: { status?: SessionInfo['status']; phase?: string 
 export const isLiveWork = (s?: { status?: SessionInfo['status']; phase?: string } | null) =>
   workStatus(s) === Statuses.Working || s?.status === Statuses.Waiting
 
+// Archived sessions stay out of activity lists, but must not lose a prompt.
+export const waitingSubtask = (s: SessionInfo) => !!s.delegatedBy && s.status === Statuses.Waiting
+
 /** One live signal per parent, never a substitute for the parent's own status. */
 export function childWork(live: readonly SessionInfo[]) {
   const work = new Map<string, SessionInfo>()
   for (const s of live) {
-    if (!s.delegatedBy || s.hidden || !isLiveWork(s)) continue
+    if (!s.delegatedBy || !isLiveWork(s) || (s.hidden && !waitingSubtask(s))) continue
     const current = work.get(s.delegatedBy)
     if (!current || (s.status === Statuses.Waiting && current.status !== Statuses.Waiting)) work.set(s.delegatedBy, s)
   }
@@ -134,8 +137,10 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
     previous.delete(handle)
     previous.delete(key)
     const child = work.get(s.logicalId || '')
-    if (s.logicalId) work.delete(s.logicalId)
-    if (s.hidden) continue
+    // A hidden parent has no row of its own. Keep its pending action
+    // for the off-page path below, but do not advertise routine work.
+    if (s.logicalId && (!s.hidden || child?.status !== Statuses.Waiting)) work.delete(s.logicalId)
+    if (s.hidden && !waitingSubtask(s)) continue
     // Keep only actionable child targets (or the selected child) for switching.
     if (s.delegatedBy && s.status !== Statuses.Waiting && key !== list.viewed) continue
     const working = isLiveWork(s)

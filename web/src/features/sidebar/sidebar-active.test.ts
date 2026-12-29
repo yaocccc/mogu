@@ -65,6 +65,31 @@ describe('sidebar runtime views', () => {
     w.unmount()
   })
 
+  it.each(['archived', 'absent'])('keeps an archived request actionable with an %s parent', async (state) => {
+    const env = await connectTestPage(page, [])
+    const { liveCounts } = await import('@/stores/daemons')
+    const w = await mountSidebar()
+    await env.reply(Methods.SessionsList, { sessions: [] })
+    const parents = state === 'archived' ? [{ ...run('parent', 1), hidden: true }] : []
+    const child = { ...run('child', 2, 'waiting'), delegatedBy: 'parent', hidden: true }
+    env.sock().event('sessions.live', { sessions: [...parents, child] })
+    await flush()
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, logicalIds: ['parent'] })
+    await env.reply(Methods.SessionsList, { sessions: [] })
+    expect(w.text()).not.toMatch(/title parent|title child/)
+    expect(w.findAll('[data-testid="waiting-subtask"]')).toHaveLength(1)
+    expect(liveCounts()).toEqual({ working: 0, waiting: 1 })
+    expect(env.pending(Methods.SessionSubscribe)).toBeUndefined()
+    await w.get('[data-testid="waiting-subtask"]').trigger('click')
+    expect(env.pending(Methods.SessionSubscribe)?.params).toMatchObject({ session: child.session })
+    expect(env.sock().methods()).not.toContain(Methods.SessionsRestore)
+    env.sock().event('sessions.live', { sessions: [...parents, { ...child, status: 'working' }] })
+    await flush()
+    expect(w.find('.mg-sidebar-entry').exists()).toBe(false)
+    expect(liveCounts()).toEqual({ working: 0, waiting: 0 })
+    w.unmount()
+  })
+
   it('locates an off-page parent once and groups it under its own project, not the child checkout', async () => {
     const env = await connectTestPage(page, [], {}, [{ name: 'Main', cwd: '/p' }])
     const w = await mountSidebar()
@@ -114,6 +139,11 @@ describe('sidebar runtime views', () => {
     expect(w.get('[data-testid="active-row"]').text()).toContain('Remote')
     expect(w.get('[data-testid="history-row"]').text()).toContain('title parent')
     expect(w.findAll('[data-testid="waiting-subtask"]')).toHaveLength(1)
+    updateParked(list, [{ ...run('parent', 1), hidden: true }, { ...child, hidden: true }])
+    await flush()
+    expect(w.findAll('[data-testid="waiting-subtask"]')).toHaveLength(1)
+    expect(w.text()).not.toContain('Remote')
+    expect(list.rows.find(r => r.session === child.session)?.logicalId).toBe('child')
     updateParked(list, [sibling])
     await flush()
     expect(w.get('[data-testid="active-row"]').attributes('data-state')).toBe('working')

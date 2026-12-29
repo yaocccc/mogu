@@ -19,7 +19,7 @@ type sideItem struct {
 	tab            *tab
 	entry          sideEntry
 	listed, hidden bool
-	waitingChild   string // logical ID; the row itself always opens the parent
+	waitingChild   string // logical ID of the next request to answer
 	liveOrder      int
 	group          sidebarGroup
 	section        string
@@ -171,8 +171,9 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 		}
 		n := sideMatch(items, r.LogicalID, file, r.Session)
 		if n < 0 {
-			// A remote handle needs a validated card to follow its owner.
-			if s != &m.daemonScope && s != m.workspace {
+			// A remote handle needs a validated card. A hidden record can
+			// still mask a cached parent title without becoming a target.
+			if s != &m.daemonScope && s != m.workspace && !r.Hidden {
 				continue
 			}
 			n = len(items)
@@ -188,8 +189,8 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 	// Project after merging the parent's own metadata. Never attach a
 	// child's handle, title or controls to the parent.
 	for _, child := range s.running {
-		parent, status := child.DelegatedBy, runningStatus(child)
-		if parent == "" || status == "" || child.Hidden {
+		parent, status := child.DelegatedBy, sidebarStatus(child)
+		if parent == "" || status == "" {
 			continue
 		}
 		n := sideMatch(items, parent, "", "")
@@ -232,8 +233,17 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		e.sum = h
 	}
 	h := e.sum
-	if i.hidden || s.hidden[h.LogicalID] {
+	i.hidden = i.hidden || s.hidden[h.LogicalID]
+	if i.hidden && i.waitingChild == "" {
 		return sideItem{}, false
+	}
+	// No visible parent: offer only the pending action, not an archived
+	// session's title or management controls.
+	if i.waitingChild != "" && (i.hidden || history == nil && i.tab == nil && e.session == "") {
+		i.hidden, i.tab = true, nil
+		*e = sideEntry{sum: proto.SessionSummary{LogicalID: h.LogicalID}, status: "input"}
+		i.row = render.SessionRow{Name: m.tr("Subtask waiting", "子任务待应答"), Host: host, Status: e.status, ChildInput: true}
+		return i, true
 	}
 	var project string
 	if !m.opts.SidebarByProject {

@@ -760,6 +760,28 @@ func TestDelegateSteerIsNotDispatch(t *testing.T) {
 	e.await(t, "direct", "failed")
 }
 
+func TestDelegateArchivedApproval(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent).LogicalID
+	op, child, dialog := e.start(t, "review")
+	for _, id := range []string{op.LogicalID, parent} {
+		e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: id}, nil)
+	}
+	rows := liveList(e.w)
+	require.That(t, slices.ContainsFunc(rows, func(r proto.SessionInfo) bool {
+		return r.LogicalID == op.LogicalID && r.DelegatedBy == parent && r.Hidden && r.Status == proto.StatusWaiting
+	}), rows)
+	e.w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: child}, nil)
+	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.LogicalID})
+	require.That(t, opened.Session.Session == child, opened)
+	prompt := e.w.singleRouteDialog(child, 3*time.Second)
+	require.That(t, prompt.ID == dialog.ID && prompt.BindingEpoch == dialog.BindingEpoch && e.cxCount(t, "command-accepted") == 0, prompt)
+	edgeAnswer(e.w, child, prompt)
+	e.await(t, op.OperationID, "completed")
+	meta := e.w.snapshot(child).Meta
+	require.That(t, meta.Hidden && len(meta.Dialogs) == 0 && e.cxCount(t, "command-accepted") == 1, meta)
+}
+
 func TestDelegateParallelCompletion(t *testing.T) {
 	e := newDelegateControl(t, false)
 	parent := e.awaitPublished(t, e.parent).LogicalID

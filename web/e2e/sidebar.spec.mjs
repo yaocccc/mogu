@@ -586,7 +586,7 @@ for (const phone of [false, true]) {
     const parent = { logicalId: 'parent', session: 'main', name: 'Review the change', status: 'idle',
       phase: 'live', cwd: '/proj', file: '/main', nativeId: 'main', modified: 1 }
     const child = { ...parent, delegatedBy: 'parent', logicalId: 'child', session: 'task',
-      name: 'Inspect branch', file: '/task', nativeId: 'task', status: 'waiting' }
+      name: 'Inspect branch', file: '/task', nativeId: 'task', status: 'waiting', hidden: phone }
     const subscriptions = []
     const replies = []
     const { context, page, errors } = await site.open(phone ? { width: 320, height: 640 } : undefined, {

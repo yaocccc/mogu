@@ -164,7 +164,7 @@ func newTab() *tab {
 }
 
 func (t *tab) isChild() bool {
-	return t.delegatedBy != "" || t.meta().DelegatedBy != ""
+	return t.parentID() != ""
 }
 
 func (t *tab) meta() proto.SessionMeta {
