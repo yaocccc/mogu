@@ -120,6 +120,18 @@ describe('built-in tool cards', () => {
     expect(long.find('[data-testid="more-lines"]').text()).toContain('12 more lines')
   })
 
+  it('edit: a large generated change still shows counts and the first eight rows', async () => {
+    // Large enough to exceed the argument limit even in a Vitest worker.
+    const added = 600_000
+    const args = { path: 'generated.txt', oldText: 'old\nend', newText: 'x\n'.repeat(added) }
+    const w = card({ id: 'tool:large-edit', role: 'tool', toolName: 'edit', arguments: args, hasResult: true })
+    expect(w.text()).toContain('+' + added + ' −2')
+    await w.get('[data-testid="tool-toggle"]').trigger('click')
+    expect(w.findAll('[data-kind]').map(r => r.text())).toEqual(['-old', '-end', '+x', '+x', '+x', '+x', '+x', '+x'])
+    expect(w.get('[data-testid="more-lines"]').text()).toContain((added + 2 - 8) + ' more lines')
+    w.unmount()
+  })
+
   it('edit: a failed call shows the error, not a change', async () => {
     const w = card({ id: 'tool:e3', role: 'tool', toolName: 'edit', arguments: { path: 'c.ts', oldText: 'a', newText: 'b' }, text: 'Could not find the text', hasResult: true, error: true })
     expect(w.find('[data-testid="tool-failed"]').exists()).toBe(true)
