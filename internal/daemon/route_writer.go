@@ -278,11 +278,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 					}
 					if display {
 						h.displayUpdate(w, ev)
-						// Only a fresh correlated start owns the initial prompt.
-						// Private frames remain hidden until the receipt is accepted.
-						if l := r.stream.live; initial && l != nil && l.owner == liveCorrelated {
-							l.current().initialUser, r.users.initial = r.users.initial, ""
-						}
 					}
 				case driver.TurnEnded:
 					h.finishDisplay(edge)

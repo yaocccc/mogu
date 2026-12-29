@@ -224,6 +224,7 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 				result.Name = driver.DisplayTitle(next.Name, "").Name
 			}
 			result.Items, result.MessageCount = next.Items, next.MessageCount
+			result.UserEchoes = userEchoes(next.records)
 			ord := []string{""}
 			for _, r := range next.records {
 				if r.project().visible {

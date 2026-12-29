@@ -104,7 +104,7 @@ func (h *handle) refreshPresentation() {
 	h.schedulePresentationEvidence()
 	m := h.meta()
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
-	p, changed := h.advanceSnapshot(&m, h.quiet.visible(h.state.Items), refresh)
+	p, changed := h.advanceSnapshot(&m, h.quiet.visible(h.state.Items, h.routes.stableN), refresh)
 	if !changed {
 		return
 	}

@@ -28,14 +28,51 @@ func (q *quietItems) hidden(v view.Item) bool {
 	return false
 }
 
-func (q *quietItems) visible(items []view.Item) []view.Item {
-	if len(q.reports) == 0 && len(q.rows) == 0 && len(q.tools) == 0 {
+func (q quietItems) visible(items []view.Item, stable int) []view.Item {
+	// A new writer's grant cannot retroactively identify an older tool.
+	start := 0
+	if len(q.rows) == 0 && len(q.reports) == 0 {
+		if len(q.tools) == 0 {
+			return items
+		}
+		start = stable
+	}
+	grant := q.tools
+	q.tools = nil
+	var out []view.Item
+	for i := start; i < len(items); i++ {
+		if i == stable {
+			q.tools = grant
+		}
+		if q.hidden(items[i]) {
+			if out == nil {
+				out = make([]view.Item, i, len(items)-1)
+				copy(out, items[:i])
+			}
+		} else if out != nil {
+			out = append(out, items[i])
+		}
+	}
+	if out == nil {
 		return items
 	}
-	if slices.ContainsFunc(items, q.hidden) {
-		return slices.DeleteFunc(slices.Clone(items), q.hidden)
+	return out
+}
+
+// User markers are scoped to authenticated native cursors. In particular,
+// never restore legacy user display IDs recorded by ordinal alignment.
+func quietUser(cursor string) string { return "user:" + cursor }
+
+func (q *quietItems) mark(id string) { maputil.Put(&q.rows, id, true) }
+
+func (h *handle) quietKey(v view.Item) string {
+	if v.Role == "tool" {
+		return v.ID
 	}
-	return items
+	if cursor := h.routes.forkEntries[v.ID]; v.Role == "user" && cursor != "" {
+		return quietUser(cursor)
+	}
+	return ""
 }
 
 func (h *handle) restoreQuiet(items []view.Item) {
@@ -43,15 +80,17 @@ func (h *handle) restoreQuiet(items []view.Item) {
 		return
 	}
 	var ids []string
+	var display map[string]string
 	for _, v := range items {
-		if v.Role == "user" || v.Role == "tool" {
-			ids = append(ids, v.ID)
+		if key := h.quietKey(v); key != "" {
+			ids = append(ids, key)
+			maputil.Put(&display, key, v.ID)
 		}
 	}
 	if len(ids) != 0 {
 		rows, _ := h.s.index.QuietRows(h.s.ctx, h.logicalID, ids)
 		for _, id := range rows {
-			maputil.Put(&h.quiet.rows, id, true)
+			h.quiet.mark(display[id])
 		}
 	}
 }
@@ -62,19 +101,30 @@ func (h *handle) rememberQuiet(items []view.Item) {
 	}
 	var ids []string
 	for _, v := range items {
-		if v.ID != "" && !h.quiet.rows[v.ID] && h.quiet.hidden(v) {
-			ids = append(ids, v.ID)
+		if !h.quiet.rows[v.ID] && h.quiet.hidden(v) {
+			if key := h.quietKey(v); key != "" {
+				h.quiet.mark(v.ID)
+				ids = append(ids, key)
+			}
 		}
 	}
-	h.rememberQuietIDs(ids)
+	h.storeQuiet(ids)
 }
 
-func (h *handle) rememberQuietIDs(ids []string) {
-	if len(ids) == 0 {
-		return
+func (h *handle) storeQuiet(ids []string) {
+	if len(ids) != 0 {
+		_ = h.s.index.RememberQuiet(h.s.ctx, h.logicalID, ids)
 	}
-	for _, id := range ids {
-		maputil.Put(&h.quiet.rows, id, true)
+}
+
+// Snapshot for asynchronous exports. The selected fork or handoff may
+// contain only a subset of these native entries.
+func (h *handle) quietUsers() map[string]bool {
+	var users map[string]bool
+	for id := range h.quiet.rows {
+		if cursor := h.routes.forkEntries[id]; cursor != "" {
+			maputil.Put(&users, cursor, true)
+		}
 	}
-	_ = h.s.index.RememberQuiet(h.s.ctx, h.logicalID, ids)
+	return users
 }

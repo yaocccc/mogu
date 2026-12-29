@@ -53,11 +53,11 @@ func (r *historyRead) takeNext() string {
 // Install a verified branch before the actor's first publication.
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Items = span.Items
-	h.restoreQuiet(span.Items)
 	h.deferredItems = span.DeferredItems
 	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 	h.routes.stableN, h.routes.partial = len(span.Items), false
 	h.routes.recordForkCursors(span)
+	h.restoreQuiet(span.Items)
 	h.routes.tail = span.History.Through
 	h.routeContext = span.RouteContext
 	h.state.Stats = span.Stats
@@ -400,12 +400,11 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 			start += p.rows
 			continue
 		}
-		// The verified leaf, not the text or an alias, anchors these ordinals.
-		// Private frames may settle before the ACK permits publication.
-		if len(p.reports) != 0 {
-			for i := range items {
-				if v := &items[i]; v.Role == "user" && v.OperationID == "" {
-					v.OperationID = p.reports[v.MessageIndex-p.base]
+		// Match verified user rows independently of missing live blocks.
+		for k := range items {
+			if v := &items[k]; v.Role == "user" && v.OperationID == "" {
+				if key := data.UserEchoes[v.ID]; key != "" {
+					v.OperationID = l.reportOperation(i, key)
 				}
 			}
 		}
@@ -525,6 +524,7 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	if !request && rich && live {
 		h.reconcileLive(data, items[:n], items[n:])
 	}
+	h.routes.recordForkCursors(data)
 	h.rememberQuiet(items[n:])
 	h.routes.stableN = len(items)
 	if !rich && !request && h.routes.live.frame == nil {
@@ -534,7 +534,6 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 			}
 		}
 	}
-	h.routes.recordForkCursors(data)
 	h.routes.tail = data.History.Through
 	if h.wholeRecordedRoute(h.nativeRef.Key) {
 		h.routeContext = data.RouteContext

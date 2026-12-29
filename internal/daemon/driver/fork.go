@@ -21,15 +21,18 @@ type ForkRequest struct {
 	// seen by the caller, even when newer turns have since been appended.
 	Displayed Span
 	Name      string
+	// TrackUsers requests a cursor translation only for these native users.
+	TrackUsers map[string]bool
 	// Validate checks the actor's cursor and writer immediately before
 	// committing the child. latest means there is no subsequent user turn.
 	Validate func(ctx context.Context, latest bool) error
 }
 
 type ForkResult struct {
-	Metadata Metadata // independent, persisted child; no live binding
-	Turn     int      // 1-based user message number in the source
-	Name     string   // verified child display name when set by the adapter
+	Metadata    Metadata // independent, persisted child; no live binding
+	Turn        int      // 1-based user message number in the source
+	Name        string   // verified child display name when set by the adapter
+	CopiedUsers []string // verified child cursors for copied TrackUsers entries
 }
 
 // Forker is optional on cold drivers and live bindings. Do not fall back to

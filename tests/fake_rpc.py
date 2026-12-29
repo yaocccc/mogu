@@ -492,17 +492,18 @@ try:
                 # The command log records the full injection. Native acceptance
                 # does not start a new turn or finish the one already running.
                 resize = c['message'] == '/fixture-resize-steer' and c.get('images')
-                pending = c['message'] == '/fixture-pending-steer' or c['message'].startswith('/fixture-pending-steer ')
-                if resize:
+                mode = os.getenv('MOGU_TEST_STEER')
+                pending = mode == 'pending' or c['message'] == '/fixture-pending-steer' or c['message'].startswith('/fixture-pending-steer ')
+                if resize or mode == 'echo':
                     emit({'type': 'queue_update', 'steering': [c['message']], 'followUp': []})
                 elif pending:
                     STEERING_QUEUE.append(c['message'])
                     emit({'type': 'queue_update', 'steering': list(STEERING_QUEUE), 'followUp': []})
                 emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True,
                       'data': {'disposition': 'queued'}})
-                if resize:
+                if resize or mode == 'echo':
                     emit({'type': 'queue_update', 'steering': [], 'followUp': []})
-                    user = resized_user(c)
+                    user = resized_user(c) if resize else entry('user', [{'type': 'text', 'text': c['message']}])
                     emit({'type': 'message_start', 'message': user['message']})
                     emit({'type': 'message_end', 'message': user['message']})
             else:
@@ -741,7 +742,7 @@ try:
             else:
                 user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
-            if c['message'] != '/controller-hold' or os.getenv('MOGU_TEST_SILENT_CONTROLLER_HOLD') != '1':
+            if os.getenv('MOGU_TEST_SILENT_CONTROLLER_HOLD') != '1':
                 emit({'type': 'message_end', 'message': user['message']})
             data = {'disposition': 'started'}
         elif typ == 'prompt' and (c['message'] in ('/mogu-slow', '/mogu-stream-until-abort') or
@@ -810,6 +811,9 @@ try:
             user = entry('user', content)
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
+            if os.getenv('MOGU_TEST_RETRY') == '1':
+                emit({'type': 'message_end', 'message': {'role': 'assistant', 'stopReason': 'error', 'content': [{'type': 'text', 'text': 'transient'}]}})
+                emit({'type': 'agent_start'})
             extra = context_turn()
             for delta in ('Fixture ', 'prompt ', 'completed'):
                 emit({'type': 'message_update', 'assistantMessageEvent': {

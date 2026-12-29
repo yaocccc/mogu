@@ -40,6 +40,7 @@ type steerSlots struct {
 	slots         []string
 	added         bool
 	next, current string
+	primary       string // first user echo of a fresh prompt only
 }
 
 // Count the array without allocating or retaining the private strings.
@@ -286,6 +287,9 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 		r.live.deltas = 0
 	}
 	e.Live = r.live.frame(m.ParentToolCallID)
+	if e.Kind == driver.UserUpdated {
+		e.Live.UserEchoes = r.live.state.LiveUserEchoes()
+	}
 	if e.Kind == driver.MessageUpdated && !e.Display.Finished {
 		// Reuse the projected text instead of retaining a second delta buffer.
 		var text []string

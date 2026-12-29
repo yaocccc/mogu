@@ -82,7 +82,7 @@ func (h *handle) forkDisplayUser(entry string) (id string, stable bool) {
 		if item.ID != entry && short != entry {
 			continue
 		}
-		if item.Role != "user" || id != "" {
+		if item.Role != "user" || h.quiet.hidden(item) || id != "" {
 			return "", false
 		}
 		id, stable = item.ID, i < h.routes.stableN
@@ -136,7 +136,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 	s, parent := h.s, h.logicalID
 	pinWorktree := h.delegatedBy != "" && h.projectCWD != "" && h.projectCWD != h.state.Cwd
 	writer, epoch, prefix := r.writer, r.epoch, r.forkPrefix
-	req := driver.ForkRequest{Key: m.Key, CWD: h.state.Cwd, Entry: entry, Displayed: prefix, Name: session.DisplayName(h.state)}
+	req := driver.ForkRequest{Key: m.Key, CWD: h.state.Cwd, Entry: entry, Displayed: prefix, Name: session.DisplayName(h.state), TrackUsers: h.quietUsers()}
 	req.Validate = func(ctx context.Context, latest bool) error {
 		if !s.visibleForkSource(ctx, parent, m) || s.index.CheckTail(ctx, parent) != nil || s.blockedRouteWriter(m.Instance, m.Key) {
 			return driver.ErrHistory
@@ -238,6 +238,15 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Nati
 	if err := s.index.NoteFork(ctx, m.Key, src.Key); err != nil {
 		return none, false
 	}
+	if len(result.CopiedUsers) > 0 {
+		var keys []string
+		for _, id := range result.CopiedUsers {
+			keys = append(keys, quietUser(id))
+		}
+		if err := s.index.RememberQuiet(ctx, child.ID, keys); err != nil {
+			return none, false
+		}
+	}
 	row, err := s.index.Resolve(ctx, m.Key)
 	if err != nil || row.ID != child.ID || row.ParentID != parent {
 		return none, false
@@ -245,6 +254,9 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Nati
 	if h := s.logicalHandle(row.ID); h != nil {
 		askActor(s.ctx, h, func() struct{} {
 			h.parentID, h.projectCWD = row.ParentID, row.ProjectCWD
+			if len(result.CopiedUsers) > 0 {
+				h.restoreQuiet(h.state.Items[:h.routes.stableN])
+			}
 			h.publish()
 			return struct{}{}
 		})

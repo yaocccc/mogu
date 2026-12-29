@@ -94,6 +94,48 @@ func (m message) topLevelResult() bool {
 	return m.Role == "toolResult" && m.ParentToolCallID == ""
 }
 
+// A timestamp correlates an echo only within a verified interval. Never
+// resolve a collision by comparing bodies, hashes, or message positions.
+func uniqueUsers(records []record) map[string]*record {
+	var users map[string]*record
+	for i := range records {
+		r := &records[i]
+		var stamp nativeMillis
+		if !r.msg.topLevelUser() || stamp.UnmarshalJSON(r.msg.Timestamp) != nil || stamp <= 0 {
+			continue
+		}
+		key := strconv.FormatInt(int64(stamp), 10)
+		if _, exists := users[key]; exists {
+			r = nil
+		}
+		maputil.Put(&users, key, r)
+	}
+	return users
+}
+
+// LiveUserEchoes also revokes previously observed correlations on collision.
+func (s *State) LiveUserEchoes() map[string]string {
+	var ops map[string]string
+	for stamp, r := range uniqueUsers(s.live) {
+		var op string
+		if r != nil && !r.msg.partial {
+			op = r.msg.userOperation
+		}
+		maputil.Put(&ops, stamp, op)
+	}
+	return ops
+}
+
+func userEchoes(records []record) map[string]string {
+	var ids map[string]string
+	for stamp, r := range uniqueUsers(records) {
+		if r != nil {
+			maputil.Put(&ids, r.id+"/0", stamp)
+		}
+	}
+	return ids
+}
+
 func keyOf(m message) string {
 	if m.userOperation != "" {
 		// Repeated steers can have identical timestamps and payloads.
@@ -486,7 +528,7 @@ func (s *State) applyEvent(e event) (dirty, refresh bool) {
 			var m message
 			if json.Unmarshal(e.Message, &m) == nil && (m.Role != "" || e.Type == "message_update") {
 				m.userOperation = e.UserOperation
-				m.partial = m.Role == "assistant" && e.Type != "message_end"
+				m.partial = (m.Role == "assistant" || m.topLevelUser()) && e.Type != "message_end"
 				return s.upsert(m, e.Type == "message_end"), false
 			}
 		}

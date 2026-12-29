@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -148,7 +149,7 @@ func TestPiForkFinalValidation(t *testing.T) {
 				return nil
 			}
 			res, err := piForker(t, f.d).Fork(ctx, req)
-			require.That(t, calls == 1 && errors.Is(err, want) && res == (driver.ForkResult{}), calls, res, err)
+			require.That(t, calls == 1 && errors.Is(err, want) && reflect.DeepEqual(res, driver.ForkResult{}), calls, res, err)
 			forkFiles(t, f, 1)
 		})
 	}
@@ -176,7 +177,7 @@ func TestPiForkLatestIncomplete(t *testing.T) {
 			}
 			forker := piForker(t, f.d)
 			res, err := forker.Fork(t.Context(), req)
-			require.That(t, err == driver.ErrForkBusyTurn && res == (driver.ForkResult{}), res, err)
+			require.That(t, err == driver.ErrForkBusyTurn && reflect.DeepEqual(res, driver.ForkResult{}), res, err)
 			forkFiles(t, f, 1)
 			busy = false
 			res, err = forker.Fork(t.Context(), req)
@@ -237,7 +238,7 @@ func TestPiForkRejectsUnprovenSelection(t *testing.T) {
 				req.Displayed = driver.Span{Through: h.Through, Fingerprint: h.Fingerprint}
 			}
 			res, err := piForker(t, f.d).Fork(t.Context(), req)
-			require.That(t, err == want && res == (driver.ForkResult{}), res, err)
+			require.That(t, err == want && reflect.DeepEqual(res, driver.ForkResult{}), res, err)
 			forkFiles(t, f, 1)
 		})
 	}
@@ -289,7 +290,7 @@ func TestPiForkLiveLatest(t *testing.T) {
 			res, err := piForker(t, b).Fork(t.Context(), req)
 			require.That(t, calls == 1, calls)
 			if tc == "closed" {
-				require.That(t, err != nil && !errors.Is(err, driver.ErrDeliveryUnknown) && res == (driver.ForkResult{}), res, err)
+				require.That(t, err != nil && !errors.Is(err, driver.ErrDeliveryUnknown) && reflect.DeepEqual(res, driver.ForkResult{}), res, err)
 				forkFiles(t, f, 1)
 				return
 			}
@@ -361,7 +362,7 @@ func TestPiForkLiveNeverFallsBack(t *testing.T) {
 				want = 0
 			}
 			res, err := piForker(t, b).Fork(t.Context(), req)
-			require.That(t, err == driver.ErrHistory && res == (driver.ForkResult{}), res, err)
+			require.That(t, err == driver.ErrHistory && reflect.DeepEqual(res, driver.ForkResult{}), res, err)
 			forkFiles(t, f, 1)
 			wire := string(forkRead(t, filepath.Join(f.root, "fault-wire")))
 			require.That(t, strings.Count(wire, "get_entries\n") == want, wire)
@@ -408,7 +409,7 @@ func TestPiForkUnknownAfterPersistence(t *testing.T) {
 				return nil
 			}
 			res, err := piForker(t, f.d).Fork(ctx, req)
-			require.That(t, ctx.hit && calls == 1 && res == (driver.ForkResult{}) && errors.Is(err, driver.ErrDeliveryUnknown) && !strings.Contains(err.Error(), "private-marker"), calls, res, err)
+			require.That(t, ctx.hit && calls == 1 && reflect.DeepEqual(res, driver.ForkResult{}) && errors.Is(err, driver.ErrDeliveryUnknown) && !strings.Contains(err.Error(), "private-marker"), calls, res, err)
 			forkFiles(t, f, 2)
 		})
 	}
@@ -446,7 +447,7 @@ func TestPiForkPreWriteFailureNotDeliveryUnknown(t *testing.T) {
 			return nil
 		}
 		res, err := piForker(t, f.d).Fork(ctx, req)
-		require.That(t, ctx.triggered && res == (driver.ForkResult{}) && errors.Is(err, context.Canceled) && !errors.Is(err, driver.ErrDeliveryUnknown), ctx.triggered, res, err)
+		require.That(t, ctx.triggered && reflect.DeepEqual(res, driver.ForkResult{}) && errors.Is(err, context.Canceled) && !errors.Is(err, driver.ErrDeliveryUnknown), ctx.triggered, res, err)
 		forkFiles(t, f, 1)
 	})
 	t.Run("unwritable-child-dir", func(t *testing.T) {
@@ -459,7 +460,7 @@ func TestPiForkPreWriteFailureNotDeliveryUnknown(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
 		res, err := piForker(t, f.d).Fork(t.Context(), req)
 		_ = os.Chmod(dir, 0700)
-		require.That(t, res == (driver.ForkResult{}) && err != nil && !errors.Is(err, driver.ErrDeliveryUnknown), res, err)
+		require.That(t, reflect.DeepEqual(res, driver.ForkResult{}) && err != nil && !errors.Is(err, driver.ErrDeliveryUnknown), res, err)
 		forkFiles(t, f, 1)
 	})
 	t.Run("transient-bad-sibling-still-forks", func(t *testing.T) {

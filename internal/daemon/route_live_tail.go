@@ -22,10 +22,10 @@ const (
 type livePart struct {
 	base, rows, bytes int
 	turn, title       string
-	reports           map[int]string // private user operations by message ordinal within this run
-	initialUser       string         // only the first start, not a retry or observed run
-	through           string         // verified terminal handoff, never set by a retry start
-	prompt            [32]byte       // ephemeral request prompt match, not delivery evidence
+	sameSend          bool              // another start of the same open send
+	reports           map[string]string // native echo -> private operation; empty for public or ambiguous
+	through           string            // verified terminal handoff, never set by a retry start
+	prompt            [32]byte          // ephemeral request prompt match, not delivery evidence
 	request           bool
 	promptSeen        bool
 	interrupted       bool
@@ -33,6 +33,25 @@ type livePart struct {
 }
 
 func (l *routeLive) current() *livePart { return &l.parts[len(l.parts)-1] }
+
+// An echo must be unique across this send's attempts. A missing terminal
+// cursor alone does not make an earlier run part of the same send.
+func (l *routeLive) reportOperation(i int, key string) string {
+	var op string
+	for ; i >= 0; i-- {
+		p := &l.parts[i]
+		if id, ok := p.reports[key]; ok {
+			if id == "" || op != "" {
+				return ""
+			}
+			op = id
+		}
+		if !p.sameSend {
+			return op
+		}
+	}
+	return "" // an earlier attempt fell outside the retained tail
+}
 
 func (l *routeLive) start(prefix []session.Item, stable int, private bool) {
 	if l.ids == nil {
@@ -110,14 +129,13 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int, reports map[strin
 	p.rows, p.turn, p.title = 0, l.displayTurn, in.Title
 	p.prompt = in.PromptDigest
 	p.bytes = len(p.title) + len(p.turn)
+	for key, op := range in.UserEchoes {
+		if !reports[op] {
+			op = ""
+		}
+		maputil.Put(&p.reports, key, op)
+	}
 	for _, v := range in.Items {
-		if v.Role == "user" && v.MessageIndex == 1 && v.OperationID == "" {
-			v.OperationID = p.initialUser
-		}
-		// Retain the ordinal even if this block rolls out of the live window.
-		if v.Role == "user" && v.MessageIndex > 0 && reports[v.OperationID] {
-			maputil.Put(&p.reports, v.MessageIndex, v.OperationID)
-		}
 		if p.scoped && p.turn != "" && v.ID != "" && v.ToolID == "" && v.Role != "tool" {
 			v.ID = p.turn + ":" + v.ID
 		}

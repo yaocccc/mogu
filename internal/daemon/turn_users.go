@@ -8,7 +8,7 @@ import (
 // turnUsers is presentation state for one writer's current turn. History
 // can precede an ACK, even after the root operation has settled.
 type turnUsers struct {
-	initial     string // consumed once by a correlated unkeyed start
+	initial     string // primary operation awaiting a native turn ID
 	base        int    // stable prefix before dispatch
 	turn        string
 	ops         []string
@@ -65,10 +65,11 @@ func (h *handle) refreshTurnUsers(turn string, stable bool) {
 	var ids []string
 	for _, id := range u.refresh(h.routes.writer, turn, stable) {
 		if h.quiet.reports[u.byID[id]] {
-			ids = append(ids, id)
+			h.quiet.mark(id)
+			ids = append(ids, quietUser(id))
 		}
 	}
-	h.rememberQuietIDs(ids)
+	h.storeQuiet(ids)
 }
 
 func (h *handle) acceptTurnUser(op catalog.Operation, turn string) {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -137,6 +138,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		ready = r.sending.admitted
 	}
 	prior, turnSeq := r.stopOperation, r.turnSeq
+	reports := maps.Clone(h.quiet.reports)
 	check := h.stopGuard(w, f.ref)
 	r.stopping = true
 	h.publish()
@@ -159,7 +161,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		var result proto.SessionAbortResult
 		replyErr := e
 		if e == nil && p.delegateParent == "" {
-			result.Draft, replyErr = w.RecoverPendingInput(ctx, turnSeq)
+			result.Draft, replyErr = w.RecoverPendingInput(ctx, turnSeq, reports)
 		}
 		if !h.post(func() {
 			// A rejected retry cannot disprove an earlier unanswered Stop.

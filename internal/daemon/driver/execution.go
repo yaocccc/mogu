@@ -65,9 +65,10 @@ type NextChecker interface {
 
 // InputRecoverer can withdraw unprocessed text after a successful
 // stop. The caller fences new submissions and passes the last lifecycle
-// sequence at stop admission. A newer turn must not lose its input.
+// sequence at stop admission. Omit only identified operations in exclude;
+// keep anonymous slots. A newer turn must not lose its input.
 type InputRecoverer interface {
-	RecoverPendingInput(ctx context.Context, turnSeq uint64) (string, error)
+	RecoverPendingInput(ctx context.Context, turnSeq uint64, exclude map[string]bool) (string, error)
 }
 
 // TargetedStopper is an optional Binding capability that scopes StopChecked to

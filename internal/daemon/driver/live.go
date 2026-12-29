@@ -22,6 +22,7 @@ type TurnUserProvider interface {
 // and must not appear as independent rows in the parent run.
 type LiveFrame struct {
 	Items        []view.Item
+	UserEchoes   map[string]string // native echo -> operation ID; empty revokes an ambiguous association
 	MessageCount int
 	Title        string // Default title derived from the user message.
 	ParentToolID string

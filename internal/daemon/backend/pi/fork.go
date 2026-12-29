@@ -298,7 +298,13 @@ func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, b *binding) (
 	if !ok || d.verifyForkPrefix(ctx, req, proof) != nil || ctx.Err() != nil {
 		return none, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
-	return driver.ForkResult{Metadata: meta, Name: child.Name, Turn: review.Turn}, nil
+	out := driver.ForkResult{Metadata: meta, Name: child.Name, Turn: review.Turn}
+	for id := range req.TrackUsers {
+		if _, copied := proof.chain[id]; copied {
+			out.CopiedUsers = append(out.CopiedUsers, id)
+		}
+	}
+	return out, nil
 }
 
 // Verify the new file, not just the plan's in-memory origin. Each copied
