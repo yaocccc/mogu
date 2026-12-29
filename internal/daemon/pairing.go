@@ -19,8 +19,8 @@ import (
 )
 
 // Host-initiated pairing (Sunshine/Moonlight style, started on the host):
-// the host opens a short window with a single-use seven-digit PIN; a client
-// presents the PIN on the public /pair socket and gets an independent
+// the host opens a short window with a single-use 32-byte invite; a client
+// presents the invite on the public /pair socket and gets an independent
 // six-digit check code that both sides display; the host approves by
 // entering that code. Only then the waiting connection receives its own
 // device credential. The daemon stores only a hash of each credential.
@@ -31,7 +31,7 @@ import (
 
 const (
 	pairWindowTTL     = 2 * time.Minute
-	pairInviteGuesses = 5  // CPace attempts per window, across all clients
+	pairInviteGuesses = 5  // Noise attempts per window, across all clients
 	pairMaxUnauth     = 4  // concurrent unauthenticated /pair connections
 	pairLabelMax      = 64 // runes
 	handshakeTimeout  = 10 * time.Second
@@ -65,7 +65,7 @@ type pairClaim struct {
 
 type pairWindow struct {
 	id       string   // host-only window ID
-	invite   [32]byte // SHA-256 of the PIN
+	invite   [32]byte // random Noise PSK
 	expires  time.Time
 	guesses  int // includes all reserved attempts, even abandoned handshakes
 	inFlight int // reservations which can still succeed
@@ -162,22 +162,9 @@ func (p *pairing) closeWindowLocked() {
 	p.window = nil
 }
 
-// pairPIN is a uniformly random decimal PIN; leading zeros are kept.
-func pairPIN() (string, error) {
-	n, err := rand.Int(rand.Reader, big.NewInt(10_000_000))
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%07d", n.Int64()), nil
-}
-
-// open starts a window and returns its PIN. A window that is still open
+// open starts a window and returns its invite. A window that is still open
 // (or waiting for approval) is never replaced: errPairBusy.
 func (p *pairing) open() (proto.PairingOpened, error) {
-	invite, err := pairPIN()
-	if err != nil {
-		return proto.PairingOpened{}, err
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -187,7 +174,9 @@ func (p *pairing) open() (proto.PairingOpened, error) {
 	if p.window != nil {
 		return proto.PairingOpened{}, errPairBusy
 	}
-	p.window = &pairWindow{id: rand.Text(), invite: sha256.Sum256([]byte(invite)), expires: p.now().Add(pairWindowTTL)}
+	p.window = &pairWindow{id: rand.Text(), expires: p.now().Add(pairWindowTTL)}
+	rand.Read(p.window.invite[:])
+	invite := base64.RawURLEncoding.EncodeToString(p.window.invite[:])
 	return proto.PairingOpened{Invite: invite, ExpiresAt: p.window.expires.UnixMilli(), WindowID: p.window.id}, nil
 }
 
@@ -237,9 +226,9 @@ func (p *pairing) status() proto.PairingStatus {
 	return proto.PairingStatus{State: proto.PairOpen, WindowID: w.id, ExpiresAt: w.expires.UnixMilli()}
 }
 
-// reserve spends an attempt before CPace can answer, even if the client
+// reserve spends an attempt before Noise can answer, even if the client
 // disconnects or fails key confirmation. Window identity binds the later
-// request to this exact exchange, even if a new window reuses the same PIN.
+// request to this exact exchange, even if a new window reuses the same invite.
 func (p *pairing) reserve() *pairWindow {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -254,7 +243,7 @@ func (p *pairing) reserve() *pairWindow {
 }
 
 // finish never refunds a guess. Closing on the final reservation itself
-// would incorrectly reject a valid PIN in the last (or a parallel) attempt.
+// would incorrectly reject a valid invite in the last (or a parallel) attempt.
 func (p *pairing) finish(w *pairWindow) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -265,11 +254,11 @@ func (p *pairing) finish(w *pairWindow) {
 }
 
 func (p *pairing) claim(w *pairWindow, invite, label string) (*pairClaim, time.Time, bool) {
-	sum := sha256.Sum256([]byte(invite))
+	key := proto.DecodePairInvite(invite)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.expireLocked()
-	if p.closed || w == nil || p.window != w || w.consumed || subtle.ConstantTimeCompare(sum[:], w.invite[:]) != 1 {
+	if p.closed || w == nil || p.window != w || w.consumed || subtle.ConstantTimeCompare(key, w.invite[:]) != 1 {
 		return nil, time.Time{}, false
 	}
 	check, err := rand.Int(rand.Reader, big.NewInt(1_000_000))

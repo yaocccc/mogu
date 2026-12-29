@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useClock } from '@/ui/timing'
 import { DEFAULT_URL, hostedURL, tryNormalizeURL } from '@/stores/connection'
 import { addPairedDaemon, credentialOf, daemons, insecureHelp, profileById, profileByURL, profileLabel, switchFromUI } from '@/stores/daemons'
 import { toast } from '@/stores/ui'
 import { PIN_RE, isAllowedDaemonURL, isPlainRemoteURL } from '@/protocol/auth'
-import { PairError, defaultLabel, pairDaemon, parsePairLink, type PairFailure, type PairTarget } from '@/lib/pairing'
+import { PairError, defaultLabel, pairDaemon, parsePairLink, type PairFailure, type PairLink } from '@/lib/pairing'
 import { hostPort } from '@/lib/daemonurl'
 import { messages, t } from '@/lib/i18n'
 import { Button, Icon, Spinner } from '@/ui'
@@ -15,7 +15,8 @@ import FormHeading from './FormHeading.vue'
 
 /**
  * Pair this browser with a daemon (protocol/auth.ts). The daemon host runs
- * `mogud --pair`, which shows a seven-digit PIN, a link and a QR code. Here:
+ * `mogud --pair`, which shows a 43-character PIN (32 random bytes, base64url),
+ * a link and a QR code. Here:
  * the address (or the link, which also fills in the PIN), the PIN and a name for
  * this device shown to the host.
  * Pairing opens its own short socket; both sides then show the same check
@@ -43,20 +44,24 @@ let attempt = 0
 let abort: AbortController | null = null
 
 /** take fills the form from a pairing link (never connects). */
-function take(r: PairTarget | null): boolean {
-  if (!r || (!r.daemon && !r.pin)) return false
-  if (r.daemon) {
-    address.value = r.daemon
-    fromLink.value = true
+function take(link: PairLink | null) {
+  if (!link || link === 'invalid' || !link.daemon || (props.id && link.daemon !== address.value)) {
+    pin.value = ''
+    if (!props.id) address.value = ''
+    fromLink.value = false
+    error.value = t('Check the pairing link and daemon address.', '请检查配对链接和 daemon 地址。')
+    return
   }
-  if (r.pin) pin.value = r.pin
-  return true
+  address.value = link.daemon
+  fromLink.value = true
+  pin.value = link.pin
+  error.value = pin.value ? '' : failText('input')
+  return link
 }
 
 onMounted(async () => {
-  const link = daemons.pairLink
+  const link = daemons.pairLink && take(daemons.pairLink)
   daemons.pairLink = null
-  take(link)
   if (link?.short && link.daemon === hostedURL) return submit()
   await nextTick()
   ;(address.value && !pin.value ? pinField.value : first.value)?.focus()
@@ -68,15 +73,25 @@ onBeforeUnmount(() => {
   pin.value = ''
 })
 
-// A pasted link in either field is split into address and PIN.
-watch(address, (v) => {
-  if (/[#?]/.test(v)) take(parsePairLink(v))
+// A valid prefix can still grow. Only split a whole paste, or a field the
+// user has finished editing. Never normalize a rejected link as a bare URL.
+const pendingLink = computed(() => {
+  if (/[?#]/.test(address.value)) return address.value
+  return pin.value.includes('://') ? pin.value : ''
 })
-watch(pin, (v) => {
-  if (v.length > 7 && /[:/#]/.test(v) && !take(parsePairLink(v))) pin.value = ''
-})
+const target = computed(() => pendingLink.value || !address.value.trim() ? '' : tryNormalizeURL(address.value))
 
-const target = computed(() => tryNormalizeURL(address.value))
+function fillLink(text: string) {
+  take(parsePairLink(text))
+}
+
+function pasteLink(e: ClipboardEvent) {
+  const text = e.clipboardData?.getData('text/plain')
+  if (!text?.includes('://') || !/[?#]/.test(text)) return
+  e.preventDefault()
+  fillLink(text)
+}
+
 /** ws:// to another computer: the socket is encrypted, but this http:// page itself is not protected. */
 const plain = computed(() => !!target.value && isPlainRemoteURL(target.value))
 const remaining = computed(() => Math.max(0, Math.round((expiresAt.value - now.value) / 1000)))
@@ -87,7 +102,7 @@ const title = computed(() => {
 const canCancel = computed(() => !props.inline || daemons.profiles.length > 0)
 
 const pairMessage = messages({
-  input: ['Enter the seven-digit PIN shown by mogud --pair.', '请输入 mogud --pair 显示的 7 位 PIN。'],
+  input: ['Paste or enter the 43-character PIN shown by mogud --pair.', '请粘贴 mogud --pair 显示的 PIN（43 个字符）。'],
   unreachable: [
     'Cannot reach the pairing port. Check that mogud is running, the address is right and mogud --pair is waiting on the daemon host.',
     '连不上配对端口。请确认 mogud 正在运行、地址正确，且 daemon 主机上的 mogud --pair 正在等待。',
@@ -103,6 +118,7 @@ function failText(r: PairFailure): string {
 
 async function submit() {
   if (stage.value !== 'form') return
+  if (pendingLink.value) return fillLink(pendingLink.value) // confirm the displayed target on the next submit
   error.value = ''
   const url = target.value
   if (!url) {
@@ -187,9 +203,7 @@ function onEsc(e: KeyboardEvent) {
 
 function scanned(text: string) {
   stage.value = 'form'
-  const link = parsePairLink(text)
-  if (!take(link) || !link?.daemon) error.value = t('That is not a Mogu pairing code.', '这不是 Mogu 的配对二维码。')
-  else error.value = ''
+  fillLink(text)
 }
 
 const existing = computed(() => (target.value && !props.id ? profileByURL(target.value) : undefined))
@@ -223,6 +237,7 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
     <template v-else>
       <DaemonField ref="first" v-model="address" mono name="url" data-testid="connect-url"
         :label="t('Address or pairing link', '地址或配对链接')" :readonly="!!props.id"
+        @paste="pasteLink" @keydown.tab="pendingLink && fillLink(pendingLink)"
         class="read-only:text-muted" :placeholder="DEFAULT_URL" />
       <p v-if="fromLink && target" class="rounded-lg bg-warning-soft px-3 py-2 text-[13px] text-warning" data-testid="pair-confirm-target">
         {{ t('From a pairing link: pair only if ', '来自配对链接：仅当 ') }}<span class="font-mono">{{ hostPort(target) }}</span>{{ t(' is your own daemon.', ' 是你自己的 daemon 时才配对。') }}
@@ -232,8 +247,9 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
       </p>
       <p v-if="existing && !(fromLink && target)" class="text-xs text-dim">{{ t('Already saved as ', '已保存为 ') + profileLabel(existing) + t('; pairing replaces its credential.', '，配对将替换它的凭据。') }}</p>
       <DaemonField ref="pinField" v-model="pin" mono name="pairing-pin" label="PIN" data-testid="pair-pin"
-        type="password" inputmode="numeric" maxlength="2048"
-        :placeholder="t('7 digits from mogud --pair', 'mogud --pair 显示的 7 位数字')" />
+        type="password" autocapitalize="off" autocorrect="off" maxlength="2048"
+        @paste="pasteLink" @keydown.tab="pendingLink && fillLink(pendingLink)"
+        :placeholder="t('43-character PIN from mogud --pair', '粘贴 mogud --pair 显示的 PIN（43 个字符）')" />
       <DaemonField v-model="label" name="device-label" data-testid="pair-label" maxlength="64"
         :label="t('This device\'s name (optional)', '本设备名称（可选）')" />
       <p class="text-xs text-dim">{{ t('Pairing saves access in this browser and opens the workspace.', '配对后将在此浏览器保存凭据并进入工作区。') }}</p>

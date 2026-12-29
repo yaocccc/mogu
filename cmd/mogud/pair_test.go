@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestListenAddresses(t *testing.T) {
 		}
 	}
 	got, err := parseListen(" 192.168.31.141:8888 , 10.147.83.2:8888,192.168.31.141:8888,", "127.0.0.1:8765")
-	require.Thatf(t, err == nil && strings.Join(got, "|") == "192.168.31.141:8888|10.147.83.2:8888|127.0.0.1:8765", "parsed %q %v", got, err)
+	require.Thatf(t, err == nil && slices.Equal(got, []listenSpec{{addr: "192.168.31.141:8888"}, {addr: "10.147.83.2:8888"}, {addr: "127.0.0.1:8765"}}), "parsed %v %v", got, err)
 	for _, bad := range []string{"", " , ", "127.0.0.1:1,0.0.0.0:2", "127.0.0.1:1,8.8.8.8:2", "127.0.0.1:1,devbox:2",
 		"127.0.0.1:1,127.0.0.1:2,127.0.0.1:3,127.0.0.1:4,127.0.0.1:5,127.0.0.1:6,127.0.0.1:7,127.0.0.1:8,127.0.0.1:9"} {
 		if _, err := parseListen(bad); err == nil {
@@ -51,6 +52,28 @@ func TestListenAddresses(t *testing.T) {
 	require.Thatf(t, err != nil && strings.Contains(err.Error(), "loopback"), "non-loopback listen: %v", err)
 	_, err = os.Stat(filepath.Join(home, "state", proto.EndpointFile))
 	require.That(t, os.IsNotExist(err), "refused daemon published a discovery record")
+}
+
+func TestListenTrust(t *testing.T) {
+	raw := "trust@192.168.10.20:8765,10.0.0.1:8765"
+	want := []listenSpec{{addr: "192.168.10.20:8765", trust: true}, {addr: "10.0.0.1:8765"}}
+	flags, err := parseListen(raw)
+	require.NoError(t, err)
+	require.Thatf(t, slices.Equal(flags, want), "explicit --listen: %+v", flags)
+	got, defaults, err := configListen([]string{raw})
+	require.NoError(t, err)
+	require.Thatf(t, defaults && slices.Equal(got, append([]listenSpec{{addr: proto.DefaultListen}}, want...)), "private list: %+v", got)
+	got, defaults, err = configListen([]string{raw, "[::1]:0"})
+	require.NoError(t, err)
+	require.Thatf(t, !defaults && slices.Equal(got, append(want, listenSpec{addr: "[::1]:0"})), "explicit loopback: %+v", got)
+	for _, raw := range []string{
+		"trust@localhost:8765", "trust@127.0.0.1:8765", "trust@8.8.8.8:8765", "trust@0.0.0.0:8765",
+		"trust@trust@10.0.0.1:8765", "trust@10.0.0.1:8765,10.0.0.1:8765", "10.0.0.1:8765,trust@10.0.0.1:8765",
+	} {
+		if _, err := parseListen(raw); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
 }
 
 func TestPrivateSocketFile(t *testing.T) {

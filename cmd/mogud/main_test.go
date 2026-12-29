@@ -245,7 +245,7 @@ func TestPairArgScanningRespectsFlagValues(t *testing.T) {
 	// --pair after a value-taking flag still dispatches to pair wait mode.
 	for _, args := range [][]string{
 		{"--state-dir", "/tmp/dir", "--pair", "--help"},
-		{"--public-url", "wss://mogu.example/ws", "--pair", "--help"},
+		{"--url", "http://10.20.30.40:8765/", "--pair", "--help"},
 	} {
 		stderr.Reset()
 		err := run(t.Context(), args, io.Discard, &stderr)

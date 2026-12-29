@@ -58,7 +58,50 @@ func TestWebLocalAccess(t *testing.T) {
 		require.NoError(t, err)
 		require.That(t, daemonInfo(t, c).Protocol == proto.Version, "missing RPC")
 	}
+	// Even a second auto-connect listener on this daemon has its own grant.
+	other := httptest.NewServer(f.s.WithWeb(ui, true))
+	defer other.Close()
+	for _, target := range []string{locked.URL, other.URL} {
+		ws, _, err := websocket.Dial(t.Context(), wsURL(target, proto.WSPath), &websocket.DialOptions{Subprotocols: publicOffer(proto.WSPath), HTTPHeader: http.Header{"Origin": {target}}})
+		require.NoError(t, err)
+		defer ws.CloseNow()
+		_, err = secure.Client(t.Context(), ws, cred, 128<<20)
+		require.That(t, err == secure.ErrUnauthorized, "grant crossed listeners")
+	}
 	f.refuseDevice(t, cred)
+}
+
+func TestWebTrustedListener(t *testing.T) {
+	f := newPairFixture(t, "")
+	open := f.s.WithWeb(http.NotFoundHandler(), true)
+	locked := f.s.WithWeb(http.NotFoundHandler(), false)
+	for _, tc := range []struct {
+		handler      http.Handler
+		host, origin string
+		want         int
+	}{
+		{open, "192.168.10.20:8765", "http://192.168.10.20:8765", 200},
+		// The relay preserves the address seen by the browser, not the bind IP.
+		{open, "10.20.30.40:8765", "http://10.20.30.40:8765", 200},
+		{locked, "10.20.30.40:8765", "http://10.20.30.40:8765", 403},
+		{open, "192.168.10.20:8765", "", 403},
+		{open, "192.168.10.20:8765", "http://10.20.30.40:8765", 403},
+		{open, "other.example:8765", "http://other.example:8765", 403},
+		{open, "10.20.30.40:8888", "http://10.20.30.40:8888", 403},
+		{open, "8.8.8.8:8765", "http://8.8.8.8:8765", 403},
+		{open, "127.0.0.1:8765", "http://127.0.0.1:8765", 403},
+	} {
+		local := &net.TCPAddr{IP: net.ParseIP("192.168.10.20"), Port: 8765}
+		ctx := context.WithValue(t.Context(), http.LocalAddrContextKey, local)
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://"+tc.host+"/web/local", nil)
+		r.RemoteAddr = "192.168.31.88:53212"
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("X-Forwarded-For", "127.0.0.1")
+		w := httptest.NewRecorder()
+		tc.handler.ServeHTTP(w, r)
+		require.Thatf(t, w.Code == tc.want, "%s origin %s: got %d want %d", tc.host, tc.origin, w.Code, tc.want)
+	}
+	require.That(t, len(f.s.pairing.list()) == 0, "trusted listener registered a device")
 }
 
 func TestWebOrigin(t *testing.T) {

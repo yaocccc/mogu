@@ -5,11 +5,10 @@ import {
   createCipheriv, createDecipheriv, createHash, createHmac, createPublicKey,
   diffieHellman, generateKeyPairSync, hkdfSync, randomFillSync,
 } from 'node:crypto'
-import { ristretto255_hasher } from '@noble/curves/ed25519.js'
 import { secureSocket } from '../src/protocol/secure.mjs'
 
 const credential = 'mogu_dev_localTestCredential0000001'
-const pin = '0123456'
+const pin = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_0'
 const protocol = 'mogu.noise.v1'
 const empty = Buffer.alloc(0)
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest()
@@ -36,7 +35,7 @@ function setup(pair = false) {
   const url = pair ? 'ws://localhost/pair' : 'ws://localhost/ws'
   const ws = secureSocket(url, pair ? pin : credential, pair)
   const wire = Wire.latest
-  expect([wire.url, wire.protocols]).toEqual([url, pair ? [protocol] : [protocol, 'mogu.rpc.v15']])
+  expect([wire.url, wire.protocols]).toEqual([url, pair ? [protocol] : [protocol, 'mogu.rpc.v16']])
   const open = ws.onopen = vi.fn()
   const message = ws.onmessage = vi.fn()
   const error = ws.onerror = vi.fn()
@@ -45,7 +44,7 @@ function setup(pair = false) {
 }
 
 afterEach(() => {
-  Wire.latest.onclose?.({ code: 1000 })
+  Wire.latest?.onclose?.({ code: 1000 })
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -131,23 +130,15 @@ it('opens after authenticated ok; fragments both ways, including mid-codepoint, 
   expect(wire.sent).toHaveLength(0)
 })
 
-it('derives an authenticated pairing channel with the CPace transcript before sending the PIN', () => {
+it('opens the pairing channel with the decoded 32-byte invite and a single Noise exchange', () => {
   const { ws, wire, open, message } = setup(true)
   wire.onopen!()
-  const a = wire.sent.shift()!
-  expect(a.length).toBe(48)
-  expect(a.includes(pin)).toBe(false)
-  // A responder scalar of one gives B = G(password), K = A's point.
-  const context = Buffer.from(protocol + '/pair')
-  const fields = ['cpace-r255', 'client', 'daemon', context.toString()]
-  const info = Buffer.concat(fields.map(f => Buffer.concat([Buffer.of(0, f.length), Buffer.from(f)])))
-  const uniform = hkdfSync('sha256', digest(pin), a.subarray(0, 16), info, 64)
-  const b = Buffer.from(ristretto255_hasher.deriveToCurve!(new Uint8Array(uniform)).toBytes())
-  wire.receive(b)
+  expect(wire.sent).toHaveLength(1)
   const first = wire.sent.shift()!
   expect(first.length).toBe(48)
+  expect(first.includes(pin)).toBe(false)
   expect(open).not.toHaveBeenCalled()
-  const server = respond(wire, mac(Buffer.concat([a, b]), a.subarray(16)), Buffer.concat([context, a, b]), first)
+  const server = respond(wire, Buffer.from(pin, 'base64url'), Buffer.from(protocol + '/pair'), first)
   expect(open).toHaveBeenCalledOnce()
   expect(() => ws.send('文'.repeat(342))).toThrow()
   ws.send(pin)
@@ -159,6 +150,15 @@ it('derives an authenticated pairing channel with the CPace transcript before se
   expect(message).toHaveBeenCalledOnce()
   expect(wire.readyState).toBe(3)
 })
+
+it.each(['0123456', pin.slice(1), pin + '=', pin.slice(0, -1) + '1', pin.replace('_', '/')])(
+  'rejects a short or noncanonical pairing invite before dialing (%s)', bad => {
+    const dial = vi.fn()
+    vi.stubGlobal('WebSocket', dial)
+    expect(() => secureSocket('ws://localhost/pair', bad, true)).toThrow()
+    expect(dial).not.toHaveBeenCalled()
+  },
+)
 
 it.each(['tag', 'replay', 'short continuation', 'bad flag', 'empty', 'bad utf8', 'oversize', 'plain', 'wrong ack'])('fails closed on %s', async kind => {
   const { wire, ws, record, error, closed, open, message } = device()
@@ -189,14 +189,14 @@ it.each(['tag', 'replay', 'short continuation', 'bad flag', 'empty', 'bad utf8',
   expect(() => ws.send('after error')).toThrow()
 })
 
-it.each(['protocol', 'timeout', 'identity', 'low order', 'wrong key', 'length', 'cancel'])('does not expose credentials or downgrade on %s', async kind => {
+it.each(['protocol', 'timeout', 'old pairing reply', 'low order', 'wrong key', 'length', 'cancel'])('does not expose credentials or downgrade on %s', async kind => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const { wire, ws, open, closed } = setup(kind === 'identity')
+  const { wire, ws, open, closed } = setup(kind === 'old pairing reply')
   if (kind === 'protocol') wire.protocol = 'mogu.v1'
   wire.onopen!()
   if (kind === 'timeout') vi.advanceTimersByTime(11_000)
   else if (kind === 'cancel') ws.close()
-  else if (kind === 'identity') wire.receive(Buffer.alloc(32))
+  else if (kind === 'old pairing reply') wire.receive(Buffer.alloc(32))
   else if (kind === 'wrong key') wire.receive(Buffer.alloc(48, 1))
   else if (kind === 'length') wire.receive(Buffer.alloc(49))
   else if (kind === 'low order') wire.receive(Buffer.alloc(48))

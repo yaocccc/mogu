@@ -414,6 +414,9 @@ func (m *Model) paste(content string) tea.Cmd {
 	}
 	if p != nil {
 		if p.hasEdit {
+			if f, ok := p.stash.(*daemonPairForm); ok && p.tag == pairTag {
+				return m.pastePair(p, f, content)
+			}
 			if parent, ok := p.stash.(*popup); ok && parent.tag == "setting" && p.kind == kindInput && strings.ContainsRune(content, '\n') {
 				return m.warn(m.tr("Name must be one line", "名称只能有一行"))
 			}

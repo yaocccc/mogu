@@ -1,5 +1,7 @@
 package proto
 
+import "encoding/base64"
+
 // Pairing and transport authentication. These shapes are independent of the
 // request/response protocol (Version): they describe how a client obtains and
 // presents its credential, not the RPC methods it may call afterwards.
@@ -19,17 +21,16 @@ package proto
 //     The master token, query tokens and forwarded headers are not accepted.
 //
 // Pairing is started on the host: "open" creates a window of at most two
-// minutes with a single-use, uniformly random seven-digit PIN (leading zeros
-// kept; PairingOpened.Invite). Pairing is impossible while no window is open,
-// and "open" answers 409 while one is still open or waiting. A client
-// connects to PairPath, uses CPace with the PIN to establish the Noise PSK
-// and sends PairRequest (Invite = the PIN) as its first encrypted message.
-// The window admits at most five PAKE attempts across all clients. When the
-// PIN matches, it is consumed and the daemon answers
+// minutes with a single-use random 32-byte invite (PairingOpened.Invite).
+// Pairing is impossible while no window is open, and "open" answers 409
+// while one is still open or waiting. A client connects to PairPath, uses
+// the decoded invite as the Noise PSK and sends PairRequest as its first
+// encrypted message. The window admits at most five handshake attempts
+// across all clients. A matching invite is consumed and the daemon answers
 // PairReply{State: PairPending, Check: "123456"}, an independent random
 // six-digit check code; both sides show it and the host approves by entering
 // it. Only then the same connection receives PairReply{State: PairApproved,
-// Credential, DeviceID}. Any other outcome (wrong PIN, host cancel, expiry,
+// Credential, DeviceID}. Any other outcome (wrong invite, host cancel, expiry,
 // disconnect, daemon shutdown) is PairReply{State: PairFailed} or a closed
 // connection, without a reason. A consumed window cannot be reused.
 //
@@ -41,13 +42,16 @@ package proto
 //
 // Paired devices are stored per daemon instance in its private state
 // directory, as DevicesFile (mode 0600). It holds only each device's ID,
-// label, approval time and a SHA-256 hash of its credential, never PINs,
+// label, approval time and a SHA-256 hash of its credential, never invites,
 // check codes or credentials. Without a state directory (tests) devices
 // are kept in memory.
 const (
 	// AuthVersion is the version of this transport authentication and
 	// pairing scheme. It is reported by HealthPath and in pairing replies.
-	AuthVersion = 2
+	AuthVersion = 3
+
+	// PairInviteLen is the unpadded base64url length of a 32-byte invite.
+	PairInviteLen = 43
 
 	PairPath = "/pair"
 
@@ -70,6 +74,21 @@ const (
 	PairingDevicesPath = "/pairing/devices" // GET → PairingDevices
 	PairingRevokePath  = "/pairing/revoke"  // POST PairingRevoke → {}
 )
+
+// DecodePairInvite returns the Noise PSK, or nil for a noncanonical invite.
+func DecodePairInvite(s string) []byte {
+	if len(s) != PairInviteLen {
+		return nil
+	}
+	key, err := base64.RawURLEncoding.Strict().DecodeString(s)
+	if err != nil || len(key) != 32 { // DecodeString ignores CR and LF.
+		return nil
+	}
+	return key
+}
+
+// ValidPairInvite checks the host-issued invite before connecting.
+func ValidPairInvite(s string) bool { return DecodePairInvite(s) != nil }
 
 // Pairing states.
 const (
@@ -98,7 +117,7 @@ type PairReply struct {
 }
 
 type PairingOpened struct {
-	Invite    string `json:"invite"`    // seven-digit PIN
+	Invite    string `json:"invite"`    // unpadded base64url invite
 	ExpiresAt int64  `json:"expiresAt"` // Unix milliseconds
 	WindowID  string `json:"windowId"`  // host-only; see PairingApprove
 }

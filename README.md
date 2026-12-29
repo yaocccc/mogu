@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). It builds two binaries:
 
-- **`mogud`**: the daemon. Manages Pi RPC, native Codex App Server, and Antigravity CLI (`agy acp`) processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v15).
+- **`mogud`**: the daemon. Manages Pi RPC, native Codex App Server, and Antigravity CLI (`agy acp`) processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v16).
 - **`mogu`**: the terminal UI. A pure protocol client—it never reads daemon host files or launches agents itself, so it works identically locally or over the network.
 
 ## Requirements
@@ -81,9 +81,9 @@ Want to try the TUI without a model account? Run [`make dev`](CONTRIBUTING.md#bu
 
 ### 4. Optional: run the browser client
 
-With `make build`, open the Web URL printed by `mogud` (normally `http://127.0.0.1:8765/`). No second server or local pairing is needed. **Anyone who can reach the loopback port**, including other local users and SSH forwarders, can control the daemon. Set `"localWebAutoConnect": false` in `mogud.json` and restart to require pairing.
+With `make build`, open the Web URL printed by `mogud` (normally `http://127.0.0.1:8765/`). No second server or local pairing is needed. **Anyone who can reach the loopback port**, including other local users and SSH forwarders, can control the daemon. Set `"localWebAutoConnect": false` in `mogud.json` and restart to require pairing on loopback.
 
-For another device, configure a [reachable listener](docs/configuration.md#private-network), run `bin/mogud --pair`, and open the link or scan the QR code. Press `y` on the host only if the six-digit codes match. See the [Web guide](web/README.md#use) for standalone hosting.
+For another device, configure a [reachable listener](docs/configuration.md#private-network), run `bin/mogud --pair`, and open the link or scan the QR code. Press `y` on the host only if the six-digit codes match. Private listeners require pairing by default. Prefix an address with `trust@` only if everyone who can reach it, including through forwards, should have Web access as the daemon user. See the [Web guide](web/README.md#use) for standalone hosting.
 
 ## Features
 
@@ -105,7 +105,7 @@ For another device, configure a [reachable listener](docs/configuration.md#priva
 
 ## Bring your own client
 
-Any language with JSON and WebSocket support can talk to `mogud`. The [protocol guide](docs/protocol.md) covers connection, Noise/CPace transport encryption, subscriptions, routed submissions, receipt recovery, and the full wire index. See [minimal-client](examples/minimal-client/main.go) for a standalone Go client with zero Mogu package imports.
+Any language with JSON and WebSocket support can talk to `mogud`. The [protocol guide](docs/protocol.md) covers connection, Noise transport encryption, subscriptions, routed submissions, receipt recovery, and the full wire index. See [minimal-client](examples/minimal-client/main.go) for a standalone Go client with zero Mogu package imports.
 
 ## Philosophy
 
@@ -119,7 +119,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 
 | Direction | Today | Goal |
 | --- | --- | --- |
-| More clients | TUI and Web share [protocol v15](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
+| More clients | TUI and Web share [protocol v16](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
 | Plugin system | Trial: opt-in Lua plugins for events, commands, state, cards, summaries, and [declarative tool views](docs/tool-views.md) | Expand safe plugin-driven integrations and UI blocks |
 | More backends | Peer Pi, native Codex App Server, and Antigravity CLI (`agy acp`) adapters behind `driver.Driver` | Expand Antigravity CLI optional capabilities (see [open checks](docs/testing.md#open-issues-and-acceptance-criteria)) and evaluate additional backends such as Claude Code without breaking the protocol |
 | Multi-machine & relay | Multi-daemon sidebar, follow-on-startup, direct LAN/SSH/TLS proxy | Richer cross-daemon views and authenticated relay support |

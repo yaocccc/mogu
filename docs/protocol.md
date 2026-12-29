@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 15):**
+**First connection (protocol 16):**
 
-1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 15 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 3`) is separate from the JSON protocol version.
+2. [Check the version](#version-check) on every connection. Protocol 16 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 15)
+mogud 0.2.1 on myhost (protocol 16)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -39,11 +39,11 @@ mogud 0.2.1 on myhost (protocol 15)
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
-| `GET /ws` | device or local Web credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
-| `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":15,"auth":2}` |
+| `GET /ws` | device or embedded Web credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
+| `GET /pair` | Noise with a single-use invite | Pairing: obtain a device credential |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":16,"auth":3}` |
 | `GET /` | none | Embedded Web UI, if built in |
-| `POST /web/local` | same-origin loopback only | Temporary Web credential, if enabled |
+| `POST /web/local` | same origin on an eligible listener | Temporary embedded Web credential |
 
 The daemon listens on loopback, `127.0.0.1:8765` and, if available, `[::1]:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -51,29 +51,29 @@ The daemon's private token is never accepted over TCP. Send no credential or PIN
 
 **Pair a device.** See [pairing.go](../internal/proto/pairing.go) for the wire types.
 
-1. On the host, run `mogud --pair` or `mogud pair open` to display a single-use, seven-digit PIN valid for at most two minutes.
-2. Open `GET /pair` (replace the final `ws` path segment with `pair`). Complete the [pairing handshake](#pairing-handshake), then send one encrypted message: `{"version":2,"invite":"<PIN>","label":"<device name>"}`.
-3. On `{"version":2,"state":"pending","check":"123456","expiresAt":<ms>}`, display the check code. The user compares it with the host's code and approves on the host.
-4. Accept `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}` **only after `pending` on the same connection**. Use the credential to connect to `/ws`.
+1. On the host, run `mogud --pair` or `mogud pair open` to display a single-use, 43-character invite (`PIN:`) valid for at most two minutes.
+2. Open `GET /pair` (replace the final `ws` path segment with `pair`). Complete the [pairing handshake](#pairing-handshake), then send one encrypted message: `{"version":3,"invite":"<PIN>","label":"<device name>"}`.
+3. On `{"version":3,"state":"pending","check":"123456","expiresAt":<ms>}`, display the check code. The user compares it with the host's code and approves on the host.
+4. Accept `{"version":3,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}` **only after `pending` on the same connection**. Use the credential to connect to `/ws`.
 
-A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields `{"version":2,"state":"failed"}` or a closed connection, without a reason.
+A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields `{"version":3,"state":"failed"}` or a closed connection, without a reason.
 
 **Where the URL and credential come from.**
 
-- A client on another machine (or a standalone browser client) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing and remote access](configuration.md#pairing-and-remote-access).
-- Embedded Web links use `http(s)://host[:port]/#pin=1234567`. Derive `ws(s)://host[:port]/ws` from the page origin. Remove the fragment before connecting. An explicit `#daemon=…&pin=…` takes precedence; never fall back on an invalid address.
-- When `localWebAutoConnect` is enabled (default), the embedded loopback page can request a credential via `POST /web/local` (no query; plain text, `no-store`). Both issuance and use on `/ws` require loopback listener and peer, a matching literal host or `localhost`, the listener port and an exact HTTP `Origin`. Forwarded headers do not count. Keep it in memory only and request it again on reconnect. It expires with the daemon and is not a paired device. This trusts anyone with loopback access, including port forwards.
+- A remote client that needs pairing (including standalone Web) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing and remote access](configuration.md#pairing-and-remote-access).
+- Embedded Web links use `http(s)://host[:port]/#pin=…`. Derive `ws(s)://host[:port]/ws` from the page origin. Remove the fragment before connecting. An explicit `#daemon=…&pin=…` takes precedence; never fall back on an invalid address.
+- Embedded Web can request a credential via `POST /web/local` (no query; plain text, `no-store`). Issuance and use on `/ws` require the same listener, matching port and exact HTTP `Origin`. On loopback (`localWebAutoConnect`, default on), the peer must be loopback and the host must match the listener IP or be `localhost`. Private listeners require explicit `trust@` and a literal private IPv4 host, which may differ from the bind IP for TCP forwarding. Forwarded headers never grant access. Anyone reaching an enabled listener can use it. Keep the credential in memory and request it again on reconnect. It expires with the listener and is not a paired device.
 - Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses), `web` (optional, embedded UI available), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
 
 **Message size.** Snapshots of long sessions can be several megabytes. Limits apply to each decrypted JSON message: the daemon accepts up to 16 MiB on `/ws` and 1 KiB on `/pair`; official clients accept 128 MiB and 4 KiB.
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 15`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v15` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 3`) and JSON protocol version (`protocol: 16`). The `/ws` upgrade rejects a mismatched RPC version. On the private Unix socket, offer only `mogu.rpc.v16` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v15` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v16` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
-**`/ws` (paired device or local Web).**
+**`/ws` (paired device or embedded Web).**
 
 1. `V = SHA-256(credential)` over the whole `mogu_dev_…` string. Pick a random 32-byte `nonce`. `tag = HMAC(V, "mogu.noise.v1/lookup" || nonce)`, `psk = HMAC(V, "mogu.noise.v1/key" || nonce)`, `prologue = "mogu.noise.v1/ws" || nonce || tag`.
 2. Client → `nonce || tag || msg1` (112 bytes). The daemon matches `tag` against its stored hashes and, for eligible requests, the temporary credential hash; with no match it closes with code `4401`.
@@ -84,10 +84,9 @@ Close code `4401` is unauthenticated. Report it as "credential not accepted", bu
 
 <a id="pairing-handshake"></a>**`/pair` (PIN).**
 
-1. CPace over ristretto255 as implemented by [filippo.io/cpace](https://pkg.go.dev/filippo.io/cpace), with password = the raw 32 bytes of `SHA-256(PIN)`, `idA = "client"`, `idB = "daemon"`, `ad = "mogu.noise.v1/pair"`.
-2. Client → `A` (48 bytes). On a complete `A` the daemon spends one of the window's 5 attempts (shared by all clients, never refunded, even if the client disconnects), then answers `B` (32 bytes).
-3. The 32-byte CPace output is the Noise `psk`, `prologue = "mogu.noise.v1/pair" || A || B`. Client → `msg1` (48 bytes, no prefix), daemon → `msg2` (48 bytes). With a wrong PIN this fails and the connection closes; the transcript does not allow offline guessing.
-4. The encrypted pairing JSON above follows.
+1. The host encodes 32 cryptographically random bytes as 43 unpadded base64url characters. Accept only canonical encodings (including zero unused bits). Use the decoded 32 bytes directly as the Noise `psk`, with `prologue = "mogu.noise.v1/pair"`. Never substitute a short code or a user-chosen password.
+2. Client → `msg1` (48 bytes, no prefix). A complete message spends one of the window's 5 attempts, shared by all clients and never refunded, even on authentication failure or disconnect. After verification, daemon → `msg2` (48 bytes).
+3. Only after verifying `msg2` does the client send the encrypted pairing JSON above, with the original 43-character string as `invite`. Close on handshake failure; never fall back to the old 7-digit PIN.
 
 **Records.** Each direction uses its Noise transport cipher (counter nonces, empty associated data). A JSON message is split into chunks of at most 65,518 bytes. Each chunk gets one leading flag byte (`1` = more follows, `0` = last) and is encrypted into one binary WebSocket message of at most 65,535 bytes. Non-final chunks must be full. Empty messages, other flags, oversize messages and failed decryption (tampering, replay, reordering, truncation) end the connection; never reuse its keys. Deliver a message only after all of its chunks authenticate.
 
@@ -111,7 +110,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":15,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":16,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -123,13 +122,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `15`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `16`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 15 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
+Protocol 16 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -160,7 +159,7 @@ Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200
 
 `sessions.rename` takes `logicalId,name` or, for a session with a public file path, `file,name`. On every backend it sets only the alias in the Mogu index, even during a run. It neither stops the writer nor writes native history.
 
-In protocol 15, `SessionInfo` and `SessionSummary` no longer return a combined `name`. They always include `indexName` (the indexed alias, including a delegated session’s initial `title`), `nativeName` (the known native name), and `title`, with empty strings for missing values. Native renames update `nativeName` without overwriting or clearing `indexName`. `mogud` chooses `title` from `indexName`, then `nativeName`, then the first visible user message with text. Only the message fallback collapses whitespace and is limited to 100 Unicode code points including the ellipsis. Clients display `title` directly or a localized placeholder if empty. In history lists, `firstMessage` is a separate search preview. Reconnecting does not replay offline native renames.
+Since protocol 15, `SessionInfo` and `SessionSummary` no longer return a combined `name`. They always include `indexName` (the indexed alias, including a delegated session’s initial `title`), `nativeName` (the known native name), and `title`, with empty strings for missing values. Native renames update `nativeName` without overwriting or clearing `indexName`. `mogud` chooses `title` from `indexName`, then `nativeName`, then the first visible user message with text. Only the message fallback collapses whitespace and is limited to 100 Unicode code points including the ellipsis. Clients display `title` directly or a localized placeholder if empty. In history lists, `firstMessage` is a separate search preview. Reconnecting does not replay offline native renames.
 
 `sessions.delete {logicalId}` deletes a single native Pi history on any Pi instance; `nativeDelete` signals this option on rows without `file`. The hint describes the session type, not readiness. Neither `file` nor `logicalId` deletion can force past a busy run or unresolved operations. Refusal stops nothing: it may return `busy` or `unavailable` (for example `writer_busy` or `native_mutation_unavailable`). Deletion requires confirmation that the attached writer is idle. Deleting the default Pi instance’s single native session by `logicalId` or `file` checks the exact member, file identity, outstanding operations and writer idleness.
 
@@ -685,7 +684,7 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `15` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `16` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |

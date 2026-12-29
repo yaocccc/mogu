@@ -56,8 +56,8 @@ describe('wire contract with the Go definitions', () => {
     expectTypeOf<Extract<keyof wire.SessionsDeleteParams, 'keepSubagents'>>().toEqualTypeOf<never>()
   })
 
-  it('exposes indexName, nativeName and title without name on SessionInfo and SessionSummary in RPC v15', () => {
-    expect(wire.PROTOCOL_VERSION).toBe(15)
+  it('exposes indexName, nativeName and title without name on SessionInfo and SessionSummary in RPC v16', () => {
+    expect(wire.PROTOCOL_VERSION).toBe(16)
     type Naming = { indexName: string; nativeName: string; title: string }
     expectTypeOf<Pick<wire.SessionInfo, keyof Naming>>().toEqualTypeOf<Naming>()
     expectTypeOf<Pick<wire.SessionMeta, keyof Naming>>().toEqualTypeOf<Naming>()

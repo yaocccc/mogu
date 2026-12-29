@@ -571,7 +571,7 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	m.handle(v)
 	m.openPairForm(url, "")
 	m.pairDaemon = fakePair(make(chan pairCall, 1), "123456", nil)
-	typeText(t, m, "7654321")
+	typeText(t, m, testPairInvite)
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.watches[url] == nil && m.handle(v) == nil)
 	watchClosed(t, v, "re-pairing did not stop the old watch")

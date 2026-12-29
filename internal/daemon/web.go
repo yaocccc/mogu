@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// WithWeb adds the bundled UI to the TCP listener. The local credential
-// lives only for this handler's lifetime and never enters the device list.
+// WithWeb adds the UI to one TCP listener. Only loopback or explicitly
+// trusted listeners may enable autoConnect. The credential stays scoped to
+// this handler and never enters the device list.
 func (s *Server) WithWeb(ui http.Handler, autoConnect bool) http.Handler {
 	var credential string
 	if autoConnect {
@@ -45,15 +47,12 @@ func (s *Server) WithWeb(ui http.Handler, autoConnect bool) http.Handler {
 	})
 }
 
-// Both ends must be loopback. Check the actual listener, not forwarded
-// headers, and reject arbitrary names even if they resolve to loopback.
+// A TCP forwarder may preserve a different private IPv4 Host. Require a
+// matching Origin and port, never a DNS name or a forwarded header.
+// Loopback grants still require a loopback peer and the local host.
 func localWebOrigin(r *http.Request) bool {
 	local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
-	if !ok || !local.IP.IsLoopback() || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+r.Host {
-		return false
-	}
-	remote, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || !net.ParseIP(remote).IsLoopback() {
+	if !ok || len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != "http://"+r.Host {
 		return false
 	}
 	host, port, err := net.SplitHostPort(r.Host)
@@ -63,5 +62,12 @@ func localWebOrigin(r *http.Request) bool {
 			host = "::1"
 		}
 	}
-	return port == strconv.Itoa(local.Port) && (host == "localhost" || local.IP.Equal(net.ParseIP(host)))
+	if port != strconv.Itoa(local.Port) {
+		return false
+	}
+	if local.IP.IsLoopback() {
+		remote, _, err := net.SplitHostPort(r.RemoteAddr)
+		return err == nil && net.ParseIP(remote).IsLoopback() && (host == "localhost" || local.IP.Equal(net.ParseIP(host)))
+	}
+	return local.IP.To4() != nil && local.IP.IsPrivate() && endpoint.PrivateIPv4(host)
 }

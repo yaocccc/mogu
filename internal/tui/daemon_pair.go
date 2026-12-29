@@ -10,18 +10,20 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/endpoint"
+	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // The "+ Add daemon" form pairs this client with a remote daemon the way the
 // host offers it: the host runs `mogud --pair`, which shows a short-lived
-// seven-digit PIN (and a share link). The form takes the address (or the
+// 43-character PIN (and a share link). The form takes the address (or the
 // pasted link), the PIN and an optional name. Submitting opens a separate
 // pairing connection (client.PairDaemon); the daemon answers with a check
 // code that both sides show, and only after the host approves that code does
@@ -50,7 +52,9 @@ const (
 )
 
 const (
-	pairPINDigits = 7
+	// minPairFieldW keeps the full pairing form usable on narrow panes; below
+	// it the popup falls back to compactPopup.
+	minPairFieldW = 8
 	// pairWaitLimit bounds one attempt on this side; the host's PIN window
 	// is at most as long, so the countdown never promises more time.
 	pairWaitLimit = 2 * time.Minute
@@ -58,7 +62,7 @@ const (
 
 type daemonPairForm struct {
 	values  [pairFields]string // address and name while their field is not focused
-	pin     string             // at most seven ASCII digits
+	pin     string             // validated by proto.ValidPairInvite; never truncated or stripped
 	focus   int
 	message string // a fixed text: never the input
 	failed  bool
@@ -131,8 +135,6 @@ func (m *Model) openPairForm(address, message string) {
 	f.values[pairFieldAddress] = address
 	p := newPopup(kindInput, m.tr("Add daemon", "添加 daemon"))
 	p.tag, p.stash, p.hasEdit = pairTag, f, true
-	// Pasted text arrives in p.edit (keys.go) and is sorted out here.
-	p.change = func(m *Model, p *popup) tea.Cmd { m.pairPasted(p, f); return nil }
 	p.cancel = func(m *Model) tea.Cmd { f.stop(); m.openDaemonMenuAt(1 << 30); return nil }
 	m.push(p)
 	focus := render.Variant(address != "", pairFieldPIN, pairFieldAddress)
@@ -141,8 +143,11 @@ func (m *Model) openPairForm(address, message string) {
 }
 
 // focusPair moves the focus. p.edit provides the focused field's cursor
-// and paste handling, including the digit-only PIN field.
+// and paste handling.
 func (m *Model) focusPair(p *popup, f *daemonPairForm, i int) {
+	if f.focus >= 0 && f.focus != i {
+		m.pairTakeLink(p, f, p.edit.Value())
+	}
 	if f.focus == pairFieldAddress || f.focus == pairFieldName {
 		f.values[f.focus] = p.edit.Value()
 	}
@@ -173,8 +178,8 @@ func (f *daemonPairForm) value(p *popup, i int) string {
 
 // splitInvite parses an address or share link locally. It accepts
 // ws(s)://host[:port]/path with an optional "pin" in the query or fragment,
-// a Web UI link https://…/#daemon=<ws address>&pin=<digits>, or a built-in
-// Web link https://host[:port]/#pin=<digits>. It returns
+// a Web UI link https://…/#daemon=<ws address>&pin=<invite>, or a built-in
+// Web link https://host[:port]/#pin=<invite>. It returns
 // the address without query or fragment and the PIN, if any. Anything else
 // with a query or fragment is refused, so nothing but the bare address is
 // ever dialed.
@@ -203,7 +208,7 @@ func splitInvite(raw string) (address, pin string, ok bool) {
 			}
 		}
 		pins := append(query["pin"], frag["pin"]...)
-		if len(pins) > 1 || (len(pins) == 1 && !validPIN(pins[0])) {
+		if len(pins) > 1 || (len(pins) == 1 && !proto.ValidPairInvite(pins[0])) {
 			return "", "", false
 		}
 		if len(pins) == 1 {
@@ -217,7 +222,7 @@ func splitInvite(raw string) (address, pin string, ok bool) {
 	case "http", "https":
 		base, hash, _ := strings.Cut(s, "#")
 		pin = frag.Get("pin")
-		if _, ok := endpoint.ParseAddress(base); !ok || len(frag["pin"]) != 1 || !validPIN(pin) {
+		if _, ok := endpoint.ParseAddress(base); !ok || len(frag["pin"]) != 1 || !proto.ValidPairInvite(pin) {
 			return "", "", false
 		}
 		if !frag.Has("daemon") {
@@ -239,68 +244,75 @@ func splitInvite(raw string) (address, pin string, ok bool) {
 	return s, "", true
 }
 
-func validPIN(s string) bool {
-	return len(s) == pairPINDigits && strings.Trim(s, "0123456789") == ""
-}
-
-// looksLikeLink reports text that should be split before it stays in the
-// address field (a pasted share link).
-func looksLikeLink(s string) bool {
-	return strings.ContainsAny(s, "?#") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(s)), "http")
-}
-
-// pairPasted sorts pasted text into the fields. A pasted share link fills
-// the address and the PIN; an unrecognised link is cleared rather than kept
-// on screen, since it may carry a PIN.
-func (m *Model) pairPasted(p *popup, f *daemonPairForm) {
-	text := p.edit.Value()
-	switch f.focus {
-	case pairFieldAddress:
-		f.failed, f.message = false, ""
-		if looksLikeLink(text) {
-			m.pairTakeLink(p, f, text)
-		}
-		if looksLikeLink(p.edit.Value()) {
-			p.edit.SetValue("")
-			f.failed, f.message = true, m.tr("Unrecognised invite link: cleared", "无法识别的邀请链接，已清空")
-		}
-	case pairFieldPIN:
-		// The PIN editor always leaves the cursor at the end.
-		added := strings.TrimPrefix(text, f.pin)
-		if strings.Contains(added, "://") {
-			p.edit.SetValue(f.pin)
-			m.pairTakeLink(p, f, added)
-			return
-		}
-		pin := f.pin
-		for _, r := range added {
-			if r >= '0' && r <= '9' && len(pin) < pairPINDigits {
-				pin += string(r)
-			}
-		}
-		f.setPIN(p, pin)
+// Parse a pasted link before inserting it: it replaces both fields, even
+// when the cursor is in the middle of a previous invite.
+func (m *Model) pastePair(p *popup, f *daemonPairForm, text string) tea.Cmd {
+	f.failed, f.message = false, ""
+	if m.pairTakeLink(p, f, text) {
+		return nil
 	}
+	if f.focus == pairFieldPIN {
+		if f.pin == "" {
+			text = strings.TrimSpace(text)
+		}
+		text = strings.ReplaceAll(text, "\n", " ")
+	}
+	cmd := p.edit.Update("", tea.PasteMsg{Content: text})
+	if f.focus == pairFieldPIN {
+		f.pin = p.edit.Value()
+	}
+	return cmd
 }
 
-// pairTakeLink fills the address (and the PIN) from a recognised link.
-func (m *Model) pairTakeLink(p *popup, f *daemonPairForm, text string) {
+// pairTakeLink consumes a whole paste or a finished field, never a typed
+// prefix. Even an invalid link replaces the previous invite.
+func (m *Model) pairTakeLink(p *popup, f *daemonPairForm, text string) bool {
+	addressLink := f.focus == pairFieldAddress && (strings.ContainsAny(text, "?#") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(text)), "http"))
+	pinLink := f.focus == pairFieldPIN && strings.Contains(text, "://")
+	if !addressLink && !pinLink {
+		return false
+	}
 	addr, pin, ok := splitInvite(text)
-	if !ok {
-		return
+	if !ok || pin == "" {
+		f.setPIN(p, "")
+		p.edit.SetValue("")
+		f.failed, f.message = true, m.tr("Unrecognised invite link: cleared", "无法识别的邀请链接，已清空")
+		return true
 	}
 	f.values[pairFieldAddress] = addr
 	if f.focus == pairFieldAddress {
 		p.edit.SetValue(addr)
 	}
-	if pin != "" {
-		f.setPIN(p, pin)
-		f.failed, f.message = false, m.tr("PIN filled in from the invite link", "已从邀请链接填入 PIN")
+	f.setPIN(p, pin)
+	f.failed, f.message = false, m.tr("PIN filled in from the invite link", "已从邀请链接填入 PIN")
+	return true
+}
+
+// Pairing fields accept ordinary text even when it is bound to a menu
+// action. Both the hint and the key handler use canonical binding names.
+func pairTextChord(chord string) bool {
+	key := strings.TrimPrefix(chord, "shift+")
+	return key == "space" || utf8.RuneCountInString(key) == 1
+}
+
+func (m *Model) pairActionKey(fallback string, actions ...string) string {
+	for _, action := range actions {
+		for _, chord := range m.opts.Keys.Keys(action) {
+			if chord != "" && !pairTextChord(chord) {
+				return keyName(chord)
+			}
+		}
 	}
+	return keyName(fallback)
 }
 
 func (m *Model) daemonPairKey(p *popup, f *daemonPairForm, k tea.KeyPressMsg, ch string) tea.Cmd {
+	if pairTextChord(ch) {
+		ch = "" // bypass action lookup; pass the original key to the editor
+	}
 	match := m.opts.Keys.Matcher(ch)
-	if match("tui.select.cancel") {
+	if ch == "escape" || match("tui.select.cancel") {
 		return m.cancelPair(p, f)
 	}
 	if f.busy() {
@@ -315,31 +327,23 @@ func (m *Model) daemonPairKey(p *popup, f *daemonPairForm, k tea.KeyPressMsg, ch
 		return nil
 	case match("tui.input.submit") || match("tui.select.confirm"):
 		return m.submitPair(p, f)
-	}
-	switch f.focus {
-	case pairFieldPIN:
-		switch {
-		case len(ch) == 1 && ch[0] >= '0' && ch[0] <= '9':
-			if len(f.pin) < pairPINDigits {
-				f.setPIN(p, f.pin+ch)
-			}
-		case ch == "backspace" && f.pin != "":
-			f.setPIN(p, f.pin[:len(f.pin)-1])
-		case ch == "ctrl+u":
-			f.setPIN(p, "")
-		}
+	case match("tui.input.newLine"):
 		return nil
-	}
-	if match("tui.input.newLine") {
+	case ch == "up":
+		m.focusPair(p, f, f.focus-1)
 		return nil
+	case ch == "down":
+		m.focusPair(p, f, f.focus+1)
+		return nil
+	case ch == "enter":
+		return m.submitPair(p, f)
 	}
 	before := p.edit.Value()
 	cmd := p.edit.Update(m.opts.Keys.EditorAction(ch, false), k)
 	if v := p.edit.Value(); v != before {
 		f.failed, f.message = false, ""
-		// A typed link is split once it is complete; partial text stays.
-		if f.focus == pairFieldAddress && looksLikeLink(v) {
-			m.pairTakeLink(p, f, v)
+		if f.focus == pairFieldPIN {
+			f.pin = v
 		}
 	}
 	return cmd
@@ -399,16 +403,11 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 	if f.busy() {
 		return nil
 	}
+	if m.pairTakeLink(p, f, p.edit.Value()) {
+		return nil // show the parsed target before asking for confirmation
+	}
 	m.focusPair(p, f, f.focus) // keep the focused field's text
-	raw := strings.TrimSpace(f.values[pairFieldAddress])
-	addr, pin, ok := splitInvite(raw)
-	if !ok {
-		f.values[pairFieldAddress] = ""
-		return m.pairProblem(p, f, pairFieldAddress, m.tr("Unrecognised invite link", "无法识别的邀请链接"))
-	}
-	if pin != "" {
-		f.setPIN(p, pin)
-	}
+	addr := strings.TrimSpace(f.values[pairFieldAddress])
 	f.values[pairFieldAddress] = addr
 	if addr == "" {
 		return m.pairProblem(p, f, pairFieldAddress, m.tr("Enter the daemon's address", "请填写 daemon 地址"))
@@ -429,8 +428,10 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 		return m.pairProblem(p, f, pairFieldName, m.tr("Names have at most 40 characters, without control or formatting characters",
 			"名称最多 40 个字符，不能含控制或格式字符"))
 	}
-	if !validPIN(f.pin) {
-		return m.pairProblem(p, f, pairFieldPIN, m.tr("Enter the 7-digit PIN shown by mogud --pair", "请输入 mogud --pair 显示的 7 位 PIN"))
+	if !proto.ValidPairInvite(f.pin) {
+		return m.pairProblem(p, f, pairFieldPIN, m.tr(
+			fmt.Sprintf("Enter the %d-character PIN shown by mogud --pair", proto.PairInviteLen),
+			fmt.Sprintf("请输入 mogud --pair 显示的 %d 字符 PIN", proto.PairInviteLen)))
 	}
 	m.reloadPair(p, f, f.focus) // the field shows the cleaned address
 	m.popupVersion++
@@ -538,7 +539,7 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 	inner := pw - 4
 	const fieldX = 2 + len(formIndent) // border, frame padding, then form indent
 	fieldW := inner - 2*len(formIndent)
-	if fieldW <= pairPINDigits || avail < 9 {
+	if fieldW < minPairFieldW || avail < 9 {
 		f.rows, f.buttonRow = [pairFields]int{-1, -1, -1}, -1
 		return m.compactPopup(p, w, avail, nil)
 	}
@@ -555,7 +556,11 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 			body = wrapped(body, m.tr("Run mogud --pair on the daemon host, then enter its address and PIN, or paste the share link.",
 				"在 daemon 主机运行 mogud --pair，然后填写地址和 PIN，或粘贴分享链接。"), th.Muted)
 		}
-		labels := [pairFields]string{m.tr("Address or invite link", "地址或邀请链接"), m.tr("PIN (7 digits)", "PIN（7 位）"), m.tr("Name (optional)", "名称（可选）")}
+		labels := [pairFields]string{
+			m.tr("Address or invite link", "地址或邀请链接"),
+			m.tr(fmt.Sprintf("PIN (%d chars)", proto.PairInviteLen), fmt.Sprintf("PIN（%d 字符）", proto.PairInviteLen)),
+			m.tr("Name (optional)", "名称（可选）"),
+		}
 		values := f.values
 		values[pairFieldPIN] = f.pin
 		for i, label := range labels {
@@ -587,7 +592,9 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 			body = append(body, formIndent+bold(clip(fmt.Sprintf(m.tr("Check code %s · %d:%02d left", "校验码 %s · 剩余 %d:%02d"), code, int(left/time.Minute), int(left%time.Minute/time.Second)), fieldW), th.Accent))
 			body = wrapped(body, m.tr("Make sure the host shows the same code, then approve it there.", "请确认 daemon 主机显示相同的校验码，并在主机上批准。"), th.Muted)
 		default:
-			hint := m.tr("tab next · ", "tab 切换 · ") + m.popupConfirmKey() + m.tr(" pair and connect · ", " 配对并连接 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
+			hint := m.tr("tab next · ", "tab 切换 · ") +
+				m.pairActionKey("enter", "tui.select.confirm", "tui.input.submit") + m.tr(" pair and connect · ", " 配对并连接 · ") +
+				m.pairActionKey("escape", "tui.select.cancel") + m.tr(" close", " 关闭")
 			msg := cmp.Or(f.message, hint)
 			body = wrapped(body, msg, render.Variant(f.failed, th.Warning, th.Muted))
 		}

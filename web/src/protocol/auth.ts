@@ -2,17 +2,19 @@
  * Transport authentication and pairing (internal/proto/pairing.go).
  *
  * The browser never holds the daemon's master token. It pairs once: the
- * daemon host opens a short pairing window with a seven-digit PIN, the page
- * presents the PIN on the separate pairing socket (".../pair"), both sides
- * show the same six-digit check code and the host approves it. Only then the
- * page receives its own device credential ("mogu_dev_…"). It is never put in
- * a URL, query, header, subprotocol or log.
+ * daemon host opens a short pairing window with a 43-character pairing PIN
+ * (32 random bytes, unpadded canonical base64url), the page presents the PIN
+ * on the separate pairing socket (".../pair"), both sides show the same
+ * six-digit check code and the host approves it. Only then the page receives
+ * its own device credential ("mogu_dev_…"). It is never put in a URL, query,
+ * header, subprotocol or log.
  *
  * Every daemon WebSocket is encrypted end to end (secure.mjs, subprotocol
- * "mogu.noise.v1"): the pairing socket runs CPace over the PIN and then
- * Noise, so the PIN is never sent and cannot be guessed offline; the main
- * socket runs Noise keyed by the device credential, which is then proven
- * inside the encrypted channel. There is no plaintext fallback.
+ * "mogu.noise.v1"): the pairing socket runs Noise NNpsk0 using the decoded
+ * 32-byte PIN directly as the PSK, and sends the PIN only in the encrypted
+ * pair request; the main socket runs Noise keyed by the device credential,
+ * which is then proven inside the encrypted channel. There is no plaintext
+ * fallback.
  *
  * Transport depends only on the page itself. An https:// page must use
  * wss:// (browsers block ws:// from it as mixed content), except ws:// to this
@@ -20,18 +22,16 @@
  * (or no page, in tests) may use ws:// or wss:// to any host. The WebSocket
  * content is encrypted either way, but a page loaded over plain http:// can
  * itself be altered by anyone on the networks in between, so serve the page
- * over https:// (or locally) beyond a trusted network. The daemon and the
- * page are usually on different ports (the daemon serves only WebSockets; a
- * separate web server serves the page).
+ * over https:// (or locally) beyond a trusted network.
  */
 
-export const AUTH_VERSION = 2
+export const AUTH_VERSION = 3
 export const PAIR_SEGMENT = 'pair'
 
 /** A device credential issued by pairing (URL-safe). */
 const CREDENTIAL_RE = /^mogu_dev_[A-Za-z0-9_-]{16,240}$/
-/** The host's short-lived pairing PIN. */
-export const PIN_RE = /^\d{7}$/
+/** The host's short-lived pairing PIN (32 random bytes, unpadded canonical base64url). */
+export { PIN_RE } from '@/protocol/secure.mjs'
 /** The check code both sides compare. */
 export const CHECK_RE = /^\d{6}$/
 

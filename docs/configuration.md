@@ -50,7 +50,7 @@ Omit `--json` for plain text. Run offline and read-only as the daemon user with 
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--listen` | `listen` in `mogud.json`, else `127.0.0.1:8765` and, if available, `[::1]:8765` | Comma-separated TCP listen addresses (up to 8, deduplicated), e.g. `127.0.0.1:8765,192.168.31.141:8765`. Each host must be loopback (`127.0.0.1`, `::1`, `localhost`) or a literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`); wildcards (`0.0.0.0`, `::`), public IPs, and hostnames are refused, and any explicitly configured bind failure aborts startup. Port `0` picks an ephemeral port. |
+| `--listen` | `listen` in `mogud.json`, else `127.0.0.1:8765` and, if available, `[::1]:8765` | Replaces the entire listen list, with no automatic loopback. Comma-separated TCP addresses (up to 8 explicit entries, deduplicated), e.g. `127.0.0.1:8765,192.168.31.141:8765`. Each host must be loopback (`127.0.0.1`, `::1`, `localhost`) or a literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`); wildcards (`0.0.0.0`, `::`), public IPs, and hostnames are refused, and any explicitly configured bind failure aborts startup. Port `0` picks an ephemeral port. |
 | `--token` | empty | Private token for local clients on `daemon.sock` only (never accepted over TCP). Wins over `MOGU_TOKEN` (prefer the env var to avoid exposing tokens in process lists); if neither is set, reads or generates `<state-dir>/token`. |
 | `--backend-bin ID=VALUE` | Instance `bin`; Pi falls back to `$PI_BIN`, then `pi` on `PATH`; Codex falls back to `codex` on `PATH`; Antigravity CLI falls back to `agy` on `PATH` | Override an enabled instance's executable (repeatable). |
 | `--backend-root ID=VALUE` | Instance `root`; Pi falls back to `$PI_CODING_AGENT_DIR`, then Pi's default dir; Codex falls back to `$CODEX_HOME`, then `~/.codex`; Antigravity CLI defaults to `~/.gemini/antigravity-cli` | Override an enabled instance's absolute storage root (repeatable). |
@@ -61,7 +61,7 @@ Omit `--json` for plain text. Run offline and read-only as the daemon user with 
 | `--no-plan-usage` | `false` | Block all plan quota polling (including direct `usage.plans` subscribers), skip quota credentials and caches, and make daemon quota settings read-only. Account metadata is unaffected. |
 | `--state-dir` | `$MOGU_STATE_DIR`, else `~/.config/mogu` | Private state directory. |
 | `--version` | | Print project version and available build revision. |
-| `--pair` | | Pair a device with the **running** daemon (`--public-url`, `--web-url`); see [Pairing and remote access](#pairing-and-remote-access). |
+| `--pair` | | Pair a device with the **running** daemon (optional `--url`); see [Pairing and remote access](#pairing-and-remote-access). |
 
 For non-interactive host pairing controls, run `mogud pair` with `open`, `status`, `approve CODE`, `cancel`, `list`, or `revoke ID` (place `--state-dir DIR` after the subcommand and before positional arguments, e.g. `mogud pair revoke --state-dir DIR ID`). Both `--pair` and `mogud pair` communicate exclusively over `daemon.sock`.
 
@@ -79,9 +79,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ```json
 {
-  "listen": ["127.0.0.1:8765", "192.168.31.141:8765", "10.147.83.2:8765"],
-  "publicUrl": "ws://192.168.31.141:8765/ws",
-  "webUrl": "http://192.168.31.141:8080/",
+  "listen": ["192.168.31.141:8765", "10.147.83.2:8765"],
   "trustAll": false,
   "idleTimeout": "2h",
   "maxIdleInstances": 20,
@@ -100,9 +98,9 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 }
 ```
 
-- `listen`: array or single comma-separated string (same rules as `--listen`).
-- `localWebAutoConnect` (default `true`): the embedded page on a loopback listener connects using a memory-only credential, not the private token or a paired device. **Anyone who can reach that port can act as the daemon user**, including other local accounts and users of SSH forwards. On shared systems or behind a proxy, set `"localWebAutoConnect": false` and restart to require pairing. Never expose this port via an untrusted forward.
-- `publicUrl`, `webUrl`: defaults for `mogud --pair --public-url` and `--web-url`.
+- `listen`: an array or comma-separated string. If you list only private addresses, `mogud` also binds `127.0.0.1:8765` and, if available, `[::1]:8765`. Listing any loopback address replaces both defaults. An explicit `--listen` replaces the entire list.
+- `localWebAutoConnect` (default `true`) allows pairing-free embedded Web on **loopback**. This includes other local accounts and port forwards. Set it to `false` and restart to require pairing on loopback.
+- `trust@` before a private address allows pairing-free embedded Web on **that listener**. Other private listeners require pairing. Do not list the same address with and without the prefix. See [Private network](#private-network) before enabling this.
 - `backends`: native instance entries with unique `id`, `driver` (`pi`, `codex`, or `agy`), `"enabled": true` to activate (omitting disables), and optional `name`, `short`, `root`, and `bin`. `short` overrides that instance's compact terminal glyph (`π` for Pi, `⌘` for Codex, `△` for Antigravity by default; omitted or empty inherits the driver default, and auto-discovered backends receive driver defaults). Valid `short` values are single-line printable UTF-8, 1–3 terminal display columns wide and ≤16 UTF-8 bytes, with no whitespace, control characters, ANSI sequences, variation selectors, or invisible formatting characters (validated on enabled and disabled entries alike, and preserved across `mogud.json` rewrites). There is no user-configurable `logo` field; configuring `short` never changes Web SVG logos, backend identity, native storage, model routing, permissions, or quota `item` keys. Antigravity CLI supports text and image multi-turn chat, streaming, tool call display, model/thinking selection, native ACP `elicitation/create` form questionnaires, one-time permission prompts (with tiered auto-approval under global `trustAll`/`trustedDirectories`, backend-level `backendTrust.agy`, and in-memory per-session trust, always sending strictly native `allow_once` replies), abort, direct submission during a run, cold SQLite history reopen, read-only handoff, and built-in [plan quota](#plan-usage-and-accounts) (default storage root only); `fork`, `compact`, permanent delete, and Mogu MCP `ask_question` are intentionally disabled.
 - `idleTimeout` (default `"2h"`, `"0"` disables all automatic release), `maxIdleInstances` (default `20`, `0` disables only the count cap), `minIdleDuration` (default `"1h"`, protects recently idle writers from count-based release without delaying `idleTimeout`): non-negative Go duration strings and non-negative integer. Writers are released only after rechecking native idle state (Codex also checks tracked commands and loaded threads; Antigravity CLI also checks native SQLite `not_fully_idle` state; detached jobs invisible to native protocols may still be interrupted).
 - `handoff.maxBytes`: copied-history byte cap for explicit `session.handoff` drafts (default 32 KiB; integer `1`–`16777216`; frame limits may reduce it further).
@@ -167,17 +165,19 @@ Check client and `mogud` versions in `/setting connection`. Git builds may inclu
 
 ## Pairing and remote access
 
-A TUI using local discovery connects over `daemon.sock` without pairing. The embedded loopback page can also connect automatically (see `localWebAutoConnect` above). Pair remote devices, standalone Web, scripts and TUIs using an explicit URL as follows:
+A TUI using local discovery connects over `daemon.sock` without pairing. Embedded Web can skip pairing on loopback and on explicitly trusted listeners. For other connections, including standalone Web and TUIs with an explicit URL:
 
 1. Choose a reachable address: a trusted HTTPS/WSS reverse proxy or [SSH tunnel](#ssh-tunnel) on untrusted networks, or private IPv4 `ws://` on a trusted [private network](#private-network).
 2. With `mogud` running on the daemon host, open a pairing window:
 
    ```sh
-   bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
+   bin/mogud --pair --url https://mogu.example.com/
    ```
 
-   The one-time 7-digit PIN expires in 2 minutes. All devices share 5 attempts, counted before the handshake response even on disconnect. By default, the embedded build shows one link like `http://192.168.31.141:8765/#pin=1234567` and a matching, locally generated QR code. It chooses the first private listener, otherwise loopback (this machine only). An explicit `--public-url`/`publicUrl` or a build without Web uses a `ws(s)://…/ws#pin=…` link. Use `--web-url`/`webUrl` for a separate page with `#daemon=…&pin=…`. Browsers do not send the fragment to the server.
-3. Open the embedded link or scan its QR code to request pairing. Alternatively, paste the link in **+ Add daemon** in Web or TUI, or enter the address and PIN. Verify the target before submitting.
+   The one-time invite (`PIN:`) is 43 case-sensitive characters and expires in 2 minutes. All devices share 5 attempts, counted before the handshake response even on disconnect. By default, `mogud --pair` picks the first private listener, otherwise loopback (this machine only). The embedded build shares a link like `http://192.168.31.141:8765/#pin=…` and a matching, locally generated QR code. Without embedded Web the default is a native `ws(s)://…/ws#pin=…` link.
+
+   `--url` overrides only this link and QR code, not the listeners or configuration. An HTTP(S) root URL shares the page and derives the same-origin `/ws`; a WS(S) URL shares a native link and keeps any proxy path. Plain HTTP/WS requires loopback or a literal private IPv4 address. Omit credentials, query and fragment. Standalone Web still accepts explicit `#daemon=…&pin=…` links. Browsers do not send the fragment to the server.
+3. Open the embedded link or scan its QR code to request pairing. Alternatively, paste the link in **+ Add daemon** in Web or TUI, or enter the address and paste the PIN. Verify the target before submitting.
 4. Compare the 6-digit check codes. On the host press `y` only if they match, `n` to reject, or `Esc`/`Ctrl+C` to cancel the window without stopping the daemon. With redirected input or output, `Link:` stays the native WebSocket link for scripts and `WebUI:` shows the QR target if it differs. Enter the matching code and a newline to approve. The PIN alone never grants access. The check detects another device racing with the PIN, not a MITM who also knows it.
 
 **Credentials and revocation.** Pair only trusted devices (`--token` and `MOGU_TOKEN` apply only to the current run and are never saved). The TUI saves credentials per exact URL in `daemon-tokens.json` (`0600`); if restoring a remote daemon fails, the TUI warns and tries local discovery without overwriting the remembered target—except with `--session` or `--continue`, where it exits with an error to avoid opening on the wrong host. Web stores credentials in page-origin `localStorage` (falling back to tab-only `sessionStorage` with a warning). Revoke untrusted devices immediately on the host, then remove the address from the client:
@@ -203,27 +203,30 @@ bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765
 bin/mogud --pair
 ```
 
+To skip pairing on just one private listener, set this in `mogud.json` and restart:
+
+```json
+{"listen": ["trust@192.168.10.20:8765"]}
+```
+
+**Anyone who can reach this listener can act as the daemon user.** This includes direct LAN access and TCP forwards. If `10.20.30.40:8765` forwards to `192.168.10.20:8765`, both private addresses work in the browser. Trust applies to the receiving listener, not a client IP or forwarded header. Limit access with firewall or overlay rules. If you only trust the overlay, do not mark a shared LAN listener as trusted.
+
+The embedded page uses an in-memory credential, not the private token or a paired device. This setting does not change tool approvals, standalone Web or TUI authentication.
+
 | Client | Allowed connections |
 | --- | --- |
 | Go client and TUI | `wss://` to any host; `ws://` only to loopback or literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`). Direct private connections bypass proxies, refuse redirects, and verify peer IP. |
 | HTTPS page | `wss://` (browsers allow `ws://` to loopback only; other `ws://` URLs are blocked as mixed content). |
 | HTTP page | `ws://` or `wss://` to any host; non-loopback `ws://` warns that the socket is encrypted while the page itself is unprotected. |
 
-Noise + CPace protect the PIN, device credentials, and session content (addresses, timing, and packet sizes remain visible). **An HTTP page can be altered in transit to steal what you type or see**—use HTTP only on a trusted network, never forward these ports to the internet, and use HTTPS/`wss://` or an SSH tunnel elsewhere. In-page QR scanning requires a secure context and `BarcodeDetector`.
+Noise protects the PIN, device credentials, and session content (addresses, timing, and packet sizes remain visible). **An HTTP page can be altered in transit to steal what you type or see**—use HTTP only on a trusted network, never forward these ports to the internet, and use HTTPS/`wss://` or an SSH tunnel elsewhere. In-page QR scanning requires a secure context and `BarcodeDetector`.
 
 ### EasyTier TUN-less mobile
 
-With host overlay IP `10.147.83.2` serving static `web/dist` on `8888` (never serve `~/.config/mogu`) and `mogud` on `8765`, configure two loopback TCP forwards in EasyTier on the phone (bind `127.0.0.1`, never `0.0.0.0`):
-
-| Phone listen | Forward to | Purpose |
-| --- | --- | --- |
-| `127.0.0.1:65535` | `10.147.83.2:8888` | WebUI |
-| `127.0.0.1:8765` | `10.147.83.2:8765` | Daemon |
-
-Open `http://127.0.0.1:65535/` on the phone, and run pairing on the host using both phone-side loopback addresses:
+For embedded Web, one TCP forward on the phone suffices. Bind only `127.0.0.1:8765` on the phone and forward to the host's private listener at `10.147.83.2:8765`. To pair, share the phone-side URL from the host:
 
 ```sh
-bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:65535/
+bin/mogud --pair --url http://127.0.0.1:8765/
 ```
 
 ### SSH tunnel
@@ -234,7 +237,7 @@ Keep `mogud` bound to loopback on the remote host and forward a local port:
 ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 ```
 
-With embedded Web, open `http://127.0.0.1:18765/`. Automatic access requires matching listener and browser ports, so this forwarded port requires pairing. On the remote host, run `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`, pair from the local TUI (saving the credential), and verify with the tunnel open:
+With embedded Web, open `http://127.0.0.1:18765/`. Automatic access requires matching listener and browser ports, so this forwarded port requires pairing. On the remote host, run `bin/mogud --pair --url ws://127.0.0.1:18765/ws`, pair from the local TUI (saving the credential), and verify with the tunnel open:
 
 ```sh
 bin/mogu --url ws://127.0.0.1:18765/ws --check
@@ -282,7 +285,7 @@ The state directory (default `~/.config/mogu`) must be mode `0700`, owned by the
 - **Not a sandbox.** Authenticated clients can run enabled agents and tools (read/write files, execute commands) with the daemon user's privileges. Pair only trusted devices and revoke lost ones.
 - **Protect credential hashes as secrets.** The hashes in `paired-devices.json` also authenticate `mogud` to paired devices: anyone holding them can impersonate the daemon and steal device credentials. Treat the file like a private key. Tokens and credentials never appear in logs, errors, or `--help`.
 - **No cross-process session lock.** `daemon.lock` only prevents two daemons from sharing one state directory; never write to the same native session concurrently from another daemon or standalone CLI.
-- **Network endpoints.** `mogud` has no built-in TLS; use an HTTPS/WSS reverse proxy or SSH tunnel on untrusted networks. Over TCP ([Transport encryption](protocol.md#transport-encryption)): `GET /ws` requires subprotocols `mogu.noise.v1, mogu.rpc.v15` in exact order, `GET /pair` requires `mogu.noise.v1`, and both select `mogu.noise.v1`. Sending credentials in `Authorization`, subprotocols, or URL queries is rejected (HTTP 401). `/ws` authenticates paired devices or eligible loopback Web clients inside the encrypted channel (never the local token); unknown devices get unauthenticated close code `4401`—never delete credentials on `4401`. `GET /healthz` is unauthenticated and returns `{"ok":true,"protocol":15,"auth":2}`.
+- **Network endpoints.** `mogud` has no built-in TLS; use an HTTPS/WSS reverse proxy or SSH tunnel on untrusted networks. Over TCP ([Transport encryption](protocol.md#transport-encryption)): `GET /ws` requires subprotocols `mogu.noise.v1, mogu.rpc.v16` in exact order, `GET /pair` requires `mogu.noise.v1`, and both select `mogu.noise.v1`. Sending credentials in `Authorization`, subprotocols, or URL queries is rejected (HTTP 401). `/ws` authenticates paired devices or eligible embedded Web clients inside the encrypted channel (never the local token); unknown devices get unauthenticated close code `4401`—never delete credentials on `4401`. `GET /healthz` is unauthenticated and returns `{"ok":true,"protocol":16,"auth":3}`.
 
 ## Plan usage and accounts
 
@@ -376,7 +379,7 @@ Run host checks on the `mogud` machine; remote clients have separate settings an
 | Build | Go 1.26+ and `make`; [Web builds and tests](testing.md#web-tests-and-e2e) also require Node.js (`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`) and npm. |
 | Backends (Pi / Codex / Antigravity CLI) | [Backend integration checks](testing.md#pty-and-multi-backend-checks) simulate native processes; offline checks verify CLI initialization (`get_state` / App Server init / `agy acp` initialize) without exercising login or inference. No fixed CLI version range is guaranteed. |
 | Browsers | CI tests Chrome and the local suite uses Chromium ([Web tests and E2E](testing.md#web-tests-and-e2e)); other browsers are not guaranteed. |
-| Clients | Match **protocol `15`** ([Protocol compatibility](protocol.md#compatibility)); rebuild and deploy static Web files from the same revision when upgrading. |
+| Clients | Match **protocol `16`** ([Protocol compatibility](protocol.md#compatibility)); rebuild and deploy static Web files from the same revision when upgrading. Old 7-digit PINs no longer work. Already paired devices do not need to pair again after upgrading. |
 | Plugins | Trial [Lua API](plugins.md); test plugins against the target version before upgrading. |
 
 ## Known limitations
