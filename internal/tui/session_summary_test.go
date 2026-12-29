@@ -486,6 +486,35 @@ func TestSessionSummaryTaskNavigation(t *testing.T) {
 	}
 }
 
+func TestSessionSummaryTaskFocusRemoved(t *testing.T) {
+	m, d := modelFixture(t)
+	m.update(tea.WindowSizeMsg{Width: 34, Height: 16})
+	parent := focusLive(t, m, d, "parent")
+	var tasks []proto.SessionInfo
+	for _, id := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I"} {
+		tasks = append(tasks, proto.SessionInfo{LogicalID: id, Session: id, DelegatedBy: "parent", Title: "Task " + id, Status: proto.StatusWorking})
+	}
+	m.running = tasks
+	toggleSummary(t, m)
+	taskRequest(t, d, "parent")
+	mustContain(t, m, "子任务 9")
+	for range 8 {
+		press(t, m, key(tea.KeyDown, tea.ModAlt))
+	}
+	mustContain(t, m, "› 进行中 Task H")
+
+	// With the header scrolled out of view, the first visible row is another task.
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: append(tasks[:7:7], tasks[8])})
+	mustContain(t, m, "进行中 Task I")
+	press(t, m, key(tea.KeyEnter, tea.ModAlt))
+	require.Thatf(t, m.cur == parent, "opened %q after selected task disappeared", m.cur.logicalID)
+	noQueuedRequest(t, d)
+
+	// Another refresh must not reselect a task without user input.
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: tasks[:7]})
+	mustNotContain(t, m, "› 进行中")
+}
+
 func TestSessionSummaryTasksReconnect(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "owner")

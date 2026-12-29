@@ -212,8 +212,13 @@ func panelPreview(item view.DisplayRow) []view.DisplayBlock {
 
 func (d *pluginPanel) restoreControls(old *pluginPanel) {
 	focus, tabKey := old.focusPath, old.focusTab
-	if b, ok := old.currentControl(); ok && old.detail == d.detail {
+	b, ok := old.currentControl()
+	if ok && old.detail == d.detail {
 		focus, tabKey = b.Path, b.Tab
+	}
+	// Only a matching task path may restore the selection, never a replacement row.
+	if old.focus < 0 || b.ChildID != "" {
+		d.focus = -1
 	}
 	if focus == "" && len(old.state.Folds) == 0 && len(old.state.Tabs) == 0 {
 		return
@@ -736,7 +741,7 @@ func (d *pluginPanel) currentControl() (render.PluginButton, bool) {
 	} else if len(d.items()) != 0 || d.filtered != nil {
 		return render.PluginButton{}, false
 	}
-	if len(controls) == 0 {
+	if len(controls) == 0 || d.focus < 0 {
 		return render.PluginButton{}, false
 	}
 	d.focus = min(d.focus, len(controls)-1)
