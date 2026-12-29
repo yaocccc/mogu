@@ -35,17 +35,17 @@ async function answered(id, action) {
   throw new Error('no response ' + id)
 }
 
-/** run sends a slash command to Pi (a second Enter if a completion took the first). */
+// Seeing an answer in the fixture log does not mean its prompt has settled.
+// Wait for an idle turn and click Send once when the composer is ready.
 async function run(page, text) {
-  await send(page, text)
-  const input = page.getByTestId('composer-input')
-  await page.waitForTimeout(150)
-  if ((await input.inputValue()).trim() === text) await input.press('Enter')
+  await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 15000 })
+  await page.getByTestId('composer-input').fill(text)
+  await page.getByTestId('send').click({ timeout: 10000 })
 }
 
 /** newSession opens a new tab with the /new command (independent of the sidebar). */
 async function newSession(page) {
-  await run(page, '/new')
+  await send(page, '/new')
   await page.getByTestId('empty-session').waitFor({ timeout: 10000 })
 }
 
