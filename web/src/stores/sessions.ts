@@ -17,9 +17,9 @@ import { tryWriteJSON } from '@/lib/storage'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
 import { daemon, initialLive, liveByLogicalId, liveSession, ownerBackendOf, pluginCommands, wasPluginCommand } from './daemon'
 import { loadPref, prefKey } from './prefs'
-import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
+import { decodeViews, delegatedDraftId, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
-import { attachmentKey, clearDraftImages, hasDraftImages, memoryImages, moveToDraft, updateImages } from './attachments'
+import { attachmentKey, clearDraftImages, forgetSessionImages, hasDraftImages, memoryImages, moveToDraft, updateImages } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, selectProject, setCwd } from './workspace'
 
@@ -624,26 +624,37 @@ function keepUnsent(cwd: string, text: string, handoff = false) {
  * forgetSession drops every view of a deleted session and its saved draft.
  * Viewing it at the time shows New session instead.
  */
-export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
+export function forgetSession(target: Omit<OpenTarget, 'cwd'>, includeSubagents = false): void {
+  const parent = includeSubagents ? target.logicalId : undefined
   const removed = new Set<string>()
   const forget = (ref: OpenTarget) => {
+    forgetSessionImages(ref)
     if (ref.file) removed.add(ref.file)
     if (ref.logicalId && !removed.has(identity(ref))) {
       removed.add(identity(ref))
-      for (const id of submissionIds(ref.logicalId)) forgetSubmission(id)
+      if (!parent) for (const id of submissionIds(ref.logicalId)) forgetSubmission(id)
     }
   }
-  forget(target)
+  if (!parent || (!tabByLogicalId(parent) && !stash.drafts[identity(target)]?.receipt)) forget(target)
   for (const tab of [...sessions.tabs]) {
-    if ((target.logicalId && tab.logicalId === target.logicalId) ||
+    const matches = parent && tab.logicalId
+      ? (tab.logicalId === parent || tab.delegatedBy === parent) && !hasUnresolvedInput(tab)
+      : (target.logicalId && tab.logicalId === target.logicalId) ||
         (target.file && (tab.file === target.file || tab.snapshot?.meta.file === target.file)) ||
-        (target.session && tab.session === target.session)) {
+        (target.session && tab.session === target.session)
+    if (matches) {
       forget(tab)
       removeTab(tab.id)
     }
   }
+  if (parent) for (const [key, draft] of Object.entries(stash.drafts)) {
+    const logicalId = delegatedDraftId(key, draft, parent)
+    if (!logicalId) continue
+    removed.add(key)
+    forgetSessionImages({ logicalId })
+  }
   for (const key of removed) delete stash.drafts[key]
-  if (removed.size) persist(removed)
+  if (removed.size || parent) persist(removed, parent)
 }
 
 // ---- background subscriptions ----
@@ -1543,7 +1554,7 @@ function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
   return projectSavedDraft(tab, routeOwner, previous)
 }
 
-function persist(removed?: Set<string>): void {
+function persist(removed?: Set<string>, parent?: string): void {
   if (restoring || !connection.url || !daemon.info) return
   const drafts = { ...stash.drafts }
   for (const tab of sessions.tabs) {
@@ -1567,7 +1578,7 @@ function persist(removed?: Set<string>): void {
   if (pending?.removed) {
     for (const key of pending.removed) (removed ??= new Set()).add(key)
   }
-  const merged = mergeSavedViews(base, views, loadPref<unknown>(VIEWS_KEY, null, 'daemon'), removed)
+  const merged = mergeSavedViews(base, views, loadPref<unknown>(VIEWS_KEY, null, 'daemon'), removed, parent)
   previousViews = views
   if (!tryWriteJSON(prefKey(VIEWS_KEY, 'daemon'), merged)) {
     remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
@@ -1798,7 +1809,7 @@ export const installSessionStore = once(() => {
   watch(
     () => [sessions.activeId, sessions.tabs.filter(t => t.logicalId).map(t => [
       t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.handoffBackend, t.handoff,
-      t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
+      t.delegatedBy, t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],
     () => {

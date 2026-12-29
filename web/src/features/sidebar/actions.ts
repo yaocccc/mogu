@@ -4,8 +4,7 @@ import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from
 import { inWorkspace } from '@/stores/daemons'
 import { call, connection, isOpen } from '@/stores/connection'
 import { applyProjects, daemon, liveSession } from '@/stores/daemon'
-import { closeSession, forgetSession, sessions, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
-import { forgetSessionImages } from '@/stores/attachments'
+import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
 import { displayPath, oneLine, plainLines } from '@/lib/format'
 import { openLayer, revealSidebar, toast } from '@/stores/ui'
@@ -303,12 +302,7 @@ export async function deleteSession(target: SessionTarget, generation = connecti
     pendingDeletes.delete(target)
   }
   if (generation !== connection.generation) return
-  if (deleteSubagents && target.logicalId) {
-    for (const tab of [...sessions.tabs]) {
-      if (tab.delegatedBy === target.logicalId) forgetDeleted(tab)
-    }
-  }
-  forgetDeleted(target)
+  forgetSession(target, !!deleteSubagents)
   if (!target.archived) {
     for (const listener of deleteListeners) listener(row => matchesDeletion(target, row))
   }
@@ -374,11 +368,6 @@ function deleteFailed(target: SessionTarget, e: unknown, cascade = false) {
     return
   }
   toast('error', t('Delete failed: ', '删除失败：') + errorMessage(e))
-}
-
-function forgetDeleted(target: SessionRef) {
-  forgetSessionImages(target)
-  forgetSession(target)
 }
 
 // Use public error categories only: native messages may include paths or session IDs.
@@ -449,7 +438,7 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
       continue
     }
     if (generation !== connection.generation) break
-    forgetDeleted(target)
+    forgetSession(target)
     deleted++
   }
   if (generation !== connection.generation) return false
