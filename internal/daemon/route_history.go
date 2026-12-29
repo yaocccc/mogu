@@ -54,7 +54,7 @@ func (r *historyRead) takeNext() string {
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Items = span.Items
 	h.deferredItems = span.DeferredItems
-	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
+	h.state.NativeName, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 	h.routes.stableN, h.routes.partial = len(span.Items), false
 	h.routes.recordForkCursors(span)
 	h.restoreQuiet(span.Items)

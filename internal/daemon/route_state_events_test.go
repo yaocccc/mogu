@@ -53,24 +53,43 @@ func TestPiControllerPendingDialogWire(t *testing.T) {
 }
 
 func TestPiControllerLiveStateWire(t *testing.T) {
+	t.Run("native", func(t *testing.T) { checkPiLiveState(t, "") })
+	t.Run("alias", func(t *testing.T) { checkPiLiveState(t, "Local alias") })
+}
+
+func checkPiLiveState(t *testing.T, alias string) {
 	p := piScenarioFixture(t, "Compact", 1)
 	p.hold()
-	err := p.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: p.view.Meta.LogicalID, Name: "Local alias"}, nil)
-	require.That(t, err == nil, err)
-	p.check("alias during run", func(s proto.Snapshot) bool { return s.Meta.Name == "Local alias" })
+	if alias != "" {
+		err := p.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: p.view.Meta.LogicalID, Name: alias}, nil)
+		require.That(t, err == nil, err)
+		p.check("alias during run", func(s proto.Snapshot) bool { return s.Meta.IndexName == alias })
+	}
 	p.emit(`{"type":"session_info_changed","name":"Live title"}`,
 		`{"type":"thinking_level_changed","level":"high"}`,
 		`{"type":"compaction_start"}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"working"}}`)
 	start := p.check("live state", piScenarioText("working")).Meta
+	var live proto.SessionsLive
+	require.That(t, p.call(proto.MethodSessionsLive, nil, &live) == nil && len(live.Sessions) == 1, live)
+	info := live.Sessions[0]
+	require.That(t, info.IndexName == alias && info.NativeName == "Live title" && info.Title == start.Title, info)
+	var history proto.SessionsListResult
+	err := p.call(proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: []string{start.LogicalID}}, &history)
+	require.That(t, err == nil && len(history.Sessions) == 1, err, history)
+	row := history.Sessions[0]
+	require.That(t, row.IndexName == alias && row.NativeName == "Live title" && row.Title == start.Title && row.FirstMessage == "/controller-hold", row)
 
 	p.emit(`{"type":"session_info_changed","name":""}`,
 		`{"type":"thinking_level_changed","level":"low"}`,
 		`{"type":"compaction_end"}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" done"}}`)
 	end := p.check("live state cleared", piScenarioText("working done")).Meta
-	if start.Name != "Live title" || end.Name != "" {
-		t.Errorf("name: got %q -> %q, want Live title -> empty", start.Name, end.Name)
+	require.That(t, start.IndexName == alias && end.IndexName == alias && start.NativeName == "Live title" && end.NativeName == "", start, end)
+	if alias != "" {
+		require.That(t, start.Title == alias && end.Title == alias, start, end)
+	} else {
+		require.That(t, start.Title == "Live title" && end.Title == "/controller-hold", start, end)
 	}
 	if start.Thinking != "high" || end.Thinking != "low" {
 		t.Errorf("thinking: got %q -> %q, want high -> low", start.Thinking, end.Thinking)

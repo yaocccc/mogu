@@ -140,7 +140,7 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	p := proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "second root"}
 	w.call("sessions.rename", p, nil)
 	after, err := os.ReadFile(files[1])
-	require.That(t, err == nil && bytes.Equal(after, original) && w.snapshot(o.Session.Session).Meta.Name == p.Name, "alias changed native history", err)
+	require.That(t, err == nil && bytes.Equal(after, original) && w.snapshot(o.Session.Session).Meta.IndexName == p.Name, "alias changed native history", err)
 	require.That(t, w.wait(w.send("sessions.delete", map[string]string{"file": files[1]}), nil) != nil, "legacy file whitelist expanded")
 	w.call("sessions.delete", map[string]string{"logicalId": row.LogicalID}, nil)
 	_, err = os.Lstat(files[1])

@@ -67,8 +67,7 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 		if err := s.index.Rename(ctx, id, name); err != nil {
 			return err
 		}
-		h.routes.aliased = true
-		h.state.Name = name
+		h.state.IndexName = name
 		h.publish()
 		return nil
 	})
@@ -78,20 +77,11 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 	return err
 }
 
-// Delegated aliases stay under Mogu control. For ordinary sessions even a
-// matching native name releases the alias so future reads follow the writer.
+// Native updates never change the alias stored in the Mogu index.
 func (h *handle) applyNativeName(name string) bool {
-	if h.retired || (h.delegatedBy != "" && h.routes.aliased) {
+	if h.retired || h.state.NativeName == name {
 		return false
 	}
-	if h.routes.aliased {
-		if err := h.s.index.Rename(h.s.ctx, h.logicalID, ""); err != nil {
-			return false
-		}
-		h.routes.aliased = false
-	} else if h.state.Name == name {
-		return false
-	}
-	h.state.Name = name
+	h.state.NativeName = name
 	return true
 }

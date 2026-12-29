@@ -80,7 +80,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
 			row := func(id string) proto.SessionSummary {
-				return proto.SessionSummary{LogicalID: id, Name: "find " + id, Source: "codex"}
+				return proto.SessionSummary{LogicalID: id, Title: "find " + id, Source: "codex"}
 			}
 			list := func(first, second string) handler {
 				return fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{row(first), row(second)}, Next: "page2", Total: 3}, nil)
@@ -110,7 +110,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 
 func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	m, d := modelFixture(t)
-	row := proto.SessionSummary{LogicalID: "cold", Source: "codex", Cwd: m.opts.Cwd, Name: "Cold Codex"}
+	row := proto.SessionSummary{LogicalID: "cold", Source: "codex", Cwd: m.opts.Cwd, Title: "Cold Codex"}
 	listed := fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil)
 	d.on(proto.MethodSessionsList, listed)
 	openProjectResume(t, m, d)

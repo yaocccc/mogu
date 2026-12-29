@@ -45,13 +45,13 @@ it('resolves the last viewed checkout’s project on its observer, ignoring stal
   store.openSession({ logicalId: 'L', cwd: tree.cwd })
   const list = store.parkActive(daemon.info!)
   updateParked(list, [])
-  const summary = { ...tree, logicalId: 'L', file: 'f', nativeId: 'n', modified: 2, name: 'Indexed' }
+  const summary = { ...tree, logicalId: 'L', file: 'f', nativeId: 'n', modified: 2, indexName: 'Indexed', nativeName: '', title: 'Indexed' }
   let current = true
   let requested: string[] = []
   await refreshParkedTitles(list, async ids => {
     requested = ids
     current = false
-    return { sessions: [{ ...summary, name: 'Stale' }] }
+    return { sessions: [{ ...summary, indexName: 'Stale', title: 'Stale' }] }
   }, () => current)
   expect(requested).toEqual(['L'])
   expect(list.rows[0].title).toBe('')

@@ -26,7 +26,7 @@ func TestPiOrphanDirectDraft(t *testing.T) {
 			reader := p.edgeFixture
 			reader.w = p.observer
 			p.w.send(proto.MethodSessionSubmit, localInput(p.view.Meta, p.pi, "first", "/controller-before-ack"))
-			p.observer.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
+			p.observer.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "draft sent" })
 			requireSubmitBusy(p.w, localInput(p.view.Meta, p.pi, "second", "never send"))
 			requireSubmitBusy(p.w, localInput(p.view.Meta, p.pi, "third", "neither this"))
 			if scenario != "reject-first" {

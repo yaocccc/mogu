@@ -82,20 +82,23 @@ func (m *Model) taskSection(s *summaryState) view.DisplayBlock {
 			live[r.LogicalID] = r
 		}
 	}
-	add := func(id, title, result string) {
+	add := func(id, indexName, title, result string) {
 		r := live[id]
-		title = cmp.Or(liveTitle(r), title, m.tr("Untitled task", "未命名任务"))
+		if r.IndexName != "" || indexName == "" {
+			title = cmp.Or(liveTitle(r), title)
+		}
+		title = cmp.Or(title, m.tr("Untitled task", "未命名任务"))
 		section.Blocks = append(section.Blocks, view.DisplayBlock{
 			Kind: "section", Key: id, Text: line(title), Label: m.taskStatus(r, result),
 		})
 		delete(live, id)
 	}
 	for _, row := range s.tasks {
-		add(row.LogicalID, summaryText(row), row.LastDispatch)
+		add(row.LogicalID, row.IndexName, summaryText(row), row.LastDispatch)
 	}
 	for _, r := range m.running {
 		if _, ok := live[r.LogicalID]; ok {
-			add(r.LogicalID, "", "")
+			add(r.LogicalID, "", "", "")
 		}
 	}
 	return section

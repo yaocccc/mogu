@@ -184,8 +184,8 @@ func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {
 	m.acceptLive(nil) // The startup list was empty.
 	focusLive(t, m, d, "a")
 	recent := []proto.SessionSummary{
-		{File: "/s/one.jsonl", Name: "One busy", Cwd: "/project", Modified: time.Now().UnixMilli()},
-		{File: "/s/two.jsonl", Name: "Two idle", Cwd: "/project", Modified: time.Now().Add(-time.Minute).UnixMilli()},
+		{File: "/s/one.jsonl", Title: "One busy", Cwd: "/project", Modified: time.Now().UnixMilli()},
+		{File: "/s/two.jsonl", Title: "Two idle", Cwd: "/project", Modified: time.Now().Add(-time.Minute).UnixMilli()},
 	}
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return proto.SessionsListResult{Sessions: recent}, nil })
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{

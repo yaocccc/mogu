@@ -11,7 +11,7 @@ import (
 
 func TestHistoryTooltipOccludesOnlyCoveredInputCursor(t *testing.T) {
 	m, _, _ := wideLiveFixture(t)
-	m.recent = []proto.SessionSummary{{File: "/s/long.jsonl", Name: strings.Repeat("long title ", m.height*3), Modified: 1}}
+	m.recent = []proto.SessionSummary{{File: "/s/long.jsonl", Title: strings.Repeat("long title ", m.height*3), Modified: 1}}
 
 	// Choose a screen cell near the sidebar. The same
 	// cursor should reappear when the overlay is dismissed.

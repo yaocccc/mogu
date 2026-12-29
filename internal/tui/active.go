@@ -57,7 +57,7 @@ func (m *Model) dropSummary(id string) {
 }
 
 func (m *Model) summaryCard(r proto.SessionInfo) parkedCard {
-	c := parkedCard{title: cmp.Or(line(liveTitle(r)), m.tr("Untitled session", "未命名会话")), backend: sessionOwnerBackend(r.Source, r.BackendID), status: runningStatus(r)}
+	c := parkedCard{backend: sessionOwnerBackend(r.Source, r.BackendID), status: runningStatus(r)}
 	if r.WorkingStartedAt > 0 {
 		c.started = time.UnixMilli(r.WorkingStartedAt)
 	}
@@ -247,6 +247,9 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 			}
 		}
 		if s.cards != nil {
+			if t.summary == nil && r.Title != "" {
+				t.listTitle = titleSource{liveTitle(r), r.IndexName != ""}
+			}
 			card := m.summaryCard(r)
 			old := s.cards[t]
 			card.backend = cmp.Or(card.backend, old.backend)

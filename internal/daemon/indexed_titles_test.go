@@ -58,7 +58,7 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 	bindColdPiHistory(t, h)
 	openLivePiWriter(t, h, h.nativeRef.Key)
 	s.handles = map[string]*handle{h.id: h}
-	s.update(h, proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, File: h.file, Phase: h.phase})
+	s.update(h, proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, File: h.file, Phase: h.phase}, h.firstMessage())
 	require.That(t, len(s.live) == 1)
 
 	synctest.Test(t, func(t *testing.T) {
@@ -136,6 +136,11 @@ func (d *delayedTitleReader) ReadTitles(ctx context.Context, page []driver.Title
 func indexedTitleServer(t *testing.T) (*Server, *delayedTitleReader) {
 	t.Helper()
 	d := &delayedTitleReader{batches: make(chan []driver.TitleRequest, 1), release: make(chan struct{})}
+	return titleTestServer(t, d), d
+}
+
+func titleTestServer(t *testing.T, d driver.Driver) *Server {
+	t.Helper()
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	idx, err := catalog.Open("", backend.IndexFormat())
@@ -148,7 +153,7 @@ func indexedTitleServer(t *testing.T) (*Server, *delayedTitleReader) {
 		s.wg.Wait()
 		idx.Close()
 	})
-	return s, d
+	return s
 }
 
 func TestIndexedTitlesSharedColdSearch(t *testing.T) {
@@ -293,7 +298,7 @@ func (r *staticTitleReader) ReadTitles(_ context.Context, page []driver.TitleReq
 	return found
 }
 
-func TestFillSummaryTitlesGroupsBySourceAndSkipsNamed(t *testing.T) {
+func TestFillSummaryTitlesGroupsBySourceWithAlias(t *testing.T) {
 	a, b := &staticTitleReader{source: "a"}, &staticTitleReader{source: "b"}
 	reg, err := driver.NewRegistry(
 		driver.Instance{ID: "a", Kind: "fake", Driver: a, Health: driver.Ready},
@@ -303,7 +308,7 @@ func TestFillSummaryTitlesGroupsBySourceAndSkipsNamed(t *testing.T) {
 	s := &Server{backends: reg}
 	rows := []proto.SessionSummary{
 		{LogicalID: "1", Source: "a", NativeID: "n1", Availability: "available"},
-		{LogicalID: "2", Source: "b", NativeID: "n2", Availability: "available", Name: "manual"},
+		{LogicalID: "2", Source: "b", NativeID: "n2", Availability: "available", IndexName: "manual"},
 		{LogicalID: "3", Source: "a", NativeID: "n3", Availability: "missing"},
 		{LogicalID: "4", Source: "a", NativeID: "n4", Availability: "available"},
 	}
@@ -314,6 +319,6 @@ func TestFillSummaryTitlesGroupsBySourceAndSkipsNamed(t *testing.T) {
 		{Instance: "a", Key: driver.NativeKey{Kind: "fake", Namespace: "a", ID: "n4"}, Availability: "available"},
 	}
 	require.That(t, !s.fillSummaryTitles(t.Context(), rows, refs, false, false))
-	require.That(t, a.calls.Load() == 1 && b.calls.Load() == 0, a.calls.Load(), b.calls.Load())
-	require.That(t, rows[0].FirstMessage == "title:a:n1" && rows[1].Name == "manual" && rows[1].FirstMessage == "" && rows[2].FirstMessage == "" && rows[3].FirstMessage == "title:a:n4", rows)
+	require.That(t, a.calls.Load() == 1 && b.calls.Load() == 1, a.calls.Load(), b.calls.Load())
+	require.That(t, rows[0].FirstMessage == "title:a:n1" && rows[1].IndexName == "manual" && rows[1].Title == "manual" && rows[1].FirstMessage == "title:b:n2" && rows[2].FirstMessage == "" && rows[3].FirstMessage == "title:a:n4", rows)
 }

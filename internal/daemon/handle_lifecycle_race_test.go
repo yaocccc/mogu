@@ -229,7 +229,7 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 		// expiry now and re-arm the overdue alarm when the mutation finishes.
 		h.last = time.Now().Add(-s.cfg.ColdGrace)
 		h.expire()
-		h.state.Name = "updated-during-cold-mutation"
+		h.state.NativeName = "updated-during-cold-mutation"
 		h.publish()
 		phase, cold, mutating, retired = h.phase, h.coldCandidate(), h.routes.mutating(), h.retired
 		return true

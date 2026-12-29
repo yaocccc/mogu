@@ -1,14 +1,31 @@
 import { t } from './i18n'
 import { parseJSON } from './values'
-import type { Item, SessionSummary } from '@/protocol/types'
+import type { Item } from '@/protocol/types'
 
 /** Hints and output previews are untrusted plain text, not full arguments or results. */
 export function toolPreview(item: Item): string {
   return [oneLine(item.toolHint), oneLine(item.text)].filter(Boolean).join(' · ')
 }
 
-export function knownSummaryTitle(s: SessionSummary): string {
-  return oneLine([s.name, s.firstMessage].find(text => text && text !== 'New session' && text !== s.nativeId && text !== s.logicalId && text !== s.session))
+/** Match view.MessageTitle, counting Unicode code points rather than UTF-16 units. */
+export function messageTitle(text?: string): string {
+  return truncate(oneLine(text), 100)
+}
+
+export interface TitleSource {
+  indexName?: string
+  title: string
+}
+
+// Inputs are newest first. An indexed alias stays in force across older
+// snapshots and live updates; always display the selected daemon title.
+export function pickTitle(...sources: (TitleSource | null | undefined)[]): TitleSource | undefined {
+  const source = sources.find(s => s?.indexName) ?? sources.find(s => s?.title)
+  if (source) return { indexName: source.indexName, title: oneLine(source.title) }
+}
+
+export function knownSummaryTitle(s?: TitleSource | null): string {
+  return oneLine(s?.title)
 }
 
 function stripEscapes(s: string | undefined | null): string {

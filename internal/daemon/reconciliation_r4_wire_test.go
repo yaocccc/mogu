@@ -93,7 +93,7 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
 	e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "while busy"}, nil)
-	require.That(t, e.w.snapshot(m.Session).Meta.Name == "while busy", "busy alias missing")
+	require.That(t, e.w.snapshot(m.Session).Meta.IndexName == "while busy", "busy alias missing")
 	require.That(t, e.w.wait(e.w.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: m.LogicalID, Force: true}), nil) != nil, "ignored idle refusal")
 	after, err := os.ReadFile(path)
 	require.That(t, err == nil && string(before) == string(after) && alive(pid), "changed writer/history", err)
@@ -101,7 +101,7 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	require.That(t, err == nil, "no native probe", err)
 	require.NoError(t, os.Remove(gate))
 	e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "renamed"}, nil)
-	require.That(t, alive(pid) && e.w.snapshot(m.Session).Meta.Name == "renamed", "rename disturbed live writer")
+	require.That(t, alive(pid) && e.w.snapshot(m.Session).Meta.IndexName == "renamed", "rename disturbed live writer")
 }
 
 func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {

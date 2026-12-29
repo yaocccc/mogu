@@ -37,18 +37,18 @@ describe('unified backend visual identity (web)', () => {
         live: [
           {
             session: 's1', logicalId: 'l1', source: 'codex-work', nativeId: 'n1',
-            file: '', name: 'Fix Web rendering', title: 'Fix Web rendering',
+            file: '', indexName: 'Fix Web rendering', nativeName: '', title: 'Fix Web rendering',
             cwd: '/p', phase: 'live', status: 'working', modified: 100,
           },
           {
             session: 's2', logicalId: 'l2', source: 'codex-home', nativeId: 'n2',
-            file: '', name: 'Personal prototype', title: 'Personal prototype',
+            file: '', indexName: 'Personal prototype', nativeName: '', title: 'Personal prototype',
             cwd: '/p', phase: 'live', status: 'waiting', modified: 95,
           },
           // Unpublished running session exposes backendId without source.
           {
             session: 's3', nativeId: '', backendId: 'agy',
-            file: '', name: 'Fresh agy turn', title: 'Fresh agy turn',
+            file: '', indexName: 'Fresh agy turn', nativeName: '', title: 'Fresh agy turn',
             cwd: '/p', phase: 'starting', status: 'working', modified: 90,
           },
         ],
@@ -66,7 +66,7 @@ describe('unified backend visual identity (web)', () => {
       items: [],
       meta: {
         session: 's-pi', logicalId: 'l-pi', source: 'pi', nativeId: 'n-pi',
-        file: '/p/pi.jsonl', name: 'Pi on Claude', title: 'Pi on Claude',
+        file: '/p/pi.jsonl', indexName: 'Pi on Claude', nativeName: '', title: 'Pi on Claude',
         cwd: '/p', phase: 'live', status: 'idle', modified: 120,
         busy: false, compacting: false,
         model: { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic' },
@@ -78,9 +78,9 @@ describe('unified backend visual identity (web)', () => {
     await vi.advanceTimersByTimeAsync(200)
     await env.reply(Methods.SessionsList, {
       sessions: [
-        { logicalId: 'r1', source: 'pi', nativeId: 'rn1', file: '/p/pi.jsonl', name: 'Pi session', cwd: '/p', modified: 90 },
-        { logicalId: 'r2', source: 'agy', nativeId: 'rn2', file: '', name: 'Agy session', cwd: '/p', modified: 80 },
-        { logicalId: 'r3', source: 'missing-old', nativeId: 'rn3', file: '', name: 'Legacy session', cwd: '/p', modified: 70 },
+        { logicalId: 'r1', source: 'pi', nativeId: 'rn1', file: '/p/pi.jsonl', indexName: 'Pi session', nativeName: '', title: 'Pi session', cwd: '/p', modified: 90 },
+        { logicalId: 'r2', source: 'agy', nativeId: 'rn2', file: '', indexName: 'Agy session', nativeName: '', title: 'Agy session', cwd: '/p', modified: 80 },
+        { logicalId: 'r3', source: 'missing-old', nativeId: 'rn3', file: '', indexName: 'Legacy session', nativeName: '', title: 'Legacy session', cwd: '/p', modified: 70 },
       ],
     })
 
@@ -165,7 +165,7 @@ describe('unified backend visual identity (web)', () => {
         live: [
           {
             session: 's-local', logicalId: 'l-local', source: 'shared', nativeId: 'n1',
-            file: '', name: 'Local shared task', title: 'Local shared task',
+            file: '', indexName: 'Local shared task', nativeName: '', title: 'Local shared task',
             cwd: '/p', phase: 'live', status: 'working', modified: 100,
           },
         ],
@@ -259,8 +259,8 @@ describe('unified backend visual identity (web)', () => {
     })
     await env.reply(Methods.SessionsList, {
       sessions: [
-        { logicalId: 'a', source: 'pi', nativeId: 'n1', file: '/p/a.jsonl', name: 'Pi history', cwd: '/p', modified: 200 },
-        { logicalId: 'b', source: 'agy', nativeId: 'n2', file: '', name: 'Agy history', cwd: '/p', modified: 100 },
+        { logicalId: 'a', source: 'pi', nativeId: 'n1', file: '/p/a.jsonl', indexName: 'Pi history', nativeName: '', title: 'Pi history', cwd: '/p', modified: 200 },
+        { logicalId: 'b', source: 'agy', nativeId: 'n2', file: '', indexName: 'Agy history', nativeName: '', title: 'Agy history', cwd: '/p', modified: 100 },
       ],
     })
     const logos = Array.from(document.body.querySelectorAll('[data-testid="session-brand"] [data-testid="brand-icon"]'))

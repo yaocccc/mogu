@@ -104,7 +104,7 @@ func followedPendingTitles(t *testing.T, reconnect bool) {
 		proto.SessionInfo{Session: "n", LogicalID: "named", Title: "Known", Status: proto.StatusWorking},
 	))
 	b.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "remote"}, {LogicalID: "named", Name: "Known"}}, Total: 2, TitlesPending: true}, nil
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "remote"}, {LogicalID: "named", Title: "Known"}}, Total: 2, TitlesPending: true}, nil
 	})
 	first := watchStep(t, m.followOnStartup())
 	m.receiveWatch(first)
@@ -132,11 +132,11 @@ func followedPendingTitles(t *testing.T, reconnect bool) {
 		require.NoError(t, err)
 		require.That(t, p.Indexed && slices.Equal(p.LogicalIDs, []string{"remote"}), p)
 		first.titles = map[string]int{"remote": card.id}
-		first.listed = proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: "remote", FirstMessage: "Stale"}}}
+		first.listed = proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: "remote", Title: "Stale"}}}
 		require.That(t, m.receiveWatch(first) == nil && card.summary.Title == "")
 		next = batch[1]
 	}
-	answerActive(b, proto.SessionSummary{LogicalID: "remote", FirstMessage: "Remote task"})
+	answerActive(b, proto.SessionSummary{LogicalID: "remote", Title: "Remote task"})
 	local := &proto.SessionInfo{LogicalID: "remote", Status: proto.StatusIdle}
 	m.summaries = []*tab{{logicalID: "remote", summary: local}}
 	changed := watchStep(t, next)
@@ -151,7 +151,7 @@ func followedPendingTitles(t *testing.T, reconnect bool) {
 	p, err := decode[proto.SessionsListParams](calls[0].Params)
 	require.NoError(t, err)
 	require.That(t, p.Indexed && slices.Equal(p.LogicalIDs, []string{"remote"}), p)
-	require.That(t, card.summary.Title == "Remote task" && s.cards[card].title == "Remote task", s.cards[card])
+	require.That(t, card.summary.Title == "Remote task" && parkedTitle(m, s, card) == "Remote task", s.cards[card])
 }
 
 func TestActiveFollowedLateTitles(t *testing.T) {
@@ -163,7 +163,7 @@ func TestActiveFollowedLateTitles(t *testing.T) {
 		card := m.addSummary(s, proto.SessionInfo{LogicalID: id, Status: proto.StatusIdle}, 1)
 		card.pendingTitle = card.summary
 		requested[id] = card.id
-		row := proto.SessionSummary{LogicalID: id, FirstMessage: "Late"}
+		row := proto.SessionSummary{LogicalID: id, Title: "Late"}
 		switch id {
 		case "live":
 			card.summary.Session = "running"
@@ -175,7 +175,7 @@ func TestActiveFollowedLateTitles(t *testing.T) {
 			copy := *card.summary
 			card.summary = &copy
 		case "blank":
-			row.FirstMessage = ""
+			row.Title = ""
 		}
 		list.Sessions = append(list.Sessions, row)
 	}
@@ -183,7 +183,7 @@ func TestActiveFollowedLateTitles(t *testing.T) {
 	s.updateTitles(s.tabs, requested, list)
 	require.That(t, len(s.cards) == 4)
 	for _, card := range s.tabs {
-		require.That(t, card.pendingTitle == nil && card.summary.Title == "" && s.cards[card].title != "Late", card.logicalID)
+		require.That(t, card.pendingTitle == nil && card.summary.Title == "" && parkedTitle(m, s, card) != "Late", card.logicalID)
 	}
 }
 
@@ -285,9 +285,9 @@ func TestMultiDaemonActive(t *testing.T) {
 		var q proto.SessionsListParams
 		_ = json.Unmarshal(f.Params, &q)
 		if q.Cursor == "more-b" {
-			return proto.SessionsListResult{Total: 2, Sessions: []proto.SessionSummary{{Name: "Older B", File: "/project/older-b.jsonl"}}}, nil
+			return proto.SessionsListResult{Total: 2, Sessions: []proto.SessionSummary{{Title: "Older B", File: "/project/older-b.jsonl"}}}, nil
 		}
-		return proto.SessionsListResult{Total: 2, Next: "more-b", Sessions: []proto.SessionSummary{{Name: "Updated B", File: "/project/b.jsonl"}}}, nil
+		return proto.SessionsListResult{Total: 2, Next: "more-b", Sessions: []proto.SessionSummary{{Title: "Updated B", File: "/project/b.jsonl"}}}, nil
 	})
 	// Select A by keyboard without first choosing the daemon. Run the
 	// actual switch command, then drive each socket's pump independently.
@@ -409,7 +409,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 		d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 			var l proto.SessionsListResult
 			for i := 0; i < 30; i++ {
-				l.Sessions = append(l.Sessions, proto.SessionSummary{LogicalID: fmt.Sprintf("history-%d", i), Cwd: cwd, File: fmt.Sprintf("%s/%d.jsonl", cwd, i), Name: fmt.Sprintf("History %s %d", cwd, i)})
+				l.Sessions = append(l.Sessions, proto.SessionSummary{LogicalID: fmt.Sprintf("history-%d", i), Cwd: cwd, File: fmt.Sprintf("%s/%d.jsonl", cwd, i), Title: fmt.Sprintf("History %s %d", cwd, i)})
 			}
 			l.Total = len(l.Sessions)
 			return l, nil
@@ -602,7 +602,7 @@ func TestWatchTitlesChunksOver200(t *testing.T) {
 		}
 		var rows []proto.SessionSummary
 		for _, id := range p.LogicalIDs {
-			rows = append(rows, proto.SessionSummary{LogicalID: id, Name: "Title " + id})
+			rows = append(rows, proto.SessionSummary{LogicalID: id, Title: "Title " + id})
 		}
 		return proto.SessionsListResult{Sessions: rows, Total: len(rows)}, nil
 	})
@@ -617,7 +617,7 @@ func TestWatchTitlesChunksOver200(t *testing.T) {
 			info := &proto.SessionInfo{LogicalID: id, Status: proto.StatusIdle}
 			tb := &tab{id: i + 1, logicalID: id, pendingTitle: info, summary: info}
 			s.tabs = append(s.tabs, tb)
-			s.cards[tb] = parkedCard{title: "Untitled"}
+			s.cards[tb] = parkedCard{}
 		}
 		w := &daemonWatch{item: s.item(), conn: c, online: true}
 		m.parked[url] = s

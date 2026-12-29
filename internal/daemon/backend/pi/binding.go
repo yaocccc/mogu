@@ -705,7 +705,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if envelope.Name == nil {
 			return driver.Event{}, false
 		}
-		e.Kind, e.Text = driver.NameUpdated, *envelope.Name
+		e.Kind, e.Text = driver.NameUpdated, driver.DisplayTitle(*envelope.Name, "").Name
 	case "thinking_level_changed":
 		if envelope.Level == nil {
 			return driver.Event{}, false

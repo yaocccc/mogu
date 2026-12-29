@@ -164,7 +164,7 @@ describe('routed operation recovery', () => {
     const {mount} = await import('@vue/test-utils')
     const {default:Dialog} = await import('@/features/sidebar/ResumeDialog.vue')
     const w = mount(Dialog,{props:{cwd:'/p'}})
-    const row = {name:'\u001b[32mCold\u001b[0m\u202eCodex\u0085test',logicalId:'logical-\u202eopaque',file:'',cwd:'/p'}
+    const row = {indexName:'\u001b[32mCold\u001b[0m\u202eCodex\u0085test',nativeName:'',title:'\u001b[32mCold\u001b[0m\u202eCodex\u0085test',logicalId:'logical-\u202eopaque',file:'',cwd:'/p'}
     try {
       if (hidden) {
         await reply(Methods.SessionsList,{sessions:[]})
@@ -177,7 +177,7 @@ describe('routed operation recovery', () => {
       expect(pending(Methods.SessionsList)?.params).toMatchObject({query:'unrelated'})
       await w.get('[data-testid=resume-filter]').setValue('cold')
       await vi.advanceTimersByTimeAsync(180)
-      await reply(Methods.SessionsList,{sessions:[{...row,logicalId:'other',name:'unrelated'}]})
+      await reply(Methods.SessionsList,{sessions:[{...row,logicalId:'other',indexName:'unrelated',title:'unrelated'}]})
       expect(w.find('[role=option]').exists()).toBe(false)
       const params = {...(hidden ? { cwd: '' } : { projectCwd: '/p' }),limit:20,indexed:true,query:'cold',...(hidden?{hidden:true}:{})}
       expect(pending(Methods.SessionsList)?.params).toEqual(params)
@@ -250,7 +250,7 @@ describe('routed operation recovery', () => {
 
   it.each([false, true])('keeps an archived unread completion out of the sidebar after its writer leaves (receipt=%s)', async unresolved => {
     const { live, mountSidebar } = await import('./sidebar-helpers')
-    const row = live('h', '/p/log', 'idle', { logicalId: 'L', name: 'Archived' })
+    const row = live('h', '/p/log', 'idle', { logicalId: 'L', indexName: 'Archived', title: 'Archived' })
     const { store, sock, reply, pending } = await setup({}, false, [{ ...row, phase: 'starting' }])
     const tab = store.tabByLogicalId('L')!
     store.setDraft(tab.id, 'unsent')
@@ -1951,11 +1951,11 @@ describe('routed operation recovery', () => {
     expect(ui.ui.toasts).toHaveLength(0)
   })
 
-  async function parkTitles(ids: string[]) {
+  async function parkTitles(ids: string[], nativeName = '') {
     const env = await setup()
     for (const logicalId of ids) {
       env.store.openSession({ logicalId, session: logicalId, cwd: '/agent' })
-      await env.reply(Methods.SessionSubscribe, snapshot(logicalId, 1, [], { logicalId, cwd: '/agent' }))
+      await env.reply(Methods.SessionSubscribe, snapshot(logicalId, 1, [], { logicalId, cwd: '/agent', nativeName, title: nativeName }))
     }
     env.store.newDraft()
     await flush()
@@ -1963,6 +1963,20 @@ describe('routed operation recovery', () => {
     expect(env.store.sessions.tabs.filter(tab => !env.store.isDraft(tab)).map(tab => tab.phase)).toEqual(ids.map(() => 'parked'))
     return env
   }
+
+  it('keeps the last live title across indexed lookups but accepts a later manual rename', async () => {
+    const { store, reply, sock } = await parkTitles(['one'], 'Latest')
+    const tab = store.tabByLogicalId('one')!
+    expect(store.tabTitle(tab)).toBe('Latest')
+    await vi.advanceTimersByTimeAsync(160)
+    const row = { logicalId: 'one', indexName: '', nativeName: 'Old', title: 'Old' }
+    await reply(Methods.SessionsList, { sessions: [row] })
+    expect(store.tabTitle(tab)).toBe('Latest')
+    sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(160)
+    await reply(Methods.SessionsList, { sessions: [{ ...row, indexName: 'Alias', title: 'Alias' }] })
+    expect(store.tabTitle(tab)).toBe('Alias')
+  })
 
   it('prunes vanished parked rows but preserves their drafts, untitled rows and unresolved operations', async () => {
     const { store, reply } = await parkTitles(['gone','untitled','pending'])
@@ -2046,8 +2060,9 @@ describe('routed operation recovery', () => {
     await vi.advanceTimersByTimeAsync(160)
     expect(pending(Methods.SessionsList)?.params).toEqual({ logicalIds: ['a','b'], indexed: true })
     await reply(Methods.SessionsList, { sessions: [
-      { logicalId: 'b', firstMessage: 'Second task' }, { logicalId: 'a', name: 'First task' },
-      { logicalId: 'unrelated', name: 'Do not use this' },
+      { logicalId: 'b', indexName: '', nativeName: '', title: 'Second task', firstMessage: 'Second task' },
+      { logicalId: 'a', indexName: 'First task', nativeName: '', title: 'First task' },
+      { logicalId: 'unrelated', indexName: 'Do not use this', nativeName: '', title: 'Do not use this' },
     ] })
     expect(store.tabTitle(store.tabByLogicalId('a')!)).toBe('First task')
     expect(store.tabTitle(store.tabByLogicalId('b')!)).toBe('Second task')
@@ -2124,7 +2139,7 @@ describe('routed operation recovery', () => {
     const {summaryTitle} = await import('@/features/sidebar/history')
     const tab = store.tabByLogicalId('opaque')!
     expect(store.tabTitle(tab)).toBe('A real title')
-    expect(summaryTitle({logicalId:'opaque',file:'',nativeId:'native',cwd:'/p',modified:0})).not.toMatch(/opaque|native/)
+    expect(summaryTitle({logicalId:'opaque',file:'',nativeId:'native',indexName:'',nativeName:'',title:'',cwd:'/p',modified:0})).not.toMatch(/opaque|native/)
   })
 
   it('keeps a first-turn approval visible before any transcript item', async () => {

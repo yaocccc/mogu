@@ -320,7 +320,7 @@ func TestDeleteArchivedOpenTab(t *testing.T) {
 func TestDeleteArchivedWorktree(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English)
-	row := proto.SessionSummary{LogicalID: "a", DeleteAll: "set", ProjectCwd: "/project", Cwd: "/project/other tree", Name: "archived"}
+	row := proto.SessionSummary{LogicalID: "a", DeleteAll: "set", ProjectCwd: "/project", Cwd: "/project/other tree", Title: "archived"}
 	d.on(proto.MethodSessionsList, archivedRow(row))
 	drain(t, m, m.resumeScope(true, true))
 	wantPages(t, d, proto.SessionsListParams{Hidden: true})

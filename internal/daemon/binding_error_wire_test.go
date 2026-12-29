@@ -46,7 +46,7 @@ func TestControllerPiLiveTurnAfterBindingError(t *testing.T) {
 		e.control(t, ref,
 			`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"`+partial+`"}}`,
 			`{"type":"fixture_marker","name":"`+id+` streaming"}`)
-		advance(func() bool { return s.Meta.Name == id+" streaming" })
+		advance(func() bool { return s.Meta.NativeName == id+" streaming" })
 		if epoch == 0 {
 			epoch = s.Meta.BindingEpoch
 		}
@@ -83,7 +83,7 @@ func TestControllerPiLiveTurnAfterBindingError(t *testing.T) {
 	// settlement and before even submitting the next prompt.
 	e.control(t, ref, `{"type":"session_info_changed","name":42}`,
 		`{"type":"fixture_marker","name":"after malformed event"}`)
-	advance(func() bool { return s.Meta.Name == "after malformed event" })
+	advance(func() bool { return s.Meta.NativeName == "after malformed event" })
 	checkWriter()
 	require.That(t, !s.Meta.Busy && len(s.Meta.Dialogs) == 0 && len(s.Meta.PendingOperations) == 0 && e.op("first").State == "completed", s.Meta)
 	e.w.fails(proto.CodeNotFound, proto.MethodSessionDialog, proto.DialogResponse{
@@ -94,7 +94,7 @@ func TestControllerPiLiveTurnAfterBindingError(t *testing.T) {
 	e.submit(m.Session, e.pi, "withdrawn", "not an answer", "failed")
 	require.That(t, e.op("withdrawn").Reason == "writer_busy")
 	e.control(t, ref, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"dialog settled"}`)
-	advance(func() bool { return s.Meta.Name == "dialog settled" })
+	advance(func() bool { return s.Meta.NativeName == "dialog settled" })
 	turn("second", "/fixture-hold", "e3/0", 5)
 	e.requirePiInputs(t, "/controller-hold", "/fixture-hold")
 	require.That(t, starts(t, e.root) == 1 && e.piControlRef(t).NativeID == ref.NativeID, "Pi restarted")

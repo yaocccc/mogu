@@ -114,7 +114,7 @@ describe('switching', () => {
     const a = store.addPairedDaemon({ url: A, credential: CA, deviceId: 'a' })
     const b = store.addPairedDaemon({ url: B, credential: CB, deviceId: 'b' })
     let done = store.switchTo(a.id)
-    await open({ hostname: 'alpha' }, [{ session: 'x', status: 'working', phase: 'live', cwd: '/p', file: '', nativeId: '', name: '', title: '', modified: 0 }])
+    await open({ hostname: 'alpha' }, [{ session: 'x', status: 'working', phase: 'live', cwd: '/p', file: '', nativeId: '', indexName: '', nativeName: '', title: '', modified: 0 }])
     await done
     expect(store.profileById(a.id)!.hostname).toBe('alpha')
     expect(store.liveCounts()).toEqual({ working: 1, waiting: 0 })

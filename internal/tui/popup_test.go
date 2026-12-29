@@ -274,9 +274,9 @@ func TestResumeRenameDelete(t *testing.T) {
 	list := func(f proto.Frame) (any, *proto.Error) {
 		var p proto.SessionsListParams
 		_ = json.Unmarshal(f.Params, &p)
-		rows := []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Name: "One", Cwd: "/project", Modified: time.Now().UnixMilli()}}
+		rows := []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Title: "One", Cwd: "/project", Modified: time.Now().UnixMilli()}}
 		if p.Cwd == "" && p.ProjectCwd == "" {
-			rows = append(rows, proto.SessionSummary{LogicalID: "b", File: "/sessions/b.jsonl", FirstMessage: "Elsewhere", Cwd: "/other", Session: "b", Status: proto.StatusWorking})
+			rows = append(rows, proto.SessionSummary{LogicalID: "b", File: "/sessions/b.jsonl", Title: "Elsewhere", Cwd: "/other", Session: "b", Status: proto.StatusWorking})
 		}
 		return proto.SessionsListResult{Sessions: rows}, nil
 	}
@@ -507,7 +507,7 @@ func TestUntrustedEditorPrefillsSanitized(t *testing.T) {
 	require.Thatf(t, qp2.edit.Value() == "hello", "questionnaire edit prefill unsanitized: %q", qp2.edit.Value())
 
 	// 4. askRename / prompt.
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Name = dirty })
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.IndexName = dirty })
 	m.askRename(tb.target())
 	require.Thatf(t, m.top().edit.Value() == "hello", "rename prompt unsanitized: %q", m.top().edit.Value())
 	m.modals = nil

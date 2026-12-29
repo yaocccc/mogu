@@ -1,16 +1,15 @@
 import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
-import { activeHosts, activity, checkInstance, isLiveWork, liveTitle, lookupSummaries, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
-export { liveTitle } from './active'
+import { activeHosts, activity, checkInstance, isLiveWork, lookupSummaries, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 import { timeOf } from '@/lib/working'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetSubmission, keepSubmission, submissionIds, resolveSubmission, restoreInput, restoreUnconfirmed } from './submissions'
 import { advances, bindingKey, terminal, routeLabel, checkModelHost, chooseModel, identity, matchesSession, newOperationId, noUsableModels, routeOwner, submissionRoute, uncertain } from './routes'
-import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, SessionInfo, SessionSummary, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
-import { knownSummaryTitle, plainLines, trimDir } from '@/lib/format'
+import { knownSummaryTitle, messageTitle, oneLine, pickTitle, plainLines, trimDir, type TitleSource } from '@/lib/format'
 import { localId } from '@/lib/id'
 import { remember } from '@/lib/recent'
 import { tryWriteJSON } from '@/lib/storage'
@@ -86,7 +85,7 @@ export interface Tab {
   // Last unresolved client request, persisted before its first write.
   receipt?: OperationStatus
   /** In-memory summary for a parked tab in another project. */
-  listTitle?: string
+  listTitle?: TitleSource
   /** Unsubscribed live row (starting or beyond the warm subscription budget). */
   summary?: SessionInfo
   at?: number
@@ -249,16 +248,23 @@ export function isEmptyTab(tab: Tab | null | undefined): boolean {
     !pendingOperations(tab).some(op => op.state === 'send_attempting')
 }
 
-function directTabTitle(tab: Tab): string {
-  const live = tabLive(tab)
-  const name = liveTitle(tab.snapshot?.meta) || liveTitle(live || tab.summary)
-  if (name) return name
-  const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
-  return (first || tab.echoes?.values().next().value?.text || tab.pending || '').slice(0, 80)
+function tabTitleSource(tab: Tab, fallback?: TitleSource) {
+  return pickTitle(tab.snapshot?.meta, tabLive(tab), tab.summary, fallback)
 }
 
-export function knownTabTitle(tab: Tab): string {
-  return directTabTitle(tab) || tab.listTitle || ''
+// A retained row can fill a newly opened tab but must not undo a rename.
+// Even fresh native history can predate the last live update.
+export function rememberHistoryRow(row: SessionSummary, tab: Tab | undefined, fresh = true) {
+  if (!tab && row.file) tab = sessions.tabs.find(t => !isDraft(t) && !t.logicalId && (t.snapshot?.meta?.file || t.file) === row.file)
+  if (!tab || (tab.logicalId && row.logicalId && tab.logicalId !== row.logicalId)) return
+  tab.at = activity(row, tab.at)
+  if (row.title && (!tab.listTitle || (fresh && row.indexName)) && !tabTitleSource(tab)?.indexName) {
+    tab.listTitle = pickTitle(row)
+  }
+}
+
+function echoTitle(tab: Tab): string {
+  return transcriptEnd(tab.snapshot) ? '' : messageTitle(tab.echoes?.values().next().value?.text || tab.pending)
 }
 
 function hasUnresolvedInput(tab: Tab): boolean {
@@ -272,7 +278,7 @@ const queryTitles = (logicalIds: string[]) => call(Methods.SessionsList, { index
 async function refreshTabTitles(current: () => boolean) {
   const missing = new Map<string, Tab>()
   for (const tab of sessions.tabs) {
-    if (!tab.logicalId || tab.delegatedBy || tab.summary || tab.snapshot?.meta?.hidden || directTabTitle(tab)) continue
+    if (!tab.logicalId || tab.delegatedBy || tab.summary || tab.snapshot?.meta?.hidden || tabTitleSource(tab)) continue
     const live = liveByLogicalId(tab.logicalId)
     if (live?.hidden || isLiveWork(live) || rt(tab).titleVersion === daemon.historyVersion) continue
     missing.set(tab.logicalId, tab)
@@ -290,10 +296,8 @@ async function refreshTabTitles(current: () => boolean) {
       if (row) {
         if (row.delegatedBy) tab.delegatedBy = row.delegatedBy
         if (row.projectCwd) tab.sessionProjectCwd = row.projectCwd
-        tab.at = activity(row, tab.at)
-        const title = knownSummaryTitle(row)
-        if (title) tab.listTitle = title
-        if (title || result.complete) rt(tab).titleVersion = daemon.historyVersion
+        rememberHistoryRow(row, tab)
+        if (knownSummaryTitle(row) || result.complete) rt(tab).titleVersion = daemon.historyVersion
       } else if (result.complete && tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
         // A live session may not have published its first history entry yet.
         if (!liveByLogicalId(id)) closeSession(tab.id)
@@ -303,11 +307,11 @@ async function refreshTabTitles(current: () => boolean) {
 }
 
 export function tabTitle(tab: Tab): string {
-  const name = knownTabTitle(tab)
-  if (name) return name
+  const title = tabTitleSource(tab, tab.listTitle)?.title || echoTitle(tab)
+  if (title) return title
   if (tab.logicalId) return t('Untitled session', '未命名会话')
-  if (tab.file) return tab.file.replace(/^.*[\\/]/, '')
-  return t('New session', '新会话')
+  const file = tab.file
+  return file ? oneLine(file.replace(/^.*[\\/]/, '')) : t('New session', '新会话')
 }
 
 function transcriptEnd(s: Snapshot | null): number {
@@ -530,7 +534,7 @@ function identify(tab: Tab, logicalId: string) {
       tab.at = Math.max(tab.at || 0, parked.at || 0)
       tab.file ||= parked.file
       tab.source ||= parked.source
-      tab.listTitle ||= parked.listTitle
+      tab.listTitle = pickTitle(tab.listTitle, parked.listTitle)
       replaceRow(parked, tab)
     } else tab.receipt ??= saved.receipt
   }
@@ -685,12 +689,12 @@ export function parkActive(info: DaemonInfo): ParkedList {
     const state = live ?? summary ?? meta
     const working = isLiveWork(state)
     if (tab.id !== sessions.activeId && !tab.unread && !working && !isBusy(tab) && logicalId) continue
-    const title = knownTabTitle(tab)
+    const { indexName, title } = tabTitleSource(tab, tab.listTitle) ?? { title: echoTitle(tab) }
     const row = {
       logicalId, delegatedBy: tab.delegatedBy, source: ownerBackendOf(meta) || ownerBackendOf(live) || ownerBackendOf(summary) || tab.source || undefined,
       session: summary?.session || session, file: meta?.file || tab.file,
       at: tabTime(tab), live: !logicalId || working ? live ?? summary : undefined,
-      cwd: meta?.cwd || tab.cwd, projectCwd: owningProject(tab, live), title, unread: tab.unread,
+      cwd: meta?.cwd || tab.cwd, projectCwd: owningProject(tab, live), indexName, title, unread: tab.unread,
       titlePending: !title && !!logicalId, status: workStatus(state),
     }
     rows.push(row)
@@ -723,7 +727,7 @@ function release(tab: Tab, quiet = false): void {
   cancelSubscription(r)
   r.openToken++
   r.calmSince = 0
-  tab.listTitle = knownTabTitle(tab)
+  tab.listTitle = tabTitleSource(tab, tab.listTitle)
   tab.at = tabTime(tab)
   tab.session = ''
   tab.snapshot = null
@@ -1608,7 +1612,7 @@ function restore(info: DaemonInfo): void {
           logicalId: row.logicalId, delegatedBy: row.delegatedBy, source: row.source, file: row.file, cwd: row.cwd,
           sessionProjectCwd: row.projectCwd, session: viewed && !identity(row) ? row.session : '', phase: 'parked',
           summary: viewed ? undefined : row.live,
-          listTitle: row.title || undefined, unread: row.unread, at: row.at,
+          listTitle: pickTitle(row), unread: row.unread, at: row.at,
         }, takeSaved(stash.drafts, identity(row)))
         if (viewed) {
           sessions.activeId = tab.id
@@ -1685,12 +1689,12 @@ export const installSessionStore = once(() => {
         identify(tab, s.logicalId)
       }
       tab.at = activity(s, tab.at)
+      if (s || tab.summary) tab.listTitle = pickTitle(s, tab.summary, tab.listTitle)
       if (!tab.summary) continue
       if (s && isLiveWork(s)) {
         tab.summary = s
         tab.file = s.file || tab.file
       } else if (identity(tab)) {
-        tab.listTitle = liveTitle(s) || liveTitle(tab.summary) || tab.listTitle
         tab.summary = undefined
         tab.unread = !tab.delegatedBy
       } else removeTab(tab.id)
@@ -1708,6 +1712,7 @@ export const installSessionStore = once(() => {
       }
       const needsWindow = !tab?.session
       const opened = openSession(s, true)
+      if (!tab && opened) opened.listTitle = pickTitle(s)
       if (needsWindow && opened?.session) slots--
     }
     queueSweep() // the final idle live update may arrive after the last patch

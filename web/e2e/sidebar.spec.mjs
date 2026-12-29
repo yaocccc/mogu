@@ -583,10 +583,10 @@ test('two pages choose projects independently', async t => {
 
 for (const phone of [false, true]) {
   test(`waiting subtask on ${phone ? 'phone' : 'desktop'} opens only on demand`, async t => {
-    const parent = { logicalId: 'parent', session: 'main', name: 'Review the change', status: 'idle',
+    const parent = { logicalId: 'parent', session: 'main', indexName: 'Review the change', nativeName: '', title: 'Review the change', status: 'idle',
       phase: 'live', cwd: '/proj', file: '/main', nativeId: 'main', modified: 1 }
     const child = { ...parent, delegatedBy: 'parent', logicalId: 'child', session: 'task',
-      name: 'Inspect branch', file: '/task', nativeId: 'task', status: 'waiting', hidden: phone }
+      indexName: 'Inspect branch', nativeName: '', title: 'Inspect branch', file: '/task', nativeId: 'task', status: 'waiting', hidden: phone }
     const subscriptions = []
     const replies = []
     const { context, page, errors } = await site.open(phone ? { width: 320, height: 640 } : undefined, {
@@ -613,8 +613,8 @@ for (const phone of [false, true]) {
     page.setDefaultTimeout(8000)
     if (phone) await openDrawer(page, true)
     const row = page.getByTestId('active').getByRole('listitem')
-    await row.getByText(parent.name, { exact: true }).waitFor()
-    assert.equal(await page.getByTestId('sidebar').getByText(child.name).count(), 0)
+    await row.getByText(parent.title, { exact: true }).waitFor()
+    assert.equal(await page.getByTestId('sidebar').getByText(child.title).count(), 0)
     assert.deepEqual(subscriptions, [])
     await row.locator('.mg-sidebar-entry').click()
     await page.getByTestId('composer-input').fill('draft')

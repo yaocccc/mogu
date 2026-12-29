@@ -30,6 +30,7 @@ type handle struct {
 	projectCWD                                string            // immutable catalog ownership, independent of writer state
 	nativeRef                                 catalog.NativeRef // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
+	listedFirstMessage                        string            // bounded search preview, also guarded by Server.mu
 	onStart                                   func()            // runs on the actor before initial publish and select
 	jobs                                      chan func()
 	done                                      chan struct{}
@@ -102,14 +103,15 @@ func (h *handle) reconcileLifecycle() {
 func (h *handle) refreshPresentation() {
 	refresh := h.refreshToolProjection()
 	h.schedulePresentationEvidence()
-	m := h.meta()
+	first := h.firstMessage()
+	m := h.sessionMeta(first)
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
 	p, changed := h.advanceSnapshot(&m, h.quiet.visible(h.state.Items, h.routes.stableN), refresh)
 	if !changed {
 		return
 	}
 	if infoChanged {
-		h.s.update(h, m.SessionInfo)
+		h.s.update(h, m.SessionInfo, first)
 	}
 	h.emitProjectedPatch(p, refresh)
 }

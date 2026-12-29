@@ -315,7 +315,7 @@ test('built-in subtasks open real sessions on desktop and phone without summary 
     wire.target = { session: session.session, routeId }
     await wire.submit(name)
     await wire.call('sessions.rename', { logicalId: session.logicalId, name })
-    sessions.push({ ...session, name })
+    sessions.push({ ...session, indexName: name, nativeName: '', title: name })
   }
   const [parent, ...children] = sessions
   const tasks = children.map((child, i) => ({ ...child, delegatedBy: parent.logicalId,
@@ -341,7 +341,7 @@ test('built-in subtasks open real sessions on desktop and phone without summary 
     page.setDefaultTimeout(8000)
     const press = el => phone ? el.tap() : el.click()
     if (phone) await press(page.getByTestId('show-sidebar'))
-    await press(page.getByTestId('sidebar').getByText(parent.name, { exact: true }))
+    await press(page.getByTestId('sidebar').getByText(parent.title, { exact: true }))
     if (!phone) await page.getByTestId('hide-sidebar').click()
     const input = page.getByTestId('composer-input')
     await input.fill('请汇总各项检查结果。')
@@ -360,7 +360,7 @@ test('built-in subtasks open real sessions on desktop and phone without summary 
     assert.ok(await panel.isVisible())
     assert.equal(await page.getByTestId('summary-pin').count(), 0)
     await shot(page, phone ? 'subtasks-phone' : 'subtasks-desktop')
-    await press(panel.getByText(tasks[2].name, { exact: true }))
+    await press(panel.getByText(tasks[2].title, { exact: true }))
     await page.getByTestId('back-to-parent').waitFor()
     await sendSettled(page, '请再检查一次默认地址。')
     assert.deepEqual(reads, [tasks[2].session])
@@ -369,7 +369,7 @@ test('built-in subtasks open real sessions on desktop and phone without summary 
     await trigger.waitFor()
     assert.equal(await input.inputValue(), '请汇总各项检查结果。')
     await press(trigger)
-    await panel.getByText(tasks[2].name, { exact: true }).waitFor()
+    await panel.getByText(tasks[2].title, { exact: true }).waitFor()
     assert.deepEqual(errors, [])
     await context.close()
   }

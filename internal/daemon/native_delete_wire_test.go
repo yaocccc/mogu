@@ -91,7 +91,7 @@ func TestPiDeletionNotRestorable(t *testing.T) {
 				w.call(proto.MethodSessionsHide, ref, nil)
 				w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "archived title"}, nil)
 				rows := archived()
-				require.That(t, len(rows) == 1 && rows[0].LogicalID == row.LogicalID && rows[0].Name == "archived title" && rows[0].File == row.File, rows)
+				require.That(t, len(rows) == 1 && rows[0].LogicalID == row.LogicalID && rows[0].IndexName == "archived title" && rows[0].File == row.File, rows)
 				require.That(t, len(discoveryList(w).Sessions) == 0, "rename restored archived session")
 			}
 			w.call(proto.MethodSessionsDelete, ref, nil)

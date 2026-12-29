@@ -232,7 +232,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: last.LogicalID, Name: "local alias"}, nil)
 	a.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: last.LogicalID}, nil)
 	ls = callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true})
-	require.That(t, len(ls.Sessions) == 1 && ls.Sessions[0].Name == "local alias", ls)
+	require.That(t, len(ls.Sessions) == 1 && ls.Sessions[0].IndexName == "local alias", ls)
 	stop()
 	stop = nil
 	a, b, stop = start()
@@ -245,7 +245,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	slices.Sort(restarted)
 	require.Thatf(t, slices.Equal(restarted, want), "IDs after restart: %v, want %v", restarted, want)
 	a.call(proto.MethodSessionOpen, op, &y)
-	require.That(t, y.Session.Session != x.Session.Session && y.Session.LogicalID == last.LogicalID && y.Session.Name == "local alias", y)
+	require.That(t, y.Session.Session != x.Session.Session && y.Session.LogicalID == last.LogicalID && y.Session.IndexName == "local alias", y)
 	// The previous subscription cannot authorize reads once the native CWD changes.
 	a.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: known.ID}, &y)
 	prior := y.Session.Session
@@ -276,7 +276,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	require.NoError(t, err)
 	a, b, stop = start()
 	a.call(proto.MethodSessionOpen, op, &y)
-	require.That(t, y.Session.Availability == "unavailable" && y.Session.File == "" && y.Session.Name == "local alias", y)
+	require.That(t, y.Session.Availability == "unavailable" && y.Session.File == "" && y.Session.IndexName == "local alias", y)
 	a.fails(proto.CodeUnavailable, proto.MethodSessionSubscribe, proto.SessionRef{Session: y.Session.Session})
 	// Different spelling of the very same inode must not grant permission to
 	// write or delete the other instance's Pi history.
@@ -332,7 +332,7 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 	logical.snapshot(i.Session)
 	live := callResult[proto.SessionsLive](logical, proto.MethodSessionsLive, nil)
 	require.That(t, len(live.Sessions) == 1 && live.Sessions[0].LogicalID == id && live.Sessions[0].Source == "pi", live)
-	creator.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "Native title"}, nil)
+	creator.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "Local alias"}, nil)
 	logical.call(proto.MethodProjectsAdd, proto.ProjectAddParams{Cwd: f.root, Name: "Project alias"}, nil)
 	manual := callResult[proto.ProjectsResult](logical, proto.MethodProjectsPin, proto.ProjectPinParams{ProjectRef: proto.ProjectRef{Cwd: f.root, Name: "Project alias"}, Pinned: true})
 	creator.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
@@ -341,10 +341,10 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 		require.That(t, len(empty.Sessions) == 0, empty)
 	}
 	s := logical.snapshot(ref.Session)
-	require.That(t, s.Meta.Phase == proto.PhaseCold && s.Meta.Name == "Native title" && s.Meta.Source == "pi" && s.Meta.LogicalID == id && s.Meta.Cwd == f.root,
+	require.That(t, s.Meta.Phase == proto.PhaseCold && s.Meta.IndexName == "Local alias" && s.Meta.NativeName == "" && s.Meta.Title == "Local alias" && s.Meta.Source == "pi" && s.Meta.LogicalID == id && s.Meta.Cwd == f.root,
 		s.Meta)
 	ls := callResult[proto.SessionsListResult](logical, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root, Refresh: true})
-	require.That(t, len(ls.Sessions) == 1 && ls.Sessions[0].LogicalID == id && ls.Sessions[0].Session == "" && ls.Sessions[0].Name == "Native title", ls)
+	require.That(t, len(ls.Sessions) == 1 && ls.Sessions[0].LogicalID == id && ls.Sessions[0].Session == "" && ls.Sessions[0].IndexName == "Local alias" && ls.Sessions[0].NativeName == "" && ls.Sessions[0].Title == "Local alias", ls)
 	dirs := callResult[proto.DirsResult](logical, proto.MethodSessionsDirs, nil)
 	after := callResult[proto.ProjectsResult](logical, proto.MethodProjectsList, nil)
 	require.That(t, slices.Equal(dirs.Dirs, []string{f.root}) && slices.Equal(after.Projects, manual.Projects), dirs, after, manual)

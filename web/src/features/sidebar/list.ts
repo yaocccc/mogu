@@ -37,7 +37,7 @@ function retainTitles(page: SessionsListResult, previous?: SessionsListResult) {
     if (!row.logicalId || knownSummaryTitle(row)) return row
     const old = previous.sessions?.find(s => sameVersion(row, s))
     return old && knownSummaryTitle(old)
-      ? { ...row, name: old.name, firstMessage: old.firstMessage }
+      ? { ...row, indexName: old.indexName, nativeName: old.nativeName, title: old.title }
       : row
   })
   return { ...page, sessions }

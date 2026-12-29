@@ -3,6 +3,7 @@
 package session
 
 import (
+	"cmp"
 	"math"
 	"strings"
 
@@ -16,11 +17,12 @@ type Item = view.Item
 
 // State is the actor's display projection, never a native history or replay cache.
 type State struct {
-	ID, Name, Cwd, Thinking string
-	Model                   ModelInfo
-	Stats                   Stats
-	Items                   []Item
-	MessageCount            int
+	ID, Cwd, Thinking     string
+	IndexName, NativeName string
+	Model                 ModelInfo
+	Stats                 Stats
+	Items                 []Item
+	MessageCount          int
 }
 
 // WorkingState holds display counters for a locally assembled stream.
@@ -39,10 +41,19 @@ func (w WorkingState) View() view.Working {
 	return view.Working(w)
 }
 
+// Title is shared by live views and history rows. Only message fallbacks
+// have a display length limit.
+func Title(indexName, nativeName, first string) string {
+	if name := cmp.Or(indexName, nativeName); name != "" {
+		return name
+	}
+	return view.MessageTitle(first)
+}
+
 // DisplayName is presentation-only; it never renames the saved session.
 func DisplayName(state State) string {
-	if strings.TrimSpace(state.Name) != "" {
-		return state.Name
+	if name := cmp.Or(state.IndexName, state.NativeName); name != "" {
+		return name
 	}
 	for i := range state.Items {
 		item := &state.Items[i]

@@ -432,7 +432,7 @@ func (b *binding) handleSessionUpdate(ev rpcEvent) {
 		if json.Unmarshal(ev.Params, &env) != nil {
 			return
 		}
-		if title := strings.TrimSpace(store.Sanitize(env.Update.Title, 512)); title != "" {
+		if title := strings.TrimSpace(store.Sanitize(env.Update.Title, 512)); title != "" && title != "New session" && title != b.src.Key.ID {
 			if b.d != nil {
 				b.d.titles.Forget(b.src.Key)
 			}

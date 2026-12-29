@@ -25,7 +25,7 @@ func TestPiAliasDuringRun(t *testing.T) {
 			before, err := os.ReadFile(file)
 			require.NoError(t, err)
 			p.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "Local title"}, nil)
-			p.check("renamed while busy", func(s proto.Snapshot) bool { return s.Meta.Busy && s.Meta.Name == "Local title" })
+			p.check("renamed while busy", func(s proto.Snapshot) bool { return s.Meta.Busy && s.Meta.IndexName == "Local title" })
 			require.That(t, p.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: m.LogicalID}, nil) != nil)
 			after, err := os.ReadFile(file)
 			require.That(t, err == nil && bytes.Equal(before, after) && len(p.journal("set_session_name")) == 0, err)

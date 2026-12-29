@@ -74,6 +74,7 @@ func TestTUISessionVisualIdentityScopingAndOwnership(t *testing.T) {
 	remoteTab := newTab()
 	remoteTab.id = 999
 	remoteTab.logicalID = "remote-1"
+	remoteTab.snapshot.Meta.Title = "Remote shared-id task"
 	remoteTab.cwd = "/remote/app"
 	remoteScope := &daemonScope{
 		key: "remote-box",
@@ -86,16 +87,16 @@ func TestTUISessionVisualIdentityScopingAndOwnership(t *testing.T) {
 		},
 		tabs: []*tab{remoteTab},
 		cards: map[*tab]parkedCard{
-			remoteTab: {title: "Remote shared-id task", status: "working", backend: "shared", backendLabel: "Remote Agy"},
+			remoteTab: {status: "working", backend: "shared", backendLabel: "Remote Agy"},
 		},
 	}
 	m.parked = map[string]*daemonScope{"remote-box": remoteScope}
 
 	// 5. Recent sessions on the current daemon also resolve Short by Source.
 	m.recent = []proto.SessionSummary{
-		{LogicalID: "log-pi", Name: "Pi using Claude model"}, {LogicalID: "log-old", Name: "Archived engine task"},
-		{LogicalID: "rec-1", Source: "shared", Name: "Recent Pi item", Cwd: m.opts.Cwd, Modified: 2000},
-		{LogicalID: "rec-2", Source: "codex-work", Name: "Recent Codex item", Cwd: m.opts.Cwd, Modified: 1000},
+		{LogicalID: "log-pi", Title: "Pi using Claude model"}, {LogicalID: "log-old", Title: "Archived engine task"},
+		{LogicalID: "rec-1", Source: "shared", Title: "Recent Pi item", Cwd: m.opts.Cwd, Modified: 2000},
+		{LogicalID: "rec-2", Source: "codex-work", Title: "Recent Codex item", Cwd: m.opts.Cwd, Modified: 1000},
 	}
 
 	rows := sessionLines(m)
@@ -135,6 +136,7 @@ func TestTUIVisitedRemoteWatchClearsStaleBackendIdentityOnReconnect(t *testing.T
 	remoteTab := newTab()
 	remoteTab.id = 999
 	remoteTab.logicalID = "log-rem"
+	remoteTab.snapshot.Meta.Title = "Remote task"
 	remoteTab.cwd = "/remote/app"
 	remoteTab.source = "codex-work"
 	s := &daemonScope{
@@ -151,7 +153,7 @@ func TestTUIVisitedRemoteWatchClearsStaleBackendIdentityOnReconnect(t *testing.T
 		},
 		tabs: []*tab{remoteTab},
 		cards: map[*tab]parkedCard{
-			remoteTab: {title: "Remote task", status: "working", backend: "codex-work", backendLabel: "Codex Work"},
+			remoteTab: {status: "working", backend: "codex-work", backendLabel: "Codex Work"},
 		},
 	}
 	m.parked[url] = s

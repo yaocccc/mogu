@@ -3,12 +3,15 @@ import { mount } from '@vue/test-utils'
 import type { SessionInfo, SessionSummary } from '@/protocol/types'
 import { bootTestPage } from './helpers'
 
-export const sum = (file: string, over: Partial<SessionSummary> = {}): SessionSummary => ({ file, nativeId: 'n' + file, cwd: '/p', modified: 1, ...over })
+export const sum = (file: string, over: Partial<SessionSummary> = {}): SessionSummary => ({
+  file, nativeId: 'n' + file, indexName: '', nativeName: '', title: '', cwd: '/p', modified: 1, ...over,
+})
 export const live = (session: string, file: string, status: SessionInfo['status'], over: Partial<SessionInfo> = {}): SessionInfo => ({
   session,
   nativeId: '',
   file,
-  name: '',
+  indexName: '',
+  nativeName: '',
   title: '',
   cwd: '/p',
   phase: 'live',

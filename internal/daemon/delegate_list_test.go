@@ -96,7 +96,7 @@ func TestDelegateListCold(t *testing.T) {
 	page, err := s.logicalList(ctx, proto.SessionsListParams{DelegatedBy: parent.ID})
 	require.That(t, err == nil && page.Total == 1 && d.reads == 0, page, err, d.reads)
 	item := page.Sessions[0]
-	require.That(t, item.LogicalID == child.ID && item.Name == "review" && item.LastDispatch == "completed", item)
+	require.That(t, item.LogicalID == child.ID && item.IndexName == "review" && item.Title == "review" && item.LastDispatch == "completed", item)
 	for _, want := range []string{"result", ""} {
 		list, err := s.listSubagents(ctx, parent.ID)
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
@@ -112,9 +112,8 @@ func TestDelegateListCold(t *testing.T) {
 	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
 	h.logicalID, h.delegatedBy = child.ID, parent.ID
-	h.state.Name = child.Name
-	h.routes.aliased = true
-	require.That(t, !h.applyNativeName("native review"))
+	h.state.IndexName = child.Name
+	require.That(t, h.applyNativeName("native review") && h.state.IndexName == child.Name)
 	h.listed.Status = proto.StatusWorking
 	h.state.Items = []session.Item{{Role: "assistant", Text: "result"}}
 	s.byLogical = map[string]*handle{child.ID: h}

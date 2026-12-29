@@ -802,7 +802,7 @@ func (s *Store) verifySessionOnce(ctx context.Context, key driver.NativeKey, exp
 		return "", fmt.Errorf("%w: conversation cwd missing or mismatched", driver.ErrHistory)
 	}
 	if hasSummary {
-		return driver.DisplayTitle(summary.title, summary.preview).Name, nil
+		return normalizeSummaryTitle(key.ID, summary).Name, nil
 	}
 	return "", nil
 }

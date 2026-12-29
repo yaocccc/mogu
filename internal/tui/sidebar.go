@@ -73,7 +73,7 @@ func sidebarStatus(s proto.SessionInfo) string {
 }
 
 func liveTitle(s proto.SessionInfo) string {
-	return sessionTitle(s.Name, s.Title, s.NativeID, s.LogicalID, s.Session)
+	return line(s.Title)
 }
 
 const (
@@ -600,53 +600,56 @@ func (t *tab) matchesLive(r proto.SessionInfo) bool {
 	return t.session != "" && r.Session == t.session || sameFile(t.file, r.File)
 }
 
-func (m *Model) openTitle(t *tab) string {
-	if name := liveTitle(t.meta().SessionInfo); name != "" {
-		return name
+func (s *daemonScope) openTitle(t *tab) titleSource {
+	meta := t.meta().SessionInfo
+	title := titleSource{liveTitle(meta), meta.IndexName != ""}
+	if s.cards != nil {
+		// mergeLive already matched watched cards across daemon restarts.
+		return t.listTitle.or(title)
 	}
-	for _, live := range m.running {
+	for _, live := range s.running {
 		if t.matchesLive(live) {
-			if name := liveTitle(live); name != "" {
-				return name
-			}
+			return title.or(titleSource{liveTitle(live), live.IndexName != ""})
 		}
 	}
-	if t.snapshot.ItemBase == 0 {
-		for _, item := range t.snapshot.Items {
-			if item.Role == "user" && item.Text != "" {
-				return line(item.Text)
-			}
-		}
+	if t.session == "" && t.listTitle.indexed {
+		return t.listTitle // a lookup while reopening supersedes the old snapshot
 	}
-	if len(t.echoes) > 0 && len(t.snapshot.Items) == 0 {
-		return t.echoes[0].text // the first message, while the session is created
-	}
-	return ""
+	return title
 }
 
-// tabName is a card's title.
 func (m *Model) tabName(t *tab) string {
-	if title := m.openTitle(t); title != "" {
-		return title
-	}
-	if t.logicalID != "" || t.file != "" {
-		index := slices.IndexFunc(m.recent, func(s proto.SessionSummary) bool {
-			return (t.logicalID != "" && t.logicalID == s.LogicalID) || (t.logicalID == "" && sameFile(s.File, t.file))
+	return m.scopeTabName(&m.daemonScope, t, nil)
+}
+
+// Both the header and sidebar read the same tab, in its own daemon scope.
+func (m *Model) scopeTabName(s *daemonScope, t *tab, row *proto.SessionSummary) string {
+	title := s.openTitle(t)
+	index := -1
+	if row == nil && (t.logicalID != "" || t.file != "") {
+		index = slices.IndexFunc(s.recent, func(h proto.SessionSummary) bool {
+			return t.logicalID != "" && t.logicalID == h.LogicalID || t.logicalID == "" && sameFile(h.File, t.file)
 		})
 		if index >= 0 {
-			if title := summaryText(m.recent[index]); title != "" {
-				return title
-			}
+			row = &s.recent[index]
 		}
-		if t.listTitle != "" {
-			return t.listTitle
-		}
-		if start := m.recentPages.waitingStart(); start >= 0 && index >= start {
-			return m.tr("Loading…", "加载中…")
-		}
-		if t.logicalID != "" {
-			return m.tr("Untitled session", "未命名会话")
-		}
+	}
+	if row != nil {
+		title = title.or(titleSource{summaryText(*row), row.IndexName != ""})
+	}
+	if text := title.or(t.listTitle).text; text != "" {
+		return text
+	}
+	if len(t.echoes) > 0 && len(t.snapshot.Items) == 0 {
+		return view.MessageTitle(line(t.echoes[0].text))
+	}
+	if start := s.recentPages.waitingStart(); start >= 0 && index >= start {
+		return m.tr("Loading…", "加载中…")
+	}
+	if t.logicalID != "" {
+		return m.tr("Untitled session", "未命名会话")
+	}
+	if t.file != "" {
 		return baseName(t.file)
 	}
 	return m.tr("New session", "新会话")

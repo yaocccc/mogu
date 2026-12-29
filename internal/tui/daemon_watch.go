@@ -308,38 +308,30 @@ func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list p
 	if !completeTitleList(list) {
 		return
 	}
-	names := make(map[string]string)
+	rows := make(titleRows, len(list.Sessions))
+	rows.add(list.Sessions)
 	for _, row := range list.Sessions {
 		if h, ok := s.parents[row.LogicalID]; ok && h.LogicalID == "" && row.DelegatedBy == "" {
 			s.parents[row.LogicalID] = row
-		}
-		if row.Session == "" && (row.Status == "" || row.Status == proto.StatusIdle) {
-			names[row.LogicalID] = summaryText(row)
 		}
 	}
 	for _, t := range tabs {
 		if id, ok := requested[t.logicalID]; !ok || id != t.id || t.pendingTitle == nil {
 			continue
 		}
-		if name := names[t.logicalID]; name != "" && s.needsSummaryTitle(t) {
-			t.summary.Title = name
-			if card, ok := s.cards[t]; ok {
-				card.title = line(name)
-				s.cards[t] = card
-			}
-		} else if list.TitlesPending {
-			continue
+		s.applyHistoryTitle(t, rows[t.logicalID])
+		if !list.TitlesPending {
+			t.pendingTitle = nil
 		}
-		t.pendingTitle = nil
 	}
 }
 
 // Parked cards are display data only. Never consult the current daemon's
 // history, model catalog or live handles for a card from another workspace.
 type parkedCard struct {
-	title, status, backend string
-	backendLabel           string
-	started                time.Time // current run, in this daemon's clock
+	status, backend string
+	backendLabel    string
+	started         time.Time // current run, in this daemon's clock
 }
 
 func (s *daemonScope) item() daemonItem {

@@ -220,9 +220,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, e
 	}
 	h.state.ID = key.ID
-	if title != "" {
-		h.state.Name, h.routes.aliased = title, true
-	}
+	h.state.IndexName = title
 	h.file = s.primaryFilePath(h.nativeRef)
 	h.refreshSelectedFile()
 	h.phase = proto.PhaseLive

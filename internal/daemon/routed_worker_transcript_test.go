@@ -51,7 +51,7 @@ func TestMultiBackendFixtureColdForkMetadata(t *testing.T) {
 			if strings.HasSuffix(r.File, "-FORKED_CHILD.jsonl") && r.ParentLogicalID == i.LogicalID {
 				require.Thatf(t, r.FirstMessage == "" && r.Session == "" && starts(t, f.root) == 1, "enumeration loaded child: %+v", r)
 				child := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: r.LogicalID})
-				require.Thatf(t, child.Session.Name == "FORKED_CHILD" && child.Session.ParentLogicalID == i.LogicalID && starts(t, f.root) == 1, "cold open did not confirm native metadata: %+v", child.Session)
+				require.Thatf(t, child.Session.NativeName == "FORKED_CHILD" && child.Session.ParentLogicalID == i.LogicalID && starts(t, f.root) == 1, "cold open did not confirm native metadata: %+v", child.Session)
 				return
 			}
 		}

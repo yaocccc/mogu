@@ -57,10 +57,10 @@ func TestSidebarTargets(t *testing.T) {
 	}}))
 	now := time.Now()
 	m.recent = []proto.SessionSummary{
-		{LogicalID: "old", File: "/sessions/old.jsonl", Name: "Old talk", Cwd: "/project", Modified: now.Add(-3 * time.Hour).UnixMilli()},
-		{LogicalID: "child", ParentLogicalID: "old", File: "/sessions/child.jsonl", Name: "Child talk", ParentFile: "/sessions/old.jsonl", Cwd: "/project", Modified: now.Add(-time.Hour).UnixMilli()},
-		{LogicalID: "b", File: "/sessions/b.jsonl", Name: "Beta", Cwd: "/project", Modified: now.UnixMilli()},
-		{LogicalID: "a", Name: "Alpha", File: "/sessions/a.jsonl"},
+		{LogicalID: "old", File: "/sessions/old.jsonl", Title: "Old talk", Cwd: "/project", Modified: now.Add(-3 * time.Hour).UnixMilli()},
+		{LogicalID: "child", ParentLogicalID: "old", File: "/sessions/child.jsonl", Title: "Child talk", ParentFile: "/sessions/old.jsonl", Cwd: "/project", Modified: now.Add(-time.Hour).UnixMilli()},
+		{LogicalID: "b", File: "/sessions/b.jsonl", IndexName: "Beta", Title: "Beta", Cwd: "/project", Modified: now.UnixMilli()},
+		{LogicalID: "a", IndexName: "Alpha", Title: "Alpha", File: "/sessions/a.jsonl"},
 	}
 	const x = 3
 	rows := strings.Split(screen(m), "\n")
@@ -129,7 +129,7 @@ func TestSidebarTargets(t *testing.T) {
 func TestSidebarWheel(t *testing.T) {
 	m, _, _ := wideLiveFixture(t)
 	for i := range 30 {
-		m.recent = append(m.recent, proto.SessionSummary{File: "/s/" + itoa(i) + ".jsonl", Name: "talk " + itoa(i), Modified: int64(1000 - i)})
+		m.recent = append(m.recent, proto.SessionSummary{File: "/s/" + itoa(i) + ".jsonl", Title: "talk " + itoa(i), Modified: int64(1000 - i)})
 	}
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	_, layout := sideLayout(m)
@@ -140,7 +140,7 @@ func TestSidebarWheel(t *testing.T) {
 
 func hoverRecentDelete(t *testing.T, m *Model) (x, y, width int) {
 	t.Helper()
-	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
+	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Title: "Old talk", Modified: 1}}
 	move(m, 3, historyY(m, "/sessions/old.jsonl"))
 	box, ok := m.sidebarTooltipBox()
 	require.That(t, ok, "no tooltip")
@@ -315,7 +315,7 @@ func wantShape(t *testing.T, m *Model, x, y int, want, where string) {
 
 func TestPointerOverDeleteButtons(t *testing.T) {
 	m, d, _ := wideLiveFixture(t)
-	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
+	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Title: "Old talk", Modified: 1}}
 	wantShape(t, m, 3, historyY(m, "/sessions/old.jsonl"), pointerHand, "history row")
 	box, ok := m.sidebarTooltipBox()
 	require.That(t, ok, "no tooltip")
@@ -349,7 +349,7 @@ func TestPointerOverDeleteButtons(t *testing.T) {
 
 func TestPointerRulesForInteractiveTargets(t *testing.T) {
 	m, _, _ := wideLiveFixture(t)
-	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
+	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Title: "Old talk", Modified: 1}}
 	_, layout := sideLayout(m)
 	const sx = 3
 	wantShape(t, m, sx, layout.DaemonRow, pointerHand, "daemon")

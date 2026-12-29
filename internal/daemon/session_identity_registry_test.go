@@ -34,7 +34,7 @@ func TestStaleHandleRemovePreservesNewerRegistration(t *testing.T) {
 	h2.availability = "available"
 	h2.phase = proto.PhaseLive
 	require.NoError(t, s.startHandle(h2))
-	s.update(h2, proto.SessionInfo{Session: h2.id, LogicalID: logicalID, File: file, Phase: proto.PhaseLive})
+	s.update(h2, proto.SessionInfo{Session: h2.id, LogicalID: logicalID, File: file, Phase: proto.PhaseLive}, "")
 
 	// Removing the superseded handle must not evict the newer handle from any
 	// lookup index or from the live summary projection.
@@ -523,6 +523,7 @@ func TestOverlaySummaryHandlesEnforcesFullIdentityAndDraftException(t *testing.T
 			Session: "h-old", LogicalID: "logical-old", NativeID: "same-id",
 			Source: "pi", File: file, Phase: proto.PhaseLive, Status: "idle", Title: "Old Title",
 		},
+		listedFirstMessage: "Old Title",
 	}
 	s := &Server{
 		byLogical: map[string]*handle{"logical-old": published},
@@ -553,6 +554,7 @@ func TestOverlaySummaryHandlesEnforcesFullIdentityAndDraftException(t *testing.T
 			Session: "h-draft", LogicalID: "logical-draft", NativeID: "same-id",
 			File: file, Phase: proto.PhaseLive, Status: "running", Title: "Draft Prompt",
 		},
+		listedFirstMessage: "Draft Prompt",
 	}
 	s.byLogical = map[string]*handle{}
 	s.files = map[string]*handle{file: draft}

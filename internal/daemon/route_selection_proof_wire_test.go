@@ -24,7 +24,7 @@ func TestPiLiveSettingsProof(t *testing.T) {
 	// A repeated notification is not a change. Wait for a following name
 	// event to know it reached the same writer before the next listing.
 	p.emit(`{"type":"thinking_level_changed","level":"medium"}`, `{"type":"session_info_changed","name":"unchanged"}`)
-	p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "unchanged" })
+	p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "unchanged" })
 	p.ownerCommands(m)
 	before := len(p.journal("get_commands"))
 	p.emit(`{"type":"thinking_level_changed","level":"low"}`)

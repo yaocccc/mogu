@@ -331,7 +331,7 @@ func TestContinueWaitsForTheWorkspaceProject(t *testing.T) {
 			var p proto.SessionsListParams
 			_ = json.Unmarshal(f.Params, &p)
 			id := strings.TrimPrefix(p.Cwd, "/")
-			return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: id, File: p.Cwd + "/a.jsonl", Cwd: p.Cwd, Name: "a"}}}, nil
+			return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: id, File: p.Cwd + "/a.jsonl", Cwd: p.Cwd, Title: "a"}}}, nil
 		})
 		drain(t, m, m.history())
 		require.That(t, m.startup && m.cur.file == "" && !slices.Contains(methods(d), proto.MethodSessionOpen), "opened a session before the project was known")

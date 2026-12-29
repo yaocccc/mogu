@@ -36,7 +36,7 @@ describe('logical routes',()=>{
     expect(draft.staged).toEqual({})
   })
   it('keeps similarly named, fileless sessions distinct through parent grouping and tab matching',()=>{
-    const sessions = ['a','b'].map((logicalId,i)=>({logicalId,file:'',name:'duplicate',parentLogicalId:i?'a':'',cwd:'/project'} as SessionSummary))
+    const sessions = ['a','b'].map((logicalId,i)=>({logicalId,file:'',nativeId:'',indexName:'duplicate',nativeName:'',title:'duplicate',parentLogicalId:i?'a':'',cwd:'/project',modified:0} satisfies SessionSummary))
     const tabs = sessions.map(s=>({...s,session:'',id:'tab-'+s.logicalId}))
     const out = mergeRecents(tabs,threadRows([...sessions].reverse(),[]),[])
     expect(out.map(x=>[x.key,x.tab,x.row?.summary.logicalId])).toEqual([['id:a','tab-a','a'],['id:b','tab-b','b']])

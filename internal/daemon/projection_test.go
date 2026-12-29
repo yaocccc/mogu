@@ -15,6 +15,10 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func (h *handle) meta() proto.SessionMeta {
+	return h.sessionMeta(h.firstMessage())
+}
+
 func projectionHandle(t testing.TB, s *Server) *handle {
 	t.Helper()
 	d := &executionFake{

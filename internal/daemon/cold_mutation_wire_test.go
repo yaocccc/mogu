@@ -63,7 +63,7 @@ func TestColdPiInvalidCWDMutationWire(t *testing.T) {
 					require.Thatf(t, err == nil && string(after) == before, "mutation changed file: %d -> %d bytes, err=%v reply=%v", len(before), len(after), err, reply)
 					if action == "rename" {
 						ls := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: visibility == "hidden"})
-						require.That(t, reply == nil && len(ls.Sessions) == 1 && ls.Sessions[0].Name == "new title", reply, ls)
+						require.That(t, reply == nil && len(ls.Sessions) == 1 && ls.Sessions[0].IndexName == "new title", reply, ls)
 					} else {
 						require.That(t, reply != nil && reply.Code == proto.CodeUnavailable, reply)
 					}
@@ -141,7 +141,7 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 					}
 					if action == "rename" {
 						ls := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: strings.HasPrefix(tc.name, "hidden_")})
-						require.That(t, reply == nil && len(ls.Sessions) == 1 && ls.Sessions[0].Name == "new title", reply, ls)
+						require.That(t, reply == nil && len(ls.Sessions) == 1 && ls.Sessions[0].IndexName == "new title", reply, ls)
 					} else {
 						require.That(t, reply != nil && reply.Code == proto.CodeUnavailable && reply.Reason == tc.reason, reply)
 					}

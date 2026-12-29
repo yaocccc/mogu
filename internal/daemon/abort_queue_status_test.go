@@ -155,7 +155,7 @@ func TestAbortPendingSteerWaitsForStoppedRun(t *testing.T) {
 			if mode == "other-run" {
 				// Even a fully settled intervening run invalidates queue ownership.
 				e.control(t, e.piControlRef(t), `{"type":"agent_start"}`, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"other settled"}`)
-				e.w.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "other settled" })
+				e.w.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "other settled" })
 				allow("allow-abort-idle")
 				allow("allow-abort-ack")
 				er := e.w.wait(id, &result)

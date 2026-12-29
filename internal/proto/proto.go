@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 14
+	Version       = 15
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v14"
+	RPCSubprotocol = "mogu.rpc.v15"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -454,13 +454,14 @@ type SessionInfo struct {
 	NativeDelete bool `json:"nativeDelete,omitempty"`
 	// DeleteAll is an opaque confirmation value for permanent deletion of
 	// all native members, including Codex-spawned descendant threads.
-	DeleteAll string `json:"deleteAll,omitempty"`
-	Session   string `json:"session"`  // daemon handle, stable for the daemon's lifetime
-	NativeID  string `json:"nativeId"` // Pi session id; empty until known
-	File      string `json:"file"`     // absolute session file on the daemon host; empty for unsaved
-	Name      string `json:"name"`     // user/auto assigned name; may be empty
-	Title     string `json:"title"`    // display title: name, else first user message, else "New session"
-	Cwd       string `json:"cwd"`
+	DeleteAll  string `json:"deleteAll,omitempty"`
+	Session    string `json:"session"`    // daemon handle, stable for the daemon's lifetime
+	NativeID   string `json:"nativeId"`   // Pi session id; empty until known
+	File       string `json:"file"`       // absolute session file on the daemon host; empty for unsaved
+	IndexName  string `json:"indexName"`  // Mogu alias, independent of the native session
+	NativeName string `json:"nativeName"` // latest name from the owning backend
+	Title      string `json:"title"`      // index name, native name, first user message, or empty
+	Cwd        string `json:"cwd"`
 	// ProjectCwd survives checkout removal and is independent of the running process.
 	ProjectCwd string `json:"projectCwd,omitempty"`
 	Phase      Phase  `json:"phase"`
@@ -825,7 +826,9 @@ type SessionSummary struct {
 	DeleteAll    string `json:"deleteAll,omitempty"`
 	File         string `json:"file"`
 	NativeID     string `json:"nativeId"`
-	Name         string `json:"name,omitempty"`
+	IndexName    string `json:"indexName"`
+	NativeName   string `json:"nativeName"`
+	Title        string `json:"title"` // same precedence as SessionInfo.Title
 	FirstMessage string `json:"firstMessage,omitempty"`
 	Cwd          string `json:"cwd"`
 	ProjectCwd   string `json:"projectCwd,omitempty"`

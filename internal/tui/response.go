@@ -99,6 +99,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 		})
 	case proto.MethodSessionsRename:
 		m.notice(m.tr("Renamed", "已重命名"))
+		return m.refreshRenamedCard(r.logicalID), nil
 	case proto.MethodSessionsHide:
 		m.dropSummary(r.logicalID)
 		if m.hidden == nil {

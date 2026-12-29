@@ -199,9 +199,9 @@ func TestRefreshPresentationDoesNotTriggerLifecycleTransitions(t *testing.T) {
 
 	// A pure presentation refresh updates the snapshot without ending
 	// the idle period. Only full publication advances lifecycle state.
-	h.state.Name = "refreshed-title"
+	h.state.NativeName = "refreshed-title"
 	h.refreshPresentation()
-	require.That(t, h.snapshot.Meta.Name == "refreshed-title", "snapshot not updated")
+	require.That(t, h.snapshot.Meta.NativeName == "refreshed-title", "snapshot not updated")
 	require.That(t, h.routes.idle.wake == wake && h.s.idle.count == 1 && h.routes.settle == nil)
 	h.publish()
 	require.That(t, h.routes.idle.wake == nil && h.s.idle.count == 0)

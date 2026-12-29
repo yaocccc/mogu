@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"path/filepath"
 	"strings"
@@ -141,7 +142,7 @@ func noticeText(role, text string) string {
 
 func (h *handle) notification(kind string) notify.Event {
 	s := &h.state
-	e := notify.Event{Event: kind, Session: notify.Session{LogicalID: h.logicalID, CWD: s.Cwd, Title: noticeText("user", s.Name)}}
+	e := notify.Event{Event: kind, Session: notify.Session{LogicalID: h.logicalID, CWD: s.Cwd, Title: noticeText("user", cmp.Or(s.IndexName, s.NativeName))}}
 	if s.Cwd != "" {
 		e.Session.Project = filepath.Base(s.Cwd)
 	}
