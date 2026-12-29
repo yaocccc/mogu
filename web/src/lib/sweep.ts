@@ -1,15 +1,13 @@
-/**
- * Working titles (.mg-sweep) sweep in phase. A CSS animation starts when its
- * class is applied, so sessions that began working at different moments
- * would each sweep on their own beat; pinning every sweep to the origin of
- * the document timeline puts them on one.
- */
-export function syncSweeps(root: Document = document): void {
+/** Keep title sweeps and session spinners in phase even when rows mount at different times. */
+export function syncWorkingAnimations(root: Document = document): void {
   root.addEventListener('animationstart', (e) => {
     const target = e.target as Element | null
-    if ((e as AnimationEvent).animationName !== 'mg-sweep' || !target?.getAnimations) return
+    const { animationName } = e as AnimationEvent
+    if (!target?.getAnimations) return
+    const sessionSpinner = animationName === 'spin' && target.classList.contains('mg-session-spinner')
+    if (animationName !== 'mg-sweep' && !sessionSpinner) return
     for (const a of target.getAnimations()) {
-      if ((a as CSSAnimation).animationName === 'mg-sweep') a.startTime = 0
+      if ((a as CSSAnimation).animationName === animationName) a.startTime = 0
     }
   })
 }

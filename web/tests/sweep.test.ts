@@ -1,18 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { syncSweeps } from '@/lib/sweep'
+import { syncWorkingAnimations } from '@/lib/sweep'
 
-describe('syncSweeps', () => {
-  it('pins every sweep, and only sweeps, to the timeline origin', () => {
-    syncSweeps()
-    const start = (name: string) => {
+describe('syncWorkingAnimations', () => {
+  it('pins title sweeps and session spinners but not unrelated animations', () => {
+    syncWorkingAnimations()
+    const start = (name: string, className = '') => {
       const el = document.createElement('span')
-      const animations = [{ animationName: 'mg-sweep', startTime: 1234 }, { animationName: 'mg-pulse', startTime: 1234 }]
+      el.className = className
+      const animations = [{ animationName: name, startTime: 1234 }, { animationName: 'mg-pulse', startTime: 1234 }]
       el.getAnimations = () => animations as unknown as Animation[]
       document.body.append(el)
       el.dispatchEvent(Object.assign(new Event('animationstart', { bubbles: true }), { animationName: name }))
       return animations.map((a) => a.startTime)
     }
     expect(start('mg-sweep')).toEqual([0, 1234])
+    expect(start('spin', 'mg-session-spinner')).toEqual([0, 1234])
+    expect(start('spin')).toEqual([1234, 1234])
     expect(start('mg-pulse')).toEqual([1234, 1234])
   })
 })

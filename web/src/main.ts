@@ -8,7 +8,7 @@ import { installSessionStore } from './stores/sessions'
 import { installWorkspaceStore } from './stores/workspace'
 import { loadUIPrefs, ui } from './stores/ui'
 import { installFeatures } from './features'
-import { syncSweeps } from './lib/sweep'
+import { syncWorkingAnimations } from './lib/sweep'
 import { discardLegacyImageDatabase } from './features/composer/images'
 
 discardLegacyImageDatabase()
@@ -27,6 +27,6 @@ installDaemonsStore()
 installWorkspaceStore()
 installSessionStore()
 installFeatures()
-syncSweeps()
+syncWorkingAnimations()
 
 createApp(App).mount('#app')
