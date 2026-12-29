@@ -88,6 +88,11 @@ describe('tool data', () => {
     expect(readSource('a\nb\n\n[Showing lines 1-2 of 9. Use offset=3 to continue.]', {})).toEqual({ source: 'a\nb', note: '[Showing lines 1-2 of 9. Use offset=3 to continue.]' })
     expect(readSource('abc\nmore', { truncation: { content: 'abc' } })).toEqual({ source: 'abc', note: 'more' })
     expect(readSource('plain [x]', {})).toEqual({ source: 'plain [x]', note: '' })
+    expect(readSource('a[b]\n\n[part] [MORE]\t\r\n', {})).toEqual({ source: 'a[b]', note: '[part] [MORE]' })
+    expect(readSource('src[offset=4]\u00a0', {})).toEqual({ source: 'src', note: '[offset=4]' })
+    for (const text of ['\n[more]', '[x][more]', 'a[lines]\n[b]', 'a\n[more] tail']) {
+      expect(readSource(text, {})).toEqual({ source: text, note: '' })
+    }
   })
 
   it('reads codemode output and calls', () => {

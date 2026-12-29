@@ -71,8 +71,15 @@ export function readSource(text: string, details: Obj): { source: string; note: 
   const trunc = asObject(details.truncation)
   const content = typeof trunc.content === 'string' ? trunc.content : ''
   if (content && text.startsWith(content)) return { source: content, note: text.slice(content.length).trim() }
-  const m = /\n*(\[[^\n]*(?:lines?|more|truncated|offset)[^\n]*\])\s*$/i.exec(text)
-  if (m && m.index > 0) return { source: text.slice(0, m.index), note: m[1] }
+  // Only the last nonblank line can end in a note. Try its first '[' once.
+  const trimmed = text.trimEnd()
+  const start = trimmed.endsWith(']') ? trimmed.indexOf('[', trimmed.lastIndexOf('\n') + 1) : -1
+  if (start > 0) {
+    const note = trimmed.slice(start)
+    let end = start
+    while (end > 0 && text[end - 1] === '\n') end--
+    if (end > 0 && /line|more|truncated|offset/i.test(note)) return { source: text.slice(0, end), note }
+  }
   return { source: text, note: '' }
 }
 
