@@ -135,7 +135,9 @@ describe('Sidebar component', () => {
 
     // Temporary echo is used only while no daemon title/transcript exists, never recomputing from snapshot items.
     const draft = env.sessions.newDraft('/p')
-    draft.pending = '🌱'.repeat(101)
+    draft.pending = '🌱'.repeat(100)
+    expect(env.sessions.tabTitle(draft)).toBe('🌱'.repeat(100))
+    draft.pending += '🌱'
     expect(env.sessions.tabTitle(draft)).toBe('🌱'.repeat(99) + '…')
     draft.logicalId = 'empty-daemon'
     await flush()
