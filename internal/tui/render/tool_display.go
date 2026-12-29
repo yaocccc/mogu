@@ -297,6 +297,10 @@ func (s *DisplayState) display(blocks []view.DisplayBlock, th config.Theme, widt
 	return l.DisplayPage
 }
 
+// TaskSection is reserved for the client's synthetic top-level section;
+// it cannot be a registered widget ID.
+const TaskSection = ":tasks"
+
 // Summary renders the panel's synthetic card sections. Only these headers
 // span the content width; nested sections keep their usual layout and paths.
 func (s *DisplayState) Summary(cards []view.DisplayBlock, counts map[string]int, th config.Theme, width int, path string, now time.Time) DisplayPage {
@@ -329,7 +333,16 @@ func (s *DisplayState) Summary(cards []view.DisplayBlock, counts map[string]int,
 		start := len(l.Lines)
 		l.Lines = append(l.Lines, label+strings.Repeat(" ", width-1-ansi.StringWidth(title))+arrow)
 		l.foldTarget(id, start, expanded)
-		if expanded {
+		if expanded && card.Key == TaskSection {
+			for i, task := range card.Blocks {
+				// Follow the task, not its position, across live refreshes.
+				path := id + "/" + displayKey(i, task.Key)
+				l.Buttons = append(l.Buttons, PluginButton{Path: path, ChildID: task.Key, Y: len(l.Lines), Width: width})
+				status := fit(oneLine(task.Label)+" ", width)
+				title := fit(oneLine(task.Text), width-ansi.StringWidth(status)-2)
+				l.Lines = append(l.Lines, fit(paint(status, th.Accent)+title+" ›", width))
+			}
+		} else if expanded {
 			l.blocks(card.Blocks, 0, id)
 		}
 	}

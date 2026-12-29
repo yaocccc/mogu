@@ -33,6 +33,32 @@ func TestPiLiveBlocks(t *testing.T) {
 	require.That(t, first.Live.Items[1].Text == "A" && first.Live.Items[1].Running && first.State.Working.Output == 1 && final.State.Working.Output == 3, first, final)
 }
 
+func TestPiPrimaryEcho(t *testing.T) {
+	const user = `{"type":"message_end","message":{"role":"user","timestamp":123,"content":"same"}}`
+	start := rpc.Event{Data: []byte(`{"type":"agent_start"}`), AfterPrompt: "primary"}
+	var r runEvents
+	_, _, err := r.translateFrame(start)
+	require.NoError(t, err)
+	preview := translated(t, &r, strings.Replace(user, "message_end", "message_start", 1))
+	require.That(t, preview.Live.Items[0].OperationID == "primary" && preview.Live.UserEchoes["123"] == "", "provisional echo authorized history")
+	final := translated(t, &r, user)
+	require.That(t, final.Live.UserEchoes["123"] == "primary", final.Live.UserEchoes)
+	for _, gap := range []string{"", `{"type":"queue_update","steering":[]}`, `{"type":"agent_start"}`} {
+		var r runEvents
+		_, _, err := r.translateFrame(start)
+		require.NoError(t, err)
+		if gap != "" {
+			r.translate([]byte(gap))
+		}
+		v := translated(t, &r, user).Live.Items[0]
+		if gap == "" {
+			require.That(t, v.OperationID == "primary", v)
+		} else {
+			require.That(t, v.OperationID == "", gap, v)
+		}
+	}
+}
+
 func TestPiSteerSlotEvidence(t *testing.T) {
 	const (
 		start = `{"type":"agent_start"}`

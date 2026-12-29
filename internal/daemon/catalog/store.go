@@ -333,7 +333,7 @@ const delegationSession = restorable + ` AND (state='visible' OR EXISTS(
 
 const subagentWhere = `delegated_by=? AND ` + delegationSession
 
-// Subagents includes archived children, but not forks or permanently deleted sessions.
+// Subagents includes pending and archived children, but not forks or permanently deleted sessions.
 func (s *Store) Subagents(ctx context.Context, parent string) ([]Session, error) {
 	return collect(ctx, s.rd, []Session{}, func(r row) (v Session, err error) {
 		err = r.Scan(append(logicalDest(&v.Logical), nativeRefDest(&v.Native)...)...)
@@ -367,10 +367,19 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 }
 
 func (f ListFilter) where() (string, []any) {
+	if f.DelegatedBy != "" {
+		// Unlike deletion preflight, pagination only tracks published sessions, including archives.
+		return `delegated_by=? AND state='visible' AND ` + restorable, []any{f.DelegatedBy}
+	}
 	where := `hidden=? AND state='visible'`
 	args := []any{f.hidden}
 	if f.hidden {
 		where += " AND " + restorable
+	} else {
+		// A previous version could permanently delete a parent and keep
+		// its children. Let Resume find them without changing ownership.
+		where += ` AND (delegated_by IS NULL OR EXISTS (
+			SELECT 1 FROM sessions p WHERE p.logical_id=sessions.delegated_by AND p.availability='deleted'))`
 	}
 	if f.project != "" {
 		where += " AND (cwd=? OR project_cwd=?)"
@@ -387,7 +396,7 @@ func selectLogicalRows(ctx context.Context, q querier, capHint int, where string
 	return collect(ctx, q, out, logical, `SELECT `+logicalFields+` FROM sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
-	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
+	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM sessions WHERE hidden=0 AND state='visible' AND delegated_by IS NULL ORDER BY cwd`)
 }
 func affected(r sql.Result, err error) (int64, error) {
 	if err != nil {

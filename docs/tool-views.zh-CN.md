@@ -17,7 +17,7 @@ Mogu 只内置一份工具视图模板：原生 Codex 协作（`codex:worker`）
 | 工具 / 键 | 内置模板 | 来源 | 提供的能力 | 是否需要插件 |
 | --- | --- | --- | --- | --- |
 | 原生 Codex 协作（`codex:worker`） | 有（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)） | `@host`（保留值） | 在实时和重开的会话中展示摘要卡片（最多 6 个任务、状态徽章、完成计数）与内置 `task` 详情页；不含用量投影，也没有单独记录。 | 否 |
-| Pi Worker（`pi:worker`） | 无 | `worker` 插件（[`worker.lua`](../examples/plugins/worker.lua)） | 批次卡片、按需加载的 `task` 详情页、**WORKERS** 会话摘要，以及实时用量统计。 | 是（按需启用） |
+| Pi Worker（`pi:worker`） | 无 | `worker` 插件（[`worker.lua`](../examples/plugins/worker.lua)） | 批次卡片、按需加载的 `task` 详情页与实时用量统计。 | 是（按需启用） |
 | 其他所有工具 | 无 | 可选用户插件 | 编辑、diff、图片与终端输出使用客户端原生专门视图；其余工具（包括 `ask_question`、`web_search`、`fetch_content`、`get_search_content`、`source_check`、`web_enable`、`obs_recall` 和 `update_plan`）使用通用卡片与详情。 | 可选 |
 
 - **未启用 `worker.lua` 时。** Mogu 绝不自动安装或启用 `worker.lua`。没有 `worker.lua`（或等效声明）时，Pi `worker` 调用显示为通用工具卡片，其任务的 token 用量不计入运行中统计。
@@ -43,14 +43,13 @@ Mogu 只内置一份工具视图模板：原生 Codex 协作（`codex:worker`）
    - 或在 `mogud.json` 的 `plugins` 列表中加入 `"worker"`，然后[重载](plugins.zh-CN.md#重载)（`/reload`）或重启 `mogud`。
 3. **确认生效。** 插件详情中应列出 `pi:worker`。`worker.lua` 中的各项声明均检查 `details.kind == "worker-ui"`；快照字段由 Pi 扩展定义，不由 Mogu 定义。
 
-启用后，`worker.lua` 提供四部分功能：
+启用后，`worker.lua` 提供以下功能：
 
 1. **批次卡片。** 默认展开，按 `.mode` 统计任务数（续接快照带 `Collected ` 前缀），在原调用上显示 `details.controlErrors`，并列出最多 12 个任务。每行展示状态标记、标题和最后一条活动预览，以及预设、轮次、最新输入（`↑`，`.usage.lastInput`）、累计输出（`↓`）和耗时。预览可能是结果或其他活动，不一定是参数；计时优先使用保存的结束时间或快照时间。
 2. **任务详情页（`task` 视图）。** 点击任务行按任务保存的 `.index` 打开只读 Inspector（不依赖它在 `details.tasks` 中的数组位置）。按快照已有内容显示目标、状态、模型、思考级别、用量、可折叠的上下文与约束、活动统计、最近五条活动（用 `.id` 标识，可在本地展开详情）及白名单报告字段。该页面读取工具保存的快照，而非实时执行记录；后台任务回执不会更新旧卡片。
-3. **`WORKERS` 会话摘要。** 显示最新批次中正在运行的任务，最多 12 项。每项占两行：第一行显示加载图标和任务标题，第二行用淡色在左侧显示预设和角色，有计时数据时在右侧显示耗时。没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。
-4. **用量统计。** 独立将实时快照计入运行中统计。
+3. **用量统计。** 独立将实时快照计入运行中统计。
 
-若想保留插件但去掉卡片、摘要来源和用量规则，可在 `<state-dir>/plugins/config.json` 中设置 `{"worker":{"toolViews":false}}` 并执行 `/reload`；若要彻底移除，请在 `/setting plugins` 或 Web「设置 → 插件」中关闭 **Worker**。两种情况下 Pi `worker` 调用都会恢复为通用卡片，并不再统计任务用量。
+若想保留插件但去掉卡片和用量规则，可在 `<state-dir>/plugins/config.json` 中设置 `{"worker":{"toolViews":false}}` 并执行 `/reload`；若要彻底移除，请在 `/setting plugins` 或 Web「设置 → 插件」中关闭 **Worker**。两种情况下 Pi `worker` 调用都会恢复为通用卡片，并不再统计任务用量。
 
 ## 注册视图
 
@@ -113,7 +112,7 @@ return {
 - **跨插件优先级。** 跨插件时，每类（`card` 与 `usage`）和每个 `driver:tool` 键独立按**插件 ID 字典序最小者**胜出，且**先选定提供者再判断 `when`**。条件不满足不会尝试下一名。卡片和用量可以分别来自两个插件；卡片不授予会话历史读取权限。
 - **内置 `@host` 覆盖。** `@host`（`codex:worker`）为保留值，不是可配置的插件。任何已启用插件只要为 `codex:worker` 声明了卡片，就会整体替换内置模板，即使其 `when` 条件未命中也不回退。diff 和图片仍由客户端原生渲染。
 - **可见性与 `toolViews: false`。** 插件设置列出所有已声明的键，包括被遮蔽的声明。在 `plugins/config.json` 中为对应插件分组设置 `"toolViews": false`（例如 `{"worker":{"toolViews":false}}`）并执行 `/reload`（见[重载](plugins.zh-CN.md#重载)），即可跳过该插件全部声明式卡片、用量投影与摘要来源，同时保留其其他功能。停用插件同样会移除这些声明，使其他插件或 `@host` 重新生效。
-- **声明式会话摘要来源。** 在 `mogu.summary.register` 中可用 `source` 替代 Lua `render` 回调函数——如 [`updatePlan.lua`](../examples/plugins/updatePlan.lua)（`source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }`）与 [`worker.lua`](../examples/plugins/worker.lua)（`WORKERS`）。支持可选的顶层 `when`。摘要来源单独计入每插件摘要限额（8 项），不参与上述 `driver:tool` 键竞争；`"toolViews": false` 禁用声明式 `source` 摘要，但不影响 Lua `render` 摘要。
+- **声明式会话摘要来源。** 在 `mogu.summary.register` 中可用 `source` 替代 Lua `render` 回调函数，例如 `source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }`。支持可选的顶层 `when`。摘要来源单独计入每插件摘要限额（8 项），不参与上述 `driver:tool` 键竞争；`"toolViews": false` 禁用声明式 `source` 摘要，但不影响 Lua `render` 摘要。
 - **摘要来源求值规则。** 宿主仅在**最近 8,192 项**中选取匹配该工具的**最新一次调用**，原始数据不传给 Lua。数据缺失、条件不满足、块为空或编码后超过 **8 KiB** 时省略卡片，不回退到更早调用。`source.card` 只允许只读 `blocks`——不支持按钮、点击、可折叠分区/行或行键；计时器（`elapsed`）仅允许放在行作用域内。
 
 ## 卡片与命名视图

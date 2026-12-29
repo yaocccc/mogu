@@ -44,6 +44,21 @@ func (h *Thread) CoversTurn(id string, span driver.Span) bool {
 		h.rows[last-1].fingerprint == span.Fingerprint
 }
 
+// CopiedUsers follows MatchesFork, which verifies the common turn IDs
+// and boundaries. Do not translate a regenerated or reordered user item.
+func (h *Thread) CopiedUsers(child *Thread, tracked map[string]bool) []string {
+	var ids []string
+	for cursor := range tracked {
+		if pos := h.positions[cursor]; pos > 0 && pos <= len(child.rows) {
+			a, b := h.rows[pos-1], child.rows[pos-1]
+			if a.itemID != "" && a.itemID == b.itemID {
+				ids = append(ids, b.record.ID)
+			}
+		}
+	}
+	return ids
+}
+
 // MatchesFork rejects a server that silently ignored lastTurnId. Cursors
 // and branch fingerprints differ by construction across thread identities.
 func (h *Thread) MatchesFork(child *Thread, through string) bool {

@@ -35,7 +35,7 @@ type layout struct {
 	editorRows          int // visible text rows of the input box
 	toast               popupGeom
 	popup, ask, summary popupGeom
-	summaryPin          hitRect
+	parentSession       hitRect
 	compY, compRows     int
 	compFirst           int
 	latest              hitRect               // [↓ Latest] on the status row

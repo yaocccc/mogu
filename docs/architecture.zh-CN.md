@@ -14,8 +14,8 @@
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (设备配对认证)  |
-          | mogu.rpc.v12           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v12           |
+          | mogu.rpc.v13           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v13           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@
         +---------------+         +-------------------------------+
 ```
 
-- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v12 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
+- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v13 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
 - **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token` 与 `paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。在 Linux 上，每个 Pi 会话写者拥有独立的 child subreaper（通过 `/proc/self/exe` 启动），确保脱离进程组的子工具全部回收后才允许写者交接；无会话探测则直接执行。
 - **同级后端设计。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
 
@@ -40,8 +40,8 @@
 
 | 传输方式 | 端点与子协议 | 认证与安全不变量 |
 | --- | --- | --- |
-| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v12` | 本机 TUI 使用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v12`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
+| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v13` | 本机 TUI 使用主 token 认证，无需配对。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v13`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
 
 | 归属方 | 状态与职责 |
 | --- | --- |
@@ -142,6 +142,12 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 创建时把直属关系（`delegatedBy`）与分叉来源（`parentLogicalId`）分开记录。daemon 按写者授权确定调用方，按持久归属校验角色和目标，不信任工具参数声明的身份。只允许一层父子关系，不允许脱离。派发与回传复用现有会话、路由和投递账本，不新增公开 RPC 或任务队列。账本区分父会话派发与用户输入；结果摘要通过键控摘要匹配原生历史，不把回复正文写入索引。
 
+普通 `sessions.list` 查询在分页前排除直属子会话，只有索引明确记录父会话已永久删除时才例外。父会话归档或不在当前页均不算删除。客户端用 `sessions.live` 聚合父行的子任务状态，摘要按 `delegatedBy` 分页读取已发布的目录条目和已知派发终态，无需打开子会话或读取原生历史。创建中的会话仍参与归属检查和删除预检。父会话永久删除时必须确认整组，按[删除协议](protocol.zh-CN.md#改名删除与隐藏)先检查再执行。
+
+过滤只影响展示，不改变投递或原生历史。内部派发可以确定回报来源，重放时隐藏它还须核实原生用户条目的游标。Pi 先关联首条提交或已确认的插入槽位与完整回显，再在已核实的历史区间内核对唯一的原生时间戳，自动重试也一样。不靠正文、条数或位置推断归属。写者获准的精确工具名只适用于该写者的输出。`meta` 按逻辑会话保存原生标识，不存正文。冷读只查询当前投影中的 ID。
+
+停止后恢复输入和生成交接草稿时跳过已确认的内部回报。分叉仅向核实复制的原生用户条目传递标记。证据缺失或冲突时保留原文。
+
 [子会话设置](protocol.zh-CN.md#子会话设置)只管理 `delegates`。写盘成功后 daemon 发布新快照；每个写者启动时固定一份，用于生成 `create_subagent` 的参数说明和处理后续调用。编辑或删除配置不会改变已授权写者的派发目标。
 
 ### 问卷契约与处理泵
@@ -173,4 +179,4 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 - **受限 Lua 宿主。** 插件在 `mogud` 内的 Lua 5.1（`gopher-lua`）沙箱中运行，须在 `mogud.json` 中显式启用；仅开放受限标准库，单次操作限时 100ms，配置与状态文件严格限定为 `0600` 属主权限。插件只产出语义内容块（详情面板（Inspector）/命令面板页面、侧栏条目、会话摘要），布局、焦点与键盘导航归客户端所有。
 - **预编译声明式工具视图。** `internal/daemon/toolview` 在 `onLoad` 阶段将声明一次性编译为静态匹配与投影规则，读取实时轮次或冷读历史时全部在 Go 侧求值，渲染期间绝不回调 Lua。提供者选择先于条件求值（已启用插件声明同一后端和工具时，即使条件未命中也会覆盖内置 `@host` 卡片），且客户端始终保留独立查看原始工具入参与输出的能力。
-- **Worker 拆分。** 原生 Codex 协作调用使用唯一的内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）。Pi Worker 没有内置视图，启用可选的声明式插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 后即可获得批次卡片、按需加载的任务详情页、会话摘要与用量投影。
+- **Worker 拆分。** 原生 Codex 协作调用使用唯一的内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）。Pi Worker 没有内置视图，启用可选的声明式插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 后即可获得批次卡片、按需加载的任务详情页与用量投影。

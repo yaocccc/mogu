@@ -14,8 +14,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (device auth)  |
-          | mogu.rpc.v12           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v12           |
+          | mogu.rpc.v13           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v13           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
         +---------------+         +-------------------------------+
 ```
 
-- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v12 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
+- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v13 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
 - **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`, and credentials or auth hashes never enter logs or errors. On Linux, each Pi session writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
 - **Peer backends.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
 
@@ -40,8 +40,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 
 | Transport | Endpoint & subprotocol | Authentication & invariants |
 | --- | --- | --- |
-| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v12` | Master token for local TUI; no pairing required. |
-| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v12`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
+| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v13` | Master token for local TUI; no pairing required. |
+| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v13`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
 
 | Owner | State and responsibilities |
 | --- | --- |
@@ -142,6 +142,12 @@ All three native backends share the questionnaire state machine in `internal/dae
 
 Creation records the direct owner (`delegatedBy`) separately from fork ancestry (`parentLogicalId`). The daemon identifies the caller from the writer grant and checks role and target against durable ownership, not identity claims in tool arguments. Only one level is allowed, with no detachment. Dispatch and replies reuse sessions, routes and the delivery ledger, with no new public RPC or task queue. The ledger distinguishes parent dispatches from user input; a keyed digest matches summaries against native history without storing reply text in the index.
 
+Regular `sessions.list` queries exclude direct children before pagination unless the catalog records the parent as permanently deleted. Archiving the parent or omitting it from a page does not qualify. Clients use `sessions.live` to show child activity on the parent row. The summary pages through published catalog entries and known dispatch outcomes by `delegatedBy`, without opening children or reading native history. Pending creations still count for ownership checks and deletion preflight. Permanently deleting a parent requires group confirmation and preflight under the [deletion protocol](protocol.md#renaming-deleting-and-hiding-sessions).
+
+Filtering changes presentation, not delivery or native history. A private submission identifies a report; hiding it on replay also requires a verified native user cursor. For Pi, pair the prompt or acknowledged steering slot with a completed echo and a unique native timestamp in the verified history interval, including retries. Never infer ownership from text, row counts or position. The writer’s exact tool grant applies only to its own output. `meta` stores native identifiers per logical session, not message bodies. Cold reads look up only projected IDs.
+
+Stop omits identified reports from recovered input, and handoff skips them in the draft. A fork carries a marker only for a verified copy of that native user entry. Missing or conflicting evidence leaves the original visible.
+
 [Subagent settings](protocol.md#subagent-settings) manage only `delegates`. After a successful file write the daemon publishes a new snapshot. Each writer captures one snapshot at startup for both the `create_subagent` schema and subsequent calls. Editing or deleting a profile cannot redirect an existing writer’s dispatch.
 
 ### Question contract and pump
@@ -173,4 +179,4 @@ Extensibility keeps evaluation deterministic and bounded inside `mogud` while ke
 
 - **Sandboxed Lua host.** Plugins run on Lua 5.1 (`gopher-lua`) inside `mogud` with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation CPU budget, and strict `0600` ownership on config and state files. Plugins return semantic content blocks (Inspector/command pages, sidebar entries, summaries); clients own layout, focus, and keyboard navigation.
 - **Compiled declarative tool views.** `internal/daemon/toolview` compiles tool-view declarations once at `onLoad` into static match and projection rules, then evaluates them purely in Go for both live turns and cold history reads — never executing Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides any built-in `@host` card even when its condition misses), and clients can always inspect raw tool arguments and output independently.
-- **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling the opt-in declarative plugin [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, session summaries, and usage projection.
+- **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling the opt-in declarative plugin [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, and usage projection.

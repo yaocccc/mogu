@@ -17,7 +17,7 @@ Mogu ships only one built-in tool-view template: native Codex collaboration (`co
 | Tool / key | Built-in template | Source | What it provides | Plugin required |
 | --- | --- | --- | --- | --- |
 | Native Codex collaboration (`codex:worker`) | Yes ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)) | `@host` (reserved) | Summary card (up to 6 tasks, status badges, completion count) and built-in `task` Inspector page in live and reopened sessions. No usage projection and no separate recordings. | No |
-| Pi Worker (`pi:worker`) | None | `worker` plugin ([`worker.lua`](../examples/plugins/worker.lua)) | Batch card, on-demand `task` Inspector page, **WORKERS** session summary, and live usage accounting. | Yes (opt-in) |
+| Pi Worker (`pi:worker`) | None | `worker` plugin ([`worker.lua`](../examples/plugins/worker.lua)) | Batch card, on-demand `task` Inspector page, and live usage accounting. | Yes (opt-in) |
 | All other tools | None | Optional user plugin | Dedicated native client views for edits, diffs, images, and shell output; generic cards/details for everything else (including `ask_question`, `web_search`, `fetch_content`, `get_search_content`, `source_check`, `web_enable`, `obs_recall`, and `update_plan`). | Optional |
 
 - **Without `worker.lua`.** Mogu never installs or enables `worker.lua` automatically. Without `worker.lua` (or equivalent declarations), Pi `worker` calls render as generic tool cards, and their tasks' token usage is excluded from working totals.
@@ -43,14 +43,13 @@ Mogu ships only one built-in tool-view template: native Codex collaboration (`co
    - Or add `"worker"` to `plugins` in `mogud.json`, then [reload](plugins.md#reload) (`/reload`) or restart `mogud`.
 3. **Verify.** Plugin details in settings list `pi:worker`. Every declaration in `worker.lua` guards on `details.kind == "worker-ui"`. The Pi extension defines these snapshot fields, not Mogu.
 
-Once enabled, `worker.lua` provides four pieces:
+Once enabled, `worker.lua` provides:
 
 1. **Batch card.** Starts expanded, counts tasks by `.mode` (prefixed with `Collected ` for continuation snapshots), shows `details.controlErrors` on the original call, and lists up to 12 tasks. Each row displays the status marker, title, and last activity preview beside preset, turns, latest input (`↑`, `.usage.lastInput`), cumulative output (`↓`), and elapsed time. The preview may reflect a result or other activity rather than arguments, and timers prefer saved finish or snapshot timestamps.
 2. **Task Inspector (`task` view).** Selecting a task row opens a read-only Inspector addressed by the task's saved `.index` (never its array position in `details.tasks`). It shows the objective, status, model, thinking level, usage, collapsible context and constraints, activity counts, the last five activities (identified by `.id`, expandable locally), and allowlisted report fields as available. The page reads the saved tool snapshot rather than a live recording; background task receipts do not update earlier cards.
-3. **`WORKERS` session summary.** Lists up to 12 running tasks from the latest batch. Each task occupies two lines: a loading indicator and title, followed by a dim line with preset and role on the left and elapsed time on the right when available. When no tasks are running, it shows **WORKERS 0** and `No running worker`.
-4. **Usage accounting.** Independently maps live snapshots into working totals.
+3. **Usage accounting.** Independently maps live snapshots into working totals.
 
-To keep the plugin loaded while dropping its card, summary source, and usage rules, add `{"worker":{"toolViews":false}}` to `<state-dir>/plugins/config.json` and run `/reload`. To remove it completely, turn off **Worker** in `/setting plugins` or Web **Settings → Plugins**. Either way, Pi `worker` calls return to the generic card without task usage.
+To keep the plugin loaded while dropping its card and usage rules, add `{"worker":{"toolViews":false}}` to `<state-dir>/plugins/config.json` and run `/reload`. To remove it completely, turn off **Worker** in `/setting plugins` or Web **Settings → Plugins**. Either way, Pi `worker` calls return to the generic card without task usage.
 
 ## Registering views
 
@@ -113,7 +112,7 @@ return {
 - **Cross-plugin precedence.** Across plugins, the **lexically smallest plugin ID** wins independently for each kind (`card` vs `usage`) and each `driver:tool` key **before** testing `when`. A false `when` guard does not try the runner-up. One plugin can supply the card while another supplies usage. A card never grants access to session history.
 - **Built-in `@host` override.** `@host` (`codex:worker`) is reserved and not a configurable plugin. Any enabled plugin declaring a card for `codex:worker` replaces the entire built-in template even when its `when` guard fails. Clients still render diffs and images natively.
 - **Visibility and `toolViews: false`.** Plugin settings list all declared keys, including shadowed ones. Setting `"toolViews": false` in a plugin's group in `plugins/config.json` (for example `{"worker":{"toolViews":false}}`) and running `/reload` (see [Reload](plugins.md#reload)) suppresses all declarative tool-view cards, usage projections, and summary sources for that plugin while keeping its other features active. Disabling the plugin removes them as well, letting shadowed plugins or `@host` take over.
-- **Declarative session summary sources.** In `mogu.summary.register`, a plugin may pass `source` instead of a Lua `render` callback — as in [`updatePlan.lua`](../examples/plugins/updatePlan.lua) (`source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }`) and [`worker.lua`](../examples/plugins/worker.lua) (`WORKERS`). A top-level `when` is optional. Sources count against the separate per-plugin summary limit (8 summaries) and do not compete for the `driver:tool` keys above. `"toolViews": false` disables declarative `source` summaries but leaves Lua `render` summaries active.
+- **Declarative session summary sources.** In `mogu.summary.register`, a plugin may pass `source` instead of a Lua `render` callback, for example `source = { driver = { "pi" }, tool = "update_plan", card = { blocks = blocks } }`. A top-level `when` is optional. Sources count against the separate per-plugin summary limit (8 summaries) and do not compete for the `driver:tool` keys above. `"toolViews": false` disables declarative `source` summaries but leaves Lua `render` summaries active.
 - **Summary source evaluation.** The host selects only the **newest call** to that tool within the **last 8,192 items**, without passing raw data to Lua. Missing data, a failed guard, empty blocks, or encoded blocks exceeding **8 KiB** omit the summary card without checking older calls. `source.card` accepts only read-only `blocks` — no buttons, clicks, collapsible sections/rows, or row keys — and timers (`elapsed`) require row scope.
 
 ## Cards and named views

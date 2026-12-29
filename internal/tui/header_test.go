@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -28,16 +29,17 @@ func TestMessageHeaderResponsive(t *testing.T) {
 	}{
 		{80, true, true},
 		{51, true, true},
-		{44, true, true},
-		{42, true, true},
-		{41, false, true},
+		{46, true, true},
+		{45, false, true},
+		{44, false, true},
+		{34, false, false},
 		{30, false, false},
 	} {
 		m.update(tea.WindowSizeMsg{Width: tc.width, Height: 24})
 		rowsFit(t, m)
 		rows := rowsOf(m)
 		header := rows[0]
-		require.That(t, strings.HasPrefix(strings.TrimSpace(header), "◫") && strings.Contains(header, "项目") && strings.HasSuffix(strings.TrimSpace(header), " 10.2%   main"), header)
+		require.That(t, strings.HasPrefix(strings.TrimSpace(header), "◫") && strings.Contains(header, render.Variant(tc.width == 30, "项…", "项目")) && strings.HasSuffix(strings.TrimSpace(header), " 10.2%   main  "), header)
 		require.That(t, strings.Contains(header, " p ›") == tc.project && !strings.Contains(header, "101.7K") && strings.Contains(header, title) == tc.fullTitle, header)
 		require.That(t, strings.TrimSpace(rows[1]) == "" && strings.TrimSpace(rows[2]) != "", rows[:3])
 		if tc.project {
@@ -146,6 +148,8 @@ func TestHeaderSummaryAvailability(t *testing.T) {
 	noQueuedRequest(t, d)
 	toggleSummary(t, m)
 	tb.ready = true
+	// Only plugins can provide a summary inside a child.
+	tb.snapshot.Meta.DelegatedBy = "owner"
 	for _, widgets := range [][]proto.PluginWidget{{{Kind: "summary", ID: "bad id", Title: "Invalid"}}, {}} {
 		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}))
 		hidden()
@@ -258,7 +262,7 @@ func TestMessageHeaderToggle(t *testing.T) {
 	row := rowsOf(m)[0]
 	start, end := l.paneX+3, l.paneX+l.paneW
 	header := ansi.Cut(row, start, end)
-	require.That(t, strings.HasPrefix(header, "Title a") && strings.HasSuffix(header, "上下文"), header)
+	require.That(t, strings.HasPrefix(header, "Title a") && strings.HasSuffix(header, "上下文   "), header)
 	require.That(t, l.mainX > start && l.mainX+l.mainW < end && l.mainX+l.sessionActions.x == start)
 	wantShape(t, m, start, 0, pointerHand, "session title")
 	x, y := cellOf(t, m, "◫")

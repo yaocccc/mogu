@@ -54,7 +54,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 				}
 				return m.call(request{method: proto.MethodSessionsRestore, logicalID: s.LogicalID, cwd: s.Cwd}, proto.LogicalRef{LogicalID: s.LogicalID})
 			}
-			return m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd, source: sessionOwnerBackend(s.Source, "")})
+			return m.openRecent(recentTarget{logicalID: s.LogicalID, delegatedBy: s.DelegatedBy, file: s.File, session: s.Session, cwd: s.Cwd, source: sessionOwnerBackend(s.Source, "")})
 		}
 		m.push(p)
 	}

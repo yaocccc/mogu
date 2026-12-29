@@ -5,6 +5,7 @@ package codex
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -26,7 +27,8 @@ func TestColdFork(t *testing.T) {
 			}
 			h, err := b.ReadLiveHistory(ctx, "")
 			require.NoError(t, err)
-			req := driver.ForkRequest{Key: b.src.Key, CWD: r.cwd, Entry: h.Records[2].ID}
+			req := driver.ForkRequest{Key: b.src.Key, CWD: r.cwd, Entry: h.Records[2].ID,
+				TrackUsers: map[string]bool{h.Records[0].ID: true, h.Records[4].ID: true}}
 			require.NoError(t, b.Close())
 			res, err := r.d.Fork(ctx, req)
 			require.NoError(t, err)
@@ -45,6 +47,7 @@ func TestColdFork(t *testing.T) {
 			prefix, err := fork.ReadLiveHistory(ctx, "")
 			require.NoError(t, err)
 			require.That(t, len(prefix.Records) == 4 && prefix.Records[2].ID != req.Entry && prefix.Records[3].Text == "fixture answer", prefix)
+			require.That(t, len(res.CopiedUsers) == 1 && res.CopiedUsers[0] == prefix.Records[0].ID, res.CopiedUsers)
 			_, err = fork.Send(ctx, input("child only"))
 			require.NoError(t, err)
 			waitKind(t, fork, driver.TurnEnded)
@@ -180,7 +183,7 @@ func TestForkNoReplay(t *testing.T) {
 	} {
 		r.config(t, tc.cfg)
 		out, err := b.Fork(t.Context(), req)
-		require.That(t, out == (driver.ForkResult{}) && errors.Is(err, tc.want) && r.count(t, "thread/fork") == i+1, tc.cfg, out, err)
+		require.That(t, reflect.DeepEqual(out, driver.ForkResult{}) && errors.Is(err, tc.want) && r.count(t, "thread/fork") == i+1, tc.cfg, out, err)
 	}
 	_, err = b.Send(t.Context(), input("source still writable"))
 	require.NoError(t, err)

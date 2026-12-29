@@ -252,21 +252,21 @@ test('projects, Idle threads and the working sweep', async t => {
   // Unopened Pi rows may show the authenticated locator rather than a native
   // display name. Neither is the child prompt or text copied from the parent.
   assert.ok(['FORKED_CHILD', childFile.split('/').at(-1)].includes((await child.getByTestId('history-title').innerText()).trim()))
-  assert.equal(await child.getAttribute('data-depth'), '0')
+  assert.equal(await child.getAttribute('data-depth'), null)
   await shot(page, 'sidebar-desktop-fork')
 
   // The left edge belongs to the brand. Idle rows reserve no status space.
-  const roots = page.locator('[data-testid="history"] li[data-depth="0"]')
+  const roots = page.locator('[data-testid="history"] li')
   const [recentLeft] = await textLeft(page, '[data-testid="recent-label"]')
   const [activeLeft] = await textLeft(page, '[data-testid="active-label"]')
   assert.equal(activeLeft, recentLeft)
   const positions = await roots.getByTestId('session-brand').evaluateAll(icons => icons.map(icon => icon.getBoundingClientRect().left))
   assert.ok(positions.length > 0 && positions.every(x => x === recentLeft))
   assert.equal(await roots.getByTestId('row-status').count(), 0)
-  const column = await textLeft(page, '[data-testid="history"] li[data-depth="0"] :is([data-testid="active-title"], [data-testid="history-title"])')
+  const column = await textLeft(page, '[data-testid="history"] li :is([data-testid="active-title"], [data-testid="history-title"])')
   assert.ok(column[0] > positions[0], 'root title offset past brand icon')
   for (const left of column) assert.equal(left, column[0], 'root titles share one column')
-  // Ordinary forks align with the source; only delegated sessions are indented.
+  // Ordinary forks align with the source.
   const [parentLeft] = await textLeft(mine, '[data-testid="active-title"]')
   const [childLeft] = await textLeft(child, '[data-testid="history-title"]')
   assert.equal(childLeft, parentLeft, 'fork and source titles share one column')
@@ -580,6 +580,59 @@ test('two pages choose projects independently', async t => {
   assert.equal(await remote.getByTestId('active-close').count(), 0)
   assert.deepEqual(errors, [])
 })
+
+for (const phone of [false, true]) {
+  test(`waiting subtask on ${phone ? 'phone' : 'desktop'} opens only on demand`, async t => {
+    const parent = { logicalId: 'parent', session: 'main', name: 'Review the change', status: 'idle',
+      phase: 'live', cwd: '/proj', file: '/main', nativeId: 'main', modified: 1 }
+    const child = { ...parent, delegatedBy: 'parent', logicalId: 'child', session: 'task',
+      name: 'Inspect branch', file: '/task', nativeId: 'task', status: 'waiting', hidden: phone }
+    const subscriptions = []
+    const replies = []
+    const { context, page, errors } = await site.open(phone ? { width: 320, height: 640 } : undefined, {
+      hasTouch: phone, isMobile: phone,
+      routeRPC: () => ({
+        request({ method, id, params }) {
+          if (method === 'sessions.live') return { id, result: { sessions: [parent, child] } }
+          if (method === 'sessions.list') return { id, result: { sessions: [parent] } }
+          if (method === 'session.subscribe') {
+            subscriptions.push(params.session)
+            const task = params.session === child.session
+            const dialogs = task ? [{ method: 'confirm', id: 'approval', title: 'Approve inspection?', created: Date.now() }] : []
+            return { id, result: { revision: 1, items: [], meta: { ...(task ? child : parent), dialogs,
+              busy: task, working: { active: task }, stats: {}, model: { id: 'test' } } } }
+          }
+          if (method === 'session.dialog') {
+            replies.push(params)
+            return { id, result: {} }
+          }
+        },
+      }),
+    })
+    t.after(() => context.close())
+    page.setDefaultTimeout(8000)
+    if (phone) await openDrawer(page, true)
+    const row = page.getByTestId('active').getByRole('listitem')
+    await row.getByText(parent.name, { exact: true }).waitFor()
+    assert.equal(await page.getByTestId('sidebar').getByText(child.name).count(), 0)
+    assert.deepEqual(subscriptions, [])
+    await row.locator('.mg-sidebar-entry').click()
+    await page.getByTestId('composer-input').fill('draft')
+    assert.equal(await page.getByTestId('stop').count(), 0)
+    assert.ok(await page.getByTestId('send').isEnabled())
+    if (phone) await openDrawer(page, true)
+    const answer = row.getByTestId('waiting-subtask')
+    if (phone) await answer.tap()
+    else await answer.click()
+    await page.getByTestId('inline-dialogs').getByText('Approve inspection?').waitFor()
+    assert.deepEqual(subscriptions, ['main', 'task'])
+    assert.deepEqual(replies, [])
+    await page.getByTestId('dialog-no').click()
+    await poll(() => replies.length === 1, 5000, 'waiting for the approval reply')
+    assert.deepEqual(replies, [{ session: 'task', dialog: 'approval', confirmed: false }])
+    assert.deepEqual(errors, [])
+  })
+}
 
 test('dark theme and the phone drawer', async () => {
   const dark = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })

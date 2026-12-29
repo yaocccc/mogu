@@ -145,6 +145,10 @@ func TestDeleteSessionWorktreeOptionsWire(t *testing.T) {
 			if name == "missing file" || name == "archived missing" {
 				e.stop()
 				restartEdge(t, &e)
+				// Keep startup discovery from changing availability mid-delete.
+				discoveryWait(t, e.w, func(l proto.SessionsListResult) bool {
+					return discoveryStatus(l, row.Source).Complete
+				})
 				require.NoError(t, os.Remove(row.File))
 			}
 			result := callResult[map[string]bool](e.w, proto.MethodSessionsDelete, del)

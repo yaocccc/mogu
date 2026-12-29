@@ -22,10 +22,8 @@ const props = withDefaults(
     panelClass?: string
     /** Close on Esc here; false when the content handles Esc itself. */
     escape?: boolean
-    /** Keep the panel in the trigger's stacking and tab order even when unpinned. */
-    inline?: boolean
-    /** Ignore outside presses and leave Escape to editors and overlays first. */
-    pinned?: boolean
+    /** Stay in the trigger's tab order and leave dismissal to the trigger. */
+    persistent?: boolean
     /** Distance between trigger and panel, in px. */
     gap?: number
   }>(),
@@ -90,18 +88,17 @@ function onDown(e: Event) {
 }
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && props.escape) {
-    if (props.pinned && (e.defaultPrevented || e.isComposing || e.keyCode === 229)) return
     e.stopPropagation()
     emit('update:open', false)
   }
 }
-function listen(on: boolean, pinned: boolean) {
+function listen(on: boolean, persistent: boolean) {
   const fn = on ? 'addEventListener' : 'removeEventListener'
-  if (!pinned) {
+  if (!persistent) {
     document[fn]('mousedown', onDown, true)
     document[fn]('touchstart', onDown, true)
+    window[fn]('keydown', onKey as EventListener, true)
   }
-  window[fn]('keydown', onKey as EventListener, !pinned)
   window[fn]('resize', schedulePlace)
   window.visualViewport?.[fn]('resize', schedulePlace)
   window.visualViewport?.[fn]('scroll', schedulePlace)
@@ -122,10 +119,10 @@ watch(panel, (el, _, cleanup) => {
   cleanup(() => observer.disconnect())
 })
 
-watch([() => props.open, () => props.pinned], ([open, pinned], _, cleanup) => {
+watch([() => props.open, () => props.persistent], ([open, persistent], _, cleanup) => {
   if (!open) return
-  listen(true, pinned)
-  cleanup(() => listen(false, pinned))
+  listen(true, persistent)
+  cleanup(() => listen(false, persistent))
   place()
   void nextTick(place)
 }, { immediate: true })
@@ -137,14 +134,14 @@ defineExpose({ panel, place })
   <div ref="root" class="relative" v-bind="$attrs">
     <slot name="trigger" />
   </div>
-  <Teleport to="body" :disabled="inline || pinned">
+  <Teleport to="body" :disabled="persistent">
     <div
       v-if="open"
       ref="panel"
       class="fixed z-50 overflow-auto rounded-xl border border-line bg-elevated text-fg shadow-pop"
       :class="panelClass"
       :data-side="side"
-      :data-popover-escape="escape && !pinned ? 'true' : undefined"
+      :data-popover-escape="escape && !persistent ? 'true' : undefined"
       :style="{ ...pos, width: width ?? 'max-content' }"
     >
       <slot />

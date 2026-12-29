@@ -96,10 +96,10 @@ func (m *Model) workspaceOnline() bool {
 func (m *Model) daemonActivity(live []proto.SessionInfo) string {
 	working, waiting := 0, 0
 	for _, row := range live {
-		if row.Hidden || row.Session == "" {
+		if row.Session == "" {
 			continue
 		}
-		switch runningStatus(row) {
+		switch sidebarStatus(row) {
 		case "working":
 			working++
 		case "input":

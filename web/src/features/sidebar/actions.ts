@@ -1,11 +1,10 @@
 import { onScopeDispose, reactive, shallowReactive } from 'vue'
-import { Codes, Methods, type Project, type ProjectRef, type SessionsDeleteParams, type SessionSummary } from '@/protocol/types'
+import { Codes, Methods, type Project, type ProjectRef, type SessionsDeleteParams, type SessionsDeletePreviewResult, type SessionSummary } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from '@/protocol/errors'
 import { inWorkspace } from '@/stores/daemons'
 import { call, connection, isOpen } from '@/stores/connection'
 import { applyProjects, daemon, liveSession } from '@/stores/daemon'
 import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
-import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
 import { displayPath, oneLine, plainLines } from '@/lib/format'
 import { openLayer, revealSidebar, toast } from '@/stores/ui'
@@ -130,7 +129,7 @@ export function tabTarget(tab: Tab | null | undefined, title: string, summary?: 
   return {
     logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete,
     deleteAll: info?.deleteAll ?? summary?.deleteAll,
-    worktree: info?.delegatedBy || meta?.delegatedBy || tab.summary?.delegatedBy ? undefined : worktreeOf(summary ?? info),
+    worktree: tab.delegatedBy || info?.delegatedBy || meta?.delegatedBy || tab.summary?.delegatedBy ? undefined : worktreeOf(summary ?? info),
     file: meta?.file || tab.file || info?.file || '', session: tab.session, title,
   }
 }
@@ -201,8 +200,14 @@ export function askArchive(logicalId: string, message = t(
   })
 }
 
-export function askDelete(source: SessionTarget | null): void {
-  if (!source || deletionPending(source)) return
+// Preview and confirmation must address the same session, regardless of the worktree checkbox.
+function deleteAddress({ archived, logicalId, deleteAll, file, worktree }: SessionTarget): SessionsDeleteParams {
+  if (archived) return { archivedId: logicalId, deleteAll }
+  return logicalId && (worktree || deleteAll || !file) ? { logicalId, deleteAll } : { file }
+}
+
+export async function askDelete(source: SessionTarget | null) {
+  if (!source || !isOpen() || deletionPending(source)) return
   const target = { ...source }
   const generation = connection.generation
   const { logicalId, file, title, worktree } = target
@@ -216,10 +221,26 @@ export function askDelete(source: SessionTarget | null): void {
     toast('warning', t('This session is not saved yet, so there is no history to delete; close the tab instead', '该会话尚未保存到磁盘，无可删除的历史；可直接关闭标签'))
     return
   }
-  if (worktree) {
+  if (target.archived && !logicalId) return
+  let preview: SessionsDeletePreviewResult
+  try {
+    preview = await call(Methods.SessionsDeletePreview, deleteAddress(target))
+  } catch (e) {
+    if (generation === connection.generation) deleteFailed(target, e)
+    return
+  }
+  if (generation !== connection.generation || !isOpen()) return
+  const { deleteSubagents, subagentCount = 0, subagentWorktreeCount = 0 } = preview ?? {}
+  if (!preview || !Number.isSafeInteger(subagentCount) || subagentCount < 0 || !!subagentCount !== !!deleteSubagents ||
+      !Number.isSafeInteger(subagentWorktreeCount) || subagentWorktreeCount < 0 || subagentWorktreeCount > subagentCount) {
+    toast('error', t('Could not verify the deletion scope.', '无法核实删除范围。'))
+    return
+  }
+  const run = (remove = false) => deleteSession(target, generation, remove ? worktree : undefined, deleteSubagents)
+  if (worktree || subagentCount) {
     openLayer(WorktreeDelete, {
-      name: oneLine(title), path: plainLines(displayPath(worktree, daemon.info?.home)), all,
-      run: (remove: boolean) => deleteSession(target, generation, remove ? worktree : undefined),
+      name: oneLine(title), path: worktree && plainLines(displayPath(worktree, daemon.info?.home)),
+      all, subagentCount, subagentWorktreeCount, run,
     })
     return
   }
@@ -229,7 +250,7 @@ export function askDelete(source: SessionTarget | null): void {
       ? t(`Permanently delete all native histories for “${title}”, including all spawned subthreads?`, `永久删除“${title}”的全部原生会话及派生的所有子线程？`)
       : t(`“${title}” and its file are deleted permanently.`, `将永久删除“${title}”及其会话文件。`),
     confirm: all ? t('Delete all', '全部删除') : t('Delete', '删除'),
-    run: () => deleteSession(target, generation),
+    run,
   })
 }
 
@@ -262,107 +283,26 @@ function deletionUnknown() {
   )
 }
 
-export function deleteSession(target: SessionTarget, generation = connection.generation, removeWorktree?: string): Promise<void> {
-  if (removeWorktree && removeWorktree !== target.worktree) return Promise.resolve()
-  const { archived, logicalId, deleteAll, file } = target
-  // Choose the address once: changing worktree consent must not retarget a confirmation.
-  const address = archived ? { archivedId: logicalId, deleteAll }
-    : logicalId && (removeWorktree || deleteAll || !file) ? { logicalId, deleteAll } : { file }
-  return submitDelete({ ...target }, generation, { ...address, removeWorktree })
-}
-
-async function submitDelete(target: SessionTarget, generation: number, params: SessionsDeleteParams): Promise<void> {
-  const { removeWorktree } = params
-  const confirmed = !!(params.deleteSubagents || params.keepSubagents)
+export async function deleteSession(target: SessionTarget, generation = connection.generation, removeWorktree?: string, deleteSubagents?: string) {
+  if (removeWorktree && removeWorktree !== target.worktree) return
+  const params = { ...deleteAddress(target), removeWorktree, deleteSubagents }
   if (generation !== connection.generation || !isOpen() || deletionPending(target)) return
   if (!canDelete(target) || (target.archived && !target.logicalId)) return
   pendingDeletes.set(target, generation)
   let removed = false
   let childrenIncomplete = false
   try {
-    const result = await call(Methods.SessionsDelete, params, removeWorktree || params.deleteSubagents ? { timeout: 105_000 } : undefined)
+    const result = await call(Methods.SessionsDelete, params, removeWorktree || deleteSubagents ? { timeout: 105_000 } : undefined)
     removed = result?.worktreeRemoved === true
     childrenIncomplete = result?.subagentWorktreesIncomplete === true
   } catch (e) {
-    if (generation !== connection.generation) return
-    if (isMoguError(e) && e.code === Codes.Conflict) {
-      const { subagentCount: count, deleteSubagents: group } = e
-      if (e.reason === 'confirm_subagents' && !confirmed && group && count && Number.isSafeInteger(count) && count > 0) {
-        const { worktree } = target
-        openLayer(WorktreeDelete, {
-          name: oneLine(target.title), all: !!target.deleteAll,
-          path: worktree ? plainLines(displayPath(worktree, daemon.info?.home)) : undefined,
-          initialRemove: !!worktree && removeWorktree === worktree,
-          subagentCount: count,
-          subagentWorktreeCount: e.subagentWorktreeCount,
-          run: (remove: boolean, children: boolean) => submitDelete(target, generation, {
-            ...params,
-            removeWorktree: remove ? worktree : undefined,
-            ...(children ? { deleteSubagents: group } : { keepSubagents: group }),
-          }),
-        })
-        return
-      }
-      if (e.reason === 'subagents_changed') {
-        daemon.historyVersion++
-        toast('warning', t('The subagents changed. Review the sessions before deleting again.', '子会话已变化，请重新查看后再确认删除。'))
-        return
-      }
-    }
-    if (confirmed && isMoguError(e) && ['hide_only', 'delete_referenced', 'logical_session_required'].includes(e.reason)) {
-      daemon.historyVersion++
-      toast('warning', t('One of these sessions cannot be permanently deleted.', '其中有会话无法永久删除。'))
-      return
-    }
-    if (!target.archived && isMoguError(e) && e.reason === 'logical_session_required') {
-      if (target.logicalId) {
-        askArchive(target.logicalId, t('This session cannot be permanently deleted. Archive it and keep its native history?', '无法永久删除此会话，归档会话并保留原生历史？'))
-      } else {
-        daemon.historyVersion++
-        toast('warning', t('Refreshing the list; select the session again', '正在刷新列表，请重新选择会话'))
-      }
-      return
-    }
-    if (target.archived && isMoguError(e) && ['hide_only', 'delete_referenced', 'logical_session_required'].includes(e.reason ?? '')) {
-      daemon.historyVersion++
-      toast('warning', t('This session cannot be permanently deleted. It is still archived.', '此会话无法永久删除，仍保留在已归档中。'))
-      return
-    }
-    if (isMoguError(e) && e.code === Codes.Unavailable && ['delete_changed', 'delete_partial', 'delete_unknown'].includes(e.reason)) {
-      daemon.historyVersion++
-      if (e.reason === 'delete_unknown') toast('error', deletionUnknown())
-      else if (e.reason === 'delete_partial') toast('error', t('Only part of the history was deleted. Review the remaining sessions.', '仅删除了部分历史，请检查剩余会话。'))
-      else toast('warning', t('Session changed. Review it before deleting again.', '会话已变化，请重新查看后再确认删除。'))
-      return
-    }
-    if (target.deleteAll && target.logicalId && isMoguError(e) && e.code === Codes.Unavailable) {
-      daemon.historyVersion++
-      switch (e.reason) {
-        case 'hide_only':
-          askArchive(target.logicalId, t('This backend cannot delete threads. Archive the session and keep its native history?', '此后端不支持删除线程。归档会话并保留原生历史？'))
-          return
-        case 'delete_referenced':
-          askArchive(target.logicalId, t('A fork or attached thread still references this session. Archive it and keep its native history?', '仍有分支或附属线程引用此会话，无法删除。归档会话并保留原生历史？'))
-          return
-      }
-    }
-    if (isMoguError(e) && e.code === Codes.Unavailable && e.reason === 'hide_only') {
-      toast('warning', t('This session can only be archived.', '该会话只能归档。'))
-      daemon.historyVersion++
-      return
-    }
-
-    if (errorCode(e) === Codes.Busy) {
-      toast('warning', errorMessage(e) + t(' · Wait for the task to finish or stop it separately, then retry deletion.', ' · 请等待任务完成或单独停止会话，再重试删除。'))
-      return
-    }
-    toast('error', t('Delete failed: ', '删除失败：') + errorMessage(e))
+    if (generation === connection.generation) deleteFailed(target, e, !!deleteSubagents)
     return
   } finally {
     pendingDeletes.delete(target)
   }
   if (generation !== connection.generation) return
-  forgetDeleted(target)
+  forgetSession(target, !!deleteSubagents)
   if (!target.archived) {
     for (const listener of deleteListeners) listener(row => matchesDeletion(target, row))
   }
@@ -374,9 +314,60 @@ async function submitDelete(target: SessionTarget, generation: number, params: S
   else toast('success', t('Session deleted', '已删除会话'))
 }
 
-function forgetDeleted(target: SessionTarget) {
-  forgetSessionImages(target)
-  forgetSession(target)
+function deleteFailed(target: SessionTarget, e: unknown, cascade = false) {
+  if (isMoguError(e) && e.code === Codes.Conflict && e.reason === 'subagents_changed') {
+    daemon.historyVersion++
+    toast('warning', t('The subagents changed. Review the sessions before deleting again.', '子会话已变化，请重新查看后再确认删除。'))
+    return
+  }
+  if (cascade && isMoguError(e) && ['hide_only', 'delete_referenced', 'logical_session_required'].includes(e.reason)) {
+    daemon.historyVersion++
+    toast('warning', t('One of these sessions cannot be permanently deleted.', '其中有会话无法永久删除。'))
+    return
+  }
+  if (!target.archived && isMoguError(e) && e.reason === 'logical_session_required') {
+    if (target.logicalId) {
+      askArchive(target.logicalId, t('This session cannot be permanently deleted. Archive it and keep its native history?', '无法永久删除此会话，归档会话并保留原生历史？'))
+    } else {
+      daemon.historyVersion++
+      toast('warning', t('Refreshing the list; select the session again', '正在刷新列表，请重新选择会话'))
+    }
+    return
+  }
+  if (target.archived && isMoguError(e) && ['hide_only', 'delete_referenced', 'logical_session_required'].includes(e.reason ?? '')) {
+    daemon.historyVersion++
+    toast('warning', t('This session cannot be permanently deleted. It is still archived.', '此会话无法永久删除，仍保留在已归档中。'))
+    return
+  }
+  if (isMoguError(e) && e.code === Codes.Unavailable && ['delete_changed', 'delete_partial', 'delete_unknown'].includes(e.reason)) {
+    daemon.historyVersion++
+    if (e.reason === 'delete_unknown') toast('error', deletionUnknown())
+    else if (e.reason === 'delete_partial') toast('error', t('Only part of the history was deleted. Review the remaining sessions.', '仅删除了部分历史，请检查剩余会话。'))
+    else toast('warning', t('Session changed. Review it before deleting again.', '会话已变化，请重新查看后再确认删除。'))
+    return
+  }
+  if (target.deleteAll && target.logicalId && isMoguError(e) && e.code === Codes.Unavailable) {
+    daemon.historyVersion++
+    switch (e.reason) {
+      case 'hide_only':
+        askArchive(target.logicalId, t('This backend cannot delete threads. Archive the session and keep its native history?', '此后端不支持删除线程。归档会话并保留原生历史？'))
+        return
+      case 'delete_referenced':
+        askArchive(target.logicalId, t('A fork or attached thread still references this session. Archive it and keep its native history?', '仍有分支或附属线程引用此会话，无法删除。归档会话并保留原生历史？'))
+        return
+    }
+  }
+  if (isMoguError(e) && e.code === Codes.Unavailable && e.reason === 'hide_only') {
+    toast('warning', t('This session can only be archived.', '该会话只能归档。'))
+    daemon.historyVersion++
+    return
+  }
+
+  if (errorCode(e) === Codes.Busy) {
+    toast('warning', errorMessage(e) + t(' · Wait for the task to finish or stop it separately, then retry deletion.', ' · 请等待任务完成或单独停止会话，再重试删除。'))
+    return
+  }
+  toast('error', t('Delete failed: ', '删除失败：') + errorMessage(e))
 }
 
 // Use public error categories only: native messages may include paths or session IDs.
@@ -388,7 +379,7 @@ function archiveRefusal({ code, reason }: MoguError): string {
     return t('A session is busy or read-only. Check active sessions.', '会话忙碌或只读，请检查运行中的会话。')
   }
   switch (reason) {
-    case 'confirm_subagents':
+    case 'subagents_changed':
       return t('Delete sessions with subagents individually to confirm the group.', '请单独选择有子会话的会话，确认后一起删除。')
     case 'delete_changed':
       return t('A session was restored or changed. Refresh the archive.', '会话已恢复或发生变化，请刷新归档。')
@@ -447,7 +438,7 @@ export async function clearArchive(targets: SessionTarget[], generation: number)
       continue
     }
     if (generation !== connection.generation) break
-    forgetDeleted(target)
+    forgetSession(target)
     deleted++
   }
   if (generation !== connection.generation) return false

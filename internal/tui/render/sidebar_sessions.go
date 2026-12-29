@@ -198,7 +198,11 @@ func (c sessionColors) sessionRow(row SessionRow, width, shortCol, frame int) st
 	case "working":
 		right = workbenchStyle(loadingGlyph, c.accent, false)
 	case "input":
-		right = workbenchStyle("●", c.warning, false)
+		mark := "●"
+		if row.ChildInput && width >= 5 {
+			mark = "→ ●"
+		}
+		right = workbenchStyle(mark, c.warning, false)
 	default:
 		if row.Status == "done" {
 			right = workbenchStyle("✓", c.success, false)
@@ -231,10 +235,7 @@ func (c sessionColors) sessionRow(row SessionRow, width, shortCol, frame int) st
 		backend = workbenchStyle(short, c.muted, false) + strings.Repeat(" ", shortCol+1-ansi.StringWidth(short))
 		room -= shortCol + 1
 	}
-	if row.Delegated && room > 2 {
-		line += "  "
-		room -= 2
-	}
+
 	line += backend
 
 	title := oneLine(row.Name)

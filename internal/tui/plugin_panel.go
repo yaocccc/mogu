@@ -212,8 +212,13 @@ func panelPreview(item view.DisplayRow) []view.DisplayBlock {
 
 func (d *pluginPanel) restoreControls(old *pluginPanel) {
 	focus, tabKey := old.focusPath, old.focusTab
-	if b, ok := old.currentControl(); ok && old.detail == d.detail {
+	b, ok := old.currentControl()
+	if ok && old.detail == d.detail {
 		focus, tabKey = b.Path, b.Tab
+	}
+	// Only a matching task path may restore the selection, never a replacement row.
+	if old.focus < 0 || b.ChildID != "" {
+		d.focus = -1
 	}
 	if focus == "" && len(old.state.Folds) == 0 && len(old.state.Tabs) == 0 {
 		return
@@ -491,6 +496,23 @@ func (m *Model) layoutPanelBlocks(d *pluginPanel, width int, now time.Time, summ
 	}
 }
 
+func (d *pluginPanel) restoreFocus() {
+	if d.focusPath != "" {
+		controls, top := d.controls, &d.top
+		if d.detail {
+			controls, top = d.detailControls, &d.detailTop
+		}
+		for i, b := range controls {
+			if b.Path == d.focusPath && b.Tab == d.focusTab {
+				d.focus = i
+				*top = max(b.Y-d.height+1, min(*top, b.Y))
+				break
+			}
+		}
+		d.focusPath, d.focusTab = "", ""
+	}
+}
+
 func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) {
 	d, th := p.panel, m.opts.Theme
 	bw, height := min(100, w), min(24, avail)
@@ -572,20 +594,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 		}
 		d.scrollDetail(0)
 	}
-	if d.focusPath != "" {
-		controls, top := d.controls, &d.top
-		if d.detail {
-			controls, top = d.detailControls, &d.detailTop
-		}
-		for i, b := range controls {
-			if b.Path == d.focusPath && b.Tab == d.focusTab {
-				d.focus = i
-				*top = max(b.Y-d.height+1, min(*top, b.Y))
-				break
-			}
-		}
-		d.focusPath, d.focusTab = "", ""
-	}
+	d.restoreFocus()
 	if d.filtered == nil && (!d.detail || d.split()) && render.TimerVisible(d.blocksLive, d.top, d.height) ||
 		(d.detail || d.split()) && render.TimerVisible(d.previewLive, d.detailTop, d.height) {
 		m.lay.pluginTimer = true
@@ -732,7 +741,7 @@ func (d *pluginPanel) currentControl() (render.PluginButton, bool) {
 	} else if len(d.items()) != 0 || d.filtered != nil {
 		return render.PluginButton{}, false
 	}
-	if len(controls) == 0 {
+	if len(controls) == 0 || d.focus < 0 {
 		return render.PluginButton{}, false
 	}
 	d.focus = min(d.focus, len(controls)-1)

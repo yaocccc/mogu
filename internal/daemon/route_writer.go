@@ -148,6 +148,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.requestSeq = 0
 	h.routes.stream = routeStream{}
 	h.routes.users = turnUsers{}
+	h.quiet.tools = w.DelegationTools()
 	if h.routes.live.frame != nil {
 		n := h.routes.stableN
 		h.state.Items = h.state.Items[:n:n]
@@ -248,7 +249,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 				}
 				display := ev.Live != nil || ev.State != nil || ev.Display != nil
 				if ev.Kind == driver.UserUpdated || ev.Kind == driver.HistoryStable {
-					r.users.refresh(w, ev.TurnID, ev.Kind == driver.HistoryStable)
+					h.refreshTurnUsers(ev.TurnID, ev.Kind == driver.HistoryStable)
 				}
 				if display && ev.Kind != driver.TurnStarted {
 					h.displayUpdate(w, ev)
@@ -277,11 +278,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 					}
 					if display {
 						h.displayUpdate(w, ev)
-						// Only a fresh correlated start owns the initial prompt.
-						// Private frames remain hidden until the receipt is accepted.
-						if l := r.stream.live; initial && l != nil && l.owner == liveCorrelated {
-							l.current().initialUser, r.users.initial = r.users.initial, ""
-						}
 					}
 				case driver.TurnEnded:
 					h.finishDisplay(edge)

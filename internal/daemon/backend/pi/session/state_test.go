@@ -156,6 +156,29 @@ func TestToolsAndState(t *testing.T) {
 	require.NoError(t, s.LoadStats([]byte(`{"tokens":{"input":20,"output":5,"cacheRead":2,"cacheWrite":3},"cost":0,"contextUsage":{"tokens":null,"percent":null,"contextWindow":1000}}`)))
 	require.Thatf(t, s.Stats.Total == 30 && s.Stats.HasCost && s.Stats.ContextTokens == nil, "stats: %+v", s.Stats)
 }
+func TestUserEchoIdentity(t *testing.T) {
+	user := func(id, stamp, body string) record {
+		return record{id: id, msg: message{Role: "user", Timestamp: json.RawMessage(stamp), Content: json.RawMessage(body)}}
+	}
+	echoes := userEchoes([]record{
+		user("real", "1", `"hello"`), user("report", "1", `"result"`),
+		user("unknown", "", `"result"`), user("known", "2", `"result"`),
+	})
+	if len(echoes) != 1 || echoes["known/0"] == "" {
+		t.Fatalf("ambiguous native echo: %v", echoes)
+	}
+	var s State
+	s.live = []record{user("report", "1", `"result"`)}
+	s.live[0].msg.userOperation = "private"
+	if s.LiveUserEchoes()["1"] != "private" {
+		t.Fatal("missing operation")
+	}
+	s.live = append(s.live, user("real", "1", `"hello"`))
+	if op, seen := s.LiveUserEchoes()["1"]; !seen || op != "" {
+		t.Fatal("collision did not revoke operation")
+	}
+}
+
 func TestSameTimestampMessagesRemainDistinct(t *testing.T) {
 	var s State
 	apply(&s, `{"type":"message_end","message":{"role":"user","timestamp":1,"content":"one"}}`)

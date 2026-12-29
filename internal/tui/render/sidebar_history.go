@@ -86,6 +86,10 @@ func SidebarMenuInset(row SessionRow, inner int) int {
 // SidebarRowActionAt tests a content-relative column using the painted spans.
 func SidebarRowActionAt(row SessionRow, inner, x int) string {
 	switch row.Kind {
+	case "":
+		if row.ChildInput && row.Status == "input" && x >= max(0, inner-4) && x < inner {
+			return "child"
+		}
 	case "heading", "project":
 		for _, b := range headingButtons(row, inner) {
 			if x >= b.start && x < b.start+headingButtonWidth {

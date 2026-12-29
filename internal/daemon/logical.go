@@ -147,7 +147,7 @@ func (s *Server) resolveDeleteSelector(ctx context.Context, v *proto.SessionsDel
 		return catalog.Session{}, err
 	}
 	if v.ArchivedID != "" && !sess.Hidden {
-		if v.DeleteSubagents != "" || v.KeepSubagents != "" {
+		if v.DeleteSubagents != "" {
 			return catalog.Session{}, subagentsChanged()
 		}
 		return catalog.Session{}, logicalUnavailable("delete_changed")
@@ -226,6 +226,9 @@ func (h *handle) setHidden(hidden bool) {
 func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (proto.SessionsListResult, error) {
 	var r proto.SessionsListResult
 	filtered := v.Query != "" || v.Source != ""
+	if v.DelegatedBy != "" && (filtered || v.ByLastUser || v.LogicalIDs != nil || v.Cwd != "" || v.ProjectCwd != "" || v.Hidden || v.Refresh) {
+		return r, problem(proto.CodeBadRequest, "delegatedBy only accepts indexed, limit and cursor")
+	}
 	if v.ByLastUser && (filtered || v.LogicalIDs != nil) {
 		return r, problem(proto.CodeBadRequest, "byLastUser cannot be combined with query, source or logicalIds")
 	}
@@ -236,7 +239,8 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 	if err != nil {
 		return r, problem(proto.CodeBadRequest, err.Error())
 	}
-	v.Indexed = v.Indexed || filtered
+	filter.DelegatedBy = v.DelegatedBy
+	v.Indexed = v.Indexed || filtered || v.DelegatedBy != ""
 	v.Query = strings.ToLower(strings.TrimSpace(v.Query))
 	if v.Refresh {
 		s.scanner.Refresh()
@@ -532,6 +536,19 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, inde
 		source, avail := describeRef(ref, identities)
 		r.Sessions[i] = proto.SessionSummary{LogicalID: v.ID, Source: source, Availability: avail}
 		s.populateSummaryFields(&r.Sessions[i], v, ref)
+		if v.DelegatedBy != "" {
+			op, err := s.index.LastDelegation(ctx, v.ID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			switch op.State {
+			case "completed", "failed":
+				r.Sessions[i].LastDispatch = op.State
+				if op.Reason == "interrupted" {
+					r.Sessions[i].LastDispatch = "interrupted"
+				}
+			}
+		}
 		rowRefs[i] = ref
 	}
 	s.overlaySummaryHandles(r.Sessions, rowRefs)

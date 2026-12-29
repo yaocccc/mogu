@@ -63,7 +63,7 @@ func (m *Model) allocTab(cwd string) *tab {
 
 // listedTabs excludes local editors and hidden sessions.
 func (m *Model) listedTabs() []*tab {
-	return slices.DeleteFunc(slices.Clone(m.tabs), func(t *tab) bool { return t.unlisted() || t.activeHidden })
+	return slices.DeleteFunc(slices.Clone(m.tabs), func(t *tab) bool { return t.unlisted() || t.activeHidden || t.isChild() })
 }
 
 func (m *Model) subscribe(t *tab) tea.Cmd {
@@ -175,7 +175,7 @@ func (m *Model) newDraft() tea.Cmd {
 // A history row is identified by logical ID or a live handle. The file
 // is display metadata, not a durable identity.
 type recentTarget struct {
-	file, session, cwd, logicalID, source string
+	file, session, cwd, logicalID, source, delegatedBy string
 }
 
 // openRecent focuses the tab already showing the session, else reuses an
@@ -210,6 +210,7 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 		t.order = card.order
 	}
 	m.resetView(t)
+	t.delegatedBy = r.delegatedBy
 	if !focus {
 		t.session = r.session
 		return m.subscribe(t)
@@ -237,6 +238,7 @@ func (m *Model) resetBinding(t *tab) {
 
 // resetView forgets the previous session's snapshot when a tab is rebound.
 func (m *Model) resetView(t *tab) {
+	t.delegatedBy = ""
 	t.draftSummary = nil // reusing an empty tab isn't a first send
 	m.resetBinding(t)
 	t.deferred, t.Viewport = nil, Viewport{follow: true}
@@ -408,7 +410,7 @@ func (m *Model) rename(tg target, name string) tea.Cmd {
 }
 
 func (tg target) confirmedSubagents() bool {
-	return tg.deleteParams != nil && (tg.deleteParams.DeleteSubagents != "" || tg.deleteParams.KeepSubagents != "")
+	return tg.deleteParams != nil && tg.deleteParams.DeleteSubagents != ""
 }
 
 // The preview and mutation must address the same session, even if a worktree
@@ -448,64 +450,59 @@ func (m *Model) remove(tg target, params proto.SessionsDeleteParams) tea.Cmd {
 }
 
 func (m *Model) deleteOptions(p *popup, tg target, message string, group proto.SessionsDeletePreviewResult) {
+	n, trees := group.SubagentCount, group.SubagentWorktreeCount
+	if trees < 0 || trees > n || (n > 0) != (group.DeleteSubagents != "") {
+		m.pop(p)
+		m.warn(m.tr("Could not verify the deletion scope.", "无法核实删除范围。"))
+		return
+	}
 	gen := m.generation
-	children, parent := group.SubagentCount > 0, false
-	p.kind = kindConfirm
+	parent := false
+	p.kind, p.message = kindConfirm, message
+	if n > 0 {
+		p.message += "\n" + m.tr(
+			fmt.Sprintf("Also delete %d %s, including archived history and native subthreads.", n, render.Variant(n == 1, "subagent", "subagents")),
+			fmt.Sprintf("同时删除 %d 个子会话（含已归档会话和原生子线程）。", n),
+		)
+	}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		if gen != m.generation || o.value != "yes" {
 			return nil
 		}
 		params := *tg.deleteParams
+		params.DeleteSubagents = group.DeleteSubagents
 		if parent {
 			params.RemoveWorktree = tg.worktree
-		}
-		if children {
-			params.DeleteSubagents = group.DeleteSubagents
-		} else {
-			params.KeepSubagents = group.DeleteSubagents
 		}
 		return m.remove(tg, params)
 	}
 	refresh := func() {
-		p.message, p.warning = message, ""
 		p.options = p.options[:0]
-		check := func(label, detail string, checked bool, value string) {
-			p.options = append(p.options, option{label: render.Variant(checked, "[x] ", "[ ] ") + label, detail: detail, value: value})
-		}
 		if tg.worktree != "" {
-			check(m.tr("Delete worktree", "删除工作树"), line(tg.worktree), parent, "parent")
+			p.options = append(p.options, option{
+				label:  render.Variant(parent, "[x] ", "[ ] ") + m.tr("Delete worktree", "删除工作树"),
+				detail: line(tg.worktree), value: "parent",
+			})
 		}
-		if n := group.SubagentCount; n > 0 {
-			count := m.tr(fmt.Sprintf("%d %s", n, render.Variant(n == 1, "subagent", "subagents")), fmt.Sprintf("%d 个子会话", n))
-			detail := m.tr("Keep subagent history.", "保留子会话历史")
-			if children {
-				detail = m.tr("Includes archived history and all native subthreads.", "含已归档会话和原生子线程")
-			}
-			check(m.tr("Delete all subagents", "删除所有子会话")+" ("+count+")", detail, children, "children")
-		}
-		if children && group.SubagentWorktreeCount > 0 {
-			n := group.SubagentWorktreeCount
+		p.warning = ""
+		if trees > 0 {
 			p.warning = m.tr(
-				fmt.Sprintf("Also delete %d subagent %s. Uncommitted changes and untracked files will be lost. Git branches stay.", n, render.Variant(n == 1, "worktree", "worktrees")),
-				fmt.Sprintf("同时删除 %d 个子会话工作树。\n未提交的修改和未跟踪文件会丢失，保留 Git 分支。", n),
+				fmt.Sprintf("Also delete %d subagent %s used exclusively by these sessions. Uncommitted changes and untracked files will be lost. Git branches stay.", trees, render.Variant(trees == 1, "worktree", "worktrees")),
+				fmt.Sprintf("同时删除 %d 个子会话工作树（独占）。\n未提交的修改和未跟踪文件会丢失，保留 Git 分支。", trees),
 			)
 		} else if parent {
 			p.warning = m.tr("Uncommitted changes and untracked files in this worktree will be lost. The Git branch stays.", "删除工作树会丢失未提交的修改和未跟踪文件，保留 Git 分支。")
 		}
 		p.options = append(p.options,
 			option{label: m.tr("Cancel", "取消"), value: "no"},
-			option{label: m.tr("Delete", "删除"), value: "yes", disabled: p.warning != ""})
+			option{label: m.tr("Delete", "删除"), value: "yes", disabled: p.warning != "" || n > 0})
 		p.messageTop = 0
 	}
 	p.toggle = func(value string) bool {
-		switch value {
-		case "parent":
-			parent = !parent
-		case "children":
-			children = !children
-		default:
+		if value != "parent" {
 			return false
 		}
+		parent = !parent
 		refresh()
 		return true
 	}
@@ -581,6 +578,7 @@ func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 	}
 	if t.editor.Value() != "" || len(t.images) > 0 || len(t.uncertain) > 0 {
 		t.session, t.file, t.logicalID, t.ready, t.subscribing = "", "", "", false, false
+		t.delegatedBy = ""
 		t.nextBackend, t.nextRouteID, t.nextThinking, t.unpublishedID = "", "", "", ""
 		t.snapshot = proto.Snapshot{}
 		m.syncOwner(t)

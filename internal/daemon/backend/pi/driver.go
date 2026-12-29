@@ -343,6 +343,13 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return fail(driver.ErrBusy)
 	}
 	b.questions, b.releaseMCP = inbox, cfg.OnExit
+	if r.IssueMCP != nil {
+		for _, tool := range r.MCPTools {
+			if slices.Contains(tools, tool) {
+				b.delegateTools = append(b.delegateTools, mcpPrefix+tool)
+			}
+		}
+	}
 	opened = true
 	go b.pump(initial, &events)
 	return b, nil

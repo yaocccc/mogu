@@ -33,6 +33,7 @@ type entry struct {
 	item        session.Item
 	fingerprint string
 	compacted   bool
+	itemID      string // native user identity, independent of thread-scoped cursors
 }
 
 // Turn is one native turn from a verified response.
@@ -138,6 +139,9 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 			if err = h.add(raw, id, item, role, txt, i.Type == "contextCompaction"); err != nil {
 				return nil, err
 			}
+			if role == "user" {
+				h.rows[len(h.rows)-1].itemID = i.ID
+			}
 		}
 		if turn.Status == "failed" || turn.Status == "interrupted" || turn.Error != nil {
 			msg := turn.Status
@@ -213,7 +217,7 @@ func (h *Thread) add(raw json.RawMessage, id string, v session.Item, role, text 
 		return driver.ErrHistory
 	}
 	fp := digest("chain.v1", prev, id, hex.EncodeToString(sum[:]))
-	h.rows = append(h.rows, entry{driver.Record{ID: id, Parent: parent, Role: role, Text: text}, v, fp, compact})
+	h.rows = append(h.rows, entry{driver.Record{ID: id, Parent: parent, Role: role, Text: text}, v, fp, compact, ""})
 	h.positions[id] = len(h.rows)
 	return nil
 }

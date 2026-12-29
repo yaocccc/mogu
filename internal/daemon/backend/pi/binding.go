@@ -36,8 +36,9 @@ type binding struct {
 	dialogs dialogSet
 	ended   chan driver.Event
 
-	questions  questionnaire.Inbox
-	releaseMCP func()
+	questions     questionnaire.Inbox
+	releaseMCP    func()
+	delegateTools []string
 
 	initial      *driver.StateUpdate
 	initialLeaf  string
@@ -54,6 +55,7 @@ func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) e
 	b.activity = make(chan readActivity)
 	return b
 }
+func (b *binding) DelegationTools() []string   { return b.delegateTools }
 func (b *binding) TurnWatermark() uint64       { return b.turnSeq.Load() }
 func (b *binding) Source() driver.Source       { return b.src }
 func (b *binding) Events() <-chan driver.Event { return b.events }
@@ -219,7 +221,8 @@ func (b *binding) Stop(ctx context.Context) error {
 
 // RecoverPendingInput runs only after an acknowledged abort. Pi may have
 // settled the run without draining its steering and follow-up queues.
-func (b *binding) RecoverPendingInput(ctx context.Context, turnSeq uint64) (string, error) {
+func (b *binding) RecoverPendingInput(ctx context.Context, turnSeq uint64, exclude map[string]bool) (string, error) {
+	var sample readActivity
 	// The ACK can precede native quiescence. Wait under the stop deadline
 	// only when there is input to recover. Never retry a queue mutation.
 	for delay := 50 * time.Millisecond; ; delay = min(2*delay, 500*time.Millisecond) {
@@ -236,7 +239,7 @@ func (b *binding) RecoverPendingInput(ctx context.Context, turnSeq uint64) (stri
 		}
 		// Drain events through the state reply. A spontaneous run may have
 		// both started and settled while the abort was in flight.
-		_, err = b.activityStamp(ctx)
+		sample, err = b.readActivity(ctx, false)
 		if err != nil && !errors.Is(err, driver.ErrBusy) {
 			return "", err
 		}
@@ -264,7 +267,7 @@ func (b *binding) RecoverPendingInput(ctx context.Context, turnSeq uint64) (stri
 	if err := b.actionOwner(context.WithoutCancel(ctx)); err != nil {
 		return "", errors.Join(driver.ErrDeliveryUnknown, err)
 	}
-	return clearedDraft(raw)
+	return clearedDraft(raw, sample.steering, exclude)
 }
 
 func (b *binding) Close() error {
@@ -434,7 +437,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			return
 		case activity <- readActivity{
 			serial: events.activity, received: events.received, busy: events.active || events.compacting,
-			steerBlocked: events.compacting || questionOpen,
+			steerBlocked: events.compacting || questionOpen, steering: events.live.steers.slots,
 		}:
 		case settings := <-b.settings:
 			events.window = settings.Model.ContextWindow
@@ -565,6 +568,9 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 		// A retry starts another display turn, not another run. A prompt
 		// written since the first agent_start cannot own this retry.
 		if !active {
+			if raw.AfterPrompt != run.afterPrompt {
+				run.live.steers.primary = raw.AfterPrompt
+			}
 			run.afterPrompt = raw.AfterPrompt
 		}
 		e.AfterPrompt = run.afterPrompt
@@ -608,8 +614,11 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	}
 	switch envelope.Type {
 	case "queue_update":
+		slots.primary = ""
 		if run.active {
 			slots.update(data)
+		} else {
+			*slots = steerSlots{}
 		}
 		return driver.Event{}, false
 	case "session_info_changed", "thinking_level_changed":
@@ -671,7 +680,6 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	// agent_end may precede retries. Only settlement closes
 	// the run, and the actor still verifies idle separately.
 	case "agent_settled":
-		run.live.steers = steerSlots{}
 		e.Kind, e.Outcome = driver.TurnEnded, run.outcome
 		if native.RunFailed {
 			e.Outcome = driver.TurnInterrupted
@@ -718,13 +726,19 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if native.AssistantEnded && !run.failed {
 			run.outcome, run.failed = native.Outcome, native.RunFailed
 		}
+		// A missing primary echo must not transfer its operation to a
+		// later anonymous steer. A retry or queue change also ends this grant.
+		primary := slots.primary
+		slots.primary = ""
 		if record.Decoded == nil {
 			return driver.Event{}, false
 		}
 		if strings.HasPrefix(envelope.Type, "tool_execution_") && record.Decoded.ParentToolCallID == "" {
 			return run.toolOccurrence(record)
 		}
-		if envelope.Type == "message_start" {
+		if primary != "" && (envelope.Type == "message_start" || envelope.Type == "message_end") {
+			slots.current = primary
+		} else if envelope.Type == "message_start" {
 			slots.current = next
 		}
 		event, ok := run.displayEvent(record)
@@ -743,8 +757,9 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	}
 	run.apply(record, &e)
 	if e.Kind == driver.TurnEnded {
-		// Idle metadata still carries the last completed usage snapshot.
-		run.live = liveRun{working: run.live.working}
+		// Preserve the completed usage and freeze pending slot IDs for Stop
+		// until the queue changes or a new run replaces this display.
+		run.live = liveRun{working: run.live.working, steers: steerSlots{slots: slots.slots}}
 	}
 	return e, true
 }

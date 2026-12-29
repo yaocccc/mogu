@@ -393,6 +393,30 @@ func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 	events.quiet(t)
 }
 
+func TestNotifyDelegateApprovalNotRoutineCompletion(t *testing.T) {
+	e, events := notifyFixture(t)
+	profile := proto.DelegateProfile{Name: "review", Backend: "cx", Model: "codex-fixture", Description: "Review changes"}
+	e.w.call(proto.MethodDelegatesUpdate, proto.DelegatesUpdateParams{After: &profile, Cwd: e.root}, nil)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
+	parent := openEdgePi(e).Session
+	e.submit(parent, e.pi, "active", "/fixture-hold", "accepted")
+	pid, _ := e.piCalls(t)
+	d := delegateControl{e, parent, piMCP(t, e.fixture, pid).connect(t)}
+	op, child, dialog := d.start(t, "review")
+	approval := events.next(t, "approval.required")
+	require.That(t, approval.Session.LogicalID == op.LogicalID && approval.Approval != nil && approval.Approval.Type == "commandExecution", approval)
+	edgeAnswer(e.w, child, dialog)
+	e.await(t, op.OperationID, "completed")
+	waitFor(t, 3*time.Second, "parent report", func() bool {
+		_, inputs := e.piCalls(t)
+		return len(inputs) == 2
+	})
+	e.settle(t)
+	completed := events.next(t, "turn.completed")
+	require.That(t, completed.Session.LogicalID == e.op("active").LogicalID && completed.Turn.Input == "/fixture-hold", completed)
+	events.quiet(t)
+}
+
 func TestNotifyCodexSessionApproval(t *testing.T) {
 	for _, scope := range []string{"command", "host"} {
 		t.Run(scope, func(t *testing.T) {

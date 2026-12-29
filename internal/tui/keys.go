@@ -221,6 +221,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if m.inspectorBlocksKey(k, ch, match) {
 		return nil
 	}
+	if ch == "alt+up" && t.isChild() {
+		return m.openRecent(recentTarget{logicalID: t.parentID()})
+	}
 	if t.canAnswer() && m.height >= 8 {
 		if ch == "f6" {
 			if t.askFocus {
@@ -251,6 +254,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if s := m.summary; s != nil && m.lay.summary.active {
 		d := s.popup.panel
 		switch ch {
+		case "alt+up", "alt+down", "alt+enter":
+			return m.summaryControl(d, ch)
 		case "alt+pageup":
 			d.scrollList(-max(1, d.height-1))
 			return nil

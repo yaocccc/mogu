@@ -62,7 +62,7 @@ func (h *handle) beginRouteNotice(j *routeInput) {
 		model:         notify.Model{Provider: j.route.Provider, ID: j.route.Model, Thinking: j.op.Thinking},
 		captureOutput: j.op.Delegated || capture && b.notificationSubscribed(h.notificationGeneration, "turn.completed"),
 	}
-	if capture && !j.v.Handoff {
+	if capture && !j.v.Handoff && j.wakeAfter == 0 && !j.op.Delegated {
 		n.input = noticeText("user", j.v.Text)
 	}
 	h.routes.notice = n
@@ -127,6 +127,9 @@ func (h *handle) finishNotice(op *catalog.Operation, turn string, outcome driver
 	}
 	if n.delegatedAt != 0 {
 		h.reportDelegation(n, op.State, op.Reason)
+		if outcome == driver.TurnCompleted {
+			return // The result belongs to the parent, not a separate user notification.
+		}
 	}
 	h.sendNotice(e)
 }

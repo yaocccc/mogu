@@ -14,6 +14,22 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestResumeRetainedChild(t *testing.T) {
+	m, d := modelFixture(t)
+	child := proto.SessionSummary{LogicalID: "kept", DelegatedBy: "deleted", Name: "Retained review", Cwd: m.opts.Cwd}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{child}, Total: 1}, nil))
+	drain(t, m, m.openResume(true))
+	wantPages(t, d, proto.SessionsListParams{})
+	mustContain(t, m, child.Name)
+	press(t, m, key(tea.KeyEnter))
+	got := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen)
+	sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionSubscribe)
+	require.That(t, got.LogicalID == child.LogicalID && sub.Session == child.LogicalID && m.cur.parentID() == child.DelegatedBy, got, sub, m.cur.parentID())
+	for _, f := range queued(d) {
+		require.That(t, f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionCommands, f.Method)
+	}
+}
+
 func TestResumeBackendScopes(t *testing.T) {
 	m, d := modelFixture(t)
 	m.previews[m.cur.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{

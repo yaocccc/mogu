@@ -16,7 +16,6 @@ import { ActionMenu, BrandIcon, ConfirmDialog, ListBox, Modal, resolveBrandMark 
 import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, deletionPending, rowTarget, sessionMenu } from './actions'
 import { keyOf, threadRows, type HistoryRow } from './history'
-import { groupDelegates } from './projection'
 
 /** /resume: browse current, cross-project or archived sessions. */
 const props = defineProps<{ cwd: string }>()
@@ -146,9 +145,7 @@ const rows = computed(() => {
   const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
   const result = archived.value && !serverSearch.value ? archiveRows(list, waiting.value)
     : threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
-  const visible = result.filter(row => !deletionPending(row.summary))
-  const { ordered, owners } = groupDelegates(visible, row => row.summary)
-  return ordered.map(row => ({ ...row, indented: owners.has(row) }))
+  return result.filter(row => !deletionPending(row.summary))
 })
 
 // No matches are not proof of an empty archive. Only a successful deletion
@@ -354,7 +351,7 @@ function scrolled(e: Event) {
         @wheel.passive="scrolled"
       >
         <template #default="{ item, index }">
-          <div class="group flex items-center gap-2" :style="item.indented ? { paddingLeft: '16px' } : undefined">
+          <div class="group flex items-center gap-2">
             <span
               v-if="hasRowBrand"
               class="flex size-4 shrink-0 items-center justify-center text-muted"

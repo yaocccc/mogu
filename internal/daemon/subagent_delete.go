@@ -37,9 +37,8 @@ func (s *Server) deletionGroup(ctx context.Context, parent catalog.Session, v pr
 		return nil, "", err
 	}
 	slices.SortFunc(children, func(a, b catalog.Session) int { return cmp.Compare(a.ID, b.ID) })
-	// Bind the address and group, not the two choices made in the dialog.
 	// The parent checkout is independently validated against its recorded CWD.
-	v.DeleteSubagents, v.KeepSubagents, v.RemoveWorktree = "", "", ""
+	v.DeleteSubagents, v.RemoveWorktree = "", ""
 	selection := []any{"deleteSubagents.v4", v}
 	group := make([]*sessionDeletion, 0, len(children)+1)
 	for _, member := range append(children, parent) {
@@ -148,9 +147,8 @@ func (s *Server) deleteSession(ctx context.Context, v proto.SessionsDeleteParams
 	if err != nil {
 		return nil, err
 	}
-	confirmation := cmp.Or(v.DeleteSubagents, v.KeepSubagents)
 	if current.Hidden != parent.Hidden || current.Native != parent.Native {
-		if confirmation != "" {
+		if v.DeleteSubagents != "" {
 			return nil, subagentsChanged()
 		}
 		return nil, logicalUnavailable("delete_changed")
@@ -160,8 +158,7 @@ func (s *Server) deleteSession(ctx context.Context, v proto.SessionsDeleteParams
 		return nil, err
 	}
 	n := len(group) - 1
-	if confirmation != "" && confirmation != token ||
-		v.KeepSubagents != "" && v.DeleteSubagents != "" {
+	if v.DeleteSubagents != token {
 		return nil, subagentsChanged()
 	}
 	target := group[n]
@@ -171,9 +168,7 @@ func (s *Server) deleteSession(ctx context.Context, v proto.SessionsDeleteParams
 	if err := s.planDeletion(ctx, target, v, identity); err != nil {
 		return nil, err
 	}
-	if n == 0 || v.KeepSubagents != "" {
-		// Retained children are not mutation targets: no idle checks, actor
-		// retirement or directory cleanup for them.
+	if n == 0 {
 		err = s.withLogicalMutation(ctx, current.Logical, target.missing, target.check, func(commit nativeCommit) error {
 			return target.run(commit, false)
 		})
@@ -181,13 +176,6 @@ func (s *Server) deleteSession(ctx context.Context, v proto.SessionsDeleteParams
 			return nil, err
 		}
 		return s.finishSessionDelete(v.RemoveWorktree, target, nil), nil
-	}
-	if v.DeleteSubagents == "" {
-		return nil, &proto.Error{
-			Code: proto.CodeConflict, Reason: "confirm_subagents",
-			Message:         "Choose whether to also delete all subagents, their native histories and their exclusive worktrees.",
-			DeleteSubagents: token, SubagentCount: n, SubagentWorktreeCount: countSubagentWorktrees(group[:n]),
-		}
 	}
 	// Delegation is one level deep. Always reserve the parent first, then
 	// direct children in ID order. No actor or disk lock is held while waiting.

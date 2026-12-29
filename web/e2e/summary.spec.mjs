@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { unlink, writeFile } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, installPlugins, send, Wire } from './helpers.mjs'
+import { afterLayout, browserFixture, installPlugins, RoutedWire, send, sendSettled, shot, Wire } from './helpers.mjs'
 
 const site = browserFixture()
 const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
@@ -113,7 +113,7 @@ for (const phone of [false, true]) {
       assert.ok(button.x + edge.x < icon.x)
       const otherButtons = await header.getByRole('button').all()
       for (const other of otherButtons) {
-        if (await other.evaluate(el => el.matches('[data-testid="session-summary"], [data-testid="summary-pin"]') || el.closest('[data-testid="summary-panel"]') !== null)) continue
+        if (await other.evaluate(el => el.matches('[data-testid="session-summary"]') || el.closest('[data-testid="summary-panel"]') !== null)) continue
         const box = await other.boundingBox()
         assert.ok(box.x + box.width <= button.x)
       }
@@ -128,17 +128,7 @@ for (const phone of [false, true]) {
     const input = page.getByTestId('composer-input')
     const composer = page.getByTestId('under-transcript')
     const focused = el => el === document.activeElement
-    const pin = header.getByTestId('summary-pin')
     const activate = locator => phone ? locator.tap() : locator.click()
-    async function checkPin(label) {
-      assert.equal(await pin.getAttribute('aria-label'), label)
-      assert.equal(await pin.getAttribute('title'), label)
-      assert.equal(await pin.locator('svg').evaluate(el => getComputedStyle(el).fill !== 'none'), label === 'unpin')
-    }
-    async function revealPin() {
-      if (phone) await panel.tap()
-      else await panel.hover()
-    }
     async function checkPanel() {
       // Measure after the layout change and its ResizeObserver callbacks.
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -155,11 +145,10 @@ for (const phone of [false, true]) {
       assert.ok(phone ? bounds.width <= width - 48 : Math.abs(bounds.width - 320) <= 3, `Summary width: ${bounds.width}`)
       assert.ok(Math.abs(bounds.x + bounds.width - button.x - button.width) <= 2)
       const gap = bounds.y - button.y - button.height
-      assert.ok(gap >= 0 && gap <= (phone ? 21 : 17), `Summary gap: ${gap}`)
+      assert.ok(gap >= 0 && gap <= 10, `Summary gap: ${gap}`)
       assert.ok(bounds.height > 40 && bounds.y + bounds.height < bottom.y, `Summary bottom ${bounds.y + bounds.height}, composer ${bottom.y}`)
     }
     const edge = await checkRightmost()
-    assert.equal(await pin.count(), 0)
     const before = await transcript.boundingBox()
     if (phone) await trigger.tap({ position: edge })
     else await trigger.press('Enter')
@@ -172,41 +161,14 @@ for (const phone of [false, true]) {
     await page.keyboard.press('Escape')
     assert.ok(await panel.isVisible())
     await activate(input)
-    await panel.waitFor({ state: 'detached' })
-    assert.equal(await pin.count(), 0)
-    assert.ok(await input.evaluate(focused))
-    await activate(trigger)
-    await panel.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
-    await checkPin('pin')
-    assert.ok(await pin.evaluate(el => el instanceof HTMLButtonElement && !el.textContent.trim()))
-    const icon = pin.locator('svg')
-    const painted = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-    if (!phone) {
-      assert.equal(await icon.evaluate(painted), false, 'pin hidden until hover')
-      await panel.hover()
-    }
-    assert.ok(await icon.evaluate(painted))
-    const pinBox = await pin.boundingBox()
-    const bounds = await panel.boundingBox()
-    const summaryBox = await trigger.boundingBox()
-    assert.ok(Math.abs(pinBox.y + pinBox.height / 2 - bounds.y) <= 2, 'pin straddles the top border')
-    const corner = bounds.x + bounds.width
-    assert.ok(pinBox.x < corner && pinBox.x + pinBox.width >= corner, 'pin sits on the upper-right corner')
-    assert.ok(pinBox.x + pinBox.width <= page.viewportSize().width - 2, 'pin and focus ring fit inside the viewport')
-    assert.ok(pinBox.y >= summaryBox.y + summaryBox.height + 4, 'separate pin and trigger targets')
-    await activate(pin)
-    await checkPin('unpin')
-    await input.focus()
-    if (!phone) await input.hover()
     assert.ok(await panel.isVisible())
-    assert.equal(await icon.evaluate(painted), false, 'pin also hides when pinned')
-    await revealPin()
-    assert.ok(await icon.evaluate(painted))
+    assert.ok(await input.evaluate(focused))
+    if (!phone) await panel.hover()
+    assert.equal(await header.getByTestId('summary-pin').count(), 0)
     assert.ok(await panel.evaluate(el => {
       el.scrollTop = el.scrollHeight
       return el.scrollTop > 0 && el.scrollWidth <= el.clientWidth
     }))
-    assert.deepEqual(await pin.boundingBox(), pinBox, 'pin stays on the border when the panel scrolls')
     if (phone) {
       for (const value of [long.title, 'LongTask'.repeat(10)]) {
         assert.ok(await panel.getByText(value, { exact: true }).evaluate(el => {
@@ -216,7 +178,7 @@ for (const phone of [false, true]) {
         }))
       }
     }
-    // While pinned, outside presses, a menu's Escape and editing (including completion)
+    // Outside presses, a menu's Escape and editing (including completion)
     // must leave the same panel open, without pulling focus back on refresh.
     const area = await transcript.boundingBox()
     if (phone) await page.touchscreen.tap(area.x + 12, area.y + 120)
@@ -258,9 +220,6 @@ for (const phone of [false, true]) {
     await panel.getByText(update).waitFor()
     assert.ok(await input.evaluate(focused))
     await checkPanel()
-    await revealPin()
-    await activate(pin)
-    await checkPin('pin')
     await activate(trigger)
     await panel.waitFor({ state: 'detached' })
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
@@ -269,14 +228,10 @@ for (const phone of [false, true]) {
     assert.ok(await panel.evaluate(focused))
     assert.equal(await panel.evaluate(el => getComputedStyle(el).outlineStyle), 'none', 'focusing Summary should not frame the whole panel')
     await page.keyboard.press('Shift+Tab')
-    assert.ok(await pin.evaluate(focused))
-    await page.waitForFunction(painted, await icon.elementHandle())
-    await page.keyboard.press('Escape')
-    assert.ok(await pin.evaluate(focused))
-    await page.keyboard.press('Shift+Tab')
     assert.ok(await trigger.evaluate(focused))
-    await page.keyboard.press('Tab')
-    assert.ok(await pin.evaluate(focused))
+    await page.keyboard.press('Escape')
+    assert.ok(await panel.isVisible())
+    assert.ok(await trigger.evaluate(focused))
     await page.keyboard.press('Tab')
     assert.ok(await panel.evaluate(focused))
     await trigger.press('Space')
@@ -287,9 +242,6 @@ for (const phone of [false, true]) {
     await input.press('Escape')
     assert.ok(await panel.isVisible())
     assert.ok(await input.evaluate(focused))
-    await revealPin()
-    await activate(pin)
-    await checkPin('unpin')
     const fold = panel.getByRole('button', { name: /Plan/ })
     await activate(fold)
     assert.equal(await fold.getAttribute('aria-expanded'), 'false')
@@ -297,7 +249,7 @@ for (const phone of [false, true]) {
     await panel.waitFor({ state: 'detached' })
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
     await activate(trigger)
-    await checkPin('unpin')
+    assert.ok(await panel.isVisible())
     assert.equal(await fold.getAttribute('aria-expanded'), 'false')
     if (!phone) {
       const file = await page.locator('[data-testid="active-entry"][data-active="true"][title$=".jsonl"]').getAttribute('title')
@@ -305,12 +257,11 @@ for (const phone of [false, true]) {
       await panel.waitFor({ state: 'detached' })
       await send(page, 'Another session')
       await transcript.getByText('Fixture prompt completed', { exact: true }).waitFor()
-      assert.ok(reads.every(read => read.session === reads[0].session), 'the second session was not pinned')
+      assert.ok(reads.every(read => read.session === reads[0].session), 'the second session starts with its summary closed')
       await trigger.click()
-      await checkPin('pin')
       assert.equal(await fold.getAttribute('aria-expanded'), 'true')
       await page.locator(`[data-testid="active-entry"][title="${file}"]`).click()
-      await checkPin('unpin')
+      await panel.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
       assert.equal(await fold.getAttribute('aria-expanded'), 'false')
     }
     const beforeReload = reads.length
@@ -326,32 +277,105 @@ for (const phone of [false, true]) {
     assert.equal(reads.length, beforeReload)
     await activate(trigger)
     await panel.getByRole('heading', { name: 'Plan', exact: true }).waitFor()
-    await checkPin('pin')
     assert.equal(await fold.getAttribute('aria-expanded'), 'true')
     await panel.getByText(update).waitFor()
     await checkPanel()
-    await revealPin()
-    await activate(pin)
-    await checkPin('unpin')
     if (phone) await checkDrawer()
     else {
       await header.getByTestId('hide-sidebar').click()
       await header.getByTestId('show-sidebar').waitFor()
       await checkPanel()
     }
-    await revealPin()
-    await activate(pin)
-    await checkPin('pin')
     await page.keyboard.press('Escape')
     assert.ok(await panel.isVisible())
     await activate(menu)
     await page.getByRole('menu').waitFor()
+    assert.ok(await panel.isVisible())
+    await page.keyboard.press('Escape')
+    await page.getByRole('menu').waitFor({ state: 'detached' })
+    await activate(trigger)
     await panel.waitFor({ state: 'detached' })
     assert.deepEqual(errors, [])
   })
 }
 
-test('updatePlan renders a standard checklist in Summary and keeps the native tool record', { timeout: 30000 }, async t => {
+test('built-in subtasks open real sessions on desktop and phone without summary plugins', { timeout: 45000 }, async t => {
+  // Only the delegation links and status are synthetic. Create native histories
+  // on the sandbox backend so open, restore, send and return exercise the real RPCs.
+  const wire = new RoutedWire()
+  await wire.connect()
+  t.after(() => wire.close())
+  const { defaultCwd: cwd } = await wire.call('daemon.info', {})
+  const { routes } = await wire.call('models.preview', { cwd })
+  const { routeId } = routes.find(route => route.available)
+  const names = ['移动端结账体验优化', '核对订单金额', '确认支付流程', '优化地址选择', '检查优惠券规则', '回归测试']
+  const sessions = []
+  for (const name of names) {
+    const { session } = await wire.call('session.new', { cwd, routeId })
+    wire.target = { session: session.session, routeId }
+    await wire.submit(name)
+    await wire.call('sessions.rename', { logicalId: session.logicalId, name })
+    sessions.push({ ...session, name })
+  }
+  const [parent, ...children] = sessions
+  const tasks = children.map((child, i) => ({ ...child, delegatedBy: parent.logicalId,
+    lastDispatch: ['completed', undefined, 'completed', 'failed', undefined][i] }))
+  const live = tasks.map((task, i) => ({ ...task, phase: 'live', status: ['working', 'waiting', 'idle', 'idle', 'working'][i] }))
+  for (const phone of [false, true]) {
+    const viewport = phone ? { width: 360, height: 760 } : { width: 1040, height: 680 }
+    const reads = []
+    const { page, context, errors } = await site.open(viewport, {
+      locale: 'zh-CN', isMobile: phone, hasTouch: phone, prefs: { enterNewline: false },
+      routeRPC: () => ({
+        request({ id, method, params }) {
+          if (method === 'sessions.live') return { id, result: { sessions: live } }
+          if (method === 'sessions.list' && params.delegatedBy === parent.logicalId) return { id, result: { sessions: tasks } }
+          if (method === 'session.subscribe' && children.some(s => s.session === params.session)) reads.push(params.session)
+        },
+        response(f) {
+          if (f.event === 'sessions.live') return { ...f, data: { sessions: live } }
+        },
+      }),
+    })
+    t.after(() => context.close())
+    page.setDefaultTimeout(8000)
+    const press = el => phone ? el.tap() : el.click()
+    if (phone) await press(page.getByTestId('show-sidebar'))
+    await press(page.getByTestId('sidebar').getByText(parent.name, { exact: true }))
+    if (!phone) await page.getByTestId('hide-sidebar').click()
+    const input = page.getByTestId('composer-input')
+    await input.fill('请汇总各项检查结果。')
+    const trigger = page.getByTestId('session-summary')
+    const panel = page.getByTestId('summary-panel')
+    await press(trigger)
+    await panel.getByText('失败', { exact: true }).waitFor()
+    assert.equal(await panel.getByTestId('subtask').count(), 5)
+    assert.equal(await panel.getByText('运行中', { exact: true }).count(), 2)
+    assert.ok(await panel.getByText('待应答').isVisible())
+    assert.ok(await panel.getByText('已完成').isVisible())
+    assert.deepEqual(reads, [])
+    await afterLayout(page)
+    assert.ok(await panel.evaluate(el => el.scrollWidth === el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+    await press(input)
+    assert.ok(await panel.isVisible())
+    assert.equal(await page.getByTestId('summary-pin').count(), 0)
+    await shot(page, phone ? 'subtasks-phone' : 'subtasks-desktop')
+    await press(panel.getByText(tasks[2].name, { exact: true }))
+    await page.getByTestId('back-to-parent').waitFor()
+    await sendSettled(page, '请再检查一次默认地址。')
+    assert.deepEqual(reads, [tasks[2].session])
+    await page.reload()
+    await press(page.getByTestId('back-to-parent'))
+    await trigger.waitFor()
+    assert.equal(await input.inputValue(), '请汇总各项检查结果。')
+    await press(trigger)
+    await panel.getByText(tasks[2].name, { exact: true }).waitFor()
+    assert.deepEqual(errors, [])
+    await context.close()
+  }
+})
+
+test('only custom summary plugins add a checklist and row count; native tool records stay intact', { timeout: 30000 }, async t => {
   const { page, context, errors } = await site.open()
   t.after(() => context.close())
   page.setDefaultTimeout(8000)
@@ -363,26 +387,34 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   await wire.connect()
   t.after(() => wire.close())
   assert.equal(await trigger.count(), 0)
-  await installPlugins(['updatePlan', 'worker'])
+  await installPlugins(['worker'])
+  const dir = join(process.env.MOGU_STATE_DIR, 'plugins')
+  const options = { flag: 'wx', mode: 0o600 }
+  const checklist = await readFile(new URL('../../internal/daemon/testdata/updatePlan.lua', import.meta.url))
+  await writeFile(join(dir, 'updatePlan.lua'), checklist, options)
+  await writeFile(join(dir, 'warnings.lua'), `return {id="warnings", description="Test", onLoad=function(m)
+    m.summary.register("issues", {title="WARNINGS", emptyText="No warnings", countRows=true, render=function() return {} end})
+  end}`, options)
+  for (const id of ['updatePlan', 'warnings']) await wire.call('plugins.setEnabled', { id, enabled: true })
   await trigger.click()
-  const workers = panel.getByRole('heading', { name: /^WORKERS\s*0$/ })
-  await workers.waitFor()
-  await panel.getByText('No running worker', { exact: true }).waitFor()
+  const warnings = panel.getByRole('heading', { name: /^WARNINGS\s*0$/ })
+  await warnings.waitFor()
+  await panel.getByText('No warnings', { exact: true }).waitFor()
   await panel.getByText('Empty', { exact: true }).waitFor()
   const draft = await panel.boundingBox()
   const first = await panel.getByText('PLAN', { exact: true }).boundingBox()
-  const last = await panel.getByText('No running worker', { exact: true }).boundingBox()
+  const last = await panel.getByText('No warnings', { exact: true }).boundingBox()
   const top = first.y - draft.y
   const bottom = draft.y + draft.height - last.y - last.height
   assert.ok(Math.abs(top - bottom) <= 2, `Unbalanced heading and last line: ${top}, ${bottom}`)
-  for (const label of ['Empty', 'WORKERS', 'No running worker']) {
+  for (const label of ['Empty', 'WARNINGS', 'No warnings']) {
     const { x } = await panel.getByText(label, { exact: true }).boundingBox()
     assert.equal(x, first.x, `${label} should line up with the first heading`)
   }
   const emptyFold = panel.getByRole('button', { name: /PLAN/ })
   await emptyFold.click()
   await panel.getByText('Empty', { exact: true }).waitFor({ state: 'detached' })
-  await workers.waitFor()
+  await warnings.waitFor()
   await trigger.click()
   // Verify both the live and the finished projection, even if events are batched.
   const hold = join(process.env.MOGU_TEST_DIR, 'hold-plan-result')
@@ -400,8 +432,8 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   await native.waitFor()
   assert.equal(await native.locator('[data-display-source]').count(), 0)
   await trigger.click()
-  await workers.waitFor()
-  await panel.getByText('No running worker', { exact: true }).waitFor()
+  await warnings.waitFor()
+  await panel.getByText('No warnings', { exact: true }).waitFor()
   const heading = panel.getByRole('heading', { name: /^PLAN\s*1\/3$/ })
   const fold = panel.getByRole('button', { name: /PLAN/ })
   await heading.getByText('PLAN', { exact: true }).waitFor()
@@ -448,21 +480,13 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   assert.ok(right - (chevron.x + chevron.width) <= 14, 'chevron stays at the right edge')
   assert.equal(right - (text.x + text.width), title.x - box.x, 'task text uses the same inset on both sides')
   await panel.hover()
-  const pin = page.getByTestId('summary-pin')
-  assert.equal(await panel.getByTestId('summary-pin').count(), 0)
-  const target = await pin.boundingBox()
+  assert.equal(await page.getByTestId('summary-pin').count(), 0)
   const disclosure = await fold.boundingBox()
-  assert.ok(target.y < box.y && target.y + target.height > box.y, 'pin sits on the panel border')
-  assert.ok(target.y + target.height <= disclosure.y, 'pin and fold hit areas do not overlap')
   assert.ok(disclosure.width >= 24 && disclosure.height >= 24, 'fold remains easy to click')
   await heading.click()
   assert.equal(await fold.getAttribute('aria-expanded'), 'true')
   assert.deepEqual(await arrow.boundingBox(), chevron)
   assert.deepEqual(await task.boundingBox(), text)
-  await pin.click()
-  assert.equal(await pin.getAttribute('aria-label'), 'unpin')
-  assert.deepEqual(await pin.boundingBox(), target, 'pin target stays put when toggled')
-  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
   const input = page.getByTestId('composer-input')
   await input.focus()
   await arrow.click()
@@ -475,9 +499,12 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   assert.ok(await input.evaluate(el => el === document.activeElement))
   await wire.call('plugins.setEnabled', { id: 'updatePlan', enabled: false })
   await heading.waitFor({ state: 'detached' })
-  await workers.waitFor()
-  await wire.call('plugins.setEnabled', { id: 'worker', enabled: false })
+  await warnings.waitFor()
+  await wire.call('plugins.setEnabled', { id: 'warnings', enabled: false })
+  // With only the shipped Worker plugin enabled, neither tool adds a summary.
   await panel.waitFor({ state: 'detached' })
   await trigger.waitFor({ state: 'detached' })
+  assert.ok(await native.isVisible())
+  await wire.call('plugins.setEnabled', { id: 'worker', enabled: false })
   assert.deepEqual(errors, [])
 })

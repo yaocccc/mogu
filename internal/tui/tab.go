@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +20,8 @@ import (
 // unused draft never creates a session file. The snapshot is the daemon's;
 // everything else is local and survives reconnects.
 type tab struct {
-	activeHidden bool // retain the local tab and any unsent input, but omit its card
+	activeHidden bool   // retain the local tab and any unsent input, but omit its card
+	delegatedBy  string // known before the first subscription snapshot
 	order        activeOrder
 	summary      *proto.SessionInfo // unopened card; nil for transcript tabs
 	pendingTitle *proto.SessionInfo // idle summary awaiting a title, independent of the watch connection
@@ -159,6 +161,10 @@ func newTab() *tab {
 	t.editor.Area.Focus()
 	t.editor.Area.Placeholder = editorPlaceholder
 	return t
+}
+
+func (t *tab) isChild() bool {
+	return t.parentID() != ""
 }
 
 func (t *tab) meta() proto.SessionMeta {
@@ -349,16 +355,16 @@ func (m *Model) requestTabTitles() tea.Cmd {
 	for _, row := range m.recent {
 		known[row.LogicalID] = summaryText(row)
 	}
-	var missing []*tab
+	missing := make(map[string]int)
 	for _, t := range m.tabs {
 		id := t.logicalID
-		if id == "" || m.hidden[id] || t.meta().Hidden {
+		if id == "" || m.hidden[id] || t.meta().Hidden || t.isChild() {
 			continue
 		}
 		if name := known[id]; name != "" {
 			t.listTitle = name
 		} else if m.openTitle(t) == "" {
-			missing = append(missing, t)
+			missing[id] = t.id
 		}
 	}
 	for _, t := range m.summaries {
@@ -369,25 +375,33 @@ func (m *Model) requestTabTitles() tea.Cmd {
 			t.summary.Title = name
 			t.pendingTitle = nil
 		} else if t.pendingTitle != nil {
-			missing = append(missing, t)
+			missing[t.logicalID] = t.id
 		}
 	}
+	return m.requestTitles(missing)
+}
+
+func (m *Model) requestTitles(missing map[string]int) tea.Cmd {
 	var cmds []tea.Cmd
-	for batch := range slices.Chunk(missing, 200) {
+	for batch := range slices.Chunk(slices.Sorted(maps.Keys(missing)), 200) {
 		tabs := make(map[string]int, len(batch))
-		for _, t := range batch {
-			tabs[t.logicalID] = t.id
+		for _, id := range batch {
+			tabs[id] = missing[id]
 		}
-		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, titleQuery(tabs)))
+		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}))
 	}
 	return tea.Batch(cmds...)
 }
 
 func (m *Model) acceptTabTitles(r request, list proto.SessionsListResult) {
 	if r.version != m.historyVersion {
+		// Paging invalidates tab titles, not a lookup for an active parent.
+		if len(m.parents) != 0 {
+			m.updateSideChoices(func() { m.updateTitles(nil, r.titleTabs, list) })
+		}
 		return
 	}
-	m.updateTitles(m.summaries, r.titleTabs, list)
+	m.updateSideChoices(func() { m.updateTitles(m.summaries, r.titleTabs, list) })
 	for _, row := range list.Sessions {
 		id, ok := r.titleTabs[row.LogicalID]
 		if !ok || m.hidden[row.LogicalID] {

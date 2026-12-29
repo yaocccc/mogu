@@ -484,6 +484,17 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 	if e.Kind == driver.UserUpdated {
 		v.Role = "user"
 		v.OperationID = h.routes.users.byID[e.ItemID]
+		// A steer can echo before its ACK, while the root turn already has
+		// display authority. Leave the unpaired row buffered for replay.
+		if v.OperationID == "" {
+			r := &h.routes
+			if j := r.sending; j != nil && j.wakeAfter != 0 && j.dispatch == dispatchAwaitReceipt {
+				return -1, v
+			}
+			if r.acceptedFor(r.writer, e.TurnID) && h.quiet.reports[r.acceptedDebt.op.ID] {
+				return -1, v
+			}
+		}
 		for _, im := range e.Display.Images {
 			v.Images = append(v.Images, session.Image{MimeType: im.MIMEType, Data: im.Data})
 		}
@@ -502,6 +513,11 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 	}
 	items := h.state.Items
 	i := h.streamIndex(v.ID)
+	// Keyed tool events already carry their native cursor. The writer
+	// may exit before the first history read, including mid-call.
+	if i == len(items) && v.ToolID != "" && len(h.quiet.tools) != 0 {
+		h.rememberQuiet([]session.Item{v})
+	}
 	if i < 0 || i == len(items) {
 		return i, v
 	}

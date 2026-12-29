@@ -329,9 +329,10 @@ func TestAgyDeletionColdSubagent(t *testing.T) {
 			}
 
 			del := w.del
-			first := w.fails(proto.CodeConflict, proto.MethodSessionsDelete, del)
-			require.That(t, first.Reason == "confirm_subagents" && first.DeleteSubagents != "", first)
-			del.DeleteSubagents = first.DeleteSubagents
+			var preview proto.SessionsDeletePreviewResult
+			w.call(proto.MethodSessionsDeletePreview, del, &preview)
+			require.That(t, preview.SubagentCount == 1 && preview.DeleteSubagents != "", preview)
+			del.DeleteSubagents = preview.DeleteSubagents
 			switch state {
 			case "replaced":
 				require.NoError(t, os.Rename(file, file+".old"))

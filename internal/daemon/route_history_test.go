@@ -73,7 +73,7 @@ func TestRouteHistoryPartialRequestTail(t *testing.T) {
 		}
 		frame.MessageCount = len(frame.Items) + 1
 		frame.Items = append(frame.Items, view.Item{ID: "live", Role: "assistant", MessageIndex: frame.MessageCount, Text: "answer"})
-		l.setFrame(&frame, h.state.MessageCount)
+		l.setFrame(&frame, h.state.MessageCount, nil)
 		src := h.routes.writer.Source()
 		h.routes.stream = routeStream{source: src, op: "req", live: l}
 		h.showLive(false)

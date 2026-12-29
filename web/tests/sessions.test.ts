@@ -880,6 +880,87 @@ describe('saved views and drafts', () => {
     expect(storage.getItem(key)).toContain('keep another session')
   })
 
+  it('deletes only confirmed direct subagent drafts, including closed and unloaded views, in one save', async () => {
+    const key = storageKey('daemon', URL, 'views:v3')
+    const drafts = () => JSON.parse(localStorage.getItem(key)!).drafts
+    const parent = { logicalId: 'p', file: '/parent', title: 'Parent' }
+    const child = (logicalId: string) => ({ logicalId, delegatedBy: 'p' })
+    const first = await setup()
+    first.store.openSession(child('cold'))!.draft = 'cold'
+    first.store.openSession({ logicalId: 'other', delegatedBy: 'q' })!.draft = 'other'
+    first.store.openSession({ logicalId: 'fork' })!.draft = 'ordinary fork'
+    first.store.openSession(parent)
+    first.connection.disconnect()
+    const elsewhere = storageKey('daemon', 'ws://other/ws', 'views:v3')
+    const saved = localStorage.getItem(key)!
+    localStorage.setItem(elsewhere, saved)
+
+    const page = await setup({}, true)
+    const { deleteSession } = await import('@/features/sidebar/actions')
+    const storage = await import('@/lib/storage')
+    expect(page.store.tabByLogicalId('cold')).toBeUndefined()
+    const closed = page.store.openSession(child('closed'))!
+    closed.draft = 'closed'
+    page.store.closeSession(closed.id)
+    const open = page.store.openSession(child('open'))!
+    open.draft = 'open'
+    await vi.advanceTimersByTimeAsync(300)
+    const remove = () => deleteSession(parent, undefined, undefined, 'group')
+    const failed = remove()
+    await page.fail(Methods.SessionsDelete, 'unavailable', 'delete_unknown')
+    await failed
+    const done = remove()
+    expect(page.pending(Methods.SessionsDelete)?.params).toEqual({ file: '/parent', deleteSubagents: 'group' })
+    expect(Object.keys(drafts())).toContain('logical:cold')
+    expect(drafts()['logical:closed'].draft).toBe('closed')
+    expect(page.store.getTab(open.id)).toBeDefined()
+    const before = page.sock().methods().length
+    const writes = vi.spyOn(storage, 'tryWriteJSON')
+    try {
+      await page.reply(Methods.SessionsDelete, {})
+      await done
+      expect(Object.keys(drafts()).sort()).toEqual(['logical:fork', 'logical:other'])
+      expect(page.store.getTab(open.id)).toBeUndefined()
+      expect(page.sock().methods().slice(before)).not.toContain(Methods.SessionOpen)
+      expect(page.sock().methods().slice(before)).not.toContain(Methods.SessionSubscribe)
+      expect(writes.mock.calls.filter(([k]) => k === key)).toHaveLength(1)
+    } finally { writes.mockRestore() }
+    expect(localStorage.getItem(elsewhere)).toBe(saved)
+    expect(page.store.openSession(child('cold'))!.draft).toBe('')
+    expect(page.store.openSession(child('closed'))!.draft).toBe('')
+  })
+
+  it('checks other pages’ subagent drafts at grouped deletion and preserves unresolved receipts', async () => {
+    const page = await setup()
+    const { deleteSession } = await import('@/features/sidebar/actions')
+    const parent = { logicalId: 'p', file: '/parent', title: 'Parent' }
+    const ref = { logicalId: 'remote', delegatedBy: 'p' }
+    const closed = page.store.openSession(ref)!
+    closed.draft = 'keep'
+    page.store.closeSession(closed.id)
+    await vi.advanceTimersByTimeAsync(300)
+    const pending = page.store.openSession({ logicalId: 'pending', delegatedBy: 'p' })!
+    pending.receipt = { operationId: 'local', state: 'unknown', logicalId: 'pending' }
+    sessionStorage.clear()
+    const other = await setup({}, true)
+    other.store.openSession({ logicalId: 'cold', delegatedBy: 'p' })!.draft = 'delete'
+    const remote = other.store.openSession(ref)!
+    expect(remote.draft).toBe('keep')
+    remote.receipt = { operationId: 'remote', state: 'unknown', logicalId: 'remote' }
+    other.connection.disconnect()
+    const key = storageKey('daemon', URL, 'views:v3')
+    expect(localStorage.getItem(key)).toContain('logical:cold')
+    const done = deleteSession(parent, undefined, undefined, 'group')
+    await page.reply(Methods.SessionsDelete, {})
+    await done
+    const views = JSON.parse(localStorage.getItem(key)!)
+    expect(views.drafts['logical:cold']).toBeUndefined()
+    expect(views.drafts['logical:remote']).toMatchObject({ draft: 'keep', receipt: { operationId: 'remote' } })
+    expect(views.drafts['logical:pending'].receipt.operationId).toBe('local')
+    expect(page.store.getTab(pending.id)?.receipt?.operationId).toBe('local')
+    expect(views.logicalTabs.map((tab: Tab) => tab.logicalId).sort()).toEqual(['pending', 'remote'])
+  })
+
   it('a reload on New session restores drafts on demand without looking up visited sessions', async () => {
     const env = await setup()
     const { store } = env

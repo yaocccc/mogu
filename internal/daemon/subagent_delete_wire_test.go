@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,10 +17,9 @@ import (
 
 func confirmGroup(t *testing.T, w *wire, params proto.SessionsDeleteParams, count int) proto.SessionsDeleteParams {
 	t.Helper()
-	failure := w.wait(w.send(proto.MethodSessionsDelete, params), nil)
-	require.That(t, failure != nil && failure.Code == proto.CodeConflict && failure.Reason == "confirm_subagents", failure)
-	require.That(t, failure.SubagentCount == count && failure.DeleteSubagents != "", failure)
-	params.DeleteSubagents = failure.DeleteSubagents
+	preview := callResult[proto.SessionsDeletePreviewResult](w, proto.MethodSessionsDeletePreview, params)
+	require.That(t, preview.SubagentCount == count && preview.DeleteSubagents != "", preview)
+	params.DeleteSubagents = preview.DeleteSubagents
 	return params
 }
 
@@ -43,12 +43,7 @@ func TestDeleteDelegatedSessionKeepsWorktree(t *testing.T) {
 	require.That(t, meta.Cwd == parent.Cwd && meta.ProjectCwd == parent.ProjectCwd && meta.Cwd != meta.ProjectCwd, meta)
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 	e.await(t, "initial", "failed")
-	// Even a stale client cannot remove the shared checkout via a retained child.
-	del := confirmGroup(t, e.w, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}, 1)
-	del.KeepSubagents = del.DeleteSubagents
-	requireDeleteReason(t, e.w, del, "subagents_changed")
-	del.DeleteSubagents = ""
-	e.w.call(proto.MethodSessionsDelete, del, nil)
+	// Deleting the child alone cannot remove the shared checkout.
 	dirty := filepath.Join(meta.Cwd, "untracked")
 	require.NoError(t, os.WriteFile(dirty, []byte("local"), 0600))
 	result := callResult[proto.SessionsDeleteResult](e.w, proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: child.LogicalID, RemoveWorktree: meta.Cwd})
@@ -59,7 +54,7 @@ func TestDeleteDelegatedSessionKeepsWorktree(t *testing.T) {
 }
 
 func TestDeleteSubagentWorktrees(t *testing.T) {
-	for _, name := range []string{"children", "both", "keep", "changed", "locked"} {
+	for _, name := range []string{"children", "both", "changed", "locked"} {
 		t.Run(name, func(t *testing.T) {
 			repo := worktreeRepo(t)
 			e := newDelegateParent(t, false, repo)
@@ -68,6 +63,8 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 			e.await(t, op.OperationID, "completed")
 			child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.LogicalID}).Session
 			require.That(t, child.ProjectCwd == repo && child.Cwd != parent.Cwd && child.Cwd != repo, child)
+			other := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Shared", "prompt": "done"})
+			e.await(t, other.OperationID, "completed")
 			e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 			e.await(t, "initial", "failed")
 			e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: op.LogicalID}, nil)
@@ -75,13 +72,12 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 			require.NoError(t, os.WriteFile(dirty, []byte("local"), 0600))
 			branch := strings.TrimSpace(gitRun(t, child.Cwd, "branch", "--show-current"))
 			del := proto.SessionsDeleteParams{LogicalID: parent.LogicalID}
-			failure := e.w.wait(e.w.send(proto.MethodSessionsDelete, del), nil)
-			require.That(t, failure != nil && failure.Reason == "confirm_subagents" && failure.SubagentCount == 1 &&
-				failure.SubagentWorktreeCount == 1 && failure.DeleteSubagents != "", failure)
-			del.DeleteSubagents = failure.DeleteSubagents
+			e.stop()
+			restartEdge(t, &e.edgeFixture)
+			preview := callResult[proto.SessionsDeletePreviewResult](e.w, proto.MethodSessionsDeletePreview, del)
+			require.That(t, preview.SubagentCount == 2 && preview.SubagentWorktreeCount == 1 && preview.DeleteSubagents != "", preview)
+			del.DeleteSubagents = preview.DeleteSubagents
 			switch name {
-			case "keep":
-				del.KeepSubagents, del.DeleteSubagents = del.DeleteSubagents, ""
 			case "both":
 				del.RemoveWorktree = parent.Cwd
 			case "changed":
@@ -101,11 +97,8 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 			result := callResult[proto.SessionsDeleteResult](e.w, proto.MethodSessionsDelete, del)
 			require.That(t, result.WorktreeRemoved == (name == "both") && result.SubagentWorktreesIncomplete == (name == "locked"), result)
 			requireMemberDeleted(t, parent.File)
-			if name == "keep" {
-				e.w.call(proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: op.LogicalID}, nil)
-			} else {
-				requireMemberDeleted(t, child.File)
-			}
+			requireMemberDeleted(t, child.File)
+			requirePiGone(t, e.w, other.LogicalID)
 			if name == "children" || name == "both" {
 				requireMemberDeleted(t, child.Cwd)
 			} else {
@@ -120,7 +113,7 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 }
 
 func TestDeleteParentWorktreeChoice(t *testing.T) {
-	for _, name := range []string{"shared", "histories", "both", "neither"} {
+	for _, name := range []string{"histories", "both"} {
 		t.Run(name, func(t *testing.T) {
 			e := newDelegateParent(t, false, worktreeRepo(t))
 			parent := e.awaitPublished(t, e.parent)
@@ -128,19 +121,9 @@ func TestDeleteParentWorktreeChoice(t *testing.T) {
 			e.await(t, child.OperationID, "completed")
 			e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 			e.await(t, "initial", "failed")
-			del := proto.SessionsDeleteParams{LogicalID: parent.LogicalID}
-			if name == "neither" {
+			del := confirmGroup(t, e.w, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}, 1)
+			if name == "both" {
 				del.RemoveWorktree = parent.Cwd
-			}
-			del = confirmGroup(t, e.w, del, 1)
-			keep := name == "shared" || name == "neither"
-			if keep {
-				del.KeepSubagents, del.DeleteSubagents = del.DeleteSubagents, ""
-			}
-			// The parent checkbox can change independently in the second dialog.
-			del.RemoveWorktree = parent.Cwd
-			if name == "neither" || name == "histories" {
-				del.RemoveWorktree = ""
 			}
 			var result proto.SessionsDeleteResult
 			e.w.call(proto.MethodSessionsDelete, del, &result)
@@ -149,33 +132,30 @@ func TestDeleteParentWorktreeChoice(t *testing.T) {
 			require.That(t, result.WorktreeRemoved == removed, result)
 			_, err := os.Stat(parent.Cwd)
 			require.That(t, removed && os.IsNotExist(err) || !removed && err == nil, err)
-			if keep {
-				meta := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: child.LogicalID}).Session
-				_, err := os.Stat(meta.Cwd)
-				require.NoError(t, err)
-			}
+			requirePiGone(t, e.w, child.LogicalID)
 		})
 	}
 }
 
-func TestDeleteParentOnly(t *testing.T) {
+func TestDeleteParentRequiresGroupConsent(t *testing.T) {
 	e, parent, child := idleDeletionPair(t)
-	del := confirmGroup(t, e.w, proto.SessionsDeleteParams{File: parent.File}, 1)
-	del.KeepSubagents, del.DeleteSubagents = del.DeleteSubagents, ""
-	e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: child.LogicalID}, nil)
-	requireDeleteReason(t, e.w, del, "subagents_changed")
+	del := confirmGroup(t, e.w, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}, 1)
+	// Even if an obsolete request reaches the new decoder, an ignored field
+	// cannot count as consent to delete the group.
+	old := map[string]string{"logicalId": parent.LogicalID, "keepSubagents": del.DeleteSubagents}
+	e.w.fails(proto.CodeConflict, proto.MethodSessionsDelete, old)
 	_, err := os.Stat(parent.File)
 	require.NoError(t, err)
-	e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: parent.LogicalID}, nil)
-	del = confirmGroup(t, e.w, proto.SessionsDeleteParams{ArchivedID: parent.LogicalID}, 1)
-	del.KeepSubagents, del.DeleteSubagents = del.DeleteSubagents, ""
-	e.w.call(proto.MethodSessionsDelete, del, nil)
-	requireMemberDeleted(t, parent.File)
-	hidden := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true})
-	require.That(t, len(hidden.Sessions) == 1 && hidden.Sessions[0].LogicalID == child.LogicalID, hidden)
-	e.w.call(proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: child.LogicalID}, nil)
-	opened := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: child.LogicalID})
-	require.That(t, opened.Session.LogicalID == child.LogicalID && opened.Session.Cwd == parent.Cwd, opened)
+	requireChildren(t, e.w, parent.LogicalID, child.LogicalID)
+}
+
+func requireChildren(t *testing.T, w *wire, parent string, ids ...string) {
+	t.Helper()
+	list := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{DelegatedBy: parent})
+	require.That(t, len(list.Sessions) == len(ids), list)
+	for _, id := range ids {
+		require.That(t, slices.ContainsFunc(list.Sessions, func(r proto.SessionSummary) bool { return r.LogicalID == id }), id, list)
+	}
 }
 
 func TestDeleteSubagentsMissingFile(t *testing.T) {
@@ -254,7 +234,8 @@ func TestDeleteSubagentsArchivedNative(t *testing.T) {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"dropDeleteReply": true})
 				requireDeleteReason(t, e.w, del, "delete_unknown")
 				e.w.call(proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: parent.LogicalID}, nil)
-				require.That(t, len(discoveryList(e.w).Sessions) == 2)
+				require.That(t, len(discoveryList(e.w).Sessions) == 1)
+				requireChildren(t, e.w, parent.LogicalID, op.LogicalID)
 			default:
 				e.w.call(proto.MethodSessionsDelete, del, nil)
 				requireMemberDeleted(t, parent.File)
@@ -328,13 +309,14 @@ func TestDeleteSubagentsBusy(t *testing.T) {
 	parent := e.awaitPublished(t, e.parent)
 	first := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Idle", "prompt": "done"})
 	e.await(t, first.OperationID, "completed")
-	e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Busy", "prompt": "/controller-hold"})
+	second := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Busy", "prompt": "/controller-hold"})
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 	e.await(t, "initial", "failed")
 	del := confirmGroup(t, e.w, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}, 2)
 	failure := e.w.wait(e.w.send(proto.MethodSessionsDelete, del), nil)
 	require.That(t, failure != nil && failure.Reason == "writer_busy", failure)
-	require.That(t, len(discoveryList(e.w).Sessions) == 3)
+	require.That(t, len(discoveryList(e.w).Sessions) == 1)
+	requireChildren(t, e.w, parent.LogicalID, first.LogicalID, second.LogicalID)
 }
 
 func TestDeletePreviewNoChildren(t *testing.T) {
@@ -347,13 +329,10 @@ func TestDeletePreviewNoChildren(t *testing.T) {
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 	e.await(t, "initial", "failed")
 
-	var childRow proto.SessionSummary
-	for _, row := range discoveryList(e.w).Sessions {
-		if row.LogicalID == op.LogicalID {
-			childRow = row
-		}
-	}
-	require.That(t, childRow.LogicalID != "" && childRow.DeleteAll != "", childRow)
+	page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{DelegatedBy: parent.LogicalID})
+	require.That(t, len(page.Sessions) == 1, page)
+	childRow := page.Sessions[0]
+	require.That(t, childRow.LogicalID == op.LogicalID && childRow.DeleteAll != "", childRow)
 
 	// Leaf Codex session: DeleteAll is validated, no native deletion occurs, empty preview returned.
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionsDeletePreview, proto.SessionsDeleteParams{LogicalID: childRow.LogicalID})
@@ -399,7 +378,7 @@ func TestDeletePreviewNoChildren(t *testing.T) {
 }
 
 func TestDeletePreviewSelectorsAndToken(t *testing.T) {
-	for _, selector := range []string{"logical", "file", "archived", "keep", "worktree", "missing_file"} {
+	for _, selector := range []string{"logical", "file", "archived", "worktree", "missing_file"} {
 		t.Run(selector, func(t *testing.T) {
 			var (
 				e      delegateControl
@@ -422,7 +401,7 @@ func TestDeletePreviewSelectorsAndToken(t *testing.T) {
 
 			var params proto.SessionsDeleteParams
 			switch selector {
-			case "logical", "keep", "worktree":
+			case "logical", "worktree":
 				params = proto.SessionsDeleteParams{LogicalID: parent.LogicalID}
 			case "file":
 				params = proto.SessionsDeleteParams{File: parent.File}
@@ -458,35 +437,24 @@ func TestDeletePreviewSelectorsAndToken(t *testing.T) {
 			if selector == "archived" {
 				hidden := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: true})
 				require.That(t, len(hidden.Sessions) == 1 && hidden.Sessions[0].LogicalID == parent.LogicalID, hidden)
-				require.That(t, len(discoveryList(e.w).Sessions) == 1)
+				require.That(t, len(discoveryList(e.w).Sessions) == 0)
 			} else {
-				require.That(t, len(discoveryList(e.w).Sessions) == 2)
+				require.That(t, len(discoveryList(e.w).Sessions) == 1)
 			}
+			requireChildren(t, e.w, parent.LogicalID, child.LogicalID)
 
 			// The preview token must be directly accepted by sessions.delete.
-			del := params
-			if selector == "keep" {
-				del.KeepSubagents = preview.DeleteSubagents
-			} else {
-				del.DeleteSubagents = preview.DeleteSubagents
-			}
-			e.w.call(proto.MethodSessionsDelete, del, nil)
-
-			if selector == "keep" {
+			params.DeleteSubagents = preview.DeleteSubagents
+			e.w.call(proto.MethodSessionsDelete, params, nil)
+			if selector != "missing_file" {
 				requireMemberDeleted(t, parent.File)
-				remaining := discoveryList(e.w).Sessions
-				require.That(t, len(remaining) == 1 && remaining[0].LogicalID == child.LogicalID, remaining)
-			} else {
-				if selector != "missing_file" {
-					requireMemberDeleted(t, parent.File)
-				}
-				if selector == "worktree" {
-					requireMemberDeleted(t, childM.File)
-					requireMemberDeleted(t, childM.Cwd)
-				}
-				requirePiGone(t, e.w, child.LogicalID)
-				requirePiGone(t, e.w, parent.LogicalID)
 			}
+			if selector == "worktree" {
+				requireMemberDeleted(t, childM.File)
+				requireMemberDeleted(t, childM.Cwd)
+			}
+			requirePiGone(t, e.w, child.LogicalID)
+			requirePiGone(t, e.w, parent.LogicalID)
 		})
 	}
 }
@@ -505,11 +473,8 @@ func TestDeletePreviewEmptyThenChildAddedConflicts(t *testing.T) {
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 	e.await(t, "initial", "failed")
 
-	// Normal sessions.delete without a subagent token must safely refuse with confirm_subagents.
-	failure := e.w.wait(e.w.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}), nil)
-	require.That(t, failure != nil && failure.Code == proto.CodeConflict && failure.Reason == "confirm_subagents" &&
-		failure.SubagentCount == 1 && failure.DeleteSubagents != "", failure)
+	requireDeleteReason(t, e.w, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}, "subagents_changed")
 	_, err := os.Stat(parent.File)
 	require.NoError(t, err)
-	require.That(t, len(discoveryList(e.w).Sessions) == 2)
+	requireChildren(t, e.w, parent.LogicalID, child.LogicalID)
 }

@@ -23,8 +23,13 @@ func (m *Model) headerRow(t *tab, column int) string {
 		return m.sidebarButton()
 	}
 	button := fit(" "+m.sidebarButton()+" ", l.sideToggle.w)
-	content := button + m.messageHeader(t, w-l.sideToggle.w)
-	x := -pad + l.sideToggle.w
+	if t.isChild() {
+		back := render.Truncate(m.tr("← Parent  ", "← 主会话  "), w-l.sideToggle.w, "")
+		l.parentSession = hitRect{x: -pad + l.sideToggle.w, w: ansi.StringWidth(back)}
+		button += paint(back, m.opts.Theme.Accent)
+	}
+	content := button + m.messageHeader(t, w-ansi.StringWidth(button))
+	x := -pad + ansi.StringWidth(button)
 	for _, r := range []*hitRect{&l.sessionActions, &l.headerProject, &l.contextStat, &l.gitStat, &l.summaryStat} {
 		if r.w > 0 {
 			r.x += x
@@ -46,7 +51,7 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	th := m.opts.Theme
 	const sep = "  "
 	summary := ""
-	if m.hasSummary() {
+	if m.summaryAvailable() {
 		summary = paint("", th.Text)
 		if w <= 3 {
 			m.lay.summaryStat = hitRect{w: w}

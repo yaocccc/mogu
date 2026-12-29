@@ -18,7 +18,7 @@ func (h *handle) sessionTitle() (string, bool) {
 	stable := min(h.routes.stableN, len(h.state.Items))
 	for i := range h.state.Items {
 		it := &h.state.Items[i]
-		if it.Role == "user" && strings.TrimSpace(it.Text) != "" {
+		if it.Role == "user" && !h.quiet.hidden(*it) && strings.TrimSpace(it.Text) != "" {
 			return defaultTitle(it.Text), i < stable
 		}
 	}

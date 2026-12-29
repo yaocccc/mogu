@@ -342,29 +342,28 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
-  it('indents only visible live and recent delegates before the row content', async () => {
+  it('shows only the parent with the most urgent child state and keeps ordinary forks flat', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
-    const env = await boot([])
+    const env = await boot()
     const w = await mountSidebar()
-    env.sock().event('sessions.live', { sessions: [
-      live('a', '/a', 'working', { logicalId: 'a', delegatedBy: 'root' }),
-      live('b', '', 'working', { logicalId: 'b', delegatedBy: 'root' }),
-    ] })
     await env.reply(Methods.SessionsList, { sessions: [
-      sum('/root', { logicalId: 'root' }),
-      sum('/a', { logicalId: 'a', delegatedBy: 'root' }),
-      sum('/idle', { logicalId: 'idle' }),
-      sum('/fork', { logicalId: 'fork', parentLogicalId: 'idle', name: 'Fork' }),
-      sum('/only', { delegatedBy: 'idle', name: 'Only' }),
-      sum('/nested', { parentLogicalId: 'fork', name: 'Nested' }),
-      sum('/orphan', { delegatedBy: 'missing' }),
+      sum('/root', { logicalId: 'root', name: 'Parent' }),
+      sum('/a', { logicalId: 'a', delegatedBy: 'root', name: 'Child' }),
+      sum('/fork', { logicalId: 'fork', parentLogicalId: 'root', name: 'Fork' }),
     ] })
-    const rows = w.findAll('[data-depth]')
-    expect(rows.map(row => row.get<HTMLElement>('.row-label').element.style.paddingLeft))
-      .toEqual(['', '16px', '16px', '', '16px', '', '', ''])
-    expect(rows.slice(4, 7).map(row => row.get('[data-testid="history-title"]').text()))
-      .toEqual(['Only', 'Fork', 'Nested'])
-    expect(w.text()).not.toMatch(/[├└]─|↳/)
+    const running = live('a', '/a', 'working', { logicalId: 'a', delegatedBy: 'root' })
+    const waiting = live('b', '', 'waiting', { logicalId: 'b', delegatedBy: 'root' })
+    env.sock().event('sessions.live', { sessions: [waiting, running] })
+    await flush()
+    const rows = () => w.findAll('.mg-sidebar-entry')
+    expect(rows().map(row => row.get('[data-testid="history-title"]').text())).toEqual(['Parent', 'Fork'])
+    expect(rows()[0].attributes('data-state')).toBe('waiting')
+    env.sock().event('sessions.live', { sessions: [running] })
+    await flush()
+    expect(rows()[0].attributes('data-state')).toBe('working')
+    env.sock().event('sessions.live', { sessions: [] })
+    await flush()
+    expect(w.find('[data-testid="row-status"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -382,16 +381,16 @@ describe('Sidebar component', () => {
     })
     await nextTick()
     const rows = w.findAll('[data-testid="active-row"]')
-    expect(rows.map(r => [r.get('[data-testid="active-title"]').text(), r.attributes('data-depth'), r.attributes('data-state')])).toEqual([
-      ['Child', '0', 'working'],
-      ['Root', '0', 'waiting'],
-      ['Fresh run', '0', 'working'],
+    expect(rows.map(r => [r.get('[data-testid="active-title"]').text(), r.attributes('data-state')])).toEqual([
+      ['Child', 'working'],
+      ['Root', 'waiting'],
+      ['Fresh run', 'working'],
     ])
     expect(rows[1].get('[data-testid="waiting-mark"]').attributes('title')).toBe('Waiting for an answer')
     expect(rows[0].find('[data-testid="active-spinner"]').exists()).toBe(true)
     const idle = w.get('[data-testid="history-row"]')
     expect(idle.get('[data-testid="history-title"]').text()).toBe('Idle')
-    expect(idle.attributes('data-depth')).toBe('0')
+    expect(idle.attributes('data-depth')).toBeUndefined()
     expect(idle.find('.mg-sweep').exists()).toBe(false)
     expect(idle.find('[data-testid="active-spinner"], [data-testid="waiting-mark"]').exists()).toBe(false)
     // Live work joins ACTIVE in the background, without a separate "Open" group.

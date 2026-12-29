@@ -57,6 +57,7 @@ func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 	h.routes.stableN, h.routes.partial = len(span.Items), false
 	h.routes.recordForkCursors(span)
+	h.restoreQuiet(span.Items)
 	h.routes.tail = span.History.Through
 	h.routeContext = span.RouteContext
 	h.state.Stats = span.Stats
@@ -384,7 +385,7 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 		count = data.MessageCount
 		// Only published, completely matched replies may retain an alias.
 		// Fork cursors and tool identities always belong to history.
-		for i := first; i < len(items); i++ {
+		for i := first; l.shown && i < len(items); i++ {
 			item := &items[i]
 			id := f.Items[i-first].ID
 			if _, reserved := l.native[id]; !reserved && item.Role == "assistant" && item.ToolID == "" && id != "" {
@@ -398,6 +399,14 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 		if p.through == "" || p.through != data.History.Through {
 			start += p.rows
 			continue
+		}
+		// Match verified user rows independently of missing live blocks.
+		for k := range items {
+			if v := &items[k]; v.Role == "user" && v.OperationID == "" {
+				if key := data.UserEchoes[v.ID]; key != "" {
+					v.OperationID = l.reportOperation(i, key)
+				}
+			}
 		}
 		end := f.MessageCount
 		if i+1 < len(l.parts) {
@@ -448,7 +457,7 @@ func (h *handle) reconcileLive(data session.ProjectedSpan, prefix, items []sessi
 	} else {
 		// The pending projection is not evidence that an ID was published.
 		r.live.reconcile(data, h.state.MessageCount, items)
-		l.reconcile(data, h.state.MessageCount, nil)
+		l.reconcile(data, h.state.MessageCount, items)
 	}
 }
 
@@ -515,6 +524,8 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	if !request && rich && live {
 		h.reconcileLive(data, items[:n], items[n:])
 	}
+	h.routes.recordForkCursors(data)
+	h.rememberQuiet(items[n:])
 	h.routes.stableN = len(items)
 	if !rich && !request && h.routes.live.frame == nil {
 		for _, item := range h.state.Items[n:] {
@@ -523,7 +534,6 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 			}
 		}
 	}
-	h.routes.recordForkCursors(data)
 	h.routes.tail = data.History.Through
 	if h.wholeRecordedRoute(h.nativeRef.Key) {
 		h.routeContext = data.RouteContext

@@ -34,6 +34,7 @@ func (b *binding) checkIdle(ctx context.Context) error {
 type readActivity struct {
 	serial, received   uint64
 	busy, steerBlocked bool
+	steering           []string // acknowledged operation IDs, never queue contents
 }
 
 func (b *binding) activityStamp(ctx context.Context) (uint64, error) {
@@ -41,6 +42,11 @@ func (b *binding) activityStamp(ctx context.Context) (uint64, error) {
 }
 
 func (b *binding) promptStamp(ctx context.Context, steer bool) (uint64, error) {
+	s, err := b.readActivity(ctx, steer)
+	return s.serial, err
+}
+
+func (b *binding) readActivity(ctx context.Context, steer bool) (readActivity, error) {
 	// Responses bypass the event queue. The pump may already be offering
 	// a sample computed before the last event preceding our RPC reply.
 	through := b.c.EnqueuedEvents()
@@ -52,15 +58,15 @@ func (b *binding) promptStamp(ctx context.Context, steer bool) (uint64, error) {
 			}
 			// A native run vetoes idle reads, but not intentional steering.
 			if !steer && stamp.busy || steer && stamp.steerBlocked {
-				return 0, driver.ErrBusy
+				return readActivity{}, driver.ErrBusy
 			}
-			return stamp.serial, nil
+			return stamp, nil
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return readActivity{}, ctx.Err()
 		case <-b.done:
-			return 0, driver.ErrClosed
+			return readActivity{}, driver.ErrClosed
 		case <-b.joined:
-			return 0, driver.ErrClosed
+			return readActivity{}, driver.ErrClosed
 		}
 	}
 }

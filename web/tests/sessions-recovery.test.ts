@@ -295,7 +295,7 @@ describe('routed operation recovery', () => {
     expect(store.tabByLogicalId('hidden-L')).toBeUndefined()
     const {threadRows,unsavedLive} = await import('@/features/sidebar/history')
     const {daemon} = await import('@/stores/daemon')
-    expect(unsavedLive(daemon.live,'/p')).toEqual([])
+    expect(unsavedLive(daemon.live)).toEqual([])
     expect(threadRows(daemon.live,daemon.live)).toEqual([])
     expect(threadRows(daemon.live,daemon.live,true)[0].summary.logicalId).toBe('hidden-L')
   })

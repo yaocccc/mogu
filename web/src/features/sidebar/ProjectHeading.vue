@@ -7,7 +7,7 @@ import { closeDrawer } from '@/stores/ui'
 import { ActionMenu, Icon, IconButton } from '@/ui'
 import { chooseProject, projectMenu } from './actions'
 
-defineProps<{ project?: Project; name: string; cwd: string; folded: boolean }>()
+defineProps<{ project?: Project; name: string; cwd: string; folded: boolean; waiting?: boolean }>()
 const emit = defineEmits<{ toggle: []; draft: [] }>()
 
 function openDraft(project: Project) {
@@ -28,6 +28,8 @@ function openDraft(project: Project) {
       :aria-expanded="!folded" :title="cwd" data-testid="project-toggle" @click="emit('toggle')">
       <Icon name="folder" :size="16" class="shrink-0 text-muted" />
       <bdi class="truncate">{{ name }}</bdi>
+      <span v-if="folded && waiting" class="size-2 shrink-0 rounded-full bg-warning" role="img"
+        :aria-label="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" />
     </button>
     <template v-if="project">
       <ActionMenu class="[&>button]:grid [&>button]:size-8 [&>button]:place-items-center max-md:[&>button]:size-10 pointer-coarse:[&>button]:opacity-100"

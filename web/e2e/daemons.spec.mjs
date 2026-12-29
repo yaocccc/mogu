@@ -378,6 +378,8 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   unlinkSync(gate)
   held = false
   await page.getByText('SLOW_DONE').waitFor({ timeout: 15000 })
+  // The final message can arrive before B has settled the slow turn.
+  await page.getByTestId('stop').waitFor({ state: 'detached', timeout: 15000 })
   await send(page, 'TO_B_FROM_A')
   await userMessage(page, 'TO_B_FROM_A').waitFor({ timeout: 10000 })
   assert.equal(await activeFile(page), fileB)

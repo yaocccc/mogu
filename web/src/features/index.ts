@@ -1,5 +1,6 @@
 import { registerBuiltin, type CommandContext } from '@/ext'
 import { Events, type Notify } from '@/protocol/types'
+import { liveSession } from '@/stores/daemon'
 import { onEvent } from '@/stores/connection'
 import { daemons, inWorkspace, openDaemonPanel, profileLabel, switchFromUI } from '@/stores/daemons'
 import { abort, activeTab, sessionAction, sessions, startDraft, tabBySession, tabTitle } from '@/stores/sessions'
@@ -40,8 +41,10 @@ function showNotice(v: Notify | null | undefined): void {
   const text = cleanText(localizedNotice(v, language.value))
   if (!text) return
   const tab = tabBySession(v.session)
-  const title = tab && tab.id !== activeTab.value?.id ? tabTitle(tab) : undefined
-  toast(noticeLevel(v.level), text, { title })
+  const level = noticeLevel(v.level)
+  const background = !tab || tab.id !== activeTab.value?.id
+  if (background && level === 'info' && (tab?.delegatedBy || liveSession(v.session)?.delegatedBy)) return
+  toast(level, text, { title: tab && background ? tabTitle(tab) : undefined })
 }
 
 function openSettings({ args }: CommandContext): void {

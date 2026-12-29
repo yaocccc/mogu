@@ -37,7 +37,7 @@ func TestSideEntriesOrder(t *testing.T) {
 	m.recent[0].ParentLogicalID = "c"
 	m.recent[1].Modified = 2
 	rows = check("c", "a", "b")
-	require.That(t, rows[1].sum.ParentLogicalID == "c" && !sessionLines(&m)[1].Delegated, rows[1])
+	require.That(t, rows[1].sum.ParentLogicalID == "c" && !sessionLines(&m)[1].Indented, rows[1])
 }
 
 func TestActiveProjectRows(t *testing.T) {

@@ -104,6 +104,7 @@ func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, sessionID str
 		}
 		// Retry only readback, never the creation RPC. Older servers may
 		// accept unknown fields and return the entire source history.
+		out := driver.ForkResult{Metadata: m, Turn: number}
 		err = driver.AwaitReadback(ctx, func() error {
 			dst, err := d.load(ctx, c, m.Key, req.CWD)
 			if err != nil {
@@ -115,9 +116,10 @@ func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, sessionID str
 			if !src.projection.MatchesFork(dst.projection, turn) {
 				return driver.ErrHistory
 			}
+			out.CopiedUsers = src.projection.CopiedUsers(dst.projection, req.TrackUsers)
 			return check()
 		})
-		return driver.ForkResult{Metadata: m, Turn: number}, err
+		return out, err
 	})
 	if err == nil {
 		return out, nil

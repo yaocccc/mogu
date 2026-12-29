@@ -372,6 +372,14 @@ func (s *Session) UserCursors(turn string) []string {
 	return nil
 }
 
+// DelegationTools lists only the native names granted to this writer.
+func (s *Session) DelegationTools() []string {
+	if b, ok := s.binding.(interface{ DelegationTools() []string }); ok {
+		return b.DelegationTools()
+	}
+	return nil
+}
+
 // ExecutionPolicy returns a copy of this generation's declaration.
 func (s *Session) ExecutionPolicy() driver.ExecutionPolicy { return s.policy }
 
@@ -728,12 +736,12 @@ func (s *Session) StopChecked(ctx context.Context, check func() (StopTarget, err
 
 // RecoverPendingInput is called by the owner under its stop fence, after
 // StopChecked succeeds and before another submission can be admitted.
-func (s *Session) RecoverPendingInput(ctx context.Context, turnSeq uint64) (string, error) {
+func (s *Session) RecoverPendingInput(ctx context.Context, turnSeq uint64, exclude map[string]bool) (string, error) {
 	if _, ok := s.binding.(driver.InputRecoverer); !ok {
 		return "", nil
 	}
 	return callCapability(s, func(b driver.InputRecoverer) (string, error) {
-		return b.RecoverPendingInput(ctx, turnSeq)
+		return b.RecoverPendingInput(ctx, turnSeq, exclude)
 	})
 }
 

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { activeTab, isDraft, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
+import { activeTab, isDraft, openSession, resubscribe, tabProjectCwd, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { projectName } from '@/stores/workspace'
+import { activeHosts, waitingSubtask } from '@/stores/active'
 import { daemon } from '@/stores/daemon'
 import { chatId, currentProfile, daemons, profileById, profileLabel } from '@/stores/daemons'
 import { toggleSidebar, ui } from '@/stores/ui'
@@ -28,7 +29,10 @@ const project = computed(() => tab.value && !isDraft(tab.value) ? projectName(ta
 const state = computed(() => meta.value?.readOnly ? t('Read-only', '只读') : '')
 
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))
-const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏'))
+const waiting = computed(() => !sidebarShown.value && (daemon.live.some(waitingSubtask)
+  || [...activeHosts.values()].some(host => host.status === 'online' && host.list?.rows.some(r => r.child?.status === 'waiting'))))
+const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏')
+  : waiting.value ? t('Show the sidebar · Subtask waiting for an answer', '显示侧栏 · 子任务等待应答') : t('Show the sidebar', '显示侧栏'))
 
 /**
  * The connection belongs to the viewed session's daemon. While a session of
@@ -84,12 +88,15 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       :icon="narrow ? 'menu' : 'sidebar'"
       :size="narrow ? 20 : 16" :stroke="narrow ? 2.4 : 1.8"
       class="pointer-events-auto flex shrink-0 items-center justify-center rounded-control hover:text-fg active:text-accent"
-      :class="narrow ? 'size-10 text-fg' : 'size-7 text-muted'"
+      :class="[narrow ? 'size-10 text-fg' : 'size-7 text-muted', waiting && 'relative after:absolute after:top-1 after:right-1 after:size-2 after:rounded-full after:bg-warning']"
       :title="sidebarLabel" :aria-label="sidebarLabel"
       :aria-pressed="sidebarShown"
       :data-testid="sidebarShown ? 'hide-sidebar' : 'show-sidebar'"
       @click="toggleSidebar"
     />
+    <IconButton v-if="showSession && tab?.delegatedBy" icon="back" :label="t('Back to parent session', '返回主会话')"
+      data-testid="back-to-parent" class="pointer-events-auto grid size-8 shrink-0 place-items-center rounded-control text-muted hover:bg-hover hover:text-fg max-md:size-10"
+      @click="openSession({ logicalId: tab.delegatedBy })" />
     <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1 md:-ml-2" :aria-label="title">
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>

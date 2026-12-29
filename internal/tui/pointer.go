@@ -104,9 +104,6 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return targetPointer(m.inspectorPointer(x, y))
 	}
 	if g := l.summary; m.summary != nil && g.contains(mx, y) {
-		if l.summaryPin.contains(mx, y) {
-			return pointerHand
-		}
 		_, _, ok := m.summary.popup.panel.controlAt(g, mx-g.x, y-g.y)
 		return targetPointer(ok)
 	}
@@ -115,7 +112,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerHand
 	case l.draftProject.contains(mx, y), l.draftWorktree.contains(mx, y),
 		l.sideToggle.contains(mx, y), l.sessionActions.contains(mx, y), l.contextStat.contains(mx, y),
-		l.gitStat.contains(mx, y), l.summaryStat.contains(mx, y):
+		l.gitStat.contains(mx, y), l.summaryStat.contains(mx, y), l.parentSession.contains(mx, y):
 		return pointerHand
 	case l.model.contains(mx, y) && !m.cur.meta().ReadOnly:
 		return pointerHand

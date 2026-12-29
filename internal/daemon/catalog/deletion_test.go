@@ -33,6 +33,22 @@ func TestArchivedDeletionInvalidatesPageOnlyOnMatchingMember(t *testing.T) {
 	require.That(t, err == nil && fresh.Generation == page.Generation+1 && fresh.Total == 1 && len(fresh.Rows) == 1 && fresh.Rows[0].ID == next.ID, fresh, err)
 }
 
+func TestDeleteQuietRows(t *testing.T) {
+	s := testStore(t, "")
+	ctx := t.Context()
+	m := native("ns", "one", "/project")
+	id := observe(t, s, "a", m).ID
+	other := observe(t, s, "a", native("ns", "other", "/project")).ID
+	for _, owner := range []string{id, other} {
+		require.NoError(t, s.RememberQuiet(ctx, owner, []string{"u", "tool"}))
+	}
+	require.NoError(t, s.RecordDeletion(ctx, id, m.Key))
+	for owner, want := range map[string]int{id: 0, other: 1} {
+		got, err := s.QuietRows(ctx, owner, []string{"u", "unknown"})
+		require.That(t, err == nil && len(got) == want && (want == 0 || got[0] == "u"), got, err)
+	}
+}
+
 func TestVisibleDeletionAdvancesListOnce(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t, "")

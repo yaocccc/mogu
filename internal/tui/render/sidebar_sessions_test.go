@@ -182,11 +182,11 @@ func TestSidebarSessionPrefix(t *testing.T) {
 	}
 }
 
-func TestSidebarDelegatePrefix(t *testing.T) {
+func TestSidebarChildInputAlignment(t *testing.T) {
 	theme := testTheme()
 	rows := []SessionRow{
-		{Name: "First", Delegated: true, Short: "π", Selected: true},
-		{Name: "Last", Delegated: true, Short: "中", Hovered: true, Status: "input"},
+		{Name: "First", Short: "π", Selected: true},
+		{Name: "Last", ChildInput: true, Short: "中", Hovered: true, Status: "input"},
 	}
 	for width := 1; width <= 28; width++ {
 		lines := compactSessionRows(rows, width, theme, 0)
@@ -195,7 +195,7 @@ func TestSidebarDelegatePrefix(t *testing.T) {
 			plain := ansi.Strip(line)
 			require.That(t, !strings.ContainsAny(plain, "↳├└─"), plain)
 			if width == 28 {
-				want := []string{"▎   π  First", "    中 Last"}[i]
+				want := []string{"▎ π  First", "  中 Last"}[i]
 				require.That(t, strings.HasPrefix(plain, want), plain)
 			}
 		}

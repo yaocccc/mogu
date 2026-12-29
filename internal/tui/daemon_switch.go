@@ -54,6 +54,7 @@ type daemonScope struct {
 	recentPages               recentPager
 	groupPages                map[string]*recentPager
 	running                   []proto.SessionInfo
+	parents                   map[string]proto.SessionSummary // indexed rows for parents of live work
 	hidden                    map[string]bool
 	dirs                      []string
 	skew                      time.Duration

@@ -8,6 +8,8 @@ export interface Staged extends Partial<Pick<SessionNewParams, typeof stagedFiel
 
 /** A saved session input. The New session draft is memory-only. */
 export interface SavedDraft {
+  /** For local draft cleanup only, never session addressing or authorization. */
+  delegatedBy?: string
   owner?: string
   receipt?: OperationStatus
   draft: string
@@ -18,7 +20,7 @@ export interface SavedDraft {
 
 /** Per daemon: persisted session inputs and open logical tabs. */
 export interface SavedViews {
-  logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
+  logicalTabs?: { logicalId: string; cwd: string; file?: string; delegatedBy?: string }[]
   viewed?: string
   v: 3
   drafts: Record<string, SavedDraft>
@@ -50,6 +52,7 @@ function draftOf(raw: unknown, allOwners: boolean, keepEmpty = false): SavedDraf
   if (!keepEmpty && !draft.trim() && !staged && !receipt) return
   return {
     draft,
+    delegatedBy: str(o.delegatedBy) || undefined,
     ...(handoff ? { handoff } : {}),
     staged, receipt, owner: include ? str(o.owner) || undefined : undefined, at: typeof o.at === 'number' ? o.at : 0,
   }
@@ -79,7 +82,7 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
       .flatMap(rawTab => {
         const x = obj(rawTab)
         return x && typeof x.logicalId === 'string' && x.logicalId && typeof x.cwd === 'string'
-          ? [{ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) }] : []
+          ? [{ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file), delegatedBy: str(x.delegatedBy) }] : []
       })
       .slice(0, MAX_SAVED_DRAFTS) : [],
     viewed: str(o.viewed),
@@ -93,25 +96,34 @@ export function newestDrafts(map: Record<string, SavedDraft>): Record<string, Sa
   return Object.fromEntries(entries.sort(([, a], [, b]) => b.at - a.at).slice(0, MAX_SAVED_DRAFTS))
 }
 
-type DraftSource = Pick<SavedDraft, 'draft' | 'staged' | 'receipt' | 'handoff'> & { pending: string; pendingHandoff?: boolean }
+type DraftSource = Pick<SavedDraft, 'draft' | 'delegatedBy' | 'staged' | 'receipt' | 'handoff'> & { pending: string; pendingHandoff?: boolean }
 
 export function hasDraft(data: SavedDraft) {
   return !!(data.draft.trim() || data.staged || data.receipt)
+}
+
+export function delegatedDraftId(key: string, draft: SavedDraft, parent: string) {
+  if (draft.delegatedBy === parent && !draft.receipt && key.startsWith('logical:')) return key.slice('logical:'.length)
 }
 
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
 // Apply only edits since this page's own last save. A page may still show an
 // old draft after another page has cleared it, or have never loaded it at all.
-function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts'], stored: SavedViews['drafts']) {
-  for (const key of new Set([...Object.keys(previous), ...Object.keys(local)])) {
+function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts'], stored: SavedViews['drafts'], removed?: ReadonlySet<string>) {
+  for (const key of new Set([...Object.keys(previous), ...Object.keys(local), ...(removed ?? [])])) {
     const before = previous[key], next = local[key], current = stored[key]
+    // A different page may have attached a pending receipt since our last save.
+    if (removed?.has(key) && !next?.receipt) {
+      if (!current?.receipt) delete stored[key]
+      continue
+    }
     if (before === next) continue
     const text = next?.draft ?? ''
     const edited = text !== (before?.draft ?? '')
     const handoffChanged = (before?.handoff ?? false) !== (next?.handoff ?? false)
     const optionsChanged = !same(before?.staged, next?.staged) || !same(before?.receipt, next?.receipt)
-    if (!edited && !handoffChanged && !optionsChanged) continue
+    if (!edited && !handoffChanged && !optionsChanged && next?.delegatedBy === before?.delegatedBy) continue
     // A stale clear must not discard newer text, and draft text and handoff
     // metadata must come from the same winning copy.
     const replace = edited ? (!!text || current?.draft === before?.draft) : (handoffChanged && !!text && current?.draft === before?.draft)
@@ -121,6 +133,7 @@ function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts']
     const data: SavedDraft = {
       ...(optionsChanged && !otherPending ? next : current ?? { owner: next?.owner }),
       draft,
+      delegatedBy: next?.delegatedBy || current?.delegatedBy,
       at: Math.max(next?.at ?? 0, current?.at ?? 0),
     }
     if (draft.trim() && source?.handoff) data.handoff = true
@@ -133,12 +146,14 @@ function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts']
 
 /** Preserve other pages' edits only on disk. Never hydrate their private
  * choices and receipts into this page or use them as its edit baseline. */
-export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, raw: unknown, removed?: ReadonlySet<string>): SavedViews {
+export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, raw: unknown, removed?: Set<string>, parent?: string): SavedViews {
   const stored = readViews(raw, true)
   if (!stored) return local
   // A confirmed permanent deletion also removes drafts this page never saw.
-  if (removed) for (const key of removed) delete stored.drafts[key]
-  const drafts = mergeDrafts(previous?.drafts ?? {}, local.drafts, stored.drafts)
+  if (parent && removed) for (const [key, draft] of Object.entries(stored.drafts)) {
+    if (!local.drafts[key] && delegatedDraftId(key, draft, parent)) removed.add(key)
+  }
+  const drafts = mergeDrafts(previous?.drafts ?? {}, local.drafts, stored.drafts, removed)
   const tabs = new Map(local.logicalTabs?.map(tab => [tab.logicalId, tab]))
   for (const tab of stored.logicalTabs ?? []) {
     if (drafts[identity(tab)]?.receipt && !tabs.has(tab.logicalId)) tabs.set(tab.logicalId, tab)
@@ -153,8 +168,9 @@ function textOf(tab: DraftSource): string {
 export function projectSavedDraft(tab: DraftSource, owner: SavedDraft['owner'], previous?: SavedDraft): SavedDraft {
   const draft = textOf(tab), staged = stagedOf(tab.staged), receipt = tab.receipt && !terminal(tab.receipt) ? tab.receipt : undefined
   const handoff = (tab.pendingHandoff || tab.handoff) && draft.trim() ? true : undefined
-  if (previous && previous.draft === draft && previous.handoff === handoff && same(previous.staged, staged)) {
+  const delegatedBy = tab.delegatedBy || previous?.delegatedBy
+  if (previous && previous.delegatedBy === delegatedBy && previous.draft === draft && previous.handoff === handoff && same(previous.staged, staged)) {
     return same(previous.receipt, receipt) ? previous : { ...previous, receipt, owner }
   }
-  return { draft, ...(handoff ? { handoff } : {}), staged, receipt, owner, at: Date.now() }
+  return { draft, delegatedBy, ...(handoff ? { handoff } : {}), staged, receipt, owner, at: Date.now() }
 }

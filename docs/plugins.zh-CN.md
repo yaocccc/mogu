@@ -8,15 +8,14 @@
 
 ## 示例插件
 
-仓库在 `examples/plugins/` 下提供 6 个相互独立的示例，可按需任选启用：
+仓库在 `examples/plugins/` 下提供 5 个相互独立的示例，可按需任选启用：
 
 | 示例 | 命令 | 作用 |
 | --- | --- | --- |
 | [`todo.lua`](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 侧栏中的 daemon 级待办清单（见[共享待办 Todo](#共享待办-todo)）。 |
 | [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/devFlow.handoff [下一步]` | 评审改动、排障与交接的编码提示词模板（因内置 `/handoff` 优先，请使用全名 `/devFlow.handoff`）。 |
 | [`context.lua`](../examples/plugins/context.lua) | [`/context`](#命令面板与快照)（绑定 `header.ctx_stat`） | 运行中或冷会话（Pi、Codex 与 Antigravity CLI）的只读上下文分析 Modal。 |
-| [`worker.lua`](../examples/plugins/worker.lua) | — | 声明式 Pi Worker 批次卡片、按需任务 Inspector、会话摘要与用量投影（见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)）。 |
-| [`updatePlan.lua`](../examples/plugins/updatePlan.lua) | — | 声明式 Pi `update_plan` 只读任务清单会话摘要（见[摘要来源](tool-views.zh-CN.md#优先级与摘要来源)）。 |
+| [`worker.lua`](../examples/plugins/worker.lua) | — | 声明式 Pi Worker 批次卡片、按需任务 Inspector 与用量投影（见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)）。 |
 | [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | — | 通过 `mogu.http.post` 发送后台 Telegram 通知（见[通知](notifications.zh-CN.md)）。 |
 
 示例命令不会替你向模型发送消息。
@@ -113,11 +112,11 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 
 ## 会话摘要
 
-只要有插件注册了摘要，TUI（`` 或 `/summary`）和 Web 就会在会话标题栏最右侧显示摘要图标，草稿页也不例外。面板默认不固定且各区块展开，仅在打开时拉取和刷新，每个区块可独立折叠。悬停（触屏轻点）可固定或取消固定：点外部只收起未固定面板，标题栏图标可隐藏并重开已固定面板而不取消固定，按 `Esc` 不关闭。各会话的固定与折叠状态仅存在内存中。TUI 中可用 `Alt+PgUp` / `Alt+PgDown` 翻阅长摘要。
+只要有插件注册了摘要，Web 和 TUI 就会在会话标题栏最右侧显示摘要按钮，草稿页也不例外。内置的[子任务](guide.zh-CN.md#子会话)区块与插件共用这个面板，无需安装插件。点击摘要按钮打开面板，再次点击才会关闭。点击其他地方或按 `Esc` 不会关闭面板。各区块默认展开，可独立折叠。每个会话的面板开关和区块折叠状态只保存在内存中。仅在面板打开时拉取和刷新插件摘要。在 TUI 中也可用 `/summary` 打开面板，用 `Alt+PgUp` / `Alt+PgDown` 翻页。
 
 在 `onLoad` 中最多调用 8 次 `mogu.summary.register(name, spec)`（名称唯一、单行 `title` ≤128 字节），并从 Lua `render(ctx)` 和声明式 `source` 中**二选一**。可选 `emptyText`（非空白单行 ≤128 字节）在无数据时保留占位；`countRows = true` 显示列表总行数（含省略行，空时显示 `0`）。
 
-- **声明式 `source` 与 [`updatePlan.lua`](../examples/plugins/updatePlan.lua)。** 在 Go 中直接对最新匹配的工具调用求值，原始工具数据不经过 Lua（`"toolViews": false` 会禁用它，见[摘要来源](tool-views.zh-CN.md#优先级与摘要来源)）。`updatePlan.lua` 将 Pi `update_plan` 映射为 `PLAN` 清单（`✓`、`[loading]`、`☐`，无数据时显示 `Empty`）。仅当列表每一行都只有正文与上述三种精确标记、无操作且无嵌套块时，客户端才渲染为只读清单，并只对未截断的单清单摘要卡片显示完成进度。
+- **声明式 `source`。** 在 Go 中直接对最新匹配的工具调用求值，原始工具数据不经过 Lua（`"toolViews": false` 会禁用它，见[摘要来源](tool-views.zh-CN.md#优先级与摘要来源)）。仅当每一行都只有正文和 `✓`、`[loading]`、`☐` 三种标记之一，且无操作或嵌套块时，客户端才将列表渲染为只读清单。只有未截断且仅含一份清单的卡片才会显示完成进度。
 - **Lua `render(ctx)` 示例（`turns.lua`）。** `render(ctx)` 接收 `ctx.logicalId` 和 `ctx.session`（同 `{ snapshot = "session" }` 统计），可读状态但不能保存状态或绑定点击；返回 `{}`、报错或超限时略过该卡片：
 
 ```lua

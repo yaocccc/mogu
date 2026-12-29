@@ -171,8 +171,8 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 # Ordered mapping from non-test Go/plugin paths to affected browser E2E specs.
 GO_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("examples/plugins/context.lua",), ("e2e/context.spec.mjs",)),
-    (("examples/plugins/worker.lua",), ("e2e/worker.spec.mjs", "e2e/journey.spec.mjs")),
-    (("examples/plugins/updatePlan.lua",), ("e2e/tools.spec.mjs", "e2e/plugin-actions.spec.mjs")),
+    (("examples/plugins/worker.lua",), ("e2e/worker.spec.mjs", "e2e/journey.spec.mjs", "e2e/tools.spec.mjs", "e2e/summary.spec.mjs")),
+    (("internal/daemon/testdata/updatePlan.lua",), ("e2e/summary.spec.mjs",)),
     (("examples/plugins/",), ("e2e/plugin-actions.spec.mjs",)),
     (("internal/daemon/worktrees.go",), ("e2e/worktrees.spec.mjs",)),
     (("internal/daemon/fs_preview",), ("e2e/file-preview.spec.mjs",)),

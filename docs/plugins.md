@@ -8,15 +8,14 @@ Built-in plan quota is separate from Lua plugins; manage it under [Plan usage an
 
 ## Shipped examples
 
-The repository ships six independent examples under `examples/plugins/`; install and enable any subset:
+The repository ships five independent examples under `examples/plugins/`; install and enable any subset:
 
 | Example | Commands | What it does |
 | --- | --- | --- |
 | [`todo.lua`](../examples/plugins/todo.lua) | `/todo <text>`, `/todo_clear [done]` | Shared daemon-wide checklist on the sidebar ([Shared Todo list](#shared-todo-list)). |
 | [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [focus]`, `/debug <log>`, `/devFlow.handoff [next]` | Coding prompt templates for reviewing changes, debugging, and handoff notes (use qualified `/devFlow.handoff` because built-in `/handoff` takes precedence). |
 | [`context.lua`](../examples/plugins/context.lua) | [`/context`](#command-panels-and-snapshots) (bound to `header.ctx_stat`) | Read-only context breakdown modal for live or cold Pi, Codex, and Antigravity CLI sessions. |
-| [`worker.lua`](../examples/plugins/worker.lua) | — | Declarative Pi Worker batch card, on-demand task inspector, session summary, and usage projection ([Pi Worker setup](tool-views.md#pi-worker-setup)). |
-| [`updatePlan.lua`](../examples/plugins/updatePlan.lua) | — | Declarative Pi `update_plan` read-only checklist in the session summary ([Summary sources](tool-views.md#priority-and-summary-sources)). |
+| [`worker.lua`](../examples/plugins/worker.lua) | — | Declarative Pi Worker batch card, on-demand task inspector, and usage projection ([Pi Worker setup](tool-views.md#pi-worker-setup)). |
 | [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | — | Background Telegram notifications via `mogu.http.post` ([Notifications](notifications.md)). |
 
 Example commands never send messages to a model for you.
@@ -113,11 +112,11 @@ Only `mogu.command` can opt into a snapshot via a third options table (never eve
 
 ## Session summaries
 
-When any plugin registers a summary, TUI (`` or `/summary`) and Web show a summary icon at the far right of the session title bar, even on drafts. The panel opens unpinned with all sections expanded, fetches and refreshes only while open, and lets you collapse each section independently. Hover (or tap on touchscreens) to pin or unpin: clicking outside hides only an unpinned panel, the title-bar icon still toggles a pinned panel without unpinning, and `Esc` does not close it. Per-session pin and fold states live in memory only. In TUI, page long summaries with `Alt+PgUp` / `Alt+PgDown`.
+When a plugin registers a summary, Web and TUI show a summary button at the far right of the session title bar, even on drafts. The built-in [Subtasks](guide.md#subagents) section uses the same panel without a plugin. Click the button to open the panel and click it again to close it. Clicking elsewhere or pressing `Esc` leaves it open. Sections start expanded and fold independently. Each session’s open and folded states are kept in memory only. Plugin summaries are fetched and refreshed only while the panel is open. In the TUI, you can also open it with `/summary` and page through it with `Alt+PgUp` / `Alt+PgDown`.
 
 In `onLoad`, call `mogu.summary.register(name, spec)` up to 8 times with unique names and a single-line `title` (≤128 bytes), supplying **either** a Lua `render(ctx)` function **or** a declarative `source`. Optional `emptyText` (nonblank single line ≤128 bytes) keeps an empty section visible; `countRows = true` shows the list row total (including omitted rows, or `0` when empty).
 
-- **Declarative `source` and [`updatePlan.lua`](../examples/plugins/updatePlan.lua).** Evaluates the latest matching tool call in Go without sending raw tool data to Lua (disabled by `"toolViews": false`; see [Summary sources](tool-views.md#priority-and-summary-sources)). `updatePlan.lua` maps Pi `update_plan` into a `PLAN` checklist (`✓`, `[loading]`, `☐`, or `Empty`). Clients render a list as a read-only checklist only when every row has just text and one of those exact markers with no actions or nested blocks, showing completion progress only on an untruncated single-checklist card.
+- **Declarative `source`.** Go evaluates the latest matching tool call without sending raw tool data to Lua (disabled by `"toolViews": false`; see [Summary sources](tool-views.md#priority-and-summary-sources)). Clients render a read-only checklist when each row contains only text and one of the exact markers `✓`, `[loading]`, or `☐`, with no actions or nested blocks. Only an untruncated card containing a single checklist shows completion progress.
 - **Lua `render(ctx)` example (`turns.lua`).** `render(ctx)` receives `ctx.logicalId` and `ctx.session` (the `{ snapshot = "session" }` stats), can read state but cannot save state or bind clicks; returning `{}` or hitting an error/budget omits the card:
 
 ```lua

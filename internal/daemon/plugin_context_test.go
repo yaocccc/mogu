@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -585,6 +586,13 @@ func TestPluginOpenContextLimits(t *testing.T) {
 	}
 	h.routes.stableN = len(h.snapshot.Items)
 	raw := read(plugin.SnapshotContext, "", nil)
+
+	// Check escaping and size limits, not scheduler latency under -race.
+	// TestBoundedCallbacksAndErrors and TestPluginPanelContextReadings use real deadlines.
+	synctest.Test(t, func(t *testing.T) { checkContextLimits(t, raw, defs) })
+}
+
+func checkContextLimits(t *testing.T, raw json.RawMessage, defs []driver.ContextTool) {
 	dir := t.TempDir()
 	script, err := os.ReadFile("../../examples/plugins/context.lua")
 	require.NoError(t, err)

@@ -14,7 +14,7 @@ var ErrListChanged = errors.New("logical list changed")
 var ErrListCursor = errors.New("invalid list cursor")
 
 // ListByIDs resolves restored tabs without enumerating unrelated histories.
-// Match the visibility rules of the ordinary non-hidden session list.
+// Explicit lookup also resolves children opened from their parent's summary.
 func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -77,6 +77,7 @@ type ListPage struct {
 
 // ListFilter binds SQL membership and the cursor to the same directory scope.
 type ListFilter struct {
+	DelegatedBy  string
 	ByLastUser   bool // Order by confirmed submit dispatch instead of session activity.
 	hidden       bool
 	cwd, project string
@@ -107,6 +108,9 @@ func NewListFilter(cwd, project string, hidden bool) (ListFilter, error) {
 }
 
 func (f ListFilter) Scope() string {
+	if f.DelegatedBy != "" {
+		return "children:" + f.DelegatedBy
+	}
 	if f.project != "" {
 		return fmt.Sprintf("%t:project:%q", f.hidden, f.project)
 	}

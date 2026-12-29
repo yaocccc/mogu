@@ -1,4 +1,4 @@
--- Display Pi's existing update_plan calls. Install as plugins/updatePlan.lua.
+-- Test-only checklist source shared by daemon and browser tests.
 -- arguments: {"steps":[{"goal":"Review changes","status":"in_progress"}]}
 -- details:   {"plan":[{"goal":"Review changes","status":"completed"}]}
 return {

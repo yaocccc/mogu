@@ -8,7 +8,7 @@ import (
 // turnUsers is presentation state for one writer's current turn. History
 // can precede an ACK, even after the root operation has settled.
 type turnUsers struct {
-	initial     string // consumed once by a correlated unkeyed start
+	initial     string // primary operation awaiting a native turn ID
 	base        int    // stable prefix before dispatch
 	turn        string
 	ops         []string
@@ -30,7 +30,7 @@ func (u *turnUsers) dispatch(w driver.TurnUserProvider, op catalog.Operation, st
 	}
 }
 
-func (u *turnUsers) refresh(w driver.TurnUserProvider, turn string, stable bool) {
+func (u *turnUsers) refresh(w driver.TurnUserProvider, turn string, stable bool) (added []string) {
 	if turn == "" || turn != u.turn {
 		return
 	}
@@ -53,7 +53,23 @@ func (u *turnUsers) refresh(w driver.TurnUserProvider, turn string, stable bool)
 		}
 		next[id] = u.ops[i]
 	}
+	added = ids[len(u.byID):]
 	u.byID = next
+	return
+}
+
+func (h *handle) refreshTurnUsers(turn string, stable bool) {
+	u := &h.routes.users
+	// A restart may precede the terminal history read. Save native cursors
+	// as soon as both the receipt and the ordered user slots are known.
+	var ids []string
+	for _, id := range u.refresh(h.routes.writer, turn, stable) {
+		if h.quiet.reports[u.byID[id]] {
+			h.quiet.mark(id)
+			ids = append(ids, quietUser(id))
+		}
+	}
+	h.storeQuiet(ids)
 }
 
 func (h *handle) acceptTurnUser(op catalog.Operation, turn string) {
@@ -66,7 +82,7 @@ func (h *handle) acceptTurnUser(op catalog.Operation, turn string) {
 		return
 	}
 	u.ops = append(u.ops, op.ID)
-	u.refresh(r.writer, turn, false)
+	h.refreshTurnUsers(turn, false)
 	// replayDisplay handles provisional rows. An earlier history read
 	// may already have replaced them, requiring a metadata-only patch.
 	for i := u.base; i < r.stableN; i++ {

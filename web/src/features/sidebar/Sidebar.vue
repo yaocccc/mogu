@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { availability } from './list'
-import { useSidebarHistory, type HistoryPages } from './sidebarHistory'
-import type { Project } from '@/protocol/types'
+import { useOffPageParents, useSidebarHistory, type HistoryPages } from './sidebarHistory'
+import type { Project, SessionInfo } from '@/protocol/types'
 import HistoryPager from './HistoryPager.vue'
 import { useClock } from '@/ui/timing'
 import { computed, ref, watch } from 'vue'
 import { usePref } from '@/stores/prefs'
-import { activeHosts, activity, workKey, workStatus } from '@/stores/active'
+import { activeHosts, activity, childWork, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
-import { backendIdentityOf, backendTooltipOf, daemon, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
+import { backendIdentityOf, backendTooltipOf, daemon, liveByLogicalId, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
 import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName } from '@/stores/workspace'
@@ -30,7 +30,7 @@ import ProjectHeading from './ProjectHeading.vue'
 import SessionRows, { type SessionRow } from './SessionRows.vue'
 import { previewRows, projectDir, projectSessions } from './projection'
 import { deletionPending, openProjectForm, openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, visibleBars, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleBars, type HistoryRow, type RowState } from './history'
 
 const groupBy = usePref<'status' | 'project'>('sidebar.groupBy', 'status', v => v === 'status' || v === 'project')
 const openProjectKeys = usePref<string[]>('sidebar.openProjects', [], v =>
@@ -62,9 +62,9 @@ const { all, projects: registered, scoped, history, pageFor, collapse, loadMore 
   expandedHistory.value.clear()
   if (recentLists.value[0]) recentLists.value[0].scrollTop = 0
 })
-const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
+const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden || s.delegatedBy).map(s => s.logicalId || s.session)))
 const tabFile = (x: Tab) => x.snapshot?.meta?.file || x.file
-const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta?.hidden
+const visible = (tab: Tab) => !tab.delegatedBy && !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta?.hidden
   && !deletionPending({ logicalId: tab.logicalId, file: tabFile(tab), session: tab.session })
 const now = useClock(30_000)
 
@@ -75,13 +75,13 @@ const rows = computed(() => {
   const active = live ? live
     .filter(s => {
       const page = pageFor(s)
-      return (page.next.value || page.waiting.value) && !s.hidden && savedLive(s) && stateOf(s.status)
+      return (page.next.value || page.waiting.value) && !s.hidden && !s.delegatedBy && savedLive(s) && stateOf(s.status)
     })
     .map(s => ({ ...s, name: liveTitle(s) }))
     .filter(s => !pageFor(s).waiting.value || knownSummaryTitle(s)) : []
-  return threadRows([...history.value, ...active], live)
+  return threadRows([...history.value, ...active].filter(s => !s.delegatedBy), live)
 })
-const fresh = computed(() => browsing.value.live.filter(s => !s.hidden && !savedLive(s) && s.session))
+const fresh = computed(() => unsavedLive(browsing.value.live))
 const views = computed(() => sessions.tabs.filter(tab => !isDraft(tab) && visible(tab)))
 const entries = computed(() =>
   mergeRecents(
@@ -149,6 +149,24 @@ function rowBrand(info: typeof daemon.info, backendId: string) {
   return { logo, brandTooltip: logo ? backendTooltipOf(backendId, identity) : '' }
 }
 
+const children = computed(() => childWork(daemon.live))
+const missingParents = computed(() => {
+  const ids = new Set(children.value.keys())
+  if (!pinned.value) for (const row of rows.value) ids.delete(row.summary.logicalId || '')
+  for (const tab of views.value) ids.delete(tab.logicalId || '')
+  return [...ids].filter(id => (!hiddenIds.value.has(id) || children.value.get(id)?.status === 'waiting')
+    && !deletionPending({ logicalId: id, file: '' }))
+})
+const parents = useOffPageParents(missingParents)
+
+function projected(state: RowState, child?: SessionInfo, open = () => { cancelChatSwitch(); if (child) openSession(child) }) {
+  const waiting = child?.status === 'waiting'
+  return {
+    state: waiting ? 'waiting' as const : state || stateOf(workStatus(child)),
+    openWaiting: waiting ? open : undefined,
+  }
+}
+
 const liveOrder = computed(() => new Map(browsing.value.live.map((s, i) => [s.session, i])))
 const recentShown = computed(() => entries.value.map(({ key, tab: id, row, live }) => {
   const tab = id ? getTab(id) : undefined
@@ -167,12 +185,13 @@ const recentShown = computed(() => entries.value.map(({ key, tab: id, row, live 
     else if (row) openSession({ ...row.summary, session: same ? row.session || undefined : undefined })
     else if (live && same) openSession(live)
   })
+  const child = !pinned.value && info?.logicalId ? children.value.get(info.logicalId) : undefined
   const session = live?.session || row?.session
   return {
-    key, tabId: id, logicalId: info?.logicalId, delegatedBy: info?.delegatedBy, file: info?.file, session,
-    liveIndex: session ? liveOrder.value.get(session) : undefined,
+    key, tabId: id, logicalId: info?.logicalId, file: info?.file, session,
+    liveIndex: liveOrder.value.get(session || child?.session || ''),
     projectCwd, cwd: info?.cwd || '', project: projectName(projectCwd, browsing.value.projects),
-    state, title, hint, logo, brandTooltip, open, menu: entryMenu(tab, row, title),
+    ...projected(state, child), title, hint, logo, brandTooltip, open, menu: entryMenu(tab, row, title),
     at: activity(info), saved: !!row, availability: availability(info?.availability),
     current: !!tab && tab.id === sessions.activeId, unread: false, host: '',
   }
@@ -208,7 +227,7 @@ const runtimeViews = computed(() => {
   const tabs = views.value
   const labels = new Map<string, string>()
   for (const [id, feed] of activeHosts) {
-    if (!(id === front ? tabs.length : feed.list?.rows.length)) continue
+    if (!(id === front ? tabs.length || missingParents.value.length : feed.list?.rows.length)) continue
     const profile = profileById(id)
     const info = id === front ? daemon.info : feed.list?.info
     const label = oneLine(profile?.name) || oneLine(info?.hostname) || oneLine(profile?.hostname)
@@ -223,23 +242,40 @@ const runtimeViews = computed(() => {
   const local = tabs.map(tab => {
     const session = tab.session || tab.summary?.session || ''
     const current = tab.id === sessions.activeId
-    const state = tabState(tab)
+    const child = children.value.get(tab.logicalId || '')
+    const status = projected(tabState(tab), child)
     const cwd = tabCwd(tab)
     const projectCwd = tabProjectCwd(tab)
     // A restored tab initially knows only its cwd, which may be a checkout.
     const pendingOwner = tab.phase === 'opening' && !tab.sessionProjectCwd && projectCwd === cwd
     const { logo, brandTooltip } = rowBrand(daemon.info, tabBackend(tab))
     return {
-      key: tab.id, current, state, unread: tab.unread && !current && !state,
+      key: tab.id, current, ...status, unread: tab.unread && !current && !status.state,
       hostId: front, session, logicalId: tab.logicalId, at: tabTime(tab), projectCwd,
-      delegatedBy: tab.snapshot?.meta?.delegatedBy || tab.summary?.delegatedBy || tabLive(tab)?.delegatedBy,
-      liveIndex: localOrder.get(session),
+      liveIndex: localOrder.get(session || child?.session || ''),
       file: tabFile(tab), cwd, project: pendingOwner ? '' : projectName(projectCwd), title: viewTitle(tab), host: hostName(front),
       lastViewed: false,
       logo, brandTooltip,
       open: () => { cancelChatSwitch(); activate(tab.id) },
     }
   })
+  for (const logicalId of missingParents.value) {
+    const child = children.value.get(logicalId)!
+    const live = liveByLogicalId(logicalId)
+    const parent = live?.hidden ? undefined : parents.get(logicalId) ?? live
+    const status = projected(stateOf(workStatus(live)), child)
+    const answer = !parent && status.openWaiting
+    const cwd = parent?.cwd || ''
+    const projectCwd = parent?.projectCwd || cwd
+    local.push({
+      key: 'parent:' + logicalId, logicalId, hostId: front, host: hostName(front), session: live?.session || '',
+      current: false, lastViewed: false, unread: false, at: activity(parent), file: parent?.file || '',
+      cwd, projectCwd, project: projectName(projectCwd), liveIndex: localOrder.get(child.session),
+      ...status, ...rowBrand(daemon.info, ownerBackendOf(parent)),
+      title: parent ? summaryTitle(parent) : answer ? t('Subtask waiting', '子任务待应答') : t('Untitled session', '未命名会话'),
+      open: answer || (() => { cancelChatSwitch(); openSession({ ...parent, logicalId, session: live?.session }) }),
+    })
+  }
   if (!activeHosts.has(front)) return local
   const rows: typeof local = []
   for (const [id, feed] of activeHosts) {
@@ -251,16 +287,23 @@ const runtimeViews = computed(() => {
     if (!list) continue
     const host = hostName(id)
     for (const item of list.rows) {
-      const state = feed.status === 'online' ? stateOf(item.status) : ''
+      if (item.delegatedBy) continue
+      const online = feed.status === 'online'
+      const status = projected(online ? stateOf(item.status) : '', online ? item.child : undefined, () => {
+        const target = list.rows.find(row => row.session === item.child?.session)
+        if (target) void switchTo(id, target).catch(() => {})
+      })
+      const answer = !item.session && !item.title && status.openWaiting
       const { logo, brandTooltip } = rowBrand(list.info, ownerBackendOf(item.live) || ownerBackendOf({ source: item.source }))
       rows.push({
-        key: id + ':' + workKey(item), current: false, state, unread: item.unread && !state,
+        key: id + ':' + workKey(item), current: false, ...status, unread: item.unread && !status.state,
         hostId: id, session: item.session, logicalId: item.logicalId, at: item.at || 0, projectCwd: item.projectCwd || item.cwd,
-        delegatedBy: item.live?.delegatedBy, file: item.file, cwd: item.cwd, project: projectName(item.projectCwd || item.cwd, list.projects), host,
-        title: (!state && id === daemons.current && historyTitles.value.get(item.logicalId || item.file))
-          || oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
+        file: item.file, cwd: item.cwd, project: projectName(item.projectCwd || item.cwd, list.projects), host,
+        title: answer ? t('Subtask waiting', '子任务待应答')
+          : ((!item.title || !status.state) && id === daemons.current && historyTitles.value.get(item.logicalId || item.file))
+            || oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
         logo, brandTooltip,
-        open: () => { void switchTo(id, item).catch(() => {}) },
+        open: answer || (() => { void switchTo(id, item).catch(() => {}) }),
         lastViewed: list.viewed === workKey(item), liveIndex: undefined,
       })
     }
@@ -279,16 +322,14 @@ const projection = computed(() => projectSessions(runtimeViews.value, recentShow
   groupBy.value === 'project' || expanded.value ? Infinity : recentPreview, isRegistered))
 
 function displayRows(rows: typeof projection.value.idle): SessionRow[] {
-  // Project grouping can split a family after the host-level join.
-  const visible = new Set(rows)
-  return rows.map(({ active, recent, owner }) => {
+  return rows.map(({ active, recent }) => {
     const source = active ?? recent!
     // A parked host must never inherit another daemon's actions.
     const tab = !recent && active?.hostId === daemons.current && !pinned.value ? getTab(active.key) : undefined
     return {
       ...source, key: recent?.key ?? 'active:' + active!.key,
       project: active?.project || recent?.project || '',
-      depth: owner && visible.has(owner) ? 1 : 0, saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
+      saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
       hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
       menu: recent?.menu ?? (tab ? entryMenu(tab, null, source.title) : []), attached: !!active,
     }
@@ -337,6 +378,7 @@ const projects = computed(() => {
   return ordered
 })
 const projectsFolded = ref(false)
+const hasWaiting = (rows: SessionRow[]) => rows.some(row => row.state === 'waiting')
 
 rememberSidebarShape(() => working.value.length)
 const activePlaceholders = computed(() => daemon.loadingLive ? Math.max(0, cachedActiveRows() - working.value.length) : 0)
@@ -401,6 +443,8 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
             :hide-chevron="groupBy === 'status'"
             @toggle="groupBy === 'project' ? projectsFolded = !projectsFolded : fold(section)"
           >
+            <span v-if="(groupBy === 'project' ? projectsFolded : section === 'active' && folded.active) && hasWaiting(working)"
+              class="size-2 shrink-0 rounded-full bg-warning" role="img" :aria-label="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" />
             <IconButton v-if="groupBy === 'project'" icon="folder-plus" :size="17" :label="t('Add project', '添加项目')"
               class="grid size-8 place-items-center rounded-control text-muted opacity-0 hover:bg-hover hover:text-fg group-hover/heading:opacity-100 group-focus-within/heading:opacity-100 pointer-coarse:opacity-100 max-md:size-10 max-md:opacity-100"
               data-testid="projects-add" @click="inWorkspace(() => openProjectForm())" />
@@ -421,7 +465,7 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
             <template v-else>
               <section v-for="group in projects" :key="group.key" :class="openProjects.has(group.key) && 'pb-2'">
                 <ProjectHeading :project="group.project" :name="group.name" :cwd="group.cwd"
-                  :folded="!openProjects.has(group.key)" @toggle="setProjectOpen(group.key)" @draft="setProjectOpen(group.key, true)" />
+                  :folded="!openProjects.has(group.key)" :waiting="hasWaiting(group.rows)" @toggle="setProjectOpen(group.key)" @draft="setProjectOpen(group.key, true)" />
                 <template v-if="openProjects.has(group.key)">
                   <SessionRows :rows="group.rows" :now="now" grouped />
                   <HistoryPager v-if="group.page" :page="group.page" :previewing="group.more" :expanded="group.expanded" grouped

@@ -210,7 +210,7 @@ func (m *Model) setInfo(info proto.DaemonInfo) {
 		m.dismissBoundView()
 	}
 	m.info = info
-	m.summary = nil // Rebuild even pinned drafts from the new connection's registry.
+	m.summary = nil // Rebuild open summaries from the new connection's registry.
 	m.pluginNames = nil
 	m.setPluginCommands(info.PluginCommands)
 	m.skew = daemonSkew(info)
@@ -400,7 +400,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return tea.Batch(cmd, m.next())
 	case delayedHistory:
 		if v.gen == m.generation && v.version == m.historyVersion {
-			return tea.Batch(m.history(), m.requestDirs(), m.refreshChangedResume())
+			return tea.Batch(m.history(), m.requestDirs(), m.refreshChangedResume(), m.readSummaryTasks())
 		}
 	case resumeSearch:
 		if p := m.findPopup("resume"); p != nil && p.version == v.version {

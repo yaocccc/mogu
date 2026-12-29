@@ -46,6 +46,16 @@ func TestSubagentOwnership(t *testing.T) {
 	m := native("two", "c", in.CWD)
 	row, err := s.CommitCreate(ctx, "child", "b", m)
 	require.That(t, err == nil && row.DelegatedBy == parent.ID && row.Name == in.Name, row, err)
+	// The child cannot displace its parent or the regular fork on a small page.
+	for _, lastUser := range []bool{false, true} {
+		f := ListFilter{ByLastUser: lastUser, project: "/project"}
+		first, err := s.ListFilteredPage(ctx, f, 1, "")
+		require.That(t, err == nil && first.Total == 2 && first.Next != "" && first.Rows[0].DelegatedBy == "", first, err)
+		second, err := s.ListFilteredPage(ctx, f, 1, first.Next)
+		require.That(t, err == nil && second.Next == "" && second.Rows[0].ID != first.Rows[0].ID && second.Rows[0].DelegatedBy == "", second, err)
+	}
+	restored, err := s.ListByIDs(ctx, []string{row.ID})
+	require.That(t, err == nil && len(restored) == 1 && restored[0].DelegatedBy == parent.ID, restored, err)
 	require.NoError(t, s.Hide(ctx, row.ID, true))
 	rows, err := s.Subagents(ctx, parent.ID)
 	require.That(t, err == nil && len(rows) == 1 && rows[0].ID == row.ID && rows[0].Hidden && rows[0].DelegatedBy == parent.ID, rows, err)
@@ -55,11 +65,64 @@ func TestSubagentOwnership(t *testing.T) {
 	in.DelegatedBy = ""
 	_, err = s.BeginCreate(ctx, in)
 	require.That(t, errors.Is(err, ErrConflict), err)
+	// Older daemons could permanently delete just the parent. An archive
+	// alone is not deletion, and the surviving child keeps its ownership.
+	require.NoError(t, s.Hide(ctx, row.ID, false))
+	require.NoError(t, s.Hide(ctx, parent.ID, true))
+	visible, err := s.ListPage(ctx, in.CWD, false, 1, "")
+	require.That(t, err == nil && visible.Total == 0, visible, err)
+	require.NoError(t, s.RecordDeletion(ctx, parent.ID, p.Key))
+	visible, err = s.ListPage(ctx, in.CWD, false, 1, "")
+	require.That(t, err == nil && visible.Total == 1 && visible.Rows[0].ID == row.ID && visible.Rows[0].DelegatedBy == parent.ID, visible, err)
 	require.NoError(t, s.RecordDeletion(ctx, row.ID, m.Key))
 	rows, err = s.Subagents(ctx, parent.ID)
 	require.That(t, err == nil && len(rows) == 0, rows, err)
 	has, err = s.HasSubagents(ctx, parent.ID)
 	require.That(t, err == nil && !has, has, err)
+}
+
+func TestSubagentPagesDuringCreate(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, filepath.Join(t.TempDir(), "state"))
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	begin := func(op string) {
+		t.Helper()
+		_, err := s.BeginCreate(ctx, Intent{OperationID: op, Instance: "b", Kind: "test", Namespace: "two", CWD: "/repo", DelegatedBy: parent.ID, Name: op})
+		require.NoError(t, err)
+	}
+	for i, op := range []string{"older", "newer"} {
+		begin(op)
+		row, err := s.CommitCreate(ctx, op, "b", native("two", op, "/repo"))
+		require.NoError(t, err)
+		// Both published children must sort behind a new intent, even within one millisecond.
+		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET activity=? WHERE logical_id=?`, i+1, row.ID)
+		require.NoError(t, err)
+		if op == "older" {
+			require.NoError(t, s.Hide(ctx, row.ID, true))
+		}
+	}
+	f := ListFilter{DelegatedBy: parent.ID}
+	page := func(cursor, want string) string {
+		t.Helper()
+		p, err := s.ListFilteredPage(ctx, f, 1, cursor)
+		require.NoError(t, err)
+		if p.Total != 2 || len(p.Rows) != 1 || p.Rows[0].Name != want || (p.Next != "") != (cursor == "") {
+			t.Errorf("want %s of two published children, got %+v", want, p)
+		}
+		return p.Next
+	}
+	cursor := page("", "newer")
+	begin("pending")
+	page(cursor, "older")
+	cursor = page("", "newer")
+	require.NoError(t, s.EndUnsentCreate(ctx, "pending"))
+	page(cursor, "older")
+
+	begin("published")
+	_, err := s.CommitCreate(ctx, "published", "b", native("two", "published", "/repo"))
+	require.NoError(t, err)
+	_, err = s.ListFilteredPage(ctx, f, 1, cursor)
+	require.That(t, errors.Is(err, ErrListChanged), err)
 }
 
 func TestInterruptedDelegateSettings(t *testing.T) {

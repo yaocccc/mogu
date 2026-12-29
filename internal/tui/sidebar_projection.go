@@ -19,7 +19,7 @@ type sideItem struct {
 	tab            *tab
 	entry          sideEntry
 	listed, hidden bool
-	keepParent     bool
+	waitingChild   string // logical ID of the next request to answer
 	liveOrder      int
 	group          sidebarGroup
 	section        string
@@ -40,7 +40,7 @@ func (i sideItem) active() bool { return i.entry.status == "working" || i.entry.
 
 func (i sideItem) keep() bool {
 	t := i.tab
-	if i.active() || i.row.Selected || i.keepParent {
+	if i.active() || i.row.Selected {
 		return true
 	}
 	if t == nil {
@@ -90,7 +90,6 @@ func replyModified(t *tab) int64 {
 func (e *sideEntry) attach(r proto.SessionInfo) {
 	s := &e.sum
 	s.LogicalID, s.File = cmp.Or(s.LogicalID, r.LogicalID), cmp.Or(s.File, r.File)
-	s.DelegatedBy = cmp.Or(s.DelegatedBy, r.DelegatedBy)
 	s.Cwd, s.ProjectCwd = cmp.Or(s.Cwd, r.Cwd), cmp.Or(s.ProjectCwd, r.ProjectCwd)
 	s.NativeDelete, s.DeleteAll = s.NativeDelete || r.NativeDelete, cmp.Or(s.DeleteAll, r.DeleteAll)
 	s.Modified = max(s.Modified, r.Modified)
@@ -115,7 +114,7 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 	slices.SortFunc(tabs, compareActive)
 	items := make([]sideItem, 0, len(tabs))
 	for _, t := range tabs {
-		if t == draft || t.idleDraft() && !t.hasLocalInput() {
+		if t == draft || t.isChild() || t.idleDraft() && !t.hasLocalInput() {
 			continue
 		}
 		file := t.file
@@ -158,6 +157,9 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 	}
 	watched := s != &m.daemonScope && s.openedLive
 	for _, r := range s.running {
+		if r.DelegatedBy != "" {
+			continue
+		}
 		// mergeLive already validated parked handles and owns card activity.
 		// Only a durable ID may supplement the card with live metadata.
 		file := r.File
@@ -169,8 +171,9 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 		}
 		n := sideMatch(items, r.LogicalID, file, r.Session)
 		if n < 0 {
-			// A remote handle needs a validated card to follow its owner.
-			if s != &m.daemonScope && s != m.workspace {
+			// A remote handle needs a validated card. A hidden record can
+			// still mask a cached parent title without becoming a target.
+			if s != &m.daemonScope && s != m.workspace && !r.Hidden {
 				continue
 			}
 			n = len(items)
@@ -183,6 +186,27 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 		}
 		i.hidden = i.hidden || r.Hidden
 	}
+	// Project after merging the parent's own metadata. Never attach a
+	// child's handle, title or controls to the parent.
+	for _, child := range s.running {
+		parent, status := child.DelegatedBy, sidebarStatus(child)
+		if parent == "" || status == "" {
+			continue
+		}
+		n := sideMatch(items, parent, "", "")
+		if n < 0 {
+			n = len(items)
+			items = append(items, sideItem{scope: s})
+			items[n].entry.sum.LogicalID = parent
+		}
+		i := &items[n]
+		if status == "input" && i.waitingChild == "" {
+			i.waitingChild = child.LogicalID
+		}
+		if i.entry.status != "input" {
+			i.entry.status = status
+		}
+	}
 	for n := range items {
 		items[n].liveOrder = n
 	}
@@ -192,22 +216,34 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host string) (sideItem, bool) {
 	s := i.scope
 	e := &i.entry
+	if history == nil {
+		if parent, ok := s.parents[e.sum.LogicalID]; ok && parent.LogicalID != "" {
+			history = &parent
+		}
+	}
 	if history != nil {
 		h := *history
 		h.Modified = max(h.Modified, e.sum.Modified)
 		h.LastUserAt = max(h.LastUserAt, e.sum.LastUserAt)
 		h.LogicalID, h.File = cmp.Or(h.LogicalID, e.sum.LogicalID), cmp.Or(h.File, e.sum.File)
-		h.DelegatedBy = cmp.Or(h.DelegatedBy, e.sum.DelegatedBy)
 		h.ProjectCwd, h.Cwd = cmp.Or(h.ProjectCwd, e.sum.ProjectCwd), cmp.Or(h.Cwd, e.sum.Cwd)
 
 		e.name = cmp.Or(e.sum.Name, summaryText(h), e.name)
 		e.backend = cmp.Or(sessionOwnerBackend(h.Source, ""), e.backend)
 		e.sum = h
-		i.listed = true
 	}
 	h := e.sum
-	if i.hidden || s.hidden[h.LogicalID] {
+	i.hidden = i.hidden || s.hidden[h.LogicalID]
+	if i.hidden && i.waitingChild == "" {
 		return sideItem{}, false
+	}
+	// No visible parent: offer only the pending action, not an archived
+	// session's title or management controls.
+	if i.waitingChild != "" && (i.hidden || history == nil && i.tab == nil && e.session == "") {
+		i.hidden, i.tab = true, nil
+		*e = sideEntry{sum: proto.SessionSummary{LogicalID: h.LogicalID}, status: "input"}
+		i.row = render.SessionRow{Name: m.tr("Subtask waiting", "子任务待应答"), Host: host, Status: e.status, ChildInput: true}
+		return i, true
 	}
 	var project string
 	if !m.opts.SidebarByProject {
@@ -219,7 +255,7 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 	}
 	e.name = cmp.Or(e.name, m.summaryTitle(h))
 	i.row = render.SessionRow{
-		Name: e.name, Selected: i.row.Selected, Status: e.status, Short: s.backendShort(e.backend),
+		Name: e.name, Selected: i.row.Selected, Status: e.status, Short: s.backendShort(e.backend), ChildInput: i.waitingChild != "",
 		Host: host, Project: project, Indented: m.opts.SidebarByProject,
 	}
 	if w := m.watches[s.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
@@ -239,12 +275,15 @@ func (m *Model) sideHistory(live []sideItem, rows []proto.SessionSummary, host s
 	var nodes []threads.Node
 	var history, out []sideItem
 	for _, h := range rows {
+		if h.DelegatedBy != "" {
+			continue
+		}
 		key := historyKey(h.LogicalID, h.File)
 		if key == "" || seen[key] {
 			continue
 		}
 		seen[key] = true
-		i := sideItem{scope: ws}
+		i := sideItem{scope: ws, listed: true}
 		if n := sideMatch(live, h.LogicalID, h.File, h.Session); n >= 0 {
 			if live[n].listed {
 				continue
@@ -257,7 +296,7 @@ func (m *Model) sideHistory(live []sideItem, rows []proto.SessionSummary, host s
 				out = append(out, row)
 				continue
 			}
-			nodes = append(nodes, threads.Node{Path: key, Parent: historyKey(cmp.Or(h.DelegatedBy, h.ParentLogicalID), h.ParentFile), Modified: h.Modified})
+			nodes = append(nodes, threads.Node{Path: key, Parent: historyKey(h.ParentLogicalID, h.ParentFile), Modified: h.Modified})
 			history = append(history, row)
 		}
 	}
@@ -278,60 +317,6 @@ func (m *Model) sideExtras(live []sideItem, host string) []sideItem {
 		}
 	}
 	return extras
-}
-
-// Join after merging and sorting by last send: a child can be running
-// before publication, or while its parent is idle. Keep the first member's
-// position and each session's own navigation target. The first 'active'
-// rows (if any) are the live section; a family stays in one section.
-func joinDelegates(rows []sideItem, active int) ([]sideItem, []sideItem) {
-	if !slices.ContainsFunc(rows, func(i sideItem) bool { return i.entry.sum.DelegatedBy != "" }) {
-		return rows[:active], rows[active:]
-	}
-	type key struct {
-		host *daemonScope
-		id   string
-	}
-	parents := make(map[key]int)
-	for n, i := range rows {
-		if h := i.entry.sum; h.LogicalID != "" && h.DelegatedBy == "" {
-			parents[key{i.scope, h.LogicalID}] = n
-		}
-	}
-	children := make(map[int][]sideItem)
-	moved := make(map[int]int)
-	for n, i := range rows {
-		if p, ok := parents[key{i.scope, i.entry.sum.DelegatedBy}]; ok {
-			i.row.Delegated = true
-			if i.keep() {
-				rows[p].keepParent = true
-			}
-			// Gather even idle siblings: a child's ordinary forks may
-			// otherwise separate them in thread order.
-			moved[n] = p
-			children[p] = append(children[p], i)
-		}
-	}
-	out := make([]sideItem, 0, len(rows))
-	split := len(rows)
-	for n, i := range rows {
-		if n == active {
-			split = len(out)
-		}
-		if p, ok := moved[n]; ok {
-			n = p
-		}
-		if group, ok := children[n]; ok {
-			if group != nil {
-				out = append(out, rows[n])
-				out = append(out, group...)
-				children[n] = nil
-			}
-		} else {
-			out = append(out, i)
-		}
-	}
-	return out[:split], out[split:]
 }
 
 func compareLastUser(a, b sideItem) int {
@@ -381,7 +366,7 @@ func (m *Model) sideChoices() sideChoices {
 	}
 	var parked []*daemonScope
 	for _, host := range m.parked {
-		if len(host.cards) > 0 || host == ws {
+		if len(host.cards) > 0 || len(host.parents) > 0 || host == ws {
 			parked = append(parked, host)
 		}
 	}
@@ -430,10 +415,12 @@ func (m *Model) sideChoices() sideChoices {
 			}
 
 			row := render.SessionRow{Kind: "project", Name: cmp.Or(g.name, baseName(g.root)), Expanded: g.expanded, Actions: g.root != "", Add: g.root != ""}
+			if !g.expanded && slices.ContainsFunc(rows, func(i sideItem) bool { return i.waitingChild != "" }) {
+				row.Name = "● " + row.Name
+			}
 			s.items = append(s.items, sideItem{group: g, row: row})
 			if g.expanded {
 				slices.SortStableFunc(rows, compareLastUser)
-				_, rows = joinDelegates(rows, 0)
 				s.list(rows, ws, g)
 			}
 		}
@@ -447,8 +434,7 @@ func (m *Model) sideChoices() sideChoices {
 			}
 			if heading("host:"+host.key, names[host.key], false) {
 				slices.SortStableFunc(other[:n], compareLastUser)
-				_, rows := joinDelegates(other[:n], 0)
-				s.items = append(s.items, rows...)
+				s.items = append(s.items, other[:n]...)
 			}
 			other = other[n:]
 		}
@@ -472,7 +458,6 @@ func (m *Model) sideChoices() sideChoices {
 		return cmp.Or(compareLastUser(a, b), cmp.Compare(a.liveOrder, b.liveOrder))
 	})
 	slices.SortStableFunc(idle, compareLastUser)
-	working, idle = joinDelegates(append(working, idle...), len(working))
 	if heading("working", m.tr("In progress", "进行中"), true) {
 		s.items = append(s.items, working...)
 	}

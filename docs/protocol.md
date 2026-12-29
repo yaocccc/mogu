@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 12):**
+**First connection (protocol 13):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 12 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 13 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 12)
+mogud 0.2.1 on myhost (protocol 13)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 12)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":12,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":13,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -65,9 +65,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 12`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v12` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 13`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v13` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v12` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v13` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device).**
 
@@ -107,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":12,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":13,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `12`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `13`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 12 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
+Protocol 13 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -135,8 +135,8 @@ Protocol 12 includes all current methods and events. `daemon.info.features` is `
 - **Page or refresh.** Pass `next` as `cursor` with the same query. If the query or list generation changes (`unavailable/list_changed`), restart at page one. Set `refresh:true` for an asynchronous rescan. On `sessions.changed`, fetch the list again. Directory discovery is independent of pagination.
 - **Reopen.** Pass exactly one of `logicalId` and `file` to `session.open`. Use `file` for an explicit initial open and `logicalId` to reopen. Use the returned `session` as a temporary handle.
 - **Read without a writer.** Listing, opening and subscribing do not acquire a writer.
-- **Delegated sessions.** In `SessionInfo` and `SessionSummary`, optional `delegatedBy` names the delegating session’s `logicalId` on the same daemon. Unlike `parentLogicalId` (a fork), this does not imply shared history. Group a child under its parent when both are present; otherwise show it on its own. Open it using its own `logicalId`.
-- **Hidden sessions.** Snapshots and `sessions.live` mark hidden sessions with the optional `hidden:true`. A running hidden session stays in `sessions.live`; show it only in the hidden list. Hide/restore refreshes the list and live row without stopping the writer or changing native history.
+- **Delegated sessions.** In `SessionInfo` and `SessionSummary`, optional `delegatedBy` names the delegating session’s `logicalId` on the same daemon. Unlike `parentLogicalId` (a fork), this does not imply shared history. Ordinary lists exclude children before counting and pagination, except when an earlier version permanently deleted the parent but kept the child. Such rows retain `delegatedBy`. Directory suggestions still exclude all children. Explicit `logicalIds` lookups, archives and `sessions.live` retain them. Use live child activity and outstanding requests on the parent row; open a child by its own `logicalId`.
+- **Hidden sessions.** Snapshots and `sessions.live` mark hidden sessions with the optional `hidden:true`. A running hidden session stays in `sessions.live`. Omit its ordinary sidebar row. If a hidden child needs approval or an answer, link to the request from the parent row, or show an unnamed action when that row is unavailable. Opening the request does not restore the session. Hide/restore refreshes the list and live row without stopping the writer or changing native history.
 
 - **Indexed lists.** Send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`: 200 rows per page and titles read synchronously. `total` counts every match of the current directory filter, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Untitled rows get their titles in the background, at best effort: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
 
@@ -147,6 +147,8 @@ On `byLastUser` pages, `SessionSummary` includes optional `lastUserAt`, also ava
 `sessions.list {"projectCwd":"/app"}` matches one project path against either the recorded `projectCwd` or the actual `cwd`. This optional filter excludes both `cwd` and `logicalIds`. A `cwd` filter still matches only the exact working directory. Keep the project, filters and page size fixed across list and search pages.
 
 `SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A fork created by `session.fork` inherits the original session's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
+
+Use `sessions.list {"delegatedBy":"parent-id"}` to page through published direct children across projects, including archived ones. Pending creations do not enter the page or its total. This implies `indexed` and accepts only `indexed`, `limit` and `cursor`. A child's optional `lastDispatch` is the recorded outcome of the latest delegated task (`completed`, `failed` or `interrupted`). Omission means no known final outcome. Prefer live activity or pending requests over that outcome; idle alone does not imply success.
 
 Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows.
 
@@ -166,13 +168,13 @@ For Antigravity CLI, use the same `deleteAll` confirmation and warn that the CLI
 
 Before deletion the daemon verifies ownership and checks for pending operations. It must confirm that any attached writer for the target is idle and release it normally. With no attached writer, the daemon leaves cleanup to Antigravity CLI without checking a separate native idle flag. An older Codex without deletion support returns `hide_only` if nothing was deleted. `delete_referenced` means Codex refused removal because a fork or attached thread still references this history. In both cases, ask separately before hiding. After `delete_partial`, refresh and confirm again to delete the remaining members. After `delete_unknown`, inspect native history and never retry automatically. A partial or uncertain result can close the old handle with `session.closed` reason `history_changed`. Successfully deleted groups disappear from both regular and hidden lists.
 
-**Direct subagents.** For any address, if the selected session has direct subagents (`delegatedBy`, not forks via `parentLogicalId`), `sessions.delete` without a group token refuses with `conflict`, `reason:"confirm_subagents"`, `error.subagentCount` and an opaque `error.deleteSubagents`. Show the count and offer **Delete all subagents** (checked by default, including archived sessions and native subthreads). If `error.subagentWorktreeCount` is positive, show the number of exclusive worktrees covered by this checkbox and warn about loss of uncommitted and untracked files. The token binds both the group and the verified checkout identities. After confirmation, preserve the original address and `deleteAll`. Echo the returned value in exactly one field: `deleteSubagents` to delete the group or `keepSubagents` to delete only the parent and keep its subagents and their worktrees. Never confirm automatically when clearing the archive. On `subagents_changed`, refresh and ask again.
+**Direct subagents.** Permanent deletion of a parent always includes all its direct children (`delegatedBy`), including archived sessions and native subthreads, not forks via `parentLogicalId`. Before confirmation, call read-only `sessions.deletePreview` with the same address (`file`, `logicalId` or `archivedId`) and `deleteAll` selector as `sessions.delete`. It returns `{}` when there are no direct children, otherwise `deleteSubagents`, `subagentCount` and optionally `subagentWorktreeCount`.
 
-To inspect the same direct-subagent group before presenting a single confirmation dialog, call the read-only `sessions.deletePreview` with the same address (`file`, `logicalId`, or `archivedId`) and `deleteAll` selector as `sessions.delete`. It never deletes sessions, closes writers, or removes worktrees, and returns `{}` when there are no direct subagents, or `deleteSubagents`, `subagentCount` and optionally `subagentWorktreeCount`. The TUI sends the returned token in `sessions.delete` only after confirmation. If direct subagents appear after an empty preview, `sessions.delete` still refuses with `conflict` (`reason:"confirm_subagents"`).
+Show the child and exclusive worktree counts in the single permanent deletion confirmation. Warn about loss of uncommitted and untracked files. After confirmation, preserve the address and `deleteAll` and echo `deleteSubagents` unchanged. It binds the group and verified checkout identities. A missing or mismatched token, including a child added after an empty preview, returns `conflict` (`reason:"subagents_changed"`); refresh and ask again. Never confirm automatically when clearing the archive.
 
-For parent-only deletion, retained subagents are not preflighted for deletion. For group deletion, the daemon checks the whole group for busy writers, pending operations and deletion eligibility before deleting children first and the parent last. This is not atomic: stop on `delete_partial` or `delete_unknown` and inspect remaining histories; never retry automatically.
+The daemon checks the whole group for busy writers, pending operations and deletion eligibility before deleting children first and the parent last. This is not atomic: stop on `delete_partial` or `delete_unknown` and inspect remaining histories; never retry automatically.
 
-For a single `sessions.delete` (including `archivedId`), optionally set `removeWorktree` to the selected session’s exact `cwd` after explicit confirmation. Never substitute the current tab’s directory or set this field when clearing the archive. **Delete worktree** starts unchecked and can be changed independently of **Delete all subagents**. Do not offer this option for individual subagents. Only `deleteSubagents` authorizes removal of verified worktrees created for those subagents, never the shared parent directory.
+For a single `sessions.delete` (including `archivedId`), optionally set `removeWorktree` to the selected session’s exact `cwd` after explicit confirmation. Never substitute the current tab’s directory or set this field when clearing the archive. **Delete worktree** controls only the parent’s own worktree and starts unchecked. Do not offer this option for individual subagents. Only `deleteSubagents` authorizes removal of verified worktrees created for those subagents, never the shared parent directory.
 
 Only after actual native history removal and complete session deletion does the daemon verify the path and Git membership against the indexed `projectCwd` and `cwd`, exclude the main worktree and run `git worktree remove --force`. It rechecks each child checkout before the parent checkout and skips shared or unverifiable directories. It does not check local changes or delete branches. Without any worktree cleanup the result is `{}`. If `subagentWorktreesIncomplete` is true, some confirmed child worktree removals could not be verified; warn the user. Only interpret `worktreeRemoved` when `removeWorktree` was requested: `{"worktreeRemoved":true}` or `{"worktreeRemoved":false}`. The latter means session deletion succeeded but removal was skipped or failed (including when history was only confirmed missing). Do not retry session deletion.
 
@@ -299,6 +301,8 @@ The optional `daemon.info.backends` map (`map[string]view.BackendIdentity`, keye
 - **`unavailable/binding_changed`.** The native binding changed during the request. If it changes during open and a writer or write barrier prevents the old handle from retiring, the daemon returns this error rather than waiting. Reopen by `logicalId` and subscribe again. This error says nothing about input delivery.
 
 ### 3. Subscribe and follow
+
+The chat projection omits identified internal reports to a parent and successful delegation tool activity. It keeps user input, assistant replies, errors and requests for user action. Subscription snapshots, patches, history pages and item chunks use this same projection. Only visible user messages can be fork targets. Do not filter messages by their text or adjust indices to account for hidden native items.
 
 `session.subscribe` `{"session":"<handle>","maxBytes":65536,"toolDisplay":true}` returns a **Snapshot**: session metadata and a window of recent items at one revision. Abbreviated (`…` marks omitted content):
 
@@ -677,14 +681,14 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `12` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `13` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
-| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`), `sessions.dirs` |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `lastDispatch`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
-| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `keepSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
+| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
 | [File preview](#assistant-file-previews) | `fs.preview` |

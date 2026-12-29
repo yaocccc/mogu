@@ -14,15 +14,11 @@ export type RowState = 'working' | 'waiting' | ''
 
 export interface HistoryRow {
   summary: SessionSummary
-  depth: number
   /** From sessions.live when the session runs, else the summary's own status. */
   state: RowState
   /** Handle of the running session, if any. */
   session: string
 }
-
-/** Logical thread depth is metadata only; forks never add visual indentation. */
-export const MAX_DEPTH = 4
 
 /** stateOf maps a session status to the RECENTS marker; idle shows none. */
 export function stateOf(status: string | undefined, dialogs = 0): RowState {
@@ -47,7 +43,7 @@ export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, h
   const children = new Map<string, SessionSummary[]>()
   const roots: SessionSummary[] = []
   for (const s of list) {
-    const owner = s.delegatedBy || s.parentLogicalId
+    const owner = s.parentLogicalId
     const parent = owner ? 'id:' + owner : s.parentFile
     if (parent && parent !== keyOf(s) && remaining.has(parent)) {
       const arr = children.get(parent) ?? []
@@ -56,20 +52,19 @@ export function threadRows(list: SessionSummary[], live: SessionInfo[] | null, h
     } else roots.push(s)
   }
   const out: HistoryRow[] = []
-  const walk = (s: SessionSummary, depth: number) => {
+  const walk = (s: SessionSummary) => {
     const key = keyOf(s)
     if (!remaining.delete(key)) return
     const l = liveByFile.get(key)
     out.push({
       summary: s,
-      depth: Math.min(depth, MAX_DEPTH),
       state: stateOf(l?.status ?? (live === null ? s.status : undefined)),
       session: l?.session ?? (live === null ? s.session : '') ?? '',
     })
-    for (const c of children.get(key) ?? []) walk(c, depth + 1)
+    for (const c of children.get(key) ?? []) walk(c)
   }
-  for (const r of roots) walk(r, 0)
-  for (const s of list) walk(s, 0) // cycles: never lose a row
+  for (const r of roots) walk(r)
+  for (const s of list) walk(s) // cycles: never lose a row
   return out
 }
 
@@ -79,14 +74,8 @@ export function savedLive(s: SessionInfo): boolean {
   return !!(s.file || (s.logicalId && (s.source || s.availability || s.nativeDelete)))
 }
 
-/** A checkout can be browsed directly and via its recorded project. */
-export function inProject(info: Pick<SessionInfo, 'cwd' | 'projectCwd'>, cwd: string): boolean {
-  const dir = trimDir(cwd)
-  return trimDir(info.cwd) === dir || (!!info.projectCwd && trimDir(info.projectCwd) === dir)
-}
-
-export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
-  return live.filter(l => !l.hidden && !savedLive(l) && l.session && inProject(l, cwd))
+export function unsavedLive(live: SessionInfo[]): SessionInfo[] {
+  return live.filter(s => !s.hidden && !s.delegatedBy && !savedLive(s) && s.session)
 }
 
 /** The part of a session view of this page the RECENTS list needs (no store access here). */

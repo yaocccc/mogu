@@ -1,11 +1,40 @@
 import { computed, onScopeDispose, shallowReactive, watch, watchEffect, type Ref } from 'vue'
-import { activeHosts } from '@/stores/active'
-import { connection } from '@/stores/connection'
+import { Methods, type SessionSummary } from '@/protocol/types'
+import { daemon } from '@/stores/daemon'
+import { activeHosts, lookupSummaries } from '@/stores/active'
+import { call, connection, isOpen } from '@/stores/connection'
 import { daemons } from '@/stores/daemons'
 import { browsing, pinned } from '@/stores/workspace'
 import { onSessionDeleted } from './actions'
 import { createSessionPages } from './list'
 import { projectDir } from './projection'
+
+// A child can be the only live handle. Resolve off-page parents without
+// advancing any history cursor or opening a subscription.
+export function useOffPageParents(missing: Ref<string[]>) {
+  const parents = shallowReactive(new Map<string, SessionSummary>())
+  watch([() => connection.generation, () => daemon.historyVersion, () => missing.value.join('\0')],
+    async ([generation], previous, cleanup) => {
+      let current = true
+      cleanup(() => { current = false })
+      if (generation !== previous[0]) parents.clear()
+      const ids = missing.value
+      const wanted = new Set(ids)
+      for (const key of parents.keys()) if (!wanted.has(key)) parents.delete(key)
+      if (!isOpen()) return
+      for (let i = 0; i < ids.length && current; i += 200) {
+        const batch = ids.slice(i, i + 200)
+        const result = await lookupSummaries(logicalIds => call(Methods.SessionsList, { indexed: true, logicalIds }), batch)
+        if (!current || !result) continue
+        for (const id of batch) {
+          const row = result.found.get(id)
+          if (row && !row.delegatedBy) parents.set(id, row)
+          else if (result.complete) parents.delete(id)
+        }
+      }
+    }, { immediate: true })
+  return parents
+}
 
 export type HistoryPages = ReturnType<typeof createSessionPages>
 

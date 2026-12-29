@@ -190,10 +190,14 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 		v.Arguments = i.Arguments
 		var out []string
 		if i.Result != nil {
-			var res struct{ Content []struct{ Type, Text string } }
+			var res struct {
+				Content []struct{ Type, Text string }
+				IsError bool
+			}
 			if json.Unmarshal(*i.Result, &res) != nil {
 				return bad()
 			}
+			v.Error = v.Error || res.IsError
 			for _, c := range res.Content {
 				if c.Type == "text" {
 					out = append(out, c.Text)

@@ -77,14 +77,24 @@ func rpcClearQueue() rpcCommand { return rpcSimple("clear_queue") }
 
 // Only the correlated reply identifies what was actually withdrawn. A
 // queue_update event can be stale or include text already consumed by Pi.
-func clearedDraft(raw json.RawMessage) (string, error) {
+func clearedDraft(raw json.RawMessage, slots []string, exclude map[string]bool) (string, error) {
 	var queue struct {
 		Steering, FollowUp draftField[[]string]
 	}
 	if json.Unmarshal(raw, &queue) != nil || queue.Steering.value == nil || queue.FollowUp.value == nil {
 		return "", driver.ErrDeliveryUnknown
 	}
-	return strings.Join(append(queue.Steering.value, queue.FollowUp.value...), "\n\n"), nil
+	steering := queue.Steering.value
+	if len(exclude) > 0 && len(steering) == len(slots) {
+		kept := steering[:0]
+		for i, text := range steering {
+			if !exclude[slots[i]] {
+				kept = append(kept, text)
+			}
+		}
+		steering = kept
+	}
+	return strings.Join(append(steering, queue.FollowUp.value...), "\n\n"), nil
 }
 
 func rpcCompact(instructions string) rpcCommand {

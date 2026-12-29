@@ -138,10 +138,11 @@ func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, 
 	epoch, activity := r.epoch, r.activity
 	// p.ctx cancels on requester disconnect and daemon shutdown; endRoutes cancels on handle exit.
 	ctx, cancel := context.WithTimeout(p.ctx, startTimeout)
+	quiet := h.quietUsers()
 	r.handoffCancel = cancel
 	h.ops.Go(func() {
 		defer cancel()
-		text, err := s.runHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
+		text, err := s.runHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w, quiet)
 		if !h.post(func() {
 			h.routes.handoffCancel = nil
 			if err != nil {
@@ -174,7 +175,7 @@ func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, 
 	return nil
 }
 
-func (s *Server) runHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {
+func (s *Server) runHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session, quiet map[string]bool) (string, error) {
 	if slots := s.handoffSlots; slots != nil {
 		select {
 		case slots <- struct{}{}:
@@ -183,10 +184,10 @@ func (s *Server) runHandoffDraft(ctx context.Context, logicalID, cwd, file strin
 			return "", logicalUnavailable(proto.HandoffUnverified)
 		}
 	}
-	return s.prepareHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
+	return s.prepareHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w, quiet)
 }
 
-func (s *Server) prepareHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {
+func (s *Server) prepareHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session, quiet map[string]bool) (string, error) {
 	if err := s.ledger.CheckTail(ctx, logicalID); err != nil {
 		return "", routeError(err)
 	}
@@ -201,7 +202,7 @@ func (s *Server) prepareHandoffDraft(ctx context.Context, logicalID, cwd, file s
 			return "", logicalUnavailable(proto.HandoffUnverified)
 		}
 	}
-	return s.handoffDraftText(ctx, src, export, m.Key, cwd, w)
+	return s.handoffDraftText(ctx, src, export, m.Key, cwd, w, quiet)
 }
 
 func (s *Server) visibleHandoffSource(ctx context.Context, id string, want catalog.NativeRef, wantCWD string) bool {
@@ -216,7 +217,7 @@ func handoffCWDMatches(raw, want string) bool {
 	return filepath.Clean(raw) == filepath.Clean(want)
 }
 
-func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, export driver.PublicHistory, key driver.NativeKey, cwd string, w *execution.Session) (string, error) {
+func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, export driver.PublicHistory, key driver.NativeKey, cwd string, w *execution.Session, quiet map[string]bool) (string, error) {
 	var hist driver.History
 	var err error
 	if w != nil {
@@ -250,6 +251,9 @@ func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, expo
 	var records []handoff.Record
 	for _, r := range hist.Records {
 		if (r.Role != "user" && r.Role != "assistant") || strings.TrimSpace(r.Text) == "" {
+			continue
+		}
+		if r.Role == "user" && quiet[r.ID] {
 			continue
 		}
 		if export.PublicRecord(key, r) {

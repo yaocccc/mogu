@@ -132,10 +132,12 @@ func (h *handle) liveUpdate(e driver.Event) {
 		// Only another start of this still-open send can inherit a private
 		// fragment. A new execution starts from the published tail.
 		l := r.live
-		if s.live != nil && s.live.owner == owner && !s.ended() && s.source == e.Source && s.turn == turn && s.op == reqOp {
+		retry := s.live != nil && s.live.owner == owner && !s.ended() && s.source == e.Source && s.turn == turn && s.op == reqOp
+		if retry {
 			l = s.live.routeLive
 		}
 		l.start(h.state.Items[:r.stableN], h.state.MessageCount, !visible && l.shown)
+		l.current().sameSend = retry
 		l.current().request = reqOp != ""
 		*s = routeStream{source: e.Source, turn: turn, op: reqOp, live: &liveProjection{routeLive: l, owner: owner}}
 	}
@@ -147,7 +149,7 @@ func (h *handle) liveUpdate(e driver.Event) {
 			return
 		}
 		s.live.displayTurn = e.TurnID
-		s.live.setFrame(e.Live, h.state.MessageCount)
+		s.live.setFrame(e.Live, h.state.MessageCount, h.quiet.reports)
 	}
 	s.live.update(e.State)
 	// finishDisplay publishes the final working line and idle edge together.

@@ -26,12 +26,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	m.sel = mouseSelection{} // every press starts a new gesture
 	l := m.lay
 	x, y := v.X-l.mainX, v.Y
-	// Dismiss without consuming the click. Remember the old state so a
-	// click on the header icon doesn't immediately reopen the panel.
-	summary := m.summary
-	if summary != nil && !summary.prefs.pinned && !l.summary.contains(x, y) {
-		m.summary = nil
-	}
 	if m.top() == nil && m.form != nil {
 		return m.formClick(v.X, v.Y)
 	}
@@ -73,11 +67,14 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	m.sideFocus = false
 	t := m.cur
 	switch {
-	case m.summary != nil && l.summaryPin.contains(x, y):
-		m.summary.prefs.pinned = !m.summary.prefs.pinned
-		return nil
 	case m.summary != nil && l.summary.contains(x, y):
-		return m.popupClick(m.summary.popup, l.summary, x, y)
+		g := l.summary
+		if b, _, ok := m.summary.popup.panel.controlAt(g, x-g.x, y-g.y); ok && b.ChildID != "" {
+			return m.openSummaryTask(b.ChildID)
+		}
+		return m.popupClick(m.summary.popup, g, x, y)
+	case l.parentSession.contains(x, y):
+		return m.openRecent(recentTarget{logicalID: t.parentID()})
 	case m.askHit(x, y):
 		t.focusAsk()
 		return m.popupClick(t.ask, l.ask, x, y)
@@ -97,8 +94,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	case l.contextStat.contains(x, y):
 		return m.activateContext(t)
 	case l.summaryStat.contains(x, y):
-		if summary != nil {
-			summary.prefs.hidden = summary.prefs.pinned
+		if m.summary != nil {
+			m.summary.prefs.open = false
 			m.summary = nil
 			return nil
 		}

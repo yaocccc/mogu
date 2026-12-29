@@ -120,7 +120,8 @@ type ProjectedSpan struct {
 	History       driver.History
 	Items         []Item
 	ItemEntries   []string
-	UpdatedItems  []Item // tools owned by the prefix, possibly first seen after Span.After
+	UserEchoes    map[string]string // display ID -> unique native echo in this span
+	UpdatedItems  []Item            // tools owned by the prefix, possibly first seen after Span.After
 	MessageCount  int
 	RouteContext  *RouteContext           `json:"-"`
 	DeferredItems map[string]DeferredItem `json:"-"`

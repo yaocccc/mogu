@@ -11,7 +11,13 @@ import (
 )
 
 func TestClearedDraft(t *testing.T) {
-	draft, err := clearedDraft([]byte(`{"steering":["one","two"],"followUp":["three"]}`))
+	raw := []byte(`{"steering":["one","two"],"followUp":["three"]}`)
+	exclude := map[string]bool{"report": true}
+	draft, err := clearedDraft(raw, []string{"report", ""}, exclude)
+	require.NoError(t, err)
+	require.That(t, draft == "two\n\nthree", draft)
+	// Changed queue shape: the old slot IDs no longer identify the cleared rows.
+	draft, err = clearedDraft(raw, []string{"report"}, exclude)
 	require.NoError(t, err)
 	require.That(t, draft == "one\n\ntwo\n\nthree", draft)
 	for _, raw := range []string{
@@ -19,7 +25,7 @@ func TestClearedDraft(t *testing.T) {
 		`{"steering":["one"],"followUp":null}`,
 		`{"steering":["one"],"followUp":[],"steering":[]}`,
 	} {
-		draft, err := clearedDraft([]byte(raw))
+		draft, err := clearedDraft([]byte(raw), nil, nil)
 		require.That(t, err == driver.ErrDeliveryUnknown && draft == "", raw, draft, err)
 	}
 }

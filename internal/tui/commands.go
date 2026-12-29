@@ -73,15 +73,20 @@ func (c command) listing(a proto.SessionActions) (command, bool) {
 	return c, true
 }
 
+func (m *Model) offerSummary() bool {
+	_, plugin := m.pluginNames[summaryCommand.name]
+	return m.hasSummary() || m.summaryAvailable() && !plugin && !m.cur.hasNativeCommand(summaryCommand.name)
+}
+
 func (m *Model) builtinCommands() []command {
-	if m.hasSummary() {
+	if m.offerSummary() {
 		return append(slices.Clip(builtins), summaryCommand)
 	}
 	return builtins
 }
 
 func (m *Model) findBuiltin(name string) (command, bool) {
-	if name == summaryCommand.name && m.hasSummary() {
+	if name == summaryCommand.name && m.offerSummary() {
 		return summaryCommand, true
 	}
 	return findBuiltin(name)
