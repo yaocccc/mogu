@@ -36,7 +36,7 @@ func observe(t *testing.T, s *Store, instance string, m driver.Metadata) Logical
 	require.NoError(t, e)
 	return l
 }
-func listing(t *testing.T, s *Store, cwd string, hidden bool) []Logical {
+func listing(t *testing.T, s *Store, cwd string, hidden bool) []Session {
 	t.Helper()
 	p, e := s.ListPage(t.Context(), cwd, hidden, 200, "")
 	require.NoError(t, e)
