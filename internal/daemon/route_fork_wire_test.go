@@ -137,12 +137,16 @@ func routedPiForkSource(t *testing.T) (edgeFixture, string, string) {
 	h := e.newEdgeSession(e.pi, "source").Session
 	e.w.snapshot(h)
 	e.submitCompleted(t, h, e.pi, "first", "first question")
-	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool {
+	return e, h, firstPiForkEntry(e.w, h)
+}
+
+func firstPiForkEntry(w *wire, session string) string {
+	w.t.Helper()
+	return usersUntil(w, session, 1, func(s proto.Snapshot) bool {
 		// Only the persisted user cursor can be forked, not the live row
 		// that may still be visible immediately after settlement.
 		return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available" && userIDs(s.Items)[0] == "e0/0"
 	})[0]
-	return e, h, first
 }
 
 // Both clients can fork completed Pi turns without touching the source writer.
