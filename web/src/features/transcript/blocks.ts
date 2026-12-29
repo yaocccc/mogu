@@ -154,6 +154,7 @@ export function buildBlocks(items: readonly Item[], prev?: BlockLayout, opts: La
   const thinking = opts.thinking !== false
   const previous = prev?.blocks ?? []
   const blocks: Block[] = []
+  const userOperations = new Set<string>()
   const base = opts.itemBase ?? 0
   let cursor = 0
   for (let i = 0; i < items.length;) {
@@ -171,6 +172,12 @@ export function buildBlocks(items: readonly Item[], prev?: BlockLayout, opts: La
       continue
     }
     i++
+    // A replay can have a new item ID. Keep the first visible prompt in
+    // place without renumbering the snapshot or matching on its content.
+    if (item.role === 'user' && !item.deferredBytes && item.operationId) {
+      if (userOperations.has(item.operationId)) continue
+      userOperations.add(item.operationId)
+    }
     if (old && old.kind !== 'turn' && old.item === item) {
       blocks.push(old)
       continue

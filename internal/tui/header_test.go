@@ -124,6 +124,10 @@ func TestHeaderSessionSummary(t *testing.T) {
 
 func TestHeaderSummaryAvailability(t *testing.T) {
 	m, d := wideFixture(t)
+	toggleSummary(t, m)
+	mustContain(t, m, "当前会话暂无摘要")
+	toggleSummary(t, m)
+	noQueuedRequest(t, d)
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
 	mustContain(t, m, "")
 	tb := focusLive(t, m, d, "a")
@@ -136,11 +140,6 @@ func TestHeaderSummaryAvailability(t *testing.T) {
 	clickAt(t, m, x-2, y)
 	require.That(t, m.top() == nil)
 	wantShape(t, m, x-1, y, pointerHand, "summary padding")
-	hidden := func() {
-		t.Helper()
-		header := rowsOf(m)[0]
-		require.That(t, strings.HasSuffix(header, " 上下文") && !strings.Contains(header, "") && m.lay.summaryStat == (hitRect{}), header)
-	}
 	tb.ready = false
 	mustContain(t, m, "")
 	toggleSummary(t, m)
@@ -152,13 +151,13 @@ func TestHeaderSummaryAvailability(t *testing.T) {
 	tb.snapshot.Meta.DelegatedBy = "owner"
 	for _, widgets := range [][]proto.PluginWidget{{{Kind: "summary", ID: "bad id", Title: "Invalid"}}, {}} {
 		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}))
-		hidden()
+		mustContain(t, m, "")
 	}
-	// Context now occupies all three former summary cells.
 	for _, col := range []int{x - 1, x, x + 1} {
 		clickAt(t, m, col, y)
-		mustContain(t, m, "上下文用量", "1234")
-		press(t, m, key(tea.KeyEsc))
+		mustContain(t, m, "当前会话暂无摘要")
+		clickAt(t, m, col, y)
+		mustNotContain(t, m, "当前会话暂无摘要")
 	}
 	noQueuedRequest(t, d)
 }

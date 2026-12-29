@@ -1471,6 +1471,47 @@ describe('routed operation recovery', () => {
     expect(store.isEmptyTab(tab)).toBe(false)
   })
 
+  it('shows the first prompt in a new session once across tool calls and a replay of its operation', async () => {
+    const { store, reply, sock, pending } = await setup()
+    const tab = store.newDraft('/p')
+    await declareModels(tab)
+    const text = '第一行\n第二行'
+    const sent = store.send(tab.id, text)
+    await reply(Methods.SessionNew, { session:{ session:'h', logicalId:'L' } })
+    await reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId:'L', activeRoute:'r' }))
+    const operationId = (pending(Methods.SessionSubmit)!.params as { operationId:string }).operationId
+    await reply(Methods.SessionSubmit, { operationId, logicalId:'L', state:'accepted', seq:2 })
+    expect(await sent).toBe(true)
+    const { mount } = await import('@vue/test-utils')
+    const { default: TranscriptView } = await import('@/features/transcript/TranscriptView.vue')
+    const view = mount(TranscriptView, { props: { session: 'h', items: tab.snapshot!.items } })
+    const bubble = '[data-testid="pending"]'
+    expect(view.get(bubble).text()).toBe(text)
+
+    const prompt = { id:'live', role:'user', operationId, text }
+    const calls = [1, 2, 3].map(n => ({ id:`call${n}`, role:'tool', toolName:'codemode', hasResult:true }))
+    sock().event('session.patch', { session:'h', revision:2, items:{ start:0, items:[prompt, ...calls] } })
+    await flush()
+    await view.setProps({ items: tab.snapshot!.items })
+    expect(view.find(bubble).exists()).toBe(false)
+    sock().event('session.patch', { session:'h', revision:3, items:{ start:4, items:[{ ...prompt, id:'replay' }] } })
+    await flush()
+    await view.setProps({ items: tab.snapshot!.items })
+    expect(view.get('[data-testid="tool-group"]').attributes('data-count')).toBe('3')
+    const rows = () => view.findAll('[data-history-block]').map(row => row.attributes('data-item-index'))
+    expect(rows()).toEqual(['0', '1'])
+
+    // The same text with a different or missing operation ID is independent.
+    sock().event('session.patch', { session:'h', revision:4, items:{ start:5, items:[
+      { ...prompt, id:'again', operationId:'another' }, { id:'anonymous', role:'user', text },
+    ] } })
+    await flush()
+    await view.setProps({ items: tab.snapshot!.items })
+    expect(rows()).toEqual(['0', '1', '5', '6'])
+    expect(view.findAll('.bg-user').filter(row => row.text() === text)).toHaveLength(3)
+    view.unmount()
+  })
+
   describe('local echoes while sending in an existing session', () => {
     const history = [{id:'a',role:'assistant',text:'a'},{id:'u0',role:'user',text:'hello'},{id:'b',role:'assistant',text:'b'}]
     async function ready() {

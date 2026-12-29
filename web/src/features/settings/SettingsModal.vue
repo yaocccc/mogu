@@ -87,15 +87,12 @@ function onKey(e: KeyboardEvent) {
 </script>
 
 <template>
-  <Modal :title="t('Settings', '设置')" :width="delegates ? '56.5rem' : '50rem'" back-on-escape @back="onEscape" @close="close">
-    <div class="flex flex-col gap-3 md:flex-row" data-testid="settings"
-      :class="delegates ? 'h-[min(44rem,calc(90dvh-5.5rem))] md:h-[min(38.5rem,calc(90dvh-5.5rem))] md:gap-6 md:pr-1'
-        : 'h-[min(40rem,calc(90dvh-6rem))] md:gap-5'">
+  <Modal :title="t('Settings', '设置')" width="50rem" back-on-escape @back="onEscape" @close="close">
+    <div class="flex h-[min(40rem,calc(90dvh-6rem))] flex-col gap-3 md:flex-row md:gap-5" data-testid="settings">
       <nav
         ref="tabs" role="tablist" :aria-label="t('Settings groups', '设置分组')"
         class="-mt-2 flex shrink-0 gap-1 overflow-x-auto border-b border-line pb-2
-          md:mt-0 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-r md:border-b-0 md:pr-4"
-        :class="delegates ? 'md:w-36 md:gap-1.5' : 'md:w-40'"
+          md:mt-0 md:w-40 md:flex-col md:overflow-x-hidden md:overflow-y-auto md:border-r md:border-b-0 md:pr-4"
         @keydown="onKey"
       >
         <button
