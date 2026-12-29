@@ -1,6 +1,7 @@
 .PHONY: all build dev mogud tui web test verify test-stress
 
 local_cpu := bash tests/local-cpu.sh
+LDFLAGS ?= -s -w
 
 build: mogud tui
 
@@ -10,10 +11,10 @@ dev:
 	@$(local_cpu) bash tests/dev.sh
 
 mogud: web
-	$(local_cpu) go build -tags web -o bin/ ./cmd/mogud
+	$(local_cpu) go build -tags web -ldflags '$(LDFLAGS)' -o bin/ ./cmd/mogud
 
 tui:
-	$(local_cpu) go build -o bin/ ./cmd/mogu
+	$(local_cpu) go build -ldflags '$(LDFLAGS)' -o bin/ ./cmd/mogu
 
 web: web/dist/index.html
 

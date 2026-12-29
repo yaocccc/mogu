@@ -120,9 +120,15 @@ func (l *displayLayout) tabs(tabs []view.DisplayTab, depth int, id string) {
 	l.blocks(tabs[active].Blocks, depth, id+"/"+displayKey(active, tabs[active].Key))
 }
 
-// displayTable wraps within columns. When even short labels would become
-// vertical text, stack each record under its column labels instead.
 func displayTable(table [][]string, width int, th config.Theme) []string {
+	return layoutTable(table, width, th, func(value string, width int) []string {
+		return visualWrap(Clean(value), width)
+	})
+}
+
+// layoutTable wraps within columns. When even short labels would become
+// vertical text, stack each record under its column labels instead.
+func layoutTable(table [][]string, width int, th config.Theme, wrapCell func(string, int) []string) []string {
 	cols := 0
 	for _, row := range table {
 		cols = max(cols, len(row))
@@ -134,7 +140,7 @@ func displayTable(table [][]string, width int, th config.Theme) []string {
 	cell := (width - (cols-1)*3) / cols
 	if cell < 5 {
 		add := func(text, color string) {
-			for _, line := range visualWrap(Clean(text), width) {
+			for _, line := range wrapCell(text, width) {
 				rows = append(rows, paint(line, color))
 			}
 		}
@@ -156,7 +162,7 @@ func displayTable(table [][]string, width int, th config.Theme) []string {
 		cells := make([][]string, cols)
 		height := 1
 		for j, value := range row {
-			cells[j] = visualWrap(Clean(value), cell)
+			cells[j] = wrapCell(value, cell)
 			height = max(height, len(cells[j]))
 		}
 		for y := range height {

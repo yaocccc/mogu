@@ -6,16 +6,13 @@ import (
 	"slices"
 	"strings"
 
-	gansi "charm.land/glamour/v2/ansi"
-	"charm.land/glamour/v2/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/renderer"
+	ext "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
-	"github.com/yuin/goldmark/util"
 )
 
 // Keep decoration offsets with the rendered rows, never inferred from user text.
@@ -95,130 +92,123 @@ func (m markdownBody) appendLabels(dst []codeLabel, offset int) []codeLabel {
 	return dst
 }
 
-func newMarkdownRenderer(width int, theme config.Theme, preserveLines bool) goldmark.Markdown {
-	style := styles.DarkStyleConfig
-	zero := uint(0)
-	style.Document.Margin = &zero
-	style.Document.BlockPrefix, style.Document.BlockSuffix = "", ""
-	style.Document.Color = &theme.Text
-	style.CodeBlock.Margin = &zero
-	style.CodeBlock.Theme = ""
-	style.CodeBlock.Chroma = &gansi.Chroma{
-		Text:          gansi.StylePrimitive{Color: &theme.Text},
-		Comment:       gansi.StylePrimitive{Color: &theme.Muted},
-		Keyword:       gansi.StylePrimitive{Color: &theme.Warning},
-		NameFunction:  gansi.StylePrimitive{Color: &theme.Accent},
-		LiteralString: gansi.StylePrimitive{Color: &theme.Success},
-		LiteralNumber: gansi.StylePrimitive{Color: &theme.Accent},
-	}
-	style.Heading.Color, style.Link.Color, style.LinkText.Color = &theme.Accent, &theme.Muted, &theme.Accent
-	style.H1 = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Underline: new(true)}}
-	style.H2 = gansi.StyleBlock{}
-	style.H3 = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Text}}
-	style.H4 = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Muted}}
-	style.H5, style.H6 = style.H4, style.H4
-	codeBG := cardColor(theme)
-	if preserveLines { // user Markdown
-		c := surfaceColor("code", theme)
-		codeBG = fmt.Sprintf("#%02x%02x%02x", c[0], c[1], c[2])
-	}
-	style.Code = gansi.StyleBlock{StylePrimitive: gansi.StylePrimitive{Color: &theme.Accent, BackgroundColor: &codeBG}}
-	style.HorizontalRule.Color = &theme.Muted
-	style.HorizontalRule.Format = "\n" + strings.Repeat("·", min(8, max(1, width))) + "\n"
-
-	// Access parsed blocks before Glamour wraps the entire document. Skip
-	// automatic HTML IDs: ANSI never reads them, and each duplicate heading
-	// would probe all earlier IDs on every streamed revision.
-	ar := gansi.NewRenderer(gansi.Options{
-		Styles: style, WordWrap: max(1, width), TableWrap: new(true), PreserveNewLines: preserveLines,
-	})
-	return goldmark.New(
-		goldmark.WithExtensions(extension.GFM, extension.DefinitionList),
-		goldmark.WithRenderer(renderer.NewRenderer(renderer.WithNodeRenderers(util.Prioritized(ar, 100)))),
-	)
-}
+// Parse the full message once so references can resolve across code blocks.
+// The parser shares its rules, not the per-document parse context.
+var markdownParser = goldmark.New(goldmark.WithExtensions(extension.GFM, extension.DefinitionList)).Parser()
 
 type markdownRenderer struct {
-	width         int
+	source        []byte
 	theme         config.Theme
-	term          goldmark.Markdown
 	preserveLines bool
 }
 
-func markdown(source string, width int, theme config.Theme, preserveLines bool) markdownBody {
-	r := markdownRenderer{width: width, theme: theme, preserveLines: preserveLines}
-	return r.render(source)
-}
-
-func (r *markdownRenderer) render(input string) markdownBody {
+func markdown(input string, width int, theme config.Theme, preserveLines bool) markdownBody {
 	input = strings.Map(sourceRune, stripCommands(input))
 	if strings.TrimSpace(input) == "" {
 		return markdownBody{}
 	}
-	r.term = newMarkdownRenderer(r.width, r.theme, r.preserveLines)
-	source := []byte(guardEntities(input))
-	doc := r.term.Parser().Parse(text.NewReader(source))
+	r := markdownRenderer{source: []byte(guardEntities(input)), theme: theme, preserveLines: preserveLines}
+	return r.blocks(markdownParser.Parse(text.NewReader(r.source)), max(1, width))
+}
+
+func (r *markdownRenderer) blocks(parent ast.Node, width int) markdownBody {
 	var body markdownBody
-	// Parse once so reference links resolve even across code blocks. For user
-	// input, lay out each top-level block separately: Glamour otherwise replaces
-	// the author's paragraph breaks with its own fixed spacing.
-	for doc.HasChildren() {
-		first := doc.FirstChild()
-		gap := 1
-		if r.preserveLines {
-			gap = blankLinesBefore(first, source)
-		}
+	list, _ := parent.(*ast.List)
+	for n, i := parent.FirstChild(), 0; n != nil; n, i = n.NextSibling(), i+1 {
 		if len(body.rows) > 0 {
+			gap := 0
+			if r.preserveLines {
+				gap = blankLinesBefore(n, r.source)
+			} else if parent.Kind() == ast.KindDocument || list == nil && n.HasBlankPreviousLines() {
+				gap = 1
+			}
 			body.rows = append(body.rows, make([]string, gap)...)
 		}
-		if isCodeBlock(first) {
-			r.appendCode(&body, first, source)
-			doc.RemoveChild(doc, first)
-			continue
-		}
-		section := ast.NewDocument()
-		for n := doc.FirstChild(); n != nil && !isCodeBlock(n); n = doc.FirstChild() {
-			section.AppendChild(section, n)
-			if r.preserveLines {
-				preserveListSpacing(n, source)
-				break
+
+		var rows []string
+		switch b := n.(type) {
+		case *ast.CodeBlock, *ast.FencedCodeBlock:
+			r.appendCode(&body, n, width)
+		case *ast.Blockquote:
+			rows = r.prefixed(n, width, "│ ", "│ ")
+		case *ast.List, *ext.DefinitionList:
+			rows = r.blocks(n, width).rows
+		case *ast.ListItem:
+			marker := "• "
+			if list.IsOrdered() {
+				marker = fmt.Sprintf("%d. ", list.Start+i)
+			} else if first := b.FirstChild(); first != nil {
+				if _, task := first.FirstChild().(*ext.TaskCheckBox); task {
+					marker = "" // The checkbox replaces the bullet.
+				}
 			}
-		}
-		rows, err := r.proseRows(source, section)
-		if err != nil {
-			return markdownBody{rows: visualWrap(Clean(input), r.width)}
-		}
-		if r.preserveLines {
-			// Lists and quotes can include padded, ANSI-styled margins.
-			for len(rows) > 0 && strings.TrimSpace(ansi.Strip(rows[0])) == "" {
-				rows = rows[1:]
+			rows = r.prefixed(n, width, marker, strings.Repeat(" ", ansi.StringWidth(marker)))
+		case *ext.DefinitionDescription:
+			rows = r.prefixed(n, width, "→ ", "  ")
+		case *ast.ThematicBreak:
+			rows = []string{paint(strings.Repeat("·", min(8, width)), r.theme.Muted)}
+		case *ext.Table:
+			rows = r.table(b, width)
+		case *ast.HTMLBlock:
+			// HTML is literal text in the terminal, never markup or commands.
+			raw := string(b.Lines().Value(r.source))
+			if b.HasClosure() {
+				raw += string(b.ClosureLine.Value(r.source))
 			}
-			for len(rows) > 0 && strings.TrimSpace(ansi.Strip(rows[len(rows)-1])) == "" {
-				rows = rows[:len(rows)-1]
+			rows = proseRows(strings.TrimSuffix(raw, "\n"), width)
+		case *ast.Heading, *ext.DefinitionTerm:
+			style := foreground(r.theme.Accent).Bold()
+			if h, ok := n.(*ast.Heading); ok && h.Level == 1 {
+				style = style.Underline(true)
 			}
+			rows = proseRows(r.inline(n, style), width)
+		default:
+			rows = proseRows(r.inline(n, foreground(r.theme.Text)), width)
 		}
 		body.rows = append(body.rows, rows...)
 	}
 	return body
 }
 
-func (r *markdownRenderer) proseRows(source []byte, section ast.Node) ([]string, error) {
-	var buf strings.Builder
-	if err := r.term.Renderer().Render(&buf, source, section); err != nil {
-		return nil, err
+func (r *markdownRenderer) table(n *ext.Table, width int) []string {
+	var table [][]string
+	for row := n.FirstChild(); row != nil; row = row.NextSibling() {
+		style := foreground(r.theme.Text)
+		if row.Kind() == ext.KindTableHeader {
+			style = foreground(r.theme.Accent).Bold()
+		}
+		var cells []string
+		for cell := row.FirstChild(); cell != nil; cell = cell.NextSibling() {
+			cells = append(cells, r.inline(cell, style))
+		}
+		table = append(table, cells)
 	}
-	rendered := cleanRendered(strings.Trim(buf.String(), "\n"))
-	if rendered == "" {
-		return nil, nil
-	}
-	return visualWrap(rendered, r.width), nil
+	return layoutTable(table, width, r.theme, proseRows)
 }
 
-func isCodeBlock(n ast.Node) bool {
-	return n.Kind() == ast.KindFencedCodeBlock || n.Kind() == ast.KindCodeBlock
+// Reserve the marker before wrapping, but always leave room for content.
+func (r *markdownRenderer) prefixed(n ast.Node, width int, marker, indent string) []string {
+	space := ansi.StringWidth(marker)
+	if space == 0 || space >= width {
+		return r.blocks(n, width).rows
+	}
+	rows := r.blocks(n, width-space).rows
+	indent = paint(indent, r.theme.Muted)
+	for i, line := range rows {
+		switch {
+		case i == 0:
+			rows[i] = paint(marker, r.theme.Muted) + line
+		case r.preserveLines && n.Kind() == ast.KindListItem && rows[i-1] == "":
+			// Start subsequent user paragraphs at the original left margin.
+		case line != "":
+			rows[i] = indent + line
+		}
+	}
+	return rows
 }
 
-func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source []byte) {
+func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, width int) {
+	source := r.source
 	var lang string
 	if fence, ok := block.(*ast.FencedCodeBlock); ok {
 		lang, _, _ = strings.Cut(string(fence.Language(source)), "\t")
@@ -227,12 +217,12 @@ func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source
 	code := strings.ReplaceAll(string(block.Lines().Value(source)), string(entityMark), "&")
 	code = strings.TrimSuffix(code, "\n")
 	start := len(body.rows)
-	wrapWidth := r.width
-	decorated := r.width >= 6
+	wrapWidth := width
+	decorated := width >= 6 && block.Parent().Kind() == ast.KindDocument
 	if decorated {
 		label := "···"
 		if lang != "" {
-			label += " " + fit(lang, min(20, r.width-4))
+			label += " " + fit(lang, min(20, width-4))
 		}
 		body.rows = append(body.rows, paint(label, r.theme.Muted))
 		// Inset the code, leaving the language label at its original column.
@@ -280,32 +270,4 @@ func blankLinesBefore(n ast.Node, source []byte) int {
 		end = prev
 	}
 	return count
-}
-
-// Keep lists intact for numbering, nesting and task markers. Glamour supplies
-// one newline between items, but drops the blank lines in loose lists.
-func preserveListSpacing(n ast.Node, source []byte) {
-	if n.Kind() != ast.KindList {
-		return
-	}
-	for item := n.FirstChild(); item != nil; item = item.NextSibling() {
-		if prev := item.PreviousSibling(); prev != nil {
-			appendBreaks(prev, blankLinesBefore(item, source))
-		}
-		for child := item.FirstChild(); child != nil; child = child.NextSibling() {
-			// Inside one item, adjacent paragraphs get no separator at all.
-			if prev := child.PreviousSibling(); prev != nil && prev.Kind() == ast.KindParagraph && child.Kind() == ast.KindParagraph {
-				appendBreaks(prev, 1+blankLinesBefore(child, source))
-			}
-			preserveListSpacing(child, source)
-		}
-	}
-}
-
-func appendBreaks(n ast.Node, count int) {
-	for range count {
-		br := ast.NewText()
-		br.SetHardLineBreak(true)
-		n.AppendChild(n, br)
-	}
 }

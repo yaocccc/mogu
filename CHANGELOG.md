@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Smaller default builds: the TUI renders Markdown directly with Goldmark, and `mogud` serves precompressed JavaScript and CSS with long-lived caching for hashed assets. Use `make build LDFLAGS=` for debug symbols.
+- 默认构建体积更小：TUI 直接用 Goldmark 渲染 Markdown，`mogud` 直接发送预压缩的 JavaScript 和 CSS，并允许浏览器长期缓存带哈希的资源。用 `make build LDFLAGS=` 保留调试符号。
+
 - Removed the `/context` example plugin. The session header still shows context usage but no longer opens a panel on click.
 - 移除 `/context` 示例插件。会话标题栏仍显示上下文用量，点击不再打开面板。
 

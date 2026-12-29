@@ -121,7 +121,7 @@ func TestLocalizedTitlesAndModelName(t *testing.T) {
 	require.That(t, !strings.Contains(doc.FullText(), "\x1b[2J"), "model title injected terminal commands")
 }
 
-// Glamour unescapes HTML entities while rendering, after Clean has run.
+// Markdown unescapes HTML entities after cleaning the source.
 func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
 	const hostile = "&#x202e;rtl &#x2067;iso &#x9d;0;c1 &#27;[2J &#x1b;]52;c;QUJD&#7; &#27;[8mhide &#8;&#13;&#27;]8;;https://evil.example&#7;label&#27;]8;;&#7; &#155;31m &#27"
 	generated := regexp.MustCompile("\x1b\\[[0-9;:]*m|\x1b\\]8;[^\x00-\x1f\x7f]*\a")

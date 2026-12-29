@@ -1,5 +1,8 @@
 import { availableParallelism } from 'node:os'
 import { execFileSync } from 'node:child_process'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import { withPalettes } from './src/styles/palettes.ts'
@@ -47,6 +50,20 @@ export default defineConfig({
       },
     },
     tailwindcss(),
+    {
+      name: 'mogu-embedded-gzip',
+      apply: 'build',
+      // Compress the final bytes after Vite rewrites chunk references. Keep
+      // the original files for standalone hosting and the preview server.
+      writeBundle({ dir }, bundle) {
+        if (!dir) return
+        for (const name of Object.keys(bundle)) {
+          if (!/^assets\/[^/]+-[\w-]{8}\.(js|css)$/.test(name)) continue
+          const path = join(dir, name)
+          writeFileSync(path + '.gz', gzipSync(readFileSync(path), { level: 9 }))
+        }
+      },
+    },
   ],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
