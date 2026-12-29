@@ -3,28 +3,20 @@
 # exec preserves signal handling; affinity and niceness survive sandbox env resets.
 set -euo pipefail
 full=false
-balanced=false
-case ${1:-} in
-	--verify) full=true; shift ;;
-	--balanced) [[ ${MOGU_CPUS:-} == all ]] || balanced=true; shift ;;
-esac
+if [[ ${1:-} == --verify ]]; then full=true; shift; fi
 if [[ ${_MOGU_LOCAL_CPUS:-} =~ ^[1-9][0-9]*$ && $_MOGU_LOCAL_CPUS == "${MOGU_CPUS:-}" ]]; then
 	exec "$@"
 fi
 
-# /proc and sysfs both use lists of ranges, including for sparse masks.
-expand_mask() {
-	local ranges range i
-	IFS=, read -ra ranges <<<"$1"
-	for range in "${ranges[@]}"; do
-		for ((i=${range%-*}; i<=${range#*-}; i++)); do echo "$i"; done
-	done
-}
-
 cpus=()
 if [[ -r /proc/self/status ]] && command -v taskset >/dev/null; then
+	# The kernel gives simple ranges even for sparse masks (taskset can
+	# abbreviate them using stride syntax). Never expand the caller's mask.
 	mask=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
-	mapfile -t cpus < <(expand_mask "$mask")
+	IFS=, read -ra ranges <<<"$mask"
+	for range in "${ranges[@]}"; do
+		for ((i=${range%-*}; i<=${range#*-}; i++)); do cpus+=("$i"); done
+	done
 fi
 if (( ${#cpus[@]} )); then
 	available=${#cpus[@]}
@@ -46,31 +38,6 @@ case ${MOGU_CPUS:-} in
 		if (( ${#MOGU_CPUS} <= ${#available} && MOGU_CPUS < available )); then limit=$MOGU_CPUS; fi
 		;;
 esac
-if $balanced; then
-	# Keep small budgets and explicit worker counts intact.
-	if (( limit > 4 )); then export JOBS=${JOBS:-4}; fi
-	if (( limit > 2 )); then export MOGU_E2E_JOBS=${MOGU_E2E_JOBS:-2}; fi
-	# Respect an explicit I/O class inherited from the caller.
-	if [[ $(LC_ALL=C ionice -p "$$" 2>/dev/null) == none:* ]]; then
-		ionice -c 2 -n 6 -p "$$" 2>/dev/null || :
-	fi
-
-	# On hybrid CPUs leave half the allowed performance CPUs for the
-	# desktop. Use them last if an explicit budget needs more CPUs.
-	if (( ${#cpus[@]} )) && [[ -r /sys/devices/cpu_atom/cpus ]] &&
-		read -r mask 2>/dev/null </sys/devices/cpu_core/cpus; then
-		is_perf=()
-		while read -r i; do is_perf[i]=1; done < <(expand_mask "$mask")
-		perf=() other=()
-		for i in "${cpus[@]}"; do
-			if [[ ${is_perf[i]:-} ]]; then perf+=("$i"); else other+=("$i"); fi
-		done
-		if (( ${#perf[@]} && ${#other[@]} )); then
-			reserve=$(( ${#perf[@]} / 2 ))
-			cpus=("${perf[@]:reserve}" "${other[@]}" "${perf[@]:0:reserve}")
-		fi
-	fi
-fi
 export MOGU_CPUS=$limit _MOGU_LOCAL_CPUS=$limit
 if (( ${#cpus[@]} )); then
 	# Full verification already reserves desktop CPUs. Still yield, but
