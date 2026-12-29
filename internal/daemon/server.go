@@ -618,18 +618,24 @@ func (p *peer) reply(id uint64, v any, err error) {
 	}
 	p.send(replyMessage(id, v, err))
 }
+
+// Like eventFrame, encode successful replies without rescanning a large result.
+type resultFrame struct {
+	ID     uint64 `json:"id,omitempty"`
+	Result any    `json:"result"`
+}
+
 func replyMessage(id uint64, v any, err error) outgoing {
-	f := proto.Frame{ID: id, Error: wireErr(err)}
 	if err == nil {
 		if v == nil {
 			v = struct{}{}
 		}
-		f.Result = marshal(v)
-		if f.Result == nil {
-			f.Error = &proto.Error{Code: proto.CodeInternal, Message: "cannot encode daemon result"}
+		if data := marshal(resultFrame{ID: id, Result: v}); data != nil {
+			return outgoing{data: data}
 		}
+		err = problem(proto.CodeInternal, "cannot encode daemon result")
 	}
-	return outgoing{data: marshal(f)}
+	return outgoing{data: marshal(proto.Frame{ID: id, Error: wireErr(err)})}
 }
 
 func (s *Server) detach(p *peer) {
