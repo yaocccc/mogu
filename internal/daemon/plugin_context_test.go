@@ -588,20 +588,27 @@ func TestPluginOpenContextLimits(t *testing.T) {
 	raw := read(plugin.SnapshotContext, "", nil)
 
 	// Check escaping and size limits, not scheduler latency under -race.
-	// TestBoundedCallbacksAndErrors and TestPluginPanelContextReadings use real deadlines.
 	synctest.Test(t, func(t *testing.T) { checkContextLimits(t, raw, defs) })
 }
 
 func checkContextLimits(t *testing.T, raw json.RawMessage, defs []driver.ContextTool) {
 	dir := t.TempDir()
-	script, err := os.ReadFile("../../examples/plugins/context.lua")
-	require.NoError(t, err)
+	const script = `return {id="limits", description="Test", onLoad=function(api)
+		api.command("list", function(ctx)
+			local defs, calls = {}, {}
+			for i, tool in ipairs(ctx.data.recorded.tools) do
+				defs[i] = {text=tool.name, blocks={{kind="text", text=tool.description}}}
+			end
+			for i, tool in ipairs(ctx.data.tools) do calls[i] = {text=tool.name or "Grouped"} end
+			ctx:open({kind="modal", title="Tools", blocks={{kind="list", rows=defs}, {kind="list", rows=calls}}})
+		end, {snapshot="context"})
+	end}`
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "context.lua"), script, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "limits.lua"), []byte(script), 0600))
 	m := plugin.New(dir, nil)
 	t.Cleanup(m.Close)
-	require.NoError(t, m.Reload([]string{"context"}))
-	result, err := m.RunWithSnapshot(t.Context(), "context.context", "", func(_ context.Context, _ string, source plugin.SnapshotSource) (json.RawMessage, string) {
+	require.NoError(t, m.Reload([]string{"limits"}))
+	result, err := m.RunWithSnapshot(t.Context(), "limits.list", "", func(_ context.Context, _ string, source plugin.SnapshotSource) (json.RawMessage, string) {
 		require.That(t, source == plugin.SnapshotContext)
 		return raw, ""
 	})
@@ -609,11 +616,8 @@ func checkContextLimits(t *testing.T, raw json.RawMessage, defs []driver.Context
 	var open view.PluginView
 	require.NoError(t, json.Unmarshal([]byte(result.Open), &open))
 	require.That(t, len(result.Open) <= 256<<10, len(result.Open))
-	var items []view.DisplayRow
-	for _, b := range open.Blocks[0].Tabs[1].Blocks {
-		items = append(items, b.Rows...)
-	}
-	require.That(t, len(items) == 129 && items[128].Spans[0].Text == "Unnamed / grouped", len(items))
+	items := append(open.Blocks[0].Rows, open.Blocks[1].Rows...)
+	require.That(t, len(items) == 129 && items[128].Spans[0].Text == "Grouped", len(items))
 	for i, def := range defs {
 		desc := items[i].Blocks[0]
 		require.That(t, items[i].Spans[0].Text == def.Name && desc.Text == def.Description && desc.Spans == nil, i)

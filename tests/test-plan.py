@@ -104,7 +104,6 @@ INFRA_FILES = {
 
 STANDALONE_TEST_SCRIPTS = {
     "tests/dev.sh",
-    "tests/context-preview.sh",
     "tests/multi-backend-e2e.sh",
 }
 
@@ -131,16 +130,15 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("web/public/",), ("e2e/smoke.spec.mjs",)),
     (("web/src/features/sidebar/WorktreeCreate.vue",), ("e2e/worktrees.spec.mjs",)),
     (("web/src/features/dialogs/QuestionnaireDialog.vue",), ("e2e/questionnaire.spec.mjs",)),
-    (("web/src/features/composer/ContextDialog.vue",), ("e2e/context.spec.mjs",)),
     (("web/src/stores/submissions.ts",),
      ("e2e/agy-live.spec.mjs", "e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs")),
     (("web/src/features/sidebar/",), ("e2e/sidebar.spec.mjs", "e2e/sidebar-history.spec.mjs", "e2e/archive.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/worktrees.spec.mjs")),
-    (("web/src/features/composer/",), ("e2e/composer.spec.mjs", "e2e/context.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs")),
+    (("web/src/features/composer/",), ("e2e/composer.spec.mjs", "e2e/plugin-panel.spec.mjs", "e2e/mobile-composer.spec.mjs", "e2e/multi-backend.spec.mjs", "e2e/direct-send.spec.mjs", "e2e/agy-live.spec.mjs")),
     (("web/src/features/transcript/",), ("e2e/transcript.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/direct-send.spec.mjs")),
     (("web/src/features/daemons/",), ("e2e/daemons.spec.mjs",)),
     (("web/src/features/help/",), ("e2e/journey.spec.mjs", "e2e/smoke.spec.mjs")),
     (("web/src/features/dialogs/", "web/src/features/notices/"), ("e2e/dialogs.spec.mjs", "e2e/questionnaire.spec.mjs")),
-    (("web/src/features/plugins/",), ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs", "e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
+    (("web/src/features/plugins/",), ("e2e/plugin-actions.spec.mjs", "e2e/plugin-panel.spec.mjs", "e2e/summary.spec.mjs", "e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
     (("web/src/features/tools/",), ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
     (("web/src/features/inspector/",), ("e2e/tools.spec.mjs", "e2e/file-preview.spec.mjs", "e2e/worker.spec.mjs")),
     (("web/src/features/settings/",), ("e2e/plugin-actions.spec.mjs", "e2e/smoke.spec.mjs", "e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs", "e2e/sidebar.spec.mjs")),
@@ -170,14 +168,13 @@ WEB_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
 
 # Ordered mapping from non-test Go/plugin paths to affected browser E2E specs.
 GO_E2E_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("examples/plugins/context.lua",), ("e2e/context.spec.mjs",)),
     (("examples/plugins/worker.lua",), ("e2e/worker.spec.mjs", "e2e/journey.spec.mjs", "e2e/tools.spec.mjs", "e2e/summary.spec.mjs")),
     (("internal/daemon/testdata/updatePlan.lua",), ("e2e/summary.spec.mjs",)),
     (("examples/plugins/",), ("e2e/plugin-actions.spec.mjs",)),
     (("internal/daemon/worktrees.go",), ("e2e/worktrees.spec.mjs",)),
     (("internal/daemon/fs_preview",), ("e2e/file-preview.spec.mjs",)),
     (("internal/daemon/pairing", "internal/secure/", "internal/proto/pairing.go"), ("e2e/secure.spec.mjs",)),
-    (("internal/daemon/context_usage.go",), ("e2e/context.spec.mjs",)),
+    (("internal/daemon/context_usage.go",), ("e2e/composer.spec.mjs",)),
     (("internal/daemon/session_summary.go",), ("e2e/summary.spec.mjs",)),
     (("internal/daemon/plugin", "internal/daemon/plugins.go"), ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
     (("internal/daemon/toolview/", "internal/daemon/backend/tooldefs/", "internal/daemon/session_tool_view.go", "internal/daemon/tool_"), ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),

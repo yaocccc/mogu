@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 13）：**
+**首次接入（协议 14）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 13 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 14 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 13)
+mogud 0.2.1 on myhost (protocol 14)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 13)
 | --- | --- | --- |
 | `GET /ws` | 设备或本机 Web 凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":13,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":14,"auth":2}` |
 | `GET /` | 不需要 | 内嵌 Web 界面（构建时可选） |
 | `POST /web/local` | 仅同源回环 | 临时 Web 凭据（可关闭） |
 
@@ -69,9 +69,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 13`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v13`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 14`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v14`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v13`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v14`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备或本机 Web）**
 
@@ -111,7 +111,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":13,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":14,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -123,13 +123,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `13`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `14`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 13 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
+协议 14 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -486,13 +486,13 @@ Pi 和 Codex 都支持冷分叉，不要求源会话已有运行中的写者。P
 
 ### 插件命令与侧栏卡片
 
-**读取命令和宿主绑定。** `daemon.info.pluginCommands` 列出完整命令名（`pluginId.command`）。`daemon.info.pluginBindings` 将宿主语义 ID 映射到 `proto.PluginBinding`。字段省略即为空。任一项变化，哪怕只是更换不透明 ID，`plugins.commandsChanged` 都向所有连接发送**两者的完整替换**。按顺序应用 `daemon.info` 应答之后收到的事件。用 `plugins.commandsChanged.bindings` 整体替换映射，省略 `bindings` 即清空；`{"commands":[]}` 清空两者。事件数据不是裸数组。
+**读取命令。** `daemon.info.pluginCommands` 列出完整命令名（`pluginId.command`），省略时视为空列表。列表变化时，`plugins.commandsChanged` 向所有连接发送完整的新列表。按顺序应用 `daemon.info` 应答之后收到的事件。`{"commands":[]}` 清空列表。
 
 ```json
-{"event":"plugins.commandsChanged","data":{"commands":["context.context"],"bindings":{"header.ctx_stat":{"command":"context.context","id":"opaque-generation"}}}}
+{"event":"plugins.commandsChanged","data":{"commands":["demo.inspect"]}}
 ```
 
-**执行命令。** 斜杠命令要省略 `binding`，不能传 `null` 或 `""`。调用 `plugins.run` 时传入完整 `name` 和可选的纯文本 `args`。只有发起者收到结果。将 `notify` 显示为提示，将 `editor` 作为未发送草稿，不得自动提交或当作命令执行。超时、出错或断线可能导致结果不明，不要自动重发。
+**执行命令。** 调用 `plugins.run` 时传入完整 `name` 和可选的纯文本 `args`。只有发起者收到结果。将 `notify` 显示为提示，将 `editor` 作为未发送草稿，不得自动提交或当作命令执行。超时、出错或断线可能导致结果不明，不要自动重发。
 
 **在客户端解析斜杠命令。** 插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`，命令局部名须匹配 `[\p{L}\p{N}_-]{1,32}`，两者均区分大小写（例如 `notes.记录` 合法）。线上始终使用完整名 `id.name`。官方客户端接受短名写法 `/name [args]`，也可用 `/id.name [args]` 指定插件。
 
@@ -514,10 +514,8 @@ Pi 和 Codex 都支持冷分叉，不要求源会话已有运行中的写者。P
 
 从已订阅会话发起 `plugins.run` 还可同时传入 `session` 和当前显示的 `bindingEpoch`（即使为零也要传）。在草稿页时省略两者。`plugins.act` 不传这两个字段。
 
-**宿主入口。** 用户点击 `header.ctx_stat` 时，核对当前绑定仍指向已公布的命令。将 `command` 原样用作 `name`，把不透明的 `id` 作为 `binding` 传回，不带参数。不要写死插件名。daemon 在读取快照前和执行前分别核对归属。`binding` 为空字符串或 `null` 返回 `bad_request`，ID 过期或命令不匹配返回 `backend`。绑定缺失、变化或被拒绝时保留原生上下文展示，不得去掉绑定重试或悄悄改用新的提供方。以上面的事件为例：
-
 ```json
-{"id":23,"method":"plugins.run","params":{"name":"context.context","binding":"opaque-generation","session":"s1","bindingEpoch":0}}
+{"id":23,"method":"plugins.run","params":{"name":"demo.inspect","session":"s1","bindingEpoch":0}}
 ```
 
 **一次性结果。** 两个方法都只向发起者返回 `proto.PluginRunResult`。可选的 `open` 是 [`view.PluginView`](../internal/view/tool_display.go)，包含 `container`（`modal` 或 `inspector`）、`title` 和 `blocks`。命令或操作返回的视图只读，JSON 编码后最多 256 KiB。容器不注册操作，也不进入会话或订阅状态。
@@ -530,7 +528,7 @@ Pi 和 Codex 都支持冷分叉，不要求源会话已有运行中的写者。P
 
 侧栏块卡片的 `action` 是块或行的主操作，行上的 `actions` 是独立的次操作。即使只显示 `icon`，也用 `label` 作为无障碍名称。缺少 `checked` 表示不是清单行；`false` 才是未勾选。勾选状态和样式都不授予操作权限。不要把文本当作命令，或把工具卡片的目标发给 `plugins.act`。
 
-**触发已发布的操作。** 只有用户明确点击时，才在提供卡片的连接上发送 `proto.PluginActParams`。侧栏工作区和对话可能位于不同主机。传入当前 `cardId`，将所选控件的不透明 ID 作为 `actionId`。本次调用不传 `binding`、命令名或参数。
+**触发已发布的操作。** 只有用户明确点击时，才在提供卡片的连接上发送 `proto.PluginActParams`。侧栏工作区和对话可能位于不同主机。传入当前 `cardId`，将所选控件的不透明 ID 作为 `actionId`。本次调用不传命令名或参数。
 
 ```json
 {"id":24,"method":"plugins.act","params":{"cardId":"todo.tasks","actionId":"opaque-action"}}
@@ -685,7 +683,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `13` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `14` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |

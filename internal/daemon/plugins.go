@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"maps"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -92,7 +91,7 @@ func (s *Server) initPlugins() {
 		log.Printf("mogud: load plugins: %v", err)
 	}
 	b.enabled.Store(len(b.manager.IDs()) != 0)
-	s.info.PluginCommands, s.info.PluginBindings = b.registry()
+	s.info.PluginCommands = b.manager.Commands()
 	s.info.PluginWidgets = s.widgets()
 	s.info.PluginSidebar = pluginCards(b.manager.Sidebar())
 }
@@ -113,23 +112,14 @@ func (s *Server) widgets() []proto.PluginWidget {
 	return out
 }
 
-func (b *pluginBridge) registry() ([]string, map[string]proto.PluginBinding) {
-	names, bindings := b.manager.Registry()
-	out := make(map[string]proto.PluginBinding, len(bindings))
-	for host, b := range bindings {
-		out[host] = proto.PluginBinding(b)
-	}
-	return names, out
-}
-
 func (s *Server) publishPluginRegistry() {
-	names, bindings := s.plugins.registry()
+	names := s.plugins.manager.Commands()
 	widgets := s.widgets()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !slices.Equal(s.info.PluginCommands, names) || !maps.Equal(s.info.PluginBindings, bindings) {
-		s.info.PluginCommands, s.info.PluginBindings = names, bindings
-		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: nonNilJSONSlice(names), Bindings: bindings}))
+	if !slices.Equal(s.info.PluginCommands, names) {
+		s.info.PluginCommands = names
+		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: nonNilJSONSlice(names)}))
 	}
 	var changed proto.PluginsChanged
 	if !slices.Equal(s.info.PluginWidgets, widgets) {
@@ -210,20 +200,6 @@ func (s *Server) watchPluginCards() {
 			cooldown = time.After(200 * time.Millisecond)
 		}
 	}
-}
-
-// Only an omitted binding means a slash command. Decoding a JSON null
-// straight into a string would silently turn a bad activation into one.
-func pluginRunParams(p *peer, f proto.Frame) (proto.PluginRunParams, bool) {
-	v, ok := requestParams[struct {
-		proto.PluginRunParams
-		RawBinding json.RawMessage `json:"binding"`
-	}](p, f)
-	if ok && v.RawBinding != nil && (json.Unmarshal(v.RawBinding, &v.Binding) != nil || v.Binding == "") {
-		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "invalid plugin binding"))
-		return proto.PluginRunParams{}, false
-	}
-	return v.PluginRunParams, ok
 }
 
 func (s *Server) withPluginSlot(p *peer, id uint64, budget time.Duration, run func(context.Context)) {

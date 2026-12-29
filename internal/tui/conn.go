@@ -176,7 +176,6 @@ func (m *Model) dropConnection() {
 	}
 	m.conn = nil
 	m.cancelRecent()
-	m.info.PluginBindings = nil
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.generation++

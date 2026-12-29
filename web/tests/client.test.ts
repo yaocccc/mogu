@@ -40,14 +40,13 @@ describe('MoguClient', () => {
     s.open()
     s.reply(s.request(Methods.DaemonInfo)!.id!, info({ pluginCommands: ['demo.old'] }))
     expect(s.request(Methods.ClientEnableFeatures)).toBeUndefined()
-    const bindings = { 'header.ctx_stat': { command: 'demo.new', id: 'opaque' } }
-    s.event('plugins.commandsChanged', { commands: ['demo.new'], bindings })
+    s.event('plugins.commandsChanged', { commands: ['demo.new'] })
     const widgets = [{ kind: 'card', id: 'demo.first', title: 'First' }]
     s.event('plugins.changed', { widgets })
     s.event('plugins.changed', {})
     s.event('plugins.sidebarChanged', { items: [{ id: 'demo.side', title: 'T', text: 'new' }] })
     await expect(ready).resolves.toMatchObject({
-      features: [], pluginCommands: ['demo.new'], pluginBindings: bindings,
+      features: [], pluginCommands: ['demo.new'],
       pluginSidebar: [{ id: 'demo.side', title: 'T', text: 'new' }],
       pluginWidgets: widgets,
     })
@@ -55,7 +54,6 @@ describe('MoguClient', () => {
     await vi.advanceTimersByTimeAsync(500)
     await opened(c, sockets[1])
     expect(c.info?.pluginCommands).toBeUndefined()
-    expect(c.info?.pluginBindings).toBeUndefined()
     expect(c.info?.pluginWidgets).toBeUndefined()
     expect(c.info?.pluginSidebar).toBeUndefined()
     expect(c.info?.features).toEqual([])
@@ -79,7 +77,7 @@ describe('MoguClient', () => {
     })
     try {
       void new MoguClient({ url: 'ws://127.0.0.1:8765/ws', credential: CRED }).connect()
-      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1', 'mogu.rpc.v13'] }])
+      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1', 'mogu.rpc.v14'] }])
       expect(JSON.stringify(opened)).not.toContain(CRED)
     } finally {
       vi.unstubAllGlobals()
@@ -104,7 +102,7 @@ describe('MoguClient', () => {
     const s = sockets[0]
     expect(s.url).not.toContain('mogu_dev_')
     await opened(c, s)
-    await expect(ready).resolves.toMatchObject({ protocol: 13 })
+    await expect(ready).resolves.toMatchObject({ protocol: 14 })
     expect(c.state).toBe('open')
     expect(c.generation).toBe(1)
 
@@ -128,7 +126,7 @@ describe('MoguClient', () => {
     await expect(p).rejects.toMatchObject({ code: 'unavailable', reason: 'fork_busy_turn' })
   })
 
-  it.each([1, 3, 6, 8, 9, 10, 11, 12])('rejects protocol version %i', async protocol => {
+  it.each([1, 3, 6, 8, 9, 10, 11, 12, 13])('rejects protocol version %i', async protocol => {
     const c = client()
     const ready = c.connect()
     await opened(c, sockets[0], { protocol })

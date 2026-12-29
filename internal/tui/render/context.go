@@ -11,34 +11,22 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// ContextLabel includes the used count even if the backend omits its limit.
-func ContextLabel(state proto.SessionMeta) string {
-	_, label, detail := ContextParts(state)
-	return strings.TrimSpace(label + " " + detail)
-}
-
-// ContextParts keeps the raw percentage (-1 if unknown) separate from the
-// rounded label and optional token counts for responsive, styled displays.
-func ContextParts(state proto.SessionMeta) (percent float64, label, detail string) {
+// ContextLabel returns the raw percentage for coloring and the rounded header text.
+func ContextLabel(state proto.SessionMeta) (percent float64, label string) {
 	st := state.Stats
 	window := Variant(st.ContextWindow > 0, st.ContextWindow, state.Model.ContextWindow)
-	known := st.ContextTokens != nil && *st.ContextTokens >= 0
-	percent = -1.0
-	if st.ContextPercent != nil {
+	switch {
+	case st.ContextPercent != nil:
 		percent = *st.ContextPercent
-	} else if known && window > 0 {
+	case st.ContextTokens != nil && window > 0:
 		percent = float64(*st.ContextTokens) * 100 / float64(window)
+	default:
+		return -1, ""
 	}
 	if math.IsNaN(percent) || math.IsInf(percent, 0) || percent < 0 {
-		if known {
-			return -1, "", number(*st.ContextTokens) + " tokens"
-		}
-		return -1, "", ""
+		return -1, ""
 	}
-	if known && window > 0 {
-		detail = number(*st.ContextTokens) + "/" + number(window)
-	}
-	return percent, fmt.Sprintf("%.1f%%", percent), detail
+	return percent, fmt.Sprintf("%.1f%%", percent)
 }
 
 func number(n int) string {

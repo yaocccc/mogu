@@ -108,12 +108,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		})
 	case proto.EventPluginCommandsChanged:
 		return updateJSON(f.Data, func(v proto.PluginCommands) {
-			previous := contextBinding(m.info)
-			m.info.PluginBindings = v.Bindings
 			m.setPluginCommands(v.Commands)
-			if previous != contextBinding(m.info) {
-				m.dismissBoundView()
-			}
 		})
 	case proto.EventPluginSidebarChanged:
 		return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar, m.info.PluginFooter = v.Items, v.Footer })

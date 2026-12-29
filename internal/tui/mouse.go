@@ -91,8 +91,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return nil
 	case l.sessionActions.contains(x, y):
 		return m.openSessionActions(t)
-	case l.contextStat.contains(x, y):
-		return m.activateContext(t)
 	case l.summaryStat.contains(x, y):
 		if m.summary != nil {
 			m.summary.prefs.open = false

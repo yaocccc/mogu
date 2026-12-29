@@ -94,7 +94,7 @@ test('encrypted RPC spans records; revocation closes live and new connections', 
       if (replies.length === 2) resolve(replies)
     }
   })
-  assert.deepEqual(reply, [[1, 13], [2, 13]])
+  assert.deepEqual(reply, [[1, 14], [2, 14]])
   const closed = new Promise(resolve => { socket.onclose = resolve })
   await control('/pairing/revoke', { id: deviceId })
   await closed

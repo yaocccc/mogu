@@ -891,6 +891,3 @@ describe('controls inside the box, state under it', () => {
     expect(env.pending(Methods.FSGit)).toBeUndefined()
   })
 })
-
-// /context reads daemon session stats through the context plugin; neither
-// path may wait for a Pi writer, and neither depends on the panel's content.

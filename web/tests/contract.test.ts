@@ -51,8 +51,8 @@ describe('wire contract with the Go definitions', () => {
     expect(Object.values(wire.Events)).not.toContain('dashboard.changed')
   })
 
-  it('requires the preview receipt for grouped deletion in RPC v13', () => {
-    expect(wire.PROTOCOL_VERSION).toBe(13)
+  it('requires the preview receipt for grouped deletion in RPC v14', () => {
+    expect(wire.PROTOCOL_VERSION).toBe(14)
     expectTypeOf<wire.SessionsDeleteParams['deleteSubagents']>().toEqualTypeOf<string | undefined>()
     expectTypeOf<Extract<keyof wire.SessionsDeleteParams, 'keepSubagents'>>().toEqualTypeOf<never>()
   })

@@ -22,8 +22,8 @@ func TestPluginBlocksWire(t *testing.T) {
 		}`},
 		{"tool view zero epoch", &ToolViewParams{}, `{"session":"s","bindingEpoch":0,"item":"i","target":"a"}`},
 		{"tool view only", &ToolViewResult{}, `{"open":{"container":"modal","title":"Tasks","blocks":[]}}`},
-		{"no bindings", &PluginCommands{}, `{"commands":[]}`},
-		{"host binding", &PluginCommands{}, `{"commands":["ctx.show"],"bindings":{"header.ctx_stat":{"command":"ctx.show","id":"g1"}}}`},
+		{"empty commands", &PluginCommands{}, `{"commands":[]}`},
+		{"commands", &PluginCommands{}, `{"commands":["demo.show"]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.wire), tc.dst); err != nil {

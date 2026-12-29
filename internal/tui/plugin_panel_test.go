@@ -37,7 +37,7 @@ func TestPluginPanelContextBeforeActivity(t *testing.T) {
 		{Kind: "section", Label: "Context and constraints", Collapsed: true, Blocks: []view.DisplayBlock{{Kind: "text", Text: "CONTEXT_BODY"}}},
 		{Kind: "list", Rows: []view.DisplayRow{row}},
 	}}
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	mustContain(t, m, "Context and constraints", "Activity")
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "CONTEXT_BODY")
@@ -67,7 +67,7 @@ func TestPluginPanelRendering(t *testing.T) {
 	tab.Blocks[4].Rows[0].Spans[0].Text += unsafe
 	tab.Blocks[4].Rows[0].Meta[0].Text += unsafe
 	tab.Blocks[4].Rows[0].Blocks[0].Text += unsafe
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	check := func() {
 		t.Helper()
 		box, g := m.renderPopup(m.top(), 68, 24)
@@ -99,7 +99,7 @@ func TestPluginPanelInlineStylesAndSearch(t *testing.T) {
 	blocks[0].Spans = []view.PluginSpan{{Text: "进度", Tone: "success"}}
 	blocks[1].Spans = []view.PluginSpan{{Text: "one two ", Tone: "warning"}, {Text: "中文测试", Tone: "danger"}}
 	blocks[4].Rows[0].Blocks = blocks[:2:2]
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	raw := m.View().Content
 	for _, s := range []string{bold("进度", th.Success), paint("one two ", th.Warning), paint("中文测试", th.Error)} {
 		require.That(t, strings.Contains(raw, s), s)
@@ -119,7 +119,7 @@ func TestPluginPanelSplitNavigation(t *testing.T) {
 		tab.Blocks[1].Rows = append(tab.Blocks[1].Rows, reportRow(fmt.Sprintf("Item%02d", i), "", []view.DisplayBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d\n", i) + strings.Repeat("中文\n", 50) + "END"}}))
 	}
 	doc.Blocks[0].Tabs[0].Blocks = []view.DisplayBlock{{Kind: "text", Text: strings.Repeat("A", 60)}}
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	checkGeometry(t, m, 110, 34)
 	mustContain(t, m, strings.Repeat("A", 60))
 	press(t, m, key(tea.KeyTab))
@@ -185,7 +185,7 @@ func TestPluginPanelPreviewTable(t *testing.T) {
 		{Kind: "text", Text: "Search file contents " + strings.Repeat("description ", 16)},
 		{Kind: "table", Table: [][]string{{"Parameter", "Type", "Required"}, {"pattern"}, {"path"}, {"glob"}, {"ignoreCase", "boolean", "No"}}},
 	})}
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	checkGeometry(t, m, 110, 34)
 	press(t, m, key(tea.KeyTab))
 	mustContain(t, m, "▎ grep", "Search file contents")
@@ -205,7 +205,7 @@ func TestPluginPanelSearch(t *testing.T) {
 		}),
 		reportRow("Third", "", []view.DisplayBlock{{Kind: "text", Text: "A 中文 [x]. description"}}),
 	)
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	checkGeometry(t, m, 110, 34)
 	mustContain(t, m, "/ search", "▎ First", "Details")
 	typeText(t, m, "/iGnOrEcAsE")
@@ -261,7 +261,7 @@ func TestPluginPanelSearchNavigation(t *testing.T) {
 	for i := range 40 {
 		tab.Blocks[4].Rows = append(tab.Blocks[4].Rows, reportRow(fmt.Sprintf("Record%02d", i), "", []view.DisplayBlock{{Kind: "text", Text: fmt.Sprintf("Preview%02d", i)}}))
 	}
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	checkGeometry(t, m, 48, 18)
 	press(t, m, key(tea.KeyEnd), key(tea.KeyUp))
 	mustContain(t, m, "▎ Record38")
@@ -310,7 +310,7 @@ func TestPluginPanelNarrowNavigation(t *testing.T) {
 	for i := range 40 {
 		doc.Blocks[0].Tabs[0].Blocks[4].Rows = append(doc.Blocks[0].Tabs[0].Blocks[4].Rows, reportRow(fmt.Sprintf("Record%02d", i), "long trailing label", []view.DisplayBlock{{Kind: "text", Text: strings.Repeat("中文", 800) + "END"}}))
 	}
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	mustContain(t, m, "▎ First")
 	for range 24 {
 		press(t, m, key(tea.KeyDown))
@@ -354,7 +354,7 @@ func TestPluginPanelNarrowScroll(t *testing.T) {
 	doc := samplePluginView()
 	doc.Title = strings.Repeat("报告", 20)
 	doc.Blocks[0].Tabs[0].Blocks[3].Table = [][]string{{"One", "Two", "Three"}, {"A", strings.Repeat("你好", 80), "Tail"}}
-	m.openPluginView(m.cur, doc, false)
+	m.openPluginView(doc)
 	for _, w := range []int{60, 32, 19, 10, 23} {
 		checkGeometry(t, m, w, 12)
 	}
@@ -404,7 +404,7 @@ func TestPluginsRunViewSessionBinding(t *testing.T) {
 			press(t, m, key(tea.KeyEnter))
 			var params proto.PluginRunParams
 			f := viewRequest(t, d, proto.MethodPluginsRun, &params)
-			require.That(t, params.Binding == "" && params.Name == "example.show" && params.Args == "arg" && m.cur.editor.Value() == "draft" && m.toast.text == "done", string(f.Params))
+			require.That(t, params.Name == "example.show" && params.Args == "arg" && m.cur.editor.Value() == "draft" && m.toast.text == "done", string(f.Params))
 			if tc.live {
 				require.That(t, params.Session == "a" && params.BindingEpoch != nil && *params.BindingEpoch == tc.epoch, string(f.Params))
 			} else {

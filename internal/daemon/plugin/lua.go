@@ -43,20 +43,19 @@ type vm struct {
 	post     func(string, lua.LValue) bool // scoped to one authorized event callback
 
 	// Frozen at the end of onLoad, before publication to the manager.
-	registering    bool
-	contextCommand string
-	commands       map[string]*lua.LFunction
-	snapshots      map[string]SnapshotSource // opt-in by command name
-	actions        map[string]*lua.LFunction // private callbacks, never slash commands
-	events         map[string]*lua.LFunction
-	payloads       map[string]bool
-	meta           Info // public metadata from the exact source this VM loaded
-	scriptHash     [sha256.Size]byte
-	groupHash      [sha256.Size]byte
-	renderers      []renderer
-	summaries      []summaryRegistration
-	toolViews      []ToolView
-	noToolViews    bool // plugins/config.json group sets "toolViews": false
+	registering bool
+	commands    map[string]*lua.LFunction
+	snapshots   map[string]SnapshotSource // opt-in by command name
+	actions     map[string]*lua.LFunction // private callbacks, never slash commands
+	events      map[string]*lua.LFunction
+	payloads    map[string]bool
+	meta        Info // public metadata from the exact source this VM loaded
+	scriptHash  [sha256.Size]byte
+	groupHash   [sha256.Size]byte
+	renderers   []renderer
+	summaries   []summaryRegistration
+	toolViews   []ToolView
+	noToolViews bool // plugins/config.json group sets "toolViews": false
 }
 
 func validEvent(name string) bool {
@@ -96,7 +95,7 @@ func load(dir, id string, config map[string]any, validateView ToolViewValidator)
 			v.registering = true
 			err = v.call(onLoad, 0, v.mogu)
 			v.registering = false
-			if err != nil || v.contextCommand != "" && v.commands[v.contextCommand] == nil {
+			if err != nil {
 				return errOnLoad
 			}
 		}

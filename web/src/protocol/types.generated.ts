@@ -3,7 +3,7 @@
 
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 13
+export const PROTOCOL_VERSION = 14
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -178,13 +178,7 @@ export interface ReloadResult {
   errors: string[]
 }
 
-export interface PluginBinding {
-  command: string
-  id: string
-}
-
 export interface PluginCommands {
-  bindings?: Record<string, PluginBinding>
   commands: string[]
 }
 
@@ -246,7 +240,6 @@ export interface PluginSetEnabledParams {
 }
 
 export interface PluginRunParams {
-  binding?: string
   name: string
   args?: string
   session?: string
@@ -291,7 +284,6 @@ export interface DaemonInfo {
   defaultCwd: string
   startedAt: number
   now: number
-  pluginBindings?: Record<string, PluginBinding>
   pluginCommands?: string[]
   pluginWidgets?: PluginWidget[]
   pluginSidebar?: PluginCard[]

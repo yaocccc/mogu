@@ -19,10 +19,10 @@ import (
 func sessionContextFixture(t *testing.T) edgeFixture {
 	t.Helper()
 	return edgeBackendFixture(t, func(c *daemon.Config) {
-		c.Plugins = []string{"context"}
+		c.Plugins = []string{"probe"}
 		dir := filepath.Join(c.StateDir, "plugins")
 		require.NoError(t, os.MkdirAll(dir, 0700))
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "context.lua"), contextScript(t), 0600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "probe.lua"), []byte(snapshotProbe), 0600))
 		writeJSON(t, filepath.Join(c.StateDir, proto.DaemonConfigFile), map[string][]string{"plugins": c.Plugins})
 	})
 }
@@ -41,33 +41,30 @@ func runSessionContext(t *testing.T, e edgeFixture, m proto.SessionMeta) proto.P
 		return [2]int{codex, len(edgeRows(t, filepath.Join(e.root, "wire.jsonl")))}
 	}
 	before := calls()
-	cmd := proto.PluginRunParams{Name: "context.context", Session: m.Session, BindingEpoch: &m.BindingEpoch}
+	cmd := proto.PluginRunParams{Name: "probe.inspect", Session: m.Session, BindingEpoch: &m.BindingEpoch}
 	r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, cmd)
 	after := calls()
 	require.That(t, after == before, "context read changed Codex/Pi journals:", before, after)
 	return r
 }
 
-func sessionContextTabs(t *testing.T, e edgeFixture, m proto.SessionMeta, private ...string) []view.DisplayTab {
+func sessionFields(t *testing.T, e edgeFixture, m proto.SessionMeta, private ...string) map[string]string {
 	t.Helper()
 	r := runSessionContext(t, e, m)
-	require.That(t, r.Open != nil && r.Open.Title == "Context" && len(r.Open.Blocks) == 1 && len(r.Open.Blocks[0].Tabs) == 3, r)
-	require.That(t, len(r.Open.Blocks[0].Tabs[0].Blocks) >= 4, r.Open.Blocks[0].Tabs[0])
 	require.That(t, m.NativeID != "" && m.LogicalID != "", "expected indexed session identities")
 	public := stringify(r)
 	for _, marker := range append(private, m.NativeID, m.LogicalID, e.root) {
 		require.That(t, !strings.Contains(public, marker), "unexpected session data in view:", marker)
 	}
-	return r.Open.Blocks[0].Tabs
+	return snapshotFields(t, r)
 }
 
 func TestPluginSessionCodexWire(t *testing.T) {
 	e := sessionContextFixture(t)
 	cold := discoveredCodex(t, e)
-	blocks := sessionContextTabs(t, e, cold, "CLI input")[0].Blocks
-	require.That(t, strings.HasPrefix(blocks[0].Text, "Last recorded context · codex · cold") && strings.HasPrefix(blocks[1].Text, "Used: unknown"), blocks)
-	rows := blocks[3].Table
-	require.That(t, len(rows) == 3 && len(rows[1]) >= 2 && rows[1][0] == "User" && rows[1][1] == "1", rows)
+	fields := sessionFields(t, e, cold, "CLI input")
+	require.That(t, fields["driver"] == "codex" && fields["phase"] == "cold" && fields["usedTokens"] == "", fields)
+	require.That(t, fields["groups.user.count"] == "1", fields)
 	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "turn/start") == 0)
 
 	// Keep the turn open at an approval: usage and running output exist only in the stream.
@@ -81,14 +78,11 @@ func TestPluginSessionCodexWire(t *testing.T) {
 	require.That(t, live.Phase == proto.PhaseLive && live.BindingEpoch != cold.BindingEpoch)
 	stale := runSessionContext(t, e, cold)
 	require.That(t, stale.Open == nil && strings.Contains(stale.Notify, "unavailable"), stale)
-	tabs := sessionContextTabs(t, e, live, prompt, "CLI input", "fixture action", "progress output", "provisional answer")
-	blocks = tabs[0].Blocks
-	require.That(t, blocks[0].Text == "Session context · codex · live · codex-fixture-mini", blocks)
-	require.That(t, strings.HasPrefix(blocks[3].Spans[0].Text, "Partial"), "unconfirmed stream:", blocks)
-	meter := blocks[1]
-	require.That(t, meter.Kind == "meter" && meter.Label == "321 / 8,192 tokens" && meter.Percent != nil && *meter.Percent == 32100.0/8192, meter)
-	tools := tabs[1].Blocks[1].Rows
-	require.That(t, len(tools) == 1 && tools[0].Spans[0].Text == "bash" && strings.Contains(stringify(tools[0].Blocks), "Running: 1"), tools)
+	fields = sessionFields(t, e, live, prompt, "CLI input", "fixture action", "progress output", "provisional answer")
+	require.That(t, fields["driver"] == "codex" && fields["phase"] == "live" && fields["model"] == "codex-fixture-mini", fields)
+	require.That(t, fields["partial"] == "true", "unconfirmed stream:", fields)
+	require.That(t, fields["usedTokens"] == "321" && fields["contextWindow"] == "8192", fields)
+	require.That(t, fields["tools.1.name"] == "bash" && fields["tools.1.running"] == "1" && fields["tools.2.name"] == "", fields)
 
 	q := live.Dialogs[0]
 	e.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: live.Session, Dialog: q.ID, BindingEpoch: &q.BindingEpoch, Confirmed: new(true)}, nil)
@@ -103,13 +97,11 @@ func TestPluginSessionCodexWire(t *testing.T) {
 	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: live.LogicalID})
 	page := callResult[proto.Snapshot](e.w, proto.MethodSessionSubscribe, proto.SessionRef{Session: o.Session.Session, MaxBytes: 1024})
 	require.That(t, page.Meta.Phase == proto.PhaseCold && page.ItemBase > 0, "expected only the most recent page", page.ItemBase)
-	tabs = sessionContextTabs(t, e, page.Meta, prompt, "CLI input", "fixture output", "visible summary", "fixture answer")
-	blocks = tabs[0].Blocks
-	require.That(t, strings.HasPrefix(blocks[0].Text, "Last recorded context · codex · cold") && blocks[1].Label == meter.Label, blocks)
-	require.That(t, blocks[3].Kind == "table", "confirmed history still marked partial:", blocks)
-	rows = blocks[3].Table
-	require.That(t, len(rows) > 1 && len(rows[1]) >= 2 && rows[1][0] == "User" && rows[1][1] == "2", "missing user block outside client page:", rows)
-	require.That(t, strings.Contains(stringify(tabs[1].Blocks[1].Rows), "Running: 0"), tabs[1])
+	fields = sessionFields(t, e, page.Meta, prompt, "CLI input", "fixture output", "visible summary", "fixture answer")
+	require.That(t, fields["driver"] == "codex" && fields["phase"] == "cold" && fields["usedTokens"] == "321" && fields["contextWindow"] == "8192", fields)
+	require.That(t, fields["partial"] == "", "confirmed history still marked partial:", fields)
+	require.That(t, fields["groups.user.count"] == "2", "missing user block outside client page:", fields)
+	require.That(t, fields["tools.1.running"] == "0", fields)
 	require.That(t, e.cxCount(t, "thread/resume") == 1 && e.cxCount(t, "turn/start") == 1)
 }
 
@@ -121,9 +113,7 @@ func TestPluginSessionRecordedPiWire(t *testing.T) {
 	live := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504
 	}).Meta
-	tabs := sessionContextTabs(t, e, live, prompt, "_PRIVATE", "README.md", "search-main", "Fixture prompt")
-	require.That(t, tabs[0].Blocks[1].Label == "43,520 / 128,000 tokens" && tabs[1].Title == "Tools (3)", tabs)
-	checkContextFixtureTabs(t, tabs)
+	checkRecordedFields(t, sessionFields(t, e, live, prompt, "_PRIVATE", "README.md", "search-main", "Fixture prompt"))
 }
 
 // Stats and history are read independently after settlement. A stats reply
@@ -156,21 +146,18 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	path := filepath.Join(e.root, "secondary", "sessions", "proj", "existing.jsonl")
 	appendNativeFixture(t, path, `{"type":"message","id":"sys","parentId":"seed-u","message":{"role":"system","content":"SYSTEM_PRIVATE","toolsAdded":[{"name":"secondary_list","description":"List files"}]}}
 `)
-	e.cfg.Plugins = []string{"context"}
+	e.cfg.Plugins = []string{"probe"}
 	dir := filepath.Join(e.cfg.StateDir, "plugins")
 	require.NoError(t, os.MkdirAll(dir, 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "context.lua"), contextScript(t), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "probe.lua"), []byte(snapshotProbe), 0600))
 	restartEdge(t, &e)
 
 	check := func(m proto.SessionMeta, phase proto.Phase, userTokens string) {
 		t.Helper()
 		require.That(t, m.Phase == phase && m.Source == "secondary" && m.NativeID == "seed" && m.LogicalID == seed.LogicalID && m.File == "" && m.NativeDelete, m)
-		tabs := sessionContextTabs(t, e, m, "_PRIVATE", "Fixture prompt completed")
-		blocks, tools := tabs[0].Blocks, tabs[1].Blocks[1].Rows
-		require.That(t, blocks[2].Text == "Recorded context estimates" && len(tools) == 1 && tools[0].Spans[0].Text == "secondary_list", tabs)
-		require.That(t, slices.ContainsFunc(blocks[3].Table, func(row []string) bool {
-			return len(row) >= 2 && row[0] == "User" && row[1] == userTokens
-		}), blocks)
+		fields := sessionFields(t, e, m, "_PRIVATE", "Fixture prompt completed")
+		require.That(t, fields["recorded.tools.1.name"] == "secondary_list" && fields["recorded.tools.2.name"] == "", fields)
+		require.That(t, fields["recorded.categories.user"] == userTokens, fields)
 	}
 	cold := coldEdge(t, e, seed.LogicalID)
 	check(cold, proto.PhaseCold, "1")
@@ -196,15 +183,15 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	// The native run started, but no display delta or history proof exists yet.
 	// writeBound invalidates delivery evidence before fencing Pi settings, so
 	// wait for both agent_start (Working.Active) and the async presentation
-	// reload (Actions.Fork + active receipt) to publish before /context captures
+	// reload (Actions.Fork + active receipt) to publish before the snapshot captures
 	// the snapshot twice.
 	e.submit(live.Session, e.pi, "held", "/controller-hold", "accepted")
 	held := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Busy && s.Meta.Working.Active && s.Meta.MessageCount == live.MessageCount &&
 			s.Meta.Actions.Fork && len(s.Meta.PendingOperations) == 1 && s.Meta.PendingOperations[0].OperationID == "held" && s.Meta.PendingOperations[0].State == "accepted"
 	}).Meta
-	tabs := sessionContextTabs(t, e, held, "secondary_list", "Recorded context estimates")
-	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Spans[0].Text, "Partial"), tabs)
+	fields := sessionFields(t, e, held, "secondary_list")
+	require.That(t, fields["partial"] == "true" && fields["recorded.categories.user"] == "", fields)
 
 	// The next verified suffix must reuse the declaration in the original prefix.
 	e.control(t, e.piControlRef(t), `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`, `{"type":"agent_settled"}`)
@@ -223,7 +210,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: live.Session, BindingEpoch: &live.BindingEpoch, Operation: "stop"}, nil)
 	e.await(t, "stop", "failed")
 	// The failed proof retries once; no verified history will be published, so
-	// pendingHistorySeq stays non-zero (keeping /context Partial). Wait for
+	// pendingHistorySeq stays non-zero (keeping the snapshot partial). Wait for
 	// settlement, async presentation restoration, and both proof replies.
 	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && !s.Meta.Working.Active && len(s.Meta.PendingOperations) == 0 &&
@@ -231,8 +218,8 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 			contextRefreshReplies(t, e, 2)
 	}).Meta
 	require.That(t, idle.MessageCount == settled.MessageCount)
-	tabs = sessionContextTabs(t, e, idle, "secondary_list", "Recorded context estimates")
-	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Spans[0].Text, "Partial"), tabs)
+	fields = sessionFields(t, e, idle, "secondary_list")
+	require.That(t, fields["partial"] == "true" && fields["recorded.categories.user"] == "", fields)
 }
 
 func TestPluginSessionRoutedPiWire(t *testing.T) {
@@ -243,8 +230,8 @@ func TestPluginSessionRoutedPiWire(t *testing.T) {
 		return !s.Meta.Busy && s.Meta.Stats.ContextTokens != nil &&
 			e.s.SessionRefreshIdle(m.Session) && contextRefreshReplies(t, e, 1)
 	}).Meta
-	tabs := sessionContextTabs(t, e, live, prompt)
-	blocks := tabs[0].Blocks
-	require.That(t, blocks[2].Text == "Mogu history estimates" && strings.Contains(stringify(tabs[2]), "Unavailable: system prompt"), tabs)
-	require.That(t, blocks[0].Text == "Session context · pi · live · fixture-model" && blocks[1].Label == "200 / 200,000 tokens", blocks)
+	fields := sessionFields(t, e, live, prompt)
+	require.That(t, fields["recorded.categories.system"] == "" && fields["groups.user.count"] == "1", fields)
+	require.That(t, fields["driver"] == "pi" && fields["phase"] == "live" && fields["model"] == "fixture-model", fields)
+	require.That(t, fields["usedTokens"] == "200" && fields["contextWindow"] == "200000", fields)
 }

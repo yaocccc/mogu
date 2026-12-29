@@ -310,18 +310,16 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
   const trigger = await header.getByTestId('header-menu').boundingBox()
   const bar = await header.boundingBox()
   assert.ok(near(usage.y + usage.height / 2, trigger.y + trigger.height / 2))
-  assert.ok(trigger.x + trigger.width < usage.x && near(usage.x + usage.width + 12, bar.x + bar.width), 'context stays at the right edge')
+  const summary = await header.getByTestId('session-summary').boundingBox()
+  assert.ok(trigger.x + trigger.width < usage.x && near(usage.x + usage.width + 8, summary.x), 'context precedes the summary')
+  assert.ok(near(summary.x + summary.width + 12, bar.x + bar.width), 'summary stays at the right edge')
   await ctx.hover()
   await page.getByRole('tooltip').waitFor({ timeout: 3000 })
   assert.match(await page.getByRole('tooltip').innerText(), /200,000/)
   assert.equal(await ctx.evaluate(el => getComputedStyle(el).cursor), 'pointer')
-  await ctx.focus()
-  await page.keyboard.press('Enter')
-  const usageDialog = page.getByRole('dialog', { name: 'Context' })
-  await usageDialog.waitFor({ timeout: 3000 })
-  assert.match(await usageDialog.innerText(), /200,000 tokens/)
-  await page.keyboard.press('Escape')
-  await usageDialog.waitFor({ state: 'detached' })
+  await ctx.click()
+  assert.equal(await page.getByRole('dialog').count(), 0)
+  await page.mouse.move(0, 0)
   await assertRoundCorners(page)
   const shots = [await shot(page, 'composer-idle-light')]
 
@@ -542,8 +540,7 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   assert.ok(git.x + git.width <= 768)
   assert.equal(git.x - (ctx.x + ctx.width), 16, 'context and Git keep 16px apart')
   await shot(page, 'composer-header-git-768')
-  // Phones show Git too: one row, the branch truncates first, 16px from the
-  // visible context text (the button's own padding counts).
+  // Phones show Git too: one row, the branch truncates first, 16px from the context text.
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 })
     await header.getByTestId('show-sidebar').waitFor()

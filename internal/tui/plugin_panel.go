@@ -48,17 +48,24 @@ type pluginPanel struct {
 	savedSelected, savedTop int
 }
 
-func (m *Model) canOpenPluginView(t *tab) bool {
-	return t == m.cur && !m.hasOverlay() && t.ask == nil && !t.footer.pinned && !m.inspectorFullscreen()
+func (m *Model) focusedPluginPane() *popup {
+	if p := m.inspector.plugin; p != nil && !m.sideFocus && (p.panel.focused || m.inspectorFullscreen()) {
+		return p
+	}
+	return nil
 }
 
-func (m *Model) openPluginView(t *tab, doc *view.PluginView, bound bool) bool {
-	if doc == nil || len(doc.Blocks) == 0 || (doc.Container != "modal" && doc.Container != "inspector") || !m.canOpenPluginView(t) {
-		return false
+func (m *Model) openPluginView(doc *view.PluginView) {
+	if doc == nil || len(doc.Blocks) == 0 || (doc.Container != "modal" && doc.Container != "inspector") {
+		return
 	}
-	p := m.pluginViewPopup(t, doc, bound)
+	t := m.cur
+	if m.hasOverlay() || t.ask != nil || t.footer.pinned || m.inspectorFullscreen() {
+		return
+	}
+	p := m.pluginViewPopup(t, doc)
 	if p == nil {
-		return false
+		return
 	}
 	m.sel = mouseSelection{}
 	// A full-width sidebar relinquishes the screen while its view is
@@ -74,10 +81,9 @@ func (m *Model) openPluginView(t *tab, doc *view.PluginView, bound bool) bool {
 	} else {
 		m.push(p)
 	}
-	return true
 }
 
-func (m *Model) pluginViewPopup(t *tab, doc *view.PluginView, bound bool) *popup {
+func (m *Model) pluginViewPopup(t *tab, doc *view.PluginView) *popup {
 	tabs := []view.DisplayTab{{Blocks: doc.Blocks}}
 	if len(doc.Blocks) == 1 && doc.Blocks[0].Kind == "tabs" {
 		tabs = doc.Blocks[0].Tabs
@@ -86,9 +92,6 @@ func (m *Model) pluginViewPopup(t *tab, doc *view.PluginView, bound bool) *popup
 		}
 	}
 	p := newPopup(kindText, line(doc.Title))
-	if bound {
-		p.tag = contextHost
-	}
 	p.session, p.panel = t.session, &pluginPanel{tabs: tabs, group: -1}
 	p.switchPanelGroup(0)
 	p.change = func(_ *Model, p *popup) tea.Cmd {
@@ -109,7 +112,7 @@ func (m *Model) pluginViewPopup(t *tab, doc *view.PluginView, bound bool) *popup
 func (m *Model) dismissPluginPanel(t *tab) {
 	if t == m.cur {
 		m.pluginSeq++
-		m.dropModals(func(p *popup) bool { return p.panel != nil || p.tag == contextHost })
+		m.dropModals(func(p *popup) bool { return p.panel != nil })
 		if m.inspector.plugin != nil && m.inspector.named == nil {
 			m.closeInspector()
 		}

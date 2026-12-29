@@ -88,7 +88,7 @@ If session creation fails or the connection drops during creation, the client ke
 
 **Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu does not merge changes for you. When deleting a session, check which [subagent worktrees](#subagents) will be removed. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
 
-**TUI session title bar.** The right side shows the context percentage, the Git branch with nonzero `+add-del` counts, and the summary button. If the percentage is unknown, it shows **Context** instead. Click for details. Line counts include staged and unstaged text changes, excluding untracked files, binary files, and submodules. Conflicts or incomplete diffs hide the counts.
+**TUI session title bar.** The right side shows the context percentage, the Git branch with nonzero `+add-del` counts, and the summary button. If the percentage is unknown, it shows **Context** instead. Line counts include staged and unstaged text changes, excluding untracked files, binary files, and submodules. Conflicts or incomplete diffs hide the counts.
 
 At session creation the daemon validates linked worktree ownership; clients do not rediscover worktrees on first send. The **Current project** list in TUI `/resume` matches the recorded project or actual working directory. For sidebar grouping, see [By project](#sidebar). Removing a worktree preserves indexed ownership; independently managed native worktree sessions are not automatically grouped. `--continue` matches only the exact working directory.
 

@@ -70,7 +70,6 @@ func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	http := L.NewTable()
 	http.RawSetString("post", L.NewFunction(v.httpPost))
 	api.RawSetString("http", http)
-	api.RawSetString("bind", L.NewFunction(v.registerBinding))
 	api.RawSetString("command", L.NewFunction(v.registerHandler(v.commands, v.snapshots)))
 	api.RawSetString("action", L.NewFunction(v.registerHandler(v.actions, nil)))
 	return api
