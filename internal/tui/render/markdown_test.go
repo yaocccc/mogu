@@ -12,6 +12,54 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestMarkdownWrappedLinks(t *testing.T) {
+	const dest = "https://example.org/guide"
+	const ref = "[**docs**][ref]\n\n```go\nvar x int\n```\n\n[ref]: " + dest
+	const table = "| Site | Note |\n| --- | --- |\n| [docs](" + dest + ") | unlinked |"
+	for _, tc := range []struct {
+		source string
+		width  int
+	}{{ref, 14}, {table, 12}, {table, 26}} {
+		body := markdown(tc.source, tc.width, testTheme(), false).withTargets(tc.source)
+		checkRowsWidth(t, body.rows, tc.width)
+		if tc.source == ref {
+			require.That(t, len(body.labels) == 1 && body.labels[0].code == "var x int", "missing code block")
+		}
+		var linked string
+		for _, hit := range body.targets {
+			require.Thatf(t, hit.target == dest, "unexpected destination: %+v", hit)
+			linked += ansi.Cut(ansi.Strip(body.rows[hit.row]), hit.start, hit.end)
+		}
+		require.Thatf(t, linked == "docs"+dest, "width %d: linked cells: %q", tc.width, linked)
+	}
+}
+
+func TestMarkdownProseBlocks(t *testing.T) {
+	const source = "> 3. first\n>    - [x] **done**\n>    - [ ] ~~later~~\n> 4. next\n\nTerm\n: meaning\n\n| Key | Value |\n| --- | --- |\n| 界 | `a&b` |"
+	for _, width := range []int{8, 60} {
+		rows := markdown(source, width, testTheme(), false).rows
+		checkRowsWidth(t, rows, width)
+		plain := ansi.Strip(strings.Join(rows, "\n"))
+		if width == 60 {
+			for _, want := range []string{"│ 3. first", "[✓] done", "[ ] later", "│ 4. next", "Term", "meaning"} {
+				require.Thatf(t, strings.Contains(plain, want), "missing %q: %q", want, plain)
+			}
+		}
+		for _, want := range []string{"Key", "Value", "界", "a&b"} {
+			require.Thatf(t, strings.Contains(plain, want), "width %d: missing %q: %q", width, want, plain)
+		}
+	}
+}
+
+func TestMarkdownLinkTextWithoutAction(t *testing.T) {
+	const source = "<dev@example.org> <ftp://example.org/file> [notes.md](javascript:void)"
+	body := markdown(source, 80, testTheme(), false).withTargets(source)
+	rendered := strings.Join(body.rows, "")
+	plain := ansi.Strip(rendered)
+	require.Thatf(t, plain == "dev@example.org ftp://example.org/file notes.md", "link text lost: %q", plain)
+	require.Thatf(t, len(body.targets) == 0 && !strings.Contains(rendered, "\x1b]8;"), "unexpected action: %+v", body)
+}
+
 func TestMarkdownCodeLayout(t *testing.T) {
 	const source = "# Hello Markdown 👋\n\n## 示例\n\n行内 `fmt.Println`。\n\n```go extra\nfunc main() {\n\tfmt.Println(\"Hello, Markdown!  你好\")\n\n}\n```\n~~~unknown\n\t尾部"
 	for _, width := range []int{30, 70} {
