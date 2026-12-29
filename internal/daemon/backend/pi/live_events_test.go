@@ -59,6 +59,29 @@ func TestPiPrimaryEcho(t *testing.T) {
 	}
 }
 
+func TestPiPrimaryEchoAfterSystemMessage(t *testing.T) {
+	var r runEvents
+	_, _, err := r.translateFrame(rpc.Event{Data: []byte(`{"type":"agent_start"}`), AfterPrompt: "first"})
+	require.NoError(t, err)
+	translated(t, &r, `{"type":"turn_start"}`)
+	// Pi can declare the initial tool set before the first user message.
+	for _, kind := range []string{"message_start", "message_end"} {
+		_, shown := r.translate([]byte(`{"type":"` + kind + `","message":{"role":"system","content":"","toolsAdded":[{"name":"read"}]}}`))
+		require.That(t, !shown, "system message appeared in the transcript")
+	}
+	const user = `{"type":"message_end","message":{"role":"user","timestamp":123,"content":"same"}}`
+	preview := translated(t, &r, strings.Replace(user, "message_end", "message_start", 1))
+	require.That(t, preview.Live.Items[0].OperationID == "first", preview.Live.Items)
+	final := translated(t, &r, user)
+	require.That(t, final.Live.UserEchoes["123"] == "first", final.Live.UserEchoes)
+	translated(t, &r, `{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}}`)
+	tool := translated(t, &r, `{"type":"tool_execution_start","toolCallId":"t","toolName":"read","args":{}}`)
+	items := tool.Live.Items
+	require.That(t, len(items) == 2 && items[0].Role == "user" && items[0].OperationID == "first" && items[1].Role == "tool" && items[1].Running, items)
+	later := translated(t, &r, strings.Replace(user, "123", "124", 1)).Live.Items
+	require.That(t, len(later) == 3 && later[2].Role == "user" && later[2].OperationID == "", later)
+}
+
 func TestPiSteerSlotEvidence(t *testing.T) {
 	const (
 		start = `{"type":"agent_start"}`

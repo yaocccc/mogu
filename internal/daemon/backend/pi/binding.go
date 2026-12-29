@@ -726,6 +726,15 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if native.AssistantEnded && !run.failed {
 			run.outcome, run.failed = native.Outcome, native.RunFailed
 		}
+		// Pi may prefix the prompt with a system message declaring tools or
+		// updating instructions. It doesn't consume the first user echo.
+		if slots.primary != "" && (envelope.Type == "message_start" || envelope.Type == "message_end") &&
+			record.Decoded != nil && record.Decoded.ParentToolCallID == "" {
+			var msg struct{ Role, ParentToolCallID string }
+			if json.Unmarshal(record.Decoded.Message, &msg) == nil && msg.Role == "system" && msg.ParentToolCallID == "" {
+				return driver.Event{}, false
+			}
+		}
 		// A missing primary echo must not transfer its operation to a
 		// later anonymous steer. A retry or queue change also ends this grant.
 		primary := slots.primary
