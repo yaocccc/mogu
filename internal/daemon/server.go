@@ -260,6 +260,10 @@ func (s *Server) Close() error {
 // and the pairing socket. It never accepts the master token, URL query
 // credentials or forwarded headers; see proto/pairing.go.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.serveTCP(w, r, "")
+}
+
+func (s *Server) serveTCP(w http.ResponseWriter, r *http.Request, webCredential string) {
 	if r.Method != "GET" {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -279,7 +283,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		s.serveSocket(w, r, false)
+		s.serveSocket(w, r, false, webCredential)
 	default:
 		http.NotFound(w, r)
 	}
@@ -322,7 +326,7 @@ const rpcReadLimit = 16 << 20
 
 // Track upgraded connections from before the first handshake read, so
 // shutdown also interrupts and joins silent peers and pending pairings.
-func (s *Server) serveSocket(w http.ResponseWriter, r *http.Request, local bool) {
+func (s *Server) serveSocket(w http.ResponseWriter, r *http.Request, local bool, webCredential string) {
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
@@ -369,11 +373,19 @@ func (s *Server) serveSocket(w http.ResponseWriter, r *http.Request, local bool)
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, handshakeTimeout)
-	wire, credential, err := secure.Server(ctx, c, s.pairing.hashes(), rpcReadLimit)
+	hashes := s.pairing.hashes()
+	if webCredential != "" {
+		hashes = append(hashes, credentialHash(webCredential))
+	}
+	wire, credential, err := secure.Server(ctx, c, hashes, rpcReadLimit)
 	cancel()
 	<-slots
 	if err != nil {
 		c.CloseNow()
+		return
+	}
+	if webCredential != "" && subtle.ConstantTimeCompare([]byte(credential), []byte(webCredential)) == 1 {
+		s.serveWS(c, wire, "")
 		return
 	}
 	device, ok := s.pairing.authenticate(credential)
@@ -482,7 +494,7 @@ type peer struct {
 	outBytes     atomic.Int64
 	pingInterval time.Duration
 	pingTimeout  time.Duration
-	device       string // paired device ID; "" on the local socket
+	device       string // paired device ID; "" for local access
 }
 
 func (p *peer) writeLoop() {

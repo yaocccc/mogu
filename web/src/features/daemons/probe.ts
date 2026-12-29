@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import type { Credential } from '@/protocol/client'
 import { connection } from '@/stores/connection'
 import { activeHosts } from '@/stores/active'
 import { chatId, checkDaemon, daemons, profileById, credentialOf, type DaemonCheck } from '@/stores/daemons'
@@ -16,7 +17,7 @@ const EVERY = 10_000
 const TIMEOUT = 3000
 const CONCURRENCY = 3
 
-type Checker = (url: string, credential: string, timeoutMs: number, signal: AbortSignal) => Promise<DaemonCheck>
+type Checker = (url: string, credential: Credential, timeoutMs: number, signal: AbortSignal) => Promise<DaemonCheck>
 const defaultCheck: Checker = (url, credential, ms, signal) => checkDaemon(url, credential, ms, { signal })
 
 /** For tests: replaces the probe of one daemon. */

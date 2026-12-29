@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
+	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
@@ -172,7 +173,8 @@ func (f *daemonPairForm) value(p *popup, i int) string {
 
 // splitInvite parses an address or share link locally. It accepts
 // ws(s)://host[:port]/path with an optional "pin" in the query or fragment,
-// and a WebUI link https://…/#daemon=<ws address>&pin=<digits>. It returns
+// a Web UI link https://…/#daemon=<ws address>&pin=<digits>, or a built-in
+// Web link https://host[:port]/#pin=<digits>. It returns
 // the address without query or fragment and the PIN, if any. Anything else
 // with a query or fragment is refused, so nothing but the bare address is
 // ever dialed.
@@ -213,18 +215,23 @@ func splitInvite(raw string) (address, pin string, ok bool) {
 		bare := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
 		return bare.String(), pin, true
 	case "http", "https":
-		if u.RawQuery != "" || len(frag) != 2 || len(frag["daemon"]) != 1 || len(frag["pin"]) != 1 {
+		base, hash, _ := strings.Cut(s, "#")
+		pin = frag.Get("pin")
+		if _, ok := endpoint.ParseAddress(base); !ok || len(frag["pin"]) != 1 || !validPIN(pin) {
 			return "", "", false
 		}
-		inner := frag["daemon"][0]
-		if strings.ContainsAny(inner, "?#") {
+		if !frag.Has("daemon") {
+			if (u.Path != "" && u.Path != "/") || hash != "pin="+pin {
+				return "", "", false
+			}
+			return strings.Replace(scheme, "http", "ws", 1) + "://" + u.Host + "/ws", pin, true
+		}
+		inner := frag.Get("daemon")
+		d, ok := endpoint.ParseAddress(inner)
+		if len(frag) != 2 || len(frag["daemon"]) != 1 || !ok || (d.Scheme != "ws" && d.Scheme != "wss") {
 			return "", "", false
 		}
-		d, err := url.Parse(inner)
-		if err != nil || (strings.ToLower(d.Scheme) != "ws" && strings.ToLower(d.Scheme) != "wss") || !validPIN(frag["pin"][0]) {
-			return "", "", false
-		}
-		return inner, frag["pin"][0], true
+		return inner, pin, true
 	}
 	if strings.ContainsAny(s, "?#") {
 		return "", "", false

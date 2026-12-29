@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"github.com/yaocccc/mogu/internal/endpoint"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -209,17 +210,71 @@ func TestPairWaitIgnoresEarlyDigits(t *testing.T) {
 		}
 		return nil
 	}
-	require.NoError(t, waitPairing(t.Context(), &keys, &out, call, proto.PairingOpened{WindowID: "w1"}, &approved))
+	require.NoError(t, waitPairing(t.Context(), &keys, &out, false, call, proto.PairingOpened{WindowID: "w1"}, &approved))
 	before, _, prompted := strings.Cut(out.String(), "Check code: 123456")
 	require.That(t, prompted && !strings.Contains(before, "9"), "early digits were echoed before the request")
 	require.That(t, approved && approvals == 1 && len(keys) == 0, "early digits interfered with approval")
+}
+
+func TestPairWaitTerminal(t *testing.T) {
+	for _, tc := range []struct{ key, result string }{
+		{"y", "Device approved"}, {"n", "Device rejected"}, {"\x1b", "Pairing cancelled"},
+	} {
+		t.Run(tc.result, func(t *testing.T) {
+			master, tty, err := pty.Open()
+			require.NoError(t, err)
+			defer master.Close()
+			defer tty.Close()
+			f := &fakeControl{onOpen: pendingDevice}
+			dir := pairFixture(t, f)
+			e, err := endpoint.Read(dir)
+			require.NoError(t, err)
+			e.Web = true
+			require.NoError(t, endpoint.Write(dir, e))
+			// Even when the first poll already has a device, queued input
+			// must not approve it before the host can compare both codes.
+			_, err = master.WriteString("y")
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() {
+				done <- runPairWait(t.Context(), []string{"--state-dir", dir}, tty, tty, io.Discard)
+			}()
+			var output strings.Builder
+			readUntil := func(marker string) {
+				t.Helper()
+				for !strings.Contains(output.String(), marker) {
+					b, err := fileKeys(master).wait(3 * time.Second)
+					require.NoError(t, err)
+					require.Thatf(t, len(b) > 0, "missing %q", marker)
+					output.Write(b)
+				}
+			}
+			readUntil("Esc cancel")
+			require.That(t, strings.Count(output.String(), "#pin=") == 1, "terminal should show only the QR link")
+			for _, want := range []string{"Link: http://127.0.0.1:8765/#pin=0142746", "Check code: 123456", "both devices", "y approve", "n reject"} {
+				require.Thatf(t, strings.Contains(output.String(), want), "missing %q", want)
+			}
+			_, err = master.WriteString(tc.key)
+			require.NoError(t, err)
+			readUntil(tc.result)
+			require.NoError(t, <-done)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if tc.key == "y" {
+				require.That(t, len(f.approved) == 1 && f.approved[0] == (proto.PairingApprove{Check: "123456", WindowID: "w1"}) && len(f.cancels) == 0, "wrong approval")
+			} else {
+				require.That(t, len(f.approved) == 0 && len(f.cancels) == 1 && f.cancels[0].WindowID == "w1", "wrong cancellation")
+			}
+		})
+	}
 }
 
 func TestPairWaitApprovesTypedCheck(t *testing.T) {
 	f := &fakeControl{onOpen: pendingDevice}
 	dir := pairFixture(t, f)
 	const retry = "That is not the check code"
-	in, done := startWait(t, t.Context(), dir, "654321\r", retry)
+	// Piped input still requires the full code; y must not approve.
+	in, done := startWait(t, t.Context(), dir, "y\n654321\r", retry)
 	f.mu.Lock()
 	sent := len(f.approved)
 	f.mu.Unlock()
@@ -299,6 +354,28 @@ func TestPairWaitWindowIdentity(t *testing.T) {
 	}
 }
 
+func TestPairWaitEmbeddedWeb(t *testing.T) {
+	const local = "ws://127.0.0.1:8765/ws"
+	const lan = "ws://192.168.1.2:8765/ws"
+	listeners := []string{local, lan, "ws://10.0.0.2:8765/ws"}
+	out := pairShareWeb(t, true, listeners, "")
+	const link = "http://192.168.1.2:8765/#pin=0142746"
+	var qr strings.Builder
+	require.NoError(t, writeQR(&qr, link, false))
+	for _, want := range []string{"Link: " + lan + "#pin=0142746", "WebUI: " + link, "Also reachable at: " + listeners[2], qr.String(), "Expires in:", "trusted private network", "camera app"} {
+		require.That(t, strings.Contains(out, want), "missing direct Web link, QR or safety note")
+	}
+	for _, bad := range []string{"#daemon=", "loopback", "[l]"} {
+		require.Thatf(t, !strings.Contains(out, bad), "unexpected %q", bad)
+	}
+	out = pairShareWeb(t, true, []string{local}, "")
+	require.That(t, strings.Contains(out, "Link: "+local+"#pin=0142746") && strings.Contains(out, "WebUI: http://127.0.0.1:8765/#pin=0142746") && strings.Contains(out, "loopback"), "missing loopback warning or link")
+	out = pairShareWeb(t, true, listeners, `{"publicUrl":"wss://proxy.example/ws"}`)
+	require.That(t, strings.Contains(out, "Link: wss://proxy.example/ws#pin=0142746") && !strings.Contains(out, "https://proxy.example"), "public URL does not imply a Web UI")
+	out = pairShareWeb(t, true, listeners, "", "--web-url", "http://192.168.1.3:9000")
+	require.That(t, strings.Contains(out, "Link: "+lan+"#pin=0142746") && strings.Contains(out, "WebUI: http://192.168.1.3:9000/#daemon="+url.QueryEscape(lan)+"&pin=0142746"), "explicit Web UI ignored")
+}
+
 func TestPairWaitWebLinkAndQR(t *testing.T) {
 	out := pairShare(t, nil, "", "--public-url", "WSS://Mogu.Example:8443", "--web-url", "https://web.example/app")
 	wantWeb := "https://web.example/app#daemon=" + url.QueryEscape("wss://mogu.example:8443/ws") + "&pin=0142746"
@@ -352,9 +429,14 @@ func TestPairWaitDefaults(t *testing.T) {
 // optional mogud.json, cancels it and returns the output.
 func pairShare(t *testing.T, urls []string, config string, args ...string) string {
 	t.Helper()
+	return pairShareWeb(t, false, urls, config, args...)
+}
+
+func pairShareWeb(t *testing.T, embedded bool, urls []string, config string, args ...string) string {
+	t.Helper()
 	f := &fakeControl{state: proto.PairIdle}
 	dir := pairFixture(t, f)
-	require.NoError(t, endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: urls, Token: "MASTER-SECRET"}))
+	require.NoError(t, endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: urls, Web: embedded, Token: "MASTER-SECRET"}))
 	if config != "" {
 		writeConfigFile(t, dir, config)
 	}

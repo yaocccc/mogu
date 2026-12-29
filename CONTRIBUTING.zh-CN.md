@@ -53,7 +53,7 @@ docs/               双语使用指南、协议参考、架构、后端与测试
 ## 构建与免账号体验
 
 ```sh
-make build          # 生成 bin/mogu 与 bin/mogud
+make build          # 生成 bin/mogu 与内嵌 Web 的 bin/mogud（需要 Node.js 和 npm）
 make dev            # 用模拟 Pi 启动隔离的回环沙箱体验（无需账号）
 ```
 

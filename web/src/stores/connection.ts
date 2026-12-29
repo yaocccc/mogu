@@ -1,5 +1,5 @@
 import { reactive } from 'vue'
-import { eventHub, hooks, MoguClient, type CallOptions, type ClientState, type SocketFactory } from '@/protocol/client'
+import { eventHub, hooks, MoguClient, type CallOptions, type ClientState, type Credential, type SocketFactory } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage, localError } from '@/protocol/errors'
 import { pageDaemonURL } from '@/protocol/auth'
 import type { DaemonInfo, MethodParams, MethodResults } from '@/protocol/types'
@@ -14,18 +14,15 @@ import type { DaemonInfo, MethodParams, MethodResults } from '@/protocol/types'
  * never appears in state, logs or messages.
  */
 
-/**
- * The suggested daemon address: the local daemon, or — on a page served over
- * http:// from another computer — the daemon's default port on that machine
- * (protocol/auth.ts pageDaemonURL). Only a prefill; links, saved daemons and
- * the user's input take precedence.
- */
-export const DEFAULT_URL = pageDaemonURL()
+// Only the embedded page uses its own origin. Standalone Web keeps its prefill.
+export const hostedURL = typeof document !== 'undefined' && document.querySelector('meta[name="mogu-hosted"]')
+  ? (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws'
+  : ''
+export const DEFAULT_URL = hostedURL || pageDaemonURL()
 
 export interface ConnectionTarget {
   url: string
-  /** This browser's device credential from pairing (protocol/auth.ts). */
-  credential: string
+  credential: Credential
 }
 
 export const connection = reactive({
@@ -62,7 +59,7 @@ export function setSocketFactory(f: SocketFactory | undefined): void {
  * newClient makes an isolated client (background feeds and probes).
  * Its events and hooks never reach the workspace stores.
  */
-export function newClient(url: string, credential: string, opts: { callTimeout?: number } = {}): MoguClient {
+export function newClient(url: string, credential: Credential, opts: { callTimeout?: number } = {}): MoguClient {
   return new MoguClient({ url, credential, socket: socketFactory, callTimeout: opts.callTimeout })
 }
 

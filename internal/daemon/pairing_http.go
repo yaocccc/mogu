@@ -148,7 +148,7 @@ func (s *Server) serveLocal(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		s.serveSocket(w, r, true)
+		s.serveSocket(w, r, true, "")
 	case proto.PairingOpenPath:
 		opened, err := s.pairing.open()
 		reply(w, opened, err)

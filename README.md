@@ -23,7 +23,7 @@ Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`).
 ## Requirements
 
 - Linux (the only platform developed and tested so far).
-- Go 1.26+ and `make` to build from source (Node.js is only needed for the optional [Web client](web/README.md#use)).
+- Go 1.26+, `make`, [Node.js and npm](docs/testing.md#web-tests-and-e2e) for `make build`. The pure-Go `go install` option below omits the embedded Web client.
 - Install and configure `pi`, `codex`, `agy`, or any combination on the daemon host; Mogu never logs in for you.
 
 ## Build and run
@@ -81,15 +81,9 @@ Want to try the TUI without a model account? Run [`make dev`](CONTRIBUTING.md#bu
 
 ### 4. Optional: run the browser client
 
-With `mogud` running and a supported [Node.js version](docs/testing.md#web-tests-and-e2e) installed, run from the repository root:
+With `make build`, open the Web URL printed by `mogud` (normally `http://127.0.0.1:8765/`). No second server or local pairing is needed. **Anyone who can reach the loopback port**, including other local users and SSH forwarders, can control the daemon. Set `"localWebAutoConnect": false` in `mogud.json` and restart to require pairing.
 
-```sh
-cd web
-npm ci
-npm run dev
-```
-
-Open Vite’s printed URL (usually `http://127.0.0.1:5174/`). In another terminal on the daemon host, run `bin/mogud --pair` (or `mogud --pair` if on `PATH`), choose **Add daemon** in the browser, enter the pairing details, compare the six-digit check code, and approve on the host. Even a local browser must pair. See the [Web guide](web/README.md#use) for static builds and remote access.
+For another device, configure a [reachable listener](docs/configuration.md#private-network), run `bin/mogud --pair`, and open the link or scan the QR code. Press `y` on the host only if the six-digit codes match. See the [Web guide](web/README.md#use) for standalone hosting.
 
 ## Features
 

@@ -832,6 +832,7 @@ export interface Endpoint {
   pid: number
   url: string
   urls?: string[]
+  web?: boolean
   token: string
   socket?: string
   agentDir: string

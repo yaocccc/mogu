@@ -27,10 +27,13 @@ import (
 const pairWaitUsage = `usage: mogud --pair [--state-dir DIR] [--public-url URL] [--web-url URL]
 
 Opens a pairing window on the running mogud (it does not start a daemon),
-prints a short-lived PIN, a share link and a QR code, and waits.
-When a device asks to pair, compare the 6-digit check code shown on both
-sides, then type the code to approve. Esc or Ctrl+C cancels the window;
-the daemon keeps running.
+prints a short-lived PIN, a share link and a QR code, and waits. Direct
+listeners with the built-in WebUI share its page; otherwise the link uses
+the WebSocket address unless you specify a separate WebUI.
+Compare the 6-digit check code on both devices. In a terminal, press y to
+approve only if they match, or n to reject. Esc or Ctrl+C cancels pairing;
+the daemon keeps running. With redirected input or output, enter the code
+and a newline to approve.
 
   --public-url  the address devices reach mogud at: wss://HOST/ws, or ws://
                 to a loopback or literal private IPv4 address (10/8,
@@ -101,7 +104,6 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	if err != nil {
 		return err
 	}
-	daemonURL, webURL := share.daemon, share.web
 	c := pairClient(filepath.Join(dir, proto.LocalSocketFile))
 	call := func(method, path string, body, result any) error {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -122,45 +124,84 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	if !shareInvite.MatchString(w.Invite) {
 		return errors.New("invalid reply from mogud")
 	}
-	native := daemonURL + "#pin=" + w.Invite
-	fmt.Fprintf(out, "PIN: %s\nExpires in: %s\nLink: %s\n", w.Invite, until(w.ExpiresAt), native)
-	shared := native
-	if webURL != "" {
-		shared = webURL + "#daemon=" + url.QueryEscape(daemonURL) + "&pin=" + w.Invite
-		fmt.Fprintf(out, "WebUI: %s\n", shared)
+	tty := isTerminal(out)
+	interactive := tty && in != nil && term.IsTerminal(in.Fd())
+	if interactive {
+		fmt.Fprintf(out, "\x1b[1mPIN: %s\x1b[0m   Expires in: %s\n", w.Invite, until(w.ExpiresAt))
+	} else {
+		fmt.Fprintf(out, "PIN: %s\nExpires in: %s\n", w.Invite, until(w.ExpiresAt))
 	}
-	for _, u := range share.also {
-		fmt.Fprintf(out, "Also reachable at: %s (same PIN)\n", u)
+	nativeLink := share.daemon + "#pin=" + w.Invite
+	shareLink := nativeLink
+	switch {
+	case share.embedded != "":
+		shareLink = share.embedded + "#pin=" + w.Invite
+	case share.web != "":
+		shareLink = share.web + "#daemon=" + url.QueryEscape(share.daemon) + "&pin=" + w.Invite
+	}
+	if interactive {
+		fmt.Fprintf(out, "Link: %s\n", shareLink)
+	} else {
+		// Scripts expect the native WebSocket link, even with a bundled WebUI.
+		fmt.Fprintf(out, "Link: %s\n", nativeLink)
+		if shareLink != nativeLink {
+			fmt.Fprintf(out, "WebUI: %s\n", shareLink)
+		}
+		for _, u := range share.also {
+			fmt.Fprintf(out, "Also reachable at: %s (same PIN)\n", u)
+		}
 	}
 	if share.daemonKind == sharePrivate || share.webKind == sharePrivate {
 		fmt.Fprintln(out, plainShareNote)
 	}
 	if share.webKind == sharePrivate {
-		fmt.Fprintln(out, "Scan with the phone's camera app (the in-page scanner needs HTTPS), or paste the link.")
+		fmt.Fprintln(out, "Scan with your camera app or open the link.")
 	}
-	if share.daemonKind == shareLoopback {
-		fmt.Fprintln(out, "This address is loopback: only this machine can use it. For a phone or another computer, start mogud with --listen on a private address, or pass --public-url wss://… of a trusted proxy or tunnel.")
+	if share.daemonKind == shareLoopback || share.webKind == shareLoopback {
+		fmt.Fprintln(out, "A loopback address works only on this machine. Other devices need a LAN address or tunnel.")
 	}
-	if err = writeQR(out, shared, isTerminal(out)); err != nil {
+	if err = writeQR(out, shareLink, tty); err != nil {
 		return err
 	}
 	keys, restore := openKeys(in)
 	defer restore()
-	return waitPairing(ctx, keys, rawWriter(out, in), call, w, &approved)
+	err = waitPairing(ctx, keys, out, interactive, call, w, &approved)
+	if interactive && err != nil {
+		fmt.Fprint(out, "\r\n") // Keep errors off the active prompt.
+	}
+	return err
 }
 
 // waitPairing polls the window and reads the host's keys until the device is
 // approved, the host cancels, the window ends or the input closes.
-func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(method, path string, body, result any) error, w proto.PairingOpened, approved *bool) error {
-	fmt.Fprintln(out, "Waiting for a device… (Esc or Ctrl+C to cancel)")
+func waitPairing(ctx context.Context, keys keySource, out io.Writer, interactive bool, call func(method, path string, body, result any) error, w proto.PairingOpened, approved *bool) error {
+	line := "\n"
+	if interactive {
+		out = crlf{out}
+		line = "\r\x1b[2K" // Replace the current stage, leaving the link and QR intact.
+		fmt.Fprint(out, "Waiting for a device…  Esc to cancel")
+	} else {
+		fmt.Fprintln(out, "Waiting for a device… (Esc or Ctrl+C to cancel)")
+	}
+	cancelled := func() error {
+		fmt.Fprintln(out, line+"Pairing cancelled.")
+		return nil
+	}
+	approve := func(check string) error {
+		if err := call(http.MethodPost, proto.PairingApprovePath, proto.PairingApprove{Check: check, WindowID: w.WindowID}, nil); err != nil {
+			return err
+		}
+		*approved = true
+		fmt.Fprintln(out, line+"Device approved.")
+		return nil
+	}
 	var typed []byte
 	pending := proto.PairingStatus{}
 	nextPoll := time.Time{}
 	deadline := time.UnixMilli(w.ExpiresAt).Add(2 * time.Second)
 	for {
 		if ctx.Err() != nil {
-			fmt.Fprintln(out, "\nPairing cancelled.")
-			return nil
+			return cancelled()
 		}
 		if now := time.Now(); !now.Before(nextPoll) {
 			nextPoll = now.Add(pairStatusEvery)
@@ -179,10 +220,17 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 					return errors.New("invalid reply from mogud")
 				}
 				pending, typed = s, typed[:0]
-				fmt.Fprintf(out, "\nDevice: %s\nCheck code: %s\nCompare it with the code on the device, then type it to approve: ", oneLine(s.Label), s.Check)
+				prompt := "Compare it with the code on the device, then type it to approve: "
+				if interactive {
+					if !discardPairTypeahead(ctx, keys) {
+						return cancelled()
+					}
+					prompt = "Compare codes on both devices. Only approve if they match.\ny approve   n reject   Esc cancel"
+				}
+				fmt.Fprintf(out, "%sDevice: %s\nCheck code: %s\n%s", line, oneLine(s.Label), s.Check, prompt)
 			case s.State != proto.PairPending && pending.State == proto.PairPending:
 				pending, typed = proto.PairingStatus{}, typed[:0]
-				fmt.Fprintln(out, "\nThe device left. Waiting for a device…")
+				fmt.Fprintln(out, line+"The device left. Waiting for a device…")
 			}
 			if w.ExpiresAt > 0 && now.After(deadline) {
 				return errors.New("the pairing window expired")
@@ -190,7 +238,7 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 		}
 		b, err := keys.wait(50 * time.Millisecond)
 		if err != nil {
-			fmt.Fprintln(out, "\nInput closed; pairing cancelled.")
+			fmt.Fprintln(out, line+"Input closed; pairing cancelled.")
 			return nil
 		}
 		for i := 0; i < len(b); i++ {
@@ -202,8 +250,18 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 					i++
 				}
 			case k == 0x03 || k == 0x1b: // Ctrl+C or a bare Esc
-				fmt.Fprintln(out, "\nPairing cancelled.")
-				return nil
+				return cancelled()
+			case interactive:
+				if pending.State != proto.PairPending || len(b) != 1 || ctx.Err() != nil {
+					continue
+				}
+				switch k {
+				case 'y', 'Y':
+					return approve(pending.Check)
+				case 'n', 'N':
+					fmt.Fprintln(out, line+"Device rejected.")
+					return nil
+				}
 			case k == 0x7f || k == 0x08:
 				if len(typed) > 0 {
 					typed = typed[:len(typed)-1]
@@ -219,12 +277,7 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 					fmt.Fprint(out, "\nThat is not the check code. Type the code shown on the device: ")
 					continue
 				}
-				if err := call(http.MethodPost, proto.PairingApprovePath, proto.PairingApprove{Check: code, WindowID: w.WindowID}, nil); err != nil {
-					return err
-				}
-				*approved = true
-				fmt.Fprintln(out, "\nDevice approved.")
-				return nil
+				return approve(code)
 			case k >= '0' && k <= '9':
 				if pending.State == proto.PairPending && len(typed) < 6 {
 					typed = append(typed, k)
@@ -233,6 +286,21 @@ func waitPairing(ctx context.Context, keys keySource, out io.Writer, call func(m
 			}
 		}
 	}
+}
+
+// Discard keys queued before the prompt, including while polling for a device.
+// An interrupt or closed terminal still cancels the window.
+func discardPairTypeahead(ctx context.Context, keys keySource) bool {
+	for ctx.Err() == nil {
+		b, err := keys.wait(0)
+		if err != nil || string(b) == "\x1b" || strings.ContainsRune(string(b), '\x03') {
+			return false
+		}
+		if len(b) == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // sameWindow reports whether a status reply describes the window this
@@ -260,8 +328,7 @@ func cancelWindow(call func(method, path string, body, result any) error, w prot
 
 // plainShareNote is printed when a shared address is plain ws:// or http://
 // on a private network address.
-const plainShareNote = "ws:// / http:// on a private network: Mogu encrypts the connection, but metadata stays visible and an http:// " +
-	"WebUI page can be altered in transit. Use it only on a trusted private network; elsewhere use wss:// or an SSH tunnel."
+const plainShareNote = "Use only on a trusted private network. Mogu encrypts traffic, but metadata is visible and HTTP pages can be altered."
 
 // shareKind is how a shared address is reached.
 type shareKind int
@@ -287,6 +354,7 @@ func plainKind(host string) (shareKind, bool) {
 // shareTargets is what "mogud --pair" shares.
 type shareTargets struct {
 	daemon, web         string
+	embedded            string // same-origin WebUI on a direct listener
 	daemonKind, webKind shareKind
 	also                []string // other private listen addresses of the daemon
 }
@@ -302,8 +370,10 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	}
 	confPath := filepath.Join(dir, proto.DaemonConfigFile)
 	var listening []string
+	var embedded bool
 	if e, err := endpoint.Read(dir); err == nil {
 		listening = endpoint.URLs(e)
+		embedded = e.Web
 	}
 	var private []string
 	var loopback string
@@ -335,6 +405,11 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	}
 	if err != nil {
 		return t, err
+	}
+	// A public URL may proxy only the sockets, not the embedded page.
+	if embedded && public == "" && conf.PublicURL == "" && t.web == "" {
+		u, _ := url.Parse(t.daemon) // validated by shareDaemonURL
+		t.embedded, t.webKind = "http://"+u.Host+"/", t.daemonKind
 	}
 	if t.web != "" && t.webKind == shareTLS && t.daemonKind == sharePrivate {
 		return t, errors.New("an https:// WebUI cannot open a plain ws:// daemon on another host (browsers block mixed content): use an http:// WebUI on the private network, or a wss:// daemon address")
@@ -447,14 +522,7 @@ func openKeys(in *os.File) (keySource, func()) {
 	return fileKeys(in), restore
 }
 
-// rawWriter adds the carriage return a raw-mode terminal no longer inserts.
-func rawWriter(out io.Writer, in *os.File) io.Writer {
-	if in != nil && term.IsTerminal(in.Fd()) && isTerminal(out) {
-		return crlf{out}
-	}
-	return out
-}
-
+// crlf adds the carriage return a raw-mode terminal no longer inserts.
 type crlf struct{ w io.Writer }
 
 func (c crlf) Write(p []byte) (int, error) {

@@ -54,11 +54,13 @@ export type ClientState =
   | 'failed' // gave up (first attempt failed, or wrong protocol)
   | 'closed' // closed by the user
 
+/** Paired credential or a fresh in-memory grant for each socket. */
+export type Credential = string | (() => Promise<string>)
+
 export interface ClientOptions {
   /** WebSocket URL, e.g. wss://mogu.example/ws (never with a credential). */
   url: string
-  /** This browser's device credential from pairing (auth.ts). */
-  credential: string
+  credential: Credential
   socket?: SocketFactory
   /** First and last reconnect delay; doubles in between (TUI: 250 ms → 8 s). */
   minDelay?: number
@@ -162,7 +164,7 @@ export async function reachable(healthz: string, timeoutMs = 2000, fetcher: type
  */
 export class MoguClient {
   readonly url: string
-  private readonly credential: string
+  private readonly credential: Credential
   private readonly makeSocket: SocketFactory
   private readonly minDelay: number
   private readonly maxDelay: number
@@ -206,18 +208,10 @@ export class MoguClient {
   /** connect opens the first connection. It rejects (state "failed") if that fails. */
   connect(): Promise<DaemonInfo> {
     if (this.state !== 'idle') return Promise.reject(localError(LocalCodes.NotConnected, 'already started'))
-    // Only a paired device credential, and only over an allowed transport
-    // (protocol/auth.ts): never a master token, and from an https:// page
-    // never plain ws:// to another computer.
-    const refused = !isAllowedDaemonURL(this.url)
-      ? localError(LocalCodes.Insecure, 'an https:// page needs wss:// (or open Mogu Web over http://)')
-      : !isDeviceCredential(this.credential)
-        ? localError(LocalCodes.NotPaired, 'this browser is not paired with the daemon')
-        : null
-    if (refused) {
-      this.error = refused
+    if (!isAllowedDaemonURL(this.url)) {
+      this.error = localError(LocalCodes.Insecure, 'an https:// page needs wss:// (or open Mogu Web over http://)')
       this.setState('failed')
-      return Promise.reject(refused)
+      return Promise.reject(this.error)
     }
     return new Promise((resolve, reject) => {
       this.firstAttempt = { resolve, reject }
@@ -244,7 +238,8 @@ export class MoguClient {
    * ends by reply, close or its own timeout.
    */
   retryNow(): void {
-    if (this.state !== 'reconnecting' || this.socket) return
+    // retryAt is zero while obtaining a credential or opening the socket.
+    if (this.state !== 'reconnecting' || !this.retryAt) return
     clearTimeout(this.retryTimer)
     this.retryAt = 0
     this.attempt()
@@ -298,11 +293,18 @@ export class MoguClient {
     this.stateListeners.forEach(fn => fn(s))
   }
 
-  private attempt() {
+  private async attempt() {
     let socket: SocketLike
     try {
-      socket = this.makeSocket(this.url, this.credential)
+      const credential = typeof this.credential === 'function' ? await this.credential() : this.credential
+      if (this.state === 'closed') return
+      if (!isDeviceCredential(credential)) {
+        this.lost(null, localError(LocalCodes.NotPaired, 'this browser is not paired with the daemon'))
+        return
+      }
+      socket = this.makeSocket(this.url, credential)
     } catch {
+      if (this.state === 'closed') return
       this.lost(null, localError(LocalCodes.ConnectFailed, 'cannot open a WebSocket to ' + this.url))
       return
     }
@@ -373,7 +375,7 @@ export class MoguClient {
     if (socket) socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null
     this.socket = null
     this.failPending()
-    if (!this.everOpen) {
+    if (!this.everOpen || err?.code === LocalCodes.NotPaired) {
       const e = err ?? localError(LocalCodes.ConnectFailed, 'cannot connect to ' + this.url)
       this.error = e
       this.rejectFirst(e)
@@ -388,10 +390,7 @@ export class MoguClient {
     if (this.state === 'reconnecting') this.stateListeners.forEach(fn => fn('reconnecting'))
     else this.setState('reconnecting')
     clearTimeout(this.retryTimer)
-    this.retryTimer = setTimeout(() => {
-      this.retryAt = 0
-      if (this.state === 'reconnecting') this.attempt()
-    }, delay)
+    this.retryTimer = setTimeout(() => this.retryNow(), delay)
   }
 
   private rejectFirst(e: MoguError) {

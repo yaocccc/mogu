@@ -1143,9 +1143,10 @@ type Endpoint struct {
 	// URLs lists every TCP listen address (loopback or private IPv4) in
 	// --listen order.
 	URLs  []string `json:"urls,omitempty"`
+	Web   bool     `json:"web,omitempty"` // TCP listeners serve the embedded Web UI
 	Token string   `json:"token"`
 	// Socket is the private Unix socket (mode 0600) local clients use with
-	// Token. The TCP URL accepts only paired device credentials.
+	// Token. The TCP URL never accepts this token.
 	Socket    string `json:"socket,omitempty"`
 	AgentDir  string `json:"agentDir"`
 	StartedAt int64  `json:"startedAt"` // Unix milliseconds

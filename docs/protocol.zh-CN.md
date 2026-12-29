@@ -39,11 +39,13 @@ mogud 0.2.1 on myhost (protocol 13)
 
 | 端点 | 认证 | 用途 |
 | --- | --- | --- |
-| `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
+| `GET /ws` | 设备或本机 Web 凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
 | `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":13,"auth":2}` |
+| `GET /` | 不需要 | 内嵌 Web 界面（构建时可选） |
+| `POST /web/local` | 仅同源回环 | 临时 Web 凭据（可关闭） |
 
-daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
+daemon 监听回环地址，默认 `127.0.0.1:8765` 及可用时的 `[::1]:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
 TCP 上从不接受 daemon 的私有 token。升级请求中不要携带凭据或 PIN：带 `Authorization` 请求头、URL 查询参数，或子协议不符合下述要求时，daemon 返回 HTTP `401`。撤销设备会关闭它已打开的连接。完成下述握手后才开始发送 JSON 请求。
 
@@ -58,8 +60,10 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 **地址和凭据从哪里来。**
 
-- 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对与远程访问](configuration.zh-CN.md#配对与远程访问)。
-- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
+- 其他机器上的客户端（或独立部署的浏览器客户端）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对与远程访问](configuration.zh-CN.md#配对与远程访问)。
+- 内嵌 Web 链接为 `http(s)://host[:port]/#pin=1234567`，根据页面实际来源推导 `ws(s)://host[:port]/ws`，连接前移除片段。显式的 `#daemon=…&pin=…` 优先，地址无效时不得回退。
+- 启用 `localWebAutoConnect`（默认）时，内嵌回环网页可通过 `POST /web/local` 获取凭据（无查询参数，纯文本，`no-store`）。发放和在 `/ws` 上使用时均要求监听与对端地址为回环、主机为对应的字面地址或 `localhost`、端口与监听一致、HTTP `Origin` 完全匹配，不采信转发头。凭据只存于内存，重连时重新申请，随 daemon 退出失效，不登记为配对设备。此方式信任所有能访问回环端口的人，包括端口转发使用者。
+- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址）、`web`（可选，提供内嵌界面）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
 **消息大小**。长会话的快照可能有好几 MB。上限按解密后的单条 JSON 消息计算：daemon 在 `/ws` 上接收至多 16 MiB，在 `/pair` 上至多 1 KiB；官方客户端分别接收至多 128 MiB 和 4 KiB。
 
@@ -69,12 +73,12 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v13`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
-**`/ws`（已配对设备）**
+**`/ws`（已配对设备或本机 Web）**
 
 1. `V = SHA-256(凭据)`，对完整的 `mogu_dev_…` 字符串计算。随机生成 32 字节 `nonce`。`tag = HMAC(V, "mogu.noise.v1/lookup" || nonce)`，`psk = HMAC(V, "mogu.noise.v1/key" || nonce)`，`prologue = "mogu.noise.v1/ws" || nonce || tag`。
-2. 客户端 → `nonce || tag || msg1`（112 字节）。daemon 用 `tag` 匹配已保存的哈希；无匹配时以关闭码 `4401` 关闭。
+2. 客户端 → `nonce || tag || msg1`（112 字节）。daemon 用 `tag` 匹配已保存的哈希，符合条件的请求还会匹配临时凭据哈希；无匹配时以关闭码 `4401` 关闭。
 3. daemon → `msg2`（48 字节）。`msg2` 认证通过前，客户端不再发送任何内容。
-4. 客户端发出的第一条加密消息是凭据本身（不是 JSON）。daemon 核对 `SHA-256(凭据) = V` 后回复加密文本 `ok`，并在处理请求前按当前设备列表重新检查（期间被撤销的设备可能先收到 `ok` 再被关闭）。收到 `ok` 后才能发送 JSON。只持有已保存的哈希无法获得访问权限。
+4. 客户端发出的第一条加密消息是凭据本身（不是 JSON）。daemon 核对 `SHA-256(凭据) = V` 后回复加密文本 `ok`，对已配对设备还会在处理请求前按当前设备列表重新检查（期间被撤销的设备可能先收到 `ok` 再被关闭）。收到 `ok` 后才能发送 JSON。只持有已保存的哈希无法获得访问权限。
 
 关闭码 `4401` 未经认证。可以显示为“凭据未被接受”，但不得据此删除凭据、改用其他凭据或回退。
 
