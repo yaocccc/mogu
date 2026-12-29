@@ -26,11 +26,12 @@ type sideState struct {
 
 // sideEntry merges a durable session with its live metadata, if available.
 type sideEntry struct {
-	sum     proto.SessionSummary
-	session string // running handle, if any
-	status  string // activity or completion marker
-	backend string // owning backend instance ID on this daemon
-	name    string
+	sum              proto.SessionSummary
+	session          string // running handle, if any
+	status           string // activity or completion marker
+	backend          string // owning backend instance ID on this daemon
+	name             string
+	workingStartedAt int64
 }
 
 func sessionOwnerBackend(source, backendID string) string {
@@ -353,6 +354,18 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	return nil
 }
 
+// A submit reply can release the editor before the first working patch.
+func (t *tab) pendingFirstSendAt() int64 {
+	if t == nil || len(t.echoes) == 0 {
+		return 0
+	}
+	first := t.echoes[0]
+	if operationUnknown(t.operations[first.op]) {
+		return 0
+	}
+	return first.firstSendAt
+}
+
 // cardStatus maps a tab to its sidebar status.
 func (m *Model) cardStatus(t *tab) string {
 	meta := t.meta()
@@ -361,7 +374,8 @@ func (m *Model) cardStatus(t *tab) string {
 		return "error"
 	case t.ready && (meta.Status == proto.StatusWaiting || len(meta.Dialogs) > 0):
 		return "input"
-	case t.sending || t.creating || t.ready && (meta.Status == proto.StatusWorking || meta.Working.Active || meta.Phase == proto.PhaseStarting):
+	case t.sending || t.creating || t.pendingFirstSendAt() != 0,
+		t.ready && (meta.Status == proto.StatusWorking || meta.Working.Active || meta.Phase == proto.PhaseStarting):
 		return "working"
 	case t.unread:
 		return "done"

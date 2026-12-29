@@ -136,6 +136,7 @@ type turnSettings struct {
 // takes over.
 type echo struct {
 	settings    turnSettings
+	firstSendAt int64  // daemon-clock sidebar position until the first input settles
 	source      string // submitted session, retained for delayed receipts
 	op          string // empty during setup, then identifies receipts and transcript rows
 	run         string // originating turn for a mid-turn injection

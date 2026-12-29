@@ -69,7 +69,11 @@ export function createSessionPages(mode: 'sidebar' | 'resume' | 'subtasks') {
     // surviving rows from the new snapshot, not stale actions or deleted rows.
     const previous = publishedHead.value.sessions ?? []
     const head = pages.value[0]
-    return [{ ...head, sessions: head.sessions?.filter(row => previous.some(old => sameVersion(row, old))) }]
+    // An updated survivor with its own title is safe to show in its new
+    // position. Only reusing a previous title requires the same version.
+    const sessions = head.sessions?.filter(row => previous.some(old =>
+      sameVersion(row, old) || (row.logicalId && row.logicalId === old.logicalId && knownSummaryTitle(row))))
+    return [{ ...head, sessions }]
   })
   const sessions = computed(() => visible.value.flatMap(p => p.sessions ?? []))
   const total = computed(() => pages.value[0]?.total)

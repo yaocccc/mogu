@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { Events, Methods } from '@/protocol/types'
-import { bootTestPage } from '../../../tests/helpers'
+import { bootTestPage, flush, snapshot } from '../../../tests/helpers'
 
 enableAutoUnmount(afterEach)
 afterEach(() => { vi.useRealTimers() })
@@ -97,20 +97,20 @@ it('remembers only open project groups and drops removed projects on the next to
   expect(cached()).toEqual([])
 })
 
-async function grouped(global: ReturnType<typeof saved>[], roots: Record<string, ReturnType<typeof saved>[]>) {
+async function grouped(global: ReturnType<typeof saved>[], roots: Record<string, ReturnType<typeof saved>[]>, paged = true) {
   const env = await boot(Object.keys(roots).map(cwd => ({ cwd, name: cwd.slice(1).toUpperCase() })))
   const w = mount((await import('./Sidebar.vue')).default)
   const requests = () => env.sock().sent.filter(f => f.method === Methods.SessionsList).map(f => f.params)
   await vi.advanceTimersByTimeAsync(200)
   expect(requests()).toEqual([plain])
-  await env.reply(Methods.SessionsList, { sessions: global, next: 'global-next' })
+  await env.reply(Methods.SessionsList, { sessions: global, next: paged ? 'global-next' : undefined })
   await w.get('[data-testid="project-button"]').trigger('click')
   document.querySelector<HTMLButtonElement>('[data-testid="group-project"]')!.click()
   await vi.advanceTimersByTimeAsync(200)
   for (const _ of Object.keys(roots)) {
     const params = env.pending(Methods.SessionsList)?.params as { projectCwd?: string } | undefined
     if (!params?.projectCwd) break
-    await env.reply(Methods.SessionsList, { sessions: roots[params.projectCwd], next: params.projectCwd + '-next' })
+    await env.reply(Methods.SessionsList, { sessions: roots[params.projectCwd], next: paged ? params.projectCwd + '-next' : undefined })
   }
   for (const toggle of w.findAll('[data-testid="project-toggle"]')) await toggle.trigger('click')
   const section = (name: string) => w.findAll('section').find(s => s.find('[data-testid="project-toggle"]').text() === name)!
@@ -121,6 +121,86 @@ async function grouped(global: ReturnType<typeof saved>[], roots: Record<string,
   }
   return { env, w, requests, section, titles, more }
 }
+
+async function firstSend(paged: boolean) {
+  const past = { ...saved('Past', '/p'), modified: 20 }
+  const { env, section } = await grouped([past], { '/p': [past] }, paged)
+  const titles = () => section('P').findAll('[data-testid$="-title"]').map(el => el.text())
+  const first = { ...saved('First', '/p'), modified: 30, session: 'new', phase: 'live', status: 'working' }
+  const { loadPreview } = await import('@/stores/modelPreviews')
+  const draft = env.sessions.newDraft('/p')
+  const loading = loadPreview(draft)
+  await env.reply(Methods.ModelsPreview, { routes: [{ backendId: 'test', routeId: 'r', available: true, model: 'm' }] })
+  await loading
+  const sending = env.sessions.send(draft.id, 'First')
+  await flush()
+  await env.reply(Methods.SessionNew, { session: { ...first, status: 'idle' } })
+  expect(titles()).toEqual(['First', 'Past'])
+  await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { cwd: '/p', logicalId: first.logicalId, activeRoute: 'r' }))
+  expect(titles()).toEqual(['First', 'Past'])
+  const op = { operationId: draft.receipt!.operationId, logicalId: first.logicalId }
+  await env.reply(Methods.SessionSubmit, { ...op, state: 'send_attempting' })
+  expect(await sending).toBe(true)
+  expect(titles()).toEqual(['First', 'Past'])
+  return { env, section, titles, first, past, op }
+}
+
+it('stops showing a first send as working when its turn ends without a known result', async () => {
+  const { env, section, op } = await firstSend(false)
+  const state = () => section('P').get('[data-testid="active-entry"]').attributes('data-state')
+  env.sock().event(Events.SessionOperationChanged, { ...op, state: 'accepted', seq: 1 })
+  await flush()
+  expect(state()).toBe('working')
+  env.sock().event(Events.SessionOperationChanged, { ...op, state: 'accepted', reason: 'terminal_unknown', seq: 2 })
+  await flush()
+  expect(state()).toBe('')
+})
+
+it.each([true, false])('keeps a first send at the top as it gains a native identity (paged: %s)', async paged => {
+  const { env, titles, first, past } = await firstSend(paged)
+  const running = { ...first, availability: 'available' }
+  const older = { ...running, ...saved('Older work', '/p'), session: 'older', modified: 10 }
+  for (const row of [first, running]) {
+    env.sock().event(Events.SessionsLive, { sessions: [older, row] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(titles()).toEqual(['First', 'Past', 'Older work'])
+  }
+  env.sock().event(Events.SessionsChanged, {})
+  await vi.advanceTimersByTimeAsync(200)
+  for (const _ of [1, 2]) await env.reply(Methods.SessionsList, { sessions: [running, past], next: paged ? 'more' : undefined })
+  expect(titles()).toEqual(['First', 'Past', 'Older work'])
+  // A later live update must not move a published session or add a second row.
+  env.sock().event(Events.SessionsLive, { sessions: [older, { ...running, modified: 5 }] })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(titles()).toEqual(['First', 'Past', 'Older work'])
+})
+
+it('keeps the first response in place during a deletion refresh with a pending title', async () => {
+  const first = { ...saved('First', '/p'), modified: 30, availability: 'available' }
+  const past = { ...saved('Past', '/p'), modified: 20 }
+  const removed = { ...saved('Delete', '/p'), file: '/p/delete' }
+  const page = [first, past, removed]
+  const { env, section } = await grouped(page, { '/p': page })
+  const titles = () => section('P').findAll('[data-testid$="-title"]').map(el => el.text())
+  // Live activity can lag the indexed page. The page still owns the position.
+  env.sock().event(Events.SessionsLive, { sessions: [{ ...first, modified: 10, session: 'new', phase: 'live', status: 'working' }] })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(titles()).toEqual(['First', 'Past', 'Delete'])
+  const { deleteSession } = await import('./actions')
+  const deleting = deleteSession(removed)
+  await env.reply(Methods.SessionsDelete, {})
+  await deleting
+  expect(titles()).toEqual(['First', 'Past'])
+  const updated = { ...first, modified: 31 }
+  const cold = saved('Cold', '/p')
+  for (const pending of [true, false]) {
+    env.sock().event(Events.SessionsChanged, {})
+    await vi.advanceTimersByTimeAsync(200)
+    const sessions = [updated, past, pending ? { ...cold, title: '', indexName: '' } : cold]
+    for (const _ of [1, 2]) await env.reply(Methods.SessionsList, { sessions, titlesPending: pending })
+    expect(titles()).toEqual(pending ? ['First', 'Past'] : ['First', 'Past', 'Cold'])
+  }
+})
 
 it('previews and pages each project independently even when absent from global page one', async () => {
   const rows = (root: string) => Array.from({ length: 6 }, (_, i) => saved(root + i, root, root))

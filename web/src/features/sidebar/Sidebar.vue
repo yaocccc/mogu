@@ -30,7 +30,7 @@ import ProjectHeading from './ProjectHeading.vue'
 import SessionRows, { type SessionRow } from './SessionRows.vue'
 import { previewRows, projectDir, projectSessions } from './projection'
 import { deletionPending, openProjectForm, openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleBars, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, keyOf, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleBars, type HistoryRow, type RowState } from './history'
 
 const groupBy = usePref<'status' | 'project'>('sidebar.groupBy', 'status', v => v === 'status' || v === 'project')
 const openProjectKeys = usePref<string[]>('sidebar.openProjects', [], v =>
@@ -68,17 +68,21 @@ const visible = (tab: Tab) => !tab.delegatedBy && !hiddenIds.value.has(tab.logic
   && !deletionPending({ logicalId: tab.logicalId, file: tabFile(tab), session: tab.session })
 const now = useClock(30_000)
 
+const historyByKey = computed(() => new Map(history.value.map(h => [keyOf(h), h])))
 const rows = computed(() => {
   const live = browsing.value.loaded ? browsing.value.live : null
-  // Keep saved, working sessions reachable even when their history page
-  // hasn't been loaded. threadRows deduplicates by logical ID or file.
-  const active = live ? live
-    .filter(s => {
-      const page = pageFor(s)
-      return (page.next.value || page.waiting.value) && !s.hidden && !s.delegatedBy && savedLive(s) && stateOf(s.status)
-        && (!page.waiting.value || knownSummaryTitle(s))
-    }) : []
-  return threadRows([...history.value, ...active].filter(s => !s.delegatedBy), live)
+  const list = history.value.filter(s => !s.delegatedBy)
+  for (const s of live ?? []) {
+    if (s.hidden || s.delegatedBy || !savedLive(s) || !stateOf(s.status) || historyByKey.value.has(keyOf(s))) continue
+    const page = pageFor(s)
+    if (page.waiting.value && !knownSummaryTitle(s)) continue
+    // A first send can gain a native identity before the next history refresh.
+    // Insert only missing work by activity within its own cursor chain. Never
+    // move a published row based on a live update or the selected tab.
+    const before = list.findIndex(row => row.modified < s.modified && pageFor(row) === page)
+    list.splice(before < 0 ? list.length : before, 0, s)
+  }
+  return threadRows(list, live)
 })
 const fresh = computed(() => unsavedLive(browsing.value.live))
 const views = computed(() => sessions.tabs.filter(tab => !isDraft(tab) && visible(tab)))
@@ -110,7 +114,11 @@ function pick(after: () => void) {
 function tabState(tab: Tab): RowState {
   const m = tab.snapshot?.meta
   const live = tab.summary ?? tabLive(tab)
-  return stateOf(m?.status ?? workStatus(live), m?.dialogs?.length ?? 0) || (isBusy(tab) || tab.sending ? 'working' : '')
+  // The submit reply may release the editor before the first working patch.
+  const op = tab.receipt
+  const firstSend = !m?.messageCount && op && tab.echoes.has(op.operationId)
+    && (op.state === 'send_attempting' || (op.state === 'accepted' && op.reason !== 'terminal_unknown'))
+  return stateOf(m?.status ?? workStatus(live), m?.dialogs?.length ?? 0) || (isBusy(tab) || tab.sending || firstSend ? 'working' : '')
 }
 
 // ---- RECENTS entries ----
@@ -208,7 +216,6 @@ watch(entries, (recent, previous) => {
     if (row) rememberHistoryRow(row.summary, tab ? getTab(tab) : undefined, !retained.has(row.summary))
   }
 }, { immediate: true })
-const historyByKey = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, h])))
 // Render each host in first-use order, not focus order. Only local rows
 // may consult workspace lookups: different daemons routinely reuse IDs.
 const runtimeViews = computed(() => {
@@ -285,7 +292,7 @@ const runtimeViews = computed(() => {
         if (target) void switchTo(id, target).catch(() => {})
       })
       const answer = !item.session && !item.title && status.openWaiting
-      const listed = id === daemons.current ? historyByKey.value.get(item.logicalId || item.file) : undefined
+      const listed = id === daemons.current ? historyByKey.value.get(keyOf(item)) : undefined
       const parkedTitle = !status.state && listed?.indexName ? knownSummaryTitle(listed) : pickTitle(item, listed)?.title
       const { logo, brandTooltip } = rowBrand(list.info, ownerBackendOf(item.live) || ownerBackendOf({ source: item.source }))
       rows.push({

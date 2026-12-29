@@ -94,6 +94,7 @@ func (e *sideEntry) attach(r proto.SessionInfo) {
 	s.NativeDelete, s.DeleteAll = s.NativeDelete || r.NativeDelete, cmp.Or(s.DeleteAll, r.DeleteAll)
 	s.Modified = max(s.Modified, r.Modified)
 	s.LastUserAt = max(s.LastUserAt, r.LastUserAt)
+	e.workingStartedAt = max(e.workingStartedAt, r.WorkingStartedAt)
 	if s.Title == "" || s.IndexName == "" && r.IndexName != "" {
 		s.IndexName, s.NativeName, s.Title = r.IndexName, r.NativeName, r.Title
 		e.name = cmp.Or(liveTitle(r), e.name)
@@ -321,12 +322,21 @@ func (m *Model) sideExtras(live []sideItem, host string) []sideItem {
 	return extras
 }
 
+// A first turn may run before its dispatch is confirmed. Its start time
+// (or the pending local echo during setup) is only a display fallback.
+func (i sideItem) sortTime() int64 {
+	if at := i.entry.sum.LastUserAt; at != 0 || !i.active() {
+		return at
+	}
+	return cmp.Or(i.entry.workingStartedAt, i.tab.pendingFirstSendAt())
+}
+
 func compareLastUser(a, b sideItem) int {
-	x, y := a.entry.sum, b.entry.sum
-	if x.LastUserAt == 0 && y.LastUserAt == 0 {
+	x, y := a.sortTime(), b.sortTime()
+	if x == 0 && y == 0 {
 		return 0 // stable history or live order when there is no send record
 	}
-	return cmp.Or(cmp.Compare(y.LastUserAt, x.LastUserAt), cmp.Compare(x.LogicalID, y.LogicalID))
+	return cmp.Or(cmp.Compare(y, x), cmp.Compare(a.entry.sum.LogicalID, b.entry.sum.LogicalID))
 }
 
 func (s *sideChoices) list(rows []sideItem, ws *daemonScope, g sidebarGroup) {
@@ -445,26 +455,36 @@ func (m *Model) sideChoices() sideChoices {
 	history := ws.recentPages.visibleRows(ws.recent)
 	rows := m.sideHistory(live, history, names[ws.key])
 	rows = append(rows, m.sideExtras(live, names[ws.key])...)
-	var working, idle []sideItem
+	var sent, unconfirmed, idle []sideItem
 	for n := range other {
 		other[n].liveOrder = len(live) + n
 	}
 	for _, i := range append(rows, other...) {
-		if i.active() {
-			working = append(working, i)
-		} else {
+		switch {
+		case !i.active():
 			idle = append(idle, i)
+		case i.entry.sum.LastUserAt != 0 || i.tab.pendingFirstSendAt() != 0:
+			sent = append(sent, i)
+		default:
+			unconfirmed = append(unconfirmed, i)
 		}
 	}
-	slices.SortStableFunc(working, func(a, b sideItem) int {
-		return cmp.Or(compareLastUser(a, b), cmp.Compare(a.liveOrder, b.liveOrder))
-	})
-	slices.SortStableFunc(idle, compareLastUser)
 	if heading("working", m.tr("In progress", "进行中"), true) {
-		s.items = append(s.items, working...)
+		// Insert dated sends without letting working timers reorder the live feed.
+		slices.SortStableFunc(sent, compareLastUser)
+		slices.SortStableFunc(unconfirmed, func(a, b sideItem) int { return cmp.Compare(a.liveOrder, b.liveOrder) })
+		for _, row := range unconfirmed {
+			for len(sent) > 0 && compareLastUser(sent[0], row) < 0 {
+				s.items = append(s.items, sent[0])
+				sent = sent[1:]
+			}
+			s.items = append(s.items, row)
+		}
+		s.items = append(s.items, sent...)
 	}
 	s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "spacer"}})
 	if heading("idle", m.tr("Idle", "空闲"), false) {
+		slices.SortStableFunc(idle, compareLastUser)
 		s.list(idle, ws, sidebarGroup{})
 		if ws.recentPages.waitingStart() == 0 && !ws.recentPages.refreshingHead() {
 			s.items = append(s.items, sideItem{row: render.SessionRow{Kind: "notice", Name: m.tr("Loading titles…", "加载标题中…")}})
