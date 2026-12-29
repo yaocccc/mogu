@@ -19,7 +19,7 @@ import (
 
 const (
 	device = "mogu_dev_fakeDeviceCredentialForSecureChannelTests"
-	pin    = "0012345"
+	pin    = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_0"
 )
 
 func sockets(t testing.TB, protocol string) (context.Context, *websocket.Conn, *websocket.Conn) {
@@ -50,7 +50,7 @@ func connected(t testing.TB, pairing bool, limit int64) (context.Context, *Conn,
 		var c *Conn
 		var err error
 		if pairing {
-			c, err = PairServer(ctx, b, func() ([32]byte, bool) { return sha256.Sum256([]byte(pin)), true }, limit)
+			c, err = PairServer(ctx, b, func() ([32]byte, bool) { return [32]byte(proto.DecodePairInvite(pin)), true }, limit)
 		} else {
 			var token string
 			v := sha256.Sum256([]byte(device))
@@ -288,13 +288,13 @@ func TestClientWaitsForAuthenticatedServerAndAck(t *testing.T) {
 }
 
 func TestPairAttemptBudget(t *testing.T) {
-	for _, tc := range []string{"wrong PIN", "invalid element", "no budget", "short", "plaintext"} {
+	for _, tc := range []string{"wrong invite", "invalid handshake", "no budget", "short", "plaintext"} {
 		t.Run(tc, func(t *testing.T) {
 			ctx, a, b := sockets(t, proto.WSSubprotocol)
 			done := make(chan int, 1)
 			go func() {
 				n := 0
-				_, err := PairServer(ctx, b, func() ([32]byte, bool) { n++; return sha256.Sum256([]byte(pin)), tc != "no budget" }, 1024)
+				_, err := PairServer(ctx, b, func() ([32]byte, bool) { n++; return [32]byte(proto.DecodePairInvite(pin)), tc != "no budget" }, 1024)
 				if err == nil {
 					t.Error("accepted invalid pairing")
 				}
@@ -302,11 +302,15 @@ func TestPairAttemptBudget(t *testing.T) {
 			}()
 			want := 1
 			switch tc {
-			case "wrong PIN", "no budget":
-				if _, err := PairClient(ctx, a, "1000000", 4096); err == nil {
-					t.Fatal("paired with wrong PIN")
+			case "wrong invite", "no budget":
+				invite := pin
+				if tc == "wrong invite" {
+					invite = "B" + pin[1:]
 				}
-			case "invalid element":
+				if _, err := PairClient(ctx, a, invite, 4096); err == nil {
+					t.Fatal("unexpected successful pairing")
+				}
+			case "invalid handshake":
 				require.NoError(t, a.Write(ctx, websocket.MessageBinary, make([]byte, 48)))
 			case "short", "plaintext":
 				want = 0

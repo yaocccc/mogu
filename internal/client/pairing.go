@@ -152,7 +152,7 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 	if err != nil {
 		return "", ErrPairAddress
 	}
-	if onPending == nil || !validInvite(invite) || !validPairLabel(label) {
+	if onPending == nil || !proto.ValidPairInvite(invite) || !validPairLabel(label) {
 		return "", ErrPairInput
 	}
 	parent := ctx
@@ -284,10 +284,6 @@ func requireLoopback(_, address string, _ syscall.RawConn) error {
 		return ErrPairAddress
 	}
 	return nil
-}
-
-func validInvite(s string) bool {
-	return len(s) == 7 && strings.Trim(s, "0123456789") == ""
 }
 
 // validPairLabel accepts an optional short label without control, format

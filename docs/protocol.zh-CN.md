@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 15）：**
+**首次接入（协议 16）：**
 
-1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 15 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 3`）与 JSON 协议版本相互独立。
+2. 每次连接都要[检查版本](#版本检查)。协议 16 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 15)
+mogud 0.2.1 on myhost (protocol 16)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -39,11 +39,11 @@ mogud 0.2.1 on myhost (protocol 15)
 
 | 端点 | 认证 | 用途 |
 | --- | --- | --- |
-| `GET /ws` | 设备或本机 Web 凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
-| `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":15,"auth":2}` |
+| `GET /ws` | 设备或内嵌 Web 凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
+| `GET /pair` | 用一次性邀请码建立 Noise 连接 | 配对：获取设备凭据 |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":16,"auth":3}` |
 | `GET /` | 不需要 | 内嵌 Web 界面（构建时可选） |
-| `POST /web/local` | 仅同源回环 | 临时 Web 凭据（可关闭） |
+| `POST /web/local` | 允许免配对的监听地址上同源访问 | 内嵌 Web 临时凭据 |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765` 及可用时的 `[::1]:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -51,29 +51,29 @@ TCP 上从不接受 daemon 的私有 token。升级请求中不要携带凭据�
 
 **设备配对。** 消息类型见 [pairing.go](../internal/proto/pairing.go)。
 
-1. 在主机上运行 `mogud --pair` 或 `mogud pair open`，显示一次性的 7 位 PIN，最长有效 2 分钟。
-2. 客户端打开 `GET /pair`（把路径末段 `ws` 换成 `pair`），完成[配对握手](#配对握手)后发送一条加密消息：`{"version":2,"invite":"<PIN>","label":"<设备名称>"}`。
-3. 收到 `{"version":2,"state":"pending","check":"123456","expiresAt":<毫秒>}` 后显示校验码。用户与主机上的校验码核对一致后，在主机上批准。
-4. **只有在同一连接先收到 `pending` 后**，才接受 `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。用返回的设备凭据连接 `/ws`。
+1. 在主机上运行 `mogud --pair` 或 `mogud pair open`，显示一次性邀请码（`PIN:`），共 43 个字符，最长有效 2 分钟。
+2. 客户端打开 `GET /pair`（把路径末段 `ws` 换成 `pair`），完成[配对握手](#配对握手)后发送一条加密消息：`{"version":3,"invite":"<PIN>","label":"<设备名称>"}`。
+3. 收到 `{"version":3,"state":"pending","check":"123456","expiresAt":<毫秒>}` 后显示校验码。用户与主机上的校验码核对一致后，在主机上批准。
+4. **只有在同一连接先收到 `pending` 后**，才接受 `{"version":3,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。用返回的设备凭据连接 `/ws`。
 
-PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端会收到 `{"version":2,"state":"failed"}` 或连接直接关闭，不附原因。
+PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端会收到 `{"version":3,"state":"failed"}` 或连接直接关闭，不附原因。
 
 **地址和凭据从哪里来。**
 
-- 其他机器上的客户端（或独立部署的浏览器客户端）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对与远程访问](configuration.zh-CN.md#配对与远程访问)。
-- 内嵌 Web 链接为 `http(s)://host[:port]/#pin=1234567`，根据页面实际来源推导 `ws(s)://host[:port]/ws`，连接前移除片段。显式的 `#daemon=…&pin=…` 优先，地址无效时不得回退。
-- 启用 `localWebAutoConnect`（默认）时，内嵌回环网页可通过 `POST /web/local` 获取凭据（无查询参数，纯文本，`no-store`）。发放和在 `/ws` 上使用时均要求监听与对端地址为回环、主机为对应的字面地址或 `localhost`、端口与监听一致、HTTP `Origin` 完全匹配，不采信转发头。凭据只存于内存，重连时重新申请，随 daemon 退出失效，不登记为配对设备。此方式信任所有能访问回环端口的人，包括端口转发使用者。
+- 需要配对的远程客户端（包括独立 Web）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对与远程访问](configuration.zh-CN.md#配对与远程访问)。
+- 内嵌 Web 链接为 `http(s)://host[:port]/#pin=…`，根据页面实际来源推导 `ws(s)://host[:port]/ws`，连接前移除片段。显式的 `#daemon=…&pin=…` 优先，地址无效时不得回退。
+- 内嵌 Web 可通过 `POST /web/local` 获取凭据（无查询参数，纯文本，`no-store`）。发放和在 `/ws` 上使用时均要求同一监听地址、端口与监听一致、HTTP `Origin` 完全匹配。回环监听（`localWebAutoConnect` 默认开启）要求对端也是回环，主机为对应 IP 或 `localhost`。私网监听必须显式配置 `trust@`，主机须为私网 IPv4 字面地址，允许因 TCP 转发而与监听 IP 不同。不采信转发头。任何能访问已放行监听地址的人都能使用此方式。凭据只存于内存，重连时重新申请，随监听关闭失效，不登记为配对设备。
 - 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址）、`web`（可选，提供内嵌界面）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
 **消息大小**。长会话的快照可能有好几 MB。上限按解密后的单条 JSON 消息计算：daemon 在 `/ws` 上接收至多 16 MiB，在 `/pair` 上至多 1 KiB；官方客户端分别接收至多 128 MiB 和 4 KiB。
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 15`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v15`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 3`）和 JSON 协议版本（`protocol: 16`）。RPC 版本不符时，`/ws` 在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v16`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v15`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v16`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
-**`/ws`（已配对设备或本机 Web）**
+**`/ws`（已配对设备或内嵌 Web）**
 
 1. `V = SHA-256(凭据)`，对完整的 `mogu_dev_…` 字符串计算。随机生成 32 字节 `nonce`。`tag = HMAC(V, "mogu.noise.v1/lookup" || nonce)`，`psk = HMAC(V, "mogu.noise.v1/key" || nonce)`，`prologue = "mogu.noise.v1/ws" || nonce || tag`。
 2. 客户端 → `nonce || tag || msg1`（112 字节）。daemon 用 `tag` 匹配已保存的哈希，符合条件的请求还会匹配临时凭据哈希；无匹配时以关闭码 `4401` 关闭。
@@ -84,10 +84,9 @@ TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提�
 
 <a id="配对握手"></a>**`/pair`（PIN）**
 
-1. 使用 [filippo.io/cpace](https://pkg.go.dev/filippo.io/cpace) 实现的基于 ristretto255 的 CPace，口令为 `SHA-256(PIN)` 的原始 32 字节，`idA = "client"`，`idB = "daemon"`，`ad = "mogu.noise.v1/pair"`。
-2. 客户端 → `A`（48 字节）。收到完整的 `A` 后，daemon 消耗本窗口 5 次尝试中的一次（所有客户端共享，即使客户端随后断开也不退还），再回复 `B`（32 字节）。
-3. CPace 输出的 32 字节作为 Noise 的 `psk`，`prologue = "mogu.noise.v1/pair" || A || B`。客户端 → `msg1`（48 字节，无前缀），daemon → `msg2`（48 字节）。PIN 错误时握手失败、连接关闭；握手记录无法用于离线猜测 PIN。
-4. 随后进行上文的加密配对 JSON 交换。
+1. 主机用安全随机源生成 32 字节，用不带填充的 base64url 编码为 43 个字符。客户端只接受规范编码（包括末尾未使用的位必须为零），直接用解码后的 32 字节作为 Noise 的 `psk`，`prologue = "mogu.noise.v1/pair"`。不要使用短码或自选口令。
+2. 客户端 → `msg1`（48 字节，无前缀）。收到完整消息即消耗本窗口 5 次尝试中的一次，所有客户端共享，认证失败或断线也不退还。验证通过后 daemon → `msg2`（48 字节）。
+3. 客户端验证 `msg2` 后才发送上文的加密配对 JSON，`invite` 为原始 43 字符字符串。握手失败则关闭连接，不回退到旧的 7 位 PIN。
 
 **记录格式**。每个方向使用各自的 Noise 传输密钥（计数器 nonce，关联数据为空）。一条 JSON 消息被拆成每片最多 65,518 字节的片段，每片前加一个标志字节（`1` 表示后面还有，`0` 表示最后一片），加密后成为一条最多 65,535 字节的二进制 WebSocket 消息。非最后片段必须是满长。空消息、其他标志值、超出上限以及解密失败（篡改、重放、乱序、截断）都会结束连接，其密钥不得再用。所有片段认证通过后才交付整条消息。
 
@@ -111,7 +110,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":15,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":16,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -123,13 +122,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `15`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `16`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 15 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
+协议 16 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -160,7 +159,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 `sessions.rename` 接受 `logicalId,name`，有公开文件路径的会话也可用 `file,name`。所有后端都只设置 Mogu 索引中的别名，运行中也可改名，不停止写者、不写入原生历史。
 
-协议 15 的 `SessionInfo` 和 `SessionSummary` 不再返回混合的 `name`。始终返回 `indexName`（索引别名，含子会话的初始 `title`）、`nativeName`（已知的原生名称）和 `title`，缺失时为空字符串。原生改名只更新 `nativeName`，不会覆盖或清除 `indexName`。`mogud` 按 `indexName`、`nativeName`、首条可见且有文字的用户消息的顺序生成 `title`。仅消息回退合并空白并限制为 100 个 Unicode 码点（含省略号）。客户端直接显示 `title`，为空时显示本地化占位文字；历史列表中的 `firstMessage` 是独立的搜索摘要。重连不会补录离线期间的原生改名。
+自协议 15 起，`SessionInfo` 和 `SessionSummary` 不再返回混合的 `name`。始终返回 `indexName`（索引别名，含子会话的初始 `title`）、`nativeName`（已知的原生名称）和 `title`，缺失时为空字符串。原生改名只更新 `nativeName`，不会覆盖或清除 `indexName`。`mogud` 按 `indexName`、`nativeName`、首条可见且有文字的用户消息的顺序生成 `title`。仅消息回退合并空白并限制为 100 个 Unicode 码点（含省略号）。客户端直接显示 `title`，为空时显示本地化占位文字；历史列表中的 `firstMessage` 是独立的搜索摘要。重连不会补录离线期间的原生改名。
 
 `sessions.delete {logicalId}` 删除任一 Pi 实例上的单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。无论按 `file` 还是 `logicalId` 删除，`force` 都不能绕过忙碌或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。删除须先确认已绑定的写者空闲。按 `logicalId` 或 `file` 删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲。
 
@@ -685,7 +684,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `15` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `16` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |

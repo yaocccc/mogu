@@ -60,8 +60,11 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
     }
   }
   const lengths = frames => frames.slice(0, 2).map(f => f.length)
-  assert.deepEqual(lengths(pairs[0].sent), [48, 48]) // CPace A, Noise 1
-  assert.deepEqual(lengths(pairs[0].received), [32, 48]) // CPace B, Noise 2
+  // Just one Noise exchange before the encrypted request and replies.
+  assert.equal(pairs[0].sent.length, 2)
+  assert.equal(pairs[0].received.length, 3)
+  assert.equal(pairs[0].sent[0].length, 48)
+  assert.equal(pairs[0].received[0].length, 48)
   for (const device of devices) {
     assert.equal(device.sent[0].length, 112) // nonce, lookup tag, Noise 1
     assert.deepEqual(lengths(device.received), [48, 19]) // Noise 2, sealed ok

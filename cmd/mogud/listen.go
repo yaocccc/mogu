@@ -11,7 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// maxListen caps the number of TCP listen addresses.
+// maxListen caps explicitly requested TCP listen addresses.
 const maxListen = 8
 
 var errListenHost = errors.New("mogud listens only on loopback (127.0.0.1, ::1, localhost) or on literal private IPv4 addresses " +
@@ -20,13 +20,36 @@ var errListenHost = errors.New("mogud listens only on loopback (127.0.0.1, ::1, 
 // plainPrivateNote is printed when a listener is on a private network
 // address rather than loopback.
 const plainPrivateNote = "Note: ws:// on a private network address. Mogu encrypts the connection, but metadata stays visible " +
-	"and an http:// WebUI can be altered in transit: use it only on a trusted private network. Private network listeners require pairing."
+	"and an http:// WebUI can be altered in transit: use it only on a trusted private network."
+
+type listenSpec struct {
+	addr  string
+	trust bool // allow the embedded Web UI on this listener without pairing
+}
+
+// A private-only listen list in mogud.json extends the default loopback
+// listeners. An explicit loopback or --listen specifies the entire list.
+func configListen(values []string) (addrs []listenSpec, defaultLoopback bool, err error) {
+	if len(values) > 0 {
+		addrs, err = parseListen(values...)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, a := range addrs {
+			host, _, _ := net.SplitHostPort(a.addr)
+			if !endpoint.PrivateIPv4(host) {
+				return addrs, false, nil
+			}
+		}
+	}
+	return append([]listenSpec{{addr: proto.DefaultListen}}, addrs...), true, nil
+}
 
 // parseListen splits comma-separated listen addresses, trims them, drops
 // duplicates and checks each (checkListen). At least one and at most
 // maxListen addresses remain.
-func parseListen(values ...string) ([]string, error) {
-	var out []string
+func parseListen(values ...string) ([]listenSpec, error) {
+	var out []listenSpec
 	seen := map[string]bool{}
 	for _, v := range values {
 		for a := range strings.SplitSeq(v, ",") {
@@ -34,13 +57,22 @@ func parseListen(values ...string) ([]string, error) {
 			if a == "" {
 				continue
 			}
-			if err := checkListen(a); err != nil {
+			addr, trust := strings.CutPrefix(a, "trust@")
+			if err := checkListen(addr); err != nil {
 				return nil, err
 			}
-			if key := strings.ToLower(a); !seen[key] {
-				seen[key] = true
-				out = append(out, a)
+			if host, _, _ := net.SplitHostPort(addr); trust && !endpoint.PrivateIPv4(host) {
+				return nil, fmt.Errorf("trust@ requires a private IPv4 address: %q", addr)
 			}
+			key := strings.ToLower(addr)
+			if prev, ok := seen[key]; ok {
+				if prev != trust {
+					return nil, fmt.Errorf("conflicting trust@ settings for %q", addr)
+				}
+				continue
+			}
+			seen[key] = trust
+			out = append(out, listenSpec{addr: addr, trust: trust})
 		}
 	}
 	if len(out) == 0 {
@@ -94,6 +126,7 @@ type tcpListener struct {
 	net.Listener
 	url      string
 	loopback bool
+	trust    bool
 }
 
 func closeListeners(ls []tcpListener) {
@@ -104,23 +137,23 @@ func closeListeners(ls []tcpListener) {
 
 // listenAll binds every address; if any fails, the ones already bound are
 // closed and nothing is returned.
-func listenAll(addrs []string) ([]tcpListener, error) {
+func listenAll(addrs []listenSpec) ([]tcpListener, error) {
 	var ls []tcpListener
 	fail := func(err error) ([]tcpListener, error) {
 		closeListeners(ls)
 		return nil, err
 	}
 	for _, a := range addrs {
-		l, err := net.Listen("tcp", a)
+		l, err := net.Listen("tcp", a.addr)
 		if err != nil {
 			return fail(err)
 		}
 		loopback, err := boundAllowed(l.Addr())
 		if err != nil {
 			_ = l.Close()
-			return fail(fmt.Errorf("listen address %q: %w", a, err))
+			return fail(fmt.Errorf("listen address %q: %w", a.addr, err))
 		}
-		ls = append(ls, tcpListener{Listener: l, url: "ws://" + l.Addr().String() + proto.WSPath, loopback: loopback})
+		ls = append(ls, tcpListener{Listener: l, url: "ws://" + l.Addr().String() + proto.WSPath, loopback: loopback, trust: a.trust})
 	}
 	return ls, nil
 }

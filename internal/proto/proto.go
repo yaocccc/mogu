@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 15
+	Version       = 16
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v15"
+	RPCSubprotocol = "mogu.rpc.v16"
 )
 
 // Frame is the single envelope for requests, responses and events.

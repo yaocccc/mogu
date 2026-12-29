@@ -8,11 +8,13 @@ const A = 'ws://127.0.0.1:8765/ws'
 const B = 'ws://127.0.0.1:9000/ws'
 const CA = 'mogu_dev_' + 'a'.repeat(32)
 const CB = 'mogu_dev_' + 'b'.repeat(32)
-const PIN = '0123456'
+const PIN = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_0'
+const BAD_LAST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_1'
 let disconnect: (() => void) | undefined
 
-it('opens the embedded loopback daemon without persisting credentials and renews on reconnect', async () => {
+it.each(['127.0.0.1', '192.168.10.20'])('opens a trusted embedded host %s without persisting credentials and renews on reconnect', async host => {
   vi.resetModules()
+  vi.stubGlobal('location', new URL('http://' + host + ':8765/'))
   localStorage.clear()
   sessionStorage.clear()
   const meta = document.createElement('meta')
@@ -34,7 +36,9 @@ it('opens the embedded loopback daemon without persisting credentials and renews
     expect(sock().url).toBe('ws://' + location.host + '/ws')
     expect(sock().secret).toBe(CA)
     expect(grant).toHaveBeenCalledTimes(1)
-    expect(grant).toHaveBeenCalledWith('/web/local', expect.objectContaining({ method: 'POST', mode: 'same-origin', redirect: 'error' }))
+    expect(grant).toHaveBeenCalledWith('/web/local', expect.objectContaining({
+      method: 'POST', mode: 'same-origin', redirect: 'error', referrerPolicy: 'origin',
+    }))
     await greet(sock())
     await opened
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(CA)
@@ -88,9 +92,21 @@ it('handles pairing links opened in the same tab without reloading or submitting
   }
   try {
     await flush(12)
-    await visit('daemon=' + encodeURIComponent(B) + '&pin=' + PIN)
-    expect(w.get('[data-testid="pair-confirm-target"]').text()).toContain('127.0.0.1:9000')
-    expect(sockets).toHaveLength(0)
+    for (const invalid of ['pin=0123456', 'pin=' + PIN + 'A', 'daemon=invalid&pin=' + PIN]) {
+      await visit('daemon=' + encodeURIComponent(B) + '&pin=' + PIN)
+      expect(w.get('[data-testid="pair-confirm-target"]').text()).toContain('127.0.0.1:9000')
+      expect(w.get<HTMLInputElement>('[data-testid="pair-pin"]').element.value).toBe(PIN)
+      expect(sockets).toHaveLength(0)
+      await visit(invalid)
+      expect(sockets).toHaveLength(0)
+      expect(w.get<HTMLInputElement>('[data-testid="connect-url"]').element.value).toBe('')
+      expect(w.get<HTMLInputElement>('[data-testid="pair-pin"]').element.value).toBe('')
+      expect(w.find('[data-testid="pair-confirm-target"]').exists()).toBe(false)
+      expect(w.find('[data-testid="connect-error"]').exists()).toBe(true)
+      await w.get('[data-testid="daemon-pair"]').trigger('submit')
+      await flush(3)
+      expect(sockets).toHaveLength(0)
+    }
     await visit('pin=' + PIN)
     expect(sockets).toHaveLength(1)
     expect(w.find('[data-testid="pair-waiting"]').exists()).toBe(true)
@@ -167,6 +183,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
 })
+
+function clipboard(text: string) {
+  return { clipboardData: { getData: () => text } }
+}
 
 describe('the daemon switcher', () => {
   it.each(['', 'Alpha'])('/daemon prefers an exact label over a case variant (first alias: "%s")', async (name) => {
@@ -930,6 +950,60 @@ describe('the daemon switcher', () => {
     expect(store.daemons.current).toBe(a.id)
   })
 
+  it.each([
+    'https://web.example/#pin=0123456',
+    'https://web.example/#pin=' + BAD_LAST,
+    'https://web.example/#daemon=invalid&pin=' + PIN,
+    B + '?pin=' + PIN + '#pin=' + PIN,
+    B + '#daemon=' + encodeURIComponent(A) + '&pin=' + PIN,
+    'https://web.example/?pin=' + PIN + '#daemon=' + encodeURIComponent(B) + '&pin=' + PIN,
+  ])('never combines an invalid link with a previous PIN (case %#)', async (link) => {
+    const env = await setup()
+    const w = mount(env.Panel, { attachTo: document.body })
+    await flush(10)
+    await w.get('[data-testid="daemon-add"]').trigger('click')
+    const pin = w.get<HTMLInputElement>('[data-testid="pair-pin"]')
+    await pin.setValue(PIN)
+    await w.get('[data-testid="connect-url"]').setValue(link)
+    await w.get('[data-testid="daemon-pair"]').trigger('submit')
+    await flush(3)
+    expect(env.pairSockets).toHaveLength(0)
+    expect(pin.element.value).toBe('')
+    expect(w.find('[data-testid="connect-error"]').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('does not split a typed link at a valid prefix or send its PIN before confirmation', async () => {
+    const env = await setup()
+    const w = mount(env.Panel, { attachTo: document.body })
+    await flush(10)
+    await w.get('[data-testid="daemon-add"]').trigger('click')
+    const address = w.get<HTMLInputElement>('[data-testid="connect-url"]')
+    const pin = w.get<HTMLInputElement>('[data-testid="pair-pin"]')
+    const submit = () => w.get('[data-testid="daemon-pair"]').trigger('submit')
+    for (const ch of 'https://box.example/#pin=' + PIN + 'C') {
+      address.element.value += ch
+      await address.trigger('input')
+    }
+    expect(address.element.value).toBe('https://box.example/#pin=' + PIN + 'C')
+    await submit()
+    expect(env.pairSockets).toHaveLength(0)
+    expect(pin.element.value).toBe('')
+    const native = 'wss://box.example/ws#pin=' + PIN
+    for (const ch of native) {
+      pin.element.value += ch
+      await pin.trigger('input')
+    }
+    expect(pin.element.value).toBe(native)
+    await submit()
+    expect(w.get('[data-testid="pair-confirm-target"]').text()).toContain('box.example')
+    expect(pin.element.value).toBe(PIN)
+    expect(env.pairSockets).toHaveLength(0)
+    await submit()
+    expect(env.pairSockets.map(s => s.url)).toEqual(['wss://box.example/pair'])
+    w.unmount()
+  })
+
   it('pairs a new daemon: PIN in the first frame only, check code, then save and switch on approval', async () => {
     const env = await setup()
     const w = mount(env.Panel, { attachTo: document.body })
@@ -937,7 +1011,7 @@ describe('the daemon switcher', () => {
     await w.find('[data-testid="daemon-add"]').trigger('click')
     await nextTick()
     // A pasted native link is split into address and PIN; the query is dropped.
-    await w.find('[data-testid="connect-url"]').setValue('ws://127.0.0.1:9100/ws?pin=' + PIN)
+    await w.get('[data-testid="connect-url"]').trigger('paste', clipboard('ws://127.0.0.1:9100/ws?pin=' + PIN))
     await nextTick()
     expect((w.find('[data-testid="connect-url"]').element as HTMLInputElement).value).toBe('ws://127.0.0.1:9100/ws')
     expect((w.find('[data-testid="pair-pin"]').element as HTMLInputElement).value).toBe(PIN)
@@ -949,7 +1023,7 @@ describe('the daemon switcher', () => {
     expect(ps.url).toBe('ws://127.0.0.1:9100/pair')
     expect(ps.secret).toBe(PIN)
     ps.open()
-    expect(ps.sent).toEqual([{ version: 2, invite: PIN, label: 'my phone' } as never])
+    expect(ps.sent).toEqual([{ version: 3, invite: PIN, label: 'my phone' } as never])
     ps.push({ state: 'pending', check: '424242', expiresAt: Date.now() + 60_000 } as never)
     await nextTick()
     expect(w.find('[data-testid="pair-check"]').text()).toBe('424242')
@@ -981,7 +1055,13 @@ describe('the daemon switcher', () => {
     store.daemons.panel = true
     store.updateProfile(a.id, { url: A, followAtStartup: true })
     const w = mount(Panel, { props: { pairId: a.id }, attachTo: document.body })
-    await w.get('[data-testid="pair-pin"]').setValue(PIN)
+    const pin = w.get<HTMLInputElement>('[data-testid="pair-pin"]')
+    await pin.setValue(PIN)
+    await pin.trigger('paste', clipboard(B + '#pin=' + PIN))
+    expect(w.get<HTMLInputElement>('[data-testid="connect-url"]').element.value).toBe(A)
+    expect(pin.element.value).toBe('')
+    expect(pairSockets).toHaveLength(0)
+    await pin.setValue(PIN)
     await w.get('form').trigger('submit')
     const ps = pairSockets[0]
     ps.open()
@@ -1053,7 +1133,29 @@ describe('the daemon switcher', () => {
     expect(w.find('[data-testid="connect-error"]').text()).toContain('wss://')
     vi.unstubAllGlobals()
     await w.find('[data-testid="connect-url"]').setValue('wss://mogu.example/ws')
-    await w.find('[data-testid="pair-pin"]').setValue('123')
+    const pinEl = w.find('[data-testid="pair-pin"]').element as HTMLInputElement
+    expect(pinEl.getAttribute('inputmode')).not.toBe('numeric')
+    expect(pinEl.maxLength).toBeGreaterThan(43)
+    for (const bad of ['123', '0123456', BAD_LAST, PIN + '=', PIN + 'A', PIN.slice(0, 40) + '+/0', PIN.slice(0, 20) + ' ' + PIN.slice(21)]) {
+      await w.find('[data-testid="pair-pin"]').setValue(bad)
+      await w.find('[data-testid="daemon-pair"]').trigger('submit')
+      await flush(3)
+      expect(w.find('[data-testid="connect-error"]').exists()).toBe(true)
+      expect(env.pairSockets).toHaveLength(0)
+    }
+    // An invalid link must not carry a previous invite over to a new address.
+    await w.find('[data-testid="pair-pin"]').setValue(PIN)
+    await w.get('[data-testid="connect-url"]').trigger('paste', clipboard('ws://127.0.0.1:9101/ws#pin=0123456'))
+    expect(pinEl.value).toBe('')
+    // Pasting a pairing link into the PIN field splits it and never auto-submits; an invalid link PIN is not accepted.
+    await w.get('[data-testid="pair-pin"]').trigger('paste', clipboard('http://127.0.0.1:9100/#pin=' + PIN))
+    expect((w.find('[data-testid="connect-url"]').element as HTMLInputElement).value).toBe('ws://127.0.0.1:9100/ws')
+    expect((w.find('[data-testid="pair-pin"]').element as HTMLInputElement).value).toBe(PIN)
+    expect(w.find('[data-testid="pair-confirm-target"]').text()).toContain('127.0.0.1:9100')
+    expect(env.pairSockets).toHaveLength(0)
+    await w.get('[data-testid="pair-pin"]').trigger('paste', clipboard('ws://127.0.0.1:9101/ws#pin=0123456'))
+    expect((w.find('[data-testid="connect-url"]').element as HTMLInputElement).value).toBe('ws://127.0.0.1:9101/ws')
+    expect((w.find('[data-testid="pair-pin"]').element as HTMLInputElement).value).toBe('')
     await w.find('[data-testid="daemon-pair"]').trigger('submit')
     await flush(3)
     expect(w.find('[data-testid="connect-error"]').exists()).toBe(true)

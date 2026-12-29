@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PairError, pairDaemon, parsePairLink, readPairLink } from '@/lib/pairing'
-import { isAllowedDaemonURL, pairingURL } from '@/protocol/auth'
+import { AUTH_VERSION, PIN_RE, isAllowedDaemonURL, pairingURL } from '@/protocol/auth'
 import { FakeSocket, flush } from './helpers'
 
-const PIN = '0123456'
+const PIN = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_0'
+const BAD_LAST = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_1'
 const CRED = 'mogu_dev_' + 'q'.repeat(32)
 
 function run(over: Partial<Parameters<typeof pairDaemon>[0]> = {}) {
@@ -28,17 +29,50 @@ function run(over: Partial<Parameters<typeof pairDaemon>[0]> = {}) {
 afterEach(() => vi.useRealTimers())
 
 describe('pairing links', () => {
+  it('validates AUTH_VERSION 3 and 43-character canonical base64url PINs', () => {
+    expect(AUTH_VERSION).toBe(3)
+    expect(PIN_RE.test(PIN)).toBe(true)
+    const prefix = '-_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklm0'
+    for (const ch of 'AEIMQUYcgkosw048') expect(PIN_RE.test(prefix + ch)).toBe(true)
+    for (const bad of [
+      '', '0123456', '123', PIN.slice(0, 42), PIN + 'A', PIN + '=',
+      BAD_LAST, prefix + 'B', prefix + '9', prefix + '-', prefix + '_',
+      PIN.slice(0, 40) + '+/0', ' ' + PIN, PIN + ' ', PIN.slice(0, 20) + ' ' + PIN.slice(21),
+    ]) expect(PIN_RE.test(bad)).toBe(false)
+  })
+
   it('reads native, query and Web UI links; never keeps query or fragment in the address', () => {
     expect(parsePairLink('wss://h.example/ws#pin=' + PIN)).toEqual({ daemon: 'wss://h.example/ws', pin: PIN })
     expect(parsePairLink('ws://127.0.0.1:8765?pin=' + PIN)).toEqual({ daemon: 'ws://127.0.0.1:8765/ws', pin: PIN })
     expect(parsePairLink('https://web.example/app/#daemon=' + encodeURIComponent('wss://h.example/p/ws') + '&pin=' + PIN)).toEqual({ daemon: 'wss://h.example/p/ws', pin: PIN })
-    expect(parsePairLink(PIN)).toEqual({ daemon: '', pin: '' + PIN })
-    expect(parsePairLink('wss://h.example/ws#pin=12')).toEqual({ daemon: 'wss://h.example/ws', pin: '' })
+    expect(parsePairLink(PIN)).toEqual({ daemon: '', pin: PIN })
+    expect(parsePairLink('  ' + PIN + '\n')).toEqual({ daemon: '', pin: PIN })
+    // Rejects legacy 7-digit, short, non-canonical, padded, over-length or illegal-char PINs without stripping or truncating.
+    for (const bad of ['0123456', '12', BAD_LAST, PIN + '=', PIN + 'A', PIN + '+', '+' + PIN, PIN.slice(0, 40) + '+/0']) {
+      expect(parsePairLink(bad)).toBeNull()
+      expect(parsePairLink('wss://h.example/ws#pin=' + bad)).toEqual({ daemon: 'wss://h.example/ws', pin: '' })
+      expect(parsePairLink('https://web.example/app/#daemon=' + encodeURIComponent('wss://h.example/p/ws') + '&pin=' + bad)).toEqual({ daemon: 'wss://h.example/p/ws', pin: '' })
+    }
+    expect(parsePairLink('wss://h.example/ws?pin=' + PIN + '#pin=0123456')).toEqual({ daemon: 'wss://h.example/ws', pin: '' })
+    expect(parsePairLink('wss://h.example/ws?pin=' + PIN + '#pin=' + PIN)).toEqual({ daemon: 'wss://h.example/ws', pin: '' })
+    expect(parsePairLink('wss://h.example/ws#pin=' + PIN + '&pin=' + PIN)).toEqual({ daemon: 'wss://h.example/ws', pin: '' })
     // Strangers: another page, other schemes, credentials in the address.
     expect(parsePairLink('https://evil.example/login')).toBeNull()
     expect(parsePairLink('javascript:alert(1)')).toBeNull()
     expect(parsePairLink('wss://user:pw@h.example/ws#pin=' + PIN)).toBeNull()
     expect(parsePairLink('https://web.example/#daemon=' + encodeURIComponent('https://h.example/') + '&pin=' + PIN)).toBeNull()
+  })
+
+  it('rejects mixed native and Web targets, unknown parameters and malformed addresses before URL normalization', () => {
+    const native = 'wss://box.example/ws'
+    const explicit = '#daemon=' + encodeURIComponent(native) + '&pin=' + PIN
+    for (const link of [
+      'wss://other.example/ws' + explicit, native + '#daemon=bad&pin=' + PIN,
+      native + '?other=1#pin=' + PIN, native + '#pin=' + PIN + '&other=1',
+      'https://web.example/?pin=' + PIN + explicit, 'https://web.example/' + explicit + '&other=1',
+      'https://web.example/#daemon=wss%3A%2F%2Fbox.example%3A%2Fws&pin=' + PIN,
+      'wss:///box.example/ws#pin=' + PIN, native + '#pin=' + PIN.slice(0, 8) + '\n' + PIN.slice(8),
+    ]) expect(parsePairLink(link)).toBeNull()
   })
 
   it('uses the built-in Web origin for pasted and opened PIN-only links', () => {
@@ -58,14 +92,17 @@ describe('pairing links', () => {
   it('rejects malformed short links and never falls back from an explicit daemon', () => {
     for (const link of [
       'https://web/app/#pin=' + PIN, 'https://web/?x=1#pin=' + PIN, 'https://user@web/#pin=' + PIN,
-      'https://web/#pin=123', 'https://web/#pin=' + PIN + '&pin=' + PIN, 'https://web/#pin=' + PIN + '&x=1',
+      'https://web/#pin=123', 'https://web/#pin=0123456', 'https://web/#pin=' + BAD_LAST,
+      'https://web/#pin=' + PIN + '=', 'https://web/#pin=' + PIN + 'A', 'https://web/#pin=' + PIN + '+',
+      'https://web/#pin=' + PIN + '&pin=' + PIN, 'https://web/#pin=' + PIN + '&x=1',
       'https://web/#daemon=&pin=' + PIN, 'https://web/#daemon=wss:///ws&pin=' + PIN,
       'https://web/#daemon=wss://one/ws&daemon=wss://two/ws&pin=' + PIN,
       'https://web/#daemon=wss://one/ws%3Fx%3D1&pin=' + PIN,
     ]) expect(parsePairLink(link)).toBeNull()
     const replaceState = vi.fn()
     const loc = new URL('https://web/#daemon=invalid&pin=' + PIN)
-    expect(readPairLink(loc as unknown as Location, { replaceState } as unknown as History)).toBeNull()
+    // A rejected invite resets an open form; an unrelated anchor does not.
+    expect(readPairLink(loc as unknown as Location, { replaceState } as unknown as History)).toBe('invalid')
     expect(replaceState).toHaveBeenCalledOnce()
   })
 
@@ -103,7 +140,7 @@ describe('pairDaemon', () => {
     expect(r.s().url).toBe('wss://mogu.example/base/pair')
     expect(r.s().secret).toBe(PIN) // keys the encrypted pairing transport
     r.s().open()
-    expect(r.s().sent).toEqual([{ version: 2, invite: PIN, label: 'phone' } as never])
+    expect(r.s().sent).toEqual([{ version: 3, invite: PIN, label: 'phone' } as never])
     r.s().push({ state: 'pending', check: '654321', expiresAt: 1 } as never)
     expect(r.pending).toEqual(['654321'])
     r.s().push({ state: 'approved', credential: CRED, deviceId: 'dev1' } as never)
@@ -172,8 +209,10 @@ describe('pairDaemon', () => {
     await expect(r.p).rejects.toMatchObject({ reason: 'insecure' })
     expect(r.sockets).toHaveLength(0)
     vi.unstubAllGlobals()
-    r = run({ pin: '12345' })
-    await expect(r.p).rejects.toMatchObject({ reason: 'input' })
-    expect(r.sockets).toHaveLength(0)
+    for (const bad of ['12345', '0123456', BAD_LAST, PIN + '=', PIN + 'A', ' ' + PIN]) {
+      r = run({ pin: bad })
+      await expect(r.p).rejects.toMatchObject({ reason: 'input' })
+      expect(r.sockets).toHaveLength(0)
+    }
   })
 })

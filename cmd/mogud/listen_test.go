@@ -179,12 +179,12 @@ func TestConfigListen(t *testing.T) {
 
 func TestLoadConfig(t *testing.T) {
 	dir := t.TempDir()
-	if c, err := daemon.LoadConfig(dir); err != nil || len(c.Listen) != 0 || c.PublicURL != "" {
+	if c, err := daemon.LoadConfig(dir); err != nil || len(c.Listen) != 0 || c.LocalWebAutoConnect != nil {
 		t.Fatalf("missing file: %+v %v", c, err)
 	}
-	writeConfigFile(t, dir, `{"listen":["127.0.0.1:1","10.0.0.2:1"],"publicUrl":"ws://10.0.0.2:1/ws","webUrl":"http://10.0.0.2:8080/"}`)
+	writeConfigFile(t, dir, `{"listen":["127.0.0.1:1","trust@10.0.0.2:1"],"localWebAutoConnect":false}`)
 	c, err := daemon.LoadConfig(dir)
-	require.Thatf(t, err == nil && slices.Equal(c.Listen, []string{"127.0.0.1:1", "10.0.0.2:1"}) && c.PublicURL == "ws://10.0.0.2:1/ws" && c.WebURL == "http://10.0.0.2:8080/", "config %+v %v", c, err)
+	require.Thatf(t, err == nil && slices.Equal(c.Listen, []string{"127.0.0.1:1", "trust@10.0.0.2:1"}) && c.LocalWebAutoConnect != nil && !*c.LocalWebAutoConnect, "config %+v %v", c, err)
 	writeConfigFile(t, dir, `{"listen":"127.0.0.1:1","token":"x","defaultBackend":"codex"}`)
 	c, err = daemon.LoadConfig(dir)
 	require.Thatf(t, err == nil && slices.Equal(c.Listen, []string{"127.0.0.1:1"}), "unknown fields ignored: %+v %v", c, err)

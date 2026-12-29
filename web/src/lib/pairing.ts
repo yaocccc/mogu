@@ -9,9 +9,9 @@ import { healthURL } from './daemonurl'
  * Pairing a browser with a daemon (protocol/auth.ts).
  *
  * Links handed out by `mogud --pair`:
- *   - native:  wss://host/ws#pin=1234567 (also ?pin=…, which is never sent)
- *   - built-in Web: http://192.168.1.5:8765/#pin=1234567
- *   - Web UI:  https://web.example/path/#daemon=<encoded ws(s) URL>&pin=1234567
+ *   - native:  wss://host/ws#pin=<43-char PIN> (also ?pin=…, which is never sent)
+ *   - built-in Web: http://192.168.1.5:8765/#pin=<43-char PIN>
+ *   - Web UI:  https://web.example/path/#daemon=<encoded ws(s) URL>&pin=<43-char PIN>
  *              (or http://192.168.1.5:8080/#daemon=ws%3A%2F%2F192.168.1.5%3A8765%2Fws&pin=…)
  * Only the bundled UI may submit its own same-origin short link directly.
  * The PIN is never stored, logged or sent in an HTTP request.
@@ -20,13 +20,26 @@ import { healthURL } from './daemonurl'
 export interface PairTarget {
   /** Daemon WebSocket address without query or fragment ('' when none). */
   daemon: string
-  /** Seven-digit PIN, or ''. */
+  /** 43-character pairing PIN (32-byte canonical base64url), or ''. */
   pin: string
   /** The Web root itself identifies the daemon, not an explicit target. */
   short?: boolean
 }
 
-/** cleanDaemon drops query, fragment and credentials of a ws(s) address. */
+// An invalid invitation must still replace an older form. A null result
+// means there was no invitation (for instance, an ordinary page anchor).
+export type PairLink = PairTarget | 'invalid'
+
+// Reject malformed input before the URL constructor can remove whitespace,
+// repair extra slashes or silently drop an empty port.
+function linkURL(text: string): URL | null {
+  const host = /^(?:https?|wss?):\/\/([^/?#]+)/i.exec(text)?.[1]
+  if (!host || host.includes('@') || host.endsWith(':') || /[\\\s]/.test(text)) return null
+  const u = parseURL(text)
+  return u?.port === '0' ? null : u
+}
+
+/** cleanDaemon drops query and fragment from a ws(s) address. */
 function cleanDaemon(u: URL): string {
   if (u.protocol !== 'ws:' && u.protocol !== 'wss:') return ''
   if (u.username || u.password) return ''
@@ -38,8 +51,7 @@ function cleanDaemon(u: URL): string {
 }
 
 function pinOf(v: string | null): string {
-  const s = (v ?? '').trim()
-  return PIN_RE.test(s) ? s : ''
+  return v !== null && PIN_RE.test(v) ? v : ''
 }
 
 /**
@@ -51,28 +63,30 @@ export function parsePairLink(text: string): PairTarget | null {
   const s = text.trim()
   if (!s) return null
   if (PIN_RE.test(s)) return { daemon: '', pin: s }
-  const u = parseURL(s)
+  const u = linkURL(s)
   if (!u) return null
-  const fragment = new URLSearchParams(u.hash.replace(/^#/, ''))
+  const fragment = new URLSearchParams(u.hash.slice(1))
   if (u.protocol === 'https:' || u.protocol === 'http:') {
-    if (u.username || u.password || u.port === '0') return null
+    const base = s.split('#', 1)[0]
+    if (base.includes('?') || [...fragment.keys()].some(k => k !== 'daemon' && k !== 'pin')) return null
     const pin = fragment.get('pin') ?? ''
     const explicit = fragment.get('daemon')
     if (explicit === null) {
       // Only the built-in Web root with exactly #pin=… implies a daemon.
-      const base = s.split('#', 1)[0]
-      if (!PIN_RE.test(pin) || s !== base + '#pin=' + pin) return null
-      if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(base) || /:\/?$/.test(base)) return null
+      if (!PIN_RE.test(pin) || s !== base + '#pin=' + pin || !/^https?:\/\/[^/]+\/?$/i.test(base)) return null
       return { daemon: (u.protocol === 'https:' ? 'wss://' : 'ws://') + u.host + '/ws', pin, short: true }
     }
     if (fragment.getAll('daemon').length !== 1 || fragment.getAll('pin').length > 1) return null
-    if (!/^wss?:\/\/[^/]/i.test(explicit) || /[?#@\\\s]/.test(explicit)) return null
-    const target = parseURL(explicit)
-    const daemon = target && target.port !== '0' && cleanDaemon(target)
+    if (/[?#@]/.test(explicit)) return null
+    const target = linkURL(explicit)
+    const daemon = target && cleanDaemon(target)
     return daemon ? { daemon, pin: pinOf(pin) } : null
   }
+  // Native links identify the daemon directly; never ignore a second target.
+  if ([...u.searchParams.keys(), ...fragment.keys()].some(k => k !== 'pin')) return null
   const daemon = cleanDaemon(u)
-  return daemon ? { daemon, pin: pinOf(fragment.get('pin')) || pinOf(u.searchParams.get('pin')) } : null
+  const pins = [...u.searchParams.getAll('pin'), ...fragment.getAll('pin')]
+  return daemon ? { daemon, pin: pins.length === 1 ? pinOf(pins[0]) : '' } : null
 }
 
 /** Fragment keys that may hold a secret: always removed from the address bar. */
@@ -82,7 +96,7 @@ const SECRET_KEYS = ['pin', 'daemon', 'token', 'url']
  * readPairLink takes a Web UI pairing link (#pin=… or #daemon=…&pin=…) from the page
  * address and removes the fragment at once, so the PIN is not kept in history.
  */
-export function readPairLink(loc: Location = window.location, history: History = window.history): PairTarget | null {
+export function readPairLink(loc: Location = window.location, history: History = window.history): PairLink | null {
   const hash = loc.hash.replace(/^#/, '')
   if (!hash) return null
   const p = new URLSearchParams(hash)
@@ -93,8 +107,8 @@ export function readPairLink(loc: Location = window.location, history: History =
   } catch {
     /* ignore */
   }
-  if (p.has('token') || (p.has('url') && !p.has('daemon'))) return null
-  return parsePairLink(link)
+  if (!p.has('pin') && !p.has('daemon')) return null
+  return parsePairLink(link) ?? 'invalid'
 }
 
 // ---- the pairing exchange ----
@@ -157,13 +171,13 @@ function cleanLabel(s: string): string {
 
 /**
  * pairDaemon runs one pairing exchange on its own short-lived encrypted
- * socket (secure.mjs: CPace over the PIN, then Noise; the PIN itself is never
- * sent). The first message carries the PIN and label; the daemon answers with
- * the check code (onPending); the same socket then receives the credential
- * once the host approves. Nothing is sent after the first message. The socket
- * is always closed. Errors are PairError with a fixed reason.
+ * socket (secure.mjs: Noise NNpsk0 using the decoded 32-byte PIN directly as
+ * the PSK). The first encrypted message carries the PIN and label; the daemon
+ * answers with the check code (onPending); the same socket then receives the
+ * credential once the host approves. Nothing is sent after the first message.
+ * The socket is always closed. Errors are PairError with a fixed reason.
  *
- * A wrong PIN fails the key exchange, so the socket closes before it opens,
+ * A wrong PIN fails the Noise handshake, so the socket closes before it opens,
  * just like an unreachable daemon; the unauthenticated /healthz tells them
  * apart.
  */

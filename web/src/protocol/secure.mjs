@@ -2,13 +2,14 @@
 // Browser and Node initiator for Mogu's single, non-negotiable Noise profile.
 // No WebCrypto.subtle: crypto.getRandomValues is available on LAN HTTP too.
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
-import { ristretto255, ristretto255_hasher, x25519 } from '@noble/curves/ed25519.js'
-import { bytesToNumberLE } from '@noble/curves/utils.js'
+import { x25519 } from '@noble/curves/ed25519.js'
 import { hkdf } from '@noble/hashes/hkdf.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes, randomBytes, utf8ToBytes } from '@noble/hashes/utils.js'
 
+// 32 bytes in unpadded base64url: the last character has two unused bits.
+export const PIN_RE = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/
 const protocol = 'mogu.noise.v1'
 const pairContext = utf8ToBytes(protocol + '/pair')
 const noiseName = utf8ToBytes('Noise_NNpsk0_25519_ChaChaPoly_SHA256')
@@ -20,33 +21,6 @@ const maxFragment = maxRecord - 16 - 1 // Poly1305 tag and encrypted continuatio
 /** @param {boolean} ok */
 function check(ok) {
   if (!ok) throw new Error('Invalid secure channel')
-}
-
-// filippo.io/cpace (24d601e2e469): ristretto255, SHA-256, uint16 BE fields.
-// The PIN is never used directly as a Noise PSK (offline dictionary attack).
-/** @param {Uint8Array} password */
-function startPair(password) {
-  const fields = ['cpace-r255', 'client', 'daemon'].map(utf8ToBytes).concat([pairContext])
-  const info = concatBytes(...fields.flatMap(b => [Uint8Array.of(0, b.length), b]))
-  const salt = randomBytes(16)
-  const derive = ristretto255_hasher.deriveToCurve
-  if (!derive) throw new Error('Missing Ristretto255 map')
-  const generator = derive(hkdf(sha256, password, salt, info, 64))
-  const scalar = ristretto255.Point.Fn.create(bytesToNumberLE(randomBytes(64)))
-  check(scalar !== 0n && !generator.is0())
-  const hello = concatBytes(salt, generator.multiply(scalar).toBytes())
-  return {
-    hello,
-    /** @param {Uint8Array} reply */
-    finish(reply) {
-      check(reply.length === 32)
-      const shared = ristretto255.Point.fromBytes(reply).multiply(scalar)
-      check(!shared.is0())
-      const transcript = concatBytes(hello, reply)
-      const psk = hmac(sha256, transcript, shared.toBytes())
-      return startNoise(psk, concatBytes(pairContext, transcript))
-    },
-  }
 }
 
 /** @param {Uint8Array} verifier */
@@ -113,8 +87,8 @@ function cipher(key) {
  * @returns {import('./client').SocketLike}
  */
 export function secureSocket(url, secret, pairing = false) {
-  check(pairing ? /^\d{7}$/.test(secret) : /^mogu_dev_[A-Za-z0-9_-]{16,240}$/.test(secret))
-  const raw = new WebSocket(url, pairing ? [protocol] : [protocol, 'mogu.rpc.v15'])
+  check(pairing ? PIN_RE.test(secret) : /^mogu_dev_[A-Za-z0-9_-]{16,240}$/.test(secret))
+  const raw = new WebSocket(url, pairing ? [protocol] : [protocol, 'mogu.rpc.v16'])
   raw.binaryType = 'arraybuffer'
   const writeLimit = pairing ? 1024 : 16 << 20
   const readLimit = pairing ? 4096 : 128 << 20
@@ -123,8 +97,6 @@ export function secureSocket(url, secret, pairing = false) {
   const fragments = []
   let size = 0
   let state = 0
-  /** @type {ReturnType<typeof startPair> | undefined} */
-  let pair
   /** @type {ReturnType<typeof startNoise> | undefined} */
   let handshake
   /** @type {ReturnType<ReturnType<typeof startNoise>['finish']> | undefined} */
@@ -137,7 +109,7 @@ export function secureSocket(url, secret, pairing = false) {
     clearTimeout(timer)
     secret = ''
     transport?.keys.fill(0)
-    transport = handshake = pair = undefined
+    transport = handshake = undefined
     fragments.length = 0
     raw.onmessage = raw.onopen = raw.onclose = raw.onerror = null
     // Neither close reasons nor peer-controlled exceptions cross this boundary.
@@ -178,27 +150,21 @@ export function secureSocket(url, secret, pairing = false) {
   raw.onopen = () => {
     try {
       check(raw.protocol === protocol)
-      const verifier = sha256(utf8ToBytes(secret))
       if (pairing) {
-        pair = startPair(verifier)
+        const bytes = atob(secret.replace(/-/g, '+').replace(/_/g, '/'))
+        handshake = startNoise(Uint8Array.from(bytes, c => c.charCodeAt(0)), pairContext)
         secret = ''
-        raw.send(pair.hello)
       } else {
+        const verifier = sha256(utf8ToBytes(secret))
         handshake = startDevice(verifier)
-        raw.send(handshake.hello)
+        verifier.fill(0)
       }
-      verifier.fill(0)
+      raw.send(handshake.hello)
     } catch { stop(true) }
   }
 
   /** @param {Uint8Array} packet */
   function receive(packet) {
-    if (pair) {
-      handshake = pair.finish(packet)
-      pair = undefined
-      raw.send(handshake.hello)
-      return
-    }
     if (handshake) {
       transport = handshake.finish(packet)
       handshake = undefined

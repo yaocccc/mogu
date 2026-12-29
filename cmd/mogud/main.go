@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -84,7 +85,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
        mogud pair <command>`)
 		flags.PrintDefaults()
 	}
-	listen := flags.String("listen", proto.DefaultListen, "comma-separated listen addresses: loopback or literal private IPv4 (10/8, 172.16/12, 192.168/16), e.g. 127.0.0.1:8765,192.168.1.5:8765 (plain ws://: trusted private networks only); default: listen in mogud.json, else "+proto.DefaultListen)
+	listen := flags.String("listen", proto.DefaultListen, "comma-separated listen addresses: loopback or literal private IPv4 (10/8, 172.16/12, 192.168/16), e.g. 127.0.0.1:8765,192.168.1.5:8765; trust@ before a private address lets anyone reaching that listener use Web without pairing; overrides the entire listen list; default: listen in mogud.json, else "+proto.DefaultListen)
 	// Never use a secret as a flag default: usage output prints defaults.
 	token := flags.String("token", "", "private token for local clients on the private socket (prefer the MOGU_TOKEN environment variable)")
 	backend := backendFlags(flags)
@@ -118,7 +119,8 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		return errors.New("unexpected positional arguments (use --backend-arg ID=VALUE for backend options)")
 	}
 	listenSet := explicit["listen"]
-	var addrs []string
+	var addrs []listenSpec
+	var defaultLoopback bool
 	if listenSet {
 		var err error
 		if addrs, err = parseListen(*listen); err != nil {
@@ -144,15 +146,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		*idle = time.Duration(conf.IdleTimeout)
 	}
 	if !listenSet {
-		source := []string{proto.DefaultListen}
-		if len(conf.Listen) > 0 {
-			source = conf.Listen
-		}
-		if addrs, err = parseListen(source...); err != nil {
-			if len(conf.Listen) > 0 {
-				return fmt.Errorf("%s: %w", filepath.Join(dir, proto.DaemonConfigFile), err)
-			}
-			return err
+		addrs, defaultLoopback, err = configListen(conf.Listen)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.Join(dir, proto.DaemonConfigFile), err)
 		}
 	}
 	unlock, err := lockState(dir)
@@ -164,9 +160,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if err != nil {
 		return err
 	}
-	if !listenSet && len(conf.Listen) == 0 {
+	if defaultLoopback {
 		// IPv6 loopback is optional. Explicit listen lists remain all-or-nothing.
-		if v6, err := listenAll([]string{"[::1]:8765"}); err == nil {
+		if v6, err := listenAll([]listenSpec{{addr: "[::1]:8765"}}); err == nil {
 			ls = append(ls, v6...)
 		}
 	}
@@ -215,10 +211,13 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		return err
 	}
 	defer endpoint.Remove(dir, e.PID)
-	for _, u := range urls {
-		fmt.Fprintln(out, "Listening on", u)
+	for _, l := range ls {
+		fmt.Fprintln(out, "Listening on", l.url)
 		if web.UI != nil {
-			fmt.Fprintln(out, "Web", "http"+strings.TrimSuffix(strings.TrimPrefix(u, "ws"), proto.WSPath)+"/")
+			fmt.Fprintf(out, "Web http://%s/\n", l.Addr())
+			if l.trust {
+				fmt.Fprintf(out, "Warning: Web on %s requires no pairing. Anyone reaching it, including through port forwards, can run tools as this user.\n", l.Addr())
+			}
 		}
 	}
 	fmt.Fprintln(out, "Private socket", socket)
@@ -238,17 +237,21 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	} else {
 		fmt.Fprintln(out, "Token supplied via environment/flag; private discovery record:", filepath.Join(dir, proto.EndpointFile))
 	}
-	var handler http.Handler = s
-	if web.UI != nil {
-		handler = s.WithWeb(web.UI, autoConnect)
-	}
-	httpd := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-	localHTTPD := &http.Server{Handler: s.LocalHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	finished := make(chan error, len(ls)+1)
-	for _, l := range ls {
-		go func() { finished <- httpd.Serve(l.Listener) }()
+	serve := func(l net.Listener, handler http.Handler) *http.Server {
+		httpd := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+		go func() { finished <- httpd.Serve(l) }()
+		return httpd
 	}
-	go func() { finished <- localHTTPD.Serve(local) }()
+	for _, l := range ls {
+		var handler http.Handler = s
+		if web.UI != nil {
+			// Keep each grant and its policy on the listener that issued it.
+			handler = s.WithWeb(web.UI, l.trust || (l.loopback && autoConnect))
+		}
+		defer serve(l.Listener, handler).Close()
+	}
+	defer serve(local, s.LocalHandler()).Close()
 	for {
 		select {
 		case err = <-finished:
@@ -262,8 +265,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		}
 		break
 	}
-	_ = httpd.Close()
-	_ = localHTTPD.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
@@ -278,7 +279,7 @@ func takesValueFlag(arg string) bool {
 	name = strings.TrimPrefix(name, "-")
 	switch name {
 	case "listen", "token", "backend-bin", "backend-root", "backend-arg",
-		"cwd", "idle-timeout", "state-dir", "public-url", "web-url":
+		"cwd", "idle-timeout", "state-dir", "url":
 		return true
 	}
 	return false

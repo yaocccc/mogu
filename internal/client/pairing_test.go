@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,7 +19,7 @@ import (
 )
 
 const (
-	testInvite     = "0123456"
+	testInvite     = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_0"
 	testCredential = "mogu_dev_AbCdEfGhIjKlMnOpQrStUv_-0123"
 )
 
@@ -56,7 +55,7 @@ func newPairServer(t *testing.T, tls bool, script func(ctx context.Context, c *p
 		}
 		defer ws.CloseNow()
 		c, err := secure.PairServer(r.Context(), ws, func() ([32]byte, bool) {
-			return sha256.Sum256([]byte(testInvite)), true
+			return [32]byte(proto.DecodePairInvite(testInvite)), true
 		}, 1024)
 		if err != nil {
 			return
@@ -310,15 +309,15 @@ func TestPairDaemonRefusesRedirectAndRejectedUpgrade(t *testing.T) {
 func TestPairDaemonRejectsInput(t *testing.T) {
 	s := newPairServer(t, false, func(context.Context, *pairPeer) {})
 	addr := s.url + "/ws"
+	for _, bad := range []string{
+		"", "0123456", testInvite[:42], testInvite + "=", testInvite + "A",
+		testInvite[:42] + "/", testInvite[:42] + "1", testInvite[:42] + " ",
+		testInvite[:42] + "\n", strings.Repeat("a", 257),
+	} {
+		cred, err := PairDaemon(t.Context(), addr, bad, "", func(string) {})
+		require.That(t, cred == "" && errors.Is(err, ErrPairInput), "accepted malformed invite")
+	}
 	for name, call := range map[string]func() (string, error){
-		"empty invite": func() (string, error) { return PairDaemon(t.Context(), addr, "", "", func(string) {}) },
-		"six digits":   func() (string, error) { return PairDaemon(t.Context(), addr, "012345", "", func(string) {}) },
-		"eight digits": func() (string, error) { return PairDaemon(t.Context(), addr, "01234567", "", func(string) {}) },
-		"non-digit":    func() (string, error) { return PairDaemon(t.Context(), addr, "123456a", "", func(string) {}) },
-		"space invite": func() (string, error) { return PairDaemon(t.Context(), addr, "a b", "", func(string) {}) },
-		"long invite": func() (string, error) {
-			return PairDaemon(t.Context(), addr, strings.Repeat("a", 257), "", func(string) {})
-		},
 		"nil callback":  func() (string, error) { return PairDaemon(t.Context(), addr, testInvite, "", nil) },
 		"bidi label":    func() (string, error) { return PairDaemon(t.Context(), addr, testInvite, "a\u202eb", func(string) {}) },
 		"control label": func() (string, error) { return PairDaemon(t.Context(), addr, testInvite, "a\nb", func(string) {}) },

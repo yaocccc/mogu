@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -116,7 +117,7 @@ func publicOffer(path string) []string {
 	if path == proto.PairPath {
 		return []string{"mogu.noise.v1"}
 	}
-	return []string{"mogu.noise.v1", "mogu.rpc.v15"}
+	return []string{"mogu.noise.v1", "mogu.rpc.v16"}
 }
 
 func (f *pairFixture) upgrade(t *testing.T, path string) *websocket.Conn {
@@ -143,10 +144,10 @@ func (f *pairFixture) refuseDevice(t *testing.T, cred string) {
 }
 
 func wrongPIN(pin string) string {
-	if pin == "0000000" {
-		return "0000001"
+	if pin[0] == 'A' {
+		return "B" + pin[1:]
 	}
-	return "0000000"
+	return "A" + pin[1:]
 }
 
 func (f *pairFixture) refusePair(t *testing.T, invite string) {
@@ -157,7 +158,7 @@ func (f *pairFixture) refusePair(t *testing.T, invite string) {
 	require.That(t, err != nil && ctx.Err() == nil, "pairing handshake not rejected")
 }
 
-// startPair completes CPace and Noise before sending the first JSON request.
+// startPair completes Noise before sending the first JSON request.
 func (f *pairFixture) startPair(t *testing.T, invite, label string) *secure.Conn {
 	t.Helper()
 	c, err := secure.PairClient(t.Context(), f.upgrade(t, proto.PairPath), invite, 4096)
@@ -239,23 +240,23 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 	var health struct{ Protocol, Auth int }
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	require.Thatf(t, health.Protocol == 15 && health.Auth == proto.AuthVersion, "health %+v", health)
+	require.Thatf(t, health.Protocol == 16 && health.Auth == 3, "health %+v", health)
 
 	local := wsURL(f.local, proto.WSPath)
-	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v15"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}, "Origin": {"http://evil.example"}}}); code != 403 {
+	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v16"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}, "Origin": {"http://evil.example"}}}); code != 403 {
 		t.Fatalf("local with Origin: %d", code)
 	}
 	if code := dialStatus(t, local+"?token="+pairMaster, nil); code != 401 {
 		t.Fatalf("local query token: %d", code)
 	}
 	cred, _ := f.pair(t, "laptop")
-	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v15"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 401 {
+	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v16"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 401 {
 		t.Fatalf("device credential on local: %d", code)
 	}
-	c, _, err := websocket.Dial(t.Context(), local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v15"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}}})
+	c, _, err := websocket.Dial(t.Context(), local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v16"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}}})
 	require.NoError(t, err)
 	defer c.CloseNow()
-	require.That(t, c.Subprotocol() == "mogu.rpc.v15", "local RPC version was not selected")
+	require.That(t, c.Subprotocol() == "mogu.rpc.v16", "local RPC version was not selected")
 	require.That(t, daemonInfo(t, c).Protocol == proto.Version, "local master connection")
 	req, _ := http.NewRequest("POST", f.local+proto.PairingOpenPath, nil)
 	req.Header.Set("Origin", "http://evil.example")
@@ -267,9 +268,9 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 
 func TestRPCUpgradeRequiresExactOffer(t *testing.T) {
 	f := newPairFixture(t, "")
-	const noise, rpc = "mogu.noise.v1", "mogu.rpc.v15"
+	const noise, rpc = "mogu.noise.v1", "mogu.rpc.v16"
 	for _, offer := range [][]string{
-		{noise}, {rpc}, {rpc, noise}, {noise, "mogu.rpc.v1"}, {noise, "mogu.rpc.v2"}, {noise, "mogu.rpc.v3"}, {noise, "mogu.rpc.v4"}, {noise, "mogu.rpc.v5"}, {noise, "mogu.rpc.v6"}, {noise, "mogu.rpc.v7"}, {noise, "mogu.rpc.v8"}, {noise, "mogu.rpc.v9"}, {noise, "mogu.rpc.v10"}, {noise, "mogu.rpc.v11"}, {noise, "mogu.rpc.v12"}, {noise, "mogu.rpc.v13"}, {noise, "mogu.rpc.v14"}, {noise, "MOGU.RPC.V15"},
+		{noise}, {rpc}, {rpc, noise}, {noise, "mogu.rpc.v1"}, {noise, "mogu.rpc.v2"}, {noise, "mogu.rpc.v3"}, {noise, "mogu.rpc.v4"}, {noise, "mogu.rpc.v5"}, {noise, "mogu.rpc.v6"}, {noise, "mogu.rpc.v7"}, {noise, "mogu.rpc.v8"}, {noise, "mogu.rpc.v9"}, {noise, "mogu.rpc.v10"}, {noise, "mogu.rpc.v11"}, {noise, "mogu.rpc.v12"}, {noise, "mogu.rpc.v13"}, {noise, "mogu.rpc.v14"}, {noise, "mogu.rpc.v15"}, {noise, "MOGU.RPC.V16"},
 		{noise, rpc, rpc}, {noise, rpc, "extra"}, {noise, "", rpc},
 	} {
 		code := dialStatus(t, wsURL(f.public, proto.WSPath), &websocket.DialOptions{Subprotocols: offer})
@@ -281,7 +282,7 @@ func TestRPCUpgradeRequiresExactOffer(t *testing.T) {
 	require.Thatf(t, code == 401, "extra protocol header: %d", code)
 	code = dialStatus(t, wsURL(f.public, proto.PairPath), &websocket.DialOptions{Subprotocols: []string{noise, rpc}})
 	require.Thatf(t, code == 401, "RPC offer on /pair: %d", code)
-	for _, offer := range [][]string{nil, {"mogu.rpc.v1"}, {"mogu.rpc.v2"}, {"mogu.rpc.v3"}, {"mogu.rpc.v4"}, {"mogu.rpc.v5"}, {"mogu.rpc.v6"}, {"mogu.rpc.v7"}, {"mogu.rpc.v8"}, {"mogu.rpc.v9"}, {"mogu.rpc.v10"}, {"mogu.rpc.v11"}, {"mogu.rpc.v12"}, {"mogu.rpc.v13"}, {"mogu.rpc.v14"}, {"MOGU.RPC.V15"}, {noise, rpc}, {rpc, rpc}, {rpc, "extra"}} {
+	for _, offer := range [][]string{nil, {"mogu.rpc.v1"}, {"mogu.rpc.v2"}, {"mogu.rpc.v3"}, {"mogu.rpc.v4"}, {"mogu.rpc.v5"}, {"mogu.rpc.v6"}, {"mogu.rpc.v7"}, {"mogu.rpc.v8"}, {"mogu.rpc.v9"}, {"mogu.rpc.v10"}, {"mogu.rpc.v11"}, {"mogu.rpc.v12"}, {"mogu.rpc.v13"}, {"mogu.rpc.v14"}, {"mogu.rpc.v15"}, {"MOGU.RPC.V16"}, {noise, rpc}, {rpc, rpc}, {rpc, "extra"}} {
 		code := dialStatus(t, wsURL(f.local, proto.WSPath), &websocket.DialOptions{
 			Subprotocols: offer, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}},
 		})
@@ -429,7 +430,7 @@ func TestPairingRejectsPlaintext(t *testing.T) {
 func TestPairingRefusals(t *testing.T) {
 	f := newPairFixture(t, "")
 	// No window: refused.
-	f.refusePair(t, "1234567")
+	f.refusePair(t, strings.Repeat("A", proto.PairInviteLen))
 	f.post(t, proto.PairingApprovePath, proto.PairingApprove{Check: "123456"}, nil, 409)
 	// Wrong invites spend the budget; then even the right one fails.
 	opened := f.open(t)
@@ -664,14 +665,18 @@ func TestPairingDevicesPerInstance(t *testing.T) {
 	require.That(t, devicesPath(stateB) != path, "instances share a path")
 }
 
-// PINs are uniform seven-digit strings; windows are never replaced while
+// Each window gets a fresh 256-bit invite. Windows are never replaced while
 // open, and host requests naming an old window touch nothing.
 func TestPairingWindows(t *testing.T) {
 	f := newPairFixture(t, "")
 	seen := map[string]bool{}
+	invites := map[string]bool{}
 	for range 40 {
 		o := f.open(t)
-		require.Thatf(t, regexp.MustCompile(`^\d{7}$`).MatchString(o.Invite) && o.WindowID != "" && !seen[o.WindowID], "opened %+v", o)
+		key, err := base64.RawURLEncoding.Strict().DecodeString(o.Invite)
+		require.That(t, err == nil && len(key) == 32 && len(o.Invite) == 43 && !invites[o.Invite], "expected a fresh 32-byte base64url invite")
+		invites[o.Invite] = true
+		require.That(t, o.WindowID != "" && !seen[o.WindowID], "expected a fresh window ID")
 		seen[o.WindowID] = true
 		f.post(t, proto.PairingCancelPath, proto.PairingCancel{WindowID: o.WindowID}, nil, 200)
 	}
@@ -704,6 +709,19 @@ func TestPairingWindows(t *testing.T) {
 	requirePairState(t, f.startPair(t, opened.Invite, "x"), proto.PairPending)
 }
 
+func TestPairingRequiresMatchingEncryptedInvite(t *testing.T) {
+	f := newPairFixture(t, "")
+	o := f.open(t)
+	for _, invite := range []string{"0123456", wrongPIN(o.Invite)} {
+		c, err := secure.PairClient(t.Context(), f.upgrade(t, proto.PairPath), o.Invite, 4096)
+		require.NoError(t, err)
+		data, _ := json.Marshal(proto.PairRequest{Version: proto.AuthVersion, Invite: invite})
+		require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
+		requirePairState(t, c, proto.PairFailed)
+		require.That(t, f.s.pairing.status().State == proto.PairOpen, "mismatched invite claimed the window")
+	}
+}
+
 func TestPairingReservationBoundToWindow(t *testing.T) {
 	f := newPairFixture(t, "")
 	old := f.open(t)
@@ -728,7 +746,7 @@ func TestPairingReservationBudget(t *testing.T) {
 	for range pairInviteGuesses - 1 {
 		f.refusePair(t, wrongPIN(o.Invite))
 	}
-	f.refusePair(t, o.Invite) // cannot obtain a sixth CPace response
+	f.refusePair(t, o.Invite) // cannot obtain a sixth Noise response
 	data, _ := json.Marshal(proto.PairRequest{Invite: o.Invite, Label: "reserved"})
 	require.NoError(t, c.Write(t.Context(), websocket.MessageText, data))
 	requirePairState(t, c, proto.PairPending)

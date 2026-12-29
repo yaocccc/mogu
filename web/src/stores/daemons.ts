@@ -5,10 +5,10 @@ import { patchDaemonPluginInfo, reachable, type ClientState, type Credential } f
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Events, Methods, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
-import type { PairTarget } from '@/lib/pairing'
+import type { PairLink } from '@/lib/pairing'
 import { healthURL, hostPort, isBlockedByPage } from '@/lib/daemonurl'
 import { oneLine } from '@/lib/format'
-import { isAllowedDaemonURL, isDeviceCredential, isLiteralLoopback } from '@/protocol/auth'
+import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
 import { attachClient, connect, connection, disconnect, hostedURL, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
 import { daemon } from './daemon'
@@ -87,7 +87,7 @@ export const daemons = reactive({
   /** Bumped to ask the panel to show the pairing form (for a profile, or a new daemon). */
   pairRequest: { id: '', n: 0 },
   /** An opened pairing link. Memory only; taken by the form. */
-  pairLink: null as PairTarget | null,
+  pairLink: null as PairLink | null,
 })
 
 const LIST_KEY = storageKey('daemons')
@@ -149,7 +149,11 @@ function save(verified?: string, invalidated?: string): void {
 let localAccess: Credential = ''
 
 async function localGrant(): Promise<string> {
-  const r = await fetch('/web/local', { method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000) })
+  // With the page's no-referrer policy WebKit sends Origin: null on this
+  // POST. Send only the origin, never the current page path or query.
+  const r = await fetch('/web/local', {
+    method: 'POST', mode: 'same-origin', redirect: 'error', referrerPolicy: 'origin', signal: AbortSignal.timeout(5000),
+  })
   if (r.status === 403) {
     localAccess = ''
     return ''
@@ -260,7 +264,8 @@ export function loadDaemons(): void {
 export async function hostedDaemon(): Promise<string> {
   if (!hostedURL) return daemons.current
   const host = profileByURL(hostedURL)
-  if (isLiteralLoopback(location.hostname) && !(host && isPaired(host.id))) {
+  // Only the serving listener knows whether it permits pairing-free access.
+  if (!(host && isPaired(host.id))) {
     // Use the bootstrap response once, then ask again for every new socket.
     let initial = await localGrant().catch(() => '')
     if (initial) localAccess = async () => {

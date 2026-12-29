@@ -303,10 +303,10 @@ export async function pairDevice(label = 'e2e', daemon = { url: env.url, socket:
   try {
     return await new Promise((resolve, reject) => {
       ws.onclose = () => reject(new Error('pairing socket closed'))
-      ws.onopen = () => ws.send(JSON.stringify({ version: 2, invite: opened.invite, label }))
+      ws.onopen = () => ws.send(JSON.stringify({ version: 3, invite: opened.invite, label }))
       ws.onmessage = (e) => {
         const m = JSON.parse(e.data)
-        if (m.version !== 2) return reject(new Error('unexpected pairing version'))
+        if (m.version !== 3) return reject(new Error('unexpected pairing version'))
         if (m.state === 'pending') control('/pairing/approve', { check: m.check, windowId: opened.windowId }, daemon.socket).catch(reject)
         else if (m.state === 'approved') resolve(m)
         else reject(new Error('pairing failed'))

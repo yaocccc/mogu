@@ -48,9 +48,7 @@ type BackendTrustConfig struct {
 // take precedence over it; it takes precedence over the defaults.
 //
 //	{
-//	  "listen": ["127.0.0.1:8765", "192.168.1.5:8765"],
-//	  "publicUrl": "ws://192.168.1.5:8765/ws",
-//	  "webUrl": "http://192.168.1.5:8080/"
+//	  "listen": ["192.168.1.5:8765"]
 //	}
 type FileConfig struct {
 	TrustAll           bool                          `json:"trustAll,omitempty"`
@@ -59,11 +57,9 @@ type FileConfig struct {
 	IdleTimeout        configDuration                `json:"idleTimeout,omitempty"`
 	MaxIdleInstances   int                           `json:"maxIdleInstances,omitempty"`
 	MinIdleDuration    configDuration                `json:"minIdleDuration,omitempty"`
-	// Listen: the daemon's listen addresses (as --listen).
-	Listen listenList `json:"listen,omitempty"`
-	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
-	PublicURL           string                     `json:"publicUrl,omitempty"`
-	WebURL              string                     `json:"webUrl,omitempty"`
+	// Private addresses extend default loopback unless a loopback is listed.
+	// Only the trust@ prefix opts a private listener into pairing-free Web.
+	Listen              listenList                 `json:"listen,omitempty"`
 	LocalWebAutoConnect *bool                      `json:"localWebAutoConnect,omitempty"`
 	Backends            []BackendConfig            `json:"backends,omitempty"`
 	Delegates           map[string]DelegateProfile `json:"delegates,omitempty"`

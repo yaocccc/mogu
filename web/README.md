@@ -8,7 +8,7 @@ Mogu Web is a Vue 3, Tailwind CSS v4, TypeScript, and Vite client. It talks to a
 
 ## Use
 
-From the repository root, `make build` embeds the page in [`mogud`](../README.md#build-and-run). Open the Web URL it prints. By default anyone with access to the loopback port (including other users and port forwards) can connect. Set `"localWebAutoConnect": false` in `mogud.json` and restart to require pairing. The pure-Go `go install` build has no embedded page.
+From the repository root, `make build` embeds the page in [`mogud`](../README.md#build-and-run). Open the Web URL it prints. By default anyone with access to the loopback port (including other users and port forwards) can connect. Set `"localWebAutoConnect": false` in `mogud.json` and restart to require pairing on loopback. A private listener requires pairing unless marked `trust@`, which grants access to everyone who can reach it, including through port forwards. The pure-Go `go install` build has no embedded page.
 
 For standalone development, with [Node.js and npm](../docs/testing.md#web-tests-and-e2e) installed, run from `web/`:
 
@@ -21,11 +21,11 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 
 ### Pair a browser
 
-1. For a remote device, enable a reachable listener and run `bin/mogud --pair` on the host. Open the link or scan its QR code to start pairing. For standalone Web (which always needs pairing), specify `--web-url` or use the form below. See [pairing and remote access](../docs/configuration.md#pairing-and-remote-access).
-2. If entering details manually, choose **Add daemon**, paste the link or enter the address, 7-digit PIN, and device name, and verify the daemon address before submitting. Pairing query/fragment parameters are stripped before connecting.
+1. For a remote device, enable a reachable listener and run `bin/mogud --pair` on the host. Open the link or scan its QR code to start pairing. For standalone Web (which always needs pairing), paste the native link or use the form below. Use `--url` to share a different address for this pairing only. See [pairing and remote access](../docs/configuration.md#pairing-and-remote-access).
+2. If entering details manually, choose **Add daemon**, paste the link or enter the address, 43-character PIN, and device name, and verify the daemon address before submitting. Pairing query/fragment parameters are stripped before connecting.
 3. Compare the 6-digit check code on both screens, press `y` on the daemon host only if they match, select or create a project, then open **New session**, pick a model with `/model`, and send your first prompt (first send creates the session and may incur charges).
 
-- **Phone QR:** Scan the Web link QR with the system camera. The in-page scanner needs a secure context, camera permission, and `BarcodeDetector` (runs on-device and stops after scanning or closing); otherwise paste the link or type the address and PIN.
+- **Phone QR:** Scan the Web link QR with the system camera. The in-page scanner needs a secure context, camera permission, and `BarcodeDetector` (runs on-device and stops after scanning or closing); otherwise paste the link or enter the address and paste the PIN.
 - **Transport:** Use HTTPS + `wss://` (via a trusted TLS proxy) across untrusted networks. HTTPS pages allow `ws://` only for `localhost`/loopback (e.g., an [SSH tunnel](../docs/configuration.md#ssh-tunnel)). HTTP pages can connect to remote `ws://` (WebSockets still use [Noise encryption](../docs/protocol.md#transport-encryption), but HTTP HTML/JS is unprotected), so use HTTP only on a trusted LAN or local tunnel.
 - **Credentials & security:** Paired browsers run tools with the daemon user's privileges, never receive the master token, and never fall back to plaintext. Credentials bind to the daemon address in `localStorage` (falling back to tab-only `sessionStorage` with a warning if persistent storage is blocked). Changing the address requires re-pairing; removing locally forgets it, while `mogud pair revoke ID` on the host revokes access. Connection failures never delete credentials: close code `4401` is only a rejection hint, and unauthenticated `/healthz` only checks HTTP reachability. The page CSP blocks inline scripts, remote images, and remote fonts.
 
@@ -108,12 +108,12 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 ### 启动与配对
 
-在仓库根目录用 `make build` [构建并启动](../README.zh-CN.md#构建与运行)后，直接打开 `mogud` 打印的 Web 地址。默认任何能访问回环端口的人（含其他本机用户与端口转发使用者）都能连接。要强制配对，在 `mogud.json` 设置 `"localWebAutoConnect": false` 并重启。纯 Go `go install` 版本不内嵌网页。
+在仓库根目录用 `make build` [构建并启动](../README.zh-CN.md#构建与运行)后，直接打开 `mogud` 打印的 Web 地址。默认任何能访问回环端口的人（含其他本机用户与端口转发使用者）都能连接。要让回环也必须配对，在 `mogud.json` 设置 `"localWebAutoConnect": false` 并重启。私网地址默认需要配对；加 `trust@` 后任何能访问该地址的人（包括端口转发使用者）都能免配对连接。纯 Go `go install` 版本不内嵌网页。
 
 独立开发时，安装 [Node.js 和 npm](../docs/testing.zh-CN.md#web-测试与-e2e)，在 `web/` 执行 `npm ci` 与 `npm run dev` 打开 Vite 地址（默认 `http://127.0.0.1:5174/`）。独立部署时运行 `npm run build`，仅托管 `dist/`（本机可用 `npm run preview` 预览）。升级 `mogud` 时同步重建网页。
 
-1. 其他设备请先配置可达的监听地址，在主机运行 `bin/mogud --pair`，打开链接或扫码发起配对。独立 Web 始终需要配对，可指定 `--web-url` 或手动填写，见[配对与远程访问](../docs/configuration.zh-CN.md#配对与远程访问)。
-2. 手动填写时，在网页点「添加 daemon」，粘贴链接或输入地址、7 位 PIN 与设备名，提交前核对 daemon 地址（连接前会清除配对查询参数与片段）。对比两端 6 位校验码一致后再在主机按 `y` 批准，选择或创建项目，点「新会话」并用 `/model` 选模型后发送首条消息（首次发送才创建会话，可能计费）。
+1. 其他设备请先配置可达的监听地址，在主机运行 `bin/mogud --pair`，打开链接或扫码发起配对。独立 Web 始终需要配对，可粘贴原生链接或手动填写。用 `--url` 临时指定本次配对的分享地址，见[配对与远程访问](../docs/configuration.zh-CN.md#配对与远程访问)。
+2. 手动填写时，在网页点「添加 daemon」，粘贴链接或输入地址、43 个字符的 PIN 与设备名，提交前核对 daemon 地址（连接前会清除配对查询参数与片段）。对比两端 6 位校验码一致后再在主机按 `y` 批准，选择或创建项目，点「新会话」并用 `/model` 选模型后发送首条消息（首次发送才创建会话，可能计费）。
 
 - **手机扫码：** 用系统相机扫描含 Web 链接的二维码。网页内扫码需安全上下文、相机权限与 `BarcodeDetector`（纯本机识别，读码或关闭即停）；不可用时可粘贴链接或手动填写。
 - **连接安全：** 跨不可信网络用 HTTPS 页面配 `wss://`（经可信 TLS 代理）。HTTPS 页面仅对 `localhost`/回环 IP 允许 `ws://`（如 [SSH 隧道](../docs/configuration.zh-CN.md#ssh-隧道)）。HTTP 页面可连远程 `ws://`（WebSocket 仍走 [Noise 加密](../docs/protocol.zh-CN.md#传输加密)，但 HTTP 下发的 HTML/JS 不受保护），故仅限可信局域网或本机隧道。

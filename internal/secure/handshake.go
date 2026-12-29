@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"filippo.io/cpace"
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -176,54 +175,30 @@ func Server(ctx context.Context, ws *websocket.Conn, hashes [][32]byte, limit in
 	return c, string(credential), nil
 }
 
-func pairContext() *cpace.ContextInfo {
-	return cpace.NewContextInfo("client", "daemon", []byte(pairDomain))
+// PairClient uses the host's random 32-byte invite as the Noise PSK.
+// The caller sends PairRequest only after this succeeds.
+func PairClient(ctx context.Context, ws *websocket.Conn, invite string, limit int64) (*Conn, error) {
+	psk := proto.DecodePairInvite(invite)
+	if ws.Subprotocol() != proto.WSSubprotocol || limit <= 0 || psk == nil {
+		return nil, fail(ctx, ws)
+	}
+	return initiate(ctx, ws, psk, []byte(pairDomain), nil, limit)
 }
 
-// PairClient uses CPace, not the low-entropy PIN itself, to key Noise.
-// The caller sends the existing PairRequest only after this succeeds.
-func PairClient(ctx context.Context, ws *websocket.Conn, pin string, limit int64) (*Conn, error) {
-	if ws.Subprotocol() != proto.WSSubprotocol || limit <= 0 || len(pin) != 7 || strings.Trim(pin, "0123456789") != "" {
-		return nil, fail(ctx, ws)
-	}
-	v := sha256.Sum256([]byte(pin))
-	a, state, err := cpace.Start(string(v[:]), pairContext())
-	if err != nil || ws.Write(ctx, websocket.MessageBinary, a) != nil {
-		return nil, fail(ctx, ws)
-	}
-	b, err := readFixed(ctx, ws, 32, false)
-	if err != nil {
-		return nil, err
-	}
-	psk, err := state.Finish(b)
-	if err != nil {
-		return nil, fail(ctx, ws)
-	}
-	return initiate(ctx, ws, psk, append(append([]byte(pairDomain), a...), b...), nil, limit)
-}
-
-// PairServer charges one attempt before answering each full CPace initiation,
-// even if the peer sends an invalid element or abandons the exchange. reserve
-// must atomically spend a try on the same window that will accept PairRequest.
+// PairServer charges one attempt per complete Noise initiation, even if
+// authentication fails or the client disconnects. reserve must spend a try
+// on the same window that will accept PairRequest.
 func PairServer(ctx context.Context, ws *websocket.Conn, reserve func() ([32]byte, bool), limit int64) (*Conn, error) {
 	if ws.Subprotocol() != proto.WSSubprotocol || limit <= 0 || reserve == nil {
-		return nil, fail(ctx, ws)
-	}
-	a, err := readFixed(ctx, ws, 48, false)
-	if err != nil {
-		return nil, err
-	}
-	v, ok := reserve()
-	if !ok {
-		return nil, fail(ctx, ws)
-	}
-	b, psk, err := cpace.Exchange(string(v[:]), pairContext(), a)
-	if err != nil || ws.Write(ctx, websocket.MessageBinary, b) != nil {
 		return nil, fail(ctx, ws)
 	}
 	first, err := readFixed(ctx, ws, noiseSize, false)
 	if err != nil {
 		return nil, err
 	}
-	return respond(ctx, ws, psk, append(append([]byte(pairDomain), a...), b...), first, limit)
+	psk, ok := reserve()
+	if !ok {
+		return nil, fail(ctx, ws)
+	}
+	return respond(ctx, ws, psk[:], []byte(pairDomain), first, limit)
 }

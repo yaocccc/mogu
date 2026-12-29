@@ -55,9 +55,9 @@ async function refused(socket) {
   } finally { socket.close() }
 }
 
-test('a wrong PIN never opens the channel and each CPace attempt counts', { timeout: 20000 }, async () => {
+test('a wrong PIN never opens the channel and each Noise attempt counts', { timeout: 20000 }, async () => {
   const { invite, windowId } = await control('/pairing/open', {})
-  const wrong = invite === '0000000' ? '0000001' : '0000000'
+  const wrong = (invite[0] === 'A' ? 'B' : 'A') + invite.slice(1)
   const url = new URL('pair', env.url).href
   try {
     for (let i = 0; i < 5; i++) {
@@ -94,7 +94,7 @@ test('encrypted RPC spans records; revocation closes live and new connections', 
       if (replies.length === 2) resolve(replies)
     }
   })
-  assert.deepEqual(reply, [[1, 15], [2, 15]])
+  assert.deepEqual(reply, [[1, 16], [2, 16]])
   const closed = new Promise(resolve => { socket.onclose = resolve })
   await control('/pairing/revoke', { id: deviceId })
   await closed

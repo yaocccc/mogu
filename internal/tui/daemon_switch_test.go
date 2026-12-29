@@ -186,9 +186,9 @@ func TestDaemonSwitchPairedCredential(t *testing.T) {
 	calls := make(chan pairCall, 1)
 	m.pairDaemon = fakePair(calls, "654321", nil)
 	m.openPairForm(urlB, "")
-	typeText(t, m, "7654321")
+	typeText(t, m, testPairInvite)
 	press(t, m, key(tea.KeyEnter))
-	<-calls
+	require.That(t, len(calls) == 1 && (<-calls).invite == testPairInvite, "expected one pairing request")
 	require.That(t, m.top() == nil && m.daemonKey() == config.DaemonAliasKey(urlB, false), "pairing did not enter the workspace")
 	require.That(t, m.parked[old] != nil && m.parked[old].cur == cur && cur.editor.Value() == "unsent draft")
 	tok, err := config.SavedDaemonToken(urlB)
@@ -251,9 +251,9 @@ func TestDaemonSwitchUnauthorized(t *testing.T) {
 	require.Thatf(t, f.values[pairFieldAddress] == urlB, "form %+v", f)
 	calls := make(chan pairCall, 1)
 	m.pairDaemon = fakePair(calls, "654321", nil)
-	typeText(t, m, "7654321")
+	typeText(t, m, testPairInvite)
 	press(t, m, key(tea.KeyEnter))
-	<-calls
+	require.That(t, len(calls) == 1 && (<-calls).invite == testPairInvite, "expected one pairing request")
 	saved, err = config.SavedDaemonToken(urlB)
 	require.That(t, err == nil && saved == testCredential && m.top() == nil, "did not save replacement or close pairing form")
 	require.Thatf(t, m.conn != nil && m.daemonKey() == keyB && !m.link.authFailed, "not reconnected: %v %+v", m.conn, m.link)

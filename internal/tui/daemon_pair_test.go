@@ -2,7 +2,10 @@ package tui
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +19,14 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
-const testCredential = "mogu_dev_AAAAAAAAAAAAAAAAAAAAAAAA"
+const (
+	testCredential             = "mogu_dev_AAAAAAAAAAAAAAAAAAAAAAAA"
+	testPairInvite             = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_0"
+	testPairInviteHTTP         = "httpABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl0"
+	testPairInviteNonCanonical = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn-_1"
+)
+
+var testPairInvite2 = base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 
 // wideEnglishFixture is a wide English model focused on live session "a".
 func wideEnglishFixture(t *testing.T) (*Model, *fakeDaemon) {
@@ -74,28 +84,80 @@ func steppedPairing(m *Model) { m.pairWait = func(<-chan pairEvent) tea.Cmd { re
 func TestSplitInvite(t *testing.T) {
 	for _, tc := range []struct{ in, addr, pin string }{
 		{"wss://box.example/ws", "wss://box.example/ws", ""},
-		{"  wss://box.example/ws#pin=0012345 ", "wss://box.example/ws", "0012345"},
-		{"ws://127.0.0.1:8765/ws?pin=1427462", "ws://127.0.0.1:8765/ws", "1427462"},
-		{"http://192.168.1.5:9876/#pin=0012345", "ws://192.168.1.5:9876/ws", "0012345"},
-		{"https://[2001:db8::1]:8443/#pin=7654321", "wss://[2001:db8::1]:8443/ws", "7654321"},
-		{"https://web/#pin=1234567", "wss://web/ws", "1234567"},
-		{"https://web.example/app/#daemon=wss%3A%2F%2Fbox.example%2Fws&pin=7654321", "wss://box.example/ws", "7654321"},
+		{"  wss://box.example/ws#pin=" + testPairInvite + " ", "wss://box.example/ws", testPairInvite},
+		{"ws://127.0.0.1:8765/ws?pin=" + testPairInvite, "ws://127.0.0.1:8765/ws", testPairInvite},
+		{"http://192.168.1.5:9876/#pin=" + testPairInvite, "ws://192.168.1.5:9876/ws", testPairInvite},
+		{"https://[2001:db8::1]:8443/#pin=" + testPairInvite2, "wss://[2001:db8::1]:8443/ws", testPairInvite2},
+		{"https://web/#pin=" + testPairInvite, "wss://web/ws", testPairInvite},
+		{"https://web.example/app/#daemon=wss%3A%2F%2Fbox.example%2Fws&pin=" + testPairInvite2, "wss://box.example/ws", testPairInvite2},
 	} {
 		addr, pin, ok := splitInvite(tc.in)
 		require.Thatf(t, ok && addr == tc.addr && pin == tc.pin, "%q: %q %q %v", tc.in, addr, pin, ok)
 	}
 	for _, bad := range []string{
-		"wss://box/ws?token=x", "wss://box/ws#pin=123", "wss://box/ws?pin=1234567#pin=1234567",
-		"wss://u:p@box/ws#pin=1234567", "https://web/?daemon=wss://box/ws&pin=1234567",
-		"https://web/#daemon=http%3A%2F%2Fbox&pin=1234567", "https://web/#daemon=wss%3A%2F%2Fbox%3Fx%3D1&pin=1234567",
-		"wss://box/ws?pin=1234567&x=1", "https://web/app/#pin=1234567", "https://web/?x=1#pin=1234567",
-		"https://web/#pin=123", "https://web/#pin=1234567&pin=7654321", "https://web/#pin=1234567&x=1",
-		"https:///#pin=1234567", "https://user@web/#pin=1234567", "http://web:65536/#pin=1234567",
-		"https://web/#daemon=&pin=1234567", "https://web/#daemon=wss:///ws&pin=1234567",
+		"wss://box/ws?token=x",
+		"wss://box/ws#pin=123",
+		"wss://box/ws#pin=1234567",
+		"wss://box/ws#pin=" + testPairInvite[:42],
+		"wss://box/ws#pin=" + testPairInvite + "A",
+		"wss://box/ws#pin=" + testPairInvite + "=",
+		"wss://box/ws#pin=" + testPairInviteNonCanonical,
+		"wss://box/ws#pin=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn+/0",
+		"wss://box/ws?pin=" + testPairInvite + "#pin=" + testPairInvite,
+		"wss://box/ws#daemon=wss://other/ws&pin=" + testPairInvite,
+		"https://web/?pin=" + testPairInvite2 + "#daemon=wss://box/ws&pin=" + testPairInvite,
+		"wss://u:p@box/ws#pin=" + testPairInvite,
+		"https://web/?daemon=wss://box/ws&pin=" + testPairInvite,
+		"https://web/#daemon=http%3A%2F%2Fbox&pin=" + testPairInvite,
+		"https://web/#daemon=wss%3A%2F%2Fbox%3Fx%3D1&pin=" + testPairInvite,
+		"wss://box/ws?pin=" + testPairInvite + "&x=1",
+		"https://web/app/#pin=" + testPairInvite,
+		"https://web/?x=1#pin=" + testPairInvite,
+		"https://web/#pin=1234567",
+		"https://web/#pin=" + testPairInviteNonCanonical,
+		"https://web/#pin=" + testPairInvite + "&pin=" + testPairInvite2,
+		"https://web/#pin=" + testPairInvite + "&x=1",
+		"https:///#pin=" + testPairInvite,
+		"https://user@web/#pin=" + testPairInvite,
+		"http://web:65536/#pin=" + testPairInvite,
+		"https://web/#daemon=&pin=" + testPairInvite,
+		"https://web/#daemon=wss:///ws&pin=" + testPairInvite,
 	} {
 		if _, _, ok := splitInvite(bad); ok {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+func TestDaemonPairTypedLink(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, link string
+		valid             bool
+	}{
+		{"native", "", "wss://box/ws#pin=" + testPairInvite, true},
+		{"short with suffix", "", "https://box/#pin=" + testPairInvite + "C", false},
+		{"short in PIN field", "wss://old/ws", "https://box/#pin=" + testPairInvite, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, d := wideEnglishFixture(t)
+			m.pairDaemon = fakePair(make(chan pairCall, 1), "123456", make(chan error))
+			steppedPairing(m)
+			m.openPairForm(tc.start, "")
+			f := pairForm(t, m)
+			typeText(t, m, tc.link)
+			require.That(t, m.top().edit.Value() == tc.link, "rewrote the link while typing")
+			if tc.start == "" {
+				press(t, m, key(tea.KeyEnter)) // preview, not an attempt
+			} else {
+				press(t, m, key(tea.KeyTab))
+			}
+			if tc.valid {
+				require.That(t, f.value(m.top(), pairFieldAddress) == "wss://box/ws" && f.pin == testPairInvite && !f.busy(), "link not ready for confirmation")
+			} else {
+				require.That(t, f.failed && !f.busy() && f.pin == "", "accepted a valid prefix of an invalid link")
+			}
+			noRequest(t, d)
+		})
 	}
 }
 
@@ -110,10 +172,10 @@ func TestDaemonPairApproved(t *testing.T) {
 	steppedPairing(m)
 	m.openDaemonMenu()
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
-	drain(t, m, m.update(tea.PasteMsg{Content: "wss://Box.example/ws#pin=1427462"}))
+	drain(t, m, m.update(tea.PasteMsg{Content: "wss://Box.example/ws#pin=" + testPairInvite}))
 	f := pairForm(t, m)
-	require.Thatf(t, f.value(m.top(), pairFieldAddress) == "wss://Box.example/ws" && f.pin == "1427462", "link not split: %q %q", f.value(m.top(), pairFieldAddress), f.pin)
-	mustContain(t, m, "1427462")
+	require.Thatf(t, f.value(m.top(), pairFieldAddress) == "wss://Box.example/ws" && f.pin == testPairInvite, "link not split: %q %q", f.value(m.top(), pairFieldAddress), f.pin)
+	mustContain(t, m, testPairInvite)
 	mustNotContain(t, m, "#pin=")
 	press(t, m, key(tea.KeyTab), key(tea.KeyTab)) // to the name
 	typeText(t, m, "构建机")
@@ -121,14 +183,14 @@ func TestDaemonPairApproved(t *testing.T) {
 	require.That(t, f.focus == pairFieldAddress, "unexpected field after the name")
 	press(t, m, key(tea.KeyEnter))
 	c := <-calls
-	require.Thatf(t, c.address == "wss://Box.example/ws" && c.invite == "1427462" && strings.HasPrefix(c.label, "mogu TUI"), "call %+v", c)
+	require.Thatf(t, c.address == "wss://Box.example/ws" && c.invite == testPairInvite && strings.HasPrefix(c.label, "mogu TUI"), "call %+v", c)
 	require.Thatf(t, f.phase == pairConnecting && strings.Contains(screen(m), "Connecting"), "not connecting: %+v", f)
 	nextPair(t, m, f) // pending
 	require.That(t, f.phase == pairPending, "check code missing")
 	mustContain(t, m, "Check code 123 456", "left")
 	press(t, m, key('x')) // fields are locked
-	drain(t, m, m.update(tea.PasteMsg{Content: "wss://other.example/ws#pin=7654321"}))
-	require.That(t, f.pin == "1427462", "PIN edited while pairing")
+	drain(t, m, m.update(tea.PasteMsg{Content: "wss://other.example/ws#pin=" + testPairInvite2}))
+	require.That(t, f.pin == testPairInvite, "PIN edited while pairing")
 	require.That(t, f.value(m.top(), pairFieldAddress) == c.address && f.values[pairFieldName] == "构建机", "edited while pairing")
 	result <- nil
 	nextPair(t, m, f) // approved
@@ -153,10 +215,17 @@ func TestDaemonPairCurrentAddress(t *testing.T) {
 	url, conn, gen := m.daemonURL, m.conn, m.generation
 	var targets []DaemonTarget
 	switchConnect(m, map[string]proto.DaemonInfo{url: m.info}, nil, &targets)
-	m.pairDaemon = fakePair(make(chan pairCall, 1), "654321", nil)
+	calls := make(chan pairCall, 1)
+	m.pairDaemon = fakePair(calls, "654321", nil)
 	m.openPairForm(url, "")
-	typeText(t, m, "7654321")
+	typeText(t, m, testPairInvite)
 	press(t, m, key(tea.KeyEnter))
+	select {
+	case c := <-calls:
+		require.Thatf(t, c.invite == testPairInvite, "typed invite %q", c.invite)
+	case <-time.After(2 * time.Second):
+		t.Fatal("no pairing call")
+	}
 	require.That(t, m.top() == nil && m.startDial == nil && m.generation > gen && m.conn != nil && m.conn != conn)
 	require.That(t, len(targets) == 1 && targets[0].URL == url && targets[0].Token == testCredential)
 	tok, err := config.SavedDaemonToken(url)
@@ -208,7 +277,7 @@ func submitSteppedPairing(t *testing.T, m *Model) {
 	t.Helper()
 	steppedPairing(m)
 	m.openPairForm("wss://remote.example/ws", "")
-	typeText(t, m, "1234567")
+	typeText(t, m, testPairInvite)
 	press(t, m, key(tea.KeyEnter))
 }
 
@@ -234,7 +303,7 @@ func TestDaemonPairErrors(t *testing.T) {
 		f := pairForm(t, m)
 		nextPair(t, m, f)
 		require.Thatf(t, !f.busy() && f.failed && strings.Contains(f.message, tc.want) && (f.pin != "") == tc.keepPIN, "%v: %+v", tc.err, f)
-		require.That(t, strings.Contains(screen(m), "1234567") == tc.keepPIN, "PIN display disagrees with failed attempt state")
+		require.That(t, strings.Contains(screen(m), testPairInvite) == tc.keepPIN, "PIN display disagrees with failed attempt state")
 		saved, _ := config.ReadPreferences().DaemonBookmarks()
 		require.Thatf(t, len(saved) == 0, "saved after %v", tc.err)
 		noRequest(t, d)
@@ -252,8 +321,9 @@ func TestDaemonPairErrors(t *testing.T) {
 	require.That(t, len(saved) == 0 && f.failed, "credential accepted without a check code")
 }
 
-// Local checks: no network for remote ws://, the local daemon, a short
-// PIN or a missing address.
+// Local checks: no network for remote ws://, the local daemon, an invalid
+// PIN or a missing address. Pasting or typing extra or illegal characters
+// must never be truncated or stripped into a valid PIN.
 func TestDaemonPairRefusedLocally(t *testing.T) {
 	m, d := wideEnglishFixture(t)
 	called := false
@@ -263,11 +333,16 @@ func TestDaemonPairRefusedLocally(t *testing.T) {
 	}
 	m.opts.DaemonLocal, m.daemonURL = true, "ws://127.0.0.1:8765/ws"
 	for _, tc := range []struct{ addr, pin, want string }{
-		{"", "1234567", "Enter the daemon"},
-		{"ws://8.8.8.8:7777/ws", "1234567", "wss://"},
-		{"ws://box.lan:7777/ws", "1234567", "wss://"},
-		{"ws://127.0.0.1:8765/ws", "1234567", "local daemon"},
-		{"wss://remote.example/ws", "123", "7-digit"},
+		{"", testPairInvite, "Enter the daemon"},
+		{"ws://8.8.8.8:7777/ws", testPairInvite, "wss://"},
+		{"ws://box.lan:7777/ws", testPairInvite, "wss://"},
+		{"ws://127.0.0.1:8765/ws", testPairInvite, "local daemon"},
+		{"wss://remote.example/ws", "1234567", "43-character"},
+		{"wss://remote.example/ws", testPairInvite[:42], "43-character"},
+		{"wss://remote.example/ws", testPairInvite + "A", "43-character"},
+		{"wss://remote.example/ws", testPairInvite + "=", "43-character"},
+		{"wss://remote.example/ws", testPairInviteNonCanonical, "43-character"},
+		{"wss://remote.example/ws", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn+/0", "43-character"},
 	} {
 		m.openPairForm(tc.addr, "")
 		f := pairForm(t, m)
@@ -276,6 +351,47 @@ func TestDaemonPairRefusedLocally(t *testing.T) {
 		require.Thatf(t, !called && !f.busy() && strings.Contains(f.message, tc.want), "%+v: %q", tc, f.message)
 		press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
 	}
+
+	// Typing or pasting extra/illegal characters must stay intact and be refused.
+	for _, tc := range []struct {
+		name  string
+		paste bool
+		input string
+	}{
+		{"typed extra char", false, testPairInvite + "A"},
+		{"typed illegal char", false, testPairInvite[:20] + "!" + testPairInvite[20:]},
+		{"pasted extra char", true, testPairInvite + "A"},
+		{"pasted padding", true, testPairInvite + "="},
+		{"pasted illegal char", true, testPairInvite[:20] + "!" + testPairInvite[20:]},
+		{"pasted internal newline", true, testPairInvite[:20] + "\n" + testPairInvite[20:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m.openPairForm("wss://remote.example/ws", "")
+			f := pairForm(t, m)
+			if tc.paste {
+				drain(t, m, m.update(tea.PasteMsg{Content: tc.input}))
+			} else {
+				typeText(t, m, tc.input)
+			}
+			press(t, m, key(tea.KeyEnter))
+			require.Thatf(t, !called && !f.busy() && strings.Contains(f.message, "43-character"), "%s: pin=%q msg=%q", tc.name, f.pin, f.message)
+			press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
+		})
+	}
+
+	// Pasting a valid PIN with surrounding whitespace or starting with "http" works;
+	// pasting an unrecognised link into the PIN field clears it rather than keeping it.
+	m.openPairForm("wss://remote.example/ws", "")
+	f := pairForm(t, m)
+	drain(t, m, m.update(tea.PasteMsg{Content: "  " + testPairInvite + "\n"}))
+	require.Thatf(t, f.pin == testPairInvite, "surrounding whitespace not trimmed: %q", f.pin)
+	press(t, m, key('u', tea.ModCtrl))
+	drain(t, m, m.update(tea.PasteMsg{Content: testPairInviteHTTP}))
+	require.Thatf(t, f.pin == testPairInviteHTTP, "http-prefixed PIN mishandled: %q", f.pin)
+	// Never leave the preceding valid invite usable after a failed paste.
+	drain(t, m, m.update(tea.PasteMsg{Content: "wss://box/ws#pin=1234567"}))
+	require.Thatf(t, f.pin == "" && f.failed && strings.Contains(f.message, "Unrecognised"), "bad link left in PIN: %q %q", f.pin, f.message)
+	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
 	noRequest(t, d)
 }
 
@@ -318,16 +434,20 @@ func TestDaemonPairFieldRenderingAndCursor(t *testing.T) {
 	check(pairFieldAddress, len(want[pairFieldAddress]), want)
 	press(t, m, key(tea.KeyTab))
 	check(pairFieldPIN, 0, want)
-	typeText(t, m, "52")
-	drain(t, m, m.update(tea.PasteMsg{Content: "a91846z999"}))
-	want[pairFieldPIN] = "5291846"
-	check(pairFieldPIN, 7, want)
-	press(t, m, key(tea.KeyBackspace))
-	want[pairFieldPIN] = "529184"
+	typeText(t, m, "A-_")
+	drain(t, m, m.update(tea.PasteMsg{Content: "a!b"}))
+	want[pairFieldPIN] = "A-_a!b"
 	check(pairFieldPIN, 6, want)
-	drain(t, m, m.update(tea.PasteMsg{Content: "wss://box/ws#pin=7654321"}))
-	want[pairFieldPIN] = "7654321"
-	check(pairFieldPIN, 7, want)
+	press(t, m, key(tea.KeyBackspace))
+	want[pairFieldPIN] = "A-_a!"
+	check(pairFieldPIN, 5, want)
+	drain(t, m, m.update(tea.PasteMsg{Content: "wss://box/ws#pin=" + testPairInvite}))
+	want[pairFieldPIN] = testPairInvite
+	check(pairFieldPIN, len(testPairInvite), want)
+	press(t, m, key(tea.KeyLeft))
+	drain(t, m, m.update(tea.PasteMsg{Content: "wss://box/ws#pin=" + testPairInvite2}))
+	want[pairFieldPIN] = testPairInvite2
+	check(pairFieldPIN, len(testPairInvite2), want)
 	press(t, m, key('u', tea.ModCtrl))
 	want[pairFieldPIN] = ""
 	check(pairFieldPIN, 0, want)
@@ -364,12 +484,23 @@ func TestDaemonPairMouseNarrowChinese(t *testing.T) {
 	m.openPairForm("", "")
 	f := pairForm(t, m)
 	s := screen(m)
-	for _, want := range []string{"添加 daemon", "地址或邀请链接", "PIN（7 位）", "名称（可选）", "+ 添加  关闭"} {
+	for _, want := range []string{"添加 daemon", "地址或邀请链接", "PIN（43 字符）", "名称（可选）", "+ 添加  关闭"} {
 		require.Thatf(t, strings.Contains(s, want), "missing %q:\n%s", want, s)
 	}
 	for _, row := range strings.Split(m.View().Content, "\n") {
 		require.Thatf(t, ansi.StringWidth(row) <= 60, "row wider than the screen: %q", ansi.Strip(row))
 	}
+	// A 43-char PIN fits on a 60-col pane and still renders cleanly on a 40-col pane.
+	f.setPIN(m.top(), testPairInvite)
+	require.Thatf(t, strings.Contains(screen(m), testPairInvite), "43-char PIN missing on 60-col screen:\n%s", screen(m))
+	m.update(tea.WindowSizeMsg{Width: 40, Height: 24})
+	for _, row := range strings.Split(m.View().Content, "\n") {
+		require.Thatf(t, ansi.StringWidth(row) <= 40, "row wider than 40-col screen: %q", ansi.Strip(row))
+	}
+	require.Thatf(t, f.rows[pairFieldPIN] > 0 && f.buttonRow > 0, "40-col pane collapsed pair form: rows=%v button=%d", f.rows, f.buttonRow)
+	m.update(tea.WindowSizeMsg{Width: 60, Height: 30})
+	f.setPIN(m.top(), "")
+	s = screen(m)
 	g := m.lay.popup
 	at := func(col, row int) { clickAt(t, m, m.lay.mainX+g.x+col, g.y+row) }
 	at(3, f.rows[pairFieldName])
@@ -397,7 +528,7 @@ func TestDaemonPairPrivateAddress(t *testing.T) {
 	m.openPairForm("ws://10.0.0.2:7777/ws", "")
 	require.Thatf(t, strings.Contains(screen(m), "trusted network"), "no trusted-network hint:\n%s", screen(m))
 	f := pairForm(t, m)
-	f.pin = "1234567"
+	f.pin = testPairInvite
 	press(t, m, key(tea.KeyEnter))
 	require.Thatf(t, f.busy(), "private address refused: %q", f.message)
 	select {
@@ -420,7 +551,7 @@ func TestSidebarClickAndProjectPickerHonorModalsAndBusyPairing(t *testing.T) {
 	m.pairDaemon = fakePair(calls, "", make(chan error))
 	m.openPairForm("ws://10.0.0.2:7777/ws", "")
 	f := pairForm(t, m)
-	f.pin = "1234567"
+	f.pin = testPairInvite
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, f.busy(), "pairing did not enter busy state")
 	screen(m)
@@ -464,4 +595,89 @@ func TestSidebarClickAndProjectPickerHonorModalsAndBusyPairing(t *testing.T) {
 	require.That(t, cancelled == 1 && m.top() == nil && m.picker != nil, "openProjectPickerAt skipped p.cancel")
 	expect(t, d, proto.MethodProjectsList, nil)
 	noRequest(t, d)
+}
+
+func TestDaemonPairCustomKeybindingsTextPriority(t *testing.T) {
+	const pin = "jkyqlsnhJKYQLSNH0123456789-_abcdefghijklmo0"
+	require.That(t, proto.ValidPairInvite(pin), "test invite must be valid")
+
+	for _, tc := range []struct {
+		name, bindings, submitHint, cancelHint string
+		up, down, submit, cancel               tea.KeyPressMsg
+	}{
+		{
+			"printable bindings yield to text input",
+			`{"tui.select.down":["j","shift+j"],"tui.select.up":"k","tui.select.confirm":"y",
+			  "tui.input.submit":"s","tui.select.cancel":"q","tui.input.tab":"l",
+			  "tui.input.newLine":"n","tui.editor.cursorLeft":"h"}`,
+			"⏎ pair and connect", "esc close",
+			key(tea.KeyUp), key(tea.KeyDown), key(tea.KeyEnter), key(tea.KeyEscape),
+		},
+		{
+			"modifier shortcuts stay active",
+			`{"tui.select.up":"ctrl+k","tui.select.down":"ctrl+j","tui.select.confirm":"ctrl+n","tui.select.cancel":"ctrl+x"}`,
+			"^N pair and connect", "^X close",
+			key('k', tea.ModCtrl), key('j', tea.ModCtrl), key('n', tea.ModCtrl), key('x', tea.ModCtrl),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, d := wideEnglishFixture(t)
+			dir := t.TempDir()
+			t.Setenv(proto.EnvStateDir, dir)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "tui.json"), []byte(`{"keybindings":`+tc.bindings+`}`), 0600))
+			_, keys, err := config.ReadPreferences().Load()
+			require.NoError(t, err)
+			m.opts.Keys = keys
+			calls := make(chan pairCall, 1)
+			m.pairDaemon = fakePair(calls, "123456", nil)
+			steppedPairing(m)
+			m.openPairForm("", "")
+			f := pairForm(t, m)
+			mustContain(t, m, tc.submitHint, tc.cancelHint)
+
+			const address = "wss://jkyqlsnh.example/ws"
+			typeText(t, m, address)
+			require.That(t, f.focus == pairFieldAddress && f.value(m.top(), pairFieldAddress) == address, "address intercepted")
+			press(t, m, tc.down)
+			require.That(t, f.focus == pairFieldPIN, "down did not focus PIN")
+			press(t, m, tc.up)
+			require.That(t, f.focus == pairFieldAddress, "up did not return to address")
+			press(t, m, key(tea.KeyTab))
+			require.That(t, f.focus == pairFieldPIN, "Tab did not focus PIN")
+
+			for _, r := range pin {
+				if r == 'J' {
+					press(t, m, tea.KeyPressMsg{Code: 'j', Mod: tea.ModShift, Text: "J"})
+				} else {
+					press(t, m, key(r))
+				}
+			}
+			require.That(t, pairForm(t, m) == f && !f.busy() && f.focus == pairFieldPIN && f.pin == pin, "PIN intercepted")
+			press(t, m, key('u', tea.ModCtrl))
+			require.That(t, f.pin == "", "Ctrl+U did not clear PIN")
+			drain(t, m, m.update(tea.PasteMsg{Content: pin}))
+			require.That(t, f.pin == pin, "paste did not fill PIN")
+
+			press(t, m, key(tea.KeyTab))
+			require.That(t, f.focus == pairFieldName, "Tab did not focus name")
+			typeText(t, m, "jkyq box")
+			require.That(t, f.value(m.top(), pairFieldName) == "jkyq box", "name intercepted")
+			press(t, m, key(tea.KeyTab, tea.ModShift))
+			require.That(t, f.focus == pairFieldPIN, "Shift+Tab did not move back to PIN")
+
+			press(t, m, tc.submit)
+			require.That(t, f.busy(), "submit did not start pairing")
+			nextPair(t, m, f)
+			c := <-calls
+			require.That(t, c.address == address && c.invite == pin && f.phase == pairPending, "wrong pairing request")
+			press(t, m, key('q'), key('j'), key('y'), key(tea.KeyEnter), key(tea.KeyTab))
+			drain(t, m, m.update(tea.PasteMsg{Content: testPairInvite2}))
+			require.That(t, f.phase == pairPending && f.pin == pin, "waiting state altered by locked input")
+			press(t, m, tc.cancel)
+			require.That(t, !f.busy() && m.findPopup(pairTag) != nil, "did not cancel busy pairing")
+			press(t, m, tc.cancel)
+			require.That(t, m.findPopup(pairTag) == nil, "second cancel did not close form")
+			noRequest(t, d)
+		})
+	}
 }
