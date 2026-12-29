@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { connection, hostedURL } from '@/stores/connection'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { connection } from '@/stores/connection'
 import { daemons, hostedDaemon, isPaired, loadDaemons, openDaemonPanel, requestPairing, switchFromUI } from '@/stores/daemons'
 import { readPairLink } from '@/lib/pairing'
 import { useVisualViewport } from '@/lib/viewport'
@@ -21,21 +21,25 @@ useVisualViewport()
 const starting = ref(true)
 const connected = computed(() => connection.state === 'open' || connection.state === 'reconnecting')
 
+function handlePairLink() {
+  const link = readPairLink()
+  if (!link) return
+  daemons.pairLink = link
+  requestPairing()
+  if (connected.value) openDaemonPanel()
+}
+
 onMounted(async () => {
   const fragment = location.hash
-  const shortLink = /^#pin=\d{7}$/.test(fragment)
-  const link = readPairLink()
+  handlePairLink()
+  window.addEventListener('hashchange', handlePairLink)
   loadDaemons()
-  if (link) {
-    daemons.pairLink = { ...link, direct: shortLink && !!hostedURL && link.daemon === hostedURL }
-    requestPairing()
-  }
   const id = fragment ? daemons.current : await hostedDaemon()
   if (id && isPaired(id)) await switchFromUI(id)
-  // Connected already: the pairing form opens in the switcher.
-  if (daemons.pairLink && connection.state === 'open') openDaemonPanel()
+  if (daemons.pairLink && connected.value) openDaemonPanel()
   starting.value = false
 })
+onBeforeUnmount(() => window.removeEventListener('hashchange', handlePairLink))
 </script>
 
 <template>

@@ -1,15 +1,16 @@
 import { reactive, shallowReactive, watch } from 'vue'
 import { once } from '@/lib/once'
 import { finite, obj, str } from '@/lib/values'
-import { patchDaemonPluginInfo, reachable, type ClientState } from '@/protocol/client'
+import { patchDaemonPluginInfo, reachable, type ClientState, type Credential } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Events, Methods, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
+import type { PairTarget } from '@/lib/pairing'
 import { healthURL, hostPort, isBlockedByPage } from '@/lib/daemonurl'
 import { oneLine } from '@/lib/format'
-import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
+import { isAllowedDaemonURL, isDeviceCredential, isLiteralLoopback } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
-import { acquireLocalCredential, attachClient, connect, connection, disconnect, hostedURL, localCredentialFor, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
+import { attachClient, connect, connection, disconnect, hostedURL, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, hasWorkspaceDraft, newDraft, parkActive, restoreWorkspaceDrafts } from './sessions'
@@ -85,11 +86,8 @@ export const daemons = reactive({
   panel: false,
   /** Bumped to ask the panel to show the pairing form (for a profile, or a new daemon). */
   pairRequest: { id: '', n: 0 },
-  /**
-   * A pairing link opened with this page (#daemon=…&pin=…), waiting for the
-   * user to confirm it in the pairing form. Memory only; taken by the form.
-   */
-  pairLink: null as { daemon: string; pin: string; direct?: boolean } | null,
+  /** An opened pairing link. Memory only; taken by the form. */
+  pairLink: null as PairTarget | null,
 })
 
 const LIST_KEY = storageKey('daemons')
@@ -146,16 +144,31 @@ function save(verified?: string, invalidated?: string): void {
 
 // ---- device credentials ----
 
+// Only a successful same-origin bootstrap enables this provider. A refusal
+// disables it; network errors propagate so reconnect can back off and retry.
+let localAccess: Credential = ''
+
+async function localGrant(): Promise<string> {
+  const r = await fetch('/web/local', { method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000) })
+  if (r.status === 403) {
+    localAccess = ''
+    return ''
+  }
+  const value = r.ok && await r.text()
+  if (!isDeviceCredential(value)) throw new Error('local access unavailable')
+  return value
+}
+
 // Profile IDs survive address edits, including those made in another tab.
 // Never combine a credential from shared storage with a different endpoint.
-export function credentialOf(id: string): string {
+export function credentialOf(id: string): Credential {
   const url = profileById(id)?.url
   if (!url) return ''
   for (const area of ['session', 'local'] as const) {
     const saved = obj(readJSON<unknown>(credentialKey(id), null, area))
     if (saved?.url === url && isDeviceCredential(saved.credential)) return saved.credential
   }
-  return localCredentialFor(url)
+  return url === hostedURL ? localAccess : ''
 }
 
 // A session-only credential (including one left in this tab after a
@@ -247,9 +260,17 @@ export function loadDaemons(): void {
 export async function hostedDaemon(): Promise<string> {
   if (!hostedURL) return daemons.current
   const host = profileByURL(hostedURL)
-  const local = (host && isPaired(host.id)) || await acquireLocalCredential()
+  if (isLiteralLoopback(location.hostname) && !(host && isPaired(host.id))) {
+    // Use the bootstrap response once, then ask again for every new socket.
+    let initial = await localGrant().catch(() => '')
+    if (initial) localAccess = async () => {
+      const grant = initial
+      initial = ''
+      return grant || localGrant()
+    }
+  }
   if (daemons.current && isPaired(daemons.current)) return daemons.current
-  return host?.id || (local ? addProfile({ url: hostedURL }).id : '')
+  return host?.id || (localAccess ? addProfile({ url: hostedURL }).id : '')
 }
 
 export interface ProfileInput {
@@ -561,9 +582,8 @@ export async function classify(url: string, err: unknown, timedOut = false): Pro
  * is checked), then sessions.live; it is always closed again. It never
  * touches the live connection or any store.
  */
-export async function checkDaemon(url: string, credential: string, timeoutMs = 3000, opts: { live?: boolean; signal?: AbortSignal } = {}): Promise<DaemonCheck> {
+export async function checkDaemon(url: string, credential: Credential, timeoutMs = 3000, opts: { live?: boolean; signal?: AbortSignal } = {}): Promise<DaemonCheck> {
   if (!isAllowedDaemonURL(url)) return { status: 'insecure', working: 0, waiting: 0 }
-  if (!isDeviceCredential(credential)) return { status: 'needs-pairing', working: 0, waiting: 0 }
   if (opts.signal?.aborted) return { status: 'checking', working: 0, waiting: 0 }
   const c = newClient(url, credential, { callTimeout: timeoutMs })
   let timedOut = false
@@ -700,7 +720,7 @@ function leaveForegroundUI(opts: { panel?: boolean; drawer?: boolean } = {}): vo
 
 // Authenticate first. A failed/offline destination must not tear down either
 // the current chat or the workspace that owns Projects and Recents.
-async function focusChat(id: string, url: string, credential: string, target?: ParkedRow) {
+async function focusChat(id: string, url: string, credential: Credential, target?: ParkedRow) {
   const feed = activeHosts.get(id)
   const previous = chatId()
   const old = activeHosts.get(previous)

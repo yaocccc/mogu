@@ -22,6 +22,8 @@ export interface PairTarget {
   daemon: string
   /** Seven-digit PIN, or ''. */
   pin: string
+  /** The Web root itself identifies the daemon, not an explicit target. */
+  short?: boolean
 }
 
 /** cleanDaemon drops query, fragment and credentials of a ws(s) address. */
@@ -61,7 +63,7 @@ export function parsePairLink(text: string): PairTarget | null {
       const base = s.split('#', 1)[0]
       if (!PIN_RE.test(pin) || s !== base + '#pin=' + pin) return null
       if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(base) || /:\/?$/.test(base)) return null
-      return { daemon: (u.protocol === 'https:' ? 'wss://' : 'ws://') + u.host + '/ws', pin }
+      return { daemon: (u.protocol === 'https:' ? 'wss://' : 'ws://') + u.host + '/ws', pin, short: true }
     }
     if (fragment.getAll('daemon').length !== 1 || fragment.getAll('pin').length > 1) return null
     if (!/^wss?:\/\/[^/]/i.test(explicit) || /[?#@\\\s]/.test(explicit)) return null

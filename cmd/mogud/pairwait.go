@@ -131,17 +131,22 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	} else {
 		fmt.Fprintf(out, "PIN: %s\nExpires in: %s\n", w.Invite, until(w.ExpiresAt))
 	}
-	shared := cmp.Or(share.embedded, share.daemon) + "#pin=" + w.Invite
-	if share.web != "" {
-		if !interactive {
-			fmt.Fprintf(out, "Link: %s\n", shared) // Preserve the native link for scripts.
-		}
-		shared = share.web + "#daemon=" + url.QueryEscape(share.daemon) + "&pin=" + w.Invite
-		fmt.Fprintf(out, "WebUI: %s\n", shared)
-	} else {
-		fmt.Fprintf(out, "Link: %s\n", shared)
+	nativeLink := share.daemon + "#pin=" + w.Invite
+	shareLink := nativeLink
+	switch {
+	case share.embedded != "":
+		shareLink = share.embedded + "#pin=" + w.Invite
+	case share.web != "":
+		shareLink = share.web + "#daemon=" + url.QueryEscape(share.daemon) + "&pin=" + w.Invite
 	}
-	if !interactive {
+	if interactive {
+		fmt.Fprintf(out, "Link: %s\n", shareLink)
+	} else {
+		// Scripts expect the native WebSocket link, even with a bundled WebUI.
+		fmt.Fprintf(out, "Link: %s\n", nativeLink)
+		if shareLink != nativeLink {
+			fmt.Fprintf(out, "WebUI: %s\n", shareLink)
+		}
 		for _, u := range share.also {
 			fmt.Fprintf(out, "Also reachable at: %s (same PIN)\n", u)
 		}
@@ -155,7 +160,7 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	if share.daemonKind == shareLoopback || share.webKind == shareLoopback {
 		fmt.Fprintln(out, "A loopback address works only on this machine. Other devices need a LAN address or tunnel.")
 	}
-	if err = writeQR(out, shared, tty); err != nil {
+	if err = writeQR(out, shareLink, tty); err != nil {
 		return err
 	}
 	keys, restore := openKeys(in)
@@ -405,7 +410,6 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	if embedded && public == "" && conf.PublicURL == "" && t.web == "" {
 		u, _ := url.Parse(t.daemon) // validated by shareDaemonURL
 		t.embedded, t.webKind = "http://"+u.Host+"/", t.daemonKind
-		return t, nil
 	}
 	if t.web != "" && t.webKind == shareTLS && t.daemonKind == sharePrivate {
 		return t, errors.New("an https:// WebUI cannot open a plain ws:// daemon on another host (browsers block mixed content): use an http:// WebUI on the private network, or a wss:// daemon address")

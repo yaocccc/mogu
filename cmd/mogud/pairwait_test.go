@@ -227,6 +227,10 @@ func TestPairWaitTerminal(t *testing.T) {
 			defer tty.Close()
 			f := &fakeControl{onOpen: pendingDevice}
 			dir := pairFixture(t, f)
+			e, err := endpoint.Read(dir)
+			require.NoError(t, err)
+			e.Web = true
+			require.NoError(t, endpoint.Write(dir, e))
 			// Even when the first poll already has a device, queued input
 			// must not approve it before the host can compare both codes.
 			_, err = master.WriteString("y")
@@ -246,7 +250,8 @@ func TestPairWaitTerminal(t *testing.T) {
 				}
 			}
 			readUntil("Esc cancel")
-			for _, want := range []string{"Check code: 123456", "both devices", "y approve", "n reject"} {
+			require.That(t, strings.Count(output.String(), "#pin=") == 1, "terminal should show only the QR link")
+			for _, want := range []string{"Link: http://127.0.0.1:8765/#pin=0142746", "Check code: 123456", "both devices", "y approve", "n reject"} {
 				require.Thatf(t, strings.Contains(output.String(), want), "missing %q", want)
 			}
 			_, err = master.WriteString(tc.key)
@@ -357,14 +362,14 @@ func TestPairWaitEmbeddedWeb(t *testing.T) {
 	const link = "http://192.168.1.2:8765/#pin=0142746"
 	var qr strings.Builder
 	require.NoError(t, writeQR(&qr, link, false))
-	for _, want := range []string{"Link: " + link, qr.String(), "Expires in:", "trusted private network", "camera app"} {
+	for _, want := range []string{"Link: " + lan + "#pin=0142746", "WebUI: " + link, "Also reachable at: " + listeners[2], qr.String(), "Expires in:", "trusted private network", "camera app"} {
 		require.That(t, strings.Contains(out, want), "missing direct Web link, QR or safety note")
 	}
-	for _, bad := range []string{"#daemon=", "ws://192.168", "10.0.0.2", "loopback", "[l]"} {
+	for _, bad := range []string{"#daemon=", "loopback", "[l]"} {
 		require.Thatf(t, !strings.Contains(out, bad), "unexpected %q", bad)
 	}
 	out = pairShareWeb(t, true, []string{local}, "")
-	require.That(t, strings.Contains(out, "Link: http://127.0.0.1:8765/#pin=0142746") && strings.Contains(out, "loopback"), "missing loopback warning or link")
+	require.That(t, strings.Contains(out, "Link: "+local+"#pin=0142746") && strings.Contains(out, "WebUI: http://127.0.0.1:8765/#pin=0142746") && strings.Contains(out, "loopback"), "missing loopback warning or link")
 	out = pairShareWeb(t, true, listeners, `{"publicUrl":"wss://proxy.example/ws"}`)
 	require.That(t, strings.Contains(out, "Link: wss://proxy.example/ws#pin=0142746") && !strings.Contains(out, "https://proxy.example"), "public URL does not imply a Web UI")
 	out = pairShareWeb(t, true, listeners, "", "--web-url", "http://192.168.1.3:9000")

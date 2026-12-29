@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useClock } from '@/ui/timing'
-import { DEFAULT_URL, tryNormalizeURL } from '@/stores/connection'
+import { DEFAULT_URL, hostedURL, tryNormalizeURL } from '@/stores/connection'
 import { addPairedDaemon, credentialOf, daemons, insecureHelp, profileById, profileByURL, profileLabel, switchFromUI } from '@/stores/daemons'
 import { toast } from '@/stores/ui'
 import { PIN_RE, isAllowedDaemonURL, isPlainRemoteURL } from '@/protocol/auth'
@@ -21,8 +21,8 @@ import FormHeading from './FormHeading.vue'
  * Pairing opens its own short socket; both sides then show the same check
  * code, and only after the host approves it does this browser get its
  * device credential. Save the pairing and open that workspace immediately.
- * A link (opened page, paste or scan) only fills in the form: the user
- * confirms the target by pressing "Pair".
+ * Only a short link opened on the embedded host starts a request directly.
+ * Pasted, scanned and explicit targets require confirmation.
  */
 const props = defineProps<{ id?: string; inline?: boolean }>()
 const emit = defineEmits<{ cancel: [] }>()
@@ -57,7 +57,7 @@ onMounted(async () => {
   const link = daemons.pairLink
   daemons.pairLink = null
   take(link)
-  if (link?.direct) return submit()
+  if (link?.short && link.daemon === hostedURL) return submit()
   await nextTick()
   ;(address.value && !pin.value ? pinField.value : first.value)?.focus()
 })

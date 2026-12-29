@@ -49,8 +49,8 @@ describe('pairing links', () => {
       ['https://[2001:db8::1]:8443', 'wss://[2001:db8::1]:8443/ws'],
     ]) {
       const link = origin + '/#pin=' + PIN
-      expect(parsePairLink(link)).toEqual({ daemon, pin: PIN })
-      expect(readPairLink(new URL(link) as unknown as Location, hist)).toEqual({ daemon, pin: PIN })
+      expect(parsePairLink(link)).toEqual({ daemon, pin: PIN, short: true })
+      expect(readPairLink(new URL(link) as unknown as Location, hist)).toEqual({ daemon, pin: PIN, short: true })
       expect(replaceState).toHaveBeenLastCalledWith(null, '', '/')
     }
   })

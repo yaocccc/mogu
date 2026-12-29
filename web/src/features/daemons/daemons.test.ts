@@ -19,7 +19,8 @@ it('opens the embedded loopback daemon without persisting credentials and renews
   meta.name = 'mogu-hosted'
   document.head.append(meta)
   let issued = CA
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => issued })))
+  const grant = vi.fn(async () => ({ ok: true, status: 200, text: async () => issued }))
+  vi.stubGlobal('fetch', grant)
   try {
     const { connection } = await loadPageStores()
     const store = await import('@/stores/daemons')
@@ -27,25 +28,76 @@ it('opens the embedded loopback daemon without persisting credentials and renews
     disconnect = store.disconnectDaemon
     store.loadDaemons()
     const id = await store.hostedDaemon()
-    expect(fetch).toHaveBeenCalledWith('/web/local', expect.objectContaining({ method: 'POST', mode: 'same-origin', redirect: 'error' }))
     const opened = store.switchTo(id)
     await flush(10)
     expect(sockets).toHaveLength(1)
     expect(sock().url).toBe('ws://' + location.host + '/ws')
     expect(sock().secret).toBe(CA)
+    expect(grant).toHaveBeenCalledTimes(1)
+    expect(grant).toHaveBeenCalledWith('/web/local', expect.objectContaining({ method: 'POST', mode: 'same-origin', redirect: 'error' }))
     await greet(sock())
     await opened
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(CA)
     issued = CB
+    grant.mockRejectedValueOnce(new Error('offline'))
     sock().drop()
+    connection.retryNow()
+    connection.retryNow() // do not start a second request while the first is pending
+    await flush(12)
+    expect(grant).toHaveBeenCalledTimes(2)
+    expect(connection.connection.state).toBe('reconnecting')
+    expect(store.isPaired(id)).toBe(true)
     connection.retryNow()
     await flush(12)
     expect(sockets).toHaveLength(2)
     expect(sock().secret).toBe(CB)
     expect(JSON.stringify([localStorage, sessionStorage])).not.toContain(CB)
+    await greet(sock())
+
+    // The restarted host now requires pairing. Do not keep retrying the grant.
+    grant.mockResolvedValueOnce({ ok: false, status: 403, text: async () => '' })
+    sock().drop()
+    connection.retryNow()
+    await flush(12)
+    expect(connection.connection.state).toBe('failed')
+    expect(connection.connection.errorCode).toBe('not_paired')
+    expect(store.isPaired(id)).toBe(false)
+    expect(sockets).toHaveLength(2)
   } finally {
     meta.remove()
     vi.unstubAllGlobals()
+  }
+})
+
+it('handles pairing links opened in the same tab without reloading or submitting explicit targets', async () => {
+  vi.resetModules()
+  localStorage.clear()
+  sessionStorage.clear()
+  const meta = document.createElement('meta')
+  meta.name = 'mogu-hosted'
+  document.head.append(meta)
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 403 })))
+  const pairing = await import('@/lib/pairing')
+  const { sockets } = scriptedSockets(pairing.setPairSocketFactory)
+  const w = mount((await import('@/shell/App.vue')).default, { attachTo: document.body })
+  const visit = async (hash: string) => {
+    history.pushState(null, '', '/#' + hash)
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await flush(12)
+    expect(location.hash).toBe('')
+  }
+  try {
+    await flush(12)
+    await visit('daemon=' + encodeURIComponent(B) + '&pin=' + PIN)
+    expect(w.get('[data-testid="pair-confirm-target"]').text()).toContain('127.0.0.1:9000')
+    expect(sockets).toHaveLength(0)
+    await visit('pin=' + PIN)
+    expect(sockets).toHaveLength(1)
+    expect(w.find('[data-testid="pair-waiting"]').exists()).toBe(true)
+  } finally {
+    w.unmount()
+    meta.remove()
+    history.replaceState(null, '', '/')
   }
 })
 

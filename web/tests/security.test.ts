@@ -72,10 +72,10 @@ describe('HTML sinks', () => {
   it('only contacts daemon sockets, /healthz and the same-origin loopback credential endpoint', () => {
     const bad: string[] = []
     for (const f of sources) {
-      // Remove exactly the one allowed same-origin POST before looking for
-      // unexpected requests. Do not exempt the rest of the store.
-      const source = f.path === 'stores/connection.ts'
-        ? f.text.replace("fetch('/web/local', { method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000) })", '')
+      // Allow one literal local endpoint, not the rest of the store.
+      // The bootstrap test verifies POST, same-origin mode and no redirects.
+      const source = f.path === 'stores/daemons.ts'
+        ? f.text.replace(/\bfetch\(\s*['"]\/web\/local['"]\s*,/, '')
         : f.text
       for (const re of [/\bfetch\b/, /XMLHttpRequest/, /navigator\.sendBeacon/, /new EventSource\(/, /new WebSocket\(/]) {
         // Only the protocol client asks /healthz; every WebSocket (main and

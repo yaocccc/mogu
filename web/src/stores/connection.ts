@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
-import { eventHub, hooks, MoguClient, type CallOptions, type ClientState, type SocketFactory } from '@/protocol/client'
+import { eventHub, hooks, MoguClient, type CallOptions, type ClientState, type Credential, type SocketFactory } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage, localError } from '@/protocol/errors'
-import { isDeviceCredential, isLiteralLoopback, pageDaemonURL } from '@/protocol/auth'
+import { pageDaemonURL } from '@/protocol/auth'
 import type { DaemonInfo, MethodParams, MethodResults } from '@/protocol/types'
 
 /**
@@ -20,39 +20,9 @@ export const hostedURL = typeof document !== 'undefined' && document.querySelect
   : ''
 export const DEFAULT_URL = hostedURL || pageDaemonURL()
 
-// Kept outside both storage and the reactive profile. The daemon replaces
-// this credential on restart; fresh connections must ask the same origin.
-let localCredential = ''
-let firstGrant = false
-
-export function localCredentialFor(url: string): string {
-  return url === hostedURL ? localCredential : ''
-}
-
-export async function acquireLocalCredential(): Promise<string> {
-  if (!hostedURL || !isLiteralLoopback(location.hostname)) return ''
-  try {
-    const r = await fetch('/web/local', { method: 'POST', mode: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(5000) })
-    const value = r.ok && await r.text()
-    if (isDeviceCredential(value)) {
-      localCredential = value
-      firstGrant = true
-      return value
-    }
-  } catch { /* unavailable: fall back to normal pairing */ }
-  return ''
-}
-
-async function nextLocalCredential() {
-  const credential = firstGrant ? localCredential : await acquireLocalCredential()
-  firstGrant = false
-  return credential
-}
-
 export interface ConnectionTarget {
   url: string
-  /** This browser's device credential from pairing (protocol/auth.ts). */
-  credential: string
+  credential: Credential
 }
 
 export const connection = reactive({
@@ -89,9 +59,8 @@ export function setSocketFactory(f: SocketFactory | undefined): void {
  * newClient makes an isolated client (background feeds and probes).
  * Its events and hooks never reach the workspace stores.
  */
-export function newClient(url: string, credential: string, opts: { callTimeout?: number } = {}): MoguClient {
-  const local = credential && credential === localCredentialFor(url)
-  return new MoguClient({ url, credential: local ? nextLocalCredential : credential, socket: socketFactory, callTimeout: opts.callTimeout })
+export function newClient(url: string, credential: Credential, opts: { callTimeout?: number } = {}): MoguClient {
+  return new MoguClient({ url, credential, socket: socketFactory, callTimeout: opts.callTimeout })
 }
 
 export function isOpen(): boolean {
