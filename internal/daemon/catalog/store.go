@@ -333,7 +333,7 @@ const delegationSession = restorable + ` AND (state='visible' OR EXISTS(
 
 const subagentWhere = `delegated_by=? AND ` + delegationSession
 
-// Subagents includes archived children, but not forks or permanently deleted sessions.
+// Subagents includes pending and archived children, but not forks or permanently deleted sessions.
 func (s *Store) Subagents(ctx context.Context, parent string) ([]Session, error) {
 	return collect(ctx, s.rd, []Session{}, func(r row) (v Session, err error) {
 		err = r.Scan(append(logicalDest(&v.Logical), nativeRefDest(&v.Native)...)...)
@@ -368,7 +368,8 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 
 func (f ListFilter) where() (string, []any) {
 	if f.DelegatedBy != "" {
-		return subagentWhere, []any{f.DelegatedBy}
+		// Unlike deletion preflight, pagination only tracks published sessions, including archives.
+		return `delegated_by=? AND state='visible' AND ` + restorable, []any{f.DelegatedBy}
 	}
 	where := `hidden=? AND state='visible'`
 	args := []any{f.hidden}

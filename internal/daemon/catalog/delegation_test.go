@@ -81,6 +81,50 @@ func TestSubagentOwnership(t *testing.T) {
 	require.That(t, err == nil && !has, has, err)
 }
 
+func TestSubagentPagesDuringCreate(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, filepath.Join(t.TempDir(), "state"))
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	begin := func(op string) {
+		t.Helper()
+		_, err := s.BeginCreate(ctx, Intent{OperationID: op, Instance: "b", Kind: "test", Namespace: "two", CWD: "/repo", DelegatedBy: parent.ID, Name: op})
+		require.NoError(t, err)
+	}
+	for i, op := range []string{"older", "newer"} {
+		begin(op)
+		row, err := s.CommitCreate(ctx, op, "b", native("two", op, "/repo"))
+		require.NoError(t, err)
+		// Both published children must sort behind a new intent, even within one millisecond.
+		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET activity=? WHERE logical_id=?`, i+1, row.ID)
+		require.NoError(t, err)
+		if op == "older" {
+			require.NoError(t, s.Hide(ctx, row.ID, true))
+		}
+	}
+	f := ListFilter{DelegatedBy: parent.ID}
+	page := func(cursor, want string) string {
+		t.Helper()
+		p, err := s.ListFilteredPage(ctx, f, 1, cursor)
+		require.NoError(t, err)
+		if p.Total != 2 || len(p.Rows) != 1 || p.Rows[0].Name != want || (p.Next != "") != (cursor == "") {
+			t.Errorf("want %s of two published children, got %+v", want, p)
+		}
+		return p.Next
+	}
+	cursor := page("", "newer")
+	begin("pending")
+	page(cursor, "older")
+	cursor = page("", "newer")
+	require.NoError(t, s.EndUnsentCreate(ctx, "pending"))
+	page(cursor, "older")
+
+	begin("published")
+	_, err := s.CommitCreate(ctx, "published", "b", native("two", "published", "/repo"))
+	require.NoError(t, err)
+	_, err = s.ListFilteredPage(ctx, f, 1, cursor)
+	require.That(t, errors.Is(err, ErrListChanged), err)
+}
+
 func TestInterruptedDelegateSettings(t *testing.T) {
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
