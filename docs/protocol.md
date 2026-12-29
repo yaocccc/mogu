@@ -148,7 +148,7 @@ On `byLastUser` pages, `SessionSummary` includes optional `lastUserAt`, also ava
 
 `SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A fork created by `session.fork` inherits the original session's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
 
-Use `sessions.list {"delegatedBy":"parent-id"}` to page through direct children across projects, including archived ones. This implies `indexed` and accepts only `indexed`, `limit` and `cursor`. A child's optional `lastDispatch` is the recorded outcome of the latest delegated task (`completed`, `failed` or `interrupted`). Omission means no known final outcome. Prefer live activity or pending requests over that outcome; idle alone does not imply success.
+Use `sessions.list {"delegatedBy":"parent-id"}` to page through published direct children across projects, including archived ones. Pending creations do not enter the page or its total. This implies `indexed` and accepts only `indexed`, `limit` and `cursor`. A child's optional `lastDispatch` is the recorded outcome of the latest delegated task (`completed`, `failed` or `interrupted`). Omission means no known final outcome. Prefer live activity or pending requests over that outcome; idle alone does not imply success.
 
 Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows.
 
@@ -302,7 +302,7 @@ The optional `daemon.info.backends` map (`map[string]view.BackendIdentity`, keye
 
 ### 3. Subscribe and follow
 
-The chat projection omits identified internal reports to a parent and successful delegation tool activity. It keeps user input, assistant replies, errors and requests for user action. Subscription snapshots, patches, history pages and item chunks use this same projection. Do not filter messages by their text or adjust indices to account for hidden native items.
+The chat projection omits identified internal reports to a parent and successful delegation tool activity. It keeps user input, assistant replies, errors and requests for user action. Subscription snapshots, patches, history pages and item chunks use this same projection. Only visible user messages can be fork targets. Do not filter messages by their text or adjust indices to account for hidden native items.
 
 `session.subscribe` `{"session":"<handle>","maxBytes":65536,"toolDisplay":true}` returns a **Snapshot**: session metadata and a window of recent items at one revision. Abbreviated (`…` marks omitted content):
 

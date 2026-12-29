@@ -148,7 +148,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 `SessionInfo` 和 `SessionSummary` 的 `projectCwd` 可省略，缺省按 `cwd` 处理。最近会话、当前项目历史和实时列表都按上述任一路径匹配。通过 `session.fork` 创建的分叉继承原会话的项目归属。删除工作树不会清除索引中的归属；不为独立管理的原生工作树会话推断归属。
 
-用 `sessions.list {"delegatedBy":"parent-id"}` 跨项目分页读取直属子会话，包括已归档的会话。此查询隐含 `indexed`，只允许搭配 `indexed`、`limit` 和 `cursor`。子会话可选的 `lastDispatch` 是最近一次派发的已记录结果（`completed`、`failed` 或 `interrupted`），缺省表示没有已知终态。优先显示实时活动和待处理请求，空闲本身不代表成功。
+用 `sessions.list {"delegatedBy":"parent-id"}` 跨项目分页读取已发布的直属子会话，包括已归档的会话。尚在创建中的会话不进入分页结果，也不计入总数。此查询隐含 `indexed`，只允许搭配 `indexed`、`limit` 和 `cursor`。子会话可选的 `lastDispatch` 是最近一次派发的已记录结果（`completed`、`failed` 或 `interrupted`），缺省表示没有已知终态。优先显示实时活动和待处理请求，空闲本身不代表成功。
 
 可传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数只能与 `indexed` 组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行。读取摘要不打开会话。
 
@@ -302,7 +302,7 @@ Codex 通过 `turn/steer` 携带 `expectedTurnId`；Pi 使用 `streamingBehavior
 
 ### 3. 订阅并跟随
 
-聊天投影省略可确认来源的内部回报和成功的派发工具活动，保留用户输入、助手回复、错误及需要用户处理的请求。订阅快照、补丁、历史分页和条目分块使用同一投影。客户端不要按正文过滤消息，也不要因隐藏了原生条目而自行调整索引。
+聊天投影省略可确认来源的内部回报和成功的派发工具活动，保留用户输入、助手回复、错误及需要用户处理的请求。订阅快照、补丁、历史分页和条目分块使用同一投影。只有可见的用户消息可以作为分叉目标。客户端不要按正文过滤消息，也不要因隐藏了原生条目而自行调整索引。
 
 `session.subscribe` `{"session":"<句柄>","maxBytes":65536,"toolDisplay":true}` 返回**快照**（Snapshot）：某个版本的会话元数据和最近的条目窗口。以下为节选（`…` 表示省略的内容）：
 
