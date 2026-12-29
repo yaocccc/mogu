@@ -106,6 +106,29 @@ class VerifyTest(unittest.TestCase):
                                               sys.executable, "-I", "-c", probe], text=True, env=env)
             self.assertEqual(list(map(int, output.split())), [count, min(priority + delta, 19), *allowed[:count]])
 
+    @unittest.skipUnless(hasattr(os, "sched_getaffinity") and shutil.which("taskset"), "Linux affinity")
+    def test_balanced_local_budget(self):
+        allowed = sorted(os.sched_getaffinity(0))
+        env = {k: v for k, v in os.environ.items() if k not in (
+            "MOGU_CPUS", "_MOGU_LOCAL_CPUS", "JOBS", "MOGU_E2E_JOBS")}
+
+        def probe(**settings):
+            code = ("import os; print(os.environ['MOGU_CPUS'], os.getenv('JOBS', '-'), "
+                    "os.getenv('MOGU_E2E_JOBS', '-'), *sorted(os.sched_getaffinity(0)))")
+            output = subprocess.check_output(["bash", RUNNER.with_name("local-cpu.sh"), "--balanced",
+                                              sys.executable, "-I", "-c", code], text=True, env=dict(env, **settings))
+            count, go, web, *mask = output.split()
+            self.assertEqual(len(mask), int(count))
+            self.assertTrue(set(map(int, mask)) <= set(allowed))
+            return go, web, list(map(int, mask))
+
+        n = len(allowed)
+        _, _, selected = probe()
+        self.assertEqual(len(selected), (n + 1) // 2)
+        self.assertEqual(probe(MOGU_CPUS=str(n)), ("4" if n > 4 else "-", "2" if n > 2 else "-", allowed))
+        self.assertEqual(probe(MOGU_CPUS="all"), ("-", "-", allowed))
+        self.assertEqual(probe(JOBS="1", MOGU_E2E_JOBS="3"), ("1", "3", selected))
+
     def test_sparse_budget(self):
         # Children share the inherited sparse mask; no child widens it. The
         # lane budgets bound worker counts, not which cores may be borrowed.

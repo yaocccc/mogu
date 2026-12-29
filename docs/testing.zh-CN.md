@@ -66,7 +66,8 @@ Mogu 采用「改动了什么，就验证什么」的统一策略，取消人工
 
 - **测试设施自测（[`tests/test-infra.sh`](../tests/test-infra.sh)）：** 检查 Shell 语法、Go 执行、测试选择与编排、浏览器调度和沙箱清理，无需启动浏览器。相关脚本改动和 `make verify` 均包含此项。
 - **Go 测试分片（[`tests/go-test.sh`](../tests/go-test.sh)、[`tests/test-shards.py`](../tests/test-shards.py)）：** 对热点包（`./internal/daemon`、`./internal/tui`，以及单独指定时的 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex`）仅编译一次，再依据 `GOCACHE/mogu-shards` 中的历史耗时均衡拆分顶层测试（缓存只做负载均衡，不决定跑哪些用例）。排查测试顺序依赖时，传入 `JOBS=1`（如 `make test PKG=./internal/daemon JOBS=1`）关闭分片。
-- **CPU 预算（[`tests/local-cpu.sh`](../tests/local-cpu.sh)）：** Linux 上有 `taskset` 时，交互式检查默认用 `ceil(available/2)` 个 CPU，优先级为 `nice -n 10`。超过两个 CPU 时，`make verify` 预留 `ceil(available/8)` 个 CPU，其余以 `nice -n 5` 运行。预算不超过四核时，先跑完 Web 单测再启动构建。可用 `MOGU_CPUS=4` 或 `MOGU_CPUS=all` 覆盖上限，不扩大亲和掩码。
+- **本地均衡模式（[`tests/local-cpu.sh`](../tests/local-cpu.sh)）：** `make build`、`make dev`、`make test` 默认用 `ceil(available/2)` 个 CPU，优先级为 `nice -n 10`，有 `ionice` 时尝试设置 `-c 2 -n 6`。Linux 上有 `taskset` 且能识别混合架构时，优先为桌面留出一半可用性能核。Go 测试分片和浏览器沙箱的默认并发上限分别为 4 和 2。可用 `make test JOBS=6 MOGU_E2E_JOBS=4` 提高并发，或用 `MOGU_CPUS=4` 调整 CPU 预算。`MOGU_CPUS=all` 跳过均衡限制，使用全部已允许的 CPU，仍不扩大亲和掩码。
+- **全量验证：** `make verify` 保留独立预算。超过两个 CPU 时，默认预留 `ceil(available/8)` 个 CPU，其余以 `nice -n 5` 运行。预算不超过四核时，先跑完 Web 单测再启动构建。
 
 ## CI 与本地复现
 
