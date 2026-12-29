@@ -75,7 +75,8 @@ func (c command) listing(a proto.SessionActions) (command, bool) {
 
 func (m *Model) offerSummary() bool {
 	_, plugin := m.pluginNames[summaryCommand.name]
-	return m.hasSummary() || m.summaryAvailable() && !plugin && !m.cur.hasNativeCommand(summaryCommand.name)
+	return m.hasSummary() || m.cur != nil && m.cur.logicalID != "" && !m.cur.isChild() &&
+		!plugin && !m.cur.hasNativeCommand(summaryCommand.name)
 }
 
 func (m *Model) builtinCommands() []command {

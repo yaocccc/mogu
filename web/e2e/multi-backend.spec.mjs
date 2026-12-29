@@ -73,6 +73,12 @@ test('subagent profiles sync across desktop and mobile without starting a sessio
   await left.locator('li button').last().click()
   await desktop.page.getByTestId('confirm-yes').click()
   await right.locator('li').waitFor({ state: 'detached' })
+  for (const { page } of [desktop, mobile]) {
+    const panel = page.getByRole('tabpanel')
+    const width = await panel.evaluate(el => el.clientWidth)
+    await page.getByTestId('settings-tab-appearance').click()
+    assert.equal(await panel.evaluate(el => el.clientWidth), width)
+  }
   assert.equal(starts(), initial)
   assert.deepEqual([...desktop.errors, ...mobile.errors], [])
 })

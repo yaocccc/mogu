@@ -18,9 +18,8 @@ function status(live?: string, dispatch?: string) {
   }
 }
 
-// With no plugin, the first page determines whether the header needs a trigger.
 // Live pushes update the rows locally, independently of plugin/transcript reads.
-export function useSubtasks(enabled: Ref<boolean>, open: Ref<boolean>) {
+export function useSubtasks(enabled: Ref<boolean>) {
   const list = useSessionPages('subtasks')
   const parent = computed(() => {
     const tab = activeTab.value
@@ -32,7 +31,7 @@ export function useSubtasks(enabled: Ref<boolean>, open: Ref<boolean>) {
     else void list.refresh() // The list coalesces hints during an outstanding read.
   }, { immediate: true })
   watchEffect(() => {
-    if (open.value && list.next.value && !list.busy.value && !list.error.value) void list.more()
+    if (parent.value && list.next.value && !list.busy.value && !list.error.value) void list.more()
   })
   const tasks = computed(() => {
     const id = parent.value

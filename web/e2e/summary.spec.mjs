@@ -386,7 +386,9 @@ test('only custom summary plugins add a checklist and row count; native tool rec
   const wire = new Wire()
   await wire.connect()
   t.after(() => wire.close())
-  assert.equal(await trigger.count(), 0)
+  await trigger.click()
+  await panel.getByText('No summary for this session').waitFor()
+  await trigger.click()
   await installPlugins(['worker'])
   const dir = join(process.env.MOGU_STATE_DIR, 'plugins')
   const options = { flag: 'wx', mode: 0o600 }
@@ -502,8 +504,9 @@ test('only custom summary plugins add a checklist and row count; native tool rec
   await warnings.waitFor()
   await wire.call('plugins.setEnabled', { id: 'warnings', enabled: false })
   // With only the shipped Worker plugin enabled, neither tool adds a summary.
+  await panel.getByText('No summary for this session').waitFor()
+  await trigger.click()
   await panel.waitFor({ state: 'detached' })
-  await trigger.waitFor({ state: 'detached' })
   assert.ok(await native.isVisible())
   await wire.call('plugins.setEnabled', { id: 'worker', enabled: false })
   assert.deepEqual(errors, [])

@@ -50,19 +50,16 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	}
 	th := m.opts.Theme
 	const sep = "  "
-	summary := ""
-	if m.summaryAvailable() {
-		summary = paint("", th.Text)
-		if w <= 3 {
-			m.lay.summaryStat = hitRect{w: w}
-			if w > 1 {
-				summary = " " + summary
-			}
-			return fit(summary, w)
+	summary := paint("", th.Text)
+	if w <= 3 {
+		m.lay.summaryStat = hitRect{w: w}
+		if w > 1 {
+			summary = " " + summary
 		}
-		summary = sep + summary
-		w -= ansi.StringWidth(summary)
+		return fit(summary, w)
 	}
+	summary = sep + summary
+	w -= ansi.StringWidth(summary)
 	context := m.headerContext(t)
 	contextWidth := ansi.StringWidth(context)
 	if contextWidth > w {
@@ -77,13 +74,11 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	branch := m.branchLabel(t, w-contextWidth-len(sep)-gap-2)
 	// Borrow the last separator cell and pad on the right only after
 	// budgeting context and Git, so neither loses detail at a breakpoint.
-	if summary != "" {
-		if w > contextWidth {
-			summary += " "
-			w--
-		}
-		m.lay.summaryStat = hitRect{x: w + 1, w: ansi.StringWidth(summary) - 1}
+	if w > contextWidth {
+		summary += " "
+		w--
 	}
+	m.lay.summaryStat = hitRect{x: w + 1, w: ansi.StringWidth(summary) - 1}
 	if branch != "" {
 		width := ansi.StringWidth(branch)
 		w -= width
@@ -106,6 +101,10 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	projectHeading := draft && project != "" && (project == title || !showProject)
 	if projectHeading {
 		title = project
+		// Keep a full project name if a single separator cell suffices.
+		if ansi.StringWidth(title) == x-gap+1 {
+			gap--
+		}
 	}
 	label := render.Truncate(title, x-gap, "…")
 	left := paint(label, th.Text)

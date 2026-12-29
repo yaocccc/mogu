@@ -53,10 +53,11 @@ describe('session Summary', () => {
     const { socket, sessions, tab, w, count, toggle, pending, reply } = await setup(null)
     socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', { logicalId: 'parent' }) })
     await flush()
+    expect(pending(Methods.SessionsList)).toBeUndefined()
+    await toggle()
     expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', indexed: true, limit: 200 })
     const child = { logicalId: 'child', delegatedBy: 'parent', name: 'Review changes', cwd: '/p', lastDispatch: 'completed' }
     await reply(Methods.SessionsList, { sessions: [child] })
-    await toggle()
     expect(count()).toBe(0)
     expect(panel()?.textContent).toContain('Subtasks1')
     expect(panel()?.textContent).toContain('Completed')
@@ -126,12 +127,13 @@ describe('session Summary', () => {
     const parent = { logicalId: 'parent', name: 'Main' }
     socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', parent) })
     await flush()
+    await toggle()
     await reply(Methods.SessionsList, { sessions: [] })
-    expect(w.find(button).exists()).toBe(false)
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(panel()!.querySelector('section')).toBeNull()
     const child = { logicalId: 'task', delegatedBy: 'parent', name: 'Test' }
     socket.event(Events.SessionsLive, { sessions: [{ ...child, session: 'ht', status: 'working' }] })
     await flush()
-    await toggle()
     expect(panel()?.textContent).toContain('Running')
     socket.event(Events.SessionsLive, { sessions: [{ ...child, session: 'ht', status: 'idle' }] })
     for (let i = 0; i < 4; i++) socket.event(Events.SessionsChanged, {})
@@ -142,7 +144,8 @@ describe('session Summary', () => {
     expect(socket.methods().filter(m => m === Methods.SessionsList)).toHaveLength(2)
     socket.drop()
     await flush()
-    expect(panel()).toBeNull()
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(panel()?.textContent).not.toContain('Completed')
     connection.retryNow()
     sock().open()
     sock().reply(sock().request(Methods.DaemonInfo)!.id!, info())
@@ -157,14 +160,17 @@ describe('session Summary', () => {
     expect(panel()?.textContent).not.toContain('Completed')
   })
 
-  it('requires only a valid registered summary, including on drafts and empty sessions', async () => {
+  it('keeps the button on drafts and empty sessions and ignores invalid registrations', async () => {
     const { w, socket, count, sessions, tab, invalidate, toggle } = await setup(null)
-    expect(w.find(button).exists()).toBe(false)
+    await toggle()
+    expect(panel()?.textContent).toContain('No summary for this session')
     socket.event(Events.PluginsChanged, { widgets: [null, { ...widget, kind: 'unknown' },
       { ...widget, id: 'bad' }, { ...widget, id: 'a.Bad' }, { ...widget, title: ' ' }] })
     invalidate()
     await flush()
-    expect(w.find(button).exists()).toBe(false)
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(count()).toBe(0)
+    await toggle()
     socket.event(Events.PluginsChanged, { widgets: [widget, { ...widget, id: 'other.notes' }] })
     await flush()
     expect(w.findAll(button)).toHaveLength(1)
@@ -652,8 +658,9 @@ describe('session Summary', () => {
     expect(panel()?.textContent).toContain('new card')
     socket.event(Events.PluginsChanged, { widgets: [] })
     await nextTick()
-    expect(w.find(button).exists()).toBe(false)
-    expect(panel()).toBeNull()
+    expect(w.get(button).attributes('aria-expanded')).toBe('true')
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(panel()?.textContent).not.toContain('new card')
   })
 
   it('closes on a logicalId patch with the same handle and epoch and ignores a late reply', async () => {

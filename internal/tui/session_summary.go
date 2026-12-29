@@ -42,10 +42,6 @@ func (m *Model) hasSummary() bool {
 	return slices.ContainsFunc(m.info.PluginWidgets, m.summaryWidget)
 }
 
-func (m *Model) summaryAvailable() bool {
-	return m.hasSummary() || m.cur != nil && m.cur.logicalID != "" && !m.cur.isChild()
-}
-
 func (m *Model) summaryReady() bool {
 	return m.cur != nil && m.cur.ready && m.cur.session != "" && m.conn != nil
 }
@@ -72,7 +68,7 @@ func (m *Model) ensureSummary() tea.Cmd {
 			return m.refreshSummary(false)
 		}
 	} else if m.cur != nil && m.conn != nil {
-		if p := m.summaryPreferences(m.cur); p != nil && p.open && m.summaryAvailable() {
+		if p := m.summaryPreferences(m.cur); p != nil && p.open {
 			return m.openSummary()
 		}
 	}
@@ -80,9 +76,6 @@ func (m *Model) ensureSummary() tea.Cmd {
 }
 
 func (m *Model) openSummary() tea.Cmd {
-	if !m.summaryAvailable() {
-		return m.notice(m.tr("No summary plugins", "暂无摘要插件"))
-	}
 	if m.cur == nil {
 		return nil
 	}
@@ -238,10 +231,6 @@ func (m *Model) refreshSummary(reload bool) tea.Cmd {
 	s := m.currentSummary()
 	if s == nil {
 		return nil
-	}
-	if reload && !m.summaryAvailable() {
-		m.summary = nil
-		return m.notice(m.tr("No summary plugins", "暂无摘要插件"))
 	}
 	if !m.summaryReady() {
 		if s.popup == nil || reload {

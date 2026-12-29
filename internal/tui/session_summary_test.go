@@ -631,8 +631,8 @@ func TestSessionSummaryAvailability(t *testing.T) {
 		press(t, m, key(tea.KeyEnter))
 	}
 	open()
-	mustContain(t, m, "暂无摘要插件")
-	dismissToast(t, m)
+	mustContain(t, m, "当前会话暂无摘要")
+	toggleSummary(t, m)
 	noQueuedRequest(t, d)
 	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
 	open()
@@ -697,7 +697,7 @@ func TestSessionSummaryRoutes(t *testing.T) {
 	typeText(t, m, "/summary")
 	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{}))
 	press(t, m, key(tea.KeyEnter))
-	mustContain(t, m, "暂无摘要插件")
+	mustContain(t, m, "当前会话暂无摘要")
 	noQueuedRequest(t, d)
 }
 

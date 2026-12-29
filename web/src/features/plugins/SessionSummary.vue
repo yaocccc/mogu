@@ -30,8 +30,7 @@ const readable = computed(() => {
   return connection.state === 'open' && !!tab?.session && tab.phase === 'ready' && tab.actionVersions !== null &&
     meta?.session === tab.session && (!meta.logicalId || !tab.logicalId || meta.logicalId === tab.logicalId)
 })
-const { tasks, list } = useSubtasks(computed(() => readable.value && (open.value || !plugins.value)), open)
-const available = computed(() => plugins.value || tasks.value.length > 0 || !!list.error.value || (open.value && list.busy.value))
+const { tasks, list } = useSubtasks(computed(() => open.value && readable.value))
 const cards = shallowRef<Map<string, PluginCard>>()
 const failed = ref(false)
 const draftPreview = ref(false)
@@ -98,7 +97,6 @@ function close() {
   if (panel.value?.contains(document.activeElement)) trigger.value?.focus({ preventScroll: true })
 }
 function toggle() {
-  if (!available.value) return
   presentation.value.open = !open.value
   if (open.value) return close()
   open.value = true
@@ -198,18 +196,18 @@ watch(open, (shown, _, cleanup) => {
 
 // Invalidate even short-lived subscriptions synchronously. Acquiring the
 // first binding for an open draft is not a switch or a handoff.
-watch([activeTab, available, readable, presentation, () => activeTab.value?.logicalId, () => bindingKey(activeTab.value)],
-  ([tab, registered, , state], [previous, , wasReadable, prior]) => {
-    if (open.value && registered && tab === previous && state === prior && !wasReadable) return
+watch([activeTab, readable, presentation, () => activeTab.value?.logicalId, () => bindingKey(activeTab.value)],
+  ([tab, , state], [previous, wasReadable, prior]) => {
+    if (open.value && tab === previous && state === prior && !wasReadable) return
     close()
     reading = undefined
-    open.value = registered && state.open
+    open.value = state.open
   }, { flush: 'sync', immediate: true })
 </script>
 
 <template>
   <Popover
-    v-if="available" ref="popover" :open="open" persistent align="end" :gap="gap"
+    v-if="activeTab" ref="popover" :open="open" persistent align="end" :gap="gap"
     :width="`min(20rem, 80vw, ${room?.width ?? 320}px)`" class="pointer-events-auto shrink-0"
     :class="{ invisible: obscured }" :panel-class="visible ? 'pointer-events-auto' : 'invisible'"
   >
@@ -235,7 +233,7 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
         {{ t('Could not load subtasks', '无法加载子任务') }}
         <button type="button" class="text-accent underline" @click="list.refresh()">{{ t('Retry', '重试') }}</button>
       </div>
-      <p v-if="!failed && readable && plugins && !cards" role="status" class="flex items-center gap-2 text-muted"><Spinner />{{ t('Loading…', '正在加载…') }}</p>
+      <p v-if="!failed && readable && ((plugins && !cards) || (!sections.length && list.busy.value))" role="status" class="flex items-center gap-2 text-muted"><Spinner />{{ t('Loading…', '正在加载…') }}</p>
       <p v-else-if="!sections.length && !failed && !list.error.value && !list.busy.value" role="status" class="text-muted">{{ t('No summary for this session', '当前会话暂无摘要') }}</p>
       <div v-if="sections.length" class="divide-y divide-line">
         <section v-for="section in sections" :key="section.id" class="py-2 first:pt-0 last:pb-0">
