@@ -1,7 +1,7 @@
 package frame
 
 import (
-	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -19,16 +19,22 @@ func Gradient(kind string, rows []string, width int, themes ...config.Theme) []s
 	if !ok || width < 1 || len(rows) == 0 {
 		return rows
 	}
+	// Build the escape sequences in one scratch row; string(line) owns each result.
+	var line []byte
 	for y, row := range rows {
-		var line strings.Builder
+		line = line[:0]
 		paintAt := func(text string, x int) {
-			var rgb [3]int
+			line = append(line, "\x1b[38;2"...)
 			for c := range 3 {
 				top := corners[0][c] + (corners[1][c]-corners[0][c])*x/max(1, width-1)
 				bottom := corners[2][c] + (corners[3][c]-corners[2][c])*x/max(1, width-1)
-				rgb[c] = top + (bottom-top)*y/max(1, len(rows)-1)
+				value := top + (bottom-top)*y/max(1, len(rows)-1)
+				line = append(line, ';')
+				line = strconv.AppendInt(line, int64(value), 10)
 			}
-			fmt.Fprintf(&line, "\x1b[38;2;%d;%d;%dm%s\x1b[39m", rgb[0], rgb[1], rgb[2], text)
+			line = append(line, 'm')
+			line = append(line, text...)
+			line = append(line, "\x1b[39m"...)
 		}
 		if y == 0 || y == len(rows)-1 {
 			// Keep Unicode labels intact between consecutive border glyphs.
@@ -54,10 +60,10 @@ func Gradient(kind string, rows []string, width int, themes ...config.Theme) []s
 			paintAt("│", 0)
 		} else {
 			paintAt("│", 0)
-			line.WriteString(row)
+			line = append(line, row...)
 			paintAt("│", width-1)
 		}
-		rows[y] = line.String()
+		rows[y] = string(line)
 	}
 	return rows
 }
