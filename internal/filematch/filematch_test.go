@@ -71,10 +71,15 @@ func TestRankNarrowsLikeDirectQuery(t *testing.T) {
 }
 
 func TestTop(t *testing.T) {
-	files := []string{"src/gitn/", "internal/gitignore.go", ".gitignore", "go.mod", "docs/指南.md", "ab", "y/ab", "x/abz", "ab/x"}
-	for _, q := range []string{"", "gitn", "ab", "zzz"} {
+	// Several batches of ties, then stronger matches late in walk order.
+	files := []string{
+		"src/gitn/", "internal/gitignore.go", ".gitignore", "go.mod", "docs/指南.md",
+		"ab/x", "a/x/b", "ab/y", "ab/z", "a/b", "a_b", "aXb", "a界b", "a_b/",
+		"x/zab", "x/abz", "z/ab", "y/ab", "x/ab", "ab", "AB",
+	}
+	for _, q := range []string{"", "gitn", "ab", "a", "zzz"} {
 		full := Rank(files, q)
-		for _, limit := range []int{0, 1, 2, len(files), len(files) + 2} {
+		for limit := range len(files) + 3 {
 			require.That(t, slices.Equal(Top(files, q, limit), full[:min(limit, len(full))]), q, limit)
 		}
 	}
