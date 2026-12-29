@@ -15,7 +15,7 @@ mkdir -p tests/internal/gofocus
 cp "$MOGU_SRC/tests/internal/gofocus/main.go" tests/internal/gofocus/
 touch cmd/mogud/main.go \
 	internal/{daemon/plugin,proto,view,tui,daemon/backend/pi,daemon/backend/pi/runtime,daemon/backend/codex,daemon/backend/codex/rpc}/pkg.go \
-	tests/check-docs.py web/e2e/{archive,sidebar,sidebar-history,mobile-nav,worktrees,context,composer,mobile-composer,multi-backend,smoke,themes,transcript,direct-send,agy-live}.spec.mjs
+	tests/check-docs.py web/e2e/{archive,sidebar,sidebar-history,mobile-nav,worktrees,plugin-actions,plugin-panel,composer,mobile-composer,multi-backend,smoke,themes,transcript,direct-send,agy-live}.spec.mjs
 printf 'package archtest\nimport "testing"\nfunc TestArch(t *testing.T) {}\n' > internal/archtest/deps_test.go
 printf 'package daemon\nimport "testing"\nfunc TestActions(t *testing.T) {}\n' > internal/daemon/plugin_presentation_wire_test.go
 printf 'package tui\nimport "testing"\nfunc TestViewport(t *testing.T) {}\n' > internal/tui/viewport_test.go
@@ -92,11 +92,11 @@ check 'infra' tests/verify.py
 # Example plugin: docs + daemon & plugin packages + E2E.
 check 'python3 tests/check-docs.py
 go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin
-npm run e2e -- e2e/context.spec.mjs' examples/plugins/context.lua
+npm run e2e -- e2e/plugin-actions.spec.mjs' examples/plugins/todo.lua
 
 # E2E=0 skips browser E2E cleanly.
 E2E=0 check 'python3 tests/check-docs.py
-go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin' examples/plugins/context.lua
+go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin' examples/plugins/todo.lua
 
 # Protocol routes -> docs, Go, Web contract, E2E.
 E2E=0 check 'python3 tests/check-docs.py

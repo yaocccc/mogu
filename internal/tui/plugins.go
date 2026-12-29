@@ -119,9 +119,6 @@ func (t *tab) pluginDraftUnchanged(r request) bool {
 }
 
 func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, error) {
-	if r.action == contextHost {
-		return m.contextReply(r, t, msg), nil
-	}
 	if !t.finishPlugin(r) {
 		return nil, nil
 	}
@@ -141,7 +138,7 @@ func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, err
 		}
 		if t == m.cur {
 			if r.pluginSeq == m.pluginSeq && unchanged && !m.sideFocus {
-				m.openPluginView(t, v.Open, false)
+				m.openPluginView(v.Open)
 			}
 			if v.Editor != "" && !unchanged {
 				m.warn(m.tr("Plugin result not inserted · draft changed", "草稿已修改 · 未填入插件结果"))

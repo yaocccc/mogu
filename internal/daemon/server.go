@@ -778,9 +778,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		s.requestPluginSettings(p, f)
 		return
 	case proto.MethodPluginsRun:
-		if v, ok := pluginRunParams(p, f); ok {
+		if v, ok := requestParams[proto.PluginRunParams](p, f); ok {
 			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
-				return s.plugins.manager.RunCommand(ctx, v.Name, v.Args, v.Binding, s.pluginReader(p, v))
+				return s.plugins.manager.RunWithSnapshot(ctx, v.Name, v.Args, s.pluginReader(p, v))
 			})
 		}
 		return

@@ -194,7 +194,6 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 			if c.args~="" then view.kind="bad" end
 			c:open(view)
 		end)
-		m.bind("header.ctx_stat",{command="put"})
 		m.command("show",function(c) c:notify(tostring(m.state.read().n or 0)) end)
 		m.sidebar.register("n",{title="N",render=function() return {{kind="line",text=tostring(m.state.read().n or 0)}} end})
 	end}`)
@@ -207,9 +206,7 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 	defer m.Close()
 	put := func(m *Manager) {
 		t.Helper()
-		_, bindings := m.Registry()
-		b := bindings["header.ctx_stat"]
-		r, err := m.RunCommand(t.Context(), b.Command, "", b.ID, nil)
+		r, err := m.Run(t.Context(), "memo.put", "")
 		require.That(t, err == nil && r.Open != "" && r.Notify == "discard", r, err)
 	}
 	put(m)

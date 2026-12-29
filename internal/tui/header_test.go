@@ -93,8 +93,7 @@ func TestHeaderSessionSummary(t *testing.T) {
 		clickAt(t, m, x, y+1)
 		require.That(t, m.top() == nil)
 		clickAt(t, m, git-3, y)
-		mustContain(t, m, "上下文用量")
-		press(t, m, key(tea.KeyEsc))
+		require.That(t, m.top() == nil && !m.inspectorOpen())
 		noQueuedRequest(t, d)
 		before := m.lay
 		for _, col := range []int{x - 1, x, x + 1} {

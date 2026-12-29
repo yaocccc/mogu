@@ -14,7 +14,6 @@ The repository ships five independent examples under `examples/plugins/`; instal
 | --- | --- | --- |
 | [`todo.lua`](../examples/plugins/todo.lua) | `/todo <text>`, `/todo_clear [done]` | Shared daemon-wide checklist on the sidebar ([Shared Todo list](#shared-todo-list)). |
 | [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [focus]`, `/debug <log>`, `/devFlow.handoff [next]` | Coding prompt templates for reviewing changes, debugging, and handoff notes (use qualified `/devFlow.handoff` because built-in `/handoff` takes precedence). |
-| [`context.lua`](../examples/plugins/context.lua) | [`/context`](#command-panels-and-snapshots) (bound to `header.ctx_stat`) | Read-only context breakdown modal for live or cold Pi, Codex, and Antigravity CLI sessions. |
 | [`worker.lua`](../examples/plugins/worker.lua) | — | Declarative Pi Worker batch card, on-demand task inspector, and usage projection ([Pi Worker setup](tool-views.md#pi-worker-setup)). |
 | [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | — | Background Telegram notifications via `mogu.http.post` ([Notifications](notifications.md)). |
 
@@ -95,8 +94,6 @@ Store private per-plugin settings in `<state-dir>/plugins/config.json` (daemon-u
 ## Command panels and snapshots
 
 - **Read-only panels.** Inside a command or private action, call `ctx:open({ kind = "modal", title = "...", blocks = { ... } })` at most once per invocation (`kind` is `"modal"` or `"inspector"`, non-empty blocks ≤256 KiB encoded). Views are caller-only read-only snapshots with local tabs and folds, no buttons, callbacks, or live subscription.
-- **Header binding.** Call `mogu.bind("header.ctx_stat", { command = "context" })` once in `onLoad` (the local command must be registered before `onLoad` returns). Among active claimants, the lexicographically first plugin ID wins; others remain callable by qualified name. Clicking the TUI title-bar context control or Web context figure invokes the current binding (falling back to built-in usage if unbound or failed, without altering your draft).
-- **Using [`context.lua`](../examples/plugins/context.lua).** Works on live or cold Pi, Codex, and Antigravity CLI sessions without a Pi extension. Run `/context` (or click the header usage figure) to browse Overview, Tools, and History (`Tab` in TUI; `↑`/`↓`, `Enter`, `Esc` for tool details). The top line shows the backend's last usage reading (`unknown` = none or invalidated, `0` = real reading, warns above the window). Complete, verified Pi branches with native records show category estimates (~4 chars/token; 8192-entry / 8 MiB replay budget); otherwise (Codex, Antigravity CLI, or older Pi) Overview falls back to projected history estimates. `partial` flags skipped, filtered, or capped data; nonzero cumulative cache reads/writes appear in History without adding to usage.
 
 Only `mogu.command` can opt into a snapshot via a third options table (never events, card actions, or client choice); unknown options reject plugin load. Every mode verifies an active subscription, matching `bindingEpoch`, and history access within a 1.5 s read budget, and discards results if the session changes generation:
 

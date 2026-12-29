@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 13
+	Version       = 14
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v13"
+	RPCSubprotocol = "mogu.rpc.v14"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -205,7 +205,7 @@ const (
 	// EventProjectsChanged replaces the client's project list.
 	EventProjectsChanged = "projects.changed"
 
-	// EventPluginCommandsChanged replaces daemon.info's plugin commands and bindings.
+	// EventPluginCommandsChanged replaces daemon.info's plugin command list.
 	EventPluginCommandsChanged = "plugins.commandsChanged" // PluginCommands
 	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items and footer.
 	// Sent to every connection.
@@ -252,15 +252,8 @@ type ReloadResult struct {
 	Errors  []string `json:"errors"`  // one safe diagnostic per failed plugin; [] on full success
 }
 
-// PluginBinding maps a host semantic ID to a published command generation.
-type PluginBinding struct {
-	Command string `json:"command"` // pluginID.command
-	ID      string `json:"id"`      // opaque generation ID
-}
-
 type PluginCommands struct {
-	Bindings map[string]PluginBinding `json:"bindings,omitempty"`
-	Commands []string                 `json:"commands"` // qualified names, [] when empty
+	Commands []string `json:"commands"` // qualified names, [] when empty
 }
 
 // PluginWidget describes a registration, even when it currently has no
@@ -348,9 +341,8 @@ type PluginSetEnabledParams struct {
 }
 
 type PluginRunParams struct {
-	Binding string `json:"binding,omitempty"` // echo PluginBinding.ID only for host activation
-	Name    string `json:"name"`              // pluginID.command
-	Args    string `json:"args,omitempty"`
+	Name string `json:"name"` // pluginID.command
+	Args string `json:"args,omitempty"`
 	// Only for an already subscribed session. Omit both fields on drafts.
 	Session      string  `json:"session,omitempty"`
 	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"` // as displayed, including zero
@@ -400,9 +392,8 @@ type DaemonInfo struct {
 	// Clients derive their clock offset from it for Dialog countdowns.
 	Now int64 `json:"now"`
 
-	PluginBindings map[string]PluginBinding `json:"pluginBindings,omitempty"`
-	PluginCommands []string                 `json:"pluginCommands,omitempty"` // sorted qualified names
-	PluginWidgets  []PluginWidget           `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty
+	PluginCommands []string       `json:"pluginCommands,omitempty"` // sorted qualified names
+	PluginWidgets  []PluginWidget `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty
 	// PluginSidebar lists sidebar cards sorted by ID;
 	// later plugins.sidebarChanged events replace it. Absent = none.
 	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`

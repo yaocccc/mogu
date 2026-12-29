@@ -64,7 +64,6 @@ type Manager struct {
 	// worker can abandon a queued save on stop, before replace joins it.
 	lifecycle    chan struct{}
 	notices      notificationHost
-	bindings     map[string]HostBinding // replaced with active under mu
 	validateView ToolViewValidator
 	publishViews func([]ToolView)
 	mu           sync.RWMutex
@@ -89,7 +88,6 @@ type job struct {
 
 	ctx              context.Context
 	cardID, actionID string
-	bindingID        string
 	private          bool
 	name             string
 	args             string
@@ -273,7 +271,6 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 	m.mu.Lock()
 	before := m.snapshot()
 	old := m.active
-	m.bindings = hostBindings(old, next, m.bindings)
 	if next == nil || !maps.Equal(old, next) {
 		m.generation++
 		if m.genCancel != nil {
@@ -390,12 +387,6 @@ func (m *Manager) Widgets() []Widget {
 }
 
 func (m *Manager) Commands() []string {
-	names, _ := m.Registry()
-	return names
-}
-
-// Registry snapshots qualified commands and their current host activations together.
-func (m *Manager) Registry() ([]string, map[string]HostBinding) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var names []string
@@ -405,7 +396,7 @@ func (m *Manager) Registry() ([]string, map[string]HostBinding) {
 		}
 	}
 	slices.Sort(names)
-	return names, maps.Clone(m.bindings)
+	return names
 }
 
 // emit only takes read-only event metadata, not prompts or results. The
@@ -449,27 +440,17 @@ type SnapshotReader func(context.Context, string, SnapshotSource) (json.RawMessa
 // The reader runs synchronously under the caller's deadline, outside manager
 // locks and the VM. Keep the selected instance even if a reload races the read.
 func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read SnapshotReader) (Result, error) {
-	return m.RunCommand(ctx, name, args, "", read)
-}
-
-// RunCommand checks host activations before any snapshot lookup. An ordinary
-// slash command carries no binding and follows the same instance-pinned path.
-func (m *Manager) RunCommand(ctx context.Context, name, args, bindingID string, read SnapshotReader) (Result, error) {
 	id, local, ok := strings.Cut(name, ".")
 	if !ok || !validID.MatchString(id) || !validCommand.MatchString(local) || !validText(args, 4096) {
 		return Result{}, errors.New("invalid plugin command or arguments")
 	}
 	m.mu.RLock()
 	p := m.active[id]
-	b := m.bindings[contextHost]
 	m.mu.RUnlock()
-	if bindingID != "" && (b.ID != bindingID || b.Command != name || args != "") {
-		return Result{}, errHostBinding
-	}
 	if p == nil || p.commands[local] == nil {
 		return Result{}, errors.New("unknown plugin command")
 	}
-	j := job{ctx: ctx, name: local, args: args, bindingID: bindingID}
+	j := job{ctx: ctx, name: local, args: args}
 	if source, ok := p.snapshots[local]; ok {
 		j.unavailable = "no_session"
 		if read != nil {
@@ -575,18 +556,6 @@ func (p *instance) runJob(m *Manager, j job) (Result, snapshot, error) {
 		}
 		j.name, j.args, j.private = a.handler, a.args, a.private
 	}
-	// An activation can lose ownership while reading a snapshot or waiting
-	// in the queue, even when this VM survives. Serialize the final check
-	// and the callback (including any save) with registry replacement.
-	if j.bindingID != "" {
-		if err := p.acquire(m, j.ctx); err != nil {
-			return Result{}, snapshot{}, err
-		}
-		defer func() { <-m.lifecycle }()
-		if m.active[p.id] != p || m.bindings[contextHost].ID != j.bindingID {
-			return Result{}, snapshot{}, errHostBinding
-		}
-	}
 	result, view, err := p.handle(j, p.view)
 	if p.state.pending == nil {
 		return result, view, err
@@ -596,10 +565,12 @@ func (p *instance) runJob(m *Manager, j job) (Result, snapshot, error) {
 		return Result{}, snapshot{}, err
 	}
 	ctx := cmp.Or(j.ctx, context.Background())
-	if j.bindingID == "" {
-		if err := p.acquire(m, ctx); err != nil {
-			return Result{}, snapshot{}, err
-		}
+	select {
+	case <-p.stop:
+		return Result{}, snapshot{}, errClosed
+	case <-ctx.Done():
+		return Result{}, snapshot{}, ctx.Err()
+	case m.lifecycle <- struct{}{}:
 		defer func() { <-m.lifecycle }()
 	}
 	if m.active[p.id] != p {
@@ -609,15 +580,4 @@ func (p *instance) runJob(m *Manager, j job) (Result, snapshot, error) {
 		return Result{}, snapshot{}, err
 	}
 	return result, view, nil
-}
-
-func (p *instance) acquire(m *Manager, ctx context.Context) error {
-	select {
-	case <-p.stop:
-		return errClosed
-	case <-ctx.Done():
-		return ctx.Err()
-	case m.lifecycle <- struct{}{}:
-		return nil
-	}
 }

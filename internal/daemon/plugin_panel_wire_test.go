@@ -3,8 +3,6 @@
 package daemon_test
 
 import (
-	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,10 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func panelResponses(t *testing.T, root string) []map[string]any {
@@ -54,28 +50,46 @@ func checkPanelBindings(t *testing.T, w, other *wire, cmd proto.PluginRunParams)
 	check(other, &epoch, "not subscribed")
 }
 
-func contextScript(t *testing.T) []byte {
+// Echo the snapshot fields through a test-only command so the wire tests
+// inspect what Lua actually receives, without depending on an example plugin.
+const snapshotProbe = `return {id="probe", description="Test", onLoad=function(api)
+	api.command("inspect", function(ctx)
+		if not ctx.data then ctx:notify(ctx.unavailable); return end
+		local rows = {}
+		local function visit(prefix, data)
+			for k, v in pairs(data) do
+				local key = prefix .. k
+				if type(v) == "table" then visit(key .. ".", v)
+				else rows[#rows + 1] = {key, tostring(v)} end
+			end
+		end
+		visit("", ctx.data)
+		ctx:open({kind="modal", title="Snapshot", blocks={{kind="table", table=rows}}})
+	end, {snapshot="context"})
+end}`
+
+func snapshotFields(t *testing.T, r proto.PluginRunResult) map[string]string {
 	t.Helper()
-	script, err := os.ReadFile("../../examples/plugins/context.lua")
-	require.NoError(t, err)
-	return script
+	require.That(t, r.Notify == "" && r.Open != nil && r.Open.Container == "modal" && len(r.Open.Blocks) == 1, r)
+	fields := make(map[string]string)
+	for _, row := range r.Open.Blocks[0].Table {
+		fields[row[0]] = row[1]
+	}
+	return fields
 }
 
 func TestPluginPanelOverWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_CONTEXT", "1")
-	f := extensionFixture(t, "context", contextScript(t))
+	f := extensionFixture(t, "probe", []byte(snapshotProbe))
 	require.NoError(t, os.MkdirAll(f.agent, 0700))
 	const models = `{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":128000}]}}}`
 	require.NoError(t, os.WriteFile(filepath.Join(f.agent, "models.json"), []byte(models), 0600))
 	w, other := f.connect(t), f.connect(t)
-	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	b := info.PluginBindings["header.ctx_stat"]
-	require.That(t, b.Command == "context.context" && b.ID != "", b)
-	cmd := proto.PluginRunParams{Name: b.Command, Binding: b.ID}
+	cmd := proto.PluginRunParams{Name: "probe.inspect"}
 	run := func() proto.PluginRunResult {
 		return callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
 	}
-	require.That(t, strings.Contains(run().Notify, "Select a session"))
+	require.That(t, run().Notify == "no_session")
 	_, err := os.Stat(filepath.Join(f.root, "wire.jsonl"))
 	require.That(t, os.IsNotExist(err))
 	i := w.create()
@@ -92,19 +106,15 @@ func TestPluginPanelOverWire(t *testing.T) {
 	require.That(t, !strings.Contains(string(log), "mogu:plugin-snapshot:"), "unexpected snapshot provider")
 	require.That(t, len(panelResponses(t, f.root)) == 0 && len(live.Meta.Dialogs) == 0)
 
-	check := func(s proto.Snapshot, title string) {
+	check := func(s proto.Snapshot, phase string) {
 		t.Helper()
 		before := panelCommands(t, f.root)
 		cmd.Session, cmd.BindingEpoch = s.Meta.Session, &s.Meta.BindingEpoch
 		checkPanelBindings(t, w, other, cmd)
 		result := run()
-		require.That(t, result.Open != nil && result.Open.Container == "modal" && result.Open.Title == "Context" && result.Notify == "", result)
-		tabs := result.Open.Blocks[0].Tabs
-		require.That(t, len(tabs) == 3 && tabs[0].Title == "Overview" && tabs[1].Title == "Tools (3)" && tabs[2].Title == "History", tabs)
-		blocks := tabs[0].Blocks
-		require.That(t, blocks[0].Text == title+" · fixture-model", blocks)
-		require.That(t, blocks[1].Kind == "meter" && blocks[1].Label == "43,520 / 128,000 tokens" && blocks[1].Percent != nil && *blocks[1].Percent == 34, blocks)
-		checkContextFixtureTabs(t, tabs)
+		fields := snapshotFields(t, result)
+		require.That(t, fields["driver"] == "pi" && fields["phase"] == phase && fields["model"] == "fixture-model", fields)
+		checkRecordedFields(t, fields)
 		public := stringify(result)
 		require.That(t, strings.Contains(public, "Read the contents of a file."), public)
 		for _, private := range []string{prompt, "project layout", "inspect the project", "Fixture prompt",
@@ -116,62 +126,39 @@ func TestPluginPanelOverWire(t *testing.T) {
 		after := panelCommands(t, f.root)
 		require.That(t, slices.Equal(before, after), before, after)
 	}
-	check(live, "Session context · pi · live")
+	check(live, "live")
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
 	started := starts(t, f.root)
 	cold := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
-	check(w.snapshot(cold.Session.Session), "Last recorded context · pi · cold")
+	check(w.snapshot(cold.Session.Session), "cold")
 	require.That(t, starts(t, f.root) == started, "reading a snapshot must never start Pi")
 }
 
-func checkContextFixtureTabs(t *testing.T, tabs []view.DisplayTab) {
+func checkRecordedFields(t *testing.T, fields map[string]string) {
 	t.Helper()
-	blocks := tabs[0].Blocks
-	require.That(t, blocks[2].Text == "Recorded context estimates", blocks)
-	rows := blocks[3].Table
-	require.That(t, slices.EqualFunc(rows, [][]string{
-		{"Category", "Est. tokens", "Share"},
-		{"System prompt", "11", "4%"},
-		{"Instructions", "18", "6.6%"},
-		{"Skills", "15", "5.5%"},
-		{"Tool definitions", "154", "56.6%"},
-		{"User", "7", "2.6%"},
-		{"Assistant", "13", "4.8%"},
-		{"Thinking", "8", "2.9%"},
-		{"Tool calls", "26", "9.6%"},
-		{"Tool output", "20", "7.4%"},
-		{"Total", "272", "100%"},
-	}, slices.Equal), rows)
-	// One assistant record projects to text, thinking and three tool blocks.
-	// Each call and result pair counts once. Shares use 69, not the window.
-	require.That(t, tabs[2].Blocks[0].Text == "Mogu history estimates")
-	rows = tabs[2].Blocks[1].Table
-	require.That(t, slices.EqualFunc(rows, [][]string{
-		{"Category", "Blocks", "Est. tokens", "Share"},
-		{"User", "1", "7", "10.1%"},
-		{"Assistant", "2", "13", "18.8%"},
-		{"Thinking", "1", "8", "11.6%"},
-		{"Tools", "3", "41", "59.4%"},
-		{"Total", "7", "69", "100%"},
-	}, slices.Equal), rows)
-	items := tabs[1].Blocks[1].Rows
-	require.That(t, len(items) == 3, items)
-	for i, want := range []struct{ name, cost, description string }{
-		{"grep", "59", "Search file contents for a pattern and show matching lines."},
-		{"read", "41", "Read the contents of a file."},
-		{"write", "54", "Create a file or replace its contents."},
+	for key, want := range map[string]string{
+		"usedTokens": "43520", "contextWindow": "128000", "contextPercent": "34",
+		"cacheRead": "21504", "cacheWrite": "1024",
+		"recorded.categories.system": "11", "recorded.categories.instructions": "18",
+		"recorded.categories.skills": "15", "recorded.categories.tools": "154",
+		"recorded.categories.user": "7", "recorded.categories.assistant": "13", "recorded.categories.thinking": "8",
+		"recorded.categories.calls": "26", "recorded.categories.output": "20",
+		"recorded.tools.1.name": "grep", "recorded.tools.1.tokens": "59",
+		"recorded.tools.1.description": "Search file contents for a pattern and show matching lines.",
+		"recorded.tools.2.name":        "read", "recorded.tools.2.tokens": "41",
+		"recorded.tools.2.description": "Read the contents of a file.",
+		"recorded.tools.3.name":        "write", "recorded.tools.3.tokens": "54",
+		"recorded.tools.3.description": "Create a file or replace its contents.",
+		"groups.user.count":            "1", "groups.user.tokens": "7",
+		"groups.assistant.count": "2", "groups.assistant.tokens": "13",
+		"groups.thinking.count": "1", "groups.thinking.tokens": "8",
+		"groups.tool.count": "3", "groups.tool.tokens": "41",
+		"tools.1.name": "grep", "tools.1.count": "2", "tools.1.tokens": "29", "tools.1.errors": "1", "tools.1.running": "0",
+		"tools.2.name": "read", "tools.2.count": "1", "tools.2.tokens": "12", "tools.2.errors": "0", "tools.2.running": "0",
 	} {
-		item := items[i]
-		require.That(t, item.Spans[0].Text == want.name && item.Meta[0].Text == "Def ≈"+want.cost, item)
-		desc := item.Blocks[0]
-		require.That(t, desc.Kind == "text" && desc.Text == want.description && desc.Spans == nil, desc)
-		require.That(t, item.Blocks[1].Text == "Recorded definition: ≈"+want.cost+" tokens" && item.Blocks[2].Text == "History", item)
+		require.Thatf(t, fields[key] == want, "%s: got %q, want %q", key, fields[key], want)
 	}
-	require.That(t, items[0].Blocks[3].Text == "Blocks: 2\nEst. tokens: 29" && items[0].Blocks[4].Text == "Errors: 1\nRunning: 0", items)
-	require.That(t, items[1].Blocks[3].Text == "Blocks: 1\nEst. tokens: 12" && items[1].Blocks[4].Text == "Errors: 0\nRunning: 0", items)
-	require.That(t, len(items[2].Blocks) == 4 && items[2].Blocks[3].Text == "No observed tool blocks.", items)
-	history := stringify(tabs[2])
-	require.That(t, strings.Contains(history, "Cache read: 21,504") && strings.Contains(history, "Cache write: 1,024"), history)
+	require.That(t, fields["recorded.tools.4.name"] == "" && fields["tools.3.name"] == "", fields)
 }
 
 func TestPluginPanelSessionGrantOverWire(t *testing.T) {
@@ -198,87 +185,6 @@ func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 		require.That(t, got.Notify == want, name, got)
 	}
 	require.That(t, slices.Equal(before, panelCommands(t, f.root)))
-}
-
-func TestPluginPanelContextReadings(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "context.lua"), contextScript(t), 0600))
-	m := plugin.New(dir, nil)
-	t.Cleanup(m.Close)
-	require.NoError(t, m.Reload([]string{"context"}))
-	run := func(fields string) []view.DisplayTab {
-		t.Helper()
-		result, err := m.RunWithSnapshot(t.Context(), "context.context", "", func(_ context.Context, id string, source plugin.SnapshotSource) (json.RawMessage, string) {
-			require.That(t, id == "context" && source == plugin.SnapshotContext)
-			return json.RawMessage(`{"driver":"codex","phase":"cold",` + fields + `}`), ""
-		})
-		require.NoError(t, err)
-		var open view.PluginView
-		require.NoError(t, json.Unmarshal([]byte(result.Open), &open))
-		return open.Blocks[0].Tabs
-	}
-	for _, tc := range []struct{ fields, want string }{
-		{`"partial":false`, "Used: unknown"},
-		{`"contextWindow":128000`, "Used: unknown · Window: 128,000 tokens"},
-		{`"usedTokens":0`, "Used: 0 tokens"},
-		{`"usedTokens":0,"contextWindow":0`, "Used: 0 tokens · Window: 0 tokens"},
-		{`"contextPercent":0`, "Used: 0%"},
-		{`"contextPercent":34.5`, "Used: 34.5%"},
-		{`"usedTokens":125,"contextWindow":100`, "125 / 100 tokens · Over window (125%)"},
-		{`"usedTokens":1234567890123`, "Used: 1,234,567,890,123 tokens"},
-		{`"usedTokens":9223372036854775807`, "Used: 9.2234e18 tokens"},
-	} {
-		tabs := run(`"groups":{},"tools":[],` + tc.fields)
-		b := tabs[0].Blocks[1]
-		got := b.Text
-		if len(b.Spans) != 0 {
-			require.That(t, len(b.Spans) == 1 && b.Spans[0].Tone == "warning", b)
-			got = b.Spans[0].Text
-		}
-		require.That(t, b.Kind == "text" && got == tc.want, tc.fields, b)
-		require.That(t, !strings.Contains(stringify(tabs), "Cache") && len(tabs[1].Blocks) == 1 && tabs[1].Blocks[0].Kind == "text")
-	}
-	tabs := run(`"usedTokens":0,"contextWindow":100,"partial":true,"cacheWrite":5,
-		"groups":{"user":{"count":0,"tokens":0},"assistant":{"count":0,"tokens":0},"thinking":{"count":0,"tokens":0},
-			"tool":{"count":2,"tokens":7},"other":{"count":0,"tokens":0}},
-		"tools":[{"count":2,"tokens":7,"running":1,"errors":0}]`)
-	b := tabs[0].Blocks
-	require.That(t, b[0].Text == "Last recorded context · codex · cold")
-	require.That(t, b[1].Kind == "meter" && b[1].Percent != nil && *b[1].Percent == 0 && b[1].Label == "0 / 100 tokens")
-	require.That(t, strings.Contains(b[3].Spans[0].Text, "Partial") && len(b[3].Spans) == 1 && b[3].Spans[0].Tone == "warning")
-	item := tabs[1].Blocks[1].Rows[0]
-	require.That(t, item.Spans[0].Text == "Unnamed / grouped" && strings.Contains(item.Blocks[1].Text, "Running: 1"))
-	history := stringify(tabs[2])
-	require.That(t, strings.Contains(history, "Cache write: 5") && !strings.Contains(history, "Cache read"))
-	require.That(t, strings.Contains(history, "Unavailable: system prompt") && strings.Contains(history, "tools seen in this history"))
-
-	tabs = run(`"groups":{},"tools":[],"recorded":{"categories":{}}`)
-	require.That(t, tabs[0].Blocks[3].Text == "No recorded estimates." && tabs[1].Title == "Tools")
-	require.That(t, !strings.Contains(stringify(tabs), "Unavailable: system prompt"))
-	tabs = run(`"groups":{},"tools":[],"recorded":{"categories":{"tools":0},"tools":[{"name":"custom","tokens":0}]}`)
-	require.That(t, slices.Equal(tabs[0].Blocks[3].Table[2], []string{"Total", "0", "—"}))
-	item = tabs[1].Blocks[1].Rows[0]
-	require.That(t, item.Spans[0].Text == "custom" && item.Meta[0].Text == "Def ≈0" && item.Blocks[0].Text == "No recorded description.", item)
-	require.That(t, item.Blocks[3].Text == "No observed tool blocks." && !strings.Contains(stringify(item), "Errors:"))
-
-	tabs = run(`"groups":{"tool":{"count":1,"tokens":4},"user":{"count":0,"tokens":0},"assistant":{"count":0,"tokens":0},
-			"thinking":{"count":0,"tokens":0},"other":{"count":0,"tokens":0}},
-		"tools":[{"name":"Build","count":1,"tokens":4,"running":1,"errors":0}],
-		"recorded":{"partial":true,"categories":{"extensions":2,"compacted":3,"other":0},
-		"tools":[{"name":"build","tokens":6,"description":"**Build** <app> [go](run)"}]}`)
-	b = tabs[0].Blocks
-	require.That(t, b[3].Spans[0].Tone == "warning" && strings.Contains(b[3].Spans[0].Text, "Partial"), b)
-	require.That(t, slices.EqualFunc(b[4].Table[1:], [][]string{
-		{"Extensions", "2", "40%"}, {"Summaries", "3", "60%"}, {"Other", "0", "0%"}, {"Total", "5", "100%"},
-	}, slices.Equal), b)
-	require.That(t, tabs[1].Blocks[0].Spans[0].Tone == "warning" && tabs[2].Blocks[1].Kind == "table")
-	items := tabs[1].Blocks[1].Rows
-	require.That(t, len(items) == 2 && items[0].Spans[0].Text == "build" && items[1].Spans[0].Text == "Build", items)
-	desc := items[0].Blocks[0]
-	require.That(t, desc.Text == "**Build** <app> [go](run)" && desc.Kind == "text" && desc.Spans == nil, desc)
-	require.That(t, items[1].Meta[0].Text == "Hist ≈4" && strings.Contains(items[1].Blocks[0].Text, "History only") &&
-		strings.Contains(items[1].Blocks[2].Text, "Running: 1"), items)
 }
 
 func TestPluginPanelInvalidAndLocal(t *testing.T) {

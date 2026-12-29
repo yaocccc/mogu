@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import type { VueWrapper } from '@vue/test-utils'
 import { Methods } from '@/protocol/types'
 import type { SessionMeta } from '@/protocol/types'
 import { flush, info, meta, snapshot } from '../../../../tests/helpers'
-import { type Env, setup, firstRoute, secondRoute, catalog, routed, acceptSubmit, liveTab, wrappers, mountComposer, type } from '../../../../tests/composer-helpers'
+import { setup, firstRoute, secondRoute, catalog, routed, acceptSubmit, liveTab, wrappers, mountComposer, type } from '../../../../tests/composer-helpers'
 
 describe('owner actions', () => {
   const target = { phase: 'live' as const, bindingEpoch: 7 }
@@ -825,228 +824,38 @@ describe('completion', () => {
   })
 })
 
-describe('/context on Codex sessions', () => {
-  const context = { name: 'context.context', args: '' }
-  const binding = { command: 'another.inspect', id: 'opaque-v1' }
-  const open = { container: 'modal', title: 'T', blocks: [{ kind: 'text', text: 'x' }] }
-  async function bound() {
-    const env = await setup(false, [binding.command])
-    env.daemonStore.daemon.info!.pluginBindings = { 'header.ctx_stat': binding }
-    return env
-  }
+describe('plugin commands on Codex sessions', () => {
+  const command = { name: 'demo.report', args: '' }
   const usage = { ...meta('cx').stats, contextTokens: 1234, contextWindow: 200000 }
 
   it.each([
     ['cold', 'cx-cold', { phase: 'cold' }, 0],
     ['hot', 'cx-hot', { phase: 'live', bindingEpoch: 4, stats: usage }, 4],
   ] as const)('runs from the composer on a %s session with its binding', async (_, handle, over, epoch) => {
-    const env = await setup(false, ['context.context'])
+    const env = await setup(false, [command.name])
     const tab = await liveTab(env, handle, { source: 'codex', ...over })
     const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
-    // The usage button appears only with usage; the command stays available.
+    // The usage indicator appears only with usage; the command stays available.
     expect(header.find('[data-testid="header-ctx"]').exists()).toBe('stats' in over)
     const w = mountComposer(env, tab)
-    await type(w, '/context')
+    await type(w, '/report')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
-    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ ...context, session: handle, bindingEpoch: epoch })
+    expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ ...command, session: handle, bindingEpoch: epoch })
     for (const m of [Methods.SessionSubmit, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
   })
 
-  async function openDetail(env: Env, tab: Awaited<ReturnType<typeof liveTab>>) {
-    const { ui, closeLayer } = await import('@/stores/ui')
+  it('keeps header usage read-only', async () => {
+    const env = await setup(false, ['another.inspect'])
+    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
+    const { ui } = await import('@/stores/ui')
     const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
-    await header.get('[data-testid="header-ctx"]').trigger('click')
-    expect(ui.layers).toHaveLength(1)
-    const layer = ui.layers[0]
-    // As AppShell: a closed layer is unmounted.
-    const close = () => {
-      closeLayer(layer.id)
-      wrappers.splice(wrappers.indexOf(dialog), 1)
-      dialog.unmount()
-    }
-    const dialog: VueWrapper = mount(layer.component, { props: { ...layer.props, onClose: close }, attachTo: document.body })
-    wrappers.push(dialog)
-    await flush()
-    return { ui, close }
-  }
-
-  it.each([
-    ['cold', { phase: 'cold' }, 0],
-    ['hot', { phase: 'live', bindingEpoch: 6 }, 6],
-  ] as const)('opens the panel from the usage button on a %s session without touching the draft', async (_, over, epoch) => {
-    const env = await bound()
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage, ...over })
-    env.store.setDraft(tab.id, 'keep me')
-    await openDetail(env, tab)
-    expect((await env.reply(Methods.PluginsRun, { open, editor: 'MALICIOUS' })).params).toEqual({
-      name: binding.command, binding: binding.id, args: '', session: 'cx', bindingEpoch: epoch,
-    })
-    await flush()
-    expect(document.querySelector('[data-testid="plugin-panel"]')).not.toBeNull()
-    expect(tab.draft).toBe('keep me')
-    for (const m of [Methods.SessionSubmit, Methods.SessionNew]) expect(env.pending(m)).toBeUndefined()
-  })
-
-  it.each(['unload', 'Escape', 'switch', 'reconnect'])('handles binding loss during a header request: %s', async reason => {
-    const env = await bound()
-    const other = await liveTab(env, 'other', { source: 'codex' })
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
-    env.store.setDraft(tab.id, '/keep')
-    const before = env.sock().methods()
-    const { ui } = await openDetail(env, tab)
-    if (reason === 'Escape') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-    if (reason === 'switch') {
-      env.store.activate(other.id)
-      env.store.activate(tab.id)
-    }
-    if (reason === 'reconnect') env.connection.connection.generation++
-    env.sock().event('plugins.commandsChanged', { commands: [] })
-    await flush()
-    const fallback = reason === 'unload'
-    expect(ui.layers).toHaveLength(fallback ? 1 : 0)
-    if (fallback) {
-      expect(document.body.textContent).toContain('Detailed context is unavailable.')
-      // Even a return to the same registration cannot revive the first reply.
-      env.sock().event('plugins.commandsChanged', {
-        commands: [binding.command], bindings: { 'header.ctx_stat': binding },
-      })
-    }
-    await env.reply(Methods.PluginsRun, { open, editor: 'bad', notify: 'obsolete' })
-    expect(document.body.textContent).not.toContain('obsolete')
-    expect(document.querySelector('[data-testid="plugin-panel"]')).toBeNull()
-    expect(ui.inspector).toHaveLength(0)
-    expect(ui.layers).toHaveLength(fallback ? 1 : 0)
-    if (fallback) {
-      expect(document.body.textContent).toContain('1,234 / 200,000')
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-      expect(ui.layers).toHaveLength(0)
-    }
-    expect(tab.draft).toBe('/keep')
-    expect(env.sock().methods()).toEqual([...before, Methods.PluginsRun])
-  })
-
-  it('replaces bindings by generation, clears on omission, and never replays or inserts editor text', async () => {
-    const env = await bound()
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
-    const before = env.sock().methods()
-    const { ui } = await openDetail(env, tab)
-    const replace = (id?: string) => env.sock().event('plugins.commandsChanged', {
-      commands: [binding.command], ...(id && { bindings: { 'header.ctx_stat': { ...binding, id } } }),
-    })
-    replace('changed')
-    await flush()
-    expect(ui.layers).toHaveLength(1)
-    expect(document.body.textContent).toContain('Detailed context is unavailable.')
-    await env.reply(Methods.PluginsRun, { open: { ...open, container: 'inspector' }, editor: 'bad' })
-    expect(tab.draft).toBe('')
-    expect(ui.inspector).toHaveLength(0)
-    expect(ui.layers).toHaveLength(1)
-    expect(document.body.textContent).toContain('1,234 / 200,000')
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    const ctx = header.get('[data-testid="header-ctx"]')
+    await ctx.trigger('click')
     expect(ui.layers).toHaveLength(0)
     expect(env.pending(Methods.PluginsRun)).toBeUndefined()
-    await openDetail(env, tab)
-    expect((await env.reply(Methods.PluginsRun, { open: { ...open, container: 'inspector' }, editor: 'bad' })).params)
-      .toMatchObject({ name: binding.command, binding: 'changed' })
-    expect(ui.layers).toHaveLength(0)
-    expect(ui.inspector[0].title).toBe('T')
-    expect(tab.draft).toBe('')
-    replace()
-    expect(ui.inspector).toHaveLength(0)
-    await openDetail(env, tab)
-    expect(env.sock().methods()).toEqual([...before, Methods.PluginsRun, Methods.PluginsRun])
-    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
-    expect(document.querySelector('[data-testid="header-ctx-detail"]')?.textContent).toContain('1,234 / 200,000')
-  })
-
-  it.each(['no session', 'missing command', 'missing ID', 'disabled'])('shows native usage without dispatch: %s', async reason => {
-    const env = await bound()
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
-    if (reason === 'no session') tab.session = ''
-    else env.sock().event('plugins.commandsChanged', {
-      commands: reason === 'disabled' ? [] : [binding.command],
-      bindings: { 'header.ctx_stat': {
-        command: reason === 'missing command' ? undefined : binding.command,
-        id: reason === 'missing ID' ? undefined : binding.id,
-      } },
-    })
-    await openDetail(env, tab)
-    expect(env.sock().methods()).not.toContain(Methods.PluginsRun)
-    expect(document.querySelector('[data-testid="header-ctx-detail"]')?.textContent).toContain('1,234 / 200,000')
-  })
-
-  it('does not display stale data after an epoch change, even if the handle is reused', async () => {
-    const env = await bound()
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage, bindingEpoch: 3 })
-    const { ui } = await openDetail(env, tab)
-    tab.snapshot = snapshot('cx', 2, [], { bindingEpoch: 4 })
-    tab.snapshot = snapshot('cx', 3, [], { bindingEpoch: 3 })
-    await env.reply(Methods.PluginsRun, { open: { ...open, container: 'inspector' }, editor: 'bad' })
-    expect(ui.inspector).toHaveLength(0)
-    expect(ui.layers).toHaveLength(0)
-    expect(tab.draft).toBe('')
-    expect(env.sock().methods().filter(m => m === Methods.PluginsRun)).toHaveLength(1)
-  })
-
-  it('keeps native usage while a bound session is resubscribing', async () => {
-    const env = await bound()
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
-    tab.phase = 'subscribing'
-    await openDetail(env, tab)
-    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
-    expect(document.querySelector('[data-testid="header-ctx-detail"]')?.textContent).toContain('1,234 / 200,000')
-  })
-
-  it('discards even the notification of a superseded header request', async () => {
-    const env = await bound()
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
-    const { ui } = await openDetail(env, tab)
-    const { runPlugin } = await import('../plugins')
-    const newer = runPlugin(tab, '/' + binding.command, binding.command)
-    await env.reply(Methods.PluginsRun, { open, notify: 'obsolete', editor: 'bad' })
-    expect(document.querySelector('[data-testid="plugin-panel"]')).toBeNull()
-    expect(document.body.textContent).not.toContain('obsolete')
-    expect(ui.inspector).toHaveLength(0)
-    expect(tab.draft).toBe('')
-    await env.reply(Methods.PluginsRun, {})
-    await newer
-  })
-
-  it('drops a cancelled binding and rejects unsupported containers without touching input', async () => {
-    const env = await bound()
-    const tab = await liveTab(env, 'cx', { source: 'codex', stats: usage })
-    const { close, ui } = await openDetail(env, tab)
-    close()
-    await env.reply(Methods.PluginsRun, { open: { ...open, container: 'inspector' }, editor: 'bad' })
-    expect(ui.inspector).toHaveLength(0)
-    await openDetail(env, tab)
-    await env.reply(Methods.PluginsRun, { open: { ...open, container: 'foreign' }, editor: 'bad' })
-    expect(tab.draft).toBe('')
-    expect(document.querySelector('[data-testid="header-ctx-detail"]')?.textContent).toContain('1,234 / 200,000')
-  })
-
-  it('falls back to the local usage on failure, and closes on a jump before a late reply', async () => {
-    const env = await bound()
-    const other = await liveTab(env, 'cx-other', { source: 'codex' })
-    const tab = await liveTab(env, 'cx', { source: 'codex', phase: 'cold', stats: usage })
-    const first = await openDetail(env, tab)
-    await env.fail(Methods.PluginsRun, 'unavailable')
-    await flush()
-    const detail = document.querySelector('[data-testid="header-ctx-detail"]')!
-    expect(detail.textContent).toContain('1,234 / 200,000')
-    expect(detail.textContent).toContain('Detailed context is unavailable.')
-    expect(document.querySelector('[data-testid="plugin-panel"]')).toBeNull()
-
-    first.close()
-    const { ui } = await openDetail(env, tab)
-    env.store.activate(other.id)
-    expect(ui.layers).toHaveLength(0)
-    await env.reply(Methods.PluginsRun, { open })
-    await flush()
-    expect(ui.layers).toHaveLength(0)
-    expect(document.querySelector('[data-testid="plugin-panel"]')).toBeNull()
+    expect(ctx.element.matches('button, [role="button"], [aria-haspopup]')).toBe(false)
   })
 })
 

@@ -67,16 +67,16 @@ func TestContextLabel(t *testing.T) {
 		state proto.SessionMeta
 		want  string
 	}{
-		{"known", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextPercent: &percent, ContextTokens: &tokens}}, "12.3% 132K/1M"},
-		{"derived percent", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextTokens: &tokens}}, "13.2% 132K/1M"},
+		{"known", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextPercent: &percent, ContextTokens: &tokens}}, "12.3%"},
+		{"derived percent", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextTokens: &tokens}}, "13.2%"},
 		// Unknown parts are left out, never shown as placeholders or zero.
 		{"percent only", proto.SessionMeta{Stats: view.Stats{ContextPercent: &percent}}, "12.3%"},
 		{"percent and window", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}, Stats: view.Stats{ContextPercent: &percent}}, "12.3%"},
 		{"window only", proto.SessionMeta{Model: view.ModelInfo{ContextWindow: 1000000}}, ""},
-		{"tokens without window", proto.SessionMeta{Stats: view.Stats{ContextTokens: &tokens}}, "132K tokens"},
+		{"tokens without window", proto.SessionMeta{Stats: view.Stats{ContextTokens: &tokens}}, ""},
 		{"unknown", proto.SessionMeta{}, ""},
 	} {
-		got := ContextLabel(tc.state)
+		_, got := ContextLabel(tc.state)
 		require.Thatf(t, got == tc.want, "%s: %q, want %q", tc.name, got, tc.want)
 	}
 }

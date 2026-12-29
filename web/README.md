@@ -39,7 +39,7 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 - **Models and handoff.** In [the model picker](../docs/guide.md#model-picker), `Space` applies changes, `Enter` applies and closes, and `Esc` closes. To change backends, select **Handoff to backend…** in the header menu or run `/handoff`. Review the new draft before sending.
 - **Archive and restore.** In `/resume` → **Archived**, click to restore and open, or use **⋯** (`Shift+F10`) to restore without opening. **Clear** permanently deletes supported archived sessions across all projects, including those outside the filter.
 - **Deleting a parent session.** In the second dialog, **Delete all subagents** is checked by default. It removes direct subagents’ histories and the exclusive worktrees counted in the dialog. **Uncommitted changes and untracked files in those worktrees will be lost.** Uncheck it to keep both. The parent’s worktree has a [separate option](../docs/guide.md#subagents).
-- **Layout.** On narrow screens, swipe to toggle the sidebar and tap the session title for its menu. Drag pane edges or use `←`/`→` to resize; double-click or press `Enter` to reset. Select context usage in the header to open [Context](../docs/plugins.md#command-panels-and-snapshots).
+- **Layout.** On narrow screens, swipe to toggle the sidebar and tap the session title for its menu. Drag pane edges or use `←`/`→` to resize; double-click or press `Enter` to reset. The header shows context usage.
 - **Settings (`/setting`).** [Client settings](../docs/guide.md#client-settings) distinguish local preferences from changes shared by every client on the daemon.
   - **Appearance** and **Sidebar** control language, theme, content width, thinking visibility, Enter key behavior and sidebar ordering in this browser.
   - **Plan quota**, **Backend tools** and **Plugins** manage shared sources, tool availability and plugin activation. Sidebar visibility is local.
@@ -88,7 +88,7 @@ MOGU_E2E_JOBS=1 npm run e2e        # All specs, serially
 bash scripts/e2e.sh --routes       # Only multi-backend browser tests
 ```
 
-- **Sandboxed E2E & isolation:** [`scripts/e2e.sh`](scripts/e2e.sh) runs isolated daemons, browser profiles, and fake backends (no real models, logins, Worker extensions, quota accounts, or remote `wss://`). **Solo-only specs** (`context.spec.mjs`, `codex-live.spec.mjs`, `multi-backend.spec.mjs` / `--routes`) must be run alone because each requires its own sandbox setup. When selecting multiple files, **auto-isolated specs** (`worker.spec.mjs`, `tools.spec.mjs`, `journey.spec.mjs`, `summary.spec.mjs`) trigger `scripts/e2e.sh` to build once and give each selected file its own serial sandbox.
+- **Sandboxed E2E & isolation:** [`scripts/e2e.sh`](scripts/e2e.sh) runs isolated daemons, browser profiles, and fake backends (no real models, logins, Worker extensions, quota accounts, or remote `wss://`). **Solo-only specs** (`codex-live.spec.mjs`, `multi-backend.spec.mjs` / `--routes`) must be run alone because each requires its own sandbox setup. When selecting multiple files, **auto-isolated specs** (`worker.spec.mjs`, `tools.spec.mjs`, `journey.spec.mjs`, `summary.spec.mjs`) trigger `scripts/e2e.sh` to build once and give each selected file its own serial sandbox.
 - **Knobs & workflow:** Set `MOGU_CHROMIUM` if Playwright lacks cached Chromium, `MOGU_CPUS=4`/`all` for CPU budget, `MOGU_E2E_JOBS` (`1–8`) for parallel suites, `MOGU_E2E_SHOTS=0` to skip screenshots, `MOGU_KEEP_E2E=1` to keep passing sandboxes (failures always keep logs and `shots/`), and `MOGU_STRESS=1` for heavy history/archive runs. Iterate with targeted specs or `make test` from the repository root (`PLAN=1` to preview, `E2E=0` to skip browser specs); see [Web tests and E2E](../docs/testing.md#web-tests-and-e2e).
 - **Boundaries & contracts:** Keep features independent, reuse shared UI/i18n helpers and sanitize agent output before rendering. Follow the [protocol update workflow](../CONTRIBUTING.md#architecture-and-boundaries) to regenerate wire types and update the [RPC and event maps](src/protocol/types.ts). See [contract and boundary tests](../docs/testing.md#web-tests-and-e2e).
 
@@ -129,7 +129,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 - **模型与交接。** 在[模型面板](../docs/guide.zh-CN.md#模型面板)中，`Space` 应用，`Enter` 应用并关闭，`Esc` 关闭。跨后端时，在顶栏菜单选择「交接到其他后端…」或运行 `/handoff`，核对新草稿后再发送。
 - **归档与恢复。** 在 `/resume` →「已归档」点击会话可恢复并打开，用 **⋯**（`Shift+F10`）可仅恢复。「清空」会永久删除所有项目中受支持的归档会话，包括筛选范围外的条目。
 - **删除父会话。** 第二个弹窗默认勾选「删除所有子会话」，会删除直属子会话的历史及弹窗中计数的独占工作树。**这些工作树中未提交的修改和未跟踪文件会丢失。** 取消勾选可同时保留子会话和工作树。父会话的工作树由[另一选项](../docs/guide.zh-CN.md#子会话)控制。
-- **布局。** 窄屏下左右滑动开合侧栏，轻触会话标题打开菜单。拖动面板边缘或用 `←`/`→` 调宽，双击或按 `Enter` 重置。点击顶栏用量打开[上下文](../docs/plugins.zh-CN.md#命令面板与快照)。
+- **布局。** 窄屏下左右滑动开合侧栏，轻触会话标题打开菜单。拖动面板边缘或用 `←`/`→` 调宽，双击或按 `Enter` 重置。顶栏显示上下文用量。
 - **设置（`/setting`）。** [客户端设置](../docs/guide.zh-CN.md#客户端设置)区分浏览器本地偏好与同一 daemon 的共享配置。
   - **外观**和**侧栏**：调整本机语言、主题、内容宽度、思考过程显隐、回车行为和侧栏排序。
   - **套餐额度**、**后端工具**和**插件**：管理共享的额度来源、工具开关和插件启停。侧栏显隐仅保存在本机。
@@ -167,7 +167,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 先核对 [Node.js 和浏览器要求](../docs/testing.zh-CN.md#web-测试与-e2e)，在 `web/` 执行 `npm ci` 后运行：`npm test`（单测）、`npm run typecheck`（仅类型）、`npm run build`（类型检查并构建）、`npm run e2e`（全套 E2E）、`MOGU_E2E_SHOTS=0 npm run e2e`（关截图）、`npm run e2e -- e2e/smoke.spec.mjs`（串行跑指定文件）、`MOGU_E2E_JOBS=1 npm run e2e`（全套串行）、`bash scripts/e2e.sh --routes`（仅双后端）。
 
-- **沙箱与隔离规则：** [`scripts/e2e.sh`](scripts/e2e.sh) 使用独立 daemon、浏览器配置与假后端（不碰真实模型、登录、Worker 扩展、额度账号或远程 `wss://`）。**仅单跑用例**（`context.spec.mjs`、`codex-live.spec.mjs`、`multi-backend.spec.mjs` / `--routes`）必须单独执行，各自需要专用沙箱配置。多文件运行包含**自动隔离用例**（`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`）时，`scripts/e2e.sh` 会构建一次并为每个所选文件分配独立串行沙箱。
+- **沙箱与隔离规则：** [`scripts/e2e.sh`](scripts/e2e.sh) 使用独立 daemon、浏览器配置与假后端（不碰真实模型、登录、Worker 扩展、额度账号或远程 `wss://`）。**仅单跑用例**（`codex-live.spec.mjs`、`multi-backend.spec.mjs` / `--routes`）必须单独执行，各自需要专用沙箱配置。多文件运行包含**自动隔离用例**（`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`）时，`scripts/e2e.sh` 会构建一次并为每个所选文件分配独立串行沙箱。
 - **常用环境变量与流程：** 无缓存 Chromium 时设 `MOGU_CHROMIUM`；`MOGU_CPUS=4`/`all` 调 CPU 预算；`MOGU_E2E_JOBS`（`1–8`）限并发；`MOGU_E2E_SHOTS=0` 关截图；`MOGU_KEEP_E2E=1` 保留成功沙箱（失败固定保留日志与 `shots/`）；按需加 `MOGU_STRESS=1`。日常用单文件或根目录 `make test`（`PLAN=1` 预览计划，`E2E=0` 跳过浏览器测试），详见 [Web 测试与 E2E](../docs/testing.zh-CN.md#web-测试与-e2e)。
 - **边界与契约：** 各功能目录保持独立，复用公共 UI 与翻译工具，渲染前净化 agent 输出。按[协议同步流程](../CONTRIBUTING.zh-CN.md#架构与边界)重新生成协议类型，并更新 [RPC 和事件映射](src/protocol/types.ts)。参见[契约与边界测试](../docs/testing.zh-CN.md#web-测试与-e2e)。
 

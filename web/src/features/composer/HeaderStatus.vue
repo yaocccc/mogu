@@ -1,15 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { daemon } from '@/stores/daemon'
 import type { Tab } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { compactNumber, percent } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
-import { openLayer, ui } from '@/stores/ui'
 import { Icon, Tooltip } from '@/ui'
-import { bindingKey } from '@/stores/routes'
-import ContextDialog from './ContextDialog.vue'
 import { contextLevel, gitChanges, withLines } from './status'
 import { gitLinesKey, useGitLines } from './useGitLines'
 
@@ -29,20 +25,13 @@ const ctx = computed(() => {
   const counts = tokens.toLocaleString() + (window ? ' / ' + window.toLocaleString() : '') + ' tokens'
   const level = contextLevel(value)
   return {
-    level, pct, value,
+    level, pct,
     tone: level === 'danger' ? 'text-danger' : level === 'warning' ? 'text-warning' : 'text-muted',
     label: pct || compactNumber(tokens) + ' tokens',
     used: window ? compactNumber(tokens) + '/' + compactNumber(window) : '',
     detail: t('Context', '上下文') + (pct ? ' ' + pct : '') + '\n' + counts,
   }
 })
-function openContext(event: MouseEvent) {
-  if (!props.tab || !ctx.value || ui.layers.length) return
-  openLayer(ContextDialog, {
-    tab: props.tab, detail: ctx.value.detail, percent: ctx.value.value, trigger: event.currentTarget,
-    scope: bindingKey(props.tab), binding: daemon.info?.pluginBindings?.['header.ctx_stat'],
-  })
-}
 
 const git = computed(() => meta.value?.git ?? null)
 const counted = computed(() => gitChanges(git.value))
@@ -68,21 +57,21 @@ const count = (n: number) => narrow.value && n >= 1000 ? compactNumber(n) : Stri
 
 <template>
   <Tooltip v-if="ctx" placement="bottom" :text="narrow ? '' : ctx.detail" class="pointer-events-auto shrink-0 [&>[role=tooltip]]:right-0 [&>[role=tooltip]]:left-auto [&>[role=tooltip]]:translate-x-0">
-    <button
-      type="button" aria-haspopup="dialog" :aria-label="ctx.detail.replace('\n', ' · ')"
-      class="flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-control font-mono text-meta tabular-nums max-md:h-10 max-md:min-w-10 max-md:px-1.5"
-      :class="ctx.tone" :data-level="ctx.level" data-testid="header-ctx" @click="openContext"
+    <span
+      role="img" :aria-label="ctx.detail.replace('\n', ' · ')"
+      class="flex h-9 cursor-pointer items-center justify-center gap-1.5 font-mono text-meta tabular-nums max-md:h-10"
+      :class="ctx.tone" :data-level="ctx.level" data-testid="header-ctx"
     >
-      <Icon name="layers" :size="narrow ? 14 : 12" />
+      <Icon name="layers" :size="narrow ? 14 : 12" :class="ctx.pct && git?.branch && 'max-[22rem]:hidden'" />
       <span>{{ narrow ? ctx.pct : ctx.label }}</span>
       <span v-if="!narrow && ctx.used" class="text-dim">{{ ctx.used }}</span>
-    </button>
+    </span>
   </Tooltip>
-  <!-- 16px from the context usage: the phone button's own 6px padding counts. -->
+  <!-- Keep the 16px gap but leave room for the title on small phones. -->
   <span
     v-if="git?.branch"
     class="pointer-events-auto flex h-9 max-w-48 shrink-[3] cursor-pointer items-center gap-1 font-mono text-meta text-muted max-md:h-10 max-md:max-w-[45%] max-[25rem]:max-w-1/3 max-[25rem]:gap-0.5"
-    :class="ctx && 'ml-2 max-md:ml-0.5'" :title="gitTitle" data-testid="header-branch"
+    :class="ctx && 'ml-2 max-[22rem]:max-w-1/4'" :title="gitTitle" data-testid="header-branch"
   >
     <Icon name="branch" :size="12" class="shrink-0" />
     <span class="min-w-0 truncate" data-testid="header-branch-name">{{ git.branch }}</span>

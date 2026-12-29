@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 13):**
+**First connection (protocol 14):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 13 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 14 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 13)
+mogud 0.2.1 on myhost (protocol 14)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 13)
 | --- | --- | --- |
 | `GET /ws` | device or local Web credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":13,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":14,"auth":2}` |
 | `GET /` | none | Embedded Web UI, if built in |
 | `POST /web/local` | same-origin loopback only | Temporary Web credential, if enabled |
 
@@ -69,9 +69,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 13`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v13` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 14`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v14` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v13` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v14` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device or local Web).**
 
@@ -111,7 +111,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":13,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":14,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -123,13 +123,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `13`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `14`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 13 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
+Protocol 14 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -486,13 +486,13 @@ These do not need a session:
 
 ### Plugin commands and sidebar cards
 
-**Read commands and host bindings.** `daemon.info.pluginCommands` lists qualified names (`pluginId.command`). `daemon.info.pluginBindings` maps semantic host IDs to `proto.PluginBinding` values. Missing fields mean empty. If either changes, even if only an opaque ID changes, `plugins.commandsChanged` sends **both full replacements** to every connection. Apply events received after the `daemon.info` reply in order. Replace the map with `plugins.commandsChanged.bindings`; an omitted `bindings` clears it. `{"commands":[]}` clears both; the event data is never a bare array.
+**Read commands.** `daemon.info.pluginCommands` lists qualified names (`pluginId.command`). An omitted field means an empty list. Whenever the list changes, `plugins.commandsChanged` sends the full replacement to every connection. Apply events received after the `daemon.info` reply in order. `{"commands":[]}` clears the list.
 
 ```json
-{"event":"plugins.commandsChanged","data":{"commands":["context.context"],"bindings":{"header.ctx_stat":{"command":"context.context","id":"opaque-generation"}}}}
+{"event":"plugins.commandsChanged","data":{"commands":["demo.inspect"]}}
 ```
 
-**Run a command.** For a slash command omit `binding` entirely (neither `null` nor `""`). Call `plugins.run` with the qualified `name` and optional plain-text `args`. Only the requester gets the result. Show `notify` as a notice and offer `editor` as an unsent draft; never submit it or run it as a command. A timeout, error or disconnect can leave the outcome unknown. Do not resend automatically.
+**Run a command.** Call `plugins.run` with the qualified `name` and optional plain-text `args`. Only the requester gets the result. Show `notify` as a notice and offer `editor` as an unsent draft; never submit it or run it as a command. A timeout, error or disconnect can leave the outcome unknown. Do not resend automatically.
 
 **Resolve slash commands in the client.** Plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}` and local command names match `[\p{L}\p{N}_-]{1,32}`; both are case-sensitive (`notes.记录` is valid). The wire always uses the qualified `id.name`. Official clients accept `/name [args]` for a short name or `/id.name [args]` to select a plugin explicitly.
 
@@ -514,10 +514,8 @@ Example: `{"text":"OK","spans":[{"text":"OK","bold":true,"tone":"success"}]}`. A
 
 For `plugins.run` from an existing subscription, you can include `session` and the displayed `bindingEpoch` together (even zero). Omit both on drafts. Neither field belongs to `plugins.act`.
 
-**Host activation.** For a user click on `header.ctx_stat`, check that the current binding still names an advertised command. Send that exact `command` as `name`, its opaque `id` as `binding`, and no arguments. Never hard-code a plugin name. The daemon checks ownership before reading a snapshot and again before execution. An empty or null `binding` is a `bad_request`; a stale ID or mismatched command fails with `backend`. If the binding is absent, changed or rejected, keep the native context display. Never retry without the binding or silently switch to a new owner. For the event above:
-
 ```json
-{"id":23,"method":"plugins.run","params":{"name":"context.context","binding":"opaque-generation","session":"s1","bindingEpoch":0}}
+{"id":23,"method":"plugins.run","params":{"name":"demo.inspect","session":"s1","bindingEpoch":0}}
 ```
 
 **One-shot results.** Both methods return `proto.PluginRunResult` to the caller alone. The optional `open` is a [`view.PluginView`](../internal/view/tool_display.go): `container` (`modal` or `inspector`), `title` and `blocks`. The command or action view is read-only, up to 256 KiB of encoded JSON. No container registers actions or becomes session or subscription state.
@@ -530,7 +528,7 @@ The [optional snapshot](plugins.md#command-panels-and-snapshots) is input to the
 
 On a sidebar block card, `action` is the block’s or row’s primary control. A row’s `actions` are separate secondary controls. Use each `label` as its accessible name even when showing only an `icon`. A missing `checked` means this is not a checklist row; `false` means unchecked. Neither `checked` nor styling grants an action. Never treat text as a command or send a tool card’s target to `plugins.act`.
 
-**Activate a published control.** Only on an explicit click send `proto.PluginActParams` on the connection that supplied the card. The sidebar workspace and chat can belong to different hosts. Use the current `cardId` and the selected control’s opaque ID as `actionId`. There is no `binding`, command name or argument for this call.
+**Activate a published control.** Only on an explicit click send `proto.PluginActParams` on the connection that supplied the card. The sidebar workspace and chat can belong to different hosts. Use the current `cardId` and the selected control’s opaque ID as `actionId`. Do not send a command name or arguments.
 
 ```json
 {"id":24,"method":"plugins.act","params":{"cardId":"todo.tasks","actionId":"opaque-action"}}
@@ -685,7 +683,7 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `13` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `14` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |

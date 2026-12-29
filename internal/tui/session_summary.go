@@ -101,7 +101,7 @@ func (m *Model) openSummary() tea.Cmd {
 
 func (m *Model) summaryMessage(message string) *popup {
 	doc := view.PluginView{Blocks: []view.DisplayBlock{{Kind: "text", Text: message}}}
-	return m.pluginViewPopup(m.cur, &doc, false)
+	return m.pluginViewPopup(m.cur, &doc)
 }
 
 // Only drafts and successful reads can supply empty sections.
@@ -151,7 +151,7 @@ func (m *Model) showSummary(s *summaryState, cards []view.PluginCard) {
 		s.popup = m.summaryMessage(m.tr("No summary for this session", "当前会话暂无摘要"))
 		return
 	}
-	next := m.pluginViewPopup(m.cur, &doc, false)
+	next := m.pluginViewPopup(m.cur, &doc)
 	next.panel.summaryCounts = counts
 	if s.popup != nil {
 		next.restorePanel(s.popup)

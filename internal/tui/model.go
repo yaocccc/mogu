@@ -206,9 +206,6 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 
 // setInfo records the daemon identity and its clock offset.
 func (m *Model) setInfo(info proto.DaemonInfo) {
-	if contextBinding(m.info) != contextBinding(info) {
-		m.dismissBoundView()
-	}
 	m.info = info
 	m.summary = nil // Rebuild open summaries from the new connection's registry.
 	m.pluginNames = nil

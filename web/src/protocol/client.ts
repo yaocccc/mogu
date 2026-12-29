@@ -33,9 +33,7 @@ export function closeSocket(socket: SocketLike | null, reason: string) {
 /** Applies a plugin live-update event to a DaemonInfo snapshot in place. */
 export function patchDaemonPluginInfo(info: DaemonInfo, event: string, data: unknown): void {
   if (event === Events.PluginCommandsChanged) {
-    const change = data as PluginCommands | undefined
-    info.pluginCommands = change?.commands ?? []
-    info.pluginBindings = change?.bindings
+    info.pluginCommands = (data as PluginCommands | undefined)?.commands ?? []
   } else if (event === Events.PluginsChanged) {
     const widgets = (data as EventPayloads['plugins.changed'] | undefined)?.widgets
     if (Array.isArray(widgets)) info.pluginWidgets = widgets

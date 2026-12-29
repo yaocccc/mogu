@@ -16,7 +16,6 @@ func viewInfo() proto.DaemonInfo {
 	return proto.DaemonInfo{
 		PluginWidgets:  []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}},
 		PluginCommands: []string{"other.stats"},
-		PluginBindings: map[string]proto.PluginBinding{"header.ctx_stat": {Command: "other.stats", ID: "generation/18"}},
 	}
 }
 
@@ -37,16 +36,6 @@ func viewRequest(t *testing.T, d *fakeDaemon, method string, params any) proto.F
 	}
 	noQueuedRequest(t, d)
 	return f
-}
-
-func clickStat(t *testing.T, m *Model, label string) tea.Cmd {
-	t.Helper()
-	header := rowsOf(m)[0]
-	before, _, ok := strings.Cut(header, label)
-	require.Thatf(t, ok, "missing stat %q: %s", label, header)
-	x := ansi.StringWidth(before)
-	require.That(t, m.pointerShapeAt(x, 0) == pointerHand, "context stat isn't clickable", header)
-	return m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: 0})
 }
 
 func viewReply(container string) proto.PluginRunResult {
@@ -88,7 +77,7 @@ func TestPluginViewSectionsAndSelection(t *testing.T) {
 		{Kind: "section", Key: "second", Label: "Second", Collapsed: true, Blocks: report.Blocks[0].Tabs[1].Blocks},
 		{Kind: "button", Action: &view.DisplayAction{Label: "Not published", ID: "forged"}},
 	}
-	m.openPluginView(m.cur, report, false)
+	m.openPluginView(report)
 	mustContain(t, m, "First", "Second")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	mustContain(t, m, "See more")
@@ -119,7 +108,7 @@ func TestPluginViewSectionsAndSelection(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestPluginViewTypedSessionAndNativeUsage(t *testing.T) {
+func TestPluginViewTypedSession(t *testing.T) {
 	m, d := modelFixture(t)
 	focusCommands(t, m, d, "live")
 	m.setLanguage("en")
@@ -136,12 +125,12 @@ func TestPluginViewTypedSessionAndNativeUsage(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var q proto.PluginRunParams
 	viewRequest(t, d, proto.MethodPluginsRun, &q)
-	require.That(t, q.Session == "live" && q.BindingEpoch != nil && *q.BindingEpoch == 9 && q.Name == "other.stats" && q.Binding == "", q)
+	require.That(t, q.Session == "live" && q.BindingEpoch != nil && *q.BindingEpoch == 9 && q.Name == "other.stats", q)
 	mustContain(t, m, "Native report")
 	press(t, m, key(tea.KeyEscape))
-	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{}))
-	drain(t, m, clickStat(t, m, "12.3%"))
-	mustContain(t, m, "Tokens: 1234", "Window: 10000")
+	x, y := cellOf(t, m, "12.3%")
+	clickAt(t, m, x, y)
+	require.That(t, m.top() == nil && !m.inspectorOpen())
 	noQueuedRequest(t, d)
 }
 
@@ -165,189 +154,6 @@ func TestPluginViewSidebarReturn(t *testing.T) {
 			noQueuedRequest(t, d)
 		})
 	}
-}
-
-func TestPluginViewHeader(t *testing.T) {
-	m, d := modelFixture(t)
-	focusLive(t, m, d, "live")
-	m.setLanguage("en")
-	m.setInfo(viewInfo())
-	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { p := 42.5; meta.Stats.ContextPercent = &p })
-	m.cur.editor.SetValue("/not a command")
-	rev := m.cur.editor.Revision()
-	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) { v := viewReply("modal"); v.Editor = "evil"; return v, nil })
-	cmd := clickStat(t, m, "42.5%")
-	mustContain(t, m, "Loading")
-	drain(t, m, cmd)
-	var q proto.PluginRunParams
-	f := viewRequest(t, d, proto.MethodPluginsRun, &q)
-	require.That(t, q.Binding == "generation/18" && q.Name == "other.stats" && q.Session == "live" && q.BindingEpoch != nil && *q.BindingEpoch == 0 && q.Args == "", string(f.Params))
-	mustContain(t, m, "Native report", "Budget: 42")
-	x, y := viewCell(t, m, "Not published")
-	drain(t, m, pressAt(m, x, y))
-	drain(t, m, releaseAt(m, x, y))
-	press(t, m, key(tea.KeyTab))
-	typeText(t, m, "/abc")
-	mustContain(t, m, "See more", "118", "abc", "1/1")
-	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape))
-	require.That(t, m.top() == nil && m.cur.editor.Value() == "/not a command" && rev == m.cur.editor.Revision())
-	noQueuedRequest(t, d)
-}
-
-func TestPluginViewFallbackAndReplacement(t *testing.T) {
-	m, d := modelFixture(t)
-	m.setLanguage("en")
-	m.setInfo(viewInfo())
-	fallback := func() {
-		drain(t, m, clickStat(t, m, "Context"))
-		mustContain(t, m, "Context usage", "Unavailable")
-		press(t, m, key(tea.KeyEscape))
-	}
-	fallback() // no session
-	focusLive(t, m, d, "live")
-	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch = 7 })
-	expectPanelModels(t, d, "live")
-	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{"other.stats"}}))
-	fallback() // full replacement, no bindings
-	noQueuedRequest(t, d)
-	b := map[string]proto.PluginBinding{"header.ctx_stat": {Command: "demo.show", ID: "opaque"}}
-	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Bindings: b}))
-	fallback() // binding without its published command
-	noQueuedRequest(t, d)
-	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{"demo.show"}, Bindings: b}))
-	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
-		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "error"}
-	})
-	fallback()
-	var q proto.PluginRunParams
-	viewRequest(t, d, proto.MethodPluginsRun, &q)
-	require.That(t, q.Name == "demo.show" && q.Binding == "opaque" && q.BindingEpoch != nil && *q.BindingEpoch == 7)
-	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{Editor: "/quit"}, nil })
-	fallback()
-	viewRequest(t, d, proto.MethodPluginsRun, nil)
-	require.That(t, m.cur.editor.Value() == "")
-	info := viewInfo()
-	info.PluginCommands = nil
-	m.setInfo(info)
-	fallback()
-	noQueuedRequest(t, d)
-}
-
-func TestPluginViewBindingLostWhileLoading(t *testing.T) {
-	for _, reason := range []string{"unload", "reload", "missing command", "close", "switch", "epoch", "disconnect"} {
-		t.Run(reason, func(t *testing.T) {
-			m, d := modelFixture(t)
-			origin := focusLive(t, m, d, "live")
-			m.setLanguage("en")
-			m.setInfo(viewInfo())
-			patchMeta(t, m, "live", func(meta *proto.SessionMeta) {
-				meta.Stats.ContextTokens, meta.Stats.ContextWindow = new(1234), 10000
-			})
-			origin.editor.SetValue("/draft")
-			rev := origin.editor.Revision()
-			d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
-				result := viewReply("inspector")
-				result.Editor, result.Notify = "replace", "obsolete"
-				return result, nil
-			})
-			gen := m.generation
-			send := clickStat(t, m, "12.3%")
-			require.That(t, send() == nil)
-			var q proto.PluginRunParams
-			viewRequest(t, d, proto.MethodPluginsRun, &q)
-			require.That(t, q.Binding == "generation/18" && q.Session == "live")
-			reply := wireMsg{gen: gen, Message: <-m.conn.Events()}
-			mustContain(t, m, "Loading")
-			change := proto.PluginCommands{}
-			switch reason {
-			case "missing command":
-				change.Bindings = viewInfo().PluginBindings
-			case "reload":
-				change.Commands = []string{"other.stats"}
-				change.Bindings = map[string]proto.PluginBinding{contextHost: {Command: "other.stats", ID: "generation/19"}}
-			case "close":
-				press(t, m, key(tea.KeyEscape))
-			case "switch":
-				m.activate(m.addTab("/other"))
-				m.activate(origin)
-			case "epoch":
-				patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch++ })
-				expectPanelModels(t, d, "live")
-			case "disconnect":
-				m.dropConnection()
-			}
-			drain(t, m, event(m, proto.EventPluginCommandsChanged, change))
-			fallback := reason == "reload" || reason == "unload" || reason == "missing command"
-			if fallback {
-				mustContain(t, m, "Tokens: 1234", "Window: 10000")
-			}
-			drain(t, m, m.update(reply))
-			mustNotContain(t, m, "Native report", "obsolete", "Loading")
-			if fallback {
-				mustContain(t, m, "Tokens: 1234", "Window: 10000")
-				press(t, m, key(tea.KeyEscape))
-			}
-			require.That(t, m.top() == nil && !m.inspectorOpen())
-			require.That(t, origin.editor.Value() == "/draft" && origin.editor.Revision() == rev)
-			noQueuedRequest(t, d)
-		})
-	}
-}
-
-func TestPluginViewStaleActivation(t *testing.T) {
-	m, d := modelFixture(t)
-	origin := focusLive(t, m, d, "live")
-	other := m.addTab("/other")
-	m.setLanguage("en")
-	m.setInfo(viewInfo())
-	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) { return viewReply("inspector"), nil })
-	request := func() tea.Cmd { return clickStat(t, m, "Context") }
-	stale := func(cmd tea.Cmd) {
-		drain(t, m, cmd)
-		viewRequest(t, d, proto.MethodPluginsRun, nil)
-		mustNotContain(t, m, "Native report", "Loading")
-		require.That(t, m.top() == nil && !m.inspectorOpen())
-	}
-	late := request()
-	press(t, m, key(tea.KeyEscape))
-	stale(late)
-	late = request()
-	m.activate(other)
-	m.activate(origin)
-	stale(late)
-	late = request()
-	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch++ })
-	expectPanelModels(t, d, "live")
-	stale(late)
-	late = request()
-	newBindings := viewInfo().PluginBindings
-	newBindings["header.ctx_stat"] = proto.PluginBinding{Command: "other.stats", ID: "generation/19"}
-	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: []string{"other.stats"}, Bindings: newBindings}))
-	mustContain(t, m, "Context usage", "Unavailable")
-	press(t, m, key(tea.KeyEscape))
-	m.setInfo(viewInfo())
-	stale(late)
-	late = request()
-	press(t, m, key(tea.KeyEscape))
-	drain(t, m, request())
-	viewRequest(t, d, proto.MethodPluginsRun, nil)
-	mustContain(t, m, "Native report")
-	drain(t, m, event(m, proto.EventPluginCommandsChanged, proto.PluginCommands{}))
-	stale(late)
-	m.setInfo(viewInfo())
-	late = request()
-	press(t, m, key(tea.KeyEscape))
-	newer := request()
-	drain(t, m, late)
-	viewRequest(t, d, proto.MethodPluginsRun, nil)
-	mustContain(t, m, "Loading")
-	drain(t, m, newer)
-	viewRequest(t, d, proto.MethodPluginsRun, nil)
-	mustContain(t, m, "Native report")
-	m.dropConnection()
-	require.That(t, m.top() == nil && !m.inspectorOpen() && m.info.PluginBindings == nil)
-	mustNotContain(t, m, "Native report")
-	noQueuedRequest(t, d)
 }
 
 func TestPluginViewActionLifetime(t *testing.T) {
@@ -387,7 +193,7 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var q proto.PluginRunParams
 	viewRequest(t, d, proto.MethodPluginsRun, &q)
-	require.That(t, q.Binding == "" && q.Name == "other.stats" && q.Args == "arg" && q.BindingEpoch == nil && m.inspectorOpen() && m.top() == nil, q)
+	require.That(t, q.Name == "other.stats" && q.Args == "arg" && q.BindingEpoch == nil && m.inspectorOpen() && m.top() == nil, q)
 	mustContain(t, m, "Native report", "Budget: 42")
 	checkGeometry(t, m, 46, 20)
 	press(t, m, key(tea.KeyTab))

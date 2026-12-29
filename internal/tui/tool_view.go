@@ -143,7 +143,7 @@ func (m *Model) openNamedTool(t *tab, b render.Block) tea.Cmd {
 	m.sel = mouseSelection{}
 	m.toolFocus = toolCardFocus{}
 	doc := view.PluginView{Title: line(it.ToolName), Blocks: []view.DisplayBlock{{Kind: "text", Text: m.tr("Loading…", "加载中…")}}}
-	popup := m.pluginViewPopup(t, &doc, false)
+	popup := m.pluginViewPopup(t, &doc)
 	popup.panel.focused = true
 	m.inspector = toolInspector{tabID: t.id, itemID: it.ID, task: n.key, named: n, plugin: popup, title: popup.title}
 	t.dirty = true
@@ -247,7 +247,7 @@ func (m *Model) namedReady(r request, v proto.ToolViewResult) tea.Cmd {
 	doc := v.Open
 	var next *popup
 	if doc.Container == "inspector" && line(doc.Title) != "" && doc.Blocks != nil {
-		next = m.pluginViewPopup(m.cur, &doc, false)
+		next = m.pluginViewPopup(m.cur, &doc)
 	}
 	if next == nil {
 		m.closeInspector()

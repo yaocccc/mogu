@@ -109,9 +109,7 @@ run_suite() {
 	echo "e2e sandbox: $MOGU_E2E (${spec_name:-${1##*/}})"
 	ln "$build/mogud" "$MOGU_E2E/mogud"
 	printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000,"input":["text","image"]},{"id":"fixture-second","contextWindow":200000,"input":["text","image"]}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
-	if [[ $spec_name == context.spec.mjs ]]; then
-		export MOGU_TEST_CONTEXT=1
-	elif [[ $spec_name == agy-live.spec.mjs ]]; then
+	if [[ $spec_name == agy-live.spec.mjs ]]; then
 		export FAKE_AGY_TRACE_FILE="$MOGU_E2E/agy.jsonl"
 		printf '{"backends":[{"id":"agy","driver":"agy","enabled":true,"bin":"%s","root":"%s"}]}\n' "$MOGU_SRC/tests/fake_agy_acp.py" "$HOME/.gemini/antigravity-cli" > "$MOGU_STATE_DIR/mogud.json"
 		chmod 600 "$MOGU_STATE_DIR/mogud.json"

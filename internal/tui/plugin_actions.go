@@ -123,7 +123,7 @@ func (m *Model) finishPluginAction(v pluginActionReply) tea.Cmd {
 	r, t := v.binding, m.cur
 	if v.result.Open != nil && r.pluginSeq == m.pluginSeq && t.id == r.tab && t.epoch == r.epoch && t.session == r.session &&
 		t.cwd == r.cwd && t.logicalID == r.logicalID && t.editor.Revision() == r.version {
-		m.openPluginView(t, v.result.Open, false)
+		m.openPluginView(v.result.Open)
 	}
 	if v.result.Editor != "" {
 		// A button never clears a draft or inserts into another host's editor.

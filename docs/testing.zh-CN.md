@@ -118,7 +118,7 @@ npm run e2e -- e2e/smoke.spec.mjs
 bash scripts/e2e.sh --routes
 ```
 
-- **调度与隔离规则：** 未传入本轮构建产物时，`e2e.sh` 仅构建一次 `mogud` 和 Vite 产物（多沙箱并发时预先构建共享 RPC 夹具）。全量运行时，`e2e-schedule.sh` 先独占运行 `codex-live.spec.mjs`，再将耗时较长的套件提前排入最多 `MOGU_E2E_JOBS` 个并发沙箱。命令行指定文件时，需要安装插件、重启 daemon 或自定义后端配置的套件——`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`、`plugin-actions.spec.mjs`、`context.spec.mjs`、`codex-live.spec.mjs` 与 `multi-backend.spec.mjs`（`--routes`）——均可与其他文件自由组合传入：`e2e.sh` 会自动将每个选中文件隔离到独立沙箱中，先独占跑完 `codex-live.spec.mjs`，其余按最多 `MOGU_E2E_JOBS` 并发执行。
+- **调度与隔离规则：** 未传入本轮构建产物时，`e2e.sh` 仅构建一次 `mogud` 和 Vite 产物（多沙箱并发时预先构建共享 RPC 夹具）。全量运行时，`e2e-schedule.sh` 先独占运行 `codex-live.spec.mjs`，再将耗时较长的套件提前排入最多 `MOGU_E2E_JOBS` 个并发沙箱。命令行指定文件时，需要安装插件、重启 daemon 或自定义后端配置的套件——`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`、`plugin-actions.spec.mjs`、`codex-live.spec.mjs` 与 `multi-backend.spec.mjs`（`--routes`）——均可与其他文件自由组合传入：`e2e.sh` 会自动将每个选中文件隔离到独立沙箱中，先独占跑完 `codex-live.spec.mjs`，其余按最多 `MOGU_E2E_JOBS` 并发执行。
 
 ## PTY 与多后端集成检查
 
@@ -150,7 +150,6 @@ mogu_daemon_stop
 | `bash tests/multi-backend/rollback.sh` | 离线备份、损坏与高版本索引拒绝启动，以及回退至 `3c1007f` 演练 | 含 `3c1007f` 的 Git 历史及其构建依赖 |
 | `bash tests/multi-backend/trace/retention.sh` | 远端写者交接期间 Chromium 与 PTY 状态保持 | Web 依赖、`MOGU_CHROMIUM` |
 | `bash tests/ptyshot/routes.sh` | TUI PTY 路由、重启草稿保留、`--session` 打开原生文件、Pi 思考等级、长历史自动加载 | Go、Python |
-| `bash tests/context-preview.sh /tmp/context-preview` | 针对 `examples/plugins/context.lua` 的 TUI `/context` PTY 截图与隐私断言 | Go、Python |
 
 ## 基准测试与偶发故障排查
 
@@ -172,5 +171,5 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkMu
 - **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记。保持 `mcpServers` 为空。启用前须在与真实服务边界等价的隔离测试中确认：原生存储、WAL、分叉、备份和日志中均无合成请求头值，且写者退出后授权失效。原生 `ask_question` 不能证明 Mogu MCP 可用。
 - **模型列表与侧栏标题（待实机验收）。** 核对已登录测试环境中 `agy models` 的结果和耗时，确认新草稿在 6 秒预算内显示可选模型。用无名称、预览已变化的多轮短文本会话，核对重启后未打开、打开和重连时均显示首条输入；列表查询不得启动写者。
 - **[工具开关](configuration.zh-CN.md#antigravity-cli-工具开关)（待端到端验收）。** 1.6.4 已离线验证五个精确工具名。还需在 TUI 和 Web 核对未启用时只读、启用后设置按实例隔离、仅新建或恢复的写者应用变更。`PreToolUse` 不保证拦截失败时拒绝执行。
-- **Pi 的 `/context` 偶发失败（已修复）。** `TestPluginSessionSecondaryPiWire` 的竞态（异步 `readPresentation` 的 `Actions` 修订号递增与失败证明后 `pendingHistorySeq` 非零）已修复，并在 `GOMAXPROCS=2`、`-race -count=40` 下 40/40 全数通过，同时保留 `Partial` 断言。
+- **Pi 快照偶发失败（已修复）。** `TestPluginSessionSecondaryPiWire` 的竞态（异步 `readPresentation` 的 `Actions` 修订号递增与失败证明后 `pendingHistorySeq` 非零）已修复，并在 `GOMAXPROCS=2`、`-race -count=40` 下 40/40 全数通过，同时保留 `Partial` 断言。
 - **本地架构检查（环境影响）。** `TestBackendBoundaries` 会扫描 `bin/` 下被 Git 忽略的临时 Go 源文件。已在干净副本验证通过；若仅原工作区失败，应核对报错路径并将生成步骤移到仓库外，不要放宽守卫。

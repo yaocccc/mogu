@@ -456,8 +456,8 @@ func TestPluginFoldCheckedReadOnly(t *testing.T) {
 		Checked: new(false), Collapsed: true, Spans: []view.PluginSpan{{Text: "Read only"}},
 		Blocks: []view.DisplayBlock{{Kind: "text", Text: "Nested body"}},
 	}
-	m.openPluginView(m.cur, &view.PluginView{Container: "modal", Title: "Jobs",
-		Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}, false)
+	m.openPluginView(&view.PluginView{Container: "modal", Title: "Jobs",
+		Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}})
 	mustContain(t, m, "☐", "Read only")
 	mustNotContain(t, m, "Nested body")
 	press(t, m, key(tea.KeyEnter))

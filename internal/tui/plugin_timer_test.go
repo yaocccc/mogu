@@ -37,7 +37,8 @@ func TestPluginTimerClock(t *testing.T) {
 					m.watches["other"] = &daemonWatch{conn: m.conn, online: true}
 					m.skew = -time.Hour
 				case "modal":
-					require.That(t, m.openPluginView(m.cur, &view.PluginView{Container: "modal", Title: "Time", Blocks: card.Blocks}, false))
+					m.openPluginView(&view.PluginView{Container: "modal", Title: "Time", Blocks: card.Blocks})
+					require.That(t, m.top() != nil)
 				}
 				// Update arms the next tick before Bubble Tea calls View.
 				ok, delay := m.needsTick(time.Now())
@@ -89,8 +90,8 @@ func TestPluginTimerBrowser(t *testing.T) {
 		row := view.DisplayRow{Spans: []view.PluginSpan{{Text: "job"}}, Collapsed: true,
 			Timer: &view.DisplayTimer{StartedAt: start.Add(-5 * time.Second).UnixMilli()}, Blocks: card.Blocks}
 		doc := view.PluginView{Container: "modal", Title: "Report", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}}
-		require.That(t, m.openPluginView(m.cur, &doc, false))
-		mustContain(t, m, "job  17s", "plain  12s")
+		m.openPluginView(&doc)
+		mustContain(t, m, "Report", "job  17s", "plain  12s")
 		m.skew += time.Second
 		mustContain(t, m, "job  18s", "plain  13s")
 	})
