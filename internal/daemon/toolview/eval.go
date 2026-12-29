@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -206,11 +205,9 @@ func (e *evaluation) matches(c, row *node) bool {
 var ansi = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-?]*[ -/]*[@-~]|(?:\x1b[]PX^_]|\x{9d})[^\x07\x1b\x{9c}]*(?:\x07|\x1b\\|\x{9c}|$)|\x1b[ -/]*[@-~]`)
 
 func clean(s string) string {
-	if strings.ContainsAny(s, "\x1b\u009b\u009d") {
+	// ContainsAny with a non-ASCII set decodes every rune of plain output.
+	if strings.ContainsRune(s, '\x1b') || strings.ContainsRune(s, '\u009b') || strings.ContainsRune(s, '\u009d') {
 		s = ansi.ReplaceAllString(s, "")
-	}
-	if strings.IndexFunc(s, unsafeRune) < 0 && utf8.ValidString(s) {
-		return s
 	}
 	return strings.Map(func(r rune) rune {
 		if unsafeRune(r) {

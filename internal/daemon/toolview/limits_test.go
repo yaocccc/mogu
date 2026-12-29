@@ -119,6 +119,25 @@ func TestToolViewSanitizeFormatAndClip(t *testing.T) {
 	}
 }
 
+func TestToolViewLineCuts(t *testing.T) {
+	r := toolview.New(compile(t, "tools", `{"driver":["pi"],"tool":"inspect","card":{"blocks":[
+		{"kind":"text","value":[{"text":"第一行","bold":true},"\nnext","\nlast\n"],"max_lines":1},
+		{"kind":"output","max_lines":2}]}}`))
+	for _, prefix := range []string{"\u009b31m", "\u009dtitle\nhidden\u009c"} {
+		d := r.Display("pi", view.Item{ToolName: "inspect", Text: prefix + "界\n\nlast\n"})
+		if d == nil || len(d.Blocks) != 2 {
+			t.Fatalf("missing blocks: %+v", d)
+		}
+		text, output := d.Blocks[0], d.Blocks[1]
+		if len(text.Spans) != 1 || !text.Spans[0].Bold || text.Spans[0].Text != "第一行" || text.Omitted != 3 {
+			t.Fatalf("cut between spans: %+v", text)
+		}
+		if output.Text != "界\n" || output.Omitted != 2 {
+			t.Fatalf("blank line after sanitizing: %+v", output)
+		}
+	}
+}
+
 func TestToolViewPreview(t *testing.T) {
 	r := toolview.New(compile(t, "a", `{"driver":["pi"],"tool":"inspect","card":{"title":{"path":"details.s","format":"preview","default":"empty"}}}`))
 	for raw, want := range map[string]string{
