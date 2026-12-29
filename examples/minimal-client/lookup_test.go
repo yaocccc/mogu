@@ -43,7 +43,7 @@ func TestOperationReceipts(t *testing.T) {
 					resp := map[string]any{"id": f.ID}
 					switch f.Method {
 					case "daemon.info":
-						version := 14
+						version := 15
 						if tc.name == "wrong protocol" {
 							version = 13
 						}

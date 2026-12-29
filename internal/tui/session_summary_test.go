@@ -414,7 +414,7 @@ func TestSessionSummaryMixedCards(t *testing.T) {
 func TestSessionSummaryChildren(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "owner")
-	child := proto.SessionSummary{LogicalID: "worker", DelegatedBy: "owner", Name: "Review", LastDispatch: "completed"}
+	child := proto.SessionSummary{LogicalID: "worker", DelegatedBy: "owner", Title: "Review", LastDispatch: "completed"}
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{child}, Total: 1}, nil))
 	drain(t, m, m.openSummary())
 	mustContain(t, m, "子任务 1", "Review", "已完成")
@@ -525,7 +525,7 @@ func TestSessionSummaryTasksReconnect(t *testing.T) {
 			if q.DelegatedBy != "owner" {
 				return proto.SessionsListResult{}, nil
 			}
-			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "child", DelegatedBy: "owner", Name: "Task", LastDispatch: result}}}, nil
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "child", DelegatedBy: "owner", Title: "Task", LastDispatch: result}}}, nil
 		})
 	}
 	dispatch("completed")
@@ -574,10 +574,10 @@ func TestSessionSummaryTaskPages(t *testing.T) {
 	focusLive(t, m, d, "p")
 	m.recent = []proto.SessionSummary{{LogicalID: "p"}}
 	rows := []proto.SessionSummary{
-		{LogicalID: "private-id", DelegatedBy: "p", Name: "Inspect", Cwd: "/private/project", Source: "private-source", Status: proto.StatusIdle},
-		{LogicalID: "b", DelegatedBy: "p", Name: "Test", LastDispatch: "failed"},
-		{LogicalID: "c", DelegatedBy: "p", Name: "Report", LastDispatch: "interrupted"},
-		{LogicalID: "d", DelegatedBy: "other", Name: "Unrelated"},
+		{LogicalID: "private-id", DelegatedBy: "p", Title: "Inspect", Cwd: "/private/project", Source: "private-source", Status: proto.StatusIdle},
+		{LogicalID: "b", DelegatedBy: "p", Title: "Test", LastDispatch: "failed"},
+		{LogicalID: "c", DelegatedBy: "p", Title: "Report", LastDispatch: "interrupted"},
+		{LogicalID: "d", DelegatedBy: "other", Title: "Unrelated"},
 	}
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		p, _ := decode[proto.SessionsListParams](f.Params)
@@ -601,7 +601,7 @@ func TestSessionSummaryTaskPages(t *testing.T) {
 	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{work}})
 	mustContain(t, m, "待处理 Test")
 	noQueuedRequest(t, d)
-	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "b", DelegatedBy: "p", Name: "Test", LastDispatch: "completed"}}}, nil))
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "b", DelegatedBy: "p", Title: "Test", LastDispatch: "completed"}}}, nil))
 	work.Status = proto.StatusIdle
 	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{work}})
 	for range 5 {

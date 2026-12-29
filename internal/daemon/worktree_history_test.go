@@ -52,7 +52,7 @@ func TestWorktreeForkAfterDiscovery(t *testing.T) {
 }
 
 func TestWorktreeHistory(t *testing.T) {
-	s, _ := indexedTitleServer(t)
+	s := titleTestServer(t, new(listTitleReader))
 	ctx := t.Context()
 	const tree = "/work'tree_%"
 	const project = "/project"

@@ -52,7 +52,7 @@ func retainPageTitle(s *proto.SessionSummary, old proto.SessionSummary) bool {
 		return false
 	}
 	if summaryText(*s) == "" && summaryText(old) != "" {
-		s.Name, s.FirstMessage = old.Name, old.FirstMessage
+		s.IndexName, s.NativeName, s.Title = old.IndexName, old.NativeName, old.Title
 	}
 	return true
 }
@@ -317,6 +317,11 @@ func (m *Model) mergeRecent(s *daemonScope, r request, l proto.SessionsListResul
 				p.more = false // queued input belonged to a different cursor
 			}
 			p.next = l.Next
+		}
+		if s == nil {
+			m.hydrateTitles(slices.Concat(m.tabs, m.summaries), l.Sessions)
+		} else {
+			s.hydrateTitles(s.tabs, l.Sessions)
 		}
 	})
 	m.choice = min(m.choice, m.sideChoices().last())

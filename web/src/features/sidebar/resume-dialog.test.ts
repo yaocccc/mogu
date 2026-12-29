@@ -16,8 +16,8 @@ async function bootResume() {
 it('opens a retained child returned by the daemon after permanent parent deletion', async () => {
   const { picker, ...env } = await bootResume()
   await env.reply(Methods.SessionsList, { sessions: [
-    sum('/orphan', { logicalId: 'child', delegatedBy: 'deleted', name: 'Retained review' }),
-    sum('/fork', { parentLogicalId: 'child', name: 'Fork' }),
+    sum('/orphan', { logicalId: 'child', delegatedBy: 'deleted', indexName: 'Retained review', title: 'Retained review' }),
+    sum('/fork', { parentLogicalId: 'child', indexName: 'Fork', title: 'Fork' }),
   ] })
   const rows = picker.findAll('[role="option"]')
   expect(rows).toHaveLength(2)
@@ -34,7 +34,7 @@ it('shows the linked checkout in current project history and opens by identity',
   const { picker, ...env } = await bootResume()
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ projectCwd: '/p', indexed: true, limit: 20 })
   await env.reply(Methods.SessionsList, { sessions: [
-    sum('/a', { logicalId: 'linked', cwd: '/tree', projectCwd: '/p', name: 'Topic' }),
+    sum('/a', { logicalId: 'linked', cwd: '/tree', projectCwd: '/p', indexName: 'Topic', title: 'Topic' }),
   ] })
   const row = picker.get('[role="option"]')
   expect(row.text()).toContain('/tree')
@@ -76,7 +76,7 @@ it('debounces indexed search, scopes it on the daemon and refreshes title matche
   await vi.advanceTimersByTimeAsync(200)
   expect(env.sock().sent.slice(before).filter(f => f.method === Methods.SessionsList).map(f => f.params)).toEqual([params])
   // A server match on ID/first prompt need not have the query in its title.
-  env.sock().reply(env.sock().sent.at(-1)!.id!, { total: 1, sessions: [sum('/other', { logicalId: 'needle', source: 'pi', name: 'A result' })] })
+  env.sock().reply(env.sock().sent.at(-1)!.id!, { total: 1, sessions: [sum('/other', { logicalId: 'needle', source: 'pi', indexName: 'A result', title: 'A result' })] })
   await flush()
   expect(picker.get('[role="option"]').text()).toContain('A result')
   expect(picker.text()).not.toContain('Searching')
@@ -90,18 +90,18 @@ it('keeps the resume selection until a complete title page arrives and releases 
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(200)
   }
-  const a = sum('', { logicalId: 'a', name: 'First' })
+  const a = sum('', { logicalId: 'a', indexName: 'First', title: 'First' })
   const b = sum('', { logicalId: 'b' })
   await env.reply(Methods.SessionsList, { total: 4, next: 'two', titlesPending: true, sessions: [a, b] })
   expect(picker.find('[data-testid="resume-skeleton"]').exists()).toBe(true)
   expect(picker.findAll('[role="option"]')).toHaveLength(0)
   await change()
-  const head = { total: 4, next: 'two', sessions: [a, { ...b, firstMessage: 'Second' }] }
+  const head = { total: 4, next: 'two', sessions: [a, { ...b, title: 'Second', firstMessage: 'Second' }] }
   await env.reply(Methods.SessionsList, head)
   const input = picker.get('[data-testid="resume-filter"]')
   await input.trigger('keydown', { key: 'ArrowDown' })
   expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cursor: 'two' })
-  const tail = { total: 4, sessions: [sum('', { logicalId: 'c', name: 'Third' }), sum('', { logicalId: 'd' })] }
+  const tail = { total: 4, sessions: [sum('', { logicalId: 'c', indexName: 'Third', title: 'Third' }), sum('', { logicalId: 'd' })] }
   await env.reply(Methods.SessionsList, { ...tail, titlesPending: true })
   expect(picker.findAll('[role="option"]')).toHaveLength(2)
   expect(picker.get('[aria-selected="true"]').text()).toContain('Second')
@@ -165,14 +165,14 @@ it('keeps the selected session when loading an older parent moves a fork', async
   const { picker, ...env } = await bootResume()
   const input = picker.get('[data-testid="resume-filter"]')
   const sessions = Array.from({ length: 20 }, (_, i) => sum('', {
-    logicalId: 's' + i, name: 'Session ' + i, parentLogicalId: i === 0 ? 'parent' : undefined,
+    logicalId: 's' + i, indexName: 'Session ' + i, title: 'Session ' + i, parentLogicalId: i === 0 ? 'parent' : undefined,
   }))
   await env.reply(Methods.SessionsList, { total: 21, sessions, next: 'page2' })
   for (let i = 0; i < 17; i++) await input.trigger('keydown', { key: 'ArrowDown' })
   const selected = () => picker.get('[aria-selected="true"]').text()
   expect(selected()).toContain('Session 17')
   expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cursor: 'page2' })
-  await env.reply(Methods.SessionsList, { total: 21, sessions: [sum('', { logicalId: 'parent', name: 'Parent' })] })
+  await env.reply(Methods.SessionsList, { total: 21, sessions: [sum('', { logicalId: 'parent', indexName: 'Parent', title: 'Parent' })] })
   expect(selected()).toContain('Session 17')
   await input.trigger('keydown', { key: 'Enter' })
   expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 's17' })
@@ -225,10 +225,10 @@ it('preserves the query and ignores late results when switching resume scopes', 
     { cwd: '', hidden: true, limit: 20, indexed: true, query: 'find' },
   ])
   env.sock().reply(requests[2].id!, { total: 1, sessions: [
-    sum('', { logicalId: 'wanted', cwd: '/other', name: 'Find this' }),
+    sum('', { logicalId: 'wanted', cwd: '/other', indexName: 'Find this', title: 'Find this' }),
   ] })
   for (const req of requests.slice(0, 2)) env.sock().reply(req.id!, { sessions: [
-    sum('', { logicalId: 'unrelated', name: 'Find stale' }),
+    sum('', { logicalId: 'unrelated', indexName: 'Find stale', title: 'Find stale' }),
   ] })
   await flush(10)
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
@@ -271,22 +271,22 @@ it('groups by exact source across pages and projects, retaining search and isola
   const input = picker.get('[data-testid="resume-filter"]')
   await input.setValue('find')
   await picker.get('[data-testid="resume-archived"]').trigger('click')
-  await env.reply(Methods.SessionsList, { sessions: [sum('/archive', { name: 'Find deleted', source: 'archived' })] })
+  await env.reply(Methods.SessionsList, { sessions: [sum('/archive', { indexName: 'Find deleted', title: 'Find deleted', source: 'archived' })] })
   await input.trigger('keydown', { key: 'Tab' })
   expect(backends()[0].attributes('aria-pressed')).toBe('true')
   expect(picker.find('[data-testid="resume-clear"]').exists()).toBe(false)
   const scope = { cwd: '', limit: 20, indexed: true, query: 'find' }
-  const pi = sum('/pi', { logicalId: 'one', source: 'pi', name: 'Find Pi' })
-  const pi2 = sum('/pi2', { logicalId: 'two', cwd: '/r', source: 'pi', name: 'Find Pi 2' })
-  const cross = sum('/elsewhere', { logicalId: 'three', cwd: '/q', source: 'archived', name: 'Find cross-project' })
-  const prefix = sum('/prefix', { logicalId: 'four', source: 'pi-secondary', name: 'Find prefix' })
+  const pi = sum('/pi', { logicalId: 'one', source: 'pi', indexName: 'Find Pi', title: 'Find Pi' })
+  const pi2 = sum('/pi2', { logicalId: 'two', cwd: '/r', source: 'pi', indexName: 'Find Pi 2', title: 'Find Pi 2' })
+  const cross = sum('/elsewhere', { logicalId: 'three', cwd: '/q', source: 'archived', indexName: 'Find cross-project', title: 'Find cross-project' })
+  const prefix = sum('/prefix', { logicalId: 'four', source: 'pi-secondary', indexName: 'Find prefix', title: 'Find prefix' })
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'archived' })
   await env.reply(Methods.SessionsList, { next: 'more', sessions: [cross] })
   await picker.get('[role="listbox"]').trigger('scroll')
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'archived', cursor: 'more' })
   // Each source has its own chain. A late page cannot replace the new results.
   await input.trigger('keydown', { key: 'Tab' })
-  await env.reply(Methods.SessionsList, { sessions: [sum('/stale', { source: 'archived', name: 'Find stale' })] })
+  await env.reply(Methods.SessionsList, { sessions: [sum('/stale', { source: 'archived', indexName: 'Find stale', title: 'Find stale' })] })
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'pi' })
   await env.reply(Methods.SessionsList, { next: 'pi-more', sessions: [pi, prefix] })
   expect(picker.findAll('[role="option"]')).toHaveLength(1)
@@ -313,7 +313,7 @@ it('groups by exact source across pages and projects, retaining search and isola
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   env.daemonStore.daemon.historyVersion++
   await vi.advanceTimersByTimeAsync(200)
-  await env.reply(Methods.SessionsList, { sessions: [sum('/updated', { name: 'Find updated', source: 'pi' })] })
+  await env.reply(Methods.SessionsList, { sessions: [sum('/updated', { indexName: 'Find updated', title: 'Find updated', source: 'pi' })] })
   expect(picker.get('[role="option"]').text()).toContain('Find updated')
   expect(backends().map(b => b.text())).toEqual(['Pi (archived)', 'Pi (pi)', 'cx', 'inactive', 'pi-secondary'])
   picker.unmount()
@@ -351,7 +351,7 @@ it('forgets the old backend selection and results on reconnect', async () => {
   const { picker, ...env } = await bootResume()
   await env.reply(Methods.SessionsList, { discovery: [{ instance: 'all' }, { instance: 'second' }], sessions: [] })
   await picker.get('[data-backend="all"]').trigger('click')
-  await env.reply(Methods.SessionsList, { sessions: [sum('/old', { name: 'Old row', source: 'all' })] })
+  await env.reply(Methods.SessionsList, { sessions: [sum('/old', { indexName: 'Old row', title: 'Old row', source: 'all' })] })
   expect(picker.text()).toContain('Old row')
   const { connection } = await import('@/stores/connection')
   connection.generation++
@@ -380,9 +380,9 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
   const filter = picker.get('[data-testid="resume-filter"]')
   const scope = { cwd: '', limit: 20, indexed: true, hidden: true }
   const search = { ...scope, query: 'Alpha' }
-  const first = sum('/a', { logicalId: 'A', name: 'Alpha' })
-  const second = sum('', { logicalId: 'B', name: 'Beta', cwd: '/other', deleteAll: 'members' })
-  const unsupported = sum('', { logicalId: 'C', name: 'Gamma' })
+  const first = sum('/a', { logicalId: 'A', indexName: 'Alpha', title: 'Alpha' })
+  const second = sum('', { logicalId: 'B', indexName: 'Beta', title: 'Beta', cwd: '/other', deleteAll: 'members' })
+  const unsupported = sum('', { logicalId: 'C', indexName: 'Gamma', title: 'Gamma' })
   await env.reply(Methods.SessionsList, { sessions: [first], next: 'page2' })
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   expect(picker.find(skeleton).exists()).toBe(false)
@@ -412,7 +412,7 @@ it('clears the confirmed archive snapshot across pages, not just matches, and re
 
   await prepareClear()
   const confirm = ui.layers[0].props.run as () => Promise<void>
-  const added = sum('/added', { logicalId: 'new', name: 'Alpha added' })
+  const added = sum('/added', { logicalId: 'new', indexName: 'Alpha added', title: 'Alpha added' })
   env.daemonStore.daemon.historyVersion++
   await vi.advanceTimersByTimeAsync(200)
   expect(env.pending(Methods.SessionsList)?.params).toEqual(search)
@@ -522,8 +522,8 @@ it('restores only the targeted archived result without opening it or leaving sea
   const input = picker.get('[data-testid="resume-filter"]')
   await input.setValue('Test')
   await picker.get('[data-testid="resume-archived"]').trigger('click')
-  const first = sum('/p/a', { logicalId: 'A', name: 'Test one' })
-  await env.reply(Methods.SessionsList, { sessions: [first, sum('', { logicalId: 'B', name: 'Test two', cwd: '/elsewhere' })] })
+  const first = sum('/p/a', { logicalId: 'A', indexName: 'Test one', title: 'Test one' })
+  await env.reply(Methods.SessionsList, { sessions: [first, sum('', { logicalId: 'B', indexName: 'Test two', title: 'Test two', cwd: '/elsewhere' })] })
   const more = picker.findAll('[data-testid="resume-more"]')[1]
   await more.trigger('mousedown')
   await more.trigger('click')
@@ -554,7 +554,7 @@ it.each(['logical_session_required', 'hide_only', 'delete_referenced', 'delete_u
   const pi = reason === 'logical_session_required'
   const logicalId = 'archived'
   await env.reply(Methods.SessionsList, { sessions: [
-    sum(pi ? '/file' : '', { logicalId, name: 'Test', deleteAll: pi ? undefined : 'members' }),
+    sum(pi ? '/file' : '', { logicalId, indexName: 'Test', title: 'Test', deleteAll: pi ? undefined : 'members' }),
   ] })
   await picker.get('[data-testid="resume-more"]').trigger('click')
   document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!.click()
@@ -604,7 +604,7 @@ it('keeps the logical draft through archive and restore; permanent deletion clea
   expect(picker.find('[role="option"]').exists()).toBe(false)
   await picker.get('[data-testid="resume-archived"]').trigger('click')
   expect(env.pending(Methods.SessionsList)?.params).toMatchObject({hidden:true})
-  await env.reply(Methods.SessionsList, {sessions:[sum('', {logicalId, name:'A'})]})
+  await env.reply(Methods.SessionsList, {sessions:[sum('', {logicalId, indexName:'A', title:'A'})]})
   await picker.get('[role="option"]').trigger('mousedown')
   expect(env.pending(Methods.SessionsRestore)?.params).toEqual({logicalId})
   await env.reply(Methods.SessionsRestore, {})
@@ -818,8 +818,8 @@ it('cancels a pending historyVersion refresh timer when switching resume scope a
   env.daemonStore.daemon.historyVersion++
   await picker.get('[data-testid="resume-archived"]').trigger('click')
   const scope = { cwd: '', limit: 20, indexed: true, hidden: true }
-  const first = sum('/a', { logicalId: 'A', name: 'Alpha' })
-  const second = sum('/b', { logicalId: 'B', name: 'Beta' })
+  const first = sum('/a', { logicalId: 'A', indexName: 'Alpha', title: 'Alpha' })
+  const second = sum('/b', { logicalId: 'B', indexName: 'Beta', title: 'Beta' })
   expect(env.pending(Methods.SessionsList)?.params).toEqual(scope)
   await env.reply(Methods.SessionsList, { total: 2, sessions: [first], next: 'p2' })
 

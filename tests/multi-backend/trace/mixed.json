@@ -53,7 +53,8 @@
         "id": ""
       },
       "modified": 1,
-      "name": "",
+      "indexName": "",
+      "nativeName": "",
       "nativeId": "ref-009",
       "phase": "live",
       "projectCwd": "/fixture",
@@ -137,7 +138,8 @@
         "id": ""
       },
       "modified": 1,
-      "name": "",
+      "indexName": "",
+      "nativeName": "",
       "nativeId": "ref-009",
       "pendingOperations": [
         {
@@ -204,7 +206,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "pendingOperations": [
           {
@@ -322,7 +325,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "pendingOperations": [
           {
@@ -396,7 +400,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "pendingOperations": [
           {
@@ -465,7 +470,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "phase": "live",
         "projectCwd": "/fixture",
@@ -518,7 +524,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "phase": "live",
         "projectCwd": "/fixture",
@@ -572,7 +579,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "phase": "stopping",
         "projectCwd": "/fixture",
@@ -631,7 +639,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "phase": "cold",
         "projectCwd": "/fixture",
@@ -684,7 +693,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "phase": "cold",
         "projectCwd": "/fixture",
@@ -738,7 +748,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "pendingOperations": [
           {
@@ -801,7 +812,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "pendingOperations": [
           {
@@ -867,7 +879,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "pendingOperations": [
           {
@@ -968,7 +981,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "pendingOperations": [
           {
@@ -1037,7 +1051,8 @@
           "id": ""
         },
         "modified": 1,
-        "name": "",
+        "indexName": "",
+        "nativeName": "",
         "nativeId": "ref-009",
         "phase": "live",
         "projectCwd": "/fixture",

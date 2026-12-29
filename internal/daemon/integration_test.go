@@ -411,17 +411,17 @@ exec "$MOGU_TEST_FAKE_PI" "$@"
 	b.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseStarting })
 	rename := proto.SessionsRenameParams{File: i.File, Name: "new name"}
 	b.call(proto.MethodSessionsRename, rename, nil)
-	require.That(t, b.snapshot(ref.Session).Meta.Name == rename.Name, "alias missing during startup")
+	require.That(t, b.snapshot(ref.Session).Meta.IndexName == rename.Name, "alias missing during startup")
 	after, err := os.ReadFile(i.File)
 	require.NoError(t, err)
 	require.That(t, string(after) == string(before), "rename appended to the file during startup")
 
 	require.NoError(t, os.Remove(gate))
 	a.mustWait(start, nil)
-	require.That(t, a.snapshot(ref.Session).Meta.Name == rename.Name, "startup lost alias")
+	require.That(t, a.snapshot(ref.Session).Meta.IndexName == rename.Name, "startup lost alias")
 	rename.Name = "live alias"
 	b.call(proto.MethodSessionsRename, rename, nil)
-	require.That(t, commands(t, f.root, "set_session_name") == 0 && a.snapshot(ref.Session).Meta.Name == rename.Name, "live alias reached Pi")
+	require.That(t, commands(t, f.root, "set_session_name") == 0 && a.snapshot(ref.Session).Meta.IndexName == rename.Name, "live alias reached Pi")
 }
 
 func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
@@ -452,7 +452,7 @@ func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
 	a.call(proto.MethodSessionAbort, ref, nil)
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "new name"}, nil)
 	snap := a.snapshot(ref.Session)
-	require.That(t, snap.Meta.Name == "new name" && snap.Meta.Model.ID == "fixture-second" && snap.Meta.Thinking == "high", snap.Meta)
+	require.That(t, snap.Meta.IndexName == "new name" && snap.Meta.Model.ID == "fixture-second" && snap.Meta.Thinking == "high", snap.Meta)
 	list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root})
 	require.That(t, len(list.Sessions) == 1 && list.Sessions[0].Session == ref.Session, list)
 	dirs := callResult[proto.DirsResult](a, proto.MethodSessionsDirs, proto.DirsParams{})
@@ -473,7 +473,7 @@ func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
 	raw, err := os.ReadFile(i.File)
 	require.That(t, err == nil && !strings.Contains(string(raw), "offline"), "offline rename reached native history")
 	list = callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root})
-	require.That(t, len(list.Sessions) == 1 && list.Sessions[0].Name == "offline", list)
+	require.That(t, len(list.Sessions) == 1 && list.Sessions[0].IndexName == "offline", list)
 	a.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: i.File}, nil)
 	_, err = os.Stat(i.File)
 	require.That(t, os.IsNotExist(err), "file not deleted")

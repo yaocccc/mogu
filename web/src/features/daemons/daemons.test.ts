@@ -264,10 +264,10 @@ describe('the daemon switcher', () => {
     const ready = store.switchTo(a.id)
     const front = sock()
     const task = { session: 'h', logicalId: 'run', status: 'working', modified: 20 }
-    await open([{ ...task, name: 'Local' }], front)
+    await open([{ ...task, indexName: 'Local', nativeName: '', title: 'Local' }], front)
     await ready
     const other = sock()
-    await open([{ ...task, name: 'Remote' }], other)
+    await open([{ ...task, indexName: 'Remote', nativeName: '', title: 'Remote' }], other)
     expect([...activeHosts.keys()]).toEqual([a.id, b.id])
     expect(sessions.sharedDraft.value).toMatchObject({ draft: '' })
     expect(sessions.sessions.tabs.filter(t => !sessions.isDraft(t)).map(t => t.logicalId)).toEqual(['run'])
@@ -276,13 +276,13 @@ describe('the daemon switcher', () => {
     front.event(Events.SessionsChanged, {})
     other.event(Events.SessionsChanged, {})
     other.event(Events.SessionsLive, { sessions: [
-      { ...task, status: 'waiting', name: 'Question', modified: 40 },
+      { ...task, status: 'waiting', indexName: 'Question', nativeName: '', title: 'Question', modified: 40 },
       { session: 'new', logicalId: 'new', status: 'working' },
     ] })
     await flush()
     expect(list.rows.find(row => row.logicalId === 'run')).toMatchObject({ status: 'waiting', title: 'Question', at: 40 })
     expect(list.rows.map(row => row.logicalId).sort()).toEqual(['new', 'run'])
-    expect(sessions.tabLive(sessions.tabByLogicalId('run')!)).toMatchObject({ name: 'Local', status: 'working' })
+    expect(sessions.tabLive(sessions.tabByLogicalId('run')!)).toMatchObject({ indexName: 'Local', title: 'Local', status: 'working' })
     expect(front.methods()).not.toContain(Methods.SessionsList)
     expect(other.methods()).not.toContain(Methods.SessionsList)
     expect(other.methods()).not.toContain(Methods.SessionOpen)
@@ -299,7 +299,7 @@ describe('the daemon switcher', () => {
     await open()
     await ready
     const other = sock()
-    await open([{ session: 'run', status: 'working', cwd: '/trees/topic', projectCwd: '/p', name: 'Remote task' }], other)
+    await open([{ session: 'run', status: 'working', cwd: '/trees/topic', projectCwd: '/p', indexName: 'Remote task', nativeName: '', title: 'Remote task' }], other)
     expect(other.methods()).not.toContain(Methods.ProjectsList)
     const { savePref } = await import('@/stores/prefs')
     savePref('sidebar.groupBy', 'project')
@@ -325,7 +325,7 @@ describe('the daemon switcher', () => {
     const { visit, b, open, activeHosts } = await setup()
     const observer = await visit()
     const live = ['named', 'hidden', 'live', 'idle'].map(logicalId => ({
-      session: 'h-' + logicalId, logicalId, status: 'working', name: logicalId === 'named' ? 'Known' : '',
+      session: 'h-' + logicalId, logicalId, status: 'working', indexName: logicalId === 'named' ? 'Known' : '', nativeName: '', title: logicalId === 'named' ? 'Known' : '',
     }))
     await open(live, observer)
     observer.event(Events.SessionsLive, { sessions: [] })
@@ -336,10 +336,12 @@ describe('the daemon switcher', () => {
     await flush()
     expect(queries()[0].params).toEqual({ indexed: true, logicalIds: ['hidden', 'live', 'idle'] })
     observer.event(Events.SessionsLive, { sessions: [
-      { ...live[1], hidden: true }, { ...live[2], name: 'Working' },
+      { ...live[1], hidden: true }, { ...live[2], indexName: 'Working', title: 'Working' },
     ] })
     observer.reply(queries()[0].id!, { titlesPending: true, sessions: [
-      { logicalId: 'hidden', name: 'Stale' }, { logicalId: 'live', name: 'Stale' }, { logicalId: 'idle' },
+      { logicalId: 'hidden', indexName: 'Stale', nativeName: '', title: 'Stale' },
+      { logicalId: 'live', indexName: 'Stale', nativeName: '', title: 'Stale' },
+      { logicalId: 'idle', indexName: '', nativeName: '', title: '' },
     ] })
     await flush()
     expect(list.rows.map(r => [r.logicalId, r.title])).toEqual([
@@ -348,12 +350,12 @@ describe('the daemon switcher', () => {
     observer.event(Events.SessionsChanged, {})
     await flush()
     expect(queries()[1].params).toEqual({ indexed: true, logicalIds: ['idle'] })
-    observer.reply(queries()[1].id!, { total: 2, sessions: [{ logicalId: 'idle' }] })
+    observer.reply(queries()[1].id!, { total: 2, sessions: [{ logicalId: 'idle', indexName: '', nativeName: '', title: '' }] })
     await flush()
     observer.event(Events.SessionsChanged, {})
     await flush()
     expect(queries()[2].params).toEqual({ indexed: true, logicalIds: ['idle'] })
-    observer.reply(queries()[2].id!, { sessions: [{ logicalId: 'idle', name: 'Resolved' }] })
+    observer.reply(queries()[2].id!, { sessions: [{ logicalId: 'idle', indexName: 'Resolved', nativeName: '', title: 'Resolved' }] })
     await flush()
     expect(list.rows.find(row => row.logicalId === 'idle')?.title).toBe('Resolved')
     observer.event(Events.SessionsChanged, {})
@@ -372,7 +374,7 @@ describe('the daemon switcher', () => {
     expect(list.rows).toHaveLength(2)
     observer.event(Events.SessionsChanged, {})
     observer.event(Events.SessionsLive, { sessions: [
-      { ...task, name: 'Ready', projectCwd: '/updated' },
+      { ...task, indexName: 'Ready', nativeName: '', title: 'Ready', projectCwd: '/updated' },
       { ...task, session: 'second', logicalId: 'hidden', hidden: true },
     ] })
     await flush()
@@ -702,7 +704,7 @@ describe('the daemon switcher', () => {
     await open([{ session: '13', status: 'working' }], observer)
     const lookup = observer.request(Methods.SessionsList)!
     expect(lookup.params).toEqual({ indexed: true, logicalIds: ['three'] })
-    observer.reply(lookup.id!, { sessions: [{ logicalId: 'three', name: 'Last viewed' }] })
+    observer.reply(lookup.id!, { sessions: [{ logicalId: 'three', indexName: 'Last viewed', nativeName: '', title: 'Last viewed' }] })
     await flush()
     observer.event(Events.SessionsLive, { sessions: [{ session: '13', logicalId: 'done', file: '/done.jsonl', status: 'idle' }] })
     observer.event(Events.SessionsLive, { sessions: [] })

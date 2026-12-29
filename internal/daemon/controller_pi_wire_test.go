@@ -186,7 +186,7 @@ func TestPiCompetingRunBeforeIdle(t *testing.T) {
 			id := peer.send(proto.MethodSessionSubmit, in)
 			marker := func(name string) {
 				t.Helper()
-				e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == name })
+				e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == name })
 			}
 			marker("draft sent")
 			ref := e.piControlRef(t)

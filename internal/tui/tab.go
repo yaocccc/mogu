@@ -28,9 +28,9 @@ type tab struct {
 	inlineDialog
 	logicalID, source, draftRoute, handoffBackend string
 	handoffDraft                                  bool
-	unpublishedID                                 string // logical session created here, before its source is published
-	nextBackend, nextRouteID, nextThinking        string // next choice in this tab, independent of shared snapshots
-	listTitle                                     string // session-list fallback, scoped to this tab
+	unpublishedID                                 string      // logical session created here, before its source is published
+	nextBackend, nextRouteID, nextThinking        string      // next choice in this tab, independent of shared snapshots
+	listTitle                                     titleSource // last known title outside a subscription
 	epoch                                         uint64
 	sendingOp                                     string
 	operations                                    map[string]proto.OperationStatus
@@ -337,12 +337,88 @@ func (t *tab) offlineCommands() []proto.Command {
 	return t.commands
 }
 
-func (s *daemonScope) needsSummaryTitle(t *tab) bool {
+func (s *daemonScope) idleSummary(t *tab) bool {
 	r := t.summary
 	_, present := s.cards[t]
 	return r != nil && (s.cards == nil || present) && (t.pendingTitle == nil || t.pendingTitle == r) &&
 		r.LogicalID != "" && r.LogicalID == t.logicalID && !s.hidden[t.logicalID] && !t.activeHidden && !r.Hidden &&
-		t.session == "" && r.Session == "" && r.Status == proto.StatusIdle && runningStatus(*r) == "" && liveTitle(*r) == ""
+		t.session == "" && r.Session == "" && r.Status == proto.StatusIdle && runningStatus(*r) == ""
+}
+
+func (s *daemonScope) needsSummaryTitle(t *tab) bool {
+	return s.idleSummary(t) && liveTitle(*t.summary) == ""
+}
+
+// Keep the daemon's title and its source together, never a copy of the
+// snapshot. Prefer an indexed rename, otherwise the first known title.
+type titleSource struct {
+	text    string
+	indexed bool
+}
+
+func (a titleSource) or(b titleSource) titleSource {
+	if a.text == "" || !a.indexed && b.indexed {
+		return b
+	}
+	return a
+}
+
+func (s *daemonScope) applyHistoryTitle(t *tab, row *proto.SessionSummary) {
+	if row == nil || row.Title == "" {
+		return
+	}
+	if t.summary == nil {
+		if t.logicalID == "" || s.hidden[t.logicalID] || t.activeHidden || t.meta().Hidden || t.isChild() {
+			return
+		}
+		if row.IndexName != "" || t.listTitle.text == "" && t.meta().Title == "" {
+			t.listTitle = titleSource{summaryText(*row), row.IndexName != ""}
+		}
+		return
+	}
+	// A history page may predate handle release. Only a manual rename
+	// can replace the last live title of an idle card.
+	if row.Session != "" || row.Status != "" && row.Status != proto.StatusIdle ||
+		!s.idleSummary(t) || row.IndexName == "" && t.summary.Title != "" {
+		return
+	}
+	t.summary.IndexName, t.summary.NativeName, t.summary.Title = row.IndexName, row.NativeName, row.Title
+	t.pendingTitle = nil
+}
+
+type titleRows map[string]*proto.SessionSummary
+
+func (byID titleRows) add(rows []proto.SessionSummary) {
+	for i := range rows {
+		byID[rows[i].LogicalID] = &rows[i]
+	}
+}
+
+func (s *daemonScope) hydrateTitles(tabs []*tab, rows []proto.SessionSummary) {
+	if len(tabs) == 0 || len(rows) == 0 {
+		return
+	}
+	byID := make(titleRows, len(rows))
+	byID.add(rows)
+	for _, t := range tabs {
+		s.applyHistoryTitle(t, byID[t.logicalID])
+	}
+}
+
+func (m *Model) refreshRenamedCard(id string) tea.Cmd {
+	if id == "" || m.conn == nil {
+		return nil
+	}
+	for _, t := range m.summaries {
+		if t.logicalID == id && m.idleSummary(t) {
+			t.pendingTitle = t.summary
+			return m.requestTitles(map[string]int{id: t.id})
+		}
+	}
+	if t := m.byLogical(id); t != nil && t.session == "" && !m.hidden[id] && !t.meta().Hidden && !t.isChild() {
+		return m.requestTitles(map[string]int{id: t.id})
+	}
+	return nil
 }
 
 // Recents are project-scoped. Reuse those names and look up missing titles
@@ -351,29 +427,32 @@ func (m *Model) requestTabTitles() tea.Cmd {
 	if m.conn == nil {
 		return nil
 	}
-	known := map[string]string{}
-	for _, row := range m.recent {
-		known[row.LogicalID] = summaryText(row)
+	known := make(titleRows, len(m.recent))
+	for _, p := range m.groupPages {
+		known.add(p.rows)
 	}
+	known.add(m.recent)
 	missing := make(map[string]int)
 	for _, t := range m.tabs {
 		id := t.logicalID
 		if id == "" || m.hidden[id] || t.meta().Hidden || t.isChild() {
 			continue
 		}
-		if name := known[id]; name != "" {
-			t.listTitle = name
-		} else if m.openTitle(t) == "" {
+		if row := known[id]; row != nil {
+			if t.listTitle.text == "" {
+				m.applyHistoryTitle(t, row)
+			}
+		} else if t.setupInput() == nil && m.openTitle(t).text == "" {
 			missing[id] = t.id
 		}
 	}
 	for _, t := range m.summaries {
+		// Fresh pages already applied renames. Cached pages only fill gaps.
 		if !m.needsSummaryTitle(t) {
 			continue
 		}
-		if name := known[t.logicalID]; name != "" {
-			t.summary.Title = name
-			t.pendingTitle = nil
+		if row := known[t.logicalID]; row != nil {
+			m.applyHistoryTitle(t, row)
 		} else if t.pendingTitle != nil {
 			missing[t.logicalID] = t.id
 		}
@@ -401,16 +480,17 @@ func (m *Model) acceptTabTitles(r request, list proto.SessionsListResult) {
 		}
 		return
 	}
-	m.updateSideChoices(func() { m.updateTitles(m.summaries, r.titleTabs, list) })
-	for _, row := range list.Sessions {
-		id, ok := r.titleTabs[row.LogicalID]
-		if !ok || m.hidden[row.LogicalID] {
-			continue
-		}
-		if t := m.byID(id); t != nil && t.logicalID == row.LogicalID && !t.meta().Hidden {
-			if text := summaryText(row); text != "" {
-				t.listTitle = text
+	m.updateSideChoices(func() {
+		m.updateTitles(m.summaries, r.titleTabs, list)
+		for i := range list.Sessions {
+			row := &list.Sessions[i]
+			id, ok := r.titleTabs[row.LogicalID]
+			if !ok {
+				continue
+			}
+			if t := m.byID(id); t != nil && t.logicalID == row.LogicalID {
+				m.applyHistoryTitle(t, row)
 			}
 		}
-	}
+	})
 }

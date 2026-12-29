@@ -229,7 +229,7 @@ func TestReviewSameIDReplacementList(t *testing.T) {
 
 	require.That(t, replaced.Session == "" && replaced.Status == "",
 		"same-ID replacement inherited old running handle", replaced)
-	require.That(t, replaced.Name == "" && replaced.FirstMessage != snap.Meta.Title,
+	require.That(t, replaced.IndexName == "" && replaced.NativeName == "" && replaced.FirstMessage != snap.Meta.Title,
 		"same-ID replacement inherited old title/firstMessage", replaced, snap.Meta.Title)
 
 	// Renaming the old live session must also never bleed onto the replacement row.
@@ -244,8 +244,8 @@ func TestReviewSameIDReplacementList(t *testing.T) {
 			newRow = row
 		}
 	}
-	require.That(t, oldRow.LogicalID == i.LogicalID && oldRow.Session == opened.Session.Session && oldRow.Name == "Old Running Alias", oldRow)
-	require.That(t, newRow.LogicalID == replaced.LogicalID && newRow.Session == "" && newRow.Status == "" && newRow.Name == "",
+	require.That(t, oldRow.LogicalID == i.LogicalID && oldRow.Session == opened.Session.Session && oldRow.IndexName == "Old Running Alias", oldRow)
+	require.That(t, newRow.LogicalID == replaced.LogicalID && newRow.Session == "" && newRow.Status == "" && newRow.IndexName == "" && newRow.NativeName == "",
 		"replacement row inherited live handle or alias from old session", newRow)
 
 	// Opening the replacement while the old handle is live still refuses cleanly

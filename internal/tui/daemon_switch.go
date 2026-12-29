@@ -112,7 +112,8 @@ func (m *Model) parkScope() *daemonScope {
 	}
 	for _, t := range m.listedTabs() {
 		id := m.cardBackend(t)
-		s.cards[t] = parkedCard{title: m.tabName(t), status: m.cardStatus(t), backend: id, backendLabel: m.cardBackendLabel(t, id), started: t.runStarted()}
+		t.listTitle = m.openTitle(t).or(t.listTitle)
+		s.cards[t] = parkedCard{status: m.cardStatus(t), backend: id, backendLabel: m.cardBackendLabel(t, id), started: t.runStarted()}
 	}
 	return s
 }

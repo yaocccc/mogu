@@ -13,15 +13,14 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// routeDisplay owns streaming display buffers, cached advisory presentation
-// verdicts and the local display-alias flag for one session actor.
+// routeDisplay owns streaming display buffers and cached advisory
+// presentation verdicts for one session actor.
 type routeDisplay struct {
 	stream       routeStream
 	users        turnUsers
 	earlyUsage   *driver.Event // request update that preceded StartRequest's return
 	live         routeLive
 	presentation presentationCache
-	aliased      bool
 }
 
 type streamTerminal uint8

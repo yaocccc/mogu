@@ -19,7 +19,7 @@ func TestControllerPiDisplayACK(t *testing.T) {
 			// Name updates cross the same event FIFO but do not require a turn ACK.
 			noDraft := func(marker string) {
 				t.Helper()
-				s := observer.until(h, 2*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == marker })
+				s := observer.until(h, 2*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == marker })
 				for _, item := range s.Items {
 					require.That(t, item.Role != "assistant", marker, item.Text)
 				}

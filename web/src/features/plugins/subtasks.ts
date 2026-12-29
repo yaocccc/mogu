@@ -1,8 +1,8 @@
 import { computed, watch, watchEffect, type Ref } from 'vue'
-import { knownSummaryTitle, oneLine } from '@/lib/format'
+import { pickTitle } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { SessionSummary } from '@/protocol/types'
-import { liveTitle, workStatus } from '@/stores/active'
+import { workStatus } from '@/stores/active'
 import { daemon } from '@/stores/daemon'
 import { activeTab } from '@/stores/sessions'
 import { useSessionPages } from '../sidebar/list'
@@ -44,7 +44,7 @@ export function useSubtasks(enabled: Ref<boolean>) {
     for (const [key, s] of live) if (!rows.has(key)) rows.set(key, s)
     return [...rows].map(([logicalId, row]) => {
       const s = live.get(logicalId)
-      const title = knownSummaryTitle(row) || oneLine(liveTitle(s)) || t('Untitled subtask', '未命名子任务')
+      const title = pickTitle(s, row)?.title || t('Untitled subtask', '未命名子任务')
       return { logicalId, delegatedBy: id, title, ...status(workStatus(s) ?? row.status, row.lastDispatch) }
     })
   })

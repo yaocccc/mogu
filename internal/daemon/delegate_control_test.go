@@ -534,7 +534,7 @@ func TestDelegateBeforeParentACK(t *testing.T) {
 			parent := e.newEdgeSession(e.pi, "parent")
 			const first = "/controller-before-ack"
 			id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: parent.Session, RouteID: e.pi, OperationID: "initial", Text: first})
-			e.w.until(parent.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
+			e.w.until(parent.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "draft sent" })
 			ref := e.piControlRef(t)
 			pid, _ := e.piCalls(t)
 			owner := delegateControl{e, parent.Session, piMCP(t, e.fixture, pid).connect(t)}

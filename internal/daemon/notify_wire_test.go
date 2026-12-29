@@ -619,7 +619,7 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			} {
 				require.NoError(t, fk.Emit(raw, ev))
 			}
-			observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "barrier" })
+			observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "barrier" })
 
 			close(gate)
 			var op1 proto.OperationStatus

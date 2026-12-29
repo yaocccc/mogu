@@ -113,8 +113,8 @@ func (m *Model) View() tea.View {
 		return finish(nil)
 	}
 	title := "Mogu"
-	if t := m.cur; t.meta().Title != "" {
-		title += " · " + line(t.meta().Title)
+	if name := liveTitle(m.cur.meta().SessionInfo); name != "" {
+		title += " · " + name
 	}
 	v.WindowTitle = title
 	m.lay = layout{timersKnown: true}

@@ -673,13 +673,16 @@ func running(p proto.Phase) bool {
 
 // update keeps sessions.live equal to the running handles. It broadcasts only
 // when the list changes, so opening or browsing history is silent.
-func (s *Server) update(h *handle, i proto.SessionInfo) {
+func (s *Server) update(h *handle, i proto.SessionInfo, firstMessage string) {
+	// Search the same preview whether the history is open or cold. The
+	// display title may be a name or a shorter message with an ellipsis.
+	preview := driver.DisplayTitle("", firstMessage).FirstMessage
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.handles[h.id] != h {
 		return
 	}
-	h.listed = i
+	h.listed, h.listedFirstMessage = i, preview
 	j := slices.IndexFunc(s.live, func(l proto.SessionInfo) bool { return l.Session == h.id })
 	switch {
 	case !running(i.Phase):

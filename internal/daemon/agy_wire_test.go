@@ -133,7 +133,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 		}
 		return false
 	})
-	require.That(t, snap.Meta.Name == "Streamed Title", snap.Meta)
+	require.That(t, snap.Meta.NativeName == "Streamed Title", snap.Meta)
 
 	// 4. Tool call turn + SQLite tool item projection (must also preserve Turn 2 user message).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
@@ -526,7 +526,7 @@ func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 		c2.events = nil
 		page = callResult[proto.SessionsListResult](c2, proto.MethodSessionsList, query)
 	}
-	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].Session == "" && page.Sessions[0].Name == "" && page.Sessions[0].FirstMessage == first.Text, page)
+	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].Session == "" && page.Sessions[0].NativeName == "" && page.Sessions[0].FirstMessage == first.Text, page)
 	_, err := os.Stat(trace)
 	require.That(t, os.IsNotExist(err), "title hydration launched a writer", err)
 
@@ -535,7 +535,7 @@ func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {
 	for _, s := range list.Sessions {
 		if s.LogicalID == logicalID {
 			found = true
-			require.That(t, s.Source == "agy" && s.Session == "" && s.Name == "" && s.FirstMessage == page.Sessions[0].FirstMessage, s)
+			require.That(t, s.Source == "agy" && s.Session == "" && s.NativeName == "" && s.FirstMessage == page.Sessions[0].FirstMessage, s)
 		}
 	}
 	require.That(t, found, list.Sessions)

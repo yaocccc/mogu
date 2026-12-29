@@ -243,7 +243,7 @@ func (m *Model) resetView(t *tab) {
 	m.resetBinding(t)
 	t.deferred, t.Viewport = nil, Viewport{follow: true}
 	t.hasHistoryMarkers = false
-	t.listTitle = ""
+	t.listTitle = titleSource{}
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
 	m.syncOwner(t)
 	t.dirty = true
@@ -389,7 +389,7 @@ func associatedWorktree(project, cwd, delegatedBy string) string {
 func (t *tab) target() target {
 	meta := t.meta()
 	return target{
-		session: t.session, logicalID: t.logicalID, file: cmp.Or(meta.File, t.file), title: meta.Title,
+		session: t.session, logicalID: t.logicalID, file: cmp.Or(meta.File, t.file), title: liveTitle(meta.SessionInfo),
 		archived: t.activeHidden, nativeDelete: meta.NativeDelete, deleteAll: meta.DeleteAll,
 		worktree: associatedWorktree(meta.ProjectCwd, meta.Cwd, meta.DelegatedBy),
 	}
@@ -516,7 +516,8 @@ func (m *Model) askRename(tg target) tea.Cmd {
 	}
 	name := tg.title
 	if t := m.byHandle(tg.session); t != nil {
-		name = t.meta().Name
+		meta := t.meta()
+		name = cmp.Or(meta.IndexName, meta.NativeName)
 	}
 	m.prompt("", m.tr("Rename session", "重命名会话"), "", render.Clean(name), func(m *Model, text string) tea.Cmd {
 		return m.rename(tg, text)

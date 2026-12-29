@@ -14,7 +14,7 @@ func recentPage(start int, next string) proto.SessionsListResult {
 	list := proto.SessionsListResult{Total: 60, Next: next}
 	for i := start; i < start+20; i++ {
 		id := "listed-" + itoa(i)
-		list.Sessions = append(list.Sessions, proto.SessionSummary{LogicalID: id, Name: id, Modified: int64(100 - i)})
+		list.Sessions = append(list.Sessions, proto.SessionSummary{LogicalID: id, Title: id, Modified: int64(100 - i)})
 	}
 	return list
 }
@@ -108,7 +108,7 @@ func TestRecentButtons(t *testing.T) {
 	m.setLanguage("en")
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, ""), nil))
 	first := recentPage(0, "second")
-	first.Sessions[5].Name = "Sixth title"
+	first.Sessions[5].Title = "Sixth title"
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	m.mergeRecent(nil, request{}, first)
 	_, l := sideLayout(m)
@@ -160,7 +160,7 @@ func TestRecentSilentRefreshAfterDeletion(t *testing.T) {
 	m, _ := wideFixture(t)
 	first := recentPage(0, "next")
 	for i := range first.Sessions {
-		first.Sessions[i].Name = "Row " + itoa(i)
+		first.Sessions[i].Title = "Row " + itoa(i)
 	}
 	m.mergeRecent(nil, request{}, first)
 	m.recentPages.busy = true
@@ -173,7 +173,7 @@ func TestRecentSilentRefreshAfterDeletion(t *testing.T) {
 	page := recentPage(1, "changed")
 	page.TitlesPending = true
 	for i := range page.Sessions {
-		page.Sessions[i].Name = ""
+		page.Sessions[i].Title = ""
 	}
 	page.Sessions[0].Session = "fresh"
 	m.mergeRecent(nil, request{}, page)
@@ -181,7 +181,7 @@ func TestRecentSilentRefreshAfterDeletion(t *testing.T) {
 	mustNotContain(t, m, "Row 0", "加载标题中", "加载中", "未命名会话")
 	require.That(t, m.recent[0].Session == "fresh" && m.moreRecent() == nil, m.recent[0])
 	m.mergeRecent(nil, request{}, recentPage(1, "changed"))
-	require.That(t, m.recentPages.waitingStart() == -1 && m.recent[19].Name == "listed-20")
+	require.That(t, m.recentPages.waitingStart() == -1 && m.recent[19].Title == "listed-20")
 }
 
 func TestRecentFinalPageWaitingForTitles(t *testing.T) {
@@ -212,7 +212,7 @@ func TestSidebarRecentScroll(t *testing.T) {
 				l := recentPage(20, "third")
 				l.TitlesPending = pending
 				if !pending {
-					l.Sessions[0].Name = "loaded title"
+					l.Sessions[0].Title = "loaded title"
 				}
 				return l, nil
 			case "third":
@@ -256,7 +256,7 @@ func TestSidebarRecentScroll(t *testing.T) {
 	drain(t, m, m.update(historyTick(t, m)))
 	cursors := wantRefresh(t, d, second)
 	require.That(t, cursors[0] == "", "continuation before first page", cursors)
-	require.That(t, len(m.recent) == 40 && m.recent[20].Name == "loaded title" && m.side.historyOffset == 19, m.side.historyOffset)
+	require.That(t, len(m.recent) == 40 && m.recent[20].Title == "loaded title" && m.side.historyOffset == 19, m.side.historyOffset)
 
 	m.sideFocus, m.choice = true, sessionChoice(m, 0)+37
 	drain(t, m, m.sidebarKey("down"))
@@ -292,9 +292,9 @@ func TestRecentShortRefresh(t *testing.T) {
 	short := recentPage(0, "")
 	short.Sessions = short.Sessions[:1]
 	m.mergeRecent(nil, request{}, short)
-	require.That(t, len(m.recentPages.pages) == 1 && len(m.recent) == 1 && m.recent[0].Name == "listed-0", "short refresh")
-	if pages[1].cursor != "" || rows[1].Name != "" || rows[20].LogicalID != "" {
-		t.Fatalf("discarded cursor %q, row name %q, later ID %q", pages[1].cursor, rows[1].Name, rows[20].LogicalID)
+	require.That(t, len(m.recentPages.pages) == 1 && len(m.recent) == 1 && m.recent[0].Title == "listed-0", "short refresh")
+	if pages[1].cursor != "" || rows[1].Title != "" || rows[20].LogicalID != "" {
+		t.Fatalf("discarded cursor %q, row title %q, later ID %q", pages[1].cursor, rows[1].Title, rows[20].LogicalID)
 	}
 }
 
@@ -332,7 +332,7 @@ func TestSidebarSendRefreshesHistory(t *testing.T) {
 	m, d := wideFixture(t)
 	live := proto.SessionInfo{LogicalID: "outside", Session: "h", LastUserAt: 1, Status: proto.StatusIdle}
 	m.acceptLive([]proto.SessionInfo{live})
-	m.recent = []proto.SessionSummary{{LogicalID: "first", Name: "First", LastUserAt: 2}}
+	m.recent = []proto.SessionSummary{{LogicalID: "first", Title: "First", LastUserAt: 2}}
 	live.Modified = 100
 	require.That(t, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{live}}) == nil, "reply requested new history")
 	// A peer sent a message to an existing writer outside the preview.
@@ -340,7 +340,7 @@ func TestSidebarSendRefreshesHistory(t *testing.T) {
 	tick := debounced[delayedHistory](t, func() tea.Cmd {
 		return event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{live}})
 	})
-	answerActive(d, proto.SessionSummary{LogicalID: "outside", Name: "Outside", LastUserAt: 3}, m.recent[0])
+	answerActive(d, proto.SessionSummary{LogicalID: "outside", Title: "Outside", LastUserAt: 3}, m.recent[0])
 	drain(t, m, m.update(tick))
 	wantRefresh(t, d)
 	require.That(t, slices.Equal(activeIDs(m), []string{"outside", "first"}), activeIDs(m))

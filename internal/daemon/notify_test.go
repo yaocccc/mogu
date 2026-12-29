@@ -20,7 +20,7 @@ func TestNativePiNotices(t *testing.T) {
 		require.NoError(t, err)
 		before := len(p.w.events)
 		p.emit(string(raw), `{"type":"fixture_marker","name":"`+marker+`"}`)
-		p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == marker })
+		p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == marker })
 		var fields map[string]json.RawMessage
 		for _, f := range p.w.events[before:] {
 			if f.Event == proto.EventSessionNotify {

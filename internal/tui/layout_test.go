@@ -26,7 +26,7 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	}
 	checkSizes() // no session at all
 	focusLive(t, m, d, "a")
-	m.recent = []proto.SessionSummary{{File: "/s/x.jsonl", Name: "一个很长很长很长很长很长的会话标题，带有中文和 emoji 🚀", Modified: time.Now().UnixMilli()}}
+	m.recent = []proto.SessionSummary{{File: "/s/x.jsonl", Title: "一个很长很长很长很长很长的会话标题，带有中文和 emoji 🚀", Modified: time.Now().UnixMilli()}}
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Statuses = map[string]string{"ext": "ACTIVE\x1b[31m red"}
 		meta.Widgets = []proto.Widget{{Key: "w", Lines: []string{"Widget content", "two", "three", "four"}}}

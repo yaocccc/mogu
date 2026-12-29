@@ -30,7 +30,7 @@ func TestSideEntriesOrder(t *testing.T) {
 		return rows
 	}
 	check("a", "b", "c")
-	m.running = append(m.running, proto.SessionInfo{LogicalID: "c", Session: "live", Modified: 4, Name: "Updated"})
+	m.running = append(m.running, proto.SessionInfo{LogicalID: "c", Session: "live", Modified: 4, Title: "Updated"})
 	rows := check("a", "b", "c")
 	require.That(t, rows[2].name == "Updated" && rows[2].sum.Modified == 4 && m.recent[2].Modified == 1, rows[2])
 	m.running = m.running[:1]
@@ -228,7 +228,8 @@ func TestActiveHostNames(t *testing.T) {
 	require.Thatf(t, names[other.key] == "Mine (10.0.0.2:8765)" && names[m.daemonKey()] != names[other.key], "duplicates not told apart: %v", names)
 	remote := m.allocTab("/other")
 	remote.session = "other"
-	other.cards = map[*tab]parkedCard{remote: {title: "other"}}
+	remote.snapshot.Meta.Title = "other"
+	other.cards = map[*tab]parkedCard{remote: {}}
 	m.parked[other.key] = other
 	m.tabs = m.tabs[:1] // only the unlisted startup draft on this machine
 	rows = sessionLines(m)

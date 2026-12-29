@@ -26,16 +26,16 @@ it('renders project history and unpublished activity by recorded ownership witho
   const w = mount((await import('./Sidebar.vue')).default)
   await vi.advanceTimersByTimeAsync(200)
   expect(env.pending(Methods.SessionsList)?.params).toEqual(plain)
-  const live = { cwd, projectCwd: '/p', status: 'working', phase: 'live', file: '', nativeId: '', modified: 1 }
+  const live = { cwd, projectCwd: '/p', status: 'working', phase: 'live', file: '', nativeId: '', indexName: '', nativeName: '', title: '', modified: 1 }
   env.sock().event(Events.SessionsLive, { sessions: [
-    { ...live, session: 'a', name: 'Unpublished' },
-    { ...live, session: 'b', name: 'Later page', logicalId: 'busy', availability: 'available' },
-    { ...live, session: 'c', name: 'Nested', projectCwd: '/other' },
-    { ...live, session: 'd', name: 'Hidden', hidden: true },
+    { ...live, session: 'a', indexName: 'Unpublished', title: 'Unpublished' },
+    { ...live, session: 'b', indexName: 'Later page', title: 'Later page', logicalId: 'busy', availability: 'available' },
+    { ...live, session: 'c', indexName: 'Nested', title: 'Nested', projectCwd: '/other' },
+    { ...live, session: 'd', indexName: 'Hidden', title: 'Hidden', hidden: true },
   ] })
-  const saved = { cwd, projectCwd: '/p', modified: 1, file: '', nativeId: '', name: 'Saved', logicalId: 'linked-id' }
+  const saved = { cwd, projectCwd: '/p', modified: 1, file: '', nativeId: '', indexName: 'Saved', nativeName: '', title: 'Saved', logicalId: 'linked-id' }
   await env.reply(Methods.SessionsList, {
-    sessions: [{ ...saved, cwd: '/p', name: 'Root', logicalId: 'project-id' }, saved], next: 'more',
+    sessions: [{ ...saved, cwd: '/p', indexName: 'Root', title: 'Root', logicalId: 'project-id' }, saved], next: 'more',
   })
   const entries = w.findAll('.mg-sidebar-entry')
   expect(entries.map(e => e.get('[data-testid$="-title"]').text())).toEqual(['Unpublished', 'Later page', 'Nested', 'Root', 'Saved'])
@@ -50,7 +50,7 @@ it('retains the workspace cursor on refresh and accepts pages across draft targe
   const w = mount((await import('./Sidebar.vue')).default)
   await vi.advanceTimersByTimeAsync(200)
   expect(env.pending(Methods.SessionsList)?.params).toEqual(plain)
-  const row = { ...linked, logicalId: 'a', file: '', name: 'Old', modified: 1 }
+  const row = { ...linked, logicalId: 'a', file: '', indexName: 'Old', nativeName: '', title: 'Old', modified: 1 }
   await env.reply(Methods.SessionsList, { sessions: [row], next: 'second' })
   env.sock().event(Events.SessionsChanged, {})
   await vi.advanceTimersByTimeAsync(200)
@@ -61,14 +61,14 @@ it('retains the workspace cursor on refresh and accepts pages across draft targe
   env.workspace.selectProject({ name: 'Next', cwd: '/next' })
   await vi.advanceTimersByTimeAsync(200)
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...plain, cursor: 'second' })
-  await env.reply(Methods.SessionsList, { sessions: [{ ...row, cwd: '/next', projectCwd: '/next', logicalId: 'b', name: 'Next page' }] })
+  await env.reply(Methods.SessionsList, { sessions: [{ ...row, cwd: '/next', projectCwd: '/next', logicalId: 'b', indexName: 'Next page', title: 'Next page' }] })
   expect(w.findAll('[data-testid="history-title"]').map(el => el.text())).toEqual(['Old', 'Next page'])
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   expect(env.sock().methods()).not.toContain(Methods.WorktreesList)
 })
 
-function saved(name: string, cwd: string, projectCwd?: string) {
-  return { name, logicalId: 'id-' + name, cwd, projectCwd, modified: 1, file: '', nativeId: '' }
+function saved(title: string, cwd: string, projectCwd?: string) {
+  return { indexName: title, nativeName: '', title, logicalId: 'id-' + title, cwd, projectCwd, modified: 1, file: '', nativeId: '' }
 }
 
 it('remembers only open project groups and drops removed projects on the next toggle', async () => {
@@ -132,7 +132,7 @@ it('previews and pages each project independently even when absent from global p
   expect(requests().slice(1)).toHaveLength(2)
   expect(requests()).toEqual(expect.arrayContaining([scope('/p'), scope('/q')]))
   await more('Q')
-  expect(titles('Q').sort()).toEqual(q.map(row => row.name))
+  expect(titles('Q').sort()).toEqual(q.map(row => row.title))
   expect(titles('P')).toHaveLength(5)
   expect(requests()).toHaveLength(3)
   await more('Q')
@@ -212,9 +212,9 @@ it('shows linked activity while titles are pending', async () => {
   const env = await boot()
   const w = mount((await import('./Sidebar.vue')).default)
   await vi.advanceTimersByTimeAsync(200)
-  const running = { ...linked, logicalId: 'run', file: '', nativeId: '', availability: 'available', modified: 1 }
+  const running = { ...linked, logicalId: 'run', file: '', nativeId: '', indexName: '', nativeName: '', title: '', availability: 'available', modified: 1 }
   env.sock().event(Events.SessionsLive, { sessions: [
-    { ...running, session: 'a', status: 'working', phase: 'live', name: 'In progress' },
+    { ...running, session: 'a', status: 'working', phase: 'live', indexName: 'In progress', title: 'In progress' },
   ] })
   await env.reply(Methods.SessionsList, { titlesPending: true, sessions: [running] })
   expect(w.get('[data-testid="active-title"]').text()).toBe('In progress')
@@ -231,23 +231,24 @@ it('refreshes an idle parked title from the workspace, not a guest with the same
   env.workspace.pinWorkspace(connection.url, false)
   connection.url = 'ws://guest/ws'
   const row = saved('Old', '/p')
+  const native = { ...saved('Latest', '/p'), indexName: '', nativeName: 'Latest' }
   const host = { url: connection.url, status: 'online' as const, working: 0, waiting: 0 }
   activeHosts.set(chatId(), host)
   const list = { info: daemon.info!, projects: [project], viewed: 'logical:' + row.logicalId,
-    rows: [{ ...row, title: 'Old', session: '', unread: false }] }
+    rows: [{ ...row, title: 'Old', session: '', unread: false }, { ...native, session: '', unread: true }] }
   activeHosts.set(daemons.current, { ...host, list })
-  activeHosts.set('other', { ...host, list: { ...list, rows: [{ ...list.rows[0], title: 'Other' }] } })
+  activeHosts.set('other', { ...host, list: { ...list, rows: [{ ...list.rows[0], indexName: 'Other', title: 'Other' }] } })
   const pinned = env.workspace.pinned.value!
-  const background = vi.fn().mockResolvedValue({ sessions: [row] })
+  const background = vi.fn().mockResolvedValue({ sessions: [row, { ...native, nativeName: 'Stale', title: 'Stale' }] })
   pinned.call = background
   const w = mount((await import('./Sidebar.vue')).default)
   const titles = () => w.findAll('[data-testid="active-title"]').map(title => title.text())
   await vi.advanceTimersByTimeAsync(200)
-  expect(titles()).toEqual(['Old', 'Other'])
-  background.mockResolvedValue({ sessions: [{ ...row, name: 'Renamed' }] })
+  expect(titles()).toEqual(['Old', 'Latest', 'Other'])
+  background.mockResolvedValue({ sessions: [{ ...row, indexName: 'Renamed', title: 'Renamed' }] })
   pinned.historyVersion++
   await vi.advanceTimersByTimeAsync(200)
-  expect(titles()).toEqual(['Renamed', 'Other'])
+  expect(titles()).toEqual(['Renamed', 'Latest', 'Other'])
 })
 
 it('keeps a remote group expanded when its daemon becomes the workspace, without remote actions', async () => {

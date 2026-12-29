@@ -96,7 +96,7 @@ describe('guarded session stop', () => {
     }
   })
   it('restores a stopped draft to the originating tab in the background without stealing focus', async () => {
-    const { store, tab, reply, ui } = await routeSetup({ bindingEpoch: 2, name: 'Source Chat', pendingOperations: [running] })
+    const { store, tab, reply, ui } = await routeSetup({ bindingEpoch: 2, indexName: 'Source Chat', title: 'Source Chat', pendingOperations: [running] })
     const done = store.abort(tab.id)
     const other = store.newDraft()
     store.setDraft(other.id, 'other draft')

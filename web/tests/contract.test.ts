@@ -51,10 +51,21 @@ describe('wire contract with the Go definitions', () => {
     expect(Object.values(wire.Events)).not.toContain('dashboard.changed')
   })
 
-  it('requires the preview receipt for grouped deletion in RPC v14', () => {
-    expect(wire.PROTOCOL_VERSION).toBe(14)
+  it('requires the preview receipt for grouped deletion', () => {
     expectTypeOf<wire.SessionsDeleteParams['deleteSubagents']>().toEqualTypeOf<string | undefined>()
     expectTypeOf<Extract<keyof wire.SessionsDeleteParams, 'keepSubagents'>>().toEqualTypeOf<never>()
+  })
+
+  it('exposes indexName, nativeName and title without name on SessionInfo and SessionSummary in RPC v15', () => {
+    expect(wire.PROTOCOL_VERSION).toBe(15)
+    type Naming = { indexName: string; nativeName: string; title: string }
+    expectTypeOf<Pick<wire.SessionInfo, keyof Naming>>().toEqualTypeOf<Naming>()
+    expectTypeOf<Pick<wire.SessionMeta, keyof Naming>>().toEqualTypeOf<Naming>()
+    expectTypeOf<Pick<wire.SessionSummary, keyof Naming>>().toEqualTypeOf<Naming>()
+    expectTypeOf<Extract<keyof wire.SessionInfo | keyof wire.SessionMeta | keyof wire.SessionSummary, 'name'>>().toEqualTypeOf<never>()
+    expectTypeOf<wire.SessionSummary['firstMessage']>().toEqualTypeOf<string | undefined>()
+    expectTypeOf<wire.SessionsRenameParams['name']>().toEqualTypeOf<string>()
+    expectTypeOf<wire.SessionForked['name']>().toEqualTypeOf<string>()
   })
 
   it('excludes daemon input queues', () => {

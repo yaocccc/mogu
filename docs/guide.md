@@ -57,7 +57,7 @@ For backend setup, CLI flags, pairing, remote access, state security, backups, a
 - **Footer.** The gear (`󰒓`) on the left opens `/setting`. Quota appears to the right when available.
 - **Quota.** Enable [plan quota](configuration.md#plan-usage-and-accounts) to see up to 8 weekly balances in the sidebar footer. Icons identify the quota source, not the session backend. `backends[].short` replaces the terminal symbol only. Hover or tap on mobile to see reset times and details. The TUI warns at ≤25% remaining and marks ≤10% as critical. Web details warn below 15% and mark exhausted balances in red.
 
-**Session names.** Renaming a session sets a Mogu alias, even during a run. It does not change the name in the native client. Except for [subagents](#subagents), a [native rename event](protocol.md#renaming-deleting-and-hiding-sessions) from the bound writer replaces the alias; reconnecting does not pick up offline renames.
+**Session names.** Sessions show the [Mogu alias](protocol.md#renaming-deleting-and-hiding-sessions) first, then the native name. If neither exists, Mogu uses the first visible user message with text, collapsing whitespace and limiting the title to 100 characters including the ellipsis. Without a message to show, the client displays “Untitled session”. You can rename a session even during a run. The alias is stored only in the Mogu index. It does not change the native name, and native renames never override it.
 
 If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 

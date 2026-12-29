@@ -56,7 +56,7 @@ describe('session Summary', () => {
     expect(pending(Methods.SessionsList)).toBeUndefined()
     await toggle()
     expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', indexed: true, limit: 200 })
-    const child = { logicalId: 'child', delegatedBy: 'parent', name: 'Review changes', cwd: '/p', lastDispatch: 'completed' }
+    const child = { logicalId: 'child', delegatedBy: 'parent', indexName: 'Review changes', nativeName: '', title: 'Review changes', cwd: '/p', lastDispatch: 'completed' }
     await reply(Methods.SessionsList, { sessions: [child] })
     expect(count()).toBe(0)
     expect(panel()?.textContent).toContain('Subtasks1')
@@ -65,7 +65,7 @@ describe('session Summary', () => {
     expect(pending(Methods.SessionSubscribe)).toBeUndefined()
     folds()[0].click()
     await nextTick()
-    expect(panel()?.textContent).not.toContain(child.name)
+    expect(panel()?.textContent).not.toContain(child.title)
     folds()[0].click()
     await nextTick()
     tab.draft = 'keep my draft'
@@ -79,7 +79,7 @@ describe('session Summary', () => {
     await w.get('[data-testid="back-to-parent"]').trigger('click')
     expect(pending(Methods.SessionsList)?.params).toMatchObject({ delegatedBy: 'parent' })
     await reply(Methods.SessionsList, { sessions: [child] })
-    expect(panel()?.textContent).toContain(child.name)
+    expect(panel()?.textContent).toContain(child.title)
     expect(sessions.activeTab.value).toBe(tab)
     expect(tab.draft).toBe('keep my draft')
     expect(sessions.sessionViewport(tab).scrollTop).toBe(125)
@@ -87,8 +87,8 @@ describe('session Summary', () => {
 
   it('combines plugins with direct paginated children, using live status but not idle as success', async () => {
     const { socket, toggle, pending, reply, count } = await setup()
-    const child = (logicalId: string, name: string, lastDispatch?: string) =>
-      ({ logicalId, name, lastDispatch, delegatedBy: 'parent', cwd: '/checkout', source: 'model-id' })
+    const child = (logicalId: string, title: string, lastDispatch?: string) =>
+      ({ logicalId, indexName: title, nativeName: '', title, lastDispatch, delegatedBy: 'parent', cwd: '/checkout', source: 'model-id' })
     const running = child('a', 'Build', 'completed')
     const waiting = child('b', 'Review', 'failed')
     const idle = child('c', 'Tests')
@@ -124,14 +124,14 @@ describe('session Summary', () => {
 
   it('hides empty groups, coalesces terminal updates and rediscovers children after reconnect', async () => {
     const { socket, sock, connection, toggle, reply, w, pending } = await setup(null)
-    const parent = { logicalId: 'parent', name: 'Main' }
+    const parent = { logicalId: 'parent', indexName: 'Main', nativeName: '', title: 'Main' }
     socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', parent) })
     await flush()
     await toggle()
     await reply(Methods.SessionsList, { sessions: [] })
     expect(panel()?.textContent).toContain('No summary for this session')
     expect(panel()!.querySelector('section')).toBeNull()
-    const child = { logicalId: 'task', delegatedBy: 'parent', name: 'Test' }
+    const child = { logicalId: 'task', delegatedBy: 'parent', indexName: 'Test', nativeName: '', title: 'Test' }
     socket.event(Events.SessionsLive, { sessions: [{ ...child, session: 'ht', status: 'working' }] })
     await flush()
     expect(panel()?.textContent).toContain('Running')

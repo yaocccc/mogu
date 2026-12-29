@@ -41,7 +41,7 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 	m, d, current := boundFixture(t)
 	m.resize.sidebar = minSidebar
 	m.setLanguage(i18n.English)
-	m.recent = []proto.SessionSummary{{LogicalID: "other", Name: "Old talk", File: "/old.jsonl", Modified: 1}}
+	m.recent = []proto.SessionSummary{{LogicalID: "other", Title: "Old talk", File: "/old.jsonl", Modified: 1}}
 	m.update(tea.MouseMotionMsg{X: 5, Y: historyY(m, "other")})
 	box, ok := m.sidebarTooltipBox()
 	a, del := box.actions()
@@ -66,7 +66,7 @@ func TestRecentTooltipActionsStayAligned(t *testing.T) {
 		m, d, _ := boundFixture(t)
 		m.setLanguage(lang)
 		title := strings.Repeat("长标题", 10)
-		m.recent = []proto.SessionSummary{{LogicalID: "other", File: "/old.jsonl", Name: title}}
+		m.recent = []proto.SessionSummary{{LogicalID: "other", File: "/old.jsonl", Title: title}}
 		move(m, 5, historyY(m, "other"))
 		box, ok := m.sidebarTooltipBox()
 		a, del := box.actions()
@@ -183,7 +183,7 @@ func TestArchivedPickerActions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
 			current := m.cur
-			row := proto.SessionSummary{LogicalID: "a", Name: "target", File: tc.file, DeleteAll: tc.hint}
+			row := proto.SessionSummary{LogicalID: "a", Title: "target", File: tc.file, DeleteAll: tc.hint}
 			d.on(proto.MethodSessionsList, archivedRow(row))
 			d.on(proto.MethodSessionsDelete, fixedReply(nil, tc.refusal))
 			drain(t, m, m.resumeScope(true, true))
@@ -306,7 +306,7 @@ func TestResumeFixedGeometry(t *testing.T) {
 	}
 	many := make([]proto.SessionSummary, 30)
 	for i := range many {
-		many[i] = proto.SessionSummary{LogicalID: fmt.Sprint("s", i), Name: fmt.Sprint("Session ", i)}
+		many[i] = proto.SessionSummary{LogicalID: fmt.Sprint("s", i), Title: fmt.Sprint("Session ", i)}
 	}
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: len(many), Sessions: many}, nil))
 	drain(t, m, m.refreshResume())

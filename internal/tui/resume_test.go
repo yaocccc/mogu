@@ -16,11 +16,11 @@ import (
 
 func TestResumeRetainedChild(t *testing.T) {
 	m, d := modelFixture(t)
-	child := proto.SessionSummary{LogicalID: "kept", DelegatedBy: "deleted", Name: "Retained review", Cwd: m.opts.Cwd}
+	child := proto.SessionSummary{LogicalID: "kept", DelegatedBy: "deleted", Title: "Retained review", Cwd: m.opts.Cwd}
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{child}, Total: 1}, nil))
 	drain(t, m, m.openResume(true))
 	wantPages(t, d, proto.SessionsListParams{})
-	mustContain(t, m, child.Name)
+	mustContain(t, m, child.Title)
 	press(t, m, key(tea.KeyEnter))
 	got := nextParams[proto.SessionOpenParams](t, d, proto.MethodSessionOpen)
 	sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionSubscribe)
@@ -46,15 +46,15 @@ func TestResumeBackendScopes(t *testing.T) {
 				Sessions:  []proto.SessionSummary{{Source: "mixed"}, {Source: "old"}, {Source: ""}},
 			}, nil
 		case q.Hidden:
-			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "archived", Name: "find hidden"}}}, nil
+			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "archived", Title: "find hidden"}}}, nil
 		case q.Source == "":
 			return proto.SessionsListResult{Total: 2, Next: "more", Sessions: []proto.SessionSummary{
-				{LogicalID: "else", Source: "all", Name: "find wrong"},
+				{LogicalID: "else", Source: "all", Title: "find wrong"},
 			}}, nil
 		default:
 			return proto.SessionsListResult{Total: 2, Sessions: []proto.SessionSummary{
-				{LogicalID: "right", Source: "archived", Name: "find right", Cwd: "/elsewhere"},
-				{LogicalID: "unknown", Source: "mixed", Name: "find mixed"},
+				{LogicalID: "right", Source: "archived", Title: "find right", Cwd: "/elsewhere"},
+				{LogicalID: "unknown", Source: "mixed", Title: "find mixed"},
 			}}, nil
 		}
 	})
@@ -122,7 +122,7 @@ func TestResumeBackendPagingStops(t *testing.T) {
 	mustContain(t, m, m.tr("Scroll down", "向下滚动"))
 	mustNotContain(t, m, "^L", "Ctrl+")
 	mustNotContain(t, m, "没有历史会话")
-	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "solo", Name: "found"}}}, nil))
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "solo", Title: "found"}}}, nil))
 	press(t, m, key(tea.KeyDown))
 	require.That(t, len(p.options) == 1 && p.options[0].label == "found", p.options)
 
@@ -132,7 +132,7 @@ func TestResumeBackendPagingStops(t *testing.T) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		result := proto.SessionsListResult{Next: "same"}
 		if q.Cursor != "" {
-			result.Sessions = []proto.SessionSummary{{Source: "solo", Name: "once"}}
+			result.Sessions = []proto.SessionSummary{{Source: "solo", Title: "once"}}
 		}
 		return result, nil
 	})
@@ -183,14 +183,14 @@ func TestResumeLayout(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 64, Height: 32})
 	now := time.Now()
 	rows := []proto.SessionSummary{
-		{LogicalID: "s1", Name: "会话归档功能", Source: "pi", Session: "1", Status: proto.StatusWorking},
-		{LogicalID: "s2", Name: "Todos 展示优化", Source: "codex", Session: "2", Status: proto.StatusWorking},
-		{LogicalID: "s3", Name: "Web与TUI设置重构", Source: "pi", Session: "3", Status: proto.StatusIdle},
-		{LogicalID: "s4", Name: "TUI消息区界面优化", Source: "pi"},
-		{LogicalID: "s5", Name: "项目测试耗时", Source: "codex"},
-		{LogicalID: "s6", Name: "插件通知与职责优化", Source: "pi"},
-		{LogicalID: "s7", Name: "WebUI界面优化", Source: "pi"},
-		{LogicalID: "s8", Name: "Lua插件直发Webhook", Source: "codex"},
+		{LogicalID: "s1", Title: "会话归档功能", Source: "pi", Session: "1", Status: proto.StatusWorking},
+		{LogicalID: "s2", Title: "Todos 展示优化", Source: "codex", Session: "2", Status: proto.StatusWorking},
+		{LogicalID: "s3", Title: "Web与TUI设置重构", Source: "pi", Session: "3", Status: proto.StatusIdle},
+		{LogicalID: "s4", Title: "TUI消息区界面优化", Source: "pi"},
+		{LogicalID: "s5", Title: "项目测试耗时", Source: "codex"},
+		{LogicalID: "s6", Title: "插件通知与职责优化", Source: "pi"},
+		{LogicalID: "s7", Title: "WebUI界面优化", Source: "pi"},
+		{LogicalID: "s8", Title: "Lua插件直发Webhook", Source: "codex"},
 	}
 	for i := range rows {
 		rows[i].Modified = now.Add(-time.Duration(i+1) * time.Minute).UnixMilli()
@@ -212,7 +212,7 @@ func TestResumeLayout(t *testing.T) {
 		if i == 0 {
 			prefix = "│ ▎ "
 		}
-		require.That(t, strings.HasPrefix(row, prefix+s.Name), row)
+		require.That(t, strings.HasPrefix(row, prefix+s.Title), row)
 		for _, hidden := range []string{"●", "pi", "codex", "working", "idle"} {
 			require.That(t, !strings.Contains(row, hidden), row)
 		}
@@ -233,9 +233,9 @@ func TestResumeRowStyle(t *testing.T) {
 	m.cur.logicalID = "viewing"
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionsListResult{Sessions: []proto.SessionSummary{
-			{LogicalID: "first", Name: "First \x1b[31mred"},
-			{LogicalID: "viewing", Name: "Viewed"},
-			{LogicalID: "third", Name: strings.Repeat("long ", 30)},
+			{LogicalID: "first", Title: "First \x1b[31mred"},
+			{LogicalID: "viewing", Title: "Viewed"},
+			{LogicalID: "third", Title: strings.Repeat("long ", 30)},
 		}}, nil
 	})
 	openProjectResume(t, m, d)
@@ -374,14 +374,14 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		rows := []proto.SessionSummary{
-			{LogicalID: "a", Name: "短", Cwd: "/srv/a", Modified: now.UnixMilli()},
-			{LogicalID: "viewing", Name: "中文标题" + strings.Repeat("很长", 30), Cwd: "/srv/" + strings.Repeat("deep/", 20), Modified: now.Add(-3 * time.Hour).UnixMilli()},
-			{LogicalID: "c", Name: "Old", Cwd: "/srv/c", Modified: now.Add(-400 * 24 * time.Hour).UnixMilli()},
-			{LogicalID: "d", Name: "Timeless"},
+			{LogicalID: "a", Title: "短", Cwd: "/srv/a", Modified: now.UnixMilli()},
+			{LogicalID: "viewing", Title: "中文标题" + strings.Repeat("很长", 30), Cwd: "/srv/" + strings.Repeat("deep/", 20), Modified: now.Add(-3 * time.Hour).UnixMilli()},
+			{LogicalID: "c", Title: "Old", Cwd: "/srv/c", Modified: now.Add(-400 * 24 * time.Hour).UnixMilli()},
+			{LogicalID: "d", Title: "Timeless"},
 		}
 		if q.Indexed && q.Cwd == "" && q.ProjectCwd == "" && q.Query != "" {
 			rows = slices.DeleteFunc(rows, func(s proto.SessionSummary) bool {
-				return !strings.Contains(strings.ToLower(s.Name), q.Query)
+				return !strings.Contains(strings.ToLower(s.Title), q.Query)
 			})
 		}
 		return proto.SessionsListResult{Total: len(rows), Sessions: rows}, nil
@@ -444,7 +444,7 @@ func TestResumeIndexedSearch(t *testing.T) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		if q.Query != "" {
 			// The invisible native ID matched, not the displayed title.
-			return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: "remote", NativeID: "needle", Name: "Found remotely", Source: "pi"}}}, nil
+			return proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: "remote", NativeID: "needle", Title: "Found remotely", Source: "pi"}}}, nil
 		}
 		return proto.SessionsListResult{Total: 0, TitlesPending: true}, nil
 	})
@@ -460,7 +460,7 @@ func TestResumeIndexedSearch(t *testing.T) {
 	old := request{version: p.version}
 	current := edit(" needle ")
 	drain(t, m, m.update(stale))
-	drain(t, m, m.resumeReady(old, proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{Name: "stale"}}}))
+	drain(t, m, m.resumeReady(old, proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{Title: "stale"}}}))
 	noQueuedRequest(t, d)
 	mustContain(t, m, m.tr("Searching…", "搜索中…"))
 	drain(t, m, m.update(current))
@@ -477,7 +477,7 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 		return func(f proto.Frame) (any, *proto.Error) {
 			q, _ := decode[proto.SessionsListParams](f.Params)
 			if q.Cursor == "more" {
-				return proto.SessionsListResult{Total: 601, Next: "last", TitlesPending: pending, Sessions: []proto.SessionSummary{{LogicalID: "target", Name: title}}}, nil
+				return proto.SessionsListResult{Total: 601, Next: "last", TitlesPending: pending, Sessions: []proto.SessionSummary{{LogicalID: "target", Title: title}}}, nil
 			}
 			return first, nil
 		}

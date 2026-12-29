@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 14):**
+**First connection (protocol 15):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 14 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 15 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 14)
+mogud 0.2.1 on myhost (protocol 15)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 14)
 | --- | --- | --- |
 | `GET /ws` | device or local Web credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":14,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":15,"auth":2}` |
 | `GET /` | none | Embedded Web UI, if built in |
 | `POST /web/local` | same-origin loopback only | Temporary Web credential, if enabled |
 
@@ -69,9 +69,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 14`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v14` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 15`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v15` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v14` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v15` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device or local Web).**
 
@@ -111,7 +111,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":14,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":15,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -123,13 +123,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `14`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `15`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 14 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
+Protocol 15 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -142,7 +142,7 @@ Protocol 14 includes all current methods and events. `daemon.info.features` is `
 - **Delegated sessions.** In `SessionInfo` and `SessionSummary`, optional `delegatedBy` names the delegating session’s `logicalId` on the same daemon. Unlike `parentLogicalId` (a fork), this does not imply shared history. Ordinary lists exclude children before counting and pagination, except when an earlier version permanently deleted the parent but kept the child. Such rows retain `delegatedBy`. Directory suggestions still exclude all children. Explicit `logicalIds` lookups, archives and `sessions.live` retain them. Use live child activity and outstanding requests on the parent row; open a child by its own `logicalId`.
 - **Hidden sessions.** Snapshots and `sessions.live` mark hidden sessions with the optional `hidden:true`. A running hidden session stays in `sessions.live`. Omit its ordinary sidebar row. If a hidden child needs approval or an answer, link to the request from the parent row, or show an unnamed action when that row is unavailable. Opening the request does not restore the session. Hide/restore refreshes the list and live row without stopping the writer or changing native history.
 
-- **Indexed lists.** Send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`: 200 rows per page and titles read synchronously. `total` counts every match of the current directory filter, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Untitled rows get their titles in the background, at best effort: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
+- **Indexed lists.** Send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`: 200 rows per page and titles read synchronously. `total` counts every match of the current directory filter, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Missing native names and search previews are filled in the background on a best-effort basis, even for rows with an indexed alias: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
 
 `sessions.list {"byLastUser":true}` sorts by the last confirmed user send, newest first. It works on plain pages, including `indexed` and either `cwd` or `projectCwd`, but not with `query`, `source` or `logicalIds`. Keep the sort fixed across pages. Rows with known times precede unknown ones, which fall back to `modified` order.
 
@@ -158,7 +158,9 @@ Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200
 
 #### Renaming, deleting and hiding sessions
 
-`sessions.rename` takes `logicalId,name` or, for a session with a public file path, `file,name`. On every backend it sets only the alias in the Mogu index, even during a run. It neither stops the writer nor writes native history. A native rename event from the currently bound writer clears the alias and restores the native title, except on delegated sessions: their initial `title` or subsequent Mogu alias takes precedence. Initial titles, reconnects and fallback titles do not clear it. Offline name changes are not synchronized.
+`sessions.rename` takes `logicalId,name` or, for a session with a public file path, `file,name`. On every backend it sets only the alias in the Mogu index, even during a run. It neither stops the writer nor writes native history.
+
+In protocol 15, `SessionInfo` and `SessionSummary` no longer return a combined `name`. They always include `indexName` (the indexed alias, including a delegated session’s initial `title`), `nativeName` (the known native name), and `title`, with empty strings for missing values. Native renames update `nativeName` without overwriting or clearing `indexName`. `mogud` chooses `title` from `indexName`, then `nativeName`, then the first visible user message with text. Only the message fallback collapses whitespace and is limited to 100 Unicode code points including the ellipsis. Clients display `title` directly or a localized placeholder if empty. In history lists, `firstMessage` is a separate search preview. Reconnecting does not replay offline native renames.
 
 `sessions.delete {logicalId}` deletes a single native Pi history on any Pi instance; `nativeDelete` signals this option on rows without `file`. The hint describes the session type, not readiness. Neither `file` nor `logicalId` deletion can force past a busy run or unresolved operations. Refusal stops nothing: it may return `busy` or `unavailable` (for example `writer_busy` or `native_mutation_unavailable`). Deletion requires confirmation that the attached writer is idle. Deleting the default Pi instance’s single native session by `logicalId` or `file` checks the exact member, file identity, outstanding operations and writer idleness.
 
@@ -683,12 +685,12 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `14` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `15` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
-| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `lastDispatch`), `sessions.dirs` |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`indexName`, `nativeName`, `title`, `projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `lastDispatch`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |

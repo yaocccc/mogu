@@ -23,8 +23,8 @@ func gitProject(d *fakeDaemon) {
 func TestWorktreeSidebarLabels(t *testing.T) {
 	m, _ := treeFixture(t)
 	m.projects = []proto.Project{{Cwd: "/project", Name: "mogu"}}
-	m.recent = []proto.SessionSummary{{LogicalID: "saved", Name: "Saved", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}
-	m.summaries = []*tab{{session: "live", summary: &proto.SessionInfo{Status: proto.StatusWorking, Name: "Live", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}}
+	m.recent = []proto.SessionSummary{{LogicalID: "saved", Title: "Saved", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}
+	m.summaries = []*tab{{session: "live", summary: &proto.SessionInfo{Status: proto.StatusWorking, Title: "Live", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}}
 	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
 	for _, grouped := range []bool{false, true} {
 		m.opts.SidebarByProject = grouped
@@ -55,18 +55,18 @@ func TestWorktreeSidebarProjectSources(t *testing.T) {
 	require.That(t, m.cardProjectCwd(&tab{projectCwd: "/repo"}) == "/repo")
 	require.That(t, m.cardProjectCwd(&tab{}) == "")
 
-	remote := &tab{cwd: cwd, session: "live"}
+	remote := &tab{cwd: cwd, session: "live", listTitle: titleSource{text: "Parked"}}
 	host := &daemonScope{
 		key:      "remote",
 		projects: []proto.Project{{Cwd: "/project", Name: "Remote"}},
 		running:  []proto.SessionInfo{{Session: "live", ProjectCwd: "/project"}},
-		cards:    map[*tab]parkedCard{remote: {title: "Parked"}},
+		cards:    map[*tab]parkedCard{remote: {}},
 	}
 	m.parked[host.key] = host
 	rows := sessionLines(m)
 	require.That(t, rows[1].Project == "Remote" && rows[1].Name == "Parked" && remote.cwd == cwd, rows)
 
-	m.recent = []proto.SessionSummary{{LogicalID: "orphan", Name: "Unassigned", Cwd: "/unknown"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "orphan", Title: "Unassigned", Cwd: "/unknown"}}
 	m.opts.SidebarByProject = true
 	m.opts.ExpandedProjects = []string{m.sidebarGroups()[1].key} // No project
 	rows = sessionLines(m)
@@ -80,7 +80,7 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 	gitProject(d)
 	const liveDir = "/trees/z\x1b[32med\n"
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{
-		{LogicalID: "saved", Name: "Saved", Cwd: "/trees/one", ProjectCwd: "/project"},
+		{LogicalID: "saved", Title: "Saved", Cwd: "/trees/one", ProjectCwd: "/project"},
 	}, Next: "next"}, nil))
 	drain(t, m, m.liveReady(proto.SessionsLive{}))
 	q := proto.SessionsListParams{ByLastUser: true}
@@ -96,8 +96,8 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 	}
 	require.That(t, pages == 1)
 	m.running = []proto.SessionInfo{
-		{Status: proto.StatusWorking, Session: "live", LogicalID: "live", Cwd: liveDir, ProjectCwd: "/project", Name: "Live"},
-		{Status: proto.StatusWorking, Session: "other", Cwd: "/trees/one/sub", ProjectCwd: "/elsewhere", Name: "Other"},
+		{Status: proto.StatusWorking, Session: "live", LogicalID: "live", Cwd: liveDir, ProjectCwd: "/project", Title: "Live"},
+		{Status: proto.StatusWorking, Session: "other", Cwd: "/trees/one/sub", ProjectCwd: "/elsewhere", Title: "Other"},
 	}
 	rows := sessionLines(m)
 	require.That(t, len(rows) == 3)
@@ -109,7 +109,7 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 	drain(t, m, m.moreRecent())
 	q.Cursor = "next"
 	wantPages(t, d, q)
-	m.running = append(m.running, proto.SessionInfo{Status: proto.StatusWaiting, Session: "exact", Name: "Exact", Cwd: "/project", ProjectCwd: "/elsewhere"})
+	m.running = append(m.running, proto.SessionInfo{Status: proto.StatusWaiting, Session: "exact", Title: "Exact", Cwd: "/project", ProjectCwd: "/elsewhere"})
 	require.That(t, len(sessionEntries(m)) == 4)
 	for _, e := range m.sidebarSessions() {
 		if e.entry.sum.LogicalID == "saved" {
@@ -127,7 +127,7 @@ func TestWorktreeHistoryResume(t *testing.T) {
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "id", Name: "Title", Cwd: "/trees/one", ProjectCwd: "/project"}}, Next: "more"}, nil
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "id", Title: "Title", Cwd: "/trees/one", ProjectCwd: "/project"}}, Next: "more"}, nil
 	})
 	drain(t, m, m.openResume(false))
 	q := proto.SessionsListParams{ProjectCwd: "/project"}
@@ -182,8 +182,8 @@ func TestWorktreeHistoryParkedWorkspace(t *testing.T) {
 		return proto.SessionsListResult{Next: "next"}, nil
 	})
 	s.running = []proto.SessionInfo{
-		{Status: proto.StatusWorking, Session: "two", Cwd: "/trees/two", ProjectCwd: "/project", Name: "Owner"},
-		{Status: proto.StatusWorking, Session: "one", Cwd: "/trees/one", Name: "Old"},
+		{Status: proto.StatusWorking, Session: "two", Cwd: "/trees/two", ProjectCwd: "/project", Title: "Owner"},
+		{Status: proto.StatusWorking, Session: "one", Cwd: "/trees/one", Title: "Old"},
 	}
 	drain(t, m, m.refreshHistory(s))
 	q := proto.SessionsListParams{ByLastUser: true}
@@ -204,7 +204,7 @@ func TestWorktreeHistoryContinue(t *testing.T) {
 	gitProject(d)
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
-		s := proto.SessionSummary{Cwd: "/project", LogicalID: "project", Name: "Project"}
+		s := proto.SessionSummary{Cwd: "/project", LogicalID: "project", Title: "Project"}
 		if q.ProjectCwd == "" && q.Cwd == "" && len(q.LogicalIDs) == 0 {
 			s.Cwd, s.LogicalID, s.ProjectCwd = "/trees/one", "other", "/elsewhere"
 		} else if len(q.LogicalIDs) == 0 && (q.Cwd != "/project" || q.ProjectCwd != "") {

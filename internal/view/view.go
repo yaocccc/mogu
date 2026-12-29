@@ -8,7 +8,34 @@ package view
 import (
 	"encoding/json"
 	"time"
+	"unicode"
 )
+
+// MessageTitle derives a single-line title from the first user message.
+// The 100-rune limit includes the ellipsis and does not apply to names.
+func MessageTitle(text string) string {
+	var chars [100]rune
+	n := 0
+	space := false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			space = n > 0
+			continue
+		}
+		if space && n < len(chars) {
+			chars[n] = ' '
+			n++
+			space = false
+		}
+		if n == len(chars) {
+			chars[n-1] = '…'
+			break
+		}
+		chars[n] = r
+		n++
+	}
+	return string(chars[:n])
+}
 
 type ModelInfo struct {
 	ID            string `json:"id"`

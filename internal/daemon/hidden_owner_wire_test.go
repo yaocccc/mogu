@@ -84,7 +84,7 @@ func TestPiHiddenMutation(t *testing.T) {
 				require.NoError(t, os.Remove(hold))
 				if action == "rename" {
 					require.That(t, reply == nil, reply)
-					renamed := p.check("renamed", func(s proto.Snapshot) bool { return s.Meta.Name == "Archived name" }).Meta
+					renamed := p.check("renamed", func(s proto.Snapshot) bool { return s.Meta.IndexName == "Archived name" }).Meta
 					require.That(t, renamed.Hidden && renamed.LogicalID == m.LogicalID && renamed.Phase == proto.PhaseLive, renamed)
 				} else {
 					require.That(t, reply != nil, "busy delete succeeded")

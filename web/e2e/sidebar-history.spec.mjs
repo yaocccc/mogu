@@ -9,7 +9,7 @@ const projDir = join(process.env.MOGU_E2E, 'proj')
 const site = browserFixture()
 
 test('Idle history can return to five entries before or after loading the last page', async t => {
-  const rows = Array.from({ length: 21 }, (_, i) => ({ logicalId: 'recent-' + i, name: 'Session ' + i, cwd: projDir, modified: 30 - i }))
+  const rows = Array.from({ length: 21 }, (_, i) => ({ logicalId: 'recent-' + i, indexName: 'Session ' + i, nativeName: '', title: 'Session ' + i, cwd: projDir, modified: 30 - i }))
   const { context, page, errors } = await site.open({ width: 1024, height: 580 }, { routeRPC: () => ({
     request({ id, method, params }) {
       if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
@@ -24,7 +24,7 @@ test('Idle history can return to five entries before or after loading the last p
   const history = list.getByTestId('history-row')
   const checkRows = async n => {
     const names = await history.evaluateAll(items => items.map(row => row.querySelector('[data-testid="history-title"]').innerText.trim()))
-    assert.deepEqual(names, rows.slice(0, n).map(row => row.name))
+    assert.deepEqual(names, rows.slice(0, n).map(row => row.title))
   }
   await left.waitFor({ timeout: 5000 })
   await checkRows(5)
@@ -71,9 +71,9 @@ test('Idle history can return to five entries before or after loading the last p
 for (const grouping of ['status', 'project']) {
   test(`By ${grouping}: opening older saved history keeps it in place`, async t => {
     const sessions = Array.from({ length: 8 }, (_, i) => ({
-      logicalId: `saved-${i}`, file: `/fixture/${i}`, name: `Saved ${i}`, cwd: projDir, modified: 30 - i,
+      logicalId: `saved-${i}`, file: `/fixture/${i}`, indexName: `Saved ${i}`, nativeName: '', title: `Saved ${i}`, cwd: projDir, modified: 30 - i,
     }))
-    const unassigned = { logicalId: 'unassigned', file: '/fixture/other', name: 'Unassigned', cwd: '/other', modified: 10 }
+    const unassigned = { logicalId: 'unassigned', file: '/fixture/other', indexName: 'Unassigned', nativeName: '', title: 'Unassigned', cwd: '/other', modified: 10 }
     const workspace = grouping === 'project' ? [...sessions, unassigned] : sessions
     const older = sessions[6]
     const session = { ...older, session: 'opened' }
@@ -104,8 +104,8 @@ for (const grouping of ['status', 'project']) {
         await other.waitFor()
         assert.equal(await proj.getAttribute('aria-expanded'), String(projectOpen))
         assert.equal(await other.getAttribute('aria-expanded'), String(otherOpen))
-        await row(sessions[0].name).waitFor({ state: projectOpen ? 'visible' : 'hidden' })
-        await row(unassigned.name).waitFor({ state: otherOpen ? 'visible' : 'hidden' })
+        await row(sessions[0].title).waitFor({ state: projectOpen ? 'visible' : 'hidden' })
+        await row(unassigned.title).waitFor({ state: otherOpen ? 'visible' : 'hidden' })
         const spacing = await toggles.evaluateAll(buttons => buttons.map(button => {
           const style = getComputedStyle(button.closest('section'))
           return [style.marginTop, style.marginBottom, style.paddingTop, style.paddingBottom]
@@ -127,13 +127,13 @@ for (const grouping of ['status', 'project']) {
     await page.getByTestId('recent-load-more').click({ timeout: 5000 })
     const sidebar = page.getByTestId('sidebar')
     const titles = sidebar.locator('[data-testid="history-title"]:visible, [data-testid="active-title"]:visible')
-    const saved = sidebar.getByTestId('history-row').filter({ hasText: older.name })
+    const saved = sidebar.getByTestId('history-row').filter({ hasText: older.title })
     await saved.waitFor({ timeout: 5000 })
-    const expected = sessions.map(s => s.name)
+    const expected = sessions.map(s => s.title)
     assert.deepEqual(await titles.allInnerTexts(), expected)
     await saved.getByTestId('session-entry').click()
     await page.getByText('Older transcript', { exact: true }).waitFor({ timeout: 5000 })
-    const opened = sidebar.getByTestId('active-row').filter({ hasText: older.name })
+    const opened = sidebar.getByTestId('active-row').filter({ hasText: older.title })
     assert.equal(await opened.getByTestId('active-entry').getAttribute('aria-current', { timeout: 5000 }), 'page')
     await opened.hover()
     assert.equal(await opened.getByTestId('active-close').count(), 0)
@@ -141,7 +141,7 @@ for (const grouping of ['status', 'project']) {
     assert.deepEqual(await titles.allInnerTexts(), expected)
     // Collapsing preserves the current chat past the five-row preview, not the visit.
     await page.getByTestId('recent-load-more').click()
-    assert.deepEqual(await titles.allInnerTexts(), [...expected.slice(0, 5), older.name])
+    assert.deepEqual(await titles.allInnerTexts(), [...expected.slice(0, 5), older.title])
     await page.getByTestId('new-session').click()
     await page.getByTestId('empty-session').waitFor()
     assert.deepEqual(await titles.allInnerTexts(), expected.slice(0, 5))
@@ -151,7 +151,7 @@ for (const grouping of ['status', 'project']) {
 
 test('resume opens the keyboard selection after an older parent arrives on page two', async t => {
   const sessions = Array.from({ length: 20 }, (_, i) => ({
-    logicalId: 's' + i, name: 'Session ' + i, cwd: '/p', modified: 30 - i,
+    logicalId: 's' + i, indexName: 'Session ' + i, nativeName: '', title: 'Session ' + i, cwd: '/p', modified: 30 - i,
     parentLogicalId: i === 0 ? 'parent' : undefined,
   }))
   let opened
@@ -165,7 +165,7 @@ test('resume opens the keyboard selection after an older parent arrives on page 
       if (method !== 'sessions.list' || params.projectCwd || params.logicalIds) return
       if (!params.cursor) return { id, result: { total: 21, next: 'page2', sessions } }
       await second
-      return { id, result: { total: 21, sessions: [{ logicalId: 'parent', name: 'Parent', cwd: '/p', modified: 2 }] } }
+      return { id, result: { total: 21, sessions: [{ logicalId: 'parent', indexName: 'Parent', nativeName: '', title: 'Parent', cwd: '/p', modified: 2 }] } }
     },
   }) })
   t.after(() => { release(); return context.close() })
@@ -197,8 +197,8 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
   const longBackend = 'instance-with-a-very-long-name-'.repeat(4)
   const discovery = ['pi-one', 'pi-two', 'codex', longBackend].map(instance => ({ instance }))
   const archived = [
-    { logicalId: 'a', name: 'Alpha', file: '/fixture/a', cwd: '/p' },
-    { logicalId: 'b', name: 'Beta', deleteAll: 'members', cwd: '/other' },
+    { logicalId: 'a', indexName: 'Alpha', nativeName: '', title: 'Alpha', file: '/fixture/a', cwd: '/p' },
+    { logicalId: 'b', indexName: 'Beta', nativeName: '', title: 'Beta', deleteAll: 'members', cwd: '/other' },
   ]
   const { promise: slow, resolve: release } = Promise.withResolvers()
   const { context, page, errors } = await site.open({ width: 1280, height: 850 }, { routeRPC: () => ({
@@ -210,12 +210,12 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
       if (method !== 'sessions.list' || params.limit !== 20 || !params.indexed) return
       if (params.hidden) {
         const sessions = archived.filter(s => !deleted.some(d => d.archivedId === s.logicalId)
-          && (!params.query || s.name.includes(params.query)))
+          && (!params.query || s.title.includes(params.query)))
         return { id, result: { sessions, total: sessions.length } }
       }
       if (!params.projectCwd) await slow
       const sessions = params.projectCwd ? [] : Array.from({ length: params.limit }, (_, i) => ({
-        logicalId: 'session-' + i, name: 'Session ' + i, cwd: '/p', source: i ? 'pi-one' : longBackend,
+        logicalId: 'session-' + i, indexName: 'Session ' + i, nativeName: '', title: 'Session ' + i, cwd: '/p', source: i ? 'pi-one' : longBackend,
       })).filter(s => !params.source || s.source === params.source)
       return { id, result: { sessions, discovery, total: sessions.length } }
     },

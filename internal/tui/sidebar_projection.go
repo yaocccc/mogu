@@ -94,10 +94,12 @@ func (e *sideEntry) attach(r proto.SessionInfo) {
 	s.NativeDelete, s.DeleteAll = s.NativeDelete || r.NativeDelete, cmp.Or(s.DeleteAll, r.DeleteAll)
 	s.Modified = max(s.Modified, r.Modified)
 	s.LastUserAt = max(s.LastUserAt, r.LastUserAt)
-	s.Name = cmp.Or(sessionTitle(r.Name, "", r.NativeID, r.LogicalID, r.Session), s.Name)
+	if s.Title == "" || s.IndexName == "" && r.IndexName != "" {
+		s.IndexName, s.NativeName, s.Title = r.IndexName, r.NativeName, r.Title
+		e.name = cmp.Or(liveTitle(r), e.name)
+	}
 	e.backend = cmp.Or(e.backend, sessionOwnerBackend(r.Source, r.BackendID))
 	e.session = cmp.Or(e.session, r.Session)
-	e.name = cmp.Or(s.Name, e.name, liveTitle(r))
 }
 
 // Collect the foreground tabs and watched cards in their own namespaces.
@@ -132,14 +134,9 @@ func (m *Model) sideLive(s *daemonScope, draft *tab) []sideItem {
 			e.sum.Modified = replyModified(t)
 		}
 		if card, ok := s.cards[t]; ok {
-			e.status, e.backend, e.name = card.status, cmp.Or(card.backend, e.backend), cmp.Or(card.title, e.name)
-		} else {
-			if e.backend == "" {
-				e.backend = m.cardBackend(t)
-			}
-			if t.summary == nil {
-				e.name = m.tabName(t)
-			}
+			e.status, e.backend = card.status, cmp.Or(card.backend, e.backend)
+		} else if e.backend == "" {
+			e.backend = m.cardBackend(t)
 		}
 		if e.status == "" {
 			e.status = m.cardStatus(t)
@@ -228,7 +225,9 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		h.LogicalID, h.File = cmp.Or(h.LogicalID, e.sum.LogicalID), cmp.Or(h.File, e.sum.File)
 		h.ProjectCwd, h.Cwd = cmp.Or(h.ProjectCwd, e.sum.ProjectCwd), cmp.Or(h.Cwd, e.sum.Cwd)
 
-		e.name = cmp.Or(e.sum.Name, summaryText(h), e.name)
+		if e.sum.IndexName == "" && h.IndexName != "" {
+			e.name = summaryText(h)
+		}
 		e.backend = cmp.Or(sessionOwnerBackend(h.Source, ""), e.backend)
 		e.sum = h
 	}
@@ -252,6 +251,9 @@ func (m *Model) sessionItem(i sideItem, history *proto.SessionSummary, host stri
 		if j := workspaceProject(s.projects, root); j >= 0 {
 			project = cmp.Or(s.projects[j].Name, project)
 		}
+	}
+	if i.tab != nil && i.tab.summary == nil {
+		e.name = m.scopeTabName(s, i.tab, history)
 	}
 	e.name = cmp.Or(e.name, m.summaryTitle(h))
 	i.row = render.SessionRow{

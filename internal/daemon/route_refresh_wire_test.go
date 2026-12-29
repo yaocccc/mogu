@@ -119,7 +119,7 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 	defer gate.Close()
 	require.NoError(t, os.Remove(path))
 	e.control(t, ref, `{"type":"agent_start"}`, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"other settled"}`)
-	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "other settled" })
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "other settled" })
 	op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
 	require.That(t, op.State == "registered", op)
 	requireSubmitBusy(observer, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "overlap", Text: "not during preflight"})
@@ -136,7 +136,7 @@ func TestPiNextIgnoresTurnDuringPreflight(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	e.control(t, ref, `{"type":"agent_start"}`, `{"type":"fixture_marker","name":"own start"}`)
-	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "own start" })
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "own start" })
 	op = e.op("next")
 	require.That(t, op.State == "accepted", op)
 	e.settle(t)
@@ -215,7 +215,7 @@ func TestPiRunBeforePromptWrite(t *testing.T) {
 			e.w.mustWait(id, &op)
 			e.requirePiInputs(t, "first", prompt)
 			if tc.name == "split-start" {
-				observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "split settled" })
+				observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "split settled" })
 			} else if tc.name == "split-retry" {
 				// A new display ID does not end the old run or start our prompt.
 				e.control(t, ref, `{"type":"agent_start","turnId":"retry"}`, `{"type":"turn_start"}`)
@@ -263,14 +263,14 @@ func TestPiAbortBeforeStart(t *testing.T) {
 	ref := e.piControlRef(t)
 	// An unpaired end is not evidence that this prompt ran.
 	e.control(t, ref, `{"type":"agent_settled","aborted":true}`, `{"type":"fixture_marker","name":"no start"}`)
-	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "no start" })
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "no start" })
 	for _, target := range []string{"first", ""} {
 		err := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: target}), nil)
 		require.That(t, err != nil && err.Reason == "dispatch_pending" && commands(t, e.root, "abort") == 0, err)
 	}
 	require.That(t, e.op("first") == op && e.w.snapshot(h).Meta.Busy, op)
 	e.control(t, ref, `{"type":"agent_start"}`, `{"type":"fixture_marker","name":"started"}`)
-	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "started" })
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "started" })
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "first"}, nil)
 	stopped := e.await(t, "first", "failed")
 	require.That(t, stopped.Reason == "interrupted" && commands(t, e.root, "abort") == 1, stopped)
@@ -281,10 +281,10 @@ func TestPiNextSettledBeforePromptACK(t *testing.T) {
 	e, h := warmRefreshFixture(t)
 	observer := recoveryPeer(t, e.fixture)
 	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "next", Text: "/controller-before-ack"})
-	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "draft sent" })
 	ref := e.piControlRef(t)
 	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"own settlement"}`)
-	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "own settlement" })
+	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.NativeName == "own settlement" })
 	op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
 	require.That(t, op.State == "send_attempting", op)
 	requireSubmitBusy(observer, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "overlap", Text: "not before ACK"})
@@ -335,7 +335,7 @@ func TestPiNextRefusesRunStartingBeforeWrite(t *testing.T) {
 	op := e.requireWriterBusy(t, h)
 	e.control(t, e.piControlRef(t), `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"unrelated run settled"}`)
 	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.Name == "unrelated run settled"
+		return !s.Meta.Busy && s.Meta.NativeName == "unrelated run settled"
 	})
 	require.That(t, e.submitNext(h, "next", "second") == op, "unrelated settlement changed receipt")
 	e.submitCompleted(t, h, e.pi, "fresh", "second")

@@ -17,7 +17,7 @@ describe('sidebar runtime views', () => {
 
   const key = storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'active')
 
-  const row = (id: string, modified = 0) => sum('/private/' + id, { logicalId: id, name: 'title ' + id, modified })
+  const row = (id: string, modified = 0) => sum('/private/' + id, { logicalId: id, indexName: 'title ' + id, title: 'title ' + id, modified })
   const run = (id: string, modified: number, status: SessionInfo['status'] = 'working') =>
     live('handle-' + id, '/private/' + id, status, row(id, modified))
 
@@ -133,7 +133,7 @@ describe('sidebar runtime views', () => {
     updateParked(list, [child, sibling])
     await refreshParkedTitles(list, async ids => {
       expect(ids).toEqual(['parent'])
-      return { sessions: [{ ...row('parent'), name: 'Remote' }] }
+      return { sessions: [{ ...row('parent'), indexName: 'Remote', title: 'Remote' }] }
     }, () => true)
     await flush()
     expect(w.get('[data-testid="active-row"]').text()).toContain('Remote')
@@ -202,7 +202,7 @@ describe('sidebar runtime views', () => {
     const w = await mountSidebar()
     const label = () => w.get('[data-testid="active-row-label"]').text()
     expect(label()).not.toContain('checkout/')
-    const saved = sum(ref.file, { ...ref, projectCwd: '/p', name: 'Saved' })
+    const saved = sum(ref.file, { ...ref, projectCwd: '/p', indexName: 'Saved', title: 'Saved' })
 
     // The history page can beat both session.open and the restored tab's title lookup.
     const lists = env.sock().sent.filter(f => f.method === Methods.SessionsList)
@@ -329,7 +329,7 @@ it.each([
   const { ui } = await import('@/stores/ui')
   const logicalId = 'logical-A'
   const sidebar = await mountSidebar()
-  await env.reply(Methods.SessionsList, { sessions: [sum(file, { logicalId, nativeDelete, name: 'A', projectCwd: '/p' })] })
+  await env.reply(Methods.SessionsList, { sessions: [sum(file, { logicalId, nativeDelete, indexName: 'A', title: 'A', projectCwd: '/p' })] })
   await sidebar.get('[data-testid="history-more"]').trigger('click')
   const hiding = method === Methods.SessionsHide
   const remove = document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!
@@ -391,7 +391,7 @@ it('cancels without deleting and only deletes the confirmed worktree on explicit
   const sidebar = await mountSidebar()
   const cwd = '/home/u/trees/linked topic'
   const logicalId = 'linked'
-  await env.reply(Methods.SessionsList, { sessions: [sum('/log', { logicalId, cwd, projectCwd: '/p', name: 'Topic' })] })
+  await env.reply(Methods.SessionsList, { sessions: [sum('/log', { logicalId, cwd, projectCwd: '/p', indexName: 'Topic', title: 'Topic' })] })
   async function confirm() {
     await sidebar.get('[data-testid="history-more"]').trigger('click')
     document.querySelector<HTMLButtonElement>('[data-testid="menu-delete"]')!.click()

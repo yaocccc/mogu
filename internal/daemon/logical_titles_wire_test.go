@@ -41,7 +41,7 @@ func TestLogicalListCodexPagePreview(t *testing.T) {
 	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: "Logical title"}, nil)
 	rows = callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cfg.Cwd})
 	require.That(t, slices.ContainsFunc(rows.Sessions, func(row proto.SessionSummary) bool {
-		return row.LogicalID == id && row.Name == "Logical title" && row.FirstMessage == ""
+		return row.LogicalID == id && row.IndexName == "Logical title" && row.Title == "Logical title" && row.FirstMessage == "Sample "+row.NativeID
 	}), rows)
 	noDiscoveryWriter(t, home)
 }
@@ -75,6 +75,33 @@ func TestIndexedTitlesColdPiSearch(t *testing.T) {
 	require.That(t, os.IsNotExist(err), "title lookup launched Pi", err)
 }
 
+func TestHistorySearchIndependentOfDisplayTitle(t *testing.T) {
+	f := setup(t, 0)
+	w := f.connect(t)
+	first := strings.Repeat("字", 110) + " searchable"
+	writeColdPiTitle(t, f, "preview", first, "")
+	q := proto.SessionsListParams{Cwd: f.root, Query: "searchable", Refresh: true}
+	search := func() proto.SessionsListResult {
+		return callResult[proto.SessionsListResult](w, proto.MethodSessionsList, q)
+	}
+	var rows proto.SessionsListResult
+	waitFor(t, 5*time.Second, "indexed message preview", func() bool {
+		rows = search()
+		q.Refresh = false
+		return rows.Total == 1 && !rows.TitlesPending
+	})
+	row := rows.Sessions[0]
+	want := strings.Repeat("字", 99) + "…"
+	require.That(t, row.Title == want && row.FirstMessage == first, row)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
+	require.That(t, opened.Session.Title == want && opened.Session.IndexName == "" && opened.Session.NativeName == "", opened)
+	rows = search()
+	require.That(t, len(rows.Sessions) == 1 && rows.Sessions[0].Title == want && rows.Sessions[0].FirstMessage == first, rows)
+	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "New session"}, nil)
+	rows = search()
+	require.That(t, len(rows.Sessions) == 1 && rows.Sessions[0].Title == "New session" && rows.Sessions[0].FirstMessage == first, rows)
+}
+
 func TestLogicalListColdPiTitles(t *testing.T) {
 	f := setup(t, 0)
 	peer, logical := f.connectLogicalPair(t)
@@ -102,9 +129,9 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 			i := slices.IndexFunc(got.Sessions, func(row proto.SessionSummary) bool { return other.NativeID == row.NativeID })
 			require.That(t, i >= 0, other, got)
 			row := got.Sessions[i]
-			require.That(t, row.LogicalID != "" && row.LogicalID == other.LogicalID && row.Name == other.Name && row.FirstMessage == other.FirstMessage && row.FirstMessage == "initial prompt" && row.Session == "", row, other)
+			require.That(t, row.LogicalID != "" && row.LogicalID == other.LogicalID && row.NativeName == other.NativeName && row.FirstMessage == other.FirstMessage && row.FirstMessage == "initial prompt" && row.Session == "", row, other)
 			if row.NativeID == "named" {
-				require.That(t, row.Name == "Cold title", row)
+				require.That(t, row.NativeName == "Cold title" && row.Title == "Cold title", row)
 				named = row.LogicalID
 			}
 		}
@@ -113,7 +140,10 @@ func TestLogicalListColdPiTitles(t *testing.T) {
 	peer.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: named, Name: "New title"}, nil)
 	got = list()
 	for _, row := range got.Sessions {
-		if row.LogicalID == named && row.Name == "New title" {
+		if row.LogicalID == named && row.IndexName == "New title" && row.NativeName == "Cold title" && row.Title == "New title" {
+			opened := callResult[proto.SessionOpened](logical, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: named})
+			info := opened.Session
+			require.That(t, info.NativeName == row.NativeName && info.IndexName == row.IndexName && info.Title == row.Title, info, row)
 			return
 		}
 	}
@@ -156,14 +186,14 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 			w = recoveryPeer(t, f)
 		}
 		got := list(id)
-		require.Thatf(t, got.Name == name && got.Session == "", "list before opening: %+v", got)
+		require.Thatf(t, got.IndexName == name && got.Session == "", "list before opening: %+v", got)
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
-		require.That(t, opened.Session.Name == name && opened.Session.Phase == proto.PhaseCold && opened.Session.NativeID == "native", opened)
+		require.That(t, opened.Session.IndexName == name && opened.Session.Phase == proto.PhaseCold && opened.Session.NativeID == "native", opened)
 	}
 	stop()
 	f, _ = recoveryDaemon(t, cfg)
 	w = recoveryPeer(t, f)
-	require.That(t, list(id).Name == name, "name changed on discovery")
+	require.That(t, list(id).IndexName == name, "name changed on discovery")
 	// No actor retains an open-file identity after restart.
 	// The replacement has the same path, CWD, native header ID and bytes.
 	// It is not the selected native resource, even before discovery runs.
@@ -173,6 +203,6 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, before, 0600))
 	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: "local only"}, nil)
 	after, err := os.ReadFile(file)
-	require.That(t, err == nil && bytes.Equal(after, before) && list(id).Name == "local only" && starts(t, root) == 0,
+	require.That(t, err == nil && bytes.Equal(after, before) && list(id).IndexName == "local only" && starts(t, root) == 0,
 		"alias changed history or started a writer", err)
 }

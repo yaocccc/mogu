@@ -360,6 +360,12 @@ func TestStoreColdTitleMetadata(t *testing.T) {
 	require.NoError(t, db.Close())
 	got := st.ReadTitles(t.Context(), reqs)
 	require.That(t, len(got) == 1 && got[reqs[0].Key] == driver.DisplayTitle("", "actual prompt"), got)
+	span, err := st.ReadProjectedSpan(t.Context(), reqs[0].Key, driver.Span{}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, span.Name == "", span.Name)
+	name, err := st.VerifySession(t.Context(), reqs[0].Key, "/proj")
+	require.NoError(t, err)
+	require.That(t, name == "", name)
 }
 
 func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {

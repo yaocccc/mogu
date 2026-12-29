@@ -26,7 +26,7 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
 			row := tc.row
-			row.LogicalID, row.Name = "id", "sample"
+			row.LogicalID, row.Title = "id", "sample"
 			d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{row}}, nil))
 			if tc.reason != "" {
 				d.on(proto.MethodSessionsDelete, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: tc.reason}))
@@ -92,7 +92,7 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	row.Hidden = false
 	m.acceptLive([]proto.SessionInfo{row})
 	m.recent = nil
-	d.on(proto.MethodSessionsList, archivedRow(proto.SessionSummary{LogicalID: row.LogicalID, Cwd: row.Cwd, Name: "same title"}))
+	d.on(proto.MethodSessionsList, archivedRow(proto.SessionSummary{LogicalID: row.LogicalID, Cwd: row.Cwd, Title: "same title"}))
 	p := openProjectResume(t, m, d)
 	old := p.version
 	drain(t, m, m.askDelete(target{session: row.Session, logicalID: row.LogicalID}))

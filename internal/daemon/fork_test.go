@@ -124,7 +124,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	waitFor(t, 8*time.Second, "indexed fork under its source", func() bool {
 		list := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, proto.SessionsListParams{})
 		for _, s := range list.Sessions {
-			if s.File == v.File && s.ParentLogicalID == i.LogicalID && s.Name == v.Name {
+			if s.File == v.File && s.ParentLogicalID == i.LogicalID && s.NativeName == v.Name {
 				forkID = s.LogicalID
 				return forkID != "" && forkID != i.LogicalID
 			}

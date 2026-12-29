@@ -342,7 +342,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 				continue
 			}
 			a := proto.SessionSummary{
-				LogicalID: fr.ID, NativeID: fr.Native.Key.ID, Cwd: fr.CWD, Name: fr.Name, Modified: fr.Activity,
+				LogicalID: fr.ID, NativeID: fr.Native.Key.ID, Cwd: fr.CWD, IndexName: fr.Name, Modified: fr.Activity,
 				Source: source, Availability: avail,
 			}
 			batch = append(batch, a)
@@ -397,7 +397,8 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 
 func matchesSummary(row proto.SessionSummary, query string) bool {
 	return query == "" ||
-		strings.Contains(strings.ToLower(row.Name), query) ||
+		strings.Contains(strings.ToLower(row.IndexName), query) ||
+		strings.Contains(strings.ToLower(row.NativeName), query) ||
 		strings.Contains(strings.ToLower(row.FirstMessage), query) ||
 		strings.Contains(strings.ToLower(row.Cwd), query) ||
 		strings.Contains(strings.ToLower(row.NativeID), query) ||
@@ -408,9 +409,7 @@ func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logic
 	a.DelegatedBy = lv.DelegatedBy
 	a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
 	a.LastUserAt = lv.LastUserAt
-	if a.Name == "" {
-		a.Name = lv.Name
-	}
+	a.IndexName = lv.Name
 	if ref.Present() {
 		a.NativeID = ref.Key.ID
 		// A missing file's old path could now identify another session.
@@ -423,8 +422,8 @@ func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logic
 	a.DeleteAll = s.deleteAllHint(a.LogicalID, lv.Hidden, ref)
 }
 
-// Reuse an opened reader's bounded display title without parsing
-// native history during enumeration or treating cold views as live.
+// Reuse an opened reader's native metadata and search preview without
+// treating cold views as live. The catalog still owns the index name.
 func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, refs []catalog.NativeRef) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -468,15 +467,13 @@ func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, refs []catal
 			file = s.primaryFilePath(ref)
 		}
 		matched := l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && file != "" && l.File == file)
-		if matched && running(l.Phase) {
+		if !matched {
+			continue
+		}
+		if running(l.Phase) {
 			a.Session, a.Status = l.Session, l.Status
 		}
-		if matched && a.Name == "" {
-			a.Name = l.Name
-			if a.Name == "" && l.Title != "New session" {
-				a.FirstMessage = l.Title
-			}
-		}
+		a.NativeName, a.FirstMessage = l.NativeName, h.listedFirstMessage
 	}
 }
 
@@ -485,7 +482,7 @@ func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSumm
 	var idxs map[string][]int
 	for idx := range rows {
 		a := &rows[idx]
-		if refs[idx].Present() && refs[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
+		if refs[idx].Present() && refs[idx].Availability == "available" && a.Availability == "available" && a.Session == "" && a.NativeName == "" && a.FirstMessage == "" {
 			if reqs == nil {
 				reqs = make(map[string][]driver.TitleRequest, 2)
 				idxs = make(map[string][]int, 2)
@@ -500,7 +497,7 @@ func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSumm
 		if indexed {
 			if s.fillIndexedTitles(id, sourceReqs, search, func(i int, t driver.Title) {
 				row := &rows[sourceIdxs[i]]
-				row.Name, row.FirstMessage = t.Name, t.FirstMessage
+				row.NativeName, row.FirstMessage = t.Name, t.FirstMessage
 			}) {
 				pending = true
 			}
@@ -511,11 +508,15 @@ func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSumm
 				for i, req := range sourceReqs {
 					if t, ok := found[req.Key]; ok {
 						row := &rows[sourceIdxs[i]]
-						row.Name, row.FirstMessage = t.Name, t.FirstMessage
+						row.NativeName, row.FirstMessage = t.Name, t.FirstMessage
 					}
 				}
 			}
 		}
+	}
+	for i := range rows {
+		row := &rows[i]
+		row.Title = session.Title(row.IndexName, row.NativeName, row.FirstMessage)
 	}
 	return pending
 }
@@ -767,10 +768,7 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	h.primePresentation()
 	h.hidden = current.Hidden
 	h.lastUserAt = current.LastUserAt
-	if current.Name != "" {
-		h.routes.aliased = true
-		h.state.Name = current.Name
-	}
+	h.state.IndexName = current.Name
 	s.disk.Lock()
 	defer s.disk.Unlock()
 	if file != "" {

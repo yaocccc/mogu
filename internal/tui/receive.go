@@ -134,8 +134,10 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				if t != nil && t.isChild() && v.Level == levelInfo {
 					return
 				}
-				if t != nil && t.meta().Title != "" {
-					text = "「" + t.meta().Title + "」" + text
+				if t != nil {
+					if title := liveTitle(t.meta().SessionInfo); title != "" {
+						text = "「" + title + "」" + text
+					}
 				}
 			}
 			m.notify(v.Level, text)

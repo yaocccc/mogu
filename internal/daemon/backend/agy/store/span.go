@@ -65,7 +65,7 @@ func (s *Store) readSpanOnce(ctx context.Context, key driver.NativeKey, sp drive
 
 	var title string
 	if rich && hasSummary && sp.Through == "" {
-		title = driver.DisplayTitle(summary.title, summary.preview).Name
+		title = normalizeSummaryTitle(key.ID, summary).Name
 	}
 
 	rows, err := db.QueryContext(ctx,

@@ -10,8 +10,8 @@ import (
 
 func titlePage(title string, pending bool) proto.SessionsListResult {
 	return proto.SessionsListResult{Total: 2, TitlesPending: pending, Sessions: []proto.SessionSummary{
-		{LogicalID: "cold", File: "/private/cold.jsonl", FirstMessage: title, Modified: 2},
-		{LogicalID: "other", Name: "Already named", Modified: 1},
+		{LogicalID: "cold", File: "/private/cold.jsonl", Title: title, Modified: 2},
+		{LogicalID: "other", IndexName: "Already named", Title: "Already named", Modified: 1},
 	}}
 }
 
@@ -36,7 +36,7 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	// a known title or announce a missing name until lookup has completed.
 	tab := &tab{logicalID: "cold"}
 	require.That(t, m.tabName(tab) == "加载中…", m.tabName(tab))
-	tab.listTitle = "Cached card"
+	tab.listTitle = titleSource{text: "Cached card"}
 	require.That(t, m.tabName(tab) == "Cached card", m.tabName(tab))
 	serve("Ready title", false)
 	drain(t, m, m.update(historyTick(t, m)))
@@ -57,7 +57,7 @@ func TestParkedWorkspaceWaitsForPageTitles(t *testing.T) {
 	m, _ := wideFixture(t)
 	s := &daemonScope{key: "parked", cwd: "/other"}
 	m.workspace = s
-	m.mergeRecent(s, request{}, proto.SessionsListResult{Next: "next", Sessions: []proto.SessionSummary{{LogicalID: "known", Name: "First page"}}})
+	m.mergeRecent(s, request{}, proto.SessionsListResult{Next: "next", Sessions: []proto.SessionSummary{{LogicalID: "known", Title: "First page"}}})
 	second := titlePage("", true)
 	second.Next = "third"
 	m.mergeRecent(s, request{cursor: "next"}, second)
@@ -128,7 +128,7 @@ func TestResumeWaitsForAppendedTitles(t *testing.T) {
 			page := titlePage("", pending)
 			page.Next, page.Total = "third", 60
 			if !pending {
-				page.Sessions[0].Name = "Now ready"
+				page.Sessions[0].Title = "Now ready"
 			}
 			return page, nil
 		})

@@ -28,7 +28,7 @@ func TestSidebarChildFollow(t *testing.T) {
 	info := proto.DaemonInfo{StartedAt: 1, DefaultCwd: "/remote"}
 	switchConnect(m, map[string]proto.DaemonInfo{url: info}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
-	s := &daemonScope{key: url, url: url, cards: map[*tab]parkedCard{}, watchOnly: true, recent: []proto.SessionSummary{{LogicalID: "parent", Name: "Parent"}}}
+	s := &daemonScope{key: url, url: url, cards: map[*tab]parkedCard{}, watchOnly: true, recent: []proto.SessionSummary{{LogicalID: "parent", Title: "Parent"}}}
 	m.parked[url] = s
 	child := proto.SessionInfo{LogicalID: "child", DelegatedBy: "parent", Session: "pending", Status: proto.StatusWaiting}
 	remote.on(proto.MethodSessionsLive, liveRows(child))
@@ -344,7 +344,7 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	b.on(proto.MethodSessionsLive, liveRows(row))
 	next := watchStep(t, m.startWatch(s.item(), 0))
 	m.handle(next)
-	require.That(t, len(s.tabs) == 1 && s.tabs[0] != first && s.cards[s.tabs[0]].title == "Second")
+	require.That(t, len(s.tabs) == 1 && s.tabs[0] != first && parkedTitle(m, s, s.tabs[0]) == "Second")
 	require.That(t, m.choice == sideNew, "focus transferred to a reused handle")
 	require.That(t, m.handle(v) == nil, "stale live message accepted")
 	row.LogicalID = "saved"
@@ -376,9 +376,10 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	b.on(proto.MethodSessionsLive, liveRows(row))
 	fourth := watchStep(t, m.startWatch(s.item(), 0))
 	m.handle(fourth)
-	require.That(t, len(s.tabs) == 2 && s.cards[third].title == "Third" && s.cards[third].status == "done")
+	// The reused path shows the newest card; the old one keeps its own title.
+	require.That(t, len(s.tabs) == 2 && third.summary.Title == "Third" && s.cards[third].status == "done", third.summary, s.cards[third])
 	latest := s.tabs[1]
-	require.That(t, latest.session == "h" && s.cards[latest].title == "Fourth")
+	require.That(t, latest.session == "h" && parkedTitle(m, s, latest) == "Fourth")
 	require.That(t, sessionTabs(m)[0] == latest)
 	m.choice = sessionChoice(m, 0)
 	fourth.live = append(fourth.live, proto.SessionInfo{Session: "t", LogicalID: "third", Hidden: true})

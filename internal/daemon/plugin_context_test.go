@@ -327,7 +327,7 @@ func testPluginPiCompaction(t *testing.T, compacting bool) {
 		event(ev)()
 	}
 	m := h.snapshot.Meta
-	require.That(t, m.Name == "rename" && m.Statuses["test"] == "ready" && m.Thinking == "medium")
+	require.That(t, m.NativeName == "rename" && m.Statuses["test"] == "ready" && m.Thinking == "medium")
 	var got sessionStats
 	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &got))
 	require.That(t, !got.Partial && got.Recorded != nil && len(got.Tools) == 0, "non-transcript events invalidated the branch")

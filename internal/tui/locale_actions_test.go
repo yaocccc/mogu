@@ -101,7 +101,7 @@ func TestToastsFollowLanguage(t *testing.T) {
 func TestResumeAndSessionDialogsFollowLanguage(t *testing.T) {
 	m, d := modelFixture(t)
 	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Name: "会话一", Cwd: "/project", Modified: time.Now().UnixMilli()}}}, nil
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Title: "会话一", Cwd: "/project", Modified: time.Now().UnixMilli()}}}, nil
 	})
 	m.setLanguage(i18n.English)
 	typeText(t, m, "/resume")

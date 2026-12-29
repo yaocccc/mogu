@@ -44,7 +44,7 @@ describe('Sidebar component', () => {
     const env = await boot([{ name: 'Tools', cwd: '/p' }, { name: 'Docs', cwd: '/docs' }])
     const w = await mountSidebar()
     env.sock().event('sessions.live', { sessions: [live('h', '/ask', 'waiting', { logicalId: 'ask', title: 'Question' })] })
-    await env.reply(Methods.SessionsList, { sessions: [sum('/ask', { logicalId: 'ask', name: 'Question' }), sum('/old', { name: 'Earlier' })] })
+    await env.reply(Methods.SessionsList, { sessions: [sum('/ask', { logicalId: 'ask', indexName: 'Question', title: 'Question' }), sum('/old', { indexName: 'Earlier', title: 'Earlier' })] })
     await nextTick()
     const top = w.get('[data-testid="sidebar-top"]')
     expect(top.find('[data-testid="daemon-button"]').exists()).toBe(true)
@@ -71,6 +71,83 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('uses daemon title and explicit indexName without guessing placeholders or recomputing from firstMessage', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot()
+    const w = await mountSidebar()
+    const longName = '🌱'.repeat(101)
+    const clipped = '🌱'.repeat(99) + '…'
+    await env.reply(Methods.SessionsList, { total: 5, sessions: [
+      sum('/a', { logicalId: 'a', indexName: 'New session', title: 'New session', firstMessage: longName }),
+      sum('/b', { logicalId: 'b', indexName: longName, title: longName }),
+      sum('/c', { logicalId: 'c', title: clipped, firstMessage: longName }),
+      sum('/d', { logicalId: 'd', indexName: 'd', title: 'd' }),
+      sum('/e', { logicalId: 'e', title: '', firstMessage: 'search only' }),
+    ] })
+    expect(w.findAll('[data-testid="history-title"]').map(item => item.text()))
+      .toEqual(['New session', longName, clipped, 'd', 'Untitled session'])
+    w.unmount()
+  })
+
+  it('prefers explicit indexName over native updates and keeps history/live caches fresh', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }])
+    const w = await mountSidebar()
+    const allTitles = () => w.findAll('[data-testid="active-title"], [data-testid="history-title"]').map(item => item.text())
+    const s = sum('/s', { logicalId: 's', title: 'First message' })
+    env.sock().event('sessions.live', { sessions: [live('h', '/s', 'working', { logicalId: 's', title: 'First message' })] })
+    await env.reply(Methods.SessionsList, { sessions: [s] })
+    expect(allTitles()).toEqual(['First message'])
+
+    // Live native update beats older history title when neither has an explicit indexName.
+    env.sock().event('sessions.live', { sessions: [live('h', '/s', 'working', { logicalId: 's', nativeName: 'Native', title: 'Native' })] })
+    await flush()
+    expect(allTitles()).toEqual(['Native'])
+
+    // Explicit indexName from history beats a live native update without indexName.
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+    await env.reply(Methods.SessionsList, { sessions: [{ ...s, indexName: 'Alias', nativeName: 'Native', title: 'Alias' }] })
+    expect(allTitles()).toEqual(['Alias'])
+
+    // A later native-only update on sessions.live must not overwrite the explicit indexName.
+    env.sock().event('sessions.live', { sessions: [live('h', '/s', 'working', { logicalId: 's', nativeName: 'Native 2', title: 'Native 2' })] })
+    await flush()
+    expect(allTitles()).toEqual(['Alias'])
+
+    // A newer explicit indexName on sessions.live supersedes stale history.
+    env.sock().event('sessions.live', { sessions: [live('h', '/s', 'working', { logicalId: 's', indexName: 'Live Alias', title: 'Live Alias' })] })
+    await flush()
+    expect(allTitles()).toEqual(['Live Alias'])
+
+    // Once parked idle, a refreshed history rename updates the cached tab title; a native-only history update does not clear indexName.
+    env.sock().event('sessions.live', { sessions: [] })
+    await flush()
+    expect(allTitles()).toEqual(['Live Alias'])
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+    await env.reply(Methods.SessionsList, { sessions: [{ ...s, nativeName: 'Native 3', title: 'Native 3' }] })
+    expect(allTitles()).toEqual(['Live Alias'])
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(200)
+    await env.reply(Methods.SessionsList, { sessions: [{ ...s, indexName: 'Renamed Parked', title: 'Renamed Parked' }] })
+    expect(allTitles()).toEqual(['Renamed Parked'])
+
+    // Temporary echo is used only while no daemon title/transcript exists, never recomputing from snapshot items.
+    const draft = env.sessions.newDraft('/p')
+    draft.pending = '🌱'.repeat(101)
+    expect(env.sessions.tabTitle(draft)).toBe('🌱'.repeat(99) + '…')
+    draft.logicalId = 'empty-daemon'
+    await flush()
+    expect(allTitles()).toContain('🌱'.repeat(99) + '…')
+    draft.snapshot = snapshot('h-empty', 1, [{ id: 'u1', role: 'user', text: 'Hidden from daemon title' }], { logicalId: 'empty-daemon', title: '' })
+    expect(env.sessions.tabTitle(draft)).toBe('Untitled session')
+    await flush()
+    expect(allTitles()).toContain('Untitled session')
+    expect(allTitles()).not.toContain('🌱'.repeat(99) + '…')
+    w.unmount()
+  })
+
   it('publishes whole recent pages, retaining known titles through a pending refresh', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
@@ -81,7 +158,7 @@ describe('Sidebar component', () => {
       await vi.advanceTimersByTimeAsync(200)
     }
     await vi.advanceTimersByTimeAsync(200)
-    const cold = { total: 3, next: 'two', titlesPending: true, sessions: [sum('/a', { logicalId: 'a', name: 'Known' }), sum('/b', { logicalId: 'b' })] }
+    const cold = { total: 3, next: 'two', titlesPending: true, sessions: [sum('/a', { logicalId: 'a', indexName: 'Known', title: 'Known' }), sum('/b', { logicalId: 'b' })] }
     await env.reply(Methods.SessionsList, cold)
     expect(w.find('[data-testid="history-skeleton"]').exists()).toBe(true)
     expect(titles()).toEqual([])
@@ -94,7 +171,7 @@ describe('Sidebar component', () => {
     expect(titles()).toEqual([])
     expect(w.get('[data-testid="active"]').text()).toContain('In progress')
     env.sock().event('sessions.live', { sessions: [] })
-    const warm = { ...cold, titlesPending: false, sessions: [cold.sessions[0], { ...cold.sessions[1], firstMessage: 'Resolved' }] }
+    const warm = { ...cold, titlesPending: false, sessions: [cold.sessions[0], { ...cold.sessions[1], title: 'Resolved', firstMessage: 'Resolved' }] }
     await refresh()
     expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cwd: '' })
     await env.reply(Methods.SessionsList, warm)
@@ -114,7 +191,7 @@ describe('Sidebar component', () => {
     await refresh()
     await env.reply(Methods.SessionsList, warm)
     expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cursor: 'two' })
-    await env.reply(Methods.SessionsList, { total: 3, sessions: [{ ...last, name: 'Ready' }] })
+    await env.reply(Methods.SessionsList, { total: 3, sessions: [{ ...last, indexName: 'Ready', title: 'Ready' }] })
     expect(titles()).toEqual(['Known', 'Resolved', 'Ready'])
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     // A different native version cannot inherit the old title.
@@ -133,8 +210,8 @@ describe('Sidebar component', () => {
     const { deleteSession } = await import('./actions')
     const w = await mountSidebar()
     const titles = () => w.findAll('[data-testid="history-title"]').map(item => item.text())
-    const a = sum('/a', { logicalId: 'a', name: 'Delete me' })
-    const b = sum('/b', { logicalId: 'b', name: 'Keep me' })
+    const a = sum('/a', { logicalId: 'a', indexName: 'Delete me', title: 'Delete me' })
+    const b = sum('/b', { logicalId: 'b', indexName: 'Keep me', title: 'Keep me' })
     const c = sum('/c', { logicalId: 'c' })
     const before = { sessions: [a, b], next: 'two' }
     await env.reply(Methods.SessionsList, before)
@@ -157,7 +234,7 @@ describe('Sidebar component', () => {
     expect(w.find('[data-testid="history-skeleton"]').exists()).toBe(false)
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(200)
-    await env.reply(Methods.SessionsList, { sessions: [b, { ...c, name: 'Next' }] })
+    await env.reply(Methods.SessionsList, { sessions: [b, { ...c, indexName: 'Next', title: 'Next' }] })
     expect(titles()).toEqual(['Keep me', 'Next'])
     w.unmount()
   })
@@ -244,8 +321,8 @@ describe('Sidebar component', () => {
     const params = { cwd: '', indexed: true, limit: 20 }
     expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
     const owner = { source: status === 'waiting' ? 'other' : undefined, availability: 'available', nativeDelete }
-    const running = sum(file, { ...owner, logicalId, name: status === 'waiting' ? '' : 'In progress' })
-    const idle = sum(file ? '/p/last' : '', { ...owner, logicalId: 'last', name: 'Later idle' })
+    const running = sum(file, { ...owner, logicalId, indexName: status === 'waiting' ? '' : 'In progress', title: status === 'waiting' ? '' : 'In progress' })
+    const idle = sum(file ? '/p/last' : '', { ...owner, logicalId: 'last', indexName: 'Later idle', title: 'Later idle' })
     env.sock().event('sessions.live', { sessions: [
       live('h', file, status, { ...running, title: 'In progress' }),
       live('other', idle.file, 'idle', { ...idle, title: 'Later idle' }),
@@ -347,9 +424,9 @@ describe('Sidebar component', () => {
     const env = await boot()
     const w = await mountSidebar()
     await env.reply(Methods.SessionsList, { sessions: [
-      sum('/root', { logicalId: 'root', name: 'Parent' }),
-      sum('/a', { logicalId: 'a', delegatedBy: 'root', name: 'Child' }),
-      sum('/fork', { logicalId: 'fork', parentLogicalId: 'root', name: 'Fork' }),
+      sum('/root', { logicalId: 'root', indexName: 'Parent', title: 'Parent' }),
+      sum('/a', { logicalId: 'a', delegatedBy: 'root', indexName: 'Child', title: 'Child' }),
+      sum('/fork', { logicalId: 'fork', parentLogicalId: 'root', indexName: 'Fork', title: 'Fork' }),
     ] })
     const running = live('a', '/a', 'working', { logicalId: 'a', delegatedBy: 'root' })
     const waiting = live('b', '', 'waiting', { logicalId: 'b', delegatedBy: 'root' })
@@ -377,7 +454,7 @@ describe('Sidebar component', () => {
       sessions: [live('h1', '/s/child.jsonl', 'working'), live('h2', '/s/root.jsonl', 'waiting'), live('h3', '', 'working', { cwd: '/home/u/proj', title: 'Fresh run' })],
     })
     await env.reply(Methods.SessionsList, {
-      sessions: [sum('/s/child.jsonl', { parentFile: '/s/root.jsonl', name: 'Child' }), sum('/s/root.jsonl', { name: 'Root' }), sum('/s/idle.jsonl', { name: 'Idle' })],
+      sessions: [sum('/s/child.jsonl', { parentFile: '/s/root.jsonl', indexName: 'Child', title: 'Child' }), sum('/s/root.jsonl', { indexName: 'Root', title: 'Root' }), sum('/s/idle.jsonl', { indexName: 'Idle', title: 'Idle' })],
     })
     await nextTick()
     const rows = w.findAll('[data-testid="active-row"]')
@@ -435,9 +512,9 @@ describe('Sidebar component', () => {
     const env = await boot()
     vi.useFakeTimers()
     const w = await mountSidebar()
-    const sessions = ['Newer', 'Older'].map(name => live(name + '-handle', '/' + name, 'working', { name }))
+    const sessions = ['Newer', 'Older'].map(title => live(title + '-handle', '/' + title, 'working', { indexName: title, title }))
     env.sock().event('sessions.live', { sessions })
-    await env.reply(Methods.SessionsList, { sessions: sessions.map(s => sum(s.file, { name: s.name })) })
+    await env.reply(Methods.SessionsList, { sessions: sessions.map(s => sum(s.file, { indexName: s.indexName, title: s.title })) })
     const order = () => w.findAll('[data-testid="active"] .mg-sidebar-entry').map(el => el.attributes('title'))
     expect(order()).toEqual(['/Newer', '/Older'])
     for (const index of [1, 0, 1]) {
@@ -476,7 +553,7 @@ describe('Sidebar component', () => {
     const env = await boot()
     const w = await mountSidebar()
     const ago = (minutes: number) => Date.now() - minutes * 60_000 - 15_000
-    const saved = sum('/saved', { logicalId: 'saved', name: 'Saved', modified: ago(180) })
+    const saved = sum('/saved', { logicalId: 'saved', indexName: 'Saved', title: 'Saved', modified: ago(180) })
     const publish = async (minutes: number) => {
       env.sock().event('sessions.live', { sessions: [live('h', saved.file, 'idle', { ...saved, modified: ago(minutes) })] })
       await flush()
@@ -510,7 +587,7 @@ describe('Sidebar component', () => {
     vi.useFakeTimers()
     const env = await boot()
     const w = await mountSidebar()
-    const saved = sum('/saved', { logicalId: 'saved', name: 'Saved', modified: Date.now() - 7_215_000 })
+    const saved = sum('/saved', { logicalId: 'saved', indexName: 'Saved', title: 'Saved', modified: Date.now() - 7_215_000 })
     const iso = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 15_000).toISOString()
     const working = { present: true, active: false, started: iso(10), ended: iso(8), turn: 1, input: 0, output: 0 }
     const age = () => w.get('[aria-current="page"] [data-testid="history-time"]').text()
@@ -558,7 +635,7 @@ describe('Sidebar component', () => {
     const env = await boot()
     const w = await mountSidebar()
     const header = mount((await import('@/shell/MainHeader.vue')).default)
-    const saved = sum('/saved', { name: 'Saved', logicalId: 'saved' })
+    const saved = sum('/saved', { indexName: 'Saved', title: 'Saved', logicalId: 'saved' })
     await env.reply(Methods.SessionsList, { sessions: [saved] })
     const time = w.get('[data-testid="history-time"]').text()
     await w.get('[data-testid="session-entry"]').trigger('click')
@@ -583,7 +660,7 @@ describe('Sidebar component', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await boot()
     const w = await mountSidebar()
-    const saved = Array.from({ length: 8 }, (_, i) => sum('/s/' + i, { name: 'Visit ' + i, logicalId: 'visit' + i }))
+    const saved = Array.from({ length: 8 }, (_, i) => sum('/s/' + i, { indexName: 'Visit ' + i, title: 'Visit ' + i, logicalId: 'visit' + i }))
     await env.reply(Methods.SessionsList, { sessions: saved })
     const entries = () => w.get('[data-testid="history"]').findAll('.mg-sidebar-entry')
     for (const s of saved) {
@@ -605,8 +682,8 @@ describe('Sidebar component', () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
     const w = await mountSidebar()
     const names = Array.from({ length: 14 }, (_, i) => 'S' + (i + 1))
-    env.sock().event('sessions.live', { sessions: [live('h13', '/s/S13.jsonl', 'working', { logicalId: 'id-S13', name: 'S13' })] })
-    await env.reply(Methods.SessionsList, { sessions: names.map((n) => sum('/s/' + n + '.jsonl', { name: n, logicalId: 'id-' + n })) })
+    env.sock().event('sessions.live', { sessions: [live('h13', '/s/S13.jsonl', 'working', { logicalId: 'id-S13', indexName: 'S13', title: 'S13' })] })
+    await env.reply(Methods.SessionsList, { sessions: names.map((n) => sum('/s/' + n + '.jsonl', { indexName: n, title: n, logicalId: 'id-' + n })) })
     await nextTick()
     const titles = () => w.findAll('[data-testid="history-title"]').map((r) => r.text())
     expect(titles()).toEqual(names.slice(0, 5))
@@ -621,6 +698,7 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(titles()).toEqual(names.filter(n => n !== 'S12' && n !== 'S13'))
     expect(w.get('[data-testid="history"]').get('[data-testid="active-title"]').text()).toBe('S12')
+    expect(env.sessions.tabTitle(env.sessions.activeTab.value!)).toBe('S12')
     expect(w.findAll('.mg-sidebar-entry')).toHaveLength(names.length)
     // Status headings remain interactive without a chevron, even when folded.
     const chevrons = () => w.findAll('[data-testid="active-fold"] svg, [data-testid="recent-fold"] svg')
@@ -641,9 +719,9 @@ describe('Sidebar component', () => {
     await vi.advanceTimersByTimeAsync(400)
     // The active tab still opening also looks up its title by logical ID.
     expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, logicalIds: ['id-S12'] })
-    await env.reply(Methods.SessionsList, { sessions: [sum('/s/S12.jsonl', { name: 'S12', logicalId: 'id-S12' })] })
+    await env.reply(Methods.SessionsList, { sessions: [sum('/s/S12.jsonl', { indexName: 'S12', title: 'S12', logicalId: 'id-S12' })] })
     expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, cwd: '', limit: 20 })
-    await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { name: n, logicalId: 'id-' + n })) })
+    await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { indexName: n, title: n, logicalId: 'id-' + n })) })
     await nextTick()
     expect(w.findAll('[data-testid="session-entry"]')).toHaveLength(10)
     // Both the background run and the viewed session stay in ACTIVE after leaving history.
@@ -662,8 +740,8 @@ describe('Sidebar component', () => {
     expect(w.find('[data-testid="active"]').exists()).toBe(false) // empty: no rows
     env.sock().event('sessions.live', { sessions: [live('h1', '/s/run.jsonl', 'working', { cwd: '/home/u/proj' }), live('h2', '/a/idle.jsonl', 'idle', { cwd: '/home/u/alpha' })] })
     await env.reply(Methods.SessionsList, { sessions: [
-      sum('/s/run.jsonl', { name: 'Run', cwd: '/home/u/proj' }),
-      sum('/a/idle.jsonl', { name: 'Elsewhere', cwd: '/home/u/alpha' }),
+      sum('/s/run.jsonl', { indexName: 'Run', title: 'Run', cwd: '/home/u/proj' }),
+      sum('/a/idle.jsonl', { indexName: 'Elsewhere', title: 'Elsewhere', cwd: '/home/u/alpha' }),
     ] })
     await nextTick()
     expect(w.findAll('[data-testid="active-row"]')).toHaveLength(1)
@@ -671,9 +749,9 @@ describe('Sidebar component', () => {
     expect(w.get('[data-testid="active-entry"]').attributes('data-active')).toBe('false')
     expect(env.pending(Methods.SessionSubscribe)?.params).toMatchObject({ session: 'h1' })
     env.sessions.openSession({ session: 'h1' })
-    await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run', busy: true, status: 'working', working: { active: true, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } }))
+    await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', indexName: 'Run', title: 'Run', busy: true, status: 'working', working: { active: true, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } }))
     env.sessions.openSession({ session: 'h2' })
-    await env.reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { file: '/a/idle.jsonl', cwd: '/home/u/alpha', name: 'Elsewhere' }))
+    await env.reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { file: '/a/idle.jsonl', cwd: '/home/u/alpha', indexName: 'Elsewhere', title: 'Elsewhere' }))
     await nextTick()
     // Status headings omit counts by default.
     expect(w.findAll('h2').map((h) => h.get('[data-testid$="-label"]').text())).toEqual(['In progress', 'Idle'])
@@ -692,7 +770,7 @@ describe('Sidebar component', () => {
     expect(elsewhere.get('[data-testid="active-title"]').classes()).not.toContain('mg-sweep')
     // A run that ends while another session is viewed gets a green check where
     // the spinner was, until it is viewed.
-    env.sock().event('session.patch', { session: 'h1', revision: 2, meta: { ...snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', name: 'Run' }).meta, busy: false, status: 'idle', working: { active: false, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } } })
+    env.sock().event('session.patch', { session: 'h1', revision: 2, meta: { ...snapshot('h1', 1, [], { file: '/s/run.jsonl', cwd: '/home/u/proj', indexName: 'Run', title: 'Run' }).meta, busy: false, status: 'idle', working: { active: false, present: true, started: '', ended: '', turn: 1, input: 0, output: 0 } } })
     await nextTick()
     await nextTick()
     run = w.findAll('[data-testid="active-row"]').find(r => r.text().includes('Run'))!
@@ -1085,7 +1163,7 @@ describe('Sidebar history loading', () => {
   it('keeps loaded rows while a background refresh is in flight', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const env = await bootLoading()
-    await env.reply(Methods.SessionsList, { sessions: [{ file: '/s/a.jsonl', nativeId: 'na', cwd: '/home/u/proj', modified: 1, name: 'Alpha' }] })
+    await env.reply(Methods.SessionsList, { sessions: [{ file: '/s/a.jsonl', nativeId: 'na', cwd: '/home/u/proj', modified: 1, indexName: 'Alpha', nativeName: '', title: 'Alpha' }] })
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(200)
     expect(env.pending(Methods.SessionsList)).toBeTruthy()

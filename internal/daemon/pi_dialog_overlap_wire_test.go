@@ -36,7 +36,7 @@ func TestPiDialogOverlapWire(t *testing.T) {
 				// requests could turn the third event into legitimate sequential reuse.
 				p.emit(append(tc.more, `{"type":"fixture_marker","name":"after overlap"}`)...)
 				after := p.check("after overlap", func(s proto.Snapshot) bool {
-					return s.Meta.Name == "after overlap" || s.Meta.Phase == proto.PhaseFailed
+					return s.Meta.NativeName == "after overlap" || s.Meta.Phase == proto.PhaseFailed
 				}).Meta
 				// The controller may invalidate the binding. Only require withdrawal
 				// and safe rejection, not a particular operation outcome or error code.
@@ -86,7 +86,7 @@ func TestPiDialogOverlapWire(t *testing.T) {
 				require.That(t, unrelated.ID == otherID, "unrelated occurrence replaced")
 			}
 			p.emit(piOverlapRequest, `{"type":"fixture_marker","name":"still fenced"}`)
-			left := p.check("still fenced", func(s proto.Snapshot) bool { return s.Meta.Name == "still fenced" }).Meta.Dialogs
+			left := p.check("still fenced", func(s proto.Snapshot) bool { return s.Meta.NativeName == "still fenced" }).Meta.Dialogs
 			require.That(t, len(left) == 1 && left[0].ID == unrelated.ID, left)
 			p.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: p.h, Dialog: unrelated.ID, BindingEpoch: &unrelated.BindingEpoch, Confirmed: new(false)}, nil)
 			p.check("other answered", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
@@ -135,7 +135,7 @@ func TestPiDialogRevokedReuseWire(t *testing.T) {
 func checkRevokedPiReuse(t *testing.T, p *piScenarioRun, first proto.Dialog, request string) {
 	t.Helper()
 	p.emit(request, `{"type":"fixture_marker","name":"after revocation"}`)
-	left := p.check("after revocation", func(s proto.Snapshot) bool { return s.Meta.Name == "after revocation" }).Meta.Dialogs
+	left := p.check("after revocation", func(s proto.Snapshot) bool { return s.Meta.NativeName == "after revocation" }).Meta.Dialogs
 	if len(left) != 0 {
 		t.Errorf("revoked native ID reissued: %d pending", len(left))
 	}
@@ -157,14 +157,14 @@ func TestPiDialogOverlapIdleWire(t *testing.T) {
 			p.emit(piOverlapRequest)
 			p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 			p.emit(piOverlapRequest, `{"type":"fixture_marker","name":"withdrawn"}`)
-			after := p.check("withdrawn", func(s proto.Snapshot) bool { return s.Meta.Name == "withdrawn" })
+			after := p.check("withdrawn", func(s proto.Snapshot) bool { return s.Meta.NativeName == "withdrawn" })
 			require.That(t, len(after.Meta.Dialogs) == 0)
 			// Non-forced close exercises the idle proof synchronously. The fake
 			// reports idle, but the withdrawn native requests are unresolved.
 			close := proto.SessionCloseParams{Session: p.h}
 			p.w.fails(proto.CodeBusy, proto.MethodSessionClose, close)
 			p.emit(`{"type":"agent_start"}`, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"settled"}`)
-			p.check("settled", func(s proto.Snapshot) bool { return s.Meta.Name == "settled" && !s.Meta.Busy })
+			p.check("settled", func(s proto.Snapshot) bool { return s.Meta.NativeName == "settled" && !s.Meta.Busy })
 			p.w.call(proto.MethodSessionClose, close, nil)
 		})
 	}

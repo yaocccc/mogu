@@ -104,7 +104,7 @@ func TestPiDraftPrivateActions(t *testing.T) {
 			require.NoError(t, err)
 			_, prompts := p.piCalls(t)
 			current := p.w.snapshot(p.h).Meta
-			require.That(t, len(prompts) == 0 && bytes.Equal(before, after) && !current.Hidden && current.Name != "other" &&
+			require.That(t, len(prompts) == 0 && bytes.Equal(before, after) && !current.Hidden && current.IndexName != "other" &&
 				current.Phase == proto.PhaseLive, prompts, current)
 		})
 	}

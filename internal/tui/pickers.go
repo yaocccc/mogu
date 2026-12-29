@@ -216,16 +216,7 @@ func resumeKeys(m *Model, p *popup, ch string) (tea.Cmd, bool) {
 }
 
 func summaryText(s proto.SessionSummary) string {
-	return sessionTitle(s.Name, s.FirstMessage, s.NativeID, s.LogicalID, s.Session)
-}
-
-func sessionTitle(name, caption, nativeID, logicalID, session string) string {
-	for _, text := range []string{name, caption} {
-		if text != "" && text != "New session" && text != nativeID && text != logicalID && text != session {
-			return text
-		}
-	}
-	return ""
+	return line(s.Title)
 }
 
 func (m *Model) summaryTitle(s proto.SessionSummary) string {
@@ -248,6 +239,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 	now := time.Now()
 	if !p.hidden {
 		m.listedVisible(v.Sessions)
+		m.updateSideChoices(func() { m.hydrateTitles(m.summaries, v.Sessions) })
 	}
 	for _, status := range v.Discovery {
 		p.rememberSource(status.Instance)

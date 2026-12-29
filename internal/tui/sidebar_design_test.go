@@ -15,7 +15,7 @@ func TestSidebarDesign(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.setLanguage("en")
 	m.addTab("/work").session = "active"
-	m.recent = []proto.SessionSummary{{LogicalID: "session1", Name: "past", Modified: time.Now().Add(-12 * time.Minute).UnixMilli()}}
+	m.recent = []proto.SessionSummary{{LogicalID: "session1", Title: "past", Modified: time.Now().Add(-12 * time.Minute).UnixMilli()}}
 	ctx, l := sideLayout(m)
 	rows, _ := render.SidebarRowsWithButtons(m.sideChoices().rows(), m.opts.Theme, m.lay.sideW, m.height, ctx)
 	if !(l.DaemonRow < l.NewRow && l.NewRow < l.HistoryStart) {
@@ -50,7 +50,7 @@ func TestSidebarDesign(t *testing.T) {
 func TestSidebarStatusGap(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.setLanguage("en")
-	m.running = []proto.SessionInfo{{Session: "live", LogicalID: "a", Name: "Active", Status: proto.StatusWorking}}
+	m.running = []proto.SessionInfo{{Session: "live", LogicalID: "a", Title: "Active", Status: proto.StatusWorking}}
 	m.sideFocus, m.choice = true, sideList
 	screen(m)
 	for _, gap := range []int{2, 1} {

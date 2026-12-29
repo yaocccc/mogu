@@ -3,7 +3,7 @@
 
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 14
+export const PROTOCOL_VERSION = 15
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -307,7 +307,8 @@ export interface SessionInfo {
   session: string
   nativeId: string
   file: string
-  name: string
+  indexName: string
+  nativeName: string
   title: string
   cwd: string
   projectCwd?: string
@@ -590,7 +591,9 @@ export interface SessionSummary {
   deleteAll?: string
   file: string
   nativeId: string
-  name?: string
+  indexName: string
+  nativeName: string
+  title: string
   firstMessage?: string
   cwd: string
   projectCwd?: string

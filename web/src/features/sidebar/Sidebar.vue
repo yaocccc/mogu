@@ -9,14 +9,14 @@ import { usePref } from '@/stores/prefs'
 import { activeHosts, activity, childWork, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { backendIdentityOf, backendTooltipOf, daemon, liveByLogicalId, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
-import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, startDraft, openSession, recoveredDrafts, sessions, tabLive, tabProjectCwd, tabTime, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, startDraft, openSession, recoveredDrafts, rememberHistoryRow, sessions, tabLive, tabProjectCwd, tabTime, tabTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName } from '@/stores/workspace'
 import { closeDrawer, openLayer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
-import { baseName, oneLine, knownSummaryTitle } from '@/lib/format'
+import { baseName, oneLine, knownSummaryTitle, pickTitle } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { type MenuEntry, ConfirmDialog, Icon, IconButton, resolveBrandMark } from '@/ui'
 import DaemonSwitcher from '@/features/daemons/DaemonSwitcher.vue'
@@ -76,9 +76,8 @@ const rows = computed(() => {
     .filter(s => {
       const page = pageFor(s)
       return (page.next.value || page.waiting.value) && !s.hidden && !s.delegatedBy && savedLive(s) && stateOf(s.status)
-    })
-    .map(s => ({ ...s, name: liveTitle(s) }))
-    .filter(s => !pageFor(s).waiting.value || knownSummaryTitle(s)) : []
+        && (!page.waiting.value || knownSummaryTitle(s))
+    }) : []
   return threadRows([...history.value, ...active].filter(s => !s.delegatedBy), live)
 })
 const fresh = computed(() => unsavedLive(browsing.value.live))
@@ -117,7 +116,7 @@ function tabState(tab: Tab): RowState {
 // ---- RECENTS entries ----
 
 function entryMenu(tab: Tab | undefined, row: HistoryRow | null, title: string): MenuEntry[] {
-  let target = tab && tabTarget(tab, tabTitle(tab), row?.summary)
+  let target = tab && tabTarget(tab, title, row?.summary)
   if (!target?.file && row) {
     target = rowTarget(row)
     if (!target.file && target.logicalId) target.title = title
@@ -171,8 +170,8 @@ const liveOrder = computed(() => new Map(browsing.value.live.map((s, i) => [s.se
 const recentShown = computed(() => entries.value.map(({ key, tab: id, row, live }) => {
   const tab = id ? getTab(id) : undefined
   const state = (tab && tabState(tab)) || row?.state || (tab ? '' : stateOf(live?.status))
-  const title = tab && (knownTabTitle(tab) || !row) ? oneLine(tabTitle(tab))
-    : row ? summaryTitle(row.summary) : oneLine(liveTitle(live)) || t('New session', '新会话')
+  const title = tab ? tabTitle(tab)
+    : row ? summaryTitle(row.summary) : knownSummaryTitle(live) || t('New session', '新会话')
   const hint = row ? row.summary.file || row.summary.logicalId || '' : t('Running, not saved yet', '运行中，尚未保存')
   const info = row?.summary ?? live
   const projectCwd = info?.projectCwd || info?.cwd || ''
@@ -202,24 +201,14 @@ const recentShown = computed(() => entries.value.map(({ key, tab: id, row, live 
 function tabCwd(tab: Tab): string {
   return tab.snapshot?.meta?.cwd || tab.cwd || ''
 }
-/** Titles survive a background release (which drops the snapshot). */
-const titles = new Map<string, string>()
-watch([entries, () => sessions.tabs.map(t => t.id).join('\0')], ([recent]) => {
-  for (const id of titles.keys()) if (!getTab(id)) titles.delete(id)
-  // Keep discovery evidence on the matched tab even when its page unloads.
-  for (const { tab: id, row } of recent) {
-    const tab = id && getTab(id)
-    if (tab && row && (!tab.logicalId || !row.summary.logicalId || tab.logicalId === row.summary.logicalId)) {
-      tab.at = activity(row.summary, tab.at)
-    }
+watch(entries, (recent, previous) => {
+  if (pinned.value) return
+  const retained = new Set(previous?.map(entry => entry.row?.summary))
+  for (const { tab, row } of recent) {
+    if (row) rememberHistoryRow(row.summary, tab ? getTab(tab) : undefined, !retained.has(row.summary))
   }
 }, { immediate: true })
-const historyTitles = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, knownSummaryTitle(h)])))
-function viewTitle(tab: Tab): string {
-  const known = oneLine(knownTabTitle(tab)) || (!pinned.value && historyTitles.value.get(tab.logicalId || tabFile(tab)))
-  if (known) titles.set(tab.id, known)
-  return known || titles.get(tab.id) || oneLine(tabTitle(tab))
-}
+const historyByKey = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, h])))
 // Render each host in first-use order, not focus order. Only local rows
 // may consult workspace lookups: different daemons routinely reuse IDs.
 const runtimeViews = computed(() => {
@@ -253,7 +242,7 @@ const runtimeViews = computed(() => {
       key: tab.id, current, ...status, unread: tab.unread && !current && !status.state,
       hostId: front, session, logicalId: tab.logicalId, at: tabTime(tab), projectCwd,
       liveIndex: localOrder.get(session || child?.session || ''),
-      file: tabFile(tab), cwd, project: pendingOwner ? '' : projectName(projectCwd), title: viewTitle(tab), host: hostName(front),
+      file: tabFile(tab), cwd, project: pendingOwner ? '' : projectName(projectCwd), title: tabTitle(tab), host: hostName(front),
       lastViewed: false,
       logo, brandTooltip,
       open: () => { cancelChatSwitch(); activate(tab.id) },
@@ -262,7 +251,9 @@ const runtimeViews = computed(() => {
   for (const logicalId of missingParents.value) {
     const child = children.value.get(logicalId)!
     const live = liveByLogicalId(logicalId)
-    const parent = live?.hidden ? undefined : parents.get(logicalId) ?? live
+    const indexed = live?.hidden ? undefined : parents.get(logicalId)
+    const parent = indexed ?? (live?.hidden ? undefined : live)
+    const parentTitle = !live?.hidden && pickTitle(live, indexed)?.title
     const status = projected(stateOf(workStatus(live)), child)
     const answer = !parent && status.openWaiting
     const cwd = parent?.cwd || ''
@@ -272,7 +263,7 @@ const runtimeViews = computed(() => {
       current: false, lastViewed: false, unread: false, at: activity(parent), file: parent?.file || '',
       cwd, projectCwd, project: projectName(projectCwd), liveIndex: localOrder.get(child.session),
       ...status, ...rowBrand(daemon.info, ownerBackendOf(parent)),
-      title: parent ? summaryTitle(parent) : answer ? t('Subtask waiting', '子任务待应答') : t('Untitled session', '未命名会话'),
+      title: parentTitle || (parent ? summaryTitle(parent) : answer ? t('Subtask waiting', '子任务待应答') : t('Untitled session', '未命名会话')),
       open: answer || (() => { cancelChatSwitch(); openSession({ ...parent, logicalId, session: live?.session }) }),
     })
   }
@@ -294,14 +285,15 @@ const runtimeViews = computed(() => {
         if (target) void switchTo(id, target).catch(() => {})
       })
       const answer = !item.session && !item.title && status.openWaiting
+      const listed = id === daemons.current ? historyByKey.value.get(item.logicalId || item.file) : undefined
+      const parkedTitle = !status.state && listed?.indexName ? knownSummaryTitle(listed) : pickTitle(item, listed)?.title
       const { logo, brandTooltip } = rowBrand(list.info, ownerBackendOf(item.live) || ownerBackendOf({ source: item.source }))
       rows.push({
         key: id + ':' + workKey(item), current: false, ...status, unread: item.unread && !status.state,
         hostId: id, session: item.session, logicalId: item.logicalId, at: item.at || 0, projectCwd: item.projectCwd || item.cwd,
         file: item.file, cwd: item.cwd, project: projectName(item.projectCwd || item.cwd, list.projects), host,
         title: answer ? t('Subtask waiting', '子任务待应答')
-          : ((!item.title || !status.state) && id === daemons.current && historyTitles.value.get(item.logicalId || item.file))
-            || oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
+          : parkedTitle || (!item.logicalId && oneLine(baseName(item.file))) || t('Untitled session', '未命名会话'),
         logo, brandTooltip,
         open: answer || (() => { void switchTo(id, item).catch(() => {}) }),
         lastViewed: list.viewed === workKey(item), liveIndex: undefined,

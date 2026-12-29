@@ -79,7 +79,7 @@ func sessionY(m *Model, index int) int {
 func TestUnifiedSidebarFailedFileImport(t *testing.T) {
 	m := New(t.Context(), &client.Client{}, proto.DaemonInfo{}, nil, Options{Cwd: "/project"})
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
-	h := proto.SessionSummary{LogicalID: "saved", File: "/child.jsonl", Name: "Child", Cwd: "/project"}
+	h := proto.SessionSummary{LogicalID: "saved", File: "/child.jsonl", Title: "Child", Cwd: "/project"}
 	m.recent = []proto.SessionSummary{h}
 	child := m.cur
 	m.importFile(child, h.File)
@@ -108,7 +108,7 @@ func TestUnifiedSidebarOpenInPlace(t *testing.T) {
 		d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: info}, nil))
 		d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: info}}, nil))
 		for i, id := range []string{"one", "two", "three", "four", "five", "six"} {
-			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Name: "Topic " + id, Modified: int64(10 - i)})
+			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, IndexName: "Topic " + id, Title: "Topic " + id, Modified: int64(10 - i)})
 		}
 		m.recent[2].ParentLogicalID = "two"
 		m.running = []proto.SessionInfo{{Session: "live", LogicalID: "three", Modified: time.Now().UnixMilli()}}
@@ -142,7 +142,7 @@ func TestUnifiedSidebarOpenInPlace(t *testing.T) {
 func TestUnifiedSidebarReplyAgeAndActivity(t *testing.T) {
 	m, _ := wideFixture(t)
 	now := time.Now()
-	m.recent = []proto.SessionSummary{{LogicalID: "saved", Name: "saved", Modified: now.Add(-time.Hour).UnixMilli()}}
+	m.recent = []proto.SessionSummary{{LogicalID: "saved", Title: "saved", Modified: now.Add(-time.Hour).UnixMilli()}}
 	x := m.addTab("/other")
 	x.logicalID, x.ready, x.unread = "saved", true, true
 	meta := &x.snapshot.Meta
@@ -192,7 +192,7 @@ func TestUnifiedSidebarWatchRestart(t *testing.T) {
 	w := &daemonWatch{item: s.item(), online: true}
 	m.parked[s.key], m.watches[s.key] = s, w
 	v := watchMsg{watch: w, conn: m.conn, info: proto.DaemonInfo{StartedAt: 2}, live: []proto.SessionInfo{
-		{Session: "reused", Status: proto.StatusWorking, Name: "unrelated"},
+		{Session: "reused", Status: proto.StatusWorking, Title: "unrelated"},
 		{Session: "unknown", Status: proto.StatusWaiting},
 	}}
 	m.receiveWatch(v)
@@ -248,8 +248,8 @@ func TestUnifiedSidebarProjectPrefix(t *testing.T) {
 	m.opts.Cwd = "/a"
 	m.projects = []proto.Project{{Name: "Current", Cwd: "/a"}, {Name: "Other", Cwd: "/b"}}
 	m.recent = []proto.SessionSummary{
-		{LogicalID: "a", Name: "Here", Cwd: "/a/", Modified: 2},
-		{LogicalID: "b", Name: "There", Cwd: "/b", Modified: 1},
+		{LogicalID: "a", Title: "Here", Cwd: "/a/", Modified: 2},
+		{LogicalID: "b", Title: "There", Cwd: "/b", Modified: 1},
 	}
 	rows := sessionLines(m)
 	if len(rows) != 2 || rows[0].Project != "Current" || rows[1].Project != "Other" {
@@ -259,7 +259,7 @@ func TestUnifiedSidebarProjectPrefix(t *testing.T) {
 
 func TestSidebarChildActivity(t *testing.T) {
 	m, _ := wideFixture(t)
-	m.recent = []proto.SessionSummary{{LogicalID: "parent", Name: "Owner"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "parent", Title: "Owner"}}
 	m.acceptLive([]proto.SessionInfo{{LogicalID: "child", DelegatedBy: "parent", Session: "worker", Title: "Worker", Status: proto.StatusWorking}})
 	if m.byHandle("worker") != nil {
 		t.Error("startup subscribed to a child")
@@ -276,7 +276,7 @@ func TestSidebarChildInput(t *testing.T) {
 		parent.snapshot.Meta.Status, parent.snapshot.Meta.Busy = proto.StatusIdle, false
 		parent.snapshot.Meta.Working.Active = false
 		parent.editor.SetValue("unsent")
-		m.recent = []proto.SessionSummary{{LogicalID: "owner", Name: "Owner"}}
+		m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Owner"}}
 		q := proto.Dialog{ID: "ask", Method: "confirm", Title: "Approve change?"}
 		if mouse {
 			q = proto.Dialog{ID: "ask", Method: "select", Questionnaire: &view.Questionnaire{Questions: []view.Question{{Question: "Which one?", Options: []string{"a", "b"}}}}}
@@ -362,9 +362,9 @@ func TestSidebarArchivedChildInput(t *testing.T) {
 func TestSidebarChildOffPage(t *testing.T) {
 	m, d := wideFixture(t)
 	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}, {Name: "Checkout", Cwd: "/b"}}
-	m.recent = []proto.SessionSummary{{LogicalID: "other", Name: "Other", Cwd: "/a"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "other", Title: "Other", Cwd: "/a"}}
 	m.recentPages.next = "more"
-	owner := proto.SessionSummary{LogicalID: "parent", Name: "Parent", ProjectCwd: "/a", Cwd: "/b"}
+	owner := proto.SessionSummary{LogicalID: "parent", Title: "Parent", ProjectCwd: "/a", Cwd: "/b"}
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{owner}, Total: 1}, nil))
 	live := []proto.SessionInfo{
 		{LogicalID: "child", Session: "live", DelegatedBy: "parent", Cwd: "/b", Status: proto.StatusWorking},
@@ -398,14 +398,14 @@ func TestSidebarChildOffPage(t *testing.T) {
 
 func TestSidebarChildWatch(t *testing.T) {
 	m, _ := wideFixture(t)
-	m.recent = []proto.SessionSummary{{LogicalID: "owner", Name: "Local"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "owner", Title: "Local"}}
 	s := &daemonScope{key: "other", cards: map[*tab]parkedCard{}, watchOnly: true}
 	m.parked[s.key] = s
 	child := proto.SessionInfo{Session: "worker", LogicalID: "child", DelegatedBy: "owner", Status: proto.StatusWaiting}
 	if !m.updateParked(s, proto.DaemonInfo{StartedAt: 1}, []proto.SessionInfo{child}) {
 		t.Fatal("missing remote lookup")
 	}
-	s.updateTitles(nil, s.missingParents(), proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Name: "Remote"}}, Total: 1})
+	s.updateTitles(nil, s.missingParents(), proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "owner", Title: "Remote"}}, Total: 1})
 	rows := m.sidebarSessions()
 	if len(rows) != 2 || rows[0].scope != s || rows[0].row.Name != "Remote" || rows[0].waitingChild != "child" || rows[1].row.Name != "Local" || rows[1].active() {
 		t.Fatalf("mixed daemons: %+v", rows)
@@ -427,11 +427,11 @@ func TestSidebarChildPreviewAndFork(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.info.Backends = map[string]view.BackendIdentity{"pi": {Short: "π"}}
 	m.recent = []proto.SessionSummary{
-		{LogicalID: "owner", Source: "pi", Name: "Owner"},
-		{LogicalID: "a", Source: "pi", Name: "First", DelegatedBy: "owner", Modified: 3},
-		{LogicalID: "fork", Source: "pi", Name: "Fork", ParentLogicalID: "a", Modified: 2},
-		{LogicalID: "b", Source: "pi", Name: "Last", DelegatedBy: "missing", Modified: 1},
-		{LogicalID: "nested", Source: "pi", Name: "Nested", ParentLogicalID: "fork"},
+		{LogicalID: "owner", Source: "pi", Title: "Owner"},
+		{LogicalID: "a", Source: "pi", Title: "First", DelegatedBy: "owner", Modified: 3},
+		{LogicalID: "fork", Source: "pi", Title: "Fork", ParentLogicalID: "a", Modified: 2},
+		{LogicalID: "b", Source: "pi", Title: "Last", DelegatedBy: "missing", Modified: 1},
+		{LogicalID: "nested", Source: "pi", Title: "Nested", ParentLogicalID: "fork"},
 	}
 	for _, expanded := range []bool{false, true} {
 		m.recentPages.expanded = expanded
@@ -456,7 +456,7 @@ func TestUnifiedSidebarProjectAlignment(t *testing.T) {
 	m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}}
 	m.opts.SidebarByProject = true
 	m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
-	m.recent = []proto.SessionSummary{{LogicalID: "a", Name: "Saved", Cwd: "/a"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "a", Title: "Saved", Cwd: "/a"}}
 	m.sideFocus, m.choice = true, sideList+1
 	screen(m)
 	_, _, l := m.sidebarLayout(m.height)
@@ -506,7 +506,7 @@ func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
 		m.projects = []proto.Project{{Name: "Owner", Cwd: "/a"}, {Name: "Checkout", Cwd: "/b"}}
 		projectDaemon(d, m.projects)
 		m.opts.SidebarByProject = true
-		m.recent = []proto.SessionSummary{{LogicalID: "id", Name: "Saved", ProjectCwd: "/a", Cwd: "/b"}}
+		m.recent = []proto.SessionSummary{{LogicalID: "id", Title: "Saved", ProjectCwd: "/a", Cwd: "/b"}}
 		m.running = []proto.SessionInfo{{LogicalID: "id", Session: "live", ProjectCwd: "/b", Cwd: "/b", Status: proto.StatusWorking}}
 		groups := m.sidebarGroups()
 		m.opts.ExpandedProjects = []string{groups[0].key, groups[1].key}
@@ -543,7 +543,7 @@ func TestUnifiedSidebarGroupOwnerAndActions(t *testing.T) {
 func TestUnifiedSidebarFocusAndShortcuts(t *testing.T) {
 	m, d := wideFixture(t)
 	x := focusLive(t, m, d, "a")
-	m.recent = []proto.SessionSummary{{LogicalID: "b", Name: "Second", Modified: 2}, {LogicalID: "a", Name: "First", Modified: 1}}
+	m.recent = []proto.SessionSummary{{LogicalID: "b", Title: "Second", Modified: 2}, {LogicalID: "a", Title: "First", Modified: 1}}
 	m.sideFocus, m.choice = true, sessionChoice(m, 1)
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Status, meta.Busy = proto.StatusIdle, false })
 	if m.choice != sessionChoice(m, 0) || m.sideChoices().items[m.choice-sideList].entry.sum.LogicalID != "b" {
@@ -565,7 +565,7 @@ func TestUnifiedSidebarFocusAndShortcuts(t *testing.T) {
 func TestUnifiedSidebarPreviewExceptions(t *testing.T) {
 	m, _ := wideFixture(t)
 	for i := range 8 {
-		m.recent = append(m.recent, proto.SessionSummary{LogicalID: itoa(i), Name: "Topic " + itoa(i), Modified: int64(10 - i)})
+		m.recent = append(m.recent, proto.SessionSummary{LogicalID: itoa(i), Title: "Topic " + itoa(i), Modified: int64(10 - i)})
 	}
 	x := m.addTab("/project")
 	x.logicalID = "7"
@@ -612,7 +612,7 @@ func TestUnifiedSidebarGroupPagingAndControls(t *testing.T) {
 		m.opts.ExpandedProjects = append(m.opts.ExpandedProjects, g.key)
 		for n := range 7 {
 			id := g.name + itoa(n)
-			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Name: "Topic " + id, Cwd: g.root})
+			m.recent = append(m.recent, proto.SessionSummary{LogicalID: id, Title: "Topic " + id, Cwd: g.root})
 		}
 	}
 	screen(m)
@@ -714,7 +714,7 @@ func TestUnifiedSidebarLiveOrderSurvivesHistory(t *testing.T) {
 	}
 	m.acceptLive(live)
 	ids := activeIDs(m)
-	m.recent = []proto.SessionSummary{{LogicalID: "two", Name: "Second", Modified: now.Add(-4 * time.Hour).UnixMilli()}}
+	m.recent = []proto.SessionSummary{{LogicalID: "two", Title: "Second", Modified: now.Add(-4 * time.Hour).UnixMilli()}}
 	if got := activeIDs(m); !slices.Equal(got, ids) {
 		t.Fatalf("publication reordered active rows: %v -> %v", ids, got)
 	}

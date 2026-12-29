@@ -1,5 +1,5 @@
 import { shallowReactive } from 'vue'
-import { knownSummaryTitle } from '@/lib/format'
+import { pickTitle } from '@/lib/format'
 import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo, type SessionsListResult } from '@/protocol/types'
 import { ownerBackendOf, sameDaemonInstance } from './daemon'
 import { identity } from './routes'
@@ -17,6 +17,7 @@ export interface ParkedRow {
   file: string
   cwd: string
   projectCwd?: string
+  indexName?: string
   title: string
   titlePending?: boolean
   status?: SessionInfo['status']
@@ -61,10 +62,6 @@ export function childWork(live: readonly SessionInfo[]) {
     if (!current || (s.status === Statuses.Waiting && current.status !== Statuses.Waiting)) work.set(s.delegatedBy, s)
   }
   return work
-}
-
-export function liveTitle(s?: SessionInfo | null): string {
-  return [s?.name, s?.title].find(text => text && text !== 'New session' && text !== s?.logicalId && text !== s?.nativeId && text !== s?.session) || ''
 }
 
 // Discovery and handle updates can arrive in either order. A run start
@@ -115,9 +112,9 @@ export async function refreshParkedTitles(list: ParkedList, query: TitleLookup, 
       if (!row.titlePending || !row.logicalId || row.title || isLiveWork(row)) return row
       const summary = result.found.get(row.logicalId)
       if (!summary) return row
-      const title = knownSummaryTitle(summary)
+      const { indexName, title } = summary
       return { ...row, cwd: summary.cwd, file: summary.file, source: summary.source || row.source, projectCwd: summary.projectCwd || row.projectCwd,
-        at: activity(summary, row.at), title, titlePending: !title && (!result.complete || result.titlesPending) }
+        at: activity(summary, row.at), indexName, title, titlePending: !title && (!result.complete || result.titlesPending) }
     })
   }
 }
@@ -146,12 +143,12 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
     const working = isLiveWork(s)
     const unread = !s.delegatedBy && (!!row?.unread || (isLiveWork(row) && !working))
     if (!working && !unread && !child && key !== list.viewed) continue
-    const title = liveTitle(s) || row?.title || ''
+    const { indexName, title } = pickTitle(s, row) ?? { title: '' }
     rows.push({
       logicalId: s.logicalId, delegatedBy: s.delegatedBy, child, file: s.file || row?.file || '',
       source: ownerBackendOf(s) || row?.source || undefined,
       session: s.session, cwd: s.cwd || row?.cwd || '', projectCwd: s.projectCwd || row?.projectCwd,
-      title, status: workStatus(s), at: activity(s, row?.at),
+      indexName, title, status: workStatus(s), at: activity(s, row?.at),
       titlePending: working ? undefined : !title && !!s.logicalId && (row?.titlePending ?? true),
       live: !identity(s) || working ? s : undefined, unread,
     })
@@ -164,7 +161,7 @@ export function updateParked(list: ParkedList, live: SessionInfo[]) {
     previous.delete(key)
     rows.push({
       logicalId, session: '', cwd: row?.cwd || '', file: row?.file || '', projectCwd: row?.projectCwd,
-      title: row?.title || '', source: row?.source, at: row?.at, child,
+      indexName: row?.indexName, title: row?.title || '', source: row?.source, at: row?.at, child,
       unread: !!row?.unread || isLiveWork(row), titlePending: !row?.title && (row?.titlePending ?? true),
     })
     if (!row?.title && !row?.child) needsTitles = true

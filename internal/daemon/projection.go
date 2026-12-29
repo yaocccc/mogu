@@ -5,53 +5,31 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
 
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func (h *handle) sessionTitle() (string, bool) {
-	if strings.TrimSpace(h.state.Name) != "" {
-		return h.state.Name, false
-	}
-	stable := min(h.routes.stableN, len(h.state.Items))
+func (h *handle) firstMessage() string {
+	var first string
 	for i := range h.state.Items {
 		it := &h.state.Items[i]
 		if it.Role == "user" && !h.quiet.hidden(*it) && strings.TrimSpace(it.Text) != "" {
-			return defaultTitle(it.Text), i < stable
-		}
-	}
-	return "New session", false
-}
-
-func defaultTitle(text string) string {
-	var chars [100]rune
-	n := 0
-	space := false
-	for _, r := range text {
-		if unicode.IsSpace(r) {
-			space = n > 0
-			continue
-		}
-		if space && n < len(chars) {
-			chars[n] = ' '
-			n++
-			space = false
-		}
-		if n == len(chars) {
-			chars[n-1] = '…'
+			if i < h.routes.stableN {
+				return it.Text
+			}
+			first = it.Text
 			break
 		}
-		chars[n] = r
-		n++
 	}
-	if n == 0 {
-		return "New session"
+	if f := h.routes.live.frame; f != nil && strings.TrimSpace(f.Title) != "" {
+		return f.Title
 	}
-	return string(chars[:n])
+	return first
 }
-func (h *handle) meta() proto.SessionMeta {
+
+func (h *handle) sessionMeta(firstMessage string) proto.SessionMeta {
 	s := &h.state
 	routeBusy, compacting := h.routeDisplayBusy()
 	status := proto.StatusIdle
@@ -62,7 +40,7 @@ func (h *handle) meta() proto.SessionMeta {
 		status = proto.StatusError
 	}
 	sw := h.routePresentation()
-	title, hasStableUser := h.sessionTitle()
+	title := session.Title(s.IndexName, s.NativeName, firstMessage)
 	var backendID string
 	if h.source == "" {
 		backendID = h.ownerInstance()
@@ -72,7 +50,7 @@ func (h *handle) meta() proto.SessionMeta {
 		SessionInfo: proto.SessionInfo{ActiveRoute: h.routes.active, ActiveThinking: h.routes.activeThinking, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd, ProjectCwd: h.projectCWD,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, DelegatedBy: h.delegatedBy, Source: h.source, BackendID: backendID, Availability: h.availability,
-			Name: s.Name, Title: title, Phase: h.phase, Status: status,
+			IndexName: s.IndexName, NativeName: s.NativeName, Title: title, Phase: h.phase, Status: status,
 			Modified: h.modified, LastUserAt: h.lastUserAt, ReadOnly: !h.presentationWriterAvailable() || !h.ownerAvailable(), Error: h.failure,
 		},
 		Busy: routeBusy, Compacting: compacting,
@@ -82,9 +60,6 @@ func (h *handle) meta() proto.SessionMeta {
 	}
 	h.interaction.project(&m)
 	h.routes.live.project(&m)
-	if f := h.routes.live.frame; f != nil && f.Title != "" && strings.TrimSpace(s.Name) == "" && !hasStableUser {
-		m.Title = defaultTitle(f.Title)
-	}
 	if w := m.Working; w.Active && !w.Started.IsZero() {
 		m.WorkingStartedAt = w.Started.UnixMilli()
 	}

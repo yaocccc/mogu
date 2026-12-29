@@ -41,21 +41,21 @@ func TestCodexSessionNames(t *testing.T) {
 			waitFor(t, 5*time.Second, "live title patch", func() bool {
 				e.op("first")
 				follow(t, e.w, &live)
-				return live.Meta.Name == tc.native && live.Meta.Title == tc.title
+				return live.Meta.NativeName == tc.native && live.Meta.Title == tc.title
 			})
 			rows := callResult[proto.SessionsListResult](e.w, "sessions.list", proto.SessionsListParams{LogicalIDs: []string{s.LogicalID}}).Sessions
-			require.That(t, len(rows) == 1 && rows[0].Name == tc.native, rows)
+			require.That(t, len(rows) == 1 && rows[0].NativeName == tc.native && rows[0].Title == tc.title, rows)
 			e.submitCompleted(t, s.Session, e.cx, "second", "next request")
 			meta := e.w.snapshot(s.Session).Meta
 			checkCalls(t, e)
-			require.That(t, meta.Name == tc.native && meta.Title == tc.title, meta)
+			require.That(t, meta.NativeName == tc.native && meta.Title == tc.title, meta)
 			if tc.native != "" {
 				restartEdge(t, &e)
 				cold := coldEdge(t, e, s.LogicalID)
-				require.That(t, cold.Name == tc.native, cold)
+				require.That(t, cold.NativeName == tc.native, cold)
 				e.w.call("sessions.rename", proto.SessionsRenameParams{LogicalID: s.LogicalID, Name: "Manual"}, nil)
 				e.w.until(cold.Session, 3*time.Second, func(s proto.Snapshot) bool {
-					return s.Meta.Name == "Manual" && s.Meta.Title == "Manual"
+					return s.Meta.IndexName == "Manual" && s.Meta.NativeName == tc.native && s.Meta.Title == "Manual"
 				})
 				checkCalls(t, e)
 			}
@@ -79,6 +79,6 @@ func TestCodexSessionNames(t *testing.T) {
 		e.submitCompleted(t, s.Session, e.cx, "second-normal", "next request")
 		meta := e.w.snapshot(s.Session).Meta
 		checkCalls(t, e)
-		require.That(t, meta.Name == "", meta)
+		require.That(t, meta.NativeName == "", meta)
 	})
 }
