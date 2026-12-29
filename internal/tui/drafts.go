@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -73,6 +74,7 @@ func (m *Model) create(t *tab, input *echo) tea.Cmd {
 		t.order = m.newOrder()
 	}
 	t.creating, t.explicit = true, true
+	input.firstSendAt = time.Now().Add(m.skew).UnixMilli()
 	settings := input.settings
 	t.nextBackend, t.nextRouteID, t.nextThinking = settings.backend, settings.route, settings.thinking
 	return m.call(request{method: proto.MethodSessionNew, tab: t.id, cwd: t.cwd, draft: input.draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, ProjectCwd: t.projectCwd, Thinking: settings.thinking, RouteID: settings.route})

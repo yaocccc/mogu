@@ -718,11 +718,35 @@ func TestUnifiedSidebarLiveOrderSurvivesHistory(t *testing.T) {
 	if got := activeIDs(m); !slices.Equal(got, ids) {
 		t.Fatalf("publication reordered active rows: %v -> %v", ids, got)
 	}
+	// Without any confirmed sends, later timer data must not reshuffle live work.
+	live[0].WorkingStartedAt = now.Add(-2 * time.Minute).UnixMilli()
+	live[1].WorkingStartedAt = now.Add(-time.Minute).UnixMilli()
+	m.acceptLive(live)
+	if got := activeIDs(m); !slices.Equal(got, ids) {
+		t.Fatalf("working timers reordered active rows: %v -> %v", ids, got)
+	}
 	live[1].Status = proto.StatusIdle
 	m.acceptLive(live)
 	rows := m.sidebarSessions()
 	if len(rows) != 2 || rows[1].entry.sum.LogicalID != "two" || rows[1].row.Status != "done" || rows[1].row.Age != "2m" {
 		t.Fatal(sessionLines(m))
+	}
+}
+
+func TestUnifiedSidebarMixedWorkingOrder(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.acceptLive(nil)
+	// Timer order disagrees with the order in which live work was discovered.
+	a := proto.SessionInfo{Session: "a", LogicalID: "a", Status: proto.StatusWorking, Modified: 40, WorkingStartedAt: 10}
+	b := proto.SessionInfo{Session: "b", LogicalID: "b", Status: proto.StatusWaiting, Modified: 30, WorkingStartedAt: 20}
+	m.acceptLive([]proto.SessionInfo{a, b})
+	if got := activeIDs(m); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("initial live order: %v", got)
+	}
+	c := proto.SessionInfo{Session: "c", LogicalID: "c", Status: proto.StatusWorking, LastUserAt: 50}
+	m.acceptLive([]proto.SessionInfo{a, b, c})
+	if got := activeIDs(m); !slices.Equal(got, []string{"c", "a", "b"}) {
+		t.Fatalf("unrelated confirmed send reordered live work: %v", got)
 	}
 }
 
@@ -793,4 +817,154 @@ func TestUnifiedSidebarGroupingButton(t *testing.T) {
 			t.Fatal("keyboard did not switch back to status")
 		}
 	}
+}
+
+func TestUnifiedSidebarFirstSendAndWorkingRefreshOrder(t *testing.T) {
+	t.Run("first send before the daemon reports a timestamp", func(t *testing.T) {
+		for _, project := range []bool{false, true} {
+			m, _ := wideFixture(t)
+			m.projects = []proto.Project{{Cwd: "/a"}}
+			m.opts.SidebarByProject = project
+			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+			past := time.Now().Add(-time.Minute).UnixMilli()
+			m.recent = []proto.SessionSummary{
+				{LogicalID: "sent", Cwd: "/a", LastUserAt: past, Modified: past},
+				{LogicalID: "import", Cwd: "/a", Modified: past - 1000},
+			}
+			if !project {
+				m.running = []proto.SessionInfo{
+					{LogicalID: "old-work", Cwd: "/a", Session: "h1", Status: proto.StatusWorking, LastUserAt: past},
+				}
+			}
+			draft := m.cur
+			draft.cwd, draft.sending = "/a", true
+			input := &echo{text: "hello", draft: "hello"}
+			draft.echoes = []*echo{input}
+			checkFirst := func(stage string) {
+				t.Helper()
+				if rows := m.sidebarSessions(); len(rows) < 2 || rows[0].tab != draft {
+					t.Fatalf("project=%t (%s): first send dropped behind: %v", project, stage, activeIDs(m))
+				}
+			}
+			m.create(draft, input)
+			checkFirst("creating")
+			draft.creating = false
+			m.created(request{}, draft, proto.SessionInfo{LogicalID: "new", Session: "h2", Cwd: "/a"})
+			checkFirst("subscribing")
+			submit := m.submitStep(draft, input)
+			checkFirst("submitting")
+			draft.clearRequestFlags(submit.r, false)
+			op := proto.OperationStatus{OperationID: input.op, LogicalID: "new", State: "send_attempting"}
+			m.operationUpdate(draft, op)
+			checkFirst("submit reply before working patch")
+
+			// A refused first input leaves a draft, not a recent user send.
+			op.State, op.NotDelivered = "failed", true
+			m.operationUpdate(draft, op)
+			if rows := m.sidebarSessions(); len(rows) < 2 || rows[0].tab == draft {
+				t.Fatalf("project=%t: rejected input still promoted: %v", project, activeIDs(m))
+			}
+		}
+	})
+
+	t.Run("a retained echo does not keep an ended turn working", func(t *testing.T) {
+		m, _ := wideFixture(t)
+		draft := m.cur
+		input := &echo{text: "hello", draft: "hello"}
+		draft.sending, draft.echoes = true, []*echo{input}
+		m.create(draft, input)
+		draft.creating = false
+		m.created(request{}, draft, proto.SessionInfo{LogicalID: "new", Session: "h2", Cwd: "/a"})
+		draft.subscribing, draft.ready = false, true
+		submit := m.submitStep(draft, input)
+		draft.clearRequestFlags(submit.r, false)
+		op := proto.OperationStatus{OperationID: input.op, LogicalID: "new", State: "accepted", Seq: 1}
+		m.operationUpdate(draft, op)
+		if got := m.cardStatus(draft); got != "working" {
+			t.Fatalf("accepted before working patch: %s", got)
+		}
+		op.Reason, op.Seq = "terminal_unknown", 2
+		m.operationUpdate(draft, op)
+		if got := m.cardStatus(draft); got != "idle" {
+			t.Fatalf("ended turn: %s", got)
+		}
+	})
+
+	t.Run("deleting another session during first working keeps new session ahead", func(t *testing.T) {
+		for _, project := range []bool{false, true} {
+			m, _ := wideFixture(t)
+			m.projects = []proto.Project{{Cwd: "/a"}}
+			m.opts.SidebarByProject = project
+			m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+			m.mergeRecent(nil, request{}, proto.SessionsListResult{
+				Sessions: []proto.SessionSummary{
+					{LogicalID: "del", Cwd: "/a", Title: "Delete me", LastUserAt: 30, Modified: 30},
+					{LogicalID: "old", Cwd: "/a", Title: "Old", LastUserAt: 20, Modified: 20},
+					{LogicalID: "import", Cwd: "/a", Title: "Import", Modified: 10},
+				},
+			})
+			if !project {
+				m.running = []proto.SessionInfo{
+					{LogicalID: "old", Cwd: "/a", Session: "h-old", Status: proto.StatusWorking, LastUserAt: 20, WorkingStartedAt: 25},
+				}
+			}
+			first := m.addTab("/a")
+			first.logicalID, first.session, first.explicit, first.ready = "new", "h-new", true, true
+			first.order = m.newOrder()
+			first.snapshot.Meta = proto.SessionMeta{
+				SessionInfo: proto.SessionInfo{
+					LogicalID: "new", Session: "h-new", Cwd: "/a", Title: "New",
+					Status: proto.StatusWorking, WorkingStartedAt: 40,
+				},
+				Working: view.Working{Active: true, Started: time.UnixMilli(40)},
+			}
+			m.activate(first)
+
+			// Deleting "del" refreshes the page while "new" is still in its first unconfirmed working turn.
+			m.mergeRecent(nil, request{}, proto.SessionsListResult{
+				TitlesPending: true,
+				Sessions: []proto.SessionSummary{
+					{LogicalID: "old", Cwd: "/a", LastUserAt: 20, Modified: 20},
+					{LogicalID: "new", Cwd: "/a", Modified: 40},
+					{LogicalID: "import", Cwd: "/a", Modified: 10},
+				},
+			})
+			want := []string{"new", "old", "import"}
+			if got := activeIDs(m); !slices.Equal(got, want) {
+				t.Fatalf("project=%t (pending titles): got %v, want %v", project, got, want)
+			}
+
+			m.mergeRecent(nil, request{}, proto.SessionsListResult{
+				Sessions: []proto.SessionSummary{
+					{LogicalID: "old", Cwd: "/a", Title: "Old", LastUserAt: 20, Modified: 20},
+					{LogicalID: "new", Cwd: "/a", Title: "New", Modified: 40},
+					{LogicalID: "import", Cwd: "/a", Title: "Import", Modified: 10},
+				},
+			})
+			if got := activeIDs(m); !slices.Equal(got, want) {
+				t.Fatalf("project=%t (settled refresh): got %v, want %v", project, got, want)
+			}
+		}
+	})
+
+	t.Run("older running sessions are not forced above newer confirmed sends", func(t *testing.T) {
+		m, _ := wideFixture(t)
+		m.projects = []proto.Project{{Cwd: "/a"}}
+		m.opts.SidebarByProject = true
+		m.opts.ExpandedProjects = []string{m.sidebarGroups()[0].key}
+		m.recent = []proto.SessionSummary{
+			{LogicalID: "newer", Cwd: "/a", LastUserAt: 30, Modified: 30},
+			{LogicalID: "old-confirmed", Cwd: "/a", LastUserAt: 10, Modified: 10},
+			{LogicalID: "old-import-run", Cwd: "/a", Modified: 15},
+			{LogicalID: "idle-import", Cwd: "/a", Modified: 50},
+		}
+		m.running = []proto.SessionInfo{
+			{LogicalID: "old-confirmed", Cwd: "/a", Session: "h1", Status: proto.StatusWorking, LastUserAt: 10, WorkingStartedAt: 100},
+			{LogicalID: "old-import-run", Cwd: "/a", Session: "h2", Status: proto.StatusWorking, WorkingStartedAt: 20},
+		}
+		want := []string{"newer", "old-import-run", "old-confirmed", "idle-import"}
+		if got := activeIDs(m); !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
 }
