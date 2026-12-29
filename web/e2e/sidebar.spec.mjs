@@ -1500,14 +1500,20 @@ test('Idle previews five saved rows including visited ones and keeps expanded ro
   assert.equal(await running.locator('.mg-sweep').count(), 1)
   assert.equal(await spinner.evaluate((e) => getComputedStyle(e).animationName), 'spin')
   const titleBox = await running.getByTestId('active-title').boundingBox()
-  const ring = await spinner.boundingBox()
+  const status = running.getByTestId('row-status')
+  const ring = await status.boundingBox()
   assert.ok(ring.x >= titleBox.x + titleBox.width, 'spinner should follow the title')
   assert.equal(await running.getByTestId('history-time').count(), 0)
   await running.hover()
   assert.ok(await spinner.isVisible())
-  const hoveredRing = await spinner.boundingBox()
+  const hoveredRing = await status.boundingBox()
   const actions = await running.getByTestId('history-more').boundingBox()
-  assert.ok(hoveredRing.x + hoveredRing.width <= actions.x, 'actions must not cover the spinner')
+  assert.ok(actions.x + actions.width <= hoveredRing.x, 'actions must sit left of the spinner')
+  assert.equal(hoveredRing.x, ring.x, 'hover moved the spinner horizontally')
+  for (const file of [s9, s10]) {
+    const start = await activeRowOf(page, file).getByTestId('active-spinner').evaluate(e => e.getAnimations()[0].startTime)
+    assert.equal(start, 0, 'running spinners must share the timeline origin')
+  }
   // Playwright may scroll the row into view on hover.
   const hoveredTitle = await running.getByTestId('active-title').boundingBox()
   assert.equal(hoveredTitle.x, titleBox.x, 'hover moved the title horizontally')
