@@ -1371,11 +1371,13 @@ func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
 	for _, m := range page.Entries {
 		discovered[m.Key.ID] = m.CWD
 	}
+	var reqs []driver.TitleRequest
 	for i, tc := range cases {
 		id := fmt.Sprintf("conv-fb-%d", i)
 		require.Thatf(t, discovered[id] == "/work/fallback", "Discover case %s (%v): got %q want /work/fallback", tc.name, tc.ws, discovered[id])
 		k, err := sc.Key(id)
 		require.NoError(t, err)
+		reqs = append(reqs, driver.TitleRequest{Key: k, CWD: "/work/fallback"})
 		hist, err := st.ReadHistory(t.Context(), k, driver.Span{})
 		require.NoError(t, err)
 		require.Thatf(t, hist.CWD == "/work/fallback", "ReadHistory case %s (%v): got %q want /work/fallback", tc.name, tc.ws, hist.CWD)
@@ -1386,6 +1388,12 @@ func TestStoreRawSummaryWorkspaceFallbackAllCases(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.ReadHistory(t.Context(), kConf, driver.Span{})
 	require.That(t, errors.Is(err, driver.ErrHistory), "CWD conflict must fail ReadHistory", err)
+
+	titles := st.ReadTitles(t.Context(), append(reqs, driver.TitleRequest{Key: kConf, CWD: "/work/other"}))
+	require.That(t, len(titles) == len(cases), "CWD conflict must not return a title", titles)
+	for i, tc := range cases {
+		require.That(t, titles[reqs[i].Key].Name == tc.name, tc.name, titles)
+	}
 }
 
 func TestStoreCachedSummaryWalkRevalidation(t *testing.T) {
