@@ -177,4 +177,4 @@ daemon 只在投影聊天时过滤内部回报和成功的派发工具活动，�
 
 - **受限 Lua 宿主。** 插件在 `mogud` 内的 Lua 5.1（`gopher-lua`）沙箱中运行，须在 `mogud.json` 中显式启用；仅开放受限标准库，单次操作限时 100ms，配置与状态文件严格限定为 `0600` 属主权限。插件只产出语义内容块（详情面板（Inspector）/命令面板页面、侧栏条目、会话摘要），布局、焦点与键盘导航归客户端所有。
 - **预编译声明式工具视图。** `internal/daemon/toolview` 在 `onLoad` 阶段将声明一次性编译为静态匹配与投影规则，读取实时轮次或冷读历史时全部在 Go 侧求值，渲染期间绝不回调 Lua。提供者选择先于条件求值（已启用插件声明同一后端和工具时，即使条件未命中也会覆盖内置 `@host` 卡片），且客户端始终保留独立查看原始工具入参与输出的能力。
-- **Worker 拆分。** 原生 Codex 协作调用使用唯一的内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）。Pi Worker 没有内置视图，启用可选的声明式插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 后即可获得批次卡片、按需加载的任务详情页、会话摘要与用量投影。
+- **Worker 拆分。** 原生 Codex 协作调用使用唯一的内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）。Pi Worker 没有内置视图，启用可选的声明式插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 后即可获得批次卡片、按需加载的任务详情页与用量投影。

@@ -16,7 +16,7 @@ import (
 
 func TestPluginUpdatePlanSummarySource(t *testing.T) {
 	dir := t.TempDir()
-	example, err := os.ReadFile("../../examples/plugins/updatePlan.lua")
+	example, err := os.ReadFile("testdata/updatePlan.lua")
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "updatePlan.lua"), example, 0600))

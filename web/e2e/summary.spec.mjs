@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { unlink, writeFile } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { afterLayout, browserFixture, installPlugins, RoutedWire, send, sendSettled, shot, Wire } from './helpers.mjs'
 
@@ -424,7 +424,7 @@ test('built-in subtasks open real sessions on desktop and phone without summary 
   }
 })
 
-test('updatePlan renders a standard checklist in Summary and keeps the native tool record', { timeout: 30000 }, async t => {
+test('only custom summary plugins add a checklist and row count; native tool records stay intact', { timeout: 30000 }, async t => {
   const { page, context, errors } = await site.open()
   t.after(() => context.close())
   page.setDefaultTimeout(8000)
@@ -436,26 +436,34 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   await wire.connect()
   t.after(() => wire.close())
   assert.equal(await trigger.count(), 0)
-  await installPlugins(['updatePlan', 'worker'])
+  await installPlugins(['worker'])
+  const dir = join(process.env.MOGU_STATE_DIR, 'plugins')
+  const options = { flag: 'wx', mode: 0o600 }
+  const checklist = await readFile(new URL('../../internal/daemon/testdata/updatePlan.lua', import.meta.url))
+  await writeFile(join(dir, 'updatePlan.lua'), checklist, options)
+  await writeFile(join(dir, 'warnings.lua'), `return {id="warnings", description="Test", onLoad=function(m)
+    m.summary.register("issues", {title="WARNINGS", emptyText="No warnings", countRows=true, render=function() return {} end})
+  end}`, options)
+  for (const id of ['updatePlan', 'warnings']) await wire.call('plugins.setEnabled', { id, enabled: true })
   await trigger.click()
-  const workers = panel.getByRole('heading', { name: /^WORKERS\s*0$/ })
-  await workers.waitFor()
-  await panel.getByText('No running worker', { exact: true }).waitFor()
+  const warnings = panel.getByRole('heading', { name: /^WARNINGS\s*0$/ })
+  await warnings.waitFor()
+  await panel.getByText('No warnings', { exact: true }).waitFor()
   await panel.getByText('Empty', { exact: true }).waitFor()
   const draft = await panel.boundingBox()
   const first = await panel.getByText('PLAN', { exact: true }).boundingBox()
-  const last = await panel.getByText('No running worker', { exact: true }).boundingBox()
+  const last = await panel.getByText('No warnings', { exact: true }).boundingBox()
   const top = first.y - draft.y
   const bottom = draft.y + draft.height - last.y - last.height
   assert.ok(Math.abs(top - bottom) <= 2, `Unbalanced heading and last line: ${top}, ${bottom}`)
-  for (const label of ['Empty', 'WORKERS', 'No running worker']) {
+  for (const label of ['Empty', 'WARNINGS', 'No warnings']) {
     const { x } = await panel.getByText(label, { exact: true }).boundingBox()
     assert.equal(x, first.x, `${label} should line up with the first heading`)
   }
   const emptyFold = panel.getByRole('button', { name: /PLAN/ })
   await emptyFold.click()
   await panel.getByText('Empty', { exact: true }).waitFor({ state: 'detached' })
-  await workers.waitFor()
+  await warnings.waitFor()
   await trigger.click()
   // Verify both the live and the finished projection, even if events are batched.
   const hold = join(process.env.MOGU_TEST_DIR, 'hold-plan-result')
@@ -473,8 +481,8 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   await native.waitFor()
   assert.equal(await native.locator('[data-display-source]').count(), 0)
   await trigger.click()
-  await workers.waitFor()
-  await panel.getByText('No running worker', { exact: true }).waitFor()
+  await warnings.waitFor()
+  await panel.getByText('No warnings', { exact: true }).waitFor()
   const heading = panel.getByRole('heading', { name: /^PLAN\s*1\/3$/ })
   const fold = panel.getByRole('button', { name: /PLAN/ })
   await heading.getByText('PLAN', { exact: true }).waitFor()
@@ -548,9 +556,12 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   assert.ok(await input.evaluate(el => el === document.activeElement))
   await wire.call('plugins.setEnabled', { id: 'updatePlan', enabled: false })
   await heading.waitFor({ state: 'detached' })
-  await workers.waitFor()
-  await wire.call('plugins.setEnabled', { id: 'worker', enabled: false })
+  await warnings.waitFor()
+  await wire.call('plugins.setEnabled', { id: 'warnings', enabled: false })
+  // With only the shipped Worker plugin enabled, neither tool adds a summary.
   await panel.waitFor({ state: 'detached' })
   await trigger.waitFor({ state: 'detached' })
+  assert.ok(await native.isVisible())
+  await wire.call('plugins.setEnabled', { id: 'worker', enabled: false })
   assert.deepEqual(errors, [])
 })
