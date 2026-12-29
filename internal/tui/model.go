@@ -210,7 +210,7 @@ func (m *Model) setInfo(info proto.DaemonInfo) {
 		m.dismissBoundView()
 	}
 	m.info = info
-	m.summary = nil // Rebuild even pinned drafts from the new connection's registry.
+	m.summary = nil // Rebuild open summaries from the new connection's registry.
 	m.pluginNames = nil
 	m.setPluginCommands(info.PluginCommands)
 	m.skew = daemonSkew(info)

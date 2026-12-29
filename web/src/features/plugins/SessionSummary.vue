@@ -10,7 +10,6 @@ import { summaryWidgets, widgetTitle } from '@/stores/pluginWidgets'
 import { useSubtasks } from './subtasks'
 import { activeTab, openSession } from '@/stores/sessions'
 import { Icon, IconButton, Popover, Spinner } from '@/ui'
-import SummaryPin from './SummaryPin.vue'
 import { summaryState } from './summaryState'
 import { cardContent } from './cards'
 import { readOnlyChecklist } from './display'
@@ -32,7 +31,7 @@ const readable = computed(() => {
     meta?.session === tab.session && (!meta.logicalId || !tab.logicalId || meta.logicalId === tab.logicalId)
 })
 const { tasks, list } = useSubtasks(computed(() => readable.value && (open.value || !plugins.value)), open)
-const available = computed(() => plugins.value || tasks.value.length > 0 || !!list.error.value)
+const available = computed(() => plugins.value || tasks.value.length > 0 || !!list.error.value || (open.value && list.busy.value))
 const cards = shallowRef<Map<string, PluginCard>>()
 const failed = ref(false)
 const draftPreview = ref(false)
@@ -68,8 +67,7 @@ function toggleSection(id: string) {
 
 // The transcript shrinks as the editor grows or a side pane opens. Follow
 // its bounds without taking space from either it or the composer.
-// Half the corner pin's height plus 4px of clearance below the trigger.
-const gap = computed(() => narrow.value ? 20 : 16)
+const gap = 8
 const room = ref<{ width: number; height: number }>()
 const visible = computed(() => open.value && !props.obscured && (!room.value || room.value.height >= 32))
 watch(panel, (el, _, cleanup) => {
@@ -80,7 +78,7 @@ watch(panel, (el, _, cleanup) => {
     const bounds = area.getBoundingClientRect()
     room.value = {
       width: bounds.width - 24,
-      height: bounds.bottom - button.getBoundingClientRect().bottom - gap.value - 8,
+      height: bounds.bottom - button.getBoundingClientRect().bottom - gap - 8,
     }
     popover.value?.place()
   }
@@ -101,7 +99,7 @@ function close() {
 }
 function toggle() {
   if (!available.value) return
-  presentation.value.hidden = open.value && presentation.value.pinned
+  presentation.value.open = !open.value
   if (open.value) return close()
   open.value = true
   void nextTick(() => panel.value?.focus({ preventScroll: true }))
@@ -205,16 +203,15 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
     if (open.value && registered && tab === previous && state === prior && !wasReadable) return
     close()
     reading = undefined
-    open.value = registered && state.pinned && !state.hidden
+    open.value = registered && state.open
   }, { flush: 'sync', immediate: true })
 </script>
 
 <template>
   <Popover
-    v-if="available" ref="popover" :open="open" inline :pinned="presentation.pinned" align="end" :gap="gap"
+    v-if="available" ref="popover" :open="open" persistent align="end" :gap="gap"
     :width="`min(20rem, 80vw, ${room?.width ?? 320}px)`" class="pointer-events-auto shrink-0"
-    :class="{ invisible: obscured }" :panel-class="visible ? 'group/summary overflow-visible! pointer-events-auto' : 'invisible'" :escape="false"
-    @update:open="close"
+    :class="{ invisible: obscured }" :panel-class="visible ? 'pointer-events-auto' : 'invisible'"
   >
     <template #trigger>
       <button
@@ -225,11 +222,10 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
         <Icon name="summary" :size="narrow ? 20 : 16" />
       </button>
     </template>
-    <SummaryPin v-model="presentation.pinned" :aria-controls="id" />
     <div
       :id="id" ref="panel" tabindex="0" role="region" :aria-label="label" data-testid="summary-panel"
       :style="{ maxHeight: `min(45dvh, ${room?.height ?? 400}px)` }"
-      class="overflow-y-auto overscroll-contain px-3.5 py-3 text-control outline-none [overflow-wrap:anywhere] max-md:pt-4"
+      class="overflow-y-auto overscroll-contain px-3.5 py-3 text-control outline-none [overflow-wrap:anywhere]"
     >
       <div v-if="failed" role="alert" class="flex items-center gap-2">
         {{ t('Could not load summary', '无法加载摘要') }}
@@ -263,7 +259,7 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
             <ul v-else class="mt-1 -mx-1.5">
               <li v-for="task in tasks" :key="task.logicalId">
                 <button type="button" data-testid="subtask"
-                  class="flex min-h-8 w-full items-center gap-2 rounded-control px-1.5 py-1 text-left hover:bg-hover max-md:min-h-10"
+                  class="flex min-h-7 w-full items-center gap-2 rounded-control px-1.5 py-0.5 text-left hover:bg-hover max-md:min-h-9"
                   @click="openSession(task)">
                   <span class="min-w-0 flex-1">{{ task.title }}</span>
                   <span class="shrink-0 text-meta" :class="task.tone">{{ task.label }}</span>

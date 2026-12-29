@@ -6,7 +6,7 @@ import * as sessionModule from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 
 function initial() {
-  return reactive({ pinned: false, hidden: false, folded: new Set<string>() })
+  return reactive({ open: false, folded: new Set<string>() })
 }
 
 // Only presentation survives closing a view. Never store cards or bindings here.

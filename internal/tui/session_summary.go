@@ -2,11 +2,9 @@ package tui
 
 import (
 	"slices"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -18,8 +16,8 @@ type summaryRefresh uint64
 
 // Only presentation choices outlive a popup, never cards or requests.
 type summaryPrefs struct {
-	pinned, hidden, reopen bool
-	folds                  map[string]bool
+	open  bool
+	folds map[string]bool
 }
 
 type summaryState struct {
@@ -73,8 +71,8 @@ func (m *Model) ensureSummary() tea.Cmd {
 		if s.owner.session == "" && m.summaryReady() {
 			return m.refreshSummary(false)
 		}
-	} else if m.cur != nil {
-		if p := m.summaryPreferences(m.cur); p != nil && (p.pinned && !p.hidden || p.reopen && m.summaryReady()) && m.summaryAvailable() {
+	} else if m.cur != nil && m.conn != nil {
+		if p := m.summaryPreferences(m.cur); p != nil && p.open && m.summaryAvailable() {
 			return m.openSummary()
 		}
 	}
@@ -98,7 +96,7 @@ func (m *Model) openSummary() tea.Cmd {
 				maputil.Put(&m.summaryByID, m.cur.logicalID, p)
 			}
 		}
-		p.hidden, p.reopen = false, false
+		p.open = true
 		m.pluginSeq++
 		m.summary = &summaryState{
 			prefs: p,
@@ -224,7 +222,6 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	g := popupGeom{x: w - width, y: 1, w: width, h: d.height + 2, active: true,
 		optionLeft: inset, optionRight: width - inset, optionY: 1, rows: d.height}
 	l.summary = g
-	dim := m.opts.Theme.Dim
 	content := make([]string, d.height)
 	for i := range d.height {
 		content[i] = render.At(d.blocks, d.top+i)
@@ -232,20 +229,7 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	if b, ok := d.currentControl(); ok && d.focused {
 		content[b.Y-d.top] = fit("› "+content[b.Y-d.top], width-2*inset)
 	}
-	box := plainBox(content, width, pad, dim)
-	if m.side.pointerKnown && m.pointerInteractive() && g.contains(m.side.pointerX-l.mainX, m.side.pointerY) {
-		label := render.Variant(s.prefs.pinned, "unpin", "pin")
-		if ansi.StringWidth(label)+4 > width {
-			label = render.Variant(s.prefs.pinned, "−", "+")
-		}
-		if width >= 5 {
-			label = " " + label + " "
-		}
-		n := ansi.StringWidth(label)
-		l.summaryPin = hitRect{x: w - n - 1, y: g.y, w: n}
-		box[0] = paint("╭"+strings.Repeat("─", width-2-n), dim) + paint(label, m.opts.Theme.Accent) + paint("╮", dim)
-	}
-	overlay(rows, box, g.x, g.y, w)
+	overlay(rows, plainBox(content, width, pad, m.opts.Theme.Dim), g.x, g.y, w)
 }
 
 // plugins.changed can mean a reload even without new widget metadata.

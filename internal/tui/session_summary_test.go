@@ -52,19 +52,7 @@ func toggleSummary(t *testing.T, m *Model) {
 	clickAt(t, m, x, y)
 }
 
-func clickSummaryPin(t *testing.T, m *Model, title, label string) {
-	t.Helper()
-	x, y := cellOf(t, m, title)
-	hover(m, x, y)
-	x, y = cellOf(t, m, label)
-	require.That(t, y == 1 && x > m.lay.paneX+m.lay.paneW-12, x, y)
-	wantShape(t, m, x, y, pointerHand, label)
-	clickAt(t, m, x, y)
-	drain(t, m, m.update(tea.MouseMotionMsg{X: m.lay.mainX, Y: 5}))
-	mustNotContain(t, m, " pin ", " unpin ")
-}
-
-func TestSessionSummaryPin(t *testing.T) {
+func TestSessionSummaryStaysOpen(t *testing.T) {
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	focusLive(t, m, d, "a")
@@ -78,16 +66,7 @@ func TestSessionSummaryPin(t *testing.T) {
 	mustNotContain(t, m, " pin ", " unpin ")
 	x, y := cellOf(t, m, "Notes")
 	hover(m, x, y)
-	mustContain(t, m, " pin ")
-	drain(t, m, m.update(tea.MouseMotionMsg{X: m.lay.mainX, Y: y}))
-	mustNotContain(t, m, " pin ")
-	mustContain(t, m, "second notes")
-	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
-	mustNotContain(t, m, "second notes")
-
-	toggleSummary(t, m)
-	summaryRequest(t, d, "b", 0)
-	clickSummaryPin(t, m, "Notes", "pin")
+	mustNotContain(t, m, " pin ", " unpin ")
 	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
 	mustContain(t, m, "second notes")
 	press(t, m, key(tea.KeyEsc))
@@ -106,6 +85,8 @@ func TestSessionSummaryPin(t *testing.T) {
 	summaryRequest(t, d, "a", 0)
 	mustContain(t, m, "first notes")
 	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
+	mustContain(t, m, "first notes")
+	toggleSummary(t, m)
 	mustNotContain(t, m, "first notes")
 
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "updated notes"), nil))
@@ -113,9 +94,9 @@ func TestSessionSummaryPin(t *testing.T) {
 	summaryRequest(t, d, "b", 0)
 	mustContain(t, m, "Title b", "Notes")
 	mustNotContain(t, m, "updated notes", "second notes")
-	clickSummaryPin(t, m, "Notes", "unpin")
-	mustContain(t, m, "Notes")
 	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
+	mustContain(t, m, "Notes")
+	toggleSummary(t, m)
 	mustNotContain(t, m, "Notes")
 	toggleSummary(t, m)
 	summaryRequest(t, d, "b", 0)
@@ -124,22 +105,22 @@ func TestSessionSummaryPin(t *testing.T) {
 	x, y = cellOf(t, m, "Notes")
 	clickAt(t, m, x, y)
 	mustContain(t, m, "updated notes")
+	toggleSummary(t, m)
 	press(t, m, key(tea.KeyUp, tea.ModCtrl), key(tea.KeyDown, tea.ModCtrl))
 	mustContain(t, m, "Title b")
 	mustNotContain(t, m, "Notes")
 	noQueuedRequest(t, d)
 	_, err := os.Stat(filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json"))
-	require.That(t, os.IsNotExist(err), "pin and folds must not write preferences", err)
+	require.That(t, os.IsNotExist(err), "summary visibility and folds must not write preferences", err)
 }
 
-func TestSessionSummaryPinnedTrigger(t *testing.T) {
+func TestSessionSummaryTrigger(t *testing.T) {
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More", EmptyText: "Extra detail"})
 	focusLive(t, m, d, "live")
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "old content"), nil))
 	toggleSummary(t, m)
 	summaryRequest(t, d, "live", 0)
-	clickSummaryPin(t, m, "Notes", "pin")
 	x, y := cellOf(t, m, "More")
 	clickAt(t, m, x, y)
 	mustContain(t, m, "old content", "More")
@@ -160,7 +141,7 @@ func TestSessionSummaryPinnedTrigger(t *testing.T) {
 	mustNotContain(t, m, "old content", "Extra detail")
 	x, y = cellOf(t, m, "Notes")
 	hover(m, x, y)
-	mustContain(t, m, " unpin ")
+	mustNotContain(t, m, " pin ", " unpin ")
 
 	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.LogicalID = "other" })
 	mustNotContain(t, m, "Notes", "More", "new content")
@@ -173,7 +154,7 @@ func TestSessionSummaryPinnedTrigger(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestSessionSummaryPinnedResubscribe(t *testing.T) {
+func TestSessionSummaryResubscribe(t *testing.T) {
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	m.info.PluginWidgets[0].EmptyText = "No records"
@@ -181,7 +162,6 @@ func TestSessionSummaryPinnedResubscribe(t *testing.T) {
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "original"), nil))
 	toggleSummary(t, m)
 	summaryRequest(t, d, "live", 0)
-	clickSummaryPin(t, m, "Notes", "pin")
 
 	// A revision gap invalidates the subscription before the next snapshot.
 	resync := event(m, proto.EventSessionPatch, proto.Patch{Session: "live", Revision: 7})
@@ -202,7 +182,6 @@ func TestSessionSummaryReopen(t *testing.T) {
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "original"), nil))
 	toggleSummary(t, m)
 	summaryRequest(t, d, "a", 0)
-	clickSummaryPin(t, m, "Notes", "pin")
 	x, y := cellOf(t, m, "Notes")
 	clickAt(t, m, x, y)
 	drain(t, m, m.closeTab(live))
@@ -270,6 +249,8 @@ func TestSessionSummaryDraft(t *testing.T) {
 	mustContain(t, m, "Still empty", "Red", "›")
 	mustNotContain(t, m, "**nothing**")
 	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
+	mustContain(t, m, "Blue 0")
+	toggleSummary(t, m)
 	mustNotContain(t, m, "Blue 0")
 	typeText(t, m, "/summary")
 	press(t, m, key(tea.KeyEnter))
@@ -288,7 +269,6 @@ func TestSessionSummaryFirstSend(t *testing.T) {
 	typeText(t, m, "/summary")
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "No records")
-	clickSummaryPin(t, m, "Session notes", "pin")
 	x, y := cellOf(t, m, "Session notes")
 	clickAt(t, m, x, y)
 	mustNotContain(t, m, "No records")
@@ -321,7 +301,6 @@ func TestSessionSummaryFirstSend(t *testing.T) {
 	taskRequest(t, d, "n")
 	mustContain(t, m, "Notes")
 	mustNotContain(t, m, "first record")
-	clickSummaryPin(t, m, "Notes", "unpin")
 	x, y = cellOf(t, m, "Notes")
 	clickAt(t, m, x, y)
 	mustContain(t, m, "first record")
@@ -329,7 +308,7 @@ func TestSessionSummaryFirstSend(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestSessionSummaryPinnedDraft(t *testing.T) {
+func TestSessionSummaryDraftSwitch(t *testing.T) {
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	m.info.PluginWidgets[0].EmptyText = "No records"
@@ -338,11 +317,9 @@ func TestSessionSummaryPinnedDraft(t *testing.T) {
 	toggleSummary(t, m)
 	summaryRequest(t, d, "live", 0)
 	mustContain(t, m, "previous record")
-	clickSummaryPin(t, m, "Notes", "pin")
 	press(t, m, key('n', tea.ModCtrl))
 	mustNotContain(t, m, "previous record", "No records")
 	toggleSummary(t, m)
-	clickSummaryPin(t, m, "Session notes", "pin")
 	mustContain(t, m, "No records")
 	mustNotContain(t, m, "previous record")
 	// A reconnect can replace the registry without a plugins.changed event.
@@ -362,12 +339,11 @@ func TestSessionSummaryPinnedDraft(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestSessionSummaryPinnedDraftReuse(t *testing.T) {
+func TestSessionSummaryDraftReuse(t *testing.T) {
 	m, d := modelFixture(t)
 	m.info.PluginWidgets = summaryWidgets()
 	m.info.PluginWidgets[0].EmptyText = "No records"
 	toggleSummary(t, m)
-	clickSummaryPin(t, m, "Session notes", "pin")
 	x, y := cellOf(t, m, "Session notes")
 	clickAt(t, m, x, y)
 	mustNotContain(t, m, "No records")
@@ -382,6 +358,8 @@ func TestSessionSummaryPinnedDraftReuse(t *testing.T) {
 	summaryRequest(t, d, "other", 0)
 	mustContain(t, m, "existing record")
 	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
+	mustContain(t, m, "existing record")
+	toggleSummary(t, m)
 	mustNotContain(t, m, "existing record")
 	noQueuedRequest(t, d)
 }
@@ -493,9 +471,18 @@ func TestSessionSummaryTaskNavigation(t *testing.T) {
 		}
 		rowsFit(t, m)
 		require.That(t, m.cur == parent && parent.editor.Value() == "unsent" && !parent.follow && parent.offset == before)
+		mustContain(t, m, "待处理", "Review")
+		reads := 0
 		for _, f := range queued(d) {
+			if f.Method == proto.MethodSessionsList {
+				q, err := decode[proto.SessionsListParams](f.Params)
+				require.That(t, err == nil && q.DelegatedBy == "parent", err, q)
+				reads++
+				continue
+			}
 			require.That(t, f.Method == proto.MethodSessionModels || f.Method == proto.MethodSessionCommands, f.Method)
 		}
+		require.That(t, reads == 1, reads)
 	}
 }
 
@@ -738,11 +725,17 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 			}
 			switch reason {
 			case "switch":
-				drain(t, m, m.newDraft())
-				drain(t, m, m.activate(tb))
+				press(t, m, key('n', tea.ModCtrl))
+				mustNotContain(t, m, "obsolete", "加载中")
+				d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "fresh"), nil))
+				press(t, m, key(tea.KeyUp, tea.ModCtrl))
+				require.That(t, m.cur == tb)
+				summaryRequest(t, d, "live", 0)
 			case "epoch":
+				d.on(proto.MethodSessionSummary, fixedReply(summaryResult(4, "fresh"), nil))
 				patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch = 9 })
-				expectPanelModels(t, d, "live")
+				require.That(t, nextParams[proto.SessionRef](t, d, proto.MethodSessionModels).Session == "live")
+				summaryRequest(t, d, "live", 9)
 			case "logical":
 				patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.LogicalID = "other" })
 				require.That(t, m.summary == nil)
@@ -770,7 +763,7 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 			}
 			drain(t, m, m.update(late))
 			mustNotContain(t, m, "obsolete", "加载中")
-			if reason == "reopen" || reason == "resubscribe" {
+			if reason == "reopen" || reason == "resubscribe" || reason == "switch" || reason == "epoch" {
 				mustContain(t, m, "fresh")
 			} else if reason == "unload" {
 				mustContain(t, m, "当前会话暂无摘要")
@@ -865,10 +858,8 @@ func TestSessionSummaryInput(t *testing.T) {
 	clickAt(t, m, x, y)
 	mustContain(t, m, "重命名")
 	press(t, m, key(tea.KeyEsc))
-	mustNotContain(t, m, "正文")
-	toggleSummary(t, m)
-	summaryRequest(t, d, "a", 0)
 	mustContain(t, m, "正文")
+	noQueuedRequest(t, d)
 	d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", "", false))
 	press(t, m, key(tea.KeyEnter))
 	var p proto.SubmitParams
@@ -1050,6 +1041,8 @@ func TestSessionSummaryPointer(t *testing.T) {
 	checkGeometry(t, m, 100, 30)
 	mustContain(t, m, "进度")
 	clickAt(t, m, m.lay.mainX+2, m.lay.editorTop+1)
+	mustContain(t, m, "进度")
+	toggleSummary(t, m)
 	mustNotContain(t, m, "会话摘要", "进度")
 }
 
