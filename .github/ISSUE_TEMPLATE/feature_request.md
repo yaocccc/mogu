@@ -1,14 +1,16 @@
 ---
-name: Feature request / 功能建议
-about: Propose an improvement to Mogu / 建议改进 Mogu
+name: 功能建议 / Feature request
+about: 建议改进 Mogu / Propose an improvement to Mogu
 ---
 
-For security issues, follow the [security policy](https://github.com/yaocccc/mogu/blob/main/SECURITY.md). Do not upload tokens, pairing links or PINs, raw logs, or private project or session data.
+安全问题请按[安全政策](https://github.com/yaocccc/mogu/blob/main/SECURITY.md)私下报告。不要上传 token、配对链接或 PIN、原始日志、私有项目或会话数据。
 
-安全问题请遵循[安全政策](https://github.com/yaocccc/mogu/blob/main/SECURITY.md)。请勿上传 token、配对链接或 PIN、原始日志、私有项目或会话数据。
+Report security issues privately under the [security policy](https://github.com/yaocccc/mogu/blob/main/SECURITY.md#reporting-a-vulnerability). Omit tokens, pairing links or PINs, raw logs, and private project or session data.
 
-**Use case / 使用场景** — What are you trying to do, and what gets in the way? / 想完成什么？遇到了什么障碍？
+**使用场景 / Use case** — 想完成什么？遇到了什么障碍？
+What are you trying to do, and what gets in the way?
 
-**Proposed change and alternatives / 建议改动与替代方案**
+**建议改动与替代方案 / Proposed change and alternatives**
 
-**Environment and impact / 环境与影响** — If relevant, include the version, client/backend, a redacted example, and effects on existing users or workflows / 如有必要，请附版本、客户端或后端、脱敏示例及对现有用户或工作流程的影响。
+**环境与影响 / Environment and impact** — 按需附版本、客户端或后端、脱敏示例及对现有工作流程的影响。
+Where relevant, include the version, client or backend, a redacted example, and effects on existing workflows.

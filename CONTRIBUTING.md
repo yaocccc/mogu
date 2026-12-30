@@ -1,94 +1,111 @@
-# Contributing to Mogu
+# 参与 Mogu 开发 / Contributing to Mogu
 
-[简体中文](CONTRIBUTING.zh-CN.md) · [README](README.md) · [Documentation](README.md#documentation) · [Architecture](docs/architecture.md) · [Testing](docs/testing.md)
+## 简体中文
 
-This guide covers repository layout, development workflow, documentation standards, and source releases. `mogud` runs Pi, native Codex App Server, and Antigravity CLI (`agy acp`); `mogu` (TUI), [Mogu Web](web/README.md#use), and third-party clients all connect through the [public protocol](docs/protocol.md).
+[English](#english) · [文档](README.md#文档) · [测试指南](docs/testing.md)
 
-Issues and pull requests are welcome at <https://github.com/yaocccc/mogu>. For larger changes—especially [roadmap](README.md#roadmap) work—open an issue to align on direction first. Never report vulnerabilities publicly; follow the [security policy](SECURITY.md).
+欢迎提交 [Issue 和 PR](https://github.com/yaocccc/mogu)。涉及[路线图](README.md#路线图)等较大改动时，请先开 Issue 对齐方案；安全漏洞请按[安全政策](SECURITY.md)私下报告。
 
-## Requirements
+### 构建与免账号体验
 
-- Linux (the only platform tested so far).
-- Go 1.26 (see `go.mod`).
-- Bash, `make`, `git`, and `python3` for isolated sandboxes, temporary repositories, and fake backend fixtures.
-
-Standard test suites use simulated Pi, Codex, and Antigravity CLI processes with no real model accounts or credentials. See the [Testing guide](docs/testing.md#web-tests-and-e2e) for Node.js (`^22.22.2 || ^24.15.0 || >=26.0.0`) and Chromium requirements for `web/`.
-
-## Repository layout
-
-```text
-cmd/mogud           daemon entry point (started manually, never by clients)
-cmd/mogu            terminal UI (pure protocol client)
-internal/proto      public WebSocket protocol v16: methods, events, wire DTOs
-internal/view       display models produced by the daemon and rendered by clients
-internal/endpoint   state directory paths and local discovery record (daemon.json)
-internal/secure     Noise NNpsk0 encrypted transport and record framing
-internal/daemon/**  peer backends, driver/execution/catalog, handoff, MCP, plugins, toolview, quota, WS
-internal/filematch  shared @file completion ranking
-internal/statefile  atomic state-file read/write helpers
-internal/maputil    small map helpers
-internal/version    shared project version and Git build revision
-internal/require    test-only assertion helpers
-internal/client     headless WebSocket client library (no UI)
-internal/tui/**     Bubble Tea terminal client, rendering, input, themes, tui.json
-internal/archtest   dependency-direction and backend-boundary guard tests
-examples/           standalone protocol client, Lua plugins, and systemd user unit
-web/                Vue 3 + Tailwind CSS v4 + TypeScript SPA (see web/README.md)
-tests/              fake Pi/Codex/AGY, e2e-env.sh sandbox, sharded runners, ptyshot, check-docs.py
-docs/               bilingual guides, protocol reference, architecture, backends, and testing
-```
-
-## Architecture and boundaries
-
-The architecture guards in `internal/archtest/` (`deps_test.go`, `backend_test.go`, `backend_boundary_test.go`) and `web/tests/backend-boundary.test.ts` enforce strict layering:
-
-- **Pure clients:** `cmd/mogu`, `internal/tui/**`, and `internal/client` never import `internal/daemon`; `cmd/mogud` and `internal/daemon/**` never import `client`, `tui`, or Bubble Tea; `examples/**` imports nothing from this module.
-- **Peer backends:** backend- and provider-specific logic lives exclusively under `internal/daemon/backend/`. Core daemon, TUI, and Web branch on capabilities and interfaces only; backend kind tokens (auto-scanned from `backend/*.go`) and hardcoded provider names are forbidden in string literals outside `internal/daemon/backend/` and across production Web sources.
-- **Isolated dependencies:** `modernc.org/sqlite` direct imports are restricted to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` adapter (transitive closure guarded by `deps_test.go`); `gopher-lua` is restricted to `internal/daemon/plugin/...`; `github.com/modelcontextprotocol/go-sdk` is restricted to `internal/daemon/mcp/...`.
-- **Pre-1.0 evolution policy:** do not retain legacy data formats, old protocol fallbacks, or data migrations. Always keep native Pi/Codex/Antigravity CLI history reading, the delivery ledger (receipts and settlement), and backups before destructive changes.
-- **Protocol synchronization:** bump `proto.Version` for incompatible changes (rejecting mismatches at handshake); ignore unknown fields and events within a version. Update [docs/protocol.md](docs/protocol.md), [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md) (including the protocol index), and the Web types in the same change. Run `go generate ./internal/proto` from the repository root to regenerate `web/src/protocol/types.generated.ts` from `internal/proto` and `internal/view`. Update the RPC and event maps in `web/src/protocol/types.ts` as needed.
-
-For full dependency tables, session/catalog/MCP architecture, and the new-backend checklist, read [Architecture](docs/architecture.md) and [Backend integration](docs/backends.md). For AI agent context and invariants, see [AGENTS.md](AGENTS.md).
-
-## Build and try without an account
+在支持 pidfd 的 Linux 上准备 Go 1.26+（见 `go.mod`）、Bash、`make`、`git` 和 Python 3.9+（`python3`）。在仓库根目录免账号试跑，无需模型凭据或 Node.js：
 
 ```sh
-make build          # bin/mogu and bin/mogud with embedded Web (requires Node.js and npm)
-make dev            # runs a sandboxed loopback demo with simulated Pi (no account needed)
+make dev
 ```
 
-`make dev` creates a temporary home, state directory, and working directory with simulated Pi (requiring Bash, Linux with pidfd, and Python 3.9+ with pidfd). Send `hello` directly, then use `/quit` to stop the daemon and clean up. Without a TTY, it runs `mogud doctor` and `mogu --check` and exits.
+它会在临时目录启动隔离的后台服务和模拟 Pi。发送 `hello` 后输入 `/quit` 退出并自动清理；非交互环境会在 `mogud doctor` 与 `mogu --check` 通过后直接退出。
 
-## Verification
+如需生成 `bin/mogu` 和内嵌 Web 的 `bin/mogud`，另装 [Node.js 和 npm](docs/testing.md#web-测试与-e2e)，再运行 `make build`。
 
-Run checks from the repository root using isolated sandboxes only (`HOME`, `MOGU_STATE_DIR`, `PI_CODING_AGENT_DIR`, `CODEX_HOME`, and fake backends). Verification follows one rule — verify what changed — using the same selection engine locally and in PR CI:
+### 开发入口与验证
 
-| Scenario | Scope | Command |
-| --- | --- | --- |
-| Daily editing & PRs | Affected docs, infrastructure checks, whole Go packages and reverse dependencies (exact cases only for proven test-only changes), automatic `-race`, Web units, static guards, type checks and E2E | `make test` (`BASE=main` across branch commits; `PLAN=1` to preview) |
-| Targeted debugging | Specific Go packages/tests (or single Vitest / `e2e/*.spec.mjs` under `web/`) | `make test PKG=... [RUN=...] [RACE=1]` |
-| Full safety net | Full `gofmt`, `go vet`, docs, infra self-tests, Web unit + build, `first-run`, full Go `-race`, and all E2E | `make verify` (test-infra changes, releases, `main`, daily CI) |
-| On-demand · Stress | Go and Web stress suites with Web dependencies installed, or Go-only repeats (an empty selection fails) | `make test-stress` or `make test-stress PKG=... RUN=... REPEAT=10` |
+- **定位代码：** [系统拓扑](docs/architecture.md#系统拓扑) · [会话与投递](docs/architecture.md#会话模型与投递账本) · [后端接入](docs/backends.md) · [Web 开发](web/README.md#开发与验证)
+- **本地验证：** 在仓库根目录运行 `make test`（多笔提交用 `BASE=main`，加 `PLAN=1` 预览计划）；改动测试设施或发布前运行 `make verify`。所有测试都在隔离沙箱中运行假后端，用例筛选、压测、Web E2E、PTY 脚本与 CI 复现见[测试指南](docs/testing.md)。
 
-See the [Testing guide](docs/testing.md) for sandbox details (`tests/e2e-env.sh`), CPU budgets (`MOGU_CPUS`), CI reproduction, Web E2E isolation rules, PTY/multi-backend scripts, and benchmarks.
+### 架构与边界
 
-## Documentation
+客户端与后台服务隔离。后端和提供方专有逻辑只放在 `internal/daemon/backend/`。`internal/archtest/` 和 `web/tests/backend-boundary.test.ts` 检查[模块与依赖边界](docs/architecture.md#模块与依赖边界)。[1.0 前](docs/architecture.md#10-前演进策略)不做旧格式迁移或协议回退。
 
-Keep every topic in a single authoritative document and link rather than duplicating. Update all affected bilingual pairs (`README`, `CONTRIBUTING`, `docs/*.md` + `docs/*.zh-CN.md`, and both sections of `web/README.md`) in the same change. Link new guides from the [README documentation table](README.md#documentation).
+改动公开协议时，必须在同一次提交中完成同步：
 
-Run `python3 tests/check-docs.py` from a Git checkout (requires Python 3.9+, `luac`, `sh`, and Bash). It validates local links, heading anchors, fenced code syntax (`json`/`jsonl`/`sh`/`bash`/`lua`), table widths, EN/ZH heading & technical-term mirrors, and the protocol index against all non-test `internal/proto/*.go` files (such as [proto.go](internal/proto/proto.go) and [routes.go](internal/proto/routes.go)).
+- 不兼容改动提升 `proto.Version`（握手拒绝版本不符）；同版本内忽略未知字段和事件。
+- 同步更新[协议说明](docs/protocol.md)和[协议索引](docs/protocol.md#协议索引)的中英文两部分。
+- 在仓库根目录运行 `go generate ./internal/proto` 重新生成 `web/src/protocol/types.generated.ts`，并按需更新 `web/src/protocol/types.ts` 的 RPC 与事件映射。
 
-## Source release checklist
+### 文档规范
 
-Record every user-visible change under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). Releases are tagged manually with SemVer (`vMAJOR.MINOR.PATCH`). During `0.x`, bump the minor version for breaking changes and document impact and backup steps. From `v2` onward, follow Go major-version module path rules (`/v2`).
+仅根目录的 `README.md`（中文默认）和 `README.en.md`（英文）分开维护。其他主题各用一个 Markdown 文件，跨页引用用链接，不重复写步骤。
 
-Before tagging or publishing a source archive:
+按 [Web 文档](web/README.md#简体中文)的格式，先写 `## 简体中文`，再写 `## English`。两节开头放互跳链接，跨页链接指向同一语言的章节。同步更新两种语言的标题层级、参数和接口名。
 
-1. In the release commit, set [internal/version/version.go](internal/version/version.go), [web/package.json](web/package.json), and the root package version in [web/package-lock.json](web/package-lock.json) to the tag without `v`, and move **Unreleased** into a dated section in `CHANGELOG.md`.
-2. In a clean checkout of that commit, run full verification (`make verify`; see [CI and local reproduction](docs/testing.md#ci-and-local-reproduction)).
-3. Verify `bin/mogud --version` and `bin/mogu --version` (note `mogu` also prints `proto.Version`, which changes only on incompatible protocol changes).
-4. State supported backends (Pi, native Codex App Server, and Antigravity CLI), tested platform (Linux), and [known limitations](docs/configuration.md#known-limitations), clearly separating simulated tests, offline handshakes, and any real inference checks.
-5. Include only `bin/mogu` and `bin/mogud` in the CLI archive (`bin/ptyshot` is a dev tool). For an experimental Android release, increment `versionCode` in `web/android/app/build.gradle`, run `make apk`, and verify the APK version, signature and signer continuity before attaching it separately. Never publish the keystore.
-6. Exclude build output (`bin/`), sandboxes, daemon/client state, secrets, caches, session files, and personal backend directories from source archives.
-7. Verify both `git clone https://github.com/yaocccc/mogu.git` + `make build` and `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest` work against the tagged source; do not list binary download links until releases actually ship them.
-8. Confirm English and Chinese documentation match cleanly.
+新增文档请更新两份首页的[文档导航](README.md#文档)。在 Git 仓库运行 `python3 tests/check-docs.py`（需 Python 3.9+、`luac`、`sh` 和 Bash），检查链接、锚点、示例语法、表格列数和双语结构，并对照 `internal/proto/*.go` 检查两份协议索引。
+
+### 源码发布检查单
+
+用户可见改动记在 [CHANGELOG.md](CHANGELOG.md) 的 **Unreleased** 下，手动打语义化标签（`vMAJOR.MINOR.PATCH`）。`0.x` 破坏性变更提升次版本号并写明影响与备份步骤；`v2` 起遵循 Go `/v2` 模块路径规则。打标签或打包前逐项核对：
+
+1. 在发布提交中将 [internal/version/version.go](internal/version/version.go)、[web/package.json](web/package.json) 与 [web/package-lock.json](web/package-lock.json) 根包版本改为去掉 `v` 的标签，并将 `CHANGELOG.md` 的 **Unreleased** 移入带日期条目。
+2. 在该提交的干净副本中通过 `make verify`（见 [CI 与本地复现](docs/testing.md#ci-与本地复现)），并核对 `bin/mogud --version` 与 `bin/mogu --version`（`proto.Version` 仅在协议不兼容时变更）。
+3. 发布说明写明支持的后端（Pi、原生 Codex App Server、Antigravity CLI）、测试平台（Linux）与[已知限制](docs/configuration.md#已知限制)，并区分模拟测试、离线握手与真实推理的验证范围。
+4. 命令行二进制包只含 `bin/mogu` 和 `bin/mogud`（不含开发工具 `bin/ptyshot`）；源码包排除 `bin/`、沙箱、状态目录、凭据、缓存、会话文件及个人后端目录。
+5. 若另发试验性 Android 包，递增 `web/android/app/build.gradle` 的 `versionCode`，运行 `make apk`，核对版本、签名有效性与签名者一致性后单独上传，切勿发布密钥库。
+6. 确认 `git clone https://github.com/yaocccc/mogu.git` + `make build` 与 `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest` 在标签源码上可用；实际发布二进制前不写下载地址，并核对中英文文档一致。
+
+## English
+
+<a id="contributing-to-mogu"></a>
+[简体中文](#简体中文) · [Documentation](README.en.md#documentation) · [Testing](docs/testing.md#english)
+
+We welcome [issues and pull requests](https://github.com/yaocccc/mogu). For larger changes, especially [roadmap](README.en.md#roadmap) work, open an issue to align first. Report vulnerabilities privately under the [security policy](SECURITY.md#reporting-a-vulnerability).
+
+<a id="requirements"></a>
+
+### Build and try without an account
+
+On Linux with pidfd support, install Go 1.26+ (see `go.mod`), Bash, `make`, `git`, and Python 3.9+ (`python3`). Try Mogu from the repository root with no model account or Node.js:
+
+```sh
+make dev
+```
+
+This starts an isolated service and simulated Pi in a temporary directory. Send `hello`, then exit with `/quit` to clean up automatically. Without a terminal, the demo exits after `mogud doctor` and `mogu --check` pass.
+
+To build `bin/mogu` and `bin/mogud` with embedded Web, also install [Node.js and npm](docs/testing.md#web-tests-and-e2e), then run `make build`.
+
+<a id="repository-layout"></a>
+<a id="verification"></a>
+
+### Where to edit and verify
+
+- **Locate code:** [System topology](docs/architecture.md#system-topology) · [Sessions and delivery](docs/architecture.md#session-model-and-delivery-ledger) · [Backend integration](docs/backends.md#english) · [Web development](web/README.md#develop)
+- **Verify locally:** Run `make test` from the repository root (`BASE=main` across branch commits, `PLAN=1` to preview), or `make verify` for test-infra changes and releases. All tests run fake backends in isolated sandboxes; see the [testing guide](docs/testing.md#english) for case filters, stress runs, Web E2E, PTY scripts, and CI reproduction.
+
+### Architecture and boundaries
+
+Keep clients separate from the daemon. Put backend- and provider-specific logic only in `internal/daemon/backend/`. `internal/archtest/` and `web/tests/backend-boundary.test.ts` enforce [module boundaries](docs/architecture.md#module-boundaries). [Before 1.0](docs/architecture.md#pre-10-evolution-policy), don't add old-format migrations or protocol fallback.
+
+When changing the public protocol, synchronize everything in the same commit:
+
+- Bump `proto.Version` for incompatible changes (rejecting mismatches at handshake); ignore unknown fields and events within a version.
+- Update both languages of the [protocol guide](docs/protocol.md#english) and its [index](docs/protocol.md#protocol-index).
+- Run `go generate ./internal/proto` at the repository root to regenerate `web/src/protocol/types.generated.ts`, and update RPC/event maps in `web/src/protocol/types.ts` as needed.
+
+### Documentation
+
+Only the root README has separate files: `README.md` (Chinese by default) and `README.en.md` (English). For every other topic, keep both languages in one Markdown file and link to it instead of duplicating instructions.
+
+Follow the [Web guide](web/README.md#english): `## 简体中文` first, then `## English`. Open each section with a link to the other. Cross-page links should land in the same language. Keep heading levels, flags, and API names in sync.
+
+Add new pages to the [index](README.en.md#documentation) in both READMEs. Run `python3 tests/check-docs.py` in a Git checkout (Python 3.9+, `luac`, `sh`, and Bash). It checks links, anchors, example syntax, table widths, and bilingual structure, and compares both protocol indexes against `internal/proto/*.go`.
+
+### Source release checklist
+
+Record user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md#english) and tag releases manually with SemVer (`vMAJOR.MINOR.PATCH`). During `0.x`, bump the minor version for breaking changes and document impact and backup steps; from `v2` onward, follow Go `/v2` module path rules. Before tagging or publishing a source archive:
+
+1. In the release commit, set [internal/version/version.go](internal/version/version.go), [web/package.json](web/package.json), and the root version in [web/package-lock.json](web/package-lock.json) to the tag without `v`, and move **Unreleased** into a dated section in `CHANGELOG.md`.
+2. Run `make verify` in a clean checkout of that commit (see [CI and local reproduction](docs/testing.md#ci-and-local-reproduction)), and check `bin/mogud --version` and `bin/mogu --version` (`proto.Version` changes only on incompatible protocol changes).
+3. In release notes, list supported backends (Pi, native Codex App Server, Antigravity CLI), tested platform (Linux), and [known limitations](docs/configuration.md#known-limitations), separating simulated tests, offline handshakes, and any real inference checks.
+4. Include only `bin/mogu` and `bin/mogud` in CLI archives (excluding the dev tool `bin/ptyshot`). Exclude `bin/`, sandboxes, state directories, credentials, caches, session files, and personal backend directories from source archives.
+5. For an experimental Android release, increment `versionCode` in `web/android/app/build.gradle`, run `make apk`, and verify version, signature validity, and signer continuity before attaching it separately; never publish the keystore.
+6. Confirm `git clone https://github.com/yaocccc/mogu.git` + `make build` and `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest` work on the tagged source, omit unshipped binary download links, and confirm Chinese and English docs match.
