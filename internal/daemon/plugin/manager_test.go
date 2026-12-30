@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	lua "github.com/yuin/gopher-lua"
@@ -45,6 +46,38 @@ func newTestManager(t *testing.T) (*Manager, string) {
 	m := New(dir)
 	t.Cleanup(m.Close)
 	return m, dir
+}
+
+func TestReplacementOrdersCallbacksPerPlugin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, dir := newTestManager(t)
+		write(t, dir, "demo.lua", sample)
+		write(t, dir, "peer.lua", strings.Replace(sample, `"demo"`, `"peer"`, 1))
+		require.NoError(t, m.Reload([]string{"demo"}))
+		unloading, release := make(chan struct{}), make(chan struct{})
+		old := m.active["demo"]
+		old.onUnload = old.L.NewFunction(func(*lua.LState) int {
+			close(unloading)
+			<-release
+			return 0
+		})
+		reloaded, ran := make(chan error, 1), make(chan error, 1)
+		go func() { reloaded <- m.Reload([]string{"demo", "peer"}) }()
+		<-unloading
+		go func() {
+			_, err := m.Run(t.Context(), "demo.add", "")
+			ran <- err
+		}()
+		synctest.Wait()
+		if len(ran) != 0 {
+			t.Error("replacement command ran during onUnload")
+		}
+		run(t, m, "peer.add", "", Result{}) // no cross-plugin barrier
+		close(release)
+		require.NoError(t, <-reloaded)
+		require.NoError(t, <-ran)
+		run(t, m, "demo.show", "", Result{Notify: "1", Editor: "draft "})
+	})
 }
 
 func TestPluginRemovedAPIs(t *testing.T) {

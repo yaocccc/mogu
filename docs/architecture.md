@@ -156,6 +156,7 @@ Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连�
 受控求值停留在 `mogud`（`internal/daemon/plugin/`、`internal/daemon/toolview/`），终端（TUI）与 Web 保持纯声明式渲染；编写与配置见[插件](plugins.md)、[工具视图](tool-views.md)与[通知](notifications.md)。
 
 - **受限 Lua 宿主。** 插件运行在 `mogud` 的 Lua 5.1（`gopher-lua`）沙箱中，须在 `mogud.json` 显式启用；开放受限标准库，单次操作限时 100ms，配置与状态文件严格 `0600`。插件只产出语义内容块（详情面板/命令面板、会话摘要），布局、焦点与键盘导航归客户端。
+- **插件换代。** 新 VM 完成 `onLoad` 后发布，任务可以入队；同一插件的旧 VM 完成 `onUnload` 后新 VM 才消费任务。不同插件独立运行。摘要失效回调不阻塞 VM，`Manager.Close` 等待所有 VM 与已发出的回调退出。
 - **预编译声明式工具视图。** `internal/daemon/toolview` 在 `onLoad` 一次性编译为静态匹配与投影规则，实时轮次与冷读历史均在 Go 侧求值，渲染期绝不回调 Lua。提供者选择先于条件求值（已启用插件声明同后端和工具时，即使条件未命中也覆盖内置 `@host` 卡片）；客户端始终保留查看原始入参与输出的入口。
 - **Worker 拆分。** 原生 Codex 协作调用使用唯一内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）；Pi Worker 无内置视图，启用可选插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 即获得批次卡片、按需详情页与用量投影。
 
@@ -316,5 +317,6 @@ Shared `questionnaire.Form` handles answering, navigation, validation, and confi
 Bounded evaluation stays in `mogud` (`internal/daemon/plugin/`, `internal/daemon/toolview/`) while TUI and Web remain purely declarative. For authoring and setup, see [Plugins](plugins.md#english), [Tool views](tool-views.md#english), and [Notifications](notifications.md#english).
 
 - **Sandboxed Lua host.** Plugins run in `mogud`'s Lua 5.1 (`gopher-lua`) sandbox with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation budget, and `0600` config/state files. Plugins emit semantic blocks (Inspector/command pages, summaries); clients own layout, focus, and keyboard navigation.
+- **Plugin replacement.** After `onLoad` the new VM is published and can queue jobs, but it processes them only after the previous VM for that plugin finishes `onUnload`. Other plugins run independently. Summary invalidations never block a VM; `Manager.Close` joins all VMs and outstanding callbacks.
 - **Compiled declarative tool views.** `internal/daemon/toolview` compiles declarations once during `onLoad` into static match/projection rules and evaluates both live turns and cold history purely in Go, never calling Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides built-in `@host` cards even if its condition misses), and clients always keep raw argument/output inspection.
 - **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, and usage projection.
