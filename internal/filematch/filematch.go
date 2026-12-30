@@ -51,6 +51,12 @@ func Top(files []string, query string, limit int) []string {
 		}
 		if span >= 0 {
 			found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
+			// Keep one page in four so most of each sort is new matches.
+			// At least limit paths already rank as well as any discarded one.
+			if len(found) == 4*limit {
+				slices.SortFunc(found, compare)
+				found = found[:limit]
+			}
 		}
 	}
 	slices.SortFunc(found, compare)
