@@ -61,10 +61,7 @@ func TestUndeclaredActions(t *testing.T) {
 		e := limitedActions(t)
 		m := e.newEdgeSession(e.pi, "limited")
 		e.submitCompleted(t, m.Session, e.pi, "ask", "first")
-		user := usersUntil(e.w, m.Session, 1, func(s proto.Snapshot) bool {
-			// Wait for the settled leaf's get_entries proof, not the live user alias.
-			return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available" && userIDs(s.Items)[0] == "e0/0"
-		})[0]
+		user := firstPiForkEntry(e.w, m.Session)
 		p := piScenarioRun{t: t, edgeFixture: e}
 		before := len(p.journal("get_entries"))
 		err := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{Session: m.Session, Entry: user}), nil)

@@ -23,11 +23,24 @@ func confirmGroup(t *testing.T, w *wire, params proto.SessionsDeleteParams, coun
 	return params
 }
 
+// A dispatch and even the index commit can precede publication by the
+// live handle. Wait for its identity, not for the worker to become idle.
+func (e delegateControl) publishedWorker(t *testing.T, args any) proto.OperationStatus {
+	t.Helper()
+	op := e.dispatch(t, "create_subagent", args)
+	waitFor(t, 5*time.Second, "published child "+op.LogicalID, func() bool {
+		return slices.ContainsFunc(liveList(e.w), func(row proto.SessionInfo) bool {
+			return row.LogicalID == op.LogicalID && row.Source != "" && row.NativeID != ""
+		})
+	})
+	return op
+}
+
 func idleDeletionPair(t *testing.T) (delegateControl, proto.SessionMeta, proto.OperationStatus) {
 	t.Helper()
 	e := newDelegateControl(t, false)
 	parent := e.awaitPublished(t, e.parent)
-	child := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
+	child := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
 	e.await(t, child.OperationID, "completed")
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 	e.await(t, "initial", "failed")
@@ -37,7 +50,7 @@ func idleDeletionPair(t *testing.T) (delegateControl, proto.SessionMeta, proto.O
 func TestDeleteDelegatedSessionKeepsWorktree(t *testing.T) {
 	e := newDelegateParent(t, false, worktreeRepo(t))
 	parent := e.awaitPublished(t, e.parent)
-	child := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
+	child := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
 	e.await(t, child.OperationID, "completed")
 	meta := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: child.LogicalID}).Session
 	require.That(t, meta.Cwd == parent.Cwd && meta.ProjectCwd == parent.ProjectCwd && meta.Cwd != meta.ProjectCwd, meta)
@@ -59,11 +72,11 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 			repo := worktreeRepo(t)
 			e := newDelegateParent(t, false, repo)
 			parent := e.awaitPublished(t, e.parent)
-			op := e.dispatch(t, "create_subagent", map[string]any{"profile": "worker", "title": "Worker", "prompt": "done", "worktree": true})
+			op := e.publishedWorker(t, map[string]any{"profile": "worker", "title": "Worker", "prompt": "done", "worktree": true})
 			e.await(t, op.OperationID, "completed")
 			child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.LogicalID}).Session
 			require.That(t, child.ProjectCwd == repo && child.Cwd != parent.Cwd && child.Cwd != repo, child)
-			other := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Shared", "prompt": "done"})
+			other := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Shared", "prompt": "done"})
 			e.await(t, other.OperationID, "completed")
 			e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 			e.await(t, "initial", "failed")
@@ -117,7 +130,7 @@ func TestDeleteParentWorktreeChoice(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newDelegateParent(t, false, worktreeRepo(t))
 			parent := e.awaitPublished(t, e.parent)
-			child := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
+			child := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
 			e.await(t, child.OperationID, "completed")
 			e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 			e.await(t, "initial", "failed")
@@ -307,9 +320,9 @@ func TestDeleteSubagentsStaleEmpty(t *testing.T) {
 func TestDeleteSubagentsBusy(t *testing.T) {
 	e := newDelegateControl(t, false)
 	parent := e.awaitPublished(t, e.parent)
-	first := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Idle", "prompt": "done"})
+	first := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Idle", "prompt": "done"})
 	e.await(t, first.OperationID, "completed")
-	second := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Busy", "prompt": "/controller-hold"})
+	second := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Busy", "prompt": "/controller-hold"})
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 	e.await(t, "initial", "failed")
 	del := confirmGroup(t, e.w, proto.SessionsDeleteParams{LogicalID: parent.LogicalID}, 2)
@@ -390,7 +403,7 @@ func TestDeletePreviewSelectorsAndToken(t *testing.T) {
 				repo := worktreeRepo(t)
 				e = newDelegateParent(t, false, repo)
 				parent = e.awaitPublished(t, e.parent)
-				child = e.dispatch(t, "create_subagent", map[string]any{"profile": "worker", "title": "Worker", "prompt": "done", "worktree": true})
+				child = e.publishedWorker(t, map[string]any{"profile": "worker", "title": "Worker", "prompt": "done", "worktree": true})
 				e.await(t, child.OperationID, "completed")
 				childM = callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: child.LogicalID}).Session
 				e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
@@ -468,7 +481,7 @@ func TestDeletePreviewEmptyThenChildAddedConflicts(t *testing.T) {
 	require.That(t, preview == (proto.SessionsDeletePreviewResult{}), preview)
 
 	// A child is added after the empty preview.
-	child := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
+	child := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Worker", "prompt": "done"})
 	e.await(t, child.OperationID, "completed")
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
 	e.await(t, "initial", "failed")
