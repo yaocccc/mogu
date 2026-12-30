@@ -267,6 +267,106 @@ func TestOwnUnknownReceiptWarnsOnce(t *testing.T) {
 	}
 }
 
+func TestDrainKeepsLatestRecoveredDraft(t *testing.T) {
+	for _, outcome := range []string{"failed", "error", "unknown"} {
+		t.Run(outcome, func(t *testing.T) {
+			m, d, x := boundWithModels(t)
+			d.on(proto.MethodSessionSubmit, replyToSubmit("send_attempting", "", false))
+			x.setDraft("older")
+			drain(t, m, m.send())
+			first := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+			d.on(proto.MethodSessionSubmit, replyToSubmit(outcome, "not_accepted", outcome == "failed"))
+			if outcome == "error" {
+				d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, NotDelivered: true}))
+			}
+			const draft = "newer [image1]"
+			x.setDraft(draft)
+			x.images, x.handoffDraft = []view.Image{imgB}, true
+			require.That(t, m.send()() == nil)
+			nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+			m.manualPump = false
+			m.update(localFailure{m.generation, request{method: proto.MethodSessionsList}, errors.New("timeout")})
+			m.update(m.next()()) // The newest submit reply restores its own input.
+			require.That(t, x.editor.Value() == draft && !x.sending)
+			m.update(m.next()()) // EOF must not replace it with the older uncertain body.
+			require.That(t, x.editor.Value() == draft && x.handoffDraft && slices.Equal(x.images, []view.Image{imgB}), "EOF overwrote latest recovery", x.editor.Value())
+			require.That(t, x.uncertain[first.OperationID].draft == "older")
+			m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: first.OperationID, State: "failed", NotDelivered: true})
+			require.That(t, x.editor.Value() == "older", "late proven refusal lost")
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
+func TestDrainBeforeFirstSubmit(t *testing.T) {
+	m, d, x := routedFixture(t)
+	x.draftRoute = "A"
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+	x.setDraft("first [image1]")
+	x.images = []view.Image{imgA}
+	m.send()
+	input := x.setupInput()
+	require.That(t, input != nil)
+	info := proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx"}
+	x.creating = false
+	m.created(request{draft: input.draft}, x, info)
+	r := request{method: proto.MethodSessionSubscribe, tab: x.id, session: info.Session, logicalID: info.LogicalID, action: actCreate, input: input, draft: input.draft}
+	m.update(localFailure{m.generation, request{method: proto.MethodSessionsList}, errors.New("timeout")})
+	m.update(wireMsg{gen: m.generation, Message: client.Message{Tag: r, Frame: proto.Frame{Result: raw(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: info}})}}})
+	require.That(t, x.ready && x.sendingOp == "" && input.op == "", "registered a submit after writes stopped", x.sendingOp)
+	m.update(wireMsg{gen: m.generation, closed: true})
+	require.That(t, x.editor.Value() == input.draft && slices.Equal(x.images, []view.Image{imgA}) && !x.sending)
+	require.That(t, len(x.unsent)+len(x.operations)+len(x.uncertain) == 0, "phantom receipt for unsent input")
+	mustContain(t, m, "提交前断线")
+	noQueuedRequest(t, d)
+}
+
+func TestOrderedAcceptanceBeforeLocalFailure(t *testing.T) {
+	for _, stage := range []string{"buffered", "dequeued", "switch"} {
+		t.Run(stage, func(t *testing.T) {
+			m, d, x := boundWithModels(t)
+			d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", "", false))
+			x.setDraft("delivered")
+			require.That(t, m.send()() == nil) // Ordered has already published the reply.
+			p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+			m.manualPump = false
+			gen := m.generation
+			next := m.next()
+			var ack tea.Msg
+			if stage == "dequeued" {
+				ack = next()
+			}
+			// A different command can time out before Bubble Tea applies the ACK.
+			m.update(localFailure{gen, request{method: proto.MethodSessionsList}, errors.New("timeout")})
+			m.update(localFailure{gen, request{method: proto.MethodSessionSubmit}, errors.New("write failed")})
+			require.That(t, m.conn == nil && m.generation == gen && x.editor.Value() == "", "local failure overtook ACK", x.editor.Value())
+			if stage == "switch" {
+				key := m.daemonKey()
+				m.switchDaemon("other", false, "ws://other.test", m.dial)
+				require.That(t, m.generation == gen && m.daemonKey() == key && m.cur == x, "switched before applying queued ACK")
+			}
+			if ack == nil {
+				ack = next()
+			}
+			m.update(ack)
+			require.That(t, x.operations[p.OperationID].State == "accepted" && !x.sending, x.operations)
+			eof := m.next()().(wireMsg)
+			require.That(t, eof.closed && eof.gen == gen)
+			m.update(eof)
+			require.That(t, m.generation == gen+1 && x.editor.Value() == "" && len(x.uncertain) == 0, x.editor.Value())
+			m.update(localFailure{gen, request{method: proto.MethodSessionSubmit}, errors.New("stale")})
+			m.update(eof) // A stale close cannot start another reconnect either.
+			require.That(t, m.generation == gen+1, "reconnected twice")
+			if stage == "switch" {
+				m.manualPump = true
+				m.switchDaemon("other", false, "ws://other.test", m.dial)
+				require.That(t, m.cur != x && m.generation == gen+2 && x.editor.Value() == "", "could not switch cleanly after EOF")
+			}
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
 func TestUnknownReceiptBeforeTransportFailure(t *testing.T) {
 	m, d, x := boundWithModels(t)
 	x.editor.SetValue("original")

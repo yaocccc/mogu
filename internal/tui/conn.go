@@ -94,13 +94,16 @@ const (
 )
 
 func (m *Model) next() tea.Cmd {
-	c, gen, ctx := m.conn, m.generation, m.ctx
-	if c == nil || m.manualPump {
+	events, gen, ctx := m.draining, m.generation, m.ctx
+	if m.conn != nil {
+		events = m.conn.Events()
+	}
+	if events == nil || m.manualPump {
 		return nil
 	}
 	return func() tea.Msg {
 		select {
-		case msg, ok := <-c.Events():
+		case msg, ok := <-events:
 			return wireMsg{gen, msg, !ok}
 		case <-ctx.Done():
 			return nil
@@ -174,7 +177,7 @@ func (m *Model) dropConnection() {
 	if m.conn != nil {
 		m.conn.Close()
 	}
-	m.conn = nil
+	m.conn, m.draining = nil, nil
 	m.cancelRecent()
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}
@@ -209,7 +212,7 @@ func (m *Model) dropConnection() {
 		if t.comp.kind == '@' {
 			t.comp = completion{}
 		}
-		m.detachInput(t)
+		m.detachInput(t, false)
 		t.dirty = true
 	}
 	m.tree = nil
@@ -299,7 +302,7 @@ func (m *Model) attachTab(t *tab) tea.Cmd {
 // lostQuiet is lost without the per-tab toast.
 func (m *Model) lostQuiet(t *tab) tea.Cmd {
 	t.inlineDialog = inlineDialog{}
-	m.detachInput(t)
+	m.detachInput(t, false)
 	t.session, t.ready, t.subscribing, t.dirty = "", false, false, true
 	m.syncOwner(t)
 	if t.logicalID != "" {

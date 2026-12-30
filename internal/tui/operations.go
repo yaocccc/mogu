@@ -74,24 +74,49 @@ func (m *Model) submitStep(t *tab, input *echo) step {
 	op := operationID()
 	t.sendingOp, input.op = op, op
 	maputil.Put(&t.unsent, op, *input)
-	maputil.Put(&t.awaitingOutcome, op, true)
+	t.submitOrder++
+	maputil.Put(&t.awaitingOutcome, op, t.submitOrder)
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: settings.route, Thinking: settings.thinking, State: "submitting"})
 	p := proto.SubmitParams{Speed: settings.speed, Session: t.session, RouteID: settings.route, Thinking: settings.thinking, OperationID: op, Text: input.text, Images: input.wireImages, Handoff: input.handoff}
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: input.draft, op: op}, p}
 }
 
+func (t *tab) savedInput(id string) (echo, bool) {
+	body, ok := t.unsent[id]
+	if !ok {
+		body, ok = t.uncertain[id]
+	}
+	return body, ok
+}
+
+// A definitive refusal, whether a submit error or a later receipt, owns
+// its original input exactly once. An older uncertainty cannot undo it.
+func (t *tab) restoreRejectedInput(id string) bool {
+	body, ok := t.savedInput(id)
+	if ok {
+		t.restoredOrder = max(t.restoredOrder, t.awaitingOutcome[id])
+		t.restoreInput(body.draft, body.images, body.handoff)
+		delete(t.unsent, id)
+		delete(t.uncertain, id)
+		delete(t.operations, id)
+		delete(t.awaitingOutcome, id)
+	}
+	return ok
+}
+
 // Only a live send can announce uncertainty. An acceptance may later
 // lose its turn result; neither reading a receipt nor reopening arms it.
 func (m *Model) unknownInput(t *tab, id string, delivered bool) {
-	if !t.awaitingOutcome[id] {
+	order := t.awaitingOutcome[id]
+	if order == 0 {
 		return
 	}
 	delete(t.awaitingOutcome, id)
-	body, held := t.unsent[id]
-	if !held {
-		body, held = t.uncertain[id]
-	}
-	if held && !delivered {
+	if body, held := t.savedInput(id); held && !delivered {
+		if order < t.restoredOrder {
+			return
+		}
+		t.restoredOrder = order
 		// Keep the receipt copy independent of edits to the restored draft.
 		t.restoreInput(body.draft, slices.Clone(body.images), body.handoff)
 		m.warn(m.tr("Delivery unknown · draft restored · not resent", "送达情况未知 · 草稿已恢复 · 未自动重发"))
@@ -187,7 +212,7 @@ const maxLatestOperations = 128
 func (t *tab) rememberStatus(s proto.OperationStatus) {
 	// Keep live acceptances until a terminal event or normal receipt eviction:
 	// replacement meta can drop membership before the turn result arrives.
-	if s.Seq != 0 || s.State == "acknowledged" || s.State == "accepted" && t.awaitingOutcome[s.OperationID] {
+	if s.Seq != 0 || s.State == "acknowledged" || s.State == "accepted" && t.awaitingOutcome[s.OperationID] != 0 {
 		maputil.Put(&t.latest, s.OperationID, s)
 		t.pruneLatest(s.OperationID)
 	} else {
@@ -350,9 +375,8 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 		t.settleEcho()
 	}
 	_, tracked := t.operations[s.OperationID]
-	body, held := t.unsent[s.OperationID]
-	saved, uncertain := t.uncertain[s.OperationID]
-	if !tracked && !held && !uncertain && !t.awaitingOutcome[s.OperationID] {
+	_, held := t.savedInput(s.OperationID)
+	if !tracked && !held && t.awaitingOutcome[s.OperationID] == 0 {
 		return nil
 	}
 	// A lookup can be the first evidence after a missing event. Only a
@@ -362,19 +386,16 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 	}
 	switch s.State {
 	case "failed", "interrupted_unsent", "completed", "acknowledged":
-		delete(t.awaitingOutcome, s.OperationID)
-		delete(t.operations, s.OperationID)
 		if t.sendingOp == s.OperationID {
 			// Retire editor ownership independently of the transcript echo.
 			t.sending, t.sendingOp, t.dirty = false, "", true
 		}
-		if s.NotDelivered && (s.State == "failed" || s.State == "interrupted_unsent") && (held || uncertain) {
-			if uncertain {
-				body = saved
-			}
-			t.restoreInput(body.draft, body.images, body.handoff)
+		if s.NotDelivered && (s.State == "failed" || s.State == "interrupted_unsent") && t.restoreRejectedInput(s.OperationID) {
 			m.warn(m.unsentWarning(t, s.Reason))
+			return nil
 		}
+		delete(t.awaitingOutcome, s.OperationID)
+		delete(t.operations, s.OperationID)
 	default:
 		if tracked {
 			t.operations[s.OperationID] = s
@@ -496,27 +517,38 @@ func (m *Model) holdOperation(t *tab, id string) {
 	}
 }
 
-// Detaching a handle loses the reply, not necessarily the write. A routed
-// send owns its body by ID even if its optimistic echo has been retired.
-func (m *Model) detachInput(t *tab) {
+// Detaching loses replies, not necessarily writes. Keep all affected
+// bodies for late refusals, but restore at most one draft. Native echoes
+// can already be gone and receipt order need not match submission order.
+func (m *Model) detachInput(t *tab, permanent bool) {
 	m.clearSummary(t)
 	m.dismissPluginPanel(t)
-	switch {
-	case t.sendingOp != "":
-		m.holdOperation(t, t.sendingOp)
-	case t.creating || t.sending:
-		// Create/subscription, before building the submit step.
+	restore := t.sendingOp
+	for id := range t.unsent {
+		if permanent || id == t.sendingOp || t.operations[id].State == "send_attempting" {
+			t.holdReceipt(id)
+			if t.sendingOp == "" && t.awaitingOutcome[id] > t.awaitingOutcome[restore] {
+				restore = id
+			}
+		}
+	}
+	if t.sendingOp == "" && (t.creating || t.sending) {
+		// Create/subscription owns the editor before the submit step.
 		if e := t.setupInput(); e != nil {
 			t.restoreInput(e.draft, e.images, e.handoff)
+			restore = ""
 		}
 		if t.creating {
 			m.releaseCreation(t)
 		}
 	}
-	for id := range t.unsent {
-		if t.operations[id].State == "send_attempting" {
-			m.holdOperation(t, id)
+	for id := range t.uncertain {
+		if id != restore {
+			delete(t.awaitingOutcome, id)
 		}
+	}
+	if _, held := t.uncertain[restore]; held {
+		m.unknownInput(t, restore, false)
 	}
 	t.sending, t.creating, t.sendingOp, t.echoes = false, false, "", nil
 }

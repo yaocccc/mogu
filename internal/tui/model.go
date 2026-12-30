@@ -80,6 +80,7 @@ type Model struct {
 	ctx         context.Context
 	dial        Dialer
 	conn        *client.Client
+	draining    <-chan client.Message // reads only until ordered EOF after a local failure
 	opts        Options
 
 	tree, treeCreate *draftTree // current draft action and outstanding daemon write
@@ -400,7 +401,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case fileQuery:
 		return m.queryFiles(v)
 	case localFailure:
-		if v.gen == m.generation {
+		if v.gen == m.generation && m.conn != nil {
 			if m.requestTab(v.req).staleAction(v.req) {
 				return nil
 			}
@@ -408,7 +409,12 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 			if v.req.method != proto.MethodSessionSubmit {
 				m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
 			}
-			return m.disconnected()
+			// An ordered ACK may be buffered or already on its way from
+			// next(). Stop writes now; only that same reader's EOF may
+			// advance the generation and recover outstanding drafts.
+			m.draining = m.conn.Events()
+			m.conn.Close()
+			m.conn = nil
 		}
 	case tea.KeyPressMsg:
 		return m.key(v)

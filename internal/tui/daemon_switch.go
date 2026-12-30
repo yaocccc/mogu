@@ -217,6 +217,11 @@ func (m *Model) connectFailed(err error) tea.Cmd {
 // switchDaemon makes the daemon key current and dials it at once. The old
 // connection's state is cleaned up as on a disconnect, then parked.
 func (m *Model) switchDaemon(key string, local bool, url string, dial Dialer) tea.Cmd {
+	// A switch parks the old tabs and invalidates their generation. Finish
+	// applying the previous connection's ordered replies before either.
+	if m.draining != nil {
+		return m.warn(m.tr("Finishing pending replies · try switching again shortly", "正在处理断线前的回执，请稍后再切换"))
+	}
 	old := m.daemonKey()
 	if old != "" && key != old {
 		if m.workspace != nil {

@@ -11,6 +11,55 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestDetachRestoresOnlyNewestInput(t *testing.T) {
+	for _, stage := range []string{"submitting", "admitted", "session-closed", "setup"} {
+		t.Run(stage, func(t *testing.T) {
+			m, d, x := boundWithModels(t)
+			d.on(proto.MethodSessionSubmit, replyToSubmit("send_attempting", "", false))
+			x.setDraft("older")
+			drain(t, m, m.send())
+			first := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
+			const want = "newer [image1]"
+			x.setDraft(want)
+			x.images, x.handoffDraft = []view.Image{imgB}, true
+			var second string
+			if stage == "setup" {
+				x.echoes = []*echo{{draft: want, images: x.images, handoff: true}}
+				x.sending = true
+				x.setDraft("")
+				x.clearImages()
+			} else {
+				cmd := m.send()
+				second = x.sendingOp
+				require.That(t, cmd != nil && second != "" && second != first.OperationID)
+				if stage == "admitted" {
+					drain(t, m, cmd)
+					require.That(t, nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit).OperationID == second)
+				}
+				x.echoes = nil // native rows can retire optimistic echoes
+			}
+			if stage == "session-closed" {
+				m.closedByDaemon(x)
+			} else {
+				m.dropConnection()
+			}
+			require.That(t, x.editor.Value() == want && slices.Equal(x.images, []view.Image{imgB}) && x.handoffDraft, "older send stole editor", x.editor.Value())
+			require.That(t, x.uncertain[first.OperationID].draft == "older" && len(x.unsent) == 0 && !x.sending)
+			if second != "" {
+				require.That(t, x.uncertain[second].draft == want && x.uncertain[second].handoff)
+				x.images[0] = imgA
+				require.That(t, x.uncertain[second].images[0] == imgB, "receipt copy aliases editor")
+			}
+			x.setDraft("edited")
+			m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: first.OperationID, State: "unknown"})
+			require.That(t, x.editor.Value() == "edited", "delayed uncertainty overwrote recovered input")
+			m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: first.OperationID, State: "failed", NotDelivered: true})
+			require.That(t, x.editor.Value() == "older", "lost authoritative refusal")
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
 func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 	for _, tc := range []struct{ state, reason string }{
 		{"unknown", "writer_unavailable"}, {"error", "reconciliation_required"}, {"failed", "unrecognized_failure"},

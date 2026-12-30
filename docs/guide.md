@@ -58,7 +58,7 @@ mogu -c                      # 继续当前目录的最近会话
 | 送达不明 | 可能恢复输入，不自动重发。`Alt+R` 只查当前会话未决回执，查不到仍要核对原会话历史 |
 | 已接收，结果不明 | 不恢复输入。[核对原操作和历史](configuration.md#故障恢复) |
 
-恢复输入会**覆盖同一输入框的新内容**，重复回执不会再次覆盖。新建失败或断线时按原项目和工作树找草稿。Web 还可查「未发送草稿」；未决消息的文字可能存入浏览器本地存储，图片只留在内存，刷新后丢失。
+恢复输入会**覆盖同一输入框的新内容**，重复回执不会再次覆盖。TUI 遇到本地请求失败时先停写，按顺序处理已收到的回执，再恢复草稿。若有多笔未决输入，只恢复当前提交或最近一笔送达不明的输入；不会用更早的未决输入覆盖刚恢复的草稿。其他副本留作后续回执核对。新建失败或断线时按原项目和工作树找草稿。Web 还可查「未发送草稿」；未决消息的文字可能存入浏览器本地存储，图片只留在内存，刷新后丢失。
 
 #### 文件和图片
 
@@ -220,7 +220,7 @@ During a run you can add instructions but can't also change the model, thinking 
 | Delivery unknown | Input may return. Nothing is resent automatically. `Alt+R` checks only this session's pending receipts. Check the original history even if there's no match |
 | Accepted, outcome unknown | Input isn't restored. [Check the original operation and history](configuration.md#recovery) |
 
-Restoring input **overwrites new text in the same editor without asking**. Duplicate receipts don't overwrite later edits again. If creation fails or disconnects, look under the original project and worktree. On the Web, also check Unsent drafts. The browser may save pending text in local storage. Images stay in memory and are lost on refresh.
+Restoring input **overwrites new text in the same editor without asking**. Duplicate receipts don't overwrite later edits again. On a local request failure the TUI stops writes and processes queued receipts in order before restoring a draft. It restores only the current submission or the most recent uncertain input. An older uncertainty never replaces a draft just restored. Other copies remain available for later receipts. If creation fails or disconnects, look under the original project and worktree. On the Web, also check Unsent drafts. The browser may save pending text in local storage. Images stay in memory and are lost on refresh.
 
 #### Files and images
 

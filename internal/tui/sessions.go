@@ -573,10 +573,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 // unsaved session stopped). Unsent typing is kept in a draft.
 func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 	before := m.toast
-	m.detachInput(t)
-	for id := range t.unsent {
-		m.holdOperation(t, id)
-	}
+	m.detachInput(t, true)
 	if t.editor.Value() != "" || len(t.images) > 0 || len(t.uncertain) > 0 {
 		t.session, t.file, t.logicalID, t.ready, t.subscribing = "", "", "", false, false
 		t.delegatedBy = ""

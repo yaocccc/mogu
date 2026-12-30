@@ -34,7 +34,8 @@ type tab struct {
 	epoch                                         uint64
 	sendingOp                                     string
 	operations                                    map[string]proto.OperationStatus
-	awaitingOutcome                               map[string]bool                  // live sends not yet warned or settled
+	submitOrder, restoredOrder                    uint64                           // tab-local, independent of receipt sequence
+	awaitingOutcome                               map[string]uint64                // submission order until warned or settled
 	latest                                        map[string]proto.OperationStatus // ordered receipts, including terminal states
 	unsent                                        map[string]echo                  // local only; discarded on native acceptance
 	uncertain                                     map[string]echo                  // original inputs retained for late refusals

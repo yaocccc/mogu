@@ -12,7 +12,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, error) {
@@ -225,7 +224,9 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	defer m.restoreSideFocus()()
 	t.snapshot, t.ready, t.dirty = s, true, true
 	cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
-	if r.action == actCreate && r.input != nil && r.input == t.setupInput() && t.sending && t.sendingOp == "" {
+	// A queued snapshot can arrive after writes have stopped. Leave setup
+	// intact for EOF to restore; there is no submit or receipt to track.
+	if m.conn != nil && r.action == actCreate && r.input != nil && r.input == t.setupInput() && t.sending && t.sendingOp == "" {
 		// The click froze the input and route. Only recheck session authority.
 		owner := t.routeOwner()
 		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || !t.writableOwner() ||
@@ -394,27 +395,10 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	return nil
 }
 
-// A refusal may race an unknown event or arrive after the editor has
-// moved on. Consume only this operation's still-restorable input.
-func (t *tab) takeRejectedInput(op string) (echo, bool) {
-	body, ok := t.unsent[op]
-	if !ok {
-		body, ok = t.uncertain[op]
-	}
-	if ok {
-		delete(t.unsent, op)
-		delete(t.uncertain, op)
-		delete(t.operations, op)
-		delete(t.awaitingOutcome, op)
-	}
-	return body, ok
-}
-
 func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 	if !e.NotDelivered {
 		m.holdOperation(t, op)
-	} else if body, ok := t.takeRejectedInput(op); ok {
-		t.restoreInput(body.draft, body.images, body.handoff)
+	} else if t.restoreRejectedInput(op) {
 		m.warn(m.unsentWarning(t, cmp.Or(e.Reason, e.Message, e.Code)))
 	}
 	t.removeEcho(op)
@@ -431,24 +415,19 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		return nil
 	}
 	if t != nil {
-		draft, images, handoff := r.draft, []view.Image(nil), false
-		if r.input != nil {
-			images, handoff = r.input.images, r.input.handoff
-		}
-		if r.method == proto.MethodSessionSubmit {
-			// An earlier receipt may already have consumed this body.
-			held, ok := t.takeRejectedInput(r.op)
-			if !ok {
-				t.sending = false
-				return nil
-			}
-			draft, images, handoff = held.draft, held.images, held.handoff
-		} else if input := t.setupInput(); input != nil {
-			draft, images, handoff = input.draft, input.images, input.handoff
-		}
+		setup := cmp.Or(t.setupInput(), r.input)
 		t.removeEcho(r.op)
 		t.sending = false
-		t.restoreInput(draft, images, handoff)
+		if r.method == proto.MethodSessionSubmit {
+			// An earlier receipt may already have consumed this body.
+			if !t.restoreRejectedInput(r.op) {
+				return nil
+			}
+		} else if setup != nil {
+			t.restoreInput(setup.draft, setup.images, setup.handoff)
+		} else {
+			t.restoreInput(r.draft, nil, false)
+		}
 	}
 	notify := m.notify
 	if t != nil && r.method != proto.MethodSessionSubmit {
