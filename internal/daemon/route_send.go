@@ -149,10 +149,10 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return e
 	}
 	switch {
-	case h.routes.hasDebt():
-		return catalog.ErrUnresolved
 	case h.routes.writeFenced():
 		return logicalUnavailable("binding_closing")
+	case h.routes.hasDebt():
+		return catalog.ErrUnresolved
 	// A live command listing pins the writer for cleanup, but unlike opening
 	// a cold writer it need not block submission or preflight.
 	case h.inputBusy():

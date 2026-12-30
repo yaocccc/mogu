@@ -751,8 +751,10 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	if e != nil {
 		return e
 	}
+	// The catalog already selected unique pending rows in registration
+	// order. This unpublished handle has no snapshots to copy on write.
 	for _, op := range pending {
-		h.cacheOperation(op)
+		h.routes.pending = append(h.routes.pending, statusOf(op))
 	}
 	current, err := s.index.GetSession(p.ctx, row.ID)
 	if err != nil {

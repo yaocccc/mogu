@@ -120,6 +120,8 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 	}, []byte("once"))
 	require.NoError(t, err)
 	j := &routeInput{op: op, member: h.nativeRef, route: dir.rows[0], v: proto.SubmitParams{Text: "once"}}
+	replies := 0
+	j.reply = func(any, error) { replies++ }
 	r.sending = j
 	d.Plan(op.ID, drivertest.Script{AfterWrite: drivertest.Gate{Err: driver.ErrClosed}})
 	h.writeBound(j, r.writer)
@@ -138,6 +140,17 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 	}}, nil)
 	require.That(t, err != nil && wireErr(err).Reason == "binding_closing", err)
 	require.That(t, r.cleanupFenced && r.sending == j && d.Counts().NativeSends == 1, d.Counts())
+
+	// The lost writer can't complete the send. Retry only the ledger, even
+	// across a second transient failure, and never lift the storage fence.
+	InstallReviewFault(h.s, op.ID, "unknown")
+	h.retryTerminal()
+	require.That(t, r.sending == j && r.terminalDebt != nil && replies == 1, "missing writer_closed retry", replies)
+	h.retryTerminal()
+	saved, err = h.s.index.Operation(ctx, op.ID)
+	require.NoError(t, err)
+	require.That(t, saved.State == "unknown" && saved.Reason == "writer_closed" && !saved.NotDelivered, saved)
+	require.That(t, r.sending == nil && !r.hasDebt() && r.cleanupFenced && d.Counts().NativeSends == 1 && replies == 1, d.Counts(), replies)
 }
 
 func TestPiFreshSubmissionAfterBusyAndWriterExit(t *testing.T) {

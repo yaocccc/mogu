@@ -139,12 +139,27 @@ func displayAttempt(t *testing.T, h *handle, id string) catalog.Operation {
 	return op
 }
 
+func TestReceiptRetryPreservesStableHistory(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "retry-stable")
+	InstallReviewFault(h.s, op.ID, "accepted")
+	h.routes.history.reading = true
+	h.routes.sending = &routeInput{op: op, member: h.nativeRef}
+	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "fast", MessageID: "user"}, "")
+	require.That(t, h.routes.acceptedDebt != nil && h.routes.history.next == "")
+	h.readRouteThrough("assistant") // HistoryStable overtakes receipt persistence.
+	h.retryAccepted()
+	require.That(t, h.routes.acceptedDebt == nil && h.routes.history.next == "assistant", h.routes.history.next)
+}
+
 func TestCodexDisplayReceiptRetry(t *testing.T) {
 	h, op := codexDisplayAttempt(t, "write-failure")
 	w := h.routes.writer
 	InstallAcceptedWriteFailure(h.s)
+	h.state.Model.ID = "previous-reroute"
+	h.routes.history.reading = true // observe the bounded read queued behind an older one
 	h.routes.sending = &routeInput{op: op, member: h.nativeRef}
-	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "fast"}, "")
+	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "fast", MessageID: "user"}, "")
+	require.That(t, h.routes.history.next == "", "read before receipt persisted")
 	d := h.routes.acceptedDebt
 	require.That(t, d != nil && h.routes.sending == nil && len(h.routes.turns) == 0, "expected receipt retry")
 
@@ -175,6 +190,7 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, h.routes.acceptedDebt == nil && row.State == "completed" && row.Receipt == "fast", row)
 	require.That(t, h.state.Stats.ContextTokens != nil && *h.state.Stats.ContextTokens == used, "lost usage during receipt retry")
+	require.That(t, h.state.Model.ID == "" && h.routes.history.next == "user", "retry skipped live ACK projection", h.state.Model.ID, h.routes.history.next)
 }
 
 func TestCodexContextBeforeHistoryReadback(t *testing.T) {

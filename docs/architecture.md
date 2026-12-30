@@ -94,6 +94,7 @@ Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连�
 
 - 派发前 `RegisterOperation` 写入带密钥的 HMAC-SHA256 `request_digest` 用于幂等登记。
 - 进入 `send_attempting` 后写者退出或超时，回执落为 `unknown`（或 `accepted` 叠加 `terminal_unknown`），`mogud` 绝不自动重发。
+- 只有首次成功写入 `send_attempting` 才能派发。回执写入失败只重试账本；迟到的 ACK 只为原操作提供证据，不能重建已脱离的活跃轮次。
 - 解除尾部栅栏只能靠冷读历史对账（Pi 用 `driver.BranchEvidence`，Codex 用 `driver.ReceiptEvidence`），或显式人工确认叠加原生空闲证明。
 
 #### 直接发送与原生注入
@@ -255,6 +256,7 @@ A timeout or writer crash never proves user input was not delivered:
 
 - Before dispatch, `RegisterOperation` records an idempotency entry keyed by an HMAC-SHA256 `request_digest`.
 - If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` with `terminal_unknown`); `mogud` never auto-resends.
+- Only the original successful transition to `send_attempting` authorizes dispatch. A failed receipt write retries only the ledger update. A late ACK provides evidence for its own operation without reviving a detached turn.
 - Lifting a tail fence requires cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement paired with native idle proof.
 
 #### Direct submission and native injection
