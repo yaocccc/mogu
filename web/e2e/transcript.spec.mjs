@@ -78,7 +78,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   const statusBox = await bash.getByTestId('tool-status').boundingBox()
   assert.ok(statusBox.x - headBox.x < 20, 'status at the left of the row')
   assert.equal(await bash.getAttribute('data-open'), 'false')
-  await page.mouse.click(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2)
+  await head.click()
   await poll(async () => (await bash.getAttribute('data-open')) === 'true', 3000, 'timed out: a click on the header line unfolds')
   assert.equal(await bash.getByTestId('tool-toggle').getAttribute('aria-expanded'), 'true')
   // Following the latest reply can move the row when the tool output opens.
