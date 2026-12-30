@@ -262,7 +262,7 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 	for rows.Next() {
 		var id, modTime string
 		var title, preview, workspaces, parent, src sql.NullString
-		var raw []byte
+		var raw sql.RawBytes // Only the decoded workspace survives rows.Next.
 		var tooLarge bool
 		switch sr.mode {
 		case summaryWalk:
