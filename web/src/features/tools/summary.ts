@@ -22,7 +22,7 @@ export const headPreview = (text?: string, lines = 8) => preview(text, lines, fa
 export const outputPreview = (text?: string, lines = 6) => preview(text, lines, true)
 
 function preview(text: string | undefined, lines: number, tail: boolean) {
-  const all = (text ?? '').replace(/\s+$/, '').split('\n')
+  const all = (text ?? '').trimEnd().split('\n')
   if (all.length === 1 && all[0] === '') return { text: '', total: 0, hidden: 0 }
   const shown = (tail ? all.slice(-lines) : all.slice(0, lines)).map(l => clipLine(l, tail))
   return { text: shown.join('\n'), total: all.length, hidden: all.length - shown.length }

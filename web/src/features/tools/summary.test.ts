@@ -6,6 +6,7 @@ describe('tool previews', () => {
     expect(outputPreview('a\nb\nc\n', 2)).toEqual({ text: 'b\nc', total: 3, hidden: 1 })
     expect(headPreview('a\nb\nc', 2)).toEqual({ text: 'a\nb', total: 3, hidden: 1 })
     expect(headPreview('  \n')).toEqual({ text: '', total: 0, hidden: 0 })
+    expect(headPreview('  a  \n  b\t \r\n')).toEqual({ text: '  a  \n  b', total: 2, hidden: 0 })
   })
 
   it('cuts a long line at a code point: a head keeps its start, a tail its end', () => {

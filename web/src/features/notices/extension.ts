@@ -8,7 +8,7 @@ import { oneLine, plainLines } from '@/lib/format'
 
 /** plainKeepSpaces removes escapes and control characters but keeps spacing (tabs become spaces). */
 export function plainKeepSpaces(s: string | undefined | null): string {
-  return plainLines((s ?? '').replace(/\t/g, '    ')).replace(/\n/g, '').replace(/\s+$/, '')
+  return plainLines((s ?? '').replace(/\t/g, '    ')).replace(/\n/g, '').trimEnd()
 }
 
 export interface StatusText {
