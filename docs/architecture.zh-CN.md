@@ -2,19 +2,11 @@
 
 [文档](../README.md#文档) · [后端接入](backends.zh-CN.md) · [协议](protocol.zh-CN.md) · [English](architecture.md)
 
-后台服务 `mogud` 管理后端进程、会话和投递。终端与 Web 通过[公开协议](protocol.zh-CN.md)操作会话，保留各自的界面状态。改代码前，按下表找到相应的约束和入口。
-
-| 想查什么 | 章节 | 代码入口 |
-| --- | --- | --- |
-| 进程拓扑、传输方式与客户端边界 | [系统拓扑](#系统拓扑) | `cmd/mogud/`、`cmd/mogu/`、`web/` |
-| 包依赖方向、单归属依赖与后端隔离 | [模块与依赖边界](#模块与依赖边界) | `internal/archtest/`、[`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts) |
-| 会话生命周期、索引、投递账本、交接与回收 | [会话模型与投递账本](#会话模型与投递账本) | `internal/daemon/`（`catalog/`、`execution/`、`handoff/`） |
-| 本机 MCP、子会话归属与三端问卷接入 | [本机 MCP 服务（ask_question）](#本机-mcp-服务ask_question) | `internal/daemon/mcp/`、`internal/daemon/backend/questionnaire/` |
-| Lua 插件宿主、工具视图与 Worker 拆分 | [插件、工具视图与 Worker](#插件工具视图与-worker) | `internal/daemon/plugin/`、`internal/daemon/toolview/` |
+后台服务（`mogud`）负责托管原生后端进程、会话索引与投递账本；终端（TUI，`mogu`）、Web（`web/`）及第三方客户端只通过[公开协议](protocol.zh-CN.md)交互，各自维护界面状态。
 
 ## 系统拓扑
 
-每个状态目录只运行一个由人工或 systemd 启动的后台服务（`mogud`），由 `daemon.lock` 互斥；客户端绝不拉起或托管 daemon。
+每个状态目录只运行一个由人工或 systemd 启动的 `mogud`（`cmd/mogud/`），由 `daemon.lock` 互斥；客户端（`cmd/mogu/`、`web/`）绝不拉起或托管 daemon，也不直接读主机文件或依赖私有通道。
 
 ```text
 +--------------------+   +--------------------+   +--------------------+
@@ -40,16 +32,15 @@
         +---------------+         +-------------------------------+
 ```
 
-- **纯协议客户端。** 终端（TUI，`mogu`）、Web（`web/`）和第三方客户端只通过公开 WebSocket JSON RPC v16 协议（`internal/proto`）与 `mogud` 通信，不直接读主机文件、不启动后端，也没有私有通道。
-- **宿主安全与进程回收。** 状态目录 `0700`，`daemon.json`、`token`、`paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。Linux 上每个 Pi 写者由独立 child subreaper（经 `/proc/self/exe` 启动）托管，确保脱离进程组的子工具回收完毕后再交接；无会话探测直接执行。
-- **同级后端。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 下地位平等，Fake 后端仅用于测试。daemon 核心与客户端只按能力声明判断，不按后端或模型提供方分支。
+- **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token`、`paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。Linux 上每个 Pi 写者由独立 child subreaper（经 `/proc/self/exe` 启动）托管，确保脱离进程组的子工具全部回收后再交接；无会话探测直接执行。
+- **同级后端与能力驱动。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 下地位平等，Fake 后端仅用于测试。daemon 核心与客户端只按能力声明判断，不按后端或模型提供方分支。
 
 ### 传输方式与状态归属
 
 | 传输方式 | 端点与子协议 | 认证与不变量 |
 | --- | --- | --- |
 | 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v16` | 本机终端（TUI）用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v16`） | Noise `NNpsk0` + 已配对设备凭据（`AuthVersion = 3`，经 `/pair` 获取）。不回退明文，不因未认证的 `4401` 删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v16`） | Noise `NNpsk0` + 已配对设备凭据（`AuthVersion = 3`，经 `/pair` 获取）。不回退明文，不因未认证的 `4401` 删除凭据，见[传输加密](protocol.zh-CN.md#传输加密)。 |
 
 | 归属方 | 状态与职责 |
 | --- | --- |
@@ -58,14 +49,14 @@
 
 ## 模块与依赖边界
 
-依赖方向与后端中立性由 `internal/archtest/`（[`deps_test.go`](../internal/archtest/deps_test.go)、[`backend_test.go`](../internal/archtest/backend_test.go)、[`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go)）与 [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts) 自动校验：分别检查全模块 `go list -deps` 传递闭包、Go 源码 AST（含未跟踪文件与非当前构建标签），以及 Web 源码全部未编译资源与 TS/JS AST。新增包时须同步核对 `internal/archtest`。
+依赖方向与后端中立性由 `internal/archtest/`（[`deps_test.go`](../internal/archtest/deps_test.go) 检查全模块 `go list -deps` 传递闭包，[`backend_test.go`](../internal/archtest/backend_test.go) 与 [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go) 检查 Go 源码 AST，含未跟踪文件与非当前构建标签）以及 [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts)（检查全部生产 Web 未编译资源与 TS/JS AST）强制校验。新增包时须同步核对 `internal/archtest`。
 
 | 层级 / 规则 | 强制契约 |
 | --- | --- |
 | 共享契约 | `internal/view` 零模块依赖；`internal/proto` 仅导入 `internal/view`；`internal/secure/...` 仅导入 `internal/proto`、`internal/view`；`internal/endpoint` 仅导入 `internal/proto`、`internal/view`、`internal/statefile`。 |
 | 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/mcp/...`、`internal/daemon/backend/activity`、`internal/daemon/backend/fsutil`、`internal/daemon/backend/procutil`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 与 `examples/...` 均零模块依赖。白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`；`internal/daemon/backend/stdiorpc` -> `internal/daemon/backend/procutil`。 |
 | daemon / 客户端隔离 | `cmd/mogud` 与 `internal/daemon/...` 禁止导入 `internal/client`、`internal/tui` 或 Bubble Tea；`cmd/mogu`、`internal/tui/...`、`internal/client` 禁止导入 `internal/daemon`；`internal/client` 同时排除 `internal/tui` 与 Bubble Tea，便于非 Go 客户端镜像。 |
-| 单一归属依赖 | `modernc.org/sqlite` 直接导入仅限 `internal/daemon/catalog` 与只读 `internal/daemon/backend/agy/store`（其自身不得依赖 `catalog`、`execution`、`backend/pi`、`backend/codex` 或 `plugin`；传递依赖仅限 `internal/daemon/catalog/...`、`internal/daemon/backend/agy/...`、`internal/daemon/backend`、`internal/daemon`、`cmd/mogud`）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，仅 `internal/daemon` 可桥接它。`github.com/modelcontextprotocol/go-sdk` 直接导入仅限 `internal/daemon/mcp/...`。生产包禁止导入 `internal/require`、`internal/secure/securetest`。 |
+| 单一归属依赖 | `modernc.org/sqlite` 直接导入仅限 `internal/daemon/catalog` 与只读 `internal/daemon/backend/agy/store`（其自身不得依赖 `catalog`、`execution`、`backend/pi`、`backend/codex` 或 `plugin`；传递依赖仅限 `internal/daemon/catalog/...`、`internal/daemon/backend/agy/...`、`internal/daemon/backend`、`internal/daemon`、`cmd/mogud`）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且仅 `internal/daemon` 可桥接。`github.com/modelcontextprotocol/go-sdk` 直接导入仅限 `internal/daemon/mcp/...`。生产包禁止导入 `internal/require`、`internal/secure/securetest`。 |
 | 中立 daemon 核心 | `internal/daemon/driver`、`internal/daemon/execution`、`internal/daemon/catalog` 禁止（含传递）导入 `backend` 或 `session`，AST 禁止其中拼装含原始 `"type"` 键的 map 线格式信封。 |
 | 后端与提供方隔离 | 后端目录外 Go 文件禁止导入 `internal/daemon/backend/<subpkg>`（仅 `tooldefs` 与 `backend_boundary_test.go` 中 `fixtureImports` 测试白名单例外）。后端目录外生产 Go 代码与全部生产 Web 源码不得硬编码后端标识或模型提供方名称（后端标识从 `internal/daemon/backend/*.go` 文件名提取）。 |
 
@@ -75,6 +66,8 @@
 - 演进底线不变：持续读取 Pi、Codex、Antigravity CLI 原生历史；保留投递账本；破坏性索引重建前先做一致原子备份。
 
 ## 会话模型与投递账本
+
+核心实现位于 `internal/daemon/` 下的 `catalog/`、`execution/` 与 `handoff/`。
 
 ### 三种生命周期：逻辑会话、句柄与写者
 
@@ -103,13 +96,13 @@
 
 `session.submit` 是唯一发送入口；daemon 无待发队列，`session.abort` 也不暂存后续输入：
 
-- 空闲时按本次 `routeId`、可选 `thinking` 和 `speed` 启动轮次；运行中仅允许完全匹配 `activeRoute` 与 `activeThinking` 的原生注入（不带 `speed`、不改设置），否则在写入前拒绝。各后端注入行为与不保证命中特定轮次的约束见[路由提交](protocol.zh-CN.md#路由提交)。
+- 空闲时按本次 `routeId`、可选 `thinking` 和 `speed` 启动轮次；运行中仅允许完全匹配 `activeRoute` 与 `activeThinking` 的原生注入（不带 `speed`、不改设置），否则在写入前拒绝。各后端注入行为见[路由提交](protocol.zh-CN.md#路由提交)。
 - 停止检查期间拒绝新提交；停止前复核写者与目标，写入前复核尝试身份与停止状态。进入 `send_attempting` 后，停止不代表未送达。`pendingOperations` 仅跟踪回执，不用于调度。
 - 控制操作（`session.compact`、冷写者打开期的 `session.commands` 与 `session.fork`）不排队：手动压缩仅在活跃、空闲且已发布写者上立即执行（冷会话与未发布草稿直接返回 `unavailable` 且不启动写者），单会话最多一个活跃压缩；并发冲突立即返回 `busy`（`session.fork` 沿用 `unavailable` / `fork_changed` 契约，提示重选轮次）。
 
 ### 跨实例交接
 
-逻辑会话永久归属单一实例，`session.submit` 不能改投他处。`internal/daemon/handoff` 与 `internal/daemon/native_handoff.go` 通过只读 `session.handoff` 读取经核验一致的源历史快照，生成受容量限制（默认 `32 KiB`，可配 `handoff.maxBytes`）且自动脱敏的 Markdown 草稿（歧义消息替换为 `[redacted]`），由客户端填入新会话草稿并经用户核对后显式提交。它绝不启动目标写者、不提交 prompt、不修改源会话，详见[交接摘要](protocol.zh-CN.md#交接摘要)。
+逻辑会话永久归属单一实例，`session.submit` 不能改投他处。`internal/daemon/handoff` 与 `internal/daemon/native_handoff.go` 通过只读 `session.handoff` 读取经核验一致的源历史快照，生成受容量限制（默认 `32 KiB`，可配 `handoff.maxBytes`）且自动脱敏的 Markdown 草稿（歧义消息替换为 `[redacted]`），由客户端填入新会话草稿并经用户核对后显式提交。它绝不启动目标写者、不提交 prompt 或修改源会话，见[交接摘要](protocol.zh-CN.md#交接摘要)。
 
 ### 空闲写者回收
 
@@ -124,9 +117,9 @@
 
 ### 传输与安全
 
-- **按需回环监听。** 单监听绑定 `127.0.0.1:0`（路径 `/mcp`），首个写者授权时启动，最后一个授权撤销后立即关闭。
+- **按需回环监听。** 单监听绑定 `127.0.0.1:0`（路径 `/mcp`），首个写者授权时启动，最后一个授权撤销后关闭。
 - **Streamable HTTP MCP。** 基于 `github.com/modelcontextprotocol/go-sdk/mcp`，支持有状态 `2025-06-18`、`2025-11-25` 及无状态 `2026-07-28`。
-- **请求校验与取消。** `Host` 须精确匹配监听地址且禁止 `Origin` 头；每个写者持独立不透明会话 ID 与 32 字节随机 Bearer token（SHA-256 常量时间校验）。连接断开或写者退出/关闭撤销授权时，进行中的工具调用立即取消。
+- **请求校验与取消。** `Host` 须精确匹配监听地址且禁止 `Origin` 头；每个写者持独立不透明会话 ID 与 32 字节随机 Bearer token（SHA-256 常量时间校验）。连接断开或写者退出/关闭撤销授权时，进行中的调用立即取消。
 
 ### 子会话归属
 
@@ -137,7 +130,7 @@
 
 ### 问卷契约与处理泵
 
-共享 `questionnaire.Form` 负责答题、切页、校验与确认；MCP 工具 [`ask_question`](../internal/daemon/mcp/question.go) 经 [`Inbox`](../internal/daemon/backend/questionnaire/questions.go) 打开问卷。原生后端可额外提供选项说明、禁自由输入或允许跳题，这些[问卷快照](protocol.zh-CN.md#5-回答对话框)字段不是 MCP 入参。
+共享 `questionnaire.Form` 处理答题、切页、校验与确认；MCP 工具 [`ask_question`](../internal/daemon/mcp/question.go) 经 [`Inbox`](../internal/daemon/backend/questionnaire/questions.go) 打开问卷。原生后端可额外提供选项说明、禁自由输入或允许跳题，这些[问卷快照](protocol.zh-CN.md#5-回答对话框)字段不是 MCP 入参。
 
 | 维度 | 契约 |
 | --- | --- |
@@ -156,7 +149,7 @@
 
 ## 插件、工具视图与 Worker
 
-受控求值停留在 `mogud`，终端（TUI）与 Web 保持纯声明式渲染；开发与配置见[插件](plugins.zh-CN.md)、[工具视图](tool-views.zh-CN.md)与[通知](notifications.zh-CN.md)。
+受控求值停留在 `mogud`（`internal/daemon/plugin/`、`internal/daemon/toolview/`），终端（TUI）与 Web 保持纯声明式渲染；编写与配置见[插件](plugins.zh-CN.md)、[工具视图](tool-views.zh-CN.md)与[通知](notifications.zh-CN.md)。
 
 - **受限 Lua 宿主。** 插件运行在 `mogud` 的 Lua 5.1（`gopher-lua`）沙箱中，须在 `mogud.json` 显式启用；开放受限标准库，单次操作限时 100ms，配置与状态文件严格 `0600`。插件只产出语义内容块（详情面板/命令面板、侧栏、会话摘要），布局、焦点与键盘导航归客户端。
 - **预编译声明式工具视图。** `internal/daemon/toolview` 在 `onLoad` 一次性编译为静态匹配与投影规则，实时轮次与冷读历史均在 Go 侧求值，渲染期绝不回调 Lua。提供者选择先于条件求值（已启用插件声明同后端和工具时，即使条件未命中也覆盖内置 `@host` 卡片）；客户端始终保留查看原始入参与输出的入口。

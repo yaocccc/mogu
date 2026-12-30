@@ -2,27 +2,13 @@
 
 [Documentation](../README.en.md#documentation) · [Architecture](architecture.md) · [Protocol index](#protocol-index) · [简体中文](protocol.zh-CN.md)
 
-The terminal client (`mogu`, TUI), Web, and third-party clients all use the same public WebSocket JSON RPC v16 protocol to reach `mogud`. The official clients have no special API. You need a WebSocket library, a JSON parser, and [transport encryption](#transport-encryption) for TCP. You don't need Go or this repository's code.
+The terminal client (`mogu`, TUI), Web, and third-party clients all talk to `mogud` over the same public WebSocket JSON RPC v16 protocol, with no private API; you only need a WebSocket library, a JSON parser, and [transport encryption](#transport-encryption) over TCP, without Go or this repository's code.
 
-1. [Connect and authenticate](#connecting). TCP `auth: 3` is independent of the JSON protocol version.
-2. [Check the protocol version](#version-check). Protocol 16 needs no [feature negotiation](#feature-negotiation). Incompatible connections [are rejected](#compatibility).
-3. Follow the [typical flow](#typical-client-flow) to discover, subscribe to, and act on sessions. For a working example, see the [minimal Go client](../examples/minimal-client/main.go).
+1. [Connect and authenticate](#connecting) (TCP `auth: 3` is independent of the JSON protocol version), then [check the version](#version-check) (no [feature negotiation](#feature-negotiation) needed in v16; mismatches are [rejected](#compatibility)).
+2. Follow the [typical flow](#typical-client-flow) to discover, open, and subscribe to sessions; look up methods and events in the [protocol index](#protocol-index) and see [A complete example](#a-complete-example) for a runnable client.
+3. **Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors)**: if a reply is lost, look up the original `operationId` and never resend automatically.
 
-**Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors).** If a submission reply is lost, look up the original `operationId`. Never resend automatically.
-
-Authoritative wire definitions live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go), [view.go](../internal/view/view.go), and [Snapshot.Apply](../internal/proto/apply.go).
-
-| Looking for | Section | Key endpoints / methods / events |
-| --- | --- | --- |
-| Connecting, pairing, Noise encryption | [Connecting](#connecting) · [Transport encryption](#transport-encryption) | `/ws`, `/pair`, `/healthz`, `/web/local` |
-| Framing, ordering, version check | [Messages](#messages) · [Version check](#version-check) | `daemon.info`, `client.enableFeatures` |
-| Discovery, session lists, deletion, worktrees | [1. Discover](#1-discover) · [Listing and reopening](#listing-and-reopening-sessions) · [Renaming, deleting and hiding](#renaming-deleting-and-hiding-sessions) · [Git worktrees](#git-worktrees) | `sessions.live`, `sessions.list`, `sessions.delete`, `projects.list`, `worktrees.list` |
-| Handles, subscribe, patches, paging | [2. Get a session handle](#2-get-a-session-handle) · [3. Subscribe and follow](#3-subscribe-and-follow) | `session.new`, `session.open`, `session.subscribe`, `session.patch`, `session.history`, `session.itemChunk` |
-| Tool views, Codex changes, extensions | [Declarative tool views](#declarative-tool-views) · [Native Codex file changes](#native-codex-file-changes-and-unknown-items) · [Session extension views](#session-extension-views) | `session.toolView` |
-| Routed send, receipts, handoff, actions | [4. Act](#4-act) · [Routed submissions](#routed-submissions) · [Handoff disclosure](#handoff-disclosure) | `session.submit`, `session.handoff`, `operations.get`, `operations.acknowledge`, `session.abort`, `session.compact` |
-| Dialogs/questionnaires, close/idle, fork | [5. Answer dialogs](#5-answer-dialogs) · [6. Leave](#6-leave) · [7. Fork from a turn](#7-fork-from-a-turn) | `session.dialog`, `session.close`, `session.fork`, `session.closed` |
-| Plugins, settings, quotas, host queries, previews | [Other subscriptions and data](#other-subscriptions-and-data) | `plugins.run`, `plugins.act`, `session.summary`, `backend.tools`, `delegates.list`, `usage.settings`, `fs.preview`, `daemon.reload` |
-| Errors, compatibility, client scope, example | [Errors](#errors) · [Compatibility](#compatibility) · [What belongs to the client](#what-belongs-to-the-client) · [A complete example](#a-complete-example) · [Protocol index](#protocol-index) | Complete method / event / error index |
+Authoritative wire definitions and patch logic live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go), [view.go](../internal/view/view.go), and [Snapshot.Apply](../internal/proto/apply.go).
 
 ## Connecting
 
@@ -471,7 +457,7 @@ Pi and Codex can both fork a cold session without a running source writer. Pi re
 
 ## Other subscriptions and data
 
-These features do not require an open session and can be ignored if unused (a script that only sends prompts can skip all of them): [Plugin commands and sidebar cards](#plugin-commands-and-sidebar-cards) · [Command panels](#plugin-command-panels) · [Card actions](#plugin-card-actions) · [Session summaries](#session-summaries) · [Sidebar and footer](#plugin-sidebar-and-footer) · [Plugin settings](#plugin-settings) · [Backend tool settings](#backend-tool-settings) · [Subagent settings](#subagent-settings) · [Plan usage settings](#plan-usage-settings) · [File previews](#assistant-file-previews) · [Reload, quotas, accounts, host queries](#other-features-and-compatibility).
+These capabilities do not require an open session and can be skipped if unused (a script that only sends prompts can omit all of them); look up individual methods in the [protocol index](#protocol-index).
 
 ### Plugin commands and sidebar cards
 
@@ -674,9 +660,7 @@ The protocol is a public contract for third-party clients:
 
 ## A complete example
 
-[minimal-client](../examples/minimal-client/main.go) uses only the Go standard library, a WebSocket library and `github.com/flynn/noise` for the encrypted TCP transport. It checks the protocol version and lists live sessions. Set `MOGU_OPERATION_ID` to look up an existing operation. It never submits a prompt. It escapes control characters in server-provided titles, paths and diagnostics before printing them to the terminal.
-
-Start `bin/mogud` in another terminal. The sample expects an existing device credential obtained via [pairing](#connecting). It does not implement `/pair` itself. Use the credential returned to this client on approval. Neither the PIN nor the private token in `daemon.json` works here. The sample accepts `wss://` or loopback `ws://` only. From the repository root, run the following in Bash.
+[minimal-client](../examples/minimal-client/main.go) uses only the Go standard library, a WebSocket library, and `github.com/flynn/noise` to check the protocol version, list live sessions (or look up an existing receipt when `MOGU_OPERATION_ID` is set, without submitting prompts), and escape control characters in server titles, paths, and diagnostics. It does not implement `/pair` and accepts only `wss://` or loopback `ws://`: start `bin/mogud` in another terminal, obtain an approved device credential via [pairing](#connecting) (neither the PIN nor the private token in `daemon.json` works), and run in Bash from the repository root:
 
 ```bash
 (

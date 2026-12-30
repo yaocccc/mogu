@@ -2,22 +2,12 @@
 
 [文档](../README.md#文档) · [架构](architecture.zh-CN.md) · [测试](testing.zh-CN.md) · [English](backends.md)
 
-只想启用 Pi、Codex 或 Antigravity CLI？看[选择后端](configuration.zh-CN.md#选择后端)。本页说明如何开发和维护 `mogud` 的后端适配器。改动派发、结算或回收前，请先读[会话模型与投递账本](architecture.zh-CN.md#会话模型与投递账本)。
-
-| 你要做什么 | 章节 |
-| --- | --- |
-| 确认后端隔离与中立边界 | [同级后端模型](#同级后端模型) |
-| 实现必填接口并守住投递/清理不变量 | [核心接口](#核心接口) |
-| 按原生协议选配可选接口、存储角色与 `ExecutionPolicy` | [可选能力接口](#可选能力接口) |
-| 注册 `Factory`、配置自动发现与工具开关 | [工厂注册与发现](#工厂注册与发现) |
-| 对照 Pi / Codex / Antigravity CLI 与共享辅助包 | [参考实现（Pi、Codex 与 Antigravity CLI）](#参考实现picodex-与-antigravity-cli) |
-| 按步骤接入新后端并运行契约与边界测试 | [新增后端检查单](#新增后端检查单) · [一致性测试](#一致性测试) |
+只需启用现有后端请看[选择后端](configuration.zh-CN.md#选择后端)。本页说明如何开发和维护 `mogud` 的后端适配器；改动派发、结算或回收前，先读[会话模型与投递账本](architecture.zh-CN.md#会话模型与投递账本)。
 
 ## 同级后端模型
 
 - **同级目录。** 所有生产后端（`pi`、`codex`、`agy` 及未来适配器）都在 `internal/daemon/backend/` 下实现同一中性契约；假驱动（[fake.go](../internal/daemon/driver/drivertest/fake.go)、[fake_rpc.py](../tests/fake_rpc.py)、[fake_codex_app_server.py](../tests/fake_codex_app_server.py)、[fake_agy_acp.py](../tests/fake_agy_acp.py)、[fake_daemon_blank.py](../tests/fake_daemon_blank.py)）仅用于测试，绝不注册到生产。
-- **不按后端名分支。** daemon 核心（`backend/` 外）、终端（TUI）和 Web 只按 `driver.Capabilities`、`Factory.Projection`、`Factory.Storage` 及可选接口判断能力，绝不硬编码后端 kind 或模型提供方名称。
-- **自动边界门禁。** 由 [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go)、[backend_test.go](../internal/archtest/backend_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 强制校验（完整规则见[模块与依赖边界](architecture.zh-CN.md#模块与依赖边界)）。
+- **能力驱动与自动边界门禁。** daemon 核心（`backend/` 外）、终端（TUI）和 Web 只按 `driver.Capabilities`、`Factory.Projection`、`Factory.Storage` 及可选接口判断能力，绝不硬编码后端 kind 或模型提供方名称。该隔离由 [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go)、[backend_test.go](../internal/archtest/backend_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 强制校验（完整规则见[模块与依赖边界](architecture.zh-CN.md#模块与依赖边界)）。
 
 ## 核心接口
 
@@ -36,17 +26,11 @@
 3. **校验设置、禁止静默降级。** 写入提示词前核验模型、提供方、思考档位、速度档位与图片能力（通过后调用 `Input.ConfirmSettings`），不满足则在写入前拒绝并返回 `NotWritten`。Pi 调用原生设置器前先落盘 `-1` 围栏，回读核对后再按确切 `driver.NativeKey` 确认；恢复时复核原生身份与设置漂移，不以客户端偏好为证。
 4. **幂等 `Close()` 与清理围栏。** `Close()` 须可重复调用，中断阻塞调用并关闭 `Events()`。清理失败或无法确认退出时，daemon 保持 `cleanupFenced`（[binding_close.go](../internal/daemon/binding_close.go)），阻止新发送与写者替换。
 5. **归属类型化事件与结构化终态。** 每条 `driver.Event` 须带固定 `Source`（`{Key, Epoch}`）和单调 `Seq`。`driver.TurnEnded` 通过 `Event.Outcome`（`driver.TurnCompleted`、`driver.TurnFailed`、`driver.TurnInterrupted` 或证据不足时的 `driver.NoTurnEvidence`）报告终态；`Event.Text` 仅作展示诊断，缺少证据时账本保持 `accepted` / `terminal_unknown` 不虚构成功。`DisplayUpdate` 仅含投影后的原生归属字段，不透传原始帧、无归属回显、累加 Token 增量或图片本地路径（仅限校验后内联数据）；`Live`/`State` 是展示快照，不是回执。
-6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 的 `execution.Session.Actions(driver.Capabilities)` 将工厂上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；缺任一侧即不启用。各后端运行中原生注入方式与不保证命中特定轮次的说明见[路由提交](protocol.zh-CN.md#路由提交)。
+6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 的 `execution.Session.Actions(driver.Capabilities)` 将工厂上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；缺任一侧即不启用。各后端运行中原生注入方式见[路由提交](protocol.zh-CN.md#路由提交)。
 
 ## 可选能力接口
 
 按职责拆分的小接口由 daemon 或执行控制器按需检查。
-
-### 路由、模型与速度
-
-| 接口 | 方法 | 位置 | 职责 |
-| --- | --- | --- | --- |
-| `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | 复用已有活跃绑定读取实时模型目录，不启新进程。实现后活跃校验仅用 `LiveModels`，失败不静默回退到冷态 `Driver.Models`；未实现时用冷态 `Driver.Models`。 |
 
 ### 执行与生命周期
 
@@ -61,17 +45,18 @@
 | `driver.InitialLeafProvider` / `driver.InitialStateProvider` | `InitialLeaf`, `InitialState` | [execution.go](../internal/daemon/driver/execution.go) | 暴露 `Open` 期间已确认的初始叶节点与不可变展示快照，不做额外 I/O。 |
 | `driver.DraftStore` | `InspectDraft`, `InspectDraftLeaf`, `DiscardEmptyDraft` | [driver.go](../internal/daemon/driver/driver.go) | 校验草稿磁盘身份/叶节点并清理空草稿（Pi）。 |
 
-何时设置 `driver.ExecutionPolicy`（零值不启用任何特殊处理；重复 `HistoryStable` 过滤与重开清旧错由 daemon 内置）：
+何时设置 `driver.ExecutionPolicy`（零值不启用特殊处理；重复 `HistoryStable` 过滤与重开清旧错由 daemon 内置）：
 
 - **无键轮次 / 自发运行：** 原生事件无稳定回执键时设 `UnkeyedTurns: true`。若同写者还可自发启动轮次，同时设 `SpontaneousRuns: true` 并实现 `driver.TurnWatermarker`（参考 Pi）：`Receipt.TurnID` 留空，收到原生起始帧时在 `TurnStarted.Event.AfterPrompt` 记下最近一条可能触发该轮的主提示操作 ID（仅排除写入前已见运行，不证明受理），空闲采样前发布各起止边 `Seq` 供 actor 结算；竞争轮次只撤销结果判断，不撤销受理回执，展示 ID 不证明归属。
 - **迟到回执：** 被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex）时，设 `LateTurnReceipt: true`。
 - **流结束与清理：** `EOF` 选 `driver.RetainOnEOF`（默认：标失败并留槽）、`driver.ReleaseOnEOF`（Codex：标失败且未关闭时释放）或 `driver.FencedReleaseOnEOF`（Pi、Antigravity CLI：将 `driver.BindingExited` 并入 EOF 并在清理期加围栏）；清理失败需保围栏时配 `FenceCleanupFailure: true`。
 - **无人观察回收：** 仅在原生写者确有对应语义时启用 `RetireUnwatched`。
 
-### 历史、标题与对账
+### 历史、目录与对账
 
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
+| `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | 复用已有活跃绑定读取实时模型目录，不启新进程；实现后活跃校验仅用 `LiveModels` 且失败不回退到冷态 `Driver.Models`，未实现时用冷态 `Driver.Models`。 |
 | `driver.LiveHistoryReader` | `ReadLiveHistory` | [driver.go](../internal/daemon/driver/driver.go) | 从已有活跃绑定直接读历史。 |
 | `driver.TitleReader` / `driver.CachedTitleReader` | `ReadTitles`, `CachedTitle` | [titles.go](../internal/daemon/driver/titles.go) | 列表页只读展示标题（不落入逻辑会话索引）。 |
 | `driver.TurnEvidenceReader` | `ReadTurnEvidence` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 冷读持久化轮次回执，不启写者（`driver.ReceiptEvidence`，Codex）。 |
@@ -109,14 +94,9 @@
 
 - **关键文件名约定：** 每个链接后端**必须**在 `internal/daemon/backend/<kind>.go` 的 `init()` 中调用 `register(Factory{...})`。[factory_test.go](../internal/daemon/backend/factory_test.go)、[backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 直接扫描 `internal/daemon/backend/*.go`（排除 `factory.go`、`index.go`、`*_test.go`）自动发现全部 kind。
 - **工厂契约（[factory.go](../internal/daemon/backend/factory.go)）：** 声明 `Kind`、`Name`、`Implicit`、`Detect`、`Capabilities`、`Projection`、`Index`、`Tools`、`CustomNames`、`ToolHook`、`Check` 及包内 `args`/`configure`/`storage`。`configure` 接收 `backend.Options` 返回 `backend.Result`，只做本地路径校验与内存构造，不探测远端、不启写者。`backend.IndexFormat()`（[index.go](../internal/daemon/backend/index.go)）汇总所有 `Factory.Index`（[index.go](../internal/daemon/driver/index.go) 的 `driver.IndexPolicy`：`LocatorPolicy`、`NativeMutation`、`MissingDeletion`、`IdleEvidence`）生成 `driver.IndexFormat`。
-- **投影标志（`Factory.Projection`）：** 离线时描述历史与事件形态，绝不授权打开、写入或结算：
-  - `RecordedContext`：对照完整原生分支核验上下文用量（Pi）。
-  - `EventualHistory`：冷读元数据可滞后于写者稳定游标（Codex、Antigravity CLI）。
-  - `LiveContext`：上下文用量仅来自活跃 Token 观测（Codex、Antigravity CLI）。
-  - `TurnProgress`：按带键事件而非原生帧推导运行进度（Codex、Antigravity CLI）。
-  - `FirstCallKnown`：仅在受理一轮即能确认首次模型调用时设置（Codex），不把工具或用量更新计为调用。
-- **自动发现与覆盖（[backends.go](../internal/daemon/backends.go)）：** [mogud.json](configuration.zh-CN.md#mogudjson) 省略 `backends` 时启用唯一 `Implicit: true` 的工厂（`pi`），并在 `--auto-backends` 为真（默认）时加入 `Detect()` 返回 `true` 且配置正常、`Health == driver.Ready`、规范化 `Root` 不冲突的可选工厂；显式配置 `backends`（含 `[]`）即完全关闭自动发现。`--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR`、`--backend-arg ID=VALUE` 只覆盖已启用实例，不参与发现。`Factory.Check` 供 `mogud doctor` 只读自检。隐式启用与自动发现都不指定草稿模型，客户端按目录顺序选可用回退模型。
-- **按实例工具开关（[backend_tools.go](../internal/daemon/backend_tools.go)）：** `Factory.Tools` 驱动 `backend.tools` 与 `backend.setToolDisabled`，按 `(instanceId, kind)` 持久化到 `backend-tools.json`。开启 `Factory.CustomNames` 后 `Tools` 仅作建议，接受任意合法名。可选 `Factory.ToolHook` 管理原生 Hook（每次读设置仅检查共享文件一次；未就绪时可编辑项放 `pending`、顶层保持只读；启动写者前再核验，仅就绪时传禁用列表；仅显式确认的 `backend.setToolHook` 可改写原生文件，路径/模板/备份/冲突校验归适配器）。打开写者前快照写入 `OpenRequest.DisabledTools`。
+- **投影标志（`Factory.Projection`）：** 离线时描述历史与事件形态，绝不授权打开、写入或结算：`RecordedContext` 对照完整原生分支核验上下文用量；`EventualHistory` 表示冷读元数据可滞后于写者稳定游标；`LiveContext` 表示上下文用量仅来自活跃 Token 观测；`TurnProgress` 按带键事件而非原生帧推导运行进度；`FirstCallKnown` 仅在受理一轮即能确认首次模型调用时设置（不把工具或用量更新计为调用）。
+- **自动发现与覆盖（[backends.go](../internal/daemon/backends.go)）：** [mogud.json](configuration.zh-CN.md#mogudjson) 省略 `backends` 时启用唯一 `Implicit: true` 的工厂（`pi`），并在 `--auto-backends` 为真（默认）时加入 `Detect()` 返回 `true` 且配置正常、`Health == driver.Ready`、规范化 `Root` 不冲突的可选工厂；显式配置 `backends`（含 `[]`）即关闭自动发现。`--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR`、`--backend-arg ID=VALUE` 只覆盖已启用实例，不参与发现。`Factory.Check` 供 `mogud doctor` 只读自检。隐式启用与自动发现都不指定草稿模型，客户端按目录顺序选可用回退模型。
+- **按实例工具开关（[backend_tools.go](../internal/daemon/backend_tools.go)）：** `Factory.Tools` 驱动 `backend.tools` 与 `backend.setToolDisabled`，按 `(instanceId, kind)` 持久化到 `backend-tools.json`；开启 `Factory.CustomNames` 后 `Tools` 仅作建议，接受任意合法名。可选 `Factory.ToolHook` 管理原生 Hook（每次读设置仅检查共享文件一次；未就绪时可编辑项放 `pending`、顶层保持只读；启动写者前再核验，仅就绪时传禁用列表；仅显式确认的 `backend.setToolHook` 可改写原生文件，路径/模板/备份/冲突校验归适配器）。打开写者前快照写入 `OpenRequest.DisabledTools`。
 
 ## 参考实现（Pi、Codex 与 Antigravity CLI）
 
@@ -128,11 +108,11 @@
 | 工具开关与审批 | `CustomNames: true`；白名单 `StartupArgs` 合并 `--exclude-tools` / `-xt` 与 `OpenRequest.DisabledTools`（[args.go](../internal/daemon/backend/pi/args.go)） | 5 个原生开关（`shell_tool`、`request_user_input`、`update_plan`、`view_image`、`web_search`，[capabilities.go](../internal/daemon/backend/codex/capabilities.go)）；内置 `@host` 协作卡片（[card-collab.json](../internal/daemon/backend/tooldefs/codex/card-collab.json)） | `CustomNames: true`；[可选工具 Hook](configuration.zh-CN.md#antigravity-cli-工具开关) 通过 `MOGU_AGY_DISABLED_TOOLS` 传精确名；白名单 `StartupArgs`（`--disable-telemetry`、`--sandbox`，[args.go](../internal/daemon/backend/agy/args.go)）；仅放行一次性审批（`allow_once`/`reject_once`，验 `sessionId` 与过滤前 `optionId` 唯一性，仅活跃轮次单一 `allow_once` + `toolCallId` 置 `CanApproveOnce: true`，经 `DirectoryTrustScope` 接入分级与会话信任） |
 | 问卷（`ask_question`） | 临时 `--extension` + `0600` `connection.json` 接回环 MCP，退出删临时目录（[mcp.go](../internal/daemon/backend/pi/mcp.go)） | 原生 `item/tool/requestUserInput`（[questions.go](../internal/daemon/backend/codex/questions.go)）+ 临时 `"mogu_<rand>"` stdio MCP 配置与审批围栏（[mcp.go](../internal/daemon/backend/codex/mcp.go)）；细节见[各后端问卷接入方式](architecture.zh-CN.md#各后端问卷接入方式) | 原生 ACP `elicitation/create`（`mode: "form"`，固定 `mcpServers: []`，绝不调 `OpenRequest.IssueMCP`，[elicitation.go](../internal/daemon/backend/agy/elicitation.go)） |
 
-实现要点与可复用经验：
+实现要点与边界经验：
 
-- **按写者隔离后代收割。** Linux 上 Pi 为每写者分配独立 subreaper（不把 `mogud` 设为 subreaper）；Codex 与 Antigravity CLI 用 `procutil` 的 `waitid(WNOWAIT)` 观测组长退出（不被继承 stdout 的后台进程阻塞），回收组长前向进程组发 `SIGKILL`（无法覆盖已脱离该组的后代）。短命命令用 `procutil.RunGroup`；`WaitDelay` 只限管道排空时间，不限后代寿命。
-- **凭据不进 argv、环境变量或持久配置。** Pi 用临时 `0600` `connection.json`；Codex 仅经私有 stdio `thread/start`/`thread/resume` 下发 Bearer token，在 MCP 审批框保持 `CanApproveOnce: false` 且回复省略 `_meta`；Antigravity CLI 走原生 ACP 问卷不注入 MCP 凭据；信任设置绝不代答任何后端普通问卷。
-- **滞后回读不重试 `Send`。** `Projection{EventualHistory: true}` 下用 `driver.AwaitReadback`（[readback.go](../internal/daemon/driver/readback.go)）只读重试，绝不重放写请求。
+- **后代进程收割边界。** 不要把 `mogud` 本身设为 subreaper（Pi 在 Linux 上按写者隔离）。经 `procutil` 用 `waitid(WNOWAIT)` 可避免被继承 stdout 的后台进程阻塞，但在回收组长前发送进程组 `SIGKILL` 无法覆盖已脱离该组的后代。短命命令用 `procutil.RunGroup`；`WaitDelay` 只限管道排空时间，不限后代寿命。
+- **凭据与审批隔离。** MCP 凭据绝不放进 argv、环境变量或持久配置（Pi 用临时 `0600` `connection.json`，Codex 仅经私有 stdio `thread/start`/`thread/resume` 下发）；Codex MCP 审批框须保持 `CanApproveOnce: false` 且回复省略 `_meta`；信任设置绝不代答任何后端普通问卷（详见[各后端问卷接入方式](architecture.zh-CN.md#各后端问卷接入方式)）。
+- **滞后回读不重试 `Send`。** `Projection{EventualHistory: true}` 下用 `driver.AwaitReadback`（[readback.go](../internal/daemon/driver/readback.go)）做只读重试，绝不重放写请求。
 - **Antigravity CLI 用量与冷标题边界。** 1.6.4 的 `usage_update._meta.antigravity.turnUsage` 与 `session/prompt` 的 `result.usage` 上报同一请求累计用量：仅采纳 `cachedWriteTokens` 为零或缺失且满足 `totalTokens = inputTokens + cachedReadTokens + outputTokens` 的快照，不把 `thoughtTokens` 重复计入输出，`used`/`size` 仅用于上下文；二次发送无法原子核对目标轮次。冷标题在启动列表仅查内存缓存，未命中时后台只读核对身份与工作目录，按原生标题 -> 前 32 步首条用户输入（载荷 ≤ 64 KiB）-> 原生预览的顺序回退；身份未核实或元数据字段超 1 MiB 返回空，完成后发 `sessions.changed` 刷新，不启写者、不落索引。
 
 ### 共享适配辅助包
@@ -154,7 +134,7 @@
 
 ## 一致性测试
 
-- **适配器契约套件：** [contract.go](../internal/daemon/driver/drivertest/contract.go) 中的 `drivertest.RunContract(t, fixture)` 对适配器运行五组中性场景（参考 [codex/contract_test.go](../internal/daemon/backend/codex/contract_test.go)、[agy/contract_test.go](../internal/daemon/backend/agy/contract_test.go)、[pi/driver_test.go](../internal/daemon/backend/pi/driver_test.go)）：
+- **适配器契约套件：** [contract.go](../internal/daemon/driver/drivertest/contract.go) 中的 `drivertest.RunContract(t, fixture)` 运行五组中性场景（参考 [codex/contract_test.go](../internal/daemon/backend/codex/contract_test.go)、[agy/contract_test.go](../internal/daemon/backend/agy/contract_test.go)、[pi/driver_test.go](../internal/daemon/backend/pi/driver_test.go)）：
   - `cold-open-send-stop`：校验 `Driver.Namespace` 与键一致；冷读 `ReadHistory` 返回种子叶节点、`Through`、`Fingerprint`；`Resume` 打开保持 `{Key, Epoch}` 并先发 `IdentityReady`；可选 `driver.IdleChecker` / `driver.LiveHistoryReader` / `driver.LiveCatalog` 发送前有效；`Send` / `driver.WriteBarrier.SendWritten` / `driver.RequestRunner.StartRequest`（关 `written`）返 `Accepted` 及合法 `Disposition` 或终态 `Outcome`（`Started` 下有键后端须返非空 `TurnID`，无键后端须实现 `driver.IdleChecker`）；`Stop` 成功，`Close()` 返回前关闭 `Events()`（归属正确、`Seq` 严格单调、`TurnEnded.Outcome` 合法）且幂等。
   - `create-close`：新建 `Open` 在 `Namespace` 分配非空 `Key.ID` 并先发 `IdentityReady`；`Close()` 幂等且关闭 `Events()`；关闭后发送返错且为 `NotWritten` / `RequestNotWritten`（同时关 `written`），`Stop` 及可选 `ConfirmIdle` / `ReadLiveHistory` / `LiveModels` 均拒绝。
   - `missing-cold-session`：合法但不存在的键冷读 `ReadHistory` 返回 `driver.ErrNotFound`。

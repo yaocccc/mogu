@@ -2,27 +2,13 @@
 
 [文档](../README.md#文档) · [架构](architecture.zh-CN.md) · [协议索引](#协议索引) · [English](protocol.md)
 
-终端（TUI，`mogu`）、Web 和第三方客户端通过同一套公开 WebSocket JSON RPC v16 协议访问 `mogud`。官方客户端没有专用 API。你需要 WebSocket 库、JSON 解析器，以及走 TCP 时的[传输加密](#传输加密)，不需要 Go 或本仓库代码。
+终端（TUI，`mogu`）、Web 与第三方客户端共用同一套公开 WebSocket JSON RPC v16 协议连接后台服务（`mogud`），没有私有通道；只需 WebSocket 库、JSON 解析器及（走 TCP 时）[传输加密](#传输加密)，不依赖 Go 或本仓库代码。
 
-1. [连接并认证](#连接)。TCP 的 `auth: 3` 与 JSON 协议版本相互独立。
-2. [检查协议版本](#版本检查)。协议 16 无需[能力协商](#能力协商)，不兼容时[拒绝连接](#兼容性)。
-3. 按[典型流程](#客户端的典型流程)发现、订阅和操作会话。也可以先读[最小 Go 客户端](../examples/minimal-client/main.go)。
+1. [连接并认证](#连接)（TCP `auth: 3` 与 JSON 协议版本独立），随后[检查版本](#版本检查)（协议 16 无需[能力协商](#能力协商)，不兼容直接[拒绝](#兼容性)）。
+2. 按[典型流程](#客户端的典型流程)发现、打开并订阅会话；查具体方法与事件直接看[协议索引](#协议索引)，参考实现见[完整示例](#完整示例)。
+3. **写操作前先读[路由提交](#路由提交)与[错误](#错误)**：提交应答丢失时用原 `operationId` 查回执，禁止自动重发。
 
-**写操作前先读[路由提交](#路由提交)和[错误处理](#错误)。** 如果提交应答丢失，用原 `operationId` 查回执，禁止自动重发。
-
-线上定义以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go)、[view.go](../internal/view/view.go) 及补丁算法 [Snapshot.Apply](../internal/proto/apply.go) 为准。
-
-| 按任务查找 | 章节 | 关键端点 / 方法 / 事件 |
-| --- | --- | --- |
-| 连接、设备配对与 Noise 加密 | [连接](#连接) · [传输加密](#传输加密) | `/ws`、`/pair`、`/healthz`、`/web/local` |
-| 帧格式、顺序与版本检查 | [消息](#消息) · [版本检查](#版本检查) | `daemon.info`、`client.enableFeatures` |
-| 发现、会话列表、删除与工作树 | [1. 发现](#1-发现) · [列表与重开](#列表与重开) · [改名、删除与隐藏](#改名删除与隐藏) · [Git 工作树](#git-工作树) | `sessions.live`、`sessions.list`、`sessions.delete`、`projects.list`、`worktrees.list` |
-| 打开句柄、订阅快照、补丁与分页 | [2. 获取会话句柄](#2-获取会话句柄) · [3. 订阅并跟随](#3-订阅并跟随) | `session.new`、`session.open`、`session.subscribe`、`session.patch`、`session.history`、`session.itemChunk` |
-| 工具视图、Codex 变更与扩展视图 | [声明式工具视图](#声明式工具视图) · [原生 Codex 文件变更与未知条目](#原生-codex-文件变更与未知条目) · [会话扩展视图](#会话扩展视图) | `session.toolView` |
-| 路由提交、回执恢复、交接与控制 | [4. 操作](#4-操作) · [路由提交](#路由提交) · [交接摘要](#交接摘要) | `session.submit`、`session.handoff`、`operations.get`、`operations.acknowledge`、`session.abort`、`session.compact` |
-| 对话框问卷、关闭回收与分叉 | [5. 回答对话框](#5-回答对话框) · [6. 离开](#6-离开) · [7. 从某一轮分叉](#7-从某一轮分叉) | `session.dialog`、`session.close`、`session.fork`、`session.closed` |
-| 插件、设置、额度、主机查询与预览 | [其他订阅与数据](#其他订阅与数据) | `plugins.run`、`plugins.act`、`session.summary`、`backend.tools`、`delegates.list`、`usage.settings`、`fs.preview`、`daemon.reload` |
-| 错误码、兼容性、边界与示例 | [错误](#错误) · [兼容性](#兼容性) · [客户端负责什么](#客户端负责什么) · [完整示例](#完整示例) · [协议索引](#协议索引) | 全量方法 / 事件 / 错误码索引 |
+线上类型与补丁算法以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go)、[view.go](../internal/view/view.go) 及 [Snapshot.Apply](../internal/proto/apply.go) 为准。
 
 ## 连接
 
@@ -471,7 +457,7 @@ Pi 和 Codex 都支持冷分叉，不要求源会话已有运行中的写者。P
 
 ## 其他订阅与数据
 
-以下功能不要求先打开会话，按需实现即可（仅发消息的脚本可全部跳过）：[插件命令与侧栏卡片](#插件命令与侧栏卡片) · [命令面板](#插件命令面板) · [卡片操作](#插件卡片操作) · [会话摘要](#会话摘要) · [侧栏与底栏](#插件侧栏与底栏) · [插件设置](#插件设置) · [后端工具设置](#后端工具设置) · [子会话设置](#子会话设置) · [套餐额度设置](#套餐额度设置) · [文件预览](#助手回复中的文件预览) · [重载、额度、账号与主机查询](#其他功能与兼容性)。
+以下能力不依赖已打开会话，客户端按需实现即可（仅发送消息的脚本可全部跳过）；按方法名查找见[协议索引](#协议索引)。
 
 ### 插件命令与侧栏卡片
 
@@ -674,9 +660,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 完整示例
 
-[最小客户端](../examples/minimal-client/main.go)只用 Go 标准库、一个 WebSocket 库和用于加密 TCP 传输的 `github.com/flynn/noise`。它检查协议版本并列出活动会话。设置 `MOGU_OPERATION_ID` 还可查询已有回执。示例不会发送消息。输出到终端前，示例会转义服务端返回的标题、路径和错误信息中的控制字符。
-
-另开终端启动 `bin/mogud`。示例本身不实现 `/pair`，需先按[配对流程](#连接)取得批准后返回给该客户端的设备凭据。PIN 和 `daemon.json` 中的私有 token 均不能用于这里的连接。示例仅接受 `wss://` 或回环地址上的 `ws://`。在仓库根目录用 Bash 执行以下命令。
+[最小客户端](../examples/minimal-client/main.go)仅依赖 Go 标准库、WebSocket 库与 `github.com/flynn/noise`，用于检查版本、列出活动会话（设 `MOGU_OPERATION_ID` 时查询已有回执，不提交输入），并在输出前转义标题、路径与错误中的控制字符。示例不实现 `/pair`，仅接受 `wss://` 或回环 `ws://`；另开终端启动 `bin/mogud` 并按[配对流程](#连接)取得设备凭据（PIN 与 `daemon.json` 私有 token 无效），再在仓库根目录用 Bash 运行：
 
 ```bash
 (

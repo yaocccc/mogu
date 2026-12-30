@@ -2,19 +2,11 @@
 
 [Documentation](../README.en.md#documentation) · [Backends](backends.md) · [Protocol](protocol.md) · [简体中文](architecture.zh-CN.md)
 
-The service (`mogud`) manages backend processes, sessions, and delivery. The terminal and Web clients use the [public protocol](protocol.md) to act on sessions and maintain their own interface state. Use this table to find the constraints and code for your change.
-
-| Looking for | Section | Code entry points |
-| --- | --- | --- |
-| Process topology, transports, and client boundaries | [System topology](#system-topology) | `cmd/mogud/`, `cmd/mogu/`, `web/` |
-| Package dependency direction, single-home deps, backend isolation | [Module boundaries](#module-boundaries) | `internal/archtest/`, [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts) |
-| Session lifecycles, catalog, delivery ledger, handoff, idle release | [Session model and delivery ledger](#session-model-and-delivery-ledger) | `internal/daemon/` (`catalog/`, `execution/`, `handoff/`) |
-| Local MCP, subagent ownership, per-backend questionnaires | [Local MCP server (ask_question)](#local-mcp-server-ask_question) | `internal/daemon/mcp/`, `internal/daemon/backend/questionnaire/` |
-| Lua plugin host, declarative tool views, Worker split | [Plugins, tool views, and Worker](#plugins-tool-views-and-worker) | `internal/daemon/plugin/`, `internal/daemon/toolview/` |
+The background service (`mogud`) owns native backend processes, the session index, and the delivery ledger; the terminal client (`mogu`, TUI), Web (`web/`), and third-party clients interact solely over the [public protocol](protocol.md) and maintain their own UI state.
 
 ## System topology
 
-Each state directory runs a single `mogud` daemon started explicitly by an operator or systemd and guarded by `daemon.lock`; clients never spawn or manage the daemon.
+Each state directory runs a single `mogud` daemon (`cmd/mogud/`) started by an operator or systemd and guarded by `daemon.lock`; clients (`cmd/mogu/`, `web/`) never spawn or manage the daemon, read host files directly, or use private channels.
 
 ```text
 +--------------------+   +--------------------+   +--------------------+
@@ -40,9 +32,8 @@ Each state directory runs a single `mogud` daemon started explicitly by an opera
         +---------------+         +-------------------------------+
 ```
 
-- **Protocol-only clients.** The terminal client (`mogu`, TUI), Web (`web/`), and third-party clients talk to `mogud` exclusively over the public WebSocket JSON RPC v16 protocol (`internal/proto`). Clients never read daemon host files, spawn backends, or use private channels.
-- **Host security and process hygiene.** State directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`; credentials and auth hashes never enter logs or errors. On Linux, each Pi writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
-- **Peer backends.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are equal peers under `internal/daemon/backend`; Fake backends are test-only. Daemon core and clients branch on declared capabilities, never on backend or model-provider identity.
+- **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`; credentials and auth hashes never enter logs or errors. On Linux, each Pi writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
+- **Peer backends and capabilities.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are equal peers under `internal/daemon/backend`; Fake backends are test-only. Daemon core and clients branch on declared capabilities, never on backend or model-provider identity.
 
 ### Transports and state ownership
 
@@ -58,7 +49,7 @@ Each state directory runs a single `mogud` daemon started explicitly by an opera
 
 ## Module boundaries
 
-Dependency direction and backend neutrality are enforced automatically by `internal/archtest/` ([`deps_test.go`](../internal/archtest/deps_test.go), [`backend_test.go`](../internal/archtest/backend_test.go), [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go)) and [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts): checking full-module `go list -deps` transitive closures, Go source ASTs (including untracked files and non-matching build tags), and all uncompiled production Web assets and TS/JS ASTs. Update `internal/archtest` whenever adding a package.
+Dependency direction and backend neutrality are enforced by `internal/archtest/` ([`deps_test.go`](../internal/archtest/deps_test.go) walks full-module `go list -deps` transitive closures; [`backend_test.go`](../internal/archtest/backend_test.go) and [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go) parse Go source ASTs including untracked files and non-matching build tags) and [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts) (all uncompiled production Web assets and TS/JS ASTs). Update `internal/archtest` whenever adding a package.
 
 | Layer / rule | Enforced contract |
 | --- | --- |
@@ -75,6 +66,8 @@ Dependency direction and backend neutrality are enforced automatically by `inter
 - Three invariants never break: reading native Pi, Codex, and Antigravity CLI histories; preserving the delivery ledger; taking a consistent atomic backup before any destructive catalog rebuild.
 
 ## Session model and delivery ledger
+
+Core implementation lives under `internal/daemon/` in `catalog/`, `execution/`, and `handoff/`.
 
 ### Lifecycles: logical session, handle, and writer
 
@@ -103,13 +96,13 @@ A timeout or writer crash never proves user input was not delivered:
 
 `session.submit` is the sole send entry point; the daemon keeps no waiting queue, and `session.abort` never stages input for later:
 
-- Idle sessions start a turn with the requested `routeId`, optional `thinking`, and optional `speed`; active runs allow only native injection matching `activeRoute` and `activeThinking` (no `speed`, no settings change), rejecting mismatches before writing. See [Routed submissions](protocol.md#routed-submissions) for per-backend steering behavior and why targeting a specific turn is not generally guaranteed.
+- Idle sessions start a turn with the requested `routeId`, optional `thinking`, and optional `speed`; active runs allow only native injection matching `activeRoute` and `activeThinking` (no `speed`, no settings change), rejecting mismatches before writing. See [Routed submissions](protocol.md#routed-submissions) for per-backend steering behavior.
 - New submissions are blocked during stop checks; the daemon rechecks writer and target before stopping, and attempt identity and stop state before writing. After `send_attempting`, a stop never proves non-delivery. `pendingOperations` tracks receipts only, never scheduling.
 - Control operations (`session.compact`, cold `session.commands` opening, `session.fork`) do not queue: manual compaction runs immediately only on a live, idle, published writer (cold sessions and unpublished drafts fail with `unavailable` without starting a writer), at most one compaction may be active per session, and conflicting concurrent requests fail immediately with `busy` (except `session.fork`, which keeps `unavailable` / `fork_changed` so callers re-select the turn).
 
 ### Cross-instance handoff
 
-A logical session permanently belongs to one instance; `session.submit` cannot redirect it. `internal/daemon/handoff` and `internal/daemon/native_handoff.go` use read-only `session.handoff` to read a verified, consistent source snapshot and produce a bounded (default `32 KiB`, configurable via `handoff.maxBytes`), redacted Markdown draft (replacing ambiguous messages with `[redacted]`) for the client's New session composer and explicit user submission. It never starts a target writer, sends a prompt, or mutates the source session. See [Handoff disclosure](protocol.md#handoff-disclosure).
+A logical session permanently belongs to one instance; `session.submit` cannot redirect it. `internal/daemon/handoff` and `internal/daemon/native_handoff.go` use read-only `session.handoff` to read a verified, consistent source snapshot and produce a bounded (default `32 KiB`, configurable via `handoff.maxBytes`), redacted Markdown draft (replacing ambiguous messages with `[redacted]`) for the client's New session composer and explicit user submission. It never starts a target writer, sends a prompt, or mutates the source session; see [Handoff disclosure](protocol.md#handoff-disclosure).
 
 ### Idle writer release
 
@@ -156,7 +149,7 @@ Shared `questionnaire.Form` handles answering, navigation, validation, and confi
 
 ## Plugins, tool views, and Worker
 
-Bounded evaluation stays in `mogud` while TUI and Web remain purely declarative. For authoring and setup, see [Plugins](plugins.md), [Tool views](tool-views.md), and [Notifications](notifications.md).
+Bounded evaluation stays in `mogud` (`internal/daemon/plugin/`, `internal/daemon/toolview/`) while TUI and Web remain purely declarative. For authoring and setup, see [Plugins](plugins.md), [Tool views](tool-views.md), and [Notifications](notifications.md).
 
 - **Sandboxed Lua host.** Plugins run in `mogud`'s Lua 5.1 (`gopher-lua`) sandbox with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation budget, and `0600` config/state files. Plugins emit semantic blocks (Inspector/command pages, sidebar cards, summaries); clients own layout, focus, and keyboard navigation.
 - **Compiled declarative tool views.** `internal/daemon/toolview` compiles declarations once during `onLoad` into static match/projection rules and evaluates both live turns and cold history purely in Go, never calling Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides built-in `@host` cards even if its condition misses), and clients always keep raw argument/output inspection.

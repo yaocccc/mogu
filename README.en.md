@@ -3,99 +3,69 @@
 [![CI](https://github.com/yaocccc/mogu/actions/workflows/ci.yml/badge.svg)](https://github.com/yaocccc/mogu/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[Quick start](#build-and-run) · [User guide](docs/guide.md) · [Configuration](docs/configuration.md) · [Web and mobile](web/README.md#use) · [All docs](#documentation) · [简体中文](README.md)
+[Quick start](#build-and-run) · [Documentation](#documentation) · [简体中文](README.md)
 
-Mogu lets you continue the same coding session in a terminal, a browser, or on your phone. For example, ask Codex to run tests on your computer, close the terminal, then check the results and answer questions on your phone.
-
-The background service **`mogud`** runs [Pi](https://pi.dev/), Codex, or Antigravity CLI on your machine. As long as the host and service stay up, quitting the terminal client **`mogu`** or closing the page won't stop your task.
+Ask Codex to run tests on your computer, close the terminal, then check the results and answer questions on your phone. Mogu's background service `mogud` runs [Pi](https://pi.dev/), Codex, or Antigravity CLI on your machine. Keep it running to continue the same session in a terminal or browser.
 
 <a id="demo"></a>
 
-[![One session in a terminal, desktop browser, and mobile browser](docs/media/mogu-poster.webp)](https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b)
+[![One session in the terminal, browser, and phone](docs/media/mogu-poster.webp)](https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b)
 
-[Watch the 15-second demo](docs/media/mogu.mp4) (English, simulated session)
+[15-second demo](docs/media/mogu.mp4) (English, simulated session)
+
+<a id="requirements"></a>
 
 ## Build and run
 
-Tested on Linux only. With Git, Go 1.26+, Bash, and Make installed, get the source:
+Tested on Linux only. Install Git, Go 1.26+, Bash, and Make, then run:
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
 cd mogu
 ```
 
-**Just looking?** Run [`make dev`](CONTRIBUTING.md#build-and-try-without-an-account), send `hello`, and exit with `/quit`. This uses a simulated backend, needs no model account, and removes temporary data on exit. The demo also requires Python 3.9+ and Linux with pidfd support.
-
-### 1. Install
-
-For daily use, build with the Web client included. This also requires [Node.js and npm](docs/testing.md#web-tests-and-e2e):
-
-```sh
-make build
-```
+- **Try it without an account:** Run [`make dev`](CONTRIBUTING.md#build-and-try-without-an-account), send `hello`, and exit with `/quit`. The simulation also needs Python 3.9+ and Linux with pidfd support.
+- **For daily use:** Install [Node.js and npm](docs/testing.md#web-tests-and-e2e). Run `make build` to get `bin/mogud` with the Web client and `bin/mogu` for the terminal.
 
 <details>
-<summary>Terminal only? Install with Go without cloning the repository or installing Node.js.</summary>
+<summary>Terminal only: install with Go, no clone or Node.js needed</summary>
 
 ```sh
 go install github.com/yaocccc/mogu/cmd/mogud@latest
 go install github.com/yaocccc/mogu/cmd/mogu@latest
 ```
 
-Put `$GOBIN` (or `$(go env GOPATH)/bin` if unset) on your `PATH`. Omit `bin/` below. To pin a release, replace `@latest` in both commands with the same version tag.
+Add `$GOBIN` (default `$(go env GOPATH)/bin`) to `PATH` and omit `bin/` below. Use the same version for both programs.
 
 </details>
 
-### 2. Start the service
+**Terminal 1: Start the service.** Sign in to one tool and check that `pi`, `codex`, or `agy` can reply on its own. On first use, run `bin/mogud init`, choose the tool, and confirm with `y`. Already configured? [Check the backend list](docs/configuration.md#choosing-backends) instead. Omitting it enables Pi by default.
 
-Install and sign in to **one** coding tool on this machine. Check that `pi`, `codex`, or `agy` can answer a prompt on its own. Mogu doesn't sign in for you.
+<a id="security-and-data"></a>
 
-In terminal 1, run the following, select the tools you installed, and confirm with `y`. Already have `mogud.json`? Skip initialization and [check `backends`](docs/configuration.md#choosing-backends). **List your backends explicitly if you only use Codex or Antigravity CLI.** Omitting the list enables Pi by default.
-
-```sh
-bin/mogud init
-```
-
-**On a shared host:** By default, anyone who can reach the loopback port, including other local users and people using port forwarding, can control the embedded Web client without pairing. You can [require pairing first](docs/configuration.md#pairing-and-remote-access).
-
-Check the configuration and start the service. Leave this terminal open after it prints the listening addresses:
+On a shared host, [require Web pairing](docs/configuration.md#pairing-and-remote-access) first. By default, other local users and people reaching the loopback port through forwarding can also act with the service account's permissions.
 
 ```sh
 bin/mogud doctor && bin/mogud
 ```
 
-### 3. Send a first message
-
-In terminal 2, switch to the same repository directory, check the connection, and open the terminal interface:
+**Terminal 2: Open a session.** Leave terminal 1 running. From the same repository directory, run:
 
 ```sh
 bin/mogu --check && bin/mogu
 ```
 
-Alternatively, open the Web address printed in terminal 1, usually `http://127.0.0.1:8765/`.
-
-1. Open a draft with `/new` and check [which host owns the chat](docs/guide.md#starting-and-connecting). Use `/project` to choose a working directory, or skip this for a test chat.
-2. Choose a model with `/model` and send “Just say hello without using tools.” The first send creates the session. Real requests may incur charges.
-3. After the reply, quit the terminal interface with `/quit`. Reopen it and use `/resume` to find the session. To stop the service, press `Ctrl+C` in terminal 1.
-
-No reply? `doctor` checks local configuration only; `--check` checks connectivity and protocol compatibility only. [Troubleshoot by symptom](docs/configuration.md#troubleshooting).
+Or open the printed Web address. Check the chat host, choose a model with `/model`, and send “Just say hello without using tools” (charges may apply). Exit the terminal client with `/quit`, then reopen it and use `/resume` to find the session. To stop the service, press `Ctrl+C` in terminal 1. [No reply?](docs/configuration.md#troubleshooting)
 
 ## Documentation
 
-| I want to… | Start here |
-| --- | --- |
-| Use Mogu day to day | [User guide](docs/guide.md) · [Find a session](docs/guide.md#sidebar) · [Shortcuts](docs/guide.md#key-bindings) · [Commands](docs/guide.md#slash-commands) |
-| Change settings | [Configuration](docs/configuration.md) · [Choose backends](docs/configuration.md#choosing-backends) · [Appearance and keys](docs/configuration.md#tuijson) |
-| Continue on another device | [Web and Android](web/README.md#use) · [Pair a phone or use SSH](docs/configuration.md#pairing-and-remote-access) |
-| Maintain the service | [Start at login](docs/configuration.md#systemd) · [Backup and restore](docs/configuration.md#backup-and-restore) · [Upgrade](docs/configuration.md#upgrade-rollback-and-uninstall) |
-| Add features | [Lua plugins](docs/plugins.md) · [Telegram notifications](docs/notifications.md) · [Tool views and Worker](docs/tool-views.md) |
-
-**Developers:** [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Add a backend](docs/backends.md) · [Testing](docs/testing.md) · [AGENTS.md](AGENTS.md). The official clients use the [public protocol](docs/protocol.md) too. Start your own with the [minimal Go client](examples/minimal-client/main.go).
-
-**Security and data:** Mogu is not a sandbox. Pair only devices you trust: they can run tools with the service user's permissions. Don't write to the same session from another service or a native CLI at the same time. Back up the Mogu index and native conversation histories together before upgrading.
+- **Use:** [User guide](docs/guide.md) · [Shortcuts](docs/guide.md#key-bindings) · [Web and Android](web/README.md#use) · [Pair a phone or use SSH](docs/configuration.md#pairing-and-remote-access)
+- **Configure:** [Settings](docs/configuration.md) · [Run at login](docs/configuration.md#systemd) · [Backup and upgrades](docs/configuration.md#backup-and-restore)
+- **Extend:** [Lua plugins](docs/plugins.md) · [Telegram notifications](docs/notifications.md) · [Tool views and Worker](docs/tool-views.md)
+- **Develop:** [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Add a backend](docs/backends.md) · [Protocol](docs/protocol.md) · [Testing](docs/testing.md)
 
 ## Roadmap
 
-Plans include improving Web, the experimental Android client, plugins, and multi-host workflows; expanding [Antigravity CLI support](docs/testing.md#open-issues-and-acceptance-criteria); and evaluating more backends and authenticated relays. Discuss large changes in an issue first.
+Improve Web, Android, plugins, multi-host workflows, and [Antigravity CLI support](docs/testing.md#open-issues-and-acceptance-criteria). Explore more backends and authenticated relays.
 
-[Known limitations](docs/configuration.md#known-limitations) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md#reporting-a-vulnerability) · [MIT license](LICENSE)
+[Known limitations](docs/configuration.md#known-limitations) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md#reporting-a-vulnerability)
