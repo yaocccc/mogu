@@ -174,6 +174,15 @@ func TestBackendToolsSplit(t *testing.T) {
 	view(80, "▎ Write Disabled", "Read")
 	view(80, "Next process start only", "only…")
 	require.That(t, detail.optionLeft == g.previewLeft)
+	press(t, m, key('r'))
+	expectUsageRequest(t, d, "backend.tools", `{}`)
+	click(detail, g.optionLeft)
+	detail = view(100, "› two 1 disabled", "▎ two")
+	click(detail, g.optionLeft)
+	one := view(100, "› one 0 disabled", "▎ one")
+	click(one, g.optionLeft)
+	view(100, "▎ one 0 disabled", "› one")
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	view(55, "Write", "one 0 disabled")
 	press(t, m, key(tea.KeyEsc))
 	view(55, "two 1 disabled", "Write")
@@ -350,7 +359,6 @@ func TestBackendToolsNavigation(t *testing.T) {
 		key   tea.KeyPressMsg
 		group string
 	}{
-		{key(tea.KeyRight), "appearance"},
 		{key(tea.KeyTab), "appearance"},
 		{key(tea.KeyTab, tea.ModShift), "connection"},
 	} {
@@ -370,6 +378,8 @@ func TestBackendToolsNavigation(t *testing.T) {
 		narrow := ansi.Strip(strings.Join(rows, "\n"))
 		require.That(t, strings.Contains(narrow, "只读") && strings.Contains(narrow, "无法禁用工具"), narrow)
 		m.setLanguage(i18n.English)
+		press(t, m, key(tea.KeyRight))
+		require.That(t, m.top().settings.group == "backend-tools" && settingDetail(m.top()))
 		press(t, m, tc.key)
 		require.That(t, m.top().settings.group == tc.group)
 		press(t, m, key(tea.KeyEsc))

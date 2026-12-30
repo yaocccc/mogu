@@ -83,7 +83,21 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		if l.popup.screen {
 			return targetPointer(l.popup.contains(x, y) || p.tag == "daemon" && m.daemonHit(x, y))
 		}
-		return targetPointer(l.popup.contains(x-l.mainX, y))
+		g, mx := l.popup, x-l.mainX
+		if len(g.settingTabs) > 0 && g.contains(mx, y) {
+			if g.editable && mx-g.x >= g.editX && mx-g.x < g.editX+g.editW && y-g.y >= g.editY && y-g.y < g.editY+g.editRows {
+				return pointerText
+			}
+			if group, entry := g.settingNavAt(mx, y); group != "" || entry != nil {
+				return pointerHand
+			}
+			if g.inSettingPreview(mx) {
+				row := y - g.y - g.optionY
+				return targetPointer(row >= 0 && row < len(g.pluginRows) && g.pluginRows[row].value != "")
+			}
+			return targetPointer(g.optionAt(mx, y) >= 0)
+		}
+		return targetPointer(g.contains(mx, y))
 	}
 	if _, ok := m.resizeEdge(x, y); ok {
 		return pointerResize

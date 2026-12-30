@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"unicode/utf8"
 )
 
 var keyGlyphs = map[string]string{
@@ -33,6 +34,24 @@ func keyName(chord string) string {
 		key = strings.ToUpper(key)
 	}
 	return line(prefix + key)
+}
+
+// Text fields accept ordinary text even when it is bound to a menu action.
+// Use the same rule to choose a shortcut for the hint and handle the key.
+func fieldTextChord(chord string) bool {
+	key := strings.TrimPrefix(chord, "shift+")
+	return key == "space" || utf8.RuneCountInString(key) == 1
+}
+
+func (m *Model) fieldActionKey(fallback string, actions ...string) string {
+	for _, action := range actions {
+		for _, chord := range m.opts.Keys.Keys(action) {
+			if chord != "" && !fieldTextChord(chord) {
+				return keyName(chord)
+			}
+		}
+	}
+	return keyName(fallback)
 }
 
 // keyLabel shows the first effective key of an action.

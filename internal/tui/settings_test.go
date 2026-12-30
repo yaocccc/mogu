@@ -171,10 +171,8 @@ func TestSettingDetailsFollowPreferences(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-// Left and right switch groups like Shift+Tab and Tab, and Enter opens a
-// detail page. On a detail page, left goes back first. Arrows never change
-// a setting.
-func TestSettingArrowNavigation(t *testing.T) {
+// Only Tab and Shift+Tab change groups. Left can still return from a detail.
+func TestSettingTabNavigation(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
@@ -184,36 +182,31 @@ func TestSettingArrowNavigation(t *testing.T) {
 	groups := m.settingGroups()
 	require.That(t, p.settings.group == "appearance" && len(p.options) == 4)
 
-	// Leaves: arrows switch groups and come back without toggling anything.
 	style, links := m.opts.Theme.MessageStyle, m.opts.LinkClick
-	for _, v := range []string{"language", "messages", "links"} {
-		p.selectValue(v)
-		press(t, m, key(tea.KeyRight))
-		require.That(t, p.settings.group == "quota", v)
-		expectUsageRequest(t, d, "usage.settings", `{}`)
-		press(t, m, key(tea.KeyLeft))
-		require.That(t, m.top() == p && p.settings.group == "appearance" && p.stash == nil, v)
+	for i := range p.options {
+		p.selected = i
+		for _, arrow := range []rune{tea.KeyRight, tea.KeyLeft} {
+			press(t, m, key(arrow))
+			require.That(t, m.top() == p && p.settings.group == "appearance" && p.selected == i, arrow, p.settings.group, p.selected)
+		}
 	}
 	require.That(t, m.opts.Theme.MessageStyle == style && m.opts.LinkClick == links && m.opts.Theme.Language == i18n.Chinese)
+	noQueuedRequest(t, d)
 
-	// Both directions wrap, the same as Tab and Shift+Tab.
 	for i := range groups {
-		press(t, m, key(tea.KeyRight))
+		press(t, m, key(tea.KeyTab))
 		require.That(t, p.settings.group == groups[(i+1)%len(groups)].id, i, p.settings.group)
 	}
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	expect(t, d, proto.MethodPluginsList, nil)
 	expectUsageRequest(t, d, proto.MethodDelegatesList, `{}`)
 	expectUsageRequest(t, d, "backend.tools", `{}`)
-	press(t, m, key(tea.KeyLeft))
+	press(t, m, key(tea.KeyTab, tea.ModShift))
 	expectUsageRequest(t, d, "backend.tools", `{}`)
-
-	require.That(t, p.settings.group == groups[len(groups)-1].id && m.top() == p, "left did not wrap")
+	require.That(t, p.settings.group == groups[len(groups)-1].id && m.top() == p, "Shift+Tab did not wrap")
 	press(t, m, key(tea.KeyTab))
 	require.That(t, p.settings.group == "appearance", "Tab did not wrap")
 
-	// Theme: Enter opens; left restores the theme and returns; right leaves
-	// for the next group and also drops the preview.
 	original := m.opts.ThemeName
 	p.selectValue("theme")
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
@@ -222,33 +215,76 @@ func TestSettingArrowNavigation(t *testing.T) {
 		rows, g := m.renderPopup(p, 100, 24)
 		return ansi.Strip(rows[g.h-2])
 	}
-	require.That(t, strings.Contains(help(), "← 返回 · →/tab 分组"), help())
+	require.That(t, strings.Contains(help(), "tab 分组") && !strings.ContainsAny(help(), "←→"), help())
 	press(t, m, key(tea.KeyLeft))
-	require.That(t, strings.Contains(help(), "←→/tab 分组") && !strings.Contains(help(), "返回 ·"), help())
+	require.That(t, strings.Contains(help(), "tab 分组") && !strings.ContainsAny(help(), "←→"), help())
 	if o, _ := p.chosen(); p.stash != nil || p.settings.group != "appearance" || o.value != "theme" || m.opts.ThemeName != original || m.themePreview != nil {
 		t.Fatalf("left did not restore the theme menu: %+v %s", o, m.opts.ThemeName)
 	}
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyRight))
-	require.That(t, p.settings.group == "quota" && m.opts.ThemeName == original && m.themePreview == nil, "right kept the theme preview")
+	require.That(t, p.settings.group == "appearance" && m.themePreview != nil && m.opts.ThemeName != original)
+	press(t, m, key(tea.KeyTab))
+	require.That(t, p.settings.group == "quota" && m.opts.ThemeName == original && m.themePreview == nil, "Tab kept the theme preview")
 
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	require.That(t, p.settings.group == "quota")
 	press(t, m, key(tea.KeyLeft))
-	require.That(t, p.settings.group == "appearance")
+	require.That(t, p.settings.group == "quota")
 	noQueuedRequest(t, d)
+}
+
+func TestSettingActiveTabReturnsFromThemePreview(t *testing.T) {
+	m, d := wideFixture(t)
+	p := openSetting(t, m)
+	original := m.opts.ThemeName
+	for _, width := range []int{100, 42} {
+		press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
+		require.That(t, m.opts.ThemeName != original)
+		_, g := m.renderPopup(p, width, 18)
+		for _, tab := range g.settingTabs {
+			if tab.id == p.settings.group {
+				drain(t, m, m.popupClick(p, g, 3+tab.x, 1))
+			}
+		}
+		o, _ := p.chosen()
+		require.That(t, m.top() == p && o.value == "theme" && m.opts.ThemeName == original && m.themePreview == nil, width)
+	}
+	noQueuedRequest(t, d)
+}
+
+func TestSettingShortScreenKeepsTabs(t *testing.T) {
+	m, d := wideFixture(t)
+	typeText(t, m, "unsent")
+	press(t, m, key('s', tea.ModCtrl), key(tea.KeyEnter), key(tea.KeyDown))
+	for _, h := range []int{13, 10, 9} {
+		checkGeometry(t, m, 42, h)
+		g := m.lay.popup
+		require.That(t, len(g.settingTabs) > 0 && g.h >= 9 && g.h <= h, h, g)
+	}
+	g := m.lay.popup
+	clickAt(t, m, m.lay.mainX+g.x+3+g.settingTabs[0].x, g.y+1)
+	require.That(t, m.themePreview == nil && m.top().settings.group == "appearance")
+	press(t, m, key(tea.KeyEsc))
+	require.That(t, m.top() == nil && m.cur.editor.Value() == "unsent")
+	noQueuedRequest(t, d)
+}
+
+func setSettingKeys(t *testing.T, m *Model, keys string) {
+	t.Helper()
+	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":`+keys+`}`), 0600))
+	_, bindings, err := config.ReadPreferences().Load()
+	require.NoError(t, err)
+	m.opts.Keys = bindings
 }
 
 func TestSettingHelpUsesRemappedKeys(t *testing.T) {
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{
+	setSettingKeys(t, m, `{
 		"tui.select.confirm":"ctrl+n","tui.select.cancel":"f12",
 		"tui.select.up":"ctrl+left","tui.select.down":"shift+right"
-	}}`), 0600))
-	_, bindings, err := config.ReadPreferences().Load()
-	require.NoError(t, err)
-	m.opts.Keys = bindings
+	}`)
 	for _, tc := range []struct {
 		lang             i18n.Language
 		confirm, dismiss string
@@ -271,11 +307,16 @@ func TestSettingHelpUsesRemappedKeys(t *testing.T) {
 
 // The top tabs keep the active group visible without shifting the editor.
 func TestSettingSectionsStayInPlace(t *testing.T) {
-	m, _ := wideFixture(t)
+	m, d := wideFixture(t)
+	m.setInfo(proto.DaemonInfo{Hostname: "box"})
+	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{Plugins: []proto.PluginInfo{{ID: "demo", Available: true}}}, nil))
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
+	d.on(proto.MethodDelegatesList, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{}}, nil))
+	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{{InstanceID: "work"}}}, nil))
 	p := openSetting(t, m)
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
 		m.setLanguage(lang)
-		for _, size := range [][2]int{{100, 24}, {70, 16}, {60, 12}, {50, 11}, {44, 9}, {32, 12}} {
+		for _, size := range [][2]int{{100, 24}, {70, 16}, {60, 12}, {59, 24}, {90, 11}, {50, 11}, {44, 9}, {32, 12}} {
 			_, root := m.renderPopup(p, size[0], size[1])
 			for _, group := range m.settingGroups() {
 				// Every next group must be clickable, even when its label
@@ -295,6 +336,12 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 					rows, g := m.renderPopup(p, size[0], size[1])
 					require.That(t, g.w == root.w && g.h == root.h && g.optionY == root.optionY, size, hit, root, g)
 					require.That(t, g.optionY == 3 && strings.Contains(ansi.Strip(rows[2]), strings.Repeat("─", g.w-6)), "expected a divider directly below the tabs", size, hit, rows[2])
+					if size[0] >= 60 && size[1] >= 12 {
+						require.That(t, g.optionRight == root.optionRight && g.optionRight < g.w/2, size, hit, g.optionRight, root.optionRight)
+						require.That(t, ansi.Cut(ansi.Strip(rows[g.optionY]), g.optionRight, g.optionRight+3) == " │ ", size, hit, rows[g.optionY])
+					} else {
+						require.That(t, g.optionRight == g.w-3 && g.previewEntry == nil, size, hit, g.optionRight)
+					}
 					help := ansi.Strip(rows[g.h-2])
 					require.That(t, strings.Contains(help, "tab"), size, hit, help)
 					require.That(t, strings.Count(ansi.Strip(strings.Join(rows, "\n")), "╭") == 1, "nested settings frame", size, hit)

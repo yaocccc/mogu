@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -289,26 +288,8 @@ func (m *Model) pairTakeLink(p *popup, f *daemonPairForm, text string) bool {
 	return true
 }
 
-// Pairing fields accept ordinary text even when it is bound to a menu
-// action. Both the hint and the key handler use canonical binding names.
-func pairTextChord(chord string) bool {
-	key := strings.TrimPrefix(chord, "shift+")
-	return key == "space" || utf8.RuneCountInString(key) == 1
-}
-
-func (m *Model) pairActionKey(fallback string, actions ...string) string {
-	for _, action := range actions {
-		for _, chord := range m.opts.Keys.Keys(action) {
-			if chord != "" && !pairTextChord(chord) {
-				return keyName(chord)
-			}
-		}
-	}
-	return keyName(fallback)
-}
-
 func (m *Model) daemonPairKey(p *popup, f *daemonPairForm, k tea.KeyPressMsg, ch string) tea.Cmd {
-	if pairTextChord(ch) {
+	if fieldTextChord(ch) {
 		ch = "" // bypass action lookup; pass the original key to the editor
 	}
 	match := m.opts.Keys.Matcher(ch)
@@ -593,8 +574,8 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 			body = wrapped(body, m.tr("Make sure the host shows the same code, then approve it there.", "请确认 daemon 主机显示相同的校验码，并在主机上批准。"), th.Muted)
 		default:
 			hint := m.tr("tab next · ", "tab 切换 · ") +
-				m.pairActionKey("enter", "tui.select.confirm", "tui.input.submit") + m.tr(" pair and connect · ", " 配对并连接 · ") +
-				m.pairActionKey("escape", "tui.select.cancel") + m.tr(" close", " 关闭")
+				m.fieldActionKey("enter", "tui.select.confirm", "tui.input.submit") + m.tr(" pair and connect · ", " 配对并连接 · ") +
+				m.fieldActionKey("escape", "tui.select.cancel") + m.tr(" close", " 关闭")
 			msg := cmp.Or(f.message, hint)
 			body = wrapped(body, msg, render.Variant(f.failed, th.Warning, th.Muted))
 		}

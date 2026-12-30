@@ -267,20 +267,23 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 	if f, ok := p.stash.(*daemonPairForm); ok && p.tag == pairTag {
 		return m.daemonPairKey(p, f, k, ch)
 	}
-	match := m.opts.Keys.Matcher(ch)
 	if p.extra != nil {
 		if cmd, ok := p.extra(m, p, ch); ok {
 			return cmd
 		}
 	}
 	if p.settings != nil {
-		switch ch {
-		case "tab", "shift+tab":
+		if ch == "tab" || ch == "shift+tab" {
 			return m.cycleSettings(p, render.Variant(ch == "tab", 1, -1))
-		case "left", "right":
-			return m.settingsArrow(p, ch == "right")
+		}
+		if field := p.delegateInput(); field != nil {
+			return m.delegateInputKey(p, field, k, ch)
+		}
+		if ch == "left" {
+			return m.backSettings(p, nil)
 		}
 	}
+	match := m.opts.Keys.Matcher(ch)
 	rows := render.Variant(m.cur != nil && m.cur.ask == p, m.lay.ask.rows, m.lay.popup.rows)
 	step, page := selectionStep(match), pageDelta(match, rows-1)
 	n := len(p.visible())
@@ -291,6 +294,9 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			p.edit.SetValue("")
 			p.quest.refresh(m, p)
 			return nil
+		}
+		if p.settings != nil && settingDetail(p) {
+			return m.backSettings(p, nil)
 		}
 		return m.closePopup(p)
 	case p.reviewActions() && (ch == "left" || ch == "right"):
@@ -380,8 +386,9 @@ type popupGeom struct {
 	editRows, editW  int
 	active, editable bool
 	settingTabs      []filterTab
-	pluginRows       []option // visible switches in the editor or its preview
-	previewEntry     *option  // catalog entry that owns the preview
+	catalogRows      []*option // visible catalog entries beside an active settings detail; nil for gaps
+	pluginRows       []option  // visible switches in the editor or its preview
+	previewEntry     *option   // catalog entry that owns the preview
 	previewLeft      int
 	filters          []filterTab // /resume scope row, relative to the inner left edge
 	archiveSelection *option
@@ -397,13 +404,8 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if p.panel != nil {
 		return m.renderPluginPanel(p, w, avail)
 	}
-	if w >= 32 && avail >= 9 {
-		if p.tag == "setting" {
-			return m.renderSettings(p, w, avail)
-		}
-		if parent, ok := p.stash.(*popup); ok && parent.tag == "setting" {
-			return m.settingsFrame(parent, p, w, avail)
-		}
+	if w >= 32 && avail >= 9 && p.tag == "setting" {
+		return m.renderSettings(p, w, avail)
 	}
 	th := m.opts.Theme
 	if p.tag == "daemon" {

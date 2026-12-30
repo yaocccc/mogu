@@ -133,7 +133,11 @@ Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存�
 
 <a id="客户端配置-tuijson"></a>
 
-`/setting` 中按 `←`/`→` 换组、`Enter` 选择、`Esc` 返回。外观、按键和侧栏显隐只改本机 [`tui.json`](configuration.md#终端配置tuijson) 或当前浏览器。终端与 Web 的[共享设置](configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机**，保存前核对主机名。
+在终端用 `/setting` 打开设置，按 `Tab` / `Shift+Tab` 或点击分组切换。`↑` / `↓` 选择条目，`Enter` 打开或应用，`Esc` 返回。查看详情时，点击当前分组或左栏当前条目可返回上一级；点击其他条目可直接切换。
+
+在「子会话」中，用方向键或鼠标选中名称、描述即可输入。描述中按 `Enter` 换行、`Ctrl+S` 移到下一项。切换字段保留草稿，只有选择「保存」才会写入修改。
+
+外观、按键和侧栏显隐只改本机 [`tui.json`](configuration.md#终端配置tuijson) 或当前浏览器。终端与 Web 的[共享设置](configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机**，保存前核对主机名。
 
 ### 快捷键
 
@@ -291,7 +295,11 @@ Like the terminal, the Web header counts both staged and unstaged text changes. 
 
 <a id="client-configuration-tuijson"></a>
 
-In `/setting`, use `←`/`→` for groups, `Enter` to select, and `Esc` to go back. Appearance, keys, and sidebar visibility affect only the local [`tui.json`](configuration.md#tuijson) or browser. In both clients, [shared settings](configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Check the hostname before saving.
+In the terminal, open `/setting` and switch groups with `Tab` / `Shift+Tab` or by clicking a group. Use `↑` / `↓` to select an item, `Enter` to open or apply it, and `Esc` to go back. In a detail view, click the current group or the selected item in the left column to go back one level, or click another item to open it directly.
+
+In **Subagents**, use the arrow keys or click to focus **Name** or **Description** and start typing. In the description, `Enter` inserts a line break and `Ctrl+S` moves to the next field. Moving between fields keeps your draft. Only **Save** writes your changes.
+
+Appearance, keys, and sidebar visibility affect only the local [`tui.json`](configuration.md#tuijson) or browser. In both clients, [shared settings](configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Check the hostname before saving.
 
 ### Key bindings
 

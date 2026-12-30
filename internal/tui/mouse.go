@@ -223,11 +223,11 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 			p.panelWheel(g, v.X-m.lay.mainX-g.x, v.Y-g.y, delta)
 			return nil
 		}
-		if d, ok := p.stash.(*daemonSettingsPage); ok && d.isPlugins() {
+		if _, ok := p.stash.(*daemonSettingsPage); ok {
 			g := m.lay.popup
 			x := v.X - m.lay.mainX
 			if !g.contains(x, v.Y) || !g.inOptionColumn(x) {
-				return nil // neither the preview nor an inactive list accepts input
+				return nil // wheel navigation follows the focused column
 			}
 		}
 		if st, ok := p.stash.(*daemonMenu); ok && p.tag == "daemon" {
@@ -266,6 +266,44 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 	return m.scrollTranscript(delta)
 }
 
+// optionAt resolves wrapped rows, blank gaps and the form's paired actions.
+// Hover and click use the same cells.
+func (g popupGeom) optionAt(x, y int) int {
+	row := y - g.y - g.optionY
+	if !g.inOptionColumn(x) || row < 0 || row >= render.Variant(g.optionLines != nil, len(g.optionLines), g.rows) {
+		return -1
+	}
+	i := g.first + row
+	if g.optionLines != nil {
+		i = g.optionLines[row]
+	}
+	if a := g.actionButtons; a[0].w > 0 && a[0].y == y-g.y {
+		switch {
+		case a[1].contains(x-g.x, y-g.y):
+			i++
+		case !a[0].contains(x-g.x, y-g.y):
+			return -1
+		}
+	}
+	return i
+}
+
+func (g popupGeom) settingNavAt(x, y int) (string, *option) {
+	if y == g.y+1 {
+		id, _ := filterTabAt(g.settingTabs, x-g.x-3)
+		return id, nil
+	}
+	row := y - g.y - g.optionY
+	if x-g.x >= 3 && x-g.x < g.optionLeft-3 && row >= 0 && row < len(g.catalogRows) {
+		return "", g.catalogRows[row]
+	}
+	return "", nil
+}
+
+func (g popupGeom) inSettingPreview(x int) bool {
+	return g.previewEntry != nil && x-g.x >= g.previewLeft && x-g.x < g.w-3
+}
+
 // popupClick handles a click at (x, y) in the coordinates of popup p's
 // geometry g: outside closes a picker, an option row chooses it.
 func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
@@ -276,18 +314,24 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		return m.daemonPairClick(p, f, g, x, y)
 	}
 	if !g.contains(x, y) {
+		if p.settings != nil && settingDetail(p) {
+			return m.backSettings(p, nil)
+		}
 		return m.closePopup(p)
 	}
 	if p.panel != nil {
 		p.panelClick(g, x-g.x, y-g.y)
 		return nil
 	}
-	if p.settings != nil && y == g.y+1 {
-		if id, ok := filterTabAt(g.settingTabs, x-g.x-3); ok {
-			if id != p.settings.group {
+	if len(g.settingTabs) != 0 {
+		if p.settings == nil || m.top() != p {
+			return nil
+		}
+		if id, entry := g.settingNavAt(x, y); id != "" || entry != nil {
+			if id != "" && id != p.settings.group {
 				return m.switchSettings(p, id)
 			}
-			return nil
+			return m.backSettings(p, entry)
 		}
 	}
 	if p.tag == "resume" && y == g.y+1 {
@@ -307,7 +351,7 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		}
 	}
 	row := y - g.y - g.optionY
-	preview := g.previewEntry != nil && x-g.x >= g.previewLeft && x-g.x < g.w-3
+	preview := g.inSettingPreview(x)
 	// A refresh or selection change may precede the next frame. Reject
 	// stale instance clicks too: the catalog may have been reordered.
 	d, remote := p.stash.(*daemonSettingsPage)
@@ -339,26 +383,16 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		}
 		return nil
 	}
-	lineCount := render.Variant(g.optionLines != nil, len(g.optionLines), g.rows)
-	if row >= 0 && row < lineCount && g.inOptionColumn(x) {
+	if i := g.optionAt(x, y); i >= 0 {
 		vis := p.visible()
-		i := g.first + row
-		if g.optionLines != nil {
-			i = g.optionLines[row]
-		}
-		if a := g.actionButtons; a[0].w > 0 && a[0].y == y-g.y {
-			switch {
-			case a[1].contains(x-g.x, y-g.y):
-				i++
-			case !a[0].contains(x-g.x, y-g.y):
-				return nil
-			}
-		}
-		if i >= 0 && i < len(vis) {
+		if i < len(vis) {
 			if g.previewEntry == nil && len(g.pluginRows) > 0 && &p.options[vis[i]] != &g.pluginRows[i-g.first] {
 				return nil // the plugin editor was rebuilt since this frame
 			}
 			p.moveTo(m, i)
+			if p.delegateInput() != nil {
+				return nil // focus is enough to start typing
+			}
 			if _, preview := p.stash.(*themePage); preview {
 				return nil // clicking a swatch previews; only confirmation saves
 			}

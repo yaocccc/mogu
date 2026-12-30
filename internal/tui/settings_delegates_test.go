@@ -40,7 +40,7 @@ func TestSettingDelegateFormLayout(t *testing.T) {
 	expect(t, d, proto.MethodDelegatesList, nil)
 	press(t, m, key(tea.KeyDown))
 	rows, g := m.renderSettings(p, 91, 24)
-	require.That(t, g.h == 20 && g.optionY == 3 && g.previewLeft == 26, g)
+	require.That(t, g.h == 20 && g.optionY == 3 && g.previewLeft == 32, g)
 	for i, name := range []string{"first", "› audit", "last", "+ 添加配置"} {
 		x, y := delegateCell(t, rows, name)
 		require.That(t, y == g.optionY+1+2*i && x < g.optionRight, name, x, y)
@@ -52,13 +52,14 @@ func TestSettingDelegateFormLayout(t *testing.T) {
 	noQueuedRequest(t, d)
 	drain(t, m, m.popupClick(p, g, g.previewLeft, g.optionY+4))
 	expect(t, d, proto.MethodModelsPreview, nil)
-	require.That(t, p.options[p.selected].value == "description")
-	press(t, m, key(tea.KeyEnter))
+	require.That(t, p.options[p.selected].value == "description" && p.delegateInput() != nil)
 	for _, width := range []int{91, 55, 91} {
 		rows, g := m.renderPopup(m.top(), width, 24)
-		label, value, nameY, descX := 28, 39, 4, 39
+		label, value, nameY, descX := 34, 45, 4, 45
+		help := "↑↓ 选择 · tab 分组 · Enter 换行 · Ctrl+S 下一项 · esc 返回"
 		if width == 55 {
 			label, value, nameY, descX = 5, 15, 3, 5
+			help = "tab · Enter 换行 · Ctrl+S 下一项 · esc 返回"
 		} else {
 			_, y := delegateCell(t, rows, "› audit")
 			require.That(t, y == 6)
@@ -71,7 +72,7 @@ func TestSettingDelegateFormLayout(t *testing.T) {
 			{"名称", label, nameY}, {"audit", value, nameY}, {"描述", label, nameY + 2},
 			{"检查", descX, 6}, {"测试", descX, 7}, {"仅供父会话选择，不注入子会话。", descX, 9},
 			{"模型", label, 11}, {"remote · large", value, 11}, {"思考档位", label, 13}, {"high", value, 13},
-			{"下次启动会话进程时生效", label, 16}, {"Enter 换行 · Ctrl+S 确认 · esc 取消", 3, 18},
+			{"下次启动会话进程时生效", label, 16}, {help, 3, 18},
 		} {
 			x, y := delegateCell(t, rows, cell.text)
 			require.That(t, x == cell.x && y == cell.y, cell, x, y)
@@ -80,7 +81,7 @@ func TestSettingDelegateFormLayout(t *testing.T) {
 			require.That(t, ansi.Cut(ansi.Strip(row), descX-2, descX) == "│ " && !strings.Contains(row, "\x1b[48;"), row)
 		}
 		body := ansi.Strip(strings.Join(rows, "\n"))
-		require.That(t, !strings.Contains(body, "不影响") && !strings.Contains(body, "保存") && !strings.Contains(body, "删除"), body)
+		require.That(t, !strings.Contains(body, "不影响") && strings.Contains(body, "保存") && strings.Contains(body, "删除"), body)
 	}
 	noQueuedRequest(t, d)
 }
@@ -94,26 +95,38 @@ func TestSettingDelegateCatalogClicks(t *testing.T) {
 	p := m.top()
 	m.update(tea.WindowSizeMsg{Width: 121, Height: 34})
 	p.selectValue("add")
-	x, y := delegateCell(t, strings.Split(screen(m), "\n"), "worker-h")
+	rows := strings.Split(screen(m), "\n")
+	tabX, tabY := delegateCell(t, rows, "Connection")
+	wantShape(t, m, tabX, tabY, pointerHand, "group above preview")
+	x, y := delegateCell(t, rows, "worker-h")
 	require.That(t, m.lay.popup.first > 0 && m.lay.popup.h == 20)
+	wantShape(t, m, x, y-1, pointerText, "profile spacing")
+	wantShape(t, m, x, y, pointerHand, "catalog entry")
 	clickAt(t, m, x, y-1)
 	noQueuedRequest(t, d)
 	clickAt(t, m, x, y)
 	expect(t, d, proto.MethodModelsPreview, nil)
+	wantShape(t, m, x, y, pointerHand, "active profile")
+	wantShape(t, m, x, y-1, pointerText, "inactive spacing")
+	m.wheel(tea.Mouse{X: x, Y: y, Button: tea.MouseWheelDown})
+	require.That(t, p.selected == 0, "wheel over catalog changed the field")
+	g := m.lay.popup
+	wantShape(t, m, m.lay.mainX+g.x+g.optionLeft-2, y, pointerText, "column divider")
+	m.wheel(tea.Mouse{X: m.lay.mainX + g.x + g.optionLeft, Y: y, Button: tea.MouseWheelDown})
+	require.That(t, p.selected == 1, "wheel did not move the active field")
 	e := p.stash.(*daemonSettingsPage).delegate
 	require.That(t, e != nil && e.after == profiles[7])
 	m.update(tea.WindowSizeMsg{Width: 55, Height: 34})
 	x, y = delegateCell(t, strings.Split(screen(m), "\n"), "Second")
 	clickAt(t, m, x, y)
-	child := m.top()
-	require.That(t, child.kind == kindEditor)
+	require.That(t, m.top() == p && p.delegateInput() != nil)
 	value := strings.Repeat("Long line with 中文\n", 12) + "final-line"
-	child.edit.SetValue(value)
+	replaceDelegateText(t, m, value)
 	for _, width := range []int{55, 121, 55} {
 		m.update(tea.WindowSizeMsg{Width: width, Height: 34})
 		mustContain(t, m, "final-line", "Ctrl+S")
 		g := m.lay.popup
-		require.That(t, g.editRows == 3 && g.cursor(child, 34) != nil && child.edit.Value() == value, g)
+		require.That(t, g.editRows == 3 && g.cursor(p, 34) != nil && p.delegateInput().Value() == value, g)
 	}
 	press(t, m, key('s', tea.ModCtrl))
 	require.That(t, m.top() == p && e.after.Description == value)
@@ -130,7 +143,14 @@ func TestSettingDelegateSplit(t *testing.T) {
 	require.That(t, old.previewLeft > old.optionRight)
 	press(t, m, key(tea.KeyDown))
 	drain(t, m, m.popupClick(p, old, old.previewLeft, old.optionY+1))
-	mustShowUsage(t, m, "Description "+second.Description, "remote · large", "high")
+	mustShowUsage(t, m, "Description Second:", "remote · large", "high")
+	// A long description can wrap within the shared detail column.
+	rows, layout := m.renderSettings(p, 90, 20)
+	var detail strings.Builder
+	for _, row := range rows {
+		detail.WriteString(strings.TrimSpace(ansi.Cut(ansi.Strip(row), layout.previewLeft, layout.w-3)))
+	}
+	require.That(t, strings.Contains(detail.String(), strings.ReplaceAll(second.Description, " ", "")), detail.String())
 	mustNotContain(t, m, "First", "small")
 	_, g := m.renderSettings(p, 100, 20)
 	require.That(t, page.delegate == nil && g.previewEntry == &p.options[1])
@@ -139,20 +159,26 @@ func TestSettingDelegateSplit(t *testing.T) {
 	expect(t, d, proto.MethodModelsPreview, nil)
 	e := page.delegate
 	require.That(t, e != nil && e.after == second && p.options[p.selected].value == "description")
-	e.after.Description = "draft"
-	m.delegateFields(p, page)
+	replaceDelegateText(t, m, "draft")
 	_, narrow := m.renderSettings(p, 50, 20)
 	_, wide := m.renderSettings(p, 100, 20)
 	require.That(t, narrow.optionLeft == g.optionLeft && wide.optionLeft == g.previewLeft)
 	drain(t, m, m.popupClick(p, wide, g.optionLeft, g.optionY+1))
-	require.That(t, page.delegate == e && p.options[p.selected].value == "description")
+	require.That(t, m.top().kind == kindConfirm && m.top().selected == 1)
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.top() == p && page.delegate == e && p.options[p.selected].value == "description")
 	mustShowUsage(t, m, "draft")
 	d.on(proto.MethodDelegatesList, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{first}}, nil))
 	drain(t, m, event(m, proto.EventDelegatesChanged, struct{}{}))
 	expect(t, d, proto.MethodDelegatesList, nil)
 	mustShowUsage(t, m, "draft", "changed")
 	mustNotContain(t, m, "› one")
+	// A refresh invalidates the old click, even when the row index still exists.
+	drain(t, m, m.popupClick(p, wide, g.optionLeft, g.optionY+1))
+	require.That(t, m.top() == p && page.delegate == e)
 	press(t, m, key(tea.KeyEsc))
+	require.That(t, m.top().kind == kindConfirm && m.top().selected == 1)
+	press(t, m, key('y'))
 	mustShowUsage(t, m, "First", "regressions.")
 	_, single := m.renderSettings(p, 50, 20)
 	require.That(t, single.previewEntry == nil && single.optionLeft == g.optionLeft)
@@ -196,14 +222,19 @@ func TestSettingDelegateDescriptionRows(t *testing.T) {
 			require.That(t, p.options[p.selected].value == "description")
 			continue
 		}
-		del, y := delegateCell(t, rows, "Delete")
-		require.That(t, strings.Contains(second, "▎") && strings.Contains(rows[y], "Save"), rows)
+		_, y := delegateCell(t, rows, "Delete")
+		require.That(t, g.editable && ansi.Cut(ansi.Strip(second), x2-2, x2) == "│ " && strings.Contains(rows[y], "Save"), rows)
 		require.That(t, strings.Contains(strings.Join(rows, "\n"), "not sent to child"), rows)
 		drain(t, m, m.popupClick(p, g, x2, secondY))
-		require.That(t, m.top().kind == kindEditor)
+		require.That(t, m.top() == p && p.delegateInput() != nil)
 		typeText(t, m, "discard")
 		press(t, m, key(tea.KeyEsc))
+		require.That(t, m.top().kind == kindConfirm && m.top().selected == 1)
+		press(t, m, key('y'), key(tea.KeyEnter))
+		expect(t, d, proto.MethodModelsPreview, nil)
 		require.That(t, p.stash.(*daemonSettingsPage).delegate.after == v)
+		rows, g = m.renderSettings(p, width, 20)
+		del, y := delegateCell(t, rows, "Delete")
 		drain(t, m, m.popupClick(p, g, del, y))
 		require.That(t, m.top().kind == kindConfirm && p.options[p.selected].value == "delete")
 		press(t, m, key(tea.KeyEsc))
@@ -290,29 +321,186 @@ func TestSettingDelegateClippedRoute(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+// Replace a field from its initial end position through the real input path.
+func replaceDelegateText(t *testing.T, m *Model, text string) {
+	t.Helper()
+	field := m.top().delegateInput()
+	require.That(t, field != nil)
+	for range 1 + 2*strings.Count(field.Value(), "\n") {
+		press(t, m, key('u', tea.ModCtrl))
+	}
+	require.That(t, field.Value() == "", field.Value())
+	drain(t, m, m.update(tea.PasteMsg{Content: text}))
+}
+
+func TestSettingDelegateFocusEditsImmediately(t *testing.T) {
+	v := proto.DelegateProfile{Name: "audit", Description: "Check", Backend: "local", Model: "small"}
+	m, d := delegateFixture(t, v)
+	p := m.top()
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	e := p.stash.(*daemonSettingsPage).delegate
+	typeText(t, m, "or") // r in a text field must not refresh the catalog
+	require.That(t, e.after.Name == "auditor" && p.selected == 0 && m.top() == p, e.after)
+	press(t, m, key(tea.KeyLeft), key('-'), key(tea.KeyRight), key(tea.KeyDown))
+	require.That(t, e.after.Name == "audito-r" && p.selected == 1, e.after)
+	press(t, m, key(tea.KeyEnter))
+	drain(t, m, m.update(tea.PasteMsg{Content: "回归测试"}))
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnd), key('!'))
+	require.That(t, p.selected == 1 && e.after.Description == "Check!\n回归测试", e.after)
+	press(t, m, key(tea.KeyUp), key('s'))
+	require.That(t, p.selected == 0 && e.after.Name == "audito-rs", e.after)
+	drain(t, m, event(m, proto.EventDelegatesChanged, struct{}{}))
+	expect(t, d, proto.MethodDelegatesList, nil)
+	x, y := delegateCell(t, strings.Split(screen(m), "\n"), "Description")
+	clickAt(t, m, x, y)
+	typeText(t, m, "r")
+	require.That(t, p.selected == 1 && e.after.Description == "Check!r\n回归测试", e.after)
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
+	require.That(t, p.selected == 2 && m.top() == p)
+	mustShowUsage(t, m, "audito-rs", "Check!r", "回归测试", "Save")
+	noQueuedRequest(t, d)
+}
+
+func TestSettingDelegatePrintableBindings(t *testing.T) {
+	m, d := delegateFixture(t)
+	p := m.top()
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	setSettingKeys(t, m, `{
+		"tui.select.down":"j", "tui.select.up":"k", "tui.select.cancel":"q",
+		"tui.select.confirm":"y", "tui.input.submit":"s", "tui.editor.cursorLeft":"h"
+	}`)
+	typeText(t, m, "job")
+	e := p.stash.(*daemonSettingsPage).delegate
+	require.That(t, p.selected == 0 && e.after.Name == "job", e.after)
+	mustShowUsage(t, m, "↑↓ select", "⏎ next", "esc back")
+	press(t, m, key(tea.KeyDown))
+	typeText(t, m, "jk qysh")
+	require.That(t, p.selected == 1 && e.after.Description == "jk qysh", e.after)
+	press(t, m, key(tea.KeyUp))
+	require.That(t, p.selected == 0)
+	noQueuedRequest(t, d)
+}
+
+func TestSettingDelegateSubmitBinding(t *testing.T) {
+	m, d := delegateFixture(t)
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	setSettingKeys(t, m, `{"tui.input.submit":"ctrl+s"}`)
+	typeText(t, m, "job")
+	press(t, m, key(tea.KeyEnter))
+	mustShowUsage(t, m, "Enter newline", "Ctrl+S next")
+	p := m.top()
+	e := p.stash.(*daemonSettingsPage).delegate
+	typeText(t, m, "one")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, p.selected == 1 && e.after.Description == "one\n", p.selected, e.after)
+	typeText(t, m, "two")
+	press(t, m, key('s', tea.ModCtrl))
+	require.That(t, m.top() == p && p.options[p.selected].value == "model" && e.after.Description == "one\ntwo", p.selected, e.after)
+	noQueuedRequest(t, d)
+}
+
+func TestSettingDelegateHiddenHostname(t *testing.T) {
+	v := proto.DelegateProfile{Name: "job", Description: "Review", Backend: "local", Model: "small"}
+	m, d := delegateFixture(t, v)
+	host := strings.Repeat("a", 32)
+	m.setInfo(proto.DaemonInfo{Hostname: host})
+	mustShowUsage(t, m, host)
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	checkGeometry(t, m, 32, 18)
+	mustShowUsage(t, m, "Enlarge for daemon name")
+	p := m.top()
+	require.That(t, m.lay.popup.editable)
+	typeText(t, m, "-ac")
+	press(t, m, key(tea.KeyLeft))
+	drain(t, m, m.update(tea.PasteMsg{Content: "b"}))
+	require.That(t, p.delegateInput().Value() == "job-abc", p.delegateInput().Value())
+	p.selectValue("save")
+	press(t, m, key(tea.KeyEnter))
+	noQueuedRequest(t, d)
+	checkGeometry(t, m, 90, 24)
+	mustShowUsage(t, m, host, "job-abc")
+}
+
+func TestSettingDelegateShortScreen(t *testing.T) {
+	m, d := delegateFixture(t)
+	p := m.top()
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	typeText(t, m, "review")
+	for _, h := range []int{13, 10, 9} {
+		checkGeometry(t, m, 42, h)
+		g := m.lay.popup
+		require.That(t, g.editable && g.cursor(p, h) != nil)
+		wantShape(t, m, m.lay.mainX+g.x+g.editX, g.y+g.editY, pointerText, "inline input")
+		press(t, m, key(tea.KeyEsc))
+		mustShowUsage(t, m, "Discard profile changes?", "Discard", "Cancel")
+		press(t, m, key(tea.KeyEnter))
+		mustShowUsage(t, m, "review")
+	}
+	noQueuedRequest(t, d)
+}
+
+func TestSettingDelegateRefreshWhileTyping(t *testing.T) {
+	m, d := delegateFixture(t)
+	p := m.top()
+	preview := m.update(key(tea.KeyEnter))
+	typeText(t, m, "rev")
+	drain(t, m, preview)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	refresh := event(m, proto.EventDelegatesChanged, struct{}{})
+	typeText(t, m, "ie")
+	drain(t, m, m.update(tea.PasteMsg{Content: "w"}))
+	drain(t, m, refresh)
+	expect(t, d, proto.MethodDelegatesList, nil)
+	e := p.stash.(*daemonSettingsPage).delegate
+	require.That(t, e.after.Name == "review" && p.delegateInput().Value() == "review", e.after)
+	noQueuedRequest(t, d)
+}
+
+func TestSettingDelegateRetryWhileTyping(t *testing.T) {
+	m, d := delegateFixture(t)
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	d.on(proto.MethodDelegatesList, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
+	drain(t, m, event(m, proto.EventDelegatesChanged, struct{}{}))
+	expect(t, d, proto.MethodDelegatesList, nil)
+	mustShowUsage(t, m, "Load failed · F5 retry")
+	typeText(t, m, "review")
+	noQueuedRequest(t, d)
+	d.on(proto.MethodDelegatesList, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{}}, nil))
+	press(t, m, key(tea.KeyF5))
+	expect(t, d, proto.MethodDelegatesList, nil)
+	mustNotContain(t, m, "Load failed")
+	require.That(t, m.top().delegateInput().Value() == "review")
+	noQueuedRequest(t, d)
+}
+
 func TestSettingDelegateInlineEdit(t *testing.T) {
 	v := proto.DelegateProfile{Name: "audit", Description: "检查\nTests", Backend: "remote", Model: "large"}
 	m, d := delegateFixture(t, v)
-	parent := m.top()
+	p := m.top()
 	enter := key(tea.KeyEnter)
+	m.View()
+	frame := m.lay.popup
 	press(t, m, enter)
 	expect(t, d, proto.MethodModelsPreview, nil)
 	for _, field := range []string{"Name", "Description"} {
-		rows, _ := m.renderSettings(parent, 100, 20)
+		rows, _ := m.renderSettings(p, 100, 20)
 		label, y := delegateCell(t, rows, field)
 		m.View()
-		frame := m.lay.popup
-		press(t, m, enter)
-		child := m.top()
-		m.View()
 		editing := m.lay.popup
+		require.That(t, m.top() == p && p.delegateInput() != nil && editing.editable)
 		if field == "Name" {
 			drain(t, m, m.update(tea.PasteMsg{Content: "one\ntwo"}))
-			require.That(t, child.edit.Value() == v.Name, "multiline paste changed the single-line name")
+			require.That(t, p.delegateInput().Value() == v.Name, "multiline paste changed the single-line name")
 		}
-		require.That(t, child != parent && editing.x == frame.x && editing.y == frame.y && editing.w == frame.w && editing.h == frame.h)
+		require.That(t, editing.x == frame.x && editing.y == frame.y && editing.w == frame.w && editing.h == frame.h)
 		for _, width := range []int{100, 50, 60, 32, 100} {
-			rows, g := m.renderPopup(child, width, 20)
+			rows, g := m.renderPopup(p, width, 20)
 			body := ansi.Strip(strings.Join(rows, "\n"))
 			require.That(t, strings.Contains(body, "box") && strings.Contains(body, "Subagents") && strings.Contains(body, field), body)
 			if width == 100 {
@@ -323,19 +511,20 @@ func TestSettingDelegateInlineEdit(t *testing.T) {
 			} else {
 				require.That(t, g.editRows == 1, body)
 			}
-			c := g.cursor(child, 20)
+			c := g.cursor(p, 20)
 			require.That(t, c != nil && c.X >= g.editX && c.X < g.editX+g.editW && c.Y >= g.editY && c.Y < g.editY+g.editRows, c, g)
-			drain(t, m, m.popupClick(child, g, 4, 1))
-			drain(t, m, m.popupClick(child, g, 4, 3))
-			require.That(t, m.top() == child && parent.settings.group == "delegates")
+			// Padding and empty rows must not dismiss an in-progress field.
+			drain(t, m, m.popupClick(p, g, 2, 1))
+			drain(t, m, m.popupClick(p, g, 2, 3))
+			require.That(t, m.top() == p && p.settings.group == "delegates" && p.options[p.selected].label == field)
 			typeText(t, m, "rrrr")
 		}
-		require.That(t, strings.HasSuffix(child.edit.Value(), strings.Repeat("r", 20)))
+		require.That(t, strings.HasSuffix(p.delegateInput().Value(), strings.Repeat("r", 20)))
 		for _, height := range []int{9, 12, 16} {
-			_, g := m.renderPopup(child, 50, height)
-			require.That(t, g.cursor(child, height) != nil && g.editY+g.editRows <= g.h-3, g)
+			_, g := m.renderPopup(p, 50, height)
+			require.That(t, g.cursor(p, height) != nil && g.editY+g.editRows <= g.h-3, g)
 		}
-		child.edit.SetValue("")
+		replaceDelegateText(t, m, "")
 		if field == "Name" {
 			press(t, m, enter)
 			mustShowUsage(t, m, "Subagents", "Use 1–128")
@@ -344,7 +533,9 @@ func TestSettingDelegateInlineEdit(t *testing.T) {
 			mustShowUsage(t, m, "Subagents", "Description required")
 		}
 		press(t, m, key(tea.KeyEsc))
-		require.That(t, m.top() == parent && parent.stash.(*daemonSettingsPage).delegate.after == v)
+		require.That(t, m.top().kind == kindConfirm && m.top().selected == 1)
+		press(t, m, enter)
+		require.That(t, m.top() == p && p.delegateInput().Value() == "")
 		press(t, m, key(tea.KeyDown))
 	}
 	noQueuedRequest(t, d)
@@ -378,29 +569,29 @@ func TestSettingDelegateCreate(t *testing.T) {
 	m, d := delegateFixture(t)
 	mustShowUsage(t, m, "No profiles", "Add profile")
 	enter := key(tea.KeyEnter)
-	press(t, m, enter, enter)
+	press(t, m, enter)
 	expectUsageRequest(t, d, proto.MethodModelsPreview, `{"cwd":"/project"}`)
-	input := m.top()
-	require.That(t, input.kind == kindInput)
+	p := m.top()
+	require.That(t, p.delegateInput() != nil)
 	for _, bad := range []string{"", " a", "a ", "_a", "a/b", "é", strings.Repeat("a", 129)} {
-		input.edit.SetValue(bad)
+		replaceDelegateText(t, m, bad)
 		press(t, m, enter)
-		require.That(t, m.top() == input, bad)
+		require.That(t, m.top() == p && p.selected == 0 && p.delegateInput().Value() == bad, bad)
+		mustShowUsage(t, m, "Use 1–128")
 	}
-	input.edit.SetValue("R.1_a-b")
-	press(t, m, enter, key(tea.KeyDown), enter)
-	editor := m.top()
-	require.That(t, editor.kind == kindEditor)
+	replaceDelegateText(t, m, "R.1_a-b")
+	press(t, m, enter)
+	require.That(t, p.selected == 1 && p.delegateInput() != nil)
 	confirm := key('s', tea.ModCtrl)
 	press(t, m, confirm)
-	require.That(t, m.top() == editor, "accepted an empty description")
-	editor.edit.SetValue("  \n ")
+	require.That(t, p.selected == 1, "accepted an empty description")
+	replaceDelegateText(t, m, "  \n ")
 	press(t, m, confirm)
-	require.That(t, m.top() == editor, "accepted a blank description")
-	editor.edit.SetValue("Review changes")
+	require.That(t, p.selected == 1, "accepted a blank description")
+	replaceDelegateText(t, m, "Review changes")
 	press(t, m, enter)
 	drain(t, m, m.update(tea.PasteMsg{Content: "Check tests\nReport issues"}))
-	press(t, m, confirm, key(tea.KeyDown), enter)
+	press(t, m, confirm, enter)
 	mustShowUsage(t, m, "remote", "cloud/large", "local", "small")
 	mustNotContain(t, m, "offline")
 	typeText(t, m, "cloud")
@@ -428,8 +619,7 @@ func TestSettingDelegateRenameDelete(t *testing.T) {
 	press(t, m, enter)
 	expectUsageRequest(t, d, proto.MethodModelsPreview, `{"cwd":"/project"}`)
 	mustShowUsage(t, m, "large", "remote", "high")
-	press(t, m, enter)
-	m.top().edit.SetValue("new")
+	replaceDelegateText(t, m, "new")
 	press(t, m, enter)
 	p := m.top()
 	p.selectValue("model")
@@ -597,6 +787,16 @@ func TestSettingDelegateAmbiguousModel(t *testing.T) {
 	d.on(proto.MethodDelegatesUpdate, fixedReply(result, nil))
 	d.on(proto.MethodDelegatesList, fixedReply(result, nil))
 	write := m.update(enter)
+	// Neither catalog clicks nor dismissal may tear down an in-flight save.
+	rows, g := m.renderSettings(p, 100, 20)
+	x, y := delegateCell(t, rows, "+ Add profile")
+	drain(t, m, m.popupClick(p, g, x, y))
+	press(t, m, key(tea.KeyTab), key(tea.KeyEsc))
+	require.That(t, m.top() == p && settingDetail(p) && p.settings.group == "delegates")
+	p.selectValue("name")
+	typeText(t, m, "ignored")
+	drain(t, m, m.update(tea.PasteMsg{Content: "-ignored"}))
+	require.That(t, p.stash.(*daemonSettingsPage).delegate.after == after)
 	for range 2 {
 		drain(t, m, event(m, proto.EventDelegatesChanged, struct{}{}))
 	}
@@ -607,14 +807,79 @@ func TestSettingDelegateAmbiguousModel(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestSettingDelegateParentClicks(t *testing.T) {
+	a := proto.DelegateProfile{Name: "alpha", Description: "First", Backend: "local", Model: "small"}
+	b := proto.DelegateProfile{Name: "beta", Description: "Second", Backend: "remote", Model: "large"}
+	m, d := delegateFixture(t, a, b)
+	p := m.top()
+	page := p.stash.(*daemonSettingsPage)
+	click := func(label string, width int) {
+		t.Helper()
+		m.update(tea.WindowSizeMsg{Width: width, Height: 28})
+		x, y := delegateCell(t, strings.Split(screen(m), "\n"), label)
+		clickAt(t, m, x, y)
+	}
+	enter := key(tea.KeyEnter)
+	press(t, m, enter)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	click("beta", 100)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	require.That(t, page.delegate != nil && page.delegate.after == b && page.list.selected == 1)
+	click("› beta", 100)
+	require.That(t, page.delegate == nil && p.selected == 1)
+	press(t, m, enter)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	replaceDelegateText(t, m, "draft")
+	press(t, m, key(tea.KeyLeft), key(tea.KeyRight))
+	// Neither a gap nor an outside click may silently throw the draft away.
+	m.View()
+	g := m.lay.popup
+	drain(t, m, m.popupClick(p, g, g.x+4, g.y+g.optionY))
+	require.That(t, m.top() == p)
+	drain(t, m, m.popupClick(p, g, g.x-1, g.y))
+	require.That(t, m.top().kind == kindConfirm && m.top().selected == 1)
+	press(t, m, enter)
+	draft := b
+	draft.Name = "draft"
+	require.That(t, m.top() == p && page.delegate.after == draft)
+	for _, label := range []string{"alpha", "Subagents", "Connection"} {
+		click(label, 100)
+		require.That(t, m.top().kind == kindConfirm && m.top().selected == 1, label)
+		press(t, m, enter)
+		require.That(t, m.top() == p && p.delegateInput().Value() == "draft" && page.delegate.after == draft)
+		noQueuedRequest(t, d)
+	}
+	click("alpha", 100)
+	mustContain(t, m, "Discard profile changes?")
+	drain(t, m, event(m, proto.EventDelegatesChanged, struct{}{}))
+	expect(t, d, proto.MethodDelegatesList, nil)
+	press(t, m, key('y'))
+	require.That(t, m.top() == p && p.delegateInput().Value() == "draft" && page.delegate.after == draft)
+	noQueuedRequest(t, d)
+	click("+ Add profile", 100)
+	mustContain(t, m, "Discard profile changes?")
+	press(t, m, key('y'))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	require.That(t, m.top() == p && page.delegate != nil && page.delegate.before == nil)
+	click("Subagents", 48)
+	require.That(t, m.top() == p && page.delegate == nil && p.options[p.selected].value == "add")
+	press(t, m, enter)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	click("Connection", 100)
+	require.That(t, m.top() == p && p.settings.group == "connection")
+	press(t, m, key(tea.KeyEsc))
+	require.That(t, m.top() == nil)
+	noQueuedRequest(t, d)
+}
+
 func TestSettingDelegateSwitchGroup(t *testing.T) {
 	m, d := delegateFixture(t)
 	p := m.top()
 	enter := key(tea.KeyEnter)
-	press(t, m, enter, key(tea.KeyDown), enter)
+	press(t, m, enter, key(tea.KeyDown))
 	expect(t, d, proto.MethodModelsPreview, nil)
-	m.top().edit.SetValue("keep this draft")
-	press(t, m, key('s', tea.ModCtrl), key(tea.KeyTab))
+	typeText(t, m, "keep this draft")
+	press(t, m, key(tea.KeyTab))
 	require.That(t, m.top().kind == kindConfirm && m.top().selected == 1, "Tab discarded the draft")
 	press(t, m, enter)
 	require.That(t, m.top() == p && p.settings.group == "delegates")
@@ -633,9 +898,9 @@ func TestSettingDelegateConcurrentEdit(t *testing.T) {
 	v := proto.DelegateProfile{Name: "review", Backend: "local", Model: "small", Description: "old"}
 	m, d := delegateFixture(t, v)
 	enter := key(tea.KeyEnter)
-	press(t, m, enter, key(tea.KeyDown), enter)
+	press(t, m, enter, key(tea.KeyDown))
 	expect(t, d, proto.MethodModelsPreview, nil)
-	m.top().edit.SetValue("mine")
+	replaceDelegateText(t, m, "mine")
 	v.Description = "theirs"
 	d.on(proto.MethodDelegatesList, fixedReply(proto.DelegateList{Profiles: []proto.DelegateProfile{v}}, nil))
 	drain(t, m, event(m, proto.EventDelegatesChanged, struct{}{}))
@@ -645,6 +910,8 @@ func TestSettingDelegateConcurrentEdit(t *testing.T) {
 	press(t, m, enter)
 	mustShowUsage(t, m, "mine", "changed")
 	press(t, m, key(tea.KeyLeft))
+	require.That(t, m.top().kind == kindConfirm && m.top().selected == 1)
+	press(t, m, key('y'))
 	mustShowUsage(t, m, "theirs")
 	noQueuedRequest(t, d)
 }

@@ -20,8 +20,7 @@ func expectPluginState(t *testing.T, d *fakeDaemon, id string, enabled bool) {
 	require.That(t, v.ID == id && v.Enabled == enabled, v)
 }
 
-// Enter opens a plugin without writing. Left returns to the catalog first,
-// then switches groups; right always switches groups. Arrows never write.
+// Enter opens a plugin without writing. Left returns to the catalog but never changes groups.
 func TestSettingPluginArrowLevels(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
@@ -44,20 +43,25 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	press(t, m, key(tea.KeyLeft))
 	require.That(t, page.list == nil && p.stash == page && p.options[0].value == "lua/example", "left did not return to the catalog")
 	press(t, m, key(tea.KeyLeft))
-	expectUsageRequest(t, d, "usage.settings", `{}`)
-	require.That(t, m.top() == p && p.settings.group == "quota", "left did not switch to the previous group")
+	require.That(t, m.top() == p && p.settings.group == "plugins" && page.list == nil)
 	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	require.That(t, m.top() == p && p.settings.group == "quota")
 
-	// Right leaves an open plugin for the next group without toggling it.
-	press(t, m, key(tea.KeyRight))
+	// Tab leaves an open plugin without toggling it.
+	press(t, m, key(tea.KeyTab))
 	expect(t, d, proto.MethodPluginsList, nil)
 	page = p.stash.(*daemonSettingsPage)
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, page.list != nil, "Enter did not open the plugin")
 	press(t, m, key(tea.KeyRight))
-	require.That(t, m.top() == p && p.settings.group == "delegates", "right did not switch groups")
+	require.That(t, m.top() == p && p.settings.group == "plugins" && page.list != nil)
+	noQueuedRequest(t, d)
+	press(t, m, key(tea.KeyTab))
+	require.That(t, p.settings.group == "delegates")
 	expectUsageRequest(t, d, proto.MethodDelegatesList, `{}`)
-	press(t, m, key(tea.KeyRight))
+	press(t, m, key(tea.KeyTab))
 	require.That(t, m.top() == p && p.settings.group == "connection")
 	noQueuedRequest(t, d)
 }
@@ -213,8 +217,15 @@ func TestSettingPluginColumns(t *testing.T) {
 			// Only the cursor moves to the detail column; the list stays in place.
 			unmarked := strings.ReplaceAll(ansi.Strip(column(after, 0, x)), "▎", " ")
 			require.That(t, ansi.Strip(column(editing, 0, x)) == unmarked && strings.Contains(column(editing, x, list.w), "▎"), lang, size, editing)
+			// The left column stays live. Another entry opens its detail directly;
+			// the current entry takes focus back to the catalog.
 			drain(t, m, m.popupClick(p, detail, list.optionLeft, list.optionY))
-			press(t, m, key(tea.KeyEscape))
+			switched, detail := render()
+			require.That(t, detail.optionLeft == x && strings.Contains(column(switched, x, list.w), "Todo notes"), lang, size, switched)
+			drain(t, m, m.popupClick(p, detail, list.optionLeft, list.optionY+1))
+			_, detail = render()
+			drain(t, m, m.popupClick(p, detail, list.optionLeft, list.optionY+1))
+			require.That(t, !settingDetail(p) && p.selected == 1)
 			back, _ := render()
 			require.That(t, slices.Equal(after, back), lang, size, back)
 			drain(t, m, m.switchSettings(p, "appearance"))
