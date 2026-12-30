@@ -635,6 +635,54 @@ describe('session store', () => {
     expect(store.getTab(tab.id)!.snapshot!.revision).toBe(2) // unchanged until the new snapshot
   })
 
+  it('shares an in-flight receipt lookup across reconnect, subscription and manual review', async () => {
+    const { store, sock, reply, fail, tab, submitId, connection } = await routeSetup()
+    const sent = store.send(tab.id, 'once')
+    const operationId = submitId()
+    const first = sock()
+    first.drop()
+    expect(await sent).toBe(false)
+    connection.retryNow()
+    const next = sock()
+    next.open()
+    next.reply(next.request(Methods.DaemonInfo)!.id!, info())
+    await flush(10)
+    const reads = () => next.sent.filter(f => f.method === Methods.OperationsGet).map(f => f.params)
+    expect(reads()).toEqual([{ operationId }]) // usable before a subscription
+    await reply(Methods.SessionOpen, { session: { session: 'h4', logicalId: 'L' } })
+    await reply(Methods.SessionSubscribe, snapshot('h4', 2, [], routedMeta))
+    expect(reads()).toEqual([{ operationId }])
+    const manual = store.queryReceipt(tab, operationId)
+    expect(reads()).toEqual([{ operationId }])
+    await fail(Methods.OperationsGet, 'unavailable')
+    await manual
+    store.setDraft(tab.id, 'edited')
+    const retry = store.queryReceipt(tab, operationId)
+    expect(reads()).toEqual([{ operationId }, { operationId }])
+    await reply(Methods.OperationsGet, { operationId, logicalId: 'L', notDelivered: true, state: 'failed' })
+    await retry
+    expect(tab.draft).toBe('once')
+    expect(first.methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
+    expect(next.methods()).not.toContain(Methods.SessionSubmit)
+  })
+
+  it('keeps a newer receipt lookup in flight when an older connection finishes', async () => {
+    const { store, tab, connection, reply, sock } = await routeSetup()
+    const op = { operationId: 'check', logicalId: 'L' }
+    const old = store.queryReceipt(tab, op.operationId)
+    connection.connection.generation++
+    const current = store.queryReceipt(tab, op.operationId)
+    const reads = () => sock().methods().filter(m => m === Methods.OperationsGet)
+    expect(reads()).toHaveLength(2)
+    await reply(Methods.OperationsGet, { ...op, state: 'completed' })
+    await old
+    const again = store.queryReceipt(tab, op.operationId)
+    expect(reads()).toHaveLength(2)
+    await reply(Methods.OperationsGet, { ...op, state: 'accepted' })
+    await Promise.all([current, again])
+    expect(tab.operations?.get(op.operationId)?.state).toBe('accepted')
+  })
+
   it('restores on disconnect and again on a definitive refusal without resending', async () => {
     const { store, sock, reply, sockets, tab, submitId, ui } = await routeSetup()
     const sent = store.send(tab.id, 'do it')
