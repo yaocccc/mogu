@@ -40,7 +40,7 @@ make build
 
 `make build` strips the symbol table and debug information by default (`-s -w`). To keep them for debugging, run `make build LDFLAGS=`.
 
-**Or with `go install`** (replace `@latest` with a tag such as `@v0.4.0` in both commands to pin a release; put `$GOBIN` or `$(go env GOPATH)/bin` on `PATH` and omit `bin/` below):
+**Or with `go install`** (replace `@latest` with a tag such as `@v0.5.0` in both commands to pin a release; put `$GOBIN` or `$(go env GOPATH)/bin` on `PATH` and omit `bin/` below):
 
 ```sh
 go install github.com/yaocccc/mogu/cmd/mogu@latest
