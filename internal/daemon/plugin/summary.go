@@ -92,6 +92,7 @@ func (v *vm) hasSummaryRenderer() bool {
 
 // SetSummaryChanged installs a lightweight invalidation hook before the first
 // load. It runs asynchronously, outside the manager lock and VM worker.
+// Close joins outstanding hooks, so a hook must not call Close itself.
 func (m *Manager) SetSummaryChanged(changed func()) {
 	m.summaryChanged = changed
 }

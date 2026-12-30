@@ -103,7 +103,7 @@ Lua 插件仅在后台服务（`mogud`）中运行（`gopher-lua`，Lua 5.1）�
 #### 元数据、发现与生命周期
 
 - **元数据表。** 文件须返回表：必填与文件名匹配的 `id`（`[a-z][a-zA-Z0-9_-]{0,31}`）和非空白 `description`（≤512 字节）；可选 `descriptionZh`（≤512 字节）、`name`（≤96 字节，默认 `id`）、`version`（1–48 字符，匹配 `[0-9][0-9A-Za-z.+_-]{0,47}`）、`onLoad`、`onUnload`。字符串须为单行可打印字符，拒绝未知键。
-- **发现与生命周期。** 列出插件（含未启用）在无库、无宿主数据、无 API 的独立 VM 求值顶层声明；AST 仅允许局部常量、表、局部函数和末尾 `return`（禁止调用与循环），不执行钩子。启用时在新 VM 求值并在 `onLoad(mogu)` 完成注册，`onLoad` 成功后发布；`onUnload(mogu)` 在替换、停用或正常关闭时调用，阶段只读。
+- **发现与生命周期。** 列出插件（含未启用）在无库、无宿主数据、无 API 的独立 VM 求值顶层声明；AST 仅允许局部常量、表、局部函数和末尾 `return`（禁止调用与循环），不执行钩子。启用时在新 VM 求值并在 `onLoad(mogu)` 完成注册，`onLoad` 成功后发布；`onUnload(mogu)` 在替换、停用或正常关闭时调用，阶段只读。换代时新队列先接收任务，等同一插件的旧 VM 完成 `onUnload` 后才执行；其他插件不必等待。
 
 #### 插件持久化
 
@@ -286,7 +286,7 @@ The sections below are for plugin developers. For declarative tool views and usa
 #### Metadata, discovery, and lifecycle
 
 - **Metadata table.** Return a table with `id` matching the filename (`[a-z][a-zA-Z0-9_-]{0,31}`) and nonblank `description` (≤512 bytes); optional `descriptionZh` (≤512 bytes), `name` (≤96 bytes, defaults to `id`), `version` (1–48 chars matching `[0-9][0-9A-Za-z.+_-]{0,47}`), `onLoad`, and `onUnload`. Strings must be single-line printable characters; unknown keys are rejected.
-- **Discovery and lifecycle.** Listing plugins (including disabled ones) evaluates top-level declarations in a separate VM with no libraries, host data, or APIs; AST validation allows only local constants, tables, local functions, and a final `return` (no calls or loops) and never invokes hooks. Activation runs top-level code in a fresh VM and registers inside `onLoad(mogu)`, publishing only after `onLoad` succeeds. `onUnload(mogu)` runs on replacement, disable, or orderly shutdown and is read-only.
+- **Discovery and lifecycle.** Listing plugins (including disabled ones) evaluates top-level declarations in a separate VM with no libraries, host data, or APIs; AST validation allows only local constants, tables, local functions, and a final `return` (no calls or loops) and never invokes hooks. Activation runs top-level code in a fresh VM and registers inside `onLoad(mogu)`, publishing only after `onLoad` succeeds. `onUnload(mogu)` runs on replacement, disable, or orderly shutdown and is read-only. During replacement, the new queue accepts work but does not run it until that plugin's previous VM finishes `onUnload`. Other plugins need not wait.
 
 #### Persistent state
 

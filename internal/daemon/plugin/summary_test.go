@@ -28,6 +28,35 @@ func TestSummaryRegistrations(t *testing.T) {
 	}), m.SummaryRegistrations())
 }
 
+func TestSummaryChangeJoinedOnClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, dir := newTestManager(t)
+		started, release := make(chan struct{}), make(chan struct{})
+		m.SetSummaryChanged(func() {
+			close(started)
+			<-release
+			m.SummaryRegistrations() // no manager lock while joining
+		})
+		write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
+			m.command("ping",function() end)
+			m.summary.register("a",{title="A",render=function() return {} end})
+		end}`)
+		require.NoError(t, m.Reload([]string{"demo"}))
+		run(t, m, "demo.ping", "", Result{})
+		<-started
+		closed := make(chan struct{})
+		go func() { m.Close(); close(closed) }()
+		synctest.Wait()
+		select {
+		case <-closed:
+			t.Error("Close outlived by summary callback")
+		default:
+		}
+		close(release)
+		<-closed
+	})
+}
+
 func TestSummaryRender(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m, dir := newTestManager(t)

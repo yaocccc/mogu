@@ -61,6 +61,7 @@ func ValidateIDs(ids []string) error {
 type Manager struct {
 	dir            string
 	summaryChanged func()
+	summaryWG      sync.WaitGroup // added by live workers; joined after they stop
 
 	// Serializes staging, replacement and durable writes. A retiring
 	// worker can abandon a queued save on stop, before replace joins it.
@@ -248,8 +249,9 @@ func (m *Manager) Reload(ids []string) error {
 
 func (m *Manager) Close() {
 	m.lifecycle <- struct{}{}
-	defer func() { <-m.lifecycle }()
 	m.replace(nil, nil, nil)
+	<-m.lifecycle
+	m.summaryWG.Wait()
 }
 
 // Publish the registry and its HTTP capability together, never waiting for
@@ -276,7 +278,7 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 	previous.stopExcept(delivery)
 	for id, p := range next {
 		if old[id] != p {
-			go p.loop(m)
+			go p.loop(m, old[id])
 		}
 	}
 	for id, p := range old {
@@ -456,7 +458,12 @@ func (p *instance) submit(j job) (Result, error) {
 
 // loop is the sole VM owner after onLoad. Commit before replying, so
 // a subsequent read observes the effects of the completed command.
-func (p *instance) loop(m *Manager) {
+func (p *instance) loop(m *Manager, previous *instance) {
+	// Published queues can already accept jobs. Only the same plugin's
+	// callbacks must wait for the retiring VM to finish onUnload.
+	if previous != nil {
+		<-previous.done
+	}
 	defer close(p.done)
 	defer p.shutdown()
 	for {
@@ -484,7 +491,7 @@ func (p *instance) loop(m *Manager) {
 			active := m.active[p.id] == p
 			m.mu.RUnlock()
 			if active {
-				go m.summaryChanged()
+				m.summaryWG.Go(m.summaryChanged)
 			}
 		}
 		if j.reply != nil {
