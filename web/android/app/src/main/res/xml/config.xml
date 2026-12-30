@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <widget xmlns="http://www.w3.org/ns/widgets" version="1.0.0">
     <access origin="*" />
+    <!-- Only MoguUpdate may select a persisted bundle at startup. -->
+    <preference name="DisableDeploy" value="true" />
 </widget>

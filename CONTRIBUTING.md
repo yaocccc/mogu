@@ -45,10 +45,10 @@ make dev
 
 用户可见改动记在 [CHANGELOG.md](CHANGELOG.md) 的 **Unreleased** 下，手动打语义化标签（`vMAJOR.MINOR.PATCH`）。`0.x` 破坏性变更提升次版本号并写明影响与备份步骤；`v2` 起遵循 Go `/v2` 模块路径规则。打标签或打包前逐项核对：
 
-1. 在发布提交中将 [internal/version/version.go](internal/version/version.go)、[web/package.json](web/package.json) 与 [web/package-lock.json](web/package-lock.json) 根包版本改为去掉 `v` 的标签，并将 `CHANGELOG.md` 的 **Unreleased** 移入带日期条目。
-2. 在该提交的干净副本中通过 `make verify`（见 [CI 与本地复现](docs/testing.md#ci-与本地复现)），并核对 `bin/mogud --version` 与 `bin/mogu --version`（`proto.Version` 仅在协议不兼容时变更）。
+1. 在发布提交中将 [internal/version/version.go](internal/version/version.go)、[web/package.json](web/package.json) 与 [web/package-lock.json](web/package-lock.json) 根包版本改为去掉 `v` 的标签，并将 `CHANGELOG.md` 的 **Unreleased** 移入带日期条目。更新版本后运行 `make release-web`，将 `web/prebuilt/` 的新增、修改和删除一并提交，再打标签。`go install` 读取标签源码，不下载 GitHub Release 附件。
+2. 在该提交的干净副本中通过 `make check-release-web` 和 `make verify`（见 [CI 与本地复现](docs/testing.md#ci-与本地复现)），并核对 `bin/mogud --version` 与 `bin/mogu --version`（`proto.Version` 仅在协议不兼容时变更）。
 3. 发布说明写明支持的后端（Pi、原生 Codex App Server、Antigravity CLI）、测试平台（Linux）与[已知限制](docs/configuration.md#已知限制)，并区分模拟测试、离线握手与真实推理的验证范围。
-4. 命令行二进制包只含 `bin/mogu` 和 `bin/mogud`（不含开发工具 `bin/ptyshot`）；源码包排除 `bin/`、沙箱、状态目录、凭据、缓存、会话文件及个人后端目录。
+4. 用 `make build` 构建 Release，二进制包只含 `bin/mogu` 和已内嵌 Web 的 `bin/mogud`。不要打包 `bin/ptyshot`，也不要生成或上传单独的 Web `dist.zip`。源码包保留 `web/prebuilt/`，排除 `bin/`、沙箱、状态目录、凭据、缓存、会话文件及个人后端目录。
 5. 若另发试验性 Android 包，递增 `web/android/app/build.gradle` 的 `versionCode`，运行 `make apk`，核对版本、签名有效性与签名者一致性后单独上传，切勿发布密钥库。
 6. 确认 `git clone https://github.com/yaocccc/mogu.git` + `make build` 与 `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest` 在标签源码上可用；实际发布二进制前不写下载地址，并核对中英文文档一致。
 
@@ -103,9 +103,9 @@ Add new pages to the [index](README.en.md#documentation) in both READMEs. Run `p
 
 Record user-visible changes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md#english) and tag releases manually with SemVer (`vMAJOR.MINOR.PATCH`). During `0.x`, bump the minor version for breaking changes and document impact and backup steps; from `v2` onward, follow Go `/v2` module path rules. Before tagging or publishing a source archive:
 
-1. In the release commit, set [internal/version/version.go](internal/version/version.go), [web/package.json](web/package.json), and the root version in [web/package-lock.json](web/package-lock.json) to the tag without `v`, and move **Unreleased** into a dated section in `CHANGELOG.md`.
-2. Run `make verify` in a clean checkout of that commit (see [CI and local reproduction](docs/testing.md#ci-and-local-reproduction)), and check `bin/mogud --version` and `bin/mogu --version` (`proto.Version` changes only on incompatible protocol changes).
+1. In the release commit, set [internal/version/version.go](internal/version/version.go), [web/package.json](web/package.json), and the root version in [web/package-lock.json](web/package-lock.json) to the tag without `v`, and move **Unreleased** into a dated section in `CHANGELOG.md`. After updating the version, run `make release-web` and commit all changes under `web/prebuilt/`, including deletions, before tagging. `go install` reads tagged source, not GitHub Release attachments.
+2. Run `make check-release-web` and `make verify` in a clean checkout of that commit (see [CI and local reproduction](docs/testing.md#ci-and-local-reproduction)), and check `bin/mogud --version` and `bin/mogu --version` (`proto.Version` changes only on incompatible protocol changes).
 3. In release notes, list supported backends (Pi, native Codex App Server, Antigravity CLI), tested platform (Linux), and [known limitations](docs/configuration.md#known-limitations), separating simulated tests, offline handshakes, and any real inference checks.
-4. Include only `bin/mogu` and `bin/mogud` in CLI archives (excluding the dev tool `bin/ptyshot`). Exclude `bin/`, sandboxes, state directories, credentials, caches, session files, and personal backend directories from source archives.
+4. Build the release with `make build`. Ship only `bin/mogu` and `bin/mogud` with Web embedded in the latter. Do not package `bin/ptyshot` or create or upload a separate Web `dist.zip`. Keep `web/prebuilt/` in source archives and exclude `bin/`, sandboxes, state directories, credentials, caches, session files, and personal backend directories.
 5. For an experimental Android release, increment `versionCode` in `web/android/app/build.gradle`, run `make apk`, and verify version, signature validity, and signer continuity before attaching it separately; never publish the keystore.
 6. Confirm `git clone https://github.com/yaocccc/mogu.git` + `make build` and `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest` work on the tagged source, omit unshipped binary download links, and confirm Chinese and English docs match.

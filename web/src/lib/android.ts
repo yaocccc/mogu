@@ -1,6 +1,8 @@
-// Only the APK build uses a native bridge. Keep browser builds and their
-// address policy independent of user agents and page-supplied globals.
-export const androidApp = import.meta.env.MODE === 'android'
+// Only the APK and its local update ZIP carry this marker. The same JS
+// runs in browsers without enabling any native or private-LAN behavior.
+export const androidBuild = typeof document === 'undefined' ? '' :
+  document.head.querySelector<HTMLMetaElement>('meta[name="mogu-android"]')?.content ?? ''
+export const androidApp = /^[a-f0-9]{64}$/.test(androidBuild)
 
 interface PairScanner {
   scan(options: { prompt: string }): Promise<{ text?: string }>

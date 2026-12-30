@@ -4,12 +4,16 @@
 
 [English](#english)
 
+- Android：新版 APK 可从当前配对的 `mogud` [手动更新 Web](web/README.md#构建-android-apk)，首次启动失败会回到内置版。更新后的代码能访问已保存的所有配对，请只从自己信任的主机下载。
+- 安装：Release 和 `go install` 的 `mogud` 默认内嵌 Web，无需安装 Node.js，也不再单独提供 Web `dist.zip`。共享主机升级前请[关闭本机 Web 免配对](docs/configuration.md#配对与远程访问)，或用 `go install -tags noweb` 保留无网页版本。
 - 文档：默认首页改为[中文](README.md)。除根 README 外，每个主题的中英文合在同一页。原中文链接请去掉文件名中的 `.zh-CN`。日常操作见[使用指南](docs/guide.md)，设置与运维见[配置说明](docs/configuration.md)。
 
 ### English
 
 [简体中文](#unreleased)
 
+- Android: The new APK lets you [update Web manually](web/README.md#android-apk) from the currently paired `mogud`. If the first launch fails, the app falls back to the built-in version. Only download from a trusted host: the new code can access all saved pairings.
+- Installation: Both release binaries and `go install` now include Web in `mogud` by default. No Node.js installation is needed, and there is no separate Web `dist.zip`. On shared hosts, [require pairing for local Web access](docs/configuration.md#pairing-and-remote-access) before upgrading, or use `go install -tags noweb` to leave Web out.
 - Documentation: The default README is now in Chinese. Use [README.en.md](README.en.md) for English. Other guides now have both languages on one page. Append `#english` to open the [user guide](docs/guide.md#english) or [configuration](docs/configuration.md#english) in English.
 
 ## v0.5.0 (2026-12-30)

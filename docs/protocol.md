@@ -103,6 +103,14 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
+#### Android Web 更新
+
+`daemon.webBundle` 只通过已认证的 RPC 提供当前 `mogud` 内嵌的 Web 客户端。旧版可能返回 `unknown_method`，无内嵌 Web 时返回 `not_found`，不回退到 HTTP 下载。
+
+1. 用户手动检查时发送 `{}`。结果含内容标识 `id`（与 APK 构建共用）、展示版本 `build`、原生接口版本 `bridge`（当前为 `1`）、ZIP 的小写十六进制 `sha256` 和字节数 `size`，不含 `data`。
+2. 核对接口和内容标识，显示来源与版本。代码能访问所有已保存的配对；用户确认信任后才在同一连接发送 `{"sha256":"…"}`。摘要不同返回 `conflict`，匹配则结果另含标准 base64 编码的 `data`。断线或更换来源须重新检查。
+3. 安装前核验摘要。ZIP 至多 4 MiB、256 个文件、解压后共 16 MiB；含本地 `index.html`、公共资源与 `assets/` 下的 JS 和 CSS，不含浏览器的同源授权标记。摘要用于固定用户确认的内容，不代表独立的发布者签名。
+
 #### 能力协商
 
 协议 16 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。协议版本不匹配时，握手会拒绝连接，不通过能力协商回退。
@@ -687,7 +695,7 @@ mogud 0.2.1 on myhost (protocol 16)
 
 | 章节 | 方法 |
 | --- | --- |
-| [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
+| [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.webBundle`](#android-web-更新)、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
 | [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`indexName`、`nativeName`、`title`、`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`lastDispatch`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
@@ -826,6 +834,14 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 Call `daemon.info` first and compare `protocol` with the version you implement (currently `16`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
+
+#### Android Web updates
+
+`daemon.webBundle` serves the Web client embedded in the current `mogud` over authenticated RPC only. Older daemons may return `unknown_method`; builds without Web return `not_found`. Never fall back to an HTTP download.
+
+1. Send `{}` on a manual check. The result includes content identifier `id` (shared with APK builds), display version `build`, native interface version `bridge` (currently `1`), lowercase hex ZIP digest `sha256` and ZIP byte count `size`, without `data`.
+2. Check the interface and content ID, then show the source and version. This code can access all saved pairings. Only after the user confirms trust, send `{"sha256":"…"}` on the same connection. A mismatch returns `conflict`; a match adds standard base64 `data` to the result. Check again after disconnecting or switching sources.
+3. Verify the digest before installation. The ZIP is limited to 4 MiB, 256 files and 16 MiB extracted. It contains a local `index.html`, public files, JS and CSS under `assets/`, without the browser’s same-origin authorization marker. The digest pins the approved content; it is not an independent publisher signature.
 
 #### Feature negotiation
 
@@ -1411,7 +1427,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 
 | Section | Methods |
 | --- | --- |
-| [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
+| [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.webBundle`](#android-web-updates), [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
 | [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`indexName`, `nativeName`, `title`, `projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `lastDispatch`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |

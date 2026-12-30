@@ -1,5 +1,6 @@
 import { createApp, watch } from 'vue'
 import { androidApp, installAndroidBack, syncAndroidBars } from './lib/android'
+import { androidReady } from './lib/androidUpdate'
 import favicon from '../public/favicon.svg?raw'
 import './styles/main.css'
 import App from './shell/App.vue'
@@ -32,6 +33,6 @@ syncWorkingAnimations()
 
 createApp(App).mount('#app')
 if (androidApp) {
-  void installAndroidBack()
+  void installAndroidBack().then(androidReady)
   watch(() => [ui.palette, ui.drawerOpen], () => syncAndroidBars(ui.drawerOpen), { immediate: true })
 }

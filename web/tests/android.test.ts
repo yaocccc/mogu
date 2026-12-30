@@ -9,12 +9,15 @@ vi.mock('@capacitor/core', () => ({
 }))
 vi.mock('@capacitor/app', () => ({ App: { addListener: listen, minimizeApp: minimize } }))
 
-vi.stubEnv('MODE', 'android')
+const androidMeta = document.createElement('meta')
+androidMeta.name = 'mogu-android'
+androidMeta.content = 'a'.repeat(64)
+document.head.append(androidMeta)
 const { installAndroidBack, syncAndroidBars } = await import('@/lib/android')
 const { useVisualViewport } = await import('@/lib/viewport')
 const { pairingURL, isAllowedDaemonURL } = await import('@/protocol/auth')
 const { default: DaemonPair } = await import('@/features/daemons/DaemonPair.vue')
-vi.unstubAllEnvs()
+androidMeta.remove()
 
 afterEach(() => {
   vi.clearAllMocks()

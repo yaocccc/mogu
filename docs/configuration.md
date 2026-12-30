@@ -154,7 +154,7 @@ bin/mogud init --backend codex,pi --dry-run
    ```
 
 2. 在主机另开终端，运行 `bin/mogud --pair`。优先分享首个私网地址，否则用回环。
-3. **内嵌 Web** 用手机相机扫码或打开链接。**纯 Go 版**的二维码是 WebSocket 地址，不是网页，用[独立 Web 或 Android](../web/README.md#配对浏览器)扫码、粘贴或手输地址和 PIN。**终端**须先连上本机或已授权服务，才能用「添加 daemon」；否则先用 Web 或 SSH 登录主机运行 `mogu`。
+3. **内嵌 Web** 用手机相机扫码或打开链接。**未内嵌 Web 的版本**（如 `-tags noweb`）的二维码是 WebSocket 地址，不是网页，用[独立 Web 或 Android](../web/README.md#配对浏览器)扫码、粘贴或手输地址和 PIN。**终端**须先连上本机或已授权服务，才能用「添加 daemon」；否则先用 Web 或 SSH 登录主机运行 `mogu`。
 4. **两端 6 位校验码相同才在主机按 `y`。** 不符按 `n`，`Esc` 或 `Ctrl+C` 关闭配对窗口，过期重新打开。
 
 **撤销要在主机操作，删除客户端记录不算撤销。** 先查设备 ID，再替换 `DEVICE_ID`：
@@ -212,7 +212,7 @@ ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 | `doctor` 报 `unavailable` | 服务账号的 `PATH`、原生目录和权限，特别是 systemd 环境 |
 | `mogu --check` 失败或界面连错主机 | 服务是否启动、本机账号和状态目录、`--url` 和 `MOGU_URL`。未指定地址时，检查走本机，界面可能恢复上次主机 |
 | 找不到模型 | 确认 `enabled` 和登录，重开 `/model`。Pi 启动前只预览本地配置；Antigravity CLI 需能运行 `agy models`（草稿超时 6 秒） |
-| 没有网页或无法配对 | `go install` 不带网页。检查地址、端口、网页协议和 PIN 有效期 |
+| 没有网页或无法配对 | 确认 `mogud` 启动时打印了 Web 地址（`-tags noweb` 和 v0.5.0 及更早的 `go install` 不含网页）。检查地址、端口、网页协议和 PIN 有效期 |
 | 设置没生效 | 核对主机、参数覆盖和[生效时机](#改哪里何时生效)。[插件](plugins.md#排障) · [通知](notifications.md#排障) |
 | 历史缺失 | 查 `/resume` 全部项目和已归档、主机、原生目录及实例 ID。不要删索引重扫 |
 | 发送结果不明或禁止写入 | [查原回执](#故障恢复)，不要重发 |
@@ -519,7 +519,7 @@ The client manages connections, grouping, and model preferences. Credentials liv
    ```
 
 2. In another terminal on the host, run `bin/mogud --pair`. It shares the first private address, otherwise loopback.
-3. **Embedded Web:** Scan with the phone camera or open the link. **Go-only build:** The QR code is a WebSocket URL, not a page. Scan, paste, or enter the address and PIN in [standalone Web or Android](../web/README.md#pair-a-browser). **Terminal:** Add daemon requires an existing local or authorized connection. Otherwise use Web or SSH into the host and run `mogu` there.
+3. **Embedded Web:** Scan with the phone camera or open the link. **Without embedded Web** (e.g. `-tags noweb`): The QR code is a WebSocket URL, not a page. Scan, paste, or enter the address and PIN in [standalone Web or Android](../web/README.md#pair-a-browser). **Terminal:** Add daemon requires an existing local or authorized connection. Otherwise use Web or SSH into the host and run `mogu` there.
 4. **Press `y` on the host only if both six-digit codes match.** Reject with `n`. Close the pairing window with `Esc` or `Ctrl+C`. Reopen if expired.
 
 **Revoke on the host. Removing a client entry doesn't revoke access.** Look up the device ID and substitute it for `DEVICE_ID`:
@@ -577,7 +577,7 @@ Enable `★` in the host menu with `⋯` or `→`. It tracks active and pending 
 | `doctor` says `unavailable` | Service user's `PATH`, native directories, and permissions, especially under systemd |
 | `mogu --check` fails or UI connects to the wrong host | Service running, same local user and state directory, `--url` and `MOGU_URL`. Without an address, checks run locally but the UI may restore the last host |
 | Missing model | Check `enabled` and sign-in. Reopen `/model`. Pi only previews local configuration before startup. Antigravity CLI needs `agy models` (6-second draft timeout) |
-| Missing Web page or pairing failure | `go install` doesn't embed Web. Check address, port, page scheme, and PIN expiry |
+| Missing Web page or pairing failure | Check that `mogud` printed a Web URL at startup (`-tags noweb` and `go install` through v0.5.0 omit Web). Check address, port, page scheme, and PIN expiry |
 | Edits have no effect | Check host, flag overrides, and [when settings apply](#where-and-when-settings-apply). [Plugins](plugins.md#troubleshooting) · [Notifications](notifications.md#troubleshooting) |
 | Missing history | Check All projects and Archived in `/resume`, host, native directories, and instance ID. Don't delete the index to rescan |
 | Unknown delivery or blocked writes | [Check the original receipt](#recovery). Don't resend |

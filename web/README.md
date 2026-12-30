@@ -8,7 +8,7 @@
 
 用浏览器或手机连接电脑上运行的后台服务（`mogud`），无需另装后端（[演示](../README.md#demo)）。
 
-- **同机浏览器：** 按[快速开始](../README.md#构建与运行)启动 `mogud` 并打开打印的 Web 地址（纯 Go `go install` 不含网页）。
+- **同机浏览器：** 按[快速开始](../README.md#构建与运行)启动 `mogud` 并打开打印的 Web 地址。
 - **手机或其他电脑：** 先在主机配置[可达监听地址](../docs/configuration.md#配对与远程访问)，再[配对浏览器](#配对浏览器)（手机的 `127.0.0.1` 不是电脑）。
 - **独立网页：** [启动开发服务或托管 `dist/`](#开发与验证)，本机也须配对。
 
@@ -27,6 +27,8 @@
 试验性 Android 应用只打包 Web 客户端（不含 `mogud`），需 Android 8+ 与更新版 Android System WebView。
 
 - **连接与行为：** 按上方[配对](#配对浏览器)，在 App 内选「扫码配对」（离线解码，需相机权限）、粘贴链接或填地址与 PIN；凭据按服务存本机。仅回环或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）可用 `ws://`（仍经 Noise 加密）。返回键先关浮层或抽屉再最小化，不中止任务；支持全面屏与键盘避让，切回前台查连接，无后台保活或推送。
+- **手动更新：** 在「设置 → 连接」点「检查 Web 更新」，核对当前配对的 `mogud` 地址与 Web 版本。**新代码能访问本机保存的所有配对**，只信任自己控制的主机。点「下载并重载」后才通过现有加密连接下载并在本机运行。不自动检查，旧版或不含 Web 的服务不可用。
+- **离线与恢复：** 启动不依赖联网。更新首次启动失败会回到内置版；也可在「连接」设置或未连接页面点「恢复内置 Web」，保留配对。首次启用此功能或变更原生能力仍需更新 APK。
 - **构建与安全：** 准备 [Web 工具链](../docs/testing.md#web-测试与-e2e)、JDK 21（`JAVA_HOME`）和 Android SDK（`ANDROID_HOME`，Platform 35 与 Build Tools 35.0.0），在仓库根目录执行：
 
 ```sh
@@ -34,7 +36,7 @@ make apk
 adb install -r bin/mogu-android.apk
 ```
 
-Vite 输出到 `web/android/app/src/main/assets/public/`（不改 `web/dist/`），Gradle 直接打包 Capacitor（无需 `cap sync`），Web 更新后重打包。应用关闭备份（`allowBackup="false"`）与 WebView 调试；非调试 APK 用本机调试密钥签名，仅用于个人侧载，保留密钥可覆盖升级。
+Vite 输出到 `web/android/app/src/main/assets/public/`（不改 `web/dist/`），Gradle 直接打包 Capacitor（无需 `cap sync`）。应用关闭备份（`allowBackup="false"`）与 WebView 调试；非调试 APK 用本机调试密钥签名，仅用于个人侧载，保留密钥可覆盖升级。
 
 ### 会话与交互
 
@@ -80,7 +82,7 @@ bash scripts/e2e.sh --routes # 双后端路由用例（MOGU_E2E_JOBS=1 串行）
 
 静态部署只托管 `dist/`，构建期不绑定服务地址，可与 `mogud` 分端口或分机运行；升级服务时同步重建。
 
-- **内嵌资源：** 根目录运行 `make web && go test -tags web ./web`。`mogud` 只内嵌哈希 JS/CSS 的 `.gz`（支持 gzip 直发，其余按需首次解压复用）；哈希资源 `immutable` 缓存一年，首页 `no-cache`，设 `X-Frame-Options: DENY` 与 `X-Content-Type-Options: nosniff`。独立 `dist/` 保留原文件。
+- **内嵌资源：** `go install` 使用最近一次随源码提交的 `web/prebuilt/` 快照，即使指定 `@main` 也不重新构建网页。开发时用 `make mogud` 嵌入本地 `dist/`，在根目录运行 `make web && go test -tags web ./web` 验证。`mogud` 只内嵌哈希 JS/CSS 的 `.gz`（支持 gzip 直发，其余按需首次解压复用）；哈希资源 `immutable` 缓存一年，首页 `no-cache`，设 `X-Frame-Options: DENY` 与 `X-Content-Type-Options: nosniff`。独立 `dist/` 保留原文件。
 - **E2E 与边界：** 日常用根目录 `make test` 或定向用例，[e2e.sh](scripts/e2e.sh) 与 [e2e-schedule.sh](scripts/e2e-schedule.sh) 在隔离沙箱中仅用假后端（[Web 测试与 E2E](../docs/testing.md#web-测试与-e2e)）。功能目录独立、渲染前净化输出；协议变更按[架构与边界](../CONTRIBUTING.md#架构与边界)运行 `go generate ./internal/proto` 并更新 [RPC 与事件映射](src/protocol/types.ts)。
 
 #### 设计令牌
@@ -97,7 +99,7 @@ bash scripts/e2e.sh --routes # 双后端路由用例（MOGU_E2E_JOBS=1 串行）
 
 Connect a browser or phone to a running `mogud` on your computer without installing another backend ([demo](../README.en.md#demo)).
 
-- **Same computer:** [Build and start `mogud`](../README.en.md#build-and-run), then open the printed Web URL (Go-only `go install` omits Web assets).
+- **Same computer:** [Build and start `mogud`](../README.en.md#build-and-run), then open the printed Web URL.
 - **Phone or another computer:** [Configure a reachable listener](../docs/configuration.md#pairing-and-remote-access) on the host, then [pair the browser](#pair-a-browser) (your phone's `127.0.0.1` is not your computer).
 - **Standalone page:** [Run dev or host `dist/`](#develop); pairing is required even locally.
 
@@ -116,6 +118,8 @@ Run `bin/mogud --pair` on the host (see [Pairing and remote access](../docs/conf
 The experimental Android app bundles only the Web client (not `mogud`) and requires Android 8+ with a current Android System WebView.
 
 - **Connect & behavior:** Follow [Pair a browser](#pair-a-browser), then tap **Scan QR code** (offline decoding, camera permission), paste a link, or enter address and PIN; credentials stay on-device per service. `ws://` works only on loopback or literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`), still Noise-encrypted. Back dismisses overlays/drawer before minimizing without interrupting runs; handles edge-to-edge and keyboard insets, checks connectivity on return, and has no background service or push.
+- **Manual updates:** In **Settings → Connection**, tap **Check for Web updates** and verify the paired `mogud` address and Web build. **The new code can access all saved pairings on this device.** Only trust hosts you control. Tap **Download and reload** to download over the existing encrypted connection and run locally. There are no automatic checks. Older daemons and builds without Web cannot supply updates.
+- **Offline and recovery:** Startup works offline. A failed first launch falls back to the built-in version. You can also select **Restore built-in Web** in Connection settings or on the disconnected screen without losing pairings. Enabling this feature for the first time or changing native capabilities still requires an APK update.
 - **Build & security:** Install the [Web toolchain](../docs/testing.md#web-tests-and-e2e), JDK 21 (`JAVA_HOME`), and Android SDK (`ANDROID_HOME`, Platform 35 and Build Tools 35.0.0), then run from the repo root:
 
 ```sh
@@ -123,7 +127,7 @@ make apk
 adb install -r bin/mogu-android.apk
 ```
 
-Vite writes to `web/android/app/src/main/assets/public/` (leaving `web/dist/` untouched), and Gradle bundles Capacitor directly (no `cap sync`); rebuild after Web updates. System backup (`allowBackup="false"`) and WebView debugging are disabled; the non-debuggable APK uses your local debug key for personal sideloading only (keep the key for upgrades).
+Vite writes to `web/android/app/src/main/assets/public/` (leaving `web/dist/` untouched), and Gradle bundles Capacitor directly (no `cap sync`). System backup (`allowBackup="false"`) and WebView debugging are disabled; the non-debuggable APK uses your local debug key for personal sideloading only (keep the key for upgrades).
 
 ### Sessions and controls
 
@@ -169,7 +173,7 @@ bash scripts/e2e.sh --routes # Multi-backend spec only (MOGU_E2E_JOBS=1 for seri
 
 For static hosting, serve only `dist/`; no service URL is baked in at build time, so Web and `mogud` can run on separate ports or hosts (rebuild when upgrading `mogud`).
 
-- **Embedded assets:** Run `make web && go test -tags web ./web` from the repo root. `mogud` embeds only `.gz` files for hashed JS/CSS (streamed directly when gzip is accepted, else inflated once on demand); hashed assets cache for a year (`immutable`), `/` returns `no-cache`, with `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. Standalone `dist/` keeps originals.
+- **Embedded assets:** `go install` uses the last committed `web/prebuilt/` snapshot, even with `@main`. For development, `make mogud` embeds the local `dist/`; verify it with `make web && go test -tags web ./web` from the repo root. `mogud` embeds only `.gz` files for hashed JS/CSS (streamed directly when gzip is accepted, else inflated once on demand); hashed assets cache for a year (`immutable`), `/` returns `no-cache`, with `X-Frame-Options: DENY` and `X-Content-Type-Options: nosniff`. Standalone `dist/` keeps originals.
 - **E2E & boundaries:** Run `make test` at the repo root or targeted specs; [e2e.sh](scripts/e2e.sh) and [e2e-schedule.sh](scripts/e2e-schedule.sh) run isolated sandboxes with fake backends only ([Web tests and E2E](../docs/testing.md#web-tests-and-e2e)). Keep feature directories independent and sanitize agent output; for protocol changes, follow [Architecture and boundaries](../CONTRIBUTING.md#architecture-and-boundaries) to run `go generate ./internal/proto` and update [RPC and event maps](src/protocol/types.ts).
 
 #### Design tokens

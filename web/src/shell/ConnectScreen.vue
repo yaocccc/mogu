@@ -2,6 +2,7 @@
 import { t } from '@/lib/i18n'
 import { androidApp } from '@/lib/android'
 import { Logo } from '@/ui'
+import AndroidUpdate from '@/features/settings/AndroidUpdate.vue'
 import DaemonConnect from '@/features/daemons/DaemonConnect.vue'
 
 /**
@@ -20,6 +21,7 @@ import DaemonConnect from '@/features/daemons/DaemonConnect.vue'
         <p class="text-sm text-muted">{{ t('Connect to a running mogud.', '连接到正在运行的 mogud。') }}</p>
       </div>
       <DaemonConnect />
+      <AndroidUpdate v-if="androidApp" restore-only class="mt-4" />
       <p class="mt-5 text-center text-xs leading-relaxed text-dim">
         {{
           androidApp ? t(

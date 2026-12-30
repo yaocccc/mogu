@@ -1,11 +1,10 @@
-//go:build web
+//go:build !noweb
 
 package web
 
 import (
 	"bytes"
 	"compress/gzip"
-	"embed"
 	"io"
 	"io/fs"
 	"mime"
@@ -17,36 +16,27 @@ import (
 	"time"
 )
 
-// Vite copies public/ verbatim. Keep standalone JS and CSS out of the binary.
-//
-//go:embed dist/index.html public
-var assets embed.FS
-
-// Only Vite's hashed bundles get gzip sidecars, served under their original URLs.
-//
-//go:embed dist/assets/*.js.gz dist/assets/*.css.gz
-var bundles embed.FS
-
 func init() {
 	root, err := fs.Sub(assets, "public")
 	if err != nil {
 		panic(err)
 	}
-	index, err := assets.ReadFile("dist/index.html")
+	index, err := assets.ReadFile(dist + "index.html")
 	if err != nil {
 		panic(err)
 	}
+	Bundle = sync.OnceValues(buildBundle)
 	// Standalone deployments of dist must not probe their host for credentials.
 	index = bytes.Replace(index, []byte("<head>"), []byte(`<head><meta name="mogu-hosted">`), 1)
 	files := http.FileServerFS(root)
-	entries, err := bundles.ReadDir("dist/assets")
+	entries, err := assets.ReadDir(dist + "assets")
 	if err != nil {
 		panic(err)
 	}
 	packed := make(map[string]http.HandlerFunc, len(entries))
 	for _, entry := range entries {
 		url := "/assets/" + strings.TrimSuffix(entry.Name(), ".gz")
-		packed[url] = bundleHandler("dist/assets/" + entry.Name())
+		packed[url] = bundleHandler(dist + "assets/" + entry.Name())
 	}
 	UI = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -65,22 +55,24 @@ func init() {
 	})
 }
 
+func unpack(name string) ([]byte, error) {
+	f, err := assets.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	return io.ReadAll(gz)
+}
+
 func bundleHandler(name string) http.HandlerFunc {
 	// Browsers normally take the direct gzip path. Inflate each fallback
 	// at most once, and only if a client actually requests it.
-	identity := sync.OnceValues(func() ([]byte, error) {
-		f, err := bundles.Open(name)
-		if err != nil {
-			return nil, err
-		}
-		defer f.Close()
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			return nil, err
-		}
-		defer gz.Close()
-		return io.ReadAll(gz)
-	})
+	identity := sync.OnceValues(func() ([]byte, error) { return unpack(name) })
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Accept-Encoding")
 		useGzip, acceptable := negotiateEncoding(r.Header.Values("Accept-Encoding"))
@@ -92,7 +84,7 @@ func bundleHandler(name string) http.HandlerFunc {
 		if useGzip {
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(r.URL.Path)))
-			http.ServeFileFS(w, r, bundles, name)
+			http.ServeFileFS(w, r, assets, name)
 			return
 		}
 		data, err := identity()

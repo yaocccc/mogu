@@ -60,7 +60,7 @@
 
 ### Web 测试与 E2E
 
-`web/` 是独立 npm 工程，[`web/package.json`](../web/package.json) 要求 Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`（CI 用 Node 22）。纯 Go 构建 `mogu` 与不内嵌 Web 的 `mogud` 不需要 Node；`make build` 内嵌 Web 需 Node.js 和 npm。从仓库根目录开始：
+`web/` 是独立 npm 工程，[`web/package.json`](../web/package.json) 要求 Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`（CI 用 Node 22）。`go install` 使用预构建的 Web，无需 Node；`make build` 从源码构建 Web，需要 Node.js 和 npm。从仓库根目录开始：
 
 ```sh
 cd web
@@ -84,7 +84,7 @@ bash scripts/e2e.sh --routes         # 双后端路由套件
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在 `push`（`main` 与 `v*` 标签）、向 `main` 提交 `pull_request`、每日 `schedule` 及手动 `workflow_dispatch`（可选 `stress`）触发。PR 取消过时运行并按改动增量执行，其余触发及 `ci.yml` 改动切为全量门禁：
 
 - `plan` / `docs`：PR 调 `tests/test-plan.py --no-go-list` 计算作业开关（非 PR 为 `mode=full`）；`docs` 装 `lua5.4` 并跑 `python3 tests/check-docs.py`。
-- `test` / `web`：全量分别跑 `tests/verify.py --only go|web`；PR 分别跑 `tests/test-changed.sh --only infra,go,first-run --ci-go-checks`（含 `gofmt`/`go vet`）与 `--only web,e2e --ci-web-build`（Node 22 + `npm ci`）。
+- `test` / `web`：全量分别跑 `tests/verify.py --only go|web`；PR 分别跑 `tests/test-changed.sh --only infra,go,first-run --ci-go-checks`（含 `gofmt`/`go vet`）与 `--only web,e2e --ci-web-build`（Node 22 + `npm ci`）。`v*` 标签还会跑 `make check-release-web`，核对内嵌资源与源码。
 - `stress`：仅手动勾选 `stress` 时跑 `make test-stress MOGU_CPUS=all`。
 
 本地复现（需本地套接字与支持属主核验的 Linux 文件系统）：
@@ -213,7 +213,7 @@ Never call real models, read personal credentials or sessions, hit real quota en
 
 ### Web tests and E2E
 
-`web/` is a standalone npm project; [`web/package.json`](../web/package.json) requires Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (CI uses Node 22). Pure-Go builds of `mogu` and `mogud` without embedded Web do not need Node; `make build` embeds Web and requires Node.js and npm. Start from the repository root:
+`web/` is a standalone npm project; [`web/package.json`](../web/package.json) requires Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (CI uses Node 22). `go install` uses prebuilt Web assets and needs no Node; `make build` compiles Web from source and requires Node.js and npm. Start from the repository root:
 
 ```sh
 cd web
@@ -237,7 +237,7 @@ bash scripts/e2e.sh --routes         # Dual-backend routes suite
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs on `push` (`main` and `v*` tags), `pull_request` to `main`, daily `schedule`, and manual `workflow_dispatch` (optional `stress`). PRs cancel superseded runs and run incremental checks; all other triggers and `ci.yml` edits run the full gate:
 
 - `plan` / `docs`: PRs run `tests/test-plan.py --no-go-list` to compute job flags (non-PR sets `mode=full`); `docs` installs `lua5.4` and runs `python3 tests/check-docs.py`.
-- `test` / `web`: full mode runs `tests/verify.py --only go|web`; PR mode runs `tests/test-changed.sh --only infra,go,first-run --ci-go-checks` (with `gofmt`/`go vet`) and `--only web,e2e --ci-web-build` (Node 22 + `npm ci`).
+- `test` / `web`: full mode runs `tests/verify.py --only go|web`; PR mode runs `tests/test-changed.sh --only infra,go,first-run --ci-go-checks` (with `gofmt`/`go vet`) and `--only web,e2e --ci-web-build` (Node 22 + `npm ci`). On `v*` tags, `make check-release-web` also checks the embedded snapshot against source.
 - `stress`: runs `make test-stress MOGU_CPUS=all` only when `stress` is enabled on manual dispatch.
 
 Reproduce locally (requires local sockets and a Linux filesystem supporting sandbox ownership checks):
