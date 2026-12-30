@@ -585,6 +585,35 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
+  it('keeps the history backend icon when a tab opened by logical ID is parked', async () => {
+    vi.useFakeTimers()
+    const env = await boot([{ name: 'Tools', cwd: '/p' }], {
+      backends: { work: { name: 'Work', short: 'W', logo: 'block-monogram' } },
+    })
+    const w = await mountSidebar()
+    const saved = sum('/saved', { logicalId: 'saved', source: 'work', title: 'Saved' })
+    await env.reply(Methods.SessionsList, { sessions: [saved] })
+    const tab = env.sessions.openSession({ logicalId: 'saved', session: 'h' })!
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], saved))
+    const brand = () => w.get('[data-testid="active-row"] [data-testid="session-brand"]')
+    expect(brand().get('svg').attributes('data-logo')).toBe('block-monogram')
+
+    env.sessions.newDraft('/p')
+    env.sessions.sweep(Date.now() + env.sessions.IDLE_KEEP_MS + 1)
+    await nextTick()
+    expect(tab.phase).toBe('parked')
+    expect(brand().get('svg').attributes('data-logo')).toBe('block-monogram')
+    expect(brand().attributes('title')).toBe('Work (W)')
+
+    await w.get('[data-testid="project-button"]').trigger('click')
+    document.querySelector<HTMLButtonElement>('[data-testid="group-project"]')!.click()
+    await flush()
+    await env.reply(Methods.SessionsList, { sessions: [saved] })
+    await w.get('[data-testid="project-toggle"]').trigger('click')
+    expect(brand().get('svg').attributes('data-logo')).toBe('block-monogram')
+    w.unmount()
+  })
+
   it('dates a completed reply before indexing, not a start, failed empty run or line-only work', async () => {
     vi.useFakeTimers()
     const env = await boot()
