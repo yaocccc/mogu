@@ -40,7 +40,7 @@ async function toggle(event: Event, source?: UsageSource) {
 
     <div v-else-if="error" class="space-y-2">
       <p role="alert" class="text-warning">{{ error }}</p>
-      <button type="button" class="text-accent hover:underline" @click="refresh">{{ t('Retry', '重试') }}</button>
+      <button type="button" class="text-accent hover:underline max-md:min-h-10" @click="refresh">{{ t('Retry', '重试') }}</button>
     </div>
     <p v-else-if="!settings" class="text-dim">{{ t('Loading…', '加载中…') }}</p>
     <div v-else class="space-y-2">

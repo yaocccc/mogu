@@ -64,6 +64,7 @@ Vite 输出到 `web/android/app/src/main/assets/public/`（不改 `web/dist/`）
 | 操作 | Web 行为 |
 | --- | --- |
 | 发送与换行 | 「设置 → 外观 → 回车行为」设定 `Enter`（默认电脑发送、触屏手机含横屏换行，不影响「发送」按钮）；`Shift+Enter`/`Ctrl+J` 换行，输入法组字不提交。送达不明先[核对回执与历史](../docs/configuration.md#故障恢复)（[草稿恢复](../docs/guide.md#发送消息)会覆盖原标签新输入） |
+| 设置导航 | 点击分组，或在分组栏按 `Tab` / `Shift+Tab` 切换、`Enter` 进入面板。表单中 `Tab` 移到下一项。编辑子会话配置时，在名称中按 `Enter` 进入描述，在描述中按 `Enter` 换行；点「保存」才写入。点当前分组、返回按钮或按 `Esc` 回到列表，放弃修改前会先询问 |
 | 停止与按键 | `Esc` 先关浮层、补全、抽屉或详情面板，在输入框无浮层时中止运行；空输入框 `↑`/`↓` 回溯已发消息。浏览器保留部分 `Ctrl` 快捷键，对应操作用界面按钮或斜杠命令（`/help`） |
 | 复制与链接 | 浏览器原生选区、剪贴板与滚动条；外链新标签打开，受支持文件[页内预览](#预览助手回复中的文件)，无 OSC 52 或 `$EDITOR` |
 
@@ -155,6 +156,7 @@ Web calls `fs.preview` only on click, supporting absolute paths and paths relati
 | Task | Web behavior |
 | --- | --- |
 | Send & new line | **Settings → Appearance → Enter key** sets `Enter` (defaults: Send on desktop, New line on touch phones including landscape; **Send** unaffected); `Shift+Enter`/`Ctrl+J` adds a line, IME never submits. If delivery is uncertain, [check receipts and history](../docs/configuration.md#recovery) ([draft restoration](../docs/guide.md#sending-messages) overwrites new input in the original tab) |
+| Settings navigation | Click a group or use `Tab` / `Shift+Tab` on the group bar. Press `Enter` to enter the panel, where `Tab` moves between controls. In a subagent profile, `Enter` moves from **Name** to **Description** or starts a new line in the description. Only **Save** writes changes. Click the active group or back button, or press `Esc`, to return to the list. You’ll be asked before discarding changes. |
 | Stop & keys | `Esc` closes overlays, completions, the drawer, or the details pane first, or stops a run in the composer; empty-composer `↑`/`↓` recalls sent messages. Browsers reserve some `Ctrl` shortcuts, so UI buttons or slash commands replace them (`/help`) |
 | Copy & links | Native browser selection, clipboard, and scrollbars; external links open in a new tab, supported files [preview in-page](#preview-files-in-assistant-replies); no OSC 52 or `$EDITOR` |
 

@@ -101,11 +101,38 @@ describe('settings dialog', () => {
     expect(w.get('[data-testid="settings-tab-connection"]').attributes('aria-selected')).toBe('true')
     expect(w.get('[data-testid="settings-tab-appearance"]').attributes('tabindex')).toBe('-1')
 
-    // Arrow keys move between groups.
-    await w.get('[role="tablist"]').trigger('keydown', { key: 'Home' })
+    // Arrow keys and Home/End do not switch groups.
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']) {
+      await w.get('[data-testid="settings-tab-connection"]').trigger('keydown', { key })
+      expect(shown()).toEqual(['connection'])
+    }
+
+    // Shift+Tab and Tab switch groups without trapping at either end.
+    await w.get('[data-testid="settings-tab-connection"]').trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(shown()).toEqual([ids[ids.length - 2]])
+    await w.get(`[data-testid="settings-tab-${ids[ids.length - 2]}"]`).trigger('keydown', { key: 'Tab' })
+    expect(shown()).toEqual(['connection'])
+
+    // At the last tab, Tab is not prevented (flows naturally to panel content).
+    const lastTabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    w.get('[data-testid="settings-tab-connection"]').element.dispatchEvent(lastTabEvent)
+    expect(lastTabEvent.defaultPrevented).toBe(false)
+    expect(shown()).toEqual(['connection'])
+
+    // At the first tab, Shift+Tab is not prevented (flows naturally out of tablist).
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
+    const firstShiftTab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    w.get('[data-testid="settings-tab-appearance"]').element.dispatchEvent(firstShiftTab)
+    expect(firstShiftTab.defaultPrevented).toBe(false)
     expect(shown()).toEqual(['appearance'])
-    await w.get('[role="tablist"]').trigger('keydown', { key: 'ArrowUp' })
-    expect(shown()).toEqual([ids[ids.length - 1]])
+
+    // Enter on an active tab enters the panel content, and Tab inside the panel is not hijacked.
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('keydown', { key: 'Enter' })
+    expect(w.get('[role="tabpanel"]').element.contains(document.activeElement)).toBe(true)
+    const panelTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(panelTab)
+    expect(panelTab.defaultPrevented).toBe(false)
+    expect(shown()).toEqual(['appearance'])
     w.unmount()
   })
 

@@ -94,7 +94,7 @@ function togglePlugin(e: Event, p: PluginInfo) {
         </p>
         <p v-if="pluginSettings.error" data-testid="plugins-error">{{ oneLine(pluginSettings.error) }}</p>
       </div>
-      <button type="button" class="shrink-0 text-[12px] text-accent hover:underline" data-plugins-refresh
+      <button type="button" class="shrink-0 text-[12px] text-accent hover:underline max-md:min-h-10 max-md:px-1.5" data-plugins-refresh
         @click="refreshPluginSettings()">{{ t('Refresh', '刷新') }}</button>
     </div>
     <template v-if="open">
@@ -105,8 +105,8 @@ function togglePlugin(e: Event, p: PluginInfo) {
       </div>
       <ul v-else class="space-y-3">
         <li v-for="p in pluginSettings.plugins" :key="pluginKey(p.id)" :data-plugin="p.id">
-          <label class="flex items-center gap-2">
-            <input type="checkbox" class="size-4 accent-accent" data-plugin-toggle
+          <label class="flex min-h-8 items-center gap-2 has-enabled:cursor-pointer max-md:min-h-11">
+            <input type="checkbox" class="size-4 shrink-0 accent-accent" data-plugin-toggle
               :checked="isOn(p)" :disabled="!canToggle(p) || pluginSettings.pending.has(pluginKey(p.id))" @change="togglePlugin($event, p)" />
             <span class="min-w-0 truncate text-[13px] font-medium" :class="isOn(p) ? 'text-fg' : 'text-dim'"
               :title="oneLine(p.id)" data-plugin-name>{{ pluginName(p) }}</span>
