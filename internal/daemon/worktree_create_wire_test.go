@@ -91,7 +91,10 @@ func TestDeleteSessionWorktreeWire(t *testing.T) {
 	v := proto.SessionNewParams{RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
 	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
 	e.submitCompleted(t, h.Session, e.pi, "warm", "worktree task")
-	row := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: repo}).Sessions[0]
+	e.awaitPublished(t, h.Session)
+	rows := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: repo}).Sessions
+	require.That(t, len(rows) == 1 && rows[0].LogicalID == h.LogicalID, rows)
+	row := rows[0]
 	require.That(t, row.File != "", row)
 	result := callResult[proto.SessionsDeleteResult](e.w, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: row.File, RemoveWorktree: linked})
 	requireMemberDeleted(t, row.File)
@@ -221,8 +224,7 @@ func TestWorktreeSessionForkWire(t *testing.T) {
 	v := proto.SessionNewParams{RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
 	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
 	e.submitCompleted(t, h.Session, e.pi, "warm", "original task")
-	users := usersUntil(e.w, h.Session, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy })
-	fork := e.w.forked(h.Session, users[0])
+	fork := e.w.forked(h.Session, firstPiForkEntry(e.w, h.Session))
 	page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: repo})
 	require.That(t, page.Total == 2 && len(page.Sessions) == 2, page)
 	child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{File: fork.File}).Session
