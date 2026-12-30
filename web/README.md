@@ -2,24 +2,24 @@
 
 ## 简体中文
 
-[文档](../README.md#文档) · [会话与交互](#会话与交互) · [Android](#构建-android-apk) · [开发与验证](#开发与验证) · [English](#english)
+[English](#english) · [文档](../README.md#文档) · [会话与交互](#会话与交互) · [Android](#构建-android-apk) · [开发与验证](#开发与验证)
 
 ### 启动与配对
 
 用浏览器或手机连接电脑上运行的后台服务（`mogud`），无需另装后端（[演示](../README.md#demo)）。
 
 - **同机浏览器：** 按[快速开始](../README.md#构建与运行)启动 `mogud` 并打开打印的 Web 地址（纯 Go `go install` 不含网页）。
-- **手机或其他电脑：** 先在主机配置[可达监听地址](../docs/configuration.zh-CN.md#配对与远程访问)，再[配对浏览器](#配对浏览器)（手机的 `127.0.0.1` 不是电脑）。
+- **手机或其他电脑：** 先在主机配置[可达监听地址](../docs/configuration.md#配对与远程访问)，再[配对浏览器](#配对浏览器)（手机的 `127.0.0.1` 不是电脑）。
 - **独立网页：** [启动开发服务或托管 `dist/`](#开发与验证)，本机也须配对。
 
-**免配对范围：** 内嵌 Web 默认对回环免配对，同机其他用户或端口转发者也可操作；共享机器请设 `"localWebAutoConnect": false` 并重启。私网 `trust@` 同样授予所有可达者服务账号权限（[私网直连](../docs/configuration.zh-CN.md#私网直连)）。
+**免配对范围：** 内嵌 Web 默认对回环免配对，同机其他用户或端口转发者也可操作；共享机器请设 `"localWebAutoConnect": false` 并重启。私网 `trust@` 同样授予所有可达者服务账号权限（[私网直连](../docs/configuration.md#私网直连)）。
 
 #### 配对浏览器
 
-在主机运行 `bin/mogud --pair`（监听、隧道与撤销见[配对与远程访问](../docs/configuration.zh-CN.md#配对与远程访问)）。内嵌 Web 用手机相机扫二维码即可打开；独立网页或手动添加时点「添加 daemon」，扫码、粘贴链接或填地址、43 位 PIN 与设备名，**核对目标地址**后再在主机按 `y` 确认 6 位校验码。网页内「移除」只忘本机记录，丢失设备须在主机执行 `mogud pair revoke ID`。
+在主机运行 `bin/mogud --pair`（监听、隧道与撤销见[配对与远程访问](../docs/configuration.md#配对与远程访问)）。内嵌 Web 用手机相机扫二维码即可打开；独立网页或手动添加时点「添加 daemon」，扫码、粘贴链接或填地址、43 位 PIN 与设备名，**核对目标地址**后再在主机按 `y` 确认 6 位校验码。网页内「移除」只忘本机记录，丢失设备须在主机执行 `mogud pair revoke ID`。
 
 - **页内扫码：** 需 HTTPS 或回环、相机权限及 `BarcodeDetector`（本机解码，读码或关闭即停）；不可用时用系统相机或粘贴链接。
-- **来源与传输：** [Noise 加密](../docs/protocol.zh-CN.md#传输加密)不保护 HTTP 网页；跨不可信网络须用 HTTPS 配 `wss://`，HTTPS 仅对回环允许 `ws://`（如 [SSH 隧道](../docs/configuration.zh-CN.md#ssh-隧道)），HTTP 仅限可信局域网或本机隧道。
+- **来源与传输：** [Noise 加密](../docs/protocol.md#传输加密)不保护 HTTP 网页；跨不可信网络须用 HTTPS 配 `wss://`，HTTPS 仅对回环允许 `ws://`（如 [SSH 隧道](../docs/configuration.md#ssh-隧道)），HTTP 仅限可信局域网或本机隧道。
 - **凭据与安全：** 连接前剥离配对参数与片段，绝不接收主 token。凭据按地址存 `localStorage`（受阻时警告并退回当前标签页 `sessionStorage`），改地址须重配。连接失败不删凭据（`4401` 仅提示被拒，`/healthz` 只查可达性）；CSP 禁内联脚本、远程图片与字体。
 
 #### 构建 Android APK
@@ -27,7 +27,7 @@
 试验性 Android 应用只打包 Web 客户端（不含 `mogud`），需 Android 8+ 与更新版 Android System WebView。
 
 - **连接与行为：** 按上方[配对](#配对浏览器)，在 App 内选「扫码配对」（离线解码，需相机权限）、粘贴链接或填地址与 PIN；凭据按服务存本机。仅回环或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）可用 `ws://`（仍经 Noise 加密）。返回键先关浮层或抽屉再最小化，不中止任务；支持全面屏与键盘避让，切回前台查连接，无后台保活或推送。
-- **构建与安全：** 准备 [Web 工具链](../docs/testing.zh-CN.md#web-测试与-e2e)、JDK 21（`JAVA_HOME`）和 Android SDK（`ANDROID_HOME`，Platform 35 与 Build Tools 35.0.0），在仓库根目录执行：
+- **构建与安全：** 准备 [Web 工具链](../docs/testing.md#web-测试与-e2e)、JDK 21（`JAVA_HOME`）和 Android SDK（`ANDROID_HOME`，Platform 35 与 Build Tools 35.0.0），在仓库根目录执行：
 
 ```sh
 make apk
@@ -38,16 +38,16 @@ Vite 输出到 `web/android/app/src/main/assets/public/`（不改 `web/dist/`）
 
 ### 会话与交互
 
-**手机左右滑动开合侧栏，轻触顶栏标题开菜单。** 长按列表项（桌面右键或 `Shift+F10`）开操作菜单；宽屏拖面板边缘或聚焦分隔线按 `←`/`→` 调宽（双击/`Enter` 重置）。通用会话、工作树与问卷见[使用指南](../docs/guide.zh-CN.md)。
+**手机左右滑动开合侧栏，轻触顶栏标题开菜单。** 长按列表项（桌面右键或 `Shift+F10`）开操作菜单；宽屏拖面板边缘或聚焦分隔线按 `←`/`→` 调宽（双击/`Enter` 重置）。通用会话、工作树与问卷见[使用指南](../docs/guide.md)。
 
 | Web 特有入口 | 位置与行为 |
 | --- | --- |
-| 主机与关注 | 侧栏左上角、顶栏「切换服务…」或 `/daemon [name]`，刷新重连上次有效服务；编辑服务可开[启动时关注](../docs/configuration.zh-CN.md#启动时关注)（默认关，需持久配对，与终端独立） |
+| 主机与关注 | 侧栏左上角、顶栏「切换服务…」或 `/daemon [name]`，刷新重连上次有效服务；编辑服务可开[启动时关注](../docs/configuration.md#启动时关注)（默认关，需持久配对，与终端独立） |
 | 图片与阅读 | 粘贴/拖放/附加 PNG、JPEG、GIF、WebP，合计上限 8 MiB（仅存内存）；点「最新」回底、失败点「重新同步」、截断工具点详情 |
-| 归档与面板 | `/resume` →「已归档」点击恢复并打开，**⋯** 仅恢复；顶栏菜单含「交接到其他后端…」；侧栏开[待办](../docs/plugins.zh-CN.md#共享待办-todo)，点 [Worker](../docs/tool-views.zh-CN.md#worker-与内置模板) 卡片看详情（`Esc`/「返回」退出） |
-| 设置与命令 | `/setting` 中「外观」「侧栏」与插件卡片显隐仅限本浏览器，「连接」看版本，其余[全端共享](../docs/configuration.zh-CN.md#改哪里何时生效)。斜杠命令同[使用指南](../docs/guide.zh-CN.md#斜杠命令)，另增 `/daemon [name]`、`/setting delegates`（无 `/worktree`、`/summary`、`/quit`） |
+| 归档与面板 | `/resume` →「已归档」点击恢复并打开，**⋯** 仅恢复；顶栏菜单含「交接到其他后端…」；侧栏开[待办](../docs/plugins.md#共享待办-todo)，点 [Worker](../docs/tool-views.md#worker-与内置模板) 卡片看详情（`Esc`/「返回」退出） |
+| 设置与命令 | `/setting` 中「外观」「侧栏」与插件卡片显隐仅限本浏览器，「连接」显示工作区信息，[共享设置](../docs/configuration.md#改哪里何时生效)和 `/reload` 操作**当前对话主机**。斜杠命令同[使用指南](../docs/guide.md#斜杠命令)，另增 `/daemon [name]`、`/setting delegates`（无 `/worktree`、`/summary`、`/quit`） |
 
-**清空与删除风险：** 「清空」会永久删除**所有项目**中支持批量删除的归档会话（含筛选外条目）。删父会话会一并删直属子会话与确认框列出的独占工作树，父会话「删除工作树」默认不勾选；被删工作树中的未提交修改和未跟踪文件无法恢复（[删除规则](../docs/guide.zh-CN.md#归档和删除)）。
+**清空与删除风险：** 「清空」会永久删除**所有项目**中支持批量删除的归档会话（含筛选外条目）。删父会话会一并删直属子会话与确认框列出的独占工作树，父会话「删除工作树」默认不勾选；被删工作树中的未提交修改和未跟踪文件无法恢复（[删除规则](../docs/guide.md#归档和删除)）。
 
 **后台订阅：** 最多自动订阅 8 个后台任务，其余先显摘要、选中时订阅；空闲订阅 5 分钟后或名额紧张时释放，不停止任务，冷读不启写者，重启后按 `logicalId` 退避重连。
 
@@ -55,19 +55,19 @@ Vite 输出到 `web/android/app/src/main/assets/public/`（不改 `web/dist/`）
 
 已订阅、就绪且非只读会话的助手回复中，Markdown 链接、图片引用、行内代码与简单纯文本路径会自动带预览按钮（用户消息、思考、工具输出与代码块除外；外链不变）。
 
-点击时才经 `fs.preview` 向 `mogud` 请求，支持绝对路径或相对工作目录路径（含 `../` 和隐藏目录）。已认证订阅者可预览**任意目录**中 `mogud` 运行用户可读的文件，不支持符号链接或多硬链接。上限：PNG/JPEG/GIF/WebP **8 MiB**；SVG（仅按图片解码）与 HTML（`.htm`/`.html`，净化后在无脚本、无联网、无邻近文件的沙箱中静态预览，须内联样式与图片）**1 MiB**（[协议限制](../docs/protocol.zh-CN.md#助手回复中的文件预览)）。
+点击时才经 `fs.preview` 向 `mogud` 请求，支持绝对路径或相对工作目录路径（含 `../` 和隐藏目录）。已认证订阅者可预览**任意目录**中 `mogud` 运行用户可读的文件，不支持符号链接或多硬链接。上限：PNG/JPEG/GIF/WebP **8 MiB**；SVG（仅按图片解码）与 HTML（`.htm`/`.html`，净化后在无脚本、无联网、无邻近文件的沙箱中静态预览，须内联样式与图片）**1 MiB**（[协议限制](../docs/protocol.md#助手回复中的文件预览)）。
 
 #### 与终端客户端的差异
 
 | 操作 | Web 行为 |
 | --- | --- |
-| 发送与换行 | 「设置 → 外观 → 回车行为」设定 `Enter`（默认电脑发送、触屏手机含横屏换行，不影响「发送」按钮）；`Shift+Enter`/`Ctrl+J` 换行，输入法组字不提交。送达不明先[核对回执与历史](../docs/configuration.zh-CN.md#故障恢复)（[草稿恢复](../docs/guide.zh-CN.md#发送消息)会覆盖原标签新输入） |
+| 发送与换行 | 「设置 → 外观 → 回车行为」设定 `Enter`（默认电脑发送、触屏手机含横屏换行，不影响「发送」按钮）；`Shift+Enter`/`Ctrl+J` 换行，输入法组字不提交。送达不明先[核对回执与历史](../docs/configuration.md#故障恢复)（[草稿恢复](../docs/guide.md#发送消息)会覆盖原标签新输入） |
 | 停止与按键 | `Esc` 先关浮层、补全、抽屉或详情面板，在输入框无浮层时中止运行；空输入框 `↑`/`↓` 回溯已发消息。浏览器保留部分 `Ctrl` 快捷键，对应操作用界面按钮或斜杠命令（`/help`） |
 | 复制与链接 | 浏览器原生选区、剪贴板与滚动条；外链新标签打开，受支持文件[页内预览](#预览助手回复中的文件)，无 OSC 52 或 `$EDITOR` |
 
 ### 开发与验证
 
-Vue 3 + Tailwind CSS v4 + TypeScript + Vite，仅经[公开协议](../docs/protocol.zh-CN.md)连 `mogud`，不读主机文件、不启后端。安装 [Node.js 与 npm](../docs/testing.zh-CN.md#web-测试与-e2e) 后，在 `web/` 运行：
+Vue 3 + Tailwind CSS v4 + TypeScript + Vite，仅经[公开协议](../docs/protocol.md)连 `mogud`，不读主机文件、不启后端。安装 [Node.js 与 npm](../docs/testing.md#web-测试与-e2e) 后，在 `web/` 运行：
 
 ```sh
 npm ci
@@ -81,7 +81,7 @@ bash scripts/e2e.sh --routes # 双后端路由用例（MOGU_E2E_JOBS=1 串行）
 静态部署只托管 `dist/`，构建期不绑定服务地址，可与 `mogud` 分端口或分机运行；升级服务时同步重建。
 
 - **内嵌资源：** 根目录运行 `make web && go test -tags web ./web`。`mogud` 只内嵌哈希 JS/CSS 的 `.gz`（支持 gzip 直发，其余按需首次解压复用）；哈希资源 `immutable` 缓存一年，首页 `no-cache`，设 `X-Frame-Options: DENY` 与 `X-Content-Type-Options: nosniff`。独立 `dist/` 保留原文件。
-- **E2E 与边界：** 日常用根目录 `make test` 或定向用例，[e2e.sh](scripts/e2e.sh) 与 [e2e-schedule.sh](scripts/e2e-schedule.sh) 在隔离沙箱中仅用假后端（[Web 测试与 E2E](../docs/testing.zh-CN.md#web-测试与-e2e)）。功能目录独立、渲染前净化输出；协议变更按[架构与边界](../CONTRIBUTING.zh-CN.md#架构与边界)运行 `go generate ./internal/proto` 并更新 [RPC 与事件映射](src/protocol/types.ts)。
+- **E2E 与边界：** 日常用根目录 `make test` 或定向用例，[e2e.sh](scripts/e2e.sh) 与 [e2e-schedule.sh](scripts/e2e-schedule.sh) 在隔离沙箱中仅用假后端（[Web 测试与 E2E](../docs/testing.md#web-测试与-e2e)）。功能目录独立、渲染前净化输出；协议变更按[架构与边界](../CONTRIBUTING.md#架构与边界)运行 `go generate ./internal/proto` 并更新 [RPC 与事件映射](src/protocol/types.ts)。
 
 #### 设计令牌
 
@@ -91,7 +91,7 @@ bash scripts/e2e.sh --routes # 双后端路由用例（MOGU_E2E_JOBS=1 串行）
 
 ## English
 
-[Documentation](../README.en.md#documentation) · [Sessions](#sessions-and-controls) · [Android](#android-apk) · [Develop](#develop) · [简体中文](#简体中文)
+[简体中文](#简体中文) · [Documentation](../README.en.md#documentation) · [Sessions](#sessions-and-controls) · [Android](#android-apk) · [Develop](#develop)
 
 ### Use
 
@@ -127,14 +127,14 @@ Vite writes to `web/android/app/src/main/assets/public/` (leaving `web/dist/` un
 
 ### Sessions and controls
 
-**On phones, swipe sideways to toggle the sidebar and tap the header title for its menu.** Long-press list items (right-click or `Shift+F10` on desktop) for actions; on wide screens, drag pane edges or focus the separator with `←`/`→` (double-click or `Enter` resets). Shared sessions, worktrees, and questionnaires live in the [User Guide](../docs/guide.md).
+**On phones, swipe sideways to toggle the sidebar and tap the header title for its menu.** Long-press list items (right-click or `Shift+F10` on desktop) for actions; on wide screens, drag pane edges or focus the separator with `←`/`→` (double-click or `Enter` resets). Shared sessions, worktrees, and questionnaires live in the [User Guide](../docs/guide.md#english).
 
 | Web entry point | Where and how it works |
 | --- | --- |
 | Hosts & follow | Top-left switcher, header **Switch daemon…**, or `/daemon [name]`; reload reconnects to the last valid service. Edit a service to enable [Follow on startup](../docs/configuration.md#follow-on-startup) (off by default, needs persistent pairing, separate from TUI) |
 | Images & reading | Paste, drop, or attach PNG/JPEG/GIF/WebP up to 8 MiB total (memory only); **Latest** jumps to bottom, **Retry sync** retries failed sync, open details for truncated tool previews |
 | Archive & views | `/resume` → **Archived** clicks to restore & open (**⋯** restores only); header menu has **Handoff to backend…**; sidebar opens [Todo](../docs/plugins.md#shared-todo-list), select a [Worker](../docs/tool-views.md#worker-and-built-in-templates) card for details (`Esc` / **Back** exits) |
-| Settings & commands | In `/setting`, **Appearance**, **Sidebar**, and plugin card visibility stay local and **Connection** shows version; the rest are [shared across clients](../docs/configuration.md#where-and-when-settings-apply). Slash commands match the [User Guide](../docs/guide.md#slash-commands), adding `/daemon [name]` and `/setting delegates` (no `/worktree`, `/summary`, `/quit`) |
+| Settings & commands | In `/setting`, **Appearance**, **Sidebar**, and plugin card visibility stay local. **Connection** shows the workspace. [Shared settings](../docs/configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Slash commands match the [User Guide](../docs/guide.md#slash-commands), adding `/daemon [name]` and `/setting delegates` (no `/worktree`, `/summary`, `/quit`) |
 
 **Clear and deletion risks:** **Clear** permanently deletes eligible archived sessions across **all projects** (even outside your filter). Deleting a parent also removes direct children and exclusive worktrees listed in the confirmation, while the parent's **Delete worktree** checkbox defaults to off; uncommitted changes and untracked files in removed worktrees are lost ([deletion rules](../docs/guide.md#archiving-and-deletion)).
 
@@ -156,7 +156,7 @@ Web calls `fs.preview` only on click, supporting absolute paths and paths relati
 
 ### Develop
 
-Vue 3 + Tailwind CSS v4 + TypeScript + Vite; talks to `mogud` only over the [public protocol](../docs/protocol.md) and never reads host files or starts backends. With [Node.js and npm](../docs/testing.md#web-tests-and-e2e) installed, run in `web/`:
+Vue 3 + Tailwind CSS v4 + TypeScript + Vite; talks to `mogud` only over the [public protocol](../docs/protocol.md#english) and never reads host files or starts backends. With [Node.js and npm](../docs/testing.md#web-tests-and-e2e) installed, run in `web/`:
 
 ```sh
 npm ci

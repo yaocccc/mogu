@@ -39,6 +39,8 @@ Add `$GOBIN` (default `$(go env GOPATH)/bin`) to `PATH` and omit `bin/` below. U
 
 </details>
 
+**Upgrading?** [Stop writes and back up both Mogu state and native history](docs/configuration.md#backup-and-restore) before starting. Older indexes may be rebuilt.
+
 **Terminal 1: Start the service.** Sign in to one tool and check that `pi`, `codex`, or `agy` can reply on its own. On first use, run `bin/mogud init`, choose the tool, and confirm with `y`. Already configured? [Check the backend list](docs/configuration.md#choosing-backends) instead. Omitting it enables Pi by default.
 
 <a id="security-and-data"></a>
@@ -59,13 +61,13 @@ Or open the printed Web address. Check the chat host, choose a model with `/mode
 
 ## Documentation
 
-- **Use:** [User guide](docs/guide.md) · [Shortcuts](docs/guide.md#key-bindings) · [Web and Android](web/README.md#use) · [Pair a phone or use SSH](docs/configuration.md#pairing-and-remote-access)
-- **Configure:** [Settings](docs/configuration.md) · [Run at login](docs/configuration.md#systemd) · [Backup and upgrades](docs/configuration.md#backup-and-restore)
-- **Extend:** [Lua plugins](docs/plugins.md) · [Telegram notifications](docs/notifications.md) · [Tool views and Worker](docs/tool-views.md)
-- **Develop:** [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Add a backend](docs/backends.md) · [Protocol](docs/protocol.md) · [Testing](docs/testing.md)
+- **Use:** [User guide](docs/guide.md#english) · [Shortcuts](docs/guide.md#key-bindings) · [Web and Android](web/README.md#use) · [Pair a phone or use SSH](docs/configuration.md#pairing-and-remote-access)
+- **Configure:** [Settings](docs/configuration.md#english) · [Run at login](docs/configuration.md#systemd) · [Backup and upgrades](docs/configuration.md#backup-and-restore)
+- **Extend:** [Lua plugins](docs/plugins.md#english) · [Telegram notifications](docs/notifications.md#english) · [Tool views and Worker](docs/tool-views.md#english)
+- **Develop:** [Contributing](CONTRIBUTING.md#english) · [Architecture](docs/architecture.md#english) · [Add a backend](docs/backends.md#english) · [Protocol](docs/protocol.md#english) · [Testing](docs/testing.md#english)
 
 ## Roadmap
 
 Improve Web, Android, plugins, multi-host workflows, and [Antigravity CLI support](docs/testing.md#open-issues-and-acceptance-criteria). Explore more backends and authenticated relays.
 
-[Known limitations](docs/configuration.md#known-limitations) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md#reporting-a-vulnerability)
+[Known limitations](docs/configuration.md#known-limitations) · [Changelog](CHANGELOG.md#english) · [Security policy](SECURITY.md#reporting-a-vulnerability)

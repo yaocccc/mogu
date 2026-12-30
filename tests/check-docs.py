@@ -18,10 +18,8 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-PROTOCOL_GUIDES = {
-    Path("docs/protocol.md"): "Protocol index",
-    Path("docs/protocol.zh-CN.md"): "协议索引",
-}
+PROTOCOL_GUIDE = Path("docs/protocol.md")
+READMES = {Path("README.md"): "简体中文", Path("README.en.md"): "English"}
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$")
 INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
@@ -90,17 +88,29 @@ def syntax_example(language, code, line, error):
 class Document:
     def __init__(self, root, path, errors):
         self.path = path
-        self.anchors = set()
+        self.bilingual = path.is_relative_to("docs") or path in {Path("CONTRIBUTING.md"), Path("web/README.md")}
+        self.anchors = {}
         self.headings = []
         self.links = []
-        self.terms = {}
+        self.terms = []
         self.code_spans = []
         self.examples = 0
         self.error = lambda line, message: errors.append(f"{path}:{line}: {message}")
         self.scan((root / path).read_text(encoding="utf-8"))
 
+    def language(self, line):
+        if self.bilingual:
+            return "English" if line >= self.anchors.get("english", sys.maxsize) else "简体中文"
+        return READMES.get(self.path)
+
+    def add_anchor(self, name, line):
+        if name in self.anchors:
+            self.error(line, f"duplicate Markdown anchor: {name}")
+        else:
+            self.anchors[name] = line
+
     def scan(self, text):
-        collect_spans = self.path in PROTOCOL_GUIDES
+        collect_spans = self.path == PROTOCOL_GUIDE
         fence = None
         generated_anchors = set()
         table_width = None
@@ -124,11 +134,13 @@ class Document:
                 self.headings.append((number, len(heading[1]), heading[2]))
                 base = anchor = slug(heading[2])
                 suffix = 1
-                while anchor in generated_anchors:
+                # In bilingual guides a suffix would silently redirect old links
+                # to the first language. Require distinct heading slugs instead.
+                while not self.bilingual and anchor in generated_anchors:
                     anchor = f"{base}-{suffix}"
                     suffix += 1
                 generated_anchors.add(anchor)
-                self.anchors.add(anchor)
+                self.add_anchor(anchor, number)
 
             for span in INLINE_CODE.finditer(line):
                 token = span[2].strip()
@@ -139,8 +151,7 @@ class Document:
                     terms.append(api[0])
                 if DOTTED.fullmatch(token) or token in {"/ws", "/pair"}:
                     terms.append(token)
-                for term in terms:
-                    self.terms.setdefault(term, number)
+                self.terms.extend((number, term) for term in terms)
 
             # GFM tables require escaping a literal pipe (even in inline code).
             row = line.strip()
@@ -159,7 +170,7 @@ class Document:
             for tag in TAG.finditer(body):
                 for attr, _, value in ATTRIBUTE.findall(tag[0]):
                     if attr.lower() in {"id", "name"}:
-                        self.anchors.add(html.unescape(value))
+                        self.add_anchor(html.unescape(value), number)
                     else:
                         self.links.append((number, value))
         if fence:
@@ -197,33 +208,62 @@ def check_links(root, documents):
                 continue
             if not dest.exists():
                 doc.error(line, f"missing local target: {target}")
-            elif url.fragment and dest.suffix.lower() == ".md":
+            elif dest.suffix.lower() == ".md":
                 linked = documents.get(relative)
-                if linked is None or unquote(url.fragment) not in linked.anchors:
+                anchor = unquote(url.fragment)
+                if anchor and (linked is None or anchor not in linked.anchors):
                     doc.error(line, f"missing Markdown anchor: {target}")
+                elif linked:
+                    # Allow the switches between READMEs and within a guide.
+                    if path in READMES and relative in READMES:
+                        continue
+                    if linked is doc and anchor in {"简体中文", "english"}:
+                        continue
+                    source = doc.language(line)
+                    destination = linked.language(linked.anchors.get(anchor, 1))
+                    if source and destination and source != destination:
+                        doc.error(line, f"link opens the other language: {target}")
     return count
 
 
+def check_pair(cn, en):
+    # The two translations share a file except for the root README.
+    def content(doc, language):
+        depths = [d for n, d, _ in doc.headings if d > 1 and doc.language(n) == language]
+        terms = {term: n for n, term in doc.terms if doc.language(n) == language}
+        return depths, terms
+
+    cn_depths, cn_terms = content(cn, "简体中文")
+    en_depths, en_terms = content(en, "English")
+    if cn_depths != en_depths:
+        cn.error(1, f"heading outline differs from English in {en.path}: {cn_depths} vs {en_depths}")
+    for term in sorted(cn_terms.keys() - en_terms.keys()):
+        cn.error(cn_terms[term], f"`{term}` missing from English in {en.path}")
+    for term in sorted(en_terms.keys() - cn_terms.keys()):
+        en.error(en_terms[term], f"`{term}` missing from 简体中文 in {cn.path}")
+
+
 def check_mirrors(documents):
-    for path, cn in documents.items():
-        if path == Path("README.md"):
-            mirror = Path("README.en.md")
-        elif path.name.endswith(".zh-CN.md"):
-            mirror = path.with_name(path.name.removesuffix(".zh-CN.md") + ".md")
-        else:
-            continue
-        en = documents.get(mirror)
-        if not en:
-            cn.error(1, f"missing English mirror {mirror}")
-            continue
-        # The titles are translated; compare the outline below each title.
-        cn_depths = [depth for _, depth, _ in cn.headings if depth > 1]
-        en_depths = [depth for _, depth, _ in en.headings if depth > 1]
-        if cn_depths != en_depths:
-            cn.error(1, f"heading outline differs from {en.path}: {cn_depths} vs {en_depths}")
-        for doc, other in ((cn, en), (en, cn)):
-            for term in sorted(doc.terms.keys() - other.terms.keys()):
-                doc.error(doc.terms[term], f"`{term}` missing from mirror {other.path}")
+    cn = documents.get(Path("README.md"))
+    en = documents.get(Path("README.en.md"))
+    if cn and en:
+        check_pair(cn, en)
+    elif cn:
+        cn.error(1, "missing English mirror README.en.md")
+    elif en:
+        en.error(1, "missing Chinese README.md")
+
+    for path, doc in documents.items():
+        if path not in READMES and path.name.endswith((".zh-CN.md", ".en.md")):
+            doc.error(1, "keep both languages in one Markdown file")
+        elif doc.bilingual:
+            if [title for _, depth, title in doc.headings if depth == 2] != ["简体中文", "English"]:
+                doc.error(1, "expected ## 简体中文 followed by ## English")
+                continue
+            for language, target in (("简体中文", "#english"), ("English", "#简体中文")):
+                if not any(link == target and doc.language(n) == language for n, link in doc.links):
+                    doc.error(doc.anchors[language.lower()], f"missing language switch to {target}")
+            check_pair(doc, doc)
 
 
 def check_protocol(root, documents, errors):
@@ -236,16 +276,17 @@ def check_protocol(root, documents, errors):
                 sources.setdefault(json.loads(match[2]), f"{path.relative_to(root)}:{number} ({match[1]})")
     if not sources:
         errors.append("internal/proto: no method, event or error-code declarations found")
-    for path, title in PROTOCOL_GUIDES.items():
-        doc = documents.get(path)
-        if doc is None:
-            errors.append(f"{path}: missing protocol guide")
-            continue
-        first = next((n for n, depth, text in doc.headings if depth == 2 and text == title), None)
+    doc = documents.get(PROTOCOL_GUIDE)
+    if doc is None:
+        errors.append(f"{PROTOCOL_GUIDE}: missing protocol guide")
+        return len(sources)
+    for language, title in (("简体中文", "协议索引"), ("English", "Protocol index")):
+        first = next((n for n, depth, text in doc.headings
+                      if depth == 3 and text == title and doc.language(n) == language), None)
         if first is None:
-            doc.error(1, f"missing ## {title}")
+            doc.error(1, f"missing ### {title}")
             continue
-        last = next((n for n, depth, _ in doc.headings if n > first and depth <= 2), None)
+        last = next((n for n, depth, _ in doc.headings if n > first and depth <= 3), None)
         terms = {span for n, span in doc.code_spans if n > first and (last is None or n < last)}
         for value in sorted(sources.keys() - terms):
             doc.error(first, f"protocol index missing `{value}` from {sources[value]}")
