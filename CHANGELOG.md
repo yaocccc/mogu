@@ -2,11 +2,43 @@
 
 ## Unreleased
 
-- Smaller default builds: the TUI renders Markdown directly with Goldmark, and `mogud` serves precompressed JavaScript and CSS with long-lived caching for hashed assets. Use `make build LDFLAGS=` for debug symbols.
-- 默认构建体积更小：TUI 直接用 Goldmark 渲染 Markdown，`mogud` 直接发送预压缩的 JavaScript 和 CSS，并允许浏览器长期缓存带哈希的资源。用 `make build LDFLAGS=` 保留调试符号。
+## v0.4.0 (2026-12-30)
 
-- Removed the `/context` example plugin. The session header still shows context usage but no longer opens a panel on click.
-- 移除 `/context` 示例插件。会话标题栏仍显示上下文用量，点击不再打开面板。
+### English
+
+**Before upgrading from v0.3.0 (breaking changes)**
+
+1. [Stop writes and back up offline](docs/configuration.md#backup-and-restore). Save drafts separately, let tasks finish, record unresolved operation IDs and stop `mogud` and native writers. Back up the entire state directory (including SQLite WAL/SHM files) and all native stores together, preserving permissions.
+2. **Schema 13 → 14 rebuilds the index without migrating it.** Before rebuilding, `mogud` saves a readable old index to `sessions/backup-v<ver>-*.sqlite`. Discovery reads native histories. Old logical IDs, index-only names, archive flags, model preferences, parent links, receipts and deduplication records stay in the backup. Check uncertain deliveries against the old receipts and native history; do not resend automatically.
+3. Upgrade `mogud`, `mogu`, Web and third-party clients together ([RPC v16](docs/protocol.md), `mogu.rpc.v16`, pairing v3). Remove `publicUrl` and `webUrl` from `mogud.json`. Replace `--public-url` and `--web-url` with `mogud --pair --url URL` when overriding a share link.
+4. **Review access before restarting.** A private-only `listen` list in `mogud.json` also opens the default loopback listeners. The `--listen` flag replaces the entire list. Anyone who can reach the embedded Web UI over loopback, including other local users and port-forwarding clients, may control the daemon without pairing. Set `localWebAutoConnect` to `false` to require pairing. Private addresses require pairing unless explicitly prefixed with `trust@`.
+5. Review [Lua plugins](docs/plugins.md). Dashboard and the header binding are gone. Replace `mogu.dashboard.register` cards with `mogu.sidebar.register` and remove `mogu.bind("header.ctx_stat", …)`. The `/context` and `updatePlan.lua` examples were removed. The header still shows context usage but no longer opens a panel.
+
+**Highlights**
+
+- **Web and pairing.** `make build` embeds Web in `mogud` on the daemon port. Open a [pairing link or QR code](docs/configuration.md#pairing-and-remote-access) with a single-use, 43-character invitation and compare the six-digit check code on both devices before approving. Plain `go install` builds do not embed Web.
+- **[Persistent subagents](docs/guide.md#subagents).** Configure profiles with `/setting delegates`. Pi and Codex parents can delegate to Pi, Codex or Antigravity CLI, reuse a child session and receive results without polling. The parent row shows pending requests. Ordinary forks stay separate.
+- **Deletion takes effect on confirmation, without an undo window.** Deleting a parent also deletes its direct children, including archived ones, and the listed exclusive child worktrees. Uncommitted and untracked files there are lost. The parent's own worktree is a separate opt-in.
+- **Sessions.** A new draft replaces Dashboard. Both sidebars sort by the last confirmed user send, not assistant activity. Mogu aliases take precedence over native names without overwriting them. Fixed duplicate first messages, stalled Pi turns after abort and misattributed results during parallel runs.
+- **Performance.** The TUI uses Goldmark directly and `mogud` serves precompressed JavaScript and CSS with long-lived caching for hashed assets. Use `make build LDFLAGS=` for debug symbols. Reduced work in session listing, history replies, file completion, TUI rendering and long tool previews. Large edits no longer overflow the browser's call stack.
+
+### 简体中文
+
+**从 v0.3.0 升级前（不兼容变更）**
+
+1. [停写并离线备份](docs/configuration.zh-CN.md#停写备份与恢复)。另存草稿，等待任务结束，记录未决操作 ID，停止 `mogud` 和原生写者。保留权限，同时备份整个状态目录（含 SQLite 的 WAL/SHM 文件）和各后端的原生存储。
+2. **索引从 schema 13 升到 14，重建而不迁移。** `mogud` 先将可读的旧索引备份至 `sessions/backup-v<ver>-*.sqlite`，再从原生历史重新发现会话。旧逻辑 ID、仅存于索引的名称、归档状态、选模偏好、父子关系、回执和去重账本仅留在备份中。投递结果不明时，核对旧回执和原生历史，切勿自动重发。
+3. 同时升级 `mogud`、`mogu`、Web 和第三方客户端（[RPC v16](docs/protocol.zh-CN.md)、`mogu.rpc.v16`、配对 v3）。从 `mogud.json` 移除 `publicUrl` 和 `webUrl`。如需指定分享链接，将 `--public-url` 和 `--web-url` 改为 `mogud --pair --url URL`。
+4. **重启前核对访问范围。** 在 `mogud.json` 的 `listen` 中只填写私网地址时，也会监听默认回环地址；命令行 `--listen` 则完整覆盖监听列表。能通过回环访问内嵌 Web 的人，包括其他本机账号和端口转发使用者，默认可免配对控制 daemon。要强制配对，请将 `localWebAutoConnect` 设为 `false`。私网地址仍需配对，除非显式加上 `trust@` 前缀。
+5. 检查 [Lua 插件](docs/plugins.zh-CN.md)。Dashboard 和标题栏绑定已移除。请将 `mogu.dashboard.register` 卡片改用 `mogu.sidebar.register`，移除 `mogu.bind("header.ctx_stat", …)`。不再提供 `/context` 和 `updatePlan.lua` 示例。标题栏仍显示上下文用量，点击不再打开面板。
+
+**主要变化**
+
+- **Web 与配对。** `make build` 将 Web 内嵌到 `mogud`，与 daemon 共用端口。打开[配对链接或扫描二维码](docs/configuration.zh-CN.md#配对与远程访问)，使用 43 字符一次性邀请，核对两端 6 位校验码一致后再批准。直接用 `go install` 安装的版本不内嵌 Web。
+- **[持久子会话](docs/guide.zh-CN.md#子会话)。** 用 `/setting delegates` 管理配置。Pi 和 Codex 父会话可向 Pi、Codex 或 Antigravity CLI 派发任务，复用子会话并自动接收结果，无需轮询。父会话行提示待应答请求，普通分叉仍独立显示。
+- **删除确认后立即生效，不再有撤销窗口。** 删除父会话会一并删除直属子会话（含已归档项）及列出的子会话独占工作树，其中未提交的修改和未跟踪文件会丢失。父会话自己的工作树须另行勾选。
+- **会话。** 新会话草稿取代 Dashboard。两端侧栏按最近一次确认送达的用户消息排序，不因助手回复而重排。Mogu 别名优先显示，不覆盖原生名称。修复首条消息重复显示、Pi 中止后仍显示运行中，以及并行任务结果归属错误。
+- **性能。** TUI 直接用 Goldmark 渲染 Markdown，`mogud` 发送预压缩的 JavaScript 和 CSS，带哈希的资源可长期缓存。用 `make build LDFLAGS=` 保留调试符号。减少会话分页、历史响应、文件补全、TUI 渲染和长工具预览的开销，修复大批量编辑预览导致的浏览器调用栈溢出。
 
 ## v0.3.0 (2026-12-27)
 

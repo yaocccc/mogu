@@ -40,7 +40,7 @@ make build
 
 `make build` 默认用 `-s -w` 去掉符号表和调试信息。需要调试时，运行 `make build LDFLAGS=`。
 
-**也可以用 `go install` 安装**（固定版本请将两条命令中的 `@latest` 换为如 `@v0.3.0`；将 `$GOBIN` 或 `$(go env GOPATH)/bin` 加入 `PATH` 后，下文命令可省略 `bin/`）：
+**也可以用 `go install` 安装**（固定版本请将两条命令中的 `@latest` 换为如 `@v0.4.0`；将 `$GOBIN` 或 `$(go env GOPATH)/bin` 加入 `PATH` 后，下文命令可省略 `bin/`）：
 
 ```sh
 go install github.com/yaocccc/mogu/cmd/mogu@latest
