@@ -14,6 +14,8 @@ import type {
   CommandsResult,
   CompactParams,
   DaemonInfo,
+  WebBundle,
+  WebBundleParams,
   DelegateList,
   DelegatesUpdateParams,
   DialogResponse,
@@ -98,6 +100,7 @@ interface Calls {
   [Methods.SessionsHide]: [LogicalRef]
   [Methods.SessionsRestore]: [LogicalRef]
   [Methods.DaemonInfo]: [undefined, DaemonInfo]
+  [Methods.DaemonWebBundle]: [WebBundleParams, WebBundle]
   [Methods.PluginsRun]: [PluginRunParams, PluginRunResult]
   [Methods.PluginsAct]: [PluginActParams, PluginRunResult]
   [Methods.PluginsList]: [undefined, PluginList]

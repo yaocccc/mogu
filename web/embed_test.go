@@ -1,10 +1,13 @@
-//go:build web
+//go:build web && !noweb
 
 package web
 
 import (
+	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -18,6 +21,59 @@ func request(method, path, encoding string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	UI.ServeHTTP(w, r)
 	return w
+}
+
+func TestWebBundle(t *testing.T) {
+	b, err := Bundle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.ID) != 64 || b.Build == "" || b.Bridge != 1 || b.Size != len(b.Data) || b.SHA256 != fmt.Sprintf("%x", sha256.Sum256(b.Data)) {
+		t.Fatal("invalid bundle metadata")
+	}
+	r, err := zip.NewReader(bytes.NewReader(b.Data), int64(b.Size))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"index.html": true, "favicon.svg": true, "THIRD_PARTY_NOTICES.txt": true}
+	for _, ext := range []string{"js", "css"} {
+		files, _ := filepath.Glob("dist/assets/*." + ext)
+		for _, path := range files {
+			want[strings.TrimPrefix(path, "dist/")] = true
+		}
+	}
+	for _, f := range r.File {
+		if !want[f.Name] {
+			t.Fatalf("unexpected or duplicate file %s", f.Name)
+		}
+		delete(want, f.Name)
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		original, err := os.ReadFile("dist/" + f.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Name == "index.html" {
+			head := `<head><meta name="mogu-android" content="` + b.ID + `">`
+			original = bytes.Replace(original, []byte("<head>"), []byte(head), 1)
+			if !bytes.Contains(got, []byte(head)) || bytes.Contains(got, []byte("mogu-hosted")) {
+				t.Fatal("wrong Android bootstrap")
+			}
+		}
+		if !bytes.Equal(got, original) {
+			t.Fatalf("wrong bytes for %s", f.Name)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing files: %v", want)
+	}
 }
 
 func TestEmbeddedAssets(t *testing.T) {

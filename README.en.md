@@ -17,7 +17,19 @@ Ask Codex to run tests on your computer, close the terminal, then check the resu
 
 ## Build and run
 
-Tested on Linux only. Install Git, Go 1.26+, Bash, and Make, then run:
+Tested on Linux only. **Install a release** with Go 1.26+; no clone or Node.js needed:
+
+```sh
+go install github.com/yaocccc/mogu/cmd/mogud@latest
+go install github.com/yaocccc/mogu/cmd/mogu@latest
+```
+
+`@latest` prefers the highest stable version tag. Go installs of **v0.5.0 and earlier** omit Web. Later releases embed Web by default; for a terminal-only setup, add `-tags noweb` after `go install`. Add `$GOBIN` (default `$(go env GOPATH)/bin`) to `PATH` and omit `bin/` below. Use the same version for both programs.
+
+<details>
+<summary>Build the latest Web client from source or try Mogu without an account</summary>
+
+Also install Git, Bash, and Make:
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
@@ -25,17 +37,7 @@ cd mogu
 ```
 
 - **Try it without an account:** Run [`make dev`](CONTRIBUTING.md#build-and-try-without-an-account), send `hello`, and exit with `/quit`. The simulation also needs Python 3.9+ and Linux with pidfd support.
-- **For daily use:** Install [Node.js and npm](docs/testing.md#web-tests-and-e2e). Run `make build` to get `bin/mogud` with the Web client and `bin/mogu` for the terminal.
-
-<details>
-<summary>Terminal only: install with Go, no clone or Node.js needed</summary>
-
-```sh
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-```
-
-Add `$GOBIN` (default `$(go env GOPATH)/bin`) to `PATH` and omit `bin/` below. Use the same version for both programs.
+- **Build from source:** Install [Node.js and npm](docs/testing.md#web-tests-and-e2e). Run `make build` to get `bin/mogud` with the Web client and `bin/mogu` for the terminal.
 
 </details>
 

@@ -1,4 +1,5 @@
-@import 'tailwindcss';
+/* Keep generated bundles and non-Web files out of the release CSS inputs. */
+@import 'tailwindcss' source('..');
 @import './theme.css';
 
 /* @palettes */

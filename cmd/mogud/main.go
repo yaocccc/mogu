@@ -189,7 +189,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		MaxIdleInstances: conf.MaxIdleInstances, MinIdleDuration: time.Duration(conf.MinIdleDuration),
 		BackendConfigs: conf.Backends, BackendOverrides: backend.overrides,
 		AutoBackends: *autoBackends, Delegates: conf.Delegates,
-		HandoffBytes: budget, NoPlanUsage: *noUsage,
+		HandoffBytes: budget, NoPlanUsage: *noUsage, WebBundle: web.Bundle,
 		Plugins: conf.Plugins, PluginHTTPProxy: conf.PluginHTTPProxy,
 	})
 	if err != nil {

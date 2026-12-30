@@ -121,6 +121,7 @@ const (
 	MethodPluginsReload        = "plugins.reload"     // PluginReloadParams -> PluginList
 	MethodPluginsSetEnabled    = "plugins.setEnabled" // PluginSetEnabledParams -> PluginList (saves mogud.json, starts/stops only that plugin)
 	MethodDaemonInfo           = "daemon.info"        // - -> DaemonInfo
+	MethodDaemonWebBundle      = "daemon.webBundle"   // WebBundleParams -> WebBundle
 	MethodDaemonReload         = "daemon.reload"      // - -> ReloadResult
 	MethodDaemonShutdown       = "daemon.shutdown"    // - -> -   (graceful; stops all writers)
 
@@ -376,6 +377,19 @@ type ScanStatus struct {
 	State    string `json:"state"`
 	Scanning bool   `json:"scanning"`
 	Complete bool   `json:"complete"`
+}
+
+type WebBundleParams struct {
+	SHA256 string `json:"sha256,omitempty"` // omit to check; pin the returned ZIP digest to download
+}
+
+type WebBundle struct {
+	ID     string `json:"id"`     // content identifier shared with the APK
+	Build  string `json:"build"`  // display only
+	Bridge int    `json:"bridge"` // required native bridge version
+	SHA256 string `json:"sha256"`
+	Size   int    `json:"size"` // ZIP bytes before base64
+	Data   []byte `json:"data,omitempty"`
 }
 
 type DaemonInfo struct {

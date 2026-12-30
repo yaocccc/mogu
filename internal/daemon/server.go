@@ -59,6 +59,8 @@ type Config struct {
 	// NoPlanUsage disables quota reads and requests for all instances;
 	// usage.plans stays empty. Explicit account subscriptions are independent.
 	NoPlanUsage bool
+	// WebBundle provides the immutable embedded client, if built with Web.
+	WebBundle func() (proto.WebBundle, error)
 	// StateDir is Mogu's private state directory. Plan usage keeps its
 	// fallback cache in StateDir/cache; when empty it has no disk cache.
 	// The project list is StateDir/projects.json; when empty it lives in a
@@ -814,6 +816,25 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			s.gitStatusFor(cwd, v.WithLines, func(g *view.GitStatus) { p.reply(f.ID, proto.FSGitResult{Git: g}, nil) })
 			return
 		}
+	case proto.MethodDaemonWebBundle:
+		v, ok := requestParams[proto.WebBundleParams](p, f)
+		if !ok {
+			return
+		}
+		if s.cfg.WebBundle == nil {
+			err = problem(proto.CodeNotFound, "no embedded Web client")
+			break
+		}
+		bundle, loadErr := s.cfg.WebBundle()
+		switch {
+		case loadErr != nil:
+			err = problem(proto.CodeInternal, "cannot package Web client")
+		case v.SHA256 == "":
+			bundle.Data = nil
+		case v.SHA256 != bundle.SHA256:
+			err = problem(proto.CodeConflict, "Web bundle changed")
+		}
+		result = bundle
 	case proto.MethodDaemonShutdown: // attempt to flush the acknowledgement before cancellation
 		p.send(outgoing{marshal(proto.Frame{ID: f.ID, Result: json.RawMessage(`{}`)}), s.cancel})
 		time.AfterFunc(time.Second, s.cancel)

@@ -1,4 +1,4 @@
-.PHONY: all build dev mogud tui web apk test verify test-stress
+.PHONY: all build dev mogud tui web release-web check-release-web build-release-web apk test verify test-stress
 
 local_cpu := bash tests/local-cpu.sh
 LDFLAGS ?= -s -w
@@ -17,6 +17,24 @@ tui:
 	$(local_cpu) go build -ldflags '$(LDFLAGS)' -o bin/ ./cmd/mogu
 
 web: web/dist/index.html
+
+# Refresh only the assets needed by Go installers. Never use a cached dev build.
+build-release-web: web/node_modules/.package-lock.json
+	cd web && MOGU_RELEASE_WEB=1 exec bash ../tests/local-cpu.sh npm run build -- --outDir .vite/release
+
+release-web: build-release-web
+	mkdir -p web/prebuilt/assets
+	cp web/.vite/release/index.html web/.vite/release/web-build.json web/prebuilt/
+	rm -f web/prebuilt/assets/*.gz
+	cp web/.vite/release/assets/*.js.gz web/.vite/release/assets/*.css.gz web/prebuilt/assets/
+
+# Compare the original bytes, not compressor-specific gzip streams.
+check-release-web: build-release-web
+	cmp web/.vite/release/index.html web/prebuilt/index.html
+	cmp web/.vite/release/web-build.json web/prebuilt/web-build.json
+	cp -R web/prebuilt/assets web/.vite/release/installed
+	gzip -d web/.vite/release/installed/*.gz
+	diff -qr -x '*.gz' web/.vite/release/assets web/.vite/release/installed
 
 # Vite writes directly to Capacitor's Android asset root. No Cordova plugins.
 apk: web/node_modules/.package-lock.json

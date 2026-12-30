@@ -200,6 +200,22 @@ func (w *wire) fails(code, method string, params any) {
 	require.Thatf(w.t, e != nil && e.Code == code, "%s: got %+v want %s", method, e, code)
 }
 
+func TestWebBundle(t *testing.T) {
+	const method = proto.MethodDaemonWebBundle
+	setup(t, 0).connect(t).fails(proto.CodeNotFound, method, struct{}{})
+	b := proto.WebBundle{ID: "version", SHA256: "digest", Size: 3, Bridge: 1, Data: []byte("zip")}
+	w := setupWith(t, "", func(c *daemon.Config) {
+		c.WebBundle = func() (proto.WebBundle, error) { return b, nil }
+	}).connect(t)
+	for range 2 {
+		info := callResult[proto.WebBundle](w, method, struct{}{})
+		require.That(t, info.SHA256 == b.SHA256 && info.Size == b.Size && info.Data == nil, info)
+		w.fails(proto.CodeConflict, method, proto.WebBundleParams{SHA256: "changed"})
+		got := callResult[proto.WebBundle](w, method, proto.WebBundleParams{SHA256: info.SHA256})
+		require.That(t, got.ID == b.ID && string(got.Data) == "zip", got)
+	}
+}
+
 // piDraft uses the public catalog, including the test's own models when
 // present. Do not start a writer or subscribe as a side effect of lookup.
 func (w *wire) piDraft() proto.SessionNewParams {

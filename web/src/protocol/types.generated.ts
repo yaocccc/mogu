@@ -18,6 +18,7 @@ export const Methods = {
   PluginsReload: 'plugins.reload',
   PluginsSetEnabled: 'plugins.setEnabled',
   DaemonInfo: 'daemon.info',
+  DaemonWebBundle: 'daemon.webBundle',
   DaemonReload: 'daemon.reload',
   DaemonShutdown: 'daemon.shutdown',
   SessionsLive: 'sessions.live',
@@ -271,6 +272,19 @@ export interface ScanStatus {
   state: string
   scanning: boolean
   complete: boolean
+}
+
+export interface WebBundleParams {
+  sha256?: string
+}
+
+export interface WebBundle {
+  id: string
+  build: string
+  bridge: number
+  sha256: string
+  size: number
+  data?: string
 }
 
 export interface DaemonInfo {

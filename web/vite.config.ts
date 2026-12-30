@@ -1,4 +1,5 @@
 import { availableParallelism } from 'node:os'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -38,8 +39,10 @@ function testWorkers(): number {
   return Math.max(1, Math.ceil(cpus / 2))
 }
 
-export default defineConfig({
-  define: { __MOGU_WEB_BUILD__: JSON.stringify(webBuild()) },
+// The release commit contains the bundle itself, so it cannot encode its own Git SHA.
+const build = process.env.MOGU_RELEASE_WEB === '1' ? pkg.version : webBuild()
+export default defineConfig(({ mode }) => ({
+  define: { __MOGU_WEB_BUILD__: JSON.stringify(build) },
   plugins: [
     vue(),
     {
@@ -57,10 +60,23 @@ export default defineConfig({
       // the original files for standalone hosting and the preview server.
       writeBundle({ dir }, bundle) {
         if (!dir) return
-        for (const name of Object.keys(bundle)) {
-          if (!/^assets\/[^/]+-[\w-]{8}\.(js|css)$/.test(name)) continue
+        // Identify the final, unmarked files in both builds. The same Git
+        // revision can have different contents (e.g. a dirty checkout).
+        const hash = createHash('sha256')
+        for (const name of [...Object.keys(bundle), 'favicon.svg', 'THIRD_PARTY_NOTICES.txt'].sort()) {
           const path = join(dir, name)
-          writeFileSync(path + '.gz', gzipSync(readFileSync(path), { level: 9 }))
+          const bytes = readFileSync(path)
+          hash.update(name + '\0' + bytes.length + '\0').update(bytes)
+          if (/^assets\/[^/]+-[\w-]{8}\.(js|css)$/.test(name)) {
+            writeFileSync(path + '.gz', gzipSync(bytes, { level: 9 }))
+          }
+        }
+        const id = hash.digest('hex')
+        if (mode === 'android') {
+          const path = join(dir, 'index.html')
+          writeFileSync(path, readFileSync(path, 'utf8').replace('<head>', `<head><meta name="mogu-android" content="${id}">`))
+        } else {
+          writeFileSync(join(dir, 'web-build.json'), JSON.stringify({ id, build, bridge: 1 }))
         }
       },
     },
@@ -101,4 +117,4 @@ export default defineConfig({
     restoreMocks: true,
     maxWorkers: testWorkers(),
   },
-})
+}))

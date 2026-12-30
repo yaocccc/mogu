@@ -18,7 +18,19 @@
 
 ## 构建与运行
 
-仅在 Linux 上验证。准备 Git、Go 1.26+、Bash 和 Make：
+仅在 Linux 上验证。**安装发布版**只需 Go 1.26+，无需克隆仓库或安装 Node.js：
+
+```sh
+go install github.com/yaocccc/mogu/cmd/mogud@latest
+go install github.com/yaocccc/mogu/cmd/mogu@latest
+```
+
+`@latest` 优先选最高的正式版标签。**v0.5.0 及更早版本**的 Go 安装不含 Web；后续发布版默认内嵌 Web，仅用终端可在 `go install` 后加 `-tags noweb`。将 `$GOBIN`（默认 `$(go env GOPATH)/bin`）加入 `PATH`，下文去掉 `bin/`。两个程序使用同一版本。
+
+<details>
+<summary>从源码构建最新 Web，或免账号试用</summary>
+
+另需 Git、Bash 和 Make：
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
@@ -26,17 +38,7 @@ cd mogu
 ```
 
 - **免账号试用：** 运行 [`make dev`](CONTRIBUTING.md#构建与免账号体验)，发送 `hello`，用 `/quit` 退出。模拟后端另需 Python 3.9+ 和支持 pidfd 的 Linux。
-- **日常使用：** 装好 [Node.js 和 npm](docs/testing.md#web-测试与-e2e)，运行 `make build`，生成带 Web 的 `bin/mogud` 和终端客户端 `bin/mogu`。
-
-<details>
-<summary>只用终端：用 Go 安装，无需克隆仓库或安装 Node.js</summary>
-
-```sh
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-```
-
-将 `$GOBIN`（默认 `$(go env GOPATH)/bin`）加入 `PATH`，下文去掉 `bin/`。两个程序使用同一版本。
+- **从源码构建：** 装好 [Node.js 和 npm](docs/testing.md#web-测试与-e2e)，运行 `make build`，生成带 Web 的 `bin/mogud` 和终端客户端 `bin/mogu`。
 
 </details>
 
