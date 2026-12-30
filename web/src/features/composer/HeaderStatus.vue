@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { connection } from '@/stores/connection'
 import { compactNumber, percent } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
 import { Icon, Tooltip } from '@/ui'
 import { contextLevel, gitChanges, withLines } from './status'
-import { gitLinesKey, useGitLines } from './useGitLines'
+import { useGitLines } from './useGitLines'
 
 const props = defineProps<{ tab: Tab | null }>()
 const meta = computed(() => props.tab?.snapshot?.meta)
-const offline = computed(() => connection.state !== 'open')
 
 const ctx = computed(() => {
   const s = meta.value?.stats
@@ -34,16 +32,8 @@ const ctx = computed(() => {
 })
 
 const git = computed(() => meta.value?.git ?? null)
-const counted = computed(() => gitChanges(git.value))
-// SessionMeta.Git counts files only: ask fs.git for line counts of a changed work tree.
-const cwd = computed(() => meta.value?.cwd ?? '')
-const linesKey = computed(() => {
-  const g = git.value
-  if (offline.value || !g || !cwd.value || !counted.value || counted.value.known) return ''
-  return gitLinesKey(cwd.value, g, !!meta.value?.busy)
-})
-const fetched = useGitLines(linesKey, cwd)
-const changes = computed(() => withLines(counted.value, linesKey.value ? fetched.value : null, git.value?.branch ?? ''))
+const fetched = useGitLines(meta)
+const changes = computed(() => withLines(gitChanges(git.value), fetched.value, git.value?.branch ?? ''))
 const gitTitle = computed(() => {
   const g = git.value
   if (!g?.branch) return ''

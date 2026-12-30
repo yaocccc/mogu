@@ -165,7 +165,7 @@ describe('session.editor and the model panel', () => {
 })
 
 describe('route panel', () => {
-  it('names the backend only when the catalog has several, sanitized and first', async () => {
+  it('shows only the selected backend icon for multiple backends, falling back to a sanitized name', async () => {
     const env = await setup()
     const tab = env.store.newDraft()
     const w = mount(env.ModelControls, { props: { tab } })
@@ -185,6 +185,27 @@ describe('route panel', () => {
     expect(button.element.firstElementChild).toBe(label.element)
     expect(button.attributes('aria-label')).toContain('Team Codex · m')
     expect(label.classes()).toContain('wrap-anywhere')
+
+    env.daemonStore.daemon.info!.backends = {
+      cx: { short: '\x1b[31mC1\x1b[m', logo: 'hex-knot' },
+      pi: { short: 'P2', logo: 'block-monogram' },
+    }
+    await flush()
+    expect(label.text()).toBe('')
+    expect(label.get('[data-testid="brand-icon"]').attributes('data-logo')).toBe('hex-knot')
+    expect(button.attributes('title')).toContain('Team Codex · m')
+    expect(button.attributes('aria-label')).toContain('Team Codex · m')
+
+    env.daemonStore.daemon.info!.backends.cx = { short: 'C2', logo: 'unknown-logo' }
+    await flush()
+    expect(label.text()).toBe('Team Codex')
+    expect(label.find('svg').exists()).toBe(false)
+
+    tab.staged = { routeId: 'p' }
+    await flush()
+    expect(label.text()).toBe('')
+    expect(label.get('[data-testid="brand-icon"]').attributes('data-logo')).toBe('block-monogram')
+    expect(button.attributes('title')).toContain('Pi · m')
   })
 
 
@@ -843,6 +864,87 @@ describe('controls inside the box, state under it', () => {
     expect(changes.find('.text-danger').exists()).toBe(false)
     expect(header.get('[data-testid="header-branch"]').attributes('title')).toMatch(/\(\+7\)$/)
     expect(header.text()).not.toMatch(/changed|处改动/)
+  })
+
+  it('polls a visible dirty worktree without overlapping requests or needing a file-count change', async () => {
+    const env = await setup()
+    const git = { branch: 'main', modified: 1 }
+    const tab = await liveTab(env, 'dirty', { cwd: '/p', git })
+    vi.useFakeTimers()
+    const header = mount(env.HeaderStatus, { props: { tab } })
+    wrappers.push(header)
+    const requests = () => env.sock().methods().filter(m => m === Methods.FSGit).length
+    await env.reply(Methods.FSGit, { git: { ...git, linesKnown: true, addedLines: 1 } })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests()).toBe(2)
+    window.dispatchEvent(new Event('focus'))
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests()).toBe(2)
+    await env.reply(Methods.FSGit, { git: { ...git, linesKnown: true, addedLines: 8 } })
+    expect(header.get('[data-testid="header-git-changes"]').text()).toBe('+8')
+
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    try {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(requests()).toBe(2)
+    } finally {
+      hidden.mockRestore()
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(requests()).toBe(3)
+    await env.reply(Methods.FSGit, { git: { ...git, linesKnown: true, deletedLines: 2 } })
+    expect(header.get('[data-testid="header-git-changes"]').text()).toBe('−2')
+    wrappers.pop()!.unmount()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(requests()).toBe(3)
+  })
+
+  it('finds edits during a run that started clean and rechecks after the end-of-run cache expires', async () => {
+    const env = await setup()
+    const clean = { cwd: '/p', git: { branch: 'main' } }
+    const tab = await liveTab(env, 'run', { ...clean, busy: true })
+    vi.useFakeTimers()
+    const header = mount(env.HeaderStatus, { props: { tab } })
+    wrappers.push(header)
+    expect(env.pending(Methods.FSGit)).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(env.pending(Methods.FSGit)?.params).toEqual({ cwd: '/p', withLines: true })
+    const git = { branch: 'main', modified: 1, changedFiles: 1, addedLines: 3, linesKnown: true }
+    await env.reply(Methods.FSGit, { git })
+    expect(header.get('[data-testid="header-git-changes"]').text()).toBe('+3')
+    expect(header.get('[data-testid="header-branch"]').attributes('title')).toMatch(/1 .*\(\+3\)$/)
+
+    // The lightweight Git patch can arrive separately from the busy → idle patch.
+    env.sock().event('session.patch', { session: 'run', revision: 2, meta: snapshot('run', 2, [], clean).meta })
+    await flush()
+    await env.reply(Methods.FSGit, { git })
+    env.sock().event('session.patch', { session: 'run', revision: 3, meta: snapshot('run', 3, [], { cwd: '/p', git: { branch: 'main', modified: 1 } }).meta })
+    await flush()
+    await env.reply(Methods.FSGit, { git }) // cached
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(env.pending(Methods.FSGit)).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(env.pending(Methods.FSGit)?.params).toEqual({ cwd: '/p', withLines: true })
+    await env.reply(Methods.FSGit, { git: { ...git, addedLines: 11 } })
+    expect(header.get('[data-testid="header-git-changes"]').text()).toBe('+11')
+  })
+
+  it('rechecks a clean snapshot once after a short run, then stops polling when idle and clean', async () => {
+    const env = await setup()
+    const clean = { cwd: '/p', git: { branch: 'main' } }
+    const tab = await liveTab(env, 'short', { ...clean, busy: true })
+    vi.useFakeTimers()
+    const header = mount(env.HeaderStatus, { props: { tab } })
+    wrappers.push(header)
+    env.sock().event('session.patch', { session: 'short', revision: 2, meta: snapshot('short', 2, [], clean).meta })
+    await flush()
+    await env.reply(Methods.FSGit, { git: { branch: 'main', linesKnown: true } })
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(env.pending(Methods.FSGit)?.params).toEqual({ cwd: '/p', withLines: true })
+    await env.reply(Methods.FSGit, { git: { branch: 'main', linesKnown: true } })
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(env.pending(Methods.FSGit)).toBeUndefined()
   })
 
   it('hides zero line counts and does not ask again once they are known', async () => {

@@ -84,6 +84,8 @@ Codex 的失败或被拒卡片也可能展示补丁，**只有已完成的调用
 
 `/model` 中按 `Tab` 换后端分组，`↑`/`↓` 选模型，`Enter` 应用并关闭。`Space` 应用但不关闭，`Esc` 不撤销。新草稿可选任一实例，已有会话只能在原实例内换模型，下一轮生效。
 
+需要区分后端时，模型名前的标识在 Web 上只显示所选后端的图标（悬停可查看全名），在终端只显示 `short`。缺少对应标识时显示后端名称或实例 ID。
+
 终端与 Web 分别记住每台主机上次手选的模型。不可用时，新草稿预选首个可用模型，不改偏好。[找不到模型？](configuration.md#故障速查)
 
 支持时，在 `Thinking` 和 `Fastmode` 行按 `←`/`→` 调整，按实例、提供方和模型记忆。无偏好时思考档位依次尝试 `high`、`medium`、`xhigh`，否则不指定。Codex `normal` 指定标准速度，`auto` 沿用线程设置。
@@ -105,6 +107,8 @@ Pi 空闲时可从末条消息复制当前分支，较早轮次须有完整回�
 在 Git 工作树根目录开新草稿，用 `/worktree` 选择现有工作树，或输入名称确认创建。切换保留输入，不复制历史。
 
 新工作树从 `HEAD` 建同名分支，默认放在 `~/.config/mogu/worktrees/<名称>`。**确认后立即创建，不发消息也会保留**。不复制未提交改动，不自动合并。断线先查列表，发送前核对目录。
+
+Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存的文本差异。页面可见且在线时，任务运行中或工作区有改动就每 5 秒刷新一次。任务结束时立即刷新，两秒缓存过期后再查一次。切回页面或窗口重新聚焦也会刷新。
 
 #### 子会话
 
@@ -238,6 +242,8 @@ Even failed or rejected Codex calls may show a proposed patch. **Only a complete
 
 In `/model`, switch backend groups with `Tab`, select with `↑`/`↓`, and apply and close with `Enter`. `Space` applies without closing. `Esc` doesn't undo changes. A new draft can use any available instance. Existing sessions stay on their original instance. Changes apply next turn.
 
+When distinguishing backends, Web shows only the selected backend’s icon before the model name (hover for the full name). The terminal shows only its `short`. If the corresponding identifier is missing, the client shows the backend name or instance ID.
+
 The terminal and Web remember your last manual choice separately for each host. If unavailable, new drafts preselect the first available model without changing your preference. [Missing a model?](configuration.md#troubleshooting)
 
 Use `←`/`→` on `Thinking` and `Fastmode` when supported. Choices are stored by instance, provider, and model. Without a preference, thinking tries `high`, `medium`, then `xhigh`, otherwise stays unspecified. Codex `normal` sets standard speed; `auto` uses the thread setting.
@@ -259,6 +265,8 @@ When idle, Pi can copy the current branch from the last message. Earlier turns r
 Open a draft at a Git worktree root. Use `/worktree` to select an existing worktree or enter a name and confirm creation. Switching keeps your input but doesn't copy history.
 
 New worktrees use a same-named branch from `HEAD`, under `~/.config/mogu/worktrees/<name>` by default. **Creation is immediate, even if you never send.** Uncommitted changes aren't copied. Nothing merges automatically. Check the list after a disconnect and verify the directory before sending.
+
+Like the terminal, the Web header counts both staged and unstaged text changes. While the page is visible and connected, Git line counts refresh every 5 seconds during a run or while the worktree has changes. They refresh when a run ends, again after the two-second cache expires, and when you return to the page or refocus the window.
 
 #### Subagents
 

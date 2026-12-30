@@ -435,6 +435,11 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
           second,
         ] } }
       },
+      response(f) {
+        if (!f.result?.backends) return
+        f.result.backends.cx = { name: 'Codex', short: 'C1', logo: 'hex-knot' }
+        return f
+      },
     }))
     const page = await context.newPage()
     await pairPage(page, site.base)
@@ -453,16 +458,18 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scroll at ' + width)
       }
       await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').clientWidth >= 96)
-      // With several backends the selected one is named, left of the speed bolts.
+      // Only the selected backend's icon precedes the speed bolts.
       const backend = page.getByTestId('model-backend')
-      assert.equal(await backend.innerText(), 'Codex')
+      assert.equal(await backend.innerText(), '')
+      assert.equal(await backend.getByTestId('brand-icon').getAttribute('data-logo'), 'hex-knot')
+      assert.match(await footer(page).getAttribute('title'), /Codex/)
       if (width === 1280) {
         const label = await backend.boundingBox(), bolt = await footer(page).getByTestId('model-fast').boundingBox()
         assert.ok(label.width > 0 && label.x + label.width <= bolt.x, JSON.stringify({ label, bolt }))
       }
       assert.equal(await page.getByTestId('model-name').innerText(), model)
       assert.equal(await page.getByTestId('model-thinking').innerText(), 'high')
-      assert.equal(await footer(page).locator('svg').count(), 2)
+      assert.equal(await footer(page).getByTestId('model-fast').locator('svg').count(), 2)
       const fits = await page.evaluate(() => ['composer-box', 'model-button', 'model-backend', 'model-name', 'model-thinking', 'send'].every(id => {
         const el = document.querySelector('[data-testid="' + id + '"]')
         const r = el.getBoundingClientRect()
@@ -477,6 +484,11 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
 test('320px: a long backend and speed icons leave room for the model beside Stop', async t => {
   const { context, page } = await site.open({ width: 320, height: 420 }, { routeRPC: () => ({
     response(f) {
+      if (f.result?.backends) {
+        // Exercise the full-name fallback when no identity is available.
+        f.result.backends = {}
+        return f
+      }
       const meta = snapshotOrPatchMeta(f)
       if (meta?.phase === 'live') {
         meta.speed = 'ultrafast'

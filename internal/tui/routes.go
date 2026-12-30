@@ -204,6 +204,9 @@ func (m *Model) footerBackend(t *tab) string {
 	if len(filters) < 2 && !t.actions().Handoff && t.handoffBackend == "" {
 		return ""
 	}
+	if short := m.backendShort(backendID); short != "" {
+		return short
+	}
 	for _, b := range filters {
 		if b.id == backendID {
 			return b.label

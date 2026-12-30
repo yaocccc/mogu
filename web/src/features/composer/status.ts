@@ -44,8 +44,8 @@ export function gitChanges(g: GitStatus | null | undefined): GitChanges | null {
   return g.linesKnown ? counts({ files }, g) : { files, added: 0, deleted: 0, known: false, lines: '' }
 }
 
-/** withLines takes line counts from a fs.git reply for the same branch. */
+/** A poll can see changed files before the session's lightweight Git patch. */
 export function withLines(c: GitChanges | null, g: GitStatus | null | undefined, branch: string): GitChanges | null {
-  if (!c || c.known || !g?.linesKnown || g.branch !== branch) return c
-  return counts(c, g)
+  if (c?.known || !g || g.branch !== branch) return c
+  return gitChanges(g) ?? (c && g.linesKnown ? counts(c, g) : c)
 }
