@@ -53,11 +53,11 @@ type PluginView struct {
 }
 
 type DisplayRow struct {
-	Key     string          `json:"key,omitempty"`
-	Checked *bool           `json:"checked,omitempty"`
-	Action  *DisplayAction  `json:"action,omitempty"`
-	Spans   []PluginSpan    `json:"spans,omitempty"`
-	Meta    []PluginSpan    `json:"meta,omitempty"`
+	Key     string         `json:"key,omitempty"`
+	Checked *bool          `json:"checked,omitempty"`
+	Action  *DisplayAction `json:"action,omitempty"`
+	Spans   []PluginSpan   `json:"spans,omitempty"`
+	Meta    []PluginSpan   `json:"meta,omitempty"`
 	// Marker is a short leading status glyph; MarkerLabel is its plain-text
 	// name for tooltips and screen readers, present only with Marker.
 	Marker      []PluginSpan   `json:"marker,omitempty"`

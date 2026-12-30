@@ -61,15 +61,15 @@ type tsStruct struct {
 }
 
 var tsFieldTypeOverrides = map[string]string{
-	"PluginSpan.tone":         "'default' | 'muted' | 'dim' | 'accent' | 'success' | 'warning' | 'danger'",
-	"PluginView.container":    "'modal' | 'inspector'",
-	"DisplayBlock.kind":       "'line' | 'field' | 'heading' | 'text' | 'markdown' | 'code' | 'output' | 'list' | 'section' | 'meter' | 'table' | 'tabs' | 'button'",
-	"ItemsPatch.items":        "Item[] | null",
-	"Dialog.method":           "'select' | 'confirm' | 'input' | 'editor' | string",
-	"Widget.placement":        "'aboveEditor' | 'belowEditor' | string",
-	"Command.source":          "'extension' | 'prompt' | 'skill' | string",
-	"Notify.level":            "'info' | 'warning' | 'error' | string",
-	"Item.role":               "'user' | 'assistant' | 'thinking' | 'tool' | 'bash' | 'compaction' | 'custom' | string",
+	"PluginSpan.tone":      "'default' | 'muted' | 'dim' | 'accent' | 'success' | 'warning' | 'danger'",
+	"PluginView.container": "'modal' | 'inspector'",
+	"DisplayBlock.kind":    "'line' | 'field' | 'heading' | 'text' | 'markdown' | 'code' | 'output' | 'list' | 'section' | 'meter' | 'table' | 'tabs' | 'button'",
+	"ItemsPatch.items":     "Item[] | null",
+	"Dialog.method":        "'select' | 'confirm' | 'input' | 'editor' | string",
+	"Widget.placement":     "'aboveEditor' | 'belowEditor' | string",
+	"Command.source":       "'extension' | 'prompt' | 'skill' | string",
+	"Notify.level":         "'info' | 'warning' | 'error' | string",
+	"Item.role":            "'user' | 'assistant' | 'thinking' | 'tool' | 'bash' | 'compaction' | 'custom' | string",
 }
 
 // Requests name a session by file or logical ID (absent file reads as empty),
