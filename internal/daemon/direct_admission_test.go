@@ -23,7 +23,7 @@ type admissionDriver struct {
 	unkeyed                    bool
 	models, checks             atomic.Int32
 	liveErr, checkErr, openErr error
-	catalogContext             func(context.Context)
+	catalogContext             func(context.Context) context.Context
 	checkNext                  func(context.Context) error
 	commandsRelease            <-chan struct{}
 }
@@ -34,7 +34,7 @@ func (d *admissionDriver) ExecutionPolicy() driver.ExecutionPolicy {
 
 func (d *admissionDriver) CatalogContext(ctx context.Context, _ driver.Model) context.Context {
 	if d.catalogContext != nil {
-		d.catalogContext(ctx)
+		return d.catalogContext(ctx)
 	}
 	return ctx
 }
@@ -146,7 +146,7 @@ func newConfiguredAdmissionFixture(t *testing.T, caps driver.Capabilities, unkey
 	member, err := idx.NativeRef(ctx, row.ID)
 	require.NoError(t, err)
 	require.That(t, member.Present())
-	dir, err := s.catalogFor(ctx, cwd, "", nil, "worker")
+	dir, err := s.catalogFor(ctx, catalogQuery{cwd: cwd, only: "worker"})
 	require.NoError(t, err)
 	byModel := make(map[string]proto.ModelRoute, len(dir.rows))
 	for _, r := range dir.rows {
@@ -454,6 +454,39 @@ func TestDirectStalePreflight(t *testing.T) {
 	}
 }
 
+func TestLiveCatalogContextSharesProbeBudget(t *testing.T) {
+	f := newAdmissionFixture(t)
+	bounded := make(chan bool, 1)
+	f.d.catalogContext = func(ctx context.Context) context.Context {
+		deadline, ok := ctx.Deadline()
+		bounded <- ok && time.Until(deadline) <= selectedModelProbeBudget
+		return ctx
+	}
+	f.finish(f.start(f.p1, f.input("bounded")), "accepted")
+	select {
+	case ok := <-bounded:
+		require.That(t, ok, "live catalog preparation ran outside the probe budget")
+	default:
+		t.Fatal("live catalog preparation was skipped")
+	}
+	require.That(t, f.d.models.Load() == 1 && f.d.Counts().NativeSends == 1)
+}
+
+func TestLiveCatalogTimeoutBeforeLookup(t *testing.T) {
+	f := newAdmissionFixture(t)
+	f.d.catalogContext = func(ctx context.Context) context.Context {
+		// Deliver an expired probe before the collector observes its deadline.
+		expired, cancel := context.WithDeadline(ctx, time.Now())
+		cancel()
+		return expired
+	}
+	v := f.input("expired")
+	got := f.finish(f.start(f.p1, v), "failed")
+	require.That(t, got.NotDelivered && got.Reason == "model_catalog_timeout", got)
+	require.That(t, f.finish(f.start(f.p2, v), "failed") == got)
+	require.That(t, f.d.models.Load() == 0 && f.d.Counts().NativeSends == 0, f.d.Counts())
+}
+
 func TestDirectInterruptCancelsPreflight(t *testing.T) {
 	for _, stage := range []string{"catalog_context", "check_next"} {
 		t.Run(stage, func(t *testing.T) {
@@ -464,7 +497,7 @@ func TestDirectInterruptCancelsPreflight(t *testing.T) {
 			if stage == "check_next" {
 				f.d.checkNext = func(ctx context.Context) error { wait(ctx); return ctx.Err() }
 			} else {
-				f.d.catalogContext = wait
+				f.d.catalogContext = func(ctx context.Context) context.Context { wait(ctx); return ctx }
 			}
 			r := f.start(f.p1, f.input("cancel"))
 			if stage == "check_next" {

@@ -5,6 +5,7 @@ package archtest
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -25,8 +26,20 @@ type rule struct {
 	Reason string
 }
 
-var driverRule = rule{From: module + "/internal/daemon/driver/...", Deny: []string{module + "/internal/daemon/catalog", "modernc.org/sqlite"},
-	Reason: "the driver contract is independent of catalog storage"}
+// The assembly package links the adapters. Each implementation may import
+// its own subtree and shared helpers; helpers must not import any adapter.
+func adapterRule(pkg string, kinds []string) rule {
+	deny := []string{catalogPath, daemonPath + "execution", pluginPath, daemonPath + "handoff", daemonPath + "toolview"}
+	if pkg != backendPath {
+		for _, kind := range kinds {
+			adapter := backendPath + "/" + kind
+			if !covers(adapter, pkg) {
+				deny = append(deny, adapter)
+			}
+		}
+	}
+	return rule{Deny: deny, Reason: "adapters do not depend on siblings or daemon orchestration; use driver contracts and shared helpers"}
+}
 
 var sqliteRule = rule{Deny: []string{"modernc.org/sqlite"}, Reason: "SQLite belongs to the catalog and AGY read-only store, not other peers or clients"}
 
@@ -57,10 +70,11 @@ var rules = []rule{
 	{From: daemonPath + "quota", Allow: []string{module + "/internal/statefile"}, Reason: "provider-independent cache code does not import a provider"},
 	{From: daemonPath + "toolview", Allow: []string{module + "/internal/view", daemonPath + "backend/tooldefs"}, Reason: "resolved tool presentations need only immutable display data and declarations"},
 	{From: daemonPath + "backend/tooldefs", Allow: []string{}, Reason: "embedded declarations cannot depend on an adapter"},
-	driverRule,
+	{From: daemonPath + "driver/...", Deny: []string{catalogPath, daemonPath + "execution", sqlitePath}, Reason: "driver contracts are independent of catalog storage and execution"},
+	{From: daemonPath + "execution/...", Deny: []string{catalogPath, sqlitePath}, Reason: "the controller does not own persistence"},
+	{From: catalogPath + "/...", Deny: []string{daemonPath + "execution"}, Reason: "the index does not own writers"},
 	{From: daemonPath + "driver/contextdata", Allow: []string{}, Reason: "recorded context data and filtering need only the standard library"},
 	{From: daemonPath + "backend/pi/native", Allow: []string{daemonPath + "driver/contextdata"}, Reason: "Pi transcript replay is independent of session storage and runtime"},
-	{From: agyStorePath, Deny: []string{catalogPath, daemonPath + "execution", daemonPath + "backend/pi", daemonPath + "backend/codex", pluginPath}, Reason: "AGY read-only store must stay isolated from catalog, execution, plugins, and sibling backends"},
 	{From: pluginPath + "/...", Allow: []string{}, Reason: "the Lua plugin host depends on no other mogu package; the daemon bridges it"},
 	{From: mcpPath + "/...", Allow: []string{}, Reason: "the loopback MCP service depends on no other mogu package; the daemon bridges it"},
 	{From: daemonPath + "backend/activity", Allow: []string{}, Reason: "shared JSONL activity readers are independent of adapters and daemon state"},
@@ -79,6 +93,7 @@ const (
 	mcpSDKPath   = "github.com/modelcontextprotocol/go-sdk"
 	luaPath      = "github.com/yuin/gopher-lua"
 	sqlitePath   = "modernc.org/sqlite"
+	backendPath  = module + "/" + backendDir
 	catalogPath  = module + "/internal/daemon/catalog"
 	agyStorePath = module + "/internal/daemon/backend/agy/store"
 )
@@ -203,8 +218,30 @@ func load(t *testing.T) (graph, []string) {
 	return g, pkgs
 }
 
+func TestAdapterDependencyGuard(t *testing.T) {
+	kinds := []string{"one", "two"}
+	for _, tt := range []struct {
+		from, to string
+		allow    bool
+	}{
+		{"one", "backend/one/storage", true},
+		{"one/native", "backend/two", false},
+		{"one", "catalog", false},
+		{"two", "execution", false},
+		{"two", "driver", true},
+		{"shared", "backend/two/rpc", false},
+	} {
+		root := backendPath + "/" + tt.from
+		g := graph{root: {"bridge"}, "bridge": {daemonPath + tt.to}}
+		if got := violations(g, root, adapterRule(root, kinds)); (len(got) == 0) != tt.allow {
+			t.Errorf("%s via bridge to %s: %v, want allow=%v", root, tt.to, got, tt.allow)
+		}
+	}
+}
+
 func TestDependencyDirection(t *testing.T) {
 	g, pkgs := load(t)
+	kinds := backendKinds(t, os.DirFS("../.."))
 	for _, pkg := range pkgs {
 		if slices.Contains(g[pkg], module+"/internal/require") {
 			t.Errorf("%s imports test assertions in production code", pkg)
@@ -227,8 +264,12 @@ func TestDependencyDirection(t *testing.T) {
 				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, sqliteRule.Reason)
 			}
 		}
-		// catalog is guarded as soon as its first package is added. Walk
-		// transitive edges too, so wrapping a native adapter isn't a bypass.
+		if covers(backendPath, pkg) {
+			r := adapterRule(pkg, kinds)
+			for _, v := range violations(g, pkg, r) {
+				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, r.Reason)
+			}
+		}
 		if neutralPackage(pkg) {
 			for _, v := range violations(g, pkg, neutralRule) {
 				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, neutralRule.Reason)

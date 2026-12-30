@@ -45,7 +45,7 @@ func TestDraftCatalogDeadlines(t *testing.T) {
 			require.NoError(t, err)
 			s := &Server{backends: r}
 			start := time.Now()
-			dir, err, _ := s.catalogForTracked(t.Context(), "", "", nil, "", true, nil)
+			dir, err := s.catalogFor(t.Context(), catalogQuery{draft: true})
 			require.NoError(t, err)
 			require.That(t, time.Since(start) == tc.wantWait && len(dir.rows) == tc.wantRows, tc, time.Since(start), dir.rows)
 			if tc.wantRows > 0 {
@@ -75,7 +75,7 @@ func TestMultiBackendRouteCatalogInstances(t *testing.T) {
 		r, err := configureBackends(&cfg)
 		require.NoError(t, err)
 		require.That(t, cfg.fileRoot == entries[0].Root, cfg.fileRoot)
-		dir, err := (&Server{backends: r}).catalogFor(t.Context(), root, "", nil, "")
+		dir, err := (&Server{backends: r}).catalogFor(t.Context(), catalogQuery{cwd: root})
 		rows := dir.rows
 		require.That(t, err == nil && len(rows) == 2 && rows[0].BackendID == "a" && rows[1].BackendID == "b", rows, err)
 		require.That(t, rows[0].BackendName != rows[1].BackendName && rows[0].RouteID != rows[1].RouteID && rows[0].Provider == "p" && !rows[0].Available && rows[0].Reason != "" && rows[0].Images && slices.Contains(rows[0].Thinking, "high") && !strings.Contains(rows[0].RouteID, root), rows)
@@ -87,7 +87,7 @@ func TestMultiBackendRouteCatalogInstances(t *testing.T) {
 	require.That(t, os.IsNotExist(err), "preview created a store", err)
 	a := drivertest.New(drivertest.Config{Models: []driver.Model{{ID: "same"}, {ID: "same"}}})
 	r, _ := driver.NewRegistry(driver.Instance{ID: "dup", Kind: "fake", Driver: a, Health: driver.Ready})
-	_, err = (&Server{backends: r}).catalogFor(t.Context(), root, "", nil, "")
+	_, err = (&Server{backends: r}).catalogFor(t.Context(), catalogQuery{cwd: root})
 	require.That(t, err != nil, "duplicate route accepted")
 }
 
@@ -126,7 +126,7 @@ func TestPiPreviewWithStaleCatalog(t *testing.T) {
 	write("models-store.json", `{"p":{"models":[{"id":"old"}]}}`)
 	check := func(name string, images bool) string {
 		t.Helper()
-		dir, err := s.catalogFor(t.Context(), project, "", nil, "")
+		dir, err := s.catalogFor(t.Context(), catalogQuery{cwd: project})
 		require.NoError(t, err)
 		require.Thatf(t, len(dir.rows) == 2 && dir.rows[0].Model == "new" && dir.rows[0].Provider == "p" && dir.rows[0].Name == name && dir.rows[0].Images == images && dir.rows[1].Model == "old" && dir.rows[0].RouteID != "", "unexpected Pi preview: %+v", dir)
 		return dir.rows[0].RouteID
@@ -159,7 +159,7 @@ func TestPreviewRespectsProjectModelScopeOnSecondInstance(t *testing.T) {
 		if disabled {
 			require.NoError(t, os.WriteFile(filepath.Join(project, ".pi", "settings.json"), []byte(`{"defaultModel":"z","enabledModels":["p/a"]}`), 0600))
 		}
-		dir, err := s.catalogFor(t.Context(), project, "", nil, "")
+		dir, err := s.catalogFor(t.Context(), catalogQuery{cwd: project})
 		require.NoError(t, err)
 		var models []string
 		for _, r := range dir.rows {

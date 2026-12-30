@@ -374,7 +374,7 @@ func (s *Session) UserCursors(turn string) []string {
 
 // DelegationTools lists only the native names granted to this writer.
 func (s *Session) DelegationTools() []string {
-	if b, ok := s.binding.(interface{ DelegationTools() []string }); ok {
+	if b, ok := s.binding.(driver.DelegationToolProvider); ok {
 		return b.DelegationTools()
 	}
 	return nil

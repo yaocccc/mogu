@@ -33,8 +33,6 @@ func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
 	return d.titles.Cached(req)
 }
 
-var _ driver.CachedTitleReader = (*Driver)(nil)
-
 func (d *Driver) fileTitle(req driver.TitleRequest, scan func(*os.File, string, string, os.FileInfo) (session.Summary, error)) (driver.Title, bool) {
 	_, rel, e := d.locator(req.Key)
 	if e != nil {

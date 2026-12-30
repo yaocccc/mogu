@@ -244,7 +244,7 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 	f := newCatalogActor(t, d)
 	h, r := f.h, &f.h.routes
 	h.file = "" // Saved logical member without a primary file alias.
-	dir, err := h.s.catalogFor(ctx, h.state.Cwd, h.source, r.writer, h.source)
+	dir, err := h.s.catalogFor(ctx, catalogQuery{cwd: h.state.Cwd, only: h.source, live: r.writer})
 	require.NoError(t, err)
 	op, _, err := h.s.index.RegisterOperation(ctx, catalog.Operation{
 		ID: "sent", LogicalID: h.logicalID, Route: dir.rows[0].RouteID, Intent: "next",
@@ -289,7 +289,7 @@ func TestPiFreshSubmissionAfterBusyAndWriterExit(t *testing.T) {
 	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}
 	h := newCatalogActor(t, d).h
 	r, idx := &h.routes, h.s.index
-	dir, err := h.s.catalogFor(ctx, h.state.Cwd, h.source, r.writer, h.source)
+	dir, err := h.s.catalogFor(ctx, catalogQuery{cwd: h.state.Cwd, only: h.source, live: r.writer})
 	require.NoError(t, err)
 	require.That(t, len(dir.rows) == 1, dir.rows)
 	newInput := func(id string) *routeInput {

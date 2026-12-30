@@ -28,15 +28,6 @@ func validTrustPath(path string) bool {
 		!strings.ContainsFunc(path, unicode.IsControl)
 }
 
-// scopedDirectoryTrustDriver opts a registered backend into Mogu approval
-// trust under mogud.json's global trustAll/trustedDirectories (highest
-// precedence), backendTrust[<scope>], and in-memory per-session trust.
-// Pass the registered driver so a wrapper cannot inherit or alter the scope
-// by embedding.
-type scopedDirectoryTrustDriver interface {
-	DirectoryTrustScope(owner driver.Driver) string
-}
-
 func (s *Server) directoryTrustScope(instanceID string) (string, bool) {
 	if s.backends == nil {
 		return "", false
@@ -45,7 +36,7 @@ func (s *Server) directoryTrustScope(instanceID string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	d, ok := i.Driver.(scopedDirectoryTrustDriver)
+	d, ok := i.Driver.(driver.DirectoryTrustProvider)
 	if !ok {
 		return "", false
 	}

@@ -114,7 +114,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList
 				key := catalogKey{source, child.CWD}
 				dir, ok := directories[key]
 				if !ok {
-					dir, _ = s.catalogFor(ctx, child.CWD, "", nil, source)
+					dir, _ = s.catalogFor(ctx, catalogQuery{cwd: child.CWD, only: source})
 					directories[key] = dir
 				}
 				model, _ := findInRoutes(dir.rows, route, "")

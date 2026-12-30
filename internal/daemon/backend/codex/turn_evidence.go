@@ -51,6 +51,3 @@ func (p *idleProof) Close() error {
 	p.closed.Store(true)
 	return nil
 }
-
-var _ driver.IdleProver = (*Driver)(nil)
-var _ driver.TurnEvidenceReader = (*Driver)(nil)

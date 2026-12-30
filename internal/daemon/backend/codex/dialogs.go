@@ -442,5 +442,3 @@ func (b *binding) setFile(turn, item string, scope *fileScope) bool {
 	}
 	return true
 }
-
-var _ driver.Responder = (*binding)(nil)

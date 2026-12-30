@@ -27,7 +27,7 @@ func (p DelegateProfile) valid(name string) bool {
 
 // Model discovery is cwd-dependent. Check on settings writes and again at dispatch.
 func (s *Server) delegateRoute(ctx context.Context, cwd string, profile DelegateProfile) (proto.ModelRoute, error) {
-	dir, err := s.catalogFor(ctx, cwd, "", nil, profile.Backend)
+	dir, err := s.catalogFor(ctx, catalogQuery{cwd: cwd, only: profile.Backend})
 	if err != nil {
 		return proto.ModelRoute{}, err
 	}

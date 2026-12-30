@@ -447,7 +447,7 @@ func (h *handle) endRoutes() {
 		if err := h.releaseRoute(w); err == nil && h.creation != nil && !h.routes.cleanupFenced {
 			// Shutdown can join a release whose actor callback never ran.
 			// An idempotent resource close is not a fresh storage proof.
-			d, _ := h.creation.store.(interface{ MutationFenced(driver.NativeKey) bool })
+			d, _ := h.creation.store.(driver.MutationFencer)
 			if d == nil || !d.MutationFenced(w.Source().Key) {
 				h.routes.detachWriter()
 				h.finishPrivateDraft()

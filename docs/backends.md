@@ -46,6 +46,8 @@
 | `driver.TargetedStopper` | `StopOperation` | [execution.go](../internal/daemon/driver/execution.go) | 将 `StopChecked` 限定到已准入操作或原生轮次 ID；返回 `driver.ErrBusy` 映射为 `execution.ErrStaleOperation`。 |
 | `driver.InitialLeafProvider` / `driver.InitialStateProvider` | `InitialLeaf`, `InitialState` | [execution.go](../internal/daemon/driver/execution.go) | 暴露 `Open` 期间已确认的初始叶节点与不可变展示快照，不做额外 I/O。 |
 | `driver.DraftStore` | `InspectDraft`, `InspectDraftLeaf`, `DiscardEmptyDraft` | [driver.go](../internal/daemon/driver/driver.go) | 校验草稿磁盘身份/叶节点并清理空草稿（Pi）。 |
+| `driver.MutationFencer` | `MutationFenced` | [driver.go](../internal/daemon/driver/driver.go) | 按原生身份否决存储变更，不随运行时槽释放而撤销。 |
+| `driver.DelegationToolProvider` | `DelegationTools` | [execution.go](../internal/daemon/driver/execution.go) | 只报告当前写者实际获准使用的原生派发工具名。 |
 
 何时设置 `driver.ExecutionPolicy`（零值不启用特殊处理；重复 `HistoryStable` 过滤与重开清旧错由 daemon 内置）：
 
@@ -59,7 +61,9 @@
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
 | `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | 复用已有活跃绑定读取实时模型目录，不启新进程；实现后活跃校验仅用 `LiveModels` 且失败不回退到冷态 `Driver.Models`，未实现时用冷态 `Driver.Models`。 |
+| `driver.LiveCatalogContext` | `CatalogContext` | [driver.go](../internal/daemon/driver/driver.go) | 在同一探测预算内附加当前模型提示，保留取消与截止时间。提示不能授权写入。 |
 | `driver.LiveHistoryReader` | `ReadLiveHistory` | [driver.go](../internal/daemon/driver/driver.go) | 从已有活跃绑定直接读历史。 |
+| `driver.TurnUserProvider` | `UserCursors` | [live.go](../internal/daemon/driver/live.go) | 按原生提示顺序提供用户消息游标，只定位展示，不证明送达。 |
 | `driver.TitleReader` / `driver.CachedTitleReader` | `ReadTitles`, `CachedTitle` | [titles.go](../internal/daemon/driver/titles.go) | 列表页只读展示标题（不落入逻辑会话索引）。 |
 | `driver.TurnEvidenceReader` | `ReadTurnEvidence` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 冷读持久化轮次回执，不启写者（`driver.ReceiptEvidence`，Codex）。 |
 | `driver.IdleProver` / `driver.IdleProof` | `AcquireIdle` / `Check`, `Close` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 跨观测与提交的原生存储空闲证明（`driver.BranchEvidence` / `driver.ReceiptEvidence`）。 |
@@ -83,7 +87,7 @@
 | --- | --- | --- | --- |
 | `driver.PublicHistory` | `PublicRecord` | [driver.go](../internal/daemon/driver/driver.go)、[native_handoff.go](../internal/daemon/native_handoff.go) | 过滤可公开分支文本，供只读 `session.handoff` 生成草稿。 |
 | `driver.AccountProvider` / `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | 只读账号与套餐额度快照；绝不开会话、不占写者、不刷新凭据。 |
-| `scopedDirectoryTrustDriver` | `DirectoryTrustScope` | [directory_trust.go](../internal/daemon/directory_trust.go) | 带指针相等校验的审批信任开关（Codex、Antigravity CLI）：顶层 `trustAll`/`trustedDirectories` 优先，其次 `backendTrust.<kind>`，另支持内存级 `trustSession`。 |
+| `driver.DirectoryTrustProvider` | `DirectoryTrustScope` | [dialog.go](../internal/daemon/driver/dialog.go) | 带指针相等校验的审批信任开关（Codex、Antigravity CLI）：顶层 `trustAll`/`trustedDirectories` 优先，其次 `backendTrust.<kind>`，另支持内存级 `trustSession`。 |
 
 #### 存储角色
 
@@ -94,7 +98,7 @@
 
 ### 工厂注册与发现
 
-- **关键文件名约定：** 每个链接后端**必须**在 `internal/daemon/backend/<kind>.go` 的 `init()` 中调用 `register(Factory{...})`。[factory_test.go](../internal/daemon/backend/factory_test.go)、[backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 直接扫描 `internal/daemon/backend/*.go`（排除 `factory.go`、`index.go`、`*_test.go`）自动发现全部 kind。
+- **关键文件名约定：** 每个链接后端**必须**在 `internal/daemon/backend/<kind>.go` 的 `init()` 中调用 `register(Factory{...})`。[factory_test.go](../internal/daemon/backend/factory_test.go)、[backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 直接扫描 `internal/daemon/backend/*.go`（排除 `factory.go`、`index.go`、`*_test.go`）自动发现全部 kind。文件名与工厂一一对应；共享代码放在子包，不增加无对应工厂的根级文件。
 - **工厂契约（[factory.go](../internal/daemon/backend/factory.go)）：** 声明 `Kind`、`Name`、`Implicit`、`Detect`、`Capabilities`、`Projection`、`Index`、`Tools`、`CustomNames`、`ToolHook`、`Check` 及包内 `args`/`configure`/`storage`。`configure` 接收 `backend.Options` 返回 `backend.Result`，只做本地路径校验与内存构造，不探测远端、不启写者。`backend.IndexFormat()`（[index.go](../internal/daemon/backend/index.go)）汇总所有 `Factory.Index`（[index.go](../internal/daemon/driver/index.go) 的 `driver.IndexPolicy`：`LocatorPolicy`、`NativeMutation`、`MissingDeletion`、`IdleEvidence`）生成 `driver.IndexFormat`。
 - **投影标志（`Factory.Projection`）：** 离线时描述历史与事件形态，绝不授权打开、写入或结算：`RecordedContext` 对照完整原生分支核验上下文用量；`EventualHistory` 表示冷读元数据可滞后于写者稳定游标；`LiveContext` 表示上下文用量仅来自活跃 Token 观测；`TurnProgress` 按带键事件而非原生帧推导运行进度；`FirstCallKnown` 仅在受理一轮即能确认首次模型调用时设置（不把工具或用量更新计为调用）。
 - **自动发现与覆盖（[backends.go](../internal/daemon/backends.go)）：** [mogud.json](configuration.md#服务端配置mogudjson) 省略 `backends` 时启用唯一 `Implicit: true` 的工厂（`pi`），并在 `--auto-backends` 为真（默认）时加入 `Detect()` 返回 `true` 且配置正常、`Health == driver.Ready`、规范化 `Root` 不冲突的可选工厂；显式配置 `backends`（含 `[]`）即关闭自动发现。`--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR`、`--backend-arg ID=VALUE` 只覆盖已启用实例，不参与发现。`Factory.Check` 供 `mogud doctor` 只读自检。隐式启用与自动发现都不指定草稿模型，客户端按目录顺序选可用回退模型。
@@ -198,6 +202,8 @@ Small orthogonal interfaces are checked on demand by the daemon or execution con
 | `driver.TargetedStopper` | `StopOperation` | [execution.go](../internal/daemon/driver/execution.go) | Scopes `StopChecked` to the admitted operation or native turn ID; `driver.ErrBusy` maps to `execution.ErrStaleOperation`. |
 | `driver.InitialLeafProvider` / `driver.InitialStateProvider` | `InitialLeaf`, `InitialState` | [execution.go](../internal/daemon/driver/execution.go) | Exposes initial native leaf and immutable display snapshot captured during `Open` without extra I/O. |
 | `driver.DraftStore` | `InspectDraft`, `InspectDraftLeaf`, `DiscardEmptyDraft` | [driver.go](../internal/daemon/driver/driver.go) | Authenticates draft file identity/leaf and discards empty drafts (Pi). |
+| `driver.MutationFencer` | `MutationFenced` | [driver.go](../internal/daemon/driver/driver.go) | Vetoes storage mutations by native identity even after the runtime slot is released. |
+| `driver.DelegationToolProvider` | `DelegationTools` | [execution.go](../internal/daemon/driver/execution.go) | Reports only native delegation tools actually granted to this writer. |
 
 When to set `driver.ExecutionPolicy` (the zero value enables no special handling; duplicate `HistoryStable` filtering and failure reset on healthy open are built-in):
 
@@ -214,7 +220,9 @@ When to set `driver.ExecutionPolicy` (the zero value enables no special handling
 | Interface | Methods | Location | Responsibility |
 | --- | --- | --- | --- |
 | `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | Live model catalog on an owned binding without spawning a process; when implemented, live checks use `LiveModels` exclusively without falling back to cold `Driver.Models` on failure, and otherwise use cold `Driver.Models`. |
+| `driver.LiveCatalogContext` | `CatalogContext` | [driver.go](../internal/daemon/driver/driver.go) | Adds a current-model hint within the same probe budget, preserving cancellation and deadline. A hint cannot authorize a write. |
 | `driver.LiveHistoryReader` | `ReadLiveHistory` | [driver.go](../internal/daemon/driver/driver.go) | Reads current history directly from an owned live binding. |
+| `driver.TurnUserProvider` | `UserCursors` | [live.go](../internal/daemon/driver/live.go) | Provides user cursors in native prompt order for display only, never as delivery evidence. |
 | `driver.TitleReader` / `driver.CachedTitleReader` | `ReadTitles`, `CachedTitle` | [titles.go](../internal/daemon/driver/titles.go) | Read-only display titles for catalog pages (never persisted in the logical index). |
 | `driver.TurnEvidenceReader` | `ReadTurnEvidence` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | Cold observation of a persisted turn receipt without starting a writer (`driver.ReceiptEvidence`, Codex). |
 | `driver.IdleProver` / `driver.IdleProof` | `AcquireIdle` / `Check`, `Close` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | Storage-backed idle proof spanning observation and commit (`driver.BranchEvidence` / `driver.ReceiptEvidence`). |
@@ -238,7 +246,7 @@ When to set `driver.ExecutionPolicy` (the zero value enables no special handling
 | --- | --- | --- | --- |
 | `driver.PublicHistory` | `PublicRecord` | [driver.go](../internal/daemon/driver/driver.go), [native_handoff.go](../internal/daemon/native_handoff.go) | Filters branch-authenticated text for read-only `session.handoff` drafts. |
 | `driver.AccountProvider` / `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | Read-only account and plan-quota snapshots; never open sessions, take writers, or refresh tokens. |
-| `scopedDirectoryTrustDriver` | `DirectoryTrustScope` | [directory_trust.go](../internal/daemon/directory_trust.go) | Pointer-equality guarded approval trust opt-in (Codex, Antigravity CLI): top-level `trustAll`/`trustedDirectories` highest, then `backendTrust.<kind>`, plus in-memory `trustSession`. |
+| `driver.DirectoryTrustProvider` | `DirectoryTrustScope` | [dialog.go](../internal/daemon/driver/dialog.go) | Pointer-equality guarded approval trust opt-in (Codex, Antigravity CLI): top-level `trustAll`/`trustedDirectories` highest, then `backendTrust.<kind>`, plus in-memory `trustSession`. |
 
 #### Storage roles
 
@@ -249,7 +257,7 @@ Storage write authority is **assembly-gated** through `Factory.Storage` ([factor
 
 ### Factory and discovery
 
-- **Filename convention (critical):** Every linked backend **must** live in `internal/daemon/backend/<kind>.go` and call `register(Factory{...})` in `init()`. [factory_test.go](../internal/daemon/backend/factory_test.go), [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go), and [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) scan `internal/daemon/backend/*.go` (excluding `factory.go`, `index.go`, `*_test.go`) to discover kinds automatically.
+- **Filename convention (critical):** Every linked backend **must** live in `internal/daemon/backend/<kind>.go` and call `register(Factory{...})` in `init()`. [factory_test.go](../internal/daemon/backend/factory_test.go), [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go), and [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) scan `internal/daemon/backend/*.go` (excluding `factory.go`, `index.go`, `*_test.go`) to discover kinds automatically. Filenames and factories must match one to one. Put shared code in subpackages, not extra root files.
 - **Factory contract ([factory.go](../internal/daemon/backend/factory.go)):** Declares `Kind`, `Name`, `Implicit`, `Detect`, `Capabilities`, `Projection`, `Index`, `Tools`, `CustomNames`, `ToolHook`, `Check`, and unexported `args`/`configure`/`storage`. `configure` takes `backend.Options` and returns `backend.Result`, doing only local path checks and in-memory construction without probing remotes or starting writers. `backend.IndexFormat()` ([index.go](../internal/daemon/backend/index.go)) aggregates every `Factory.Index` (`driver.IndexPolicy` with `LocatorPolicy`, `NativeMutation`, `MissingDeletion`, `IdleEvidence` in [index.go](../internal/daemon/driver/index.go)) into `driver.IndexFormat`.
 - **Projection flags (`Factory.Projection`):** Describe offline read and event shape and never authorize opening, writing, or settling: `RecordedContext` verifies context usage against a complete native branch; `EventualHistory` signals cold metadata can lag the writer's stable cursor; `LiveContext` limits context usage to live token observations; `TurnProgress` derives working progress from keyed events rather than native frames; `FirstCallKnown` is set only when accepting a turn establishes its first model call (never counting tools or usage updates).
 - **Auto-discovery and overrides ([backends.go](../internal/daemon/backends.go)):** When [mogud.json](configuration.md#mogudjson) omits `backends`, the single `Implicit: true` factory (`pi`) is enabled plus any optional factory whose `Detect()` returns `true` while `--auto-backends` is on (default), skipping candidates that fail configuration, have `Health != driver.Ready`, or collide on canonical `Root`. Any explicit `backends` array (even `[]`) disables auto-discovery. `--backend-bin ID=BIN`, `--backend-root ID=ABS_DIR`, and `--backend-arg ID=VALUE` override only already-enabled instances and never discover one. `Factory.Check` powers `mogud doctor` read-only. Neither implicit enablement nor discovery selects a draft model; clients fall back in catalog order.
