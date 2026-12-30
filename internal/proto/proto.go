@@ -159,6 +159,7 @@ const (
 
 	MethodBackendTools           = "backend.tools"           // - -> BackendTools
 	MethodBackendSetToolDisabled = "backend.setToolDisabled" // BackendSetToolDisabledParams -> BackendTools
+	MethodBackendSetToolHook     = "backend.setToolHook"     // BackendSetToolHookParams -> BackendTools
 
 	// Usage settings do not change the connection's subscription.
 	MethodUsageSettings   = "usage.settings"   // - -> UsageSettings
@@ -673,17 +674,35 @@ type DelegatesUpdateParams struct {
 }
 
 // BackendTools describes saved exclusions for registered instances, not live tools.
-// An empty Tools list with CustomNames false means the instance is read-only.
+// Clients unaware of Pending see a read-only instance, never an ineffective exclusion.
 type BackendTools struct {
 	Instances []BackendToolSettings `json:"instances"`
 }
 
 type BackendToolSettings struct {
-	InstanceID    string   `json:"instanceId"`
-	Label         string   `json:"label"`
+	InstanceID string `json:"instanceId"`
+	Label      string `json:"label"`
+	BackendToolPreferences
+	Pending *BackendToolPreferences `json:"pending,omitempty"` // editable instead of the read-only top-level fields
+	Hook    *BackendToolHook        `json:"hook,omitempty"`    // only when the driver manages a native hook
+}
+
+type BackendToolPreferences struct {
 	Tools         []string `json:"tools"` // suggestions, exhaustive unless CustomNames
 	CustomNames   bool     `json:"customNames"`
 	DisabledTools []string `json:"disabledTools"`
+}
+
+type BackendToolHook struct {
+	Path      string `json:"path"`
+	Installed bool   `json:"installed"`
+	Problem   string `json:"problem,omitempty"` // conflict, unavailable or runtime_missing
+}
+
+type BackendSetToolHookParams struct {
+	InstanceID  string `json:"instanceId"`
+	Action      string `json:"action"`      // install or uninstall
+	ConfirmPath string `json:"confirmPath"` // echo of the displayed path, never a write destination
 }
 
 type BackendSetToolDisabledParams struct {

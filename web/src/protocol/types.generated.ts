@@ -41,6 +41,7 @@ export const Methods = {
   DelegatesUpdate: 'delegates.update',
   BackendTools: 'backend.tools',
   BackendSetToolDisabled: 'backend.setToolDisabled',
+  BackendSetToolHook: 'backend.setToolHook',
   UsageSettings: 'usage.settings',
   UsageSetEnabled: 'usage.setEnabled',
   UsageSetSource: 'usage.setSource',
@@ -468,12 +469,29 @@ export interface BackendTools {
   instances: BackendToolSettings[]
 }
 
-export interface BackendToolSettings {
+export interface BackendToolSettings extends BackendToolPreferences {
   instanceId: string
   label: string
+  pending?: BackendToolPreferences
+  hook?: BackendToolHook
+}
+
+export interface BackendToolPreferences {
   tools: string[]
   customNames: boolean
   disabledTools: string[]
+}
+
+export interface BackendToolHook {
+  path: string
+  installed: boolean
+  problem?: string
+}
+
+export interface BackendSetToolHookParams {
+  instanceId: string
+  action: string
+  confirmPath: string
 }
 
 export interface BackendSetToolDisabledParams {

@@ -223,7 +223,7 @@ bin/mogu --check && bin/mogu
 - **TUI 导航。** 分组包括 `appearance`、`quota`、`plugins`、`delegates`、`connection`、`backend-tools`。用 `←`/`→` 或 `Shift+Tab`/`Tab` 切换分组，`Enter` 切换或进入子列表，`Esc` 返回或关闭。浏览主题时实时预览（`Enter` 保存、`Esc` 恢复）。
 - **客户端本地 vs daemon 全局。** `appearance`、`connection` 中的书签/别名/关注以及各客户端插件侧栏卡片显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、子会话配置（`delegates`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存在 daemon 状态目录（`mogud.json`、`plugin-usage.json` 与 `backend-tools.json`），对同一 daemon 的所有客户端生效。
 - **[子会话](#子会话)（`delegates`）。** 新增、编辑、重命名或删除派发配置。描述仅供父会话选择配置，不会发送给子会话。在 TUI 的描述栏中，按 `Enter` 换行，按 `Ctrl+S` 将文本写入草稿，再选择**保存**。配置从**下次启动会话进程**起生效，包括重开已回收的会话。运行中的进程保留原配置，即使已经删除；删除配置不会删除已有子会话。
-- **后端工具（`backend-tools`）。** 按后端实例禁用工具（宽屏 TUI 左栏选实例、右栏切工具；窄屏独立展开），在**下次启动写者**时生效（包括重开已回收会话，不影响运行中的写者）。Pi 支持建议项或区分大小写的精确工具名（如 `mcp__mogu__ask_question`，不支持通配符；撤销不覆盖 Pi 启动参数）；Codex 提供 5 个原生开关（`web_search`、`update_plan`、`request_user_input`、`view_image` 及同时控制 `exec_command` 与 `write_stdin` 的 `shell_tool`）。Antigravity CLI 默认只读；[手动启用 Hook](configuration.zh-CN.md#antigravity-cli-工具开关) 后可拦截执行，模型仍能看到工具。该选项仅作工具过滤，不是安全沙箱。
+- **后端工具（`backend-tools`）。** 按后端实例禁用工具（宽屏 TUI 左栏选实例、右栏切工具；窄屏独立展开），在**下次启动写者**时生效（包括重开已回收会话，不影响运行中的写者）。Pi 支持建议项或区分大小写的精确工具名（如 `mcp__mogu__ask_question`，不支持通配符；撤销不覆盖 Pi 启动参数）；Codex 提供 5 个原生开关（`web_search`、`update_plan`、`request_user_input`、`view_image` 及同时控制 `exec_command` 与 `write_stdin` 的 `shell_tool`）。Antigravity CLI 也可选择建议项或输入精确工具名。[原生 Hook](configuration.zh-CN.md#antigravity-cli-工具开关) 不可用时，禁用项显示为**待生效**。选择「安装 Hook」或「卸载 Hook」，核对 daemon 主机和完整文件路径后确认。TUI 短屏用 `Shift+↑/↓` 滚动查看完整提示。状态立即刷新，无需重启 `mogud`。Hook 可拦截执行，模型仍能看到工具。该选项仅作工具过滤，不是安全沙箱。
 
 ## 客户端配置 tui.json
 

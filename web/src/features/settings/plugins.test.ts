@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Codes, Events, Methods } from '@/protocol/types'
-import type { Frame, PluginList } from '@/protocol/types'
+import type { BackendToolSettings, Frame, PluginList } from '@/protocol/types'
 import { flush, info, scriptedSockets } from '../../../tests/helpers'
 
 async function setup(infoFields: Record<string, unknown> = {}) {
@@ -46,16 +46,16 @@ async function setup(infoFields: Record<string, unknown> = {}) {
     await flush(10)
     return w
   }
-  const showSettings = async (section: string) => {
+  const showSettings = async (section: string, attachTo?: HTMLElement) => {
     const { installFeatures } = await import('@/features')
     installFeatures()
-    const w = mount((await import('./SettingsModal.vue')).default)
+    const w = mount((await import('./SettingsModal.vue')).default, { attachTo })
     await w.get(`[data-testid="settings-tab-${section}"]`).trigger('click')
     await flush(10)
     return w
   }
   return { connection, plugins, sock, reply, fail, pending: all, open, count, show,
-    showUsage: () => showSettings('usage'), showTools: () => showSettings('backend-tools'),
+    showUsage: () => showSettings('usage'), showTools: (attachTo?: HTMLElement) => showSettings('backend-tools', attachTo),
     showDelegates: () => showSettings('delegates') }
 }
 
@@ -421,6 +421,10 @@ describe('backend tools settings', () => {
   const fixed = { instanceId: 'one', label: 'Local', tools: ['Read'], customNames: false, disabledTools: [] }
   const custom = { instanceId: 'two', label: 'Remote', tools: [], customNames: true, disabledTools: ['extra:run'] }
 
+  function pendingTools({ tools, customNames, disabledTools, ...row }: BackendToolSettings) {
+    return { ...row, tools: [], customNames: false, disabledTools: [], pending: { tools, customNames, disabledTools } }
+  }
+
   it('keeps instances without tool filtering selectable without offering changes', async () => {
     const { showTools, reply, count } = await setup()
     const w = await showTools()
@@ -488,6 +492,216 @@ describe('backend tools settings', () => {
     expect(pending(Methods.BackendSetToolDisabled).map(f => f.params)).toEqual([
       { instanceId: 'two', tool: 'extra:run', disabled: false },
     ])
+    // An ordinary preference write must not trap the user in this section.
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
+    expect(w.find('[data-section="backend-tools"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('hides hook controls when hook is absent or null and never prompts to restart mogud', async () => {
+    const { showTools, reply } = await setup()
+    const w = await showTools()
+    await reply(Methods.BackendTools, {
+      instances: [
+        pendingTools({ ...fixed, disabledTools: ['Read'] }),
+        { ...custom, hook: null },
+      ],
+    })
+    const panel = w.get('[data-section="backend-tools"]')
+    expect(panel.find('[data-testid="backend-tool-hook"]').exists()).toBe(false)
+    expect(panel.get('[data-testid="backend-tool-hook-required"]').text()).not.toMatch(/restart/i)
+    expect(panel.get('[data-tool="Read"]').text()).toContain('Pending · Undo')
+    await panel.get('select').setValue('two')
+    expect(panel.find('[data-testid="backend-tool-hook"]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  const hookPath = '/srv/daemon/.config/tool-hooks.json'
+  const installed = {
+    instanceId: 'managed', label: 'Managed', tools: ['run_command'], customNames: true,
+    disabledTools: ['run_command'], hook: { path: hookPath, installed: true },
+  }
+  const managed = pendingTools({ ...installed, hook: { path: hookPath, installed: false } })
+
+  async function showHook(instances: BackendToolSettings[] = [managed]) {
+    const api = await setup({ hostname: 'build-box' })
+    const w = await api.showTools(document.body)
+    await api.reply(Methods.BackendTools, { instances })
+    const panel = w.get('[data-section="backend-tools"]')
+    const action = () => panel.get<HTMLButtonElement>('[data-testid="backend-tool-hook-action"]')
+    const status = () => panel.get('[data-testid="backend-tool-hook-status"]').text()
+    const dialog = () => w.find('[data-testid="confirm-message"]')
+    const confirm = () => w.get('[data-testid="confirm-yes"]').trigger('click')
+    const writes = () => api.pending(Methods.BackendSetToolHook).map(f => f.params)
+    return { ...api, w, panel, action, status, dialog, confirm, writes }
+  }
+
+  it('confirms install and uninstall with safe defaults, bilingual disclosures and immediate refresh', async () => {
+    const { w, panel, action, status, dialog, confirm, writes, pending, count, reply } = await showHook()
+    const { language } = await import('@/lib/i18n')
+    const tool = () => panel.get('[data-tool="run_command"]').text()
+    expect(status()).toBe('Not installed')
+    expect(panel.get('[data-testid="backend-tool-hook-path"]').text()).toBe(hookPath)
+    expect(panel.get('[data-testid="backend-tool-hook-required"]').text()).not.toMatch(/restart/i)
+    expect(tool()).toContain('Pending · Undo')
+
+    await panel.get('form input').setValue('extra.tool')
+    await panel.get('form').trigger('submit')
+    expect(pending(Methods.BackendSetToolDisabled).map(f => f.params)).toEqual([
+      { instanceId: 'managed', tool: 'extra.tool', disabled: true },
+    ])
+    expect(count(Methods.BackendSetToolHook)).toBe(0)
+    await reply(Methods.BackendSetToolDisabled, {
+      instances: [{ ...managed, pending: { ...managed.pending, disabledTools: ['run_command', 'extra.tool'] } }],
+    })
+    expect(panel.get('[data-tool="extra.tool"]').text()).toContain('Pending · Undo')
+
+    await action().trigger('click')
+    expect(count(Methods.BackendSetToolHook)).toBe(0)
+    expect(document.activeElement).toBe(w.get('[data-testid="confirm-cancel"]').element)
+    const host = 'build-box (127.0.0.1:8765)'
+    for (const part of [host, hookPath, 'Managed (managed)', 'back up', 'built-in hook entry', 'shares this change', 'new session processes']) {
+      expect(dialog().text()).toContain(part)
+    }
+    language.value = 'zh'
+    await flush()
+    for (const part of [host, hookPath, '备份', '内置 Hook 条目', '共享', '新启动的会话进程']) {
+      expect(dialog().text()).toContain(part)
+    }
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flush()
+    expect(dialog().exists()).toBe(false)
+    expect(w.emitted('close')).toBeUndefined()
+    expect(document.activeElement).toBe(action().element)
+    expect(count(Methods.BackendSetToolHook)).toBe(0)
+
+    language.value = 'en'
+    await flush()
+    await action().trigger('click')
+    await w.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(count(Methods.BackendSetToolHook)).toBe(0)
+
+    await action().trigger('click')
+    await confirm()
+    expect(writes()).toEqual([{ instanceId: 'managed', action: 'install', confirmPath: hookPath }])
+    expect(action().element.disabled).toBe(true)
+    expect(panel.get<HTMLSelectElement>('select').element.disabled).toBe(true)
+    await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
+    expect(w.get('[role="tabpanel"]').attributes('data-section')).toBe('backend-tools')
+    await reply(Methods.BackendSetToolHook, { instances: [installed] })
+    expect(status()).toBe('Installed')
+    expect(action().text()).toBe('Uninstall hook')
+    expect(panel.find('[data-testid="backend-tool-hook-required"]').exists()).toBe(false)
+    expect(tool()).toContain('Disabled · Undo')
+
+    await action().trigger('click')
+    for (const part of [host, hookPath, 'back up', 'remove only its built-in hook entry']) {
+      expect(dialog().text()).toContain(part)
+    }
+    await confirm()
+    expect(writes()).toEqual([{ instanceId: 'managed', action: 'uninstall', confirmPath: hookPath }])
+    await reply(Methods.BackendSetToolHook, { instances: [managed] })
+    expect(status()).toBe('Not installed')
+    expect(tool()).toContain('Pending · Undo')
+    w.unmount()
+  })
+
+  it('blocks unsafe hook changes but allows uninstall without the runtime', async () => {
+    const cases = [
+      ['conflict', false, 'Conflict', /will not overwrite/i],
+      ['unavailable', false, 'Unavailable', /cannot be modified safely/i],
+      ['unknown', false, 'Unavailable', /cannot be modified safely/i],
+      ['runtime_missing', false, 'Runtime missing', /cannot be installed/i],
+      ['runtime_missing', true, 'Installed · Runtime missing', /still uninstall/i],
+    ] as const
+    const instances = cases.map(([problem, installed], i) => pendingTools({
+      ...fixed, instanceId: `work-${i}`, hook: { path: `/srv/${i}.json`, installed, problem },
+    }))
+    const { w, panel, status, action, dialog, confirm, writes, count } = await showHook(instances)
+    for (const [i, [, removable, expected, reason]] of cases.entries()) {
+      await panel.get('select').setValue(`work-${i}`)
+      expect(status()).toBe(expected)
+      expect(panel.get('[data-testid="backend-tool-hook-problem"]').text()).toMatch(reason)
+      expect(action().element.disabled).toBe(!removable)
+      await action().trigger('click')
+      expect(dialog().exists()).toBe(removable)
+      if (!removable) continue
+      expect(action().text()).toBe('Uninstall hook')
+      await confirm()
+      expect(writes()).toEqual([{ instanceId: `work-${i}`, action: 'uninstall', confirmPath: `/srv/${i}.json` }])
+    }
+    expect(count(Methods.BackendSetToolHook)).toBe(1)
+    w.unmount()
+  })
+
+  it('reports unconfirmed hook writes and resyncs without retrying', async () => {
+    const { w, action, confirm, fail, count, reply, status } = await showHook()
+    const { ui } = await import('@/stores/ui')
+    const unavailable = pendingTools({ ...installed, hook: { ...installed.hook, problem: 'unavailable' } })
+    const attempts = [
+      ['install', Codes.Conflict, installed, 'Installed'],
+      ['uninstall', Codes.Unavailable, unavailable, 'Installed · Unavailable'],
+    ] as const
+    for (const [i, [kind, code, result, expected]] of attempts.entries()) {
+      await action().trigger('click')
+      await confirm()
+      await fail(Methods.BackendSetToolHook, code)
+      expect(ui.toasts.at(-1)?.text).toContain(`Tool hook ${kind} not confirmed`)
+      expect(count(Methods.BackendSetToolHook)).toBe(i + 1)
+      expect(count(Methods.BackendTools)).toBe(i + 2)
+      await reply(Methods.BackendTools, { instances: [result] })
+      expect(status()).toBe(expected)
+    }
+    w.unmount()
+  })
+
+  it('rejects stale hook confirmation on refresh, selection change and disconnect', async () => {
+    const second = pendingTools({ ...custom, hook: { path: '/srv/b.json', installed: false } })
+    const { w, action, dialog, confirm, reply, sock, count, connection } = await showHook([managed, second])
+    const moved = { ...managed, hook: { path: '/srv/moved.json', installed: false } }
+    async function review() {
+      await action().trigger('click')
+      expect(dialog().exists()).toBe(true)
+    }
+    await review()
+    sock().event(Events.BackendToolsChanged, {})
+    await reply(Methods.BackendTools, { instances: [moved, second] })
+    expect(dialog().exists()).toBe(false)
+    expect(count(Methods.BackendSetToolHook)).toBe(0)
+
+    await review()
+    sock().event(Events.BackendToolsChanged, {})
+    await flush()
+    await confirm()
+    expect(count(Methods.BackendSetToolHook)).toBe(0)
+    const { ui } = await import('@/stores/ui')
+    expect(ui.toasts.at(-1)?.text).toContain('Settings are refreshing')
+    await reply(Methods.BackendTools, { instances: [moved, second] })
+
+    await review()
+    await w.get('select').setValue('two')
+    expect(dialog().exists()).toBe(false)
+    await review()
+    sock().event(Events.BackendToolsChanged, {})
+    await reply(Methods.BackendTools, { instances: [managed] })
+    expect(dialog().exists()).toBe(false)
+    await review()
+    connection.disconnect()
+    await flush()
+    expect(dialog().exists()).toBe(false)
+    expect(count(Methods.BackendSetToolHook)).toBe(0)
+    w.unmount()
+  })
+
+  it('sanitizes control escapes in displayed hook paths but echoes the exact confirmPath', async () => {
+    const path = '/srv/a  b/\x1b[31mhooks.json'
+    const { w, panel, action, dialog, confirm, writes } = await showHook([{ ...fixed, hook: { path, installed: false } }])
+    expect(panel.get('[data-testid="backend-tool-hook-path"]').text()).toBe('/srv/a  b/hooks.json')
+    await action().trigger('click')
+    expect(dialog().text()).toContain('/srv/a  b/hooks.json')
+    expect(dialog().text()).not.toContain('\x1b')
+    await confirm()
+    expect(writes()).toEqual([{ instanceId: 'one', action: 'install', confirmPath: path }])
     w.unmount()
   })
 })

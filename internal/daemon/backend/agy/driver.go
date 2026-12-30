@@ -33,8 +33,6 @@ type Driver struct {
 	store  *store.Store
 	titles driver.TitleCache
 
-	toolHookEnabled bool
-
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 	bgWG        sync.WaitGroup
@@ -65,8 +63,6 @@ func New(cfg Config) (*Driver, error) {
 		closeCtx:    closeCtx,
 		closeCancel: closeCancel,
 	}
-	geminiDir, _ := d.acpStorageArgs()
-	d.toolHookEnabled = detectToolHook(geminiDir)
 	return d, nil
 }
 
@@ -259,7 +255,7 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 
 	geminiDir, appDataDir := d.acpStorageArgs()
 	var disabled string
-	if d.ToolHookEnabled() {
+	if len(req.DisabledTools) > 0 && d.ToolHookEnabled() {
 		disabled = strings.Join(req.DisabledTools, ",")
 	}
 	c, err := startClient(ctx, clientConfig{

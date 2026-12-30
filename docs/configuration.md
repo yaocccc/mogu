@@ -15,13 +15,17 @@ This reference covers backend setup, daemon and client options, `mogud.json`, pa
 
 ### Antigravity CLI tool switches
 
-Instances are read-only by default. To block tool execution per instance in **Settings → Backend tools**:
+In **Settings → Backend tools**, select an instance to save exclusions even before installing a hook. The list suggests `read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, `search_web`, and native `ask_question` (not Mogu’s MCP tool). It is not a live inventory. For other tools, enter the exact, case-sensitive `toolCall.name` seen by `PreToolUse`, without wildcards.
 
-1. Make sure the `mogud` service’s `PATH` resolves a trusted `python3` to an absolute path. Review the [native hook template](../internal/daemon/backend/agy/hooks.json) and merge its top-level `mogu-tools` entry unchanged into `~/.gemini/config/hooks.json` on the daemon host. With a custom `root`, use `config/hooks.json` under its parent directory. Back up an existing file and keep other entries; use the template as-is for a new file. Mogu never installs or rewrites the configuration.
-2. Restart `mogud` and select that instance. Startup recognizes only a matching entry in a regular JSON file up to 1 MiB. You can disable `read_file`, `write_file`, `edit_file`, `run_command`, and native `ask_question` (not Mogu’s MCP tool). Mogu passes a snapshot to each new or resumed writer process, without changing running writers.
-3. To uninstall, remove only `mogu-tools` and restart `mogud`. The instance becomes read-only again; saved choices are hidden until re-enabled.
+**Pending** means Mogu saved the preference but cannot yet apply it. A tool switch never writes native configuration. No plugin is needed.
 
-Verified on Antigravity CLI 1.6.4. Tools remain visible to the model; `PreToolUse` denies execution by exact name at call time. Missing, failed, or timed-out hooks can let a call through. This does not replace permissions or a sandbox.
+1. Check that the `mogud` service’s `PATH` resolves a trusted `python3` to an absolute path. Review the [native hook template](../internal/daemon/backend/agy/hooks.json).
+2. Choose **Install hook** in TUI or Web. Check the daemon host and full file path before confirming (default: Cancel). The default is `~/.gemini/config/hooks.json` on that host. A custom `root` uses `config/hooks.json` in its parent directory. **All instances using this file share the hook**, but each instance keeps its own exclusions.
+3. Mogu adds only the top-level `mogu-tools` entry. **Uninstall hook** requires separate confirmation and removes only a matching entry; the saved list returns to pending. Neither action needs a `mogud` restart. Settings refresh immediately. A newly started or resumed writer receives its instance’s snapshot via `MOGU_AGY_DISABLED_TOOLS`; Mogu does not change running writers. Without that variable, the hook permits calls.
+
+Before replacing an existing file, Mogu saves an exact copy alongside it as `hooks.json.mogu-*.bak`. The backup and updated file use mode `0600`. Mogu preserves other entries and refuses conflicting entries, untrusted paths, symlinks, non-regular files, malformed or duplicate-key JSON, and files exceeding 1 MiB. Avoid editing the file concurrently. To manage it manually, back it up, merge or remove just the template entry, then refresh settings.
+
+Tools remain visible to the model. `PreToolUse` denies execution by exact name at call time. Mogu cannot verify that a name exists or that a tool triggers the hook. Missing, failed, or timed-out hooks can let a call through. This does not replace permissions or a sandbox.
 
 ## mogud init
 

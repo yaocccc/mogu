@@ -234,6 +234,8 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 			st.wheel(delta)
 		} else if p.kind == kindText {
 			p.top = max(0, p.top+delta)
+		} else if p.tag == "tool-hook" {
+			p.messageTop = max(0, p.messageTop+delta/3)
 		} else if n := len(p.visible()); n > 0 {
 			p.moveTo(m, p.selected+delta/3)
 		}
@@ -328,6 +330,11 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 			return m.togglePluginSwitch(p, d, o)
 		}
 		if tool, ok := o.data.(backendToolRow); ok && !o.disabled && !d.busy {
+			if tool.hook != nil {
+				// Anchor the confirmation to the same row as keyboard navigation.
+				m.backendToolDetail(p, d, g.previewEntry.data.(proto.BackendToolSettings), g.previewEntry.label)
+				p.selectValue(o.value)
+			}
 			return m.chooseBackendTool(p, d, tool)
 		}
 		return nil

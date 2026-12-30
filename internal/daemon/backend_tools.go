@@ -87,7 +87,12 @@ func (state backendToolState) disabled(key backendToolKey) []string {
 func (s *Server) disabledTools(id, kind string) ([]string, error) {
 	instance, found := s.backends.Lookup(id)
 	factory, ok := backend.Lookup(kind)
-	if !found || instance.Kind != kind || !ok || !factory.ToolsEnabled(instance.Driver) {
+	if !found || instance.Kind != kind || !ok || (!factory.CustomNames && len(factory.Tools) == 0) {
+		return nil, nil
+	}
+	// Only the native adapter may apply this snapshot. It checks readiness
+	// at process launch, not here when the request is assembled.
+	if factory.ToolHook != nil && factory.ToolHook(instance.Driver) == nil {
 		return nil, nil
 	}
 	s.backendToolsMu.Lock()
@@ -112,47 +117,102 @@ func (s *Server) backendToolChange(raw json.RawMessage) (proto.BackendSetToolDis
 	}
 	instance, found := s.backends.Lookup(change.InstanceID)
 	factory, known := backend.Lookup(instance.Kind)
-	if !found || !known || !factory.ToolsEnabled(instance.Driver) || !acceptsTool(factory, change.Tool) {
+	if !found || !known || !acceptsTool(factory, change.Tool) {
 		return change, bad
 	}
 	return change, nil
 }
 
+func (s *Server) setToolHook(raw json.RawMessage) error {
+	bad := problem(proto.CodeBadRequest, "expected a supported instanceId, install or uninstall, and matching confirmPath")
+	fields, err := decodeStrictObject(raw)
+	if err != nil || len(fields) != 3 {
+		return bad
+	}
+	id, _ := fields["instanceId"].(string)
+	action, _ := fields["action"].(string)
+	path, _ := fields["confirmPath"].(string)
+	if !backendID.MatchString(id) || (action != "install" && action != "uninstall") || path == "" {
+		return bad
+	}
+	instance, found := s.backends.Lookup(id)
+	factory, known := backend.Lookup(instance.Kind)
+	if !found || !known || factory.ToolHook == nil {
+		return bad
+	}
+	manager := factory.ToolHook(instance.Driver)
+	if manager == nil || manager.ToolHookPath() != path {
+		return bad
+	}
+	changed, err := manager.SetToolHook(action == "install")
+	if changed {
+		s.broadcast(proto.EventBackendToolsChanged, struct{}{})
+	}
+	if err != nil {
+		return problem(proto.CodeUnavailable, "cannot safely change the native tool hook; refresh settings")
+	}
+	return nil
+}
+
 func (s *Server) requestBackendTools(p *peer, f proto.Frame) {
 	var change proto.BackendSetToolDisabledParams
-	if f.Method == proto.MethodBackendSetToolDisabled {
+	switch f.Method {
+	case proto.MethodBackendSetToolDisabled:
 		var err error
 		change, err = s.backendToolChange(f.Params)
 		if err != nil {
 			p.reply(f.ID, nil, err)
 			return
 		}
-	} else if _, ok := requestParams[struct{}](p, f); !ok {
-		return
+	case proto.MethodBackendTools:
+		if _, ok := requestParams[struct{}](p, f); !ok {
+			return
+		}
 	}
 	s.requestSettings(p, f.ID, f.Method, func() (any, error) {
 		state, err := s.readBackendTools()
 		if err != nil {
 			return nil, err
 		}
-		if change.InstanceID != "" {
+		if f.Method == proto.MethodBackendSetToolHook {
+			if err := s.setToolHook(f.Params); err != nil {
+				return nil, err
+			}
+		} else if change.InstanceID != "" {
 			if err := s.setToolDisabled(&state, change); err != nil {
 				return nil, err
 			}
 		}
+		// Take one fresh snapshot per shared file for this response only.
+		hooks := make(map[string]*proto.BackendToolHook)
 		result := proto.BackendTools{Instances: []proto.BackendToolSettings{}}
 		for _, instance := range s.backends.Instances() {
 			factory, ok := backend.Lookup(instance.Kind)
 			if !ok {
 				continue
 			}
+			prefs := proto.BackendToolPreferences{
+				Tools: nonNilJSONSlice(factory.Tools), CustomNames: factory.CustomNames,
+				DisabledTools: state.disabled(backendToolKey{instance.ID, instance.Kind}),
+			}
 			row := proto.BackendToolSettings{
 				InstanceID: instance.ID, Label: cmp.Or(instance.Label, instance.ID),
-				Tools: []string{}, DisabledTools: []string{},
+				BackendToolPreferences: prefs,
 			}
-			if factory.ToolsEnabled(instance.Driver) {
-				row.Tools, row.CustomNames = nonNilJSONSlice(factory.Tools), factory.CustomNames
-				row.DisabledTools = state.disabled(backendToolKey{instance.ID, instance.Kind})
+			if factory.ToolHook != nil {
+				if manager := factory.ToolHook(instance.Driver); manager != nil {
+					path := manager.ToolHookPath()
+					if hooks[path] == nil {
+						h := manager.ToolHookStatus()
+						hooks[path] = &h
+					}
+					row.Hook = hooks[path]
+				}
+				if row.Hook == nil || !row.Hook.Installed || row.Hook.Problem != "" {
+					// Older clients interpret any top-level exclusions as ready to apply.
+					row.Pending = &prefs
+					row.BackendToolPreferences = proto.BackendToolPreferences{Tools: []string{}, DisabledTools: []string{}}
+				}
 			}
 			result.Instances = append(result.Instances, row)
 		}

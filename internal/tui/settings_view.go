@@ -56,8 +56,11 @@ func (m *Model) settingsFrame(p, input *popup, w, avail int) ([]string, popupGeo
 		case remote.isPlugins() && p.options[0].value != "refresh":
 			catalog = list
 		case remote.backend != nil:
-			if _, ok := list.options[list.selected].data.(proto.BackendToolSettings); ok {
+			if inst, ok := list.options[list.selected].data.(proto.BackendToolSettings); ok {
 				catalog = list
+				if inst.Hook != nil || inst.Pending != nil {
+					height = min(14, avail-6)
+				}
 			}
 		}
 	}
@@ -216,10 +219,15 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []strin
 		}
 		o := p.options[p.selected]
 		if page.backend != nil {
-			if inst, ok := o.data.(proto.BackendToolSettings); ok && backendToolsReadOnly(inst) {
-				return m.settingSwitchDetails(rows, o.hint, m.tr("Cannot disable tools", "无法禁用工具"), width, height)
+			inst, isInstance := o.data.(proto.BackendToolSettings)
+			tool, _ := o.data.(backendToolRow)
+			hint := m.nextProcessHint(width)
+			if inst.Pending != nil || tool.hookRequired {
+				hint = m.tr("Pending · Hook required", "待生效 · 需启用 Hook")
+			} else if isInstance && backendToolsReadOnly(inst) {
+				hint = m.tr("Cannot disable tools", "无法禁用工具")
 			}
-			return m.settingSwitchDetails(rows, o.hint, m.nextProcessHint(width), width, height)
+			return m.settingSwitchDetails(rows, o.hint, hint, width, height)
 		}
 		return m.settingSwitchDetails(rows, m.usageScope(o, width), o.hint, width, height)
 	case nil:
@@ -283,7 +291,7 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 				action := m.tr(" switch · ", " 切换 · ")
 				if page.read == proto.MethodDelegatesList && (value == "save" || value == "delete") {
 					action = " " + o.label + " · "
-				} else if instance || page.read == proto.MethodDelegatesList {
+				} else if instance || value == "hook" || page.read == proto.MethodDelegatesList {
 					action = m.tr(" open · ", " 打开 · ")
 				} else if row, ok := o.data.(backendToolRow); ok && row.tool == "" {
 					action = m.tr(" enter name · ", " 输入名称 · ")

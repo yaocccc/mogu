@@ -293,7 +293,7 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		return m.closePopup(p)
-	case p.toggle != nil && (ch == "left" || ch == "right"):
+	case p.reviewActions() && (ch == "left" || ch == "right"):
 		p.moveTo(m, render.Variant(ch == "left", n-2, n-1))
 		return nil
 	case p.toggle != nil && ch == "space":
@@ -301,7 +301,7 @@ func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 			p.toggle(o.value)
 		}
 		return nil
-	case (p.dialog != "" || p.toggle != nil) && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
+	case (p.dialog != "" || p.reviewActions()) && p.message != "" && (ch == "shift+up" || ch == "shift+down"):
 		p.messageTop = max(0, p.messageTop+render.Variant(ch == "shift+up", -1, 1))
 		return nil
 	case p.quest != nil:
@@ -424,8 +424,8 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		p.selected = max(0, len(vis)-1)
 	}
 	p.messageEnd = false
-	if p.toggle != nil {
-		return m.renderDeleteOptions(p, w, avail)
+	if p.reviewActions() {
+		return m.renderReviewActions(p, w, avail)
 	}
 	if w < 12 || avail < 7 || (m.cur.ask == p && avail == 7 && p.hasEdit && p.message != "") {
 		return m.compactPopup(p, w, avail, vis)
@@ -450,7 +450,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if p.tag == "help" {
 		msg = wrapHelp(p.message, inner)
 	} else if p.message != "" {
-		msg = wrapText(p.message, inner)
+		msg = p.wrapMessage(inner)
 	}
 	if !p.deadline.IsZero() {
 		left := max(0, time.Until(p.deadline))
@@ -652,8 +652,23 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	return rows, g
 }
 
+func (p *popup) wrapMessage(width int) []string {
+	if p.tag != "tool-hook" {
+		return wrapText(p.message, width)
+	}
+	// Both the review and read-only details start with the literal host and path.
+	// Word wrapping could discard significant spaces in the path.
+	target, message, _ := strings.Cut(p.message, "\n\n")
+	rows := strings.Split(ansi.Hardwrap(render.Clean(target), width, true), "\n")
+	return append(rows, wrapText(message, width)...)
+}
+
+func (p *popup) reviewActions() bool {
+	return p.toggle != nil || p.tag == "tool-hook" && p.kind == kindConfirm
+}
+
 // Keep the choices and both actions visible while long details scroll.
-func (m *Model) renderDeleteOptions(p *popup, w, avail int) ([]string, popupGeom) {
+func (m *Model) renderReviewActions(p *popup, w, avail int) ([]string, popupGeom) {
 	th := m.opts.Theme
 	checks := len(p.options) - 2
 	cancel, remove := p.options[checks], &p.options[checks+1]
@@ -665,7 +680,10 @@ func (m *Model) renderDeleteOptions(p *popup, w, avail int) ([]string, popupGeom
 	if inner < buttons || budget < 1 {
 		return m.compactPopup(p, w, avail, p.visible())
 	}
-	msg := paintWrapped(nil, p.message, inner, th.Muted)
+	msg := p.wrapMessage(inner)
+	for i, row := range msg {
+		msg[i] = paint(row, th.Muted)
+	}
 	var choices []string
 	for i, o := range p.options[:checks] {
 		mark, color := "  ", th.Text
@@ -711,6 +729,14 @@ func (m *Model) renderDeleteOptions(p *popup, w, avail int) ([]string, popupGeom
 	hint := ""
 	if !p.messageEnd || p.messageTop > 0 {
 		hint = m.tr("Shift+↑↓ scroll", "Shift+↑↓ 滚动")
+		if p.tag == "tool-hook" && inner-buttons < ansi.StringWidth(hint) {
+			keys := "Shift+↑↓"
+			if ansi.StringWidth(p.title+" "+keys) > inner {
+				keys = "⇧↑↓"
+			}
+			body[0] = fit(body[0], inner-ansi.StringWidth(keys)) + paint(keys, th.Muted)
+			hint = ""
+		}
 	} else if checks > 0 {
 		hint = m.selectionMoveKeys() + m.tr(" move · Space toggle", " 移动 · Space 切换")
 	}
