@@ -203,19 +203,20 @@ func clip(spans []view.PluginSpan, limit int) ([]view.PluginSpan, int) {
 	lines := 1
 	end := len(spans)
 	for i, s := range spans {
-		for j, r := range s.Text {
-			if r != '\n' {
-				continue
+		n := strings.Count(s.Text, "\n")
+		if lines <= limit && lines+n > limit {
+			// Only the span crossing the limit needs a byte offset.
+			tail := s.Text
+			for range limit - lines + 1 {
+				_, tail, _ = strings.Cut(tail, "\n")
 			}
-			if lines == limit {
-				end = i
-				if j > 0 {
-					spans[i].Text = strings.Clone(s.Text[:j])
-					end++
-				}
+			end = i
+			if j := len(s.Text) - len(tail) - 1; j > 0 {
+				spans[i].Text = strings.Clone(s.Text[:j])
+				end++
 			}
-			lines++
 		}
+		lines += n
 	}
 	clear(spans[end:])
 	return spans[:end], max(0, lines-limit)
