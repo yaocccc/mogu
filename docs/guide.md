@@ -1,273 +1,314 @@
-# Mogu User Guide
+# Mogu 使用指南 / User guide
 
-[简体中文](guide.zh-CN.md) · [Documentation](../README.md#documentation) · [Configuration](configuration.md) · [Web client](../web/README.md#use) · [Plugins](plugins.md)
+## 简体中文
 
-`mogud` runs [Pi](https://pi.dev/), native Codex App Server, or Antigravity CLI (`agy acp`) on the backend host, managing writers, session state, operation receipts, extension dialogs, and native history reads.
+[English](#english) · [首页](../README.md) · [配置](configuration.md) · [Web 与手机](../web/README.md#简体中文)
 
-`mogu` (Bubble Tea TUI) and [Mogu Web](../web/README.md#use) are pure WebSocket protocol clients: neither starts backends nor accesses daemon host files directly, and both can run on another machine.
+首次使用先[启动服务](../README.md#构建与运行)。下文以终端为例，Web 也支持大多数命令。用 `/help` 查当前可用的命令和[快捷键](#快捷键)。
 
-**Never write concurrently to the same native session** from another daemon or standalone CLI (`pi`, `codex`, or `agy`); Mogu enforces at most one writer per session within a single daemon and takes no cross-process lock.
+### 斜杠命令
 
-- **Daily use** · [First-run recap](#first-run-recap) · [Sidebar](#sidebar) · [Sending](#sending-messages) · [Worktrees](#worktrees-for-new-sessions) · [Model picker](#model-picker) · [Tool results](#tool-results-and-views) · [Fork](#fork-from-a-turn) · [Subagents](#subagents) · [Questionnaires](#questionnaires-and-dialogs)
-- **TUI reference** · [Key bindings](#key-bindings) · [Slash commands](#slash-commands) · [Client settings](#client-settings) · [`tui.json`](#client-configuration-tuijson) · **Other guides:** [Configuration](configuration.md) · [Protocol](protocol.md#protocol-index)
+| 想做什么 | 怎么做 |
+| --- | --- |
+| 开始任务 | `/new` 开草稿 → `/project` 选目录 → `/model` 选模型 → [发送](#发送消息) |
+| 接着上次做 | `/resume` [查历史](#侧栏)，`/name 名称` 改别名 |
+| 暂时离开 | `/quit` 退出终端或关掉网页，保持服务运行。要中止任务用 `/abort` |
+| 换个方案 | [`/fork` 分叉](#从此轮分叉) · [`/handoff` 换后端](#交接到其他后端) · [`/worktree` 换工作树](#新会话的工作树) |
+| 查进度 | `/summary` 查看[子任务](#子会话)和插件摘要 |
+| 压缩上下文 | 会话进程已启动且空闲时用 `/compact`。Pi 可附说明，Codex 不带参数，Antigravity CLI 不支持 |
+| 整理历史 | [`/archive` 归档，`/delete` 永久删除](#归档和删除) |
+| 改设置 | [`/setting [分组]`](#客户端设置) · [`/reload` 重载插件和部分配置](configuration.md#服务端配置mogudjson) |
 
-## First-run recap
+行首输入 `/` 补全。重名时按内置、[插件](plugins.md)、后端的顺序匹配。用 `/<id>.<cmd>` 或 `/plugin:<id>.<cmd>` 指定插件。未知命令可能作为普通消息发出。
 
-Follow the [quick start](../README.md#build-and-run) to build on Linux, verify your native CLI as the daemon user, and launch:
+### 启动与连接
+
+`mogu` 不会启动 `mogud`。源码构建后，在仓库根目录给以下命令加 `bin/`：
 
 ```sh
-bin/mogud doctor && bin/mogud
-bin/mogu --check && bin/mogu
+mogu                         # 打开终端
+mogu --cwd /home/me/project  # 指定服务主机上的目录
+mogu -c                      # 继续当前目录的最近会话
 ```
 
-Drop `bin/` if installed on `PATH`.
+- **核对主机。** 首次默认连本机，之后可能恢复上次连接。左上角可切换工作区或[配对](configuration.md#配对与远程访问)。打开[关注主机](configuration.md#启动时关注)的会话不会切换工作区，**对话主机可能与左上角不同**。
+- **选目录。** 项目是共享的常用目录，各客户端独立选择。点项目旁的 `+` 打开草稿；不加项目也能聊天。
+- **新建会话。** 每个客户端为每台主机保留一份「新会话」草稿。切换项目保留输入，回到目标项目的主工作区。首次发送才创建会话，**刷新或退出会丢失临时草稿**。
 
-For the embedded browser client, open a Web URL printed by `mogud`. Loopback access skips pairing by default, including for other local users and port forwards. See [pairing and remote access](configuration.md#pairing-and-remote-access) to require pairing or connect another device.
+多个客户端可接续同一会话，但不要用另一个 `mogud` 或原生 CLI 同时写入。
 
-- **`--check` vs interactive launch.** Without `--url` or `MOGU_URL`, `--check` probes the local daemon, prints `daemon.info` JSON, and exits `0` without reading or updating saved daemon state; interactive `mogu` may reconnect to the last used daemon (`lastDaemon`).
-- **`mogu` never starts `mogud`.** If local discovery finds no running daemon, `mogu` prompts you to start `mogud` and exits `1`.
-- **Projects and `--cwd`.** Launch in another directory with `--cwd`. The TUI selects the project in `projects.json` rooted at that directory or its nearest ancestor. If none matches, it keeps the launch directory without prompting you to create a project.
-- **New-session draft.** By default, the client opens a local draft with project and worktree selectors in the center and the editor at the bottom. `Ctrl+N` and `/new` open the same draft. Only the first send creates a backend session and applies the staged model and thinking route.
+### 侧栏
 
-For backend setup, CLI flags, pairing, remote access, state security, backups, and troubleshooting, see [Configuration](configuration.md).
+按 `Ctrl+R` 搜标题、首条消息、目录或 ID。输入框里从当前项目开始搜，侧栏里从全部项目开始。找不到？按 `Tab` 切到「全部项目」「已归档」或指定后端，再核对主机。搜索跨页生效。
 
-## Sidebar
+- **看状态：** `●` 待答，转圈表示运行中，`✓` 已完成未读。左侧图标代表后端。每组先列 5 条空闲历史，当前、活跃、待答和未读会话可额外显示。按最近确认送达的用户消息排序，打开历史不置顶。
+- **按项目看：** 点分组按钮或聚焦标题按 `g`。工作树按归属分组，无记录时只匹配相同目录。悬停项目名查看路径。
+- **用键盘：** 先给 `mogu.sidebar.focus` [绑定按键](configuration.md#终端配置tuijson)。在「项目」标题按 `n` 加目录，在项目行按 `n` 开草稿、`→` 或 `m` 管理项目。分页行按 `→` 加载、`←` 收起。
 
-**Web sidebar**
+### 发送消息
 
-- **Navigation.** The daemon switcher and search (`/resume`) are at the top left. Toggle the sidebar from the chat header. **New session** is below. **Settings** and any enabled quota appear at the bottom.
-- **Grouping.** The sliders button on the first session heading lists **By status** and **By project** on separate lines. A check marks the current choice, which is remembered. Selecting a project in the draft doesn't filter history. In either grouping, opening a saved session highlights it in place rather than moving it to the top.
-- **By status.** **In progress** lists sessions waiting for input or running. **Idle** includes recent history across the workspace daemon’s projects. Each session appears once, with its backend’s brand on the left. Hover over the logo for the instance name and `short`. On the right, a dot (waiting) or spinner (running) replaces the time. If work finishes while you’re away, a check appears beside the time. Opening the session clears the check.
-- **History.** Each list previews five idle sessions. The current session, unread completions, and running or waiting sessions stay visible even outside that preview. Visiting other sessions doesn’t add extra rows. Use **Load more** to expand the list and **Show less** to return to the preview. Reload restores the new draft or the current chat, not a list of past visits.
-- **By project.** Groups start collapsed. Each time you expand or collapse a group, the browser saves only the groups still open and restores them on reload. Each saved project loads its own history. **Load more** shows more sessions in that group only. Worktree sessions appear under their recorded project. If no project was recorded, only an exact match between the working directory and a saved project counts. Unmatched sessions appear together under **No project**.
-- **Project controls.** Hover over **Projects** to add a project, or over a saved project for **Project actions** and **+**. **+** opens a draft in that project’s root, keeping typed text without sending it. Keyboard focus and touch also expose these controls. The chat header shows the session name followed by the project name; hover over the project for the actual working directory.
+运行中可补充要求，不能同时换模型、思考档位或速度。不支持追加时会拒绝，不排队。Antigravity CLI 另发请求，不保证加入当前轮。
 
-**TUI sidebar**
+**断线或超时不要直接重发。** 输入恢复不代表没送达。
 
-- **Navigation.** The top-left daemon menu switches workspaces. Use it to manage bookmarks, aliases (`daemonAliases`), [pairing](configuration.md#pairing-and-remote-access) and [follow on startup](configuration.md#follow-on-startup). Search beside it opens `/resume` on **All projects**. Below, choose **New session**. Removing the last bookmark for a daemon clears its alias, credential and follow setting.
-- **Group by.** Use the grouping control on **In progress** or **Projects** (`g` with that heading focused). Click a heading or press `Enter` to collapse or expand it.
-- **By status** (default). **In progress** shows running and waiting sessions. **Idle** includes recent history across the workspace daemon’s projects. Live updates and history share one row per session. Opening a followed daemon’s session switches the chat, not the workspace.
-- **By project.** Expand a saved project to load its history. Worktrees follow their recorded project. Without one, only an exact directory match counts. Unmatched sessions go under **No project**. Other daemons’ live sessions appear under separate host headings.
-- **Project controls.** Hover over **Projects** or a project row to reveal the available `+` and `⋯` controls. The grouping control stays visible. Use `+` or `n` on **Projects** to add a directory, or on a saved project to open its draft in the main workspace. On a saved project, `⋯`, `→` or `m` opens actions to pin, rename or delete it.
-- **Session rows.** The left symbol identifies the owning backend (`backends[].short` if configured), not the model provider. A loading icon means running, `●` waiting and `✓` an unread completion. Hover for details and available archive or delete actions.
-- **Order.** Each group lists sessions by the send time of the last confirmed user message, newest first. Opening a session, receiving a reply or finishing a task does not update this time. History without a recorded send follows in its original order.
-- **History.** Idle and each expanded project preview five idle history entries. Current, unread and running or waiting sessions can appear beyond the preview. Use **Load more** (`→` on the pager) or **Show less** (`←`) for that list.
-- **Top bar.** When space allows, the project name appears beside the title. Hover over the project to see the actual working directory, including a linked worktree. Click the session title marked `›` for available actions.
-- **Projects.** Use `/project` to add, switch or manage projects. The daemon stores projects in `projects.json`, but each client keeps its own selection. With a remote address and no `--cwd`, the TUI checks the local working directory first, then the daemon’s default directory. If neither matches, it uses the daemon’s default directory. `--continue` looks up history for the resulting directory.
-- **Footer.** The gear (`󰒓`) on the left opens `/setting`. Quota appears to the right when available.
-- **Quota.** Enable [plan quota](configuration.md#plan-usage-and-accounts) to see up to 8 weekly balances in the sidebar footer. Icons identify the quota source, not the session backend. `backends[].short` replaces the terminal symbol only. Hover or tap on mobile to see reset times and details. The TUI warns at ≤25% remaining and marks ≤10% as critical. Web details warn below 15% and mark exhausted balances in red.
-
-**Session names.** Sessions show the [Mogu alias](protocol.md#renaming-deleting-and-hiding-sessions) first, then the native name. If neither exists, Mogu uses the first visible user message with text, collapsing whitespace and limiting the title to 100 characters including the ellipsis. Without a message to show, the client displays “Untitled session”. You can rename a session even during a run. The alias is stored only in the Mogu index. It does not change the native name, and native renames never override it.
-
-If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
-
-**Narrow terminals & resizing.** The sidebar hides automatically on narrow screens; click `◫` in the header for a full-screen sidebar. `Tab` does not focus the sidebar by default—bind `mogu.sidebar.focus` for keyboard focus. Drag the divider to resize (≥24 cols sidebar, ≥40 cols chat; session-local, not saved).
-
-## Sending messages
-
-In the TUI, press `Enter` to send. On the Web, use **Send** or your [configured Enter key](../web/README.md#differences-from-the-terminal-client). During a run, the route and thinking level must match. You cannot change settings or speed. If the backend cannot accept a message during a run, Mogu rejects it before writing rather than queuing it.
-
-Sending clears the composer. Pending messages appear as “Sending…” until accepted. Each stays visible until it appears in the transcript or the run ends.
-
-**Delivery and drafts.** If delivery is uncertain, both clients warn once and restore the text, images and handoff draft. Confirmed non-delivery restores the input and shows the reason once, even after an earlier warning. **Restoration overwrites any new draft in the original composer without prompting.** Duplicate receipts leave later edits intact. If the backend accepted the message but the outcome is unknown, the client warns once without restoring the input. A missing receipt alone triggers no alert. Neither client retries automatically.
-
-**Antigravity CLI.** Sending during a run starts another request in the same session, without pinning it to a particular turn. The working line shows elapsed time and, when reported, input and output tokens for this request. It omits the model call count rather than assuming `1 turn`.
-
-## Worktrees for new sessions
-
-If the project path is a Git checkout root, you can start a session in another worktree without changing the selected project or switching branches in the original checkout.
-
-- **TUI:** In **New session**, the project name and path remain fixed; click **Main workspace** or the worktree directory name (not the branch) below the project path, or run `/worktree`. Search matches visible names only: press `Enter` for a single or exact match, or choose explicitly among ambiguous matches. To create one, type a new name and confirm creation from the top entry without retyping it.
-- **Web:** In **New session**, click **Main workspace** or the current worktree name below the project path. Use the field at the top to find an existing worktree by name and select it, or enter a new name and click **Create** to create and select it.
-
-By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The checkout goes under `worktrees/` in the daemon’s state directory (normally `~/.config/mogu/worktrees/<name>`). Web can preview images and static HTML from this worktree or another checkout. Relative paths start at the session’s working directory. For files in the main workspace, use an absolute path to avoid confusion.
-
-Each daemon’s New session draft stays in client memory only and is cleared on reload or restart. The draft marker appears only when the composer contains text or images—opening a blank page or changing the model or worktree alone shows none. Your input follows project and worktree changes; switching projects resets the target to the new project’s main workspace. Receipts and existing sessions’ input stay with their original targets.
-
-If session creation fails or the connection drops during creation, the client keeps the text and images with the original project and worktree. It never resends them automatically. Use **Unsent draft** in the Web sidebar to reopen or discard a draft kept separate from New session.
-
-**Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu does not merge changes for you. When deleting a session, check which [subagent worktrees](#subagents) will be removed. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
-
-**TUI session title bar.** The right side shows the context percentage, the Git branch with nonzero `+add-del` counts, and the summary button. If the percentage is unknown, it shows **Context** instead. Line counts include staged and unstaged text changes, excluding untracked files, binary files, and submodules. Conflicts or incomplete diffs hide the counts.
-
-**Web message header.** The Git line counts at the top right use the same rules as in the TUI. While the page is visible and connected, Web checks every 5 seconds during a run or while the worktree has changes. It checks immediately at the end of a run and again after the two-second cache expires. Returning to the page or refocusing the window also refreshes the counts. Polling stops when the session is idle and the worktree is clean.
-
-At session creation the daemon validates linked worktree ownership; clients do not rediscover worktrees on first send. The **Current project** list in TUI `/resume` matches the recorded project or actual working directory. For sidebar grouping, see [By project](#sidebar). Removing a worktree preserves indexed ownership; independently managed native worktree sessions are not automatically grouped. `--continue` matches only the exact working directory.
-
-## Model picker
-
-- **Open & filter.** Open with `Ctrl+L` (in Web, subject to browser shortcuts), footer model click, or `/model`. When multiple backends are available, the picker always opens on **All**, with models grouped under non-selectable backend headings. Use `Tab`/`Shift+Tab` (or `←`/`→` inside the list) to cycle between **All** and individual backends. `Space` applies and stays open; `Enter` applies and closes; `Esc` closes without reverting applied choices.
-- **Backend before the model name.** When distinguishing backends, the Web model button shows only the selected backend’s icon (hover for the full name), and the TUI input footer shows only its `short`. If the corresponding identifier is unavailable, the client shows the backend name or instance ID.
-- **New drafts.** TUI and Web each remember the last model you explicitly selected for this daemon, even in an existing session. An unselected draft uses that exact model if available, otherwise the first available model in the list. This fallback does not replace your saved choice. **All** only changes which models you see.
-- **Thinking & Fastmode.** `↑`/`↓` reach `Thinking` and `Fastmode` rows when available (`←`/`→` adjusts; TUI also supports `Alt+←`/`Alt+→` for Fastmode, clicking for a dropdown, or scroll wheel; Web uses a stepped slider and option buttons).
-- **Client-local persistence.** Thinking level and Codex speed persist per daemon, instance, provider, and model (`routeThinking` / `routeSpeed` in `tui.json`; browser local storage in Web; if the TUI cannot write the file, it warns and keeps the choice until exit). When switching models or starting a draft without a saved thinking level (or if unsupported), the client falls back through `high` → `medium` → `xhigh`, else unset. For native Codex speed (when advertised by the model), `normal` saves explicit standard speed and `auto` clears the saved override to inherit thread speed; speed applies to new turns only. Each send fixes its own parameters. Changing a preference does not alter running inputs or confirm a change in live backend settings.
-- **Cold preview & history matching.** Reopen `/model` after changing Pi or Antigravity CLI settings to refresh. Before Pi starts, Mogu previews local `models-store.json` + `models.json` plus any explicit `defaultProvider`/`defaultModel` filtered by `enabledModels`; a running Pi confirms live availability. For Antigravity CLI, new drafts query `agy models` within a 6-second budget; a failure or timeout omits its models until refreshed. Reopened history displays its recorded route and reuses it on first send only on a unique match.
-- **Same-instance vs cross-instance.** On a new draft, `/model` shows all ready backends; once a session is bound to a backend, the picker lists only that instance’s models under the `Model` heading. Ordinary sends continue the same native session. To move a conversation to another backend, run `/handoff` (or **Handoff to backend…** in Web) to prepare a redacted Markdown draft in the New session composer (prompting before overwriting any existing draft) for explicit review and submission (see [Choosing backends](configuration.md#choosing-backends)).
-
-## Tool results and views
-
-- **Native Codex live preview & items.** Live turn previews hold up to 256 items and 4 MiB (long output ends with `[output truncated]`; full saved history loads after turn verification). If a burst fills the event queue, Mogu closes the Codex connection rather than dropping an approval or turn end—check session status before resending. `fileChange` cards expand per-file add/delete/update/move counts and full patches in the Inspector (only completed calls are marked applied; declined, failed, and interrupted calls keep proposed patches). Unknown Codex items stay visible with markers such as `[unsupported Codex item] · futureType · 2/5`.
-- **TUI tool groups & Inspector.** Click a group header to toggle it (the latest group opens during a run unless manually closed). Open groups show the 4 most recent calls plus any running, failed, or manually expanded earlier calls (click **N earlier calls** to reveal the rest); `Ctrl+O` toggles all tool cards. Hover the top-right corner of an expanded card and click `View ↗` for the side-by-side Inspector (`Esc` or `Close ×` returns; drag its left divider to resize ≥20 cols while keeping ≥40 cols chat, session-local—panes clip while dragging and reflow on release; full-screen below 60 cols).
-- **Web preview clipping.** Collapsed tool cards in Mogu Web shorten lines exceeding 8,192 UTF-16 code units in text previews only; open details for the full text.
-- **Declarative tool views.** Optional summary cards identify their source (`@host` or plugin ID) and open read-only pages on demand without running the tool (in TUI, `F7` cycles visible page links and `Enter` opens). Native raw details (**View ↗**) and failure indicators always stay available; an enabled plugin declaring the same backend and tool replaces the built-in card, and clients not requesting views receive no `display` payload. Native Codex collaboration (`codex:worker`) uses the single built-in `@host` template; Pi Worker (`pi:worker`) has no built-in view and uses the opt-in `worker.lua` plugin. See [Worker and built-in templates](tool-views.md#worker-and-built-in-templates) for setup, precedence, and the view DSL.
-
-## Fork from a turn
-
-Forking is available on backends that support it (Pi and Codex; unsupported on Antigravity CLI v1) and stays on the original session's backend regardless of the next-turn model selected (to continue on another backend, use `/handoff`; see [Choosing backends](configuration.md#choosing-backends)).
-
-- **How to trigger.** Hover one of your messages in a saved session and click `[Fork from here]`, or run `/fork` (newest-first turn list; action `app.session.fork`, unbound by default). Forking runs immediately with no confirmation.
-- **Pi rules.** Requires a visible fork-enabled session with verified history. Picking your latest message while idle copies the entire active branch (even if aborted, failed, or missing tool results); picking an earlier message requires a completed reply with all tool results and stops before your next message. Saves a sibling file named `[n]<original name>` in the same directory.
-- **Codex rules.** Forks through the complete selected native turn (including tools and extra input in that turn). Requires a completed turn, verified ownership, and a Codex build supporting `thread/fork` with `lastTurnId`.
-- **Result & disconnects.** Both Pi and Codex can fork a cold session without sending a message to wake it. The fork opens with an empty draft and appears under the source in history. The original session, running task, scroll position and draft stay untouched. If the selected turn has changed, select it again. If the connection drops mid-fork, check history instead of retrying: the fork may already exist.
-
-## Subagents
-
-With [subagent profiles](configuration.md#subagent-profiles), Pi and Codex parents can delegate to Pi, Codex or Antigravity CLI. You normally chat only with the parent. Each subagent keeps its own model, context and native history. It cannot detach, delegate further or message siblings.
-
-- **Track work.** The sidebar lists the parent, not individual subagents. Ordinary forks still have their own rows. A pending approval or question takes priority over running work. Choose **Answer subtask** on the Web or select the parent row and press `→` in the TUI to open the waiting subagent. You answer the original request there. Child activity does not change what the parent’s input or stop control does.
-- **Answer an archived request.** Pending approvals and questions still appear after you archive a child. If the parent row is unavailable, choose **Subtask waiting** in the sidebar to answer the original request without unarchiving the session.
-- **Inspect a subagent.** Use the summary button in the parent’s title bar to open or close the panel. Clicking outside or pressing `Esc` leaves it open. The TUI also supports `/summary` to open it. **Subtasks** lists direct children, including archived ones, without a plugin. The section is absent when empty. Live activity takes priority over the last known dispatch result; idle alone does not mean success. Select a task to open its conversation and send a message directly. Returning to the parent preserves its draft and reading position. In the TUI summary, use `Alt+↑` / `Alt+↓` to select a task and `Alt+Enter` to open it. If the selected task disappears, select another before opening. In a child, click **← Parent** or press `Alt+↑` to go back.
-- **Find a child kept by an earlier version.** If you permanently deleted only the parent, look across all projects in **Resume session** (`/resume` in the TUI) for the children you kept. Archived children remain in the archive.
-
-In Web or TUI, open **Settings → Subagents** (`/setting delegates`) and choose **Add profile**. Enter a name such as `review`, describe when to use it, choose an available backend and model, and optionally set a thinking level. Saving updates the current daemon without starting a task. Open a new Pi or Codex session and try “Ask the `review` subagent to review my changes.”
-
-- **Create:** The parent supplies a short, task-specific session name in `title`. You can rename it in Mogu; native title changes do not override it. `create_subagent(profile, title, prompt, worktree?)` starts the first turn asynchronously and returns `logicalId`, `operationId` and delivery state, not the finished answer. Subagents share the parent’s working directory by default. Set `worktree: true` for a separate Git worktree.
-- **Deleting the parent:** Check the counts of direct subagents and exclusive worktrees in the single confirmation. Permanent deletion includes all direct subagents’ histories (including archived sessions and native subthreads) and the listed exclusive worktrees. **Uncommitted changes and untracked files in those worktrees will be lost.** The parent’s own worktree is a separate, unchecked option. Shared directories and ordinary forks are not removed. After successful group deletion, Web clears saved drafts for identified direct children on this daemon, except those with unresolved receipts. If the group changes, review it again. Archiving the parent keeps its children; clearing the archive cannot authorize group deletion.
-- **Resume:** `list_subagents()` returns all direct children, including archived and finished ones, with ID, title, model, directory, runtime status, latest dispatch state and any available summary. After context compaction or restart, use this list to continue an existing session. Reuse keeps the session’s current model, including changes made by the user.
-- **Message:** The parent calls `send_message(to, message)` with a child's ID. Pi and Codex children can proactively report to their parent with `send_message(message)`. Antigravity CLI children do not get this tool, but their final results still reach the parent automatically. Messages start a turn when idle or steer the current turn when supported. A busy Antigravity CLI child returns `writer_busy` without starting a second request. You can reuse it when idle. A child also gets `writer_busy` if its parent is still accepting a previous report or running a turn started by one. Automatic results still wait their turn.
-- **Interrupt:** `interrupt_subagent(logicalId, operationId)` stops only the matching current dispatch. Use the `operationId` from the turn’s initial dispatch, not a later message injected into that turn. The session survives, and a stale ID cannot stop a later user turn.
-
-In the parent chat, Mogu hides successful delegation tool calls and confirmed internal reports, not your messages, assistant replies or errors. If the source is uncertain, the message stays visible. Automatic reports arrive individually, without waiting for all tasks to finish. Subagents should report early only for blockers, scope conflicts, decisions or important findings. The parent should verify and summarize the results, but may reply more than once.
-
-Child messages and dispatch completion or failure notify the parent automatically and can wake it without polling. Notifications are not new dispatches. A user stop suppresses late wakeups from prior work. Wakeups are not guaranteed across crashes. If delivery is uncertain, check the receipt by `operationId` rather than resending.
-
-## Questionnaires and dialogs
-
-- **Extension dialogs (`select`, `confirm`, `input`, `editor`).** Sent to every attached client; **the first client to answer wins**, and the prompt clears elsewhere or on timeout. In the TUI, dialogs render inline at the bottom of the transcript without obscuring messages: press `Tab` to defer, `Esc` to cancel, or click / press `Enter` on an empty composer to resume. Switching sessions keeps partial selections and input.
-- **Questionnaires.** Pi uses the local MCP `ask_question` tool. Codex also supports native `request_user_input`, which you can disable under **Settings → Backend Tools**. Antigravity CLI uses native ACP `elicitation/create`. Both clients show one tab per question (`←`/`→` in the TUI). Use `Space` to toggle multiple selections, `Enter` to save the answer and `Esc` to leave text entry. MCP options are suggestions; you can always enter your own answer. Native questionnaires may also describe options, restrict answers to the listed choices or let you skip optional questions.
-- **Single-question direct submit & multi-question Review.** Single-question forms submit immediately on answer without a review step (validation failures re-prompt inline with an error message). Multi-question forms require explicit **Submit** on the **Review** page before returning all answers together (select any question to edit; `Shift+↑`/`↓` scrolls long answers in TUI; cancelling discards all). Answers return directly to the active native request or tool call, never as a new user message.
-- **Permission approvals & trust.** When Codex requires approval for MCP `ask_question`, it prompts for a one-time approval first—approval trust does not auto-approve it, and approving the call does not submit answers (24-hour tool timeout). Supported Codex approvals and unambiguous one-time Antigravity CLI permission prompts (`allow_once`) default to manual approval and offer **Trust this session** alongside one-time options: after a successful one-time answer, the daemon auto-approves pending and future eligible approvals in that logical session in memory (across clients and idle writer reopens) until `mogud` restarts, without writing `mogud.json` or affecting other sessions. Persistent global and per-backend rules are configured on the daemon host in `mogud.json` with clear precedence: global top-level `trustAll` / `trustedDirectories` (highest, covering both Codex and Antigravity CLI), then per-backend `backendTrust.<kind>` (`codex`, `agy`). Config changes take effect live on every new approval without restarting `mogud`. Mogu always sends one-time native approvals, never enables native persistent rules, and never uses session trust, directory trust, or `trustAll` to auto-answer ordinary questionnaires on any backend. See [`mogud.json`](configuration.md#mogudjson) and [Local MCP server (`ask_question`)](architecture.md#local-mcp-server-ask_question).
-
-## Key bindings
-
-Defaults are shown below; `/help` displays active bindings. On Windows/WSL several defaults shift (including `Alt+V` paste and `Alt+P` previous model). Override any binding in `tui.json`.
-
-| Scope | Key | Action |
-| --- | --- | --- |
-| Input | `Enter` | Send directly |
-| | `Ctrl+J`, `Shift+Enter` | New line |
-| | `Ctrl+G` | Edit draft locally in `$EDITOR`, `$VISUAL`, or `vi` (e.g. `EDITOR='code --wait'`); keeps draft on failure |
-| | `Esc` | Close completion/overlays first, otherwise abort the run |
-| | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from system clipboard (`[imageN]`, `@path`, or text) |
-| | `Ctrl+C` | Clear input; press twice on empty input to quit |
-| | `Ctrl+C`, `Ctrl+X` (with selection) | Re-copy active mouse selection (before clearing/quitting) |
-| | `Alt+R` | View receipts (read-only) |
-| | `↑` (empty input) | Recall sent messages |
-| | `Tab` | Accept active completion |
-| Session | `Ctrl+N` | Open the new-session draft |
-| | `Ctrl+R` | Search `/resume` without clearing the draft: **Current project** from the input, **All projects** from the sidebar |
-| | `Ctrl+↑` / `Ctrl+↓` | Cycle through sidebar session rows in order, skipping controls and collapsed groups |
-| | `Ctrl+1`–`Ctrl+9` | Select the first nine session rows in that same order |
-| | `Ctrl+D` | Quit the client from the input. You’ll be asked before unsent drafts or local copies of pending input are discarded. Tasks keep running. |
-| | `F2` | Rename current session or selected sidebar item |
-| | (unbound) | `app.session.fork`: fork from a turn (same as `/fork`) |
-| Model | `Ctrl+L` | Open model picker (or click footer model name) |
-| | `Ctrl+P` / `Shift+Ctrl+P` | Next / previous model |
-| | `Shift+Tab` | Cycle thinking levels |
-| View | `Alt+H` | Show/hide thinking blocks |
-| | `Ctrl+S` | Open settings (same as `/setting`) |
-| | `Ctrl+O` | Expand/collapse all tool cards |
-| | `PgUp` / `PgDn` | Scroll page |
-| | `Ctrl+Home` / `Ctrl+End` | Jump to top / latest and follow |
-| Sidebar | `Alt+S` | Show/hide sidebar |
-| | `Delete`, `Ctrl+D`, `Ctrl+Backspace` | Delete selected session when sidebar is focused (with confirmation) |
-| | `Ctrl+R` | Rename in `/resume`; in **Archived**, `Ctrl+R` restores without opening, `Enter` restores and opens, `Delete`/`Ctrl+D` permanently deletes |
-
-- **`/` and `@` completion.** Leading `/` completes built-in, plugin, and (when running) backend commands. `@` completes files/directories on the daemon host (session cwd or project dir; filenames rank ahead of paths; up to 50 shown). The daemon scans at most 20,000 entries and skips `.git`, `node_modules`, `.cache`, and `.venv`; pending lookups block `Tab`/submit from picking stale results.
-- **Clipboard paste.** `Ctrl+V` (`app.clipboard.pasteImage`) uses `wl-paste` (Wayland) or `xclip` (X11), falling back to OSC 52 text. Images attach as `[imageN]` markers (deleting a marker drops the image; non-image copied files become local `@path` references). Messages plus images must fit the 16 MiB frame limit; failed sends restore text and images.
-- **Code blocks.** Web and TUI fold Markdown code blocks longer than 18 lines, showing the first 18 by default. Web counts source lines and lets you scroll through the full code inside the preview. TUI counts screen rows after wrapping. Click **Show N more lines** below the preview to expand the full block, then click **Collapse** at the top or bottom of the block to return to the preview. **Copy** always copies the full code, preserving indentation without fences or soft wraps.
-- **Drag-to-copy.** Left-drag over the conversation, Inspector, or draft copies on release via OSC 52 (dragging past the edge scrolls; draft copy joins soft wraps and keeps line breaks; SSH/tmux may need `set -g set-clipboard on`; hold `Shift` for native selection). Scrolling briefly displays a non-clickable transient scrollbar in the rightmost column.
-- **Files & links.** Clicking a link or path in conversation messages follows `linkClick`: `open` (default: `xdg-open`/`open` for `http`/`https`, or `$EDITOR` / `$VISUAL` / `vi` on the **client** machine for local regular files, ignoring `:line[:column]`, refusing directories and network paths, and copying the path if missing locally) or `copy` (OSC 52).
-
-## Slash commands
-
-| Command | Description |
+| 状态 | 怎么处理 |
 | --- | --- |
-| `/new` | Open the new-session draft |
-| `/worktree` | Choose or create a Git worktree for a new session |
-| `/project` | Choose, add, pin, rename, or delete projects |
-| `/summary` | View subtasks and read-only plugin summaries for this session |
-| `/resume` | Browse, search, restore, and resume sessions (see pagination and loading notes below) |
-| `/model` | Open the model picker (model, thinking, Fastmode) |
-| `/name [name]` | Rename the current session (prompts if omitted) |
-| `/fork` | Fork from a chosen turn into a new session |
-| `/handoff` | Prepare a sanitized handoff draft for another backend in the New session draft (no arguments; confirms before overwriting) |
-| `/archive` | Confirm archiving the current session (keeps native history; restorable from **Archived**) |
-| `/delete` | Confirm permanent deletion of all native histories and Codex subthreads |
-| `/compact [instructions]` | Compact context on an active idle published session (Pi accepts optional instructions; Codex takes no arguments; unsupported on Antigravity CLI v1; resume cold sessions first) |
-| `/abort` | Abort the current run |
-| `/setting [group]` | Open client settings (`appearance`, `quota`, `plugins`, `delegates`, `connection`, `backend-tools`) |
-| `/reload` | Reload plugins and hot settings on the chat's daemon (see [Reload](plugins.md#reload)) |
-| `/help` | Show active key bindings and slash commands |
-| `/quit` | Quit the client (daemon and running tasks keep running) |
+| 正在发送 | 等待接收。已接收不等于已完成 |
+| 明确未送达 | 原客户端有副本时恢复文字、图片和交接草稿。修正后再发 |
+| 送达不明 | 可能恢复输入，不自动重发。`Alt+R` 只查当前会话未决回执，查不到仍要核对原会话历史 |
+| 已接收，结果不明 | 不恢复输入。[核对原操作和历史](configuration.md#故障恢复) |
 
-- **Permanently deleting one session.** The TUI and Web send the delete request as soon as you confirm. Deleted content cannot be recovered.
-  - **Delete worktree** starts unchecked and controls only the selected session’s own Git worktree. Check its path. In the TUI, use ↑/↓ to move, Space to toggle and ←/→ to select **Cancel** (the default) or **Delete**. Press Enter to confirm. This option is not available when deleting a subagent. **Uncommitted changes and untracked files will be lost. Git branches are kept.** Mogu skips directories still used by other sessions or whose ownership cannot be verified. It reports unconfirmed removals without restoring deleted sessions. Archiving, closing and clearing the archive never remove worktrees.
-- **Deleting an Antigravity CLI session.** After you confirm `/delete`, Mogu runs `agy conversations clean --yes <ID>` once with the full ID of the selected session under `~/.gemini/antigravity-cli`. You do not need to close unrelated sessions. The CLI may also delete the session’s subagents. This cannot be undone. Use `/archive` to keep the history.
-  - If an archived session’s database is already missing, Mogu skips the command. It removes the archive entry only after verifying that the session’s summary and upload directory are also absent. Otherwise the entry stays archived.
-  - **If the outcome is unknown, check native history first. Do not retry blindly.** Mogu blocks further writes and deletion attempts for this session until you restart `mogud`. Wait for active tasks to finish before restarting. A restart neither completes the deletion nor verifies that it succeeded.
-- **Resume lists & lazy history (`/resume`).** Groups span **Current project**, **All projects**, **Archived**, and per-backend instances (`Tab`/`Shift+Tab` keeps the filter). Lists load 20/page (sidebars show 5 + **Load more**/**Show less**); filters search titles, first message, directory, and IDs across all pages. Archived items restore via `Enter` (and open) or `Ctrl+R` (restore only), or delete via `Delete`/`Ctrl+D`. Chats initially load ≤64 KiB / 100 items, prefetch ≤256 KiB / 256 items near the top, and lazy-load deferred oversized items on scroll (showing a compact card meanwhile; reopen the session in TUI or click **Retry** in Web on failure).
-- **Plugin commands.** Invoke daemon [Lua plugin](plugins.md) commands via `/<cmd> [args]`, `/<id>.<cmd>`, or the legacy reserved `/plugin:<id>.<cmd>` syntax (also in drafts). Precedence is **built-in > plugin > backend** (ambiguous short names require `/<id>.<cmd>`); unknown `/commands` pass through to Pi unchanged.
+恢复输入会**覆盖同一输入框的新内容**，重复回执不会再次覆盖。新建失败或断线时按原项目和工作树找草稿。Web 还可查「未发送草稿」；未决消息的文字可能存入浏览器本地存储，图片只留在内存，刷新后丢失。
 
-## Client settings
+#### 文件和图片
 
-Open settings via `/setting [group]` (`Ctrl+S` in TUI) or the footer gear (`󰒓`); Web provides tabbed settings dialogs (including drag reordering for sidebar sections).
+- `@` 搜服务主机上的项目文件，`Tab` 补全。粘贴本机路径不会上传文件。终端点路径默认在本机打开，找不到就复制路径；Web 可[预览服务端文件](../web/README.md#预览助手回复中的文件)。
+- `Ctrl+V` 粘贴图片，删 `[imageN]` 移除。终端消息含图片须小于 16 MiB；[Web 限制不同](../web/README.md#会话与交互)。
+- 拖选即复制，按住 `Shift` 用终端原生选区。代码块即使折叠，点「复制」也能复制全文。
 
-- **TUI navigation.** Groups: `appearance`, `quota`, `plugins`, `delegates`, `connection`, `backend-tools`. Switch tabs with `←`/`→` or `Shift+Tab`/`Tab`, press `Enter` to toggle or drill in, and `Esc` to return or close. Browsing themes previews live (`Enter` saves, `Esc` restores).
-- **Client-local vs daemon-wide.** `appearance`, `connection` bookmarks/aliases/follow, and per-client plugin sidebar card visibility save locally (`tui.json` in TUI, browser storage in Web). Plugin switches (`plugins`), subagent profiles (`delegates`), built-in [plan quota](configuration.md#plan-usage-and-accounts) master/sources (`quota`), and disabled backend tools (`backend-tools`) save on the daemon (`mogud.json`, `plugin-usage.json`, and `backend-tools.json`) and apply to all clients on that daemon.
-- **[Subagents](#subagents) (`delegates`).** Add, edit, rename or delete profiles. The description helps the parent choose a profile; it is not sent to the child. In the TUI description field, `Enter` starts a new line and `Ctrl+S` applies the text to the draft. Choose **Save** to persist the profile. Changes apply on the **next session process start**, including reopening a reclaimed session. Running processes keep their original profiles, even after deletion. Removing a profile does not delete existing children.
-- **Backend tools (`backend-tools`).** Disable tools per instance (wide TUI splits instances left and tools right; narrow opens separately); changes apply on the **next writer start** (including reopening a reclaimed session, not to a running writer). Pi accepts suggestions or exact case-sensitive tool names (e.g. `mcp__mogu__ask_question`, no wildcards; undoing does not override Pi CLI args); Codex exposes its 5 native switches (`web_search`, `update_plan`, `request_user_input`, `view_image`, `shell_tool` covering `exec_command` and `write_stdin`). Antigravity CLI also accepts suggested or exact custom names. Exclusions stay **pending** without the [native hook](configuration.md#antigravity-cli-tool-switches). Choose **Install hook** or **Uninstall hook**, check the daemon host and full file path, then confirm. On short TUI screens use `Shift+↑/↓` to review the entire message. Status refreshes without restarting `mogud`. The hook can block execution but does not hide tools from the model. This is a tool filter, not a security sandbox.
+#### 工具结果与视图
 
-## Client configuration (tui.json)
+点工具组展开，点「更早的调用」查旧记录，点「查看 ↗」看详情。`F7` 选择[工具视图](tool-views.md)链接，`Enter` 打开，`Esc` 返回，不会重跑工具。
 
-Stored in the client host's state directory (`~/.config/mogu/tui.json` by default; concurrent writes serialize through `tui.json.lock`). Saving one setting preserves all other keys; invalid values report a startup notice and fall back to defaults.
+Codex 的失败或被拒卡片也可能展示补丁，**只有已完成的调用才表示补丁已应用**。输出截断时，等本轮结束再查[完整历史](protocol.md#原生-codex-文件变更与未知条目)。
 
-```json
-{
-  "theme": "gradient-classic",
-  "hiddenPluginSidebar": ["todo.tasks"],
-  "language": "en",
-  "linkClick": "open",
-  "messageStyle": "style2",
-  "keybindings": {
-    "app.session.new": "ctrl+n",
-    "tui.input.newLine": ["ctrl+j"],
-    "app.thinking.toggle": []
-  }
-}
+#### 问卷与对话框
+
+- `Tab` 暂缓；按 `F6` 或点问题继续。多端同时回答，先提交的生效。
+- 单题答完即提交。多题用 `←`/`→` 切题，`Space` 勾选，`Enter` 保存本题，在总结页确认提交。取消丢弃整组。Mogu 问卷可自由输入，原生表单可能限选。
+- **批准工具不等于回答问题。** Codex 可能先请求一次性批准 `ask_question`。[信任此会话](configuration.md#审批与信任)不会替你批准这类请求。
+
+### 换一种方式继续任务
+
+#### 模型面板
+
+`/model` 中按 `Tab` 换后端分组，`↑`/`↓` 选模型，`Enter` 应用并关闭。`Space` 应用但不关闭，`Esc` 不撤销。新草稿可选任一实例，已有会话只能在原实例内换模型，下一轮生效。
+
+需要区分后端时，模型名前的标识在 Web 上只显示所选后端的图标（悬停可查看全名），在终端只显示 `short`。缺少对应标识时显示后端名称或实例 ID。
+
+终端与 Web 分别记住每台主机上次手选的模型。不可用时，新草稿预选首个可用模型，不改偏好。[找不到模型？](configuration.md#故障速查)
+
+支持时，在 `Thinking` 和 `Fastmode` 行按 `←`/`→` 调整，按实例、提供方和模型记忆。无偏好时思考档位依次尝试 `high`、`medium`、`xhigh`，否则不指定。Codex `normal` 指定标准速度，`auto` 沿用线程设置。
+
+#### 从此轮分叉
+
+在已有会话用 `/fork` 或悬停自己的消息。**选中轮次立即创建独立会话**，原任务和草稿不变。断线先查历史，别重复创建。
+
+Pi 空闲时可从末条消息复制当前分支，较早轮次须有完整回复和工具结果。Codex 从已完成轮次末尾分叉，含追加输入。Antigravity CLI 不支持。[分叉规则](protocol.md#7-从某一轮分叉)
+
+#### 交接到其他后端
+
+1. 用 `/handoff` 选目标实例。有旧草稿时确认覆盖或取消。
+2. 检查摘要（[默认 32 KiB](configuration.md#服务端配置mogudjson)，不含图片、推理、工具调用和结果）。[自动脱敏](protocol.md#交接摘要)可能遗漏密钥、私有代码或个人信息。
+3. 确认目标可接收后手动发送，才会启动新任务。两边历史独立。
+
+#### 新会话的工作树
+
+在 Git 工作树根目录开新草稿，用 `/worktree` 选择现有工作树，或输入名称确认创建。切换保留输入，不复制历史。
+
+新工作树从 `HEAD` 建同名分支，默认放在 `~/.config/mogu/worktrees/<名称>`。**确认后立即创建，不发消息也会保留**。不复制未提交改动，不自动合并。断线先查列表，发送前核对目录。
+
+Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存的文本差异。页面可见且在线时，任务运行中或工作区有改动就每 5 秒刷新一次。任务结束时立即刷新，两秒缓存过期后再查一次。切回页面或窗口重新聚焦也会刷新。
+
+#### 子会话
+
+[配置 `review`](configuration.md#子会话配置) 后，新开 Pi 或 Codex 会话，告诉它：「用 review 子会话审查当前改动，只报告问题。」子会话有独立上下文，默认共用目录。并行改代码可要求独立工作树。只允许一层，不能脱离父会话。
+
+- `/summary` →「子任务」看进度。`Alt+↑`/`Alt+↓` 选择，`Alt+Enter` 进入，`Alt+↑` 返回父会话。
+- 侧栏的父会话提示待答时按 `→`，Web 点「应答子任务」。归档后也可从「子任务待应答」进入。
+- 完成或失败会自动汇报。迟到的报告不会唤醒已停止的父会话。服务崩溃后不保证补发，请核对结果，别把空闲当成功。[派发与中断规则](architecture.md#子会话归属)
+
+### 归档和删除
+
+**只想隐藏就用 `/archive`**，保留历史、子会话和工作树。`/resume` →「已归档」中按 `Enter` 恢复并打开，`Ctrl+R` 只恢复。
+
+`/delete` **永久删除原生历史**。先停相关任务，核对确认范围：
+
+- 删父会话也会删直属子会话（含已归档）、相关原生子线程和列出的子会话独占工作树，不含普通分叉。
+- 当前会话的「删除工作树」默认不勾选。移除会丢失**未提交改动和未跟踪文件**，保留分支。共享或归属不明的目录跳过；移除失败不恢复会话。
+- Web「清空」删除**所有项目**可批量删除的归档会话，含筛选范围外的条目，不移除工作树。
+- 结果不明先查原生历史，不要重试。Antigravity CLI 还可能删除派生会话；结果不明时禁止续写或再删。任务结束后重启 `mogud` 仅解除限制，不补删也不证明成功。[删除规则](protocol.md#改名删除与隐藏)
+
+### 客户端设置
+
+<a id="客户端配置-tuijson"></a>
+
+`/setting` 中按 `←`/`→` 换组、`Enter` 选择、`Esc` 返回。外观、按键和侧栏显隐只改本机 [`tui.json`](configuration.md#终端配置tuijson) 或当前浏览器。终端与 Web 的[共享设置](configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机**，保存前核对主机名。
+
+### 快捷键
+
+| 终端操作 | 默认按键 |
+| --- | --- |
+| 发送 / 换行 | `Enter` / `Ctrl+J` 或 `Shift+Enter` |
+| 补全 / 回看已发消息 / 本机编辑器 | `Tab` / 空输入框按 `↑` / `Ctrl+G` |
+| 粘贴 / 再次复制选区 | `Ctrl+V` / `Ctrl+C` 或 `Ctrl+X` |
+| 清空 / 退出 | 无选区时 `Ctrl+C` 清空，空输入框连按两次退出；输入框中 `Ctrl+D` 也可退出 |
+| 中止 / 查未决回执 | `Esc`（先关浮层和补全）/ `Alt+R` |
+| 新草稿 / 搜会话 / 改名 | `Ctrl+N` / `Ctrl+R` / `F2` |
+| 继续答题 / 选择工具视图链接 | `F6` / `F7` |
+| 切换会话 | `Ctrl+↑`、`Ctrl+↓` 或 `Ctrl+1` 至 `Ctrl+9`，跳过折叠组 |
+| 模型面板 / 下一个 / 上一个 | `Ctrl+L` / `Ctrl+P` / `Ctrl+Shift+P` |
+| 思考档位 / 显隐思考 | `Shift+Tab` / `Alt+H` |
+| 设置 / 侧栏 / 全部工具卡片 | `Ctrl+S` / `Alt+S` / `Ctrl+O` |
+| 翻页 / 开头 / 跟随最新 | `PgUp`、`PgDn` / `Ctrl+Home` / `Ctrl+End` |
+| 侧栏删除（需确认） | `Delete`、`Ctrl+D` 或 `Ctrl+Backspace` |
+
+Windows/WSL 粘贴和上一个模型可能用 `Alt+V`、`Alt+P`。粘图需 `wl-paste` 或 `xclip`，否则尝试 OSC 52 文本粘贴。SSH 或 tmux 复制失败时检查剪贴板权限和 `set -g set-clipboard on`。
+
+## English
+
+<a id="mogu-user-guide"></a>
+[简体中文](#简体中文) · [Home](../README.en.md) · [Configuration](configuration.md#english) · [Web and mobile](../web/README.md#use)
+
+New here? [Start the service](../README.en.md#build-and-run) first. These examples use the terminal. Most commands also work on the Web. `/help` shows available commands and [shortcuts](#key-bindings).
+
+### Slash commands
+
+| Task | How |
+| --- | --- |
+| Start work | `/new` for a draft → `/project` for a directory → `/model` for a model → [send](#sending-messages) |
+| Pick up where you left off | `/resume` to [search history](#sidebar), `/name <name>` to set an alias |
+| Leave a task running | `/quit` the terminal or close the page. Keep the service running. Use `/abort` to stop the task |
+| Try another approach | [`/fork` from a turn](#fork-from-a-turn) · [`/handoff` to another backend](#hand-off-to-another-backend) · [`/worktree` for a separate checkout](#worktrees-for-new-sessions) |
+| Check progress | `/summary` for [subtasks](#subagents) and plugin summaries |
+| Compact context | Use `/compact` with a running but idle session process. Pi accepts instructions, Codex takes no arguments, and Antigravity CLI doesn't support it |
+| Organize history | [`/archive` to hide, `/delete` to permanently delete](#archiving-and-deletion) |
+| Change settings | [`/setting [group]`](#client-settings) · [`/reload` for plugins and selected settings](configuration.md#mogudjson) |
+
+Type `/` at the start of a line for completions. Built-ins take precedence over [plugins](plugins.md#english), then backend commands. Use `/<id>.<cmd>` or `/plugin:<id>.<cmd>` for a specific plugin. Unknown commands may be sent as ordinary messages.
+
+<a id="first-run-recap"></a>
+
+### Starting and connecting
+
+`mogu` doesn't start `mogud`. For a source build, run these from the repository root with a `bin/` prefix:
+
+```sh
+mogu                         # Open the terminal client
+mogu --cwd /home/me/project  # Pick a directory on the service host
+mogu -c                      # Resume the latest session in this directory
 ```
 
-**User-editable preferences:**
+- **Check the host.** The first run defaults to the local host. Later runs may restore the last connection. Switch workspaces or [pair](configuration.md#pairing-and-remote-access) at the top left. Opening a session on a [followed host](configuration.md#follow-on-startup) doesn't switch workspaces. **The chat can be on a different host.**
+- **Pick a directory.** Projects are shared shortcuts to directories. Each client chooses its own. Click `+` next to a project to open a draft, or chat without a project.
+- **Mind the draft.** Each client keeps one New Session draft per host. Switching projects keeps the input but selects the new project's main worktree. The first send creates the session. **Refreshing or quitting discards temporary drafts.**
 
-| Key | Default / values | Description |
-| --- | --- | --- |
-| `theme` | `"gradient-classic"` | 20 built-in palettes plus `"random"` (picked once per launch); legacy theme aliases accepted. |
-| `hiddenPluginSidebar` | `[]` | Array of qualified plugin sidebar IDs hidden locally (e.g. `["todo.tasks"]`). |
-| `language` | `"en"` / `"zh"` | Client UI language only; when omitted/invalid, falls back to first non-empty `LC_ALL`, `LC_MESSAGES`, `LANG` (`zh*` → Chinese, else English). |
-| `linkClick` | `"open"` / `"copy"` | Action when clicking links or file paths in conversation messages. |
-| `messageStyle` | `"style1"` / `"style2"` / `"style3"` | Default `style2` (borderless soft backgrounds); `style1` adds borders and `│`/`└` tool gutter; `style3` uses left ownership markers, card-tinted user bubbles, and `│`/`└` gutter. Centered column width: 110..180 cols (full ≤110, else `110 + 80%` extra, max 180). |
-| `keybindings` | See [`defaults.json`](../internal/tui/config/defaults.json) | Map of action name → key string or array (`[]` unbinds). |
+You can use several clients, but don't write to the same session from another `mogud` or native CLI at the same time.
 
-**Client-managed persistence keys** (updated via the UI; never store tokens, which live in `daemon-tokens.json`):
+### Sidebar
 
-| Key | Description |
+Press `Ctrl+R` to search titles, first messages, directories, or IDs. Search starts in the current project from the editor, or all projects from the sidebar. Can't find a session? Press `Tab` for All projects, Archived, or a specific backend, then check the host. Search covers all pages.
+
+- **Status:** `●` needs a reply, a spinner means running, and `✓` means completed but unread. The left icon identifies the backend. Each group starts with 5 idle sessions plus current, active, pending, or unread sessions. The last confirmed user message determines order, not when you opened a session.
+- **Projects:** Click the grouping control or press `g` on a focused heading. Worktrees appear under their project. Without a recorded link, only exact directory matches count. Hover over a project for its path.
+- **Keyboard:** [Bind a key](configuration.md#tuijson) to `mogu.sidebar.focus`. Press `n` on the Projects heading to add a directory. On a project, `n` opens a draft and `→` or `m` opens its menu. On a pagination row, `→` loads more and `←` collapses.
+
+### Sending messages
+
+During a run you can add instructions but can't also change the model, thinking level, or speed. Unsupported follow-ups are rejected, not queued. Antigravity CLI sends a separate request that may not join the current turn.
+
+**Don't resend after a disconnect or timeout.** Restored input doesn't prove non-delivery.
+
+| Status | What to do |
 | --- | --- |
-| `lastDaemon` | Last connected daemon key (`local` or canonical `ws://`/`wss://` URL) used for reconnect when `--url` and `MOGU_URL` are unset. |
-| `daemonBookmarks` | Saved remote `ws://`/`wss://` daemon URLs (no credentials, query, or fragment). |
-| `daemonAliases` | Map of daemon key (`local` or canonical URL) → display name (≤40 characters, no control or formatting characters). |
-| `daemonFollowAtStartup` | List of daemon keys (`local` or bookmarked paired URLs) monitored for active sessions on startup. |
-| `sidebarByProject` | `false` (default) groups by status; `true` groups by project. |
-| `expandedProjects` | Expanded project groups, initially `[]`. The TUI saves opaque keys per daemon and project root, including **No project** (empty root). |
-| `lastRoute` | Last explicitly selected model per daemon, stored as an opaque route ID. |
-| `routeThinking` | Saved thinking level per daemon, instance, provider, and model. |
-| `routeSpeed` | Saved Codex service-tier speed override per daemon, instance, provider, and model (`auto` removes the entry). |
+| Sending | Wait for acceptance. Accepted doesn't mean finished |
+| Definitely not delivered | The original client restores text, images, and handoff drafts if it still has a copy. Fix the issue before resending |
+| Delivery unknown | Input may return. Nothing is resent automatically. `Alt+R` checks only this session's pending receipts. Check the original history even if there's no match |
+| Accepted, outcome unknown | Input isn't restored. [Check the original operation and history](configuration.md#recovery) |
+
+Restoring input **overwrites new text in the same editor without asking**. Duplicate receipts don't overwrite later edits again. If creation fails or disconnects, look under the original project and worktree. On the Web, also check Unsent drafts. The browser may save pending text in local storage. Images stay in memory and are lost on refresh.
+
+#### Files and images
+
+- Type `@` to search project files on the service host, then `Tab` to complete. Pasting a local path doesn't upload the file. The terminal opens paths locally by default or copies missing paths. Web can [preview remote files](../web/README.md#preview-files-in-assistant-replies).
+- `Ctrl+V` pastes an image. Delete its `[imageN]` marker to remove it. Keep terminal messages under 16 MiB including images. [Web limits differ](../web/README.md#sessions-and-controls).
+- Drag to copy. Hold `Shift` for the terminal's native selection. Copy on a folded code block still copies all the code.
+
+#### Tool results and views
+
+Click a tool group to expand it, earlier calls for older entries, or View ↗ for details. `F7` selects [tool view](tool-views.md#english) links, `Enter` opens one, and `Esc` returns. Opening a view doesn't rerun the tool.
+
+Even failed or rejected Codex calls may show a proposed patch. **Only a completed call indicates an applied change.** For truncated output, check the [full history](protocol.md#native-codex-file-changes-and-unknown-items) after the turn.
+
+#### Questionnaires and dialogs
+
+- Press `Tab` to defer. Press `F6` or click the question to resume. Across devices, the first submission wins.
+- Single answers submit immediately. For multiple questions, `←`/`→` switches questions, `Space` selects options, and `Enter` saves an answer. Confirm on the summary page. Cancelling discards all answers. Mogu accepts free text; native forms may restrict choices.
+- **Tool approval isn't an answer.** Codex may first request one-time approval for `ask_question`. [Session trust](configuration.md#approvals-and-trust) doesn't approve these requests for you.
+
+### Ways to continue a task
+
+#### Model picker
+
+In `/model`, switch backend groups with `Tab`, select with `↑`/`↓`, and apply and close with `Enter`. `Space` applies without closing. `Esc` doesn't undo changes. A new draft can use any available instance. Existing sessions stay on their original instance. Changes apply next turn.
+
+When distinguishing backends, Web shows only the selected backend’s icon before the model name (hover for the full name). The terminal shows only its `short`. If the corresponding identifier is missing, the client shows the backend name or instance ID.
+
+The terminal and Web remember your last manual choice separately for each host. If unavailable, new drafts preselect the first available model without changing your preference. [Missing a model?](configuration.md#troubleshooting)
+
+Use `←`/`→` on `Thinking` and `Fastmode` when supported. Choices are stored by instance, provider, and model. Without a preference, thinking tries `high`, `medium`, then `xhigh`, otherwise stays unspecified. Codex `normal` sets standard speed; `auto` uses the thread setting.
+
+#### Fork from a turn
+
+Use `/fork` in a saved session or hover over your message. **Selecting a turn immediately creates a separate session.** The original task and draft stay intact. Check history after a disconnect to avoid duplicates.
+
+When idle, Pi can copy the current branch from the last message. Earlier turns require complete replies and tool results. Codex forks at the end of a completed turn, including later input in that turn. Antigravity CLI doesn't support forks. [Fork rules](protocol.md#7-fork-from-a-turn)
+
+#### Hand off to another backend
+
+1. Use `/handoff` to choose the target instance. Confirm replacement of any existing draft or cancel.
+2. Check the summary ([32 KiB by default](configuration.md#mogudjson), excluding images, reasoning, tool calls, and results). [Automatic redaction](protocol.md#handoff-disclosure) can miss secrets, private code, or personal data.
+3. Verify the destination before sending manually. Only then does the new task start. The histories stay separate.
+
+#### Worktrees for new sessions
+
+Open a draft at a Git worktree root. Use `/worktree` to select an existing worktree or enter a name and confirm creation. Switching keeps your input but doesn't copy history.
+
+New worktrees use a same-named branch from `HEAD`, under `~/.config/mogu/worktrees/<name>` by default. **Creation is immediate, even if you never send.** Uncommitted changes aren't copied. Nothing merges automatically. Check the list after a disconnect and verify the directory before sending.
+
+Like the terminal, the Web header counts both staged and unstaged text changes. While the page is visible and connected, Git line counts refresh every 5 seconds during a run or while the worktree has changes. They refresh when a run ends, again after the two-second cache expires, and when you return to the page or refocus the window.
+
+#### Subagents
+
+[Set up a `review` profile](configuration.md#subagent-profiles). In a new Pi or Codex session, ask: “Use the review subagent to check my changes. Report issues only.” Children have separate contexts but share the directory by default. Request a separate worktree for parallel edits. Children can't detach or delegate further.
+
+- Check subtasks in `/summary`. Select with `Alt+↑`/`Alt+↓`, open with `Alt+Enter`, and return to the parent with `Alt+↑`.
+- When the parent row shows a pending request, press `→` or use the subtask reply control on the Web. Archived tasks can still appear under pending requests.
+- Children report completion or failure automatically. Late reports don't wake a stopped parent. After a service crash, notifications may be lost. Check the result; idle doesn't mean success. [Dispatch and interruption](architecture.md#subagent-ownership)
+
+### Archiving and deletion
+
+**Use `/archive` to hide a session** without losing history, children, or worktrees. In `/resume` → Archived, `Enter` restores and opens; `Ctrl+R` only restores.
+
+`/delete` **permanently removes native history**. Stop related tasks and check the confirmation:
+
+- Deleting a parent includes direct children (even archived ones), related native subthreads, and listed exclusive child worktrees, not ordinary forks.
+- Delete worktree is unchecked by default for the current session. Removal loses **uncommitted changes and untracked files** but keeps the branch. Shared or unverified directories are skipped. Removal failure doesn't restore sessions.
+- Clear on the Web deletes eligible archived sessions **across all projects**, even outside the filter. It doesn't remove worktrees.
+- If uncertain, check native history instead of retrying. Antigravity CLI may also delete derived sessions. Unknown results block writes and deletion. Restarting `mogud` after tasks finish only lifts the block; it neither retries nor confirms deletion. [Deletion rules](protocol.md#renaming-deleting-and-hiding-sessions)
+
+### Client settings
+
+<a id="client-configuration-tuijson"></a>
+
+In `/setting`, use `←`/`→` for groups, `Enter` to select, and `Esc` to go back. Appearance, keys, and sidebar visibility affect only the local [`tui.json`](configuration.md#tuijson) or browser. In both clients, [shared settings](configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Check the hostname before saving.
+
+### Key bindings
+
+| Terminal action | Default keys |
+| --- | --- |
+| Send / new line | `Enter` / `Ctrl+J` or `Shift+Enter` |
+| Complete / recall sent input / local editor | `Tab` / `↑` in an empty editor / `Ctrl+G` |
+| Paste / copy selection again | `Ctrl+V` / `Ctrl+C` or `Ctrl+X` |
+| Clear / quit | With no selection, `Ctrl+C` clears. Press twice in an empty editor to quit, or use `Ctrl+D` in the editor |
+| Stop / check pending receipts | `Esc` (closes overlays and completions first) / `Alt+R` |
+| New draft / find sessions / rename | `Ctrl+N` / `Ctrl+R` / `F2` |
+| Resume a questionnaire / select a tool view link | `F6` / `F7` |
+| Switch sessions | `Ctrl+↑`, `Ctrl+↓`, or `Ctrl+1` to `Ctrl+9`, skipping collapsed groups |
+| Model picker / next / previous | `Ctrl+L` / `Ctrl+P` / `Ctrl+Shift+P` |
+| Cycle thinking level / toggle thinking display | `Shift+Tab` / `Alt+H` |
+| Settings / sidebar / all tool cards | `Ctrl+S` / `Alt+S` / `Ctrl+O` |
+| Page / start / follow latest | `PgUp`, `PgDn` / `Ctrl+Home` / `Ctrl+End` |
+| Delete in sidebar (confirmation required) | `Delete`, `Ctrl+D`, or `Ctrl+Backspace` |
+
+On Windows/WSL, paste and previous model may use `Alt+V` and `Alt+P`. Image paste needs `wl-paste` or `xclip`, otherwise the terminal tries OSC 52 text paste. For copy issues over SSH or tmux, check clipboard permissions and `set -g set-clipboard on`.

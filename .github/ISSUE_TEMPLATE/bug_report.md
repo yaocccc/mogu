@@ -1,14 +1,16 @@
 ---
-name: Bug report / 缺陷报告
-about: Report a reproducible non-security problem / 报告可复现的非安全问题
+name: 缺陷报告 / Bug report
+about: 报告可复现的非安全问题 / Report a reproducible, non-security problem
 ---
 
-Security issue? Follow the [security policy](https://github.com/yaocccc/mogu/blob/main/SECURITY.md) instead. Do not upload tokens, pairing links or PINs, raw logs, or private project or session data.
+安全问题请按[安全政策](https://github.com/yaocccc/mogu/blob/main/SECURITY.md)私下报告。不要上传 token、配对链接或 PIN、原始日志、私有项目或会话数据。
 
-安全问题请遵循[安全政策](https://github.com/yaocccc/mogu/blob/main/SECURITY.md)，不要公开报告。请勿上传 token、配对链接或 PIN、原始日志、私有项目或会话数据。
+Report security issues privately under the [security policy](https://github.com/yaocccc/mogu/blob/main/SECURITY.md#reporting-a-vulnerability). Omit tokens, pairing links or PINs, raw logs, and private project or session data.
 
-**Environment / 环境** — Mogu version or commit, OS, client (TUI/Web), backend and CLI version if relevant / Mogu 版本或提交、操作系统、客户端（TUI/Web），以及相关的后端和 CLI 版本。
+**环境 / Environment** — Mogu 版本或提交、操作系统、客户端（TUI/Web）、相关后端和 CLI 版本。
+Mogu version or commit, OS, client (TUI/Web), relevant backend and CLI version.
 
-**Expected and actual behavior / 预期与实际行为**
+**最小复现步骤 / Minimal steps** — 使用虚构数据，只提供脱敏后的输出。
+Use synthetic data and share only redacted output.
 
-**Minimal steps / 最小复现步骤** — Use synthetic data and share only redacted output / 使用虚构数据，仅提供脱敏后的输出。
+**预期与实际行为 / Expected and actual behavior**
