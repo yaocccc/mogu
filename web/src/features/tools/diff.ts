@@ -199,7 +199,7 @@ export function changeOf(item: Item): Change | null {
   const rows: DiffRow[] = []
   pairs.forEach((p, i) => {
     if (i > 0) rows.push({ kind: '@', text: '…', old: 0, new: 0 })
-    rows.push(...trimContext(lineDiff(p.oldText, p.newText)))
+    for (const row of trimContext(lineDiff(p.oldText, p.newText))) rows.push(row)
   })
   return { rows, recorded: false, ...diffCounts(rows) }
 }
