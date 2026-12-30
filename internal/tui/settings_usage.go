@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 const actDaemonSettings = "daemonSettings"
@@ -238,7 +237,6 @@ func (m *Model) daemonSettingsReply(r request, msg client.Message) (tea.Cmd, err
 
 func (m *Model) showUsageSettings(p *popup, v proto.UsageSettings) {
 	selected, _ := p.chosen()
-	state := func(on bool) string { return render.Variant(on, m.tr("On", "开"), m.tr("Off", "关")) }
 	hint := m.tr("When enabled, new quota sources are discovered automatically.", "开启后自动发现新的额度来源。")
 	if !v.Available {
 		hint = m.tr("Quota tracking is unavailable on this daemon.\nCheck for --no-plan-usage.", "当前 daemon 的额度跟踪不可用。\n请检查 --no-plan-usage 参数。")
@@ -246,7 +244,7 @@ func (m *Model) showUsageSettings(p *popup, v proto.UsageSettings) {
 		hint = m.tr("No sources yet. New sources appear automatically.", "暂无额度来源，发现新来源后会自动显示。")
 	}
 	p.options = []option{
-		{value: "enabled", label: m.tr("Track quota", "额度跟踪"), detail: state(v.Enabled), hint: hint, disabled: !v.Available, data: v.Enabled},
+		{value: "enabled", label: m.tr("Track quota", "额度跟踪"), checked: new(v.Enabled), hint: hint, disabled: !v.Available, data: v.Enabled},
 	}
 	for _, s := range v.Sources {
 		key := fmt.Sprintf("source/%q/%q/%q", s.InstanceID, s.Provider, s.Item)
@@ -254,7 +252,7 @@ func (m *Model) showUsageSettings(p *popup, v proto.UsageSettings) {
 		if id := line(s.InstanceID); id != "" && label != id && !strings.HasPrefix(label, id+"-") {
 			label = id + " · " + label
 		}
-		p.options = append(p.options, option{value: key, label: label, detail: state(s.Enabled), data: s, disabled: !v.Available,
+		p.options = append(p.options, option{value: key, label: label, checked: new(s.Enabled), data: s, disabled: !v.Available,
 			hint: line(s.Item + " / " + s.InstanceID + " / " + s.Provider)})
 	}
 	p.selected = 0

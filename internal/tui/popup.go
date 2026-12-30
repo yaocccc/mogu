@@ -31,6 +31,7 @@ type option struct {
 	meta                        string // right-aligned column, e.g. the /resume time
 	hint                        string // optional second line in the settings panel
 	current, disabled           bool
+	checked                     *bool // nil for rows without a checkbox
 	color                       string
 	data                        any
 }
@@ -611,7 +612,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		} else if p.tag == "resume" {
 			body = append(body, m.resumeRow(o, inner, n == p.selected, resumeShortCol))
 		} else {
-			body = append(body, paint(ansi.Truncate(mark+o.displayLabel(), inner, "…"), c))
+			body = append(body, paint(ansi.Truncate(mark+o.checkbox(th)+o.displayLabel(), inner, "…"), c))
 		}
 	}
 	if showPosition {
@@ -768,6 +769,16 @@ func (m *Model) boxFrame(body []string, width, height int, sidebar bool) []strin
 	return frames.Panel{Kind: kind, Width: width, Height: height, Rounded: !sidebar}.Rows(body, m.opts.Theme)
 }
 
+func (o option) checkbox(th config.Theme) string {
+	if o.checked == nil {
+		return ""
+	}
+	if *o.checked {
+		return paint("[✓] ", th.Text)
+	}
+	return paint("[ ] ", th.Muted)
+}
+
 func (o option) displayLabel() string {
 	label := line(o.label)
 	if o.current {
@@ -836,7 +847,8 @@ func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popup
 	}
 	text := m.askTitle(p)
 	if p.selected < len(vis) && p.kind != kindInput && p.kind != kindEditor && p.kind != kindText {
-		text = "› " + line(p.options[vis[p.selected]].label)
+		o := p.options[vis[p.selected]]
+		text = "› " + o.checkbox(th) + line(o.label)
 		g.optionY, g.rows, g.first = len(rows), 1, p.selected
 	}
 	if inline && g.rows == 1 && w > 2 && len(rows) < h {

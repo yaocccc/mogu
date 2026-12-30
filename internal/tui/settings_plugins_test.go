@@ -90,7 +90,7 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	require.That(t, p.options[0].label == "Sample · example" && p.options[0].hint == "静态 简介", p.options[0])
 	box, g := m.renderPopup(p, 70, 16)
 	text := ansi.Strip(strings.Join(box, "\n"))
-	for _, s := range []string{"example", "静态 简介", "broken", "未启用", "插件开关"} {
+	for _, s := range []string{"example", "静态 简介", "[✓] broken", "[ ] 启用插件"} {
 		require.That(t, strings.Contains(text, s), s, text)
 	}
 	require.That(t, len(p.options) == 2 && g.rows == 2 && !strings.Contains(text, "暂无描述"), text)
@@ -102,7 +102,7 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	wheel.X = m.lay.mainX + hit.x + hit.optionLeft
 	m.wheel(wheel)
 	require.That(t, p.selected == 1)
-	mustContain(t, m, "broken", "暂无描述", "已启用", "缺源")
+	mustContain(t, m, "broken", "暂无描述", "[✓] 启用插件", "缺源")
 	mustNotContain(t, m, "静态 简介")
 	// A click on the preview switch writes immediately, even with the
 	// catalog focused. A missing source can be disabled but not enabled.
@@ -113,14 +113,14 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	noQueuedRequest(t, d)
 	drain(t, m, write)
 	expectPluginState(t, d, "broken", false)
-	mustContain(t, m, "未启用", "缺源", "打开")
+	mustContain(t, m, "[ ] 启用插件", "缺源", "打开")
 	drain(t, m, m.click(toggle))
 	noQueuedRequest(t, d)
 
 	// Clicking a different plugin opens its editor, not the switch.
 	drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY))
 	press(t, m, key('y'))
-	mustContain(t, m, "example", "静态 简介", "插件开关", "所有客户端", "暂无其他配置", "broken", "Sample")
+	mustContain(t, m, "example", "静态 简介", "[ ] 启用插件", "所有客户端", "暂无其他配置", "broken", "Sample")
 	mustNotContain(t, m, "y 确认", "缺源")
 	noQueuedRequest(t, d)
 	_, detail := m.renderPopup(p, 70, 16)
@@ -137,11 +137,11 @@ func TestSettingPluginCatalogAndDirectToggle(t *testing.T) {
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
 	drain(t, m, cmd)
 	expectPluginState(t, d, plugin.ID, true)
-	mustContain(t, m, "已启用")
+	mustContain(t, m, "[✓] 启用插件")
 	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyEnter))
 	expectPluginState(t, d, plugin.ID, false)
-	mustContain(t, m, "未启用")
+	mustContain(t, m, "[ ] 启用插件")
 	refresh := event(m, proto.EventPluginsChanged, struct{}{})
 	press(t, m, key(tea.KeyEnter))
 	drain(t, m, m.popupClick(p, detail, detail.optionLeft, detail.optionY))
@@ -195,12 +195,12 @@ func TestSettingPluginColumns(t *testing.T) {
 				return strings.Join(lines, "\n")
 			}
 			middle := column(before, list.optionLeft, list.optionRight)
-			for _, label := range []string{"Todo", "Deploy", m.tr("On", "开"), m.tr("Off", "关")} {
+			for _, label := range []string{"[✓] Todo", "[ ] Deploy"} {
 				require.That(t, strings.Contains(middle, label), lang, size, middle)
 			}
 			require.That(t, !strings.Contains(middle, "notes") && !strings.Contains(middle, "jobs"), lang, size, middle)
 			preview := column(before, x, list.w)
-			require.That(t, strings.Contains(preview, "Todo notes") && !strings.Contains(preview, "▎") && strings.Contains(preview, m.tr("Sidebar", "侧栏")), lang, size, preview)
+			require.That(t, strings.Contains(preview, "Todo notes") && !strings.Contains(preview, "▎") && strings.Contains(preview, m.tr("[✓] Sidebar", "[✓] 侧栏")), lang, size, preview)
 			// Neither the divider nor the description is part of the switch.
 			drain(t, m, m.popupClick(p, list, x-1, list.optionY))
 			drain(t, m, m.popupClick(p, list, x, list.optionY+len(list.pluginRows)+1))
@@ -335,7 +335,7 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "deploy", "未启用", "仅本机 TUI", "侧栏", "隐藏")
+	mustContain(t, m, "deploy", "[ ] 启用插件", "仅本机 TUI", "[ ] 侧栏")
 	mustNotContain(t, m, "Todos 显示位置")
 	require.That(t, slices.Equal(m.opts.HiddenPluginSidebar, []string{"deploy.jobs"}))
 	noQueuedRequest(t, d)
@@ -344,13 +344,13 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	catalog.Plugins = []proto.PluginInfo{build, deploy}
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
 	expect(t, d, proto.MethodPluginsList, nil)
-	mustContain(t, m, "deploy", "仅本机 TUI", "隐藏")
+	mustContain(t, m, "deploy", "仅本机 TUI", "[ ] 侧栏")
 	mustContain(t, m, "Build") // still visible in the middle column
 	press(t, m, key(tea.KeyEscape))
 	o, _ := m.top().chosen()
 	require.That(t, o.value == "lua/deploy", o)
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "build", "侧栏", "隐藏")
+	mustContain(t, m, "build", "[ ] 侧栏")
 	require.That(t, slices.Equal(m.opts.HiddenPluginSidebar, []string{"deploy.jobs", "build.jobs"}))
 	press(t, m, key(tea.KeyUp))
 	mustContain(t, m, "停用", "所有客户端")
@@ -361,7 +361,7 @@ func TestSettingPluginDetailsFollowID(t *testing.T) {
 	drain(t, m, refresh)
 	expect(t, d, proto.MethodPluginsList, nil)
 	mustContain(t, m, "Deploy", "打开")
-	mustContain(t, m, "插件开关") // the remaining plugin's preview
+	mustContain(t, m, "[ ] 启用插件") // the remaining plugin's preview
 	mustNotContain(t, m, "build", "停用插件", "y 确认")
 	noQueuedRequest(t, d)
 }
@@ -375,7 +375,8 @@ func TestSettingPluginReload(t *testing.T) {
 	d.on(proto.MethodPluginsReload, func(proto.Frame) (any, *proto.Error) { return nil, &proto.Error{Code: proto.CodeBackend} })
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
-	mustContain(t, m, "待重载", "运行 1.0", "文件 2.0", "重新加载插件", "所有客户端 · buildbox · demo")
+	mustContain(t, m, "[✓] Demo", "待重载", "运行 1.0", "文件 2.0", "重新加载插件", "所有客户端 · buildbox · demo")
+	mustNotContain(t, m, "[✓] 重新加载插件", "[ ] 重新加载插件")
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
 	info.LoadError = "compile"
 	press(t, m, key(tea.KeyEnter))
@@ -383,7 +384,7 @@ func TestSettingPluginReload(t *testing.T) {
 	expect(t, d, proto.MethodPluginsReload, &q)
 	require.That(t, q.ID == "demo")
 	expect(t, d, proto.MethodPluginsList, nil)
-	mustContain(t, m, "重载失败", "仍在运行旧版", "Lua 语法错误")
+	mustContain(t, m, "[✓] Demo", "重载失败", "仍在运行旧版", "Lua 语法错误")
 	info.ActiveVersion, info.LoadError, info.SourceChanged = "2.0", "", false
 	d.on(proto.MethodPluginsReload, func(proto.Frame) (any, *proto.Error) { return list(), nil })
 	press(t, m, key(tea.KeyEnter))

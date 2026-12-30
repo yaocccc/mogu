@@ -57,33 +57,33 @@ func TestUsageSettingsFromTabs(t *testing.T) {
 	mustContain(t, m, "Quota", "Plugins")
 	noQueuedRequest(t, d)
 	press(t, m, key(tea.KeyTab))
-	mustShowUsage(t, m, "▎ Track quota Off", "All clients", "buildbox", "automatically")
+	mustShowUsage(t, m, "▎ [ ] Track quota", "All clients", "buildbox", "automatically")
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	press(t, m, key(tea.KeyEnter))
 	expectUsageRequest(t, d, "usage.setEnabled", `{"enabled":true}`)
-	mustShowUsage(t, m, "Track quota On", "No sources yet", "automatically")
+	mustShowUsage(t, m, "[✓] Track quota", "No sources yet", "automatically")
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) { return on, nil })
 	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
-	mustShowUsage(t, m, "Track quota On", "east · Weekly On", "west · Weekly On")
+	mustShowUsage(t, m, "[✓] Track quota", "[✓] east · Weekly", "[✓] west · Weekly")
 	press(t, m, key(tea.KeyUp))
 	mustContain(t, m, "Quota source", "weekly / west / codex")
 	_, old := m.renderPopup(m.top(), 100, 24)
 	press(t, m, key(tea.KeyEnter))
 	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"west","provider":"codex","item":"weekly","enabled":false}`)
-	mustShowUsage(t, m, "▎ west · Weekly Off", "east · Weekly On")
+	mustShowUsage(t, m, "▎ [ ] west · Weekly", "[✓] east · Weekly")
 	// A click on the old frame must not toggle east after the reordering.
 	drain(t, m, m.popupClick(m.top(), old, old.optionLeft, old.optionY+3))
 	noQueuedRequest(t, d)
 	d.on(proto.MethodUsageSetEnabled, func(proto.Frame) (any, *proto.Error) { return off, nil })
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	expectUsageRequest(t, d, "usage.setEnabled", `{"enabled":false}`)
-	mustShowUsage(t, m, "▎ Track quota Off")
+	mustShowUsage(t, m, "▎ [ ] Track quota")
 	mustNotContain(t, m, "Weekly")
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) { return on, nil })
 	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
-	mustShowUsage(t, m, "▎ Track quota On", "west · Weekly On")
+	mustShowUsage(t, m, "▎ [✓] Track quota", "[✓] west · Weekly")
 	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
 	press(t, m, key(tea.KeyTab))
 	expect(t, d, proto.MethodPluginsList, nil)
@@ -103,7 +103,7 @@ func TestUsageSettingsSourceDisappears(t *testing.T) {
 	typeText(t, m, "/setting quota")
 	press(t, m, key(tea.KeyEnter), key(tea.KeyUp))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
-	mustShowUsage(t, m, "▎ east · Weekly On")
+	mustShowUsage(t, m, "▎ [✓] east · Weekly")
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) {
 		return proto.UsageSettings{Available: true, Enabled: true, Sources: []proto.UsageSource{}}, nil
 	})
@@ -112,7 +112,7 @@ func TestUsageSettingsSourceDisappears(t *testing.T) {
 		expectUsageRequest(t, d, "usage.settings", `{}`)
 		press(t, m, key(tea.KeyEnter))
 		noQueuedRequest(t, d)
-		mustShowUsage(t, m, "Track quota On", "▎ Source removed")
+		mustShowUsage(t, m, "[✓] Track quota", "▎ Source removed")
 	}
 	d.on(proto.MethodUsageSetEnabled, func(proto.Frame) (any, *proto.Error) {
 		return proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil
@@ -120,7 +120,7 @@ func TestUsageSettingsSourceDisappears(t *testing.T) {
 	press(t, m, key(tea.KeyDown))
 	press(t, m, key(tea.KeyEnter))
 	expectUsageRequest(t, d, "usage.setEnabled", `{"enabled":false}`)
-	mustShowUsage(t, m, "▎ Track quota Off")
+	mustShowUsage(t, m, "▎ [ ] Track quota")
 	noQueuedRequest(t, d)
 }
 
@@ -136,9 +136,14 @@ func TestUsageSettingsNarrowWindows(t *testing.T) {
 	openSetting(t, m)
 	press(t, m, key(tea.KeyTab), key(tea.KeyDown))
 	checkGeometry(t, m, 32, 14)
-	mustShowUsage(t, m, "▎ codex-codex-5h On", "codex.primary")
+	mustShowUsage(t, m, "▎ [✓] codex-codex-5h", "codex.primary")
+	for _, width := range []int{32, 28, 11} {
+		rows, g := m.renderPopup(m.top(), width, 9)
+		row := rows[g.optionY+m.top().selected-g.first]
+		require.Thatf(t, strings.Contains(row, paint("[✓] ", m.opts.Theme.Text)), "checkbox color at width %d: %q", width, row)
+	}
 	press(t, m, key(tea.KeyDown))
-	mustShowUsage(t, m, "▎ codex-codex-7d On", "codex.secondary")
+	mustShowUsage(t, m, "▎ [✓] codex-codex-7d", "codex.secondary")
 }
 
 func TestUsageSettingsTarget(t *testing.T) {
@@ -160,7 +165,7 @@ func TestUsageSettingsTarget(t *testing.T) {
 			noQueuedRequest(t, d)
 			// The editor takes five rows; the popup has 32×9 available.
 			checkGeometry(t, m, 32, 14)
-			mustShowUsage(t, m, "▎ east · Weekly On", "week / east / codex")
+			mustShowUsage(t, m, "▎ [✓] east · Weekly", "week / east / codex")
 			g := m.lay.popup
 			require.That(t, g.w == 30 && g.h == 9, g.w, g.h)
 			before := screen(m)
@@ -172,7 +177,7 @@ func TestUsageSettingsTarget(t *testing.T) {
 				noQueuedRequest(t, d)
 				mustContain(t, m, "Enlarge")
 				press(t, m, key(tea.KeyEnter), key(tea.KeyDown))
-				mustShowUsage(t, m, "▎ Track quota On", "Enlarge")
+				mustShowUsage(t, m, "▎ [✓] Track quota", "Enlarge")
 				press(t, m, key(tea.KeyEnter), key(tea.KeyUp))
 			}
 			noQueuedRequest(t, d)
@@ -195,7 +200,7 @@ func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
 	d.on(proto.MethodUsageSettings, func(proto.Frame) (any, *proto.Error) { return v, nil })
 	typeText(t, m, "/setting quota")
 	press(t, m, key(tea.KeyEnter))
-	mustShowUsage(t, m, "额度跟踪 开", "不可用", "只读", "--no-plan-usage")
+	mustShowUsage(t, m, "[✓] 额度跟踪", "不可用", "只读", "--no-plan-usage")
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	press(t, m, key(tea.KeyEnter), key(tea.KeyUp), key(tea.KeyEnter))
 	for _, size := range [][2]int{{100, 24}, {44, 12}, {32, 9}} {
@@ -204,7 +209,7 @@ func TestUsageSettingsReadOnlyAndScroll(t *testing.T) {
 			require.That(t, ansi.StringWidth(row) == g.w, size, row)
 		}
 		s := ansi.Strip(strings.Join(rows, "\n"))
-		require.That(t, strings.Contains(strings.Join(strings.Fields(ansi.Strip(rows[g.optionY+g.rows-1])), " "), "▎ pi19 · 周额 开") && strings.Contains(s, "只读"), size, s)
+		require.That(t, strings.Contains(strings.Join(strings.Fields(ansi.Strip(rows[g.optionY+g.rows-1])), " "), "▎ [✓] pi19 · 周额") && strings.Contains(s, "只读"), size, s)
 		drain(t, m, m.popupClick(m.top(), g, g.optionLeft, g.optionY+g.rows-1))
 	}
 	noQueuedRequest(t, d)
@@ -221,7 +226,7 @@ func TestUsageSettingsInvalidationAndVisitOwnership(t *testing.T) {
 	})
 	typeText(t, m, "/setting quota")
 	press(t, m, key(tea.KeyEnter))
-	mustShowUsage(t, m, "额度跟踪 关")
+	mustShowUsage(t, m, "[ ] 额度跟踪")
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	write := m.update(key(tea.KeyEnter))
 	for range 2 {
@@ -230,7 +235,7 @@ func TestUsageSettingsInvalidationAndVisitOwnership(t *testing.T) {
 	drain(t, m, write)
 	expectUsageRequest(t, d, "usage.setEnabled", `{"enabled":true}`)
 	expectUsageRequest(t, d, "usage.settings", `{}`)
-	mustShowUsage(t, m, "额度跟踪 关")
+	mustShowUsage(t, m, "[ ] 额度跟踪")
 	old := event(m, proto.EventUsageSettingsChanged, struct{}{})
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	current := m.update(key(tea.KeyTab))
@@ -242,7 +247,7 @@ func TestUsageSettingsInvalidationAndVisitOwnership(t *testing.T) {
 	for range 2 {
 		expectUsageRequest(t, d, "usage.settings", `{}`)
 	}
-	mustShowUsage(t, m, "额度跟踪 关")
+	mustShowUsage(t, m, "[ ] 额度跟踪")
 	d.on(proto.MethodUsageSetEnabled, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeBusy, Message: "secret"}
 	})
@@ -288,9 +293,9 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"pi","provider":"anthropic","item":"claude","enabled":false}`)
 	rows, g := m.renderPopup(p, 100, 24)
 	require.That(t, g.rows == 5 && len(p.options) == 5, g, p.options)
-	for i, state := range []string{"On", "Off", "Off", "On"} {
+	for i, state := range []string{"[✓]", "[ ]", "[ ]", "[✓]"} {
 		row := ansi.Cut(ansi.Strip(rows[g.optionY+1+i]), g.optionLeft, g.optionRight)
-		require.That(t, slices.Equal(strings.Fields(strings.TrimPrefix(row, "▎")), []string{sources[i].Label, state}), row)
+		require.That(t, strings.TrimSpace(strings.TrimPrefix(row, "▎")) == state+" "+sources[i].Label, row)
 	}
 	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
 	mustContain(t, m, "All clients", "Track quota")
@@ -298,7 +303,7 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 		hit := m.lay.popup
 		m.wheel(tea.Mouse{X: m.lay.mainX + hit.x + hit.optionLeft, Y: hit.y + hit.optionY, Button: tea.MouseWheelDown})
 	}
-	mustContain(t, m, "▎ pi-fable", "Quota source", "fable / pi / anthropic")
+	mustContain(t, m, "▎ [ ] pi-fable", "Quota source", "fable / pi / anthropic")
 	write := m.update(key(tea.KeyEnter))
 	mustContain(t, m, "Syncing")
 	press(t, m, key(tea.KeyEnter), key('r'))
@@ -308,7 +313,8 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 	expectUsageRequest(t, d, "usage.setSource", `{"instanceId":"pi","provider":"anthropic","item":"fable","enabled":true}`)
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	o, _ := p.chosen()
-	require.That(t, o.label == "pi-fable" && o.detail == "On" && p.options[2].detail == "Off", p.options)
+	require.That(t, o.label == "pi-fable" && p.options[2].label == "pi-claude", p.options)
+	mustContain(t, m, "▎ [✓] pi-fable", "[ ] pi-claude")
 	noQueuedRequest(t, d)
 
 	// Reorder sources, rename the selected row and change its state.
@@ -323,7 +329,8 @@ func TestUsageSettingsSourceIdentity(t *testing.T) {
 	drain(t, m, event(m, proto.EventUsageSettingsChanged, struct{}{}))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	o, _ = p.chosen()
-	require.That(t, o.data == moved && o.label == "pi · renamed" && o.detail == "Off", o)
+	require.That(t, o.data == moved && o.label == "pi · renamed", o)
+	mustContain(t, m, "▎ [ ] pi · renamed")
 	drain(t, m, m.popupClick(p, stale, stale.optionLeft, stale.optionY+3))
 	noQueuedRequest(t, d)
 }
@@ -351,7 +358,7 @@ func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
 			require.That(t, ansi.StringWidth(row) == g.w, size, row)
 		}
 		last := ansi.Strip(rows[g.optionY+g.rows-1])
-		require.That(t, g.first+g.rows == 16 && strings.Contains(last, "▎ remote-14") && strings.Contains(last, "开"), size, g, last)
+		require.That(t, g.first+g.rows == 16 && strings.Contains(last, "▎ [✓] remote-14"), size, g, last)
 		require.That(t, strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "额度来源"), size, rows)
 	}
 	_, g := m.renderPopup(p, 32, 9)
@@ -361,6 +368,6 @@ func TestUsageSettingsSourceScrollingAndFailure(t *testing.T) {
 	mustNotContain(t, m, "secret")
 	press(t, m, key('r'))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
-	mustShowUsage(t, m, "box", "remote-0 开")
+	mustShowUsage(t, m, "box", "[✓] remote-0")
 	noQueuedRequest(t, d)
 }

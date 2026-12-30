@@ -82,7 +82,7 @@ func (m *Model) pluginWidgetOptions(v proto.PluginInfo) []option {
 			label += " · " + title
 		}
 		options = append(options, option{value: widgetKey(w), data: w, label: label,
-			detail: m.widgetSettingName(w), hint: title + " · " + line(w.ID)})
+			checked: new(m.widgetVisible(w)), hint: title + " · " + line(w.ID)})
 	}
 	return options
 }

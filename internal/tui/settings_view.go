@@ -179,13 +179,14 @@ func (m *Model) settingRows(p *popup, g popupGeom, width int, inline bool) []str
 		if o.current {
 			tail = paint(" ✓", t.Accent)
 		}
-		space := max(0, width-2-ansi.StringWidth(tail))
+		prefix := o.checkbox(t)
+		space := max(0, width-2-ansi.StringWidth(prefix)-ansi.StringWidth(tail))
 		label := o.label
-		if inline {
+		if inline && o.detail != "" {
 			value := ansi.Truncate(line(o.detail), max(space/2, space-ansi.StringWidth(label)-1), "…")
 			label = clip(label, space-ansi.StringWidth(value)-1) + " " + value
 		}
-		content := clip(label, space) + tail
+		content := prefix + clip(label, space) + tail
 		if g.active && g.first+i == p.selected {
 			rows[i] = render.ActiveSessionRow(content, width, t)
 		} else {

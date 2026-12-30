@@ -45,22 +45,17 @@ func (m *Model) toggleSettingWidget(p *popup, o option, w proto.PluginWidget) te
 	if err := m.togglePluginWidget(w); err != nil {
 		return m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
 	}
-	detail := m.widgetSettingName(w)
+	shown := m.widgetVisible(w)
 	if p.options[p.selected].value == o.value {
-		p.options[p.selected].detail = detail
+		p.options[p.selected].checked = new(shown)
 	}
-	return m.notice(o.label + " · " + detail)
-}
-
-func (m *Model) widgetSettingName(w proto.PluginWidget) string {
-	return render.Variant(m.widgetVisible(w), m.tr("Shown", "显示"), m.tr("Hidden", "隐藏"))
+	return m.notice(o.label + " · " + render.Variant(shown, m.tr("Shown", "显示"), m.tr("Hidden", "隐藏")))
 }
 
 func (m *Model) pluginDetail(p *popup, entry option, selected string) {
 	v := entry.data.(proto.PluginInfo)
 	p.title, p.selected, p.top = entry.label, 0, 0
-	state := render.Variant(v.Enabled, m.tr("On", "已启用"), m.tr("Off", "未启用"))
-	p.options = []option{{value: "enabled", label: m.tr("Plugin status", "插件开关"), detail: state, data: v, hint: entry.hint}}
+	p.options = []option{{value: "enabled", label: m.tr("Enable plugin", "启用插件"), checked: new(v.Enabled), data: v, hint: entry.hint}}
 	p.options = append(p.options, m.pluginWidgetOptions(v)...)
 	if v.Enabled && v.Available {
 		p.options = append(p.options, option{value: "reload", label: m.tr("Reload plugin", "重新加载插件"), detail: "↻", data: v,
@@ -128,13 +123,13 @@ func (m *Model) showPluginSettings(p *popup, d *daemonSettingsPage, catalog prot
 			name += " · " + id
 		}
 		description := line(v.Description)
-		state := render.Variant(v.Enabled, m.tr("On", "开"), m.tr("Off", "关"))
+		var state string
 		if v.LoadError != "" {
 			state = m.tr("Failed", "失败")
 		} else if v.SourceChanged || v.ConfigChanged {
 			state = m.tr("Changed", "待重载")
 		}
-		list.options = append(list.options, option{value: "lua/" + v.ID, data: v, label: name, detail: state,
+		list.options = append(list.options, option{value: "lua/" + v.ID, data: v, label: name, checked: new(v.Enabled), detail: state,
 			hint: cmp.Or(m.tr(description, line(v.DescriptionZh)), description, m.tr("No description", "暂无描述"))})
 	}
 	if len(list.options) == 0 {
