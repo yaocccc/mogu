@@ -797,13 +797,21 @@ func TestDelegateParallelCompletion(t *testing.T) {
 	}
 	e.settle(t)
 	e.await(t, "initial", "completed")
-	list := func(state string) {
+	list := func(state string) bool {
 		t.Helper()
 		q := proto.SessionsListParams{DelegatedBy: parent, Limit: 2}
 		seen := map[string]bool{}
 		for {
-			page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, q)
-			require.That(t, page.Total == count, page)
+			var page proto.SessionsListResult
+			err := e.w.wait(e.w.send(proto.MethodSessionsList, q), &page)
+			// A parent wake can advance the global list generation between
+			// pages. Discard the partial snapshot, never the dispatches.
+			if err != nil && q.Cursor != "" && err.Code == proto.CodeUnavailable && err.Reason == "list_changed" {
+				return false
+			}
+			require.That(t, err == nil, err)
+			require.That(t, page.Total == count && len(seen)+len(page.Sessions) <= count, page)
+			require.That(t, len(page.Sessions) > 0 && len(page.Sessions) <= q.Limit, page)
 			for _, child := range page.Sessions {
 				require.That(t, child.DelegatedBy == parent && child.LastDispatch == state && !seen[child.LogicalID], child)
 				seen[child.LogicalID] = true
@@ -815,8 +823,9 @@ func TestDelegateParallelCompletion(t *testing.T) {
 		for _, c := range children {
 			require.That(t, seen[c.op.LogicalID], c.op)
 		}
+		return true
 	}
-	list("")
+	waitFor(t, 3*time.Second, "pending child pages", func() bool { return list("") })
 	require.That(t, e.cxCount(t, "command-accepted") == 0)
 	// Release every approval without waiting for any terminal event. Each
 	// result must reach the model once, even if another wake is starting.
@@ -826,7 +835,7 @@ func TestDelegateParallelCompletion(t *testing.T) {
 	for _, c := range children {
 		e.await(t, c.op.OperationID, "completed")
 	}
-	list("completed")
+	waitFor(t, 3*time.Second, "completed child pages", func() bool { return list("completed") })
 	waitFor(t, 5*time.Second, "all subagent results", func() bool {
 		_, inputs := e.piCalls(t)
 		return strings.Count(strings.Join(inputs, "\n"), "fixture answer") == count
