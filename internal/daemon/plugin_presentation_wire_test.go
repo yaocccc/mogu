@@ -36,7 +36,10 @@ func TestPluginPresentationOverWire(t *testing.T) {
 	tab := open.Blocks[0].Tabs[0]
 	require.That(t, len(tab.Blocks) == 4 && tab.Blocks[0].Spans[0].Text == "Status" && tab.Blocks[0].Spans[0].Bold &&
 		tab.Blocks[1].Label == "Load" && tab.Blocks[1].Tone == "muted" && tab.Blocks[1].Percent != nil && *tab.Blocks[1].Percent == 50 && tab.Blocks[1].ResetAt == 12345 &&
-		tab.Blocks[2].Kind == "text" && tab.Blocks[2].Text == "Launch" && tab.Blocks[2].Tone == "accent", tab)
+		tab.Blocks[2].Kind == "text" && tab.Blocks[2].Tone == "accent", tab)
+	// Styled literals travel as spans, not two competing copies of the text.
+	require.That(t, tab.Blocks[2].Text == "" && slices.Equal(tab.Blocks[2].Spans,
+		[]view.PluginSpan{{Text: "Launch", Tone: "accent"}}), tab.Blocks[2])
 	rows := tab.Blocks[3].Rows
 	require.That(t, len(rows) == 2 && rows[0].Checked != nil && !*rows[0].Checked && rows[0].Key == "1" &&
 		rows[0].Spans[0].Text == "Task" && rows[0].Spans[0].Underline && rows[0].Action == nil &&

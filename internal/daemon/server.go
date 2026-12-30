@@ -132,7 +132,7 @@ type Server struct {
 	quotaEnabled, quotaAvailable bool                 // under reloadMu
 	quotaOff                     map[usageSource]bool // nil when inactive; guarded by usage.mu
 	quotaChanged                 chan struct{}
-	quotaFooter                  *view.QuotaFooter    // immutable snapshots, guarded by usage.mu
+	quotaFooter                  *view.QuotaFooter // immutable snapshots, guarded by usage.mu
 }
 
 func New(cfg Config) (*Server, error) {
