@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium, devices } from 'playwright-core'
 import { secureSocket } from '../src/protocol/secure.mjs'
+import { PROTOCOL_VERSION } from '../src/protocol/types.generated.ts'
 import { control, env, pairDevice, serve } from './helpers.mjs'
 
 test('remembered Web pairing reconnects on mobile HTTP without a secure context', { timeout: 30000 }, async t => {
@@ -94,7 +95,7 @@ test('encrypted RPC spans records; revocation closes live and new connections', 
       if (replies.length === 2) resolve(replies)
     }
   })
-  assert.deepEqual(reply, [[1, 16], [2, 16]])
+  assert.deepEqual(reply, [[1, PROTOCOL_VERSION], [2, PROTOCOL_VERSION]])
   const closed = new Promise(resolve => { socket.onclose = resolve })
   await control('/pairing/revoke', { id: deviceId })
   await closed

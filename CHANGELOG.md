@@ -242,7 +242,7 @@
 - **会话界面。** 点击会话标题打开菜单，右上角显示上下文用量，电脑端另显示 Git 变更。输入框向上展开，显示完整模型名和思考档位，可在「设置 → 外观」选择回车发送或换行。运行统计在计划下方独立显示。Web 和 TUI 统一使用可展开的简洁计划标题。
 - **上下文与插件面板。** 点击上下文用量即可查看当前会话。安装并启用可选的 Context 插件和 Pi 扩展后，可在只读面板中查看用量、工具、技能和消息，支持本地搜索。没有快照时，Web 仍显示 token 用量。
 - **Web 预览。** 点击助手回复中指向会话工作目录内图片或 HTML 文件的链接，即可原地预览。加载时骨架屏保持弹窗大小稳定，HTML 不能运行脚本或加载外部资源。
-- **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](examples/plugins/todo.lua)在 Web 侧栏淡化已完成任务，在首页为其添加删除线，`quota.lua` 示例在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
+- **插件。** TUI 和 Web 的插件面板和卡片支持文字样式。[Todo 示例](https://github.com/yaocccc/mogu/blob/v0.1.3/examples/plugins/todo.lua)在 Web 侧栏淡化已完成任务，在首页为其添加删除线，`quota.lua` 示例在首页和侧栏底栏分别显示额度详情。已安装的示例脚本需手动更新。
 - **插件指南。** 新状态目录中的 `AGENTS.md` 改为简明参考，附完整插件指南链接。已有文件不会被覆盖。
 
 ### v0.1.3 (English)
@@ -253,7 +253,7 @@
 - **Conversations.** The session title opens the menu. The header shows context usage and, on desktop, Git changes. The composer expands upward, shows the full model and thinking level, and offers an Enter key preference in Settings → Appearance. Run statistics sit below the plan. Web and TUI use a compact, expandable plan heading.
 - **Context and plugin panels.** Click context usage to inspect the session. With the optional Context plugin and Pi extension, inspect usage, tools, skills and messages in a searchable, read-only panel. Without a snapshot, Web still shows token counts.
 - **Web previews.** Click an image or HTML file in an assistant reply to preview it in place. Files must be inside the session’s working directory. The dialog holds its size while loading, and HTML cannot run scripts or fetch external resources.
-- **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](examples/plugins/todo.lua) dims completed tasks in the Web sidebar and strikes them through on the Dashboard, and the `quota.lua` example shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
+- **Plugins.** The TUI and Web render styled text in plugin panels and cards. The [Todo example](https://github.com/yaocccc/mogu/blob/v0.1.3/examples/plugins/todo.lua) dims completed tasks in the Web sidebar and strikes them through on the Dashboard, and the `quota.lua` example shows separate details on the Dashboard and in the sidebar footer. Update installed scripts manually to use these changes.
 - **Plugin guide.** New state directories include a short `AGENTS.md` with links to the full plugin guide. Existing files are left untouched.
 
 ## v0.1.2 (2026-12-16)
@@ -263,7 +263,7 @@
 **升级前**，请在旧插件仍运行时，先另存仅保存在内存中的任务和笔记，并[一起备份 Mogu 状态和原生历史](docs/configuration.md#停写备份与恢复)。建议同步更新 mogud、TUI 和 Web。Mogu 不会自动替换已安装的 Lua 脚本或迁移插件数据。详见[插件迁移说明](docs/plugins.md#共享待办-todo)。
 
 - **插件管理。** 在 `/setting plugins` 中核对运行版本和文件版本，查看源码与配置变化，单独重载已启用的插件。替换失败时旧版继续运行。`mogud doctor` 支持离线检查，不执行插件代码。
-- **Todo。** [示例插件](examples/plugins/todo.lua)在同一台 daemon 的会话间共享持久化清单。用 `/todo` 添加任务，点击任务即可原地勾选或恢复，点击行尾叉号删除单项。`/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
+- **Todo。** [示例插件](https://github.com/yaocccc/mogu/blob/v0.1.2/examples/plugins/todo.lua)在同一台 daemon 的会话间共享持久化清单。用 `/todo` 添加任务，点击任务即可原地勾选或恢复，点击行尾叉号删除单项。`/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
 - **首页和侧栏。** 首页的插件组件可独立排序和隐藏。每个客户端可分别设置 Todo 在首页和侧栏的显隐，首页卡片显示已完成数和总数。Plan 和 Quota 示例的 ID 分别由 `planTodos`、`planUsage` 改为 `plan`、`quota`。
 - **多机关注。** TUI 支持[启动时关注指定主机](docs/configuration.md#启动时关注)。主机列表显示运行中和待答数量。从「活跃」中打开标有 `?` 的会话即可答复，当前工作区保持不变。
 - **Codex。** 两端都支持逐文件展示 `fileChange` 的变更、移动路径和执行结果，可查看完整差异或已拒绝的补丁。未知历史条目逐条保留，显示所在位置和可安全展示的类型名。
@@ -278,7 +278,7 @@
 **Before upgrading**, save any tasks or notes kept only in memory while your old plugins are still running. Back up [Mogu state and native histories](docs/configuration.md#backup-and-restore). Upgrade mogud, the TUI and Web together. Mogu leaves installed Lua scripts and their data in place. See the [plugin migration guide](docs/plugins.md#shared-todo-list).
 
 - **Plugins.** In `/setting plugins`, compare the loaded and on-disk versions, see source and configuration changes, and reload a single enabled plugin. A failed replacement keeps the previous version running. `mogud doctor` checks enabled plugins offline without executing them.
-- **Todo.** The [Todo example](examples/plugins/todo.lua) shares a persistent list across sessions on one daemon. Use `/todo` to add a task. Click to check or reopen it in place, use the trailing cross to delete one item, or run `/todo_clear done` to clear completed tasks. `/todo_clear` clears the entire list.
+- **Todo.** The [Todo example](https://github.com/yaocccc/mogu/blob/v0.1.2/examples/plugins/todo.lua) shares a persistent list across sessions on one daemon. Use `/todo` to add a task. Click to check or reopen it in place, use the trailing cross to delete one item, or run `/todo_clear done` to clear completed tasks. `/todo_clear` clears the entire list.
 - **Dashboard and sidebar.** Move or hide each Dashboard widget independently. Choose where Todo appears on each client. Its Dashboard card shows completed and total counts. The Plan and Quota examples use the IDs `plan` and `quota` in place of `planTodos` and `planUsage`.
 - **Multiple hosts.** The TUI can [follow selected daemons at startup](docs/configuration.md#follow-on-startup). The daemon menu shows running and waiting counts. Open a conversation marked `?` in Active to answer a request without switching workspaces.
 - **Codex.** Both clients show per-file changes, moves and outcomes for `fileChange`. Inspect the full diff or review a declined patch. Unknown history items remain visible with their position and a safe type name when available.
