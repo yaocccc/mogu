@@ -20,7 +20,7 @@ describe('unified backend visual identity (web)', () => {
           'codex-home': { name: 'Codex Home', short: 'C2', logo: 'hex-knot' },
           agy: { name: 'Antigravity CLI', short: '△', logo: 'rising-arch' },
         },
-        pluginFooter: {
+        quotaFooter: {
           title: 'QUOTA',
           meters: [
             { label: 'codex-work · Codex 7d', short: 'C1', logo: 'hex-knot', percent: 0, tone: 'danger', resetAt: Date.now() + 3600_000 },
@@ -112,22 +112,22 @@ describe('unified backend visual identity (web)', () => {
     expect(recentRows[2].find('[data-testid="brand-icon"]').exists()).toBe(false)
 
     // Quota footer renders neutral 16px SVG brand marks above 12px percentages using built-in quota tones (0% danger, <15% warning, >=15% ok).
-    const meters = w.findAll('[data-testid="plugin-meter"]')
+    const meters = w.findAll('[data-testid="quota-meter"]')
     expect(meters).toHaveLength(3)
     expect(meters.map(m => m.attributes('data-style'))).toEqual(['gauge', 'gauge', 'gauge'])
-    expect(meters.map(m => m.find('[data-testid="plugin-meter-logo"]').attributes('data-logo'))).toEqual(['hex-knot', 'four-spark', 'starburst'])
+    expect(meters.map(m => m.find('[data-testid="quota-meter-logo"]').attributes('data-logo'))).toEqual(['hex-knot', 'four-spark', 'starburst'])
     expect(meters.every(m => {
-      const classes = m.find('[data-testid="plugin-meter-logo"]').classes()
+      const classes = m.find('[data-testid="quota-meter-logo"]').classes()
       return classes.includes('text-muted') && !classes.includes('text-danger') && !classes.includes('text-warning')
     })).toBe(true)
     expect(meters.map(m => m.attributes('data-tone'))).toEqual(['danger', 'ok', 'ok'])
-    expect(meters.map(m => m.find('[data-testid="plugin-meter-value"]').text())).toEqual(['0%', '94%', '18%'])
-    expect(meters[0].find('[data-testid="plugin-meter-value"]').classes()).toContain('text-danger')
-    expect(meters[2].find('[data-testid="plugin-meter-value"]').classes()).toContain('text-muted')
+    expect(meters.map(m => m.find('[data-testid="quota-meter-value"]').text())).toEqual(['0%', '94%', '18%'])
+    expect(meters[0].find('[data-testid="quota-meter-value"]').classes()).toContain('text-danger')
+    expect(meters[2].find('[data-testid="quota-meter-value"]').classes()).toContain('text-muted')
 
     // Hover/click popover opens with neutral SVG brand marks, parsed model name + cycle + backend tag, 4px bars, percentages, and reset text.
-    await w.find('[data-testid="plugin-footer"] button').trigger('click')
-    const detail = document.body.querySelector('[data-testid="plugin-footer-detail"]')!
+    await w.find('[data-testid="quota-footer"] button').trigger('click')
+    const detail = document.body.querySelector('[data-testid="quota-footer-detail"]')!
     expect(detail).toBeTruthy()
     expect(detail.querySelector('h3')!.textContent).toMatch(/Remaining quota|剩余额度/)
     expect(detail.textContent).toContain('Codex')
@@ -208,11 +208,11 @@ describe('unified backend visual identity (web)', () => {
     w.unmount()
   })
 
-  it('ignores untrusted logo refs safely in footer gauges and preserves minimal mode', async () => {
+  it('ignores untrusted logo refs safely in footer gauges', async () => {
     vi.useFakeTimers()
     await bootTestPage({
-      pluginFooter: {
-        title: 'METRICS',
+      quotaFooter: {
+        title: 'QUOTA',
         meters: [
           { label: 'Valid Logo', short: 'X1', logo: 'hex-knot', percent: 80 },
           { label: 'Missing Logo Explicit Short', short: 'CI', percent: 50 },
@@ -223,24 +223,17 @@ describe('unified backend visual identity (web)', () => {
       },
     } as Record<string, unknown>)
 
-    const { daemon } = await import('@/stores/daemon')
-    const w = mount((await import('./PluginFooter.vue')).default, { attachTo: document.body })
-    const meters = w.findAll('[data-testid="plugin-meter"]')
+    const w = mount((await import('./QuotaFooter.vue')).default, { attachTo: document.body })
+    const meters = w.findAll('[data-testid="quota-meter"]')
     expect(meters).toHaveLength(5)
     expect(w.html()).not.toContain('onload')
-    expect(meters[0].find('[data-testid="plugin-meter-logo"]').attributes('data-logo')).toBe('hex-knot')
+    expect(meters[0].find('[data-testid="quota-meter-logo"]').attributes('data-logo')).toBe('hex-knot')
     for (let i = 1; i < meters.length; i++) {
-      expect(meters[i].find('[data-testid="plugin-meter-logo"]').exists()).toBe(false)
+      expect(meters[i].find('[data-testid="quota-meter-logo"]').exists()).toBe(false)
     }
-    expect(meters.map(m => m.find('[data-testid="plugin-meter-value"]').text())).toEqual([
+    expect(meters.map(m => m.find('[data-testid="quota-meter-value"]').text())).toEqual([
       '80%', '50%', '70%', '40%', '90%',
     ])
-
-    // Minimal mode remains unchanged.
-    daemon.info!.pluginFooter!.variant = 'minimal'
-    await vi.advanceTimersByTimeAsync(10)
-    expect(w.find('[data-testid="plugin-meter"]').text()).toBe('80%')
-    expect(w.find('[data-testid="plugin-meter-more"]').text()).toBe('+4')
 
     w.unmount()
   })

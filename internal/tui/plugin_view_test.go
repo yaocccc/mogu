@@ -14,7 +14,6 @@ import (
 
 func viewInfo() proto.DaemonInfo {
 	return proto.DaemonInfo{
-		PluginWidgets:  []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}},
 		PluginCommands: []string{"other.stats"},
 	}
 }
@@ -25,7 +24,7 @@ func viewRequest(t *testing.T, d *fakeDaemon, method string, params any) proto.F
 	t.Helper()
 	f := req(t, d)
 	require.That(t, f.Method == method, f.Method)
-	if method == proto.MethodPluginsRun || method == proto.MethodPluginsAct {
+	if method == proto.MethodPluginsRun {
 		fields, err := decode[map[string]json.RawMessage](f.Params)
 		require.NoError(t, err)
 		_, sent := fields["blocks"]
@@ -134,57 +133,24 @@ func TestPluginViewTypedSession(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestPluginViewSidebarReturn(t *testing.T) {
-	for _, container := range []string{"modal", "inspector"} {
-		t.Run(container, func(t *testing.T) {
-			m, d := modelFixture(t)
-			info := viewInfo()
-			info.PluginSidebar = []view.PluginCard{actionCard("side", 1)}
-			m.setInfo(info)
-			m.update(tea.WindowSizeMsg{Width: 42, Height: 24})
-			m.sideFocus = true
-			d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply(container), nil })
-			b := drawnAction(t, m, "side1")
-			drain(t, m, pressAt(m, b.X+1, b.Y))
-			viewRequest(t, d, proto.MethodPluginsAct, nil)
-			mustContain(t, m, "Native report", "Budget: 42")
-			press(t, m, key(tea.KeyEscape))
-			mustContain(t, m, "[Done]")
-			require.That(t, m.sideFocus && m.lay.fullSide)
-			noQueuedRequest(t, d)
-		})
+func TestPluginFoldCheckedReadOnly(t *testing.T) {
+	m, d := modelFixture(t)
+	row := view.DisplayRow{
+		Checked: new(false), Collapsed: true, Spans: []view.PluginSpan{{Text: "Read only"}},
+		Blocks: []view.DisplayBlock{{Kind: "text", Text: "Nested body"}},
 	}
-}
-
-func TestPluginViewActionLifetime(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setInfo(viewInfo())
-	m.info.PluginSidebar = []view.PluginCard{actionCard("d", 2)}
-	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply("inspector"), nil })
-	run := func(id string) tea.Cmd {
-		b := drawnAction(t, m, id)
-		return m.click(tea.Mouse{Button: tea.MouseLeft, X: b.X + 1, Y: b.Y})
-	}
-	late := run("d1")
-	next := run("d2")
-	drain(t, m, late)
-	viewRequest(t, d, proto.MethodPluginsAct, nil)
-	require.That(t, !m.inspectorOpen())
-	drain(t, m, next)
-	viewRequest(t, d, proto.MethodPluginsAct, nil)
-	mustContain(t, m, "Native report")
-	press(t, m, key(tea.KeyEscape))
-	origin := m.cur
-	late = run("d1")
-	m.activate(m.addTab("/new"))
-	m.activate(origin)
-	drain(t, m, late)
-	viewRequest(t, d, proto.MethodPluginsAct, nil)
-	require.That(t, !m.inspectorOpen())
+	m.openPluginView(&view.PluginView{Container: "modal", Title: "Jobs",
+		Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{row}}}})
+	mustContain(t, m, "☐", "Read only")
+	mustNotContain(t, m, "Nested body")
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "☐", "Nested body")
+	press(t, m, key(tea.KeyEnter))
+	mustNotContain(t, m, "Nested body")
 	noQueuedRequest(t, d)
 }
 
-func TestPluginViewCommandAndAction(t *testing.T) {
+func TestPluginViewCommand(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setInfo(viewInfo())
 	m.setLanguage("en")
@@ -211,19 +177,5 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	mustContain(t, m, "abc")
 	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape), key(tea.KeyEscape))
 	require.That(t, !m.inspectorOpen() && m.cur.editor.Value() == "")
-	checkGeometry(t, m, 168, 32)
-	drain(t, m, m.newDraft())
-	m.info.PluginSidebar = []view.PluginCard{actionCard("d", 2)}
-	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply("modal"), nil })
-	b := drawnAction(t, m, "d1")
-	m.cur.editor.SetValue("keep")
-	drain(t, m, m.click(tea.Mouse{Button: tea.MouseLeft, X: b.X + 1, Y: b.Y}))
-	var a proto.PluginActParams
-	viewRequest(t, d, proto.MethodPluginsAct, &a)
-	require.That(t, a.ActionID == "d1" && m.top() != nil)
-	mustContain(t, m, "Native report", "Budget: 42")
-	press(t, m, key(tea.KeyEscape))
-	typeText(t, m, "!")
-	require.That(t, m.cur.editor.Value() == "keep!")
 	noQueuedRequest(t, d)
 }

@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
-import { afterLayout, browserFixture, closeSettings, env, holdRow, poll, send, sendSettled, shot, startDraft, waitBeforeDeadline, waitForPalette } from './helpers.mjs'
+import { afterLayout, browserFixture, closeSettings, env, holdRow, poll, send, sendSettled, shot, sidebarAction, startDraft, waitBeforeDeadline, waitForPalette } from './helpers.mjs'
 
 const sandbox = process.env.MOGU_E2E ?? ''
 const projDir = join(sandbox, 'proj')
@@ -214,8 +214,7 @@ async function ensureProjects(page, select) {
 }
 
 test('projects, Idle threads and the working sweep', async t => {
-  // A legacy placement preference must not add a sidebar panel.
-  const { context, page, errors } = await site.open(undefined, { prefs: { todosPosition: 'sidebar' } })
+  const { context, page, errors } = await site.open()
   t.after(() => context.close())
   await ensureProjects(page)
 
@@ -228,7 +227,6 @@ test('projects, Idle threads and the working sweep', async t => {
   // A conversation and a fork (threaded RECENTS row).
   const viewedFile = await newSavedSession(page, 'hi sidebar')
   await checkNarrowTitle(page.locator(viewed), 'proj')
-  assert.equal(await page.getByTestId('sidebar').getByTestId('todo').count(), 0)
 
   // The viewed session appears once in Idle and keeps its highlight.
   const sidebar = page.getByTestId('sidebar')
@@ -671,7 +669,7 @@ test('dark theme and the phone drawer', async () => {
   await context.close()
 })
 
-// daemon.info.pluginFooter from quotaDisplay: weekly windows render as compact
+// daemon.info.quotaFooter from quotaDisplay: weekly windows render as compact
 // icon-above-percentage readouts, balances only appear in details.
 const quotaFooter = () => ({
   title: 'QUOTA',
@@ -686,26 +684,13 @@ const quotaFooter = () => ({
   ],
 })
 
-function todoCard() {
-  const rows = ['Check layout', 'Test keyboard focus', 'Compare screenshots'].map((text, i) => ({
-    key: 'task' + i, spans: [{ text }], checked: i === 0,
-    action: { id: 'toggle' + i, label: i === 0 ? 'Mark incomplete' : 'Mark complete' },
-    actions: [{ id: 'remove' + i, icon: 'delete', label: 'Delete task' }],
-  }))
-  return {
-    id: 'todo.tasks', title: 'TODO',
-    text: rows.map(r => (r.checked ? '✓ ' : '☐ ') + r.spans[0].text).concat('Progress: 33.33%').join('\n'),
-    blocks: [{ kind: 'list', key: 'tasks', rows }, { kind: 'meter', label: 'Progress', percent: 100 / 3 }],
-  }
-}
-
-async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFooter(), modules = false, beforeInfo, locale } = {}) {
+async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFooter(), beforeInfo, locale } = {}) {
   const errors = []
   const routeRPC = () => {
     let infoId = -1
     return {
       request(f) {
-        if (['usage.plans', 'usage.unsubscribe', 'usage.setEnabled', 'usage.setSource', 'plugins.act'].includes(f.method)) {
+        if (['usage.plans', 'usage.unsubscribe', 'usage.setEnabled', 'usage.setSource'].includes(f.method)) {
           errors.push('unexpected RPC in read-only sidebar: ' + f.method)
         }
         if (f.method === 'daemon.info') {
@@ -717,13 +702,7 @@ async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFoo
         if (f.id === infoId && f.result) {
           // Measure available label space independently of short hostnames on the test runner.
           f.result.hostname = 'build-server'
-          f.result.pluginSidebar = [todoCard()]
-          f.result.pluginWidgets = [{ id: 'todo.tasks', kind: 'sidebar', title: 'Todo' }]
-          if (quota) f.result.pluginFooter = quota
-          if (modules) {
-            f.result.pluginWidgets.push({ id: 'notes.build', kind: 'sidebar', title: 'Build' })
-            f.result.pluginSidebar.push({ id: 'notes.build', title: 'Build', text: 'Ready', blocks: [{ kind: 'text', text: 'Ready' }] })
-          }
+          if (quota) f.result.quotaFooter = quota
           return f
         }
       },
@@ -733,7 +712,7 @@ async function usagePage(viewport, colorScheme, { sidebarWidth, quota = quotaFoo
 }
 
 async function checkProjectAlignment(page) {
-  await page.getByTestId('plugin-todo.tasks-label').waitFor({ timeout: 5000 })
+  await page.getByTestId('recent-label').waitFor({ timeout: 5000 })
   // Compare the controls and footer in the same frame at each desktop and drawer width.
   const layout = await page.getByTestId('sidebar').evaluate(side => {
     const one = (id, suffix = '') => {
@@ -762,7 +741,6 @@ async function checkProjectAlignment(page) {
         dot: box('daemon-dot').left - label.x,
         plus: box('new-session', ' svg').x - label.x,
         gear: box('open-settings', ' svg').x - label.x,
-        tasks: box('plugin-todo.tasks-label').x - label.x,
         footer: rect(footer).left - box('recent-heading').left,
       },
     }
@@ -773,54 +751,14 @@ async function checkProjectAlignment(page) {
   for (const [key, delta] of Object.entries(layout.offsets)) assert.ok(Math.abs(delta) <= 1, key + ' offset: ' + delta)
 }
 
-test('Settings → Sidebar moves modules and the divider, keeping the layout on reload', async t => {
+test('sidebar keeps the default order and restores folded sections across reloads', async t => {
   let gate
   const { context, page, errors } = await usagePage({ width: 1280, height: 800 }, 'light', {
-    sidebarWidth: 220, modules: true, beforeInfo: () => gate?.promise,
+    sidebarWidth: 220, beforeInfo: () => gate?.promise,
   })
   t.after(() => context.close())
   const list = page.getByTestId('sidebar-list')
-  const panel = page.getByTestId('sidebar-order-panel')
-  const row = id => panel.locator(`[data-sidebar-order="${id}"]`)
-  const todo = 'sidebar:todo.tasks', build = 'sidebar:notes.build'
-  const order = () => panel.getByRole('slider').evaluateAll(rows => rows.map(r => r.dataset.sidebarOrder))
-  const layout = async () => {
-    const [above, below, space] = await list.evaluate(el => {
-      const bounds = el.getBoundingClientRect()
-      const gap = el.querySelector('[data-testid="sidebar-spacer"]')
-      const start = gap.previousElementSibling?.getBoundingClientRect().bottom ?? bounds.top
-      const end = gap.nextElementSibling?.getBoundingClientRect().top ?? bounds.bottom
-      return [start - bounds.top, bounds.bottom - end, end - start]
-    })
-    assert.ok(space > 4, 'the divider leaves space between the surrounding sections')
-    return [above, below]
-  }
   await page.getByTestId('session-entry').first().click()
-  await page.getByTestId('active-heading').hover()
-  assert.equal(await list.getByTestId('sidebar-order').count(), 0)
-  await page.getByTestId('open-settings').click()
-  await page.getByTestId('settings-tab-sidebar').click()
-  assert.deepEqual(await order(), ['active', 'recent', 'divider', todo, build])
-  await shot(page, 'settings-sidebar-order')
-  const start = await row('active').boundingBox()
-  await page.mouse.move(start.x + 32, start.y + 22)
-  await page.mouse.down()
-  await page.mouse.move(start.x + 32, start.y + 110, { steps: 8 })
-  await page.keyboard.press('Escape')
-  await page.mouse.up()
-  assert.deepEqual(await order(), ['active', 'recent', 'divider', todo, build], 'Esc cancels only the drag')
-  await row('divider').dragTo(row('active'))
-  assert.equal((await layout())[0], 0, 'all sections sit at the bottom')
-  await row('divider').dragTo(row(build))
-  assert.equal((await layout())[1], 0, 'all sections sit at the top')
-  await row(build).dragTo(row('active'))
-  await row('divider').dragTo(row('recent'))
-  assert.deepEqual(await order(), [build, 'active', 'divider', 'recent', todo])
-  await row('recent').focus()
-  await page.keyboard.press('ArrowUp')
-  assert.deepEqual(await order(), [build, 'active', 'recent', 'divider', todo])
-  await closeSettings(page)
-  await page.getByTestId('plugin-todo.tasks-fold').click()
   await page.getByTestId('active-fold').click()
   const skeleton = page.getByTestId('app-skeleton')
   const placeholders = () => skeleton.locator('[data-sidebar-skeleton]').evaluateAll(elements => elements.map(el =>
@@ -828,46 +766,39 @@ test('Settings → Sidebar moves modules and the divider, keeping the layout on 
   gate = Promise.withResolvers()
   await page.reload()
   await skeleton.waitFor({ timeout: 5000 })
-  assert.deepEqual(await placeholders(), [[build, 1], ['active', 0], ['recent', 6], ['divider', 0], [todo, 0]])
+  assert.deepEqual(await placeholders(), [['active', 0], ['recent', 6]])
   await shot(page, 'sidebar-cached-layout')
   gate.resolve()
   await page.getByTestId('active-heading').waitFor({ timeout: 10000 })
   assert.equal(await page.getByTestId('active-fold').getAttribute('aria-expanded'), 'false')
-  await list.getByTestId('plugin-sidebar-title').waitFor()
-  assert.equal(await page.getByTestId('plugin-todo.tasks-fold').getAttribute('aria-expanded'), 'false')
-  const positions = await list.evaluate(el => [...el.querySelectorAll('h2, [data-testid="sidebar-spacer"]')].map(n =>
-    n.querySelector('[data-testid$="-label"]')?.textContent || n.innerText || 'gap'))
-  assert.deepEqual(positions, ['BUILD', 'In progress', 'Idle', 'gap', 'TODO'])
+  assert.deepEqual(await list.locator('h2').evaluateAll(nodes => nodes.map(n => n.dataset.testid)), ['active-heading', 'recent-heading'])
   // Separate sections with whitespace rather than horizontal rules.
   const parts = () => list.evaluate(el => [...el.children].filter(n => n.classList.contains('mg-sidebar-part'))
     .map(n => [getComputedStyle(n).borderTopWidth, getComputedStyle(n).marginTop]))
-  assert.deepEqual(await parts(), [['0px', '0px'], ['0px', '12px'], ['0px', '12px'], ['0px', '12px']])
-  assert.ok((await layout()).every(space => space > 0))
+  assert.deepEqual(await parts(), [['0px', '0px'], ['0px', '12px']])
   await page.getByTestId('recent-fold').click()
-  await page.evaluate(() => localStorage.setItem('mogu.web.v1:pref:hiddenPluginSidebar', JSON.stringify(['notes.build'])))
   gate = Promise.withResolvers()
   await page.reload()
   await skeleton.waitFor({ timeout: 5000 })
-  assert.deepEqual(await placeholders(), [['active', 0], ['recent', 0], ['divider', 0], [todo, 0]])
+  assert.deepEqual(await placeholders(), [['active', 0], ['recent', 0]])
   gate.resolve()
-  await list.getByTestId('plugin-todo.tasks-heading').waitFor()
-  assert.equal(await list.getByTestId('plugin-sidebar-title').count(), 0)
+  await page.getByTestId('recent-heading').waitFor({ timeout: 10000 })
   assert.equal(await list.getByTestId('recent-fold').getAttribute('aria-expanded'), 'false')
-  assert.deepEqual(await parts(), [['0px', '0px'], ['0px', '12px'], ['0px', '12px']], 'a hidden part leaves no gap')
+  assert.deepEqual(await parts(), [['0px', '0px'], ['0px', '12px']])
   assert.deepEqual(errors, [])
 })
 
 async function checkSidebarWidth(page, width, scheme) {
   await page.getByTestId('sidebar').waitFor()
-  await page.getByTestId('plugin-footer').waitFor({ timeout: 10000 })
+  await page.getByTestId('quota-footer').waitFor({ timeout: 10000 })
   await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
   await page.waitForFunction((w) => Math.abs(document.querySelector('[data-testid="sidebar"]').getBoundingClientRect().width - w) <= 1.5, width, { timeout: 5000 })
   await noOverflow(page, width + 'px')
   await checkProjectAlignment(page)
   const nameWidth = await page.getByTestId('daemon-name').evaluate(el => el.getBoundingClientRect().width)
   assert.ok(nameWidth >= 16, width + 'px: daemon name squeezed to ' + nameWidth)
-  assert.equal(await page.getByTestId('plugin-meter-more').count(), 0)
-  assert.equal(await page.getByTestId('plugin-meter').count(), 3)
+  assert.equal(await page.getByTestId('quota-meter-more').count(), 0)
+  assert.equal(await page.getByTestId('quota-meter').count(), 3)
   const picker = page.getByTestId('project-button')
   assert.ok(await selectedProject(page), 'grouping menu identifies the selected project')
   assert.equal((await picker.innerText()).trim(), '', 'no persistent project name or path')
@@ -885,28 +816,186 @@ test('sidebar widths: narrow and wide stay aligned', async () => {
   }
 })
 
-test('without a daemon quota snapshot sidebar cards do not trigger a plan subscription', async () => {
+test('without a daemon quota snapshot the sidebar does not trigger a plan subscription', async () => {
   const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { quota: null })
   await page.getByTestId('sidebar-footer').waitFor()
   await page.getByTestId('history-row').first().waitFor({ timeout: 10000 })
-  await page.getByRole('checkbox', { name: /Check layout/, checked: true }).waitFor()
   await page.waitForTimeout(500)
-  assert.equal(await page.getByTestId('plugin-footer').count(), 0)
+  assert.equal(await page.getByTestId('quota-footer').count(), 0)
   assert.deepEqual(errors, [])
   await context.close()
+})
+
+test('disabled built-in quota is read-only in both locales and syncs across desktop and phone', { timeout: 45000 }, async t => {
+  for (const locale of ['en-US', 'zh-CN']) {
+    const { page, context, errors } = await site.open(undefined, { locale })
+    t.after(() => context.close())
+    page.setDefaultTimeout(8000)
+    await sidebarAction(page, 'open-settings')
+    const tab = page.getByTestId('settings-tab-usage')
+    assert.equal(await tab.innerText(), locale === 'zh-CN' ? '套餐额度' : 'Plan quota')
+    await tab.click()
+    await page.locator('[data-usage-unavailable]').filter({ hasText: '--no-plan-usage' }).waitFor()
+    assert.ok(await page.locator('[data-usage-toggle]').isDisabled())
+    await closeSettings(page)
+    assert.equal(await page.getByTestId('quota-footer').count(), 0)
+    assert.deepEqual(errors, [])
+  }
+
+  // Only public RPC frames are replaced. No account, provider or usage
+  // subscription is needed in the --no-plan-usage sandbox.
+  const settings = { available: true, enabled: false, sources: [] }
+  const writes = []
+  const unexpected = []
+  const week = { instanceId: 'pi', provider: 'codex', item: 'week', label: 'Codex weekly', enabled: true }
+  const hours = { ...week, item: '5h', label: 'Codex 5h' }
+  function display() {
+    if (!settings.enabled || !settings.sources.length) return
+    return {
+      title: 'QUOTA',
+      meters: [{ label: week.label, short: 'Cx', percent: 62 }],
+      details: hours.enabled ? [{ label: hours.label, value: '38%' }] : [],
+    }
+  }
+
+  async function client(mobile) {
+    const { page, context, errors } = await site.open(mobile ? { width: 320, height: 640 } : undefined, {
+      hasTouch: mobile, isMobile: mobile, locale: mobile ? 'zh-CN' : 'en-US',
+      routeRPC() {
+        let info
+        return {
+          request(f) {
+            if (f.method === 'daemon.info') info = f.id
+            if (!f.method.startsWith('usage.')) return
+            if (f.method === 'usage.setEnabled') {
+              writes.push([f.method, f.params])
+              settings.enabled = f.params.enabled
+            } else if (f.method === 'usage.setSource') {
+              writes.push([f.method, f.params])
+              hours.enabled = f.params.enabled
+            } else if (f.method !== 'usage.settings') unexpected.push(f.method)
+            return { id: f.id, result: settings }
+          },
+          response(f) {
+            if (f.id === info && f.result) {
+              f.result.quotaFooter = display()
+              return f
+            }
+          },
+        }
+      },
+    })
+    t.after(() => context.close())
+    page.setDefaultTimeout(8000)
+    await page.addInitScript(() => { window.__onRPCSocket = push => { window.pushRPC = push } })
+    await page.reload()
+    await page.getByTestId('draft-project').waitFor()
+    async function publish() {
+      const footer = display()
+      await page.evaluate(frames => frames.forEach(window.pushRPC), [
+        { event: 'usage.settingsChanged', data: {} },
+        { event: 'usage.footerChanged', data: footer ? { footer } : {} },
+      ])
+    }
+    await sidebarAction(page, 'open-settings')
+    await page.getByTestId('settings-tab-usage').click()
+    await page.locator('[data-usage-toggle]:not(:checked)').waitFor()
+    return { page, publish, errors }
+  }
+
+  const desktop = await client(false)
+  const phone = await client(true)
+  const { page } = desktop
+  const mobile = phone.page
+  const publish = () => Promise.all([desktop.publish(), phone.publish()])
+  await page.locator('[data-usage-toggle]').click()
+  await page.locator('[data-usage-toggle]:checked').waitFor()
+  await publish()
+  await mobile.locator('[data-usage-toggle]:checked').waitFor()
+  assert.match(await mobile.getByTestId('settings-usage').innerText(), /自动/)
+  await closeSettings(page)
+  const footer = page.getByTestId('quota-footer')
+  assert.equal(await footer.count(), 0, 'no footer until sources arrive')
+
+  settings.sources = [week, hours]
+  await publish()
+  await footer.getByText('62%').waitFor()
+  await mobile.locator('[data-usage-source]').nth(1).waitFor()
+  assert.ok(await mobile.getByTestId('settings-usage').evaluate(el =>
+    el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  const button = footer.getByRole('button', { name: /^QUOTA:/ })
+  const outside = page.getByTestId('new-session')
+  const popup = page.getByTestId('quota-footer-detail')
+  for (const dismiss of ['escape', 'outside']) {
+    await button.hover()
+    await page.waitForTimeout(50)
+    assert.equal(await popup.isVisible(), false, 'brief hover must not open quota details')
+    await popup.getByText('38%').waitFor()
+    await outside.hover()
+    await popup.waitFor({ state: 'hidden' })
+    await button.hover()
+    await popup.waitFor()
+    await button.click()
+    await outside.hover()
+    await page.waitForTimeout(300) // Past the unpinned leave delay.
+    assert.ok(await popup.isVisible(), 'click pins quota details')
+    if (dismiss === 'escape') await page.keyboard.press('Escape')
+    else await outside.click()
+    await popup.waitFor({ state: 'hidden' })
+  }
+
+  await sidebarAction(page, 'open-settings')
+  await page.getByTestId('settings-tab-usage').click()
+  await page.locator('[data-usage-source]:checked').nth(1).waitFor()
+  await mobile.locator('[data-usage-source]').nth(1).tap()
+  await mobile.locator('[data-usage-source]:not(:checked)').waitFor()
+  await publish()
+  await page.locator('[data-usage-source]:not(:checked)').waitFor()
+  assert.ok(await page.locator('[data-usage-source]').first().isChecked())
+  await closeSettings(page)
+  await page.reload()
+  await footer.getByRole('button', { name: /Codex weekly 62%/ }).click()
+  const detail = page.getByTestId('quota-footer-detail')
+  await detail.getByText('62%').waitFor()
+  assert.doesNotMatch(await detail.innerText(), /Codex 5h/)
+  await closeSettings(mobile)
+  if (await mobile.locator('aside[aria-hidden="true"]').count()) await mobile.getByTestId('show-sidebar').tap()
+  const phoneQuota = mobile.getByTestId('quota-footer').getByRole('button', { name: /^QUOTA:/ })
+  const phoneDetail = mobile.getByTestId('quota-footer-detail')
+  await phoneQuota.tap()
+  await phoneDetail.getByText('62%').waitFor()
+  assert.ok(await phoneDetail.evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && el.scrollWidth <= el.clientWidth
+  }), 'quota details must fit the narrow viewport')
+  await phoneQuota.tap()
+  await phoneDetail.waitFor({ state: 'hidden' })
+  await sidebarAction(mobile, 'open-settings')
+  await mobile.getByTestId('settings-tab-usage').tap()
+  await mobile.locator('[data-usage-toggle]').tap()
+  await mobile.locator('[data-usage-toggle]:not(:checked)').waitFor()
+  await publish()
+  await footer.waitFor({ state: 'detached' })
+  await detail.waitFor({ state: 'hidden' })
+  assert.deepEqual(writes, [
+    ['usage.setEnabled', { enabled: true }],
+    ['usage.setSource', { instanceId: 'pi', provider: 'codex', item: '5h', enabled: false }],
+    ['usage.setEnabled', { enabled: false }],
+  ])
+  assert.deepEqual([...unexpected, ...desktop.errors, ...phone.errors], [])
 })
 
 test('a balance-only quota has its own details entry without a quota bar', async t => {
   const quota = { title: 'QUOTA', meters: [], details: [{ label: 'Credits', value: '42' }] }
   const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { quota })
   t.after(() => context.close())
-  const footer = page.getByTestId('plugin-footer')
-  await footer.getByTestId('plugin-footer-details-entry').waitFor()
-  assert.equal(await footer.getByTestId('plugin-meter').count(), 0)
+  const footer = page.getByTestId('quota-footer')
+  await footer.getByTestId('quota-footer-details-entry').waitFor()
+  assert.equal(await footer.getByTestId('quota-meter').count(), 0)
   await checkSeparateQuota(page)
   await footer.getByRole('button', { name: 'QUOTA: Credits 42' }).click()
   const detail = page.getByRole('region', { name: 'Remaining quota' })
-  assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits[\s\S]*42/)
+  assert.match(await detail.getByTestId('quota-footer-detail-row').innerText(), /Credits[\s\S]*42/)
   assert.equal(await detail.locator('.bg-meter-track').count(), 0, 'balance has no bar')
   await page.keyboard.press('Escape')
   await detail.waitFor({ state: 'detached', timeout: 3000 })
@@ -924,14 +1013,14 @@ test('fewer than three quota sources render inline left-to-right in the sidebar 
   }
   const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'dark', { quota })
   t.after(() => context.close())
-  const usage = page.getByTestId('plugin-footer')
+  const usage = page.getByTestId('quota-footer')
   await usage.waitFor({ timeout: 10000 })
-  const items = usage.getByTestId('plugin-meter')
+  const items = usage.getByTestId('quota-meter')
   assert.equal(await items.count(), 2)
   const geometry = await items.evaluateAll((els) =>
     els.map((e) => {
-      const logo = e.querySelector('[data-testid="plugin-meter-logo"]').getBoundingClientRect()
-      const value = e.querySelector('[data-testid="plugin-meter-value"]').getBoundingClientRect()
+      const logo = e.querySelector('[data-testid="quota-meter-logo"]').getBoundingClientRect()
+      const value = e.querySelector('[data-testid="quota-meter-value"]').getBoundingClientRect()
       return {
         style: e.getAttribute('data-style'),
         besideLogo: value.left >= logo.right && Math.abs((logo.top + logo.height / 2) - (value.top + value.height / 2)) <= 2,
@@ -970,12 +1059,12 @@ test('many quota sources fold overflow into +N and align percentage details with
   }
   const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { quota })
   t.after(() => context.close())
-  const usage = page.getByTestId('plugin-footer')
+  const usage = page.getByTestId('quota-footer')
   await usage.waitFor({ timeout: 10000 })
-  const items = usage.getByTestId('plugin-meter')
+  const items = usage.getByTestId('quota-meter')
   assert.equal(await items.count(), 3)
-  assert.equal(await usage.getByTestId('plugin-meter-more').innerText(), '+10')
-  assert.equal(await items.first().getByTestId('plugin-meter-value').innerText(), '0%')
+  assert.equal(await usage.getByTestId('quota-meter-more').innerText(), '+10')
+  assert.equal(await items.first().getByTestId('quota-meter-value').innerText(), '0%')
   await checkSeparateQuota(page)
   await clipShot(page, 'sidebar-usage-overflow-crop', 'sidebar-footer')
   await usage.getByRole('button', { name: /^QUOTA:/ }).click()
@@ -991,8 +1080,8 @@ test('many quota sources fold overflow into +N and align percentage details with
 // have a percentage detail followed by an unmetered balance.
 async function checkQuotaTracks(detail, meters) {
   const metrics = await detail.evaluate((el) => {
-    const meterRows = [...el.querySelectorAll('[data-testid="plugin-footer-meter-row"]')]
-    const detailRows = [...el.querySelectorAll('[data-testid="plugin-footer-detail-row"]')]
+    const meterRows = [...el.querySelectorAll('[data-testid="quota-footer-meter-row"]')]
+    const detailRows = [...el.querySelectorAll('[data-testid="quota-footer-detail-row"]')]
     const tracks = [...el.querySelectorAll('.bg-meter-track')].map((t) => t.getBoundingClientRect())
     return {
       overflow: el.scrollWidth > el.clientWidth,
@@ -1023,7 +1112,7 @@ async function checkQuotaTracks(detail, meters) {
 }
 
 async function checkSeparateQuota(page) {
-  const quota = page.getByTestId('plugin-footer')
+  const quota = page.getByTestId('quota-footer')
   const info = await quota.evaluate(el => {
     const settings = el.parentElement.querySelector('[data-testid="open-settings"]')
     const daemon = document.querySelector('[data-testid="sidebar-top"]').querySelector('[data-testid="daemon-button"]')
@@ -1043,17 +1132,17 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
     const quota = quotaFooter()
     const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme, { locale, sidebarWidth, quota })
     if (sidebarWidth) await checkSidebarWidth(page, sidebarWidth, scheme)
-    const usage = page.getByTestId('plugin-footer')
+    const usage = page.getByTestId('quota-footer')
     await usage.waitFor({ timeout: 10000 })
     const trigger = usage.getByRole('button', { name: /^QUOTA:/ })
-    const gauges = trigger.getByTestId('plugin-meter')
+    const gauges = trigger.getByTestId('quota-meter')
     assert.equal(await gauges.count(), 3)
     // Equally spaced icon-above-percentage items: ~16px neutral icons above ~12px percentages.
     const geometry = await gauges.evaluateAll((els) =>
       els.map((e) => {
         const box = e.getBoundingClientRect()
-        const logo = e.querySelector('[data-testid="plugin-meter-logo"]')?.getBoundingClientRect()
-        const value = e.querySelector('[data-testid="plugin-meter-value"]')
+        const logo = e.querySelector('[data-testid="quota-meter-logo"]')?.getBoundingClientRect()
+        const value = e.querySelector('[data-testid="quota-meter-value"]')
         const valueBox = value?.getBoundingClientRect()
         return {
           style: e.getAttribute('data-style'),
@@ -1085,7 +1174,7 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
     await page.getByTestId('active-entry').first().waitFor()
     await page.mouse.move(600, 250)
     const headings = page.getByTestId('sidebar-list').getByRole('heading')
-    assert.equal(await headings.count(), 3)
+    assert.equal(await headings.count(), 2)
     await shot(page, 'sidebar-usage-bars-' + scheme)
     const detail = page.getByRole('region', { name: locale === 'zh-CN' ? '剩余额度' : 'Remaining quota' })
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
@@ -1094,7 +1183,7 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
     await checkSeparateQuota(page)
     const text = await detail.innerText()
     assert.ok(text.includes(locale === 'zh-CN' ? '剩余额度' : 'Remaining quota'))
-    assert.match(await detail.getByTestId('plugin-footer-detail-row').last().innerText(), /Credits[\s\S]*pi[\s\S]*82,334/)
+    assert.match(await detail.getByTestId('quota-footer-detail-row').last().innerText(), /Credits[\s\S]*pi[\s\S]*82,334/)
     for (const s of ['Codex', '62%', 'Claude', '12%', 'Gemini Pro', '0%', '84%', '7d', '5h', 'pi', 'agy']) assert.ok(text.includes(s), 'detail lacks ' + s)
     assert.ok(!text.includes('Sonnet') && !text.includes('—'), 'unknown plans stay hidden')
     assert.match(text, locale === 'zh-CN' ? /2d [45]h 后重置/ : /Resets in 2d [45]h/)
@@ -1121,7 +1210,7 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
   const cdp = await context.newCDPSession(page)
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 30 } })
   await openDrawer(page, true)
-  const usage = page.getByTestId('plugin-footer')
+  const usage = page.getByTestId('quota-footer')
   await usage.waitFor({ timeout: 10000 })
   await page.getByTestId('session-entry').first().tap()
   await openDrawer(page, true)
@@ -1134,65 +1223,25 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
     const footer = await page.getByTestId('sidebar-footer').boundingBox()
     assert.equal(footer.y + footer.height, 844 - 30, 'footer above the bottom safe area at ' + width)
     await checkProjectAlignment(page)
-    assert.equal(await page.getByTestId('plugin-todo.tasks-count').innerText(), '1/3')
     // RECENTS keeps the relative time on phones, right of the title and inside the row.
     const recentRow = page.getByTestId('history-row').first()
     const time = recentRow.getByTestId('history-time')
     assert.equal(await time.isVisible(), true)
     const [timeBox, titleBox, rowBox] = await Promise.all([time, recentRow.getByTestId('history-title'), recentRow].map(l => l.boundingBox()))
     assert.ok(titleBox.x + titleBox.width <= timeBox.x && timeBox.x + timeBox.width <= rowBox.x + rowBox.width, 'history time at ' + width)
-    for (const id of ['history-more', 'plugin-task-more']) {
-      assert.equal(await page.getByTestId(id).first().evaluate(e => getComputedStyle(e).opacity), '0')
-    }
-    assert.equal(await page.getByTestId('plugin-meter-more').count(), 0)
-    const bars = usage.getByTestId('plugin-meter')
+    assert.equal(await page.getByTestId('history-more').first().evaluate(e => getComputedStyle(e).opacity), '0')
+    assert.equal(await page.getByTestId('quota-meter-more').count(), 0)
+    const bars = usage.getByTestId('quota-meter')
     assert.equal(await bars.count(), 3)
     const boxes = await page.getByTestId('sidebar-footer').evaluate(el =>
-      [...el.querySelectorAll('[data-testid="plugin-meter"], [data-testid="open-settings"]')]
+      [...el.querySelectorAll('[data-testid="quota-meter"], [data-testid="open-settings"]')]
         .map(node => node.getBoundingClientRect().toJSON()))
     assert.equal(boxes.length, 4)
     assert.ok(boxes.every((box, i) => box.width >= 4 && (i === 0 || box.left >= boxes[i - 1].right)))
     assert.ok(boxes.every(box => Math.abs(box.y + box.height / 2 - boxes[0].y - boxes[0].height / 2) < 1))
     await checkSeparateQuota(page)
-    // Center the folded heading above the footer.
-    await page.getByTestId('plugin-todo.tasks-fold').tap()
-    await page.getByTestId('plugin-check').first().waitFor({ state: 'hidden' })
-    const middle = await page.getByTestId('sidebar').evaluate(side => {
-      const box = selector => side.querySelector(selector).getBoundingClientRect()
-      const centre = r => r.top + r.height / 2
-      const top = box('[data-testid="sidebar-checklists"]').top
-      const bottom = box('[data-testid="sidebar-footer"]').top
-      const recent = box('[data-testid="recent-heading"]').top
-      return {
-        mid: (top + bottom) / 2,
-        parts: [box('[data-testid="plugin-todo.tasks-fold"]'), box('[data-testid="plugin-todo.tasks-label"]'), box('[data-testid="plugin-todo.tasks-count"]'), box('[data-testid="plugin-todo.tasks-fold"] svg')].map(centre),
-        below: box('[data-testid="plugin-todo.tasks-fold"]').top - top,
-        recentBelow: box('[data-testid="recent-fold"]').top - recent,
-      }
-    })
-    for (const c of middle.parts) assert.ok(Math.abs(c - middle.mid) <= 1, `folded TODO off centre at ${width}: ${c} vs ${middle.mid}`)
-    assert.ok(Math.abs(middle.below - middle.recentBelow) <= 1, 'every line has the same gap below it')
-    await page.getByTestId('plugin-todo.tasks-fold').tap()
-    await page.getByTestId('plugin-check').first().waitFor()
     await shot(page, 'sidebar-mobile-usage-' + width)
   }
-  await page.getByTestId('open-settings').tap()
-  await page.getByTestId('settings-tab-sidebar').tap()
-  const panel = page.getByTestId('sidebar-order-panel')
-  await panel.waitFor({ timeout: 3000 })
-  await shot(page, 'settings-sidebar-phone')
-  for (const direction of [-1, 1]) {
-    const rect = await panel.locator('[data-sidebar-order="recent"]').getByTestId('sidebar-grip').boundingBox()
-    const x = rect.x + rect.width - 16, y = rect.y + rect.height / 2
-    const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points })
-    await touch('touchStart', [{ x, y }])
-    await touch('touchMove', [{ x, y: y + direction * rect.height }])
-    await touch('touchEnd', [])
-    const first = direction === -1 ? 'recent' : 'active'
-    assert.equal(await panel.getByRole('slider').first().getAttribute('data-sidebar-order'), first)
-  }
-  await page.keyboard.press('Escape')
-  await panel.waitFor({ state: 'detached', timeout: 3000 })
   const recent = page.getByTestId('session-entry').first()
   await holdRow(page, recent, -36)
   assert.equal(await page.getByRole('menu').count(), 0, 'scrolling cancels long press')
@@ -1204,7 +1253,7 @@ test('daemon quota gauges and structured detail popover on desktop and phone', a
   await usage.getByRole('button', { name: /^QUOTA:/ }).tap()
   const detail = page.getByRole('region', { name: 'Remaining quota' })
   await detail.waitFor({ timeout: 3000 })
-  assert.match(await detail.getByTestId('plugin-footer-detail-row').last().innerText(), /Credits[\s\S]*pi[\s\S]*82,334/)
+  assert.match(await detail.getByTestId('quota-footer-detail-row').last().innerText(), /Credits[\s\S]*pi[\s\S]*82,334/)
   const box = await detail.evaluate((e) => {
     const r = e.parentElement.getBoundingClientRect()
     return { ...r.toJSON(), overflow: e.scrollWidth > e.clientWidth }
@@ -1450,7 +1499,7 @@ test('Idle previews five saved rows including visited ones and keeps expanded ro
   await afterLayout(page)
   assert.ok(await allNewListed(), 'short windows scroll rather than truncate history')
   const fixed = () => page.getByTestId('sidebar').evaluate(sidebar =>
-    [...sidebar.querySelectorAll('[data-testid="active"], h2, [data-testid="sidebar-checklists"], footer')]
+    [...sidebar.querySelectorAll('[data-testid="active"], h2, footer')]
       .map(el => [el.getBoundingClientRect().top, el.scrollTop]))
   const positions = await fixed()
   const scrollRange = await recent.evaluate(el => Math.max(1600, el.scrollHeight - el.clientHeight + 200))
@@ -1585,9 +1634,8 @@ test('Idle previews five saved rows including visited ones and keeps expanded ro
   assert.deepEqual(errors, [])
 })
 
-test('legacy placement settings leave transcript scrolling and composer layout intact', async () => {
+test('transcript scrolling and composer layout stay intact across settings, sidebar toggles and resizes', async () => {
   const { context, page, errors } = await site.open(undefined, {
-    prefs: { todosPosition: 'topRight' },
     routeRPC: () => ({
       response(frame) {
         const meta = frame.result?.meta ?? frame.data?.meta
@@ -1599,7 +1647,6 @@ test('legacy placement settings leave transcript scrolling and composer layout i
   const transcript = page.getByTestId('transcript')
   const input = page.getByTestId('composer-input')
   const checkBottom = async () => {
-    assert.equal(await page.getByTestId('todo').count(), 0)
     assert.ok(await input.isVisible())
     const box = await input.boundingBox()
     assert.ok(box.y >= 0 && box.y + box.height <= page.viewportSize().height)
@@ -1635,7 +1682,6 @@ test('legacy placement settings leave transcript scrolling and composer layout i
     assert.equal(reading.working, before.working)
     await page.getByTestId('open-settings').click()
     await page.getByTestId('setting-width').waitFor()
-    assert.equal(await page.getByTestId('setting-todos').count(), 0)
     await closeSettings(page)
     assert.equal((await metrics()).top, reading.top)
     await page.getByTestId('latest').click()
@@ -1647,7 +1693,6 @@ test('legacy placement settings leave transcript scrolling and composer layout i
     for (const size of [{ width: 1100, height: 330 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(size)
       await checkBottom()
-      assert.equal(await page.evaluate(() => localStorage.getItem('mogu.web.v1:pref:todosPosition')), '"topRight"')
       await page.setViewportSize({ width: 1440, height: 900 })
       await checkBottom()
     }

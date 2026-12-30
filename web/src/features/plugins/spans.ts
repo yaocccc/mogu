@@ -22,19 +22,3 @@ export function styledSpans(text: string, spans?: PluginSpan[]) {
   }
   if (offset === text.length) return spans
 }
-
-/** Keep the sidebar's four individual, truncatable lines even across runs. */
-export function sidebarLines(spans: PluginSpan[]) {
-  const limit = 4
-  const lines: { text: string; spans: PluginSpan[] }[] = [{ text: '', spans: [] }]
-  for (const span of spans) {
-    for (const [i, text] of span.text.split('\n', limit + 1).entries()) {
-      if (i && lines.length === limit) return lines
-      if (i) lines.push({ text: '', spans: [] })
-      const line = lines[lines.length - 1]
-      line.text += text
-      if (text) line.spans.push({ ...span, text })
-    }
-  }
-  return lines
-}

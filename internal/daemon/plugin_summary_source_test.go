@@ -20,13 +20,13 @@ func TestPluginUpdatePlanSummarySource(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "updatePlan.lua"), example, 0600))
-	m := plugin.New(dir, nil)
+	m := plugin.New(dir)
 	defer m.Close()
 	var views atomic.Pointer[toolview.Registry]
 	bindToolViews(m, &views)
 	require.NoError(t, m.Reload([]string{"updatePlan"}))
-	widgets := m.Widgets()
-	require.That(t, len(widgets) == 1 && widgets[0].EmptyText == "Empty" && !widgets[0].CountRows, widgets)
+	registrations := m.SummaryRegistrations()
+	require.That(t, len(registrations) == 1 && registrations[0].EmptyText == "Empty" && !registrations[0].CountRows, registrations)
 	r := views.Load()
 	summaries, err := m.Summaries(t.Context(), "session", nil)
 	require.NoError(t, err)
@@ -53,7 +53,7 @@ func TestPluginUpdatePlanSummarySource(t *testing.T) {
 		require.That(t, len(blocks) == 1 && len(blocks[0].Rows) == len(tc.goals), blocks)
 		require.That(t, blocks[0].Action == nil, blocks)
 		for i, row := range blocks[0].Rows {
-			require.That(t, row.Action == nil && len(row.Actions) == 0, row)
+			require.That(t, row.Action == nil, row)
 			goal := view.PluginSpan{Text: tc.goals[i]}
 			marker := view.PluginSpan{Text: "☐", Tone: "muted"}
 			switch tc.labels[i] {

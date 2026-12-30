@@ -2,9 +2,6 @@ package tui
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -12,51 +9,8 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
-	"github.com/yaocccc/mogu/internal/view"
 )
-
-func TestPluginSidebar(t *testing.T) {
-	m, d := wideFixture(t)
-	tab := focusLive(t, m, d, "working")
-	_, base := sideLayout(m)
-	cards := []view.PluginCard{
-		{ID: "demo.one", Title: "\x1b]0;bad\a标题\nA", Text: "一\t二\x01\nline2\nline3\nline4"},
-		{ID: "demo.two", Title: "Second", Text: "last line"},
-	}
-	info := proto.DaemonInfo{PluginSidebar: cards}
-	m.setInfo(info)
-	_, l := sideLayout(m)
-	require.That(t, l.PluginCount == 6 && l.UsageRow == base.UsageRow, l)
-	mustContain(t, m, "标题 A", "一 二", "Second")
-	mustNotContain(t, m, "last line", "\x01")
-	require.That(t, !strings.Contains(m.View().Content, "\x1b]0;bad"))
-	x, _ := m.sideContent()
-	require.That(t, m.sidebarClick(x, l.PluginStart) == nil && m.cur == tab && m.top() == nil)
-	m.sidebarWheel(l.PluginStart, 5)
-	_, moved := sideLayout(m)
-	require.That(t, moved.PluginOffset == 1 && moved.HistoryOffset == l.HistoryOffset &&
-		moved.HistoryTotal == l.HistoryTotal, moved)
-	mustContain(t, m, "last line")
-	m.sidebarWheel(l.PluginStart, -5)
-	mustNotContain(t, m, "last line")
-
-	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: cards[1:]}))
-	mustContain(t, m, "last line")
-	mustNotContain(t, m, "标题 A")
-	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{}}))
-	_, cleared := sideLayout(m)
-	require.That(t, cleared == base, cleared, base)
-	noRequest(t, d)
-
-	// A new connection starts from its own snapshot.
-	m.setInfo(info)
-	m.dropConnection()
-	mustNotContain(t, m, "标题 A")
-	drain(t, m, m.reconnect())
-	mustNotContain(t, m, "标题 A")
-}
 
 func TestPluginCommandFromDraft(t *testing.T) {
 	m, d := modelFixture(t)
@@ -319,61 +273,4 @@ func TestReloadCommand(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.toast.level == levelWarning && strings.Contains(m.toast.text, "Usage"), m.toast)
 	noRequest(t, d)
-}
-
-func TestPluginSidebarSettingsBeforeFirstCard(t *testing.T) {
-	m, d := wideFixture(t)
-	m.setLanguage(i18n.English)
-	const side = "sidebar:todo.tasks"
-	m.info.PluginWidgets = []proto.PluginWidget{{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}}
-	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) {
-		return proto.PluginList{Plugins: []proto.PluginInfo{{ID: "todo", Active: true, Enabled: true, Available: true}}}, nil
-	})
-	p := openSetting(t, m)
-	drain(t, m, m.switchSettings(p, "plugins"))
-	expect(t, d, proto.MethodPluginsList, nil)
-	_, hit := m.renderPopup(p, 100, 24)
-	require.That(t, len(hit.pluginRows) == 3 && hit.pluginRows[2].value == "reload" && hit.pluginRows[1].value == side, hit.pluginRows)
-	mustContain(t, m, "[✓] Sidebar")
-	drain(t, m, m.popupClick(p, hit, hit.previewLeft+1, hit.optionY+1))
-	hidden, err := config.ReadPreferences().HiddenPluginSidebar()
-	require.That(t, err == nil && slices.Equal(hidden, []string{"todo.tasks"}), hidden, err)
-	_, hit = m.renderPopup(p, 100, 24)
-	mustContain(t, m, "[ ] Sidebar")
-	drain(t, m, m.popupClick(p, hit, hit.previewLeft+1, hit.optionY+1))
-	hidden, err = config.ReadPreferences().HiddenPluginSidebar()
-	require.That(t, err == nil && len(hidden) == 0, hidden, err)
-	noQueuedRequest(t, d)
-}
-func TestPluginSidebarHiddenHits(t *testing.T) {
-	m, d := wideFixture(t)
-	w := proto.PluginWidget{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"}
-	m.info.PluginSidebar = []view.PluginCard{actionCard("left", 1)}
-	left := drawnAction(t, m, "left1")
-	require.NoError(t, m.togglePluginWidget(w))
-	require.That(t, m.clickPluginButton(left) == nil)
-	mustNotContain(t, m, "[Done]")
-	require.That(t, len(m.lay.pluginButtons) == 0 && len(m.info.PluginSidebar) == 1)
-	noQueuedRequest(t, d)
-}
-
-func TestPluginWidgetSaveFailurePreservesVisibility(t *testing.T) {
-	m, _ := wideFixture(t)
-	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
-	require.NoError(t, os.WriteFile(path, []byte("broken"), 0600))
-	w := proto.PluginWidget{Kind: "sidebar", ID: "todo.tasks"}
-	require.That(t, m.togglePluginWidget(w) != nil && m.widgetVisible(w))
-}
-
-func TestPluginSidebarDuplicateTitlesAndUnknownKinds(t *testing.T) {
-	m, _ := wideFixture(t)
-	m.info.PluginWidgets = []proto.PluginWidget{
-		{Kind: "sidebar", ID: "build.stats", Title: "Progress", TitleZh: "进度"},
-		{Kind: "sidebar", ID: "build.today", Title: "Today", TitleZh: "进度"},
-		{Kind: "sidebar", ID: "build.today", Title: "Duplicate"},
-		{Kind: "sidebar", ID: "invalid", Title: "Invalid"},
-		{Kind: "future", ID: "build.jobs", Title: "Unknown"},
-	}
-	opts := m.pluginWidgetOptions(proto.PluginInfo{ID: "build"})
-	require.That(t, len(opts) == 2 && opts[0].label == "侧栏 · build.stats · 进度" && opts[1].label == "侧栏 · build.today · 进度", opts)
 }

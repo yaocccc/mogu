@@ -79,16 +79,16 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 
 	w := f.connect(t)
 	n := 0
-	// footer waits for the next plugins.sidebarChanged (unless daemon.info
+	// footer waits for the next usage.footerChanged (unless daemon.info
 	// already has want) and checks daemon.info agrees.
-	footer := func(want *view.PluginFooter) {
+	footer := func(want *view.QuotaFooter) {
 		t.Helper()
 		for !reflect.DeepEqual(w.quotaFooter(), want) {
 			for ; ; n++ {
 				if n == len(w.events) {
 					w.read()
 				}
-				if w.events[n].Event == proto.EventPluginSidebarChanged {
+				if w.events[n].Event == proto.EventUsageFooterChanged {
 					n++
 					break
 				}
@@ -96,12 +96,12 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 		}
 	}
 	title := "QUOTA"
-	weekly := view.PluginMeter{Label: "Codex 7d", Short: "⌘", Logo: "hex-knot", Percent: 75, ResetAt: 4000000600000}
-	fiveHours := view.PluginFooterDetail{Label: "Codex 5h", Value: "60%", ResetAt: 4000000000000}
-	credits := view.PluginFooterDetail{Label: "Codex credits", Value: "0"}
+	weekly := view.QuotaMeter{Label: "Codex 7d", Short: "⌘", Logo: "hex-knot", Percent: 75, ResetAt: 4000000600000}
+	fiveHours := view.QuotaFooterDetail{Label: "Codex 5h", Value: "60%", ResetAt: 4000000000000}
+	credits := view.QuotaFooterDetail{Label: "Codex credits", Value: "0"}
 	// The native switch alone starts the first read: no usage.plans yet.
-	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{weekly},
-		Details: []view.PluginFooterDetail{fiveHours, credits}})
+	footer(&view.QuotaFooter{Title: title, Meters: []view.QuotaMeter{weekly},
+		Details: []view.QuotaFooterDetail{fiveHours, credits}})
 	require.That(t, calls() == 1, "expected one shared request", calls())
 
 	list := callResult[proto.UsageSettings](w, proto.MethodUsageSettings, nil)
@@ -138,13 +138,13 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 	}
 	// Turning off the weekly meter keeps the hover-only rows.
 	set("codex.secondary", false)
-	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{},
-		Details: []view.PluginFooterDetail{fiveHours, credits}})
+	footer(&view.QuotaFooter{Title: title, Meters: []view.QuotaMeter{},
+		Details: []view.QuotaFooterDetail{fiveHours, credits}})
 	// Turning off one hover row keeps the weekly meter and the other row.
 	set("codex.secondary", true)
 	set("codex.credits", false)
-	footer(&view.PluginFooter{Title: title, Meters: []view.PluginMeter{weekly},
-		Details: []view.PluginFooterDetail{fiveHours}})
+	footer(&view.QuotaFooter{Title: title, Meters: []view.QuotaMeter{weekly},
+		Details: []view.QuotaFooterDetail{fiveHours}})
 	require.That(t, len(plans(w)) == 3, "display preferences filtered usage.plans")
 	require.That(t, calls() == 1, "preference changes refetched", calls())
 	noSecrets(t, w)

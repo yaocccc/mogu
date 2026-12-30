@@ -15,8 +15,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func summaryWidgets() []proto.PluginWidget {
-	return []proto.PluginWidget{{Kind: "summary", ID: "example.notes", Title: "Session notes"}}
+func summarySpecs() []proto.PluginSummary {
+	return []proto.PluginSummary{{ID: "example.notes", Title: "Session notes"}}
 }
 
 func summaryResult(rev uint64, body string) proto.SessionSummaryResult {
@@ -54,7 +54,7 @@ func toggleSummary(t *testing.T, m *Model) {
 
 func TestSessionSummaryStaysOpen(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
 	m.update(tea.WindowSizeMsg{Width: 300, Height: 36})
@@ -116,7 +116,7 @@ func TestSessionSummaryStaysOpen(t *testing.T) {
 
 func TestSessionSummaryTrigger(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More", EmptyText: "Extra detail"})
+	m.info.PluginSummaries = append(summarySpecs(), proto.PluginSummary{ID: "example.more", Title: "More", EmptyText: "Extra detail"})
 	focusLive(t, m, d, "live")
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "old content"), nil))
 	toggleSummary(t, m)
@@ -156,8 +156,8 @@ func TestSessionSummaryTrigger(t *testing.T) {
 
 func TestSessionSummaryResubscribe(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
-	m.info.PluginWidgets[0].EmptyText = "No records"
+	m.info.PluginSummaries = summarySpecs()
+	m.info.PluginSummaries[0].EmptyText = "No records"
 	focusLive(t, m, d, "live")
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "original"), nil))
 	toggleSummary(t, m)
@@ -177,7 +177,7 @@ func TestSessionSummaryResubscribe(t *testing.T) {
 
 func TestSessionSummaryReopen(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	live := focusLive(t, m, d, "a")
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "original"), nil))
 	toggleSummary(t, m)
@@ -193,7 +193,7 @@ func TestSessionSummaryReopen(t *testing.T) {
 	d.on(proto.MethodSessionsLive, liveRows())
 	other.on(proto.MethodSessionsLive, liveRows())
 	var targets []DaemonTarget
-	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 9, DefaultCwd: "/project", PluginWidgets: summaryWidgets()}}, nil, &targets)
+	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 9, DefaultCwd: "/project", PluginSummaries: summarySpecs()}}, nil, &targets)
 	require.NoError(t, config.AddVerifiedDaemon(url, "Other", switchCredential, true))
 	switchTo := func(key string, daemon *fakeDaemon) {
 		t.Helper()
@@ -213,7 +213,7 @@ func TestSessionSummaryReopen(t *testing.T) {
 	mustContain(t, m, "other daemon")
 
 	switchTo(key, d)
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summarySpecs()}))
 	noQueuedRequest(t, d)
 	d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new", LogicalID: "a", Cwd: "/project", Phase: proto.PhaseLive}}, nil))
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "replacement"), nil))
@@ -230,12 +230,12 @@ func TestSessionSummaryReopen(t *testing.T) {
 
 func TestSessionSummaryDraft(t *testing.T) {
 	m, d := modelFixture(t)
-	widgets := []proto.PluginWidget{
-		{Kind: "summary", ID: "example.red", Title: "Red", EmptyText: "**nothing**"},
-		{Kind: "summary", ID: "example.blue", Title: "Blue", EmptyText: "No entries", CountRows: true},
-		{Kind: "summary", ID: "example.hidden", Title: "Hidden"},
+	summaries := []proto.PluginSummary{
+		{ID: "example.red", Title: "Red", EmptyText: "**nothing**"},
+		{ID: "example.blue", Title: "Blue", EmptyText: "No entries", CountRows: true},
+		{ID: "example.hidden", Title: "Hidden"},
 	}
-	m.info.PluginWidgets = widgets
+	m.info.PluginSummaries = summaries
 	toggleSummary(t, m)
 	mustContain(t, m, "Red", "**nothing**", "Blue 0", "No entries")
 	mustNotContain(t, m, "Hidden", "当前会话暂无摘要")
@@ -243,8 +243,8 @@ func TestSessionSummaryDraft(t *testing.T) {
 	x, y := cellOf(t, m, "Red")
 	clickAt(t, m, x, y)
 	mustNotContain(t, m, "**nothing**")
-	widgets[1].EmptyText = "Still empty"
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}))
+	summaries[1].EmptyText = "Still empty"
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summaries}))
 	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
 	mustContain(t, m, "Still empty", "Red", "›")
 	mustNotContain(t, m, "**nothing**")
@@ -264,8 +264,8 @@ func TestSessionSummaryFirstSend(t *testing.T) {
 	m, d := modelFixture(t)
 	seedDraft(m)
 	m.cur.draftThinking = "medium"
-	m.info.PluginWidgets = summaryWidgets()
-	m.info.PluginWidgets[0].EmptyText = "No records"
+	m.info.PluginSummaries = summarySpecs()
+	m.info.PluginSummaries[0].EmptyText = "No records"
 	typeText(t, m, "/summary")
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "No records")
@@ -310,8 +310,8 @@ func TestSessionSummaryFirstSend(t *testing.T) {
 
 func TestSessionSummaryDraftSwitch(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
-	m.info.PluginWidgets[0].EmptyText = "No records"
+	m.info.PluginSummaries = summarySpecs()
+	m.info.PluginSummaries[0].EmptyText = "No records"
 	focusLive(t, m, d, "live")
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "previous record"), nil))
 	toggleSummary(t, m)
@@ -324,8 +324,8 @@ func TestSessionSummaryDraftSwitch(t *testing.T) {
 	mustNotContain(t, m, "previous record")
 	// A reconnect can replace the registry without a plugins.changed event.
 	info := m.info
-	info.PluginWidgets = summaryWidgets()
-	info.PluginWidgets[0].EmptyText = "New placeholder"
+	info.PluginSummaries = summarySpecs()
+	info.PluginSummaries[0].EmptyText = "New placeholder"
 	m.setInfo(info)
 	press(t, m, key(tea.KeyHome))
 	mustContain(t, m, "New placeholder")
@@ -341,8 +341,8 @@ func TestSessionSummaryDraftSwitch(t *testing.T) {
 
 func TestSessionSummaryDraftReuse(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
-	m.info.PluginWidgets[0].EmptyText = "No records"
+	m.info.PluginSummaries = summarySpecs()
+	m.info.PluginSummaries[0].EmptyText = "No records"
 	toggleSummary(t, m)
 	x, y := cellOf(t, m, "Session notes")
 	clickAt(t, m, x, y)
@@ -366,10 +366,10 @@ func TestSessionSummaryDraftReuse(t *testing.T) {
 
 func TestSessionSummaryMixedCards(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = []proto.PluginWidget{
-		{Kind: "summary", ID: "example.first", Title: "Default", EmptyText: "Missing", CountRows: true},
-		{Kind: "summary", ID: "example.middle", Title: "Middle", EmptyText: "Quiet", CountRows: true},
-		{Kind: "summary", ID: "example.last", Title: "Last", CountRows: true},
+	m.info.PluginSummaries = []proto.PluginSummary{
+		{ID: "example.first", Title: "Default", EmptyText: "Missing", CountRows: true},
+		{ID: "example.middle", Title: "Middle", EmptyText: "Quiet", CountRows: true},
+		{ID: "example.last", Title: "Last", CountRows: true},
 	}
 	focusLive(t, m, d, "live")
 	list := view.DisplayBlock{Kind: "list", Rows: []view.DisplayRow{{
@@ -634,11 +634,10 @@ func TestSessionSummaryAvailability(t *testing.T) {
 	mustContain(t, m, "当前会话暂无摘要")
 	toggleSummary(t, m)
 	noQueuedRequest(t, d)
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summarySpecs()}))
 	open()
 	mustContain(t, m, "当前会话暂无摘要")
 	mustNotContain(t, m, "请先发送一条消息")
-	require.That(t, len(m.pluginWidgetOptions(proto.PluginInfo{ID: "example"})) == 0)
 	noQueuedRequest(t, d)
 	focusLive(t, m, d, "live")
 	drain(t, m, event(m, proto.EventPluginsSummaryChanged, struct{}{}))
@@ -650,7 +649,7 @@ func TestSessionSummaryAvailability(t *testing.T) {
 	mustNotContain(t, m, "会话摘要")
 	toggleSummary(t, m)
 	mustNotContain(t, m, "当前会话暂无摘要")
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: []proto.PluginSummary{}}))
 	open()
 	mustContain(t, m, "当前会话暂无摘要")
 	mustNotContain(t, m, "子任务")
@@ -669,8 +668,8 @@ func TestSessionSummaryRoutes(t *testing.T) {
 			require.That(t, len(items) == 2 && items[1].label == "/code.summary", items)
 		}
 	}
-	change := func(w []proto.PluginWidget) {
-		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: w}))
+	change := func(w []proto.PluginSummary) {
+		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: w}))
 	}
 	runPlugin := func() {
 		t.Helper()
@@ -683,7 +682,7 @@ func TestSessionSummaryRoutes(t *testing.T) {
 	check(false)
 	runPlugin()
 	typeText(t, m, "/summary")
-	change(summaryWidgets())
+	change(summarySpecs())
 	check(true)
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "当前会话暂无摘要")
@@ -691,7 +690,7 @@ func TestSessionSummaryRoutes(t *testing.T) {
 	typeText(t, m, "/code.summary")
 	runPlugin()
 	typeText(t, m, "/summary")
-	change([]proto.PluginWidget{})
+	change([]proto.PluginSummary{})
 	check(false)
 	runPlugin()
 	typeText(t, m, "/summary")
@@ -706,14 +705,14 @@ func TestSessionSummaryNative(t *testing.T) {
 	d.on(proto.MethodSessionCommands, fixedReply(proto.CommandsResult{Commands: []proto.Command{{Name: "summary", Description: "native"}}}, nil))
 	focusCommands(t, m, d, "live")
 	typeText(t, m, "/summary")
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summarySpecs()}))
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "registered"), nil))
 	press(t, m, key(tea.KeyEnter))
 	summaryRequest(t, d, "live", 0)
 	mustContain(t, m, "registered")
 	toggleSummary(t, m)
 	typeText(t, m, "/summary")
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: []proto.PluginSummary{}}))
 	items := m.cur.comp.items
 	require.That(t, len(items) == 1 && items[0].detail == "native", items)
 	press(t, m, key(tea.KeyEnter))
@@ -724,7 +723,7 @@ func TestSessionSummaryNative(t *testing.T) {
 
 func TestSessionSummaryUnregistered(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "summary", ID: "bad", Title: "Invalid"}}, PluginCommands: []string{"code.summaryExtra"}})
+	m.setInfo(proto.DaemonInfo{PluginSummaries: []proto.PluginSummary{{ID: "bad", Title: "Invalid"}}, PluginCommands: []string{"code.summaryExtra"}})
 	focusLive(t, m, d, "live")
 	typeText(t, m, "/summary")
 	require.That(t, strings.Contains(m.helpText(), "/summary"))
@@ -738,7 +737,7 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 	for _, reason := range []string{"switch", "epoch", "logical", "disconnect", "resubscribe", "unload", "reopen"} {
 		t.Run(reason, func(t *testing.T) {
 			m, d := modelFixture(t)
-			m.info.PluginWidgets = summaryWidgets()
+			m.info.PluginSummaries = summarySpecs()
 			tb := focusLive(t, m, d, "live")
 			d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, "obsolete"), nil))
 			typeText(t, m, "/summary")
@@ -781,7 +780,7 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 				require.That(t, req(t, d).Method == proto.MethodSessionSubscribe)
 				summaryRequest(t, d, "live", 0)
 			case "unload":
-				drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: []proto.PluginWidget{}}))
+				drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: []proto.PluginSummary{}}))
 				taskRequest(t, d, "live")
 			case "reopen":
 				toggleSummary(t, m)
@@ -806,8 +805,8 @@ func TestSessionSummaryLifecycle(t *testing.T) {
 
 func TestSessionSummaryReload(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
-	m.info.PluginWidgets[0].EmptyText = "No records"
+	m.info.PluginSummaries = summarySpecs()
+	m.info.PluginSummaries[0].EmptyText = "No records"
 	focusCommands(t, m, d, "live")
 	m.setLanguage("en")
 	patchMeta(t, m, "live", func(meta *proto.SessionMeta) { meta.BindingEpoch = 9 })
@@ -843,9 +842,9 @@ func TestSessionSummaryReload(t *testing.T) {
 	require.That(t, cmd != nil && cmd() == nil)
 	summaryPluginRequest(t, d, "live", 9)
 	noQueuedRequest(t, d)
-	registered := append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More"})
-	for _, widgets := range [][]proto.PluginWidget{nil, registered} {
-		require.That(t, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}) == nil)
+	registered := append(summarySpecs(), proto.PluginSummary{ID: "example.more", Title: "More"})
+	for _, summaries := range [][]proto.PluginSummary{nil, registered} {
+		require.That(t, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summaries}) == nil)
 	}
 	refresh := nextToolReply(t, m)
 	mustNotContain(t, m, "retired")
@@ -865,7 +864,7 @@ func TestSessionSummaryReload(t *testing.T) {
 
 func TestSessionSummaryInput(t *testing.T) {
 	m, d := wideFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	tb := focusAstra(t, m, d)
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(10, "正文"), nil))
 	typeText(t, m, "draft")
@@ -917,7 +916,7 @@ func TestSessionSummaryInput(t *testing.T) {
 
 func TestSessionSummaryPaging(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	tb := focusLive(t, m, d, "live")
 	tb.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 50) + "last"}}
 	tb.dirty, tb.follow = true, true
@@ -949,7 +948,7 @@ func TestSessionSummaryPaging(t *testing.T) {
 
 func TestSessionSummaryChecklist(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = append(summaryWidgets(), proto.PluginWidget{Kind: "summary", ID: "example.more", Title: "More"})
+	m.info.PluginSummaries = append(summarySpecs(), proto.PluginSummary{ID: "example.more", Title: "More"})
 	tb := focusLive(t, m, d, "live")
 	tb.snapshot.Meta.Busy = true
 	m.opts.Theme.Dim = "#667788"
@@ -1016,7 +1015,7 @@ func TestSessionSummaryChecklist(t *testing.T) {
 
 func TestSessionSummaryPointer(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	tb := focusLive(t, m, d, "live")
 	tb.snapshot.Items = []view.Item{{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 50) + "last"}}
 	tb.dirty, tb.follow = true, true
@@ -1077,7 +1076,7 @@ func TestSessionSummaryPointer(t *testing.T) {
 
 func TestSessionSummaryTimer(t *testing.T) {
 	m, d := modelFixture(t)
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	focusLive(t, m, d, "live")
 	card := timerCard(time.Date(2000, 1, 1, 0, 0, 25, 0, time.UTC))
 	card.ID = "example.notes"
@@ -1101,7 +1100,7 @@ func TestSessionSummaryTimer(t *testing.T) {
 
 func TestSessionSummaryStream(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: summaryWidgets()})
+	m.setInfo(proto.DaemonInfo{PluginSummaries: summarySpecs()})
 	focusLive(t, m, d, "other")
 	tb := focusLive(t, m, d, "live")
 	patch := func() tea.Cmd {

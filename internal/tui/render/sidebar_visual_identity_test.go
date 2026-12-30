@@ -14,7 +14,7 @@ import (
 func TestPlanUsageFooterPreservesShortRegression(t *testing.T) {
 	theme := testTheme()
 	theme.Warning, theme.Error, theme.Dim = "#d75f00", "#d70000", "#667788"
-	meters := PluginMeters([]view.PluginMeter{
+	meters := QuotaMeters([]view.QuotaMeter{
 		{Label: "Codex 7d", Short: "⌘", Percent: 0, Tone: "danger"},
 		{Label: "Gemini Models 7d", Short: "✦", Percent: 94},
 		{Label: "Claude", Short: "✳", Percent: 62, Tone: "warning"},
@@ -26,7 +26,7 @@ func TestPlanUsageFooterPreservesShortRegression(t *testing.T) {
 	// Tone colors apply to both glyph and percentage; neutral glyph stays muted.
 	mustHave(t, line, paint("⌘", theme.Error), paint("0%", theme.Error), paint("✦", theme.Muted), paint("94%", theme.Text), paint("✳", theme.Warning), paint("62%", theme.Warning))
 
-	custom := PluginMeters([]view.PluginMeter{
+	custom := QuotaMeters([]view.QuotaMeter{
 		{Label: "codex-work · Codex 7d", Short: "C1", Percent: 32},
 		{Label: "codex-home · Codex 7d", Short: "C2", Percent: 96},
 		{Label: "agy · Claude and GPT models 7d", Short: "△", Percent: 94},
@@ -48,8 +48,8 @@ func TestPlanUsageFooterPreservesShortRegression(t *testing.T) {
 	}
 	require.That(t, planUsageLine(custom, 2, theme) == "")
 
-	// Sweep all widths 0..60 with default, custom, CJK wide Short, and no-Short plugin meters.
-	wide := PluginMeters([]view.PluginMeter{
+	// Sweep all widths 0..60 with default, custom, CJK wide Short, and no-Short quota meters.
+	wide := QuotaMeters([]view.QuotaMeter{
 		{Label: "Work", Short: "中1", Percent: 100},
 		{Label: "Build", Percent: 88},
 	}, time.Unix(1000, 0))
@@ -119,21 +119,21 @@ func TestSidebarSessionAndRecentVisualIdentityAlignment(t *testing.T) {
 		SessionRow{Name: "Agy forked child", Short: "△", Age: "12m", Status: "input"},
 		SessionRow{Name: "Missing metadata", Age: "1h"})
 	ctx := SidebarContext{
-		Usage: PluginMeters([]view.PluginMeter{
+		Usage: QuotaMeters([]view.QuotaMeter{
 			{Label: "Codex 7d", Short: "C1", Percent: 32},
 			{Label: "Gemini Models 7d", Short: "✦", Percent: 94},
 		}, time.Unix(1000, 0)),
 		Connected:  true,
 		DaemonName: "local",
 	}
-	fullRows, _ := SidebarRowsWithButtons(combined, theme, 40, 26, ctx)
+	fullRows := SidebarRows(combined, theme, 40, 26, ctx)
 	checkRowsWidth(t, fullRows, 40)
 	joined := ansi.Strip(strings.Join(fullRows, "\n"))
 	mustHave(t, joined, "C1 mogu/Refactor daemon", "C2 mogu/Investigate quota", "π  Pi 中文历史", "C1 Codex work task", "△  Agy forked child", "C1 32% | ✦ 94%")
 
 	// Exhaustive narrow-width safety: no panics, no negative padding, no line exceeds width.
 	for width := 1; width <= 50; width++ {
-		r, _ := SidebarRowsWithButtons(sessions, theme, width, 24, ctx)
+		r := SidebarRows(sessions, theme, width, 24, ctx)
 		checkRowsWidth(t, r, width)
 	}
 }
@@ -167,7 +167,7 @@ func TestSidebarVisualAcceptanceGallery(t *testing.T) {
 		{Name: "Audit quota fallback precedence", Age: "3h"},
 	}
 	defaultCtx := SidebarContext{
-		Usage: PluginMeters([]view.PluginMeter{
+		Usage: QuotaMeters([]view.QuotaMeter{
 			{Label: "Codex 7d", Short: "⌘", Percent: 0, Tone: "danger"},
 			{Label: "Gemini Models 7d", Short: "✦", Percent: 94},
 			{Label: "Claude", Short: "✳", Percent: 62, Tone: "warning"},
@@ -175,7 +175,7 @@ func TestSidebarVisualAcceptanceGallery(t *testing.T) {
 		Connected:  true,
 		DaemonName: "devbox",
 	}
-	rows1, _ := SidebarRowsWithButtons(defaultActive, theme, 40, 28, defaultCtx)
+	rows1 := SidebarRows(defaultActive, theme, 40, 28, defaultCtx)
 	dump("Default symbols + Active + Recent + Mixed Quota (w=40)", 40, rows1)
 
 	// 2. Configured custom Short values (C1, C2, π, △) + custom quota Shorts.
@@ -189,7 +189,7 @@ func TestSidebarVisualAcceptanceGallery(t *testing.T) {
 		{Name: "Pi 历史会话", Short: "π", Age: "1d"},
 	}
 	customCtx := SidebarContext{
-		Usage: PluginMeters([]view.PluginMeter{
+		Usage: QuotaMeters([]view.QuotaMeter{
 			{Label: "codex-work · Codex 7d", Short: "C1", Percent: 32, Tone: "warning"},
 			{Label: "codex-home · Codex 7d", Short: "C2", Percent: 96},
 			{Label: "Claude and GPT models 7d", Short: "△", Percent: 94},
@@ -197,13 +197,13 @@ func TestSidebarVisualAcceptanceGallery(t *testing.T) {
 		Connected:  true,
 		DaemonName: "devbox",
 	}
-	rows2, _ := SidebarRowsWithButtons(customActive, theme, 40, 26, customCtx)
+	rows2 := SidebarRows(customActive, theme, 40, 26, customCtx)
 	dump("Custom Shorts (C1/C2/π/△) + Custom Quota (w=40)", 40, rows2)
 
 	// 3. Narrow terminal overflow (w=22 and w=12) + compact quota width sweep.
-	rowsNarrow22, _ := SidebarRowsWithButtons(customActive[:3], theme, 22, 18, customCtx)
+	rowsNarrow22 := SidebarRows(customActive[:3], theme, 22, 18, customCtx)
 	dump("Narrow terminal overflow (w=22)", 22, rowsNarrow22)
-	rowsNarrow12, _ := SidebarRowsWithButtons(defaultActive[:2], theme, 12, 16, defaultCtx)
+	rowsNarrow12 := SidebarRows(defaultActive[:2], theme, 12, 16, defaultCtx)
 	dump("Ultra-narrow terminal keeps Short (w=12)", 12, rowsNarrow12)
 
 	var quotaSweep strings.Builder

@@ -34,25 +34,21 @@ const groups = computed(skeletonSections)
           <div class="h-3 w-20 rounded bg-line" />
         </div>
         <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-1 pt-2">
-          <template v-for="group in groups" :key="group.id">
-            <div v-if="group.kind === 'divider'" class="mt-auto" data-sidebar-skeleton="divider" />
-            <div
-              v-else :data-sidebar-skeleton="group.id" class="mg-sidebar-part overflow-hidden"
-              :class="{
-                'mg-sidebar-group': group.kind === 'checklist',
-                'shrink-0': !group.rows && (group.kind === 'active' || group.kind === 'recent'),
-                'min-h-[calc(--spacing(11)+var(--spacing-row))]': group.rows && (group.kind === 'active' || group.kind === 'recent'),
-                'max-h-max flex-1': group.kind === 'recent' && group.rows,
-                'py-1': group.kind === 'plugin',
-              }"
-            >
-              <div class="flex items-center gap-2 pl-3 pr-2.5" :class="group.kind === 'plugin' ? 'h-6' : 'h-11'">
-                <div class="h-2.5 w-1/4 rounded bg-line" />
-                <div v-if="group.kind === 'active' || group.kind === 'checklist'" class="h-2.5 w-6 rounded bg-line" />
-              </div>
-              <SidebarRowsSkeleton v-if="group.rows" class="animate-none!" :kind="group.kind" :rows="group.rows" />
+          <div
+            v-for="group in groups" :key="group.kind"
+            :data-sidebar-skeleton="group.kind" class="mg-sidebar-part overflow-hidden"
+            :class="{
+              'shrink-0': !group.rows,
+              'min-h-[calc(--spacing(11)+var(--spacing-row))]': group.rows,
+              'max-h-max flex-1': group.kind === 'recent' && group.rows,
+            }"
+          >
+            <div class="flex h-11 items-center gap-2 pl-3 pr-2.5">
+              <div class="h-2.5 w-1/4 rounded bg-line" />
+              <div v-if="group.kind === 'active'" class="h-2.5 w-6 rounded bg-line" />
             </div>
-          </template>
+            <SidebarRowsSkeleton v-if="group.rows" class="animate-none!" :kind="group.kind" :rows="group.rows" />
+          </div>
         </div>
       </div>
     </div>

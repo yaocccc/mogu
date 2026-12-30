@@ -88,23 +88,22 @@ func TestPluginSettingsOverWire(t *testing.T) {
 	b.fails(proto.CodeBackend, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"})
 }
 
-func TestPluginWidgetRegistryOverWire(t *testing.T) {
+func TestPluginSummaryRegistryOverWire(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	writeExamplePlugin(t, dir)
 	path := filepath.Join(dir, "plugins", "example.lua")
 	const source = `return {id="example", description="Test", onLoad=function(m)
-		m.sidebar.register("one",{title="First",render=function() return {{kind="text",text="private card body"}} end})
-		m.sidebar.register("two",{title="Second",render=function() return {} end})
-		m.summary.register("one",{title="Summary",render=function() return {} end})
+		m.summary.register("one",{title="First",render=function() return {{kind="text",text="private card body"}} end})
+		m.summary.register("two",{title="Second",render=function() return {} end})
 	end}`
 	require.NoError(t, os.WriteFile(path, []byte(source), 0600))
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = dir })
 	a, b := f.connect(t), f.connect(t)
-	info := func() []proto.PluginWidget {
-		return callResult[proto.DaemonInfo](b, proto.MethodDaemonInfo, nil).PluginWidgets
+	info := func() []proto.PluginSummary {
+		return callResult[proto.DaemonInfo](b, proto.MethodDaemonInfo, nil).PluginSummaries
 	}
 	require.That(t, info() != nil && len(info()) == 0)
-	check := func(want []proto.PluginWidget, changed bool) {
+	check := func(want []proto.PluginSummary, changed bool) {
 		t.Helper()
 		got := info()
 		require.That(t, got != nil && slices.Equal(got, want), got)
@@ -117,14 +116,13 @@ func TestPluginWidgetRegistryOverWire(t *testing.T) {
 				changes = append(changes, update)
 			}
 		}
-		require.That(t, len(changes) == 1 && (changes[0].Widgets != nil) == changed, changes)
-		require.That(t, !changed || slices.Equal(changes[0].Widgets, want), changes)
+		require.That(t, len(changes) == 1 && (changes[0].Summaries != nil) == changed, changes)
+		require.That(t, !changed || slices.Equal(changes[0].Summaries, want), changes)
 		b.events = nil
 	}
-	want := []proto.PluginWidget{
-		{Kind: "sidebar", ID: "example.one", Title: "First"},
-		{Kind: "sidebar", ID: "example.two", Title: "Second"},
-		{Kind: "summary", ID: "example.one", Title: "Summary"},
+	want := []proto.PluginSummary{
+		{ID: "example.one", Title: "First"},
+		{ID: "example.two", Title: "Second"},
 	}
 	a.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "example", Enabled: true}, nil)
 	check(want, true)

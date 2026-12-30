@@ -111,7 +111,7 @@ func (v *vm) stateAPI() *lua.LTable {
 	return api
 }
 
-// Called after a successful render and under the lifecycle gate. Compare
+// Called after a successful command or event and under the lifecycle gate. Compare
 // the original bytes so a damaged or replaced file is never overwritten.
 func (s *pluginState) commit(ctx context.Context) error {
 	root, err := s.root(true)

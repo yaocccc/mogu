@@ -130,7 +130,6 @@ bin/mogud init --backend codex,pi --dry-run
 | `messageStyle` | `"style1"` 边框、`"style2"` 底色（默认）、`"style3"` 左标记和气泡 |
 | `linkClick` | `"open"` 本机打开（默认）或 `"copy"` 复制 |
 | `keybindings` | [动作名](../internal/tui/config/defaults.json)对应按键、按键数组或 `[]`（解绑） |
-| `hiddenPluginSidebar` | 隐藏的卡片 ID，如 `["todo.tasks"]`，默认 `[]` |
 
 连接、分组和选模偏好由客户端维护，凭据另存。改完打不开终端时，撤回最近编辑，检查 JSON、主题名和按键。
 
@@ -357,7 +356,7 @@ systemctl --user status mogud.service
 
 ### 兼容性
 
-验证平台为 Linux 和 Chrome/Chromium。两端协议须一致（当前 `16`），用 `mogu --version` 核对。旧 7 位 PIN 不可用，已配对设备无需重配。
+验证平台为 Linux 和 Chrome/Chromium。两端协议须一致（当前 `17`），用 `mogu --version` 核对。旧 7 位 PIN 不可用，已配对设备无需重配。
 
 ### 已知限制
 
@@ -495,7 +494,6 @@ Change language with `/setting appearance`. For custom keys, edit `tui.json` on 
 | `messageStyle` | `"style1"` border, `"style2"` tint (default), `"style3"` left marker and bubbles |
 | `linkClick` | `"open"` locally (default) or `"copy"` |
 | `keybindings` | [Action name](../internal/tui/config/defaults.json) mapped to a key, array of keys, or `[]` to unbind |
-| `hiddenPluginSidebar` | Hidden card IDs, e.g. `["todo.tasks"]`. Default `[]` |
 
 The client manages connections, grouping, and model preferences. Credentials live separately. If startup fails after edits, revert them and check JSON, theme names, and key syntax.
 
@@ -722,7 +720,7 @@ Startup stops if the backup fails, the index is damaged, unrecognized, or too ne
 
 ### Compatibility
 
-Tested on Linux and Chrome/Chromium. Protocol versions must match (currently `16`). Check `mogu --version`. Old 7-digit PINs no longer work; paired devices don't need to pair again.
+Tested on Linux and Chrome/Chromium. Protocol versions must match (currently `17`). Check `mogu --version`. Old 7-digit PINs no longer work; paired devices don't need to pair again.
 
 ### Known limitations
 

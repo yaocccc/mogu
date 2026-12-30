@@ -157,13 +157,10 @@ func TestSettingPluginColumns(t *testing.T) {
 	for _, lang := range []i18n.Language{i18n.Chinese, i18n.English} {
 		m, d := wideFixture(t)
 		m.setLanguage(lang)
-		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
-			{Kind: "sidebar", ID: "todo.tasks", Title: "Todo"},
-			{Kind: "sidebar", ID: "deploy.jobs", Title: "Deploy"},
-		}})
+		m.setInfo(proto.DaemonInfo{})
 		d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) {
 			return proto.PluginList{Plugins: []proto.PluginInfo{
-				{ID: "todo", Name: "Todo", Description: "Todo notes", Enabled: true, Active: true, Available: true},
+				{ID: "review", Name: "Review", Description: "Review notes", Enabled: true, Active: true, Available: true},
 				{ID: "deploy", Name: "Deploy", Description: "Deploy jobs", Active: true, Available: true},
 			}}, nil
 		})
@@ -195,12 +192,12 @@ func TestSettingPluginColumns(t *testing.T) {
 				return strings.Join(lines, "\n")
 			}
 			middle := column(before, list.optionLeft, list.optionRight)
-			for _, label := range []string{"[✓] Todo", "[ ] Deploy"} {
+			for _, label := range []string{"[✓] Review", "[ ] Deploy"} {
 				require.That(t, strings.Contains(middle, label), lang, size, middle)
 			}
 			require.That(t, !strings.Contains(middle, "notes") && !strings.Contains(middle, "jobs"), lang, size, middle)
 			preview := column(before, x, list.w)
-			require.That(t, strings.Contains(preview, "Todo notes") && !strings.Contains(preview, "▎") && strings.Contains(preview, m.tr("[✓] Sidebar", "[✓] 侧栏")), lang, size, preview)
+			require.That(t, strings.Contains(preview, "Review notes") && !strings.Contains(preview, "▎") && strings.Contains(preview, m.tr("Reload plugin", "重新加载插件")), lang, size, preview)
 			// Neither the divider nor the description is part of the switch.
 			drain(t, m, m.popupClick(p, list, x-1, list.optionY))
 			drain(t, m, m.popupClick(p, list, x, list.optionY+len(list.pluginRows)+1))
@@ -210,10 +207,10 @@ func TestSettingPluginColumns(t *testing.T) {
 			noQueuedRequest(t, d)
 			after, moved := render()
 			preview = column(after, x, list.w)
-			require.That(t, moved.optionRight == list.optionRight && strings.Contains(preview, "Deploy jobs") && strings.Contains(preview, m.tr("Sidebar", "侧栏")) && !strings.Contains(preview, "Todo notes"), lang, size, preview)
+			require.That(t, moved.optionRight == list.optionRight && strings.Contains(preview, "Deploy jobs") && !strings.Contains(preview, "Review notes"), lang, size, preview)
 			press(t, m, key(tea.KeyEnter))
 			editing, detail := render()
-			require.That(t, detail.w == list.w && detail.h == list.h && detail.optionLeft == x && detail.rows == 2, lang, size, list, detail)
+			require.That(t, detail.w == list.w && detail.h == list.h && detail.optionLeft == x && detail.rows == 1, lang, size, list, detail)
 			// Only the cursor moves to the detail column; the list stays in place.
 			unmarked := strings.ReplaceAll(ansi.Strip(column(after, 0, x)), "▎", " ")
 			require.That(t, ansi.Strip(column(editing, 0, x)) == unmarked && strings.Contains(column(editing, x, list.w), "▎"), lang, size, editing)
@@ -221,7 +218,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			// the current entry takes focus back to the catalog.
 			drain(t, m, m.popupClick(p, detail, list.optionLeft, list.optionY))
 			switched, detail := render()
-			require.That(t, detail.optionLeft == x && strings.Contains(column(switched, x, list.w), "Todo notes"), lang, size, switched)
+			require.That(t, detail.optionLeft == x && strings.Contains(column(switched, x, list.w), "Review notes"), lang, size, switched)
 			drain(t, m, m.popupClick(p, detail, list.optionLeft, list.optionY+1))
 			_, detail = render()
 			drain(t, m, m.popupClick(p, detail, list.optionLeft, list.optionY+1))
@@ -278,7 +275,7 @@ func TestSettingPluginFailureAndLateReplies(t *testing.T) {
 	drain(t, m, m.update(wireMsg{gen: gen, Message: client.Message{Frame: proto.Frame{Event: proto.EventPluginsChanged}}}))
 	press(t, m, key('y'))
 	mustContain(t, m, "Disconnected")
-	mustNotContain(t, m, "first", "Todos position")
+	mustNotContain(t, m, "first")
 	noQueuedRequest(t, d)
 }
 
@@ -289,7 +286,7 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
 	mustContain(t, m, "未发现插件", "plugins/")
-	mustNotContain(t, m, "Todos 显示位置", "quota")
+	mustNotContain(t, m, "quota")
 	require.That(t, len(m.top().options) == 1, m.top().options)
 	var list proto.PluginList
 	for i := range 12 {
@@ -324,36 +321,28 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 
 func TestSettingPluginDetailsFollowID(t *testing.T) {
 	m, d := wideFixture(t)
-	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{
-		{Kind: "sidebar", ID: "deploy.jobs", Title: "Deploy"},
-		{Kind: "sidebar", ID: "build.jobs", Title: "Build"},
-	}})
+	m.setInfo(proto.DaemonInfo{})
 	deploy := proto.PluginInfo{ID: "deploy", Name: "Deploy", Available: true, Active: true}
 	build := proto.PluginInfo{ID: "build", Name: "Build", Available: true, Active: true, Enabled: true}
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{deploy}}
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
 	drain(t, m, m.openSettings("plugins"))
 	expect(t, d, proto.MethodPluginsList, nil)
-	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "deploy", "[ ] 启用插件", "仅本机 TUI", "[ ] 侧栏")
-	mustNotContain(t, m, "Todos 显示位置")
-	require.That(t, slices.Equal(m.opts.HiddenPluginSidebar, []string{"deploy.jobs"}))
+	press(t, m, key(tea.KeyEnter))
+	mustContain(t, m, "deploy", "[ ] 启用插件", "所有客户端")
 	noQueuedRequest(t, d)
 
 	// An insertion before the current plugin must not change the editor target.
 	catalog.Plugins = []proto.PluginInfo{build, deploy}
 	drain(t, m, event(m, proto.EventPluginsChanged, struct{}{}))
 	expect(t, d, proto.MethodPluginsList, nil)
-	mustContain(t, m, "deploy", "仅本机 TUI", "[ ] 侧栏")
+	mustContain(t, m, "deploy", "所有客户端")
 	mustContain(t, m, "Build") // still visible in the middle column
 	press(t, m, key(tea.KeyEscape))
 	o, _ := m.top().chosen()
 	require.That(t, o.value == "lua/deploy", o)
-	press(t, m, key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyEnter))
-	mustContain(t, m, "build", "[ ] 侧栏")
-	require.That(t, slices.Equal(m.opts.HiddenPluginSidebar, []string{"deploy.jobs", "build.jobs"}))
-	press(t, m, key(tea.KeyUp))
-	mustContain(t, m, "停用", "所有客户端")
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+	mustContain(t, m, "build", "停用", "所有客户端")
 	catalog.Plugins = []proto.PluginInfo{deploy}
 	refresh := event(m, proto.EventPluginsChanged, struct{}{})
 	press(t, m, key(tea.KeyEnter))

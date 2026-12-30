@@ -157,7 +157,6 @@ func (m *Model) resetDaemonViews() {
 	m.choice = 0
 	m.sel = mouseSelection{}
 	m.side.tooltip = nil
-	m.side.pluginOffset = 0
 	m.historyVersion++
 	m.invalidateViews()
 }
@@ -312,7 +311,6 @@ func (m *Model) promoteChat() {
 	m.workspace.historyOffset = m.side.historyOffset
 	m.workspace = nil
 	m.side.historyOffset = 0
-	m.side.pluginOffset = 0
 	m.side.tooltip = nil
 	m.link.chatOnly = false
 }

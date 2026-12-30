@@ -281,24 +281,18 @@ func rawTool(item view.Item, th config.Theme, width int) []string {
 	return l.Lines
 }
 
-// Display shares the tool layout and adds local controls and leaf targets.
-// Containers that only allow reading need not dispatch published actions.
+// Display renders a read-only panel with local fold and tab controls.
 func (s *DisplayState) Display(blocks []view.DisplayBlock, th config.Theme, width int, path string, compact bool, now time.Time) DisplayPage {
-	return s.display(blocks, th, width, path, compact, now, now.Unix())
-}
-
-// Card meters count down by daemon minute even when a row updates by second.
-func (s *DisplayState) display(blocks []view.DisplayBlock, th config.Theme, width int, path string, compact bool, meterTime time.Time, second int64) DisplayPage {
 	if width < 1 {
 		return DisplayPage{}
 	}
-	l := displayLayout{theme: th, width: width, second: second, now: meterTime, folds: s.Folds, state: s, compact: compact}
+	l := displayLayout{theme: th, width: width, second: now.Unix(), now: now, folds: s.Folds, state: s, compact: compact}
 	l.blocks(blocks, 0, path)
 	return l.DisplayPage
 }
 
 // TaskSection is reserved for the client's synthetic top-level section;
-// it cannot be a registered widget ID.
+// it cannot be a registered summary ID.
 const TaskSection = ":tasks"
 
 // Summary renders the panel's synthetic card sections. Only these headers
@@ -420,15 +414,13 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 			for _, line := range displayTable(b.Table, l.width-len(indent), l.theme) {
 				l.Lines = append(l.Lines, indent+line)
 			}
-			l.leaf(start, id, b.Action)
 		case "meter":
 			if b.Percent != nil {
 				indent := l.indent(depth)
-				q := PluginMeters([]view.PluginMeter{{Label: b.Label, Percent: *b.Percent, Tone: b.Tone, ResetAt: b.ResetAt}}, l.now)
+				q := QuotaMeters([]view.QuotaMeter{{Label: b.Label, Percent: *b.Percent, Tone: b.Tone, ResetAt: b.ResetAt}}, l.now)
 				for _, line := range meterRows(q, l.width-len(indent), l.theme) {
 					l.Lines = append(l.Lines, indent+line)
 				}
-				l.leaf(start, id, b.Action)
 			}
 		case "button":
 			if l.parent != "" {
@@ -444,7 +436,7 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 				l.add(depth, false, accent(label))
 				l.task = parent
 			} else {
-				l.button(depth, id, b.Action, b.Label, nil)
+				l.button(depth, b.Action, b.Label)
 			}
 		case "section":
 			expanded, set := l.folds[id]
@@ -488,7 +480,6 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 				spans = displayMarkdown(Clean(b.Text))
 			}
 			l.add(depth, b.Kind == "heading", spans...)
-			l.leaf(start, id, b.Action)
 		default:
 			continue
 		}
@@ -506,7 +497,7 @@ func readOnlyChecklist(b view.DisplayBlock) (int, bool) {
 	}
 	done := 0
 	for _, r := range b.Rows {
-		if r.Checked != nil || r.Action != nil || len(r.Actions) != 0 ||
+		if r.Checked != nil || r.Action != nil ||
 			r.Collapsed || len(r.Blocks) != 0 || r.Timer != nil || len(r.Meta)+len(r.Hint) != 0 ||
 			len(r.Marker) == 0 || strings.TrimSpace(spanText(r.Spans)) == "" {
 			return 0, false
@@ -637,24 +628,15 @@ func (l *displayLayout) markLive(t *view.DisplayTimer, start int) {
 }
 
 func (l *displayLayout) row(row view.DisplayRow, depth int, id string) {
-	if l.state != nil && (!row.Collapsed || len(row.Blocks) == 0) && (row.Checked != nil || row.Action != nil) {
-		l.actionRow(row, depth, id)
+	if (!row.Collapsed || len(row.Blocks) == 0) && row.Checked != nil && (l.parent == "" || row.Action == nil) {
+		l.checkedRow(row, depth, id)
 		return
 	}
 	if row.Collapsed {
-		// The title discloses the body. A published checkbox belongs to
-		// the separate primary button, never to the disclosure target.
-		primary := l.state != nil && validAction(row.Action)
-		if row.Checked != nil && !primary {
+		if row.Checked != nil {
 			row.Spans = append([]view.PluginSpan{muted(Variant(*row.Checked, "✓ ", "☐ "))}, row.Spans...)
 		}
 		l.foldHeader(row, depth, Variant(len(row.Blocks) != 0, id, ""))
-		if l.state != nil {
-			if primary {
-				l.button(depth+1, id, row.Action, "", row.Checked)
-			}
-			l.secondary(row, depth, id)
-		}
 		if len(row.Blocks) != 0 && l.folds[id] {
 			l.blocks(row.Blocks, depth+1, id)
 		}
@@ -690,9 +672,6 @@ func (l *displayLayout) row(row view.DisplayRow, depth int, id string) {
 		start := len(l.Lines)
 		l.add(depth, false, spans...)
 		l.markLive(row.Timer, start)
-		if l.state != nil {
-			l.secondary(row, depth, id)
-		}
 		l.blocks(row.Blocks, depth+1, id)
 	}
 	l.task = parent
@@ -720,7 +699,7 @@ func fitTidy(s string, width int) string {
 func summaryStatsRow(r view.DisplayRow) bool {
 	return len(r.Marker) > 0 && len(r.Spans) > 0 && (len(r.Meta) > 0 || r.Timer != nil) &&
 		len(r.Hint) == 0 && len(r.Blocks) == 0 && !r.Collapsed && r.Checked == nil &&
-		r.Action == nil && len(r.Actions) == 0
+		r.Action == nil
 }
 
 func (l *displayLayout) summaryRow(row view.DisplayRow) {

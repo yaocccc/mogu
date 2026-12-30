@@ -26,7 +26,8 @@ function documentOf(result: PluginRunResult): PluginView | undefined {
 
 // A reply gets one chance to open. Even a temporary switch away or another
 // dialog opening and closing while it is in flight invalidates that chance.
-export function viewRequest(valid: () => boolean, trigger = document.activeElement) {
+export function viewRequest(valid: () => boolean) {
+  const trigger = document.activeElement
   const serial = ++latest
   const tab = activeTab.value
   const key = bindingKey(tab)
@@ -37,9 +38,8 @@ export function viewRequest(valid: () => boolean, trigger = document.activeEleme
   let pending = eligible()
   const stop = watch(eligible, () => { pending = false }, { flush: 'sync', once: true })
 
-  const active = () => pending && serial === latest && eligible()
   function present(result: PluginRunResult) {
-    if (!active()) return false
+    if (!pending || serial !== latest || !eligible()) return false
     const doc = documentOf(result)
     if (!doc) return false
     pending = false
@@ -62,5 +62,5 @@ export function viewRequest(valid: () => boolean, trigger = document.activeEleme
     }
     return true
   }
-  return { active, present, stop }
+  return { present, stop }
 }

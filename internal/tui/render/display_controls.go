@@ -23,69 +23,25 @@ func (l *displayLayout) target(start int, b PluginButton) {
 	}
 }
 
-func (l *displayLayout) leaf(start int, id string, a *view.DisplayAction) {
-	if l.state != nil && validAction(a) {
-		l.target(start, PluginButton{Path: id, ActionID: a.ID, Label: oneLine(a.Label)})
-	}
-}
-
-func (l *displayLayout) button(depth int, id string, a *view.DisplayAction, label string, checked *bool) {
+func (l *displayLayout) button(depth int, a *view.DisplayAction, label string) {
 	if validAction(a) {
 		label = a.Label
 	}
 	if label = oneLine(label); label == "" {
 		return
 	}
-	label = "[" + label + "]"
-	if checked != nil {
-		label = Variant(*checked, "✓ ", "☐ ") + label
-	}
-	start := len(l.Lines)
-	l.addLines(depth, false, accent(label))
-	l.leaf(start, id, a)
+	l.addLines(depth, false, accent("["+label+"]"))
 }
 
-// Header controls never include nested content. A checkbox may have a
-// trailing hover icon; other secondary actions use their explicit labels.
-func (l *displayLayout) actionRow(r view.DisplayRow, depth int, id string) {
+func (l *displayLayout) checkedRow(r view.DisplayRow, depth int, id string) {
 	start := len(l.Lines)
 	indent := l.indent(depth)
 	r.Meta = appendTimer(slices.Clip(r.Meta), l.timer(r.Timer), len(r.Marker)+len(r.Hint) > 0)
-	rows, btn := pluginActionRows(id, r, l.width-len(indent), l.theme, l.compact)
-	if r.Checked != nil && btn.Width > 0 {
-		// Include the indent so a nested row highlights and reveals its
-		// trailing control just like a top-level checkbox.
-		btn.Width += len(indent)
-	} else {
-		btn.X += len(indent)
-	}
-	for i, row := range rows {
-		if btn.Width > 0 && (i == btn.Y || r.Checked != nil) {
-			hit := btn
-			hit.Y = len(l.Lines)
-			l.Buttons = append(l.Buttons, hit)
-		}
+	for _, row := range checkedTaskRows(r, l.width-len(indent), l.theme, l.compact) {
 		l.Lines = append(l.Lines, indent+row)
 	}
 	l.markLive(r.Timer, start)
-	if btn.DeleteActionID == "" {
-		l.secondary(r, depth, id)
-	}
 	l.blocks(r.Blocks, depth+1, id)
-}
-
-func (l *displayLayout) secondary(r view.DisplayRow, depth int, id string) {
-	for i := range r.Actions {
-		a := &r.Actions[i]
-		if !validAction(a) || r.Action != nil && a.ID == r.Action.ID {
-			continue
-		}
-		start := len(l.Buttons)
-		l.button(depth+1, id, a, "", nil)
-		for j := start; j < len(l.Buttons); j++ {
-			l.Buttons[j].secondary = true
-		}
-	}
 }
 
 func (l *displayLayout) tabs(tabs []view.DisplayTab, depth int, id string) {
@@ -112,7 +68,7 @@ func (l *displayLayout) tabs(tabs []view.DisplayTab, depth int, id string) {
 			line = indent
 		}
 		if l.state != nil {
-			l.Buttons = append(l.Buttons, PluginButton{Path: id, Tab: displayKey(i, t.Key), Label: oneLine(t.Title), Y: len(l.Lines), X: ansi.StringWidth(line), Width: w})
+			l.Buttons = append(l.Buttons, PluginButton{Path: id, Tab: displayKey(i, t.Key), Y: len(l.Lines), X: ansi.StringWidth(line), Width: w})
 		}
 		line += paint(label, Variant(i == active, l.theme.Accent, l.theme.Muted))
 	}

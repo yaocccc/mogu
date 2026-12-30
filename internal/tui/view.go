@@ -38,11 +38,9 @@ type layout struct {
 	parentSession       hitRect
 	compY, compRows     int
 	compFirst           int
-	latest              hitRect               // [↓ Latest] on the status row
-	pluginButtons       []render.PluginButton // absolute screen cells, last frame only
-
-	pluginTimer, sideTimer bool
-	timersKnown            bool
+	latest              hitRect // [↓ Latest] on the status row
+	pluginTimer         bool
+	timersKnown         bool
 	// detailX/W is the tool inspector pane in screen columns (inspector.go).
 	detailX, detailW                  int
 	paneHeader, columnHeader          string
@@ -145,7 +143,7 @@ func (m *Model) View() tea.View {
 	}
 	rows, cursor := m.mainView(mainW, h)
 	if inspectFull {
-		m.lay.pluginTimer, m.lay.sideTimer = false, false
+		m.lay.pluginTimer = false
 		rows, cursor = m.fullscreenInspector(w, h)
 	} else if detailW > 0 {
 		detail = m.inspectorView()

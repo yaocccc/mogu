@@ -14,13 +14,12 @@ const usageHoverDelay = 200 * time.Millisecond
 
 type usageHoverMsg struct{ seq uint64 }
 
-// Keep the immutable group, not just its position: a refresh can put another
-// plugin under the same cell while a timer or a pinned detail is live.
+// Track the immutable footer so a refresh invalidates pending or pinned details.
 type usageTarget struct {
 	gen    uint64
 	tabID  int
 	scope  string
-	footer *view.PluginFooter
+	footer *view.QuotaFooter
 }
 
 type usageHoverState struct {
@@ -35,12 +34,12 @@ func (m *Model) usageAt(x, y int) (usageTarget, bool) {
 	if y != m.height-1 {
 		return usageTarget{}, false
 	}
-	if !m.pointerInteractive() || !m.pluginPointerActive() || m.cur == nil || m.footerVisible(m.cur) || m.sel.dragging {
+	if !m.pointerInteractive() || m.inspectorFullscreen() || m.cur == nil || m.footerVisible(m.cur) || m.sel.dragging {
 		return usageTarget{}, false
 	}
 	target := usageTarget{gen: m.generation, tabID: m.cur.id}
 	if m.usageRowAt(x, y) {
-		target.scope, target.footer = m.sidebarScope().key, m.pluginFooter()
+		target.scope, target.footer = m.sidebarScope().key, m.quotaFooter()
 		return target, target.footer != nil
 	}
 	return usageTarget{}, false
@@ -66,9 +65,8 @@ func (m *Model) usageValid() bool {
 
 func (m *Model) trackUsageHover(x, y int) tea.Cmd {
 	h := &m.usageHover
-	// The default footer dismisses on leaving its row. Explicit hover
-	// popovers let the pointer enter the frame to scroll it.
-	if m.usageValid() && (h.pinned || h.box.contains(x, y) && h.target.footer.Popover == "hover") {
+	// The footer dismisses on leaving its row unless pinned by a click.
+	if m.usageValid() && h.pinned {
 		m.side.tooltip = nil
 		return nil
 	}
@@ -77,7 +75,7 @@ func (m *Model) trackUsageHover(x, y int) tea.Cmd {
 		return nil
 	}
 	m.closeUsage()
-	if !ok || target.footer.Popover == "click" {
+	if !ok {
 		return nil
 	}
 	h.on, h.target, h.x, h.y = true, target, x, y
@@ -152,58 +150,24 @@ func (m *Model) overlayUsagePopup(rows []string) {
 
 type sidebarMeterTick struct{ gen uint64 }
 
-// Refresh sidebar countdowns on the daemon minute without a faster animation timer.
+// Refresh quota detail countdowns on the daemon minute without a faster animation timer.
 func (m *Model) sidebarMeterTick() tea.Cmd {
-	if m.meterTickPending || m.pluginConnection() == nil {
+	if m.meterTickPending || !m.workspaceOnline() {
 		return nil
 	}
-	tick := func(now time.Time) tea.Cmd {
-		m.meterTickPending = true
-		gen := m.generation
-		return tea.Tick(now.Truncate(time.Minute).Add(time.Minute).Sub(now), func(time.Time) tea.Msg { return sidebarMeterTick{gen} })
-	}
-	counting := func(now time.Time, meters []view.PluginMeter, details []view.PluginFooterDetail) bool {
-		minute := now.Truncate(time.Minute).UnixMilli()
-		return slices.ContainsFunc(meters, func(v view.PluginMeter) bool { return v.ResetAt > minute }) ||
-			slices.ContainsFunc(details, func(v view.PluginFooterDetail) bool { return v.ResetAt > minute })
-	}
 	h := &m.usageHover
-	if f := h.target.footer; h.shown && f != nil {
-		now := time.Now().Add(m.sidebarScope().skew)
-		if counting(now, f.Meters, f.Details) {
-			return tick(now)
-		}
+	f := h.target.footer
+	if !h.shown || f == nil {
+		return nil
 	}
-	if m.lay.sideW > 0 {
-		ws := m.sidebarScope()
-		now := time.Now().Add(ws.skew)
-		if cardsCounting(m.visibleSidebarCards(ws.info.PluginSidebar), now) {
-			return tick(now)
-		}
-	}
-	return nil
-}
-
-func cardsCounting(cards []view.PluginCard, now time.Time) bool {
+	now := time.Now().Add(m.sidebarScope().skew)
 	minute := now.Truncate(time.Minute).UnixMilli()
-	var counting func([]view.DisplayBlock) bool
-	counting = func(blocks []view.DisplayBlock) bool {
-		for _, b := range blocks {
-			if b.Kind == "meter" && b.ResetAt > minute || counting(b.Blocks) {
-				return true
-			}
-			for _, r := range b.Rows {
-				if counting(r.Blocks) {
-					return true
-				}
-			}
-			for _, tab := range b.Tabs {
-				if counting(tab.Blocks) {
-					return true
-				}
-			}
-		}
-		return false
+	counting := slices.ContainsFunc(f.Meters, func(v view.QuotaMeter) bool { return v.ResetAt > minute }) ||
+		slices.ContainsFunc(f.Details, func(v view.QuotaFooterDetail) bool { return v.ResetAt > minute })
+	if !counting {
+		return nil
 	}
-	return slices.ContainsFunc(cards, func(c view.PluginCard) bool { return counting(c.Blocks) })
+	m.meterTickPending = true
+	gen := m.generation
+	return tea.Tick(now.Truncate(time.Minute).Add(time.Minute).Sub(now), func(time.Time) tea.Msg { return sidebarMeterTick{gen} })
 }

@@ -20,7 +20,7 @@ import (
 func TestSessionSummaryBusyAndDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &Server{ctx: t.Context()}
-		s.plugins.manager = plugin.New("", nil)
+		s.plugins.manager = plugin.New("")
 		s.plugins.slots = make(chan struct{}, 1)
 		h := &handle{s: s, id: "h", jobs: make(chan func())}
 		s.handles = map[string]*handle{h.id: h}

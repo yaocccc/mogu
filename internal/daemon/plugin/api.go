@@ -7,17 +7,6 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
-// All contributions are rendered and published together under one budget.
-type snapshot struct {
-	cards    []Card
-	bindings map[actionKey]string
-}
-
-type renderer struct {
-	id, title string
-	fn        *lua.LFunction
-}
-
 func validText(s string, limit int) bool {
 	if len(s) > limit || !utf8.ValidString(s) {
 		return false
@@ -34,7 +23,6 @@ func validText(s string, limit int) bool {
 func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	L := v.L
 	api := L.NewTable()
-	api.RawSetString("sidebar", v.sidebarAPI())
 	summary := L.NewTable()
 	summary.RawSetString("register", L.NewFunction(v.registerSummary(validateView)))
 	api.RawSetString("summary", summary)
@@ -70,66 +58,33 @@ func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	http := L.NewTable()
 	http.RawSetString("post", L.NewFunction(v.httpPost))
 	api.RawSetString("http", http)
-	api.RawSetString("command", L.NewFunction(v.registerHandler(v.commands, v.snapshots)))
-	api.RawSetString("action", L.NewFunction(v.registerHandler(v.actions, nil)))
+	api.RawSetString("command", L.NewFunction(v.registerCommand))
 	return api
 }
 
-func (v *vm) registerHandler(handlers map[string]*lua.LFunction, snapshots map[string]SnapshotSource) lua.LGFunction {
-	return func(L *lua.LState) int {
-		name := L.CheckString(1)
-		if !v.registering || !validCommand.MatchString(name) || handlers[name] != nil || len(handlers) >= 16 {
-			L.RaiseError("invalid handler registration")
-		}
-		if L.GetTop() > 2 {
-			if snapshots == nil || L.GetTop() != 3 {
-				L.RaiseError("invalid handler options")
-			}
-			L.CheckTable(3).ForEach(func(key, value lua.LValue) {
-				if key != lua.LString("snapshot") {
-					L.RaiseError("invalid command options")
-				}
-				switch value {
-				case lua.LFalse:
-				case lua.LTrue:
-					snapshots[name] = SnapshotExtension
-				case lua.LString("session"):
-					snapshots[name] = SnapshotSession
-				case lua.LString("context"):
-					snapshots[name] = SnapshotContext
-				default:
-					L.RaiseError("invalid command options")
-				}
-			})
-		}
-		handlers[name] = L.CheckFunction(2)
-		return 0
+func (v *vm) registerCommand(L *lua.LState) int {
+	name := L.CheckString(1)
+	if !v.registering || !validCommand.MatchString(name) || v.commands[name] != nil || len(v.commands) >= 16 || L.GetTop() > 3 {
+		L.RaiseError("invalid command registration")
 	}
-}
-
-func (v *vm) sidebarAPI() *lua.LTable {
-	L := v.L
-	api := L.NewTable()
-	const maxCards, maxTitle = 2, 64
-	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
-		name := L.CheckString(1)
-		spec := L.CheckTable(2)
-		title, ok := inlineText(spec.RawGetString("title"), maxTitle, false)
-		fn, _ := spec.RawGetString("render").(*lua.LFunction)
-		if !v.registering || !validName.MatchString(name) || len(v.renderers) >= maxCards ||
-			!ok || title == "" || fn == nil {
-			L.RaiseError("invalid card registration")
-		}
-		id := v.id + "." + name
-		for _, r := range v.renderers {
-			if r.id == id {
-				L.RaiseError("duplicate card")
+	if L.GetTop() == 3 {
+		L.CheckTable(3).ForEach(func(key, value lua.LValue) {
+			if key != lua.LString("snapshot") {
+				L.RaiseError("invalid command options")
 			}
-		}
-		v.renderers = append(v.renderers, renderer{id, title, fn})
-		return 0
-	}))
-	return api
+			switch value {
+			case lua.LFalse:
+			case lua.LString("session"):
+				v.snapshots[name] = SnapshotSession
+			case lua.LString("context"):
+				v.snapshots[name] = SnapshotContext
+			default:
+				L.RaiseError("invalid command options")
+			}
+		})
+	}
+	v.commands[name] = L.CheckFunction(2)
+	return 0
 }
 
 func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
@@ -137,7 +92,7 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	ctx := L.NewTable()
 	ctx.RawSetString("args", lua.LString(j.args))
 	// A plugin can retain the context or a bound method. Invalidate all
-	// result setters before rendering, including on the action path.
+	// result setters as soon as the callback returns.
 	defer func() {
 		result = nil
 		ctx.RawSetString("data", lua.LNil)
@@ -186,19 +141,4 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 		return err
 	}
 	return nil
-}
-
-func (v *vm) render(prev snapshot) (snapshot, error) {
-	out := snapshot{bindings: make(map[actionKey]string)}
-	for _, r := range v.renderers {
-		card, err := v.renderCard(r, prev, out)
-		if err != nil {
-			return snapshot{}, err
-		}
-		if card.Blocks == "" {
-			continue
-		}
-		out.cards = append(out.cards, card)
-	}
-	return out, nil
 }

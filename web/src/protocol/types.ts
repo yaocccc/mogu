@@ -40,7 +40,6 @@ import type {
   OperationRef,
   OperationStatus,
   Patch,
-  PluginActParams,
   PluginCommands,
   PluginList,
   PluginReloadParams,
@@ -48,7 +47,6 @@ import type {
   PluginRunResult,
   PluginsChanged,
   PluginSetEnabledParams,
-  PluginSidebar,
   ProjectAddParams,
   ProjectPinParams,
   ProjectRef,
@@ -83,6 +81,7 @@ import type {
   SubmitParams,
   ToolViewParams,
   ToolViewResult,
+  UsageFooter,
   UsagePlans,
   UsageSetEnabledParams,
   UsageSetSourceParams,
@@ -102,7 +101,6 @@ interface Calls {
   [Methods.DaemonInfo]: [undefined, DaemonInfo]
   [Methods.DaemonWebBundle]: [WebBundleParams, WebBundle]
   [Methods.PluginsRun]: [PluginRunParams, PluginRunResult]
-  [Methods.PluginsAct]: [PluginActParams, PluginRunResult]
   [Methods.PluginsList]: [undefined, PluginList]
   [Methods.PluginsReload]: [PluginReloadParams, PluginList]
   [Methods.PluginsSetEnabled]: [PluginSetEnabledParams, PluginList]
@@ -175,13 +173,13 @@ export interface EventPayloads {
   'sessions.live': SessionsLive
   'projects.changed': ProjectsResult
   'usage.changed': UsagePlans
+  'usage.footerChanged': UsageFooter
   'delegates.changed': Record<string, never>
   'backend.toolsChanged': Record<string, never>
   /** Invalidate usage.settings on all authenticated connections. */
   'usage.settingsChanged': Record<string, never>
   'accounts.changed': Accounts
   'plugins.commandsChanged': PluginCommands
-  'plugins.sidebarChanged': PluginSidebar
 
   'plugins.changed': PluginsChanged
   'plugins.summaryChanged': Record<string, never>

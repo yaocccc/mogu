@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -35,7 +34,7 @@ func (m *Model) footerTargetIn(ctx render.SidebarContext, layout render.SidebarL
 	case cells.Settings.Contains(cx):
 		return footerSettings
 	case cells.Usage.Contains(cx):
-		if f := m.pluginFooter(); f != nil && f.Popover != "none" {
+		if m.quotaFooter() != nil {
 			return footerUsage
 		}
 	}
@@ -74,13 +73,13 @@ func (m *Model) overlayAnchoredPopup(rows []string) {
 	}
 }
 
-// pluginFooter follows the daemon being browsed in the sidebar.
-func (m *Model) pluginFooter() *view.PluginFooter {
+// quotaFooter follows the daemon being browsed in the sidebar.
+func (m *Model) quotaFooter() *view.QuotaFooter {
 	ws := m.sidebarScope()
 	if m.workspace == nil && m.conn == nil {
 		return nil
 	}
-	if f := ws.info.PluginFooter; f != nil && (len(f.Meters) > 0 || len(f.Details) > 0) {
+	if f := ws.info.QuotaFooter; f != nil && (len(f.Meters) > 0 || len(f.Details) > 0) {
 		return f
 	}
 	return nil
@@ -88,22 +87,22 @@ func (m *Model) pluginFooter() *view.PluginFooter {
 
 // footerDetails are the footer's hover-only rows, on the browsed daemon's clock.
 func (m *Model) footerDetails() []render.PlanDetail {
-	f := m.pluginFooter()
+	f := m.quotaFooter()
 	if f == nil {
 		return nil
 	}
-	return render.PluginDetails(f.Details, time.Now().Add(m.sidebarScope().skew))
+	return render.QuotaDetails(f.Details, time.Now().Add(m.sidebarScope().skew))
 }
 
-// footerMeters maps the quota footer to render data: the title in the UI
-// language, and countdowns on the browsed daemon's clock.
+// footerMeters maps the quota footer to render data, with countdowns on the
+// browsed daemon's clock.
 func (m *Model) footerMeters() (string, []render.PlanQuota) {
-	f := m.pluginFooter()
+	f := m.quotaFooter()
 	if f == nil {
 		return "", nil
 	}
 	now := time.Now().Add(m.sidebarScope().skew)
-	return m.tr(f.Title, cmp.Or(f.TitleZh, f.Title)), render.PluginMeters(f.Meters, now)
+	return f.Title, render.QuotaMeters(f.Meters, now)
 }
 
 // usageRowAt excludes the daemon selector and non-interactive summaries.

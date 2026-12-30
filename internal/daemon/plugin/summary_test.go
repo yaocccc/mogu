@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,18 +15,17 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestSummaryWidgets(t *testing.T) {
+func TestSummaryRegistrations(t *testing.T) {
 	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
 		m.summary.register("empty", {title="Empty", render=function() return {} end})
 		m.summary.register("busy", {title="Busy", render=function() error("not at load") end})
 	end}`)
 	require.NoError(t, m.Reload([]string{"demo"}))
-	require.That(t, slices.Equal(m.Widgets(), []Widget{
-		{Kind: "summary", ID: "demo.busy", Title: "Busy"},
-		{Kind: "summary", ID: "demo.empty", Title: "Empty"},
-	}), m.Widgets())
-	require.That(t, len(m.Sidebar()) == 0, "summaries published as ordinary cards")
+	require.That(t, slices.Equal(m.SummaryRegistrations(), []SummaryInfo{
+		{ID: "demo.busy", Title: "Busy"},
+		{ID: "demo.empty", Title: "Empty"},
+	}), m.SummaryRegistrations())
 }
 
 func TestSummaryRender(t *testing.T) {
@@ -34,28 +34,24 @@ func TestSummaryRender(t *testing.T) {
 		var changes atomic.Int32
 		gate := make(chan struct{})
 		m.SetSummaryChanged(func() {
-			m.Widgets()
+			m.SummaryRegistrations()
 			changes.Add(1)
 			<-gate // invalidation must not block the worker or its caller
 		})
 		write(t, dir, "config.json", `{"demo":{"prefix":"cfg"}}`)
 		write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
-			local renders, backend=0, "none"
+			local backend="none"
 			m.command("save",function() m.state.save({n=7}) end)
 			m.command("fail",function() error("private") end)
-			m.action("inc",function() m.state.save({n=m.state.read().n+1}) end)
+			m.command("inc",function() m.state.save({n=m.state.read().n+1}) end)
 			m.on("turn.completed",function(e) backend=e.backend end)
-			m.sidebar.register("a",{title="Sidebar",render=function()
-				renders=renders+1
-				return {{kind="button",label="Go",on={click={action="inc"}}}}
-			end})
 			m.summary.register("z",{title="Z",render=function(c)
 				c.session.stats.n=99
 				return {{kind="text",text=c.logicalId}}
 			end})
 			m.summary.register("a",{title="A",render=function(c)
 				for k in pairs(c) do assert(k=="logicalId" or k=="session") end
-				return {{kind="field",label=m.config.prefix,text=backend..":"..m.state.read().n..":"..c.session.stats.n..":"..renders}}
+				return {{kind="field",label=m.config.prefix,text=backend..":"..m.state.read().n..":"..c.session.stats.n}}
 			end})
 		end}`)
 		require.NoError(t, m.Reload([]string{"demo"}))
@@ -63,7 +59,6 @@ func TestSummaryRender(t *testing.T) {
 		close(gate)
 		_, err := m.Run(t.Context(), "demo.fail", "")
 		require.That(t, err != nil)
-		card := m.Sidebar()[0]
 		check := func(id, want string, count int32) {
 			t.Helper()
 			got, err := m.Summaries(t.Context(), id, json.RawMessage(`{"stats":{"n":3}}`))
@@ -72,14 +67,13 @@ func TestSummaryRender(t *testing.T) {
 				got[0].Source == nil && got[0].Text == want && got[1].ID == "demo.z" && got[1].Text == id, got)
 			require.That(t, cardBlocks(t, got[0].Card)[0].Kind == "field")
 			synctest.Wait()
-			require.That(t, changes.Load() == count && slices.Equal(m.Sidebar(), []Card{card}), changes.Load(), m.Sidebar())
+			require.That(t, changes.Load() == count, changes.Load())
 		}
-		check("session1", "cfg: none:7:3:2", 1)
-		check("session2", "cfg: none:7:3:2", 1)
-		_, err = m.Act(t.Context(), card.ID, cardBlocks(t, card)[0].Action.ID)
-		require.NoError(t, err)
+		check("session1", "cfg: none:7:3", 1)
+		check("session2", "cfg: none:7:3", 1)
+		run(t, m, "demo.inc", "", Result{})
 		m.emit("turn.completed", map[string]string{"backend": "pi"}, nil)
-		check("session1", "cfg: pi:8:3:4", 3)
+		check("session1", "cfg: pi:8:3", 3)
 	})
 }
 
@@ -114,24 +108,26 @@ func TestSummaryDeadline(t *testing.T) {
 	require.That(t, errors.Is(err, context.Canceled), err)
 }
 
+// Hold the worker at the reply to a completed job, leaving later reads queued.
+// Only used inside synctest, with no outstanding registry writes.
+func holdReply(t *testing.T, m *Manager, id string, j job) func() {
+	t.Helper()
+	j.reply = make(chan response)
+	m.active[id].jobs <- j
+	synctest.Wait()
+	return sync.OnceFunc(func() { require.NoError(t, (<-j.reply).err) })
+}
+
 func TestSummaryBusyVM(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
-		gate, release := context.WithCancel(t.Context())
-		var pause atomic.Bool
-		m := New(dir, func() {
-			if pause.Load() {
-				<-gate.Done()
-			}
-		})
+		m := New(dir)
 		defer m.Close()
-		defer release()
 		view := &testToolView{kind: "summary", Name: "update_plan"}
 		m.SetToolViewHost(func(_, _ string, _ []byte) (ToolView, error) { return view, nil }, nil)
 		write(t, dir, "busy.lua", `return {id="busy",description="Test",onLoad=function(m)
 			local value, renders="before",0
 			m.on("turn.completed",function() value="after" end)
-			m.sidebar.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
 			m.summary.register("b",{title="B",render=function()
 				renders=renders+1
 				return {{kind="text",text=value..renders}}
@@ -144,9 +140,8 @@ func TestSummaryBusyVM(t *testing.T) {
 			m.summary.register("plan",{title="Plan",source={tool="update_plan"}})
 		end}`)
 		require.NoError(t, m.Reload([]string{"busy", "quick", "src"}))
-		pause.Store(true)
-		m.emit("turn.completed", nil, nil)
-		synctest.Wait() // busy is blocked publishing its sidebar, before the summary job.
+		release := holdReply(t, m, "busy", job{event: "turn.completed"})
+		defer release()
 		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 		defer cancel()
 		got, err := m.Summaries(ctx, "one", json.RawMessage(`{}`))
@@ -243,7 +238,7 @@ func TestSummarySource(t *testing.T) {
 		require.That(t, err != nil)
 		synctest.Wait()
 		require.That(t, changes.Load() == 0 && calls == 1)
-		require.That(t, slices.Equal(m.Widgets(), []Widget{{Kind: "summary", ID: "demo.plan", Title: "Plan"}}), m.Widgets())
+		require.That(t, slices.Equal(m.SummaryRegistrations(), []SummaryInfo{{ID: "demo.plan", Title: "Plan"}}), m.SummaryRegistrations())
 		for _, bad := range []string{
 			`m.summary.register("bad",{title="Bad",source={tool="bad"}})`,
 			`m.summary.register("bad",{title="Bad",source={tool=type}})`,
@@ -261,7 +256,7 @@ func TestSummarySource(t *testing.T) {
 		got, err = m.Summaries(t.Context(), "one", json.RawMessage(`{}`))
 		require.NoError(t, err)
 		require.That(t, calls == 3 && len(got) == 1 && got[0].Source == nil && got[0].Text == "ok", calls, got)
-		require.That(t, slices.Equal(m.Widgets(), []Widget{{Kind: "summary", ID: "demo.ok", Title: "OK"}}), m.Widgets())
+		require.That(t, slices.Equal(m.SummaryRegistrations(), []SummaryInfo{{ID: "demo.ok", Title: "OK"}}), m.SummaryRegistrations())
 	})
 }
 
@@ -296,44 +291,27 @@ func TestSummarySourceToolViews(t *testing.T) {
 
 func TestSummaryReload(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// Pause a normal publication after unlocking to queue a summary read
-		// and replace its source-only contributor before the last VM responds.
+		// Replace a source-only contributor before the last VM responds.
 		dir := t.TempDir()
-		gate := make(chan struct{})
-		var pause atomic.Bool
-		m := New(dir, func() {
-			if pause.Load() {
-				<-gate
-			}
-		})
+		m := New(dir)
 		defer m.Close()
-		defer func() {
-			if pause.Load() {
-				close(gate)
-			}
-		}()
 		m.SetToolViewHost(func(_, kind string, _ []byte) (ToolView, error) { return &testToolView{kind: kind}, nil }, nil)
 		write(t, dir, "demo.lua", `return {id="demo",description="Test",onLoad=function(m)
 			local value="before"
 			m.command("change",function() value="after" end)
-			m.sidebar.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
 			m.summary.register("b",{title="B",render=function() return {{kind="text",text=value}} end})
 		end}`)
 		write(t, dir, "src.lua", `return {id="src",description="Test",onLoad=function(m)
 			m.summary.register("plan",{title="Plan",source={tool="update_plan"}})
 		end}`)
 		require.NoError(t, m.Reload([]string{"demo", "src"}))
-		pause.Store(true)
-		command := make(chan error, 1)
-		go func() { _, err := m.Run(t.Context(), "demo.change", ""); command <- err }()
-		synctest.Wait()
+		release := holdReply(t, m, "demo", job{name: "change"})
+		defer release()
 		result := make(chan error, 1)
 		go func() { _, err := m.Summaries(t.Context(), "one", json.RawMessage(`{}`)); result <- err }()
 		synctest.Wait()
 		require.NoError(t, m.ReloadOne("src"))
-		pause.Store(false)
-		close(gate)
-		require.NoError(t, <-command)
+		release()
 		err := <-result
 		require.That(t, errors.Is(err, errClosed), err)
 		got, err := m.Summaries(t.Context(), "one", json.RawMessage(`{}`))
@@ -370,41 +348,26 @@ func TestSummaryCancelOnGenerationChange(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				dir := t.TempDir()
-				gate, release := context.WithCancel(t.Context())
-				var pause atomic.Bool
-				m := New(dir, func() {
-					if pause.Load() {
-						<-gate.Done()
-					}
-				})
+				m := New(dir)
 				defer func() {
-					release()
 					m.Close()
 					m.Close() // second Close must stay safe
 				}()
 				write(t, dir, "busy.lua", `return {id="busy",description="Test",onLoad=function(m)
 					local value="before"
 					m.on("turn.completed",function() value="after" end)
-					m.sidebar.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
 					m.summary.register("b",{title="B",render=function() return {{kind="text",text=value}} end})
 				end}`)
 				write(t, dir, "other.lua", `return {id="other",description="Test"}`)
 				require.NoError(t, m.Reload([]string{"busy", "other"}))
 
-				m.mu.RLock()
-				busyInst := m.active["busy"]
-				m.mu.RUnlock()
-				require.That(t, busyInst != nil)
-
-				pause.Store(true)
-				m.emit("turn.completed", nil, nil)
-				synctest.Wait() // busy worker is now blocked inside m.changed
-				pause.Store(false)
+				release := holdReply(t, m, "busy", job{event: "turn.completed"})
+				defer release()
 
 				errCh := make(chan error, 1)
 				go func() { _, err := m.Summaries(t.Context(), "s1", json.RawMessage(`{}`)); errCh <- err }()
 				synctest.Wait()
-				require.That(t, len(busyInst.jobs) > 0, "summary job was not queued")
+				require.That(t, len(m.active["busy"].jobs) > 0, "summary job was not queued")
 
 				start := time.Now()
 				var closeDone chan struct{}

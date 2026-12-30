@@ -40,7 +40,7 @@ type watchMsg struct {
 	titles   map[string]int // logical ID -> requesting tab, as in request.titleTabs
 	recent   bool
 	projects *proto.ProjectsResult
-	sidebar  bool
+	footer   bool
 	refused  bool
 	mismatch bool
 }
@@ -123,14 +123,14 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial, changes bool) watchMsg {
 	for msg := range c.Events() {
 		data := msg.Data
-		// Sidebar updates belong to the handshake snapshot, not the live
+		// Quota footer updates belong to the handshake snapshot, not the live
 		// list. Keep updates that arrived while that list was in flight.
-		if msg.Event == proto.EventPluginSidebarChanged {
-			var v proto.PluginSidebar
+		if msg.Event == proto.EventUsageFooterChanged {
+			var v proto.UsageFooter
 			if json.Unmarshal(data, &v) == nil {
-				info.PluginSidebar, info.PluginFooter = v.Items, v.Footer
+				info.QuotaFooter = v.Footer
 				if !initial {
-					return watchMsg{watch: w, conn: c, info: info, sidebar: true}
+					return watchMsg{watch: w, conn: c, info: info, footer: true}
 				}
 			}
 			continue
@@ -202,7 +202,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		}
 		// A previously visited host keeps its last foreground process identity,
 		// while presentation metadata always reflects the latest handshake.
-		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
+		s.info.QuotaFooter = v.info.QuotaFooter
 		s.info.Backends = maps.Clone(v.info.Backends)
 	}
 	w.online, w.retry = true, 0
@@ -212,8 +212,8 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		page = m.refreshHistory(s)
 	}
 	switch {
-	case v.sidebar:
-		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
+	case v.footer:
+		s.info.QuotaFooter = v.info.QuotaFooter
 	case v.projects != nil:
 		defer m.restoreSideFocus()()
 		s.projects, s.projectsKnown = v.projects.Projects, true

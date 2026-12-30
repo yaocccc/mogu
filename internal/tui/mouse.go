@@ -52,9 +52,6 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if m.beginResize(v) {
 		return nil
 	}
-	if btn, ok := m.pluginButtonAt(v.X, v.Y); ok {
-		return m.clickPluginButton(btn)
-	}
 	if l.fullSide || m.inSide(v.X) {
 		return m.sidebarClick(v.X, v.Y)
 	}

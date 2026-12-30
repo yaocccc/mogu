@@ -38,33 +38,12 @@ func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) plugin.SnapshotR
 	if v.Session == "" {
 		return nil
 	}
-	return func(ctx context.Context, _ string, source plugin.SnapshotSource) (json.RawMessage, string) {
+	return func(ctx context.Context, source plugin.SnapshotSource) (json.RawMessage, string) {
 		h := s.lookupHandle(v.Session)
 		if h == nil || v.BindingEpoch == nil {
 			return nil, "unavailable"
 		}
-		switch source {
-		case plugin.SnapshotSession, plugin.SnapshotContext:
-			return h.pluginSession(ctx, p, *v.BindingEpoch, source)
-		case plugin.SnapshotExtension:
-			ctx, cancel := context.WithTimeout(ctx, pluginReadBudget)
-			defer cancel()
-			reason, ok := capturePlugin(ctx, h, func() string {
-				if !h.readableEpoch(ctx, p, *v.BindingEpoch) {
-					return "unavailable"
-				}
-				if h.phase != proto.PhaseLive || h.routes.writer == nil {
-					return "not_live"
-				}
-				return "unsupported"
-			})
-			if !ok {
-				return nil, "unavailable"
-			}
-			return nil, reason
-		default:
-			return nil, "unavailable"
-		}
+		return h.pluginSession(ctx, p, *v.BindingEpoch, source)
 	}
 }
 

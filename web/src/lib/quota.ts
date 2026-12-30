@@ -77,23 +77,10 @@ export function formatQuotaValue(value: string, spans?: PluginSpan[]): string {
   return match[2] ? intPart + match[2] : intPart
 }
 
-/** True when the footer or card title is the built-in daemon quota group. */
-export function isBuiltinQuotaTitle(title: string): boolean {
-  return oneLine(title).trim().toUpperCase() === 'QUOTA'
-}
-
 export type QuotaTone = 'ok' | 'warning' | 'danger'
 
-/**
- * Resolves display tone for a percentage meter. Built-in quota uses neutral
- * (>= 15%), warning (< 15%), and danger (exhausted, <= 0%); custom plugin
- * meters follow their supplied tone strictly.
- */
-export function resolveQuotaTone(percent: number, tone: string | undefined, builtinQuota: boolean): QuotaTone {
-  if (builtinQuota) {
-    if (percent <= 0) return 'danger'
-    if (percent < 15) return 'warning'
-    return 'ok'
-  }
-  return tone === 'danger' || tone === 'warning' ? tone : 'ok'
+/** Remaining quota: exhausted at zero, low below 15%. */
+export function resolveQuotaTone(percent: number): QuotaTone {
+  if (percent <= 0) return 'danger'
+  return percent < 15 ? 'warning' : 'ok'
 }

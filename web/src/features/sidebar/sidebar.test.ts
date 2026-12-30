@@ -834,14 +834,13 @@ describe('Sidebar component', () => {
 
   it('renders icon-above-percentage footer meters and opens the structured detail popover on tap', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { })
-    const PluginFooter = (await import('./PluginFooter.vue')).default
-    // No plugin contribution, no meters. The client never subscribes to raw usage.
+    const QuotaFooter = (await import('./QuotaFooter.vue')).default
+    // No quota snapshot, no meters. The client never subscribes to raw usage.
     expect(env.sock().sent.some((f) => f.method === 'usage.plans')).toBe(false)
-    const w = mount(PluginFooter, { attachTo: document.body })
+    const w = mount(QuotaFooter, { attachTo: document.body })
     await nextTick()
-    expect(w.find('[data-testid="plugin-footer"]').exists()).toBe(false)
-    // Custom plugin meters follow supplied tones strictly, whatever the percentage.
-    env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Plan usage', titleZh: '套餐用量', meters: [
+    expect(w.find('[data-testid="quota-footer"]').exists()).toBe(false)
+    env.sock().event('usage.footerChanged', { footer: { title: 'QUOTA', meters: [
       { label: 'Codex', short: 'Cx', percent: 8, tone: 'danger', resetAt: env.daemonStore.daemonNow() + 3 * 3_600_000 },
       { label: 'Opus', short: 'Op', percent: 20, tone: 'warning' },
       { label: 'Fable', percent: 60 },
@@ -850,75 +849,75 @@ describe('Sidebar component', () => {
       { label: 'Idle', percent: 0 },
     ] } })
     await nextTick()
-    const meters = w.findAll('[data-testid="plugin-meter"]')
-    expect(meters.map((r) => r.attributes('data-tone'))).toEqual(['danger', 'warning', 'ok', 'danger', 'ok', 'ok'])
+    const meters = w.findAll('[data-testid="quota-meter"]')
+    expect(meters.map((r) => r.attributes('data-tone'))).toEqual(['warning', 'ok', 'ok', 'danger', 'warning', 'danger'])
     expect(meters.every((r) => r.attributes('data-style') === 'gauge')).toBe(true)
-    const value = (i: number) => meters[i].find('[data-testid="plugin-meter-value"]')
+    const value = (i: number) => meters[i].find('[data-testid="quota-meter-value"]')
     expect(value(0).text()).toBe('8%')
-    expect(value(0).classes()).toContain('text-danger')
+    expect(value(0).classes()).toContain('text-warning')
     expect(value(1).text()).toBe('20%')
-    expect(value(1).classes()).toContain('text-warning')
+    expect(value(1).classes()).toContain('text-muted')
     expect(value(2).text()).toBe('60%')
     expect(value(2).classes()).toContain('text-muted')
     expect(w.html()).not.toContain('bg-accent')
     expect(value(3).text()).toBe('0%')
     expect(value(3).classes()).toContain('text-danger')
     expect(value(4).text()).toBe('5%')
-    expect(value(4).classes()).toContain('text-muted')
+    expect(value(4).classes()).toContain('text-warning')
     expect(value(5).text()).toBe('0%')
-    expect(value(5).classes()).toContain('text-muted')
+    expect(value(5).classes()).toContain('text-danger')
     expect(w.find('button').attributes('aria-label')).toContain('Codex 8%')
 
     await w.find('button').trigger('click')
     await nextTick()
     // The detail is a Popover teleported to <body>.
-    const detail = () => document.querySelector('[data-testid="plugin-footer-detail"]')!
-    expect(detail().textContent).toMatch(/Plan usage|套餐用量/)
+    const detail = () => document.querySelector('[data-testid="quota-footer-detail"]')!
+    expect(detail().textContent).toMatch(/Remaining quota|剩余额度/)
     expect(detail().textContent).toContain('Codex')
     expect(detail().textContent).toContain('8%')
     expect(detail().textContent).toMatch(/Resets in (?:3h|2h 59m)|(?:3h|2h 59m) 后重置/)
-    expect(detail().querySelector('.bg-danger')).not.toBeNull()
+    expect(detail().querySelector('.bg-warning')).not.toBeNull()
+    expect(detail().querySelector('.text-danger')).not.toBeNull()
     // Only the meter with a reset time carries a reset countdown tooltip.
     expect(detail().querySelectorAll('[title^="Resets in"], [title$="后重置"]')).toHaveLength(1)
-    // A hot update replaces the meters and the title.
-    env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Budget', meters: [{ label: 'Team', percent: 42 }] } })
+    // A hot update replaces the meters in the open popover.
+    env.sock().event('usage.footerChanged', { footer: { title: 'QUOTA', meters: [{ label: 'Team', percent: 42 }] } })
     await nextTick()
-    expect(w.findAll('[data-testid="plugin-meter"]')).toHaveLength(1)
-    expect(w.find('[data-testid="plugin-meter-value"]').text()).toBe('42%')
-    expect(detail().textContent).toContain('Budget')
+    expect(w.findAll('[data-testid="quota-meter"]')).toHaveLength(1)
+    expect(w.find('[data-testid="quota-meter-value"]').text()).toBe('42%')
+    expect(detail().textContent).toMatch(/Remaining quota|剩余额度/)
     expect(detail().textContent).toContain('42%')
     // The browsed daemon's footer, not the chat daemon's.
-    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', hasDraft: false, info: { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'O', meters: [{ label: 'Other', short: 'Ot', percent: 10 }] } } }
+    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', hasDraft: false, info: { ...env.daemonStore.daemon.info!, quotaFooter: { title: 'QUOTA', meters: [{ label: 'Other', short: 'Ot', percent: 10 }] } } }
     await nextTick()
-    expect(w.find('[data-testid="plugin-meter-value"]').text()).toBe('10%')
+    expect(w.find('[data-testid="quota-meter-value"]').text()).toBe('10%')
     expect(w.find('button').attributes('aria-label')).toContain('Other 10%')
     env.workspace.pinned.value = null
     await nextTick()
-    // Unloading (no footer in the replacement) hides the block.
-    env.sock().event('plugins.sidebarChanged', { items: [] })
+    // Missing footer clears the block.
+    env.sock().event('usage.footerChanged', {})
     await nextTick()
-    expect(w.find('[data-testid="plugin-footer"]').exists()).toBe(false)
+    expect(w.find('[data-testid="quota-footer"]').exists()).toBe(false)
     w.unmount()
   })
 
-  it('keeps minimal meters compact and supports delayed hover, pin, keyboard, and disabled details', async () => {
+  it('supports delayed hover, pin, keyboard focus, and overflow in the quota footer', async () => {
     const env = await boot([], { })
-    const PluginFooter = (await import('./PluginFooter.vue')).default
-    const w = mount(PluginFooter, { props: { max: 0 }, attachTo: document.body })
+    const QuotaFooter = (await import('./QuotaFooter.vue')).default
+    const w = mount(QuotaFooter, { props: { max: 1 }, attachTo: document.body })
     vi.useFakeTimers()
-    const publish = (popover?: string) => env.sock().event('plugins.sidebarChanged', { items: [], footer: {
-      variant: 'minimal', title: 'Build', popover,
-      meters: [{ label: 'First', percent: 24.6 }, { label: 'Second', percent: 60 }, { label: 'Third', percent: 70 }],
-      details: [{ label: 'Cost', value: '<b>', spans: [{ text: '<b>', code: true, tone: 'success' }] }],
-    } })
-    const detail = () => document.querySelector<HTMLElement>('[data-testid="plugin-footer-detail"]')
+    const detail = () => document.querySelector<HTMLElement>('[data-testid="quota-footer-detail"]')
     try {
-      publish()
+      env.sock().event('usage.footerChanged', { footer: {
+        title: 'QUOTA',
+        meters: [{ label: 'First', percent: 24.6 }, { label: 'Second', percent: 60 }, { label: 'Third', percent: 70 }],
+        details: [{ label: 'Cost', value: '<b>', spans: [{ text: '<b>', code: true, tone: 'success' }] }],
+      } })
       await nextTick()
-      const root = w.get('[data-testid="plugin-footer"]')
+      const root = w.get('[data-testid="quota-footer"]')
       const trigger = w.get<HTMLButtonElement>('button')
-      expect(root.get('[data-testid="plugin-meter"]').text()).toBe('25%')
-      expect(root.get('[data-testid="plugin-meter-more"]').text()).toBe('+2')
+      expect(root.get('[data-testid="quota-meter-value"]').text()).toBe('25%')
+      expect(root.get('[data-testid="quota-meter-more"]').text()).toBe('+2')
       await root.trigger('mouseenter')
       await vi.advanceTimersByTimeAsync(199)
       expect(detail()).toBeNull()
@@ -952,32 +951,18 @@ describe('Sidebar component', () => {
       await nextTick()
       expect(document.activeElement).toBe(trigger.element)
       expect(trigger.attributes('aria-expanded')).toBe('false')
-      await root.trigger('mouseenter')
-      publish('click')
-      await vi.advanceTimersByTimeAsync(300)
-      expect(detail()).toBeNull()
-      await root.trigger('mouseenter')
-      await vi.advanceTimersByTimeAsync(300)
-      expect(detail()).toBeNull()
-      await trigger.trigger('click', { detail: 1 })
-      expect(detail()).not.toBeNull()
-      publish('none')
-      await nextTick()
-      expect(w.find('button').exists()).toBe(false)
-      expect(detail()).toBeNull()
-      expect(w.text()).toContain('25%')
     } finally {
       w.unmount()
     }
   })
 
-  it('shows plugin footer details only in the hover detail, one row each', async () => {
+  it('shows quota footer details only in the hover detail, one row each', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { })
-    const PluginFooter = (await import('./PluginFooter.vue')).default
-    const w = mount(PluginFooter, { attachTo: document.body })
+    const QuotaFooter = (await import('./QuotaFooter.vue')).default
+    const w = mount(QuotaFooter, { attachTo: document.body })
     const reset = env.daemonStore.daemonNow() + 2 * 3_600_000
     // Meters plus details: the footer bars are the meters only.
-    env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Plan usage', meters: [
+    env.sock().event('usage.footerChanged', { footer: { title: 'QUOTA', meters: [
       { label: 'Codex 7d', short: '7d', percent: 40 },
     ], details: [
       { label: 'Codex 5h', value: '12%', tone: 'warning', resetAt: reset },
@@ -986,14 +971,14 @@ describe('Sidebar component', () => {
       { label: '', value: 'dropped' },
     ] } })
     await nextTick()
-    expect(w.findAll('[data-testid="plugin-meter"]')).toHaveLength(1)
-    expect(w.find('[data-testid="plugin-footer-details-entry"]').exists()).toBe(false)
+    expect(w.findAll('[data-testid="quota-meter"]')).toHaveLength(1)
+    expect(w.find('[data-testid="quota-footer-details-entry"]').exists()).toBe(false)
     expect(w.text()).not.toContain('12%')
     expect(w.find('button').attributes('aria-label')).toContain('Codex 5h 12%')
     await w.find('button').trigger('click')
     await nextTick()
-    const detail = () => document.querySelector('[data-testid="plugin-footer-detail"]')!
-    const rows = () => Array.from(detail().querySelectorAll('[data-testid="plugin-footer-detail-row"]'))
+    const detail = () => document.querySelector('[data-testid="quota-footer-detail"]')!
+    const rows = () => Array.from(detail().querySelectorAll('[data-testid="quota-footer-detail-row"]'))
     expect(rows()).toHaveLength(3)
     expect(rows()[0].textContent).toContain('Codex')
     expect(rows()[0].textContent).toContain('5h')
@@ -1012,20 +997,20 @@ describe('Sidebar component', () => {
     expect(detail().innerHTML).not.toContain('\x1b')
 
     // Details only: a neutral gauge icon entry, no percentage, no bar.
-    env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Plan usage', meters: [], details: [{ label: 'Codex credits', value: '3000' }] } })
+    env.sock().event('usage.footerChanged', { footer: { title: 'QUOTA', meters: [], details: [{ label: 'Codex credits', value: '3000' }] } })
     await nextTick()
-    expect(w.find('[data-testid="plugin-footer"]').exists()).toBe(true)
-    expect(w.findAll('[data-testid="plugin-meter"]')).toHaveLength(0)
-    expect(w.find('[data-testid="plugin-footer-details-entry"] svg').exists()).toBe(true)
+    expect(w.find('[data-testid="quota-footer"]').exists()).toBe(true)
+    expect(w.findAll('[data-testid="quota-meter"]')).toHaveLength(0)
+    expect(w.find('[data-testid="quota-footer-details-entry"] svg').exists()).toBe(true)
     expect(w.find('button').text()).not.toMatch(/%|3,000/)
     expect(rows()).toHaveLength(1)
     expect(rows()[0].textContent).toContain('Codex credits')
     expect(rows()[0].textContent).toContain('3,000')
     expect(detail().querySelectorAll('.bg-meter-track')).toHaveLength(0)
     // Nothing at all hides the block; details never subscribe to raw usage.
-    env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Plan usage', meters: [], details: [] } })
+    env.sock().event('usage.footerChanged', { footer: { title: 'QUOTA', meters: [], details: [] } })
     await nextTick()
-    expect(w.find('[data-testid="plugin-footer"]').exists()).toBe(false)
+    expect(w.find('[data-testid="quota-footer"]').exists()).toBe(false)
     expect(env.sock().sent.some((f) => f.method === 'usage.plans')).toBe(false)
     w.unmount()
   })
@@ -1042,11 +1027,6 @@ describe('Sidebar component', () => {
 
   it('keeps composer rows free of todos extension views', async () => {
     const env = await boot()
-    const { loadPref, savePref } = await import('@/stores/prefs')
-    const { loadUIPrefs } = await import('@/stores/ui')
-    savePref('todosPosition', 'sidebar')
-    loadUIPrefs()
-
     const ExtensionStrip = (await import('@/features/notices/ExtensionStrip.vue')).default
     const tab = env.sessions.openSession({ session: 'a', cwd: '/home/u/proj' })!
     const steps = [{ id: '1', goal: 'Hidden task', status: 'in_progress' }]
@@ -1059,82 +1039,26 @@ describe('Sidebar component', () => {
     })
     await nextTick()
     expect(strip.text()).toBe('')
-    expect(loadPref('todosPosition', '')).toBe('sidebar')
     strip.unmount()
   })
 
-  it('appends new sidebar registrations after the divider and keeps offline positions', async () => {
-    const widget = (id: string) => ({ kind: 'sidebar' as const, id, title: id })
-    const env = await boot([], { pluginWidgets: [widget('notes.z')] })
-    const { sections, moveSection, normalizeOrder } = await import('./sections')
-    const ids = () => sections.value.map(row => row.id)
-    expect(ids()).toEqual(['active', 'recent', 'divider', 'sidebar:notes.z'])
-    moveSection('sidebar:notes.z', 'active')
-    const info = env.daemonStore.daemon.info!
-    info.pluginWidgets = [widget('notes.a'), widget('notes.z')]
+  it('reconnects and disconnects cleanly for quota footer state', async () => {
+    const env = await boot([], { quotaFooter: { title: 'QUOTA', meters: [{ label: 'Initial', percent: 80 }] } })
+    const QuotaFooter = (await import('./QuotaFooter.vue')).default
+    const w = mount(QuotaFooter, { attachTo: document.body })
     await nextTick()
-    expect(ids()).toEqual(['sidebar:notes.z', 'active', 'recent', 'divider', 'sidebar:notes.a'])
-    info.pluginWidgets = [widget('notes.b'), widget('notes.a')]
-    await nextTick()
-    expect(ids()).toEqual(['active', 'recent', 'divider', 'sidebar:notes.a', 'sidebar:notes.b'])
-    moveSection('divider', 'recent')
-    info.pluginWidgets.push(widget('notes.z'))
-    await nextTick()
-    expect(ids()).toEqual(['sidebar:notes.z', 'active', 'divider', 'recent', 'sidebar:notes.a', 'sidebar:notes.b'])
-    const { loadPref } = await import('@/stores/prefs')
-    expect(loadPref('sidebar.sectionOrder', [])).toEqual(ids())
-    expect(normalizeOrder(['recent', 'todo', 'active', 'recent'])).toEqual(['recent', 'divider', 'active'])
-    expect(normalizeOrder(['recent', 'sidebar:todo.tasks', 'active'])).toEqual(['recent', 'divider', 'sidebar:todo.tasks', 'active'])
-    expect(normalizeOrder(null)).toEqual(['active', 'recent', 'divider'])
-  })
-
-  it('shows plugin sidebar items as plain text and follows full replacements', async () => {
-    const env = await boot([], { pluginSidebar: [{ id: 'notes.note', title: 'Pinned\nnote', text: 'buy milk' }] })
-    const PluginPanel = (await import('./PluginPanel.vue')).default
-    const w = mount(PluginPanel, { attachTo: document.body })
-    await nextTick()
-    const titles = () => w.findAll('[data-testid="plugin-sidebar-title"]').map((e) => e.text())
-    const lines = () => w.findAll('[data-testid="plugin-sidebar-text"] span').map((e) => e.text())
-    expect(titles()).toEqual(['Pinned note'])
-    expect(lines()).toEqual(['buy milk'])
-
-    // Markup stays text; escapes are stripped; at most four lines show.
-    env.sock().event('plugins.sidebarChanged', { items: [
-      { id: 'a.x', title: 'A', text: '<b>bold</b>\n\x1b[31mred\n3\n4\n5' },
-      { id: 'b.hidden', title: 'B', text: '' },
-    ] })
-    await nextTick()
-    expect(titles()).toEqual(['A'])
-    expect(lines()).toEqual(['<b>bold</b>', 'red', '3', '4'])
-    expect(w.find('b').exists()).toBe(false)
-
-    env.sock().event('plugins.sidebarChanged', { items: [] })
-    await nextTick()
-    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
-
-    // The sidebar shows the browsed daemon's items, not the chat daemon's.
-    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', hasDraft: false, info: { ...env.daemonStore.daemon.info!, pluginSidebar: [{ id: 'o.x', title: 'Other', text: 'there' }] } }
-    await nextTick()
-    expect(titles()).toEqual(['Other'])
-    env.workspace.pinned.value = null
-    await nextTick()
-    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
-
-    // A reconnect takes the new daemon.info; a disconnect clears everything.
-    env.sock().event('plugins.sidebarChanged', { items: [{ id: 'a.x', title: 'A', text: 'x' }] })
-    await nextTick()
-    expect(titles()).toEqual(['A'])
+    expect(w.find('[data-testid="quota-meter-value"]').text()).toBe('80%')
     env.sock().drop()
     await flush()
     const connection = await import('@/stores/connection')
     connection.retryNow()
     env.sock().open()
-    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ pluginSidebar: [{ id: 'c.y', title: 'C', text: 'fresh' }] }))
+    env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info({ quotaFooter: { title: 'QUOTA', meters: [{ label: 'Fresh', percent: 35 }] } }))
     await flush()
-    expect(titles()).toEqual(['C'])
+    expect(w.find('[data-testid="quota-meter-value"]').text()).toBe('35%')
     connection.disconnect()
     await flush()
-    expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
+    expect(w.find('[data-testid="quota-footer"]').exists()).toBe(false)
     w.unmount()
   })
 
@@ -1223,38 +1147,38 @@ describe('sidebar footer', () => {
 
   it('uses horizontal inline layout for <3 meters and stacked layout for 3+ meters with +N overflow', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
-    const PluginFooter = (await import('./PluginFooter.vue')).default
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'QUOTA', meters: [
+    const QuotaFooter = (await import('./QuotaFooter.vue')).default
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, quotaFooter: { title: 'QUOTA', meters: [
       { label: 'Codex', logo: 'hex-knot', percent: 62 },
       { label: 'Claude', logo: 'starburst', percent: 12 },
     ] } }
-    const w = mount(PluginFooter, { attachTo: document.body })
+    const w = mount(QuotaFooter, { attachTo: document.body })
     await nextTick()
-    const pair = w.findAll('[data-testid="plugin-meter"]')
+    const pair = w.findAll('[data-testid="quota-meter"]')
     expect(pair).toHaveLength(2)
     expect(pair.map((el) => el.attributes('data-style'))).toEqual(['inline', 'inline'])
     expect(pair.every((el) => el.classes().includes('flex-row'))).toBe(true)
-    expect(pair.map((el) => el.find('[data-testid="plugin-meter-value"]').text())).toEqual(['62%', '12%'])
+    expect(pair.map((el) => el.find('[data-testid="quota-meter-value"]').text())).toEqual(['62%', '12%'])
     w.unmount()
 
-    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'Plan usage', meters: [
+    env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, quotaFooter: { title: 'QUOTA', meters: [
       { label: 'Codex', short: 'Cx', percent: 50 },
       { label: 'Claude', short: 'Cl', percent: 40 },
       { label: 'Opus', short: 'Op', percent: 30 },
     ] } }
-    const w2 = mount(PluginFooter, { attachTo: document.body, props: { max: 1 } })
+    const w2 = mount(QuotaFooter, { attachTo: document.body, props: { max: 1 } })
     await nextTick()
-    const items = w2.findAll('[data-testid="plugin-meter"]')
+    const items = w2.findAll('[data-testid="quota-meter"]')
     expect(items).toHaveLength(1)
     expect(items[0].attributes('data-style')).toBe('gauge')
     expect(items[0].classes()).toContain('flex-col')
     expect(items[0].attributes('style')).toContain(`min-width: ${GAUGE_WIDTH}px`)
-    expect(items[0].find('[data-testid="plugin-meter-value"]').text()).toBe('50%')
-    expect(w2.find('[data-testid="plugin-meter-more"]').text()).toBe('+2')
+    expect(items[0].find('[data-testid="quota-meter-value"]').text()).toBe('50%')
+    expect(w2.find('[data-testid="quota-meter-more"]').text()).toBe('+2')
     expect(w2.find('button').text().replace(/\s+/g, '')).toBe('50%+2')
     await w2.find('button').trigger('click')
     await nextTick()
-    const detail = document.querySelector('[data-testid="plugin-footer-detail"]')!
+    const detail = document.querySelector('[data-testid="quota-footer-detail"]')!
     for (const l of ['Codex', 'Claude', 'Opus']) expect(detail.textContent).toContain(l)
     w2.unmount()
   })

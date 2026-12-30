@@ -657,7 +657,7 @@ describe('the daemon switcher', () => {
     expect(sidebar.closed).toBe(true)
   })
 
-  it('follows the browsed host\'s plugin sidebar, not the chat host\'s, without losing early updates', async () => {
+  it('follows the browsed host\'s quota footer, not the chat host\'s, without losing early updates', async () => {
     const { store, b, visit, activeHosts, open, sock } = await setup()
     const { browsing } = await import('@/stores/workspace')
     const observer = await visit()
@@ -665,34 +665,29 @@ describe('the daemon switcher', () => {
     const remote = activeHosts.get(b.id)!.list!.rows[0]
     const jump = store.switchTo(b.id, remote)
     const chat = sock()
-    await open([], chat, { pluginSidebar: [{ id: 'b.x', title: 'B', text: 'chat host' }] })
+    await open([], chat, { quotaFooter: { title: 'QUOTA', meters: [{ label: 'chat host', percent: 5 }] } })
     await jump
 
     // The browsed host A: an update during the initial live list wins over
     // the handshake snapshot.
     const sidebar = sock()
     expect(sidebar.url).toBe(A)
-    await handshake(sidebar, { pluginSidebar: [{ id: 'a.x', title: 'A', text: 'old' }] })
-    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'early' }], footer: { title: 'F', meters: [{ label: 'early', percent: 1 }] } })
+    await handshake(sidebar, { quotaFooter: { title: 'QUOTA', meters: [{ label: 'old', percent: 1 }] } })
+    sidebar.event(Events.UsageFooterChanged, { footer: { title: 'QUOTA', meters: [{ label: 'early', percent: 1 }] } })
     await flush()
     sidebar.reply(sidebar.request(Methods.SessionsLive)!.id!, { sessions: [] })
     await flush(10)
-    const shown = () => browsing.value.info?.pluginSidebar?.map((c) => c.text)
-    expect(shown()).toEqual(['early'])
-    const meters = () => browsing.value.info?.pluginFooter?.meters.map((m) => m.label)
+    const meters = () => browsing.value.info?.quotaFooter?.meters.map((m) => m.label)
     expect(meters()).toEqual(['early'])
 
-    sidebar.event(Events.PluginSidebarChanged, { items: [{ id: 'a.x', title: 'A', text: 'later' }], footer: { title: 'F', meters: [{ label: 'later', percent: 2 }] } })
+    sidebar.event(Events.UsageFooterChanged, { footer: { title: 'QUOTA', meters: [{ label: 'later', percent: 2 }] } })
     await flush()
-    expect(shown()).toEqual(['later'])
     expect(meters()).toEqual(['later'])
-    chat.event(Events.PluginSidebarChanged, { items: [{ id: 'b.x', title: 'B', text: 'not here' }], footer: { title: 'F', meters: [{ label: 'not here', percent: 3 }] } })
+    chat.event(Events.UsageFooterChanged, { footer: { title: 'QUOTA', meters: [{ label: 'not here', percent: 3 }] } })
     await flush()
-    expect(shown()).toEqual(['later'])
     expect(meters()).toEqual(['later'])
-    sidebar.event(Events.PluginSidebarChanged, { items: [] })
+    sidebar.event(Events.UsageFooterChanged, {})
     await flush()
-    expect(shown()).toEqual([])
     expect(meters()).toBeUndefined()
   })
 

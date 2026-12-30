@@ -258,9 +258,9 @@ class TestPlanUnit(unittest.TestCase):
             ("web/src/lib/pairing.ts", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
             ("web/src/lib/daemonurl.ts", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
             ("web/src/lib/fileLinks.ts", ("e2e/file-preview.spec.mjs", "e2e/transcript.spec.mjs")),
-            ("web/src/stores/daemons.ts", ("e2e/daemons.spec.mjs",)),
-            ("web/src/stores/daemon.ts", ("e2e/daemons.spec.mjs",)),
-            ("web/src/stores/pluginWidgets.ts", ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
+            ("web/src/stores/daemons.ts", ("e2e/daemons.spec.mjs", "e2e/sidebar.spec.mjs")),
+            ("web/src/stores/daemon.ts", ("e2e/daemons.spec.mjs", "e2e/sidebar.spec.mjs")),
+            ("web/src/stores/pluginSummaries.ts", ("e2e/summary.spec.mjs",)),
             ("web/src/stores/routes.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
             ("web/src/stores/modelPreviews.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
             ("web/src/stores/prefs.ts", ("e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
@@ -302,7 +302,7 @@ class TestPlanUnit(unittest.TestCase):
         # Shared UI also has geometry/keyboard assertions outside its primary spec.
         for path, specs in (
             ("features/sidebar/SectionHeading.vue", ("archive", "mobile-nav", "sidebar-history", "sidebar", "worktrees")),
-            ("features/settings/SidebarSection.vue", ("plugin-actions", "shell", "sidebar", "smoke", "themes", "thoughts")),
+            ("features/settings/SettingsModal.vue", ("plugin-panel", "shell", "sidebar", "smoke", "themes", "thoughts")),
             ("features/sidebar/WorktreeCreate.vue", ("worktrees",)),
             ("features/dialogs/QuestionnaireDialog.vue", ("questionnaire",)),
             ("stores/submissions.ts", ("agy-live", "composer", "direct-send", "mobile-composer", "multi-backend")),
@@ -316,8 +316,9 @@ class TestPlanUnit(unittest.TestCase):
                 self.assertIn("tests/security.test.ts", plan["web"]["test_files"])
 
     def test_quota_uses_settings_and_sidebar(self):
-        for path in ("internal/daemon/usage.go", "internal/daemon/quota/requests.go"):
-            self.assertCountEqual(tp.map_go_e2e(path), ["e2e/plugin-actions.spec.mjs", "e2e/sidebar.spec.mjs"])
+        for path in ("usage.go", "quota/requests.go", "plugin_usage.go", "plugin_usage_state.go"):
+            with self.subTest(path=path):
+                self.assertEqual(tp.map_go_e2e("internal/daemon/" + path), ["e2e/sidebar.spec.mjs"])
 
     def test_cross_module_and_conservative_triggers(self):
         with tempfile.TemporaryDirectory() as d:
@@ -331,7 +332,7 @@ class TestPlanUnit(unittest.TestCase):
                 "internal/daemon/backend/agy/store/store.go": "package store\n",
                 "internal/daemon/plugin/host.go": "package plugin\n",
                 "internal/tui/viewport_test.go": "package tui\nimport \"testing\"\nfunc TestViewport(t *testing.T) {}\n",
-                "examples/plugins/todo.lua": "",
+                "examples/plugins/devFlow.lua": "",
                 "tests/fixtures/transcript.json": "{}",
                 "tests/fake_agy_acp.py": "",
                 "web/e2e/secure.spec.mjs": "",
@@ -369,9 +370,9 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertIn("tests/backend-boundary.test.ts", backend["web"]["test_files"])
 
-            lua = tp.build_plan(root, [{"status": "M", "path": "examples/plugins/todo.lua"}], "HEAD", skip_go_list=True)
+            lua = tp.build_plan(root, [{"status": "M", "path": "examples/plugins/devFlow.lua"}], "HEAD", skip_go_list=True)
             self.assertTrue(lua["docs"]["run"])
-            self.assertEqual(lua["e2e"]["specs"], ["e2e/plugin-actions.spec.mjs"])
+            self.assertFalse(lua["e2e"]["run"])
             self.assertIn("./internal/daemon", [p["pkg"] for p in lua["go"]["packages"]])
 
             tr = tp.build_plan(root, [{"status": "M", "path": "tests/fixtures/transcript.json"}], "HEAD", skip_go_list=True)

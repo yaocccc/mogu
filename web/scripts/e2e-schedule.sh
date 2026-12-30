@@ -10,7 +10,7 @@ for spec in "${files[@]}"; do
 			run_suite "${options[@]}" "$spec" &
 			wait "$!" || status=$?
 			;;
-		sidebar.spec.mjs|plugin-actions.spec.mjs) long=("$spec" "${long[@]}") ;;
+		sidebar.spec.mjs) long=("$spec" "${long[@]}") ;;
 		daemons.spec.mjs|mobile-nav.spec.mjs|transcript.spec.mjs|tools.spec.mjs|themes.spec.mjs|composer.spec.mjs|worker.spec.mjs) long+=("$spec") ;;
 		*) rest+=("$spec") ;;
 	esac

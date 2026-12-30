@@ -29,7 +29,7 @@ func TestWorktreeSidebarLabels(t *testing.T) {
 	for _, grouped := range []bool{false, true} {
 		m.opts.SidebarByProject = grouped
 		ctx, choices := m.sidebarContext(40)
-		rows, _ := render.SidebarRowsWithButtons(choices.rows(), m.opts.Theme, 30, 40, ctx)
+		rows := render.SidebarRows(choices.rows(), m.opts.Theme, 30, 40, ctx)
 		text := ansi.Strip(strings.Join(rows, "\n"))
 		require.That(t, strings.Contains(text, "Live") && strings.Contains(text, "Saved"), text)
 		require.That(t, !strings.Contains(text, "fix-PR2"), text)

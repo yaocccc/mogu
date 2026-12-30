@@ -179,7 +179,7 @@ func TestToastFullscreenInspector(t *testing.T) {
 func TestToastOverSummary(t *testing.T) {
 	m, d, tb := wideLiveFixture(t)
 	tb.editor.SetValue("draft")
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "session notes"), nil))
 	toggleSummary(t, m)
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 13})

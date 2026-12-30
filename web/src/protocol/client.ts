@@ -3,7 +3,7 @@ import { MoguError, LocalCodes, localError } from './errors'
 import { Codes, Events, Methods, PROTOCOL_VERSION } from './types'
 import { isAllowedDaemonURL, isDeviceCredential } from './auth'
 import { secureSocket } from './secure.mjs'
-import type { DaemonInfo, EventPayloads, Frame, MethodResults, PluginCommands, PluginSidebar } from './types'
+import type { DaemonInfo, EventPayloads, Frame, MethodResults, PluginCommands } from './types'
 
 /** The subset of the browser WebSocket the client uses (tests pass fakes). */
 export interface SocketLike {
@@ -30,17 +30,16 @@ export function closeSocket(socket: SocketLike | null, reason: string) {
   } catch { /* already closed */ }
 }
 
-/** Applies a plugin live-update event to a DaemonInfo snapshot in place. */
-export function patchDaemonPluginInfo(info: DaemonInfo, event: string, data: unknown): void {
+/** Applies a daemon info live-update event to a DaemonInfo snapshot in place. */
+export function patchDaemonInfo(info: DaemonInfo, event: string, data: unknown): void {
   if (event === Events.PluginCommandsChanged) {
     info.pluginCommands = (data as PluginCommands | undefined)?.commands ?? []
   } else if (event === Events.PluginsChanged) {
-    const widgets = (data as EventPayloads['plugins.changed'] | undefined)?.widgets
-    if (Array.isArray(widgets)) info.pluginWidgets = widgets
-  } else if (event === Events.PluginSidebarChanged) {
-    const sidebar = data as PluginSidebar | undefined
-    info.pluginSidebar = Array.isArray(sidebar?.items) ? sidebar.items : []
-    info.pluginFooter = sidebar?.footer ?? undefined
+    const summaries = (data as EventPayloads['plugins.changed'] | undefined)?.summaries
+    if (Array.isArray(summaries)) info.pluginSummaries = summaries
+  } else if (event === Events.UsageFooterChanged) {
+    const footer = (data as EventPayloads['usage.footerChanged'] | undefined)?.footer
+    info.quotaFooter = footer ?? undefined
   }
 }
 
@@ -437,7 +436,7 @@ export class MoguClient {
     const f = parseJSON(raw) as Frame
     if (!f || typeof f !== 'object') return
     if (typeof f.event === 'string' && f.event) {
-      if (this.openingInfo) patchDaemonPluginInfo(this.openingInfo, f.event, f.data)
+      if (this.openingInfo) patchDaemonInfo(this.openingInfo, f.event, f.data)
       this.events.dispatch(f.event, f.data)
       return
     }

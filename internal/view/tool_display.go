@@ -43,8 +43,7 @@ type DisplayTab struct {
 
 type DisplayAction struct {
 	ID    string `json:"id"`    // opaque, valid only for the published snapshot
-	Label string `json:"label"` // accessible name even when only the icon is shown
-	Icon  string `json:"icon,omitempty"`
+	Label string `json:"label"` // accessible name of the tool detail
 }
 
 type PluginView struct {
@@ -57,7 +56,6 @@ type DisplayRow struct {
 	Key     string          `json:"key,omitempty"`
 	Checked *bool           `json:"checked,omitempty"`
 	Action  *DisplayAction  `json:"action,omitempty"`
-	Actions []DisplayAction `json:"actions,omitempty"` // secondary
 	Spans   []PluginSpan    `json:"spans,omitempty"`
 	Meta    []PluginSpan    `json:"meta,omitempty"`
 	// Marker is a short leading status glyph; MarkerLabel is its plain-text

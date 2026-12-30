@@ -70,9 +70,9 @@ func (v *vm) registerToolView(kind string, validate ToolViewValidator) lua.LGFun
 
 // Keep the registry identity on failed staging and unrelated plugin updates.
 // The host resolves collisions across plugins independently for each key.
-func (m *Manager) replaceToolViews(old, next map[string]*instance) bool {
+func (m *Manager) replaceToolViews(old, next map[string]*instance) {
 	if m.publishViews == nil {
-		return false
+		return
 	}
 	changed := false
 	for id, p := range old {
@@ -90,5 +90,4 @@ func (m *Manager) replaceToolViews(old, next map[string]*instance) bool {
 	if changed {
 		m.publishViews(views)
 	}
-	return changed
 }

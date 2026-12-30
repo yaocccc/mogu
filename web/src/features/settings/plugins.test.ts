@@ -925,9 +925,7 @@ describe('plugin settings', () => {
     expect(w.findAll('[data-plugin]').map((r) => r.attributes('data-plugin'))).toEqual(['devFlow', 'quota'])
     expect(w.findAll('[data-plugin-name]').map(r => r.text())).toEqual(['Dev Flow', 'Quota'])
     expect(w.text()).toContain('devFlow')
-    expect(w.find('[data-testid="plugins-scope"]').text()).toContain('host')
-    // Daemon-wide and local scopes are both spelled out.
-    expect(w.find('[data-testid="plugins-scope"]').text()).toContain('only affect this browser')
+    expect(w.find('[data-testid="plugins-scope"]').text()).toContain('all clients of host')
     expect(w.find('[data-usage-source]').exists()).toBe(false)
     expect(count(Methods.UsagePlans)).toBe(0)
     await w.get('[data-plugin="devFlow"] [data-plugin-toggle]').trigger('change')
@@ -1056,64 +1054,9 @@ describe('plugin settings', () => {
     w.unmount()
   })
 
-  it('retains local sidebar visibility across plugin unloads', async () => {
-    const widgets = [{ kind: 'sidebar', id: 'devFlow.summary', title: 'Coverage' }]
-    const { count, reply, show, sock } = await setup({ pluginWidgets: widgets })
-    const { loadPref } = await import('@/stores/prefs')
-    const w = await show()
-    await reply(Methods.PluginsList, list())
-    const box = () => w.find('[data-plugin="devFlow"] [data-widget-toggle="sidebar:devFlow.summary"]')
-    expect((box().element as HTMLInputElement).checked).toBe(true)
-    await box().trigger('change')
-    expect(loadPref('hiddenPluginSidebar', [])).toEqual(['devFlow.summary'])
-    sock().event(Events.PluginsChanged, { widgets: [] })
-    await flush(10)
-    await reply(Methods.PluginsList, list())
-    expect(box().exists()).toBe(false)
-    sock().event(Events.PluginsChanged, { widgets })
-    await flush(10)
-    await reply(Methods.PluginsList, list())
-    expect((box().element as HTMLInputElement).checked).toBe(false)
-    await box().trigger('change')
-    expect(loadPref('hiddenPluginSidebar', [])).toEqual([])
-    expect((box().element as HTMLInputElement).checked).toBe(true)
-    expect(count(Methods.PluginsSetEnabled)).toBe(0)
-    w.unmount()
-  })
-
   it('accepts camelCase plugin ids in command names', async () => {
     await setup({ pluginCommands: ['devFlow.start', 'Bad.x'] })
     const { pluginCommands } = await import('@/stores/daemon')
     expect([...pluginCommands.value.keys()]).toEqual(['devFlow.start', 'start'])
-  })
-
-  it('distinguishes equally titled sidebar panels and does not offer switches for summaries', async () => {
-    const pluginWidgets = [
-      { kind: 'sidebar', id: 'devFlow.summary', title: 'Coverage' },
-      { kind: 'sidebar', id: 'devFlow.tests', title: 'Coverage' },
-      { kind: 'summary', id: 'devFlow.summary', title: 'Coverage' },
-    ]
-    const pluginSidebar = pluginWidgets.slice(0, 2).map(w => ({ id: w.id, title: w.title, text: w.id }))
-    const { count, reply, show } = await setup({ pluginWidgets, pluginSidebar })
-    const { mount } = await import('@vue/test-utils')
-    const panel = mount((await import('../sidebar/PluginPanel.vue')).default)
-    const visible = () => panel.findAll('[data-testid="plugin-sidebar-item"]').map(item => item.attributes('data-id'))
-    const w = await show()
-    await reply(Methods.PluginsList, list())
-    const rows = w.findAll('[data-plugin="devFlow"] [data-widget-toggle]')
-    expect(rows.map(row => row.element.parentElement?.textContent?.trim())).toEqual([
-      'Show in sidebar · devFlow.summary · Coverage',
-      'Show in sidebar · devFlow.tests · Coverage',
-    ])
-    expect(visible()).toEqual(['devFlow.summary', 'devFlow.tests'])
-    await rows[0].trigger('change')
-    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, true])
-    expect(visible()).toEqual(['devFlow.tests'])
-    await rows[1].trigger('change')
-    expect(rows.map(row => (row.element as HTMLInputElement).checked)).toEqual([false, false])
-    expect(visible()).toEqual([])
-    panel.unmount()
-    expect(count(Methods.PluginsSetEnabled)).toBe(0)
-    w.unmount()
   })
 })

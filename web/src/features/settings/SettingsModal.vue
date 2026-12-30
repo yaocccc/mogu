@@ -7,7 +7,6 @@ import BackendToolsSection from './BackendToolsSection.vue'
 import ConnectionSection from './ConnectionSection.vue'
 import DelegatesSection from './DelegatesSection.vue'
 import PluginsSection from './PluginsSection.vue'
-import SidebarSection from './SidebarSection.vue'
 import UsageSection from './UsageSection.vue'
 
 interface SettingsSection {
@@ -16,9 +15,8 @@ interface SettingsSection {
   component: Component
 }
 
-const SETTINGS_SECTIONS: readonly SettingsSection[] = [
+const sections: readonly SettingsSection[] = [
   { id: 'appearance', title: () => t('Appearance', '外观'), component: AppearanceSection },
-  { id: 'sidebar', title: () => t('Sidebar', '侧栏'), component: SidebarSection },
   { id: 'usage', title: () => t('Plan quota', '套餐额度'), component: UsageSection },
   { id: 'backend-tools', title: () => t('Backend tools', '后端工具'), component: BackendToolsSection },
   { id: 'delegates', title: () => t('Subagents', '子会话'), component: DelegatesSection },
@@ -33,14 +31,12 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
  */
 const props = defineProps<{ initialSection?: string }>()
 const emit = defineEmits<{ close: [] }>()
-const sections = computed(() => SETTINGS_SECTIONS)
 const picked = ref(props.initialSection ?? '')
-const current = computed(() => sections.value.find((s) => s.id === picked.value) ?? sections.value[0])
+const current = computed(() => sections.find((s) => s.id === picked.value) ?? sections[0])
 const delegates = computed(() => current.value?.id === 'delegates')
 const tabs = ref<HTMLElement | null>(null)
 const panelEl = ref<HTMLElement | null>(null)
 const panel = ref<{
-  cancelMove?: () => boolean
   cancelEdit?: () => boolean
   confirmSwitch?: (proceed: () => void) => void
 }>()
@@ -55,7 +51,7 @@ function close() {
 }
 
 function onEscape() {
-  if (!panel.value?.cancelMove?.() && !panel.value?.cancelEdit?.()) close()
+  if (!panel.value?.cancelEdit?.()) close()
 }
 
 function focusCurrent() {
@@ -121,13 +117,12 @@ function onKey(e: KeyboardEvent) {
     return
   }
   if (e.key !== 'Tab') return
-  const list = sections.value
-  const i = list.findIndex((s) => s.id === current.value?.id)
+  const i = sections.findIndex((s) => s.id === current.value?.id)
   if (i < 0) return
   const next = e.shiftKey ? i - 1 : i + 1
-  if (next < 0 || next >= list.length) return
+  if (next < 0 || next >= sections.length) return
   e.preventDefault()
-  select(list[next].id)
+  select(sections[next].id)
 }
 </script>
 

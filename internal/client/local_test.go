@@ -39,10 +39,10 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth.Store(r.Header.Get("Authorization"))
 		path.Store(r.URL.Path)
-		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.rpc.v16" {
+		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.rpc.v17" {
 			t.Error("unexpected local protocol offer")
 		}
-		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"mogu.rpc.v16"}})
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"mogu.rpc.v17"}})
 		if err != nil {
 			return
 		}

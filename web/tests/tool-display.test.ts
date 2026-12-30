@@ -6,10 +6,11 @@ import { toolRowKey } from '@/ui/ToolFrame.vue'
 import FileCard from '@/features/tools/FileCard.vue'
 import { resolveToolCard } from '@/features/tools/resolve'
 import { language } from '@/lib/i18n'
+import { inspectBlocks } from '@/features/plugins/cards'
 import DisplayBlocks from '@/features/plugins/DisplayBlocks.vue'
 import DisplayCard from '@/features/plugins/DisplayCard.vue'
 import ToolRow from '@/features/transcript/ToolRow.vue'
-import { Methods, type DisplayBlock, type Item, type ToolDisplay } from '@/protocol/types'
+import { Methods, type DisplayBlock, type DisplayTab, type Item, type ToolDisplay } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
@@ -436,7 +437,7 @@ describe('resolved tool displays', () => {
     const action = { id: 'go', label: 'Open' }
     for (const extra of [
       { marker: [{ text: '✓ ' }] }, { marker: [{ text: '●' }] }, { spans: [] }, { checked: false },
-      { action }, { actions: [action] }, { collapsed: true }, { blocks: [{ kind: 'text', text: 'Details' }] },
+      { action }, { collapsed: true }, { blocks: [{ kind: 'text', text: 'Details' }] },
       { timer: { startedAt: 1000, finishedAt: 2000 } }, { meta: [{ text: '1' }] }, { hint: [{ text: 'note' }] },
     ]) {
       const blocks = [{ kind: 'list', rows: [done, { ...next, ...extra }] }] as DisplayBlock[]
@@ -444,6 +445,71 @@ describe('resolved tool displays', () => {
       expect(card.get('li [data-display-marker]').text(), JSON.stringify(extra)).toBe('✓')
     }
     card.unmount()
+  })
+
+  it('keeps the selected tab and its open section when another tab is inserted', async () => {
+    const tabs: DisplayTab[] = [
+      { key: 'summary', title: 'Summary', blocks: [{ kind: 'text', text: 'Overview' }] },
+      { key: 'usage', title: 'Usage', blocks: [
+        { kind: 'meter', label: 'Budget', percent: 0, resetAt: 0, tone: 'danger' },
+        { kind: 'section', key: 'more', label: 'More', collapsed: true, blocks: [
+          { kind: 'table', table: [['Name', 'Value'], ['<img>', '100\nsecond line']] },
+        ] },
+      ] },
+    ]
+    const blocks = (tabs: DisplayTab[]): DisplayBlock[] => [{ kind: 'tabs', key: 'report', tabs }]
+    const w = mount(DisplayBlocks, { props: { blocks: blocks(tabs) } })
+    const panel = () => w.get('[role=tabpanel]:not([hidden])')
+    expect(panel().text()).toBe('Overview')
+    await w.findAll('[role=tab]')[1].trigger('click')
+    expect(panel().get('[role=meter]').attributes('aria-valuenow')).toBe('0')
+    expect(panel().get('time').attributes('datetime')).toBe(new Date(0).toISOString())
+    await panel().get('summary').trigger('click')
+    await w.setProps({ blocks: blocks([{ key: 'intro', title: 'Intro', blocks: [] }, ...tabs]) })
+    expect(w.get('[aria-selected=true]').text()).toBe('Usage')
+    expect((panel().get('details').element as HTMLDetailsElement).open).toBe(true)
+    expect(panel().findAll('td').map(cell => cell.text())).toEqual(['<img>', '100\nsecond line'])
+    expect(panel().find('img').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('rejects malformed display blocks before rendering a summary or command view', () => {
+    for (const block of [
+      { kind: 'list', rows: null },
+      { kind: 'list', rows: [null] },
+      { kind: 'list', rows: [{ checked: 'yes' }] },
+      { kind: 'list', rows: [{ action: { id: '', label: 'Open' } }] },
+      { kind: 'list', rows: [{ key: 'r' }, { key: 'r' }] },
+      { kind: 'meter', percent: 101 },
+      { kind: 'text', text: 123 },
+      { kind: 'unknown' },
+    ]) expect(inspectBlocks([block] as unknown as DisplayBlock[]), JSON.stringify(block)).toBe(false)
+  })
+
+  it('renders read-only checked rows with collapsible nested blocks', async () => {
+    const valid: DisplayBlock[] = [{
+      kind: 'list',
+      rows: [
+        { key: 'done', checked: true, spans: [{ text: 'Finished task' }], meta: [{ text: '1/2' }] },
+        { key: 'open', checked: false, spans: [{ text: 'Pending task' }], collapsed: true, blocks: [{ kind: 'text', text: 'Nested note' }] },
+      ],
+    }]
+    expect(inspectBlocks(valid)).toBe(true)
+    const w = mount(DisplayBlocks, { props: { blocks: valid } })
+    const boxes = w.findAll('[data-testid="plugin-check"]')
+    expect(boxes).toHaveLength(2)
+    expect(boxes[0].attributes('role')).toBe('checkbox')
+    expect(boxes[0].attributes('aria-checked')).toBe('true')
+    expect(boxes[0].attributes('aria-disabled')).toBe('true')
+    expect(boxes[0].find('.line-through.text-dim').text()).toBe('Finished task')
+    expect(boxes[0].find('[aria-hidden] span').exists()).toBe(true)
+    expect(boxes[1].attributes('aria-checked')).toBe('false')
+    expect(boxes[1].find('.line-through').exists()).toBe(false)
+    expect(w.text()).not.toContain('Nested note')
+    await w.get('button[data-activity-head]').trigger('click')
+    expect(w.text()).toContain('Nested note')
+    expect(w.find('li button[role="checkbox"]').exists()).toBe(false)
+    w.unmount()
   })
 
   it('uses the checklist marker, not the status label, to start and stop the spinner', async () => {

@@ -49,13 +49,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 16
+	Version       = 17
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v16"
+	RPCSubprotocol = "mogu.rpc.v17"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -116,7 +116,6 @@ const (
 	MethodSessionsHide         = "sessions.hide"
 	MethodSessionsRestore      = "sessions.restore"
 	MethodPluginsRun           = "plugins.run"        // PluginRunParams -> PluginRunResult
-	MethodPluginsAct           = "plugins.act"        // PluginActParams -> PluginRunResult
 	MethodPluginsList          = "plugins.list"       // - -> PluginList
 	MethodPluginsReload        = "plugins.reload"     // PluginReloadParams -> PluginList
 	MethodPluginsSetEnabled    = "plugins.setEnabled" // PluginSetEnabledParams -> PluginList (saves mogud.json, starts/stops only that plugin)
@@ -209,9 +208,8 @@ const (
 
 	// EventPluginCommandsChanged replaces daemon.info's plugin command list.
 	EventPluginCommandsChanged = "plugins.commandsChanged" // PluginCommands
-	// EventPluginSidebarChanged replaces daemon.info's plugin sidebar items and footer.
-	// Sent to every connection.
-	EventPluginSidebarChanged = "plugins.sidebarChanged" // PluginSidebar
+	// EventUsageFooterChanged replaces the built-in quota footer for all peers.
+	EventUsageFooterChanged = "usage.footerChanged" // UsageFooter
 	// EventPluginsChanged (PluginsChanged) invalidates plugins.list for every connection
 	// after plugin changes or reloads.
 	EventPluginsChanged = "plugins.changed"
@@ -258,25 +256,21 @@ type PluginCommands struct {
 	Commands []string `json:"commands"` // qualified names, [] when empty
 }
 
-// PluginWidget describes a registration, even when it currently has no
-// visible rows. Kind and ID together identify a widget across reloads.
-// Only static presentation metadata is advertised. Session data is fetched on demand.
-type PluginWidget struct {
-	Kind    string `json:"kind"` // sidebar or summary
-	ID      string `json:"id"`   // pluginId.name
-	Title   string `json:"title"`
-	TitleZh string `json:"titleZh,omitempty"`
+// PluginSummary advertises a registration even when the renderer has no rows.
+// Session data is fetched on demand.
+type PluginSummary struct {
+	ID    string `json:"id"` // pluginId.name
+	Title string `json:"title"`
 
-	// Summary only: optional placeholder on drafts or when the card is absent
-	// from a successful read. CountRows shows the size of a single list
-	// (including omitted rows) instead of checklist progress, or 0 on the placeholder.
+	// Optional placeholder on drafts or when the card is absent from a
+	// successful read. CountRows shows a list's size including omitted rows.
 	EmptyText string `json:"emptyText,omitempty"`
 	CountRows bool   `json:"countRows,omitempty"`
 }
 
 // SessionSummaryParams requests an optional, side-effect-free read of the
 // current snapshot. Call only with a summary registration and an existing
-// subscription to the session. No protocol version bump is required.
+// subscription to the session.
 type SessionSummaryParams struct {
 	Session      string  `json:"session"`
 	BindingEpoch *uint64 `json:"bindingEpoch"` // required as displayed, including zero
@@ -289,19 +283,15 @@ type SessionSummaryResult struct {
 	Cards    []view.PluginCard `json:"cards"`
 }
 
-// PluginsChanged always invalidates plugins.list. A widgets array also
-// replaces daemon.info.pluginWidgets, including [] to clear it. Other
-// invalidations send {}.
+// PluginsChanged always invalidates plugins.list. When present, summaries
+// replaces daemon.info.pluginSummaries; [] clears the registrations.
 type PluginsChanged struct {
-	Widgets []PluginWidget `json:"widgets,omitzero"`
+	Summaries []PluginSummary `json:"summaries,omitzero"`
 }
 
-// PluginSidebar is a full replacement of the daemon-wide sidebar items,
-// sorted by ID, and the optional footer. [] clears the items; an absent
-// footer clears the footer. Both belong to the daemon, not a session.
-type PluginSidebar struct {
-	Items  []view.PluginCard  `json:"items"`
-	Footer *view.PluginFooter `json:"footer,omitempty"`
+// UsageFooter replaces daemon.info.quotaFooter. An absent footer clears it.
+type UsageFooter struct {
+	Footer *view.QuotaFooter `json:"footer,omitempty"`
 }
 
 // PluginInfo uses metadata from the active VM or the source's returned table.
@@ -348,12 +338,6 @@ type PluginRunParams struct {
 	// Only for an already subscribed session. Omit both fields on drafts.
 	Session      string  `json:"session,omitempty"`
 	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"` // as displayed, including zero
-}
-
-// PluginActParams identifies an action in a published snapshot. Never replay a click.
-type PluginActParams struct {
-	CardID   string `json:"cardId"`   // pluginID.card
-	ActionID string `json:"actionId"` // opaque, valid only while advertised
 }
 
 // PluginRunResult applies only to the requesting client. Editor is an
@@ -407,14 +391,9 @@ type DaemonInfo struct {
 	// Clients derive their clock offset from it for Dialog countdowns.
 	Now int64 `json:"now"`
 
-	PluginCommands []string       `json:"pluginCommands,omitempty"` // sorted qualified names
-	PluginWidgets  []PluginWidget `json:"pluginWidgets,omitzero"`   // active registrations, [] when empty
-	// PluginSidebar lists sidebar cards sorted by ID;
-	// later plugins.sidebarChanged events replace it. Absent = none.
-	PluginSidebar []view.PluginCard `json:"pluginSidebar,omitempty"`
-	// PluginFooter is the built-in quota footer, also replaced
-	// by plugins.sidebarChanged. Absent = no meters or hover detail.
-	PluginFooter *view.PluginFooter `json:"pluginFooter,omitempty"`
+	PluginCommands  []string          `json:"pluginCommands,omitempty"` // sorted qualified names
+	PluginSummaries []PluginSummary   `json:"pluginSummaries,omitzero"` // active registrations, [] when empty
+	QuotaFooter     *view.QuotaFooter `json:"quotaFooter,omitempty"`
 	// Backends publishes presentation-only visual identity metadata keyed by
 	// backend instance ID on this daemon.
 	Backends map[string]view.BackendIdentity `json:"backends,omitempty"`

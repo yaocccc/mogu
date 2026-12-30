@@ -17,7 +17,7 @@ func TestSidebarDesign(t *testing.T) {
 	m.addTab("/work").session = "active"
 	m.recent = []proto.SessionSummary{{LogicalID: "session1", Title: "past", Modified: time.Now().Add(-12 * time.Minute).UnixMilli()}}
 	ctx, l := sideLayout(m)
-	rows, _ := render.SidebarRowsWithButtons(m.sideChoices().rows(), m.opts.Theme, m.lay.sideW, m.height, ctx)
+	rows := render.SidebarRows(m.sideChoices().rows(), m.opts.Theme, m.lay.sideW, m.height, ctx)
 	if !(l.DaemonRow < l.NewRow && l.NewRow < l.HistoryStart) {
 		t.Fatal(l)
 	}
@@ -55,7 +55,7 @@ func TestSidebarStatusGap(t *testing.T) {
 	screen(m)
 	for _, gap := range []int{2, 1} {
 		ctx, s, l := m.sidebarLayout(m.height)
-		rows, _ := render.SidebarRowsWithButtons(s.rows(), m.opts.Theme, m.lay.sideW, m.height, ctx)
+		rows := render.SidebarRows(s.rows(), m.opts.Theme, m.lay.sideW, m.height, ctx)
 		y := l.HistoryStart + gap
 		if strings.Trim(ansi.Strip(rows[y]), " │") != "" || !strings.HasPrefix(ansi.Strip(rows[y+1]), " Idle") {
 			t.Fatalf("expected one empty row before Idle: %q", ansi.Strip(strings.Join(rows[l.HistoryStart:y+2], "\n")))
@@ -113,7 +113,7 @@ func TestSidebarDraftTargets(t *testing.T) {
 	}
 	typeText(t, m, "unsent")
 	ctx, l := sideLayout(m)
-	rows, _ := render.SidebarRowsWithButtons(nil, m.opts.Theme, m.lay.sideW, m.height, ctx)
+	rows := render.SidebarRows(nil, m.opts.Theme, m.lay.sideW, m.height, ctx)
 	if !strings.Contains(ansi.Strip(rows[l.NewRow]), "●") || len(m.sidebarSessions()) != 0 || !ctx.NewSelected {
 		t.Fatal("Sidebar should show the unsent draft only on New")
 	}

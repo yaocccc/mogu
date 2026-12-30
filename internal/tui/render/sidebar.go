@@ -4,12 +4,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // SessionRow is one line of the model's flattened, scrollable list.
@@ -32,36 +30,29 @@ type SidebarContext struct {
 	Usage []PlanQuota // built-in quota meters; see UsageMore for a details-only footer
 	// UsageMore marks hover-only detail rows: without meters the footer shows
 	// a neutral "…" entry instead of a blank middle.
-	UsageMore                  bool
-	Connected                  bool
-	DaemonName                 string
-	DaemonHover, ResumeHover   bool
-	NewKey                     string
-	Draft                      bool
-	RowCount, HistoryOffset    int // includes headings, notices and pagers
-	Plugins                    []view.PluginCard
-	PluginState                *DisplayState
-	PluginTime                 time.Time
-	pluginBody                 *widgetBody
-	PluginHoverX, PluginHoverY int // content-relative column and screen row
-	PluginScroll               int
-	Frame                      int // Shared working-message animation frame.
-	SettingsHover              bool
-	NewHover                   bool
-	NewSelected                bool
-	FocusRow                   int // Absolute row plus one; zero for none.
+	UsageMore                bool
+	Connected                bool
+	DaemonName               string
+	DaemonHover, ResumeHover bool
+	NewKey                   string
+	Draft                    bool
+	RowCount, HistoryOffset  int // includes headings, notices and pagers
+	Frame                    int // Shared working-message animation frame.
+	SettingsHover            bool
+	NewHover                 bool
+	NewSelected              bool
+	FocusRow                 int // Absolute row plus one; zero for none.
 }
 
 type SidebarLayout struct {
-	navPadding, footerRule                                         bool
-	DaemonRow, NewRow, UsageRow                                    int // -1 when hidden
-	HistoryStart, HistoryCount, HistoryOffset, HistoryTotal        int
-	PluginRow, PluginStart, PluginCount, PluginOffset, PluginTotal int
+	navPadding, footerRule                                  bool
+	DaemonRow, NewRow, UsageRow                             int // -1 when hidden
+	HistoryStart, HistoryCount, HistoryOffset, HistoryTotal int
 }
 
 func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	end := max(0, height)
-	l := SidebarLayout{DaemonRow: -1, NewRow: -1, UsageRow: -1, PluginRow: -1}
+	l := SidebarLayout{DaemonRow: -1, NewRow: -1, UsageRow: -1}
 	if end >= 5 {
 		end--
 		l.UsageRow = end
@@ -77,27 +68,11 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	l.HistoryStart = min(end, 2+Variant(l.navPadding, 2, 0))
 	l.HistoryTotal = max(0, context.RowCount)
 
-	pluginTotal := 0
-	if context.pluginBody != nil {
-		pluginTotal = len(context.pluginBody.rows)
-	} else {
-		for _, card := range context.Plugins {
-			pluginTotal += 2 + strings.Count(stripCommands(card.Text), "\n")
-		}
-	}
-	// The plugin panel has its own scroll window and a rule on either side.
-	l.PluginTotal = pluginTotal
 	room := end - l.HistoryStart
-	if count := min(6, pluginTotal, room-HistoryPreview-2); count > 0 && count >= min(2, pluginTotal) {
-		l.PluginCount = count
-		end -= count + 2
-		l.PluginRow, l.PluginStart = end, end+1
-		l.footerRule = true
-	} else if room > HistoryPreview && l.HistoryTotal >= room {
+	if room > HistoryPreview && l.HistoryTotal >= room {
 		end--
 		l.footerRule = true
 	}
-	l.PluginOffset = min(max(0, context.PluginScroll), pluginTotal-l.PluginCount)
 	l.HistoryCount = min(l.HistoryTotal, end-l.HistoryStart)
 	l.HistoryOffset = min(max(0, context.HistoryOffset), l.HistoryTotal-l.HistoryCount)
 	return l
@@ -131,11 +106,6 @@ func SidebarContentBounds(width int) (start, length int) {
 	return min(1, max(0, width-1)), max(0, width-3)
 }
 
-// sidebarListScroll appends the scroll gutter for a clipped single-row list.
-func (v *sidebarView) sidebarListScroll(line string, width, row, offset, visible, total int) string {
-	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))+1) + v.sidebarScrollMark(len(v.rows), row, offset, visible, total)
-}
-
 func (v *sidebarView) sidebarScrollMark(y, row, offset, visible, total int) string {
 	start, thumb := ScrollThumb(total, visible, offset)
 	// Preserve the frame's exact color at this screen row, including gradients.
@@ -146,23 +116,19 @@ func (v *sidebarView) sidebarScrollMark(y, row, offset, visible, total int) stri
 	return mark
 }
 
-// SidebarRowsWithButtons lays out the rows and their hit targets together.
-func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext) ([]string, []PluginButton) {
+// SidebarRows lays out the sidebar rows.
+func SidebarRows(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext) []string {
 	if width <= 0 || height <= 0 {
-		return nil, nil
+		return nil
 	}
 	ctx.RowCount = len(sessions)
 	start, inner := SidebarContentBounds(width)
-	if ctx.pluginBody == nil {
-		ctx.LayoutPlugins(inner, height, theme)
-	}
 	v := sidebarView{ctx: ctx, theme: theme, colors: sessionPalette(theme), layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: start, rows: make([]string, 0, height)}
 	v.divider = sidebarDividerLines(height, theme)
 	v.rows = append(v.rows, v.cell(sidebarDaemonLine(ctx, inner, theme)))
 	v.nav(v.layout.NewRow, ctx.NewKey, ctx.NewSelected, ctx.NewHover)
 	v.history(sessions)
-	v.plugins()
-	return v.finish(), v.buttons
+	return v.finish()
 }
 
 type sidebarView struct {
@@ -172,7 +138,6 @@ type sidebarView struct {
 	layout                        SidebarLayout
 	inner, width, height, padding int
 	rows, divider                 []string
-	buttons                       []PluginButton
 }
 
 func (v *sidebarView) cell(s string) string {
@@ -251,12 +216,6 @@ func (v *sidebarView) padTo(row int) {
 	}
 }
 
-// The plugin panel reserves its own scroll gutter.
-func (v *sidebarView) listWidth(total, visible int) (int, bool) {
-	scroll := total > visible && v.inner >= 2
-	return Variant(scroll, v.inner-2, v.inner), scroll
-}
-
 func (v *sidebarView) history(rows []SessionRow) {
 	l := v.layout
 	v.padTo(l.HistoryStart)
@@ -281,87 +240,6 @@ func (v *sidebarView) history(rows []SessionRow) {
 		}
 		if row.Selected || row.Hovered {
 			line = rowHighlight(line, v.inner, v.theme)
-		}
-		v.rows = append(v.rows, v.cell(line))
-	}
-}
-
-// LayoutPlugins measures the same compact document used for drawing and
-// scrolling. Only reflow if we actually need the two-cell scroll gutter.
-func (c *SidebarContext) LayoutPlugins(inner, height int, th config.Theme) {
-	if len(c.Plugins) == 0 {
-		return
-	}
-	c.pluginBody = c.pluginRows(inner, th)
-	l := SidebarGeometry(height, *c)
-	if l.PluginTotal > l.PluginCount && l.PluginCount > 0 && inner >= 2 {
-		c.pluginBody = c.pluginRows(inner-2, th)
-	}
-}
-
-func (c SidebarContext) pluginRows(width int, th config.Theme) *widgetBody {
-	out := &widgetBody{}
-	for _, card := range c.Plugins {
-		list := c.PluginState != nil && isChecklist(card.Blocks)
-		inset := Variant(list && width > 5, 1, 0)
-		body := pluginWidgetBody(card, c.PluginState, width-inset, th, c.PluginTime)
-		if len(body.rows) == 0 {
-			continue
-		}
-		if len(c.Plugins) != 1 || !list {
-			out.rows = append(out.rows, paint(fit(oneLine(card.Title), width), th.Accent))
-		}
-		for _, y := range body.liveRows {
-			out.liveRows = append(out.liveRows, len(out.rows)+y)
-		}
-		for _, btn := range body.buttons {
-			if btn.X == 0 && btn.Width == width-inset {
-				btn.Width += inset
-			} else {
-				btn.X += inset
-			}
-			btn.Y += len(out.rows)
-			out.buttons = append(out.buttons, btn)
-		}
-		for _, line := range body.rows {
-			out.rows = append(out.rows, strings.Repeat(" ", inset)+line)
-		}
-	}
-	return out
-}
-
-func (c SidebarContext) PluginTimerVisible(offset, count int) bool {
-	return c.pluginBody != nil && TimerVisible(c.pluginBody.liveRows, offset, count)
-}
-
-func (v *sidebarView) plugins() {
-	l := v.layout
-	if l.PluginCount == 0 {
-		return
-	}
-	v.padTo(l.PluginRow)
-	v.rows = append(v.rows, v.separator())
-	width, scroll := v.listWidth(l.PluginTotal, l.PluginCount)
-	body := v.ctx.pluginBody
-	buttons := body.buttons
-	for row := range l.PluginCount {
-		i := row + l.PluginOffset
-		line := body.rows[i]
-		for len(buttons) > 0 && buttons[0].Y <= i {
-			btn := buttons[0]
-			buttons = buttons[1:]
-			if btn.Y != i {
-				continue
-			}
-			btn.Y = l.PluginStart + row
-			hover := btn.Contains(v.ctx.PluginHoverX, v.ctx.PluginHoverY)
-			if hover && btn.Width == width {
-				line = btn.HoverRow(line, v.ctx.PluginHoverX, v.theme)
-			}
-			v.buttons = btn.AppendTargets(v.buttons, hover)
-		}
-		if scroll {
-			line = v.sidebarListScroll(line, width, row, l.PluginOffset, l.PluginCount, l.PluginTotal)
 		}
 		v.rows = append(v.rows, v.cell(line))
 	}

@@ -20,7 +20,6 @@ type sideState struct {
 	menuInset          int // trigger column counted from the last sidebar content cell
 	historyOffset      int
 	folded             map[string]bool
-	pluginOffset       int
 	tooltip            *sidebarTooltip
 }
 
@@ -426,24 +425,12 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		Connected: m.workspaceOnline(), DaemonName: m.hostLabel(ws.key, ws.url, ws.info.Hostname, ws.local),
 	}
 	if m.workspace != nil || m.conn != nil {
-		ctx.Plugins = m.visibleSidebarCards(ws.info.PluginSidebar)
-		ctx.PluginState = m.pluginState()
-		ctx.PluginTime = time.Now().Add(ws.skew)
-		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()
-		if f := m.pluginFooter(); f != nil {
-			if f.Variant == "minimal" && len(ctx.Usage) > 0 {
-				if len(ctx.Usage) > 1 {
-					ctx.Usage[0].More = len(ctx.Usage) - 1
-					ctx.Usage = ctx.Usage[:1]
-				}
-				ctx.Usage[0].Short = ""
-			}
-			ctx.UsageMore = f.Popover != "none" && len(m.footerDetails()) > 0
+		if m.quotaFooter() != nil {
+			ctx.UsageMore = len(m.footerDetails()) > 0
 		}
 	}
 	start, inner := m.sideContent()
-	ctx.LayoutPlugins(inner, h, m.opts.Theme)
 	l := render.SidebarGeometry(h, ctx)
 	if m.sideFocus {
 		switch m.choice {
@@ -689,18 +676,7 @@ func (m *Model) sidebarView(w, h int) []string {
 		}
 	}
 	m.side.historyOffset = layout.HistoryOffset
-	m.side.pluginOffset = layout.PluginOffset
-	m.lay.sideTimer = ctx.PluginTimerVisible(layout.PluginOffset, layout.PluginCount)
-	start, _ := m.sideContent()
-	if ctx.PluginState != nil && m.side.pointerKnown && m.pluginPointerActive() {
-		ctx.PluginHoverX, ctx.PluginHoverY = m.side.pointerX-start, m.side.pointerY
-	}
-	rows, buttons := render.SidebarRowsWithButtons(choices.rows(), m.opts.Theme, w, h, ctx)
-	for _, btn := range buttons {
-		btn.X += start
-		m.lay.pluginButtons = append(m.lay.pluginButtons, btn)
-	}
-	return rows
+	return render.SidebarRows(choices.rows(), m.opts.Theme, w, h, ctx)
 }
 
 func (m *Model) sidebarClick(x, y int) tea.Cmd {
@@ -722,10 +698,7 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 
 func (m *Model) sidebarWheel(y, delta int) tea.Cmd {
 	_, s, l := m.sidebarLayout(m.height)
-	switch {
-	case l.PluginCount > 0 && y >= l.PluginRow && y < l.PluginStart+l.PluginCount:
-		m.side.pluginOffset = min(max(0, l.PluginOffset+delta), l.PluginTotal-l.PluginCount)
-	case y >= l.HistoryStart && y < l.HistoryStart+l.HistoryCount:
+	if y >= l.HistoryStart && y < l.HistoryStart+l.HistoryCount {
 		m.side.historyOffset = min(max(0, l.HistoryOffset+delta), l.HistoryTotal-l.HistoryCount)
 		if m.sideFocus && m.choice >= sideList {
 			first := sideList + m.side.historyOffset

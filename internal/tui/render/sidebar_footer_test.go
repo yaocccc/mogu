@@ -228,20 +228,14 @@ func TestPlanUsageRows(t *testing.T) {
 	}
 }
 
-func TestMeterOverflowAndStyledDetails(t *testing.T) {
+func TestMeterStyledDetails(t *testing.T) {
 	th := testTheme()
 	th.Error = "#d70000"
 	now := time.Unix(12345, 0)
-	q := PlanQuota{Label: "测试服务", RemainingPercent: 65, Tone: "danger", Now: now, ResetAt: now.Add(5 * time.Minute)}
-	q.More = 12
-	for w, want := range map[int]string{2: "", 3: "65%", 6: "65%", 7: "65% +12"} {
-		require.That(t, ansi.Strip(planUsageLine([]PlanQuota{q}, w, th)) == want, w)
-	}
-
-	detail := view.PluginFooterDetail{Label: "Jobs", Value: "ok busy", ResetAt: now.Add(time.Hour).UnixMilli(),
+	detail := view.QuotaFooterDetail{Label: "Jobs", Value: "ok busy", ResetAt: now.Add(time.Hour).UnixMilli(),
 		Spans: []view.PluginSpan{{Text: "ok ", Bold: true}, {Text: "busy", Tone: "danger"}}}
 	for width := 5; width <= 36; width++ {
-		rows := planUsageFrame("Build", nil, width, th, PluginDetails([]view.PluginFooterDetail{detail}, now)...)
+		rows := planUsageFrame("QUOTA", nil, width, th, QuotaDetails([]view.QuotaFooterDetail{detail}, now)...)
 		for _, row := range rows {
 			require.That(t, ansi.StringWidth(row) == width, row)
 		}

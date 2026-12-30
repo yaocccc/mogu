@@ -1,9 +1,9 @@
 import { computed, reactive, shallowRef } from 'vue'
 import { oneLine } from '@/lib/format'
 import { once } from '@/lib/once'
-import { patchDaemonPluginInfo } from '@/protocol/client'
+import { patchDaemonInfo } from '@/protocol/client'
 import { Events, Methods } from '@/protocol/types'
-import type { BackendIdentity, DaemonInfo, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
+import type { BackendIdentity, DaemonInfo, Project, ProjectsResult, QuotaFooter, QuotaFooterDetail, QuotaMeter, SessionInfo } from '@/protocol/types'
 import { call, connection, onEvent, onReady, onReset } from './connection'
 
 /**
@@ -77,23 +77,16 @@ export function backendTooltipOf(id: string, identity: BackendIdentity | null): 
   return name
 }
 
-/** Valid sidebar items of a daemon's info. */
-export function pluginSidebarOf(info: DaemonInfo | null | undefined): PluginCard[] {
-  if (!info || !Array.isArray(info.pluginSidebar)) return []
-  return info.pluginSidebar.filter(c => c && typeof c.id === 'string' && typeof c.title === 'string' && typeof c.text === 'string' && c.text !== '')
-}
-
 /**
- * The plugin sidebar footer of a daemon's info with its valid meters and
- * detail-only rows, or null when there is none (no plugin,
- * or nothing to show).
+ * The sidebar quota footer of a daemon's info with its valid meters and
+ * detail-only rows, or null when there is nothing to show.
  */
-export function pluginFooterOf(info: DaemonInfo | null | undefined): PluginFooter | null {
-  const f = info?.pluginFooter
+export function quotaFooterOf(info: DaemonInfo | null | undefined): QuotaFooter | null {
+  const f = info?.quotaFooter
   if (!f || typeof f !== 'object' || typeof f.title !== 'string' || !Array.isArray(f.meters)) return null
-  const meters = f.meters.filter((m): m is PluginMeter =>
+  const meters = f.meters.filter((m): m is QuotaMeter =>
     !!m && typeof m.label === 'string' && m.label !== '' && typeof m.percent === 'number' && Number.isFinite(m.percent))
-  const details = (Array.isArray(f.details) ? f.details : []).filter((d): d is PluginFooterDetail =>
+  const details = (Array.isArray(f.details) ? f.details : []).filter((d): d is QuotaFooterDetail =>
     !!d && typeof d.label === 'string' && d.label !== '' && typeof d.value === 'string')
   return meters.length || details.length ? { ...f, meters, details } : null
 }
@@ -187,15 +180,15 @@ export const installDaemonStore = once(() => {
     daemon.historyVersion++
   })
   onEvent(Events.PluginsChanged, (v) => {
-    if (connection.state === 'open' && daemon.info) patchDaemonPluginInfo(daemon.info, Events.PluginsChanged, v)
+    if (connection.state === 'open' && daemon.info) patchDaemonInfo(daemon.info, Events.PluginsChanged, v)
   })
   onEvent(Events.PluginCommandsChanged, (v) => {
     if (connection.state !== 'open' || !daemon.info) return
     for (const name of pluginCommands.value.keys()) previousPluginNames.add(name)
-    patchDaemonPluginInfo(daemon.info, Events.PluginCommandsChanged, v)
+    patchDaemonInfo(daemon.info, Events.PluginCommandsChanged, v)
   })
-  onEvent(Events.PluginSidebarChanged, (v) => {
-    if (connection.state === 'open' && daemon.info) patchDaemonPluginInfo(daemon.info, Events.PluginSidebarChanged, v)
+  onEvent(Events.UsageFooterChanged, (v) => {
+    if (connection.state === 'open' && daemon.info) patchDaemonInfo(daemon.info, Events.UsageFooterChanged, v)
   })
   onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))

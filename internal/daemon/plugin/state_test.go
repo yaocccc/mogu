@@ -14,6 +14,7 @@ import (
 )
 
 const withState = `return {id="memo", description="Test", onLoad=function(m)
+	m.state.read() -- validate persisted state when loading the plugin
 	local function read() return m.state.read().text or "-" end
 	m.command("put", function(c)
 		local draft = {text=c.args, list={1,true,{key="value"}}}
@@ -29,10 +30,6 @@ const withState = `return {id="memo", description="Test", onLoad=function(m)
 		c:notify(read())
 	end)
 	m.on("turn.completed",function(e) m.state.save({text=e.backend}) end)
-	m.sidebar.register("note", {title="Note",render=function()
-		if read()=="render" then m.state.save({}) end
-		return {{kind="text",text=read()}}
-	end})
 end}`
 
 func TestPluginStateCommit(t *testing.T) {
@@ -53,12 +50,9 @@ func TestPluginStateCommit(t *testing.T) {
 	}
 	require.NoError(t, m.Reload(ids))
 	run(t, m, "memo.read", "", Result{Notify: "中文"})
-	for _, input := range []string{"fail", "render"} {
-		result, err := m.Run(t.Context(), "memo.put", input)
-		require.That(t, err != nil && result == (Result{}) && !strings.Contains(err.Error(), "private"))
-		run(t, m, "memo.read", "", Result{Notify: "中文"})
-	}
-	require.That(t, m.Sidebar()[0].Text == "中文")
+	result, err := m.Run(t.Context(), "memo.put", "fail")
+	require.That(t, err != nil && result == (Result{}) && !strings.Contains(err.Error(), "private"))
+	run(t, m, "memo.read", "", Result{Notify: "中文"})
 	m.emit("turn.completed", map[string]string{"backend": "codex"}, nil)
 	run(t, m, "memo.read", "", Result{Notify: "codex"})
 	run(t, m, "other.read", "", Result{Notify: "codex"})
@@ -66,12 +60,12 @@ func TestPluginStateCommit(t *testing.T) {
 	require.NoError(t, m.Reload(ids))
 	run(t, m, "memo.read", "", Result{Notify: "codex"})
 	m.Close()
-	again := New(dir, nil)
+	again := New(dir)
 	defer again.Close()
 	require.NoError(t, again.Reload(ids))
 	run(t, again, "memo.read", "", Result{Notify: "codex"})
 	require.NoError(t, os.WriteFile(path, []byte("broken private"), 0600))
-	_, err := again.Run(t.Context(), "memo.put", "replacement")
+	_, err = again.Run(t.Context(), "memo.put", "replacement")
 	require.That(t, err != nil && !strings.Contains(err.Error(), "private"))
 	require.That(t, again.Reload(ids) != nil, "invalid state accepted")
 	run(t, again, "memo.read", "", Result{Notify: "codex"})
@@ -97,7 +91,7 @@ func TestPluginStateLimits(t *testing.T) {
 	end)
 end}`
 	write(t, dir, "memo.lua", src)
-	m := New(dir, nil)
+	m := New(dir)
 	defer m.Close()
 	require.NoError(t, m.Reload([]string{"memo"}))
 	for _, key := range []string{"cycle", "large", "mixed", "array", "sparse", "invalid", "function", "nan"} {
@@ -133,7 +127,7 @@ func TestPluginStateUnsafe(t *testing.T) {
 				b := map[string]string{"large": "{}" + strings.Repeat(" ", maxStateBytes), "duplicate": `{"text":"private","text":"bad"}`, "array": "[]", "null": `{"text":null}`, "garbage": "{}{}", "dir-link": "{}"}[kind]
 				require.NoError(t, os.WriteFile(path, []byte(b), 0600))
 			}
-			m := New(dir, nil)
+			m := New(dir)
 			defer m.Close()
 			err := m.Reload([]string{"memo"})
 			require.That(t, err != nil && !strings.Contains(err.Error(), "private"), kind)
@@ -151,7 +145,7 @@ func TestPluginStateReloadRace(t *testing.T) {
 		end)
 		m.command("show",function(c) c:notify(tostring(m.state.read().n or 0)) end)
 	end}`)
-	m := New(dir, nil)
+	m := New(dir)
 	defer m.Close()
 	ids := []string{"memo"}
 	require.NoError(t, m.Reload(ids))
@@ -195,10 +189,9 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 			c:open(view)
 		end)
 		m.command("show",function(c) c:notify(tostring(m.state.read().n or 0)) end)
-		m.sidebar.register("n",{title="N",render=function() return {{kind="line",text=tostring(m.state.read().n or 0)}} end})
 	end}`)
 	newManager := func() *Manager {
-		m := New(dir, nil)
+		m := New(dir)
 		require.NoError(t, m.Reload([]string{"memo"}))
 		return m
 	}
@@ -217,7 +210,6 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 			require.That(t, err == errLua, err)
 		}
 		run(t, m, "memo.show", "", Result{Notify: "1"})
-		require.That(t, card(t, m) == "1", args)
 	}
 	m.Close()
 	again := newManager()
@@ -225,7 +217,6 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 	run(t, again, "memo.show", "", Result{Notify: "1"})
 	put(again)
 	run(t, again, "memo.show", "", Result{Notify: "2"})
-	require.That(t, card(t, again) == "2")
 }
 
 func TestPluginStateCommitDeduplicatesReadSave(t *testing.T) {

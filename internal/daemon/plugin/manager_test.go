@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +29,6 @@ const sample = `return {id="demo", description="Test", onLoad=function(m)
         ctx:set_editor("draft "..ctx.args)
     end)
     m.command("add", function(ctx) count=count+1 end)
-    m.sidebar.register("stats", {title="Stats",render=function() return {{kind="text",text="Count:\n"..count}} end})
 end}`
 
 func write(t *testing.T, dir, path, code string) string {
@@ -44,55 +42,56 @@ func write(t *testing.T, dir, path, code string) string {
 // newTestManager returns a manager over a fresh state directory, closed on cleanup.
 func newTestManager(t *testing.T) (*Manager, string) {
 	dir := t.TempDir()
-	m := New(dir, nil)
+	m := New(dir)
 	t.Cleanup(m.Close)
 	return m, dir
 }
 
+func TestPluginRemovedAPIs(t *testing.T) {
+	for _, name := range []string{"plan", "backend", "accounts", "dashboard", "usage", "sidebar", "action"} {
+		t.Run(name, func(t *testing.T) {
+			m, dir := newTestManager(t)
+			write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
+				assert(m.`+name+` == nil)
+			end}`)
+			require.NoError(t, m.Reload([]string{"demo"}))
+		})
+	}
+}
+
 func TestPluginLifecycle(t *testing.T) {
-	dir := t.TempDir()
-	var n atomic.Int32
-	var m *Manager
-	m = New(dir, func() { m.Sidebar(); n.Add(1) })
-	defer m.Close()
+	m, dir := newTestManager(t)
 	write(t, dir, "demo.lua", sample)
 	write(t, dir, "abc/init.lua", strings.Replace(sample, `"demo"`, `"abc"`, 1))
 	require.That(t, len(m.Commands()) == 0, "unexpected automatic registration")
 	require.NoError(t, m.Reload([]string{"demo", "abc"}))
 	names := m.Commands()
 	require.That(t, slices.Equal(names, []string{"abc.add", "abc.show", "demo.add", "demo.show"}), names)
-	cards := m.Sidebar()
-	require.That(t, len(cards) == 2 && cards[0] == (Card{ID: "abc.stats", Title: "Stats", Text: "Count:\n0", Blocks: `[{"kind":"text","text":"Count:\n0"}]`}) && cards[1].ID == "demo.stats", cards)
-	cards[1].Text = "not cached"
-	require.That(t, m.Sidebar()[1].Text == "Count:\n0", "cache not protected")
 	show := func(want string) {
 		t.Helper()
 		got, err := m.Run(t.Context(), "demo.show", "here")
 		require.Thatf(t, err == nil && got == (Result{Notify: want, Editor: "draft here"}), "show = %+v, %v", got, err)
 	}
 	show("0")
-	require.That(t, n.Load() == 1, "unexpected change")
 	m.emit("turn.completed", map[string]string{"backend": "pi", "event": "spoof"}, nil)
 	show("1")
 	_, err := m.Run(t.Context(), "demo.add", "")
-	require.That(t, err == nil && m.Sidebar()[1].Text == "Count:\n2", "command did not update cards", err)
+	require.NoError(t, err)
+	show("2")
 	// Synchronize with the other VM's event queue as well.
 	r, err := m.Run(t.Context(), "abc.show", "")
 	require.That(t, err == nil && r.Notify == "1", "plugins shared state or lost event", r, err)
-	if n.Load() != 4 {
-		t.Fatalf("change count = %d", n.Load())
-	}
 	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function() error("secret") end}`)
 	err = m.Reload([]string{"demo"})
 	require.That(t, err != nil && !strings.Contains(err.Error(), "secret"), err)
 	show("2")
 	_, err = m.Run(t.Context(), "abc.show", "")
-	require.That(t, err != nil && len(m.Sidebar()) == 1, "disabled plugin not removed")
+	require.That(t, err != nil && slices.Equal(m.IDs(), []string{"demo"}), "disabled plugin not removed")
 	write(t, dir, "demo.lua", sample)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	show("0")
 	err = m.Reload(nil)
-	require.That(t, err == nil && len(m.Commands())+len(m.Sidebar()) == 0, "did not unload", err)
+	require.That(t, err == nil && len(m.Commands())+len(m.IDs()) == 0, "did not unload", err)
 }
 
 func TestPluginOptionalLifecycle(t *testing.T) {
@@ -180,7 +179,6 @@ func TestUnicodeCommandNames(t *testing.T) {
     m.command("待办", function(c) c:notify("todo "..c.args) end)
     m.command("Review_2-x", function(c) c:notify("ok") end)
     m.command("`+long+`", function(c) c:notify("long") end)
-    m.sidebar.register("stats", {title="S",render=function() return {} end})
 end}`)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	got := m.Commands()
@@ -199,7 +197,7 @@ end}`)
 	}
 	// Card names keep the strict ASCII rule.
 	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
-    m.sidebar.register("统计", {title="S",render=function() return {} end})
+    m.summary.register("统计", {title="S",render=function() return {} end})
 end}`)
 	require.That(t, m.Reload([]string{"demo"}) != nil, "unicode card name accepted")
 }
@@ -267,7 +265,7 @@ end}`)
 func TestConcurrentClose(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "demo.lua", sample)
-	m := New(dir, nil)
+	m := New(dir)
 	ids := []string{"demo"}
 	require.NoError(t, m.Reload(ids))
 	var wg sync.WaitGroup
@@ -276,7 +274,7 @@ func TestConcurrentClose(t *testing.T) {
 			for range 100 {
 				m.emit("turn.completed", nil, nil)
 				_, _ = m.Run(t.Context(), "demo.show", "")
-				m.Sidebar()
+				m.SummaryRegistrations()
 				m.Commands()
 			}
 		})
@@ -284,5 +282,5 @@ func TestConcurrentClose(t *testing.T) {
 	wg.Go(func() { _ = m.Reload(ids) })
 	wg.Go(m.Close)
 	wg.Wait()
-	require.That(t, m.Reload(ids) != nil && len(m.Commands())+len(m.Sidebar()) == 0, "closed manager restarted")
+	require.That(t, m.Reload(ids) != nil && len(m.Commands())+len(m.IDs()) == 0, "closed manager restarted")
 }

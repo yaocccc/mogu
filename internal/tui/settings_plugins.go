@@ -22,10 +22,7 @@ func (m *Model) togglePluginSwitch(p *popup, d *daemonSettingsPage, o option) te
 	if g := m.lay.popup; g.active && (g.w < 30 || g.h < 9) {
 		return nil
 	}
-	switch v := o.data.(type) {
-	case proto.PluginWidget:
-		return m.toggleSettingWidget(p, o, v)
-	case proto.PluginInfo:
+	if v, ok := o.data.(proto.PluginInfo); ok {
 		if o.value == "reload" {
 			if v.Enabled && v.Available {
 				return m.daemonSettingsCall(p, d, proto.MethodPluginsReload, proto.PluginReloadParams{ID: v.ID})
@@ -41,22 +38,10 @@ func (m *Model) togglePluginSwitch(p *popup, d *daemonSettingsPage, o option) te
 	return nil
 }
 
-func (m *Model) toggleSettingWidget(p *popup, o option, w proto.PluginWidget) tea.Cmd {
-	if err := m.togglePluginWidget(w); err != nil {
-		return m.fail(m.tr("Could not save: ", "保存失败：") + err.Error())
-	}
-	shown := m.widgetVisible(w)
-	if p.options[p.selected].value == o.value {
-		p.options[p.selected].checked = new(shown)
-	}
-	return m.notice(o.label + " · " + render.Variant(shown, m.tr("Shown", "显示"), m.tr("Hidden", "隐藏")))
-}
-
 func (m *Model) pluginDetail(p *popup, entry option, selected string) {
 	v := entry.data.(proto.PluginInfo)
 	p.title, p.selected, p.top = entry.label, 0, 0
 	p.options = []option{{value: "enabled", label: m.tr("Enable plugin", "启用插件"), checked: new(v.Enabled), data: v, hint: entry.hint}}
-	p.options = append(p.options, m.pluginWidgetOptions(v)...)
 	if v.Enabled && v.Available {
 		p.options = append(p.options, option{value: "reload", label: m.tr("Reload plugin", "重新加载插件"), detail: "↻", data: v,
 			hint: m.tr("Reload only this plugin for all clients. Saved data is retained.", "仅重载此插件，影响所有客户端。已保存的数据会保留。")})
@@ -212,35 +197,26 @@ func (m *Model) pluginSettingRows(p *popup, entry option, g *popupGeom, width, h
 		rows = append(rows, paint(strings.Repeat("─", width), t.Border))
 	}
 	o := p.options[p.selected]
-	title, hint := m.tr("This TUI only", "仅本机 TUI"), o.hint
+	title, hint := m.tr("Daemon plugins", "daemon 插件"), o.hint
 	if detail {
 		if warning := m.pluginWarning(v); warning != "" && height-len(rows) > 2 {
 			rows = append(rows, bold(ansi.Truncate(warning, width, "…"), t.Warning))
 		}
-		if o.value == "enabled" || o.value == "reload" {
-			title = m.tr("All clients", "所有客户端")
-			if len(v.ToolViews) > 0 {
-				hint = m.tr("Tool views: ", "工具视图：") + line(strings.Join(v.ToolViews, ", ")) + "\n" + hint
-			}
-			// In a one-line hint, keep the description ahead of routine version details.
-			if diagnostic := m.pluginDiagnostics(v); diagnostic != "" && (height-len(rows) > 2 || v.LoadError != "" || o.value == "reload") {
-				hint = diagnostic + "\n" + hint
-			}
-			if len(p.options) == 1 {
-				hint += "\n" + m.tr("No additional settings", "暂无其他配置")
-			}
-		} else {
-			// Keep a local option's guidance ahead of long descriptions.
-			hint += "\n" + entry.hint
+		title = m.tr("All clients", "所有客户端")
+		if len(v.ToolViews) > 0 {
+			hint = m.tr("Tool views: ", "工具视图：") + line(strings.Join(v.ToolViews, ", ")) + "\n" + hint
 		}
-		if _, local := o.data.(proto.PluginWidget); !local {
-			if host := m.settingsHost(); host != "" {
-				title += " · " + host
-			}
+		// In a one-line hint, keep the description ahead of routine version details.
+		if diagnostic := m.pluginDiagnostics(v); diagnostic != "" && (height-len(rows) > 2 || v.LoadError != "" || o.value == "reload") {
+			hint = diagnostic + "\n" + hint
+		}
+		if len(p.options) == 1 {
+			hint += "\n" + m.tr("No additional settings", "暂无其他配置")
+		}
+		if host := m.settingsHost(); host != "" {
+			title += " · " + host
 		}
 		title += " · " + line(v.ID)
-	} else if o.value == "refresh" {
-		title = m.tr("Daemon plugins", "daemon 插件")
 	}
 	return m.settingSwitchDetails(rows, title, hint, width, height)
 }

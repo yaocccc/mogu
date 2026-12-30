@@ -28,7 +28,7 @@ func TestSidebarFooterSettingsWithUsage(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	y, _, _, end := footerCells(t, m)
-	// The padded gear target remains separate from plugin meters.
+	// The padded gear target remains separate from quota meters.
 	setFooter(m, fixtureFooter())
 	_, inner := m.sideContent()
 	ctx, _ := m.sidebarContext(m.height)
@@ -113,7 +113,7 @@ func TestSidebarFooterConnectionState(t *testing.T) {
 	}
 }
 
-// With plugin meters, only their cells arm the detail.
+// With quota meters, only their cells arm the detail.
 func TestSidebarFooterUsageHoverOnlyOnUsage(t *testing.T) {
 	m, _, _ := wideLiveFixture(t)
 	setFooter(m, fixtureFooter())

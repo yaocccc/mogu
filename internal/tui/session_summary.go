@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"regexp"
 	"slices"
 	"time"
 
@@ -34,12 +35,14 @@ type summaryState struct {
 	dirty, discard bool // one trailing read; a reload also rejects the pending result
 }
 
-func (m *Model) summaryWidget(w proto.PluginWidget) bool {
-	return w.Kind == "summary" && pluginWidgetID.MatchString(w.ID) && m.widgetTitle(w) != ""
+var pluginSummaryID = regexp.MustCompile(`^[a-z][a-zA-Z0-9_-]{0,31}\.[a-z][a-z0-9_-]{0,31}$`)
+
+func summaryValid(w proto.PluginSummary) bool {
+	return pluginSummaryID.MatchString(w.ID) && line(w.Title) != ""
 }
 
 func (m *Model) hasSummary() bool {
-	return slices.ContainsFunc(m.info.PluginWidgets, m.summaryWidget)
+	return slices.ContainsFunc(m.info.PluginSummaries, summaryValid)
 }
 
 func (m *Model) summaryReady() bool {
@@ -120,8 +123,8 @@ func (m *Model) showSummary(s *summaryState, cards []view.PluginCard) {
 			doc.Blocks = append(doc.Blocks, section)
 		}
 	}
-	for _, w := range m.info.PluginWidgets {
-		if !m.summaryWidget(w) {
+	for _, w := range m.info.PluginSummaries {
+		if !summaryValid(w) {
 			continue
 		}
 		card, live := byID[w.ID]
@@ -129,7 +132,7 @@ func (m *Model) showSummary(s *summaryState, cards []view.PluginCard) {
 			if !allowEmpty || w.EmptyText == "" {
 				continue
 			}
-			card = view.PluginCard{Title: m.widgetTitle(w), Text: w.EmptyText}
+			card = view.PluginCard{Title: line(w.Title), Text: w.EmptyText}
 			if w.CountRows {
 				counts[w.ID] = 0
 			}
@@ -225,7 +228,7 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	overlay(rows, plainBox(content, width, pad, m.opts.Theme.Dim), g.x, g.y, w)
 }
 
-// plugins.changed can mean a reload even without new widget metadata.
+// plugins.changed can mean a reload even without new summary metadata.
 // Ordinary patches only dirty the next read, never restart the timer.
 func (m *Model) refreshSummary(reload bool) tea.Cmd {
 	s := m.currentSummary()

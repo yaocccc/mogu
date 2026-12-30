@@ -24,7 +24,6 @@ type PlanQuota struct {
 	ResetAt          time.Time
 	Now              time.Time
 	Tone             string // "", "warning" or "danger"
-	More             int    // additional meters in a minimal footer summary
 }
 
 // toneColor is the alert color for a meter's tone, or "".
@@ -38,8 +37,8 @@ func toneColor(tone string, t config.Theme) string {
 	return ""
 }
 
-// PluginMeters converts sidebar and display-block meters to presentation data.
-func PluginMeters(meters []view.PluginMeter, now time.Time) []PlanQuota {
+// QuotaMeters converts quota footer and display-block meters to presentation data.
+func QuotaMeters(meters []view.QuotaMeter, now time.Time) []PlanQuota {
 	out := make([]PlanQuota, 0, len(meters))
 	for _, v := range meters {
 		label := oneLine(v.Label)
@@ -62,8 +61,8 @@ type PlanDetail struct {
 	ResetAt, Now       time.Time
 }
 
-// PluginDetails adapts footer detail rows; rows without text are dropped.
-func PluginDetails(details []view.PluginFooterDetail, now time.Time) []PlanDetail {
+// QuotaDetails adapts footer detail rows; rows without text are dropped.
+func QuotaDetails(details []view.QuotaFooterDetail, now time.Time) []PlanDetail {
 	var out []PlanDetail
 	for _, v := range details {
 		label, value := oneLine(v.Label), oneLine(v.Value)
@@ -136,13 +135,7 @@ func planUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 			}
 		}
 		width -= entryW
-		share := paintPlanUsageEntry(q, withShort, t)
-		if i == 0 && q.More > 0 {
-			if more := fmt.Sprintf(" +%d", q.More); len(more) <= width {
-				return share + paint(more, dim)
-			}
-		}
-		shares = append(shares, share)
+		shares = append(shares, paintPlanUsageEntry(q, withShort, t))
 	}
 	return strings.Join(shares, paint(separator, dim))
 }
@@ -151,9 +144,6 @@ func planUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 func planUsageMinWidth(quotas []PlanQuota) int {
 	if len(quotas) == 0 {
 		return 0
-	}
-	if n := quotas[0].More; n > 0 {
-		return planUsageEntryWidth(quotas[0], quotas[0].Short != "") + len(fmt.Sprintf(" +%d", n))
 	}
 	w := 3 * (len(quotas) - 1)
 	for i := range quotas {
