@@ -301,6 +301,7 @@ func TestRoutedPiDeliveryAndSeq(t *testing.T) {
 			e := piEdgeFixture(t)
 			h := openEdgePi(e)
 			e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
+			e.activePiMeta(h.Session) // The ACK can arrive before agent_start; abort needs both.
 			in := localInput(h, e.pi, "second", "second")
 			var streaming []int
 			if name == "active" {
