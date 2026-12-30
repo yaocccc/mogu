@@ -1,116 +1,86 @@
 # 测试与验证
 
-[English](testing.md) · [文档导航](../README.zh-CN.md#文档) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [架构设计](architecture.zh-CN.md) · [Web 开发](../web/README.md#开发与验证)
+[文档](../README.md#文档) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [English](testing.md)
 
-本文是 Mogu 沙箱测试、按改动精准验证、Make 入口、CPU 预算、CI 复现、Web/E2E、PTY/多后端集成检查与基准测试的实用参考。除另有说明外，均在仓库根目录执行。
-
-## 沙箱隔离
-
-严禁调用真实模型、读取个人凭据或会话、访问真实额度接口，或干扰本机正在运行的 daemon。务必隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME`。
-
-- **沙箱脚本（[`tests/e2e-env.sh`](../tests/e2e-env.sh)）：** 必须在独立的 Bash 中 `source`（同一 shell 中重复加载会失败）。它会清空调用方导出的环境变量，同时保留 Go 构建缓存（`GOCACHE`、`GOMODCACHE`）和浏览器/沙箱变量（`MOGU_KEEP_E2E`、`MOGU_CHROMIUM`、`PLAYWRIGHT_BROWSERS_PATH`、`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`）。脚本创建私有 `/tmp/mogu-e2e.*` 根目录（`MOGU_E2E`），隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 和 XDG 目录，并将 `PI_BIN` 指向 `tests/fake_rpc.py`。除非夹具主动创建，否则不创建 `CODEX_HOME`，防止纯 Pi 测试误发现本机 Codex。
-- **沙箱 daemon 启停：** `mogu_daemon_start` 启动沙箱副本 `mogud` 监听 `127.0.0.1:0` 且固定附带 `--no-plan-usage`（不透传任意参数）。`mogu_daemon_stop` 调用 [`tests/e2e-stop.py`](../tests/e2e-stop.py)，通过 Linux `pidfd` 以及 `/proc/<pid>/exe`、`/proc/<pid>/cwd` 和 `PPid` 核验进程身份，避免 PID 复用误杀其他 daemon。
-- **失败留证与退出钩子：** 成功时沙箱自动清理；失败时退出钩子会删去二进制、缓存和状态目录，仅保留顶层日志（`*.log`、`*.err`、`*.out`）、PTY 文本（`*.txt`）、`wire.jsonl` 和 `shots/`。在加载脚本或运行命令前设置 `MOGU_KEEP_E2E=1` 可在成功时也保留完整沙箱。不要覆盖 `EXIT` 钩子（启动额外子进程时改写 `mogu_e2e_stop`），也不要停止或重启非本次测试启动的 daemon。
-
-| 假后端 | 用途 |
-| --- | --- |
-| [`tests/fake_rpc.py`](../tests/fake_rpc.py) | 确定性 Pi JSONL RPC 夹具（不调用 Pi、模型或工具） |
-| [`tests/fake_codex_app_server.py`](../tests/fake_codex_app_server.py) | 离线 Codex App Server JSONL 对端（拒绝在 `/tmp/mogu-e2e.*` 之外运行） |
-| [`tests/fake_agy_acp.py`](../tests/fake_agy_acp.py) | 离线 Antigravity CLI（`agy models` 与 `agy acp` JSON-RPC 2.0）夹具，在隔离存储根下写入真实 SQLite + Protobuf 会话文件 |
-| [`tests/fake_daemon_blank.py`](../tests/fake_daemon_blank.py) | 最小空白 Pi RPC 夹具（收到提示前只写会话头与设置；拒绝未知模型） |
-| [`internal/daemon/driver/drivertest/fake.go`](../internal/daemon/driver/drivertest/fake.go) | 进程内假后端驱动，用于单测与执行层测试（可控 ID、能力声明、空闲核验错误注入） |
+日常改动先运行 `make test`。除非另有说明，命令都在仓库根目录执行。[安全使用沙箱](#沙箱隔离) · [Web 测试](#web-测试与-e2e) · [复现 CI](#ci-与本地复现) · [排查偶发故障](#基准测试与偶发故障排查)
 
 ## 验证策略
 
-Mogu 采用「改动了什么，就验证什么」的统一策略，取消人工逐级扩大范围与重复验证。已通过且没有相关变化的检查不重复执行；保留首次失败证据，断言可观察结果与投递副作用（请求顺序、次数、回执与写入），禁止通过削弱断言或盲目重试掩盖问题。
+本地 `make test` 与 PR CI 共用 [`tests/test-plan.py`](../tests/test-plan.py)。只跑受影响的检查；没有相关变化，不重复运行已通过的检查。断言可观察结果，涉及投递还要核对顺序、次数、回执和写入。保留首次失败证据，不要削弱断言或盲目重试。
 
-| 场景 | 执行命令 | 覆盖范围与触发规则 |
+| 场景 | 命令 | 执行内容与触发时机 |
 | --- | --- | --- |
-| 日常开发与 PR | `make test`（多笔提交用 `make test BASE=main`） | [`tests/test-changed.sh`](../tests/test-changed.sh) 调用 [`tests/test-plan.py`](../tests/test-plan.py)，根据 Git 差异（含未跟踪文件、删除及重命名前后的路径）选择文档、测试设施、Go、首次启动、Web 和浏览器检查。 |
-| 预览测试计划 | `make test PLAN=1`（可配 `BASE=main`） | 仅打印测试计划、所选检查与原因，不执行任何测试。 |
-| 定向调试 | `make test PKG=... [RUN=...] [RACE=1]` | 直接调用 [`tests/go-test.sh`](../tests/go-test.sh) 在隔离沙箱中运行指定 Go 包或用例；Web 可直接在 `web/` 跑单文件 Vitest 或 `e2e/*.spec.mjs`。 |
-| 全量验证兜底 | `make verify` | 用于测试设施改动、发布前、推送到 `main` 和定时 CI，普通 PR 不要求额外跑一遍。[`tests/verify.py`](../tests/verify.py) 将本轮私有构建产物提供给首次启动、测试设施和浏览器检查；构建失败会阻止依赖它的检查，不回退到旧产物。 |
-| 压力与复跑 | `make test-stress` | 需要 Web 依赖和浏览器。开启 `MOGU_STRESS=1` 时，9 个指定 Go `-race` 用例和并发图片测试（两张各 5 MiB）均须通过；重型浏览器套件覆盖实时流、历史和归档。`make test-stress PKG=... RUN=... REPEAT=10` 只复跑 Go，所有包都未命中指定测试或子测试时失败。 |
+| 日常开发与 PR | `make test`（多笔提交用 `make test BASE=main`） | [`tests/test-changed.sh`](../tests/test-changed.sh) 按 Git 差异（含未跟踪文件、删除及重命名两侧）自动选择文档、测试设施、Go、首次启动、Web 与 E2E |
+| 预览测试计划 | `make test PLAN=1`（可配 `BASE=main`） | 仅输出所选检查与原因，不执行测试 |
+| 定向调试 | `make test PKG=./internal/proto RUN=TestApply RACE=1` | 直接经 [`tests/go-test.sh`](../tests/go-test.sh) 在隔离沙箱中跑指定 Go 包或用例；Web 可在 `web/` 跑单文件 Vitest 或 `e2e/*.spec.mjs` |
+| 全量验证兜底 | `make verify` | 测试设施改动、发布前、`main` 与定时 CI 使用；[`tests/verify.py`](../tests/verify.py) 运行 `gofmt`、`go vet`、文档、设施自测、Web 单测与构建、`first-run`、全量 Go `-race` 与全量 E2E，并共享本轮私有构建产物（构建失败直接阻塞下游，不回退旧产物）；忽略 `PKG`、`RUN`、`JOBS`、`RACE`、`BASE`、`E2E`、`PLAN`、`MOGU_E2E_JOBS` |
+| 压测与高频复跑 | `make test-stress` | [`tests/test-stress.sh`](../tests/test-stress.sh) 开启 `MOGU_STRESS=1` 运行 9 个指定 Go `-race` 用例、并发图片测试（两张各 5 MiB，需 Web 依赖）与重型 E2E；设 `PKG=... RUN=... REPEAT=10` 仅复跑 Go（零命中报错） |
+| 免账号沙箱试跑 | `make dev` | 在临时沙箱构建 `mogu` 与 `mogud`，以模拟 Pi 启动回环 daemon（终端下打开 TUI，非交互时跑 `mogud doctor` 与 `mogu --check`） |
 
-- **选择与回退：**
-  - **Go 包：** 生产代码改动跑所属整包和 `go list` 找到的传递反向依赖整包，不按测试名正则筛选。依赖分析失败则跑 `./...`。仅改测试不扩展反向依赖。除非所有 Go 改动都满足精确选择条件，否则保留 `./internal/archtest` 守卫。
-  - **精确用例：** 仅 `*_test.go` 函数体内的改动有资格缩小范围。Go AST 必须能确定普通测试，或从测试专用辅助函数追溯到使用它的测试。存在歧义或另有整包要求时跑整包。单个用例用锚定的 `go test -run`，必须看到同名测试启动；多个用例则逐一核对测试二进制列出的名称。缺名时回退整包，测试失败直接上报，不重试。
-  - **自动 `-race`：** `internal/daemon`、`internal/daemon/backend/pi` 和 `internal/daemon/backend/codex` 三个包本身的生产改动启用竞态检测，即使同步字段在其他文件中声明。`internal/daemon` 下以 `route_`、`binding_` 或 `logical_` 开头的生命周期测试也启用 `-race`。其余改动按并发和生命周期相关包及改动前后的同步操作判断。`-race` 不自动扩散到所有反向依赖。可用 `RACE=1` 或 `RACE=0` 覆盖。
-  - **Web 单测：** 单个源文件改动由 [`web/scripts/vitest-changed.mjs`](../web/scripts/vitest-changed.mjs) 在同一次 Vitest 运行中合并关联测试和显式守卫（`security.test.ts`、`backend-boundary.test.ts`、`themes.test.ts`）。指定守卫缺失会报错。无关联匹配或多个源文件改动时跑全部 Web 单测。
-  - **类型与浏览器：** 本地 `npm run typecheck` 仅在取得非阻塞 `flock` 锁后复用 `node_modules` 下的增量分析，否则不使用缓存。浏览器检查按映射选取套件；`web/src/` 源文件未映射或映射的套件缺失时跑全部 E2E。
-
-## Make 入口与 CPU 预算
-
-| 入口 | 说明 |
-| --- | --- |
-| `make dev` | 在临时沙箱中构建 `mogu` 与 `mogud`，用假后端 Pi 启动回环 daemon（终端下打开 TUI；非交互时执行 `mogud doctor` 和 `mogu --check`） |
-| `make test` | 默认执行 [`tests/test-changed.sh`](../tests/test-changed.sh) 按改动智能验证（支持 `PLAN=1`、`BASE`、`RACE`、`E2E`、`JOBS`）；指定 `PKG` 或 `RUN` 时直接通过 [`tests/go-test.sh`](../tests/go-test.sh) 跑定向 Go 测试 |
-| `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全量门禁（含 `gofmt`、`go vet`、文档、测试设施自测、Web 单测与构建、`first-run`、全量 Go `-race` 与全量 E2E），忽略 `PKG`、`RUN`、`JOBS`、`RACE`、`BASE`、`E2E`、`PLAN`、`MOGU_E2E_JOBS` |
-| `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（`MOGU_STRESS=1`），或设 `REPEAT` 仅对指定 Go 范围做 `-race -count=REPEAT` 复跑 |
+### 常用参数、分片与 CPU 预算
 
 | 变量 | 作用 |
 | --- | --- |
-| `PLAN` | 设为 `PLAN=1` 时预览 `make test` 的测试计划与选择原因，不执行测试 |
+| `PLAN` | `PLAN=1` 仅预览 `make test` 计划与原因，不执行 |
 | `BASE` | `make test` 的 `git merge-base` 基线（默认 `HEAD`，多笔提交分支用 `BASE=main`） |
-| `PKG` | 定向 Go 包模式（如 `./internal/daemon`、`./internal/tui/...`、`./...`） |
-| `RUN` | 定向 Go `-run` 测试名正则筛选 |
-| `RACE` | `1` 强制开启 `-race`，`0` 强制关闭；留空时由 `make test` 自动判定并发/生命周期改动 |
-| `E2E` | `0` 跳过受影响的浏览器 E2E，`1` 或留空（默认）按计划自动执行受影响的 `e2e/*.spec.mjs` |
-| `REPEAT` | `test-stress` 定向 `-race` 复跑的正整数 `-count=N` 次数 |
-| `JOBS` | `go-test.sh` 的 `1..32` 分片并发度；`JOBS=1` 关闭分片 |
-| `MOGU_CPUS` | `local-cpu.sh` 的逻辑 CPU 上限（正整数或 `all`） |
+| `PKG` / `RUN` | 定向 Go 包模式（如 `./internal/daemon`、`./internal/tui/...`）与 `-run` 正则筛选 |
+| `RACE` | `1` 强制开启 `-race`，`0` 关闭；留空由 `make test` 按并发与生命周期改动自动决定 |
+| `E2E` | `0` 跳过受影响的浏览器 E2E；`1` 或留空（默认）按计划执行受影响的 `e2e/*.spec.mjs` |
+| `REPEAT` | `make test-stress` 定向 `-race -count=N` 复跑的正整数次数 |
+| `JOBS` | `go-test.sh` 分片并发度（`1..32`）；排查顺序敏感时传 `JOBS=1` 关闭分片 |
+| `MOGU_CPUS` | `local-cpu.sh` 逻辑 CPU 上限（正整数或 `all`） |
 | `MOGU_E2E_JOBS` | `e2e.sh` 并发浏览器沙箱数（`1..8`，默认随 `MOGU_CPUS` 缩放，上限 `6`） |
 | `MOGU_E2E_SHOTS` | `0` 关闭可选 E2E 截图；`1`（默认）输出至 `$MOGU_E2E/shots` |
-| `MOGU_KEEP_E2E` | 设为 `MOGU_KEEP_E2E=1` 时成功也保留完整沙箱 |
+| `MOGU_KEEP_E2E` | `MOGU_KEEP_E2E=1` 在成功时也保留完整沙箱 |
 | `MOGU_CHROMIUM` | Chromium/Chrome 可执行文件路径（覆盖 Playwright 本地缓存） |
 
-- **测试设施自测（[`tests/test-infra.sh`](../tests/test-infra.sh)）：** 检查 Shell 语法、Go 执行、测试选择与编排、浏览器调度和沙箱清理，无需启动浏览器。相关脚本改动和 `make verify` 均包含此项。
-- **Go 测试分片（[`tests/go-test.sh`](../tests/go-test.sh)、[`tests/test-shards.py`](../tests/test-shards.py)）：** 对热点包（`./internal/daemon`、`./internal/tui`，以及单独指定时的 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex`）仅编译一次，再依据 `GOCACHE/mogu-shards` 中的历史耗时均衡拆分顶层测试（缓存只做负载均衡，不决定跑哪些用例）。排查测试顺序依赖时，传入 `JOBS=1`（如 `make test PKG=./internal/daemon JOBS=1`）关闭分片。
-- **CPU 预算（[`tests/local-cpu.sh`](../tests/local-cpu.sh)）：** Linux 上有 `taskset` 时，交互式检查默认用 `ceil(available/2)` 个 CPU，优先级为 `nice -n 10`。超过两个 CPU 时，`make verify` 预留 `ceil(available/8)` 个 CPU，其余以 `nice -n 5` 运行。预算不超过四核时，先跑完 Web 单测再启动构建。可用 `MOGU_CPUS=4` 或 `MOGU_CPUS=all` 覆盖上限，不扩大亲和掩码。
+- **测试设施自测（[`tests/test-infra.sh`](../tests/test-infra.sh)）：** 校验 Shell 语法、Go 执行、选择规划、编排、浏览器调度与沙箱清理，不启动浏览器；设施脚本改动和 `make verify` 自动包含。
+- **Go 分片（[`tests/go-test.sh`](../tests/go-test.sh)、[`tests/test-shards.py`](../tests/test-shards.py)）：** 热点包（`./internal/daemon`、`./internal/tui`，以及单独指定的 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex`）仅编译一次，再按 `GOCACHE/mogu-shards` 历史耗时均衡拆片（缓存仅做负载均衡，不决定用例集合）。
+- **CPU 预算（[`tests/local-cpu.sh`](../tests/local-cpu.sh)）：** Linux 有 `taskset` 时，交互式检查默认用 `ceil(available/2)` 核、`nice -n 10`；超过两核时 `make verify` 预留 `ceil(available/8)` 核，其余以 `nice -n 5` 运行；预算不超过四核时先跑完 Web 单测再启动构建。`MOGU_CPUS` 不扩大原有亲和掩码。
 
-## CI 与本地复现
+### 自动选择与回退规则
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在向 `main` 分支和 `v*` 标签 `push`、向 `main` 提交 `pull_request`、每日定时 `schedule` 以及手动 `workflow_dispatch`（可选 `stress` 布尔开关）时触发。PR 会自动取消被新提交取代的旧运行，并通过 [`tests/test-plan.py`](../tests/test-plan.py) 与本地共用同一套选择逻辑；`main`、`v*` 标签、每日定时任务、手动触发及修改 `ci.yml` 时执行全量验证兜底：
+- **Go 包范围：** 生产改动跑所属整包及 `go list` 查出的传递反向依赖整包（依赖分析失败回退 `./...`）；仅改测试不扩反向依赖。除非所有 Go 改动都满足精确用例条件，否则保留 `./internal/archtest`。
+- **精确用例：** 仅 `*_test.go` 函数体改动有资格缩小范围，需由 Go AST 确定普通测试或从测试专用辅助函数追溯到调用方。单用例用锚定 `go test -run` 并核验同名测试启动，多用例逐一核对测试二进制列表；缺名回退整包，测试失败直接上报不重试。
+- **自动 `-race`：** `internal/daemon`、`internal/daemon/backend/pi`、`internal/daemon/backend/codex` 的生产改动，以及 `internal/daemon` 下以 `route_`、`binding_`、`logical_` 开头的生命周期测试默认启用 `-race`；其余按并发/生命周期包与改动前后的同步操作判定，不自动扩散到所有反向依赖。
+- **Web 单测、类型与 E2E：** 单源文件改动由 [`web/scripts/vitest-changed.mjs`](../web/scripts/vitest-changed.mjs) 在同一次 Vitest 运行中合并关联测试与显式守卫（`security.test.ts`、`backend-boundary.test.ts`、`themes.test.ts`，缺守卫即失败）；多源文件或无匹配时跑全部单测。本地 `npm run typecheck` 仅在拿到非阻塞 `flock` 锁时复用 `node_modules` 增量分析，否则无缓存运行。E2E 按映射选套件，未映射的 `web/src/` 改动或映射套件缺失时跑全部 E2E。
 
-- `plan` — PR 时调用 `tests/test-plan.py --range <base>...HEAD --no-go-list` 输出作业开关并将测试计划写入运行摘要；非 PR 触发直接切为 `mode=full`。
-- `docs` — 安装 `lua5.4` 并执行 `python3 tests/check-docs.py`。
-- `test` — 全量模式用 `tests/verify.py --only go`；PR 增量模式用 `tests/test-changed.sh --range <base>...HEAD --only infra,go,first-run --ci-go-checks`，含受影响的格式和 vet 检查。
-- `web` — 在 Node 22 上用 `npm ci` 安装依赖。全量模式用 `tests/verify.py --only web`；PR 增量模式用 `tests/test-changed.sh --range <base>...HEAD --only web,e2e --ci-web-build` 执行所选单测、构建和浏览器套件。
-- `stress` — 仅在 `workflow_dispatch` 勾选 `stress` 时执行 `make test-stress MOGU_CPUS=all`。
+## 沙箱隔离
 
-在本地复现 PR CI 或全量 CI（需要本地套接字与支持属主核验的 Linux 文件系统）：
+严禁调用真实模型、读取个人凭据或会话、访问真实额度接口，或干扰本机正在运行的后台服务（`mogud`）。所有验证必须隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME`。
 
-```bash
-# 复现当前分支的 PR 增量验证（可先加 PLAN=1 预览）
-make test BASE=main
+- **沙箱脚本（[`tests/e2e-env.sh`](../tests/e2e-env.sh)）：** 必须在独立 Bash 中 `source`（同一 shell 重复加载会报错）。脚本清空调用方导出的环境变量，仅保留 Go 缓存（`GOCACHE`、`GOMODCACHE`）和浏览器/沙箱开关（`MOGU_KEEP_E2E`、`MOGU_CHROMIUM`、`PLAYWRIGHT_BROWSERS_PATH`、`PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`）；创建私有 `/tmp/mogu-e2e.*`（`MOGU_E2E`），隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 与 XDG 目录，并将 `PI_BIN` 指向 `tests/fake_rpc.py`。除非夹具主动创建，否则不建 `CODEX_HOME`，防止纯 Pi 测试误发现本机 Codex。
+- **沙箱 daemon 启停：** `mogu_daemon_start` 启动沙箱副本 `mogud` 监听 `127.0.0.1:0`，固定附带 `--no-plan-usage`（不透传任意参数）。`mogu_daemon_stop` 经 [`tests/e2e-stop.py`](../tests/e2e-stop.py) 核验 Linux `pidfd` 及 `/proc/<pid>/exe`、`/proc/<pid>/cwd`、`PPid`，避免 PID 复用误杀外部 daemon。
+- **留证与清理：** 成功时自动清理；失败时删去二进制、缓存和状态目录，仅保留顶层 `*.log`、`*.err`、`*.out`、`*.txt`、`wire.jsonl` 和 `shots/`。需要额外清理子进程时覆盖 `mogu_e2e_stop`，不要覆盖 `EXIT` 钩子，也不要停启非本次测试启动的 daemon。
 
-# 复现 main / 定时任务 / 发布前全量验证（日志写入私有 /tmp/mogu-verify-*）
-make verify
-```
-
-如需单独验证离线首跑（`GOPROXY=off`），在未加载沙箱的独立 shell 中执行 `bash tests/first-run.sh`；脚本只构建一次二进制，然后在各自隔离的沙箱中并行校验 `pi`、`codex`、`agy` 与 `codex,pi` 四种配置下的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
+| 假后端 | 用途 |
+| --- | --- |
+| [`tests/fake_rpc.py`](../tests/fake_rpc.py) | 确定性 Pi JSONL RPC 夹具（不调用真实 Pi、模型或工具） |
+| [`tests/fake_codex_app_server.py`](../tests/fake_codex_app_server.py) | 离线 Codex App Server JSONL 对端（拒绝在 `/tmp/mogu-e2e.*` 外运行） |
+| [`tests/fake_agy_acp.py`](../tests/fake_agy_acp.py) | 离线 Antigravity CLI（`agy models` 与 `agy acp` JSON-RPC 2.0）夹具，在隔离目录下写入 SQLite + Protobuf 会话 |
+| [`tests/fake_daemon_blank.py`](../tests/fake_daemon_blank.py) | 最小空白 Pi RPC 夹具（首条提示前仅写会话头与设置，拒绝未知模型） |
+| [`internal/daemon/driver/drivertest/fake.go`](../internal/daemon/driver/drivertest/fake.go) | 进程内假后端驱动，用于单测与执行层测试（可控 ID、能力声明、空闲核验错误注入） |
 
 ## Web 测试与 E2E
 
-`web/` 是独立的 npm 工程。[`web/package.json`](../web/package.json) 要求 Node 版本满足 `^22.22.2 || ^24.15.0 || >=26.0.0`（CI 使用 Node 22）。构建 `mogu` 和 `mogud` 不需要 Node。在 `web/` 下执行：
+`web/` 是独立 npm 工程，[`web/package.json`](../web/package.json) 要求 Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`（CI 使用 Node 22）。纯 Go 构建 `mogu` 与不内嵌 Web 的 `mogud` 不需要 Node；`make build` 内嵌 Web 产物需 Node.js 和 npm。从仓库根目录开始：
 
 ```sh
 cd web
 npm ci
-npm test                 # Vitest 单元测试，含 contract.test.ts 与 backend-boundary.test.ts
+npm test                 # Vitest 单元测试（含 contract.test.ts 与 backend-boundary.test.ts）
 npm run typecheck        # vue-tsc --noEmit（仅类型检查）
 npm run build            # vue-tsc --noEmit && vite build
 ```
 
-`internal/proto/gen_ts_test.go` 中的 `TestWebProtocolTypesUpToDate` 校验 `web/src/protocol/types.generated.ts` 与 Go 定义一致。若生成文件过期，在仓库根目录运行 `go generate ./internal/proto`。`web/tests/contract.test.ts` 校验协议常量、RPC 和事件映射及部分字段约束。`web/tests/backend-boundary.test.ts` 防止后端或模型提供方名称渗入客户端代码和文案。
-
-浏览器 E2E（[`web/scripts/e2e.sh`](../web/scripts/e2e.sh) 与 [`web/scripts/e2e-schedule.sh`](../web/scripts/e2e-schedule.sh)）只构建一次 `mogud` 和 Vite 产物，每个套件各自使用独立沙箱 daemon 和假后端。它优先复用本地 Playwright Chromium 缓存或 `MOGU_CHROMIUM`，不会下载浏览器。在 `web/` 下执行：
+- **协议与边界守卫：** `internal/proto/gen_ts_test.go` 的 `TestWebProtocolTypesUpToDate` 校验 `web/src/protocol/types.generated.ts` 是否与 Go 定义同步（过期时在仓库根目录跑 `go generate ./internal/proto`）。`web/tests/contract.test.ts` 校验协议常量、RPC/事件映射与字段约束；`web/tests/backend-boundary.test.ts` 禁止后端或提供方名称进入客户端代码和文案。
+- **浏览器 E2E（[`web/scripts/e2e.sh`](../web/scripts/e2e.sh)、[`web/scripts/e2e-schedule.sh`](../web/scripts/e2e-schedule.sh)）：** 优先复用本地 Playwright Chromium 缓存或 `MOGU_CHROMIUM`，不会下载浏览器。未传入本轮产物时仅构建一次 `mogud` 与 Vite 产物（多沙箱并发前预建共享 RPC 夹具），然后为每个选中文件分配独立沙箱 daemon 与浏览器：先独占跑完 `codex-live.spec.mjs`，其余耗时较长的套件优先排入最多 `MOGU_E2E_JOBS` 个并发沙箱。因此需要装插件、重启 daemon 或自定义配置的套件（`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`、`plugin-actions.spec.mjs`、`codex-live.spec.mjs`、`multi-backend.spec.mjs`）可与其他文件自由组合传入。在 `web/` 下执行：
 
 ```bash
-# 全量套件（与 CI 全量范围一致，关闭截图）
+# 全量套件（与 CI 全量一致，关闭截图）
 MOGU_E2E_SHOTS=0 npm run e2e
 
-# 关键回归子集（混选隔离套件时按文件自动隔离并发）
+# 关键回归子集
 npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs
 
 # 单文件或双后端路由套件
@@ -118,11 +88,34 @@ npm run e2e -- e2e/smoke.spec.mjs
 bash scripts/e2e.sh --routes
 ```
 
-- **调度与隔离规则：** 未传入本轮构建产物时，`e2e.sh` 仅构建一次 `mogud` 和 Vite 产物（多沙箱并发时预先构建共享 RPC 夹具）。全量运行时，`e2e-schedule.sh` 先独占运行 `codex-live.spec.mjs`，再将耗时较长的套件提前排入最多 `MOGU_E2E_JOBS` 个并发沙箱。命令行指定文件时，需要安装插件、重启 daemon 或自定义后端配置的套件——`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`、`plugin-actions.spec.mjs`、`codex-live.spec.mjs` 与 `multi-backend.spec.mjs`（`--routes`）——均可与其他文件自由组合传入：`e2e.sh` 会自动将每个选中文件隔离到独立沙箱中，先独占跑完 `codex-live.spec.mjs`，其余按最多 `MOGU_E2E_JOBS` 并发执行。
+## CI 与本地复现
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在 `push`（`main` 与 `v*` 标签）、向 `main` 提交 `pull_request`、每日 `schedule` 及手动 `workflow_dispatch`（可选 `stress`）时运行。PR 自动取消过时运行并按改动增量执行；`main`、`v*`、定时任务、手动触发及 `ci.yml` 改动切为全量门禁：
+
+- `plan`：PR 运行 `tests/test-plan.py --range <base>...HEAD --no-go-list` 计算作业开关并写入摘要；非 PR 设为 `mode=full`。
+- `docs`：安装 `lua5.4` 并执行 `python3 tests/check-docs.py`。
+- `test`：全量跑 `tests/verify.py --only go`；PR 跑 `tests/test-changed.sh --range <base>...HEAD --only infra,go,first-run --ci-go-checks`（含受影响的 `gofmt` 与 `go vet`）。
+- `web`：Node 22 安装 `npm ci`；全量跑 `tests/verify.py --only web`；PR 跑 `tests/test-changed.sh --range <base>...HEAD --only web,e2e --ci-web-build`。
+- `stress`：仅手动勾选 `stress` 时跑 `make test-stress MOGU_CPUS=all`。
+
+本地复现（需本地套接字与支持属主核验的 Linux 文件系统）：
+
+```bash
+# 复现当前分支 PR 增量验证（加 PLAN=1 先预览）
+make test BASE=main
+
+# 复现 main / 定时 / 发布前全量验证（日志在私有 /tmp/mogu-verify-*）
+make verify
+
+# 单独验证离线首跑（GOPROXY=off，在未加载沙箱的新 shell 中执行）
+bash tests/first-run.sh
+```
+
+`tests/first-run.sh` 只构建一次二进制，然后在独立沙箱中并行验证 `pi`、`codex`、`agy` 与 `codex,pi` 的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
 
 ## PTY 与多后端集成检查
 
-在仓库根目录另开 Bash，用 [`tests/ptyshot/main.go`](../tests/ptyshot/main.go) 对沙箱 daemon 做手动 TUI 截图检查（最后一张截图完成前保持 daemon 运行）：
+如需手动对终端（TUI）做 PTY 截图检查，在仓库根目录另开 Bash 运行 [`tests/ptyshot/main.go`](../tests/ptyshot/main.go)（最后一张截图完成前保持 daemon 运行）：
 
 ```bash
 set -euo pipefail
@@ -140,36 +133,35 @@ done
 mogu_daemon_stop
 ```
 
-以下专项集成脚本不在 `make verify` 内，均从仓库根目录执行；每个脚本都会新建沙箱，仅使用模拟原生进程和已缓存的 Go 依赖：
+以下专项脚本不在 `make verify` 内，均从仓库根目录执行，各自创建隔离沙箱并使用假进程与已缓存 Go 依赖：
 
 | 命令 | 验证范围 | 附加要求 |
 | --- | --- | --- |
 | `bash cmd/mogud/testdata/native-wire.sh` | 自动发现、跨实例发送与冷重开 | Go、Python |
-| `bash tests/multi-backend-e2e.sh` | 封装 `tests/multi-backend/cross-client.sh --section-one`：TUI 与 Chromium 跨实例交接、隐私探针、daemon 重启后冷重开 | Web 依赖、`MOGU_CHROMIUM`（默认 `/usr/bin/google-chrome-stable`） |
-| `bash tests/multi-backend/cross-client.sh` | 双后端 TUI 与 Chromium 跨客户端套件 | Web 依赖、`MOGU_CHROMIUM` |
-| `bash tests/multi-backend/rollback.sh` | 离线备份、损坏与高版本索引拒绝启动，以及回退至 `3c1007f` 演练 | 含 `3c1007f` 的 Git 历史及其构建依赖 |
+| `bash tests/multi-backend-e2e.sh` | 封装 `tests/multi-backend/cross-client.sh --section-one`：TUI 与 Chromium 跨实例交接、隐私探针、重启后冷重开 | Web 依赖、`MOGU_CHROMIUM`（默认 `/usr/bin/google-chrome-stable`） |
+| `bash tests/multi-backend/cross-client.sh` | 双后端 TUI 与 Chromium 跨客户端完整套件 | Web 依赖、`MOGU_CHROMIUM` |
+| `bash tests/multi-backend/rollback.sh` | 离线备份、损坏与高版本索引拒启、回退至 `3c1007f` 演练 | 含 `3c1007f` 的 Git 历史及其构建依赖 |
 | `bash tests/multi-backend/trace/retention.sh` | 远端写者交接期间 Chromium 与 PTY 状态保持 | Web 依赖、`MOGU_CHROMIUM` |
 | `bash tests/ptyshot/routes.sh` | TUI PTY 路由、重启草稿保留、`--session` 打开原生文件、Pi 思考等级、长历史自动加载 | Go、Python |
 
 ## 基准测试与偶发故障排查
 
-在上述隔离 Bash 中固定迭代次数并通过 `bash tests/local-cpu.sh` 运行渲染与冷开基准测试，在同一台机器上比较 `ns/op` 与 `B/op`：
+在隔离 Bash 中固定迭代次数并通过 `bash tests/local-cpu.sh` 运行基准，在同一机器上比较 `ns/op` 与 `B/op`（性能对比时同步跑保留快照与补丁还原的 `-race` 测试）：
 
 ```bash
 bash tests/local-cpu.sh go test ./internal/tui/render -run '^$' -bench '^BenchmarkTranscriptStreaming$' -benchmem -benchtime=20x -count=5
 bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkMultiBackendColdOpenPi$' -benchmem -benchtime=5x -count=5
 ```
 
-`BenchmarkTranscriptStreaming` 对比 50 轮与 100 轮对话下无缓存与缓存模式的 TUI 对话渲染；`BenchmarkMultiBackendColdOpenPi` 测量通过 `mogud` 冷开 800 条消息的 Pi 会话耗时。比较性能时需同步运行针对保留快照与补丁还原的 `-race` 测试。
+`BenchmarkTranscriptStreaming` 对比 50/100 轮对话下无缓存与缓存模式的 TUI 渲染；`BenchmarkMultiBackendColdOpenPi` 测量冷开 800 条消息 Pi 会话的耗时。
 
-- **偶发故障排查：** 固定 `MOGU_CPUS`（如 `make verify MOGU_CPUS=8`）保持一致负载；用 `make test PKG=./internal/daemon JOBS=1` 排查分片与测试顺序敏感性；用 `make test-stress PKG=... RUN=... REPEAT=10` 做定向高频 `-race` 复跑。保留首次失败的日志与诊断目录（`MOGU_KEEP_E2E=1`），证据不足时如实标记未确认，切勿将复跑通过当作原失败已消失。
+排查偶发故障时：固定 `MOGU_CPUS`（如 `make verify MOGU_CPUS=8`）保持负载一致；用 `make test PKG=./internal/daemon JOBS=1` 检查顺序敏感；用 `make test-stress PKG=... RUN=... REPEAT=10` 高频 `-race` 复跑；用 `MOGU_KEEP_E2E=1` 保留首次失败日志与沙箱。证据不足时如实标为未确认，不把复跑通过当成根因已修复。
 
 ## 遗留问题与验收条件
 
-下列项目不由常规 CI 覆盖或尚未稳定复现。实机验收只接受另行授权、使用隔离测试数据取得的脱敏证据。
+下列项目不由常规 CI 覆盖。实机验收只接受另行授权、使用隔离测试数据取得的脱敏证据：
 
-- **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记。保持 `mcpServers` 为空。启用前须在与真实服务边界等价的隔离测试中确认：原生存储、WAL、分叉、备份和日志中均无合成请求头值，且写者退出后授权失效。原生 `ask_question` 不能证明 Mogu MCP 可用。
-- **模型列表与侧栏标题（待实机验收）。** 核对已登录测试环境中 `agy models` 的结果和耗时，确认新草稿在 6 秒预算内显示可选模型。用无名称、预览已变化的多轮短文本会话，核对重启后未打开、打开和重连时均显示首条输入；列表查询不得启动写者。
-- **[工具开关](configuration.zh-CN.md#antigravity-cli-工具开关)（待端到端验收）。** 1.6.4 已离线验证五个精确工具名，另外两个建议项 `manage_task` 和 `search_web` 来自 CLI 内置迁移指南。隔离测试覆盖待生效偏好、自定义名称、TUI 和 Web 确认、备份和冲突处理，以及新建和恢复写者的快照。仍须在获授权的测试环境中逐项核对实际的 `toolCall.name` 和 Hook 触发情况，包括卸载后复查。`PreToolUse` 不保证拦截失败时拒绝执行。
-- **Pi 快照偶发失败（已修复）。** `TestPluginSessionSecondaryPiWire` 的竞态（异步 `readPresentation` 的 `Actions` 修订号递增与失败证明后 `pendingHistorySeq` 非零）已修复，并在 `GOMAXPROCS=2`、`-race -count=40` 下 40/40 全数通过，同时保留 `Partial` 断言。
-- **本地架构检查（环境影响）。** `TestBackendBoundaries` 会扫描 `bin/` 下被 Git 忽略的临时 Go 源文件。已在干净副本验证通过；若仅原工作区失败，应核对报错路径并将生成步骤移到仓库外，不要放宽守卫。
+- **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记，保持 `mcpServers` 为空。启用前须在与真实服务边界等价的隔离测试中确认：原生存储、WAL、分叉、备份和日志均无合成请求头值，且写者退出后授权失效；原生 `ask_question` 不能证明 Mogu MCP 可用。
+- **模型列表与侧栏标题（待实机验收）。** 在已登录测试环境中核对 `agy models` 输出与耗时，确认新草稿在 6 秒预算内展示可选模型；用无名称、预览已变化的多轮短文本会话，核对重启后未打开、打开与重连时均显示首条输入，且列表查询不启动写者。
+- **[工具开关](configuration.zh-CN.md#antigravity-cli-工具开关)（待端到端验收）。** 1.6.4 已离线验证五个精确工具名，`manage_task` 与 `search_web` 来自 CLI 内置迁移指南；隔离测试已覆盖待生效偏好、自定义名称、TUI/Web 确认、备份冲突及新建/恢复写者快照。仍须在获授权环境中逐项核对实际 `toolCall.name` 与 Hook 触发（含卸载后复查）；`PreToolUse` 失败不保证拒绝执行。
+- **本地架构检查（环境注意事项）。** `TestBackendBoundaries` 会扫描 `bin/` 下被 Git 忽略的临时 Go 源文件；若仅本地工作区失败而干净副本通过，应核对报错路径并将临时生成移出仓库，不要放宽守卫。

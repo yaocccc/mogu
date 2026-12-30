@@ -1,6 +1,9 @@
-# Changelog / 变更记录
+# 变更记录 / Changelog
 
 ## Unreleased
+
+- 文档：[中文首页](README.md)改为默认入口，原 `README.zh-CN.md` 链接请改用 `README.md`。[使用指南](docs/guide.zh-CN.md)按任务查找，[配置说明](docs/configuration.zh-CN.md)区分客户端和服务端设置。
+- Documentation: The default README is now in Chinese. Use [README.en.md](README.en.md) for English, the [user guide](docs/guide.md) for common tasks, and [configuration](docs/configuration.md) for client and service settings.
 
 ## v0.5.0 (2026-12-30)
 

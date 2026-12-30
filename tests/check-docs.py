@@ -206,10 +206,15 @@ def check_links(root, documents):
 
 def check_mirrors(documents):
     for path, cn in documents.items():
-        if not path.name.endswith(".zh-CN.md"):
+        if path == Path("README.md"):
+            mirror = Path("README.en.md")
+        elif path.name.endswith(".zh-CN.md"):
+            mirror = path.with_name(path.name.removesuffix(".zh-CN.md") + ".md")
+        else:
             continue
-        en = documents.get(path.with_name(path.name.removesuffix(".zh-CN.md") + ".md"))
+        en = documents.get(mirror)
         if not en:
+            cn.error(1, f"missing English mirror {mirror}")
             continue
         # The titles are translated; compare the outline below each title.
         cn_depths = [depth for _, depth, _ in cn.headings if depth > 1]

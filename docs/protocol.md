@@ -1,39 +1,28 @@
-# The Mogu Protocol: Write Your Own Client
+# The Mogu Protocol (v16)
 
-[简体中文](protocol.zh-CN.md) · [Documentation](../README.md#documentation) · [User guide](guide.md) · [Architecture](architecture.md) · [Protocol index](#protocol-index)
+[Documentation](../README.en.md#documentation) · [Architecture](architecture.md) · [Protocol index](#protocol-index) · [简体中文](protocol.zh-CN.md)
 
-Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
+The terminal client (`mogu`, TUI), Web, and third-party clients all use the same public WebSocket JSON RPC v16 protocol to reach `mogud`. The official clients have no special API. You need a WebSocket library, a JSON parser, and [transport encryption](#transport-encryption) for TCP. You don't need Go or this repository's code.
 
-**First connection (protocol 16):**
+1. [Connect and authenticate](#connecting). TCP `auth: 3` is independent of the JSON protocol version.
+2. [Check the protocol version](#version-check). Protocol 16 needs no [feature negotiation](#feature-negotiation). Incompatible connections [are rejected](#compatibility).
+3. Follow the [typical flow](#typical-client-flow) to discover, subscribe to, and act on sessions. For a working example, see the [minimal Go client](../examples/minimal-client/main.go).
 
-1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 3`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 16 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
-3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
+**Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors).** If a submission reply is lost, look up the original `operationId`. Never resend automatically.
 
-See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
+Authoritative wire definitions live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go), [view.go](../internal/view/view.go), and [Snapshot.Apply](../internal/proto/apply.go).
 
-## A complete example
-
-[minimal-client](../examples/minimal-client/main.go) uses only the Go standard library, a WebSocket library and `github.com/flynn/noise` for the encrypted TCP transport. It checks the protocol version and lists live sessions. Set `MOGU_OPERATION_ID` to look up an existing operation. It never submits a prompt. It escapes control characters in server-provided titles, paths and diagnostics before printing them to the terminal.
-
-Start `bin/mogud` in another terminal. The sample expects an existing device credential obtained via [pairing](#connecting). It does not implement `/pair` itself. Use the credential returned to this client on approval. Neither the PIN nor the private token in `daemon.json` works here. The sample accepts `wss://` or loopback `ws://` only. From the repository root, run the following in Bash.
-
-```bash
-(
-  read -rs -p 'Device credential: ' MOGU_TOKEN || exit 1
-  printf '\n'
-  export MOGU_TOKEN MOGU_URL=ws://127.0.0.1:8765/ws
-  go run ./examples/minimal-client
-)
-```
-
-Example output:
-
-```text
-mogud 0.2.1 on myhost (protocol 16)
-1 running session(s)
-  X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
-```
+| Looking for | Section | Key endpoints / methods / events |
+| --- | --- | --- |
+| Connecting, pairing, Noise encryption | [Connecting](#connecting) · [Transport encryption](#transport-encryption) | `/ws`, `/pair`, `/healthz`, `/web/local` |
+| Framing, ordering, version check | [Messages](#messages) · [Version check](#version-check) | `daemon.info`, `client.enableFeatures` |
+| Discovery, session lists, deletion, worktrees | [1. Discover](#1-discover) · [Listing and reopening](#listing-and-reopening-sessions) · [Renaming, deleting and hiding](#renaming-deleting-and-hiding-sessions) · [Git worktrees](#git-worktrees) | `sessions.live`, `sessions.list`, `sessions.delete`, `projects.list`, `worktrees.list` |
+| Handles, subscribe, patches, paging | [2. Get a session handle](#2-get-a-session-handle) · [3. Subscribe and follow](#3-subscribe-and-follow) | `session.new`, `session.open`, `session.subscribe`, `session.patch`, `session.history`, `session.itemChunk` |
+| Tool views, Codex changes, extensions | [Declarative tool views](#declarative-tool-views) · [Native Codex file changes](#native-codex-file-changes-and-unknown-items) · [Session extension views](#session-extension-views) | `session.toolView` |
+| Routed send, receipts, handoff, actions | [4. Act](#4-act) · [Routed submissions](#routed-submissions) · [Handoff disclosure](#handoff-disclosure) | `session.submit`, `session.handoff`, `operations.get`, `operations.acknowledge`, `session.abort`, `session.compact` |
+| Dialogs/questionnaires, close/idle, fork | [5. Answer dialogs](#5-answer-dialogs) · [6. Leave](#6-leave) · [7. Fork from a turn](#7-fork-from-a-turn) | `session.dialog`, `session.close`, `session.fork`, `session.closed` |
+| Plugins, settings, quotas, host queries, previews | [Other subscriptions and data](#other-subscriptions-and-data) | `plugins.run`, `plugins.act`, `session.summary`, `backend.tools`, `delegates.list`, `usage.settings`, `fs.preview`, `daemon.reload` |
+| Errors, compatibility, client scope, example | [Errors](#errors) · [Compatibility](#compatibility) · [What belongs to the client](#what-belongs-to-the-client) · [A complete example](#a-complete-example) · [Protocol index](#protocol-index) | Complete method / event / error index |
 
 ## Connecting
 
@@ -130,6 +119,27 @@ The optional `daemon.info.buildRevision` identifies the mogud build (short Git r
 
 Protocol 16 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects any protocol version mismatch. Feature negotiation cannot downgrade the protocol.
 
+## Typical client flow
+
+Use a distinct ID for each scope.
+
+| ID | Lifetime and use |
+| --- | --- |
+| Frame `id` | Match one request and response on this connection. |
+| `logicalId` | Reopen a session on the same daemon across reconnects. |
+| `session` | Address a temporary handle for subscriptions and actions. |
+| `operationId` | Look up the original submission after a lost reply. |
+| `bindingEpoch` | Guard an action against a change of writer. |
+
+### 1. Discover
+
+- `sessions.live`: sessions that are running on the daemon now (they have an agent process).
+- `sessions.list` `{"cwd":"...","limit":N}`: session history on disk, newest first; both fields optional. Clients can page and search it on the daemon (see [indexed lists](#listing-and-reopening-sessions)).
+- `projects.list`: named project directories, pinned projects first, then most recently used first (`lastUsed` descending; equal values keep the stored order). Every `projects.*` reply and `projects.changed` uses this order; it is only the order of the list sent, not of the stored file. `sessions.dirs`: recently used directories.
+- A project reference combines its name and directory. Several names may share a directory. An edit that creates a duplicate pair, addresses an ambiguous pair or would exceed the 4 MiB file limit returns `bad_request` and preserves the stored list.
+
+Global events keep these lists fresh without polling: `sessions.live` (full replacement), `sessions.changed` (history changed; call `sessions.list` again) and `projects.changed` (full replacement).
+
 #### Listing and reopening sessions
 
 `logicalId` is the persistent session ID assigned by Mogu. It differs from the backend's native ID and the temporary `session` handle. Each new session maps to a single native session on one backend instance.
@@ -184,93 +194,6 @@ For a single `sessions.delete` (including `archivedId`), optionally set `removeW
 Only after actual native history removal and complete session deletion does the daemon verify the path and Git membership against the indexed `projectCwd` and `cwd`, exclude the main worktree and run `git worktree remove --force`. It rechecks each child checkout before the parent checkout and skips shared or unverifiable directories. It does not check local changes or delete branches. Without any worktree cleanup the result is `{}`. If `subagentWorktreesIncomplete` is true, some confirmed child worktree removals could not be verified; warn the user. Only interpret `worktreeRemoved` when `removeWorktree` was requested: `{"worktreeRemoved":true}` or `{"worktreeRemoved":false}`. The latter means session deletion succeeded but removal was skipped or failed (including when history was only confirmed missing). Do not retry session deletion.
 
 `sessions.hide` and `sessions.restore` take `logicalId`; query `sessions.list({"hidden":true})` to find hidden rows. Hiding does not delete native files or revoke a pending approval for a current subscriber. Answer with the current dialog ID and binding epoch. For a hidden Pi session, the daemon must verify ownership and delivery state and confirm the writer is idle before stopping it to delete the history. Use the refreshed action grants after restoring a session.
-
-#### Handoff disclosure
-
-A logical session permanently belongs to one backend instance. For a writable session, `session.submit` rejects routes from other instances with `unavailable/handoff_required`. Changing the instance ID does not transfer write access; see [read-only sessions](#2-get-a-session-handle).
-
-When `meta.actions.handoff` is `true`, a client may prepare an explicit cross-backend draft by calling `session.handoff {"session","targetBackend","target"?}`. The daemon reads a verified, consistent snapshot of the source history and returns `{"targetBackend","cwd","projectCwd"?,"text"}` containing a bounded Markdown excerpt ending with `## Current Request`:
-
-1. `session.handoff` is strictly read-only: it never starts a destination writer, creates a session, submits a prompt or modifies the source session. At most one `session.handoff` request runs per session at a time (concurrent requests return `unavailable/handoff_busy`), bounded server-wide and cancelled on requester disconnect or session exit.
-2. Verify that the returned `targetBackend` matches the request, then populate the editable New session draft with `text` (prompting before overwriting existing unsent input) while pinning `targetBackend` (and `cwd` / `projectCwd`) without falling back to a model on any other backend. Only after explicit user submission does the client call `session.new` and `session.submit` (with `handoff:true`) on the destination backend; render the resulting first message as an ordinary user message.
-3. Copied history silently masks common credential values and preserves ordinary terminology. If line continuations or escapes make a credential boundary ambiguous, that historical message is replaced with `[redacted]`. Refusals return `unavailable` with reasons such as `handoff_unsupported`, `handoff_target_unavailable`, `handoff_busy`, `handoff_empty`, `handoff_budget`, `handoff_credential_material`, `handoff_unextractable_text`, `handoff_unverified` or `cwd_changed`.
-
-
-### Routed submissions
-
-Protocol support does not verify login, model availability or permission to perform a particular handoff.
-
-**Choose a route and create a session**
-
-Use `models.preview` for drafts and `session.models` for existing sessions to get `routes` (`session.models` returns only routes belonging to the session's owning backend instance). Treat `routeId` as opaque. For a new draft without an explicit selection, TUI and Web each look for the last `routeId` the user selected on this daemon among routes with `available: true`. If there is no match, use the first available route in response order without overwriting the saved choice. For handoffs, restrict both steps to `targetBackend`. Never silently substitute a route for an explicit selection.
-
-To create the session, send `session.new {cwd,routeId,thinking?,projectCwd?}`. Creation takes no client operation ID. If creation fails or the reply is lost, keep the original project, worktree, text and images for the user to retry. Never replay `session.new` automatically or submit input without a session identity.
-
-For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. For ordinary sessions omit `projectCwd` or set it equal to `cwd`. Clients need not rediscover worktrees on first send. Before starting a new writer the daemon verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
-
-- Keep model, thinking and speed preferences on the client. Pass an available `routeId` directly on every `session.submit`. Choose optional `thinking` from `routes[].thinking` and attach images only if `routes[].images` is true. Selections do not require version coordination.
-- When checking a selected instance, `unavailable/model_catalog_timeout` and `unavailable/model_catalog_unavailable` mean the model directory could not be verified. Unlike `route_unavailable`, these are not evidence that the model disappeared. No fallback or automatic resend is performed.
-- Optional `routes[].speeds` lists supported speed overrides. Only a submission starting a new turn may set `session.submit.speed` to a value from that list. Omission inherits the backend setting. `normal` requests standard speed. The writer checks support again before sending. Live `SessionMeta.model` and `SessionMeta.thinking` describe backend state, not client preferences. `SessionMeta.speed` appears only for verified live speed.
-
-**Submit an input**
-
-`session.submit {session,operationId,routeId,text,images?,speed?,handoff?,thinking?}` sends directly on the session's owning backend instance. Set `handoff:true` on the explicit submission of a prepared handoff draft so notifications omit `turn.input` without having to parse the editable Markdown. Check two optional hints in the session metadata at the current `revision`:
-
-- `switchState` describes routing (`preparing`, `dispatching`, `blocked` or `unknown`). If absent, do not infer a state or permission to write.
-- `activeRoute` and `activeThinking` describe the running request. Match both exactly (including omission) and omit `speed` during a run. The daemon rejects mismatches and busy states that cannot accept input before writing, without changing settings.
-
-An idle session starts a turn. During a run the backend injects input natively, without a general guarantee of targeting a specific turn. The daemon never queues input, even on abort. If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry. Cross-instance continuation uses explicit [`session.handoff`](#handoff-disclosure) instead of rewriting receipts.
-
-**Send and restore input**
-
-Clear the composer on `Enter` or Send. If a step fails before attempting `session.submit` (e.g. `session.new` fails), restore locally. Restoration replaces any new draft in the same tab with the original text and images without prompting.
-
-For a local submission with unknown delivery, Web and TUI warn once and restore the original text, images and any handoff draft. A missing lookup result alone triggers neither a notice nor restoration. Only a `session.submit` rejection (`Error`) or terminal `failed` or `interrupted_unsent` receipt (`OperationStatus`) with `notDelivered:true` establishes non-delivery. This optional `boolean` cannot be inferred from reason names, transport error text or state alone. On confirmed non-delivery, restore and show the reason once, even after an uncertainty warning. Duplicate receipts must not overwrite later edits. After acceptance, an unknown outcome warrants one warning; neither it nor a turn failure restores input. Neither client acknowledges or retries automatically.
-
-Codex uses `turn/steer` with `expectedTurnId`. Pi uses `streamingBehavior: 'steer'`; its native `queued` acknowledgement means backend acceptance, not a Mogu queue. A mid-run `started` acknowledgement without a turn ID does not inherit the preceding run’s outcome; it can remain `accepted/terminal_unknown`. agy sends a second `session/prompt` in the same session, with an independent result for each RPC. There is no general guarantee of targeting a particular turn.
-
-**Recover a receipt after a disconnect**
-
-`operations.get` and `operations.acknowledge` handle only `session.submit` receipts. Internal creation IDs return `not_found`. After reconnecting, query each outstanding receipt with `operations.get {operationId}` using the **original operation ID**. Reopen sessions by `logicalId`; subscribers may also receive `session.operationChanged`. Identical replays of a submit ID return the existing state; different payloads conflict. Recovery never resends input.
-
-- Distinguish `accepted`, `completed`, `failed`, `interrupted_unsent` and `unknown`. An `accepted` send with reason `terminal_unknown` is not confirmed complete.
-- Operation responses, `session.operationChanged` and `meta.pendingOperations` include an optional `seq` (nondecreasing for one operation ID). Ignore a lower sequence; if either value is absent or zero, use the previous status handling.
-- `operations.acknowledge {operationId}` records that a person has seen the uncertain outcome. It does not resend input, lift the independent tail fence or authorize another write.
-
-For a read-only recovery example, run [minimal-client](../examples/minimal-client/main.go) with the paired connection settings and `MOGU_OPERATION_ID` set to the **original** ID. It verifies that the reply contains the requested `operationId` and a nonempty `state`. It never submits input. An old server, a lookup error or `not_found` does not grant a retry. See [backup and restore](configuration.md#backup-and-restore) before changing server versions.
-
-**Identify a write barrier**
-
-- For `session.submit`, `unavailable/reconciliation_required` blocks the input before dispatch. With `unknown/reconciliation_required`, the receipt could not be confirmed after registration and the backend may have already accepted the input. Check the original operation; never resend it automatically.
-- `pendingOperations` and `switchState` may still reflect uncertainty. Neither an earlier uncertain submit nor its acknowledged tail fence alone blocks a fresh `session.submit` with a distinct `operationId`. Writer safety and creation checks still apply. This exception does not change guards for other operations.
-
-Recovery checks receipts against the actual native destination and holds idle proof through commit.
-
-- For Pi, the stable branch must match the member and file identity. For `accepted/terminal_unknown`, distinct consumed user records must line up with the dispatch order in a single run of the active branch. A later independent dispatch, a skipped branch or an ambiguous assignment cannot supply another submission’s result. User times must be ordered and no earlier than the respective dispatch (registration if missing); the assistant tail must follow or equal them and not be in the future. `stop` or `length` gives `completed`, `error` gives `failed/turn_failed`, and `aborted` gives `failed/interrupted`. A verified idle branch with insufficient evidence also gives `failed/interrupted`, not proof that the input never completed or was not delivered. Native history is authoritative. Unreadable history, including a branch file over 512 MiB or a single JSONL record over 256 MiB, leaves the fence in place.
-- For Codex, reconciliation uses the persisted turn ID, not the thread tail. After writer exit and verified cold readback, `completed` gives `completed`, `failed` gives `failed/turn_failed`, and `interrupted` or a still nonterminal turn gives `failed/interrupted`. A missing turn or a success contradicted by the turn’s own error cannot settle an accepted send. A thread-level `systemError` is not proof of either a turn outcome or idle.
-
-Readable idle history can release an acknowledged submit fence; acknowledgement alone cannot. Idle reconciliation does not rewrite an unacknowledged `unknown`. Terminal sends leave `meta.pendingOperations`. An acknowledged receipt stays `acknowledged` and may leave `meta.pendingOperations` before its fence is released. Once verification succeeds and no other barrier remains, new input can proceed; old input is not resent.
-
-## Typical client flow
-
-Use a distinct ID for each scope.
-
-| ID | Lifetime and use |
-| --- | --- |
-| Frame `id` | Match one request and response on this connection. |
-| `logicalId` | Reopen a session on the same daemon across reconnects. |
-| `session` | Address a temporary handle for subscriptions and actions. |
-| `operationId` | Look up the original submission after a lost reply. |
-| `bindingEpoch` | Guard an action against a change of writer. |
-
-### 1. Discover
-
-- `sessions.live`: sessions that are running on the daemon now (they have an agent process).
-- `sessions.list` `{"cwd":"...","limit":N}`: session history on disk, newest first; both fields optional. Clients can page and search it on the daemon (see [indexed lists](#listing-and-reopening-sessions)).
-- `projects.list`: named project directories, pinned projects first, then most recently used first (`lastUsed` descending; equal values keep the stored order). Every `projects.*` reply and `projects.changed` uses this order; it is only the order of the list sent, not of the stored file. `sessions.dirs`: recently used directories.
-- A project reference combines its name and directory. Several names may share a directory. An edit that creates a duplicate pair, addresses an ambiguous pair or would exceed the 4 MiB file limit returns `bad_request` and preserves the stored list.
-
-Global events keep these lists fresh without polling: `sessions.live` (full replacement), `sessions.changed` (history changed; call `sessions.list` again) and `projects.changed` (full replacement).
 
 #### Git worktrees
 
@@ -414,6 +337,71 @@ Use [`session.submit`](#routed-submissions) for routed input. Offer only actions
 
 Progress is reported through patches, not through the response. Patches can arrive before the response to the request that caused them.
 
+#### Routed submissions
+
+Protocol support does not verify login, model availability or permission to perform a particular handoff.
+
+**Choose a route and create a session**
+
+Use `models.preview` for drafts and `session.models` for existing sessions to get `routes` (`session.models` returns only routes belonging to the session's owning backend instance). Treat `routeId` as opaque. For a new draft without an explicit selection, TUI and Web each look for the last `routeId` the user selected on this daemon among routes with `available: true`. If there is no match, use the first available route in response order without overwriting the saved choice. For handoffs, restrict both steps to `targetBackend`. Never silently substitute a route for an explicit selection.
+
+To create the session, send `session.new {cwd,routeId,thinking?,projectCwd?}`. Creation takes no client operation ID. If creation fails or the reply is lost, keep the original project, worktree, text and images for the user to retry. Never replay `session.new` automatically or submit input without a session identity.
+
+For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. For ordinary sessions omit `projectCwd` or set it equal to `cwd`. Clients need not rediscover worktrees on first send. Before starting a new writer the daemon verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
+
+- Keep model, thinking and speed preferences on the client. Pass an available `routeId` directly on every `session.submit`. Choose optional `thinking` from `routes[].thinking` and attach images only if `routes[].images` is true. Selections do not require version coordination.
+- When checking a selected instance, `unavailable/model_catalog_timeout` and `unavailable/model_catalog_unavailable` mean the model directory could not be verified. Unlike `route_unavailable`, these are not evidence that the model disappeared. No fallback or automatic resend is performed.
+- Optional `routes[].speeds` lists supported speed overrides. Only a submission starting a new turn may set `session.submit.speed` to a value from that list. Omission inherits the backend setting. `normal` requests standard speed. The writer checks support again before sending. Live `SessionMeta.model` and `SessionMeta.thinking` describe backend state, not client preferences. `SessionMeta.speed` appears only for verified live speed.
+
+**Submit an input**
+
+`session.submit {session,operationId,routeId,text,images?,speed?,handoff?,thinking?}` sends directly on the session's owning backend instance. Set `handoff:true` on the explicit submission of a prepared handoff draft so notifications omit `turn.input` without having to parse the editable Markdown. Check two optional hints in the session metadata at the current `revision`:
+
+- `switchState` describes routing (`preparing`, `dispatching`, `blocked` or `unknown`). If absent, do not infer a state or permission to write.
+- `activeRoute` and `activeThinking` describe the running request. Match both exactly (including omission) and omit `speed` during a run. The daemon rejects mismatches and busy states that cannot accept input before writing, without changing settings.
+
+An idle session starts a turn. During a run the backend injects input natively, without a general guarantee of targeting a specific turn. The daemon never queues input, even on abort. If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry. Cross-instance continuation uses explicit [`session.handoff`](#handoff-disclosure) instead of rewriting receipts.
+
+**Send and restore input**
+
+Clear the composer on `Enter` or Send. If a step fails before attempting `session.submit` (e.g. `session.new` fails), restore locally. Restoration replaces any new draft in the same tab with the original text and images without prompting.
+
+For a local submission with unknown delivery, Web and TUI warn once and restore the original text, images and any handoff draft. A missing lookup result alone triggers neither a notice nor restoration. Only a `session.submit` rejection (`Error`) or terminal `failed` or `interrupted_unsent` receipt (`OperationStatus`) with `notDelivered:true` establishes non-delivery. This optional `boolean` cannot be inferred from reason names, transport error text or state alone. On confirmed non-delivery, restore and show the reason once, even after an uncertainty warning. Duplicate receipts must not overwrite later edits. After acceptance, an unknown outcome warrants one warning; neither it nor a turn failure restores input. Neither client acknowledges or retries automatically.
+
+Codex uses `turn/steer` with `expectedTurnId`. Pi uses `streamingBehavior: 'steer'`; its native `queued` acknowledgement means backend acceptance, not a Mogu queue. A mid-run `started` acknowledgement without a turn ID does not inherit the preceding run’s outcome; it can remain `accepted/terminal_unknown`. agy sends a second `session/prompt` in the same session, with an independent result for each RPC. There is no general guarantee of targeting a particular turn.
+
+**Recover a receipt after a disconnect**
+
+`operations.get` and `operations.acknowledge` handle only `session.submit` receipts. Internal creation IDs return `not_found`. After reconnecting, query each outstanding receipt with `operations.get {operationId}` using the **original operation ID**. Reopen sessions by `logicalId`; subscribers may also receive `session.operationChanged`. Identical replays of a submit ID return the existing state; different payloads conflict. Recovery never resends input.
+
+- Distinguish `accepted`, `completed`, `failed`, `interrupted_unsent` and `unknown`. An `accepted` send with reason `terminal_unknown` is not confirmed complete.
+- Operation responses, `session.operationChanged` and `meta.pendingOperations` include an optional `seq` (nondecreasing for one operation ID). Ignore a lower sequence; if either value is absent or zero, use the previous status handling.
+- `operations.acknowledge {operationId}` records that a person has seen the uncertain outcome. It does not resend input, lift the independent tail fence or authorize another write.
+
+For a read-only recovery example, run [minimal-client](../examples/minimal-client/main.go) with the paired connection settings and `MOGU_OPERATION_ID` set to the **original** ID. It verifies that the reply contains the requested `operationId` and a nonempty `state`. It never submits input. An old server, a lookup error or `not_found` does not grant a retry. See [backup and restore](configuration.md#backup-and-restore) before changing server versions.
+
+**Identify a write barrier**
+
+- For `session.submit`, `unavailable/reconciliation_required` blocks the input before dispatch. With `unknown/reconciliation_required`, the receipt could not be confirmed after registration and the backend may have already accepted the input. Check the original operation; never resend it automatically.
+- `pendingOperations` and `switchState` may still reflect uncertainty. Neither an earlier uncertain submit nor its acknowledged tail fence alone blocks a fresh `session.submit` with a distinct `operationId`. Writer safety and creation checks still apply. This exception does not change guards for other operations.
+
+Recovery checks receipts against the actual native destination and holds idle proof through commit.
+
+- For Pi, the stable branch must match the member and file identity. For `accepted/terminal_unknown`, distinct consumed user records must line up with the dispatch order in a single run of the active branch. A later independent dispatch, a skipped branch or an ambiguous assignment cannot supply another submission’s result. User times must be ordered and no earlier than the respective dispatch (registration if missing); the assistant tail must follow or equal them and not be in the future. `stop` or `length` gives `completed`, `error` gives `failed/turn_failed`, and `aborted` gives `failed/interrupted`. A verified idle branch with insufficient evidence also gives `failed/interrupted`, not proof that the input never completed or was not delivered. Native history is authoritative. Unreadable history, including a branch file over 512 MiB or a single JSONL record over 256 MiB, leaves the fence in place.
+- For Codex, reconciliation uses the persisted turn ID, not the thread tail. After writer exit and verified cold readback, `completed` gives `completed`, `failed` gives `failed/turn_failed`, and `interrupted` or a still nonterminal turn gives `failed/interrupted`. A missing turn or a success contradicted by the turn’s own error cannot settle an accepted send. A thread-level `systemError` is not proof of either a turn outcome or idle.
+
+Readable idle history can release an acknowledged submit fence; acknowledgement alone cannot. Idle reconciliation does not rewrite an unacknowledged `unknown`. Terminal sends leave `meta.pendingOperations`. An acknowledged receipt stays `acknowledged` and may leave `meta.pendingOperations` before its fence is released. Once verification succeeds and no other barrier remains, new input can proceed; old input is not resent.
+
+#### Handoff disclosure
+
+A logical session permanently belongs to one backend instance. For a writable session, `session.submit` rejects routes from other instances with `unavailable/handoff_required`. Changing the instance ID does not transfer write access; see [read-only sessions](#2-get-a-session-handle).
+
+When `meta.actions.handoff` is `true`, a client may prepare an explicit cross-backend draft by calling `session.handoff {"session","targetBackend","target"?}`. The daemon reads a verified, consistent snapshot of the source history and returns `{"targetBackend","cwd","projectCwd"?,"text"}` containing a bounded Markdown excerpt ending with `## Current Request`:
+
+1. `session.handoff` is strictly read-only: it never starts a destination writer, creates a session, submits a prompt or modifies the source session. At most one `session.handoff` request runs per session at a time (concurrent requests return `unavailable/handoff_busy`), bounded server-wide and cancelled on requester disconnect or session exit.
+2. Verify that the returned `targetBackend` matches the request, then populate the editable New session draft with `text` (prompting before overwriting existing unsent input) while pinning `targetBackend` (and `cwd` / `projectCwd`) without falling back to a model on any other backend. Only after explicit user submission does the client call `session.new` and `session.submit` (with `handoff:true`) on the destination backend; render the resulting first message as an ordinary user message.
+3. Copied history silently masks common credential values and preserves ordinary terminology. If line continuations or escapes make a credential boundary ambiguous, that historical message is replaced with `[redacted]`. Refusals return `unavailable` with reasons such as `handoff_unsupported`, `handoff_target_unavailable`, `handoff_busy`, `handoff_empty`, `handoff_budget`, `handoff_credential_material`, `handoff_unextractable_text`, `handoff_unverified` or `cwd_changed`.
+
 ### 5. Answer dialogs
 
 Extensions running in the agent can ask the user something. Pending questions appear in `meta.dialogs` (`Dialog`: `id`, `method` = `select` | `confirm` | `input` | `editor`, `title`, `message`, `options`, `timeoutMs`, …). Answer with `session.dialog` using the current subscription’s one-time dialog ID and binding epoch, never the agent’s request ID:
@@ -483,7 +471,7 @@ Pi and Codex can both fork a cold session without a running source writer. Pi re
 
 ## Other subscriptions and data
 
-These do not need a session:
+These features do not require an open session and can be ignored if unused (a script that only sends prompts can skip all of them): [Plugin commands and sidebar cards](#plugin-commands-and-sidebar-cards) · [Command panels](#plugin-command-panels) · [Card actions](#plugin-card-actions) · [Session summaries](#session-summaries) · [Sidebar and footer](#plugin-sidebar-and-footer) · [Plugin settings](#plugin-settings) · [Backend tool settings](#backend-tool-settings) · [Subagent settings](#subagent-settings) · [Plan usage settings](#plan-usage-settings) · [File previews](#assistant-file-previews) · [Reload, quotas, accounts, host queries](#other-features-and-compatibility).
 
 ### Plugin commands and sidebar cards
 
@@ -653,9 +641,6 @@ Call `fs.preview` only on an explicit click. Send the session subscribed on this
 - **Git worktree** queries use `fs.git` for a directory without requiring a session. The default returns lightweight status. Request `withLines:true` for changed-file and line counts. Queries for the same directory can share a two-second cache. Each changed file counts once even if it has both staged and unstaged edits. A truncated status listing (`truncated:true`) gives a lower bound on changed files. Treat omitted added or deleted line counts as zero only when `linesKnown:true`. Line totals sum staged and unstaged text diffs, excluding untracked files and submodules.
 - **File completion** uses `fs.files`. Specify `session` for its working directory or leave it empty and pass `cwd` for a draft. The query never starts Pi. Paths are relative to the search root and directories end in `/`. Matching defaults to case-insensitive path substrings. When the daemon echoes a request for `fuzzy:true`, it matches case-insensitive subsequences in order, ranking file names ahead of paths. Without that echo, treat the results as substring matches.
   The current daemon checks up to 20,000 entries. It ranks nonempty fuzzy queries before limiting results and preserves traversal order for empty queries. An omitted or nonpositive `limit` defaults to 80 results. Positive limits are capped at 2,000. Query again when extending the input after a full page. The search follows a symlink naming the root but does not descend through links inside it. Concurrent nonempty fuzzy queries on the same connection and root can share a traversal. Overload can return `busy`. Display only the latest result for the requesting tab.
-- **Projects and history.** `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete`, `sessions.rename`, `sessions.delete`.
-
-Ignore any of these if your client does not need them. A script that only sends prompts can skip all of them.
 
 ## Errors
 
@@ -683,10 +668,32 @@ The protocol is a public contract for third-party clients:
 
 ## What belongs to the client
 
-- **Presentation state is yours:** which sessions are open as tabs, drafts not sent yet, scroll positions, layout, theme and other preferences. The daemon does not track them.
-- **Everything else comes from the daemon over the protocol.** A client never reads files on the daemon host and never starts agents. It may run on a different machine, and the official client works the same way.
-- **A device credential is powerful.** Anyone holding it can make the daemon run the agent and its tools (read and write files, run commands) as the daemon user. Store it like a password, and do not log it or put it in URLs that end up in logs.
-- **No built-in TLS, but encrypted WebSockets.** The daemon listens on loopback and, optionally, on literal private IPv4 addresses; every TCP WebSocket uses the [encrypted transport](#transport-encryption). Use a trusted TLS reverse proxy (`wss://`) or an SSH tunnel across the internet, and pair the client.
+- **Client state and protocol boundary.** Presentation state (open tabs, unsent drafts, scroll positions, layout, theme, preferences) stays on the client; everything else comes from `mogud` over the public protocol — never read daemon host files or start agents directly (see [Architecture: Transports and state ownership](architecture.md#transports-and-state-ownership)).
+- **Device credentials grant execution access.** Anyone holding a credential can run agents and tools as the daemon user. Store it like a password and never log it or place it in logged URLs.
+- **Public network protection.** Every TCP WebSocket uses [transport encryption](#transport-encryption), but across untrusted networks always add a trusted TLS reverse proxy (`wss://`) or SSH tunnel and pair the client.
+
+## A complete example
+
+[minimal-client](../examples/minimal-client/main.go) uses only the Go standard library, a WebSocket library and `github.com/flynn/noise` for the encrypted TCP transport. It checks the protocol version and lists live sessions. Set `MOGU_OPERATION_ID` to look up an existing operation. It never submits a prompt. It escapes control characters in server-provided titles, paths and diagnostics before printing them to the terminal.
+
+Start `bin/mogud` in another terminal. The sample expects an existing device credential obtained via [pairing](#connecting). It does not implement `/pair` itself. Use the credential returned to this client on approval. Neither the PIN nor the private token in `daemon.json` works here. The sample accepts `wss://` or loopback `ws://` only. From the repository root, run the following in Bash.
+
+```bash
+(
+  read -rs -p 'Device credential: ' MOGU_TOKEN || exit 1
+  printf '\n'
+  export MOGU_TOKEN MOGU_URL=ws://127.0.0.1:8765/ws
+  go run ./examples/minimal-client
+)
+```
+
+Example output:
+
+```text
+mogud 0.2.1 on myhost (protocol 16)
+1 running session(s)
+  X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
+```
 
 ## Protocol index
 

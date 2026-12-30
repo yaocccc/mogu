@@ -1,64 +1,61 @@
 # Lua 插件
 
-[English](plugins.md) · [文档导航](../README.zh-CN.md#文档) · [工具视图与 Worker](tool-views.zh-CN.md) · [通知](notifications.zh-CN.md) · [协议](protocol.zh-CN.md)
+[文档](../README.md#文档) · [工具视图与 Worker](tool-views.zh-CN.md) · [通知](notifications.zh-CN.md) · [English](plugins.md)
 
-启用的 Lua 插件只在 `mogud` 中运行（`gopher-lua`，Lua 5.1），TUI 和 Web 原生渲染同一份数据。插件可处理轮次事件与斜杠命令、持久化 JSON 状态、发布侧栏卡片、注册会话摘要、按需打开只读视图，或声明工具视图和用量规则。
+Lua 插件只在后台服务（`mogud`）中运行（`gopher-lua`，Lua 5.1），终端（TUI）与 Web 原生渲染同一份数据。启用现成示例即可获得共享待办、开发提示词模板、Pi Worker 视图或 Telegram 通知；插件开发者也可编写事件回调、斜杠命令、侧栏卡片、会话摘要与声明式工具视图。
 
-内置套餐额度独立于 Lua 插件，在[套餐额度与账号](configuration.zh-CN.md#套餐额度与账号)中单独管理。
+内置套餐额度独立于插件，在[套餐额度与账号](configuration.zh-CN.md#套餐额度与账号)中管理。
 
 ## 示例插件
 
-仓库在 `examples/plugins/` 下提供 5 个相互独立的示例，可按需任选启用：
+仓库在 `examples/plugins/` 下提供 4 个相互独立的示例，按需任选启用（Mogu 绝不自动安装或启用任何插件）：
 
-| 示例 | 命令 | 作用 |
+| 示例 | 何时选用 / 作用 | 命令 |
 | --- | --- | --- |
-| [`todo.lua`](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 侧栏中的 daemon 级待办清单（见[共享待办 Todo](#共享待办-todo)）。 |
-| [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/devFlow.handoff [下一步]` | 评审改动、排障与交接的编码提示词模板（因内置 `/handoff` 优先，请使用全名 `/devFlow.handoff`）。 |
-| [`worker.lua`](../examples/plugins/worker.lua) | — | 声明式 Pi Worker 批次卡片、按需任务 Inspector 与用量投影（见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)）。 |
-| [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | — | 通过 `mogu.http.post` 发送后台 Telegram 通知（见[通知](notifications.zh-CN.md)）。 |
+| [`todo.lua`](../examples/plugins/todo.lua) | 多客户端共享的侧栏待办清单（见[共享待办 Todo](#共享待办-todo)）。 | `/todo <内容>`、`/todo_clear [done]` |
+| [`devFlow.lua`](../examples/plugins/devFlow.lua) | 评审改动、排障与交接的提示词草稿模板（内置 `/handoff` 优先，故用全名 `/devFlow.handoff`）。 | `/review [重点]`、`/debug <日志>`、`/devFlow.handoff [下一步]` |
+| [`worker.lua`](../examples/plugins/worker.lua) | 为 Pi Worker 增加批次卡片、按需任务详情页与实时用量（见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)）。 | — |
+| [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | 后台发送 Telegram 轮次与审批通知（见[通知](notifications.zh-CN.md)）。 | — |
 
-示例命令不会替你向模型发送消息。
+示例命令只填写草稿或更新清单，绝不替你向模型发送消息。
 
 ## 安装并启用
 
-1. **检查源码。** 只在 daemon 主机安装可信代码。`mogud` 只加载 `<状态目录>/plugins/<id>.lua` 或 `<状态目录>/plugins/<id>/init.lua`，两者不可共存。[状态目录](configuration.zh-CN.md#状态目录与安全)（`0700`）、`plugins/`（`0700`）与源码（`0600`）必须归 daemon 用户所有且组及其他用户不可写；拒绝符号链接，单个源码上限 64 KiB，且不从项目目录或 `add-ons/` 加载插件。
-2. **复制示例。** 在仓库根目录运行（若设置了 `MOGU_STATE_DIR` 请替换为实际路径），不覆盖已有文件或符号链接：
+在运行 `mogud` 的主机上操作。插件只从[状态目录](configuration.zh-CN.md#状态目录与安全)下加载（默认 `~/.config/mogu`，可用 `MOGU_STATE_DIR` 或 `--state-dir` 指定），不从项目或 `add-ons/` 加载。目录和文件须归服务用户所有，不能是符号链接或允许组、其他用户写入。建议目录用 `0700`、文件用 `0600`；配置和持久化数据不能给其他人任何权限。
+
+| 路径 | 用途与限制 |
+| --- | --- |
+| `<状态目录>/plugins/<id>.lua` 或 `<状态目录>/plugins/<id>/init.lua` | 插件源码（不可共存，单个 ≤64 KiB）。 |
+| `<状态目录>/plugins/config.json` | 共享私有配置（可选，≤64 KiB，见[插件配置](#插件配置)）。 |
+| `<状态目录>/plugin-data/<id>.json` | 由 `mogud` 维护的单插件持久化状态（≤64 KiB）。 |
+| `<状态目录>/mogud.json`（`plugins`） | 已启用插件 ID 列表（最多同时启用 16 个）。 |
+
+下面以共享待办为例。安装其他示例时，把第一行 `id=todo` 换成对应的 ID（如 `id=worker` 或 `id=tgNotify`）。
+
+1. **审查源码。** 插件是可信本地代码，启用前先阅读脚本。
+2. **复制脚本。** 在仓库根目录执行。若服务用 `--state-dir` 指定了目录，先把 `state_dir` 改成该路径。已有同名脚本或目录时，先检查已安装的版本，不要覆盖。
 
    ```sh
-   state_dir="$HOME/.config/mogu"
-   install -d -m 0700 "$state_dir" "$state_dir/plugins"
-   dest="$state_dir/plugins/todo.lua"
-   if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
-     install -m 0600 examples/plugins/todo.lua "$dest"
+   id=todo
+   state_dir="${MOGU_STATE_DIR:-$HOME/.config/mogu}"
+   dir="$state_dir/plugins"
+   dest="$dir/$id.lua"
+   if [ -L "$state_dir" ] || [ -L "$dir" ] || [ -e "$dest" ] || [ -L "$dest" ] ||
+      [ -e "$dir/$id" ] || [ -L "$dir/$id" ]; then
+     echo 'Check existing paths before installing.' >&2
+   else
+     install -d -m 0700 "$state_dir" "$dir" &&
+       install -m 0600 "examples/plugins/$id.lua" "$dest"
    fi
    ```
 
-3. **启用插件。** 在 TUI 中打开 `/setting plugins` 或在 Web 中打开「设置 → 插件」，选中插件并开启启用开关（立即生效，无需手动重载）。也可以将插件 ID（最多同时启用 16 个）加入 [`mogud.json`](configuration.zh-CN.md#mogudjson) 的 `plugins` 列表，然后[重载](#重载)或重启 `mogud`。
+3. **开启并验证。** 在终端（TUI）运行 `/setting plugins` 或 Web 打开「设置 → 插件」，选中插件并打开启用开关（立即写入 [`mogud.json`](configuration.zh-CN.md#mogudjson) 并仅启停该插件，对全部客户端生效，停用清空内存状态）；也可手动编辑 `mogud.json` 的 `plugins` 列表后[重载](#重载)或重启 `mogud`。在插件详情确认状态正常且版本与磁盘一致（即使版本号未变也能检测源码或配置变化）。
 
-Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"toolViews":false}}` 关闭其工具视图见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)。
-
-## 共享待办 Todo
-
-安装并启用 [`todo.lua`](../examples/plugins/todo.lua) 后，输入 `/todo 更新使用手册`。同一台 daemon 的所有客户端共享这份清单，最多 8 条单行任务（含已完成项），每条上限 180 字节。
-
-- **连续添加。** 单独输入 `/todo` 或成功添加一条后，输入框会预填 `/todo `（含末尾空格）；继续输入下一条回车即可，清掉前缀即可回到普通对话。
-- **勾选、恢复与删除。** 点击任务可在侧栏切换完成/未完成状态（清空后侧栏条目隐藏）。悬停任务行点击行尾叉号（窄屏 Web 可用 **… → Delete task**）会立即对所有客户端删除该任务，即使未完成。
-- **清空清单。** `/todo_clear` 清空全部任务；`/todo_clear done` 只移除已完成项并保留其余顺序。两者都作用于该 daemon 的全部客户端且不可撤销。
-- **草稿与路由。** 勾选、恢复和删除均保留未发送草稿。侧栏操作发往工作区 daemon，斜杠命令发往当前对话所在的 daemon。
-- **客户端显隐。** 在「设置 → 插件 → Todo」切换侧栏条目的显隐。隐藏后命令仍可用。
-- **daemon 覆盖与持久化。** 若在 `plugins/config.json` 的 `"todo"` 分组中将 `sidebar` 设为 `false`，会从 daemon 端跳过对应注册；改为 `true` 并 `/reload` 可恢复开关。数据保存在 `plugin-data/todo.json`，跨重载、停用重开和重启保留（早期无完成标记的条目按未完成载入）。该清单与 Pi 的 `update_plan` 无关。
-
-## 生命周期与管理
-
-- **元数据表。** 插件文件须返回一个表，必填与文件名匹配的 `id`（`[a-z][a-zA-Z0-9_-]{0,31}`）和非空白的 `description`（≤512 字节）；可选键包括 `descriptionZh`（≤512 字节）、`name`（≤96 字节，默认用 `id`）、`version`（1–48 个字符，匹配 `[0-9][0-9A-Za-z.+_-]{0,47}`）、`onLoad` 与 `onUnload`。字符串须为单行可打印字符，拒绝未知键。设置页区分磁盘版本与运行版本，即使版本号不变也能检测源码或配置变化。
-- **无库 AST 发现。** 即使插件未启用，列出插件时也会在独立的无库、无宿主数据、无 API 的 VM 中求值顶层声明；AST 检查将顶层限制为局部常量、表、局部函数和末尾 `return`（禁止顶层调用与循环），绝不执行钩子。[`mogud doctor`](configuration.zh-CN.md#mogud-doctor) 仅检查 Lua 语法编译，不验证元数据或 `onLoad`。
-- **生命周期。** 启用时在新 VM 中重新求值顶层声明，并在可选的 `onLoad(mogu)` 中完成全部注册；仅当 `onLoad` 和首次渲染都成功后，`mogud` 才发布该插件。可选的 `onUnload(mogu)` 在替换、停用或正常关闭时调用，阶段只读（不能保存状态）。
-- **启用与停用。** 在 TUI 的 `/setting plugins`（宽屏双栏、窄屏分页；`↑`/`↓` 移动，`Enter` 或点击进入详情但不切换开关，`Esc` 返回，`r` 仅刷新列表不重载）或 Web「设置 → 插件」中管理。切换启用开关会立即写入 `mogud.json` 的 `plugins` 列表，只启停该插件并对所有客户端生效；其他插件 VM 不受影响，停用会清空内存状态。面板不能编辑 Lua 源码或 `plugins/config.json`。
-- **客户端显隐。** 在插件详情中逐项切换侧栏条目，空卡片也可设置。显隐保存在本机（TUI 写入 `tui.json`，Web 存于当前浏览器），不会停用插件，重开插件后沿用已保存的显隐。
+**面板操作与客户端显隐。** TUI `/setting plugins` 支持宽屏双栏与窄屏分页（`↑`/`↓` 选择，`Enter`/点击进详情不切换开关，`Esc` 返回，`r` 仅刷新不重载）；面板不能编辑源码或 `plugins/config.json`。在插件详情可逐项切换各侧栏卡片的客户端显隐（空卡片也可设），保存在本机（TUI 写入 `tui.json`，Web 存于浏览器），不停用插件，重开后沿用。
 
 ## 插件配置
 
-所有插件共用私有文件 `<状态目录>/plugins/config.json`（归 daemon 用户所有、权限 `0600`、禁止符号链接、上限 64 KiB）。顶层是以合法插件 ID 为键的 JSON 对象，每个值都是对象（严格 JSON：允许嵌套对象、数组、字符串、有限数字和布尔值，拒绝 `null` 与重复键）：
+`<状态目录>/plugins/config.json` 为严格 JSON 对象，以合法插件 ID 为键、对象为值（支持嵌套对象、数组、字符串、有限数字和布尔值，拒绝 `null` 与重复键）：
 
 ```json
 {
@@ -67,35 +64,71 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 }
 ```
 
-- **通过 `mogu.config` 读取。** 从 `onLoad` 起，`mogu.config` 为插件提供自身分组的独立副本（JSON 数组转为从 1 开始的 Lua 数组；文件或分组缺失时返回 `{}`）。修改后须重载；启用插件时也会读取最新文件。客户端协议不能读写该文件，启用列表另存于 `mogud.json`。
-- **宿主键 `toolViews` 与错误处理。** 宿主识别 `"toolViews": false`，用来跳过该插件的声明式工具视图、用量规则和摘要来源，同时保留其他功能；插件自有配置键（如 `tg_token`）由插件自行校验。JSON、结构或权限错误会阻止重载：已加载插件保留旧 VM，但无法再读取自身分组的插件会停止发送 HTTP 请求；此时仍可停用插件。
-
-## 插件持久化
-
-`mogu.state.read()` 从 `<状态目录>/plugin-data/<id>.json`（`0600`、禁止符号链接）读取插件自有 JSON 对象的独立副本（初始为 `{}`）。命令、卡片操作和事件回调中可调用 `mogu.state.save(table)` 暂存完整替换，同次回调的后续读取及卡片渲染都能看到更新；请在每次回调开头读取状态，避免失败的写入残留在 Lua 全局变量里。
-
-- **数据结构与只读阶段。** 编码后的状态上限 64 KiB、最大嵌套深度 32；根键必须为字符串，嵌套值支持对象、从 1 开始的连续数组、UTF-8 字符串、有限数字和布尔值（禁止循环引用、稀疏数组和混合键）。`onLoad`、`render` 与 `onUnload` 阶段只读。
-- **原子提交与修复。** 回调及全部卡片渲染成功后，`mogud` 先原子替换数据文件再发布新卡片；写入失败则保留旧文件和原发布内容。损坏或权限不安全的文件会被拒绝——请先停掉 `mogud` 并核对备份后再修复。
+- **隔离与读取。** 从 `onLoad` 起，`mogu.config` 提供本插件分组的独立副本（JSON 数组转为从 1 开始的 Lua 数组；缺失返回 `{}`）。客户端协议不可读写此文件；启用列表另存于 `mogud.json`。
+- **宿主键 `"toolViews": false`。** 跳过该插件的声明式工具视图、用量投影与摘要来源，保留其他功能；插件自有键由插件自行校验。
+- **生效与错误。** 编辑后须[重载](#重载)（新启用也会读取最新文件）。JSON、结构或权限错误会阻止重载：已加载插件保留旧 VM，但无法读取自身分组的插件会停止发送 HTTP 请求；停用仍可用。
 
 ## 重载
 
-- **单独重载。** 在「设置 → 插件」（查看跨机客座对话时请先核对显示的主机名）中选择已启用插件并点击「重新加载插件」，只重新加载其源码和 `plugins/config.json` 分组，不影响其他插件。
-- **全局重载。** 在 TUI 或 Web 执行不带参数的 `/reload`（作用于当前对话所在 daemon 及其全部客户端，不新建会话），或在主机上发送 `SIGHUP`（核实 `daemon.json` 中的 PID 后执行 `kill -HUP <pid>`），或重启 `mogud`。没有文件监听。
-- **热重载范围。** `mogud` 重读并校验整个 `mogud.json`，但仅热应用 `planUsage`、`plugins`、已启用插件源码、`plugins/config.json` 和 `handoff.maxBytes`。监听地址、后端、`pluginHttpProxy` 与程序升级均需重启；信任列表在每次审批时重读；不重载 Pi、Pi 扩展和 `tui.json`。
-- **失败保护。** 重载成功会启动新 VM（清空 Lua 全局变量，`plugin-data` 保留）并卸载未列出的插件。`mogud.json` 无效时不改动任何运行状态。单个插件加载失败时保留其旧 VM（若有）并仅报告脱敏故障类型（不含原始 Lua 报错），其余插件正常更新。启动时的插件加载失败只记日志，不阻塞 `mogud` 启动。
+`mogud` 没有文件监听。按改动类型选择生效方式：
 
-## 事件与命令
+| 改动内容 | 生效方式 |
+| --- | --- |
+| 面板切换插件启停 | 立即生效（仅启停该插件）。 |
+| 客户端侧栏显隐 | 立即生效（仅当前客户端本地）。 |
+| 审批信任列表 | 无需重载，每次审批时重读。 |
+| 单个插件源码或其 `plugins/config.json` 分组 | 在「设置 → 插件」点「重新加载插件」（多台主机时先核对设置面板里的主机名），只重载该插件。 |
+| `mogud.json` 中的 `planUsage`、`plugins`、`handoff.maxBytes`，或全部插件与 `plugins/config.json` | 在 TUI/Web 执行无参数 `/reload`（作用于当前对话所在后台服务的全部客户端，不新建会话），或用服务管理器确认目标进程后执行 `kill -HUP <pid>`（发送 `SIGHUP`）。 |
+| 监听地址、后端、`pluginHttpProxy`、程序升级 | 必须重启 `mogud`（Pi、Pi 扩展与 `tui.json` 不随重载更新）。 |
 
-- **事件。** 在 `onLoad` 中用 `mogu.on(name, fn)` 注册事件处理函数（每种事件每插件最多一个），支持 `turn.completed`、`turn.failed`、`turn.cancelled`、`input.required` 和 `approval.required`。默认回调仅收到 `event`、`backend` 与 `logicalId`（不含提示词、回复或凭据）。按事件改用 `mogu.on(name, fn, { payload = true })` 后，回调会额外获得 v1 事件表 `e.payload`（含会话正文，见[通知事件格式](notifications.zh-CN.md#事件格式)），并允许在本次回调内最多调用一次 `mogu.http.post`。每个订阅插件各得独立副本，事件经插件有界队列派发（队列满时丢弃新事件）。
-- **命令与操作。** 在 `onLoad` 中最多注册 16 个命令（`mogu.command(name, fn[, opts])`）及另计最多 16 个私有卡片操作（`mogu.action(name, fn)`）。命令名区分大小写，为 1–32 个任意文字的字母、数字、`_` 或 `-`；插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`；侧栏卡片和摘要名须匹配 `[a-z][a-z0-9_-]{0,31}`。通知、草稿与打开的视图仅返回给发起者（不自动发送也不重试），共享卡片则同步更新给所有客户端。
-- **上下文限制。** `ctx.args` 上限 4096 字节、`ctx:notify(text)` 上限 1024 字节、`ctx:set_editor(text)` 上限 8192 字节（UTF-8，控制字符仅允许 LF 和制表符）。结果方法只在本次命令或操作回调执行期间有效（不可在 `render` 中或事后复用）。
-- **优先级与路由。** 协议线上的命令始终为 `<id>.<命令>`。优先级为：客户端内置命令 > 插件命令 > 后端命令。两个插件注册同名命令时，短名 `/<命令>` 不会发出，请改用 `/<id>.<命令>`。当前连接内已卸载的命令仍不会误发为提示词，直到重连。旧写法 `/plugin:<id>.<命令>` 仍受支持且始终保留。
+**失败保护。** 重载会整体校验 `mogud.json`，无效时不改动任何运行状态。重载成功会启动新 VM（清空 Lua 全局变量，`plugin-data` 保留）并卸载未列出的插件。单个插件加载失败时保留其旧 VM（若有）并只报告脱敏故障类型（不含原始 Lua 报错），其余插件正常更新。启动时的插件加载失败只记日志，不阻塞 `mogud` 启动。
 
-## 命令面板与快照
+## 共享待办 Todo
 
-- **只读面板。** 在命令或私有操作中，每次调用最多执行一次 `ctx:open({ kind = "modal", title = "...", blocks = { ... } })`（`kind` 取 `"modal"` 或 `"inspector"`，非空块编码后 ≤256 KiB）。视图为仅发起者可见的只读快照，页签切换与折叠均在本地完成，不支持按钮、回调或实时订阅。
+启用 [`todo.lua`](../examples/plugins/todo.lua) 后，输入 `/todo 更新使用手册`。同一后台服务的全部客户端共享这份清单，最多 8 条单行任务（含已完成项），每条上限 180 字节。数据保存在 `plugin-data/todo.json`，跨重载、停用重开和重启保留（早期无完成标记的条目按未完成载入），与 Pi 的 `update_plan` 无关。
 
-仅 `mogu.command` 可通过第三个选项表申请快照（事件、卡片操作和客户端均不可指定）；不认识的选项会拒绝加载插件。三种模式均在 1.5 秒读取预算内校验活跃订阅、匹配的 `bindingEpoch` 与历史读取权限，会话换代时丢弃结果：
+- **连续录入。** 单独输入 `/todo` 或添加成功后，输入框预填 `/todo `（含末尾空格）；继续输入下一条回车即可，清掉前缀回到普通对话。
+- **勾选、删除与清空。** 点击任务切换完成/未完成（清单为空时隐藏侧栏条目）；悬停点行尾叉号（窄屏 Web 用 **… → Delete task**）立即对所有客户端删除该任务。`/todo_clear` 清空全部，`/todo_clear done` 只清已完成项；两者不可撤销。
+- **草稿、路由与开关。** 勾选、恢复和删除均保留未发送草稿；侧栏操作发往工作区后台服务，斜杠命令发往当前对话所在后台服务。单客户端显隐在「设置 → 插件 → Todo」切换（隐藏后命令仍可用）；若在 `plugins/config.json` 中设 `{"todo":{"sidebar":false}}` 并 `/reload`，则从服务端跳过侧栏注册（改回 `true` 并 `/reload` 恢复）。
+
+## 排障
+
+| 现象 | 排查主路径 |
+| --- | --- |
+| 未列出或加载失败 | 核对文件名与 `id` 一致、无重名布局、[归属与权限](#安装并启用)正确、脚本不超过 64 KiB。[`mogud doctor`](configuration.zh-CN.md#mogud-doctor) 可检查已启用插件的文件、配置和 Lua 语法，实际运行状态看 `/setting plugins`。 |
+| 修改未生效 | 无文件监听，点「重新加载插件」或运行 `/reload`（改 `pluginHttpProxy` 等须重启），并排查 `plugins/config.json` 格式/权限。 |
+| `/<命令>` 未触发 | 同名冲突时改用 `/<id>.<命令>`；内置命令优先于插件（如 `/handoff` 优先于 `/devFlow.handoff`）。 |
+| 状态或卡片失败 | 渲染报错或超限会回滚本次状态写入；若 `plugin-data/<id>.json` 损坏，先停 `mogud` 并核对备份后修复。 |
+| 通知未送达 | 见[通知排障](notifications.zh-CN.md#排障)。 |
+
+## 开发插件
+
+以下面向插件开发者。声明式工具卡片、按需任务详情页与用量投影（`mogu.tools.register`、`mogu.tools.usage`）见[工具视图与 Worker](tool-views.zh-CN.md)。
+
+<a id="生命周期与管理"></a>
+
+### 元数据、发现与生命周期
+
+- **元数据表。** 插件文件须返回一个表，必填与文件名匹配的 `id`（`[a-z][a-zA-Z0-9_-]{0,31}`）和非空白 `description`（≤512 字节）；可选 `descriptionZh`（≤512 字节）、`name`（≤96 字节，默认 `id`）、`version`（1–48 字符，匹配 `[0-9][0-9A-Za-z.+_-]{0,47}`）、`onLoad` 与 `onUnload`。字符串须为单行可打印字符，拒绝未知键。
+- **无库 AST 发现。** 列出插件（含未启用插件）时，会在无库、无宿主数据、无 API 的独立 VM 中求值顶层声明；AST 检查将顶层限制为局部常量、表、局部函数和末尾 `return`（禁止顶层调用与循环），绝不执行钩子。
+- **生命周期。** 启用时在新 VM 中重新求值顶层声明，并在可选 `onLoad(mogu)` 中完成全部注册；仅当 `onLoad` 和首次渲染都成功后，`mogud` 才发布该插件。可选 `onUnload(mogu)` 在替换、停用或正常关闭时调用，阶段只读（不能保存状态）。
+
+### 插件持久化
+
+`mogu.state.read()` 读取 `<状态目录>/plugin-data/<id>.json` 的独立副本（初始 `{}`）。命令、卡片操作与事件回调中可用 `mogu.state.save(table)` 暂存完整替换，同次回调后续读取与卡片渲染可见（请在回调开头读取状态，避免失败写入残留全局变量）。编码后 ≤64 KiB、嵌套深度 ≤32，根键须为字符串，支持对象、从 1 开始的连续数组、UTF-8 字符串、有限数字与布尔值（禁止循环引用、稀疏数组、混合键）；`onLoad`、`render`、`onUnload` 只读。回调与全部卡片渲染成功后原子替换文件再发布，写入失败保留旧文件与旧卡片。
+
+### 事件与命令
+
+- **事件。** 在 `onLoad` 中用 `mogu.on(name, fn)` 注册（每种事件每插件最多一个），支持 `turn.completed`、`turn.failed`、`turn.cancelled`、`input.required`、`approval.required`。默认回调仅收到 `event`、`backend`、`logicalId`（不含正文或凭据）。按事件改用 `mogu.on(name, fn, { payload = true })` 后，回调额外获得 v1 事件表 `e.payload`（见[通知事件格式](notifications.zh-CN.md#事件格式)），并允许本次回调最多调用一次 `mogu.http.post`。每个插件独立获得副本，经容量 32 的有界队列派发（队列满时丢弃新事件）。
+- **命令与操作。** 在 `onLoad` 中最多注册 16 个命令（`mogu.command(name, fn[, opts])`）及另计最多 16 个私有卡片操作（`mogu.action(name, fn)`）。命令名区分大小写，为 1–32 个任意文字的字母、数字、`_` 或 `-`；侧栏卡片和摘要名须匹配 `[a-z][a-z0-9_-]{0,31}`。通知、草稿与打开的视图仅返回发起者（不自动发送、不重试），共享卡片同步给全部客户端。
+- **上下文限制。** `ctx.args` ≤4096 字节、`ctx:notify(text)` ≤1024 字节、`ctx:set_editor(text)` ≤8192 字节（UTF-8，控制字符仅允许 LF 和制表符）。结果方法仅在本次回调执行期间有效（不可在 `render` 中或事后复用）。
+- **优先级与路由。** 协议线上命令始终为 `<id>.<命令>`。优先级：**内置命令 > 插件命令 > 后端命令**。同名冲突时短名 `/<命令>` 不发出，改用 `/<id>.<命令>`。当前连接内已卸载的命令在重连前仍不会误发为提示词。旧写法 `/plugin:<id>.<命令>` 始终支持并保留。
+
+### 命令面板与快照
+
+在命令或私有操作中，每次调用最多执行一次 `ctx:open({ kind = "modal", title = "...", blocks = { ... } })`（`kind` 为 `"modal"` 或 `"inspector"`，非空块编码后 ≤256 KiB）。视图为仅发起者可见的只读快照，页签切换与折叠在本地完成，不支持按钮、回调或实时订阅。
+
+仅 `mogu.command` 可通过第三个选项表申请快照（事件、卡片操作和客户端均不可指定；未知选项拒绝加载插件）。三种模式均在 1.5 秒读取预算内校验活跃订阅、匹配的 `bindingEpoch` 与历史读取权限，会话换代时丢弃结果：
 
 | 选项 | 数据来源与预算 | `ctx.data` 内容 | `ctx.unavailable` |
 | --- | --- | --- | --- |
@@ -103,18 +136,18 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 | `{ snapshot = "session" }` | daemon 内存投影（1.5 秒；不发后端请求、不读文件） | 仅数字与清洗后的标签 | `no_session`、`unavailable` |
 | `{ snapshot = "context" }` | 同 `"session"` + 校验通过的 Pi 分支回放（8192 条 / 8 MiB） | `"session"` 字段 + 可选 `recorded` | `no_session`、`unavailable` |
 
-- **`{ snapshot = true }`（`SnapshotExtension`）。** 为兼容申请后端扩展快照的已有插件而保留；绝不启动写者，也不会回退到 `"session"` 或 `"context"` 数据。当前内置后端在冷会话返回 `not_live`、运行中会话返回 `unsupported`，权限或换代校验未通过时返回 `unavailable`。
-- **`{ snapshot = "session" }`。** 提供 `driver`、`phase`（`live` 或 `cold`）、`model`、`usedTokens`、`contextWindow`、`contextPercent`、`cacheRead`、`cacheWrite`、`groups.user` / `groups.assistant` / `groups.thinking` / `groups.tool` / `groups.other`（均为 `{count, tokens}`）、`tools[]`（`{name?, count, tokens, errors, running}`，最多 64 个有名条目外加无名汇总）及 `partial`。不含任何 ID、路径、提示词、参数或输出。
-- **`{ snapshot = "context" }`。** 当完整且校验通过的 Pi 分支在预算内时额外附带可选 `recorded` 对象：`categories`（`system`、`instructions`、`skills`、`tools`、`user`、`assistant`、`thinking`、`calls`、`output`、`extensions`、`compacted`、`other`）、`tools[]`（最多 64 条工具定义 `{name, description?, tokens}`）以及独立的 `partial`。`recorded` 缺失属于正常情况；`description`（尽力过滤、折叠空白并截断至 512 字节）是不可信的纯文本，切勿当作指令执行，也不要复制到提示词、通知或共享/持久化数据中。
+- **`{ snapshot = true }`（`SnapshotExtension`）。** 为兼容申请后端扩展快照的已有插件保留；绝不启动写者，也不回退到 `"session"` 或 `"context"`。内置后端在冷会话返回 `not_live`、运行中会话返回 `unsupported`，权限或换代校验未通过时返回 `unavailable`。
+- **`{ snapshot = "session" }`。** 提供 `driver`、`phase`（`live` 或 `cold`）、`model`、`usedTokens`、`contextWindow`、`contextPercent`、`cacheRead`、`cacheWrite`、`groups.user` / `groups.assistant` / `groups.thinking` / `groups.tool` / `groups.other`（均为 `{count, tokens}`）、`tools[]`（`{name?, count, tokens, errors, running}`，最多 64 个有名条目加无名汇总）及 `partial`。不含 ID、路径、提示词、参数或输出。
+- **`{ snapshot = "context" }`。** 完整且校验通过的 Pi 分支在预算内时附带可选 `recorded`：`categories`（`system`、`instructions`、`skills`、`tools`、`user`、`assistant`、`thinking`、`calls`、`output`、`extensions`、`compacted`、`other`）、`tools[]`（最多 64 条 `{name, description?, tokens}`）和独立的 `partial`。`recorded` 缺失属正常情况；`description`（尽力过滤、折叠空白并截断至 512 字节）是不可信纯文本，切勿当作指令执行，也不要复制到提示词、通知或共享/持久化数据中。
 
-## 会话摘要
+### 会话摘要
 
-Web 和 TUI 的会话标题栏最右侧始终显示摘要按钮，草稿页也不例外。没有摘要项时，面板显示「当前会话暂无摘要」。内置的[子任务](guide.zh-CN.md#子会话)区块与插件共用这个面板，无需安装插件。点击摘要按钮打开面板，再次点击才会关闭。点击其他地方或按 `Esc` 不会关闭面板。各区块默认展开，可独立折叠。每个会话的面板开关和区块折叠状态只保存在内存中。仅在面板打开时拉取和刷新插件摘要。在 TUI 中也可用 `/summary` 打开面板，用 `Alt+PgUp` / `Alt+PgDown` 翻页。
+Web 和终端（TUI）的会话标题栏最右侧始终显示摘要按钮（TUI 亦可用 `/summary` 打开、`Alt+PgUp` / `Alt+PgDown` 翻页；无条目时显示「当前会话暂无摘要」），与内置[子任务](guide.zh-CN.md#子会话)共用面板。面板开关与区块折叠状态仅存于内存，插件摘要只在面板打开时拉取和刷新。
 
-在 `onLoad` 中最多调用 8 次 `mogu.summary.register(name, spec)`（名称唯一、单行 `title` ≤128 字节），并从 Lua `render(ctx)` 和声明式 `source` 中**二选一**。可选 `emptyText`（非空白单行 ≤128 字节）在无数据时保留占位；`countRows = true` 显示列表总行数（含省略行，空时显示 `0`）。
+在 `onLoad` 中最多调用 8 次 `mogu.summary.register(name, spec)`（名称唯一、单行 `title` ≤128 字节），从 Lua `render(ctx)` 和声明式 `source` 中**二选一**。可选 `emptyText`（非空白单行 ≤128 字节）在无数据时保留占位；`countRows = true` 显示列表总行数（含省略行，空时显示 `0`）。
 
-- **声明式 `source`。** 在 Go 中直接对最新匹配的工具调用求值，原始工具数据不经过 Lua（`"toolViews": false` 会禁用它，见[摘要来源](tool-views.zh-CN.md#优先级与摘要来源)）。仅当每一行都只有正文和 `✓`、`[loading]`、`☐` 三种标记之一，且无操作或嵌套块时，客户端才将列表渲染为只读清单。只有未截断且仅含一份清单的卡片才会显示完成进度。
-- **Lua `render(ctx)` 示例（`turns.lua`）。** `render(ctx)` 接收 `ctx.logicalId` 和 `ctx.session`（同 `{ snapshot = "session" }` 统计），可读状态但不能保存状态或绑定点击；返回 `{}`、报错或超限时略过该卡片：
+- **声明式 `source`。** 在 Go 侧直接对最新匹配的工具调用求值，原始工具数据不经过 Lua；受 `"toolViews": false` 控制，规则与只读清单格式见[优先级与摘要来源](tool-views.zh-CN.md#优先级与摘要来源)。
+- **Lua `render(ctx)` 示例（`turns.lua`）。** 接收 `ctx.logicalId` 和 `ctx.session`（同 `{ snapshot = "session" }` 统计），可读状态但不能保存状态或绑定点击；返回 `{}`、报错或超限时略过该卡片：
 
 ```lua
 return {
@@ -133,20 +166,14 @@ return {
 }
 ```
 
-## 侧栏卡片
+### 侧栏卡片
 
-在 `onLoad` 中注册常驻卡片，提供名称、字面标题和返回连续块数组的无参 `render`（返回 `{}` 隐藏卡片但保留设置开关；不可返回裸字符串或 `nil`）。
+在 `onLoad` 中通过 `mogu.sidebar.register` 注册常驻卡片（每插件最多 2 张，单行字面 `title` ≤64 字节，Lua 输入预算 8 KiB，编码后每卡 ≤16 KiB），提供无参 `render` 返回连续块数组（返回 `{}` 隐藏卡片并保留设置开关；不可返回裸字符串或 `nil`）。每次事件、命令或操作后，`mogud` 一起重绘该插件全部卡片；任何非法块、报错或超限都会使本次操作失败，保留旧卡片和旧状态。
 
-| 注册方法 | 每插件上限 | 标题 | Lua 输入预算 | 编码后每卡上限 |
-| --- | --- | --- | --- | --- |
-| `mogu.sidebar.register` | 2 | 64 字节，单行 | 8 KiB | 16 KiB |
+- **块类型。** 用户字面文本用 `text` 或带样式 `spans`，仅对可信格式用 `markdown`，用 `section` 分组、`list`（`rows`）列项、`table` 展示等宽字符串矩阵（侧栏不支持），`tabs` 仅限 Modal/Inspector。`meter` 包含 `label`、0–100 数值 `percent` 和可选 Unix 毫秒 `resetAt`，内联显示且无悬停浮层（需要详情请加点击操作）。
+- **操作。** 按钮或列表行的 `on.click` 绑定一个本地 `command` 或私有 `action`（`mogu.action(name, fn)`）。行点击须带标签；每行另支持最多 8 个次要 `actions` 和布尔 `checked` 复选框。使用同级唯一的稳定键和内部 ID 作 `args`（勿用行号）；`mogud` 会拒绝过期点击。
 
-每次事件、命令或操作后，`mogud` 会一起重绘该插件的全部卡片；任何非法块、报错或超限都会使本次操作失败，保留旧卡片和旧状态。
-
-- **块类型。** 用户字面输入用 `text` 或带样式的 `spans`，仅对可信格式用 `markdown`，用 `section` 分组、`list`（`rows`）列项、`table` 展示等宽字符串矩阵（侧栏不支持），`tabs` 仅限 Modal/Inspector。`meter` 块包含 `label`、0–100 的数值 `percent` 和可选 Unix 毫秒 `resetAt`，内联显示且无悬停浮层（需要详情请加点击操作）。
-- **操作。** 按钮或列表行的 `on.click` 绑定一个本地 `command` 或私有 `action`（`mogu.action(name, fn)`）。行点击须带标签；每行另支持最多 8 个次要 `actions` 和布尔 `checked` 复选框。请提供同级唯一的稳定键，并用内部 ID 作 `args`（勿用行号）；`mogud` 会拒绝过期点击。
-
-**侧栏操作示例（`hello.lua`）。** 点击 **Greet** 触发私有操作 `greet`（不会注册 `/greet` 命令）并打开只读 Inspector：
+**侧栏操作示例（`hello.lua`）。** 点击 **Greet** 触发私有操作 `greet`（不注册 `/greet` 命令）并打开只读 Inspector：
 
 ```lua
 return {
@@ -171,11 +198,8 @@ return {
 }
 ```
 
-声明式工具卡片、按需任务 Inspector 与工具用量投影（`mogu.tools.register` 与 `mogu.tools.usage`）见[工具视图与 Worker](tool-views.zh-CN.md)。
-
 ## 执行、HTTP 与安全限制
 
-- **沙箱与预算。** 每个插件独立一个 VM（最多启用 16 个），一次执行一个回调，每种事件一个处理函数，每个插件拥有容量 32 的任务队列（满时丢弃新事件）。加载含首次渲染合计限时 100 ms，每次回调含其全部卡片渲染合计限时 100 ms；报错或超时不会导致 `mogud` 退出。顶层求值后仅开放基础函数（`assert`、`error`、`ipairs`、`next`、`pairs`、`select`、`tonumber`、`tostring`、`type`、`_VERSION`）、安全子集的 `string`（`byte`、`char`、`len`、`lower`、`reverse`、`sub`、`upper`）和 `math`（移除 `math.randomseed`）——禁止 `os`、`io`、`require`、`load`、`debug`、shell、模式匹配，且除 `mogu.http.post` 外不能联网。
-- **HTTP 目标与代理（`mogu.http.post`）。** `mogu.http.post(url, { json = table })` 仅在以 `{ payload = true }` 注册且当前带有 `e.payload` 的事件回调内生效，每次回调最多一次（其他场景返回 `false`）。`url` 须为绝对 `https://` 地址（≤4096 字节，无用户信息与片段），且实际拨号 IP 必须为公网地址——拒绝回环、私网、链路本地、保留地址以及非点分数字主机（如 `127.1`、`0x7f000001`），并忽略环境代理变量。在 [`mogud.json`](configuration.zh-CN.md#mogudjson) 设置 `pluginHttpProxy` 后，所有插件请求改经该代理发出（要求 ASCII 主机名；由代理解析并拨号，`mogud` 不再校验目标 IP）。
-- **HTTP 投递与取消。** 请求以异步 JSON `POST` 发送（64 容量发送队列、2 个工作协程、10 秒超时、256 KiB 请求体上限；不返回响应、不重试、不跟随重定向；失败日志不含 URL 与正文）。停用插件或改动其源码、`plugins/config.json` 分组时，会取消已排队和进行中的请求，且变更前开始的轮次不再投递。投递与代理排障见[通知](notifications.zh-CN.md)。
-- **信任边界。** 插件是可信本地代码，并非内存沙箱。启用前务必审查源码：任意已启用插件均可读取自身 `plugins/config.json` 分组中的全部值（含凭据）、接收 `{ payload = true }` 事件的会话正文、向任意公网 HTTPS 地址发送 POST，并将读到的数据写入持久化状态。没有按插件细分的能力权限。所有已认证客户端都能看到已发布的卡片并调用命令——切勿在卡片、通知、日志或待办数据中存放凭据。
+- **沙箱与预算。** 每个插件独立 VM（最多启用 16 个），一次执行一个回调，每种事件一个处理函数，任务队列容量 32（满时丢弃新事件）。加载含首次渲染合计限时 100 ms，每次回调含其全部卡片渲染合计限时 100 ms；报错或超时不会导致 `mogud` 退出。顶层求值后仅开放基础函数（`assert`、`error`、`ipairs`、`next`、`pairs`、`select`、`tonumber`、`tostring`、`type`、`_VERSION`）、安全子集 `string`（`byte`、`char`、`len`、`lower`、`reverse`、`sub`、`upper`）和 `math`（移除 `math.randomseed`）——禁止 `os`、`io`、`require`、`load`、`debug`、shell、模式匹配，且除 `mogu.http.post` 外不能联网。
+- **HTTP 目标与代理（`mogu.http.post`）。** `mogu.http.post(url, { json = table })` 仅在以 `{ payload = true }` 注册且当前带有 `e.payload` 的事件回调内生效，每次回调最多一次（其他场景返回 `false`）。`url` 须为绝对 `https://` 地址（≤4096 字节，无用户信息与片段），实际拨号 IP 须为公网地址——拒绝回环、私网、链路本地、保留地址以及非点分数字主机（如 `127.1`、`0x7f000001`），并忽略环境代理变量。在 [`mogud.json`](configuration.zh-CN.md#mogudjson) 设置 `pluginHttpProxy` 并重启后，所有插件请求改经该代理发出（要求 ASCII 主机名；由代理解析并拨号，`mogud` 不再校验目标 IP）。异步发送队列、取消语义与代理排障见[通知投递与排障](notifications.zh-CN.md#投递)。
+- **信任边界。** 插件是可信本地代码，并非内存沙箱。启用前务必审查源码：任意已启用插件均可读取自身 `plugins/config.json` 分组中的全部值（含凭据）、接收 `{ payload = true }` 事件的会话正文、向任意公网 HTTPS 地址发送 POST，并将读到的数据写入持久化状态。没有按插件细分的能力权限。所有已认证客户端都能看到已发布卡片并调用命令——切勿在卡片、通知、日志或待办数据中存放凭据。
