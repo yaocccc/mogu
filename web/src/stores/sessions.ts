@@ -152,7 +152,7 @@ interface Runtime {
   submittingId?: string
   /** Only this view's live sends can produce an uncertainty notice, once. */
   awaitingOutcome: Set<string>
-  receiptReads?: Map<string, number>
+  receiptReads?: Map<string, { generation: number; promise: Promise<void> }>
   commandOwners?: Map<string, string>
 
   /** When the user last left this view (ms); 0 while viewed. */
@@ -1212,20 +1212,6 @@ function pruneOperations(tab: Tab, latest?: string) {
   }
 }
 
-// A slower RPC reply must not regress a terminal event, even under pressure.
-function pinReceipt(tab: Tab, id: string) {
-  const reads = rt(tab).receiptReads ??= new Map()
-  reads.set(id, (reads.get(id) ?? 0) + 1)
-  return () => {
-    const remaining = reads.get(id)! - 1
-    if (remaining) reads.set(id, remaining)
-    else {
-      reads.delete(id)
-      if (getTab(tab.id) === tab) pruneOperations(tab, id)
-    }
-  }
-}
-
 function warnUnknown(tab: Tab, id: string, delivered = false) {
   if (!rt(tab).awaitingOutcome.delete(id)) return
   if (!delivered && restoreUnconfirmed(tab, id)) {
@@ -1302,11 +1288,26 @@ export function pendingOperations(tab: Tab) {
   return [...pending.values()]
 }
 
-export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
-  const gen = connection.generation
-  if (!id) return
+// Reconnect, subscription and manual review can ask about the same input.
+// Share only a pending read, never its result. The entry also pins terminal
+// events against eviction until the older response has been reconciled.
+export function queryReceipt(tab: Tab, id = tab.receipt?.operationId): Promise<void> {
+  if (!id || getTab(tab.id) !== tab) return Promise.resolve()
+  const generation = connection.generation
+  const reads = rt(tab).receiptReads ??= new Map()
+  const pending = reads.get(id)
+  if (pending?.generation === generation) return pending.promise
+  const promise = readReceipt(tab, id, generation).finally(() => {
+    if (reads.get(id)?.promise !== promise) return
+    reads.delete(id)
+    if (getTab(tab.id) === tab) pruneOperations(tab, id)
+  })
+  reads.set(id, { generation, promise })
+  return promise
+}
+
+async function readReceipt(tab: Tab, id: string, gen: number) {
   const before = tab.operations?.get(id)
-  const unpin = pinReceipt(tab, id)
   const match = () => gen === connection.generation && getTab(tab.id) === tab
   try {
     const op = await call(Methods.OperationsGet, { operationId: id })
@@ -1326,7 +1327,7 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
       // A lookup miss proves neither delivery nor rejection. Keep the saved input.
       persist()
     } else toast('warning', t('Receipt unavailable: ', '回执不可用：') + routeLabel(errorMessage(e)))
-  } finally { unpin() }
+  }
 }
 
 async function createSessionForTab(tab: Tab, routeId: string, thinking: string | undefined, check: () => void) {

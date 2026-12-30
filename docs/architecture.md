@@ -49,6 +49,8 @@
 | `mogud` | 原生 agent 进程、项目登记、SQLite 索引（`sessions/index.sqlite`）、操作回执与尾部栅栏、Lua 插件与状态、后端工具禁用项、套餐额度开关、共享历史快照。 |
 | 客户端（`mogu`、`web/`） | 打开的标签、草稿、滚动与折叠位置、主题、模型/思考/速度偏好、活跃视图缓存，以及侧栏与详情面板（Inspector）布局。 |
 
+Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连接代次、标签实例和操作都相同时才共用一次进行中的查询。查询结束即移除，后续核对重新读取，不重发输入。
+
 ### 模块与依赖边界
 
 依赖方向与后端中立性由 `internal/archtest/`（[`deps_test.go`](../internal/archtest/deps_test.go) 检查全模块 `go list -deps` 传递闭包，[`backend_test.go`](../internal/archtest/backend_test.go) 与 [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go) 检查 Go 源码 AST，含未跟踪文件与非当前构建标签）以及 [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts)（检查全部生产 Web 未编译资源与 TS/JS AST）强制校验。新增包时须同步核对 `internal/archtest`。
@@ -206,6 +208,8 @@ Each state directory runs a single `mogud` daemon (`cmd/mogud/`) started by an o
 | --- | --- |
 | `mogud` | Native agent processes, registered projects, SQLite catalog (`sessions/index.sqlite`), operation receipts and tail fences, Lua plugins and state, backend tool disables, plan quota toggles, shared history snapshots. |
 | Clients (`mogu`, `web/`) | Open tabs, drafts, scroll and fold positions, themes, model/thinking/speed preferences, active view caches, and Sidebar/Inspector layout. |
+
+Web clients look up receipts by the original `operationId`. Reconnects, subscriptions, and manual checks share an in-flight read only for the same connection generation, tab instance, and operation. Subsequent checks read again without resubmitting input.
 
 ### Module boundaries
 
