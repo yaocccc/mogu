@@ -46,7 +46,9 @@ export function oneLine(s: string | undefined | null): string {
 }
 
 export function truncate(s: string, n: number): string {
-  const chars = Array.from(s)
+  if (s.length <= n) return s
+  // n code points fit in at most 2n UTF-16 units. One more detects overflow.
+  const chars = Array.from(s.slice(0, 2 * Math.max(0, n) + 1))
   return chars.length <= n ? s : chars.slice(0, Math.max(0, n - 1)).join('') + '…'
 }
 
