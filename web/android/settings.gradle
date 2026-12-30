@@ -1,0 +1,3 @@
+include ':app', ':capacitor-android', ':capacitor-app'
+project(':capacitor-android').projectDir = file('../node_modules/@capacitor/android/capacitor')
+project(':capacitor-app').projectDir = file('../node_modules/@capacitor/app/android')

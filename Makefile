@@ -1,4 +1,4 @@
-.PHONY: all build dev mogud tui web test verify test-stress
+.PHONY: all build dev mogud tui web apk test verify test-stress
 
 local_cpu := bash tests/local-cpu.sh
 LDFLAGS ?= -s -w
@@ -17,6 +17,18 @@ tui:
 	$(local_cpu) go build -ldflags '$(LDFLAGS)' -o bin/ ./cmd/mogu
 
 web: web/dist/index.html
+
+# Vite writes directly to Capacitor's Android asset root. No Cordova plugins.
+apk: web/node_modules/.package-lock.json
+	cd web && exec bash ../tests/local-cpu.sh npm run build -- --mode android --outDir android/app/src/main/assets/public
+	cd web/android/app/src/main/assets/public && touch cordova.js cordova_plugins.js
+	# Reuse the build toolchain's Apache 2.0 text for AndroidX, Cordova and ZXing.
+	cat LICENSE web/node_modules/@capacitor/core/LICENSE web/node_modules/@capacitor/app/LICENSE \
+		web/node_modules/tslib/LICENSE.txt web/node_modules/typescript/LICENSE.txt \
+		> web/android/app/src/main/assets/public/ANDROID_LICENSES.txt
+	cd web/android && exec bash ../../tests/local-cpu.sh ./gradlew :app:assembleLocal
+	mkdir -p bin
+	cp web/android/app/build/outputs/apk/local/app-local.apk bin/mogu-android.apk
 
 # Include directories so removing or renaming a file also triggers a rebuild.
 web/dist/index.html: web/node_modules/.package-lock.json web/index.html web/vite.config.ts web/tsconfig.json \

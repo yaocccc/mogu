@@ -1,0 +1,30 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.2'
+    }
+}
+
+ext {
+    minSdkVersion = 26
+    compileSdkVersion = 35
+    targetSdkVersion = 35
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    // Use the same SDK tools for the app and Capacitor's library modules.
+    plugins.withId('com.android.base') {
+        android.buildToolsVersion '35.0.0'
+    }
+}
+
+tasks.register('clean', Delete) {
+    delete rootProject.layout.buildDirectory
+}

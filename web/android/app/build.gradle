@@ -1,0 +1,38 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace "io.github.yaocccc.mogu"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "io.github.yaocccc.mogu"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 2
+        versionName new groovy.json.JsonSlurper().parse(rootProject.file('../package.json')).version
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    buildTypes {
+        // Sideloadable with the local SDK key, without a debuggable WebView or app.
+        local {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    androidResources {
+        // Standalone hosting needs Vite's precompressed files; WebView does not.
+        ignoreAssetsPatterns.add('*.gz')
+    }
+}
+
+dependencies {
+    implementation 'androidx.activity:activity:1.9.2'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
+    implementation "com.journeyapps:zxing-android-embedded:4.3.0"
+    implementation project(':capacitor-android')
+    implementation project(':capacitor-app')
+}

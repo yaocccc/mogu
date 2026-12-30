@@ -1,7 +1,7 @@
 {
   "name": "mogu-web",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,6 +12,9 @@
     "e2e": "bash scripts/e2e.sh"
   },
   "dependencies": {
+    "@capacitor/android": "7.6.11",
+    "@capacitor/app": "7.1.2",
+    "@capacitor/core": "7.6.11",
     "@noble/ciphers": "2.5.0",
     "@noble/curves": "2.5.0",
     "@noble/hashes": "2.5.0",

@@ -88,7 +88,7 @@ Before tagging or publishing a source archive:
 2. In a clean checkout of that commit, run full verification (`make verify`; see [CI and local reproduction](docs/testing.md#ci-and-local-reproduction)).
 3. Verify `bin/mogud --version` and `bin/mogu --version` (note `mogu` also prints `proto.Version`, which changes only on incompatible protocol changes).
 4. State supported backends (Pi, native Codex App Server, and Antigravity CLI), tested platform (Linux), and [known limitations](docs/configuration.md#known-limitations), clearly separating simulated tests, offline handshakes, and any real inference checks.
-5. If publishing binaries, include only `bin/mogu` and `bin/mogud` (`bin/ptyshot` is a dev tool).
+5. Include only `bin/mogu` and `bin/mogud` in the CLI archive (`bin/ptyshot` is a dev tool). For an experimental Android release, increment `versionCode` in `web/android/app/build.gradle`, run `make apk`, and verify the APK version, signature and signer continuity before attaching it separately. Never publish the keystore.
 6. Exclude build output (`bin/`), sandboxes, daemon/client state, secrets, caches, session files, and personal backend directories from source archives.
 7. Verify both `git clone https://github.com/yaocccc/mogu.git` + `make build` and `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest` work against the tagged source; do not list binary download links until releases actually ship them.
 8. Confirm English and Chinese documentation match cleanly.

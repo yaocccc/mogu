@@ -88,6 +88,7 @@ function onDown(e: Event) {
 }
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && props.escape) {
+    e.preventDefault()
     e.stopPropagation()
     emit('update:open', false)
   }

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## v0.5.0 (2026-12-30)
+
+### English
+
+- RPC v16 and pairing v3 are unchanged from v0.4.0. Upgrading from v0.3.0 or earlier? Read the [v0.4.0 backup and upgrade steps](#v040-2026-12-30) first.
+
+- The [experimental Android client](web/README.md#android-apk) packages the Web UI, not a daemon. Pair with an existing `mogud` by QR code or manually. Review the target and confirm the six-digit check on the host. Android Back, keyboard insets and foreground reconnection are supported; there is no background service or push notification.
+- In Web and TUI settings you can disable tools per Antigravity CLI instance. Installing or removing the native `PreToolUse` hook requires explicit confirmation. Changes apply to new writer processes, not running ones.
+
+### 简体中文
+
+- 相比 v0.4.0，RPC v16 和配对 v3 不变。从 v0.3.0 或更早版本升级，请先阅读 [v0.4.0 的备份与升级步骤](#v040-2026-12-30)。
+
+- [试验性 Android 客户端](web/README.md#构建-android-apk)打包 Web 界面，不在手机上运行 daemon。扫码或手动连接已有的 `mogud`，核对目标和两端六位校验码后在主机确认。支持系统返回、软键盘避让和回到前台时重连，不含后台保活和系统推送。
+- Web 和 TUI 设置支持按 Antigravity CLI 实例禁用工具。安装或卸载原生 `PreToolUse` Hook 须明确确认。变更对新启动的写者进程生效，不改变运行中的进程。
+
 ## v0.4.0 (2026-12-30)
 
 ### English
