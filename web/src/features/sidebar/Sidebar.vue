@@ -323,10 +323,13 @@ const projection = computed(() => projectSessions(runtimeViews.value, recentShow
 function displayRows(rows: typeof projection.value.idle): SessionRow[] {
   return rows.map(({ active, recent }) => {
     const source = active ?? recent!
+    // A parked tab loses its snapshot, but its history row can still identify the backend.
+    const brand = !source.logo && recent ? recent : source
     // A parked host must never inherit another daemon's actions.
     const tab = !recent && active?.hostId === daemons.current && !pinned.value ? getTab(active.key) : undefined
     return {
       ...source, key: recent?.key ?? 'active:' + active!.key,
+      logo: brand.logo, brandTooltip: brand.brandTooltip,
       project: active?.project || recent?.project || '',
       saved: !!recent?.saved, at: Math.max(source.at || 0, recent?.at || 0),
       hint: active ? active.file || active.logicalId || active.cwd : recent!.hint, availability: recent?.availability,
