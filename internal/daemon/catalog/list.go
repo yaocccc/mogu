@@ -15,7 +15,7 @@ var ErrListCursor = errors.New("invalid list cursor")
 
 // ListByIDs resolves restored tabs without enumerating unrelated histories.
 // Explicit lookup also resolves children opened from their parent's summary.
-func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) {
+func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Session, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -27,7 +27,7 @@ func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) 
 		args = append(args, id)
 	}
 	where := "hidden=0 AND state='visible' AND " + sessionIDs(len(ids))
-	return selectLogicalRows(ctx, s.rd, len(ids), where, append(args, len(ids), 0)...)
+	return selectSessionRows(ctx, s.rd, len(ids), where, append(args, len(ids), 0)...)
 }
 
 // ListWindow parses an offset for collecting a bounded result. Call Next
@@ -69,7 +69,7 @@ func (w ListWindow) Next(s *Store, generation int64, scope string, total int) (s
 }
 
 type ListPage struct {
-	Rows       []Logical
+	Rows       []Session
 	Total      int
 	Next       string
 	Generation int64
@@ -118,8 +118,8 @@ func (f ListFilter) Scope() string {
 	return fmt.Sprintf("%t:%q", f.hidden, cmp.Or(canon(f.cwd), f.cwd))
 }
 
-// ListPage reads the count and requested rows in one SQLite snapshot.
-// Callers resolve membership and titles only after closing the transaction.
+// ListPage reads the count, logical rows and native references in one
+// SQLite snapshot. Callers resolve titles after closing the transaction.
 func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int, cursor string) (ListPage, error) {
 	return s.ListFilteredPage(ctx, ListFilter{cwd: cwd, hidden: hidden}, limit, cursor)
 }
@@ -158,7 +158,7 @@ func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, c
 	if err != nil {
 		return p, err
 	}
-	p.Rows, err = selectLogicalRows(ctx, tx, min(limit, max(0, p.Total-w.Offset)), where, append(args, limit, w.Offset)...)
+	p.Rows, err = selectSessionRows(ctx, tx, min(limit, max(0, p.Total-w.Offset)), where, append(args, limit, w.Offset)...)
 	if err != nil {
 		return p, err
 	}
@@ -172,16 +172,16 @@ func (s *Store) lastUserPage(ctx context.Context, tx *sql.Tx, f ListFilter, w Li
 	// confirmed through terminal transitions, so counting them across the full
 	// scope also catches late acceptance below the newest dispatch.
 	var confirmed int64
-	scan := func(r row) (v Logical, err error) {
-		err = r.Scan(append(logicalDest(&v), &v.LastUserAt, &p.Total, &confirmed)...)
-		return
-	}
-	rows, err := collect(ctx, tx, []Logical{}, scan, `SELECT `+logicalFields+`,
-		coalesce(max(dispatched_at),0), count(*) OVER (), sum(count(dispatched_at)) OVER ()
+	var v Session
+	scan := sessionScanner(&v, &v.LastUserAt, &p.Total, &confirmed)
+	// Rank IDs first so the window need not carry every session's metadata.
+	const order = " ORDER BY last_user DESC, CASE WHEN last_user IS NULL THEN activity END DESC, logical_id"
+	rows, err := collect(ctx, tx, []Session{}, scan, `WITH page AS (
+		SELECT logical_id, max(dispatched_at) AS last_user, count(*) OVER () AS total, sum(count(dispatched_at)) OVER () AS confirmed
 		FROM sessions LEFT JOIN (SELECT logical_id,dispatched_at FROM operations WHERE `+confirmedSubmit+`) USING(logical_id)
-		WHERE `+where+` GROUP BY logical_id
-		ORDER BY max(dispatched_at) DESC, CASE WHEN max(dispatched_at) IS NULL THEN activity END DESC, logical_id
-		LIMIT ? OFFSET ?`, append(args, w.Limit, w.Offset)...)
+		WHERE `+where+` GROUP BY logical_id`+order+` LIMIT ? OFFSET ?)
+		SELECT `+sessionFields+`, coalesce(last_user,0), total, confirmed
+		FROM page JOIN sessions USING(logical_id)`+order, append(args, w.Limit, w.Offset)...)
 	if err != nil {
 		return p, err
 	}
@@ -195,35 +195,6 @@ func (s *Store) lastUserPage(ctx context.Context, tx *sql.Tx, f ListFilter, w Li
 
 func sessionIDs(n int) string {
 	return "logical_id IN (" + strings.Repeat("?,", n-1) + "?)"
-}
-
-// NativeRefs resolves the optional native reference for every session in page
-// in a single batch query. Unbound sessions are omitted from the returned map
-// (a zero NativeRef has Present() == false).
-func (s *Store) NativeRefs(ctx context.Context, page []Logical) (map[string]NativeRef, error) {
-	if len(page) == 0 {
-		return nil, nil
-	}
-	ids := make([]any, len(page))
-	for i := range page {
-		ids[i] = page[i].ID
-	}
-	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+nativeRefFields+" FROM sessions WHERE native_key IS NOT NULL AND "+sessionIDs(len(ids)), ids...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make(map[string]NativeRef, len(page))
-	var id string
-	var ref NativeRef
-	dest := append([]any{&id}, nativeRefDest(&ref)...)
-	for rows.Next() {
-		if err := rows.Scan(dest...); err != nil {
-			return nil, err
-		}
-		out[id] = ref
-	}
-	return out, rows.Err()
 }
 
 // FilteredRow carries the minimal logical and optional native reference fields
@@ -321,11 +292,11 @@ func (s *Store) WalkFiltered(
 			if len(ids) == 0 {
 				return nil, nil
 			}
-			qargs := make([]any, 0, len(ids)+2)
+			qargs := make([]any, 0, len(ids))
 			for _, id := range ids {
 				qargs = append(qargs, id)
 			}
-			loaded, err := selectLogicalRows(ctx, tx, len(ids), sessionIDs(len(ids)), append(qargs, len(ids), 0)...)
+			loaded, err := collect(ctx, tx, make([]Logical, 0, len(ids)), logical, `SELECT `+logicalFields+` FROM sessions WHERE `+sessionIDs(len(ids)), qargs...)
 			if err != nil {
 				return nil, err
 			}

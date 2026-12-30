@@ -38,6 +38,9 @@ func TestListByLastUserPages(t *testing.T) {
 		p, err := s.ListFilteredPage(ctx, filter, 2, cursor)
 		require.NoError(t, err)
 		require.That(t, p.Total == 6 && len(p.Rows) == 2, p)
+		for _, row := range p.Rows {
+			require.That(t, row.Native.Key.ID == row.ID && row.Native.Instance == "inst", row)
+		}
 		return p
 	}
 	stale := func(filter ListFilter, cursor string) {

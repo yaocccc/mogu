@@ -23,6 +23,9 @@ func TestMultiBackendStorePageBeforeDirectorySummary(t *testing.T) {
 	require.That(t, err == nil && len(pg.Rows) == 200 && pg.Rows[0].ID == "row2001", len(pg.Rows), err)
 	pg, err = s.ListPage(ctx, "", false, 2000, "")
 	require.That(t, err == nil && len(pg.Rows) == 2000 && pg.Rows[1999].ID == "row2" && pg.Next != "", len(pg.Rows), err)
+	for i, row := range pg.Rows {
+		require.That(t, row.Native.Key.ID == fmt.Sprint(2001-i) && row.Native.Instance == "inst", row)
+	}
 	pg, err = s.ListPage(ctx, "", false, 2000, pg.Next)
 	require.That(t, err == nil && len(pg.Rows) == 2 && pg.Rows[1].ID == tail.ID && pg.Next == "", pg, err)
 	dirs, err := s.Dirs(ctx)
@@ -56,6 +59,8 @@ func TestListByIDsAcrossProjects(t *testing.T) {
 	got := map[string]bool{}
 	for _, r := range rows {
 		got[r.ID] = true
+		ref, err := s.NativeRef(ctx, r.ID)
+		require.That(t, err == nil && ref.Present() && r.Native == ref, r, err)
 	}
 	require.That(t, got[a.ID] && got[b.ID], rows)
 }
@@ -67,20 +72,20 @@ func TestPageMembersMatchesOrderedLookups(t *testing.T) {
 	b := observe(t, s, "two", native("b", "only", "/cwd"))
 	observe(t, s, "three", native("x", "excluded", "/other"))
 	observe(t, s, "alias", native("z", "last", "/cwd"))
-	page := make([]Logical, 2000)
-	page[0], page[1], page[2] = a, b, a
-	for i := 3; i < len(page); i++ {
-		page[i].ID = fmt.Sprintf("missing-%d", i)
-	}
-	got, err := s.NativeRefs(ctx, page)
-	require.NoError(t, err)
-	require.That(t, len(got) == 2, "returned an unrelated session")
-	for _, id := range []string{a.ID, b.ID} {
-		want, err := s.NativeRef(ctx, id)
+	for _, byUser := range []bool{false, true} {
+		page, err := s.ListFilteredPage(ctx, ListFilter{cwd: "/cwd", ByLastUser: byUser}, 2000, "")
 		require.NoError(t, err)
-		require.That(t, want.Present() && reflect.DeepEqual(want, got[id]), "page changed the native reference")
+		require.That(t, len(page.Rows) == 2, "returned an unrelated session", page)
+		got := map[string]NativeRef{}
+		for _, row := range page.Rows {
+			got[row.ID] = row.Native
+		}
+		for _, id := range []string{a.ID, b.ID} {
+			want, err := s.NativeRef(ctx, id)
+			require.NoError(t, err)
+			require.That(t, want.Present() && want == got[id], "page changed the native reference", id)
+		}
 	}
-	require.That(t, !got["missing-3"].Present(), "missing session reported present")
 }
 
 func TestGetSessionAndOptionalNativeRef(t *testing.T) {

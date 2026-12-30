@@ -250,7 +250,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 	r.Discovery = s.scanState()
 	switch {
 	case v.LogicalIDs != nil:
-		var rows []catalog.Logical
+		var rows []catalog.Session
 		rows, err = s.index.ListByIDs(ctx, v.LogicalIDs)
 		if err == nil {
 			r.Total = len(rows)
@@ -521,11 +521,7 @@ func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSumm
 	return pending
 }
 
-func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, indexed bool, r *proto.SessionsListResult) error {
-	refs, err := s.index.NativeRefs(ctx, rows)
-	if err != nil {
-		return err
-	}
+func (s *Server) listSummaries(ctx context.Context, rows []catalog.Session, indexed bool, r *proto.SessionsListResult) error {
 	r.Sessions = make([]proto.SessionSummary, len(rows))
 	if len(rows) == 0 {
 		return nil
@@ -533,10 +529,10 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, inde
 	identities := s.backendIdentities()
 	rowRefs := make([]catalog.NativeRef, len(rows))
 	for i, v := range rows {
-		ref := refs[v.ID]
+		ref := v.Native
 		source, avail := describeRef(ref, identities)
 		r.Sessions[i] = proto.SessionSummary{LogicalID: v.ID, Source: source, Availability: avail}
-		s.populateSummaryFields(&r.Sessions[i], v, ref)
+		s.populateSummaryFields(&r.Sessions[i], v.Logical, ref)
 		if v.DelegatedBy != "" {
 			op, err := s.index.LastDelegation(ctx, v.ID)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {

@@ -333,12 +333,21 @@ const delegationSession = restorable + ` AND (state='visible' OR EXISTS(
 
 const subagentWhere = `delegated_by=? AND ` + delegationSession
 
+const sessionFields = logicalFields + "," + nativeRefFields
+
+// Reuse the scan destinations for a query, returning a value copy per row.
+func sessionScanner(v *Session, extra ...any) func(row) (Session, error) {
+	dest := append(logicalDest(&v.Logical), nativeRefDest(&v.Native)...)
+	dest = append(dest, extra...)
+	return func(r row) (Session, error) {
+		err := r.Scan(dest...)
+		return *v, err
+	}
+}
+
 // Subagents includes pending and archived children, but not forks or permanently deleted sessions.
 func (s *Store) Subagents(ctx context.Context, parent string) ([]Session, error) {
-	return collect(ctx, s.rd, []Session{}, func(r row) (v Session, err error) {
-		err = r.Scan(append(logicalDest(&v.Logical), nativeRefDest(&v.Native)...)...)
-		return
-	}, `SELECT `+logicalFields+`,`+nativeRefFields+` FROM sessions WHERE `+subagentWhere+` ORDER BY activity DESC, logical_id`, parent)
+	return collect(ctx, s.rd, []Session{}, sessionScanner(new(Session)), `SELECT `+sessionFields+` FROM sessions WHERE `+subagentWhere+` ORDER BY activity DESC, logical_id`, parent)
 }
 
 // HasSubagents reports whether Subagents would return any rows.
@@ -358,12 +367,10 @@ const confirmedSubmit = `kind IN ` + submitKinds + ` AND dispatched_at IS NOT NU
 // unbound sessions return a zero Native (Native.Present() == false).
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	var out Session
-	dest := append(logicalDest(&out.Logical), nativeRefDest(&out.Native)...)
-	dest = append(dest, &out.LastUserAt)
-	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefFields+`,
+	scan := sessionScanner(&out, &out.LastUserAt)
+	return scan(s.rd.QueryRowContext(ctx, `SELECT `+sessionFields+`,
 		(SELECT coalesce(max(dispatched_at),0) FROM operations WHERE logical_id=sessions.logical_id AND `+confirmedSubmit+`)
-		FROM sessions WHERE logical_id=?`, id).Scan(dest...)
-	return out, err
+		FROM sessions WHERE logical_id=?`, id))
 }
 
 func (f ListFilter) where() (string, []any) {
@@ -391,9 +398,9 @@ func (f ListFilter) where() (string, []any) {
 	return where, args
 }
 
-func selectLogicalRows(ctx context.Context, q querier, capHint int, where string, args ...any) ([]Logical, error) {
-	out := make([]Logical, 0, max(0, capHint))
-	return collect(ctx, q, out, logical, `SELECT `+logicalFields+` FROM sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
+func selectSessionRows(ctx context.Context, q querier, capHint int, where string, args ...any) ([]Session, error) {
+	out := make([]Session, 0, max(0, capHint))
+	return collect(ctx, q, out, sessionScanner(new(Session)), `SELECT `+sessionFields+` FROM sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
 	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM sessions WHERE hidden=0 AND state='visible' AND delegated_by IS NULL ORDER BY cwd`)
