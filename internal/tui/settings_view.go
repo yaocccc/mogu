@@ -13,10 +13,6 @@ import (
 // Group tabs sit on top like the model picker's backend tabs, so the
 // content keeps the full width and the frame stays put between groups.
 func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
-	return m.settingsFrame(p, nil, w, avail)
-}
-
-func (m *Model) settingsFrame(p, input *popup, w, avail int) ([]string, popupGeom) {
 	bw := min(100, w-2)
 	remote, _ := p.stash.(*daemonSettingsPage)
 	var title string
@@ -40,49 +36,30 @@ func (m *Model) settingsFrame(p, input *popup, w, avail int) ([]string, popupGeo
 	wide := w >= 60 && avail >= 12
 	delegates := remote != nil && remote.read == proto.MethodDelegatesList
 	var catalog *popup
-	if delegates {
+	if wide && remote != nil {
 		list := cmp.Or(remote.list, p)
 		entry := list.options[list.selected]
-		loaded := !entry.disabled && entry.value != "refresh"
-		if loaded || remote.delegate != nil {
-			height = min(14, avail-6)
-		}
-		if wide && loaded {
+		// Loading, empty and error rows have no detail to preview.
+		switch entry.data.(type) {
+		case proto.PluginInfo, proto.BackendToolSettings, proto.DelegateProfile:
 			catalog = list
-		}
-	} else if wide && remote != nil {
-		list := cmp.Or(remote.list, p)
-		switch {
-		case remote.isPlugins() && p.options[0].value != "refresh":
-			catalog = list
-		case remote.backend != nil:
-			if inst, ok := list.options[list.selected].data.(proto.BackendToolSettings); ok {
+		case nil:
+			if delegates && entry.value == "add" {
 				catalog = list
-				if inst.Hook != nil || inst.Pending != nil {
-					height = min(14, avail-6)
-				}
 			}
 		}
 	}
 	t := m.opts.Theme
 	body := func(s string) string { return "  " + fit(s, inner) + "  " }
 	help := m.settingsHelp(p, inner)
-	if input != nil {
-		help = input.help
-		if ansi.StringWidth(help) > inner && input.kind == kindEditor {
-			help = "Ctrl+S · " + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
-		}
-	}
 	var g popupGeom
 	var middle, right []string
 	rule := body(paint(strings.Repeat("─", inner), t.Border))
-	listW := max(15, (inner-3)*2/5)
-	if delegates { // Only names on the left; give descriptions more room.
-		listW = max(15, (inner-3)/4)
-	}
+	// One third for navigation in every group; a focused editor uses the same split.
+	listW := (inner - 3) / 3
+	width := inner - listW - 3
 	tabs := scrollingTabs(m.settingGroups(), p.settings.group, inner, -1)
 	if catalog != nil {
-		width := inner - listW - 3
 		// Both columns share the catalog's viewport while focus moves between
 		// them. Daemon switches also accept direct clicks from the catalog.
 		room := height
@@ -129,15 +106,39 @@ func (m *Model) settingsFrame(p, input *popup, w, avail int) ([]string, popupGeo
 		if remote.isPlugins() {
 			right = m.pluginSettingRows(editor, entry, &detail, width, height)
 		} else if delegates {
-			right = m.delegateForm(editor, input, &detail, width, height)
+			right = m.delegateForm(editor, &detail, width, height)
 		} else {
 			right = m.settingEditor(editor, &detail, width, height)
 		}
 		if detail.active {
+			detail.catalogRows = make([]*option, len(middle))
+			for row := range middle {
+				i := g.first + row
+				if g.optionLines != nil {
+					i = g.optionLines[row]
+				}
+				if i >= 0 {
+					detail.catalogRows[row] = &catalog.options[i]
+				}
+			}
 			g = detail
 		} else {
 			g.pluginRows, g.previewLeft = detail.pluginRows, detail.optionLeft
 			g.previewEntry = &catalog.options[catalog.selected]
+		}
+	} else if wide && (remote == nil || remote.read == proto.MethodUsageSettings && p.options[p.selected].data != nil) {
+		g = p.settingsWindow(bw, 3, height)
+		g.optionLeft, g.optionRight = 3, 3+listW
+		middle = m.settingRows(p, g, listW, remote != nil)
+		o := p.options[p.selected]
+		switch p.stash.(type) {
+		case *themePage:
+			right = m.themeSample()
+		case *daemonSettingsPage:
+			g.pluginRows = p.options[g.first : g.first+g.rows]
+			right = m.settingSwitchDetails(nil, m.usageScope(o, width), o.hint, width, height)
+		default:
+			right = m.settingDetails(o, width, height)
 		}
 	} else {
 		room := height
@@ -147,7 +148,7 @@ func (m *Model) settingsFrame(p, input *popup, w, avail int) ([]string, popupGeo
 		g = p.settingsWindow(bw, 3, room)
 		g.optionLeft = 3
 		if delegates && remote.delegate != nil {
-			right = m.delegateForm(p, input, &g, inner, height)
+			right = m.delegateForm(p, &g, inner, height)
 		} else {
 			right = m.settingEditor(p, &g, inner, height)
 		}
@@ -157,7 +158,7 @@ func (m *Model) settingsFrame(p, input *popup, w, avail int) ([]string, popupGeo
 	rows := []string{"", body(m.filterRow(tabs, p.settings.group, -1)), rule}
 	for i := range height {
 		row := render.At(right, i)
-		if catalog != nil {
+		if middle != nil {
 			row = fit(render.At(middle, i), listW) + paint(" │ ", t.Border) + row
 		}
 		rows = append(rows, body(row))
@@ -194,11 +195,10 @@ func (m *Model) settingRows(p *popup, g popupGeom, width int, inline bool) []str
 	return rows
 }
 
-// A preview, when present, is outside the editor's mouse target.
+// settingEditor renders the focused pane, also used alone on compact screens.
 func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []string {
 	t := m.opts.Theme
-	listW := width
-	var preview []string
+	g.optionRight = g.optionLeft + width
 	switch page := p.stash.(type) {
 	case *daemonSettingsPage:
 		if page.isPlugins() {
@@ -208,7 +208,6 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []strin
 			}
 			return m.pluginSettingRows(p, entry, g, width, height)
 		}
-		g.optionRight = g.optionLeft + width
 		g.pluginRows = p.options[g.first : g.first+g.rows]
 		rows := m.settingRows(p, *g, width, true)
 		if page.read == proto.MethodDelegatesList {
@@ -231,30 +230,11 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, width, height int) []strin
 		}
 		return m.settingSwitchDetails(rows, m.usageScope(o, width), o.hint, width, height)
 	case nil:
-		if width >= 46 && p.settings.group == "appearance" {
-			listW = 22
-			preview = m.settingDetails(p.options[p.selected], width-listW-3, height)
-			break
-		}
-		g.optionRight = g.optionLeft + width
 		rows := m.settingRows(p, *g, width, true)
-		rows = paintWrapped(append(rows, ""), p.options[p.selected].hint, width, t.Muted)
-		return rows
-	case *themePage:
-		if width >= 39 {
-			listW = max(20, width/2)
-			preview = m.themeSample()
-		}
+		return paintWrapped(append(rows, ""), p.options[p.selected].hint, width, t.Muted)
+	default:
+		return m.settingRows(p, *g, width, false)
 	}
-	g.optionRight = g.optionLeft + listW
-	rows := m.settingRows(p, *g, listW, false)
-	if preview != nil {
-		rows = append(rows, make([]string, height-len(rows))...)
-		for i, row := range rows {
-			rows[i] = fit(row, listW) + paint(" │ ", t.Border) + render.At(preview, i)
-		}
-	}
-	return rows
 }
 
 func (m *Model) nextProcessHint(width int) string {
@@ -274,6 +254,7 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 	const tabPrefix = tabKey + " · "
 	value := p.options[p.selected].value
 	cancel := m.keyLabel("tui.select.cancel")
+	moveKeys := m.selectionMoveKeys()
 	help := p.help
 	switch page := p.stash.(type) {
 	case *daemonSettingsPage:
@@ -284,6 +265,16 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 		help = m.tr("r refresh", "r 刷新")
 		if page.busy {
 			help = m.tr("Syncing…", "同步中…")
+		} else if p.delegateInput() != nil {
+			moveKeys = "↑↓"
+			cancel = m.fieldActionKey("escape", "tui.select.cancel")
+			help = m.fieldActionKey("enter", "tui.select.confirm", "tui.input.submit") + m.tr(" next", " 下一项")
+			if value == "description" {
+				help = m.tr("Enter newline · Ctrl+S next", "Enter 换行 · Ctrl+S 下一项")
+				if ansi.StringWidth(tabPrefix+help+" · "+cancel+m.tr(" back", " 返回")) > width {
+					return tabPrefix + "Enter ↵ · Ctrl+S ↓"
+				}
+			}
 		} else if o := p.options[p.selected]; !o.disabled && value != "refresh" {
 			_, local := o.data.(proto.PluginWidget)
 			_, instance := o.data.(proto.BackendToolSettings)
@@ -315,23 +306,13 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 			return tabKey
 		}
 	}
-	if p.settings.group == "delegates" {
-		if group := m.tr("tab group · ", "tab 分组 · "); ansi.StringWidth(group+help) <= width {
-			return group + help
-		}
-		return tabPrefix + help
-	}
-	groups := m.tr("←→/tab group · ", "←→/tab 分组 · ")
-	if settingDetail(p) {
-		groups = m.tr("← back · →/tab group · ", "← 返回 · →/tab 分组 · ")
-	}
-	for _, group := range []string{groups, m.tr("tab group · ", "tab 分组 · "), tabPrefix} {
+	for _, group := range []string{m.tr("tab group · ", "tab 分组 · "), tabPrefix} {
 		if ansi.StringWidth(group+help) <= width {
 			help = group + help
 			break
 		}
 	}
-	move := m.selectionMoveKeys() + m.tr(" select · ", " 选择 · ")
+	move := moveKeys + m.tr(" select · ", " 选择 · ")
 	if ansi.StringWidth(move+help) <= width {
 		return move + help
 	}

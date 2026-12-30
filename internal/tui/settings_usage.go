@@ -96,7 +96,7 @@ func (m *Model) openDaemonSettings(p *popup, d *daemonSettingsPage) tea.Cmd {
 		return m.daemonSettingsCall(p, d, d.read, nil)
 	}
 	p.extra = func(m *Model, p *popup, ch string) (tea.Cmd, bool) {
-		if ch == "r" {
+		if ch == "r" && p.delegateInput() == nil || ch == "f5" && d.read == proto.MethodDelegatesList {
 			return m.daemonSettingsCall(p, d, d.read, nil), true
 		}
 		return nil, false
@@ -120,6 +120,11 @@ func (m *Model) daemonSettingsCall(p *popup, d *daemonSettingsPage, method strin
 	}
 	if !d.isPlugins() && method != d.read && (d.target == "" || d.target != m.settingsHost()) {
 		return nil // never write before this page has shown the current daemon
+	}
+	if d.delegate != nil {
+		// A background read may finish while the user is typing, but a
+		// successful write replaces the draft with the refreshed catalog.
+		d.delegate.saving = method == proto.MethodDelegatesUpdate
 	}
 	m.popupVersion++
 	p.version, d.busy = m.popupVersion, true
@@ -161,6 +166,7 @@ func (m *Model) daemonSettingsReply(r request, msg client.Message) (tea.Cmd, err
 	if d.read == proto.MethodDelegatesList && (!d.invalidated || r.method != d.read) {
 		m.showDelegateList(p, d, msg, r.method != d.read)
 		if d.delegate != nil {
+			d.delegate.saving = false
 			m.delegateFields(p, d)
 		}
 		if !d.invalidated {
@@ -235,7 +241,7 @@ func (m *Model) showUsageSettings(p *popup, v proto.UsageSettings) {
 	state := func(on bool) string { return render.Variant(on, m.tr("On", "开"), m.tr("Off", "关")) }
 	hint := m.tr("When enabled, new quota sources are discovered automatically.", "开启后自动发现新的额度来源。")
 	if !v.Available {
-		hint = m.tr("Quota tracking is unavailable on this daemon (e.g. --no-plan-usage).", "当前 daemon 的额度跟踪不可用（例如使用了 --no-plan-usage）。")
+		hint = m.tr("Quota tracking is unavailable on this daemon.\nCheck for --no-plan-usage.", "当前 daemon 的额度跟踪不可用。\n请检查 --no-plan-usage 参数。")
 	} else if v.Enabled && len(v.Sources) == 0 {
 		hint = m.tr("No sources yet. New sources appear automatically.", "暂无额度来源，发现新来源后会自动显示。")
 	}

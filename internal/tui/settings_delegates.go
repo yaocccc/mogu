@@ -10,6 +10,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/input"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 var delegateName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -24,6 +26,12 @@ type delegateDraft struct {
 	cwd    string
 	host   string
 	status string
+
+	// Each field keeps its own caret, viewport and undo history across
+	// focus changes and asynchronous catalog/model refreshes.
+	name, description input.Editor
+	invalid           string
+	saving            bool
 }
 
 func delegateModel(r proto.ModelRoute) string {
@@ -103,9 +111,9 @@ func (m *Model) showDelegateList(p *popup, d *daemonSettingsPage, msg client.Mes
 	v, err := decode[proto.DelegateList](msg.Result)
 	list := cmp.Or(d.list, p)
 	if msg.Error != nil || err != nil || v.Profiles == nil {
-		status := m.tr("Load failed · r retry", "获取失败 · r 重试")
+		status := m.tr("Load failed · F5 retry", "获取失败 · F5 重试")
 		if updated {
-			status = m.tr("Change unconfirmed · r refresh", "更改未确认 · r 刷新")
+			status = m.tr("Change unconfirmed · F5 refresh", "更改未确认 · F5 刷新")
 		}
 		list.options, list.selected = []option{{value: "refresh", label: status}}, 0
 	} else {
@@ -181,6 +189,91 @@ func (m *Model) delegateFields(p *popup, d *daemonSettingsPage) {
 	}
 }
 
+func (p *popup) delegateInput() *input.Editor {
+	d, ok := p.stash.(*daemonSettingsPage)
+	if !ok || d.delegate == nil {
+		return nil
+	}
+	switch p.options[p.selected].value {
+	case "name":
+		return &d.delegate.name
+	case "description":
+		return &d.delegate.description
+	}
+	return nil
+}
+
+// Keep the draft current on every change. Navigation, including a click
+// directly on Save, never needs to submit or close a separate field popup.
+func (m *Model) editDelegate(p *popup, field *input.Editor, action string, msg tea.Msg) tea.Cmd {
+	e := p.stash.(*daemonSettingsPage).delegate
+	// A narrow frame can hide the daemon label. That blocks remote writes,
+	// not local typing in an existing draft for the same host.
+	if e.saving || e.host != m.settingsHost() {
+		return nil
+	}
+	if g := m.lay.popup; g.active && (g.w < 30 || g.h < 9) {
+		return nil
+	}
+	if paste, ok := msg.(tea.PasteMsg); ok && field == &e.name && strings.ContainsRune(paste.Content, '\n') {
+		return m.warn(m.tr("Name must be one line", "名称只能有一行"))
+	}
+	before := field.Value()
+	cmd := field.Update(action, msg)
+	if value := field.Value(); value != before {
+		if field == &e.name {
+			e.after.Name = value
+		} else {
+			e.after.Description = value
+		}
+		p.options[p.selected].detail = value
+		e.invalid = ""
+	}
+	return cmd
+}
+
+func (m *Model) delegateInputKey(p *popup, field *input.Editor, k tea.KeyPressMsg, ch string) tea.Cmd {
+	if fieldTextChord(ch) {
+		return m.editDelegate(p, field, "", k)
+	}
+	e := p.stash.(*daemonSettingsPage).delegate
+	multi := field == &e.description
+	match := m.opts.Keys.Matcher(ch)
+	step := selectionStep(match)
+	if step == 0 && (ch == "up" || ch == "down") {
+		step = render.Variant(ch == "up", -1, 1)
+	}
+	action := m.opts.Keys.EditorAction(ch, multi)
+	switch {
+	case ch == "escape" || match("tui.select.cancel"):
+		return m.backSettings(p, nil)
+	case multi && ch != "ctrl+s" && (ch == "enter" || match("tui.input.submit") || match("tui.input.newLine")):
+		action = "tui.input.newLine"
+	case ch == "enter" || ch == "ctrl+s" || match("tui.input.submit") || match("tui.select.confirm"):
+		if !multi && !delegateName.MatchString(e.after.Name) || multi && strings.TrimSpace(e.after.Description) == "" {
+			e.invalid = p.options[p.selected].value
+			return nil
+		}
+		p.moveTo(m, p.selected+1)
+		return nil
+	case step != 0:
+		// Move through wrapped lines before leaving the description.
+		a := &field.Area
+		line := a.LineInfo()
+		first := a.Line() == 0 && line.RowOffset == 0
+		last := a.Line() == a.LineCount()-1 && line.RowOffset == line.Height-1
+		if !multi || step < 0 && first || step > 0 && last {
+			p.moveTo(m, (p.selected+step+len(p.options))%len(p.options))
+			return nil
+		}
+		action = render.Variant(step < 0, "tui.editor.cursorUp", "tui.editor.cursorDown")
+	case pageDelta(match, 1) != 0:
+		p.moveTo(m, p.selected+pageDelta(match, m.lay.popup.rows-1))
+		return nil
+	}
+	return m.editDelegate(p, field, action, k)
+}
+
 func (m *Model) chooseDelegate(p *popup, d *daemonSettingsPage, o option) tea.Cmd {
 	if d.target == "" || d.target != m.settingsHost() {
 		return nil
@@ -194,6 +287,13 @@ func (m *Model) chooseDelegate(p *popup, d *daemonSettingsPage, o option) tea.Cm
 		if v, ok := o.data.(proto.DelegateProfile); ok {
 			e.before, e.after = &v, v
 		}
+		e.name, e.description = m.newFieldEditor(), m.newFieldEditor()
+		e.name.Area.Focus()
+		e.description.Area.Focus()
+		e.name.Area.Placeholder = m.tr("Start with a letter or digit", "以英文字母或数字开头")
+		e.description.Area.Placeholder = m.tr("When should this subagent be used?", "何时使用此子会话？")
+		e.name.SetValue(render.Clean(e.after.Name))
+		e.description.SetValue(render.Clean(e.after.Description))
 		d.delegate = e
 		d.list = &popup{title: p.title, options: p.options, selected: p.selected, top: p.top}
 		p.selected, p.top = 0, 0
@@ -204,37 +304,6 @@ func (m *Model) chooseDelegate(p *popup, d *daemonSettingsPage, o option) tea.Cm
 	}
 	v := &e.after
 	switch o.value {
-	case "name", "description":
-		field, hint := &v.Name, m.tr("Start with a letter or digit", "以英文字母或数字开头")
-		if o.value == "description" {
-			field, hint = &v.Description, m.tr("When should this subagent be used?", "何时使用此子会话？")
-		}
-		input := m.prompt("", o.label, hint, *field, nil)
-		input.stash = p // the child owns input; draw it in the settings frame
-		cancel := m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
-		input.help = m.popupConfirmKey() + m.tr(" apply · ", " 确认 · ") + cancel
-		if o.value == "description" {
-			input.kind = kindEditor
-			input.help = m.tr("Enter newline · Ctrl+S apply · ", "Enter 换行 · Ctrl+S 确认 · ") + cancel
-		}
-		input.submit = func(m *Model, value string) tea.Cmd {
-			if o.value == "name" {
-				value = input.edit.Value()
-			} else {
-				value = strings.TrimSpace(value)
-			}
-			if value == "" || o.value == "name" && !delegateName.MatchString(value) {
-				input.message = m.tr("Description required", "请填写描述")
-				if o.value == "name" {
-					input.message = m.tr("Use 1–128 ASCII letters or digits. After the first character, . _ - are also allowed.", "请输入 1–128 个英文字母或数字，非首字符也可用 . _ -。")
-				}
-				m.push(input)
-				return nil
-			}
-			*field = value
-			m.delegateFields(p, d)
-			return nil
-		}
 	case "model", "thinking":
 		if o.value == "model" && len(e.routes) == 0 {
 			return m.loadDelegateModels(p, d)
@@ -262,7 +331,9 @@ func (m *Model) chooseDelegate(p *popup, d *daemonSettingsPage, o option) tea.Cm
 			p.selectValue("thinking")
 			return m.warn(m.tr("Choose a supported thinking level", "请选择支持的思考档位"))
 		}
-		return m.daemonSettingsCall(p, d, proto.MethodDelegatesUpdate, proto.DelegatesUpdateParams{Before: e.before, After: v, Cwd: e.cwd})
+		after := *v
+		after.Description = strings.TrimSpace(after.Description)
+		return m.daemonSettingsCall(p, d, proto.MethodDelegatesUpdate, proto.DelegatesUpdateParams{Before: e.before, After: &after, Cwd: e.cwd})
 	case "delete":
 		version := p.version
 		m.confirmRemoval("delegate-delete", m.tr("Delete subagent profile?", "删除子会话配置？"), line(e.before.Name)+" · "+e.host, func(m *Model) tea.Cmd {

@@ -31,7 +31,7 @@ func (m *Model) delegateCatalog(p *popup, g *popupGeom, width int, spaced, curre
 
 // Preview, draft and input share the same field grid. Allocate content before
 // spacing so short windows can lose gaps without hiding the selected field.
-func (m *Model) delegateForm(p, input *popup, g *popupGeom, width, height int) []string {
+func (m *Model) delegateForm(p *popup, g *popupGeom, width, height int) []string {
 	t := m.opts.Theme
 	narrow := g.optionLeft == 3 // no catalog
 	labelW := 0
@@ -46,13 +46,15 @@ func (m *Model) delegateForm(p, input *popup, g *popupGeom, width, height int) [
 	g.optionRight = g.optionLeft + width
 	hint, color := p.options[p.selected].hint, t.Muted
 	end := g.first + g.rows
-	if input != nil {
-		end = min(end, 4)
-		if input.message != "" {
-			hint, color = input.message, t.Error
-		}
-	} else if g.active {
+	field := p.delegateInput()
+	if g.active {
 		g.pluginRows = p.options[g.first:end] // stale-click check against this frame
+		if field != nil && p.stash.(*daemonSettingsPage).delegate.invalid == p.options[p.selected].value {
+			hint, color = m.tr("Description required", "请填写描述"), t.Error
+			if p.options[p.selected].value == "name" {
+				hint = m.tr("Use 1–128 ASCII letters or digits. After the first character, . _ - are also allowed.", "请输入 1–128 个英文字母或数字，非首字符也可用 . _ -。")
+			}
+		}
 	}
 	firstAction := min(end, max(g.first, 4))
 	spare := height - 1 - (firstAction - g.first) // last row is the scope note
@@ -78,7 +80,7 @@ func (m *Model) delegateForm(p, input *popup, g *popupGeom, width, height int) [
 	var model []string
 	if g.first <= 2 && end > 2 {
 		s := p.options[2].detail
-		model = strings.Split(ansi.Hardwrap(s, valueW, true), "\n")
+		model = wrapText(s, valueW)
 		n := 1 + reserve(len(model)-1)
 		if n < len(model) { // Keep the distinguishing suffix visible.
 			w, tail := ansi.StringWidth(s), valueW/2
@@ -107,7 +109,7 @@ func (m *Model) delegateForm(p, input *popup, g *popupGeom, width, height int) [
 		}
 		o := p.options[i]
 		focused := g.active && i == p.selected
-		typing := focused && input != nil
+		typing := focused && field != nil
 		gutter, label := formIndent, paint(o.label, t.Muted)
 		if focused {
 			label = bold(o.label, t.Accent)
@@ -132,9 +134,9 @@ func (m *Model) delegateForm(p, input *popup, g *popupGeom, width, height int) [
 		if typing {
 			g.editable, g.editX, g.editY = true, g.optionLeft+x, g.optionY+len(rows)
 			g.editW, g.editRows = w, n
-			input.edit.Area.SetStyles(m.editorStyles())
-			input.edit.Resize(w, n)
-			lines = fitRows(strings.Split(input.edit.View(), "\n"), w, n)
+			field.Area.SetStyles(m.editorStyles())
+			field.Resize(w, n)
+			lines = fitRows(strings.Split(field.View(), "\n"), w, n)
 		}
 		for j := range n {
 			value := render.At(lines, j)
@@ -187,9 +189,6 @@ func (m *Model) delegateForm(p, input *popup, g *popupGeom, width, height int) [
 			row += "   "
 		}
 		add(firstAction, row)
-	}
-	if input != nil {
-		g.rows, g.optionLines = 0, nil
 	}
 	return m.delegateNotes(rows, hint, color, width, height)
 }

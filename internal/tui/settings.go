@@ -44,27 +44,77 @@ func (m *Model) cycleSettings(p *popup, step int) tea.Cmd {
 }
 
 func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
-	if d, ok := p.stash.(*daemonSettingsPage); ok && d.delegate != nil {
-		if d.busy {
-			return m.notice(m.tr("Syncing…", "同步中…"))
-		}
-		e := d.delegate
-		var original proto.DelegateProfile
-		if e.before != nil {
-			original = *e.before
-		}
-		if e.after != original {
-			confirm := m.confirm("", m.tr("Discard profile changes?", "放弃配置修改？"), e.host, func(m *Model) tea.Cmd {
-				if m.top() != p || p.stash != d || d.delegate != e {
-					return nil
-				}
-				return m.showSettingsGroup(p, group)
-			})
-			confirm.selected, confirm.options[0].label = 1, m.tr("Discard", "放弃")
+	return m.leaveSettings(p, func() tea.Cmd { return m.showSettingsGroup(p, group) })
+}
+
+// Returning to the catalog and switching groups share the same discard guard.
+func (m *Model) leaveSettings(p *popup, next func() tea.Cmd) tea.Cmd {
+	d, ok := p.stash.(*daemonSettingsPage)
+	if !ok || d.delegate == nil {
+		return next()
+	}
+	if d.busy {
+		return m.notice(m.tr("Syncing…", "同步中…"))
+	}
+	e, version := d.delegate, p.version
+	if m.top() != p {
+		return nil
+	}
+	var original proto.DelegateProfile
+	if e.before != nil {
+		original = *e.before
+	}
+	leave := func(m *Model) tea.Cmd {
+		// A refresh during confirmation can replace the target catalog row.
+		if m.top() != p || p.stash != d || d.delegate != e || d.busy || p.version != version {
 			return nil
 		}
+		return next()
 	}
-	return m.showSettingsGroup(p, group)
+	if e.after == original {
+		return leave(m)
+	}
+	confirm := m.confirm("", m.tr("Discard profile changes?", "放弃配置修改？"), e.host, leave)
+	confirm.selected, confirm.options[0].label = 1, m.tr("Discard", "放弃")
+	return nil
+}
+
+// Back restores the catalog, including its scroll position, through the same
+// cancel hook as Esc. Clicking a different entry then opens it, never a switch.
+func (m *Model) backSettings(p *popup, entry *option) tea.Cmd {
+	if !settingDetail(p) {
+		return nil
+	}
+	if entry == nil {
+		return m.leaveSettings(p, func() tea.Cmd { return m.closePopup(p) })
+	}
+	d, ok := p.stash.(*daemonSettingsPage)
+	if !ok || d.list == nil || entry.disabled || d.busy {
+		return nil
+	}
+	for i := range d.list.options {
+		if &d.list.options[i] != entry {
+			continue
+		}
+		current := i == d.list.selected
+		if e := d.delegate; e != nil && e.before != nil {
+			current = entry.data == *e.before
+		}
+		return m.leaveSettings(p, func() tea.Cmd {
+			cmd := m.closePopup(p)
+			if current {
+				return cmd
+			}
+			p.moveTo(m, i)
+			if d.read == proto.MethodDelegatesList {
+				// The last frame may be the small discard dialog, not the
+				// settings frame. Opening a profile never writes a setting.
+				return m.chooseDelegate(p, d, *entry)
+			}
+			return m.chooseOption(p, *entry)
+		})
+	}
+	return nil // stale frame
 }
 
 // Every group builds its own options and handlers in the same popup. Never
@@ -99,7 +149,7 @@ func (m *Model) showSettingsGroup(p *popup, group string) tea.Cmd {
 				builds += " · " + rev
 			}
 		}
-		p.options = []option{{value: "daemon", label: m.tr("Manage daemons…", "管理 daemon…"), detail: state,
+		p.options = []option{{value: "daemon", label: m.tr("Manage daemons", "管理 daemon…"), detail: state,
 			hint: strings.TrimSpace(host + "\n" + builds + "\n" + m.tr("Switch or add a daemon", "切换或添加 daemon"))}}
 		p.choose = func(m *Model, _ option) tea.Cmd { m.openDaemonMenu(); return nil }
 	default:
@@ -117,15 +167,15 @@ func (m *Model) refreshSettings(p *popup, selected string) {
 		{value: "theme", label: m.tr("Theme", "主题"), detail: m.opts.ThemeName, hint: m.tr("Browse color palettes", "浏览配色方案")},
 		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.opts.Theme.Language), hint: m.tr("Switch the interface language", "切换界面显示语言")},
 		{value: "messages", label: m.tr("Message style", "消息列表样式"), detail: m.messageStyleName(), hint: m.tr("Cycle conversation layouts", "切换对话消息的排版")},
-		{value: "links", label: m.tr("File and link clicks", "点击文件和链接"), detail: m.linkClickName(m.opts.LinkClick), hint: m.tr("Choose what a click does", "选择单击时打开还是复制")},
+		{value: "links", label: m.tr("Click behavior", "点击文件和链接"), detail: m.linkClickName(m.opts.LinkClick), hint: m.tr("Choose how to handle files and links", "选择单击时打开还是复制")},
 	}
 	p.selected = 0
 	p.selectValue(selected)
 	p.help = m.keyLabel("tui.select.confirm") + m.tr(" open/switch · ", " 打开/切换 · ") + m.keyLabel("tui.select.cancel") + m.tr(" close", " 关闭")
 }
 
-// settingDetailRows fits the theme sample below the value and its hint.
-const settingDetailRows = 10
+// Keep the frame stationary across groups, including the taller profile form.
+const settingDetailRows = 14
 
 func (m *Model) settingDetails(o option, width, height int) []string {
 	t := m.opts.Theme
@@ -211,15 +261,6 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 	m.push(p) // choosing popped the list; stay on the same row
 	m.refreshSettings(p, value)
 	return nil
-}
-
-// settingsArrow switches groups like Tab and Shift+Tab. On a detail page
-// (themes, plugin or backend tools), left first goes back like Esc instead.
-func (m *Model) settingsArrow(p *popup, right bool) tea.Cmd {
-	if !right && settingDetail(p) {
-		return m.closePopup(p)
-	}
-	return m.cycleSettings(p, render.Variant(right, 1, -1))
 }
 
 // settingDetail reports a page that Esc returns from rather than closes.

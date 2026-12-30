@@ -355,7 +355,12 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	if m.anchoredPopup() {
 		return rows, nil // drawn over the whole screen by overlayAnchoredPopup
 	}
-	if p.panel != nil && avail < 8 {
+	// On short screens cover the composer rather than dropping the tabs
+	// and the daemon identity from the settings frame.
+	if avail < 9 && m.findPopup("setting") != nil {
+		avail = h
+		clear(rows) // no clipped composer borders behind the full-height frame
+	} else if p.panel != nil && avail < 8 {
 		avail = h
 	}
 	// The session menu opens just below the title.
@@ -394,7 +399,11 @@ func (g popupGeom) cursor(p *popup, height int) *tea.Cursor {
 	if !g.editable {
 		return nil
 	}
-	c := p.edit.Area.Cursor()
+	field := p.delegateInput()
+	if field == nil {
+		field = &p.edit
+	}
+	c := field.Area.Cursor()
 	if c == nil || c.Y < 0 || c.Y >= g.editRows || c.X >= g.editW {
 		return nil
 	}
