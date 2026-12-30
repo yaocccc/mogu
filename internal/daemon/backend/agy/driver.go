@@ -33,9 +33,10 @@ type Driver struct {
 	store  *store.Store
 	titles driver.TitleCache
 
-	closeCtx    context.Context
-	closeCancel context.CancelFunc
-	bgWG        sync.WaitGroup
+	closeTimeout time.Duration // zero uses the transport's default
+	closeCtx     context.Context
+	closeCancel  context.CancelFunc
+	bgWG         sync.WaitGroup
 
 	modelsMu       sync.Mutex
 	modelsClosed   bool
@@ -246,117 +247,112 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 		}
 	}
 
-	releaseResume := func() {
-		if resumeID != "" {
-			d.releaseWriter(resumeID)
-			resumeID = ""
-		}
-	}
-
 	geminiDir, appDataDir := d.acpStorageArgs()
 	var disabled string
 	if len(req.DisabledTools) > 0 && d.ToolHookEnabled() {
 		disabled = strings.Join(req.DisabledTools, ",")
 	}
 	c, err := startClient(ctx, clientConfig{
-		Bin:        d.bin,
-		Dir:        req.CWD,
-		ExtraArgs:  d.args,
-		GeminiDir:  geminiDir,
-		AppDataDir: appDataDir,
-		Env:        setEnvVar(d.commandEnv(), disabledToolsEnv, disabled),
+		Bin:          d.bin,
+		Dir:          req.CWD,
+		CloseTimeout: d.closeTimeout,
+		ExtraArgs:    d.args,
+		GeminiDir:    geminiDir,
+		AppDataDir:   appDataDir,
+		Env:          setEnvVar(d.commandEnv(), disabledToolsEnv, disabled),
 	})
 	if err != nil {
-		releaseResume()
+		if resumeID != "" {
+			d.releaseWriter(resumeID)
+		}
 		if creating {
 			return nil, errors.Join(driver.ErrCreateNotWritten, err)
 		}
 		return nil, err
 	}
 
-	closeClient := func() {
-		if closeErr := c.Close(); closeErr != nil && resumeID != "" {
-			d.fenceWriter(resumeID)
-			resumeID = ""
-			return
+	// One owner from process startup through identity verification and
+	// initial settings. A failed Open may still owe physical cleanup.
+	b := newBinding(d, c, driver.Source{Epoch: req.Epoch}, resumeID)
+	if err := b.initializeSession(ctx, req); err != nil {
+		b.createNotWritten = errors.Is(err, driver.ErrCreateNotWritten)
+		if cleanup := b.Close(); cleanup != nil {
+			return b, errors.Join(err, cleanup)
 		}
-		releaseResume()
+		return nil, err
 	}
+	b.start(initialName)
+	return b, nil
+}
 
+// sessionID is the slot we own; src.Key is set only after the native
+// response has been validated. A failed negotiation must not send close
+// for an unverified session or release someone else's slot.
+func (b *binding) initializeSession(ctx context.Context, req driver.OpenRequest) error {
+	creating := req.Resume == nil
+	if err := b.c.initialize(ctx); err != nil {
+		if creating {
+			return errors.Join(driver.ErrCreateNotWritten, err)
+		}
+		return err
+	}
 	var rawRes json.RawMessage
 	var sessionSeq uint64
-	var sessionID string
 	if creating {
-		st, seq, callErr := callWithOptionalAPIKeyAuth(ctx, c, "session/new", map[string]any{
+		st, seq, callErr := callWithOptionalAPIKeyAuth(ctx, b.c, "session/new", map[string]any{
 			"cwd":        req.CWD,
 			"mcpServers": []any{},
 		}, &rawRes)
 		sessionSeq = seq
 		if callErr != nil {
-			closeClient()
 			if st == writeNone || isPreExecRemoteError(callErr) {
-				return nil, errors.Join(driver.ErrCreateNotWritten, mapOpenError(callErr))
+				return errors.Join(driver.ErrCreateNotWritten, mapOpenError(callErr))
 			}
-			return nil, mapOpenError(callErr)
+			return mapOpenError(callErr)
 		}
 		var created struct {
 			SessionID string `json:"sessionId"`
 		}
 		if json.Unmarshal(rawRes, &created) != nil || !store.ValidID(created.SessionID) {
-			closeClient()
-			return nil, fmt.Errorf("%w: invalid sessionId in session/new response", errProtocol)
+			return fmt.Errorf("%w: invalid sessionId in session/new response", errProtocol)
 		}
-		sessionID = created.SessionID
-		if err := d.acquireWriter(sessionID); err != nil {
-			closeClient()
-			return nil, err
+		if err := b.d.acquireWriter(created.SessionID); err != nil {
+			return err
 		}
-		resumeID = sessionID // track slot for cleanup if initial settings fail
+		b.sessionID = created.SessionID
 	} else {
-		if !c.caps.resume {
-			closeClient()
-			return nil, fmt.Errorf("%w: agy acp does not advertise session/resume", driver.ErrUnavailable)
+		if !b.c.caps.resume {
+			return fmt.Errorf("%w: agy acp does not advertise session/resume", driver.ErrUnavailable)
 		}
-		_, seq, callErr := callWithOptionalAPIKeyAuth(ctx, c, "session/resume", map[string]any{
-			"sessionId":  resumeID,
+		_, seq, callErr := callWithOptionalAPIKeyAuth(ctx, b.c, "session/resume", map[string]any{
+			"sessionId":  b.sessionID,
 			"cwd":        req.CWD,
 			"mcpServers": []any{},
 		}, &rawRes)
 		sessionSeq = seq
 		if callErr != nil {
-			closeClient()
-			return nil, mapOpenError(callErr)
+			return mapOpenError(callErr)
 		}
 		var resumed struct {
 			SessionID string `json:"sessionId"`
 		}
-		if json.Unmarshal(rawRes, &resumed) == nil && resumed.SessionID != "" && resumed.SessionID != resumeID {
-			closeClient()
-			return nil, fmt.Errorf("%w: session/resume returned mismatched sessionId", driver.ErrHistory)
+		if json.Unmarshal(rawRes, &resumed) == nil && resumed.SessionID != "" && resumed.SessionID != b.sessionID {
+			return fmt.Errorf("%w: session/resume returned mismatched sessionId", driver.ErrHistory)
 		}
-		sessionID = resumeID
 	}
 
-	key, err := d.store.Scope().Key(sessionID)
+	key, err := b.d.store.Scope().Key(b.sessionID)
 	if err != nil {
-		closeClient()
-		return nil, err
+		return err
 	}
-
-	b := newBinding(d, c, driver.Source{Key: key, Epoch: req.Epoch}, sessionID, rawRes, sessionSeq)
-
-	// Apply explicit initial settings on creation before publishing the binding.
-	// Never wrap ErrCreateNotWritten here because session/new already succeeded,
-	// and suppress pre-IdentityReady StateUpdated emission.
+	b.src.Key = key
+	b.config.applySessionResult(rawRes, sessionSeq)
+	// Creation already succeeded. Do not report ErrCreateNotWritten or
+	// emit StateUpdated before the initial IdentityReady.
 	if creating && (req.InitialModel.ID != "" || req.InitialModel.Provider != "" || req.InitialThinking != "") {
-		if _, _, err := b.applySettings(ctx, req.InitialModel.Provider, req.InitialModel.ID, req.InitialThinking, false); err != nil {
-			_ = b.Close()
-			return nil, err
-		}
+		_, _, err = b.applySettings(ctx, req.InitialModel.Provider, req.InitialModel.ID, req.InitialThinking, false)
 	}
-
-	b.start(initialName)
-	return b, nil
+	return err
 }
 
 // callWithOptionalAPIKeyAuth sends method and, ONLY on JSON-RPC -32000 when

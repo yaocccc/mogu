@@ -3,9 +3,18 @@ package daemon
 import (
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestIdentityReleaseSeparatesRuntimeFromStorage(t *testing.T) {
+	w := new(execution.Session)
+	b := sessionBinding{writer: w}
+	c, ok := b.beginIdentityRelease(w)
+	require.That(t, ok && b.finishIdentityRelease(c, driver.ErrUnconfirmedExit, false))
+	require.That(t, b.writer == nil && b.writeFenced() && !b.closing(), "kept reaped writer or trusted its storage")
+}
 
 func TestBindingCloseOwnership(t *testing.T) {
 	w, other := new(execution.Session), new(execution.Session)

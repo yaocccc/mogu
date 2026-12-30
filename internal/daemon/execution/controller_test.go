@@ -296,9 +296,110 @@ func TestMultiBackendControllerCloseDuringWrite(t *testing.T) {
 	require.That(t, n.Writers == 0 && n.NativeSends == 1 && n.AcceptedTurns == 0 && n.Stops == 1, n)
 }
 
+// Open already attempted cleanup. Only its caller may decide when to
+// retry; a second synchronous timeout inside Controller.Open isn't a join.
+type pendingOpenDriver struct {
+	driver.Driver
+	binding *pendingOpenBinding
+	invalid bool
+}
+
+type pendingOpenBinding struct {
+	driver.Binding
+	src      driver.Source
+	attempts int
+}
+
+func (b *pendingOpenBinding) Source() driver.Source { return b.src }
+func (b *pendingOpenBinding) Close() error {
+	b.attempts++
+	if b.attempts == 1 {
+		return driver.ErrUnavailable
+	}
+	return b.Binding.Close()
+}
+
+func (d *pendingOpenDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.Driver.Open(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	d.binding = &pendingOpenBinding{Binding: b, src: b.Source()}
+	if d.invalid {
+		d.binding.src.Epoch++
+	}
+	return d.binding, errors.Join(driver.ErrSettingsUnconfirmed, d.binding.Close())
+}
+
+func TestMultiBackendControllerOwnsPartialCleanup(t *testing.T) {
+	for _, invalid := range []bool{false, true} {
+		f := drivertest.New(drivertest.Config{})
+		d := &pendingOpenDriver{Driver: f, invalid: invalid}
+		r := registry(t, d)
+		var c execution.Controller
+		req := driver.OpenRequest{CWD: "workspace", Epoch: 1}
+		s, err := c.Open(t.Context(), r, "mem", req)
+		require.That(t, s != nil && errors.Is(err, driver.ErrSettingsUnconfirmed) && errors.Is(err, driver.ErrUnavailable) && d.binding.attempts == 1, "double cleanup", d.binding.attempts, err)
+		require.That(t, !s.Active() && (s.Source().Key.ID == "") == invalid && s.Source().Epoch == req.Epoch, "wrong cleanup scope", s.Source())
+		_, live := <-s.Events()
+		require.That(t, !live, "forwarded a failed writer's events")
+		got, err := s.Send(t.Context(), driver.Input{OperationID: "stale", Text: "do not write"})
+		require.That(t, errors.Is(err, driver.ErrClosed) && got.State == driver.NotWritten, got, err)
+		req.Epoch++
+		_, err = c.Open(t.Context(), r, "mem", req)
+		require.That(t, err == driver.ErrBusy && f.Counts().NativeSends == 0)
+		require.NoError(t, s.Close())
+		require.That(t, d.binding.attempts == 2 && f.Counts().Writers == 0)
+	}
+}
+
+type reapedBinding struct {
+	driver.Binding
+	closes int
+}
+
+func (b *reapedBinding) Close() error {
+	b.closes++
+	if err := b.Binding.Close(); err != nil {
+		return err
+	}
+	return driver.ErrUnconfirmedExit
+}
+
+func TestMultiBackendControllerReapedRelease(t *testing.T) {
+	for _, stage := range []string{"live", "failed_open"} {
+		t.Run(stage, func(t *testing.T) {
+			f := drivertest.New(drivertest.Config{})
+			var b *reapedBinding
+			r := registry(t, wrap{f, func(raw driver.Binding) driver.Binding {
+				b = &reapedBinding{Binding: raw}
+				if stage == "failed_open" {
+					return &probeBinding{Binding: b, source: raw.Source()} // missing event stream
+				}
+				return b
+			}})
+			var c execution.Controller
+			s, err := c.Open(t.Context(), r, "mem", driver.OpenRequest{CWD: "workspace", Epoch: 1})
+			if stage == "failed_open" {
+				require.That(t, s == nil && errors.Is(err, driver.ErrUnconfirmedExit), "retained a reaped binding", err)
+			} else {
+				require.NoError(t, err)
+				require.That(t, s.Close() == driver.ErrUnconfirmedExit, "lost storage verdict")
+			}
+			next := open(t, &c, registry(t, f), 2)
+			if s != nil {
+				require.That(t, s.Close() == driver.ErrUnconfirmedExit, "a joining close lost the storage verdict")
+			}
+			n := f.Counts()
+			require.That(t, b.closes == 1 && next.Active() && n.Writers == 1 && n.MaxWriters == 1, b.closes, n)
+		})
+	}
+}
+
 func TestMultiBackendControllerUnconfirmedRelease(t *testing.T) {
 	f := drivertest.New(drivertest.Config{})
-	failure := errors.New("release not confirmed")
+	// A joined cleanup error is not the exact, positive proof of reaping.
+	failure := errors.Join(driver.ErrUnconfirmedExit, errors.New("release not confirmed"))
 	r := registry(t, wrap{f, func(b driver.Binding) driver.Binding {
 		return &probeBinding{Binding: b, events: make(chan driver.Event), source: b.Source(), failure: failure}
 	}})

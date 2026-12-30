@@ -238,6 +238,27 @@ func (b *retryCatalogBinding) Close() error {
 	return driver.ErrUnconfirmedExit
 }
 
+type shutdownDraft struct {
+	driver.DraftStore
+	inspected bool
+}
+
+func (s *shutdownDraft) InspectDraft(context.Context, driver.NativeKey, string) (driver.Metadata, bool, error) {
+	s.inspected = true
+	return driver.Metadata{}, false, driver.ErrHistory
+}
+
+func TestShutdownJoinsUncleanRelease(t *testing.T) {
+	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
+	h := newCatalogActor(t, d).h
+	store := &shutdownDraft{}
+	h.creation = &sessionCreation{op: "draft", instance: h.source, key: h.nativeRef.Key, cwd: h.state.Cwd, store: store}
+	// Closing the actor can overtake the post that applies this release.
+	require.That(t, h.releaseRoute(h.routes.writer) == driver.ErrUnconfirmedExit)
+	h.endRoutes()
+	require.That(t, !store.inspected && d.Counts().Writers == 0, "repeated Close authorized private draft work")
+}
+
 func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 	ctx := t.Context()
 	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}

@@ -405,22 +405,15 @@ func (h *handle) releaseRoute(w *execution.Session) error {
 	return h.releaseRouteInstance(w, cmp.Or(h.routes.writerInstance, h.source))
 }
 func (h *handle) releaseRouteInstance(w *execution.Session, instance string) error {
-	e := w.Close()
-	cleanup := e
-	if e == driver.ErrUnconfirmedExit {
-		// Only the runtime-confirmed reaping verdict permits this retry.
-		// Join controller calls and release its slot, without converting
-		// the failed shutdown to success for the actor or draft.
-		cleanup = w.Close()
-	}
+	err := w.Close()
 	h.s.mu.Lock()
-	if cleanup != nil {
-		maputil.Put(&h.s.routeCleanup, w, instance)
-	} else {
+	if driver.BindingReleased(err) {
 		delete(h.s.routeCleanup, w)
+	} else {
+		maputil.Put(&h.s.routeCleanup, w, instance)
 	}
 	h.s.mu.Unlock()
-	return cmp.Or(cleanup, e)
+	return err
 }
 func (s *Server) blockedRouteWriter(instance string, key driver.NativeKey) bool {
 	s.mu.Lock()

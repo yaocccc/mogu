@@ -67,7 +67,8 @@ func BenchmarkACPStreamChunks500(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		c := newQueueClient(0)
-		bnd := newBinding(nil, c, driver.Source{Epoch: 1}, "s", []byte(initCfg), 0)
+		bnd := newBinding(nil, c, driver.Source{Epoch: 1}, "s")
+		bnd.config.applySessionResult([]byte(initCfg), 0)
 		bnd.proj = newTurnProjector("op-bench", "benchmark prompt", nil)
 		emitted := 0
 		for _, f := range frames {
@@ -116,7 +117,8 @@ func BenchmarkACPStreamBurstCoalesced500(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		c := newQueueClient(64)
-		bnd := newBinding(nil, c, driver.Source{Epoch: 1}, "s", []byte(initCfg), 0)
+		bnd := newBinding(nil, c, driver.Source{Epoch: 1}, "s")
+		bnd.config.applySessionResult([]byte(initCfg), 0)
 		bnd.proj = newTurnProjector("op-bench", "benchmark prompt", nil)
 		// Feed bursts of 25 chunks into c.events before letting pumpLoop drain.
 		bnd.start("")

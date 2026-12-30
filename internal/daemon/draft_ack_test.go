@@ -8,9 +8,31 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestFailedOpenStorageVerdict(t *testing.T) {
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	s := &Server{ctx: t.Context(), index: idx}
+	for _, tc := range []struct {
+		want string
+		err  error
+	}{
+		{"not_written", driver.ErrCreateNotWritten},
+		{"create_unknown", errors.Join(driver.ErrCreateNotWritten, driver.ErrUnconfirmedExit)},
+	} {
+		intent := catalog.Intent{OperationID: tc.want, Instance: "local", Kind: "fake", Namespace: "test", CWD: t.TempDir()}
+		_, err := idx.BeginCreate(t.Context(), intent)
+		require.NoError(t, err)
+		s.recordFailedOpen(intent.OperationID, nil, tc.err)
+		o, err := idx.Operation(t.Context(), intent.OperationID)
+		require.That(t, err == nil && o.State == tc.want, tc.want, o.State, err)
+	}
+}
 
 // Hold the actor job after lookup. Neither a former creator nor an unregistered
 // actor can authorize an acknowledgement from that earlier snapshot.

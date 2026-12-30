@@ -20,7 +20,7 @@ var (
 
 // Controller's zero value is ready to use. Keep one per execution owner,
 // across replacements. Native-store locking across controllers is the adapter's
-// responsibility. Even a failed Close keeps this writer slot reserved.
+// responsibility. Unconfirmed cleanup keeps this writer slot reserved.
 type Controller struct {
 	mu      sync.Mutex
 	current *Session
@@ -65,32 +65,47 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 		}
 		return nil, err
 	}
-	s.binding = b
-	if s.CanStartRequest() {
-		s.activeReq = make(map[string]*activeRequest)
-		s.reqOut = make(map[string]driver.RequestOutcome)
+	s.binding, s.source = b, b.Source()
+	partial := err != nil
+	key := s.source.Key
+	if s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace != ns || key.ID == "" ||
+		req.Resume != nil && key != *req.Resume {
+		// An unknown identity must fence the instance, not an unrelated key.
+		s.source = driver.Source{Epoch: req.Epoch}
+		if !partial {
+			err = ErrIdentity
+		}
 	}
 	var in <-chan driver.Event
 	if err == nil {
-		s.source, in = b.Source(), b.Events()
-		key := s.source.Key
-		switch {
-		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace != ns || key.ID == "",
-			req.Resume != nil && key != *req.Resume:
-			err = ErrIdentity
-		case in == nil:
+		in = b.Events()
+		if in == nil {
 			err = errors.New("driver binding has no event stream")
-		default:
+		} else {
 			err = ctx.Err()
 		}
 	}
 	if err != nil {
 		close(s.events)
 		close(s.pumpDone)
+		if partial {
+			// The adapter already tried Close. Transfer its cleanup debt
+			// without waiting a second timeout or exposing any operations.
+			s.closing = true
+			close(s.done)
+			return s, err
+		}
 		if closeErr := s.Close(); closeErr != nil {
-			return s, errors.Join(err, closeErr)
+			err = errors.Join(err, closeErr)
+			if !driver.BindingReleased(closeErr) {
+				return s, err
+			}
 		}
 		return nil, err
+	}
+	if s.CanStartRequest() {
+		s.activeReq = make(map[string]*activeRequest)
+		s.reqOut = make(map[string]driver.RequestOutcome)
 	}
 	go s.forward(in)
 	return s, nil
@@ -115,14 +130,17 @@ type Session struct {
 	events         chan driver.Event
 	done, pumpDone chan struct{}
 
-	closeMu                  sync.Mutex // serialize cleanup attempts, allowing retry on failure
-	mu                       sync.Mutex
-	closing, released, ended bool
-	sending, stopping        bool
-	writeDone                chan struct{} // admitted Send's write barrier; nil if unsupported
-	activeReq                map[string]*activeRequest
-	reqOut                   map[string]driver.RequestOutcome // settled, awaiting actor consumption
-	ops                      sync.WaitGroup
+	closeMu    sync.Mutex // serializes native cleanup attempts and their verdict
+	released   bool
+	releaseErr error // immutable after release, including for a joining shutdown
+
+	mu                sync.Mutex
+	closing, ended    bool
+	sending, stopping bool
+	writeDone         chan struct{} // admitted Send's write barrier; nil if unsupported
+	activeReq         map[string]*activeRequest
+	reqOut            map[string]driver.RequestOutcome // settled, awaiting actor consumption
+	ops               sync.WaitGroup
 }
 
 // Only installed after StartRequest returns a terminal channel. EOF asks the
@@ -748,15 +766,15 @@ func (s *Session) RecoverPendingInput(ctx context.Context, turnSeq uint64, exclu
 // Close refuses further writes, cancels event forwarding even under
 // backpressure, and releases the slot only after native cleanup and all local
 // operations are complete. Stream EOF or a terminal turn alone is not proof
-// of release. The caller decides when it is safe to close a busy writer.
+// of release. A reaped writer returns its original storage verdict even
+// though the caller no longer owes a cleanup retry.
 func (s *Session) Close() error {
 	s.closeMu.Lock()
 	defer s.closeMu.Unlock()
-	s.mu.Lock()
 	if s.released {
-		s.mu.Unlock()
-		return nil
+		return s.releaseErr
 	}
+	s.mu.Lock()
 	if !s.closing {
 		s.closing = true
 		close(s.done)
@@ -764,13 +782,10 @@ func (s *Session) Close() error {
 	s.mu.Unlock()
 	err := s.binding.Close()
 	<-s.pumpDone
-	if err != nil {
-		return err
+	if driver.BindingReleased(err) {
+		s.ops.Wait()
+		s.owner.release(s)
+		s.released, s.releaseErr = true, err
 	}
-	s.ops.Wait()
-	s.mu.Lock()
-	s.released = true
-	s.mu.Unlock()
-	s.owner.release(s)
-	return nil
+	return err
 }

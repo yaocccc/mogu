@@ -110,7 +110,8 @@ func newPipeBinding(t *testing.T, initJSON string, startPump bool) (*client, *bi
 	}
 	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
 	c := newPipeClient(writer, nil, 0)
-	b := newBinding(nil, c, driver.Source{}, "s", []byte(initJSON), 0)
+	b := newBinding(nil, c, driver.Source{}, "s")
+	b.config.applySessionResult([]byte(initJSON), 0)
 	if startPump {
 		c.events = make(chan rpcEvent, 8)
 		pumpDone := make(chan struct{})

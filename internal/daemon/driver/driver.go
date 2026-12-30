@@ -96,6 +96,9 @@ type Driver interface {
 	Namespace() string
 	Models(ctx context.Context, cwd string) ([]RouteModel, error)
 	Discover(ctx context.Context, cursor string) (Page, error)
+	// On failure the adapter attempts cleanup. Return a non-nil Binding
+	// only if cleanup is still owed: its caller must retry Close. Source
+	// may identify an authenticated cleanup scope, never a live writer.
 	Open(context.Context, OpenRequest) (Binding, error)
 }
 
@@ -287,6 +290,13 @@ type Binding interface {
 	Stop(context.Context) error
 	Events() <-chan Event
 	// Close releases ownership, interrupts pending calls and ends Events.
-	// A second Close is safe.
+	// Until BindingReleased reports success, a later Close must retry
+	// cleanup. Repeated calls must never affect a replacement writer.
 	Close() error
+}
+
+// BindingReleased reports physical release only, not a clean storage verdict.
+// A wrapped or joined error is not positive evidence of reaping.
+func BindingReleased(err error) bool {
+	return err == nil || err == ErrUnconfirmedExit
 }
