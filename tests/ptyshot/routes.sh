@@ -17,12 +17,12 @@ chmod 600 "$MOGU_STATE_DIR/mogud.json"
 mogu_daemon_start
 # See multi-backend-e2e.sh for the full histories. Here the same terminal
 # prepares an explicit /handoff draft to Pi and keeps an unsent draft over a daemon restart.
-shot -- 'shot-on:cx · codex-fixture' \
-  key:ctrl+l 'shot-on:▎ codex-fixture' key:shift+tab 'shot-on:3 models' key:enter \
+shot -- 'shot-on:⌘ · codex-fixture' \
+  key:ctrl+l 'shot-on:▎  codex-fixture' key:tab 'shot-on:▎ codex-fixture' key:shift+tab 'shot-on:3 models' key:enter \
   text:p6-pty-one key:enter 'shot-on:fixture action' text:y 'shot-on:fixture answer' \
   text:/handoff key:enter 'shot-on:交接到其他后端' text:pi key:enter 'shot-on:## Current Request' \
   text:p6-pty-two key:enter 'shot-on:Fixture prompt completed' text:p6-unsent 'shot-on:p6-unsent' \
-  'sh:touch "$MOGU_E2E/restart-request"' 'shot-on:已重新打开会话' 'shot-on:pi · fixture-model' > "$MOGU_E2E/screens.txt" &
+  'sh:touch "$MOGU_E2E/restart-request"' 'shot-on:已重新打开会话' 'shot-on:π · fixture-model' > "$MOGU_E2E/screens.txt" &
 pid=$!
 for i in {1..250}; do [[ -e $MOGU_E2E/restart-request ]] && break; kill -0 "$pid" 2>/dev/null || break; sleep .1; done
 [[ -e $MOGU_E2E/restart-request ]] || { wait "$pid"; exit 1; }

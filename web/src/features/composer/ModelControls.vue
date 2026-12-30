@@ -2,9 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
+import { backendIdentityOf, daemon } from '@/stores/daemon'
 import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { Icon, Popover } from '@/ui'
+import { BrandIcon, Icon, Popover, resolveBrandMark } from '@/ui'
 import { bindingKey, nextRoute, routeLabel as oneLine, sessionRoutes } from '@/stores/routes'
 import RoutePanel from './RoutePanel.vue'
 import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey } from './state'
@@ -36,18 +37,24 @@ const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeI
   meta.value.activeRoute !== next.value.routeId)
 // A single backend is not named: every model belongs to it.
 const several = computed(() => new Set(rawRoutes.value.map(r => r.backendId)).size > 1 || !!meta.value?.actions?.handoff || !!props.tab?.handoffBackend)
+function backendLabel(id: string, routeName?: string) {
+  const identity = backendIdentityOf(daemon.info, id)
+  const name = oneLine(routeName) || oneLine(identity?.name) || oneLine(id)
+  return { name, logo: identity?.logo }
+}
 const backend = computed(() => {
-  if (!several.value) return ''
+  if (!several.value) return null
   const route = selected.value
-  if (route) return oneLine(route.backendName) || oneLine(route.backendId)
+  if (route) return backendLabel(route.backendId, route.backendName)
   if (!props.tab?.session && props.tab?.handoffBackend) {
-    return oneLine(rawRoutes.value.find(r => r.backendId === props.tab!.handoffBackend)?.backendName) || oneLine(props.tab.handoffBackend)
+    const id = props.tab.handoffBackend
+    return backendLabel(id, rawRoutes.value.find(r => r.backendId === id)?.backendName)
   }
   // An imported model can be visible before its route catalog arrives.
   // Never associate a different next-turn selection with the session owner.
   const m = meta.value
-  if (!m?.source || m.source === 'mixed' || (next.value.routeId && next.value.routeId !== m.activeRoute)) return ''
-  return oneLine(routes.value.find(r => r.backendId === m.source)?.backendName) || oneLine(m.source)
+  if (!m?.source || m.source === 'mixed' || (next.value.routeId && next.value.routeId !== m.activeRoute)) return null
+  return backendLabel(m.source, routes.value.find(r => r.backendId === m.source)?.backendName)
 })
 const currentLabel = computed(() => {
   const m = meta.value
@@ -72,7 +79,7 @@ const thinking = computed(() => modelId.value
   ? next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
   : '')
 const selection = computed(() => [
-  backend.value, modelId.value,
+  backend.value?.name, modelId.value,
   oneLine(thinking.value), fast.value?.value === 'auto' ? '' : fast.value?.value,
 ].filter(Boolean).join(' · '))
 const details = computed(() => currentLabel.value
@@ -128,7 +135,10 @@ function closed() {
         data-testid="model-button"
         @click="toggle"
       >
-        <span v-if="backend" class="max-w-full shrink-0 wrap-anywhere text-left text-muted md:max-w-[42%]" data-testid="model-backend">{{ backend }}</span>
+        <span v-if="backend" class="max-w-full shrink-0 wrap-anywhere text-left text-muted md:max-w-[42%]" data-testid="model-backend">
+          <BrandIcon v-if="resolveBrandMark(backend.logo)" :logo="backend.logo" :size="14" />
+          <template v-else>{{ backend.name }}</template>
+        </span>
         <span v-if="bolts" class="flex shrink-0 -space-x-1 text-accent" data-testid="model-fast">
           <Icon v-for="i in bolts" :key="i" name="bolt" :size="12" :stroke="2.4" class="fill-current max-md:size-2.5" />
         </span>

@@ -290,23 +290,30 @@ func TestInputFooterBackend(t *testing.T) {
 		require.Thatf(t, strings.HasSuffix(got, want) && m.lay.model.w == ansi.StringWidth(want), "footer: %q, model hit width %d, want %q", got, m.lay.model.w, want)
 	}
 	check("Codex · shared high")
+	m.info.Backends = map[string]view.BackendIdentity{
+		"cx": {Short: "C1", Logo: "hex-knot"},
+		"pi": {Short: "π", Logo: "block-monogram"},
+	}
+	check("C1 · shared high")
 	// Three levels of emphasis: the backend recedes, the model stands out and
 	// the thinking level is dimmer still.
 	th := m.opts.Theme
 	raw := m.inputFooter(x, 80, 10)
-	require.That(t, strings.Contains(raw, paint("Codex · ", th.Muted)+paint("shared", th.Text)+paint(" high", th.Dim)), raw)
+	require.That(t, strings.Contains(raw, paint("C1 · ", th.Muted)+paint("shared", th.Text)+paint(" high", th.Dim)), raw)
 	m.chooseRoute(x, "B", "")
-	check("Pi · shared high")
+	check("π · shared high")
 	x.session, x.ready = "h", true
 	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", ActiveRoute: "A", Source: "pi"}
 	x.nextRouteID, x.nextThinking = "B", "high"
-	check("Pi · shared high")
-	rows[1].BackendName = ""
-	check("pi · shared high")
+	check("π · shared high")
 	// A single backend needs no name: every model belongs to it.
 	m.previews[x.cwd].Routes = rows[1:]
 	check("shared high")
 	m.previews[x.cwd].Routes = rows
+	delete(m.info.Backends, "pi")
+	check("Pi · shared high")
+	rows[1].BackendName = ""
+	check("pi · shared high")
 	rows[1].BackendName = "很长的后端名称"
 	for width := 12; width <= 60; width++ {
 		got := m.inputFooter(x, width, 10)
