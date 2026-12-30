@@ -336,6 +336,10 @@ func TestUnknownSteerKeepsPrimaryEvidence(t *testing.T) {
 	first, err := b.Send(t.Context(), input("primary"))
 	require.That(t, err == nil && first.State == driver.Accepted && first.TurnID != "", first, err)
 	require.That(t, waitKind(t, b, driver.TurnStarted).TurnID == first.TurnID)
+	// turn/started precedes the fixture's holdTurn check. Wait for its RPC
+	// loop to finish turn/start before configuring the steer failure.
+	status, err := b.owned(t.Context())
+	require.That(t, err == nil && status.Status.Type == "active", status.Status.Type, err)
 	// Hold the binding outbox full so systemError is framed by the RPC
 	// reader but not observed until the steer has lost its receipt.
 	r.config(t, `{"preAckProgress":96,"completeBeforeSteerAck":true,"holdSteerAck":true,"failTurn":true,"stickyError":true,"withholdTerminal":true}`)
@@ -355,7 +359,7 @@ func TestUnknownSteerKeepsPrimaryEvidence(t *testing.T) {
 	}()
 	<-written
 	// The independent metadata response follows the peer's failed turn.
-	status, err := b.owned(ctx)
+	status, err = b.owned(ctx)
 	require.That(t, err == nil && status.Status.Type == "systemError", status.Status.Type, err)
 	stop()
 	err = <-result
