@@ -20,6 +20,7 @@ const initialDescription = cleanText(before?.description)
 const name = ref(initialName)
 const nameBlurred = ref(false)
 const description = ref(initialDescription)
+const descriptionEl = ref<HTMLTextAreaElement>()
 const backend = ref(before?.backend ?? '')
 const routeId = ref('')
 const thinking = ref(before?.thinking ?? '')
@@ -99,6 +100,12 @@ onMounted(load)
 const control = 'block w-full min-w-0 rounded-lg border border-line-strong bg-elevated pl-2.5 md:pl-3 focus:border-accent focus:ring-2 focus:ring-accent/15 focus:outline-none'
 const selectClass = `${control} h-10.5 appearance-none truncate pr-8 font-mono`
 
+function onNameEnter(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
+  e.preventDefault() // Don't submit the whole profile from a single-line field.
+  descriptionEl.value?.focus()
+}
+
 function save() {
   const model = savedModel.value
   if (props.saving || !valid.value || !model || generation !== connection.generation) return
@@ -112,14 +119,14 @@ function save() {
 </script>
 
 <template>
-  <form class="flex flex-1 flex-col pt-5.5 text-control md:pt-6.5" @submit.prevent="save">
-    <fieldset :disabled="saving" class="mx-0.5 grid min-w-0 grid-cols-[minmax(3.875rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-4
-      md:grid-cols-[6.25rem_minmax(0,1fr)] md:gap-y-3.5">
+  <form class="flex flex-1 flex-col pt-4 text-control md:pt-5" @submit.prevent="save">
+    <fieldset :disabled="saving" class="mx-0.5 grid min-w-0 grid-cols-[minmax(3.875rem,max-content)_minmax(0,1fr)] gap-x-3 gap-y-3.5
+      md:grid-cols-[6.25rem_minmax(0,1fr)]">
       <label for="delegate-name" class="pt-2.5 text-muted">{{ t('Name', '名称') }}</label>
       <div>
         <input id="delegate-name" v-model="name" name="name" type="text" required spellcheck="false" autocapitalize="none" autocomplete="off"
           :aria-invalid="showNameError" :aria-describedby="showNameError ? 'delegate-name-hint' : undefined" @blur="nameBlurred = true"
-          :class="control" class="h-10.5 pr-3 font-mono" />
+          @keydown.enter="onNameEnter" :class="control" class="h-10.5 pr-3 font-mono" />
         <p v-if="showNameError" id="delegate-name-hint" role="alert" class="mt-2 text-xs text-warning">
           {{ t('Start with a letter or digit. Use 1–128 English letters, digits, dots, hyphens or underscores.',
             '限 1–128 个英文字母、数字、点、连字符或下划线，以字母或数字开头。') }}
@@ -127,9 +134,9 @@ function save() {
       </div>
       <label for="delegate-description" class="pt-2.5 text-muted">{{ t('Description', '描述') }}</label>
       <div>
-        <textarea id="delegate-description" v-model="description" name="description" required rows="4"
+        <textarea id="delegate-description" ref="descriptionEl" v-model="description" name="description" required rows="4"
           aria-describedby="delegate-description-hint" :placeholder="t('When should the agent delegate to this subagent?', '例如：需要独立审查代码改动时使用。')"
-          :class="control" class="h-32.5 resize-y py-2.5 pr-2.5 leading-[1.8] md:h-26.5 md:pr-3" />
+          :class="control" class="h-26.5 resize-y py-2.5 pr-2.5 leading-[1.8] md:pr-3" />
         <p id="delegate-description-hint" class="mt-2 text-xs text-muted">
           {{ t('Only the parent uses this to select a profile. It isn’t sent to the subagent.', '仅供父会话选择，不注入子会话。') }}
         </p>
@@ -145,7 +152,7 @@ function save() {
         <label for="delegate-backend" class="self-center text-muted">{{ t('Backend', '后端') }}</label>
         <div class="relative">
           <select id="delegate-backend" v-model="backend" name="backend" :class="selectClass"
-            @change="routeId = models[0].routeId; thinking = ''">
+            @change="routeId = models[0]?.routeId ?? ''; thinking = ''">
             <option v-if="!backends.has(backend)" disabled :value="backend">{{ oneLine(backend) }}</option>
             <option v-for="[id, label] in backends" :key="id" :value="id">{{ label }}</option>
           </select>

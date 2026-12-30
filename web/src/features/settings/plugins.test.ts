@@ -158,20 +158,73 @@ describe('subagent settings', () => {
     w.unmount()
   })
 
-  it('guards a model-only edit when leaving the Subagents tab, including keyboard navigation', async () => {
+  it('guards a model-only edit when leaving the Subagents tab, including Tab navigation', async () => {
     const { showDelegates, reply, count } = await setup()
     const w = await showDelegates()
     await reply(Methods.DelegatesList, { profiles: [profile] })
     await w.get('[aria-label="Edit review"]').trigger('click')
     await reply(Methods.ModelsPreview, { routes })
     await w.get('[name="backend"]').setValue('two')
-    await w.get('[role="tablist"]').trigger('keydown', { key: 'Home' })
+    await w.get('[data-testid="settings-tab-delegates"]').trigger('keydown', { key: 'ArrowLeft' })
+    expect(w.find('[data-testid="confirm-yes"]').exists()).toBe(false)
+    expect(w.get('[role="tabpanel"]').attributes('data-section')).toBe('delegates')
+    await w.get('[data-testid="settings-tab-delegates"]').trigger('keydown', { key: 'Tab' })
     await w.get('[data-testid="confirm-cancel"]').trigger('click')
     expect(w.get<HTMLSelectElement>('[name="backend"]').element.value).toBe('two')
     await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
     await w.get('[data-testid="confirm-yes"]').trigger('click')
     expect(w.get('[role="tabpanel"]').attributes('data-section')).toBe('appearance')
     expect(count(Methods.DelegatesUpdate)).toBe(0)
+    w.unmount()
+  })
+
+  it('returns to the list via parent back button, current group tab, and Cancel with draft and save protection', async () => {
+    const { showDelegates, reply, fail, count } = await setup()
+    const w = await showDelegates()
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+    const panel = w.get('[role="tabpanel"]')
+
+    // Clean profile: clicking the header parent back button exits to the list.
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    await panel.get('[data-testid="delegates-back"]').trigger('click')
+    expect(panel.find('form').exists()).toBe(false)
+
+    // Clean profile: clicking the active Subagents group tab exits to the list.
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    await w.get('[data-testid="settings-tab-delegates"]').trigger('click')
+    expect(panel.find('form').exists()).toBe(false)
+
+    // Dirty profile: parent back button, current group tab, and Cancel all ask before discarding.
+    await w.get('[aria-label="Edit review"]').trigger('click')
+    await reply(Methods.ModelsPreview, { routes })
+    await w.get('[name="name"]').setValue('edited')
+    for (const leave of [
+      () => panel.get('[data-testid="delegates-back"]').trigger('click'),
+      () => w.get('[data-testid="settings-tab-delegates"]').trigger('click'),
+      () => panel.findAll('button').find(b => b.text() === 'Cancel')!.trigger('click'),
+    ]) {
+      await leave()
+      expect(w.get('[data-testid="confirm-yes"]').text()).toBe('Discard')
+      await w.get('[data-testid="confirm-cancel"]').trigger('click')
+      expect(panel.find('form').exists()).toBe(true)
+      expect(w.get<HTMLInputElement>('[name="name"]').element.value).toBe('edited')
+    }
+
+    // While saving, clicking the current group tab or parent back button stays locked.
+    await w.get('form').trigger('submit')
+    await w.get('[data-testid="settings-tab-delegates"]').trigger('click')
+    expect(panel.find('form').exists()).toBe(true)
+    expect(panel.get<HTMLButtonElement>('[data-testid="delegates-back"]').element.disabled).toBe(true)
+    await fail(Methods.DelegatesUpdate, Codes.Unavailable)
+    await reply(Methods.DelegatesList, { profiles: [profile] })
+
+    // Confirming Discard from the active group tab returns to the list.
+    await w.get('[data-testid="settings-tab-delegates"]').trigger('click')
+    await w.get('[data-testid="confirm-yes"]').trigger('click')
+    expect(panel.find('form').exists()).toBe(false)
+    expect(count(Methods.DelegatesUpdate)).toBe(1)
     w.unmount()
   })
 
@@ -212,7 +265,7 @@ describe('subagent settings', () => {
     await w.get('form').findAll('button').find(b => b.text() === 'Delete profile')!.trigger('click')
     await w.get('[data-testid="confirm-yes"]').trigger('click')
     await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
-    await w.get('[role="tablist"]').trigger('keydown', { key: 'Home' })
+    await w.get('[data-testid="settings-tab-delegates"]').trigger('keydown', { key: 'Tab' })
     expect(w.get('[role="tabpanel"]').attributes('data-section')).toBe('delegates')
     await fail(Methods.DelegatesUpdate, Codes.Unavailable)
     const { ui } = await import('@/stores/ui')

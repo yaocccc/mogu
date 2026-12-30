@@ -51,7 +51,7 @@ watch(narrow, drawer => {
 })
 
 function onKey(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || e.defaultPrevented) return
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229) return
   if (ui.layers.length) {
     closeLayer()
     e.preventDefault()

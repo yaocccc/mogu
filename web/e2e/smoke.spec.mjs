@@ -187,3 +187,211 @@ test('language and theme apply and save at once, closing keeps them, a reload to
   console.log('screenshot', dark)
   await context.close()
 })
+
+test('settings: Tab/Shift+Tab navigation, split alignment, parent back and draft protection', async t => {
+  const { context, page, errors } = await site.open({ width: 1280, height: 800 })
+  t.after(() => context.close())
+  await page.getByTestId('empty-session').waitFor({ timeout: 15000 })
+  const dialog = await openSettings(page)
+
+  // Initial focus is on the active tab. Arrow keys and Home/End do not switch tabs.
+  const activeSection = () => dialog.locator('[role="tabpanel"]').getAttribute('data-section')
+  const activeId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '')
+  assert.equal(await activeSection(), 'appearance')
+  assert.equal(await activeId(), 'settings-tab-appearance')
+  for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End']) {
+    await page.keyboard.press(key)
+    assert.equal(await activeSection(), 'appearance', key + ' must not switch settings tabs')
+  }
+
+  // Shift+Tab on the first tab reaches Close, and Tab returns.
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-close')), true)
+  await page.keyboard.press('Tab')
+  assert.equal(await activeId(), 'settings-tab-appearance')
+
+  // Tab / Shift+Tab switch groups; Enter enters panel content without hijacking form Tab.
+  await page.keyboard.press('Tab')
+  assert.equal(await activeSection(), 'sidebar')
+  assert.equal(await activeId(), 'settings-tab-sidebar')
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await activeSection(), 'appearance')
+  assert.equal(await activeId(), 'settings-tab-appearance')
+  await page.keyboard.press('Enter')
+  const panel = dialog.getByRole('tabpanel')
+  const focused = page.locator(':focus')
+  assert.ok(await focused.evaluate(el => !!el.closest('[data-section="appearance"]')), 'Enter should enter panel content')
+  const before = await focused.textContent()
+  await page.keyboard.press('Tab')
+  assert.equal(await activeSection(), 'appearance', 'Tab inside panel must not switch tabs')
+  assert.ok(await panel.evaluate(el => el.contains(document.activeElement)))
+  assert.notEqual(await focused.textContent(), before, 'Tab inside panel should advance form focus')
+
+  // The fake daemon has plan usage disabled. Enter must still focus the read-only panel.
+  await dialog.getByTestId('settings-tab-usage').click()
+  await panel.locator('input:disabled').first().waitFor()
+  await page.keyboard.press('Enter')
+  assert.ok(await panel.evaluate(el => el === document.activeElement))
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await activeId(), 'settings-tab-usage')
+
+  // Walk Tab all the way across tabs; on the last tab, Tab flows naturally into panel content.
+  await dialog.getByTestId('settings-tab-appearance').click()
+  const tabIds = ['appearance', 'sidebar', 'usage', 'backend-tools', 'delegates', 'plugins', 'connection']
+  for (let i = 1; i < tabIds.length; i++) {
+    await page.keyboard.press('Tab')
+    assert.equal(await activeSection(), tabIds[i])
+  }
+  await page.keyboard.press('Tab')
+  assert.equal(await activeSection(), 'connection')
+  assert.ok(await page.evaluate(() => !!document.activeElement?.closest('[data-section="connection"]')), 'last tab Tab must flow into panel')
+
+  // Desktop split alignment across all groups: heading aligns vertically with first tab, symmetric divider gaps.
+  for (const id of tabIds) {
+    await dialog.getByTestId('settings-tab-' + id).click()
+    await dialog.locator(`[data-section="${id}"]`).waitFor()
+    const metrics = await dialog.evaluate((root) => {
+      const nav = root.querySelector('[role="tablist"]')
+      const firstTab = nav.querySelector('[role="tab"]').getBoundingClientRect()
+      const panel = root.querySelector('[role="tabpanel"]')
+      const h3 = panel.querySelector('h3').getBoundingClientRect()
+      const gapLeft = parseFloat(getComputedStyle(nav).paddingRight)
+      const gapRight = panel.getBoundingClientRect().left - nav.getBoundingClientRect().right
+      return {
+        overflowX: root.scrollWidth - root.clientWidth,
+        panelOverflowX: panel.scrollWidth - panel.clientWidth,
+        centerDelta: Math.abs((h3.top + h3.height / 2) - (firstTab.top + firstTab.height / 2)),
+        gapDelta: Math.abs(gapLeft - gapRight),
+      }
+    })
+    assert.ok(metrics.overflowX <= 0 && metrics.panelOverflowX <= 0, id + ' overflow: ' + JSON.stringify(metrics))
+    assert.ok(metrics.centerDelta <= 1, id + ' heading misaligned with nav: ' + JSON.stringify(metrics))
+    assert.ok(metrics.gapDelta <= 1, id + ' asymmetric split divider: ' + JSON.stringify(metrics))
+  }
+  await shot(page, 'settings-desktop-aligned')
+
+  // Subagents: parent back button, current group tab, and Cancel exit cleanly with draft protection.
+  await dialog.getByTestId('settings-tab-delegates').click()
+  const delegatesPanel = dialog.locator('[data-section="delegates"]')
+  await delegatesPanel.getByRole('button', { name: /Add profile|添加配置/ }).click()
+  await delegatesPanel.locator('[name="backend"]').waitFor()
+  await shot(page, 'settings-desktop-delegates-editor')
+  await delegatesPanel.getByTestId('delegates-back').click()
+  await delegatesPanel.locator('form').waitFor({ state: 'detached' })
+
+  await delegatesPanel.getByRole('button', { name: /Add profile|添加配置/ }).click()
+  await delegatesPanel.locator('form').waitFor()
+  await dialog.getByTestId('settings-tab-delegates').click()
+  await delegatesPanel.locator('form').waitFor({ state: 'detached' })
+
+  await delegatesPanel.getByRole('button', { name: /Add profile|添加配置/ }).click()
+  await delegatesPanel.locator('[name="name"]').fill('draft-guard')
+  for (const attempt of [
+    () => delegatesPanel.getByTestId('delegates-back').click(),
+    () => dialog.getByTestId('settings-tab-delegates').click(),
+    () => delegatesPanel.getByRole('button', { name: /^(Cancel|取消)$/ }).click(),
+  ]) {
+    await attempt()
+    await page.getByTestId('confirm-yes').waitFor()
+    await page.getByTestId('confirm-cancel').click()
+    assert.equal(await delegatesPanel.locator('[name="name"]').inputValue(), 'draft-guard')
+  }
+  await dialog.getByTestId('settings-tab-delegates').focus()
+  await page.keyboard.press('Tab')
+  await page.getByTestId('confirm-yes').click()
+  assert.equal(await activeSection(), 'plugins')
+
+  // All groups fit on phones; the active tab scrolls into view on short screens.
+  for (const viewport of [{ width: 768, height: 400 }, { width: 320, height: 480 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    await dialog.getByTestId('settings-tab-appearance').click()
+    for (const id of tabIds) {
+      if (id !== 'appearance') await page.keyboard.press('Tab')
+      await dialog.locator(`[data-section="${id}"]`).waitFor()
+      await afterLayout(page)
+      const fits = await dialog.evaluate(root => {
+        const panel = root.querySelector('[role="tabpanel"]')
+        const nav = root.querySelector('[role="tablist"]').getBoundingClientRect()
+        const tab = root.querySelector('[aria-selected="true"]').getBoundingClientRect()
+        return root.scrollWidth <= root.clientWidth && panel.scrollWidth <= panel.clientWidth &&
+          tab.left >= nav.left - 1 && tab.right <= nav.right + 1 && tab.top >= nav.top - 1 && tab.bottom <= nav.bottom + 1
+      })
+      assert.ok(fits, `${id} content or active tab clipped at ${viewport.width}px`)
+    }
+  }
+  await dialog.getByTestId('settings-tab-delegates').click()
+  await delegatesPanel.getByRole('button', { name: /Add profile|添加配置/ }).click()
+  await delegatesPanel.locator('[name="backend"]').waitFor()
+  await shot(page, 'settings-mobile-delegates-editor')
+  const mobileScroll = await delegatesPanel.evaluate(el => el.scrollHeight - el.clientHeight)
+  assert.ok(mobileScroll <= 0, 'mobile delegates editor clips actions: scrollY=' + mobileScroll)
+  await delegatesPanel.getByTestId('delegates-back').click()
+  await delegatesPanel.locator('form').waitFor({ state: 'detached' })
+
+  assert.deepEqual(errors, [])
+})
+
+test('settings: keep focus in the active dialog, including cancelled switches and IME Escape', async t => {
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
+  t.after(() => context.close())
+  await page.getByTestId('empty-session').waitFor({ timeout: 15000 })
+  const dialog = await openSettings(page)
+  const focusIn = locator => locator.evaluate(el => el.contains(document.activeElement))
+  const settings = page.getByRole('dialog').first()
+  await settings.locator('[data-close]').focus()
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await focusIn(dialog), 'Shift+Tab from Close should wrap into the settings panel')
+  await dialog.getByTestId('settings-tab-delegates').click()
+  await dialog.getByRole('button', { name: /Add profile|添加配置/ }).click()
+  const field = dialog.locator('[name="description"]')
+  await field.fill('这份草稿不能丢')
+  await dialog.getByTestId('settings-tab-appearance').click()
+  const confirm = page.getByRole('dialog').last()
+  await page.getByTestId('confirm-yes').focus()
+  await page.keyboard.press('Tab')
+  assert.ok(await focusIn(confirm), 'Tab from Discard should stay in the confirmation')
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await focusIn(page.getByTestId('confirm-yes')), 'Shift+Tab from Close should return to Discard')
+  await page.getByTestId('confirm-cancel').click()
+  assert.ok(await focusIn(dialog.getByTestId('settings-tab-delegates')), 'return to the selected group')
+
+  await field.focus()
+  await page.keyboard.press('Escape')
+  await page.getByTestId('confirm-cancel').click()
+  assert.ok(await focusIn(field), 'cancelling Escape should return to the field')
+  for (const options of [{ isComposing: true }, { keyCode: 229 }]) {
+    await field.dispatchEvent('keydown', { key: 'Escape', ...options })
+    assert.equal(await field.count(), 1, 'IME Escape must not close settings')
+    assert.equal(await page.getByTestId('confirm-yes').count(), 0)
+  }
+  assert.equal(await field.inputValue(), '这份草稿不能丢')
+
+  await page.setViewportSize({ width: 320, height: 480 })
+  const name = dialog.locator('[name="name"]')
+  await name.fill('drat')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('f')
+  assert.equal(await name.inputValue(), 'draft')
+  await page.keyboard.press('Tab')
+  assert.ok(await focusIn(field))
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await page.keyboard.insertText('检查变更')
+  await name.focus()
+  await name.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  assert.ok(await focusIn(name), 'IME Enter must not advance focus')
+  await page.keyboard.press('Enter')
+  assert.ok(await focusIn(field), 'Enter in Name should advance to Description, not save the draft')
+  await dialog.locator('button[type="submit"]').click()
+  const edit = dialog.locator('[data-profile="draft"]')
+  await edit.waitFor()
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  await openSettings(page)
+  await dialog.getByTestId('settings-tab-delegates').click()
+  await edit.click()
+  assert.equal(await name.inputValue(), 'draft')
+  assert.equal(await field.inputValue(), '这份草稿不能丢\n检查变更')
+  await shot(page, 'settings-short-delegates')
+  assert.deepEqual(errors, [])
+})

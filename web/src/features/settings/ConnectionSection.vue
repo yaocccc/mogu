@@ -37,9 +37,9 @@ function leave(forget: boolean) {
   <div class="space-y-3 text-sm" data-testid="settings-connection">
     <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13px]">
       <dt class="text-muted">{{ t('Daemon', 'Daemon') }}</dt>
-      <dd class="truncate">{{ profile ? profileLabel(profile) : '—' }}</dd>
+      <dd class="min-w-0 truncate">{{ profile ? profileLabel(profile) : '—' }}</dd>
       <dt class="text-muted">{{ t('Address', '地址') }}</dt>
-      <dd class="truncate font-mono" data-testid="settings-address">{{ hostPort(pinned?.url || connection.url) }}</dd>
+      <dd class="min-w-0 truncate font-mono" data-testid="settings-address">{{ hostPort(pinned?.url || connection.url) }}</dd>
       <dt class="text-muted">{{ t('Status', '状态') }}</dt>
       <dd :class="workspaceState() === 'open' ? 'text-success' : 'text-warning'">{{ state }}</dd>
       <template v-if="daemon.info">
@@ -54,9 +54,9 @@ function leave(forget: boolean) {
       {{ t('The pairing lets this page act as you on the daemon host. Forget it on shared computers.', '配对后此页面可在 daemon 主机上以你的身份执行操作。在共用电脑上请忘记它。') }}
     </p>
     <div class="flex flex-wrap gap-2">
-      <Button size="sm" data-testid="manage-daemons" @click="manage">{{ t('Switch or add daemons…', '切换或添加 daemon…') }}</Button>
-      <Button size="sm" data-testid="disconnect" @click="leave(false)">{{ t('Disconnect', '断开连接') }}</Button>
-      <Button size="sm" data-testid="forget-token" @click="leave(true)">{{ t('Disconnect and forget the pairing', '断开并忘记配对') }}</Button>
+      <Button size="sm" class="max-md:min-h-10" data-testid="manage-daemons" @click="manage">{{ t('Switch or add daemons…', '切换或添加 daemon…') }}</Button>
+      <Button size="sm" class="max-md:min-h-10" data-testid="disconnect" @click="leave(false)">{{ t('Disconnect', '断开连接') }}</Button>
+      <Button size="sm" class="max-md:min-h-10" data-testid="forget-token" @click="leave(true)">{{ t('Disconnect and forget the pairing', '断开并忘记配对') }}</Button>
     </div>
   </div>
 </template>

@@ -4,9 +4,13 @@
 
 [English](#english)
 
+- 设置：按 `Tab` / `Shift+Tab` 或点击分组切换，方向键不再换组。编辑子会话配置时，选中名称或描述即可输入，选择「保存」才写入。点击当前分组可返回列表，放弃修改前会先询问。
+
 ### English
 
 [简体中文](#unreleased)
+
+- Settings: use `Tab` / `Shift+Tab` or click a group to switch, instead of using the arrow keys. In a subagent profile, focus the name or description to start typing. Only **Save** writes your changes. Click the active group to return to the list. You’ll be asked before discarding edits.
 
 ## v0.5.1 (2026-12-30)
 
