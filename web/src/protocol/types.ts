@@ -8,6 +8,7 @@ export * from './types.generated'
 import type {
   Accounts,
   BackendSetToolDisabledParams,
+  BackendSetToolHookParams,
   BackendTools,
   ClientFeatures,
   CommandsResult,
@@ -124,6 +125,7 @@ interface Calls {
   [Methods.DelegatesUpdate]: [DelegatesUpdateParams, DelegateList]
   [Methods.BackendTools]: [undefined, BackendTools]
   [Methods.BackendSetToolDisabled]: [BackendSetToolDisabledParams, BackendTools]
+  [Methods.BackendSetToolHook]: [BackendSetToolHookParams, BackendTools]
   [Methods.UsageSettings]: [undefined, UsageSettings]
   [Methods.UsageSetEnabled]: [UsageSetEnabledParams, UsageSettings]
   [Methods.UsageSetSource]: [UsageSetSourceParams, UsageSettings]

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/proto"
 )
 
 type Options struct {
@@ -40,7 +41,7 @@ type Factory struct {
 	// Tools lists disableable names; suggestions only when CustomNames is true.
 	Tools        []string
 	CustomNames  bool
-	toolsEnabled func(driver.Driver) bool // optional per-instance opt-in
+	ToolHook     func(driver.Driver) ToolHookManager // optional, exact native driver only
 	Kind, Name   string
 	Identity     driver.Identity
 	Implicit     bool
@@ -55,10 +56,12 @@ type Factory struct {
 	Check        func(driver.Driver) (bool, string)
 }
 
-// ToolsEnabled gates current settings and writer snapshots, not the validity
-// of preferences saved when an instance had different local configuration.
-func (f Factory) ToolsEnabled(d driver.Driver) bool {
-	return (f.CustomNames || len(f.Tools) != 0) && (f.toolsEnabled == nil || f.toolsEnabled(d))
+// ToolHookManager owns both the path and the template. No client-provided
+// path or command is used to modify native configuration.
+type ToolHookManager interface {
+	ToolHookPath() string
+	ToolHookStatus() proto.BackendToolHook
+	SetToolHook(install bool) (changed bool, err error)
 }
 
 var factories []Factory

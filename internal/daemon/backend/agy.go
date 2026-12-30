@@ -19,10 +19,13 @@ func init() {
 		Capabilities: agy.Capabilities(),
 		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true},
 		Detect:       detectAgy,
-		Tools:        []string{"read_file", "write_file", "edit_file", "run_command", "ask_question"},
-		toolsEnabled: func(d driver.Driver) bool {
-			a, ok := d.(*agy.Driver)
-			return ok && a != nil && a.ToolHookEnabled()
+		Tools:        []string{"read_file", "write_file", "edit_file", "run_command", "manage_task", "search_web", "ask_question"},
+		CustomNames:  true,
+		ToolHook: func(d driver.Driver) ToolHookManager {
+			if a, ok := d.(*agy.Driver); ok && a != nil {
+				return a
+			}
+			return nil
 		},
 		args:      agy.StartupArgs,
 		configure: configureAgy,

@@ -585,13 +585,19 @@ Each `proto.PluginInfo` has `id` and the following settings and status:
 
 ### Backend tool settings
 
-`backend.tools` (no parameters) lists instances of registered backends and their saved exclusions. An instance with `customNames: false` and `tools: []` is read-only: no tools can be disabled through Mogu, and `disabledTools` is `[]` without erasing saved preferences. `backend.setToolDisabled` takes exactly `{"instanceId":"work","tool":"bash","disabled":true}`; use `false` to remove that exclusion. Each write sets one target state idempotently. Both methods return the same snapshot, for example:
+`backend.tools` (no parameters) lists instances of registered backends and their saved exclusions. An instance without `pending` and with `customNames: false` and `tools: []` is read-only: no tools can be disabled through Mogu, and `disabledTools` is `[]` without erasing saved preferences. `backend.setToolDisabled` takes exactly `{"instanceId":"work","tool":"bash","disabled":true}`; use `false` to remove that exclusion. Each write sets one target state idempotently. Both methods return the same snapshot, for example:
 
 ```json
 {"instances":[{"instanceId":"work","label":"Work","tools":["read","bash"],"customNames":true,"disabledTools":["bash"]}]}
 ```
 
 All lists are arrays, even when empty. Only `instanceId` identifies a row; `label` is for display. Names are exact, case-sensitive and match `^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$`. If `customNames` is false, only names in `tools` are accepted; otherwise these are suggestions. Invalid parameters, unknown instances, unsupported tools or exceeding 128 exclusions per instance give `bad_request`. A full request queue gives `busy`; unreadable or unwritable settings give `unavailable`.
+
+When a required native hook is not ready, the optional `pending` object holds the editable `tools`, `customNames` and `disabledTools` instead. Display these exclusions as pending. The top-level fields stay `[]`, `false` and `[]` respectively so older clients see a read-only instance rather than reporting inactive exclusions as enabled. Ordinary tool switches never change native files.
+
+Only instances supporting management include `hook`: `path` is the full path on the daemon host; `installed` indicates a matching entry, not guaranteed interception. An absent `problem` allows installation or removal. With `conflict` (different entry with the same name), `unavailable` (unsafe to modify), or an unknown problem, disable both actions. With `runtime_missing`, allow only removal of an installed entry.
+
+`backend.setToolHook` takes exactly `{"instanceId":"work","action":"install","confirmPath":"/home/work/.gemini/config/hooks.json"}` or the same fields with `"action":"uninstall"`. Before sending, show the host, full path, backup and shared-file impact; require explicit confirmation (default Cancel). Echo the displayed `hook.path`; the daemon chooses the destination and template. Unsupported instances, invalid fields and path mismatches give `bad_request`; unsafe changes give `unavailable`. A successful request returns the full `BackendTools` snapshot. The operation is idempotent, backs up existing files before replacement, and changes only the matching built-in entry. Instances sharing the file share hook status, not exclusions.
 
 Changes affect future session process starts and resumes, not running processes. The list is not a live inventory or a permission boundary. An actual change sends `{"event":"backend.toolsChanged","data":{}}` to all authenticated clients including the caller. Refresh with `backend.tools` on invalidation or if a write is unconfirmed.
 
@@ -707,7 +713,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Card actions](#plugin-card-actions) | `plugins.act` |
 | [Summaries](#session-summaries) | `session.summary` |
 | [Plugin settings](#plugin-settings) | `plugins.list`, `plugins.setEnabled`, `plugins.reload` |
-| [Backend tools](#backend-tool-settings) | `backend.tools`, `backend.setToolDisabled` |
+| [Backend tools](#backend-tool-settings) | `backend.tools`, `backend.setToolDisabled`, `backend.setToolHook` (`pending`, `hook`) |
 | [Subagents](#subagent-settings) | `delegates.list`, `delegates.update` |
 | [Plan usage settings](#plan-usage-settings) | `usage.settings`, `usage.setEnabled`, `usage.setSource` |
 | [Plan usage & accounts](#other-features-and-compatibility) | `usage.plans`, `usage.unsubscribe`, `accounts.list`, `accounts.unsubscribe` |

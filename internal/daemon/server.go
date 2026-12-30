@@ -851,7 +851,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			return s.delegateSettings(p.ctx, f)
 		})
 		return
-	case proto.MethodBackendTools, proto.MethodBackendSetToolDisabled:
+	case proto.MethodBackendTools, proto.MethodBackendSetToolDisabled, proto.MethodBackendSetToolHook:
 		s.requestBackendTools(p, f)
 		return
 	case proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource:

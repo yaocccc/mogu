@@ -62,7 +62,7 @@ const maxPendingUsageSettings = 8
 
 func (s *Server) requestSettings(p *peer, id uint64, method string, run func() (any, error)) {
 	mu := &s.reloadMu
-	tools := method == proto.MethodBackendTools || method == proto.MethodBackendSetToolDisabled
+	tools := method == proto.MethodBackendTools || method == proto.MethodBackendSetToolDisabled || method == proto.MethodBackendSetToolHook
 	delegates := method == proto.MethodDelegatesList || method == proto.MethodDelegatesUpdate
 	if tools {
 		mu = &s.backendToolsMu

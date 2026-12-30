@@ -143,6 +143,12 @@ func (m *Model) daemonSettingsChanged(read string) tea.Cmd {
 }
 
 func (m *Model) daemonSettingsReply(r request, msg client.Message) (tea.Cmd, error) {
+	// The file may already have changed. Report the failure even after navigation
+	// or an invalidation, but only refresh the page that initiated the write.
+	hookFailed := r.method == proto.MethodBackendSetToolHook && msg.Error != nil
+	if hookFailed {
+		m.warn(m.tr("Hook change unconfirmed · check Backend tools", "Hook 更改未确认，请检查后端工具设置"))
+	}
 	p := m.findPopup("setting")
 	if p == nil || p.version != r.version {
 		return nil, nil
@@ -189,7 +195,7 @@ func (m *Model) daemonSettingsReply(r request, msg client.Message) (tea.Cmd, err
 			return nil
 		})
 	}
-	if d.invalidated {
+	if d.invalidated || hookFailed {
 		// Even a write reply can predate another client's change. Coalesce
 		// invalidations into one fresh read, never replay a write.
 		d.invalidated = false

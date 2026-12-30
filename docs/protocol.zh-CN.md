@@ -585,13 +585,19 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 ### 后端工具设置
 
-`backend.tools`（无参数）列出已注册后端的实例及保存的禁用项。`customNames: false` 且 `tools: []` 的实例为只读，无法通过 Mogu 禁用工具；这时 `disabledTools` 为 `[]`，不删除原有偏好。`backend.setToolDisabled` 只接受 `{"instanceId":"work","tool":"bash","disabled":true}` 这三个字段；传 `false` 可撤销该禁用项。写入按单项幂等设置目标状态。两个方法都返回完整快照，例如：
+`backend.tools`（无参数）列出已注册后端的实例及保存的禁用项。没有 `pending`、`customNames: false` 且 `tools: []` 的实例为只读，无法通过 Mogu 禁用工具；这时 `disabledTools` 为 `[]`，不删除原有偏好。`backend.setToolDisabled` 只接受 `{"instanceId":"work","tool":"bash","disabled":true}` 这三个字段；传 `false` 可撤销该禁用项。写入按单项幂等设置目标状态。两个方法都返回完整快照，例如：
 
 ```json
 {"instances":[{"instanceId":"work","label":"Work","tools":["read","bash"],"customNames":true,"disabledTools":["bash"]}]}
 ```
 
 列表为空也返回数组。以 `instanceId` 标识实例，`label` 仅供展示。工具名区分大小写，须完整匹配 `^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$`。`customNames` 为 false 时只接受 `tools` 中的名称，为 true 时该列表仅供参考。参数错误、未知实例、不支持的工具或每实例超过 128 个禁用项返回 `bad_request`。请求队列已满返回 `busy`，设置无法读取或保存返回 `unavailable`。
+
+必需的原生 Hook 尚不可用时，改用可选对象 `pending` 中的 `tools`、`customNames` 和 `disabledTools` 展示和编辑禁用项，并标记为待生效。顶层同名字段分别保持 `[]`、`false` 和 `[]`，让旧客户端只读，避免误报为已禁用。普通工具开关不会修改原生文件。
+
+仅支持管理的实例返回 `hook`：`path` 为 daemon 主机上的完整路径；`installed` 表示条目匹配，不保证实际拦截。未返回 `problem` 时可安装或卸载。`conflict`（同名条目不匹配）、`unavailable`（无法安全修改）或未知问题均禁用两项操作。`runtime_missing` 时只允许卸载已安装的条目。
+
+`backend.setToolHook` 只接受 `{"instanceId":"work","action":"install","confirmPath":"/home/work/.gemini/config/hooks.json"}` 这三个字段，卸载时改用 `"action":"uninstall"`。发送前须展示主机、完整路径、备份方式及共享文件的影响，并要求明确确认（默认取消）。原样回传展示的 `hook.path`，目标和模板由 daemon 决定。不支持的实例、字段错误或路径不匹配返回 `bad_request`；无法安全修改返回 `unavailable`。成功时返回完整的 `BackendTools` 快照。操作幂等，替换前备份已有文件，只增删匹配的内置条目。共用文件的实例共享 Hook 状态，不共享禁用项。
 
 设置在新建或恢复会话进程时生效，不改变运行中的进程。列表不是实时工具清单，也不是权限边界。实际发生变更时，所有已认证连接（包括调用方）都会收到 `{"event":"backend.toolsChanged","data":{}}`。收到通知或写入结果未确认时，用 `backend.tools` 重新读取。
 
@@ -707,7 +713,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [卡片操作](#插件卡片操作) | `plugins.act` |
 | [摘要](#会话摘要) | `session.summary` |
 | [插件设置](#插件设置) | `plugins.list`、`plugins.setEnabled`、`plugins.reload` |
-| [后端工具](#后端工具设置) | `backend.tools`、`backend.setToolDisabled` |
+| [后端工具](#后端工具设置) | `backend.tools`、`backend.setToolDisabled`、`backend.setToolHook`（`pending`、`hook`） |
 | [子会话](#子会话设置) | `delegates.list`、`delegates.update` |
 | [套餐设置](#套餐额度设置) | `usage.settings`、`usage.setEnabled`、`usage.setSource` |
 | [额度与账号](#其他功能与兼容性) | `usage.plans`、`usage.unsubscribe`、`accounts.list`、`accounts.unsubscribe` |

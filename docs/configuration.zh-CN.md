@@ -15,13 +15,17 @@
 
 ### Antigravity CLI 工具开关
 
-默认只读。如需在 Mogu 的「设置 → 后端工具」中按实例拦截工具执行：
+在「设置 → 后端工具」中选择实例，无需先安装 Hook 即可保存禁用项。建议列表包括 `read_file`、`write_file`、`edit_file`、`run_command`、`manage_task`、`search_web` 和原生 `ask_question`（不是 Mogu 的 MCP 工具），并非实时工具清单。其他工具可按 `PreToolUse` 收到的 `toolCall.name` 输入完整名称，区分大小写，不支持通配符。
 
-1. 确认 `mogud` 的 `PATH` 能通过绝对路径找到可信的 `python3`。审阅[原生 Hook 模板](../internal/daemon/backend/agy/hooks.json)，将顶层 `mogu-tools` 条目原样合并到 daemon 主机的 `~/.gemini/config/hooks.json`。自定义 `root` 时，文件位于其父目录下的 `config/hooks.json`。备份已有文件，保留其他条目；文件不存在时可直接使用模板。Mogu 不会代为安装或改写配置。
-2. 重启 `mogud`，选择该实例。启动时只识别与模板匹配的条目（普通 JSON 文件，不超过 1 MiB）。可禁用 `read_file`、`write_file`、`edit_file`、`run_command` 和原生 `ask_question`（不是 Mogu 的 MCP 工具）。下次新建或恢复写者时，Mogu 将禁用项快照传给该进程，不改变已有写者。
-3. 如需卸载，只移除 `mogu-tools` 并重启 `mogud`。此实例恢复只读；已保存的选择暂时隐藏，重新启用后恢复。
+**待生效**表示 Mogu 已保存偏好，但还不能应用。普通工具开关不会改写原生配置，也不需要安装插件。
 
-在 Antigravity CLI 1.6.4 上验证过。模型仍能看到工具；`PreToolUse` 在调用时按精确名称拒绝执行。Hook 未运行、失败或超时时可能放行，不能替代权限设置或沙箱。
+1. 确认 `mogud` 的 `PATH` 能通过绝对路径找到可信的 `python3`。可先审阅[原生 Hook 模板](../internal/daemon/backend/agy/hooks.json)。
+2. 在 TUI 或 Web 选择「安装 Hook」，核对 daemon 主机和完整文件路径，再确认（默认取消）。默认路径为该主机的 `~/.gemini/config/hooks.json`；自定义 `root` 时，文件位于其父目录下的 `config/hooks.json`。**使用同一文件的实例共享 Hook**，但禁用列表仍按实例独立保存。
+3. Mogu 只添加顶层 `mogu-tools` 条目。「卸载 Hook」须另行确认，只删除与模板匹配的条目，保留禁用列表并恢复为待生效。两种操作都会立即刷新设置，无需重启 `mogud`。新建或恢复的写者进程通过 `MOGU_AGY_DISABLED_TOOLS` 接收该实例的禁用列表快照，不改变运行中的写者。未设置该变量时，Hook 会放行调用。
+
+替换已有文件前，Mogu 会在同目录按原样备份为 `hooks.json.mogu-*.bak`，备份和新文件的权限均为 `0600`。其他条目保留不变。遇到同名冲突、不可信路径、符号链接、非常规文件、格式错误或含重复键的 JSON，或文件超过 1 MiB 时，Mogu 拒绝修改。请避免同时编辑该文件。若要手动管理，先备份，只合并或删除模板条目，再刷新设置。
+
+模型仍能看到工具，`PreToolUse` 在调用时按精确名称拒绝执行。Mogu 无法验证名称是否存在、工具是否触发 Hook。Hook 未运行、失败或超时时可能放行，不能替代权限设置或沙箱。
 
 ## mogud init
 

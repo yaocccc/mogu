@@ -2,11 +2,53 @@
 // prompt arrives on the same session. Waiting for idle would deadlock here.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { browserFixture, observeSubmissions, send } from './helpers.mjs'
 
 const site = browserFixture()
+
+test('agy lists suggested tools and saves exact exclusions before hook setup', async t => {
+  const { page, context, errors } = await site.open()
+  t.after(() => context.close())
+  await send(page, '/setting')
+  await page.getByTestId('settings-tab-backend-tools').click()
+  const panel = page.locator('[data-section="backend-tools"]')
+  await panel.getByText(/not applied until the tool hook/).waitFor()
+  const path = join(process.env.HOME, '.gemini', 'config', 'hooks.json')
+  assert.equal(await panel.getByTestId('backend-tool-hook-path').textContent(), path)
+  const suggested = panel.locator('[data-tool="run_command"]')
+  await suggested.click()
+  await suggested.getByText('Pending · Undo').waitFor()
+  await panel.locator('form input').fill('plugin.Run:extra')
+  await panel.locator('form button').click()
+  const custom = panel.locator('[data-tool="plugin.Run:extra"]')
+  await custom.getByText('Pending · Undo').waitFor()
+  await custom.click()
+  await custom.waitFor({ state: 'detached' })
+  assert.equal(existsSync(path), false)
+
+  await page.setViewportSize({ width: 375, height: 667 })
+  const action = panel.getByTestId('backend-tool-hook-action')
+  await action.click()
+  const message = page.getByTestId('confirm-message')
+  assert.ok((await message.textContent()).includes(path))
+  assert.equal(await page.getByTestId('confirm-cancel').evaluate(el => el === document.activeElement), true)
+  await page.keyboard.press('Enter')
+  await message.waitFor({ state: 'detached' })
+  assert.equal(existsSync(path), false)
+  await action.click()
+  await page.getByTestId('confirm-yes').click()
+  await suggested.getByText('Disabled · Undo').waitFor()
+  assert.ok(JSON.parse(readFileSync(path, 'utf8'))['mogu-tools'])
+  await action.click()
+  await page.getByTestId('confirm-yes').click()
+  await suggested.getByText('Pending · Undo').waitFor()
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), {})
+  await suggested.click()
+  await suggested.getByText('Disable', { exact: true }).waitFor()
+  assert.deepEqual(errors, [])
+})
 
 test('busy Enter overlaps an agy prompt without cancelling or starting another session', async t => {
   const { calls, onSocket } = observeSubmissions()
