@@ -117,7 +117,7 @@ func publicOffer(path string) []string {
 	if path == proto.PairPath {
 		return []string{"mogu.noise.v1"}
 	}
-	return []string{"mogu.noise.v1", "mogu.rpc.v16"}
+	return []string{"mogu.noise.v1", "mogu.rpc.v17"}
 }
 
 func (f *pairFixture) upgrade(t *testing.T, path string) *websocket.Conn {
@@ -240,23 +240,23 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 	var health struct{ Protocol, Auth int }
 	_ = json.NewDecoder(resp.Body).Decode(&health)
 	resp.Body.Close()
-	require.Thatf(t, health.Protocol == 16 && health.Auth == 3, "health %+v", health)
+	require.Thatf(t, health.Protocol == 17 && health.Auth == 3, "health %+v", health)
 
 	local := wsURL(f.local, proto.WSPath)
-	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v16"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}, "Origin": {"http://evil.example"}}}); code != 403 {
+	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v17"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}, "Origin": {"http://evil.example"}}}); code != 403 {
 		t.Fatalf("local with Origin: %d", code)
 	}
 	if code := dialStatus(t, local+"?token="+pairMaster, nil); code != 401 {
 		t.Fatalf("local query token: %d", code)
 	}
 	cred, _ := f.pair(t, "laptop")
-	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v16"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 401 {
+	if code := dialStatus(t, local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v17"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}}}); code != 401 {
 		t.Fatalf("device credential on local: %d", code)
 	}
-	c, _, err := websocket.Dial(t.Context(), local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v16"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}}})
+	c, _, err := websocket.Dial(t.Context(), local, &websocket.DialOptions{Subprotocols: []string{"mogu.rpc.v17"}, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}}})
 	require.NoError(t, err)
 	defer c.CloseNow()
-	require.That(t, c.Subprotocol() == "mogu.rpc.v16", "local RPC version was not selected")
+	require.That(t, c.Subprotocol() == "mogu.rpc.v17", "local RPC version was not selected")
 	require.That(t, daemonInfo(t, c).Protocol == proto.Version, "local master connection")
 	req, _ := http.NewRequest("POST", f.local+proto.PairingOpenPath, nil)
 	req.Header.Set("Origin", "http://evil.example")
@@ -268,9 +268,9 @@ func TestPublicListenerAuthBoundary(t *testing.T) {
 
 func TestRPCUpgradeRequiresExactOffer(t *testing.T) {
 	f := newPairFixture(t, "")
-	const noise, rpc = "mogu.noise.v1", "mogu.rpc.v16"
+	const noise, rpc = "mogu.noise.v1", "mogu.rpc.v17"
 	for _, offer := range [][]string{
-		{noise}, {rpc}, {rpc, noise}, {noise, "mogu.rpc.v1"}, {noise, "mogu.rpc.v2"}, {noise, "mogu.rpc.v3"}, {noise, "mogu.rpc.v4"}, {noise, "mogu.rpc.v5"}, {noise, "mogu.rpc.v6"}, {noise, "mogu.rpc.v7"}, {noise, "mogu.rpc.v8"}, {noise, "mogu.rpc.v9"}, {noise, "mogu.rpc.v10"}, {noise, "mogu.rpc.v11"}, {noise, "mogu.rpc.v12"}, {noise, "mogu.rpc.v13"}, {noise, "mogu.rpc.v14"}, {noise, "mogu.rpc.v15"}, {noise, "MOGU.RPC.V16"},
+		{noise}, {rpc}, {rpc, noise}, {noise, "mogu.rpc.v1"}, {noise, "mogu.rpc.v2"}, {noise, "mogu.rpc.v3"}, {noise, "mogu.rpc.v4"}, {noise, "mogu.rpc.v5"}, {noise, "mogu.rpc.v6"}, {noise, "mogu.rpc.v7"}, {noise, "mogu.rpc.v8"}, {noise, "mogu.rpc.v9"}, {noise, "mogu.rpc.v10"}, {noise, "mogu.rpc.v11"}, {noise, "mogu.rpc.v12"}, {noise, "mogu.rpc.v13"}, {noise, "mogu.rpc.v14"}, {noise, "mogu.rpc.v15"}, {noise, "mogu.rpc.v16"}, {noise, "MOGU.RPC.V17"},
 		{noise, rpc, rpc}, {noise, rpc, "extra"}, {noise, "", rpc},
 	} {
 		code := dialStatus(t, wsURL(f.public, proto.WSPath), &websocket.DialOptions{Subprotocols: offer})
@@ -282,7 +282,7 @@ func TestRPCUpgradeRequiresExactOffer(t *testing.T) {
 	require.Thatf(t, code == 401, "extra protocol header: %d", code)
 	code = dialStatus(t, wsURL(f.public, proto.PairPath), &websocket.DialOptions{Subprotocols: []string{noise, rpc}})
 	require.Thatf(t, code == 401, "RPC offer on /pair: %d", code)
-	for _, offer := range [][]string{nil, {"mogu.rpc.v1"}, {"mogu.rpc.v2"}, {"mogu.rpc.v3"}, {"mogu.rpc.v4"}, {"mogu.rpc.v5"}, {"mogu.rpc.v6"}, {"mogu.rpc.v7"}, {"mogu.rpc.v8"}, {"mogu.rpc.v9"}, {"mogu.rpc.v10"}, {"mogu.rpc.v11"}, {"mogu.rpc.v12"}, {"mogu.rpc.v13"}, {"mogu.rpc.v14"}, {"mogu.rpc.v15"}, {"MOGU.RPC.V16"}, {noise, rpc}, {rpc, rpc}, {rpc, "extra"}} {
+	for _, offer := range [][]string{nil, {"mogu.rpc.v1"}, {"mogu.rpc.v2"}, {"mogu.rpc.v3"}, {"mogu.rpc.v4"}, {"mogu.rpc.v5"}, {"mogu.rpc.v6"}, {"mogu.rpc.v7"}, {"mogu.rpc.v8"}, {"mogu.rpc.v9"}, {"mogu.rpc.v10"}, {"mogu.rpc.v11"}, {"mogu.rpc.v12"}, {"mogu.rpc.v13"}, {"mogu.rpc.v14"}, {"mogu.rpc.v15"}, {"mogu.rpc.v16"}, {"MOGU.RPC.V17"}, {noise, rpc}, {rpc, rpc}, {rpc, "extra"}} {
 		code := dialStatus(t, wsURL(f.local, proto.WSPath), &websocket.DialOptions{
 			Subprotocols: offer, HTTPHeader: http.Header{"Authorization": {"Bearer " + pairMaster}},
 		})

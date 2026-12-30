@@ -15,9 +15,9 @@ mkdir -p tests/internal/gofocus
 cp "$MOGU_SRC/tests/internal/gofocus/main.go" tests/internal/gofocus/
 touch cmd/mogud/main.go \
 	internal/{daemon/plugin,proto,view,tui,daemon/backend/pi,daemon/backend/pi/runtime,daemon/backend/codex,daemon/backend/codex/rpc}/pkg.go \
-	tests/check-docs.py web/e2e/{archive,sidebar,sidebar-history,mobile-nav,worktrees,plugin-actions,plugin-panel,composer,mobile-composer,multi-backend,smoke,themes,transcript,direct-send,agy-live}.spec.mjs
+	tests/check-docs.py web/e2e/{archive,sidebar,sidebar-history,mobile-nav,worktrees,journey,summary,tools,worker,composer,mobile-composer,multi-backend,smoke,themes,transcript,direct-send,agy-live}.spec.mjs
 printf 'package archtest\nimport "testing"\nfunc TestArch(t *testing.T) {}\n' > internal/archtest/deps_test.go
-printf 'package daemon\nimport "testing"\nfunc TestActions(t *testing.T) {}\n' > internal/daemon/plugin_presentation_wire_test.go
+printf 'package daemon\nimport "testing"\nfunc TestPanel(t *testing.T) {}\n' > internal/daemon/plugin_panel_test.go
 printf 'package tui\nimport "testing"\nfunc TestViewport(t *testing.T) {}\n' > internal/tui/viewport_test.go
 export MOGU_PLAN_PYTHON="$REAL_PYTHON"
 export PATH="$HOME:$PATH" calls="$MOGU_E2E/calls"
@@ -75,28 +75,28 @@ fi
 
 # A supported body-only edit goes through the case selector exactly once;
 # a failing test must never be retried by the change runner.
-printf 'package daemon\nimport "testing"\nfunc TestActions(t *testing.T) { t.Log(1) }\n' > internal/daemon/plugin_presentation_wire_test.go
+printf 'package daemon\nimport "testing"\nfunc TestPanel(t *testing.T) { t.Log(1) }\n' > internal/daemon/plugin_panel_test.go
 : > "$calls"
 rc=0
 go_exit=7 bash tests/test-changed.sh > "$MOGU_E2E/focus.log" 2>&1 || rc=$?
-if [[ $rc != 7 ]] || ! diff -u <(printf '%s\n' 'go test --focus ./internal/daemon TestActions') "$calls"; then
+if [[ $rc != 7 ]] || ! diff -u <(printf '%s\n' 'go test --focus ./internal/daemon TestPanel') "$calls"; then
 	echo 'Go focus or error propagation failed' >&2
 	fail=1
 fi
-git restore internal/daemon/plugin_presentation_wire_test.go
+git restore internal/daemon/plugin_panel_test.go
 
 # Docs only and infra only.
 check 'python3 tests/check-docs.py' README.md
 check 'infra' tests/verify.py
 
-# Example plugin: docs + daemon & plugin packages + E2E.
+# Only the Worker example is installed by browser fixtures.
 check 'python3 tests/check-docs.py
 go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin
-npm run e2e -- e2e/plugin-actions.spec.mjs' examples/plugins/todo.lua
+npm run e2e -- e2e/journey.spec.mjs e2e/summary.spec.mjs e2e/tools.spec.mjs e2e/worker.spec.mjs' examples/plugins/worker.lua
 
 # E2E=0 skips browser E2E cleanly.
 E2E=0 check 'python3 tests/check-docs.py
-go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin' examples/plugins/todo.lua
+go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin' examples/plugins/worker.lua
 
 # Protocol routes -> docs, Go, Web contract, E2E.
 E2E=0 check 'python3 tests/check-docs.py

@@ -5,13 +5,12 @@ import type { PluginSpan } from '@/protocol/types'
 import {
   detailPercent,
   formatQuotaValue,
-  isBuiltinQuotaTitle,
   parseQuotaLabel,
   quotaCountdown,
   resolveQuotaTone,
 } from '@/lib/quota'
 
-describe('plugin meters', () => {
+describe('quota meters', () => {
   // Inner footer widths, not viewport widths. Chromium checks the actual
   // insets, target separation and rendered +N at representative sizes.
   it.each([
@@ -75,21 +74,11 @@ describe('plugin meters', () => {
     expect(formatQuotaValue('12000', [{ text: '12000', code: true }])).toBe('12000')
   })
 
-  it('resolves built-in quota tones (<15% warning, 0% danger) while preserving plugin tones', () => {
-    expect(isBuiltinQuotaTitle('QUOTA')).toBe(true)
-    expect(isBuiltinQuotaTitle(' quota ')).toBe(true)
-    expect(isBuiltinQuotaTitle('Plan usage')).toBe(false)
-
-    expect(resolveQuotaTone(62, '', true)).toBe('ok')
-    expect(resolveQuotaTone(18, 'warning', true)).toBe('ok')
-    expect(resolveQuotaTone(15, 'warning', true)).toBe('ok')
-    expect(resolveQuotaTone(14, 'warning', true)).toBe('warning')
-    expect(resolveQuotaTone(7, 'danger', true)).toBe('warning')
-    expect(resolveQuotaTone(0, 'danger', true)).toBe('danger')
-
-    expect(resolveQuotaTone(20, 'warning', false)).toBe('warning')
-    expect(resolveQuotaTone(8, 'danger', false)).toBe('danger')
-    expect(resolveQuotaTone(5, '', false)).toBe('ok')
-    expect(resolveQuotaTone(0, '', false)).toBe('ok')
+  it('marks quota below 15% as low and only zero as exhausted', () => {
+    expect(resolveQuotaTone(62)).toBe('ok')
+    expect(resolveQuotaTone(15)).toBe('ok')
+    expect(resolveQuotaTone(14)).toBe('warning')
+    expect(resolveQuotaTone(7)).toBe('warning')
+    expect(resolveQuotaTone(0)).toBe('danger')
   })
 })

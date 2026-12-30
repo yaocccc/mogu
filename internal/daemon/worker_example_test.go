@@ -156,7 +156,7 @@ func (c workerViewCases) ModeHeader(t *testing.T) {
 
 func TestWorkerExampleNoSummary(t *testing.T) {
 	s := workerUsageServer(t)
-	require.That(t, len(s.widgets()) == 0, "worker should not add a session widget")
+	require.That(t, len(s.summaries()) == 0, "worker should not register a session summary")
 	summaries, err := s.plugins.manager.Summaries(t.Context(), "session", nil)
 	require.NoError(t, err)
 	require.That(t, len(summaries) == 0, summaries)

@@ -12,29 +12,24 @@ type PluginSpan struct {
 	Code      bool   `json:"code,omitempty"`
 }
 
-// PluginCard presents a plugin panel with text or display blocks.
+// PluginCard presents a read-only session summary with a plain text fallback.
 type PluginCard struct {
 	Blocks []DisplayBlock `json:"blocks,omitempty"`
 	ID     string         `json:"id"`
 	Title  string         `json:"title"`
 	Text   string         `json:"text"`
-	Spans  []PluginSpan   `json:"spans,omitempty"`
 }
 
-// PluginFooter is the sidebar's compact group of meters and hover detail.
-// TitleZh overrides Title for Chinese clients when present.
-type PluginFooter struct {
-	Variant string               `json:"variant,omitempty"` // compact (default) or minimal
-	Popover string               `json:"popover,omitempty"` // hover (default), click or none
-	Title   string               `json:"title"`
-	TitleZh string               `json:"titleZh,omitempty"`
-	Meters  []PluginMeter        `json:"meters"`
-	Details []PluginFooterDetail `json:"details,omitempty"`
+// QuotaFooter is the sidebar's compact group of meters and hover detail.
+type QuotaFooter struct {
+	Title   string              `json:"title"`
+	Meters  []QuotaMeter        `json:"meters"`
+	Details []QuotaFooterDetail `json:"details,omitempty"`
 }
 
-// PluginFooterDetail is a secondary row in a footer popover.
+// QuotaFooterDetail is a secondary row in a footer popover.
 // Spans decorate Value only.
-type PluginFooterDetail struct {
+type QuotaFooterDetail struct {
 	Label   string       `json:"label"`
 	Value   string       `json:"value"`
 	Spans   []PluginSpan `json:"spans,omitempty"`
@@ -42,7 +37,7 @@ type PluginFooterDetail struct {
 	ResetAt int64        `json:"resetAt,omitempty"` // optional countdown target, Unix ms
 }
 
-type PluginMeter struct {
+type QuotaMeter struct {
 	Label   string  `json:"label"`
 	Short   string  `json:"short,omitempty"`
 	Logo    string  `json:"logo,omitempty"`

@@ -57,19 +57,19 @@ func TestSessionSummaryWire(t *testing.T) {
 	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "turn/start") == 0)
 	e.w.call(proto.MethodPluginsRun, proto.PluginRunParams{Name: "demo.save"}, nil)
 	raw := readWireEvent[json.RawMessage](other, proto.EventPluginsSummaryChanged)
-	require.That(t, string(raw) == "{}" && !hasEvent(other.events, proto.EventPluginSidebarChanged), other.events)
+	require.That(t, string(raw) == "{}", other.events)
 	got = read()
 	require.That(t, len(got.Cards) == 2 && got.Cards[1].Text == m.LogicalID+"!", got)
 	info := callResult[proto.DaemonInfo](other, proto.MethodDaemonInfo, nil)
-	require.That(t, len(info.PluginSidebar) == 0, info.PluginSidebar)
+	require.That(t, len(info.PluginSummaries) == 3, info.PluginSummaries)
 }
 
 func TestSessionSummaryRefreshWire(t *testing.T) {
 	e := summaryFixture(t, `m.summary.register("state",{title="State",emptyText="No jobs",countRows=true,render=function() return {} end})`)
 	other := e.connect(t)
 	info := callResult[proto.DaemonInfo](other, proto.MethodDaemonInfo, nil)
-	want := proto.PluginWidget{Kind: "summary", ID: "demo.state", Title: "State", EmptyText: "No jobs", CountRows: true}
-	require.That(t, len(info.PluginWidgets) == 1 && info.PluginWidgets[0] == want && len(info.PluginSidebar) == 0, info.PluginWidgets)
+	want := proto.PluginSummary{ID: "demo.state", Title: "State", EmptyText: "No jobs", CountRows: true}
+	require.That(t, len(info.PluginSummaries) == 1 && info.PluginSummaries[0] == want, info.PluginSummaries)
 	m := discoveredCodex(t, e)
 	q := proto.SessionSummaryParams{Session: m.Session, BindingEpoch: &m.BindingEpoch}
 	got := callResult[proto.SessionSummaryResult](e.w, proto.MethodSessionSummary, q)
@@ -78,9 +78,9 @@ func TestSessionSummaryRefreshWire(t *testing.T) {
 		e.w.call(proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{ID: "demo", Enabled: enabled}, nil)
 		changed := readWireEvent[proto.PluginsChanged](other, proto.EventPluginsChanged)
 		if enabled {
-			require.That(t, len(changed.Widgets) == 1 && changed.Widgets[0] == want, changed)
+			require.That(t, len(changed.Summaries) == 1 && changed.Summaries[0] == want, changed)
 		} else {
-			require.That(t, changed.Widgets != nil && len(changed.Widgets) == 0, changed)
+			require.That(t, changed.Summaries != nil && len(changed.Summaries) == 0, changed)
 		}
 	}
 }
@@ -104,7 +104,7 @@ func TestSessionSummarySourceWire(t *testing.T) {
 			return {{kind="text",text=c.session.phase..":"..c.session.groups.tool.count}}
 		end})`)
 	info := callResult[proto.DaemonInfo](e.w, proto.MethodDaemonInfo, nil)
-	require.That(t, len(info.PluginWidgets) == 4, info.PluginWidgets)
+	require.That(t, len(info.PluginSummaries) == 4, info.PluginSummaries)
 	m := e.warmPi(t, "first", "private user prompt")
 	snap := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.Stats.CacheRead == 21504

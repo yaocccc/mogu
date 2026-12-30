@@ -137,7 +137,7 @@ Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存�
 
 在「子会话」中，用方向键或鼠标选中名称、描述即可输入。描述中按 `Enter` 换行、`Ctrl+S` 移到下一项。切换字段保留草稿，只有选择「保存」才会写入修改。
 
-外观、按键和侧栏显隐只改本机 [`tui.json`](configuration.md#终端配置tuijson) 或当前浏览器。终端与 Web 的[共享设置](configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机**，保存前核对主机名。
+外观和按键只改本机 [`tui.json`](configuration.md#终端配置tuijson) 或当前浏览器。终端与 Web 的[共享设置](configuration.md#改哪里何时生效)和 `/reload` 作用于**当前对话主机**，保存前核对主机名。
 
 ### 快捷键
 
@@ -299,7 +299,7 @@ In the terminal, open `/setting` and switch groups with `Tab` / `Shift+Tab` or b
 
 In **Subagents**, use the arrow keys or click to focus **Name** or **Description** and start typing. In the description, `Enter` inserts a line break and `Ctrl+S` moves to the next field. Moving between fields keeps your draft. Only **Save** writes your changes.
 
-Appearance, keys, and sidebar visibility affect only the local [`tui.json`](configuration.md#tuijson) or browser. In both clients, [shared settings](configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Check the hostname before saving.
+Appearance and keys affect only the local [`tui.json`](configuration.md#tuijson) or browser. In both clients, [shared settings](configuration.md#where-and-when-settings-apply) and `/reload` target the **current chat host**. Check the hostname before saving.
 
 ### Key bindings
 

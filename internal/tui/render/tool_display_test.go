@@ -199,7 +199,6 @@ func TestDisplayChecklistBoundaries(t *testing.T) {
 		func(r *view.DisplayRow) { r.Spans = []view.PluginSpan{{Text: "　 "}} },
 		func(r *view.DisplayRow) { r.Checked = new(false) },
 		func(r *view.DisplayRow) { r.Action = &view.DisplayAction{ID: "a", Label: "open"} },
-		func(r *view.DisplayRow) { r.Actions = []view.DisplayAction{{ID: "a", Label: "open"}} },
 		func(r *view.DisplayRow) { r.Collapsed = true },
 		func(r *view.DisplayRow) { r.Blocks = []view.DisplayBlock{{Kind: "text", Text: "child"}} },
 		func(r *view.DisplayRow) { r.Timer = &view.DisplayTimer{StartedAt: 1000} },

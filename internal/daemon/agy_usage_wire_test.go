@@ -129,14 +129,14 @@ func TestNativeAgyPlanUsageDaemonControls(t *testing.T) {
 
 	w := f.connect(t)
 	n := 0
-	waitFooter := func(want *view.PluginFooter) {
+	waitFooter := func(want *view.QuotaFooter) {
 		t.Helper()
 		for !reflect.DeepEqual(w.quotaFooter(), want) {
 			for ; ; n++ {
 				if n == len(w.events) {
 					w.read()
 				}
-				if w.events[n].Event == proto.EventPluginSidebarChanged {
+				if w.events[n].Event == proto.EventUsageFooterChanged {
 					n++
 					break
 				}
@@ -148,14 +148,14 @@ func TestNativeAgyPlanUsageDaemonControls(t *testing.T) {
 	rGemWeek := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC).UnixMilli()
 	r3pWeek := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC).UnixMilli()
 
-	gemWeek := view.PluginMeter{Label: "Gemini Models 7d", Short: "✦", Logo: "four-spark", Percent: 72, ResetAt: rGemWeek}
-	tpWeek := view.PluginMeter{Label: "Claude and GPT models 7d", Short: "△", Logo: "rising-arch", Percent: 0, Tone: "danger", ResetAt: r3pWeek}
-	gem5h := view.PluginFooterDetail{Label: "Gemini Models 5h", Value: "85%", ResetAt: r5h}
+	gemWeek := view.QuotaMeter{Label: "Gemini Models 7d", Short: "✦", Logo: "four-spark", Percent: 72, ResetAt: rGemWeek}
+	tpWeek := view.QuotaMeter{Label: "Claude and GPT models 7d", Short: "△", Logo: "rising-arch", Percent: 0, Tone: "danger", ResetAt: r3pWeek}
+	gem5h := view.QuotaFooterDetail{Label: "Gemini Models 5h", Value: "85%", ResetAt: r5h}
 
-	waitFooter(&view.PluginFooter{
+	waitFooter(&view.QuotaFooter{
 		Title:   "QUOTA",
-		Meters:  []view.PluginMeter{gemWeek, tpWeek},
-		Details: []view.PluginFooterDetail{gem5h},
+		Meters:  []view.QuotaMeter{gemWeek, tpWeek},
+		Details: []view.QuotaFooterDetail{gem5h},
 	})
 	require.That(t, countCalls(logDefault) == 1, "expected 1 shared poll", countCalls(logDefault))
 	require.That(t, countCalls(logCustom) == 0, "custom-root instance must fail closed without running agy", countCalls(logCustom))
@@ -187,10 +187,10 @@ func TestNativeAgyPlanUsageDaemonControls(t *testing.T) {
 	callResult[proto.UsageSettings](w, proto.MethodUsageSetSource, proto.UsageSetSourceParams{
 		InstanceID: "agy", Provider: "antigravity", Item: "3p-weekly", Enabled: false,
 	})
-	waitFooter(&view.PluginFooter{
+	waitFooter(&view.QuotaFooter{
 		Title:   "QUOTA",
-		Meters:  []view.PluginMeter{gemWeek},
-		Details: []view.PluginFooterDetail{gem5h},
+		Meters:  []view.QuotaMeter{gemWeek},
+		Details: []view.QuotaFooterDetail{gem5h},
 	})
 	require.That(t, len(plans(w)) == 3 && countCalls(logDefault) == 1, countCalls(logDefault))
 

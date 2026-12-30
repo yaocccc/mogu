@@ -15,18 +15,18 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// fixtureFooter is what a quota provider publishes: its own title,
+// fixtureFooter is what the built-in quota footer publishes: its title,
 // tones and countdowns.
-func fixtureFooter() *view.PluginFooter {
-	return &view.PluginFooter{Title: "Quota", TitleZh: "额度", Meters: []view.PluginMeter{
+func fixtureFooter() *view.QuotaFooter {
+	return &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{
 		{Label: "Codex", Short: "⌘", Logo: "hex-knot", Percent: 56, ResetAt: time.Now().Add(74 * time.Hour).UnixMilli()},
 		{Label: "Claude", Short: "✳", Logo: "starburst", Percent: 25, Tone: "warning"},
 	}}
 }
 
-// setFooter installs a plugin footer on the foreground daemon.
-func setFooter(m *Model, f *view.PluginFooter) {
-	m.info.PluginFooter = f
+// setFooter installs a quota footer on the foreground daemon.
+func setFooter(m *Model, f *view.QuotaFooter) {
+	m.info.QuotaFooter = f
 }
 
 func lastRow(m *Model) string {
@@ -34,7 +34,7 @@ func lastRow(m *Model) string {
 	return rows[len(rows)-1]
 }
 
-// usageRow is the sidebar footer row and the first column of its plugin meter
+// usageRow is the sidebar footer row and the first column of its quota meter
 // cells (the content start when there are none).
 func usageRow(t *testing.T, m *Model) (x, y int) {
 	t.Helper()
@@ -47,8 +47,8 @@ func usageRow(t *testing.T, m *Model) (x, y int) {
 	return x, m.height - 1
 }
 
-// Native plan usage alone never reaches the sidebar footer: only a plugin
-// footer (daemon.info, then plugins.sidebarChanged replacements) does.
+// Native plan usage subscriptions are not needed for the sidebar footer:
+// daemon.info.quotaFooter and usage.footerChanged replacements drive it.
 func TestPlanUsageFromProtocol(t *testing.T) {
 	m, d := modelFixture(t)
 	drain(t, m, m.bootstrap())
@@ -57,24 +57,24 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 		require.That(t, (<-d.requests).Method != proto.MethodUsagePlans, "client requested native quotas")
 	}
 	got := lastRow(m)
-	require.Thatf(t, !strings.Contains(got, "%") && !m.usageRowAt(0, m.height-1), "usage shown without a plugin: %q", got)
-	m.setInfo(proto.DaemonInfo{PluginFooter: fixtureFooter()})
+	require.Thatf(t, !strings.Contains(got, "%") && !m.usageRowAt(0, m.height-1), "usage shown without a footer: %q", got)
+	m.setInfo(proto.DaemonInfo{QuotaFooter: fixtureFooter()})
 	require.That(t, strings.Contains(lastRow(m), "⌘ 56% | ✳ 25%"), "missing initial footer")
 	setFooter(m, nil)
-	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: fixtureFooter()}))
+	drain(t, m, event(m, proto.EventUsageFooterChanged, proto.UsageFooter{Footer: fixtureFooter()}))
 	got = lastRow(m)
-	require.Thatf(t, strings.Contains(got, "⌘ 56% | ✳ 25%"), "plugin footer row %q", got)
-	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: &view.PluginFooter{Title: "Quota", Meters: []view.PluginMeter{{Label: "Codex", Percent: 0}}}}))
+	require.Thatf(t, strings.Contains(got, "⌘ 56% | ✳ 25%"), "quota footer row %q", got)
+	drain(t, m, event(m, proto.EventUsageFooterChanged, proto.UsageFooter{Footer: &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{{Label: "Codex", Percent: 0}}}}))
 	got = lastRow(m)
 	require.Thatf(t, strings.Contains(got, " 0%") && !strings.Contains(got, " | "), "changed footer row %q", got)
-	// A replacement without a footer (plugin unloaded) clears it.
-	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{}))
-	require.That(t, !strings.Contains(lastRow(m), "%") && !m.usageRowAt(0, m.height-1), "unloaded footer kept a row or hover target")
+	// A replacement without a footer clears it.
+	drain(t, m, event(m, proto.EventUsageFooterChanged, proto.UsageFooter{}))
+	require.That(t, !strings.Contains(lastRow(m), "%") && !m.usageRowAt(0, m.height-1), "cleared footer kept a row or hover target")
 }
 
 func TestPlanUsageHoverDetail(t *testing.T) {
 	m, d := modelFixture(t)
-	m.setLanguage(i18n.English) // the popup title is asserted in English
+	m.setLanguage(i18n.English)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
 	setFooter(m, fixtureFooter())
@@ -85,7 +85,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	// The row never restyles on hover; the detail waits for the delay.
 	before := m.View().Content
 	cmd := m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
-	require.Thatf(t, cmd != nil && m.usageHover.on && !m.usageHover.shown && !strings.Contains(screen(m), "Quota"), "detail opened without delay")
+	require.Thatf(t, cmd != nil && m.usageHover.on && !m.usageHover.shown && !strings.Contains(screen(m), "QUOTA"), "detail opened without delay")
 	got := m.pointerShapeAt(x+2, y)
 	require.Thatf(t, got == pointerHand, "pointer before hover delay = %q", got)
 	require.That(t, strings.Split(m.View().Content, "\n")[y] == strings.Split(before, "\n")[y], "hover restyled the usage row")
@@ -95,7 +95,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	stale := usageHoverMsg{m.usageHover.seq}
 	m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 3})
 	m.update(stale)
-	require.That(t, !m.usageHover.shown && !strings.Contains(screen(m), "Quota"), "stale timer opened the detail")
+	require.That(t, !m.usageHover.shown && !strings.Contains(screen(m), "QUOTA"), "stale timer opened the detail")
 	m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
 	m.update(stale)
 	require.That(t, !m.usageHover.shown, "old timer opened the detail after re-entering")
@@ -103,20 +103,15 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	box, by, ok := m.usagePopup()
 	require.Thatf(t, ok && by == y-len(box) && ansi.StringWidth(box[0]) == m.lay.sideW-1, "popup %v at %d", ok, by)
 	rows = strings.Split(screen(m), "\n")
-	require.Thatf(t, strings.HasPrefix(rows[by], "╭") && strings.Contains(rows[by+1], "Quota") && strings.Contains(rows[by+3], "Codex"), "popup not drawn:\n%s", strings.Join(rows[by:], "\n"))
+	require.Thatf(t, strings.HasPrefix(rows[by], "╭") && strings.Contains(rows[by+1], "QUOTA") && strings.Contains(rows[by+3], "Codex"), "popup not drawn:\n%s", strings.Join(rows[by:], "\n"))
 	require.Thatf(t, strings.Contains(rows[by+3], "3d2h") || strings.Contains(rows[by+3], "3d1h"), "countdown missing: %q", rows[by+3])
-	// The plugin's tone colors the detail; no threshold applies.
+	// The footer's tone colors the detail; no threshold applies.
 	require.Thatf(t, strings.Contains(rows[by+4], "25%") && strings.Contains(m.View().Content, paint("25%", m.opts.Theme.Warning)), "tone missing: %q", rows[by+4])
-	// The open detail follows a language switch (the plugin's titleZh).
-	m.setLanguage(i18n.Chinese)
-	s := screen(m)
-	require.Thatf(t, strings.Contains(s, "额度") && !strings.Contains(s, "Quota"), "detail not in Chinese:\n%s", s)
-	m.setLanguage(i18n.English)
 	// A popup owns the pointer: the detail closes and cannot reopen.
 	drain(t, m, m.openHelp())
 	_, _, ok = m.usagePopup()
 	require.That(t, !ok, "detail shown under a popup")
-	require.That(t, m.trackUsageHover(x+2, y) == nil && !m.usageHover.on && !strings.Contains(screen(m), "Quota"), "usage row hoverable under a popup")
+	require.That(t, m.trackUsageHover(x+2, y) == nil && !m.usageHover.on && !strings.Contains(screen(m), "QUOTA"), "usage row hoverable under a popup")
 	got = m.pointerShapeAt(x+2, y)
 	require.Thatf(t, got == pointerText, "pointer on inactive usage row = %q", got)
 	m.modals = nil
@@ -126,13 +121,13 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	_, _, ok = m.usagePopup()
 	require.That(t, ok, "detail did not reopen")
 	m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 5})
-	require.That(t, !strings.Contains(screen(m), "Quota"), "detail stayed after leaving")
-	// Unloading the plugin closes an open detail.
+	require.That(t, !strings.Contains(screen(m), "QUOTA"), "detail stayed after leaving")
+	// Clearing the footer closes an open detail.
 	m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
 	m.update(usageHoverMsg{m.usageHover.seq})
-	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{}))
+	drain(t, m, event(m, proto.EventUsageFooterChanged, proto.UsageFooter{}))
 	_, _, ok = m.usagePopup()
-	require.Thatf(t, !ok && !strings.Contains(screen(m), "Quota"), "detail stayed after unload")
+	require.Thatf(t, !ok && !strings.Contains(screen(m), "QUOTA"), "detail stayed after clear")
 }
 
 // Details are hover-only rows: never in the compact row. A footer with only
@@ -143,7 +138,7 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
 	reset := time.Now().Add(90 * time.Minute).UnixMilli()
-	details := []view.PluginFooterDetail{
+	details := []view.QuotaFooterDetail{
 		{Label: "codex · Codex 5h", Value: "42%", Tone: "danger", ResetAt: reset},
 		{Label: "codex · Codex credits", Value: "9.25"},
 		{Label: "bad\x1b[31m", Value: "\n"}, // no text left: dropped
@@ -158,7 +153,7 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 		return strings.Split(screen(m), "\n")[by : by+len(box)]
 	}
 	// Details only: a neutral entry, no percentages in the row.
-	setFooter(m, &view.PluginFooter{Title: "Quota", Meters: []view.PluginMeter{}, Details: details})
+	setFooter(m, &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{}, Details: details})
 	row := lastRow(m)
 	require.That(t, strings.Contains(row, "…") && !strings.Contains(row, "%"), row)
 	box := strings.Join(open(), "\n")
@@ -177,28 +172,24 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 	require.That(t, strings.Contains(rows[3], "Codex") && strings.Contains(rows[4], "Claude") && strings.Contains(rows[5], "Codex 5h"), strings.Join(rows, "\n"))
 	// Removing the details (or all valid ones) removes the entry and the target.
 	m.update(tea.MouseMotionMsg{X: 0, Y: 0})
-	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: &view.PluginFooter{Title: "Quota", Meters: []view.PluginMeter{}, Details: details[2:]}}))
+	drain(t, m, event(m, proto.EventUsageFooterChanged, proto.UsageFooter{Footer: &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{}, Details: details[2:]}}))
 	row = lastRow(m)
 	require.That(t, !strings.Contains(row, "…") && !m.usageRowAt(m.width-2, m.height-1), row)
 	_, meters := m.footerMeters()
 	require.That(t, len(meters) == 0 && len(m.footerDetails()) == 0, meters)
 }
 
-func TestMeterFooterPopoverModes(t *testing.T) {
+func TestQuotaFooterClickPin(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.setLanguage(i18n.English)
 	f := fixtureFooter()
-	f.Variant, f.Popover = "minimal", "click"
-	f.Details = []view.PluginFooterDetail{{Label: "Worker", Value: "active"}}
+	f.Details = []view.QuotaFooterDetail{{Label: "Worker", Value: "active"}}
 	setFooter(m, f)
 	x, y := usageRow(t, m)
-	require.That(t, strings.Contains(lastRow(m), "56% +1") && !strings.Contains(lastRow(m), "25%"))
-	m.update(tea.MouseMotionMsg{X: x, Y: y})
-	m.update(usageHoverMsg{m.usageHover.seq})
-	mustNotContain(t, m, "Worker")
+	require.That(t, strings.Contains(lastRow(m), "⌘ 56% | ✳ 25%"))
 	clickAt(t, m, x, y)
 	m.update(tea.MouseMotionMsg{X: x, Y: 1})
-	mustContain(t, m, "Quota", "Codex", "Claude", "Worker", "active")
+	mustContain(t, m, "QUOTA", "Codex", "Claude", "Worker", "active")
 	clickAt(t, m, x, y)
 	mustNotContain(t, m, "Worker")
 	clickAt(t, m, x, y)
@@ -211,18 +202,12 @@ func TestMeterFooterPopoverModes(t *testing.T) {
 	require.That(t, m.top() != nil && m.top().tag == "daemon" && !m.usageHover.on)
 	press(t, m, key(tea.KeyEscape))
 
-	f.Variant, f.Popover = "compact", "none"
-	require.That(t, strings.Contains(lastRow(m), "⌘ 56% | ✳ 25%") && m.footerTarget(x, y) == "")
-	m.update(tea.MouseMotionMsg{X: x, Y: y})
-	clickAt(t, m, x, y)
-	mustNotContain(t, m, "Worker")
-	f.Popover = "hover"
 	m.update(tea.MouseMotionMsg{X: x, Y: y})
 	m.update(usageHoverMsg{m.usageHover.seq})
 	mustContain(t, m, "Worker")
 	clickAt(t, m, x, y)
 	setFooter(m, fixtureFooter())
-	mustNotContain(t, m, "Worker", "Quota")
+	mustNotContain(t, m, "Worker", "QUOTA")
 	require.That(t, !m.usageHover.on, "replacement inherited the pin")
 }
 
@@ -232,11 +217,11 @@ func TestPlanUsageTallDetailScrolls(t *testing.T) {
 	m.setLanguage(i18n.English)
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	focusLive(t, m, d, "a")
-	var details []view.PluginFooterDetail
+	var details []view.QuotaFooterDetail
 	for i := range 40 {
-		details = append(details, view.PluginFooterDetail{Label: fmt.Sprintf("Row%02d", i), Value: "1"})
+		details = append(details, view.QuotaFooterDetail{Label: fmt.Sprintf("Row%02d", i), Value: "1"})
 	}
-	setFooter(m, &view.PluginFooter{Title: "Quota", Meters: []view.PluginMeter{}, Details: details})
+	setFooter(m, &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{}, Details: details})
 	x, y := usageRow(t, m)
 	m.update(tea.MouseMotionMsg{X: x, Y: y})
 	m.update(usageHoverMsg{m.usageHover.seq})
@@ -247,7 +232,7 @@ func TestPlanUsageTallDetailScrolls(t *testing.T) {
 		return strings.Join(strings.Split(screen(m), "\n")[by:by+len(rows)], "\n")
 	}
 	first := box()
-	require.That(t, strings.Contains(first, "Quota") && strings.Contains(first, "Row00") && strings.Contains(first, "↕ 1-") && !strings.Contains(first, "Row39"), first)
+	require.That(t, strings.Contains(first, "QUOTA") && strings.Contains(first, "Row00") && strings.Contains(first, "↕ 1-") && !strings.Contains(first, "Row39"), first)
 	wheel := func(b tea.MouseButton, n int) {
 		for range n {
 			m.update(tea.MouseWheelMsg{X: x, Y: y, Button: b})
@@ -255,7 +240,7 @@ func TestPlanUsageTallDetailScrolls(t *testing.T) {
 	}
 	wheel(tea.MouseWheelDown, 100) // clamped at the end
 	last := box()
-	require.That(t, strings.Contains(last, "Quota") && strings.Contains(last, "Row39") && strings.Contains(last, "/40") && !strings.Contains(last, "Row00"), last)
+	require.That(t, strings.Contains(last, "QUOTA") && strings.Contains(last, "Row39") && strings.Contains(last, "/40") && !strings.Contains(last, "Row00"), last)
 	wheel(tea.MouseWheelUp, 1)
 	require.That(t, strings.Contains(box(), "Row38") && !strings.Contains(box(), "Row39"), box())
 	wheel(tea.MouseWheelUp, 100)
@@ -274,7 +259,7 @@ func TestPlanUsageTallDetailScrolls(t *testing.T) {
 func TestPlanUsageCountdownUsesDaemonClock(t *testing.T) {
 	m, _ := modelFixture(t)
 	m.skew = 2 * time.Hour
-	setFooter(m, &view.PluginFooter{Title: "Q", Meters: []view.PluginMeter{{Label: "Codex", Percent: 80, ResetAt: time.Now().Add(3 * time.Hour).UnixMilli()}}})
+	setFooter(m, &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{{Label: "Codex", Percent: 80, ResetAt: time.Now().Add(3 * time.Hour).UnixMilli()}}})
 	_, f := m.footerMeters()
 	got := f[0].ResetAt.Sub(f[0].Now)
 	require.Thatf(t, got >= 59*time.Minute && got <= 61*time.Minute, "footer countdown base %v", got)
@@ -282,9 +267,10 @@ func TestPlanUsageCountdownUsesDaemonClock(t *testing.T) {
 
 func TestSidebarCountdownAfterDisconnect(t *testing.T) {
 	m, _ := wideFixture(t)
-	m.View()
-	m.info.PluginSidebar = []view.PluginCard{{ID: "demo.remaining", Blocks: []view.DisplayBlock{{Kind: "meter", ResetAt: time.Now().Add(time.Hour).UnixMilli()}}}}
-	require.That(t, m.sidebarMeterTick() != nil && m.sidebarMeterTick() == nil)
+	setFooter(m, fixtureFooter())
+	x, y := usageRow(t, m)
+	clickAt(t, m, x, y)
+	require.That(t, m.usageHover.shown && m.sidebarMeterTick() != nil && m.sidebarMeterTick() == nil)
 	old := sidebarMeterTick{m.generation}
 	m.dropConnection()
 	require.That(t, !m.meterTickPending && m.sidebarMeterTick() == nil, "disconnected timer left the next connection blocked")
@@ -296,7 +282,7 @@ func TestSidebarCountdownAfterDisconnect(t *testing.T) {
 func TestPlanUsageNeverOverflows(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
-	setFooter(m, &view.PluginFooter{Title: "Plan usage", Meters: []view.PluginMeter{
+	setFooter(m, &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{
 		{Label: "Codex", Short: "Cx", Percent: 4, Tone: "danger", ResetAt: time.Now().Add(time.Hour).UnixMilli()},
 		{Label: "Claude", Short: "Cl", Percent: 24, Tone: "warning"},
 		{Label: "A very long model window name that does not fit", Percent: 100},

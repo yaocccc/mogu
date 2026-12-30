@@ -18,14 +18,14 @@ func TestQuotaDisplayWeekly(t *testing.T) {
 		{InstanceID: "work", Label: "Model", WindowMinutes: 10080, RemainingPercent: new(10.0)},
 		{InstanceID: "work", Label: "Empty", WindowMinutes: 10080, RemainingPercent: new(0.0)},
 	}
-	meters := []view.PluginMeter{
+	meters := []view.QuotaMeter{
 		{Label: "Codex", Short: "Cx", Percent: 25.1, ResetAt: 4000000000000},
 		{Label: "Claude", Short: "Cl", Percent: 25, Tone: "warning"},
 		{Label: "Model", Percent: 10, Tone: "danger"},
 		{Label: "Empty", Percent: 0, Tone: "danger"},
 	}
 	footer := quotaDisplay(plans)
-	if !reflect.DeepEqual(footer, &view.PluginFooter{Title: "QUOTA", Meters: meters}) {
+	if !reflect.DeepEqual(footer, &view.QuotaFooter{Title: "QUOTA", Meters: meters}) {
 		t.Fatalf("weekly meters: footer=%+v", footer)
 	}
 }
@@ -41,8 +41,8 @@ func TestQuotaDisplayDetails(t *testing.T) {
 		{InstanceID: "other", Label: "Other credits", UnlimitedCredits: true},
 		{InstanceID: longID, Label: "Weekly", WindowMinutes: 10080, RemainingPercent: new(100.0)},
 	}
-	meters := []view.PluginMeter{{Label: "work · Codex 7d", Percent: 70}, {Label: longID, Percent: 100}}
-	details := []view.PluginFooterDetail{
+	meters := []view.QuotaMeter{{Label: "work · Codex 7d", Percent: 70}, {Label: longID, Percent: 100}}
+	details := []view.QuotaFooterDetail{
 		{Label: "work · Codex 5h", Value: "10%", Tone: "danger", ResetAt: 5000, Spans: []view.PluginSpan{{Text: "10%", Bold: true, Tone: "danger"}}},
 		{Label: "work · Codex credits", Value: "0"},
 		{Label: "other · Unknown duration", Value: "10%", Tone: "warning", Spans: []view.PluginSpan{{Text: "10%", Bold: true, Tone: "warning"}}},
@@ -50,7 +50,7 @@ func TestQuotaDisplayDetails(t *testing.T) {
 		{Label: "other · Other credits", Value: "∞"},
 	}
 	footer := quotaDisplay(plans)
-	if !reflect.DeepEqual(footer, &view.PluginFooter{Title: "QUOTA", Meters: meters, Details: details}) {
+	if !reflect.DeepEqual(footer, &view.QuotaFooter{Title: "QUOTA", Meters: meters, Details: details}) {
 		t.Fatalf("mixed plans: footer=%+v", footer)
 	}
 	if plans[0].Label != "Codex 5h" || *plans[0].RemainingPercent != 9.8 || plans[6].Label != "Weekly" {
@@ -64,7 +64,7 @@ func TestQuotaDisplayOnlyCredits(t *testing.T) {
 		{InstanceID: "work", Label: "Extra", Credits: new(1.75), ResetAt: 1234},
 		{InstanceID: "missing", Label: "Missing credits"},
 	})
-	want := &view.PluginFooter{Title: "QUOTA", Meters: []view.PluginMeter{}, Details: []view.PluginFooterDetail{
+	want := &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{}, Details: []view.QuotaFooterDetail{
 		{Label: "Balance", Value: "1"}, {Label: "Extra", Value: "2", ResetAt: 1234},
 	}}
 	if !reflect.DeepEqual(footer, want) {
@@ -85,7 +85,7 @@ func TestQuotaDisplayOverflow(t *testing.T) {
 	if footer == nil || len(footer.Meters) != 8 || len(footer.Details) != 64 {
 		t.Fatalf("expected 8 meters and 64 details: footer=%+v", footer)
 	}
-	ninth := view.PluginFooterDetail{Label: "a · Week 9", Value: "25%", Tone: "warning", ResetAt: 1234,
+	ninth := view.QuotaFooterDetail{Label: "a · Week 9", Value: "25%", Tone: "warning", ResetAt: 1234,
 		Spans: []view.PluginSpan{{Text: "25%", Bold: true, Tone: "warning"}}}
 	if footer.Meters[7].Label != "a · Week 8" || footer.Details[0].Label != "a · Daily" ||
 		!reflect.DeepEqual(footer.Details[1], ninth) || footer.Details[63].Label != "a · Week 71" {
@@ -124,7 +124,7 @@ func TestQuotaDisplayTextAndResetLimits(t *testing.T) {
 		{InstanceID: "work", Label: "Long short", Short: short + "!", WindowMinutes: 10080, RemainingPercent: new(60.0), ResetAt: 1 << 53},
 		{InstanceID: "work", Label: "Control", Short: "a\tb", WindowMinutes: 10080, RemainingPercent: new(50.0), ResetAt: -1},
 	})
-	meters := []view.PluginMeter{
+	meters := []view.QuotaMeter{
 		{Label: label, Short: short, Percent: 80, ResetAt: 1<<53 - 1},
 		{Label: "Long short", Percent: 60},
 		{Label: "Control", Percent: 50},

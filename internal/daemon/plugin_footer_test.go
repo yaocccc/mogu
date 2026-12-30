@@ -18,9 +18,32 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func (w *wire) quotaFooter() *view.PluginFooter {
+func (w *wire) quotaFooter() *view.QuotaFooter {
 	w.t.Helper()
-	return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
+	return callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).QuotaFooter
+}
+
+func quotaFooterUpdates(w *wire) func() proto.UsageFooter {
+	n := len(w.events)
+	return func() proto.UsageFooter {
+		w.t.Helper()
+		for {
+			if n == len(w.events) {
+				w.read()
+				continue
+			}
+			f := w.events[n]
+			n++
+			if f.Event == proto.EventUsageFooterChanged {
+				var update proto.UsageFooter
+				require.NoError(w.t, json.Unmarshal(f.Data, &update))
+				if update.Footer != nil {
+					require.That(w.t, update.Footer.Meters != nil, string(f.Data))
+				}
+				return update
+			}
+		}
+	}
 }
 
 func (w *wire) checkUsageSettings(enabled bool) {
@@ -44,35 +67,35 @@ func setupNativeQuota(t *testing.T, q *fakeQuota, interval time.Duration) (fixtu
 	writeAuth(t, f.agent, auth)
 	w := f.connect(t)
 	info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.That(t, info.PluginFooter == nil, "quota visible before enabling")
+	require.That(t, info.QuotaFooter == nil, "quota visible before enabling")
 	w.checkUsageSettings(false)
 	return f, w
 }
 
-func codexQuotaFooter() *view.PluginFooter {
-	return &view.PluginFooter{Title: "QUOTA", Meters: []view.PluginMeter{
+func codexQuotaFooter() *view.QuotaFooter {
+	return &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{
 		{Label: "Codex", Short: "⌘", Logo: "hex-knot", Percent: 80.2, ResetAt: 4000000000000},
-	}, Details: []view.PluginFooterDetail{{Label: "Codex credits", Value: "82334"}}}
+	}, Details: []view.QuotaFooterDetail{{Label: "Codex credits", Value: "82334"}}}
 }
 
 func TestNativeQuotaFromCachedPlans(t *testing.T) {
 	q := newFakeQuota(t)
 	f, w := setupNativeQuota(t, q, time.Hour) // no second poll during this test
 	passive := f.connect(t)
-	observe := pluginSidebarUpdates(passive)
+	observe := quotaFooterUpdates(passive)
 	require.That(t, passive.quotaFooter() == nil && q.total() == 0)
 	plans(w)
 	usageEvents(w, 1)
 	require.That(t, len(plans(w)) == 2 && w.quotaFooter() == nil, "usage.plans enabled the footer")
-	nextSidebar := pluginSidebarUpdates(w)
+	nextFooter := quotaFooterUpdates(w)
 	w.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: true}, nil)
 	want := codexQuotaFooter()
-	update := nextSidebar()
+	update := nextFooter()
 	require.That(t, reflect.DeepEqual(update.Footer, want) && reflect.DeepEqual(w.quotaFooter(), want), update)
 	require.That(t, reflect.DeepEqual(observe(), update), "peers received different footer data")
 	require.That(t, q.total() == 1, "enabling should reuse cached plans")
 	w.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: false}, nil)
-	require.That(t, nextSidebar().Footer == nil && w.quotaFooter() == nil, "quota still visible after disabling")
+	require.That(t, nextFooter().Footer == nil && w.quotaFooter() == nil, "quota still visible after disabling")
 	require.That(t, observe().Footer == nil, "stale quota on second peer")
 	p := plans(w)
 	require.That(t, len(p) == 2 && p[0].Credits == nil && p[1].Credits != nil && *p[1].Credits == 82334, "disabling the footer stopped usage.plans")
@@ -98,11 +121,11 @@ func TestNativeQuotaOverWire(t *testing.T) {
 	q.mu.Unlock()
 	require.That(t, q.total() == 0, "queried quota before enabling")
 
-	nextSidebar, observe := pluginSidebarUpdates(w), pluginSidebarUpdates(passive)
-	check := func(want *view.PluginFooter) {
+	nextFooter, observe := quotaFooterUpdates(w), quotaFooterUpdates(passive)
+	check := func(want *view.QuotaFooter) {
 		t.Helper()
-		update := nextSidebar()
-		require.That(t, len(update.Items) == 0 && reflect.DeepEqual(update.Footer, want), update)
+		update := nextFooter()
+		require.That(t, reflect.DeepEqual(update.Footer, want), update)
 		require.That(t, reflect.DeepEqual(observe(), update), "peers received different footer data")
 		for _, client := range []*wire{w, passive} {
 			require.That(t, reflect.DeepEqual(client.quotaFooter(), want), "stale daemon.info footer")
@@ -126,15 +149,15 @@ func TestNativeQuotaOverWire(t *testing.T) {
 	check(want)
 	// A credit-only footer must still be published with meters: [], not null.
 	q.set("chatgpt.com", 200, `{"credits":{"has_credits":false,"balance":"0"}}`)
-	want.Meters = []view.PluginMeter{}
+	want.Meters = []view.QuotaMeter{}
 	want.Details[0].Value = "0"
 	check(want)
-	// With no compact meters, changing just the balance still updates the sidebar.
+	// With no compact meters, changing just the balance still updates the footer.
 	q.set("chatgpt.com", 200, `{"credits":{"unlimited":true}}`)
 	want.Details[0].Value = "∞"
 	check(want)
 	q.set("chatgpt.com", 200, codexBody)
-	want.Meters = []view.PluginMeter{{Label: "Codex", Short: "⌘", Logo: "hex-knot", Percent: 80.2, ResetAt: 4000000000000}}
+	want.Meters = []view.QuotaMeter{{Label: "Codex", Short: "⌘", Logo: "hex-knot", Percent: 80.2, ResetAt: 4000000000000}}
 	want.Details[0].Value = "82334"
 	check(want)
 	passive.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: false}, nil)
@@ -174,11 +197,11 @@ func TestNativeQuotaSettingsStrict(t *testing.T) {
 	}
 	w.call(proto.MethodUsageSetEnabled, change, nil)
 	info := callResult[proto.DaemonInfo](other, proto.MethodDaemonInfo, nil)
-	require.That(t, len(info.PluginWidgets) == 0, info)
+	require.That(t, len(info.PluginSummaries) == 0, info)
 	require.That(t, !hasEvent(other.events, proto.EventUsageSettingsChanged), "idempotent enable invalidated settings")
 	other.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{}, nil)
 	info = callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-	require.That(t, len(info.PluginWidgets) == 0 && hasEvent(w.events, proto.EventUsageSettingsChanged), info)
+	require.That(t, len(info.PluginSummaries) == 0 && hasEvent(w.events, proto.EventUsageSettingsChanged), info)
 }
 
 func TestNativeQuotaUnavailable(t *testing.T) {
@@ -205,7 +228,7 @@ func TestNativeQuotaUnavailable(t *testing.T) {
 			require.That(t, !got.Available && got.Enabled == (dir != "") && got.Sources != nil, got)
 			w.fails(proto.CodeUnavailable, proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: !got.Enabled})
 			info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-			require.That(t, len(info.PluginWidgets) == 0 && info.PluginFooter == nil, info)
+			require.That(t, len(info.PluginSummaries) == 0 && info.QuotaFooter == nil, info)
 			time.Sleep(55 * time.Millisecond)
 			require.That(t, q.total() == 0 && !hasEvent(w.events, proto.EventUsageSettingsChanged))
 			b, err := os.ReadFile(path)
@@ -215,12 +238,11 @@ func TestNativeQuotaUnavailable(t *testing.T) {
 	}
 }
 
-func TestNativeQuotaConfigAndWidgets(t *testing.T) {
+func TestNativeQuotaConfigAndSummaries(t *testing.T) {
 	dir := pluginWireDir(t)
 	writeExamplePlugin(t, dir)
 	const source = `return {id="example", description="Test", onLoad=function(m)
 		m.summary.register("one",{title="Summary",render=function() return {{kind="text",text="body"}} end})
-		m.sidebar.register("one",{title="Sidebar",render=function() return {{kind="text",text="item"}} end})
 	end}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "example.lua"), []byte(source), 0600))
 	path := filepath.Join(dir, proto.DaemonConfigFile)
@@ -251,20 +273,18 @@ func TestNativeQuotaConfigAndWidgets(t *testing.T) {
 	}
 	check(true)
 	require.NoError(t, f.s.Reload())
-	widgets := []proto.PluginWidget{
-		{Kind: "sidebar", ID: "example.one", Title: "Sidebar"},
-		{Kind: "summary", ID: "example.one", Title: "Summary"},
+	summaries := []proto.PluginSummary{
+		{ID: "example.one", Title: "Summary"},
 	}
-	checkDisplay := func(footer *view.PluginFooter) {
+	checkDisplay := func(footer *view.QuotaFooter) {
 		t.Helper()
 		eventually(t, func() bool {
 			info := callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil)
-			return slices.Equal(info.PluginWidgets, widgets) && reflect.DeepEqual(info.PluginFooter, footer) &&
-				len(info.PluginSidebar) == 1 && info.PluginSidebar[0].ID == "example.one" && info.PluginSidebar[0].Text == "item"
+			return slices.Equal(info.PluginSummaries, summaries) && reflect.DeepEqual(info.QuotaFooter, footer)
 		})
 	}
 	checkDisplay(codexQuotaFooter())
-	// A rejected config edit must not clear live demand, widgets or the
+	// A rejected config edit must not clear live demand, summaries or the
 	// last published footer, nor overwrite the operator's invalid edit.
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)

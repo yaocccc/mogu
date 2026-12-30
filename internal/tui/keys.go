@@ -106,12 +106,12 @@ func (m *Model) helpText() string {
 		}
 		b.WriteByte('\n')
 	}
-	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /todo), even in a draft; use /<id>.<command> (e.g. /todo.todo) for conflicts. Other /commands (extensions, prompt templates, skills) go to the backend unchanged.\n"+
+	b.WriteString(m.tr("\nRun daemon plugin commands as /<command> (e.g. /review), even in a draft; use /<id>.<command> (e.g. /devFlow.handoff) for conflicts. Other /commands (extensions, prompt templates, skills) go to the backend unchanged.\n"+
 		"@ references files in the current session directory on the daemon host.\n"+
 		"Sidebar: ^1–9 select sessions. On headings: g group, n add, → manage project. On the pager: ← less, → more.\n"+
 		"Mouse: click the sidebar (daemon, search, new, sessions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
 		"Project list: ↑↓ select · ⏎ switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.",
-		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /todo.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给后端。\n"+
+		"\n用 /<命令>（如 /review）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /devFlow.handoff）。其余 /命令（扩展、提示词模板、技能）原样发送给后端。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
 			"侧栏：^1–9 切换会话；分组标题：g 分组、n 新建、→ 管理项目；分页：← 收起、→ 更多。\n"+
 			"鼠标：点击侧栏（daemon、搜索、新建、会话）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+

@@ -30,7 +30,7 @@ func TestPluginToolViews(t *testing.T) {
 		m.tools.register{driver={"pi"}, tool="review", card=card}
 		card.title="Changed"
 	end}`)
-	m := plugin.New(dir, nil)
+	m := plugin.New(dir)
 	defer m.Close()
 	var views atomic.Pointer[toolview.Registry]
 	bindToolViews(m, &views)
@@ -107,7 +107,7 @@ func TestPluginToolViewsConfigSwitch(t *testing.T) {
 		end
 		m.command("ping", function() return "pong" end)
 	end}`)
-	m := plugin.New(dir, nil)
+	m := plugin.New(dir)
 	defer m.Close()
 	var views atomic.Pointer[toolview.Registry]
 	bindToolViews(m, &views)

@@ -75,7 +75,7 @@ func TestUsageGroupCatalog(t *testing.T) {
 		native := usageTestDriver{providers: []string{"openai-codex"}, read: func(context.Context, string) ([]driver.PlanQuota, error) {
 			return []driver.PlanQuota{codex}, nil
 		}}
-		s := startUsageGroups(t, plugin.New("", nil), nil,
+		s := startUsageGroups(t, plugin.New(""), nil,
 			driver.Instance{ID: "pi", Kind: "pi", Driver: pi},
 			driver.Instance{ID: "native", Kind: "codex", Driver: native})
 		watch := &peer{ctx: s.ctx, out: make(chan outgoing, 16)}
@@ -128,7 +128,7 @@ func TestUsageGroupCatalog(t *testing.T) {
 
 func TestUsageGroupDemand(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := plugin.New("", nil)
+		m := plugin.New("")
 		cx := usageSource{InstanceID: "pi", Provider: "openai-codex", Item: "codex"}
 		cl := usageSource{InstanceID: "pi", Provider: "anthropic", Item: "claude"}
 		fb := usageSource{InstanceID: "pi", Provider: "anthropic", Item: "fable"}

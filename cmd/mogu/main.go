@@ -151,8 +151,6 @@ func run(args []string, out, stderr io.Writer) error {
 			notices = append(notices, err.Error()+lang.Text(en, zh))
 		}
 	}
-	opts.HiddenPluginSidebar, err = appearance.HiddenPluginSidebar()
-	warn(err, "; all plugin sidebar items are shown", "；显示全部插件侧栏项")
 	opts.SidebarByProject, err = appearance.SidebarByProject()
 	warn(err, "; sidebar grouping is off", "；侧栏不分组")
 	opts.ExpandedProjects, err = appearance.ExpandedProjects()

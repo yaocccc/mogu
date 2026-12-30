@@ -1,12 +1,5 @@
 import { oneLine } from '@/lib/format'
-import { type DisplayAction, type DisplayBlock, type DisplayRow, type PluginCard } from '@/protocol/types'
-
-/** Only a published card supplies controls. Tools and read-only views do not. */
-export interface DisplayControls {
-  disabled: boolean
-  pending: Set<string>
-  activate: (action: DisplayAction, event: MouseEvent) => void
-}
+import { type DisplayAction, type DisplayBlock, type DisplayRow } from '@/protocol/types'
 
 function keyed(items: { key?: string }[]): boolean {
   if (!Array.isArray(items)) return false
@@ -20,49 +13,27 @@ function keyed(items: { key?: string }[]): boolean {
   return true
 }
 
-// Index the actions of this snapshot, never commands, labels or array indices.
-// Fall back as a unit if the structure or an action is ambiguous.
-export function cardContent(card: PluginCard) {
-  if (!card.id || !card.blocks?.length) return
-  const index = inspectBlocks(card.blocks)
-  if (!index) return
-  const { actions, rows, checked, total, emptyList } = index
-  // An empty checklist may have an explanatory text block. An empty list
-  // inside another view must not hide its other content.
-  const emptyChecklist = emptyList && !rows && !actions.size && card.blocks.every(b => b.kind === 'text' || b.kind === 'list')
-  const progress = total || emptyChecklist ? checked + '/' + total : undefined
-  return { blocks: card.blocks, actions, rows, progress, emptyChecklist }
-}
-
-export function inspectBlocks(blocks: DisplayBlock[]) {
-  const actions = new Map<string, DisplayAction>()
-  function publish(a: DisplayAction) {
+export function inspectBlocks(blocks: DisplayBlock[]): boolean {
+  const actions = new Set<string>()
+  function validAction(a: DisplayAction): boolean {
     if (!a || typeof a.id !== 'string' || !a.id.trim() || actions.has(a.id) ||
         typeof a.label !== 'string' || !oneLine(a.label)) return false
-    actions.set(a.id, a)
+    actions.add(a.id)
     return true
   }
 
-  let checked = 0, total = 0, rows = 0, emptyList = false
   function validRow(row: DisplayRow): boolean {
-    if (row.action !== undefined && !publish(row.action)) return false
-    if (row.actions !== undefined && (!Array.isArray(row.actions) || !row.actions.every(publish))) return false
-    rows++
-    if (row.checked !== undefined) {
-      if (typeof row.checked !== 'boolean') return false
-      total++
-      if (row.checked) checked++
-    }
+    if (row.action !== undefined && !validAction(row.action)) return false
+    if (row.checked !== undefined && typeof row.checked !== 'boolean') return false
     return row.blocks === undefined || valid(row.blocks)
   }
-  function valid(blocks: DisplayBlock[]): boolean {
-    return keyed(blocks) && blocks.every(b => {
+  function valid(list: DisplayBlock[]): boolean {
+    return keyed(list) && list.every(b => {
       if ((b.text !== undefined && typeof b.text !== 'string') || (b.label !== undefined && typeof b.label !== 'string')) return false
-      if (b.action !== undefined && !publish(b.action)) return false
+      if (b.action !== undefined && !validAction(b.action)) return false
       switch (b.kind) {
         case 'list':
           if (b.rows !== undefined && !keyed(b.rows)) return false
-          if (!b.rows?.length) emptyList = true
           return !b.rows || b.rows.every(validRow)
         case 'section': return b.blocks === undefined || valid(b.blocks)
         case 'tabs': return !!b.tabs?.length && keyed(b.tabs) &&
@@ -75,5 +46,5 @@ export function inspectBlocks(blocks: DisplayBlock[]) {
       }
     })
   }
-  if (valid(blocks)) return { actions, rows, checked, total, emptyList }
+  return valid(blocks)
 }

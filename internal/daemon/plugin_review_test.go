@@ -19,7 +19,7 @@ func TestPluginToolReport(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "report.lua"), script, 0600))
-	m := plugin.New(dir, nil)
+	m := plugin.New(dir)
 	defer m.Close()
 	var views atomic.Pointer[toolview.Registry]
 	bindToolViews(m, &views)

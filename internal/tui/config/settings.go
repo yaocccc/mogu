@@ -68,7 +68,6 @@ type Preferences struct {
 		Language                preferenceValue[string]
 		Keybindings             preferenceValue[map[string]json.RawMessage]
 		LinkClick, MessageStyle preferenceValue[*string]
-		HiddenPluginSidebar     preferenceValue[[]string]
 		SidebarByProject        preferenceValue[bool]
 		ExpandedProjects        preferenceValue[[]string]
 		DaemonFollowAtStartup   preferenceValue[[]string]
@@ -106,28 +105,6 @@ func clientPath(name string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, name), nil
-}
-
-// HiddenPluginSidebar holds qualified sidebar card IDs for this client.
-func (a Preferences) HiddenPluginSidebar() ([]string, error) {
-	if err := cmp.Or(a.err, a.raw.HiddenPluginSidebar.err); err != nil {
-		return nil, err
-	}
-	return normalizeIDs(a.raw.HiddenPluginSidebar.value), nil
-}
-
-func SaveHiddenPluginSidebar(ids []string) error {
-	return savePref("hiddenPluginSidebar", normalizeIDs(ids))
-}
-
-func normalizeIDs(ids []string) []string {
-	out := []string{}
-	for _, id := range ids {
-		if id != "" && !slices.Contains(out, id) {
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 // ThemeName returns the saved theme preference, or the default.

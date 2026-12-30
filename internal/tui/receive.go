@@ -97,9 +97,9 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return m.refreshSummary(false), nil
 	case proto.EventPluginsChanged:
 		return receiveJSON(f.Data, func(v proto.PluginsChanged) tea.Cmd {
-			if v.Widgets != nil {
+			if v.Summaries != nil {
 				hadSummary := m.hasSummary()
-				m.info.PluginWidgets = v.Widgets
+				m.info.PluginSummaries = v.Summaries
 				if hadSummary != m.hasSummary() {
 					m.setPluginCommands(m.info.PluginCommands)
 				}
@@ -110,8 +110,8 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return updateJSON(f.Data, func(v proto.PluginCommands) {
 			m.setPluginCommands(v.Commands)
 		})
-	case proto.EventPluginSidebarChanged:
-		return updateJSON(f.Data, func(v proto.PluginSidebar) { m.info.PluginSidebar, m.info.PluginFooter = v.Items, v.Footer })
+	case proto.EventUsageFooterChanged:
+		return updateJSON(f.Data, func(v proto.UsageFooter) { m.info.QuotaFooter = v.Footer })
 	case proto.EventSessionClosed:
 		return receiveJSON(f.Data, func(v proto.SessionClosed) tea.Cmd {
 			cmd := m.refreshLater()

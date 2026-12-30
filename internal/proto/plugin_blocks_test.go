@@ -14,14 +14,17 @@ func TestPluginBlocksWire(t *testing.T) {
 		dst  any
 		wire string
 	}{
-		{"text card", &view.PluginCard{}, `{"id":"todo.list","title":"Tasks","text":"Pending"}`},
+		{"text card", &view.PluginCard{}, `{"id":"demo.plan","title":"Tasks","text":"Pending"}`},
 		{"explicit zero and unchecked", &view.PluginCard{}, `{
-			"id":"todo.list","title":"Tasks","text":"0%",
+			"id":"demo.plan","title":"Tasks","text":"0%",
 			"blocks":[{"kind":"meter","label":"Progress","percent":0},
 				{"kind":"list","rows":[{"key":"task","checked":false},{"key":"note"}]}]
 		}`},
 		{"tool view zero epoch", &ToolViewParams{}, `{"session":"s","bindingEpoch":0,"item":"i","target":"a"}`},
 		{"tool view only", &ToolViewResult{}, `{"open":{"container":"modal","title":"Tasks","blocks":[]}}`},
+		{"unchanged summaries", &PluginsChanged{}, `{}`},
+		{"clear summaries", &PluginsChanged{}, `{"summaries":[]}`},
+		{"clear quota", &UsageFooter{}, `{}`},
 		{"empty commands", &PluginCommands{}, `{"commands":[]}`},
 		{"commands", &PluginCommands{}, `{"commands":["demo.show"]}`},
 	} {

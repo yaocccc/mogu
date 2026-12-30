@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, send, shot } from './helpers.mjs'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { browserFixture, send, shot, Wire } from './helpers.mjs'
 
 const site = browserFixture()
 const tools = [
@@ -239,3 +241,59 @@ for (const mobile of [false, true]) {
     assert.deepEqual(errors, [])
   })
 }
+
+test('a single plugin reload keeps the previous version on a bad edit and refreshes other clients', { timeout: 30000 }, async t => {
+  const wire = new Wire()
+  await wire.connect()
+  const id = 'versionDemo'
+  const dir = join(process.env.MOGU_STATE_DIR, 'plugins')
+  const path = join(dir, id + '.lua')
+  const source = version => `return {id="versionDemo", name="Demo ${version}", version="${version}", description="Show build version", onLoad=function(m)\n` +
+    '  m.command("probe", function(ctx) ctx:notify("' + version + '") end)\n' +
+    'end}'
+  t.after(async () => {
+    try { await wire.call('plugins.setEnabled', { id, enabled: false }) } finally {
+      wire.close()
+      await unlink(path).catch(() => {})
+    }
+  })
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  await writeFile(path, source('1.0'), { flag: 'wx', mode: 0o600 })
+  await wire.call('plugins.setEnabled', { id, enabled: true })
+  const { page, context, errors } = await site.open(undefined, { locale: 'en-US' })
+  t.after(() => context.close())
+  page.setDefaultTimeout(6500)
+  const peer = await site.open(undefined, { locale: 'zh-CN' })
+  t.after(() => peer.context.close())
+  peer.page.setDefaultTimeout(6500)
+  await send(peer.page, '/setting')
+  await peer.page.getByTestId('settings-tab-plugins').click()
+  const peerPlugin = peer.page.locator('[data-plugin="versionDemo"]')
+  await peerPlugin.locator('[data-running-version]').filter({ hasText: '1.0' }).waitFor({ timeout: 6500 })
+  await send(page, '/setting')
+  await page.getByTestId('settings-tab-plugins').click()
+  const p = page.locator('[data-plugin="versionDemo"]')
+  const status = p.locator('[data-plugin-status]')
+  const reload = p.locator('[data-plugin-reload]')
+  assert.match(await p.locator('[data-running-version]').innerText(), /1\.0/)
+  await writeFile(path, source('2.0'))
+  await page.locator('[data-plugins-refresh]').click()
+  await status.filter({ hasText: 'Reload needed' }).waitFor()
+  assert.match(await p.locator('[data-file-version]').innerText(), /2\.0/)
+  // A syntax error makes the whole metadata table unreadable. Break the file after discovery.
+  await writeFile(path, 'return { secret_STRING_NEVER_DISPLAYED')
+  await reload.click()
+  await p.locator('[data-plugin-diagnostic]').filter({ hasText: 'Lua syntax error' }).waitFor()
+  assert.equal(await status.innerText(), 'Previous version running')
+  assert.equal(await p.locator('[data-plugin-name]').innerText(), 'Demo 1.0')
+  assert.doesNotMatch(await page.locator('body').innerText(), /secret_STRING_NEVER_DISPLAYED/)
+  assert.equal((await wire.call('plugins.run', { name: id + '.probe' })).notify, '1.0')
+  await writeFile(path, source('2.0'))
+  await reload.click()
+  await p.locator('[data-running-version]').filter({ hasText: '2.0' }).waitFor()
+  assert.equal(await status.innerText(), 'Running')
+  assert.equal(await p.locator('[data-plugin-diagnostic]').count(), 0)
+  assert.equal((await wire.call('plugins.run', { name: id + '.probe' })).notify, '2.0')
+  await peerPlugin.locator('[data-running-version]').filter({ hasText: '2.0' }).waitFor({ timeout: 6500 })
+  assert.deepEqual([...errors, ...peer.errors], [])
+})

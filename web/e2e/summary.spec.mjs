@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterLayout, browserFixture, installPlugins, RoutedWire, send, sendSettled, shot, Wire } from './helpers.mjs'
 
 const site = browserFixture()
-const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
+const summary = { id: 'updatePlan.plan', title: 'Plan' }
 
 const marker = [{ text: '[loading]' }]
 const timer = { startedAt: 1000, finishedAt: 753000 }
@@ -58,7 +58,7 @@ for (const phone of [false, true]) {
   test(`session Summary stays inside the ${phone ? 'phone' : 'desktop'} viewport`, { timeout: 30000 }, async t => {
     const reads = []
     let update = 'Initial'
-    const long = { kind: 'summary', id: 'notes.review', title: 'LongTitle'.repeat(8) }
+    const long = { id: 'notes.review', title: 'LongTitle'.repeat(8) }
     const { page, context, errors } = await site.open(phone ? { width: 320, height: 640 } : undefined, {
       hasTouch: phone, isMobile: phone, locale: phone ? 'zh-CN' : 'en-US',
       routeRPC() {
@@ -69,7 +69,7 @@ for (const phone of [false, true]) {
             if (f.method !== 'session.summary') return
             reads.push(f.params)
             const blocks = [{ kind: 'list', rows }, { kind: 'text', text: `${update}\n` + 'Port the sidebar renderer\n'.repeat(100) }]
-            const cards = [{ id: widget.id, title: widget.title, text: '', blocks }]
+            const cards = [{ id: summary.id, title: summary.title, text: '', blocks }]
             if (phone) cards.push({ id: long.id, title: long.title, text: '', blocks: [{ kind: 'list', rows: [
               { marker: [{ text: '☐' }], spans: [{ text: 'LongTask'.repeat(10) }] },
             ] }] })
@@ -77,7 +77,7 @@ for (const phone of [false, true]) {
           },
           response(f) {
             if (f.id !== info || !f.result) return
-            f.result.pluginWidgets = [...(f.result.pluginWidgets ?? []), widget, ...(phone ? [long] : [])]
+            f.result.pluginSummaries = [...(f.result.pluginSummaries ?? []), summary, ...(phone ? [long] : [])]
             return f
           },
         }
@@ -508,6 +508,34 @@ test('only custom summary plugins add a checklist and row count; native tool rec
   await trigger.click()
   await panel.waitFor({ state: 'detached' })
   assert.ok(await native.isVisible())
+  const underTranscript = page.getByTestId('under-transcript')
+  assert.ok(await underTranscript.getByTestId('composer-input').isVisible())
+  assert.doesNotMatch(await underTranscript.innerText(), /\bPLAN\b|Port the sidebar renderer/)
+  // Exercise both generic update_plan entry points: fold/unfold the card and open Inspector details.
+  const toolSummary = native.getByTestId('tool-summary')
+  const summaryBefore = await toolSummary.innerText()
+  assert.match(summaryBefore, /Plan updated/)
+  const toolToggle = native.getByTestId('tool-toggle')
+  await toolToggle.click()
+  await native.getByTestId('tool-body').getByText('Plan updated', { exact: true }).waitFor()
+  await toolToggle.click()
+  await native.getByTestId('tool-body').waitFor({ state: 'detached' })
+  assert.equal(await toolSummary.innerText(), summaryBefore)
+  await native.getByTestId('tool-view').click()
+  const detail = page.getByTestId('inspector').getByTestId('tool-detail')
+  await detail.waitFor()
+  assert.equal((await detail.getByTestId('tool-detail-output').innerText()).trim(), 'Plan updated')
+  assert.equal(await detail.locator('[data-display-raw]').count(), 0)
+  assert.doesNotMatch(await detail.innerText(), /@host/)
+  for (const sectionName of [/^(Arguments|参数)$/i, /^(Details|详情)$/i]) {
+    const section = detail.locator('section').filter({ has: page.getByRole('button', { name: sectionName }) })
+    await section.getByRole('button', { name: sectionName }).click()
+    const { plan } = JSON.parse(await section.locator('pre').innerText())
+    assert.deepEqual(plan.map(step => step.status), ['completed', 'in_progress', 'pending'])
+    assert.match(plan[1].goal, /^Port the sidebar renderer/)
+  }
+  await page.keyboard.press('Escape')
+  await detail.waitFor({ state: 'detached' })
   await wire.call('plugins.setEnabled', { id: 'worker', enabled: false })
   assert.deepEqual(errors, [])
 })

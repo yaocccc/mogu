@@ -19,11 +19,14 @@ type Card struct {
 	ID, Title, Text string
 	Blocks          string // Immutable, validated display JSON. No Lua values or handlers.
 }
-type Widget struct {
-	Kind, ID, Title, TitleZh string
-	EmptyText                string
-	CountRows                bool
+
+// SummaryInfo is the static registration, even when there are no rows.
+type SummaryInfo struct {
+	ID, Title string
+	EmptyText string
+	CountRows bool
 }
+
 type Result struct {
 	Notify, Editor string
 	Open           string // validated view JSON
@@ -57,7 +60,6 @@ func ValidateIDs(ids []string) error {
 
 type Manager struct {
 	dir            string
-	changed        func()
 	summaryChanged func()
 
 	// Serializes staging, replacement and durable writes. A retiring
@@ -75,7 +77,6 @@ type Manager struct {
 
 type instance struct {
 	*vm
-	view snapshot // immutable snapshots, published under Manager.mu
 	jobs chan job
 	stop chan struct{}
 	done chan struct{}
@@ -86,15 +87,13 @@ type job struct {
 	data   map[string]string
 	notice *notice // only for an explicit payload subscription
 
-	ctx              context.Context
-	cardID, actionID string
-	private          bool
-	name             string
-	args             string
-	snapshot         map[string]any
-	unavailable      string
-	reply            chan response
-	summary          chan []Summary // separate read-only reply; no snapshot publication
+	ctx         context.Context
+	name        string
+	args        string
+	snapshot    map[string]any
+	unavailable string
+	reply       chan response
+	summary     chan []Summary // separate read-only reply
 }
 
 type response struct {
@@ -102,12 +101,10 @@ type response struct {
 	err    error
 }
 
-// New starts no workers. changed is a lightweight invalidation hook: it
-// may inspect snapshots but must not block or manage plugin lifetimes.
-func New(dir string, changed func()) *Manager {
+// New starts no workers.
+func New(dir string) *Manager {
 	return &Manager{
 		dir:       dir,
-		changed:   changed,
 		active:    make(map[string]*instance),
 		genCancel: make(chan struct{}),
 		lifecycle: make(chan struct{}, 1),
@@ -116,11 +113,11 @@ func New(dir string, changed func()) *Manager {
 
 // stage sets up a private VM. The worker starts only after publication.
 func (m *Manager) stage(id string, config map[string]any) (*instance, error) {
-	v, view, err := load(m.dir, id, config, m.validateView)
+	v, err := load(m.dir, id, config, m.validateView)
 	if err != nil {
 		return nil, err
 	}
-	p := &instance{vm: v, view: view, jobs: make(chan job, 32), stop: make(chan struct{}), done: make(chan struct{})}
+	p := &instance{vm: v, jobs: make(chan job, 32), stop: make(chan struct{}), done: make(chan struct{})}
 	return p, nil
 }
 
@@ -142,13 +139,7 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 		return err
 	}
 	m.lifecycle <- struct{}{}
-	var changed bool
-	defer func() {
-		<-m.lifecycle
-		if changed && m.changed != nil {
-			m.changed()
-		}
-	}()
+	defer func() { <-m.lifecycle }()
 	if m.active == nil {
 		return errClosed
 	}
@@ -200,7 +191,7 @@ func (m *Manager) updateOne(id string, enabled, reload bool, commit func() error
 		} else {
 			delete(next, id)
 		}
-		changed = m.replace(next, nil, failures)
+		m.replace(next, nil, failures)
 	}
 	return nil
 }
@@ -250,11 +241,8 @@ func (m *Manager) Reload(ids []string) error {
 			}
 		}
 	}
-	changed := m.replace(next, revoke, failures)
+	m.replace(next, revoke, failures)
 	<-m.lifecycle
-	if changed && m.changed != nil {
-		m.changed()
-	}
 	return errors.Join(errs...)
 }
 
@@ -266,10 +254,9 @@ func (m *Manager) Close() {
 
 // Publish the registry and its HTTP capability together, never waiting for
 // Lua or the network under mu. Emitters must not bind a new target to an old VM.
-func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, failures map[string]string) bool {
+func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, failures map[string]string) {
 	delivery := m.prepareNotifications(next, revoke)
 	m.mu.Lock()
-	before := m.snapshot()
 	old := m.active
 	if next == nil || !maps.Equal(old, next) {
 		m.generation++
@@ -283,9 +270,8 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 	}
 	m.active = next
 	m.failures = failures
-	viewsChanged := m.replaceToolViews(old, next)
+	m.replaceToolViews(old, next)
 	previous := m.notices.current.Swap(delivery)
-	changed := viewsChanged || !before.equal(m.snapshot())
 	m.mu.Unlock()
 	previous.stopExcept(delivery)
 	for id, p := range next {
@@ -303,31 +289,6 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 			<-p.done
 		}
 	}
-	return changed
-}
-
-func (m *Manager) snapshot() snapshot {
-	return snapshot{cards: m.cards()}
-}
-
-func (s snapshot) equal(other snapshot) bool {
-	return slices.Equal(s.cards, other.cards)
-}
-
-// Sidebar returns visible sidebar cards, sorted by qualified ID.
-func (m *Manager) Sidebar() []Card {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.cards()
-}
-
-func (m *Manager) cards() []Card {
-	var cards []Card
-	for _, p := range m.active {
-		cards = append(cards, p.view.cards...)
-	}
-	slices.SortFunc(cards, func(a, b Card) int { return strings.Compare(a.ID, b.ID) })
-	return cards
 }
 
 // IDs includes active plugins with no commands or visible cards.
@@ -342,7 +303,7 @@ func (m *Manager) IDs() []string {
 	return ids
 }
 
-// SummaryStamp reads registrations at replacement, not at the later widget broadcast.
+// SummaryStamp reads registrations at replacement, not at the later registry broadcast.
 func (m *Manager) SummaryStamp() (generation uint64, registered bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -366,24 +327,17 @@ func (m *Manager) WithRegistry(generation uint64, fn func()) bool {
 	return true
 }
 
-// Widgets reads only metadata frozen in onLoad. A registration stays
-// discoverable even while its renderer returns no rows.
-func (m *Manager) Widgets() []Widget {
+func (m *Manager) SummaryRegistrations() []SummaryInfo {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var widgets []Widget
+	var out []SummaryInfo
 	for _, p := range m.active {
-		for _, r := range p.renderers {
-			widgets = append(widgets, Widget{Kind: "sidebar", ID: r.id, Title: r.title})
-		}
 		for _, r := range p.summaries {
-			widgets = append(widgets, Widget{Kind: "summary", ID: r.ID, Title: r.Title, EmptyText: r.emptyText, CountRows: r.countRows})
+			out = append(out, SummaryInfo{ID: r.ID, Title: r.Title, EmptyText: r.emptyText, CountRows: r.countRows})
 		}
 	}
-	slices.SortFunc(widgets, func(a, b Widget) int {
-		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
-	})
-	return widgets
+	slices.SortFunc(out, func(a, b SummaryInfo) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }
 
 func (m *Manager) Commands() []string {
@@ -427,14 +381,13 @@ func (m *Manager) Run(ctx context.Context, name, args string) (Result, error) {
 type SnapshotSource uint8
 
 const (
-	SnapshotExtension SnapshotSource = iota + 1
-	SnapshotSession
+	SnapshotSession SnapshotSource = iota + 1
 	// SnapshotContext is a separate opt-in for session stats that may include
 	// sanitized native tool descriptions; SnapshotSession stays numbers-only.
 	SnapshotContext
 )
 
-type SnapshotReader func(context.Context, string, SnapshotSource) (json.RawMessage, string)
+type SnapshotReader func(context.Context, SnapshotSource) (json.RawMessage, string)
 
 // RunWithSnapshot reads a host-projected object only for an opted-in command.
 // The reader runs synchronously under the caller's deadline, outside manager
@@ -457,7 +410,7 @@ func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read S
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
-			raw, code := read(ctx, id, source)
+			raw, code := read(ctx, source)
 			if err := ctx.Err(); err != nil {
 				return Result{}, err
 			}
@@ -469,7 +422,7 @@ func (m *Manager) RunWithSnapshot(ctx context.Context, name, args string, read S
 
 func commandSnapshot(raw json.RawMessage, code string) (map[string]any, string) {
 	switch code {
-	case "no_session", "not_live", "unsupported", "unavailable":
+	case "no_session", "unavailable":
 		return nil, code
 	case "":
 		if len(raw) <= 128<<10 {
@@ -501,7 +454,7 @@ func (p *instance) submit(j job) (Result, error) {
 	}
 }
 
-// loop is the sole VM owner after onLoad. Publish before replying, so
+// loop is the sole VM owner after onLoad. Commit before replying, so
 // a subsequent read observes the effects of the completed command.
 func (p *instance) loop(m *Manager) {
 	defer close(p.done)
@@ -525,21 +478,13 @@ func (p *instance) loop(m *Manager) {
 			j.summary <- p.renderSummaries(j)
 			continue
 		}
-		result, view, err := p.runJob(m, j)
-		publish := err == nil && !view.equal(p.view)
-		invalidate := err == nil && m.summaryChanged != nil && p.hasSummaryRenderer()
-		if publish || invalidate {
-			m.mu.Lock()
+		result, err := p.runJob(m, j)
+		if err == nil && m.summaryChanged != nil && p.hasSummaryRenderer() {
+			m.mu.RLock()
 			active := m.active[p.id] == p
-			if active && publish {
-				p.view = view
-			}
-			m.mu.Unlock()
-			if active && invalidate {
+			m.mu.RUnlock()
+			if active {
 				go m.summaryChanged()
-			}
-			if active && publish && m.changed != nil {
-				m.changed()
 			}
 		}
 		if j.reply != nil {
@@ -548,36 +493,29 @@ func (p *instance) loop(m *Manager) {
 	}
 }
 
-func (p *instance) runJob(m *Manager, j job) (Result, snapshot, error) {
-	if j.actionID != "" {
-		a, ok := p.view.action(j.cardID, j.actionID)
-		if !ok {
-			return Result{}, snapshot{}, errAction
-		}
-		j.name, j.args, j.private = a.handler, a.args, a.private
-	}
-	result, view, err := p.handle(j, p.view)
+func (p *instance) runJob(m *Manager, j job) (Result, error) {
+	result, err := p.handle(j)
 	if p.state.pending == nil {
-		return result, view, err
+		return result, err
 	}
 	defer func() { p.state.pending = nil }()
 	if err != nil {
-		return Result{}, snapshot{}, err
+		return Result{}, err
 	}
 	ctx := cmp.Or(j.ctx, context.Background())
 	select {
 	case <-p.stop:
-		return Result{}, snapshot{}, errClosed
+		return Result{}, errClosed
 	case <-ctx.Done():
-		return Result{}, snapshot{}, ctx.Err()
+		return Result{}, ctx.Err()
 	case m.lifecycle <- struct{}{}:
 		defer func() { <-m.lifecycle }()
 	}
 	if m.active[p.id] != p {
-		return Result{}, snapshot{}, errClosed
+		return Result{}, errClosed
 	}
 	if err := p.state.commit(ctx); err != nil {
-		return Result{}, snapshot{}, err
+		return Result{}, err
 	}
-	return result, view, nil
+	return result, nil
 }

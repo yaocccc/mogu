@@ -212,7 +212,7 @@ func TestToolViewInflight(t *testing.T) {
 func showToolSummary(t *testing.T, m *Model, d *fakeDaemon) {
 	t.Helper()
 	tb := m.cur
-	m.info.PluginWidgets = summaryWidgets()
+	m.info.PluginSummaries = summarySpecs()
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, strings.Repeat("note\n", 10)), nil))
 	drain(t, m, m.openSummary())
 	summaryRequest(t, d, tb.session, tb.epoch)

@@ -6,12 +6,12 @@ import { narrow } from '@/lib/media'
 import { Events, Methods, type DisplayBlock, type PluginCard } from '@/protocol/types'
 import { call, connection, onEvent } from '@/stores/connection'
 import { bindingKey } from '@/stores/modelPreviews'
-import { summaryWidgets, widgetTitle } from '@/stores/pluginWidgets'
+import { pluginSummaries } from '@/stores/pluginSummaries'
 import { useSubtasks } from './subtasks'
 import { activeTab, openSession } from '@/stores/sessions'
 import { Icon, IconButton, Popover, Spinner } from '@/ui'
 import { summaryState } from './summaryState'
-import { cardContent } from './cards'
+import { inspectBlocks } from './cards'
 import { readOnlyChecklist } from './display'
 import DisplayBlocks from './DisplayBlocks.vue'
 
@@ -23,7 +23,7 @@ const trigger = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
 const open = ref(false)
 const presentation = computed(() => summaryState(activeTab.value))
-const plugins = computed(() => summaryWidgets.value.size > 0)
+const plugins = computed(() => pluginSummaries.value.size > 0)
 const readable = computed(() => {
   const tab = activeTab.value
   const meta = tab?.snapshot?.meta
@@ -38,12 +38,12 @@ const sections = computed(() => {
   const out: { id: string; title: string; blocks?: DisplayBlock[]; badge?: string }[] = []
   if (tasks.value.length) out.push({ id: 'subtasks', title: t('Subtasks', '子任务'), badge: String(tasks.value.length) })
   if (!cards.value && !draftPreview.value) return out
-  for (const [id, widget] of summaryWidgets.value) {
+  for (const [id, summary] of pluginSummaries.value) {
     const card = cards.value?.get(id)
     if (!card?.blocks) {
-      if (widget.emptyText) out.push({
-        id, title: widgetTitle(widget), blocks: [{ kind: 'text', text: widget.emptyText }],
-        badge: widget.countRows ? '0' : undefined,
+      if (summary.emptyText) out.push({
+        id, title: summary.title, blocks: [{ kind: 'text', text: summary.emptyText }],
+        badge: summary.countRows ? '0' : undefined,
       })
       continue
     }
@@ -51,7 +51,7 @@ const sections = computed(() => {
     let badge: string | undefined
     if (block?.kind === 'list') {
       const omitted = block.omitted ?? 0
-      badge = widget.countRows
+      badge = summary.countRows
         ? String((block.rows?.length ?? 0) + (Number.isSafeInteger(omitted) && omitted > 0 ? omitted : 0))
         : readOnlyChecklist(block)?.progress
     }
@@ -135,8 +135,8 @@ async function read() {
     if (token !== generation) return
     const valid = new Map<string, PluginCard>()
     for (const card of result.cards) {
-      if (card && summaryWidgets.value.has(card.id) && typeof card.title === 'string' &&
-          oneLine(card.title) && cardContent(card)) valid.set(card.id, card)
+      if (card && pluginSummaries.value.has(card.id) && typeof card.title === 'string' &&
+          oneLine(card.title) && card.blocks?.length && inspectBlocks(card.blocks)) valid.set(card.id, card)
     }
     cards.value = valid
     failed.value = false
@@ -252,8 +252,7 @@ watch([activeTab, readable, presentation, () => activeTab.value?.logicalId, () =
             />
           </div>
           <template v-if="!folded.has(section.id)">
-            <DisplayBlocks v-if="section.blocks" :blocks="section.blocks" summary
-              class="mt-1 [&_.mg-sidebar-entry]:min-h-7 [&_.mg-sidebar-entry]:px-0 [&_.mg-sidebar-entry]:py-0.5" />
+            <DisplayBlocks v-if="section.blocks" :blocks="section.blocks" summary class="mt-1" />
             <ul v-else class="mt-1 -mx-1.5">
               <li v-for="task in tasks" :key="task.logicalId">
                 <button type="button" data-testid="subtask"

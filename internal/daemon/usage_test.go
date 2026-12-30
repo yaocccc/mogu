@@ -325,7 +325,7 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 	w.call(proto.MethodUsageSetEnabled, proto.UsageSetEnabledParams{Enabled: true}, nil)
 	// shows reports whether the footer has the Claude meters (the Codex
 	// weekly row is off) and exactly the given hover rows.
-	shows := func(want []view.PluginFooterDetail) bool {
+	shows := func(want []view.QuotaFooterDetail) bool {
 		ft := w.quotaFooter()
 		return ft != nil && len(ft.Meters) == 2 && ft.Meters[0].Label == "Claude" && reflect.DeepEqual(ft.Details, want)
 	}
@@ -339,7 +339,7 @@ func TestPlanUsageFailureKeepsCatalogAndPolling(t *testing.T) {
 		return out
 	}
 	wantSources := map[string]bool{"codex": false, "codex.credits": true}
-	credits := []view.PluginFooterDetail{{Label: "Codex credits", Value: "82334"}}
+	credits := []view.QuotaFooterDetail{{Label: "Codex credits", Value: "82334"}}
 
 	// Sources become visible before the provider saves its first catalog
 	// under reloadMu. Each provider finishes that write before its next poll.

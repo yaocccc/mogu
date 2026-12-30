@@ -3,7 +3,7 @@
 
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 16
+export const PROTOCOL_VERSION = 17
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -13,7 +13,6 @@ export const Methods = {
   SessionsHide: 'sessions.hide',
   SessionsRestore: 'sessions.restore',
   PluginsRun: 'plugins.run',
-  PluginsAct: 'plugins.act',
   PluginsList: 'plugins.list',
   PluginsReload: 'plugins.reload',
   PluginsSetEnabled: 'plugins.setEnabled',
@@ -78,7 +77,7 @@ export const Events = {
   SessionsLive: 'sessions.live',
   ProjectsChanged: 'projects.changed',
   PluginCommandsChanged: 'plugins.commandsChanged',
-  PluginSidebarChanged: 'plugins.sidebarChanged',
+  UsageFooterChanged: 'usage.footerChanged',
   PluginsChanged: 'plugins.changed',
   PluginsSummaryChanged: 'plugins.summaryChanged',
   UsageChanged: 'usage.changed',
@@ -184,11 +183,9 @@ export interface PluginCommands {
   commands: string[]
 }
 
-export interface PluginWidget {
-  kind: 'sidebar' | 'summary'
+export interface PluginSummary {
   id: string
   title: string
-  titleZh?: string
   emptyText?: string
   countRows?: boolean
 }
@@ -204,12 +201,11 @@ export interface SessionSummaryResult {
 }
 
 export interface PluginsChanged {
-  widgets?: PluginWidget[]
+  summaries?: PluginSummary[]
 }
 
-export interface PluginSidebar {
-  items: PluginCard[]
-  footer?: PluginFooter
+export interface UsageFooter {
+  footer?: QuotaFooter
 }
 
 export interface PluginInfo {
@@ -246,11 +242,6 @@ export interface PluginRunParams {
   args?: string
   session?: string
   bindingEpoch?: number
-}
-
-export interface PluginActParams {
-  cardId: string
-  actionId: string
 }
 
 export interface PluginRunResult {
@@ -300,9 +291,8 @@ export interface DaemonInfo {
   startedAt: number
   now: number
   pluginCommands?: string[]
-  pluginWidgets?: PluginWidget[]
-  pluginSidebar?: PluginCard[]
-  pluginFooter?: PluginFooter
+  pluginSummaries?: PluginSummary[]
+  quotaFooter?: QuotaFooter
   backends?: Record<string, BackendIdentity>
 }
 
@@ -947,19 +937,15 @@ export interface PluginCard {
   id: string
   title: string
   text: string
-  spans?: PluginSpan[]
 }
 
-export interface PluginFooter {
-  variant?: 'compact' | 'minimal'
-  popover?: 'hover' | 'click' | 'none'
+export interface QuotaFooter {
   title: string
-  titleZh?: string
-  meters: PluginMeter[]
-  details?: PluginFooterDetail[]
+  meters: QuotaMeter[]
+  details?: QuotaFooterDetail[]
 }
 
-export interface PluginFooterDetail {
+export interface QuotaFooterDetail {
   label: string
   value: string
   spans?: PluginSpan[]
@@ -967,7 +953,7 @@ export interface PluginFooterDetail {
   resetAt?: number
 }
 
-export interface PluginMeter {
+export interface QuotaMeter {
   label: string
   short?: string
   logo?: string
@@ -1038,7 +1024,6 @@ export interface DisplayTab {
 export interface DisplayAction {
   id: string
   label: string
-  icon?: string
 }
 
 export interface PluginView {
@@ -1051,7 +1036,6 @@ export interface DisplayRow {
   key?: string
   checked?: boolean
   action?: DisplayAction
-  actions?: DisplayAction[]
   spans?: PluginSpan[]
   meta?: PluginSpan[]
   marker?: PluginSpan[]

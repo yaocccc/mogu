@@ -89,12 +89,6 @@
     @apply bg-panel text-fg;
   }
 
-  /* Keep long checklists scrollable without crowding out the session lists. */
-  .mg-sidebar-group {
-    flex-shrink: 0;
-    max-height: max(6rem, 50% - 3rem);
-  }
-
   .mg-sidebar-part ~ .mg-sidebar-part {
     margin-top: 0.75rem;
   }

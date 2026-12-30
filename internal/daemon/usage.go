@@ -229,16 +229,46 @@ func (s *Server) projectQuotaLocked(rows []view.PlanQuota) {
 		}
 	}
 	s.quotaFooter = quotaDisplay(visible)
-	s.plugins.wakeCards()
+	select {
+	case s.quotaChanged <- struct{}{}:
+	default:
+	}
 }
 
-func (s *Server) quotaSnapshot() *view.PluginFooter {
+func (s *Server) quotaSnapshot() *view.QuotaFooter {
 	if s.usage == nil {
 		return nil
 	}
 	s.usage.mu.Lock()
 	defer s.usage.mu.Unlock()
 	return s.quotaFooter
+}
+
+// Coalesce bursts from independent providers without losing the last update.
+// daemon.info and the event stream always expose the same published snapshot.
+func (s *Server) watchQuotaFooter() {
+	var cooldown <-chan time.Time
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-s.quotaChanged:
+			if cooldown != nil {
+				continue
+			}
+		case <-cooldown:
+			cooldown = nil
+		}
+
+		footer := s.quotaSnapshot()
+		s.mu.Lock()
+		if !reflect.DeepEqual(s.info.QuotaFooter, footer) {
+			s.info.QuotaFooter = footer
+			s.broadcastLocked(event(proto.EventUsageFooterChanged, proto.UsageFooter{Footer: footer}))
+			cooldown = time.After(200 * time.Millisecond)
+		}
+		s.mu.Unlock()
+	}
 }
 
 type usageFeed[T any] struct {

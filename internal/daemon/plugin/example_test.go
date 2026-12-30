@@ -30,72 +30,27 @@ func run(t *testing.T, m *Manager, name, args string, want Result) {
 	require.Thatf(t, err == nil && r == want, "%s %q = %+v %v, want %+v", name, args, r, err, want)
 }
 
-func card(t *testing.T, m *Manager) string {
-	t.Helper()
-	c := m.Sidebar()
-	require.Thatf(t, len(c) == 1, "cards %+v", c)
-	return c[0].Text
-}
-
 func TestMigratedExamples(t *testing.T) {
-	m := loadExamples(t, "devFlow", "todo")
-	if !slices.Equal(m.IDs(), []string{"devFlow", "todo"}) {
+	m := loadExamples(t, "devFlow")
+	if !slices.Equal(m.IDs(), []string{"devFlow"}) {
 		t.Fatalf("ids %v", m.IDs())
 	}
 	list, err := m.List(m.IDs())
 	require.NoError(t, err)
-	names := map[string]string{"todo": "Todo", "devFlow": "Dev Flow"}
+	names := map[string]string{"devFlow": "Dev Flow"}
 	for _, info := range list {
 		require.Thatf(t, info.Name == names[info.ID] && info.Description != "" && info.DescriptionZh != "", "example metadata %+v", info)
 	}
-	for _, old := range []string{"quota", "plan", "updatePlan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow", "review"} {
+	for _, old := range []string{"todo", "quota", "plan", "updatePlan", "planUsage", "planTodos", "plan_usage", "plan_todos", "devflow", "review"} {
 		if _, err := os.Stat("../../../examples/plugins/" + old + ".lua"); !os.IsNotExist(err) {
 			t.Fatalf("%s.lua still present: %v", old, err)
 		}
 	}
 }
 
-// Every shipped example loads together and registers its documented commands.
-func TestExamplesLoadTogether(t *testing.T) {
-	m := loadExamples(t, "todo", "devFlow")
-	want := []string{"devFlow.debug", "devFlow.handoff", "devFlow.review",
-		"todo.todo", "todo.todo_clear"}
-	got := m.Commands()
-	require.Thatf(t, slices.Equal(got, want), "commands %v", got)
-	require.That(t, slices.Equal(m.Widgets(), []Widget{{Kind: "sidebar", ID: "todo.tasks", Title: "TODO"}}))
-	// The todo sidebar item starts hidden.
-	if got := m.Sidebar(); len(got) != 0 {
-		t.Fatalf("sidebar %+v", got)
-	}
-}
-
-func TestExampleTodoPlugin(t *testing.T) {
-	m := loadExamples(t, "todo")
-	run(t, m, "todo.todo_clear", "", Result{Notify: "List is empty"})
-	run(t, m, "todo.todo", "", Result{Notify: "Usage: /todo <task>", Editor: "/todo "})
-	run(t, m, "todo.todo", "  buy milk ", Result{Notify: "Task added", Editor: "/todo "})
-	run(t, m, "todo.todo", "买牛奶", Result{Notify: "Task added", Editor: "/todo "})
-
-	// Rejected input changes nothing and comes back as a draft.
-	run(t, m, "todo.todo", "a\nb", Result{Notify: "A task must be a single line", Editor: "/todo a\nb"})
-	long := strings.Repeat("中", 61) // 183 bytes
-	run(t, m, "todo.todo", long, Result{Notify: "Task too long (max 180 bytes)", Editor: "/todo " + long})
-	for i := 3; i <= 8; i++ {
-		run(t, m, "todo.todo", "t", Result{Notify: "Task added", Editor: "/todo "})
-	}
-	run(t, m, "todo.todo", "over", Result{
-		Notify: "List is full (8 tasks). Use /todo_clear done or /todo_clear", Editor: "/todo over"})
-	text := card(t, m)
-	require.Thatf(t, text == "☐ buy milk\n☐ 买牛奶\n☐ t\n…", "card %q", text)
-	rows := tasks(t, m.Sidebar()[0])
-	require.That(t, len(rows) == 8)
-	for _, r := range rows {
-		require.That(t, !*r.Checked && !strings.Contains(r.Spans[0].Text, "#"))
-	}
-}
-
 func TestExampleDevflowPlugin(t *testing.T) {
 	m := loadExamples(t, "devFlow")
+	require.That(t, slices.Equal(m.Commands(), []string{"devFlow.debug", "devFlow.handoff", "devFlow.review"}), m.Commands())
 	run(t, m, "devFlow.debug", "", Result{Notify: "Usage: /debug <symptom, error message or log>"})
 
 	draft := func(name, args string) string {

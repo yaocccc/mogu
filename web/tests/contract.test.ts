@@ -56,8 +56,8 @@ describe('wire contract with the Go definitions', () => {
     expectTypeOf<Extract<keyof wire.SessionsDeleteParams, 'keepSubagents'>>().toEqualTypeOf<never>()
   })
 
-  it('exposes indexName, nativeName and title without name on SessionInfo and SessionSummary in RPC v16', () => {
-    expect(wire.PROTOCOL_VERSION).toBe(16)
+  it('exposes indexName, nativeName and title without name on SessionInfo and SessionSummary in RPC v17', () => {
+    expect(wire.PROTOCOL_VERSION).toBe(17)
     type Naming = { indexName: string; nativeName: string; title: string }
     expectTypeOf<Pick<wire.SessionInfo, keyof Naming>>().toEqualTypeOf<Naming>()
     expectTypeOf<Pick<wire.SessionMeta, keyof Naming>>().toEqualTypeOf<Naming>()
@@ -66,6 +66,21 @@ describe('wire contract with the Go definitions', () => {
     expectTypeOf<wire.SessionSummary['firstMessage']>().toEqualTypeOf<string | undefined>()
     expectTypeOf<wire.SessionsRenameParams['name']>().toEqualTypeOf<string>()
     expectTypeOf<wire.SessionForked['name']>().toEqualTypeOf<string>()
+  })
+
+  it('removes plugin sidebar actions and exposes standalone quota footer and plugin summaries in RPC v17', () => {
+    expect(Object.values(wire.Methods)).not.toContain('plugins.act')
+    expect(Object.values(wire.Events)).not.toContain('plugins.sidebarChanged')
+    expect(Object.values(wire.Events)).toContain('usage.footerChanged')
+    expectTypeOf<wire.EventPayloads['usage.footerChanged']>().toEqualTypeOf<wire.UsageFooter>()
+    expectTypeOf<wire.DaemonInfo['quotaFooter']>().toEqualTypeOf<wire.QuotaFooter | undefined>()
+    expectTypeOf<wire.DaemonInfo['pluginSummaries']>().toEqualTypeOf<wire.PluginSummary[] | undefined>()
+    expectTypeOf<wire.PluginsChanged['summaries']>().toEqualTypeOf<wire.PluginSummary[] | undefined>()
+    expectTypeOf<Extract<keyof wire.DaemonInfo, 'pluginSidebar' | 'pluginFooter' | 'pluginWidgets'>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<keyof wire.QuotaFooter, 'variant' | 'popover' | 'titleZh'>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<keyof wire.PluginSummary, 'kind' | 'titleZh'>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<keyof wire.DisplayAction, 'icon'>>().toEqualTypeOf<never>()
+    expectTypeOf<Extract<keyof wire.DisplayRow, 'actions'>>().toEqualTypeOf<never>()
   })
 
   it('excludes daemon input queues', () => {

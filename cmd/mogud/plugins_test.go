@@ -76,7 +76,7 @@ func TestPluginSIGHUP(t *testing.T) {
 			var info proto.DaemonInfo
 			require.NoError(t, json.Unmarshal(f.Result, &info))
 			require.That(t, slices.Equal(info.PluginCommands, []string{"demo.hello"}), info.PluginCommands)
-			require.That(t, info.PluginWidgets != nil && len(info.PluginWidgets) == 0, info.PluginWidgets)
+			require.That(t, info.PluginSummaries != nil && len(info.PluginSummaries) == 0, info.PluginSummaries)
 			require.NoError(t, c.Write(ctx, websocket.MessageText, []byte(`{"id":2,"method":"usage.settings"}`)))
 		}
 		if f.ID == 2 {

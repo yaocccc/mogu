@@ -51,7 +51,7 @@ func pluginContextRead(t *testing.T, h *handle, p *peer) func(plugin.SnapshotSou
 		var code string
 		done := make(chan struct{})
 		go func() {
-			raw, code = read(t.Context(), "demo", source)
+			raw, code = read(t.Context(), source)
 			close(done)
 		}()
 		for {
@@ -112,13 +112,11 @@ func TestPluginSessionContextColdPrefix(t *testing.T) {
 
 func TestPluginSessionContext(t *testing.T) {
 	h, read := pluginContextFixture(t)
-	read(plugin.SnapshotExtension, "not_live", nil)
 	for _, phase := range []proto.Phase{proto.PhaseCold, proto.PhaseLive} {
 		if phase == proto.PhaseLive {
 			h, read = livePluginContextFixture(t)
 			h.installRouteHistory(pluginBranch(t, h.nativeRef.Key, strings.Replace(contextEntries, "Search files", "New search", 1)))
 			h.publish()
-			read(plugin.SnapshotExtension, "unsupported", nil)
 		}
 		raw := read(plugin.SnapshotContext, "", nil)
 		var got sessionStats
@@ -605,10 +603,10 @@ func checkContextLimits(t *testing.T, raw json.RawMessage, defs []driver.Context
 	end}`
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "limits.lua"), []byte(script), 0600))
-	m := plugin.New(dir, nil)
+	m := plugin.New(dir)
 	t.Cleanup(m.Close)
 	require.NoError(t, m.Reload([]string{"limits"}))
-	result, err := m.RunWithSnapshot(t.Context(), "limits.list", "", func(_ context.Context, _ string, source plugin.SnapshotSource) (json.RawMessage, string) {
+	result, err := m.RunWithSnapshot(t.Context(), "limits.list", "", func(_ context.Context, source plugin.SnapshotSource) (json.RawMessage, string) {
 		require.That(t, source == plugin.SnapshotContext)
 		return raw, ""
 	})

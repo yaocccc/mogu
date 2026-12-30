@@ -8,7 +8,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestSidebarCompactSessionOrder(t *testing.T) {
@@ -133,27 +132,15 @@ func TestSidebarNavBackgroundIncludesLeftPadding(t *testing.T) {
 func TestSidebarViewportRows(t *testing.T) {
 	sessions := []SessionRow{{Name: "Tab", Project: "agent"}}
 	ctx := SidebarContext{RowCount: 1}
-	for mode := 0; mode < 3; mode++ {
-		switch mode {
-		case 1:
+	for mode := 0; mode < 2; mode++ {
+		if mode == 1 {
 			for range 12 {
 				sessions = append(sessions, SessionRow{Name: "Old"})
 				ctx.RowCount++
 			}
-		case 2:
-			ctx.Plugins = []view.PluginCard{{Title: "Pinned", Text: "首行\n" + strings.Repeat("宽", 30)}}
 		}
 		for h := 1; h <= 60; h++ {
 			l := SidebarGeometry(h, ctx)
-			if len(ctx.Plugins) > 0 {
-				base := ctx
-				base.Plugins = nil
-				before := SidebarGeometry(h, base)
-				require.That(t, l.UsageRow == before.UsageRow && l.HistoryStart == before.HistoryStart, l)
-				if l.PluginCount > 0 {
-					require.That(t, l.PluginCount >= 2 && l.PluginStart+l.PluginCount == l.UsageRow-1 && l.HistoryStart+l.HistoryCount <= l.PluginRow, l)
-				}
-			}
 			for _, w := range []int{1, 6, 12, 24, 36} {
 				rows := strings.Split(ansi.Strip(sidebarText(sessions, testTheme(), w, h, ctx)), "\n")
 				require.That(t, len(rows) == h, h, len(rows))
@@ -174,33 +161,9 @@ func TestSidebarViewportRows(t *testing.T) {
 				if l.NewRow >= 0 {
 					check(l.NewRow, "+ New")
 				}
-				if l.PluginCount > 0 {
-					check(l.PluginStart, "Pinned")
-					check(l.PluginStart+1, "首行")
-					if l.PluginCount == 3 {
-						check(l.PluginStart+2, "…")
-					}
-				}
 			}
 		}
 	}
-}
-
-func TestSidebarPluginScrollIndependentOfHistory(t *testing.T) {
-	th := testTheme()
-	list := view.DisplayBlock{Kind: "list"}
-	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
-		list.Rows = append(list.Rows, view.DisplayRow{Key: name, Spans: []view.PluginSpan{{Text: name}}, Action: &view.DisplayAction{ID: name, Label: "Open"}, Checked: new(true)})
-	}
-	ctx := SidebarContext{RowCount: 40, HistoryOffset: 3, PluginScroll: 100, PluginState: &DisplayState{}, Plugins: []view.PluginCard{{ID: "demo.tasks", Blocks: []view.DisplayBlock{list}}}}
-	ctx.LayoutPlugins(27, 24, th)
-	l := SidebarGeometry(24, ctx)
-	sessions := make([]SessionRow, ctx.RowCount)
-	sessions[3].Name = "visible"
-	rows, buttons := SidebarRowsWithButtons(sessions, th, 30, 24, ctx)
-	require.That(t, l.PluginOffset == 2 && l.PluginCount == 6 && l.HistoryOffset == 3 && strings.Contains(rows[l.HistoryStart], "visible"), l)
-	require.That(t, len(buttons) == 6 && buttons[0].Y == l.PluginStart && buttons[0].ActionID == "c" && buttons[5].ActionID == "h", buttons)
-	require.That(t, strings.Contains(ansi.Strip(rows[l.PluginStart+5]), "✓ h") && strings.Contains(rows[l.PluginStart+5], "┃"), rows)
 }
 
 func TestSidebarCompactHits(t *testing.T) {
@@ -249,8 +212,7 @@ func TestSidebarDoesNotDisplayDirectoryOrModel(t *testing.T) {
 }
 
 func sidebarRows(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext) []string {
-	rows, _ := SidebarRowsWithButtons(sessions, theme, width, height, ctx)
-	return rows
+	return SidebarRows(sessions, theme, width, height, ctx)
 }
 
 func sidebarText(sessions []SessionRow, theme config.Theme, width, height int, contexts ...SidebarContext) string {

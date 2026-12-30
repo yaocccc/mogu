@@ -255,9 +255,9 @@ func TestQuotaExplicitShortPrecedenceAndLogoIndependence(t *testing.T) {
 		require.That(t, byItem["claude.model.opus-31m"].Short == "P1" && byItem["claude.model.opus-31m"].Logo == "starburst", byItem["claude.model.opus-31m"])
 
 		// Footer meters propagate both explicit Short and source-specific Logo.
-		var footer *view.PluginFooter
+		var footer *view.QuotaFooter
 		eventually(t, func() bool {
-			footer = callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
+			footer = callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).QuotaFooter
 			return footer != nil && len(footer.Meters) == 3
 		})
 		require.That(t, footer.Meters[0].Short == "P1" && footer.Meters[0].Logo == "hex-knot", footer.Meters[0])
@@ -313,9 +313,9 @@ func TestMultiInstanceQuotaDistinctShortsSameLogo(t *testing.T) {
 	defer func() { _ = f.s.Close(); srv.Close() }()
 
 	w := f.connect(t)
-	var footer *view.PluginFooter
+	var footer *view.QuotaFooter
 	eventually(t, func() bool {
-		footer = callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).PluginFooter
+		footer = callResult[proto.DaemonInfo](w, proto.MethodDaemonInfo, nil).QuotaFooter
 		return footer != nil && len(footer.Meters) == 2
 	})
 	require.That(t, footer.Meters[0].Short == "C1" && footer.Meters[0].Logo == "hex-knot" && footer.Meters[0].Label == "codex-work · Codex 7d", footer.Meters[0])

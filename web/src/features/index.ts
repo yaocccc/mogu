@@ -71,7 +71,7 @@ export const installFeatures = once(() => {
 
   const hasSession = ({ tab }: CommandContext) => !!tab?.session
   registerBuiltin('help', ['Keys and commands', '按键与命令'], () => void openLayer(HelpModal))
-  registerBuiltin('setting', ['Settings: language, theme, sidebar, plan quota, backend tools, subagents, plugins, connection', '设置：语言、主题、侧栏、套餐额度、后端工具、子会话、插件、连接'],
+  registerBuiltin('setting', ['Settings: language, theme, plan quota, backend tools, subagents, plugins, connection', '设置：语言、主题、套餐额度、后端工具、子会话、插件、连接'],
     openSettings)
   registerBuiltin('new', ['New session (a local draft until the first send)', '新建会话（首次发送前只是本地草稿）'],
     () => inWorkspace(startDraft), { order: 10 })

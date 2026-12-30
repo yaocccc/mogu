@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"reflect"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -23,7 +22,6 @@ type pluginBridge struct {
 	manager        *plugin.Manager
 	views          atomic.Pointer[toolview.Registry]
 	enabled        atomic.Bool
-	cardsChanged   chan struct{}
 	summaryChanged chan struct{}
 	slots          chan struct{}
 }
@@ -81,8 +79,7 @@ func (s *Server) PluginHTTPProxy() string {
 func (s *Server) initPlugins() {
 	b := &s.plugins
 	b.slots = make(chan struct{}, 16)
-	b.cardsChanged = make(chan struct{}, 1)
-	b.manager = plugin.New(s.cfg.StateDir, b.wakeCards)
+	b.manager = plugin.New(s.cfg.StateDir)
 	b.summaryChanged = make(chan struct{}, 1)
 	b.manager.SetSummaryChanged(b.wakeSummaries)
 	b.manager.SetNotificationHost(s.ctx, s.info.Hostname, s.cfg.notificationTransport, s.cfg.pluginProxy)
@@ -92,29 +89,21 @@ func (s *Server) initPlugins() {
 	}
 	b.enabled.Store(len(b.manager.IDs()) != 0)
 	s.info.PluginCommands = b.manager.Commands()
-	s.info.PluginWidgets = s.widgets()
-	s.info.PluginSidebar = pluginCards(b.manager.Sidebar())
+	s.info.PluginSummaries = s.summaries()
 }
 
-func (b *pluginBridge) wakeCards() {
-	select {
-	case b.cardsChanged <- struct{}{}:
-	default:
-	}
-}
-
-func (s *Server) widgets() []proto.PluginWidget {
-	src := s.plugins.manager.Widgets()
-	out := make([]proto.PluginWidget, len(src)) // [] explicitly clears older registrations
+func (s *Server) summaries() []proto.PluginSummary {
+	src := s.plugins.manager.SummaryRegistrations()
+	out := make([]proto.PluginSummary, len(src)) // [] explicitly clears older registrations
 	for i, w := range src {
-		out[i] = proto.PluginWidget(w)
+		out[i] = proto.PluginSummary(w)
 	}
 	return out
 }
 
 func (s *Server) publishPluginRegistry() {
 	names := s.plugins.manager.Commands()
-	widgets := s.widgets()
+	summaries := s.summaries()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !slices.Equal(s.info.PluginCommands, names) {
@@ -122,9 +111,9 @@ func (s *Server) publishPluginRegistry() {
 		s.broadcastLocked(event(proto.EventPluginCommandsChanged, proto.PluginCommands{Commands: nonNilJSONSlice(names)}))
 	}
 	var changed proto.PluginsChanged
-	if !slices.Equal(s.info.PluginWidgets, widgets) {
-		s.info.PluginWidgets = widgets
-		changed.Widgets = widgets
+	if !slices.Equal(s.info.PluginSummaries, summaries) {
+		s.info.PluginSummaries = summaries
+		changed.Summaries = summaries
 	}
 	s.broadcastLocked(event(proto.EventPluginsChanged, changed))
 }
@@ -149,14 +138,6 @@ func (b *pluginBridge) notificationSubscribed(generation uint64, event string) b
 	return b.manager != nil && b.manager.NotificationSubscribed(generation, event)
 }
 
-func pluginCards(src []plugin.Card) []view.PluginCard {
-	cards := make([]view.PluginCard, len(src)) // empty replacements must encode as []
-	for i, c := range src {
-		cards[i] = pluginCard(c)
-	}
-	return cards
-}
-
 func pluginCard(c plugin.Card) view.PluginCard {
 	card := view.PluginCard{ID: c.ID, Title: c.Title, Text: c.Text}
 	// Decode into a fresh view tree at the package boundary. A schema
@@ -166,40 +147,6 @@ func pluginCard(c plugin.Card) view.PluginCard {
 		card.Blocks = blocks
 	}
 	return card
-}
-
-// The sidebar and quota footer go to all peers, so coalesce bursts:
-// recheck the latest snapshot after the cooldown expires, even if no
-// further wakeup arrives.
-func (s *Server) watchPluginCards() {
-	var cooldown <-chan time.Time
-	for {
-		select {
-		case <-s.ctx.Done():
-			return
-		case <-s.plugins.cardsChanged:
-			if cooldown != nil {
-				continue
-			}
-		case <-cooldown:
-			cooldown = nil
-		}
-
-		items := pluginCards(s.plugins.manager.Sidebar())
-		footer := s.quotaSnapshot()
-		s.mu.Lock()
-		// daemon.info always returns the last published state. A peer that
-		// connects during a burst receives the pending update after it.
-		sidebarChanged := !reflect.DeepEqual(s.info.PluginSidebar, items) || !reflect.DeepEqual(s.info.PluginFooter, footer)
-		if sidebarChanged {
-			s.info.PluginSidebar, s.info.PluginFooter = items, footer
-			s.broadcastLocked(event(proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: items, Footer: footer}))
-		}
-		s.mu.Unlock()
-		if sidebarChanged {
-			cooldown = time.After(200 * time.Millisecond)
-		}
-	}
 }
 
 func (s *Server) withPluginSlot(p *peer, id uint64, budget time.Duration, run func(context.Context)) {
@@ -217,9 +164,9 @@ func (s *Server) withPluginSlot(p *peer, id uint64, budget time.Duration, run fu
 	})
 }
 
-func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin.Result, error)) {
+func (s *Server) runPlugin(p *peer, id uint64, v proto.PluginRunParams) {
 	s.withPluginSlot(p, id, 2*time.Second, func(ctx context.Context) {
-		r, err := run(ctx)
+		r, err := s.plugins.manager.RunWithSnapshot(ctx, v.Name, v.Args, s.pluginReader(p, v))
 		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}
 		if err == nil && r.Open != "" {
 			err = json.Unmarshal([]byte(r.Open), &out.Open)

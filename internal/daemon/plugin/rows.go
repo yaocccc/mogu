@@ -6,13 +6,13 @@ import (
 	lua "github.com/yuin/gopher-lua"
 )
 
-func (p *blockParser) rows(raw lua.LValue, parent string, depth int) []row {
+func (p *blockParser) rows(raw lua.LValue, depth int) []row {
 	var rows []row
 	seen := map[string]bool{}
-	for i, v := range p.array(raw, 128) {
-		t := p.object(v, "key", "text", "spans", "markdown", "tone", "meta", "hint", "marker", "markerLabel", "timer", "checked", "collapsed", "blocks", "on", "actions")
+	for _, v := range p.array(raw, 128) {
+		t := p.object(v, "key", "text", "spans", "markdown", "tone", "meta", "hint", "marker", "markerLabel", "timer", "checked", "collapsed", "blocks")
 		r := row{Key: p.str(t, "key", 128, false), Checked: p.flag(t, "checked")}
-		path := p.path(parent, r.Key, i, seen)
+		p.checkKey(r.Key, seen)
 		text, spans, ok := readInline(t, 256, false)
 		p.require(ok && strings.TrimSpace(text) != "")
 		if len(spans) == 0 {
@@ -31,13 +31,6 @@ func (p *blockParser) rows(raw lua.LValue, parent string, depth int) []row {
 		}
 		if c := p.flag(t, "collapsed"); c != nil {
 			r.Collapsed = *c
-		}
-		r.Action = p.primary(t, "")
-		if actions := t.RawGetString("actions"); actions != lua.LNil {
-			p.require(p.vm != nil)
-			for _, a := range p.array(actions, 8) {
-				r.Actions = append(r.Actions, p.click(a, ""))
-			}
 		}
 		if p.bad {
 			return nil
@@ -64,15 +57,8 @@ func (p *blockParser) rows(raw lua.LValue, parent string, depth int) []row {
 			p.lines = append(p.lines, text)
 		}
 		if children := t.RawGetString("blocks"); children != lua.LNil {
-			childPath := path
-			if !p.container {
-				// Scope descendants to this row before issuing any IDs.
-				// Neither random child IDs nor sibling rows belong in this path.
-				childPath += ":" + p.signature(r)
-			}
-			r.Blocks = p.blocks(children, childPath, depth+1)
+			r.Blocks = p.blocks(children, depth+1)
 		}
-		p.bind(path, r, r.Action, r.Actions)
 		rows = append(rows, r)
 	}
 	return rows

@@ -12,7 +12,7 @@ import (
 
 // quotaDisplay receives the enabled plans in display order. Instance labels
 // depend on all visible plans, even those beyond the footer limits.
-func quotaDisplay(plans []view.PlanQuota) *view.PluginFooter {
+func quotaDisplay(plans []view.PlanQuota) *view.QuotaFooter {
 	var first *view.PlanQuota
 	multiple := false
 	for i := range plans {
@@ -31,7 +31,7 @@ func quotaDisplay(plans []view.PlanQuota) *view.PluginFooter {
 		return nil
 	}
 
-	footer := &view.PluginFooter{Title: "QUOTA"}
+	footer := &view.QuotaFooter{Title: "QUOTA"}
 	footer.Meters, footer.Details = quotaRows(plans, multiple)
 	return footer
 }
@@ -51,10 +51,10 @@ func quotaVisible(p view.PlanQuota) bool {
 	return p.UnlimitedCredits || p.Credits != nil && *p.Credits >= 0 && *p.Credits < 1e64
 }
 
-func quotaRows(plans []view.PlanQuota, multiple bool) ([]view.PluginMeter, []view.PluginFooterDetail) {
+func quotaRows(plans []view.PlanQuota, multiple bool) ([]view.QuotaMeter, []view.QuotaFooterDetail) {
 	const meterLimit = 8
-	meters := []view.PluginMeter{}
-	var details []view.PluginFooterDetail
+	meters := []view.QuotaMeter{}
+	var details []view.QuotaFooterDetail
 	for _, p := range plans {
 		if len(meters) == meterLimit && len(details) == 64 {
 			break
@@ -95,11 +95,11 @@ func quotaRows(plans []view.PlanQuota, multiple bool) ([]view.PluginMeter, []vie
 			if !validLogoRef(p.Logo) {
 				p.Logo = ""
 			}
-			meters = append(meters, view.PluginMeter{Label: label, Short: p.Short, Logo: p.Logo, Percent: *p.RemainingPercent, Tone: tone, ResetAt: reset})
+			meters = append(meters, view.QuotaMeter{Label: label, Short: p.Short, Logo: p.Logo, Percent: *p.RemainingPercent, Tone: tone, ResetAt: reset})
 			continue
 		}
 
-		d := view.PluginFooterDetail{Label: label, Tone: tone, ResetAt: reset}
+		d := view.QuotaFooterDetail{Label: label, Tone: tone, ResetAt: reset}
 		switch {
 		case p.RemainingPercent != nil:
 			d.Value = quotaNumber(*p.RemainingPercent) + "%"

@@ -27,7 +27,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/secure"
@@ -132,7 +131,8 @@ type Server struct {
 
 	quotaEnabled, quotaAvailable bool                 // under reloadMu
 	quotaOff                     map[usageSource]bool // nil when inactive; guarded by usage.mu
-	quotaFooter                  *view.PluginFooter   // immutable snapshots, guarded by usage.mu
+	quotaChanged                 chan struct{}
+	quotaFooter                  *view.QuotaFooter    // immutable snapshots, guarded by usage.mu
 }
 
 func New(cfg Config) (*Server, error) {
@@ -215,8 +215,9 @@ func New(cfg Config) (*Server, error) {
 	s.restorePluginUsage()
 	s.initPlugins()
 	s.applySettings(cfg.HandoffBytes, cfg.autoHandoff)
+	s.quotaChanged = make(chan struct{}, 1)
 	s.initUsage()
-	s.wg.Go(s.watchPluginCards)
+	s.wg.Go(s.watchQuotaFooter)
 	s.wg.Go(s.watchPluginSummaries)
 	return s, nil
 }
@@ -774,7 +775,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 	var err error
 	switch f.Method {
 	case proto.MethodDaemonInfo:
-		s.mu.Lock() // order the snapshot with command and sidebar changes
+		s.mu.Lock() // order the snapshot with registry and quota changes
 		info := s.info
 		info.Now = time.Now().UnixMilli()
 		p.reply(f.ID, info, nil)
@@ -790,16 +791,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		return
 	case proto.MethodPluginsRun:
 		if v, ok := requestParams[proto.PluginRunParams](p, f); ok {
-			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
-				return s.plugins.manager.RunWithSnapshot(ctx, v.Name, v.Args, s.pluginReader(p, v))
-			})
-		}
-		return
-	case proto.MethodPluginsAct:
-		if v, ok := requestParams[proto.PluginActParams](p, f); ok {
-			s.runPlugin(p, f.ID, func(ctx context.Context) (plugin.Result, error) {
-				return s.plugins.manager.Act(ctx, v.CardID, v.ActionID)
-			})
+			s.runPlugin(p, f.ID, v)
 		}
 		return
 	case proto.MethodWorktreesList, proto.MethodWorktreesCreate:

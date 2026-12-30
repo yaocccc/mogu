@@ -1,60 +1,38 @@
 package tui
 
 import (
-	"slices"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Update precedes View. On a changed snapshot allow one wake for a potential
 // timer; subsequent clock-only frames use the actual visible row ranges.
 func (m *Model) pluginTimerDelay(now time.Time) time.Duration {
-	main, side := m.lay.pluginTimer, m.lay.sideTimer
+	main := m.lay.pluginTimer
 	if !m.lay.timersKnown {
-		main, side = m.pluginTimerCandidates()
-	}
-	next := func(skew time.Duration) time.Duration {
-		return time.Second - time.Duration(now.Add(skew).Nanosecond())
-	}
-	if side {
-		delay := next(m.sidebarScope().skew)
-		if main {
-			return min(delay, next(m.skew))
-		}
-		return delay
+		main = m.pluginTimerCandidate()
 	}
 	if main {
-		return next(m.skew)
+		return time.Second - time.Duration(now.Add(m.skew).Nanosecond())
 	}
 	return 0
 }
 
-func (m *Model) pluginTimerCandidates() (bool, bool) {
+func (m *Model) pluginTimerCandidate() bool {
 	if m.width < 1 || m.height < 1 {
-		return false, false
+		return false
 	}
-	w, full := m.sideWidth(m.width, m.height)
-	var side bool
-	if w > 0 {
-		ws := m.sidebarScope()
-		if m.pluginConnection() != nil {
-			side = slices.ContainsFunc(m.visibleSidebarCards(ws.info.PluginSidebar), func(c view.PluginCard) bool {
-				return render.PluginBlocksLive(c.Blocks)
-			})
-		}
-	}
-	if full {
-		return false, side
+	if _, full := m.sideWidth(m.width, m.height); full {
+		return false
 	}
 	if s := m.summary; s != nil && !m.inspectorFullscreen() && render.PluginBlocksLive(s.popup.panel.summary) {
-		return true, side
+		return true
 	}
 	for _, p := range []*popup{m.top(), m.inspector.plugin} {
 		if p != nil && p.panel != nil && render.PluginBlocksLive(p.panel.tabs[p.panel.group].Blocks) {
-			return true, side
+			return true
 		}
 	}
-	return false, side
+	return false
 }

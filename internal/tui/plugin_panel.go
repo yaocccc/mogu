@@ -68,15 +68,9 @@ func (m *Model) openPluginView(doc *view.PluginView) {
 		return
 	}
 	m.sel = mouseSelection{}
-	// A full-width sidebar relinquishes the screen while its view is
-	// open. Only an explicit back/close (not a rebind) returns to it.
-	if m.sideFocus {
-		p.cancel = func(m *Model) tea.Cmd { m.sideFocus = true; return nil }
-	}
 	if doc.Container == "inspector" {
 		m.inspector = toolInspector{tabID: t.id, plugin: p, title: p.title}
 		p.panel.focused = true
-		m.sideFocus = false
 		t.dirty = true
 	} else {
 		m.push(p)
@@ -495,7 +489,7 @@ func (m *Model) layoutPanelBlocks(d *pluginPanel, width int, now time.Time, summ
 			page = d.state.Display(d.summary, m.opts.Theme, d.listWidth(), d.path, false, now)
 		}
 		d.blocksSecond, d.blocksLive = page.LiveSecond, page.LiveRows
-		d.blocks, d.controls = localControls(page)
+		d.blocks, d.controls = page.Lines, page.Buttons
 	}
 }
 
@@ -593,7 +587,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 			path := d.path + "/row/" + key
 			page := d.state.Display(panelPreview(item), th, detailWidth, path, false, now)
 			d.previewSecond, d.previewLive = page.LiveSecond, page.LiveRows
-			d.preview, d.detailControls = localControls(page)
+			d.preview, d.detailControls = page.Lines, page.Buttons
 		}
 		d.scrollDetail(0)
 	}
@@ -615,7 +609,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 			if d.detail && d.split() {
 				start += g.previewLeft - g.optionLeft
 			}
-			s = ansi.Cut(s, 0, start) + b.HoverRow(ansi.Cut(s, start, start+b.Width), -1, th) + ansi.Cut(s, start+b.Width, ansi.StringWidth(s))
+			s = ansi.Cut(s, 0, start) + b.HoverRow(ansi.Cut(s, start, start+b.Width), th) + ansi.Cut(s, start+b.Width, ansi.StringWidth(s))
 		}
 		rows = append(rows, body(s))
 	}
@@ -729,12 +723,6 @@ func (m *Model) pluginPanelHelp(p *popup) string {
 		return "/ · " + cancel
 	}
 	return cancel
-}
-
-// A view only exposes local controls. Opaque card actions are never
-// accepted from a command response, even if a daemon sends them.
-func localControls(page render.DisplayPage) ([]string, []render.PluginButton) {
-	return page.Lines, slices.DeleteFunc(page.Buttons, func(b render.PluginButton) bool { return !b.Local() })
 }
 
 func (d *pluginPanel) currentControl() (render.PluginButton, bool) {

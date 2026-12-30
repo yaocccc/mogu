@@ -16,8 +16,8 @@
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (设备配对认证)  |
-          | mogu.rpc.v16           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v16           |
+          | mogu.rpc.v17           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v17           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -41,8 +41,8 @@
 
 | 传输方式 | 端点与子协议 | 认证与不变量 |
 | --- | --- | --- |
-| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v16` | 本机终端（TUI）用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v16`） | Noise `NNpsk0` + 已配对设备凭据（`AuthVersion = 3`，经 `/pair` 获取）。不回退明文，不因未认证的 `4401` 删除凭据，见[传输加密](protocol.md#传输加密)。 |
+| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v17` | 本机终端（TUI）用主 token 认证，无需配对。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v17`） | Noise `NNpsk0` + 已配对设备凭据（`AuthVersion = 3`，经 `/pair` 获取）。不回退明文，不因未认证的 `4401` 删除凭据，见[传输加密](protocol.md#传输加密)。 |
 
 | 归属方 | 状态与职责 |
 | --- | --- |
@@ -153,7 +153,7 @@
 
 受控求值停留在 `mogud`（`internal/daemon/plugin/`、`internal/daemon/toolview/`），终端（TUI）与 Web 保持纯声明式渲染；编写与配置见[插件](plugins.md)、[工具视图](tool-views.md)与[通知](notifications.md)。
 
-- **受限 Lua 宿主。** 插件运行在 `mogud` 的 Lua 5.1（`gopher-lua`）沙箱中，须在 `mogud.json` 显式启用；开放受限标准库，单次操作限时 100ms，配置与状态文件严格 `0600`。插件只产出语义内容块（详情面板/命令面板、侧栏、会话摘要），布局、焦点与键盘导航归客户端。
+- **受限 Lua 宿主。** 插件运行在 `mogud` 的 Lua 5.1（`gopher-lua`）沙箱中，须在 `mogud.json` 显式启用；开放受限标准库，单次操作限时 100ms，配置与状态文件严格 `0600`。插件只产出语义内容块（详情面板/命令面板、会话摘要），布局、焦点与键盘导航归客户端。
 - **预编译声明式工具视图。** `internal/daemon/toolview` 在 `onLoad` 一次性编译为静态匹配与投影规则，实时轮次与冷读历史均在 Go 侧求值，渲染期绝不回调 Lua。提供者选择先于条件求值（已启用插件声明同后端和工具时，即使条件未命中也覆盖内置 `@host` 卡片）；客户端始终保留查看原始入参与输出的入口。
 - **Worker 拆分。** 原生 Codex 协作调用使用唯一内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）；Pi Worker 无内置视图，启用可选插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 即获得批次卡片、按需详情页与用量投影。
 
@@ -174,8 +174,8 @@ Each state directory runs a single `mogud` daemon (`cmd/mogud/`) started by an o
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (device auth)  |
-          | mogu.rpc.v16           | mogu.noise.v1,         |
-          |                        | mogu.rpc.v16           |
+          | mogu.rpc.v17           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v17           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -199,8 +199,8 @@ Each state directory runs a single `mogud` daemon (`cmd/mogud/`) started by an o
 
 | Transport | Endpoint & subprotocol | Auth & invariants |
 | --- | --- | --- |
-| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v16` | Local TUI authenticates with the master token; no pairing required. |
-| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v16`) | Noise `NNpsk0` + paired device credentials (`AuthVersion = 3`, via `/pair`). No plaintext fallback; never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
+| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v17` | Local TUI authenticates with the master token; no pairing required. |
+| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v17`) | Noise `NNpsk0` + paired device credentials (`AuthVersion = 3`, via `/pair`). No plaintext fallback; never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
 
 | Owner | State and responsibilities |
 | --- | --- |
@@ -311,6 +311,6 @@ Shared `questionnaire.Form` handles answering, navigation, validation, and confi
 
 Bounded evaluation stays in `mogud` (`internal/daemon/plugin/`, `internal/daemon/toolview/`) while TUI and Web remain purely declarative. For authoring and setup, see [Plugins](plugins.md#english), [Tool views](tool-views.md#english), and [Notifications](notifications.md#english).
 
-- **Sandboxed Lua host.** Plugins run in `mogud`'s Lua 5.1 (`gopher-lua`) sandbox with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation budget, and `0600` config/state files. Plugins emit semantic blocks (Inspector/command pages, sidebar cards, summaries); clients own layout, focus, and keyboard navigation.
+- **Sandboxed Lua host.** Plugins run in `mogud`'s Lua 5.1 (`gopher-lua`) sandbox with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation budget, and `0600` config/state files. Plugins emit semantic blocks (Inspector/command pages, summaries); clients own layout, focus, and keyboard navigation.
 - **Compiled declarative tool views.** `internal/daemon/toolview` compiles declarations once during `onLoad` into static match/projection rules and evaluates both live turns and cold history purely in Go, never calling Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides built-in `@host` cards even if its condition misses), and clients always keep raw argument/output inspection.
 - **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, and usage projection.

@@ -196,13 +196,9 @@ func TestMultiDaemonActive(t *testing.T) {
 	focusLive(t, m, a, "other").unread = true
 	keyA := m.daemonKey()
 	b := &fakeDaemon{requests: make(chan proto.Frame, 64), handlers: map[string]handler{}, opened: map[string]proto.SessionInfo{}}
-	sidebar := func(text string) proto.Frame {
-		items := []view.PluginCard{{ID: "demo.note", Title: "Note", Text: text}}
-		v := proto.PluginSidebar{Items: items}
-		if text == "New note B" { // the full replacement also carries the footer
-			v.Footer = &view.PluginFooter{Title: "Quota B", Meters: []view.PluginMeter{{Label: "Codex", Percent: 77}}}
-		}
-		return proto.Frame{Event: proto.EventPluginSidebarChanged, Data: raw(v)}
+	footer := func(pct float64) proto.Frame {
+		v := proto.UsageFooter{Footer: &view.QuotaFooter{Title: "QUOTA", Meters: []view.QuotaMeter{{Label: "Codex", Percent: pct}}}}
+		return proto.Frame{Event: proto.EventUsageFooterChanged, Data: raw(v)}
 	}
 	nowB := time.Now().Add(-2 * time.Hour)
 	row := proto.SessionInfo{Session: "a", LogicalID: "shared", Cwd: "/project", Title: "Build B", Status: proto.StatusWorking,
@@ -231,13 +227,13 @@ func TestMultiDaemonActive(t *testing.T) {
 			res := b.reply(f)
 			watching := f.Method == proto.MethodSessionsLive && strings.Contains(string(res.Result), "Build B")
 			if watching {
-				_ = securetest.Write(r.Context(), c, sidebar("Parked B"))
+				_ = securetest.Write(r.Context(), c, footer(42))
 			}
 			if securetest.Write(r.Context(), c, res) != nil {
 				return
 			}
 			if watching {
-				_ = securetest.Write(r.Context(), c, sidebar("New note B"))
+				_ = securetest.Write(r.Context(), c, footer(77))
 				s := row
 				s.Status, s.Title = proto.StatusWaiting, "Approval B"
 				extra := proto.SessionInfo{Session: "c", LogicalID: "other", Title: "New work", Status: proto.StatusWorking,
@@ -301,13 +297,13 @@ func TestMultiDaemonActive(t *testing.T) {
 	next := m.handle(first)
 	// Even an update before the first live list belongs to the workspace,
 	// not to the active chat's daemon. It must not replace the live list.
-	mustContain(t, m, "Parked B")
+	mustContain(t, m, "42%")
 	next = m.handle(watchStep(t, next))
-	mustContain(t, m, "New note B")
-	mustNotContain(t, m, "Parked B")
+	mustContain(t, m, "77%")
+	mustNotContain(t, m, "42%")
 	// The browsed workspace's footer comes from its own daemon, not A's.
 	_, meters := m.footerMeters()
-	require.Thatf(t, len(meters) == 1 && meters[0].RemainingPercent == 77 && m.info.PluginFooter == nil, "workspace footer %+v, foreground %+v", meters, m.info.PluginFooter)
+	require.Thatf(t, len(meters) == 1 && meters[0].RemainingPercent == 77 && m.info.QuotaFooter == nil, "workspace footer %+v, foreground %+v", meters, m.info.QuotaFooter)
 	require.That(t, m.cur == original && m.cur.editor.Value() == "private draft A" && m.daemonKey() == keyA)
 	require.That(t, req(t, b).Method == proto.MethodSessionsLive)
 	require.That(t, m.parked[url].cards[bee].status == "working" && len(sessionTabs(m)) == 3)

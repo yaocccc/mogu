@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Events, Methods } from '@/protocol/types'
 import { bootTestPage, flush, info, items, meta, snapshot, startTestDaemon } from '../../../tests/helpers'
 
-const widget = { kind: 'summary', id: 'updatePlan.plan', title: 'Plan' }
-const countedWidget = { ...widget, emptyText: 'Not started', countRows: true }
+const summary = { id: 'updatePlan.plan', title: 'Plan' }
+const countedSummary = { ...summary, emptyText: 'Not started', countRows: true }
 const method = 'session.summary'
 const button = '[data-testid="session-summary"]'
 const panel = () => document.querySelector<HTMLElement>('[data-testid="summary-panel"]')
@@ -15,7 +15,7 @@ async function outsidePress() {
   document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
   await nextTick()
 }
-const card = (text: string) => ({ id: widget.id, title: 'Plan', text: '', blocks: [{ kind: 'text', text }] })
+const card = (text: string) => ({ id: summary.id, title: 'Plan', text: '', blocks: [{ kind: 'text', text }] })
 const result = (text: string, revision = 1) => ({ revision, cards: [card(text)] })
 let header: VueWrapper | undefined
 let disconnect: (() => void) | undefined
@@ -28,8 +28,8 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function setup(pluginWidgets: unknown = [widget]) {
-  const env = await bootTestPage({ pluginWidgets })
+async function setup(pluginSummaries: unknown = [summary]) {
+  const env = await bootTestPage({ pluginSummaries })
   disconnect = env.connection.disconnect
   const tab = env.sessions.openSession({ session: 'h1' })!
   await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, items('first')))
@@ -164,17 +164,17 @@ describe('session Summary', () => {
     const { w, socket, count, sessions, tab, invalidate, toggle } = await setup(null)
     await toggle()
     expect(panel()?.textContent).toContain('No summary for this session')
-    socket.event(Events.PluginsChanged, { widgets: [null, { ...widget, kind: 'unknown' },
-      { ...widget, id: 'bad' }, { ...widget, id: 'a.Bad' }, { ...widget, title: ' ' }] })
+    socket.event(Events.PluginsChanged, { summaries: [null,
+      { ...summary, id: 'bad' }, { ...summary, id: 'a.Bad' }, { ...summary, title: ' ' }] })
     invalidate()
     await flush()
     expect(panel()?.textContent).toContain('No summary for this session')
     expect(count()).toBe(0)
     await toggle()
-    socket.event(Events.PluginsChanged, { widgets: [widget, { ...widget, id: 'other.notes' }] })
+    socket.event(Events.PluginsChanged, { summaries: [summary, { ...summary, id: 'other.notes' }] })
     await flush()
     expect(w.findAll(button)).toHaveLength(1)
-    expect((await import('@/stores/pluginWidgets')).pluginWidgets.value.size).toBe(0)
+    expect((await import('@/stores/pluginSummaries')).pluginSummaries.value.size).toBe(2)
     sessions.newDraft()
     await nextTick()
     expect(w.find(button).exists()).toBe(true)
@@ -189,7 +189,7 @@ describe('session Summary', () => {
   })
 
   it('omits draft placeholders when an existing session fails to subscribe', async () => {
-    const { sessions, fail, toggle, count } = await setup([countedWidget])
+    const { sessions, fail, toggle, count } = await setup([countedSummary])
     sessions.openSession({ session: 'h2' })
     await fail(Methods.SessionSubscribe, 'internal')
     await toggle()
@@ -199,10 +199,10 @@ describe('session Summary', () => {
   })
 
   it('renders a draft locally and starts reading when that tab subscribes, even without messages', async () => {
-    const queue = { kind: 'summary', id: 'garden.queue', title: '  Seeds\n', emptyText: ' **No <img>** ', countRows: true }
+    const queue = { id: 'garden.queue', title: '  Seeds\n', emptyText: ' **No <img>** ', countRows: true }
     const { sessions, tab, socket, toggle, count, invalidate, reply, pending } = await setup([
-      queue, { ...queue, title: 'Duplicate' }, { ...widget, emptyText: 123 },
-      { ...widget, id: 'garden.info', title: 'Info', emptyText: 'None', countRows: 'true' },
+      queue, { ...queue, title: 'Duplicate' }, { ...summary, emptyText: 123 },
+      { ...summary, id: 'garden.info', title: 'Info', emptyText: 'None', countRows: 'true' },
     ])
     const draft = sessions.newDraft('/garden')
     await nextTick()
@@ -246,7 +246,7 @@ describe('session Summary', () => {
   })
 
   it('binds draft choices to the first logical session even if it is promoted in the background', async () => {
-    const { sessions, tab, toggle, reply, count } = await setup([{ ...widget, emptyText: 'Not started' }])
+    const { sessions, tab, toggle, reply, count } = await setup([{ ...summary, emptyText: 'Not started' }])
     const draft = sessions.newDraft('/garden')
     await nextTick()
     await toggle()
@@ -268,9 +268,9 @@ describe('session Summary', () => {
   })
 
   it('merges by registration order and keeps the same fold when a placeholder becomes a counted list', async () => {
-    const queue = { kind: 'summary', id: 'garden.queue', title: 'Seeds', emptyText: 'Nothing here', countRows: true }
+    const queue = { id: 'garden.queue', title: 'Seeds', emptyText: 'Nothing here', countRows: true }
     const notes = { ...queue, id: 'garden.notes', title: 'Notes', emptyText: 'Blank', countRows: false }
-    const { toggle, reply, invalidate } = await setup([queue, widget, notes, { ...widget, id: 'other.hidden' }])
+    const { toggle, reply, invalidate } = await setup([queue, summary, notes, { ...summary, id: 'other.hidden' }])
     vi.useFakeTimers()
     await toggle()
     const titles = () => Array.from(panel()!.querySelectorAll('h3'), el => el.textContent)
@@ -301,8 +301,8 @@ describe('session Summary', () => {
   })
 
   it('reads only when open and closes only on the summary button, not on outside presses or Escape', async () => {
-    const notes = { kind: 'summary', id: 'notes.current', title: 'Notes' }
-    const { w, reply, pending, count, toggle, invalidate, patch } = await setup([widget, notes])
+    const notes = { id: 'notes.current', title: 'Notes' }
+    const { w, reply, pending, count, toggle, invalidate, patch } = await setup([summary, notes])
     expect(count()).toBe(0)
     await toggle()
     expect(pending(method)?.params).toEqual({ session: 'h1', bindingEpoch: 0 })
@@ -358,8 +358,8 @@ describe('session Summary', () => {
   })
 
   it('restores each session’s open state and folds without reusing stale cards', async () => {
-    const notes = { kind: 'summary', id: 'notes.current', title: 'Notes', emptyText: 'Blank' }
-    const { sessions, tab, toggle, reply, count, pending, w } = await setup([{ ...widget, emptyText: 'Not started' }, notes])
+    const notes = { id: 'notes.current', title: 'Notes', emptyText: 'Blank' }
+    const { sessions, tab, toggle, reply, count, pending, w } = await setup([{ ...summary, emptyText: 'Not started' }, notes])
     vi.useFakeTimers()
     await toggle()
     await reply(method, result('first summary'))
@@ -446,7 +446,7 @@ describe('session Summary', () => {
   })
 
   it('keeps choices across close/reopen by logical ID, not across daemons', async () => {
-    const { sessions, tab, toggle, reply, count, connection, sock, pending } = await setup([countedWidget])
+    const { sessions, tab, toggle, reply, count, connection, sock, pending } = await setup([countedSummary])
     tab.logicalId = 'A'
     await toggle()
     await reply(method, result('original'))
@@ -465,7 +465,7 @@ describe('session Summary', () => {
     await reply(method, result('reopened'))
     expect(expanded()).toEqual([false])
 
-    await startTestDaemon(connection, sock, { pluginWidgets: [widget] }, 'ws://127.0.0.1:9876/ws')
+    await startTestDaemon(connection, sock, { pluginSummaries: [summary] }, 'ws://127.0.0.1:9876/ws')
     await reply(Methods.SessionsLive, { sessions: [] })
     await reply(Methods.ProjectsList, { projects: [] })
     sessions.openSession({ session: 'h2', logicalId: 'A' })
@@ -504,7 +504,7 @@ describe('session Summary', () => {
   })
 
   it('updates checklist progress while folded, without actions and retains folds on reopen', async () => {
-    const notes = { kind: 'summary', id: 'notes.current', title: 'Review' }
+    const notes = { id: 'notes.current', title: 'Review' }
     const { toggle, reply, socket, patch } = await setup([notes])
     vi.useFakeTimers()
     const checklist = (revision: number, title: string, second: string) => ({ revision, cards: [{
@@ -656,7 +656,7 @@ describe('session Summary', () => {
     expect(count()).toBe(3)
     await reply(method, result('new card'))
     expect(panel()?.textContent).toContain('new card')
-    socket.event(Events.PluginsChanged, { widgets: [] })
+    socket.event(Events.PluginsChanged, { summaries: [] })
     await nextTick()
     expect(w.get(button).attributes('aria-expanded')).toBe('true')
     expect(panel()?.textContent).toContain('No summary for this session')
@@ -714,7 +714,7 @@ describe('session Summary', () => {
   })
 
   it('isolates rapid reopen, rebinding, switching, resubscription and disconnect', async () => {
-    const { sessions, toggle, reply, patch, pending, tab, count, socket, w, connection } = await setup([countedWidget])
+    const { sessions, toggle, reply, patch, pending, tab, count, socket, w, connection } = await setup([countedSummary])
     await toggle()
     await toggle()
     await toggle()

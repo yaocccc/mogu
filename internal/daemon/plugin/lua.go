@@ -46,13 +46,11 @@ type vm struct {
 	registering bool
 	commands    map[string]*lua.LFunction
 	snapshots   map[string]SnapshotSource // opt-in by command name
-	actions     map[string]*lua.LFunction // private callbacks, never slash commands
 	events      map[string]*lua.LFunction
 	payloads    map[string]bool
 	meta        Info // public metadata from the exact source this VM loaded
 	scriptHash  [sha256.Size]byte
 	groupHash   [sha256.Size]byte
-	renderers   []renderer
 	summaries   []summaryRegistration
 	toolViews   []ToolView
 	noToolViews bool // plugins/config.json group sets "toolViews": false
@@ -66,20 +64,19 @@ func validEvent(name string) bool {
 	return false
 }
 
-func load(dir, id string, config map[string]any, validateView ToolViewValidator) (*vm, snapshot, error) {
+func load(dir, id string, config map[string]any, validateView ToolViewValidator) (*vm, error) {
 	b, err := source(dir, id)
 	if err != nil {
-		return nil, snapshot{}, err
+		return nil, err
 	}
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	v := &vm{
 		id: id, L: L, state: pluginState{dir: dir, id: id},
-		commands: make(map[string]*lua.LFunction), actions: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
+		commands: make(map[string]*lua.LFunction), events: make(map[string]*lua.LFunction),
 		snapshots: make(map[string]SnapshotSource), payloads: make(map[string]bool),
 		scriptHash: sha256.Sum256(b), groupHash: configHash(config),
 		noToolViews: config["toolViews"] == false,
 	}
-	var out snapshot
 	err = v.execute(context.Background(), func() error {
 		onLoad, err := v.readSpec(b)
 		if err != nil {
@@ -99,14 +96,13 @@ func load(dir, id string, config map[string]any, validateView ToolViewValidator)
 				return errOnLoad
 			}
 		}
-		out, err = v.render(snapshot{})
-		return err
+		return nil
 	})
 	if err != nil {
 		L.Close()
-		return nil, snapshot{}, err
+		return nil, err
 	}
-	return v, out, nil
+	return v, nil
 }
 
 // Expose a small subset, not the filesystem, environment, module system,
@@ -163,10 +159,9 @@ func (v *vm) call(fn *lua.LFunction, n int, args ...lua.LValue) error {
 	return nil
 }
 
-func (v *vm) handle(j job, prev snapshot) (Result, snapshot, error) {
+func (v *vm) handle(j job) (Result, error) {
 	ctx := cmp.Or(j.ctx, context.Background())
 	var result Result
-	var out snapshot
 	err := v.execute(ctx, func() error {
 		v.state.writable = true
 		if j.event != "" {
@@ -178,24 +173,14 @@ func (v *vm) handle(j job, prev snapshot) (Result, snapshot, error) {
 			if v.callEvent(j, e) != nil {
 				return errLua
 			}
-		} else {
-			fn := v.commands[j.name]
-			if j.private {
-				fn = v.actions[j.name]
-			}
-			if err := v.callCommand(fn, j, &result); err != nil {
-				return err
-			}
+			return nil
 		}
-		v.state.writable = false
-		var err error
-		out, err = v.render(prev)
-		return err
+		return v.callCommand(v.commands[j.name], j, &result)
 	})
 	if err != nil {
-		return Result{}, snapshot{}, err
+		return Result{}, err
 	}
-	return result, out, nil
+	return result, nil
 }
 
 func (v *vm) shutdown() {

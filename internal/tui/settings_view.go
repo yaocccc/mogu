@@ -277,9 +277,8 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 				}
 			}
 		} else if o := p.options[p.selected]; !o.disabled && value != "refresh" {
-			_, local := o.data.(proto.PluginWidget)
 			_, instance := o.data.(proto.BackendToolSettings)
-			if page.target != "" || local || instance {
+			if page.target != "" || instance {
 				action := m.tr(" switch · ", " 切换 · ")
 				if page.read == proto.MethodDelegatesList && (value == "save" || value == "delete") {
 					action = " " + o.label + " · "

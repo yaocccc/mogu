@@ -43,7 +43,7 @@ func TestPluginOpenBounds(t *testing.T) {
 		end)
 	end}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "demo.lua"), []byte(script), 0600))
-	m := plugin.New(dir, nil)
+	m := plugin.New(dir)
 	t.Cleanup(m.Close)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	for _, bad := range []string{"spans", "mixed", "tone", "empty", "extra", "escape", "meter", "table", "columns", "blocks", "tabs"} {

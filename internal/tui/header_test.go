@@ -72,7 +72,7 @@ func TestHeaderSessionSummary(t *testing.T) {
 		meta.Git = &view.GitStatus{Branch: "main", LinesKnown: true, AddedLines: 10, DeletedLines: 12}
 	})
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "header notes"), nil))
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summarySpecs()}))
 	for _, width := range []int{120, 300, 34} {
 		m.update(tea.WindowSizeMsg{Width: width, Height: 36})
 		rowsFit(t, m)
@@ -127,7 +127,7 @@ func TestHeaderSummaryAvailability(t *testing.T) {
 	mustContain(t, m, "当前会话暂无摘要")
 	toggleSummary(t, m)
 	noQueuedRequest(t, d)
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summarySpecs()}))
 	mustContain(t, m, "")
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Meta.Stats.ContextTokens = new(1234)
@@ -148,8 +148,8 @@ func TestHeaderSummaryAvailability(t *testing.T) {
 	tb.ready = true
 	// Only plugins can provide a summary inside a child.
 	tb.snapshot.Meta.DelegatedBy = "owner"
-	for _, widgets := range [][]proto.PluginWidget{{{Kind: "summary", ID: "bad id", Title: "Invalid"}}, {}} {
-		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: widgets}))
+	for _, summaries := range [][]proto.PluginSummary{{{ID: "bad id", Title: "Invalid"}}, {}} {
+		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summaries}))
 		mustContain(t, m, "")
 	}
 	for _, col := range []int{x - 1, x, x + 1} {
@@ -166,7 +166,7 @@ func TestHeaderSummaryCompact(t *testing.T) {
 	tb := focusAstra(t, m, d)
 	tb.snapshot.Meta.Stats.ContextTokens = new(101700)
 	tb.snapshot.Meta.Git = &view.GitStatus{Branch: "main", LinesKnown: true, AddedLines: 10, DeletedLines: 12}
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summarySpecs()}))
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "notes"), nil))
 	for _, tc := range []struct {
 		width int
@@ -201,7 +201,7 @@ func TestHeaderSummaryFullscreenInspector(t *testing.T) {
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items = []view.Item{writeTool()}
 	tb.expanded, tb.dirty = true, true
-	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Summaries: summarySpecs()}))
 	m.update(tea.WindowSizeMsg{Width: 55, Height: 24})
 	mustContain(t, m, "")
 	rect := inspectTarget(t, m, false)

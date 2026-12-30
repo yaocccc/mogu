@@ -302,7 +302,7 @@ func TestPluginSessionReadsDuringCatalogWrite(t *testing.T) {
 			}
 		}
 	}()
-	raw, code := read(t.Context(), "demo", plugin.SnapshotContext)
+	raw, code := read(t.Context(), plugin.SnapshotContext)
 	require.That(t, raw != nil && code == "", code)
 
 	db, err := sql.Open("sqlite", filepath.Join(root, "sessions", "index.sqlite")+"?_txlock=immediate")
@@ -316,7 +316,7 @@ func TestPluginSessionReadsDuringCatalogWrite(t *testing.T) {
 	// Read for as long as the write waits, so that some read overlaps it.
 	for waiting := true; waiting; {
 		for _, source := range []plugin.SnapshotSource{plugin.SnapshotContext, plugin.SnapshotSession} {
-			raw, code := read(t.Context(), "demo", source)
+			raw, code := read(t.Context(), source)
 			require.That(t, raw != nil && code == "", "snapshot waited for a catalog write", source, code)
 		}
 		select {

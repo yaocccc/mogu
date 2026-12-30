@@ -10,7 +10,7 @@ import (
 // cursor elsewhere.
 // Terminals without OSC 22 ignore the sequence and keep their usual cursor.
 // The rules mirror the click handlers (mouse.go, sidebar.go, projects.go,
-// sidebar_tooltip.go) and the plugin meter row that opens details on hover.
+// sidebar_tooltip.go) and the quota meter row that opens details on hover.
 
 const (
 	pointerHand    = "pointer"
@@ -105,9 +105,6 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if box, ok := m.sidebarTooltipBox(); ok && box.contains(x, y) {
 		archive, remove := box.actions()
 		return targetPointer(archive.contains(x, y) || remove.contains(x, y))
-	}
-	if _, ok := m.pluginButtonAt(x, y); ok {
-		return pointerHand
 	}
 	if l.fullSide || m.inSide(x) {
 		return m.sidebarPointer(x, y)

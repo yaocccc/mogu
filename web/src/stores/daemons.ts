@@ -1,7 +1,7 @@
 import { reactive, shallowReactive, watch } from 'vue'
 import { once } from '@/lib/once'
 import { finite, obj, str } from '@/lib/values'
-import { patchDaemonPluginInfo, reachable, type ClientState, type Credential } from '@/protocol/client'
+import { patchDaemonInfo, reachable, type ClientState, type Credential } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Events, Methods, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
@@ -434,7 +434,7 @@ function observe(id: string, startup = false) {
     const browsing = () => current() && authenticated && pinned.value === sidebar
     let authenticated = false
     let pushed = false
-    // This host's latest info. Plugin sidebar updates that arrive while the
+    // This host's latest info. Quota footer updates that arrive while the
     // initial live list is in flight must survive its publication below.
     let known: DaemonInfo | undefined
     let published = false
@@ -471,11 +471,11 @@ function observe(id: string, startup = false) {
       list.projects = data.projects ?? []
       if (browsing() && sidebar) sidebar.projects = data.projects ?? []
     })
-    c.on(Events.PluginSidebarChanged, data => {
+    c.on(Events.UsageFooterChanged, data => {
       if (!current() || !authenticated || c.state !== 'open' || !known) return
       // A full replacement; a new object so readers of sidebar.info update.
       known = { ...known }
-      patchDaemonPluginInfo(known, Events.PluginSidebarChanged, data)
+      patchDaemonInfo(known, Events.UsageFooterChanged, data)
       if (published && browsing() && sidebar) sidebar.info = known
     })
     c.onState(state => {

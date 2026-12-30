@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, type ButtonHTMLAttributes } from 'vue'
+import { computed, type ButtonHTMLAttributes } from 'vue'
 import { logText, oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import type { DisplayAction, DisplayBlock, DisplayRow } from '@/protocol/types'
+import type { DisplayBlock, DisplayRow } from '@/protocol/types'
 import { displayCell, displayText, inlineMarkdown, readOnlyChecklist } from './display'
-import type { DisplayControls } from './cards'
 import type { ToolLinks } from './toolView'
-import DisplayActionRow from './DisplayActionRow.vue'
+import DisplayCheckRow from './DisplayCheckRow.vue'
 import DisplayMeter from './DisplayMeter.vue'
 import DisplayTabs from './DisplayTabs.vue'
 import DisplayMarker from './DisplayMarker.vue'
@@ -20,7 +19,6 @@ import ActivityRow, { provideActivityFolds } from './ActivityRow.vue'
 // line: truncate the hint before the title, keep stats and opener at the end.
 // Nested blocks pass their own path within the parent scope.
 const props = defineProps<{
-  controls?: DisplayControls
   /** Only the summary's root lists, not nested blocks. */
   summary?: boolean
   /** A one-shot view can preview a selected row instead of inlining its body. */
@@ -43,11 +41,8 @@ const marked = (row: DisplayRow) => !!displayText(row.marker).trim()
 const splitTimer = (row: DisplayRow) => (marked(row) || !!hint(row)) && !!row.meta?.length && !!row.timer
 
 const summaryRow = (row: DisplayRow) => props.summary && marked(row) && displayText(row.spans).trim() &&
-  (row.meta?.length || row.timer) && !hint(row) && !row.blocks?.length && !row.action && !row.actions?.length
+  (row.meta?.length || row.timer) && !hint(row) && !row.blocks?.length && !row.action
 
-// Native <details> keeps its open state on DOM reuse. Only keyed sections
-// should inherit it when a card publishes a new block array.
-const cardKeys = computed(() => props.blocks?.map((b, i) => b.key ?? (b.kind === 'section' ? Symbol() : i)) ?? [])
 const rowKey = (row: DisplayRow, j: number) => row.key ?? j
 const blockPath = (b: DisplayBlock, i: number) => (props.path ?? '') + JSON.stringify(b.key ?? i)
 const rowPath = (b: DisplayBlock, i: number, row: DisplayRow, j: number) =>
@@ -56,22 +51,11 @@ const rowPath = (b: DisplayBlock, i: number, row: DisplayRow, j: number) =>
 // changing activity list only a declared row key survives a new snapshot.
 const foldKey = (b: DisplayBlock, i: number, row: DisplayRow, j: number) =>
   row.key || props.path?.startsWith('message:') ? rowPath(b, i, row, j) : row
-const actionRow = (row: DisplayRow) => row.checked !== undefined || !!(props.controls && (row.action || row.actions?.length))
-const actionKey = (row: DisplayRow) => JSON.stringify([row.action?.id, row.actions?.map(a => a.id)])
+const checkedRow = (row: DisplayRow) => row.checked !== undefined
 // A view's browse index excludes checkboxes; their bodies stay inline.
 const inlineBody = (row: DisplayRow) => !props.browse || row.checked !== undefined
-const readOnlyLists = computed(() => !props.controls && !props.browse ? props.blocks?.map(readOnlyChecklist) : undefined)
+const readOnlyLists = computed(() => !props.browse ? props.blocks?.map(readOnlyChecklist) : undefined)
 const checklist = (b: DisplayBlock) => b.rows?.some(row => row.checked !== undefined)
-
-// Folding unmounts the body without changing the published card snapshot.
-let disposed = false
-onBeforeUnmount(() => { disposed = true })
-function leafClick(controls: DisplayControls, action: DisplayAction) {
-  return (event: MouseEvent) => {
-    event.stopPropagation()
-    if (!disposed) controls.activate(action, event)
-  }
-}
 
 // Keep a native button for keyboard activation. Delegate the rest of the
 // row too, but leave disclosure controls and nested actions to themselves.
@@ -88,16 +72,16 @@ function openTask(event: MouseEvent, row: DisplayRow) {
 
 <template>
   <div class="min-w-0 space-y-2 [overflow-wrap:anywhere]">
-    <template v-for="(b, i) in blocks" :key="controls ? cardKeys[i] : b.key ?? i">
+    <template v-for="(b, i) in blocks" :key="b.key ?? i">
       <details v-if="b.kind === 'section'" :open="!b.collapsed">
         <summary class="cursor-pointer font-medium hover:text-accent">{{ plainLines(b.label) }}</summary>
         <DisplayBlocks
           class="mt-1 border-l border-line pl-3" :blocks="b.blocks" :links="links" :compact="compact" :log="log"
-          :controls="controls" :browse="browse" :path="blockPath(b, i) + '/'"
+          :browse="browse" :path="blockPath(b, i) + '/'"
         />
       </details>
       <DisplayTabs v-else-if="b.kind === 'tabs' && b.tabs?.length" :tabs="b.tabs" :label="oneLine(b.label)" v-slot="{ tab }">
-        <DisplayBlocks :blocks="tab.blocks" :links="links" :compact="compact" :log="log" :controls="controls"
+        <DisplayBlocks :blocks="tab.blocks" :links="links" :compact="compact" :log="log"
           :path="blockPath(b, i) + ':' + JSON.stringify(tab.key) + '/'" />
       </DisplayTabs>
       <div v-else-if="b.kind === 'table' && b.table?.length" class="max-w-full overflow-x-auto">
@@ -112,14 +96,13 @@ function openTask(event: MouseEvent, row: DisplayRow) {
         </table>
       </div>
       <ul v-else-if="b.kind === 'list' && b.rows?.length" :aria-label="oneLine(b.label) || undefined"
-        :data-testid="controls && 'plugin-actions'"
         :class="readOnlyLists?.[i] || checklist(b) ? 'min-w-0 space-y-px' : lineLists[i] ? '-mx-1.5' : 'divide-y divide-line'">
-        <li v-for="(row, j) in b.rows" :key="rowKey(row, j)" :class="!readOnlyLists?.[i] && !browse && !actionRow(row) && !lineLists[i] && row.collapsed !== true && [
+        <li v-for="(row, j) in b.rows" :key="rowKey(row, j)" :class="!readOnlyLists?.[i] && !browse && !checkedRow(row) && !lineLists[i] && row.collapsed !== true && [
           !oneRow(row) && 'py-1', opens(row) && 'cursor-pointer rounded-control hover:bg-hover']"
           @click="openTask($event, row)">
-          <ActivityRow v-if="inlineBody(row) && row.collapsed && (!actionRow(row) || row.blocks?.length)"
+          <ActivityRow v-if="inlineBody(row) && row.collapsed && (!checkedRow(row) || row.blocks?.length)"
             :fold-key="foldKey(b, i, row, j)" :expandable="!!row.blocks?.length" :preview="hint(row)"
-            :disclosure-label="actionRow(row) ? t('Details', '详情') + ' · ' + oneLine(displayText(row.spans)) : undefined" @click.stop>
+            :disclosure-label="checkedRow(row) ? t('Details', '详情') + ' · ' + oneLine(displayText(row.spans)) : undefined" @click.stop>
             <template #marker><DisplayMarker v-if="marked(row)" class="max-w-[20%] overflow-hidden" :row="row" /></template>
             <PluginSpans :text="content(displayText(row.spans))" :spans="row.spans" />
             <template #preview><PluginSpans :text="hint(row)" :spans="row.hint" /></template>
@@ -131,18 +114,17 @@ function openTask(event: MouseEvent, row: DisplayRow) {
               <DisplayTimer v-if="row.timer" :timer="row.timer" />
             </template>
             <template #action>
-              <DisplayActionRow v-if="actionRow(row)" :key="actionKey(row)" class="flex-1" :row="row" :controls="controls" />
+              <DisplayCheckRow v-if="checkedRow(row)" class="flex-1" :row="row" />
               <button v-else-if="opens(row)" type="button" :data-tool-view-key="row.key" class="shrink-0 p-1 max-md:p-3 text-accent"
                 :aria-label="oneLine(row.action!.label) + ': ' + displayText(row.spans)" @click="links!.open(row, $event.currentTarget as HTMLElement)">
                 <Icon name="external" :size="12" />
               </button>
             </template>
             <template #body>
-              <DisplayBlocks :blocks="row.blocks" :links="links" :compact="compact" :log="log" :controls="controls" :path="rowPath(b, i, row, j) + '/'" />
+              <DisplayBlocks :blocks="row.blocks" :links="links" :compact="compact" :log="log" :path="rowPath(b, i, row, j) + '/'" />
             </template>
           </ActivityRow>
-          <DisplayActionRow v-else-if="readOnlyLists?.[i]" :row="row" checklist />
-          <DisplayActionRow v-else-if="actionRow(row)" :key="actionKey(row)" :row="row" :controls="controls" />
+          <DisplayCheckRow v-else-if="readOnlyLists?.[i] || checkedRow(row)" :row="row" />
           <div v-else-if="summaryRow(row)" class="grid grid-cols-[fit-content(20%)_minmax(0,1fr)] items-center gap-x-2">
             <DisplayMarker class="overflow-hidden" :row="row" />
             <span data-display-title class="truncate" :title="displayText(row.spans)">
@@ -185,7 +167,7 @@ function openTask(event: MouseEvent, row: DisplayRow) {
           </component>
           <DisplayBlocks
             v-if="inlineBody(row) && !row.collapsed && row.blocks?.length" class="mt-1 pl-3" :blocks="row.blocks" :links="links" :compact="compact" :log="log"
-            :controls="controls" :path="rowPath(b, i, row, j) + '/'"
+            :path="rowPath(b, i, row, j) + '/'"
           />
         </li>
       </ul>
@@ -194,18 +176,7 @@ function openTask(event: MouseEvent, row: DisplayRow) {
         :aria-label="oneLine(b.action!.label)" @click.stop="links!.open(b, $event.currentTarget as HTMLElement)">
         {{ oneLine(b.label) || oneLine(b.action!.label) }}
       </button>
-      <p v-else-if="b.kind === 'button' && !controls">{{ oneLine(b.label) || oneLine(b.action?.label) }}</p>
-      <button v-else-if="controls && b.action" :key="b.action.id" type="button" :aria-label="oneLine(b.action.label)"
-        class="block min-h-7 w-full min-w-0 touch-manipulation rounded-control text-left hover:bg-hover disabled:opacity-50 max-md:min-h-11"
-        :class="b.kind === 'button' && 'border border-line px-2 py-1 text-center font-medium text-accent'"
-        :aria-busy="controls.pending.has(b.action.id)" :disabled="controls.disabled || controls.pending.has(b.action.id)"
-        :onClick="leafClick(controls, b.action)">
-        <DisplayMeter v-if="b.kind === 'meter'" :block="b" />
-        <template v-else>
-          <span v-if="b.kind === 'field'" class="mr-2 text-muted">{{ plainLines(b.label) }}</span>
-          <PluginSpans :text="displayText(b.spans, b.text) || oneLine(b.label) || oneLine(b.action.label)" :spans="b.spans" />
-        </template>
-      </button>
+      <p v-else-if="b.kind === 'button'">{{ oneLine(b.label) || oneLine(b.action?.label) }}</p>
       <DisplayMeter v-else-if="b.kind === 'meter'" :block="b" />
       <pre v-else-if="b.kind === 'code' || b.kind === 'output'" class="whitespace-pre-wrap rounded-control bg-code p-2 font-mono text-meta" :class="!log && 'overflow-auto'">{{ log ? logText(b.text) : plainLines(b.text) }}</pre>
       <p v-else-if="b.kind === 'markdown'" class="whitespace-pre-wrap"><PluginSpans v-bind="inlineMarkdown(content(b.text ?? ''))" /></p>

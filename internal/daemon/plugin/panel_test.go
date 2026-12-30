@@ -19,7 +19,7 @@ func panelPlugin(t *testing.T, onLoad string) *Manager {
 	return m
 }
 
-func TestResultSettersExpireBeforeRender(t *testing.T) {
+func TestResultSettersExpireAfterCommand(t *testing.T) {
 	for _, setter := range []string{"notify", "set_editor"} {
 		t.Run(setter, func(t *testing.T) {
 			m := panelPlugin(t, `
@@ -30,20 +30,9 @@ func TestResultSettersExpireBeforeRender(t *testing.T) {
 					c:set_editor("draft")
 				end
 				m.command("start",start)
-				m.action("click",start)
 				m.command("next",function(c) local old=saved; saved=nil; old:`+setter+`("late") end)
-				m.command("ok",function(c) saved=nil; c:notify("fresh") end)
-				m.sidebar.register("card",{title="Card",render=function()
-					if saved then saved:`+setter+`("render") end
-					return {{kind="button",label="Run",on={click={action="click"}}}}
-				end})`)
-			card := m.Sidebar()[0]
-			if got, err := m.Run(t.Context(), "demo.start", ""); err == nil || got != (Result{}) {
-				t.Errorf("retained command write: %+v, %v", got, err)
-			}
-			if got, err := m.Act(t.Context(), card.ID, cardBlocks(t, card)[0].Action.ID); err == nil || got != (Result{}) {
-				t.Errorf("retained action write: %+v, %v", got, err)
-			}
+				m.command("ok",function(c) saved=nil; c:notify("fresh") end)`)
+			run(t, m, "demo.start", "", Result{Notify: "notice", Editor: "draft"})
 			if got, err := m.Run(t.Context(), "demo.next", ""); err == nil || got != (Result{}) {
 				t.Errorf("write from a later job: %+v, %v", got, err)
 			}
@@ -70,9 +59,9 @@ func TestPanelSnapshotOptIn(t *testing.T) {
 	run(t, m, "demo.old", "legacy", Result{Notify: "legacy"})
 	run(t, m, "demo.show", "", Result{Notify: "no_session"})
 	calls := 0
-	read := func(ctx context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
+	read := func(ctx context.Context, source SnapshotSource) (json.RawMessage, string) {
 		calls++
-		require.Thatf(t, id == "demo" && source == SnapshotSession, "reader received %q, %d", id, source)
+		require.Thatf(t, source == SnapshotSession, "reader received %d", source)
 		return json.RawMessage(`{"title":"标题","rows":[{"ok":true,"n":2.5}],"empty":[]}`), ""
 	}
 	for _, name := range []string{"demo.old", "demo.off"} {
@@ -99,12 +88,12 @@ func TestSnapshotBoundsAndUnavailable(t *testing.T) {
 	end, {snapshot="session"})`)
 	check := func(raw, code, want string) {
 		t.Helper()
-		got, err := m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
+		got, err := m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, SnapshotSource) (json.RawMessage, string) {
 			return json.RawMessage(raw), code
 		})
 		require.Thatf(t, err == nil && got == (Result{Notify: want}), "%d bytes, code %q: %+v, %v, want %q", len(raw), code, got, err, want)
 	}
-	for _, code := range []string{"no_session", "not_live", "unsupported", "unavailable"} {
+	for _, code := range []string{"no_session", "unavailable"} {
 		check(`{"ignored":true}`, code, code)
 	}
 	check(`{"ignored":true}`, "private backend error", "unavailable")
@@ -123,19 +112,19 @@ func TestSnapshotDeadlineAndReload(t *testing.T) {
 		m.command("count",function(c) c:notify(tostring(n)) end)`)
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	_, err := m.RunWithSnapshot(ctx, "demo.show", "", func(readCtx context.Context, _ string, _ SnapshotSource) (json.RawMessage, string) {
+	_, err := m.RunWithSnapshot(ctx, "demo.show", "", func(readCtx context.Context, _ SnapshotSource) (json.RawMessage, string) {
 		_, ok := readCtx.Deadline()
 		require.That(t, ok, "missing caller deadline")
 		<-readCtx.Done()
 		return json.RawMessage(`{}`), ""
 	})
 	require.That(t, errors.Is(err, context.DeadlineExceeded), err)
-	_, err = m.RunWithSnapshot(ctx, "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
+	_, err = m.RunWithSnapshot(ctx, "demo.show", "", func(context.Context, SnapshotSource) (json.RawMessage, string) {
 		t.Fatal("read after timeout")
 		return nil, ""
 	})
 	require.That(t, errors.Is(err, context.DeadlineExceeded), err)
-	_, err = m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, string, SnapshotSource) (json.RawMessage, string) {
+	_, err = m.RunWithSnapshot(t.Context(), "demo.show", "", func(context.Context, SnapshotSource) (json.RawMessage, string) {
 		// The VM and manager must both remain available to the reader.
 		run(t, m, "demo.count", "", Result{Notify: "0"})
 		require.NoError(t, m.ReloadOne("demo"))
@@ -157,8 +146,7 @@ func TestPanelSessionSnapshot(t *testing.T) {
 		m.command("context", show, {snapshot="context"})`)
 	run(t, m, "demo.local", "", Result{Notify: "no_session"})
 	run(t, m, "demo.context", "", Result{Notify: "no_session"})
-	read := func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
-		require.That(t, id == "demo", id)
+	read := func(_ context.Context, source SnapshotSource) (json.RawMessage, string) {
 		switch source {
 		case SnapshotSession:
 			return json.RawMessage(`{"kind":"session"}`), ""
@@ -177,80 +165,29 @@ func TestPanelSessionSnapshot(t *testing.T) {
 	}
 }
 
-func TestPanelLegacyExtensionSnapshotCompat(t *testing.T) {
-	m, dir := newTestManager(t)
-	write(t, dir, "legacy.lua", `return {
-		id = "legacy",
-		description = "Plugin with plain and snapshot=true commands",
-		onLoad = function(m)
-			m.command("plain", function(c)
-				assert(c.data == nil and c.unavailable == nil)
-				c:notify("plain:" .. c.args)
-			end)
-			m.command("ext", function(c)
-				if c.unavailable then
-					assert(c.data == nil)
-					c:notify("degraded:" .. c.unavailable)
-					return
-				end
-				c:notify("unexpected-data")
-			end, {snapshot = true})
-		end,
-	}`)
-	require.NoError(t, m.Reload([]string{"legacy"}))
-	run(t, m, "legacy.plain", "ok", Result{Notify: "plain:ok"})
-	run(t, m, "legacy.ext", "", Result{Notify: "degraded:no_session"})
-	got, err := m.RunWithSnapshot(t.Context(), "legacy.ext", "", func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
-		require.Thatf(t, id == "legacy" && source == SnapshotExtension, "id=%q source=%d", id, source)
-		return nil, "unsupported"
-	})
-	require.Thatf(t, err == nil && got == (Result{Notify: "degraded:unsupported"}), "got %+v, %v", got, err)
-	got, err = m.RunWithSnapshot(t.Context(), "legacy.ext", "", func(_ context.Context, id string, source SnapshotSource) (json.RawMessage, string) {
-		require.Thatf(t, id == "legacy" && source == SnapshotExtension, "id=%q source=%d", id, source)
-		return nil, "unavailable"
-	})
-	require.Thatf(t, err == nil && got == (Result{Notify: "degraded:unavailable"}), "got %+v, %v", got, err)
-}
-
 func TestPanelCommandOnly(t *testing.T) {
 	for _, registration := range []string{
-		`m.action("a",type,{snapshot=true})`, `m.command("a",type,true)`,
+		`m.command("a",type,{snapshot=true})`, `m.command("a",type,true)`,
 		`m.command("a",type,{snapshot=1})`, `m.command("a",type,{other=true})`,
-		`m.command("a",type,{snapshot=true},true)`, `m.action("a",type,{snapshot="session"})`,
+		`m.command("a",type,{snapshot="session"},true)`,
 		`m.command("a",type,{snapshot="pi"})`, `m.command("a",type,{snapshot="session",other=false})`,
-		`m.action("a",type,{snapshot="context"})`, `m.command("a",type,{snapshot="Context"})`,
+		`m.command("a",type,{snapshot="Context"})`,
 		`m.command("a",type,{snapshot="context",other=false})`,
 	} {
 		m, dir := newTestManager(t)
 		write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m) `+registration+` end}`)
 		require.Thatf(t, m.Reload([]string{"demo"}) != nil, "accepted %s", registration)
 	}
-	m := panelPlugin(t, `
-		local function click(c) assert(not c.panel and c.open and not c.data and not c.unavailable) end
-		m.action("a",click)
-		m.command("cmd",click,{snapshot="session"})
-		m.sidebar.register("card",{title="Card",render=function()
-			return {{kind="button",label="a",on={click={action="a"}}},{kind="button",label="c",on={click={command="cmd"}}}}
-		end})`)
-	c := m.Sidebar()[0]
-	buttons := cardBlocks(t, c)
-	require.That(t, len(buttons) == 2)
-	for _, b := range buttons {
-		_, err := m.Act(t.Context(), c.ID, b.Action.ID)
-		require.NoError(t, err)
-	}
 }
 
-func TestPluginOpenCannotBeSetDuringRender(t *testing.T) {
+func TestPluginOpenExpiresAfterCommand(t *testing.T) {
 	m := panelPlugin(t, `
 		local saved
-		m.command("show",function(c) saved=c end)
-		m.sidebar.register("card",{title="Card",render=function()
-			if saved then saved:open({kind="modal",title="late",blocks={{kind="line",text="late"}}}) end
-			return {{kind="text",text="ok"}}
-		end})`)
-	got, err := m.Run(t.Context(), "demo.show", "")
-	require.Thatf(t, err != nil && got == (Result{}), "late open: %+v, %v", got, err)
+		m.command("save",function(c) assert(not c.panel and c.open); saved=c end)
+		m.command("next",function() saved:open({kind="modal",title="T",blocks={{kind="text",text="x"}}}) end)`)
+	run(t, m, "demo.save", "", Result{})
+	result, err := m.Run(t.Context(), "demo.next", "")
+	require.That(t, err != nil && result == (Result{}), result, err)
 }
 
 func TestPluginOpenValidation(t *testing.T) {

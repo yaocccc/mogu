@@ -212,8 +212,8 @@ test('settings: Tab/Shift+Tab navigation, split alignment, parent back and draft
 
   // Tab / Shift+Tab switch groups; Enter enters panel content without hijacking form Tab.
   await page.keyboard.press('Tab')
-  assert.equal(await activeSection(), 'sidebar')
-  assert.equal(await activeId(), 'settings-tab-sidebar')
+  assert.equal(await activeSection(), 'usage')
+  assert.equal(await activeId(), 'settings-tab-usage')
   await page.keyboard.press('Shift+Tab')
   assert.equal(await activeSection(), 'appearance')
   assert.equal(await activeId(), 'settings-tab-appearance')
@@ -237,7 +237,7 @@ test('settings: Tab/Shift+Tab navigation, split alignment, parent back and draft
 
   // Walk Tab all the way across tabs; on the last tab, Tab flows naturally into panel content.
   await dialog.getByTestId('settings-tab-appearance').click()
-  const tabIds = ['appearance', 'sidebar', 'usage', 'backend-tools', 'delegates', 'plugins', 'connection']
+  const tabIds = ['appearance', 'usage', 'backend-tools', 'delegates', 'plugins', 'connection']
   for (let i = 1; i < tabIds.length; i++) {
     await page.keyboard.press('Tab')
     assert.equal(await activeSection(), tabIds[i])

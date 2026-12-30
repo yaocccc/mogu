@@ -185,8 +185,7 @@ func (v *vm) renderSummaries(j job) []Summary {
 			continue
 		}
 		// A fresh context and execution budget isolate each callback.
-		// Without a VM, even nested clicks fail validation.
-		p := blockParser{card: r.Card}
+		var card Card
 		err := v.execute(j.ctx, func() error {
 			session, err := jsonTable(v.L, j.snapshot)
 			if err != nil {
@@ -198,11 +197,11 @@ func (v *vm) renderSummaries(j job) []Summary {
 			if err := v.call(r.render, 1, ctx); err != nil {
 				return err
 			}
-			p.card.Blocks, err = p.parse(v.L.Get(-1))
+			card, err = parseSummary(r.Card, v.L.Get(-1))
 			return err
 		})
-		if err == nil && p.card.Blocks != "" {
-			cards = append(cards, Summary{Card: p.card})
+		if err == nil && card.Blocks != "" {
+			cards = append(cards, Summary{Card: card})
 		}
 	}
 	return cards

@@ -8,7 +8,7 @@ import { computed, ref, watch } from 'vue'
 import { usePref } from '@/stores/prefs'
 import { activeHosts, activity, childWork, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
-import { backendIdentityOf, backendTooltipOf, daemon, liveByLogicalId, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
+import { backendIdentityOf, backendTooltipOf, daemon, liveByLogicalId, ownerBackendOf, quotaFooterOf, sameDaemonInstance } from '@/stores/daemon'
 import { activate, activeTab, discardRecoveredDraft, getTab, hasWorkspaceDraft, isBusy, isDraft, startDraft, openSession, recoveredDrafts, rememberHistoryRow, sessions, tabLive, tabProjectCwd, tabTime, tabTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName } from '@/stores/workspace'
@@ -20,12 +20,11 @@ import { baseName, oneLine, knownSummaryTitle, pickTitle } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { type MenuEntry, ConfirmDialog, Icon, IconButton, resolveBrandMark } from '@/ui'
 import DaemonSwitcher from '@/features/daemons/DaemonSwitcher.vue'
-import PluginFooter from './PluginFooter.vue'
+import QuotaFooter from './QuotaFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
 import SidebarRowsSkeleton from './SidebarRowsSkeleton.vue'
-import { cachedActiveRows, foldedSections as folded, rememberSidebarShape, sections } from './sections'
-import PluginPanel from './PluginPanel.vue'
+import { cachedActiveRows, foldedSections as folded, rememberSidebarShape } from './sections'
 import ProjectHeading from './ProjectHeading.vue'
 import SessionRows, { type SessionRow } from './SessionRows.vue'
 import { previewRows, projectDir, projectSessions } from './projection'
@@ -56,11 +55,11 @@ function setProjectOpen(key: string, open = !openProjects.value.has(key)) {
 const expanded = ref(false)
 const expandedHistory = ref(new Set<string>())
 watch(groupBy, () => expandedHistory.value.clear())
-const recentLists = ref<HTMLElement[]>([])
+const recentList = ref<HTMLElement | null>(null)
 const { all, projects: registered, scoped, history, pageFor, collapse, loadMore } = useSidebarHistory(groupBy, () => {
   expanded.value = false
   expandedHistory.value.clear()
-  if (recentLists.value[0]) recentLists.value[0].scrollTop = 0
+  if (recentList.value) recentList.value.scrollTop = 0
 })
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden || s.delegatedBy).map(s => s.logicalId || s.session)))
 const tabFile = (x: Tab) => x.snapshot?.meta?.file || x.file
@@ -140,7 +139,7 @@ function fold(id: 'recent' | 'active') {
 function collapseRecents() {
   expanded.value = false
   collapse(all)
-  if (recentLists.value[0]) recentLists.value[0].scrollTop = 0
+  if (recentList.value) recentList.value.scrollTop = 0
 }
 
 function tabBackend(tab: Tab): string {
@@ -385,13 +384,12 @@ const hasWaiting = (rows: SessionRow[]) => rows.some(row => row.state === 'waiti
 rememberSidebarShape(() => working.value.length)
 const activePlaceholders = computed(() => daemon.loadingLive ? Math.max(0, cachedActiveRows() - working.value.length) : 0)
 
-const firstSection = computed(() => sections.value.find(s => s.id === 'active' || s.id === 'recent')?.id)
 const canSettings = computed(() => !!findCommand('setting'))
 
 // Extra meters stay available in the details popover.
 const footer = ref<HTMLElement | null>(null)
 const footerWidth = useSize(footer, 'clientWidth', 288)
-const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.meters.length ?? 0, footerWidth.value))
+const barMax = computed(() => visibleBars(quotaFooterOf(browsing.value.info)?.meters.length ?? 0, footerWidth.value))
 </script>
 
 <template>
@@ -434,57 +432,49 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
             data-testid="discard-draft" @click="askDiscard(tab)" />
         </li>
       </ul>
-      <template v-for="{ id: section } in sections" :key="section">
-      <template v-if="section === 'active' || section === 'recent'">
-        <template v-if="groupBy === 'status' || section === firstSection">
-          <SectionHeading
-            :id="groupBy === 'project' ? 'projects' : section" class="mg-sidebar-part"
-            :label="groupBy === 'project' ? t('Projects', '项目') : section === 'active' ? t('In progress', '进行中') : t('Idle', '空闲')"
-            :count="groupBy === 'status' && section === 'active' && folded.active ? working.length : undefined"
-            :folded="groupBy === 'project' ? projectsFolded : folded[section]"
-            :hide-chevron="groupBy === 'status'"
-            @toggle="groupBy === 'project' ? projectsFolded = !projectsFolded : fold(section)"
-          >
-            <span v-if="(groupBy === 'project' ? projectsFolded : section === 'active' && folded.active) && hasWaiting(working)"
-              class="size-2 shrink-0 rounded-full bg-warning" role="img" :aria-label="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" />
-            <IconButton v-if="groupBy === 'project'" icon="folder-plus" :size="17" :label="t('Add project', '添加项目')"
-              class="grid size-8 place-items-center rounded-control text-muted opacity-0 hover:bg-hover hover:text-fg group-hover/heading:opacity-100 group-focus-within/heading:opacity-100 pointer-coarse:opacity-100 max-md:size-10 max-md:opacity-100"
-              data-testid="projects-add" @click="inWorkspace(() => openProjectForm())" />
-            <ProjectPicker v-if="section === firstSection" v-model="groupBy" />
-          </SectionHeading>
-          <template v-if="groupBy === 'status' && section === 'active'">
-            <SessionRows v-if="!folded.active && working.length" :rows="working" :now="now" class="min-h-row overflow-y-auto overscroll-contain"
-              data-testid="active" data-scroll-indicator="long" />
-            <SidebarRowsSkeleton v-if="!folded.active && activePlaceholders" kind="active" :rows="activePlaceholders" data-testid="active-skeleton" />
-          </template>
-          <div v-else-if="groupBy === 'project' ? !projectsFolded : !folded.recent" ref="recentLists" data-testid="recent-list" data-scroll-indicator="long"
-            class="max-h-max min-h-row flex-1 overflow-y-auto overscroll-contain max-md:min-h-10">
-            <template v-if="groupBy === 'status'">
-              <SessionRows :rows="idle" :now="now" data-testid="history" />
-              <HistoryPager :page="all" :previewing="projection.more" :expanded="expanded"
-                @expand="expanded = true" @more="all.more()" @collapse="collapseRecents" />
-            </template>
-            <template v-else>
-              <section v-for="group in projects" :key="group.key" :class="openProjects.has(group.key) && 'pb-2'">
-                <ProjectHeading :project="group.project" :name="group.name" :cwd="group.cwd"
-                  :folded="!openProjects.has(group.key)" :waiting="hasWaiting(group.rows)" @toggle="setProjectOpen(group.key)" @draft="setProjectOpen(group.key, true)" />
-                <template v-if="openProjects.has(group.key)">
-                  <SessionRows :rows="group.rows" :now="now" grouped />
-                  <HistoryPager v-if="group.page" :page="group.page" :previewing="group.more" :expanded="group.expanded" grouped
-                    @expand="expandedHistory.add(group.key)" @more="loadMore(group.page)" @collapse="group.collapseGroup" />
-                </template>
-              </section>
-              <SidebarRowsSkeleton v-if="!projects.length && all.loading.value" kind="recent" data-testid="history-skeleton" />
-            </template>
-            <p v-if="!all.loading.value && !all.waiting.value && !all.error.value && !idle.length && !working.length && (groupBy === 'status' || !projects.length)"
-              class="pl-3 pr-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
-          </div>
+      <SectionHeading
+        :id="groupBy === 'project' ? 'projects' : 'active'" class="mg-sidebar-part"
+        :label="groupBy === 'project' ? t('Projects', '项目') : t('In progress', '进行中')"
+        :count="groupBy === 'status' && folded.active ? working.length : undefined"
+        :folded="groupBy === 'project' ? projectsFolded : folded.active"
+        :hide-chevron="groupBy === 'status'"
+        @toggle="groupBy === 'project' ? projectsFolded = !projectsFolded : fold('active')"
+      >
+        <span v-if="(groupBy === 'project' ? projectsFolded : folded.active) && hasWaiting(working)"
+          class="size-2 shrink-0 rounded-full bg-warning" role="img" :aria-label="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" />
+        <IconButton v-if="groupBy === 'project'" icon="folder-plus" :size="17" :label="t('Add project', '添加项目')"
+          class="grid size-8 place-items-center rounded-control text-muted opacity-0 hover:bg-hover hover:text-fg group-hover/heading:opacity-100 group-focus-within/heading:opacity-100 pointer-coarse:opacity-100 max-md:size-10 max-md:opacity-100"
+          data-testid="projects-add" @click="inWorkspace(() => openProjectForm())" />
+        <ProjectPicker v-model="groupBy" />
+      </SectionHeading>
+      <template v-if="groupBy === 'status'">
+        <SessionRows v-if="!folded.active && working.length" :rows="working" :now="now" class="min-h-row overflow-y-auto overscroll-contain"
+          data-testid="active" data-scroll-indicator="long" />
+        <SidebarRowsSkeleton v-if="!folded.active && activePlaceholders" kind="active" :rows="activePlaceholders" data-testid="active-skeleton" />
+        <SectionHeading id="recent" class="mg-sidebar-part" :label="t('Idle', '空闲')" :folded="folded.recent" hide-chevron @toggle="fold('recent')" />
+      </template>
+      <div v-if="groupBy === 'project' ? !projectsFolded : !folded.recent" ref="recentList" data-testid="recent-list" data-scroll-indicator="long"
+        class="max-h-max min-h-row flex-1 overflow-y-auto overscroll-contain max-md:min-h-10">
+        <template v-if="groupBy === 'status'">
+          <SessionRows :rows="idle" :now="now" data-testid="history" />
+          <HistoryPager :page="all" :previewing="projection.more" :expanded="expanded"
+            @expand="expanded = true" @more="all.more()" @collapse="collapseRecents" />
         </template>
-      </template>
-      <!-- Recent grows into leftover space up to its content height; only then does the divider take the rest. -->
-      <div v-else-if="section === 'divider'" class="mt-auto" aria-hidden="true" data-testid="sidebar-spacer" />
-      <PluginPanel v-else :section="section" />
-      </template>
+        <template v-else>
+          <section v-for="group in projects" :key="group.key" :class="openProjects.has(group.key) && 'pb-2'">
+            <ProjectHeading :project="group.project" :name="group.name" :cwd="group.cwd"
+              :folded="!openProjects.has(group.key)" :waiting="hasWaiting(group.rows)" @toggle="setProjectOpen(group.key)" @draft="setProjectOpen(group.key, true)" />
+            <template v-if="openProjects.has(group.key)">
+              <SessionRows :rows="group.rows" :now="now" grouped />
+              <HistoryPager v-if="group.page" :page="group.page" :previewing="group.more" :expanded="group.expanded" grouped
+                @expand="expandedHistory.add(group.key)" @more="loadMore(group.page)" @collapse="group.collapseGroup" />
+            </template>
+          </section>
+          <SidebarRowsSkeleton v-if="!projects.length && all.loading.value" kind="recent" data-testid="history-skeleton" />
+        </template>
+        <p v-if="!all.loading.value && !all.waiting.value && !all.error.value && !idle.length && !working.length && (groupBy === 'status' || !projects.length)"
+          class="pl-3 pr-5 py-1.5 text-meta text-dim">{{ t('No sessions found', '暂未找到会话') }}</p>
+      </div>
     </div>
 
     <footer ref="footer" class="@container mx-1 flex shrink-0 items-center gap-2 py-2 max-md:mx-2 max-md:pb-2" data-testid="sidebar-footer">
@@ -495,7 +485,7 @@ const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.m
         <Icon name="settings" :size="19" class="shrink-0" />
         <span class="truncate">{{ t('Settings', '设置') }}</span>
       </button>
-      <PluginFooter :max="barMax" class="mr-1 ml-auto" />
+      <QuotaFooter :max="barMax" class="mr-1 ml-auto" />
     </footer>
   </div>
 </template>

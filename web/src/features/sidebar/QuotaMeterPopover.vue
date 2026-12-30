@@ -1,29 +1,28 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId } from 'vue'
 import { oneLine } from '@/lib/format'
 import { language, t } from '@/lib/i18n'
 import { narrow } from '@/lib/media'
 import {
   detailPercent,
   formatQuotaValue,
-  isBuiltinQuotaTitle,
   parseQuotaLabel,
   quotaCountdown,
   resolveQuotaTone,
   type QuotaTone,
 } from '@/lib/quota'
-import type { PluginFooter, PluginFooterDetail, PluginMeter } from '@/protocol/types'
+import type { QuotaFooterDetail, QuotaMeter } from '@/protocol/types'
 import { ui } from '@/stores/ui'
 import { workspaceNow } from '@/stores/workspace'
 import { BrandIcon, Icon, Popover, resolveBrandMark } from '@/ui'
 import { useClock, useHover } from '@/ui/timing'
-import PluginSpans from './PluginSpans.vue'
+import PluginSpans from '../plugins/PluginSpans.vue'
+import { barFillPercent } from './history'
 
 const props = defineProps<{
   title: string
-  meters: PluginMeter[]
-  details?: PluginFooterDetail[]
-  mode: NonNullable<PluginFooter['popover']>
+  meters: QuotaMeter[]
+  details?: QuotaFooterDetail[]
 }>()
 
 const id = useId()
@@ -36,11 +35,11 @@ const now = useClock(30_000, workspaceNow, () => open.value)
 let timer: ReturnType<typeof setTimeout> | undefined
 function hover() {
   clearTimeout(timer)
-  if (props.mode === 'hover' && !open.value) enter(true)
+  if (!open.value) enter(true)
 }
 function exit() {
   if (!open.value) leave()
-  else if (props.mode === 'hover') timer = setTimeout(leave, 120)
+  else timer = setTimeout(leave, 120)
 }
 function close() {
   clearTimeout(timer)
@@ -48,7 +47,6 @@ function close() {
   setOpen(true, false)
   if (detail.value === document.activeElement) trigger.value?.focus({ preventScroll: true })
 }
-watch(() => props.mode, close)
 onBeforeUnmount(() => clearTimeout(timer))
 
 async function toggle(event: MouseEvent) {
@@ -65,14 +63,12 @@ const colors: Record<QuotaTone, { text: string; bar: string; emptyTrack: string 
   ok: { text: 'text-fg', bar: 'bg-meter', emptyTrack: '' },
 }
 
-const rawHeading = computed(() => oneLine(props.title))
-const builtinQuota = computed(() => isBuiltinQuotaTitle(rawHeading.value))
-const heading = computed(() => (builtinQuota.value ? t('Remaining quota', '剩余额度') : rawHeading.value))
+const heading = computed(() => t('Remaining quota', '剩余额度'))
 
 const meterRows = computed(() => props.meters.map(m => {
   const label = oneLine(m.label)
   const parsed = parseQuotaLabel(label, true)
-  const percent = Math.min(100, Math.max(0, Number.isFinite(m.percent) ? m.percent : 0))
+  const percent = barFillPercent(m.percent)
   return {
     kind: 'meter' as const,
     label,
@@ -82,7 +78,7 @@ const meterRows = computed(() => props.meters.map(m => {
     logo: typeof m.logo === 'string' && resolveBrandMark(m.logo) ? m.logo : '',
     percent,
     displayPercent: Math.round(percent) + '%',
-    tone: resolveQuotaTone(percent, m.tone, builtinQuota.value),
+    tone: resolveQuotaTone(percent),
     countdown: quotaCountdown(m.resetAt, now.value),
   }
 }))
@@ -96,7 +92,7 @@ function inferDetailLogo(backend: string, name: string): string {
 }
 
 const details = computed(() => {
-  if (props.mode === 'none' || !Array.isArray(props.details)) return []
+  if (!Array.isArray(props.details)) return []
   return props.details.flatMap(d => {
     if (!d || typeof d.label !== 'string' || typeof d.value !== 'string') return []
     const label = oneLine(d.label)
@@ -105,7 +101,7 @@ const details = computed(() => {
     const percent = detailPercent(value, d.spans)
     const parsed = parseQuotaLabel(label, percent !== null)
     const resolvedTone = percent !== null
-      ? resolveQuotaTone(percent, d.tone, builtinQuota.value)
+      ? resolveQuotaTone(percent)
       : (d.tone === 'danger' || d.tone === 'warning' ? d.tone : 'ok')
     return [{
       ...d,
@@ -146,7 +142,7 @@ const summary = computed(() => {
     ...meterRows.value.map(m => m.label + ' ' + Math.round(m.percent) + '%'),
     ...details.value.map(d => d.value ? d.label + ' ' + d.value : d.label),
   ].join(', ')
-  return rawHeading.value ? rawHeading.value + ': ' + items : items
+  return oneLine(props.title) + ': ' + items
 })
 </script>
 
@@ -158,23 +154,21 @@ const summary = computed(() => {
   >
     <template #trigger>
       <button
-        v-if="mode !== 'none'" ref="trigger" type="button"
+        ref="trigger" type="button"
         class="group/quota flex h-9 touch-manipulation items-center gap-2 rounded-control px-1 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent max-md:h-10"
         :aria-expanded="open" :aria-label="summary" :aria-controls="open ? id : undefined"
         @click="toggle" @keydown.tab="close"
       >
         <slot />
       </button>
-      <div v-else role="img" :aria-label="summary" class="flex h-9 items-center gap-2 px-1 max-md:h-10"><slot /></div>
     </template>
     <div
-      :id="id" ref="detail" tabindex="-1" role="region" :aria-label="heading || undefined"
+      :id="id" ref="detail" tabindex="-1" role="region" :aria-label="heading"
       class="flex max-h-[min(26rem,68dvh,calc(var(--mg-viewport-height)-1.5rem))] flex-col overflow-y-auto overscroll-contain focus-visible:-outline-offset-2 focus-visible:outline-accent"
-      data-testid="plugin-footer-detail"
+      data-testid="quota-footer-detail"
       @mouseenter="hover" @mouseleave="exit" @keydown.tab="close"
     >
       <header
-        v-if="heading"
         class="sticky top-0 z-10 flex items-center justify-between gap-2 bg-elevated/95 px-3.5 pb-1.5 pt-3 backdrop-blur-sm"
       >
         <h3 class="truncate text-meta font-semibold tracking-tight text-fg">{{ heading }}</h3>
@@ -185,8 +179,8 @@ const summary = computed(() => {
           v-for="(row, i) in quotaRows" :key="row.kind + i"
           class="flex min-h-[45px] flex-col justify-center rounded-lg px-2 py-1 transition-colors hover:bg-hover/60"
           :data-testid="row.kind === 'meter'
-            ? 'plugin-footer-meter-row'
-            : 'plugin-footer-detail-row'"
+            ? 'quota-footer-meter-row'
+            : 'quota-footer-detail-row'"
           :data-tone="row.tone"
         >
           <div class="flex items-center gap-1.5 text-ui leading-tight">
@@ -234,7 +228,7 @@ const summary = computed(() => {
         <li
           v-for="(d, i) in valueDetails" :key="'vd' + i"
           class="flex items-center gap-2 text-meta leading-snug"
-          data-testid="plugin-footer-detail-row"
+          data-testid="quota-footer-detail-row"
           :data-tone="d.tone"
         >
           <span class="flex size-4 shrink-0 items-center justify-center text-muted" aria-hidden="true">

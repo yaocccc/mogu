@@ -45,10 +45,8 @@ type Options struct {
 	// Notice is shown as a warning once the TUI starts (e.g. a bad tui.json).
 	Notice string
 
-	// HiddenPluginSidebar holds this client's hidden sidebar card IDs.
-	HiddenPluginSidebar []string
-	SidebarByProject    bool
-	ExpandedProjects    []string
+	SidebarByProject bool
+	ExpandedProjects []string
 	// LocalCwd is the client's own working directory when it talks to a
 	// daemon by address without --cwd. It is only a hint: a registered
 	// project containing it is selected; it is never used as a directory
@@ -86,10 +84,8 @@ type Model struct {
 
 	tree, treeCreate *draftTree // current draft action and outstanding daemon write
 	// pluginNames also reserves removed names until the connection changes.
-	pluginNames   map[string]pluginAlias
-	pluginSeq     uint64             // latest one-shot view request, never replayed
-	pluginActions map[pluginRow]bool // in-flight controls share the row lock
-	pluginSide    pluginSurface
+	pluginNames map[string]pluginAlias
+	pluginSeq   uint64 // latest one-shot view request, never replayed
 
 	// Summaries are sidebar cards only, never part of transcript reattachment.
 	summaries []*tab
@@ -368,8 +364,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.receiveWatch(v)
 	case watchRecentMsg:
 		return m.watchRecentReady(v)
-	case pluginActionReply:
-		return m.finishPluginAction(v)
 	case retryMsg:
 		return tea.Batch(m.retried(v), m.syncNamedTool())
 	case wireMsg:

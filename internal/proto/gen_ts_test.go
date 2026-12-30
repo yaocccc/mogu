@@ -61,12 +61,7 @@ type tsStruct struct {
 }
 
 var tsFieldTypeOverrides = map[string]string{
-	"PluginWidget.kind":       "'sidebar' | 'summary'",
 	"PluginSpan.tone":         "'default' | 'muted' | 'dim' | 'accent' | 'success' | 'warning' | 'danger'",
-	"PluginFooter.variant":    "'compact' | 'minimal'",
-	"PluginFooter.popover":    "'hover' | 'click' | 'none'",
-	"PluginMeterCard.variant": "'bars' | 'compact'",
-	"PluginMeterCard.popover": "'hover' | 'click' | 'none'",
 	"PluginView.container":    "'modal' | 'inspector'",
 	"DisplayBlock.kind":       "'line' | 'field' | 'heading' | 'text' | 'markdown' | 'code' | 'output' | 'list' | 'section' | 'meter' | 'table' | 'tabs' | 'button'",
 	"ItemsPatch.items":        "Item[] | null",

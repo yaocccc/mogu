@@ -88,7 +88,7 @@ function cipher(key) {
  */
 export function secureSocket(url, secret, pairing = false) {
   check(pairing ? PIN_RE.test(secret) : /^mogu_dev_[A-Za-z0-9_-]{16,240}$/.test(secret))
-  const raw = new WebSocket(url, pairing ? [protocol] : [protocol, 'mogu.rpc.v16'])
+  const raw = new WebSocket(url, pairing ? [protocol] : [protocol, 'mogu.rpc.v17'])
   raw.binaryType = 'arraybuffer'
   const writeLimit = pairing ? 1024 : 16 << 20
   const readLimit = pairing ? 4096 : 128 << 20
