@@ -93,6 +93,21 @@ bash scripts/e2e.sh --routes       # Only multi-backend browser tests
 - **Knobs & workflow:** Set `MOGU_CHROMIUM` if Playwright lacks cached Chromium, `MOGU_CPUS=4`/`all` for CPU budget, `MOGU_E2E_JOBS` (`1–8`) for parallel suites, `MOGU_E2E_SHOTS=0` to skip screenshots, `MOGU_KEEP_E2E=1` to keep passing sandboxes (failures always keep logs and `shots/`), and `MOGU_STRESS=1` for heavy history/archive runs. Iterate with targeted specs or `make test` from the repository root (`PLAN=1` to preview, `E2E=0` to skip browser specs); see [Web tests and E2E](../docs/testing.md#web-tests-and-e2e).
 - **Boundaries & contracts:** Keep features independent, reuse shared UI/i18n helpers and sanitize agent output before rendering. Follow the [protocol update workflow](../CONTRIBUTING.md#architecture-and-boundaries) to regenerate wire types and update the [RPC and event maps](src/protocol/types.ts). See [contract and boundary tests](../docs/testing.md#web-tests-and-e2e).
 
+### Android APK
+
+The experimental Capacitor app packages the Web client, not `mogud`. Use the [Web toolchain](../docs/testing.md#web-tests-and-e2e), JDK 21 (`JAVA_HOME`) and Android SDK (`ANDROID_HOME`) with Platform 35 and Build Tools 35.0.0. From the repository root:
+
+```sh
+make apk
+adb install -r bin/mogu-android.apk
+```
+
+The first build downloads Gradle and dependencies. The non-debuggable APK is signed with the local Android debug key for personal testing, not store distribution. Keep that key to update in place. Vite writes to `web/android/app/src/main/assets/public/` without touching `web/dist/`. Gradle packages the Capacitor runtime directly; no CLI or `cap sync` is needed. Rebuild after Web updates. Use Android 8+ with a current Android System WebView.
+
+1. On the computer, configure a [reachable listener](../docs/configuration.md#private-network) and run `bin/mogud --pair`. Use `wss://` outside trusted networks. The APK accepts `ws://` only on loopback or private IPv4 literals (10/8, 172.16/12, 192.168/16); Noise still encrypts the connection. Phone loopback is **not** the computer.
+2. Tap **Scan QR code** in Mogu (camera permission, local decoding), paste the link, or enter the address and PIN. Check the target, tap **Pair** and approve on the computer only if the six-digit codes match.
+3. Pairings are stored per daemon on this device. Back dismisses the current panel or minimizes the app. Returning to the foreground checks the connection; this build has no background service or push notifications.
+
 ### Design tokens
 
 Use the Tailwind semantic utilities in [`src/styles/theme.css`](src/styles/theme.css) instead of hard-coded colors: `bg-bg` (page), `bg-panel`/`bg-surface`/`bg-elevated` (layers), `border-line`/`text-fg`/`text-muted` (borders & text), `text-accent`/`bg-accent` + `text-on-accent` (links & primary actions), `bg-user` (user bubbles), `bg-selected` + `text-selected-fg` (selected rows), `text-danger`/`text-warning`/`text-success` (status), `text-task-check` (completed task checkbox), and `bg-code` + `font-mono` (code). [`src/styles/palettes.ts`](src/styles/palettes.ts) supplies per-theme values: `data-theme` stores the preference, and `data-palette` selects effective colors (including individual previews).
@@ -172,6 +187,21 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 - **沙箱与隔离规则：** [`scripts/e2e.sh`](scripts/e2e.sh) 使用独立 daemon、浏览器配置与假后端（不碰真实模型、登录、Worker 扩展、额度账号或远程 `wss://`）。**仅单跑用例**（`codex-live.spec.mjs`、`multi-backend.spec.mjs` / `--routes`）必须单独执行，各自需要专用沙箱配置。多文件运行包含**自动隔离用例**（`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`）时，`scripts/e2e.sh` 会构建一次并为每个所选文件分配独立串行沙箱。
 - **常用环境变量与流程：** 无缓存 Chromium 时设 `MOGU_CHROMIUM`；`MOGU_CPUS=4`/`all` 调 CPU 预算；`MOGU_E2E_JOBS`（`1–8`）限并发；`MOGU_E2E_SHOTS=0` 关截图；`MOGU_KEEP_E2E=1` 保留成功沙箱（失败固定保留日志与 `shots/`）；按需加 `MOGU_STRESS=1`。日常用单文件或根目录 `make test`（`PLAN=1` 预览计划，`E2E=0` 跳过浏览器测试），详见 [Web 测试与 E2E](../docs/testing.zh-CN.md#web-测试与-e2e)。
 - **边界与契约：** 各功能目录保持独立，复用公共 UI 与翻译工具，渲染前净化 agent 输出。按[协议同步流程](../CONTRIBUTING.zh-CN.md#架构与边界)重新生成协议类型，并更新 [RPC 和事件映射](src/protocol/types.ts)。参见[契约与边界测试](../docs/testing.zh-CN.md#web-测试与-e2e)。
+
+#### 构建 Android APK
+
+试验性 Capacitor 应用只打包 Web 客户端，不包含 `mogud`。准备好 [Web 工具链](../docs/testing.zh-CN.md#web-测试与-e2e)、JDK 21（`JAVA_HOME`）和 Android SDK（`ANDROID_HOME`），安装 Platform 35 与 Build Tools 35.0.0。在仓库根目录执行：
+
+```sh
+make apk
+adb install -r bin/mogu-android.apk
+```
+
+首次构建会下载 Gradle 和依赖。APK 关闭调试，用本地 Android 调试密钥签名，适合个人测试，不用于商店发布。请保留该密钥以便覆盖升级。Vite 直接输出到 `web/android/app/src/main/assets/public/`，不覆盖 `web/dist/`。Gradle 直接打包 Capacitor 运行时，无需 CLI 或 `cap sync`。Web 更新后需重新打包。使用 Android 8 及以上系统，并更新 Android System WebView。
+
+1. 在电脑配置[手机可达的监听地址](../docs/configuration.zh-CN.md#私网直连)，执行 `bin/mogud --pair`。不可信网络使用 `wss://`。APK 仅允许对回环和私网 IPv4 字面地址（10/8、172.16/12、192.168/16）使用 `ws://`，通信仍经 Noise 加密。手机的回环地址**不是**电脑。
+2. 在 Mogu 点「扫码配对」（需要相机权限，在设备上解码），也可粘贴链接，或输入地址和 PIN。核对目标后点「配对」，仅在两端六位校验码一致时在电脑上批准。
+3. 配对凭据按 daemon 保存在本机。返回键关闭当前面板或最小化应用。回到前台会检查连接，不含后台保活或系统推送。
 
 #### 设计令牌
 

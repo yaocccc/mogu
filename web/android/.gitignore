@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+*.keystore
+*.jks
+*.apk
+*.aab
+/app/src/main/assets/public/

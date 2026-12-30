@@ -28,6 +28,7 @@ function onKey(e: KeyboardEvent) {
   if (e.target instanceof Element && e.target.closest('[role="menu"]')) return
   if (e.key === 'Escape' && document.querySelector('[data-popover-escape="true"]')) return
   if (e.key === 'Escape' && props.dismissable && dialogs.at(-1) === box.value) {
+    e.preventDefault()
     e.stopPropagation()
     if (props.backOnEscape) emit('back')
     else emit('close')

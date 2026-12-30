@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '@/lib/i18n'
+import { androidApp, scanPairCode } from '@/lib/android'
 import { Button, Spinner } from '@/ui'
 
 /**
@@ -33,6 +34,18 @@ function stop() {
 }
 
 async function start() {
+  if (androidApp) {
+    try {
+      const text = await scanPairCode(t('Scan the QR code shown by mogud --pair.', '请扫描 mogud --pair 显示的二维码。'))
+      if (stopped) return
+      stop()
+      if (text) emit('result', text)
+      else emit('cancel')
+    } catch {
+      if (!stopped) state.value = 'denied'
+    }
+    return
+  }
   const Ctor = (globalThis as { BarcodeDetector?: DetectorCtor }).BarcodeDetector
   const media = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices
   if (!Ctor || !media?.getUserMedia) {
@@ -110,7 +123,7 @@ onBeforeUnmount(stop)
           : t('This browser cannot read QR codes here.', '此浏览器无法在这里识别二维码。')
       }}
       {{
-        t(
+        androidApp ? t('Close the scanner and paste the pairing link instead.', '请关闭相机，改为粘贴配对链接。') : t(
           'Scan the code with the phone\'s camera app to open its https link, or paste the pairing link below.',
           '请用手机系统相机扫描二维码打开其中的 https 链接，或在下方粘贴配对链接。',
         )

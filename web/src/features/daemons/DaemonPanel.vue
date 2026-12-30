@@ -148,7 +148,8 @@ const removing = computed(() => (view.value.kind === 'remove' ? profileById(view
 </script>
 
 <template>
-  <div ref="root" class="text-sm" data-testid="daemon-panel" @keydown="onKey">
+  <div ref="root" class="text-sm" data-testid="daemon-panel" @keydown="onKey"
+    :data-android-back="view.kind === 'edit' || view.kind === 'remove' ? '' : undefined">
     <!-- list -->
     <div v-if="view.kind === 'list'">
       <!-- The list keeps the same 6px of room above its first row and below

@@ -88,7 +88,7 @@ make dev            # 用模拟 Pi 启动隔离的回环沙箱体验（无需账
 2. 在该提交的干净副本中运行全量验证（`make verify`，详见 [CI 与本地复现](docs/testing.zh-CN.md#ci-与本地复现)）。
 3. 用 `bin/mogud --version` 与 `bin/mogu --version` 核对版本（`mogu` 另输出 `proto.Version`，仅协议不兼容时变更）。
 4. 写明支持的后端（Pi、原生 Codex App Server 与 Antigravity CLI）、测试平台（Linux）与[已知限制](docs/configuration.zh-CN.md#已知限制)，分别注明模拟测试、离线握手与真实推理的验证范围。
-5. 如发布二进制，仅包含 `bin/mogu` 和 `bin/mogud`（`bin/ptyshot` 为开发工具）。
+5. 命令行二进制包仅包含 `bin/mogu` 和 `bin/mogud`（`bin/ptyshot` 为开发工具）。如另发试验性 Android 包，递增 `web/android/app/build.gradle` 的 `versionCode`，执行 `make apk`，核对 APK 版本、签名有效性与签名者一致性后单独上传。切勿发布密钥库。
 6. 源码包排除构建产物（`bin/`）、沙箱、daemon/客户端状态、凭据、缓存、会话文件及个人后端目录。
 7. 确认 `git clone https://github.com/yaocccc/mogu.git` + `make build` 与 `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest` 在标签源码上均可用；实际发布二进制前不写下载地址。
 8. 核对中英文文档一致。

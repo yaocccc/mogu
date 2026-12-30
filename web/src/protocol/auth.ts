@@ -25,6 +25,8 @@
  * over https:// (or locally) beyond a trusted network.
  */
 
+import { androidApp } from '@/lib/android'
+
 export const AUTH_VERSION = 3
 export const PAIR_SEGMENT = 'pair'
 
@@ -101,7 +103,11 @@ export function isAllowedDaemonURL(url: string, page: string = pageProtocol()): 
   if (!u || !u.hostname || u.username || u.password || u.search || u.hash) return false
   if (u.protocol === 'wss:') return true
   if (u.protocol !== 'ws:') return false
-  return page !== 'https:' || isLiteralLoopback(u.hostname)
+  if (isLiteralLoopback(u.hostname)) return true
+  if (page === 'https:') return false
+  // The APK serves bundled assets over virtual HTTP. Only allow remote ws:
+  // to RFC 1918 IPv4 literals; URL has already validated and normalized them.
+  return !androidApp || /^(?:10\.\d+|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.\d+\.\d+$/.test(u.hostname)
 }
 
 /**

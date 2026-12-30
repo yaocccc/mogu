@@ -1,8 +1,12 @@
 import { onBeforeUnmount, onMounted } from 'vue'
+import { androidApp } from './android'
 
 /** The on-screen keyboard can move and resize the visual viewport without
  * changing the layout viewport (or even 100dvh). Leave pinch zoom to the UA. */
 export function useVisualViewport() {
+  // The APK resizes the WebView itself for IME and system bars. Keep 100dvh:
+  // visualViewport can still report the pre-keyboard height and scroll offset.
+  if (androidApp) return
   const viewport = window.visualViewport
   if (!viewport || !window.matchMedia('(pointer: coarse)').matches) return
   const style = document.documentElement.style

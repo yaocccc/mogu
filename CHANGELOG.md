@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### English
+
+- The [experimental Android client](web/README.md#android-apk) packages the Web UI, not a daemon. Pair with an existing `mogud` by QR code or manually. Review the target and confirm the six-digit check on the host. Android Back, keyboard insets and foreground reconnection are supported; there is no background service or push notification.
+
+### 简体中文
+
+- [试验性 Android 客户端](web/README.md#构建-android-apk)打包 Web 界面，不在手机上运行 daemon。扫码或手动连接已有的 `mogud`，核对目标和两端六位校验码后在主机确认。支持系统返回、软键盘避让和回到前台时重连，不含后台保活和系统推送。
+
 ## v0.4.0 (2026-12-30)
 
 ### English

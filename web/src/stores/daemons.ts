@@ -7,6 +7,7 @@ import { Events, Methods, Statuses, type DaemonInfo, type SessionInfo } from '@/
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
 import type { PairLink } from '@/lib/pairing'
 import { healthURL, hostPort, isBlockedByPage } from '@/lib/daemonurl'
+import { androidApp } from '@/lib/android'
 import { oneLine } from '@/lib/format'
 import { isAllowedDaemonURL, isDeviceCredential } from '@/protocol/auth'
 import { t } from '@/lib/i18n'
@@ -683,6 +684,12 @@ export function statusHelp(s: DaemonStatus, p?: DaemonProfile): string {
  * a plain ws:// or wss:// address (no user info, query or fragment).
  */
 export function insecureHelp(url: string): string {
+  if (androidApp) {
+    return t(
+      'Use wss:// or a private or loopback IP with ws://, e.g. ws://192.168.1.10:8765/ws.',
+      '请使用 wss://，或使用 ws:// 加私网或回环 IP，例如 ws://192.168.1.10:8765/ws。',
+    )
+  }
   if (url && isBlockedByPage(url)) {
     return t(
       'An https:// page needs wss://. Use wss://, or open Mogu Web over http://.',

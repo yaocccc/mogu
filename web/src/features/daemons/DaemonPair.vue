@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useClock } from '@/ui/timing'
+import { androidApp } from '@/lib/android'
 import { DEFAULT_URL, hostedURL, tryNormalizeURL } from '@/stores/connection'
 import { addPairedDaemon, credentialOf, daemons, insecureHelp, profileById, profileByURL, profileLabel, switchFromUI } from '@/stores/daemons'
 import { toast } from '@/stores/ui'
@@ -29,7 +30,7 @@ const props = defineProps<{ id?: string; inline?: boolean }>()
 const emit = defineEmits<{ cancel: [] }>()
 
 const profile = computed(() => (props.id ? profileById(props.id) : undefined))
-const address = ref(profile.value?.url ?? (daemons.profiles.length ? '' : DEFAULT_URL))
+const address = ref(profile.value?.url ?? (androidApp || daemons.profiles.length ? '' : DEFAULT_URL))
 const pin = ref('')
 const label = ref(defaultLabel())
 const fromLink = ref(false)
@@ -63,6 +64,7 @@ onMounted(async () => {
   const link = daemons.pairLink && take(daemons.pairLink)
   daemons.pairLink = null
   if (link?.short && link.daemon === hostedURL) return submit()
+  if (androidApp) return // Keep the keyboard off the scan button on first launch.
   await nextTick()
   ;(address.value && !pin.value ? pinField.value : first.value)?.focus()
 })
@@ -210,7 +212,8 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
 </script>
 
 <template>
-  <form class="space-y-3" data-testid="daemon-pair" :data-stage="stage" @submit.prevent="submit" @keydown.esc="onEsc">
+  <form class="space-y-3" data-testid="daemon-pair" :data-stage="stage" @submit.prevent="submit" @keydown.esc="onEsc"
+    :data-android-back="canCancel || stage !== 'form' ? '' : undefined">
     <FormHeading :title="title" :back="canCancel" @cancel="cancel" />
 
     <!-- scanning -->
@@ -238,11 +241,11 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
       <DaemonField ref="first" v-model="address" mono name="url" data-testid="connect-url"
         :label="t('Address or pairing link', '地址或配对链接')" :readonly="!!props.id"
         @paste="pasteLink" @keydown.tab="pendingLink && fillLink(pendingLink)"
-        class="read-only:text-muted" :placeholder="DEFAULT_URL" />
+        class="read-only:text-muted" :placeholder="androidApp ? 'ws://192.168.1.10:8765/ws' : DEFAULT_URL" />
       <p v-if="fromLink && target" class="rounded-lg bg-warning-soft px-3 py-2 text-[13px] text-warning" data-testid="pair-confirm-target">
         {{ t('From a pairing link: pair only if ', '来自配对链接：仅当 ') }}<span class="font-mono">{{ hostPort(target) }}</span>{{ t(' is your own daemon.', ' 是你自己的 daemon 时才配对。') }}
       </p>
-      <p v-if="plain" class="text-xs text-dim" data-testid="pair-plain-warning">
+      <p v-if="plain && !androidApp" class="text-xs text-dim" data-testid="pair-plain-warning">
         {{ t('The connection is encrypted, but a page served over plain http:// can be altered on the network: use it only on a trusted network.', '连接内容已加密，但通过明文 http:// 加载的页面本身可能在网络中被篡改：仅在可信网络使用。') }}
       </p>
       <p v-if="existing && !(fromLink && target)" class="text-xs text-dim">{{ t('Already saved as ', '已保存为 ') + profileLabel(existing) + t('; pairing replaces its credential.', '，配对将替换它的凭据。') }}</p>
@@ -252,7 +255,9 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
         :placeholder="t('43-character PIN from mogud --pair', '粘贴 mogud --pair 显示的 PIN（43 个字符）')" />
       <DaemonField v-model="label" name="device-label" data-testid="pair-label" maxlength="64"
         :label="t('This device\'s name (optional)', '本设备名称（可选）')" />
-      <p class="text-xs text-dim">{{ t('Pairing saves access in this browser and opens the workspace.', '配对后将在此浏览器保存凭据并进入工作区。') }}</p>
+      <p class="text-xs text-dim">{{ androidApp
+        ? t('Pairing saves access on this device.', '配对凭据将保存在此设备上。')
+        : t('Pairing saves access in this browser and opens the workspace.', '配对后将在此浏览器保存凭据并进入工作区。') }}</p>
       <div v-if="error" class="flex gap-2 rounded-lg bg-danger-soft px-3 py-2 text-[13px] text-danger" role="alert" data-testid="connect-error">
         <Icon name="alert" class="mt-0.5 shrink-0" />
         <span class="min-w-0">{{ error }}</span>

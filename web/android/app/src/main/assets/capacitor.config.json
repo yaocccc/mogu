@@ -1,0 +1,13 @@
+{
+  "appId": "io.github.yaocccc.mogu",
+  "appName": "Mogu",
+  "loggingBehavior": "none",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "webContentsDebuggingEnabled": false,
+    "adjustMarginsForEdgeToEdge": "disable"
+  }
+}

@@ -85,7 +85,7 @@ bin/mogu --check && bin/mogu
 
 使用 `make build` 构建后，打开 `mogud` 打印的 Web 地址（通常是 `http://127.0.0.1:8765/`），无需另起服务，本机默认免配对。**任何能访问回环端口的人**（包括其他本机用户与 SSH 转发使用者）都能控制 daemon。要让回环也必须配对，在 `mogud.json` 中设置 `"localWebAutoConnect": false` 并重启。
 
-其他设备请先配置[可达的监听地址](docs/configuration.zh-CN.md#私网直连)，再运行 `bin/mogud --pair`，打开链接或扫码。仅在两端 6 位校验码一致时在主机按 `y`。私网地址默认需要配对。只有在允许所有可达者（包括经转发访问的人）通过 Web 以 daemon 用户身份操作时，才在对应地址前加 `trust@`。独立部署见 [Web 指南](web/README.md#简体中文)。
+其他设备请先配置[可达的监听地址](docs/configuration.zh-CN.md#私网直连)，再运行 `bin/mogud --pair`，打开链接或扫码。仅在两端 6 位校验码一致时在主机按 `y`。私网地址默认需要配对。只有在允许所有可达者（包括经转发访问的人）通过 Web 以 daemon 用户身份操作时，才在对应地址前加 `trust@`。独立部署见 [Web 指南](web/README.md#简体中文)。用 [`make apk`](web/README.md#构建-android-apk) 可将客户端打包到 Android。
 
 ## 功能
 
@@ -121,7 +121,7 @@ bin/mogu --check && bin/mogu
 
 | 方向 | 现状 | 目标 |
 | --- | --- | --- |
-| 更多客户端 | TUI 与 Web 共用[协议 v16](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 并探索 Android 等客户端，与第三方客户端保持同等能力 |
+| 更多客户端 | TUI 与 Web 共用[协议 v16](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 与试验性 Android 客户端，与第三方客户端保持同等能力 |
 | 插件系统 | 试用：显式启用的 Lua 插件支持事件、命令、状态、卡片、摘要与[声明式工具视图](docs/tool-views.zh-CN.md) | 扩展安全的插件集成与界面块能力 |
 | 更多后端 | Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）同级接入 `driver.Driver` | 扩展 Antigravity CLI 可选能力（见[遗留问题与验收条件](docs/testing.zh-CN.md#遗留问题与验收条件)），并在保持协议兼容的前提下评估 Claude Code 等其他后端 |
 | 多机与中继 | 多机侧栏、启动时关注、私网/SSH/TLS 代理直连 | 丰富的跨 daemon 视图与经认证的中继转发 |

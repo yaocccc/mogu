@@ -85,7 +85,7 @@ Want to try the TUI without a model account? Run [`make dev`](CONTRIBUTING.md#bu
 
 With `make build`, open the Web URL printed by `mogud` (normally `http://127.0.0.1:8765/`). No second server or local pairing is needed. **Anyone who can reach the loopback port**, including other local users and SSH forwarders, can control the daemon. Set `"localWebAutoConnect": false` in `mogud.json` and restart to require pairing on loopback.
 
-For another device, configure a [reachable listener](docs/configuration.md#private-network), run `bin/mogud --pair`, and open the link or scan the QR code. Press `y` on the host only if the six-digit codes match. Private listeners require pairing by default. Prefix an address with `trust@` only if everyone who can reach it, including through forwards, should have Web access as the daemon user. See the [Web guide](web/README.md#use) for standalone hosting.
+For another device, configure a [reachable listener](docs/configuration.md#private-network), run `bin/mogud --pair`, and open the link or scan the QR code. Press `y` on the host only if the six-digit codes match. Private listeners require pairing by default. Prefix an address with `trust@` only if everyone who can reach it, including through forwards, should have Web access as the daemon user. See the [Web guide](web/README.md#use) for standalone hosting. To package the client for Android, run [`make apk`](web/README.md#android-apk).
 
 ## Features
 
@@ -121,7 +121,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 
 | Direction | Today | Goal |
 | --- | --- | --- |
-| More clients | TUI and Web share [protocol v16](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
+| More clients | TUI and Web share [protocol v16](docs/protocol.md) with local preferences | Improve Web and the experimental Android client on equal footing with third-party clients |
 | Plugin system | Trial: opt-in Lua plugins for events, commands, state, cards, summaries, and [declarative tool views](docs/tool-views.md) | Expand safe plugin-driven integrations and UI blocks |
 | More backends | Peer Pi, native Codex App Server, and Antigravity CLI (`agy acp`) adapters behind `driver.Driver` | Expand Antigravity CLI optional capabilities (see [open checks](docs/testing.md#open-issues-and-acceptance-criteria)) and evaluate additional backends such as Claude Code without breaking the protocol |
 | Multi-machine & relay | Multi-daemon sidebar, follow-on-startup, direct LAN/SSH/TLS proxy | Richer cross-daemon views and authenticated relay support |

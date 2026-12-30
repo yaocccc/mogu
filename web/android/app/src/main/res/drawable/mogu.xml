@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- web/public/favicon.svg, inset for adaptive icon masks. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="54" android:viewportHeight="54">
+    <group android:translateX="11" android:translateY="11">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+            android:pathData="M16 3C8.4 3 2.5 8.6 2.5 15.6A3.4 3.4 0 0 0 5.9 19h4.9l-.8 4.4a5 5 0 0 0 4.9 5.9h2.2a5 5 0 0 0 4.9-5.9l-.8-4.4h4.9a3.4 3.4 0 0 0 3.4-3.4C29.5 8.6 23.6 3 16 3Zm0 2.7c6.3 0 10.8 4.6 10.8 9.9 0 .4-.3.7-.7.7H5.9a.7.7 0 0 1-.7-.7C5.2 10.3 9.7 5.7 16 5.7ZM13.6 19h4.8l.9 4.9a2.3 2.3 0 0 1-2.3 2.7h-2a2.3 2.3 0 0 1-2.3-2.7Z" />
+    </group>
+</vector>
