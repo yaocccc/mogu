@@ -1,4 +1,4 @@
-import { reactive, watch } from 'vue'
+import { reactive, watch, watchSyncEffect } from 'vue'
 import { once } from '@/lib/once'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
@@ -79,12 +79,17 @@ export const installComposerState = once(() => {
     composer.commands = {}
     composer.panelTab = ''
   }
-  watch(() => sessions.tabs.map(t => sessionAction(t, 'commands')?.key ?? '').join('\0'), joined => {
-    const existing = Object.keys(composer.commands)
-    if (!existing.length) return
-    const active = new Set(joined.split('\0').filter(Boolean))
-    for (const key of existing) if (!active.has(key)) delete composer.commands[key]
-  }, { flush: 'sync' })
+  // Track tab snapshots only until all cached command grants are accounted for.
+  watchSyncEffect(() => {
+    const stale = new Set(Object.keys(composer.commands))
+    if (!stale.size) return
+    for (const tab of sessions.tabs) {
+      const grant = sessionAction(tab, 'commands')
+      if (grant) stale.delete(grant.key)
+      if (!stale.size) return
+    }
+    for (const key of stale) delete composer.commands[key]
+  })
   watch(() => connection.generation, drop)
 
   // Another daemon: its session handles and commands are not the old one's.

@@ -21,6 +21,24 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
   })
 
+  it('drops revoked commands synchronously without evicting another tab', async () => {
+    const env = await setup()
+    const owner = { ...target, actions: { commands: true } }
+    const first = await liveTab(env, 'first', owner)
+    const second = await liveTab(env, 'second', owner)
+    for (const tab of [first, second]) {
+      const pending = env.state.loadCommands(tab)
+      await env.reply(Methods.SessionCommands, { commands: [{ name: tab.session, source: 'skill' }] })
+      await pending
+    }
+    expect(Object.keys(env.state.composer.commands)).toHaveLength(2)
+    env.sock().event('session.patch', { session: 'second', revision: 2, meta: meta('second', target) })
+    expect(Object.keys(env.state.composer.commands)).toHaveLength(1)
+    expect(env.state.ownerCommands(first)[0]?.name).toBe('first')
+    env.sock().event('session.patch', { session: 'first', revision: 2, meta: meta('first', target) })
+    expect(env.state.composer.commands).toEqual({})
+  })
+
   it('expires discovered command drafts and late help results on owner revocation', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { commands: true } })
