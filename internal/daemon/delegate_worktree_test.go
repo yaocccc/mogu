@@ -262,6 +262,7 @@ func TestDelegateWorktreeRejectedFirstInput(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &result))
 	require.That(t, result.State == "failed" && result.NotDelivered && result.OperationStatus == e.op(result.OperationID), result)
 	msg := res.Content[0].(*sdk.TextContent).Text
+	require.That(t, strings.Contains(msg, `"action":"dispatch"`), msg)
 	branches := agentBranches(t, repo)
 	require.That(t, len(branches) == 1 && commands(t, e.root, "prompt") == 2, branches)
 	assertSafeWorktreeError(t, msg, e.root, repo, branches[0])
@@ -311,6 +312,7 @@ func TestDelegateWorktreeUnknownDeliveryPreserved(t *testing.T) {
 	var op proto.OperationStatus
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &op))
 	require.That(t, op.State == "unknown" && !op.NotDelivered && op.LogicalID != "" && op == e.op(op.OperationID), op)
+	e.checkReceipt(t, op, "dispatch")
 	msg := res.Content[0].(*sdk.TextContent).Text
 	require.That(t, strings.Contains(msg, "worktreeNotice") && strings.Contains(msg, "do not resend"), msg)
 	branches := agentBranches(t, repo)

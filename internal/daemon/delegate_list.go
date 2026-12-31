@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -15,6 +16,21 @@ import (
 
 type subagentList struct {
 	Subagents []subagentInfo `json:"subagents"`
+	Receipt   *agentReceipt  `json:"receipt,omitempty"`
+}
+
+// Receipt recovery must not open a writer, read history or clear a fence.
+func (s *Server) delegatedReceipt(ctx context.Context, parent, id string) (subagentList, error) {
+	op, err := s.index.DelegatedOperation(ctx, parent, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return subagentList{}, catalog.ErrOwnership
+	}
+	if err != nil {
+		return subagentList{}, err
+	}
+	r := receiptOf(op)
+	r.RouteID, r.NativeReceipt, r.Thinking = "", "", ""
+	return subagentList{Subagents: []subagentInfo{}, Receipt: &r}, nil
 }
 
 type subagentInfo struct {

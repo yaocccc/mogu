@@ -61,6 +61,42 @@ func TestDelegateToolGuidance(t *testing.T) {
 	}
 }
 
+type toolReceipt struct {
+	proto.OperationStatus
+	Action string
+}
+
+func (e delegateControl) checkReceipt(t *testing.T, want proto.OperationStatus, action string) {
+	t.Helper()
+	res := e.tool(t, "list_subagents", map[string]string{"operationId": want.OperationID}, false)
+	var out struct {
+		Subagents []any
+		Receipt   toolReceipt
+	}
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &out))
+	want.RouteID, want.NativeReceipt, want.Thinking = "", "", ""
+	require.That(t, out.Subagents != nil && len(out.Subagents) == 0 && out.Receipt.Action == action && out.Receipt.OperationStatus == want, out, want)
+}
+
+func TestDelegateReceiptLookup(t *testing.T) {
+	e := newDelegateControl(t, false)
+	for _, args := range []map[string]any{
+		{"operationId": " "},
+		{"operationId": "initial", "includeArchived": false},
+	} {
+		result := e.tool(t, "list_subagents", args, true)
+		require.That(t, strings.Contains(stringify(result.Content), "invalid_arguments"), result.Content)
+	}
+	var missing string
+	for _, id := range []string{"missing", "initial"} {
+		result := e.tool(t, "list_subagents", map[string]string{"operationId": id}, true)
+		msg := stringify(result.Content)
+		require.That(t, strings.Contains(msg, "subagent_not_found") && (missing == "" || msg == missing), msg)
+		missing = msg
+	}
+	require.That(t, commands(t, e.root, "prompt") == 1 && e.cxCount(t, "turn/start") == 0)
+}
+
 func TestDelegateListReroutedModel(t *testing.T) {
 	e := newDelegateControl(t, false)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "streamWhilePending": true, "holdTurn": true})
@@ -81,7 +117,12 @@ func TestDelegateListReroutedModel(t *testing.T) {
 	e.w.until(child, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Busy && len(s.Meta.Dialogs) == 0 && s.Meta.Model.ID == live.Meta.Model.ID
 	})
-	steer := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "additional context"})
+	res = e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "additional context"}, false)
+	var steer toolReceipt
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &steer))
+	require.That(t, steer.Action == "steer", steer)
+	e.checkReceipt(t, steer.OperationStatus, "steer")
+	e.checkReceipt(t, op, "dispatch")
 	starts, steers := e.cxCount(t, "turn/start"), e.cxCount(t, "turn/steer")
 	require.That(t, steer.State == "accepted" && starts == 1 && steers == 1, steer, starts, steers)
 	require.That(t, op.NativeReceipt != "" && steer.NativeReceipt == op.NativeReceipt, op, steer)
@@ -155,8 +196,9 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 		require.That(t, !res.IsError, name, res.Content)
 		require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), out))
 	}
-	var first proto.OperationStatus
+	var first toolReceipt
 	call("create_subagent", map[string]string{"profile": "review", "title": "Reviewer", "prompt": "check one"}, &first)
+	require.That(t, first.Action == "dispatch", first)
 	require.That(t, first.LogicalID != "" && first.LogicalID != parent.LogicalID && first.OperationID != "" && first.State == "accepted", first)
 	child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: first.LogicalID}).Session
 	require.That(t, child.Session != parent.Session && child.DelegatedBy == parent.LogicalID && child.ParentLogicalID == "" && child.Cwd == e.root && child.Source == "cx" && child.BackendID == "", child)
@@ -177,14 +219,16 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 	// First completion must start a fresh parent turn, without a list call.
 	e.settle(t)
 	e.await(t, "initial", "completed")
-	finish(first)
+	finish(first.OperationStatus)
 	awaitQuietReplies(t, e.w, parent.Session, 1)
 	// Reuse the same child, this time keeping the parent busy for a steer.
 	e.submit(parent.Session, e.pi, "followup", "/fixture-hold", "accepted")
-	var second proto.OperationStatus
+	var second toolReceipt
 	call("send_message", map[string]string{"to": child.LogicalID, "message": "check two"}, &second)
+	require.That(t, second.Action == "dispatch", second)
 	require.That(t, second.LogicalID == child.LogicalID && second.OperationID != "" && second.OperationID != first.OperationID && second.State == "accepted", second)
-	finish(second)
+	finish(second.OperationStatus)
+	delegateControl{e, parent.Session, cs}.checkReceipt(t, e.op(first.OperationID), "dispatch")
 	waitFor(t, 5*time.Second, "second parent notification", func() bool { return commands(t, e.root, "prompt") >= 4 })
 	_, inputs := e.piCalls(t)
 	require.That(t, len(inputs) == 4 && strings.Contains(inputs[1], "fixture answer") && strings.Contains(inputs[3], "fixture answer"), inputs)

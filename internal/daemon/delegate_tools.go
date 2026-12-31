@@ -29,7 +29,8 @@ type agentMessage struct {
 }
 
 type agentList struct {
-	IncludeArchived bool `json:"includeArchived,omitempty" jsonschema:"Include archived subagents for reference only."`
+	OperationID     *string `json:"operationId,omitempty" jsonschema:"Check one uncertain dispatch or steer by its original operationId. Use alone. Missing is not proof of non-delivery; never resend."`
+	IncludeArchived *bool   `json:"includeArchived,omitempty" jsonschema:"Include archived subagents for reference only."`
 }
 
 type agentDispatch struct {
@@ -104,8 +105,14 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		}))
 	}
 	return append(tools,
-		agentTool("list_subagents", "Find a direct subagent to reuse when you don't know its ID or which one fits. Pending work (pending: true) can outlast a completed lastDispatch. Set includeArchived to also see archived history. Do not poll.", nil, func(ctx context.Context, in agentList) (any, error) {
-			return s.listSubagents(ctx, id, in.IncludeArchived)
+		agentTool("list_subagents", "Find a direct subagent to reuse, or check an uncertain delivery once by operationId. Pending work (pending: true) can outlast a completed lastDispatch. Do not poll or resend.", nil, func(ctx context.Context, in agentList) (any, error) {
+			if in.OperationID != nil {
+				if in.IncludeArchived != nil || strings.TrimSpace(*in.OperationID) == "" {
+					return nil, errInvalidAgentArguments
+				}
+				return s.delegatedReceipt(ctx, id, *in.OperationID)
+			}
+			return s.listSubagents(ctx, id, in.IncludeArchived != nil && *in.IncludeArchived)
 		}),
 		agentTool("send_message", reuseSubagentDescription, nil, func(ctx context.Context, in agentMessage) (any, error) {
 			return s.messageChild(ctx, id, in)
@@ -128,6 +135,11 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 				const fallback = "subagent request failed; check the target and delivery status; do not resend"
 				reason := routeReason(routeError(err), fallback)
 				op, hasOp := v.(proto.OperationStatus)
+				hint := "check delivery status"
+				if receipt, ok := v.(agentReceipt); ok {
+					op, hasOp = receipt.OperationStatus, true
+					hint = "check list_subagents with operationId alone"
+				}
 				switch {
 				case errors.Is(err, errWorktreeUnknown):
 					reason = "worktree_unknown; Git worktree and branch creation outcome unknown; ask the user to inspect; do not resend"
@@ -142,7 +154,7 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 					// A failure after registration is not a pre-dispatch refusal.
 					reason = "reconciliation_required"
 				case errors.Is(err, catalog.ErrOwnership):
-					reason = "subagent_not_found; check the direct subagent ID"
+					reason = "subagent_not_found; check the target ID; a missing receipt does not prove non-delivery; do not resend"
 				case reason == "stale_operation":
 					reason += "; this operation no longer identifies the target dispatch"
 				case reason == "writer_busy":
@@ -153,7 +165,7 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 					reason += "; check required fields and non-blank values"
 				}
 				if hasOp {
-					return mcp.Result{}, fmt.Errorf("%s: logicalId=%s operationId=%s check delivery status; do not resend", reason, op.LogicalID, op.OperationID)
+					return mcp.Result{}, fmt.Errorf("%s: logicalId=%s operationId=%s %s; do not resend", reason, op.LogicalID, op.OperationID, hint)
 				}
 				return mcp.Result{}, errors.New(reason)
 			}

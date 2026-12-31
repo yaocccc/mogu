@@ -273,4 +273,33 @@ func TestDelegatedOperation(t *testing.T) {
 	s = testStore(t, state)
 	last, err := s.LastDelegation(ctx, child.ID)
 	require.That(t, err == nil && last.ID == "second" && last.Delegated && last.ResultDigest == string(digest), last, err)
+	for _, id := range []string{"missing", "child", "user"} {
+		_, err := s.DelegatedOperation(ctx, parent.ID, id)
+		require.That(t, errors.Is(err, sql.ErrNoRows), id, err)
+	}
+	_, err = s.DelegatedOperation(ctx, child.ID, "injection")
+	require.That(t, errors.Is(err, sql.ErrNoRows), err)
+	steer, err := s.DelegatedOperation(ctx, parent.ID, "injection")
+	require.That(t, err == nil && steer == injected, steer, err)
+	first, err := s.DelegatedOperation(ctx, parent.ID, "first")
+	require.That(t, err == nil && first == prev && errors.Is(s.CheckTail(ctx, child.ID), ErrUnresolved), first, err)
+}
+
+func TestDiscardedDelegationReceipt(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, "")
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	in, _ := draftEvidence()
+	in.DelegatedBy = parent.ID
+	child, err := s.BeginCreate(ctx, in)
+	require.NoError(t, err)
+	op := Operation{ID: "rejected", LogicalID: child.ID, Intent: "next", Route: "r", Delegated: true}
+	_, _, err = s.RegisterOperation(ctx, op, []byte("request"))
+	require.NoError(t, err)
+	advanceTestOperation(t, s, op.ID, "registered", "failed", "")
+	require.NoError(t, s.DiscardEmptyCreate(ctx, in.OperationID))
+	rows, err := s.Subagents(ctx, parent.ID)
+	require.That(t, err == nil && len(rows) == 0, rows, err)
+	got, err := s.DelegatedOperation(ctx, parent.ID, op.ID)
+	require.That(t, err == nil && got.State == "failed" && got.LogicalID == child.ID, got, err)
 }

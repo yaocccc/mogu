@@ -83,6 +83,14 @@ func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
 	return operation(s.rd.QueryRowContext(ctx, operationByID, id))
 }
 
+// DelegatedOperation includes steers and older receipts, even after an empty
+// draft disappears from the session list. Check both origin and ownership in
+// the same read; user inputs and internal creates must look like missing IDs.
+func (s *Store) DelegatedOperation(ctx context.Context, parent, id string) (Operation, error) {
+	return operation(s.rd.QueryRowContext(ctx, operationByID+` AND delegated=1 AND kind IN `+submitKinds+`
+		AND EXISTS (SELECT 1 FROM sessions WHERE logical_id=operations.logical_id AND delegated_by=?)`, id, parent))
+}
+
 // SubmitOperation limits public receipt lookups to client submissions.
 // Internal creation records are indistinguishable from missing operations.
 func (s *Store) SubmitOperation(ctx context.Context, id string) (Operation, error) {

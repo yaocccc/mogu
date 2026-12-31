@@ -90,6 +90,15 @@ func (h *handle) beginRequestDisplay(j *routeInput) {
 	h.replayDisplay()
 }
 
+// Project the actual registered intent, including on a replay. Public
+// submissions and child-to-parent reports keep the public receipt shape.
+func submitResult(op catalog.Operation) any {
+	if op.Delegated {
+		return receiptOf(op)
+	}
+	return statusOf(op)
+}
+
 // Both native submission APIs cross the same actor-owned dispatch boundary.
 func (r *routeState) ownsDispatch(j *routeInput, w *execution.Session) bool {
 	return r.sending == j && j.dispatch == dispatchAwaitReceipt && r.matchesWriter(w, w.Source().Epoch)
@@ -108,7 +117,7 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 		h.routes.requests = append(h.routes.requests, j)
 		h.beginRequestDisplay(j)
 		h.publish()
-		j.respond(statusOf(j.op), nil)
+		j.respond(submitResult(j.op), nil)
 		h.ops.Go(func() {
 			select {
 			case out := <-sub.Done: // execution.Session publishes exactly one normalized verdict.
@@ -219,7 +228,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 		r.verifyIdle = true
 		_ = h.writeTerminal(j, "unknown", "", cmp.Or(out.Reason, "delivery_unknown"))
 	}
-	j.respond(statusOf(j.op), nil)
+	j.respond(submitResult(j.op), nil)
 	h.publish()
 	h.drainTailHistory()
 }
@@ -351,7 +360,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if j.wakeAfter != 0 && r.State == driver.Accepted {
 		j.respond(acceptedReport{statusOf(j.op)}, e)
 	} else {
-		j.respond(statusOf(j.op), e)
+		j.respond(submitResult(j.op), e)
 	}
 	h.publish()
 	h.drainTailHistory()
@@ -550,7 +559,7 @@ func (h *handle) interruptRouteOperations() error {
 				h.deferReceipt(j.op.ID, terminalWrite{kind: persistInterrupted})
 			}
 		}
-		j.respond(statusOf(j.op), err)
+		j.respond(submitResult(j.op), err)
 		if err != nil {
 			return err
 		}

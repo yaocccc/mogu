@@ -145,7 +145,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		op: catalog.Operation{Delegated: f.delegatedAt != 0, ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
 	}
 	if prev, e := h.s.index.LookupSubmission(p.ctx, j.op, raw); e == nil {
-		j.respond(statusOf(prev), nil)
+		j.respond(submitResult(prev), nil)
 		return nil
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return e
@@ -231,7 +231,7 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 		return nil
 	}
 	if !fresh {
-		j.respond(statusOf(o), nil)
+		j.respond(submitResult(o), nil)
 		return nil
 	}
 	j.op = o
