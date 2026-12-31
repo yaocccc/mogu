@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -482,6 +483,149 @@ func TestDraftWorktreeCreate(t *testing.T) {
 					require.That(t, f.Method == proto.MethodModelsPreview || f.Method == proto.MethodFSGit, f)
 				}
 			}
+		})
+	}
+}
+
+func TestDraftWorktreeOverwrite(t *testing.T) {
+	for _, mode := range []string{"cancel", "confirm", "stale", "path conflict"} {
+		t.Run(mode, func(t *testing.T) {
+			m, d := treeFixture(t)
+			old := strings.Repeat("a", 40)
+			d.on(proto.MethodWorktreesCreate, func(proto.Frame) (any, *proto.Error) {
+				if mode == "path conflict" {
+					return nil, &proto.Error{Code: proto.CodeConflict}
+				}
+				return nil, &proto.Error{Code: proto.CodeConflict, BranchHead: old}
+			})
+			openTrees(t, m, d)
+			press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+			typeText(t, m, "topic")
+			press(t, m, key(tea.KeyEnter))
+			want := proto.WorktreeCreateParams{Cwd: "/project", Name: "topic"}
+			branch := want.Name
+			if mode == "confirm" {
+				branch = "feat/old"
+				want.Branch = branch
+				m.top().selected = 1
+				press(t, m, key(tea.KeyEnter))
+				typeText(t, m, branch)
+				press(t, m, key(tea.KeyEnter))
+			}
+			press(t, m, key(tea.KeyEnter))
+			var got proto.WorktreeCreateParams
+			require.NoError(t, json.Unmarshal(req(t, d).Params, &got))
+			require.That(t, got == want, got)
+			noQueuedRequest(t, d)
+			if mode == "path conflict" {
+				require.That(t, m.top() == nil)
+				return
+			}
+			mustContain(t, m, "Overwrite", branch, "aaaaaaa", "HEAD", "Commits", "may be lost")
+			if mode == "stale" {
+				m.cur.setDraft("changed")
+			}
+			if mode != "cancel" {
+				press(t, m, key(tea.KeyUp))
+			}
+			d.on(proto.MethodWorktreesCreate, func(proto.Frame) (any, *proto.Error) {
+				return proto.Worktree{Cwd: "/trees/topic", Branch: "feat/old"}, nil
+			})
+			press(t, m, key(tea.KeyEnter))
+			if mode != "confirm" {
+				noQueuedRequest(t, d)
+				require.That(t, m.cur.cwd == "/project")
+				return
+			}
+			want.OverwriteBranchHead = old
+			var confirmed proto.WorktreeCreateParams
+			require.NoError(t, json.Unmarshal(req(t, d).Params, &confirmed))
+			require.That(t, confirmed == want && m.cur.cwd == "/trees/topic", confirmed)
+		})
+	}
+}
+
+func TestDraftWorktreeOverwriteShortScreen(t *testing.T) {
+	for _, tc := range []struct {
+		lang   i18n.Language
+		cancel string
+		risks  []string
+		stale  bool
+	}{
+		{lang: i18n.English, cancel: "Cancel", risks: []string{"Commits", "unique to this branch", "lost."}},
+		{lang: i18n.Chinese, cancel: "取消", risks: []string{"仅在该分支上的提交", "可能丢失"}},
+		{lang: i18n.English, cancel: "Cancel", risks: []string{"Commits", "unique to this branch", "lost."}, stale: true},
+	} {
+		name := string(tc.lang)
+		if tc.stale {
+			name += "-stale"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, d := treeFixture(t)
+			m.setLanguage(tc.lang)
+			m.update(tea.WindowSizeMsg{Width: 40, Height: 10})
+			old := strings.Repeat("a", 40)
+			d.on(proto.MethodWorktreesCreate, func(proto.Frame) (any, *proto.Error) {
+				return nil, &proto.Error{Code: proto.CodeConflict, BranchHead: old}
+			})
+			openTrees(t, m, d)
+			press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+			typeText(t, m, "topic")
+			press(t, m, key(tea.KeyEnter), key(tea.KeyEnter))
+			expect(t, d, proto.MethodWorktreesCreate, nil)
+			noQueuedRequest(t, d)
+
+			p := m.top()
+			require.That(t, p != nil && p.tag == "worktree" && p.kind == kindConfirm)
+			seen := screen(m)
+			require.That(t, p.options[p.selected].value == "no", "default must be Cancel", p.selected, p.options)
+			require.That(t, !p.messageEnd && p.options[1].disabled && strings.Contains(seen, tc.cancel) && strings.Contains(seen, "Shift+↑↓"), seen)
+
+			// Unread confirmation must be blocked via shortcut, keyboard, and click.
+			press(t, m, key('y'), key(tea.KeyRight), key(tea.KeyEnter))
+			if g := m.lay.popup; g.actionButtons[1].w > 0 {
+				drain(t, m, m.popupClick(p, g, g.x+g.actionButtons[1].x, g.y+g.actionButtons[1].y))
+			}
+			noQueuedRequest(t, d)
+			require.That(t, m.top() == p)
+
+			// Even when too small for the review frame, confirming stays disabled.
+			m.update(tea.WindowSizeMsg{Width: 30, Height: 8})
+			screen(m)
+			require.That(t, !p.messageEnd && p.options[1].disabled)
+			press(t, m, key('y'), key(tea.KeyEnter))
+			noQueuedRequest(t, d)
+			require.That(t, m.top() == p)
+
+			m.update(tea.WindowSizeMsg{Width: 40, Height: 10})
+			seen = screen(m)
+			for range 20 {
+				if p.messageEnd {
+					break
+				}
+				press(t, m, key(tea.KeyDown, tea.ModShift))
+				seen += "\n" + screen(m)
+			}
+			require.That(t, p.messageEnd && !p.options[1].disabled, seen)
+			for _, want := range append([]string{"topic", old[:12], "HEAD"}, tc.risks...) {
+				require.That(t, strings.Contains(seen, want), want, seen)
+			}
+
+			d.on(proto.MethodWorktreesCreate, func(proto.Frame) (any, *proto.Error) {
+				return proto.Worktree{Cwd: "/trees/topic", Branch: "topic"}, nil
+			})
+			if tc.stale {
+				m.cur.setDraft("changed")
+			}
+			press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
+			if tc.stale {
+				noQueuedRequest(t, d)
+				require.That(t, m.cur.cwd == "/project")
+				return
+			}
+			var confirmed proto.WorktreeCreateParams
+			require.NoError(t, json.Unmarshal(req(t, d).Params, &confirmed))
+			require.That(t, confirmed.OverwriteBranchHead == old && m.cur.cwd == "/trees/topic", confirmed)
 		})
 	}
 }

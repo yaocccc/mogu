@@ -32,6 +32,28 @@ func TestWorktreesLimit(t *testing.T) {
 	require.That(t, err != nil && wireErr(err).Code == proto.CodeBadRequest, "must not silently truncate")
 }
 
+func TestWorktreeResetRejectsConcurrentCommit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := newRepo(t)
+	old, err := worktreeGit(t.Context(), repo, "rev-parse", "HEAD")
+	require.NoError(t, err)
+	// A commit landed after checkBranch but before the final ref update.
+	gitIn(t, repo, "commit", "--allow-empty", "-qm", "concurrent")
+	gitIn(t, repo, "branch", "topic")
+	tip := strings.TrimSpace(old)
+	path := t.TempDir()
+	err = checkoutWorktree(t.Context(), repo, path, "topic", tip, tip)
+	require.That(t, err != nil, "stale reset succeeded")
+	ref, err := worktreeGit(t.Context(), path, "symbolic-ref", "HEAD")
+	require.NoError(t, err)
+	require.That(t, ref == "refs/heads/topic\n", "branch not claimed")
+	head, err := worktreeGit(t.Context(), repo, "rev-parse", "topic")
+	require.NoError(t, err)
+	require.That(t, head != old, "concurrent commit was overwritten")
+}
+
 func TestWorktreesIgnoreInheritedGitEnvironment(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")

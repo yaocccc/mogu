@@ -171,6 +171,7 @@ export interface Error {
   code: string
   message: string
   reason?: string
+  branchHead?: string
   notDelivered?: boolean
 }
 
@@ -555,6 +556,7 @@ export interface WorktreeCreateParams {
   base?: string
   branch?: string
   path?: string
+  overwriteBranchHead?: string
 }
 
 export interface Project {

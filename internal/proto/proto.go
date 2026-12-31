@@ -75,6 +75,8 @@ type Error struct {
 	// Reason optionally refines Code with a machine-readable cause, so a
 	// client can explain it in its own language (e.g. Fork*).
 	Reason string `json:"reason,omitempty"`
+	// For worktrees.create conflicts, the local branch tip eligible for a confirmed reset.
+	BranchHead string `json:"branchHead,omitempty"`
 	// For session.submit, true only when the input was refused before dispatch.
 	NotDelivered bool `json:"notDelivered,omitempty"`
 }
@@ -763,8 +765,10 @@ type WorktreeCreateParams struct {
 	Cwd    string `json:"cwd"`              // project checkout
 	Name   string `json:"name"`             // one directory component
 	Base   string `json:"base,omitempty"`   // local start point, default HEAD
-	Branch string `json:"branch,omitempty"` // new branch, default Name
+	Branch string `json:"branch,omitempty"` // default Name
 	Path   string `json:"path,omitempty"`   // absolute, default DefaultDir/Name
+	// Only after explicit confirmation: reset this branch if still at the reported tip.
+	OverwriteBranchHead string `json:"overwriteBranchHead,omitempty"`
 }
 
 // Project is a named directory on the daemon host.

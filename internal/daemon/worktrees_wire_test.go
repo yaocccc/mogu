@@ -48,6 +48,99 @@ func worktreeRepo(t *testing.T) string {
 	return repo
 }
 
+func TestWorktreesRecreateWithExistingBranch(t *testing.T) {
+	a, repo := worktreeFixture(t)
+	const method = proto.MethodWorktreesCreate
+	v := proto.WorktreeCreateParams{Cwd: repo, Name: "topic"}
+	first := callResult[proto.Worktree](a, method, v)
+	require.NoError(t, os.WriteFile(filepath.Join(first.Cwd, "file"), []byte("topic"), 0o600))
+	gitRun(t, first.Cwd, "commit", "-qam", "topic only")
+	old := gitRun(t, first.Cwd, "rev-parse", "HEAD")
+	gitRun(t, repo, "worktree", "remove", first.Cwd)
+	conflict := a.wait(a.send(method, v), nil)
+	require.That(t, conflict != nil && conflict.Code == proto.CodeConflict && conflict.BranchHead == old, conflict)
+	v.OverwriteBranchHead = first.Head // stale confirmation
+	a.fails(proto.CodeConflict, method, v)
+	require.That(t, gitRun(t, repo, "rev-parse", "topic") == old)
+	_, err := os.Stat(first.Cwd)
+	require.That(t, errors.Is(err, os.ErrNotExist))
+	v.OverwriteBranchHead = conflict.BranchHead
+	got := callResult[proto.Worktree](a, method, v)
+	require.That(t, got == first, got)
+	require.That(t, gitRun(t, got.Cwd, "symbolic-ref", "HEAD") == "refs/heads/topic")
+	require.That(t, gitRun(t, repo, "rev-parse", "topic") == first.Head)
+	data, err := os.ReadFile(filepath.Join(got.Cwd, "file"))
+	require.NoError(t, err)
+	require.That(t, string(data) == "first" && gitRun(t, got.Cwd, "status", "--porcelain") == "")
+}
+
+func TestWorktreesRejectTargetFilters(t *testing.T) {
+	for _, branch := range []string{"new", "existing"} {
+		t.Run(branch, func(t *testing.T) {
+			a, repo := worktreeFixture(t)
+			v := proto.WorktreeCreateParams{Cwd: repo, Name: branch}
+			if branch == "existing" {
+				gitRun(t, repo, "branch", branch)
+				v.OverwriteBranchHead = gitRun(t, repo, "rev-parse", branch)
+				gitRun(t, repo, "commit", "--allow-empty", "-qm", "new base")
+			}
+			config := filepath.Join(filepath.Dir(repo), "target.config")
+			gitRun(t, repo, "config", "--file", config, "filter.test.smudge", "false")
+			gitRun(t, repo, "config", "includeIf.onbranch:"+branch+".path", config)
+			a.fails(proto.CodeBackend, proto.MethodWorktreesCreate, v)
+			_, err := os.Stat(filepath.Join(filepath.Dir(repo), "state", "worktrees", branch, "file"))
+			require.That(t, errors.Is(err, os.ErrNotExist), "checked out files despite a filter")
+			list := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: repo})
+			require.That(t, len(list.Worktrees) == 1 && list.Worktrees[0].Cwd == repo, "unfinished worktree offered", list.Worktrees)
+			if branch == "existing" {
+				require.That(t, gitRun(t, repo, "rev-parse", branch) == v.OverwriteBranchHead)
+			}
+		})
+	}
+}
+
+func TestWorktreesBranchReservedByRebase(t *testing.T) {
+	a, repo := worktreeFixture(t)
+	gitRun(t, repo, "branch", "middle")
+	old := gitRun(t, repo, "rev-parse", "middle")
+	gitRun(t, repo, "commit", "--allow-empty", "-qm", "new base")
+	linked := filepath.Join(filepath.Dir(repo), "linked")
+	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+	// A paused rebase --update-refs reserves branches beyond the detached HEAD.
+	dir := gitRun(t, linked, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	state := "refs/heads/middle\n" + old + "\n" + strings.Repeat("0", len(old)) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "update-refs"), []byte(state), 0o600))
+	v := proto.WorktreeCreateParams{Cwd: repo, Name: "middle"}
+	e := a.wait(a.send(proto.MethodWorktreesCreate, v), nil)
+	require.That(t, e != nil && e.Code == proto.CodeConflict && e.BranchHead == "", e)
+	v.OverwriteBranchHead = old
+	a.fails(proto.CodeConflict, proto.MethodWorktreesCreate, v)
+	require.That(t, gitRun(t, repo, "rev-parse", "middle") == old)
+}
+
+func TestWorktreesOverwriteGuards(t *testing.T) {
+	a, repo := worktreeFixture(t)
+	head := gitRun(t, repo, "rev-parse", "HEAD")
+	gitRun(t, repo, "branch", "feature/one")
+	gitRun(t, repo, "symbolic-ref", "refs/heads/alias", "refs/heads/main")
+	stale := filepath.Join(filepath.Dir(repo), "stale")
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "locked", stale)
+	gitRun(t, repo, "worktree", "lock", stale)
+	require.NoError(t, os.Rename(stale, stale+"-moved"))
+	for _, branch := range []string{"main", "alias", "locked", "feature", "feature/one/sub", "missing"} {
+		v := proto.WorktreeCreateParams{Cwd: repo, Name: "topic", Branch: branch}
+		if branch != "missing" {
+			e := a.wait(a.send(proto.MethodWorktreesCreate, v), nil)
+			require.That(t, e != nil && e.Code == proto.CodeConflict && e.BranchHead == "", branch, e)
+		}
+		v.OverwriteBranchHead = head
+		a.fails(proto.CodeConflict, proto.MethodWorktreesCreate, v)
+	}
+	_, err := os.Stat(filepath.Join(filepath.Dir(repo), "state", "worktrees"))
+	require.That(t, errors.Is(err, os.ErrNotExist))
+}
+
 func TestWorktreesSelectionWire(t *testing.T) {
 	a, repo := worktreeFixture(t)
 	root := filepath.Dir(repo)

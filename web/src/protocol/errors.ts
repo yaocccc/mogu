@@ -32,6 +32,7 @@ export class MoguError extends Error {
   readonly reason: string
   readonly local: boolean
   readonly notDelivered: boolean
+  readonly branchHead?: string
 
   constructor(code: string, message: string, opts: Omit<WireError, 'code' | 'message'> & { local?: boolean } = {}) {
     super(message)
@@ -40,11 +41,14 @@ export class MoguError extends Error {
     this.reason = opts.reason ?? ''
     this.local = opts.local ?? false
     this.notDelivered = opts.notDelivered === true
+    if (typeof opts.branchHead === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(opts.branchHead)) {
+      this.branchHead = opts.branchHead
+    }
   }
 
   static fromWire(e: WireError): MoguError {
     return new MoguError(String(e.code ?? Codes.Internal), String(e.message ?? ''), {
-      reason: e.reason, notDelivered: e.notDelivered,
+      reason: e.reason, notDelivered: e.notDelivered, branchHead: e.branchHead,
     })
   }
 }

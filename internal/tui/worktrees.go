@@ -29,6 +29,7 @@ type draftTree struct {
 	tab                  *tab
 	project, cwd         string
 	revision, epoch, gen uint64
+	create               proto.WorktreeCreateParams
 }
 
 func (m *Model) dismissWorktree() {
@@ -89,6 +90,10 @@ func (m *Model) treeReply(r request, msg client.Message) tea.Cmd {
 		current := m.tree == f && f.current(m)
 		if m.tree == f {
 			m.tree = nil
+		}
+		if e := msg.Error; e != nil && e.Code == proto.CodeConflict && e.BranchHead != "" &&
+			current && f.canChoose(m) && !m.hasOverlay() && f.create.OverwriteBranchHead == "" {
+			return m.confirmTreeOverwrite(f, e.BranchHead)
 		}
 		if msg.Error != nil && msg.Error.Code != proto.CodeUnknown && msg.Error.Code != proto.CodeBackend {
 			return m.warn(m.tr("Cannot create worktree · check branch, base and path: ", "无法创建工作树 · 请核查分支、起点和路径：") + line(msg.Error.Message))
@@ -248,7 +253,7 @@ func (m *Model) reviewTree(f *draftTree, dir string, q proto.WorktreeCreateParam
 		label, fallback string
 		value           *string
 	}{
-		{m.tr("New branch", "新分支"), q.Name, &q.Branch},
+		{m.tr("Branch", "分支"), q.Name, &q.Branch},
 		{m.tr("Starting commit", "起始提交"), "HEAD", &q.Base},
 		{m.tr("Absolute path", "绝对路径"), dir + sep + q.Name, &q.Path},
 	}
@@ -269,10 +274,33 @@ func (m *Model) reviewTree(f *draftTree, dir string, q proto.WorktreeCreateParam
 			}).tag = "worktree"
 			return nil
 		}
-		m.tree, m.treeCreate = f, f
-		m.notice(m.tr("Creating worktree…", "正在创建工作树…"))
-		return m.call(request{method: proto.MethodWorktreesCreate, tab: f.tab.id, cwd: f.project, tree: f}, q)
+		return m.createDraftTree(f, q)
 	}
 	m.push(p)
+	return nil
+}
+
+func (m *Model) createDraftTree(f *draftTree, q proto.WorktreeCreateParams) tea.Cmd {
+	f.create = q
+	m.tree, m.treeCreate = f, f
+	m.notice(m.tr("Creating worktree…", "正在创建工作树…"))
+	return m.call(request{method: proto.MethodWorktreesCreate, tab: f.tab.id, cwd: f.project, tree: f}, q)
+}
+
+func (m *Model) confirmTreeOverwrite(f *draftTree, head string) tea.Cmd {
+	m.toast = toast{}
+	q := f.create
+	message := fmt.Sprintf(m.tr("Reset existing branch %s (%s) to %s? Commits unique to this branch may be lost.",
+		"将已有分支 %s（%s）重置到 %s？仅在该分支上的提交可能丢失。"),
+		line(cmp.Or(q.Branch, q.Name)), line(head[:min(12, len(head))]), line(cmp.Or(q.Base, "HEAD")))
+	p := m.confirm("", m.tr("Overwrite branch?", "覆盖分支？"), message, func(m *Model) tea.Cmd {
+		if !f.canChoose(m) {
+			return nil
+		}
+		q.OverwriteBranchHead = head
+		return m.createDraftTree(f, q)
+	})
+	p.tag = "worktree"
+	p.options = []option{p.options[1], {label: m.tr("Overwrite and create", "覆盖并创建"), value: "yes", disabled: true}}
 	return nil
 }

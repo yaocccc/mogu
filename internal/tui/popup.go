@@ -667,7 +667,7 @@ func (p *popup) wrapMessage(width int) []string {
 }
 
 func (p *popup) reviewActions() bool {
-	return p.toggle != nil || p.tag == "tool-hook" && p.kind == kindConfirm
+	return p.toggle != nil || p.kind == kindConfirm && (p.tag == "tool-hook" || p.tag == "worktree")
 }
 
 // Keep the choices and both actions visible while long details scroll.
@@ -675,9 +675,9 @@ func (m *Model) renderReviewActions(p *popup, w, avail int) ([]string, popupGeom
 	th := m.opts.Theme
 	checks := len(p.options) - 2
 	cancel, remove := p.options[checks], &p.options[checks+1]
-	width := min(68, w-4)
-	inner := width - 4
 	buttons := ansi.StringWidth(cancel.label) + ansi.StringWidth(remove.label) + 7
+	width := min(68, max(w-4, min(w, buttons+4)))
+	inner := width - 4
 	budget := avail - checks - 4 // frame, title and actions
 	remove.disabled = true
 	if inner < buttons || budget < 1 {
@@ -732,7 +732,7 @@ func (m *Model) renderReviewActions(p *popup, w, avail int) ([]string, popupGeom
 	hint := ""
 	if !p.messageEnd || p.messageTop > 0 {
 		hint = m.tr("Shift+↑↓ scroll", "Shift+↑↓ 滚动")
-		if p.tag == "tool-hook" && inner-buttons < ansi.StringWidth(hint) {
+		if (p.tag == "tool-hook" || p.tag == "worktree") && inner-buttons < ansi.StringWidth(hint) {
 			keys := "Shift+↑↓"
 			if ansi.StringWidth(p.title+" "+keys) > inner {
 				keys = "⇧↑↓"
