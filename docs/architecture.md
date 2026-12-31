@@ -79,7 +79,7 @@ Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连�
 - **句柄（`session`）。** 面向客户端的临时 RPC/订阅绑定，寿命可长于写者，下次写入时重新挂载。运行时查找索引（[`handle_registry.go`](../internal/daemon/handle_registry.go) 的 `handles`、`byLogical`、`files`）与展示投影（`live`、`listed`）严格分离；未发布私有草稿不进 `byLogical`，仅借 `recoveryHandle` 或 `files` 参与恢复与冲突保护。
 - **原生写者（`execution.Session`）。** 带单调递增 `bindingEpoch` 的活跃后端进程。单 daemon 内每个原生会话最多一个写者，冷读绝不启动或恢复写者，不加跨进程会话锁。
 
-执行与结算相互独立：轮次结束不等于回执已落盘，回执已落盘也不证明写者空闲。后端查询在会话 actor 外执行，返回时校验客户端代次与事件序号并丢弃过期结果；迟到回执只归原操作。
+每个句柄的 actor 独占运行态，`execution.Controller` 管写者槽，`catalog` 持久化回执。轮次结束、回执落盘和写者空闲是三个独立事实。后端查询在 actor 外执行；返回时核验归属、代次与事件序号，丢弃过期结果。`askActor` 的等待时限覆盖任务交接与回复，过期且尚未开始的读取会跳过。已开始的提交不因调用方离开而回滚。
 
 #### 存储归属与索引库
 
@@ -241,7 +241,7 @@ Core implementation lives under `internal/daemon/` in `catalog/`, `execution/`, 
 - **Handle (`session`).** Temporary client-facing RPC/subscription binding that can outlive a writer and reattach on the next write. Runtime lookup indexes (`handles`, `byLogical`, `files` in [`handle_registry.go`](../internal/daemon/handle_registry.go)) stay separate from display projections (`live`, `listed`); unpublished private drafts stay out of `byLogical` and remain reachable only via `recoveryHandle` or `files` for recovery and conflict guards.
 - **Native writer (`execution.Session`).** Live backend process with a monotonically increasing `bindingEpoch`. At most one writer per native session inside a single daemon; cold reads never start or revive a writer, and no cross-process session lock is held.
 
-Execution and settlement are independent: a finished turn need not have a written receipt, and a written receipt does not prove writer idleness. Backend queries run outside the session actor and discard stale results by checking client generation and event sequence; late receipts belong only to the original operation.
+Each handle's actor owns its runtime state, `execution.Controller` owns the writer slot, and `catalog` persists receipts. Turn completion, receipt persistence, and writer idleness are independent facts. Backend queries run outside the actor and discard stale results by checking ownership, generation, and event sequence. The `askActor` deadline covers handoff and reply. Expired reads that have not started are skipped; a caller leaving does not roll back a commit already in progress.
 
 #### Storage ownership and catalog
 

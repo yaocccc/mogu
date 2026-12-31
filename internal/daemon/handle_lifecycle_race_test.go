@@ -5,12 +5,49 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestAskActorCancellation(t *testing.T) {
+	for _, stage := range []string{"waiting", "handed_off"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := &handle{s: &Server{ctx: t.Context()}, done: make(chan struct{}), jobs: make(chan func())}
+				defer close(h.done)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				called := false
+				result := make(chan bool, 1)
+				go func() {
+					_, ok := askActor(ctx, h, func() bool { called = true; return true })
+					result <- ok
+				}()
+				var job func()
+				if stage == "handed_off" {
+					job = <-h.jobs
+				}
+				synctest.Wait()
+				cancel()
+				synctest.Wait()
+				select {
+				case ok := <-result:
+					require.That(t, !ok)
+				default:
+					t.Fatal("cancelled read stuck waiting for actor")
+				}
+				if job != nil {
+					job()
+				}
+				require.That(t, !called, "started a cancelled read")
+			})
+		})
+	}
+}
 
 func TestAttachCreationSynchronizesAvailabilityAndLogicalID(t *testing.T) {
 	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), NoPlanUsage: true})
