@@ -41,6 +41,16 @@ func TestNestedMessageSpans(t *testing.T) {
 		hidden.History.Through == "nested" && hidden.History.Fingerprint != "", hidden)
 }
 
+func TestUserEchoBranch(t *testing.T) {
+	const body = `{"type":"message","id":"a","message":{"role":"user","content":"input","timestamp":1}}
+{"type":"message","id":"b","parentId":"a","message":{"role":"user","content":"private","timestamp":2}}
+{"type":"message","id":"c","parentId":"a","message":{"role":"user","content":"public","timestamp":2}}`
+	spans := []driver.Span{{After: "a"}, {After: "a", Through: "b"}}
+	rows, err := (SnapshotPreparation{}).PrepareSpans(t.Context(), Header{Type: "session", ID: "s"}, "", strings.NewReader(body), spans, SpanOptions{Rich: true})
+	require.NoError(t, err)
+	require.That(t, len(rows[0].UserEchoes) == 0 && rows[1].UserEchoes["b/0"] == "2", rows)
+}
+
 func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	header := Header{Type: "session", ID: "fixture", Cwd: "/fixture"}
 	seen := map[string]int{}

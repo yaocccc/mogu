@@ -562,6 +562,8 @@ try:
             if RPC_OVERRIDES and not override_state(data):
                 continue
         elif typ == 'get_entries':
+            if (ROOT / 'hold-entries').exists():
+                continue  # The writer closes before the terminal read returns.
             # Simulate a setter event reaching the actor after the setter
             # response, while the confirmation snapshot is still in flight.
             if thinking_events > 0:
