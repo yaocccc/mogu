@@ -24,11 +24,30 @@ type LiveFrame struct {
 	Items        []view.Item
 	UserEchoes   map[string]string // native echo -> operation ID; empty revokes an ambiguous association
 	MessageCount int
+	// WindowStart is the first possible message ordinal in a rolling
+	// projection (1 initially, 0 for a nonrolling source). Earlier published
+	// blocks are scrollback, never native cursors or delivery evidence.
+	WindowStart  int
 	Title        string // Default title derived from the user message.
 	ParentToolID string
 	// Request streams omitting the user row can supply the SHA-256 of its
 	// projected text for display reconciliation only, never delivery.
 	PromptDigest [32]byte
+}
+
+// LiveWindowCut widens a minimum row cut to a complete message boundary.
+// A result keeps the position of the tool call but has a later ordinal
+// than adjacent text. Cross the entire interleaved group before splitting.
+func LiveWindowCut(items []view.Item, cut int) (int, int) {
+	through, highest := 0, 0
+	for i := range items {
+		n := items[i].MessageIndex
+		highest = max(highest, n)
+		if i < cut || n > 0 && n <= through {
+			cut, through = max(cut, i+1), highest
+		}
+	}
+	return cut, through
 }
 
 // PanelUpdate is an ephemeral display change from the current writer.

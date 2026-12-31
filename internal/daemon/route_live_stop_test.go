@@ -86,7 +86,7 @@ func TestRouteLiveStopBinding(t *testing.T) {
 			}
 			frame := &driver.LiveFrame{MessageCount: 1, Items: []view.Item{{ID: "partial", Text: "body", Running: true}}}
 			h.routes.live = routeLive{frame: frame, state: state}
-			h.replaceLiveTail(true)
+			h.replaceLiveTail(true, nil)
 
 			pending := liveProjection{routeLive: h.routes.live, owner: liveCorrelated}
 			h.routes.stream.live = &pending

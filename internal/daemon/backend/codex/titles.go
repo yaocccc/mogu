@@ -19,8 +19,6 @@ func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
 	return d.titles.Cached(req)
 }
 
-var _ driver.CachedTitleReader = (*Driver)(nil)
-
 // For a cold page share one read-only metadata process; never resume a
 // thread, request turns, or scan the native catalog to construct a title.
 func (d *Driver) ReadTitles(ctx context.Context, page []driver.TitleRequest) map[driver.NativeKey]driver.Title {

@@ -335,5 +335,3 @@ func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, erro
 		return out, nil
 	})
 }
-
-var _ driver.Driver = (*Driver)(nil)

@@ -20,9 +20,6 @@ import (
 const accountProvider = "openai-codex"
 
 var (
-	_ driver.AccountProvider = (*Driver)(nil)
-	_ driver.UsageProvider   = (*Driver)(nil)
-
 	accountEmail = regexp.MustCompile(`^[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+$`)
 	limitName    = regexp.MustCompile(`^[\p{L}\p{N} ._()+-]+$`)
 )

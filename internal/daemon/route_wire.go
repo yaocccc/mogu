@@ -66,7 +66,7 @@ func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto
 			return err == nil
 		}
 	}
-	dir, e, _ := s.probeCatalog(ctx, cwd, "", nil, only, false, nil, match)
+	dir, e := s.catalogFor(ctx, catalogQuery{cwd: cwd, only: only, match: match})
 	if e != nil {
 		return proto.ModelRoute{}, e
 	}
@@ -350,7 +350,7 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	if report {
 		r.wakeLookup = true
 	}
-	h.fetchModelDirectory(owner, func() { p.reply(f.ID, nil, f.gone) }, func(out proto.ModelsResult, e error) {
+	h.fetchModelDirectory(h.s.ctx, owner, func() { p.reply(f.ID, nil, f.gone) }, func(out proto.ModelsResult, e error) {
 		w, epoch := r.writer, r.epoch
 		var looked func()
 		looked = func() {
@@ -450,7 +450,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			err = logicalUnavailable("history_unavailable")
 			break
 		}
-		h.fetchModelDirectory(owner, func() { p.reply(f.ID, nil, f.gone) }, func(v proto.ModelsResult, e error) {
+		h.fetchModelDirectory(p.ctx, owner, func() { p.reply(f.ID, nil, f.gone) }, func(v proto.ModelsResult, e error) {
 			if e == nil {
 				h.rememberModelDirectory(v.Routes)
 			}

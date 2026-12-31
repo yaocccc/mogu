@@ -24,5 +24,9 @@ func TestFactoryFiles(t *testing.T) {
 		if !kinds[f.Kind] {
 			t.Errorf("backend %q needs a root %s.go assembly file for the boundary guards", f.Kind, f.Kind)
 		}
+		delete(kinds, f.Kind)
+	}
+	for kind := range kinds {
+		t.Errorf("%s.go has no linked backend factory; root files define adapter names for both boundary guards", kind)
 	}
 }

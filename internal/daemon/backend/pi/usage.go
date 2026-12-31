@@ -20,9 +20,6 @@ import (
 )
 
 var (
-	_ driver.AccountProvider = (*Driver)(nil)
-	_ driver.UsageProvider   = (*Driver)(nil)
-
 	providerID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	errAccounts = errors.New("Pi account metadata unavailable")
 )

@@ -10,6 +10,13 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+// DirectoryTrustProvider opts a registered Driver into directory approval
+// policy. Return the registered kind only for the exact owner; a wrapper
+// must not inherit the opt-in by embedding a driver.
+type DirectoryTrustProvider interface {
+	DirectoryTrustScope(owner Driver) string
+}
+
 // Dialog describes a single actionable request. ID is an adapter-owned,
 // non-reused token on this binding, NOT an untyped copy of a JSON-RPC id.
 // The adapter retains the original request, method, turn/item, deadline and

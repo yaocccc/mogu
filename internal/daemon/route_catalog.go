@@ -26,25 +26,19 @@ var (
 	selectedModelProbeBudget = 5 * time.Second
 )
 
-// Probe in parallel, preserving registry order in the reply. Even an adapter
-// that ignores cancellation cannot delay the picker past the directory budget.
-func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string) (routeDirectory, error) {
-	dir, err, _ := s.catalogForTracked(ctx, cwd, liveID, live, only, false, nil)
-	return dir, err
+type catalogQuery struct {
+	cwd, only string
+	live      driver.LiveCatalog            // only for the selected instance, never another adapter
+	current   driver.Model                  // display hint for the live probe, not permission to write
+	draft     bool                          // cold previews alone allow extra time for remote catalogs
+	match     func([]proto.ModelRoute) bool // exact cold lookup may stop at a validated match
 }
 
-// catalogForTracked returns handedOff=true when ownership of calling doneProbe
-// has been transferred to a spawned probe goroutine's defer (after releasing
-// its scanner slot). Callers must invoke doneProbe if handedOff is false.
-func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, draft bool, doneProbe func()) (routeDirectory, error, bool) {
-	return s.probeCatalog(ctx, cwd, liveID, live, only, draft, doneProbe, nil)
-}
-
-// Only an exact cold lookup may finish on one validated instance. Directory
-// callers need all replies, even if a preferred route is already available.
-func (s *Server) probeCatalog(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, draft bool, doneProbe func(), match func([]proto.ModelRoute) bool) (routeDirectory, error, bool) {
+// Probe in parallel, preserving registry order in the reply. A probe owns
+// its scanner slot until it returns, even if the caller has stopped waiting.
+func (s *Server) catalogFor(ctx context.Context, q catalogQuery) (routeDirectory, error) {
 	if err := ctx.Err(); err != nil {
-		return routeDirectory{}, err, false
+		return routeDirectory{}, err
 	}
 	instances := s.backends.Instances()
 	type result struct {
@@ -54,41 +48,35 @@ func (s *Server) probeCatalog(ctx context.Context, cwd, liveID string, live driv
 	}
 	ch := make(chan result, len(instances))
 	budget := modelProbeBudget
-	if only != "" {
+	if q.only != "" {
 		budget = selectedModelProbeBudget
 	}
 	probe, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var remote context.Context
 	pending, remotePending := 0, 0
-	handedOff := false
 	for n, i := range instances {
-		if i.Driver == nil || only != "" && only != i.ID {
+		if i.Driver == nil || q.only != "" && q.only != i.ID {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
-			return routeDirectory{}, err, handedOff
+			return routeDirectory{}, err
 		}
 		var release func()
 		if s.scanner != nil {
 			var ok bool
 			release, ok = s.scanner.BeginModelProbe(i.ID)
 			if !ok {
-				if only != "" {
-					return routeDirectory{}, logicalUnavailable("model_catalog_unavailable"), handedOff
+				if q.only != "" {
+					return routeDirectory{}, logicalUnavailable("model_catalog_unavailable")
 				}
 				continue
 			}
 		}
-		var goroutineDone func()
-		if doneProbe != nil && !handedOff {
-			goroutineDone = doneProbe
-			handedOff = true
-		}
 		// Only cold draft previews get extra time, never route validation.
 		// Local probes keep their own deadline even in a mixed directory.
 		probeCtx := probe
-		if draft && i.Capabilities.RemoteModelCatalog {
+		if q.draft && i.Capabilities.RemoteModelCatalog {
 			if remote == nil {
 				var cancelRemote context.CancelFunc
 				remote, cancelRemote = context.WithTimeout(ctx, remotePreviewBudget)
@@ -99,32 +87,33 @@ func (s *Server) probeCatalog(ctx context.Context, cwd, liveID string, live driv
 		}
 		pending++
 		go func(probe context.Context) {
-			defer func() {
-				if release != nil {
-					release()
+			if release != nil {
+				defer release()
+			}
+			live := q.live != nil && q.only == i.ID
+			if live && probe.Err() == nil {
+				if d, ok := i.Driver.(driver.LiveCatalogContext); ok {
+					probe = d.CatalogContext(probe, q.current)
 				}
-				if goroutineDone != nil {
-					goroutineDone()
-				}
-			}()
-			if err := probe.Err(); err != nil {
-				ch <- result{n: n, invalid: err}
-				return
 			}
 			var models []driver.RouteModel
-			var err error
 			r := result{n: n}
-			if live != nil && i.ID == liveID {
-				models, err = live.LiveModels(probe, &r.display)
-			} else {
-				models, err = i.Driver.Models(probe, cwd)
+			err := probe.Err()
+			switch {
+			case err != nil:
+				// An expired preparation needs the same verdict as a timed-out lookup.
+				r.invalid = err
+			case live:
+				models, err = q.live.LiveModels(probe, &r.display)
+			default:
+				models, err = i.Driver.Models(probe, q.cwd)
 			}
 			if err == nil && probe.Err() == nil {
 				r.rows, r.invalid = instanceRoutes(i, models)
 			}
 			// Partial results are useful to a picker. A failed single-instance
 			// check, however, cannot establish that a selected model is absent.
-			if only != "" {
+			if q.only != "" {
 				switch {
 				case writerIdentityLost(err):
 					r.invalid = errors.Join(logicalUnavailable("model_catalog_unavailable"), err)
@@ -144,14 +133,14 @@ func (s *Server) probeCatalog(ctx context.Context, cwd, liveID string, live driv
 	var dir routeDirectory
 	collect := func(r result) {
 		parts[r.n] = r.rows
-		if instances[r.n].ID == liveID && r.invalid == nil && r.rows != nil {
+		if q.live != nil && instances[r.n].ID == q.only && r.invalid == nil && r.rows != nil {
 			dir.display = r.display
 		}
 		if r.invalid != nil {
 			invalid = r.invalid
 		}
 		pending--
-		if draft && instances[r.n].Capabilities.RemoteModelCatalog {
+		if q.draft && instances[r.n].Capabilities.RemoteModelCatalog {
 			remotePending--
 		}
 	}
@@ -164,7 +153,7 @@ wait:
 		select {
 		case r := <-ch:
 			collect(r)
-			if match != nil && r.invalid == nil && match(r.rows) {
+			if q.match != nil && r.invalid == nil && q.match(r.rows) {
 				// Each probe can still send once and release its own slot.
 				break wait
 			}
@@ -182,13 +171,13 @@ wait:
 		}
 	}
 	if writerIdentityLost(invalid) {
-		return routeDirectory{}, invalid, handedOff
+		return routeDirectory{}, invalid
 	}
-	if only != "" && probe.Err() == context.DeadlineExceeded && (pending > 0 || ctx.Err() != nil) {
-		return routeDirectory{}, logicalUnavailable("model_catalog_timeout"), handedOff
+	if q.only != "" && probe.Err() == context.DeadlineExceeded && (pending > 0 || ctx.Err() != nil) {
+		return routeDirectory{}, logicalUnavailable("model_catalog_timeout")
 	}
 	if err := ctx.Err(); err != nil {
-		return routeDirectory{}, err, handedOff
+		return routeDirectory{}, err
 	}
 	dir.rows = []proto.ModelRoute{}
 	for n, part := range parts {
@@ -202,9 +191,9 @@ wait:
 		dir.rows = append(dir.rows, part...)
 	}
 	if len(dir.rows) == 0 && invalid != nil {
-		return routeDirectory{}, invalid, handedOff
+		return routeDirectory{}, invalid
 	}
-	return dir, nil, handedOff
+	return dir, nil
 }
 
 func actualRoute(i driver.Instance, provider, model string) string {

@@ -79,6 +79,12 @@ type TargetedStopper interface {
 	StopOperation(ctx context.Context, operation, turn string) error
 }
 
+// DelegationToolProvider reports only the native tool names actually
+// granted to this binding. The returned list is immutable.
+type DelegationToolProvider interface {
+	DelegationTools() []string
+}
+
 // InitialLeafProvider is an optional Binding capability reporting the native
 // branch leaf confirmed during Open, never a claim that the branch has been
 // persisted.

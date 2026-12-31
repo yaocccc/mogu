@@ -40,8 +40,6 @@ type Driver struct {
 	titles  driver.TitleCache
 }
 
-var _ driver.Driver = (*Driver)(nil)
-
 func New(cfg Config) (*Driver, error) {
 	agent, err := rpc.SessionAgentDir(cfg.AgentDir)
 	if err != nil {

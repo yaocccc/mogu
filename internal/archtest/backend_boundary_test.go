@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -33,19 +34,27 @@ func isTestSource(path string) bool {
 const backendDir = "internal/daemon/backend"
 
 // Both guards use backend/<kind>.go; TestFactoryFiles checks linked kinds.
-func backendNames(t *testing.T, root fs.FS) *regexp.Regexp {
+func backendKinds(t *testing.T, root fs.FS) []string {
 	t.Helper()
 	files, err := fs.ReadDir(root, backendDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"openai", "claude", "anthropic", "gemini", "openrouter", "deepseek", "mistral", "gpt", "google", "antigravity"}
+	var kinds []string
 	for _, file := range files {
 		name := file.Name()
 		kind, ok := strings.CutSuffix(name, ".go")
 		if file.Type().IsRegular() && ok && name != "factory.go" && name != "index.go" && !strings.HasSuffix(name, "_test.go") {
-			names = append(names, regexp.QuoteMeta(kind))
+			kinds = append(kinds, kind)
 		}
+	}
+	return kinds
+}
+
+func backendNames(kinds []string) *regexp.Regexp {
+	names := []string{"openai", "claude", "anthropic", "gemini", "openrouter", "deepseek", "mistral", "gpt", "google", "antigravity"}
+	for _, kind := range kinds {
+		names = append(names, regexp.QuoteMeta(kind))
 	}
 	// Only ASCII letters and digits join words: .pi, foo_pi and CODEX_HOME count.
 	return regexp.MustCompile(`(?:^|[^A-Za-z0-9])(?i:(` + strings.Join(names, "|") + `))(?:[^A-Za-z0-9]|$)`)
@@ -64,7 +73,8 @@ func TestBackendBoundaries(t *testing.T) {
 // targets' build constraints must not hide direct backend dependencies.
 func backendViolations(t *testing.T, root fs.FS) []string {
 	t.Helper()
-	names := backendNames(t, root)
+	kinds := backendKinds(t, root)
+	names := backendNames(kinds)
 	var problems []string
 	err := fs.WalkDir(root, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -72,7 +82,7 @@ func backendViolations(t *testing.T, root fs.FS) []string {
 		}
 		if entry.IsDir() {
 			switch path {
-			case backendDir, ".worktrees", "web/dist", "web/.vite":
+			case ".worktrees", "web/dist", "web/.vite":
 				return fs.SkipDir
 			}
 			if entry.Name() == ".git" || entry.Name() == "node_modules" {
@@ -90,7 +100,7 @@ func backendViolations(t *testing.T, root fs.FS) []string {
 		if err != nil {
 			return err
 		}
-		problems = append(problems, backendFileViolations(t, path, src, names)...)
+		problems = append(problems, backendFileViolations(t, path, src, names, kinds)...)
 		return nil
 	})
 	if err != nil {
@@ -99,14 +109,19 @@ func backendViolations(t *testing.T, root fs.FS) []string {
 	return problems
 }
 
-func backendFileViolations(t *testing.T, path string, src []byte, names *regexp.Regexp) []string {
+func backendFileViolations(t *testing.T, filename string, src []byte, names *regexp.Regexp, kinds []string) []string {
 	t.Helper()
+	dir := path.Dir(filename)
+	inside := covers(backendDir, dir)
+	if inside && isTestSource(filename) {
+		return nil // adapter fixtures may exercise the controller directly
+	}
 	mode := parser.SkipObjectResolution
-	if isTestSource(path) {
+	if inside || isTestSource(filename) {
 		mode |= parser.ImportsOnly
 	}
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, src, mode)
+	file, err := parser.ParseFile(fset, filename, src, mode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,16 +133,54 @@ func backendFileViolations(t *testing.T, path string, src []byte, names *regexp.
 		return s
 	}
 	var problems []string
+	if inside {
+		// The root package links all factories, but only <kind>.go may
+		// import its adapter. Check files ignored by the current build too.
+		pkg := module + "/" + dir
+		if dir == backendDir {
+			pkg += "/" + strings.TrimSuffix(path.Base(filename), ".go")
+		}
+		r := adapterRule(pkg, kinds)
+		for _, spec := range file.Imports {
+			imp := value(spec.Path)
+			if r.forbidden(pkg, imp) != "" {
+				problems = append(problems, fmt.Sprintf("%s: imports %q; %s", fset.PositionFor(spec.Path.Pos(), false), imp, r.Reason))
+			}
+		}
+		return problems
+	}
+	// At assertions and type switches, compose named ports rather than
+	// introducing optional methods (including in embedded interfaces).
+	checkPorts := dir == "internal/daemon" || covers("internal/daemon/execution", dir) || covers("internal/daemon/catalog", dir)
+	checkPort := func(expr ast.Expr) {
+		it, ok := ast.Unparen(expr).(*ast.InterfaceType)
+		if !checkPorts || !ok {
+			return
+		}
+		for node := range ast.Preorder(it) {
+			// Only method signatures omit the func keyword.
+			if sig, ok := node.(*ast.FuncType); ok && !sig.Func.IsValid() {
+				problems = append(problems, fmt.Sprintf("%s: use a named driver capability or local port", fset.PositionFor(node.Pos(), false)))
+				break
+			}
+		}
+	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.ImportSpec:
 			imp := value(n.Path)
 			sub, ok := strings.CutPrefix(imp, daemonPath+"backend/")
-			if ok && sub != "tooldefs" && !slices.Contains(fixtureImports[path], sub) {
+			if ok && sub != "tooldefs" && !slices.Contains(fixtureImports[filename], sub) {
 				problems = append(problems, fmt.Sprintf("%s: imports %q; use the neutral backend API or a test fixture assembly helper",
 					fset.PositionFor(n.Path.Pos(), false), imp))
 			}
 			return false // import paths aren't production string literals
+		case *ast.TypeAssertExpr:
+			checkPort(n.Type)
+		case *ast.CaseClause:
+			for _, typ := range n.List {
+				checkPort(typ)
+			}
 		case *ast.BasicLit:
 			if n.Kind != token.STRING {
 				return false
@@ -150,6 +203,25 @@ func TestBackendBoundaryGuard(t *testing.T) {
 	imp := func(pkg string) string { return `import _ "` + daemonPath + pkg + `"` }
 	for _, tt := range []struct{ path, code, want string }{
 		{"internal/daemon/backend/pi.go", imp("backend/pi"), ""},
+		{"internal/daemon/backend/quartz.go", imp("backend/quartz/native"), ""},
+		{"internal/daemon/backend/quartz.go", imp("backend/pi"), "backend/pi"},
+		{"internal/daemon/backend/factory.go", imp("backend/codex"), "backend/codex"},
+		{"internal/daemon/backend/quartz/rpc/client.go", imp("backend/quartz/storage"), ""},
+		{"internal/daemon/backend/quartz/client.go", imp("backend/stdiorpc"), ""},
+		{"internal/daemon/backend/quartz/client.go", imp("backend/codex/native"), "backend/codex/native"},
+		{"internal/daemon/backend/codex/client.go", imp("backend/quartz"), "backend/quartz"},
+		{"internal/daemon/backend/shared/other.go", imp("backend/pi"), "backend/pi"},
+		{"internal/daemon/backend/quartz/client.go", imp("execution"), "execution"},
+		{"internal/daemon/backend/quartz/native/store.go", imp("catalog"), "catalog"},
+		{"internal/daemon/backend/pi/client.go", imp("plugin/notify"), "plugin/notify"},
+		{"internal/daemon/backend/pi/contract_test.go", imp("execution"), ""},
+		{"internal/daemon/execution/c.go", "func f() { _, _ = s.binding.(interface{ Extra() }) }", "named driver"},
+		{"internal/daemon/d.go", "func f() { _, _ = i.Driver.(interface{ Probe() }) }", "named driver"},
+		{"internal/daemon/d.go", "func f() { switch i.Driver.(type) { case interface{ Probe() }: } }", "named driver"},
+		{"internal/daemon/d.go", "func f() { _, _ = i.Driver.(interface{ interface{ Probe() } }) }", "named driver"},
+		{"internal/daemon/catalog/scanner.go", "func f() { _, _ = d.(interface{ Probe() }) }", "named driver"},
+		{"internal/daemon/d.go", "func f() { _, _ = i.Driver.(interface{ driver.DraftStore; driver.IdleProver }) }", ""},
+		{"internal/daemon/d.go", "func f() { _, _ = s.(interface{ Provider[func()] }) }", ""},
 		{"internal/daemon/backend/future/driver.go", `const name = "codex"`, ""},
 		{"cmd/mogud/main.go", imp("backend"), ""},
 		{"internal/daemon/toolview/defaults.go", imp("backend/tooldefs"), ""},
@@ -186,14 +258,9 @@ func TestBackendBoundaryGuard(t *testing.T) {
 		{"ui.go", `const text = "factory index stub_test nested quartzite"`, ""},
 	} {
 		src := "//go:build other\n\npackage p\n" + tt.code
-		root := fstest.MapFS{
-			"internal/daemon/backend/pi.go":         {},
-			"internal/daemon/backend/codex.go":      {},
-			"internal/daemon/backend/quartz.go":     {},
-			"internal/daemon/backend/factory.go":    {},
-			"internal/daemon/backend/index.go":      {},
-			"internal/daemon/backend/stub_test.go":  {},
-			"internal/daemon/backend/sub/nested.go": {},
+		root := fstest.MapFS{}
+		for _, file := range []string{"pi.go", "codex.go", "quartz.go", "factory.go", "index.go", "stub_test.go", "sub/nested.go"} {
+			root[backendDir+"/"+file] = &fstest.MapFile{Data: []byte("package backend")}
 		}
 		root[tt.path] = &fstest.MapFile{Data: []byte(src)}
 		got := backendViolations(t, root)

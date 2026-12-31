@@ -48,6 +48,13 @@ type LiveCatalog interface {
 	LiveModels(context.Context, *ModelList) ([]RouteModel, error)
 }
 
+// LiveCatalogContext is an optional Driver hook for adding a snapshot of
+// the displayed model to a live probe. Preserve cancellation and deadlines.
+// The hint must never replace native identity or settings verification.
+type LiveCatalogContext interface {
+	CatalogContext(context.Context, Model) context.Context
+}
+
 type Metadata struct {
 	Key NativeKey
 	CWD string
@@ -100,6 +107,12 @@ type Driver interface {
 	// only if cleanup is still owed: its caller must retry Close. Source
 	// may identify an authenticated cleanup scope, never a live writer.
 	Open(context.Context, OpenRequest) (Binding, error)
+}
+
+// MutationFencer reports a storage veto independent of runtime release.
+// A clean resource close cannot revoke an earlier mutation fence.
+type MutationFencer interface {
+	MutationFenced(NativeKey) bool
 }
 
 // DraftStore authenticates a new draft against its creation response and
