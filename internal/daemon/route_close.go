@@ -16,11 +16,32 @@ import (
 
 var errStaleOperation = logicalUnavailable("stale_operation")
 
+func (r *routeState) activePendingRecovery(id string) *pendingInputRecovery {
+	rec := r.pendingRecovery
+	// An abort ACK is not an end. Until the same run settles, a new Stop
+	// must still interrupt the live target. A missing verdict on its own
+	// does not mean that another run has started.
+	p := r.settle
+	if rec == nil || p == nil || !r.matchesWriter(rec.writer, rec.epoch) || r.closing() {
+		return nil
+	}
+	if len(r.turns[""]) == 0 || r.turns[""][0].ID != rec.operation {
+		return nil
+	}
+	if p.w != rec.writer || p.epoch != rec.epoch || p.operation != rec.operation || r.lastStartSeq > rec.turnSeq {
+		return nil
+	}
+	if id != "" && rec.operation != id {
+		return nil
+	}
+	return rec
+}
+
 func (h *handle) checkStopTarget(ref proto.SessionRef) error {
 	if ref.BindingEpoch != nil && *ref.BindingEpoch != h.routes.epoch {
 		return logicalUnavailable("stale_binding")
 	}
-	if ref.Operation != "" && h.routes.stopTarget(ref.Operation).Operation == "" {
+	if ref.Operation != "" && h.routes.stopTarget(ref.Operation).Operation == "" && h.routes.activePendingRecovery(ref.Operation) == nil {
 		return errStaleOperation
 	}
 	return nil
@@ -134,16 +155,27 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		return
 	}
 	w := r.writer
+	rec := r.activePendingRecovery(f.ref.Operation)
 	var ready <-chan struct{}
 	if r.sending != nil {
 		ready = r.sending.admitted
 	}
 	prior, turnSeq := r.stopOperation, r.turnSeq
 	reports := maps.Clone(h.quiet.reports)
+	allowed := maps.Clone(r.delegatedSteers)
 	live, prefix, ref, seq := r.stream.live, r.forkPrefix, h.nativeRef, h.pendingHistorySeq
 	checkReports := live != nil && h.writerMatchesRef(ref) && r.stream.source == w.Source() &&
 		prefix.Through == r.tail && live.hasReportEcho()
-	check := h.stopGuard(w, f.ref)
+	epoch := r.epoch
+	var check func() (execution.StopTarget, error)
+	var targetOp string
+	if rec != nil {
+		turnSeq = rec.turnSeq
+		targetOp = rec.operation
+	} else {
+		check = h.stopGuard(w, f.ref)
+		targetOp = r.stopOperation
+	}
 	r.stopping = true
 	h.publish()
 	// A settled turn does not guarantee an abort ACK. Bound both waits
@@ -155,17 +187,25 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 			case <-ctx.Done():
 			}
 		}
-		e := w.StopChecked(ctx, check)
-		if check != nil && (errors.Is(e, execution.ErrStaleOperation) || errors.Is(e, driver.ErrClosed)) {
-			e = errStaleOperation
+		var e error
+		if rec == nil {
+			e = w.StopChecked(ctx, check)
+			if check != nil && (errors.Is(e, execution.ErrStaleOperation) || errors.Is(e, driver.ErrClosed)) {
+				e = errStaleOperation
+			}
 		}
 		// Keep the admission fence through recovery. An internal interrupt
-		// has no editor to receive text. A recovery error cannot undo an
-		// acknowledged stop or change a submission receipt.
+		// has no editor to receive text, so it may only clear queues proven
+		// to contain solely its own delegated steers. A recovery error cannot
+		// undo an acknowledged stop or change a submission receipt.
 		var result proto.SessionAbortResult
 		replyErr := e
-		if e == nil && p.delegateParent == "" {
-			result.Draft, replyErr = w.RecoverPendingInput(ctx, turnSeq, reports)
+		if e == nil {
+			if p.delegateParent == "" {
+				result.Draft, replyErr = w.RecoverPendingInput(ctx, turnSeq, reports)
+			} else {
+				replyErr = w.ClearPendingInput(ctx, turnSeq, allowed)
+			}
 		}
 		// Stop can return before HistoryStable. While dispatch is fenced, look
 		// up persisted echoes only; this read must never advance the live tail.
@@ -191,7 +231,17 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 				h.stopDelegateWakes()
 				r.stopOperation = ""
 			}
+			if e == nil && replyErr == nil && r.pendingRecovery == rec {
+				r.pendingRecovery = nil
+			} else if rec == nil && e == nil && replyErr != nil && targetOp != "" &&
+				r.matchesWriter(w, epoch) && r.lastStartSeq <= turnSeq &&
+				len(r.turns[""]) != 0 && r.turns[""][0].ID == targetOp {
+				r.pendingRecovery = &pendingInputRecovery{writer: w, epoch: epoch, operation: targetOp, turnSeq: turnSeq}
+			}
 			r.stopping, r.interrupted = false, false
+			if e == nil && r.settle != nil {
+				h.probeRouteSettlement()
+			}
 			h.drainTailHistory()
 			h.publish()
 			p.reply(f.ID, result, routeError(replyErr))
@@ -319,6 +369,8 @@ func (h *handle) releaseRouteWriterLost(mode releaseMode, reply func(error), los
 	}
 	h.refreshSelectedFile()
 	h.routes.settle = nil
+	h.routes.delegatedSteers = nil
+	h.routes.pendingRecovery = nil
 	h.ops.Go(func() {
 		e := h.releaseRouteInstance(w, instance)
 		if !h.post(func() {

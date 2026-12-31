@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -222,52 +223,107 @@ func (b *binding) Stop(ctx context.Context) error {
 // RecoverPendingInput runs only after an acknowledged abort. Pi may have
 // settled the run without draining its steering and follow-up queues.
 func (b *binding) RecoverPendingInput(ctx context.Context, turnSeq uint64, exclude map[string]bool) (string, error) {
-	var sample readActivity
+	_, sample, pending, err := b.waitPendingInput(ctx, turnSeq)
+	if err != nil || !pending {
+		return "", err
+	}
+	raw, err := b.clearPendingQueue(ctx, turnSeq, sample.received)
+	if err != nil {
+		return "", err
+	}
+	return clearedDraft(raw, sample.steering, exclude)
+}
+
+// ClearPendingInput runs after an acknowledged internal abort. It clears Pi's
+// pending queue only when every pending item is positively identified in
+// allowed and no follow-up or unattributed entries exist, never returning text.
+func (b *binding) ClearPendingInput(ctx context.Context, turnSeq uint64, allowed map[string]bool) error {
+	activity, sample, pending, err := b.waitPendingInput(ctx, turnSeq)
+	if err != nil || !pending {
+		return err
+	}
+	if !canClearPending(activity, sample, allowed) {
+		return driver.ErrBusy
+	}
+	raw, err := b.clearPendingQueue(ctx, turnSeq, sample.received)
+	if err != nil {
+		return err
+	}
+	_, err = clearedDraft(raw, nil, nil)
+	return err
+}
+
+func canClearPending(activity session.NativeActivity, sample readActivity, allowed map[string]bool) bool {
+	if len(allowed) == 0 || len(sample.steering) == 0 || sample.followUp != 0 {
+		return false
+	}
+	if !activity.MatchesSteeringOnly(len(sample.steering)) {
+		return false
+	}
+	for _, op := range sample.steering {
+		if op == "" || !allowed[op] {
+			return false
+		}
+	}
+	return true
+}
+
+func (b *binding) waitPendingInput(ctx context.Context, turnSeq uint64) (activity session.NativeActivity, sample readActivity, pending bool, err error) {
 	// The ACK can precede native quiescence. Wait under the stop deadline
 	// only when there is input to recover. Never retry a queue mutation.
 	for delay := 50 * time.Millisecond; ; delay = min(2*delay, 500*time.Millisecond) {
+		before, beforeErr := b.activityStamp(ctx)
+		if beforeErr != nil && !errors.Is(beforeErr, driver.ErrBusy) {
+			return activity, sample, false, beforeErr
+		}
 		raw, err := b.guard.state(ctx)
 		if err != nil {
-			return "", err
+			return activity, sample, false, err
 		}
-		var activity session.NativeActivity
+		activity = session.NativeActivity{}
 		if json.Unmarshal(raw, &activity) != nil || !activity.Valid() {
-			return "", driver.ErrUnavailable
+			return activity, sample, false, driver.ErrUnavailable
 		}
 		if !activity.HasPending() {
-			return "", nil
+			return activity, sample, false, nil
 		}
 		// Drain events through the state reply. A spontaneous run may have
 		// both started and settled while the abort was in flight.
 		sample, err = b.readActivity(ctx, false)
 		if err != nil && !errors.Is(err, driver.ErrBusy) {
-			return "", err
+			return activity, sample, false, err
 		}
 		if b.started.Load() > turnSeq {
-			return "", driver.ErrBusy
+			return activity, sample, false, driver.ErrBusy
 		}
-		if err == nil && activity.Stopped() {
-			break
+		if beforeErr == nil && err == nil && before == sample.serial && activity.Stopped() {
+			return activity, sample, true, nil
 		}
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return activity, sample, false, ctx.Err()
 		}
 	}
+}
+
+func (b *binding) clearPendingQueue(ctx context.Context, turnSeq, through uint64) (json.RawMessage, error) {
 	if err := b.actionOwner(ctx); err != nil {
-		return "", err
+		return nil, err
+	}
+	if b.started.Load() > turnSeq || b.c.EnqueuedEvents() != through {
+		return nil, driver.ErrBusy
 	}
 	raw, err := rpcClearQueue().Write(ctx, b.c)
 	if err != nil {
-		return "", actionWriteError(err)
+		return nil, actionWriteError(err)
 	}
 	// Pi has already removed the text. Reject a retired or known-drifted
-	// writer, but don't make the draft depend on another RPC or its deadline.
+	// writer, but don't make the outcome depend on another RPC or its deadline.
 	if err := b.actionOwner(context.WithoutCancel(ctx)); err != nil {
-		return "", errors.Join(driver.ErrDeliveryUnknown, err)
+		return nil, errors.Join(driver.ErrDeliveryUnknown, err)
 	}
-	return clearedDraft(raw, sample.steering, exclude)
+	return raw, nil
 }
 
 func (b *binding) Close() error {
@@ -437,7 +493,9 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			return
 		case activity <- readActivity{
 			serial: events.activity, received: events.received, busy: events.active || events.compacting,
-			steerBlocked: events.compacting || questionOpen, steering: events.live.steers.slots,
+			steerBlocked: events.compacting || questionOpen,
+			steering:     slices.Clone(events.live.steers.slots),
+			followUp:     events.live.steers.followUp,
 		}:
 		case settings := <-b.settings:
 			events.window = settings.Model.ContextWindow
@@ -553,6 +611,7 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 	if raw.QueuedOperation != "" && run.live.steers.added {
 		slots := run.live.steers.slots
 		slots[len(slots)-1] = raw.QueuedOperation
+		run.live.steers.added = false
 	}
 	if diagnostic := raw.FrameDiagnostic(); diagnostic != "" {
 		return driver.Event{Kind: driver.TurnDiagnostic, Text: diagnostic, State: &driver.StateUpdate{Panel: &driver.PanelUpdate{
@@ -595,7 +654,6 @@ func (run *runEvents) translateFrame(raw rpc.Event) (driver.Event, bool, error) 
 
 func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	slots := &run.live.steers
-	slots.added = false
 	next := slots.next
 	slots.next = ""
 	var envelope struct {
@@ -768,7 +826,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	if e.Kind == driver.TurnEnded {
 		// Preserve the completed usage and freeze pending slot IDs for Stop
 		// until the queue changes or a new run replaces this display.
-		run.live = liveRun{working: run.live.working, steers: steerSlots{slots: slots.slots}}
+		run.live = liveRun{working: run.live.working, steers: steerSlots{slots: slots.slots, followUp: slots.followUp}}
 	}
 	return e, true
 }

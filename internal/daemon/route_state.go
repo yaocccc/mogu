@@ -6,34 +6,48 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+// pendingInputRecovery pins an acknowledged stop that left unprocessed input
+// in a writer queue, so a later matching stop can recover or clear it without
+// issuing a duplicate native abort or bypassing epoch/operation checks.
+type pendingInputRecovery struct {
+	writer    *execution.Session
+	epoch     uint64
+	operation string
+	turnSeq   uint64
+}
 
 // routeExecution owns active native turns, control-slot operations,
 // settlement probes and transient send fences for one session actor.
 type routeExecution struct {
-	turns          map[string][]catalog.Operation
-	earlyEnd       map[string]driver.TurnOutcome
-	unkeyedStarted bool
-	beforePrompt   bool   // ignore an independent run observed before the prompt write
-	turnSeq        uint64 // last lifecycle edge processed for the watched writer
-	requestSeq     uint64 // applied event prefix for a request-terminal writer
-	stopping       bool   // transient send fence until StopChecked returns
-	stopOperation  string // primary operation while Stop is pending or unanswered
-	interrupted    bool   // stopOperation was interrupted before the Stop reply
-	control        routeControl
-	settle         *routeSettlement
-	notice         *turnNotice
-	delegateOrigin int64         // caller time for explicit replies, including accepted parent steers
-	wakeOperation  string        // retain the primary wake through native settlement
-	wakeLookup     bool          // a report is discovering its route before registration
-	wakeReady      chan struct{} // broadcast on the next admission opportunity
+	turns           map[string][]catalog.Operation
+	earlyEnd        map[string]driver.TurnOutcome
+	unkeyedStarted  bool
+	beforePrompt    bool   // ignore an independent run observed before the prompt write
+	turnSeq         uint64 // last lifecycle edge processed for the watched writer
+	lastStartSeq    uint64 // detects a new run even if it also ended during Stop
+	requestSeq      uint64 // applied event prefix for a request-terminal writer
+	stopping        bool   // transient send fence until StopChecked returns
+	stopOperation   string // primary operation while Stop is pending or unanswered
+	interrupted     bool   // stopOperation was interrupted before the Stop reply
+	control         routeControl
+	settle          *routeSettlement
+	delegatedSteers map[string]bool       // parent steers dispatched during the active primary turn
+	pendingRecovery *pendingInputRecovery // acknowledged stop left unrecovered pending input
+	notice          *turnNotice
+	delegateOrigin  int64         // caller time for explicit replies, including accepted parent steers
+	wakeOperation   string        // retain the primary wake through native settlement
+	wakeLookup      bool          // a report is discovering its route before registration
+	wakeReady       chan struct{} // broadcast on the next admission opportunity
 }
 
 // runningInputOp returns the root operation of a native execution that can
 // receive another prompt, including an unkeyed native turn.
 func (r *routeState) runningInputOp() catalog.Operation {
-	if r.writer == nil || r.settle != nil || r.stopping {
+	if r.writer == nil || r.settle != nil || r.stopping || r.pendingRecovery != nil {
 		return catalog.Operation{}
 	}
 	if len(r.requests) != 0 {

@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 
@@ -34,13 +33,18 @@ type NativeActivity struct {
 	Steering, FollowUp        uniqueField[pendingInput]
 }
 
-type pendingInput bool
+type pendingItem struct{}
+
+func (*pendingItem) UnmarshalJSON([]byte) error { return nil }
+
+type pendingInput int
 
 func (p *pendingInput) UnmarshalJSON(raw []byte) error {
-	if len(raw) < 2 || raw[0] != '[' {
+	var items []pendingItem
+	if len(raw) < 2 || raw[0] != '[' || json.Unmarshal(raw, &items) != nil {
 		return errors.New("invalid Pi pending input")
 	}
-	*p = len(bytes.TrimSpace(raw[1:len(raw)-1])) != 0
+	*p = pendingInput(len(items))
 	return nil
 }
 
@@ -55,7 +59,14 @@ func (a NativeActivity) CanSteer() bool {
 }
 
 func (a NativeActivity) HasPending() bool {
-	return a.Valid() && (*a.PendingMessageCount.value > 0 || bool(a.Steering.value || a.FollowUp.value))
+	return a.Valid() && (*a.PendingMessageCount.value > 0 || a.Steering.value > 0 || a.FollowUp.value > 0)
+}
+
+// MatchesSteeringOnly reports whether get_state is consistent with exactly n
+// pending steering items and no follow-up items.
+func (a NativeActivity) MatchesSteeringOnly(n int) bool {
+	return a.Valid() && n > 0 && *a.PendingMessageCount.value == n &&
+		a.FollowUp.value == 0 && (!a.Steering.set || int(a.Steering.value) == n)
 }
 
 // Stopped excludes both streaming and compaction, but not retained input.

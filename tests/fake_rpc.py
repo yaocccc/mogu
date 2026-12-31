@@ -499,8 +499,17 @@ try:
                 elif pending:
                     STEERING_QUEUE.append(c['message'])
                     emit({'type': 'queue_update', 'steering': list(STEERING_QUEUE), 'followUp': []})
+                    if mode == 'streaming':
+                        emit({'type': 'tool_execution_update', 'toolCallId': 't', 'partialResult': {}})
+                    elif mode == 'replace-before-ack':
+                        emit({'type': 'queue_update', 'steering': [], 'followUp': []})
+                        STEERING_QUEUE[:] = ['external steer']
+                        emit({'type': 'queue_update', 'steering': list(STEERING_QUEUE), 'followUp': []})
                 emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': True,
                       'data': {'disposition': 'queued'}})
+                if pending and mode == 'replace-after-ack':
+                    STEERING_QUEUE[:] = ['external steer']
+                    emit({'type': 'queue_update', 'steering': list(STEERING_QUEUE), 'followUp': []})
                 if resize or mode == 'echo':
                     emit({'type': 'queue_update', 'steering': [], 'followUp': []})
                     user = resized_user(c) if resize else entry('user', [{'type': 'text', 'text': c['message']}])
@@ -527,6 +536,7 @@ try:
             continue
         if (typ == 'abort' and (ROOT / 'reject-abort').exists()
                 or typ == 'clear_queue' and (ROOT / 'reject-clear').exists()
+                or typ == 'get_state' and abort_acked.is_set() and (ROOT / 'abort-ack-only').exists()
                 or typ == 'get_state' and cleared and (ROOT / 'reject-state-after-clear').exists()):
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
@@ -840,6 +850,12 @@ try:
             if not (ROOT / 'malformed-clear').exists():
                 data = {'steering': cleared, 'followUp': []}
         elif typ == 'abort':
+            # Acknowledge the request but leave the turn running. A failed
+            # state read must not be mistaken for a native end.
+            if (ROOT / 'abort-ack-only').exists():
+                abort_acked.set()
+                emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': True})
+                continue
             # Join before settlement so no deltas leak into the next turn.
             if started_thread is not None or stream_cancel is not None:
                 stop_started()

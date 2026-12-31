@@ -766,6 +766,18 @@ func (s *Session) RecoverPendingInput(ctx context.Context, turnSeq uint64, exclu
 	})
 }
 
+// ClearPendingInput is called by an internal owner under its stop fence after
+// StopChecked succeeds. It clears queued input only when every pending item is
+// positively identified in allowed and never returns queued text.
+func (s *Session) ClearPendingInput(ctx context.Context, turnSeq uint64, allowed map[string]bool) error {
+	if _, ok := s.binding.(driver.InputRecoverer); !ok {
+		return nil
+	}
+	return doCapability(s, func(b driver.InputRecoverer) error {
+		return b.ClearPendingInput(ctx, turnSeq, allowed)
+	})
+}
+
 // Close refuses further writes, cancels event forwarding even under
 // backpressure, and releases the slot only after native cleanup and all local
 // operations are complete. Stream EOF or a terminal turn alone is not proof

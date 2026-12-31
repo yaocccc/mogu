@@ -311,6 +311,7 @@ func (h *handle) probeRouteSettlement() {
 	p.retry = nil
 	if p.w != h.routes.writer || p.epoch != h.routes.epoch {
 		h.routes.settle = nil
+		h.routes.pendingRecovery = nil
 		return
 	}
 	again := func() {

@@ -421,6 +421,9 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	if j.wakeAfter != 0 {
 		maputil.Put(&h.quiet.reports, j.op.ID, true)
 	}
+	if j.op.Delegated && j.op.Intent == "steer" {
+		maputil.Put(&h.routes.delegatedSteers, j.op.ID, true)
+	}
 	h.beginRouteNotice(j)
 	j.v = proto.SubmitParams{} // The driver input now owns the payload; receipt handling needs only metadata.
 	h.publish()

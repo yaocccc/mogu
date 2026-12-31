@@ -35,6 +35,7 @@ type readActivity struct {
 	serial, received   uint64
 	busy, steerBlocked bool
 	steering           []string // acknowledged operation IDs, never queue contents
+	followUp           int      // follow-up count observed in queue_update, never contents
 }
 
 func (b *binding) activityStamp(ctx context.Context) (uint64, error) {

@@ -67,8 +67,15 @@ type NextChecker interface {
 // stop. The caller fences new submissions and passes the last lifecycle
 // sequence at stop admission. Omit only identified operations in exclude;
 // keep anonymous slots. A newer turn must not lose its input.
+//
+// ClearPendingInput withdraws queued input without returning text, and only
+// when every pending item is positively identified in allowed. When no input
+// is pending it returns nil without mutating queues; when non-allowed,
+// follow-up, or unidentifiable input remains it mutates nothing and returns
+// ErrBusy.
 type InputRecoverer interface {
 	RecoverPendingInput(ctx context.Context, turnSeq uint64, exclude map[string]bool) (string, error)
+	ClearPendingInput(ctx context.Context, turnSeq uint64, allowed map[string]bool) error
 }
 
 // TargetedStopper is an optional Binding capability that scopes StopChecked to
