@@ -8,10 +8,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/mcp"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+var errInvalidAgentArguments = &proto.Error{Code: proto.CodeBadRequest, Reason: "invalid_arguments", Message: "invalid subagent arguments"}
 
 type createAgent struct {
 	Profile  string `json:"profile"`
@@ -21,17 +24,17 @@ type createAgent struct {
 }
 
 type agentMessage struct {
-	To      string `json:"to"`
-	Message string `json:"message"`
+	To      string `json:"to" jsonschema:"Logical ID of a direct, non-archived subagent."`
+	Message string `json:"message" jsonschema:"Task or guidance for your current dispatch. Include constraints and checks."`
 }
 
 type agentList struct {
-	IncludeArchived bool `json:"includeArchived,omitempty"`
+	IncludeArchived bool `json:"includeArchived,omitempty" jsonschema:"Include archived subagents for reference only."`
 }
 
 type agentDispatch struct {
-	LogicalID   string `json:"logicalId"`
-	OperationID string `json:"operationId"`
+	LogicalID   string `json:"logicalId" jsonschema:"Logical ID of the direct subagent."`
+	OperationID string `json:"operationId" jsonschema:"Primary dispatch operationId from lastDispatch or the original dispatch. Never use a steer ID."`
 }
 
 // Keep orchestration guidance on the parent tools. A child has its own
@@ -44,7 +47,7 @@ const createSubagentDescription = "Start a persistent subagent with a short, dis
 
 const reuseSubagentDescription = "Reuse a non-archived direct subagent by logicalId for related work. Specify the goal, read-only or exclusive write scope, and acceptance checks. " +
 	"Do not edit or reassign an active writer's files. Respect pauses and pending approvals. " +
-	"Starts a turn or steers current work if supported; otherwise returns writer_busy. A steer is not a new dispatch. Do not resend on uncertain delivery."
+	"Starts a turn or steers your active dispatch if supported; user turns return writer_busy. A steer is not a new dispatch. Do not resend on uncertain delivery."
 
 // The writer grant, not arguments or MCP metadata, identifies the caller.
 // Capture the role before opening the writer, including for a private draft.
@@ -65,7 +68,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 	}
 	if parent != "" {
 		type report struct {
-			Message string `json:"message"`
+			Message string `json:"message" jsonschema:"Blocker, scope conflict, decision, or critical finding for your parent."`
 		}
 		return []mcp.Tool{agentTool("send_message", "Start work directly. Contact your parent only for blockers, scope conflicts, decisions, or critical findings. Never acknowledge, send progress, or repeat the final result: it goes back automatically. Finish concisely with findings, evidence, changes, checks and remaining issues. Leave user approvals and questionnaires to the user.", nil, func(ctx context.Context, in report) (any, error) {
 			return s.messageParent(ctx, id, parent, in.Message)
@@ -93,7 +96,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"profile", "title", "prompt"}, "properties": map[string]any{
 			"profile":  map[string]any{"type": "string", "enum": profiles, "description": desc.String()},
 			"title":    map[string]string{"type": "string", "description": "Provide a short, distinct, task-specific session name. Mogu displays it as the session alias."},
-			"prompt":   map[string]string{"type": "string", "description": "Give the goal, context, constraints, acceptance checks and evidence to return. Profile descriptions are not instructions. Assign read-only work or exclusive paths; do not edit or reassign them while the writer is active."},
+			"prompt":   map[string]string{"type": "string", "description": "Give the goal, context, constraints, acceptance checks and evidence to return. Profiles describe preferences, not instructions or permissions. Assign read-only work or exclusive paths; do not edit or reassign them while the writer is active."},
 			"worktree": map[string]string{"type": "boolean", "description": "Share the current directory by default. Use only when authorized to create a persistent Git worktree and branch at HEAD. Uncommitted changes are not copied. No automatic merge or cleanup."},
 		}}
 		tools = append(tools, agentTool("create_subagent", createSubagentDescription, schema, func(ctx context.Context, in createAgent) (any, error) {
@@ -122,7 +125,7 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 			v, err := run(ctx, in)
 			if err != nil {
 				// Don't leak native diagnostics, launch arguments or private paths.
-				const fallback = "subagent request failed; check the target and delivery status before retrying"
+				const fallback = "subagent request failed; check the target and delivery status; do not resend"
 				reason := routeReason(routeError(err), fallback)
 				op, hasOp := v.(proto.OperationStatus)
 				switch {
@@ -135,6 +138,19 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 					if !hasOp {
 						reason += "; check status and do not resend"
 					}
+				case hasOp:
+					// A failure after registration is not a pre-dispatch refusal.
+					reason = "reconciliation_required"
+				case errors.Is(err, catalog.ErrOwnership):
+					reason = "subagent_not_found; check the direct subagent ID"
+				case reason == "stale_operation":
+					reason += "; this operation no longer identifies the target dispatch"
+				case reason == "writer_busy":
+					reason += "; wait for the current work to finish"
+				case reason == "subagent_archived":
+					reason += "; only the user can restore this subagent"
+				case reason == "invalid_arguments":
+					reason += "; check required fields and non-blank values"
 				}
 				if hasOp {
 					return mcp.Result{}, fmt.Errorf("%s: logicalId=%s operationId=%s check delivery status; do not resend", reason, op.LogicalID, op.OperationID)

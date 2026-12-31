@@ -30,23 +30,31 @@ type routeExecution struct {
 	wakeReady      chan struct{} // broadcast on the next admission opportunity
 }
 
-// runningInput identifies a native execution that can receive another
-// prompt. Use its root operation ID even for an unkeyed native turn.
-func (r *routeState) runningInput() string {
+// runningInputOp returns the root operation of a native execution that can
+// receive another prompt, including an unkeyed native turn.
+func (r *routeState) runningInputOp() (catalog.Operation, bool) {
 	if r.writer == nil || r.settle != nil || r.stopping {
-		return ""
+		return catalog.Operation{}, false
 	}
 	if len(r.requests) != 0 {
-		return r.requests[0].op.ID
+		op := r.requests[0].op
+		return op, op.ID != ""
 	}
 	if len(r.turns) == 1 {
 		for _, ops := range r.turns {
-			if len(ops) != 0 {
-				return ops[0].ID
+			if len(ops) != 0 && ops[0].ID != "" {
+				return ops[0], true
 			}
 		}
 	}
-	return ""
+	return catalog.Operation{}, false
+}
+
+// runningInput identifies a native execution that can receive another
+// prompt. Use its root operation ID even for an unkeyed native turn.
+func (r *routeState) runningInput() string {
+	op, _ := r.runningInputOp()
+	return op.ID
 }
 
 func (r *routeState) hasRequest(op string) bool {

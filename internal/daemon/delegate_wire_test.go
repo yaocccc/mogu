@@ -30,6 +30,37 @@ func delegateTools(t *testing.T, cs *sdk.ClientSession) map[string]*sdk.Tool {
 	return tools
 }
 
+func TestDelegateToolGuidance(t *testing.T) {
+	e := newDelegateControl(t, false)
+	tools := delegateTools(t, e.client)
+	for _, name := range []string{"send_message", "list_subagents", "interrupt_subagent", "archive_subagent"} {
+		var schema struct {
+			Properties map[string]struct{ Description string }
+		}
+		require.NoError(t, json.Unmarshal([]byte(stringify(tools[name].InputSchema)), &schema))
+		for key, field := range schema.Properties {
+			if field.Description == "" || key == "operationId" && name != "list_subagents" && !strings.Contains(field.Description, "steer") {
+				t.Errorf("missing guidance on %s.%s: %q", name, key, field.Description)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		tool, reason string
+		args         map[string]string
+	}{
+		{"create_subagent", "invalid_arguments", map[string]string{"profile": "review", "title": "Check", "prompt": " "}},
+		{"send_message", "invalid_arguments", map[string]string{"to": "child", "message": " "}},
+		{"interrupt_subagent", "invalid_arguments", map[string]string{"logicalId": "child", "operationId": ""}},
+		{"send_message", "subagent_not_found", map[string]string{"to": "absent", "message": "hello"}},
+		{"archive_subagent", "subagent_not_found", map[string]string{"logicalId": "absent", "operationId": "op"}},
+	} {
+		got := stringify(e.tool(t, tc.tool, tc.args, true).Content)
+		if !strings.Contains(got, tc.reason) {
+			t.Errorf("%s: want %s, got %s", tc.tool, tc.reason, got)
+		}
+	}
+}
+
 func TestDelegateListReroutedModel(t *testing.T) {
 	e := newDelegateControl(t, false)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "streamWhilePending": true, "holdTurn": true})
