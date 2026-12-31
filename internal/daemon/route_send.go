@@ -61,6 +61,7 @@ const (
 	dispatchPreparing dispatchPhase = iota
 	dispatchAwaitReceipt
 	dispatchAwaitRequest // request-terminal prompt written; awaiting terminal verdict
+	dispatchInterrupted  // admission fence only; the ledger retry owns the operation
 )
 
 // preflightAttempt identifies one asynchronous preflight operation (writer open,
@@ -72,6 +73,7 @@ type preflightAttempt struct {
 
 type routeInput struct {
 	dispatch               dispatchPhase
+	stableTurn             *string                // HistoryStable overtook this dispatch's ACK
 	result                 *driver.RequestOutcome // terminal callback ahead of writer events
 	admitted               chan struct{}          // Stop barrier, not evidence of acceptance
 	op                     catalog.Operation

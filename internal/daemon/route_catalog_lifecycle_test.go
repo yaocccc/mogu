@@ -72,6 +72,137 @@ func TestIneligibleDirectInputSkipsModelResolution(t *testing.T) {
 	require.That(t, d.Counts().NativeSends == 0 && h.routes.sending == nil, d.Counts())
 }
 
+type rejectingRequestDriver struct{ *drivertest.Fake }
+type rejectingRequestBinding struct{ driver.Binding }
+
+func (d *rejectingRequestDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.Fake.Open(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return rejectingRequestBinding{b}, nil
+}
+
+func (b rejectingRequestBinding) StartRequest(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.RequestSubmission, error) {
+	r, err := b.Binding.(driver.WriteBarrier).SendWritten(ctx, in, written)
+	if r.State == driver.Rejected {
+		return driver.RequestSubmission{State: driver.RequestRejected}, err
+	}
+	return driver.RequestSubmission{}, err
+}
+
+func TestRepeatedCloseDuringRequestReceiptRetry(t *testing.T) {
+	ctx := t.Context()
+	d := &rejectingRequestDriver{drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{ID: "m"}}})}
+	h := newCatalogActor(t, d).h
+	h.file = ""
+	r, idx := &h.routes, h.s.index
+	op, _, err := idx.RegisterOperation(ctx, catalog.Operation{
+		ID: "interrupted", LogicalID: h.logicalID, Route: "route", Intent: "next",
+	}, []byte("once"))
+	require.NoError(t, err)
+	replies := 0
+	j := &routeInput{op: op, member: h.nativeRef, route: proto.ModelRoute{Model: "m"}, v: proto.SubmitParams{Text: "once"}}
+	j.reply = func(any, error) { replies++ }
+	r.sending = j
+	sent, release := make(chan struct{}), make(chan struct{})
+	d.Plan(op.ID, drivertest.Script{AfterWrite: drivertest.Gate{Entered: sent, Release: release}, Reject: driver.ErrBusy})
+	h.writeBound(j, r.writer)
+	select {
+	case <-sent:
+	case <-time.After(3 * time.Second):
+		t.Fatal("request not dispatched")
+	}
+
+	// The first close committed writer_closed but lost both the response
+	// and the readback. Only its ledger retry owns the send now.
+	h.s.ledger = &admissionFault{routeLedger: idx, id: op.ID, to: "unknown", commitLost: true}
+	restore := interruptReceiptRead(t, h)
+	err = h.prepareRouteClose(true, nil)
+	restore()
+	require.That(t, err != nil && j.op.State == "send_attempting" && r.terminalDebt.pending(op.ID, persistInterrupted), err, j.op)
+	saved, err := idx.Operation(ctx, op.ID)
+	require.That(t, err == nil && saved.State == "unknown" && saved.Reason == "writer_closed", saved, err)
+	require.That(t, r.sending == j && !r.hasRequest(op.ID) && j.v.Text == "" && replies == 1)
+	close(release)
+	callback := nextCodexPost(t, h)
+	out, ok := r.writer.RequestOutcome(op.ID)
+	require.That(t, ok && out.State == driver.Rejected, out)
+
+	// Force close again before the actor sees the queued rejection.
+	err = h.prepareRouteClose(true, nil)
+	require.That(t, err == catalog.ErrUnresolved && r.terminalDebt.pending(op.ID, persistInterrupted), err)
+	callback()
+	h.retryTerminal()
+	saved, err = idx.Operation(ctx, op.ID)
+	require.That(t, err == nil && saved.State == "unknown" && saved.Reason == "writer_closed" && !saved.NotDelivered, saved, err)
+	require.That(t, r.sending == nil && !r.hasDebt(), "interrupted retry did not settle", r.terminalDebt)
+	require.That(t, d.Counts().NativeSends == 1 && replies == 1, d.Counts(), replies)
+	writes := d.Dispatches()
+	require.That(t, len(writes) == 1 && writes[0].OperationID == op.ID && writes[0].Text == "once", writes)
+}
+
+func TestStableHistoryOvertakesReceipt(t *testing.T) {
+	for _, when := range []string{"reading", "applied", "before-ack", "other-turn"} {
+		t.Run(when, func(t *testing.T) {
+			ctx := t.Context()
+			d := &streamBenchDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
+			h := newCatalogActor(t, d).h
+			h.file = ""
+			r := &h.routes
+			op, _, err := h.s.index.RegisterOperation(ctx, catalog.Operation{
+				ID: "fast", LogicalID: h.logicalID, Route: "route", Intent: "next",
+			}, []byte("once"))
+			require.NoError(t, err)
+			op, err = h.s.index.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
+			require.NoError(t, err)
+			j := &routeInput{op: op, member: h.nativeRef, dispatch: dispatchAwaitReceipt}
+			r.sending = j
+			ack, err := r.writer.Send(ctx, driver.Input{OperationID: op.ID, Text: "once"})
+			require.NoError(t, err)
+			nextCodexPost(t, h)() // TurnStarted
+			require.NoError(t, d.AppendAssistant(h.nativeRef.Key, ack.TurnID, "assistant", "answer"))
+			if when != "before-ack" {
+				InstallReviewFault(h.s, op.ID, "accepted")
+				h.finishBound(j, r.writer, ack, nil)
+				require.That(t, r.acceptedDebt != nil)
+			}
+			ev := driver.Event{Kind: driver.HistoryStable, TurnID: ack.TurnID, ItemID: "assistant"}
+			if when == "other-turn" {
+				ev.TurnID, ev.ItemID = "previous", "missing"
+			}
+			require.NoError(t, d.Emit(d.binding, ev))
+			nextCodexPost(t, h)() // HistoryStable starts a real read, not a queued one.
+			require.That(t, r.history.reading && r.history.next == "")
+			apply := nextCodexPost(t, h)
+			if when == "other-turn" {
+				// A previous turn's unfinished read does not supersede this ACK.
+				h.retryAccepted()
+				require.That(t, r.history.next == ack.MessageID && ack.MessageID != "", r.history.next)
+				apply()
+				nextCodexPost(t, h)()
+				require.That(t, r.tail == ack.MessageID && !r.history.active(), r.tail)
+				return
+			}
+			if when != "reading" {
+				apply()
+				require.That(t, r.tail == "assistant", r.tail)
+			}
+			if when == "before-ack" {
+				h.finishBound(j, r.writer, ack, nil)
+			} else {
+				h.retryAccepted()
+			}
+			if when == "reading" {
+				apply()
+			}
+			require.That(t, r.acceptedDebt == nil && len(r.turns[ack.TurnID]) == 1)
+			require.That(t, r.tail == "assistant" && !r.history.active() && r.history.next == "", "ACK started a backwards read", r.tail, ack.MessageID, r.history)
+			require.That(t, d.Counts().HistoryReads == 1 && d.Counts().NativeSends == 1, d.Counts())
+		})
+	}
+}
+
 type retryCatalogDriver struct {
 	*drivertest.Fake
 	first driver.Binding

@@ -91,8 +91,7 @@ func (h *handle) beginRequestDisplay(j *routeInput) {
 
 // Both native submission APIs cross the same actor-owned dispatch boundary.
 func (r *routeState) ownsDispatch(j *routeInput, w *execution.Session) bool {
-	return r.sending == j && j.dispatch == dispatchAwaitReceipt && r.matchesWriter(w, w.Source().Epoch) &&
-		!r.terminalDebt.pending(j.op.ID, persistInterrupted)
+	return r.sending == j && j.dispatch == dispatchAwaitReceipt && r.matchesWriter(w, w.Source().Epoch)
 }
 
 // handleRequestStarted separates request-terminal submission waiting from
@@ -313,6 +312,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			h.routes.delegateOrigin = j.delegatedAt
 		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
+		if j.stableTurn != nil && *j.stableTurn == r.TurnID {
+			r.MessageID = "" // The same turn's stable cursor supersedes this input hint.
+		}
 		state = "accepted"
 	default:
 		h.routes.verifyIdle = true
@@ -485,7 +487,7 @@ func (h *handle) interruptRouteOperations() error {
 			}
 			h.finishRequest(j, w, out)
 		}
-		if j := h.routes.sending; j != nil && j.dispatch == dispatchAwaitReceipt {
+		if j := h.routes.sending; j != nil && h.routes.ownsDispatch(j, w) {
 			if out, ok := w.InterruptRequest(j.op.ID); ok {
 				switch out.State {
 				case driver.Unknown:
@@ -521,7 +523,7 @@ func (h *handle) interruptRouteOperations() error {
 	}
 	// Only this send's permit or interrupted receipt owns its retry.
 	// An earlier request's terminal debt must not strand the pending reply.
-	if j := r.sending; j != nil && !r.terminalDebt.pending(j.op.ID, readPermit) && !r.terminalDebt.pending(j.op.ID, persistInterrupted) {
+	if j := r.sending; j != nil && j.dispatch != dispatchInterrupted && !r.terminalDebt.pending(j.op.ID, readPermit) {
 		j.endPreflight()
 		var err error
 		if j.op.State != "send_attempting" {
@@ -544,6 +546,7 @@ func (h *handle) interruptRouteOperations() error {
 			} else {
 				// Keep the actor's admission fence until the durable verdict,
 				// not the input or authority to process a late send callback.
+				j.dispatch = dispatchInterrupted
 				j.v = proto.SubmitParams{}
 				h.deferReceipt(j.op.ID, terminalWrite{kind: persistInterrupted})
 			}
