@@ -206,6 +206,9 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	// The writer still proves its identity and idle state, but its native
 	// branch cannot be confirmed against this interrupted file.
 	e.submit(live.Session, e.pi, "stop", "/controller-hold", "accepted")
+	// Prompt acceptance bypasses Pi's event queue; wait for agent_start before aborting.
+	stop := e.activePiMeta(live.Session)
+	require.That(t, stop.PendingOperations[0].OperationID == "stop" && stop.BindingEpoch == live.BindingEpoch, stop.PendingOperations)
 	appendNativeFixture(t, path, `{"type":"message"`)
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: live.Session, BindingEpoch: &live.BindingEpoch, Operation: "stop"}, nil)
 	e.await(t, "stop", "failed")
