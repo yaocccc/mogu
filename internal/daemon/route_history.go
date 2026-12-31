@@ -233,7 +233,7 @@ func (l *routeLive) livePrefix(data session.ProjectedSpan, stable int) (int, boo
 	if data.MessageCount > f.MessageCount {
 		return 0, false
 	}
-	gap := max(0, l.parts[0].base-stable)
+	gap := max(0, f.WindowStart-1, l.parts[0].base-stable)
 	for _, v := range f.Items {
 		if v.MessageIndex > 0 {
 			gap = max(gap, v.MessageIndex-1)
@@ -426,6 +426,9 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 func (l *routeLive) rebase(count, added int) {
 	f := l.frame
 	out := &driver.LiveFrame{MessageCount: f.MessageCount - count}
+	if f.WindowStart > 0 {
+		out.WindowStart = max(1, f.WindowStart-count)
+	}
 	clear(l.ids)
 	rows := f.Items
 	for i := range l.parts {
@@ -463,6 +466,7 @@ func (h *handle) reconcileLive(data session.ProjectedSpan, prefix, items []sessi
 
 func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	n := h.routes.stableN
+	previous := h.routes.live.frame
 	live := h.routes.stream.live != nil || h.routes.live.native != nil
 	if n > len(h.state.Items) || live && data.History.Through != "" && data.History.Through == h.routes.tail && len(data.UpdatedItems) == 0 {
 		return
@@ -527,6 +531,20 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	h.routes.recordForkCursors(data)
 	h.rememberQuiet(items[n:])
 	h.routes.stableN = len(items)
+	if f := h.routes.live.frame; previous != nil && f != nil && f.WindowStart > 1 {
+		// A partial read replaces only the messages it covers. Keep the
+		// rest of the displayed prefix in front of the still-changing tail.
+		covered := previous.MessageCount - f.MessageCount
+		for _, v := range h.state.Items[n:] {
+			if v.MessageIndex == 0 || v.MessageIndex >= h.state.MessageCount+previous.WindowStart {
+				break
+			}
+			if v.MessageIndex > h.state.MessageCount+covered && !confirmed[v.ID] && !h.routes.live.tools[v.ToolID] {
+				v.MessageIndex += data.MessageCount - covered
+				items = append(items, v)
+			}
+		}
+	}
 	if !rich && !request && h.routes.live.frame == nil {
 		for _, item := range h.state.Items[n:] {
 			if !confirmed[item.ID] {
@@ -551,7 +569,7 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	}
 	h.state.MessageCount += data.MessageCount
 	if h.routes.live.frame != nil {
-		h.replaceLiveTail(false)
+		h.replaceLiveTail(false, nil)
 	} else if rich {
 		h.replayDisplay()
 	}

@@ -76,7 +76,7 @@ func TestRouteHistoryPartialRequestTail(t *testing.T) {
 		l.setFrame(&frame, h.state.MessageCount, nil)
 		src := h.routes.writer.Source()
 		h.routes.stream = routeStream{source: src, op: "req", live: l}
-		h.showLive(false)
+		h.showLive(false, nil)
 		h.finishDisplay(driver.Event{Source: src, Kind: driver.TurnEnded, OperationID: "req", Outcome: tc.outcome})
 
 		d.suffix = `

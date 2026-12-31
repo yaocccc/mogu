@@ -106,7 +106,7 @@ const measureSoon = useHistory(tab, scroller, following)
     >
       <div ref="content" class="mg-transcript-start pb-4" :class="COLUMN_CLASS">
         <div data-testid="transcript-column">
-        <HistoryControl v-if="transcript.itemBase > 0 && tab" :tab="tab" />
+        <HistoryControl v-if="transcript.itemBase > 0 && tab" :tab="tab" @older="viewport.following = false" />
         <div
           v-for="(block, i) in blocks" :key="block.key"
           class="mg-row" :class="[lazyClass(i), block.kind === 'deferred' && 'mg-history-stub']"
