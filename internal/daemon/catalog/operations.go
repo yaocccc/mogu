@@ -95,6 +95,19 @@ func (s *Store) LastDelegation(ctx context.Context, child string) (Operation, er
 	return operation(s.rd.QueryRowContext(ctx, opSelect+` WHERE logical_id=? AND delegated=1 AND kind='submit:next' ORDER BY rowid DESC LIMIT 1`, child))
 }
 
+// ArchiveSubagent verifies ownership, the latest dispatch, subsequent user
+// input and outstanding deliveries in one write. Only delegated steers share
+// the primary dispatch: a user steer can start an independent native request.
+func (s *Store) ArchiveSubagent(ctx context.Context, parent, child, dispatch string) error {
+	return updateOne(s.db.ExecContext(ctx, `UPDATE sessions SET hidden=1
+		WHERE logical_id=? AND delegated_by=? AND state='visible' AND `+restorable+`
+		AND (SELECT operation_id=? AND delegated=1 AND stage IN ('completed','failed','not_delivered','interrupted_unsent')
+			FROM operations WHERE logical_id=sessions.logical_id AND kind IN `+submitKinds+`
+			AND (kind='submit:next' OR delegated=0) ORDER BY rowid DESC LIMIT 1)
+		AND NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=sessions.logical_id AND `+outstandingOperation+`)`,
+		child, parent, dispatch))
+}
+
 // SetResultDigest records the Store.Digest of the delegated result.
 func (s *Store) SetResultDigest(ctx context.Context, opID string, digest []byte) error {
 	if len(digest) != sha256.Size {
@@ -148,7 +161,8 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 			return err
 		}
 		if op.Delegated {
-			tx.require(true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=? AND delegated_by IS NOT NULL AND `+delegationSession+`)`, op.LogicalID)
+			// An archive may win while the caller resolves a route off-actor.
+			tx.require(true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=? AND hidden=0 AND delegated_by IS NOT NULL AND `+delegationSession+`)`, op.LogicalID)
 		} else {
 			tx.require(true, sql.ErrNoRows, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=?)`, op.LogicalID)
 		}
@@ -263,6 +277,16 @@ func (s *Store) RecoverOperations(ctx context.Context) error {
 	})
 }
 
+const pendingOperation = `((` + pendingCreate + ` AND tail_fenced=0) OR (kind IN ` + submitKinds + ` AND stage IN ` + inFlightSubmitStages + `))`
+
+// Acknowledged operations may still fence the native tail even after they
+// disappear from PendingOperations. Keep those children visible to the parent.
+const outstandingOperation = `(tail_fenced=1 OR ` + pendingOperation + `)`
+
+func (s *Store) HasOutstandingOperations(ctx context.Context, id string) (bool, error) {
+	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND `+outstandingOperation+`)`, id))
+}
+
 func (s *Store) PendingOperations(ctx context.Context, id string) ([]Operation, error) {
-	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND stage IN ('creating','create_unknown') AND tail_fenced=0) OR (kind IN `+submitKinds+` AND stage IN `+inFlightSubmitStages+`)) ORDER BY rowid`, id)
+	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND `+pendingOperation+` ORDER BY rowid`, id)
 }

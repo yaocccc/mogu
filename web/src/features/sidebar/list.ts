@@ -85,6 +85,7 @@ export function createSessionPages(mode: 'sidebar' | 'resume' | 'subtasks') {
   const loading = computed(() => !visible.value.length && !error.value)
   let epoch = 0
   let refreshQueued = false
+  let subtaskRestarted = false
   const removedDuringLoad: ((row: SessionSummary) => boolean)[] = []
   let params: SessionsListParams | undefined
   let request = call
@@ -136,6 +137,7 @@ export function createSessionPages(mode: 'sidebar' | 'resume' | 'subtasks') {
       return
     }
     if (!params || (append && (waiting.value || !next.value))) return
+    if (!append) subtaskRestarted = false
     const id = epoch
     // A pinned workspace owns a separate socket. A guest chat reconnecting
     // changes the foreground generation, but cannot supersede that socket.
@@ -154,7 +156,12 @@ export function createSessionPages(mode: 'sidebar' | 'resume' | 'subtasks') {
           page = await request(Methods.SessionsList, cursor ? { ...params, cursor } : params)
         } catch (e) {
           if (!changed(e) || !current()) throw e
-          // The list moved: discard this chain and restart once.
+          // Subtasks automatically call more() after a restart. Bound retries
+          // across the whole chain, not just this request.
+          if (mode === 'subtasks') {
+            if (subtaskRestarted) throw e
+            subtaskRestarted = true
+          }
           page = await request(Methods.SessionsList, params)
           if (current()) publish([retainTitles(page, result[0])])
           return

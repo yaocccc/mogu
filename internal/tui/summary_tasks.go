@@ -17,7 +17,11 @@ func (m *Model) readSummaryTasks() tea.Cmd {
 	if s == nil || s.owner.logicalID == "" || m.cur.isChild() || s.loading != nil || !s.tasksDirty {
 		return nil
 	}
-	s.tasksDirty = false
+	return m.startTaskPages(s, false)
+}
+
+func (m *Model) startTaskPages(s *summaryState, restarted bool) tea.Cmd {
+	s.tasksDirty, s.taskRestarted = false, restarted
 	s.loading = []proto.SessionSummary{}
 	return m.taskPage(s, "")
 }
@@ -25,13 +29,18 @@ func (m *Model) readSummaryTasks() tea.Cmd {
 func (m *Model) taskPage(s *summaryState, cursor string) tea.Cmd {
 	r := s.owner
 	r.method, r.cursor = proto.MethodSessionsList, cursor
-	return m.call(r, proto.SessionsListParams{DelegatedBy: r.logicalID, Indexed: true, Limit: 200, Cursor: cursor})
+	return m.call(r, proto.SessionsListParams{DelegatedBy: r.logicalID, OmitArchived: true, Indexed: true, Limit: 200, Cursor: cursor})
 }
 
 func (m *Model) taskReply(r request, msg client.Message) tea.Cmd {
 	s := m.currentSummary()
 	if s == nil || s.owner.pluginSeq != r.pluginSeq {
 		return nil
+	}
+	// A delivery can change archived membership between pages. Keep the
+	// displayed rows, discard the incomplete chain and restart only once.
+	if r.cursor != "" && msg.Error != nil && msg.Error.Reason == "list_changed" && !s.taskRestarted {
+		return m.startTaskPages(s, true)
 	}
 	page, err := decode[proto.SessionsListResult](msg.Result)
 	s.taskError = err != nil || msg.Error != nil || page.Next != "" && page.Next == r.cursor
@@ -97,7 +106,7 @@ func (m *Model) taskSection(s *summaryState) view.DisplayBlock {
 		add(row.LogicalID, row.IndexName, summaryText(row), row.LastDispatch)
 	}
 	for _, r := range m.running {
-		if _, ok := live[r.LogicalID]; ok {
+		if info, ok := live[r.LogicalID]; ok && (!info.Hidden || runningStatus(info) != "") {
 			add(r.LogicalID, "", "", "")
 		}
 	}

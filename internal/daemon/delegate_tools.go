@@ -25,10 +25,26 @@ type agentMessage struct {
 	Message string `json:"message"`
 }
 
-type agentInterrupt struct {
+type agentList struct {
+	IncludeArchived bool `json:"includeArchived,omitempty"`
+}
+
+type agentDispatch struct {
 	LogicalID   string `json:"logicalId"`
 	OperationID string `json:"operationId"`
 }
+
+// Keep orchestration guidance on the parent tools. A child has its own
+// send_message definition, and a resumed parent may only be able to reuse.
+const createSubagentDescription = "Start a persistent subagent with a short, distinct title. " +
+	"Look for parallel investigations, disjoint changes or an independent review. Keep small or tightly coupled tasks local. " +
+	"Follow the user's latest permissions, pauses and scope limits. A plan is not authorization. " +
+	"Reuse a suitable subagent via send_message; check list_subagents if unsure. For review choose a fresh reviewer who did not implement the change. " +
+	"Results arrive automatically. Do not poll or resend on uncertain delivery. Verify and integrate the work, then give the user one synthesis."
+
+const reuseSubagentDescription = "Reuse a non-archived direct subagent by logicalId for related work. Specify the goal, read-only or exclusive write scope, and acceptance checks. " +
+	"Do not edit or reassign an active writer's files. Respect pauses and pending approvals. " +
+	"Starts a turn or steers current work if supported; otherwise returns writer_busy. A steer is not a new dispatch. Do not resend on uncertain delivery."
 
 // The writer grant, not arguments or MCP metadata, identifies the caller.
 // Capture the role before opening the writer, including for a private draft.
@@ -77,22 +93,25 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		schema := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"profile", "title", "prompt"}, "properties": map[string]any{
 			"profile":  map[string]any{"type": "string", "enum": profiles, "description": desc.String()},
 			"title":    map[string]string{"type": "string", "description": "Provide a short, distinct, task-specific session name. Mogu displays it as the session alias."},
-			"prompt":   map[string]string{"type": "string", "description": "Specify the goal, scope, constraints and acceptance checks. Avoid overlapping edits."},
-			"worktree": map[string]string{"type": "boolean", "description": "Create a separate Git worktree instead of sharing the current directory."},
+			"prompt":   map[string]string{"type": "string", "description": "Give the goal, context, constraints, acceptance checks and evidence to return. Profile descriptions are not instructions. Assign read-only work or exclusive paths; do not edit or reassign them while the writer is active."},
+			"worktree": map[string]string{"type": "boolean", "description": "Share the current directory by default. Use only when authorized to create a persistent Git worktree and branch at HEAD. Uncommitted changes are not copied. No automatic merge or cleanup."},
 		}}
-		tools = append(tools, agentTool("create_subagent", "Start a persistent subagent with a short, distinct title. Prefer send_message to reuse a suitable one; list_subagents if unsure. Results arrive automatically. Do not poll or resend on uncertain delivery. Resolve decisions within the user's instructions, verify results together and give one synthesis, not a running relay.", schema, func(ctx context.Context, in createAgent) (any, error) {
+		tools = append(tools, agentTool("create_subagent", createSubagentDescription, schema, func(ctx context.Context, in createAgent) (any, error) {
 			return s.createSubagent(ctx, id, delegates, in)
 		}))
 	}
 	return append(tools,
-		agentTool("list_subagents", "Find a direct subagent to reuse when you don't know its ID or which one fits. Lists all direct subagents, including completed ones, with their latest dispatch and summary when available. Do not poll.", nil, func(ctx context.Context, _ struct{}) (any, error) {
-			return s.listSubagents(ctx, id)
+		agentTool("list_subagents", "Find a direct subagent to reuse when you don't know its ID or which one fits. Pending work (pending: true) can outlast a completed lastDispatch. Set includeArchived to also see archived history. Do not poll.", nil, func(ctx context.Context, in agentList) (any, error) {
+			return s.listSubagents(ctx, id, in.IncludeArchived)
 		}),
-		agentTool("send_message", "Reuse a direct subagent by logicalId for related work. Specify scope and acceptance checks. Starts a turn or steers current work if supported; otherwise returns writer_busy. Do not resend on uncertain delivery.", nil, func(ctx context.Context, in agentMessage) (any, error) {
+		agentTool("send_message", reuseSubagentDescription, nil, func(ctx context.Context, in agentMessage) (any, error) {
 			return s.messageChild(ctx, id, in)
 		}),
-		agentTool("interrupt_subagent", "Stop the current delegated operation only. Supply both IDs from its receipt.", nil, func(ctx context.Context, in agentInterrupt) (any, error) {
+		agentTool("interrupt_subagent", "Interrupt only the current dispatch using its logicalId and operationId. A request does not prove the writer has stopped.", nil, func(ctx context.Context, in agentDispatch) (any, error) {
 			return s.interruptSubagent(ctx, id, in)
+		}),
+		agentTool("archive_subagent", "First verify and integrate the result. Archive a settled direct subagent only if no follow-up is needed. Use its logicalId and latest primary operationId. Never archive by age or idle status alone. History and worktree remain; only the user can restore it for reuse.", nil, func(ctx context.Context, in agentDispatch) (any, error) {
+			return s.archiveSubagent(ctx, id, in)
 		}),
 	)
 }
@@ -105,7 +124,19 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 				// Don't leak native diagnostics, launch arguments or private paths.
 				const fallback = "subagent request failed; check the target and delivery status before retrying"
 				reason := routeReason(routeError(err), fallback)
-				if op, ok := v.(proto.OperationStatus); ok {
+				op, hasOp := v.(proto.OperationStatus)
+				switch {
+				case errors.Is(err, errWorktreeUnknown):
+					reason = "worktree_unknown; Git worktree and branch creation outcome unknown; ask the user to inspect; do not resend"
+				case errors.Is(err, errWorktreeAddFailed):
+					reason = "worktree_create_failed; ask the user to inspect and remove manually if needed; do not resend"
+				case errors.Is(err, errAgentWorktreeKept):
+					reason = routeReason(routeError(err), "subagent_create_failed") + "; " + errAgentWorktreeKept.Error()
+					if !hasOp {
+						reason += "; check status and do not resend"
+					}
+				}
+				if hasOp {
 					return mcp.Result{}, fmt.Errorf("%s: logicalId=%s operationId=%s check delivery status; do not resend", reason, op.LogicalID, op.OperationID)
 				}
 				return mcp.Result{}, errors.New(reason)

@@ -157,7 +157,9 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 `SessionInfo` 和 `SessionSummary` 的 `projectCwd` 可省略，缺省按 `cwd` 处理。最近会话、当前项目历史和实时列表都按上述任一路径匹配。通过 `session.fork` 创建的分叉继承原会话的项目归属。删除工作树不会清除索引中的归属；不为独立管理的原生工作树会话推断归属。
 
-用 `sessions.list {"delegatedBy":"parent-id"}` 跨项目分页读取已发布的直属子会话，包括已归档的会话。尚在创建中的会话不进入分页结果，也不计入总数。此查询隐含 `indexed`，只允许搭配 `indexed`、`limit` 和 `cursor`。子会话可选的 `lastDispatch` 是最近一次派发的已记录结果（`completed`、`failed` 或 `interrupted`），缺省表示没有已知终态。优先显示实时活动和待处理请求，空闲本身不代表成功。
+用 `sessions.list {"delegatedBy":"parent-id"}` 跨项目分页读取已发布的直属子会话，包括已归档的会话。尚在创建中的会话不进入分页结果，也不计入总数。此查询隐含 `indexed`，只允许搭配 `indexed`、`omitArchived`、`limit` 和 `cursor`。子会话可选的 `lastDispatch` 是最近一次派发的已记录结果（`completed`、`failed` 或 `interrupted`），缺省表示没有已知终态。优先显示实时活动和待处理请求，空闲本身不代表成功。
+
+`omitArchived:true` 仅适用于 `delegatedBy`，在计数和分页前排除已归档的子会话，但保留仍有未决操作或投递围栏的条目。这些保留条目不返回 `lastDispatch`，以免将先前结果误作当前状态。投递状态变化可能使归档项重新出现或移出列表，收到 `sessions.changed` 后应刷新。翻页时保持筛选条件不变；成员变化导致 `list_changed` 时从第一页重读。客户端还应合并 `sessions.live` 中正在启动、工作或等待应答的子会话。
 
 可传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数只能与 `indexed` 组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行。读取摘要不打开会话。
 
@@ -678,7 +680,7 @@ mogud 0.2.1 on myhost (protocol 17)
 | 章节 | 方法 |
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.webBundle`](#android-web-更新)、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
-| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`indexName`、`nativeName`、`title`、`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`lastDispatch`）、`sessions.dirs` |
+| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`indexName`、`nativeName`、`title`、`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`omitArchived`、`lastDispatch`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
@@ -870,7 +872,9 @@ On `byLastUser` pages, `SessionSummary` includes optional `lastUserAt`, also ava
 
 `SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A fork created by `session.fork` inherits the original session's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
 
-Use `sessions.list {"delegatedBy":"parent-id"}` to page through published direct children across projects, including archived ones. Pending creations do not enter the page or its total. This implies `indexed` and accepts only `indexed`, `limit` and `cursor`. A child's optional `lastDispatch` is the recorded outcome of the latest delegated task (`completed`, `failed` or `interrupted`). Omission means no known final outcome. Prefer live activity or pending requests over that outcome; idle alone does not imply success.
+Use `sessions.list {"delegatedBy":"parent-id"}` to page through published direct children across projects, including archived ones. Pending creations do not enter the page or its total. This implies `indexed` and accepts only `indexed`, `omitArchived`, `limit` and `cursor`. A child's optional `lastDispatch` is the recorded outcome of the latest delegated task (`completed`, `failed` or `interrupted`). Omission means no known final outcome. Prefer live activity or pending requests over that outcome; idle alone does not imply success.
+
+`omitArchived:true` requires `delegatedBy`. It excludes archived children before counting and paging, except those with pending operations or delivery fences. These retained entries omit `lastDispatch` so that a previous outcome is not mistaken for the current state. Delivery changes can add or remove an archived entry, so refresh on `sessions.changed`. Keep filters unchanged across pages; restart from page one on `list_changed` after membership changes. Clients should also merge children that are starting, working or waiting for input from `sessions.live`.
 
 Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows.
 
@@ -1391,7 +1395,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | Section | Methods |
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.webBundle`](#android-web-updates), [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
-| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`indexName`, `nativeName`, `title`, `projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `lastDispatch`), `sessions.dirs` |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`indexName`, `nativeName`, `title`, `projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `omitArchived`, `lastDispatch`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |

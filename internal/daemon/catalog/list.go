@@ -78,6 +78,7 @@ type ListPage struct {
 // ListFilter binds SQL membership and the cursor to the same directory scope.
 type ListFilter struct {
 	DelegatedBy  string
+	OmitArchived bool
 	ByLastUser   bool // Order by confirmed submit dispatch instead of session activity.
 	hidden       bool
 	cwd, project string
@@ -109,7 +110,7 @@ func NewListFilter(cwd, project string, hidden bool) (ListFilter, error) {
 
 func (f ListFilter) Scope() string {
 	if f.DelegatedBy != "" {
-		return "children:" + f.DelegatedBy
+		return fmt.Sprintf("children:%t:%s", f.OmitArchived, f.DelegatedBy)
 	}
 	if f.project != "" {
 		return fmt.Sprintf("%t:project:%q", f.hidden, f.project)
@@ -151,10 +152,20 @@ func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, c
 		return p, tx.Commit()
 	}
 	where, args := f.where()
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
+	scope := f.Scope()
+	if f.OmitArchived {
+		// Ledger changes don't bump the session generation. Bind the cursor
+		// to the archived members retained for their pending operations.
+		var retained string
+		err = tx.QueryRowContext(ctx, `SELECT count(*), coalesce(group_concat(logical_id ORDER BY logical_id) FILTER (WHERE hidden=1),'') FROM sessions WHERE `+where, args...).Scan(&p.Total, &retained)
+		scope += ":" + retained
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE `+where, args...).Scan(&p.Total)
+	}
+	if err != nil {
 		return p, err
 	}
-	p.Next, err = w.Next(s, p.Generation, f.Scope(), p.Total)
+	p.Next, err = w.Next(s, p.Generation, scope, p.Total)
 	if err != nil {
 		return p, err
 	}

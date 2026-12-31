@@ -30,6 +30,7 @@ type summaryState struct {
 	cards                              []view.PluginCard
 	tasks, loading                     []proto.SessionSummary
 	tasksDirty, taskError, pluginError bool
+	taskRestarted                      bool
 
 	pending, timer bool
 	dirty, discard bool // one trailing read; a reload also rejects the pending result

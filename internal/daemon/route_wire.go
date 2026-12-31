@@ -95,22 +95,40 @@ func (s *Server) recordFailedOpen(id string, w *execution.Session, err error) {
 	_ = s.index.MarkCreateUnknown(s.ctx, id)
 }
 
-func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute, title string) (result proto.SessionOpened, resultErr error) {
-	i, e := s.backends.Writer(r.BackendID)
+type createRouteSpec struct {
+	instance  driver.Instance
+	namespace string
+	disabled  []string
+}
+
+// prepareCreateRoute runs deterministic pre-creation checks that allocate no
+// persistent state. Check before creating a worktree and again before reserving
+// a native path for the final checkout.
+func (s *Server) prepareCreateRoute(backendID string) (createRouteSpec, error) {
+	i, e := s.backends.Writer(backendID)
 	if e != nil {
-		return proto.SessionOpened{}, e
+		return createRouteSpec{}, e
 	}
 	if s.blockedRouteWriter(i.ID, driver.NativeKey{}) {
-		return proto.SessionOpened{}, logicalUnavailable("cleanup_pending")
+		return createRouteSpec{}, logicalUnavailable("cleanup_pending")
 	}
 	ns := i.Driver.Namespace()
 	if ns == "" {
-		return proto.SessionOpened{}, logicalUnavailable("unverified_identity")
+		return createRouteSpec{}, logicalUnavailable("unverified_identity")
 	}
 	disabled, e := s.disabledTools(i.ID, i.Kind)
 	if e != nil {
+		return createRouteSpec{}, e
+	}
+	return createRouteSpec{instance: i, namespace: ns, disabled: disabled}, nil
+}
+
+func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRoute, title string) (result proto.SessionOpened, resultErr error) {
+	prep, e := s.prepareCreateRoute(r.BackendID)
+	if e != nil {
 		return proto.SessionOpened{}, e
 	}
+	i, ns, disabled := prep.instance, prep.namespace, prep.disabled
 	path, e := reserveNativePath(i, v.Cwd)
 	if e != nil {
 		return proto.SessionOpened{}, e

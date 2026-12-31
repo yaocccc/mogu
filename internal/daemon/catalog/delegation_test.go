@@ -90,6 +90,7 @@ func TestSubagentPagesDuringCreate(t *testing.T) {
 		_, err := s.BeginCreate(ctx, Intent{OperationID: op, Instance: "b", Kind: "test", Namespace: "two", CWD: "/repo", DelegatedBy: parent.ID, Name: op})
 		require.NoError(t, err)
 	}
+	var archived string
 	for i, op := range []string{"older", "newer"} {
 		begin(op)
 		row, err := s.CommitCreate(ctx, op, "b", native("two", op, "/repo"))
@@ -98,6 +99,7 @@ func TestSubagentPagesDuringCreate(t *testing.T) {
 		_, err = s.db.ExecContext(ctx, `UPDATE sessions SET activity=? WHERE logical_id=?`, i+1, row.ID)
 		require.NoError(t, err)
 		if op == "older" {
+			archived = row.ID
 			require.NoError(t, s.Hide(ctx, row.ID, true))
 		}
 	}
@@ -118,11 +120,78 @@ func TestSubagentPagesDuringCreate(t *testing.T) {
 	require.NoError(t, s.EndUnsentCreate(ctx, "pending"))
 	page(cursor, "older")
 
+	active := ListFilter{DelegatedBy: parent.ID, OmitArchived: true}
+	p, err := s.ListFilteredPage(ctx, active, 1, "")
+	require.That(t, err == nil && p.Total == 1 && p.Next == "" && p.Rows[0].Name == "newer", p, err)
+	stageTestTurn(t, s, Operation{ID: "work", LogicalID: archived, Intent: "next", Route: "r"}, "input", "")
+	advanceTestOperation(t, s, "work", "send_attempting", "unknown", "")
+	p, err = s.ListFilteredPage(ctx, active, 1, "")
+	require.That(t, err == nil && p.Total == 2 && p.Next != "", p, err)
+	_, err = s.ListFilteredPage(ctx, f, 1, p.Next)
+	require.That(t, errors.Is(err, ErrListChanged), err)
+	advanceTestOperation(t, s, "work", "unknown", "failed", "")
+	_, err = s.ListFilteredPage(ctx, active, 1, p.Next)
+	require.That(t, errors.Is(err, ErrListChanged), err)
+
+	// Business acknowledgement removes the pending item, not its safety fence.
+	stageTestTurn(t, s, Operation{ID: "fenced", LogicalID: archived, Intent: "next", Route: "r"}, "input", "")
+	advanceTestOperation(t, s, "fenced", "send_attempting", "unknown", "")
+	_, err = s.AcknowledgeOperation(ctx, "fenced")
+	require.NoError(t, err)
+	p, err = s.ListFilteredPage(ctx, active, 1, "")
+	require.That(t, err == nil && p.Total == 2, p, err)
+
 	begin("published")
-	_, err := s.CommitCreate(ctx, "published", "b", native("two", "published", "/repo"))
+	_, err = s.CommitCreate(ctx, "published", "b", native("two", "published", "/repo"))
 	require.NoError(t, err)
 	_, err = s.ListFilteredPage(ctx, f, 1, cursor)
 	require.That(t, errors.Is(err, ErrListChanged), err)
+}
+
+func TestArchiveSubagentFences(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, filepath.Join(t.TempDir(), "state"))
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	child, err := s.BeginCreate(ctx, Intent{OperationID: "child", Instance: "b", Kind: "test", Namespace: "two", CWD: "/repo", DelegatedBy: parent.ID})
+	require.NoError(t, err)
+	_, err = s.CommitCreate(ctx, "child", "b", native("two", "native", "/repo"))
+	require.NoError(t, err)
+	op := Operation{ID: "earlier", LogicalID: child.ID, Intent: "next", Route: "r", Delegated: true}
+	stageTestTurn(t, s, op, "task", "")
+	advanceTestOperation(t, s, op.ID, "send_attempting", "unknown", "")
+	op.ID = "latest"
+	stageTestTurn(t, s, op, "different task", "receipt")
+	steer := op
+	steer.ID, steer.Intent = "parent-steer", "steer"
+	stageTestTurn(t, s, steer, "extra context", "receipt")
+	advanceTestOperation(t, s, steer.ID, "accepted", "completed", "")
+	advanceTestOperation(t, s, op.ID, "accepted", "completed", "")
+	reject := func() {
+		t.Helper()
+		require.That(t, errors.Is(s.ArchiveSubagent(ctx, parent.ID, child.ID, "latest"), sql.ErrNoRows))
+		v, err := s.Get(ctx, child.ID)
+		require.That(t, err == nil && !v.Hidden, v, err)
+	}
+	reject() // The most recent dispatch completed, but an older one is unknown.
+	advanceTestOperation(t, s, "earlier", "unknown", "failed", "")
+	require.NoError(t, s.ArchiveSubagent(ctx, parent.ID, child.ID, "latest"))
+	// A route lookup can have started before archiving, with no registration yet.
+	prev, fresh, err := s.RegisterOperation(ctx, op, []byte("different task"))
+	require.That(t, err == nil && !fresh && prev.State == "completed", prev, err)
+	for _, intent := range []string{"next", "steer"} {
+		op.ID, op.Intent = "late-"+intent, intent
+		_, fresh, err = s.RegisterOperation(ctx, op, []byte("late input"))
+		require.That(t, !fresh && errors.Is(err, ErrConflict), intent, fresh, err)
+		_, err = s.Operation(ctx, op.ID)
+		require.That(t, errors.Is(err, sql.ErrNoRows), err)
+	}
+	op.Intent = "next"
+	require.NoError(t, s.Hide(ctx, child.ID, false))
+	op.ID, op.Delegated = "user", false
+	stageTestTurn(t, s, op, "direct user input", "receipt2")
+	reject()
+	advanceTestOperation(t, s, op.ID, "accepted", "completed", "")
+	reject() // A direct user turn superseded the delegation.
 }
 
 func TestInterruptedDelegateSettings(t *testing.T) {

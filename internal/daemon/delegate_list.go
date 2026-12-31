@@ -24,6 +24,8 @@ type subagentInfo struct {
 	Cwd          string            `json:"cwd"`
 	Status       proto.Status      `json:"status"`
 	Backend      string            `json:"backend"`
+	Archived     bool              `json:"archived,omitempty"`
+	Pending      bool              `json:"pending,omitempty"`
 	LastDispatch *delegateDispatch `json:"lastDispatch,omitempty"`
 }
 
@@ -44,33 +46,45 @@ func delegateSummary(text string) string {
 	return previewPrefix(text, limit-len("…"))
 }
 
-func (s *Server) listSubagents(ctx context.Context, parent string) (subagentList, error) {
+func (s *Server) listSubagents(ctx context.Context, parent string, includeArchived bool) (subagentList, error) {
 	children, err := s.index.Subagents(ctx, parent)
 	if err != nil {
 		return subagentList{}, err
 	}
-	out := subagentList{Subagents: make([]subagentInfo, len(children))}
+	out := subagentList{Subagents: make([]subagentInfo, 0, len(children))}
 	identities := s.backendIdentities()
 	type catalogKey struct{ instance, cwd string }
 	directories := make(map[catalogKey]routeDirectory)
-	for n, child := range children {
+	for _, child := range children {
+		s.mu.Lock()
+		h := s.recoveryHandleLocked(child.ID)
+		var live proto.SessionInfo
+		if h != nil {
+			live = h.listed
+		}
+		s.mu.Unlock()
+		// LastDispatch describes only the latest delegated primary input. A
+		// direct user turn or an older fenced delivery can still be outstanding.
+		pending, err := s.index.HasOutstandingOperations(ctx, child.ID)
+		if err != nil {
+			return subagentList{}, err
+		}
+		if child.Hidden && !includeArchived && !pending && live.Status != proto.StatusWorking && live.Status != proto.StatusWaiting && live.Phase != proto.PhaseStarting {
+			continue
+		}
 		op, err := s.index.LastDelegation(ctx, child.ID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return subagentList{}, err
 		}
 		ref := child.Native
-		row := &out.Subagents[n]
-		*row = subagentInfo{LogicalID: child.ID, Title: child.Name, Cwd: child.CWD, Status: proto.StatusIdle, Backend: ref.Instance}
+		out.Subagents = append(out.Subagents, subagentInfo{
+			LogicalID: child.ID, Title: child.Name, Cwd: child.CWD, Archived: child.Hidden, Pending: pending,
+			Status: cmp.Or(live.Status, proto.StatusIdle), Backend: cmp.Or(live.BackendID, ref.Instance),
+		})
+		row := &out.Subagents[len(out.Subagents)-1]
 		if op.ID != "" {
 			row.LastDispatch = &delegateDispatch{OperationID: op.ID, State: op.State, Reason: op.Reason, NotDelivered: op.NotDelivered}
 		}
-		s.mu.Lock()
-		h := s.recoveryHandleLocked(child.ID)
-		if h != nil {
-			row.Status = cmp.Or(h.listed.Status, row.Status)
-			row.Backend = cmp.Or(h.listed.BackendID, row.Backend)
-		}
-		s.mu.Unlock()
 		if h != nil {
 			live, ok := askActor(ctx, h, func() delegateView {
 				m := &h.snapshot.Meta

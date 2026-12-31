@@ -233,6 +233,11 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 		return nil
 	}
 	j.op = o
+	// Registration puts an archived child back in filtered task lists,
+	// even if the writer exits before it can acknowledge the submission.
+	if h.hidden && h.delegatedBy != "" {
+		h.s.notifyIndexedSessions()
+	}
 	h.sendRoute(j)
 	return nil
 }

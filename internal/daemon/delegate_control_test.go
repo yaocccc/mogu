@@ -204,6 +204,8 @@ func TestDelegateWorktreeRestart(t *testing.T) {
 	e.restartParent(t, parent)
 	tools := delegateTools(t, e.client)
 	require.That(t, tools["create_subagent"] == nil && tools["send_message"] != nil)
+	require.That(t, strings.Contains(tools["send_message"].Description, "write scope"), tools["send_message"].Description)
+	require.That(t, tools["archive_subagent"] != nil && strings.Contains(tools["archive_subagent"].Description, "verify"), tools["archive_subagent"])
 	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
 	require.That(t, strings.Contains(list, op.LogicalID) && strings.Contains(list, op.OperationID) && strings.Contains(list, "fixture answer") && strings.Contains(list, child.Cwd), list)
 	require.That(t, strings.Contains(list, `"model":"codex-fixture-mini"`), list)
@@ -447,6 +449,7 @@ func TestDelegateCodexUnknownReuse(t *testing.T) {
 				require.That(t, ack == first, ack, first)
 			}
 
+			e.tool(t, "archive_subagent", map[string]string{"logicalId": first.LogicalID, "operationId": first.OperationID}, true)
 			list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
 			if !strings.Contains(list, `"model":"codex-fixture-mini"`) {
 				t.Errorf("missing initial model: %s", list)
@@ -661,6 +664,8 @@ func TestDelegateOtherParent(t *testing.T) {
 	require.That(t, e.op(op.OperationID).State == "accepted" && e.w.snapshot(child).Meta.Busy)
 	edgeAnswer(e.w, child, d)
 	e.await(t, op.OperationID, "completed")
+	e.tool(t, "archive_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}, true)
+	require.That(t, !e.w.snapshot(child).Meta.Hidden)
 	require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 0 && e.cxCount(t, "turn/interrupt") == 0)
 }
 
@@ -760,13 +765,105 @@ func TestDelegateSteerIsNotDispatch(t *testing.T) {
 	e.await(t, "direct", "failed")
 }
 
+func TestDelegateArchive(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent).LogicalID
+	op := e.publishedWorker(t, map[string]string{"profile": "worker", "title": "Temporary", "prompt": "check"})
+	e.await(t, op.OperationID, "completed")
+	child := coldEdge(t, e.edgeFixture, op.LogicalID)
+	args := map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}
+	list := func(all bool) string {
+		return stringify(e.tool(t, "list_subagents", map[string]bool{"includeArchived": all}, false).StructuredContent)
+	}
+	for range 2 {
+		result := e.tool(t, "archive_subagent", args, false)
+		require.That(t, strings.Contains(stringify(result.StructuredContent), op.LogicalID), result)
+	}
+	require.That(t, e.w.snapshot(child.Session).Meta.Hidden)
+	require.That(t, list(false) == `{"subagents":[]}`)
+	all := list(true)
+	require.That(t, strings.Contains(all, `"archived":true`) && strings.Contains(all, op.OperationID), all)
+	e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "stale"}, true)
+	e.w.call(proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: op.LogicalID}, nil)
+	require.That(t, !e.w.snapshot(child.Session).Meta.Hidden && strings.Contains(list(false), op.OperationID))
+	next := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "again"})
+	e.await(t, next.OperationID, "completed")
+	e.tool(t, "archive_subagent", args, true)
+	require.That(t, !e.w.snapshot(child.Session).Meta.Hidden)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+	e.await(t, "initial", "failed")
+
+	// Archiving a cold child needs neither a profile nor a writer. The
+	// parent's deletion preview and confirmation still include this child.
+	e.restartParent(t, parent)
+	args["operationId"] = next.OperationID
+	before := starts(t, e.root)
+	e.tool(t, "archive_subagent", args, false)
+	require.That(t, list(false) == `{"subagents":[]}` && starts(t, e.root) == before)
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: e.parent}, nil)
+	e.await(t, "after-restart", "failed")
+	del := confirmGroup(t, e.w, proto.SessionsDeleteParams{LogicalID: parent}, 1)
+	e.w.call(proto.MethodSessionsDelete, del, nil)
+	requireMemberDeleted(t, child.File)
+}
+
+func TestDelegateArchiveDeliveryChanges(t *testing.T) {
+	e := newDelegateControl(t, false)
+	parent := e.awaitPublished(t, e.parent).LogicalID
+	op, child, dialog := e.start(t, "first")
+	edgeAnswer(e.w, child, dialog)
+	e.await(t, op.OperationID, "completed")
+	waitFor(t, 5*time.Second, "first report", func() bool { return commands(t, e.root, "prompt") == 2 })
+	e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: op.LogicalID}, nil)
+
+	// The parent is subscribed to the list, not to the child's receipts.
+	check := func(want int, change string, from int) int {
+		t.Helper()
+		page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{DelegatedBy: parent, OmitArchived: true})
+		require.That(t, page.Total == want && len(page.Sessions) == want, change, page)
+		if from >= 0 && !eventSince(e.w, proto.EventSessionsChanged, from) {
+			t.Errorf("missing list notification on %s", change)
+		}
+		return len(e.w.events)
+	}
+	mark := check(0, "hide", -1)
+	e.submit(child, e.cx, "direct", "user turn", "accepted")
+	prompt := e.w.singleRouteDialog(child, 3*time.Second)
+	mark = check(1, "direct submission", mark)
+	edgeAnswer(e.w, child, prompt)
+	e.await(t, "direct", "completed")
+	mark = check(0, "direct settlement", mark)
+
+	cfg := filepath.Join(e.cxHome, "fixture.json")
+	writeJSON(t, cfg, map[string]any{"lostTurnAck": true, "processLocalRun": true})
+	e.submit(child, e.cx, "lost", "another turn", "unknown")
+	check(1, "lost acknowledgement", mark)
+	list := stringify(e.tool(t, "list_subagents", map[string]bool{"includeArchived": true}, false).StructuredContent)
+	if !strings.Contains(list, `"pending":true`) || !strings.Contains(list, op.OperationID) || !strings.Contains(list, `"state":"completed"`) {
+		t.Errorf("expected pending work alongside the previous delegation: %s", list)
+	}
+
+	// Without an actor, only the successful idle proof clears the tail fence.
+	e.stop()
+	writeJSON(t, cfg, map[string]any{})
+	restartEdge(t, &e.edgeFixture)
+	mark = check(1, "restart", -1)
+	e.w.call(proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "lost"}, nil)
+	check(0, "cold reconciliation", mark)
+	require.That(t, e.cxCount(t, "turn/start") == 3)
+}
+
 func TestDelegateArchivedApproval(t *testing.T) {
 	e := newDelegateControl(t, false)
 	parent := e.awaitPublished(t, e.parent).LogicalID
 	op, child, dialog := e.start(t, "review")
+	e.tool(t, "archive_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}, true)
+	require.That(t, !e.w.snapshot(child).Meta.Hidden)
 	for _, id := range []string{op.LogicalID, parent} {
 		e.w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: id}, nil)
 	}
+	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+	require.That(t, strings.Contains(list, op.OperationID) && strings.Contains(list, `"archived":true`) && strings.Contains(list, `"status":"waiting"`), list)
 	rows := liveList(e.w)
 	require.That(t, slices.ContainsFunc(rows, func(r proto.SessionInfo) bool {
 		return r.LogicalID == op.LogicalID && r.DelegatedBy == parent && r.Hidden && r.Status == proto.StatusWaiting

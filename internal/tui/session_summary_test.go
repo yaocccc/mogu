@@ -36,7 +36,7 @@ func summaryPluginRequest(t *testing.T, d *fakeDaemon, session string, epoch uin
 func taskRequest(t *testing.T, d *fakeDaemon, parent string) {
 	t.Helper()
 	q := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
-	require.That(t, q.DelegatedBy == parent && q.Indexed && q.Limit == 200 && q.Cursor == "", q)
+	require.That(t, q.DelegatedBy == parent && q.OmitArchived && q.Indexed && q.Limit == 200 && q.Cursor == "", q)
 	noQueuedRequest(t, d)
 }
 
@@ -476,7 +476,7 @@ func TestSessionSummaryTaskNavigation(t *testing.T) {
 		for _, f := range queued(d) {
 			if f.Method == proto.MethodSessionsList {
 				q, err := decode[proto.SessionsListParams](f.Params)
-				require.That(t, err == nil && q.DelegatedBy == "parent", err, q)
+				require.That(t, err == nil && q.DelegatedBy == "parent" && q.OmitArchived, err, q)
 				reads++
 				continue
 			}
@@ -557,7 +557,7 @@ func TestSessionSummaryTasksReconnect(t *testing.T) {
 		if f.Method == proto.MethodSessionsList {
 			q, _ := decode[proto.SessionsListParams](f.Params)
 			if q.DelegatedBy != "" {
-				require.That(t, q.DelegatedBy == "owner")
+				require.That(t, q.DelegatedBy == "owner" && q.OmitArchived, q)
 				reads++
 			}
 		}
@@ -589,7 +589,7 @@ func TestSessionSummaryTaskPages(t *testing.T) {
 	toggleSummary(t, m)
 	for _, cursor := range []string{"", "next"} {
 		p := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
-		require.That(t, p.DelegatedBy == "p" && p.Indexed && p.Limit == 200 && p.Cursor == cursor, p)
+		require.That(t, p.DelegatedBy == "p" && p.OmitArchived && p.Indexed && p.Limit == 200 && p.Cursor == cursor, p)
 	}
 	mustContain(t, m, "子任务 3", "待定 Inspect", "失败 Test", "已中断 Report")
 	mustNotContain(t, m, "private-id", "private-source", "/private/project", "Unrelated", "已完成")
@@ -621,6 +621,88 @@ func TestSessionSummaryTaskPages(t *testing.T) {
 	toggleSummary(t, m)
 	event(m, proto.EventSessionsChanged, struct{}{})
 	require.That(t, m.readSummaryTasks() == nil)
+	noQueuedRequest(t, d)
+}
+
+func TestSessionSummaryTaskCursorChanged(t *testing.T) {
+	for _, mode := range []string{"recovered", "changed twice"} {
+		t.Run(mode, func(t *testing.T) {
+			m, d := wideFixture(t)
+			focusLive(t, m, d, "p")
+			first := true
+			d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+				q, _ := decode[proto.SessionsListParams](f.Params)
+				if q.Cursor != "" {
+					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "list_changed"}
+				}
+				if first || mode == "changed twice" {
+					first = false
+					return proto.SessionsListResult{Next: "more", Sessions: []proto.SessionSummary{{LogicalID: "old", DelegatedBy: "p", Title: "Stale"}}}, nil
+				}
+				return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "new", DelegatedBy: "p", Title: "Fresh"}}}, nil
+			})
+			toggleSummary(t, m)
+			want := []string{"", "more", ""}
+			if mode == "changed twice" {
+				want = append(want, "more")
+				mustContain(t, m, "加载失败")
+			} else {
+				mustContain(t, m, "待定 Fresh")
+				mustNotContain(t, m, "加载失败")
+			}
+			mustNotContain(t, m, "Stale")
+			for _, cursor := range want {
+				q := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
+				require.That(t, q.DelegatedBy == "p" && q.OmitArchived && q.Cursor == cursor, q)
+			}
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
+func TestSessionSummaryArchivedLiveChildren(t *testing.T) {
+	m, d := wideFixture(t)
+	focusLive(t, m, d, "p")
+	m.recent = []proto.SessionSummary{{LogicalID: "p"}}
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Sessions: []proto.SessionSummary{
+		{LogicalID: "done", DelegatedBy: "p", Title: "Visible done", LastDispatch: "completed"},
+		{LogicalID: "pending", DelegatedBy: "p", Title: "Pending archived"},
+	}}, nil))
+	toggleSummary(t, m)
+	taskRequest(t, d, "p")
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{
+		{LogicalID: "pending", Session: "hp", DelegatedBy: "p", Title: "Pending archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusIdle},
+		{LogicalID: "arch-idle", Session: "hi", DelegatedBy: "p", Title: "Idle archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusIdle},
+		{LogicalID: "arch-err", Session: "he", DelegatedBy: "p", Title: "Failed archived", Hidden: true, Phase: proto.PhaseFailed, Status: proto.StatusError},
+		{LogicalID: "arch-start", Session: "hs", DelegatedBy: "p", Title: "Starting archived", Hidden: true, Phase: proto.PhaseStarting, Status: proto.StatusIdle},
+		{LogicalID: "arch-work", Session: "hw", DelegatedBy: "p", Title: "Working archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusWorking},
+		{LogicalID: "arch-wait", Session: "hq", DelegatedBy: "p", Title: "Waiting archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusWaiting},
+		{LogicalID: "live-idle", Session: "hu", DelegatedBy: "p", Title: "Unarchived idle", Hidden: false, Phase: proto.PhaseLive, Status: proto.StatusIdle},
+	}})
+	mustContain(t, m, "子任务 6", "已完成 Visible done", "待定 Pending archived", "进行中 Starting archived", "进行中 Working archived", "待处理 Waiting archived", "待定 Unarchived idle")
+	mustNotContain(t, m, "Idle archived", "Failed archived")
+	var parentRow *sideItem
+	for i := range m.sideChoices().items {
+		item := m.sideChoices().items[i]
+		if item.entry.sum.LogicalID == "p" {
+			parentRow = &item
+			break
+		}
+	}
+	require.That(t, parentRow != nil && parentRow.waitingChild == "arch-wait" && parentRow.entry.status == "input", parentRow)
+
+	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
+	event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{
+		{LogicalID: "arch-idle", Session: "hi", DelegatedBy: "p", Title: "Idle archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusIdle},
+		{LogicalID: "arch-start", Session: "hs", DelegatedBy: "p", Title: "Starting archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusIdle},
+		{LogicalID: "arch-work", Session: "hw", DelegatedBy: "p", Title: "Working archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusIdle},
+		{LogicalID: "arch-wait", Session: "hq", DelegatedBy: "p", Title: "Waiting archived", Hidden: true, Phase: proto.PhaseLive, Status: proto.StatusIdle},
+	}})
+	event(m, proto.EventSessionsChanged, struct{}{})
+	drain(t, m, m.readSummaryTasks())
+	taskRequest(t, d, "p")
+	mustContain(t, m, "当前会话暂无摘要")
+	mustNotContain(t, m, "子任务", "Idle archived", "Starting archived", "Working archived", "Waiting archived")
 	noQueuedRequest(t, d)
 }
 
@@ -1130,7 +1212,7 @@ func TestSessionSummaryStream(t *testing.T) {
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, long+"second tail"), nil))
 	drain(t, m, refresh)
 	q := nextParams[proto.SessionsListParams](t, d, proto.MethodSessionsList)
-	require.That(t, q.DelegatedBy == "live" && q.Indexed && q.Limit == 200, q)
+	require.That(t, q.DelegatedBy == "live" && q.OmitArchived && q.Indexed && q.Limit == 200, q)
 	summaryPluginRequest(t, d, "live", 0)
 	noQueuedRequest(t, d)
 	require.That(t, time.Since(started) >= 250*time.Millisecond, "trailing request was not throttled")
