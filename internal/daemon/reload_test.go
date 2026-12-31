@@ -227,9 +227,15 @@ func TestReloadNotificationSubscriptions(t *testing.T) {
 	require.That(t, err != nil && !strings.Contains(err.Error(), "top-secret") && !current(""), "invalid group delivering or leaked", err)
 	require.NoError(t, set("other", false))
 	require.NoError(t, set("other", true))
+	h, j := &handle{s: s}, &routeInput{}
+	j.op.Intent = "next"
+	h.beginRouteNotice(j)
+	require.That(t, h.routes.notice == nil, "plugin without event handlers tracked the turn")
 	writeRelayConfig(t, dir, "123")
 	require.NoError(t, set(relayID, true))
 	require.That(t, current("turn.completed"), "restored group not applied")
+	h.beginRouteNotice(j)
+	require.That(t, h.routes.notice != nil && h.routes.notice.captureOutput, "restored subscription missed the next turn")
 	// A group that disappears from the shared file stops delivery.
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "plugins", "config.json"), []byte(`{"other":{}}`), 0600))
 	require.NoError(t, s.Reload())

@@ -293,6 +293,18 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 	}
 }
 
+// HasEvents includes metadata-only handlers, not just HTTP subscriptions.
+func (m *Manager) HasEvents() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.active {
+		if len(p.events) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // IDs includes active plugins with no commands or visible cards.
 func (m *Manager) IDs() []string {
 	m.mu.RLock()
