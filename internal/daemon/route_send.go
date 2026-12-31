@@ -115,6 +115,10 @@ func (j *routeInput) endPreflight() {
 func (j *routeInput) respond(result any, err error) {
 	if reply := j.reply; reply != nil {
 		j.reply = nil
+		// Only local delegated submissions need the recorded intent, including on replay.
+		if op, ok := result.(catalog.Operation); ok && !op.Delegated {
+			result = statusOf(op)
+		}
 		reply(result, err)
 	}
 }
@@ -145,7 +149,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		op: catalog.Operation{Delegated: f.delegatedAt != 0, ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
 	}
 	if prev, e := h.s.index.LookupSubmission(p.ctx, j.op, raw); e == nil {
-		j.respond(submitResult(prev), nil)
+		j.respond(prev, nil)
 		return nil
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return e
@@ -229,7 +233,7 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 		return nil
 	}
 	if !fresh {
-		j.respond(submitResult(o), nil)
+		j.respond(o, nil)
 		return nil
 	}
 	j.op = o

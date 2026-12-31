@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -28,11 +30,33 @@ type agentMessage struct {
 	Message string `json:"message" jsonschema:"Task or guidance for your current dispatch. Include constraints and checks."`
 }
 
-type agentList struct {
-	LogicalID       *string `json:"logicalId,omitempty"`
-	Compact         *bool   `json:"compact,omitempty"`
-	OperationID     *string `json:"operationId,omitempty"`
-	IncludeArchived *bool   `json:"includeArchived,omitempty"`
+// Only the parent's MCP receipt exposes the selected intent. A steer has its
+// own delivery ID, never a new dispatch credential.
+type agentReceipt struct {
+	proto.OperationStatus
+	Action         string `json:"action"`
+	WorktreeNotice string `json:"worktreeNotice,omitempty"`
+}
+
+func receiptOf(op catalog.Operation) *agentReceipt {
+	action := "dispatch"
+	if op.Intent == "steer" {
+		action = "steer"
+	}
+	return &agentReceipt{OperationStatus: statusOf(op), Action: action}
+}
+
+// Receipt recovery must not open a writer, read history or clear a fence.
+func (s *Server) delegatedReceipt(ctx context.Context, parent, id string) (subagentList, error) {
+	op, err := s.index.DelegatedOperation(ctx, parent, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return subagentList{}, catalog.ErrOwnership
+	}
+	if err != nil {
+		return subagentList{}, err
+	}
+	op.Route, op.Receipt, op.Thinking = "", "", ""
+	return subagentList{Subagents: []subagentInfo{}, Receipt: receiptOf(op)}, nil
 }
 
 type agentDispatch struct {
@@ -106,8 +130,8 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 			return s.createSubagent(ctx, id, delegates, in)
 		}))
 	}
-	// Pointers distinguish absent options from explicit false for receipt
-	// lookup. The inferred pointer schema also accepts null as absent.
+	// The SDK validates scalar types (including rejecting null). Keep the keys
+	// so even an explicit false counts as a list option for receipt lookup.
 	listSchema := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]map[string]string{
 		"logicalId":       {"type": "string", "description": "Filter by one direct subagent's logicalId."},
 		"compact":         {"type": "boolean", "description": "Status and lastDispatch without result summaries or model lookup. Reads no history."},
@@ -115,8 +139,21 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 		"includeArchived": {"type": "boolean", "description": "Include archived subagents for reference only."},
 	}}
 	return append(tools,
-		agentTool("list_subagents", "Find a direct subagent to reuse, or check an uncertain delivery once by operationId. Pending work (pending: true) can outlast a completed lastDispatch. Do not poll or resend.", listSchema, func(ctx context.Context, in agentList) (any, error) {
-			return s.listSubagents(ctx, id, in)
+		agentTool("list_subagents", "Find a direct subagent to reuse, or check an uncertain delivery once by operationId. Pending work (pending: true) can outlast a completed lastDispatch. Do not poll or resend.", listSchema, func(ctx context.Context, in map[string]any) (any, error) {
+			if opID, ok := in["operationId"].(string); ok {
+				if len(in) != 1 || strings.TrimSpace(opID) == "" {
+					return nil, errInvalidAgentArguments
+				}
+				return s.delegatedReceipt(ctx, id, opID)
+			}
+			opts := agentList{Compact: in["compact"] == true, IncludeArchived: in["includeArchived"] == true}
+			if target, ok := in["logicalId"].(string); ok {
+				if strings.TrimSpace(target) == "" {
+					return nil, errInvalidAgentArguments
+				}
+				opts.LogicalID = &target
+			}
+			return s.listSubagents(ctx, id, opts)
 		}),
 		agentTool("send_message", reuseSubagentDescription, nil, func(ctx context.Context, in agentMessage) (any, error) {
 			return s.messageChild(ctx, id, in)
@@ -135,48 +172,50 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 		return func(ctx context.Context, _ mcp.Call, in T) (mcp.Result, error) {
 			v, err := run(ctx, in)
 			if err != nil {
-				// Don't leak native diagnostics, launch arguments or private paths.
-				const fallback = "subagent request failed; check the target and delivery status; do not resend"
-				reason := routeReason(routeError(err), fallback)
-				op, hasOp := v.(proto.OperationStatus)
-				hint := "check delivery status"
-				if receipt, ok := v.(agentReceipt); ok {
-					op, hasOp = receipt.OperationStatus, true
-					hint = "check list_subagents with operationId alone"
-				}
-				switch {
-				case errors.Is(err, errWorktreeUnknown):
-					reason = "worktree_unknown; Git worktree and branch creation outcome unknown; ask the user to inspect; do not resend"
-				case errors.Is(err, errWorktreeAddFailed):
-					reason = "worktree_create_failed; ask the user to inspect and remove manually if needed; do not resend"
-				case errors.Is(err, errAgentWorktreeKept):
-					reason = routeReason(routeError(err), "subagent_create_failed") + "; " + errAgentWorktreeKept.Error()
-					if !hasOp {
-						reason += "; check status and do not resend"
-					}
-				case hasOp:
-					// A failure after registration is not a pre-dispatch refusal.
-					reason = "reconciliation_required"
-				case errors.Is(err, catalog.ErrOwnership):
-					reason = "subagent_not_found; check the direct subagent's logicalId"
-					if name == "list_subagents" {
-						reason = "subagent_not_found; check the original operationId; a missing receipt does not prove non-delivery; do not resend"
-					}
-				case reason == "stale_operation":
-					reason += "; no matching dispatch for this request"
-				case reason == "writer_busy":
-					reason += "; wait for the current work to finish"
-				case reason == "subagent_archived":
-					reason += "; only the user can restore this subagent"
-				case reason == "invalid_arguments":
-					reason += "; check required fields and non-blank values"
-				}
-				if hasOp {
-					return mcp.Result{}, fmt.Errorf("%s: logicalId=%s operationId=%s %s; do not resend", reason, op.LogicalID, op.OperationID, hint)
-				}
-				return mcp.Result{}, errors.New(reason)
+				return mcp.Result{}, agentToolError(name, v, err)
 			}
 			return mcp.Result{Text: string(marshal(v)), Structured: v}, nil
 		}
 	})
+}
+
+// Only expose stable reasons, never native diagnostics, launch arguments or private paths.
+func agentToolError(name string, v any, err error) error {
+	reason := routeReason(routeError(err), "")
+	switch {
+	case errors.Is(err, errWorktreeUnknown):
+		return errors.New("worktree_unknown; Git worktree and branch creation outcome unknown; ask the user to inspect; do not resend")
+	case errors.Is(err, errWorktreeAddFailed):
+		return errors.New("worktree_create_failed; ask the user to inspect and remove manually if needed; do not resend")
+	case errors.Is(err, errAgentWorktreeKept):
+		reason = cmp.Or(reason, "subagent_create_failed") + "; " + errAgentWorktreeKept.Error()
+		if v == nil {
+			reason += "; check status and do not resend"
+		}
+	case errors.Is(err, catalog.ErrOwnership):
+		if name == "list_subagents" {
+			return errors.New("subagent_not_found; check the original operationId; a missing receipt does not prove non-delivery; do not resend")
+		}
+		return errors.New("subagent_not_found; check the direct subagent's logicalId")
+	case reason == "stale_operation":
+		reason += "; no matching dispatch for this request"
+	case reason == "writer_busy":
+		reason += "; wait for the current work to finish"
+	case reason == "subagent_archived":
+		reason += "; only the user can restore this subagent"
+	case reason == "invalid_arguments":
+		reason += "; check required fields and non-blank values"
+	case reason == "":
+		reason = "subagent request failed; check the target and delivery status; do not resend"
+	}
+	// The submit route already classifies lost receipts. Only parents can look them up.
+	hint := "check delivery status"
+	if receipt, parent := v.(*agentReceipt); parent {
+		v = receipt.OperationStatus
+		hint = "check list_subagents with operationId alone"
+	}
+	if op, ok := v.(proto.OperationStatus); ok {
+		return fmt.Errorf("%s: logicalId=%s operationId=%s %s; do not resend", reason, op.LogicalID, op.OperationID, hint)
+	}
+	return errors.New(reason)
 }

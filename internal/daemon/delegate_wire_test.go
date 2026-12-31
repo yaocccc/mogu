@@ -66,13 +66,23 @@ type toolReceipt struct {
 	Action string
 }
 
+type toolList struct {
+	Subagents []struct {
+		LogicalID, Title, Model, Cwd, Status string
+		Pending                              bool
+		LastDispatch                         struct {
+			proto.OperationStatus
+			Summary          string
+			SummaryTruncated bool
+		}
+	}
+	Receipt toolReceipt
+}
+
 func (e delegateControl) checkReceipt(t *testing.T, want proto.OperationStatus, action string) {
 	t.Helper()
 	res := e.tool(t, "list_subagents", map[string]string{"operationId": want.OperationID}, false)
-	var out struct {
-		Subagents []any
-		Receipt   toolReceipt
-	}
+	var out toolList
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &out))
 	want.RouteID, want.NativeReceipt, want.Thinking = "", "", ""
 	require.That(t, out.Subagents != nil && len(out.Subagents) == 0 && out.Receipt.Action == action && out.Receipt.OperationStatus == want, out, want)
@@ -80,13 +90,20 @@ func (e delegateControl) checkReceipt(t *testing.T, want proto.OperationStatus, 
 
 func TestDelegateReceiptLookup(t *testing.T) {
 	e := newDelegateControl(t, false)
-	// An explicit null must not turn a receipt lookup into a full list.
-	e.tool(t, "list_subagents", map[string]any{"operationId": nil}, true)
+	// Invalid selectors must not fall back to a full list.
 	for _, args := range []map[string]any{
+		{"operationId": nil}, {"logicalId": nil}, {"compact": nil}, {"includeArchived": nil},
+		{"operationId": 1}, {"logicalId": false}, {"compact": "true"}, {"operation": "missing"},
+	} {
+		e.tool(t, "list_subagents", args, true)
+	}
+	for _, args := range []map[string]any{
+		{"operationId": ""},
 		{"operationId": " "},
 		{"operationId": "initial", "includeArchived": false},
 		{"operationId": "initial", "logicalId": "child"},
 		{"operationId": "initial", "compact": false},
+		{"logicalId": ""},
 		{"logicalId": "  "},
 	} {
 		result := e.tool(t, "list_subagents", args, true)
@@ -97,6 +114,7 @@ func TestDelegateReceiptLookup(t *testing.T) {
 		result := e.tool(t, "list_subagents", map[string]string{"operationId": id}, true)
 		msg := stringify(result.Content)
 		require.That(t, strings.Contains(msg, "subagent_not_found") && (missing == "" || msg == missing), msg)
+		require.That(t, strings.Contains(msg, "operationId") && strings.Contains(msg, "do not resend"), msg)
 		missing = msg
 	}
 	require.That(t, commands(t, e.root, "prompt") == 1 && e.cxCount(t, "turn/start") == 0)
@@ -110,20 +128,12 @@ func TestDelegateListReroutedModel(t *testing.T) {
 		return s.Meta.Busy && s.Meta.Model.ID == "codex-fixture-mini"
 	})
 	before := e.cxCount(t, "thread/read")
-	var list struct {
-		Subagents []struct{ LogicalID, Model string }
-	}
+	var list toolList
 	res := e.tool(t, "list_subagents", map[string]string{}, false)
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
 	require.That(t, len(list.Subagents) == 1 && list.Subagents[0].LogicalID == op.LogicalID && list.Subagents[0].Model == live.Meta.Model.ID, list)
 	res = e.tool(t, "list_subagents", map[string]any{"logicalId": op.LogicalID, "compact": true}, false)
-	var compact struct {
-		Subagents []struct {
-			LogicalID, Title, Model string
-			Pending                 bool
-			LastDispatch            proto.OperationStatus
-		}
-	}
+	var compact toolList
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &compact))
 	require.That(t, len(compact.Subagents) == 1, compact)
 	row := compact.Subagents[0]
@@ -256,12 +266,7 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 	users := journeyUsers(e.w.snapshot(child.Session))
 	require.That(t, slices.Equal(users, []string{"check one", "check two"}), users)
 
-	var list struct {
-		Subagents []struct {
-			LogicalID, Title, Model, Cwd, Status string
-			LastDispatch                         struct{ OperationID, State, Summary string }
-		}
-	}
+	var list toolList
 	call("list_subagents", map[string]string{}, &list)
 	require.That(t, len(list.Subagents) == 1, list)
 	row := list.Subagents[0]

@@ -601,14 +601,7 @@ func TestDelegateLongResult(t *testing.T) {
 	want := reply[:(8192-len(marker))/3*3] + marker
 	require.That(t, ok && report == want, "report bytes", len(report), len(want))
 
-	var list struct {
-		Subagents []struct {
-			LastDispatch struct {
-				OperationID, Summary string
-				SummaryTruncated     bool
-			}
-		}
-	}
+	var list toolList
 	res := e.tool(t, "list_subagents", map[string]string{"logicalId": op.LogicalID}, false)
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
 	require.That(t, len(list.Subagents) == 1)
@@ -740,6 +733,11 @@ func (e delegateControl) failAcceptance(t *testing.T, name string, args map[stri
 	msg := res.Content[0].(*sdk.TextContent).Text
 	n, err := fmt.Sscanf(msg, "reconciliation_required: logicalId=%s operationId=%s", &child, &id)
 	require.That(t, err == nil && n == 2 && strings.Contains(msg, "do not resend") && !strings.Contains(msg, e.root), msg)
+	if name == "send_message" && args["to"] == "" {
+		require.That(t, !strings.Contains(msg, "list_subagents") && strings.Contains(msg, "check delivery status"), msg)
+	} else {
+		require.That(t, strings.Contains(msg, "list_subagents with operationId alone"), msg)
+	}
 	return child, id
 }
 

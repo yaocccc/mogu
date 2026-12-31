@@ -5,32 +5,22 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+type agentList struct {
+	LogicalID       *string
+	Compact         bool
+	IncludeArchived bool
+}
+
 type subagentList struct {
 	Subagents []subagentInfo `json:"subagents"`
 	Receipt   *agentReceipt  `json:"receipt,omitempty"`
-}
-
-// Receipt recovery must not open a writer, read history or clear a fence.
-func (s *Server) delegatedReceipt(ctx context.Context, parent, id string) (subagentList, error) {
-	op, err := s.index.DelegatedOperation(ctx, parent, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return subagentList{}, catalog.ErrOwnership
-	}
-	if err != nil {
-		return subagentList{}, err
-	}
-	r := receiptOf(op)
-	r.RouteID, r.NativeReceipt, r.Thinking = "", "", ""
-	return subagentList{Subagents: []subagentInfo{}, Receipt: &r}, nil
 }
 
 type subagentInfo struct {
@@ -65,24 +55,13 @@ func delegateSummary(text string) (string, bool) {
 }
 
 func (s *Server) listSubagents(ctx context.Context, parent string, in agentList) (subagentList, error) {
-	if in.OperationID != nil {
-		if in.IncludeArchived != nil || in.LogicalID != nil || in.Compact != nil || strings.TrimSpace(*in.OperationID) == "" {
-			return subagentList{}, errInvalidAgentArguments
-		}
-		return s.delegatedReceipt(ctx, parent, *in.OperationID)
-	}
-	if in.LogicalID != nil && strings.TrimSpace(*in.LogicalID) == "" {
-		return subagentList{}, errInvalidAgentArguments
-	}
-	includeArchived := in.IncludeArchived != nil && *in.IncludeArchived
-	compact := in.Compact != nil && *in.Compact
 	children, err := s.index.Subagents(ctx, parent, in.LogicalID)
 	if err != nil {
 		return subagentList{}, err
 	}
 	out := subagentList{Subagents: make([]subagentInfo, 0, len(children))}
 	var identities []backendIdentity
-	if !compact {
+	if !in.Compact {
 		identities = s.backendIdentities()
 	}
 	type catalogKey struct{ instance, cwd string }
@@ -101,7 +80,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string, in agentList)
 		if err != nil {
 			return subagentList{}, err
 		}
-		if child.Hidden && !includeArchived && !pending && live.Status != proto.StatusWorking && live.Status != proto.StatusWaiting && live.Phase != proto.PhaseStarting {
+		if child.Hidden && !in.IncludeArchived && !pending && live.Status != proto.StatusWorking && live.Status != proto.StatusWaiting && live.Phase != proto.PhaseStarting {
 			continue
 		}
 		op, err := s.index.LastDelegation(ctx, child.ID)
@@ -119,7 +98,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string, in agentList)
 		}
 		// Compact rows use only the index and published status. Even finding
 		// a cold model can otherwise require a full native history scan.
-		if compact {
+		if in.Compact {
 			continue
 		}
 		if h != nil {

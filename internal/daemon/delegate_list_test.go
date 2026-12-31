@@ -121,15 +121,15 @@ func TestDelegateListCold(t *testing.T) {
 	require.That(t, err == nil && page.Total == 1 && d.reads == 0, page, err, d.reads)
 	item := page.Sessions[0]
 	require.That(t, item.LogicalID == child.ID && item.IndexName == "review" && item.Title == "review" && item.LastDispatch == "completed", item)
-	compact, err := s.listSubagents(ctx, parent.ID, agentList{LogicalID: &child.ID, Compact: new(true)})
+	compact, err := s.listSubagents(ctx, parent.ID, agentList{LogicalID: &child.ID, Compact: true})
 	require.That(t, err == nil && len(compact.Subagents) == 0 && d.reads == 0, compact, err, d.reads)
-	compact, err = s.listSubagents(ctx, parent.ID, agentList{LogicalID: &child.ID, Compact: new(true), IncludeArchived: new(true)})
+	compact, err = s.listSubagents(ctx, parent.ID, agentList{LogicalID: &child.ID, Compact: true, IncludeArchived: true})
 	require.That(t, err == nil && len(compact.Subagents) == 1 && d.reads == 0, compact, err, d.reads)
 	archived := compact.Subagents[0]
 	require.That(t, archived.Archived && archived.Title == "review" && archived.Model == "" && archived.LastDispatch != nil &&
 		archived.LastDispatch.OperationID == "dispatch" && archived.LastDispatch.Summary == "", archived)
 	for _, want := range []string{"result", ""} {
-		list, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: new(true)})
+		list, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: true})
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 		row := list.Subagents[0]
 		require.That(t, row.Archived, row)
@@ -140,7 +140,7 @@ func TestDelegateListCold(t *testing.T) {
 		d.items[0].Role = "user"
 	}
 	d.model = ""
-	cold, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: new(true)})
+	cold, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: true})
 	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
 	h.logicalID, h.delegatedBy = child.ID, parent.ID
@@ -196,7 +196,7 @@ func TestDelegateListCold(t *testing.T) {
 	require.NoError(t, idx.Hide(ctx, child.ID, true))
 	_, err = idx.AdvanceOperation(ctx, "refused", "registered", "failed", "", "busy")
 	require.NoError(t, err)
-	list, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: new(true)})
+	list, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: true})
 	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 	require.That(t, !strings.Contains(string(marshal(list)), `"pending":true`), list)
 	last := list.Subagents[0].LastDispatch
@@ -266,7 +266,7 @@ func TestDelegateListColdCatalog(t *testing.T) {
 			target = child.ID
 		}
 	}
-	compact, err := s.listSubagents(ctx, parent.ID, agentList{Compact: new(true)})
+	compact, err := s.listSubagents(ctx, parent.ID, agentList{Compact: true})
 	require.That(t, err == nil && len(compact.Subagents) == len(want), compact, err)
 	require.That(t, main.reads == 0 && other.reads == 0 && len(main.calls) == 0 && len(other.calls) == 0, main, other)
 	for call := 1; call <= 2; call++ {

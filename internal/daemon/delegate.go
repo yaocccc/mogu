@@ -106,7 +106,7 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 			}
 			// A rejected first prompt can leave an empty draft that disappears
 			// on shutdown. Request-backed writers can reject after we reply.
-			op, ok := result.(agentReceipt)
+			op, ok := result.(*agentReceipt)
 			if !ok {
 				return
 			}
@@ -120,7 +120,6 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 				return
 			}
 			op.WorktreeNotice = notice
-			result = op
 		}()
 	}
 	if v.ProjectCwd != "" && v.ProjectCwd != v.Cwd {
@@ -227,22 +226,6 @@ func (s *Server) messageChild(ctx context.Context, parent string, in agentMessag
 	return s.localPeer(ctx, parent).sendAgentMessage(child.ID, in.Message, started, 0)
 }
 
-// Only the parent's MCP receipt exposes the selected intent. A steer has its
-// own delivery ID, never a new dispatch credential.
-type agentReceipt struct {
-	proto.OperationStatus
-	Action         string `json:"action"`
-	WorktreeNotice string `json:"worktreeNotice,omitempty"`
-}
-
-func receiptOf(op catalog.Operation) agentReceipt {
-	action := "dispatch"
-	if op.Intent == "steer" {
-		action = "steer"
-	}
-	return agentReceipt{OperationStatus: statusOf(op), Action: action}
-}
-
 // Native acceptance is independent of the ledger reply: the parent turn
 // may already have failed by the time its ACK reaches the actor.
 type acceptedReport struct{ proto.OperationStatus }
@@ -289,6 +272,9 @@ func (p *peer) submitAgent(h *handle, text, route, thinking string, delegatedAt,
 	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionSubmit}, submit: v, delegatedAt: delegatedAt, wakeAfter: wakeAfter}
 	for {
 		result, err := p.callAgent(h, f)
+		if op, ok := result.(catalog.Operation); ok {
+			return receiptOf(op), err
+		}
 		ready, wait := result.(chan struct{})
 		if !wait {
 			return result, err
