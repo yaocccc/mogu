@@ -585,6 +585,37 @@ func TestDelegateBeforeParentACK(t *testing.T) {
 	}
 }
 
+func TestDelegateLongResult(t *testing.T) {
+	e := newDelegateControl(t, false)
+	op := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
+	reply := strings.Repeat("检查", 1500)
+	e.control(t, e.piControlRef(t),
+		fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":%q}]}}`, reply),
+		`{"type":"agent_settled"}`)
+	e.await(t, op.OperationID, "completed")
+	waitFor(t, 5*time.Second, "long completion report", func() bool { return commands(t, e.root, "prompt") >= 3 })
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 3 && strings.Contains(inputs[2], op.OperationID), len(inputs))
+	_, report, ok := strings.Cut(inputs[2], "\n")
+	const marker = "… [truncated]"
+	want := reply[:(8192-len(marker))/3*3] + marker
+	require.That(t, ok && report == want, "report bytes", len(report), len(want))
+
+	var list struct {
+		Subagents []struct {
+			LastDispatch struct {
+				OperationID, Summary string
+				SummaryTruncated     bool
+			}
+		}
+	}
+	res := e.tool(t, "list_subagents", map[string]string{"logicalId": op.LogicalID}, false)
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
+	require.That(t, len(list.Subagents) == 1)
+	last := list.Subagents[0].LastDispatch
+	require.That(t, last.OperationID == op.OperationID && last.SummaryTruncated && last.Summary == reply[:(2048-len("…"))/3*3]+"…", "summary bytes", len(last.Summary))
+}
+
 func TestDelegateAlreadyReported(t *testing.T) {
 	t.Run("normal", func(t *testing.T) { testDelegateAlreadyReported(t, false) })
 	t.Run("receipt-retry", func(t *testing.T) { testDelegateAlreadyReported(t, true) })
@@ -622,7 +653,10 @@ func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 		report := e.await(t, id, "completed")
 		require.That(t, report.LogicalID == parent && parent == e.op("initial").LogicalID, report)
 	} else {
-		report := child.dispatch(t, "send_message", args)
+		res := child.tool(t, "send_message", args, false)
+		var report proto.OperationStatus
+		require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &report))
+		require.That(t, !strings.Contains(stringify(res.StructuredContent), `"action"`), res.StructuredContent)
 		e.await(t, report.OperationID, "completed")
 		_, inputs := e.piCalls(t)
 		e.w.fails(proto.CodeConflict, proto.MethodSessionSubmit, proto.SubmitParams{

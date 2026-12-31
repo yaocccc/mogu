@@ -35,7 +35,7 @@ func TestDelegateToolGuidance(t *testing.T) {
 	tools := delegateTools(t, e.client)
 	for _, name := range []string{"send_message", "list_subagents", "interrupt_subagent", "archive_subagent"} {
 		var schema struct {
-			Properties map[string]struct{ Description string }
+			Properties map[string]struct{ Type, Description string }
 		}
 		require.NoError(t, json.Unmarshal([]byte(stringify(tools[name].InputSchema)), &schema))
 		for key, field := range schema.Properties {
@@ -80,6 +80,8 @@ func (e delegateControl) checkReceipt(t *testing.T, want proto.OperationStatus, 
 
 func TestDelegateReceiptLookup(t *testing.T) {
 	e := newDelegateControl(t, false)
+	// An explicit null must not turn a receipt lookup into a full list.
+	e.tool(t, "list_subagents", map[string]any{"operationId": nil}, true)
 	for _, args := range []map[string]any{
 		{"operationId": " "},
 		{"operationId": "initial", "includeArchived": false},

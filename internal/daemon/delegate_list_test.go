@@ -301,9 +301,16 @@ func TestDelegateListColdPi(t *testing.T) {
 }
 
 func TestDelegateSummary(t *testing.T) {
-	require.That(t, delegateSummary("unsafe\x1b[31m") == "", "control text disclosed")
-	exact := strings.Repeat("a", 2048)
-	require.That(t, delegateSummary(exact) == exact, "clipped a complete summary")
-	got := delegateSummary(strings.Repeat("界", 900))
-	require.That(t, utf8.ValidString(got) && len(got) <= 2048 && strings.HasPrefix(got, "界"), len(got))
+	require.That(t, delegateText("unsafe\x1b[31m") == "", "control text disclosed")
+	exact := strings.Repeat("a", 2048-len("…")) + "…"
+	got, cut := delegateSummary(exact)
+	require.That(t, got == exact && !cut, "clipped a complete summary")
+	long := strings.Repeat("界", 900)
+	got, cut = delegateSummary(long)
+	require.That(t, cut && utf8.ValidString(got) && len(got) <= 2048 && strings.HasSuffix(got, "…"), len(got))
+	require.That(t, delegateReport(long) == long, "report clipped to summary")
+	exact = strings.Repeat("a", 8192)
+	require.That(t, delegateReport(exact) == exact, "clipped a complete report")
+	report := delegateReport(exact + "b")
+	require.That(t, len(report) == 8192 && strings.HasSuffix(report, "… [truncated]"), len(report))
 }

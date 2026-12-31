@@ -29,10 +29,10 @@ type agentMessage struct {
 }
 
 type agentList struct {
-	LogicalID       *string `json:"logicalId,omitempty" jsonschema:"Filter by one direct subagent's logicalId."`
-	Compact         *bool   `json:"compact,omitempty" jsonschema:"Status and lastDispatch without result summaries or model lookup. Reads no history."`
-	OperationID     *string `json:"operationId,omitempty" jsonschema:"Check one uncertain dispatch or steer by its original operationId. Use alone. Missing is not proof of non-delivery; never resend."`
-	IncludeArchived *bool   `json:"includeArchived,omitempty" jsonschema:"Include archived subagents for reference only."`
+	LogicalID       *string `json:"logicalId,omitempty"`
+	Compact         *bool   `json:"compact,omitempty"`
+	OperationID     *string `json:"operationId,omitempty"`
+	IncludeArchived *bool   `json:"includeArchived,omitempty"`
 }
 
 type agentDispatch struct {
@@ -106,8 +106,16 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 			return s.createSubagent(ctx, id, delegates, in)
 		}))
 	}
+	// Pointers distinguish absent options from explicit false for receipt
+	// lookup. The inferred pointer schema also accepts null as absent.
+	listSchema := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]map[string]string{
+		"logicalId":       {"type": "string", "description": "Filter by one direct subagent's logicalId."},
+		"compact":         {"type": "boolean", "description": "Status and lastDispatch without result summaries or model lookup. Reads no history."},
+		"operationId":     {"type": "string", "description": "Check one uncertain dispatch or steer by its original operationId. Use alone. Missing is not proof of non-delivery; never resend."},
+		"includeArchived": {"type": "boolean", "description": "Include archived subagents for reference only."},
+	}}
 	return append(tools,
-		agentTool("list_subagents", "Find a direct subagent to reuse, or check an uncertain delivery once by operationId. Pending work (pending: true) can outlast a completed lastDispatch. Do not poll or resend.", nil, func(ctx context.Context, in agentList) (any, error) {
+		agentTool("list_subagents", "Find a direct subagent to reuse, or check an uncertain delivery once by operationId. Pending work (pending: true) can outlast a completed lastDispatch. Do not poll or resend.", listSchema, func(ctx context.Context, in agentList) (any, error) {
 			return s.listSubagents(ctx, id, in)
 		}),
 		agentTool("send_message", reuseSubagentDescription, nil, func(ctx context.Context, in agentMessage) (any, error) {
@@ -150,9 +158,12 @@ func agentTool[T any](name, description string, schema any, run func(context.Con
 					// A failure after registration is not a pre-dispatch refusal.
 					reason = "reconciliation_required"
 				case errors.Is(err, catalog.ErrOwnership):
-					reason = "subagent_not_found; check the target ID; a missing receipt does not prove non-delivery; do not resend"
+					reason = "subagent_not_found; check the direct subagent's logicalId"
+					if name == "list_subagents" {
+						reason = "subagent_not_found; check the original operationId; a missing receipt does not prove non-delivery; do not resend"
+					}
 				case reason == "stale_operation":
-					reason += "; this operation no longer identifies the target dispatch"
+					reason += "; no matching dispatch for this request"
 				case reason == "writer_busy":
 					reason += "; wait for the current work to finish"
 				case reason == "subagent_archived":

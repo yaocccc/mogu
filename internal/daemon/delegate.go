@@ -452,20 +452,34 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 	return p.awaitLocal()
 }
 
+func delegateText(text string) string {
+	return strings.TrimSpace(noticeText("assistant", text))
+}
+
+func delegateReport(text string) string {
+	const limit = 8192
+	const marker = " [truncated]"
+	if len(text) <= limit {
+		return text
+	}
+	return previewPrefix(text, limit-len("…")-len(marker)) + marker
+}
+
 // Only the live primary dispatch reaches this settlement boundary. A steer
 // shares that execution. Neither the steer nor a history read reports again.
-func (h *handle) reportDelegation(n *turnNotice, state, summary string) {
+func (h *handle) reportDelegation(n *turnNotice, state, report string) {
 	s, child, parent := h.s, h.logicalID, h.delegatedBy
 	if state == "completed" {
-		summary = delegateSummary(n.output)
-		if summary != "" {
+		text := delegateText(n.output)
+		if summary, _ := delegateSummary(text); summary != "" {
 			_ = s.index.SetResultDigest(s.ctx, n.op, s.index.Digest([]byte(summary)))
 		}
 		if n.lastReport != nil && *n.lastReport == n.outputDigest {
 			return
 		}
+		report = delegateReport(text)
 	}
-	message := fmt.Sprintf("[Subagent %s · operation %s · %s]\n%s", child, n.op, state, summary)
+	message := fmt.Sprintf("[Subagent %s · operation %s · %s]\n%s", child, n.op, state, report)
 	since := n.delegatedAt
 	s.wg.Go(func() {
 		// The actor captured its immutable owner, not a caller-supplied target.
