@@ -26,6 +26,22 @@ func nextCodexPost(t *testing.T, h *handle) func() {
 	}
 }
 
+func TestIdleTailWaitsForColdCommandsOpen(t *testing.T) {
+	h := &handle{logicalID: "saved"}
+	h.routes.control.phase = controlOpening
+	_, ok := h.routes.reserveResume("worker")
+	require.That(t, ok && !h.tailIdle(), "idle proof could race writer startup")
+
+	// A failed open releases both reservations without installing a writer.
+	h.routes.attachWriter(nil)
+	h.routes.control = routeControl{}
+	require.That(t, h.tailIdle(), "idle proof still blocked after failed open")
+
+	// Writer release can finish before a pending stop callback.
+	h.routes.stopping = true
+	require.That(t, h.tailIdle(), "a late stop callback blocked reconciliation after release")
+}
+
 func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	ctx := t.Context()
 	idx, err := catalog.Open("", backend.IndexFormat())

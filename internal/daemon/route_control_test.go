@@ -533,6 +533,28 @@ func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
 	}
 }
 
+func TestColdCommandsFailureResumesIdleProbe(t *testing.T) {
+	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
+	f := newCatalogActor(t, d)
+	h := f.h
+	configureControlCapabilities(t, h, driver.Capabilities{Commands: true})
+	require.NoError(t, h.routes.writer.Close())
+	h.routes.detachWriter()
+	h.phase = proto.PhaseCold
+
+	// Make the native open fail, without leaving a writer to clean up.
+	proof, err := d.AcquireIdle(t.Context(), h.nativeRef.Key)
+	require.NoError(t, err)
+	defer proof.Close()
+	require.NoError(t, h.routeCommands(f.p, 1))
+	h.reconcileIdleTail()
+	require.That(t, !h.reconciling, "probe launched during a cold open")
+	for h.routes.control.phase != controlIdle {
+		nextCodexPost(t, h)()
+	}
+	require.That(t, h.routes.writer == nil && h.reconciling, "probe not resumed after failed commands open")
+}
+
 func TestResumedLiveWriterWithInitialStateCompactingBlocksCompact(t *testing.T) {
 	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
 	f := newCatalogActor(t, d)

@@ -83,6 +83,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 			err = logicalUnavailable("binding_changed")
 		}
 		if err != nil {
+			h.reconcileIdleTail() // A cold open may have suppressed the idle probe.
 			h.publish()
 			p.reply(request, nil, routeError(err))
 			return
