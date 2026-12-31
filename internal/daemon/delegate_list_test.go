@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,22 @@ func TestDelegateMembershipReservation(t *testing.T) {
 	again := s.reserveDelegation("parent", false)
 	require.That(t, again != nil, "delete did not release parent")
 	again()
+}
+
+func TestDelegateLookupCanceled(t *testing.T) {
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	s := &Server{index: idx}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = s.createSubagent(ctx, "parent", delegateProfiles{"worker": {}}, createAgent{Profile: "worker", Title: "Task", Prompt: "check"})
+	require.That(t, errors.Is(err, context.Canceled), "create", err)
+	_, err = s.messageChild(ctx, "parent", agentMessage{To: "child", Message: "check"})
+	require.That(t, errors.Is(err, context.Canceled), "send", err)
+	_, err = s.archiveSubagent(ctx, "parent", agentDispatch{LogicalID: "child", OperationID: "op"})
+	require.That(t, errors.Is(err, context.Canceled), "archive", err)
 }
 
 func TestDelegateListCold(t *testing.T) {

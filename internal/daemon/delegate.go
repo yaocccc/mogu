@@ -76,6 +76,9 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 	}
 	defer release()
 	owner, err := s.index.GetSession(ctx, parent)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if err != nil || owner.DelegatedBy != "" || owner.Native.Availability == "deleted" {
 		return nil, catalog.ErrOwnership
 	}
@@ -211,12 +214,12 @@ func (p *peer) sendAgentMessage(id, text string, delegatedAt, wakeAfter int64) (
 
 func (s *Server) messageChild(ctx context.Context, parent string, in agentMessage) (any, error) {
 	started := time.Now().UnixNano()
-	if strings.TrimSpace(in.To) == "" || strings.TrimSpace(in.Message) == "" {
+	if strings.TrimSpace(in.Message) == "" {
 		return nil, errInvalidAgentArguments
 	}
-	child, err := s.index.Get(ctx, in.To)
-	if err != nil || child.DelegatedBy != parent {
-		return nil, catalog.ErrOwnership
+	child, err := s.directChild(ctx, parent, in.To)
+	if err != nil {
+		return nil, err
 	}
 	if child.Hidden {
 		return nil, logicalUnavailable("subagent_archived")
@@ -321,11 +324,14 @@ func (h *handle) wakeBlocked() bool {
 		r.inFlight() && (active == "" || active == r.wakeOperation || r.verifyIdle)
 }
 
-func (s *Server) dispatchChild(ctx context.Context, parent string, in agentDispatch) (catalog.Logical, error) {
-	if strings.TrimSpace(in.LogicalID) == "" || strings.TrimSpace(in.OperationID) == "" {
+func (s *Server) directChild(ctx context.Context, parent, id string) (catalog.Logical, error) {
+	if strings.TrimSpace(id) == "" {
 		return catalog.Logical{}, errInvalidAgentArguments
 	}
-	child, err := s.index.Get(ctx, in.LogicalID)
+	child, err := s.index.Get(ctx, id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return catalog.Logical{}, err
+	}
 	if err != nil || child.DelegatedBy != parent || parent == "" {
 		return catalog.Logical{}, catalog.ErrOwnership
 	}
@@ -335,7 +341,10 @@ func (s *Server) dispatchChild(ctx context.Context, parent string, in agentDispa
 // Serialize with cold opens and visibility edits. A warm child can also
 // receive input directly, so check activity and commit inside its actor.
 func (s *Server) archiveSubagent(ctx context.Context, parent string, in agentDispatch) (any, error) {
-	child, err := s.dispatchChild(ctx, parent, in)
+	if strings.TrimSpace(in.OperationID) == "" {
+		return nil, errInvalidAgentArguments
+	}
+	child, err := s.directChild(ctx, parent, in.LogicalID)
 	if err != nil {
 		return nil, err
 	}
@@ -379,11 +388,17 @@ func (s *Server) archiveSubagent(ctx context.Context, parent string, in agentDis
 }
 
 func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentDispatch) (any, error) {
-	child, err := s.dispatchChild(ctx, parent, in)
+	if strings.TrimSpace(in.OperationID) == "" {
+		return nil, errInvalidAgentArguments
+	}
+	child, err := s.directChild(ctx, parent, in.LogicalID)
 	if err != nil {
 		return nil, err
 	}
 	op, err := s.index.LastDelegation(ctx, child.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if err != nil || op.ID != in.OperationID || terminalOperation(op.State) {
 		return nil, errStaleOperation
 	}

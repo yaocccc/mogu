@@ -32,29 +32,27 @@ type routeExecution struct {
 
 // runningInputOp returns the root operation of a native execution that can
 // receive another prompt, including an unkeyed native turn.
-func (r *routeState) runningInputOp() (catalog.Operation, bool) {
+func (r *routeState) runningInputOp() catalog.Operation {
 	if r.writer == nil || r.settle != nil || r.stopping {
-		return catalog.Operation{}, false
+		return catalog.Operation{}
 	}
 	if len(r.requests) != 0 {
-		op := r.requests[0].op
-		return op, op.ID != ""
+		return r.requests[0].op
 	}
 	if len(r.turns) == 1 {
 		for _, ops := range r.turns {
-			if len(ops) != 0 && ops[0].ID != "" {
-				return ops[0], true
+			if len(ops) != 0 {
+				return ops[0]
 			}
 		}
 	}
-	return catalog.Operation{}, false
+	return catalog.Operation{}
 }
 
 // runningInput identifies a native execution that can receive another
 // prompt. Use its root operation ID even for an unkeyed native turn.
 func (r *routeState) runningInput() string {
-	op, _ := r.runningInputOp()
-	return op.ID
+	return r.runningInputOp().ID
 }
 
 func (r *routeState) hasRequest(op string) bool {

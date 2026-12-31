@@ -181,13 +181,11 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	}
 	// Select the native operation only after the idempotency lookup. An
 	// already delivered operation may be replayed when the writer is idle.
-	if root, ok := h.routes.runningInputOp(); ok {
-		// A parent may steer only its own active primary dispatch. Direct user
-		// turns, unconfirmed roots, and request-backed runs must fail busy
-		// rather than steer or fall back to a new dispatch.
-		if j.op.Delegated && (len(h.routes.requests) != 0 || h.delegatedBy == "" || p.delegateParent != h.delegatedBy ||
-			!root.Delegated || root.Intent != "next" || root.LogicalID != h.logicalID) {
-			return logicalUnavailable("writer_busy")
+	if root := h.routes.runningInputOp(); root.ID != "" {
+		// Parents can steer only their own primary dispatch, never an independent request.
+		if j.op.Delegated && (h.delegatedBy == "" || p.delegateParent != h.delegatedBy ||
+			len(h.routes.requests) != 0 || !root.Delegated || root.Intent != "next") {
+			return driver.ErrBusy
 		}
 		// Steering skips idle preflight. Never inject again after a lost receipt.
 		if h.routes.verifyIdle || !inst.Capabilities.Steer || len(h.routes.requests) > 1 {
