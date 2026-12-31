@@ -346,7 +346,8 @@ func TestAgyWireOverlapTool(t *testing.T) {
 	check("cold", cc.snapshot(reopened.Session.Session), 4)
 }
 
-func TestAgyDelegateInterruptDuringUserRequest(t *testing.T) {
+func newAgyDelegate(t *testing.T, cwd string) delegateControl {
+	t.Helper()
 	e := edgeBackendFixture(t, func(cfg *daemon.Config) {
 		cfg.BackendConfigs = append(cfg.BackendConfigs, daemon.BackendConfig{
 			ID: "agy", Driver: "agy", Enabled: true, Bin: fakeAgyScript(t), Root: filepath.Join(t.TempDir(), ".gemini", "antigravity-cli"),
@@ -355,10 +356,18 @@ func TestAgyDelegateInterruptDuringUserRequest(t *testing.T) {
 			"stream": {Backend: "agy", Model: "gemini-4-neon", Description: "Stream a reply"},
 		}
 	})
-	parent := e.newEdgeSession(e.pi, "parent")
+	if cwd == "" {
+		cwd = e.root
+	}
+	parent := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: e.pi}).Session
 	e.submit(parent.Session, e.pi, "initial", "/fixture-hold", "accepted")
 	pid, _ := e.piCalls(t)
-	control := delegateControl{e, parent.Session, piMCP(t, e.fixture, pid).connect(t)}
+	return delegateControl{e, parent.Session, piMCP(t, e.fixture, pid).connect(t)}
+}
+
+func TestAgyDelegateInterruptDuringUserRequest(t *testing.T) {
+	control := newAgyDelegate(t, "")
+	e := control.edgeFixture
 	op := control.dispatch(t, "create_subagent", map[string]string{
 		"profile": "stream", "title": "Worker", "prompt": "hold:" + filepath.Join(e.root, "worker"),
 	})
@@ -375,6 +384,21 @@ func TestAgyDelegateInterruptDuringUserRequest(t *testing.T) {
 	control.tool(t, "interrupt_subagent", target, false)
 	stopped := e.await(t, op.OperationID, "failed")
 	require.That(t, stopped.Reason == "interrupted", stopped)
+
+	// The user's concurrent request was stored as a steer, but ran independently.
+	// Even after both settle the earlier dispatch cannot authorize archiving it.
+	check := func() {
+		t.Helper()
+		res := control.tool(t, "archive_subagent", target, true)
+		require.That(t, strings.Contains(stringify(res.Content), "stale_operation"), res.Content)
+	}
+	check()
+	require.That(t, !e.w.snapshot(child.Session.Session).Meta.Hidden)
+	parent := e.awaitPublished(t, control.parent).LogicalID
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: control.parent}, nil)
+	e.await(t, "initial", "failed")
+	control.restartParent(t, parent)
+	check()
 }
 
 func TestAgyWireOverlapAbortCrashAndColdReopen(t *testing.T) {

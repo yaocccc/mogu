@@ -55,7 +55,7 @@ describe('session Summary', () => {
     await flush()
     expect(pending(Methods.SessionsList)).toBeUndefined()
     await toggle()
-    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', indexed: true, limit: 200 })
+    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', omitArchived: true, indexed: true, limit: 200 })
     const child = { logicalId: 'child', delegatedBy: 'parent', indexName: 'Review changes', nativeName: '', title: 'Review changes', cwd: '/p', lastDispatch: 'completed' }
     await reply(Methods.SessionsList, { sessions: [child] })
     expect(count()).toBe(0)
@@ -77,12 +77,40 @@ describe('session Summary', () => {
     expect(panel()).toBeNull()
     expect(pending(Methods.SessionsList)).toBeUndefined()
     await w.get('[data-testid="back-to-parent"]').trigger('click')
-    expect(pending(Methods.SessionsList)?.params).toMatchObject({ delegatedBy: 'parent' })
+    expect(pending(Methods.SessionsList)?.params).toMatchObject({ delegatedBy: 'parent', omitArchived: true })
     await reply(Methods.SessionsList, { sessions: [child] })
     expect(panel()?.textContent).toContain(child.title)
     expect(sessions.activeTab.value).toBe(tab)
     expect(tab.draft).toBe('keep my draft')
     expect(sessions.sessionViewport(tab).scrollTop).toBe(125)
+  })
+
+  it('restarts automatic subtask paging only once per refresh when membership keeps changing', async () => {
+    const { socket, toggle, pending, reply, fail } = await setup(null)
+    socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', { logicalId: 'parent' }) })
+    await flush()
+    await toggle()
+    const list = Methods.SessionsList
+    const child = { logicalId: 'child', delegatedBy: 'parent', title: 'Review changes', cwd: '/p' }
+    for (const next of ['first', 'second']) {
+      expect(pending(list)?.params).toEqual({ delegatedBy: 'parent', omitArchived: true, indexed: true, limit: 200 })
+      await reply(list, { sessions: [child], next })
+      expect(pending(list)?.params).toMatchObject({ cursor: next })
+      await fail(list, 'unavailable', 'list_changed')
+    }
+    expect(pending(list)).toBeUndefined()
+    expect(panel()?.textContent).toContain(child.title)
+    expect(panel()?.textContent).toContain('Could not load subtasks')
+    panel()!.querySelector<HTMLButtonElement>('[role="alert"] button')!.click()
+    await flush()
+    expect(pending(list)?.params).not.toHaveProperty('cursor')
+    await reply(list, { sessions: [child], next: 'third' })
+    expect(pending(list)?.params).toMatchObject({ cursor: 'third' })
+    await fail(list, 'unavailable', 'list_changed')
+    expect(pending(list)?.params).not.toHaveProperty('cursor')
+    await reply(list, { sessions: [child] })
+    expect(panel()?.textContent).not.toContain('Could not load subtasks')
+    expect(pending(list)).toBeUndefined()
   })
 
   it('combines plugins with direct paginated children, using live status but not idle as success', async () => {
@@ -98,7 +126,7 @@ describe('session Summary', () => {
     await toggle()
     await reply(method, result('Plugin summary'))
     await reply(Methods.SessionsList, { sessions: [running, waiting], next: 'next' })
-    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', indexed: true, limit: 200, cursor: 'next' })
+    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', omitArchived: true, indexed: true, limit: 200, cursor: 'next' })
     await reply(Methods.SessionsList, { sessions: [
       idle, child('d', 'Lint', 'interrupted'), child('e', 'Check', 'failed'), { ...child('f', 'Other'), delegatedBy: 'not-parent' },
     ] })
@@ -153,11 +181,59 @@ describe('session Summary', () => {
     await reply(Methods.SessionsLive, { sessions: [] })
     await reply(Methods.SessionOpen, { session: { ...parent, session: 'h3' } })
     await reply(Methods.SessionSubscribe, snapshot('h3', 2, [], parent))
-    expect(pending(Methods.SessionsList)?.params).toMatchObject({ delegatedBy: parent.logicalId })
+    expect(pending(Methods.SessionsList)?.params).toMatchObject({ delegatedBy: parent.logicalId, omitArchived: true })
     await reply(Methods.SessionsList, { sessions: [{ ...child, lastDispatch: 'interrupted' }] })
     expect(w.get(button).attributes('aria-expanded')).toBe('true')
     expect(panel()?.textContent).toContain('Interrupted')
     expect(panel()?.textContent).not.toContain('Completed')
+  })
+
+  it('omits archived idle live subtasks while keeping active, waiting, pending and unarchived ones', async () => {
+    const { socket, toggle, pending, reply } = await setup(null)
+    const { childWork } = await import('@/stores/active')
+    const { daemon } = await import('@/stores/daemon')
+    const child = (logicalId: string, title: string, extra: Record<string, unknown> = {}) =>
+      ({ logicalId, delegatedBy: 'parent', indexName: title, nativeName: '', title, cwd: '/p', ...extra })
+    socket.event(Events.SessionPatch, { session: 'h1', revision: 2, meta: meta('h1', { logicalId: 'parent', title: 'Main' }) })
+    await flush()
+    await toggle()
+    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', omitArchived: true, indexed: true, limit: 200 })
+    await reply(Methods.SessionsList, { sessions: [
+      child('done', 'Visible done', { lastDispatch: 'completed' }),
+      child('pending', 'Pending archived'),
+    ] })
+    const rows = () => Array.from(panel()!.querySelectorAll('[data-testid="subtask"]'), el => el.textContent)
+    socket.event(Events.SessionsLive, { sessions: [
+      child('pending', 'Pending archived', { session: 'hp', hidden: true, phase: 'live', status: 'idle' }),
+      child('arch-idle', 'Idle archived', { session: 'hi', hidden: true, phase: 'live', status: 'idle' }),
+      child('arch-err', 'Failed archived', { session: 'he', hidden: true, phase: 'failed', status: 'error' }),
+      child('arch-start', 'Starting archived', { session: 'hs', hidden: true, phase: 'starting', status: 'idle' }),
+      child('arch-work', 'Working archived', { session: 'hw', hidden: true, phase: 'live', status: 'working' }),
+      child('arch-wait', 'Waiting archived', { session: 'hq', hidden: true, phase: 'live', status: 'waiting' }),
+      child('live-idle', 'Unarchived idle', { session: 'hu', hidden: false, phase: 'live', status: 'idle' }),
+    ] })
+    await flush()
+    expect(rows()).toEqual([
+      'Visible doneCompleted',
+      'Pending archivedPending',
+      'Starting archivedRunning',
+      'Working archivedRunning',
+      'Waiting archivedWaiting',
+      'Unarchived idlePending',
+    ])
+    expect(childWork(daemon.live).get('parent')?.logicalId).toBe('arch-wait')
+    socket.event(Events.SessionsLive, { sessions: [
+      child('arch-idle', 'Idle archived', { session: 'hi', hidden: true, phase: 'live', status: 'idle' }),
+      child('arch-start', 'Starting archived', { session: 'hs', hidden: true, phase: 'live', status: 'idle' }),
+      child('arch-work', 'Working archived', { session: 'hw', hidden: true, phase: 'live', status: 'idle' }),
+      child('arch-wait', 'Waiting archived', { session: 'hq', hidden: true, phase: 'live', status: 'idle' }),
+    ] })
+    socket.event(Events.SessionsChanged, {})
+    await flush()
+    expect(pending(Methods.SessionsList)?.params).toEqual({ delegatedBy: 'parent', omitArchived: true, indexed: true, limit: 200 })
+    await reply(Methods.SessionsList, { sessions: [] })
+    expect(panel()?.textContent).toContain('No summary for this session')
+    expect(panel()!.querySelector('section')).toBeNull()
   })
 
   it('keeps the button on drafts and empty sessions and ignores invalid registrations', async () => {

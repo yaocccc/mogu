@@ -68,7 +68,6 @@ func TestDelegateListCold(t *testing.T) {
 	require.NoError(t, err)
 	_, err = idx.CommitCreate(ctx, "child", "main", driver.Metadata{Key: driver.NativeKey{Kind: "fake", Namespace: "test", ID: "c"}, CWD: "/project"})
 	require.NoError(t, err)
-	require.NoError(t, idx.Hide(ctx, child.ID, true))
 	for _, id := range []string{"dispatch", "user", "rejected"} {
 		_, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: id, LogicalID: child.ID, Delegated: id == "dispatch", Intent: "next", Route: id}, []byte(id))
 		require.NoError(t, err)
@@ -91,16 +90,25 @@ func TestDelegateListCold(t *testing.T) {
 	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	s := &Server{ctx: ctx, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil)}
-	// The built-in summary includes archived children but never reads history,
+	require.NoError(t, idx.Hide(ctx, child.ID, true))
+	// Both default orchestration views skip cold archives before reading history.
+	active, err := s.listSubagents(ctx, parent.ID, false)
+	require.That(t, err == nil && len(active.Subagents) == 0 && d.reads == 0, active, err, d.reads)
+	filtered, err := s.logicalList(ctx, proto.SessionsListParams{DelegatedBy: parent.ID, OmitArchived: true})
+	require.That(t, err == nil && filtered.Total == 0 && len(filtered.Sessions) == 0 && d.reads == 0, filtered, err, d.reads)
+	_, err = s.logicalList(ctx, proto.SessionsListParams{OmitArchived: true})
+	require.That(t, err != nil, "omitArchived without a parent")
+	// The unfiltered RPC includes archived children but never reads history,
 	// even when the model-facing list would need the final answer.
 	page, err := s.logicalList(ctx, proto.SessionsListParams{DelegatedBy: parent.ID})
 	require.That(t, err == nil && page.Total == 1 && d.reads == 0, page, err, d.reads)
 	item := page.Sessions[0]
 	require.That(t, item.LogicalID == child.ID && item.IndexName == "review" && item.Title == "review" && item.LastDispatch == "completed", item)
 	for _, want := range []string{"result", ""} {
-		list, err := s.listSubagents(ctx, parent.ID)
+		list, err := s.listSubagents(ctx, parent.ID, true)
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 		row := list.Subagents[0]
+		require.That(t, row.Archived, row)
 		require.That(t, row.LogicalID == child.ID && row.Title == "review" && row.Model == "model" && row.Status == proto.StatusIdle && row.Backend == "main", row)
 		last := row.LastDispatch
 		require.That(t, last != nil && last.OperationID == "dispatch" && last.State == "completed" && last.Summary == want, last)
@@ -108,7 +116,7 @@ func TestDelegateListCold(t *testing.T) {
 		d.items[0].Role = "user"
 	}
 	d.model = ""
-	cold, err := s.listSubagents(ctx, parent.ID)
+	cold, err := s.listSubagents(ctx, parent.ID, true)
 	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
 	h.logicalID, h.delegatedBy = child.ID, parent.ID
@@ -142,7 +150,7 @@ func TestDelegateListCold(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}()
-		list, err := s.listSubagents(ctx, parent.ID)
+		list, err := s.listSubagents(ctx, parent.ID, false)
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 		row := list.Subagents[0]
 		require.That(t, row.Title == "review" && row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
@@ -153,21 +161,37 @@ func TestDelegateListCold(t *testing.T) {
 	// An unpublished handle remains discoverable even when its actor stops.
 	s.handles = map[string]*handle{h.id: h}
 	close(h.done)
-	fallback, err := s.listSubagents(ctx, parent.ID)
+	fallback, err := s.listSubagents(ctx, parent.ID, false)
 	require.That(t, err == nil && len(fallback.Subagents) == 1, fallback, err)
 	row := fallback.Subagents[0]
 	require.That(t, row.Status == proto.StatusWorking && row.Model == "cold-model" && row.LastDispatch != nil && row.LastDispatch.Summary == "", row)
 	s.handles = nil
+	require.NoError(t, idx.Hide(ctx, child.ID, false))
 	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "refused", LogicalID: child.ID, Delegated: true, Intent: "next", Route: "user"}, []byte("refused"))
 	require.NoError(t, err)
+	require.NoError(t, idx.Hide(ctx, child.ID, true))
 	_, err = idx.AdvanceOperation(ctx, "refused", "registered", "failed", "", "busy")
 	require.NoError(t, err)
-	list, err := s.listSubagents(ctx, parent.ID)
+	list, err := s.listSubagents(ctx, parent.ID, true)
 	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
+	require.That(t, !strings.Contains(string(marshal(list)), `"pending":true`), list)
 	last := list.Subagents[0].LastDispatch
 	require.That(t, last != nil && last.OperationID == "refused" && last.State == "failed" && last.Reason == "busy", last)
 	got := string(marshal(last))
 	require.That(t, strings.Contains(got, `"notDelivered":true`), got)
+
+	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "late", LogicalID: child.ID, Intent: "next", Route: "user"}, []byte("late"))
+	require.NoError(t, err)
+	for _, state := range []struct{ from, to string }{{"registered", "send_attempting"}, {"send_attempting", "unknown"}, {"unknown", "acknowledged"}} {
+		_, err = idx.AdvanceOperation(ctx, "late", state.from, state.to, "", "")
+		require.NoError(t, err)
+		list, err := s.listSubagents(ctx, parent.ID, false)
+		require.That(t, err == nil && len(list.Subagents) == 1 && list.Subagents[0].Archived, state, list, err)
+		require.That(t, strings.Contains(string(marshal(list)), `"pending":true`), state, list)
+		// A prior result must not label the retained task as settled.
+		page, err := s.logicalList(ctx, proto.SessionsListParams{DelegatedBy: parent.ID, OmitArchived: true})
+		require.That(t, err == nil && len(page.Sessions) == 1 && page.Sessions[0].LastDispatch == "", state, page, err)
+	}
 }
 
 type delegateCatalogReader struct {
@@ -215,7 +239,7 @@ func TestDelegateListColdCatalog(t *testing.T) {
 		want[child.ID] = tc.model
 	}
 	for call := 1; call <= 2; call++ {
-		list, err := s.listSubagents(ctx, parent.ID)
+		list, err := s.listSubagents(ctx, parent.ID, false)
 		require.That(t, err == nil && len(list.Subagents) == len(want), list, err)
 		for _, row := range list.Subagents {
 			require.That(t, row.Model == want[row.LogicalID], row)
@@ -253,7 +277,7 @@ func TestDelegateListColdPi(t *testing.T) {
 	reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: key.Kind, Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	s := &Server{ctx: ctx, index: idx, backends: reg}
-	list, err := s.listSubagents(ctx, parent.ID)
+	list, err := s.listSubagents(ctx, parent.ID, false)
 	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 	row := list.Subagents[0]
 	require.That(t, row.Title == "Native review" && row.Model == "recorded" && row.LastDispatch == nil, row)

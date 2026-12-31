@@ -91,10 +91,12 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 	pid, _ := e.piCalls(t)
 	cs := piMCP(t, e.fixture, pid).connect(t)
 	tools := delegateTools(t, cs)
-	for _, name := range []string{"ask_question", "create_subagent", "list_subagents", "send_message", "interrupt_subagent"} {
+	for _, name := range []string{"ask_question", "create_subagent", "list_subagents", "send_message", "interrupt_subagent", "archive_subagent"} {
 		require.That(t, tools[name] != nil, "missing parent tool", name)
 	}
 	create := tools["create_subagent"]
+	require.That(t, strings.Contains(create.Description, "parallel") && strings.Contains(create.Description, "independent review"), create.Description)
+	require.That(t, strings.Contains(tools["send_message"].Description, "write scope"), tools["send_message"].Description)
 	var schema struct {
 		Required   []string
 		Properties map[string]struct {
@@ -130,6 +132,8 @@ func TestPiMCPDelegateCodex(t *testing.T) {
 	grant, _ := codexMCP(t, e, "start", "send_message")
 	childTools := delegateTools(t, grant.connect(t))
 	require.That(t, len(childTools) == 2 && childTools["ask_question"] != nil && childTools["send_message"] != nil, "unexpected child tools", childTools)
+	report := childTools["send_message"].Description
+	require.That(t, strings.Contains(report, "your parent") && !strings.Contains(report, "write scope") && !strings.Contains(report, "create_subagent"), report)
 
 	finish := func(op proto.OperationStatus) {
 		t.Helper()

@@ -50,8 +50,9 @@ func (h *handle) recordUserSend(at int64) {
 func (h *handle) notifyOperation(o catalog.Operation) {
 	if o.State == "accepted" {
 		h.recordUserSend(o.EvidenceAfter)
-	} else if o.Delegated && o.Intent == "next" && terminalOperation(o.State) {
-		// The durable outcome can arrive after the writer went idle.
+	} else if terminalOperation(o.State) && (o.Delegated && o.Intent == "next" || h.hidden && h.delegatedBy != "") {
+		// A primary dispatch updates lastDispatch. Any settled input, including
+		// a direct user turn, can remove an archived child from filtered lists.
 		h.s.notifyIndexedSessions()
 	}
 	status := h.cacheOperation(o)

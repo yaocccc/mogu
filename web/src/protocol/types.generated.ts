@@ -435,6 +435,7 @@ export interface SessionsLive {
 export interface SessionsListParams {
   logicalIds?: string[]
   delegatedBy?: string
+  omitArchived?: boolean
   byLastUser?: boolean
   indexed?: boolean
   query?: string

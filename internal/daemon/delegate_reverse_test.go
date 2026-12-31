@@ -37,7 +37,7 @@ func testCodexMCPDelegatePi(t *testing.T, mode string) {
 	args := map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"}
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"mcp": "direct", "mcpCreate": args})
 	parent := e.newEdgeSession(e.cx, "parent")
-	grant, server := codexMCP(t, e, "start", "create_subagent", "list_subagents", "send_message", "interrupt_subagent")
+	grant, server := codexMCP(t, e, "start", "create_subagent", "list_subagents", "send_message", "interrupt_subagent", "archive_subagent")
 	e.submit(parent.Session, e.cx, "dispatch", "give work", "accepted")
 	assertQuiet := func() {
 		t.Helper()

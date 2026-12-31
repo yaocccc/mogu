@@ -473,6 +473,11 @@ func checkWorktreeParent(dir string, allowMissing bool) error {
 	return nil
 }
 
+var (
+	errWorktreeUnknown   = problem(proto.CodeUnknown, "worktree creation outcome unknown; inspect before retrying")
+	errWorktreeAddFailed = problem(proto.CodeBackend, "Git worktree creation failed; inspect branch and path")
+)
+
 func createWorktree(ctx context.Context, stateDir string, v proto.WorktreeCreateParams) (proto.Worktree, error) {
 	var zero proto.Worktree
 	if strings.TrimSpace(v.Name) == "" || v.Name == "." || v.Name == ".." || strings.EqualFold(v.Name, ".git") ||
@@ -545,9 +550,9 @@ func createWorktree(ctx context.Context, stateDir string, v proto.WorktreeCreate
 	}
 	if _, err := worktreeGit(ctx, root, "worktree", "add", "--quiet", "--no-track", "-b", branch, "--", path, head); err != nil {
 		if ctx.Err() != nil {
-			return zero, problem(proto.CodeUnknown, "worktree creation outcome unknown; inspect before retrying")
+			return zero, errWorktreeUnknown
 		}
-		return zero, problem(proto.CodeBackend, "Git worktree creation failed; inspect branch and path")
+		return zero, errWorktreeAddFailed
 	}
 	return proto.Worktree{Cwd: path, Branch: branch, Head: head}, nil
 }

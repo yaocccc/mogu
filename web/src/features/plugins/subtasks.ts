@@ -2,7 +2,7 @@ import { computed, watch, watchEffect, type Ref } from 'vue'
 import { pickTitle } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import type { SessionSummary } from '@/protocol/types'
-import { workStatus } from '@/stores/active'
+import { isLiveWork, workStatus } from '@/stores/active'
 import { daemon } from '@/stores/daemon'
 import { activeTab } from '@/stores/sessions'
 import { useSessionPages } from '../sidebar/list'
@@ -27,7 +27,7 @@ export function useSubtasks(enabled: Ref<boolean>) {
   })
   watch([parent, () => daemon.historyVersion], ([id], [previous]) => {
     if (!id) list.reset()
-    else if (id !== previous) void list.start({ delegatedBy: id })
+    else if (id !== previous) void list.start({ delegatedBy: id, omitArchived: true })
     else void list.refresh() // The list coalesces hints during an outstanding read.
   }, { immediate: true })
   watchEffect(() => {
@@ -41,7 +41,7 @@ export function useSubtasks(enabled: Ref<boolean>) {
       if (row.logicalId && row.delegatedBy === id) rows.set(row.logicalId, row)
     }
     const live = new Map(daemon.live.filter(s => s.logicalId && s.delegatedBy === id).map(s => [s.logicalId!, s]))
-    for (const [key, s] of live) if (!rows.has(key)) rows.set(key, s)
+    for (const [key, s] of live) if (!rows.has(key) && (!s.hidden || isLiveWork(s))) rows.set(key, s)
     return [...rows].map(([logicalId, row]) => {
       const s = live.get(logicalId)
       const title = pickTitle(s, row)?.title || t('Untitled subtask', '未命名子任务')

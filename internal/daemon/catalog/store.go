@@ -375,8 +375,12 @@ func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 
 func (f ListFilter) where() (string, []any) {
 	if f.DelegatedBy != "" {
-		// Unlike deletion preflight, pagination only tracks published sessions, including archives.
-		return `delegated_by=? AND state='visible' AND ` + restorable, []any{f.DelegatedBy}
+		// Unlike deletion preflight, pagination only tracks published sessions.
+		where := `delegated_by=? AND state='visible' AND ` + restorable
+		if f.OmitArchived {
+			where += ` AND (hidden=0 OR EXISTS(SELECT 1 FROM operations WHERE logical_id=sessions.logical_id AND ` + outstandingOperation + `))`
+		}
+		return where, []any{f.DelegatedBy}
 	}
 	where := `hidden=? AND state='visible'`
 	args := []any{f.hidden}

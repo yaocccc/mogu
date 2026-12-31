@@ -7,6 +7,8 @@
 - **[RPC v17](docs/protocol.md) 不向后兼容。** 请同步升级 `mogud`、`mogu`、Web 和第三方客户端（`mogu.rpc.v17`）。
   - **插件：** 移除 `todo.lua` 示例、`mogu.sidebar.register`、`mogu.action`、`plugins.act` 和不提供数据的 `{ snapshot = true }`。升级前请[停用使用旧接口的脚本](docs/plugins.md)；升级不会自动删除脚本或状态数据。命令、只读面板、会话摘要、工具视图和通知仍可用。
   - **协议：** 移除 `daemon.info.pluginSidebar`、`plugins.sidebarChanged`、`DisplayAction.icon`、`DisplayRow.actions` 和卡片顶层的 `PluginCard.spans`。摘要注册改用 `daemon.info.pluginSummaries` 和 `plugins.changed.summaries`；内置额度底栏改用 `daemon.info.quotaFooter` 和 `usage.footerChanged`。
+- 父会话可用 `archive_subagent` 归档已结束的直属子会话。Web 和终端的子任务列表默认隐藏空闲的归档项，仍显示进行中、待应答或投递未决的任务。归档不删除历史或工作树，恢复后可再次派发。
+- 创建独立工作树前先检查子会话配置和后端可用性。若创建后派发失败或投递尚未确认，会提示工作树和分支已保留。
 - Web 设置移除「侧栏」分区和排序偏好。状态分组固定先显示「进行中」，再显示「空闲」，仍可分别折叠。
 - 设置：按 `Tab` / `Shift+Tab` 或点击分组切换，方向键不再换组。编辑子会话配置时，选中名称或描述即可输入，选择「保存」才写入。点击当前分组可返回列表，放弃修改前会先询问。
 
@@ -17,6 +19,8 @@
 - **[RPC v17](docs/protocol.md#english) is a breaking change.** Upgrade `mogud`, `mogu`, Web, and third-party clients together (`mogu.rpc.v17`).
   - **Plugins:** Removed the `todo.lua` example, `mogu.sidebar.register`, `mogu.action`, `plugins.act`, and the no-data `{ snapshot = true }` option. [Disable scripts that use the old APIs](docs/plugins.md#english) before upgrading. The upgrade does not delete scripts or stored state. Commands, read-only panels, session summaries, tool views, and notifications remain available.
   - **Protocol:** Removed `daemon.info.pluginSidebar`, `plugins.sidebarChanged`, `DisplayAction.icon`, `DisplayRow.actions`, and the top-level `PluginCard.spans`. Summary registrations now use `daemon.info.pluginSummaries` and `plugins.changed.summaries`. The built-in quota footer now uses `daemon.info.quotaFooter` and `usage.footerChanged`.
+- Parents can use `archive_subagent` to archive a settled direct child. Web and terminal subtask lists hide idle archives by default but still show running tasks, pending requests and unresolved deliveries. Archiving keeps history and worktrees. Restore a child to reuse it.
+- Mogu checks the subagent configuration and backend availability before creating a separate worktree. If dispatch fails or delivery is unconfirmed, a notice explains that the worktree and branch remain.
 - Removed the Sidebar section and ordering preferences from Web settings. In status mode, In progress always appears before Idle. Both groups still fold independently.
 - Settings: use `Tab` / `Shift+Tab` or click a group to switch, instead of using the arrow keys. In a subagent profile, focus the name or description to start typing. Only **Save** writes your changes. Click the active group to return to the list. You’ll be asked before discarding edits.
 

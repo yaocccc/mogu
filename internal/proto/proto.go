@@ -619,8 +619,10 @@ type SessionsListParams struct {
 	// Use alone or with Indexed. Match by ID, not order.
 	LogicalIDs []string `json:"logicalIds,omitempty"`
 	// DelegatedBy lists direct children, including archived ones, across projects.
-	// Implies Indexed. Only Cursor and Limit can further restrict the page.
+	// Implies Indexed. Only OmitArchived, Cursor and Limit can further restrict the page.
 	DelegatedBy string `json:"delegatedBy,omitempty"`
+	// OmitArchived hides archived children without pending operations. Requires DelegatedBy.
+	OmitArchived bool `json:"omitArchived,omitempty"`
 	// ByLastUser orders plain pages by confirmed user dispatch, known times first.
 	// Not valid with Query, Source or LogicalIDs.
 	ByLastUser bool `json:"byLastUser,omitempty"`

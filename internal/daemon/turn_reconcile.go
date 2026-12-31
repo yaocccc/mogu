@@ -28,10 +28,14 @@ func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os
 		return
 	}
 	ev := s.inspectIdleTurns(ctx, id, selected)
-	s.commitIdleTurns(ctx, ev)
+	if len(s.commitIdleTurns(ctx, ev)) > 0 && ev.subagent {
+		// No actor will publish this outcome or the removal of a tail fence.
+		s.notifyIndexedSessions()
+	}
 }
 
 type idleTurnEvidence struct {
+	subagent bool
 	proof    driver.IdleProof
 	key      driver.NativeKey
 	ops      []catalog.Operation
@@ -71,7 +75,10 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	if err != nil || proof == nil {
 		return nil
 	}
-	ev := &idleTurnEvidence{proof: proof, key: m.Key, ops: ops, outcomes: make(map[string]driver.TurnOutcome)}
+	ev := &idleTurnEvidence{
+		subagent: sess.DelegatedBy != "", proof: proof, key: m.Key,
+		ops: ops, outcomes: make(map[string]driver.TurnOutcome),
+	}
 	if policy == driver.BranchEvidence {
 		p, ok := proof.(branchProof)
 		if !ok || !sess.MatchesCWD(p.CWD()) || selected != nil && !sameSelectedFile(p.Selected(), selected) {

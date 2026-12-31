@@ -61,7 +61,9 @@ func (s *Server) reserveDelegation(parent string, deleting bool) func() {
 	}
 }
 
-func (s *Server) createSubagent(ctx context.Context, parent string, profiles delegateProfiles, in createAgent) (any, error) {
+var errAgentWorktreeKept = errors.New("Git worktree and branch were created and kept for manual cleanup")
+
+func (s *Server) createSubagent(ctx context.Context, parent string, profiles delegateProfiles, in createAgent) (result any, resultErr error) {
 	started := time.Now().UnixNano()
 	profile, ok := profiles[in.Profile]
 	title, err := sessionName(in.Title)
@@ -83,9 +85,7 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 	}
 	v := proto.SessionNewParams{Cwd: cwd, ProjectCwd: owner.ProjectCWD, Thinking: profile.Thinking}
 	if in.Worktree {
-		// Reject an invalid model before creating persistent Git state. Resolve
-		// again in the new checkout because model availability is cwd-specific.
-		if _, err := s.delegateRoute(ctx, cwd, profile); err != nil {
+		if err := s.preflightAgentWorktree(ctx, cwd, v.ProjectCwd, profile); err != nil {
 			return nil, err
 		}
 		if v.ProjectCwd == "" {
@@ -96,6 +96,31 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 			return nil, err
 		}
 		v.Cwd = w.Cwd
+		defer func() {
+			if resultErr != nil {
+				resultErr = errors.Join(resultErr, errAgentWorktreeKept)
+				return
+			}
+			// A rejected first prompt can leave an empty draft that disappears
+			// on shutdown. Request-backed writers can reject after we reply.
+			op, ok := result.(proto.OperationStatus)
+			if !ok {
+				return
+			}
+			notice := errAgentWorktreeKept.Error()
+			switch {
+			case op.State == "send_attempting":
+				notice = "Git worktree and branch created; delivery pending; wait for the result; do not resend"
+			case op.State == "unknown":
+				notice += "; check delivery status; do not resend"
+			case op.State != "failed" && !op.NotDelivered:
+				return
+			}
+			result = struct {
+				proto.OperationStatus
+				WorktreeNotice string `json:"worktreeNotice"`
+			}{op, notice}
+		}()
 	}
 	if v.ProjectCwd != "" && v.ProjectCwd != v.Cwd {
 		if err := s.checkSessionWorktree(ctx, v.ProjectCwd, v.Cwd); err != nil {
@@ -117,6 +142,35 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 		return nil, logicalUnavailable("session_closed")
 	}
 	return p.submitAgent(h, in.Prompt, v.RouteID, v.Thinking, started, 0)
+}
+
+// preflightAgentWorktree rejects deterministic creation failures before
+// creating persistent Git state. The caller still runs the final checks
+// against the new checkout because model availability, worktree membership,
+// and writer readiness can change or differ in the created directory.
+func (s *Server) preflightAgentWorktree(ctx context.Context, cwd, projectCwd string, profile DelegateProfile) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	r, err := s.delegateRoute(ctx, cwd, profile)
+	if err != nil {
+		return err
+	}
+	if _, err := s.prepareCreateRoute(r.BackendID); err != nil {
+		return err
+	}
+	if projectCwd != "" && projectCwd != cwd {
+		if err := s.checkSessionWorktree(ctx, projectCwd, cwd); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.ctx.Err()
 }
 
 func (s *Server) agentWorktree(cwd string) (proto.Worktree, error) {
@@ -162,6 +216,9 @@ func (s *Server) messageChild(ctx context.Context, parent string, in agentMessag
 	child, err := s.index.Get(ctx, in.To)
 	if err != nil || child.DelegatedBy != parent || strings.TrimSpace(in.Message) == "" {
 		return nil, catalog.ErrOwnership
+	}
+	if child.Hidden {
+		return nil, logicalUnavailable("subagent_archived")
 	}
 	return s.localPeer(ctx, parent).sendAgentMessage(child.ID, in.Message, started, 0)
 }
@@ -244,7 +301,53 @@ func (h *handle) wakeBlocked() bool {
 		r.inFlight() && (active == "" || active == r.wakeOperation || r.verifyIdle)
 }
 
-func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentInterrupt) (any, error) {
+// Serialize with cold opens and visibility edits. A warm child can also
+// receive input directly, so check activity and commit inside its actor.
+func (s *Server) archiveSubagent(ctx context.Context, parent string, in agentDispatch) (any, error) {
+	child, err := s.index.Get(ctx, in.LogicalID)
+	if err != nil || child.DelegatedBy != parent || parent == "" {
+		return nil, catalog.ErrOwnership
+	}
+	release, err := s.reserveLogicalOpen(ctx, child.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	archive := func() error {
+		return s.index.ArchiveSubagent(ctx, parent, child.ID, in.OperationID)
+	}
+	if h := s.recoveryHandle(child.ID); h != nil {
+		var ok bool
+		err, ok = askActor(s.ctx, h, func() error {
+			if h.logicalID != child.ID || h.delegatedBy != parent || h.creation != nil ||
+				h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
+				h.mutationBlocked() || h.routes.live.compacting() || h.routes.settle != nil || h.routes.hasUnknown() {
+				return driver.ErrBusy
+			}
+			if err := archive(); err != nil {
+				return err
+			}
+			h.setHidden(true)
+			h.publish()
+			return nil
+		})
+		if !ok {
+			return nil, logicalUnavailable("session_closed")
+		}
+	} else {
+		err = archive()
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errStaleOperation
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.changed()
+	return in, nil
+}
+
+func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentDispatch) (any, error) {
 	child, err := s.index.Get(ctx, in.LogicalID)
 	if err != nil || child.DelegatedBy != parent {
 		return nil, catalog.ErrOwnership
@@ -294,6 +397,11 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 	if !h.deliver(p, f.Frame, errAgentNotTaken, func() {
 		if err := p.ctx.Err(); err != nil {
 			p.reply(f.ID, nil, err)
+			return
+		}
+		// An archive may have won after messageChild checked the index.
+		if f.delegatedAt != 0 && h.hidden {
+			p.reply(f.ID, nil, logicalUnavailable("subagent_archived"))
 			return
 		}
 		// A blocked wake (notably before the parent's first ACK) has no

@@ -226,8 +226,11 @@ func (h *handle) setHidden(hidden bool) {
 func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (proto.SessionsListResult, error) {
 	var r proto.SessionsListResult
 	filtered := v.Query != "" || v.Source != ""
+	if v.OmitArchived && v.DelegatedBy == "" {
+		return r, problem(proto.CodeBadRequest, "omitArchived requires delegatedBy")
+	}
 	if v.DelegatedBy != "" && (filtered || v.ByLastUser || v.LogicalIDs != nil || v.Cwd != "" || v.ProjectCwd != "" || v.Hidden || v.Refresh) {
-		return r, problem(proto.CodeBadRequest, "delegatedBy only accepts indexed, limit and cursor")
+		return r, problem(proto.CodeBadRequest, "delegatedBy only accepts indexed, omitArchived, limit and cursor")
 	}
 	if v.ByLastUser && (filtered || v.LogicalIDs != nil) {
 		return r, problem(proto.CodeBadRequest, "byLastUser cannot be combined with query, source or logicalIds")
@@ -239,7 +242,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 	if err != nil {
 		return r, problem(proto.CodeBadRequest, err.Error())
 	}
-	filter.DelegatedBy = v.DelegatedBy
+	filter.DelegatedBy, filter.OmitArchived = v.DelegatedBy, v.OmitArchived
 	v.Indexed = v.Indexed || filtered || v.DelegatedBy != ""
 	v.Query = strings.ToLower(strings.TrimSpace(v.Query))
 	if v.Refresh {
@@ -254,7 +257,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		rows, err = s.index.ListByIDs(ctx, v.LogicalIDs)
 		if err == nil {
 			r.Total = len(rows)
-			err = s.listSummaries(ctx, rows, v.Indexed, &r)
+			err = s.listSummaries(ctx, rows, v, &r)
 		}
 	case v.Query != "" || v.Source != "":
 		err = s.searchList(ctx, v, filter, &r)
@@ -268,7 +271,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		page, err = s.index.ListFilteredPage(ctx, filter, limit(v.Limit, size), v.Cursor)
 		if err == nil {
 			r.Next, r.Total = page.Next, page.Total
-			err = s.listSummaries(ctx, page.Rows, v.Indexed, &r)
+			err = s.listSummaries(ctx, page.Rows, v, &r)
 		}
 	}
 	if errors.Is(err, catalog.ErrListChanged) {
@@ -521,7 +524,7 @@ func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSumm
 	return pending
 }
 
-func (s *Server) listSummaries(ctx context.Context, rows []catalog.Session, indexed bool, r *proto.SessionsListResult) error {
+func (s *Server) listSummaries(ctx context.Context, rows []catalog.Session, params proto.SessionsListParams, r *proto.SessionsListResult) error {
 	r.Sessions = make([]proto.SessionSummary, len(rows))
 	if len(rows) == 0 {
 		return nil
@@ -533,7 +536,9 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Session, inde
 		source, avail := describeRef(ref, identities)
 		r.Sessions[i] = proto.SessionSummary{LogicalID: v.ID, Source: source, Availability: avail}
 		s.populateSummaryFields(&r.Sessions[i], v.Logical, ref)
-		if v.DelegatedBy != "" {
+		// A filtered archive is present only because of outstanding work.
+		// Don't present an earlier delegation's result as its current state.
+		if v.DelegatedBy != "" && !(params.OmitArchived && v.Hidden) {
 			op, err := s.index.LastDelegation(ctx, v.ID)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
@@ -549,7 +554,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Session, inde
 		rowRefs[i] = ref
 	}
 	s.overlaySummaryHandles(r.Sessions, rowRefs)
-	if s.fillSummaryTitles(ctx, r.Sessions, rowRefs, indexed, false) {
+	if s.fillSummaryTitles(ctx, r.Sessions, rowRefs, params.Indexed, false) {
 		r.TitlesPending = true
 	}
 	return nil
