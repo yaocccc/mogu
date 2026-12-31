@@ -165,8 +165,7 @@ export class MoguClient {
   private readonly makeSocket: SocketFactory
   private readonly minDelay: number
   private readonly maxDelay: number
-  private readonly callTimeout: number
-  private readonly compactTimeout: number
+  private readonly callTimeout?: number
 
   state: ClientState = 'idle'
   /** Increments each time a connection becomes open. */
@@ -196,9 +195,7 @@ export class MoguClient {
     this.makeSocket = opts.socket ?? ((u, credential) => secureSocket(u, credential))
     this.minDelay = opts.minDelay ?? 250
     this.maxDelay = opts.maxDelay ?? 8000
-    this.callTimeout = opts.callTimeout ?? 45_000
-    // Compaction waits for the native turn to finish, not just the start ACK.
-    this.compactTimeout = opts.callTimeout ?? 6 * 60_000
+    this.callTimeout = opts.callTimeout
     this.delay = this.minDelay
   }
 
@@ -248,8 +245,15 @@ export class MoguClient {
     if (this.state !== 'open' || !this.socket) {
       return Promise.reject(localError(LocalCodes.NotConnected, 'not connected to the daemon'))
     }
-    const timeout = method === Methods.SessionCompact ? this.compactTimeout : this.callTimeout
-    return this.send(this.socket, method, params, opts?.timeout ?? timeout)
+    return this.send(this.socket, method, params, opts?.timeout ?? this.timeoutFor(method))
+  }
+
+  private timeoutFor(method: string): number {
+    if (this.callTimeout !== undefined) return this.callTimeout
+    // Compaction waits for the native turn; checkout has a 60s daemon budget.
+    if (method === Methods.SessionCompact) return 6 * 60_000
+    if (method === Methods.WorktreesCreate) return 75_000
+    return 45_000
   }
 
   /** on listens to one event name, or "*" for all. Returns the remover. */
@@ -309,7 +313,7 @@ export class MoguClient {
     this.socket = socket
     socket.onopen = () => {
       if (this.socket !== socket) return
-      this.send(socket, Methods.DaemonInfo, {}, this.callTimeout, true).then(
+      this.send(socket, Methods.DaemonInfo, {}, this.timeoutFor(Methods.DaemonInfo), true).then(
         (v) => this.opened(socket, v as DaemonInfo),
         // No reply (timeout) or an error reply: this socket never opens. A
         // close that already arrived (e.g. 4401) was handled by onclose and

@@ -209,6 +209,36 @@ describe('MoguClient', () => {
     expect(sockets[1].secret).toBe(sockets[0].secret)
   })
 
+  it('allows the daemon a full minute to create a worktree without retrying', async () => {
+    const c = client()
+    const ready = c.connect()
+    const s = sockets[0]
+    await opened(c, s)
+    await ready
+    const tree = { cwd: '/repo/new' }
+    const result = c.call(Methods.WorktreesCreate, { cwd: '/repo', name: 'new' }).catch(e => e)
+    await vi.advanceTimersByTimeAsync(60_000)
+    s.reply(s.request(Methods.WorktreesCreate)!.id!, tree)
+    await expect(result).resolves.toEqual(tree)
+    expect(s.methods()).toEqual([Methods.DaemonInfo, Methods.WorktreesCreate])
+    c.close()
+  })
+
+  it('honors client and per-call deadlines even for slow methods', async () => {
+    const c = client({ callTimeout: 1000 })
+    const ready = c.connect()
+    const s = sockets[0]
+    await opened(c, s)
+    await ready
+    const checkout = c.call(Methods.WorktreesCreate, {}).catch(e => e)
+    const compact = c.call(Methods.SessionCompact, {}, { timeout: 2000 })
+    await vi.advanceTimersByTimeAsync(1000)
+    await expect(checkout).resolves.toMatchObject({ code: Codes.Unknown })
+    s.reply(s.request(Methods.SessionCompact)!.id!, {})
+    await expect(compact).resolves.toEqual({})
+    c.close()
+  })
+
   it('fails the first connection once when daemon.info gets no reply on an open socket', async () => {
     const c = client({ callTimeout: 1000 })
     const states: string[] = []
