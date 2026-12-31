@@ -103,7 +103,6 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 	}
 	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
 		j.dispatch = dispatchAwaitRequest
-		j.v = proto.SubmitParams{} // Only native receipt metadata is needed after the write.
 		h.routes.sending = nil
 		h.routes.requests = append(h.routes.requests, j)
 		h.beginRequestDisplay(j)
@@ -547,7 +546,6 @@ func (h *handle) interruptRouteOperations() error {
 				// Keep the actor's admission fence until the durable verdict,
 				// not the input or authority to process a late send callback.
 				j.dispatch = dispatchInterrupted
-				j.v = proto.SubmitParams{}
 				h.deferReceipt(j.op.ID, terminalWrite{kind: persistInterrupted})
 			}
 		}

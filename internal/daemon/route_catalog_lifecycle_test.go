@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance) *exitFixture {
@@ -94,7 +95,8 @@ func (b rejectingRequestBinding) StartRequest(ctx context.Context, in driver.Inp
 
 func TestRepeatedCloseDuringRequestReceiptRetry(t *testing.T) {
 	ctx := t.Context()
-	d := &rejectingRequestDriver{drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{ID: "m"}}})}
+	d := &rejectingRequestDriver{drivertest.New(drivertest.Config{Kind: "pi",
+		RouteModels: []driver.RouteModel{{Model: driver.Model{ID: "m"}, Images: true}}})}
 	h := newCatalogActor(t, d).h
 	h.file = ""
 	r, idx := &h.routes, h.s.index
@@ -103,7 +105,8 @@ func TestRepeatedCloseDuringRequestReceiptRetry(t *testing.T) {
 	}, []byte("once"))
 	require.NoError(t, err)
 	replies := 0
-	j := &routeInput{op: op, member: h.nativeRef, route: proto.ModelRoute{Model: "m"}, v: proto.SubmitParams{Text: "once"}}
+	j := &routeInput{op: op, member: h.nativeRef, route: proto.ModelRoute{Model: "m"},
+		v: proto.SubmitParams{Text: "once", Images: []view.Image{{MimeType: "image/png", Data: "YQ=="}}}}
 	j.reply = func(any, error) { replies++ }
 	r.sending = j
 	sent, release := make(chan struct{}), make(chan struct{})
@@ -115,6 +118,7 @@ func TestRepeatedCloseDuringRequestReceiptRetry(t *testing.T) {
 		t.Fatal("request not dispatched")
 	}
 
+	retained := j.v.Text != "" || j.v.Images != nil
 	// The first close committed writer_closed but lost both the response
 	// and the readback. Only its ledger retry owns the send now.
 	h.s.ledger = &admissionFault{routeLedger: idx, id: op.ID, to: "unknown", commitLost: true}
@@ -141,6 +145,8 @@ func TestRepeatedCloseDuringRequestReceiptRetry(t *testing.T) {
 	require.That(t, d.Counts().NativeSends == 1 && replies == 1, d.Counts(), replies)
 	writes := d.Dispatches()
 	require.That(t, len(writes) == 1 && writes[0].OperationID == op.ID && writes[0].Text == "once", writes)
+	require.That(t, len(writes[0].Images) == 1 && writes[0].Images[0] == (driver.Image{MIMEType: "image/png", Data: "YQ=="}))
+	require.That(t, !retained, "actor retained the prompt or images while waiting for the receipt")
 }
 
 func TestStableHistoryOvertakesReceipt(t *testing.T) {
