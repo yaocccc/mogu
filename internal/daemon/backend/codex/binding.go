@@ -70,6 +70,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 1), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}, pumpWake: make(chan struct{}, 1)}
 	failed := func(e error) (driver.Binding, error) {
+		close(b.events) // Only a successful Open starts the pump that normally closes it.
 		if cleanup := b.Close(); cleanup != nil {
 			return b, errors.Join(e, cleanup)
 		}
