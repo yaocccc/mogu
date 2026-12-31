@@ -61,6 +61,7 @@ const (
 	dispatchPreparing dispatchPhase = iota
 	dispatchAwaitReceipt
 	dispatchAwaitRequest // request-terminal prompt written; awaiting terminal verdict
+	dispatchInterrupted  // admission fence only; the ledger retry owns the operation
 )
 
 // preflightAttempt identifies one asynchronous preflight operation (writer open,
@@ -72,6 +73,7 @@ type preflightAttempt struct {
 
 type routeInput struct {
 	dispatch               dispatchPhase
+	stableTurn             *string                // HistoryStable overtook this dispatch's ACK
 	result                 *driver.RequestOutcome // terminal callback ahead of writer events
 	admitted               chan struct{}          // Stop barrier, not evidence of acceptance
 	op                     catalog.Operation
@@ -149,10 +151,10 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return e
 	}
 	switch {
-	case h.routes.hasDebt():
-		return catalog.ErrUnresolved
 	case h.routes.writeFenced():
 		return logicalUnavailable("binding_closing")
+	case h.routes.hasDebt():
+		return catalog.ErrUnresolved
 	// A live command listing pins the writer for cleanup, but unlike opening
 	// a cold writer it need not block submission or preflight.
 	case h.inputBusy():

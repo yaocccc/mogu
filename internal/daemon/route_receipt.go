@@ -13,40 +13,27 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-func (h *handle) cacheOperation(o catalog.Operation) {
+// PendingOperations is shared with published snapshots. Replace only the
+// changed row and never mutate a slice that readers may still hold.
+func (h *handle) cacheOperation(o catalog.Operation) proto.OperationStatus {
 	h.routes.presentation.refresh()
+	status := statusOf(o)
+	pending := h.routes.pending
+	i := slices.IndexFunc(pending, func(v proto.OperationStatus) bool { return v.OperationID == o.ID })
 	switch o.State {
 	case "creating", "create_unknown", "registered", "send_attempting", "accepted", "unknown":
-		out := slices.Clone(h.routes.pending)
-		if n := slices.IndexFunc(out, func(v proto.OperationStatus) bool { return v.OperationID == o.ID }); n >= 0 {
-			out[n] = statusOf(o)
-		} else {
-			out = append(out, statusOf(o))
+		if i < 0 {
+			h.routes.pending = append(slices.Clip(pending), status)
+		} else if pending[i] != status {
+			h.routes.pending = slices.Clone(pending)
+			h.routes.pending[i] = status
 		}
-		h.routes.pending = out
 	default:
-		h.forgetPending(o)
-	}
-}
-func (h *handle) forgetPending(ops ...catalog.Operation) {
-	h.routes.pending = slices.DeleteFunc(slices.Clone(h.routes.pending), func(o proto.OperationStatus) bool {
-		for i := range ops {
-			if ops[i].ID == o.OperationID {
-				return true
-			}
+		if i >= 0 {
+			h.routes.pending = slices.Delete(slices.Clone(pending), i, i+1)
 		}
-		return false
-	})
-}
-
-func (h *handle) emitOperation(status proto.OperationStatus) {
-	var msg outgoing
-	for p := range h.subs {
-		if msg.data == nil {
-			msg = event(proto.EventSessionOperationChanged, status)
-		}
-		p.send(msg)
 	}
+	return status
 }
 
 // Receipts can arrive out of order, even after a writer leaves sessions.live.
@@ -67,8 +54,8 @@ func (h *handle) notifyOperation(o catalog.Operation) {
 		// The durable outcome can arrive after the writer went idle.
 		h.s.notifyIndexedSessions()
 	}
-	h.cacheOperation(o)
-	h.emitOperation(statusOf(o))
+	status := h.cacheOperation(o)
+	h.emit(proto.EventSessionOperationChanged, status)
 }
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
 	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason)
@@ -102,11 +89,16 @@ func (h *handle) beginRequestDisplay(j *routeInput) {
 	h.replayDisplay()
 }
 
+// Both native submission APIs cross the same actor-owned dispatch boundary.
+func (r *routeState) ownsDispatch(j *routeInput, w *execution.Session) bool {
+	return r.sending == j && j.dispatch == dispatchAwaitReceipt && r.matchesWriter(w, w.Source().Epoch)
+}
+
 // handleRequestStarted separates request-terminal submission waiting from
 // long-turn observation. Writing the prompt keeps the ledger at send_attempting
 // until the native terminal response arrives on sub.Done.
 func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub driver.RequestSubmission, err error) {
-	if h.routes.sending != j || j.dispatch != dispatchAwaitReceipt || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
+	if !h.routes.ownsDispatch(j, w) {
 		return
 	}
 	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
@@ -165,7 +157,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 	beforeStart := j.dispatch == dispatchAwaitReceipt
 	r := &h.routes
 	idx := slices.Index(r.requests, j)
-	if r.writer != w || r.epoch != w.Source().Epoch || (beforeStart && r.sending != j) || (!beforeStart && idx < 0) {
+	if !r.matchesWriter(w, w.Source().Epoch) || (beforeStart && r.sending != j) || (!beforeStart && idx < 0) {
 		return
 	}
 	w.ReleaseRequestOutcome(j.op.ID)
@@ -248,7 +240,7 @@ func terminalOutcome(outcome driver.TurnOutcome) (to, reason string) {
 // A closed writer's callback can only supply evidence for its own send.
 // Never attach it to a live turn or repeat the submitter's reply.
 func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt, err error) {
-	if h.routes.sending == j && j.dispatch == dispatchAwaitReceipt && h.routes.writer == w && h.routes.epoch == w.Source().Epoch {
+	if h.routes.ownsDispatch(j, w) {
 		reason := ""
 		if r.State == driver.NotWritten && errors.Is(err, driver.ErrPreparation) {
 			reason = "preparation_failed"
@@ -320,6 +312,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			h.routes.delegateOrigin = j.delegatedAt
 		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
+		if j.stableTurn != nil && *j.stableTurn == r.TurnID {
+			r.MessageID = "" // The same turn's stable cursor supersedes this input hint.
+		}
 		state = "accepted"
 	default:
 		h.routes.verifyIdle = true
@@ -342,13 +337,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if e == nil && handled {
 		e = h.writeTerminal(j, "completed", "", "")
 	} else if e == nil && state == "accepted" {
-		if j.op.Intent == "next" {
-			// A turn ACK does not attest the effective model. A reroute
-			// reported for the previous turn cannot label this one.
-			h.state.Model = session.ModelInfo{}
-		}
-		h.readRouteThrough(r.MessageID)
-		if h.trackAccepted(j.op, r.TurnID) {
+		if h.acceptLiveTurn(j.op, r) {
 			if n, err := h.s.index.Operation(h.s.ctx, j.op.ID); err == nil {
 				j.op = n
 			} else {
@@ -367,6 +356,22 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	h.publish()
 	h.drainTailHistory()
 }
+
+// Direct and retried ACKs project the same native evidence, but only once
+// acceptance is durable and still belongs to the live writer.
+func (h *handle) acceptLiveTurn(op catalog.Operation, receipt driver.Receipt) bool {
+	if op.Intent == "next" {
+		// A reroute reported for the previous turn cannot label this one.
+		h.state.Model = session.ModelInfo{}
+	}
+	// An ACK is only a hint. A stable history cursor may already cover
+	// the assistant response, especially after a delayed ledger commit.
+	if h.routes.history.next == "" {
+		h.readRouteThrough(receipt.MessageID)
+	}
+	return h.trackAccepted(op, receipt.TurnID)
+}
+
 func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	ops := h.routes.turns[turn]
 	delete(h.routes.turns, turn)
@@ -482,7 +487,7 @@ func (h *handle) interruptRouteOperations() error {
 			}
 			h.finishRequest(j, w, out)
 		}
-		if j := h.routes.sending; j != nil && j.dispatch == dispatchAwaitReceipt {
+		if j := h.routes.sending; j != nil && h.routes.ownsDispatch(j, w) {
 			if out, ok := w.InterruptRequest(j.op.ID); ok {
 				switch out.State {
 				case driver.Unknown:
@@ -516,9 +521,9 @@ func (h *handle) interruptRouteOperations() error {
 			}
 		}
 	}
-	// Only this send's uncertain permit requires waiting for readback.
+	// Only this send's permit or interrupted receipt owns its retry.
 	// An earlier request's terminal debt must not strand the pending reply.
-	if j := r.sending; j != nil && !r.terminalDebt.pending(j.op.ID, readPermit) {
+	if j := r.sending; j != nil && j.dispatch != dispatchInterrupted && !r.terminalDebt.pending(j.op.ID, readPermit) {
 		j.endPreflight()
 		var err error
 		if j.op.State != "send_attempting" {
@@ -538,6 +543,12 @@ func (h *handle) interruptRouteOperations() error {
 			}
 			if err == nil || late {
 				r.sending = nil
+			} else {
+				// Keep the actor's admission fence until the durable verdict,
+				// not the input or authority to process a late send callback.
+				j.dispatch = dispatchInterrupted
+				j.v = proto.SubmitParams{}
+				h.deferReceipt(j.op.ID, terminalWrite{kind: persistInterrupted})
 			}
 		}
 		j.respond(statusOf(j.op), err)

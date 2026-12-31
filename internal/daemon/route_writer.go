@@ -296,6 +296,19 @@ func (h *handle) watchRoute(w *execution.Session) {
 						h.settleRouteTurn(w, turn, ev.Outcome)
 					}
 				case driver.HistoryStable:
+					// This cursor may already be applied by the time the ACK
+					// arrives or its ledger retry succeeds. Never read backwards.
+					if ev.ItemID != "" {
+						turn := ev.TurnID
+						if policy.SpontaneousRuns {
+							turn = ""
+						}
+						if j := r.sending; j != nil && r.ownsDispatch(j, w) {
+							j.stableTurn = new(turn)
+						} else if r.acceptedFor(w, turn) {
+							r.acceptedDebt.receipt.MessageID = ""
+						}
+					}
 					h.finishDisplay(ev)
 					h.readRouteThrough(ev.ItemID)
 				case driver.MessageUpdated:

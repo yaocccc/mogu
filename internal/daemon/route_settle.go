@@ -23,9 +23,10 @@ type routeLedger interface {
 type terminalKind uint8
 
 const (
-	persistTerminal terminalKind = iota
-	readPermit                   // failed send_attempting CAS with uncertain outcome
-	persistOutcome               // known verdict, possibly still awaiting acceptance
+	persistTerminal    terminalKind = iota
+	readPermit                      // failed send_attempting CAS with uncertain outcome
+	persistInterrupted              // writer lost after the permit; no late receipt expected
+	persistOutcome                  // known verdict, possibly still awaiting acceptance
 )
 
 // Terminal evidence is independent of the native writer. Only retry the CAS,
@@ -137,10 +138,19 @@ func (h *handle) retryTerminal() {
 			_ = h.writeTerminal(&routeInput{op: d.op}, d.state, d.receipt, d.reason)
 		}
 	}
-	// Only the current send can own a permit. Its readback may publish,
+	// Only the current send can own these retries. Its readback may publish,
 	// so retry all other writes first to keep outstanding debt visible.
-	if j := h.routes.sending; j != nil && batch.pending(j.op.ID, readPermit) {
-		h.readFailedTransition(j)
+	if j := h.routes.sending; j != nil {
+		switch {
+		case batch.pending(j.op.ID, readPermit):
+			h.readFailedTransition(j)
+		case batch.pending(j.op.ID, persistInterrupted):
+			if h.tryTerminal(j, "unknown", "", "writer_closed") != nil {
+				h.deferReceipt(j.op.ID, terminalWrite{kind: persistInterrupted})
+			} else {
+				h.routes.sending = nil
+			}
+		}
 	}
 	h.publish()
 	h.drainTailHistory()
@@ -213,18 +223,19 @@ func (h *handle) retryAccepted() {
 		d.backoff(time.Second, 10*time.Second)
 		return
 	}
-	// A saved early end can now check idle immediately.
+	// Apply the same ownership check as the early events held for this ACK.
+	live := h.routes.acceptedFor(d.writer, d.receipt.TurnID)
 	h.routes.acceptedDebt = nil
 	switch {
 	case j.op.State != "accepted": // Readback found a terminal operation.
 	case d.receipt.Disposition == driver.Handled:
 		_ = h.writeTerminal(&j, "completed", "", "")
-	case d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key:
+	case !live || j.op.Reason == "terminal_unknown":
 		if j.op.Reason != "terminal_unknown" {
 			_ = h.writeTerminal(&j, "accepted", j.op.Receipt, "terminal_unknown")
 		}
 	default:
-		h.trackAccepted(j.op, d.receipt.TurnID)
+		h.acceptLiveTurn(j.op, d.receipt)
 	}
 	h.reconcileIdleTail()
 	h.publish()
