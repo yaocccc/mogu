@@ -79,6 +79,38 @@ for _ in range(1000):
 	return d, cwd, filepath.Join(cwd, "hold")
 }
 
+func releaseDetachedCodex(t *testing.T, hold string, closeBinding func() error) {
+	t.Helper()
+	require.NoError(t, os.Remove(hold))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := closeBinding(); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed to close detached codex process after releasing hold")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestFailedResumeEndsEventsWithoutPump(t *testing.T) {
+	d, cwd, hold := detachedCodexDriver(t, "resume_error")
+	t.Cleanup(func() { _ = os.Remove(hold) })
+	key, err := d.scope.Key("thread-target")
+	require.NoError(t, err)
+	b, err := d.Open(t.Context(), driver.OpenRequest{CWD: cwd, Epoch: 1, Resume: &key})
+	require.That(t, b != nil && errors.Is(err, driver.ErrDeliveryUnknown), err)
+	releaseDetachedCodex(t, hold, b.Close)
+	select {
+	case _, ok := <-b.Events():
+		require.That(t, !ok, "failed open published an event")
+	default:
+		t.Fatal("failed open left the event stream live")
+	}
+	require.NoError(t, b.Close())
+}
+
 func TestFailedResumeUnverifiedIdentityDoesNotTrustRequestedKey(t *testing.T) {
 	for _, mode := range []string{"mismatch_id", "mismatch_session", "resume_error", "bad_history"} {
 		t.Run(mode, func(t *testing.T) {
@@ -114,17 +146,7 @@ func TestFailedResumeUnverifiedIdentityDoesNotTrustRequestedKey(t *testing.T) {
 			// Controller slot stays held while cleanup is pending, then releases after reap.
 			_, busy := ctrl.Open(t.Context(), reg, "codex-test", driver.OpenRequest{CWD: cwd, Epoch: 2, Resume: &resumeKey})
 			require.That(t, errors.Is(busy, driver.ErrBusy), "controller released uncleaned slot early", busy)
-			require.NoError(t, os.Remove(hold))
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				if err := s.Close(); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("failed to close detached codex process after releasing hold")
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
+			releaseDetachedCodex(t, hold, s.Close)
 		})
 	}
 }
