@@ -52,7 +52,7 @@ func (s *Server) sessionSummary(p *peer, f proto.Frame) error {
 	id := f.ID
 	s.withPluginSlot(p, id, pluginReadBudget, func(ctx context.Context) {
 		capture := h.pluginSessionCapture(ctx, p, *v.BindingEpoch, plugin.SnapshotSession)
-		before, ok := capturePlugin(ctx, h, capture)
+		before, ok := askActor(ctx, h, capture)
 		if !ok || before.snap.Revision == 0 {
 			p.reply(id, nil, missing)
 			return
@@ -71,7 +71,7 @@ func (s *Server) sessionSummary(p *peer, f proto.Frame) error {
 		// the result carries the revision that was actually evaluated.
 		msg := replyMessage(id, proto.SessionSummaryResult{Revision: before.snap.Revision, Cards: cards}, nil)
 		var once sync.Once // the deadline can race a final actor job already in progress
-		capturePlugin(ctx, h, func() bool {
+		askActor(ctx, h, func() bool {
 			after := capture()
 			s.mu.Lock()
 			defer s.mu.Unlock()

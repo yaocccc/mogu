@@ -11,28 +11,6 @@ import (
 
 const pluginReadBudget = 1500 * time.Millisecond
 
-// Unlike askActor, include the handoff in the read budget. A queued job
-// can outlive its caller; don't start a catalog query in that case.
-func capturePlugin[T any](ctx context.Context, h *handle, fn func() T) (result T, ok bool) {
-	done := make(chan T, 1)
-	select {
-	case <-ctx.Done():
-	case <-h.done:
-	case <-h.s.ctx.Done():
-	case h.jobs <- func() {
-		if ctx.Err() == nil {
-			done <- fn()
-		}
-	}:
-		select {
-		case v := <-done:
-			return v, ctx.Err() == nil
-		case <-ctx.Done():
-		}
-	}
-	return result, false
-}
-
 // Only an opted-in command causes a lookup.
 func (s *Server) pluginReader(p *peer, v proto.PluginRunParams) plugin.SnapshotReader {
 	if v.Session == "" {

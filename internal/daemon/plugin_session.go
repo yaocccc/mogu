@@ -106,7 +106,7 @@ func (h *handle) pluginSession(ctx context.Context, p *peer, epoch uint64, sourc
 	ctx, cancel := context.WithTimeout(ctx, pluginReadBudget)
 	defer cancel()
 	capture := h.pluginSessionCapture(ctx, p, epoch, source)
-	before, ok := capturePlugin(ctx, h, capture)
+	before, ok := askActor(ctx, h, capture)
 	if !ok || before.snap.Revision == 0 || p.ctx.Err() != nil {
 		return nil, "unavailable"
 	}
@@ -114,7 +114,7 @@ func (h *handle) pluginSession(ctx context.Context, p *peer, epoch uint64, sourc
 	if err != nil || ctx.Err() != nil {
 		return nil, "unavailable"
 	}
-	after, ok := capturePlugin(ctx, h, capture)
+	after, ok := askActor(ctx, h, capture)
 	if !ok || after.stamp != before.stamp || h.s.lookupHandle(h.id) != h || p.ctx.Err() != nil || ctx.Err() != nil {
 		return nil, "unavailable"
 	}

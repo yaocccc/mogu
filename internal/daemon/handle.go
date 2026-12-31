@@ -147,20 +147,27 @@ func (h *handle) post(job func()) bool {
 	}
 }
 
-// askActor runs a short synchronous job from outside the actor. jobs is
-// unbuffered: a successful post hands fn directly to the loop, which runs
-// it before checking shutdown again. Cancellation only stops the wait.
+// askActor budgets both the unbuffered handoff and the reply. Don't start
+// work for an expired caller. Once started, fn runs to completion; use
+// the daemon context for publication that must outlive a requesting peer.
 func askActor[T any](ctx context.Context, h *handle, fn func() T) (result T, ok bool) {
 	done := make(chan T, 1)
-	if !h.post(func() { done <- fn() }) {
-		return result, false
-	}
 	select {
-	case v := <-done:
-		return v, true
 	case <-ctx.Done():
-		return result, false
+	case <-h.done:
+	case <-h.s.ctx.Done():
+	case h.jobs <- func() {
+		if ctx.Err() == nil {
+			done <- fn()
+		}
+	}:
+		select {
+		case v := <-done:
+			return v, ctx.Err() == nil
+		case <-ctx.Done():
+		}
 	}
+	return result, false
 }
 
 func (h *handle) touch() { h.last = time.Now() }
@@ -278,7 +285,12 @@ func (h *handle) nextAlarm() time.Time {
 // outlives its last subscriber only by ColdGrace (open-to-subscribe gap,
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
-	return !h.routes.hasDebt() && !h.routes.mutating() && h.routes.writer == nil && !h.routes.inFlight() && !running(h.phase) && len(h.subs) == 0
+	return len(h.subs) == 0 && h.coldWithoutWriter()
+}
+
+func (h *handle) coldWithoutWriter() bool {
+	r := &h.routes
+	return !running(h.phase) && r.writer == nil && !r.inFlight() && !r.hasDebt() && !r.mutating()
 }
 
 // coldReopenable reports whether a handle owns no live writer, pending open,
@@ -286,7 +298,7 @@ func (h *handle) coldCandidate() bool {
 // unpublished draft, so openLogical may safely retire and reopen it.
 func (h *handle) coldReopenable() bool {
 	r := &h.routes
-	return !running(h.phase) && r.writer == nil && r.opening == "" && !r.inFlight() && !r.hasDebt() && !r.writeFenced() && !r.mutating() && h.creation == nil
+	return h.creation == nil && !r.writeFenced() && h.coldWithoutWriter()
 }
 
 // Drop the projection cache when the last reader leaves, including forced closes.
