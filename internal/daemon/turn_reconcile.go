@@ -136,8 +136,11 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 
 func (h *handle) tailIdle() bool {
 	r := &h.routes
+	// A pending stop callback can outlive its writer. Only native ownership
+	// and outstanding delivery evidence prevent this read, not the callback.
 	return h.creation == nil && !h.retired && h.logicalID != "" &&
-		r.writer == nil && !r.inFlight() && r.acceptedDebt == nil && !r.cleanupFenced && !r.mutating()
+		r.writer == nil && r.opening == "" && !r.cleanupFenced && !r.mutating() &&
+		len(r.turns) == 0 && !r.awaitingReceipt()
 }
 
 func (h *handle) reconcileIdleTail() {

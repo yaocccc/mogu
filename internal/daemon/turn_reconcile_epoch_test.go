@@ -36,6 +36,10 @@ func TestIdleTailWaitsForColdCommandsOpen(t *testing.T) {
 	h.routes.attachWriter(nil)
 	h.routes.control = routeControl{}
 	require.That(t, h.tailIdle(), "idle proof still blocked after failed open")
+
+	// Writer release can finish before a pending stop callback.
+	h.routes.stopping = true
+	require.That(t, h.tailIdle(), "a late stop callback blocked reconciliation after release")
 }
 
 func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
