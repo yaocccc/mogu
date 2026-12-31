@@ -303,6 +303,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	state := "unknown"
 	switch r.State {
 	case driver.NotWritten, driver.Rejected:
+		delete(h.routes.delegatedSteers, j.op.ID)
 		state = "failed"
 		reason = cmp.Or(reason, "not_accepted")
 	case driver.Accepted:
@@ -376,6 +377,8 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	ops := h.routes.turns[turn]
 	delete(h.routes.turns, turn)
 	if len(h.routes.turns) == 0 {
+		h.routes.delegatedSteers = nil
+		h.routes.pendingRecovery = nil
 		h.endRouteWork()
 	}
 	for _, o := range ops {
@@ -503,6 +506,8 @@ func (h *handle) interruptRouteOperations() error {
 	}
 	r := &h.routes
 	r.settle = nil
+	r.delegatedSteers = nil
+	r.pendingRecovery = nil
 	// A detached ACK can keep failing after EOF. It must not keep the
 	// writer's previously accepted turns alive.
 	for turn, ops := range r.turns {

@@ -199,6 +199,8 @@ func agentToolError(name string, v any, err error) error {
 		return errors.New("subagent_not_found; check the direct subagent's logicalId")
 	case reason == "stale_operation":
 		reason += "; no matching dispatch for this request"
+	case reason == "writer_busy" && name == "interrupt_subagent":
+		reason += "; if the subagent stays busy, ask the user to open it and press Stop to recover pending input"
 	case reason == "writer_busy":
 		reason += "; wait for the current work to finish"
 	case reason == "subagent_archived":

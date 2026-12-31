@@ -147,10 +147,13 @@ func (r *routeState) beforePromptEvent(e driver.Event, settling bool) bool {
 // watchRoute projects events only while this writer still owns the route.
 func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.settle = nil
+	h.routes.delegatedSteers = nil
+	h.routes.pendingRecovery = nil
 	h.routes.earlyEnd = nil
 	h.routes.unkeyedStarted = false
 	h.routes.beforePrompt = false
 	h.routes.turnSeq = 0
+	h.routes.lastStartSeq = 0
 	h.routes.requestSeq = 0
 	h.routes.stream = routeStream{}
 	h.routes.users = turnUsers{}
@@ -264,6 +267,8 @@ func (h *handle) watchRoute(w *execution.Session) {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
+					r.lastStartSeq = ev.Seq
+					r.pendingRecovery = nil
 					if unkeyed && policy.SpontaneousRuns && unkeyedSettling {
 						// Two runs before the independent idle proof: either could
 						// own the prompt. Preserve admission and the idle fence,

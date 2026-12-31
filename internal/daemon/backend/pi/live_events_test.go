@@ -126,6 +126,20 @@ func TestPiSteerSlotEvidence(t *testing.T) {
 	r.translate([]byte(empty))
 	second := translated(t, &r, user)
 	require.That(t, first.Live.Items[0].OperationID == "" && len(second.Live.Items) == 2 && second.Live.Items[1].OperationID == "B", second.Live.Items)
+
+	// Follow-up queue counts survive settlement for conservative post-abort clearing,
+	// while malformed followUp fields fail closed by clearing slot attribution.
+	var rf runEvents
+	translated(t, &rf, start)
+	rf.translate([]byte(`{"type":"queue_update","steering":["s"],"followUp":["f"]}`))
+	_, _, err = rf.translateFrame(rpc.Event{QueuedOperation: "S1", Data: []byte(`{"type":"agent_settled"}`)})
+	require.NoError(t, err)
+	require.That(t, len(rf.live.steers.slots) == 1 && rf.live.steers.slots[0] == "S1" && rf.live.steers.followUp == 1, rf.live.steers)
+
+	var rb runEvents
+	translated(t, &rb, start)
+	rb.translate([]byte(`{"type":"queue_update","steering":["s"],"followUp":null}`))
+	require.That(t, len(rb.live.steers.slots) == 0 && rb.live.steers.followUp == 0, rb.live.steers)
 }
 
 func TestPiLiveParent(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -27,6 +28,40 @@ func TestClearedDraft(t *testing.T) {
 	} {
 		draft, err := clearedDraft([]byte(raw), nil, nil)
 		require.That(t, err == driver.ErrDeliveryUnknown && draft == "", raw, draft, err)
+	}
+}
+
+func TestCanClearPending(t *testing.T) {
+	state := func(raw string) session.NativeActivity {
+		t.Helper()
+		var a session.NativeActivity
+		require.NoError(t, json.Unmarshal([]byte(raw), &a))
+		return a
+	}
+	allowed := map[string]bool{"s1": true, "s2": true}
+	for _, tc := range []struct {
+		name     string
+		state    string
+		steering []string
+		followUp int
+		allowed  map[string]bool
+		want     bool
+	}{
+		{"single-allowed", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1}`, []string{"s1"}, 0, allowed, true},
+		{"multiple-allowed", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":2,"steering":["a","b"],"followUp":[]}`, []string{"s1", "s2"}, 0, allowed, true},
+		{"empty-allowed", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1}`, []string{"s1"}, 0, nil, false},
+		{"empty-slots", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1}`, nil, 0, allowed, false},
+		{"anonymous-slot", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":2}`, []string{"s1", ""}, 0, allowed, false},
+		{"user-slot", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":2}`, []string{"s1", "user"}, 0, allowed, false},
+		{"event-followup", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1}`, []string{"s1"}, 1, allowed, false},
+		{"state-followup", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1,"followUp":["later"]}`, []string{"s1"}, 0, allowed, false},
+		{"pending-count-mismatch", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":2}`, []string{"s1"}, 0, allowed, false},
+		{"state-steering-mismatch", `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1,"steering":["a","b"]}`, []string{"s1"}, 0, allowed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := canClearPending(state(tc.state), readActivity{steering: tc.steering, followUp: tc.followUp}, tc.allowed)
+			require.That(t, got == tc.want, tc.name, got, tc.want)
+		})
 	}
 }
 

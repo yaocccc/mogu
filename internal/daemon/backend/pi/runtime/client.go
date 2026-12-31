@@ -37,8 +37,8 @@ type Config struct {
 type Event struct {
 	Data json.RawMessage
 	Err  error
-	// QueuedOperation ties the previous event to a local steer whose queued
-	// reply followed it. Never placed on the wire or used as delivery proof.
+	// QueuedOperation identifies the sole queue update between a local
+	// steer and its queued reply. Not wire data or proof of delivery.
 	QueuedOperation string
 	// AfterPrompt is the latest primary write eligible at agent_start
 	// ingress. It excludes earlier runs, but does not prove acceptance.
@@ -90,6 +90,7 @@ type Client struct {
 	writes               chan *writeRequest
 	lastPrompt           atomic.Pointer[string] // local operation ID; never on the wire
 	enqueued             atomic.Uint64
+	queueUpdates         atomic.Uint64
 	events               chan Event
 	incoming             chan Event
 	readPrompt           *string // stdout reader only: prompt at the first byte of this frame
@@ -351,7 +352,7 @@ func (c *Client) callWritten(ctx context.Context, id string, command map[string]
 		}
 	}
 	c.mu.Lock()
-	c.pending[id] = pendingCall{command: typ, ch: ch, steer: steer, after: c.EnqueuedEvents()}
+	c.pending[id] = pendingCall{command: typ, ch: ch, steer: steer, after: c.queueUpdates.Load()}
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	err := c.send(ctx, request, nil, prompt)
@@ -668,13 +669,18 @@ func (c *Client) handleFrame(raw []byte) {
 	if envelope.Type == "response" && envelope.ID != "" {
 		if call, ok := c.takePending(envelope.ID, ""); ok {
 			r := decodeReply(raw, call.command)
-			// Replies bypass the event queue. Carry this edge on the next frame.
-			if call.steer != "" && c.EnqueuedEvents() > call.after && PromptDisposition(r.data) == "queued" {
+			// More than one queue change makes the association ambiguous:
+			// our input may already have been consumed and replaced. Stream
+			// deltas do not affect it. Carry the ACK on the next event.
+			if call.steer != "" && c.queueUpdates.Load() == call.after+1 && PromptDisposition(r.data) == "queued" {
 				c.queued = call.steer
 			}
 			call.ch <- r
 		}
 		return
+	}
+	if envelope.Type == "queue_update" {
+		c.queueUpdates.Add(1)
 	}
 	event := Event{Data: raw}
 	if envelope.Type == "agent_start" && c.readPrompt != nil {

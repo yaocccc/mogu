@@ -38,6 +38,7 @@ type liveRun struct {
 // anonymous: neither queue contents nor user payloads identify a submission.
 type steerSlots struct {
 	slots         []string
+	followUp      int
 	added         bool
 	next, current string
 	primary       string // first user echo of a fresh prompt only
@@ -54,11 +55,20 @@ func (*steerSlot) UnmarshalJSON(raw []byte) error {
 }
 
 func (q *steerSlots) update(data []byte) {
-	var update struct{ Steering draftField[[]steerSlot] }
-	if len(data) > maxLiveBytes || json.Unmarshal(data, &update) != nil || update.Steering.value == nil || len(update.Steering.value) > maxLiveRows {
+	var update struct {
+		Steering draftField[[]steerSlot]
+		FollowUp draftField[[]steerSlot]
+	}
+	if len(data) > maxLiveBytes || json.Unmarshal(data, &update) != nil ||
+		update.Steering.value == nil || len(update.Steering.value) > maxLiveRows ||
+		update.FollowUp.set && (update.FollowUp.value == nil || len(update.FollowUp.value) > maxLiveRows) {
 		*q = steerSlots{}
 		return
 	}
+	if update.FollowUp.set {
+		q.followUp = len(update.FollowUp.value)
+	}
+	q.added = false
 	n := len(update.Steering.value)
 	switch n - len(q.slots) {
 	case 1:
@@ -66,9 +76,8 @@ func (q *steerSlots) update(data []byte) {
 		q.added = true
 	case -1:
 		q.next, q.slots = q.slots[0], q.slots[1:]
-	case 0:
-		// Follow-up queue change; no steering delivery.
 	default:
+		// Even an unchanged length may be a replacement, not a follow-up.
 		q.slots = make([]string, n)
 	}
 }
