@@ -86,6 +86,9 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 		}
 	}
 	if err != nil {
+		// A failed open owns cleanup, not the binding's optional capabilities.
+		// In particular, don't advertise live models or idle probes to the actor.
+		s.binding = struct{ driver.Binding }{b}
 		close(s.events)
 		close(s.pumpDone)
 		if partial {

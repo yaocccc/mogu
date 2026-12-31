@@ -50,7 +50,7 @@ type binding struct {
 	turnWG           sync.WaitGroup
 	closeMu          sync.Mutex
 	cleanup          cleanupPhase // guarded by closeMu, independent of event-stream EOF
-	createNotWritten bool         // failed before any possible native creation
+	sessionUntouched bool         // failed before any possible native creation or resume
 }
 
 type cleanupPhase uint8
@@ -1011,19 +1011,23 @@ func (b *binding) Close() error {
 		b.emitMu.Lock()
 		close(b.events)
 		b.emitMu.Unlock()
-		if b.d != nil && b.sessionID != "" {
-			b.d.store.FinishWriter(b.sessionID, err != nil)
-		}
 	}
 	if err != nil {
+		// Before a session RPC, keep the reservation only until reap.
+		// Once the request may have reached storage the fence is durable
+		// for this process, even if a later cleanup attempt succeeds.
+		if first && !b.sessionUntouched && b.d != nil && b.sessionID != "" {
+			b.d.fenceWriter(b.sessionID)
+		}
 		b.cleanup = cleanupPending
 		return err
 	}
 	b.cleanup = cleanupDone
-	if !first && !b.createNotWritten {
-		// Transport recovery cannot clear a storage fence or disprove
-		// creation after a missing or malformed native reply.
+	if !first && !b.sessionUntouched {
 		return driver.ErrUnconfirmedExit
+	}
+	if b.d != nil && b.sessionID != "" {
+		b.d.releaseWriter(b.sessionID)
 	}
 	return nil
 }

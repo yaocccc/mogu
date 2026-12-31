@@ -34,7 +34,20 @@ for line in sys.stdin:
     msg = json.loads(line)
     method, result = msg["method"], {}
     if method == "initialize" and not os.path.exists("bad-init"):
-        result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"close": {}}}}
+        caps = {"close": {}}
+        if not os.path.exists("no-resume"):
+            caps["resume"] = {}
+        result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": caps}}
+        if os.path.exists("auth-failed"):
+            result["authMethods"] = [{"id": "gemini-api-key"}]
+    elif method in ("session/resume", "authenticate"):
+        if method == "session/resume":
+            with open("resumed", "a") as f: f.write(msg["params"]["sessionId"] + "\n")
+        if os.path.exists("auth-failed"):
+            code = -32000 if method == "session/resume" else -32001
+            print(json.dumps({"jsonrpc":"2.0", "id":msg["id"], "error":{"code":code}}), flush=True)
+            continue
+        result = {"sessionId": 123 if os.path.exists("invalid-id") else "other-session"}
     elif method == "session/new" and not os.path.exists("bad-new"):
         result = {"sessionId": "sess-retry", "configOptions": [{"id":"model", "currentValue":"a"}]}
     elif method == "session/close":
@@ -204,6 +217,62 @@ func TestOpenFailureOwnsPartialClient(t *testing.T) {
 			}
 			_, err = os.Stat(filepath.Join(dir, "trace"))
 			require.That(t, os.IsNotExist(err), "closed an unverified session", err)
+		})
+	}
+}
+
+func TestResumeCleanupBeforeAndAfterNativeWrite(t *testing.T) {
+	for _, mode := range []string{"bad-init", "no-resume", "wrong-resume", "invalid-id", "auth-failed"} {
+		t.Run(mode, func(t *testing.T) {
+			d, dir := detachedDriver(t)
+			sent := mode != "bad-init" && mode != "no-resume"
+			if mode == "auth-failed" {
+				t.Setenv("GEMINI_API_KEY", "fixture")
+			}
+			// A second driver sharing the same store creates a real fixture DB.
+			bin, err := filepath.Abs("../../../../tests/fake_agy_acp.py")
+			require.NoError(t, err)
+			peer, err := New(Config{Bin: bin, Root: d.store.Scope().Root()})
+			require.NoError(t, err)
+			defer peer.Close()
+			ctx := t.Context()
+			seed, err := peer.Open(ctx, driver.OpenRequest{CWD: dir, Epoch: 1})
+			require.NoError(t, err)
+			key := seed.Source().Key
+			require.NoError(t, seed.Close())
+
+			require.NoError(t, os.WriteFile(filepath.Join(dir, mode), nil, 0o600))
+			req := driver.OpenRequest{CWD: dir, Resume: &key, Epoch: 2}
+			b, err := d.Open(ctx, req)
+			if b != nil {
+				defer func() {
+					_ = os.Remove(filepath.Join(dir, "hold"))
+					_ = b.Close()
+				}()
+			}
+			require.That(t, b != nil && errors.Is(err, procutil.ErrCleanup) && b.Source().Key.ID == "", "lost partial resume", err)
+			_, err = peer.Open(ctx, req)
+			if sent {
+				require.That(t, err == driver.ErrUnavailable, "lost storage fence before reap", err)
+			} else {
+				require.That(t, err == driver.ErrBusy, "lost reservation before reap", err)
+			}
+			reapDetached(t, dir, b.(*binding).c)
+			verdict := b.Close()
+			trace, err := os.ReadFile(filepath.Join(dir, "resumed"))
+			if sent {
+				require.That(t, err == nil && string(trace) == key.ID+"\n" && verdict == driver.ErrUnconfirmedExit, err, verdict)
+				_, err = peer.Open(ctx, req)
+				require.That(t, errors.Is(err, driver.ErrUnavailable), "lost storage fence after ambiguous resume", err)
+				return
+			}
+			require.That(t, os.IsNotExist(err), "unexpected resume", string(trace))
+			require.NoError(t, verdict)
+			replacement, err := peer.Open(ctx, req)
+			require.NoError(t, err)
+			defer replacement.Close()
+			require.NoError(t, b.Close())
+			require.That(t, replacement.Source().Key == key && d.acquireWriter(key.ID) == driver.ErrBusy, "old cleanup released replacement")
 		})
 	}
 }

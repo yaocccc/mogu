@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -422,4 +423,197 @@ func TestPiCatalogReplyAfterRetirement(t *testing.T) {
 	replies := f.replies()
 	require.That(t, h.retired && f.p.ctx.Err() == nil, replies)
 	require.That(t, len(replies) == 1 && replies[1] != nil && replies[1].Code == proto.CodeNotFound, "missing session closed reply", replies)
+}
+
+// The first resume returns a binding with no verified identity and an
+// outstanding Close. The actor drives each retry before the next assertion.
+type partialResumeDriver struct {
+	*drivertest.Fake
+	policy  driver.ExecutionPolicy
+	binding *partialResumeBinding
+}
+
+func (d *partialResumeDriver) ExecutionPolicy() driver.ExecutionPolicy { return d.policy }
+
+type partialResumeBinding struct {
+	driver.Binding
+	driver.LiveCatalog
+	driver.IdleChecker
+	closeErr error
+	closes   int
+	probes   int
+}
+
+func (b *partialResumeBinding) LiveModels(ctx context.Context, list *driver.ModelList) ([]driver.RouteModel, error) {
+	b.probes++
+	return b.LiveCatalog.LiveModels(ctx, list)
+}
+
+func (b *partialResumeBinding) ConfirmIdle(ctx context.Context) (bool, error) {
+	b.probes++
+	return b.IdleChecker.ConfirmIdle(ctx)
+}
+
+func (b *partialResumeBinding) Source() driver.Source {
+	return driver.Source{Epoch: b.Binding.Source().Epoch}
+}
+
+func (b *partialResumeBinding) Close() error {
+	b.closes++
+	if driver.BindingReleased(b.closeErr) {
+		if err := b.Binding.Close(); err != nil {
+			return err
+		}
+	}
+	return b.closeErr
+}
+
+func (d *partialResumeDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.Fake.Open(ctx, req)
+	if err != nil || req.Resume == nil || d.binding != nil {
+		return b, err
+	}
+	d.binding = &partialResumeBinding{
+		Binding: b, LiveCatalog: b.(driver.LiveCatalog), IdleChecker: b.(driver.IdleChecker),
+		closeErr: driver.ErrUnavailable,
+	}
+	return d.binding, errors.Join(driver.ErrHistory, d.binding.Close())
+}
+
+func failFirstResume(t *testing.T, policy driver.ExecutionPolicy, draft *shutdownDraft) (*exitFixture, *partialResumeDriver) {
+	t.Helper()
+	d := &partialResumeDriver{
+		Fake:   drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}}),
+		policy: policy,
+	}
+	f := newCatalogActor(t, d)
+	h, r := f.h, &f.h.routes
+	h.file = ""
+	require.NoError(t, r.writer.Close())
+	nextCodexPost(t, h)() // EOF
+	if policy.EOF == driver.FencedReleaseOnEOF {
+		nextCodexPost(t, h)() // fenced release callback
+	}
+	r.detachWriter()
+	r.cleanupFenced = false
+	h.phase, h.failure = proto.PhaseCold, ""
+	if draft != nil {
+		h.creation = &sessionCreation{op: "draft", instance: h.source, key: h.nativeRef.Key, cwd: h.state.Cwd, store: draft}
+	}
+	var openErr error
+	h.openRouteWriter(h.nativeRef, func(err error) { openErr = err })
+	nextCodexPost(t, h)()
+	require.That(t, errors.Is(openErr, driver.ErrHistory), openErr)
+	w := r.writer
+	require.That(t, w != nil && w.Source().Key.ID == "" && r.cleanupOnly && r.writeFenced() && h.phase == proto.PhaseCold,
+		"failed resume did not fence actor", w != nil, r.cleanupFenced, h.phase)
+	require.That(t, !w.CanLiveModels() && !w.CanConfirmIdle() && d.binding.closes == 1, "failed resume exposed live capabilities or retried cleanup")
+	require.That(t, h.snapshot.Meta.BindingEpoch == r.epoch && h.snapshot.Meta.Actions == (proto.SessionActions{}),
+		"stale actions after failed resume", h.snapshot.Meta.BindingEpoch, r.epoch, h.snapshot.Meta.Actions)
+	return f, d
+}
+
+func TestFailedResumePartialCleanupFencesAndRecovers(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		policy     driver.ExecutionPolicy
+		releaseErr error
+		wantForce  string
+	}{
+		{name: "clean_retry"},
+		{
+			name:       "unconfirmed_exit_retry",
+			policy:     driver.ExecutionPolicy{EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true},
+			releaseErr: driver.ErrUnconfirmedExit,
+			wantForce:  "cleanup_pending",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, d := failFirstResume(t, tc.policy, nil)
+			h, r := f.h, &f.h.routes
+			w := r.writer
+			keyB := h.nativeRef.Key
+			keyB.ID = "other-session-on-same-instance"
+			require.That(t, h.s.blockedRouteWriter("worker", driver.NativeKey{}), "creation bypassed cleanup")
+			require.That(t, h.s.blockedRouteWriter("worker", keyB), "other handle bypassed cleanup")
+			require.That(t, !h.s.blockedRouteWriter("other", keyB), "unrelated instance blocked")
+
+			// Model discovery stays read-only and uses the cold catalog.
+			h.routeRequest(f.p, testSessionCall(t, proto.Frame{ID: 5, Method: proto.MethodSessionModels, Params: marshal(proto.SessionRef{Session: h.id})}))
+			nextCodexPost(t, h)()
+			models, replied := f.replies()[5]
+			require.That(t, replied && models == nil && len(r.catalog) == 1, "cold models unavailable", models)
+			routeID := r.catalog[0].RouteID
+
+			// Original handle fence: failed binding is only for Close retries.
+			err := h.submitInput(f.p, sessionCall{submit: &proto.SubmitParams{
+				OperationID: "blocked-submit", RouteID: routeID, Text: "blocked",
+			}}, nil)
+			require.That(t, err != nil && wireErr(err).Reason == "binding_closing", err)
+			_, err = h.nativeOwner(f.p, false)
+			require.That(t, err != nil && wireErr(err).Reason == "binding_closing", err)
+			_, ok := r.reserveResume("worker")
+			require.That(t, !ok, "reserved resume over cleanup-only writer")
+			h.routeRequest(f.p, testSessionCall(t, proto.Frame{ID: 1, Method: proto.MethodSessionAbort, Params: marshal(proto.SessionRef{Session: h.id})}))
+			h.confirmRouteClose(f.p, proto.Frame{ID: 2})
+			replies := f.replies()
+			require.That(t, replies[1] != nil && replies[1].Reason == "binding_closing", "abort used failed binding", replies)
+			require.That(t, replies[2] != nil && replies[2].Code == proto.CodeBusy, "normal close did not reject failed binding", replies)
+			require.That(t, d.binding.probes == 0 && d.Counts().Stops == 0 && d.Counts().NativeSends == 0, d.binding.probes, d.Counts())
+
+			// First force-close retry still fails cleanup: fence remains across both handles.
+			h.routeRequest(f.p, testSessionCall(t, proto.Frame{ID: 3, Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Session: h.id, Force: true})}))
+			nextCodexPost(t, h)()
+			replies = f.replies()
+			require.That(t, replies[3] != nil && replies[3].Reason == "cleanup_pending", replies)
+			require.That(t, r.writer == w && r.cleanupFenced && h.s.blockedRouteWriter("worker", keyB), "failed retry dropped fence")
+
+			// Allow Close to release with the configured first release verdict.
+			d.binding.closeErr = tc.releaseErr
+			h.routeRequest(f.p, testSessionCall(t, proto.Frame{ID: 4, Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Session: h.id, Force: true})}))
+			nextCodexPost(t, h)()
+			replies = f.replies()
+			if tc.wantForce == "" {
+				reply, ok := replies[4]
+				require.That(t, ok && reply == nil && h.phase == proto.PhaseCold, replies, h.phase)
+			} else {
+				require.That(t, replies[4] != nil && replies[4].Reason == tc.wantForce, replies)
+			}
+			// First release verdict stays sticky on repeated Close; fences clear for recovery.
+			require.That(t, w.Close() == tc.releaseErr && d.binding.closes == 3, "release verdict or attempt count changed", d.binding.closes)
+			require.That(t, r.writer == nil && !r.cleanupFenced && !r.writeFenced(), "original handle wedged after release", r.writer != nil, r.cleanupFenced)
+			require.That(t, !h.s.blockedRouteWriter("worker", keyB) && !h.s.blockedRouteWriter("worker", driver.NativeKey{}), "other handles still blocked")
+
+			// Original handle recovers and accepts a fresh submission on a replacement writer.
+			require.NoError(t, h.submitInput(f.p, sessionCall{submit: &proto.SubmitParams{
+				OperationID: "recovered", RouteID: routeID, Text: "after cleanup",
+			}}, nil))
+			for r.sending != nil {
+				nextCodexPost(t, h)()
+			}
+			saved, err := h.s.index.Operation(t.Context(), "recovered")
+			require.NoError(t, err)
+			require.That(t, saved.State == "accepted" && h.phase == proto.PhaseLive && d.Counts().NativeSends == 1, saved, h.phase, d.Counts())
+		})
+	}
+
+	// A failed resume binding must never authorize finalizing a private draft on force close or shutdown.
+	for _, via := range []string{"force_close", "shutdown"} {
+		t.Run("private_draft_"+via, func(t *testing.T) {
+			store := &shutdownDraft{}
+			f, d := failFirstResume(t, driver.ExecutionPolicy{}, store)
+			h, r := f.h, &f.h.routes
+			d.binding.closeErr = nil
+			if via == "force_close" {
+				var closeErr error
+				h.releaseRouteWriter(releaseForce, func(err error) { closeErr = err })
+				nextCodexPost(t, h)()
+				require.NoError(t, closeErr)
+				require.That(t, r.writer == nil && r.cleanupFenced && !h.finishPrivateDraft(), "draft fence dropped after failed-open release")
+			} else {
+				h.endRoutes()
+			}
+			require.That(t, !store.inspected && d.Counts().Writers == 0, "failed-open cleanup authorized private draft")
+		})
+	}
 }

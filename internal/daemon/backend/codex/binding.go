@@ -77,8 +77,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	var e error
 	if r.Resume != nil {
-		b.src.Key = *r.Resume
-		if e = d.scope.Check(b.src.Key); e != nil {
+		if e = d.scope.Check(*r.Resume); e != nil {
 			return nil, e
 		}
 	}
@@ -124,7 +123,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return failed(driver.ErrBusy)
 		}
 		expectedSession = h.SessionID
-		if e = d.scope.Check(b.src.Key); e != nil {
+		if e = d.scope.Check(*r.Resume); e != nil {
 			return failed(e)
 		}
 	}

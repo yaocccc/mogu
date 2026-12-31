@@ -105,9 +105,16 @@ func (b *sessionBinding) finishIdentityRelease(c bindingClose, err error, privat
 // execution policy doesn't turn the failure into a terminal writer exit.
 func (b *sessionBinding) applyRelease(err error, mode releaseMode, saved bool) (failed bool) {
 	exited := mode == releaseExited
+	cleanupOnly := b.cleanupOnly
 	fenceFailure := b.writer.ExecutionPolicy().FenceCleanupFailure
 	if driver.BindingReleased(err) {
 		b.detachWriter()
+	}
+	if cleanupOnly {
+		// A failed open never owned a live writer. Reaping releases the
+		// runtime slot for a saved session, never a private draft.
+		b.cleanupFenced = !driver.BindingReleased(err) || !saved
+		return fenceFailure && err != nil
 	}
 	if mode == releaseForce || fenceFailure {
 		b.cleanupFenced = exited || err != nil

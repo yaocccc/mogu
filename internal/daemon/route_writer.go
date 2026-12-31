@@ -47,7 +47,7 @@ func (h *handle) openRouteWriterLost(m catalog.NativeRef, then func(error), lost
 		disabled, e := h.s.disabledTools(m.Instance, m.Key.Kind)
 		if e == nil {
 			req.DisabledTools = disabled
-			w, e = h.routes.controller.Open(ctx, h.s.backends, m.Instance, req)
+			w, e = h.openBinding(ctx, m.Instance, req)
 		}
 		// A submit can fail live preflight before reaching the setter
 		// fence. Check the resumed writer while the slot is still held.
@@ -57,11 +57,17 @@ func (h *handle) openRouteWriterLost(m catalog.NativeRef, then func(error), lost
 			drift, proofErr = h.s.verifyResumedSettings(id, m, w.InitialState())
 		}
 		if !h.post(func() {
-			if e != nil && h.phase == proto.PhaseStarting {
-				h.phase = previous
-			}
-			h.routes.attachWriter(w)
-			if e == nil {
+			if e != nil {
+				if h.phase == proto.PhaseStarting {
+					h.phase = previous
+				}
+				h.routes.attachCleanup(w)
+				if w != nil {
+					// A stale preflight may ignore then; publish the fence regardless.
+					h.publish()
+				}
+			} else {
+				h.routes.attachWriter(w)
 				h.source = m.Instance
 				h.state.ID = m.Key.ID
 				h.phase = proto.PhaseLive
@@ -399,6 +405,18 @@ func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 			h.endFailed(errors.New("unexpected native session identity"))
 		})
 	})
+}
+
+// A failed create or resume can leave a resource without a verified key.
+// Fence its scope before waiting for either the actor or a Close retry.
+func (h *handle) openBinding(ctx context.Context, instance string, req driver.OpenRequest) (*execution.Session, error) {
+	w, err := h.routes.controller.Open(ctx, h.s.backends, instance, req)
+	if err != nil && w != nil {
+		h.s.mu.Lock()
+		maputil.Put(&h.s.routeCleanup, w, instance)
+		h.s.mu.Unlock()
+	}
+	return w, err
 }
 
 func (h *handle) releaseRoute(w *execution.Session) error {

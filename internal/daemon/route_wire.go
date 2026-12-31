@@ -154,7 +154,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		NewToolUsage:    s.plugins.newToolUsage(i.Kind),
 	}
 	h.bindWriterTools(&req)
-	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
+	w, e := h.openBinding(openCtx, i.ID, req)
 	if e != nil {
 		// An unpublished actor won't have a shutdown pass. Settle the
 		// cleanup we inherited before judging a proven pre-create failure.
@@ -494,7 +494,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if err = h.checkStopTarget(f.ref); err != nil {
 			break
 		}
-		if h.routes.closing() {
+		if h.routes.closing() || h.routes.cleanupOnly {
 			err = logicalUnavailable("binding_closing")
 			break
 		}

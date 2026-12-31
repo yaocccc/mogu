@@ -306,6 +306,8 @@ type pendingOpenDriver struct {
 
 type pendingOpenBinding struct {
 	driver.Binding
+	driver.LiveCatalog
+	driver.IdleChecker
 	src      driver.Source
 	attempts int
 }
@@ -324,7 +326,10 @@ func (d *pendingOpenDriver) Open(ctx context.Context, req driver.OpenRequest) (d
 	if err != nil {
 		return nil, err
 	}
-	d.binding = &pendingOpenBinding{Binding: b, src: b.Source()}
+	d.binding = &pendingOpenBinding{
+		Binding: b, src: b.Source(),
+		LiveCatalog: b.(driver.LiveCatalog), IdleChecker: b.(driver.IdleChecker),
+	}
 	if d.invalid {
 		d.binding.src.Epoch++
 	}
@@ -341,6 +346,7 @@ func TestMultiBackendControllerOwnsPartialCleanup(t *testing.T) {
 		s, err := c.Open(t.Context(), r, "mem", req)
 		require.That(t, s != nil && errors.Is(err, driver.ErrSettingsUnconfirmed) && errors.Is(err, driver.ErrUnavailable) && d.binding.attempts == 1, "double cleanup", d.binding.attempts, err)
 		require.That(t, !s.Active() && (s.Source().Key.ID == "") == invalid && s.Source().Epoch == req.Epoch, "wrong cleanup scope", s.Source())
+		require.That(t, !s.CanLiveModels() && !s.CanConfirmIdle(), "failed open still advertised live capabilities")
 		_, live := <-s.Events()
 		require.That(t, !live, "forwarded a failed writer's events")
 		got, err := s.Send(t.Context(), driver.Input{OperationID: "stale", Text: "do not write"})
