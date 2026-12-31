@@ -314,15 +314,15 @@ func (h *handle) releaseRouteWriterLost(mode releaseMode, reply func(error), los
 				defer h.runParked() // reply to the initiating close first
 			}
 			pendingWake := park && (r.wakeReady != nil || h.hasParkedReport())
-			if writerReleased(e) {
+			if driver.BindingReleased(e) {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 			}
 			// If writer_closed failed to settle a send, its callback cannot
 			// clear it after detach. Keep new submissions fenced.
 			saved := r.sending == nil && h.creation == nil && h.logicalID != "" &&
-				h.nativeRef.Key.ID != "" && h.nativeRef.Key == w.Source().Key
-			if r.applyRelease(e, force, exited, saved) {
+				h.nativeRef.Key.ID != "" && (r.cleanupOnly || h.nativeRef.Key == w.Source().Key)
+			if r.applyRelease(e, mode, saved) {
 				h.phase, h.failure = proto.PhaseFailed, "writer exited"
 				h.reconcileIdleTail()
 				h.publish()

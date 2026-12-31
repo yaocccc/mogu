@@ -46,8 +46,9 @@ type RemoteError struct {
 func (e *RemoteError) Error() string { return fmt.Sprintf("codex app-server error %d", e.Code) }
 
 type Config struct {
-	Bin, Dir, Home string   // trusted executable, absolute working directory and CODEX_HOME
-	Env            []string // nil: inherit the daemon's native environment; Home always wins
+	Bin, Dir, Home string        // trusted executable, absolute working directory and CODEX_HOME
+	Env            []string      // nil: inherit the daemon's native environment; Home always wins
+	CloseTimeout   time.Duration // zero uses stdiorpc.DefaultCloseTimeout
 }
 
 type Client struct {
@@ -117,7 +118,9 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}
 	cmd.Env = append(cmd.Env, "CODEX_HOME="+cfg.Home)
-	conn, err := stdiorpc.Start(cmd, codexConnOpts())
+	opts := codexConnOpts()
+	opts.CloseTimeout = cfg.CloseTimeout
+	conn, err := stdiorpc.Start(cmd, opts)
 	if err != nil {
 		return nil, errors.New("cannot start codex app-server")
 	}

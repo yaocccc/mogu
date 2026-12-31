@@ -26,7 +26,6 @@ const (
 	maxEventBytes = 32 << 20
 	writeTimeout  = 15 * time.Second
 	drainTimeout  = time.Second
-	closeTimeout  = 5 * time.Second
 )
 
 var (
@@ -196,12 +195,13 @@ type rpcResponse struct {
 }
 
 type clientConfig struct {
-	Bin        string
-	Dir        string
-	ExtraArgs  []string
-	GeminiDir  string
-	AppDataDir string
-	Env        []string
+	Bin          string
+	Dir          string
+	ExtraArgs    []string
+	GeminiDir    string
+	AppDataDir   string
+	Env          []string
+	CloseTimeout time.Duration
 }
 
 type agentCaps struct {
@@ -229,9 +229,7 @@ type client struct {
 	caps        agentCaps
 	authMethods []string
 
-	closeOnce  sync.Once
-	cleanupErr error
-	wg         sync.WaitGroup
+	wg sync.WaitGroup
 }
 
 func (c *client) connOpts() stdiorpc.Options {
@@ -239,7 +237,6 @@ func (c *client) connOpts() stdiorpc.Options {
 		MaxFrame:          maxFrame,
 		WriteTimeout:      writeTimeout,
 		DrainTimeout:      drainTimeout,
-		CloseTimeout:      closeTimeout,
 		ErrClosed:         errClientClosed,
 		ErrProtocol:       errProtocol,
 		ErrLimit:          errLimit,
@@ -289,7 +286,9 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 		requests: map[string]*rpcRequest{},
 		wake:     make(chan struct{}, 1),
 	}
-	conn, err := stdiorpc.Start(cmd, c.connOpts())
+	opts := c.connOpts()
+	opts.CloseTimeout = cfg.CloseTimeout
+	conn, err := stdiorpc.Start(cmd, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -297,8 +296,12 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 
 	c.wg.Go(c.readLoop)
 	c.wg.Go(c.pumpLoop)
+	return c, nil
+}
 
-	// Negotiate ACP v1 with strict client capabilities (no host fs/terminal callbacks).
+// Negotiate ACP v1 with strict client capabilities (no host fs/terminal callbacks).
+// The binding already owns the transport, including on negotiation failure.
+func (c *client) initialize(ctx context.Context) error {
 	var initRes struct {
 		ProtocolVersion   int             `json:"protocolVersion"`
 		AgentCapabilities json.RawMessage `json:"agentCapabilities"`
@@ -306,7 +309,7 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 			ID string `json:"id"`
 		} `json:"authMethods"`
 	}
-	_, err = c.Call(ctx, "initialize", map[string]any{
+	_, err := c.Call(ctx, "initialize", map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
 			"terminal": false,
@@ -318,12 +321,10 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 		"clientInfo": map[string]string{"name": "mogu", "version": "1"},
 	}, &initRes)
 	if err != nil {
-		_ = c.Close()
-		return nil, err
+		return err
 	}
 	if initRes.ProtocolVersion != 1 {
-		_ = c.Close()
-		return nil, fmt.Errorf("%w: unsupported ACP protocolVersion %d", errProtocol, initRes.ProtocolVersion)
+		return fmt.Errorf("%w: unsupported ACP protocolVersion %d", errProtocol, initRes.ProtocolVersion)
 	}
 	c.caps = parseAgentCaps(initRes.AgentCapabilities)
 	for _, m := range initRes.AuthMethods {
@@ -331,7 +332,7 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 			c.authMethods = append(c.authMethods, m.ID)
 		}
 	}
-	return c, nil
+	return nil
 }
 
 func parseAgentCaps(raw json.RawMessage) agentCaps {
@@ -403,11 +404,9 @@ func (c *client) signalWakeLocked() {
 }
 
 func (c *client) Close() error {
-	c.closeOnce.Do(func() {
-		c.cleanupErr = c.conn.Close()
-		c.wg.Wait()
-	})
-	return c.cleanupErr
+	err := c.conn.Close()
+	c.wg.Wait()
+	return err
 }
 
 func (c *client) Notify(ctx context.Context, method string, params any) (writeStatus, error) {

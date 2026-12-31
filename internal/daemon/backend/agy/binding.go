@@ -47,20 +47,27 @@ type binding struct {
 	handledSeq  uint64
 	handledCh   chan struct{}
 
-	turnWG    sync.WaitGroup
-	closeOnce sync.Once
-	closeErr  error
+	turnWG           sync.WaitGroup
+	closeMu          sync.Mutex
+	cleanup          cleanupPhase // guarded by closeMu, independent of event-stream EOF
+	sessionUntouched bool         // failed before any possible native creation or resume
 }
 
-func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSession json.RawMessage, sessionSeq uint64) *binding {
-	cfg := newConfigState()
-	cfg.applySessionResult(rawSession, sessionSeq)
+type cleanupPhase uint8
+
+const (
+	cleanupOpen cleanupPhase = iota
+	cleanupPending
+	cleanupDone
+)
+
+func newBinding(d *Driver, c *client, src driver.Source, sessionID string) *binding {
 	return &binding{
 		d:             d,
 		c:             c,
 		src:           src,
 		sessionID:     sessionID,
-		config:        cfg,
+		config:        newConfigState(),
 		events:        make(chan driver.Event, 256),
 		detached:      make(chan struct{}),
 		closingCh:     make(chan struct{}),
@@ -986,54 +993,73 @@ func (b *binding) cancelDialogsForOp(op string, emit bool) {
 }
 
 func (b *binding) Close() error {
-	b.closeOnce.Do(func() {
-		b.mu.Lock()
-		b.closed = true
-		close(b.detached) // release blocked emits even if the actor has gone away
-		// Drain already matched replies, including a handoff still queued
-		// between the two prompts. Never wait for a new reply on close.
-		var through uint64
-		if p := b.proj.rpc; p != nil && p.id != 0 {
-			b.c.mu.Lock()
-			if b.c.pending[p.id] == nil || b.overlap != nil && b.c.pending[b.overlap.rpc.id] == nil {
-				through = b.c.recvSeq
-			}
-			b.c.mu.Unlock()
-		}
-		b.mu.Unlock()
-		if through != 0 {
-			ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
-			_ = b.waitHandledCtx(ctx, through)
-			cancel()
-		}
-		close(b.closingCh)
-
-		b.cancelDialogsForOp("", false)
-
-		// Best-effort graceful session/close so AGY checkpoints SQLite WAL.
-		if b.c.caps.close && b.c.Err() == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), closeRPCTimeout)
-			_, _ = b.c.Call(ctx, "session/close", map[string]string{"sessionId": b.sessionID}, nil)
-			cancel()
-		}
-
-		cleanupErr := b.c.Close()
-
+	b.closeMu.Lock()
+	defer b.closeMu.Unlock()
+	if b.cleanup == cleanupDone {
+		return nil
+	}
+	first := b.cleanup == cleanupOpen
+	if first {
+		b.detach()
+	}
+	err := b.c.Close()
+	if first {
 		if b.pumpDone != nil {
 			<-b.pumpDone
 		}
 		b.turnWG.Wait()
-
 		b.emitMu.Lock()
 		close(b.events)
 		b.emitMu.Unlock()
-
-		if cleanupErr != nil {
+	}
+	if err != nil {
+		// Before a session RPC, keep the reservation only until reap.
+		// Once the request may have reached storage the fence is durable
+		// for this process, even if a later cleanup attempt succeeds.
+		if first && !b.sessionUntouched && b.d != nil && b.sessionID != "" {
 			b.d.fenceWriter(b.sessionID)
-			b.closeErr = errors.Join(driver.ErrUnconfirmedExit, cleanupErr)
-		} else {
-			b.d.releaseWriter(b.sessionID)
 		}
-	})
-	return b.closeErr
+		b.cleanup = cleanupPending
+		return err
+	}
+	b.cleanup = cleanupDone
+	if !first && !b.sessionUntouched {
+		return driver.ErrUnconfirmedExit
+	}
+	if b.d != nil && b.sessionID != "" {
+		b.d.releaseWriter(b.sessionID)
+	}
+	return nil
+}
+
+func (b *binding) detach() {
+	b.mu.Lock()
+	b.closed = true
+	close(b.detached) // release blocked emits even if the actor has gone away
+	// Drain already matched replies, including a handoff still queued
+	// between the two prompts. Never wait for a new reply on close.
+	var through uint64
+	if p := b.proj.rpc; p != nil && p.id != 0 {
+		b.c.mu.Lock()
+		if b.c.pending[p.id] == nil || b.overlap != nil && b.c.pending[b.overlap.rpc.id] == nil {
+			through = b.c.recvSeq
+		}
+		b.c.mu.Unlock()
+	}
+	b.mu.Unlock()
+	if through != 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+		_ = b.waitHandledCtx(ctx, through)
+		cancel()
+	}
+	close(b.closingCh)
+
+	b.cancelDialogsForOp("", false)
+
+	// Best-effort graceful session/close so AGY checkpoints SQLite WAL.
+	if b.src.Key.ID != "" && b.c.caps.close && b.c.Err() == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), closeRPCTimeout)
+		_, _ = b.c.Call(ctx, "session/close", map[string]string{"sessionId": b.sessionID}, nil)
+		cancel()
+	}
 }

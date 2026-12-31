@@ -44,6 +44,10 @@ for line in sys.stdin:
 	if err != nil {
 		t.Fatalf("startClient: %v", err)
 	}
+	if err := c.initialize(t.Context()); err != nil {
+		_ = c.Close()
+		t.Fatal(err)
+	}
 	return c
 }
 
@@ -221,7 +225,8 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		}
 		c := newPipeClient(inW, nil, 0)
 		rawSess := json.RawMessage(`{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`)
-		b := newBinding(nil, c, driver.Source{Epoch: 1}, "sess-race", rawSess, 0)
+		b := newBinding(nil, c, driver.Source{Epoch: 1}, "sess-race")
+		b.config.applySessionResult(rawSess, 0)
 		cleanup := func() {
 			close(b.closingCh)
 			c.stop(errClientClosed)
@@ -449,7 +454,8 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		c.wg.Go(c.pumpLoop)
 
 		rawSess := json.RawMessage(`{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`)
-		b := newBinding(nil, c, driver.Source{Epoch: 1}, "sess-race", rawSess, 0)
+		b := newBinding(nil, c, driver.Source{Epoch: 1}, "sess-race")
+		b.config.applySessionResult(rawSess, 0)
 		b.start("")
 		defer func() {
 			close(b.closingCh)
@@ -791,7 +797,8 @@ func TestPermissionAsyncRaces(t *testing.T) {
 func TestPumpLoopBurstCoalescingPreservesOrderAndBoundaries(t *testing.T) {
 	const initCfg = `{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`
 	c := newQueueClient(64)
-	b := newBinding(nil, c, driver.Source{Epoch: 1}, "s", []byte(initCfg), 0)
+	b := newBinding(nil, c, driver.Source{Epoch: 1}, "s")
+	b.config.applySessionResult([]byte(initCfg), 0)
 	b.proj = newTurnProjector("op-burst", "hello", nil)
 
 	push := func(update string) {

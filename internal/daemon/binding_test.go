@@ -18,17 +18,17 @@ func TestBindingAcquisitionAndCleanup(t *testing.T) {
 	if _, ok := b.reserveResume("other"); ok {
 		t.Fatal("replaced attached writer")
 	}
-	release := func(force bool, err error) {
+	release := func(mode releaseMode, err error) {
 		t.Helper()
 		c, ok := b.beginRelease()
 		require.That(t, ok && b.finishClose(c), "release rejected")
-		require.That(t, !b.applyRelease(err, force, false, false), "ordinary cleanup treated as EOF")
+		require.That(t, !b.applyRelease(err, mode, false), "ordinary cleanup treated as EOF")
 	}
-	release(false, driver.ErrBusy)
+	release(releaseGraceful, driver.ErrBusy)
 	require.That(t, b.writer == w && !b.writeFenced(), "ordinary failure lost writer or forced a fence")
-	release(true, driver.ErrBusy)
+	release(releaseForce, driver.ErrBusy)
 	require.That(t, b.writer == w && b.writeFenced() && !b.closing(), "forced failure lost cleanup fence")
-	release(true, nil)
+	release(releaseForce, nil)
 	require.That(t, b.writer == nil && !b.writeFenced(), "successful retry did not release writer")
 
 	epoch, ok := b.reserveResume("next")

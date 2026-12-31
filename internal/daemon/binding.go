@@ -19,6 +19,7 @@ type sessionBinding struct {
 	activity       uint64 // invalidates idle evidence and handoff history reads
 	close          bindingClose
 	cleanupFenced  bool
+	cleanupOnly    bool // failed open retained solely for Close retries
 	verifyIdle     bool // this writer may have started work without a usable receipt
 	idle           bindingIdle
 	nativeMutation atomic.Bool // also read off-actor during file/open conflict checks
@@ -50,14 +51,24 @@ func (b *sessionBinding) reserveResume(instance string) (uint64, bool) {
 // Failed creations instead close their unpublished writer directly.
 func (b *sessionBinding) attachWriter(w *execution.Session) {
 	if w != nil {
-		b.writer, b.writerInstance = w, b.opening
+		b.writer, b.writerInstance, b.cleanupOnly = w, b.opening, false
 	}
 	b.opening = ""
 }
 
+// A failed resume with pending cleanup retains the writer only for Close
+// retries, fenced against writes, actions, and private draft finalization.
+func (b *sessionBinding) attachCleanup(w *execution.Session) {
+	b.attachWriter(w)
+	if w != nil {
+		b.cleanupFenced = true
+		b.cleanupOnly = true
+	}
+}
+
 // Detach only the runtime. Its last instance, epoch, and any independent
 // cleanup fence still matter to the cold handle.
-func (b *sessionBinding) detachWriter() { b.writer, b.verifyIdle = nil, false }
+func (b *sessionBinding) detachWriter() { b.writer, b.verifyIdle, b.cleanupOnly = nil, false, false }
 
 func (b *sessionBinding) matchesWriter(w *execution.Session, epoch uint64) bool {
 	return b.writer == w && b.epoch == epoch

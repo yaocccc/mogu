@@ -90,30 +90,33 @@ func (b *sessionBinding) finishIdentityRelease(c bindingClose, err error, privat
 	if !b.finishClose(c) {
 		return false
 	}
-	if err == nil {
-		// A bound session can reopen on an explicit write. Never authorize
-		// finalizing a private draft on the strength of resource cleanup.
+	if driver.BindingReleased(err) {
+		// Only a clean release of a bound session permits an explicit
+		// reopen. Resource cleanup alone can never finalize a draft.
 		b.detachWriter()
-		b.cleanupFenced = private
+		b.cleanupFenced = private || err != nil
 	}
 	return true
-}
-
-// An unconfirmed exit retires the runtime, but is not a clean shutdown.
-func writerReleased(err error) bool {
-	return err == nil || err == driver.ErrUnconfirmedExit
 }
 
 // Apply only after finishClose accepts the release and the actor has
 // dropped the old writer's display and dialogs. A failed Close normally
 // retains the slot for retry. Forced cleanup fences writes even when the
 // execution policy doesn't turn the failure into a terminal writer exit.
-func (b *sessionBinding) applyRelease(err error, force, exited, saved bool) (failed bool) {
+func (b *sessionBinding) applyRelease(err error, mode releaseMode, saved bool) (failed bool) {
+	exited := mode == releaseExited
+	cleanupOnly := b.cleanupOnly
 	fenceFailure := b.writer.ExecutionPolicy().FenceCleanupFailure
-	if writerReleased(err) {
+	if driver.BindingReleased(err) {
 		b.detachWriter()
 	}
-	if force || fenceFailure {
+	if cleanupOnly {
+		// A failed open never owned a live writer. Reaping releases the
+		// runtime slot for a saved session, never a private draft.
+		b.cleanupFenced = !driver.BindingReleased(err) || !saved
+		return fenceFailure && err != nil
+	}
+	if mode == releaseForce || fenceFailure {
 		b.cleanupFenced = exited || err != nil
 	}
 	if exited && err == driver.ErrUnconfirmedExit && saved {

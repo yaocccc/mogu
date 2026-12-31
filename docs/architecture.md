@@ -116,6 +116,7 @@ Web 按原 `operationId` 查回执。重连、订阅和手动核对只有在连�
 
 - 默认空闲 `2h` 可回收；全局空闲写者超 `20` 个时按 FIFO 施压回收（至少满 `minIdleDuration = 1h`）。
 - 失败封闭：关闭前复查待答对话框、未结算回执与原生空闲状态（`ConfirmIdle`，Codex 与 Antigravity CLI 额外核查 `BackgroundIdle`）；无法确认空闲即保留写者。
+- 进程回收不等于存储可信。`driver.BindingReleased` 只判断是否可释放运行时槽；重复关闭同一 `execution.Session` 保留原存储裁决，不能借此发布或丢弃未核实的草稿。
 
 ### 本机 MCP 服务（ask_question）
 
@@ -279,6 +280,7 @@ Writer lifetime is decoupled from subscriptions: unsubscribing never cancels a r
 
 - Writers become eligible after a `2h` default idle timeout, or earlier via FIFO eviction when more than `20` idle writers are open (respecting `minIdleDuration = 1h`).
 - Fail-closed: before shutting down a writer, `mogud` rechecks pending dialogs, unsettled receipts, and native idle state (`ConfirmIdle`, plus `BackgroundIdle` on Codex and Antigravity CLI), retaining the writer whenever idle cannot be confirmed.
+- Reaping a process does not establish storage integrity. `driver.BindingReleased` determines only whether the runtime slot can be released. Repeated closes of an `execution.Session` preserve the original storage verdict and cannot authorize publishing or discarding an unverified draft.
 
 ### Local MCP server (ask_question)
 

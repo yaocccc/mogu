@@ -85,7 +85,10 @@ func (s *Server) startNew(p *peer, id uint64, v proto.SessionNewParams) error {
 }
 
 func (s *Server) recordFailedOpen(id string, w *execution.Session, err error) {
-	if w == nil && errors.Is(err, driver.ErrCreateNotWritten) && !errors.Is(err, driver.ErrDeliveryUnknown) {
+	// Reaping a partial binding leaves no runtime to retry, but cannot
+	// certify the absence of a native creation.
+	if w == nil && errors.Is(err, driver.ErrCreateNotWritten) &&
+		!errors.Is(err, driver.ErrDeliveryUnknown) && !errors.Is(err, driver.ErrUnconfirmedExit) {
 		_ = s.index.EndUnsentCreate(s.ctx, id)
 		return
 	}
@@ -151,12 +154,14 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		NewToolUsage:    s.plugins.newToolUsage(i.Kind),
 	}
 	h.bindWriterTools(&req)
-	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
+	w, e := h.openBinding(openCtx, i.ID, req)
 	if e != nil {
-		s.recordFailedOpen(opID, w, e)
-		if w != nil {
-			h.releaseRoute(w)
+		// An unpublished actor won't have a shutdown pass. Settle the
+		// cleanup we inherited before judging a proven pre-create failure.
+		if w != nil && h.releaseRoute(w) == nil {
+			w = nil
 		}
+		s.recordFailedOpen(opID, w, e)
 		return proto.SessionOpened{}, e
 	}
 	h.routes.attachWriter(w)
@@ -489,7 +494,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if err = h.checkStopTarget(f.ref); err != nil {
 			break
 		}
-		if h.routes.closing() {
+		if h.routes.closing() || h.routes.cleanupOnly {
 			err = logicalUnavailable("binding_closing")
 			break
 		}
