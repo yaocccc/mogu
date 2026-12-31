@@ -29,6 +29,8 @@ type agentMessage struct {
 }
 
 type agentList struct {
+	LogicalID       *string `json:"logicalId,omitempty" jsonschema:"Filter by one direct subagent's logicalId."`
+	Compact         *bool   `json:"compact,omitempty" jsonschema:"Status and lastDispatch without result summaries or model lookup. Reads no history."`
 	OperationID     *string `json:"operationId,omitempty" jsonschema:"Check one uncertain dispatch or steer by its original operationId. Use alone. Missing is not proof of non-delivery; never resend."`
 	IncludeArchived *bool   `json:"includeArchived,omitempty" jsonschema:"Include archived subagents for reference only."`
 }
@@ -106,13 +108,7 @@ func (s *Server) agentTools(id, parent string, resume bool) []mcp.Tool {
 	}
 	return append(tools,
 		agentTool("list_subagents", "Find a direct subagent to reuse, or check an uncertain delivery once by operationId. Pending work (pending: true) can outlast a completed lastDispatch. Do not poll or resend.", nil, func(ctx context.Context, in agentList) (any, error) {
-			if in.OperationID != nil {
-				if in.IncludeArchived != nil || strings.TrimSpace(*in.OperationID) == "" {
-					return nil, errInvalidAgentArguments
-				}
-				return s.delegatedReceipt(ctx, id, *in.OperationID)
-			}
-			return s.listSubagents(ctx, id, in.IncludeArchived != nil && *in.IncludeArchived)
+			return s.listSubagents(ctx, id, in)
 		}),
 		agentTool("send_message", reuseSubagentDescription, nil, func(ctx context.Context, in agentMessage) (any, error) {
 			return s.messageChild(ctx, id, in)

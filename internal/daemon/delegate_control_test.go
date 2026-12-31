@@ -659,6 +659,8 @@ func TestDelegateOtherParent(t *testing.T) {
 	e.client = piMCP(t, e.fixture, pid).connect(t)
 	list := e.tool(t, "list_subagents", map[string]string{}, false)
 	require.That(t, stringify(list.StructuredContent) == `{"subagents":[]}`, list.StructuredContent)
+	list = e.tool(t, "list_subagents", map[string]any{"logicalId": op.LogicalID, "compact": true}, false)
+	require.That(t, stringify(list.StructuredContent) == `{"subagents":[]}`, list.StructuredContent)
 	missing := e.tool(t, "list_subagents", map[string]string{"operationId": "missing"}, true)
 	foreign := e.tool(t, "list_subagents", map[string]string{"operationId": op.OperationID}, true)
 	require.That(t, stringify(missing.Content) == stringify(foreign.Content), foreign.Content)

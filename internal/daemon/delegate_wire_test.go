@@ -83,6 +83,9 @@ func TestDelegateReceiptLookup(t *testing.T) {
 	for _, args := range []map[string]any{
 		{"operationId": " "},
 		{"operationId": "initial", "includeArchived": false},
+		{"operationId": "initial", "logicalId": "child"},
+		{"operationId": "initial", "compact": false},
+		{"logicalId": "  "},
 	} {
 		result := e.tool(t, "list_subagents", args, true)
 		require.That(t, strings.Contains(stringify(result.Content), "invalid_arguments"), result.Content)
@@ -111,6 +114,20 @@ func TestDelegateListReroutedModel(t *testing.T) {
 	res := e.tool(t, "list_subagents", map[string]string{}, false)
 	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
 	require.That(t, len(list.Subagents) == 1 && list.Subagents[0].LogicalID == op.LogicalID && list.Subagents[0].Model == live.Meta.Model.ID, list)
+	res = e.tool(t, "list_subagents", map[string]any{"logicalId": op.LogicalID, "compact": true}, false)
+	var compact struct {
+		Subagents []struct {
+			LogicalID, Title, Model string
+			Pending                 bool
+			LastDispatch            proto.OperationStatus
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &compact))
+	require.That(t, len(compact.Subagents) == 1, compact)
+	row := compact.Subagents[0]
+	require.That(t, row.LogicalID == op.LogicalID && row.Title == "Reviewer" && row.Model == "" && row.Pending && row.LastDispatch.OperationID == op.OperationID, row)
+	res = e.tool(t, "list_subagents", map[string]string{"logicalId": "missing"}, false)
+	require.That(t, stringify(res.StructuredContent) == `{"subagents":[]}`, res.StructuredContent)
 	require.That(t, e.cxCount(t, "thread/read") == before, "listing reread native history for a live model")
 
 	edgeAnswer(e.w, child, dialog)

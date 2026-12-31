@@ -62,13 +62,27 @@ func delegateSummary(text string) string {
 	return previewPrefix(text, limit-len("…"))
 }
 
-func (s *Server) listSubagents(ctx context.Context, parent string, includeArchived bool) (subagentList, error) {
-	children, err := s.index.Subagents(ctx, parent)
+func (s *Server) listSubagents(ctx context.Context, parent string, in agentList) (subagentList, error) {
+	if in.OperationID != nil {
+		if in.IncludeArchived != nil || in.LogicalID != nil || in.Compact != nil || strings.TrimSpace(*in.OperationID) == "" {
+			return subagentList{}, errInvalidAgentArguments
+		}
+		return s.delegatedReceipt(ctx, parent, *in.OperationID)
+	}
+	if in.LogicalID != nil && strings.TrimSpace(*in.LogicalID) == "" {
+		return subagentList{}, errInvalidAgentArguments
+	}
+	includeArchived := in.IncludeArchived != nil && *in.IncludeArchived
+	compact := in.Compact != nil && *in.Compact
+	children, err := s.index.Subagents(ctx, parent, in.LogicalID)
 	if err != nil {
 		return subagentList{}, err
 	}
 	out := subagentList{Subagents: make([]subagentInfo, 0, len(children))}
-	identities := s.backendIdentities()
+	var identities []backendIdentity
+	if !compact {
+		identities = s.backendIdentities()
+	}
 	type catalogKey struct{ instance, cwd string }
 	directories := make(map[catalogKey]routeDirectory)
 	for _, child := range children {
@@ -100,6 +114,11 @@ func (s *Server) listSubagents(ctx context.Context, parent string, includeArchiv
 		row := &out.Subagents[len(out.Subagents)-1]
 		if op.ID != "" {
 			row.LastDispatch = &delegateDispatch{OperationID: op.ID, State: op.State, Reason: op.Reason, NotDelivered: op.NotDelivered}
+		}
+		// Compact rows use only the index and published status. Even finding
+		// a cold model can otherwise require a full native history scan.
+		if compact {
+			continue
 		}
 		if h != nil {
 			live, ok := askActor(ctx, h, func() delegateView {

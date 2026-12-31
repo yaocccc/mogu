@@ -32,7 +32,7 @@ func subagentsChanged() error {
 
 // Exclude mutable display fields, including the activity ordering of Subagents.
 func (s *Server) deletionGroup(ctx context.Context, parent catalog.Session, v proto.SessionsDeleteParams) ([]*sessionDeletion, string, error) {
-	children, err := s.index.Subagents(ctx, parent.ID)
+	children, err := s.index.Subagents(ctx, parent.ID, nil)
 	if err != nil {
 		return nil, "", err
 	}
