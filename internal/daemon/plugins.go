@@ -21,7 +21,6 @@ import (
 type pluginBridge struct {
 	manager        *plugin.Manager
 	views          atomic.Pointer[toolview.Registry]
-	enabled        atomic.Bool
 	summaryChanged chan struct{}
 	slots          chan struct{}
 }
@@ -87,7 +86,6 @@ func (s *Server) initPlugins() {
 	if err := b.manager.Reload(s.cfg.Plugins); err != nil {
 		log.Printf("mogud: load plugins: %v", err)
 	}
-	b.enabled.Store(len(b.manager.IDs()) != 0)
 	s.info.PluginCommands = b.manager.Commands()
 	s.info.PluginSummaries = s.summaries()
 }
@@ -126,6 +124,10 @@ func (h *handle) sendNotice(e notify.Event) {
 
 // The manager owns notification targets and delivery. These wrappers tolerate a
 // server without plugins (some tests build one directly).
+func (b *pluginBridge) hasEvents() bool {
+	return b.manager != nil && b.manager.HasEvents()
+}
+
 func (b *pluginBridge) notificationGeneration() uint64 {
 	if b.manager == nil {
 		return 0

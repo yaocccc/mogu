@@ -54,7 +54,7 @@ func (h *handle) beginRouteNotice(j *routeInput) {
 	b := &h.s.plugins
 	h.notificationGeneration = b.notificationGeneration()
 	capture := b.notificationSubscribed(h.notificationGeneration, "")
-	if !j.op.Delegated && !capture && !b.enabled.Load() {
+	if !j.op.Delegated && !capture && !b.hasEvents() {
 		h.routes.notice = nil
 		return
 	}
@@ -168,7 +168,7 @@ func (h *handle) notification(kind string) notify.Event {
 // Only new, actionable requests reach this hook. In particular an answer
 // retry, a snapshot, and restoring a dialog on reconnect are not requests.
 func (h *handle) notifyDialog(d *proto.Dialog, approval, reason, question string) {
-	if !h.s.plugins.enabled.Load() {
+	if !h.s.plugins.hasEvents() {
 		return
 	}
 	e := h.notification("input.required")
