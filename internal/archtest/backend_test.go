@@ -18,8 +18,8 @@ func neutralPackage(pkg string) bool {
 }
 
 var neutralRule = rule{
-	Deny:   []string{daemonPath + "backend", daemonPath + "session"},
-	Reason: "native RPC, process and history formats belong to adapters, not shared drivers, execution or catalog",
+	Deny:   []string{daemonPath + "backend", daemonPath + "session", module + "/internal/proto"},
+	Reason: "shared drivers, execution and catalog are independent of native adapters, session projections and public wire types",
 }
 
 // Import edges cannot detect inline Pi commands. The native protocol builds
@@ -81,8 +81,8 @@ func TestMultiBackendNeutralWire(t *testing.T) {
 func TestMultiBackendBoundaryGuard(t *testing.T) {
 	for _, from := range []string{"driver", "execution", "catalog/scanner"} {
 		root := daemonPath + from
-		for _, imp := range []string{"backend/pi", "session"} {
-			g := graph{root: {"wrapper"}, "wrapper": {daemonPath + imp}}
+		for _, imp := range []string{daemonPath + "backend/pi", daemonPath + "session", module + "/internal/proto"} {
+			g := graph{root: {"wrapper"}, "wrapper": {imp}}
 			if !neutralPackage(root) || len(violations(g, root, neutralRule)) != 1 {
 				t.Errorf("guard missed %s importing %s via wrapper", root, imp)
 			}
