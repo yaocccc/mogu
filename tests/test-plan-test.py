@@ -119,6 +119,25 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertEqual(forced_off["go"]["mode"], "test")
 
+            # Consolidated receipt projection keeps the union of source E2E specs without changing sibling paths.
+            delivery_specs = ["e2e/agy-live.spec.mjs", "e2e/composer.spec.mjs", "e2e/direct-send.spec.mjs"]
+            smoke_spec = ["e2e/smoke.spec.mjs"]
+            receipt_cases = (
+                ("internal/daemon/receipt_projection.go", delivery_specs + smoke_spec),
+                ("internal/daemon/route_receipt.go", delivery_specs),
+                ("internal/daemon/route_state.go", delivery_specs),
+                ("internal/daemon/route_wire.go", smoke_spec),
+            )
+            write_files(root, {rel: "package daemon\n" for rel, _ in receipt_cases})
+            for rel, want_specs in receipt_cases:
+                with self.subTest(path=rel):
+                    plan = tp.build_plan(root, [{"status": "M", "path": rel}], "HEAD", skip_go_list=True)
+                    self.assertEqual(plan["go"]["mode"], "test-race")
+                    self.assertEqual([p["pkg"] for p in plan["go"]["packages"]], ["./internal/archtest", "./internal/daemon"])
+                    self.assertTrue(plan["e2e"]["run"])
+                    self.assertFalse(plan["e2e"]["all"])
+                    self.assertEqual(plan["e2e"]["specs"], want_specs)
+
     def test_go_delete_and_rename_edge_cases(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
