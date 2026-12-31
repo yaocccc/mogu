@@ -204,6 +204,10 @@ function holdFocus(e: MouseEvent) {
 
 // ---- focus ----
 
+// A swipe doesn't transfer focus like a tap. Don't wake a dismissed phone keyboard behind the drawer.
+watch(() => ui.drawerOpen, open => {
+  if (open && narrow.value) area.value?.blur()
+})
 watch(
   () => props.tab?.id,
   () =>
