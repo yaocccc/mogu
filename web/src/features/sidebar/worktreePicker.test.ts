@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from 'vitest'
 import { DOMWrapper, enableAutoUnmount, mount } from '@vue/test-utils'
-import { Codes, Methods, type WorktreesListResult } from '@/protocol/types'
+import { Codes, Methods, type Error as WireError, type WorktreesListResult } from '@/protocol/types'
 import { bootTestPage, flush } from '../../../tests/helpers'
 
 enableAutoUnmount(afterEach)
@@ -242,4 +242,87 @@ it('does not retarget a sending draft when a create response arrives late', asyn
   expect(env.tab.cwd).toBe('/p')
   expect(find('draft-worktree').exists()).toBe(false)
   expect(find('worktree-name').exists()).toBe(false)
+})
+
+const branchHead = '0123456789abcdef0123456789abcdef01234567'
+const conflict = { code: Codes.Conflict, message: 'branch exists', branchHead }
+
+async function createConflict(env: Awaited<ReturnType<typeof boot>>, error: WireError = conflict) {
+  await find('worktree-create').trigger('click')
+  env.sock().push({ id: env.creates().at(-1)!.id, error })
+  await flush()
+}
+
+it('requires confirmation to reset an existing branch and sends its full tip only once', async () => {
+  const env = await boot()
+  await openForm()
+  await createConflict(env)
+  const params = { cwd: '/p', name: 'fix-login' }
+  expect(env.creates().map(f => f.params)).toEqual([params])
+  const panel = find('confirm-message')
+  expect(panel.text()).toContain(params.name)
+  expect(panel.text()).toContain(branchHead.slice(0, 12))
+  expect(panel.text()).not.toContain(branchHead)
+  expect(panel.text()).toContain('HEAD')
+  expect(panel.text()).toContain('may be lost')
+  expect(find('worktree-create').attributes('disabled')).toBeDefined()
+  const confirm = find('confirm-yes')
+  expect(document.activeElement).toBe(find('confirm-cancel').element)
+  await confirm.trigger('keydown', { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(find('confirm-cancel').element)
+  await confirm.trigger('keydown', { key: 'Tab' })
+  expect(find('worktree-menu').exists()).toBe(true)
+  await Promise.all([confirm.trigger('click'), confirm.trigger('click')])
+  expect(env.creates().map(f => f.params)).toEqual([params, { ...params, overwriteBranchHead: branchHead }])
+  env.sock().reply(env.creates()[1].id!, { cwd: '/trees/fix-login', branch: 'fix-login' })
+  await flush()
+  expect(env.tab.cwd).toBe('/trees/fix-login')
+  expect(find('worktree-menu').exists()).toBe(false)
+})
+
+it('discards the old tip on cancel, edit or reconnect and never retries automatically', async () => {
+  const env = await boot()
+  await openForm()
+  for (const action of ['cancel', 'escape', 'edit', 'reconnect']) {
+    await createConflict(env)
+    const cancel = find('confirm-cancel')
+    expect(cancel.exists()).toBe(true)
+    if (action === 'cancel') await cancel.trigger('click')
+    if (action === 'escape') await cancel.trigger('keydown', { key: 'Escape' })
+    if (action === 'edit') await find('worktree-name').setValue('other')
+    if (action === 'reconnect') env.connection.connection.generation++
+    await flush()
+    expect(find('confirm-yes').exists()).toBe(false)
+    expect(env.tab.cwd).toBe('/p')
+  }
+  expect(env.creates().map(f => f.params)).toEqual(['fix-login', 'fix-login', 'fix-login', 'other']
+    .map(name => ({ cwd: '/p', name })))
+})
+
+it('warns once if the connection drops during a confirmed reset', async () => {
+  const env = await boot()
+  const { ui } = await import('@/stores/ui')
+  await openForm()
+  await createConflict(env)
+  await find('confirm-yes').trigger('click')
+  env.sock().drop()
+  await flush()
+  expect(find('worktree-menu').exists()).toBe(false)
+  expect(env.creates()).toHaveLength(2)
+  expect(ui.toasts.filter(t => t.text.includes('Check the worktrees and branches'))).toHaveLength(1)
+  env.connection.disconnect()
+})
+
+it('does not offer overwrite for unrelated errors or stale responses', async () => {
+  const env = await boot()
+  await openForm()
+  await createConflict(env, { ...conflict, code: Codes.BadRequest })
+  expect(find('confirm-yes').exists()).toBe(false)
+  expect(find('worktree-menu').get('[role="alert"]').text()).toBeTruthy()
+  await find('worktree-create').trigger('click')
+  env.connection.connection.generation++
+  env.sock().push({ id: env.creates().at(-1)!.id, error: conflict })
+  await flush()
+  expect(find('confirm-yes').exists()).toBe(false)
+  expect(env.creates()).toHaveLength(2)
 })

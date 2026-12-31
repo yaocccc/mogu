@@ -127,6 +127,18 @@ describe('MoguClient', () => {
     await expect(p).rejects.toMatchObject({ code: 'unavailable', reason: 'fork_busy_turn' })
   })
 
+  it('preserves only full Git object IDs in branch conflicts', async () => {
+    const c = client()
+    void c.connect()
+    await opened(c, sockets[0])
+    for (const branchHead of ['a'.repeat(40), 'b'.repeat(64), undefined, '', '\x1b[31m', 'abc123']) {
+      const p = c.call(Methods.WorktreesCreate, { cwd: '/repo', name: 'topic' })
+      const req = sockets[0].request(Methods.WorktreesCreate)!
+      sockets[0].push({ id: req.id, error: { code: Codes.Conflict, message: 'exists', branchHead } })
+      await expect(p).rejects.toMatchObject({ code: Codes.Conflict, branchHead: branchHead && branchHead.length >= 40 ? branchHead : undefined })
+    }
+  })
+
   it.each([1, 3, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16])('rejects protocol version %i', async protocol => {
     const c = client()
     const ready = c.connect()

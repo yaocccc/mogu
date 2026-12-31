@@ -195,15 +195,17 @@ daemon 先检查整组会话的写者是否忙碌、是否有未决操作、是�
 
 ##### Git 工作树
 
-`worktrees.list {cwd}` 只检查 daemon 主机上的指定绝对目录，解析符号链接但不向上查找。非 Git 工作树根目录（包括普通子目录、裸仓库）返回 `{"worktrees":[]}`。否则返回 `{worktrees,defaultDir?}`，跳过裸仓库、可清理或失效的记录。**指定的工作树排第一**，即使它是链接工作树。每项为 `{cwd,branch?,head?}`：实际绝对路径、短分支名（分离 HEAD 时省略）、提交哈希（首次提交前省略）。`defaultDir` 指向 daemon 状态目录下的 `worktrees/`（通常为 `~/.config/mogu/worktrees`）。列出工作树不会创建该目录。未配置状态目录时省略此字段，创建时必须指定 `path`。最多返回指定工作树和另外 256 个，超限报错，不截断。
+`worktrees.list {cwd}` 只检查 daemon 主机上的指定绝对目录，解析符号链接但不向上查找。非 Git 工作树根目录（包括普通子目录、裸仓库）返回 `{"worktrees":[]}`。否则返回 `{worktrees,defaultDir?}`，跳过裸仓库、可清理或失效的记录，以及带有 `mogu: checkout incomplete` 锁的未完成工作树。**指定的工作树排第一**，即使它是链接工作树。每项为 `{cwd,branch?,head?}`：实际绝对路径、短分支名（分离 HEAD 时省略）、提交哈希（首次提交前省略）。`defaultDir` 指向 daemon 状态目录下的 `worktrees/`（通常为 `~/.config/mogu/worktrees`）。列出工作树不会创建该目录。未配置状态目录时省略此字段，创建时必须指定 `path`。最多返回指定工作树和另外 256 个，超限报错，不截断。
 
-`worktrees.create {cwd,name,base?,branch?,path?}` 要求同样的工作树根目录，成功直接返回新工作树对象。达到上述上限后不能再创建。
+`worktrees.create {cwd,name,base?,branch?,path?,overwriteBranchHead?}` 要求同样的工作树根目录，成功直接返回新工作树对象。达到上述上限后不能再创建。
 
 - `name` 必填且不能全为空白，只能是单个目录名，不得为 `.`、`..` 或 `.git`。名称、可选参数均禁用控制字符。
-- `base` 默认取指定工作树的 `HEAD`，必须在本地解析为提交。`branch` 默认取 `name`，必须是新的合法分支名，不得为 `HEAD` 或与已有分支发生层级冲突。两者均不得以 `-` 开头。
+- `base` 默认取指定工作树的 `HEAD`，必须在本地解析为提交。`branch` 默认取 `name`，必须是合法分支名，不得为 `HEAD` 或与已有分支发生层级冲突。两者均不得以 `-` 开头。
 - `path` 默认为 `defaultDir/name`，必须是规范的绝对路径，目标不得存在（包括符号链接）。解析已有父目录的符号链接后，不得含 `.git` 路径段，也不得等于或位于本仓库已登记的工作树路径内。
 
-创建会补建父目录、新建目标目录和无上游分支并检出文件，不创建项目或会话。禁用 Git 钩子和远程拉取；无法排除 smudge/process 过滤器时拒绝创建。每个 daemon 最多并发 4 个列表请求（5 秒）、1 个创建请求（60 秒），满载返回 `busy`。目录不存在返回 `not_found`，参数无效或超限为 `bad_request`，分支或路径冲突为 `conflict`，Git 或文件操作失败可返回 `backend`；不透传 Git 输出。
+默认仅新建无上游分支。若同名本地分支可重置，`conflict` 错误的 `branchHead` 给出该分支的完整提交 ID。客户端须提示重置到 `base` 可能丢失独有提交；仅在用户明确确认后，才可用相同参数加 `overwriteBranchHead: branchHead` 再次请求。分支已变化、被其他工作树占用（包括 `git rebase --update-refs` 预留的分支）或其他冲突均不得覆盖。
+
+创建会补建父目录、新建目标目录并检出文件，不创建项目或会话。禁用 Git 钩子和远程拉取；无法排除 smudge/process 过滤器时拒绝创建。每个 daemon 最多并发 4 个列表请求（5 秒）、1 个创建请求（60 秒），满载返回 `busy`。目录不存在返回 `not_found`，参数无效或超限为 `bad_request`，分支或路径冲突为 `conflict`，Git 或文件操作失败可返回 `backend`；不透传 Git 输出。
 
 断线不会取消已受理的创建。失败可能留下部分改动；收到 `unknown`、超时或丢失回复时，**不要自动重试或清理**。重新列出工作树并核查分支和路径后再决定。
 
@@ -681,7 +683,7 @@ mogud 0.2.1 on myhost (protocol 17)
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.webBundle`](#android-web-更新)、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
 | [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`indexName`、`nativeName`、`title`、`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`omitArchived`、`lastDispatch`）、`sessions.dirs` |
-| [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
+| [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create`（`branchHead`、`overwriteBranchHead`） |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
@@ -910,15 +912,17 @@ Only after actual native history removal and complete session deletion does the 
 
 ##### Git worktrees
 
-`worktrees.list {cwd}` checks only the given absolute directory on the daemon host, resolving symlinks but never searching parents. Outside a checkout root (including ordinary subdirectories and bare repositories), it returns `{"worktrees":[]}`. Otherwise it returns `{worktrees,defaultDir?}`, skipping bare, prunable and missing entries. **The selected checkout comes first**, even when linked. Each row is `{cwd,branch?,head?}`: resolved absolute path, short branch name (absent for detached HEAD) and commit hash (absent before the first commit). `defaultDir` points to `worktrees/` in the daemon state directory (normally `~/.config/mogu/worktrees`). Listing does not create it. Without a configured state directory, the daemon omits `defaultDir` and requires an explicit `path` for creation. More than 256 other checkouts is an error, not a truncated list.
+`worktrees.list {cwd}` checks only the given absolute directory on the daemon host, resolving symlinks but never searching parents. Outside a checkout root (including ordinary subdirectories and bare repositories), it returns `{"worktrees":[]}`. Otherwise it returns `{worktrees,defaultDir?}`, skipping bare, prunable and missing entries and unfinished worktrees locked with `mogu: checkout incomplete`. **The selected checkout comes first**, even when linked. Each row is `{cwd,branch?,head?}`: resolved absolute path, short branch name (absent for detached HEAD) and commit hash (absent before the first commit). `defaultDir` points to `worktrees/` in the daemon state directory (normally `~/.config/mogu/worktrees`). Listing does not create it. Without a configured state directory, the daemon omits `defaultDir` and requires an explicit `path` for creation. More than 256 other checkouts is an error, not a truncated list.
 
-`worktrees.create {cwd,name,base?,branch?,path?}` requires such a checkout root and returns the new worktree object directly. Creation is rejected at the list limit.
+`worktrees.create {cwd,name,base?,branch?,path?,overwriteBranchHead?}` requires such a checkout root and returns the new worktree object directly. Creation is rejected at the list limit.
 
 - `name` is required: one nonblank directory component other than `.`, `..` or `.git`. Neither the name nor the optional fields may contain control characters.
-- `base` defaults to the selected checkout’s `HEAD` and must resolve locally to a commit. `branch` defaults to `name` and must be a valid new branch without namespace conflicts, not `HEAD`. Neither may start with `-`.
+- `base` defaults to the selected checkout’s `HEAD` and must resolve locally to a commit. `branch` defaults to `name` and must be a valid branch name without namespace conflicts, not `HEAD`. Neither may start with `-`.
 - `path` defaults to `defaultDir/name`. It must be a clean absolute path that does not exist, even as a symlink. After resolving existing parent symlinks, it must contain no `.git` component and must not equal or fall inside any registered checkout of this repository.
 
-Creation makes missing parents, the destination and a branch without upstream tracking, then checks out files. It creates no project or session. Git hooks and fetching are disabled; creation fails if smudge/process filters cannot be ruled out. Each daemon allows four concurrent lists (5 s) and one create (60 s); excess requests get `busy`. Missing roots return `not_found`, invalid inputs or excess checkouts `bad_request`, branch or path collisions `conflict`, and Git or filesystem failures can return `backend`. Errors do not expose Git output.
+By default only a new branch without upstream tracking is allowed. For a local branch eligible for reset, the `conflict` error includes its full commit ID in `branchHead`. Warn that resetting to `base` may lose commits unique to the branch. Only after explicit user confirmation may the client repeat the same parameters with `overwriteBranchHead: branchHead`. A changed tip, another checkout using the branch (including reservations by `git rebase --update-refs`) or any other conflict blocks the reset.
+
+Creation makes missing parents and the destination, then checks out files. It creates no project or session. Git hooks and fetching are disabled; creation fails if smudge/process filters cannot be ruled out. Each daemon allows four concurrent lists (5 s) and one create (60 s); excess requests get `busy`. Missing roots return `not_found`, invalid inputs or excess checkouts `bad_request`, branch or path collisions `conflict`, and Git or filesystem failures can return `backend`. Errors do not expose Git output.
 
 Disconnecting does not cancel an admitted create. Failures can leave partial changes. On `unknown`, timeout or lost reply, **never retry or clean up automatically**. List again and inspect the branch and path before deciding.
 
@@ -1396,7 +1400,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.webBundle`](#android-web-updates), [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
 | [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`indexName`, `nativeName`, `title`, `projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `omitArchived`, `lastDispatch`), `sessions.dirs` |
-| [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
+| [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` (`branchHead`, `overwriteBranchHead`) |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |

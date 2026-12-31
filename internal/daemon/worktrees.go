@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+const worktreePending = "mogu: checkout incomplete"
 const maxProjectWorktrees = 1 + 256 // project plus linked checkouts
 const worktreeReadTimeout = 5 * time.Second
 
@@ -94,7 +95,9 @@ func gitExited(err error, code int) bool {
 
 type worktreeProject struct {
 	proto.WorktreesListResult
+	common     string   // shared Git directory
 	registered []string // includes bare and stale entries; never reuse their paths
+	branches   []string // reserved even when the checkout isn't offered in the picker
 }
 
 func checkoutMarker(root string) bool {
@@ -189,6 +192,7 @@ func resolveWorktreeCandidates(ctx context.Context, cwd string) (p worktreeProje
 		return p, root, common, problem(proto.CodeBackend, "cannot list Git worktrees")
 	}
 	p, err = parseWorktrees(root, data)
+	p.common = common
 	return p, root, common, err
 }
 
@@ -377,6 +381,9 @@ func parseWorktrees(root, data string) (worktreeProject, error) {
 				}
 			case "branch":
 				w.Branch = strings.TrimPrefix(value, "refs/heads/")
+			case "locked":
+				// Reserve the path and branch, but never offer a partial checkout.
+				skip = skip || value == worktreePending
 			case "bare", "prunable":
 				skip = true
 			}
@@ -388,6 +395,9 @@ func parseWorktrees(root, data string) (worktreeProject, error) {
 		// Resolve aliases on caller input, not on registrations. A locked
 		// path replaced by a symlink must not relabel the real checkout.
 		p.registered = append(p.registered, w.Cwd)
+		if w.Branch != "" {
+			p.branches = append(p.branches, w.Branch)
+		}
 		if err == nil && real != w.Cwd {
 			p.registered = append(p.registered, real)
 			continue
@@ -418,8 +428,9 @@ func worktreeLimitError() error {
 }
 
 // Git cannot store both a branch and a namespace of the same name. Check
-// both directions before creating any directories. -b remains the final guard.
-func (p worktreeProject) checkBranch(ctx context.Context, branch string) error {
+// both directions before creating any directories. Only an exact, unused
+// local ref can be reset, and only at the tip the user confirmed.
+func (p worktreeProject) checkBranch(ctx context.Context, branch, overwriteHead string) error {
 	root := p.Worktrees[0].Cwd
 	if branch == "HEAD" || strings.HasPrefix(branch, "-") || strings.ContainsFunc(branch, unicode.IsControl) {
 		return problem(proto.CodeBadRequest, "invalid branch")
@@ -434,19 +445,75 @@ func (p worktreeProject) checkBranch(ctx context.Context, branch string) error {
 	conflicts := func(other string) bool {
 		return branch == other || strings.HasPrefix(other, branch+"/") || strings.HasPrefix(branch, other+"/")
 	}
-	for _, w := range p.Worktrees { // unborn branches have no ref yet
-		if conflicts(w.Branch) {
+	for _, other := range p.branches { // unborn branches have no ref yet
+		if conflicts(other) {
 			return problem(proto.CodeConflict, "branch conflicts with a checkout")
 		}
 	}
 	first, _, _ := strings.Cut(branch, "/")
-	refs, err := worktreeGit(ctx, root, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"+first)
+	const format = "%(refname:strip=2) %(objectname) %(symref)"
+	refs, err := worktreeGit(ctx, root, "for-each-ref", "--format="+format, "refs/heads/"+first)
 	if err != nil {
 		return problem(proto.CodeBackend, "cannot check branch")
 	}
-	for other := range strings.SplitSeq(refs, "\n") {
-		if conflicts(other) {
+	for record := range strings.SplitSeq(refs, "\n") {
+		other, rest, _ := strings.Cut(record, " ")
+		if !conflicts(other) {
+			continue
+		}
+		head, symref, _ := strings.Cut(rest, " ")
+		if branch != other || symref != "" || !worktreeHash(head) {
 			return problem(proto.CodeConflict, "branch conflicts with an existing ref")
+		}
+		if err := checkRebaseRefs(p.common, branch); err != nil {
+			return err
+		}
+		if overwriteHead == "" {
+			return &proto.Error{Code: proto.CodeConflict, Message: "local branch already exists", BranchHead: head}
+		}
+		if overwriteHead == head {
+			return nil
+		}
+		break
+	}
+	if overwriteHead != "" {
+		return problem(proto.CodeConflict, "branch changed since confirmation")
+	}
+	return nil
+}
+
+// A paused rebase --update-refs reserves additional branches that neither
+// worktree list nor worktree add reports. Each ref occupies its own line.
+func checkRebaseRefs(common, branch string) error {
+	failed := problem(proto.CodeBackend, "cannot check rebase state")
+	linked := filepath.Join(common, "worktrees")
+	entries, err := os.ReadDir(linked)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return failed
+	}
+	dirs := []string{common}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, filepath.Join(linked, entry.Name()))
+		}
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(dir, "rebase-merge", "update-refs")
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<20 {
+			return failed
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return failed
+		}
+		for ref := range strings.SplitSeq(string(data), "\n") {
+			if ref == "refs/heads/"+branch {
+				return problem(proto.CodeConflict, "branch reserved by a rebase")
+			}
 		}
 	}
 	return nil
@@ -510,10 +577,6 @@ func createWorktree(ctx context.Context, stateDir string, v proto.WorktreeCreate
 	if err != nil {
 		return zero, err
 	}
-	branch := cmp.Or(v.Branch, v.Name)
-	if err := p.checkBranch(ctx, branch); err != nil {
-		return zero, err
-	}
 	base := cmp.Or(v.Base, "HEAD")
 	if strings.HasPrefix(base, "-") || strings.ContainsFunc(base, unicode.IsControl) {
 		return zero, problem(proto.CodeBadRequest, "invalid base")
@@ -526,9 +589,12 @@ func createWorktree(ctx context.Context, stateDir string, v proto.WorktreeCreate
 	if !worktreeHash(head) {
 		return zero, problem(proto.CodeBadRequest, "base must resolve to a local commit")
 	}
-	// Repository-local filters can run arbitrary commands during checkout.
-	if _, err := worktreeGit(ctx, root, "config", "--name-only", "--get-regexp", `^filter\..*\.(smudge|process)$`); !gitExited(err, 1) {
+	if !filterFree(ctx, root) {
 		return zero, problem(proto.CodeBackend, "cannot guarantee a filter-free checkout")
+	}
+	branch := cmp.Or(v.Branch, v.Name)
+	if err := p.checkBranch(ctx, branch, v.OverwriteBranchHead); err != nil {
+		return zero, err
 	}
 	// Git accepts existing empty directories. Claim this one exclusively
 	// before handing it to Git; never clean up or retry a failed operation.
@@ -548,13 +614,52 @@ func createWorktree(ctx context.Context, stateDir string, v proto.WorktreeCreate
 	} else if err != nil {
 		return zero, problem(proto.CodeBackend, "cannot create worktree directory")
 	}
-	if _, err := worktreeGit(ctx, root, "worktree", "add", "--quiet", "--no-track", "-b", branch, "--", path, head); err != nil {
+	if err := checkoutWorktree(ctx, root, path, branch, head, v.OverwriteBranchHead); err != nil {
 		if ctx.Err() != nil {
 			return zero, errWorktreeUnknown
 		}
 		return zero, errWorktreeAddFailed
 	}
 	return proto.Worktree{Cwd: path, Branch: branch, Head: head}, nil
+}
+
+// Repository-local filters can run arbitrary commands during checkout.
+func filterFree(ctx context.Context, cwd string) bool {
+	_, err := worktreeGit(ctx, cwd, "config", "--name-only", "--get-regexp", `^filter\..*\.(smudge|process)$`)
+	return gitExited(err, 1)
+}
+
+func checkoutWorktree(ctx context.Context, root, path, branch, head, old string) error {
+	// Claim the branch without force. Conditional includes can change Git
+	// configuration in the new checkout, so inspect it before writing files.
+	args := []string{"worktree", "add", "--quiet", "--no-checkout", "--lock", "--reason", worktreePending}
+	if old == "" {
+		args = append(args, "--no-track", "-b", branch, "--", path, head)
+	} else {
+		args = append(args, "--", path, branch)
+	}
+	if _, err := worktreeGit(ctx, root, args...); err != nil {
+		return err
+	}
+	ref := "refs/heads/" + branch
+	if out, err := worktreeGit(ctx, path, "symbolic-ref", "--no-recurse", "HEAD"); err != nil || out != ref+"\n" {
+		return errWorktreeAddFailed
+	}
+	if !filterFree(ctx, path) {
+		return errWorktreeAddFailed
+	}
+	if _, err := worktreeGit(ctx, path, "read-tree", "-m", "-u", head); err != nil {
+		return err
+	}
+	// Unlike worktree add -B, move the branch only after checkout succeeds
+	// and only if its tip still matches the user's confirmation.
+	if old != "" {
+		if _, err := worktreeGit(ctx, path, "update-ref", "--no-deref", "-m", "mogu: reset branch for worktree", ref, head, old); err != nil {
+			return err
+		}
+	}
+	_, err := worktreeGit(ctx, root, "worktree", "unlock", "--", path)
+	return err
 }
 
 // Resolve the existing prefix before checking containment, including symlinks

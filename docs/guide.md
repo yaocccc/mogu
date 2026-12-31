@@ -108,6 +108,10 @@ Pi 空闲时可从末条消息复制当前分支，较早轮次须有完整回�
 
 新工作树从 `HEAD` 建同名分支，默认放在 `~/.config/mogu/worktrees/<名称>`。**确认后立即创建，不发消息也会保留**。不复制未提交改动，不自动合并。断线先查列表，发送前核对目录。
 
+删除工作树后，本地分支仍会保留。再次用同名分支创建时，终端和 Web 会先询问是否覆盖。**覆盖会把分支重置到所选起点（默认 `HEAD`），可能丢失该分支独有的提交。** 要保留这些提交，请取消并换一个分支名。其他工作树正在使用的分支不能覆盖。
+
+创建失败后，用 `git worktree list --porcelain` 检查是否有标为 `locked mogu: checkout incomplete` 的工作树。它不会出现在选择器中。确认创建已停止、核查分支和目录后，才能用 `git worktree unlock <path>` 解锁并手动处理。
+
 Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存的文本差异。页面可见且在线时，任务运行中或工作区有改动就每 5 秒刷新一次。任务结束时立即刷新，两秒缓存过期后再查一次。切回页面或窗口重新聚焦也会刷新。
 
 #### 子会话
@@ -273,6 +277,10 @@ When idle, Pi can copy the current branch from the last message. Earlier turns r
 Open a draft at a Git worktree root. Use `/worktree` to select an existing worktree or enter a name and confirm creation. Switching keeps your input but doesn't copy history.
 
 New worktrees use a same-named branch from `HEAD`, under `~/.config/mogu/worktrees/<name>` by default. **Creation is immediate, even if you never send.** Uncommitted changes aren't copied. Nothing merges automatically. Check the list after a disconnect and verify the directory before sending.
+
+Removing a worktree leaves its local branch behind. When you create another worktree with the same branch name, the terminal and Web ask before overwriting it. **Resetting to the selected starting point (`HEAD` by default) may lose commits unique to that branch.** To keep them, cancel and choose another branch name. You cannot overwrite a branch in use by another worktree.
+
+After a failed creation, check `git worktree list --porcelain` for entries marked `locked mogu: checkout incomplete`. They stay out of the picker. Only after creation has stopped and you have checked the branch and directory should you run `git worktree unlock <path>` and finish recovery manually.
 
 Like the terminal, the Web header counts both staged and unstaged text changes. While the page is visible and connected, Git line counts refresh every 5 seconds during a run or while the worktree has changes. They refresh when a run ends, again after the two-second cache expires, and when you return to the page or refocus the window.
 
