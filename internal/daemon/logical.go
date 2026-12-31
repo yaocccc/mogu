@@ -775,13 +775,12 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 			return logicalUnavailable("unverified_identity")
 		}
 	}
-	if err := s.startHandle(h); err != nil {
-		return err
-	}
-	if !h.post(func() {
+	// A cold read may outlast ColdGrace. Publish and reply on the actor
+	// before its first expiry check, with a fresh interval for subscribing.
+	h.onStart = func() {
+		h.publish()
+		h.touch()
 		p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-	}) {
-		return logicalUnavailable("session_closed")
 	}
-	return nil
+	return s.startHandle(h)
 }

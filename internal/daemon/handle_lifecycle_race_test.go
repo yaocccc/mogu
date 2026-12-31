@@ -2,13 +2,17 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -325,4 +329,75 @@ func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("blocked mutation worker did not exit during cleanup")
 	}
+}
+
+type slowReadHistoryDriver struct {
+	*drivertest.Fake
+	delay time.Duration
+}
+
+func (d slowReadHistoryDriver) ReadHistory(ctx context.Context, key driver.NativeKey, span driver.Span) (driver.History, error) {
+	select {
+	case <-time.After(d.delay):
+		return d.Fake.ReadHistory(ctx, key, span)
+	case <-ctx.Done():
+		return driver.History{}, ctx.Err()
+	}
+}
+
+func TestColdOpenSlowLoadPreservesColdGraceAndRetires(t *testing.T) {
+	const coldGrace = 60 * time.Millisecond
+	check := func(t *testing.T, subscribe bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		root := t.TempDir()
+		d := slowReadHistoryDriver{Fake: drivertest.New(drivertest.Config{}), delay: 2 * coldGrace}
+		key := d.Seed("n1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "hello"}})
+		reg, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "fake", Driver: d, Health: driver.Ready})
+		require.NoError(t, err)
+		s, err := New(Config{Token: "test-token", StateDir: filepath.Join(root, "state"), Cwd: root, Backends: reg, ColdGrace: coldGrace, NoPlanUsage: true})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = s.Close() })
+		row, _, err := s.index.Observe(ctx, "inst", driver.Metadata{Key: key, CWD: root})
+		require.NoError(t, err)
+		p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 16)}
+		call := func(id uint64, method string, params, dst any) {
+			t.Helper()
+			s.dispatch(p, proto.Frame{ID: id, Method: method, Params: marshal(params)})
+			reply := readPeerReply(t, p, 2*time.Second)
+			for reply.ID == 0 {
+				reply = readPeerReply(t, p, 2*time.Second)
+			}
+			require.That(t, reply.ID == id && reply.Error == nil, method, reply.Error)
+			if dst != nil {
+				require.NoError(t, json.Unmarshal(reply.Result, dst))
+			}
+		}
+
+		start := time.Now()
+		var opened proto.SessionOpened
+		call(1, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.ID}, &opened)
+		h := s.logicalHandle(row.ID)
+		require.That(t, h != nil && h.id == opened.Session.Session && opened.Session.LogicalID == row.ID, opened)
+		if subscribe {
+			ref := proto.SessionRef{Session: h.id}
+			var snap proto.Snapshot
+			call(2, proto.MethodSessionSubscribe, ref, &snap)
+			require.That(t, snap.Meta.LogicalID == row.ID && len(snap.Items) == 1 && snap.Items[0].Text == "hello", snap)
+			call(3, proto.MethodSessionUnsubscribe, ref, nil)
+		} else {
+			last, ok := askActor(ctx, h, func() time.Time { return h.last })
+			require.That(t, ok && last.Sub(start) >= d.delay, "cold read consumed the subscription grace", last.Sub(start))
+		}
+		select {
+		case <-h.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("unwatched cold handle did not retire")
+		}
+		require.That(t, s.logicalHandle(row.ID) == nil, "retired handle remained in registry")
+		require.That(t, d.Counts().Opened == 0 && d.Counts().Created == 0, "cold open started a writer", d.Counts())
+	}
+	t.Run("subscribe", func(t *testing.T) { check(t, true) })
+	t.Run("unwatched", func(t *testing.T) { check(t, false) })
 }
