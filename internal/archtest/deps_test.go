@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -103,6 +102,10 @@ const (
 // subsystem embeds go-sdk, and only catalog plus the dedicated AGY read-only
 // store package may directly import SQLite.
 func directImportViolation(pkg, imp string) string {
+	switch imp {
+	case module + "/internal/require", module + "/internal/secure/securetest", daemonPath + "driver/drivertest":
+		return "test helpers must not be imported by production code"
+	}
 	if covers(luaPath, imp) && !covers(pluginPath, pkg) {
 		return "only " + pluginPath + " may import " + luaPath
 	}
@@ -243,12 +246,6 @@ func TestDependencyDirection(t *testing.T) {
 	g, pkgs := load(t)
 	kinds := backendKinds(t, os.DirFS("../.."))
 	for _, pkg := range pkgs {
-		if slices.Contains(g[pkg], module+"/internal/require") {
-			t.Errorf("%s imports test assertions in production code", pkg)
-		}
-		if slices.Contains(g[pkg], module+"/internal/secure/securetest") {
-			t.Errorf("%s imports the encrypted-transport test server in production code", pkg)
-		}
 		for _, imp := range g[pkg] {
 			if why := directImportViolation(pkg, imp); why != "" {
 				t.Errorf("%s imports %s: %s", pkg, imp, why)
