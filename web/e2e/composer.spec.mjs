@@ -503,6 +503,8 @@ test('320px: a long backend and speed icons leave room for the model beside Stop
   t.after(() => context.close())
   await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
+  // Speed changes are rejected while the submit RPC is still in flight.
+  await page.getByTestId('send').locator('.animate-spin').waitFor({ state: 'detached', timeout: 10000 })
   await modelIs(page, 'fixture-model', 'medium')
   await footer(page).click()
   await page.locator('[data-speed="ultrafast"]').click()
