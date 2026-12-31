@@ -183,7 +183,7 @@ func (s *Server) agentWorktree(cwd string) (proto.Worktree, error) {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
 	// Keep this path component short enough for native approval prompts.
-	return createWorktree(ctx, s.cfg.StateDir, proto.WorktreeCreateParams{Cwd: cwd, Name: "agent-" + strings.ToLower(rand.Text()[:12])})
+	return s.createWorktree(ctx, proto.WorktreeCreateParams{Cwd: cwd, Name: "agent-" + strings.ToLower(rand.Text()[:12])})
 }
 
 // Only deliver can return this exact error, before the actor ran the call.

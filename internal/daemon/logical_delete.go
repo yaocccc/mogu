@@ -73,15 +73,20 @@ func (s *Server) finishSessionDelete(requested string, target *sessionDeletion, 
 			continue
 		}
 		cleanup = true
-		if !child.physical || !s.removeSessionWorktree(ctx, target.Logical, child.Logical, child.worktree) {
+		if !child.physical || !s.removeSessionWorktree(ctx, target.Logical, child.Logical, child.worktree, child.branch) {
 			result.SubagentWorktreesIncomplete = true
+		} else if child.branch != nil && child.branch.removed {
+			result.BranchesRemoved++
 		}
 	}
 	if !cleanup {
 		return nil
 	}
 	if requested != "" && target.physical && requested == target.CWD {
-		result.WorktreeRemoved = s.removeSessionWorktree(ctx, target.Logical, target.Logical, requested)
+		result.WorktreeRemoved = s.removeSessionWorktree(ctx, target.Logical, target.Logical, requested, target.branch)
+		if target.branch != nil && target.branch.removed {
+			result.BranchesRemoved++
+		}
 	}
 	return result
 }

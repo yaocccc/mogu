@@ -891,6 +891,8 @@ type SessionsDeleteParams struct {
 	DeleteAll string `json:"deleteAll,omitempty"`
 	// Confirms direct child histories and the exclusive worktrees in the selection.
 	DeleteSubagents string `json:"deleteSubagents,omitempty"`
+	// Echo the preview token only after confirming the managed local branches.
+	DeleteBranches string `json:"deleteBranches,omitempty"`
 	// Force cannot bypass idle checks and is invalid with ArchivedID.
 	Force bool `json:"force,omitempty"`
 	// RemoveWorktree echoes the associated cwd explicitly confirmed by the user.
@@ -902,15 +904,18 @@ type SessionsDeleteParams struct {
 type SessionsDeleteResult struct {
 	WorktreeRemoved             bool `json:"worktreeRemoved"`
 	SubagentWorktreesIncomplete bool `json:"subagentWorktreesIncomplete,omitempty"`
+	BranchesRemoved             int  `json:"branchesRemoved,omitempty"`
 }
 
-// SessionsDeletePreviewResult previews the direct subagent confirmation group
-// for a sessions.delete request without modifying any session or worktree.
-// All fields are zero/omitted when the selected session has no direct subagents.
+// SessionsDeletePreviewResult previews a deletion without modifying any session or worktree.
+// WorktreeBranch only applies when the user also selects RemoveWorktree.
 type SessionsDeletePreviewResult struct {
 	DeleteSubagents       string `json:"deleteSubagents,omitempty"`
 	SubagentCount         int    `json:"subagentCount,omitempty"`
 	SubagentWorktreeCount int    `json:"subagentWorktreeCount,omitempty"`
+	DeleteBranches        string `json:"deleteBranches,omitempty"`
+	WorktreeBranch        bool   `json:"worktreeBranch,omitempty"`
+	SubagentBranchCount   int    `json:"subagentBranchCount,omitempty"`
 }
 
 type FSDirsParams struct {

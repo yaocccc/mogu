@@ -230,17 +230,34 @@ export async function askDelete(source: SessionTarget | null) {
     return
   }
   if (generation !== connection.generation || !isOpen()) return
-  const { deleteSubagents, subagentCount = 0, subagentWorktreeCount = 0 } = preview ?? {}
-  if (!preview || !Number.isSafeInteger(subagentCount) || subagentCount < 0 || !!subagentCount !== !!deleteSubagents ||
-      !Number.isSafeInteger(subagentWorktreeCount) || subagentWorktreeCount < 0 || subagentWorktreeCount > subagentCount) {
+  const { deleteSubagents, subagentCount = 0, subagentWorktreeCount = 0,
+    deleteBranches, worktreeBranch = false, subagentBranchCount = 0 } = preview ?? {}
+  if (!preview || typeof preview !== 'object' || Array.isArray(preview) ||
+      (deleteSubagents !== undefined && typeof deleteSubagents !== 'string') ||
+      !Number.isSafeInteger(subagentCount) || subagentCount < 0 || !!subagentCount !== !!deleteSubagents ||
+      !Number.isSafeInteger(subagentWorktreeCount) || subagentWorktreeCount < 0 || subagentWorktreeCount > subagentCount ||
+      (deleteBranches !== undefined && typeof deleteBranches !== 'string') ||
+      typeof worktreeBranch !== 'boolean' ||
+      !Number.isSafeInteger(subagentBranchCount) || subagentBranchCount < 0 || subagentBranchCount > subagentWorktreeCount ||
+      (worktreeBranch || subagentBranchCount > 0) !== !!deleteBranches) {
     toast('error', t('Could not verify the deletion scope.', '无法核实删除范围。'))
     return
   }
-  const run = (remove = false) => deleteSession(target, generation, remove ? worktree : undefined, deleteSubagents)
-  if (worktree || subagentCount) {
+  const path = worktree ? plainLines(displayPath(worktree, daemon.info?.home)) : undefined
+  const parentWorktree = path ? worktree : undefined
+  const canRemoveParentBranch = Boolean(parentWorktree && worktreeBranch)
+  const run = (remove = false) => {
+    const removeWorktree = remove ? parentWorktree : undefined
+    const expectedBranches = (removeWorktree && canRemoveParentBranch ? 1 : 0) + subagentBranchCount
+    return deleteSession(target, generation, removeWorktree, deleteSubagents,
+      deleteBranches && expectedBranches > 0 ? { token: deleteBranches, count: expectedBranches } : undefined)
+  }
+  if (parentWorktree || subagentCount) {
     openLayer(WorktreeDelete, {
-      name: oneLine(title), path: worktree && plainLines(displayPath(worktree, daemon.info?.home)),
-      all, subagentCount, subagentWorktreeCount, run,
+      name: oneLine(title), path,
+      all, subagentCount, subagentWorktreeCount,
+      worktreeBranch: canRemoveParentBranch, subagentBranchCount,
+      run,
     })
     return
   }
@@ -283,18 +300,29 @@ function deletionUnknown() {
   )
 }
 
-export async function deleteSession(target: SessionTarget, generation = connection.generation, removeWorktree?: string, deleteSubagents?: string) {
+export async function deleteSession(
+  target: SessionTarget,
+  generation = connection.generation,
+  removeWorktree?: string,
+  deleteSubagents?: string,
+  branches?: { token: string; count: number },
+) {
   if (removeWorktree && removeWorktree !== target.worktree) return
-  const params = { ...deleteAddress(target), removeWorktree, deleteSubagents }
+  if (branches && !removeWorktree && !deleteSubagents) return
+  const params: SessionsDeleteParams = { ...deleteAddress(target), removeWorktree, deleteSubagents }
+  if (branches) params.deleteBranches = branches.token
   if (generation !== connection.generation || !isOpen() || deletionPending(target)) return
   if (!canDelete(target) || (target.archived && !target.logicalId)) return
   pendingDeletes.set(target, generation)
   let removed = false
   let childrenIncomplete = false
+  let branchesRemoved = 0
   try {
     const result = await call(Methods.SessionsDelete, params, removeWorktree || deleteSubagents ? { timeout: 105_000 } : undefined)
     removed = result?.worktreeRemoved === true
     childrenIncomplete = result?.subagentWorktreesIncomplete === true
+    const count = result?.branchesRemoved
+    branchesRemoved = typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : 0
   } catch (e) {
     if (generation === connection.generation) deleteFailed(target, e, !!deleteSubagents)
     return
@@ -306,11 +334,22 @@ export async function deleteSession(target: SessionTarget, generation = connecti
   if (!target.archived) {
     for (const listener of deleteListeners) listener(row => matchesDeletion(target, row))
   }
+  const kept = (branches?.count ?? 0) - branchesRemoved
+  let warning = ''
   if (childrenIncomplete) {
-    toast('warning', removeWorktree && !removed
-      ? t('Session deleted, worktree not removed; not all subagent worktrees were removed.', '会话已删除，但当前会话工作树未删除，子会话工作树未全部删除。')
-      : t('Session deleted, but not all subagent worktrees were removed.', '会话已删除，但子会话工作树未全部删除。'))
-  } else if (removeWorktree && !removed) toast('warning', t('Session deleted, worktree not removed', '会话已删除，但工作树未删除'))
+    warning = removeWorktree && !removed
+      ? t('Session deleted, worktree not removed; not all subagent worktrees were removed.',
+        '会话已删除，但当前会话工作树未删除，子会话工作树未全部删除。')
+      : t('Session deleted, but not all subagent worktrees were removed.', '会话已删除，但子会话工作树未全部删除。')
+  } else if (removeWorktree && !removed) {
+    warning = t('Session deleted, worktree not removed', '会话已删除，但工作树未删除')
+    if (kept > 0) warning += t('.', '。')
+  }
+  if (kept > 0) {
+    warning = (warning || t('Session deleted.', '会话已删除。')) + t(
+      ` ${kept} local Git branch${kept === 1 ? ' was' : 'es were'} kept.`, `${kept} 个本地 Git 分支保留。`)
+  }
+  if (warning) toast('warning', warning)
   else toast('success', t('Session deleted', '已删除会话'))
 }
 

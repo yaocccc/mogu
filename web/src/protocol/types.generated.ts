@@ -656,6 +656,7 @@ export interface SessionsDeleteParams {
   file?: string
   deleteAll?: string
   deleteSubagents?: string
+  deleteBranches?: string
   force?: boolean
   removeWorktree?: string
 }
@@ -663,12 +664,16 @@ export interface SessionsDeleteParams {
 export interface SessionsDeleteResult {
   worktreeRemoved: boolean
   subagentWorktreesIncomplete?: boolean
+  branchesRemoved?: number
 }
 
 export interface SessionsDeletePreviewResult {
   deleteSubagents?: string
   subagentCount?: number
   subagentWorktreeCount?: number
+  deleteBranches?: string
+  worktreeBranch?: boolean
+  subagentBranchCount?: number
 }
 
 export interface FSDirsParams {

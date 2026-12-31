@@ -181,7 +181,7 @@ Antigravity CLI 也使用上述 `deleteAll` 确认，须提示原生命令可能
 
 删除前，daemon 核对会话归属和未决操作。若持有目标会话的写者，必须先确认其空闲并正常释放。没有驻留写者时，Antigravity CLI 由原生命令决定能否清理，daemon 不另查原生空闲标记。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
-**直属子会话。** 永久删除父会话时必定删除全部直属子会话（按 `delegatedBy`，包括已归档的会话和原生子线程，不含 `parentLogicalId` 分叉）。确认前用与 `sessions.delete` 相同的寻址参数（`file`、`logicalId` 或 `archivedId`）和 `deleteAll` 调用只读的 `sessions.deletePreview`。无子会话时返回 `{}`，否则返回 `deleteSubagents`、`subagentCount` 和可选的 `subagentWorktreeCount`。
+**直属子会话。** 永久删除父会话时必定删除全部直属子会话（按 `delegatedBy`，包括已归档的会话和原生子线程，不含 `parentLogicalId` 分叉）。确认前用与 `sessions.delete` 相同的寻址参数（`file`、`logicalId` 或 `archivedId`）和 `deleteAll` 调用只读的 `sessions.deletePreview`。有子会话时返回 `deleteSubagents`、`subagentCount` 和可选的 `subagentWorktreeCount`。既无子会话也无分支候选时返回 `{}`。
 
 在一次永久删除确认中说明子会话和独占工作树数量，警告未提交的修改和未跟踪的文件会丢失。确认后保持寻址方式和 `deleteAll` 不变，原样回传 `deleteSubagents`。它绑定成员集合与已核实的工作树身份。缺失或不匹配（含空预览后新增子会话）时返回 `conflict`（`reason:"subagents_changed"`），须刷新并重新确认。批量清空归档不得自动代为确认。
 
@@ -189,7 +189,11 @@ daemon 先检查整组会话的写者是否忙碌、是否有未决操作、是�
 
 单条 `sessions.delete`（含 `archivedId`）可选传 `removeWorktree`：仅在用户明确确认后，原样回传所选会话的 `cwd`，不得使用当前标签页的目录或用于批量清空。「删除工作树」只控制父会话自己的工作树，默认不勾选。单独删除子会话时不提供此选项。只有 `deleteSubagents` 才授权移除经核实为派发创建的独占工作树，不包括与父会话共享的目录。
 
-仅当原生历史确实删除且会话删除完整成功后，daemon 才按索引中的 `projectCwd` 和 `cwd` 核验路径与 Git 关联，排除主工作树，并执行 `git worktree remove --force`。先复核子工作树，再复核父工作树；跳过共享或无法核实的目录。不检查本地改动，不删除分支。未涉及任何工作树清理时成功返回 `{}`。若 `subagentWorktreesIncomplete` 为真，需提示用户部分已确认的子工作树无法确认移除结果。仅在请求了 `removeWorktree` 时读取 `worktreeRemoved`，结果为 `{"worktreeRemoved":true}` 或 `{"worktreeRemoved":false}`。后者表示会话已删除，但工作树移除跳过或失败（包括仅确认历史缺失），不要重试删除会话。
+仅当原生历史确实删除且会话删除完整成功后，daemon 才按索引中的 `projectCwd` 和 `cwd` 核验路径与 Git 关联，排除主工作树，并执行 `git worktree remove --force`。先复核子工作树，再复核父工作树；跳过共享或无法核实的目录。不检查本地改动。未涉及任何工作树清理时成功返回 `{}`。若 `subagentWorktreesIncomplete` 为真，需提示用户部分已确认的子工作树无法确认移除结果。仅在请求了 `removeWorktree` 时读取 `worktreeRemoved`，结果为 `{"worktreeRemoved":true}` 或 `{"worktreeRemoved":false}`。后者表示会话已删除，但工作树移除跳过或失败（包括仅确认历史缺失），不要重试删除会话。
+
+**受管本地分支。** 即使没有子会话，预览也可返回 `worktreeBranch:true`（仅选中 `removeWorktree` 时计入一个分支）。`subagentBranchCount` 默认为 0，不得超过 `subagentWorktreeCount`。有任一候选时返回独立令牌 `deleteBranches`。客户端须按实际选择显示最多删除的本地分支总数，仅在总数大于 0 且用户确认后原样回传令牌。令牌缺失或失效只跳过分支清理。结果 `branchesRemoved` 为确认移除的本地分支数（默认 0），少于预期时提示检查，不重试。
+
+仅清理 daemon 在创建工作树时登记的新分支。登记要求能核实分支 reflog 文件的创建身份（支持此能力的 Linux 和 macOS 文件系统）。令牌绑定会话、工作树身份、分支及提交；工作树成功移除后再次确认没有其他工作树占用、没有跟踪关系，且 Git 主工作树当前本地分支保留这些提交。无法确认则保留，不涉及远程分支。
 
 `sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件，也不会撤销当前订阅者尚可回答的审批。答复须带当前对话框 ID 和绑定代次。对已隐藏的 Pi 会话，daemon 必须先核验归属和投递状态、确认写者空闲，才能停机删除。恢复会话后以刷新的操作授权为准。
 
@@ -682,7 +686,7 @@ mogud 0.2.1 on myhost (protocol 17)
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.webBundle`](#android-web-更新)、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
 | [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`indexName`、`nativeName`、`title`、`projectCwd`、`byLastUser`、`lastUserAt`、`delegatedBy`、`omitArchived`、`lastDispatch`）、`sessions.dirs` |
 | [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
-| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
+| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`（`deleteSubagents`、`subagentCount`、`subagentWorktreeCount`、`removeWorktree`、`worktreeRemoved`、`subagentWorktreesIncomplete`、`deleteBranches`、`worktreeBranch`、`subagentBranchCount`、`branchesRemoved`）、`sessions.deletePreview`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |
@@ -896,7 +900,7 @@ For Antigravity CLI, use the same `deleteAll` confirmation and warn that the CLI
 
 Before deletion the daemon verifies ownership and checks for pending operations. It must confirm that any attached writer for the target is idle and release it normally. With no attached writer, the daemon leaves cleanup to Antigravity CLI without checking a separate native idle flag. An older Codex without deletion support returns `hide_only` if nothing was deleted. `delete_referenced` means Codex refused removal because a fork or attached thread still references this history. In both cases, ask separately before hiding. After `delete_partial`, refresh and confirm again to delete the remaining members. After `delete_unknown`, inspect native history and never retry automatically. A partial or uncertain result can close the old handle with `session.closed` reason `history_changed`. Successfully deleted groups disappear from both regular and hidden lists.
 
-**Direct subagents.** Permanent deletion of a parent always includes all its direct children (`delegatedBy`), including archived sessions and native subthreads, not forks via `parentLogicalId`. Before confirmation, call read-only `sessions.deletePreview` with the same address (`file`, `logicalId` or `archivedId`) and `deleteAll` selector as `sessions.delete`. It returns `{}` when there are no direct children, otherwise `deleteSubagents`, `subagentCount` and optionally `subagentWorktreeCount`.
+**Direct subagents.** Permanent deletion of a parent always includes all its direct children (`delegatedBy`), including archived sessions and native subthreads, not forks via `parentLogicalId`. Before confirmation, call read-only `sessions.deletePreview` with the same address (`file`, `logicalId` or `archivedId`) and `deleteAll` selector as `sessions.delete`. With children it returns `deleteSubagents`, `subagentCount` and optionally `subagentWorktreeCount`. With neither children nor branch candidates the result is `{}`.
 
 Show the child and exclusive worktree counts in the single permanent deletion confirmation. Warn about loss of uncommitted and untracked files. After confirmation, preserve the address and `deleteAll` and echo `deleteSubagents` unchanged. It binds the group and verified checkout identities. A missing or mismatched token, including a child added after an empty preview, returns `conflict` (`reason:"subagents_changed"`); refresh and ask again. Never confirm automatically when clearing the archive.
 
@@ -904,7 +908,11 @@ The daemon checks the whole group for busy writers, pending operations and delet
 
 For a single `sessions.delete` (including `archivedId`), optionally set `removeWorktree` to the selected session’s exact `cwd` after explicit confirmation. Never substitute the current tab’s directory or set this field when clearing the archive. **Delete worktree** controls only the parent’s own worktree and starts unchecked. Do not offer this option for individual subagents. Only `deleteSubagents` authorizes removal of verified worktrees created for those subagents, never the shared parent directory.
 
-Only after actual native history removal and complete session deletion does the daemon verify the path and Git membership against the indexed `projectCwd` and `cwd`, exclude the main worktree and run `git worktree remove --force`. It rechecks each child checkout before the parent checkout and skips shared or unverifiable directories. It does not check local changes or delete branches. Without any worktree cleanup the result is `{}`. If `subagentWorktreesIncomplete` is true, some confirmed child worktree removals could not be verified; warn the user. Only interpret `worktreeRemoved` when `removeWorktree` was requested: `{"worktreeRemoved":true}` or `{"worktreeRemoved":false}`. The latter means session deletion succeeded but removal was skipped or failed (including when history was only confirmed missing). Do not retry session deletion.
+Only after actual native history removal and complete session deletion does the daemon verify the path and Git membership against the indexed `projectCwd` and `cwd`, exclude the main worktree and run `git worktree remove --force`. It rechecks each child checkout before the parent checkout and skips shared or unverifiable directories. It does not check local changes. Without any worktree cleanup the result is `{}`. If `subagentWorktreesIncomplete` is true, some confirmed child worktree removals could not be verified; warn the user. Only interpret `worktreeRemoved` when `removeWorktree` was requested: `{"worktreeRemoved":true}` or `{"worktreeRemoved":false}`. The latter means session deletion succeeded but removal was skipped or failed (including when history was only confirmed missing). Do not retry session deletion.
+
+**Managed local branches.** Even without children the preview may include `worktreeBranch:true` (count one branch only when selecting `removeWorktree`). `subagentBranchCount` defaults to 0 and cannot exceed `subagentWorktreeCount`. The preview includes a separate `deleteBranches` token if either has candidates. Show the maximum number of local branches for the actual selection and echo the token unchanged only for a positive count after user confirmation. An absent or stale token skips branch cleanup only. The result's `branchesRemoved` counts confirmed local branch removals (default 0); prompt for inspection rather than retrying if lower than expected.
+
+Only new branches registered by the daemon when creating their worktrees qualify. Registration requires verifiable birth metadata for the branch reflog file (on supporting Linux and macOS filesystems). The token binds the session, checkout identity, branches and commits. After successful worktree removal, the daemon rechecks that no other worktree uses the branch, no tracking relationship exists and the current local branch in Git's main worktree retains the commits. Unverifiable branches are kept; remote branches are never affected.
 
 `sessions.hide` and `sessions.restore` take `logicalId`; query `sessions.list({"hidden":true})` to find hidden rows. Hiding does not delete native files or revoke a pending approval for a current subscriber. Answer with the current dialog ID and binding epoch. For a hidden Pi session, the daemon must verify ownership and delivery state and confirm the writer is idle before stopping it to delete the history. Use the refreshed action grants after restoring a session.
 
@@ -1397,7 +1405,7 @@ All methods, events and error codes defined across non-test `internal/proto/*.go
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.webBundle`](#android-web-updates), [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
 | [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`indexName`, `nativeName`, `title`, `projectCwd`, `byLastUser`, `lastUserAt`, `delegatedBy`, `omitArchived`, `lastDispatch`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
-| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
+| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete` (`deleteSubagents`, `subagentCount`, `subagentWorktreeCount`, `removeWorktree`, `worktreeRemoved`, `subagentWorktreesIncomplete`, `deleteBranches`, `worktreeBranch`, `subagentBranchCount`, `branchesRemoved`), `sessions.deletePreview`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
 | [File preview](#assistant-file-previews) | `fs.preview` |

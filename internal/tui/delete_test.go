@@ -72,6 +72,9 @@ func TestDeletePreviewInvalidScope(t *testing.T) {
 		{DeleteSubagents: "group"},
 		{SubagentCount: 1},
 		{DeleteSubagents: "group", SubagentCount: 1, SubagentWorktreeCount: 2},
+		{DeleteBranches: "branches"},
+		{WorktreeBranch: true},
+		{DeleteBranches: "branches", SubagentBranchCount: 1},
 	} {
 		d.on(proto.MethodSessionsDeletePreview, fixedReply(group, nil))
 		openDelete(t, m, d, target{file: "/session"})
@@ -225,6 +228,39 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 		got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
 		require.That(t, got == want && m.toast.level == levelWarning, got, m.toast)
 		require.That(t, strings.Contains(m.toast.text, "subagent worktrees") && strings.Contains(m.toast.text, "parent worktree") == (parent != ""), m.toast)
+	}
+}
+
+func TestDeleteManagedBranches(t *testing.T) {
+	for _, children := range []bool{false, true} {
+		m, d := modelFixture(t)
+		group := proto.SessionsDeletePreviewResult{WorktreeBranch: true, DeleteBranches: "branches"}
+		if children {
+			group.DeleteSubagents, group.SubagentCount, group.SubagentWorktreeCount, group.SubagentBranchCount = "group", 1, 1, 1
+		}
+		d.on(proto.MethodSessionsDeletePreview, fixedReply(group, nil))
+		d.on(proto.MethodSessionsDelete, fixedReply(proto.SessionsDeleteResult{}, nil))
+		x := focusLive(t, m, d, "id")
+		x.snapshot.Meta.ProjectCwd, x.snapshot.Meta.Cwd = "/project", "/tree"
+		openDelete(t, m, d, x.target())
+		if children {
+			mustContain(t, m, "1 个受管本地分支")
+		} else {
+			mustNotContain(t, m, "受管本地分支")
+		}
+		press(t, m, key(tea.KeyUp), key(' '))
+		if children {
+			mustContain(t, m, "2 个受管本地分支")
+		} else {
+			mustContain(t, m, "1 个受管本地分支")
+		}
+		mustNotContain(t, m, "保留 Git 分支")
+		press(t, m, key(' '))
+		screen(m)
+		press(t, m, key(tea.KeyRight), key(tea.KeyEnter))
+		got := nextParams[proto.SessionsDeleteParams](t, d, proto.MethodSessionsDelete)
+		require.That(t, got.RemoveWorktree == "" && (got.DeleteBranches == "branches") == children, got)
+		require.That(t, strings.Contains(m.toast.text, "本地分支") == children, m.toast)
 	}
 }
 

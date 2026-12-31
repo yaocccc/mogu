@@ -8,12 +8,25 @@ const props = defineProps<{
   path?: string
   subagentCount?: number
   subagentWorktreeCount?: number
+  worktreeBranch?: boolean
+  subagentBranchCount?: number
   all: boolean
   run: (removeWorktree: boolean) => void
 }>()
 const emit = defineEmits<{ close: [] }>()
 const title = computed(() => t(`Permanently delete session “${props.name}”?`, `永久删除会话「${props.name}」？`))
 const remove = ref(false)
+const branchCount = computed(() =>
+  (remove.value && props.path && props.worktreeBranch ? 1 : 0) + (props.subagentBranchCount ?? 0),
+)
+const branchNote = computed(() => {
+  const n = branchCount.value
+  if (!n) return t('Git branches will be kept.', 'Git 分支保留。')
+  return t(
+    `Up to ${n} local Git branch${n === 1 ? '' : 'es'} may also be deleted.`,
+    `最多可能删除 ${n} 个本地 Git 分支。`,
+  )
+})
 const worktreeWarning = computed(() => {
   const count = props.subagentWorktreeCount ?? 0
   if (count > 0) {
@@ -21,9 +34,11 @@ const worktreeWarning = computed(() => {
     const scope = remove.value
       ? t(`Deletes the session worktree and ${trees}.`, `将删除当前会话工作树和 ${count} 个子会话独占工作树。`)
       : t(`Deletes ${trees}.`, `将删除 ${count} 个子会话独占工作树。`)
-    return scope + t(' Uncommitted changes and untracked files will be permanently lost. Git branches will be kept.', '未提交的修改和未跟踪文件将永久丢失，Git 分支保留。')
+    return scope + t(' Uncommitted changes and untracked files will be permanently lost. ', '未提交的修改和未跟踪文件将永久丢失，') + branchNote.value
   }
-  return remove.value ? t('Session worktree: uncommitted changes and untracked files will be permanently lost. Git branches will be kept.', '当前会话工作树：未提交的修改和未跟踪文件将永久丢失，Git 分支保留。') : ''
+  return remove.value
+    ? t('Session worktree: uncommitted changes and untracked files will be permanently lost. ', '当前会话工作树：未提交的修改和未跟踪文件将永久丢失，') + branchNote.value
+    : ''
 })
 const cancel = ref<HTMLButtonElement | null>(null)
 onMounted(() => cancel.value?.focus())

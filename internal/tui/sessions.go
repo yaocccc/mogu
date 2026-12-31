@@ -376,6 +376,7 @@ type target struct {
 	worktree                                   string
 	nativeDelete, archived                     bool
 	deleteParams                               *proto.SessionsDeleteParams
+	branches                                   int
 	tabID                                      int // tab targeted when delete/hide started
 }
 
@@ -451,7 +452,9 @@ func (m *Model) remove(tg target, params proto.SessionsDeleteParams) tea.Cmd {
 
 func (m *Model) deleteOptions(p *popup, tg target, message string, group proto.SessionsDeletePreviewResult) {
 	n, trees := group.SubagentCount, group.SubagentWorktreeCount
-	if trees < 0 || trees > n || (n > 0) != (group.DeleteSubagents != "") {
+	branches := group.SubagentBranchCount
+	if trees < 0 || trees > n || (n > 0) != (group.DeleteSubagents != "") ||
+		branches < 0 || branches > trees || (branches > 0 || group.WorktreeBranch) != (group.DeleteBranches != "") {
 		m.pop(p)
 		m.warn(m.tr("Could not verify the deletion scope.", "无法核实删除范围。"))
 		return
@@ -471,6 +474,9 @@ func (m *Model) deleteOptions(p *popup, tg target, message string, group proto.S
 		}
 		params := *tg.deleteParams
 		params.DeleteSubagents = group.DeleteSubagents
+		if tg.branches > 0 {
+			params.DeleteBranches = group.DeleteBranches
+		}
 		if parent {
 			params.RemoveWorktree = tg.worktree
 		}
@@ -484,14 +490,26 @@ func (m *Model) deleteOptions(p *popup, tg target, message string, group proto.S
 				detail: line(tg.worktree), value: "parent",
 			})
 		}
+		tg.branches = branches
+		if parent && group.WorktreeBranch {
+			tg.branches++
+		}
 		p.warning = ""
 		if trees > 0 {
 			p.warning = m.tr(
-				fmt.Sprintf("Also delete %d subagent %s used exclusively by these sessions. Uncommitted changes and untracked files will be lost. Git branches stay.", trees, render.Variant(trees == 1, "worktree", "worktrees")),
-				fmt.Sprintf("同时删除 %d 个子会话工作树（独占）。\n未提交的修改和未跟踪文件会丢失，保留 Git 分支。", trees),
+				fmt.Sprintf("Also delete %d subagent %s used exclusively by these sessions. ", trees, render.Variant(trees == 1, "worktree", "worktrees")),
+				fmt.Sprintf("同时删除 %d 个子会话工作树（独占）。\n", trees),
 			)
-		} else if parent {
-			p.warning = m.tr("Uncommitted changes and untracked files in this worktree will be lost. The Git branch stays.", "删除工作树会丢失未提交的修改和未跟踪文件，保留 Git 分支。")
+		}
+		if trees > 0 || parent {
+			p.warning += m.tr("Uncommitted changes and untracked files will be lost. ", "未提交的修改和未跟踪文件会丢失。")
+			if tg.branches > 0 {
+				p.warning += m.tr(
+					fmt.Sprintf("Also remove up to %d managed local %s.", tg.branches, render.Variant(tg.branches == 1, "branch", "branches")),
+					fmt.Sprintf("\n同时删除最多 %d 个受管本地分支。", tg.branches))
+			} else {
+				p.warning += m.tr("Git branches stay.", "保留 Git 分支。")
+			}
 		}
 		p.options = append(p.options,
 			option{label: m.tr("Cancel", "取消"), value: "no"},

@@ -78,11 +78,11 @@ func TestSubagentWorktreeForkPublication(t *testing.T) {
 	// Even if both histories disappear after the last native fork validation,
 	// a persisted but not yet observed fork still needs this directory.
 	tombstoneCheckout(t, s, parent, child)
-	require.That(t, !s.removeSessionWorktree(ctx, parent, child, id), "removed during publication")
+	require.That(t, !s.removeSessionWorktree(ctx, parent, child, id, nil), "removed during publication")
 	fork, _, err := s.index.Observe(ctx, "main", driver.Metadata{Key: agentKey("fork"), CWD: child.CWD})
 	require.NoError(t, err)
 	release()
-	require.That(t, !s.removeSessionWorktree(ctx, parent, child, id), "removed fork directory")
+	require.That(t, !s.removeSessionWorktree(ctx, parent, child, id, nil), "removed fork directory")
 	require.NoError(t, s.index.RecordDeletion(ctx, fork.ID, agentKey("fork")))
 	require.That(t, s.index.WorktreeExclusive(ctx, child.CWD, ""), "fork pin leaked")
 	_, err = s.index.PinForkWorktree(ctx, child.ID, child.CWD)
@@ -94,10 +94,10 @@ func TestSubagentWorktreeRemoval(t *testing.T) {
 	ctx := t.Context()
 	id := s.subagentWorktreeIdentity(ctx, p, c)
 	require.That(t, id != "" && id == s.subagentWorktreeIdentity(ctx, p, c), "unstable selection")
-	require.That(t, !s.removeSessionWorktree(ctx, p, c, id), "removed before tombstones")
+	require.That(t, !s.removeSessionWorktree(ctx, p, c, id, nil), "removed before tombstones")
 	tombstoneCheckout(t, s, p, c)
-	require.That(t, !s.removeSessionWorktree(ctx, p, c, ""), "empty identity authorized removal")
-	require.That(t, s.removeSessionWorktree(ctx, p, c, id), "checkout not removed")
+	require.That(t, !s.removeSessionWorktree(ctx, p, c, "", nil), "empty identity authorized removal")
+	require.That(t, s.removeSessionWorktree(ctx, p, c, id, nil), "checkout not removed")
 	_, err := os.Stat(c.CWD)
 	require.That(t, errors.Is(err, os.ErrNotExist), err)
 	gitIn(t, p.CWD, "show-ref", "--verify", "refs/heads/"+filepath.Base(c.CWD))
@@ -109,9 +109,9 @@ func TestSubagentWorktreeLinkedParent(t *testing.T) {
 	id := s.subagentWorktreeIdentity(ctx, p, c)
 	require.That(t, id != "", "linked parent blocked a distinct child checkout")
 	require.NoError(t, s.index.RecordDeletion(ctx, c.ID, agentKey("child")))
-	require.That(t, !s.removeSessionWorktree(ctx, p, c, id), "removed before parent tombstone")
+	require.That(t, !s.removeSessionWorktree(ctx, p, c, id, nil), "removed before parent tombstone")
 	require.NoError(t, s.index.RecordDeletion(ctx, p.ID, agentKey("parent")))
-	require.That(t, s.removeSessionWorktree(ctx, p, c, id), "child retained")
+	require.That(t, s.removeSessionWorktree(ctx, p, c, id, nil), "child retained")
 	_, err := os.Stat(c.CWD)
 	require.That(t, errors.Is(err, os.ErrNotExist), err)
 	gitIn(t, p.CWD, "show-ref", "--verify", "refs/heads/"+filepath.Base(c.CWD))
@@ -148,7 +148,7 @@ func TestSubagentWorktreeShared(t *testing.T) {
 			}
 			require.That(t, s.subagentWorktreeIdentity(ctx, p, c) == "", "shared checkout selected")
 			tombstoneCheckout(t, s, p, c)
-			require.That(t, !s.removeSessionWorktree(ctx, p, c, id), "ignored new reference")
+			require.That(t, !s.removeSessionWorktree(ctx, p, c, id, nil), "ignored new reference")
 			_, err := os.Stat(filepath.Join(c.CWD, "untracked"))
 			require.NoError(t, err)
 		})
@@ -184,7 +184,7 @@ func TestSubagentWorktreeIdentity(t *testing.T) {
 	require.NoError(t, os.Chtimes(marker, info.ModTime(), info.ModTime()))
 	require.That(t, s.subagentWorktreeIdentity(ctx, p, c) != id, "replacement reused selection")
 	tombstoneCheckout(t, s, p, c)
-	require.That(t, !s.removeSessionWorktree(ctx, p, c, id), "removed replacement")
+	require.That(t, !s.removeSessionWorktree(ctx, p, c, id, nil), "removed replacement")
 	_, err = os.Stat(marker)
 	require.NoError(t, err)
 }
@@ -220,7 +220,7 @@ func TestSubagentWorktreeRoot(t *testing.T) {
 				gitIn(t, p.CWD, "worktree", "lock", c.CWD)
 			}
 			tombstoneCheckout(t, s, p, c)
-			require.That(t, !s.removeSessionWorktree(ctx, p, c, id), "unexpected success")
+			require.That(t, !s.removeSessionWorktree(ctx, p, c, id, nil), "unexpected success")
 			_, err := os.Stat(filepath.Join(c.CWD, ".git"))
 			require.NoError(t, err)
 		})
@@ -248,7 +248,7 @@ esac
 exec "$REAL_GIT" "$@"
 `), 0o700))
 	done := make(chan bool, 1)
-	go func() { done <- s.removeSessionWorktree(ctx, p, c, id) }()
+	go func() { done <- s.removeSessionWorktree(ctx, p, c, id, nil) }()
 	for {
 		if _, err := os.Stat(filepath.Join(bin, "removing")); err == nil {
 			break

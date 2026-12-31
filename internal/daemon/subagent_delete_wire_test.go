@@ -67,7 +67,7 @@ func TestDeleteDelegatedSessionKeepsWorktree(t *testing.T) {
 }
 
 func TestDeleteSubagentWorktrees(t *testing.T) {
-	for _, name := range []string{"children", "both", "changed", "locked"} {
+	for _, name := range []string{"children", "both", "changed", "locked", "branches"} {
 		t.Run(name, func(t *testing.T) {
 			repo := worktreeRepo(t)
 			e := newDelegateParent(t, false, repo)
@@ -89,7 +89,11 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 			restartEdge(t, &e.edgeFixture)
 			preview := callResult[proto.SessionsDeletePreviewResult](e.w, proto.MethodSessionsDeletePreview, del)
 			require.That(t, preview.SubagentCount == 2 && preview.SubagentWorktreeCount == 1 && preview.DeleteSubagents != "", preview)
+			require.That(t, preview.SubagentBranchCount == 1 && !preview.WorktreeBranch && preview.DeleteBranches != "", preview)
 			del.DeleteSubagents = preview.DeleteSubagents
+			if name != "children" && name != "both" {
+				del.DeleteBranches = preview.DeleteBranches
+			}
 			switch name {
 			case "both":
 				del.RemoveWorktree = parent.Cwd
@@ -112,7 +116,7 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 			requireMemberDeleted(t, parent.File)
 			requireMemberDeleted(t, child.File)
 			requirePiGone(t, e.w, other.LogicalID)
-			if name == "children" || name == "both" {
+			if name == "children" || name == "both" || name == "branches" {
 				requireMemberDeleted(t, child.Cwd)
 			} else {
 				_, err := os.Stat(dirty)
@@ -120,7 +124,12 @@ func TestDeleteSubagentWorktrees(t *testing.T) {
 			}
 			_, err := os.Stat(parent.Cwd)
 			require.That(t, name == "both" && os.IsNotExist(err) || name != "both" && err == nil, err)
-			gitRun(t, repo, "show-ref", "--verify", "refs/heads/"+branch)
+			if name == "branches" {
+				require.That(t, result.BranchesRemoved == 1 && gitRun(t, repo, "branch", "--list", branch) == "", result)
+			} else {
+				require.That(t, result.BranchesRemoved == 0, result)
+				gitRun(t, repo, "show-ref", "--verify", "refs/heads/"+branch)
+			}
 		})
 	}
 }

@@ -129,7 +129,8 @@ Web 右上角的 Git 增删行数与终端一样，合计已暂存和未暂存�
 `/delete` **永久删除原生历史**。先停相关任务，核对确认范围：
 
 - 删父会话也会删直属子会话（含已归档）、相关原生子线程和列出的子会话独占工作树，不含普通分叉。
-- 当前会话的「删除工作树」默认不勾选。移除会丢失**未提交改动和未跟踪文件**，保留分支。共享或归属不明的目录跳过；移除失败不恢复会话。
+- 当前会话的「删除工作树」默认不勾选。移除会丢失**未提交改动和未跟踪文件**。共享或归属不明的目录跳过；移除失败不恢复会话。
+- 确认框会列出最多可同时删除的本地分支数。仅清理由 Mogu 随工作树创建并登记、仍独占且提交已包含在 Git 主工作树当前分支中的分支。旧工作树、外部创建的分支、有跟踪关系的分支或无法确认已合并的分支会保留。检测到变基、二分查找或无法核实分支引用日志（reflog）身份时也会保留。不会自动合并或删除远程分支。删除期间请勿在其他终端切换或重建这些分支。
 - Web「清空」删除**所有项目**可批量删除的归档会话，含筛选范围外的条目，不移除工作树。
 - 结果不明先查原生历史，不要重试。Antigravity CLI 还可能删除派生会话；结果不明时禁止续写或再删。任务结束后重启 `mogud` 仅解除限制，不补删也不证明成功。[删除规则](protocol.md#改名删除与隐藏)
 
@@ -295,7 +296,8 @@ The parent's MCP tool descriptions guide it to reuse children, assign non-overla
 `/delete` **permanently removes native history**. Stop related tasks and check the confirmation:
 
 - Deleting a parent includes direct children (even archived ones), related native subthreads, and listed exclusive child worktrees, not ordinary forks.
-- Delete worktree is unchecked by default for the current session. Removal loses **uncommitted changes and untracked files** but keeps the branch. Shared or unverified directories are skipped. Removal failure doesn't restore sessions.
+- Delete worktree is unchecked by default for the current session. Removal loses **uncommitted changes and untracked files**. Shared or unverified directories are skipped. Removal failure doesn't restore sessions.
+- The confirmation shows how many local branches may also be removed. Only exclusive branches created and recorded by Mogu with their worktrees qualify, and their commits must already be reachable from the current branch of Git's main worktree. Branches from older worktrees, externally created branches, branches with tracking relationships and branches whose merge cannot be verified are kept. Cleanup also skips branches during a rebase or bisect, or if the identity of the branch reflog cannot be verified. Nothing is merged automatically and remote branches are never deleted. Avoid switching to or recreating these branches in other terminals during deletion.
 - Clear on the Web deletes eligible archived sessions **across all projects**, even outside the filter. It doesn't remove worktrees.
 - If uncertain, check native history instead of retrying. Antigravity CLI may also delete derived sessions. Unknown results block writes and deletion. Restarting `mogud` after tasks finish only lifts the block; it neither retries nor confirms deletion. [Deletion rules](protocol.md#renaming-deleting-and-hiding-sessions)
 

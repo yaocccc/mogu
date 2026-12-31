@@ -45,7 +45,7 @@ func (s *Server) requestWorktrees(p *peer, f proto.Frame) {
 		if f.Method == proto.MethodWorktreesCreate {
 			var v proto.WorktreeCreateParams
 			if err = decode(f.Params, &v); err == nil {
-				result, err = createWorktree(ctx, s.cfg.StateDir, v)
+				result, err = s.createWorktree(ctx, v)
 			}
 		} else {
 			var v proto.WorktreesListParams
@@ -67,6 +67,10 @@ func (s *Server) requestWorktrees(p *peer, f proto.Frame) {
 // user/system config, transports and implicit fetches even in child Git commands.
 // Never forward stderr, partial output or exec errors to the client.
 func worktreeGit(ctx context.Context, cwd string, args ...string) (string, error) {
+	return worktreeGitInput(ctx, cwd, "", args...)
+}
+
+func worktreeCommand(ctx context.Context, cwd string, args ...string) *exec.Cmd {
 	argv := []string{"-C", cwd, "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false",
 		"-c", "gc.auto=0", "-c", "submodule.recurse=false",
 		// Config-based hooks are independent of core.hooksPath.
@@ -75,9 +79,18 @@ func worktreeGit(ctx context.Context, cwd string, args ...string) (string, error
 	cmd := exec.CommandContext(ctx, "git", append(argv, args...)...)
 	cmd.Env = append(gitEnvironment(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	cmd.WaitDelay = 250 * time.Millisecond
+	return cmd
+}
+
+func worktreeGitInput(ctx context.Context, cwd, input string, args ...string) (string, error) {
+	cmd := worktreeCommand(ctx, cwd, args...)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+		cmd.Env = append(cmd.Env, "GIT_GRAFT_FILE="+os.DevNull)
+	}
 	out := &cappedGitOutput{limit: 2 << 20}
 	cmd.Stdout = out
-	cmd.WaitDelay = 250 * time.Millisecond
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
@@ -238,7 +251,7 @@ func (s *Server) checkSessionWorktree(ctx context.Context, project, cwd string) 
 // Both explicit session deletion and delegated cleanup use the same fence,
 // checkout validation and Git command. Only the source of consent differs:
 // the selected session's exact cwd, or a child identity bound to the group.
-func (s *Server) removeSessionWorktree(ctx context.Context, parent, target catalog.Logical, consent string) bool {
+func (s *Server) removeSessionWorktree(ctx context.Context, parent, target catalog.Logical, consent string, branch *branchDeletion) bool {
 	if consent == "" {
 		return false
 	}
@@ -257,8 +270,17 @@ func (s *Server) removeSessionWorktree(ctx context.Context, parent, target catal
 	if identity != consent {
 		return false
 	}
-	_, err := worktreeGit(ctx, root, "worktree", "remove", "--force", "--", target.CWD)
-	return err == nil
+	checkout := s.managedCheckout(target.CWD)
+	if branch != nil && !branch.matches(ctx, target.CWD, checkout) {
+		branch = nil
+	}
+	if _, err := worktreeGit(ctx, root, "worktree", "remove", "--force", "--", target.CWD); err != nil {
+		return false
+	}
+	if checkout != "" && s.index.ForgetCheckout(ctx, checkout) == nil && branch != nil {
+		branch.removed = s.removeBranch(ctx, root, branch)
+	}
+	return true
 }
 
 // During preview only the selected child may still reference its checkout.
@@ -317,7 +339,11 @@ func (s *Server) worktreeForDeletion(ctx context.Context, parent, target catalog
 			return "", ""
 		}
 	}
-	return root, s.checkoutIdentity(parent, target, owner, root, common, checkout, marker)
+	fingerprint := s.checkoutFingerprint(cwd, checkout, marker)
+	if fingerprint == "" {
+		return "", ""
+	}
+	return root, s.worktreeDigest(parent.ID, target.ID, target.Created, owner, root, common, fingerprint)
 }
 
 func sessionWorktreeRoot(ctx context.Context, project, cwd string, forRemoval bool) (string, error) {
@@ -357,6 +383,26 @@ func worktreeHash(s string) bool {
 	return (len(s) == 40 || len(s) == 64) && isGitHash(s)
 }
 
+func worktreeRecord(record string) (w proto.Worktree, ref string, skip bool) {
+	for field := range strings.SplitSeq(record, "\x00") {
+		key, value, _ := strings.Cut(field, " ")
+		switch key {
+		case "worktree":
+			w.Cwd = value
+		case "HEAD":
+			if strings.Trim(value, "0") != "" { // all zeroes for an unborn branch
+				w.Head = value
+			}
+		case "branch":
+			ref = value
+			w.Branch = strings.TrimPrefix(value, "refs/heads/")
+		case "bare", "prunable":
+			skip = true
+		}
+	}
+	return w, ref, skip
+}
+
 func parseWorktrees(root, data string) (worktreeProject, error) {
 	var p worktreeProject
 	var project proto.Worktree
@@ -364,23 +410,7 @@ func parseWorktrees(root, data string) (worktreeProject, error) {
 		if record == "" {
 			continue
 		}
-		var w proto.Worktree
-		var skip bool
-		for field := range strings.SplitSeq(record, "\x00") {
-			key, value, _ := strings.Cut(field, " ")
-			switch key {
-			case "worktree":
-				w.Cwd = value
-			case "HEAD":
-				if strings.Trim(value, "0") != "" { // all zeroes for an unborn branch
-					w.Head = value
-				}
-			case "branch":
-				w.Branch = strings.TrimPrefix(value, "refs/heads/")
-			case "bare", "prunable":
-				skip = true
-			}
-		}
+		w, _, skip := worktreeRecord(record)
 		if !filepath.IsAbs(w.Cwd) || !utf8.ValidString(w.Cwd) || !utf8.ValidString(w.Branch) || w.Head != "" && !worktreeHash(w.Head) {
 			return p, problem(proto.CodeBackend, "invalid Git worktree record")
 		}
@@ -477,6 +507,14 @@ var (
 	errWorktreeUnknown   = problem(proto.CodeUnknown, "worktree creation outcome unknown; inspect before retrying")
 	errWorktreeAddFailed = problem(proto.CodeBackend, "Git worktree creation failed; inspect branch and path")
 )
+
+func (s *Server) createWorktree(ctx context.Context, v proto.WorktreeCreateParams) (proto.Worktree, error) {
+	w, err := createWorktree(ctx, s.cfg.StateDir, v)
+	if err == nil && s.index != nil {
+		s.recordBranch(ctx, v.Cwd, w)
+	}
+	return w, err
+}
 
 func createWorktree(ctx context.Context, stateDir string, v proto.WorktreeCreateParams) (proto.Worktree, error) {
 	var zero proto.Worktree

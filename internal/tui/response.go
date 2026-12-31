@@ -139,6 +139,8 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage) (tea.Cmd, erro
 			m.warn(m.tr("Session deleted. Check subagent worktrees: cleanup may be incomplete.", "会话已删除。子会话工作树可能未全部移除，请检查。"))
 		case parentFailed:
 			m.warn(m.tr("Session deleted, worktree not removed", "会话已删除，工作树未移除"))
+		case r.deletion != nil && r.deletion.branches > result.BranchesRemoved:
+			m.warn(m.tr("Session deleted; not all local branches were removed", "会话已删除，部分本地分支未移除"))
 		default:
 			m.notice(m.tr("Session deleted", "已删除会话"))
 		}

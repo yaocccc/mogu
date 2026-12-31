@@ -8,6 +8,34 @@ import (
 	"strings"
 )
 
+// One owner per (Git common directory, local ref). Checkout is a keyed
+// filesystem identity, not a reusable path or a session display name.
+func (s *Store) RecordBranch(ctx context.Context, key, checkout, origin, base string) error {
+	return s.write(ctx, func(tx *writeTx) error {
+		tx.exec(`INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)`, "managed-branch:"+key, checkout+":"+origin+":"+base)
+		return nil
+	})
+}
+
+func (s *Store) ManagedBranch(ctx context.Context, key, checkout string) (origin, base string) {
+	v, err := scalar[string](s.rd.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, "managed-branch:"+key))
+	owner, record, ok := strings.Cut(v, ":")
+	if err != nil || !ok || owner != checkout {
+		return "", ""
+	}
+	origin, base, _ = strings.Cut(record, ":")
+	return origin, base
+}
+
+// Retire the original grant even if the user switched branches. A checkout
+// created later with the same name has a different identity.
+func (s *Store) ForgetCheckout(ctx context.Context, checkout string) error {
+	return s.write(ctx, func(tx *writeTx) error {
+		tx.exec(`DELETE FROM meta WHERE key GLOB 'managed-branch:*' AND value GLOB ?`, checkout+":*")
+		return nil
+	})
+}
+
 type worktreeGuard struct {
 	root string
 	info os.FileInfo

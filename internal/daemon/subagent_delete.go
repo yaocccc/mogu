@@ -24,6 +24,7 @@ type sessionDeletion struct {
 	run      func(commit nativeCommit, preflight bool) error
 	physical bool
 	worktree string // identity of an exclusive checkout covered by the group token
+	branch   *branchDeletion
 }
 
 func subagentsChanged() error {
@@ -38,7 +39,7 @@ func (s *Server) deletionGroup(ctx context.Context, parent catalog.Session, v pr
 	}
 	slices.SortFunc(children, func(a, b catalog.Session) int { return cmp.Compare(a.ID, b.ID) })
 	// The parent checkout is independently validated against its recorded CWD.
-	v.DeleteSubagents, v.RemoveWorktree = "", ""
+	v.DeleteSubagents, v.RemoveWorktree, v.DeleteBranches = "", "", ""
 	selection := []any{"deleteSubagents.v4", v}
 	group := make([]*sessionDeletion, 0, len(children)+1)
 	for _, member := range append(children, parent) {
@@ -101,14 +102,11 @@ func (s *Server) previewDeleteSession(ctx context.Context, v proto.SessionsDelet
 	if err := s.planDeletion(ctx, target, v, nil); err != nil {
 		return proto.SessionsDeletePreviewResult{}, err
 	}
-	if n == 0 {
-		return proto.SessionsDeletePreviewResult{}, nil
-	}
-	return proto.SessionsDeletePreviewResult{
-		DeleteSubagents:       token,
-		SubagentCount:         n,
-		SubagentWorktreeCount: countSubagentWorktrees(group[:n]),
-	}, nil
+	result := s.branchSelection(ctx, group)
+	result.DeleteSubagents = token
+	result.SubagentCount = n
+	result.SubagentWorktreeCount = countSubagentWorktrees(group[:n])
+	return result, nil
 }
 
 func (s *Server) planDeletion(ctx context.Context, p *sessionDeletion, v proto.SessionsDeleteParams, identity *session.MutationIdentity) error {
@@ -167,6 +165,13 @@ func (s *Server) deleteSession(ctx context.Context, v proto.SessionsDeleteParams
 	}
 	if err := s.planDeletion(ctx, target, v, identity); err != nil {
 		return nil, err
+	}
+	if v.DeleteBranches != "" && s.branchSelection(ctx, group).DeleteBranches != v.DeleteBranches {
+		// Branch consent is independent of worktree consent. Never expand
+		// a stale selection, or block history deletion on best-effort cleanup.
+		for _, p := range group {
+			p.branch = nil
+		}
 	}
 	if n == 0 {
 		err = s.withLogicalMutation(ctx, current.Logical, target.missing, target.check, func(commit nativeCommit) error {
