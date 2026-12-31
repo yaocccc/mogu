@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,6 +58,22 @@ func TestDelegateMembershipReservation(t *testing.T) {
 	again()
 }
 
+func TestDelegateLookupCanceled(t *testing.T) {
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	defer idx.Close()
+	s := &Server{index: idx}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = s.createSubagent(ctx, "parent", delegateProfiles{"worker": {}}, createAgent{Profile: "worker", Title: "Task", Prompt: "check"})
+	require.That(t, errors.Is(err, context.Canceled), "create", err)
+	_, err = s.messageChild(ctx, "parent", agentMessage{To: "child", Message: "check"})
+	require.That(t, errors.Is(err, context.Canceled), "send", err)
+	_, err = s.archiveSubagent(ctx, "parent", agentDispatch{LogicalID: "child", OperationID: "op"})
+	require.That(t, errors.Is(err, context.Canceled), "archive", err)
+}
+
 func TestDelegateListCold(t *testing.T) {
 	ctx := t.Context()
 	idx, err := catalog.Open("", backend.IndexFormat())
@@ -92,7 +109,7 @@ func TestDelegateListCold(t *testing.T) {
 	s := &Server{ctx: ctx, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil)}
 	require.NoError(t, idx.Hide(ctx, child.ID, true))
 	// Both default orchestration views skip cold archives before reading history.
-	active, err := s.listSubagents(ctx, parent.ID, false)
+	active, err := s.listSubagents(ctx, parent.ID, agentList{})
 	require.That(t, err == nil && len(active.Subagents) == 0 && d.reads == 0, active, err, d.reads)
 	filtered, err := s.logicalList(ctx, proto.SessionsListParams{DelegatedBy: parent.ID, OmitArchived: true})
 	require.That(t, err == nil && filtered.Total == 0 && len(filtered.Sessions) == 0 && d.reads == 0, filtered, err, d.reads)
@@ -104,8 +121,15 @@ func TestDelegateListCold(t *testing.T) {
 	require.That(t, err == nil && page.Total == 1 && d.reads == 0, page, err, d.reads)
 	item := page.Sessions[0]
 	require.That(t, item.LogicalID == child.ID && item.IndexName == "review" && item.Title == "review" && item.LastDispatch == "completed", item)
+	compact, err := s.listSubagents(ctx, parent.ID, agentList{LogicalID: &child.ID, Compact: true})
+	require.That(t, err == nil && len(compact.Subagents) == 0 && d.reads == 0, compact, err, d.reads)
+	compact, err = s.listSubagents(ctx, parent.ID, agentList{LogicalID: &child.ID, Compact: true, IncludeArchived: true})
+	require.That(t, err == nil && len(compact.Subagents) == 1 && d.reads == 0, compact, err, d.reads)
+	archived := compact.Subagents[0]
+	require.That(t, archived.Archived && archived.Title == "review" && archived.Model == "" && archived.LastDispatch != nil &&
+		archived.LastDispatch.OperationID == "dispatch" && archived.LastDispatch.Summary == "", archived)
 	for _, want := range []string{"result", ""} {
-		list, err := s.listSubagents(ctx, parent.ID, true)
+		list, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: true})
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 		row := list.Subagents[0]
 		require.That(t, row.Archived, row)
@@ -116,7 +140,7 @@ func TestDelegateListCold(t *testing.T) {
 		d.items[0].Role = "user"
 	}
 	d.model = ""
-	cold, err := s.listSubagents(ctx, parent.ID, true)
+	cold, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: true})
 	require.That(t, err == nil && len(cold.Subagents) == 1 && cold.Subagents[0].Model == "", cold, err)
 	h := newHandle(s, "", child.CWD)
 	h.logicalID, h.delegatedBy = child.ID, parent.ID
@@ -150,7 +174,7 @@ func TestDelegateListCold(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}()
-		list, err := s.listSubagents(ctx, parent.ID, false)
+		list, err := s.listSubagents(ctx, parent.ID, agentList{})
 		require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 		row := list.Subagents[0]
 		require.That(t, row.Title == "review" && row.Status == proto.StatusWorking && row.Model == tc.want && row.LastDispatch != nil && row.LastDispatch.Summary == "result", row)
@@ -161,7 +185,7 @@ func TestDelegateListCold(t *testing.T) {
 	// An unpublished handle remains discoverable even when its actor stops.
 	s.handles = map[string]*handle{h.id: h}
 	close(h.done)
-	fallback, err := s.listSubagents(ctx, parent.ID, false)
+	fallback, err := s.listSubagents(ctx, parent.ID, agentList{})
 	require.That(t, err == nil && len(fallback.Subagents) == 1, fallback, err)
 	row := fallback.Subagents[0]
 	require.That(t, row.Status == proto.StatusWorking && row.Model == "cold-model" && row.LastDispatch != nil && row.LastDispatch.Summary == "", row)
@@ -172,7 +196,7 @@ func TestDelegateListCold(t *testing.T) {
 	require.NoError(t, idx.Hide(ctx, child.ID, true))
 	_, err = idx.AdvanceOperation(ctx, "refused", "registered", "failed", "", "busy")
 	require.NoError(t, err)
-	list, err := s.listSubagents(ctx, parent.ID, true)
+	list, err := s.listSubagents(ctx, parent.ID, agentList{IncludeArchived: true})
 	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 	require.That(t, !strings.Contains(string(marshal(list)), `"pending":true`), list)
 	last := list.Subagents[0].LastDispatch
@@ -185,7 +209,7 @@ func TestDelegateListCold(t *testing.T) {
 	for _, state := range []struct{ from, to string }{{"registered", "send_attempting"}, {"send_attempting", "unknown"}, {"unknown", "acknowledged"}} {
 		_, err = idx.AdvanceOperation(ctx, "late", state.from, state.to, "", "")
 		require.NoError(t, err)
-		list, err := s.listSubagents(ctx, parent.ID, false)
+		list, err := s.listSubagents(ctx, parent.ID, agentList{})
 		require.That(t, err == nil && len(list.Subagents) == 1 && list.Subagents[0].Archived, state, list, err)
 		require.That(t, strings.Contains(string(marshal(list)), `"pending":true`), state, list)
 		// A prior result must not label the retained task as settled.
@@ -222,6 +246,7 @@ func TestDelegateListColdCatalog(t *testing.T) {
 	require.NoError(t, err)
 	s := &Server{ctx: ctx, index: idx, backends: reg}
 	want := map[string]string{}
+	var target string
 	for _, tc := range []struct{ id, instance, cwd, model string }{
 		{"a", "main", "/project", "one"},
 		{"b", "main", "/project", "two"},
@@ -237,15 +262,24 @@ func TestDelegateListColdCatalog(t *testing.T) {
 		require.NoError(t, idx.FenceSettings(ctx, child.ID, key))
 		require.NoError(t, idx.ConfirmSettings(ctx, child.ID, key, actualRoute(i, "", tc.model), ""))
 		want[child.ID] = tc.model
+		if tc.id == "d" {
+			target = child.ID
+		}
 	}
+	compact, err := s.listSubagents(ctx, parent.ID, agentList{Compact: true})
+	require.That(t, err == nil && len(compact.Subagents) == len(want), compact, err)
+	require.That(t, main.reads == 0 && other.reads == 0 && len(main.calls) == 0 && len(other.calls) == 0, main, other)
 	for call := 1; call <= 2; call++ {
-		list, err := s.listSubagents(ctx, parent.ID, false)
+		list, err := s.listSubagents(ctx, parent.ID, agentList{})
 		require.That(t, err == nil && len(list.Subagents) == len(want), list, err)
 		for _, row := range list.Subagents {
 			require.That(t, row.Model == want[row.LogicalID], row)
 		}
 		require.That(t, main.calls["/project"] == call && main.calls["/elsewhere"] == call && other.calls["/project"] == call, call, main.calls, other.calls)
 	}
+	one, err := s.listSubagents(ctx, parent.ID, agentList{LogicalID: &target})
+	require.That(t, err == nil && len(one.Subagents) == 1 && one.Subagents[0].LogicalID == target && one.Subagents[0].Model == want[target], one, err)
+	require.That(t, main.reads == 6 && other.reads == 3 && main.calls["/project"] == 2 && main.calls["/elsewhere"] == 2 && other.calls["/project"] == 3, main, other)
 }
 
 func TestDelegateListColdPi(t *testing.T) {
@@ -277,16 +311,23 @@ func TestDelegateListColdPi(t *testing.T) {
 	reg, err := driver.NewRegistry(driver.Instance{ID: "pi", Kind: key.Kind, Driver: d, Health: driver.Ready})
 	require.NoError(t, err)
 	s := &Server{ctx: ctx, index: idx, backends: reg}
-	list, err := s.listSubagents(ctx, parent.ID, false)
+	list, err := s.listSubagents(ctx, parent.ID, agentList{})
 	require.That(t, err == nil && len(list.Subagents) == 1, list, err)
 	row := list.Subagents[0]
 	require.That(t, row.Title == "Native review" && row.Model == "recorded" && row.LastDispatch == nil, row)
 }
 
 func TestDelegateSummary(t *testing.T) {
-	require.That(t, delegateSummary("unsafe\x1b[31m") == "", "control text disclosed")
-	exact := strings.Repeat("a", 2048)
-	require.That(t, delegateSummary(exact) == exact, "clipped a complete summary")
-	got := delegateSummary(strings.Repeat("界", 900))
-	require.That(t, utf8.ValidString(got) && len(got) <= 2048 && strings.HasPrefix(got, "界"), len(got))
+	require.That(t, delegateText("unsafe\x1b[31m") == "", "control text disclosed")
+	exact := strings.Repeat("a", 2048-len("…")) + "…"
+	got, cut := delegateSummary(exact)
+	require.That(t, got == exact && !cut, "clipped a complete summary")
+	long := strings.Repeat("界", 900)
+	got, cut = delegateSummary(long)
+	require.That(t, cut && utf8.ValidString(got) && len(got) <= 2048 && strings.HasSuffix(got, "…"), len(got))
+	require.That(t, delegateReport(long) == long, "report clipped to summary")
+	exact = strings.Repeat("a", 8192)
+	require.That(t, delegateReport(exact) == exact, "clipped a complete report")
+	report := delegateReport(exact + "b")
+	require.That(t, len(report) == 8192 && strings.HasSuffix(report, "… [truncated]"), len(report))
 }

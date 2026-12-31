@@ -346,8 +346,14 @@ func sessionScanner(v *Session, extra ...any) func(row) (Session, error) {
 }
 
 // Subagents includes pending and archived children, but not forks or permanently deleted sessions.
-func (s *Store) Subagents(ctx context.Context, parent string) ([]Session, error) {
-	return collect(ctx, s.rd, []Session{}, sessionScanner(new(Session)), `SELECT `+sessionFields+` FROM sessions WHERE `+subagentWhere+` ORDER BY activity DESC, logical_id`, parent)
+func (s *Store) Subagents(ctx context.Context, parent string, id *string) ([]Session, error) {
+	query := `SELECT ` + sessionFields + ` FROM sessions WHERE ` + subagentWhere
+	args := []any{parent}
+	if id != nil {
+		query += ` AND logical_id=?`
+		args = append(args, *id)
+	}
+	return collect(ctx, s.rd, []Session{}, sessionScanner(new(Session)), query+` ORDER BY activity DESC, logical_id`, args...)
 }
 
 // HasSubagents reports whether Subagents would return any rows.

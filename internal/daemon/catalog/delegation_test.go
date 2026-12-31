@@ -24,7 +24,7 @@ func TestSubagentOwnership(t *testing.T) {
 		_, err := s.BeginCreate(ctx, bad)
 		require.That(t, errors.Is(err, ErrConflict), id, err)
 	}
-	children, err := s.Subagents(ctx, parent.ID)
+	children, err := s.Subagents(ctx, parent.ID, nil)
 	require.That(t, err == nil && len(children) == 1 && children[0].ID == child.ID, children, err)
 	require.That(t, !children[0].Native.Present(), children)
 	has, err := s.HasSubagents(ctx, parent.ID)
@@ -57,7 +57,7 @@ func TestSubagentOwnership(t *testing.T) {
 	restored, err := s.ListByIDs(ctx, []string{row.ID})
 	require.That(t, err == nil && len(restored) == 1 && restored[0].DelegatedBy == parent.ID, restored, err)
 	require.NoError(t, s.Hide(ctx, row.ID, true))
-	rows, err := s.Subagents(ctx, parent.ID)
+	rows, err := s.Subagents(ctx, parent.ID, nil)
 	require.That(t, err == nil && len(rows) == 1 && rows[0].ID == row.ID && rows[0].Hidden && rows[0].DelegatedBy == parent.ID, rows, err)
 	require.That(t, rows[0].Native == (NativeRef{Instance: "b", Key: m.Key, Availability: "available"}), rows)
 	has, err = s.HasSubagents(ctx, parent.ID)
@@ -75,7 +75,7 @@ func TestSubagentOwnership(t *testing.T) {
 	visible, err = s.ListPage(ctx, in.CWD, false, 1, "")
 	require.That(t, err == nil && visible.Total == 1 && visible.Rows[0].ID == row.ID && visible.Rows[0].DelegatedBy == parent.ID, visible, err)
 	require.NoError(t, s.RecordDeletion(ctx, row.ID, m.Key))
-	rows, err = s.Subagents(ctx, parent.ID)
+	rows, err = s.Subagents(ctx, parent.ID, nil)
 	require.That(t, err == nil && len(rows) == 0, rows, err)
 	has, err = s.HasSubagents(ctx, parent.ID)
 	require.That(t, err == nil && !has, has, err)
@@ -273,4 +273,33 @@ func TestDelegatedOperation(t *testing.T) {
 	s = testStore(t, state)
 	last, err := s.LastDelegation(ctx, child.ID)
 	require.That(t, err == nil && last.ID == "second" && last.Delegated && last.ResultDigest == string(digest), last, err)
+	for _, id := range []string{"missing", "child", "user"} {
+		_, err := s.DelegatedOperation(ctx, parent.ID, id)
+		require.That(t, errors.Is(err, sql.ErrNoRows), id, err)
+	}
+	_, err = s.DelegatedOperation(ctx, child.ID, "injection")
+	require.That(t, errors.Is(err, sql.ErrNoRows), err)
+	steer, err := s.DelegatedOperation(ctx, parent.ID, "injection")
+	require.That(t, err == nil && steer == injected, steer, err)
+	first, err := s.DelegatedOperation(ctx, parent.ID, "first")
+	require.That(t, err == nil && first == prev && errors.Is(s.CheckTail(ctx, child.ID), ErrUnresolved), first, err)
+}
+
+func TestDiscardedDelegationReceipt(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, "")
+	parent := observe(t, s, "a", native("one", "p", "/repo"))
+	in, _ := draftEvidence()
+	in.DelegatedBy = parent.ID
+	child, err := s.BeginCreate(ctx, in)
+	require.NoError(t, err)
+	op := Operation{ID: "rejected", LogicalID: child.ID, Intent: "next", Route: "r", Delegated: true}
+	_, _, err = s.RegisterOperation(ctx, op, []byte("request"))
+	require.NoError(t, err)
+	advanceTestOperation(t, s, op.ID, "registered", "failed", "")
+	require.NoError(t, s.DiscardEmptyCreate(ctx, in.OperationID))
+	rows, err := s.Subagents(ctx, parent.ID, nil)
+	require.That(t, err == nil && len(rows) == 0, rows, err)
+	got, err := s.DelegatedOperation(ctx, parent.ID, op.ID)
+	require.That(t, err == nil && got.State == "failed" && got.LogicalID == child.ID, got, err)
 }

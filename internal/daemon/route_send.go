@@ -115,6 +115,10 @@ func (j *routeInput) endPreflight() {
 func (j *routeInput) respond(result any, err error) {
 	if reply := j.reply; reply != nil {
 		j.reply = nil
+		// Only local delegated submissions need the recorded intent, including on replay.
+		if op, ok := result.(catalog.Operation); ok && !op.Delegated {
+			result = statusOf(op)
+		}
 		reply(result, err)
 	}
 }
@@ -145,7 +149,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		op: catalog.Operation{Delegated: f.delegatedAt != 0, ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: "next", Kind: "submit"},
 	}
 	if prev, e := h.s.index.LookupSubmission(p.ctx, j.op, raw); e == nil {
-		j.respond(statusOf(prev), nil)
+		j.respond(prev, nil)
 		return nil
 	} else if !errors.Is(e, sql.ErrNoRows) {
 		return e
@@ -181,11 +185,11 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	}
 	// Select the native operation only after the idempotency lookup. An
 	// already delivered operation may be replayed when the writer is idle.
-	if h.routes.runningInput() != "" {
-		// A request-backed steer starts an independent RPC, not part of
-		// the primary dispatch the parent can interrupt and track.
-		if j.op.Delegated && len(h.routes.requests) != 0 {
-			return logicalUnavailable("writer_busy")
+	if root := h.routes.runningInputOp(); root.ID != "" {
+		// Parents can steer only their own primary dispatch, never an independent request.
+		if j.op.Delegated && (h.delegatedBy == "" || p.delegateParent != h.delegatedBy ||
+			len(h.routes.requests) != 0 || !root.Delegated || root.Intent != "next") {
+			return driver.ErrBusy
 		}
 		// Steering skips idle preflight. Never inject again after a lost receipt.
 		if h.routes.verifyIdle || !inst.Capabilities.Steer || len(h.routes.requests) > 1 {
@@ -229,7 +233,7 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 		return nil
 	}
 	if !fresh {
-		j.respond(statusOf(o), nil)
+		j.respond(o, nil)
 		return nil
 	}
 	j.op = o

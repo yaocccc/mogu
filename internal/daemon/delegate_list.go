@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -13,8 +12,15 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+type agentList struct {
+	LogicalID       *string
+	Compact         bool
+	IncludeArchived bool
+}
+
 type subagentList struct {
 	Subagents []subagentInfo `json:"subagents"`
+	Receipt   *agentReceipt  `json:"receipt,omitempty"`
 }
 
 type subagentInfo struct {
@@ -30,29 +36,34 @@ type subagentInfo struct {
 }
 
 type delegateDispatch struct {
-	OperationID  string `json:"operationId"`
-	State        string `json:"state"`
-	Reason       string `json:"reason,omitempty"`
-	NotDelivered bool   `json:"notDelivered,omitempty"`
-	Summary      string `json:"summary,omitempty"`
+	OperationID      string `json:"operationId"`
+	State            string `json:"state"`
+	Reason           string `json:"reason,omitempty"`
+	NotDelivered     bool   `json:"notDelivered,omitempty"`
+	Summary          string `json:"summary,omitempty"`
+	SummaryTruncated bool   `json:"summaryTruncated,omitempty"`
 }
 
-func delegateSummary(text string) string {
+// The digest is over the original bounded summary, not the longer parent
+// report. Keep the marker out of the digest so old results still match.
+func delegateSummary(text string) (string, bool) {
 	const limit = 2048
-	text = strings.TrimSpace(noticeText("assistant", text))
 	if len(text) <= limit {
-		return text
+		return text, false
 	}
-	return previewPrefix(text, limit-len("…"))
+	return previewPrefix(text, limit-len("…")), true
 }
 
-func (s *Server) listSubagents(ctx context.Context, parent string, includeArchived bool) (subagentList, error) {
-	children, err := s.index.Subagents(ctx, parent)
+func (s *Server) listSubagents(ctx context.Context, parent string, in agentList) (subagentList, error) {
+	children, err := s.index.Subagents(ctx, parent, in.LogicalID)
 	if err != nil {
 		return subagentList{}, err
 	}
 	out := subagentList{Subagents: make([]subagentInfo, 0, len(children))}
-	identities := s.backendIdentities()
+	var identities []backendIdentity
+	if !in.Compact {
+		identities = s.backendIdentities()
+	}
 	type catalogKey struct{ instance, cwd string }
 	directories := make(map[catalogKey]routeDirectory)
 	for _, child := range children {
@@ -69,7 +80,7 @@ func (s *Server) listSubagents(ctx context.Context, parent string, includeArchiv
 		if err != nil {
 			return subagentList{}, err
 		}
-		if child.Hidden && !includeArchived && !pending && live.Status != proto.StatusWorking && live.Status != proto.StatusWaiting && live.Phase != proto.PhaseStarting {
+		if child.Hidden && !in.IncludeArchived && !pending && live.Status != proto.StatusWorking && live.Status != proto.StatusWaiting && live.Phase != proto.PhaseStarting {
 			continue
 		}
 		op, err := s.index.LastDelegation(ctx, child.ID)
@@ -84,6 +95,11 @@ func (s *Server) listSubagents(ctx context.Context, parent string, includeArchiv
 		row := &out.Subagents[len(out.Subagents)-1]
 		if op.ID != "" {
 			row.LastDispatch = &delegateDispatch{OperationID: op.ID, State: op.State, Reason: op.Reason, NotDelivered: op.NotDelivered}
+		}
+		// Compact rows use only the index and published status. Even finding
+		// a cold model can otherwise require a full native history scan.
+		if in.Compact {
+			continue
 		}
 		if h != nil {
 			live, ok := askActor(ctx, h, func() delegateView {
@@ -157,9 +173,10 @@ func (s *Server) applyDelegateView(row *subagentInfo, v delegateView, digest str
 		if item.Role != "assistant" || item.Text == "" {
 			continue
 		}
-		text := delegateSummary(item.Text)
+		text, truncated := delegateSummary(delegateText(item.Text))
 		if string(s.index.Digest([]byte(text))) == digest {
 			row.LastDispatch.Summary = text
+			row.LastDispatch.SummaryTruncated = truncated
 			return
 		}
 	}

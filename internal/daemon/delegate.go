@@ -68,7 +68,7 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 	profile, ok := profiles[in.Profile]
 	title, err := sessionName(in.Title)
 	if !ok || err != nil || strings.TrimSpace(in.Prompt) == "" {
-		return nil, catalog.ErrConflict
+		return nil, errInvalidAgentArguments
 	}
 	release := s.reserveDelegation(parent, false)
 	if release == nil {
@@ -76,6 +76,9 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 	}
 	defer release()
 	owner, err := s.index.GetSession(ctx, parent)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if err != nil || owner.DelegatedBy != "" || owner.Native.Availability == "deleted" {
 		return nil, catalog.ErrOwnership
 	}
@@ -103,7 +106,7 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 			}
 			// A rejected first prompt can leave an empty draft that disappears
 			// on shutdown. Request-backed writers can reject after we reply.
-			op, ok := result.(proto.OperationStatus)
+			op, ok := result.(*agentReceipt)
 			if !ok {
 				return
 			}
@@ -116,10 +119,7 @@ func (s *Server) createSubagent(ctx context.Context, parent string, profiles del
 			case op.State != "failed" && !op.NotDelivered:
 				return
 			}
-			result = struct {
-				proto.OperationStatus
-				WorktreeNotice string `json:"worktreeNotice"`
-			}{op, notice}
+			op.WorktreeNotice = notice
 		}()
 	}
 	if v.ProjectCwd != "" && v.ProjectCwd != v.Cwd {
@@ -213,9 +213,12 @@ func (p *peer) sendAgentMessage(id, text string, delegatedAt, wakeAfter int64) (
 
 func (s *Server) messageChild(ctx context.Context, parent string, in agentMessage) (any, error) {
 	started := time.Now().UnixNano()
-	child, err := s.index.Get(ctx, in.To)
-	if err != nil || child.DelegatedBy != parent || strings.TrimSpace(in.Message) == "" {
-		return nil, catalog.ErrOwnership
+	if strings.TrimSpace(in.Message) == "" {
+		return nil, errInvalidAgentArguments
+	}
+	child, err := s.directChild(ctx, parent, in.To)
+	if err != nil {
+		return nil, err
 	}
 	if child.Hidden {
 		return nil, logicalUnavailable("subagent_archived")
@@ -232,7 +235,10 @@ func (s *Server) messageParent(ctx context.Context, child, parent, message strin
 	if sender == nil {
 		return nil, errStaleOperation
 	}
-	if sender.delegatedBy != parent || strings.TrimSpace(message) == "" {
+	if strings.TrimSpace(message) == "" {
+		return nil, errInvalidAgentArguments
+	}
+	if sender.delegatedBy != parent {
 		return nil, catalog.ErrOwnership
 	}
 	var title string
@@ -266,6 +272,9 @@ func (p *peer) submitAgent(h *handle, text, route, thinking string, delegatedAt,
 	f := sessionCall{Frame: proto.Frame{ID: 2, Method: proto.MethodSessionSubmit}, submit: v, delegatedAt: delegatedAt, wakeAfter: wakeAfter}
 	for {
 		result, err := p.callAgent(h, f)
+		if op, ok := result.(catalog.Operation); ok {
+			return receiptOf(op), err
+		}
 		ready, wait := result.(chan struct{})
 		if !wait {
 			return result, err
@@ -301,12 +310,29 @@ func (h *handle) wakeBlocked() bool {
 		r.inFlight() && (active == "" || active == r.wakeOperation || r.verifyIdle)
 }
 
+func (s *Server) directChild(ctx context.Context, parent, id string) (catalog.Logical, error) {
+	if strings.TrimSpace(id) == "" {
+		return catalog.Logical{}, errInvalidAgentArguments
+	}
+	child, err := s.index.Get(ctx, id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return catalog.Logical{}, err
+	}
+	if err != nil || child.DelegatedBy != parent || parent == "" {
+		return catalog.Logical{}, catalog.ErrOwnership
+	}
+	return child, nil
+}
+
 // Serialize with cold opens and visibility edits. A warm child can also
 // receive input directly, so check activity and commit inside its actor.
 func (s *Server) archiveSubagent(ctx context.Context, parent string, in agentDispatch) (any, error) {
-	child, err := s.index.Get(ctx, in.LogicalID)
-	if err != nil || child.DelegatedBy != parent || parent == "" {
-		return nil, catalog.ErrOwnership
+	if strings.TrimSpace(in.OperationID) == "" {
+		return nil, errInvalidAgentArguments
+	}
+	child, err := s.directChild(ctx, parent, in.LogicalID)
+	if err != nil {
+		return nil, err
 	}
 	release, err := s.reserveLogicalOpen(ctx, child.ID)
 	if err != nil {
@@ -348,11 +374,17 @@ func (s *Server) archiveSubagent(ctx context.Context, parent string, in agentDis
 }
 
 func (s *Server) interruptSubagent(ctx context.Context, parent string, in agentDispatch) (any, error) {
-	child, err := s.index.Get(ctx, in.LogicalID)
-	if err != nil || child.DelegatedBy != parent {
-		return nil, catalog.ErrOwnership
+	if strings.TrimSpace(in.OperationID) == "" {
+		return nil, errInvalidAgentArguments
+	}
+	child, err := s.directChild(ctx, parent, in.LogicalID)
+	if err != nil {
+		return nil, err
 	}
 	op, err := s.index.LastDelegation(ctx, child.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if err != nil || op.ID != in.OperationID || terminalOperation(op.State) {
 		return nil, errStaleOperation
 	}
@@ -421,20 +453,34 @@ func (p *peer) callAgent(h *handle, f sessionCall) (any, error) {
 	return p.awaitLocal()
 }
 
+func delegateText(text string) string {
+	return strings.TrimSpace(noticeText("assistant", text))
+}
+
+func delegateReport(text string) string {
+	const limit = 8192
+	const marker = " [truncated]"
+	if len(text) <= limit {
+		return text
+	}
+	return previewPrefix(text, limit-len("…")-len(marker)) + marker
+}
+
 // Only the live primary dispatch reaches this settlement boundary. A steer
 // shares that execution. Neither the steer nor a history read reports again.
-func (h *handle) reportDelegation(n *turnNotice, state, summary string) {
+func (h *handle) reportDelegation(n *turnNotice, state, report string) {
 	s, child, parent := h.s, h.logicalID, h.delegatedBy
 	if state == "completed" {
-		summary = delegateSummary(n.output)
-		if summary != "" {
+		text := delegateText(n.output)
+		if summary, _ := delegateSummary(text); summary != "" {
 			_ = s.index.SetResultDigest(s.ctx, n.op, s.index.Digest([]byte(summary)))
 		}
 		if n.lastReport != nil && *n.lastReport == n.outputDigest {
 			return
 		}
+		report = delegateReport(text)
 	}
-	message := fmt.Sprintf("[Subagent %s · operation %s · %s]\n%s", child, n.op, state, summary)
+	message := fmt.Sprintf("[Subagent %s · operation %s · %s]\n%s", child, n.op, state, report)
 	since := n.delegatedAt
 	s.wg.Go(func() {
 		// The actor captured its immutable owner, not a caller-supplied target.

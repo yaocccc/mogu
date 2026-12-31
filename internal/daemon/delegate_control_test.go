@@ -585,6 +585,30 @@ func TestDelegateBeforeParentACK(t *testing.T) {
 	}
 }
 
+func TestDelegateLongResult(t *testing.T) {
+	e := newDelegateControl(t, false)
+	op := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "/fixture-hold"})
+	reply := strings.Repeat("检查", 1500)
+	e.control(t, e.piControlRef(t),
+		fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":%q}]}}`, reply),
+		`{"type":"agent_settled"}`)
+	e.await(t, op.OperationID, "completed")
+	waitFor(t, 5*time.Second, "long completion report", func() bool { return commands(t, e.root, "prompt") >= 3 })
+	_, inputs := e.piCalls(t)
+	require.That(t, len(inputs) == 3 && strings.Contains(inputs[2], op.OperationID), len(inputs))
+	_, report, ok := strings.Cut(inputs[2], "\n")
+	const marker = "… [truncated]"
+	want := reply[:(8192-len(marker))/3*3] + marker
+	require.That(t, ok && report == want, "report bytes", len(report), len(want))
+
+	var list toolList
+	res := e.tool(t, "list_subagents", map[string]string{"logicalId": op.LogicalID}, false)
+	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &list))
+	require.That(t, len(list.Subagents) == 1)
+	last := list.Subagents[0].LastDispatch
+	require.That(t, last.OperationID == op.OperationID && last.SummaryTruncated && last.Summary == reply[:(2048-len("…"))/3*3]+"…", "summary bytes", len(last.Summary))
+}
+
 func TestDelegateAlreadyReported(t *testing.T) {
 	t.Run("normal", func(t *testing.T) { testDelegateAlreadyReported(t, false) })
 	t.Run("receipt-retry", func(t *testing.T) { testDelegateAlreadyReported(t, true) })
@@ -622,7 +646,10 @@ func testDelegateAlreadyReported(t *testing.T, failReceipt bool) {
 		report := e.await(t, id, "completed")
 		require.That(t, report.LogicalID == parent && parent == e.op("initial").LogicalID, report)
 	} else {
-		report := child.dispatch(t, "send_message", args)
+		res := child.tool(t, "send_message", args, false)
+		var report proto.OperationStatus
+		require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &report))
+		require.That(t, !strings.Contains(stringify(res.StructuredContent), `"action"`), res.StructuredContent)
 		e.await(t, report.OperationID, "completed")
 		_, inputs := e.piCalls(t)
 		e.w.fails(proto.CodeConflict, proto.MethodSessionSubmit, proto.SubmitParams{
@@ -659,6 +686,11 @@ func TestDelegateOtherParent(t *testing.T) {
 	e.client = piMCP(t, e.fixture, pid).connect(t)
 	list := e.tool(t, "list_subagents", map[string]string{}, false)
 	require.That(t, stringify(list.StructuredContent) == `{"subagents":[]}`, list.StructuredContent)
+	list = e.tool(t, "list_subagents", map[string]any{"logicalId": op.LogicalID, "compact": true}, false)
+	require.That(t, stringify(list.StructuredContent) == `{"subagents":[]}`, list.StructuredContent)
+	missing := e.tool(t, "list_subagents", map[string]string{"operationId": "missing"}, true)
+	foreign := e.tool(t, "list_subagents", map[string]string{"operationId": op.OperationID}, true)
+	require.That(t, stringify(missing.Content) == stringify(foreign.Content), foreign.Content)
 	e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "wrong parent"}, true)
 	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": op.OperationID}, true)
 	require.That(t, e.op(op.OperationID).State == "accepted" && e.w.snapshot(child).Meta.Busy)
@@ -701,6 +733,11 @@ func (e delegateControl) failAcceptance(t *testing.T, name string, args map[stri
 	msg := res.Content[0].(*sdk.TextContent).Text
 	n, err := fmt.Sscanf(msg, "reconciliation_required: logicalId=%s operationId=%s", &child, &id)
 	require.That(t, err == nil && n == 2 && strings.Contains(msg, "do not resend") && !strings.Contains(msg, e.root), msg)
+	if name == "send_message" && args["to"] == "" {
+		require.That(t, !strings.Contains(msg, "list_subagents") && strings.Contains(msg, "check delivery status"), msg)
+	} else {
+		require.That(t, strings.Contains(msg, "list_subagents with operationId alone"), msg)
+	}
 	return child, id
 }
 
@@ -739,6 +776,8 @@ func TestDelegateReceiptErrorIDs(t *testing.T) {
 	first := send("create_subagent", map[string]string{"profile": "review", "title": "Review", "prompt": "check"})
 	steer := send("send_message", map[string]string{"to": first.LogicalID, "message": "more"})
 	require.That(t, first.LogicalID == steer.LogicalID && first.OperationID != steer.OperationID && first.NativeReceipt != "" && first.NativeReceipt == steer.NativeReceipt, first, steer)
+	e.checkReceipt(t, first, "dispatch")
+	e.checkReceipt(t, steer, "steer")
 	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": first.LogicalID, "operationId": first.OperationID}, false)
 	e.await(t, first.OperationID, "failed")
 	require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "turn/steer") == 1 && e.cxCount(t, "turn/interrupt") == 1)
@@ -753,16 +792,65 @@ func TestDelegateSteerIsNotDispatch(t *testing.T) {
 	waitFor(t, 5*time.Second, "first completion", func() bool { return commands(t, e.root, "prompt") == 2 })
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true})
 	e.submit(child, e.cx, "direct", "user turn", "accepted")
-	res := e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "additional context"}, false)
-	var steer proto.OperationStatus
-	require.NoError(t, json.Unmarshal([]byte(stringify(res.StructuredContent)), &steer))
-	require.That(t, steer.State == "accepted" && e.cxCount(t, "turn/steer") == 1, steer)
-	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": steer.OperationID}, true)
-	require.That(t, e.cxCount(t, "turn/interrupt") == 0 && e.op("direct").State == "accepted")
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 0)
+
+	// Parent send_message must not steer a direct user turn or turn it into a fresh dispatch.
+	res := e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "additional context"}, true)
+	require.That(t, strings.Contains(stringify(res.Content), "writer_busy"), res.Content)
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 0 && e.cxCount(t, "turn/interrupt") == 0 && e.op("direct").State == "accepted")
 	list := stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
-	require.That(t, strings.Contains(list, op.OperationID) && strings.Contains(list, "fixture answer") && !strings.Contains(list, steer.OperationID), list)
+	require.That(t, strings.Contains(list, op.OperationID) && strings.Contains(list, "fixture answer"), list)
+
+	// The user can still steer their own active turn; parent send_message stays rejected.
+	e.submit(child, e.cx, "user-steer", "user follow-up", "accepted")
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1)
+	res = e.tool(t, "send_message", map[string]string{"to": op.LogicalID, "message": "still busy"}, true)
+	require.That(t, strings.Contains(stringify(res.Content), "writer_busy"), res.Content)
+	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1 && e.op("direct").State == "accepted")
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: child, Operation: "direct"}, nil)
 	e.await(t, "direct", "failed")
+	e.await(t, "user-steer", "failed")
+
+	// Parent send_message can start a new primary dispatch once idle and steer that dispatch,
+	// without making the steer interruptible or replacing lastDispatch.
+	second := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "second task"})
+	require.That(t, second.State == "accepted" && second.OperationID != op.OperationID && e.cxCount(t, "turn/start") == 3 && e.cxCount(t, "turn/steer") == 1, second)
+	steer := e.dispatch(t, "send_message", map[string]string{"to": op.LogicalID, "message": "additional context"})
+	require.That(t, steer.State == "accepted" && steer.OperationID != second.OperationID && steer.NativeReceipt == second.NativeReceipt &&
+		e.cxCount(t, "turn/start") == 3 && e.cxCount(t, "turn/steer") == 2, steer)
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": steer.OperationID}, true)
+	require.That(t, e.cxCount(t, "turn/interrupt") == 1 && e.op(second.OperationID).State == "accepted")
+	list = stringify(e.tool(t, "list_subagents", map[string]string{}, false).StructuredContent)
+	require.That(t, strings.Contains(list, second.OperationID) && !strings.Contains(list, steer.OperationID), list)
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": op.LogicalID, "operationId": second.OperationID}, false)
+	e.await(t, second.OperationID, "failed")
+	require.That(t, e.cxCount(t, "turn/interrupt") == 2)
+}
+
+func TestDelegateUnkeyedUserTurnRejectsParentSteer(t *testing.T) {
+	e := newDelegateControl(t, false)
+	first := e.dispatch(t, "create_subagent", map[string]string{"profile": "worker", "title": "Worker", "prompt": "first"})
+	e.await(t, first.OperationID, "completed")
+	waitFor(t, 5*time.Second, "first report", func() bool { return commands(t, e.root, "prompt") == 3 })
+	child := coldEdge(t, e.edgeFixture, first.LogicalID)
+	e.submit(child.Session, e.pi, "direct-pi", "/fixture-hold", "accepted")
+	require.That(t, commands(t, e.root, "prompt") == 4)
+
+	res := e.tool(t, "send_message", map[string]string{"to": first.LogicalID, "message": "should not steer"}, true)
+	require.That(t, strings.Contains(stringify(res.Content), "writer_busy"), res.Content)
+	require.That(t, commands(t, e.root, "prompt") == 4 && e.op("direct-pi").State == "accepted")
+
+	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: child.Session, Operation: "direct-pi"}, nil)
+	e.await(t, "direct-pi", "failed")
+
+	next := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "/fixture-hold"})
+	require.That(t, next.State == "accepted" && next.OperationID != first.OperationID, next)
+	steer := e.dispatch(t, "send_message", map[string]string{"to": first.LogicalID, "message": "follow-up"})
+	require.That(t, steer.State == "completed" && steer.OperationID != next.OperationID, steer)
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": first.LogicalID, "operationId": steer.OperationID}, true)
+	require.That(t, e.op(next.OperationID).State == "accepted")
+	e.tool(t, "interrupt_subagent", map[string]string{"logicalId": first.LogicalID, "operationId": next.OperationID}, false)
+	e.await(t, next.OperationID, "failed")
 }
 
 func TestDelegateArchive(t *testing.T) {
