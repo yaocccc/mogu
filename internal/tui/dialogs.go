@@ -78,8 +78,10 @@ func (m *Model) answer(session, id string, r proto.DialogResponse) tea.Cmd {
 			}
 		}
 	}
-	m.answered[dialogKey(session, id)] = true
-	m.syncDialogs()
+	if m.conn != nil {
+		m.answered[dialogKey(session, id)] = true
+		m.syncDialogs()
+	}
 	r.Session, r.Dialog = session, id
 	return m.call(request{method: proto.MethodSessionDialog, session: session, file: id}, r)
 }

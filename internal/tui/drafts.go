@@ -100,6 +100,9 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	m.absorbSummary(t)
 	t.draftRoute, t.handoffBackend, t.projectCwd = "", "", ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
+	if m.conn == nil {
+		return nil // Keep the new identity; EOF will restore the unsent input.
+	}
 	input := t.setupInput()
 	if input == nil || !t.sending {
 		// Disconnected and reconnected meanwhile: just attach.

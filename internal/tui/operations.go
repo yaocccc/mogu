@@ -288,9 +288,7 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 		delete(t.operations, id)
 		// Absence settles the pending UI, not the delivery outcome. A
 		// delayed terminal receipt can still return a held draft once.
-		_, held := t.unsent[id]
-		_, uncertain := t.uncertain[id]
-		if held || uncertain {
+		if _, held := t.savedInput(id); held && m.conn != nil {
 			cmds = append(cmds, m.queryOperation(t, id, false))
 		}
 	}

@@ -298,6 +298,72 @@ func TestDrainKeepsLatestRecoveredDraft(t *testing.T) {
 	}
 }
 
+func TestDrainPreservesPluginReplyOwner(t *testing.T) {
+	m, d, x := boundFixture(t)
+	x.snapshot.Meta.Actions = proto.SessionActions{Compact: true, CompactInstructions: true}
+	m.setPluginCommands([]string{"demo.run"})
+	d.on(proto.MethodPluginsRun, fixedReply(proto.PluginRunResult{Editor: "old result"}, nil))
+	x.setDraft("/demo.run first")
+	require.That(t, m.send()() == nil)
+	p := nextParams[proto.PluginRunParams](t, d, proto.MethodPluginsRun)
+	pending := x.pendingPlugin
+	require.That(t, pending != nil && p.Args == "first")
+
+	m.update(localFailure{m.generation, request{method: proto.MethodSessionsList}, errors.New("timeout")})
+	require.That(t, m.draining != nil)
+	for _, draft := range []string{"/demo.run second", "/compact keep"} {
+		x.setDraft(draft)
+		m.send()
+		require.That(t, x.editor.Value() == draft && x.pendingPlugin == pending, "unsent command took the editor", draft)
+	}
+	msg, ok := <-m.draining
+	require.That(t, ok)
+	m.update(wireMsg{gen: m.generation, Message: msg})
+	require.That(t, x.pendingPlugin == nil && x.editor.Value() == "/compact keep", "lost queued plugin reply")
+	noQueuedRequest(t, d)
+}
+
+func TestDrainKeepsUnsentDialog(t *testing.T) {
+	m, d, x := boundFixture(t)
+	x.snapshot.Meta.Dialogs = []proto.Dialog{{ID: "q", Method: "input", Title: "Prompt"}}
+	m.syncDialogs()
+	ask := x.ask
+	require.That(t, ask != nil)
+	m.update(localFailure{m.generation, request{method: proto.MethodSessionsList}, errors.New("timeout")})
+	m.answerValue(x.session, "q", "answer")
+	require.That(t, x.ask == ask && !m.answered[dialogKey(x.session, "q")], "hid an unsent answer")
+	noQueuedRequest(t, d)
+}
+
+func TestDrainBindsWithoutSubscribing(t *testing.T) {
+	m, d, x := routedFixture(t)
+	x.draftRoute = "A"
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+	x.setDraft("first")
+	m.send()
+	require.That(t, x.creating && x.sending)
+	m.update(localFailure{m.generation, request{method: proto.MethodSessionsList}, errors.New("timeout")})
+	r := request{method: proto.MethodSessionNew, tab: x.id, action: actCreate, draft: "first"}
+	opened := proto.SessionOpened{Session: proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx"}}
+	m.update(wireMsg{gen: m.generation, Message: client.Message{Tag: r, Frame: proto.Frame{Result: raw(opened)}}})
+	require.That(t, x.session == "h" && x.logicalID == "L" && !x.subscribing, "started a subscription after writes stopped")
+	m.update(wireMsg{gen: m.generation, closed: true})
+	require.That(t, x.editor.Value() == "first" && !x.sending && len(x.operations) == 0)
+	noQueuedRequest(t, d)
+}
+
+func TestDrainDefersReceiptLookup(t *testing.T) {
+	m, d, x := boundFixture(t)
+	x.operations = map[string]proto.OperationStatus{"id": {OperationID: "id", State: "unknown"}}
+	x.uncertain = map[string]echo{"id": {op: "id", draft: "original"}}
+	m.update(localFailure{m.generation, request{method: proto.MethodSessionsList}, errors.New("timeout")})
+	before := m.toast
+	m.reconcileOperations(x)
+	require.That(t, m.toast == before && len(x.operations) == 0, "tried a lookup during drain", m.toast)
+	require.That(t, x.uncertain["id"].draft == "original" && x.needsReceipt("id"), "lost receipt on reconnect")
+	noQueuedRequest(t, d)
+}
+
 func TestDrainBeforeFirstSubmit(t *testing.T) {
 	m, d, x := routedFixture(t)
 	x.draftRoute = "A"

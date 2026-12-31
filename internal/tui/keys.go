@@ -456,6 +456,10 @@ func (m *Model) send() tea.Cmd {
 	if text == "" {
 		return nil
 	}
+	// Slash commands can consume the draft before call checks the connection.
+	if m.draining != nil {
+		return m.warn(m.tr("Finishing pending replies · draft kept", "正在处理断线前的回执，草稿已保留"))
+	}
 	if cmd, ok := m.slash(text); ok {
 		if t.editor.Value() == "" {
 			t.clearImages()
