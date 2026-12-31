@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -115,5 +116,106 @@ func TestStatusOfLifecycleOrder(t *testing.T) {
 			require.That(t, seq > prev, tc.name, op.State, op.Reason, prev, seq)
 			prev = seq
 		}
+	}
+}
+
+func TestPendingOperationsCache(t *testing.T) {
+	// Six states stay pending; all others are not retained.
+	var h handle
+	for _, tc := range []struct {
+		kind, state string
+		wantPending bool
+	}{
+		{"create", "creating", true},
+		{"create", "create_unknown", true},
+		{"submit", "registered", true},
+		{"submit", "send_attempting", true},
+		{"submit", "accepted", true},
+		{"submit", "unknown", true},
+		{"submit", "completed", false},
+		{"submit", "failed", false},
+		{"submit", "acknowledged", false},
+		{"submit", "interrupted_unsent", false},
+		{"create", "not_written", false},
+		{"submit", "", false},
+		{"submit", "future_terminal", false},
+	} {
+		h.routes.pending = nil
+		h.routes.presentation.read = evidenceCurrent
+		op := catalog.Operation{ID: "op-" + tc.state, LogicalID: "log-1", Kind: tc.kind, State: tc.state}
+		got := h.cacheOperation(op)
+		require.That(t, got == statusOf(op) && h.routes.presentation.read == evidenceDirty, tc, got, h.routes.presentation.read)
+		if tc.wantPending {
+			require.That(t, slices.Equal(h.routes.pending, []proto.OperationStatus{got}), tc, h.routes.pending)
+		} else {
+			require.That(t, len(h.routes.pending) == 0, tc, h.routes.pending)
+		}
+	}
+
+	// Copy-on-write isolation (including spare capacity), order preservation, and no-op reuse.
+	backing := make([]proto.OperationStatus, 1, 3)
+	first := statusOf(catalog.Operation{ID: "a", LogicalID: "log-1", Kind: "submit", State: "registered"})
+	sentinel := proto.OperationStatus{OperationID: "sentinel"}
+	backing[0] = first
+	spare := backing[:2]
+	spare[1] = sentinel
+
+	h = handle{}
+	h.routes.pending = backing
+	h.routes.presentation.read = evidenceLoading
+	snap0 := h.routes.pending
+
+	// Append must not write into old backing's spare capacity.
+	b := h.cacheOperation(catalog.Operation{ID: "b", LogicalID: "log-1", Kind: "submit", State: "send_attempting"})
+	require.That(t, h.routes.presentation.read == evidenceInvalidated, h.routes.presentation.read)
+	require.That(t, spare[1] == sentinel && slices.Equal(snap0, []proto.OperationStatus{first}), spare, snap0)
+	require.That(t, slices.Equal(h.routes.pending, []proto.OperationStatus{first, b}), h.routes.pending)
+
+	// Same value and deleting a missing ID reuse the original slice.
+	sameRef := h.routes.pending
+	h.cacheOperation(catalog.Operation{ID: "b", LogicalID: "log-1", Kind: "submit", State: "send_attempting"})
+	require.That(t, len(h.routes.pending) == 2 && &h.routes.pending[0] == &sameRef[0], "same value allocated")
+	h.cacheOperation(catalog.Operation{ID: "missing", LogicalID: "log-1", Kind: "submit", State: "completed"})
+	require.That(t, len(h.routes.pending) == 2 && &h.routes.pending[0] == &sameRef[0], "missing delete allocated")
+
+	// Replace by ID preserves first-appearance order without mutating prior snapshot.
+	snap1 := h.routes.pending
+	a2 := h.cacheOperation(catalog.Operation{ID: "a", LogicalID: "log-1", Kind: "submit", State: "accepted", Receipt: "t1"})
+	require.That(t, &h.routes.pending[0] != &snap1[0], "replace mutated prior slice")
+	require.That(t, slices.Equal(snap1, []proto.OperationStatus{first, b}), snap1)
+	require.That(t, slices.Equal(h.routes.pending, []proto.OperationStatus{a2, b}), h.routes.pending)
+
+	// Delete by ID preserves remaining order without mutating prior snapshot.
+	c := h.cacheOperation(catalog.Operation{ID: "c", LogicalID: "log-1", Kind: "create", State: "create_unknown"})
+	snap2 := h.routes.pending
+	doneB := h.cacheOperation(catalog.Operation{ID: "b", LogicalID: "log-1", Kind: "submit", State: "completed"})
+	require.That(t, doneB.State == "completed" && doneB.Seq == 8, doneB)
+	require.That(t, slices.Equal(snap2, []proto.OperationStatus{a2, b, c}), snap2)
+	require.That(t, slices.Equal(h.routes.pending, []proto.OperationStatus{a2, c}), h.routes.pending)
+}
+
+func TestDeliveryPendingQueries(t *testing.T) {
+	cases := []struct {
+		name           string
+		pending        []proto.OperationStatus
+		wantUnresolved bool
+		wantUnknown    bool
+	}{
+		{"empty", nil, false, false},
+		{"in-flight normal", []proto.OperationStatus{
+			{State: "creating"}, {State: "registered"}, {State: "send_attempting"}, {State: "accepted", Reason: "other"},
+		}, false, false},
+		{"unknown submit", []proto.OperationStatus{{State: "unknown", Reason: "writer_closed"}}, true, true},
+		{"accepted terminal_unknown", []proto.OperationStatus{{State: "accepted", Reason: "terminal_unknown"}}, true, true},
+		{"any state terminal_unknown", []proto.OperationStatus{{State: "registered", Reason: "terminal_unknown"}}, true, true},
+		{"create_unknown only", []proto.OperationStatus{{State: "create_unknown"}}, false, true},
+		{"create_unknown with terminal_unknown", []proto.OperationStatus{{State: "create_unknown", Reason: "terminal_unknown"}}, true, true},
+		{"create_unknown before unknown", []proto.OperationStatus{{State: "create_unknown"}, {State: "unknown"}}, true, true},
+		{"accepted terminal_unknown before create_unknown", []proto.OperationStatus{{State: "accepted", Reason: "terminal_unknown"}, {State: "create_unknown"}}, true, true},
+	}
+	for _, tc := range cases {
+		d := routeDelivery{pending: tc.pending}
+		require.That(t, d.unresolved() == tc.wantUnresolved && d.hasUnknown() == tc.wantUnknown,
+			tc.name, d.unresolved(), d.hasUnknown())
 	}
 }

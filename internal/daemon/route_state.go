@@ -70,16 +70,6 @@ func (d *routeDelivery) hasDebt() bool {
 func (r *routeState) awaitingReceipt() bool {
 	return r.sending != nil || r.acceptedDebt != nil
 }
-func (d *routeDelivery) unresolved() bool {
-	return slices.ContainsFunc(d.pending, func(o proto.OperationStatus) bool {
-		return o.State == "unknown" || o.Reason == "terminal_unknown"
-	})
-}
-func (d *routeDelivery) hasUnknown() bool {
-	return d.unresolved() || slices.ContainsFunc(d.pending, func(o proto.OperationStatus) bool {
-		return o.State == "create_unknown"
-	})
-}
 func (r *routeState) ownerBlocked() bool {
 	return r.writeFenced() || r.mutating() || r.hasDebt() || r.unresolved()
 }

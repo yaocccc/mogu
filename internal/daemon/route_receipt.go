@@ -18,21 +18,7 @@ import (
 func (h *handle) cacheOperation(o catalog.Operation) proto.OperationStatus {
 	h.routes.presentation.refresh()
 	status := statusOf(o)
-	pending := h.routes.pending
-	i := slices.IndexFunc(pending, func(v proto.OperationStatus) bool { return v.OperationID == o.ID })
-	switch o.State {
-	case "creating", "create_unknown", "registered", "send_attempting", "accepted", "unknown":
-		if i < 0 {
-			h.routes.pending = append(slices.Clip(pending), status)
-		} else if pending[i] != status {
-			h.routes.pending = slices.Clone(pending)
-			h.routes.pending[i] = status
-		}
-	default:
-		if i >= 0 {
-			h.routes.pending = slices.Delete(slices.Clone(pending), i, i+1)
-		}
-	}
+	h.routes.pending = updatePendingOperations(h.routes.pending, status)
 	return status
 }
 
