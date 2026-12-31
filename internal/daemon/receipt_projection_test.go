@@ -81,46 +81,35 @@ func TestStatusOfSubmitOnlyFields(t *testing.T) {
 	}
 }
 
-func TestStatusOfLifecycleOrder(t *testing.T) {
-	paths := []struct {
-		name string
-		ops  []catalog.Operation
-	}{
-		{"submit normal and uncertain completion", []catalog.Operation{
-			{Kind: "submit", State: "registered"},
-			{Kind: "submit", State: "send_attempting"},
-			{Kind: "submit", State: "accepted"},
-			{Kind: "submit", State: "accepted", Reason: "terminal_unknown"},
-			{Kind: "submit", State: "acknowledged"},
+// TestStatusOfPrecedenceOrder checks wire display precedence (Seq ordering),
+// not legal ledger state transitions.
+func TestStatusOfPrecedenceOrder(t *testing.T) {
+	tiers := [][]catalog.Operation{
+		{{Kind: "submit", State: "registered"}, {Kind: "create", State: "creating"}},
+		{{Kind: "submit", State: "send_attempting"}},
+		{{Kind: "submit", State: "unknown"}, {Kind: "create", State: "create_unknown"}},
+		{{Kind: "submit", State: "accepted"}},
+		{{Kind: "submit", State: "accepted", Reason: "terminal_unknown"}},
+		{{Kind: "submit", State: "acknowledged"}},
+		{
 			{Kind: "submit", State: "completed"},
-		}},
-		{"submit unknown recovery", []catalog.Operation{
-			{Kind: "submit", State: "registered"},
-			{Kind: "submit", State: "send_attempting"},
-			{Kind: "submit", State: "unknown"},
-			{Kind: "submit", State: "accepted", Reason: "terminal_unknown"},
-			{Kind: "submit", State: "acknowledged"},
 			{Kind: "submit", State: "failed"},
-		}},
-		{"create lifecycle", []catalog.Operation{
-			{Kind: "create", State: "creating"},
-			{Kind: "create", State: "create_unknown"},
-			{Kind: "create", State: "acknowledged"},
+			{Kind: "submit", State: "interrupted_unsent"},
 			{Kind: "create", State: "not_written"},
-		}},
+		},
 	}
-	for _, tc := range paths {
-		var prev uint64
-		for _, op := range tc.ops {
-			seq := statusOf(op).Seq
-			require.That(t, seq > prev, tc.name, op.State, op.Reason, prev, seq)
-			prev = seq
+	var prev uint64
+	for _, tier := range tiers {
+		seq := statusOf(tier[0]).Seq
+		require.That(t, seq > prev, "non-increasing precedence", tier[0], prev, seq)
+		for _, op := range tier[1:] {
+			require.That(t, statusOf(op).Seq == seq, "mismatched tier precedence", op, seq)
 		}
+		prev = seq
 	}
 }
 
-func TestPendingOperationsCache(t *testing.T) {
-	// Six states stay pending; all others are not retained.
+func TestPendingOperationsMembership(t *testing.T) {
 	var h handle
 	for _, tc := range []struct {
 		kind, state string
@@ -151,37 +140,40 @@ func TestPendingOperationsCache(t *testing.T) {
 			require.That(t, len(h.routes.pending) == 0, tc, h.routes.pending)
 		}
 	}
+}
 
-	// Copy-on-write isolation (including spare capacity), order preservation, and no-op reuse.
+func TestPendingOperationsCopyOnWrite(t *testing.T) {
 	backing := make([]proto.OperationStatus, 1, 3)
-	first := statusOf(catalog.Operation{ID: "a", LogicalID: "log-1", Kind: "submit", State: "registered"})
+	first := statusOf(catalog.Operation{ID: "a", LogicalID: "log-1", Kind: "submit", State: "send_attempting"})
 	sentinel := proto.OperationStatus{OperationID: "sentinel"}
 	backing[0] = first
 	spare := backing[:2]
 	spare[1] = sentinel
 
-	h = handle{}
+	var h handle
 	h.routes.pending = backing
 	h.routes.presentation.read = evidenceLoading
 	snap0 := h.routes.pending
 
 	// Append must not write into old backing's spare capacity.
-	b := h.cacheOperation(catalog.Operation{ID: "b", LogicalID: "log-1", Kind: "submit", State: "send_attempting"})
+	b := h.cacheOperation(catalog.Operation{ID: "b", LogicalID: "log-1", Kind: "submit", State: "accepted"})
 	require.That(t, h.routes.presentation.read == evidenceInvalidated, h.routes.presentation.read)
 	require.That(t, spare[1] == sentinel && slices.Equal(snap0, []proto.OperationStatus{first}), spare, snap0)
 	require.That(t, slices.Equal(h.routes.pending, []proto.OperationStatus{first, b}), h.routes.pending)
 
-	// Same value and deleting a missing ID reuse the original slice.
+	// Same value and deleting a missing ID reuse the original slice backing.
 	sameRef := h.routes.pending
-	h.cacheOperation(catalog.Operation{ID: "b", LogicalID: "log-1", Kind: "submit", State: "send_attempting"})
-	require.That(t, len(h.routes.pending) == 2 && &h.routes.pending[0] == &sameRef[0], "same value allocated")
+	h.cacheOperation(catalog.Operation{ID: "b", LogicalID: "log-1", Kind: "submit", State: "accepted"})
+	require.That(t, len(h.routes.pending) == len(sameRef) && cap(h.routes.pending) == cap(sameRef) &&
+		&h.routes.pending[0] == &sameRef[0], "same value did not reuse backing")
 	h.cacheOperation(catalog.Operation{ID: "missing", LogicalID: "log-1", Kind: "submit", State: "completed"})
-	require.That(t, len(h.routes.pending) == 2 && &h.routes.pending[0] == &sameRef[0], "missing delete allocated")
+	require.That(t, len(h.routes.pending) == len(sameRef) && cap(h.routes.pending) == cap(sameRef) &&
+		&h.routes.pending[0] == &sameRef[0], "missing delete did not reuse backing")
 
 	// Replace by ID preserves first-appearance order without mutating prior snapshot.
 	snap1 := h.routes.pending
 	a2 := h.cacheOperation(catalog.Operation{ID: "a", LogicalID: "log-1", Kind: "submit", State: "accepted", Receipt: "t1"})
-	require.That(t, &h.routes.pending[0] != &snap1[0], "replace mutated prior slice")
+	require.That(t, &h.routes.pending[0] != &snap1[0], "replace mutated prior backing")
 	require.That(t, slices.Equal(snap1, []proto.OperationStatus{first, b}), snap1)
 	require.That(t, slices.Equal(h.routes.pending, []proto.OperationStatus{a2, b}), h.routes.pending)
 
