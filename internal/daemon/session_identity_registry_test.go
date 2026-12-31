@@ -16,6 +16,28 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestLiveSummariesFollowPublicationOrder(t *testing.T) {
+	a, b := &handle{id: "a"}, &handle{id: "b"}
+	s := &Server{handles: map[string]*handle{a.id: a, b.id: b}}
+	first := proto.SessionInfo{Session: a.id, Phase: proto.PhaseStarting}
+	second := proto.SessionInfo{Session: b.id, Phase: proto.PhaseLive}
+	s.update(a, first, "")
+	s.update(b, second, "")
+	before := s.liveForLocked(nil).Sessions
+
+	changed := first
+	changed.Phase, changed.Title = proto.PhaseLive, "renamed"
+	s.update(a, changed, "")
+	after := s.liveForLocked(nil).Sessions
+	require.That(t, len(before) == 2 && before[0] == first && before[1] == second, before)
+	require.That(t, len(after) == 2 && after[0] == changed && after[1] == second, after)
+
+	s.update(a, proto.SessionInfo{Session: a.id, Phase: proto.PhaseCold}, "")
+	s.update(a, changed, "")
+	reopened := s.liveForLocked(nil).Sessions
+	require.That(t, len(reopened) == 2 && reopened[0] == second && reopened[1] == changed, reopened)
+}
+
 func TestStaleHandleRemovePreservesNewerRegistration(t *testing.T) {
 	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
 	require.NoError(t, err)
@@ -45,18 +67,14 @@ func TestStaleHandleRemovePreservesNewerRegistration(t *testing.T) {
 	gotNew := s.handles[h2.id]
 	gotLogical := s.byLogical[logicalID]
 	gotFile := s.files[file]
-	liveLen := len(s.live)
-	var liveSession string
-	if liveLen == 1 {
-		liveSession = s.live[0].Session
-	}
+	live := s.liveForLocked(nil).Sessions
 	s.mu.Unlock()
 
 	require.That(t, gotOld == nil, "stale handle remained in handles")
 	require.That(t, gotNew == h2, "stale removal evicted newer handle from handles")
 	require.That(t, gotLogical == h2, "stale removal evicted newer handle from byLogical")
 	require.That(t, gotFile == h2, "stale removal evicted newer handle from files")
-	require.That(t, liveLen == 1 && liveSession == h2.id, "stale removal disturbed newer live entry", liveLen, liveSession)
+	require.That(t, len(live) == 1 && live[0].Session == h2.id, "stale removal disturbed newer live entry", live)
 }
 
 func TestPrivateDraftAbsentFromByLogicalUntilAttached(t *testing.T) {

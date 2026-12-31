@@ -107,7 +107,7 @@ type Server struct {
 	handles         map[string]*handle
 	files           map[string]*handle
 	trustedSessions map[string]bool // logicalID -> in-memory session approval trust; guarded by mu
-	live            []proto.SessionInfo
+	live            []*handle
 	disk            sync.Mutex // orders selection, closed-file mutations and creation
 	wg              sync.WaitGroup
 	cleanupErr      error
@@ -178,7 +178,7 @@ func New(cfg Config) (*Server, error) {
 			Home: home, AgentDir: cfg.fileRoot, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli(),
 			Backends: backendIdentities(backends)},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
-		live: []proto.SessionInfo{}, pairing: paired,
+		pairing:   paired,
 		treeReads: make(chan struct{}, 4), treeWrite: make(chan struct{}, 1),
 		fileSlots: make(chan struct{}, 4), handoffSlots: make(chan struct{}, 4),
 		deferredSlots: make(chan struct{}, maxDeferredHydrations),
@@ -691,29 +691,33 @@ func (s *Server) update(h *handle, i proto.SessionInfo, firstMessage string) {
 	if s.handles[h.id] != h {
 		return
 	}
+	prev := h.listed
 	h.listed, h.listedFirstMessage = i, preview
-	j := slices.IndexFunc(s.live, func(l proto.SessionInfo) bool { return l.Session == h.id })
 	switch {
 	case !running(i.Phase):
-		if j < 0 {
-			return
-		}
-		s.live = slices.Delete(s.live, j, j+1)
-	case j < 0:
-		s.live = append(s.live, i)
-	case s.live[j] == i:
+		s.removeLiveLocked(h)
 		return
-	default:
-		s.live[j] = i
+	case !running(prev.Phase):
+		s.live = append(s.live, h)
+	case prev == i:
+		return
 	}
 	s.broadcastLiveLocked()
+}
+
+func (s *Server) removeLiveLocked(h *handle) {
+	if i := slices.Index(s.live, h); i >= 0 {
+		s.live = slices.Delete(s.live, i, i+1)
+		s.broadcastLiveLocked()
+	}
 }
 
 // Caller holds mu.
 func (s *Server) liveForLocked(p *peer) proto.SessionsLive {
 	rows := make([]proto.SessionInfo, 0, len(s.live))
-	for _, v := range s.live {
-		if h := s.handles[v.Session]; h != nil && h.metaVisibility(p) == readOnlyDraft {
+	for _, h := range s.live {
+		v := h.listed
+		if h.metaVisibility(p) == readOnlyDraft {
 			v.ReadOnly = true
 		}
 		rows = append(rows, v)
@@ -727,8 +731,8 @@ func (s *Server) broadcastLiveLocked() {
 	common := event(proto.EventSessionsLive, s.liveForLocked(nil))
 	for p := range s.peers {
 		msg := common
-		for _, v := range s.live {
-			if h := s.handles[v.Session]; h != nil && h.creation != nil && h.creation.creator == p {
+		for _, h := range s.live {
+			if h.creation != nil && h.creation.creator == p {
 				msg = event(proto.EventSessionsLive, s.liveForLocked(p))
 				break
 			}

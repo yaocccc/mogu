@@ -2,10 +2,8 @@ package daemon
 
 import (
 	"context"
-	"slices"
 
 	"github.com/yaocccc/mogu/internal/maputil"
-	"github.com/yaocccc/mogu/internal/proto"
 )
 
 // Runtime handle registry and lookup boundaries on Server (all guarded by s.mu):
@@ -22,8 +20,8 @@ import (
 //                   native mutations on the same native session.
 //
 // Display projections (not lookup indexes; maintained in server.go and logical.go):
-//   - live and handle.listed: last published SessionInfo snapshots for sessions.live and
-//                             sessions.list overlay.
+//   - handle.listed: last published SessionInfo for sessions.live and sessions.list.
+//   - live: running handles in publication order, without a second copy of the summary.
 
 // startHandle publishes the lookup keys and registers the actor with Close
 // under the same lock. Unpublished drafts stay out of byLogical until publishHandle.
@@ -73,13 +71,8 @@ func (s *Server) remove(h *handle) {
 	if s.files[h.file] == h {
 		delete(s.files, h.file)
 	}
-	if !current {
-		return
-	}
-	n := len(s.live)
-	s.live = slices.DeleteFunc(s.live, func(i proto.SessionInfo) bool { return i.Session == h.id })
-	if n != len(s.live) {
-		s.broadcastLiveLocked()
+	if current {
+		s.removeLiveLocked(h)
 	}
 }
 
