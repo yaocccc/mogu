@@ -388,6 +388,8 @@ test('phone drawer follows a pull from the middle and leaves the edges to the sy
   await swipe(middle, [[middle + 10, 50], [middle + 90, 300], [middle + 60, 40]], 10)
   await settled(false)
 
+  // Dismissing the phone keyboard can leave the composer focused. Only a committed open should blur it.
+  await input(page).focus()
   for (const [distance, end] of [[20, 'touchEnd'], [140, 'touchCancel'], [140, 'touchEnd']]) {
     await touch('touchStart', point(middle))
     await touch('touchMove', point(middle + distance))
@@ -398,7 +400,9 @@ test('phone drawer follows a pull from the middle and leaves the edges to the sy
     const opacity = await drawer.evaluate(el => Number(getComputedStyle(el.previousElementSibling).opacity))
     assert.ok(Math.abs(opacity - visible / rect.width) < 0.01, 'scrim follows the finger')
     await touch(end)
-    await settled(distance > 100 && end === 'touchEnd')
+    const opened = distance > 100 && end === 'touchEnd'
+    await settled(opened)
+    assert.equal(await input(page).evaluate(el => el === document.activeElement), !opened, `composer focus after ${distance}px ${end}`)
   }
   const corners = el => {
     const s = getComputedStyle(el)
